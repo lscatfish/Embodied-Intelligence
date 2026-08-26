@@ -65,7 +65,6 @@ def create_observation_stations_router(gui: GuiServer) -> APIRouter:
         # 自动命名并入 waypoints 存量名：防止撞上用户自建点位（撞名会静默复用其 note/坐标）
         name, note = gui.stations.add_sub_station(req.area, occupied_names=gui.waypoints.list_all())
         gui.waypoints.create(name, note)
-        gui.push_waypoint_update(name, {"x": 0.0, "y": 0.0, "z": 0.0})
         return {"ok": True, "name": name, "note": note}
 
     @router.delete("/observation-stations/sub/{name}")

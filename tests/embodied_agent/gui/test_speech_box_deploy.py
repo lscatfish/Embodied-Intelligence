@@ -10,7 +10,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from embodied_agent.gui.ops import speech_box_deploy, speech_box_env
 from embodied_agent.gui.ops.model_sync import (
     EXPECTED_ASR_DECODER_SHA256,
     ModelSyncError,
@@ -19,7 +18,9 @@ from embodied_agent.gui.ops.model_sync import (
     read_remote_manifest,
     sync_models,
 )
-from embodied_agent.gui.ops.speech_box_deploy import SpeechBoxDeployer
+from embodied_agent.gui.ops.speech import box_deploy as speech_box_deploy
+from embodied_agent.gui.ops.speech import box_env as speech_box_env
+from embodied_agent.gui.ops.speech.box_deploy import SpeechBoxDeployer
 
 # ─── fake sftp（内存文件系统，manifest 写入可持久） ───
 
@@ -244,7 +245,7 @@ def _fake_paramiko(monkeypatch):
 class TestSpeechBoxDeployer:
     def test_deploy_runs_full_flow(self, monkeypatch, tmp_path):
         ssh, sftp = _fake_paramiko(monkeypatch)
-        monkeypatch.setattr(speech_box_deploy, "_ensure_pc_proxy", lambda: (None, True, "ok"))
+        monkeypatch.setattr(speech_box_deploy, "ensure_pc_proxy", lambda: (None, True, "ok"))
 
         fake_model = tmp_path / "tiny.onnx"
         fake_model.write_bytes(b"model")

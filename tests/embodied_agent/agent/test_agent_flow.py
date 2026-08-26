@@ -1,10 +1,18 @@
-"""Agent 流程测试：orchestrator + 任务对象 + 服务对象（全 mock，无硬件）。"""
+"""Agent 流程测试：orchestrator + 任务对象 + 服务对象（全 mock，无硬件）。
+
+任务一 happy path 与「唤醒→ASR→意图→执行→完成」事件链已由 L2 联动测试覆盖
+（#697 期 2，tests/embodied_agent/e2e/test_task1_linked_flow.py）；任务二
+happy path（2 块全流程）已由 L2 联动测试同口径覆盖（#697 期 3，
+tests/embodied_agent/e2e/test_task2_linked_flow.py，引擎真值断言强于命令计数）。
+本文件保留取消/异常/停止/复位等 L2 不便触发的快速失败路径与 mock 栈专属边界
+（托盘占用/块缺失/托盘缺失/六块消歧累计）。MockAI 与 drive_orchestrator
+随期 2 收敛至 step_testkit 共享。
+"""
 
 from __future__ import annotations
 
 import asyncio
 import sys
-from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 import pytest
@@ -17,101 +25,34 @@ from embodied_agent.agent.tasks import AssemblyTaskRunner, SceneRecognitionTask
 from embodied_agent.agent.tasks.assembly_step import AssemblyStepExecutor
 from embodied_agent.agent.tasks.observation_stations import ObservationStationStore
 from embodied_agent.agent.workspace import AssemblyWorkspace
-from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult, SceneResult
+from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.config import AppConfig
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.speech.announcer import Announcer
-from embodied_agent.vision.colors import ZH_TO_EN, to_en, to_zh
 from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
 from embodied_agent.vision.service import VisionService
-from embodied_agent.vision.vm_adapter import VmDetectAdapter
+from embodied_agent.vision.vm.adapter import VmDetectAdapter
+from robot_protocol.colors import ZH_TO_EN, to_en, to_zh
 from robot_protocol.pose import RobotPose
 from robot_protocol.speed import SpeedGear
 
 # 复用 step_testkit 的共享 FakeCompensation（tests/agent 目录入 sys.path）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from step_testkit import FakeCompensation  # noqa: E402
-
-# ─── Mock 语音 ───
-
-
-class MockSpeech:
-    def __init__(self):
-        self.spoken: list[str] = []
-        self.files: list[str] = []
-        self._wakeup_cbs = []
-        self._asr_cbs = []
-
-    @property
-    def is_connected(self):
-        return True
-
-    def on_wakeup(self, cb):
-        self._wakeup_cbs.append(cb)
-
-    def on_asr_result(self, cb):
-        self._asr_cbs.append(cb)
-
-    async def speak(self, text):
-        self.spoken.append(text)
-
-    async def speak_file(self, path):
-        self.files.append(path)
-
-    async def cancel_speak(self):
-        self.cancelled = getattr(self, "cancelled", 0) + 1
-
-    async def wait_for_tts_done(self, timeout=30.0):
-        return True
-
-    async def emit_wakeup(self):
-        for cb in self._wakeup_cbs:
-            await cb()
-
-    async def emit_asr(self, text):
-        for cb in self._asr_cbs:
-            await cb(text)
-
-
-@asynccontextmanager
-async def drive_orchestrator(orchestrator):
-    """驱动主控走真实事件链：起 run() 后台任务完成回调注册后，经 MockSpeech.emit_* 触发。"""
-    run_task = asyncio.create_task(orchestrator.run())
-    await asyncio.sleep(0)  # 让 run() 先完成语音回调注册（注册后才会挂起常驻）
-    try:
-        yield
-    finally:
-        run_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await run_task
-
-
-# ─── Mock AI ───
-
-
-class MockAI:
-    model_name = "mock-model"
-
-    def __init__(self, intent="task1", assembly_tasks=None):
-        self._intent = intent
-        self._assembly_tasks = assembly_tasks or []
-
-    async def recognize_intent(self, text):
-        return IntentResult(intent=self._intent, confidence=0.9, raw_text=text)
-
-    async def analyze_scene(self, image_path):
-        return SceneResult(description="桌面上有一个红色苹果", objects=["苹果"], success=True, raw="raw-scene")
-
-    async def parse_assembly(self, image_path):
-        if not self._assembly_tasks:
-            return AssemblyResult(success=False, error="mock 无指令", raw="raw-empty")
-        return AssemblyResult(
-            tasks=self._assembly_tasks, total=len(self._assembly_tasks), success=True, raw="raw-assembly"
-        )
-
+# speech 目录入 sys.path（speech_testkit 语音替身，issue #682 收敛）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
+from speech_testkit import FakeSpeechClient  # noqa: E402
+from step_testkit import FakeCompensation, MockAI, drive_orchestrator  # noqa: E402
+from testkit_data import (  # noqa: E402
+    SCENE_OBS,
+    SOURCE_POSE,
+    TARGET_POSE,
+    TASK_CARD_OBS,
+    WAYPOINT_SOURCE_OBS,
+    WAYPOINT_TARGET_OBS,
+)
 
 # ─── Mock VM（供 VisionService） ───
 
@@ -249,14 +190,14 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
 
     waypoints = WaypointManager(str(tmp_path / "waypoints.json"))
     # 物块区/托盘区拍照位分开（区域由拍照位决定）：源区 y<0，目标区 y>0
-    waypoints.set("scene_obs", RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
-    waypoints.set("task_card_obs", RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
-    waypoints.set("source_area_obs", RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
-    waypoints.set("target_area_obs", RobotPose(x=0.3, y=0.4, z=0.15, qw=1.0))
+    waypoints.set(SCENE_OBS, SOURCE_POSE)
+    waypoints.set(TASK_CARD_OBS, SOURCE_POSE)
+    waypoints.set(WAYPOINT_SOURCE_OBS, SOURCE_POSE)
+    waypoints.set(WAYPOINT_TARGET_OBS, TARGET_POSE)
 
     backend = VmDetectAdapter(vm, config)
     robot_service = RobotService(robot_client, waypoints, config)
-    speech = MockSpeech()
+    speech = FakeSpeechClient()
     ctx = AgentContext(
         config=config,
         speech=speech,
@@ -298,20 +239,6 @@ class TestColors:
 
 
 class TestSceneTask:
-    @pytest.mark.asyncio
-    async def test_success_flow(self, tmp_path):
-        ctx, vm, robot = make_ctx(tmp_path)
-        task = SceneRecognitionTask(ctx, ctx.cancel)
-        assert await task.start() is True
-        # 播报了场景描述 + 预合成完成音
-        assert "桌面上有一个红色苹果" in ctx.speech.spoken
-        assert any("task_done.wav" in f for f in ctx.speech.files)
-        # 证据落盘：任务卡原图 + AI 原始响应 + 报告
-        evidence_files = list((tmp_path / "evidence").glob("*"))
-        assert any(f.name.startswith("taskcard1_") for f in evidence_files)
-        assert any(f.name.startswith("ai_raw_scene_") for f in evidence_files)
-        assert any(f.name.startswith("report_task1_") for f in evidence_files)
-
     @pytest.mark.asyncio
     async def test_cancel_checkpoint(self, tmp_path):
         ctx, vm, robot = make_ctx(tmp_path)
@@ -355,32 +282,6 @@ async def test_shared_step_executor_returns_the_exact_visual_selections(tmp_path
 
 class TestAssemblyTask:
     @pytest.mark.asyncio
-    async def test_full_flow(self, tmp_path):
-        tasks = [
-            AssemblyTask(seq=1, block_color="红", target_color="黄"),
-            AssemblyTask(seq=2, block_color="绿", target_color="红"),
-        ]
-        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
-        runner = AssemblyTaskRunner(ctx, ctx.cancel)
-        assert await runner.start() is True
-
-        # 总起句 + 步首预告（issue #340）：总起恰好一句含步数；每步分句恰好一次、按任务序
-        await ctx.announcer.wait_idle()
-        opening = [s for s in ctx.speech.spoken if "装配指令" in s]
-        assert opening == ["识别完成，我将执行以下装配指令，共 2 步。"]
-        previews = [s for s in ctx.speech.spoken if s.startswith("第") and "放到" in s]
-        assert previews == ["第1步，把红方块放到黄托盘上。", "第2步，把绿方块放到红托盘上。"]
-        # 两轮抓放：GRIP/RELEASE 各 2 次
-        assert robot.commands.count("GRIP") == 2
-        assert robot.commands.count("RELEASE") == 2
-        # 已放置状态（中文键）
-        assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == {"黄", "红"}
-        # 证据：指令 JSON + 报告
-        evidence_files = list((tmp_path / "evidence").glob("*"))
-        assert any(f.name.startswith("assembly_") for f in evidence_files)
-        assert any(f.name.startswith("report_task2_") for f in evidence_files)
-
-    @pytest.mark.asyncio
     async def test_occupied_tray_skipped(self, tmp_path):
         """目标托盘已被占用（前面指令放过）→ 跳过，该条不发抓取命令。"""
         tasks = [
@@ -410,7 +311,7 @@ class TestAssemblyTask:
         no_block_vm = NoBlockVm()
         no_block_vm._image_path = vm._image_path
         ctx.vision = VisionService(no_block_vm, VmDetectAdapter(no_block_vm, ctx.config))
-        robot._vm = no_block_vm  # 区域翻转同步到新 VM
+        robot._vm = no_block_vm  # 区域翻转同步到新 VM（替身私有属性，非生产 `._`，#685 豁免登记）
         runner = AssemblyTaskRunner(ctx, ctx.cancel)
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
@@ -432,7 +333,7 @@ class TestAssemblyTask:
         no_tray_vm = NoTrayVm()
         no_tray_vm._image_path = vm._image_path
         ctx.vision = VisionService(no_tray_vm, VmDetectAdapter(no_tray_vm, ctx.config))
-        robot._vm = no_tray_vm
+        robot._vm = no_tray_vm  # 替身私有属性，非生产 `._`，#685 豁免登记
         runner = AssemblyTaskRunner(ctx, ctx.cancel)
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
@@ -479,7 +380,7 @@ class TestAssemblyTask:
         six_vm = SixBlockVm()
         six_vm._image_path = vm._image_path
         ctx.vision = VisionService(six_vm, VmDetectAdapter(six_vm, ctx.config))
-        robot._vm = six_vm  # release() 时同步 tray_covered 状态
+        robot._vm = six_vm  # release() 时同步 tray_covered 状态（替身私有属性，非生产 `._`，#685 豁免登记）
 
         runner = AssemblyTaskRunner(ctx, ctx.cancel)
         assert await runner.start() is True
@@ -551,7 +452,7 @@ class TestDisambiguation:
         two_red_vm = TwoRedVm()
         ctx.vision = VisionService(two_red_vm, VmDetectAdapter(two_red_vm, ctx.config))
         result = await ctx.vision.find_tray_detailed(
-            "红", pose, waypoint="target_area_obs", exclude_near=list(ctx.workspace.placed_exclusions())
+            "红", pose, waypoint=WAYPOINT_TARGET_OBS, exclude_near=list(ctx.workspace.placed_exclusions())
         )
         found = result.selected
         assert found is not None
@@ -564,29 +465,15 @@ class TestDisambiguation:
         pose = RobotPose(x=0.3, y=-0.2, z=0.15)
         vm.region = "tray"
         vm.tray_covered = True
-        assert await ctx.vision.confirm_placed("黄", pose, waypoint="target_area_obs") is True
+        assert await ctx.vision.confirm_placed("黄", pose, waypoint=WAYPOINT_TARGET_OBS) is True
         vm.tray_covered = False
-        assert await ctx.vision.confirm_placed("黄", pose, waypoint="target_area_obs") is False
+        assert await ctx.vision.confirm_placed("黄", pose, waypoint=WAYPOINT_TARGET_OBS) is False
 
 
 # ─── Orchestrator ───
 
 
 class TestOrchestrator:
-    @pytest.mark.asyncio
-    async def test_intent_to_task1(self, tmp_path):
-        """唤醒 → ASR → 意图 task1 → 任务执行完成 → 回 IDLE。"""
-        ctx, vm, robot = make_ctx(tmp_path, intent="task1")
-        orch = AgentOrchestrator(ctx)
-        async with drive_orchestrator(orch):
-            await ctx.speech.emit_wakeup()
-            assert orch.state == AgentState.WAITING
-            await ctx.speech.emit_asr("启动场景识别")
-            assert orch._current_task is not None
-            await orch._current_task
-            assert "task1" in orch._done
-            assert orch.state == AgentState.IDLE
-
     @pytest.mark.asyncio
     async def test_unknown_intent(self, tmp_path):
         ctx, vm, robot = make_ctx(tmp_path, intent="unknown")
@@ -656,7 +543,7 @@ class TestOrchestrator:
         async with drive_orchestrator(orch):
             await ctx.speech.emit_asr("启动场景识别")
             assert orch.state == AgentState.IDLE
-            assert orch._current_task is None
+            assert orch.current_task is None
 
     @pytest.mark.asyncio
     async def test_wakeup_after_all_done_starts_new_round(self, tmp_path):
@@ -664,14 +551,15 @@ class TestOrchestrator:
         ctx, vm, robot = make_ctx(tmp_path, intent="task1")
         orch = AgentOrchestrator(ctx)
         orch.state = AgentState.ALL_DONE
-        orch._done.update(("task1", "task2"))
+        orch.mark_task_done("task1")
+        orch.mark_task_done("task2")
         ctx.workspace.record_placement("red", "yellow", (0.0, 0.0), confirmed=True)
 
         async with drive_orchestrator(orch):
             await ctx.speech.emit_wakeup()
 
             assert orch.state == AgentState.WAITING
-            assert not orch._done
+            assert not orch.completed_tasks
             assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == set()
 
     @pytest.mark.asyncio
@@ -679,13 +567,13 @@ class TestOrchestrator:
         """WAITING 下语音"复位"：机器人复位 + 状态复位 + 播报 + 回 IDLE。"""
         ctx, vm, robot = make_ctx(tmp_path, intent="reset")
         orch = AgentOrchestrator(ctx)
-        orch._done.add("task1")
+        orch.mark_task_done("task1")
         async with drive_orchestrator(orch):
             await ctx.speech.emit_wakeup()
             await ctx.speech.emit_asr("复位")
 
             assert "MOVEJ" in robot.commands
-            assert not orch._done
+            assert not orch.completed_tasks
             assert orch.state == AgentState.IDLE
             assert any("已复位" in s for s in ctx.speech.spoken)
 
@@ -704,7 +592,7 @@ class TestOrchestrator:
             await ctx.speech.emit_asr("重置")
             assert orch.state == AgentState.IDLE
             # 复位路径打断播报（issue #340）：清未播队列 + 掐在途
-            assert getattr(ctx.speech, "cancelled", 0) >= 1
+            assert ctx.speech.cancel_count >= 1
 
     @pytest.mark.asyncio
     async def test_task_exception_speaks_error_and_recovers(self, tmp_path):
@@ -720,12 +608,12 @@ class TestOrchestrator:
         async with drive_orchestrator(orch):
             await ctx.speech.emit_wakeup()
             await ctx.speech.emit_asr("启动场景识别")
-            await orch._current_task
+            await orch.current_task
 
             assert any("任务执行出错" in s for s in ctx.speech.spoken)
             assert "MOVEJ" in robot.commands
             assert orch.state == AgentState.IDLE
-            assert orch._current_task is None
+            assert orch.current_task is None
 
     @pytest.mark.asyncio
     async def test_task_exception_speak_failure_does_not_block_recovery(self, tmp_path):
@@ -736,7 +624,7 @@ class TestOrchestrator:
             async def analyze_scene(self, image_path):
                 raise TimeoutError("AI 调用超时")
 
-        class MuteSpeech(MockSpeech):
+        class MuteSpeech(FakeSpeechClient):
             async def speak(self, text):
                 raise ConnectionError("语音服务离线")
 
@@ -746,11 +634,11 @@ class TestOrchestrator:
         async with drive_orchestrator(orch):
             await ctx.speech.emit_wakeup()
             await ctx.speech.emit_asr("启动场景识别")
-            await orch._current_task
+            await orch.current_task
 
             assert "MOVEJ" in robot.commands
             assert orch.state == AgentState.IDLE
-            assert orch._current_task is None
+            assert orch.current_task is None
 
 
 class TestFuzzyStopPriority:

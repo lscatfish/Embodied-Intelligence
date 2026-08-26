@@ -95,19 +95,20 @@ export const api = {
   removeSubStation: (name) => request('DELETE', `/observation-stations/sub/${name}`),
   calibDetect: (waypoint, color, layer = null, purpose = null) => request('POST', '/calibration/detect', { waypoint, color, layer, purpose }),
   placementCorrectionStatus: () => request('GET', '/placement-correction'),
+  placementCorrectionSession: () => request('GET', '/placement-correction/session'),
   placementCorrectionSettings: (approachMarginMm) => request('PUT', '/placement-correction/settings', { approach_margin_mm: approachMarginMm }),
   placementCorrectionStart: (blockColor, trayColor, sceneConfirmed) => request('POST', '/placement-correction/session/start', {
     block_color: blockColor,
     tray_color: trayColor,
     scene_confirmed: sceneConfirmed,
   }),
-  placementCorrectionJog: (axis, direction, translationStepMm, rotationStepDeg) => request('POST', '/placement-correction/session/jog', {
-    axis,
-    direction,
-    translation_step_mm: translationStepMm,
-    rotation_step_deg: rotationStepDeg,
-  }),
-  placementCorrectionConfirm: () => request('POST', '/placement-correction/session/confirm'),
+  // 旧 session/jog 旁路封装已删（issue #667 期 4c）：manual 步点动走统一端点 motionJog
+  // 通用序列步骤端点（issue #672 期 3）：manual 步无载荷 confirm 即落样本完成
+  placementCorrectionStepPrepare: (stepId, payload = {}) =>
+    request('POST', `/placement-correction/session/step/${stepId}/prepare`, payload),
+  placementCorrectionStepConfirm: (stepId, payload = {}) =>
+    request('POST', `/placement-correction/session/step/${stepId}/confirm`, payload),
+  placementCorrectionStepSkip: (stepId) => request('POST', `/placement-correction/session/step/${stepId}/skip`),
   placementCorrectionCancel: () => request('POST', '/placement-correction/session/cancel'),
   placementCorrectionContinue: () => request('POST', '/placement-correction/session/continue'),
   placementCorrectionEnd: (recoveryConfirmed = false) => request('POST', '/placement-correction/session/end', { recovery_confirmed: recoveryConfirmed }),
@@ -126,61 +127,93 @@ export const api = {
   // flags: { xy_active?, yaw_active? }（issue #272 通道级启停；v6 起单层共享 yaw，ADR 0013）
   placementCompensationLayers: (flags) => request('PUT', '/placement-compensation/layers', flags),
   placementCompensationResetExperience: () => request('POST', '/placement-compensation/experience/reset'),
-  // 吸盘垂直度标定（issue #268/#254）
+  // 吸盘垂直度标定（issue #268/#254；#672 期 3 序列引擎形态）
   verticalityStatus: () => request('GET', '/verticality'),
+  verticalitySession: () => request('GET', '/verticality/session'),
   verticalityStart: (sceneConfirmed) => request('POST', '/verticality/session/start', { scene_confirmed: sceneConfirmed }),
-  verticalityJog: (axis, direction, rotationStepDeg) => request('POST', '/verticality/session/jog', {
-    axis, direction, rotation_step_deg: rotationStepDeg,
-  }),
-  verticalityConfirm: () => request('POST', '/verticality/session/confirm'),
-  // 工具尖点标定（issue #291）：零自动运动，一切移动都是用户逐次确认的单步点动
-  verticalityTipStart: (sceneConfirmed) => request('POST', '/verticality/session/tip/start', { scene_confirmed: sceneConfirmed }),
-  verticalityTipJog: (axis, direction, translationStepMm, rotationStepDeg) => request('POST', '/verticality/session/tip/jog', {
-    axis, direction, translation_step_mm: translationStepMm, rotation_step_deg: rotationStepDeg,
-  }),
-  verticalityTipPress: () => request('POST', '/verticality/session/tip/press'),
-  verticalityTipConfirm: () => request('POST', '/verticality/session/tip/confirm'),
+  // 旧 session/jog 旁路封装已删（issue #667 期 4c）：jogging 步点动走统一端点 motionJog
+  // 通用序列步骤端点（issue #672 期 3）：jogging 步无载荷 confirm 即解算落盘
+  verticalityStepPrepare: (stepId, payload = {}) =>
+    request('POST', `/verticality/session/step/${stepId}/prepare`, payload),
+  verticalityStepConfirm: (stepId, payload = {}) =>
+    request('POST', `/verticality/session/step/${stepId}/confirm`, payload),
+  verticalityStepSkip: (stepId) => request('POST', `/verticality/session/step/${stepId}/skip`),
+  verticalityDeleteCorrection: () => request('DELETE', '/verticality/correction?confirmed=true'),
   verticalityCancel: () => request('POST', '/verticality/session/cancel'),
   verticalityEnd: () => request('POST', '/verticality/session/end'),
   verticalityResolveRecovery: () => request('POST', '/verticality/session/resolve-recovery'),
   // 机械臂手动调试（issue #67）
   debugArmPose: (options = {}) => request('GET', '/debug/arm/pose', null, options),
   debugArmStatus: (options = {}) => request('GET', '/debug/arm/status', null, options),
-  debugArmJog: (axis, dir, step) => request('POST', '/debug/arm/jog', { axis, dir, step }),
   debugArmGoto: (name) => request('POST', '/debug/arm/goto', { name }),
   debugArmSave: (name) => request('POST', '/debug/arm/save', { name }),
   debugArmGetLimits: () => request('GET', '/debug/arm/limits'),
   debugArmSetLimits: (data) => request('POST', '/debug/arm/limits', data),
   debugArmGotoPose: (data) => request('POST', '/debug/arm/goto_pose', data),
   debugArmCommand: (command) => request('POST', '/debug/arm/command', { command }),
-  // 九点标定（Homography，多层标定层）
+  // 统一运动控制（issue #667 期 4 终态）：模块激活互斥与统一点动——全部面板
+  // （debug 页 + 各会话页）带 module 走统一点动；旧 /debug/arm/jog 已删（4c）
+  // holder = 轮询者模块 ID（心跳带身份，issue #667 期 4c 评审修复）：仅轮询者
+  // = debug 且 debug 为当前持有者时后端续租；其他模块轮询只读不续
+  motionActive: (holder, options = {}) =>
+    request('GET', `/motion/active?holder=${encodeURIComponent(holder)}`, null, options),
+  // 离散步长档位表（issue #704 单源）：后端 *_STEPS_* 常量唯一事实来源，
+  // 面板步长下拉经此获取（改档不再双端同步）
+  motionStepOptions: () => request('GET', '/motion/step-options'),
+  motionActivate: (module, force = false) => request('POST', '/motion/activate', { module, force }),
+  motionDeactivate: (module) => request('POST', '/motion/deactivate', { module }),
+  motionJog: (module, axis, direction, translationStepMm, rotationStepDeg) =>
+    request('POST', '/motion/jog', {
+      module,
+      axis,
+      direction,
+      translation_step_mm: translationStepMm,
+      rotation_step_deg: rotationStepDeg,
+    }),
+  // 九点标定（Homography，全局相机模型）；gridStepMm=null = 步长自动反算铺满视野（issue #734）
   homographyStatus: () => request('GET', '/calibration/homography/status'),
-  homographyLayers: (waypoint) => request('GET', '/calibration/homography/layers?waypoint=' + encodeURIComponent(waypoint)),
-  homographySetDefault: (waypoint, layer, purpose = null, force = false) => request('POST', '/calibration/homography/layers/default', { waypoint, layer, purpose, force }),
-  homographyDeleteLayer: (waypoint, layer, purpose = null) =>
-    request('DELETE', `/calibration/homography/layers/${encodeURIComponent(waypoint)}/${encodeURIComponent(layer)}` + (purpose ? `?purpose=${encodeURIComponent(purpose)}` : '')),
   homographySession: () => request('GET', '/calibration/homography/session'),
   homographyShapes: () => request('GET', '/calibration/homography/shapes'),
-  // 建层标定目标下拉（issue #159）：无用途观察位标准入口 + 用途层入口，选项后端下发
-  homographyTargets: () => request('GET', '/calibration/homography/targets'),
-  homographyStart: ({ waypoint, layerName, color = 'RED', gridStepMm = 40, shape = 'grid3x3', force = false, purpose = null }) =>
+  homographyStart: ({ waypoint = 'target_area_obs', color = 'RED', gridStepMm = null, gridStepYm = null, shape = 'grid3x3', force = false }) =>
     request('POST', '/calibration/homography/start', {
       waypoint,
-      layer_name: layerName,
+      color,
+      grid_step_mm: gridStepMm,
+      grid_step_y_mm: gridStepYm,
+      shape,
+      force,
+    }),
+  // 通用序列步骤端点（issue #672 期 3；#734 序列 = tip/locate/sweep/review）：
+  // payload 按步骤语义（tip {"side"}、sweep/review {"index"}、locate 无载荷）
+  homographyStepPrepare: (stepId, payload = {}) =>
+    request('POST', `/calibration/homography/step/${stepId}/prepare`, payload),
+  homographyStepConfirm: (stepId, payload = {}) =>
+    request('POST', `/calibration/homography/step/${stepId}/confirm`, payload),
+  homographyStepSkip: (stepId) => request('POST', `/calibration/homography/step/${stepId}/skip`),
+  // 旧会话内 jog 封装（homographyJog/homographyJogSteps）已随内嵌 jog 排退役删除
+  // （issue #667 期 4b：jog 走统一端点 motionJog；后端旁路端点保留至 4c 删除）
+  homographyCancel: () => request('POST', '/calibration/homography/cancel'),
+  homographyExclude: (index) => request('POST', '/calibration/homography/exclude', { index }),
+  homographyDeleteModel: () => request('DELETE', '/calibration/homography/model'),
+  // 平面标定（模块 2，issue #649；#672 期 3 序列引擎形态：slot 盘面步 → table 台面步）
+  planeSession: () => request('GET', '/calibration/plane/session'),
+  planeStart: ({ color = 'RED', gridStepMm = 40, shape = 'grid3x3', force = false }) =>
+    request('POST', '/calibration/plane/start', {
       color,
       grid_step_mm: gridStepMm,
       shape,
       force,
-      purpose,
     }),
-  homographyAnchor: () => request('POST', '/calibration/homography/anchor'),
-  homographySweep: (index = null) =>
-    request('POST', '/calibration/homography/sweep', index === null ? {} : { index }),
-  homographyCancel: () => request('POST', '/calibration/homography/cancel'),
-  homographyExclude: (index) => request('POST', '/calibration/homography/exclude', { index }),
-  homographyFinish: (anchorZ = null) =>
-    request('POST', '/calibration/homography/finish', anchorZ === null ? {} : { anchor_z: anchorZ }),
-  homographyDelete: (waypoint) => request('DELETE', `/calibration/homography/${waypoint}`),
+  // 通用序列步骤端点（issue #672 期 3）：载荷按子动作语义（touch/capture/grid_sweep，
+  // grid_sweep 可带 index；缺省载荷 = 阶段完成确认）
+  planeStepPrepare: (stepId, payload = {}) =>
+    request('POST', `/calibration/plane/step/${stepId}/prepare`, payload),
+  planeStepConfirm: (stepId, payload = {}) =>
+    request('POST', `/calibration/plane/step/${stepId}/confirm`, payload),
+  planeStepSkip: (stepId) => request('POST', `/calibration/plane/step/${stepId}/skip`),
+  // 旧会话内 jog 封装（planeJog/planeJogSteps）已随内嵌 jog 排退役删除
+  // （issue #667 期 4b：jog 走统一端点 motionJog；后端旁路端点保留至 4c 删除）
+  planeCancel: () => request('POST', '/calibration/plane/cancel'),
   // 颜色标定（按观察位 HSV 档案）
   colorCalibCapture: (waypoint) => request('POST', '/calibration/color/capture', { waypoint }),
   colorCalibSample: (data) => request('POST', '/calibration/color/sample', data),

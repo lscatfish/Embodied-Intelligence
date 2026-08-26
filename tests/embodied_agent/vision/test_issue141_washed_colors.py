@@ -18,13 +18,19 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from color_testkit import EN_GREEN, EN_YELLOW  # noqa: E402
+
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore, sample_color_region  # noqa: E402
 from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
 from embodied_agent.vision.opencv.lighting import boost_saturation_if_washed  # noqa: E402
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ISSUE_IMG = _REPO_ROOT / "tests/embodied_agent/data/issue141/00_20260731122432932.jpg"
 
+# skipif 登记（#686，数据集类）：守卫条件 = issue141 现场照片存在；依赖资源 =
+# tests/embodied_agent/data/issue141（issue #141 洗白误检问题的现场复现物证，
+# git 跟踪）。数据退役时本文件同批删除。
 pytestmark = pytest.mark.skipif(not _ISSUE_IMG.exists(), reason="issue141 测试图缺失")
 
 # 图上两个绿色目标（原图坐标）：左下绿色物块、上方中间暗绿托盘
@@ -64,12 +70,12 @@ class TestWashedColorCalibration:
         三通道联合约束下 S 通道失守是安全的（issue #141 实测结论）。
         """
         store = ColorProfileStore(base_dir=tmp_path)
-        store.add_sample("source_area_obs", "GREEN", sample_color_region(issue_image, rect=_TRAY_RECT))
-        store.add_sample("source_area_obs", "GREEN", sample_color_region(issue_image, rect=_CUBE_RECT))
-        profile = store.profile_for("source_area_obs", "GREEN")
+        store.add_sample(SOURCE_AREA_OBS, EN_GREEN, sample_color_region(issue_image, rect=_TRAY_RECT))
+        store.add_sample(SOURCE_AREA_OBS, EN_GREEN, sample_color_region(issue_image, rect=_CUBE_RECT))
+        profile = store.profile_for(SOURCE_AREA_OBS, EN_GREEN)
         assert profile is not None
 
-        detections = ColorDetector().detect(issue_image, "GREEN", profile=profile)
+        detections = ColorDetector().detect(issue_image, EN_GREEN, profile=profile)
         assert _has_hit(detections, _CUBE_CENTER), "绿物块未命中"
         assert _has_hit(detections, _TRAY_CENTER), "绿托盘未命中"
         assert len(detections) == 2, f"出现误检: {[(d['center_u'], d['center_v']) for d in detections]}"
@@ -78,13 +84,13 @@ class TestWashedColorCalibration:
 class TestWashedDefaultPathBoost:
     def test_default_thresholds_hit_both_greens(self, issue_image):
         """默认阈值路径（自适应 S 增强）：洗白图上双绿命中，候选召回不再漏托盘。"""
-        detections = ColorDetector().detect(issue_image, "GREEN")
+        detections = ColorDetector().detect(issue_image, EN_GREEN)
         assert _has_hit(detections, _CUBE_CENTER), "默认路径绿物块未命中"
         assert _has_hit(detections, _TRAY_CENTER), "默认路径绿托盘未命中（增强/闭运算未生效）"
 
     def test_yellow_not_absorbed_by_orange(self, issue_image):
         """橙黄边界修正：黄物块（实测 H=25）能被 YELLOW 检出（修复前被 ORANGE 吞掉）。"""
-        yellow = ColorDetector().detect(issue_image, "YELLOW")
+        yellow = ColorDetector().detect(issue_image, EN_YELLOW)
         assert any(abs(d["center_u"] - 2442) <= 60 and abs(d["center_v"] - 1444) <= 60 for d in yellow)
 
     def test_boost_only_on_washed_images(self, issue_image):

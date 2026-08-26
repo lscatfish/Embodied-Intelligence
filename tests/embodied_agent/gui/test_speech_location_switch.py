@@ -13,7 +13,7 @@ import pytest
 
 from embodied_agent.config import AppConfig
 from embodied_agent.config_committer import ConfigPatchError
-from embodied_agent.gui.ops.speech_location import (
+from embodied_agent.gui.ops.speech.location import (
     PACKAGE_SERVICE_NAMES,
     PEER_PACKAGES,
     InferenceLocationSwitcher,
@@ -22,7 +22,7 @@ from embodied_agent.gui.ops.speech_location import (
     peer_service_name_for_package,
     service_name_for_package,
 )
-from embodied_agent.speech.endpoints import SpeechEndpoints
+from embodied_agent.net.speech_endpoints import SpeechEndpoints
 from embodied_agent.speech.health_probe import SpeechHealth
 
 
@@ -258,7 +258,7 @@ class TestMappingTables:
 
     def test_package_to_service_name_matches_deployers(self):
         from embodied_agent.gui.ops.eai_deploy import SERVICE_NAME as BRIDGE_SERVICE_NAME
-        from embodied_agent.gui.ops.speech_box_deploy import SERVICE_NAME as SPEECH_SERVICE_NAME
+        from embodied_agent.gui.ops.speech.box_deploy import SERVICE_NAME as SPEECH_SERVICE_NAME
 
         assert service_name_for_package("bridge") == BRIDGE_SERVICE_NAME == "eai-bridge.service"
         assert service_name_for_package("speech") == SPEECH_SERVICE_NAME == "eai-speech.service"

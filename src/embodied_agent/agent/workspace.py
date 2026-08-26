@@ -11,7 +11,7 @@
    写盘失败两边一致停在旧世界,返回 False 由调用方走中止路径(无半同步)。
 
 行为语义与原 WorldState/BoardPoseFollower 逐条对应(B 路线:重构不改行为)。
-VisionService 只观测、不持有本状态;calibration/board_pose.py 保持内部纯数学 seam。
+VisionService 只观测、不持有本状态;calibration/board/pose.py 保持内部纯数学 seam。
 """
 
 from __future__ import annotations
@@ -22,17 +22,17 @@ from dataclasses import dataclass
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Literal
 
-from embodied_agent.calibration.board_pose import (
+from embodied_agent.calibration.board.pose import (
     BoardTransform,
     SlotObservation,
     estimate_board_transform,
 )
-from embodied_agent.robot.placement_math import wrap_yaw_deviation_deg
-from embodied_agent.vision.colors import to_en
 from embodied_agent.vision.models import TrayObject
+from robot_protocol.placement_math import wrap_yaw_deviation_deg
+from robot_protocol.workspace_keys import constellation_key as _constellation_key
 
 if TYPE_CHECKING:
-    from embodied_agent.calibration.compensation_session import PlacementCompensationService
+    from embodied_agent.calibration.compensation.session import PlacementCompensationService
 
 # 位置偏离触发阈值(米):沿用 #272 warning 阈值——槽位间距约 85mm,25mm 远在
 # 半间距之下、检测噪声之上
@@ -44,8 +44,6 @@ _FOLLOW_SELECT_TOLERANCE_M = 0.02
 # 跟随显著性门槛:低于它的 M 视为检测噪声,不写补偿/审计(先验已足够准)
 _FOLLOW_SIGNIFICANT_M = 0.025
 _FOLLOW_SIGNIFICANT_DEG = 3.0
-
-_KIND_PREFIX = {"block": "B", "tray": "T"}
 
 
 @dataclass(frozen=True)
@@ -67,9 +65,10 @@ class WorkspaceObject:
     def constellation_key(self) -> str:
         """英文缝键("T_RED" 式):建图内存键与 constellation/补偿路由/样本落盘跨层契约的唯一生产者(issue #390)。
 
-        颜色经 to_en 归一(中/英输入均可,输出逐位稳定);中文只留在展示/语音层。
+        公式已下沉 robot_protocol.workspace_keys(issue #678:calibration 侧消费不再
+        反向依赖 agent);颜色经 to_en 归一(中/英输入均可,输出逐位稳定),中文只留在展示/语音层。
         """
-        return f"{_KIND_PREFIX[self.kind]}_{to_en(self.color)}"
+        return _constellation_key(self.kind, self.color)
 
 
 class BoardFollowAction(str, Enum):

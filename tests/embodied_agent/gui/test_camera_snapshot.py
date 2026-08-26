@@ -8,25 +8,13 @@ from __future__ import annotations
 import asyncio
 import shutil
 import threading
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from embodied_agent.calibration.homography_catalog import HomographyCatalog
-from embodied_agent.config import AppConfig
-from embodied_agent.gui.routes import create_router
 from embodied_agent.vision.service import VisionService
-
-
-def _make_config(image_dir) -> AppConfig:
-    return AppConfig(
-        _env_file=None,
-        log_dir=str(image_dir / "logs"),
-        image_dir=str(image_dir),
-        waypoint_file=str(image_dir / "waypoints.json"),
-    )
 
 
 class TestCapturePreview:
@@ -123,16 +111,16 @@ class TestCapturePreview:
         assert not (tmp_path / "_preview.jpeg").exists()
 
 
-@pytest.fixture(scope="module")
-def client(tmp_path_factory):
-    # create_router 往模块级 router 上注册处理器：只能调一次（调多次会残留
-    # 旧 config 闭包，先注册的处理器遮蔽后注册的）
-    image_dir = tmp_path_factory.mktemp("images")
-    config = _make_config(image_dir)
+@pytest.fixture
+def client(config, make_app):
+    """路由接缝：mock gui（无 orchestrator），装配走 conftest 工厂（issue #683）。
+
+    旧版 module 作用域 + 「create_router 只能调一次」注释已过时——create_router
+    现每次调用新建 APIRouter，function 作用域逐测试隔离更干净。
+    """
     gui = MagicMock()
-    app = FastAPI()
-    app.include_router(create_router(gui, config, catalog=HomographyCatalog(tmp_path_factory.mktemp("homography"))))
-    return TestClient(app), gui, image_dir
+    app = make_app(gui, config)
+    return TestClient(app), gui, Path(config.image_dir)
 
 
 class TestCameraSnapshotRoute:

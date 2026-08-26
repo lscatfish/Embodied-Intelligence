@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -39,11 +39,11 @@ def _make_response(content: str | None) -> _MockResponse:
 
 
 def _make_client() -> tuple[AIClient, AsyncMock]:
-    """创建 AIClient 并替换内部 _client 为 mock，返回 (ai_client, mock_create)。"""
-    with patch("embodied_agent.ai.client.AsyncOpenAI"):
-        client = AIClient(base_url="http://localhost:1234/v1", model="test-model")
+    """创建 AIClient 并注入 mock 推理客户端，返回 (ai_client, mock_create)。"""
     mock_create = AsyncMock()
-    client._client.chat.completions.create = mock_create
+    inference_client = MagicMock()
+    inference_client.chat.completions.create = mock_create
+    client = AIClient(base_url="http://localhost:1234/v1", model="test-model", inference_client=inference_client)
     return client, mock_create
 
 
@@ -154,7 +154,7 @@ class TestParseAssembly:
             }
         )
 
-        result = AIClient._parse_assembly_json(content)
+        result = AIClient.parse_assembly_json(content)
 
         assert result.success is True
         assert result.total == 2

@@ -11,17 +11,19 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections.abc import Awaitable, Callable
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from embodied_agent.gui.ops import env_file, host_info, speech_box_env
+from embodied_agent.gui.ops import env_file, host_info
 from embodied_agent.gui.ops.eai_deploy import SERVICE_NAME as BRIDGE_SERVICE_NAME
 from embodied_agent.gui.ops.eai_deploy import EaiBoxDeployer
-from embodied_agent.gui.ops.speech_box_deploy import SERVICE_NAME as SPEECH_SERVICE_NAME
-from embodied_agent.gui.ops.speech_box_deploy import SpeechBoxDeployer
-from embodied_agent.gui.ops.speech_location import (
+from embodied_agent.gui.ops.speech import box_env
+from embodied_agent.gui.ops.speech.box_deploy import SERVICE_NAME as SPEECH_SERVICE_NAME
+from embodied_agent.gui.ops.speech.box_deploy import SpeechBoxDeployer
+from embodied_agent.gui.ops.speech.location import (
     package_for_location,
     peer_service_name_for_package,
     service_name_for_package,
@@ -43,7 +45,7 @@ class EaiBoxEnvUpdateRequest(BaseModel):
     data: dict[str, str]
 
 
-# package ↔ 服务名、location ↔ package 的唯一登记处：gui/ops/speech_location.py（issue #410）
+# package ↔ 服务名、location ↔ package 的唯一登记处：gui/ops/speech/location.py（issue #410）
 
 
 def _systemctl(action: str, service: str) -> str:
@@ -124,13 +126,22 @@ def _ssh_run(ip: str, user: str, password: str, command: str, timeout: float = 1
         client.close()
 
 
-async def _ssh(ip: str, user: str, password: str, command: str, timeout: float = 10.0) -> tuple[bool, str]:
-    """异步执行 SSH 命令，避免阻塞事件循环。"""
+async def ssh(ip: str, user: str, password: str, command: str, timeout: float = 10.0) -> tuple[bool, str]:
+    """异步执行 SSH 命令，避免阻塞事件循环——生产默认执行器。
+
+    底层实现 _ssh_run 走 paramiko（密码认证，阻塞，线程化调用）；本函数是生产
+    组合根（cli.py）装配进 create_eai_router 的默认 callable，测试经构造注入替换
+    （issue #789，取代模块级 patch seam）。
+    """
     return await asyncio.to_thread(_ssh_run, ip, user, password, command, timeout)
 
 
-def create_eai_router(gui: GuiServer) -> APIRouter:
-    """创建 EAI_BOX 与主机网络路由。"""
+def create_eai_router(gui: GuiServer, *, ssh: Callable[..., Awaitable[tuple[bool, str]]]) -> APIRouter:
+    """创建 EAI_BOX 与主机网络路由。
+
+    ssh（远端命令执行 callable，issue #789）：必填构造注入——生产由 cli.py 装配
+    默认执行器（api/eai.py::ssh），测试注入 fake 隔离网络。
+    """
     router = APIRouter()
     # 单次部署会话状态（同一时刻只允许一个部署任务）
     deploy_state: dict = {"running": False, "deployer": None, "result": None}
@@ -149,12 +160,12 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
 
     @router.get("/eai_box/speech_env")
     async def eai_box_speech_env():
-        return {"ok": True, "data": speech_box_env.read_speech_box_env()}
+        return {"ok": True, "data": box_env.read_speech_box_env()}
 
     @router.post("/eai_box/speech_env")
     async def eai_box_speech_env_update(req: EaiBoxEnvUpdateRequest):
         try:
-            speech_box_env.update_speech_box_env(req.data)
+            box_env.update_speech_box_env(req.data)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True}
@@ -166,7 +177,7 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
     @router.post("/eai_box/test")
     async def eai_box_test(req: EaiBoxRequest):
         try:
-            ok, out = await _ssh(req.ip, req.user, req.password, "echo ok", timeout=8)
+            ok, out = await ssh(req.ip, req.user, req.password, "echo ok", timeout=8)
             return {"ok": ok and "ok" in out, "msg": "连接成功" if ok else f"连接失败: {out}"}
         except Exception as exc:
             return {"ok": False, "msg": f"连接失败: {exc}"}
@@ -220,7 +231,7 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
             f"{_service_state_probe()}"
         )
         try:
-            _, out = await _ssh(req.ip, req.user, req.password, command, timeout=20)
+            _, out = await ssh(req.ip, req.user, req.password, command, timeout=20)
             runtime = _runtime_service_payload(out)
             selected_active = runtime["services"][req.package]["active"] is True
             peer_active = runtime["services"]["bridge" if req.package == "speech" else "speech"]["active"] is True
@@ -240,7 +251,7 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
     async def eai_box_stop(req: EaiBoxRequest):
         command = f"{_systemctl('disable --now', service_name_for_package(req.package))}; {_service_state_probe()}"
         try:
-            _, out = await _ssh(req.ip, req.user, req.password, command, timeout=20)
+            _, out = await ssh(req.ip, req.user, req.password, command, timeout=20)
             runtime = _runtime_service_payload(out)
             ok = runtime["services"][req.package]["active"] is False
             return {"ok": ok, "msg": "已停止" if ok else f"停止失败: {out}", **runtime}
@@ -251,7 +262,7 @@ def create_eai_router(gui: GuiServer) -> APIRouter:
     async def eai_box_status(req: EaiBoxRequest):
         command = _service_state_probe()
         try:
-            _, out = await _ssh(req.ip, req.user, req.password, command, timeout=10)
+            _, out = await ssh(req.ip, req.user, req.password, command, timeout=10)
             runtime = _runtime_service_payload(out)
             selected_active = runtime["services"][req.package]["active"]
             # 兼容旧测试替身及旧 SSH 输出；真实探针始终带完整标记。

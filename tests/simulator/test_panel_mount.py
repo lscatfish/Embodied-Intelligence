@@ -3,7 +3,8 @@
 FastAPI TestClient 直测 create_panel_app：GET/POST /api/toolhead/mount（相机字段直写 +
 吸盘 rematerialize 重建引擎场景——吸嘴尖/安装几何随新参数变化、相机参数视图回显）、
 保存写回 simulator.yaml（ruamel round-trip 保留注释/格式）、重置为文件值、运动中拒调
-409、非法吸盘倾角 422。save/reload 端点经 monkeypatch 把文件路径引到 tmp_path，绝不
+409（真实在途运动 move_to + busy + stop 驱动，与 test_panel_layouts 同手法）、非法吸盘
+倾角 422。save/reload 端点经 monkeypatch 把文件路径引到 tmp_path，绝不
 触碰仓库根真实 simulator.yaml。TCP 协议零改动（既有 test_robot_server 兜底）。
 """
 
@@ -14,10 +15,11 @@ from functools import partial
 
 import pytest
 from fastapi.testclient import TestClient
+from render_testkit import FakeJpegRenderer
 
+from robot_protocol.pose import RobotPose
 from simulator.config.mount import ToolheadMount, load_toolhead_mount, save_toolhead_mount
 from simulator.motion.motion_executor import MotionExecutor
-from simulator.render.renderer import PinholeRenderer
 from simulator.web.app import create_panel_app
 from simulator.world.layout import default_world
 
@@ -44,7 +46,7 @@ def rig():
     """面板 + 注入同一 MotionExecutor（time_scale 加速，测试快跑）。"""
     world = default_world(seed=42)
     executor = MotionExecutor(world, time_scale=100.0)
-    app = create_panel_app(world, PinholeRenderer(seed=1), executor=executor)
+    app = create_panel_app(world, FakeJpegRenderer(), executor=executor)
     return world, executor, TestClient(app)
 
 
@@ -148,20 +150,27 @@ def test_adjust_invalid_suction_tilt_422(rig) -> None:
 # ---------- 运动中拒调（MotionExecutor.busy → 409） ----------
 
 
-def test_adjust_and_reload_rejected_while_motion_busy(rig) -> None:
-    """运动中拒调：MotionExecutor.busy（运动锁占用中 = 插值循环正在写引擎）时，
-    调参/重置端点返 409；保存（只写文件不碰引擎）不受限。"""
-    _world, executor, client = rig
+def test_adjust_and_reload_rejected_while_motion_busy(wait_until) -> None:
+    """运动中拒调：真实在途运动（move_to + busy + stop）时，调参/重置端点返 409；
+    保存（只写文件不碰引擎）不受限。"""
+    world = default_world(seed=42)
+    executor = MotionExecutor(world, time_scale=1.0)
+    client = TestClient(create_panel_app(world, FakeJpegRenderer(), executor=executor))
 
     async def _run() -> None:
-        # 白盒：直接占用运动串行锁模拟在途运动（busy = _motion_lock.locked()）
-        await executor._motion_lock.acquire()
+        # 真实在途运动：VERY_SLOW 远目标（距 home ≈1.12m，自然时长 ~45s）持锁秒级，
+        # 期间 busy = True，调参/重置端点 409；stop() 公开打断，move_to 回 stopped
+        target = RobotPose(x=0.5, y=0.3, z=0.2, qw=0.0, qx=1.0, qy=0.0, qz=0.0)
+        move_task = asyncio.create_task(executor.move_to(target, "VERY_SLOW"))
+        await wait_until(lambda: executor.busy)
         try:
             assert executor.busy is True
             assert client.post("/api/toolhead/mount", json={"camera": {"dx": 0.12}}).status_code == 409
             assert client.post("/api/toolhead/mount/reload", json={}).status_code == 409
         finally:
-            executor._motion_lock.release()
+            executor.stop()
+        outcome = await asyncio.wait_for(move_task, timeout=5.0)
+        assert outcome.status == "stopped"
         assert executor.busy is False
         # 运动结束后恢复可调
         assert client.post("/api/toolhead/mount", json={"camera": {"dx": 0.12}}).status_code == 200
@@ -269,6 +278,6 @@ def test_reload_missing_file_resets_to_defaults(tmp_path, monkeypatch, rig) -> N
 def test_mount_endpoints_work_without_executor() -> None:
     """未注入 MotionExecutor 时调参端点照常可用（busy 检查跳过：无运动通道）。"""
     world = default_world(seed=42)
-    client = TestClient(create_panel_app(world, PinholeRenderer(seed=1)))
+    client = TestClient(create_panel_app(world, FakeJpegRenderer()))
     assert client.post("/api/toolhead/mount", json={"camera": {"dx": 0.11}}).status_code == 200
     assert world.toolhead.camera_dx == pytest.approx(0.11)

@@ -7,10 +7,9 @@ warning/error 不命中白名单，必须原样上浮（看门狗取证链路不
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock
 
-from embodied_agent.gui.log_ingest import LogIngestServer
-from embodied_agent.gui.log_reader import normalize_entry, normalize_line
+from embodied_agent.gui.logs.ingest import parse_ingest_message
+from embodied_agent.gui.logs.reader import normalize_entry, normalize_line
 
 
 def _speech_line(message: str, level: str = "INFO") -> str:
@@ -33,9 +32,10 @@ class TestHeartbeatDowngrade:
         e = normalize_line("hb alive", "eai_box")
         assert e["level"] == "debug"
 
-    def test_ingest_parse_heartbeat_downgraded(self, tmp_path):
-        server = LogIngestServer(MagicMock(), port=0, log_dir=str(tmp_path))
-        entry = server._parse(json.dumps({"time": "2026-07-27T10:00:00.000", "level": "info", "message": "hb alive"}))
+    def test_ingest_parse_heartbeat_downgraded(self):
+        entry = parse_ingest_message(
+            json.dumps({"time": "2026-07-27T10:00:00.000", "level": "info", "message": "hb alive"})
+        )
         assert entry["level"] == "debug"
 
 

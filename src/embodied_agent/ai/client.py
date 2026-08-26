@@ -18,7 +18,7 @@ from embodied_agent.ai.prompts import (
 )
 from embodied_agent.logging_utils import logged
 from embodied_agent.net.http import new_async_client, new_client
-from embodied_agent.vision.colors import VALID_COLORS_ZH, to_zh
+from robot_protocol.colors import VALID_COLORS_ZH, to_zh
 
 
 class AIIncompleteError(RuntimeError):
@@ -37,6 +37,8 @@ class AIClient:
         timeout_s: float = 120.0,
         api_key: str = "not-needed",
         logger=None,
+        *,
+        inference_client: AsyncOpenAI | None = None,
     ):
         # 兼容裸主机写法："localhost:1234/v1" / "127.0.0.1:1234" → 自动补 http://
         if "://" not in base_url:
@@ -45,12 +47,16 @@ class AIClient:
         # 3 倍计算量（issue #206）；失败一次即抛，重试与否由业务层决定
         # http_client 走共享 SSLContext 工厂（issue #355）：SDK 注入 client 后 timeout
         # 由 client 接管，故 timeout 搬到工厂构造上，对外 timeout_s 效果不变
-        self._client = AsyncOpenAI(
-            base_url=base_url,
-            api_key=api_key,
-            max_retries=0,
-            http_client=new_async_client(timeout=timeout_s),
-        )
+        # inference_client 注入缝：测试替身经构造注入（None = 自建 AsyncOpenAI）
+        if inference_client is not None:
+            self._client = inference_client
+        else:
+            self._client = AsyncOpenAI(
+                base_url=base_url,
+                api_key=api_key,
+                max_retries=0,
+                http_client=new_async_client(timeout=timeout_s),
+            )
         self._base_url = base_url
         self._api_key = api_key
         self._timeout_s = timeout_s
@@ -58,10 +64,32 @@ class AIClient:
         self._max_tokens = max_tokens
         self._temperature = temperature
         self._logger = logger  # AgentLogger | None
+        # 底层 client 重建代数（apply_config 连接参数变化时递增，供测试观测"是否重建"）
+        self._client_generation = 0
         # 探活专用同步 httpx.Client（lazy 复用）：Client 线程安全且 URL/超时逐请求
         # 指定，一个够用；构造经 new_client 工厂共享 SSLContext（issue #355），
         # 不再每次新建重跑 create_default_context 枚举 Windows 证书存储（#148 根因）
         self._probe_client = None  # httpx.Client | None
+
+    @property
+    def base_url(self) -> str:
+        """当前服务地址（只读；探活/证据等场景用）。"""
+        return self._base_url
+
+    @property
+    def max_tokens(self) -> int:
+        """当前请求最大 token 数（只读）。"""
+        return self._max_tokens
+
+    @property
+    def temperature(self) -> float:
+        """当前请求温度（只读）。"""
+        return self._temperature
+
+    @property
+    def client_generation(self) -> int:
+        """底层 client 重建代数（只读）：apply_config 连接参数变化触发重建时递增。"""
+        return self._client_generation
 
     def apply_config(
         self, *, base_url: str, model: str, max_tokens: int, temperature: float, timeout_s: float, api_key: str
@@ -82,6 +110,7 @@ class AIClient:
                 http_client=new_async_client(timeout=timeout_s),
             )
             self._base_url, self._api_key, self._timeout_s = base_url, api_key, timeout_s
+            self._client_generation += 1
 
     @property
     def model_name(self) -> str:
@@ -129,7 +158,7 @@ class AIClient:
                 {"role": "user", "content": f"用户输入: {text}"},
             ]
         )
-        intent = self._parse_intent(content)
+        intent = self.parse_intent(content)
         return IntentResult(intent=intent, confidence=0.9 if intent != "unknown" else 0.0, raw_text=text)
 
     @logged("ai")
@@ -147,7 +176,7 @@ class AIClient:
     async def parse_assembly(self, image_path: str) -> AssemblyResult:
         """任务卡2：图片 → 结构化装配指令。"""
         content = await self._chat_with_image(ASSEMBLY_IMAGE_SYSTEM, image_path, "请解析图片中的装配指令。")
-        return self._parse_assembly_json(content)
+        return self.parse_assembly_json(content)
 
     @logged("ai")
     async def parse_assembly_text(self, text: str) -> AssemblyResult:
@@ -158,7 +187,7 @@ class AIClient:
                 {"role": "user", "content": f"用户输入: {text}"},
             ]
         )
-        return self._parse_assembly_json(content)
+        return self.parse_assembly_json(content)
 
     # ─── 底层调用 ───
 
@@ -208,7 +237,7 @@ class AIClient:
         return base64.b64encode(data).decode("ascii")
 
     @staticmethod
-    def _parse_intent(content: str) -> str:
+    def parse_intent(content: str) -> str:
         """解析意图输出：取最后一个 0/1/2/3/4（3 = 其他，4 = 复位）。"""
         for char in reversed(content.strip()):
             if char == "0":
@@ -224,7 +253,7 @@ class AIClient:
         return "unknown"
 
     @staticmethod
-    def _parse_assembly_json(content: str) -> AssemblyResult:
+    def parse_assembly_json(content: str) -> AssemblyResult:
         """解析装配指令 JSON。"""
         content = content.strip()
         start = content.find("{")

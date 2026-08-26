@@ -7,7 +7,7 @@ from pathlib import Path
 from pydantic_settings import BaseSettings
 
 from embodied_agent.env_edit import update_env
-from embodied_agent.speech.endpoints import DEFAULT_SPEECH_ENDPOINTS
+from embodied_agent.net.speech_endpoints import DEFAULT_SPEECH_ENDPOINTS
 
 # 配置面板分组渲染顺序（issue #227：标定/日志字面交换，标定垫底）。
 # 中文键即配置面板分组名，locale 翻译表 configPanel.groups.* 与设计文档须与之对齐。
@@ -37,7 +37,7 @@ class AppConfig(BaseSettings):
     vision_port: int = 8000
     # issue #410 drift 修复：PC 端推理 = 本机服务，默认统一为 127.0.0.1
     # （原默认 192.168.1.153 是历史残留，与 gui 旧硬编码 PC_SPEECH_URL 不一致）；
-    # 端点唯一权威定义见 speech/endpoints.py::SpeechEndpoints
+    # 端点唯一权威定义见 net/speech_endpoints.py::SpeechEndpoints
     speech_url: str = DEFAULT_SPEECH_ENDPOINTS.pc_url
     ai_base_url: str = "http://198.18.0.1:1234/v1"
     web_host: str = "0.0.0.0"
@@ -58,10 +58,14 @@ class AppConfig(BaseSettings):
     capture_positions: int = 3
 
     # ─── 运动参数 ───
-    # 抓放高度全部相对工作高度推导（OpenCV=标定层 anchor_z ≈物块顶面；VM=work_z）：
-    # hover = 工作高度 + hover_clearance；下降终点 = 标定层 anchor_z，不额外下压。
+    # 抓放高度全部相对工作高度推导（OpenCV=逐检测估高 Z；VM=work_z）：
+    # hover = 工作高度 + hover_clearance；下降终点 = 本块检测 Z（OpenCV）/ work_z（VM）。
     # 旧绝对值配置（safe_height/descend_distance）因台面变化过期曾致撞机（issue #125 撞机修复）。
     hover_clearance: float = 0.05  # 抓放 hover 相对工作高度的抬升余量（米，>0 保证轨迹高于物块顶）
+    # 吸取下压量：下降终点压过检测 Z 的量，作吸盘弹簧安全余量（估高面积口径
+    # 后偏早停根因已消除，#639；余量保留兜底现场不确定因素，GUI 设置页可调，
+    # 行程约 1cm）。仅 OpenCV 链生效。
+    grip_press_m: float = 0.004
     # 吸盘时序（issue #162）：Lua 端 DO 切换后仅 0.5s 盲等且无真空传感器反馈，
     # 残压/真空建立不足时立即 ascend 会把物块带上移、中途掉落。这里在 Python 侧追加 settle。
     release_settle_s: float = 1.5  # release 完成后到 ascend 的等待（秒，叠加 Lua 0.5s 共 2.0s）
@@ -80,6 +84,21 @@ class AppConfig(BaseSettings):
     anchor_min_drop_m: float = 0.05  # anchor 校验：anchor 位姿 z 须比观察位 z 至少低该值（米），防观察位直接 anchor
     sweep_min_confirmed_ratio: float = 0.67  # finish 质量门：confirmed 点占比低于该值时警告复核（不阻断）
 
+    # ─── 全局相机模型（issue #590）───
+    camera_focal_px: float = 2660.4  # 标称焦距（px；3072×2048@60°HFOV，与 simulator/render/camera.py 内参成对，改一处必须同改另一处——issue #640；真机 HFOV 实测后两处同步；自标定只解畸变，换相机/镜头时改这里）
+    # 标定求解是否解畸变（issue #670 期 1）：False = 跳过畸变优化（Nelder-Mead）、
+    # 直接零畸变结构求解。finish 时活读 config（与 camera_focal_px 同款），加入
+    # config_committer 热生效组（live）。
+    camera_distortion_solve: bool = True
+    # 运行时是否启用存档畸变参数（issue #670 期 1）：False = 一切像素→世界解算按
+    # 零畸变（effective_camera_model 等效视图 + 等效指纹）。**仅 .env，重启生效**
+    # （backend 构造期捕获）——不进 config_committer GUI 白名单，避免「指纹活读已
+    # 翻转、backend 未重启未翻转」的不一致窗口。
+    camera_distortion_apply: bool = True
+    block_edge_mm: float = 30.0  # 方块顶面边长（mm，单目估高尺寸先验；卡尺量一次）
+    camera_tier_raises_m: str = "0.0,0.05,0.10"  # 多高度标定各档抬升（米，逗号分隔，含标准高度 0）
+    camera_tier_step_scale: float = 0.0  # 抬高档扫点步距放大倍率（0=按几何距离比自动放大；>0 固定倍率覆盖，US23）
+
     # ─── 视觉参数 ───
     vision_backend: str = "vm"  # "vm" | "opencv"：检测后端切换
     vision_timeout: float = 5.0
@@ -96,6 +115,15 @@ class AppConfig(BaseSettings):
 
     # ─── 任务参数 ───
     task_timeout_s: float = 300
+    # 任务测量光心归中双拍（issue #673，期 5）：开 = 三处测量（找块/找槽/落槽复检）
+    # 粗拍定位→归中→精拍，精度优先（学习会话/标定验收）；关 = 竞速单拍保节拍。
+    # 热读（消费方每次测量现读，config_committer live 组）；前提缺失（VM 后端/
+    # 模型未发布/平面未存档）时开也自动单拍并留痕。不进模型指纹——归中只改善
+    # 观测质量、不改测量数学，补偿经验不因开关翻转作废
+    # （不进模型指纹的裁决与边界见 issue #673 评论 2026-08-22：
+    #   适用约束「学习会话期间开关保持稳定、禁止会话内翻转混样本」；
+    #   重评估触发点「现场验收证明双拍/单拍残差差异超出补偿容差时必须纳入指纹」）
+    task_optical_centering_enabled: bool = True
 
     # ─── 日志 ───
     log_level: str = "INFO"
@@ -149,6 +177,7 @@ class AppConfig(BaseSettings):
             },
             "运动参数": {
                 "hover_clearance": self.hover_clearance,
+                "grip_press_m": self.grip_press_m,
                 "release_settle_s": self.release_settle_s,
                 "grip_settle_s": self.grip_settle_s,
                 "z_lower_m": self.z_lower_m,
@@ -172,9 +201,15 @@ class AppConfig(BaseSettings):
             },
             "任务": {
                 "task_timeout_s": self.task_timeout_s,
+                "task_optical_centering_enabled": self.task_optical_centering_enabled,  # issue #673：测量双拍开关（热读）
             },
             "标定": {
                 "anchor_min_drop_m": self.anchor_min_drop_m,
                 "sweep_min_confirmed_ratio": self.sweep_min_confirmed_ratio,
+                "camera_focal_px": self.camera_focal_px,
+                "camera_distortion_solve": self.camera_distortion_solve,  # issue #670：标定求解是否解畸变（finish 活读）
+                "block_edge_mm": self.block_edge_mm,
+                "camera_tier_raises_m": self.camera_tier_raises_m,
+                "camera_tier_step_scale": self.camera_tier_step_scale,
             },
         }

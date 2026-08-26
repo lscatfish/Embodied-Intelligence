@@ -85,7 +85,6 @@ def create_agent_router(gui: GuiServer, config: AppConfig) -> APIRouter:
             raise HTTPException(status_code=503, detail="Agent 未启动")
         pose = await gui.robot_get_pose()
         gui.waypoints.set(req.name, pose, req.note)
-        gui.push_waypoint_update(req.name, {"x": pose.x, "y": pose.y, "z": pose.z})
         return {"ok": True, "pose": {"x": pose.x, "y": pose.y, "z": pose.z}}
 
     @router.post("/waypoints/create")
@@ -123,8 +122,6 @@ def create_agent_router(gui: GuiServer, config: AppConfig) -> APIRouter:
             gui.waypoints.clear(req.name)
         except KeyError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
-        pose = gui.waypoints.get(req.name)
-        gui.push_waypoint_update(req.name, {"x": pose.x, "y": pose.y, "z": pose.z})
         return {"ok": True}
 
     @router.post("/waypoints/note")
@@ -158,7 +155,7 @@ def create_agent_router(gui: GuiServer, config: AppConfig) -> APIRouter:
 
     @router.post("/precheck")
     async def precheck():
-        return {"items": await gui._run_precheck()}
+        return {"items": await gui.run_precheck()}
 
     @router.get("/service_status")
     async def service_status():

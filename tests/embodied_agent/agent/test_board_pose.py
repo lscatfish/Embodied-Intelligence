@@ -9,12 +9,12 @@ import math
 
 import pytest
 
-from embodied_agent.calibration.board_pose import (
+from embodied_agent.calibration.board.pose import (
     BoardTransform,
     SlotObservation,
     estimate_board_transform,
 )
-from embodied_agent.robot.placement_math import mean_frame_angle_deg, wrap_yaw_deviation_deg
+from robot_protocol.placement_math import mean_frame_angle_deg, wrap_yaw_deviation_deg
 
 _TRAY_KEYS = ["T_RED", "T_ORANGE", "T_YELLOW", "T_GREEN", "T_BLUE", "T_PURPLE"]
 _SLOT_STEP_M = 0.085

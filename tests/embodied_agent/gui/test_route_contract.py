@@ -4,13 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
-
-from embodied_agent.calibration.homography_catalog import HomographyCatalog
-from embodied_agent.config import AppConfig
-from embodied_agent.gui.routes import create_router
-from embodied_agent.gui.server import GuiServer
 
 _ROUTE_CONTRACT = {
     ("GET", "/api/config"),
@@ -30,6 +24,11 @@ _ROUTE_CONTRACT = {
     ("GET", "/api/motion/configuration"),
     ("PUT", "/api/motion/configuration"),
     ("GET", "/api/motion/profiles"),
+    ("GET", "/api/motion/active"),
+    ("GET", "/api/motion/step-options"),
+    ("POST", "/api/motion/activate"),
+    ("POST", "/api/motion/deactivate"),
+    ("POST", "/api/motion/jog"),
     ("GET", "/api/speech/status"),
     ("POST", "/api/speech/start"),
     ("POST", "/api/speech/stop"),
@@ -60,8 +59,10 @@ _ROUTE_CONTRACT = {
     ("GET", "/api/placement-correction"),
     ("PUT", "/api/placement-correction/settings"),
     ("POST", "/api/placement-correction/session/start"),
-    ("POST", "/api/placement-correction/session/jog"),
-    ("POST", "/api/placement-correction/session/confirm"),
+    ("GET", "/api/placement-correction/session"),
+    ("POST", "/api/placement-correction/session/step/{step_id}/prepare"),
+    ("POST", "/api/placement-correction/session/step/{step_id}/confirm"),
+    ("POST", "/api/placement-correction/session/step/{step_id}/skip"),
     ("POST", "/api/placement-correction/session/cancel"),
     ("POST", "/api/placement-correction/session/continue"),
     ("POST", "/api/placement-correction/session/end"),
@@ -74,19 +75,21 @@ _ROUTE_CONTRACT = {
     ("POST", "/api/eai_box/stop"),
     ("POST", "/api/eai_box/status"),
     ("GET", "/api/calibration/homography/status"),
-    ("GET", "/api/calibration/homography/layers"),
-    ("GET", "/api/calibration/homography/targets"),
-    ("POST", "/api/calibration/homography/layers/default"),
-    ("DELETE", "/api/calibration/homography/layers/{waypoint}/{layer}"),
+    ("DELETE", "/api/calibration/homography/model"),
     ("GET", "/api/calibration/homography/session"),
     ("POST", "/api/calibration/homography/start"),
     ("GET", "/api/calibration/homography/shapes"),
-    ("POST", "/api/calibration/homography/anchor"),
-    ("POST", "/api/calibration/homography/sweep"),
+    ("POST", "/api/calibration/homography/step/{step_id}/prepare"),
+    ("POST", "/api/calibration/homography/step/{step_id}/confirm"),
+    ("POST", "/api/calibration/homography/step/{step_id}/skip"),
     ("POST", "/api/calibration/homography/exclude"),
-    ("POST", "/api/calibration/homography/finish"),
     ("POST", "/api/calibration/homography/cancel"),
-    ("DELETE", "/api/calibration/homography/{waypoint}"),
+    ("GET", "/api/calibration/plane/session"),
+    ("POST", "/api/calibration/plane/start"),
+    ("POST", "/api/calibration/plane/step/{step_id}/prepare"),
+    ("POST", "/api/calibration/plane/step/{step_id}/confirm"),
+    ("POST", "/api/calibration/plane/step/{step_id}/skip"),
+    ("POST", "/api/calibration/plane/cancel"),
     ("POST", "/api/calibration/color/capture"),
     ("POST", "/api/calibration/color/sample"),
     ("GET", "/api/calibration/color/profile/{waypoint}"),
@@ -94,28 +97,22 @@ _ROUTE_CONTRACT = {
 }
 
 
-def test_create_router_preserves_http_interface(tmp_path):
-    """路由拆分前后必须保留全部 HTTP 方法与路径。"""
-    config = AppConfig(
-        _env_file=None,
+def _full_app(gui, config, tmp_path, make_app):
+    """契约面装配：create_router 全量 + 契约覆盖的扩展路由（motion/placement 等）。"""
+    return make_app(
+        gui,
+        config,
+        calibration=MagicMock(),
         image_dir=str(tmp_path / "images"),
-        waypoint_file=str(tmp_path / "waypoints.json"),
+        motion=MagicMock(),
+        robot=MagicMock(),
+        placement_correction=MagicMock(),
     )
-    gui = GuiServer(config)
 
-    app = FastAPI()
-    app.include_router(
-        create_router(
-            gui,
-            config,
-            calibration=MagicMock(),
-            catalog=HomographyCatalog(tmp_path / "homography"),
-            image_dir=str(tmp_path / "images"),
-            motion=MagicMock(),
-            robot=MagicMock(),
-            placement_correction=MagicMock(),
-        )
-    )
+
+def test_create_router_preserves_http_interface(gui, config, tmp_path, make_app):
+    """路由拆分前后必须保留全部 HTTP 方法与路径。"""
+    app = _full_app(gui, config, tmp_path, make_app)
 
     actual = {
         (method.upper(), path)
@@ -126,35 +123,17 @@ def test_create_router_preserves_http_interface(tmp_path):
     assert actual == _ROUTE_CONTRACT
 
 
-def test_color_recognition_routes_removed(tmp_path):
+def test_color_recognition_routes_removed(gui, config, tmp_path, make_app):
     """issue #240：任务二识别调试接口随功能整体删除，不再注册（404）。"""
-    config = AppConfig(
-        _env_file=None,
-        image_dir=str(tmp_path / "images"),
-        waypoint_file=str(tmp_path / "waypoints.json"),
-    )
-    gui = GuiServer(config)
-
-    app = FastAPI()
-    app.include_router(
-        create_router(
-            gui,
-            config,
-            calibration=MagicMock(),
-            catalog=HomographyCatalog(tmp_path / "homography"),
-            image_dir=str(tmp_path / "images"),
-            motion=MagicMock(),
-            robot=MagicMock(),
-            placement_correction=MagicMock(),
-        )
-    )
-    client = TestClient(app)
+    client = TestClient(_full_app(gui, config, tmp_path, make_app))
 
     removed_routes = (
         ("GET", "/api/color-recognition/session"),
         ("POST", "/api/color-recognition/session"),
         ("POST", "/api/color-recognition/session/next"),
         ("POST", "/api/color-recognition/session/reset"),
+        # plane /status 与 /session 返回同一会话视图且前端零消费，旁路去重删除（issue #704）
+        ("GET", "/api/calibration/plane/status"),
     )
     for method, path in removed_routes:
         response = client.request(method, path, json={} if method == "POST" else None)

@@ -1,7 +1,6 @@
 """机械臂调试路由（/api/debug/arm/*）。issue #67 / #82。
 
-笛卡尔 6 自由度 jog（XYZ ± 平移 + RPY ± 旋转）+ 点位快捷 Goto/Save +
-手动绝对位姿 GotoPose（XYZ mm + RPY 度 -> move_to/move_line_to）+
+点位快捷 Goto/Save + 手动绝对位姿 GotoPose（XYZ mm + RPY 度 -> move_to/move_line_to）+
 命令终端 Command（命令字符串分发到 service 方法，对标冒烟服务 13 条），
 严格调用 RobotService 公开方法，不改业务状态。
 
@@ -12,30 +11,38 @@
 
 from __future__ import annotations
 
-import asyncio
 import math
+from collections.abc import Awaitable, Callable
+from typing import Any, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.config import AppConfig
 from embodied_agent.config_committer import ConfigPatchError, ConfigPersistError
-from embodied_agent.gui.server import GuiServer
+from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.client import RobotCommandError
-from embodied_agent.robot.operation_gate import RobotOperationBusyError
+from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
+from embodied_agent.robot.service import RobotService
+from embodied_agent.robot.waypoint import WaypointManager
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
-
-_TRANS_AXES = ("x", "y", "z")
-_ROT_AXES = ("roll", "pitch", "yaw")
 
 # 机械臂通信/命令异常 -> 502（连接失败或机械臂报错）
 _ARM_COMM_ERRORS = (ConnectionError, RobotCommandError)
 
 
-class JogRequest(BaseModel):
-    axis: str  # x/y/z/roll/pitch/yaw
-    dir: int  # +1 / -1
-    step: float  # 平移轴:mm；旋转轴:度
+class ArmDebugContext(Protocol):
+    """机械臂调试路由所需的最窄服务上下文（组合根注入，不引 gui/agent 类型，issue #679）。
+
+    AgentContext 结构性满足本协议（robot/motion 服务成员）；provider 返回 None
+    = Agent 未启动 → 端点 503。
+    """
+
+    @property
+    def robot(self) -> RobotService: ...
+
+    @property
+    def motion(self) -> MotionManager: ...
 
 
 class GotoRequest(BaseModel):
@@ -127,42 +134,55 @@ async def _dispatch_command(robot, motion, cmd: str, args: list[str]) -> str:
     return f"ERROR,UNKNOWN_CMD,{cmd}"
 
 
-def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
+def create_arm_router(
+    config: AppConfig,
+    *,
+    motion_hub: MotionControlHub,
+    waypoints: WaypointManager,
+    commit_config: Callable[[dict[str, Any]], Awaitable[Any]],
+    context_provider: Callable[[], ArmDebugContext | None],
+) -> APIRouter:
     """创建机械臂调试路由。Agent 未启动时端点返回 503。
 
-    独占锁只挂在会下发运动/硬件命令的写端点（jog/goto/save/home/grip/release/light/
-    goto_pose/command），防止与 Agent 任务等流程并发控制机械臂；只读/纯配置端点
-    （pose/status/limits）不占用锁，否则前端 250ms 并行轮询 pose+status 会互相 409、
-    并把锁误占导致用户操作报"被 debug:xxx 占用"。
+    依赖经组合根（cli.py）窄参数注入（issue #679：不再穿透 GuiServer 与其
+    `gui._orchestrator` 私有成员）：motion_hub=写端点激活闸、waypoints=/save
+    存点、commit_config=/limits 配置事务提交、context_provider=请求期惰性取
+    robot/motion 服务（None → 503）。
+
+    写端点（goto/save/home/grip/release/light/goto_pose/command）经统一运动
+    控制闸 `hub.require("debug")` 与 Agent 任务/标定等流程互斥（issue #667 期 4a
+    显式激活语义）：debug 模块由用户在调试页点"激活本页控制"显式激活（或强制
+    接管），不再按请求临时租占——消除"标定会话期间调试面板静默 409 却不知道被
+    谁占用"的困惑（面板三态经 GET /api/motion/active 渲染占用者）。未激活/被他
+    人占用返回 409（detail 形态与统一端点一致：{"active", "message"}）。只读/
+    纯配置端点（pose/status/limits）不设闸，前端 250ms 串行轮询不受影响。
+    旧 /jog 端点已删（issue #667 期 4c）：点动统一走 POST /api/motion/jog
+    （axis→增量映射单点在 motion 层 jog_step_deltas，本文件不再复制分发）。
 
     config：AppConfig 活引用——/limits 读写软限幅字段，热加载（service 持有同一实例）。
     """
 
-    async def _exclusive_robot_operation():
-        gate = getattr(gui, "robot_operation_gate", None)
-        if gate is None:
-            yield
-            return
-        owner = f"debug:{id(asyncio.current_task())}"
+    async def _require_debug_module():
         try:
-            gate.acquire(owner)
-        except RobotOperationBusyError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        try:
-            yield
-        finally:
-            gate.release(owner)
+            motion_hub.require("debug")
+        except MotionBusyError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"active": exc.active_id, "message": str(exc)},
+            ) from exc
+        yield
 
-    # 写端点统一挂的独占锁依赖（防止与 Agent 任务/标定等流程并发控制机械臂）
-    _arm_write_lock = [Depends(_exclusive_robot_operation)]
+    # 写端点统一挂的激活闸依赖（防止与 Agent 任务/标定等流程并发控制机械臂）
+    _arm_write_lock = [Depends(_require_debug_module)]
 
     # 独占锁不在 router 级挂：只读端点（pose/status/limits）需高频轮询，套锁会互相 409
     router = APIRouter(prefix="/arm")
 
-    def _ctx():
-        if not gui._orchestrator:
+    def _ctx() -> ArmDebugContext:
+        context = context_provider()
+        if context is None:
             raise HTTPException(status_code=503, detail="Agent 未启动")
-        return gui._orchestrator.ctx
+        return context
 
     @router.get("/pose")
     async def get_pose():
@@ -192,41 +212,6 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         """机械臂连接状态。"""
         return {"connected": _ctx().robot.is_connected}
 
-    @router.post("/jog", dependencies=_arm_write_lock)
-    async def jog(req: JogRequest):
-        """点按一步：平移轴 step=mm->m 调 move_rel；旋转轴 step=度->弧度调 rotate_rel。
-
-        软限幅预检在 RobotService.move_rel 内（读当前位姿算目标），越界 ValueError 转 400。
-        """
-        ctx = _ctx()
-        motion = await ctx.motion.manual()
-        if req.dir not in (1, -1):
-            raise HTTPException(status_code=400, detail="dir 必须为 +1 或 -1")
-        if req.axis in _TRANS_AXES:
-            step_m = req.step / 1000.0
-            dx = req.dir * step_m if req.axis == "x" else 0.0
-            dy = req.dir * step_m if req.axis == "y" else 0.0
-            dz = req.dir * step_m if req.axis == "z" else 0.0
-            try:
-                await motion.move_relative(dx, dy, dz)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-            except _ARM_COMM_ERRORS as exc:
-                raise HTTPException(status_code=502, detail=f"运动失败: {exc}") from exc
-            return {"ok": True, "axis": req.axis, "moved": {"dx": dx, "dy": dy, "dz": dz}}
-        if req.axis in _ROT_AXES:
-            step_rad = math.radians(req.step)
-            d = req.dir * step_rad
-            dr = d if req.axis == "roll" else 0.0
-            dp = d if req.axis == "pitch" else 0.0
-            dyaw = d if req.axis == "yaw" else 0.0
-            try:
-                await motion.rotate_relative(dr, dp, dyaw)
-            except _ARM_COMM_ERRORS as exc:
-                raise HTTPException(status_code=502, detail=f"旋转失败: {exc}") from exc
-            return {"ok": True, "axis": req.axis, "rotated": {"droll": dr, "dpitch": dp, "dyaw": dyaw}}
-        raise HTTPException(status_code=400, detail=f"非法 axis: {req.axis}（应为 x/y/z/roll/pitch/yaw）")
-
     @router.post("/goto", dependencies=_arm_write_lock)
     async def goto(req: GotoRequest):
         """移动到命名点位（透传 goto_waypoint；点位不存在 400）。"""
@@ -240,7 +225,7 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def save(req: SaveRequest):
         """把当前位姿存为命名点位（读 get_pose + WaypointManager.set）。"""
         pose = await _ctx().robot.get_pose()
-        gui.waypoints.set(req.name, pose)
+        waypoints.set(req.name, pose)
         return {"ok": True, "name": req.name}
 
     @router.post("/home", dependencies=_arm_write_lock)
@@ -278,7 +263,7 @@ def create_arm_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         data = req.model_dump(exclude_none=True)  # 仅传需改字段
         if data:
             try:
-                await gui.commit_config(data)
+                await commit_config(data)
             except ConfigPatchError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             except ConfigPersistError as exc:

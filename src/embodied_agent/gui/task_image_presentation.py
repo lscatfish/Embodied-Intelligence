@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
-from embodied_agent.vision.task_image import TaskImageStage
+from embodied_agent.vision.vm.task_image import TaskImageStage
 
 _MOTION_ACTIVITY = {
     "move_to_scene_observation": "moving_to_scene_observation",

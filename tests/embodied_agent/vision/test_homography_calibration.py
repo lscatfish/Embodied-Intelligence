@@ -74,78 +74,25 @@ class TestCalibratePrecision:
         assert model.is_calibrated
 
     def test_reproj_over_threshold_still_calibrated_but_flagged(self, tmp_path):
-        """新语义：有矩阵即已标定（比赛现场能用先顶着）；误差 >3px 仅标记警示。"""
-        from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
-        from embodied_agent.vision.opencv.homography import HomographyModel
+        """新语义：有全局相机模型即已标定（比赛现场能用先顶着）；高重投影误差仅警示不阻断。"""
+        from embodied_agent.camera.model import CameraModelQuality, GlobalCameraModel
+        from embodied_agent.camera.store import CameraModelStore, PlaneArchives
 
-        model = HomographyModel.from_matrix(np.eye(3), reprojection_error=5.0)
-        assert model.is_calibrated
-        stored = HomographyCatalog(tmp_path).publish(
-            LayerDraft(
-                LayerRef(LayerScope("bad"), "default"),
-                model,
-                anchor_z=0.0,
-                calibration_pose=RobotPose(z=0.15),
-            )
+        model = GlobalCameraModel(
+            focal_px=1108.5,
+            principal_u=640.0,
+            principal_v=480.0,
+            distortion=(0.0, 0.0, 0.0, 0.0),
+            h1=(1.0, 0.0, 0.0),
+            h2=(0.0, 1.0, 0.0),
+            h3_ref=(0.0, 0.0, 1.0),
+            w=(0.0, 0.0, 0.0),
+            reference_pose=RobotPose(0.3, -0.25, 0.6, 1.0, 0.0, 0.0, 0.0),
+            anchor_touch_z=0.36,
+            quality=CameraModelQuality(5.0, 0.2, 27, 3),  # 重投影误差 5px：仍标定，仅警示
         )
-        assert stored.error_excessive
-
-
-class TestCatalogRoundtrip:
-    """标定层目录的持久化往返一致性。"""
-
-    def test_roundtrip_matrix_identical(self, tmp_path):
-        from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
-        from embodied_agent.vision.opencv.homography import HomographyModel
-
-        model = HomographyModel()
-        pairs = [
-            ((float(i * 50), float(j * 50)), (float(i * 5), float(j * 5))) for i in range(1, 8) for j in range(1, 6)
-        ]
-        model.calibrate(pairs)
-        catalog = HomographyCatalog(tmp_path)
-        ref = LayerRef(LayerScope("source_area_obs"), "default")
-        catalog.publish(
-            LayerDraft(
-                ref,
-                model,
-                anchor_z=0.0,
-                calibration_pose=RobotPose(z=0.15),
-                calibrated_at="2026-07-26T14:30:00",
-            )
-        )
-
-        loaded = catalog.inspect("source_area_obs").scope().resolve("default")
-        assert np.allclose(model.matrix, loaded.model.matrix, atol=1e-10)
-        assert loaded.point_count == model.point_count
-        assert abs(loaded.reprojection_error - model.reprojection_error) < 0.001
-        assert loaded.calibrated_at == "2026-07-26T14:30:00"
-
-    def test_inspect_nonexistent_returns_empty_scope(self, tmp_path):
-        from embodied_agent.calibration.homography_catalog import HomographyCatalog
-
-        assert HomographyCatalog(tmp_path).inspect("missing").scope().default is None
-
-    def test_republish_overwrites_layer(self, tmp_path):
-        from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
-        from embodied_agent.vision.opencv.homography import HomographyModel
-
-        model = HomographyModel()
-        catalog = HomographyCatalog(tmp_path)
-        ref = LayerRef(LayerScope("overwrite_test"), "default")
-        pairs1 = [
-            ((float(i * 80), float(j * 80)), (float(i * 8), float(j * 8))) for i in range(1, 7) for j in range(1, 6)
-        ]
-        model.calibrate(pairs1)
-        catalog.publish(LayerDraft(ref, model, anchor_z=0.0, calibration_pose=RobotPose(z=0.15)))
-        old_matrix = model.matrix
-
-        pairs2 = [
-            ((float(i * 80), float(j * 80)), (float(i * 16), float(j * 16))) for i in range(1, 7) for j in range(1, 6)
-        ]
-        model.calibrate(pairs2)
-        catalog.publish(LayerDraft(ref, model, anchor_z=0.0, calibration_pose=RobotPose(z=0.15)))
-
-        assert not np.allclose(old_matrix, model.matrix)
-        loaded = catalog.inspect("overwrite_test").scope().resolve("default")
-        assert np.allclose(loaded.model.matrix, model.matrix)
+        store = CameraModelStore(tmp_path / "camera_model.json")
+        store.publish(model, plane_archives=PlaneArchives(slot_floor_touch_z=0.33, table_touch_z=0.12))
+        loaded = store.load()
+        assert loaded is not None  # 高误差模型仍可加载（已标定，质量指标在 status 展示）
+        assert loaded.model.quality.reprojection_error_px == pytest.approx(5.0)

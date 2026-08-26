@@ -7,7 +7,9 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
-from embodied_agent.calibration.homography_catalog import HomographyCatalog  # noqa: E402
+from camera_model_testkit import build_backend  # noqa: E402
+from color_testkit import EN_BLUE, EN_GREEN, EN_PURPLE, EN_RED, EN_YELLOW  # noqa: E402
+
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample  # noqa: E402
 
@@ -28,39 +30,35 @@ def _blue_sample() -> ColorSample:
 
 
 class TestBackendColorProfile:
-    def test_detect_sync_uses_profile_for_waypoint(self, tmp_path):
+    def test_detect_uses_profile_for_waypoint(self, tmp_path):
         """有档案的观察位走 profile（面积窗口杀碎片）；无档案的观察位走默认规则。"""
         img_path = tmp_path / "00_test.jpeg"
         _write_image(img_path)
         store = ColorProfileStore(base_dir=tmp_path / "colors")
-        store.add_sample("wp1", "BLUE", _blue_sample())
-        backend = OpenCVDetectBackend(
-            HomographyCatalog(tmp_path / "homography"), image_dir=str(tmp_path), color_profiles=store
-        )
+        store.add_sample("wp1", EN_BLUE, _blue_sample())
+        _model_store, backend, _archives = build_backend(tmp_path, image_dir=str(tmp_path), color_profiles=store)
 
-        dets = backend._detect_sync(str(img_path), "BLUE", "wp1")
+        dets = backend.detect_sync(str(img_path), EN_BLUE, "wp1")
         assert len(dets) == 1  # 碎片被面积窗口杀掉
         assert abs(dets[0]["area"] - 3600) < 500
 
-        dets_default = backend._detect_sync(str(img_path), "BLUE", "wp2")
+        dets_default = backend.detect_sync(str(img_path), EN_BLUE, "wp2")
         assert len(dets_default) == 2  # 默认规则下碎片（144px² ≥ 100）照样检出
 
     def test_reload_refreshes_color_profile(self, tmp_path):
-        """档案文件变更后 reload(waypoint) 使新档案生效（免重启）。"""
+        """档案文件变更后 ColorProfileStore.reload(waypoint) 使新档案生效（免重启）。"""
         img_path = tmp_path / "00_test.jpeg"
         _write_image(img_path)
         colors_dir = tmp_path / "colors"
         store = ColorProfileStore(base_dir=colors_dir)
-        store.add_sample("wp1", "BLUE", _blue_sample())
-        backend = OpenCVDetectBackend(
-            HomographyCatalog(tmp_path / "homography"), image_dir=str(tmp_path), color_profiles=store
-        )
-        assert len(backend._detect_sync(str(img_path), "BLUE", "wp1")) == 1
+        store.add_sample("wp1", EN_BLUE, _blue_sample())
+        _model_store, backend, _archives = build_backend(tmp_path, image_dir=str(tmp_path), color_profiles=store)
+        assert len(backend.detect_sync(str(img_path), EN_BLUE, "wp1")) == 1
 
         # 直接改磁盘：删掉样本（模拟标定页删样本/重做标定）
         (colors_dir / "wp1.json").write_text('{"waypoint": "wp1", "colors": {}}', encoding="utf-8")
-        backend.reload("wp1")
-        assert len(backend._detect_sync(str(img_path), "BLUE", "wp1")) == 2  # 回退默认
+        store.reload("wp1")
+        assert len(backend.detect_sync(str(img_path), EN_BLUE, "wp1")) == 2  # 回退默认
 
     def test_remove_invalidates_color_profile_cache(self, tmp_path):
         """remove(waypoint)（观察位标定整体失效）同步丢弃颜色档案缓存。"""
@@ -68,16 +66,15 @@ class TestBackendColorProfile:
         _write_image(img_path)
         colors_dir = tmp_path / "colors"
         store = ColorProfileStore(base_dir=colors_dir)
-        store.add_sample("wp1", "BLUE", _blue_sample())
-        backend = OpenCVDetectBackend(
-            HomographyCatalog(tmp_path / "homography"), image_dir=str(tmp_path), color_profiles=store
-        )
-        assert len(backend._detect_sync(str(img_path), "BLUE", "wp1")) == 1  # 档案已缓存
+        store.add_sample("wp1", EN_BLUE, _blue_sample())
+        _model_store, backend, _archives = build_backend(tmp_path, image_dir=str(tmp_path), color_profiles=store)
+        assert len(backend.detect_sync(str(img_path), EN_BLUE, "wp1")) == 1  # 档案已缓存
 
-        # 磁盘档案被外部清空后 remove：缓存必须同步失效（不能继续用残留档案）
+        # 磁盘档案被外部清空后 ColorProfileStore.reload：缓存必须同步失效（#590 后
+        # 模型 remove 不再连带颜色档案——颜色档案有自己的失效路径）
         (colors_dir / "wp1.json").write_text('{"waypoint": "wp1", "colors": {}}', encoding="utf-8")
-        backend.remove("wp1")
-        assert len(backend._detect_sync(str(img_path), "BLUE", "wp1")) == 2  # 回退默认
+        store.reload("wp1")
+        assert len(backend.detect_sync(str(img_path), EN_BLUE, "wp1")) == 2  # 回退默认
 
 
 def _hsv_rect(img, cx, cy, size, hsv):
@@ -90,7 +87,7 @@ class TestFindCandidates:
 
     def _backend(self, tmp_path, store=None) -> OpenCVDetectBackend:
         return OpenCVDetectBackend(
-            HomographyCatalog(tmp_path / "homography"),
+            build_backend(tmp_path)[0],
             image_dir=str(tmp_path),
             color_profiles=store or ColorProfileStore(base_dir=tmp_path / "colors"),
         )
@@ -102,10 +99,10 @@ class TestFindCandidates:
         _hsv_rect(img, 200, 240, 60, (140, 120, 50))  # 暗紫：默认 PURPLE 的 S/V 阈值罩不住
         store = ColorProfileStore(base_dir=tmp_path / "colors")
         store.add_sample(
-            "wp", "PURPLE", ColorSample(ranges=[{"H": (130, 150), "S": (90, 150), "V": (20, 80)}], area=3600)
+            "wp", EN_PURPLE, ColorSample(ranges=[{"H": (130, 150), "S": (90, 150), "V": (20, 80)}], area=3600)
         )
         cands = self._backend(tmp_path, store).find_candidates(img, "wp")
-        assert [(c["guessed_color"], round(c["center_u"])) for c in cands] == [("PURPLE", 200)]
+        assert [(c["guessed_color"], round(c["center_u"])) for c in cands] == [(EN_PURPLE, 200)]
 
     def test_dedupe_prefers_profile_color(self, tmp_path):
         """同一块被档案（黄）与默认（橙）同时检出 → 只留一个候选，猜测色取档案。"""
@@ -114,11 +111,11 @@ class TestFindCandidates:
         _hsv_rect(img, 320, 240, 60, (23, 190, 180))  # H=23：默认判 ORANGE
         store = ColorProfileStore(base_dir=tmp_path / "colors")
         store.add_sample(
-            "wp", "YELLOW", ColorSample(ranges=[{"H": (18, 28), "S": (160, 220), "V": (150, 210)}], area=3600)
+            "wp", EN_YELLOW, ColorSample(ranges=[{"H": (18, 28), "S": (160, 220), "V": (150, 210)}], area=3600)
         )
         cands = self._backend(tmp_path, store).find_candidates(img, "wp")
         assert len(cands) == 1
-        assert cands[0]["guessed_color"] == "YELLOW"
+        assert cands[0]["guessed_color"] == EN_YELLOW
 
     def test_fragment_filter_drops_tiny_and_env(self, tmp_path):
         """碎片（同色小角）与环境小色块（警示牌）被画面比例下限过滤，真块保留。"""
@@ -129,7 +126,7 @@ class TestFindCandidates:
         _hsv_rect(img, 540, 100, 12, (15, 220, 220))  # 环境橙块 144px²（下限=307200×0.0005≈154）
         cands = self._backend(tmp_path).find_candidates(img, None)
         assert len(cands) == 1
-        assert cands[0]["guessed_color"] == "RED"
+        assert cands[0]["guessed_color"] == EN_RED
         assert cands[0]["area"] == pytest.approx(3600, rel=0.15)
 
     def test_no_profile_defaults_only(self, tmp_path):
@@ -138,7 +135,7 @@ class TestFindCandidates:
         img[:] = (40, 40, 40)
         _hsv_rect(img, 320, 240, 60, (60, 200, 200))  # 绿
         cands = self._backend(tmp_path).find_candidates(img, None)
-        assert [c["guessed_color"] for c in cands] == ["GREEN"]
+        assert [c["guessed_color"] for c in cands] == [EN_GREEN]
 
     def test_uniform_area_drops_square_outlier(self, tmp_path):
         """同一平面综合色块以中位面积为基准，明显偏大的方形候选必须被剔除。"""

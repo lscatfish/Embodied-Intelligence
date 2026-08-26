@@ -46,6 +46,11 @@ class AzureKeywordWakeWord(WakeWordEngine):
     sample_rate: int = 16000
     frame_length: int = 1600  # matches bridge chunk size
 
+    @property
+    def queue_size(self) -> int:
+        """喂流队列当前积压块数（只读观测；喂流永不阻塞，满则丢最旧）。"""
+        return self._feed_queue.qsize()
+
     def __init__(self, keyword_model_path: str | Path) -> None:
         if speechsdk is None:
             raise RuntimeError("azure-cognitiveservices-speech is required for AzureKeywordWakeWord")
@@ -165,18 +170,42 @@ class AzureKeywordWakeWord(WakeWordEngine):
         self._done_event.clear()
         self._arm_async()
 
-    def __del__(self) -> None:
+    def close(self) -> None:
+        """生命周期收尾（幂等）：停 feeder 线程、停识别器、关输入流。
+
+        收编原 __del__ 的直写收尾，供测试/宿主在生命周期终点显式调用。
+        feeder 若正阻塞在 stream.write（SDK 会话结束实测 87~116s）会占用
+        self._lock，此时不等待该锁（acquire 超时即放弃）——被废弃对象的
+        写阻塞不影响进程/测试收尾。
+        """
         self._feeder_stop.set()
-        with self._lock:
+        acquired = self._lock.acquire(timeout=0.5)
+        if acquired:
             try:
-                if self._recognizer is not None:
-                    self._recognizer.stop_recognition_async()
-            except Exception:
-                pass
-            try:
-                if self._stream is not None:
-                    self._stream.close()
-            except Exception:
-                pass
-            self._stream = None
+                recognizer = self._recognizer
+                stream = self._stream
+                self._recognizer = None
+                self._stream = None
+            finally:
+                self._lock.release()
+        else:
+            recognizer = self._recognizer
+            stream = self._stream
             self._recognizer = None
+            self._stream = None
+        if recognizer is not None:
+            try:
+                recognizer.stop_recognition_async()
+            except Exception:  # noqa: BLE001
+                pass
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001
+            pass

@@ -3,26 +3,11 @@
 from __future__ import annotations
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
-from embodied_agent.calibration.homography_catalog import HomographyCatalog
-from embodied_agent.config import AppConfig
-from embodied_agent.gui.ops import speech_box_env, speech_env
-from embodied_agent.gui.routes import create_router
-from embodied_agent.gui.server import GuiServer
+from embodied_agent.gui.ops.speech import box_env as speech_box_env
+from embodied_agent.gui.ops.speech import env as speech_env
 
-
-def _client(tmp_path):
-    config = AppConfig(
-        log_dir=str(tmp_path / "logs"),
-        image_dir=str(tmp_path / "images"),
-        waypoint_file=str(tmp_path / "waypoints.json"),
-    )
-    gui = GuiServer(config)
-    app = FastAPI()
-    app.include_router(create_router(gui, config, catalog=HomographyCatalog(tmp_path / "homography")))
-    return TestClient(app)
+# 路由集成测试的 client 共享 fixture 见 conftest.py（issue #683 装配单点）
 
 
 @pytest.fixture(autouse=True)
@@ -87,9 +72,8 @@ def test_update_rejects_invalid_engine():
 # ─── 路由集成测试 ───
 
 
-def test_api_get_speech_env(tmp_path):
+def test_api_get_speech_env(client):
     speech_env.ENV_PATH.write_text("AUBO_SPEECH_WAKEUP_ENGINE=kws\n", encoding="utf-8")
-    client = _client(tmp_path)
     res = client.get("/api/speech/env")
     assert res.status_code == 200
     data = res.json()
@@ -99,8 +83,7 @@ def test_api_get_speech_env(tmp_path):
     assert all(isinstance(v, bool) for v in data["readiness"].values())
 
 
-def test_api_update_speech_env(tmp_path):
-    client = _client(tmp_path)
+def test_api_update_speech_env(client):
     res = client.post("/api/speech/env", json={"wakeup_engine": "kws"})
     assert res.status_code == 200
     assert res.json()["box_env_synced"] is True
@@ -110,8 +93,7 @@ def test_api_update_speech_env(tmp_path):
     assert box_data["AUBO_SPEECH_WAKEUP_ENGINE"] == "kws"
 
 
-def test_api_update_speech_env_rejects_invalid(tmp_path):
-    client = _client(tmp_path)
+def test_api_update_speech_env_rejects_invalid(client):
     res = client.post("/api/speech/env", json={"wakeup_engine": "bogus"})
     assert res.status_code == 400
     assert not speech_env.ENV_PATH.exists()

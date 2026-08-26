@@ -1,4 +1,8 @@
-"""统一健康监控深模块的公开接口测试。"""
+"""统一健康监控深模块的公开接口测试。
+
+经描述符表装配探活（issue #814）：接口断言只锁公开面，不锁 `_refresh_once` 分支结构；
+防抖/decisive 轮隔离/看门狗/被动心跳/迁移日志语义逐位保持。
+"""
 
 from __future__ import annotations
 
@@ -8,7 +12,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from embodied_agent.config import AppConfig
-from embodied_agent.health import SystemHealthMonitor
+from embodied_agent.health import ProbeDescriptor, ServiceId, SystemHealthMonitor
+from embodied_agent.speech.health_probe import make_speech_probe
 
 
 class _Probes:
@@ -23,15 +28,36 @@ class _Probes:
         self.speech_connected = speech_connected
 
 
-def _monitor(probes: _Probes, **kwargs) -> SystemHealthMonitor:
-    """经 lambda 迟绑定注入显式探活 callable：测试中换绑 probes.* 即对监控器生效。"""
-    return SystemHealthMonitor(
-        robot_probe=lambda: probes.robot_probe(),
-        vision_probe=lambda: probes.vision_probe(),
-        ai_probe=lambda: probes.ai_probe(),
-        speech_connected=lambda: probes.speech_connected,
-        **kwargs,
-    )
+def _monitor(probes: _Probes, *, config: AppConfig, health_client=None, **kwargs) -> SystemHealthMonitor:
+    """经描述符表装配显式注入探活：测试中换绑 probes.* 即对监控器生效（lambda 迟绑定）。
+
+    speech 走 `make_speech_probe` 适配器（WS 捷径 + HTTP 兜底语义在 speech 模块）；
+    `health_client` 注入适配器作为受控 http client fake（None 时适配器惰性创建）；
+    `close=` 钩子注册进描述符，锁 monitor.close() 连带释放适配器 client。
+    """
+    speech_probe = make_speech_probe(lambda: probes.speech_connected, url=config.speech_url, client=health_client)
+    probes_map: dict[ServiceId, ProbeDescriptor] = {
+        "robot": ProbeDescriptor(
+            "active_probe",
+            lambda: probes.robot_probe(),
+            ok_message="已连接（GETPOSE 探活通过）",
+            fail_message="未连接（PC 主动连机械臂，核对 robot_host:robot_port 与臂上 Lua 服务端脚本）",
+        ),
+        "vision": ProbeDescriptor(
+            "active_probe",
+            lambda: probes.vision_probe(),
+            ok_message="已连接（探活通过）",
+            fail_message="未连接（无法与 VisionMaster 通信，核对 vision_host:vision_port 与 VM 服务）",
+        ),
+        "ai": ProbeDescriptor(
+            "active_probe",
+            lambda: probes.ai_probe(),
+            ok_message="已连接",
+            fail_message=f"不可达（{config.ai_base_url}）",
+        ),
+        "speech": ProbeDescriptor("connection", speech_probe, close=speech_probe.close),
+    }
+    return SystemHealthMonitor(probes=probes_map, **kwargs)
 
 
 @pytest.mark.asyncio
@@ -120,15 +146,15 @@ async def test_speech_disconnected_falls_back_to_existing_health_endpoint(tmp_pa
         log_dir=str(tmp_path / "logs"),
         speech_url="http://speech-box:8765",
     )
-    monitor = _monitor(
-        _Probes(speech_connected=False),
-        config=config,
-    )
     response = MagicMock(status_code=200)
     response.json.return_value = {"ready": True, "checks": {"asr": True, "tts": True}}
     health_client = MagicMock()
     health_client.get.return_value = response
-    monitor._health_client = health_client
+    monitor = _monitor(
+        _Probes(speech_connected=False),
+        config=config,
+        health_client=health_client,
+    )
 
     snapshot = await monitor.refresh(decisive=True)
 
@@ -138,6 +164,8 @@ async def test_speech_disconnected_falls_back_to_existing_health_endpoint(tmp_pa
     assert speech.evidence_source == "connection"
     health_client.get.assert_called_once_with("http://speech-box:8765/health", timeout=2.0)
     await monitor.close()
+    # 锁 close 接线（issue #814）：monitor.close() 经描述符 close 钩子释放适配器 httpx client
+    health_client.close.assert_called_once_with()
 
 
 @pytest.mark.asyncio

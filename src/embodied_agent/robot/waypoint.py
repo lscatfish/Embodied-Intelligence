@@ -5,7 +5,19 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from embodied_agent.runtime_config import RuntimeConfigError, RuntimeConfigItem
 from robot_protocol.pose import RobotPose
+from robot_protocol.waypoint_names import (  # 内部消费：DEFAULT_WAYPOINTS 键引用；对外不再转发（issue #679，全仓消费方直连 robot_protocol.waypoint_names）
+    HOME,
+    SCENE_OBS,
+    SOURCE_AREA_OBS,
+    SPARE_1,
+    SPARE_2,
+    SPARE_3,
+    SPARE_4,
+    TARGET_AREA_OBS,
+    TASK_CARD_OBS,
+)
 
 
 def _wp(
@@ -34,16 +46,16 @@ def _wp(
 
 
 DEFAULT_WAYPOINTS: dict[str, dict] = {
-    "home": _wp(y=-0.2, z=0.15, qw=1.0, note="原点"),
-    "scene_obs": _wp(note="任务一拍照区"),
-    "task_card_obs": _wp(note="任务二卡拍照区"),
-    "source_area_obs": _wp(note="物块源拍照区"),
-    "target_area_obs": _wp(note="托盘拍照区"),
+    HOME: _wp(y=-0.2, z=0.15, qw=1.0, note="原点"),
+    SCENE_OBS: _wp(note="任务一拍照区"),
+    TASK_CARD_OBS: _wp(note="任务二卡拍照区"),
+    SOURCE_AREA_OBS: _wp(note="物块源拍照区"),
+    TARGET_AREA_OBS: _wp(note="托盘拍照区"),
     "safe_position": _wp(note="安全避让位（待示教）"),
-    "spare_1": _wp(note="扩展位1"),
-    "spare_2": _wp(note="扩展位2"),
-    "spare_3": _wp(note="扩展位3"),
-    "spare_4": _wp(note="扩展位4"),
+    SPARE_1: _wp(note="扩展位1"),
+    SPARE_2: _wp(note="扩展位2"),
+    SPARE_3: _wp(note="扩展位3"),
+    SPARE_4: _wp(note="扩展位4"),
 }
 
 # 未示教占位判定阈值：示教坐标清零占位时四元数为 (0,0,0,0)（范数 0），有效示教位姿为
@@ -162,3 +174,33 @@ class WaypointManager:
 
     def list_all(self) -> dict:
         return dict(self._waypoints)
+
+
+# ─── 现场配置项描述符（规范 §4 注册表 + 组合根，#813） ───
+# waypoints.json 的创建/校验知识归属本模块（owner），runtime_config 只认契约不认领域。
+# 校验错误文案逐位保持历史口径：JSON 无效报配置根（= 文件父目录），格式无效报文件。
+
+
+def _write_default_waypoints(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(DEFAULT_WAYPOINTS, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _validate_waypoints(path: Path) -> None:
+    try:
+        waypoints = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeConfigError(f"现场配置 JSON 无效: {path.parent}") from exc
+    if not isinstance(waypoints, dict):
+        raise RuntimeConfigError(f"点位配置格式无效: {path}")
+
+
+WAYPOINTS_CONFIG_ITEM = RuntimeConfigItem(
+    key="waypoints.json",
+    kind="file",
+    create_default=_write_default_waypoints,
+    validate=_validate_waypoints,
+)

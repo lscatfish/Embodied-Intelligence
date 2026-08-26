@@ -11,12 +11,14 @@ from typing import TYPE_CHECKING
 import click
 
 from embodied_agent.health import SERVICE_LABELS, SERVICE_ORDER
+from robot_protocol.waypoint_names import SCENE_OBS, TASK_CARD_OBS
 
 if TYPE_CHECKING:
     from embodied_agent.ai.client import AIClient
     from embodied_agent.config import AppConfig
     from embodied_agent.config_committer import ConfigApplier
     from embodied_agent.robot.service import RobotService
+    from embodied_agent.runtime_config import RuntimeConfigItem
     from embodied_agent.speech.client import SpeechClient
     from embodied_agent.vision.service import VisionService
 
@@ -56,34 +58,34 @@ async def _serve_with_exit_cleanup(
         await _cleanup_once()
 
 
-def register_homography_catalog_subscribers(
-    catalog,
+def register_camera_model_subscribers(
+    store,
     *,
     vision,
     placement_correction,
     placement_compensation,
 ) -> None:
-    """标定层目录「写入即通知」的生产订阅注册（issue #401）：组合根唯一注册点。
+    """全局相机模型 store「写入即通知」的生产订阅注册（issue #401/#590）：组合根唯一注册点。
 
-    - vision 热更新：REMOVE → remove_calibration、其余 → reload_calibration（含颜色档案
-      reload；VM 后端为空实现）
+    - vision 热更新：REMOVE → remove_camera_model、其余 → reload_camera_model
+      （VM 后端为空实现）
     - placement_correction 刷新（生效样本重派生）
     - placement_compensation 刷新（refresh_state 重解析指纹链 + 经验重读——漏刷修复：
-      此前 homography 变更不刷新补偿，重标后补偿经验静默失效，ADR 0013 失效链补齐）
+      此前标定变更不刷新补偿，重标后补偿经验静默失效，ADR 0013 失效链补齐）
 
     测试夹具复用本函数即锁定生产接线本身，而非复刻一份。
     """
-    from embodied_agent.calibration.homography_catalog import ChangeKind
+    from embodied_agent.camera.store import ChangeKind
 
-    def _reload_vision_on_catalog_change(change) -> None:
+    def _reload_vision_on_model_change(change) -> None:
         if change.kind is ChangeKind.REMOVE:
-            vision.remove_calibration(change.waypoint)
+            vision.remove_camera_model()
         else:
-            vision.reload_calibration(change.waypoint)
+            vision.reload_camera_model()
 
-    catalog.add_subscriber(_reload_vision_on_catalog_change)
-    catalog.add_subscriber(lambda _change: placement_correction.refresh_current_correction())
-    catalog.add_subscriber(lambda _change: placement_compensation.refresh_state())
+    store.add_subscriber(_reload_vision_on_model_change)
+    store.add_subscriber(lambda _change: placement_correction.refresh_current_correction())
+    store.add_subscriber(lambda _change: placement_compensation.refresh_state())
 
 
 async def _open_browser_when_ready(host: str, port: int, max_wait_s: float = 10.0) -> None:
@@ -149,6 +151,30 @@ def _build_config_appliers(
     return {"ai": _apply_ai, "speech": _apply_speech, "vision": _apply_vision, "robot": _apply_robot}
 
 
+def runtime_config_items() -> tuple[RuntimeConfigItem, ...]:
+    """现场配置项描述符装配（组合根唯一注册点，#813）。
+
+    每个 owner 模块导出自己的配置项描述符（规范 §4 注册表），本函数装配条目表；
+    ``prepare_runtime_config`` 只认契约不认领域。测试夹具复用本函数即锁定生产接线
+    （register_camera_model_subscribers 同款先例），而非复刻一份。
+    """
+    from embodied_agent.agent.tasks.observation_stations import OBSERVATION_STATIONS_CONFIG_ITEM
+    from embodied_agent.calibration.placement.correction import PLACEMENT_CORRECTION_CONFIG_ITEM
+    from embodied_agent.camera.store import CAMERA_MODEL_CONFIG_ITEM
+    from embodied_agent.motion.configuration import MOTION_ASSIGNMENTS_CONFIG_ITEM
+    from embodied_agent.robot.waypoint import WAYPOINTS_CONFIG_ITEM
+    from embodied_agent.vision.opencv.color_profile import COLORS_CONFIG_ITEM
+
+    return (
+        WAYPOINTS_CONFIG_ITEM,
+        OBSERVATION_STATIONS_CONFIG_ITEM,
+        MOTION_ASSIGNMENTS_CONFIG_ITEM,
+        COLORS_CONFIG_ITEM,
+        CAMERA_MODEL_CONFIG_ITEM,
+        PLACEMENT_CORRECTION_CONFIG_ITEM,
+    )
+
+
 @click.group()
 def cli() -> None:
     """Embodied Intelligence Agent CLI."""
@@ -179,8 +205,8 @@ def run_bridge() -> None:
 
 
 _CAPTURE_SCENE_MAP = {
-    "taskcard1": "scene_obs",
-    "taskcard2": "task_card_obs",
+    "taskcard1": SCENE_OBS,
+    "taskcard2": TASK_CARD_OBS,
 }
 
 
@@ -189,7 +215,7 @@ def _convert_moves(moves: tuple[str, ...]) -> list[str]:
 
     语义校验（六色/块≠盘/一盘不占两块）由冒烟服务端 parse_moves 负责。
     """
-    from embodied_agent.vision.colors import to_en
+    from robot_protocol.colors import to_en
 
     converted = []
     for spec in moves:
@@ -309,44 +335,6 @@ def debug_vm(
     raise SystemExit(smoke.main(argv))
 
 
-@debug.command(name="robot")
-@click.option("--host", default="0.0.0.0", show_default=True, help="监听地址")
-@click.option("--port", default=8888, show_default=True, type=int, help="监听端口")
-@click.option(
-    "--pose", default=None, metavar="X,Y,Z", help="启动/原点 位姿（'x,y,z' 或全量 7 分量；默认 0.3,-0.2,0.15）"
-)
-@click.option(
-    "--latency", default=0.0, show_default=True, type=float, help="运动命令响应前 sleep 秒数（模拟机械臂运动耗时）"
-)
-@click.option("--error-cmd", default=None, metavar="CMD", help="ERROR 注入：指定命令（如 MOVEJ）恒回 ERROR,INJECTED")
-@click.option("--http-port", default=9091, show_default=True, type=int, help="HTTP 控制页端口")
-@click.option("--presets", default=None, metavar="PATH", help="预设位姿 JSON 文件路径（默认使用包内 presets.json）")
-def debug_robot(
-    host: str, port: int, pose: str | None, latency: float, error_cmd: str | None, http_port: int, presets: str | None
-) -> None:
-    """启动 AUBO 冒烟服务端（asyncio TCP + Web 控制页，替代真实机械臂离线联调）。
-
-    与现役 robot_tcp_server.aubo 同角色（机器人做 TCP 服务端）：完整实现 13 条命令，
-    含四元数旋转和 IK 越界检查。Web 控制页可实时调位姿、切预设、注入故障。
-    """
-    from embodied_agent.gui.ops import host_info
-
-    smoke = _load_tool_module("aubo_smoke_server")
-    argv = ["--host", host, "--port", str(port), "--latency", str(latency), "--http-port", str(http_port)]
-    if pose:
-        argv += ["--pose", pose]
-    if error_cmd:
-        argv += ["--error-cmd", error_cmd]
-    if presets:
-        argv += ["--presets", presets]
-
-    switch_ip = host_info.get_switch_ip()
-    click.echo("接入提示：Web 配置页确认 ROBOT_MODE=client，并把 ROBOT_HOST 改为本机 IP 保存（热更新免重启）：")
-    click.echo(f"  本机有线 IP: {switch_ip or '未检测到，请手动确认'}:{port}")
-    click.echo(f"  Web 控制页: http://{switch_ip or '127.0.0.1'}:{http_port}")
-    raise SystemExit(smoke.main(argv))
-
-
 @cli.command()
 def serve() -> None:
     """启动 Agent 主控 + Web GUI（串联所有模块）。"""
@@ -362,9 +350,11 @@ def serve() -> None:
     from embodied_agent.agent.orchestrator import AgentOrchestrator
     from embodied_agent.ai.client import AIClient
     from embodied_agent.config import AppConfig
+    from embodied_agent.gui.api.eai import ssh as _eai_ssh
+    from embodied_agent.gui.api.speech import box_health as _speech_box_health
     from embodied_agent.gui.routes import create_router
     from embodied_agent.gui.server import GuiServer
-    from embodied_agent.motion.configuration import LegacyMotionProfiles, MotionConfigurationRepository
+    from embodied_agent.motion.configuration import MotionConfigurationRepository
     from embodied_agent.motion.executor import MotionManager
     from embodied_agent.robot.client import RobotClient
     from embodied_agent.robot.service import RobotService
@@ -373,18 +363,10 @@ def serve() -> None:
     from embodied_agent.speech.client import SpeechClient
     from embodied_agent.vision.protocol import create_protocol
     from embodied_agent.vision.service import VisionService
-    from embodied_agent.vision.vm_client import VmClient
+    from embodied_agent.vision.vm.client import VmClient
 
     config = AppConfig()
-    runtime_paths = prepare_runtime_config(
-        legacy_motion=LegacyMotionProfiles(
-            hover=config.speed_gear_hover,
-            descend=config.speed_gear_descend,
-            ascend=config.speed_gear_ascend,
-            travel=config.speed_gear_travel,
-            calibration=config.speed_gear_calibration,
-        )
-    )
+    runtime_paths = prepare_runtime_config(items=runtime_config_items())
     config.waypoint_file = str(runtime_paths.waypoints)
     config.observation_stations_file = str(runtime_paths.observation_stations)
     gui = GuiServer(config)
@@ -424,26 +406,33 @@ def serve() -> None:
 
     detection = DetectionService()
 
-    # 标定层目录：进程内唯一生产实例（issue #401 实例归一）。vision 后端启动快照、
-    # 放置校正/补偿服务与 GUI 路由全部共享此实例；「写入即通知」的订阅注册见下文组合根。
-    from embodied_agent.calibration.homography_catalog import HomographyCatalog
+    # 全局相机模型 store：进程内唯一生产实例（issue #401 实例归一，#590）。vision
+    # 后端启动快照、放置校正/补偿服务与 GUI 路由全部共享此实例；「写入即通知」的
+    # 订阅注册见下文组合根。
+    from embodied_agent.camera.store import CameraModelStore
 
-    homography_catalog = HomographyCatalog()
+    camera_model_store = CameraModelStore()
 
     # 检测后端（vision_backend 切换；两适配器都输出绝对坐标米）
     if config.vision_backend == "opencv":
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 
-        # 扫描新标定目录加载全部观察位的全部标定层（旧格式拒绝读取）；
-        # 标定完成后的热更新走 VisionService.reload_calibration，免重启
+        # 加载全局相机模型快照（缺失 = 未标定，检测时显式报错）；
+        # 标定完成后的热更新走 VisionService.reload_camera_model，免重启。
+        # distortion_apply（issue #670 期 1）：运行时畸变开关，仅 .env 重启生效
+        # （构造期捕获，不进 GUI 白名单）
         backend = OpenCVDetectBackend.load_all(
-            homography_catalog, image_dir=config.image_dir, vm_client=vm_client, detection=detection
+            camera_model_store,
+            image_dir=config.image_dir,
+            vm_client=vm_client,
+            detection=detection,
+            block_edge_mm=config.block_edge_mm,
+            distortion_apply=config.camera_distortion_apply,
         )
-        loaded = backend.loaded_layer_count
-        if loaded:
-            gui.logger.log("vision", "opencv_init", f"OpenCV 后端已加载 {loaded} 个标定层")
+        if backend.has_model:
+            gui.logger.log("vision", "opencv_init", "OpenCV 后端已加载全局相机模型")
     else:
-        from embodied_agent.vision.vm_adapter import VmDetectAdapter
+        from embodied_agent.vision.vm.adapter import VmDetectAdapter
 
         # VM 适配器按拍照位姿 + 偏移 + 相机→吸盘平移直接解算绝对坐标（issue #424 内联）
         backend = VmDetectAdapter(vm_client, config)
@@ -472,9 +461,9 @@ def serve() -> None:
     )
 
     # 放置专用六自由度校正：全局结果始终由当前基础标定下的生效样本派生。
-    from embodied_agent.calibration.placement import PlacementCorrectionStore
-    from embodied_agent.calibration.placement_session import PlacementCorrectionService
-    from embodied_agent.calibration.verticality import VerticalityStore
+    from embodied_agent.calibration.placement.correction import PlacementCorrectionStore
+    from embodied_agent.calibration.placement.session import PlacementCorrectionService
+    from embodied_agent.calibration.verticality.math import VerticalityStore
 
     # 垂直度校正存储先于各服务创建：指纹并入两层指纹链（issue #268 失效链）
     verticality_store = VerticalityStore()
@@ -483,39 +472,47 @@ def serve() -> None:
     placement_correction = PlacementCorrectionService(
         robot=robot_service,
         vision=vision_service,
-        catalog=homography_catalog,
+        camera_model_store=camera_model_store,
         store=placement_store,
         config=config,
         motion=motion_manager,
         is_task_busy=lambda: gui.get_state() != "idle",
-        operation_gate=gui.robot_operation_gate,
+        motion_hub=gui.motion_hub,
         verticality_store=verticality_store,
         logger=gui.logger,
     )
 
     # 放置自动补偿校正：独立 yaw 与共享工具推压经验只读注入放置热路径（issue #265/#328）。
-    from embodied_agent.calibration.compensation_session import PlacementCompensationService
-    from embodied_agent.calibration.compensation_store import PlacementCompensationStore
+    from embodied_agent.calibration.compensation.session import PlacementCompensationService
+    from embodied_agent.calibration.compensation.store import PlacementCompensationStore
+    from embodied_agent.motion.optical_centering import CenteredMeasurement
 
     compensation_store = PlacementCompensationStore()
     placement_compensation = PlacementCompensationService(
         robot=robot_service,
-        catalog=homography_catalog,
+        camera_model_store=camera_model_store,
         store=compensation_store,
         config=config,
         motion=motion_manager,
         is_task_busy=lambda: gui.get_state() != "idle",
         vision=vision_service,
-        operation_gate=gui.robot_operation_gate,
+        motion_hub=gui.motion_hub,
         mean_correction_reader=placement_correction.current_correction,
         verticality_store=verticality_store,
         logger=gui.logger,
+        # 归中双拍（issue #673）：三处测量（找槽/找块/复检）统一入口，开关热读
+        measurement=CenteredMeasurement(
+            robot=robot_service,
+            vision=vision_service,
+            config=config,
+            log=lambda action, message: gui.logger.log("placement_compensation", action, message),
+        ),
     )
 
-    # 写入即通知（issue #401）：标定层目录变更的订阅注册全部在组合根，
-    # 实现集中在模块级 register_homography_catalog_subscribers（测试夹具复用同函数锁定接线）
-    register_homography_catalog_subscribers(
-        homography_catalog,
+    # 写入即通知（issue #401/#590）：全局相机模型变更的订阅注册全部在组合根，
+    # 实现集中在模块级 register_camera_model_subscribers（测试夹具复用同函数锁定接线）
+    register_camera_model_subscribers(
+        camera_model_store,
         vision=vision_service,
         placement_correction=placement_correction,
         placement_compensation=placement_compensation,
@@ -524,13 +521,13 @@ def serve() -> None:
     # ΔT_mean 折算迁移（issue #331 切片 1，ADR 0013）：启动时一次性把存量人工六自由度
     # 折算进垂直度/共享 yaw/工具推压/高度偏移四个 owner。必须在垂直度服务构建之前
     # （其构造函数缓存 ΔR），迁移后刷新两个校正服务的快照。
-    from embodied_agent.calibration.placement_migration import run_placement_migration
+    from embodied_agent.calibration.placement.migration import run_placement_migration
 
     migration_audit = run_placement_migration(
         placement_store=placement_store,
         verticality_store=verticality_store,
         compensation_store=compensation_store,
-        catalog=homography_catalog,
+        camera_model_store=camera_model_store,
     )
     if migration_audit is not None:
         gui.logger.log(
@@ -548,7 +545,7 @@ def serve() -> None:
     workspace = AssemblyWorkspace(placement_compensation, log=gui.logger.log)
 
     # 吸盘垂直度标定（issue #268/#254）：确认后触发失效链——ΔT_mean 与补偿经验作废
-    from embodied_agent.calibration.verticality_session import VerticalityCalibrationService
+    from embodied_agent.calibration.verticality.session import VerticalityCalibrationService
 
     def _on_verticality_change() -> None:
         placement_correction.refresh_current_correction()
@@ -561,14 +558,25 @@ def serve() -> None:
         config=config,
         motion=motion_manager,
         is_task_busy=lambda: gui.get_state() != "idle",
-        operation_gate=gui.robot_operation_gate,
+        motion_hub=gui.motion_hub,
         on_change=_on_verticality_change,
         logger=gui.logger,
     )
 
     # 三类服务均构建完成后一次性绑定完整校正栈，避免 RobotService 暴露部分注入中间态。
-    from embodied_agent.calibration.placement import RigidCorrection
     from embodied_agent.robot.placement_composition import PlacementCorrectionStack
+    from robot_protocol.compensation_math import RigidCorrection
+
+    # 杯尖水平偏心（issue #658）：随相机模型发布/删除热更新的内存快照——校正栈提供者
+    # 是事件循环内的同步调用，不能每次现读盘（阻塞 I/O）
+    _cup_eccentricity_holder: dict[str, tuple[float, float] | None] = {"value": None}
+
+    def _refresh_cup_eccentricity() -> None:
+        stored = camera_model_store.load()
+        _cup_eccentricity_holder["value"] = stored.cup_eccentricity_xy if stored is not None else None
+
+    _refresh_cup_eccentricity()
+    camera_model_store.add_subscriber(lambda _change: _refresh_cup_eccentricity())
 
     def _placement_correction_stack(tray_key: str | None) -> PlacementCorrectionStack:
         snapshot = placement_compensation.correction_snapshot(tray_key)
@@ -578,7 +586,7 @@ def serve() -> None:
             learned_yaw_deg=snapshot.learned_yaw_deg,
             board_yaw_deg=snapshot.board_yaw_deg,
             tool_push_correction=snapshot.tool_push_correction,
-            tool_tip=verticality.current_tool_tip(),
+            grip_eccentricity_xy=_cup_eccentricity_holder["value"] or (0.0, 0.0),
         )
 
     robot_service.set_placement_correction_stack_provider(_placement_correction_stack)
@@ -617,6 +625,10 @@ def serve() -> None:
     )
     gui.set_orchestrator(orchestrator)
     gui.set_placement_correction(placement_correction)
+    # agent 模块僵持自动释放判据（issue #667 期 4c）：任务级持有期间编排器状态
+    # 非 idle（任务收尾先回 IDLE 再经 done_callback 释放，短暂 probe=False 窗口
+    # 由 hub 宽限覆盖，不会误放）
+    gui.motion_hub.register_liveness("agent", lambda: gui.get_state() != "idle")
 
     # 构建 FastAPI + Socket.IO ASGI 应用
     app = FastAPI(title="Embodied Agent GUI")
@@ -624,7 +636,7 @@ def serve() -> None:
         create_router(
             gui,
             config,
-            catalog=homography_catalog,
+            camera_model_store=camera_model_store,
             robot=robot_service,
             motion=motion_manager,
             image_dir=config.image_dir,
@@ -632,11 +644,26 @@ def serve() -> None:
             placement_correction=placement_correction,
             placement_compensation=placement_compensation,
             verticality=verticality,
+            # I/O callable 组合根装配（issue #789）：盒子 /health 探测与远端 SSH
+            # 执行显式注入生产默认实现，测试经 create_router 覆写隔离网络
+            box_health=_speech_box_health,
+            ssh=_eai_ssh,
         )
     )
     from embodied_agent.debug.router import create_debug_router
 
-    app.include_router(create_debug_router(gui, config))  # Debug 页路由（/api/debug/*，issue #21/#67）
+    # Debug 页路由（/api/debug/*，issue #21/#67）：窄参数组合根注入（issue #679，
+    # debug 不再 import gui/穿透 `gui._orchestrator` 私有成员）——orchestrator
+    # 已由上方构建并注入 gui，此处闭包直引其 ctx（服务对象同一实例）
+    app.include_router(
+        create_debug_router(
+            config,
+            motion_hub=gui.motion_hub,
+            waypoints=gui.waypoints,
+            commit_config=gui.commit_config,
+            context_provider=(lambda: orchestrator.ctx),
+        )
+    )
 
     # 静态前端（构建后的 dist/）
     frontend_dist = Path(__file__).parent / "gui" / "frontend" / "dist"
@@ -680,8 +707,8 @@ def serve() -> None:
         # 启动日志采集：EAI_BOX 推送接收（专用端口）+ PC 语音文件 tail
         # 任务必须持有引用：asyncio 对 task 只持弱引用，裸 create_task 会被 GC 提前
         # 回收（"Task was destroyed but it is pending"，日志采集无声死掉的根因）
-        from embodied_agent.gui.log_ingest import LogIngestServer
-        from embodied_agent.gui.log_tail import FileLogTail
+        from embodied_agent.gui.logs.ingest import LogIngestServer
+        from embodied_agent.gui.logs.tail import FileLogTail
 
         ingest_task = asyncio.create_task(
             LogIngestServer(gui, port=config.log_ingest_port, log_dir=config.log_dir).start()

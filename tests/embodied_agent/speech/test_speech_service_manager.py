@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from embodied_agent.config import AppConfig
-from embodied_agent.gui.ops.speech_service import REPO_ROOT, LocalSpeechServiceManager
+from embodied_agent.gui.ops.speech import service as speech_service
+from embodied_agent.gui.ops.speech.service import REPO_ROOT, LocalSpeechServiceManager
 
 
 @pytest.fixture
@@ -28,15 +31,15 @@ def test_manager_uses_repo_root_as_cwd(manager):
 
 
 def test_start_reports_already_running_if_port_open(manager):
-    with patch("embodied_agent.gui.ops.speech_service._port_open", return_value=True):
+    with patch("embodied_agent.gui.ops.speech.service.port_open", return_value=True):
         res = manager.start()
     assert res["ok"] is True
     assert "已在" in res["msg"]
 
 
 def test_start_fails_without_uv(manager):
-    with patch("embodied_agent.gui.ops.speech_service._port_open", return_value=False):
-        with patch("embodied_agent.gui.ops.speech_service._find_uv", return_value=None):
+    with patch("embodied_agent.gui.ops.speech.service.port_open", return_value=False):
+        with patch("embodied_agent.gui.ops.speech.service.find_uv", return_value=None):
             res = manager.start()
     assert res["ok"] is False
     assert "找不到 uv" in res["msg"]
@@ -46,12 +49,12 @@ def test_start_builds_correct_command(manager):
     fake_proc = MagicMock()
     fake_proc.poll.return_value = None
 
-    with patch("embodied_agent.gui.ops.speech_service._port_open", side_effect=[False, True]):
-        with patch("embodied_agent.gui.ops.speech_service._find_uv", return_value="uv"):
+    with patch("embodied_agent.gui.ops.speech.service.port_open", side_effect=[False, True]):
+        with patch("embodied_agent.gui.ops.speech.service.find_uv", return_value="uv"):
             with patch(
-                "embodied_agent.gui.ops.speech_service._spawn_with_file_log", return_value=fake_proc
+                "embodied_agent.gui.ops.speech.service.spawn_with_file_log", return_value=fake_proc
             ) as spawn_mock:
-                with patch.object(manager, "_health_ready", return_value=True):
+                with patch.object(manager, "health_ready", return_value=True):
                     res = manager.start()
 
     assert res["ok"] is True
@@ -65,10 +68,10 @@ def test_start_reports_console_log_on_early_exit(manager):
     fake_proc = MagicMock()
     fake_proc.poll.return_value = 1
 
-    with patch("embodied_agent.gui.ops.speech_service._port_open", return_value=False):
-        with patch("embodied_agent.gui.ops.speech_service._find_uv", return_value="uv"):
-            with patch("embodied_agent.gui.ops.speech_service._spawn_with_file_log", return_value=fake_proc):
-                with patch("embodied_agent.gui.ops.speech_service._tail_file", return_value="module not found"):
+    with patch("embodied_agent.gui.ops.speech.service.port_open", return_value=False):
+        with patch("embodied_agent.gui.ops.speech.service.find_uv", return_value="uv"):
+            with patch("embodied_agent.gui.ops.speech.service.spawn_with_file_log", return_value=fake_proc):
+                with patch("embodied_agent.gui.ops.speech.service.tail_file", return_value="module not found"):
                     res = manager.start()
 
     assert res["ok"] is False
@@ -76,56 +79,94 @@ def test_start_reports_console_log_on_early_exit(manager):
 
 
 def test_stop_terminates_and_kills(manager):
+    """stop() 语义：terminate 超时兜底 kill，进程句柄清空。
+
+    端口反查（find_pid_by_port → netstat）是 I/O 边界，替身为不占用——真实调用
+    会拉起系统命令（netstat/lsof 不进单测）。netstat 的解码容错（GBK 表头坏字节
+    不炸）由 test_find_pid_by_port_tolerates_gbk_bad_bytes 锁，本测试只锁 stop 语义。
+    """
     fake_proc = MagicMock()
     fake_proc.terminate = MagicMock()
     fake_proc.wait.side_effect = [Exception("timeout"), None]
     fake_proc.kill = MagicMock()
-    manager._proc = fake_proc
+    manager.proc = fake_proc
+    manager.find_pid_by_port = MagicMock(return_value=None)
 
     res = manager.stop()
 
     assert res["ok"] is True
     fake_proc.terminate.assert_called_once()
     fake_proc.kill.assert_called_once()
-    assert manager._proc is None
+    assert manager.proc is None
+
+
+def test_find_pid_by_port_tolerates_gbk_bad_bytes(manager):
+    """netstat 输出的 GBK 表头坏字节不炸解码、TCP 行 PID 照常解析（issue #711）。
+
+    替身只伪造 I/O 命令本身（netstat → 打印同形状字节的 python -c），生产传给
+    subprocess 的解码参数（text/errors="replace"）经 kwargs 透传真实作用于解码
+    路径——PYTHONUTF8=1 下若无 errors="replace"，GBK 表头（「活动连接」首字节
+    0xbb）会让读线程按 utf-8 解码抛异常、异常被吞后 PID 恒 None，本测试即红。
+    """
+    gbk_header = "活动连接".encode("gbk") + b"\r\n\r\n"
+    tcp_line = b"  TCP    0.0.0.0:8765    0.0.0.0:0    LISTENING    4321\r\n"
+    payloads = {
+        # Windows netstat 分支：GBK 表头 + ASCII TCP 行
+        "netstat": gbk_header + tcp_line,
+        # POSIX lsof 分支：ASCII PID
+        "lsof": b"4321\n",
+    }
+    captured_kwargs = {}
+    real_run = subprocess.run  # patch 前保存真实入口（fake 内调用，防 mock 自递归）
+
+    def fake_run(args, **kwargs):
+        tool = "netstat" if args[0] == "netstat" else "lsof"
+        captured_kwargs.update(kwargs)
+        code = "import sys; sys.stdout.buffer.write(%r)" % payloads[tool]
+        return real_run([sys.executable, "-c", code], **kwargs)
+
+    with patch.object(speech_service.subprocess, "run", side_effect=fake_run):
+        assert manager.find_pid_by_port() == 4321
+    # 解码容错参数显式存在（回归防线：删除 errors="replace" 即红）
+    assert captured_kwargs.get("errors") == "replace"
 
 
 def test_status_returns_not_running_when_port_closed(manager):
-    with patch("embodied_agent.gui.ops.speech_service._port_open", return_value=False):
+    with patch("embodied_agent.gui.ops.speech.service.port_open", return_value=False):
         res = manager.status()
     assert res["running"] is False
     assert res["reachable"] is False
 
 
 def test_status_returns_ready_when_health_ready(manager):
-    with patch("embodied_agent.gui.ops.speech_service._port_open", return_value=True):
-        with patch.object(manager, "_health_status", return_value=(True, True, "已就绪")):
+    with patch("embodied_agent.gui.ops.speech.service.port_open", return_value=True):
+        with patch.object(manager, "health_status", return_value=(True, True, "已就绪")):
             res = manager.status()
     assert res["running"] is True
     assert res["ready"] is True
 
 
 def test_start_uses_file_redirect_not_pipe(manager):
-    """回归：start() 必须走 _spawn_with_file_log（文件重定向），绝不用 PIPE。
+    """回归：start() 必须走 spawn_with_file_log（文件重定向），绝不用 PIPE。
 
     Windows 管道读端不消费时子进程写 stderr 永久阻塞，冻结事件循环（59s/87s/107s 事故）。
     """
     fake_proc = MagicMock()
     fake_proc.poll.return_value = None
 
-    with patch("embodied_agent.gui.ops.speech_service._port_open", side_effect=[False, True]):
-        with patch("embodied_agent.gui.ops.speech_service._find_uv", return_value="uv"):
+    with patch("embodied_agent.gui.ops.speech.service.port_open", side_effect=[False, True]):
+        with patch("embodied_agent.gui.ops.speech.service.find_uv", return_value="uv"):
             with patch(
-                "embodied_agent.gui.ops.speech_service._spawn_with_file_log", return_value=fake_proc
+                "embodied_agent.gui.ops.speech.service.spawn_with_file_log", return_value=fake_proc
             ) as spawn_mock:
-                with patch.object(manager, "_health_ready", return_value=True):
+                with patch.object(manager, "health_ready", return_value=True):
                     res = manager.start()
 
     assert res["ok"] is True
-    # 必须调用 _spawn_with_file_log（文件重定向）
+    # 必须调用 spawn_with_file_log（文件重定向）
     spawn_mock.assert_called_once()
     # 确认没有使用 subprocess.Popen（即不走 PIPE 路径）
-    # _spawn_with_file_log 内部用 stdout=fh（文件句柄），而非 subprocess.PIPE
+    # spawn_with_file_log 内部用 stdout=fh（文件句柄），而非 subprocess.PIPE
     call_kwargs = spawn_mock.call_args
     log_path = call_kwargs[0][1]
     # 日志写入文件；文件名必须避开 speech_* 前缀——否则撞上 FileLogTail/log_reader

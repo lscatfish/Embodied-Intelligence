@@ -42,17 +42,18 @@ class TestWsLogPushSinkLifecycle:
     @pytest.mark.asyncio
     async def test_start_holds_task_reference_and_stop_exits_cleanly(self) -> None:
         sink = _WsLogPushSink("127.0.0.1", 9)  # 拒连端口，sender 在退避等待中
+        assert sink.started is False
         await sink.start()
-        assert sink._sender_task is not None
+        assert sink.started is True
         await asyncio.sleep(0.05)  # 让 sender 跑进退避
         await asyncio.wait_for(sink.stop(), timeout=2.0)
-        assert sink._sender_task is None
+        assert sink.started is False
 
     @pytest.mark.asyncio
     async def test_queue_idle_does_not_busy_spin(self) -> None:
         """队列空时 sender 挂起在事件等待上，而非 0.1s 轮询。"""
         sink = _WsLogPushSink("127.0.0.1", 9)
-        entry = sink._next_entry()
+        entry = sink.next_entry()
         waiter = asyncio.create_task(entry)
         await asyncio.sleep(0.3)  # 若忙轮询此处会反复醒来
         assert not waiter.done()

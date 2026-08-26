@@ -2,68 +2,27 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import threading
 from pathlib import Path
 
 import pytest
 
+# agent 目录入 sys.path（step_testkit / testkit_data 符号，会话 fake 家族收敛处 #682）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from step_testkit import FakeRobotService, LogRecorder  # noqa: E402
+from testkit_data import SCENE_OBS  # noqa: E402
+
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
-
-
-class FakeRobotService:
-    def __init__(self) -> None:
-        self.calls: list[tuple] = []
-
-    async def pick_at(self, target, speeds=None):
-        self.calls.append(("pick_at", target, speeds))
-        return True
-
-    async def place_at(self, target, speeds=None, *, tray_key=None):
-        self.calls.append(("place_at", target, speeds))
-        return True
-
-    async def goto_waypoint(self, name, speed_gear=None):
-        self.calls.append(("goto_waypoint", name, speed_gear))
-        return True
-
-    async def go_home(self, speed_gear=None):
-        self.calls.append(("go_home", speed_gear))
-        return True
-
-    async def move_to(self, pose, speed_gear=None):
-        self.calls.append(("move_to", pose, speed_gear))
-        return True
-
-    async def move_line_to(self, pose, speed_gear=None):
-        self.calls.append(("move_line_to", pose, speed_gear))
-        return True
-
-    async def move_rel(self, dx, dy, dz, speed_gear=None):
-        self.calls.append(("move_rel", dx, dy, dz, speed_gear))
-        return True
-
-    async def rotate_rel(self, droll, dpitch, dyaw, speed_gear=None):
-        self.calls.append(("rotate_rel", droll, dpitch, dyaw, speed_gear))
-        return True
-
-    async def reset(self, speed_gear=None):
-        self.calls.append(("reset", speed_gear))
-
-
-class FakeLogger:
-    def __init__(self) -> None:
-        self.entries: list[tuple[str, str, str]] = []
-
-    def log(self, module: str, action: str, data: str, level: str = "info") -> None:
-        self.entries.append((module, action, data))
 
 
 @pytest.mark.asyncio
 async def test_task2_flow_keeps_snapshot_and_new_flow_reads_latest_revision(tmp_path: Path) -> None:
     repository = MotionConfigurationRepository.create(tmp_path / "assignments.json")
     robot = FakeRobotService()
-    logger = FakeLogger()
+    logger = LogRecorder()
     manager = MotionManager(repository, robot, logger=logger)
     first_flow = await manager.start_task2()
 
@@ -86,8 +45,8 @@ async def test_task2_flow_keeps_snapshot_and_new_flow_reads_latest_revision(tmp_
         "VERY_SLOW",
         "VERY_SLOW",
     )
-    first_log = json.loads(logger.entries[0][2])
-    second_log = json.loads(logger.entries[1][2])
+    first_log = json.loads(logger.logs[0][2])
+    second_log = json.loads(logger.logs[1][2])
     assert first_log["flow"] == "task2"
     assert first_log["operation"] == "pick_block"
     assert first_log["revision"] == 1
@@ -109,7 +68,7 @@ async def test_flow_semantics_select_profiles_for_each_business_group(tmp_path: 
     await (await manager.manual()).move_linear("manual-pose")
     await (await manager.recovery()).reset_after_agent_event()
 
-    assert robot.calls[0] == ("goto_waypoint", "scene_obs", "MEDIUM")
+    assert robot.calls[0] == ("goto_waypoint", SCENE_OBS, "MEDIUM")
     place_speeds = robot.calls[1][2]
     assert (place_speeds.hover, place_speeds.descend, place_speeds.ascend) == ("MEDIUM", "SLOW", "SLOW")
     assert robot.calls[2] == ("move_to", "grid-pose", "SLOW")

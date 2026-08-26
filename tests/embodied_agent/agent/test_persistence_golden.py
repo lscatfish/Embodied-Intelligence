@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 
 from embodied_agent.atomic_io import write_json
-from embodied_agent.calibration.compensation_session import (
+from embodied_agent.calibration.compensation.models import (
     ActualMeasurement,
     CommandedTarget,
     CompensationSample,
@@ -20,7 +20,8 @@ from embodied_agent.calibration.compensation_session import (
     ToolPushIncrement,
     YawChain,
 )
-from embodied_agent.calibration.placement import PlacementCorrectionStore, PlacementSample, RigidCorrection
+from embodied_agent.calibration.placement.correction import PlacementCorrectionStore, PlacementSample
+from robot_protocol.compensation_math import RigidCorrection
 from robot_protocol.pose import RobotPose, normalize_quaternion
 
 FIXTURES = Path(__file__).parent / "fixtures"

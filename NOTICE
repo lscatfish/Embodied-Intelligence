@@ -1,0 +1,39 @@
+Embodied Intelligence Agent
+===========================
+
+Copyright 2026 The Embodied-Intelligence Contributors
+
+This product is licensed under the Apache License, Version 2.0 (the "License");
+you may not use this product except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+Third-party notices
+-------------------
+
+This product depends on third-party libraries, models and assets.
+The complete per-component license list, distribution boundaries and
+compliance notes are documented in docs/THIRD_PARTY_LICENSES.md.
+
+Key third-party components:
+
+- sherpa-onnx (KWS/ASR inference engine): Apache-2.0
+- onnxruntime-gpu: MIT
+- opencv-python: Apache-2.0
+- mujoco: Apache-2.0
+- fastapi / uvicorn: MIT / BSD-3-Clause
+- piper-tts: GPL-3.0-or-later (installed from PyPI at install time; not
+  redistributed by this repository)
+- azure-cognitiveservices-speech: proprietary Microsoft SDK (used as a
+  dependency; not redistributed by this repository)
+- piper TTS voice models (e.g. zh_CN-huayan-medium): MIT (downloaded at
+  deployment time; not included in this repository)
+- silero VAD: MIT (downloaded at deployment time; not included in this
+  repository)

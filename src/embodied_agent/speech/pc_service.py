@@ -8,6 +8,7 @@ import sys
 import time
 import uuid
 import wave
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -112,9 +113,18 @@ def dump_asr_debug_wav(dump_dir: Path, audio: np.ndarray, sample_rate: int) -> P
 class SpeechPipeline:
     """Orchestrates wake word, VAD, ASR, and TTS on the PC."""
 
-    def __init__(self, config: SpeechConfig, bus: AgentEventBus) -> None:
+    def __init__(
+        self,
+        config: SpeechConfig,
+        bus: AgentEventBus,
+        *,
+        wakeup_enabled: bool = True,
+        monotonic: Callable[[], float] = time.monotonic,
+        send_retry_backoff_s: float | None = None,
+    ) -> None:
         self.config = config
         self.bus = bus
+        self._monotonic = monotonic
         self.wake = create_wake_word_engine(
             engine=config.wakeup_engine,
             keyword_model_path=config.keyword_model_path,
@@ -146,7 +156,9 @@ class SpeechPipeline:
             min_silence_ms=config.vad_min_silence_ms,
         )
         self.bridge = BridgeConnection()
-        self._wakeup_enabled = True
+        if send_retry_backoff_s is not None:
+            self.bridge.send_retry_backoff_s = send_retry_backoff_s
+        self._wakeup_enabled = wakeup_enabled
         self._last_vad_status: str = "listening"
         self._last_chunk_ts: float = 0.0
         self._bridge_connected_ts: float = 0.0  # gap 归因：重连后首个包不计 gap
@@ -156,17 +168,36 @@ class SpeechPipeline:
         self._wakeup_reply: tuple[np.ndarray, int] | None = None
         self._vad_suppress_until: float = 0.0
         if config.wakeup_reply_path is not None:
-            try:
-                with wave.open(str(config.wakeup_reply_path), "rb") as handle:
-                    reply_sr = handle.getframerate()
-                    reply_pcm = np.frombuffer(handle.readframes(handle.getnframes()), dtype=np.int16)
-                self._wakeup_reply = (reply_pcm, reply_sr)
-                logger.info(f"wakeup reply loaded: {config.wakeup_reply_path}")
-            except Exception as exc:
-                logger.warning(f"wakeup reply load failed: {exc}")
+            self.load_wakeup_reply(str(config.wakeup_reply_path))
+
+    def load_wakeup_reply(self, path_str: str) -> None:
+        """加载预合成唤醒应答 WAV（公开 seam；构造时若配置了 wakeup_reply_path 亦调用）。"""
+        try:
+            with wave.open(path_str, "rb") as handle:
+                reply_sr = handle.getframerate()
+                reply_pcm = np.frombuffer(handle.readframes(handle.getnframes()), dtype=np.int16)
+            self._wakeup_reply = (reply_pcm, reply_sr)
+            logger.info(f"wakeup reply loaded: {path_str}")
+        except Exception as exc:
+            logger.warning(f"wakeup reply load failed: {exc}")
+
+    @property
+    def wakeup_enabled(self) -> bool:
+        """唤醒监听是否开启（只读快照；唤醒命中后置 False，ASR 收口后复位 True）。"""
+        return self._wakeup_enabled
+
+    @property
+    def vad_suppress_until(self) -> float:
+        """VAD 抑制窗口截止的单调时钟时间戳（只读快照；0 表示无抑制）。"""
+        return self._vad_suppress_until
+
+    @property
+    def last_chunk_ts(self) -> float:
+        """最近一次 PCM 块到达的单调时钟时间戳（只读快照；gap 归因基准）。"""
+        return self._last_chunk_ts
 
     async def on_bridge_pcm(self, pcm_bytes: bytes) -> None:
-        now = time.monotonic()
+        now = self._monotonic()
         if not self._last_chunk_ts:
             # 连接后首个包：建立时间基准，不计 gap（重连死窗由 Bridge disconnected/connected 记录）
             self._last_chunk_ts = now
@@ -191,12 +222,12 @@ class SpeechPipeline:
                 self._wakeup_enabled = False
                 self.session.reset()
                 if self._wakeup_reply is not None:
-                    asyncio.create_task(self._play_wakeup_reply())
+                    asyncio.create_task(self.play_wakeup_reply())
 
         # 2. VAD / streaming ASR buffer (only after wake word)
         if not self._wakeup_enabled:
             # 唤醒应答播放期间抑制 VAD，避免麦克风把应答回声当成命令
-            if time.monotonic() < self._vad_suppress_until:
+            if self._monotonic() < self._vad_suppress_until:
                 return
             if self._vad_suppress_until:
                 self.session.reset()  # 丢弃抑制窗口内可能捕获的回声
@@ -217,7 +248,7 @@ class SpeechPipeline:
                 logger.info(f"VAD: speech end, {len(audio) / self.config.sample_rate:.2f}s audio, decoding...")
                 text = await asyncio.get_running_loop().run_in_executor(None, self.asr.decode, audio)
                 logger.info(f"ASR result: {text!r}")
-                await self._unload_asr()
+                await self.unload_asr()
                 await self.bus.publish(
                     AgentEvent(
                         event="asr.final",
@@ -234,7 +265,7 @@ class SpeechPipeline:
             elif status == "interrupt":
                 await self.cancel_tts("wakeup")
 
-    async def _unload_asr(self) -> None:
+    async def unload_asr(self) -> None:
         """解码完成后先卸载 ASR 引擎释放显存，再把识别结果发给客户端（保险方案）。
 
         cudaFree 会同步等待 GPU 上所有在飞 kernel（如 LLM 生成中）完成，
@@ -267,19 +298,13 @@ class SpeechPipeline:
     def bridge_ws(self, value: WebSocket | None) -> None:
         self.bridge.ws = value
 
-    # 向后兼容：测试通过 pipe._SEND_RETRY_BACKOFF_S = 0 跳过退避
-    _SEND_RETRY_BACKOFF_S = property(
-        lambda self: self.bridge.send_retry_backoff_s,
-        lambda self, v: setattr(self.bridge, "send_retry_backoff_s", v),
-    )
-
-    async def _play_wakeup_reply(self) -> None:
+    async def play_wakeup_reply(self) -> None:
         """Send the pre-synthesized acknowledgment audio to the EAI_BOX."""
         if self._wakeup_reply is None or self.bridge.ws is None:
             return
         logger.info("wakeup reply task start")
         pcm, sr = self._wakeup_reply
-        self._vad_suppress_until = time.monotonic() + len(pcm) / sr + 0.4
+        self._vad_suppress_until = self._monotonic() + len(pcm) / sr + 0.4
         try:
             await self.bridge.send_playback(pcm, sr, self.bridge.next_playback_seq())
         except Exception as exc:  # noqa: BLE001
@@ -291,7 +316,7 @@ class SpeechPipeline:
         """bridge 回发 playback_done：按 seq 记账，唤醒等待中的 on_agent_tts。"""
         self.bridge.on_playback_done(seq)
         if seq is not None:
-            self._vad_suppress_until = max(self._vad_suppress_until, time.monotonic() + 0.4)
+            self._vad_suppress_until = max(self._vad_suppress_until, self._monotonic() + 0.4)
 
     def _load_wav_file(self, path_str: str) -> tuple[np.ndarray, int]:
         """读取预合成 WAV；跨设备路径按文件名映射到本服务素材目录。"""
@@ -305,16 +330,16 @@ class SpeechPipeline:
             pcm = np.frombuffer(handle.readframes(handle.getnframes()), dtype=np.int16)
         return pcm, sr
 
-    async def _send_pcm_to_bridge(self, pcm: np.ndarray, sr: int, seq: int) -> None:
-        """委托给 BridgeConnection.send_playback（向后兼容测试直接调用）。"""
+    async def send_pcm_to_bridge(self, pcm: np.ndarray, sr: int, seq: int) -> None:
+        """把一段播放帧（start + PCM 分片 + end）经 BridgeConnection 发送到 EAI_BOX。"""
         await self.bridge.send_playback(pcm, sr, seq)
 
     async def on_agent_tts(self, req: TtsRequest) -> TtsResponse:
         # TTS 串行化：连续/并发播报不会交叉 PCM 流，回执按 seq 一一对应
         async with self._tts_lock:
-            return await self._do_agent_tts(req)
+            return await self.do_agent_tts(req)
 
-    async def _do_agent_tts(self, req: TtsRequest) -> TtsResponse:
+    async def do_agent_tts(self, req: TtsRequest) -> TtsResponse:
         try:
             logger.info(f"TTS request: {req.text[:40]!r} request_id={req.request_id}")
             await self.bus.publish(
@@ -337,8 +362,8 @@ class SpeechPipeline:
             if played:
                 seq = self.bridge.next_playback_seq()
                 # 播报期间抑制 VAD，避免麦克风把机器人自己的播报当成命令
-                self._vad_suppress_until = time.monotonic() + duration_s + 0.4
-                await self._send_pcm_to_bridge(pcm, sr, seq)
+                self._vad_suppress_until = self._monotonic() + duration_s + 0.4
+                await self.send_pcm_to_bridge(pcm, sr, seq)
                 # 等 bridge 真实播完（aplay 退出回执，按 seq 匹配）；超时兜底防旧版 bridge 无回执死等
                 if not await self.bridge.wait_playback_done(seq, timeout=duration_s + 5.0):
                     logger.warning(f"playback_done 回执超时 (seq={seq})，按已播完处理")
@@ -346,7 +371,7 @@ class SpeechPipeline:
                     logger.info(f"TTS playback finished (seq={seq}, duration={duration_s:.2f}s)")
                     # 真实播完后追加抑制窗口，兜底回声尾音（issue #237 bug 2）：
                     # 播放前按 duration 提前算的窗口可能早于实际播完回归；bridge 回执兜底在此显式补齐。
-                    self._vad_suppress_until = max(self._vad_suppress_until, time.monotonic() + 0.4)
+                    self._vad_suppress_until = max(self._vad_suppress_until, self._monotonic() + 0.4)
             await self.bus.publish(
                 AgentEvent(
                     event="tts.finished",
@@ -455,6 +480,11 @@ _config: SpeechConfig | None = None
 
 def get_config() -> SpeechConfig:
     return _config or SpeechConfig()
+
+
+def get_pipeline() -> SpeechPipeline | None:
+    """当前进程内 SpeechPipeline 实例的公开只读访问器（create_app lifespan 内非 None）。"""
+    return _pipeline
 
 
 def create_app(config: SpeechConfig | None = None) -> FastAPI:
@@ -596,7 +626,7 @@ def create_app(config: SpeechConfig | None = None) -> FastAPI:
     return app
 
 
-def _configure_logging(log_dir: Path) -> None:
+def configure_logging(log_dir: Path) -> None:
     """配置 loguru sinks（issue #124）。
 
     默认 stderr sink 是 DEBUG 级：GUI 把 stderr 重定向到 console 捕获文件后，
@@ -618,7 +648,7 @@ def run_pc_service() -> None:
     import uvicorn
 
     config = SpeechConfig()
-    _configure_logging(Path("data/logs"))
+    configure_logging(Path("data/logs"))
     # 组合根注入默认日志 sink：语音进程内 get_logger/@logged 汇入同一 loguru 管道
     from embodied_agent.logging_utils import LoguruSink, set_default_sink
 

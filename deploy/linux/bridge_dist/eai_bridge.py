@@ -15,10 +15,9 @@ from pathlib import Path
 from threading import Timer
 
 import numpy as np
-from loguru import logger
-
 from audio_io import CaptureAudioIO
 from config import SpeechConfig
+from loguru import logger
 from protocol import BridgeHello, PlaybackControl
 
 try:
@@ -30,33 +29,86 @@ except Exception:  # pragma: no cover - compatibility fallback
 class _WsLogPushSink:
     """loguru sink：把日志行通过 WS 推到 PC 的日志 ingest 端口。
 
-    线程安全 queue + sender task；断线指数退避重连（cap 10s）；
-    队列满丢弃（不阻塞音频主循环）。
+    线程安全 queue + sender task；断线指数退避重连（1s 起步、翻倍、10s 封顶）；
+    队列满丢弃（不阻塞音频主循环）。sender 任务持引用、可停止、队列空时事件等待
+    （issue #420/#800：取代旧版 0.1s 忙轮询）。与 src/embodied_agent/speech/eai_bridge.py
+    及 speech_dist/log_push.py 的 sink 同源对齐，仅 source 字段不同（"eai_box" vs "speech"）。
     """
 
     def __init__(self, host: str, port: int) -> None:
         self._uri = f"ws://{host}:{port}/"
         self._queue: queue.Queue = queue.Queue(maxsize=1000)
+        self._new_entry = asyncio.Event()  # 队列非空信号：取代 0.1s 忙轮询
+        self._stop_event = asyncio.Event()
+        self._sender_task: asyncio.Task | None = None
 
     async def start(self) -> None:
-        asyncio.create_task(self._sender())
+        self._sender_task = asyncio.create_task(self._sender())
+
+    @property
+    def started(self) -> bool:
+        """sender 任务是否已启动（start 后为 True，stop 后为 False）。"""
+        return self._sender_task is not None
+
+    @property
+    def queue_size(self) -> int:
+        """日志队列当前积压条数（只读观测）。"""
+        return self._queue.qsize()
+
+    async def stop(self) -> None:
+        """停止推送循环并等待 sender 退出（进程关停时调用）。"""
+        self._stop_event.set()
+        self._new_entry.set()  # 唤醒可能在等队列的 sender
+        if self._sender_task is not None:
+            self._sender_task.cancel()
+            try:
+                await self._sender_task
+            except asyncio.CancelledError:
+                pass
+            self._sender_task = None
+
+    async def next_entry(self):
+        """取下一条日志；队列为空时挂起等新条目或停止信号。"""
+        while True:
+            try:
+                return self._queue.get_nowait()
+            except queue.Empty:
+                self._new_entry.clear()
+                try:
+                    # 复查：兜住 Empty 与 clear 之间入队、set 被本次 clear 擦掉的条目（issue #831）
+                    return self._queue.get_nowait()
+                except queue.Empty:
+                    wait_new = asyncio.create_task(self._new_entry.wait())
+                    wait_stop = asyncio.create_task(self._stop_event.wait())
+                    done, pending = await asyncio.wait({wait_new, wait_stop}, return_when=asyncio.FIRST_COMPLETED)
+                    for task in pending:
+                        task.cancel()
+                    if wait_stop in done:
+                        return None
 
     async def _sender(self) -> None:
+        # Backoff 节拍（1.0 起步、翻倍、10.0 封顶）内联展开，与
+        # src speech/backoff.py::Backoff 默认值对齐（铺平包无法 import src，issue #420）
         backoff = 1.0
-        while True:
+        while not self._stop_event.is_set():
             try:
                 async with connect(self._uri) as ws:
                     backoff = 1.0
-                    while True:
-                        try:
-                            entry = self._queue.get_nowait()
-                        except queue.Empty:
-                            await asyncio.sleep(0.1)
-                            continue
+                    while not self._stop_event.is_set():
+                        entry = await self.next_entry()
+                        if entry is None:
+                            break
                         await ws.send(json.dumps(entry, ensure_ascii=False))
-            except Exception:  # noqa: BLE001 - 断线重连
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - 断线重连，不抛
                 pass
-            await asyncio.sleep(backoff)
+            # 退避等待可被停止信号打断
+            wait_backoff = asyncio.create_task(asyncio.sleep(backoff))
+            wait_stop = asyncio.create_task(self._stop_event.wait())
+            _, pending = await asyncio.wait({wait_backoff, wait_stop}, return_when=asyncio.FIRST_COMPLETED)
+            for task in pending:
+                task.cancel()
             backoff = min(backoff * 2, 10.0)
 
     def __call__(self, message) -> None:
@@ -72,6 +124,7 @@ class _WsLogPushSink:
         }
         try:
             self._queue.put_nowait(entry)
+            self._new_entry.set()  # 唤醒等待中的 sender
         except queue.Full:
             pass  # 队列满丢弃，不阻塞音频主循环
 
@@ -85,6 +138,11 @@ class AplayPlayer:
         self._channels: int = 1
         self._sample_width: int = 2
         self._process: subprocess.Popen | None = None
+
+    @property
+    def buffer_len(self) -> int:
+        """当前播放段已缓冲的 PCM 字节数（只读观测；无缓冲段时为 0）。"""
+        return 0 if self._buffer is None else len(self._buffer)
 
     def start(
         self,
@@ -189,6 +247,11 @@ class EaiAudioBridge:
         self._playing = False
         self._pcm_received = 0  # 当前播放段已累计接收的 PCM 字节数（卡死取证）
         self._pcm_last_logged = 0  # 上次记录进度时的字节数（每 64KB 记一次，防分片刷日志）
+
+    @property
+    def playing(self) -> bool:
+        """当前是否处于播放段接收状态（只读观测；playback_start→True，end/cancel→False）。"""
+        return self._playing
 
     async def _capture_stream(self) -> AsyncIterator[bytes]:
         async for chunk in self.audio.capture_iter():

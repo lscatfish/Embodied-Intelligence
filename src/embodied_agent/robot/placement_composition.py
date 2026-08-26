@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from embodied_agent.calibration.compensation import ToolPushCorrection, apply_world_compensation
-from embodied_agent.calibration.placement import RigidCorrection, apply_correction
 from embodied_agent.robot.placement_math import PickTarget
+from robot_protocol.compensation_math import (
+    RigidCorrection,
+    ToolPushCorrection,
+    apply_correction,
+    apply_world_compensation,
+)
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 
 
@@ -26,15 +30,16 @@ class PlacementCorrectionStack:
     learned_yaw_deg: float = 0.0
     board_yaw_deg: float = 0.0
     tool_push_correction: ToolPushCorrection = field(default_factory=ToolPushCorrection)
-    # 工具尖点 t̄（issue #291）：法兰系杯尖向量，抓取位姿杯尖回退用；None = 未标定不补偿
-    tool_tip: tuple[float, float, float] | None = None
+    # 杯尖水平偏心 w（双触测量，issue #658）：仅抓取回退消费（随抓取 rz 旋转的
+    # 偏心按 [Rz(rz_ref)−Rz(rz_pick)]·w 回退法兰指令 XY）；随相机模型发布/指纹链更新
+    grip_eccentricity_xy: tuple[float, float] = (0.0, 0.0)
 
     def without_compensation(self) -> PlacementCorrectionStack:
-        """保留垂直度、高度偏移与工具几何，显式关闭学习 yaw 与工具推压经验。"""
+        """保留垂直度、高度偏移与杯尖偏心（几何层），显式关闭学习 yaw 与工具推压经验。"""
         return PlacementCorrectionStack(
             verticality_correction=self.verticality_correction,
             place_height_offset_m=self.place_height_offset_m,
-            tool_tip=self.tool_tip,
+            grip_eccentricity_xy=self.grip_eccentricity_xy,
         )
 
 

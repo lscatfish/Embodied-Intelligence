@@ -15,7 +15,10 @@ import pytest
 pytest.importorskip("cv2")
 
 # tests/embodied_agent/vision 同目录测试设施（prepend import 模式）
+from color_testkit import EN_BLUE, EN_GREEN, EN_RED  # noqa: E402
 from pool_cache import PoolResultCache  # noqa: E402
+
+from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
 
 
 @pytest.fixture()
@@ -23,8 +26,8 @@ def inputs(tmp_path: Path) -> tuple[Path, Path, tuple[Path, ...]]:
     """构造临时输入：照片字节、档案 JSON、一个伪源码文件。"""
     photo = tmp_path / "photo.jpg"
     photo.write_bytes(b"fake-photo-bytes")
-    profile = tmp_path / "target_area_obs.json"
-    profile.write_text('{"colors": {"RED": {"samples": []}}}', encoding="utf-8")
+    profile = tmp_path / f"{TARGET_AREA_OBS}.json"
+    profile.write_text(json.dumps({"colors": {EN_RED: {"samples": []}}}), encoding="utf-8")
     source = tmp_path / "detector.py"
     source.write_text("# fake source v1", encoding="utf-8")
     return photo, profile, (source,)
@@ -52,7 +55,7 @@ def test_key_changes_when_profile_changes(tmp_path: Path, inputs):
     photo, profile, sources = inputs
     cache = _make_cache(tmp_path, sources)
     key_before = cache.key_for(photo, profile)
-    profile.write_text('{"colors": {"RED": {"samples": [{"ranges": []}]}}}', encoding="utf-8")
+    profile.write_text(json.dumps({"colors": {EN_RED: {"samples": [{"ranges": []}]}}}), encoding="utf-8")
     assert cache.key_for(photo, profile) != key_before
 
 
@@ -73,7 +76,7 @@ def test_second_call_with_same_key_does_not_recompute(tmp_path: Path, inputs):
     def compute() -> dict:
         nonlocal calls
         calls += 1
-        return {"RED": [{"center_u": 1.0, "center_v": 2.0, "angle_deg": 3.0, "area": 4.0, "corners_px": []}]}
+        return {EN_RED: [{"center_u": 1.0, "center_v": 2.0, "angle_deg": 3.0, "area": 4.0, "corners_px": []}]}
 
     first = cache.load_or_compute(key, compute)
     second = cache.load_or_compute(key, compute)
@@ -86,7 +89,7 @@ def test_write_is_atomic_and_idempotent(tmp_path: Path, inputs):
     photo, profile, sources = inputs
     cache = _make_cache(tmp_path, sources)
     key = cache.key_for(photo, profile)
-    payload = {"GREEN": [{"area": 1.5}]}
+    payload = {EN_GREEN: [{"area": 1.5}]}
     cache.load_or_compute(key, lambda: payload)
     assert cache.path_for(key).exists()
     leftovers = list(cache.path_for(key).parent.glob("*.tmp"))
@@ -105,7 +108,7 @@ def test_corrupted_cache_triggers_recompute(tmp_path: Path, inputs):
     path = cache.path_for(key)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("{ 这不是合法 JSON", encoding="utf-8")
-    result = cache.load_or_compute(key, lambda: {"BLUE": []})
-    assert result == {"BLUE": []}
+    result = cache.load_or_compute(key, lambda: {EN_BLUE: []})
+    assert result == {EN_BLUE: []}
     # 重算后缓存已被修复为合法内容
-    assert json.loads(path.read_text(encoding="utf-8")) == {"BLUE": []}
+    assert json.loads(path.read_text(encoding="utf-8")) == {EN_BLUE: []}

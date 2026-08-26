@@ -1,0 +1,196 @@
+// scene/entities.js —— 场景实体构建（由 panel_view geometry 建网格，现 app.js
+// buildScene 逻辑迁入，issue #752）。面板页与出图页共用同一实体构建；六色 RGB
+// 常量在此为 JS 场景侧**单一颜色源**——原 renderer.py 六色 BGR 常量随 PinholeRenderer
+// 删除后迁移至此（对齐 vision/opencv/detector.py DEFAULT_THRESHOLDS 各色域中段，
+// 面板与出图从此共用，消灭「两份常量注释转 hex 对齐」）。
+//
+// 坐标系：全部实体挂在基系根组（createScene 里 rotation.x = -π/2 把基系 (x,y,z)
+// 映射为 three 世界 (x, z, -y)），组内坐标直接用基系数值，不另做换算。
+// 方块按面着色（issue #503）：BoxGeometry 材质数组顺序 +x,-x,+y,-y,+z,-z——局部 +Z
+// 面（index 4）用方块颜色（彩色面绑定物理面），其余五面白/浅灰哑光 BLOCK_SIDE_COLOR
+// （PR-3 侧面白化，翻倒后侧面朝上可见且不入检测色域）。
+
+import * as THREE from "three";
+import { blockGrainMaps } from "./textures/index.js";
+
+// 六色方块/槽色块 RGB 纯色（原 PinholeRenderer BLOCK_FACE_BGR 各值 BGR→hex；
+// HSV 落在检测管线各色域中段，六色必检出——webgl 语义测试锁定）
+export const COLOR_RGB = {
+  red: 0xff2a00, // BGR (0,42,255) → H=5
+  orange: 0xff9000, // BGR (0,144,255) → H=17
+  yellow: 0xffff00, // BGR (0,255,255) → H=30
+  green: 0x00ff00, // BGR (0,255,0) → H=60
+  blue: 0x0055ff, // BGR (255,85,0) → H=110
+  purple: 0xff00ff, // BGR (255,0,255) → H=150
+};
+// 台面：中性低饱和灰（TABLE_BGR (128,128,128) → hex，S=0 不入检测色域）
+export const TABLE_COLOR = 0x808080;
+// 托盘板：暖灰（TRAY_BOARD_BGR (100,110,120) → hex，S≈42 低于全部色域 S 下限）
+export const TRAY_BOARD_COLOR = 0x786e64;
+// 方块侧面色（issue #742 / #752 PR-3）：按真机改白/浅灰哑光（旧中灰 0x646464 与
+// 真机不符）——物理上方块会翻倒，翻倒后侧面朝上可见，不是"看不见的面"。白色
+// 侧面 S=0 不入检测色域，保持「翻倒方块视觉检测不到」语义（#503：彩色只在局部
+// +Z 贴纸面）。色值 0xf0f0f0 为占位，终值由主会话对照真机参照图定稿。
+export const BLOCK_SIDE_COLOR = 0xf0f0f0;
+// 背景（BACKGROUND_BGR (70,70,70) → hex，由 createScene 设 scene.background）
+export const BACKGROUND_COLOR = 0x464646;
+// 工具头部件色
+export const FLANGE_COLOR = 0xcccccc;
+export const SUCTION_COLOR = 0x333333;
+export const CAMERA_BOX_COLOR = 0x2266aa;
+
+/**
+ * 构建场景实体并挂到基系根组。geometry 取 panel_view.geometry（单一事实源在服务端
+ * 实体/模块常量，前端不复制几何常量表）。
+ *
+ * @param {object} geometry panel_view.geometry
+ * @param {THREE.Group} baseGroup 基系根组（createScene 创建）
+ * @returns {{
+ *   tableMesh: THREE.Mesh, trayGroup: THREE.Group, trayBoard: THREE.Mesh,
+ *   slotMeshes: Record<string, THREE.Mesh>, blockMeshes: Record<string, THREE.Mesh>,
+ *   cardMeshes: Record<number, { mesh: THREE.Mesh, texture: THREE.Texture | null }>,
+ *   toolheadGroup: THREE.Group,
+ * }}
+ */
+export function buildEntities(geometry, baseGroup) {
+  const {
+    block_edge,
+    table_half_extent,
+    plate_half_x,
+    plate_half_y,
+    plate_thickness,
+    card_half_x,
+    card_half_y,
+    slot_patch_half,
+  } = geometry;
+
+  const tableMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(table_half_extent * 2, table_half_extent * 2),
+    // PBR 哑光（#752 PR-2）：喷漆钢板漆面有轻微光泽带（真机参照图），roughness
+    // 给 0.65 保留一点高光；完整材质档案（喷漆/白纸/反光三档切换）属 PR-3
+    new THREE.MeshStandardMaterial({ color: TABLE_COLOR, roughness: 0.65, metalness: 0.0 })
+  );
+  tableMesh.receiveShadow = true;
+  tableMesh.userData.drag = { kind: "workbench" };
+  baseGroup.add(tableMesh);
+
+  // 托盘组原点 = 板心（= 视图 tray.pose3d），板/槽色块画在组局部系
+  const trayGroup = new THREE.Group();
+  trayGroup.userData.drag = { kind: "tray" };
+  const trayBoard = new THREE.Mesh(
+    new THREE.BoxGeometry(plate_half_x * 2, plate_half_y * 2, plate_thickness),
+    new THREE.MeshStandardMaterial({ color: TRAY_BOARD_COLOR, roughness: 0.8, metalness: 0.0 })
+  );
+  trayBoard.castShadow = true;
+  trayBoard.receiveShadow = true;
+  trayGroup.add(trayBoard);
+  baseGroup.add(trayGroup);
+
+  const slotMeshes = {};
+  for (const [color, rgb] of Object.entries(COLOR_RGB)) {
+    const patch = new THREE.Mesh(
+      new THREE.PlaneGeometry(slot_patch_half * 2, slot_patch_half * 2),
+      // 受光材质（PR-2 前为 MeshBasicMaterial 恒亮）：光影模式下槽色块随光照变化
+      // 才真实；高粗糙度保持色感接近原恒亮观感（六色可检由 webgl 语义测试锁定）
+      new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.9, metalness: 0.0 })
+    );
+    patch.receiveShadow = true;
+    patch.position.z = plate_thickness / 2 + 0.0005; // 略高于板面
+    trayGroup.add(patch);
+    slotMeshes[color] = patch;
+  }
+
+  const blockMeshes = {};
+  // 方块细颗粒（拟真渲染）：白坯/贴纸共用一份近白噪声贴图（块与块同纹不同位——
+  // UV 各自独立平铺，同图不显眼；确定性种子生成）。扰动 ±1.5%，不动检测色域
+  const grain = blockGrainMaps(THREE);
+  for (const [color, rgb] of Object.entries(COLOR_RGB)) {
+    // 方块 = 组：白色哑光本体（Box 六面同色）+ 局部 +Z 彩色贴纸面片（issue #503
+    // 彩色面绑定物理面——贴纸挂在本体局部 +Z，方块翻倒后彩色面随体转向、朝上为
+    // 白色本体，「翻了 = 检测不到」语义不变；位姿写在组上，applyView 摆组）。
+    //
+    // 为什么不用 BoxGeometry 六材质数组：路径追踪引擎（scene/pathtrace/）的场景
+    // 合并把多材质网格压成单一材质索引（mergeGeometries 每网格一组 × getMaterials
+    // 摊平材质数组），多材质网格会让全场材质索引错位——拆成单材质网格是渲染两
+    // 引擎（光栅/路径追踪）共用的唯一正确形态。
+    const group = new THREE.Group();
+    group.name = `block_${color}`;
+    group.userData.drag = { kind: "block", color }; // 拖拽语义挂组（面板射线命中子网格后向上归一到组）
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(block_edge, block_edge, block_edge),
+      new THREE.MeshStandardMaterial({ color: BLOCK_SIDE_COLOR, roughness: 0.7, metalness: 0.0, map: grain.map })
+    );
+    body.castShadow = true;
+    body.receiveShadow = true;
+    group.add(body);
+    // 贴纸面片：与本体贴面同尺寸、抬 0.1mm 防 z-fighting（真机方块即白坯 + 顶面
+    // 彩色贴面形态）；哑光贴纸略带光泽（roughness 0.55 同旧彩色面口径）。
+    // 不投影（贴面薄板投影只会给本体阴影添痤疮），接收阴影保持落影正确
+    const sticker = new THREE.Mesh(
+      new THREE.PlaneGeometry(block_edge, block_edge),
+      new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.55, metalness: 0.0, map: grain.map })
+    );
+    sticker.position.z = block_edge / 2 + 0.0001; // PlaneGeometry 原生面朝 +Z
+    sticker.receiveShadow = true;
+    group.add(sticker);
+    baseGroup.add(group);
+    blockMeshes[color] = group;
+  }
+
+  const cardMeshes = {};
+  for (const slot of [1, 2]) {
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(card_half_x * 2, card_half_y * 2),
+      // 受光材质（PR-2 前为 MeshBasicMaterial 恒亮）：纸卡随光照变化才真实；
+      // 贴图经 refreshCardTexture 设 material.map（Standard 材质同样消费）
+      new THREE.MeshStandardMaterial({ color: 0xf5f5f5, roughness: 0.85, metalness: 0.0 })
+    );
+    mesh.receiveShadow = true;
+    mesh.userData.drag = { kind: "card", slot };
+    baseGroup.add(mesh);
+    cardMeshes[slot] = { mesh, texture: null };
+  }
+
+  // 工具头：法兰盘 + 吸盘柱 + 吸嘴 + 相机盒（组合体，随视图法兰位姿移动）。
+  // 方向约定（issue #456 / ADR 0018）：法兰朝下工作姿态 (0,1,0,0) 的旋转矩阵为
+  // diag(1,-1,-1)，即法兰局部 +Z = 基系下方（工作方向）。吸盘柱/吸嘴画在局部 +Z
+  // 侧（朝下）；相机盒按视图安装偏移 (dx,dy,dz) 摆放。吸盘安装几何（安装点/轴
+  // 向量/静止长度/唇边半径）由服务端视图逐帧给出（view.toolhead.suction），
+  // 前端不重复解算。
+  const toolheadGroup = new THREE.Group();
+  const flangeDiscGeom = new THREE.CylinderGeometry(0.025, 0.025, 0.012, 24);
+  flangeDiscGeom.rotateX(Math.PI / 2); // 圆柱轴 Y → 局部 Z
+  const flangeDisc = new THREE.Mesh(
+    flangeDiscGeom,
+    new THREE.MeshStandardMaterial({ color: FLANGE_COLOR, roughness: 0.4, metalness: 0.6 })
+  );
+  flangeDisc.castShadow = true;
+  toolheadGroup.add(flangeDisc);
+  // 吸盘柱：单位长度几何（轴已烘焙到局部 +Z），每帧按视图轴向/长度缩放重摆
+  const suctionColumnGeom = new THREE.CylinderGeometry(0.006, 0.006, 1, 12);
+  suctionColumnGeom.rotateX(Math.PI / 2);
+  const suctionColumn = new THREE.Mesh(
+    suctionColumnGeom,
+    new THREE.MeshStandardMaterial({ color: SUCTION_COLOR, roughness: 0.6, metalness: 0.2 })
+  );
+  suctionColumn.castShadow = true;
+  toolheadGroup.add(suctionColumn);
+  // 吸嘴：单位半径圆盘（轴烘焙到局部 +Z），半径按视图 tip_radius 缩放
+  const suctionTipGeom = new THREE.CylinderGeometry(1, 1, 0.006, 16);
+  suctionTipGeom.rotateX(Math.PI / 2);
+  const suctionTip = new THREE.Mesh(
+    suctionTipGeom,
+    new THREE.MeshStandardMaterial({ color: SUCTION_COLOR, roughness: 0.6, metalness: 0.2 })
+  );
+  suctionTip.castShadow = true;
+  toolheadGroup.add(suctionTip);
+  const cameraBox = new THREE.Mesh(
+    new THREE.BoxGeometry(0.03, 0.02, 0.025),
+    new THREE.MeshStandardMaterial({ color: CAMERA_BOX_COLOR, roughness: 0.5, metalness: 0.2 })
+  );
+  cameraBox.castShadow = true;
+  toolheadGroup.add(cameraBox);
+  baseGroup.add(toolheadGroup);
+
+  return { tableMesh, trayGroup, trayBoard, slotMeshes, blockMeshes, cardMeshes, toolheadGroup, suctionColumn, suctionTip, cameraBox };
+}

@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
-from step_testkit import StepEnv, make_cancel
 
 from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
 from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityKind
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
 from embodied_agent.motion.flows.task2 import Task2Motion
-from embodied_agent.vision.colors import ZH_TO_EN, to_zh
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.service import VisionService
+from robot_protocol.colors import ZH_TO_EN, to_zh
 from robot_protocol.pose import RobotPose
+
+# tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from step_testkit import StepEnv, make_cancel  # noqa: E402
+from testkit_data import WAYPOINT_SOURCE_OBS  # noqa: E402
 
 
 class _PlacementBackend:
@@ -23,18 +30,18 @@ class _PlacementBackend:
         self._target_visible_after_placement = target_visible_after_placement
         self._target_detections = 0
 
-    async def detect(self, color, waypoint, capture_pose, *, layer=None, purpose=None):
-        if waypoint == "source_area_obs":
+    async def detect(self, color, waypoint, capture_pose, *, plane=None):
+        if waypoint == WAYPOINT_SOURCE_OBS:
             return [VisionObject(x=0.1, y=0.2, z=0.0, angle=0.0)]
         self._target_detections += 1
         if self._target_detections > 1 and not self._target_visible_after_placement:
             return []
         return [VisionObject(x=0.3, y=0.4, z=0.0, angle=0.0)]
 
-    def reload(self, waypoint):
+    def reload(self):
         pass
 
-    def remove(self, waypoint):
+    def remove(self):
         pass
 
 
@@ -106,7 +113,7 @@ async def test_same_color_placement_is_completed_without_claiming_visual_confirm
     ctx = _env(_PlacementBackend(target_visible_after_placement=target_visible_after_placement))
     runner = AssemblyTaskRunner(ctx, make_cancel())
 
-    ok = await runner._execute_one(
+    ok = await runner.execute_one(
         AssemblyTask(seq=1, block_color=block_color, target_color=target_color),
         total=1,
         motion=_motion(ctx),
@@ -125,7 +132,7 @@ async def test_different_color_placement_keeps_visual_success_flow():
     ctx = _env(_PlacementBackend(target_visible_after_placement=False))
     runner = AssemblyTaskRunner(ctx, make_cancel())
 
-    ok = await runner._execute_one(
+    ok = await runner.execute_one(
         AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx)
     )
 
@@ -143,7 +150,7 @@ async def test_different_color_visible_tray_is_failed_and_protected():
     ctx = _env(_PlacementBackend(target_visible_after_placement=True), gui=gui)
     runner = AssemblyTaskRunner(ctx, make_cancel())
 
-    ok = await runner._execute_one(
+    ok = await runner.execute_one(
         AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx)
     )
 
@@ -167,8 +174,6 @@ async def test_place_command_failure_does_not_mark_target_occupied():
     runner = AssemblyTaskRunner(ctx, make_cancel())
 
     with pytest.raises(RuntimeError, match="模拟放置失败"):
-        await runner._execute_one(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx)
-        )
+        await runner.execute_one(AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx))
 
     assert not ctx.workspace.is_tray_occupied("黄")

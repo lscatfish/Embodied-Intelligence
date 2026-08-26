@@ -2,7 +2,7 @@
 
 裁决与提交已收编进任务二工作区 aggregate(agent/workspace.py):三信号触发判定、
 全板观测估计 M、选中槽身份交叉验证、「补偿持久化成功后才发布先验」的提交顺序,
-全部归 aggregate 统一拥有;观测 I/O 编排已单点化到 calibration/board_observation.py
+全部归 aggregate 统一拥有;观测 I/O 编排已单点化到 calibration/board/observation.py
 (issue #388),本对象只剩观测调用的差异面注入(全六色/标定属主 waypoint/建图先验/
 已确认放置块/证据 stage)与两个裁决入口:`resolve(...)`(三信号触发,无触发零观测
 开销)、`resolve_recovery(...)`(视觉搜索后裁决,搜索本身就是触发,issue #341)。
@@ -19,14 +19,15 @@ from embodied_agent.agent.tasks.assembly_position_prior import (
     MappingStation,
 )
 from embodied_agent.agent.workspace import BoardAdjudication, BoardFollowTrigger, WorkspaceObject
-from embodied_agent.calibration.board_observation import BoardObservation, observe_board
-from embodied_agent.vision.colors import ZH_TO_EN, to_zh
+from embodied_agent.calibration.board.observation import BoardObservation, observe_board
 from embodied_agent.vision.models import TrayObject
-from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
+from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
+from robot_protocol.colors import ZH_TO_EN
+from robot_protocol.workspace_keys import tray_color_zh_from_key
 
 if TYPE_CHECKING:
     from embodied_agent.agent.workspace import AssemblyWorkspace
-    from embodied_agent.calibration.board_pose import SlotObservation
+    from embodied_agent.calibration.board.pose import SlotObservation
     from embodied_agent.robot.service import RobotService
     from embodied_agent.vision.service import VisionSelectionResult, VisionService
 
@@ -82,7 +83,7 @@ class BoardPoseFollower:
     async def observe_board_at(self, station: MappingStation) -> BoardObservation:
         """指定站位一帧六色全检,每色取离既有先验最近的候选(先验缺失取首个)。
 
-        编排本体在 calibration/board_observation.py(issue #388 单点化);任务侧差异面
+        编排本体在 calibration/board/observation.py(issue #388 单点化);任务侧差异面
         在此注入:固定全六色检测、waypoint 取站位标定属主、先验查询走工作区建图先验、
         已确认放置块仅中心进观测(ADR 0013)、证据 stage 包装(board_observation)。
         检测类别由站位写死(块/槽两套判据分离)。
@@ -99,8 +100,11 @@ class BoardPoseFollower:
 
 
 def _mapped_prior(workspace: AssemblyWorkspace, slot_key: str) -> tuple[float, float] | None:
-    """槽键("T_<EN>")→ 建图先验 (x, y);先验缺失返回 None(观测方取首个候选)。"""
-    priors = workspace.prior_positions(WorkspaceObject.tray(to_zh(slot_key.removeprefix("T_"))))
+    """槽键("T_<EN>")→ 建图先验 (x, y);先验缺失返回 None(观测方取首个候选)。
+
+    槽键→中文色的反向解析收敛在 robot_protocol.workspace_keys(issue #678)。
+    """
+    priors = workspace.prior_positions(WorkspaceObject.tray(tray_color_zh_from_key(slot_key)))
     return priors[0] if priors else None
 
 

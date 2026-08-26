@@ -5,12 +5,12 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from embodied_agent.calibration.compensation_session import (
+from embodied_agent.calibration.compensation.session import (
     DEFAULT_ROUNDS,
     CompensationSessionError,
     PlacementCompensationService,
 )
-from embodied_agent.calibration.compensation_store import ExperienceState
+from embodied_agent.calibration.compensation.store import ExperienceState
 
 
 class CompensationStartRequest(BaseModel):

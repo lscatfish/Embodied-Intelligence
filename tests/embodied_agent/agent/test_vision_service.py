@@ -19,13 +19,14 @@ from embodied_agent.config import AppConfig
 from embodied_agent.vision.models import DetectResult, VisionObject
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.service import VisionService
-from embodied_agent.vision.vm_adapter import VmDetectAdapter
-from embodied_agent.vision.vm_client import VmClient
+from embodied_agent.vision.vm.adapter import VmDetectAdapter
+from embodied_agent.vision.vm.client import VmClient
 from robot_protocol.pose import RobotPose
 
 # 复用 step_testkit 的共享 FakeCompensation（tests/agent 目录入 sys.path）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from step_testkit import FakeCompensation  # noqa: E402
+from testkit_data import WAYPOINT_SOURCE_OBS, WAYPOINT_TARGET_OBS  # noqa: E402
 
 
 @pytest.fixture
@@ -85,7 +86,7 @@ class TestDisambiguateMultipleCandidatesUsesHint:
         result = await vision_service.find_block_detailed(
             "红",
             POSE_ORIGIN,
-            waypoint="source_area_obs",
+            waypoint=WAYPOINT_SOURCE_OBS,
             hint_xy=world.prior_positions(WorkspaceObject.block("红"))[0],
         )
 
@@ -108,7 +109,7 @@ class TestDisambiguateAllExcludedReturnsNone:
         result = await vision_service.find_block_detailed(
             "红",
             POSE_ORIGIN,
-            waypoint="source_area_obs",
+            waypoint=WAYPOINT_SOURCE_OBS,
             exclude_near=list(world.placed_exclusions()),
         )
 
@@ -126,7 +127,7 @@ class TestDisambiguateNoHintPicksFirst:
         mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[obj_a, obj_b]))
         # 不传 hint（无建图提示）
 
-        result = await vision_service.find_block("红", POSE_ORIGIN, waypoint="source_area_obs")
+        result = await vision_service.find_block("红", POSE_ORIGIN, waypoint=WAYPOINT_SOURCE_OBS)
 
         # 无 hint 时保持原顺序，取第一个（绝对坐标 0.1m）
         assert result is not None
@@ -141,7 +142,7 @@ class TestConfirmPlacedUsesFindTray:
         # VM 检测不到黄色物体 → find_tray 返回 None → confirm_placed = True
         mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="YELLOW", objects=[], not_found=True))
 
-        result = await vision_service.confirm_placed("黄", POSE_ORIGIN, waypoint="target_area_obs")
+        result = await vision_service.confirm_placed("黄", POSE_ORIGIN, waypoint=WAYPOINT_TARGET_OBS)
 
         assert result is True
 
@@ -151,7 +152,7 @@ class TestConfirmPlacedUsesFindTray:
         tray = _vm_obj(150.0, 50.0)
         mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="YELLOW", objects=[tray]))
 
-        result = await vision_service.confirm_placed("黄", POSE_ORIGIN, waypoint="target_area_obs")
+        result = await vision_service.confirm_placed("黄", POSE_ORIGIN, waypoint=WAYPOINT_TARGET_OBS)
 
         assert result is False
 
@@ -174,7 +175,12 @@ class TestConfirmPlacedBlockVerification:
         async def detect_colors(self, colors, waypoint, capture_pose, *, layer=None, purpose=None):
             self.calls += 1
             return {
-                color: SimpleNamespace(objects=list(self._blocks.get(color, [])), image_path="/fake/recheck.jpg")
+                # detections 与 objects 一一对齐（issue #673 生产接缝：落槽测量携带最近点像素）
+                color: SimpleNamespace(
+                    objects=list(self._blocks.get(color, [])),
+                    detections=[{"center_u": 0.0, "center_v": 0.0} for _ in self._blocks.get(color, [])],
+                    image_path="/fake/recheck.jpg",
+                )
                 for color in colors
             }
 
@@ -188,7 +194,7 @@ class TestConfirmPlacedBlockVerification:
         service, _ = self._service({"红": [block]})
 
         ok = await service.confirm_placed(
-            "黄", POSE_ORIGIN, waypoint="target_area_obs", block_color="红", expected_xy=(0.47, 0.40)
+            "黄", POSE_ORIGIN, waypoint=WAYPOINT_TARGET_OBS, block_color="红", expected_xy=(0.47, 0.40)
         )
 
         assert ok is True
@@ -200,7 +206,7 @@ class TestConfirmPlacedBlockVerification:
         service, backend = self._service({"红": [block]})
 
         ok = await service.confirm_placed(
-            "黄", POSE_ORIGIN, waypoint="target_area_obs", block_color="红", expected_xy=(0.47, 0.40)
+            "黄", POSE_ORIGIN, waypoint=WAYPOINT_TARGET_OBS, block_color="红", expected_xy=(0.47, 0.40)
         )
 
         assert ok is False
@@ -212,7 +218,7 @@ class TestConfirmPlacedBlockVerification:
         service, backend = self._service({})
 
         ok = await service.confirm_placed(
-            "黄", POSE_ORIGIN, waypoint="target_area_obs", block_color="红", expected_xy=(0.47, 0.40)
+            "黄", POSE_ORIGIN, waypoint=WAYPOINT_TARGET_OBS, block_color="红", expected_xy=(0.47, 0.40)
         )
 
         assert ok is False

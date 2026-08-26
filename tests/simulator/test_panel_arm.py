@@ -13,10 +13,10 @@ import math
 
 import pytest
 from fastapi.testclient import TestClient
+from render_testkit import FakeJpegRenderer
 
 from robot_protocol.pose import quaternion_to_rpy
 from simulator.motion.motion_executor import MotionExecutor
-from simulator.render.renderer import PinholeRenderer
 from simulator.web.app import create_panel_app
 from simulator.world.layout import default_world
 
@@ -26,7 +26,7 @@ def rig():
     """面板 + 注入同一 MotionExecutor（time_scale 加速，测试快跑）。"""
     world = default_world(seed=42)
     executor = MotionExecutor(world, time_scale=100.0)
-    app = create_panel_app(world, PinholeRenderer(seed=1), executor=executor)
+    app = create_panel_app(world, FakeJpegRenderer(), executor=executor)
     return world, executor, TestClient(app)
 
 
@@ -80,7 +80,7 @@ def test_jog_bad_params_400(rig) -> None:
 def test_arm_endpoints_without_executor_503() -> None:
     """未注入 MotionExecutor 时机械臂端点返 503（既有 create_panel_app(world, renderer) 兼容）。"""
     world = default_world(seed=42)
-    client = TestClient(create_panel_app(world, PinholeRenderer(seed=1)))
+    client = TestClient(create_panel_app(world, FakeJpegRenderer()))
     assert client.post("/api/arm/jog", json={"axis": "x", "dir": 1}).status_code == 503
     assert client.post("/api/arm/goto", json={"x": 0.0, "y": 0.0, "z": 0.3}).status_code == 503
 
@@ -173,7 +173,7 @@ def test_scene_lock_is_per_app_session_state(rig) -> None:
     world, _executor, client = rig
     client.post("/api/scene/lock", json={"locked": True})
     fresh_client = TestClient(
-        create_panel_app(world, PinholeRenderer(seed=1), executor=MotionExecutor(world, time_scale=100.0))
+        create_panel_app(world, FakeJpegRenderer(), executor=MotionExecutor(world, time_scale=100.0))
     )
     assert fresh_client.get("/api/scene/lock").json() == {"locked": False}
     # 同一世界换新 app 实例后，旧实例锁态仍在（锁属 app 实例而非世界）

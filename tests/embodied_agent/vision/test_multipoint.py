@@ -1,10 +1,8 @@
-"""标定 pose 持久化测试。"""
+"""标定 pose 持久化测试（#590 全局相机模型）。"""
 
 from __future__ import annotations
 
 import pytest
-
-from robot_protocol.pose import RobotPose
 
 cv2 = pytest.importorskip("cv2")
 
@@ -13,23 +11,17 @@ class TestCalibrationPosePersistence:
     """标定 pose 持久化。"""
 
     def test_save_load_calibration_pose(self, tmp_path):
-        from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
-        from embodied_agent.vision.opencv.homography import HomographyModel
+        from camera_model_testkit import flange_pose, publish_synthetic_model
 
-        model = HomographyModel()
-        pairs = [
-            ((float(i * 80), float(j * 80)), (float(i * 8), float(j * 8))) for i in range(1, 7) for j in range(1, 6)
-        ]
-        model.calibrate(pairs)
-        catalog = HomographyCatalog(tmp_path)
-        catalog.publish(
-            LayerDraft(
-                LayerRef(LayerScope("test_obs"), "default"),
-                model,
-                anchor_z=0.0,
-                calibration_pose=RobotPose(x=0.350, y=0.120, z=0.150, qw=1.0),
-            )
-        )
+        from embodied_agent.camera.store import CameraModelStore
 
-        loaded = catalog.inspect("test_obs").scope().resolve("default")
-        assert loaded.calibration_pose == RobotPose(x=0.350, y=0.120, z=0.150, qw=1.0)
+        store = CameraModelStore(tmp_path / "camera_model.json")
+        publish_synthetic_model(store)
+        loaded = store.load()
+        assert loaded is not None
+        # 全局模型标定 pose = reference_pose（拍照基准位姿），经 store 往返后保持
+        pose = loaded.model.reference_pose
+        ref = flange_pose()
+        assert pose.x == pytest.approx(ref.x)
+        assert pose.y == pytest.approx(ref.y)
+        assert pose.z == pytest.approx(ref.z)

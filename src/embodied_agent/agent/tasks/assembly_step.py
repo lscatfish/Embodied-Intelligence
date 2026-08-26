@@ -20,26 +20,29 @@ from typing import TYPE_CHECKING, Literal
 from embodied_agent.agent.tasks.assembly_position_prior import DEFAULT_TRAY_MAPPING_STATION
 from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
-from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.service import VisionSelectionResult
-from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
+from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
+from robot_protocol.colors import to_zh
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS
 
 if TYPE_CHECKING:
     from embodied_agent.agent.context import CancellationGuard
     from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
     from embodied_agent.agent.tasks.visual_search import VisualSearcher
     from embodied_agent.agent.workspace import AssemblyWorkspace
+    from embodied_agent.config import AppConfig
+    from embodied_agent.motion.optical_centering import CenteredMeasurement
     from embodied_agent.robot.service import RobotService
     from embodied_agent.vision.service import VisionService
 
 # 观察位跳过阈值（米）：当前位姿与目标点位距离小于它则已在观察位，跳过 goto
 # （与建图站位去重 _STATION_DEDUP_M 同口径）
-_OBS_SKIP_TOLERANCE_M = 0.02
+OBS_SKIP_TOLERANCE_M = 0.02
 
 # 各区缺省观察位（示教点位, 标定属主）；首选观察位（issue #341）未设置时的回落；
 # 目标区与建图主站位同一定义（单一事实来源），源区主观察位无其他消费者就地定义
 _DEFAULT_STATIONS: dict[str, tuple[str, str]] = {
-    "source": ("source_area_obs", "source_area_obs"),
+    "source": (SOURCE_AREA_OBS, SOURCE_AREA_OBS),
     "target": (DEFAULT_TRAY_MAPPING_STATION.waypoint, DEFAULT_TRAY_MAPPING_STATION.calibration_owner),
 }
 
@@ -81,7 +84,8 @@ class AssemblyStepExecutor:
 
     依赖经构造期显式注入（issue #429）：robot/vision/workspace/log/cancel 五个
     窄依赖；follower/searcher 为显式可选接线（None = 旧行为边界，检查原地守卫
-    显式参数）。
+    显式参数）。measurement（issue #673 归中双拍）同为可选接线：None = 三处
+    测量现状单拍；接线后由其内部按开关与归中前提决定双拍/单拍。
     """
 
     def __init__(
@@ -92,16 +96,21 @@ class AssemblyStepExecutor:
         log: Callable[[str, str, str], None],
         cancel: CancellationGuard,
         *,
+        config: AppConfig | None = None,
         follower: BoardPoseFollower | None = None,
         searcher: VisualSearcher | None = None,
+        measurement: CenteredMeasurement | None = None,
     ):
         self._robot = robot
         self._vision = vision
         self._workspace = workspace
         self._log = log
         self._cancel = cancel
+        # config 缺省 None = 不下压（VM 后端 z=work_z 语义不动；旧测试边界）
+        self._config = config
         self._follower = follower
         self._searcher = searcher
+        self._measurement = measurement
 
     async def execute(self, task: AssemblyTask, *, motion) -> AssemblyStepResult:
         """执行一条装配指令；不决定播报、继续还是终止。"""
@@ -114,7 +123,7 @@ class AssemblyStepExecutor:
 
         # 先托盘后物块（issue #188）：上一步复测后臂在 target 侧，原地拍托盘
         await self._goto_area_obs("target", motion)
-        tray_selection = await self._locate_tray(target_color)
+        tray_selection = await self._locate_tray(target_color, motion)
         self._cancel.checkpoint()
         tray = tray_selection.selected
         tray_recovered = False
@@ -155,7 +164,7 @@ class AssemblyStepExecutor:
                 tray = outcome.tray
 
         await self._goto_area_obs("source", motion)
-        block_selection = await self._locate_block(block_color)
+        block_selection = await self._locate_block(block_color, motion)
         self._cancel.checkpoint()
         block = block_selection.selected
         if block is None and self._searcher is not None:
@@ -170,30 +179,51 @@ class AssemblyStepExecutor:
                 failure=AssemblyStepFailure.BLOCK_NOT_FOUND,
             )
 
-        await motion.pick_block(block.to_pick_target())
+        # 抓放高度组装单点收口（issue #637，原 185-195 行内联公式已下沉
+        # VisionService 公共方法）：抓取 z = 台面触摸 + 块高 − 下压（全触摸链，
+        # issue #660/#661：面积估高不再进指令 z——渗色/光照漂移曾使块高系统性
+        # 低估、指令 z 随 anchor 手感漂移），下压量由弹簧吸收（安全余量，量进
+        # 配置；config 缺省 None = 不下压）；放置 z = 槽底 + 块高；VM 后端/
+        # 未标定无存档时沿用检测 z 不动
+        pick_target = self._vision.build_pick_target(
+            block, press_m=self._config.grip_press_m if self._config is not None else None
+        )
+        await motion.pick_block(pick_target)
         self._cancel.checkpoint()
+        place_target = self._vision.build_place_target(tray)
         # tray_key 路由自动补偿层 B（issue #265）；缺省行为与无补偿时完全一致
-        await motion.place_block(tray.to_place_target(), tray_key=WorkspaceObject.tray(target_color).constellation_key)
+        await motion.place_block(place_target, tray_key=WorkspaceObject.tray(target_color).constellation_key)
         self._cancel.checkpoint()
 
         if block_color == target_color:
             confirmation = PlacementConfirmation.INDETERMINATE
         else:
             await self._goto_area_obs("target", motion, reobserve=True)
-            pose = await self._robot.get_pose()
             # 复检升级（issue #273）：验证块落预期槽位；旧「托盘消失即成功」在残留/
             # 遮挡场景静默误判成功（2026-08-07 实锤）
             with image_stage_scope(
                 self._vision, TaskImageStage("placement_check", block_color=block_color, tray_color=target_color)
             ):
-                placed_ok = await self._vision.confirm_placed(
-                    target_color,
-                    pose,
-                    waypoint=self._obs_station("target")[1],
-                    block_color=block_color,
-                    expected_xy=self._vision.base_position(tray),
-                    exclude_near=list(self._workspace.placed_exclusions()),
-                )
+                measurement = self._measurement
+                if measurement is not None:
+                    placed_ok = await measurement.confirm_placed(
+                        target_color,
+                        waypoint=self._obs_station("target")[1],
+                        block_color=block_color,
+                        expected_xy=self._vision.base_position(tray),
+                        exclude_near=list(self._workspace.placed_exclusions()),
+                        motion=motion,
+                    )
+                else:
+                    pose = await self._robot.get_pose()
+                    placed_ok = await self._vision.confirm_placed(
+                        target_color,
+                        pose,
+                        waypoint=self._obs_station("target")[1],
+                        block_color=block_color,
+                        expected_xy=self._vision.base_position(tray),
+                        exclude_near=list(self._workspace.placed_exclusions()),
+                    )
             confirmation = PlacementConfirmation.CONFIRMED if placed_ok else PlacementConfirmation.FAILED
 
         # 复检 FAILED：只记占用保护（不重复触碰目标位），不记位置——放置位置未知，
@@ -212,35 +242,46 @@ class AssemblyStepExecutor:
             failure=AssemblyStepFailure.PLACEMENT_FAILED if confirmation is PlacementConfirmation.FAILED else None,
         )
 
-    async def _locate_block(self, color: str) -> VisionSelectionResult:
-        await self._robot.light(True)
-        try:
-            pose = await self._robot.get_pose()
-            with image_stage_scope(self._vision, TaskImageStage("block_locate", color=color)):
-                return await self._vision.find_block_detailed(
+    async def _locate_block(self, color: str, motion) -> VisionSelectionResult:
+        """源区找块：接线归中双拍时粗拍定位 → 归中 → 精拍取 xy/angle（issue #673）。"""
+        with image_stage_scope(self._vision, TaskImageStage("block_locate", color=color)):
+            measurement = self._measurement
+            if measurement is not None:
+                return await measurement.find_block(
                     color,
-                    pose,
                     waypoint=self._obs_station("source")[1],
                     # 块侧无模型（ADR 0014）：无 hint 可传，每次现拍现找
                     exclude_near=list(self._workspace.placed_exclusions()),
+                    motion=motion,
                 )
-        finally:
-            await self._robot.light(False)
-
-    async def _locate_tray(self, color: str) -> VisionSelectionResult:
-        await self._robot.light(True)
-        try:
             pose = await self._robot.get_pose()
-            with image_stage_scope(self._vision, TaskImageStage("tray_locate", color=color)):
-                return await self._vision.find_tray_detailed(
+            return await self._vision.find_block_detailed(
+                color,
+                pose,
+                waypoint=self._obs_station("source")[1],
+                exclude_near=list(self._workspace.placed_exclusions()),
+            )
+
+    async def _locate_tray(self, color: str, motion) -> VisionSelectionResult:
+        """目标区找槽：接线归中双拍时同款双拍（归中目标 = 建图先验/选中槽位）。"""
+        with image_stage_scope(self._vision, TaskImageStage("tray_locate", color=color)):
+            measurement = self._measurement
+            if measurement is not None:
+                return await measurement.find_tray(
                     color,
-                    pose,
                     waypoint=self._obs_station("target")[1],
                     hint_xy=self._prior_hint(WorkspaceObject.tray(color)),
                     exclude_near=list(self._workspace.placed_exclusions()),
+                    motion=motion,
                 )
-        finally:
-            await self._robot.light(False)
+            pose = await self._robot.get_pose()
+            return await self._vision.find_tray_detailed(
+                color,
+                pose,
+                waypoint=self._obs_station("target")[1],
+                hint_xy=self._prior_hint(WorkspaceObject.tray(color)),
+                exclude_near=list(self._workspace.placed_exclusions()),
+            )
 
     async def _recover_tray(self, target_color: str, motion):
         """槽侧搜索恢复（issue #341）：搜索 + resolve_recovery 裁决；未接线/未找到返 None。"""
@@ -286,7 +327,7 @@ class AssemblyStepExecutor:
         target = self._robot.waypoint_pose(waypoint)
         if target is not None:
             pose = await self._robot.get_pose()
-            if math.dist((pose.x, pose.y, pose.z), (target.x, target.y, target.z)) < _OBS_SKIP_TOLERANCE_M:
+            if math.dist((pose.x, pose.y, pose.z), (target.x, target.y, target.z)) < OBS_SKIP_TOLERANCE_M:
                 self._log("robot", "obs_skip", f"已在观察位 {waypoint}，跳过 goto")
                 return
         await move()

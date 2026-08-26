@@ -11,18 +11,28 @@ import sys
 from pathlib import Path
 
 import pytest
-from step_testkit import FakeCompensation, RecordingRobot, StepEnv, make_cancel, make_executor, make_follower
 
 from embodied_agent.agent.tasks.assembly_step import AssemblyStepFailure
 from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
 from embodied_agent.agent.workspace import AssemblyWorkspace, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
-from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import SelectionCandidate, VisionSelectionResult
+from robot_protocol.colors import to_zh
 
-# 复用 test_assembly_step_order 的点位与运动工厂（tests/agent 目录入 sys.path）
+# tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from step_testkit import (  # noqa: E402
+    FakeCompensation,
+    RecordingRobot,
+    StepEnv,
+    VmHeightSeam,
+    make_cancel,
+    make_executor,
+    make_follower,
+)
+
+# 复用 test_assembly_step_order 的点位与运动工厂
 from test_assembly_step_order import (  # noqa: E402
     SOURCE_POSE,
     TARGET_POSE,
@@ -41,8 +51,11 @@ _TRAY_PRIORS = {
 _FRAME_ANGLE = 5.0
 
 
-class BoardFakeVision:
-    """目标区视觉 fake：单色选择结果与全板观测数据均可注入。"""
+class BoardFakeVision(VmHeightSeam):
+    """目标区视觉 fake：单色选择结果与全板观测数据均可注入。
+
+    高度 seam（VM 后端无存档语义）混入 VmHeightSeam（issue #637）。
+    """
 
     def __init__(
         self,
@@ -253,7 +266,7 @@ class TestAbortSpeech:
         ctx, _ = _make_ctx(tray=residual, board=_board_at())
         runner = AssemblyTaskRunner(ctx, make_cancel(), board_follow=ctx.follower)
 
-        ok = await runner._execute_one(
+        ok = await runner.execute_one(
             AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=make_motion(ctx)
         )
 
@@ -267,7 +280,7 @@ class TestGameStartAlignment:
 
     @staticmethod
     def _anchor_at(*, dx: float = 0.0):
-        from embodied_agent.calibration.board_pose import SlotObservation
+        from embodied_agent.calibration.board.pose import SlotObservation
 
         return {
             key: SlotObservation(x_m=xy[0] + dx, y_m=xy[1], frame_angle_deg=_FRAME_ANGLE)

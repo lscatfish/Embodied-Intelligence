@@ -1,23 +1,5 @@
 # 视觉模块详细设计
 
-> ⚠️ **实现演进说明（2026-07-30）**：任务二正式链路统一走 `VisionService` 的详细定位接口。
-> 定位结果同时携带原图、像素候选、世界坐标和同色消歧证据；
-> `find_block` / `find_tray` 保留为兼容包装。
-
-> ⚠️ **实现演进说明（2026-08-05，issue #240）**：实验性"任务二识别调试"功能已整体删除，
-> `runtime_readiness` 等调试专用接口随之移除；正式任务二视觉链路不受影响。
-
-> ⚠️ **实现演进说明（2026-08-09，issue #311）**：`WorldState` 从 `VisionService` 迁出，台面模型由 `agent/workspace.py` 的 `AssemblyWorkspace` 统一拥有；`VisionService` 只观测、不持有任务状态。`find_block_detailed` / `find_tray_detailed` 新增 `hint_xy` / `exclude_near` 参数，由调用方显式传入建图先验与排除点；排除算法仍全系统仅此一份，状态各归各。
->
-> ⚠️ **实现演进说明（2026-08-09，issue #310）**：新增 `VisionService.measure_placement` 落槽测量，
-> 生产放置确认与补偿学习共用同一测量；`find_tray_detailed` 新增 `exclude_near` 参数，
-> 调用方额外排除点与世界状态已放置位置走同一条 20 mm 就近排除规则。
-
-> ⚠️ **实现演进说明（2026-07-26）**：本文档已按当前代码重写。现役实现为
-> **asyncio 原生 + `VisionService`/`VmClient` + `VmProtocolV2` 协议策略** 架构。
-> 协议细节以 [`docs/VisionMaster_TCP视觉接口协议.md`](../VisionMaster_TCP视觉接口协议.md)
-> 为唯一权威来源。
-
 ## 概述
 
 视觉模块负责与 VisionMaster（VM）通信，获取检测结果。
@@ -131,7 +113,7 @@ VM 命令只接受六种大写颜色。`to_en` 未知颜色会原样转大写，
 
 ## VmClient —— 纯 TCP 连接层
 
-`src/embodied_agent/vision/vm_client.py`。
+`src/embodied_agent/vision/vm/client.py`。
 
 ```python
 class VmClient:
@@ -150,7 +132,7 @@ class VmClient:
     async def apply_config(self, *, host: str, port: int,
                            timeout: float, image_dir: str) -> None: ...
     async def probe(self) -> bool: ...
-    async def send_raw(self, command: str) -> str: ...
+    async def send_command(self, command: str, *, timeout: float | None = None) -> str: ...
     async def detect_objects(self, color: str) -> DetectResult: ...
     async def capture_task_card(self, wait_timeout: float = 3.0) -> str: ...
 ```
@@ -196,23 +178,19 @@ class VisionService:
     def color_calibration_available(self) -> bool: ...
     def position_prior_colors(self, required_colors: dict[str, set[str]]) -> dict[str, set[str]]: ...
 
-    async def detect_blocks(self, color, capture_pose, *, waypoint, layer=None) -> list[BlockObject]: ...
-    async def detect_trays(
-        self, color, capture_pose, *, waypoint, layer=None, purpose=None
-    ) -> list[TrayObject]: ...
+    async def detect_blocks(self, color, capture_pose, *, waypoint) -> list[BlockObject]: ...
+    async def detect_trays(self, color, capture_pose, *, waypoint) -> list[TrayObject]: ...
 
-    async def find_block(self, color, capture_pose, *, waypoint, layer=None) -> BlockObject | None: ...
-    async def find_tray(
-        self, color, capture_pose, *, waypoint, layer=None, purpose=None
-    ) -> TrayObject | None: ...
+    async def find_block(self, color, capture_pose, *, waypoint) -> BlockObject | None: ...
+    async def find_tray(self, color, capture_pose, *, waypoint) -> TrayObject | None: ...
     async def find_block_detailed(
-        self, color, capture_pose, *, waypoint, layer=None, hint_xy=None, exclude_near=None
+        self, color, capture_pose, *, waypoint, hint_xy=None, exclude_near=None
     ) -> VisionSelectionResult: ...
     async def find_tray_detailed(
-        self, color, capture_pose, *, waypoint, layer=None, purpose=None, hint_xy=None, exclude_near=None
+        self, color, capture_pose, *, waypoint, hint_xy=None, exclude_near=None
     ) -> VisionSelectionResult: ...
     async def confirm_placed(
-        self, tray_color, capture_pose, *, waypoint, layer=None, purpose=None,
+        self, tray_color, capture_pose, *, waypoint,
         block_color=None, expected_xy=None
     ) -> bool: ...
     async def measure_placement(
@@ -229,9 +207,9 @@ class VisionService:
 - `find_block` / `find_tray` 调用对应详细接口并只返回 `selected`，是保持原有签名语义的兼容包装，不存在另一套选择规则。
 - `hint_xy`（`tuple[float, float] | None`）：调用方传入的建图先验位置提示；多候选时取离该点最近的候选，原因记为 `nearest_mapped_hint`。
 - `exclude_near`（`list[tuple[float, float]] | None`）：调用方额外排除点（如任务二已放置位置、补偿会话的会话内已放置落点）走 20 mm 就近排除（`DISAMBIGUATE_THRESHOLD_M`）；排除算法只此一份，状态各归各。
-- 详细结果的每个 `SelectionCandidate` 同时保留像素检测字典（中心、角点、面积等）、世界坐标对象、是否排除/选中、原因、到最近排除点的距离和到位置先验的距离；结果本身还保留最终选择原因、原图路径、实际 Homography 层和颜色档案状态。
+- 详细结果的每个 `SelectionCandidate` 同时保留像素检测字典（中心、角点、面积等）、世界坐标对象、是否排除/选中、原因、到最近排除点的距离和到位置先验的距离；结果本身还保留最终选择原因、原图路径、解算平面（`plane`）和颜色档案状态。
 - 同色消歧排除位于任一排除点 20 mm 内的候选；若仍有多个候选且存在 `hint_xy`，则取离先验位置最近的一个。没有候选、全部候选被排除、按先验选择和取首个可用候选分别给出明确原因。
-- `measure_placement` 是 OpenCV 后端的落槽测量（块顶层用途 `PURPOSE_TRAY_BLOCK_TOP`）：统一双帧复核；取离期望槽位最近的块；距离 ≤ `_CONFIRM_SLOT_TOLERANCE_M`（20 mm）判为在槽，检出但在别处判为误放，两帧皆空判为未检出。返回结构化 `PlacementMeasurement`，供生产复检与补偿学习共用证据。
+- `measure_placement` 是 OpenCV 后端的落槽测量（按逐检测估高的解算平面检测槽内物块顶面）：统一双帧复核；取离期望槽位最近的块；距离 ≤ `_CONFIRM_SLOT_TOLERANCE_M`（20 mm）判为在槽，检出但在别处判为误放，两帧皆空判为未检出。返回结构化 `PlacementMeasurement`，供生产复检与补偿学习共用证据。
 - `confirm_placed` 在 OpenCV 后端且调用方提供 `block_color` 与 `expected_xy` 时，直接消费 `measure_placement` 的成败语义；否则维持旧口径：在托盘拍照位查该颜色托盘，托盘色块消失/遮挡为成功，仍清晰可见为失败。方块与托盘同色时仍按同色不可视觉判定处理，不调用块色落槽测量。
 - `base_position(obj)` 返回后端已经解算出的机器人基坐标 `(x, y)`，供 `AssemblyWorkspace` 记录放置结果。
 - `color_calibration_available()` 按当前实际接线返回是否支持本地颜色标定，避免配置已切换但尚未重启接线时误放行。
@@ -254,14 +232,14 @@ class VisionService:
 
 `measure_placement(block_color, capture_pose, *, waypoint, expected_xy)` 是 OpenCV 后端的落槽测量接口，issue #310 把它从补偿会话的手搓复检循环里收编到 `VisionService`，供生产放置确认与补偿学习共用同一语义。
 
-- **用途层固定为块顶层** `PURPOSE_TRAY_BLOCK_TOP`：检测的是落在槽内的物块顶面，而不是托盘底板。
+- **解算平面为槽内物块顶面**：检测的是落在槽内的物块顶面（逐检测估高），而不是托盘底板。
 - **统一双帧复核（issue #193）**：连续拍两帧；若第一帧空检不立即判失败，第二帧仍空才返回 `failure="not_detected"`，避免单帧漏检把真实落点误判为未放置。
 - **最近点原则**：两帧中只要有一帧检出，就取离 `expected_xy` 欧氏距离最近的块作为本次测量对象。
 - **槽位容差**：最近点距离 ≤ `vision.service._CONFIRM_SLOT_TOLERANCE_M`（20 mm）判为在槽（`failure=None`）；超过容差返回 `failure="out_of_tolerance"`，给出块实际偏离期望槽位的距离。
 - **结构化结果**：`PlacementMeasurement` 同时携带 `measured`（最近点观测）、`distance_m`、`image_path`（证据帧，含失败帧）与 `failure`，方便调用方按需落盘或区分失败原因。
 - **展示旁路不变（issue #294）**：`measure_placement` 内部仍走 `_publish_batches` 发布证据帧；补偿会话未设置 `task_image_stage`，因此不会向首页推送，与原先生产复检的展示契约一致。
 
-调用方前置校验后端：VM 后端没有块顶层用途层，直接调用会抛 `RuntimeError`。
+调用方前置校验后端：VM 后端无落槽测量能力，直接调用会抛 `RuntimeError`。
 
 #### `find_block_detailed` / `find_tray_detailed` 的 `hint_xy` 与 `exclude_near`
 
@@ -287,7 +265,7 @@ vision.find_tray_detailed(
 
 ### 检测后端接缝
 
-`src/embodied_agent/vision/backend.py` 只定义 `DetectBackend`。这是一个真实接缝：`VmDetectAdapter` 与 `OpenCVDetectBackend` 两个 adapter 都实现 `detect` / `reload` / `remove`。`detect(..., purpose=None)` 的 `purpose` 表示用途文件夹作用域；VM 无标定层概念，因此忽略 `waypoint` / `layer` / `purpose`，OpenCV 则据此选择 Homography。
+`src/embodied_agent/vision/backend.py` 只定义 `DetectBackend`。这是一个真实接缝：`VmDetectAdapter` 与 `OpenCVDetectBackend` 两个 adapter 都实现 `detect` / `reload` / `remove`；VM 无本地相机模型概念，OpenCV 据全局相机模型解算基坐标。
 
 原先仅由 OpenCV 实现的 `EvidenceBackend` 以及向调用方暴露具体能力的 `VisionService.evidence_backend` 已删除。带证据检测、同帧多色检测和放置工作高度解析仍由 `OpenCVDetectBackend` 提供 concrete 实现，但只在 VisionService 内部使用；业务调用方通过 `detect_*_with_evidence`、`detect_*_multi`、`find_*_detailed` 等 VisionService 高阶接口取得结果。VM 的正式检测行为不变：基础检测继续走 `DetectBackend`，多色检测继续逐色执行。
 
@@ -301,12 +279,12 @@ VisionService 的详细定位与同帧多色路径在内部调用 concrete `Open
 
 调用流程：
 
-1. 从 `HomographyCatalog` 发布给后端的不可变目录快照中，按观察位和用途解析指定层；未指定 `layer` 时使用该作用域的默认 Homography。
+1. 从全局相机模型（`camera_model_store`，#590）解析解算平面：槽底存档（`slot_floor`）或逐检测估高（`None`），据此选择模型与平面基准。
 2. 通过 `VmClient` 执行一次 `CAPTURE`，读取本次最新图片。
 3. 颜色统一经 `to_en` 归一化。
 4. `DetectionService.detect(image, color, waypoint, policy=PROFILE_THEN_DEFAULT)` 返回像素候选与本次使用的档案状态（`calibrated` / `default`；九点标定 sweep 兜底命中时为第三个值 `fallback`，表示档案未命中、由 `UNION` 兜底检出，档案仍需到颜色标定页核查重采，issue #129）。
-5. Homography 把中心与角点解算为世界坐标和世界角度，并应用拍照位姿相对标定位姿的位移补偿。
-6. `OpenCVDetectionBatch` 返回世界坐标对象、像素检测结果、原图路径，以及本次实际使用的 `layer` 和 `color_profile`。
+5. 全局相机模型（内参 + 畸变 + 平面基准）把中心与角点解算为世界坐标和世界角度，并应用拍照位姿相对标定位姿的位移补偿。
+6. `OpenCVDetectionBatch` 返回世界坐标对象、像素检测结果、原图路径，以及本次实际使用的解算平面 `plane` 和 `color_profile`。
 
 常规检测后端仍允许缺少档案时使用默认 HSV 阈值，以保持既有正式任务和校核工具兼容。
 
@@ -423,7 +401,7 @@ python -m embodied_agent.cli debug vm \
 
 `src/embodied_agent/gui/routes.py`：
 
-- `GET /api/images`：列出 `IMAGE_DIR` 下最新的 20 张 `.jpeg`。
+- `GET /api/images`：列出 `IMAGE_DIR` 下最新的 20 张图片（`*.jpeg`/`*.jpg`，排除 `_` 前缀的内部文件）。
 - `GET /api/images/{filename}`：返回单张图片。使用 `ETag`（`mtime_ns-size`）支持条件请求 304；响应头带 `Cache-Control: no-cache`，保证浏览器每次重新验证，覆盖同名文件也能正确刷新。
 
 ## 文件结构
@@ -438,20 +416,19 @@ src/embodied_agent/vision/
 ├── colors.py               # ZH_TO_EN 映射与 to_en / to_zh
 ├── vm_adapter.py           # VmDetectAdapter（VM 检测 + 相机→基坐标内联解算，issue #424）
 └── opencv/
-    ├── backend.py          # OpenCVDetectBackend（CAPTURE+DetectionService+标定目录快照+位移补偿）
+    ├── backend.py          # OpenCVDetectBackend（CAPTURE+DetectionService+全局相机模型+位移补偿）
     ├── detection_service.py # DetectionService：色块检测统一入口 + SearchPolicy
     ├── detector.py         # ColorDetector（HSV 颜色块检测管线）
     ├── homography.py       # HomographyModel（纯数学：单应性求解+像素→世界坐标映射）
     └── color_profile.py    # 颜色档案：按观察位采样、持久化、编译
 
 src/embodied_agent/calibration/
-├── homography_catalog.py  # HomographyCatalog（层作用域/默认层/持久化/迁移/热更新）
-└── homography_sweep.py    # HomographySweepService（扫点会话与求解编排）
+└── homography_sweep.py    # HomographySweepService（相机模型标定会话：扫点 + 求解 + 发布，issue #590/#649）
 
 src/embodied_agent/gui/
 └── routes.py               # /api/images/*、标定与业务端点
 
-src/embodied_agent/cli.py   # debug vm / debug robot 命令
+src/embodied_agent/cli.py   # debug vm 命令
 
 tools/vm_smoke_server/
 └── main.py                 # VM 冒烟服务端

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>仿真出图页</title>
+  <!-- 出图页（issue #752）：无 UI，由常驻 headless Edge 加载，暴露
+       window.__ready / window.__capture 供 WebGLRenderer 经 CDP 出图。
+       与面板页共用 scene/ 场景模块；capture.html 由面板静态托管，与面板同源
+       （任务卡贴图经 /api/cards/{slot}/image 获取）。 -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.min.js",
+        "three/addons/controls/OrbitControls.js": "./vendor/OrbitControls.js",
+        "three/examples/jsm/postprocessing/Pass.js": "./vendor/Pass.js",
+        "three-mesh-bvh": "./vendor/three-mesh-bvh/src/index.js",
+        "three-gpu-pathtracer": "./vendor/three-gpu-pathtracer/src/index.js"
+      }
+    }
+  </script>
+  <style>
+    body { margin: 0; }
+    #capture-container { position: absolute; left: -10000px; top: 0; width: 1px; height: 1px; overflow: hidden; }
+  </style>
+</head>
+<body>
+  <div id="capture-container"></div>
+  <script type="module" src="./capture.js"></script>
+</body>
+</html>

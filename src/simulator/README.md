@@ -32,18 +32,13 @@ src/simulator/
 uv sync --extra speech --extra dev --extra vision
 ```
 
-### 1. 放 three.js vendor（只需一次，有网环境执行）
+### 1. three.js vendor（clone 即有；重抓见 web/README.md）
 
-前端无构建、无 npm，three.js 以 ES module 直接 vendor 到本地且 **gitignore 不入库**
-（现场无网可跑）。缺失时页面会提示本 README：
-
-```bash
-mkdir -p src/simulator/web/static/vendor
-curl -L -o src/simulator/web/static/vendor/three.module.min.js \
-  https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js
-curl -L -o src/simulator/web/static/vendor/OrbitControls.js \
-  https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/controls/OrbitControls.js
-```
+前端无构建、无 npm，three.js 生态（r185 + 路径追踪依赖）以 ES module 直接 vendor 到
+本地且**已入库（git 跟踪），clone 即有**（现场无网可跑）；缺失时页面会提示 README。
+重抓命令（有网环境执行：three r185 双件 `three.module.min.js`/`three.core.min.js` +
+OrbitControls + Pass.js，及两库 `three-gpu-pathtracer`/`three-mesh-bvh` 的 npm tgz
+解包 src/）见 `web/README.md`「运行前提：vendor three.js 生态」。
 
 ### 2. 一键启动三件套
 
@@ -156,7 +151,7 @@ uv run pytest tests/simulator/ -v
 
 ## 与 tools/ 冒烟服务的区别
 
-| | `tools/aubo_smoke_server` / `vm_smoke_server` | `src/simulator/` |
+| | `vm_smoke_server` | `src/simulator/` |
 |---|---|---|
 | 定位 | 离线联调替身，纯接口 | 全真物理/渲染仿真 |
 | 运动 | 瞬时落位 | 按五档速度表真时长 + 插值动画 |
@@ -164,4 +159,6 @@ uv run pytest tests/simulator/ -v
 | 物理 | 无 | 弹簧吸盘吸附/放下、落槽判定 |
 | 依赖 | 不 import src/ | 协议原语走 `robot_protocol` 中立底座，不 import `embodied_agent` |
 
-两者并存、互不替代。冒烟服务仍是 `debug vm` / `debug robot` 的轻量替身；本包是全量仿真。
+`tools/aubo_smoke_server` 已退役删除（issue #681），AUBO 侧的离线联调/测试替身由本包机械臂 TCP
+服务端（`net/robot_server.py`）唯一承担；`vm_smoke_server` 仍保留（`debug vm`）。本包是全量仿真，
+与冒烟服务定位不同。

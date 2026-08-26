@@ -15,8 +15,7 @@ from embodied_agent.speech.protocol import TtsRequest
 @pytest.fixture
 def pipeline(dummy_speech_config, engine_env):
     mocks, bus = engine_env
-    pipe = SpeechPipeline(dummy_speech_config, bus)
-    pipe._SEND_RETRY_BACKOFF_S = 0.0  # 测试不等退避
+    pipe = SpeechPipeline(dummy_speech_config, bus, send_retry_backoff_s=0.0)  # 测试不等退避
     yield pipe, bus
 
 
@@ -36,7 +35,7 @@ class TestChunkedSend:
         pipe.bridge_ws = _mock_ws()
         pcm = np.zeros(300 * 1024 // 2, dtype=np.int16)  # 307200B
 
-        await pipe._send_pcm_to_bridge(pcm, 22050, seq=7)
+        await pipe.send_pcm_to_bridge(pcm, 22050, seq=7)
 
         ws = pipe.bridge_ws
         assert ws.send_bytes.await_count == 19  # ceil(307200 / 16384)
@@ -60,7 +59,7 @@ class TestChunkedSend:
 
         sink_id = logger.add(lambda m: messages.append(str(m)), level="INFO")
         try:
-            await pipe._send_pcm_to_bridge(pcm, 16000, seq=1)
+            await pipe.send_pcm_to_bridge(pcm, 16000, seq=1)
         finally:
             logger.remove(sink_id)
         chunk_logs = [m for m in messages if "playback pcm chunk sent" in m]
@@ -85,7 +84,7 @@ class TestSendRetry:
         pipe.bridge_ws = ws
         pcm = np.zeros(1024, dtype=np.int16)  # 2KB → 1 片
 
-        await pipe._send_pcm_to_bridge(pcm, 16000, seq=3)
+        await pipe.send_pcm_to_bridge(pcm, 16000, seq=3)
 
         # start 帧发了 2 次（每次尝试各一次）：start（片超时）→ start + end（成功）
         assert ws.send_text.await_count == 3
@@ -101,7 +100,7 @@ class TestSendRetry:
         pcm = np.zeros(1024, dtype=np.int16)
 
         with pytest.raises(asyncio.TimeoutError):
-            await pipe._send_pcm_to_bridge(pcm, 16000, seq=9)
+            await pipe.send_pcm_to_bridge(pcm, 16000, seq=9)
 
         assert ws.send_bytes.await_count == 3  # 每次尝试打到第一片就超时
         ws.close.assert_awaited_once()
@@ -116,7 +115,7 @@ class TestSendRetry:
         pipe.tts.synthesize = MagicMock(return_value=(np.zeros(22050, dtype=np.int16), 22050))
 
         req = TtsRequest(request_id="r-fail", text="测试文本")
-        resp = await pipe._do_agent_tts(req)
+        resp = await pipe.do_agent_tts(req)
 
         assert resp.ok is False
         events = [c.args[0].event for c in mock_bus.publish.await_args_list]

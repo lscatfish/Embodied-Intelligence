@@ -1,20 +1,5 @@
 # 机械臂模块详细设计
 
-> ⚠️ **实现演进说明（2026-07-26）**：本文档已按当前代码（`src/embodied_agent/robot/`、`tools/aubo_smoke_server/main.py`、`src/embodied_agent/cli.py`）全面重写。当前实现为 **asyncio 原生 + RobotClient / RobotService 双层架构**：`RobotClient` 负责 TCP 连接与原子命令收发，`RobotService` 负责点位查表与高阶抓放序列。协议字段、类名、方法签名以代码为准。
-
-> ⚠️ **实现演进说明（2026-08-02）**：抓放终点改为标定工作高度本身，不再叠加 `pick_press_offset` 或任何固定下压；正式放置在 `T_raw` 上应用六自由度放置校正内存快照。新增 `RobotOperationGate`，在 Agent 任务、Homography 会话、放置校正会话与调试请求之间提供全局独占租约。
-
-> ⚠️ **实现演进说明（2026-08-03，第二阶段）**：新增 `MotionManager` 与六类业务 flow，任务、标定、调试和恢复运动均通过严格 `motion` 边界执行，并绑定动作分配快照。Lua 档案与只读协议在下述第三阶段接续完成。
-
-> ⚠️ **实现演进说明（2026-08-03，第三阶段）**：Lua 五档四参数和只读 `GET_MOTION_PROFILES` 协议已实现，`RobotClient.get_motion_profiles()` 负责严格解析。Lua 是物理参数唯一事实来源，PC 不复制、保存或编辑这些参数；REST API 在下述第四阶段接续完成。
-
-> ⚠️ **实现演进说明（2026-08-03，第四阶段）**：运动配置 REST API 已接入，配置读写经 `MotionManager` 门面，Lua 参数查询经 RobotService 只读透传；页面在下述第五阶段接续完成。
-
-> ⚠️ **实现演进说明（2026-08-03，第五阶段）**：`/motion` 运动配置页面已接入三条 REST 端点，支持完整草稿、六流程 36 项动作编辑、Lua 参数只读展示、放弃、集中超档确认和 revision 冲突人工重载。剩余工作仅为真机验证。
-
-> ⚠️ **实现演进说明（2026-08-05，issue #240）**：实验性"任务二识别调试"已删除，`ColorDebugMotion` 与 9 项 `color_debug.*` 动作随之移除，动作目录收敛为六类 36 项；仓库加载时对旧现场文件做一次性迁移（丢弃目录外旧键、补齐缺失键），其余流程不受影响。
-
-
 ## 概述
 
 AUBO 机械臂运行 Lua 脚本（AUBOScript），与 PC Agent 通过 TCP 通信，采用**命令-响应、LF 分帧**的文本协议。
@@ -86,7 +71,7 @@ Lua 脚本调用 `tcp.server.listen(LISTEN_PORT)` 监听，PC 以 `asyncio.open_
 | 查询运动档案 | `GET_MOTION_PROFILES\n` | 只读返回 Lua 当前五档四参数，不改变运动或参数 |
 | 光源开 | `LIGHT_ON\n` | User DO `U_DO_00` = 1 |
 | 光源关 | `LIGHT_OFF\n` | User DO `U_DO_00` = 0 |
-| 急停 | `STOP\n` | 立即停止所有运动 |
+| 急停 | `STOP\n` | 立即停止所有运动。PC 不再发送（#75），仅仿真侧扩展命令 |
 
 ### 响应表（AUBO → PC）
 
@@ -309,7 +294,7 @@ class RobotService:
     def compute_place_target(self, target: PickTarget) -> RobotPose:
         """正式放置位姿：T_final = T_raw * ΔT_mean。"""
 
-    def set_placement_correction_provider(self, provider) -> None:
+    def set_placement_correction_stack_provider(self, provider) -> None:
         """注入放置校正内存快照读取器。"""
 
     # I/O 与控制
@@ -317,7 +302,7 @@ class RobotService:
     async def release(self) -> bool: ...
     async def light(self, on: bool) -> bool: ...
     async def reset(self) -> None:
-        """复位：释放 → 关灯 → 回原点。未连接时跳过（不抛异常）。"""
+        """复位：释放 → 回原点。未连接时跳过（不抛异常）。灯光仅前端手动控制（issue #794）。"""
 ```
 
 ### RobotService 兼容默认值与 motion 接线
@@ -426,49 +411,22 @@ LIGHT_IO_NAME = "U_DO_00"
 - `LIGHT_ON` / `LIGHT_OFF`：设置 User DO。
 - `GETPOSE`：返回 `POSE,x,y,z,qw,qx,qy,qz`（必有回执）。
 - `GET_MOTION_PROFILES`：按固定档位顺序返回 Lua `MOTION_PROFILES` 表中的四项参数，只读且无运动副作用。
-- `STOP`：`pcall(robot_fast_stop)` 后回 `OK`。
+- `STOP`：`pcall(robot_fast_stop)` 后回 `OK`（Lua 侧实现属实；PC 已不发（#75），仅仿真侧扩展命令）。
 - 未知命令回 `ERROR,UNKNOWN_CMD`，参数错误回 `ERROR,BAD_ARGS`。
 
 
-## AUBO 冒烟服务端（离线联调）
+## AUBO 离线联调（simulator robot_server）
 
-路径：`tools/aubo_smoke_server/main.py`
+离线联调替身 `tools/aubo_smoke_server` 已退役删除（issue #681），AUBO 侧的离线联调/测试改用
+仿真机械臂 TCP 服务端 `src/simulator/net/robot_server.py`。它与现役 `robot_tcp_server.aubo`
+**同角色**（机器人做 TCP 服务端），协议为现役协议的严格超集（含 `MOVEJ`/`MOVEL`/`MOVE_REL`/
+`ROTATE_REL`/`DESCEND`/`ASCEND`/`GRIP`/`RELEASE`/`GETPOSE` 等），并带真运动时长与真吸盘物理，
+用于无真机时离线跑通任务流程。
 
-与现役 `robot_tcp_server.aubo` **同角色**（机器人做 TCP 服务端），协议一致，用于无真机时离线跑通任务流程。
+启动方式：
 
-```python
-@dataclass
-class ArmState:
-    pose: list[float]            # 当前位姿
-    lock: threading.Lock
-```
-
-### 行为
-
-| 命令 | 冒烟服务端行为 |
-|------|----------------|
-| `MOVEJ` / `MOVEL` | 把内部 `state.pose` 设为目标值 |
-| `MOVE_REL` | `x/y/z` 累加 |
-| `DESCEND` / `ASCEND` | `z` 减 / 加 |
-| `ROTATE_REL` | 仅打印确认，姿态不变（调试不做四元数乘法） |
-| `GETPOSE` | 返回 `POSE,...`（必有回执） |
-| 其他 | 与真机一致回 `OK` |
-
-### CLI 启动
-
-```bash
-uv run embodied-agent debug robot [OPTIONS]
-```
-
-选项：
-
-| 选项 | 说明 |
-|------|------|
-| `--host` | 监听地址（默认 `0.0.0.0`） |
-| `--port` | 监听端口（默认 `8888`） |
-| `--pose X,Y,Z` 或 `--pose X,Y,Z,qw,qx,qy,qz` | 启动位姿（默认 `0.3,-0.2,0.15`） |
-| `--latency SECONDS` | 运动命令响应前 sleep，模拟机械臂运动耗时 |
-| `--error-cmd CMD` | 指定命令恒回 `ERROR,INJECTED`（如 `MOVEJ`） |
+- 一键启动：`uv run embodied-sim`（默认监听 `127.0.0.1:8888`，详见 `src/simulator/README.md`）。
+- 编程式拉起：测试内调用 `create_robot_server(world, host, port)` 直接构造，独立于 `embodied-sim` 启动。
 
 
 ## 异常处理
@@ -482,7 +440,7 @@ uv run embodied-agent debug robot [OPTIONS]
 | 连接断开 | recv 返回空 | 关闭连接并进入冷却；冷却结束后才允许下一条命令锁内惰性重连 |
 | `GETPOSE` 失败 | 收到 `ERROR,*` | 抛 `RobotCommandError`，与命令方法一致 |
 | 操作租约冲突 | `RobotOperationBusyError` | 拒绝新流程/API 返回 409，当前持有者继续完成或安全取消 |
-| 任务停止后恢复 | Agent 判断 | 先停止当前任务，再调用 `reset()`：释放 → 关灯 → 回原点 |
+| 任务停止后恢复 | Agent 判断 | 先停止当前任务，再调用 `reset()`：释放 → 回原点（灯光不动，仅前端手动控制，issue #794） |
 
 
 ## 文件结构
@@ -493,8 +451,6 @@ src/embodied_agent/robot/
 ├── client.py               # RobotClient（asyncio TCP 客户端 + 原子命令收发）
 ├── service.py              # RobotService（高阶方法：点位、抓放、复位）
 ├── operation_gate.py       # RobotOperationGate（跨业务流程的全局机械臂独占租约）
-├── speed.py                # SpeedGear 五挡速度枚举 + PickPlaceSpeeds 抓放三挡 + 规范化
-├── pose.py                 # RobotPose 数据类 + RPY/四元数转换
 ├── waypoint.py             # WaypointManager（命名点位示教与持久化）
 └── lua/
     └── robot_tcp_server.aubo  # 现役 Lua 脚本（机器人做 TCP 服务端）
@@ -504,8 +460,8 @@ src/embodied_agent/motion/
 ├── executor.py            # MotionManager：按生命周期创建 flow
 └── flows/                 # task1/task2/homography/placement/manual/recovery
 
-tools/aubo_smoke_server/
-└── main.py                 # 状态化位姿冒烟服务端（离线联调）
+src/simulator/net/
+└── robot_server.py         # 仿真机械臂 TCP 服务端（离线联调，取代已退役的 tools/aubo_smoke_server）
 ```
 
 

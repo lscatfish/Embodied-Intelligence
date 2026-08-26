@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
+import pytest
 
 from embodied_agent.gui.api.motion import create_motion_router
 from embodied_agent.motion.configuration import MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.client import MotionProfileParameters, RobotCommandError
+
+# payloads.py 同目录导入（issue #595，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from payloads import motion_configuration  # noqa: E402
 
 _FRONTEND_API = Path(__file__).resolve().parents[3] / "src" / "embodied_agent" / "gui" / "frontend" / "src" / "api.js"
 
@@ -31,17 +36,21 @@ class _RobotBoundary:
         }
 
 
-def _client(tmp_path, *, query_error: Exception | None = None):
-    robot = _RobotBoundary(query_error=query_error)
-    repository = MotionConfigurationRepository.create(tmp_path / "assignments.json")
-    motion = MotionManager(repository, robot)
-    app = FastAPI()
-    app.include_router(create_motion_router(motion, robot), prefix="/api")
-    return TestClient(app), repository
+@pytest.fixture
+def motion_client(tmp_path, make_client):
+    """真实配置仓库 + 机械臂查询边界替身；HTTP 容器装配走 conftest 工厂（issue #683）。"""
+
+    def _make(*, query_error: Exception | None = None):
+        robot = _RobotBoundary(query_error=query_error)
+        repository = MotionConfigurationRepository.create(tmp_path / "assignments.json")
+        motion = MotionManager(repository, robot)
+        return make_client(create_motion_router(motion, robot), prefix="/api"), repository
+
+    return _make
 
 
-def test_configuration_returns_complete_catalog_and_assignments(tmp_path):
-    client, _repository = _client(tmp_path)
+def test_configuration_returns_complete_catalog_and_assignments(motion_client):
+    client, _repository = motion_client()
 
     response = client.get("/api/motion/configuration")
 
@@ -64,15 +73,15 @@ def test_configuration_returns_complete_catalog_and_assignments(tmp_path):
     }
 
 
-def test_configuration_save_uses_expected_revision_and_full_draft(tmp_path):
-    client, repository = _client(tmp_path)
+def test_configuration_save_uses_expected_revision_and_full_draft(motion_client):
+    client, repository = motion_client()
     current = client.get("/api/motion/configuration").json()
     assignments = current["assignments"]
     assignments["task1.task_card_observation"] = "FAST"
 
     saved = client.put(
         "/api/motion/configuration",
-        json={"expected_revision": current["revision"], "assignments": assignments, "confirmations": []},
+        json=motion_configuration(current["revision"], assignments),
     )
 
     assert saved.status_code == 200
@@ -80,13 +89,13 @@ def test_configuration_save_uses_expected_revision_and_full_draft(tmp_path):
     assert repository.load().profile_for("task1.task_card_observation") == "FAST"
 
 
-def test_revision_conflict_returns_409_without_overwriting(tmp_path):
-    client, repository = _client(tmp_path)
+def test_revision_conflict_returns_409_without_overwriting(motion_client):
+    client, repository = motion_client()
     current = client.get("/api/motion/configuration").json()
 
     response = client.put(
         "/api/motion/configuration",
-        json={"expected_revision": 99, "assignments": current["assignments"], "confirmations": []},
+        json=motion_configuration(99, current["assignments"]),
     )
 
     assert response.status_code == 409
@@ -94,8 +103,8 @@ def test_revision_conflict_returns_409_without_overwriting(tmp_path):
     assert repository.load().revision == 1
 
 
-def test_over_recommended_requires_and_accepts_explicit_confirmation(tmp_path):
-    client, repository = _client(tmp_path)
+def test_over_recommended_requires_and_accepts_explicit_confirmation(motion_client):
+    client, repository = motion_client()
     current = client.get("/api/motion/configuration").json()
     assignments = current["assignments"]
     action_id = "manual.relative_translation"
@@ -103,7 +112,7 @@ def test_over_recommended_requires_and_accepts_explicit_confirmation(tmp_path):
 
     rejected = client.put(
         "/api/motion/configuration",
-        json={"expected_revision": 1, "assignments": assignments, "confirmations": []},
+        json=motion_configuration(1, assignments),
     )
 
     assert rejected.status_code == 409
@@ -121,11 +130,11 @@ def test_over_recommended_requires_and_accepts_explicit_confirmation(tmp_path):
 
     saved = client.put(
         "/api/motion/configuration",
-        json={
-            "expected_revision": 1,
-            "assignments": assignments,
-            "confirmations": [{"action_id": action_id, "selected_profile": "FAST", "recommended_max": "SLOW"}],
-        },
+        json=motion_configuration(
+            1,
+            assignments,
+            confirmations=[{"action_id": action_id, "selected_profile": "FAST", "recommended_max": "SLOW"}],
+        ),
     )
     assert saved.status_code == 200
     snapshot = repository.load()
@@ -133,22 +142,22 @@ def test_over_recommended_requires_and_accepts_explicit_confirmation(tmp_path):
     assert snapshot.is_override_confirmed(action_id) is True
 
 
-def test_incomplete_draft_is_rejected_without_partial_save(tmp_path):
-    client, repository = _client(tmp_path)
+def test_incomplete_draft_is_rejected_without_partial_save(motion_client):
+    client, repository = motion_client()
     assignments = client.get("/api/motion/configuration").json()["assignments"]
     assignments.pop("task1.return_home")
 
     response = client.put(
         "/api/motion/configuration",
-        json={"expected_revision": 1, "assignments": assignments, "confirmations": []},
+        json=motion_configuration(1, assignments),
     )
 
     assert response.status_code == 400
     assert repository.load().revision == 1
 
 
-def test_profiles_returns_live_lua_parameters(tmp_path):
-    client, _repository = _client(tmp_path)
+def test_profiles_returns_live_lua_parameters(motion_client):
+    client, _repository = motion_client()
 
     response = client.get("/api/motion/profiles")
 
@@ -164,8 +173,8 @@ def test_profiles_returns_live_lua_parameters(tmp_path):
     }
 
 
-def test_profiles_query_failure_is_readable_and_does_not_block_configuration(tmp_path):
-    client, _repository = _client(tmp_path, query_error=RobotCommandError("不支持查询"))
+def test_profiles_query_failure_is_readable_and_does_not_block_configuration(motion_client):
+    client, _repository = motion_client(query_error=RobotCommandError("不支持查询"))
 
     profiles = client.get("/api/motion/profiles")
 

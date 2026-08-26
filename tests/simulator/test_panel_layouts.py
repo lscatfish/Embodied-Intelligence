@@ -3,7 +3,7 @@
 FastAPI TestClient + tmp_path 注入 LayoutStore（绝不碰仓库根 data/sim_layouts）：
 GET 列表（names + last）、save（含同名覆盖）、load 端到端（改世界 → 载入回存档值）、
 持有中 save/load ok:false + 原因、未知名 404、场景锁载入 409、运动中 save/load 409
-（MotionExecutor.busy，与 test_panel_mount 同手法）。
+（真实在途运动 move_to + busy + stop 驱动，与 test_panel_mount 同手法）。
 """
 
 from __future__ import annotations
@@ -12,9 +12,10 @@ import asyncio
 
 import pytest
 from fastapi.testclient import TestClient
+from render_testkit import FakeJpegRenderer
 
+from robot_protocol.pose import RobotPose
 from simulator.motion.motion_executor import MotionExecutor
-from simulator.render.renderer import PinholeRenderer
 from simulator.store.layout_store import LayoutStore
 from simulator.web.app import create_panel_app
 from simulator.world.entities import BlockColor
@@ -27,7 +28,7 @@ def rig(tmp_path):
     world = default_world(seed=42)
     executor = MotionExecutor(world, time_scale=100.0)
     store = LayoutStore(tmp_path)
-    app = create_panel_app(world, PinholeRenderer(seed=1), executor=executor, layout_store=store)
+    app = create_panel_app(world, FakeJpegRenderer(), executor=executor, layout_store=store)
     return world, store, executor, TestClient(app)
 
 
@@ -144,19 +145,27 @@ def test_load_rejected_when_scene_locked_save_delete_unaffected(rig) -> None:
     assert client.get("/api/layouts").json()["names"] == ["B"]
 
 
-def test_save_load_rejected_while_motion_busy(rig) -> None:
-    """运动中拒保存/拒载入：MotionExecutor.busy → 409（与工具头调参同纪律）。"""
-    _world, _store, executor, client = rig
+def test_save_load_rejected_while_motion_busy(tmp_path, wait_until) -> None:
+    """运动中拒保存/拒载入：真实在途运动（move_to + busy + stop）→ 409（与工具头调参同纪律）。"""
+    world = default_world(seed=42)
+    executor = MotionExecutor(world, time_scale=1.0)
+    store = LayoutStore(tmp_path)
+    client = TestClient(create_panel_app(world, FakeJpegRenderer(), executor=executor, layout_store=store))
 
     async def _run() -> None:
-        # 白盒：直接占用运动串行锁模拟在途运动（busy = _motion_lock.locked()）
-        await executor._motion_lock.acquire()
+        # 真实在途运动：VERY_SLOW 远目标（距 home ≈1.12m，自然时长 ~45s）持锁秒级，
+        # 期间 busy = True，save/load 端点 409；stop() 公开打断，move_to 回 stopped
+        target = RobotPose(x=0.5, y=0.3, z=0.2, qw=0.0, qx=1.0, qy=0.0, qz=0.0)
+        move_task = asyncio.create_task(executor.move_to(target, "VERY_SLOW"))
+        await wait_until(lambda: executor.busy)
         try:
             assert executor.busy is True
             assert client.post("/api/layouts/save", json={"name": "A"}).status_code == 409
             assert client.post("/api/layouts/load", json={"name": "A"}).status_code == 409
         finally:
-            executor._motion_lock.release()
+            executor.stop()
+        outcome = await asyncio.wait_for(move_task, timeout=5.0)
+        assert outcome.status == "stopped"
         assert executor.busy is False
         # 运动结束后恢复可保存/载入
         assert client.post("/api/layouts/save", json={"name": "A"}).status_code == 200
@@ -169,7 +178,7 @@ def test_layouts_endpoints_work_without_executor(tmp_path) -> None:
     """未注入 MotionExecutor 时布局端点照常可用（busy 检查跳过：无运动通道）。"""
     world = default_world(seed=42)
     store = LayoutStore(tmp_path)
-    client = TestClient(create_panel_app(world, PinholeRenderer(seed=1), layout_store=store))
+    client = TestClient(create_panel_app(world, FakeJpegRenderer(), layout_store=store))
     assert client.post("/api/layouts/save", json={"name": "A"}).status_code == 200
     assert client.post("/api/layouts/load", json={"name": "A"}).status_code == 200
     assert client.get("/api/layouts").json()["last"] == "A"

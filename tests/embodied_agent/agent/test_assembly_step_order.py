@@ -7,25 +7,42 @@ target↔source 往返。新序：原地拍托盘（已在观察位跳过 goto�
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
-from step_testkit import AWAY_POSE, SOURCE_POSE, TARGET_POSE, RecordingRobot, StepEnv, make_cancel, make_executor
 
 from embodied_agent.agent.tasks.assembly_step import (
-    _OBS_SKIP_TOLERANCE_M,
+    OBS_SKIP_TOLERANCE_M,
     AssemblyStepFailure,
 )
 from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
 from embodied_agent.motion.flows.task2 import Task2Motion
-from embodied_agent.vision.colors import to_zh
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import VisionSelectionResult
+from robot_protocol.colors import to_zh
 from robot_protocol.pose import RobotPose
 
+# tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from step_testkit import RecordingRobot, StepEnv, VmHeightSeam, make_cancel, make_executor  # noqa: E402
+from testkit_data import (  # noqa: E402
+    AWAY_POSE,
+    SOURCE_POSE,
+    TARGET_POSE,
+    WAYPOINT_SOURCE_OBS,
+    WAYPOINT_TARGET_OBS,
+    goto,
+)
 
-class RecordingVision:
-    """记录定位顺序的视觉 mock：颜色回显查询色，可注入"找不到"场景。"""
+
+class RecordingVision(VmHeightSeam):
+    """记录定位顺序的视觉 mock：颜色回显查询色，可注入"找不到"场景。
+
+    高度 seam（VM 后端无存档语义）混入 VmHeightSeam（issue #637）。
+    """
 
     def __init__(self, *, block_found=True, tray_found=True, placed_ok=True):
         self._block_found = block_found
@@ -88,12 +105,13 @@ class TestStepOrder:
         )
 
         assert result.failure is None
+        # goto 点位名锁 Task2Motion 运动流硬编码的航点表名（WAYPOINT_*，无常量可导）
         assert ctx.robot.calls == [
-            "goto:target_area_obs",
-            "goto:source_area_obs",
+            goto(WAYPOINT_TARGET_OBS),
+            goto(WAYPOINT_SOURCE_OBS),
             "pick",
             "place",
-            "goto:target_area_obs",  # 复测
+            goto(WAYPOINT_TARGET_OBS),  # 复测
         ]
         assert ctx.vision.calls == ["find_tray", "find_block", "confirm"]
         assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == {"黄"}
@@ -109,7 +127,7 @@ class TestStepOrder:
         )
 
         assert result.failure is None
-        assert ctx.robot.calls == ["goto:source_area_obs", "pick", "place", "goto:target_area_obs"]
+        assert ctx.robot.calls == [goto(WAYPOINT_SOURCE_OBS), "pick", "place", goto(WAYPOINT_TARGET_OBS)]
         assert len(ctx.log_recorder.skip_logs()) == 1
 
     @pytest.mark.asyncio
@@ -126,14 +144,14 @@ class TestStepOrder:
         second = await executor.execute(AssemblyTask(seq=2, block_color="绿", target_color="紫"), motion=motion)
 
         assert second.failure is None
-        assert ctx.robot.calls == ["goto:source_area_obs", "pick", "place", "goto:target_area_obs"]
+        assert ctx.robot.calls == [goto(WAYPOINT_SOURCE_OBS), "pick", "place", goto(WAYPOINT_TARGET_OBS)]
         assert len(ctx.log_recorder.skip_logs()) == 1
         assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == {"黄", "紫"}
 
     @pytest.mark.asyncio
     async def test_no_skip_when_pose_outside_tolerance(self):
         """在观察位容差外（>2cm）不跳过：正常 goto。"""
-        near = RobotPose(x=TARGET_POSE.x + _OBS_SKIP_TOLERANCE_M + 0.01, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
+        near = RobotPose(x=TARGET_POSE.x + OBS_SKIP_TOLERANCE_M + 0.01, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
         ctx = make_ctx(robot_pose=near, tray_found=False)
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log)
 
@@ -142,13 +160,13 @@ class TestStepOrder:
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
-        assert ctx.robot.calls == ["goto:target_area_obs"]
+        assert ctx.robot.calls == [goto(WAYPOINT_TARGET_OBS)]
         assert ctx.log_recorder.skip_logs() == []
 
     @pytest.mark.asyncio
     async def test_skip_within_tolerance(self):
         """在观察位容差内（<2cm）跳过 goto。"""
-        near = RobotPose(x=TARGET_POSE.x + _OBS_SKIP_TOLERANCE_M - 0.01, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
+        near = RobotPose(x=TARGET_POSE.x + OBS_SKIP_TOLERANCE_M - 0.01, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
         ctx = make_ctx(robot_pose=near, tray_found=False)
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log)
 
@@ -164,7 +182,7 @@ class TestStepOrder:
     async def test_missing_waypoint_still_falls_back_go_home(self):
         """点位未示教：跳过判定不适用，维持既有 go_home 回退。"""
         ctx = make_ctx(tray_found=False)
-        ctx.robot._waypoints = {}  # 无任何点位
+        ctx.robot._waypoints = {}  # 替身私有属性，非生产 `._`，#685 豁免登记（RecordingRobot 无点位）
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log)
 
         result = await executor.execute(
@@ -190,7 +208,7 @@ class TestFailureOrder:
 
         assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
         assert ctx.vision.calls == ["find_tray"]  # 方块定位未发生
-        assert "goto:source_area_obs" not in ctx.robot.calls
+        assert goto(WAYPOINT_SOURCE_OBS) not in ctx.robot.calls
         assert "pick" not in ctx.robot.calls
 
     @pytest.mark.asyncio
@@ -215,7 +233,7 @@ class TestFailureOrder:
         ctx = make_ctx(tray_found=False, block_found=False)
         runner = AssemblyTaskRunner(ctx, make_cancel())
 
-        ok = await runner._execute_one(
+        ok = await runner.execute_one(
             AssemblyTask(seq=1, block_color="红", target_color="黄"),
             total=1,
             motion=make_motion(ctx),

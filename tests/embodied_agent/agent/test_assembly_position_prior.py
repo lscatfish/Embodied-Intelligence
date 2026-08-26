@@ -15,7 +15,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from step_testkit import make_prior_builder
 
 from embodied_agent.agent.tasks.assembly_position_prior import (
     DEFAULT_TRAY_MAPPING_STATION,
@@ -25,9 +24,11 @@ from embodied_agent.agent.tasks.assembly_position_prior import (
 from embodied_agent.agent.workspace import WorkspaceObject
 from robot_protocol.pose import RobotPose
 
-# 复用 test_agent_flow 的 Mock 群（tests/agent 目录入 sys.path）
+# tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from step_testkit import make_prior_builder  # noqa: E402
 from test_agent_flow import make_ctx  # noqa: E402
+from testkit_data import SOURCE_OBS, TARGET_OBS, TARGET_SUBS  # noqa: E402
 
 
 def _mapping_gotos(robot_client) -> int:
@@ -82,9 +83,9 @@ class TestSingleStationMapping:
     async def test_custom_station_injected_for_tests(self, tmp_path):
         """stations 参数：注入的第一个槽侧站位取代缺省主站位（测试/诊断用）。"""
         ctx, _, robot = make_ctx(tmp_path)
-        custom = MappingStation("target_area_left", "target_area_obs", "tray")
-        obs = ctx.robot._waypoints.get("target_area_obs")
-        ctx.robot._waypoints.set("target_area_left", RobotPose(x=obs.x + 0.1, y=obs.y, z=obs.z, qw=1.0))
+        custom = MappingStation(TARGET_SUBS[0], TARGET_OBS, "tray")
+        obs = ctx.robot.waypoints.get(TARGET_OBS)
+        ctx.robot.waypoints.set(TARGET_SUBS[0], RobotPose(x=obs.x + 0.1, y=obs.y, z=obs.z, qw=1.0))
 
         await make_prior_builder(ctx.robot, ctx.vision, ctx.workspace, ctx.log, cancel=ctx.cancel).build(
             motion=await ctx.motion.start_task2(), stations=(custom,)
@@ -97,7 +98,7 @@ class TestSingleStationMapping:
     async def test_no_tray_station_in_list_skips_mapping(self, tmp_path):
         """站位清单无槽侧站位：跳过建档不阻断（零 goto）。"""
         ctx, _, robot = make_ctx(tmp_path)
-        block_only = (MappingStation("source_area_obs", "source_area_obs", "block"),)
+        block_only = (MappingStation(SOURCE_OBS, SOURCE_OBS, "block"),)
 
         await make_prior_builder(ctx.robot, ctx.vision, ctx.workspace, ctx.log, cancel=ctx.cancel).build(
             motion=await ctx.motion.start_task2(), stations=block_only

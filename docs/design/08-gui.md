@@ -1,31 +1,5 @@
 # Web 前端（GUI）详细设计
 
-> **实现演进说明（2026-08-10，issue #322）**：五项服务状态与手动预检已统一委托 `SystemHealthMonitor`，新增兼容 Socket.IO 事件 `health.snapshot`，`GET /api/service_status` 仍保留旧 `{name, ok, msg}` 结构。机械臂、服务状态和放置补偿的周期请求已迁移到可取消的 `SerialPoller`，慢请求不再重叠；外部设备协议和现有 REST 路径/字段均未改变。
->
-> **实现演进说明（2026-08-01）**：九点标定层的"用途"机制已从 #132 的 `_meta.json` 指针改为 #159 的**用途文件夹隔离存储**：`target_area_obs` 的层按 `tray_floor` / `tray_block_top` 分子文件夹，`/targets` / `/layers` / `/status` / `/calibration/detect` 等契约同步变更，缺层不再跨用途回退。下文九点标定相关段落已同步。
->
-> **实现演进说明（2026-07-30）**：原 Debug 页视觉模块及 `/api/debug/vision/*` 已删除；
-> Debug 页现在只保留机械臂手动调试。VM 冒烟工具和 `embodied-agent debug vm` CLI 不受影响。
->
-> **实现演进说明（2026-08-05，issue #240）**：实验性"任务二识别调试"已整体删除——前端页面、
-> `/api/color-recognition/*` 接口、内存会话与专用运动流程全部移除；正式任务二链路不受影响。
-
-> **实现演进说明（2026-07-28）**：三批次 Web GUI 重构完成，本文档已同步。核心改动包括：
->
-> - **服务状态条 + 心跳降级**：App 头部常驻五项服务徽标，5s 轮询短缓存；EAI_BOX `hb alive` 与 PC 语音 `pc hb alive` 心跳在 Web 日志入口降级为 debug，文件全量保留；
-> - **九点标定多层 + 热更新**：同观察位支持多份标定层（按高度建层），finish 后热更新识别后端免重启；
-> - **点位与校核统一**：机器人点位管理 UI 从首页移到 `/calibration` 页，中文名（note）作为唯一显示名来源。
-
-> **实现演进说明（2026-07-26）**：本文档已按当前代码重写。核心改动包括：
->
-> - **配置热更新**：保存即同步运行时内存，结构性参数返回 `restart_required` 提示前端弹窗；
-> - **预检真实探活**：机器人 `GETPOSE`、视觉 `PING/ERROR`、语音 WS 状态 + `/health`；原 `is_connected` 假检测已废弃；
-> - **Debug 独立页**：`/api/debug/*` 只读调用各服务对象，与业务路由隔离；
-> - **PIPE 根因修复**：本地语音服务 / PC 代理启动全部改为文件重定向，彻底避免 Windows 管道无人消费导致 loguru 写阻塞、事件循环冻结；
-> - **EAI_BOX 一键部署**：改为 paramiko + systemd 用户服务，PC 代理同样走文件重定向。
->
-> 事故排查与演进细节见 `docs/devlog/2026-07/2026-07-25-语音卡死与GUI修复.md`。
-
 ## 概述
 
 Web GUI 是比赛时的展示界面 + 调试工具，通过浏览器访问。
@@ -91,17 +65,13 @@ npm run build    # 构建到 dist/，FastAPI 静态 serve
 ### 点位文件结构
 
 ```json
-// data/waypoints.json
+// runtime_config/waypoints.json
 {
   "home": {"x": 0.0, "y": -0.2, "z": 0.15, "qw": 1.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "原点/拍照位"},
   "scene_obs": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "任务一场景拍照位（待示教）"},
   "task_card_obs": {"x": 0.1, "y": -0.3, "z": 0.12, "qw": 1.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "任务二卡拍照区"},
   "source_area_obs": {"x": 0.2, "y": -0.1, "z": 0.15, "qw": 1.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "源区观察位"},
   "target_area_obs": {"x": 0.3, "y": 0.1, "z": 0.15, "qw": 1.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "目标区观察位"},
-  "source_area_left": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "源区左斜采样位（待示教）"},
-  "source_area_right": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "源区右斜采样位（待示教）"},
-  "target_area_left": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "目标区左斜采样位（待示教）"},
-  "target_area_right": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "目标区右斜采样位（待示教）"},
   "safe_position": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "安全避让位（待示教）"},
   "spare_1": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "扩展位1"},
   "spare_2": {"x": 0.0, "y": 0.0, "z": 0.0, "qw": 0.0, "qx": 0.0, "qy": 0.0, "qz": 0.0, "note": "扩展位2"},
@@ -143,12 +113,6 @@ class WaypointManager:
 
     def list_all(self) -> dict:
         """列出所有点位（供 GUI 渲染）。"""
-
-    def capture_current(self, name: str, robot: RobotClient, note: str = "") -> RobotPose:
-        """从机器人读取当前位姿，保存到指定名称。"""
-        pose = robot.get_pose()
-        self.set(name, pose, note)
-        return pose
 ```
 
 ### GUI 点位面板（点位与校核页）
@@ -243,7 +207,7 @@ async def update_config(req: ConfigUpdateRequest):
 | 视觉 | `VisionService.probe()` → 发送无害非法命令 `PING`（协议 4.3 保证 `ERROR` 回执，复用业务连接） | 核对 `vision_host:vision_port` 与 VisionMaster 服务 |
 | 语音 | 先取 `ctx.speech.is_connected`，失败再用 `/api/speech/status` 兜底 `/health` | 服务未就绪 / 不可达 |
 
-前端预检按钮触发 `precheck_run` Socket.IO 事件或 `POST /api/precheck`，后端 `_run_precheck` 委托 `SystemHealthMonitor.refresh(decisive=True)` 执行无防抖的决定性刷新，并返回兼容结构 `{items: [{name, ok, msg}]}`。
+前端预检按钮触发 `POST /api/precheck`（REST），后端 `run_precheck` 委托 `SystemHealthMonitor.refresh(decisive=True)` 执行无防抖的决定性刷新，并返回兼容结构 `{items: [{name, ok, msg}]}`。
 
 ## 服务状态条
 
@@ -334,7 +298,7 @@ EAI_BOX 没有网络，通过 SSH（paramiko 密码认证）一键部署语音 b
 6. 安装 systemd 用户服务 `eai-bridge.service`（`Restart=always`），启用并启动；
 7. `enable-linger` 使 SSH 断开后服务仍运行。
 
-PC 代理启动同样使用文件重定向（`_spawn_with_file_log`），日志写入 `data/logs/proxy_console_*.log`，避免 PIPE 阻塞。
+PC 代理启动同样使用文件重定向（`spawn_with_file_log`），日志写入 `data/logs/proxy_console_*.log`，避免 PIPE 阻塞。
 
 ## 本地语音服务管理
 
@@ -343,7 +307,7 @@ PC 代理启动同样使用文件重定向（`_spawn_with_file_log`），日志�
 ### 启动：绝不用 PIPE
 
 ```python
-def _spawn_with_file_log(cmd: list[str], log_path: Path, cwd: str | None = None) -> subprocess.Popen:
+def spawn_with_file_log(cmd: list[str], log_path: Path, cwd: str | None = None) -> subprocess.Popen:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     fh = open(log_path, "a", encoding="utf-8")
     proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, cwd=cwd)
@@ -400,11 +364,11 @@ def stop(self) -> dict:
 | PC 语音 | `speech_` | `FileLogTail` 周期 tail `data/logs/speech_*.log` |
 | EAI_BOX | `eai_box_` | `LogIngestServer` 接收 bridge WebSocket 推送 |
 
-`log_reader.py` 统一归一化为 `{time, source, level, message, module, action}`，并提供 `/api/logs/files`、`/api/logs/read`、`/api/logs/read_before` 供日志页翻页查看。
+`logs/reader.py` 统一归一化为 `{time, source, level, message, module, action}`，并提供 `/api/logs/files`、`/api/logs/read`、`/api/logs/read_before` 供日志页翻页查看。
 
 ### 心跳降级
 
-EAI_BOX `hb alive` 与 PC 语音 `pc hb alive` 属于周期性心跳，文件必须全量保留（用于后端冻结取证）；但 5s 一条会把 Web 日志刷屏。`log_reader.py` 在归一化入口把这类 `info` 心跳降级为 `debug`：
+EAI_BOX `hb alive` 与 PC 语音 `pc hb alive` 属于周期性心跳，文件必须全量保留（用于后端冻结取证）；但 5s 一条会把 Web 日志刷屏。`logs/reader.py` 在归一化入口把这类 `info` 心跳降级为 `debug`：
 
 ```python
 _HEARTBEAT_MESSAGES = frozenset({"hb alive", "pc hb alive"})
@@ -478,13 +442,7 @@ class AgentLogger:
 |------|---------|------|
 | `state.update` | `{state: "idle"}` | Agent 状态变更 |
 | `log.entry` | `{time, source, level, message, module, action}` | 日志条目 |
-| `robot.progress` | `{step: 3, total: 6, info: "红→黄"}` | 装配进度 |
-| `vision.result` | `{command, objects: [...]}` | 视觉检测结果 |
-| `speech.event` | `{type: "wakeup.detected"}` | 语音事件透传 |
-| `precheck.result` | `{items: [{name, ok, msg}]}` | 预检结果 |
 | `health.snapshot` | `{items: [{name, ok, msg}]}` | 健康状态变化（任一服务 ok 翻转）及客户端连接时推送的五项兼容视图 |
-| `image.new` | `{path, timestamp}` | 新拍照图片 |
-| `waypoint.update` | `{name, pose}` | 点位更新通知 |
 
 ### Socket.IO 事件（前端 → 后端）
 
@@ -492,7 +450,6 @@ class AgentLogger:
 |------|---------|------|
 | `connect` | — | 连接时后端主动推送当前 `state.update` |
 | `task_abort` | — | 中止当前任务 |
-| `precheck_run` | — | 触发预检 |
 
 ### REST API（前端 → 后端）
 
@@ -522,27 +479,17 @@ class AgentLogger:
 | GET | `/api/zones` | 四个拍照区点位（`label` 从点位 `note` 读取） |
 | POST | `/api/zones/save` | 把当前位姿保存为拍照区点位 |
 | POST | `/api/zones/goto` | 移动到拍照区点位 |
-| POST | `/api/calibration/detect` | 校核页裸检测 `{waypoint, color, layer?, purpose?}`（旧 `zone: source|target` 兼容）；托盘区 `purpose` 指定用途文件夹作用域 `tray_floor`/`tray_block_top` |
-| POST | `/api/calibration/check/start` | 开始 pick/place 校核 |
-| POST | `/api/calibration/sample` | 保存校核样本 |
-| GET | `/api/calibration/samples` | 样本列表 |
-| DELETE | `/api/calibration/samples/{sample_id}` | 删除样本 |
-| GET | `/api/calibration/offset` | 当前固定偏移 |
-| POST | `/api/calibration/apply` | 计算平均偏移并生效 |
-| GET | `/api/calibration/homography/status` | 四个拍照区标定概况；`target_area_obs` 按用途分组返回 `{calibrated, purposes: {tray_floor: {...}, tray_block_top: {...}}}`，全部用途有层才 `calibrated`；其余观察位保持原结构 |
-| GET | `/api/calibration/homography/layers` | 某观察位的全部标定层，按作用域分组返回 `{waypoint, groups: [{purpose, purpose_label, default_layer, layers: [...]}]}`；有用途观察位每个用途文件夹一组，无用途观察位一个平铺组（`purpose: null`） |
-| POST | `/api/calibration/homography/layers/default` | 切换指定作用域默认层 `{waypoint, layer, purpose?}`；有用途观察位必填 `purpose` |
-| DELETE | `/api/calibration/homography/layers/{waypoint}/{layer}` | 删除指定标定层；有用途观察位须带 `purpose` 查询参数 |
-| GET | `/api/calibration/homography/session` | 当前标定会话全量状态（切页恢复）：`phase(anchor|sweep|review)`、`waypoint`、`layer_name`、`color`、`grid_step_mm`、`anchor({x,y,z})`、`point_index`、`total_points`、`records`（每点含 `status/pixel_xy/world_xy/image_filename/detection/fail_reason/excluded`，`excluded` 为人工剔除标记，与检测失败区分——前端"重扫失败点"判定用此字段，不再匹配 `fail_reason` 文案；sweep 重扫该点时复位为 false） |
-| POST | `/api/calibration/homography/start` | 开始新层 `{waypoint, layer_name, color="RED", grid_step_mm=40, shape="grid3x3", purpose?, force=false}`；`purpose` 对 `target_area_obs` 必填（`tray_floor`/`tray_block_top`），对无用途观察位禁止携带；不移动机器人（用户已用示教器对准物块），会话进入 anchor 阶段；已有会话且 `force=false` 返回 409 |
-| POST | `/api/calibration/homography/anchor` | anchor 对齐确认：GETPOSE 记录物块世界坐标 F（`F.z` 即该层 `anchor_z`），臂自动回观察位，`phase→sweep` |
-| POST | `/api/calibration/homography/sweep` | 扫一个点 `{index?}`：臂移到 3×3 网格位姿（以观察位为中心、`±grid_step_mm`、同 Z 同姿态纯平移）→ 拍照 → `DetectionService` 检测 → 按平移恒等式合成点对（`world = F + (P_obs − Pᵢ)`，Pᵢ 取移动后实测位姿）；检测失败自动 `skipped` 并带 `fail_reason` 分案引导；缺省按游标顺序扫、可指定 `index` 重扫，9 点扫完 `phase→review` |
+| POST | `/api/calibration/detect` | 校核页裸检测 `{color, waypoint?, zone?}`（`zone: source|target` 为兼容入参，缺 waypoint 时映射） |
+| GET | `/api/calibration/homography/status` | 全局相机模型标定状态：`{model, zones}`；`model` 含 `calibrated`、`plane_calibrated`、质量指标（`reprojection_error_px`/`tier_consistency_px`）、`distortion`/`distortion_active`、`point_count`、`calibrated_at`、`fingerprint` 与平面存档 `plane_archives`；`zones` 为兼容前端分区布局的视图 |
+| GET | `/api/calibration/homography/session` | 当前相机模型标定会话全量状态（切页恢复）：`phase(anchor|tip|sweep|review)`、`waypoint`、`color`、`grid_step_mm`/`grid_step_y_mm`、`shape`、`anchor({x,y,z})`、`sweep_base_pose`（anchor 归中观察位，anchor 前 null）、`tier_index`、`point_index`、`total_points`、`records`（每点含 `status/pixel_xy/world_xy/image_filename/detection/fail_reason/excluded`，`excluded` 为人工剔除标记，与检测失败区分）、`tip_touches`/`tip_eccentricity_xy` |
+| POST | `/api/calibration/homography/start` | 开始相机模型标定会话 `{waypoint, color="RED", grid_step_mm=40, shape="grid3x3", grid_step_y_mm?, force=false}`；`shape` 支持具名形状或参数化名 `grid{cols}x{rows}`；不移动机器人（用户已用示教器把吸盘对准槽内标定块），会话进入 anchor 阶段；已有会话且 `force=false` 返回 409 |
+| POST | `/api/calibration/homography/anchor` | anchor 对齐确认：GETPOSE 记录标定块世界坐标 F（触摸帧平面基准），校验 z 须比观察位低 `anchor_min_drop_m`，臂自动归中观察位作为扫点基准，`phase→tip`（可选杯尖双触，可 skip 进扫点） |
+| POST | `/api/calibration/homography/sweep` | 扫一个点 `{index?}`：臂移到多档（标准/+5cm/+10cm）× 网格位姿（以归中观察位为基准、`±grid_step_mm`、同 Z 同姿态纯平移，档距按几何比例放大）→ 拍照 → `DetectionService` 检测 → 按平移恒等式合成点对（`world = F + (P_base − Pᵢ)`，Pᵢ 取移动后实测位姿）；检测失败自动 `skipped` 并带 `fail_reason` 分案引导；缺省按游标顺序扫、可指定 `index` 重扫，全部档扫完 `phase→review` |
 | POST | `/api/calibration/homography/exclude` | 复核环节剔除误识别点 `{index}`（置 `skipped`，`fail_reason="人工剔除（误识别）"`）；仅 review（复核）阶段可用，其他阶段返回 400（前端剔除按钮也只在 review 阶段显示） |
-| POST | `/api/calibration/homography/finish` | 求解并保存标定层；会话带 `purpose` 时存入 `{waypoint}/{purpose}/{layer}.json`，否则平铺；首层自动成该作用域默认层；保存后热更新识别后端免重启。可选请求体 `{anchor_z?}`（米）：手动修正层高度，缺省取 anchor 时刻法兰 Z（前端会话区提供 anchor Z 输入框，mm） |
-| POST | `/api/calibration/homography/cancel` | 安全取消当前 N 点标定；若单点扫点正在执行，等待该原子操作完成后丢弃未发布会话，返回 `{ok: true, active: false}` 并释放机械臂操作租约。前端发出取消后立即停止调度后续 sweep 请求 |
-| DELETE | `/api/calibration/homography/{waypoint}` | 删除该观察位全部标定层 |
+| POST | `/api/calibration/homography/finish` | 求解相机模型 + 质量闸 + 直接发布全局模型（无请求体）：重投影/跨档一致性超阈值阻断入库，confirmed 占比低给 warning；发布后会话即清，热更新视觉后端免重启。平面存档（槽底/台面）由独立平面标定模块另行标定 |
+| POST | `/api/calibration/homography/cancel` | 安全取消当前标定会话；若单点扫点正在执行，等待该原子操作完成后丢弃未发布会话，返回 `{ok: true, active: false}` 并释放机械臂操作租约。前端发出取消后立即停止调度后续 sweep 请求 |
 
-这些端点的路径、请求体和响应字段保持稳定；内部统一通过 `HomographyCatalog` 完成查询、发布、默认层切换和删除。目录在持久化成功后通知视觉后端重载对应观察位快照，路由不直接拼接或删除标定文件。
+> 九点标定端点已随 #590 重构为全局相机模型（层/用途体系退役），会话另含 `tip_*`/`jog`/`shapes`/`model` 与独立平面标定（`/api/calibration/plane/*`）等端点。现行标定端点清单见 `src/embodied_agent/gui/AGENTS.md`。
 | GET | `/api/eai_box/env` | 读取 bridge_dist `.env` |
 | POST | `/api/eai_box/env` | 保存 bridge_dist `.env` |
 | POST | `/api/eai_box/test` | 测试 AI 盒子 SSH 连接 `{ip, user, password}` |
@@ -623,6 +570,8 @@ class AgentLogger:
 
 ## 文件结构
 
+> 现行文件清单以 `src/embodied_agent/gui/AGENTS.md` 为准。
+
 ```
 src/embodied_agent/gui/
 ├── __init__.py
@@ -638,15 +587,12 @@ src/embodied_agent/gui/
 │   ├── calibration.py    # 固定偏移校核
 │   ├── homography.py     # Homography 标定层与扫点会话
 │   └── color_calibration.py # OpenCV HSV 颜色标定
-├── waypoint.py           # WaypointManager（点位管理）
-├── logger.py             # AgentLogger（Agent 日志写文件 + 推 GUI）
-├── log_reader.py         # 日志历史读取与归一化
-├── log_ingest.py         # EAI_BOX WebSocket 日志推送接收
-├── log_tail.py           # PC 语音日志文件 tail
-├── speech_service.py     # 本地 PC 语音服务生命周期管理
-├── eai_deploy.py         # EAI_BOX paramiko/systemd 一键部署 + 文件重定向工具
-├── env_file.py           # bridge_dist .env 读写
-├── host_info.py          # 本机 IP 探测与排序
+├── logs/                 # 日志子系统（logger/reader/ingest/tail/visibility，issue #838 收编）
+│   ├── logger.py         # AgentLogger（Agent 日志写文件 + 推 GUI）
+│   ├── reader.py         # 日志历史读取与归一化
+│   ├── ingest.py         # EAI_BOX WebSocket 日志推送接收
+│   ├── tail.py           # PC 语音日志文件 tail
+│   └── visibility.py     # Web 可见性裁决（debug 隐藏 + info 节流）
 └── frontend/             # Vue 3 + Vite 前端项目
     ├── package.json
     ├── vite.config.js    # dev 代理与 Vitest jsdom 配置
@@ -666,12 +612,9 @@ src/embodied_agent/gui/
     │   └── components/
     │       ├── StatusBar.vue       # 顶部 Agent 状态栏
     │       ├── ServiceStatusBar.vue # 头部五项服务徽标（5s 轮询）
-    │       ├── TaskProgress.vue    # 任务进度
-    │       ├── LogPanel.vue        # 实时日志（自动滚动）
+    │       ├── LogViewer.vue       # 实时日志（自动滚动）
     │       ├── TextCommand.vue     # 文字指令输入（语音备用）
     │       ├── ImagePreview.vue    # 图片预览
-    │       ├── SelectionEvidencePanel.vue
-    │       │                          # 颜色识别候选/坐标/消歧证据
     │       ├── ConfigPanel.vue     # 配置面板（分组 + 保存）
     │       ├── PrecheckPanel.vue   # 预检面板
     │       ├── SpeechServicePanel.vue  # 本地语音服务起停

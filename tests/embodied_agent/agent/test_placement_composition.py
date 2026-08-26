@@ -6,15 +6,14 @@ import math
 
 import pytest
 
-from embodied_agent.calibration.compensation import ToolPushCorrection
-from embodied_agent.calibration.placement import RigidCorrection
 from embodied_agent.robot.placement_composition import (
     PlacementCorrectionStack,
     compose_place_pose,
     compose_raw_place_pose,
 )
 from embodied_agent.robot.placement_math import PickTarget
-from robot_protocol.pose import RobotPose, quaternion_angle_deg, rotate_vector, rpy_to_quaternion
+from robot_protocol.compensation_math import RigidCorrection, ToolPushCorrection, apply_world_compensation
+from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
 
 
 def _target(*, capture_pose: RobotPose | None = None) -> PickTarget:
@@ -53,6 +52,12 @@ def test_stack_applies_yaw_then_push_then_height() -> None:
 
 
 def test_world_yaw_keeps_positive_sign_with_downward_flange() -> None:
+    """组合层接线断言：learned_yaw 经 apply_world_compensation 世界系左乘一次施加。
+
+    世界系 yaw 符号数学（+γ 绕世界 z 逆时针、法兰 z 朝下不反转）已锁在 L0
+    test_compensation.TestApplyWorldCompensation，本层以生产数学为 oracle 只锁
+    「组合层走世界系 yaw 通道，不下沉为法兰局部右乘」（issue #684 去重）。
+    """
     capture_quaternion = rpy_to_quaternion(0.0, math.pi, math.radians(-90.0))
     capture = RobotPose(
         x=0.5,
@@ -69,12 +74,10 @@ def test_world_yaw_keeps_positive_sign_with_downward_flange() -> None:
         PlacementCorrectionStack(learned_yaw_deg=2.0),
     )
 
-    before = rotate_vector(baseline.quaternion, (1.0, 0.0, 0.0))
-    after = rotate_vector(corrected.quaternion, (1.0, 0.0, 0.0))
-    before_deg = math.degrees(math.atan2(before[1], before[0]))
-    after_deg = math.degrees(math.atan2(after[1], after[0]))
-    delta_deg = (after_deg - before_deg + 180.0) % 360.0 - 180.0
-    assert delta_deg == pytest.approx(2.0, abs=1e-9)
+    expected = apply_world_compensation(baseline, dx_m=0.0, dy_m=0.0, yaw_deg=2.0)
+    assert corrected.quaternion == pytest.approx(expected.quaternion, abs=1e-12)
+    # 位置不变（纯 yaw 补偿）
+    assert (corrected.x, corrected.y, corrected.z) == pytest.approx((baseline.x, baseline.y, baseline.z), abs=1e-12)
 
 
 def test_tool_push_xy_uses_heading_after_world_yaw() -> None:
@@ -109,8 +112,8 @@ def test_tool_push_xy_follows_safe_minus_one_degree_not_unfolded_board_angle() -
     assert (pose.x, pose.y) == pytest.approx((expected_x, expected_y), abs=1e-12)
 
 
-def test_without_compensation_keeps_verticality_height_and_tool_tip() -> None:
-    """剥离经验层（学习 yaw/板 yaw/工具推压）时保留垂直度、高度偏移与工具几何。"""
+def test_without_compensation_keeps_verticality_and_height() -> None:
+    """剥离经验层（学习 yaw/板 yaw/工具推压）时保留垂直度与高度偏移。"""
     tilt = RigidCorrection(quaternion=rpy_to_quaternion(math.radians(1.0), 0.0, 0.0))
     stack = PlacementCorrectionStack(
         verticality_correction=tilt,
@@ -118,7 +121,6 @@ def test_without_compensation_keeps_verticality_height_and_tool_tip() -> None:
         learned_yaw_deg=1.5,
         board_yaw_deg=0.5,
         tool_push_correction=ToolPushCorrection(forward_m=0.003),
-        tool_tip=(0.008, -0.005, -0.158),
     )
 
     reduced = stack.without_compensation()
@@ -126,22 +128,8 @@ def test_without_compensation_keeps_verticality_height_and_tool_tip() -> None:
 
     assert reduced.verticality_correction is tilt
     assert reduced.place_height_offset_m == pytest.approx(0.001)
-    assert reduced.tool_tip == (0.008, -0.005, -0.158)
     assert reduced.learned_yaw_deg == 0.0
     assert reduced.board_yaw_deg == 0.0
     assert reduced.tool_push_correction == ToolPushCorrection()
     assert pose.z == pytest.approx(0.051)
     assert quaternion_angle_deg(pose.quaternion, tilt.quaternion) == pytest.approx(0.0, abs=1e-9)
-
-
-def test_without_compensation_preserves_tool_tip() -> None:
-    """t̄ 是工具几何不是经验补偿（issue #291）：剥离补偿层时随栈保留。"""
-    stack = PlacementCorrectionStack(
-        learned_yaw_deg=1.5,
-        tool_tip=(0.008, -0.005, -0.158),
-    )
-
-    reduced = stack.without_compensation()
-
-    assert reduced.tool_tip == (0.008, -0.005, -0.158)
-    assert reduced.learned_yaw_deg == 0.0

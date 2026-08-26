@@ -22,22 +22,21 @@ class DetectBackend(Protocol):
         waypoint: str,
         capture_pose: RobotPose,
         *,
-        layer: str | None = None,
-        purpose: str | None = None,
+        plane: str | None = None,
     ) -> list[VisionObject]:
         """检测指定颜色目标，返回绝对坐标候选（x/y/z 米，angle 度，世界系逆时针正）。
 
-        waypoint: 观察位名（OpenCV 据此选标定层；VM 忽略）。
-        capture_pose: 拍照位姿（VM 据此相机→基坐标解算；OpenCV 据其做位移补偿）。
-        layer: 标定层名；None 时用该作用域默认层（无标定概念的后端忽略）。
-        purpose: 用途文件夹作用域（issue #159；无标定概念的后端忽略）。
+        waypoint: 观察位名（OpenCV 据此取颜色档案；VM 忽略）。
+        capture_pose: 拍照位姿（VM 据此相机→基坐标解算；OpenCV 据其做模型位姿修正）。
+        plane: 解算平面语义（#590）——None = 逐检测估高（方块类），
+            "slot_floor" = 槽底存档平面（无标定概念的后端忽略）。
         """
         ...
 
-    def reload(self, waypoint: str) -> None:
-        """热更新指定观察位的标定（九点标定完成/删层/切默认后调用）。无标定概念的后端空实现。"""
+    def reload(self) -> None:
+        """热更新全局相机模型（标定完成/删除后由 store 订阅调用）。无标定概念的后端空实现。"""
         ...
 
-    def remove(self, waypoint: str) -> None:
-        """移除指定观察位的标定。无标定概念的后端空实现。"""
+    def remove(self) -> None:
+        """模型整体失效。无标定概念的后端空实现。"""
         ...

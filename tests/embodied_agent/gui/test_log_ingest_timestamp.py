@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from embodied_agent.gui.log_ingest import LogIngestServer
+from embodied_agent.gui.logs.ingest import LogIngestServer
 
 
 class _FakeWs:
@@ -39,7 +39,7 @@ async def test_ingest_overwrites_box_wallclock_with_pc_time(tmp_path) -> None:
 
     box_time = "2026-06-06T00:00:00.000"  # 盒子跳变后的错误时间
     msg = f'{{"time":"{box_time}","level":"info","message":"hi","source":"eai_box"}}'
-    await server._handler(_FakeWs([msg]))
+    await server.handle_ws(_FakeWs([msg]))
 
     assert pushed, "应推送一条日志"
     assert pushed[0]["time"] != box_time, "盒子墙钟时间应被覆盖"
@@ -59,7 +59,7 @@ async def test_ingest_pc_time_monotonic_order(tmp_path) -> None:
         '{"time":"2026-06-05T00:00:00.000","level":"info","message":"a","source":"eai_box"}',
         '{"time":"2026-06-06T00:00:00.000","level":"debug","message":"hb alive","source":"eai_box"}',
     ]
-    await server._handler(_FakeWs(msgs))
+    await server.handle_ws(_FakeWs(msgs))
 
     assert len(pushed) == 2
     times = [datetime.fromisoformat(e["time"]) for e in pushed]

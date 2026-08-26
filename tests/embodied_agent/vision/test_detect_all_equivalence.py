@@ -17,21 +17,28 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from color_testkit import COLORS_EN, EN_BLUE, EN_GREEN, EN_RED  # noqa: E402
+
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
 from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _PACK4 = _REPO_ROOT / "tests/embodied_agent/data/pack4_task2"
 _PHOTOS_DIR = _PACK4 / "photos"
 _PROFILE_DIR = _PACK4 / "calibration/colors"
-_WASHED_DIR = _REPO_ROOT / "tools/vm_smoke_server/data/smoke_images/testing-data/02/source_area_obs"
+_WASHED_DIR = _REPO_ROOT / "tools/vm_smoke_server/data/smoke_images/testing-data/02" / SOURCE_AREA_OBS
 
+# skipif 登记（#686，数据集类）：守卫条件 = pack4 照片 + 颜色档案存在；
+# 依赖资源 = tests/embodied_agent/data/pack4_task2（photos + calibration/colors，
+# git 跟踪；#573 定案：回放套件已退役、照片资产保留供视觉检测回归）。
+# 数据集退役时本文件同批删除。
 pytestmark = pytest.mark.skipif(
-    not (_PHOTOS_DIR / "00_20260801114021094.jpg").exists() or not (_PROFILE_DIR / "target_area_obs.json").exists(),
+    not (_PHOTOS_DIR / "00_20260801114021094.jpg").exists() or not (_PROFILE_DIR / f"{TARGET_AREA_OBS}.json").exists(),
     reason="pack4 测试数据缺失",
 )
 
-_COLORS = ["RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE"]
+_COLORS = list(COLORS_EN)
 
 # 抽样 3 张：首张（全色单检）、中段（ORANGE 双检 + GREEN 遮挡）、尾段（BLUE 遮挡）
 _SAMPLE_PHOTOS = [
@@ -62,7 +69,7 @@ def test_detect_all_matches_detect_with_profiles(name):
     img = cv2.imread(str(_PHOTOS_DIR / name))
     assert img is not None
     store = ColorProfileStore(base_dir=_PROFILE_DIR)
-    profiles = {c: store.profile_for("target_area_obs", c) for c in _COLORS}
+    profiles = {c: store.profile_for(TARGET_AREA_OBS, c) for c in _COLORS}
     det = ColorDetector()
     via_all = det.detect_all(img, _COLORS, profiles)
     diffs: list[str] = []
@@ -72,6 +79,9 @@ def test_detect_all_matches_detect_with_profiles(name):
     assert diffs == [], f"{name} detect_all 与逐色 detect 结果不一致：\n" + "\n".join(diffs)
 
 
+# skipif 登记（#686，数据集类）：守卫条件 = 02 组源区洗白照片目录存在；
+# 依赖资源 = tools/vm_smoke_server/data/smoke_images/testing-data/02（git 跟踪，
+# jpg 走 LFS）。数据集退役时本用例同批删除。
 @pytest.mark.skipif(not _WASHED_DIR.exists(), reason="02 组洗白测试数据缺失")
 def test_detect_all_matches_detect_default_thresholds_washed():
     """默认阈值路径（洗白增强触发）：profile=None 时 detect_all 与逐色 detect 逐位等价。"""
@@ -92,8 +102,8 @@ def test_detect_all_matches_detect_mixed_profiles():
     img = cv2.imread(str(_PHOTOS_DIR / name))
     assert img is not None
     store = ColorProfileStore(base_dir=_PROFILE_DIR)
-    profiles = {c: store.profile_for("target_area_obs", c) for c in ("RED", "GREEN", "BLUE")}
-    colors = ["RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE"]
+    profiles = {c: store.profile_for(TARGET_AREA_OBS, c) for c in (EN_RED, EN_GREEN, EN_BLUE)}
+    colors = list(COLORS_EN)
     det = ColorDetector()
     via_all = det.detect_all(img, colors, profiles)
     diffs: list[str] = []

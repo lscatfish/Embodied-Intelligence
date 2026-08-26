@@ -159,7 +159,7 @@ class TestRobotPose:
 
 class TestTargetComposition:
     """抓放目标合成与检测均值（transform 包已内联退役，issue #424；相机→基坐标
-    解算行为锁在 tests/vision/test_vm_adapter.py）。"""
+    解算行为锁在 tests/embodied_agent/vision/vm/test_vm_adapter.py）。"""
 
     def setup_method(self):
         self.config = AppConfig()
@@ -218,37 +218,37 @@ class TestTargetComposition:
 
 class TestAIParsing:
     def test_parse_intent(self):
-        assert AIClient._parse_intent("2") == "task2"
-        assert AIClient._parse_intent("思考后 1") == "task1"
-        assert AIClient._parse_intent("0") == "stop"
-        assert AIClient._parse_intent("3") == "unknown"  # 其他（闲聊/没听清）归 unknown
-        assert AIClient._parse_intent("4") == "reset"  # 复位（重新开始新一轮）
-        assert AIClient._parse_intent("无法判断") == "unknown"
+        assert AIClient.parse_intent("2") == "task2"
+        assert AIClient.parse_intent("思考后 1") == "task1"
+        assert AIClient.parse_intent("0") == "stop"
+        assert AIClient.parse_intent("3") == "unknown"  # 其他（闲聊/没听清）归 unknown
+        assert AIClient.parse_intent("4") == "reset"  # 复位（重新开始新一轮）
+        assert AIClient.parse_intent("无法判断") == "unknown"
 
     def test_parse_assembly_valid(self):
-        r = AIClient._parse_assembly_json('{"tasks":[{"seq":1,"block_color":"红","target_color":"黄"}]}')
+        r = AIClient.parse_assembly_json('{"tasks":[{"seq":1,"block_color":"红","target_color":"黄"}]}')
         assert r.success
         assert r.total == 1
         assert r.tasks[0].block_color == "红"
 
     def test_parse_assembly_invalid_json(self):
-        r = AIClient._parse_assembly_json("not json")
+        r = AIClient.parse_assembly_json("not json")
         assert not r.success
 
     def test_parse_assembly_same_color_allowed(self):
-        r = AIClient._parse_assembly_json('{"tasks":[{"seq":1,"block_color":"红","target_color":"红"}]}')
+        r = AIClient.parse_assembly_json('{"tasks":[{"seq":1,"block_color":"红","target_color":"红"}]}')
         assert r.success
         assert r.total == 1
         assert r.tasks[0] == AssemblyTask(seq=1, block_color="红", target_color="红")
 
     def test_parse_assembly_english_same_color_allowed(self):
-        r = AIClient._parse_assembly_json('{"tasks":[{"seq":1,"block_color":"RED","target_color":"red"}]}')
+        r = AIClient.parse_assembly_json('{"tasks":[{"seq":1,"block_color":"RED","target_color":"red"}]}')
         assert r.success
         assert r.total == 1
         assert r.tasks[0] == AssemblyTask(seq=1, block_color="RED", target_color="red")
 
     def test_parse_assembly_error_field(self):
-        r = AIClient._parse_assembly_json('{"tasks":[],"error":"无法识别"}')
+        r = AIClient.parse_assembly_json('{"tasks":[],"error":"无法识别"}')
         assert not r.success
         assert "无法识别" in r.error
 
@@ -291,24 +291,24 @@ class TestAddressParsing:
         from embodied_agent.ai.client import AIClient
 
         c = AIClient(base_url="localhost:1234/v1", model="m")
-        assert str(c._client.base_url).rstrip("/") == "http://localhost:1234/v1"
+        assert c.base_url == "http://localhost:1234/v1"
 
     def test_ai_client_full_url_unchanged(self):
         from embodied_agent.ai.client import AIClient
 
         c = AIClient(base_url="http://127.0.0.1:1234/v1", model="m")
-        assert str(c._client.base_url).rstrip("/") == "http://127.0.0.1:1234/v1"
+        assert c.base_url == "http://127.0.0.1:1234/v1"
 
     def test_speech_client_bare_host(self):
         from embodied_agent.speech.client import SpeechClient
 
         c = SpeechClient(base_url="localhost:8765")
-        assert c._base_url == "http://localhost:8765"
+        assert c.base_url == "http://localhost:8765"
 
     def test_speech_client_ws_derivation(self):
         from embodied_agent.speech.client import SpeechClient
 
         c = SpeechClient(base_url="http://localhost:8765/")
-        assert c._base_url == "http://localhost:8765"
-        ws_url = c._base_url.replace("http://", "ws://") + "/v1/events"
+        assert c.base_url == "http://localhost:8765"
+        ws_url = c.base_url.replace("http://", "ws://") + "/v1/events"
         assert ws_url == "ws://localhost:8765/v1/events"

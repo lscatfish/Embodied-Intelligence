@@ -1,6 +1,6 @@
 """仿真视觉 TCP 服务端（issue #406，CRLF 分隔 ASCII，一问一答）。
 
-与 src/embodied_agent/vision/vm_client.py 的 VmClient 全协议兼容（TcpLineClient
+与 src/embodied_agent/vision/vm/client.py 的 VmClient 全协议兼容（TcpLineClient
 CRLF 变体）：每条请求一行以 CRLF 结尾，响应一行以 CRLF 结尾。
 
 命令集（对齐真机协议 V2.0，见 docs/VisionMaster_TCP视觉接口协议.md）：
@@ -17,9 +17,13 @@ CRLF 变体）：每条请求一行以 CRLF 结尾，响应一行以 CRLF 结尾
 故障注入：构造参数 ``capture_fail=True`` 时 CAPTURE 不写图、回
 ``FAILED;0;CAPTURE;``（对齐 tools/vm_smoke_server 的同名能力）。
 
-并发模型：多客户端各自一问一答；渲染是同步 CPU 操作（1280×960 一帧实测
-<100ms），在事件循环里直接调用可接受，不必 run_in_executor——CAPTURE 本身是
-串行问答语义，渲染期间其他客户端的响应最多晚一帧，与真机拍照阻塞一致。
+并发模型：多客户端各自一问一答；CAPTURE 渲染放**线程池**（`asyncio.to_thread`，
+issue #752 修正）——WebGL 渲染的 `render_jpeg` 是阻塞等待 headless 浏览器出图，
+且出图页刷新任务卡贴图需访问面板 API（capture.html 由面板托管、同源 fetch）；
+若在事件循环线程直接调用，事件循环被阻塞、面板无法响应浏览器，出图页任务卡
+fetch 挂起 → 整帧超时。to_thread 让事件循环保持可调度（与面板 /api/frame.jpeg
+的 to_thread 同一模式）。协议语义不变：CAPTURE 仍是同步一问一答，渲染期间其他
+客户端的响应最多晚一帧（与真机拍照阻塞一致）。
 
 与 tools/vm_smoke_server 的差异：那是离线联调替身（图池轮换出旧图）；本服务
 出的是当前世界状态的真渲染图，是 sim 分支端到端联调的视觉源头。
@@ -126,7 +130,7 @@ class SimVisionTcpServer:
                 if not raw:
                     break
                 line = raw.decode("ascii", errors="replace").rstrip("\r\n")
-                response = self._handle_command(line)
+                response = await self._handle_command(line)
                 logger.debug("%s -> %s", line, response.strip())
                 writer.write(response.encode("ascii"))
                 await writer.drain()
@@ -138,19 +142,24 @@ class SimVisionTcpServer:
 
     # ---------- 命令分发 ----------
 
-    def _handle_command(self, line: str) -> str:
+    async def _handle_command(self, line: str) -> str:
         """一问一答分发；返回含 CRLF 结尾的完整响应报文。"""
         cmd = line.strip().upper()
         if cmd == "CAPTURE":
-            return self._capture()
+            return await self._capture()
         # PING / 颜色命令 / 一切未知命令：协议 4.3 非法命令回执
         return f"ERROR;0;{_safe_error_command(line)};\r\n"
 
-    def _capture(self) -> str:
-        """CAPTURE：渲染当前世界一帧写 image_dir，维护保存上限，回成功回执。"""
+    async def _capture(self) -> str:
+        """CAPTURE：渲染当前世界一帧写 image_dir，维护保存上限，回成功回执。
+
+        渲染放线程池（asyncio.to_thread，issue #752）：WebGL render_jpeg 阻塞等待
+        headless 浏览器，且出图页刷新任务卡贴图需访问面板 API——事件循环线程直接
+        调用会阻塞面板响应而超时（详见模块 docstring）。协议/回执语义不变。
+        """
         if self._capture_fail:
             return "FAILED;0;CAPTURE;\r\n"
-        jpeg = self._renderer.render_jpeg(self._world)
+        jpeg = await asyncio.to_thread(self._renderer.render_jpeg, self._world)
         path = self._write_image(jpeg)
         logger.debug("CAPTURE -> %s", path)
         return "SUCCESS;0;CAPTURE;\r\n"

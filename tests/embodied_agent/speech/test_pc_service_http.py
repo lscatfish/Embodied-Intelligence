@@ -76,9 +76,10 @@ def test_audio_bridge_accepts_pcm_and_hello(client) -> None:
 
     from embodied_agent.speech import pc_service
 
-    pc_service._pipeline.on_bridge_pcm = AsyncMock()
+    pipeline = pc_service.get_pipeline()
+    pipeline.on_bridge_pcm = AsyncMock()
     with client.websocket_connect("/v1/audio") as ws:
         ws.send_text('{"type": "hello", "device": "eai_box"}')
         ws.send_bytes(b"\x00" * 3200)
         ws.send_text("not a hello frame")
-    pc_service._pipeline.on_bridge_pcm.assert_awaited_with(b"\x00" * 3200)
+    pipeline.on_bridge_pcm.assert_awaited_with(b"\x00" * 3200)

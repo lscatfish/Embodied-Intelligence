@@ -492,7 +492,7 @@ class AssemblyTaskRunner(BaseTask):
         skipped = 0
         for task in result.tasks:
             ctx.check_cancel()
-            ok = await self._execute_one(task, total, motion=motion)
+            ok = await self.execute_one(task, total, motion=motion)
             if ok:
                 done += 1
             else:
@@ -596,33 +596,9 @@ def _log(self, module: str, action: str, data: str) -> None:
 
 ## 配置热更新
 
-```python
-# src/embodied_agent/agent/context.py
-async def apply_config(self, changed_keys: set[str]) -> list[str]:
-    """把 config 最新值热更新到各服务对象（Web 保存配置后调用）。"""
-    cfg = self.config
-    restart: list[str] = []
+Agent 侧配置热更新已收口到 `ConfigCommitter`（验证 → diff → 按字段分类热应用 → 原子写 `.env`），`AgentContext.apply_config` 已删除。字段分类、`restart_required` 判定与各服务对象的 `apply_config` 语义见 `01-config.md`「Web 保存流程」与「各模块热更新语义」。
 
-    # AI 大模型：标量直换，连接参数变化重建底层 client
-    self.ai.apply_config(...)
-    # 语音服务地址：断开靠自动重连接新地址
-    await self.speech.apply_config(cfg.speech_url)
-    # 视觉：host/port 变化自动重连
-    await self.vision.apply_config(...)
-    # 机器人：断开即惰性重连（机器人恒为服务端，PC 主动连接）
-    await self.robot.apply_config(...)
-    # 结构性参数：Web 服务端口 / 检测后端需重启
-    restart.extend(k for k in ("web_port", "log_ingest_port", "vision_backend")
-                   if k in changed_keys)
-    return restart
-```
-
-- **标量参数**（AI 温度、token、速度、吸盘时序等）立即生效。
-- **连接参数**（host/port/url）变化时自动重连。
-- **结构性参数**（`web_port`、`log_ingest_port`、`vision_backend`）无法热更新，
-  函数返回对应字段名，提示用户重启。
-
-六自由度放置校正不属于 `AppConfig` 热更新：它由 `PlacementCorrectionService` 管理样本和 Homography 指纹，并向 `RobotService` 提供正式放置内存快照。抓放终点使用标定工作高度本身，不存在旧 `pick_press_offset` 配置。
+六自由度放置校正不属于 `AppConfig` 热更新：它由 `PlacementCorrectionService` 管理样本和相机模型指纹（#590 起绑定全局相机模型，非按观察位的 Homography 层），并向 `RobotService` 提供正式放置内存快照。抓放终点使用标定工作高度本身，不存在旧 `pick_press_offset` 配置。
 
 ## 证据落盘
 
@@ -656,7 +632,7 @@ src/embodied_agent/agent/
 ├── orchestrator.py       # AgentOrchestrator 主类
 ├── state.py              # AgentState 枚举
 ├── intent.py             # judge_intent + fuzzy_match
-├── context.py            # AgentContext + apply_config
+├── context.py            # AgentContext（服务对象注入与运行时状态）
 ├── evidence.py           # EvidenceStore 证据落盘
 ├── workspace.py          # AssemblyWorkspace：任务二台面模型 aggregate
 └── tasks/

@@ -1,0 +1,163 @@
+"""Agent↔Simulator 联动 e2e 全栈 rig 装配 testkit（#697 期 2，联动共享夹具）。
+
+同一功能全仓库单一实现（根 AGENTS.md「同一功能禁止重复实现」），e2e 目录内消费：
+
+- ``test_assembly_smoke.py``（四接缝冒烟，期 1 起的 rig 由本 testkit 收编）；
+- ``test_task1_linked_flow.py``（任务一主链路 L2，期 2）。
+
+装配内容：SimWorld(default_world 按真机拍照位反推，法兰初始位姿即标定基准) +
+机械臂/视觉双 TCP 服务端（共享同一世界，端口 0 系统分配）+ 相机模型真值
+（``camera_ground_truth_testkit`` 合成，含 round-trip 自检）发布进 tmp
+CameraModelStore + 真实 RobotClient/VmClient + OpenCVDetectBackend/VisionService/
+RobotService/WaypointManager。任务级编排（AgentContext/MotionManager/fake AI 语音）
+由各测试文件自行装配，不进本 testkit。
+
+运动墙钟经 time_scale 压缩、插值步频降为 step_hz（Windows 每步 wait_for ~5ms
+定时器开销，同 test_e2e_assembly 先例）；WebGL 出图（#752 渲染统一，headless Edge
+常驻实例）毫秒级，不再是墙钟大头；无浏览器/GPU 环境由消费方 skipif 门控（tests/AGENTS.md 登记）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+from embodied_agent.camera.store import CameraModelStore, PlaneArchives
+from embodied_agent.config import AppConfig
+from embodied_agent.robot.client import RobotClient
+from embodied_agent.robot.service import RobotService
+from embodied_agent.robot.waypoint import WaypointManager
+from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+from embodied_agent.vision.opencv.color_profile import ColorProfileStore
+from embodied_agent.vision.service import VisionService
+from embodied_agent.vision.vm.client import VmClient
+from robot_protocol.pose import RobotPose
+from simulator.net.robot_server import create_robot_server
+from simulator.net.vision_server import create_vision_server
+from simulator.render.camera import VirtualCamera
+from simulator.render.webgl.renderer import WebGLRenderer
+from simulator.world.entities import BLOCK_EDGE, PLATE_THICKNESS
+from simulator.world.layout import default_world
+from simulator.world.spring import SUCTION_REST_LENGTH
+from simulator.world.world import TABLE_SURFACE_Z, SimWorld
+
+# 联动共享 testkit 跨目录复用（同 calibration/vision testkit 互引先例）
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simulator"))
+from camera_ground_truth_testkit import synthesize_ground_truth_model  # noqa: E402
+from render_testkit import start_panel_server, stop_panel_server  # noqa: E402
+
+# 固定种子：布局/渲染噪声可复现（world 微扰流与 renderer 噪声各用独立随机源）
+SEED = 42
+# 时间加速因子：运动墙钟除以它，保证单测 <5s
+TIME_SCALE = 100.0
+# 插值步进频率（仿真时间轴，Hz）：默认 20 在 Windows 上每步 asyncio.wait_for 吃
+# ~5ms 定时器开销、墙钟被步数放大；降为 2 不影响最终到位位姿（同 test_e2e_assembly 先例）
+STEP_HZ = 2.0
+
+# 方块顶面平面（基坐标系 z，米）：台面 0 + 方块边长 0.03（散摆块共用）
+BLOCK_TOP_Z = TABLE_SURFACE_Z + BLOCK_EDGE
+# 托盘槽色块平面（基坐标系 z，米）：槽色块画在托盘板上方 0.0005 处
+TRAY_FLOOR_Z = PLATE_THICKNESS + 0.0005
+
+# 接触高度语义（#590）：平面高度记为「杯尖贴上该平面时的法兰 Z」=
+# 平面基坐标 z + 弹簧静止长（杯尖 = 法兰 − SUCTION_REST_LENGTH）
+BLOCK_TOP_TOUCH_Z = BLOCK_TOP_Z + SUCTION_REST_LENGTH
+TRAY_FLOOR_TOUCH_Z = TRAY_FLOOR_Z + SUCTION_REST_LENGTH
+TABLE_TOUCH_Z = TABLE_SURFACE_Z + SUCTION_REST_LENGTH
+
+
+@dataclass
+class LinkedRig:
+    """联动 e2e 全栈装配：真实客户端/服务对象 ↔ 仿真双服务端（共享同一世界）。"""
+
+    world: SimWorld
+    renderer: WebGLRenderer
+    arm_server: object
+    vision_server: object
+    panel_task: asyncio.Task
+    panel_server: object
+    image_dir: Path
+    config: AppConfig
+    vm_client: VmClient
+    robot_client: RobotClient
+    store: CameraModelStore
+    backend: OpenCVDetectBackend
+    waypoints: WaypointManager
+    robot_service: RobotService
+    vision: VisionService
+    capture_home: RobotPose
+
+    async def aclose(self) -> None:
+        await self.vision.close()
+        await self.robot_service.close()
+        await self.vision_server.close()
+        await self.arm_server.close()
+        self.renderer.close()
+        await stop_panel_server(self.panel_task, self.panel_server)
+
+
+async def start_linked_rig(tmp_path: Path) -> LinkedRig:
+    """起仿真双服务端并装配真实客户端与服务对象。
+
+    客户端保持惰性连接（不 establish）：探活接缝测试依赖「未连接起步」语义
+    （test_assembly_smoke.TestProbeReusesBusinessConnection），业务首命令自动建连。
+    """
+    image_dir = tmp_path / "images"
+    image_dir.mkdir()
+    colors_dir = tmp_path / "colors"
+
+    world = default_world(seed=SEED)
+    # WebGL 渲染统一（#752）：出图页由面板静态托管（与生产同构），renderer.page_url 指向它
+    panel_url, panel_task, panel_server = await start_panel_server(world)
+    renderer = WebGLRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
+    arm_server = create_robot_server(world, "127.0.0.1", 0, time_scale=TIME_SCALE, step_hz=STEP_HZ)
+    vision_server = create_vision_server(world, renderer, image_dir, "127.0.0.1", 0)
+    await arm_server.start()
+    await vision_server.start()
+
+    # 相机模型真值 fixture：default_world 法兰初始位姿（真机拍照位反推）为标定
+    # 基准，锚定面 = 方块顶面；合成内部带 round-trip 自检并复位法兰到基准位姿
+    capture_home = world.toolhead.flange
+    model = synthesize_ground_truth_model(world, capture_home, plane_z=BLOCK_TOP_Z, anchor_touch_z=BLOCK_TOP_TOUCH_Z)
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    store.publish(
+        model,
+        plane_archives=PlaneArchives(
+            slot_floor_touch_z=TRAY_FLOOR_TOUCH_Z,
+            table_touch_z=TABLE_TOUCH_Z,
+        ),
+    )
+
+    # 检测后端显式经 OpenCVDetectBackend.load_all 装配（config.vision_backend 在
+    # 联动测试中零消费——非配置驱动，故不设该字段，避免误导读者）
+    config = AppConfig(_env_file=None)
+    vm_client = VmClient("127.0.0.1", vision_server.port, timeout=5.0, image_dir=str(image_dir))
+    robot_client = RobotClient("127.0.0.1", arm_server.port, timeout=5.0)
+    backend = OpenCVDetectBackend.load_all(
+        store,
+        image_dir=str(image_dir),
+        vm_client=vm_client,
+        color_profiles=ColorProfileStore(base_dir=str(colors_dir)),
+    )
+    waypoints = WaypointManager(file_path=str(tmp_path / "waypoints.json"))
+
+    return LinkedRig(
+        world=world,
+        renderer=renderer,
+        arm_server=arm_server,
+        vision_server=vision_server,
+        panel_task=panel_task,
+        panel_server=panel_server,
+        image_dir=image_dir,
+        config=config,
+        vm_client=vm_client,
+        robot_client=robot_client,
+        store=store,
+        backend=backend,
+        waypoints=waypoints,
+        robot_service=RobotService(robot_client, waypoints, config),
+        vision=VisionService(vm_client, backend),
+        capture_home=capture_home,
+    )

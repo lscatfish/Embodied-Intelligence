@@ -84,7 +84,6 @@ export default {
       'task_image.snapshot': (d) => { this.applyImageSnapshot(d) },
       'task_image.upsert': (d) => { this.applyImageUpdate(d) },
       'task_image.activity': (d) => { this.applyImageActivity(d) },
-      'precheck.result': (d) => { this.precheckItems = d.items },
     }
     for (const [event, handler] of Object.entries(this._handlers)) {
       socket.on(event, handler)

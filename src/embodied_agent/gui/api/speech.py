@@ -8,16 +8,17 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.config_committer import ConfigApplyError, ConfigPatchError, ConfigPersistError
-from embodied_agent.gui.ops import speech_box_env, speech_env
-from embodied_agent.gui.ops.speech_location import InferenceLocationSwitcher, LocalSpeechStartError
+from embodied_agent.gui.ops.speech import box_env, env
+from embodied_agent.gui.ops.speech.location import InferenceLocationSwitcher, LocalSpeechStartError
 from embodied_agent.gui.server import GuiServer
-from embodied_agent.speech.endpoints import DEFAULT_SPEECH_ENDPOINTS
+from embodied_agent.net.speech_endpoints import DEFAULT_SPEECH_ENDPOINTS
 from embodied_agent.speech.health_probe import WORDING_BOX_SERVICE, SpeechHealth, probe_speech_health
 
 
@@ -30,17 +31,22 @@ class InferenceLocationRequest(BaseModel):
     box_ip: str = ""
 
 
-async def _box_health(url: str) -> SpeechHealth:
-    """探测盒子语音服务 /health（切换前置探测，3s 超时；async，不阻塞事件循环）。
+async def box_health(url: str) -> SpeechHealth:
+    """探测盒子语音服务 /health（3s 超时；async，不阻塞事件循环）——生产默认探针。
 
-    判定逻辑唯一实现在 speech/health_probe.py（issue #410）；本包装保留为
-    该路由模块的可补丁 seam（测试经 patch 本函数隔离网络）。
+    判定逻辑唯一实现在 speech/health_probe.py（issue #410）；本函数是生产组合根
+    （cli.py）装配进 create_speech_router 的默认 callable，测试经构造注入替换
+    （issue #789，取代模块级 patch seam）。
     """
     return await probe_speech_health(url, timeout=3.0, wording=WORDING_BOX_SERVICE)
 
 
-def create_speech_router(gui: GuiServer) -> APIRouter:
-    """创建语音服务生命周期、环境配置与推理位置路由。"""
+def create_speech_router(gui: GuiServer, *, box_health: Callable[[str], Awaitable[SpeechHealth]]) -> APIRouter:
+    """创建语音服务生命周期、环境配置与推理位置路由。
+
+    box_health（盒子 /health 探测 callable，issue #789）：必填构造注入——生产由
+    cli.py 装配默认探针（api/speech.py::box_health），测试注入 fake 隔离网络。
+    """
     router = APIRouter()
 
     @router.get("/speech/status")
@@ -58,7 +64,7 @@ def create_speech_router(gui: GuiServer) -> APIRouter:
                     "msg": "盒子 IP 未配置，请先切换盒子端推理时填写",
                 }
             url = DEFAULT_SPEECH_ENDPOINTS.box_url(config.speech_box_ip)
-            health = await _box_health(url)
+            health = await box_health(url)
             return {
                 "ok": True,
                 "running": health.ready,
@@ -103,12 +109,12 @@ def create_speech_router(gui: GuiServer) -> APIRouter:
         box_ip = req.box_ip.strip()
         if req.location == "box" and not box_ip:
             raise HTTPException(status_code=400, detail="盒子端推理需要盒子 IP")
-        # probe 传模块级 _box_health 引用（调用时查找全局名），保留测试 patch seam
+        # probe 传构造注入的 box_health callable（issue #789，取代模块级 patch seam）
         switcher = InferenceLocationSwitcher(
             gui.config,
             commit=gui.commit_config,
             local_service=gui.speech_service,
-            probe=_box_health,
+            probe=box_health,
         )
         try:
             result = await switcher.switch(req.location, box_ip)
@@ -134,8 +140,8 @@ def create_speech_router(gui: GuiServer) -> APIRouter:
     async def speech_env_get():
         return {
             "ok": True,
-            "wakeup_engine": speech_env.read_wakeup_engine(),
-            "readiness": speech_env.engine_readiness(),
+            "wakeup_engine": env.read_wakeup_engine(),
+            "readiness": env.engine_readiness(),
         }
 
     @router.post("/speech/env")
@@ -146,8 +152,8 @@ def create_speech_router(gui: GuiServer) -> APIRouter:
         盒子端推理重新部署（模型增量同步会跳过未变化文件）或重启盒子语音服务后生效。
         """
         try:
-            speech_env.update_wakeup_engine(req.wakeup_engine)
-            speech_box_env.update_speech_box_env({speech_env.WAKEUP_ENGINE_KEY: req.wakeup_engine})
+            env.update_wakeup_engine(req.wakeup_engine)
+            box_env.update_speech_box_env({env.WAKEUP_ENGINE_KEY: req.wakeup_engine})
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {

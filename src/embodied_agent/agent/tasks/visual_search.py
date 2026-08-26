@@ -23,8 +23,8 @@ from embodied_agent.agent.tasks.assembly_position_prior import (
     MappingStation,
     eligible_stations,
 )
-from embodied_agent.calibration.board_pose import SlotObservation
-from embodied_agent.vision.task_image import TaskImageStage, image_stage_scope
+from embodied_agent.calibration.board.pose import SlotObservation
+from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
 
 if TYPE_CHECKING:
     from embodied_agent.agent.context import CancellationGuard
@@ -167,19 +167,15 @@ class VisualSearcher:
         return eligible
 
     async def _find_block_at(self, station: MappingStation, color: str) -> BlockObject | None:
-        """单站位找块:亮灯一帧,候选选择与正式业务同源(hint 恒 None——块侧无模型)。"""
-        await self._robot.light(True)
-        try:
-            pose = await self._robot.get_pose()
-            with image_stage_scope(self._vision, TaskImageStage("block_locate", color=color)):
-                result = await self._vision.find_block_detailed(
-                    color,
-                    pose,
-                    waypoint=station.calibration_owner,
-                    exclude_near=list(self._workspace.placed_exclusions()),
-                )
-        finally:
-            await self._robot.light(False)
+        """单站位找块:候选选择与正式业务同源(hint 恒 None——块侧无模型)。"""
+        pose = await self._robot.get_pose()
+        with image_stage_scope(self._vision, TaskImageStage("block_locate", color=color)):
+            result = await self._vision.find_block_detailed(
+                color,
+                pose,
+                waypoint=station.calibration_owner,
+                exclude_near=list(self._workspace.placed_exclusions()),
+            )
         return result.selected
 
     def _merge_pool(

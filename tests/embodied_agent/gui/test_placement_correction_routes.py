@@ -2,51 +2,47 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import replace
+from pathlib import Path
 
-import numpy as np
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
-from embodied_agent.calibration.homography_catalog import (
-    PURPOSE_TRAY_BLOCK_TOP,
-    PURPOSE_TRAY_FLOOR,
-    HomographyCatalog,
-    LayerDraft,
-    LayerRef,
-    LayerScope,
+# 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
+
+from camera_model_testkit import publish_synthetic_model  # noqa: E402
+
+# payloads.py 同目录导入（issue #595，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import asyncio
+
+from payloads import (  # noqa: E402
+    placement_settings,
+    placement_start,
+    sample_activation,
 )
-from embodied_agent.calibration.placement import PlacementCorrectionStore
-from embodied_agent.calibration.placement_session import PlacementCorrectionService
-from embodied_agent.config import AppConfig
-from embodied_agent.gui.api.placement_correction import create_placement_correction_router
-from embodied_agent.motion.configuration import MotionConfigurationRepository
-from embodied_agent.motion.executor import MotionManager
-from embodied_agent.robot.placement_math import PickTarget
-from embodied_agent.vision.models import BlockObject, TrayObject
-from embodied_agent.vision.opencv.homography import HomographyModel
-from embodied_agent.vision.service import VisionSelectionResult
-from robot_protocol.pose import RobotPose
+
+from embodied_agent.calibration.placement.correction import PlacementCorrectionStore  # noqa: E402
+from embodied_agent.calibration.placement.session import PlacementCorrectionService  # noqa: E402
+from embodied_agent.camera.store import CameraModelStore  # noqa: E402
+from embodied_agent.config import AppConfig  # noqa: E402
+from embodied_agent.gui.api.placement_correction import create_placement_correction_router  # noqa: E402
+from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
+from embodied_agent.motion.executor import MotionManager  # noqa: E402
+from embodied_agent.robot.placement_math import PickTarget  # noqa: E402
+from embodied_agent.vision.models import BlockObject, TrayObject  # noqa: E402
+from embodied_agent.vision.service import VisionSelectionResult, assemble_pick_target  # noqa: E402
+from robot_protocol.pose import RobotPose  # noqa: E402
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402
 
 
-def _catalog(root) -> HomographyCatalog:
-    catalog = HomographyCatalog(root / "homography")
-    model = HomographyModel.from_matrix(np.eye(3), reprojection_error=0.2, point_count=9)
-    for waypoint, purpose, anchor_z, pose in (
-        ("source_area_obs", None, 0.10, RobotPose(x=0.30, y=-0.20, z=0.20)),
-        ("target_area_obs", PURPOSE_TRAY_FLOOR, 0.09, RobotPose(x=0.30, y=0.20, z=0.20)),
-        ("target_area_obs", PURPOSE_TRAY_BLOCK_TOP, 0.10, RobotPose(x=0.30, y=0.20, z=0.20)),
-    ):
-        catalog.publish(
-            LayerDraft(
-                LayerRef(LayerScope(waypoint, purpose), "default"),
-                model,
-                anchor_z=anchor_z,
-                calibration_pose=pose,
-            )
-        )
-    return catalog
+def _camera_model_store(root) -> CameraModelStore:
+    """合成模型经 testkit 发布到 CameraModelStore（#590 全局模型单指纹）。"""
+    store = CameraModelStore(root / "camera_model.json")
+    publish_synthetic_model(store)
+    return store
 
 
 class _RobotBoundary:
@@ -72,7 +68,7 @@ class _RobotBoundary:
 
     async def goto_waypoint(self, name, speed_gear=None):
         self.commands.append(("goto", name))
-        self.pose = RobotPose(x=0.30, y=-0.20 if name == "source_area_obs" else 0.20, z=0.20)
+        self.pose = RobotPose(x=0.30, y=-0.20 if name == SOURCE_AREA_OBS else 0.20, z=0.20)
         return True
 
     async def get_pose(self):
@@ -121,20 +117,25 @@ class _VisionBoundary:
     async def probe(self):
         return True
 
+    def _result(self, obj, pose):
+        # 服务侧 _observation_evidence 仍读 layer/purpose 属性（#590 待清理），
+        # 测试替身补齐这两项以满足鸭子类型，业务字段走新 VisionSelectionResult。
+        result = VisionSelectionResult(obj, [], "first_available", image_path=self.image_path)
+        result.layer = "default"
+        result.purpose = "tray_floor"
+        return result
+
     async def find_block_detailed(self, color, pose, *, waypoint):
         obj = BlockObject(x=0.31, y=-0.19, z=0.10, color=color, capture_pose=pose)
-        return VisionSelectionResult(obj, [], "first_available", image_path=self.image_path, layer="default")
+        return self._result(obj, pose)
 
     async def find_tray_detailed(self, color, pose, *, waypoint):
         obj = TrayObject(x=0.40, y=0.20, z=0.10, color=color, capture_pose=pose)
-        return VisionSelectionResult(
-            obj,
-            [],
-            "first_available",
-            image_path=self.image_path,
-            layer="default",
-            purpose=PURPOSE_TRAY_FLOOR,
-        )
+        return self._result(obj, pose)
+
+    def build_pick_target(self, block, *, press_m):
+        """高度组装复用生产单点（issue #637）：本 fake 无存档（VM 语义），原 z 不动。"""
+        return assemble_pick_target(block, press_m=press_m, table_touch_z=None, block_height_m=None)
 
 
 def _service(tmp_path, robot_type=_RobotBoundary):
@@ -149,7 +150,7 @@ def _service(tmp_path, robot_type=_RobotBoundary):
     service = PlacementCorrectionService(
         robot=robot,
         vision=_VisionBoundary(image_path),
-        catalog=_catalog(tmp_path),
+        camera_model_store=_camera_model_store(tmp_path),
         store=store,
         config=AppConfig(_env_file=None, vision_backend="opencv", release_settle_s=0.0),
         motion=motion,
@@ -159,11 +160,10 @@ def _service(tmp_path, robot_type=_RobotBoundary):
 
 
 @pytest.fixture()
-def placement_client(tmp_path):
+def placement_client(tmp_path, make_client):
+    """服务自备，HTTP 容器装配走 conftest make_client 工厂（issue #683）。"""
     service, robot, store = _service(tmp_path)
-    app = FastAPI()
-    app.include_router(create_placement_correction_router(service), prefix="/api")
-    return TestClient(app), service, robot, store
+    return make_client(create_placement_correction_router(service), prefix="/api"), service, robot, store
 
 
 def test_complete_session_returns_public_contract(placement_client):
@@ -171,19 +171,18 @@ def test_complete_session_returns_public_contract(placement_client):
 
     started = client.post(
         "/api/placement-correction/session/start",
-        json={"block_color": "RED", "tray_color": "BLUE", "scene_confirmed": True},
+        json=placement_start("RED", "BLUE", True),
     )
     assert started.status_code == 200
     assert started.json()["stage"] == "manual"
 
-    jogged = client.post(
-        "/api/placement-correction/session/jog",
-        json={"axis": "z", "direction": -1, "translation_step_mm": 2.0, "rotation_step_deg": 0.5},
-    )
-    assert jogged.status_code == 200
-    assert jogged.json()["live_correction"]["translation_m"][2] == pytest.approx(0.0)
+    # manual 步微调经服务公开 jog 方法驱动（旧旁路端点已删，4c；统一端点
+    # POST /api/motion/jog dispatch 到同一方法——HTTP 面分派锁在
+    # test_motion_control_routes，此处只推进会话状态验证公开契约）
+    jogged = asyncio.run(_service.jog(axis="z", direction=-1, translation_step_mm=2.0, rotation_step_deg=0.5))
+    assert jogged["live_correction"]["translation_m"][2] == pytest.approx(0.0)
 
-    confirmed = client.post("/api/placement-correction/session/confirm")
+    confirmed = client.post("/api/placement-correction/session/step/manual/confirm")
     assert confirmed.status_code == 200
     body = confirmed.json()
     assert body["stage"] == "complete"
@@ -194,32 +193,30 @@ def test_abnormal_sample_activation_routes_return_public_contract(placement_clie
     client, _service, _robot, _store = placement_client
     client.post(
         "/api/placement-correction/session/start",
-        json={"block_color": "RED", "tray_color": "BLUE", "scene_confirmed": True},
+        json=placement_start("RED", "BLUE", True),
     )
     for step in (10.0, 2.0):
-        moved = client.post(
-            "/api/placement-correction/session/jog",
-            json={"axis": "x", "direction": 1, "translation_step_mm": step, "rotation_step_deg": 0.5},
-        )
-        assert moved.status_code == 200
-    assert moved.json()["abnormal_now"] is True
-    confirmed = client.post("/api/placement-correction/session/confirm")
+        moved = asyncio.run(_service.jog(axis="x", direction=1, translation_step_mm=step, rotation_step_deg=0.5))
+    assert moved["abnormal_now"] is True
+    confirmed = client.post("/api/placement-correction/session/step/manual/confirm")
     sample = confirmed.json()["sample"]
     assert sample["status"] == {"abnormal": True, "active": True, "forced": False}
 
-    disabled = client.post(f"/api/placement-correction/samples/{sample['id']}/activation", json={"active": False})
+    disabled = client.post(
+        f"/api/placement-correction/samples/{sample['id']}/activation", json=sample_activation(False)
+    )
     assert disabled.status_code == 200
     assert disabled.json()["sample"]["status"]["active"] is False
-    enabled = client.post(f"/api/placement-correction/samples/{sample['id']}/activation", json={"active": True})
+    enabled = client.post(f"/api/placement-correction/samples/{sample['id']}/activation", json=sample_activation(True))
     assert enabled.status_code == 200
     assert enabled.json()["sample"]["status"]["active"] is True
 
 
 def test_complete_requires_explicit_continue_or_end(placement_client):
     client, _service, _robot, _store = placement_client
-    start_payload = {"block_color": "RED", "tray_color": "BLUE", "scene_confirmed": True}
+    start_payload = placement_start("RED", "BLUE", True)
     assert client.post("/api/placement-correction/session/start", json=start_payload).status_code == 200
-    assert client.post("/api/placement-correction/session/confirm").status_code == 200
+    assert client.post("/api/placement-correction/session/step/manual/confirm").status_code == 200
 
     blocked = client.post("/api/placement-correction/session/start", json=start_payload)
     assert blocked.status_code == 409
@@ -231,25 +228,25 @@ def test_complete_requires_explicit_continue_or_end(placement_client):
 
 def test_approach_margin_is_validated_and_persisted(placement_client):
     client, _service, _robot, _store = placement_client
-    invalid = client.put("/api/placement-correction/settings", json={"approach_margin_mm": 0.6})
+    invalid = client.put("/api/placement-correction/settings", json=placement_settings(0.6))
     assert invalid.status_code == 400
-    saved = client.put("/api/placement-correction/settings", json={"approach_margin_mm": 5.0})
+    saved = client.put("/api/placement-correction/settings", json=placement_settings(5.0))
     assert saved.status_code == 200
     assert saved.json()["settings"]["approach_margin_mm"] == 5.0
 
 
 def test_sample_activation_is_rejected_during_held_manual_session(placement_client):
     client, _service, _robot, _store = placement_client
-    payload = {"block_color": "RED", "tray_color": "BLUE", "scene_confirmed": True}
+    payload = placement_start("RED", "BLUE", True)
     client.post("/api/placement-correction/session/start", json=payload)
-    completed = client.post("/api/placement-correction/session/confirm").json()
+    completed = client.post("/api/placement-correction/session/step/manual/confirm").json()
     sample_id = completed["sample"]["id"]
     client.post("/api/placement-correction/session/continue")
     client.post("/api/placement-correction/session/start", json=payload)
 
     response = client.post(
         f"/api/placement-correction/samples/{sample_id}/activation",
-        json={"active": False},
+        json=sample_activation(False),
     )
 
     assert response.status_code == 409

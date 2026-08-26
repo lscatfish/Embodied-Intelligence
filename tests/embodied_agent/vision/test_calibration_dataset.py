@@ -18,12 +18,18 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from color_testkit import EN_RED  # noqa: E402
+
 from embodied_agent.vision.opencv.homography import HomographyModel  # noqa: E402
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 
 _DATASET_DIR = (
     Path(__file__).resolve().parents[3] / "tools" / "vm_smoke_server" / "data" / "smoke_images" / "testing-data" / "02"
 )
 
+# skipif 登记（#686，数据集类）：守卫条件 = 02 组真机标定测试集目录存在；
+# 依赖资源 = tools/vm_smoke_server/data/smoke_images/testing-data/02（git 跟踪，
+# jpg 走 LFS，浅拉取/LFS 未 smudge 时缺失即跳过）。数据集退役时本文件同批删除。
 pytestmark = pytest.mark.skipif(not _DATASET_DIR.is_dir(), reason=f"真机测试集不存在: {_DATASET_DIR}")
 
 
@@ -41,7 +47,7 @@ class TestRefitMatchesRecorded:
 
     @pytest.mark.parametrize(
         ("waypoint", "expected_points"),
-        [("source_area_obs", 8), ("target_area_obs", 9)],
+        [(SOURCE_AREA_OBS, 8), (TARGET_AREA_OBS, 9)],
     )
     def test_refit(self, waypoint, expected_points):
         pairs, labels, result = _load_case(waypoint)
@@ -61,7 +67,7 @@ class TestRefitMatchesRecorded:
 
     def test_confirmed_world_matches_grid_expectation(self):
         """数据集完整性：confirmed 点的 world_xy 与 anchor+网格推算值一致（0.2mm 量化容差）。"""
-        for waypoint in ("source_area_obs", "target_area_obs"):
+        for waypoint in (SOURCE_AREA_OBS, TARGET_AREA_OBS):
             _, labels, _ = _load_case(waypoint)
             for p in labels["points"]:
                 if p["status"] != "confirmed":
@@ -79,14 +85,14 @@ class TestSkippedPhotosAreDetectable:
     def test_first_skipped_photo_detects_red_by_default(self):
         from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 
-        photo = _DATASET_DIR / "source_area_obs" / "point_3_skipped_attempt1.jpg"
+        photo = _DATASET_DIR / SOURCE_AREA_OBS / "point_3_skipped_attempt1.jpg"
         if not photo.exists():
             pytest.skip(f"负样本照片不存在: {photo}")
         image = cv2.imread(str(photo))
         assert image is not None
 
         detection = DetectionService()
-        detections, status = detection.detect(image, "RED", "source_area_obs", policy=SearchPolicy.DEFAULT_ONLY)
+        detections, status = detection.detect(image, EN_RED, SOURCE_AREA_OBS, policy=SearchPolicy.DEFAULT_ONLY)
 
         assert status == "default"
         assert detections, "默认阈值应能检出 skipped 照片中的 RED 色块（档案失效≠缺块）"

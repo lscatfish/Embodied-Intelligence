@@ -1,0 +1,11 @@
+{
+  "name": "painted_steel",
+  "label": "喷漆钢板",
+  "surface": "table",
+  "baseColor": "0x9aa19b",
+  "metalness": 0.2,
+  "roughness": 0.5,
+  "clearcoat": 0.6,
+  "clearcoatRoughness": 0.2,
+  "texture": "steel"
+}

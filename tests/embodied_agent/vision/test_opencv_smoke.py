@@ -1,21 +1,34 @@
-"""ticket-07: OpenCV 视觉后端冒烟测试（端到端，无需真实设备）。"""
+"""ticket-07: OpenCV 视觉后端冒烟测试（端到端，无需真实设备）。
+
+全局相机模型（#590）：合成模型经 testkit 发布进 store，真实检测链路
+（图像 → ColorDetector → 模型解算）把画面中的红色方块解回已知世界坐标。
+"""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from robot_protocol.pose import RobotPose
-
 cv2 = pytest.importorskip("cv2")
 
+from camera_model_testkit import (  # noqa: E402
+    ANCHOR_TOUCH,
+    HEIGHT,
+    WIDTH,
+    build_backend,
+    consistent_detection,
+    flange_pose,
+)
+from color_testkit import EN_RED  # noqa: E402
 
-def make_calibration_image(center: tuple[int, int], size_px: int = 60) -> np.ndarray:
-    """生成标定用红色块图像。"""
-    img = np.zeros((480, 640, 3), dtype=np.uint8)
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402
+
+
+def make_calibration_image(corners_px: list[tuple[float, float]]) -> np.ndarray:
+    """在投影角点处绘制 30mm 红色方块（与合成模型自洽的像素图）。"""
+    img = np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
     img[:] = (40, 40, 40)
-    rect = ((center[0], center[1]), (size_px, size_px), 0)
-    box = cv2.boxPoints(rect).astype(np.int32)
+    box = np.array([(px[0], px[1]) for px in corners_px], dtype=np.int32)
     cv2.fillPoly(img, [box], (0, 0, 220))
     return img
 
@@ -25,91 +38,58 @@ class TestOpenCVSmokeEndToEnd:
 
     @pytest.fixture
     def calibrated_backend(self, tmp_path):
-        """完成标定的 OpenCV 后端。"""
-        from embodied_agent.calibration.homography_catalog import HomographyCatalog, LayerDraft, LayerRef, LayerScope
-        from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+        """已完成标定的 OpenCV 后端（合成全局相机模型 + 平面存档）。"""
         from embodied_agent.vision.opencv.color_profile import ColorProfileStore
-        from embodied_agent.vision.opencv.detector import ColorDetector
-        from embodied_agent.vision.opencv.homography import HomographyModel
 
-        # 模拟 9 点标定（3x3 网格）
-        model = HomographyModel()
-        pairs = []
-        for row in range(3):
-            for col in range(3):
-                u = 150.0 + col * 170
-                v = 120.0 + row * 130
-                x_mm = u * 0.5  # 简单缩放
-                y_mm = v * 0.5
-                pairs.append(((u, v), (x_mm, y_mm)))
-        reproj = model.calibrate(pairs)
-        assert reproj < 1.0
-        catalog = HomographyCatalog(tmp_path / "homography")
-        catalog.publish(
-            LayerDraft(
-                LayerRef(LayerScope("source_area_obs"), "default"),
-                model,
-                anchor_z=0.0,
-                calibration_pose=RobotPose(x=0.0, y=0.0, z=0.15, qw=1.0),
-            )
-        )
-        assert catalog.inspect("source_area_obs").scope().default.model.is_calibrated
-
-        backend = OpenCVDetectBackend.load_all(
-            catalog,
+        _store, backend, _archives = build_backend(
+            tmp_path,
             image_dir=str(tmp_path),
-            detector=ColorDetector(),
-            color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),  # 隔离真实标定数据
+            color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),  # 隔离真实颜色档案
         )
         return backend
 
     @pytest.mark.asyncio
     async def test_smoke_detect_after_calibration(self, calibrated_backend, tmp_path):
         """标定后检测：合成图像 → 绝对坐标输出（米）。"""
-        from robot_protocol.pose import RobotPose
+        world_xy = (0.42, -0.28)
+        det = consistent_detection(world_xy, plane_touch_z=ANCHOR_TOUCH, pose=flange_pose())
+        cv2.imwrite(str(tmp_path / "00_smoke.jpeg"), make_calibration_image(det["corners_px"]))
 
-        img = make_calibration_image(center=(320, 240))
-        cv2.imwrite(str(tmp_path / "00_smoke.jpeg"), img)
-
-        pose = RobotPose(x=0.0, y=0.0, z=0.15, qw=1.0)
-        results = await calibrated_backend.detect("RED", "source_area_obs", pose)
+        pose = flange_pose()
+        results = await calibrated_backend.detect(EN_RED, SOURCE_AREA_OBS, pose)
         assert len(results) == 1
         obj = results[0]
-        # 320*0.5=160mm → 0.160m，240*0.5=120mm → 0.120m（允许标定拟合误差）
-        assert abs(obj.x - 0.160) < 0.005
-        assert abs(obj.y - 0.120) < 0.005
+        # 合成干净数据：解算回已知世界坐标（允许检测中心/角点亚像素噪声）
+        assert abs(obj.x - world_xy[0]) < 0.01
+        assert abs(obj.y - world_xy[1]) < 0.01
 
     @pytest.mark.asyncio
     async def test_smoke_vision_service_integration(self, calibrated_backend, tmp_path):
         """VisionService + OpenCV 后端完整链路。"""
         from embodied_agent.vision.service import VisionService
-        from robot_protocol.pose import RobotPose
 
         svc = VisionService(vm=None, backend=calibrated_backend)
 
-        # 写一张测试图（00_*.jpeg 供 _latest_image 取用）
-        img = make_calibration_image(center=(320, 240))
-        cv2.imwrite(str(tmp_path / "00_svc_test.jpeg"), img)
+        world_xy = (0.40, -0.26)
+        det = consistent_detection(world_xy, plane_touch_z=ANCHOR_TOUCH, pose=flange_pose())
+        cv2.imwrite(str(tmp_path / "00_svc_test.jpeg"), make_calibration_image(det["corners_px"]))
 
-        pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
-        block = await svc.find_block("RED", pose, waypoint="source_area_obs")
+        pose = flange_pose()
+        block = await svc.find_block(EN_RED, pose, waypoint=SOURCE_AREA_OBS)
 
         assert block is not None
-        # 绝对坐标（米）
-        assert abs(block.x - 0.460) < 0.005
-        assert abs(block.y - 0.220) < 0.005
+        assert abs(block.x - world_xy[0]) < 0.01
+        assert abs(block.y - world_xy[1]) < 0.01
 
     @pytest.mark.asyncio
     async def test_smoke_no_target_returns_none(self, calibrated_backend, tmp_path):
         """无目标时 find_block 返回 None。"""
         from embodied_agent.vision.service import VisionService
-        from robot_protocol.pose import RobotPose
 
         svc = VisionService(vm=None, backend=calibrated_backend)
 
-        img = np.zeros((480, 640, 3), dtype=np.uint8)
+        img = np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
         cv2.imwrite(str(tmp_path / "00_empty.jpeg"), img)
 
-        pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
-        block = await svc.find_block("RED", pose, waypoint="source_area_obs")
+        block = await svc.find_block(EN_RED, flange_pose(), waypoint=SOURCE_AREA_OBS)
         assert block is None

@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 import math
+import sys
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 
-from embodied_agent.calibration.compensation import ToolPushCorrection
-from embodied_agent.calibration.placement import RigidCorrection
-from embodied_agent.calibration.tool_tip import tip_offset_world
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.placement_composition import PlacementCorrectionStack
 from embodied_agent.robot.placement_math import PickTarget
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
+from robot_protocol.compensation_math import RigidCorrection, ToolPushCorrection, apply_world_compensation
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
 from robot_protocol.speed import PickPlaceSpeeds, SpeedGear
+
+# tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from testkit_data import HOME  # noqa: E402
 
 
 @pytest.fixture()
@@ -85,7 +89,7 @@ class TestPickAt:
         assert mock_client.grip.await_count == 1
         assert mock_client.ascend.await_count == 1
 
-        # 验证调用顺序（get_pose 是就近对正参照读取，issue #268；运动序列紧随其后）
+        # 验证调用顺序（就近对正参照当前实测法兰 rz，issue #268/#658：首位读位姿）
         calls = mock_client.method_calls
         assert calls[0][0] == "get_pose"
         assert calls[1][0] == "movel"
@@ -235,14 +239,16 @@ class TestPoseComposition:
         pose = service.compute_pick_target(_target(z=0.05))
         assert pose.z == pytest.approx(0.05)
 
-    def test_pick_nearest_alignment_defaults_off(self, service):
-        """未提供当前 rz 时保持旧行为（rz = 规范角本身）。"""
-        pose = service.compute_pick_target(_target(angle_deg=20.0))
-        assert math.degrees(pose.rz) == pytest.approx(20.0)
+    def test_pick_rz_defaults_to_canonical_angle(self, service):
+        """不传当前法兰 rz 时抓取 rz = 规范角（测试/工具显式调用路径）。"""
+        capture = RobotPose(qw=1.0)  # 单位姿态 rz=0
+        target = PickTarget(x=0.3, y=-0.1, z=0.05, angle_deg=20.0, capture_pose=capture)
+        assert math.degrees(service.compute_pick_target(target).rz) == pytest.approx(20.0)
 
 
 class TestPickNearestAlignment:
-    """抓取就近对正（issue #268）：{θ, θ±90°} 中选离当前法兰 rz 最近者，旋转恒 ≤45°。
+    """抓取就近对正（issue #268；#658 恢复，回退 #648 锁 rz）：{θ, θ±90°} 中选离当前
+    法兰 rz 最近者，旋转恒 ≤45°。
 
     物理等价依据：正方形块 90° 对称 + 放置 rz 固定 → 落点与偏置世界方向与选择无关。
     """
@@ -280,6 +286,46 @@ class TestPickNearestAlignment:
         await service.pick_at(_target(angle_deg=20.0))
         hover = mock_client.movel.call_args[0][0]
         assert math.degrees(hover.rz) == pytest.approx(-70.0)
+
+
+class TestGripEccentricityRetreat:
+    """杯尖偏心抓取回退（issue #658）：[Rz(rz_ref) − Rz(rz_pick)]·w 回退法兰指令 XY。
+
+    rz_ref = 拍照位姿 rz（anchor/观察位基准）——该处回退恒零，与 anchor 吸收语义一致。
+    """
+
+    def test_zero_eccentricity_no_offset(self, service):
+        _bind_stack(service, grip_eccentricity_xy=(0.0, 0.0))
+        pose = service.compute_pick_target(_target(x=0.35, y=-0.15), current_rz_rad=math.radians(90.0))
+        assert (pose.x, pose.y) == pytest.approx((0.35, -0.15))
+
+    def test_reference_rz_zero_offset(self, service):
+        """抓取 rz 恰为参照 rz（=拍照位姿 rz）时回退恒零（锁 rz 行为逐位保持）。"""
+        _bind_stack(service, grip_eccentricity_xy=(0.003, 0.004))
+        pose = service.compute_pick_target(_target(angle_deg=0.0), current_rz_rad=0.0)
+        assert (pose.x, pose.y) == pytest.approx((0.3, -0.1), abs=1e-12)
+
+    def test_retreat_at_90deg_alignment(self, service):
+        """w=(3,4)mm、抓取 rz 从参照 0° 对正到 90°：回退 = [Rz(0)−Rz(90°)]·w = (7, 1)mm。"""
+        _bind_stack(service, grip_eccentricity_xy=(0.003, 0.004))
+        pose = service.compute_pick_target(_target(angle_deg=0.0), current_rz_rad=math.radians(90.0))
+        assert math.degrees(pose.rz) == pytest.approx(90.0)
+        assert pose.x == pytest.approx(0.3 + 0.007, abs=1e-12)
+        assert pose.y == pytest.approx(-0.1 + 0.001, abs=1e-12)
+
+    @pytest.mark.asyncio
+    async def test_retreat_applies_via_pick_at(self, service, mock_client):
+        """端到端：pick_at 读当前位姿 → 就近对正 → 偏心回后进 hover 指令。"""
+        _bind_stack(service, grip_eccentricity_xy=(0.005, 0.0))
+        qw, qx, qy, qz = rpy_to_quaternion(math.pi, 0.0, math.radians(-89.0))
+        mock_client.get_pose.return_value = RobotPose(x=0.3, y=0.0, z=0.15, qw=qw, qx=qx, qy=qy, qz=qz)
+        # 拍照位姿 rz=0（单位姿态），θ=20° 就近对正到 -70°（离 -89° 最近）
+        await service.pick_at(_target(angle_deg=20.0))
+        hover = mock_client.movel.call_args[0][0]
+        assert math.degrees(hover.rz) == pytest.approx(-70.0)
+        # 回退 = [Rz(0°) − Rz(−70°)]·(5mm, 0) = ((1−cos70°)·5, sin70°·5)mm
+        assert hover.x == pytest.approx(0.3 + (1.0 - math.cos(math.radians(70.0))) * 0.005, abs=1e-9)
+        assert hover.y == pytest.approx(-0.1 + math.sin(math.radians(70.0)) * 0.005, abs=1e-9)
 
 
 class TestVerticalityApplication:
@@ -325,40 +371,6 @@ class TestVerticalityApplication:
         assert quaternion_angle_deg(pose.quaternion, correction.quaternion) == pytest.approx(0.0, abs=1e-6)
 
 
-class TestToolTipPickCompensation:
-    """抓取杯尖位置补偿（issue #291）：t̄ 姿态无关，位置与 ΔR 目测精度解耦。"""
-
-    def test_tool_tip_compensation_recenters_cup_tip(self, service):
-        """有 t̄ 时法兰目标回退 R(最终姿态)·t̄：杯尖（=法兰+R·t̄）精确落在视觉目标上。"""
-        tool_tip = (0.008, -0.005, -0.158)
-        _bind_stack(service, tool_tip=tool_tip)
-        target = _target(x=0.35, y=-0.15, z=0.05, angle_deg=10.0)
-        pose = service.compute_pick_target(target)
-        offset = tip_offset_world(pose.quaternion, tool_tip)
-        assert pose.x + offset[0] == pytest.approx(target.x, abs=1e-9)
-        assert pose.y + offset[1] == pytest.approx(target.y, abs=1e-9)
-        assert pose.z == pytest.approx(target.z, abs=1e-12)  # z 语义不变（法兰轻触高度）
-
-    def test_tool_tip_absent_keeps_legacy_target(self, service):
-        """无 t̄ 时维持旧口径：法兰目标 = 视觉目标。"""
-        _bind_stack(service)
-        pose = service.compute_pick_target(_target(x=0.35, y=-0.15, z=0.05))
-        assert (pose.x, pose.y, pose.z) == pytest.approx((0.35, -0.15, 0.05), abs=1e-12)
-
-    def test_tool_tip_compensation_applies_after_yaw_snap(self, service):
-        """补偿按就近对正后的最终姿态计算：不同 rz 下 R·t̄ 方向随动（几何随 rz 现算）。"""
-        tool_tip = (0.008, -0.005, -0.158)
-        _bind_stack(service, tool_tip=tool_tip)
-        pose_a = service.compute_pick_target(_target(angle_deg=10.0), current_rz_rad=math.radians(-89.0))
-        pose_b = service.compute_pick_target(_target(angle_deg=10.0), current_rz_rad=math.radians(45.0))
-        offset_a = tip_offset_world(pose_a.quaternion, tool_tip)
-        offset_b = tip_offset_world(pose_b.quaternion, tool_tip)
-        assert offset_a[:2] != pytest.approx(offset_b[:2], abs=1e-6)  # 姿态不同偏移方向不同
-        for pose, offset in ((pose_a, offset_a), (pose_b, offset_b)):
-            assert pose.x + offset[0] == pytest.approx(0.3, abs=1e-9)
-            assert pose.y + offset[1] == pytest.approx(-0.1, abs=1e-9)
-
-
 class TestCompensationComposition:
     """放置合成：T_raw ∘ ΔT_mean ∘ 世界系 yaw（学习+板）∘ 工具推压 XY（issue #265/#328，ADR 0013）。"""
 
@@ -397,9 +409,11 @@ class TestCompensationComposition:
     def test_compensation_yaw_counterclockwise_with_downward_capture(self, service):
         """符号回归（issue #272）：拍照位/放置姿态法兰 z 朝下（π pitch，与世界 z 反平行）时，
         补偿 yaw 必须绕世界 z 逆时针施加（与视觉角度约定一致）。旧实现（法兰局部最右乘）
-        在此姿态下给出 −γ——正是 fake 姿态直立时抓不到的发散根因。"""
-        from robot_protocol.pose import rotate_vector
+        在此姿态下给出 −γ——正是 fake 姿态直立时抓不到的发散根因。
 
+        世界系 yaw 符号数学已锁在 L0 test_compensation.TestApplyWorldCompensation，
+        本层以生产数学为 oracle 只锁「provider→组合层→世界系 yaw 通道」接线
+        （issue #684 去重，不再手写 rotate_vector+atan2 口诀）。"""
         qw, qx, qy, qz = rpy_to_quaternion(0.0, math.pi, math.radians(-90.0))
         capture = RobotPose(x=0.5, y=0.0, z=0.25, qw=qw, qx=qx, qy=qy, qz=qz)
         target = PickTarget(x=0.4, y=0.2, z=0.05, angle_deg=0.0, capture_pose=capture)
@@ -408,12 +422,8 @@ class TestCompensationComposition:
         service.set_placement_correction_stack_provider(lambda _tray_key: PlacementCorrectionStack(learned_yaw_deg=2.0))
         corrected = service.compute_place_target_for_tray(target, "T_RED")
 
-        before = rotate_vector(baseline.quaternion, (1.0, 0.0, 0.0))
-        after = rotate_vector(corrected.quaternion, (1.0, 0.0, 0.0))
-        angle_before = math.degrees(math.atan2(before[1], before[0]))
-        angle_after = math.degrees(math.atan2(after[1], after[0]))
-        delta = (angle_after - angle_before + 180.0) % 360.0 - 180.0
-        assert delta == pytest.approx(2.0, abs=1e-9)
+        expected = apply_world_compensation(baseline, dx_m=0.0, dy_m=0.0, yaw_deg=2.0)
+        assert corrected.quaternion == pytest.approx(expected.quaternion, abs=1e-12)
         # 位置不变（纯 yaw 补偿）
         assert (corrected.x, corrected.y, corrected.z) == pytest.approx((baseline.x, baseline.y, baseline.z), abs=1e-12)
 
@@ -699,7 +709,7 @@ class TestConfigSpeedGears:
         # movej 收到的挡位 = travel
         assert mock_client.movej.call_args.args[1] == "SLOW"
         # movej 收到的 pose = home 点位
-        home_pose = waypoints.get("home")
+        home_pose = waypoints.get(HOME)
         actual_pose = mock_client.movej.call_args.args[0]
         assert actual_pose.x == pytest.approx(home_pose.x)
         assert actual_pose.y == pytest.approx(home_pose.y)
@@ -709,7 +719,7 @@ class TestConfigSpeedGears:
     async def test_go_home_target_pose_from_home_waypoint(self, service, mock_client, waypoints):
         """go_home 目标 pose 来自 home 命名点位（改点位坐标后 move_to 收到对应值）。"""
         custom_pose = RobotPose(x=0.5, y=0.1, z=0.2, qw=1.0)
-        waypoints.set("home", custom_pose)
+        waypoints.set(HOME, custom_pose)
 
         await service.go_home()
 

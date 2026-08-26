@@ -1,9 +1,13 @@
-"""任务域位姿概念：视觉→机器人数据契约 PickTarget 与方块/框角域数学。
+"""任务域位姿概念：视觉→机器人数据契约 PickTarget 与就近对正/杯尖偏心数学。
 
 协议原语（`RobotPose`、四元数/RPY 数学原语）已迁入中立底座包
 `robot_protocol.pose`（ADR 0017），本模块承载非协议原语的任务域内容：
-`PickTarget`（视觉→机器人的数据契约）与任务二方块/框角数学
-（`nearest_square_alignment_rad` / `wrap_yaw_deviation_deg` / `mean_frame_angle_deg`）。
+`PickTarget`（视觉→机器人的数据契约）、就近对正与杯尖偏心数学
+（`nearest_square_alignment_rad` / `grip_eccentricity_offset_xy`）。
+方块/框角域角度数学（`wrap_yaw_deviation_deg` / `mean_frame_angle_deg` /
+`canonical_angle_from_corners`）唯一实现地在 `robot_protocol.placement_math`
+（issue #679 下沉前两者、#717 下沉框角规范角——相机能力独立成
+`embodied_agent/camera` 模块后其数学内核直连底座），全仓消费方直连底座。
 自 `robot/pose.py` 改名而来（issue #452），`pose.py` 此文件名已退场。
 """
 
@@ -27,7 +31,9 @@ class PickTarget:
     y: float
     z: float
     angle_deg: float  # 世界系逆时针正（度）
-    capture_pose: RobotPose  # 拍照位姿：提供 Rx/Ry 姿态基准（放置时 Rz 亦取其 rz）
+    capture_pose: (
+        RobotPose  # 拍照位姿：提供 Rx/Ry 姿态基准；放置 Rz 锁取其 rz，抓取 Rz 取其 rz 作就近对正参照系（issue #658）
+    )
 
 
 def nearest_square_alignment_rad(angle_rad: float, reference_rad: float) -> float:
@@ -35,7 +41,8 @@ def nearest_square_alignment_rad(angle_rad: float, reference_rad: float) -> floa
 
     四个候选间隔 90° 覆盖整圆，行进旋转恒 ≤45°，消除 >90° 大角度行进的撞击风险；
     等距时保持 θ 不变。物理等价依据：正方形块 90° 对称 + 放置 rz 固定 →
-    落点与偏置世界方向与选择无关。
+    落点与偏置世界方向与选择无关。（#648 曾删除本函数锁 rz，#658 恢复——锁 rz
+    使块源区随机朝向无消角通道直入槽位，yaw 学习前提失效，现场实锤。）
     """
 
     def _wrapped_distance(candidate: float) -> float:
@@ -51,38 +58,17 @@ def nearest_square_alignment_rad(angle_rad: float, reference_rad: float) -> floa
     return best
 
 
-# 框角圆均值可信下限：4θ 映射 resultant 长度低于它 = 样本离散到 90° 对称各分支
-_MEAN_ANGLE_MIN_RESULTANT = 0.5
+def grip_eccentricity_offset_xy(
+    eccentricity_xy: tuple[float, float], reference_rz_rad: float, pick_rz_rad: float
+) -> tuple[float, float]:
+    """杯尖偏心抓取回退量（issue #658）：[Rz(rz_ref) − Rz(rz_pick)]·w（世界系 XY，米）。
 
-
-def wrap_yaw_deviation_deg(angle_deg: float) -> float:
-    """yaw 偏差折叠到 [-45°, 45°)：正方形 90° 对称下的唯一可观测窗口。"""
-    folded = math.fmod(angle_deg + 45.0, 90.0) - 45.0
-    if folded < -45.0:
-        folded += 90.0
-    # 浮点边界保护：贴近 ±45°/0° 的读数直接吸附，避免毛刺在两态间跳
-    if abs(folded + 45.0) < 1e-9 or abs(folded - 45.0) < 1e-9:
-        return -45.0
-    if abs(folded) < 1e-12:
-        return 0.0
-    return folded
-
-
-def mean_frame_angle_deg(
-    angles: list[float], *, min_resultant: float | None = _MEAN_ANGLE_MIN_RESULTANT
-) -> float | None:
-    """mod 90 折叠框角的圆均值（4θ 映射，90° 周期）。
-
-    ``min_resultant`` 为可信下限：4θ 向量合成的 resultant 长度低于它 = 样本
-    离散到 90° 对称各分支，返回 None（诚实声明不可合成，board_pose 既有行为）；
-    传 None 关闭守卫、恒返回 float——适用于无冗余度、无可信度通道的场景
-    （如 homography 的两个方向估计合成，见 issue #386）。
+    相机模型世界系 = anchor 触摸（参考姿态 rz_ref，即观察位锁定姿态）下的法兰读数系；
+    抓取 rz 等于 rz_ref 时偏心被基准吸收、回退恒零（与锁 rz 行为逐位一致）。就近对正
+    后抓取 rz 逐块变化，杯尖水平偏心 w（双触测量，calibration/homography/cup_eccentricity.py）
+    随 rz 旋转——按 rz 差回退法兰指令 XY，杯尖才落在视觉目标上。
     """
-    if not angles:
-        return None
-    sin_sum = sum(math.sin(math.radians(4.0 * angle)) for angle in angles)
-    cos_sum = sum(math.cos(math.radians(4.0 * angle)) for angle in angles)
-    resultant = math.hypot(sin_sum, cos_sum) / len(angles)
-    if min_resultant is not None and resultant < min_resultant:
-        return None
-    return wrap_yaw_deviation_deg(math.degrees(math.atan2(sin_sum, cos_sum)) / 4.0)
+    dc = math.cos(reference_rz_rad) - math.cos(pick_rz_rad)
+    ds = math.sin(reference_rz_rad) - math.sin(pick_rz_rad)
+    wx, wy = eccentricity_xy
+    return (dc * wx - ds * wy, ds * wx + dc * wy)

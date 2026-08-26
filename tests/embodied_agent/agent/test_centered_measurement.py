@@ -1,0 +1,568 @@
+"""任务测量归中双拍（issue #673 期 5）：CenteredMeasurement 服务对象层测试。
+
+覆盖三处测量入口（找块/找槽/落槽复检/放置确认）的双拍全流程、开关两侧行为锁
+与失败语义：
+
+- 双拍全流程：移位量闭环（归中位光轴落点 = 粗拍反解目标）、精拍结果被采用、
+  task_optical_centering 证据链日志（粗拍位置 → 归中移位量 → 精拍位置）；
+- 开关关 / 归中前提缺失（未发布模型、平面未存档）= 现状单拍（行为锁两侧）；
+- 粗拍选择失败原样透传现有失败路径（返回该帧结果，不抛不兜底）；
+- 精拍丢目标显式报错（绝不静默回退粗拍结果）。
+
+fake vision 的像素与世界坐标全部经 camera_model_testkit 的 cv2 投影 oracle 与
+生产 GlobalCameraModel 实例生成/解算（L1 纪律：fake 只伪造 I/O，不复刻解算数学）。
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+cv2 = pytest.importorskip("cv2")
+
+# tests/vision（camera_model_testkit）与本目录入 sys.path（step_testkit 同款先例）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from camera_model_testkit import (  # noqa: E402
+    ANCHOR_TOUCH,
+    consistent_detection,
+    flange_pose,
+    synthetic_model,
+)
+from step_testkit import LogRecorder, make_cancel  # noqa: E402
+
+from embodied_agent.agent.tasks.assembly_step import (  # noqa: E402
+    AssemblyStepExecutor,
+    PlacementConfirmation,
+)
+from embodied_agent.ai.models import AssemblyTask  # noqa: E402
+from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot  # noqa: E402
+from embodied_agent.motion.flows.task2 import Task2Motion  # noqa: E402
+from embodied_agent.motion.optical_centering import (  # noqa: E402
+    CenteredMeasurement,
+    OpticalCenteringError,
+)
+from embodied_agent.vision.models import BlockObject, TrayObject  # noqa: E402
+from embodied_agent.vision.service import (  # noqa: E402
+    PlacementMeasurement,
+    VisionSelectionResult,
+    assemble_block_top_touch_z,
+    assemble_pick_target,
+    assemble_place_target,
+)
+
+MODEL = synthetic_model()
+# 合成场景平面存档（camera_model_testkit.publish_synthetic_model 的缺省值同源）
+SLOT_FLOOR = ANCHOR_TOUCH - 0.03
+TABLE_TOUCH = 0.09
+BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_FLOOR  # anchor 块顶 − 盘面（全触摸链口径）
+# 场景目标：远离光轴落点的源区块（归中须真实移位才能对准光心）
+BLOCK_WORLD = (0.46, -0.19)
+TRAY_WORLD = (0.45, 0.15)
+BASE_POSE = flange_pose()
+
+
+class CenteringRobot:
+    """位姿跟踪 fake 机械臂：get_pose 读当前位姿。"""
+
+    def __init__(self, pose):
+        self.pose = pose
+
+    def waypoint_pose(self, name):
+        return None  # 无点位档案：装配步 goto 走运动分支（不跳过）
+
+    async def get_pose(self):
+        return self.pose
+
+
+class CenteringMotion:
+    """记录归中微移的 fake motion：move_to_centered_observation 更新臂位姿。"""
+
+    def __init__(self, robot: CenteringRobot):
+        self._robot = robot
+        self.centering_moves: list[tuple[float, float, str]] = []  # (x, y, area)
+
+    async def move_to_centered_observation(self, pose, *, area):
+        self.centering_moves.append((pose.x, pose.y, area))
+        self._robot.pose = pose
+        return True
+
+
+class CenteringVision:
+    """投影自洽 fake 视觉：按当前臂位姿把固定世界目标经 cv2 oracle 投到像素，
+    再用生产模型解算回世界坐标——检测结果与生产解算链路同一数学。
+
+    旋钮：
+    - coarse_error_m：粗拍（第一次调用）叠加的世界系定位误差（模拟远场畸变/视差，
+      精拍在光心附近应更准——fake 以零误差精拍表达「精拍更准」）；
+    - find_mode：粗拍/精拍均选不中目标（selected=None 场景）；
+    - measure_missing：复检粗拍双帧皆空（failure=not_detected 场景）；
+    - fine_miss：第二次调用起检测丢失目标（精拍丢目标场景）。
+    """
+
+    def __init__(
+        self,
+        *,
+        model=MODEL,
+        coarse_error_m=(0.0, 0.0),
+        find_mode="block",
+        fine_miss=False,
+        measure_missing=False,
+    ):
+        self._model = model
+        self._coarse_error = coarse_error_m
+        self._find_mode = find_mode
+        self._fine_miss = fine_miss
+        self._measure_missing = measure_missing
+        self._measure_world = BLOCK_WORLD  # 复检测量的世界落点（executor 场景改指槽位）
+        self.calls = 0
+        self.calls_kwargs: list[dict] = []
+        self.confirm_delegated = 0
+
+    def effective_model(self):
+        return self._model
+
+    def slot_floor_touch_z(self):
+        return SLOT_FLOOR
+
+    def table_plane_touch_z(self):
+        return TABLE_TOUCH
+
+    def block_height_m(self):
+        return BLOCK_HEIGHT
+
+    def block_top_touch_z(self):
+        """块顶接触高度复用生产纯函数（issue #637 单点），数据取本 fake 存档常量。"""
+        return assemble_block_top_touch_z(TABLE_TOUCH, BLOCK_HEIGHT)
+
+    def build_pick_target(self, block, *, press_m):
+        """抓放高度组装复用生产纯函数（issue #637 单点），数据取本 fake 存档常量。"""
+        return assemble_pick_target(block, press_m=press_m, table_touch_z=TABLE_TOUCH, block_height_m=BLOCK_HEIGHT)
+
+    def build_place_target(self, tray):
+        return assemble_place_target(tray, block_height_m=BLOCK_HEIGHT)
+
+    def _world_xy(self, shot_index: int, base_world: tuple[float, float]) -> tuple[float, float]:
+        if shot_index == 0:
+            return (base_world[0] + self._coarse_error[0], base_world[1] + self._coarse_error[1])
+        return base_world
+
+    def _solve(self, world_xy, pose, plane_touch_z, *, color, kind):
+        det = consistent_detection(world_xy, plane_touch_z=plane_touch_z, pose=pose)
+        x_mm, y_mm = self._model.transform(
+            det["center_u"], det["center_v"], capture_pose=pose, plane_touch_z=plane_touch_z
+        )
+        if kind == "block":
+            obj = BlockObject(x=x_mm / 1000.0, y=y_mm / 1000.0, z=plane_touch_z, angle=1.0, capture_pose=pose)
+            obj.color = color
+        else:
+            obj = TrayObject(x=x_mm / 1000.0, y=y_mm / 1000.0, z=plane_touch_z, angle=0.5, capture_pose=pose)
+            obj.color = color
+        candidate = SimpleNamespace(excluded=False, selected=True, obj=obj, pixel=det)
+        return VisionSelectionResult(selected=obj, candidates=[candidate], selection_reason="first_available")
+
+    async def find_block_detailed(self, color, pose, *, waypoint, hint_xy=None, exclude_near=None):
+        self.calls += 1
+        self.calls_kwargs.append({"hint_xy": hint_xy, "exclude_near": exclude_near})
+        if self._find_mode == "none" or (self._fine_miss and self.calls >= 2):
+            return VisionSelectionResult(selected=None, candidates=[], selection_reason="not_found")
+        return self._solve(
+            self._world_xy(self.calls - 1, BLOCK_WORLD), pose, TABLE_TOUCH + BLOCK_HEIGHT, color=color, kind="block"
+        )
+
+    async def find_tray_detailed(self, color, pose, *, waypoint, hint_xy=None, exclude_near=None):
+        self.calls += 1
+        self.calls_kwargs.append({"hint_xy": hint_xy, "exclude_near": exclude_near})
+        if self._find_mode == "none" or (self._fine_miss and self.calls >= 2):
+            return VisionSelectionResult(selected=None, candidates=[], selection_reason="not_found")
+        return self._solve(self._world_xy(self.calls - 1, TRAY_WORLD), pose, SLOT_FLOOR, color=color, kind="tray")
+
+    async def measure_placement(self, block_color, capture_pose, *, waypoint, expected_xy):
+        self.calls += 1
+        if self._measure_missing:
+            return PlacementMeasurement(measured=None, distance_m=None, image_path=None, failure="not_detected")
+        det = consistent_detection(self._measure_world, plane_touch_z=SLOT_FLOOR, pose=capture_pose)
+        x_mm, y_mm = self._model.transform(
+            det["center_u"], det["center_v"], capture_pose=capture_pose, plane_touch_z=SLOT_FLOOR
+        )
+        if self._fine_miss and self.calls >= 2:
+            return PlacementMeasurement(measured=None, distance_m=None, image_path=None, failure="not_detected")
+        measured = BlockObject(x=x_mm / 1000.0, y=y_mm / 1000.0, z=SLOT_FLOOR, angle=1.0, capture_pose=capture_pose)
+        distance = ((measured.x - expected_xy[0]) ** 2 + (measured.y - expected_xy[1]) ** 2) ** 0.5
+        return PlacementMeasurement(
+            measured=measured,
+            distance_m=distance,
+            image_path="/fake/recheck.jpg",
+            failure=None if distance <= 0.02 else "out_of_tolerance",
+            pixel=det,
+        )
+
+    async def confirm_placed(
+        self, tray_color, capture_pose, *, waypoint, block_color=None, expected_xy=None, exclude_near=None
+    ):
+        self.confirm_delegated += 1
+        return True
+
+    def base_position(self, obj):
+        return (obj.x, obj.y)
+
+
+def make_service(vision, robot, *, switch=True, recorder: LogRecorder | None = None):
+    config = SimpleNamespace(task_optical_centering_enabled=switch)
+    # log 缝为 (action, message)，模块名归调用方；测试统一挂 agent 模块
+    log = (lambda action, message: recorder.log("agent", action, message)) if recorder is not None else None
+    return CenteredMeasurement(robot=robot, vision=vision, config=config, log=log)
+
+
+def centering_env(*, switch=True, coarse_error_m=(0.0, 0.0), fine_miss=False, find_mode="block", measure_missing=False):
+    robot = CenteringRobot(BASE_POSE)
+    vision = CenteringVision(
+        coarse_error_m=coarse_error_m, fine_miss=fine_miss, find_mode=find_mode, measure_missing=measure_missing
+    )
+    recorder = LogRecorder()
+    motion = CenteringMotion(robot)
+    service = make_service(vision, robot, switch=switch, recorder=recorder)
+    return SimpleNamespace(robot=robot, vision=vision, motion=motion, service=service, recorder=recorder)
+
+
+def _log_texts(recorder: LogRecorder) -> list[str]:
+    return [message for _module, action, message in recorder.logs if action == "task_optical_centering"]
+
+
+# ─── 找块：双拍全流程 ───
+
+
+class TestFindBlock:
+    @pytest.mark.asyncio
+    async def test_double_shot_moves_once_and_uses_fine_result(self):
+        """粗拍（带 12mm 远场误差）→ 归中移位一次 → 精拍零误差结果被采用。"""
+        env = centering_env(coarse_error_m=(0.012, 0.008))
+        result = await env.service.find_block("红", waypoint="obs", motion=env.motion)
+
+        assert env.vision.calls == 2  # 粗拍 + 精拍
+        assert len(env.motion.centering_moves) == 1
+        moved_x, moved_y, area = env.motion.centering_moves[0]
+        assert area == "source"
+        # 精拍结果被采用：returned selection 即第二拍（精拍零误差 → 坐标 = 真值）
+        assert result.selected.x == pytest.approx(BLOCK_WORLD[0], abs=1e-3)
+        assert result.selected.y == pytest.approx(BLOCK_WORLD[1], abs=1e-3)
+        assert result.selected.capture_pose == env.robot.pose
+        # 闭环：归中位的光轴落点 = 粗拍反解目标（粗拍世界点 = 真值 + 粗拍误差）
+        footprint_x_mm, footprint_y_mm = MODEL.optical_footprint_xy(env.robot.pose, TABLE_TOUCH + BLOCK_HEIGHT)
+        assert footprint_x_mm / 1000.0 == pytest.approx(BLOCK_WORLD[0] + 0.012, abs=1e-3)
+        assert footprint_y_mm / 1000.0 == pytest.approx(BLOCK_WORLD[1] + 0.008, abs=1e-3)
+
+    @pytest.mark.asyncio
+    async def test_evidence_chain_log(self):
+        """日志 task_optical_centering：粗拍位置 → 归中移位量 → 精拍位置。"""
+        env = centering_env(coarse_error_m=(0.012, 0.0))
+        await env.service.find_block("红", waypoint="obs", motion=env.motion)
+
+        texts = _log_texts(env.recorder)
+        assert len(texts) == 1
+        assert "粗拍" in texts[0] and "归中移位" in texts[0] and "精拍" in texts[0]
+        assert f"{(BLOCK_WORLD[0] + 0.012) * 1000:.1f}" in texts[0]
+        assert f"{BLOCK_WORLD[0] * 1000:.1f}" in texts[0]
+
+    @pytest.mark.asyncio
+    async def test_switch_off_locks_single_shot(self):
+        """开关关 = 现状单拍（行为锁）：一次检测、零移位、结果即该拍。"""
+        env = centering_env(switch=False, coarse_error_m=(0.05, 0.0))
+        result = await env.service.find_block("红", waypoint="obs", motion=env.motion)
+
+        assert env.vision.calls == 1
+        assert env.motion.centering_moves == []
+        # 单拍结果保留粗拍误差（现状行为，不被归中改写）
+        assert result.selected.x == pytest.approx(BLOCK_WORLD[0] + 0.05, abs=1e-3)
+        assert _log_texts(env.recorder) == []
+
+    @pytest.mark.asyncio
+    async def test_model_missing_single_shot_with_trace(self):
+        """开关开但模型未发布（VM 后端/未标定）：单拍继续并留痕（能力边界声明）。"""
+        robot = CenteringRobot(BASE_POSE)
+        vision = CenteringVision()
+        vision.effective_model = lambda: None
+        recorder = LogRecorder()
+        service = make_service(vision, robot, recorder=recorder)
+
+        result = await service.find_block("红", waypoint="obs", motion=CenteringMotion(robot))
+
+        assert vision.calls == 1
+        assert result.selected is not None
+        assert any("双拍前提缺失" in message for message in _log_texts(recorder))
+
+
+# ─── 失败语义 ───
+
+
+class TestFailureSemantics:
+    @pytest.mark.asyncio
+    async def test_coarse_selection_miss_passes_through(self):
+        """粗拍选择失败：返回该帧结果（selected=None），无移位、不抛——现有失败路径接管。"""
+        env = centering_env(find_mode="none")
+        result = await env.service.find_block("红", waypoint="obs", motion=env.motion)
+
+        assert result.selected is None
+        assert result.selection_reason == "not_found"
+        assert env.vision.calls == 1
+        assert env.motion.centering_moves == []
+
+    @pytest.mark.asyncio
+    async def test_fine_target_loss_raises_explicitly(self):
+        """精拍丢目标：显式报错（模型/机械异常），绝不静默回退粗拍结果。"""
+        env = centering_env(fine_miss=True)
+        with pytest.raises(OpticalCenteringError, match="精拍未检测到目标") as exc_info:
+            await env.service.find_block("红", waypoint="obs", motion=env.motion)
+
+        assert exc_info.value.stage == "精拍"
+        assert env.vision.calls == 2
+        assert len(env.motion.centering_moves) == 1  # 臂已移位（异常现场可追溯）
+
+    @pytest.mark.asyncio
+    async def test_coarse_measure_not_detected_passes_through(self):
+        """复检粗拍双帧皆空：返回该帧 measurement（failure=not_detected）走现有 recheck 失败路径。"""
+        env = centering_env(measure_missing=True)
+        measurement = await env.service.measure_placement(
+            "红", waypoint="obs", expected_xy=BLOCK_WORLD, motion=env.motion
+        )
+
+        assert measurement.measured is None
+        assert measurement.failure == "not_detected"
+        assert env.motion.centering_moves == []
+
+    @pytest.mark.asyncio
+    async def test_fine_measure_loss_raises(self):
+        """复检精拍丢目标：显式报错不静默回退。"""
+        env = centering_env(fine_miss=True)
+        with pytest.raises(OpticalCenteringError, match="精拍未检测到目标"):
+            await env.service.measure_placement("红", waypoint="obs", expected_xy=BLOCK_WORLD, motion=env.motion)
+
+
+# ─── 找槽与复检 ───
+
+
+class TestFindTrayAndMeasure:
+    @pytest.mark.asyncio
+    async def test_find_tray_double_shot(self):
+        """找槽双拍：目标区语义（area=target）、hint/exclude 原样透传、精拍结果采用。"""
+        env = centering_env()
+        result = await env.service.find_tray(
+            "黄", waypoint="obs", hint_xy=TRAY_WORLD, exclude_near=[(0.5, 0.5)], motion=env.motion
+        )
+
+        assert env.vision.calls == 2
+        assert len(env.motion.centering_moves) == 1
+        assert env.motion.centering_moves[0][2] == "target"
+        for kwargs in env.vision.calls_kwargs:
+            assert kwargs == {"hint_xy": TRAY_WORLD, "exclude_near": [(0.5, 0.5)]}
+        assert result.selected.x == pytest.approx(TRAY_WORLD[0], abs=1e-3)
+
+    @pytest.mark.asyncio
+    async def test_find_tray_slot_floor_missing_single_shot(self):
+        """槽底存档缺失：找槽单拍并留痕（PlaneNotCalibratedError 由检测层自己把关）。"""
+        robot = CenteringRobot(BASE_POSE)
+        vision = CenteringVision()
+        vision.slot_floor_touch_z = lambda: None
+        recorder = LogRecorder()
+        service = make_service(vision, robot, recorder=recorder)
+
+        await service.find_tray("黄", waypoint="obs", motion=CenteringMotion(robot))
+
+        assert vision.calls == 1
+        assert any("槽底存档缺失" in message for message in _log_texts(recorder))
+
+    @pytest.mark.asyncio
+    async def test_measure_placement_double_shot(self):
+        """复检双拍：粗拍像素驱动归中、精拍 measurement 被采用（在槽 → failure=None）。"""
+        env = centering_env()
+        measurement = await env.service.measure_placement(
+            "红", waypoint="obs", expected_xy=BLOCK_WORLD, motion=env.motion
+        )
+
+        assert env.vision.calls == 2
+        assert len(env.motion.centering_moves) == 1
+        assert measurement.failure is None
+        assert measurement.measured.x == pytest.approx(BLOCK_WORLD[0], abs=1e-3)
+        assert any("复检" in message for message in _log_texts(env.recorder))
+
+    @pytest.mark.asyncio
+    async def test_confirm_placed_centered_route(self):
+        """放置确认（OpenCV 语义分支）：双拍可用时走归中落槽测量。"""
+        env = centering_env()
+        ok = await env.service.confirm_placed(
+            "黄", waypoint="obs", block_color="红", expected_xy=BLOCK_WORLD, motion=env.motion
+        )
+        assert ok is True
+        assert env.vision.confirm_delegated == 0  # 未委托旧口径
+        assert len(env.motion.centering_moves) == 1
+
+    @pytest.mark.asyncio
+    async def test_confirm_placed_delegates_when_unavailable(self):
+        """双拍不可用：委托 VisionService.confirm_placed 原路径（VM 后端口径）。"""
+        robot = CenteringRobot(BASE_POSE)
+        vision = CenteringVision()
+        vision.effective_model = lambda: None
+        service = make_service(vision, robot)
+
+        ok = await service.confirm_placed(
+            "黄", waypoint="obs", block_color="红", expected_xy=BLOCK_WORLD, motion=CenteringMotion(robot)
+        )
+        assert ok is True
+        assert vision.confirm_delegated == 1
+
+
+# ─── 装配缺守卫 ───
+
+
+@pytest.mark.asyncio
+async def test_motion_wiring_is_required_for_double_shot():
+    """双拍发起需要 motion flow（归中移位无接线 = 装配错误，显式报错）。"""
+    env = centering_env()
+    with pytest.raises(OpticalCenteringError, match="motion flow"):
+        await env.service.find_block("红", waypoint="obs")
+
+
+# ─── 装配步骤接入（L1：executor 三处测量经 CenteredMeasurement） ───
+
+
+class _ExecutorMotion:
+    """executor.execute 所需的最小 motion fake：观察位/goto + 归中微移 + 抓放。"""
+
+    def __init__(self, robot: CenteringRobot):
+        self._robot = robot
+        self.centering_moves = 0
+
+    async def move_to_target_observation(self):
+        return True
+
+    async def reobserve_target(self):
+        return True
+
+    async def move_to_source_observation(self):
+        return True
+
+    async def move_to_centered_observation(self, pose, *, area):
+        self.centering_moves += 1
+        self._robot.pose = pose
+        return True
+
+    async def pick_block(self, target):
+        return True
+
+    async def place_block(self, target, *, tray_key=None):
+        return True
+
+
+class _ExecutorVision(CenteringVision):
+    """executor 场景视觉：找槽/找块/复检三入口全部投影自洽（颜色路由）。"""
+
+    def __init__(self):
+        super().__init__()
+        self.placed_checked = False
+        self._measure_world = TRAY_WORLD  # 放置后块在槽位：复检测的是槽内块
+
+    async def find_block_detailed(self, color, pose, *, waypoint, hint_xy=None, exclude_near=None):
+        self.calls_kwargs.append({"hint_xy": hint_xy, "exclude_near": exclude_near})
+        self.calls += 1
+        return self._solve(BLOCK_WORLD, pose, TABLE_TOUCH + BLOCK_HEIGHT, color=color, kind="block")
+
+    async def find_tray_detailed(self, color, pose, *, waypoint, hint_xy=None, exclude_near=None):
+        self.calls_kwargs.append({"hint_xy": hint_xy, "exclude_near": exclude_near})
+        self.calls += 1
+        return self._solve(TRAY_WORLD, pose, SLOT_FLOOR, color=color, kind="tray")
+
+
+class TestAssemblyStepIntegration:
+    """单步装配三处测量全部经双拍：块/槽选择与复检确认均为精拍帧。"""
+
+    @staticmethod
+    def _env():
+        from step_testkit import StepEnv
+
+        robot = CenteringRobot(BASE_POSE)
+        vision = _ExecutorVision()
+        env = StepEnv(robot, vision)
+        motion = _ExecutorMotion(robot)
+        measurement = CenteredMeasurement(
+            robot=robot,
+            vision=vision,
+            config=SimpleNamespace(task_optical_centering_enabled=True),
+            log=lambda action, message: env.log("agent", action, message),
+        )
+        executor = AssemblyStepExecutor(
+            robot=robot,
+            vision=vision,
+            workspace=env.workspace,
+            log=env.log,
+            cancel=make_cancel(),
+            measurement=measurement,
+        )
+        return SimpleNamespace(robot=robot, vision=vision, executor=executor, motion=motion, env=env)
+
+    @pytest.mark.asyncio
+    async def test_step_measurements_all_centered(self):
+        scene = self._env()
+        result = await scene.executor.execute(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=scene.motion
+        )
+
+        assert result.failure is None
+        assert result.confirmation is PlacementConfirmation.CONFIRMED
+        # 三处测量各双拍：找槽 + 找块 + 复检 = 6 次检测、3 次归中微移
+        assert scene.vision.calls == 6
+        assert scene.motion.centering_moves == 3
+        # 块/槽选择 = 精拍帧（投影自洽零误差）
+        assert result.block_selection.selected.x == pytest.approx(BLOCK_WORLD[0], abs=1e-3)
+        assert result.tray_selection.selected.x == pytest.approx(TRAY_WORLD[0], abs=1e-3)
+
+    @pytest.mark.asyncio
+    async def test_step_unwired_measurement_locks_single_shot(self):
+        """未接线（None 边界）= 现状单拍：全流程 3 次检测、零归中微移（行为锁）。"""
+        from step_testkit import StepEnv
+
+        robot = CenteringRobot(BASE_POSE)
+        vision = _ExecutorVision()
+        env = StepEnv(robot, vision)
+        executor = AssemblyStepExecutor(
+            robot=robot, vision=vision, workspace=env.workspace, log=env.log, cancel=make_cancel()
+        )
+        motion = _ExecutorMotion(robot)
+
+        result = await executor.execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=motion)
+
+        assert result.failure is None
+        # 三处测量各单拍：找槽 + 找块各 1 次 + 复检委托 confirm_placed 1 次、零归中微移
+        assert vision.calls == 2
+        assert vision.confirm_delegated == 1
+        assert motion.centering_moves == 0
+
+
+# ─── motion flow：归中微移走区观察位档位 ───
+
+
+class TestTask2MotionCenteringMove:
+    def test_centering_move_uses_area_observation_profile(self):
+        """归中微移：源区沿用前往物块观察位档位、目标区沿用复测观察位档位（不新增目录项）。"""
+        from step_testkit import FakeRobotService
+
+        robot = FakeRobotService()
+        snapshot = MotionConfigurationSnapshot(
+            revision=1,
+            assignments={action.id: action.default_profile for action in ACTION_CATALOG},
+            confirmations=(),
+        )
+        flow = Task2Motion(robot, snapshot)
+
+        import asyncio
+
+        asyncio.run(flow.move_to_centered_observation(BASE_POSE, area="source"))
+        asyncio.run(flow.move_to_centered_observation(BASE_POSE, area="target"))
+
+        assert [call[0] for call in robot.calls] == ["move_to", "move_to"]
+        # 档位与所在区观察位动作一致（目录默认：观察位 transit = MEDIUM）
+        assert robot.calls[0][2] == robot.calls[1][2] == "MEDIUM"
+        assert robot.calls[0][1] is BASE_POSE

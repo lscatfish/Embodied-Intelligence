@@ -7,7 +7,7 @@
 - **PC 语音服务**（`src/embodied_agent/speech/pc_service.py`）：常驻 FastAPI 服务，负责唤醒词检测、VAD 语音活动检测、ASR 语音识别、TTS 语音合成，并通过 WebSocket 与 EAI_BOX 盒子和 Agent 端双向通信。
 - **EAI_BOX 桥接**（`src/embodied_agent/speech/eai_bridge.py`）：运行在盒子上，负责采集麦克风音频上传 PC、接收 PC 下发的 PCM 并调用 `aplay` 播放。
 - **Agent 端 SpeechClient**（`src/embodied_agent/speech/client.py`）：连接 PC 语音服务的事件流与 TTS HTTP 接口，断线自动重连。
-- **GUI 语音服务管理**（`src/embodied_agent/gui/speech_service.py`）：负责在本地 spawn/停止 PC 语音服务。
+- **GUI 语音服务管理**（`src/embodied_agent/gui/ops/speech/service.py`）：负责在本地 spawn/停止 PC 语音服务。
 
 当前实现已把多次偶发卡死事故定位到终局根因（见[事故根因与演进](#事故根因与演进)），并据此重构了 Azure 唤醒引擎喂流、PCM 发送超时重传、事件循环看门狗、GUI 子进程日志重定向等机制。
 
@@ -190,11 +190,11 @@ Agent 连接 PC 语音服务的轻量封装：
 
 ## GUI 本地语音服务管理
 
-`src/embodied_agent/gui/speech_service.py`
+`src/embodied_agent/gui/ops/speech/service.py`
 
 `LocalSpeechServiceManager` 负责在 PC 本机启停 `embodied-agent speech pc`。
 
-- **启动**：调用 `_spawn_with_file_log(cmd, log_path, cwd)`，把子进程的 `stdout`/`stderr` 重定向到文件，**绝不用 PIPE**。
+- **启动**：调用 `spawn_with_file_log(cmd, log_path, cwd)`，把子进程的 `stdout`/`stderr` 重定向到文件，**绝不用 PIPE**。
   - Windows 管道读端无人消费时，loguru 写 `stderr` 会永久阻塞，进而冻结整个子进程事件循环（见事故根因）。
   - 日志文件路径：`data/logs/console_speech_YYYYmmdd_HHMMSS.log`（旧名 `speech_console_*.log` 会撞上 `speech_*` glob，console 原始文本遮蔽 JSONL 语音日志源，issue #124）。
 - **停止**：
@@ -324,10 +324,10 @@ src/embodied_agent/speech/
    loguru\_simple_sinks.py write
    ← pc_service.py _do_agent_tts 的 logger.info(...)
    ```
-3. 根因：`gui/speech_service.py` 用 `subprocess.Popen(stdout=PIPE, stderr=PIPE)` 启动语音服务但**从不读取管道**；Windows 管道缓冲区满后，子进程 loguru 写 `stderr` 永久阻塞，子进程事件循环被冻结。
+3. 根因：`gui/ops/speech/service.py` 用 `subprocess.Popen(stdout=PIPE, stderr=PIPE)` 启动语音服务但**从不读取管道**；Windows 管道缓冲区满后，子进程 loguru 写 `stderr` 永久阻塞，子进程事件循环被冻结。
 4. 此前加的诊断日志越多，缓冲区满得越快；终端手动启动（stderr=控制台）不犯病，只有 GUI 启动才犯，与使用路径完全吻合。
 
-**修复**：`start()` 改用 `_spawn_with_file_log()` 把 stdout/stderr 重定向到文件；`gui/eai_deploy.py` 的 `_ensure_pc_proxy` 同款修复。
+**修复**：`start()` 改用 `_spawn_with_file_log()` 把 stdout/stderr 重定向到文件；`gui/ops/eai_deploy.py` 的 `_ensure_pc_proxy` 同款修复。
 
 **历史结论修正**：此前归因于 GPU `cudaFree` 和 Wi-Fi/TCP 的两轮推断均被 `loop_dump` 栈转储推翻；三次播放事故实为同一根因。ASR 先卸载后返回等改动属于防御性优化，保留无害。
 

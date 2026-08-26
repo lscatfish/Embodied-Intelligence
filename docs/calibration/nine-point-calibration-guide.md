@@ -1,6 +1,6 @@
 # 九点标定完整流程指南
 
-> **本文只覆盖误差修正链的第一环（像素→平面映射）**。垂直度、工具尖点、放置校正/补偿、板位姿跟随等后续修正机制的分工与施加顺序，见 [`correction-chain.md`](correction-chain.md)。
+> **本文只覆盖误差修正链的第一环（像素→平面映射）**。垂直度、放置校正/补偿、板位姿跟随等后续修正机制的分工与施加顺序，见 [`correction-chain.md`](correction-chain.md)。
 >
 > **当前实现说明（2026-08-02）**：Web 主线已经扩展为 N 点标定，支持 `grid3x3`、`ring8`、`cross5`、`grid4x4`。本文前半保留 VM 九点原理作为背景；现场 OpenCV 操作以“本项目代码对应”“多层标定（Web）”和“Web 自动扫点流程”的 schema v2 规则为准。
 
@@ -198,7 +198,7 @@ VM 用这个值补偿相机位移：
 | 标定采集（Web） | `src/embodied_agent/gui/frontend/src/views/HomographyView.vue` | N 点标定页：形状选择、用途层、多层管理、anchor、自动扫点、人工复核与热更新 |
 | 标定数学 | `src/embodied_agent/vision/opencv/homography.py` | `HomographyModel`：单应矩阵求解、像素到世界坐标和角度变换，不负责存储 |
 | 标定目录 | `src/embodied_agent/calibration/homography_catalog.py` | `HomographyCatalog`：schema v2、作用域/用途、完整标定位姿、指纹、默认层与热更新 |
-| VM 通信 | `src/embodied_agent/vision/vm_client.py` | TCP 发命令、收结果 |
+| VM 通信 | `src/embodied_agent/vision/vm/client.py` | TCP 发命令、收结果 |
 | 视觉服务 | `src/embodied_agent/vision/service.py` | 缺用途默认层时抛 `CalibrationNotReadyError`，不跨用途回退 |
 | OpenCV 后端 | `src/embodied_agent/vision/opencv/backend.py` | 按 `(waypoint, purpose, layer)` 解算，校验观察位姿并补偿 XY 平移 |
 | 坐标转换 | VM 方案内「标定转换」模块 | 像素→世界坐标 |
@@ -246,10 +246,11 @@ Web N 点标定页（`/homography`）提供层列表管理。重投影误差 >3 
 
 1. **人工对齐（anchor 预备）**：用户用示教器把吸盘对准物块顶面中心，系统不参与；物块之后**全程不动**。
 2. **start**：`POST /api/calibration/homography/start` `{waypoint, purpose?, layer_name, color="RED", grid_step_mm=40, shape="grid3x3", force=false}`——不再有 height 参数；不移动机器人，会话进入 `anchor` 阶段。网格形状可选 `grid3x3`、`ring8`、`cross5`、`grid4x4`。
-3. **anchor**：`POST /api/calibration/homography/anchor`——GETPOSE 记录物块世界坐标 F（法兰位姿），`F.z` 即该层 `anchor_z`；臂自动 goto 观察位，进入 `sweep` 阶段。**有工具尖点 t̄ 时，anchor 写入的是杯尖（物块中心）XY 而非法兰 XY**：系统按锚点真实姿态把法兰 XY 补偿为杯尖 XY（`[R(A_anchor)·t̄]_xy`，见 `calibration/tool_tip.py`）；无 t̄ 时维持旧口径（issue #291）。建议先完成垂直度会话的尖点标定阶段，使地图基准以杯尖为基准。
-4. **sweep**：`POST /api/calibration/homography/sweep` `{index?}`——臂依当前形状逐点移动（以观察位为中心、同 Z 同姿态纯平移）→ 拍照 → `DetectionService` 检测 → 合成点对。N 点采集允许颜色档案空检后用 `UNION` 做一次受控颜色阈值兜底并标记 `color_profile=fallback`；这只属于颜色候选检出，不代表 Homography 层可以回退。失败点自动 `skipped`，可按 index 重扫；全部点处理后进入 `review`。
-5. **复核（review）**：`POST /api/calibration/homography/exclude` `{index}` 人工剔除误识别点（置 `skipped`），失败点可一键重扫。
-6. **finish**：≥4 个 confirmed 点对求解并发布 schema v2 层，保存完整 `calibration_pose` 并热更新识别后端。误差未超限的层自动成为当前作用域默认层；告警层默认不激活。
+3. **anchor**：`POST /api/calibration/homography/anchor`——GETPOSE 记录物块世界坐标 F（法兰位姿），`F.z` 即块顶接触高度；臂自动回观察位，进入 `tip` 相位。anchor 写入法兰 XY（相机模型世界系保持法兰读数约定，#648/ADR 0022 的锁 rz 已随 ADR 0023 推翻）。
+4. **tip（可选，issue #658 / ADR 0023）**：杯尖偏心双触——`tip_prepare {side}` 臂移到 anchor 点上方、观察位 rz ±45° 的 ΔR 校正姿态，示教器只降 z 轻触块顶中心后 `tip_confirm {side}` 记录；两侧齐即解算 w（守卫拒收报错并清空重触）。`tip_skip` 完成或跳过进入 `sweep`；跳过 = 偏心置零（吸盘基本同心时正确，明显偏心时抓取会带随 rz 旋转的偏移）。
+5. **sweep**：`POST /api/calibration/homography/sweep` `{index?}`——臂依当前形状逐点移动（以观察位为中心、同 Z 同姿态纯平移）→ 拍照 → `DetectionService` 检测 → 合成点对。N 点采集允许颜色档案空检后用 `UNION` 做一次受控颜色阈值兜底并标记 `color_profile=fallback`；这只属于颜色候选检出，不代表 Homography 层可以回退。失败点自动 `skipped`，可按 index 重扫；全部点处理后进入 `review`。
+6. **复核（review）**：`POST /api/calibration/homography/exclude` `{index}` 人工剔除误识别点（置 `skipped`），失败点可一键重扫。
+7. **finish**：≥4 个 confirmed 点对求解并发布 schema v2 层，保存完整 `calibration_pose` 并热更新识别后端。误差未超限的层自动成为当前作用域默认层；告警层默认不激活。
 
 会话进行中可点击“取消标定”。前端调用 `POST /api/calibration/homography/cancel` 并停止调度后续扫点；若机械臂正在执行当前单点动作，系统会等待该动作完成，再丢弃尚未发布的采集数据并释放机械臂操作租约。取消不会生成或覆盖标定层。
 

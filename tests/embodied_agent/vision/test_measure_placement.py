@@ -10,10 +10,13 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+from color_testkit import EN_RED, EN_YELLOW  # noqa: E402
+
 from embodied_agent.vision.models import VisionObject  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch  # noqa: E402
 from embodied_agent.vision.service import VisionService  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
+from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
 
 _POSE = RobotPose(x=0.0, y=0.0, z=0.2, qw=1.0)
 _EXPECTED = (0.40, 0.20)
@@ -25,15 +28,19 @@ class _ScriptedMeasureBackend(OpenCVDetectBackend):
     def __init__(self, frames: list[list[VisionObject]]):
         self._frames = list(frames)
         self.calls = 0
-        self.purposes: list[str | None] = []
+        self.planes: list[str | None] = []
 
-    async def detect_colors(self, colors, waypoint, capture_pose, *, purpose=None):
+    async def detect_colors(self, colors, waypoint, capture_pose, *, plane=None):
         self.calls += 1
-        self.purposes.append(purpose)
+        self.planes.append(plane)
         objects = self._frames.pop(0) if self._frames else []
         return {
             color: OpenCVDetectionBatch(
-                objects=objects, detections=[], image_path=f"/fake/frame{self.calls}.jpg", layer=None, purpose=purpose
+                # detections 与 objects 一一对齐（issue #673 生产接缝：落槽测量携带最近点像素）
+                objects=objects,
+                detections=[{"center_u": 0.0, "center_v": 0.0} for _ in objects],
+                image_path=f"/fake/frame{self.calls}.jpg",
+                plane=plane,
             )
             for color in colors
         }
@@ -41,10 +48,13 @@ class _ScriptedMeasureBackend(OpenCVDetectBackend):
     def place_anchor_z(self, waypoint: str):
         return 0.244
 
-    async def detect_with_evidence(self, color, waypoint, capture_pose, *, layer=None, purpose=None):
+    async def detect_with_evidence(self, color, waypoint, capture_pose, *, plane=None):
         objects = self._frames.pop(0) if self._frames else []
         return OpenCVDetectionBatch(
-            objects=objects, detections=[], image_path="/fake/evidence.jpg", layer=layer, purpose=purpose
+            objects=objects,
+            detections=[{"center_u": 0.0, "center_v": 0.0} for _ in objects],
+            image_path="/fake/evidence.jpg",
+            plane=plane,
         )
 
 
@@ -55,19 +65,17 @@ def _service(backend) -> VisionService:
 class TestMeasurePlacement:
     @pytest.mark.asyncio
     async def test_within_tolerance_returns_measurement(self):
-        from embodied_agent.calibration.homography_catalog import PURPOSE_TRAY_BLOCK_TOP
-
         obj = VisionObject(x=0.405, y=0.198, z=0.06, angle=12.5)
         backend = _ScriptedMeasureBackend([[obj]])
         result = await _service(backend).measure_placement(
-            "RED", _POSE, waypoint="target_area_obs", expected_xy=_EXPECTED
+            EN_RED, _POSE, waypoint=TARGET_AREA_OBS, expected_xy=_EXPECTED
         )
         assert result.failure is None
         assert result.measured is obj
         assert result.distance_m == pytest.approx(((0.005) ** 2 + (0.002) ** 2) ** 0.5)
         assert result.image_path == "/fake/frame1.jpg"
         assert backend.calls == 1  # 首帧即检出，不多拍
-        assert backend.purposes == [PURPOSE_TRAY_BLOCK_TOP]  # 块顶层用途（ADR 0006 零跨用途回退）
+        assert backend.planes == [None]  # 方块落槽测量逐检测估高（#590，无存档平面）
 
     @pytest.mark.asyncio
     async def test_nearest_of_multiple_candidates(self):
@@ -75,7 +83,7 @@ class TestMeasurePlacement:
         near = VisionObject(x=0.401, y=0.20, z=0.06, angle=1.0)
         backend = _ScriptedMeasureBackend([[far, near]])
         result = await _service(backend).measure_placement(
-            "RED", _POSE, waypoint="target_area_obs", expected_xy=_EXPECTED
+            EN_RED, _POSE, waypoint=TARGET_AREA_OBS, expected_xy=_EXPECTED
         )
         assert result.failure is None
         assert result.measured is near
@@ -85,7 +93,7 @@ class TestMeasurePlacement:
         obj = VisionObject(x=0.45, y=0.20, z=0.06, angle=0.0)  # 距期望 50mm > 20mm
         backend = _ScriptedMeasureBackend([[obj]])
         result = await _service(backend).measure_placement(
-            "RED", _POSE, waypoint="target_area_obs", expected_xy=_EXPECTED
+            EN_RED, _POSE, waypoint=TARGET_AREA_OBS, expected_xy=_EXPECTED
         )
         assert result.failure == "out_of_tolerance"
         assert result.measured is obj
@@ -97,7 +105,7 @@ class TestMeasurePlacement:
         obj = VisionObject(x=0.40, y=0.20, z=0.06, angle=0.0)
         backend = _ScriptedMeasureBackend([[], [obj]])
         result = await _service(backend).measure_placement(
-            "RED", _POSE, waypoint="target_area_obs", expected_xy=_EXPECTED
+            EN_RED, _POSE, waypoint=TARGET_AREA_OBS, expected_xy=_EXPECTED
         )
         assert result.failure is None
         assert result.measured is obj
@@ -107,7 +115,7 @@ class TestMeasurePlacement:
     async def test_both_frames_empty_is_not_detected(self):
         backend = _ScriptedMeasureBackend([[], []])
         result = await _service(backend).measure_placement(
-            "RED", _POSE, waypoint="target_area_obs", expected_xy=_EXPECTED
+            EN_RED, _POSE, waypoint=TARGET_AREA_OBS, expected_xy=_EXPECTED
         )
         assert result.failure == "not_detected"
         assert result.measured is None
@@ -120,15 +128,15 @@ class TestMeasurePlacement:
             async def detect(self, *args, **kwargs):
                 return []
 
-            def reload(self, waypoint):
+            def reload(self):
                 pass
 
-            def remove(self, waypoint):
+            def remove(self):
                 pass
 
         with pytest.raises(RuntimeError, match="OpenCV"):
             await _service(_VmOnlyBackend()).measure_placement(
-                "RED", _POSE, waypoint="target_area_obs", expected_xy=_EXPECTED
+                EN_RED, _POSE, waypoint=TARGET_AREA_OBS, expected_xy=_EXPECTED
             )
 
 
@@ -140,7 +148,7 @@ class TestConfirmPlacedOnMeasurement:
         obj = VisionObject(x=0.401, y=0.20, z=0.06, angle=0.0)
         backend = _ScriptedMeasureBackend([[obj]])
         ok = await _service(backend).confirm_placed(
-            "YELLOW", _POSE, waypoint="target_area_obs", block_color="RED", expected_xy=_EXPECTED
+            EN_YELLOW, _POSE, waypoint=TARGET_AREA_OBS, block_color=EN_RED, expected_xy=_EXPECTED
         )
         assert ok is True
 
@@ -149,7 +157,7 @@ class TestConfirmPlacedOnMeasurement:
         obj = VisionObject(x=0.50, y=0.20, z=0.06, angle=0.0)
         backend = _ScriptedMeasureBackend([[obj]])
         ok = await _service(backend).confirm_placed(
-            "YELLOW", _POSE, waypoint="target_area_obs", block_color="RED", expected_xy=_EXPECTED
+            EN_YELLOW, _POSE, waypoint=TARGET_AREA_OBS, block_color=EN_RED, expected_xy=_EXPECTED
         )
         assert ok is False
 
@@ -157,7 +165,7 @@ class TestConfirmPlacedOnMeasurement:
     async def test_both_frames_empty_fails(self):
         backend = _ScriptedMeasureBackend([[], []])
         ok = await _service(backend).confirm_placed(
-            "YELLOW", _POSE, waypoint="target_area_obs", block_color="RED", expected_xy=_EXPECTED
+            EN_YELLOW, _POSE, waypoint=TARGET_AREA_OBS, block_color=EN_RED, expected_xy=_EXPECTED
         )
         assert ok is False
         assert backend.calls == 2
@@ -172,7 +180,7 @@ class TestExcludeNear:
         far = VisionObject(x=0.40, y=0.40, z=0.0, angle=0.0)
         backend = _ScriptedMeasureBackend([[near, far]])
         svc = _service(backend)
-        result = await svc.find_tray_detailed("RED", _POSE, waypoint="target_area_obs", exclude_near=[(0.10, 0.10)])
+        result = await svc.find_tray_detailed(EN_RED, _POSE, waypoint=TARGET_AREA_OBS, exclude_near=[(0.10, 0.10)])
         # 证据路径把 VisionObject 包装为 TrayObject，按坐标断言
         excluded = [c for c in result.candidates if c.excluded]
         assert len(excluded) == 1
@@ -190,7 +198,7 @@ class TestExcludeNear:
         # 已放置位置 (0.10, 0.10) 与调用方额外排除点 (0.20, 0.20) 由调用方合并传入
         # （issue #311：视觉不再内部合并 world.placed_positions）
         result = await svc.find_tray_detailed(
-            "RED", _POSE, waypoint="target_area_obs", exclude_near=[(0.10, 0.10), (0.20, 0.20)]
+            EN_RED, _POSE, waypoint=TARGET_AREA_OBS, exclude_near=[(0.10, 0.10), (0.20, 0.20)]
         )
         assert result.selected.x == pytest.approx(0.40)
         assert sum(1 for c in result.candidates if c.excluded) == 2

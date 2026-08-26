@@ -12,9 +12,9 @@ import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from render_testkit import FakeJpegRenderer
 
 from simulator.config.mount import ToolheadMount
-from simulator.render.renderer import PinholeRenderer
 from simulator.web.app import STATIC_DIR, create_panel_app
 from simulator.world.entities import BlockColor, BlockState
 from simulator.world.layout import TRAY_DEFAULT_X, TRAY_DEFAULT_Y, default_world
@@ -24,7 +24,9 @@ from simulator.world.spring import SUCTION_REST_LENGTH
 @pytest.fixture
 def rig():
     world = default_world(seed=42)
-    app = create_panel_app(world, PinholeRenderer(seed=1))
+    # 渲染器注入假渲染器（只伪造浏览器 I/O，见 render_testkit）：本文件只测面板
+    # REST 契约，渲染内容语义由 tests/simulator/render/webgl/ 真实 WebGLRenderer 锁
+    app = create_panel_app(world, FakeJpegRenderer())
     return world, TestClient(app)
 
 
@@ -54,7 +56,7 @@ def test_frame_jpeg_returns_rendered_image(rig) -> None:
     assert response.content[:2] == b"\xff\xd8"  # JPEG magic
     decoded = cv2.imdecode(np.frombuffer(response.content, dtype=np.uint8), cv2.IMREAD_COLOR)
     assert decoded is not None
-    assert decoded.shape[:2] == (960, 1280)
+    assert decoded.shape[:2] == (2048, 3072)
 
 
 # ---------- 裁判模式：移动 ----------
@@ -183,7 +185,7 @@ def test_frame_renders_uploaded_card_texture(rig) -> None:
     assert response.content[:2] == b"\xff\xd8"
     decoded = cv2.imdecode(np.frombuffer(response.content, dtype=np.uint8), cv2.IMREAD_COLOR)
     assert decoded is not None
-    assert decoded.shape[:2] == (960, 1280)
+    assert decoded.shape[:2] == (2048, 3072)
 
 
 def test_card_image_empty_body_rejected(rig) -> None:
@@ -219,13 +221,16 @@ def test_reset_restores_default_layout_in_place(rig) -> None:
     client.post("/api/blocks/blue/move", json={"x": -0.22, "y": 0.12, "yaw": 0.9})
     client.post("/api/tray/move", json={"x": 0.0, "y": 0.1, "yaw": 0.4})
     client.post("/api/cards/1/image", content=_jpeg_bytes(), headers={"Content-Type": "image/jpeg"})
-    world.toolhead.light_on = True
+    # 灯态默认开（issue #763），关灯才是搅乱值——reset 应把它恢复回开
+    world.toolhead.light_on = False
 
     response = client.post("/api/reset")
     assert response.status_code == 200
 
     fresh = default_world()
     assert world.snapshot() == fresh.snapshot()
+    # 灯态随 reset 回默认开（评审 S2：显式锁「reset 恢复灯态」维度）
+    assert world.toolhead.light_on is True
     # 就地重置：世界与实体对象身份不变（引用注入不被打断）
     assert client.get("/api/snapshot").json() == fresh.snapshot()
     assert world.tray.x == pytest.approx(TRAY_DEFAULT_X)
@@ -263,47 +268,95 @@ def test_static_files_served(rig) -> None:
 
 
 def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
-    """面板内部视图端点 + 前端消费方式（issue #482 / #487）。
+    """面板内部视图端点 + 前端消费方式（issue #482 / #487 / #752）。
 
-    GET /api/panel/view 原样透出 SimWorld.panel_view()；前端 app.js 是纯渲染 + 事件
-    回传——渲染用视图 pose3d/geometry（引擎真值），不再自建平行世界模型：坐标换算
+    GET /api/panel/view 原样透出 SimWorld.panel_view()；前端是纯渲染 + 事件回传——
+    渲染消费视图 pose3d/geometry（引擎真值），不再自建平行世界模型：坐标换算
     （tableToBase/baseToTable）、z 启发式（吸嘴尖 tip_base 推导）、几何常量表已删除。
-    工具头绘制方向约定（issue #456 回归防护，ADR 0018）在重写后保留。
+    渲染统一（issue #752）后 3D 场景构建/摆位收敛到 scene/ 模块（面板与出图页
+    共用）；控制器分区（issue #872）后 app.js 收窄为启动装配（构建 scene → 建
+    PanelState → 逐件 init 控制器），事件监听 → 调纯逻辑 → 摆场景对象在
+    controllers/。
 
     issue #487 抽层后：拖拽纯逻辑（抓取偏移/#443 z 保持/submitLocal/冻结 epoch）在
-    独立模块 panel_logic.js，行为防护移交 node 单测（tests/simulator/panel_js/，
-    `node --test "tests/simulator/panel_js/*.test.mjs"`）；本测试只断言模块存在且被
-    app.js 消费，不断言纯逻辑内部文本（那会复刻脆性）。
+    独立模块 panel_logic.js，行为防护移交 node 单测（tests/simulator/panel_js/）；本
+    测试只断言模块存在且被前端（app.js / controllers/）消费，不断言纯逻辑内部文本
+    （那会复刻脆性）。
     """
     world, client = rig
     response = client.get("/api/panel/view")
     assert response.status_code == 200
-    # issue #457：会话态场景锁由 app 层附加到视图载荷（不放 world 层 panel_view），
-    # 其余载荷与 SimWorld.panel_view() 逐字一致
+    # issue #457：会话态场景锁由 app 层附加到视图载荷（不放 world 层 panel_view）；
+    # #795 双光源模型：环境光档/腕部光开关由 app 层附加 lighting/wrist_light 字段
+    # （渲染器实例属性）；#752 PR-3：表面材质映射同例附加 materials 字段。四个 app
+    # 层附加字段 pop 后，其余载荷与 panel_view() 逐字一致
     assert response.json()["scene_locked"] is False
+    assert response.json()["lighting"] is None  # FakeJpegRenderer 无光影能力 → null
+    assert response.json()["wrist_light"] is None  # FakeJpegRenderer 无腕部光能力 → null
+    assert response.json()["materials"] is None  # FakeJpegRenderer 无材质能力 → null
     view = dict(response.json())
     view.pop("scene_locked")
+    view.pop("lighting")
+    view.pop("wrist_light")
+    view.pop("materials")
     assert view == world.panel_view()
 
+    # 数据源 = sim 内部视图端点（轮询）：轮询/视图 → 面板 UI 更新在
+    # controllers/observers.js（渲染消费视图载荷，geometry 取自首帧视图）
+    observers_source = (STATIC_DIR / "controllers" / "observers.js").read_text(encoding="utf-8")
+    assert '"/api/panel/view"' in observers_source
+    # 渲染统一（issue #752）：app.js 消费 scene/ 场景模块（构建/摆位迁出本地实现）
     source = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
-    # 数据源 = sim 内部视图端点（轮询），渲染消费视图载荷（geometry 取自首帧视图）
-    assert '"/api/panel/view"' in source
-    assert "buildScene(initial.geometry)" in source
-    # 方块/托盘用基系 3D 位姿（pose3d 含真实 z 与翻倒四元数，three.js 直接可用）
-    assert "block.pose3d" in source
-    assert "view.tray.pose3d" in source
-    # 工具头绘制方向约定保留（issue #456 回归防护，ADR 0018）：吸盘几何由视图
-    # suction 段（安装点 + 轴向量 × 长度）驱动，相机盒按视图 camera 偏移摆放
-    assert "局部 +Z = 基系下方" in source
-    assert "view.toolhead.suction" in source
-    assert "addScaledVector(axis, suction.rest_length" in source
-    assert "cameraBox.position.set(cam.dx, cam.dy, cam.dz)" in source
-    # 纯逻辑分层（issue #487）：纯逻辑模块存在且被 app.js 相对路径 import 消费
+    assert 'from "./scene/index.js"' in source
+    # 任务卡贴图（refreshCardTexture）由 controllers/drag_select 消费（随机重置/
+    # 载入布局后随场景刷新）
+    drag_select_source = (STATIC_DIR / "controllers" / "drag_select.js").read_text(encoding="utf-8")
+    assert 'from "../scene/card_texture.js"' in drag_select_source
+    # 工具头绘制方向约定保留在 scene 模块（issue #456 回归防护，ADR 0018）：吸盘
+    # 几何由视图 suction 段（安装点 + 轴向量 × 长度）驱动，相机盒按视图 camera 偏移。
+    # scene/ 分层（issue #752）：几何构建在 entities.js（方向约定注释随构建处），
+    # 摆位在 index.js（addScaledVector/cameraBox 摆放），断言覆盖两文件拼接源
+    scene_source = "\n".join(
+        (STATIC_DIR / "scene" / name).read_text(encoding="utf-8") for name in ("index.js", "entities.js")
+    )
+    assert "局部 +Z = 基系下方" in scene_source
+    assert "view.toolhead.suction" in scene_source
+    assert "addScaledVector(axis, suction.rest_length" in scene_source
+    assert "cameraBox.position.set(cam.dx, cam.dy, cam.dz)" in scene_source
+    # 纯逻辑分层（issue #487）：纯逻辑模块存在且被 controllers/ 相对路径 import 消费
     assert (STATIC_DIR / "panel_logic.js").is_file()
-    assert 'from "./panel_logic.js"' in source
-    # 平行世界模型已删除：无坐标换算函数/几何常量表/z 启发式/手写四元数转欧拉
-    assert "tableToBase" not in source
-    assert "baseToTable" not in source
-    assert "TRAY_BOARD_HALF_X" not in source
-    assert "tip_base" not in source
-    assert "quaternionToRpyDeg" not in source
+    controllers_source = "\n".join(
+        (STATIC_DIR / "controllers" / name).read_text(encoding="utf-8")
+        for name in (
+            "observers.js",
+            "drag_select.js",
+            "arm_panel.js",
+            "mount_panel.js",
+            "render_controls.js",
+            "panel_actions.js",
+            "layout_panel.js",
+        )
+    )
+    assert 'from "../panel_logic.js"' in controllers_source
+    # 平行世界模型已删除（app.js + panel_state.js + controllers/ 全拼接源）：无坐标
+    # 换算函数/几何常量表/z 启发式/手写四元数转欧拉——换算唯一在 panel_logic.js 纯逻辑
+    # （node 单测覆盖），本断言仍为真、仍锁不变量
+    frontend_source = "\n".join(
+        (STATIC_DIR / name).read_text(encoding="utf-8")
+        for name in (
+            "app.js",
+            "panel_state.js",
+            "controllers/observers.js",
+            "controllers/drag_select.js",
+            "controllers/arm_panel.js",
+            "controllers/mount_panel.js",
+            "controllers/render_controls.js",
+            "controllers/panel_actions.js",
+            "controllers/layout_panel.js",
+        )
+    )
+    assert "tableToBase" not in frontend_source
+    assert "baseToTable" not in frontend_source
+    assert "TRAY_BOARD_HALF_X" not in frontend_source
+    assert "tip_base" not in frontend_source
+    assert "quaternionToRpyDeg" not in frontend_source
