@@ -5,10 +5,10 @@ CRLF 变体）：每条请求一行以 CRLF 结尾，响应一行以 CRLF 结尾
 
 命令集（对齐真机协议 V2.0，见 docs/VisionMaster_TCP视觉接口协议.md）：
 
-- ``CAPTURE``：调 ``SceneRenderer.render_jpeg(world)`` 按**当前法兰位姿**渲染
-  一帧，以 ``capture_filename()`` 真机命名（00_YYYYMMDDhhmmssXXXX.jpeg）写入
-  image_dir，回 ``SUCCESS;0;CAPTURE;``。目录管理对齐真机：只保留最新
-  ``max_images``（默认 50）张，超出删最旧。
+- ``CAPTURE``：调 ``CaptureService.render_jpeg``（快照由服务内深模块原子组装，
+  按当前法兰位姿渲染一帧，#923/ADR 0025）以 ``capture_filename()`` 真机命名
+  （00_YYYYMMDDhhmmssXXXX.jpeg）写入 image_dir，回 ``SUCCESS;0;CAPTURE;``。
+  目录管理对齐真机：只保留最新 ``max_images``（默认 50）张，超出删最旧。
 - ``PING``：真机没有 PING 命令，按协议 4.3 回 ``ERROR;0;PING;``——VmClient
   探活约定"收到非空响应即在线"，ERROR 回执即为探活成功。
 - 其他命令（含 RED/GREEN 等颜色检测命令）一律 ``ERROR;0;<CMD>;``：视觉只走
@@ -23,7 +23,8 @@ issue #752 修正）——WebGL 渲染的 `render_jpeg` 是阻塞等待 headless
 若在事件循环线程直接调用，事件循环被阻塞、面板无法响应浏览器，出图页任务卡
 fetch 挂起 → 整帧超时。to_thread 让事件循环保持可调度（与面板 /api/frame.jpeg
 的 to_thread 同一模式）。协议语义不变：CAPTURE 仍是同步一问一答，渲染期间其他
-客户端的响应最多晚一帧（与真机拍照阻塞一致）。
+客户端的响应最多晚一帧（与真机拍照阻塞一致）。本服务是薄 TCP adapter：不构造
+快照、相机或 renderer（渲染编排归注入的 CaptureService，#923）。
 
 与 tools/vm_smoke_server 的差异：那是离线联调替身（图池轮换出旧图）；本服务
 出的是当前世界状态的真渲染图，是 sim 分支端到端联调的视觉源头。
@@ -36,8 +37,8 @@ import logging
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from simulator.render.renderer import SceneRenderer, capture_filename
-from simulator.world.world import SimWorld
+from simulator.render.capture import CaptureService
+from simulator.render.renderer import capture_filename
 
 logger = logging.getLogger(__name__)
 
@@ -68,8 +69,7 @@ class SimVisionTcpServer:
 
     def __init__(
         self,
-        world: SimWorld,
-        renderer: SceneRenderer,
+        capture: CaptureService,
         image_dir: str | Path,
         host: str = "0.0.0.0",
         port: int = 8000,
@@ -79,8 +79,7 @@ class SimVisionTcpServer:
     ) -> None:
         if max_images < 1:
             raise ValueError(f"max_images 必须为正: {max_images}")
-        self._world = world
-        self._renderer = renderer
+        self._capture_service = capture
         self._image_dir = Path(image_dir)
         self._host = host
         self._port = port
@@ -159,7 +158,7 @@ class SimVisionTcpServer:
         """
         if self._capture_fail:
             return "FAILED;0;CAPTURE;\r\n"
-        jpeg = await asyncio.to_thread(self._renderer.render_jpeg, self._world)
+        jpeg = await asyncio.to_thread(self._capture_service.render_jpeg)
         path = self._write_image(jpeg)
         logger.debug("CAPTURE -> %s", path)
         return "SUCCESS;0;CAPTURE;\r\n"
@@ -185,8 +184,7 @@ class SimVisionTcpServer:
 
 
 def create_vision_server(
-    world: SimWorld,
-    renderer: SceneRenderer,
+    capture: CaptureService,
     image_dir: str | Path,
     host: str,
     port: int,
@@ -194,9 +192,10 @@ def create_vision_server(
     *,
     max_images: int = MAX_CAPTURE_IMAGES,
 ) -> SimVisionTcpServer:
-    """构造仿真视觉 TCP 服务端。世界与渲染器由调用方构造注入（本服务不建默认世界）。
+    """构造仿真视觉 TCP 服务端。CAPTURE 出图服务（CaptureService）由调用方构造
+    注入（本服务不建世界/相机/renderer，#923 薄 adapter）。
 
     capture_fail：故障注入，True 时 CAPTURE 不写图、回 FAILED（对齐冒烟服务）。
     max_images：image_dir 保存上限（默认 50，对齐真机），超出删最旧。
     """
-    return SimVisionTcpServer(world, renderer, image_dir, host, port, capture_fail, max_images=max_images)
+    return SimVisionTcpServer(capture, image_dir, host, port, capture_fail, max_images=max_images)

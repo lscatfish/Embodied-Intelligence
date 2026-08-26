@@ -87,9 +87,11 @@ export function createScene(container, { width, height, interactive }) {
   }
   scene.add(baseGroup);
 
-  // 光照（#795 双光源模型）：环境光层挂基系根组、基系坐标，两宿主同一组参数；
-  // 环境档预设表唯一数据源在 lights.js（初始 = default 标准顶光）。腕部光层在
-  // 实体首帧构建后挂工具头相机盒（applyView 内 attachWristLight）
+  // 光照骨架（#795 双光源模型 + #923 参数推入）：环境光层挂基系根组、基系坐标，
+  // 两宿主同一组定义；参数（预设/阴影）经 applyLighting 由载荷/视图推入（不再有
+  // JS 常量表）。腕部光层在实体首帧构建后挂工具头相机盒（applyView 内
+  // attachWristLight，参数同样由载荷推入——scene.wristLightDef 由调用方在首帧
+  // applyView 之前设置）
   const lights = createLights(baseGroup);
 
   return { renderer: glRenderer, scene, camera, controls, baseGroup, camRig, entities: null, lights };
@@ -106,9 +108,10 @@ export function createScene(container, { width, height, interactive }) {
 export function applyView(scene, view) {
   if (!scene.entities) {
     scene.entities = buildEntities(view.geometry, scene.baseGroup);
-    // 腕部光（#795）：挂工具头相机盒（随法兰动、沿光轴朝下）——相机盒首帧才存在，
-    // 故挂载在实体构建点；此后灯随相机盒每帧摆位自动移动，无需逐帧重摆
-    attachWristLight(scene.lights, scene.entities.cameraBox);
+    // 腕部光（#795 + #923 参数推入）：挂工具头相机盒（随法兰动、沿光轴朝下）——
+    // 相机盒首帧才存在，故挂载在实体构建点；腕部光参数定义由调用方在首帧前写入
+    // scene.wristLightDef（出图页 = payload.wrist，面板页 = 视图载荷 lighting.wrist）
+    attachWristLight(scene.lights, scene.entities.cameraBox, scene.wristLight);
     // 托盘打印纹 decal（拟真渲染）：槽位同心方环，版式由首帧视图的槽位局部坐标
     // 定格（槽位相对托盘几何固定，世界模型里槽偏不可变）
     scene.entities.trayPrintDecal = buildTrayPrintDecal(THREE, view, view.geometry, scene.entities.trayGroup);
@@ -207,22 +210,20 @@ export async function renderCapture(scene, payload) {
   camera.matrixAutoUpdate = false;
   camera.matrixWorldNeedsUpdate = true; // 强制级联重算 matrixWorld / matrixWorldInverse
 
-  // 摆位（首次同时按 view.geometry 建实体）
+  // 摆位（首次同时按 view.geometry 建实体；腕部光参数定义须先入 scene，首帧
+  // attachWristLight 消费）
+  scene.wristLight = payload.wrist;
   applyView(scene, payload.view);
 
-  // 环境光档（#795 双光源模型）：载荷带 lighting 预设 id 时切环境光层（缺省保持
-  // 当前档）；预设表唯一数据源 lights.js，未知 id 抛错（不静默回落）
-  if (payload.lighting) applyLighting(scene.lights, payload.lighting);
+  // 光照（#923：载荷恒带完整定义，幂等全量应用）：环境光层 = active 预设 + 阴影
+  // 贴图参数（applyLighting）；腕部光层开关 = payload.wrist_light（DO_00 协议为
+  // 源，真值 world.toolhead.light_on），须在 applyView 之后（首帧才挂上相机盒）
+  applyLighting(scene.lights, payload.lighting);
+  applyWristLight(scene.lights, payload.wrist_light);
 
-  // 腕部光层（#795：DO_00 协议为源，与环境光档正交）：载荷带 wrist_light 布尔时
-  // 切腕部光开关，绝不动环境层；须在 applyView 之后（腕部光首帧才挂上相机盒）
-  if (payload.wrist_light !== null && payload.wrist_light !== undefined) {
-    applyWristLight(scene.lights, payload.wrist_light);
-  }
-
-  // 表面材质（#752 PR-3）：载荷带 materials 映射时对桌面/托盘板换材质（缺省保持
-  // 当前材质）；档案唯一数据源 simulator_materials/（静态路由 fetch + 缓存），
-  // 坏档案/未知 surface 抛错（不静默回落）。须在 applyView 之后——实体首帧才构建
+  // 表面材质（#923：载荷带 {surface: 完整档案}，Python 已校验并推入完整定义，
+  // 无运行时 fetch）；坏通道（归属错配等防御性拒绝）抛错（不静默回落）。
+  // 须在 applyView 之后——实体首帧才构建
   if (payload.materials) await applyMaterials(scene.entities, payload.materials, THREE);
 
   // 任务卡贴图：出图页每次渲染前刷新（同源面板 API 最新上传图，失败回落占位卡）

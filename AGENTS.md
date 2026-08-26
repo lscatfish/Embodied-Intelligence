@@ -90,7 +90,7 @@ git config core.hooksPath .githooks
 | `.githooks/` | 随仓库提交的 git hooks：`post-checkout`（LFS 集成 + worktree 自动建代码图谱索引）、`pre-push`（LFS 集成）、`worktree-remove.sh`（删树并清理索引，建议 alias `git wrm <路径>`） |
 | `assets/` | 预合成语音素材（`speech/*.wav`） |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案），仅主线无法运行时考虑 |
-| `simulator.yaml` | 仿真器工具头安装参数（相机偏移/倾角/畸变系数、吸盘下垂/倾角/静止长度，ADR 0018）、`lighting:` 环境光档预设 id、`materials:` 材质激活名；仅仿真器消费，与真机 `.env` 零关系，缺失取内置默认 |
+| `simulator.yaml` | 仿真器配置：工具头安装参数（相机偏移/倾角/畸变系数、吸盘下垂/倾角/静止长度，ADR 0018）、`lighting:` 光照完整定义（预设表/腕部光/阴影/PT 参数唯一真相源，ADR 0025）、`materials:` 材质激活名、`render:` 渲染后端（backend/webgl/optix 新 schema）；仅仿真器消费，与真机 `.env` 零关系，缺失取内置默认 |
 | `simulator_materials/` | 仿真材质档案（glTF metallic-roughness JSON），JS 经 `/materials/` 静态路由消费（目录即档案唯一数据源） |
 | `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（音频桥接）+ `linux/speech_dist/`（盒子端推理）+ `remote_deploy.py`（一键 SSH 部署）；改 `speech/` 必须同步对应部署包 |
 | `docs/` | 文档：`design/`、`devlog/`（按月归档）、`agents/`、`adr/`、协议/环境/调试指南；`THIRD_PARTY_LICENSES.md` 第三方许可清单（改 LICENSE 或增删依赖须同步） |

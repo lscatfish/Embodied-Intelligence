@@ -79,12 +79,12 @@ def register_scene_routes(router: APIRouter, ctx: PanelContext) -> None:
 
     @router.get("/api/frame.jpeg")
     async def get_frame() -> Response:
-        """腕部相机实时画面（渲染器按当前法兰位姿出 JPEG）。
+        """腕部相机实时画面（面板预览出图服务按当前法兰位姿出 JPEG，#923）。
 
         渲染放线程池（issue #642）：软渲染一帧耗时随分辨率走数百毫秒，
         同步调用会把视图轮询/点动/TCP 全堵在同一事件循环上。
         """
-        jpeg = await asyncio.to_thread(ctx.renderer.render_jpeg, ctx.world)
+        jpeg = await asyncio.to_thread(ctx.preview_capture.render_jpeg)
         return Response(content=jpeg, media_type="image/jpeg")
 
     # ---------- 裁判模式 ----------

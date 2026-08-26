@@ -12,7 +12,7 @@ import math
 
 import pytest
 from fastapi.testclient import TestClient
-from render_testkit import FakeJpegRenderer
+from render_testkit import make_capture_service
 
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
 from simulator.web.app import create_panel_app
@@ -37,7 +37,7 @@ def _descend_to(world, x: float, y: float, z: float) -> None:
 @pytest.fixture
 def rig():
     world = default_world(seed=42)
-    app = create_panel_app(world, FakeJpegRenderer())
+    app = create_panel_app(world, make_capture_service(world))
     return world, TestClient(app)
 
 

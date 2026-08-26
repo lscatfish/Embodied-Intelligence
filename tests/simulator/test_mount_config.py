@@ -10,16 +10,20 @@ import yaml
 from render_testkit import webgl_available
 
 from simulator.config.mount import (
-    DEFAULT_LIGHTING_PRESET,
+    DEFAULT_LIGHTING,
+    DEFAULT_LIGHTING_ACTIVE,
     DEFAULT_MATERIALS,
+    DEFAULT_OPTIX_PROFILE,
     DEFAULT_PT_SAMPLES,
+    DEFAULT_RENDER_BACKEND,
     DEFAULT_RENDER_ENGINE,
     CollisionLimits,
     RenderConfig,
     ToolheadMount,
+    WebGLRenderConfig,
     load_camera_distortion,
     load_collision_limits,
-    load_lighting_preset,
+    load_lighting_config,
     load_materials,
     load_render_config,
     load_toolhead_mount,
@@ -283,90 +287,165 @@ def test_save_camera_distortion_rejects_wrong_length(tmp_path) -> None:
         save_camera_distortion((0.1, 0.2), tmp_path / "simulator.yaml")
 
 
-# ---------- 环境光档预设（lighting 节，#795 双光源模型） ----------
+# ---------- 光照定义（lighting 节，#923 / ADR 0025） ----------
 #
-# 语义：preset 表唯一数据源在 JS 侧 lights.js（LIGHTING_PRESETS），Python 只做
-# 「非空字符串」级别校验（不复制清单）；非空字符串（即使当前不在预设表）一律
-# 放行——合法性由 JS 在出图时校验（未知 id 在下次出图时抛 SimulatorError）。
+# 语义：`lighting` 节是环境光/腕部光/阴影/PT 光参数唯一真相源（原 JS 常量表退役）；
+# presets 空表/缺失取内置默认（非空全量替换、逐键完整校验）；active 必须能在最终
+# 预设表内解析（未知 id 启动即抛错——Python 持有完整预设表）。
 
 
-def test_lighting_preset_missing_file_returns_default(tmp_path) -> None:
-    """文件缺失 → 内置默认 default（标准顶光）。"""
-    assert load_lighting_preset(tmp_path / "simulator.yaml") == DEFAULT_LIGHTING_PRESET
+def test_lighting_config_missing_file_returns_defaults(tmp_path) -> None:
+    """文件缺失 → 内置默认定义（原 JS 常量表原值搬迁）+ active default。"""
+    config = load_lighting_config(tmp_path / "simulator.yaml")
+    assert config.active == DEFAULT_LIGHTING_ACTIVE
+    assert config.definition == DEFAULT_LIGHTING
+    assert set(config.definition.presets) == {"default", "dim", "ambient_only"}
 
 
-def test_lighting_preset_section_missing_returns_default(tmp_path) -> None:
-    """有文件但无 lighting 节 → 默认 default。"""
-    path = tmp_path / "simulator.yaml"
-    path.write_text("camera:\n  dx: 0.08\n", encoding="utf-8")
-    assert load_lighting_preset(path) == DEFAULT_LIGHTING_PRESET
-
-
-def test_lighting_preset_key_missing_returns_default(tmp_path) -> None:
-    """有 lighting 节但无 preset 键 → 默认 default。"""
+def test_lighting_config_empty_section_returns_defaults(tmp_path) -> None:
+    """有 lighting 节但子键全缺省 → 内置默认定义。"""
     path = tmp_path / "simulator.yaml"
     path.write_text("lighting:\n", encoding="utf-8")
-    assert load_lighting_preset(path) == DEFAULT_LIGHTING_PRESET
+    assert load_lighting_config(path) == load_lighting_config(tmp_path / "none.yaml")
 
 
-def test_lighting_preset_loaded(tmp_path) -> None:
-    """lighting.preset 合法非空字符串 → 原样返回（如 dim 压暗档）。"""
+def test_lighting_config_empty_presets_table_uses_builtin(tmp_path) -> None:
+    """presets 空映射 → 内置默认预设表（换表 = 删键，不是空表）。"""
     path = tmp_path / "simulator.yaml"
-    path.write_text("lighting:\n  preset: dim\n", encoding="utf-8")
-    assert load_lighting_preset(path) == "dim"
+    path.write_text("lighting:\n  presets: {}\n", encoding="utf-8")
+    assert load_lighting_config(path).definition.presets == DEFAULT_LIGHTING.presets
 
 
-def test_lighting_preset_tolerates_other_sections(tmp_path) -> None:
-    """lighting 与 camera/collision 同文件加载互不干扰（同一顶层白名单）。"""
+def test_lighting_config_full_replacement_of_presets(tmp_path) -> None:
+    """presets 非空 → 全量替换（不与内置表合并），active 引用新表内档位成功。"""
     path = tmp_path / "simulator.yaml"
     path.write_text(
-        "lighting:\n  preset: ambient_only\ncamera:\n  dx: 0.08\ncollision:\n  max_penetration: 0.003\n",
+        "lighting:\n"
+        "  active: night\n"
+        "  presets:\n"
+        "    night:\n"
+        '      ambient: { color: "0x101418", intensity: 0.05 }\n'
+        '      sun: { color: "0xffffff", intensity: 0.0, position: [0.9, -0.9, 1.5], target: [-0.2, 0.0, 0.0], cast_shadow: false }\n',
         encoding="utf-8",
     )
-    assert load_lighting_preset(path) == "ambient_only"
-    assert load_toolhead_mount(path) == ToolheadMount(camera_dx=0.08)
+    config = load_lighting_config(path)
+    assert set(config.definition.presets) == {"night"}  # 全量替换（内置三档不在表内）
+    assert config.active == "night"
+    assert config.definition.presets["night"].ambient.intensity == pytest.approx(0.05)
 
 
-def test_lighting_preset_rejects_non_string(tmp_path) -> None:
-    """preset 非字符串（数字/bool）→ SimulatorError（bool 是 int 子类，显式拒绝）。"""
-    for bad in ("preset: 123", "preset: true"):
-        path = tmp_path / "simulator.yaml"
-        path.write_text(f"lighting:\n  {bad}\n", encoding="utf-8")
-        with pytest.raises(SimulatorError, match="preset"):
-            load_lighting_preset(path)
-
-
-def test_lighting_preset_rejects_empty_string(tmp_path) -> None:
-    """preset 空串/纯空白 → SimulatorError（不静默回落默认）。"""
-    for bad in ('preset: ""', "preset: '   '"):
-        path = tmp_path / "simulator.yaml"
-        path.write_text(f"lighting:\n  {bad}\n", encoding="utf-8")
-        with pytest.raises(SimulatorError, match="preset"):
-            load_lighting_preset(path)
-
-
-def test_lighting_preset_unknown_key_raises(tmp_path) -> None:
-    """lighting 节存在未知键 → SimulatorError（白名单校验，与其余节同纪律）。"""
+def test_lighting_config_active_unknown_preset_raises(tmp_path) -> None:
+    """active 引用的预设不在表内 → SimulatorError（预设引用校验，#923：不再放行等
+    JS 出图报错）。"""
     path = tmp_path / "simulator.yaml"
-    path.write_text("lighting:\n  preset: dim\n  bogus: 1.0\n", encoding="utf-8")
-    with pytest.raises(SimulatorError, match="bogus"):
-        load_lighting_preset(path)
+    path.write_text("lighting:\n  active: morning\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="morning"):
+        load_lighting_config(path)
 
 
-def test_lighting_preset_section_not_mapping_raises(tmp_path) -> None:
+def test_lighting_config_active_non_string_or_empty_raises(tmp_path) -> None:
+    """active 非字符串/空串/纯空白 → SimulatorError（不静默回落默认）。"""
+    for bad in ("active: 123", "active: true", 'active: ""', "active: '   '"):
+        path = tmp_path / "simulator.yaml"
+        path.write_text(f"lighting:\n  {bad}\n", encoding="utf-8")
+        with pytest.raises(SimulatorError, match="active"):
+            load_lighting_config(path)
+
+
+def test_lighting_config_unknown_key_raises(tmp_path) -> None:
+    """lighting 节存在未知子键 → SimulatorError（白名单 active/presets/wrist/shadow/pathtrace）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("lighting:\n  preset: dim\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="preset"):
+        load_lighting_config(path)
+
+
+def test_lighting_config_section_not_mapping_raises(tmp_path) -> None:
     """lighting 节不是键值映射（标量/列表）→ SimulatorError。"""
     for bad in ("lighting: dim", "lighting:\n  - a\n  - b\n"):
         path = tmp_path / "simulator.yaml"
         path.write_text(bad, encoding="utf-8")
         with pytest.raises(SimulatorError, match="lighting"):
-            load_lighting_preset(path)
+            load_lighting_config(path)
 
 
-def test_lighting_preset_allows_unknown_preset_value(tmp_path) -> None:
-    """未知但非空字符串的预设 id 放行（Python 不复制清单，合法性由 JS 出图时校验）。"""
+def test_lighting_config_preset_validation(tmp_path) -> None:
+    """预设逐键完整校验：颜色格式 / 数值类型（bool 拒绝）/ 3 元向量 / cast_shadow
+    bool / 缺键——坏档案当场抛错（不静默回落）。"""
+    cases = [
+        # 颜色非 "0xRRGGBB" 字符串
+        'presets:\n  p1:\n    ambient: { color: "red", intensity: 0.5 }\n'
+        '    sun: { color: "0xffffff", intensity: 1.0, position: [0, 0, 1], target: [0, 0, 0], cast_shadow: true }\n',
+        # intensity bool（bool 是 int 子类，显式拒绝）
+        'presets:\n  p1:\n    ambient: { color: "0xffffff", intensity: true }\n'
+        '    sun: { color: "0xffffff", intensity: 1.0, position: [0, 0, 1], target: [0, 0, 0], cast_shadow: true }\n',
+        # position 非 3 元
+        'presets:\n  p1:\n    ambient: { color: "0xffffff", intensity: 0.5 }\n'
+        '    sun: { color: "0xffffff", intensity: 1.0, position: [0, 1], target: [0, 0, 0], cast_shadow: true }\n',
+        # cast_shadow 非 bool
+        'presets:\n  p1:\n    ambient: { color: "0xffffff", intensity: 0.5 }\n'
+        '    sun: { color: "0xffffff", intensity: 1.0, position: [0, 0, 1], target: [0, 0, 0], cast_shadow: 1 }\n',
+        # 缺 sun 键
+        'presets:\n  p1:\n    ambient: { color: "0xffffff", intensity: 0.5 }\n',
+    ]
+    for case in cases:
+        path = tmp_path / "simulator.yaml"
+        path.write_text(f"lighting:\n{case}", encoding="utf-8")
+        with pytest.raises(SimulatorError):
+            load_lighting_config(path)
+
+
+def test_lighting_config_wrist_shadow_pathtrace_validation(tmp_path) -> None:
+    """wrist/shadow/pathtrace 子节：出现即全量校验（未知键/类型错/bool 伪装整数拒绝）。"""
+    bad_cases = [
+        'wrist: { color: "0xfff2e0", intensity: 0.8, angle: 0.6, penumbra: 0.4, distance: 0.0, decay: 2.0, cast_shadow: true, shadow: { map_size: 1024, near: 0.05, far: 2.0, bias: -0.0003, normal_bias: 0.005 }, bogus: 1 }',
+        "shadow: { map_size: 2048, bound: 0.9, near: 0.2, far: 3.5, bias: -0.0003, normal_bias: 0.005, bogus: 1 }",
+        "pathtrace: { key_light_size: 0.5, env_intensity_scale: 0.65, key_intensity_scale: 6.5, bogus: 1 }",
+        "shadow: { map_size: true, bound: 0.9, near: 0.2, far: 3.5, bias: -0.0003, normal_bias: 0.005 }",
+    ]
+    for case in bad_cases:
+        path = tmp_path / "simulator.yaml"
+        path.write_text(f"lighting:\n  {case}\n", encoding="utf-8")
+        with pytest.raises(SimulatorError):
+            load_lighting_config(path)
+
+
+def test_lighting_config_custom_wrist_shadow_pathtrace(tmp_path) -> None:
+    """wrist/shadow/pathtrace 自定义值全量读出（缺省键省略取内置默认的定义其余部分）。"""
     path = tmp_path / "simulator.yaml"
-    path.write_text("lighting:\n  preset: morning\n", encoding="utf-8")
-    assert load_lighting_preset(path) == "morning"
+    path.write_text(
+        "lighting:\n"
+        "  shadow: { map_size: 1024, bound: 1.2, near: 0.1, far: 4.0, bias: -0.0005, normal_bias: 0.01 }\n"
+        "  pathtrace: { key_light_size: 0.8, env_intensity_scale: 0.5, key_intensity_scale: 5.0 }\n",
+        encoding="utf-8",
+    )
+    config = load_lighting_config(path)
+    assert config.definition.shadow.map_size == 1024
+    assert config.definition.shadow.bound == pytest.approx(1.2)
+    assert config.definition.pathtrace.key_light_size == pytest.approx(0.8)
+    # 未自定义的 wrist 取内置默认
+    assert config.definition.wrist == DEFAULT_LIGHTING.wrist
+
+
+def test_lighting_config_tolerates_other_sections(tmp_path) -> None:
+    """lighting 与 camera/collision 同文件加载互不干扰（同一顶层白名单）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text(
+        "lighting:\n  active: ambient_only\ncamera:\n  dx: 0.08\ncollision:\n  max_penetration: 0.003\n",
+        encoding="utf-8",
+    )
+    assert load_lighting_config(path).active == "ambient_only"
+    assert load_toolhead_mount(path) == ToolheadMount(camera_dx=0.08)
+
+
+def test_lighting_definition_payload_shape() -> None:
+    """LightingDefinition.payload：snake_case 键与 yaml 一致（JS 消费契约）。"""
+    payload = DEFAULT_LIGHTING.payload()
+    assert set(payload) == {"presets", "wrist", "shadow", "pathtrace"}
+    assert payload["presets"]["default"]["sun"]["cast_shadow"] is True
+    assert payload["wrist"]["shadow"]["map_size"] == 1024
+    assert payload["shadow"]["bound"] == pytest.approx(0.9)
+    assert payload["pathtrace"]["env_intensity_scale"] == pytest.approx(0.65)
 
 
 # ---------- 表面材质激活名（materials 节，issue #742 / #752 PR-3） ----------
@@ -407,11 +486,11 @@ def test_materials_tolerates_other_sections(tmp_path) -> None:
     """materials 与 lighting/camera 同文件加载互不干扰（同一顶层白名单）。"""
     path = tmp_path / "simulator.yaml"
     path.write_text(
-        "materials:\n  table: white_paper\nlighting:\n  preset: dim\ncamera:\n  dx: 0.08\n",
+        "materials:\n  table: white_paper\nlighting:\n  active: dim\ncamera:\n  dx: 0.08\n",
         encoding="utf-8",
     )
     assert load_materials(path)["table"] == "white_paper"
-    assert load_lighting_preset(path) == "dim"
+    assert load_lighting_config(path).active == "dim"
     assert load_toolhead_mount(path) == ToolheadMount(camera_dx=0.08)
 
 
@@ -457,14 +536,17 @@ def test_materials_allows_unknown_profile_name(tmp_path) -> None:
     assert load_materials(path)["table"] == "custom_material"
 
 
-# ---------- 出图渲染配置（render 节，拟真渲染 2026-08-24） ----------
+# ---------- 渲染后端配置（render 节，#923 / ADR 0025 新 schema） ----------
 
 
 def test_render_config_missing_file_returns_default(tmp_path) -> None:
-    """文件缺失 → 内置默认（pathtrace 引擎 + 默认采样数）。"""
+    """文件缺失 → 内置默认（webgl 后端 + pathtrace 引擎 + 默认采样数 + quality 档）。"""
     config = load_render_config(tmp_path / "simulator.yaml")
-    assert config.engine == DEFAULT_RENDER_ENGINE == "pathtrace"
-    assert config.pt_samples == DEFAULT_PT_SAMPLES
+    assert config == RenderConfig()
+    assert config.backend == DEFAULT_RENDER_BACKEND == "webgl"
+    assert config.webgl.engine == DEFAULT_RENDER_ENGINE == "pathtrace"
+    assert config.webgl.pt_samples == DEFAULT_PT_SAMPLES
+    assert config.optix_profile == DEFAULT_OPTIX_PROFILE == "quality"
 
 
 def test_render_config_section_missing_returns_default(tmp_path) -> None:
@@ -474,18 +556,62 @@ def test_render_config_section_missing_returns_default(tmp_path) -> None:
     assert load_render_config(path) == RenderConfig()
 
 
-def test_render_config_reads_engine_and_samples(tmp_path) -> None:
-    """合法节 → 逐字段读出。"""
+def test_render_config_reads_nested_schema(tmp_path) -> None:
+    """合法嵌套节 → 逐字段读出（backend/webgl.engine/webgl.pt_samples/optix.profile）。"""
     path = tmp_path / "simulator.yaml"
-    path.write_text("render:\n  engine: raster\n  pt_samples: 32\n", encoding="utf-8")
-    assert load_render_config(path) == RenderConfig(engine="raster", pt_samples=32)
+    path.write_text(
+        "render:\n"
+        "  backend: webgl\n"
+        "  webgl:\n"
+        "    engine: raster\n"
+        "    pt_samples: 32\n"
+        "  optix:\n"
+        "    profile: balanced\n",
+        encoding="utf-8",
+    )
+    assert load_render_config(path) == RenderConfig(
+        backend="webgl",
+        webgl=WebGLRenderConfig(engine="raster", pt_samples=32),
+        optix_profile="balanced",
+    )
+
+
+def test_render_config_partial_nested_falls_back(tmp_path) -> None:
+    """嵌套节部分键缺省 → 缺省键回落默认（只写 backend 时 webgl/optix 全默认）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("render:\n  backend: webgl\n", encoding="utf-8")
+    config = load_render_config(path)
+    assert config.webgl == WebGLRenderConfig()
+    assert config.optix_profile == DEFAULT_OPTIX_PROFILE
+
+
+def test_render_config_rejects_legacy_top_level_keys(tmp_path) -> None:
+    """旧 schema（v1.0.0 不兼容删除，ADR 0025）：顶层 `engine` / `pt_samples` 键
+    出现即拒绝（含新旧混合键）——不写迁移 shim、不警告降级。"""
+    for content in (
+        "render:\n  engine: pathtrace\n",
+        "render:\n  pt_samples: 16\n",
+        "render:\n  backend: webgl\n  engine: pathtrace\n",
+    ):
+        path = tmp_path / "simulator.yaml"
+        path.write_text(content, encoding="utf-8")
+        with pytest.raises(SimulatorError):
+            load_render_config(path)
+
+
+def test_render_config_rejects_unknown_backend(tmp_path) -> None:
+    """backend 不在白名单（auto/optix/webgl，ADR 0025）→ SimulatorError。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("render:\n  backend: vulkan\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="render.backend"):
+        load_render_config(path)
 
 
 def test_render_config_rejects_unknown_engine(tmp_path) -> None:
-    """引擎不在白名单（RENDER_ENGINES 服务端单一来源）→ SimulatorError。"""
+    """webgl.engine 不在白名单（raster/pathtrace）→ SimulatorError。"""
     path = tmp_path / "simulator.yaml"
-    path.write_text("render:\n  engine: raycast\n", encoding="utf-8")
-    with pytest.raises(SimulatorError, match="render.engine"):
+    path.write_text("render:\n  webgl:\n    engine: raycast\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="render.webgl.engine"):
         load_render_config(path)
 
 
@@ -493,13 +619,22 @@ def test_render_config_rejects_bad_samples(tmp_path) -> None:
     """采样数非正整数（零/负/浮点/bool/字符串）→ SimulatorError。"""
     path = tmp_path / "simulator.yaml"
     for bad in ("0", "-4", "1.5", "true", "many"):
-        path.write_text(f"render:\n  pt_samples: {bad}\n", encoding="utf-8")
-        with pytest.raises(SimulatorError, match="render.pt_samples"):
+        path.write_text(f"render:\n  webgl:\n    pt_samples: {bad}\n", encoding="utf-8")
+        with pytest.raises(SimulatorError, match="pt_samples"):
             load_render_config(path)
 
 
+def test_render_config_rejects_unknown_optix_profile(tmp_path) -> None:
+    """optix.profile 不在四档命名白名单（performance/balanced/quality/reference，
+    PR-B 认证口径）→ SimulatorError（PR-A 只校验 schema 不消费）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("render:\n  optix:\n    profile: ultra\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="optix.profile"):
+        load_render_config(path)
+
+
 def test_render_config_rejects_unknown_key(tmp_path) -> None:
-    """未知键 → SimulatorError（节白名单，不静默回落）。"""
+    """未知键 → SimulatorError（节白名单 backend/webgl/optix，不静默回落）。"""
     path = tmp_path / "simulator.yaml"
     path.write_text("render:\n  quality: high\n", encoding="utf-8")
     with pytest.raises(SimulatorError, match="render"):
@@ -554,7 +689,7 @@ async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path) -> None:
         )
     )
     try:
-        for _ in range(250):
+        for _ in range(9000):  # ADR 0025 prepare（pathtrace 首帧着色器编译）可达分钟级
             if started:
                 break
             await asyncio.sleep(0.02)

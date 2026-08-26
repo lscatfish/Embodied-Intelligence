@@ -137,12 +137,16 @@ from fastapi.staticfiles import StaticFiles
 
 from simulator.config.mount import (  # noqa: F401 — 组合根自身不调用，但须保留为模块属性：
     load_camera_distortion,  # routes/render 经本模块属性访问（测试 monkeypatch 目标）
+    load_lighting_config,  # render_state 缺省自建消费（本模块）
+    load_materials,  # render_state 缺省自建消费（本模块）
     load_toolhead_mount,  # routes/mount 经本模块属性访问（测试 monkeypatch 目标）
     save_camera_distortion,  # routes/render 经本模块属性访问（测试 monkeypatch 目标）
     save_toolhead_mount,  # routes/mount 经本模块属性访问（测试 monkeypatch 目标）
 )
 from simulator.motion.motion_executor import MotionExecutor
-from simulator.render.renderer import SceneRenderer
+from simulator.render.capture import CaptureService
+from simulator.render.materials import MATERIALS_DIR, load_material_catalog
+from simulator.render.state import RenderState
 from simulator.store.layout_store import LayoutStore
 from simulator.web.routes.arm import register_arm_routes
 from simulator.web.routes.layouts import register_layouts_routes
@@ -161,11 +165,8 @@ PANEL_DEFAULT_PORT = 8090
 # 静态资源目录（无构建纯静态前端；vendor/three.js 现场按 README 放置，gitignore 不入库）
 STATIC_DIR = Path(__file__).parent / "static"
 
-# 材质档案目录（issue #742 / #752 PR-3）：仓库根 simulator_materials/（入库，与
-# simulator.yaml 同级），锚定方式同 config/mount.py MOUNT_CONFIG_PATH；挂为静态路由
-# /materials/ 供 JS（scene/materials.js）按需 fetch——目录即档案唯一数据源。
-# 入库目录缺失 = 仓库损坏 → create_panel_app 直接抛 SimulatorError，不兜底。
-MATERIALS_DIR = Path(__file__).resolve().parents[3] / "simulator_materials"
+# 材质档案目录：单一来源在 render/materials.py（MATERIALS_DIR，#923 收敛——本模块
+# import 消费，挂为静态路由 /materials/ 供归档查阅；运行时渲染不 fetch）
 
 
 @dataclass
@@ -186,49 +187,54 @@ class _SceneLock:
 class PanelContext:
     """面板域路由共享上下文（issue #868）：组合根构造后注入各 `register_xxx_routes`。
 
-    字段 = `create_panel_app` 注入件 + web 层会话态（场景锁/旋转动画）；`view()` 为
-    原 `_view()` 闭包迁移（`world.panel_view()` + app 层附加 scene_locked/lighting/
-    wrist_light/materials，附加顺序不变）。
+    字段 = `create_panel_app` 注入件 + web 层会话态（场景锁/旋转动画）。渲染面
+    （#923/ADR 0025）：preview_capture 为面板预览出图服务（frame.jpeg 经 CaptureService
+    快照出图）；render_state 为共享渲染状态唯一运行态（环境光档/材质/畸变的读写
+    都走它——旧「双 renderer 同步」已删，渲染器零状态）。
     """
 
     world: SimWorld
-    renderer: SceneRenderer
+    preview_capture: CaptureService
     executor: MotionExecutor | None
     layout_store: LayoutStore
-    capture_renderer: SceneRenderer | None  # #795 双渲染器同步用
+    render_state: RenderState
     scene_lock: _SceneLock  # 会话态场景锁（web 层）
     yaw_animator: YawAnimator  # 旋转步进动画（web 层）
 
     def view(self) -> dict:
-        """面板视图载荷 + 会话态场景锁 + 环境光档 + 腕部光开关 + 表面材质映射（app
-        层附加，world 保持纯 world 层）。
+        """面板视图载荷 + 会话态场景锁 + 光照/腕部光/材质（app 层附加）。
 
         全部裁判/机械臂 POST 与 GET /api/panel/view 统一返回本函数结果——前端单轮询源
-        （10Hz）即可读到场景锁态与光照状态，无需第二个轮询端点；锁是 web 层会话态，
-        塞进 world 层方法会污染世界模型，故在 app 层附加 `scene_locked` 字段；双光源
-        （#795）同理在 app 层附加 `lighting`（环境光档）与 `wrist_light`（腕部光开关，
-        DO_00 协议为源）、表面材质（#752 PR-3）附加 `materials` 字段（值 = 渲染器
-        实例属性，按 #457 scene_locked 先例，不放 world）。
+        （10Hz）即可读到场景锁态与渲染状态，无需第二个轮询端点。附加字段（不放
+        world，保持纯 world 层）：
+        - `scene_locked`：web 层会话态；
+        - `lighting`：完整光照定义 + active 档（RenderStateView.lighting_payload，
+          前端下拉选项与 applyLighting 消费完整定义，#923）；
+        - `wrist_light`：腕部光开关（读世界快照 toolhead.light_on——DO_00 协议为
+          唯一写源，渲染状态不复制开关）；
+        - `materials`：{surface: 完整材质档案}（applyMaterials 直接消费，JS 不再
+          运行时 fetch）。
         """
         view = self.world.panel_view()
+        state = self.render_state.view()
         view["scene_locked"] = self.scene_lock.locked
-        view["lighting"] = self.renderer.lighting
-        view["wrist_light"] = self.renderer.wrist_light
-        view["materials"] = self.renderer.materials
+        view["lighting"] = state.lighting_payload()
+        view["wrist_light"] = view["toolhead"]["light_on"]
+        view["materials"] = state.materials_payload()
         return view
 
 
 def create_panel_app(
     world: SimWorld,
-    renderer: SceneRenderer,
+    preview_capture: CaptureService,
     executor: MotionExecutor | None = None,
     layout_store: LayoutStore | None = None,
-    capture_renderer: SceneRenderer | None = None,
+    render_state: RenderState | None = None,
 ) -> FastAPI:
     """创建仿真 Web 面板 FastAPI 应用（组合根，issue #868）。
 
-    world / renderer 均为引用注入：面板操作直接写 world；frame 端点调
-    renderer.render_jpeg(world) 按当前法兰位姿出图。
+    world / preview_capture 均为引用注入：面板操作直接写 world；frame 端点经
+    preview_capture.render_jpeg()（快照原子组装，#923）按当前法兰位姿出图。
 
     executor（issue #457）为运动执行器引用注入：机械臂控制端点（点动/直达）调
     `executor.move_to`，与 TCP 通道（net/robot_server）共用同一运动语义/串行锁；
@@ -236,15 +242,24 @@ def create_panel_app(
     零改动；runner 显式注入同一实例，见 runner.py）。
 
     layout_store（issue #507）为布局存档存取服务对象引用注入（缺省自建指向仓库
-    `data/sim_layouts/`）；runner 显式传入与启动恢复同一个实例。save/load 端点
-    的「运动中拒保存/载入」经注入的 executor.busy 判定（缺省 None 时跳过）。
+    `data/sim_layouts/`）；runner 显式传入与启动恢复同一个实例。
 
-    capture_renderer（#795 双光源模型）为 CAPTURE 全分辨率渲染器引用注入（runner 把
-    与 vision_server 同一个渲染器传入）：环境光档切换需对**两个**渲染器（CAPTURE
-    + 面板预览 renderer）同步 set_lighting——缺省 None 时 /api/render/lighting
-    只切 renderer（单渲染器测试零改动）。
+    render_state（#923/ADR 0025）为共享渲染状态（环境光档/材质/畸变唯一运行态，
+    runner 与 CAPTURE 服务传同一实例——两个出图链路消费同一状态）；缺省 None 时
+    自建（simulator.yaml 光照定义 + simulator_materials 目录 + materials 节激活档，
+    与 runner 缺省装配同源）。
     """
     app = FastAPI(title="仿真 Web 面板", docs_url=None, redoc_url=None, openapi_url=None)
+    # 渲染状态缺省自建（与 runner 同源装配）：lighting 节 + 材质目录 + materials 激活档
+    if render_state is None:
+        lighting_config = load_lighting_config()
+        render_state = RenderState(
+            lighting=lighting_config.definition,
+            materials=load_material_catalog(),
+            active_lighting=lighting_config.active,
+            active_materials=load_materials(),
+            distortion=load_camera_distortion(),
+        )
     # 材质档案目录入库（issue #742 / #752 PR-3）：缺失 = 仓库损坏，直接抛错不兜底
     # （GET /api/materials 的 available 与 POST 的档案名校验都以它为唯一数据源）
     if not MATERIALS_DIR.is_dir():
@@ -258,10 +273,10 @@ def create_panel_app(
     yaw_animator = YawAnimator(world)
     ctx = PanelContext(
         world=world,
-        renderer=renderer,
+        preview_capture=preview_capture,
         executor=executor,
         layout_store=store,
-        capture_renderer=capture_renderer,
+        render_state=render_state,
         scene_lock=scene_lock,
         yaw_animator=yaw_animator,
     )
