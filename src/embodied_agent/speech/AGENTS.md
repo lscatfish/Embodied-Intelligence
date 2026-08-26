@@ -1,6 +1,6 @@
 # speech/ — 语音模块
 
-一句话定位：语音推理位置双模式（ADR 0008）——PC 端推理（现状，语音全链路在 PC 完成，EAI_BOX 只做麦克风采集上传与 PC 音频播放，两端经 WebSocket 桥接）与盒子端推理（语音全链路在 AI 盒子 CPU 上运行，代码见 `deploy/linux/speech_dist/`，本目录为单一事实来源）。
+一句话定位：语音推理位置双模式（ADR 0008）——PC 端推理（现状，语音全链路在 PC 完成，EAI_BOX 只做麦克风采集上传与 PC 音频播放，两端经 WebSocket 桥接）与盒子端推理（语音全链路在 AI 盒子 CPU 上运行，代码见 `deploy/linux/speech_dist/`，本目录为单一事实来源，部署包说明见 [`../../../deploy/AGENTS.md`](../../../deploy/AGENTS.md)）。
 
 ## 文件地图
 
