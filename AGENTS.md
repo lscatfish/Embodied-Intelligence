@@ -40,23 +40,11 @@ git config core.hooksPath .githooks
 > **⚠️ 坐标系与角度约定（强制）**：所有坐标、角度、旋转代码遵循
 > [`docs/design/coordinate-system.md`](docs/design/coordinate-system.md)（基/图像/世界坐标系轴向、角度符号、转换链路）。
 
-> **⚠️【强制】模块文档先行**：进入任何模块目录改代码前，必须先读该目录的 `AGENTS.md`。
-
-| 模块 | 定位 | 文档 |
-| ------ | ------ | ------ |
-| `src/embodied_agent/` 顶层 | cli/config/health/net 等公共骨架（net 收编 HTTP 语音端点值对象 `SpeechEndpoints`；health 探活描述符注册表化） | [AGENTS.md](src/embodied_agent/AGENTS.md) |
-| `src/robot_protocol/` | 中立协议底座：线路协议原语（`RobotPose`、姿态数学、`SpeedGear`、`limits.py`）与共享数学/词汇表（`colors`、`workspace_keys`、`placement_math`、`compensation_math`、`waypoint_names`）；纯值/纯数学/常量、无 I/O（ADR 0017） | — |
-| `src/simulator/` | 仿真世界模型与坐标骨架（config/world/render/motion/net/store 子包） | [AGENTS.md](src/simulator/AGENTS.md) |
-| `agent/` | 薄状态机编排 + 任务对象（事件 → judge_intent → 任务对象 → 可取消 Task） | [AGENTS.md](src/embodied_agent/agent/AGENTS.md) |
-| `robot/` | 机械臂 async TCP 客户端与抓放服务、位姿合成 | [robot/AGENTS.md](src/embodied_agent/robot/AGENTS.md) |
-| `vision/` | VM/OpenCV 双后端检测服务（基坐标输出） | [vision/AGENTS.md](src/embodied_agent/vision/AGENTS.md) |
-| `camera/` | 全局相机模型：多高度标定/畸变自标定/任意位姿解算 + 单文件持久化/指纹/热更新，vision 与 calibration 共同下游 | [camera/AGENTS.md](src/embodied_agent/camera/AGENTS.md) |
-| `calibration/` | 标定数学与会话编排（放置校正/补偿/板位姿/垂直度/单应） | [calibration/AGENTS.md](src/embodied_agent/calibration/AGENTS.md) |
-| `motion/` | 运动动作目录、配置快照与流程语义（flows） | [motion/AGENTS.md](src/embodied_agent/motion/AGENTS.md) |
-| `speech/` | 语音双模式全链路（PC 端/盒子端推理；ADR 0008，部署包见 [deploy/AGENTS.md](deploy/AGENTS.md)） | [speech/AGENTS.md](src/embodied_agent/speech/AGENTS.md) |
-| `gui/` | Web GUI：FastAPI + Socket.IO + Vue 3 前端 | [gui/AGENTS.md](src/embodied_agent/gui/AGENTS.md) |
+> **⚠️【强制】模块文档先行**：进入任何模块目录改代码前，必须先读该目录的 `AGENTS.md`——各模块/包的定位、文件地图与关键约定均以各自目录下的 `AGENTS.md` 为准。
 
 源码在 `src/embodied_agent/`，hatchling 构建，入口 `embodied_agent:cli`（Click）。Agent 最新稳定代码在 building 分支，simulator 最新稳定代码在 sim 分支；开发进入对应分支开新分支。
+
+模块/包文档索引：`src/` 三大顶层包见 [`src/AGENTS.md`](src/AGENTS.md)；Agent 子模块（agent/robot/vision/camera/calibration/motion/speech/gui）索引见 [`src/embodied_agent/AGENTS.md`](src/embodied_agent/AGENTS.md)。
 
 ## 重要约束
 
@@ -75,7 +63,7 @@ git config core.hooksPath .githooks
 
 - **禁止过多兜底机制**：不要写层层 fallback/try-except 嵌套，错误该抛就抛、该停就停
 - **前后端通信必须严格对应**：API 路径、字段名、事件名前后端一致，改了后端必须同步前端
-- **代码与文档同步（强制）**：新增/删除/重命名顶层目录或 `src` 模块 → 更新根 AGENTS.md 速查表/模块表；改变模块文件结构/接口/端口/配置项 → 更新该模块 AGENTS.md；前后端 API/事件名变化 → 更新 gui/AGENTS.md。找不到条目先补再改
+- **代码与文档同步（强制）**：新增/删除/重命名顶层目录或 `src` 模块 → 更新根 AGENTS.md 速查表与 [`src/AGENTS.md`](src/AGENTS.md) 包索引/`src/embodied_agent/AGENTS.md` 子模块索引；改变模块文件结构/接口/端口/配置项 → 更新该模块 AGENTS.md；前后端 API/事件名变化 → 更新 gui/AGENTS.md。找不到条目先补再改
 - **测试与模块同生共死（强制）**：删除/退役生产模块、兼容层、配置模板时，专属测试同 commit 删除；替换实现时，锁旧实现内部细节的测试一并迁移或删除
 - **少兼容（强制）**：兼容/迁移必须声明删除时限；到期兼容代码与其测试一起删除；删完派子代理全仓扫描相似残留，每个问题开 issue
 - **发现 bug 或文档不兼容：开 issue**
@@ -96,7 +84,7 @@ git config core.hooksPath .githooks
 
 | 目录 | 作用 |
 | ------ | ------ |
-| `src/` | 源码：`src/embodied_agent/`（Agent 主控）、`src/simulator/`（仿真世界）、`src/robot_protocol/`（中立协议底座） |
+| `src/` | 源码：`src/embodied_agent/`（Agent 主控）、`src/simulator/`（仿真世界）、`src/robot_protocol/`（中立协议底座）；包索引见 [src/AGENTS.md](src/AGENTS.md) |
 | `tests/` | 测试单树，按 src 三大顶层包分块 |
 | `tools/` | 独立辅助工具包，见 [tools/AGENTS.md](tools/AGENTS.md) 与 [README](tools/README.md) |
 | `.githooks/` | 随仓库提交的 git hooks：`post-checkout`（LFS 集成 + worktree 自动建代码图谱索引）、`pre-push`（LFS 集成）、`worktree-remove.sh`（删树并清理索引，建议 alias `git wrm <路径>`） |

@@ -23,13 +23,18 @@
 
 ## 子模块文档索引
 
+> src 顶层包索引见 [`../AGENTS.md`](../AGENTS.md)。
+
 | 子目录 | 定位 | 文档 |
 |--------|------|------|
-| `agent/` | 薄状态机编排 + 任务对象 | [`agent/AGENTS.md`](agent/AGENTS.md) |
-| `robot/` | 机械臂客户端与抓放服务 | [`robot/AGENTS.md`](robot/AGENTS.md) |
-| `vision/` | VM/OpenCV 双后端检测服务 | [`vision/AGENTS.md`](vision/AGENTS.md) |
-| `camera/` | 全局相机模型数学与存档生命周期（issue #717 独立成模块） | [`camera/AGENTS.md`](camera/AGENTS.md) |
-| `calibration/` | 标定数学与会话编排 | [`calibration/AGENTS.md`](calibration/AGENTS.md) |
-| `motion/` | 运动动作目录与流程语义 | [`motion/AGENTS.md`](motion/AGENTS.md) |
-| `speech/` | 语音双模式全链路 | [`speech/AGENTS.md`](speech/AGENTS.md) |
-| `gui/` | Web GUI（FastAPI + Vue 3） | [`gui/AGENTS.md`](gui/AGENTS.md) |
+| `agent/` | 薄状态机编排 + 任务对象（事件 → judge_intent → 任务对象 → 可取消 Task） | [`agent/AGENTS.md`](agent/AGENTS.md) |
+| `robot/` | 机械臂 async TCP 客户端与抓放服务、位姿合成 | [`robot/AGENTS.md`](robot/AGENTS.md) |
+| `vision/` | VM/OpenCV 双后端检测服务（基坐标输出） | [`vision/AGENTS.md`](vision/AGENTS.md) |
+| `camera/` | 全局相机模型：多高度标定/畸变自标定/任意位姿解算 + 单文件持久化/指纹/热更新，vision 与 calibration 共同下游 | [`camera/AGENTS.md`](camera/AGENTS.md) |
+| `calibration/` | 标定数学与会话编排（放置校正/补偿/板位姿/垂直度/单应） | [`calibration/AGENTS.md`](calibration/AGENTS.md) |
+| `motion/` | 运动动作目录、配置快照与流程语义（flows） | [`motion/AGENTS.md`](motion/AGENTS.md) |
+| `speech/` | 语音双模式全链路（PC 端/盒子端推理；ADR 0008） | [`speech/AGENTS.md`](speech/AGENTS.md) |
+| `gui/` | Web GUI：FastAPI + Socket.IO + Vue 3 前端 | [`gui/AGENTS.md`](gui/AGENTS.md) |
+| `ai/` | 大模型客户端与解析（AsyncOpenAI：意图/场景/装配）+ 数据类 + Prompt 模板 | —（见上方「顶层文件地图」） |
+| `debug/` | 模块级调试 REST API（`/api/debug/*`，机械臂手动调试，独立于业务路由） | —（见上方「顶层文件地图」） |
+| `net/` | 网络骨架：`TcpLineClient`/`ConnectionLifecycle`/HTTP 客户端工厂/`SpeechEndpoints` 语音端点值对象 | —（见上方「顶层文件地图」） |

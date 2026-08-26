@@ -312,3 +312,5 @@ AGENTS.local.md
 .agents/worktree
 .agents/tmp
 .agents/temp
+
+optix_refs
