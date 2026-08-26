@@ -45,7 +45,8 @@ tar -xzf /tmp/three-mesh-bvh.tgz -C src/simulator/web/static/vendor/three-mesh-b
 ```
 static/
   index.html            # 页面骨架 + importmap（three → ./vendor/...）
-  app.js                # 面板壳：事件监听 → 调纯逻辑 → 摆场景对象（场景部分消费 scene/）
+  app.js                # 启动装配（issue #872）：构建 scene → 建 PanelState → 逐件
+                        # init 控制器 → 轮询 → animate（交互逻辑迁 controllers/）
   capture.html          # 出图页（issue #752）：无 UI，由 headless Edge 加载，暴露 __ready/__capture
   capture.js            # 出图页脚本：createScene(interactive=false) + window.__capture(payload)→base64
   scene/                # 面板与出图页共用的 three.js 场景模块（issue #752）
@@ -67,6 +68,20 @@ static/
                         # decal + index.js 纹理族注册表
     post/               # post/finish.js 镜头收尾 pass（暗角 + 固定颗粒，两引擎共用）
   panel_logic.js        # 拖拽纯逻辑模块（issue #487，node 单测覆盖，见下）
+  panel_state.js        # PanelState 共享状态容器（issue #872）：createPanelState() 产出
+                        # latestView/currentLighting/currentWristLight/currentMaterials，
+                        # 各控制器读写同一实例
+  pump_audio.js         # 吸盘工作音独立件（issue #871）：PumpAudio（WebAudio 三节点 +
+                        # 首次手势解锁）+ applyPumpSound（判定走 panel_logic 单一实现）
+  controllers/          # 面板交互控制器（issue #872）：app.js 启动装配逐件 init(state, deps)
+    observers.js        # 轮询 + 视图→面板 UI 更新（applyView：灯光/材质同步 + 状态栏 +
+                        # 场景锁回写 + 泵音 + gripBtn 变色）+ postJson/postView 共享件
+    drag_select.js      # 裁判拖拽 + 点选 + 选择面板 + 随机/重置/任务卡上传 + 锁定键
+    arm_panel.js        # 机械臂点动/直达/读位姿
+    mount_panel.js      # 工具头安装参数调参
+    render_controls.js  # 灯光/材质下拉 change + 镜头畸变调参
+    panel_actions.js    # 吸盘/扶正/yaw 步进 + 面板消息
+    layout_panel.js     # 布局存档
   package.json          # {"type": "module"}：使 node 按 ES module 解析 panel_logic.js
   vendor/               # 已入库（git 跟踪），clone 即有
     three.module.min.js # r185 主件（内部 import ./three.core.min.js）
@@ -86,7 +101,11 @@ static/
 
 ## 目录说明
 
-- `app.py` — FastAPI 工厂与全部 REST 端点；通信为 REST 轮询（V1 不上
+- `app.py` — 组合根（issue #868）：`create_panel_app(world, renderer, executor=None,
+  layout_store=None, capture_renderer=None)` 构造 `PanelContext` + 注册 `web/routes/`
+  六域路由 + SimulatorError 全局 handler + `/materials/` 与 `/` 静态挂载；REST 端点
+  handler 实现已迁 `web/routes/`（见下条目），本条目的端点协议语义仍为准确参考。
+  通信为 REST 轮询（V1 不上
   Socket.IO，理由见 `app.py` 模块 docstring）；**面板内部视图通道**
   （issue #482）：`GET /api/panel/view` 直出 `SimWorld.panel_view()`（引擎真值
   含 z/四元数，与对外 snapshot 并行）+ app 层附加会话态场景锁 `scene_locked`，
@@ -136,6 +155,12 @@ static/
   `save_camera_distortion` 写回 simulator.yaml camera 节，ruamel round-trip；无畸变
   能力渲染器 409）+ `POST /api/camera/distortion/reload`（从文件重读系数重置运行态，
   文件缺失/键缺省 → 全零、文件损坏 409）。
+- `web/routes/` — 路由子包（issue #868）：app.py 单工厂拆出的 6 域路由，每域一个
+  `register_xxx_routes(router, ctx)`（ctx = app.py 组合根构造的 `PanelContext`）；
+  端点归属：`scene.py`（视图/画面/裁判拖拽/随机重置/任务卡/场景锁，14 端点）、
+  `layouts.py`（布局存档，4 端点）、`render.py`（环境光档/表面材质/镜头畸变，8 端点）、
+  `panel.py`（吸盘按钮/扶正/yaw 步进，5 端点）、`arm.py`（机械臂点动/直达，2 端点）、
+  `mount.py`（工具头安装参数，4 端点）；HTTP 面与拆分前一字不差（既有测试零改动）。
 - `static/index.html` / `static/app.js` — 观察窗（轨道视角）、腕部相机画面
   （img 轮询 `/api/frame.jpeg`）、裁判拖拽（raycast 到桌面平面，pointerup
   时 POST 写世界）、随机/重置/锁定/任务卡上传控件、状态栏（法兰位姿 RPY、
@@ -180,7 +205,8 @@ static/
   前端是**纯渲染 + 事件
   回传**：渲染直接消费视图 pose3d/geometry（基系 3D
   位姿含真实 z 与翻倒四元数），不再自建平行世界模型（z 启发式/几何常量表/坐标
-  换算已删除），拖拽提交仍用局部系 x/y/yaw（POST 载荷不变）。
+  换算已删除），拖拽提交仍用局部系 x/y/yaw（POST 载荷不变）。上述交互实现分件在
+  `static/controllers/`（issue #872，见 panel_logic.js 条目后的控制器分区说明）。
 - `static/panel_logic.js` — **面板纯逻辑模块（issue #487 + #457）**：不依赖
   three.js/DOM，node 单测覆盖。拖拽部分——抓取偏移（对象中心跟随鼠标，不吸附，
   #441）、拖拽会话（pointermove 不得把 z 置 0，#443 回归核心）、松手提交换算
@@ -205,8 +231,22 @@ static/
   逆变换，工作台不钳制）、点选按钮可用性矩阵（`selectionActions`：方块→扶正+yaw、
   托盘/任务卡→仅 yaw、无选中→仅全部扶正可用、场景锁→全禁）、rotate_yaw 载荷组装（`rotateYawRequest`
   target = block:&lt;color&gt; / tray / card:&lt;slot&gt;）、吸盘工作音播停判定
-  （`shouldRunSuctionPump`：holding 非空开播、为空停播，唯一真源）。app.js
-  只做事件监听 → 调纯逻辑 → 摆 three 对象。行为防护由 node 单测承担（见下）。
+  （`shouldRunSuctionPump`：holding 非空开播、为空停播，唯一真源）。事件监听 →
+  调纯逻辑 → 摆 three 对象的接线在 `static/controllers/`（issue #872），app.js 只做
+  启动装配。行为防护由 node 单测承担（见下）。
+- `static/panel_state.js` + `static/controllers/` — 面板控制器分区（issue #872）：app.js
+  收窄为启动装配（构建 scene → 建 PanelState → 逐件 `init(state, deps)` → 启动两轮询
+  间隔 → animate），交互逻辑按注释分区拆至 `static/controllers/`（每件 `export function
+  init(state, deps)`，deps 传 scene 与跨控制器回调，不新增全局变量）：`observers.js`
+  （轮询 + 视图 → 面板 UI 更新：applyView 含环境光档/腕部光/材质同步 + 状态栏 + 场景锁
+  回写 + 泵音播停 + gripBtn 变色 + postJson/postView 共享件）、`drag_select.js`（裁判
+  拖拽 + 点选 + 选择面板 + 随机/重置/任务卡上传 + 锁定键）、`arm_panel.js`（机械臂点动/
+  直达/读位姿）、`mount_panel.js`（工具头安装参数调参）、`render_controls.js`（灯光/材质
+  下拉 change + 镜头畸变调参）、`panel_actions.js`（吸盘/扶正/yaw 步进 + 面板消息）、
+  `layout_panel.js`（布局存档）。共享轮询状态 `latestView`/`currentLighting`/
+  `currentWristLight`/`currentMaterials` 收敛至 `static/panel_state.js` 的
+  `createPanelState()`（各控制器读写同一实例）；拖拽冻结/epoch、点选、调参状态
+  （mountValues/distortionValues）等留在各自控制器模块内。
 
 ## 机械臂控制与场景锁（issue #457）
 

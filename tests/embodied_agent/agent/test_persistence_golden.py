@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 
 from embodied_agent.atomic_io import write_json
-from embodied_agent.calibration.compensation.session import (
+from embodied_agent.calibration.compensation.models import (
     ActualMeasurement,
     CommandedTarget,
     CompensationSample,

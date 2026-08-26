@@ -280,7 +280,7 @@ class TestEaiBoxDeployDispatch:
 
     def test_speech_env_get(self, client, monkeypatch, tmp_path):
         monkeypatch.setattr(
-            "embodied_agent.gui.ops.speech_box_env.ENV_PATH",
+            "embodied_agent.gui.ops.speech.box_env.ENV_PATH",
             tmp_path / "speech_dist" / ".env",
         )
         resp = client.get("/api/eai_box/speech_env")

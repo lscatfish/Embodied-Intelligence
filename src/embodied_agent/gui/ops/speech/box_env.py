@@ -11,7 +11,7 @@ from pathlib import Path
 from embodied_agent.env_edit import update_env
 
 # speech_dist 在 PC 上的位置
-LOCAL_SPEECH_DIST = Path(__file__).resolve().parents[4] / "deploy" / "linux" / "speech_dist"
+LOCAL_SPEECH_DIST = Path(__file__).resolve().parents[5] / "deploy" / "linux" / "speech_dist"
 ENV_PATH = LOCAL_SPEECH_DIST / ".env"
 
 # 前端可编辑的变量白名单

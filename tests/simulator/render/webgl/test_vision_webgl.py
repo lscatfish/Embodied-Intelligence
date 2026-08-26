@@ -23,7 +23,11 @@ import numpy as np
 import pytest
 import pytest_asyncio
 from camera_ground_truth_testkit import synthesize_ground_truth_model
-from render_testkit import start_panel_server, stop_panel_server, webgl_available
+from render_testkit import (
+    start_panel_server_thread,
+    stop_panel_server_thread,
+    webgl_available,
+)
 from sim_testkit_data import SOURCE_AREA_OBS
 
 from embodied_agent.camera.store import CameraModelStore, PlaneArchives
@@ -49,6 +53,7 @@ pytestmark = [
     pytest.mark.xdist_group(
         "webgl_gpu"
     ),  # 真 GPU 出图测试同组串行：多 headless 浏览器并发抢独显会互相拖超时（路径追踪着色器编译尤甚）
+    pytest.mark.webgl_gpu,  # GPU 串行组标记（#902）：解锁 `-m "not webgl_gpu"` 快速通道
 ]
 
 # 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
@@ -81,21 +86,71 @@ def _hover_over_red(world) -> RobotPose:
     return pose
 
 
-@pytest_asyncio.fixture
-async def rig(tmp_path):
-    """默认布局世界 + 面板服务 + WebGL 渲染器 + 仿真视觉服务 + 已连接的真实 VmClient。"""
+@pytest.fixture(scope="module")
+def rig_base():
+    """默认布局世界 + 面板线程 + WebGL 渲染器，module 级共享（issue #902）。
+
+    原函数级 async fixture 每用例 launch 全新 headless Edge（预热 + 关闭各一次）+
+    全新面板 + 全新世界——webgl_gpu 组串行下浏览器 teardown 开销与 #891 同源（本
+    文件基线 teardown 每次 ~0.5-0.7s），纯浪费。拆两层后浏览器启动/预热/关闭只付
+    一次（#889/#891 已验证模式）；每用例仅重建 TCP 视觉服务端 + VmClient
+    （port=0 随机端口，连接零复用）。
+
+    用同步 fixture 内一次 ``asyncio.run`` 装配，不经过 pytest-asyncio 的 loop 机制
+    （其 1.4 的 function 级测试 loop 无法承载 async module fixture，实测 worker 崩死
+    ——#889 已踩）。
+
+    **面板必须线程版保活（#891 根因）**：raster 出图页每帧经 /api/cards/{slot}/image
+    拉任务卡贴图——面板服务死则 evaluate 挂起踩 10s 超时。async 版面板随装配 loop
+    关闭即死（#891 实测 4/9 失败）；故用 start_panel_server_thread：uvicorn 跑独立
+    线程，装配关闭后面板存活至 teardown。预热（浏览器启动 + 出图页加载）在装配内
+    完成。异常安全（#902 评审 S2）：装配预热失败与 teardown 均经 try/finally 兜底
+    停面板线程（渲染器 close 幂等，浏览器未启动也安全），杜绝面板线程泄漏。
+
+    状态纪律：world 跨用例共享，用例不得依赖 default_world 初值——本文件三用例均
+    显式自设法兰位姿（_hover_over_red / move_flange，含合成相机模型的复位约定），
+    渲染器光态恒为构造默认（vision 链路不出图光态切换，无 #891 复位需求）。
+    """
+    import asyncio
+
     world = default_world(seed=42)
-    panel_url, panel_task, panel_server = await start_panel_server(world)
+    panel_url, panel_server, panel_thread = start_panel_server_thread(world)
     renderer = WebGLRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
-    image_dir = tmp_path / "images"
+
+    async def _warm() -> None:
+        await asyncio.to_thread(renderer.render_jpeg, world)  # 预热：浏览器启动并加载出图页
+
     try:
-        async with create_vision_server(world, renderer, image_dir, "127.0.0.1", 0) as server:
-            client = VmClient("127.0.0.1", server.port, timeout=5.0, image_dir=str(image_dir))
-            yield world, server, client, image_dir
-            await client.close()
-    finally:
+        asyncio.run(_warm())
+    except BaseException:
+        # 预热失败（浏览器启动/出图页加载抛错）：先回收渲染器、保证停面板线程再原样抛出——
+        # 装配抛错不执行 teardown，泄漏在此自清理（对齐旧函数级 rig 的 try/finally 语义）
+        try:
+            renderer.close()
+        finally:
+            stop_panel_server_thread(panel_server, panel_thread)
+        raise
+    yield world, renderer
+    try:
         renderer.close()
-        await stop_panel_server(panel_task, panel_server)
+    finally:
+        stop_panel_server_thread(panel_server, panel_thread)
+
+
+@pytest_asyncio.fixture
+async def rig(rig_base, tmp_path):
+    """仿真视觉 TCP 服务端 + 已连接 VmClient，函数级（每用例全新端口/连接）。
+
+    渲染器与面板来自 module 级 rig_base（浏览器启动只付一次，#902）；TCP 服务端仍
+    每用例全新（port=0 随机端口，连接零复用）。teardown 只关 client/server——
+    渲染器与面板在 rig_base teardown 关（此层不重复关）。
+    """
+    world, renderer = rig_base
+    image_dir = tmp_path / "images"
+    async with create_vision_server(world, renderer, image_dir, "127.0.0.1", 0) as server:
+        client = VmClient("127.0.0.1", server.port, timeout=5.0, image_dir=str(image_dir))
+        yield world, server, client, image_dir
+        await client.close()
 
 
 @pytest.mark.asyncio
