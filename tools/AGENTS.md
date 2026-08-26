@@ -12,6 +12,7 @@
 | `speech_mock/` | Speech WebSocket mock 服务端（:8765），模拟 EAI_BOX 语音事件 |
 | `vm_tcp_test/` | VisionMaster TCP 协议全面测试（六色/边界/连续/恢复） |
 | `speech_assets/` | 批量生成预合成 TTS 语音文件 |
+| `optix_probe/` | #914 OptiX/CUDA 离屏渲染、降噪、NIS 与 200ms 性能探针（独立 scikit-build-core 工程） |
 | `benchmarks/` | 一次性基准脚本（如 tts_cpu_vs_gpu.py），非独立包 |
 
 ## 铁律（根 AGENTS.md 的重申与具体化）
