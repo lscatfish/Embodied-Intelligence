@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from embodied_agent.gui.ops import speech_box_env, speech_env
+from embodied_agent.gui.ops.speech import box_env as speech_box_env
+from embodied_agent.gui.ops.speech import env as speech_env
 
 # 路由集成测试的 client 共享 fixture 见 conftest.py（issue #683 装配单点）
 

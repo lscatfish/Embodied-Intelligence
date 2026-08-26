@@ -13,7 +13,8 @@
 
 1. **首标无模型时一步到位是盲猜**——无模型分支走 `camera_to_suction_*` 机械安装
    偏移标称值，安装误差未知，到位没到位系统自己不知道（归中后没有任何拍照复检；
-   `docs/design/pluggable-architecture.md` 规划过的「归中后拍一张确认」未落地）。
+   插拔式技术方案（`docs/design/pluggable-architecture.md`，2026-08-25 已随收口删除）
+   规划过的「归中后拍一张确认」未落地）。
 2. **anchor 确认被前端与 start 绑定连发**（`HomographyView.vue` onHomoStart 自动
    调 anchor confirm）——点开始即抬臂，用户在页面上点动对准的路径被废，只能退回
    示教器；而下一步 tip 双触又要求臂回到块顶，形成「抬起→再下去」的往返。

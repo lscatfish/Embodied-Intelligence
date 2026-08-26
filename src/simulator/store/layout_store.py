@@ -57,7 +57,7 @@ _JPEG_MAGIC = b"\xff\xd8\xff"
 def sniff_image_ext(data: bytes) -> str:
     """按魔数嗅探图片字节的扩展名（全仓库唯一实现）：PNG → "png"、JPEG → "jpeg"、其余 → "bin"。
 
-    web/app.py 的 `_sniff_image_media_type` 基于本函数做扩展名 → MIME 映射，
+    web/routes/scene.py 的 `_sniff_image_media_type` 基于本函数做扩展名 → MIME 映射，
     魔数嗅探不在别处再实现一份。
     """
     if data.startswith(_PNG_MAGIC):

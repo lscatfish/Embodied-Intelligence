@@ -74,7 +74,7 @@ uv run python deploy/linux/remote_deploy.py <user>@<eai-box-ip> deploy --package
 
 systemd 用户服务名 `eai-speech.service`；断 SSH 存活依赖 `loginctl enable-linger`（部署器自动处理）。
 
-systemd 单元模板唯一来源为部署器内置 `UNIT_TEMPLATE`（`src/embodied_agent/gui/ops/speech_box_deploy.py`），CLI 与 GUI 共用；本包内不再保留 `ai-box-speech.service` 死文件。
+systemd 单元模板唯一来源为部署器内置 `UNIT_TEMPLATE`（`src/embodied_agent/gui/ops/speech/box_deploy.py`），CLI 与 GUI 共用；本包内不再保留 `ai-box-speech.service` 死文件。
 
 ## 注意事项
 

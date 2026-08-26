@@ -50,7 +50,7 @@ async def _run_sim_with_fake_renderers(**kwargs):
 
 
 @pytest.mark.asyncio
-async def test_run_sim_full_stack_and_graceful_shutdown(tmp_path):
+async def test_run_sim_full_stack_and_graceful_shutdown(tmp_path, wait_until):
     """三件套同一世界起在临时端口：双 TCP 客户端探活 + CAPTURE 落盘 + 面板 200；
     取消任务（模拟 Ctrl+C）后全部资源清理、端口释放（可重新绑定）。"""
     image_dir = tmp_path / "images"
@@ -68,10 +68,7 @@ async def test_run_sim_full_stack_and_graceful_shutdown(tmp_path):
             on_started=started.append,
         )
     )
-    for _ in range(250):  # 最多等 5s 面板进入服务态
-        if started:
-            break
-        await asyncio.sleep(0.02)
+    await wait_until(lambda: started, timeout=5.0)  # 最多等 5s 面板进入服务态
     assert started, "仿真三件套未在超时内就绪"
     endpoints = started[0]
     assert endpoints.panel_url.startswith("http://127.0.0.1:")
@@ -108,7 +105,7 @@ async def test_run_sim_full_stack_and_graceful_shutdown(tmp_path):
         await probe_server.wait_closed()
 
 
-def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path):
+def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path, wait_until):
     """runner 缺省构造的两个 WebGLRenderer 收到 lighting=load_lighting_preset() +
     wrist_light=world.toolhead.light_on（#795 双光源模型），且面板
     /api/render/lighting 能对两个渲染器（CAPTURE + 面板预览）同步切换环境档、
@@ -201,10 +198,7 @@ def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path):
             )
         )
         try:
-            for _ in range(250):  # 最多等 5s 面板进入服务态
-                if started:
-                    break
-                await asyncio.sleep(0.02)
+            await wait_until(lambda: started, timeout=5.0)  # 最多等 5s 面板进入服务态
             assert started, "仿真三件套未在超时内就绪"
             endpoints = started[0]
             # 两个渲染器（CAPTURE + 面板预览）构造都收到同一环境档启动初值 dim；
@@ -237,7 +231,7 @@ def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path):
     asyncio.run(_run())
 
 
-def test_run_sim_webgl_renderers_receive_materials_preset(monkeypatch, tmp_path):
+def test_run_sim_webgl_renderers_receive_materials_preset(monkeypatch, tmp_path, wait_until):
     """runner 缺省构造的两个 WebGLRenderer 收到 materials=load_materials()，且面板
     /api/materials/activate 能对两个渲染器（CAPTURE + 面板预览）同步切换、GET
     /api/materials 清单来自档案目录扫描（#752 PR-3，镜像 lighting 接线先例）。
@@ -298,10 +292,7 @@ def test_run_sim_webgl_renderers_receive_materials_preset(monkeypatch, tmp_path)
             )
         )
         try:
-            for _ in range(250):  # 最多等 5s 面板进入服务态
-                if started:
-                    break
-                await asyncio.sleep(0.02)
+            await wait_until(lambda: started, timeout=5.0)  # 最多等 5s 面板进入服务态
             assert started, "仿真三件套未在超时内就绪"
             endpoints = started[0]
             # 两个渲染器（CAPTURE + 面板预览）构造都收到同一启动初值映射
@@ -347,7 +338,7 @@ def test_default_world_light_on_initial_state():
     assert default_world(seed=42).toolhead.light_on is True
 
 
-def test_run_sim_do00_light_commands_link_renderers(monkeypatch, tmp_path):
+def test_run_sim_do00_light_commands_link_renderers(monkeypatch, tmp_path, wait_until):
     """DO_00 协议命令联动渲染腕部光层（#795 双光源模型「协议为源、渲染为果」）：
     启动腕部光初值 = world.toolhead.light_on（无 yaml 矛盾态——环境档与腕部光
     正交，yaml 环境档原样保留）；经真实 TCP 发 LIGHT_OFF → 两个渲染器
@@ -413,10 +404,7 @@ def test_run_sim_do00_light_commands_link_renderers(monkeypatch, tmp_path):
             )
         )
         try:
-            for _ in range(250):  # 最多等 5s 面板进入服务态
-                if started:
-                    break
-                await asyncio.sleep(0.02)
+            await wait_until(lambda: started, timeout=5.0)  # 最多等 5s 面板进入服务态
             assert started, "仿真三件套未在超时内就绪"
             endpoints = started[0]
             # 启动：环境档 = yaml 原样（dim 保留，不再被灯态强制改写）；腕部光 = 协议
@@ -454,7 +442,7 @@ def _make_archive(root: Path, name: str, block_pos: tuple[float, float]) -> None
 
 
 @pytest.mark.asyncio
-async def test_run_sim_restores_last_layout(tmp_path):
+async def test_run_sim_restores_last_layout(tmp_path, wait_until):
     """run_sim 启动恢复 last 布局：面板 snapshot 为存档布局（红块在存档独特位置）。"""
     root = tmp_path / "layouts"
     _make_archive(root, "存档A", (-0.25, 0.12))
@@ -473,10 +461,7 @@ async def test_run_sim_restores_last_layout(tmp_path):
             on_started=started.append,
         )
     )
-    for _ in range(250):  # 最多等 5s 面板进入服务态
-        if started:
-            break
-        await asyncio.sleep(0.02)
+    await wait_until(lambda: started, timeout=5.0)  # 最多等 5s 面板进入服务态
     assert started, "仿真三件套未在超时内就绪"
     endpoints = started[0]
     async with httpx.AsyncClient(trust_env=False) as http:
@@ -490,7 +475,7 @@ async def test_run_sim_restores_last_layout(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_run_sim_empty_layout_root_default_layout(tmp_path):
+async def test_run_sim_empty_layout_root_default_layout(tmp_path, wait_until):
     """layout_root 无 last 指针（空目录）→ 起来后为默认布局（不随机）。"""
     root = tmp_path / "layouts"
     root.mkdir()
@@ -509,10 +494,7 @@ async def test_run_sim_empty_layout_root_default_layout(tmp_path):
             on_started=started.append,
         )
     )
-    for _ in range(250):
-        if started:
-            break
-        await asyncio.sleep(0.02)
+    await wait_until(lambda: started, timeout=5.0)  # 最多等 5s 面板进入服务态
     assert started, "仿真三件套未在超时内就绪"
     endpoints = started[0]
     async with httpx.AsyncClient(trust_env=False) as http:
@@ -527,7 +509,7 @@ async def test_run_sim_empty_layout_root_default_layout(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_run_sim_corrupt_last_layout_falls_back_to_default(tmp_path):
+async def test_run_sim_corrupt_last_layout_falls_back_to_default(tmp_path, wait_until):
     """last 指针指向损坏存档（截断 yaml）→ 启动不阻塞，警告 + 回默认布局（用户故事 11）。"""
     root = tmp_path / "layouts"
     _make_archive(root, "存档A", (-0.25, 0.12))
@@ -548,10 +530,7 @@ async def test_run_sim_corrupt_last_layout_falls_back_to_default(tmp_path):
             on_started=started.append,
         )
     )
-    for _ in range(250):
-        if started:
-            break
-        await asyncio.sleep(0.02)
+    await wait_until(lambda: started, timeout=5.0)  # 最多等 5s 面板进入服务态
     assert started, "仿真三件套未在超时内就绪"
     endpoints = started[0]
     async with httpx.AsyncClient(trust_env=False) as http:

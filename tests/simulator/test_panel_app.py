@@ -274,11 +274,14 @@ def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
     渲染消费视图 pose3d/geometry（引擎真值），不再自建平行世界模型：坐标换算
     （tableToBase/baseToTable）、z 启发式（吸嘴尖 tip_base 推导）、几何常量表已删除。
     渲染统一（issue #752）后 3D 场景构建/摆位收敛到 scene/ 模块（面板与出图页
-    共用），app.js 只做事件监听 → 调纯逻辑 → 摆场景对象。
+    共用）；控制器分区（issue #872）后 app.js 收窄为启动装配（构建 scene → 建
+    PanelState → 逐件 init 控制器），事件监听 → 调纯逻辑 → 摆场景对象在
+    controllers/。
 
     issue #487 抽层后：拖拽纯逻辑（抓取偏移/#443 z 保持/submitLocal/冻结 epoch）在
     独立模块 panel_logic.js，行为防护移交 node 单测（tests/simulator/panel_js/）；本
-    测试只断言模块存在且被 app.js 消费，不断言纯逻辑内部文本（那会复刻脆性）。
+    测试只断言模块存在且被前端（app.js / controllers/）消费，不断言纯逻辑内部文本
+    （那会复刻脆性）。
     """
     world, client = rig
     response = client.get("/api/panel/view")
@@ -298,12 +301,17 @@ def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
     view.pop("materials")
     assert view == world.panel_view()
 
-    source = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
-    # 数据源 = sim 内部视图端点（轮询），渲染消费视图载荷（geometry 取自首帧视图）
-    assert '"/api/panel/view"' in source
+    # 数据源 = sim 内部视图端点（轮询）：轮询/视图 → 面板 UI 更新在
+    # controllers/observers.js（渲染消费视图载荷，geometry 取自首帧视图）
+    observers_source = (STATIC_DIR / "controllers" / "observers.js").read_text(encoding="utf-8")
+    assert '"/api/panel/view"' in observers_source
     # 渲染统一（issue #752）：app.js 消费 scene/ 场景模块（构建/摆位迁出本地实现）
+    source = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     assert 'from "./scene/index.js"' in source
-    assert 'from "./scene/card_texture.js"' in source
+    # 任务卡贴图（refreshCardTexture）由 controllers/drag_select 消费（随机重置/
+    # 载入布局后随场景刷新）
+    drag_select_source = (STATIC_DIR / "controllers" / "drag_select.js").read_text(encoding="utf-8")
+    assert 'from "../scene/card_texture.js"' in drag_select_source
     # 工具头绘制方向约定保留在 scene 模块（issue #456 回归防护，ADR 0018）：吸盘
     # 几何由视图 suction 段（安装点 + 轴向量 × 长度）驱动，相机盒按视图 camera 偏移。
     # scene/ 分层（issue #752）：几何构建在 entities.js（方向约定注释随构建处），
@@ -315,12 +323,40 @@ def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
     assert "view.toolhead.suction" in scene_source
     assert "addScaledVector(axis, suction.rest_length" in scene_source
     assert "cameraBox.position.set(cam.dx, cam.dy, cam.dz)" in scene_source
-    # 纯逻辑分层（issue #487）：纯逻辑模块存在且被 app.js 相对路径 import 消费
+    # 纯逻辑分层（issue #487）：纯逻辑模块存在且被 controllers/ 相对路径 import 消费
     assert (STATIC_DIR / "panel_logic.js").is_file()
-    assert 'from "./panel_logic.js"' in source
-    # 平行世界模型已删除：无坐标换算函数/几何常量表/z 启发式/手写四元数转欧拉
-    assert "tableToBase" not in source
-    assert "baseToTable" not in source
-    assert "TRAY_BOARD_HALF_X" not in source
-    assert "tip_base" not in source
-    assert "quaternionToRpyDeg" not in source
+    controllers_source = "\n".join(
+        (STATIC_DIR / "controllers" / name).read_text(encoding="utf-8")
+        for name in (
+            "observers.js",
+            "drag_select.js",
+            "arm_panel.js",
+            "mount_panel.js",
+            "render_controls.js",
+            "panel_actions.js",
+            "layout_panel.js",
+        )
+    )
+    assert 'from "../panel_logic.js"' in controllers_source
+    # 平行世界模型已删除（app.js + panel_state.js + controllers/ 全拼接源）：无坐标
+    # 换算函数/几何常量表/z 启发式/手写四元数转欧拉——换算唯一在 panel_logic.js 纯逻辑
+    # （node 单测覆盖），本断言仍为真、仍锁不变量
+    frontend_source = "\n".join(
+        (STATIC_DIR / name).read_text(encoding="utf-8")
+        for name in (
+            "app.js",
+            "panel_state.js",
+            "controllers/observers.js",
+            "controllers/drag_select.js",
+            "controllers/arm_panel.js",
+            "controllers/mount_panel.js",
+            "controllers/render_controls.js",
+            "controllers/panel_actions.js",
+            "controllers/layout_panel.js",
+        )
+    )
+    assert "tableToBase" not in frontend_source
+    assert "baseToTable" not in frontend_source
+    assert "TRAY_BOARD_HALF_X" not in frontend_source
+    assert "tip_base" not in frontend_source
+    assert "quaternionToRpyDeg" not in frontend_source

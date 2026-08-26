@@ -74,13 +74,17 @@ class _WsLogPushSink:
                 return self._queue.get_nowait()
             except queue.Empty:
                 self._new_entry.clear()
-                wait_new = asyncio.create_task(self._new_entry.wait())
-                wait_stop = asyncio.create_task(self._stop_event.wait())
-                done, pending = await asyncio.wait({wait_new, wait_stop}, return_when=asyncio.FIRST_COMPLETED)
-                for task in pending:
-                    task.cancel()
-                if wait_stop in done:
-                    return None
+                try:
+                    # 复查：兜住 Empty 与 clear 之间入队、set 被本次 clear 擦掉的条目（issue #831）
+                    return self._queue.get_nowait()
+                except queue.Empty:
+                    wait_new = asyncio.create_task(self._new_entry.wait())
+                    wait_stop = asyncio.create_task(self._stop_event.wait())
+                    done, pending = await asyncio.wait({wait_new, wait_stop}, return_when=asyncio.FIRST_COMPLETED)
+                    for task in pending:
+                        task.cancel()
+                    if wait_stop in done:
+                        return None
 
     async def _sender(self) -> None:
         backoff = Backoff()

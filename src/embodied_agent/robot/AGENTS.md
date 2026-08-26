@@ -17,6 +17,7 @@
 - **调用方只面向 RobotService 高阶方法**：任务对象/motion flow 不直接拼 wire 命令；位姿合成统一经 `placement_composition.py`，施加顺序不得在调用方私改。
 - **运动命令并发**：跨模块的运动下发互斥由 `motion_hub.py` 模块激活注册表保证（issue #667 期 4 终态，原 `operation_gate.py` 租约已删），不要在服务内部加第二把锁；会话服务持 hub 期间判活经 liveness 回调，不得引入超时式自行释放。
 - **坐标系与角度**：遵循 `docs/design/coordinate-system.md`；位姿运算使用 `robot_protocol.pose` 的 `RobotPose` 与数学原语，不手搓欧拉角。
+- **链路角色**：AUBO 臂 = TCP 服务端，PC = 客户端（PC 主动连出），LF 分隔 ASCII；端口默认 8888（`RobotClient.__init__` 构造默认，可覆盖）
 
 ## 插拔验收（issue #816）
 

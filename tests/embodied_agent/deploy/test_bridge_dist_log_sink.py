@@ -100,11 +100,25 @@ class TestBridgeDistLogSink:
         """空队列挂起中的 next_entry 被新日志唤醒并返回该条目。"""
         sink = _make_sink()
         pending = asyncio.create_task(sink.next_entry())
-        await asyncio.sleep(0.05)  # 确保已挂起等待
+        # 确保已挂起等待：挂起状态无可观察探针，固定窗口为「空队列先挂起再被唤醒」的语义前提
+        await asyncio.sleep(0.05)
         sink(_fake_record("桥接日志"))
         entry = await asyncio.wait_for(pending, timeout=1.0)
         assert entry["message"] == "桥接日志"
         assert entry["source"] == "eai_box"
+
+    @pytest.mark.asyncio
+    async def test_next_entry_quenches_stale_signal(self):
+        """陈旧 set 信号被淬灭后仍挂起等待（issue #831）。
+
+        条目消费后事件保持 set（陈旧）；无 clear 淬灭时该陈旧 set 会让
+        next_entry 虚返并立即再查空队列，退化成忙轮询。空队列下必须继续挂起。
+        """
+        sink = _make_sink()
+        sink(_fake_record("先行日志"))
+        assert (await sink.next_entry())["message"] == "先行日志"  # 消费后事件为陈旧 set
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(sink.next_entry(), timeout=0.05)
 
     @pytest.mark.asyncio
     async def test_next_entry_returns_none_after_stop(self):
@@ -122,7 +136,8 @@ class TestBridgeDistLogSink:
         assert sink.started is False
         await sink.start()
         assert sink.started is True
-        await asyncio.sleep(0.05)  # 让 sender 进入空队列挂起
+        # 让 sender 进入空队列挂起：挂起状态无可观察探针，固定窗口为 stop 打断挂起的语义前提
+        await asyncio.sleep(0.05)
         await sink.stop()
         assert sink.started is False
         await sink.stop()  # 幂等
@@ -130,7 +145,7 @@ class TestBridgeDistLogSink:
 
     @pytest.mark.asyncio
     @patch.object(eai_bridge, "connect")
-    async def test_sender_pushes_json_with_source_eai_box(self, fake_connect):
+    async def test_sender_pushes_json_with_source_eai_box(self, fake_connect, wait_until):
         """sender 把队列条目经 WS 推 PC，条目带 source=eai_box。"""
         ws = FakeWs()
         fake_connect.return_value = ws
@@ -140,10 +155,7 @@ class TestBridgeDistLogSink:
 
         await sink.start()
         try:
-            for _ in range(100):
-                if ws.sent:
-                    break
-                await asyncio.sleep(0.01)
+            await wait_until(lambda: ws.sent)
         finally:
             await sink.stop()
 

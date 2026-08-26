@@ -45,7 +45,7 @@ if str(SRC_DIR) not in sys.path:
 
 from embodied_agent.gui.ops.eai_deploy import UNIT_TEMPLATE as BRIDGE_UNIT_TEMPLATE  # noqa: E402
 from embodied_agent.gui.ops.model_sync import build_manifest, build_model_sources, diff_manifests  # noqa: E402
-from embodied_agent.gui.ops.speech_box_deploy import UNIT_TEMPLATE as SPEECH_UNIT_TEMPLATE  # noqa: E402
+from embodied_agent.gui.ops.speech.box_deploy import UNIT_TEMPLATE as SPEECH_UNIT_TEMPLATE  # noqa: E402
 
 PACKAGE_INFO = {
     "bridge": {
@@ -86,6 +86,7 @@ def systemctl_user(target: str, action: str) -> subprocess.CompletedProcess:
 
 
 # ─── speech 目标：模型清单与增量同步（清单逻辑见 src/embodied_agent/gui/ops/model_sync.py）───
+
 
 def _remote_manifest(target: str, models_dir: str) -> dict[str, str]:
     """读取远端 manifest；不存在/损坏返回空（触发全量）。"""
@@ -171,7 +172,7 @@ def deploy(args: argparse.Namespace) -> None:
         args.target,
         f"cd {remote_dir} && "
         "PC_IP=$(echo $SSH_CONNECTION | awk '{print $1}') && "
-        "sed -i \"s/^AUBO_SPEECH_BRIDGE_TARGET_HOST=.*/AUBO_SPEECH_BRIDGE_TARGET_HOST=$PC_IP/\" .env && "
+        'sed -i "s/^AUBO_SPEECH_BRIDGE_TARGET_HOST=.*/AUBO_SPEECH_BRIDGE_TARGET_HOST=$PC_IP/" .env && '
         "grep -E 'HOST|PORT|ENGINE|PROVIDER' .env",
     )
 
@@ -179,8 +180,7 @@ def deploy(args: argparse.Namespace) -> None:
     unit = info["unit"].format(remote_dir=remote_dir)
     ssh(
         args.target,
-        "mkdir -p ~/.config/systemd/user && "
-        f"cat > ~/.config/systemd/user/{info['service']} <<'EOF'\n{unit}EOF\n",
+        f"mkdir -p ~/.config/systemd/user && cat > ~/.config/systemd/user/{info['service']} <<'EOF'\n{unit}EOF\n",
     )
     systemctl_user(target=args.target, action="daemon-reload")
     systemctl_user(target=args.target, action=f"enable {info['service']}")
@@ -194,8 +194,7 @@ def deploy(args: argparse.Namespace) -> None:
         if args.package == "speech":
             ssh(
                 args.target,
-                "for i in $(seq 1 12); do "
-                "curl -sf http://127.0.0.1:8765/health && break; sleep 2.5; done",
+                "for i in $(seq 1 12); do curl -sf http://127.0.0.1:8765/health && break; sleep 2.5; done",
                 check=False,
             )
         status(args)
@@ -207,8 +206,7 @@ def status(args: argparse.Namespace) -> None:
     service = PACKAGE_INFO[args.package]["service"]
     ssh(
         args.target,
-        "XDG_RUNTIME_DIR=/run/user/$(id -u) "
-        f"systemctl --user status {service} --no-pager",
+        f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user status {service} --no-pager",
         check=False,
     )
 
@@ -217,8 +215,7 @@ def logs(args: argparse.Namespace) -> None:
     service = PACKAGE_INFO[args.package]["service"]
     ssh(
         args.target,
-        "XDG_RUNTIME_DIR=/run/user/$(id -u) "
-        f"journalctl --user -u {service} -n 50 --no-pager",
+        f"XDG_RUNTIME_DIR=/run/user/$(id -u) journalctl --user -u {service} -n 50 --no-pager",
         check=False,
     )
 

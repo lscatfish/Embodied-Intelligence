@@ -41,11 +41,11 @@ from camera_model_testkit import (  # noqa: E402
 )
 from color_testkit import EN_RED  # noqa: E402
 
+from embodied_agent.calibration.jog import is_valid_jog_step_mm  # noqa: E402
 from embodied_agent.calibration.plane.session import (  # noqa: E402
     PLANE_SEQUENCE,
     PlaneCalibrationError,
     PlaneCalibrationService,
-    is_valid_jog_step_mm,
 )
 from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402

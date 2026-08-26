@@ -10,7 +10,8 @@ test_webgl_renderer.py 口径，登记见 tests/AGENTS.md）。断言语义化�
   在路径追踪引擎的镜像锁定）。
 
 测试一律低采样（pt_samples=4~8）——语义断言不吃采样数（噪点由生产默认 16 采样
-+ 降噪承担，观感由主会话人眼把关），首帧含着色器编译预热（~20s，一次性）。
++ 降噪承担，观感由主会话人眼把关）。`pt_renderer` 为 module 级共享渲染器（#889）：
+浏览器启动 + PT 着色器编译只付一次，不再每用例各起一个 headless Edge。
 """
 
 from __future__ import annotations
@@ -18,8 +19,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 import pytest
-import pytest_asyncio
-from render_testkit import start_panel_server, stop_panel_server, webgl_available
+from render_testkit import start_panel_server, webgl_available
 
 from embodied_agent.vision.opencv.detector import DEFAULT_THRESHOLDS
 from simulator.render.camera import CAMERA_HEIGHT, CAMERA_WIDTH, VirtualCamera
@@ -34,6 +34,7 @@ pytestmark = [
     pytest.mark.xdist_group(
         "webgl_gpu"
     ),  # 真 GPU 出图测试同组串行：多 headless 浏览器并发抢独显会互相拖超时（路径追踪着色器编译尤甚）
+    pytest.mark.webgl_gpu,  # GPU 串行组标记（#902）：解锁 `-m "not webgl_gpu"` 快速通道
 ]
 
 # 测试采样数：语义断言不吃采样数（噪点属观感范畴）；4 采样单帧 ~0.7s
@@ -46,31 +47,41 @@ def _bgr_to_hsv(bgr: tuple[int, int, int]) -> tuple[int, int, int]:
     return (int(hsv[0]), int(hsv[1]), int(hsv[2]))
 
 
-@pytest_asyncio.fixture
-async def pt_renderer():
-    """默认布局世界 + 面板服务 + 路径追踪 WebGLRenderer（低采样）。
+@pytest.fixture(scope="module")
+def pt_renderer():
+    """默认布局世界 + 面板服务 + 路径追踪 WebGLRenderer（低采样），module 级共享。
 
-    同 test_webgl_renderer.py fixture 结构；wrist_light=True 对齐生产
-    （runner 以 world.toolhead.light_on 为腕部光初值）。预热放 asyncio.to_thread
-    （首帧含浏览器启动 + PT 着色器编译 + 腕部光双变体预热，~20s 一次性）。
+    #889：本文件原为函数级 async fixture，5 用例各自 launch 全新 headless Edge +
+    PT 着色器编译（~20s/次；webgl_gpu 组串行，全量并发时占墙钟 ~115s/194s）——
+    共享后浏览器 + 编译只付一次。用 sync fixture 内一次 ``asyncio.run`` 装配，
+    不经过 pytest-asyncio 的 loop 机制（其 1.4 的 function 级测试 loop 无法承载
+    async module fixture，实测第一个用例 worker 崩死，[gw0] node down）。预热必须
+    在面板存活期间完成（浏览器启动时 page.goto 面板托管页），故装配与预热同在一个
+    asyncio.run 内；此后渲染只走 browser.capture（工作线程 + page.evaluate，不再
+    访问面板），面板任务随装配 loop 关闭而终止，无需单独 stop。共享渲染器有状态
+    （lighting/腕部光），用例不得依赖新实例默认值：ambient/腕部光两用例已显式
+    set；三个默认渲染用例在渲染前自行 set_lighting("default") +
+    set_wrist_light(True)，自描述且顺序无关。wrist_light=True 对齐生产
+    （runner 以 world.toolhead.light_on 为腕部光初值）。
     """
     import asyncio
 
-    world = default_world(seed=42)
-    panel_url, panel_task, panel_server = await start_panel_server(world)
-    renderer = WebGLRenderer(
-        camera=VirtualCamera(),
-        page_url=lambda: panel_url + "/capture.html",
-        wrist_light=True,
-        engine="pathtrace",
-        pt_samples=_PT_TEST_SAMPLES,
-    )
-    await asyncio.to_thread(renderer.render_jpeg, world)  # 预热：浏览器 + 编译 + 变体预热
-    try:
-        yield world, renderer
-    finally:
-        renderer.close()
-        await stop_panel_server(panel_task, panel_server)
+    async def _assemble() -> tuple[object, WebGLRenderer]:
+        world = default_world(seed=42)
+        panel_url, _panel_task, _panel_server = await start_panel_server(world)
+        renderer = WebGLRenderer(
+            camera=VirtualCamera(),
+            page_url=lambda: panel_url + "/capture.html",
+            wrist_light=True,
+            engine="pathtrace",
+            pt_samples=_PT_TEST_SAMPLES,
+        )
+        await asyncio.to_thread(renderer.render_jpeg, world)  # 预热：浏览器 + 编译 + 变体预热
+        return world, renderer
+
+    world, renderer = asyncio.run(_assemble())
+    yield world, renderer
+    renderer.close()
 
 
 @pytest.mark.asyncio
@@ -79,6 +90,8 @@ async def test_pt_render_shape_and_dtype(pt_renderer) -> None:
     import asyncio
 
     world, renderer = pt_renderer
+    renderer.set_lighting("default")  # 共享渲染器先复位默认档（#889 module 级共享）
+    renderer.set_wrist_light(True)  # 共享渲染器先复位腕部光（#889 module 级共享）
     image = await asyncio.to_thread(renderer.render, world)
     assert image.dtype == np.uint8
     assert image.shape == (CAMERA_HEIGHT, CAMERA_WIDTH, 3)
@@ -90,6 +103,8 @@ async def test_pt_render_does_not_change_world_state(pt_renderer) -> None:
     import asyncio
 
     world, renderer = pt_renderer
+    renderer.set_lighting("default")  # 共享渲染器先复位默认档（#889 module 级共享）
+    renderer.set_wrist_light(True)  # 共享渲染器先复位腕部光（#889 module 级共享）
     before = world.panel_view()
     await asyncio.to_thread(renderer.render, world)
     assert world.panel_view() == before
@@ -105,6 +120,8 @@ async def test_pt_six_block_top_colors_in_thresholds(pt_renderer) -> None:
     import asyncio
 
     world, renderer = pt_renderer
+    renderer.set_lighting("default")  # 共享渲染器先复位默认档（#889 module 级共享）
+    renderer.set_wrist_light(True)  # 共享渲染器先复位腕部光（#889 module 级共享）
     image = await asyncio.to_thread(renderer.render, world)
     camera = VirtualCamera()
     view = camera.view_from_toolhead(world.toolhead)
