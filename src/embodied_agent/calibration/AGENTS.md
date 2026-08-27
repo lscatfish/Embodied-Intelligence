@@ -56,7 +56,7 @@ calibration/
 
 ### board/ — 全板观测域
 - `board/observation.py`（原 `board_observation.py`） — 全板观测编排单点（issue #388）：`observe_board()` 统一「GETPOSE → detect_trays_multi → 已放块 detect_blocks_multi（逐检测估高，#590）→ 按先验选槽（槽优先带框角、块中心顶替缺测槽 frame_angle=None）」（灯光仅前端手动控制，观测不再自动亮灯/灭灯，issue #794）；`BoardObservation`（pool + trays）类型住在这里；两侧业务差异（颜色集/waypoint/先验查询/placed 清单/证据 scope）全部参数注入，不 import MappingStation；槽缝键（"T_<EN>"）统一经 `robot_protocol.workspace_keys.constellation_key` 单点生产（issue #390；公式自 agent/workspace 下沉，issue #678 后 calibration 不再 import agent）
-- `board/pose.py`（原 `board_pose.py`） — 托盘整板位姿估计纯函数（观测六槽 constellation + 锚点 → 刚体变换 M；贪心剔离群 + 多数原则 + 框角交叉验证；不可重建诚实声明 None；issue #273 / ADR 0011）；`BoardTransform` 施加器单点（issue #388）：`apply_points`/`apply_point_list`/`apply_frame_angles`/`apply_slot` 是 M 施加语义（点集变换、框角 mod-90 折叠、单槽传播 None 保持）的唯一实现地；mod-90 折叠与 4θ 圆均值复用 `robot/placement_math.py` 共享原语（issue #386）
+- `board/pose.py`（原 `board_pose.py`） — 托盘整板位姿估计纯函数（观测六槽 constellation + 锚点 → 刚体变换 M；贪心剔离群 + 多数原则 + 框角交叉验证；不可重建诚实声明 None；issue #273 / ADR 0011）；`BoardTransform` 施加器单点（issue #388）：`apply_points`/`apply_point_list`/`apply_frame_angles`/`apply_slot` 是 M 施加语义（点集变换、框角 mod-90 折叠、单槽传播 None 保持）的唯一实现地；mod-90 折叠与 4θ 圆均值复用 `robot_protocol.placement_math` 共享原语（issue #386 引入、#679 下沉底座，本模块 import 直连）
 
 ### 已迁出
 

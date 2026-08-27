@@ -144,7 +144,7 @@ def apply_world_compensation(pose: RobotPose, *, dx_m: float, dy_m: float, yaw_d
 
     - 平移：位置直接加 (dx, dy, 0)（视觉测的是世界系偏差，无需帧变换）；
     - yaw：姿态四元数左乘绕世界 z 的旋转，q' = Rz(γ) ⊗ q。
-      视觉角度与机器人 yaw 同为世界系逆时针正（robot/placement_math.py PickTarget 契约），
+      视觉角度与机器人 yaw 同为世界系逆时针正（robot/placement/math.py PickTarget 契约），
       左乘后施加方向与测量符号一致；Rz(γ)ẑ=ẑ 在世界系同样成立，垂直性校准不被破坏。
 
     历史教训（issue #272，2026-08-07 上机实锤）：旧实现 derive_compensation 把 yaw 做

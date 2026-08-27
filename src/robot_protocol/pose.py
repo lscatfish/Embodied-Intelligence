@@ -6,7 +6,7 @@
 RPY/坐标约定对齐 docs/design/coordinate-system.md（Z-Y-X，基坐标系，单位米）。
 
 任务域概念（PickTarget、框角折叠/圆平均等方块域数学）不属于协议原语，留在
-`embodied_agent/robot/placement_math.py`，不进入本模块。
+`embodied_agent/robot/placement/math.py`，不进入本模块。
 """
 
 from __future__ import annotations
