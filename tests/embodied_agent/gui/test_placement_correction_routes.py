@@ -32,7 +32,7 @@ from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.gui.api.placement_correction import create_placement_correction_router  # noqa: E402
 from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
-from embodied_agent.robot.placement_math import PickTarget  # noqa: E402
+from embodied_agent.robot.placement.math import PickTarget  # noqa: E402
 from embodied_agent.vision.models import BlockObject, TrayObject  # noqa: E402
 from embodied_agent.vision.service import VisionSelectionResult, assemble_pick_target  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
