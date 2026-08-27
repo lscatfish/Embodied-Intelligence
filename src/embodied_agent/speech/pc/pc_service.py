@@ -19,12 +19,13 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from loguru import logger
 
-from embodied_agent.speech.bridge import BridgeConnection
 from embodied_agent.speech.config import SpeechConfig
 from embodied_agent.speech.engines.base import create_wake_word_engine
 from embodied_agent.speech.engines.kws_wakeup import kws_model_ready
 from embodied_agent.speech.engines.piper_tts import PiperTTS
 from embodied_agent.speech.engines.qwen3_asr import Qwen3ASR
+from embodied_agent.speech.pc.bridge import BridgeConnection
+from embodied_agent.speech.pc.session import RealtimeSession
 from embodied_agent.speech.protocol import (
     AgentEvent,
     AsrRequest,
@@ -35,7 +36,6 @@ from embodied_agent.speech.protocol import (
     TtsRequest,
     TtsResponse,
 )
-from embodied_agent.speech.session import RealtimeSession
 
 try:
     from websockets.asyncio.server import serve as _legacy_unused  # noqa: F401

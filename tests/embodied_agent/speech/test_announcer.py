@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from speech_testkit import FakeSpeechClient  # noqa: E402
 
-from embodied_agent.speech.announcer import Announcer
+from embodied_agent.speech.client.announcer import Announcer
 
 
 @pytest.mark.asyncio

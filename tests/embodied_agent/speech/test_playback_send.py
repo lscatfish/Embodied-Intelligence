@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import numpy as np
 import pytest
 
-from embodied_agent.speech.pc_service import SpeechPipeline
+from embodied_agent.speech.pc.pc_service import SpeechPipeline
 from embodied_agent.speech.protocol import TtsRequest
 
 

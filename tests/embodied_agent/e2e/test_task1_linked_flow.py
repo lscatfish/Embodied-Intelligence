@@ -38,7 +38,7 @@ from embodied_agent.agent.tasks.observation_stations import ObservationStationSt
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.motion.configuration import MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
-from embodied_agent.speech.announcer import Announcer
+from embodied_agent.speech.client.announcer import Announcer
 from robot_protocol.waypoint_names import HOME, SCENE_OBS
 
 # 本目录 / agent / speech 入 sys.path（rig testkit 与 step_testkit、speech_testkit

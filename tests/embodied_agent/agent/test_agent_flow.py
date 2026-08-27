@@ -32,7 +32,7 @@ from embodied_agent.motion.configuration import MotionActionId, MotionConfigurat
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
-from embodied_agent.speech.announcer import Announcer
+from embodied_agent.speech.client.announcer import Announcer
 from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm.adapter import VmDetectAdapter

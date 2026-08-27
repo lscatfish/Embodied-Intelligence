@@ -14,7 +14,7 @@ import pytest
 
 from embodied_agent.config import AppConfig
 from embodied_agent.health import ProbeDescriptor, ServiceId, SystemHealthMonitor
-from embodied_agent.speech.health_probe import make_speech_probe
+from embodied_agent.speech.client.health_probe import make_speech_probe
 
 
 class _Probes:

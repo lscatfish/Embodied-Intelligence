@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 from fastapi.testclient import TestClient
 
 from embodied_agent.gui.ops.speech import box_env
-from embodied_agent.speech.health_probe import SpeechHealth
+from embodied_agent.speech.client.health_probe import SpeechHealth
 
 # config / gui / app / client 共享 fixture 见 conftest.py（issue #683 装配单点）
 # box_health / ssh 经 make_app 构造注入（issue #789），不再 patch 模块级函数

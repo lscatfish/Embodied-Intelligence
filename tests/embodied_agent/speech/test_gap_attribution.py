@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 from loguru import logger
 
-from embodied_agent.speech.pc_service import SpeechPipeline
+from embodied_agent.speech.pc.pc_service import SpeechPipeline
 
 
 class FakeClock:
