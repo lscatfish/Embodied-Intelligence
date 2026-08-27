@@ -7,9 +7,12 @@ name: 预热依赖缓存
 # 变化）后只做一次 uv sync，把缓存存到 base 分支名下——GitHub 缓存作用域
 # 允许 PR 运行读取 base 分支与默认分支的缓存，之后新 PR 的 sync 降到十几秒。
 # 刻意不跑 lint/测试：合并时刻不触发重型 CI，几分钟内结束。
-# 仅 uv.lock 变更才触发：setup-uv 的缓存键就是 uv.lock 内容哈希
-# （cache-dependency-glob: uv.lock），lock 不变则已有缓存持续有效，再跑
-# 一遍 sync 只是 restore 同键缓存、零效果，故用 paths 过滤省掉这些空跑。
+# 仅 uv.lock / package-lock.json 变更才触发：setup-uv 的缓存键是 uv.lock
+# 内容哈希（cache-dependency-glob: uv.lock）、setup-node 的 npm 缓存键是
+# package-lock.json 内容哈希，lock 不变则已有缓存持续有效，再跑一遍只是
+# restore 同键缓存、零效果，故用 paths 过滤省掉这些空跑。npm 缓存与 uv
+# 同理：ci.yml 只在 PR 触发，base 分支从不跑 setup-node，不在这里预热则
+# 每个前端 PR 的 npm ci 必冷启动（issue #951）。
 # 若 base 分支缓存被 10GB 配额 LRU 淘汰，用 workflow_dispatch 手动补一次预热。
 
 on:
@@ -19,6 +22,7 @@ on:
       - main
     paths:
       - uv.lock
+      - src/embodied_agent/gui/frontend/package-lock.json
   workflow_dispatch:
 
 permissions:
@@ -54,3 +58,16 @@ jobs:
       - name: 同步 Python 依赖（仅填充缓存，不跑检查与测试）
         # extras 与 ci.yml 保持一致，保证缓存内容覆盖 CI 所需全部依赖
         run: uv sync --locked --extra speech --extra dev --extra vision
+
+      - name: 配置 Node.js 22
+        # cache/cache-dependency-path 与 ci.yml 前端 job 完全一致（同一
+        # package-lock.json），npm 缓存键相同，预热产物才能被 PR 复用
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: src/embodied_agent/gui/frontend/package-lock.json
+
+      - name: 安装前端依赖（仅填充 npm 缓存，不跑测试与构建）
+        working-directory: src/embodied_agent/gui/frontend
+        run: npm ci
