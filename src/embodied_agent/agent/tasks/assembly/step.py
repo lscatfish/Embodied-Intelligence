@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Literal
 
-from embodied_agent.agent.tasks.assembly_position_prior import DEFAULT_TRAY_MAPPING_STATION
+from embodied_agent.agent.tasks.assembly.prior import DEFAULT_TRAY_MAPPING_STATION
 from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.service import VisionSelectionResult

@@ -7,8 +7,8 @@ import time
 from typing import TYPE_CHECKING
 
 from embodied_agent.agent.context import CancellationGuard, TaskCancelledError
-from embodied_agent.agent.tasks.assembly_position_prior import AssemblyPositionPriorBuilder
-from embodied_agent.agent.tasks.assembly_step import (
+from embodied_agent.agent.tasks.assembly.prior import AssemblyPositionPriorBuilder
+from embodied_agent.agent.tasks.assembly.step import (
     AssemblyStepExecutor,
     AssemblyStepFailure,
     PlacementConfirmation,
