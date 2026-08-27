@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from embodied_agent.agent.tasks.assembly_position_prior import (
+from embodied_agent.agent.tasks.assembly.prior import (
     DEFAULT_TRAY_MAPPING_STATION,
     MappingStation,
 )

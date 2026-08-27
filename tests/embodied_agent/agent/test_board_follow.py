@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from embodied_agent.agent.tasks.assembly_step import AssemblyStepFailure
-from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
+from embodied_agent.agent.tasks.assembly.step import AssemblyStepFailure
+from embodied_agent.agent.tasks.assembly.task import AssemblyTaskRunner
 from embodied_agent.agent.workspace import AssemblyWorkspace, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.models import BlockObject, TrayObject
