@@ -436,7 +436,7 @@ class SceneRecognitionTask(BaseTask):
 ## 任务二：智能装配
 
 ```python
-# src/embodied_agent/agent/tasks/assembly_task.py
+# src/embodied_agent/agent/tasks/assembly/task.py
 class AssemblyTaskRunner(BaseTask):
     name = "task2"
 
@@ -639,8 +639,9 @@ src/embodied_agent/agent/
     ├── __init__.py
     ├── base.py           # BaseTask 抽象基类
     ├── scene_task.py     # SceneRecognitionTask
-    ├── assembly_step.py  # AssemblyStepExecutor：正式任务二单步业务
-    ├── assembly_task.py  # AssemblyTaskRunner：正式任务二策略
-    ├── assembly_position_prior.py  # AssemblyPositionPriorBuilder + MappingStation：建图站位配置化
+    ├── assembly/
+    │   ├── task.py       # AssemblyTaskRunner：正式任务二策略
+    │   ├── step.py       # AssemblyStepExecutor：正式任务二单步业务
+    │   └── prior.py      # AssemblyPositionPriorBuilder + MappingStation：建图站位配置化
     └── board_follow.py   # BoardPoseFollower：板位姿跟随薄协调层（单口 resolve）
 ```

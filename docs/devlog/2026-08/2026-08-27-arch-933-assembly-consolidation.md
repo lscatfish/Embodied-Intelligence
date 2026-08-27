@@ -28,8 +28,9 @@ after:
 - `tasks/__init__.py` 仍导出 `AssemblyTaskRunner`（registry.py 既有消费面，`__all__` 不变，
   registry 零改动）。
 - tasks 顶层兄弟模块（observation_stations/visual_search/board_follow）import
-  `tasks.assembly.prior` 属合法单向边；assembly/ 子包不 import registry 与 tasks 顶层模块，
-  防循环 import 纪律不变。
+  `tasks.assembly.prior` 是唯一运行时反向边；assembly/ 子包零 registry 引用，对 tasks 顶层
+  的运行时依赖仅限 `base`/`task_activity`（基类继承，迁移前既有），兄弟模块仅
+  TYPE_CHECKING 引用——运行时无环，防循环 import 纪律内核不变。
 - 同 commit 更新 `src/embodied_agent/agent/AGENTS.md` 文件地图（三条合并为域子包条目组）
   与「注意事项」措辞。
 
