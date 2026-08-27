@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
 
 from fastapi.testclient import TestClient
 
+from embodied_agent.gui.ops.speech import box_env
 from embodied_agent.speech.health_probe import SpeechHealth
 
 # config / gui / app / client 共享 fixture 见 conftest.py（issue #683 装配单点）
@@ -280,9 +282,11 @@ class TestEaiBoxDeployDispatch:
         assert len(st["steps"]) == 2
 
     def test_speech_env_get(self, client, monkeypatch, tmp_path):
+        # frozen 实例不改字段，整体换成指向 tmp_path 的临时实例
         monkeypatch.setattr(
-            "embodied_agent.gui.ops.speech.box_env.ENV_PATH",
-            tmp_path / "speech_dist" / ".env",
+            box_env,
+            "SPEECH_BOX_ENV",
+            replace(box_env.SPEECH_BOX_ENV, env_path=tmp_path / "speech_dist" / ".env"),
         )
         resp = client.get("/api/eai_box/speech_env")
         assert resp.status_code == 200
