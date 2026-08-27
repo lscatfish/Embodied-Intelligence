@@ -102,7 +102,9 @@ async def test_listen_marks_disconnected_on_close(client, wait_until):
 @pytest.mark.asyncio
 async def test_speak_does_not_raise_when_service_down(client):
     """语音服务未连接时 speak 不应抛未处理异常，避免拖垮 Agent。"""
-    with patch("embodied_agent.speech.client.client.httpx.AsyncClient.post", side_effect=httpx.ConnectError("connect error")):
+    with patch(
+        "embodied_agent.speech.client.client.httpx.AsyncClient.post", side_effect=httpx.ConnectError("connect error")
+    ):
         await client.speak("hello")
     # tts_event 应被设置，wait_for_tts_done 不会永久阻塞
     assert client.tts_event.is_set()
