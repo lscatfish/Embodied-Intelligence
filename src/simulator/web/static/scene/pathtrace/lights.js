@@ -27,6 +27,8 @@ import { GradientEquirectTexture, ShapedAreaLight } from "three-gpu-pathtracer";
  */
 export function createPTLightRig(baseGroup, pathtraceDef) {
   const key = new ShapedAreaLight(0xffffff, 1, pathtraceDef.key_light_size, pathtraceDef.key_light_size);
+  // #948：与 scene/lights.js 的腕灯 renderOrder=1 组成稳定的 PT 灯索引顺序。
+  key.renderOrder = 0;
   key.visible = false;
   const keyTarget = new THREE.Object3D();
   baseGroup.add(key, keyTarget);

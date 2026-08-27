@@ -28,6 +28,13 @@ register(new URL("./three_vendor_loader.mjs", import.meta.url));
 
 const lights = haveVendor ? await import(pathToFileURL(path.join(staticDir, "scene", "lights.js")).href) : null;
 const THREE = haveVendor ? await import(pathToFileURL(vendorThreePath).href) : null;
+const ptLightUtils = haveVendor
+  ? await import(
+      pathToFileURL(
+        path.join(staticDir, "vendor", "three-gpu-pathtracer", "src", "core", "utils", "sceneUpdateUtils.js")
+      ).href
+    )
+  : null;
 
 // Python 推入的光照定义（结构与 simulator.yaml lighting 节 / 视图载荷一致，snake_case）
 const AMBIENT_ONLY_DEF = {
@@ -61,6 +68,7 @@ test("lights.js：环境档切换不动腕部层、腕部开关不动环境层�
   assert.equal(handles.wrist.light.intensity, WRIST_DEF.intensity, "腕部光参数来自注入定义");
   assert.equal(handles.wrist.light.angle, WRIST_DEF.angle);
   assert.equal(handles.wrist.light.shadow.mapSize.x, WRIST_DEF.shadow.map_size);
+  assert.equal(handles.wrist.light.renderOrder, 1, "PT 灯纹理中腕灯固定排在面积主光之后");
 
   // 初始默认关（#795 §3.3：面板首帧轮询视图载荷 wrist_light 后同步协议真值）
   assert.equal(handles.wrist.light.visible, false);
@@ -82,4 +90,27 @@ test("lights.js：环境档切换不动腕部层、腕部开关不动环境层�
   assert.equal(handles.wrist.light.visible, false);
   assert.equal(handles.ambient.intensity, AMBIENT_ONLY_DEF.preset.ambient.intensity);
   assert.equal(handles.sun.intensity, AMBIENT_ONLY_DEF.preset.sun.intensity);
+});
+
+test("pathtrace：显式灯顺序优先于随机 UUID", { skip: !haveVendor && skipReason }, () => {
+  const key = {
+    uuid: "00000000-0000-4000-8000-000000000000",
+    renderOrder: 0,
+    visible: true,
+    isRectAreaLight: true,
+  };
+  const wrist = {
+    uuid: "ffffffff-ffff-4fff-bfff-ffffffffffff",
+    renderOrder: 1,
+    visible: true,
+    isSpotLight: true,
+  };
+  const scene = {
+    traverse(visitor) {
+      visitor(wrist);
+      visitor(key);
+    },
+  };
+
+  assert.deepEqual(ptLightUtils.getLights(scene), [key, wrist]);
 });

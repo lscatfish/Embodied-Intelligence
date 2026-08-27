@@ -106,6 +106,8 @@ export function attachWristLight(handles, cameraBox, wristDef) {
     wristDef.penumbra,
     wristDef.decay,
   );
+  // #948：PT 灯纹理固定为面积主光 0 → 腕灯 1，禁止随机 UUID 改变低采样结果。
+  light.renderOrder = 1;
   light.position.set(0, 0, 0.01);
   light.visible = false;
   const target = new THREE.Object3D();
