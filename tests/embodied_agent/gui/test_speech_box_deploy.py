@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -201,19 +202,28 @@ class TestModelManifest:
 
 class TestSpeechBoxEnv:
     def test_update_and_read_env(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(speech_box_env, "ENV_PATH", tmp_path / "speech_dist" / ".env")
-        speech_box_env.update_speech_box_env(
+        # frozen 实例不改字段，整体换成指向 tmp_path 的临时实例
+        monkeypatch.setattr(
+            speech_box_env,
+            "SPEECH_BOX_ENV",
+            replace(speech_box_env.SPEECH_BOX_ENV, env_path=tmp_path / "speech_dist" / ".env"),
+        )
+        speech_box_env.SPEECH_BOX_ENV.update(
             {"AUBO_SPEECH_PC_HTTP_PORT": "9000", "AUBO_SPEECH_WAKEUP_ENGINE": "kws", "BAD_KEY": "x"}
         )
-        data = speech_box_env.read_speech_box_env()
+        data = speech_box_env.SPEECH_BOX_ENV.read()
         assert data["AUBO_SPEECH_PC_HTTP_PORT"] == "9000"
         assert data["AUBO_SPEECH_WAKEUP_ENGINE"] == "kws"
         assert "BAD_KEY" not in data
 
     def test_update_rejects_non_int(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(speech_box_env, "ENV_PATH", tmp_path / "speech_dist" / ".env")
+        monkeypatch.setattr(
+            speech_box_env,
+            "SPEECH_BOX_ENV",
+            replace(speech_box_env.SPEECH_BOX_ENV, env_path=tmp_path / "speech_dist" / ".env"),
+        )
         with pytest.raises(ValueError):
-            speech_box_env.update_speech_box_env({"AUBO_SPEECH_ASR_NUM_THREADS": "abc"})
+            speech_box_env.SPEECH_BOX_ENV.update({"AUBO_SPEECH_ASR_NUM_THREADS": "abc"})
 
 
 # ─── SpeechBoxDeployer 全流程 ───

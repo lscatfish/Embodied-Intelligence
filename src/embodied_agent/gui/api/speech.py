@@ -154,7 +154,7 @@ def create_speech_router(gui: GuiServer, *, box_health: Callable[[str], Awaitabl
         """
         try:
             env.update_wakeup_engine(req.wakeup_engine)
-            box_env.update_speech_box_env({env.WAKEUP_ENGINE_KEY: req.wakeup_engine})
+            box_env.SPEECH_BOX_ENV.update({env.WAKEUP_ENGINE_KEY: req.wakeup_engine})
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {

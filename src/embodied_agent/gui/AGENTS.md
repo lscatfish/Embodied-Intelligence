@@ -14,7 +14,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 | `api/step_payload.py` | 四会话通用步骤端点载荷模型与校验（`StepPayload`：side/action 词表 + StrictInt index + extra=forbid，畸形载荷 400，issue #704） |
 | `api/motion_control.py` | 统一运动控制（issue #667 期 4，4c 终态）：模块激活互斥与统一点动（`/api/motion/active`（心跳带 `?holder=` 身份）、`activate`/`deactivate`/`jog`，与 `api/motion.py` 同前缀共存；debug 走 ManualMotion，homography/plane/placement/verticality 四会话模块 dispatch 到组合根注入的会话服务，compensation 无点动语义） |
 | `logs/` | 日志子包（issue #838）：`logger.py` `AgentLogger`（JSONL 落盘 `data/logs/` + `gui.push_log()`）；`reader.py`（日志历史读取/归一化；`SOURCE_PREFIXES` = agent/speech/eai_box 三源；公开纯函数 `infer_agent_level`/`downgrade_heartbeat`/`normalize_entry`/`normalize_line`/`list_log_files`/`read_tail`/`read_before`）；`visibility.py` `VisibilityPolicy`（Web 可见性裁决：debug 隐藏 + info 节流，单一拥有点）；`tail.py` `FileLogTail`（tail 日志文件增量推 GUI，支持轮转；`latest_log_file(log_dir, prefix)` 模块级公开纯函数）；`ingest.py` `LogIngestServer`（WS 接收 EAI_BOX bridge 推送（`log_ingest_port`，默认 8081）；`parse_ingest_message` 模块级公开纯函数，公开面 `handle_ws`/`persist`/`close`（持久化文件句柄显式回收，跟随 server 关停生命周期，issue #789）/`current_log_path`） |
-| `ops/` | 主机侧操作：语音服务生命周期、推理位置切换事务（`speech/location.py`，含 location↔部署包↔服务名映射唯一登记处）、`.env` 读写、本机 IP 发现、EAI_BOX SSH 部署；`speech/` 子包：语音运维五件（服务生命周期/推理位置切换/双端 .env/盒子部署） |
+| `ops/` | 主机侧操作：语音服务生命周期、推理位置切换事务（`speech/location.py`，含 location↔部署包↔服务名映射唯一登记处）、`.env` 读写（`env_file.py::EnvFileStore` 白名单式读写唯一实现，bridge 与 speech_dist 两 `.env` 编辑共用两现场实例 `BRIDGE_ENV`/`SPEECH_BOX_ENV`，禁止再复制第三份；根 `.env` 唤醒引擎 `speech/env.py` 带回落/枚举语义非同构，不在收敛范围）、本机 IP 发现、EAI_BOX SSH 部署；`speech/` 子包：语音运维五件（服务生命周期/推理位置切换/双端 .env/盒子部署） |
 | `frontend/` | Vue 3 + Vite 前端；`src/views/MotionConfigurationView.vue` 为 `/motion` 运动配置页 |
 
 ## 前后端通信（根 AGENTS.md「前后端必须严格对应」在此的具体化）
