@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """全局相机模型标定会话服务（issue #590；#649 收口为纯模型会话，槽底/台面拆到 plane/session）。
 
 序列引擎形态（issue #672 期 3 PR-A）：流程 = 显式动作序列 ``HOMOGRAPHY_SEQUENCE``

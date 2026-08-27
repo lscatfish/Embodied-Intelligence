@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """播报与运动并行 + Announcer 串行纪律测试（issue #340，承接并反转 issue #189 的时序不变量）。
 
 新时序不变量：

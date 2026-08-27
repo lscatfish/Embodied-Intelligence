@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/post/finish.js —— 镜头收尾 pass（暗角 + 固定颗粒噪声）。
 //
 // 真实相机出图的两个恒有特征（反伽马参照图可见）：镜头暗角（画面四角辐照度

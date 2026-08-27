@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Start the EAI_BOX audio bridge.
 # Keeps running until you press Ctrl+C or send SIGTERM.
 

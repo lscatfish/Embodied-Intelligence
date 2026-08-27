@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Agent 流程测试：orchestrator + 任务对象 + 服务对象（全 mock，无硬件）。
 
 任务一 happy path 与「唤醒→ASR→意图→执行→完成」事件链已由 L2 联动测试覆盖

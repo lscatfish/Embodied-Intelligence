@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """HTTP 客户端工厂测试（issue #355）：共享 SSLContext 缓存、构造提速、参数透传。
 
 只测外部行为：ctx 只建一次、client 构造走共享路径显著快、timeout 等参数透传生效；

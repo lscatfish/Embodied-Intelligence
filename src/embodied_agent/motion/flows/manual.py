@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """调试与手动操作的机械臂运动语义接口。"""
 
 from __future__ import annotations

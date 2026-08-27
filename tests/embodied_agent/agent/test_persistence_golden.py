@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """持久化 golden 字节级锁定（issue #399）：放置校正样本与补偿会话 samples.json。
 
 fixture 由收编前代码生成（tests/agent/fixtures/*.json）；本文件用相同输入经当前公开

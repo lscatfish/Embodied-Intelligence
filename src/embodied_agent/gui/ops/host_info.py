@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """本机网络接口与 IP 发现。
 
 遵循 AGENTS.md「所有网络服务都要对标交换机」规则：

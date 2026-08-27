@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """ΔT_mean 折算迁移测试（issue #331 切片 1，ADR 0013）。
 
 四个层次：

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """统一日志。写文件 + 推送 GUI。"""
 
 from __future__ import annotations

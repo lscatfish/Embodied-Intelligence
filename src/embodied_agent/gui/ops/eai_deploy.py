@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """EAI_BOX 一键部署：通过 paramiko（密码认证）传输 bridge_dist + setup + systemd 服务。
 
 替代旧版 nohup 启动，统一用 systemd 用户服务（崩溃重启 Restart=always、linger 持久化）。

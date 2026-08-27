@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """颜色标定 REST API：拍照取候选 → 提交采样 → 查档案 → 删样本 完整链路（TestClient 进程内）。"""
 
 from __future__ import annotations

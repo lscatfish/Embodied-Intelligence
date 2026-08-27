@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板机械臂控制 + 场景锁 REST 契约测试（issue #457）。
 
 FastAPI TestClient 直测 create_panel_app（注入同一 MotionExecutor 实例）：点动走

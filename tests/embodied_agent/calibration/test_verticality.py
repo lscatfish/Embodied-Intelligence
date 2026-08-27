@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """吸盘垂直度标定（issue #268 / #254）：倾斜数学、存储、会话服务。"""
 
 from __future__ import annotations

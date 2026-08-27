@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Base wake word engine interface."""
 
 from __future__ import annotations

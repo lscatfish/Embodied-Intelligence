@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Realtime audio session with VAD-based segmentation.
 
 Adapted from MiniMind-O's RealtimeSession.

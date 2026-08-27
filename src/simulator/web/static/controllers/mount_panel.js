@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // mount_panel —— 工具头安装参数调参控制器（issue #872，原 app.js「工具头安装参数
 // 调参」分区）。滑块 + 数值输入双控，即时生效不自动落盘，「保存到 simulator.yaml」/
 // 「重置为文件值」显式持久化与回读。载荷组装/参数分组在 panel_logic 纯逻辑

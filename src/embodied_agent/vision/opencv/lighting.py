@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """光照自适应预处理：低饱和（gamma 洗白）场景的 S 通道增强。
 
 VM 相机的 gamma 矫正会把暗色饱和度洗没（issue #141 现场实测：绿托盘 S=17、

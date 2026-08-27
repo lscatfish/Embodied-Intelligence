@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """标定 pose 持久化测试（#590 全局相机模型）。"""
 
 from __future__ import annotations

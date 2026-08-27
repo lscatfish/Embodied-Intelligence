@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """证据保存：任务书要求"大模型解析过程需要以文本形式保存，要有时间戳"。
 
 保存内容（data/evidence/）：

@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 <template>
   <!-- 拍照预览（纯预览，不触发标定流程；issue #107）。自包含：状态与请求都在本组件内 -->
   <div class="snapshot-area">

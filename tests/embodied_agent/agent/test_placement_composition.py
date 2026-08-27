@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置校正栈纯合成测试（issue #285）。"""
 
 from __future__ import annotations

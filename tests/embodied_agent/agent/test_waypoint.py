@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """点位状态与置顶持久化测试。"""
 
 from __future__ import annotations

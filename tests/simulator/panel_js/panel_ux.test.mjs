@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // 仿真 Web 面板点选/钳制/吸盘音效纯逻辑单测（issue #503）：node 内置 test runner。
 //
 // 覆盖 panel_logic.js 的 issue #503 新增纯逻辑：拖拽钳制前端镜像（clampToFence /

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """GlobalCameraModel 合成几何单测（issue #590 Slice A）。
 
 投影 oracle 纪律与仿真渲染器对拍测试同款：用 cv2.projectPoints 独立生成

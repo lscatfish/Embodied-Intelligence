@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """预览拍照 endpoint 与 VisionService.capture_preview 测试（issue #107）。
 
 纯预览拍照：不触发标定流程，固定文件名覆盖写，删除 VM 原文件防堆积。

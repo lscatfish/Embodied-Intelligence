@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """杯尖水平偏心的双触测量纯数学（issue #658，ADR 0023）。
 
 物理模型：杯尖接触点 P 固定，两次触摸各记法兰位姿 F_i（姿态相差约 90° 世界 yaw），

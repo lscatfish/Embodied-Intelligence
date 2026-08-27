@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """默认布局工厂。
 
 参考真实拍照位（docs/design/coordinate-system.md §1：法兰位于基坐标系

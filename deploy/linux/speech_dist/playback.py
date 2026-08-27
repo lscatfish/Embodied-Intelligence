@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """本地播放（LocalPlayback）：盒子端推理的音频输出。
 
 与 src 侧 BridgeConnection 对外接口对齐（next_playback_seq / send_playback /

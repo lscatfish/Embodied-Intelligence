@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """相机模型标定域：扫点会话、可达性判定、网格形状与拍照/杯尖偏心原语。"""
 
 from embodied_agent.calibration.homography.capture_utils import (

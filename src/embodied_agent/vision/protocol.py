@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """VM TCP 协议策略层：请求构造 + 响应解析。
 
 权威协议说明见 docs/VisionMaster_TCP视觉接口协议.md（V2.0）。

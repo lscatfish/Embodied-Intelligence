@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置校正栈施加数学：刚体校正、世界系补偿与工具推压换算（ADR 0013，issue #679）。
 
 ADR 0013 裁决补偿栈归属：经验**估计**在 calibration（样本、估计器、持久化），

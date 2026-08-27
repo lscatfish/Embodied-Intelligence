@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """render/webgl 测试目录 conftest：把 tests/simulator/ 加入 sys.path 以便复用
 render_testkit（FakeJpegRenderer / webgl_available / start_panel_server）。
 

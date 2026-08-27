@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """run_pc_service 的 loguru sink 配置（issue #124）。
 
 GUI 启动语音服务时把 stderr 重定向到 console 捕获文件；loguru 默认 stderr sink

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务二：智能装配。"""
 
 from __future__ import annotations

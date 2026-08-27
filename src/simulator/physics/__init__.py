@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真物理引擎封装包（issue #444，ADR 0019）。
 
 物理引擎服务对象 PhysicsWorld（mujoco 封装：程序化建模 + 固定 dt 步进 + 位姿读写 +

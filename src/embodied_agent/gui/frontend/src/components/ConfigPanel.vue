@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 <template>
   <div class="panel">
     <h3>{{ $t('configPanel.title') }} <button class="save-btn" @click="save">{{ $t('configPanel.save') }}</button></h3>

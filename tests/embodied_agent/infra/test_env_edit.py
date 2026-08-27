@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """env_edit.update_env 统一语义测试（issue #373 / #381）。
 
 覆盖：保留注释/未知键、大小写不敏感替换且保留原行写法、追加空行分隔与尾换行、

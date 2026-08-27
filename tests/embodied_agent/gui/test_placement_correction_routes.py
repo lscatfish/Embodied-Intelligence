@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置校正 REST 会话接缝：真实服务、真实目录，仅替换硬件边界。"""
 
 from __future__ import annotations

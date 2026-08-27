@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """tests/embodied_agent/speech 共享 fixture：dummy 模型文件与 4 引擎 mock 块（消除多文件重复样板）。"""
 
 from __future__ import annotations

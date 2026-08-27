@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """全局相机模型持久化：单文件存取、内容指纹与「写入即通知」生命周期。
 
 原属 `calibration/camera_model_store.py`，相机能力独立成模块时整体迁入

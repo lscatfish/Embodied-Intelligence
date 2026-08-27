@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """统一健康监控深模块的公开接口测试。
 
 经描述符表装配探活（issue #814）：接口断言只锁公开面，不锁 `_refresh_once` 分支结构；

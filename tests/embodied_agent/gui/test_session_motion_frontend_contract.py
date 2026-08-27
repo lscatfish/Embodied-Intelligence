@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """会话模块点动前端契约（issue #667 期 4c：placement/verticality 迁入统一通道）。
 
 锁三件事：两视图内嵌 jog 排退役、ArmMovePanel 以会话模块接管；api.js 不再

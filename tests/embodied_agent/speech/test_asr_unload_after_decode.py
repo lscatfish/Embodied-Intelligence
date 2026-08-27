@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """ASR 解码后先卸载再返回结果的测试（保险方案：卸载阻塞只表现为识别慢，不再卡死 TTS/播报）。"""
 
 from __future__ import annotations

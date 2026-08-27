@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """HomographySweepService 多高度会话序列引擎直测（issue #590；#672 期 3 序列化）。
 
 直接注入 fake 依赖经序列公开接口驱动：start（前置记录 anchor，issue #734）→

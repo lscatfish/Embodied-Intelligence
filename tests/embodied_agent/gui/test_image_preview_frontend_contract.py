@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """首页任务图片预览的前端布局契约测试。"""
 
 from pathlib import Path

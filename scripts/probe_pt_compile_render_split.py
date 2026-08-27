@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """探针 2：pathtrace 45s 的 CPU/GPU 分割 + 并发对照（explore/webgl-cpu-parallel，临时脚本）。
 
 回答用户追问：「pathtrace 编译 24-32s 与渲染 ~21s，CPU 并发能不能处理？」

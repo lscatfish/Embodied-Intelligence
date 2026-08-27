@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """同色方块压同色托盘后的放置确认回归测试。"""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真世界业务异常。
 
 约定：物理不可达 / 逻辑错误一律抛异常，不做兜底（见根 AGENTS.md 安全规则）。

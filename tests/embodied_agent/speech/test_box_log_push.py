@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """盒子端日志推送组件测试：队列 + 独立 sender，断线不阻塞主循环。"""
 
 from __future__ import annotations

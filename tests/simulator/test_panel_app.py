@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板 REST 契约测试（issue #407）。
 
 FastAPI TestClient（httpx）直测 create_panel_app：快照 schema 与 SimWorld.snapshot

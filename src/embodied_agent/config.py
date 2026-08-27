@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """统一配置层。所有 IP、端口与运行参数集中管理，从 .env 加载。"""
 
 from __future__ import annotations

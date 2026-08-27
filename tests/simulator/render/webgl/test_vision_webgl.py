@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真视觉 TCP 服务端 + WebGL 渲染链路回归（issue #406 / #752）。
 
 原 test_vision_server.py 中依赖真实渲染内容的用例迁入本文件（协议层测试留在

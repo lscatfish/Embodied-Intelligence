@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // 表面材质前端纯逻辑单测（issue #742 / #752 PR-3）：node 内置 test runner。
 //
 // 覆盖 scene/materials.js（刻意不 import three，node 直接 import：档案校验/参数

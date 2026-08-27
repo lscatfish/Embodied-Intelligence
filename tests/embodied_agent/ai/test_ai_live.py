@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """真实大模型冒烟测试（LM Studio 在线才运行，否则自动跳过）。
 
 验证 AIClient 三个方法的真实调用链路：意图识别 / 场景识别（图片）/ 装配解析（图片）。

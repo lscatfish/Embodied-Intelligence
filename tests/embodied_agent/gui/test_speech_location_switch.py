@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """推理位置切换事务服务对象单测（issue #410）：脱离 HTTP，fake 只伪造 I/O 边界。
 
 锁定的正确性语义（与 tests/gui/test_inference_location.py 的路由级锁同源）：

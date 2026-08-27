@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // 仿真 Web 面板纯逻辑模块单测（issue #487）：node 内置 test runner（无需 npm）。
 //
 // 运行（仓库根目录）：

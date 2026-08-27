@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """渲染入口抽象与照片命名（issue #404 / #752）。
 
 PinholeRenderer 已随 WebGL 渲染统一删除（issue #752）：渲染唯一实现 = WebGLRenderer

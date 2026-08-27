@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """日志历史读取 + 归一化。
 
 三个源的日志文件都落在 data/logs/：

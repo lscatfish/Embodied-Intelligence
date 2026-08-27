@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 <template>
   <div class="calib-page">
     <h2>{{ $t('calib.title') }}</h2>

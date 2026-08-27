@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/textures/index.js —— 程序纹理装配入口（纹理族注册表 + 共享缓存）。
 //
 // 分工：纹理族（paper 纸张 / steel 喷漆钢板）由材质档案的可选 `texture` 键声明

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // render_controls —— 灯光/材质下拉 change + 镜头畸变调参控制器（issue #872，原
 // app.js「环境光档」「表面材质」「镜头畸变调参」三分区）。下拉切换 → POST 对 CAPTURE
 // + 面板预览两个渲染器同步、立即应用面板场景；畸变五数值输入改动即生效 + 保存/重置。

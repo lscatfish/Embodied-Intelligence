@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """补偿会话样本值对象簇（issue #840 自 session.py 拆出）：冻结 dataclass 纯值对象。
 
 ``CompensationSample``（+ ``CommandedTarget``/``ExecutedPlacement``/``ActualMeasurement``/

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """全局相机模型标定 REST adapter（issue #590；#649 拆两段：相机模型 + 平面标定）。
 
 相机模型会话（模块 1）为序列引擎形态（issue #672 期 3）：start 建会话即前置记录

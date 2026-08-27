@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """推理位置切换与盒子端部署 API 测试。
 
 覆盖：GET/POST /speech/inference-location（前置校验、生命周期跟随、热更新）、

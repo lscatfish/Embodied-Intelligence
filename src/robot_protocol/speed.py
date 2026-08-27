@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """AUBO 运动速度挡位（中立协议底座 robot_protocol，ADR 0017）。"""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Agent 端语音交互客户端。连接 PC 语音服务的 /v1/events 和 /v1/tts。
 
 支持断线自动重连（指数退避、无限重试）。

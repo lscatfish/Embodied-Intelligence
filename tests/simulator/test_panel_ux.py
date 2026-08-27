@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板 issue #503 端点测试：吸盘按钮、扶正、yaw 步进、拖拽钳制。
 
 FastAPI TestClient 直测 create_panel_app：grip/release 端点直接调 SimWorld.grip()/

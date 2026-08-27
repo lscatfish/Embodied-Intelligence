@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """GUI 拍照区角色与 REST adapter。"""
 
 from __future__ import annotations

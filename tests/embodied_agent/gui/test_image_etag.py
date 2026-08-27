@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """图片端点 ETag 条件请求测试：缓存正确性走 HTTP 语义，不依赖文件名唯一性。"""
 
 from __future__ import annotations

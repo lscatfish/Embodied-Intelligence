@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """行分隔 TCP 客户端基类：连接 / 锁内惰性重连 / send_command 一问一答（shield+代次校验）/ 模板探活。
 
 子类提供协议差异：分隔符（DELIMITER）、探活命令与成功判定（probe_command/probe_ok）、

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """TaskActivity 结构化事件契约测试（issue #393）。
 
 announcement_text 的产出与历史播报文案逐字一致——这是本票的行为锁

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """工具刚体标定会话：吸盘垂直度 ΔR，一次会话出吸盘姿态平行度参数。
 
 ΔR 阶段（issue #268 / #254）：吸块后人工点动 roll/pitch 至块底面∥台面，解算 ΔR。

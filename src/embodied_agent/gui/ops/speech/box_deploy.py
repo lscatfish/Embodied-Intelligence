@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """盒子端推理服务（speech_dist）一键部署：paramiko（密码认证）传输代码与模型 + systemd。
 
 与 EaiBoxDeployer（bridge_dist）同构：PC 代理（proxy.py :18080）装依赖、systemd 用户服务、

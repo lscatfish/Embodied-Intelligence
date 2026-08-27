@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """GuiServer：FastAPI + Socket.IO 后端。"""
 
 from __future__ import annotations

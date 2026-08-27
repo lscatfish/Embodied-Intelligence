@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务二观测站位配置（issue #550）：站位清单产品化为 runtime_config 配置数据。
 
 站位集合从代码常量（旧 DEFAULT_MAPPING_STATIONS）迁移为运行时配置

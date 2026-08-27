@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Backoff 节拍器与 _WsLogPushSink 停止机制测试（issue #420）。"""
 
 from __future__ import annotations

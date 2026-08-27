@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """按业务流程划分的运动语义接口。"""
 
 from embodied_agent.motion.flows.homography import HomographyMotion

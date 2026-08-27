@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """simulator/world/coords.py 纯坐标变换单测（issue #869，L0 层）。
 
 直接锁 simulator.world.coords 纯函数：正变换/逆变换回代（x/y 与 yaw 各一组）、

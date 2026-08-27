@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板吸盘/姿态人工干预路由（issue #868）：吸盘按钮/扶正/yaw 步进（5 端点）。
 
 自 `web/app.py` 单工厂纯搬迁（#868）：`world`/`scene_lock`/`yaw_animator` 闭包变量

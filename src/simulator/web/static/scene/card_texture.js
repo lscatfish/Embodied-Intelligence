@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/card_texture.js —— 任务卡贴图（现 app.js placeholderCardTexture /
 // refreshCardTexture 逻辑迁入，issue #752）。面板页与出图页共用：占位卡观感对齐
 // 原 renderer.py，图片源 = 面板 API /api/cards/{slot}/image（出图页与面板同源，

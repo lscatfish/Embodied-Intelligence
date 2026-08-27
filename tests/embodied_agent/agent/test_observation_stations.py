@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """子观察点自动命名公式锁（issue #618）。
 
 锁生产公式具体输出：改名实验时本文件的红为合法红——同类先例见

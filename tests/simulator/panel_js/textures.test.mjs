@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // 程序纹理纯逻辑单测（拟真渲染 2026-08-24）：node 内置 test runner。
 //
 // 覆盖 scene/textures/ 的可测纯逻辑：prng.js（mulberry32 确定性/hash2i 坐标无关

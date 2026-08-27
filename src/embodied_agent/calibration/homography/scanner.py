@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """单点扫描协作者（issue #841：SweepPointScanner 自 sweep.py 拆出独立成件）。
 
 SweepStep 游标推进与 ReviewFinishStep 复核重扫共用的单点扫描实现；连同其私有的

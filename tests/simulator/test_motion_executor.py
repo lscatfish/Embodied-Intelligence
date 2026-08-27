@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真机械臂运动执行器直测（issue #481）。
 
 不经过 TCP：直接构造 `MotionExecutor` 驱动世界，验证执行器自身的运动语义——

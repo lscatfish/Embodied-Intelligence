@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置自动补偿校正 REST adapter 路由测试（issue #265）：stub 服务注入。"""
 
 from __future__ import annotations

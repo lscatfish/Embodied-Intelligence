@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """homography 域会话错误与依赖守卫（issue #841：从 sweep.py 拆出，sweep/scanner 两用）。"""
 
 from __future__ import annotations

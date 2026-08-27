@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 <template>
   <div class="debug">
     <!-- 机械臂手动调试（issue #67）；共享移动组件的全量模式（issue #107）；

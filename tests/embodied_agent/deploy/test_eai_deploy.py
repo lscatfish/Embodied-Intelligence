@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """EAI_BOX 一键部署模块测试（单元，不连真实盒子）。"""
 
 from __future__ import annotations

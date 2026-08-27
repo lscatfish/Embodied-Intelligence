@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """AI 客户端 SDK 重试策略回归测试（issue #206）。
 
 根因：AsyncOpenAI 未设 max_retries，SDK 默认重试 2 次，把一次 30s 超时

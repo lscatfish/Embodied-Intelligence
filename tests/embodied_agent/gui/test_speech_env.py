@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """根 .env 唤醒引擎（AUBO_SPEECH_WAKEUP_ENGINE）读写测试。"""
 
 from __future__ import annotations

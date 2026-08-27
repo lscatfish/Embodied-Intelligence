@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """EAI_BOX bridge .env 读写测试。"""
 
 from __future__ import annotations

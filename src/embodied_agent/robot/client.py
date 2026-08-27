@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """AUBO 机械臂 TCP 控制客户端（asyncio 原生）。
 
 连接模式：机器人做 TCP 服务端，PC 作为客户端主动连接机械臂。

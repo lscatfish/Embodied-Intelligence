@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """OpenCV 后端一图多色检测测试（issue #208）：detect_colors 一次拍照、同帧多色。
 
 站位外循环建图的视觉层支撑：每站位只 CAPTURE 一次，同一张图逐色检测，

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Azure keyword wake word tests."""
 
 from __future__ import annotations

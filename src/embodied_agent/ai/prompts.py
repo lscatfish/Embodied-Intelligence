@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """所有 Prompt 模板集中管理。"""
 
 INTENT_SYSTEM = """\

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """模拟 EAI_BOX 语音服务（HTTP + WebSocket）。
 
 Agent 作为客户端连接本服务。

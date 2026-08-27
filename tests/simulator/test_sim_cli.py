@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真三件套一键启动测试（issue #408）。
 
 runner 集成测试：三件套起在临时端口（port=0），用**真实 RobotClient + VmClient**

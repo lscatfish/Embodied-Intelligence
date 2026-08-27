@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """GUI 多高度标定 API 接口测试（#590 全局相机模型重写）。
 
 主夹具走真实 DetectionService + 隔离颜色档案，覆盖会话/颜色档案/校验的

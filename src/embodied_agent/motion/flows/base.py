@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """业务运动流程共享的快照读取与最小日志实现。"""
 
 from __future__ import annotations

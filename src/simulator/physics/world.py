@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """物理引擎服务对象 PhysicsWorld（mujoco 封装，issue #444 票 02 / ADR 0019）。
 
 定位：仿真物理引擎的独立服务对象包。mujoco 原生对象（MjSpec/MjModel/MjData/...）

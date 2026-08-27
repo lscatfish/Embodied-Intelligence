@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """gui/ops/speech 子包：语音运维五件（issue #839）。
 
 语音服务生命周期（service）、推理位置切换事务（location）、双端 .env 读写

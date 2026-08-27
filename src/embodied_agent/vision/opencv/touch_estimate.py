@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """逐检测面积口径估平面接触 z（#639：掩码像素面积 + 质心二分反解）。
 
 原属 `calibration/capture_utils.py`（issue #717 迁入 vision：估高是

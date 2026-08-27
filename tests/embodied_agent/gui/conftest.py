@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """gui 路由测试共享装配（issue #683）：app/TestClient 搭建单点。
 
 先例曾各自手抄（test_routes.py「先例：test_inference_location.py」复制链），现收敛：

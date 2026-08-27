@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/materials.js —— 表面材质档案消费（issue #742 / #752 PR-3）。
 //
 // 材质参数模型 = glTF metallic-roughness（baseColor + metalness + roughness，

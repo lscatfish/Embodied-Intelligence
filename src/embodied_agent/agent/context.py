@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Agent 上下文：组合根装配的核心服务容器，传给 orchestrator 与任务协调者。
 
 任务二深模块（单步执行/板跟随/视觉搜索/建档）不再接收本容器，改为构造期

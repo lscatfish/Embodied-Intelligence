@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """RobotService 抓取/放置序列测试（mock client，验证命令编排顺序与位姿合成）。"""
 
 from __future__ import annotations

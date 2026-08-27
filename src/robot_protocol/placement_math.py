@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务二方块/框角域数学：yaw 折叠、框角圆均值与框角规范角（ADR 0017 follow-up，issue #679/#717）。
 
 `wrap_yaw_deviation_deg` / `mean_frame_angle_deg` 原属

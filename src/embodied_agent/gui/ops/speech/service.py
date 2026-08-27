@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """本地 PC 语音服务生命周期管理。
 
 提供 start/stop/status，让 Agent/Web GUI 可以控制 `embodied-agent speech pc`。

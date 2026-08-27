@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """VisionMaster TCP 客户端（asyncio 原生）。纯连接层，协议解析交给 VmProtocol 策略。
 
 职责：连接管理 + 发命令 + 收原始字符串。

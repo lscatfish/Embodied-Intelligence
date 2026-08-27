@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """PC speech service: wake word, VAD, ASR, TTS, and Agent API."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { config } from '@vue/test-utils'
 import { afterEach, vi } from 'vitest'
 

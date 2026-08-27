@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """issue 298：移动面板前往点位与点位置顶的前端契约。"""
 
 from __future__ import annotations

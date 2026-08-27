@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务域位姿概念：视觉→机器人数据契约 PickTarget 与就近对正/杯尖偏心数学。
 
 协议原语（`RobotPose`、四元数/RPY 数学原语）已迁入中立底座包

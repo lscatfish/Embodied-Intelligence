@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """VM 冒烟服务 CLI 入口。"""
 
 from __future__ import annotations

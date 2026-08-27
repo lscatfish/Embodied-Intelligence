@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // observers —— 视图观察者控制器（issue #872，原 app.js「视图 → 面板」分区）。
 // 职责：轮询（pollView 10Hz / refreshCameraFrame 2Hz，间隔调度留 app.js）+ 视图 →
 // 面板 UI 更新（applyView：场景摆位 + 环境光档/腕部光/表面材质同步 + 状态栏 +

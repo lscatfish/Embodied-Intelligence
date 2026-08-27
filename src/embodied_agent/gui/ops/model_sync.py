@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """模型清单与增量同步：SHA-256 manifest + 远端比对跳过未变化文件。
 
 纯函数（build_manifest / diff_manifests）可单测；sync_models 依赖 paramiko SFTP

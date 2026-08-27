@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """人工六自由度 ΔT_mean 折算迁移（issue #331 切片 1，ADR 0013）。
 
 ADR 0013 裁决 ΔT_mean 退出生产热路：其 XY 与工具推压向量同参数、roll/pitch 与

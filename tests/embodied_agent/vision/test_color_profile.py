@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """颜色档案与采样：sample_color_region 纯函数 + ColorProfileStore 持久化。"""
 
 from __future__ import annotations

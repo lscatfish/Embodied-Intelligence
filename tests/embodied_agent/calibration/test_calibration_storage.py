@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置校正会话标记的持久化（原存储迁移测试已随兼容 shim 一并废弃）。"""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置位姿纯合成：集中维护校正栈的施加顺序与坐标系。"""
 
 from __future__ import annotations

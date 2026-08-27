@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // drag_select —— 裁判拖拽 + 点选 + 选择面板控制器（issue #872，原 app.js「裁判模式：
 // 拖拽」「点选对象」「裁判模式：按钮与表单」「随机/重置/任务卡上传」四分区）。
 // 模块级状态全部留在本件（raycaster/pointerNdc/dragPlane/dragging/viewFrozen/

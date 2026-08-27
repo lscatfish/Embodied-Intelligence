@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """盒子端推理部署测试：模型 manifest 增量同步 + speech_dist 部署器（fake paramiko）。
 
 先例：tests/gui/test_routes.py 的 _fake_paramiko 手法；纯函数先例 test_speech_env.py。

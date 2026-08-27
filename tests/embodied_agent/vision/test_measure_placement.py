@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """落槽测量（issue #310）：VisionService 高阶测量方法 + exclude_near 排除收编。
 
 measure_placement 是生产放置确认与补偿学习共用的唯一落槽语义：

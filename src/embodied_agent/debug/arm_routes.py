@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """机械臂调试路由（/api/debug/arm/*）。issue #67 / #82。
 
 点位快捷 Goto/Save + 手动绝对位姿 GotoPose（XYZ mm + RPY 度 -> move_to/move_line_to）+

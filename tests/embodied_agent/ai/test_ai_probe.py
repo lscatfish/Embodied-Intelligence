@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """AIClient.probe 轻量探活测试：连通 / 不可达两态（mock httpx，无需真实模型服务）。
 
 probe 经 asyncio.to_thread 用同步 httpx.Client 探活（避免异步 httpx 阻塞事件循环），

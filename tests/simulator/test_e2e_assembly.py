@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """端到端装配联调（issue #409）：仿真世界里用真实硬件侧服务对象跑通任务二装配闭环。
 
 本票是 tests/simulator 测试骨架的核心验收用例：**不改一行 src**，用真实的

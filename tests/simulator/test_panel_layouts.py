@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板布局存档端点测试（issue #507）。
 
 FastAPI TestClient + tmp_path 注入 LayoutStore（绝不碰仓库根 data/sim_layouts）：

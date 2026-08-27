@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """大模型客户端（asyncio 原生）。通过 OpenAI 协议连接 LM Studio。"""
 
 from __future__ import annotations

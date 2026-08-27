@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """盒子端推理包（speech_dist）部署器测试（单元，不连真实盒子）。"""
 
 from __future__ import annotations

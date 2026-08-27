@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Azure Speech 关键词唤醒引擎（当前默认引擎，SpeechConfig.wakeup_engine 默认 "azure"）。"""
 
 from __future__ import annotations

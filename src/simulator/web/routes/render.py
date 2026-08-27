@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板渲染路由（issue #868）：环境光档/表面材质/镜头畸变（8 端点）。
 
 自 `web/app.py` 单工厂纯搬迁（#868）：`_surface_materials`/`_distortion_dict` 由嵌套

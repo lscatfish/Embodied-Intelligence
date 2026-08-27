@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """预检真实探活测试：机器人 GETPOSE 往返 / 视觉非法命令探活 / 三项并发。"""
 
 from __future__ import annotations

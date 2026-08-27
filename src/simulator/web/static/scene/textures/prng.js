@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/textures/prng.js —— 确定性伪随机与值噪声基元（全部程序纹理共用）。
 //
 // 纪律：仿真纹理必须确定性可复现（同种子同图，对齐 randomize_layout 的种子哲学）；

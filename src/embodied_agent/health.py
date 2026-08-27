@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """统一运行时健康监控：探活结果类型、快照与兼容视图。
 
 探活注册表化（issue #814）：monitor 按 `SERVICE_ORDER` 遍历组合根注入的描述符表

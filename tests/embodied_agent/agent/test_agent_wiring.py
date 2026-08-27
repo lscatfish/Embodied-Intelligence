@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """装配接线锁（issue #429）：AgentContext 显式化的结构性锁。
 
 行为锁文件守运行效果；本文件守装配结构——ctx 不再承载板跟随/搜索字段与

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """ticket-06: 托盘区检测 + VisionService OpenCV 集成（适配器输出绝对坐标米）。
 
 托盘/方块按平面语义分流（#590）：槽检测走槽底存档平面 PLANE_SLOT_FLOOR、

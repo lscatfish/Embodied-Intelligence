@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """读写 `deploy/linux/speech_dist/.env`（盒子端推理服务配置）。
 
 与 gui/ops/env_file.py（bridge_dist）同构：PC 作为盒子配置的唯一来源，

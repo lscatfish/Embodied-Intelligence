@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """配置热更新测试：Web 保存配置 → 服务对象运行时内存同步（不重启进程）。"""
 
 from __future__ import annotations

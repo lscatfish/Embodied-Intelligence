@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """机器人本体物理极限常量（纯值，无 I/O，ADR 0017）。"""
 
 # AUBO-i5 工作半径：法兰中心到基座原点的距离上限（米）。

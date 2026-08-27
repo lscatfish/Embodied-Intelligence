@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务一主链路 L2 联动测试（#697 期 2）：orchestrator 全栈走通
 「唤醒 → 意图 → 场景识别 → 播报 → 完成」。
 

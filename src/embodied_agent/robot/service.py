@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """机械臂服务对象：高阶动作封装（点位运动、抓取/放置序列、复位）。
 
 对上（任务对象）只暴露简单方法，内部组合 RobotClient 原子命令与点位表。
