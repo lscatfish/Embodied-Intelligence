@@ -31,7 +31,7 @@ pytestmark = [
         not webgl_available(),
         reason="WebGL 能力探测需 playwright + 系统 Edge（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）",
     ),
-    pytest.mark.xdist_group("webgl_gpu"),  # 真 headless 浏览器用例：GPU 串行组（#902）
+    pytest.mark.xdist_group("render_gpu"),  # 真 headless 浏览器用例：GPU 串行组（#902；#926 统一 render_gpu 组）
     pytest.mark.webgl_gpu,
 ]
 
