@@ -125,7 +125,8 @@ issue #795 后镜头畸变调参纯逻辑（`DISTORTION_PARAMS` 五系数定义�
 `flattenDistortionResponse`（GET 响应 → 平铺值，null 透传判定））由
 `distortion.test.mjs` 单测覆盖。
 issue #795 后 `scene/lights.js` 双光源正交性（环境档切换不动腕部层、腕部开关不动
-环境层、出图页腕部光初始默认关、腕部光挂相机盒、未知环境档抛错）由
+环境层、出图页腕部光初始默认关、腕部光挂相机盒、未知环境档抛错）与 #948 PT
+灯纹理显式 `renderOrder` 优先于随机 UUID 的稳定排序由
 `lights.test.mjs` 单测覆盖——lights.js 静态 import three（vendor，gitignore），
 本测试动态 import vendor three，vendor 缺失时整体 skip（登记见 tests/AGENTS.md）。
 拟真渲染后 `scene/textures/` 程序纹理纯逻辑（prng.js 确定性/值域 + tray_print.js

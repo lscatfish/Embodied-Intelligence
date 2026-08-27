@@ -40,6 +40,12 @@ tar -xzf /tmp/three-mesh-bvh.tgz -C src/simulator/web/static/vendor/three-mesh-b
   --strip-components=1 package/src package/LICENSE package/package.json
 ```
 
+> **本地补丁（#948，重新 vendor 时必须保留）**：
+> `three-gpu-pathtracer/src/core/utils/sceneUpdateUtils.js` 的 `getLights()` 先按
+> Three.js `renderOrder`、再按 vendor 原有 UUID 排序。低采样 `stableNoise` 会把灯
+> 索引差异固化成不同画面；只按每进程随机 UUID 排序会造成橙黄串色双态。
+> `tests/simulator/panel_js/lights.test.mjs` 锁定该补丁。
+
 放置后目录形态：
 
 ```
@@ -303,4 +309,3 @@ node --test "tests/simulator/panel_js/*.test.mjs"
   滑块拖动/数值输入即调参生效（3D 工具头几何与腕部相机图随新参数出图）、保存到
   simulator.yaml（文件注释保留）、重置为文件值（滑块回读）、运动中调参被拒提示
   （409）与非法值提示（422）。
-

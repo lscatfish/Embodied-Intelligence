@@ -4,10 +4,11 @@
 业务断言（形状/无副作用/六色检测/双光源/材质/畸变）已收敛到共享契约
 `tests/simulator/render/contract.py`（WebGL/OptiX 单一实现，#926）；本文件在
 真实 headless Edge（pathtrace 引擎 + Neutral tone mapping）上执行共享契约——
-锁"拟真 + tone map 不破好识别默认场景"红线。skipif 同 test_webgl_renderer.py
-口径（tests/AGENTS.md 登记）。
+锁"拟真 + tone map 不破好识别默认场景"红线。#948 修复按显式 renderOrder
+固定面积主光→腕灯的 PT 灯纹理顺序，不再受每进程随机 UUID 影响。skipif 同
+test_webgl_renderer.py 口径（tests/AGENTS.md 登记）。
 
-测试采样数 8（语义断言不吃采样数，噪点由生产默认 16 采样 + 降噪承担，观感由
+测试采样数 16（与生产默认一致，配合降噪保证生产 ColorDetector 契约稳定，观感由
 主会话人眼把关）；出图走生产 `CaptureService`，契约摆位由 `make_contract_rig`
 提供；`pt_renderer` module 级共享（#889：浏览器启动 + PT 着色器编译只付一次）。
 """
@@ -76,18 +77,9 @@ def pt_renderer():
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason="#948：契约摆位（z=0.40 悬停、腕部光开）下 PT 橙块色相漂至 H=28 被 detect_all "
-    "串色识别为黄（ORANGE 0/YELLOW 2）——raster/OptiX 同位正常；#908 tone mapping 调参只覆盖 "
-    "home 位视角。修复后移除本标记，契约全量六节恢复绿。",
-)
 async def test_pt_renderer_contract(pt_renderer) -> None:
     """共享渲染契约（pathtrace 引擎 + Neutral tone mapping）：形状/无副作用/六色/
-    双光源/材质/畸变六节（断言单一实现在 contract.py，WebGL 与 OptiX 同一合同）。
-
-    xfail(strict)（#948）：契约抓出的现行 PT 缺陷——橙黄串色（§3 色检测节）。
-    strict=True 保持压力：缺陷修复前稳定 xfail、意外通过即报错（禁止静默降级）。"""
+    双光源/材质/畸变六节（断言单一实现在 contract.py，WebGL 与 OptiX 同一合同）。"""
     import asyncio
 
     world, state, capture = pt_renderer

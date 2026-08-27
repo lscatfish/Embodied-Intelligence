@@ -6,6 +6,15 @@ function uuidSort( a, b ) {
 
 }
 
+function lightSort( a, b ) {
+
+	// 低采样 stableNoise 会把灯索引映射为可见差异；显式 renderOrder 必须先于随机 UUID。
+	if ( a.renderOrder < b.renderOrder ) return - 1;
+	if ( a.renderOrder > b.renderOrder ) return 1;
+	return uuidSort( a, b );
+
+}
+
 // we must hash the texture to determine uniqueness using the encoding, as well, because the
 // when rendering each texture to the texture array they must have a consistent color space.
 export function getTextureHash( t ) {
@@ -91,6 +100,6 @@ export function getLights( scene ) {
 
 	} );
 
-	return lights.sort( uuidSort );
+	return lights.sort( lightSort );
 
 }
