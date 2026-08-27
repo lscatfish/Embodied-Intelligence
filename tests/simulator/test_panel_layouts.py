@@ -12,7 +12,7 @@ import asyncio
 
 import pytest
 from fastapi.testclient import TestClient
-from render_testkit import FakeJpegRenderer
+from render_testkit import make_capture_service
 
 from robot_protocol.pose import RobotPose
 from simulator.motion.motion_executor import MotionExecutor
@@ -28,7 +28,7 @@ def rig(tmp_path):
     world = default_world(seed=42)
     executor = MotionExecutor(world, time_scale=100.0)
     store = LayoutStore(tmp_path)
-    app = create_panel_app(world, FakeJpegRenderer(), executor=executor, layout_store=store)
+    app = create_panel_app(world, make_capture_service(world), executor=executor, layout_store=store)
     return world, store, executor, TestClient(app)
 
 
@@ -150,7 +150,7 @@ def test_save_load_rejected_while_motion_busy(tmp_path, wait_until) -> None:
     world = default_world(seed=42)
     executor = MotionExecutor(world, time_scale=1.0)
     store = LayoutStore(tmp_path)
-    client = TestClient(create_panel_app(world, FakeJpegRenderer(), executor=executor, layout_store=store))
+    client = TestClient(create_panel_app(world, make_capture_service(world), executor=executor, layout_store=store))
 
     async def _run() -> None:
         # 真实在途运动：VERY_SLOW 远目标（距 home ≈1.12m，自然时长 ~45s）持锁秒级，
@@ -178,7 +178,7 @@ def test_layouts_endpoints_work_without_executor(tmp_path) -> None:
     """未注入 MotionExecutor 时布局端点照常可用（busy 检查跳过：无运动通道）。"""
     world = default_world(seed=42)
     store = LayoutStore(tmp_path)
-    client = TestClient(create_panel_app(world, FakeJpegRenderer(), layout_store=store))
+    client = TestClient(create_panel_app(world, make_capture_service(world), layout_store=store))
     assert client.post("/api/layouts/save", json={"name": "A"}).status_code == 200
     assert client.post("/api/layouts/load", json={"name": "A"}).status_code == 200
     assert client.get("/api/layouts").json()["last"] == "A"

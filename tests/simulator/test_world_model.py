@@ -898,3 +898,49 @@ def test_move_flange_within_reach_ok() -> None:
     world.move_flange(pose)
     assert world.toolhead.flange is pose
     assert math.sqrt(pose.x**2 + pose.y**2 + pose.z**2) <= WORK_RADIUS
+
+
+# ---------- 世界渲染快照（#923 / ADR 0025：panel_view 序列化自 render_snapshot） ----------
+
+
+def test_panel_view_serializes_render_snapshot() -> None:
+    """panel_view() = render_snapshot().as_view_dict()（同一序列化、同一把锁——
+    不保留第二套几何/位姿组装路径，#923）；快照读数为引擎真值。"""
+    world = default_world(seed=42)
+    world.randomize_layout(seed=7)
+    assert world.panel_view() == world.render_snapshot().as_view_dict()
+    # 快照结构齐备（blocks pose3d / tray pose3d / geometry / toolhead pump_on）
+    snapshot = world.render_snapshot()
+    assert len(snapshot.blocks) == 6
+    assert all(len(block.pose3d) == 7 for block in snapshot.blocks)
+    assert snapshot.geometry.block_edge == BLOCK_EDGE
+    assert snapshot.toolhead.pump_on is False
+
+
+def test_render_snapshot_not_torn_under_concurrent_ticker() -> None:
+    """并发 ticker 下单帧位姿不撕裂（#923 世界级锁纪律）：后台 200Hz 物理步进与
+    快照读取并发，每份快照的方块位姿是同刻读数（as_view_dict 与快照自洽——
+    锁内组装保证 pose3d 与缓存投影一致，无半更新状态）。"""
+    import threading
+
+    world = default_world(seed=42)
+    stop = threading.Event()
+
+    def _tick() -> None:
+        while not stop.is_set():
+            world.physics.step(1)
+            world._evaluate_suction()  # noqa: SLF001 — ticker 同款持续语义（步进 + 判定）
+
+    thread = threading.Thread(target=_tick, daemon=True)
+    thread.start()
+    try:
+        for _ in range(20):
+            snapshot = world.render_snapshot()
+            # 快照自洽性：局部系 x/y 与 pose3d 基系读数经同一变换互推（同锁读出，
+            # 撕裂（半更新）会导致两套读数不一致）
+            for block in snapshot.blocks:
+                bx, by = world.table_to_base(block.x, block.y)
+                assert math.hypot(bx - block.pose3d[0], by - block.pose3d[1]) < 1e-9
+    finally:
+        stop.set()
+        thread.join(timeout=5.0)

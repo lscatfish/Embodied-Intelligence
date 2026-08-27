@@ -1,15 +1,15 @@
 // render_controls —— 灯光/材质下拉 change + 镜头畸变调参控制器（issue #872，原
-// app.js「环境光档」「表面材质」「镜头畸变调参」三分区）。下拉切换 → POST 对 CAPTURE
-// + 面板预览两个渲染器同步、立即应用面板场景；畸变五数值输入改动即生效 + 保存/重置。
-// 载荷组装在 panel_logic 纯逻辑（lightingRequest/materialRequest/DISTORTION_PARAMS/
+// app.js「环境光档」「表面材质」「镜头畸变调参」三分区）。下拉切换 → POST 写服务端
+// RenderState 唯一运行态（#923：CAPTURE 与面板预览两个出图链路共享）→ 立即 pollView
+// 拉回完整定义并应用面板场景（光照/材质的完整定义只在服务端，POST 响应只有档名——
+// 视图载荷才带完整定义）；畸变五数值输入改动即生效 + 保存/重置。载荷组装在
+// panel_logic 纯逻辑（lightingRequest/materialRequest/DISTORTION_PARAMS/
 // distortionRequest/flattenDistortionResponse，node 单测覆盖）。下拉构建/同步与
-// postJson 在 observers（buildLightingSelect/fetchMaterials/sync* 属「视图 → 面板
-// UI 更新」域，本件只负责用户 change 交互）。模块级调参状态（distortionValues/
+// postJson/pollView 在 observers（buildLightingSelect/fetchMaterials/sync* 属「视图 →
+// 面板 UI 更新」域，本件只负责用户 change 交互）。模块级调参状态（distortionValues/
 // distortionNumbers）留在本件，不进 PanelState。
 
-import * as THREE from "three";
-import { applyLighting } from "../scene/lights.js";
-import { applyMaterials } from "../scene/materials.js";
+import { postJson, pollView, syncLightingSelect, syncMaterialSelect } from "./observers.js";
 import {
   DISTORTION_PARAMS,
   distortionRequest,
@@ -17,26 +17,20 @@ import {
   lightingRequest,
   materialRequest,
 } from "../panel_logic.js";
-import { postJson, syncLightingSelect, syncMaterialSelect } from "./observers.js";
 
 let state = null; // PanelState（app.js 创建，init 注入：currentLighting/currentMaterials）
-let scene = null; // createScene 产物（app.js 经 deps.scene 注入：scene.lights/scene.entities）
 
-// ---------- 环境光档（#795 双光源模型） ----------
-// 下拉切换 → POST /api/render/lighting（对 CAPTURE + 面板预览两个渲染器同步
-// set_lighting，只动环境光层——腕部光由 DO_00 协议独占，本面板不提供写入口）→
-// 面板场景立即 applyLighting 生效；预设表唯一数据源在 scene/lights.js
-// LIGHTING_PRESETS（选项构建见 observers.buildLightingSelect）。
+// ---------- 环境光档（#795 双光源模型；#923 写 RenderState） ----------
+// 下拉切换 → POST /api/render/lighting（写服务端 RenderState 环境层——只动环境光
+// 层，腕部光由 DO_00 协议独占，本面板不提供写入口）→ pollView 拉回完整光照定义
+// 并由 observers.applyView 应用面板场景（applyLighting 消费完整定义，#923）。
 function bindLightingChange() {
   document.getElementById("lightingSelect").addEventListener("change", async (event) => {
     const preset = event.target.value;
     if (!preset || preset === state.currentLighting) return;
     try {
-      const resp = await postJson("/api/render/lighting", lightingRequest(preset));
-      const applied = resp.preset ?? preset;
-      applyLighting(scene.lights, applied);
-      state.currentLighting = applied;
-      syncLightingSelect(applied);
+      await postJson("/api/render/lighting", lightingRequest(preset));
+      await pollView(); // 拉回完整定义并应用（observers.applyView）
     } catch (error) {
       console.error(error);
       syncLightingSelect(state.currentLighting); // 失败回读当前预设（下拉复位）
@@ -44,20 +38,17 @@ function bindLightingChange() {
   });
 }
 
-// ---------- 表面材质（#752 PR-3） ----------
-// 下拉切换 → POST /api/materials/activate（对 CAPTURE + 面板预览两个渲染器同步
-// set_materials）→ 面板场景立即 applyMaterials 生效；档案唯一数据源
-// simulator_materials/（scene/materials.js fetch + 缓存）。托盘板暂单档不出下拉。
+// ---------- 表面材质（#752 PR-3；#923 写 RenderState） ----------
+// 下拉切换 → POST /api/materials/activate（写服务端 RenderState，档案完整校验在
+// 服务端 MaterialCatalog）→ pollView 拉回完整档案并由 observers.applyView 应用
+// （applyMaterials 消费完整档案，无运行时 fetch）。托盘板暂单档不出下拉。
 function bindMaterialChange() {
   document.getElementById("materialSelect").addEventListener("change", async (event) => {
     const material = event.target.value;
     if (!material || (state.currentMaterials && state.currentMaterials.table === material)) return;
     try {
-      const resp = await postJson("/api/materials/activate", materialRequest("table", material));
-      const applied = resp.materials;
-      await applyMaterials(scene.entities, applied, THREE);
-      state.currentMaterials = applied;
-      syncMaterialSelect(applied.table);
+      await postJson("/api/materials/activate", materialRequest("table", material));
+      await pollView(); // 拉回完整档案并应用（observers.applyView）
     } catch (error) {
       console.error(error);
       syncMaterialSelect(state.currentMaterials?.table ?? null); // 失败回读当前档（下拉复位）
@@ -147,7 +138,6 @@ function bindDistortionSaveReload() {
 
 export function init(panelState, deps) {
   state = panelState;
-  scene = deps.scene;
   bindLightingChange();
   bindMaterialChange();
   buildDistortionPanel(); // 镜头畸变调参（#795）：先建行，再回读运行态系数

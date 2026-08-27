@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from render_testkit import FakeJpegRenderer
+from render_testkit import make_capture_service
 
 from simulator.config.mount import ToolheadMount
 from simulator.web.app import STATIC_DIR, create_panel_app
@@ -26,7 +26,7 @@ def rig():
     world = default_world(seed=42)
     # 渲染器注入假渲染器（只伪造浏览器 I/O，见 render_testkit）：本文件只测面板
     # REST 契约，渲染内容语义由 tests/simulator/render/webgl/ 真实 WebGLRenderer 锁
-    app = create_panel_app(world, FakeJpegRenderer())
+    app = create_panel_app(world, make_capture_service(world))
     return world, TestClient(app)
 
 
@@ -291,9 +291,11 @@ def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
     # （渲染器实例属性）；#752 PR-3：表面材质映射同例附加 materials 字段。四个 app
     # 层附加字段 pop 后，其余载荷与 panel_view() 逐字一致
     assert response.json()["scene_locked"] is False
-    assert response.json()["lighting"] is None  # FakeJpegRenderer 无光影能力 → null
-    assert response.json()["wrist_light"] is None  # FakeJpegRenderer 无腕部光能力 → null
-    assert response.json()["materials"] is None  # FakeJpegRenderer 无材质能力 → null
+    # #923：lighting = 完整光照定义 + active（RenderState 运行态，default 档）、
+    # wrist_light = 世界真值（默认开）、materials = 激活档完整档案
+    assert response.json()["lighting"]["active"] == "default"
+    assert response.json()["wrist_light"] is True
+    assert response.json()["materials"]["table"]["name"] == "painted_steel"
     view = dict(response.json())
     view.pop("scene_locked")
     view.pop("lighting")
