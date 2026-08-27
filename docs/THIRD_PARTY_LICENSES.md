@@ -104,7 +104,7 @@ dev 组依赖（aiohttp、filelock、mypy、pytest 系、ruff、pytest-asyncio�
 
 | 库 | 版本 | 许可证 | 备注 |
 |---|---|---|---|
-| NVIDIA Image Scaling | 1.0.3 | MIT | #914 探针在 `tools/optix_probe/third_party/nis/` 随仓保留官方配置、系数、算法头与许可；不进入生产 `src/` |
+| NVIDIA Image Scaling | 1.0.3 | MIT | 随生产 sidecar wheel 保留在 `native/simulator_optix/third_party/nis/`（官方配置、系数、算法头与许可；#914 引入 → #924 迁入 native 包），不进入 `src/` |
 
 ## 4. 合规说明
 

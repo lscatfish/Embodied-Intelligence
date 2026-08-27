@@ -1,6 +1,0 @@
-file(READ "${INPUT}" PTX_TEXT)
-string(REPLACE "\\" "\\\\" PTX_TEXT "${PTX_TEXT}")
-string(REPLACE "\"" "\\\"" PTX_TEXT "${PTX_TEXT}")
-string(REPLACE "\r" "" PTX_TEXT "${PTX_TEXT}")
-string(REPLACE "\n" "\\n\"\n\"" PTX_TEXT "${PTX_TEXT}")
-file(WRITE "${OUTPUT}" "#pragma once\nstatic constexpr const char OPTIX_PROBE_PTX[] = \"${PTX_TEXT}\";\n")

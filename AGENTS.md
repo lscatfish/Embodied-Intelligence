@@ -87,6 +87,7 @@ git config core.hooksPath .githooks
 | `src/` | 源码：`src/embodied_agent/`（Agent 主控）、`src/simulator/`（仿真世界）、`src/robot_protocol/`（中立协议底座）；包索引见 [src/AGENTS.md](src/AGENTS.md) |
 | `tests/` | 测试树，按 src 三大顶层包分块：`embodied_agent/`（按功能模块分子目录）、`simulator/`、`robot_protocol/`；运行 `uv run pytest tests/ -v`。约定与运行方式见 [tests/AGENTS.md](tests/AGENTS.md) |
 | `tools/` | 独立辅助工具包，见 [tools/AGENTS.md](tools/AGENTS.md) 与 [README](tools/README.md) |
+| `native/` | OptiX/CUDA 生产渲染 sidecar wheel（`simulator_optix/`，#924/ADR 0025；extra `optix` + uv 路径源接入，普通 sync 不构建），见 [native/AGENTS.md](native/AGENTS.md) |
 | `.githooks/` | 随仓库提交的 git hooks：`post-checkout`（LFS 集成 + worktree 自动建代码图谱索引）、`pre-push`（LFS 集成）、`worktree-remove.sh`（删树并清理索引，建议 alias `git wrm <路径>`） |
 | `assets/` | 预合成语音素材（`speech/*.wav`） |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案），仅主线无法运行时考虑 |

@@ -1,43 +1,44 @@
-# OptiX P0 探针
+# OptiX 生产 wheel 测量 harness
 
-创建时间：2026-08-26
+创建时间：2026-08-26（P0 探针）／2026-08-27 迁移为生产测量（#924）
 
 贡献人：Embodied-Intelligence Contributors
 
-## 目标
+## 定位
 
-本工具对应 issue #914，只验证 RTX 5060 Laptop 上的 OptiX 离屏出图性能、原生 wheel 构建链和六色最低正确性闸。它不属于生产 `src/`，也不接入 simulator 组合根。
+对应 issue #914 / #924。native/CUDA/NIS 实现已迁入生产 sidecar wheel
+`native/simulator_optix`（distribution `embodied-simulator-optix`，import
+`simulator_optix`）；本目录只保留正式测量 harness（`benchmark.py`）与历史证据：
 
-固定链路：路径追踪 -> OptiXDenoiser -> Neutral tone mapping -> NVIDIA Image Scaling -> 主机 RGB 像素。
+- `results/`：#914 P0 探针实测证据（原样保留，生产重构不覆盖）。
+- `results_production/`：#924 生产 wheel 复测输出（运行后生成）。
 
-## 构建
-
-先设置本机 SDK 环境变量，不在工程中写死安装位置：
-
-```powershell
-$env:OPTIX_ROOT = "<OptiX SDK 根目录>"
-$env:CUDA_PATH = "<CUDA Toolkit 根目录>"
-```
-
-`OPTIX_ROOT` 必须包含 `include/optix.h`，`CUDA_PATH` 必须包含 `bin/cudart64_12.dll`。所有原生构建命令必须在仓库根执行，并通过 `vsdev` 进入 MSVC 开发环境：
-
-```powershell
-vsdev uv build --project tools/optix_probe --wheel
-```
-
-`pyproject.toml` 已把 CMake 生成器固定为 Ninja；如不使用环境变量，也可在构建参数中传 `-DOPTIX_ROOT=<OptiX SDK 根目录>`。
+基准场景为 #914 P0 的 12 实例布局在 Python 侧复刻（桌面 + 托盘 + 六色方块），
+视觉与性能口径不变；固定链路：路径追踪 -> OptiXDenoiser -> Neutral tone
+mapping -> NIS/直出 BGR。
 
 ## 运行
 
+仓库根执行（需 vsdev 提供 Windows 构建环境；先安装 OptiX 侧依赖）：
+
 ```powershell
-vsdev uv run --with tools/optix_probe/dist/embodied_optix_probe-0.1.0-cp313-cp313-win_amd64.whl `
-  python -m optix_probe.benchmark --output tools/optix_probe/results
+vsdev uv sync --extra speech --extra dev --extra vision --extra webgl --extra optix
+vsdev uv run --extra optix python tools/optix_probe/benchmark.py
 ```
 
-该命令必须从仓库根执行，使 benchmark 复用根项目环境中的生产 `ColorDetector`；wheel 本身不把仓库根项目伪装成公开包依赖。
+- 四档命名档：`performance`（1536x1024/16spp/NIS x2）、`balanced`（2048x1365/8spp）、
+  `quality`（2048x1365/16spp）、`reference`（3072x2048/16spp/无 NIS，只记录不判通过）。
+- 正式门槛：performance/balanced/quality 平均与 P95 <=200ms 且六色检测 6/6。
+- 输出：`results_production/results.json` + `results.md` + 每档 PNG。
+- 复用根项目环境的 `embodied_agent.vision.opencv.detector.ColorDetector` 做六色闸。
 
-输出包含环境版本、冷启动分段、四档稳态统计、IAS 诊断、六色检测结果和每档 PNG。
+## 构建 native wheel（原生验证闸）
+
+见 [`native/AGENTS.md`](../../native/AGENTS.md)：wheel 构建、装轮测试与
+FindOptiX 自动发现（标准安装无需 `OPTIX_ROOT` 环境变量）。
 
 ## 第三方代码
 
-`third_party/nis/` 来自 NVIDIA GameWorks `NVIDIAImageScaling` v1.0.3（commit `35e13ba316c98eeecf16f37eae70ce88019911f6`），MIT 许可；本探针的 CUDA 后处理使用其配置结构和官方 64 相位 6-tap scaler 系数，锐化参数固定为 0。
+NVIDIA Image Scaling v1.0.3（MIT）随生产包保留在
+`native/simulator_optix/third_party/nis/`，许可登记见
+`docs/THIRD_PARTY_LICENSES.md`。
