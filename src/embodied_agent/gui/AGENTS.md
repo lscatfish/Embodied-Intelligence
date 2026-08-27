@@ -9,7 +9,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 | `server.py` | `GuiServer`：Socket.IO 事件注册、`push_*` 推送；五项服务状态、预检与 EAI_BOX 活动委托 `SystemHealthMonitor`；持有统一运动控制 hub 单例（`motion_hub`，issue #667 期 4 终态） |
 | `task_image_presentation.py` | `TaskImagePresentationService`：首页当前任务图片与当前工作状态的内存缓存、只读事件投影（TaskActivity 事件 + 结构化日志 + 状态迁移 + 图片阶段）、revision 与 Socket 推送单一拥有者；只保存公开展示状态，不参与视觉或任务决策 |
 | `routes.py` | REST API 兼容入口，仅重导出 `api.router.create_router` |
-| `api/` | REST 路由 adapter：`router.py` 组合根（`prefix="/api"`）；按 agent、speech、media、eai、zones、motion、calibration、homography、color_calibration、verticality、placement_correction、placement_compensation 分领域注册，请求体 Pydantic 模型与路由闭包随领域模块放置 |
+| `api/` | REST 路由 adapter：`router.py` 组合根（`prefix="/api"`）；按 agent、speech、media、eai、zones、motion、calibration、homography、color_calibration、verticality、placement（correction/compensation）分领域注册，请求体 Pydantic 模型与路由闭包随领域模块放置 |
 | `api/motion.py` | 运动配置完整草稿读写、revision/超档冲突响应，以及 Lua 五档四参数实时只读查询 |
 | `api/step_payload.py` | 四会话通用步骤端点载荷模型与校验（`StepPayload`：side/action 词表 + StrictInt index + extra=forbid，畸形载荷 400，issue #704） |
 | `api/motion_control.py` | 统一运动控制（issue #667 期 4，4c 终态）：模块激活互斥与统一点动（`/api/motion/active`（心跳带 `?holder=` 身份）、`activate`/`deactivate`/`jog`，与 `api/motion.py` 同前缀共存；debug 走 ManualMotion，homography/plane/placement/verticality 四会话模块 dispatch 到组合根注入的会话服务，compensation 无点动语义） |
