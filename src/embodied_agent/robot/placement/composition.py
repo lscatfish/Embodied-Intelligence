@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from embodied_agent.robot.placement_math import PickTarget
+from embodied_agent.robot.placement.math import PickTarget
 from robot_protocol.compensation_math import (
     RigidCorrection,
     ToolPushCorrection,

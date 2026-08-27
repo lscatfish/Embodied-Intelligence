@@ -565,7 +565,7 @@ def serve() -> None:
     )
 
     # 三类服务均构建完成后一次性绑定完整校正栈，避免 RobotService 暴露部分注入中间态。
-    from embodied_agent.robot.placement_composition import PlacementCorrectionStack
+    from embodied_agent.robot.placement.composition import PlacementCorrectionStack
     from robot_protocol.compensation_math import RigidCorrection
 
     # 杯尖水平偏心（issue #658）：随相机模型发布/删除热更新的内存快照——校正栈提供者

@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from embodied_agent.config import AppConfig
-from embodied_agent.robot.placement_composition import PlacementCorrectionStack
-from embodied_agent.robot.placement_math import PickTarget
+from embodied_agent.robot.placement.composition import PlacementCorrectionStack
+from embodied_agent.robot.placement.math import PickTarget
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
 from robot_protocol.compensation_math import RigidCorrection, ToolPushCorrection, apply_world_compensation

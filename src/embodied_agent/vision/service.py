@@ -15,7 +15,7 @@ from typing import Literal
 
 from embodied_agent.camera.model import GlobalCameraModel
 from embodied_agent.logging_utils import logged
-from embodied_agent.robot.placement_math import PickTarget
+from embodied_agent.robot.placement.math import PickTarget
 from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import PLANE_SLOT_FLOOR, OpenCVDetectBackend

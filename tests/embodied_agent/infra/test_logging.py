@@ -203,7 +203,7 @@ class TestLogFormatting:
 
     @pytest.mark.asyncio
     async def test_pick_target_includes_angle(self, default_sink):
-        from embodied_agent.robot.placement_math import PickTarget
+        from embodied_agent.robot.placement.math import PickTarget
         from robot_protocol.pose import RobotPose
 
         class _Svc:

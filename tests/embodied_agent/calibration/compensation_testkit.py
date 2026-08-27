@@ -27,7 +27,7 @@ from step_testkit import (  # noqa: E402
 from embodied_agent.calibration.compensation.session import PlacementCompensationService  # noqa: E402
 from embodied_agent.calibration.compensation.store import PlacementCompensationStore  # noqa: E402
 from embodied_agent.camera.store import CameraModelStore  # noqa: E402
-from embodied_agent.robot.placement_composition import PlacementCorrectionStack  # noqa: E402
+from embodied_agent.robot.placement.composition import PlacementCorrectionStack  # noqa: E402
 
 
 def _camera_store(tmp_path) -> CameraModelStore:

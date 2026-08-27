@@ -7,12 +7,12 @@ import math
 
 import pytest
 
-from embodied_agent.robot.placement_composition import (
+from embodied_agent.robot.placement.composition import (
     PlacementCorrectionStack,
     compose_place_pose,
     compose_raw_place_pose,
 )
-from embodied_agent.robot.placement_math import PickTarget
+from embodied_agent.robot.placement.math import PickTarget
 from robot_protocol.compensation_math import RigidCorrection, ToolPushCorrection, apply_world_compensation
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
 
