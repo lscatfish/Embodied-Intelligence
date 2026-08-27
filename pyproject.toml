@@ -20,7 +20,6 @@ dependencies = [
     "opencv-python>=5.0.0.93",
     "paramiko>=3.0.0",
     "psutil>=7.2.2",
-    "pybind11>=3.1.0",
     "pydantic>=2.0.0",
     "pydantic-settings>=2.0.0",
     "pyinstaller>=5.0.0",
@@ -89,6 +88,12 @@ dev = [
 webgl = [
     "playwright>=1.40.0",
 ]
+# OptiX 生产渲染 sidecar wheel（ADR 0025 分级渲染后端；native/simulator_optix
+# 经 [tool.uv.sources] 路径源构建）。仅限已认证构建机安装（Windows + sm_120 +
+# CUDA 12.9 + OptiX 9.1，构建需 vsdev 环境）；普通 extras 不触发 native 构建。
+optix = [
+    "embodied-simulator-optix",
+]
 
 [project.scripts]
 embodied-agent = "embodied_agent:cli"
@@ -132,6 +137,11 @@ faulthandler_timeout = 220
 [[tool.uv.index]]
 url = "https://pypi.tuna.tsinghua.edu.cn/simple"
 default = true
+
+[tool.uv.sources]
+# OptiX sidecar wheel 路径源（#924）：uv sync --extra optix 时从本仓库子工程构建，
+# 其余 extras 不触发 native 构建
+embodied-simulator-optix = { path = "native/simulator_optix" }
 
 [dependency-groups]
 dev = [

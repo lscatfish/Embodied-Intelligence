@@ -1,3 +1,7 @@
+// 后处理设备代码（#924：#914 P0 迁移）。
+// 固定链路：Neutral tone mapping（#908，与 WebGL/JS tone_map_math 同一曲线）
+// -> NIS 超分或直出；输出统一 BGR uchar（Python 侧零换通道复制）。
+
 #include "postprocess.h"
 
 #include <NIS_Config.h>
@@ -269,22 +273,24 @@ __global__ void nis_kernel(
     color.x = saturate(color.x + correction);
     color.y = saturate(color.y + correction);
     color.z = saturate(color.z + correction);
+    // BGR 内存序（uchar3 x/y/z = 字节 0/1/2）
     output[y * output_width + x] = make_uchar3(
-        static_cast<unsigned char>(color.x * 255.0f + 0.5f),
+        static_cast<unsigned char>(color.z * 255.0f + 0.5f),
         static_cast<unsigned char>(color.y * 255.0f + 0.5f),
-        static_cast<unsigned char>(color.z * 255.0f + 0.5f)
+        static_cast<unsigned char>(color.x * 255.0f + 0.5f)
     );
 }
 
-__global__ void rgb_kernel(const float4* input, uchar3* output, unsigned int width, unsigned int height) {
+__global__ void bgr_kernel(const float4* input, uchar3* output, unsigned int width, unsigned int height) {
     const unsigned int x = blockIdx.x * blockDim.x + threadIdx.x;
     const unsigned int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= width || y >= height) return;
     const float4 color = input[y * width + x];
+    // BGR 内存序（uchar3 x/y/z = 字节 0/1/2）
     output[y * width + x] = make_uchar3(
-        static_cast<unsigned char>(saturate(color.x) * 255.0f + 0.5f),
+        static_cast<unsigned char>(saturate(color.z) * 255.0f + 0.5f),
         static_cast<unsigned char>(saturate(color.y) * 255.0f + 0.5f),
-        static_cast<unsigned char>(saturate(color.z) * 255.0f + 0.5f)
+        static_cast<unsigned char>(saturate(color.x) * 255.0f + 0.5f)
     );
 }
 
@@ -334,9 +340,9 @@ void launch_nis_scaler(
     check_cuda(cudaGetLastError(), "launch NIS scaler");
 }
 
-void launch_rgb_output(const float4* input, uchar3* output, unsigned int width, unsigned int height, cudaStream_t stream) {
+void launch_bgr_output(const float4* input, uchar3* output, unsigned int width, unsigned int height, cudaStream_t stream) {
     const dim3 threads(16, 16);
     const dim3 blocks((width + 15) / 16, (height + 15) / 16);
-    rgb_kernel<<<blocks, threads, 0, stream>>>(input, output, width, height);
-    check_cuda(cudaGetLastError(), "launch RGB output");
+    bgr_kernel<<<blocks, threads, 0, stream>>>(input, output, width, height);
+    check_cuda(cudaGetLastError(), "launch BGR output");
 }

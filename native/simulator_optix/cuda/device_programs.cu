@@ -1,10 +1,14 @@
+// 路径追踪设备程序（#924：#914 P0 内核迁移，4 反弹契约不变）。
+// 逐帧参数（FrameParams）由 Python 侧 frame_desc 装配上传；环境天空渐变、
+// 腕部光开关为生产参数，P0 的硬编码常量已删除。
+
 #include "shared.h"
 
 #include <cuda_runtime.h>
 #include <optix_device.h>
 
 extern "C" {
-__constant__ LaunchParams params;
+__constant__ FrameParams params;
 }
 
 struct RadiancePayload {
@@ -117,7 +121,7 @@ static __forceinline__ __device__ bool visible(float3 origin, float3 direction, 
 static __forceinline__ __device__ float3 direct_lighting(float3 point, float3 normal, unsigned int& seed) {
     const float sample_u = random_float(seed);
     const float sample_v = random_float(seed);
-    const ProbeLight light = params.key_light;
+    const AreaLight light = params.key_light;
     const float3 light_point = add(light.corner, add(mul(light.edge_u, sample_u), mul(light.edge_v, sample_v)));
     const float3 to_light = sub(light_point, point);
     const float distance_squared = fmaxf(dot3(to_light, to_light), 1.0e-6f);
@@ -131,13 +135,15 @@ static __forceinline__ __device__ float3 direct_lighting(float3 point, float3 no
         result = mul(light.emission, surface_cosine * light_cosine * area / (3.14159265359f * distance_squared));
     }
 
-    const float3 wrist_delta = sub(params.wrist_position, point);
-    const float wrist_distance_squared = fmaxf(dot3(wrist_delta, wrist_delta), 1.0e-6f);
-    const float wrist_distance = sqrtf(wrist_distance_squared);
-    const float3 wrist_direction = mul(wrist_delta, 1.0f / wrist_distance);
-    const float wrist_cosine = fmaxf(0.0f, dot3(normal, wrist_direction));
-    if (wrist_cosine > 0.0f && visible(add(point, mul(normal, 0.001f)), wrist_direction, wrist_distance)) {
-        result = add(result, mul(params.wrist_emission, wrist_cosine / wrist_distance_squared));
+    if (params.wrist_on) {
+        const float3 wrist_delta = sub(params.wrist_position, point);
+        const float wrist_distance_squared = fmaxf(dot3(wrist_delta, wrist_delta), 1.0e-6f);
+        const float wrist_distance = sqrtf(wrist_distance_squared);
+        const float3 wrist_direction = mul(wrist_delta, 1.0f / wrist_distance);
+        const float wrist_cosine = fmaxf(0.0f, dot3(normal, wrist_direction));
+        if (wrist_cosine > 0.0f && visible(add(point, mul(normal, 0.001f)), wrist_direction, wrist_distance)) {
+            result = add(result, mul(params.wrist_emission, wrist_cosine / wrist_distance_squared));
+        }
     }
     return result;
 }
@@ -213,9 +219,9 @@ extern "C" __global__ void __miss__radiance() {
     RadiancePayload* payload = radiance_payload();
     const float3 direction = optixGetWorldRayDirection();
     const float gradient = 0.5f * (direction.z + 1.0f);
-    const float3 environment = add(mul(make_float3(0.72f, 0.76f, 0.82f), 1.0f - gradient),
-                                   mul(make_float3(0.92f, 0.94f, 1.0f), gradient));
-    payload->radiance = mul(payload->attenuation, mul(environment, 0.65f));
+    const float3 environment = add(mul(params.environment_bottom, 1.0f - gradient),
+                                   mul(params.environment_top, gradient));
+    payload->radiance = mul(payload->attenuation, environment);
     payload->done = true;
 }
 

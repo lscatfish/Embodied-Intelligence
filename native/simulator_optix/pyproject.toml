@@ -1,0 +1,27 @@
+[build-system]
+requires = ["scikit-build-core>=0.11", "pybind11>=3.0", "setuptools-scm>=8"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "embodied-simulator-optix"
+dynamic = ["version"]
+description = "仿真 CAPTURE OptiX sm_120 生产渲染内核（sidecar wheel，#924 / ADR 0025）"
+license = "Apache-2.0"
+authors = [{ name = "The Embodied-Intelligence Contributors" }]
+requires-python = ">=3.13"
+dependencies = ["numpy>=2.0"]
+
+[tool.scikit-build]
+cmake.build-type = "Release"
+# Ninja 是唯一生成器（CMakeLists 内有显式闸）；构建机需 vsdev 环境（cl + nvcc 在 PATH）
+cmake.args = ["-GNinja"]
+wheel.packages = ["python/simulator_optix"]
+build-dir = "build/{wheel_tag}"
+
+[[tool.dynamic-metadata]]
+# 版本随仓库 Git/VCS 走（#924：不维护独立 0.1.0）；root 指向仓库根（worktree）
+field = "version"
+provider = "scikit_build_core.metadata.setuptools_scm"
+
+[tool.setuptools_scm]
+root = "../.."

@@ -1,0 +1,514 @@
+[
+  {
+    "profile": "performance",
+    "input": {
+      "width": 1536,
+      "height": 1024,
+      "samples": 16
+    },
+    "output": {
+      "width": 3072,
+      "height": 2048,
+      "nis": true
+    },
+    "environment": {
+      "cuda_runtime": "12.9",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "cuda_driver_api": "13.1",
+      "optix": "9.1.0",
+      "cuda_architecture": "sm_120",
+      "msvc": "19.50.35730",
+      "nis": "NVIDIAImageScaling v1.0.3 CUDA 语义移植"
+    },
+    "display_driver": "592.01",
+    "build_toolchain": {
+      "scikit_build_core": "1.0.3",
+      "cmake": "4.1.0-rc4",
+      "generator": "Ninja 1.12.1",
+      "msvc": "19.50.35730 (Visual Studio 2026)",
+      "cuda_compiler": "12.9.86",
+      "cuda_architecture": "sm_120",
+      "optix_sdk": "9.1.0",
+      "pybind11": "3.1.0",
+      "nis": "NVIDIA Image Scaling v1.0.3"
+    },
+    "cold_start": {
+      "python_wall_ms": 208.47679999860702,
+      "native_ms": {
+        "cuda_context": 80.1602,
+        "buffers_denoiser": 20.7391,
+        "optix_context": 167.2968,
+        "pipeline": 12.9237,
+        "init_total": 200.9641,
+        "gas_build": 0.5167,
+        "sbt": 0.0513,
+        "prepare_total": 0.5685
+      }
+    },
+    "warmup": {
+      "first_launch_wall_ms": 54.88150000019232,
+      "wall_ms": {
+        "mean": 51.383799996983726,
+        "p50": 49.9675999963074,
+        "p95": 54.390109999803826,
+        "min": 49.30229999445146,
+        "max": 54.88150000019232
+      },
+      "gpu_mean_ms": {
+        "denoise": 17.74622917175293,
+        "ias_update": 5.362783908843994,
+        "native_wall": 47.75223333333333,
+        "params_upload": 0.062272001057863235,
+        "readback": 2.0571093559265137,
+        "render": 22.30516306559245,
+        "scale_or_bgr": 1.3392106691996257,
+        "tone_map": 0.1717226654291153
+      }
+    },
+    "first_business_frame_ms": 49.81660000339616,
+    "steady_wall_ms": {
+      "mean": 53.77295666742915,
+      "p50": 50.99805000281776,
+      "p95": 68.17145500172045,
+      "min": 49.48330000479473,
+      "max": 81.99600000079954
+    },
+    "gpu_mean_ms": {
+      "denoise": 18.630183537801106,
+      "native_wall": 50.65915666666667,
+      "params_upload": 0.1229888009528319,
+      "readback": 2.0868575970331826,
+      "render": 25.91170336405436,
+      "scale_or_bgr": 1.3513909220695495,
+      "tone_map": 0.10979519983132681
+    },
+    "ias_diagnostic": {
+      "wall_ms": {
+        "mean": 55.84973333291904,
+        "p50": 55.13229999996838,
+        "p95": 60.497529998247046,
+        "min": 51.69269999896642,
+        "max": 62.351200002012774
+      },
+      "gpu_mean_ms": {
+        "denoise": 19.1401611328125,
+        "ias_update": 0.17099199891090394,
+        "native_wall": 52.06371333333333,
+        "params_upload": 0.007452799992946287,
+        "readback": 2.0283125321070354,
+        "render": 26.704004351298014,
+        "scale_or_bgr": 1.5179861346880594,
+        "tone_map": 0.11005973344047865
+      }
+    },
+    "correctness": {
+      "shape": [
+        2048,
+        3072,
+        3
+      ],
+      "shape_ok": true,
+      "value_ok": true,
+      "min": 0,
+      "max": 255,
+      "color_gate": {
+        "passed": true,
+        "counts": {
+          "RED": 1,
+          "ORANGE": 1,
+          "YELLOW": 1,
+          "GREEN": 1,
+          "BLUE": 1,
+          "PURPLE": 1
+        }
+      },
+      "image": "tools\\optix_probe\\results_production\\performance.png"
+    },
+    "gating": true,
+    "passed": true
+  },
+  {
+    "profile": "balanced",
+    "input": {
+      "width": 2048,
+      "height": 1365,
+      "samples": 8
+    },
+    "output": {
+      "width": 3072,
+      "height": 2048,
+      "nis": true
+    },
+    "environment": {
+      "cuda_runtime": "12.9",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "cuda_driver_api": "13.1",
+      "optix": "9.1.0",
+      "cuda_architecture": "sm_120",
+      "msvc": "19.50.35730",
+      "nis": "NVIDIAImageScaling v1.0.3 CUDA 语义移植"
+    },
+    "display_driver": "592.01",
+    "build_toolchain": {
+      "scikit_build_core": "1.0.3",
+      "cmake": "4.1.0-rc4",
+      "generator": "Ninja 1.12.1",
+      "msvc": "19.50.35730 (Visual Studio 2026)",
+      "cuda_compiler": "12.9.86",
+      "cuda_architecture": "sm_120",
+      "optix_sdk": "9.1.0",
+      "pybind11": "3.1.0",
+      "nis": "NVIDIA Image Scaling v1.0.3"
+    },
+    "cold_start": {
+      "python_wall_ms": 136.69449999724748,
+      "native_ms": {
+        "cuda_context": 52.3415,
+        "buffers_denoiser": 27.6475,
+        "optix_context": 92.8113,
+        "pipeline": 11.2571,
+        "init_total": 131.7202,
+        "gas_build": 0.5405,
+        "sbt": 0.0576,
+        "prepare_total": 0.5985
+      }
+    },
+    "warmup": {
+      "first_launch_wall_ms": 77.77809999970486,
+      "wall_ms": {
+        "mean": 72.74229999651045,
+        "p50": 70.27539999398869,
+        "p95": 77.02782999913325,
+        "min": 70.17339999583783,
+        "max": 77.77809999970486
+      },
+      "gpu_mean_ms": {
+        "denoise": 33.234580993652344,
+        "ias_update": 5.582208156585693,
+        "native_wall": 69.2016,
+        "params_upload": 0.06438400006542604,
+        "readback": 2.487466732660929,
+        "render": 27.75110371907552,
+        "scale_or_bgr": 1.244693358739217,
+        "tone_map": 0.25654399394989014
+      }
+    },
+    "first_business_frame_ms": 71.05810000211932,
+    "steady_wall_ms": {
+      "mean": 67.05774000050344,
+      "p50": 66.63140000091516,
+      "p95": 74.84798499972383,
+      "min": 61.40589999995427,
+      "max": 78.56149999861373
+    },
+    "gpu_mean_ms": {
+      "denoise": 33.749422772725424,
+      "native_wall": 63.929003333333334,
+      "params_upload": 0.11099306692679724,
+      "readback": 2.1189024011294046,
+      "render": 23.815138244628905,
+      "scale_or_bgr": 1.495142404238383,
+      "tone_map": 0.2407818684975306
+    },
+    "ias_diagnostic": {
+      "wall_ms": {
+        "mean": 66.7915966664926,
+        "p50": 65.40345000030356,
+        "p95": 76.04600499944354,
+        "min": 62.84640000376385,
+        "max": 78.91329999984009
+      },
+      "gpu_mean_ms": {
+        "denoise": 34.19199129740397,
+        "ias_update": 0.15325760021805762,
+        "native_wall": 62.920629999999996,
+        "params_upload": 0.010385066674401363,
+        "readback": 2.066868281364441,
+        "render": 22.18786112467448,
+        "scale_or_bgr": 1.5172341346740723,
+        "tone_map": 0.2603317340215047
+      }
+    },
+    "correctness": {
+      "shape": [
+        2048,
+        3072,
+        3
+      ],
+      "shape_ok": true,
+      "value_ok": true,
+      "min": 0,
+      "max": 255,
+      "color_gate": {
+        "passed": true,
+        "counts": {
+          "RED": 1,
+          "ORANGE": 1,
+          "YELLOW": 1,
+          "GREEN": 1,
+          "BLUE": 1,
+          "PURPLE": 1
+        }
+      },
+      "image": "tools\\optix_probe\\results_production\\balanced.png"
+    },
+    "gating": true,
+    "passed": true
+  },
+  {
+    "profile": "quality",
+    "input": {
+      "width": 2048,
+      "height": 1365,
+      "samples": 16
+    },
+    "output": {
+      "width": 3072,
+      "height": 2048,
+      "nis": true
+    },
+    "environment": {
+      "cuda_runtime": "12.9",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "cuda_driver_api": "13.1",
+      "optix": "9.1.0",
+      "cuda_architecture": "sm_120",
+      "msvc": "19.50.35730",
+      "nis": "NVIDIAImageScaling v1.0.3 CUDA 语义移植"
+    },
+    "display_driver": "592.01",
+    "build_toolchain": {
+      "scikit_build_core": "1.0.3",
+      "cmake": "4.1.0-rc4",
+      "generator": "Ninja 1.12.1",
+      "msvc": "19.50.35730 (Visual Studio 2026)",
+      "cuda_compiler": "12.9.86",
+      "cuda_architecture": "sm_120",
+      "optix_sdk": "9.1.0",
+      "pybind11": "3.1.0",
+      "nis": "NVIDIA Image Scaling v1.0.3"
+    },
+    "cold_start": {
+      "python_wall_ms": 140.66689999890514,
+      "native_ms": {
+        "cuda_context": 55.7701,
+        "buffers_denoiser": 26.6877,
+        "optix_context": 95.6408,
+        "pipeline": 12.7188,
+        "init_total": 135.0524,
+        "gas_build": 0.4775,
+        "sbt": 0.0443,
+        "prepare_total": 0.5228
+      }
+    },
+    "warmup": {
+      "first_launch_wall_ms": 100.81359999458073,
+      "wall_ms": {
+        "mean": 99.95943333099906,
+        "p50": 100.36089999630349,
+        "p95": 100.768329994753,
+        "min": 98.70380000211298,
+        "max": 100.81359999458073
+      },
+      "gpu_mean_ms": {
+        "denoise": 33.61224619547526,
+        "ias_update": 4.717472076416016,
+        "native_wall": 96.12366666666667,
+        "params_upload": 0.08082133221129577,
+        "readback": 2.1206719875335693,
+        "render": 54.26744588216146,
+        "scale_or_bgr": 1.4497066736221313,
+        "tone_map": 0.40537599722544354
+      }
+    },
+    "first_business_frame_ms": 96.98270000080811,
+    "steady_wall_ms": {
+      "mean": 93.6296166665367,
+      "p50": 94.5825499984494,
+      "p95": 104.5150600009947,
+      "min": 83.71389999956591,
+      "max": 109.72329999640351
+    },
+    "gpu_mean_ms": {
+      "denoise": 34.527147674560545,
+      "native_wall": 90.31078666666667,
+      "params_upload": 0.1179264006515344,
+      "readback": 2.2558709144592286,
+      "render": 49.10370864868164,
+      "scale_or_bgr": 1.5348042567571005,
+      "tone_map": 0.24718720018863677
+    },
+    "ias_diagnostic": {
+      "wall_ms": {
+        "mean": 92.40307666671772,
+        "p50": 90.81639999931213,
+        "p95": 102.4537449968193,
+        "min": 86.40200000081677,
+        "max": 109.71799999970244
+      },
+      "gpu_mean_ms": {
+        "denoise": 34.956346638997395,
+        "ias_update": 0.14632533341646195,
+        "native_wall": 88.54506666666666,
+        "params_upload": 0.008917333321490636,
+        "readback": 2.036782936255137,
+        "render": 47.121113840738936,
+        "scale_or_bgr": 1.6463850776354472,
+        "tone_map": 0.23694399992624918
+      }
+    },
+    "correctness": {
+      "shape": [
+        2048,
+        3072,
+        3
+      ],
+      "shape_ok": true,
+      "value_ok": true,
+      "min": 0,
+      "max": 255,
+      "color_gate": {
+        "passed": true,
+        "counts": {
+          "RED": 1,
+          "ORANGE": 1,
+          "YELLOW": 1,
+          "GREEN": 1,
+          "BLUE": 1,
+          "PURPLE": 1
+        }
+      },
+      "image": "tools\\optix_probe\\results_production\\quality.png"
+    },
+    "gating": true,
+    "passed": true
+  },
+  {
+    "profile": "reference",
+    "input": {
+      "width": 3072,
+      "height": 2048,
+      "samples": 16
+    },
+    "output": {
+      "width": 3072,
+      "height": 2048,
+      "nis": false
+    },
+    "environment": {
+      "cuda_runtime": "12.9",
+      "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "cuda_driver_api": "13.1",
+      "optix": "9.1.0",
+      "cuda_architecture": "sm_120",
+      "msvc": "19.50.35730",
+      "nis": "NVIDIAImageScaling v1.0.3 CUDA 语义移植"
+    },
+    "display_driver": "592.01",
+    "build_toolchain": {
+      "scikit_build_core": "1.0.3",
+      "cmake": "4.1.0-rc4",
+      "generator": "Ninja 1.12.1",
+      "msvc": "19.50.35730 (Visual Studio 2026)",
+      "cuda_compiler": "12.9.86",
+      "cuda_architecture": "sm_120",
+      "optix_sdk": "9.1.0",
+      "pybind11": "3.1.0",
+      "nis": "NVIDIA Image Scaling v1.0.3"
+    },
+    "cold_start": {
+      "python_wall_ms": 148.75800000299932,
+      "native_ms": {
+        "cuda_context": 55.3056,
+        "buffers_denoiser": 36.6548,
+        "optix_context": 95.2172,
+        "pipeline": 11.7931,
+        "init_total": 143.6714,
+        "gas_build": 0.4821,
+        "sbt": 0.0437,
+        "prepare_total": 0.5263
+      }
+    },
+    "warmup": {
+      "first_launch_wall_ms": 178.27860000397777,
+      "wall_ms": {
+        "mean": 177.87180000110916,
+        "p50": 178.0231000011554,
+        "p95": 178.25305000369553,
+        "min": 177.31369999819435,
+        "max": 178.27860000397777
+      },
+      "gpu_mean_ms": {
+        "denoise": 72.36348724365234,
+        "ias_update": 5.956448078155518,
+        "native_wall": 174.20993333333334,
+        "params_upload": 0.061770667942861714,
+        "readback": 2.259754697481791,
+        "render": 94.14001210530598,
+        "scale_or_bgr": 0.37488000591595966,
+        "tone_map": 0.5935359994570414
+      }
+    },
+    "first_business_frame_ms": 182.10569999791915,
+    "steady_wall_ms": {
+      "mean": 199.65346666746578,
+      "p50": 194.71859999976004,
+      "p95": 234.13045000306738,
+      "min": 176.88769999949727,
+      "max": 238.00340000161668
+    },
+    "gpu_mean_ms": {
+      "denoise": 82.97211786905925,
+      "native_wall": 196.49379666666667,
+      "params_upload": 0.11450026631355285,
+      "readback": 2.1121621410051983,
+      "render": 107.78957799275716,
+      "scale_or_bgr": 0.34682986736297605,
+      "tone_map": 0.6499520023663838
+    },
+    "ias_diagnostic": {
+      "wall_ms": {
+        "mean": 192.8820333336868,
+        "p50": 191.23279999985243,
+        "p95": 198.43453999856138,
+        "min": 187.61169999925187,
+        "max": 230.8093000028748
+      },
+      "gpu_mean_ms": {
+        "denoise": 80.23126729329427,
+        "ias_update": 0.19200426638126372,
+        "native_wall": 189.04800000000003,
+        "params_upload": 0.008072533326533933,
+        "readback": 2.086083217461904,
+        "render": 102.7626843770345,
+        "scale_or_bgr": 0.47460373441378273,
+        "tone_map": 0.8150453368822733
+      }
+    },
+    "correctness": {
+      "shape": [
+        2048,
+        3072,
+        3
+      ],
+      "shape_ok": true,
+      "value_ok": true,
+      "min": 0,
+      "max": 249,
+      "color_gate": {
+        "passed": true,
+        "counts": {
+          "RED": 1,
+          "ORANGE": 1,
+          "YELLOW": 1,
+          "GREEN": 1,
+          "BLUE": 1,
+          "PURPLE": 1
+        }
+      },
+      "image": "tools\\optix_probe\\results_production\\reference.png"
+    },
+    "gating": false,
+    "passed": false
+  }
+]
