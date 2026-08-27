@@ -59,7 +59,7 @@ from embodied_agent.agent.tasks.visual_search import VisualSearcher
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyResult, IntentResult, SceneResult
 from embodied_agent.robot.placement.composition import PlacementCorrectionStack, compose_place_pose
-from embodied_agent.speech.announcer import Announcer
+from embodied_agent.speech.client.announcer import Announcer
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import (
     DISAMBIGUATE_THRESHOLD_M,

@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from embodied_agent.speech.pc_service import create_app
+from embodied_agent.speech.pc.pc_service import create_app
 
 
 @pytest.fixture
@@ -75,7 +75,7 @@ def test_audio_bridge_accepts_pcm_and_hello(client) -> None:
     """Regression: /v1/audio must use Starlette receive loop (no async-for)."""
     from unittest.mock import AsyncMock
 
-    from embodied_agent.speech import pc_service
+    from embodied_agent.speech.pc import pc_service
 
     pipeline = pc_service.get_pipeline()
     pipeline.on_bridge_pcm = AsyncMock()

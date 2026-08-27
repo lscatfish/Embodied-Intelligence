@@ -9,7 +9,7 @@ import time
 import pytest
 from loguru import logger
 
-from embodied_agent.speech.pc_service import _loop_watchdog
+from embodied_agent.speech.pc.pc_service import _loop_watchdog
 
 
 @pytest.mark.asyncio

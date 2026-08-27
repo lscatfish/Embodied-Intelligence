@@ -27,7 +27,7 @@ from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
 from embodied_agent.agent.state import AgentState  # noqa: E402
 from embodied_agent.agent.tasks import AssemblyTaskRunner  # noqa: E402
 from embodied_agent.ai.models import AssemblyTask  # noqa: E402
-from embodied_agent.speech.announcer import Announcer  # noqa: E402
+from embodied_agent.speech.client.announcer import Announcer  # noqa: E402
 
 
 class BlockingSpeech(FakeSpeechClient):

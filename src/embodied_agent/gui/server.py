@@ -27,7 +27,7 @@ from embodied_agent.health import (
 )
 from embodied_agent.robot.motion_hub import MotionControlHub
 from embodied_agent.robot.waypoint import WaypointManager
-from embodied_agent.speech.health_probe import make_speech_probe
+from embodied_agent.speech.client.health_probe import make_speech_probe
 
 if TYPE_CHECKING:
     from embodied_agent.agent.tasks.task_activity import TaskActivity

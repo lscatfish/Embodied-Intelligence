@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from embodied_agent.gui.ops.eai_deploy import SERVICE_NAME as BRIDGE_SERVICE_NAME
 from embodied_agent.gui.ops.speech.box_deploy import SERVICE_NAME as SPEECH_SERVICE_NAME
 from embodied_agent.net.speech_endpoints import DEFAULT_SPEECH_ENDPOINTS, SpeechEndpoints
-from embodied_agent.speech.health_probe import SpeechHealth
+from embodied_agent.speech.client.health_probe import SpeechHealth
 
 if TYPE_CHECKING:
     from embodied_agent.config import AppConfig

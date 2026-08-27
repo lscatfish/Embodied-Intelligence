@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from embodied_agent.speech.config import SpeechConfig
-from embodied_agent.speech.pc_service import SpeechPipeline
+from embodied_agent.speech.pc.pc_service import SpeechPipeline
 
 
 @pytest.fixture

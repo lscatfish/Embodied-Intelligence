@@ -301,13 +301,13 @@ class TestAddressParsing:
         assert c.base_url == "http://127.0.0.1:1234/v1"
 
     def test_speech_client_bare_host(self):
-        from embodied_agent.speech.client import SpeechClient
+        from embodied_agent.speech.client.client import SpeechClient
 
         c = SpeechClient(base_url="localhost:8765")
         assert c.base_url == "http://localhost:8765"
 
     def test_speech_client_ws_derivation(self):
-        from embodied_agent.speech.client import SpeechClient
+        from embodied_agent.speech.client.client import SpeechClient
 
         c = SpeechClient(base_url="http://localhost:8765/")
         assert c.base_url == "http://localhost:8765"

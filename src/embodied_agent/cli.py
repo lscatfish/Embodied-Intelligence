@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from embodied_agent.config_committer import ConfigApplier
     from embodied_agent.robot.service import RobotService
     from embodied_agent.runtime_config import RuntimeConfigItem
-    from embodied_agent.speech.client import SpeechClient
+    from embodied_agent.speech.client.client import SpeechClient
     from embodied_agent.vision.service import VisionService
 
 
@@ -189,7 +189,7 @@ def speech() -> None:
 @speech.command(name="pc")
 def run_pc() -> None:
     """Run the PC speech service."""
-    from embodied_agent.speech.pc_service import run_pc_service
+    from embodied_agent.speech.pc.pc_service import run_pc_service
 
     run_pc_service()
 
@@ -360,8 +360,8 @@ def serve() -> None:
     from embodied_agent.robot.client import RobotClient
     from embodied_agent.robot.service import RobotService
     from embodied_agent.runtime_config import prepare_runtime_config
-    from embodied_agent.speech.announcer import Announcer
-    from embodied_agent.speech.client import SpeechClient
+    from embodied_agent.speech.client.announcer import Announcer
+    from embodied_agent.speech.client.client import SpeechClient
     from embodied_agent.vision.protocol import create_protocol
     from embodied_agent.vision.service import VisionService
     from embodied_agent.vision.vm.client import VmClient

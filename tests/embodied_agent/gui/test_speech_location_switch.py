@@ -24,7 +24,7 @@ from embodied_agent.gui.ops.speech.location import (
     service_name_for_package,
 )
 from embodied_agent.net.speech_endpoints import SpeechEndpoints
-from embodied_agent.speech.health_probe import SpeechHealth
+from embodied_agent.speech.client.health_probe import SpeechHealth
 
 
 def _config(tmp_path, **overrides) -> AppConfig:

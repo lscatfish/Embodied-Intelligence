@@ -17,7 +17,7 @@ from embodied_agent.net.speech_endpoints import (
     SPEECH_HTTP_PORT,
     SpeechEndpoints,
 )
-from embodied_agent.speech.client import SpeechClient
+from embodied_agent.speech.client.client import SpeechClient
 from embodied_agent.speech.config import SpeechConfig
 
 

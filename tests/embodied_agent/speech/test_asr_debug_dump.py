@@ -12,7 +12,7 @@ import wave
 import numpy as np
 
 from embodied_agent.speech.config import SpeechConfig
-from embodied_agent.speech.pc_service import dump_asr_debug_wav
+from embodied_agent.speech.pc.pc_service import dump_asr_debug_wav
 
 
 def test_debug_dump_dir_default_off():

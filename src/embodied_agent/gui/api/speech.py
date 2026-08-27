@@ -20,7 +20,7 @@ from embodied_agent.gui.ops.speech import box_env, env
 from embodied_agent.gui.ops.speech.location import InferenceLocationSwitcher, LocalSpeechStartError
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.net.speech_endpoints import DEFAULT_SPEECH_ENDPOINTS
-from embodied_agent.speech.health_probe import WORDING_BOX_SERVICE, SpeechHealth, probe_speech_health
+from embodied_agent.speech.client.health_probe import WORDING_BOX_SERVICE, SpeechHealth, probe_speech_health
 
 
 class SpeechEnvUpdateRequest(BaseModel):

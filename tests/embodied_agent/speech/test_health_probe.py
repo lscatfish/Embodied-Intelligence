@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
-from embodied_agent.speech.health_probe import (
+from embodied_agent.speech.client.health_probe import (
     WORDING_BOX_SERVICE,
     WORDING_HEALTH_MONITOR,
     WORDING_LOCAL_SERVICE,
@@ -152,7 +152,7 @@ class TestAsyncProbe:
     @pytest.mark.asyncio
     async def test_async_ready(self):
         cm = self._async_client_cm(_response(200, {"ready": True, "checks": {"asr": True}}))
-        with patch("embodied_agent.speech.health_probe.new_async_client", return_value=cm):
+        with patch("embodied_agent.speech.client.health_probe.new_async_client", return_value=cm):
             result = await probe_speech_health("http://box:8765", wording=WORDING_BOX_SERVICE)
 
         assert result.ready is True
@@ -162,7 +162,7 @@ class TestAsyncProbe:
     async def test_async_exception_uses_box_wording(self):
         """盒子切换探测措辞：所有异常统一为「盒子语音服务不可达」。"""
         cm = self._async_client_cm(httpx.ConnectError("no route"))
-        with patch("embodied_agent.speech.health_probe.new_async_client", return_value=cm):
+        with patch("embodied_agent.speech.client.health_probe.new_async_client", return_value=cm):
             result = await probe_speech_health("http://box:8765", wording=WORDING_BOX_SERVICE)
 
         assert result.reachable is False
@@ -203,7 +203,7 @@ class TestMakeSpeechProbe:
         """未注入 client 时经 new_client() 惰性创建（共享 SSLContext，issue #355）。"""
         connected = MagicMock(return_value=False)
         client = _client(get_return_value=_response(200, {"ready": True, "checks": {}}))
-        with patch("embodied_agent.speech.health_probe.new_client", return_value=client):
+        with patch("embodied_agent.speech.client.health_probe.new_client", return_value=client):
             probe = make_speech_probe(connected, url="http://x:8765")
             result = await probe()
 
