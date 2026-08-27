@@ -31,7 +31,7 @@
 | ⑤ | **板位姿跟随** | 托盘整体位移/旋转（六槽 constellation → 刚体变换 M） | `calibration/board/pose.py` + `agent/tasks/board_follow.py` + `agent/workspace.py` | #273（ADR 0011）、#311 |
 | ⑥ | **落槽复检** | 不修正，只裁决（双帧复核 + 最近点 + 槽位容差） | `vision/service.py` 的 `measure_placement` | #310 |
 
-## 施加顺序（唯一权威：`robot/placement_composition.py`）
+## 施加顺序（唯一权威：`robot/placement/composition.py`）
 
 - **抓取**：rz = 规范角就近对正到当前法兰 rz（#268；#658 恢复，ADR 0023）→ 垂直度 ΔR 右乘 → 杯尖偏心回退 [Rz(rz_ref)−Rz(rz_pick)]·w（w 由双触测量，rz_ref=拍照位姿 rz；rz_pick=rz_ref 时回退恒零，anchor 吸收语义保持）。
 - **放置**：`PlacementCorrectionStack` 集中施加，顺序为 **垂直度 → 人工校正（6DOF 样本）→ 世界 yaw（全局/托盘/板安全角）→ 工具推压 XY**；工具推压 XY 读取所有 yaw 完成后的最终四元数，再按工具 X 轴水平投影朝向转到世界系。生产组合根通过 `correction_snapshot()` 注入共享工具向量。
