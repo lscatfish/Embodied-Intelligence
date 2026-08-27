@@ -8,7 +8,7 @@ OptiX/CUDA 生产渲染 sidecar wheel 集合（#924 / ADR 0025）：独立于主
 
 | 包 | 作用 |
 | --- | --- |
-| `simulator_optix/` | `embodied-simulator-optix` 发行版（import `simulator_optix`，扩展 `simulator_optix._native`）：OptiX sm_120 渲染内核——路径追踪（4 反弹）→ OptiXDenoiser → Neutral tone mapping（#908）→ NIS/直出 BGR；Python 门面 `NativeRenderer`/`probe_runtime()`/`get_profile()` + `desc` 值对象（`StaticSceneDesc`/`FrameDesc`）；PR-C（#925）接入 simulator 组合根 |
+| `simulator_optix/` | `embodied-simulator-optix` 发行版（import `simulator_optix`，扩展 `simulator_optix._native`）：OptiX sm_120 渲染内核——路径追踪（4 反弹）→ OptiXDenoiser → Neutral tone mapping（#908）→ NIS/直出 BGR；Python 门面 `NativeRenderer`/`probe_runtime()`/`get_profile()` + `desc` 值对象（`StaticSceneDesc`/`FrameDesc`）；已接入 simulator 组合根（`src/simulator/render/optix/`，#925：OptixRenderer adapter + params 快照转换 + optix_available 探测，经 render/selection.py 启动期选择） |
 
 ## 铁律
 

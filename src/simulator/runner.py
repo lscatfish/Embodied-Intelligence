@@ -8,13 +8,17 @@
 3. 仿真机械臂 TCP 服务端（issue #405，全真 AUBO 协议，真时长 + 真物理）
 4. 仿真视觉 TCP 服务端（issue #406，VmClient 兼容，CAPTURE 出真渲染图）
 
-渲染装配（#923/ADR 0025）：单一 `RenderState` 持有环境光档/材质/畸变唯一运行态，
+渲染装配（#923/#925/ADR 0025）：单一 `RenderState` 持有环境光档/材质/畸变唯一运行态，
 CAPTURE（全分辨率）与面板预览（低分辨率）两个 `CaptureService`（深模块：快照原子
-组装 → renderer 出图）共享同一状态与世界。本票固定构造两个 WebGL adapter——不实现
-OptiX 探测或选择（PR-C）；`render.backend` 非 webgl 时启动即报错（不做静默降级）。
-启动顺序：面板静态服务先起（headless 出图页由面板托管）→ 两个 capture service
-`prepare()`（浏览器拉起 + 着色器预热，失败原样抛出）→ robot/vision TCP → 物理 ticker
-→ `on_started`——simulator 对外就绪前渲染必然已就绪（正式 CAPTURE 不承担冷启动）。
+组装 → renderer 出图）共享同一状态与世界。面板预览恒 WebGL raster；CAPTURE 后端经
+`select_capture_renderer`（render/selection.py）启动期选择：backend=webgl 严格用
+`render.webgl.engine` 指定引擎、backend=optix 显式启用（`render.optix.profile` 选档）、
+backend=auto 沿 OptiX → WebGL pathtrace → raster 分级降级（缺省仍为 webgl）。
+启动顺序（ADR 0025 决策 3，对外就绪前渲染必然已就绪）：面板静态服务先起（出图页由
+面板托管）→ 面板预览 prepare → CAPTURE adapter 选择（probe + 构造 + prepare，失败
+原样抛出不降级）→ vision/robot TCP → 物理 ticker → `on_started`。vision server 在
+capture service 完成后创建（CAPTURE 出图服务是其构造依赖）。任一步失败进同一
+finally，按已创建资源逆序清理（顺序反于启动）；不得用 try/fallback 选择后端。
 
 DO_00 腕部光（#795 双光源模型）：LIGHT_ON/LIGHT_OFF 唯一写 world.toolhead.light_on
 （robot_server 直接写字段）；渲染快照每帧从世界读灯态真值（#923：渲染器零状态，
@@ -26,9 +30,10 @@ DO_00 腕部光（#795 双光源模型）：LIGHT_ON/LIGHT_OFF 唯一写 world.t
 8090（`web/app.py` PANEL_DEFAULT_PORT）。
 
 退出语义：Ctrl+C（uvicorn 信号处理置 `should_exit`）、面板自身退出或任务取消
-都走同一条 finally 清理链——先停面板（不再接受写世界状态的 HTTP 请求），再关
-两个 TCP 服务端（断开全部客户端连接），再关两个 capture service（headless 浏览器），
-最后停物理 ticker；清理顺序反于启动顺序。
+都走同一条 finally 清理链——按已创建资源逆序清理：停物理 ticker → 关 vision
+TCP → 关 robot TCP → 关 CAPTURE capture service → 关面板预览 capture service
+（close 含工作线程 join，包 `asyncio.to_thread` 下放线程池）→ 停面板（顺序反于
+启动，#925 重排）。
 """
 
 from __future__ import annotations
@@ -55,6 +60,7 @@ from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera
 from simulator.render.capture import CaptureService
 from simulator.render.renderer import SceneRenderer
+from simulator.render.selection import select_capture_renderer
 from simulator.render.state import RenderState
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.store.layout_store import LAYOUT_DIR_DEFAULT, LayoutStore
@@ -122,11 +128,13 @@ async def run_sim(
     `data/sim_layouts/`，测试可注入 tmp 目录。
 
     capture_renderer / panel_renderer 为渲染 adapter 注入缝（对外签名只增不改）：
-    缺省构造 WebGLRenderer（生产路径，需 playwright + 系统 Edge）；测试注入替身
-    （如 render_testkit.FakeJpegRenderer）后布局恢复等纯逻辑测试在无浏览器环境
-    也能跑（CAPTURE/frame.jpeg 出替身图，真实 WebGL 出图语义由
-    tests/simulator/render/webgl/ 锁定）。adapter 一律包进 CaptureService——
-    调用方（vision_server/panel frame）只碰快照出图深模块（#923）。
+    panel_renderer 缺省构造 WebGL raster 预览渲染器；capture_renderer 缺省经
+    `select_capture_renderer`（render/selection.py，#925）按 `render` 节配置与
+    真实能力探测选择（生产路径，需 playwright + 系统 Edge / OptiX wheel），
+    测试注入替身（如 render_testkit.FakeJpegRenderer）= 调用方已选定 adapter
+    （跳过选择，布局恢复等纯逻辑测试无浏览器环境也能跑；真实出图语义由
+    tests/simulator/render/ 锁定）。adapter 一律包进 CaptureService——调用方
+    （vision_server/panel frame）只碰快照出图深模块（#923）。
     """
     world = default_world(seed=seed, mount=mount)
     # 启动恢复 last 布局（issue #507）：世界构造后、服务拉起前应用——指针有效且存档
@@ -141,15 +149,10 @@ async def run_sim(
         except SimulatorError as exc:
             _log.warning("布局存档恢复失败（%s），回默认布局", exc)
 
-    # 渲染配置与共享渲染状态（#923/ADR 0025）：RenderState 是环境光档/材质/畸变
-    # 唯一运行态（CAPTURE 与面板预览两个出图链路共享）；本票固定 WebGL adapter
-    # （OptiX 探测/选择在 PR-C，auto 缺省在 PR-D）——backend 非 webgl 启动即报错。
+    # 渲染配置与共享渲染状态（#923/#925/ADR 0025）：RenderState 是环境光档/材质/畸变
+    # 唯一运行态（CAPTURE 与面板预览两个出图链路共享）；render 节 backend 交给
+    # select_capture_renderer 消费（webgl 严格 / optix 显式 / auto 分级降级）。
     render_config = load_render_config()
-    if render_config.backend != "webgl":
-        raise SimulatorError(
-            f"render.backend = {render_config.backend!r} 暂不可用（PR-A 仅实现 WebGL 后端；"
-            "OptiX 接入见 #925，auto 缺省见 #926）"
-        )
     lighting_config = load_lighting_config()
     from simulator.render.materials import load_material_catalog
 
@@ -172,23 +175,13 @@ async def run_sim(
         # 会加载面板页 index.html、不置 window.__ready，导致浏览器启动超时）
         return f"http://{endpoints.probe_host}:{endpoints.panel_port}/capture.html"
 
-    # 渲染 adapter 注入缝（缺省 WebGLRenderer 生产路径，测试注入替身）。CAPTURE
-    # 引擎/采样数 = simulator.yaml `render.webgl`；面板预览恒 raster（issue #642
-    # 低分辨率交互轮询路径，不吃路径追踪耗时）
-    if capture_renderer is None:
-        capture_renderer = WebGLRenderer(
-            page_url=panel_url,
-            engine=render_config.webgl.engine,
-            pt_samples=render_config.webgl.pt_samples,
-        )
+    # 渲染 adapter 注入缝（缺省生产路径，测试注入替身）。面板预览恒 WebGL raster
+    # （issue #642 低分辨率交互轮询路径，不吃路径追踪/OptiX 耗时）；CAPTURE 缺省经
+    # select_capture_renderer 启动期选择（#925），注入 capture_renderer = 调用方已
+    # 选定 adapter（布局恢复等纯逻辑测试无浏览器环境可跑）
     if panel_renderer is None:
         panel_renderer = WebGLRenderer(page_url=panel_url, engine="raster")
-    capture_service = CaptureService(
-        world,
-        render_state,
-        VirtualCamera(),
-        capture_renderer,
-    )
+    capture_camera = VirtualCamera()
     preview_service = CaptureService(
         world,
         render_state,
@@ -201,7 +194,9 @@ async def run_sim(
     # 仍保留内部自建执行器的兼容路径（既有测试零改动）
     executor = MotionExecutor(world, time_scale)
     robot_server = SimRobotTcpServer(world, host, robot_port, time_scale, motion_executor=executor)
-    vision_server = create_vision_server(capture_service, image_dir, host, vision_port, capture_fail)
+    # vision server 在 capture service 完成后创建（CAPTURE 出图服务是其构造依赖，
+    # #925 生命周期重排：避免面板先行持有未就绪引用）
+    vision_server = None
     panel = uvicorn.Server(
         uvicorn.Config(
             # 同一执行器实例注入面板（issue #457）；同一 LayoutStore 实例注入（issue #507）；
@@ -219,8 +214,10 @@ async def run_sim(
             log_level="warning",  # 压低防刷屏：面板轮询高频，access 日志无调试价值
         )
     )
+    # capture 出图服务：面板/预览 prepare 之后才装配（adapter 选择见下方）
+    capture_service = None
 
-    # 面板静态服务先起（headless 出图页由面板托管，prepare 需要它可达）
+    # 面板静态服务先起（headless 出图页由面板托管，探测与 prepare 都需要它可达）
     serve_task = asyncio.create_task(panel.serve())
     try:
         # 等面板进入服务态；serve 先完成 = 启动失败（端口被占等），原样抛出
@@ -242,12 +239,27 @@ async def run_sim(
             panel_port=actual_panel_port,
         )
 
-        # 渲染后端 prepare + 预热（ADR 0025 决策 3）：simulator 对外就绪的硬条件——
-        # 浏览器拉起、出图页场景构建、着色器编译（路径追踪含腕部光双变体）都完成，
-        # 失败原样抛出（后端故障不降级）。渲染就绪后才启动对外 TCP 服务。
-        await asyncio.to_thread(capture_service.prepare)
+        # 面板预览先预热（ADR 0025 决策 3）：出图页由面板托管，预览 raster 就绪后
+        # 才做 CAPTURE 后端选择（探测的临时页面同样依赖面板服务）
         await asyncio.to_thread(preview_service.prepare)
 
+        # CAPTURE 渲染后端启动期选择（#925/ADR 0025）：初始快照喂 probe 判可用后的
+        # 构造 + prepare（返回已就绪 adapter；严格模式 unavailable / 后端故障均
+        # 原样抛出，不用 try/fallback 选后端）。注入 capture_renderer = 调用方已
+        # 选定，走 CaptureService.prepare 同一预热语义。
+        capture_prepared = False
+        if capture_renderer is None:
+            initial_snapshot = render_state.snapshot(world, capture_camera)
+            capture_renderer = await asyncio.to_thread(
+                select_capture_renderer, render_config, panel_url, initial_snapshot
+            )
+            capture_prepared = True
+        capture_service = CaptureService(world, render_state, capture_camera, capture_renderer)
+        if not capture_prepared:
+            await asyncio.to_thread(capture_service.prepare)
+
+        # CAPTURE 出图服务就绪后才创建 vision server（其 CAPTURE 命令依赖注入）
+        vision_server = create_vision_server(capture_service, image_dir, host, vision_port, capture_fail)
         await robot_server.start()
         await vision_server.start()
         # port=0 时回填系统分配真值（on_started 前就绪，供测试/调用方对接）
@@ -277,19 +289,20 @@ async def run_sim(
                 raise RuntimeError("仿真面板服务异常退出")
             await asyncio.sleep(_POLL_INTERVAL_S)
     finally:
-        # 清理顺序反于启动：先停面板（uvicorn 优雅关闭，等活动请求退出），
-        # 再关两个 TCP 服务端（断全部客户端连接），然后关两个 capture service 的
-        # headless 浏览器（issue #752：停面板→关 TCP→关浏览器→停 tick），
-        # 最后停常驻物理 tick。
+        # 按已创建资源逆序清理（顺序反于启动，#925 重排）：停物理 ticker → 关
+        # vision TCP → 关 robot TCP → 关 CAPTURE capture service → 关面板预览
+        # capture service → 停面板。capture service close 委托 renderer.close
+        # （含工作线程 join，阻塞清理）——包 to_thread 下放线程池，不在事件循环
+        # 线程阻塞（禁事件循环阻塞 I/O）。
         # 取消路径同样走到这里。serve_task 的异常已在上方 result() 处原样抛出过，
         # 清理阶段不再重复传播
+        world.ticker.stop()
+        if vision_server is not None:
+            await vision_server.close()
+        await robot_server.close()
+        if capture_service is not None:
+            await asyncio.to_thread(capture_service.close)
+        await asyncio.to_thread(preview_service.close)
         panel.should_exit = True
         await asyncio.gather(serve_task, return_exceptions=True)
-        await robot_server.close()
-        await vision_server.close()
-        # capture service close 委托 renderer.close（含工作线程 join，阻塞清理）——
-        # 包 to_thread 下放线程池，不在事件循环线程阻塞（评审修复：禁事件循环阻塞 I/O）
-        await asyncio.to_thread(capture_service.close)
-        await asyncio.to_thread(preview_service.close)
-        world.ticker.stop()
         _log.info("仿真三件套已全部关闭")

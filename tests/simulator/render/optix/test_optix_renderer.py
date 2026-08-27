@@ -1,0 +1,158 @@
+"""OptixRenderer adapter 测试（#925）：注入 fake `_native`（只伪造 GPU I/O 边界，
+wheel 门面/desc 值对象/params 转换全是生产代码），断公开 prepare/render/close 与
+snapshot→params 语义；fake 不复刻 native 数学。
+
+需要 optix extra（wheel 的 Python 门面与 desc；无 GPU 调用）——未装 wheel 的
+环境整体跳过（登记见 tests/AGENTS.md）。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import types
+
+import numpy as np
+import pytest
+from render_testkit import make_render_state
+
+from simulator.render.camera import VirtualCamera
+from simulator.world.layout import default_world
+
+pytestmark = pytest.mark.skipif(
+    importlib.util.find_spec("simulator_optix") is None,
+    reason="OptixRenderer 测试需要 optix extra 的 wheel Python 门面（uv sync --extra optix；见 tests/AGENTS.md 登记）",
+)
+
+_FAKE_IMAGE = np.full((2048, 3072, 3), 120, dtype=np.uint8)
+
+
+class FakeNativeRenderer:
+    """伪造的 _native.NativeRenderer（记录调用；render 恒回固定图）。"""
+
+    last: "FakeNativeRenderer | None" = None
+
+    def __init__(self, width: int, height: int, output_width: int, output_height: int, samples: int) -> None:
+        self.dims = (width, height, output_width, output_height, samples)
+        self.prepare_calls: list = []
+        self.render_calls: list = []
+        self.close_calls = 0
+        FakeNativeRenderer.last = self
+
+    def prepare(self, mesh_payload, material_payload) -> None:  # noqa: ANN001
+        self.prepare_calls.append((mesh_payload, material_payload))
+
+    def render_frame(self, **kwargs):
+        self.render_calls.append(kwargs)
+        return _FAKE_IMAGE, {"render": 1.0}
+
+    def close(self) -> None:
+        self.close_calls += 1
+
+
+@pytest.fixture()
+def fake_native(monkeypatch):
+    module = types.ModuleType("simulator_optix._native")
+    module.NativeRenderer = FakeNativeRenderer
+    monkeypatch.setitem(sys.modules, "simulator_optix._native", module)
+    FakeNativeRenderer.last = None
+    return FakeNativeRenderer
+
+
+def _snapshot(active_materials: dict | None = None, lighting: str = "default"):
+    world = default_world(seed=42)
+    overrides = {}
+    if active_materials is not None:
+        overrides["active_materials"] = active_materials
+    if lighting != "default":
+        overrides["active_lighting"] = lighting
+    return make_render_state(**overrides).snapshot(world, VirtualCamera())
+
+
+class TestLifecycle:
+    def test_constructs_native_with_profile_dimensions(self, fake_native):
+        from simulator.render.optix.renderer import OptixRenderer
+
+        renderer = OptixRenderer("performance")
+        assert renderer.profile_name == "performance"
+        # performance 档：1536×1024 内部分辨率 / 16spp，输出恒 3072×2048
+        assert fake_native.last.dims == (1536, 1024, 3072, 2048, 16)
+
+    def test_prepare_converts_snapshot_and_warms_up(self, fake_native):
+        from simulator.render.optix.renderer import OptixRenderer
+
+        snapshot = _snapshot()
+        renderer = OptixRenderer("quality")
+        renderer.prepare(snapshot)
+        native = fake_native.last
+        assert len(native.prepare_calls) == 1
+        meshes, materials = native.prepare_calls[0]
+        assert [mesh[0] for mesh in meshes] == ["cube", "quad", "prism"]  # StaticSceneDesc 经门面摊平
+        assert len(native.render_calls) == 1  # 同一 snapshot 预热一帧（丢弃）
+
+    def test_render_maps_frame_kwargs_from_snapshot(self, fake_native):
+        from simulator.render.optix.renderer import OptixRenderer
+
+        snapshot = _snapshot()
+        renderer = OptixRenderer("quality")
+        renderer.prepare(snapshot)
+        image = renderer.render(snapshot)
+        assert image is _FAKE_IMAGE  # native BGR 直传，无通道交换/拷贝
+        kwargs = fake_native.last.render_calls[-1]
+        assert kwargs["camera_eye"] == snapshot.camera.eye
+        assert len(kwargs["instances"]) == 25  # params 实例清单（见 test_params）
+        assert kwargs["wrist_on"] is snapshot.wrist_light
+
+    def test_render_before_prepare_raises(self, fake_native):
+        from simulator.render.optix.renderer import OptixRenderer
+
+        renderer = OptixRenderer("quality")
+        with pytest.raises(RuntimeError, match="必须先 prepare"):
+            renderer.render(_snapshot())
+
+    def test_close_is_idempotent(self, fake_native):
+        from simulator.render.optix.renderer import OptixRenderer
+
+        renderer = OptixRenderer("quality")
+        renderer.close()
+        renderer.close()
+        assert fake_native.last.close_calls == 2  # 幂等语义由 native 保证，adapter 只透传
+
+    def test_render_jpeg_encodes_native_image(self, fake_native):
+        import cv2
+
+        from simulator.render.optix.renderer import OptixRenderer
+
+        snapshot = _snapshot()
+        renderer = OptixRenderer("quality")
+        renderer.prepare(snapshot)
+        jpeg = renderer.render_jpeg(snapshot)
+        decoded = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+        assert decoded.shape == (2048, 3072, 3)
+        assert (decoded == 120).all()
+
+
+class TestMaterialReprepare:
+    def test_material_change_reprepares_scene(self, fake_native):
+        from simulator.render.optix.renderer import OptixRenderer
+
+        default = _snapshot()
+        switched = _snapshot(active_materials={"table": "white_paper", "tray_board": "tray_default"})
+        renderer = OptixRenderer("quality")
+        renderer.prepare(default)
+        renderer.render(default)
+        assert len(fake_native.last.prepare_calls) == 1
+        renderer.render(switched)  # 面板切换材质 → 下一帧自动重建 SBT
+        assert len(fake_native.last.prepare_calls) == 2
+        materials = fake_native.last.prepare_calls[-1][1]
+        assert materials[0][0] == "table/white_paper"  # 新材质档案进 SBT
+
+    def test_lighting_change_does_not_reprepare(self, fake_native):
+        from simulator.render.optix.renderer import OptixRenderer
+
+        renderer = OptixRenderer("quality")
+        renderer.prepare(_snapshot())
+        renderer.render(_snapshot(lighting="dim"))  # 光照是逐帧参数
+        assert len(fake_native.last.prepare_calls) == 1
+        kwargs = fake_native.last.render_calls[-1]
+        assert kwargs["environment_bottom"][0] < 0.3  # dim 档环境更暗（帧参数生效）
