@@ -29,7 +29,7 @@ from embodied_agent.calibration.placement.correction import PlacementCorrectionS
 from embodied_agent.calibration.placement.session import PlacementCorrectionService  # noqa: E402
 from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
-from embodied_agent.gui.api.placement_correction import create_placement_correction_router  # noqa: E402
+from embodied_agent.gui.api.placement.correction import create_placement_correction_router  # noqa: E402
 from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.robot.placement.math import PickTarget  # noqa: E402

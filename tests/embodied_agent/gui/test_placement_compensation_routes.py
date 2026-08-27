@@ -7,7 +7,7 @@ import pytest
 
 from embodied_agent.calibration.compensation.session import CompensationSessionError
 from embodied_agent.calibration.compensation.store import ExperienceState
-from embodied_agent.gui.api.placement_compensation import create_placement_compensation_router
+from embodied_agent.gui.api.placement.compensation import create_placement_compensation_router
 
 
 class StubService:

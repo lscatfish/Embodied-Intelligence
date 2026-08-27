@@ -31,7 +31,7 @@ from embodied_agent.gui.api.eai import EaiBoxEnvUpdateRequest, EaiBoxRequest
 from embodied_agent.gui.api.motion import MotionConfigurationRequest
 from embodied_agent.gui.api.motion_control import MotionJogRequest, MotionModuleRequest
 from embodied_agent.gui.api.observation_stations import AddSubStationRequest
-from embodied_agent.gui.api.placement_correction import (
+from embodied_agent.gui.api.placement.correction import (
     PlacementSettingsRequest,
     PlacementStartRequest,
     SampleActivationRequest,

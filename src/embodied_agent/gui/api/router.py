@@ -17,8 +17,8 @@ from embodied_agent.gui.api.media import create_media_router
 from embodied_agent.gui.api.motion import create_motion_router
 from embodied_agent.gui.api.motion_control import create_motion_control_router
 from embodied_agent.gui.api.observation_stations import create_observation_stations_router
-from embodied_agent.gui.api.placement_compensation import create_placement_compensation_router
-from embodied_agent.gui.api.placement_correction import create_placement_correction_router
+from embodied_agent.gui.api.placement.compensation import create_placement_compensation_router
+from embodied_agent.gui.api.placement.correction import create_placement_correction_router
 from embodied_agent.gui.api.speech import box_health as _default_box_health
 from embodied_agent.gui.api.speech import create_speech_router
 from embodied_agent.gui.api.verticality import create_verticality_router
