@@ -17,7 +17,8 @@ OptiX/CUDA 生产渲染 sidecar wheel 集合（#924 / ADR 0025）：独立于主
 - **不提交 wheel、CUDA DLL、OptiX SDK 文件**；CUDA runtime 静态链接，运行期只依赖 NVIDIA 驱动（`nvcuda.dll` + 驱动自带 `optix.64.dll`），导入不读 `CUDA_PATH`。
 - **native 零文件 I/O、零 Python 回调**：场景/光照/相机全部由 Python `desc` 值对象推入；pybind 边界不公开内部 struct。
 - **主包接入方式**：根 `pyproject.toml` 可选 extra `optix` + `[tool.uv.sources]` 路径源；普通 extras 不触发 native 构建；`src/` 只允许运行期探测 import（PR-C 的 `render/optix/available.py`），不静态依赖。
-- **测量与证据**：六色/200ms 正式测量走 `tools/optix_probe/benchmark.py`（输出 `results_production/`；P0 证据 `results/` 原样保留）。
+- **测量与证据**：六色/200ms 正式测量走 `tools/optix_probe/benchmark.py`（#926 起直驱生产 RenderSnapshot fixture，输出 `results_pr_d/`；历史证据 `results/`、`results_production/` 原样保留）。
+- **PR-D 双闸裁决（#926，RTX 5060 Laptop/sm_120/驱动 592.01）**：共享契约（tests/simulator/render/contract.py）三后端全绿；红线三档全过（performance 49.7/53.9、balanced 61.6/67.8、quality 86.2/97.2 ms mean/P95）；人工拟真闸因 adapter 缺任务卡内容（功能级）/steel/paper 纹理/PBR 光泽不过（缺陷 #947）——**缺省 backend 保持 webgl，OptiX 显式 opt-in**；纹理/光泽进 native 的施工方向见 #947。
 
 ## 构建（原生验证闸，需 vsdev 环境）
 

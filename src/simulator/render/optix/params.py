@@ -36,8 +36,8 @@ snapshot.lighting.pathtrace——与 WebGL PT 引擎同一套物理映射系数�
 单一源对齐（tests/simulator/render/optix/test_params.py 锁两表一致，防跨语言
 漂移）。OptiX native 只支持 Lambertian 漫反射——材质档案的
 metalness/roughness/clearcoat/纹理族不进 PR-C（贴图与光泽对拍归 PR-D）；
-RenderSnapshot.distortion 同样不在 native 管线内（GLSL 畸变后处理归
-WebGL 链路，对拍归 PR-D）。
+RenderSnapshot.distortion 不进 native 光线生成（针孔模型），由
+optix/renderer.py 在 adapter 侧按 OpenCV 惯例逆变换后处理（#926）。
 """
 
 from __future__ import annotations
