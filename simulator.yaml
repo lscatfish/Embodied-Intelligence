@@ -101,18 +101,22 @@ lighting:
   pathtrace: { key_light_size: 0.5, env_intensity_scale: 0.65, key_intensity_scale: 6.5 }
 
 render:
-  # CAPTURE 渲染后端（#923 / ADR 0025）：webgl（当前唯一实现）；optix 在 PR-C
-  # 接入、auto 缺省在 PR-D 启用——PR-A 期配置非 webgl 启动即报错。运行期无切换
-  # 通道，改后重启生效
+  # CAPTURE 渲染后端（#923/#925 / ADR 0025）：webgl = 严格 WebGL（engine 指定
+  # 引擎，不可用启动即报错）；optix = 显式启用 OptiX（需 optix extra + sm_120
+  # GPU，不可用即报错不降级）；auto = OptiX → WebGL pathtrace → raster 分级
+  # 降级（探测到可用档为止）。缺省/示例仍为 webgl；运行期无切换通道，改后重启生效
   backend: webgl
   # WebGL 后端内部配置：engine 是引擎模式（pathtrace 路径追踪 = 面积光连续软
   # 阴影 + IBL 环境光 + 蒙特卡洛累积 + 降噪；raster 光栅直出 ~50ms/帧，无 GPU
-  # 环境/调试快路径）。面板预览恒为 raster（runner 接线，交互轮询路径）
+  # 环境/调试快路径——auto 降级链末档含 SwiftShader 软件渲染）。面板预览恒为
+  # raster（runner 接线，交互轮询路径）
   webgl:
     engine: pathtrace
     # 路径追踪每帧采样数（只随 pathtrace 消费）：RTX 5060 Laptop 实测
     # ~155ms/采样 @ 3072×2048——8 快而微噪 / 16 默认均衡 / 32 慢而净
     pt_samples: 16
-  # OptiX 后端渲染档（命名档四选一；PR-A 只做 schema 校验不消费，PR-C 接入）
+  # OptiX 后端渲染档（#925 接入；命名档四选一：performance 1536×1024/16spp、
+  # balanced 2048×1365/8spp、quality 2048×1365/16spp、reference 3072×2048/16spp
+  # 直出——全部 NIS 放大到 3072×2048 出图）
   optix:
     profile: quality

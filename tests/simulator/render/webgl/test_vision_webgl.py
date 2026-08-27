@@ -116,7 +116,9 @@ def rig_base():
     import asyncio
 
     world = default_world(seed=42)
-    world.toolhead.light_on = False  # 视觉解算链路锁解算数学：关腕部光对齐历史出图口径（光照亮度语义由 test_webgl_renderer 锁定）
+    world.toolhead.light_on = (
+        False  # 视觉解算链路锁解算数学：关腕部光对齐历史出图口径（光照亮度语义由 test_webgl_renderer 锁定）
+    )
     panel_url, panel_server, panel_thread = start_panel_server_thread(world)
     state = make_render_state()
     capture = CaptureService(world, state, VirtualCamera(), WebGLRenderer(page_url=lambda: panel_url + "/capture.html"))

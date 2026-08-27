@@ -106,13 +106,14 @@ async def test_run_sim_full_stack_and_graceful_shutdown(tmp_path, wait_until):
 
 
 def test_run_sim_render_config_and_prepare_wiring(monkeypatch, tmp_path, wait_until):
-    """runner 渲染装配接线（#923/ADR 0025）：CAPTURE adapter 吃 render.webgl 配置
-    （引擎/采样数）、面板预览恒 raster；两个出图服务对外就绪前各完成一次
-    prepare（ADR 0025 决策 3——on_started 回调时渲染必然已预热）；RenderState
-    启动初值 = lighting 节（active 档经面板 GET 可见）。
+    """runner 渲染装配接线（#923/#925/ADR 0025）：CAPTURE adapter 经
+    select_capture_renderer（选择吃 render 节配置、返回已 prepare 的 adapter）、
+    面板预览恒 raster 且直接构造；两个出图服务对外就绪前各完成一次 prepare
+    （on_started 回调时渲染必然已预热）；RenderState 启动初值 = lighting 节。
 
-    monkeypatch WebGLRenderer 为记录构造参数的替身（只伪造浏览器 I/O）——
-    注入缝既有模式。
+    monkeypatch WebGLRenderer 为记录构造参数的替身（只伪造浏览器 I/O）+
+    select_capture_renderer 记录替身——注入缝既有模式；选择矩阵本体由
+    tests/simulator/render/test_selection.py 锁定。
     """
     import httpx
 
@@ -133,12 +134,23 @@ def test_run_sim_render_config_and_prepare_wiring(monkeypatch, tmp_path, wait_un
     monkeypatch.setattr(runner_module, "WebGLRenderer", SpyingRenderer)
     # lighting 节启动初值 = dim（RenderState 收 load_lighting_config 结果）
     monkeypatch.setattr(runner_module, "load_lighting_config", lambda: LightingConfig(DEFAULT_LIGHTING, "dim"))
-    # render.webgl：pathtrace + 8 采样（CAPTURE 消费；预览恒 raster）
+    # render 节：webgl 后端 + pathtrace + 8 采样（选择与预览共同消费）
     monkeypatch.setattr(
         runner_module,
         "load_render_config",
         lambda: RenderConfig(webgl=WebGLRenderConfig(engine="pathtrace", pt_samples=8)),
     )
+    # CAPTURE 后端选择替身：记录 (config, page_url, snapshot)，按配置返回已 prepare
+    # 的替身 adapter（生产语义 = probe 后构造 + prepare，见 selection.py）
+    select_calls: list = []
+
+    def fake_select(config, page_url, initial_snapshot):
+        select_calls.append((config, page_url, initial_snapshot))
+        capture = SpyingRenderer(engine=config.webgl.engine, pt_samples=config.webgl.pt_samples)
+        capture.prepare(initial_snapshot)
+        return capture
+
+    monkeypatch.setattr(runner_module, "select_capture_renderer", fake_select)
 
     started: list[SimEndpoints] = []
 
@@ -160,14 +172,19 @@ def test_run_sim_render_config_and_prepare_wiring(monkeypatch, tmp_path, wait_un
             await wait_until(lambda: started, timeout=5.0)
             assert started, "仿真三件套未在超时内就绪"
             endpoints = started[0]
-            # 出图引擎（拟真渲染）：CAPTURE = render.webgl 配置（pathtrace + 采样数），
-            # 面板预览恒 raster（交互轮询路径不吃路径追踪耗时）
+            # 预览恒 raster（runner 直接构造）；CAPTURE 由选择替身按配置构造
             assert len(constructed) == 2
-            assert constructed[0].engine == "pathtrace"
-            assert constructed[0].pt_samples == 8
-            assert constructed[1].engine == "raster"
-            # prepare 先于对外就绪（ADR 0025：两个出图服务各预热一次）
-            assert [r.prepare_calls for r in constructed] == [1, 1]
+            assert constructed[0].engine == "raster"
+            assert constructed[1].engine == "pathtrace"
+            assert constructed[1].pt_samples == 8
+            assert len(select_calls) == 1
+            config, page_url, _snapshot = select_calls[0]
+            assert config.backend == "webgl"
+            assert config.webgl.engine == "pathtrace"
+            assert config.webgl.pt_samples == 8
+            assert "/capture.html" in page_url()  # 选择收到的出图页回调可用（面板已起）
+            # 选择返回的 CAPTURE adapter 已 prepare；预览在 on_started 前各预热一次
+            assert [renderer.prepare_calls for renderer in constructed] == [1, 1]
             # RenderState 启动初值 = lighting.active（面板与 CAPTURE 同一状态源）
             async with httpx.AsyncClient(trust_env=False) as http:
                 assert (await http.get(f"{endpoints.panel_url}/api/render/lighting")).json() == {"preset": "dim"}
@@ -178,24 +195,168 @@ def test_run_sim_render_config_and_prepare_wiring(monkeypatch, tmp_path, wait_un
     asyncio.run(_run())
 
 
-def test_run_sim_rejects_non_webgl_backend(monkeypatch, tmp_path):
-    """PR-A 期 render.backend 非 webgl 启动即报错（#923：不实现 OptiX 探测/选择，
-    禁静默降级——optix 接入在 PR-C、auto 缺省在 PR-D）。"""
-    import simulator.runner as runner_module
-    from simulator.config.mount import RenderConfig
+def test_run_sim_lifecycle_panel_first_then_selection(monkeypatch, tmp_path, wait_until):
+    """#925 启动顺序：面板先起（选择的 page_url 回调已可用）→ 预览 prepare →
+    CAPTURE 选择（probe→构造→prepare）→ on_started——严格次序、无跳步。"""
 
-    monkeypatch.setattr(runner_module, "load_render_config", lambda: RenderConfig(backend="optix"))
-    with pytest.raises(Exception, match="PR-A"):
-        asyncio.run(
+    import simulator.runner as runner_module
+
+    events: list[str] = []
+
+    class OrderRenderer(FakeJpegRenderer):
+        def __init__(self, tag: str, width: int = 3072, height: int = 2048) -> None:
+            super().__init__(width=width, height=height)
+            self.tag = tag
+
+        def prepare(self, snapshot) -> None:  # noqa: ANN001
+            events.append(f"{self.tag}.prepare")
+            super().prepare(snapshot)
+
+    def fake_select(config, page_url, initial_snapshot):
+        events.append("select")
+        assert "/capture.html" in page_url()  # 面板未就绪时回调抛错——这里必须已可用
+        renderer = OrderRenderer("capture")
+        renderer.prepare(initial_snapshot)
+        return renderer
+
+    monkeypatch.setattr(runner_module, "select_capture_renderer", fake_select)
+
+    def on_started(_endpoints: SimEndpoints) -> None:
+        events.append("on_started")
+
+    async def _run() -> None:
+        task = asyncio.create_task(
             run_sim(
                 host="127.0.0.1",
                 robot_port=0,
                 vision_port=0,
                 panel_port=0,
+                seed=42,
                 image_dir=tmp_path / "images",
                 layout_root=tmp_path / "layouts",
+                panel_renderer=OrderRenderer("preview", width=768, height=512),
+                on_started=on_started,
             )
         )
+        try:
+            await wait_until(lambda: "on_started" in events, timeout=5.0)
+            assert events == ["preview.prepare", "select", "capture.prepare", "on_started"]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(_run())
+
+
+def test_run_sim_selection_failure_cleans_up_in_reverse(monkeypatch, tmp_path):
+    """#925 失败清理：CAPTURE 选择失败原样抛出，单一 finally 按已创建资源逆序清理
+    ——预览 adapter close、robot/vision 未监听、面板端口释放（可重新绑定）。"""
+    import socket
+
+    import simulator.runner as runner_module
+    from simulator.world.errors import SimulatorError
+
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    panel_port = probe.getsockname()[1]
+    probe.close()
+
+    def failing_select(config, page_url, initial_snapshot):
+        raise SimulatorError("无可用 CAPTURE 渲染后端（probe 全档不可用）")
+
+    monkeypatch.setattr(runner_module, "select_capture_renderer", failing_select)
+    preview = FakeJpegRenderer(width=768, height=512)
+    with pytest.raises(SimulatorError, match="无可用 CAPTURE 渲染后端"):
+        asyncio.run(
+            run_sim(
+                host="127.0.0.1",
+                robot_port=0,
+                vision_port=0,
+                panel_port=panel_port,
+                image_dir=tmp_path / "images",
+                layout_root=tmp_path / "layouts",
+                panel_renderer=preview,
+            )
+        )
+    assert preview.prepare_calls == 1  # 选择失败前预览已完成预热
+    assert preview.close_calls == 1  # 逆序清理关掉了已创建的预览 adapter
+
+    async def _rebind() -> None:
+        server = await asyncio.start_server(lambda r, w: None, "127.0.0.1", panel_port)
+        server.close()
+        await server.wait_closed()
+
+    asyncio.run(_rebind())  # 面板端口已释放
+
+
+def test_run_sim_explicit_optix_backend_wiring(monkeypatch, tmp_path, wait_until):
+    """#925 显式启用：backend=optix + render.optix.profile → 选择吃配置，optix 工厂
+    收到命名档（真实 select_capture_renderer + 注入 probes/factories，工单注入面）。"""
+    import simulator.runner as runner_module
+    from simulator.config.mount import RenderConfig
+    from simulator.render.availability import Availability
+
+    real_select = runner_module.select_capture_renderer
+    profiles: list[str] = []
+    capture_prepare: list[int] = []
+
+    class RecordingOptix(FakeJpegRenderer):
+        def prepare(self, snapshot) -> None:  # noqa: ANN001
+            super().prepare(snapshot)
+            capture_prepare.append(1)
+
+    def recording_select(config, page_url, initial_snapshot):
+        return real_select(
+            config,
+            page_url,
+            initial_snapshot,
+            probes={
+                "optix": lambda: Availability.ok(),
+                "webgl": lambda engine: Availability.unavailable("webgl2_missing", "替身：webgl 不可用"),
+            },
+            factories={
+                "optix": lambda profile: (profiles.append(profile), RecordingOptix())[1],
+                "webgl": lambda *args: pytest.fail("backend=optix 不应构造 webgl adapter"),
+            },
+        )
+
+    monkeypatch.setattr(runner_module, "select_capture_renderer", recording_select)
+    monkeypatch.setattr(
+        runner_module, "load_render_config", lambda: RenderConfig(backend="optix", optix_profile="balanced")
+    )
+
+    started: list[SimEndpoints] = []
+
+    async def _run() -> None:
+        task = asyncio.create_task(
+            run_sim(
+                host="127.0.0.1",
+                robot_port=0,
+                vision_port=0,
+                panel_port=0,
+                seed=42,
+                image_dir=tmp_path / "images",
+                layout_root=tmp_path / "layouts",
+                on_started=started.append,
+            )
+        )
+        try:
+            await wait_until(lambda: started, timeout=5.0)
+            assert started, "backend=optix 装配未在超时内就绪"
+            assert profiles == ["balanced"]  # render.optix.profile 传到 optix 工厂
+            assert capture_prepare == [1]  # on_started 前 CAPTURE 已 prepare（ADR 0025）
+            # 显式后端接通视觉链路：CAPTURE 经 vision server 出图（替身渲染）
+            from embodied_agent.vision.vm.client import VmClient as _Vm
+
+            vm = _Vm("127.0.0.1", started[0].vision_port, timeout=5.0, image_dir=str(tmp_path / "images"))
+            captured = await vm.capture_task_card()
+            assert Path(captured).exists()
+            await vm.close()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(_run())
 
 
 def test_run_sim_render_state_receives_materials(monkeypatch, tmp_path, wait_until):

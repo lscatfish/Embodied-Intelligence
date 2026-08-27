@@ -171,7 +171,9 @@ async def assembly_rig(tmp_path):
     page_url 指向面板托管的出图页）；无浏览器/GPU 环境 skipif（模块级 pytestmark）。
     """
     world = default_world(seed=_SEED)
-    world.toolhead.light_on = False  # 视觉检测链路锁装配闭环：关腕部光对齐历史出图口径（光照语义由 test_webgl_renderer 锁定）
+    world.toolhead.light_on = (
+        False  # 视觉检测链路锁装配闭环：关腕部光对齐历史出图口径（光照语义由 test_webgl_renderer 锁定）
+    )
     panel_url, panel_task, panel_server = await start_panel_server(world)
     capture = make_capture_service(world, renderer=WebGLRenderer(page_url=lambda: panel_url + "/capture.html"))
     image_dir = tmp_path / "images"
@@ -320,7 +322,9 @@ async def test_task_card_capture_non_empty(tmp_path):
     capture 页每次渲染前刷新任务卡贴图（同源面板 API /api/cards/{slot}/image），
     上传图片后下一次 CAPTURE 即拍到自定义卡图（WebGL 渲染，issue #752）。"""
     world = default_world(seed=_SEED)
-    world.toolhead.light_on = False  # 视觉检测链路锁装配闭环：关腕部光对齐历史出图口径（光照语义由 test_webgl_renderer 锁定）
+    world.toolhead.light_on = (
+        False  # 视觉检测链路锁装配闭环：关腕部光对齐历史出图口径（光照语义由 test_webgl_renderer 锁定）
+    )
     panel_url, panel_task, panel_server = await start_panel_server(world)
     capture = make_capture_service(world, renderer=WebGLRenderer(page_url=lambda: panel_url + "/capture.html"))
     image_dir = tmp_path / "images"
