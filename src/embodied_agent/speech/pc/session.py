@@ -11,7 +11,7 @@ from typing import Literal
 
 import numpy as np
 
-from embodied_agent.speech.vad import SileroVAD
+from embodied_agent.speech.pc.vad import SileroVAD
 
 
 class RealtimeSession:
