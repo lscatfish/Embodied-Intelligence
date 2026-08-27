@@ -33,12 +33,10 @@ gui/api/                                gui/api/
 
 - `uv run ruff format src/ tests/`：427 files left unchanged
 - `uv run ruff check src/ tests/`：All checks passed
-- `uv run pytest tests/embodied_agent/gui/ -v`：全绿
-- `uv run pytest tests/ -v`（全量）：全绿
+- `uv run pytest tests/embodied_agent/gui/ -v`：317 passed（17.84s）
+- `uv run pytest tests/ -v`（全量）：2044 passed, 21 skipped（142.88s）
 - 残留扫描 `grep -rn "gui.api.placement_correction\|gui.api.placement_compensation"
-  src/ tests/ tools/`：零残留
-
-具体数字见 `.scratch/reports/report.md`（票面交付报告）。
+  src/ tests/ tools/`：零残留（grep 无命中）
 
 ## 遗留问题/下一步
 
