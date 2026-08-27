@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
+from embodied_agent.agent.tasks.assembly.task import AssemblyTaskRunner
 from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityKind
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot

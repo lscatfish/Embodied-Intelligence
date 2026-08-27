@@ -18,7 +18,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Literal, Protocol
 
-from embodied_agent.agent.tasks.assembly_position_prior import (
+from embodied_agent.agent.tasks.assembly.prior import (
     DEFAULT_TRAY_MAPPING_STATION,
     MappingStation,
 )

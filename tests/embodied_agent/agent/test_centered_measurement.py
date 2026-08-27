@@ -36,7 +36,7 @@ from camera_model_testkit import (  # noqa: E402
 )
 from step_testkit import LogRecorder, make_cancel  # noqa: E402
 
-from embodied_agent.agent.tasks.assembly_step import (  # noqa: E402
+from embodied_agent.agent.tasks.assembly.step import (  # noqa: E402
     AssemblyStepExecutor,
     PlacementConfirmation,
 )

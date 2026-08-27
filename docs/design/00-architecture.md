@@ -72,7 +72,7 @@ PC 是唯一决策中心，所有外设通过 TCP/WebSocket 接入：
 
 ## 比赛流程
 
-任务一/任务二均以任务对象实现（`agent/tasks/scene_task.py`、`assembly_task.py`），完整编排见 [`07-agent.md`](07-agent.md)，此处为简版：
+任务一/任务二均以任务对象实现（`agent/tasks/scene_task.py`、`assembly/task.py`），完整编排见 [`07-agent.md`](07-agent.md)，此处为简版：
 
 ```
 唤醒（IDLE）

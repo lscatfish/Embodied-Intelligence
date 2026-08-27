@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from embodied_agent.agent.tasks.assembly_position_prior import (
+from embodied_agent.agent.tasks.assembly.prior import (
     DEFAULT_TRAY_MAPPING_STATION,
     MappingStation,
     eligible_stations,
