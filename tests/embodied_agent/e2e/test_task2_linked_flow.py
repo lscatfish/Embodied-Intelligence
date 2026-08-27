@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务二主链路 L2 联动测试（#697 期 3）：orchestrator 全栈走通
 「语音事件链 → 意图 task2 → fake AI 装配指令 → 建档/逐条抓放 → 报告」。
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 const PROFILES = ['VERY_SLOW', 'SLOW', 'MEDIUM', 'FAST', 'VERY_FAST']
 
 export const makeMotionConfiguration = (overrides = {}) => ({

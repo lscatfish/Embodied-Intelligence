@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """EAI_BOX audio bridge: forwards mic audio to PC and plays PC audio via aplay."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """detect_all 等价性验证（issue #357 子步 1）：同图同参下 detect_all 必须与逐色
 detect 逐位等价——对图池真照片逐色深比较两路径结果，diff 必须为空
 （数量、center_u/center_v、angle_deg、area、corners_px 全字段精确相等）。

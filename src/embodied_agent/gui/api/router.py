@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """GUI REST 路由聚合模块。"""
 
 from __future__ import annotations

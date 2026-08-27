@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """GUI REST API 路由测试（/api/status、/api/config、点位 CRUD、/api/text_command）。"""
 
 from __future__ import annotations

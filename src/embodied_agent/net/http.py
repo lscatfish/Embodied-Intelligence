@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """HTTP 客户端工厂：进程内共享一份 SSLContext，消除每次构造的证书初始化暗账。
 
 根因（issue #354/#355 实测）：httpx 默认 verify=True 时内部走

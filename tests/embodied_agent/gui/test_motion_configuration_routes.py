@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """运动配置 REST 契约：真实配置仓库，仅替换机器人查询边界。"""
 
 from __future__ import annotations

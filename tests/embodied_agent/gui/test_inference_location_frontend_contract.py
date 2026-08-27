@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """issue 237：推理位置下拉联动与持久化前端契约。"""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """EAI_BOX 配置、部署与主机网络 REST adapter。
 
 部署目标（package）：bridge（音频桥，PC 端推理时盒子跑它）或 speech（盒子端推理包，

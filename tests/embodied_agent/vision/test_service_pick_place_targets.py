@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """VisionService 抓放目标组装（issue #637 收口件）：高度语义单点的行为矩阵。
 
 build_pick_target / build_place_target / block_top_touch_z 是全仓抓放高度组装

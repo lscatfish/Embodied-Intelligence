@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """全图回归：模拟颜色标定流程生成档案，验证 pack4 真机照片的检测精度。
 
 数据源：tests/embodied_agent/data/pack4_task2/（PR #185 建立的权威基准集）。

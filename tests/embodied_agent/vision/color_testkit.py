@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """vision 测试颜色名单一事实来源（#576 手法，issue #611）。
 
 中文色名为锚点（生产 ZH_TO_EN 键，测试侧唯一定义处）；英文色名全部自

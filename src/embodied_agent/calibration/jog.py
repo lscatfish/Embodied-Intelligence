@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """点动步长校验原子（plane/homography 两域共享，#853 环解法）。
 
 plane 与 homography 两会话共用的平移点动步长表与合法性谓词——纯常量 + 纯谓词、

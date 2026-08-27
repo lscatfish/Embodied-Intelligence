@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置专用六自由度刚体校正：数学真值、样本与原子持久化。
 
 刚体校正的施加数学（`RigidCorrection`/`apply_correction`/`IDENTITY_QUATERNION`）

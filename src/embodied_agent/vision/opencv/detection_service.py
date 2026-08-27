@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """DetectionService：色块检测的统一入口。
 
 工作检测、颜色标定找候选、九点标定采集三个流程共用同一套检测管线

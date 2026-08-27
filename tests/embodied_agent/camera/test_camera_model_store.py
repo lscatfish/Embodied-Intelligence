@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """CameraModelStore 持久化单测（issue #590 Slice B）：指纹/写入即通知/平面存档。"""
 
 from __future__ import annotations

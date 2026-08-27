@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # 删除 worktree 并同步清理 codebase-memory-mcp 中对应的索引项目
 # 用法：sh .githooks/worktree-remove.sh [worktree路径] [git worktree remove 其余参数...]
 # 建议 alias：git config alias.wrm '!bash "$(git rev-parse --show-toplevel)/.githooks/worktree-remove.sh"'

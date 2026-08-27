@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """盒子端日志推送：把 loguru 日志行经 WS 推到 PC 日志采集端口（source=speech）。
 
 队列 + 独立 sender task，断线指数退避重连（1s 起步、翻倍、10s 封顶），队列满丢弃——

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """垂直度标定测试共享工具（issue #647）：calibration/gui 两侧会话测试共用的几何常量与 I/O 替身。
 
 命名与 `testkit_data` / `camera_model_testkit` 同款（pytest 默认 `test_*` 收集规则不采集本文件）。

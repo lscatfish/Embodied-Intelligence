@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/textures/tray_print.js —— 托盘板打印纹（槽位同心方环 decal）。
 //
 // 真机托盘 = A4 打印纸（反伽马参照图 00_20260801114003343 / …114303647）：每个槽位

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真器安装与碰撞阈值参数（`simulator.yaml` 加载，ADR 0018 / issue #444 票 06）。
 
 工具头安装几何全真模拟真实安装（issue #456）：

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """HTTP 语音服务 `/health` 就绪探针（issue #410）：判定逻辑一处实现，四处消费。
 
 四个调用点各传各的参数（超时/重试是合法场景差异，不统一）：

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """标定会话共享的拍照与检测原语（issue #649 模块拆分后 homography/sweep 与 plane/session 共用）。
 
 CAPTURE 与帧检测的编排两处会话共用，抽到本模块单点实现，避免跨模块复制工具函数

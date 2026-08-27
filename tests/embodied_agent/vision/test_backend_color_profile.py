@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """OpenCVDetectBackend 颜色档案接线：按观察位编译 profile、热更新。"""
 
 from __future__ import annotations

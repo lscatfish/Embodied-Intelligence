@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """读写根目录 `.env` 的语音服务唤醒引擎配置（AUBO_SPEECH_WAKEUP_ENGINE）。
 
 前端「本地语音服务」面板通过 REST API 切换唤醒引擎（azure / kws）。

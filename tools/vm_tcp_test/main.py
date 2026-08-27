@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """VisionMaster TCP 协议全面测试。
 
 测试内容：六色命令、边界输入、同连接连续请求、非法后恢复。

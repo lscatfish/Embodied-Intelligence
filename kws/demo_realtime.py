@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """
 "小具同学"唤醒词实时录音测试（sherpa-onnx KWS 版）。
 

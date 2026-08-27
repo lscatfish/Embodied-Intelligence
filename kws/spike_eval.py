@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """KWS spike: 评估「小具同学」中文唤醒词在现有样本上的命中率与误触发率。
 
 用法：uv run --no-sync python kws/spike_eval.py

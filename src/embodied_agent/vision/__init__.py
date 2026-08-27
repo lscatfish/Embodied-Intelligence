@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """视觉模块：VisionMaster TCP 通信 + 检测结果数据类。
 
 顶层为门面与契约层（service/backend/models/protocol）；VisionMaster 协议族归

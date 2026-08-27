@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """读写 `deploy/linux/bridge_dist/.env`。
 
 PC 作为 EAI_BOX 配置的唯一来源，前端通过 REST API 编辑后保存到本文件，

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """补偿估计算法可插拔缝（issue #566，ADR 0021）：注册表、统一入账回执与估计器协议。
 
 缝层（store/experience）只认识「估计器 Protocol」：

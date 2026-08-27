@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """gui 测试请求体单一事实来源（issue #595 试点）。
 
 本模块是 GUI REST 测试请求体的单一事实来源：每个端点族一个工厂函数

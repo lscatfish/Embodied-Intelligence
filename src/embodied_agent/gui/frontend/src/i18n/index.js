@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { createI18n } from 'vue-i18n'
 import zh from '../locales/zh.json'
 import en from '../locales/en.json'

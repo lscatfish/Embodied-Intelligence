@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // layout_panel —— 布局存档控制器（issue #872，原 app.js「布局存档」分区）。
 // 保存/载入/删除三操作 + 列表（last 指针指向的存档标注「当前」）。本区无专用状态条，
 // 失败只 console.error（与 randomize/reset 按钮一致的安静风格）；操作后统一刷新列表

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """sim 自己的配置：端口/路径默认值从 .env 实时加载（issue #449）。
 
 不依赖 embodied_agent.config.AppConfig——sim 是独立顶层包，启动/默认值不再经过

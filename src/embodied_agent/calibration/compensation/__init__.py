@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置补偿域：估计器数学、可插拔算法缝、经验管家、存档与六块双模式会话。"""
 
 from embodied_agent.calibration.compensation.core import (

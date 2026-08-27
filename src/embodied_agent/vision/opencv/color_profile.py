@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """颜色档案：标定时采样色块 HSV 分布与面积，检测时按观察位编译为过滤档案。
 
 存储（观察位级，与 homography 层目录平级）：

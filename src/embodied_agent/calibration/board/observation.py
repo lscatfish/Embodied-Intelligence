@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """全板观测编排单点（issue #388，母 issue #368 收编）。
 
 一次全板观测的 I/O 编排全仓库只有这一处实现：亮灯 → GETPOSE → detect_trays_multi

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务二工作区 aggregate(issue #311):板跟随提交顺序的 failure injection。
 
 验收口径(先红后绿):

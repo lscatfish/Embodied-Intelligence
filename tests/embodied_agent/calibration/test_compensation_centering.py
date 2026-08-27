@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """补偿会话归中双拍接入测试（issue #673 期 5 / #783 拆块）：学习会话三处测量走
 CenteredMeasurement，残差口径不变（取精拍帧）。
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """统一运动控制 REST adapter（/api/motion/*，issue #667 期 4，4c 终态）。
 
 与运动配置路由（api/motion.py）同前缀共存：本文件只管模块激活互斥与统一点动，

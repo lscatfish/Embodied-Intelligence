@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """PlacementCorrectionService 状态机 agent 级直测（issue #283）。
 
 此前 762 行的放置校正会话服务只被 tests/gui/test_placement_correction_routes.py

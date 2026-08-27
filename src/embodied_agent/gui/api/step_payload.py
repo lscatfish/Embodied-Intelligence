@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """标定会话通用步骤端点的载荷模型与校验（issue #704 子项 2）。
 
 四会话（homography/plane/verticality/placement）的 ``step/{step_id}/prepare|confirm``

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Pool 回归检测结果文件缓存（issue #357 子步 2，测试设施，不进 src）。
 
 每张照片的 6 色检测结果按内容寻址 key 落盘到 <rootdir>/.pytest_cache/pool_detection/，

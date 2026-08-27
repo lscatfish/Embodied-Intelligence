@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/pathtrace/post.js —— 路径追踪出图的全屏后处理 pass（降噪）。
 //
 // 路径追踪累积结果住在线性 HDR 浮点目标（WebGLPathTracer.target.texture）里，

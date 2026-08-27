@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务二对外可见活动的结构化事件（issue #393/#371）。
 
 任务层是单一事实源：事件既驱动 Announcer 播报（`announcement_text()` 渲染，

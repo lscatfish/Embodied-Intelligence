@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真世界 ground truth → 全局相机模型合成 testkit（#697 期 1，联动共享夹具）。
 
 同一功能全仓库单一实现（根 AGENTS.md「同一功能禁止重复实现」），两处消费：

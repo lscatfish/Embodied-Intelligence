@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """归中定位（locate）模块（issue #734，ADR 0024）：粗定位 + 光心归中复检 + 步长自动反算。
 
 多高度扫点标定序列中 tip 与 sweep 之间的自动步骤（序列即数据，步骤类薄封装在

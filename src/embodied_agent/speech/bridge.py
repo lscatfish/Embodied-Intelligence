@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """EAI_BOX 音频桥接连接：WS 生命周期 + PCM 分片重发 + 播放 seq 追踪。
 
 从 SpeechPipeline 提取的传输可靠性模块。

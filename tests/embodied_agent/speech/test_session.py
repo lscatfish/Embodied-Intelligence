@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """RealtimeSession tests."""
 
 from __future__ import annotations

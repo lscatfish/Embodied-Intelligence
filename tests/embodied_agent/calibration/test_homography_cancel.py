@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Homography 标定会话安全取消测试（issue #276；#672 期 3 改经序列接口）。
 
 取消不能打断在途机械臂命令：拍照 I/O（capture）阻塞在扫点原子操作中间时，

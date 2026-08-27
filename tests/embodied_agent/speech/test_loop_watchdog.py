@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """循环看门狗测试：心跳正常记日志；循环冻结时 faulthandler C 定时器 dump 全线程栈。"""
 
 from __future__ import annotations

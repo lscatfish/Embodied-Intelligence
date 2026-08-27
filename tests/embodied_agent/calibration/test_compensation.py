@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置自动补偿校正数学层（issue #265）：偏差口径、样本推导、世界系施加、单层共享 yaw 估计器。"""
 
 from __future__ import annotations

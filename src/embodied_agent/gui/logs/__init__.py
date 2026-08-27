@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """GUI 日志子包：日志统一写入/读取/采集/可见性五件（issue #838）。
 
 - logger.py `AgentLogger`：JSONL 落盘 + 推 GUI

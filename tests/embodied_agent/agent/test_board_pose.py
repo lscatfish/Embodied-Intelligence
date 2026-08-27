@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """托盘整板位姿估计（issue #273，ADR 0011）：观测 constellation + 锚点 → 刚体变换 M。
 
 板绑定假设下补偿残差随板旋转；特征不足/几何矛盾时诚实声明不可重建（None）。

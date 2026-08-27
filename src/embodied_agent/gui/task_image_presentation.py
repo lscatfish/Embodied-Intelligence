@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """首页任务图片展示会话的单一状态拥有者。"""
 
 from __future__ import annotations

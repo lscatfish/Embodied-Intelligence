@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """VmClient ↔ vm_smoke_server 集成测试（协议 V2.0 全链路，无需真机）。
 
 覆盖：裸颜色检测（多点/零结果）、中文颜色、CAPTURE 拍照取新图、FAILED 报错。

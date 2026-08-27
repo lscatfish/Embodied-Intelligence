@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """吸盘垂直度标定域：带载倾斜 ΔR 解算数学、持久化与标定会话。"""
 
 from embodied_agent.calibration.verticality.math import (

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """physics 引擎封装包单元测试（issue #444 票 02）。
 
 覆盖票面 checklist：

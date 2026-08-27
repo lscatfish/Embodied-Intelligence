@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """视觉服务对象：检测路由 + 同色消歧。
 
 对上（任务对象）只暴露简单方法，内部按 vision_backend 路由到检测适配器

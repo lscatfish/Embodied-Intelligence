@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置自动补偿数学：独立 yaw 递推与工具朝向系推压经验。
 
 与六自由度放置校正（placement.py）的关系：

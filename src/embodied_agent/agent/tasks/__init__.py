@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务对象包。"""
 
 from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner

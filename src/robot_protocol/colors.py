@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """六色 ZH↔EN 常量映射：全仓共享颜色词汇表的唯一事实来源（issue #678）。
 
 中文是 AI 输出/播报的领域语言，英文是 VM 命令与跨层缝键（constellation/

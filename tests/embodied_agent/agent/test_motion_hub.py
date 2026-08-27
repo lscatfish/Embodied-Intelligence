@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """统一运动控制 hub 单测（issue #667 期 4a 起步、4c 终态）。
 
 L1 服务对象测试：`MotionControlHub` 是无 I/O 的纯状态机，直接 import 生产类，

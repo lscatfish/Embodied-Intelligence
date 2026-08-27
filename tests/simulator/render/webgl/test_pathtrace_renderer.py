@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """路径追踪出图引擎语义测试（拟真渲染 2026-08-24，scene/pathtrace/）。
 
 真实 headless Edge 出图，全部标记 skipif（无浏览器/GPU 环境跳过，同

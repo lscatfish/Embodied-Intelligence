@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """全局相机模型测试工具（issue #590）：合成几何生成 + 模型发布 + 后端组装。
 
 合成观测用 cv2.projectPoints 独立 oracle 生成（不复制生产投影代码），

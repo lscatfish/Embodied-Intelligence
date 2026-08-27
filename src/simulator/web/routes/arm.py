@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板机械臂控制路由（issue #868）：机械臂点动/直达（2 端点）。
 
 自 `web/app.py` 单工厂纯搬迁（#868）：`executor`/`world` 闭包变量 → `ctx.` 前缀

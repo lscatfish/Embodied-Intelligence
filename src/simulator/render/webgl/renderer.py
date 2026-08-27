@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """WebGL 出图渲染器（issue #752）：对外的渲染器实现，经 CDP 向出图页要图。
 
 WebGLRenderer(SceneRenderer) 是 WebGL 渲染统一后的唯一实现（PinholeRenderer 已随

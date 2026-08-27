@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """机械臂调试路由测试（/api/debug/arm/*）。
 
 HTTP 接缝：TestClient + mock RobotService/WaypointManager，复用

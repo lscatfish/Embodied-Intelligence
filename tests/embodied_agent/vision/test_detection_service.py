@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """DetectionService 策略行为矩阵：仅档案 / 无档案回退默认 / 仅默认 / 并集去重。"""
 
 from __future__ import annotations

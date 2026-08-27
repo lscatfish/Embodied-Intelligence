@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/lights.js 双光源正交性单测（#795）：node 内置 test runner。
 //
 // lights.js 静态 import three（vendor/three.module.min.js，gitignore 不入库）——

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """HTTP 场景控制页（静态文件 + JSON API）。"""
 
 from __future__ import annotations

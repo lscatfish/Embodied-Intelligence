@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 const BASE = '/api'
 
 async function request(method, path, body = null, { signal = null, timeoutMs = null } = {}) {

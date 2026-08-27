@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """HTTP 语音服务 /health 就绪探针单测（issue #410）：判定逻辑唯一实现的行为锁。
 
 只伪造 httpx I/O（client.get / new_async_client），措辞与解析逻辑走生产实现。

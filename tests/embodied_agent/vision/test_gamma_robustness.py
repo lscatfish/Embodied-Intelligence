@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """issue #192：VM 02 组 Gamma 照片视觉鲁棒性交叉测试回归。
 
 02 组（tools/vm_smoke_server/data/smoke_images/testing-data/02，2026-07-31 真机九点

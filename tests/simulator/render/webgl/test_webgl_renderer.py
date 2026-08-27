@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """WebGLRenderer 语义测试（issue #752）：真实 headless Edge 出图。
 
 全部标记 skipif（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）——CI 无 Edge/

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Agent 状态定义。"""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """PlaneCalibrationService 平面标定序列会话直测（issue #649 模块 2；#672 期 3 PR-B 序列引擎形态）。
 
 直接注入 fake 依赖驱动：前置校验（模块 1 已发布）→ slot 盘面步（必需多点步：

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """VisionService 消歧逻辑隔离测试（经 VmDetectAdapter，绝对坐标米）。
 
 验证 _disambiguate 在不同场景下的行为：多候选取最近建图位、全部排除返回 None、

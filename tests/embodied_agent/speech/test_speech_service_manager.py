@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """本地语音服务管理器测试。"""
 
 from __future__ import annotations

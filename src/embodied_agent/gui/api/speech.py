@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """PC 语音服务与推理位置 REST adapter。
 
 除既有的本地语音服务生命周期外，新增「推理位置」（PC 端推理 / 盒子端推理）：

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """全局相机模型纯数学：多高度扫点标定 + 畸变自标定 + 任意平面/任意位姿解算。
 
 原属 `vision/opencv/camera_model.py`，相机能力独立成模块时整体迁入（issue

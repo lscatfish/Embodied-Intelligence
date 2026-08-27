@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板布局存档路由（issue #868）：布局存档（4 端点）。
 
 自 `web/app.py` 单工厂纯搬迁（#868）：`store` 闭包变量 → `ctx.layout_store`，

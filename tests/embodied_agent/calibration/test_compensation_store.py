@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置自动补偿校正存储层（issue #265）：单层共享 yaw 经验、会话样本与恢复标记的原子持久化。
 
 仅支持 schema v8；旧版本（v1-v7）兼容已删除（issue #569），非 v8 加载即报错。

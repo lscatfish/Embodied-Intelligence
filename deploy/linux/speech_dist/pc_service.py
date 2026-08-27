@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """盒子端语音服务：唤醒/VAD/ASR/TTS 全在本地运行（CPU），音频采集/播放走本地设备。
 
 与 src/embodied_agent/speech/pc_service.py 同源的铺平拷贝，差异仅在传输层：

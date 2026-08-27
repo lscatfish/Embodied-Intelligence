@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """检测后端接缝：完成「拍照 → 检测 → 绝对坐标解算」全链路，输出世界系。
 
 DetectBackend 由 VmDetectAdapter 与 OpenCVDetectBackend 两个真实 adapter 实现。

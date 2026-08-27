@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """推理位置切换事务服务对象（issue #410）。
 
 把「PC 端推理 ↔ 盒子端推理」切换从 REST 路由闭包收编为可脱离 HTTP 单测的

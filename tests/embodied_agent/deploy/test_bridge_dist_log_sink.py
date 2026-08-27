@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """bridge_dist 内联 _WsLogPushSink 盒端测试：去忙轮询 + stop 生命周期（issue #800）。
 
 与 speech_dist/log_push.py 的盒端测试（tests/embodied_agent/speech/test_box_log_push.py）对称，

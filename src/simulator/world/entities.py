@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真世界实体模型（纯数据，无 I/O、无 asyncio）。
 
 坐标约定（严格遵守 docs/design/coordinate-system.md）：

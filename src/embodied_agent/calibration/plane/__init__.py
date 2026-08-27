@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """平面标定域：盘面/台面触摸采样会话与 jog 步长校验原语。"""
 
 from embodied_agent.calibration.jog import is_valid_jog_step_mm

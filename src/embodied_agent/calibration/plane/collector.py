@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """平面标定阶段采样协作者（issue #842 自 ``plane/session`` 独立成件，照 homography ``SweepPointScanner`` 先例）。
 
 ``PlaneSampleCollector`` 是 slot/table 两步骤共用的子动作单点实现，``SLOT_COLORS``

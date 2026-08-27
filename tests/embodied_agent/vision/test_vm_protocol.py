@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """VM 协议 V2.0 策略层测试（vision/protocol.py）。
 
 权威协议见 docs/VisionMaster_TCP视觉接口协议.md：

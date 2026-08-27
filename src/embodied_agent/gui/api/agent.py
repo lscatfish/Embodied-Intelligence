@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Agent、配置与点位 REST adapter。"""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """HTTP 语音服务端点值对象单测（issue #410）：一处权威定义的行为锁。
 
 含 drift 修复锁：AppConfig.speech_url 默认必须是 PC 本机端点

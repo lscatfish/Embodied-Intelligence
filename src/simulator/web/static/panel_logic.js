@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // 仿真 Web 面板纯逻辑模块（issue #487）：拖拽交互中不依赖 three.js / DOM 的部分。
 // 无任何外部依赖，node 可直接 import 做单测（本目录 package.json 声明 type:module）；
 // 浏览器端由 app.js 经相对路径 import。three.js 对象操作（mesh/quaternion/raycast/

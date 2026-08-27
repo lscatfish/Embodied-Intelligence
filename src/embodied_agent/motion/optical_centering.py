@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """光心归中（issue #670 期 2 / #673 期 5）：归中数学原语（纯函数）+ OpticalCentering
 服务对象 + 任务测量双拍适配层（CenteredMeasurement）。
 

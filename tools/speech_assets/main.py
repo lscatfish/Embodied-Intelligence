@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """生成预合成语音文件（assets/speech/）。
 
 使用 Piper TTS 中文模型合成固定语句，避免实时 TTS 延迟。

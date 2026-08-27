@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """KwsWakeWord 引擎测试（真实模型 + 仓库现有样本）。
 
 测试 seam：`WakeWordEngine.process()` 接口 + 引擎工厂（issue #234 Testing Decisions）。

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置自动补偿校正会话测试（issue #265）：fake robot/vision/motion/backend 注入。"""
 
 from __future__ import annotations

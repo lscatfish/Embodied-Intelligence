@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """VisibilityPolicy 单元测试：Web 可见性裁决（debug 隐藏 + info 节流 + error 直通）。"""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """wait_until / wait_until_sync 共享助手单测（issue #363 / #903）：条件达成即返回、超时抛出、interval 生效。"""
 
 from __future__ import annotations

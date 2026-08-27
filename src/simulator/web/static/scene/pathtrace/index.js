@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/pathtrace/index.js —— 路径追踪出图引擎（光线追踪 CAPTURE 管线）。
 //
 // 与光栅出图（scene/index.js renderCapture 直通路径）共用同一场景：实体摆位

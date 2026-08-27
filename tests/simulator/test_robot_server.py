@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真机械臂 TCP 服务端测试（issue #405）。
 
 全部用**真实 RobotClient**（src/embodied_agent/robot/client.py，不改一行）直连

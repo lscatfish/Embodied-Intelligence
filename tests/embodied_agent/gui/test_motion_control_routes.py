@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """统一运动控制端点测试（/api/motion/*，issue #667 期 4，4c 终态）。
 
 HTTP 接缝：真实 GuiServer（真 hub 单例）+ TestClient；motion manager 与

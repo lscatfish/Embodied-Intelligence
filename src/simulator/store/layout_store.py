@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真布局存档存取服务对象（issue #507：多份命名布局存档）。
 
 分层（对齐 config/mount.py 之于 simulator.yaml）：本模块是**唯一的文件 I/O 层**——

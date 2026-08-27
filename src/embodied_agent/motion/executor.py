@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """运动配置快照到流程语义对象的组合入口。"""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真布局存档服务对象测试（issue #507）：多份命名布局存档的序列化层。
 
 LayoutStore（唯一文件 I/O 层）在 tmp_path 注入 root 下：save → 全新世界 apply →

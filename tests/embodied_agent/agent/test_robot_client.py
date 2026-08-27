@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """RobotClient 测试（仿真机械臂服务端 simulator robot_server，真实 TCP 环路）。
 
 覆盖客户端自身语义：锁内惰性重连、探活（复用业务连接/持锁快速路径/2s 封顶）、

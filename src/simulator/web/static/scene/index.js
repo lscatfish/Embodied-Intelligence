@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/index.js —— 面板页与出图页共用的 three.js 场景模块（issue #752）。
 //
 // 渲染唯一实现收敛到这里：面板页（index.html/app.js）与出图页（capture.html/

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """分级日志机制测试：logged 装饰器 + AgentLogger level 透传。"""
 
 from __future__ import annotations

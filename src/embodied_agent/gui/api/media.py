@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """图像、健康检查与日志读取 REST adapter。"""
 
 from __future__ import annotations

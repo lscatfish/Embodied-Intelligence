@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """agent step 级共享测试工具（issue #429 装配接线锁配套）。
 
 窄依赖真对象装配单点：生产深模块（AssemblyStepExecutor / BoardPoseFollower /

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """中立底座包 robot_protocol 单元测试（ADR 0017 / #448）。
 
 底座是 Agent 与 Simulator 共用的线路协议原语（位姿值类型 + 姿态数学 + 速度挡位），

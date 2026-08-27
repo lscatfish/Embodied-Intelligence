@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """issue #128：N 点标定网格形状（GridShape 对象体系 + start shape 参数 + shapes 端点）。
 
 多高度会话（#590）下形状语义泛化为「每档点数 × 档数」：游标/越界/收尾全部

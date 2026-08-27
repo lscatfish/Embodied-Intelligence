@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """SpeechClient 断线自动重连测试（轻量、不依赖真实网络/等待）。
 
 断言只走公开接口（connect/disconnect/connect_once/listen/dispatch_loop/set_connected/

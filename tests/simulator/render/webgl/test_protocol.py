@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """WebGL 出图协议纯数学测试（render/webgl/protocol.py，L0，无浏览器可跑）。
 
 锁 view_matrix 组装与 CapturePayload 序列化契约（Python↔JS 矩阵约定单一来源，

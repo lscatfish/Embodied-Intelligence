@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """gap 日志归因测试：重连后首个包不计 gap；连接内 gap>0.5 标注"连接内卡顿"。
 
 背景：原先 on_bridge_pcm 用单一 _last_chunk_ts，重连后首个包会算出"距上个连接最后

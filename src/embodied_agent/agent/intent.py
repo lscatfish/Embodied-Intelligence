@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """意图判断：大模型 → 模糊匹配 → unknown。"""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 <template>
   <section class="image-workspace">
     <header :class="['activity-bar', activityTone]">

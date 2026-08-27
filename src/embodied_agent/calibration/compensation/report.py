@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """补偿会话报告渲染与页面视图组装纯函数（issue #840 自 session.py 拆出）。
 
 ``build_session_view`` 组装会话页面展示 dict（issue #423），``render_session_report``

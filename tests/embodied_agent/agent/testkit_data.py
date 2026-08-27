@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """agent 测试数据单一事实来源（issue #575 首批）。
 
 本模块是 agent 测试数据的单一事实来源：点位名、位姿、fake 子点位只在此定义一次，

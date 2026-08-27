@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """simulator 渲染测试共享基建（tests/AGENTS.md「共享替身收敛 testkit」）。
 
 - `FakeJpegRenderer`：只伪造浏览器 I/O 的假渲染器——固定返回指定分辨率 JPEG

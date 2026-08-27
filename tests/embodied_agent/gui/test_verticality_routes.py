@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """吸盘垂直度标定 REST 接缝：删除已落盘校正端点（issue #647）。
 
 真实服务、真实目录，仅替换机械臂/运动边界；几何常量与 I/O 替身复用 calibration 侧

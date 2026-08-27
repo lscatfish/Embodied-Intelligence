@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """核心模块集成测试。使用 mock 替代真实硬件。"""
 
 from __future__ import annotations

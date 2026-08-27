@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """单站位槽侧建档的 OpenCV 后端测试（issue #341，ADR 0014）。
 
 建档 = 目标区主观察位一帧六槽同帧全检：一图多色（detect_colors）只调一次、

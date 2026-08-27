@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """拍摄路径换序（issue #188）：单步循环"先托盘后物块" + 已在观察位则跳过 goto。
 
 换序动机：复测后臂停在 target 侧，旧序下一步长途回 source 拍照再去 target，每步多一次

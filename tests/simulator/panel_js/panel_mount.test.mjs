@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // 仿真 Web 面板工具头安装参数调参纯逻辑单测（issue #469）：node 内置 test runner。
 //
 // 覆盖 panel_logic.js 的调参纯逻辑：参数分组（camera 六参 / suction 四参，与

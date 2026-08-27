@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板工具头安装参数调参端点测试（issue #469）。
 
 FastAPI TestClient 直测 create_panel_app：GET/POST /api/toolhead/mount（相机字段直写 +

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """TcpLineClient 基类契约测试（asyncio 起真实 TCP 服务端，验证共性行为）。
 
 覆盖：send_command 一问一答、锁内惰性重连、模板探活（复用业务连接、2s 封顶、失败断开）。

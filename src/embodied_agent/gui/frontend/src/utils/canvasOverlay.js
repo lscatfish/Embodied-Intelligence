@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 function traceScaledPolygon(ctx, corners, scaleX, scaleY) {
   ctx.beginPath()
   corners.forEach(([x, y], index) => {

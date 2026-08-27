@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Agent 层语音播报唯一入口（issue #340）。
 
 全部业务播报经 Announcer 串行发出：内部 FIFO 队列 + 消费协程，逐条 speak 并等
