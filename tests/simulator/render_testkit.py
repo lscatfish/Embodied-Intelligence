@@ -212,34 +212,42 @@ def stop_panel_server_thread(server: object, thread: threading.Thread) -> None:
 
 # ---------- 任务卡纹理方向锁定 fixture（#960 GPU 语义；WebGL raster/pathtrace 共用） ----------
 
-# 四象限不对称卡（RGB）：图像上半 = 卡局部 +Y、图像右 = 卡局部 +X——上下与左右
-# 双轴不对称，UV 镜像/倒置任一都会使采样错象限
+# 四象限不对称卡（RGB，#955 起与 spec 字面排布统一）：图像上半 = 卡局部 +Y、
+# 图像右 = 卡局部 +X——上下与左右双轴不对称，UV 镜像/倒置任一都会使采样错象限
 CARD_QUADRANT_RGB = {
-    "green": (0, 255, 0),  # 局部 (-X, +Y)
-    "red": (255, 0, 0),  # 局部 (+X, +Y)
-    "yellow": (255, 255, 0),  # 局部 (-X, -Y)
-    "blue": (0, 0, 255),  # 局部 (+X, -Y)
+    "red": (255, 0, 0),  # 局部 (-X, +Y)
+    "green": (0, 255, 0),  # 局部 (+X, +Y)
+    "blue": (0, 0, 255),  # 局部 (-X, -Y)
+    "yellow": (255, 255, 0),  # 局部 (+X, -Y)
 }
 
 
 def asymmetric_card_png(size: int = 64) -> bytes:
-    """四象限不对称任务卡 PNG（#960 方向锁定 fixture，手写纯色象限）。
+    """四象限不对称任务卡 PNG（#960 方向锁定 fixture，手写纯色象限 + 中心黑白条）。
 
     图像行 0 = 数据首行 = 卡局部 +Y 侧（Python 规范化像素与 JS 行序预翻转的
-    上下游约定由 GPU 测试锁死，勿在此复刻解码数学）。
+    上下游约定由 GPU 测试锁死，勿在此复刻解码数学）。排布 = spec 字面角色
+    （#955：左上红、右上绿、左下蓝、右下黄——与 native 闸 fixture 同构）；
+    #955 起中心加水平黑带 + 上缘白线（四象限采样点距象限边界 ~半宽/4，不被
+    条带触碰，既有 #960 断言不受影响）。
     """
     half = size // 2
     bgr_quadrants = {  # np 数组按 BGR 填充（cv2.imencode 输入）
-        "green": (0, 255, 0),
         "red": (0, 0, 255),
-        "yellow": (0, 255, 255),
+        "green": (0, 255, 0),
         "blue": (255, 0, 0),
+        "yellow": (0, 255, 255),
     }
     image = np.zeros((size, size, 3), dtype=np.uint8)
-    image[:half, :half] = bgr_quadrants["green"]  # 上左 = (-X, +Y)
-    image[:half, half:] = bgr_quadrants["red"]  # 上右 = (+X, +Y)
-    image[half:, :half] = bgr_quadrants["yellow"]  # 下左 = (-X, -Y)
-    image[half:, half:] = bgr_quadrants["blue"]  # 下右 = (+X, -Y)
+    image[:half, :half] = bgr_quadrants["red"]  # 上左 = (-X, +Y)
+    image[:half, half:] = bgr_quadrants["green"]  # 上右 = (+X, +Y)
+    image[half:, :half] = bgr_quadrants["blue"]  # 下左 = (-X, -Y)
+    image[half:, half:] = bgr_quadrants["yellow"]  # 下右 = (+X, -Y)
+    # 中心水平条：黑带（全宽中段）+ 上缘白线（偏 +Y 侧——上下翻转后白线偏移，
+    # 四色象限之外的额外倒置标记，人眼并排检查辅助）
+    band = max(2, size // 16)
+    image[half - band : half + band, size // 4 : 3 * size // 4] = (0, 0, 0)
+    image[half - band : half - band + 2, size // 4 : 3 * size // 4] = (255, 255, 255)
     ok, buffer = cv2.imencode(".png", image)
     assert ok
     return buffer.tobytes()
@@ -294,10 +302,10 @@ def card_quadrant_pixels(world: SimWorld, slot_index: int) -> dict[str, tuple[fl
     camera = VirtualCamera()
     view = camera.view_from_toolhead(world.toolhead)
     offsets = {
-        "green": (-CARD_HALF_X / 2, CARD_HALF_Y / 2),
-        "red": (CARD_HALF_X / 2, CARD_HALF_Y / 2),
-        "yellow": (-CARD_HALF_X / 2, -CARD_HALF_Y / 2),
-        "blue": (CARD_HALF_X / 2, -CARD_HALF_Y / 2),
+        "red": (-CARD_HALF_X / 2, CARD_HALF_Y / 2),
+        "green": (CARD_HALF_X / 2, CARD_HALF_Y / 2),
+        "blue": (-CARD_HALF_X / 2, -CARD_HALF_Y / 2),
+        "yellow": (CARD_HALF_X / 2, -CARD_HALF_Y / 2),
     }
     pixels: dict[str, tuple[float, float]] = {}
     cos_y, sin_y = math.cos(card.yaw), math.sin(card.yaw)

@@ -1,5 +1,6 @@
 """静态场景 / 逐帧描述的 Python 参数校验（#924：普通无 GPU 环境可测）。"""
 
+import hashlib
 import math
 
 import pytest
@@ -11,10 +12,24 @@ from simulator_optix.desc import (
     MaterialDesc,
     MeshDesc,
     StaticSceneDesc,
+    TextureDesc,
 )
 
 _TRIANGLE = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+_QUAD_UV = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0), (1.0, 1.0), (0.0, 1.0))
 _IDENTIFY12 = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+_FINGERPRINT = hashlib.sha256(b"pixel").hexdigest()
+
+
+def _texture(texture_id: str = "card/1", width: int = 2, height: int = 2) -> TextureDesc:
+    # rgb8 固定 2×2（4 像素）——尺寸参数与字节数解耦，长度校验用例才能制造不一致
+    return TextureDesc(
+        id=texture_id,
+        width=width,
+        height=height,
+        rgb8=bytes([255, 0, 0] * 4),
+        fingerprint=_FINGERPRINT,
+    )
 
 
 def _scene() -> StaticSceneDesc:
@@ -55,15 +70,61 @@ class TestMeshDesc:
 
     def test_native_payload_flattens_vertices(self):
         mesh = MeshDesc("cube", _TRIANGLE * 2)
-        mesh_id, flat = mesh.native_payload()
+        mesh_id, flat, texcoords = mesh.native_payload()
         assert mesh_id == "cube"
         assert flat == (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+        assert texcoords == ()  # 无 UV → 空
+
+    def test_texcoords_length_must_match_vertices(self):
+        with pytest.raises(ValueError, match="texcoords 长度"):
+            MeshDesc("quad", _TRIANGLE * 2, texcoords=_QUAD_UV[:5])
+
+    def test_texcoords_rejects_non_finite(self):
+        bad = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0), (1.0, 1.0), (math.nan, 1.0))
+        with pytest.raises(ValueError, match="UV 必须是 2 个有限浮点数"):
+            MeshDesc("quad", _TRIANGLE * 2, texcoords=bad)
+
+    def test_native_payload_flattens_texcoords(self):
+        mesh = MeshDesc("quad", _TRIANGLE * 2, texcoords=_QUAD_UV)
+        _, _, texcoords = mesh.native_payload()
+        assert texcoords == (0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0)
+
+
+class TestTextureDesc:
+    def test_rejects_bad_length(self):
+        with pytest.raises(ValueError, match="rgb8 长度"):
+            _texture(width=2, height=3)  # rgb8 仍 2×2，与声明尺寸不符
+
+    def test_rejects_non_positive_size(self):
+        with pytest.raises(ValueError, match="尺寸必须为正"):
+            _texture(width=0, height=2)
+
+    def test_rejects_short_fingerprint(self):
+        with pytest.raises(ValueError, match="64 位十六进制"):
+            TextureDesc("card/1", 2, 2, bytes(12), "abc")
+
+    def test_rejects_non_hex_fingerprint(self):
+        with pytest.raises(ValueError, match="64 位十六进制"):
+            TextureDesc("card/1", 2, 2, bytes(12), "z" * 64)
+
+    def test_rejects_empty_id(self):
+        with pytest.raises(ValueError, match="纹理 id"):
+            TextureDesc("", 2, 2, bytes(12), _FINGERPRINT)
+
+    def test_accepts_valid_texture(self):
+        texture = _texture()
+        assert texture.rgb8 == bytes([255, 0, 0] * 4)
+        assert texture.fingerprint == _FINGERPRINT
 
 
 class TestMaterialAndScene:
     def test_rejects_bad_diffuse(self):
         with pytest.raises(ValueError, match="diffuse"):
             MaterialDesc("red", (1.0, 0.0))
+
+    def test_rejects_empty_texture_id(self):
+        with pytest.raises(ValueError, match="texture_id"):
+            MaterialDesc("card", (1.0, 1.0, 1.0), texture_id="")
 
     def test_rejects_empty_meshes(self):
         with pytest.raises(ValueError, match="至少包含一个网格"):
@@ -82,6 +143,45 @@ class TestMaterialAndScene:
         material = MaterialDesc("red", (1.0, 0.0, 0.0))
         with pytest.raises(ValueError, match="材质 id 重复"):
             StaticSceneDesc(meshes=(MeshDesc("cube", _TRIANGLE * 12),), materials=(material, material))
+
+    def test_rejects_duplicate_texture_bindings(self):
+        with pytest.raises(ValueError, match="texture_id 绑定重复"):
+            StaticSceneDesc(
+                meshes=(MeshDesc("quad", _TRIANGLE * 2),),
+                materials=(
+                    MaterialDesc("card/1", (1.0, 1.0, 1.0), texture_id="card/1"),
+                    MaterialDesc("card/2", (1.0, 1.0, 1.0), texture_id="card/1"),
+                ),
+            )
+
+    def test_payloads_carry_texcoords_and_texture_binding(self):
+        scene = StaticSceneDesc(
+            meshes=(MeshDesc("quad", _TRIANGLE * 2, texcoords=_QUAD_UV),),
+            materials=(
+                MaterialDesc("card/1", (1.0, 1.0, 1.0), texture_id="card/1"),
+                MaterialDesc("plain", (0.5, 0.5, 0.5)),
+            ),
+        )
+        assert scene.mesh_payload()[0] == (
+            "quad",
+            (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0),
+            (0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0),
+        )
+        assert scene.material_payload() == (
+            ("card/1", (1.0, 1.0, 1.0), "card/1"),
+            ("plain", (0.5, 0.5, 0.5), ""),
+        )
+
+    def test_declared_texture_ids_sorted_and_unique(self):
+        scene = StaticSceneDesc(
+            meshes=(MeshDesc("quad", _TRIANGLE * 2),),
+            materials=(
+                MaterialDesc("card/2", (1.0, 1.0, 1.0), texture_id="card/2"),
+                MaterialDesc("card/1", (1.0, 1.0, 1.0), texture_id="card/1"),
+                MaterialDesc("plain", (0.5, 0.5, 0.5)),
+            ),
+        )
+        assert scene.declared_texture_ids() == ("card/1", "card/2")
 
 
 class TestFrameDesc:

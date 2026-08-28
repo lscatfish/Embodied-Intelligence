@@ -6,7 +6,9 @@
 #include "renderer.h"
 
 #include <cstring>
+#include <format>
 #include <memory>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -18,20 +20,22 @@ namespace py = pybind11;
 
 namespace {
 
-std::vector<MeshInput> parse_meshes(const std::vector<std::tuple<std::string, std::vector<float>>>& meshes) {
+std::vector<MeshInput> parse_meshes(
+    const std::vector<std::tuple<std::string, std::vector<float>, std::vector<float>>>& meshes) {
     std::vector<MeshInput> result;
     result.reserve(meshes.size());
-    for (const auto& [id, vertices] : meshes) {
-        result.push_back(MeshInput{id, vertices});
+    for (const auto& [id, vertices, texcoords] : meshes) {
+        result.push_back(MeshInput{id, vertices, texcoords});
     }
     return result;
 }
 
-std::vector<MaterialInput> parse_materials(const std::vector<std::tuple<std::string, std::array<float, 3>>>& materials) {
+std::vector<MaterialInput> parse_materials(
+    const std::vector<std::tuple<std::string, std::array<float, 3>, std::string>>& materials) {
     std::vector<MaterialInput> result;
     result.reserve(materials.size());
-    for (const auto& [id, diffuse] : materials) {
-        result.push_back(MaterialInput{id, diffuse});
+    for (const auto& [id, diffuse, texture_id] : materials) {
+        result.push_back(MaterialInput{id, diffuse, texture_id});
     }
     return result;
 }
@@ -75,14 +79,38 @@ PYBIND11_MODULE(_native, module) {
         .def(
             "prepare",
             [](NativeRenderer& renderer,
-               const std::vector<std::tuple<std::string, std::vector<float>>>& meshes,
-               const std::vector<std::tuple<std::string, std::array<float, 3>>>& materials) {
+               const std::vector<std::tuple<std::string, std::vector<float>, std::vector<float>>>& meshes,
+               const std::vector<std::tuple<std::string, std::array<float, 3>, std::string>>& materials) {
                 py::gil_scoped_release release;
                 renderer.prepare(parse_meshes(meshes), parse_materials(materials));
             },
             py::arg("meshes"),
             py::arg("materials"),
             "构建唯一网格 GAS 与材质 SBT（静态场景，可重复调用替换场景）"
+        )
+        .def(
+            "update_textures",
+            [](NativeRenderer& renderer,
+               const std::vector<std::tuple<std::string, unsigned int, unsigned int, py::bytes, std::string>>& textures) {
+                // GIL 纪律：持 GIL 完成 bytes → std::vector 的生命周期拷贝，释放
+                // GIL 后 native 只持自有内存（不持悬空 Python 指针）
+                std::vector<TextureInput> inputs;
+                inputs.reserve(textures.size());
+                for (const auto& [id, width, height, rgb8, fingerprint] : textures) {
+                    const char* data = PYBIND11_BYTES_AS_STRING(rgb8.ptr());
+                    const py::ssize_t size = PYBIND11_BYTES_SIZE(rgb8.ptr());
+                    if (data == nullptr) {
+                        throw std::invalid_argument(std::format("纹理 {} 的 rgb8 无法读取为字节串", id));
+                    }
+                    std::vector<unsigned char> pixels(static_cast<std::size_t>(size));
+                    std::memcpy(pixels.data(), data, static_cast<std::size_t>(size));
+                    inputs.push_back(TextureInput{id, width, height, std::move(pixels), fingerprint});
+                }
+                py::gil_scoped_release release;
+                renderer.update_textures(inputs);
+            },
+            py::arg("textures"),
+            "增量同步纹理像素（RGB8 → CUDA array → texture object → SBT patch，指纹不变零上传）"
         )
         .def(
             "render_frame",

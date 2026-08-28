@@ -29,11 +29,22 @@ struct RuntimeProbe {
 // 静态场景描述（prepare 输入：唯一网格 + 材质目录，网格按索引被实例引用）
 struct MeshInput {
     std::string id;
-    std::vector<float> vertices;  // 三角面汤（3 float/顶点，个数 %3==0 且 >=9）
+    std::vector<float> vertices;   // 三角面汤（3 float/顶点，个数 %3==0 且 >=9）
+    std::vector<float> texcoords;  // 可选 UV（2 float/顶点；空 = 无 UV，非空须与顶点数一致）
 };
 struct MaterialInput {
     std::string id;
     std::array<float, 3> diffuse;  // 线性漫反射反照率
+    std::string texture_id;        // 纹理绑定（空串 = 无纹理；像素经 update_textures 独立同步）
+};
+
+// 纹理像素描述（#955 update_textures 输入；sRGB RGB8，native 上传时转 uchar4）
+struct TextureInput {
+    std::string id;
+    unsigned int width;
+    unsigned int height;
+    std::vector<unsigned char> rgb8;  // 逐行紧密 RGB，长度 = width*height*3
+    std::string fingerprint;          // 64 位十六进制资源身份（短路重复上传）
 };
 
 // 逐帧描述（render_frame 输入：实例位姿 + 相机 + 解析光 + 环境天空）
@@ -85,6 +96,7 @@ public:
 
     void prepare(const std::vector<MeshInput>& meshes, const std::vector<MaterialInput>& materials);
     RenderResult render_frame(const FrameInput& frame);
+    void update_textures(const std::vector<TextureInput>& textures);
     void close();
 
     std::unordered_map<std::string, double> cold_start_timings() const;

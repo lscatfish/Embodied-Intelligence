@@ -28,7 +28,11 @@ _FAKE_IMAGE = np.full((2048, 3072, 3), 120, dtype=np.uint8)
 
 
 class FakeNativeRenderer:
-    """伪造的 _native.NativeRenderer（记录调用；render 恒回固定图）。"""
+    """伪造的 _native.NativeRenderer（记录调用；render 恒回固定图）。
+
+    update_textures 记录收到的纹理项（生产门面的指纹过滤之后）；failure_textures
+    命中的纹理 id 抛错（模拟 CUDA 上传失败，锁"失败不提交指纹、下帧重发"）。
+    """
 
     last: "FakeNativeRenderer | None" = None
 
@@ -36,11 +40,20 @@ class FakeNativeRenderer:
         self.dims = (width, height, output_width, output_height, samples)
         self.prepare_calls: list = []
         self.render_calls: list = []
+        self.update_calls: list[list[tuple]] = []
         self.close_calls = 0
+        self.failure_textures: set[str] = set()
         FakeNativeRenderer.last = self
 
     def prepare(self, mesh_payload, material_payload) -> None:  # noqa: ANN001
         self.prepare_calls.append((mesh_payload, material_payload))
+
+    def update_textures(self, textures) -> None:  # noqa: ANN001
+        entries = list(textures)
+        for entry in entries:
+            if entry[0] in self.failure_textures:
+                raise RuntimeError(f"纹理 {entry[0]} 上传失败（fake CUDA 故障）")
+        self.update_calls.append(entries)
 
     def render_frame(self, **kwargs):
         self.render_calls.append(kwargs)
@@ -67,6 +80,22 @@ def _snapshot(active_materials: dict | None = None, lighting: str = "default"):
     if lighting != "default":
         overrides["active_lighting"] = lighting
     return make_render_state(**overrides).snapshot(world, VirtualCamera())
+
+
+def _card_jpeg(rgb: tuple[int, int, int]) -> bytes:
+    """纯色 PNG 卡图（上传→快照→纹理链的最小驱动数据）。"""
+    import cv2
+    import numpy as np
+
+    image = np.full((8, 8, 3), rgb[::-1], dtype=np.uint8)  # BGR
+    encoded = cv2.imencode(".png", image)[1].tobytes()
+    return encoded
+
+
+def _snapshot_with_card(world, rgb: tuple[int, int, int]):
+    world.set_card_image(1, _card_jpeg(rgb))
+    world.set_card_image(2, _card_jpeg(rgb))
+    return make_render_state().snapshot(world, VirtualCamera())
 
 
 class TestLifecycle:
@@ -156,3 +185,85 @@ class TestMaterialReprepare:
         assert len(fake_native.last.prepare_calls) == 1
         kwargs = fake_native.last.render_calls[-1]
         assert kwargs["environment_bottom"][0] < 0.3  # dim 档环境更暗（帧参数生效）
+
+
+class TestCardTextureSync:
+    """卡纹理增量同步链（#955）：prepare 顺序、指纹短路、单槽增量、失败重发。"""
+
+    def test_prepare_syncs_textures_before_warmup_render(self, fake_native):
+        from simulator.render.optix.renderer import OptixRenderer
+
+        world = default_world(seed=42)
+        renderer = OptixRenderer("quality")
+        renderer.prepare(_snapshot_with_card(world, (200, 30, 30)))
+        native = fake_native.last
+        # prepare → update_textures → render_frame（预热帧在纹理就位后；门面校验兜底）
+        assert len(native.prepare_calls) == 1
+        assert len(native.update_calls) == 1  # 首帧全量两槽
+        assert sorted(entry[0] for entry in native.update_calls[0]) == ["card/1", "card/2"]
+        assert len(native.render_calls) == 1
+
+    def test_same_fingerprint_zero_update(self, fake_native):
+        from simulator.render.optix.renderer import OptixRenderer
+
+        world = default_world(seed=42)
+        snapshot = _snapshot_with_card(world, (200, 30, 30))
+        renderer = OptixRenderer("quality")
+        renderer.prepare(snapshot)
+        renderer.render(snapshot)
+        renderer.render(snapshot)
+        # 内容未变：prepare 全量 1 次，后续帧零 Python→native 像素传输
+        assert len(fake_native.last.update_calls) == 1
+
+    def test_changed_slot_only_syncs_that_slot(self, fake_native):
+        from simulator.render.optix.renderer import OptixRenderer
+
+        world = default_world(seed=42)
+        renderer = OptixRenderer("quality")
+        renderer.prepare(_snapshot_with_card(world, (200, 30, 30)))
+        world.set_card_image(2, _card_jpeg((30, 30, 200)))  # 只换槽 2
+        renderer.render(make_render_state().snapshot(world, VirtualCamera()))
+        assert len(fake_native.last.update_calls) == 2
+        assert [entry[0] for entry in fake_native.last.update_calls[-1]] == ["card/2"]
+
+    def test_texture_change_does_not_reprepare(self, fake_native):
+        from simulator.render.optix.renderer import OptixRenderer
+
+        world = default_world(seed=42)
+        renderer = OptixRenderer("quality")
+        renderer.prepare(_snapshot_with_card(world, (200, 30, 30)))
+        world.set_card_image(1, _card_jpeg((30, 200, 30)))
+        renderer.render(make_render_state().snapshot(world, VirtualCamera()))
+        # 卡内容指纹变化只走纹理增量链，prepare 次数保持不变（spec 硬约束）
+        assert len(fake_native.last.prepare_calls) == 1
+        assert len(fake_native.last.update_calls) == 2
+
+    def test_failed_upload_resends_next_frame(self, fake_native):
+        from simulator.render.optix.renderer import OptixRenderer
+
+        world = default_world(seed=42)
+        renderer = OptixRenderer("quality")
+        renderer.prepare(_snapshot_with_card(world, (200, 30, 30)))
+        native = fake_native.last
+        native.failure_textures = {"card/2"}
+        world.set_card_image(2, _card_jpeg((30, 30, 200)))
+        with pytest.raises(RuntimeError, match="上传失败"):
+            renderer.render(make_render_state().snapshot(world, VirtualCamera()))
+        # 失败不提交指纹：故障恢复后下一帧槽 2 重发（而非零传输直通）
+        native.failure_textures.clear()
+        renderer.render(make_render_state().snapshot(world, VirtualCamera()))
+        assert [entry[0] for entry in native.update_calls[-1]] == ["card/2"]
+
+    def test_reprepare_clears_fingerprints_and_resends_all(self, fake_native):
+        from simulator.render.optix.renderer import OptixRenderer
+
+        world = default_world(seed=42)
+        renderer = OptixRenderer("quality")
+        renderer.prepare(_snapshot_with_card(world, (200, 30, 30)))
+        renderer.render(make_render_state().snapshot(world, VirtualCamera()))
+        # 材质档切换触发 re-prepare → 指纹表清空 → 全量重发（纹理资源已被释放）
+        switched = make_render_state(active_materials={"table": "white_paper", "tray_board": "tray_default"})
+        renderer.render(switched.snapshot(world, VirtualCamera()))
+        native = fake_native.last
+        assert len(native.prepare_calls) == 2
+        assert sorted(entry[0] for entry in native.update_calls[-1]) == ["card/1", "card/2"]

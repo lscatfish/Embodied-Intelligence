@@ -4,6 +4,7 @@
 // 逐帧参数由 host 侧 FrameDesc 装配后整块上传；相机为 eye + u/v/w 基向量
 //（与 PR-A CameraFrame 的 native 约定一致），不在此处做视图矩阵换算。
 
+#include <cuda_runtime_api.h>
 #include <optix.h>
 #include <vector_types.h>
 
@@ -41,9 +42,14 @@ struct FrameParams {
     OptixTraversableHandle traversable;
 };
 
+// 命中组数据（#955 扩展：UV + CUDA 纹理对象；设备/host 共用，同一头文件编译，
+// 禁止手写镜像 struct，自然对齐由编译器保证）
 struct HitGroupData {
     const float3* vertices;
+    const float2* texcoords;        // 可空（网格无 UV 时 nullptr，不采样）
     float3 diffuse;
+    cudaTextureObject_t texture;    // 0 = 无纹理（纯 diffuse Lambertian 路径）
+    unsigned int has_texture;       // 0/1
 };
 
 struct EmptyRecordData {};

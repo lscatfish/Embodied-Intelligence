@@ -18,6 +18,13 @@ simulator.yaml `render.optix.profile` 同源）；快照 → native 描述全部
 唯一网格 GAS ~百毫秒量级，面板切换材质是低频操作；光照档切换是逐帧参数、无需
 重建）。
 
+任务卡纹理（#955）：`prepare`/`render` 都在材质档处理之后、render_frame 之前
+经 `_sync_card_textures` 把 `snapshot.card_textures` 增量下发 native（指纹未变
+零传输；变化槽只更新一个 CUDA texture + SBT patch，不重建 GAS/IAS、不触发
+prepare）。卡内容变化不进 `_prepared_materials` 比对——纹理与材质档是两条
+独立资源链，re-prepare 只由激活材质档案变化触发。换纹理后的首个 render()
+计入性能闸（texture_upload 分段出现在该帧 timings，不做未计时旁路）。
+
 镜头畸变（#926）：native 光线生成是针孔模型，快照非零畸变在 adapter 侧经
 cv2.undistortPoints（OpenCV 惯例逆变换，与 camera.py `project_camera` 正向模型
 同一约定）构造源采样图后 cv2.remap 后处理——出图内容位移方向与 WebGL GLSL
@@ -78,10 +85,11 @@ class OptixRenderer(SceneRenderer):
         return self._profile_name
 
     def prepare(self, snapshot: RenderSnapshot) -> None:
-        """静态场景 native prepare + 同一 snapshot 预热一帧（错误原样抛出）。"""
+        """静态场景 native prepare → 卡纹理同步 → 同一 snapshot 预热一帧（错误原样抛出）。"""
         from simulator.render.optix.params import frame_desc_from_snapshot, static_scene_desc_from_snapshot
 
         self._native.prepare(static_scene_desc_from_snapshot(snapshot))
+        self._sync_card_textures(snapshot)  # 缺纹理时下方预热 render 由 native/门面报错
         self._native.render_frame(frame_desc_from_snapshot(snapshot))  # 预热帧丢弃
         self._prepared_materials = dict(snapshot.materials)
 
@@ -92,12 +100,21 @@ class OptixRenderer(SceneRenderer):
         if self._prepared_materials is None:
             raise RuntimeError("OptixRenderer 必须先 prepare（启动期经 select_capture_renderer/ CaptureService 预热）")
         if self._prepared_materials != dict(snapshot.materials):
-            # 激活材质变化：SBT 需重建（见模块 docstring「材质切换的即时生效」）
+            # 激活材质变化：SBT 需重建（见模块 docstring「材质切换的即时生效」；
+            # 卡内容指纹变化不在此分支——纹理走 _sync_card_textures 增量链）
             self.prepare(snapshot)
+        self._sync_card_textures(snapshot)
         image = self._native.render_frame(frame_desc_from_snapshot(snapshot)).image
         if any(snapshot.distortion):
             return self._apply_distortion(image, snapshot)
         return image
+
+    def _sync_card_textures(self, snapshot: RenderSnapshot) -> None:
+        """卡纹理增量同步（#955）：转换唯一走 params.texture_descs_from_snapshot，
+        下发/指纹短路由 wheel 门面承担，本方法不解码、不哈希、不复制像素。"""
+        from simulator.render.optix.params import texture_descs_from_snapshot
+
+        self._native.update_textures(texture_descs_from_snapshot(snapshot))
 
     def _apply_distortion(self, image: np.ndarray, snapshot: RenderSnapshot) -> np.ndarray:
         """非零畸变后处理（remap 源采样图按 内参+系数 缓存，见模块 docstring）。"""

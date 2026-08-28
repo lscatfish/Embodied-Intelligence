@@ -20,6 +20,7 @@ from simulator.render.optix.params import (
     _WRIST_EMISSION_SCALE,
     frame_desc_from_snapshot,
     static_scene_desc_from_snapshot,
+    texture_descs_from_snapshot,
 )
 from simulator.world.layout import default_world
 
@@ -55,10 +56,65 @@ class TestStaticScene:
             "block/blue",
             "block/purple",
             "block_side",
-            "card",
+            "card/1",
+            "card/2",
             "flange",
             "suction",
         ]
+
+    def test_quad_uv_matches_plane_geometry_convention(self, snapshot):
+        """quad UV 与 Three.js PlaneGeometry 同约定（#955）：uv(0,0)=局部左下、
+        uv(1,1)=局部右上——六个展开顶点逐一断言（顶点与 UV 平行数组）。"""
+        scene = static_scene_desc_from_snapshot(snapshot)
+        quad = next(mesh for mesh in scene.meshes if mesh.id == "quad")
+        assert quad.texcoords is not None
+        expected = {
+            (-0.5, -0.5): (0.0, 0.0),
+            (0.5, -0.5): (1.0, 0.0),
+            (0.5, 0.5): (1.0, 1.0),
+            (-0.5, 0.5): (0.0, 1.0),
+        }
+        for vertex, uv in zip(quad.vertices, quad.texcoords, strict=True):
+            assert expected[vertex[:2]] == uv
+
+    def test_card_materials_bind_textures_per_slot(self, snapshot):
+        """两卡独立材质：白 diffuse × 纹理相乘 = 原样卡面，texture_id 按槽绑定（#955）。"""
+        scene = static_scene_desc_from_snapshot(snapshot)
+        cards = {material.id: material for material in scene.materials if material.id.startswith("card/")}
+        assert set(cards) == {"card/1", "card/2"}
+        for material_id, material in cards.items():
+            assert material.diffuse == (1.0, 1.0, 1.0)
+            assert material.texture_id == material_id
+        others = [material for material in scene.materials if not material.id.startswith("card/")]
+        assert all(material.texture_id is None for material in others)
+
+    def test_card_instances_reference_own_slot_material(self, snapshot):
+        """每张任务卡实例引用自己的 card/<slot> 材质（不经 instance index 隐式猜）。"""
+        frame = frame_desc_from_snapshot(snapshot)
+        for card in snapshot.world.task_cards:
+            own = [
+                instance
+                for instance in frame.instances
+                if instance.material == f"card/{card.slot_index}" and instance.mesh == "quad"
+            ]
+            assert len(own) == 1, f"槽 {card.slot_index} 应恰有 1 个 card 实例"
+            assert own[0].transform[3] == pytest.approx(card.base_x)
+            assert own[0].transform[7] == pytest.approx(card.base_y)
+
+    def test_texture_descs_map_from_card_textures_only(self, snapshot):
+        """texture_descs_from_snapshot 唯一映射（#955）：只消费 snapshot.card_textures，
+        id=card/<slot>，像素/指纹逐字段同源；不读 TaskCard.image（原始字节已清空）。"""
+        from simulator.render.snapshot import RenderSnapshot
+
+        textures = texture_descs_from_snapshot(snapshot)
+        assert [texture.id for texture in textures] == ["card/1", "card/2"]
+        assert all(card.image_bytes is None for card in snapshot.world.task_cards)  # 原始字节不进 adapter
+        assert isinstance(snapshot, RenderSnapshot)
+        for texture, source in zip(textures, snapshot.card_textures, strict=True):
+            assert texture.width == source.width
+            assert texture.height == source.height
+            assert texture.rgb8 == source.rgb8
+            assert texture.fingerprint == source.fingerprint
 
     def test_block_face_colors_match_entities_js(self):
         """六色表与 JS COLOR_RGB 单一源一致（防跨语言漂移，issue #503 语义）。"""

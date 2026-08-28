@@ -7,14 +7,18 @@
 `-m "not webgl_gpu and not optix_gpu"`。
 
 - `test_optix_renderer_contract`：共享契约（tests/simulator/render/contract.py
-  六节：形状/无副作用/六色/双光源/材质/畸变）在 quality 档真实 adapter 上执行
-  ——含 #926 新增的 OptiX 畸变后处理（cv2.undistortPoints 同 OpenCV 惯例）；
+  七节：形状/无副作用/六色/双光源/材质/畸变/任务卡纹理）在 quality 档真实
+  adapter 上执行——含 #926 畸变后处理与 #955 任务卡纹理方向节；
 - `test_optix_perf_matrix`：performance/balanced/quality 三档各「预热 3 + 正式
   30」帧，Python `SceneRenderer.render()` 入口（快照→desc 转换 + native 出图）
   到 BGR host buffer 可读的 mean/P95 ≤200ms（#926 红线；JPEG/TCP 不计）。
   帧间微移法兰（±1mm）触发逐帧实例更新——对拍真实 CAPTURE 节奏（每次拍照位姿
   不同）；首次启动/prepare/首个业务帧/IAS update 分段细化测量归
   tools/optix_probe/benchmark.py（分段不混入 200ms 红线）。
+- `test_reference_textured_steady` / `test_reference_texture_ab_swap`（#955）：
+  reference 档（现名，重命名归 #961）纹理帧性能——连续 30 帧 mean ≤200/P95
+  ≤220ms；30 帧 A/B 换图交替，每个换纹理首帧 ≤220ms 或 P95 ≤220ms，
+  texture_upload 分段记录（换图成本计入 render() 红线，不做未计时旁路）。
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ import time
 import numpy as np
 import pytest
 from render.contract import RendererContract, assert_renderer_contract, make_contract_rig
+from render_testkit import asymmetric_card_png, uniform_card_png
 
 from robot_protocol.pose import RobotPose
 from simulator.render.camera import VirtualCamera
@@ -49,6 +54,9 @@ _PERF_PROFILES = ("performance", "balanced", "quality")
 _WARMUP_FRAMES = 3
 _MEASURE_FRAMES = 30
 _RED_LINE_MS = 200.0
+# reference 档纹理闸（#955 spec）：连续帧 mean/P95 与换纹理帧上限
+_TEXTURE_MEAN_MS = 200.0
+_TEXTURE_P95_MS = 220.0
 # 帧间微移量（米）：逐帧实例更新（IAS）对拍真实 CAPTURE 节奏
 _FRAME_JITTER_M = 0.001
 
@@ -131,3 +139,78 @@ def test_optix_perf_matrix() -> None:
             )
         finally:
             renderer.close()
+
+
+def _reference_texture_rig():
+    """reference 档纹理闸摆位：卡 1 上传不对称图 + 法兰悬停卡正上方（方向可复检）。"""
+    from render_testkit import hover_over_card
+
+    world, state = make_contract_rig()
+    world.set_card_image(1, asymmetric_card_png())
+    hover_over_card(world, 1)
+    return world, state
+
+
+def test_reference_textured_steady() -> None:
+    """reference 档（#955，现名，重命名归 #961）纹理连续 30 帧：mean ≤200 / P95 ≤220ms。
+
+    纹理内容全程不变（零像素传输路径）+ 法兰微移触发逐帧 IAS——对拍真实 CAPTURE：
+    稳态渲染不吃纹理链开销。
+    """
+    world, state = _reference_texture_rig()
+    camera = VirtualCamera()
+    renderer = OptixRenderer("reference")
+    try:
+        renderer.prepare(state.snapshot(world, camera))
+        for index in range(_WARMUP_FRAMES):
+            world.move_flange(_jitter_pose(world, index))
+            renderer.render(state.snapshot(world, camera))
+        walls = []
+        for index in range(_MEASURE_FRAMES):
+            world.move_flange(_jitter_pose(world, _WARMUP_FRAMES + index))
+            snapshot = state.snapshot(world, camera)
+            started = time.perf_counter()
+            renderer.render(snapshot)
+            walls.append((time.perf_counter() - started) * 1000.0)
+        samples = np.asarray(walls, dtype=np.float64)
+        mean_ms, p95_ms = float(samples.mean()), float(np.percentile(samples, 95))
+        assert mean_ms <= _TEXTURE_MEAN_MS and p95_ms <= _TEXTURE_P95_MS, (
+            f"optix/reference 纹理稳态 30 帧 mean={mean_ms:.1f}ms P95={p95_ms:.1f}ms "
+            f"超线 {_TEXTURE_MEAN_MS:.0f}/{_TEXTURE_P95_MS:.0f}ms"
+        )
+    finally:
+        renderer.close()
+
+
+def test_reference_texture_ab_swap() -> None:
+    """reference 档 30 帧 A/B 纹理交替：每帧换图，换图帧 ≤220ms（或 P95 ≤220ms）。
+
+    每帧 set_card_image 换 A/B 两图 → 每帧都有 texture_upload 分段（换图成本计入
+    render() 红线，无未计时旁路）；分段耗时附在断言消息供回归对照。
+    """
+    world, state = _reference_texture_rig()
+    camera = VirtualCamera()
+    texture_a = asymmetric_card_png()
+    texture_b = uniform_card_png((160, 32, 240))
+    renderer = OptixRenderer("reference")
+    try:
+        renderer.prepare(state.snapshot(world, camera))
+        for index in range(_WARMUP_FRAMES):  # 预热 3 帧（A→B→A，含换图路径本身）
+            world.set_card_image(1, texture_a if index % 2 == 0 else texture_b)
+            renderer.render(state.snapshot(world, camera))
+        walls = []
+        for index in range(_MEASURE_FRAMES):
+            world.set_card_image(1, texture_a if index % 2 == 0 else texture_b)
+            snapshot = state.snapshot(world, camera)
+            started = time.perf_counter()
+            renderer.render(snapshot)
+            walls.append((time.perf_counter() - started) * 1000.0)
+        samples = np.asarray(walls, dtype=np.float64)
+        p95_ms = float(np.percentile(samples, 95))
+        worst_ms = float(samples.max())
+        assert p95_ms <= _TEXTURE_P95_MS, (
+            f"optix/reference 换图交替 30 帧 P95={p95_ms:.1f}ms 超线 {_TEXTURE_P95_MS:.0f}ms"
+            f"（最差帧 {worst_ms:.1f}ms；texture_upload 分段存在性由原生闸 test_native_gate 锁定）"
+        )
+    finally:
+        renderer.close()
