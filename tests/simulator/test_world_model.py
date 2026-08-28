@@ -944,3 +944,74 @@ def test_render_snapshot_not_torn_under_concurrent_ticker() -> None:
     finally:
         stop.set()
         thread.join(timeout=5.0)
+
+
+# ---------- 任务卡图片原始字节（#960：唯一读写口 + 同锁冻结 + 序列化不含字节） ----------
+
+
+def test_card_image_accessors_and_unknown_slot() -> None:
+    """set_card_image/card_image 是任务卡原始字节唯一读写口：写入/读回逐字节一致、
+    无图与历史 str 一律 None、未知槽抛 SimulatorError。"""
+    import cv2
+    import numpy as np
+
+    from simulator.world.errors import SimulatorError
+
+    world = default_world(seed=1)
+    image = np.full((8, 8, 3), (1, 2, 3), dtype=np.uint8)
+    ok, buffer = cv2.imencode(".png", image)
+    assert ok
+    payload = buffer.tobytes()
+
+    assert world.card_image(1) is None  # 默认无图
+    world.set_card_image(1, payload)
+    assert world.card_image(1) == payload  # 逐字节无损
+    world.set_card_image(1, b"")  # 清空 → 无图
+    assert world.card_image(1) is None
+
+    for call in (lambda: world.set_card_image(9, payload), lambda: world.card_image(9)):
+        with pytest.raises(SimulatorError, match="任务卡卡位不存在"):
+            call()
+
+
+def test_card_bytes_never_enter_serialized_views() -> None:
+    """卡片原始字节不进对外 snapshot()/panel_view()/as_view_dict()（#960 锁死现状）：
+    对外 image 字段保持 `<bytes:N>` 标记字符串，内部视图本就不含 image 字段。"""
+    import cv2
+    import numpy as np
+
+    world = default_world(seed=1)
+    ok, buffer = cv2.imencode(".png", np.full((4, 4, 3), 9, dtype=np.uint8))
+    assert ok
+    world.set_card_image(2, buffer.tobytes())
+
+    snap = world.snapshot()
+    card = next(c for c in snap["task_cards"] if c["slot_index"] == 2)
+    assert card["image"] == f"<bytes:{len(buffer.tobytes())}>"  # 标记字符串，非字节本体
+    assert not isinstance(card["image"], bytes)
+    for item in world.panel_view()["task_cards"]:
+        assert "image" not in item and "image_bytes" not in item
+    rendered = world.render_snapshot()
+    assert "image" not in str(rendered.as_view_dict()).lower()
+
+
+def test_render_snapshot_freezes_card_bytes_with_pose() -> None:
+    """同锁冻结：同一份 render_snapshot 的位姿与 image_bytes 来自同一次 world 锁内
+    读取——上传后下一次快照立即可见字节；快照持有期间再上传不影响旧快照。"""
+    import cv2
+    import numpy as np
+
+    world = default_world(seed=1)
+    ok, buffer = cv2.imencode(".png", np.full((6, 5, 3), (7, 8, 9), dtype=np.uint8))
+    assert ok
+    payload = buffer.tobytes()
+
+    empty = world.render_snapshot()
+    assert all(card.image_bytes is None for card in empty.task_cards)
+    world.set_card_image(1, payload)
+    uploaded = world.render_snapshot()
+    frozen = next(card for card in uploaded.task_cards if card.slot_index == 1)
+    assert frozen.image_bytes == payload  # 上传后快照可见（bytes 引用冻结，不拷贝）
+    # 快照不可变：再清空不影响已冻结读数
+    world.set_card_image(1, b"")
+    assert frozen.image_bytes == payload

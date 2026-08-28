@@ -4,9 +4,10 @@
   <meta charset="utf-8" />
   <title>仿真出图页</title>
   <!-- 出图页（issue #752）：无 UI，由常驻 headless Edge 加载，暴露
-       window.__ready / window.__capture 供 WebGLRenderer 经 CDP 出图。
-       与面板页共用 scene/ 场景模块；capture.html 由面板静态托管，与面板同源
-       （任务卡贴图经 /api/cards/{slot}/image 获取）。 -->
+       window.__ready / window.__capture({payload, texture_updates}) 供
+       WebGLRenderer 经 CDP 出图。与面板页共用 scene/ 场景模块；capture.html
+       由面板静态托管、与面板同源（仅页面加载期需要面板；任务卡内容随
+       texture_updates 增量下发，渲染零网络请求，#960）。 -->
   <script type="importmap">
     {
       "imports": {

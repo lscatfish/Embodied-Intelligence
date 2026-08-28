@@ -142,7 +142,9 @@ export function buildEntities(geometry, baseGroup) {
     const mesh = new THREE.Mesh(
       new THREE.PlaneGeometry(card_half_x * 2, card_half_y * 2),
       // 受光材质（PR-2 前为 MeshBasicMaterial 恒亮）：纸卡随光照变化才真实；
-      // 贴图经 refreshCardTexture 设 material.map（Standard 材质同样消费）
+      // 贴图由 card_texture.js 挂 material.map——CAPTURE 消费快照纹理缓存
+      // （applyCachedCardTextures，#960），面板观察窗走 refreshPanelCardTexture
+      // （GET API 观感路径）；Standard 材质同样消费贴图
       new THREE.MeshStandardMaterial({ color: 0xf5f5f5, roughness: 0.85, metalness: 0.0 })
     );
     mesh.receiveShadow = true;

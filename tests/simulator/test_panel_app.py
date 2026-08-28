@@ -193,6 +193,41 @@ def test_card_image_empty_body_rejected(rig) -> None:
     assert client.post("/api/cards/1/image", content=b"").status_code == 400
 
 
+def test_card_image_corrupt_upload_rejected_keeps_old(rig) -> None:
+    """坏图 422 且旧图保持（#960：上传端只接受可解码图片，非空坏图不是「无图」）。
+
+    随机字节与「合法 PNG 头 + 损坏体」两种坏图都 422；失败后 GET 逐字节等于旧值
+    （尚未写 world，不静默清卡也不回落占位）。
+    """
+    _world, client = rig
+    good = _jpeg_bytes()
+    assert client.post("/api/cards/1/image", content=good, headers={"Content-Type": "image/jpeg"}).status_code == 200
+
+    for corrupt in (b"plain garbage bytes", b"\x89PNG\r\n\x1a\n" + b"\x00" * 64):
+        response = client.post(
+            "/api/cards/1/image", content=corrupt, headers={"Content-Type": "application/octet-stream"}
+        )
+        assert response.status_code == 422
+        assert "任务卡 1" in response.json()["detail"]
+        fetched = client.get("/api/cards/1/image")
+        assert fetched.status_code == 200
+        assert fetched.content == good  # 旧字节逐字节保持
+
+
+def test_card_image_roundtrip_lossless_and_view_payload(rig) -> None:
+    """合法图上传后 GET 逐字节一致（原始字节是无损真值，不返回规范化 RGB）。"""
+    world, client = rig
+    payload = _jpeg_bytes()
+    response = client.post("/api/cards/2/image", content=payload, headers={"Content-Type": "image/jpeg"})
+    assert response.status_code == 200
+    body = response.json()
+    assert "task_cards" in body  # 上传成功返回视图载荷
+    fetched = client.get("/api/cards/2/image")
+    assert fetched.status_code == 200
+    assert fetched.content == payload  # 逐字节无损
+    assert world.card_image(2) == payload
+
+
 # ---------- 裁判模式：随机与重置 ----------
 
 

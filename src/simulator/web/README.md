@@ -50,15 +50,20 @@ tar -xzf /tmp/three-mesh-bvh.tgz -C src/simulator/web/static/vendor/three-mesh-b
 
 ```
 static/
-  index.html            # 页面骨架 + importmap（three → ./vendor/...）
-  app.js                # 启动装配（issue #872）：构建 scene → 建 PanelState → 逐件
-                        # init 控制器 → 轮询 → animate（交互逻辑迁 controllers/）
-  capture.html          # 出图页（issue #752）：无 UI，由 headless Edge 加载，暴露 __ready/__capture
-  capture.js            # 出图页脚本：createScene(interactive=false) + window.__capture(payload)→base64
-  scene/                # 面板与出图页共用的 three.js 场景模块（issue #752）
+    index.html            # 页面骨架 + importmap（three → ./vendor/...）
+    app.js                # 启动装配（issue #872）：构建 scene → 建 PanelState → 逐件
+                          # init 控制器 → 轮询 → animate（交互逻辑迁 controllers/）
+    capture.html          # 出图页（issue #752）：无 UI，由 headless Edge 加载，暴露 __ready/__capture
+    capture.js            # 出图页脚本：createScene(interactive=false) + window.__capture
+                          # ({payload, texture_updates})→base64——同一调用先应用任务卡纹理
+                          # 增量进页面缓存并校验 refs、再出图（#960：渲染零网络请求）
+    scene/                # 面板与出图页共用的 three.js 场景模块（issue #752）
     index.js            # createScene(container, opts) / applyView(scene, view) / renderCapture(scene, payload)
     entities.js         # 由 panel_view geometry 建 mesh + 工具头（六色 RGB 单一颜色源）
-    card_texture.js     # 任务卡贴图（占位卡 / 刷新）
+    card_texture.js     # 任务卡贴图（#960 双路径：CAPTURE 消费 Python 下发的规范化
+                        # RGB8 纹理增量（页面持久缓存 + refs 校验）；面板观察窗走
+                        # GET API + canvas 占位——渲染真值唯一来源在 Python
+                        # CardTextureService，出图页不再请求 /api/cards/{slot}/image）
     camera_math.js      # 相机矩阵纯逻辑（投影矩阵组装/NDC↔像素，node 单测覆盖）
     distortion.js       # 镜头畸变 GLSL 后处理（#795）：OpenCV 五系数反向不动点迭代逐
                         # 像素扭曲采样，与 camera.py project_camera 同一数学模型（全零直通）
@@ -116,7 +121,13 @@ static/
   （issue #482）：`GET /api/panel/view` 直出 `SimWorld.panel_view()`（引擎真值
   含 z/四元数，与对外 snapshot 并行）+ app 层附加会话态场景锁 `scene_locked`，
   裁判 POST 返回体统一切为视图载荷；
-  任务卡图片上传为**裸字节体**（python-multipart 不在依赖里）。
+  任务卡图片上传为**裸字节体**（python-multipart 不在依赖里）；#960 起上传字节
+  先经共享 `CardTextureService.validate_upload` 解码校验——坏图 422（旧图保持），
+  空体 400；`GET /api/cards/{slot}/image` 返回原始上传字节（逐字节无损），仅保留
+  给上传回显与面板 3D 观察窗（`scene/card_texture.js` 的 `refreshPanelCardTexture`），
+  **CAPTURE 渲染不再是它的运行依赖**——任务卡内容经渲染快照
+  `RenderSnapshot.card_textures` 规范化像素 + WebGL 增量纹理链（`texture_updates`）
+  随出图请求原子下发，出图页零网络请求（面板停服后 renderer 仍可出图，测试锁定）。
   **机械臂控制（issue #457）**：`POST /api/arm/jog`（点动：axis/dir/step/gear，
   平移 mm / 旋转 °，相对当前法兰）与 `POST /api/arm/goto`（XYZ 米 + RX/RY/RZ 度，
   固定 FAST 挡）经注入的 `MotionExecutor`（`create_panel_app(..., executor=...)`，

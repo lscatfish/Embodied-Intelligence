@@ -641,7 +641,10 @@ class SimWorld:
             self.tray.yaw = fresh.tray.yaw
             for card in self.task_cards:
                 source = next(c for c in fresh.task_cards if c.slot_index == card.slot_index)
-                card.x, card.y, card.yaw, card.image = source.x, source.y, source.yaw, source.image
+                card.x, card.y, card.yaw = source.x, source.y, source.yaw
+                # 图片字段整体还原（reset 持有 _state_lock，与 _assemble_render_snapshot
+                # 同锁读写；source.image 可能为默认空串 str，保持原类型，#960）
+                card.image = source.image
             # 把默认布局整体镜像到旧引擎（引擎 = 位姿权威），再重物化：rematerialize 从
             # 引擎读回默认布局 3D 位姿并重建场景。法兰回默认悬停位、吸盘压缩量归零（fresh
             # 初始态）；settle_steps=0 使重建后与 default_world() 构造态逐位一致（既有
@@ -1088,6 +1091,8 @@ class SimWorld:
                 if card is None:
                     raise SimulatorError(f"任务卡卡位不存在: {lc.slot_index}")
                 card.x, card.y, card.yaw = lc.x, lc.y, lc.yaw
+                # 存档图片字节直写（apply_layout 持有 _state_lock，与快照读取同锁；
+                # None → ""，无图即空串——LayoutStore 仍只保存原始字节，#960）
                 card.image = lc.image if lc.image is not None else ""
             # 沉降落定（step 内部已逐块 refresh 从引擎投影回缓存）
             self.step(RANDOMIZE_SETTLE_STEPS)
@@ -1096,6 +1101,32 @@ class SimWorld:
                 block.state = (
                     BlockState.IN_SLOT if self.tray.slot_at(block.x, block.y) is not None else BlockState.ON_TABLE
                 )
+
+    # ---------- [6] 任务卡图片（#960：原始字节唯一读写口） ----------
+
+    def set_card_image(self, slot_index: int, image: bytes) -> None:
+        """原子替换任务卡原始图片字节（上传链路唯一写口，#960）。
+
+        查槽/写入都在 `_state_lock` 内完成；`_assemble_render_snapshot` 同锁读取
+        （同帧位姿与卡片内容不撕裂）。原始字节是 GET API 与布局存档的无损真值，
+        派生 RGB 像素由 CardTextureService 在渲染链路按需解码（锁外）。查不到槽
+        抛 SimulatorError。
+        """
+        with self._state_lock:
+            self._find_task_card(slot_index).image = image
+
+    def card_image(self, slot_index: int) -> bytes | None:
+        """读取任务卡原始图片字节（无图/历史布局残留 str 一律返回 None）。"""
+        with self._state_lock:
+            image = self._find_task_card(slot_index).image
+            return image if isinstance(image, bytes) and image else None
+
+    def _find_task_card(self, slot_index: int) -> TaskCard:
+        """按槽序号查任务卡（调用方持有 `_state_lock`；查不到抛 SimulatorError）。"""
+        card = next((c for c in self.task_cards if c.slot_index == slot_index), None)
+        if card is None:
+            raise SimulatorError(f"任务卡卡位不存在: {slot_index}")
+        return card
 
     # ---------- [7] 快照 ----------
 
@@ -1232,7 +1263,8 @@ class SimWorld:
 
         快照是 CAPTURE 渲染的输入（RenderState.snapshot 组合光照/材质/畸变后交
         adapter）；生成即释放世界锁——慢速渲染期间世界继续运行（物理 ticker 不
-        被出图阻塞），单帧位姿在同锁内读取不撕裂。"""
+        被出图阻塞），单帧位姿与任务卡原始字节（CardSnapshot.image_bytes）在
+        同锁内读取不撕裂（#960；像素解码在锁外由 CardTextureService 承担）。"""
         with self._state_lock:
             return self._assemble_render_snapshot()
 
@@ -1266,6 +1298,11 @@ class SimWorld:
                 base_y=self.table_to_base(card.x, card.y)[1],
                 base_yaw=self.table_yaw_to_base(card.yaw),
                 z=CARD_Z,
+                # 同一把世界锁内冻结原始字节（bytes 不可变，不深拷贝）——同帧位姿
+                # 与卡片内容同锁读取不撕裂；RenderState.snapshot 在锁外解码出
+                # card_textures 后清回 None（#960）。历史布局的 str 值一律冻结
+                # 为 None（card_image 同一口径）
+                image_bytes=(card.image if isinstance(card.image, bytes) and card.image else None),
             )
             for card in self.task_cards
         )

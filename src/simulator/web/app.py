@@ -49,8 +49,12 @@ handler 实现归属见 `web/routes/` 各域模块）：
                                      吸盘 rematerialize；MotionExecutor.busy 时 409 运动中拒调）
 - POST /api/toolhead/mount/save      把当前运行态参数写回 simulator.yaml（ruamel round-trip）
 - POST /api/toolhead/mount/reload    从 simulator.yaml 重读重置运行态（吸盘走 rematerialize）
-- POST /api/cards/{slot}/image       请求体即图片字节（image/*），存为 TaskCard.image
-- GET  /api/cards/{slot}/image       返回任务卡图片字节（无图 404，前端画占位卡）
+- POST /api/cards/{slot}/image       请求体即图片字节（image/*），经 CardTextureService
+                                     校验后存为 TaskCard.image；坏图 422（旧图保持），
+                                     空体 400（#960：上传端只接受可解码图片）
+- GET  /api/cards/{slot}/image       返回任务卡原始上传字节（逐字节无损；无图 404）。
+                                     仅保留给上传回显与面板 3D 观察窗——CAPTURE 渲染
+                                     不再请求本端点（任务卡内容经渲染快照下发，#960）
 - POST /api/randomize                {seed?: int} 调 world.randomize_layout
 - POST /api/reset                    就地重置为默认布局（SimWorld.reset_to_default 走重物化），不替换世界对象
 - GET  /api/layouts                  布局存档列表 {"names": [...], "last": 名|None}（issue #507）
@@ -145,6 +149,7 @@ from simulator.config.mount import (  # noqa: F401 — 组合根自身不调用�
 )
 from simulator.motion.motion_executor import MotionExecutor
 from simulator.render.capture import CaptureService
+from simulator.render.card_texture import CardTextureService
 from simulator.render.materials import MATERIALS_DIR, load_material_catalog
 from simulator.render.state import RenderState
 from simulator.store.layout_store import LayoutStore
@@ -198,6 +203,7 @@ class PanelContext:
     executor: MotionExecutor | None
     layout_store: LayoutStore
     render_state: RenderState
+    card_textures: CardTextureService
     scene_lock: _SceneLock  # 会话态场景锁（web 层）
     yaw_animator: YawAnimator  # 旋转步进动画（web 层）
 
@@ -230,6 +236,7 @@ def create_panel_app(
     executor: MotionExecutor | None = None,
     layout_store: LayoutStore | None = None,
     render_state: RenderState | None = None,
+    card_textures: CardTextureService | None = None,
 ) -> FastAPI:
     """创建仿真 Web 面板 FastAPI 应用（组合根，issue #868）。
 
@@ -248,8 +255,15 @@ def create_panel_app(
     runner 与 CAPTURE 服务传同一实例——两个出图链路消费同一状态）；缺省 None 时
     自建（simulator.yaml 光照定义 + simulator_materials 目录 + materials 节激活档，
     与 runner 缺省装配同源）。
+
+    card_textures（#960）为任务卡像素契约服务（上传校验 + 渲染解码共用）；缺省
+    None 时自建一个实例，且若 render_state 也是缺省自建的，把**同一实例**注入该
+    RenderState（缺省装配共享单例，不各建缓存）；runner 显式构造并同源注入两处。
     """
     app = FastAPI(title="仿真 Web 面板", docs_url=None, redoc_url=None, openapi_url=None)
+    # 任务卡像素契约服务缺省自建（#960）：render_state 缺省装配时注入同一实例
+    if card_textures is None:
+        card_textures = CardTextureService()
     # 渲染状态缺省自建（与 runner 同源装配）：lighting 节 + 材质目录 + materials 激活档
     if render_state is None:
         lighting_config = load_lighting_config()
@@ -259,6 +273,7 @@ def create_panel_app(
             active_lighting=lighting_config.active,
             active_materials=load_materials(),
             distortion=load_camera_distortion(),
+            card_textures=card_textures,
         )
     # 材质档案目录入库（issue #742 / #752 PR-3）：缺失 = 仓库损坏，直接抛错不兜底
     # （GET /api/materials 的 available 与 POST 的档案名校验都以它为唯一数据源）
@@ -277,6 +292,7 @@ def create_panel_app(
         executor=executor,
         layout_store=store,
         render_state=render_state,
+        card_textures=card_textures,
         scene_lock=scene_lock,
         yaw_animator=yaw_animator,
     )

@@ -17,11 +17,16 @@ import numpy as np
 import pytest
 from render.contract import RendererContract, assert_renderer_contract, make_contract_rig
 from render_testkit import (
+    assert_card_quadrant_orientation,
+    asymmetric_card_png,
+    card_quadrant_pixels,
+    hover_over_card,
     make_render_state,
     start_panel_server,
     start_panel_server_thread,
     stop_panel_server,
     stop_panel_server_thread,
+    uniform_card_png,
     webgl_available,
 )
 
@@ -111,3 +116,70 @@ async def test_panel_preview_render_shape() -> None:
     finally:
         preview.close()
         await stop_panel_server(panel_task, panel_server)
+
+
+@pytest.mark.asyncio
+async def test_card_texture_orientation_and_update_hits(webgl_renderer) -> None:
+    """任务卡纹理方向 + 换图命中（#960 GPU 语义，raster）：四象限不对称卡经
+    VirtualCamera.project() oracle 采样四个象限，锁 UV 不镜像、不倒置；整图换色后
+    下一帧命中新内容。
+
+    本测试把法兰挪到卡上方（共享 fixture 相机原在六方块条带上方、任务卡不在其
+    视野），结束前恢复原位姿——契约测试的标志点摆位不被污染（顺序无关）。
+    """
+    import asyncio
+
+    world, state, capture = webgl_renderer
+    original_pose = world.toolhead.flange
+    try:
+        hover_over_card(world, slot_index=1)
+        world.set_card_image(1, asymmetric_card_png())
+        image = await asyncio.to_thread(capture.render)
+        assert_card_quadrant_orientation(image, world, slot_index=1, label="webgl/raster/card")
+
+        # 换图（整图纯紫 RGB (128,0,255)）：下一帧卡中心采样命中新内容
+        world.set_card_image(1, uniform_card_png((128, 0, 255)))
+        swapped = await asyncio.to_thread(capture.render)
+        u, v = card_center_pixel(world, 1)
+        patch = swapped[round(v) - 1 : round(v) + 2, round(u) - 1 : round(u) + 2].reshape(-1, 3)
+        blue, green, red = (float(c) for c in np.median(patch, axis=0))
+        assert blue > red + 40.0 and green < min(red, blue), (
+            f"换图后卡中心采样 RGB=({red:.0f},{green:.0f},{blue:.0f}) 非紫色（增量纹理未命中新内容）"
+        )
+        # 换图后继续出图（后续帧零更新传输仍正常）
+        again = await asyncio.to_thread(capture.render)
+        assert again.shape == (2048, 3072, 3)
+    finally:
+        world.move_flange(original_pose)
+
+
+def card_center_pixel(world, slot_index: int) -> tuple[float, float]:
+    """卡中心投影像素（象限 oracle 四点均值 = 卡心；同一投影数学源）。"""
+    quadrants = card_quadrant_pixels(world, slot_index)
+    us = [u for u, _ in quadrants.values()]
+    vs = [v for _, v in quadrants.values()]
+    return (sum(us) / len(us), sum(vs) / len(vs))
+
+
+@pytest.mark.asyncio
+async def test_renderer_survives_panel_shutdown() -> None:
+    """面板服务停掉后已启动的 WebGL renderer 仍能用快照出图（#960：/api/cards
+    旁路已删除——任务卡内容随 texture_updates 增量下发，出图页零网络依赖）。"""
+    import asyncio
+
+    world = default_world(seed=42)
+    panel_url, panel_server, panel_thread = start_panel_server_thread(world)
+    state = make_render_state()
+    hover_over_card(world, slot_index=2)
+    world.set_card_image(2, asymmetric_card_png())
+    capture = CaptureService(world, state, VirtualCamera(), WebGLRenderer(page_url=lambda: panel_url + "/capture.html"))
+    try:
+        await asyncio.to_thread(capture.render_jpeg)  # 预热：浏览器加载出图页 + 首帧全量纹理
+        stop_panel_server_thread(panel_server, panel_thread)  # 面板停服
+        image = await asyncio.to_thread(capture.render)  # 停服后仍出图（卡内容来自快照）
+        assert image.shape == (2048, 3072, 3)
+        assert_card_quadrant_orientation(image, world, slot_index=2, label="webgl/raster/panel-down")
+    finally:
+        capture.close()
+        if panel_thread.is_alive():  # 预热失败路径：面板可能未停，补清理
+            stop_panel_server_thread(panel_server, panel_thread)

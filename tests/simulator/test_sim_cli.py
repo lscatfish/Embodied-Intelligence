@@ -359,6 +359,58 @@ def test_run_sim_explicit_optix_backend_wiring(monkeypatch, tmp_path, wait_until
     asyncio.run(_run())
 
 
+def test_run_sim_shares_single_card_texture_service(monkeypatch, tmp_path, wait_until):
+    """runner 单实例 CardTextureService 接线（#960）：create_panel_app 收到的
+    card_textures 与 RenderState 持有的是同一实例——上传校验（panel app）与渲染
+    解码（RenderState.snapshot）共享同一缓存，不能各建（spec 硬约束，评审 M1
+    防回归锁）。
+
+    接线断言走公开面：monkeypatch runner 的 create_panel_app 为记录 kwargs 的
+    wrapper（只伪造装配边界、真身照跑，render_state.card_textures 为公开只读
+    属性），run_sim 起来后核对两处注入为同一对象。
+    """
+    import simulator.runner as runner_module
+
+    panel_kwargs: dict = {}
+    real_create = runner_module.create_panel_app
+
+    def recording_create(*args, **kwargs):
+        panel_kwargs.update(kwargs)
+        return real_create(*args, **kwargs)
+
+    monkeypatch.setattr(runner_module, "create_panel_app", recording_create)
+
+    started: list[SimEndpoints] = []
+
+    async def _run() -> None:
+        task = asyncio.create_task(
+            _run_sim_with_fake_renderers(
+                host="127.0.0.1",
+                robot_port=0,
+                vision_port=0,
+                panel_port=0,
+                seed=42,
+                image_dir=tmp_path / "images",
+                time_scale=100.0,
+                layout_root=tmp_path / "layouts",
+                on_started=started.append,
+            )
+        )
+        try:
+            await wait_until(lambda: started, timeout=5.0)
+            assert started, "仿真三件套未在超时内就绪"
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(_run())
+    render_state = panel_kwargs["render_state"]
+    assert "card_textures" in panel_kwargs, "runner 未把 CardTextureService 注入面板（M1 回归）"
+    assert panel_kwargs["card_textures"] is render_state.card_textures, (
+        "panel 与 RenderState 各建 CardTextureService 实例（上传校验与渲染解码缓存分裂，违反 #960 单实例约束）"
+    )
+
+
 def test_run_sim_render_state_receives_materials(monkeypatch, tmp_path, wait_until):
     """runner 渲染状态接线（#923）：RenderState 收 load_materials() 启动初值，面板
     /api/materials/activate 写共享状态（CAPTURE 与面板预览同一 RenderState，下次

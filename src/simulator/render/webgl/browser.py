@@ -6,6 +6,11 @@ playwright，对外暴露线程安全的阻塞式 `capture()`（把出图请求�
 不静默降级。浏览器拉起失败/出图超时**原样抛错**，不重试不降级软渲染（#752 架构
 约束，禁过度兜底）。注：PyPI 无 "playwright-core"（那是 npm 包名），Python 侧对应
 包为 playwright（channel="msedge" 用系统 Edge，零浏览器下载）。
+
+#960 任务卡纹理增量：`capture(payload, updates)` 把「应用纹理更新 + 校验 refs +
+渲染」作为队列中的**一个任务**提交——一次 `page.evaluate` 传
+`{payload, texture_updates}`，出图页 `window.__capture` 在同一 JS 调用内先更新
+持久纹理缓存再出图（禁止先 evaluate(update) 再排队 capture，否则并发帧交叉污染）。
 """
 
 from __future__ import annotations
@@ -15,7 +20,7 @@ import queue
 import threading
 from collections.abc import Callable, Sequence
 
-from simulator.render.webgl.protocol import CapturePayload
+from simulator.render.webgl.protocol import CapturePayload, CardTextureUpdate
 from simulator.world.errors import SimulatorError
 
 # playwright 延迟 import：未装 webgl extra 时构造抛 SimulatorError（指引同步命令）
@@ -34,8 +39,10 @@ class HeadlessBrowser:
     - start()：幂等；启动工作线程 → launch(channel="msedge", headless=True,
       args=launch_args) → page.goto(page_url()) → 等 window.__ready === true
       （出图页场景就绪）。
-    - capture(payload)：队列提交工作线程 → page.evaluate("p => window.__capture(p)",
-      payload) → base64 解码 bytes。线程安全（阻塞等待，调用方线程不跑 playwright）。
+    - capture(payload, updates=())：队列提交工作线程 → 一次 page.evaluate 调
+      `window.__capture({payload, texture_updates})`（#960：应用任务卡纹理更新 +
+      校验 refs + 渲染是页面内的一个原子调用）→ base64 解码 bytes。线程安全
+      （阻塞等待，调用方线程不跑 playwright）。
     - evaluate(expression)：队列提交工作线程执行任意 JS 表达式（如
       "() => window.__renderCapabilities"，能力探测消费），返回序列化结果。
     - close()：幂等；线程内 browser.close() 后 join。
@@ -65,8 +72,8 @@ class HeadlessBrowser:
         self._timeout_ms = timeout_ms
         self._launch_args: list[str] = list(launch_args) if launch_args else []
         self._thread: threading.Thread | None = None
-        # 出图请求队列：任务（("capture", payload) / ("evaluate", 表达式)）+ 结果回传
-        # 队列（结果可为载荷或异常）
+        # 出图请求队列：任务（("capture", (payload, updates)) / ("evaluate", 表达式)）
+        # + 结果回传队列（结果可为载荷或异常）
         self._requests: queue.Queue[tuple] = queue.Queue()
         # 工作线程就绪/启动失败信号（None = 就绪；异常 = 启动失败）
         self._ready: queue.Queue[Exception | None] = queue.Queue()
@@ -105,12 +112,16 @@ class HeadlessBrowser:
                 raise error
             self._started = True
 
-    def capture(self, payload: CapturePayload) -> bytes:
+    def capture(self, payload: CapturePayload, updates: Sequence[CardTextureUpdate] = ()) -> bytes:
         """阻塞式出图：提交工作线程执行并等待结果（线程安全）。
+
+        updates（#960）为任务卡纹理增量（fingerprint 变化的槽），与 payload 在
+        同一次 page.evaluate 内原子应用（页面入口 window.__capture({payload,
+        texture_updates})）；内容不变的帧传空序列——零像素传输。
 
         启动失败后同样走队列，工作线程立即回传已记录的错误（不静默重试）。
         """
-        return self._submit("capture", payload)
+        return self._submit("capture", (payload, list(updates)))
 
     def evaluate(self, expression: str):
         """阻塞式执行 JS 表达式并返回序列化结果（线程安全；能力探测消费）。"""
@@ -171,7 +182,14 @@ class HeadlessBrowser:
                 if kind == "evaluate":
                     result_q.put(page.evaluate(payload))
                 else:
-                    base64_str = page.evaluate("(p) => window.__capture(p)", payload.as_evaluate_args())
+                    # #960：纹理更新与出图是同一次 evaluate 的原子任务（页面入口
+                    # window.__capture({payload, texture_updates})，单实参对象）
+                    capture_payload, updates = payload
+                    args = {
+                        "payload": capture_payload.as_evaluate_args(),
+                        "texture_updates": [u.as_dict() for u in updates],
+                    }
+                    base64_str = page.evaluate("(req) => window.__capture(req)", args)
                     result_q.put(base64.b64decode(base64_str))
             except Exception as exc:  # noqa: BLE001 - 出图异常原样回传，不兜底
                 result_q.put(exc)

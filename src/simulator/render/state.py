@@ -5,20 +5,26 @@ Python 侧以单一 `RenderState` 持有渲染参数运行态（腕部光**开�
 `snapshot()` 从本状态与 `SimWorld` 原子生成不可变 `RenderSnapshot`，随即释放全部
 锁——WebGL/OptiX 等 adapter 只消费快照，不各自保存可漂移副本（ADR 0025 决策 4）。
 
-锁纪律：内部一把 `threading.RLock` 串行化运行态读-改-写与快照组装；
+锁纪律：内部一把 `threading.RLock` 串行化运行态读-改-写与快照组装的**第一阶段**；
 `snapshot()` 持有 state 锁期间调用 `world.render_snapshot()`（世界级锁）——锁序
 固定 state lock → world state lock，全仓库唯一两锁交汇点在本方法，无反向路径
-（世界写路径不取渲染状态锁），无死锁风险。快照生成后立即返回，渲染期间世界
-继续运行（物理 ticker 不被慢速出图阻塞）。
+（世界写路径不取渲染状态锁），无死锁风险。第一阶段结束（世界读数/相机帧/材质
+档案冻结完成、各锁已释放）后在**锁外**执行第二阶段：对冻结的
+`CardSnapshot.image_bytes` 调 `CardTextureService.resolve()` 解码出规范化
+`card_textures` 并把各 `image_bytes` 清为 None——任何解码/占位生成/哈希都不得
+占用 state/world 锁（#960）。快照生成后立即返回，渲染期间世界继续运行（物理
+ticker 不被慢速出图阻塞）。
 """
 
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 from types import MappingProxyType
 
 from simulator.config.mount import LightingDefinition
 from simulator.render.camera import VirtualCamera, validate_distortion
+from simulator.render.card_texture import CardTextureService
 from simulator.render.materials import MaterialCatalog
 from simulator.render.snapshot import RenderSnapshot
 from simulator.world.errors import SimulatorError
@@ -101,10 +107,14 @@ class RenderState:
         active_lighting: str,
         active_materials: dict[str, str],
         distortion: tuple[float, float, float, float, float],
+        card_textures: CardTextureService | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._lighting_def = lighting
         self._catalog = materials
+        # 任务卡像素契约服务（#960）：缺省自建；组合根（runner/create_panel_app）
+        # 显式构造一个实例注入，保证上传校验与渲染解码共享同一缓存
+        self._card_textures = card_textures if card_textures is not None else CardTextureService()
         if active_lighting not in lighting.presets:
             raise SimulatorError(f"环境光档预设不存在: {active_lighting!r}（可选：{sorted(lighting.presets)}）")
         self._active_lighting = active_lighting
@@ -114,6 +124,16 @@ class RenderState:
             frozen[surface] = self._catalog.profile(surface, name).name
         self._active_materials: dict[str, str] = frozen
         self._distortion = validate_distortion(distortion)
+
+    @property
+    def card_textures(self) -> CardTextureService:
+        """注入的任务卡像素契约服务（只读；#960）。
+
+        供组合根装配接线核对「RenderState 与 panel app 持同一实例」（上传校验与
+        渲染解码共享缓存），测试据此锁装配不回归（MotionExecutor.busy 同款只读
+        属性先例）。
+        """
+        return self._card_textures
 
     def view(self) -> RenderStateView:
         """当前运行态冻结只读视图（面板 GET/回显的唯一读点）。"""
@@ -173,26 +193,44 @@ class RenderState:
         }
 
     def snapshot(self, world: SimWorld, camera: VirtualCamera) -> RenderSnapshot:
-        """原子生成不可变渲染快照（一帧 CAPTURE 的起点，ADR 0025 决策 4）。
+        """原子生成不可变渲染快照（一帧 CAPTURE 的起点，ADR 0025 决策 4；#960 两阶段）。
 
-        持有 state 锁期间调用 `world.render_snapshot()`（世界级锁，锁序 state →
-        world）与 `camera.frame_from_world_snapshot()`（纯数学），把 active 光照
-        完整定义、active 材质完整档案、畸变、腕部光开关（真值 = 世界快照的
-        toolhead.light_on）和相机帧组合为 RenderSnapshot；**返回前释放所有锁**——
-        慢速渲染只消费快照，世界与渲染状态立即恢复可写。
+        第一阶段（持有 state 锁）：调用 `world.render_snapshot()`（世界级锁，锁序
+        state → world）与 `camera.frame_from_world_snapshot()`（纯数学），冻结
+        世界读数（含任务卡原始字节 image_bytes）、active 光照完整定义、active
+        材质完整档案、畸变与腕部光开关——**随后释放全部锁**。
+
+        第二阶段（锁外）：对冻结的 `CardSnapshot.image_bytes` 调
+        `CardTextureService.resolve()` 解码为规范化 `card_textures`（无图 → 确定性
+        占位卡），并用 `dataclasses.replace` 把各 `image_bytes` 清为 None 构造
+        最终 world snapshot——慢速渲染只消费快照，世界与渲染状态立即恢复可写，
+        解码/哈希不占用任何锁（#960 锁纪律）。
         """
+        # ---------- 第一阶段：锁内冻结（state → world，锁序不变） ----------
         with self._lock:
             world_snapshot = world.render_snapshot()
             frame = camera.frame_from_world_snapshot(world_snapshot)
             materials = MappingProxyType(
                 {surface: self._catalog.profile(surface, name) for surface, name in self._active_materials.items()}
             )
-            return RenderSnapshot(
-                world=world_snapshot,
-                camera=frame,
-                lighting=self._lighting_def,
-                active_lighting=self._active_lighting,
-                wrist_light=world_snapshot.toolhead.light_on,
-                materials=materials,
-                distortion=self._distortion,
-            )
+            lighting = self._lighting_def
+            active_lighting = self._active_lighting
+            distortion = self._distortion
+        # ---------- 第二阶段：锁外解码任务卡像素（#960） ----------
+        card_textures = tuple(
+            self._card_textures.resolve(card.slot_index, card.image_bytes) for card in world_snapshot.task_cards
+        )
+        cleared_world = replace(
+            world_snapshot,
+            task_cards=tuple(replace(card, image_bytes=None) for card in world_snapshot.task_cards),
+        )
+        return RenderSnapshot(
+            world=cleared_world,
+            camera=frame,
+            lighting=lighting,
+            active_lighting=active_lighting,
+            wrist_light=world_snapshot.toolhead.light_on,
+            materials=materials,
+            distortion=distortion,
+            card_textures=tuple(sorted(card_textures, key=lambda texture: texture.slot_index)),
+        )

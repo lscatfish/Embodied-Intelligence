@@ -10,8 +10,12 @@ adapter）只消费该快照——渲染期间不持有可变世界引用（ADR 
   结构的面板视图载荷——序列化单一实现，无第二套几何/位姿组装）；
 - `CameraFrame`：一帧的相机参数（输出尺寸、内参、view matrix 及 native 所需
   eye/u/v/w 基向量——OptiX 光线生成的相机约定，PR-C 消费）；
+- `CardTextureSnapshot`（render/card_texture.py）：任务卡的规范化 sRGB RGB8
+  像素与像素指纹（渲染真值；原始上传字节不进快照）；
 - `RenderSnapshot`：world + camera + lighting + wrist_light + materials +
-  distortion 的冻结帧描述（光照/材质为完整定义直传，adapter 不再查表）。
+  distortion + card_textures 的冻结帧描述（光照/材质为完整定义直传，adapter
+  不再查表；任务卡内容只经 card_textures——world.task_cards[*].image_bytes
+  在快照组装完成时已清为 None，原始编码字节不构成第二条渲染路径，#960）。
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from simulator.world.spring import SUCTION_TIP_RADIUS
 
 if TYPE_CHECKING:  # 值对象只做类型标注，运行时零依赖（避免 mount→camera→snapshot 环）
     from simulator.config.mount import LightingDefinition
+    from simulator.render.card_texture import CardTextureSnapshot
     from simulator.render.materials import MaterialProfile
 
 
@@ -69,7 +74,13 @@ class TraySnapshot:
 
 @dataclass(frozen=True)
 class CardSnapshot:
-    """任务卡冻结读数：局部系位姿 + 基系坐标 + 卡面高度（字节图片不进快照）。"""
+    """任务卡冻结读数：局部系位姿 + 基系坐标 + 卡面高度 + 原始图片字节。
+
+    `image_bytes` 仅供 `SimWorld._assemble_render_snapshot()` 在世界锁内冻结
+    （同帧位姿与卡片内容同锁读取，#960）；`RenderState.snapshot()` 解码出
+    `card_textures` 后必须把它清回 None——最终交给 renderer 的快照不携带原始
+    编码字节。`as_view_dict()` 不序列化该字段（面板/出图视图本就不内嵌卡图）。
+    """
 
     slot_index: int
     x: float
@@ -79,6 +90,7 @@ class CardSnapshot:
     base_y: float
     base_yaw: float
     z: float
+    image_bytes: bytes | None = None
 
 
 @dataclass(frozen=True)
@@ -190,6 +202,8 @@ class WorldRenderSnapshot:
             },
             "task_cards": [
                 {
+                    # 卡片原始字节（image_bytes）不序列化进视图（#960：面板/出图
+                    # 视图不内嵌卡图；渲染内容走 RenderSnapshot.card_textures）
                     "slot_index": card.slot_index,
                     "x": card.x,
                     "y": card.y,
@@ -243,7 +257,9 @@ class RenderSnapshot:
 
     lighting 为完整光照定义（含 wrist 参数）、active_lighting 为当前环境档 id；
     wrist_light 为腕部光开关（真值 = world.toolhead.light_on，DO_00 协议为源）；
-    materials 为每个 surface 的完整已校验档案；distortion 为镜头畸变五系数。
+    materials 为每个 surface 的完整已校验档案；distortion 为镜头畸变五系数；
+    card_textures 为任务卡规范化纹理（按 slot_index 升序、槽位唯一，#960——
+    adapter 只从这里读卡片内容，不消费原始编码字节）。
     adapter（WebGL/OptiX）只消费本对象，不持有可变世界引用或各自状态副本。
     """
 
@@ -254,6 +270,12 @@ class RenderSnapshot:
     wrist_light: bool
     materials: Mapping[str, MaterialProfile]
     distortion: tuple[float, float, float, float, float]
+    card_textures: tuple[CardTextureSnapshot, ...] = ()
+
+    def __post_init__(self) -> None:
+        slots = [texture.slot_index for texture in self.card_textures]
+        if slots != sorted(slots) or len(set(slots)) != len(slots):
+            raise ValueError(f"card_textures 须按 slot_index 升序且槽位唯一: {slots}")
 
     def lighting_payload(self) -> dict:
         """出图光照载荷（active 预设完整定义 + 阴影/PT 参数；CapturePayload 消费）。"""
