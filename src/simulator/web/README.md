@@ -90,7 +90,7 @@ static/
     drag_select.js      # 裁判拖拽 + 点选 + 选择面板 + 随机/重置/任务卡上传 + 锁定键
     arm_panel.js        # 机械臂点动/直达/读位姿
     mount_panel.js      # 工具头安装参数调参
-    render_controls.js  # 灯光/材质下拉 change + 镜头畸变调参
+    render_controls.js  # 灯光/材质下拉 change + 镜头畸变调参 + OptiX 档位应用/保存/重置（#961）
     panel_actions.js    # 吸盘/扶正/yaw 步进 + 面板消息
     layout_panel.js     # 布局存档
   package.json          # {"type": "module"}：使 node 按 ES module 解析 panel_logic.js
@@ -175,7 +175,7 @@ static/
 - `web/routes/` — 路由子包（issue #868）：app.py 单工厂拆出的 6 域路由，每域一个
   `register_xxx_routes(router, ctx)`（ctx = app.py 组合根构造的 `PanelContext`）；
   端点归属：`scene.py`（视图/画面/裁判拖拽/随机重置/任务卡/场景锁，14 端点）、
-  `layouts.py`（布局存档，4 端点）、`render.py`（环境光档/表面材质/镜头畸变，8 端点）、
+  `layouts.py`（布局存档，4 端点）、`render.py`（环境光档/表面材质/镜头畸变/OptiX 档位，12 端点），
   `panel.py`（吸盘按钮/扶正/yaw 步进，5 端点）、`arm.py`（机械臂点动/直达，2 端点）、
   `mount.py`（工具头安装参数，4 端点）；HTTP 面与拆分前一字不差（既有测试零改动）。
 - `static/index.html` / `static/app.js` — 观察窗（轨道视角）、腕部相机画面
@@ -197,7 +197,14 @@ static/
   #795）**：五数值输入（k1/k2/p1/p2/k3，逐参数注释见 panel_logic.js
   `DISTORTION_PARAMS`，纯数值无硬边界）实时调畸变（POST `/api/camera/distortion`，
   改动即生效、不落盘），「保存到 simulator.yaml」/「重置为文件值」按钮显式持久化
-  与回读（save/reload 端点）。**点选 + 姿态人工干预
+  与回读（save/reload 端点）。**OptiX 渲染档区（#961 / ADR 0025 决策 8）**：
+原生 select 四档下拉 + 【应用】【保存】【重置】三命令（独立按操作回读
+GET/POST `/api/render/optix-profile`，不进 10Hz panel view 轮询）——「应用」只改
+运行态（候选 renderer prepare 就绪后帧边界换入，失败保留旧档），「保存」写
+simulator.yaml `render.optix.profile`，「重置」读文件值走同一热切路径；非 OptiX
+后端控件禁用（backend 运行期固定），切换期间禁用全部控件并显示状态，失败重新
+GET 权威状态；中文 label 纯逻辑在 panel_logic.js `OPTIX_PROFILE_LABELS` 等
+（full_resolution 固定「全分辨率」，node 单测覆盖）。**点选 + 姿态人工干预
   （issue #503）**：3D 观察窗单击方块/托盘板/任务卡（拖拽阈值内视为点选，位移 >
   阈值才走拖拽）选中对象，侧栏"选中对象"面板显示对象名，方块可【扶正】/【全部
   扶正】（【全部扶正】为一键把所有方块原地立正的全局操作，不依赖选中态；持有中

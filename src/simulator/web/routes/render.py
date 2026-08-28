@@ -1,26 +1,29 @@
-"""仿真 Web 面板渲染路由（issue #868；#923/ADR 0025 改造）：环境光档/表面材质/
-镜头畸变（8 端点）。
+"""仿真 Web 面板渲染路由（issue #868；#923/#961/ADR 0025 改造）：环境光档/
+表面材质/镜头畸变/OptiX 档位（12 端点）。
 
-全部端点读写共享 `ctx.render_state`（RenderState 唯一运行态，CAPTURE 与面板预览
-两个出图链路消费同一状态——「双 renderer 手工同步」已删，渲染器零状态）。光照
-定义（预设表/腕部光/阴影/PT 参数）唯一真相源在 simulator.yaml `lighting` 节；
-材质档案唯一数据源在 simulator_materials/（`MaterialCatalog` 完整校验，#923）。
+光照/材质/畸变端点读写共享 `ctx.render_state`（RenderState 唯一运行态，CAPTURE 与
+面板预览两个出图链路消费同一状态——「双 renderer 手工同步」已删，渲染器零状态）。
+OptiX 档位端点（#961）读写 `ctx.optix_profiles`（OptixProfileService）——档位切换
+是 CAPTURE adapter 实例级操作（候选 prepare → 帧边界换入），不走 RenderState；
+阻塞段（native 构造/prepare/close）一律 `asyncio.to_thread` 下放线程池，不在事件
+循环执行。HTTP 语义：未知档 422（白名单在路由分流）；非 OptiX 后端/切换中/服务
+未就绪 = SimulatorError → 409（全局 handler 之外的显式 409，与端点语义一致）。
 
-HTTP 路径与请求字段保持不变（#923 验收口径）；语义变化一处：环境光档未知 id 从
-「下次 JS 出图失败」前移为 POST 当场 422（Python 持有完整预设表后可校验）。
 `save_camera_distortion`/`load_camera_distortion` 经 `web.app` 模块属性在调用时
 解析（测试 monkeypatch 目标，见 tests/simulator/test_panel_distortion.py）。
 """
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import asdict
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 import simulator.web.app as _app
-from simulator.config.mount import MATERIAL_SURFACES
+from simulator.config.mount import MATERIAL_SURFACES, OPTIX_PROFILES
 from simulator.world.errors import SimulatorError
 
 if TYPE_CHECKING:
@@ -65,8 +68,18 @@ class _DistortionRequest(BaseModel):
     k3: float
 
 
+class _OptixProfileRequest(BaseModel):
+    """OptiX 档位应用请求（#961）：profile = 四档白名单命名档。
+
+    非字符串/缺字段由 pydantic 422 拒绝；未知档名在本端点显式 422（白名单与
+    config.mount OPTIX_PROFILES 同源；service 层再校验一遍作直接调用防线）。
+    """
+
+    profile: str
+
+
 def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
-    """注册渲染域 8 端点（环境光档/表面材质/镜头畸变）。
+    """注册渲染域 12 端点（环境光档/表面材质/镜头畸变/OptiX 档位）。
 
     环境光档语义：光照定义唯一真相源在 simulator.yaml `lighting` 节（经
     RenderState 持有）；POST 只改运行态环境层（set_lighting → RenderState，实际
@@ -182,3 +195,52 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
         """
         ctx.render_state.set_distortion(_app.load_camera_distortion())
         return ctx.render_state.view().distortion_payload()
+
+    # ---------- OptiX 档位（#961 / ADR 0025 决策 8：运行时档位热切） ----------
+
+    @router.get("/api/render/optix-profile")
+    async def get_optix_profile() -> dict:
+        """当前 OptiX 档位状态（active=运行态、saved=simulator.yaml 真值、
+        switching=切档任务在途）。backend 非 OptiX 时 available=False 其余字段
+        仍完整返回（前端禁用控件但能显示档位清单与文件值）。
+        """
+        return asdict(ctx.optix_profiles.view())
+
+    @router.post("/api/render/optix-profile")
+    async def apply_optix_profile(body: _OptixProfileRequest) -> dict:
+        """应用档位（只改运行态）：候选 renderer 构造+prepare+纹理同步+预热在
+        线程池完成后帧边界换入（CaptureService.replace_renderer）；失败保留旧档
+        原错抛出。未知档 422；非 OptiX 后端/切换中 409。阻塞段全部 to_thread
+        ——native 构造/prepare/close 绝不在事件循环执行。
+        """
+        if body.profile not in OPTIX_PROFILES:
+            raise HTTPException(
+                status_code=422, detail=f"未知 OptiX 渲染档: {body.profile}（合法：{list(OPTIX_PROFILES)}）"
+            )
+        try:
+            view = await asyncio.to_thread(ctx.optix_profiles.apply, body.profile)
+        except SimulatorError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return asdict(view)
+
+    @router.post("/api/render/optix-profile/save")
+    async def save_optix_profile() -> dict:
+        """保存当前 active 档到 simulator.yaml render.optix.profile（ruamel
+        round-trip 保留注释/其他键）。非 OptiX 后端/切换中 409。
+        """
+        try:
+            view = await asyncio.to_thread(ctx.optix_profiles.save)
+        except SimulatorError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return asdict(view)
+
+    @router.post("/api/render/optix-profile/reload")
+    async def reload_optix_profile() -> dict:
+        """重置为文件值：读 simulator.yaml 档位并走与 apply 相同的热切路径
+        （切换失败 active 保持，不能只改回显）。非 OptiX 后端/切换中 409。
+        """
+        try:
+            view = await asyncio.to_thread(ctx.optix_profiles.reload)
+        except SimulatorError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return asdict(view)

@@ -1,21 +1,26 @@
-// render_controls —— 灯光/材质下拉 change + 镜头畸变调参控制器（issue #872，原
-// app.js「环境光档」「表面材质」「镜头畸变调参」三分区）。下拉切换 → POST 写服务端
-// RenderState 唯一运行态（#923：CAPTURE 与面板预览两个出图链路共享）→ 立即 pollView
-// 拉回完整定义并应用面板场景（光照/材质的完整定义只在服务端，POST 响应只有档名——
-// 视图载荷才带完整定义）；畸变五数值输入改动即生效 + 保存/重置。载荷组装在
-// panel_logic 纯逻辑（lightingRequest/materialRequest/DISTORTION_PARAMS/
-// distortionRequest/flattenDistortionResponse，node 单测覆盖）。下拉构建/同步与
-// postJson/pollView 在 observers（buildLightingSelect/fetchMaterials/sync* 属「视图 →
-// 面板 UI 更新」域，本件只负责用户 change 交互）。模块级调参状态（distortionValues/
-// distortionNumbers）留在本件，不进 PanelState。
+// render_controls —— 灯光/材质下拉 change + 镜头畸变调参 + OptiX 档位控制器
+// （issue #872，原 app.js「环境光档」「表面材质」「镜头畸变调参」三分区；#961
+// 增 OptiX 渲染档区）。灯光/材质下拉切换 → POST 写服务端 RenderState 唯一运行态
+// （#923：CAPTURE 与面板预览两个出图链路共享）→ 立即 pollView 拉回完整定义并
+// 应用面板场景（光照/材质的完整定义只在服务端，POST 响应只有档名——视图载荷才
+// 带完整定义）；畸变五数值输入改动即生效 + 保存/重置。载荷组装在 panel_logic
+// 纯逻辑（lightingRequest/materialRequest/DISTORTION_PARAMS/distortionRequest/
+// flattenDistortionResponse/optixProfileOptions/optixProfileRequest/
+// flattenOptixProfileResponse，node 单测覆盖）。下拉构建/同步与 postJson/pollView
+// 在 observers（buildLightingSelect/fetchMaterials/sync* 属「视图 → 面板 UI 更新」
+// 域，本件只负责用户 change 交互）。模块级调参状态（distortionValues/
+// distortionNumbers/optix 状态）留在本件，不进 PanelState。
 
 import { postJson, pollView, syncLightingSelect, syncMaterialSelect } from "./observers.js";
 import {
   DISTORTION_PARAMS,
   distortionRequest,
   flattenDistortionResponse,
+  flattenOptixProfileResponse,
   lightingRequest,
   materialRequest,
+  optixProfileOptions,
+  optixProfileRequest,
 } from "../panel_logic.js";
 
 let state = null; // PanelState（app.js 创建，init 注入：currentLighting/currentMaterials）
@@ -136,6 +141,80 @@ function bindDistortionSaveReload() {
   });
 }
 
+// ---------- OptiX 渲染档（#961 / ADR 0025 决策 8） ----------
+// 独立按操作回读（不进 10Hz /api/panel/view——低频控制状态不污染世界视图）：
+// 初始化 GET 状态；非 OptiX 后端（available=false）select/按钮禁用；切换期间禁用
+// 全部控件并显示状态；成功同时回显 active/saved；失败重新 GET 权威状态。
+const optixSelect = () => document.getElementById("optixProfileSelect");
+
+function optixStatus(text) {
+  document.getElementById("optixProfileStatus").textContent = text ?? "";
+}
+
+function labelOf(id) {
+  const hit = optixProfileOptions([id])[0];
+  return hit ? hit.label : id;
+}
+
+function applyOptixView(view, note) {
+  const select = optixSelect();
+  if (select.options.length !== view.profiles.length) {
+    select.innerHTML = "";
+    for (const option of optixProfileOptions(view.profiles)) {
+      const element = document.createElement("option");
+      element.value = option.value;
+      element.textContent = option.label;
+      select.appendChild(element);
+    }
+  }
+  if (view.active) select.value = view.active;
+  const disabled = !view.available || view.switching;
+  select.disabled = disabled;
+  for (const id of ["optixProfileApplyBtn", "optixProfileSaveBtn", "optixProfileReloadBtn"]) {
+    document.getElementById(id).disabled = disabled;
+  }
+  if (!view.available) {
+    optixStatus("CAPTURE 非 OptiX 后端，档位切换不可用（backend 运行期固定，改 simulator.yaml 重启生效）");
+    return;
+  }
+  const parts = [`运行 ${labelOf(view.active)}`, `文件 ${labelOf(view.saved)}`];
+  optixStatus([note, parts.join(" · ")].filter(Boolean).join(" — "));
+}
+
+async function fetchOptixProfile(note) {
+  const data = await fetch("/api/render/optix-profile").then((r) => r.json());
+  applyOptixView(flattenOptixProfileResponse(data), note);
+}
+
+async function runOptixAction(path, body, successNote) {
+  optixStatus("切换中…");
+  for (const id of ["optixProfileApplyBtn", "optixProfileSaveBtn", "optixProfileReloadBtn"]) {
+    document.getElementById(id).disabled = true;
+  }
+  optixSelect().disabled = true;
+  try {
+    const data = await postJson(path, body);
+    applyOptixView(flattenOptixProfileResponse(data), successNote);
+  } catch (error) {
+    console.error(error);
+    await fetchOptixProfile(); // 失败重新 GET 权威状态（旧 active 与真实 saved）
+    optixStatus(error.message);
+  }
+}
+
+function bindOptixProfileControls() {
+  document.getElementById("optixProfileApplyBtn").addEventListener("click", () => {
+    const profile = optixSelect().value;
+    if (profile) runOptixAction("/api/render/optix-profile", optixProfileRequest(profile), "已应用");
+  });
+  document.getElementById("optixProfileSaveBtn").addEventListener("click", () => {
+    runOptixAction("/api/render/optix-profile/save", {}, "已保存到 simulator.yaml");
+  });
+  document.getElementById("optixProfileReloadBtn").addEventListener("click", () => {
+    runOptixAction("/api/render/optix-profile/reload", {}, "已重置为文件值");
+  });
+}
+
 export function init(panelState, deps) {
   state = panelState;
   bindLightingChange();
@@ -143,4 +222,6 @@ export function init(panelState, deps) {
   buildDistortionPanel(); // 镜头畸变调参（#795）：先建行，再回读运行态系数
   fetchDistortion().catch((error) => console.error("镜头畸变系数回读失败", error));
   bindDistortionSaveReload();
+  bindOptixProfileControls(); // OptiX 档位（#961）：先绑控件，再回读权威状态
+  fetchOptixProfile().catch((error) => console.error("OptiX 档位状态回读失败", error));
 }
