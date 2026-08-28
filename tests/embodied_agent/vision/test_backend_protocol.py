@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """ticket-01: 依赖 + 配置 + DetectBackend Protocol 骨架。"""
 
 from __future__ import annotations

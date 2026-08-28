@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """异步重连的指数退避助手（issue #376/#420）。
 
 语音侧两处 WS 重连循环（SpeechClient 控制通道、EAI_BOX 日志推送 sink）共用一个

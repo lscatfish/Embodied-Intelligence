@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板渲染路由（issue #868；#923/#961/ADR 0025 改造）：环境光档/
 表面材质/镜头畸变/OptiX 档位（12 端点）。
 

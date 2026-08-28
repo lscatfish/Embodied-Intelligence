@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真视觉 TCP 服务端（issue #406，CRLF 分隔 ASCII，一问一答）。
 
 与 src/embodied_agent/vision/vm/client.py 的 VmClient 全协议兼容（TcpLineClient

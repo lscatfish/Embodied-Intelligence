@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // 表面材质前端纯逻辑单测（issue #742 / #752 PR-3；#923 完整档案 Python 推入）：
 // node 内置 test runner。
 //

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/textures/steel.js —— 喷漆钢板程序纹理（桌面 painted_steel 档）。
 //
 // 真机工作台是灰绿色喷漆钢板（反伽马参照图边缘可见）：漆面特征 = 橘皮纹

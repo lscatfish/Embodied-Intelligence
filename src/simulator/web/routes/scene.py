@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板场景路由（issue #868）：视图/画面/裁判拖拽/随机重置/任务卡/场景锁（14 端点）。
 
 自 `web/app.py` 单工厂纯搬迁（#868）：`_view()` 闭包 → `PanelContext.view()`，

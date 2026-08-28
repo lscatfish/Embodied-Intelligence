@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """通用步骤载荷校验（issue #704 子项 2）：畸形载荷 400 而非 500 的类型层单源。
 
 四会话（homography/plane/verticality/placement）的 step prepare/confirm 端点共用

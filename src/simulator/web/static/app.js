@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // 仿真 Web 面板前端（issue #407 / #482 / #487 / #752 / #872）：three.js 3D 观察窗 +
 // 腕部相机 + 裁判模式。无构建原生 ES module；three.js 由 importmap 指向本地 vendor。
 //

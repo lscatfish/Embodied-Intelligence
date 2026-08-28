@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """VmClient ↔ vm_smoke_server 集成测试（协议 V2.0 全链路，无需真机）。
 
 覆盖：裸颜色检测（多点/零结果）、中文颜色、CAPTURE 拍照取新图、FAILED 报错。
@@ -14,8 +15,8 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
-from embodied_agent.vision.protocol import VmProtocolError
 from embodied_agent.vision.vm.client import VmClient
+from embodied_agent.vision.vm.protocol import VmProtocolError
 
 _spec = importlib.util.spec_from_file_location(
     "vm_smoke_main", Path(__file__).resolve().parents[4] / "tools" / "vm_smoke_server" / "main.py"

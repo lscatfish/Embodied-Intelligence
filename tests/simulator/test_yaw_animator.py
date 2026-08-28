@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """旋转步进动画执行器直测（issue #553 / spec #561）。
 
 不经过 HTTP：直接构造 YawAnimator 驱动世界，验证动画语义——分步推进终态与原子

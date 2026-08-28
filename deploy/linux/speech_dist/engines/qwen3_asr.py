@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Qwen3-ASR engine via sherpa-onnx, adapted from aubo_dev."""
 
 from __future__ import annotations

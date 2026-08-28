@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """检测器 profile 模式：标定档案（HSV 范围并集 + 面积窗口）驱动检测；缺省行为不变。"""
 
 from __future__ import annotations

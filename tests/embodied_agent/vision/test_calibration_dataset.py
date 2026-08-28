@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """issue #127/#128 回归：calibration_20260731 真机标定测试集重放验证。
 
 用 labels.json 的标注点对重放 HomographyModel.calibrate，结果应对得上当时 finish

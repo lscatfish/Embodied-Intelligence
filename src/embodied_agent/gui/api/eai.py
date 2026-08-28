@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """EAI_BOX 配置、部署与主机网络 REST adapter。
 
 部署目标（package）：bridge（音频桥，PC 端推理时盒子跑它）或 speech（盒子端推理包，
@@ -148,24 +149,24 @@ def create_eai_router(gui: GuiServer, *, ssh: Callable[..., Awaitable[tuple[bool
 
     @router.get("/eai_box/env")
     async def eai_box_env():
-        return {"ok": True, "data": env_file.read_bridge_env()}
+        return {"ok": True, "data": env_file.BRIDGE_ENV.read()}
 
     @router.post("/eai_box/env")
     async def eai_box_env_update(req: EaiBoxEnvUpdateRequest):
         try:
-            env_file.update_bridge_env(req.data)
+            env_file.BRIDGE_ENV.update(req.data)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True}
 
     @router.get("/eai_box/speech_env")
     async def eai_box_speech_env():
-        return {"ok": True, "data": box_env.read_speech_box_env()}
+        return {"ok": True, "data": box_env.SPEECH_BOX_ENV.read()}
 
     @router.post("/eai_box/speech_env")
     async def eai_box_speech_env_update(req: EaiBoxEnvUpdateRequest):
         try:
-            box_env.update_speech_box_env(req.data)
+            box_env.SPEECH_BOX_ENV.update(req.data)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True}

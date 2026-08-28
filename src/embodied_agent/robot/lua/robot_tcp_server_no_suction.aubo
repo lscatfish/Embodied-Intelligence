@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Command-response robot script (robot as TCP SERVER) for AUBO PE V4.x.
 -- Build with input validation, motion-arrival confirmation, and suction fixes.
 -- TCP framing, command formats, and reconnect logic remain unchanged.

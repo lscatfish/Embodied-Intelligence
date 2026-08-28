@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """simulator/world/coords.py — 工作台局部系 ↔ 基坐标系纯坐标变换（单一实现）。
 
 坐标约定见 docs/design/coordinate-system.md：工作台位姿（wx, wy, wyaw）在基坐标系，

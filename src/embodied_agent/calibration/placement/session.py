@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置校正会话服务：自动抓放、人工六自由度点动、安全确认与样本管理。
 
 序列引擎形态（issue #672 期 3 PR-C）：流程 = 显式动作序列 ``PLACEMENT_SEQUENCE``

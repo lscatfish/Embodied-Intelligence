@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """本地 PC 语音服务生命周期管理。
 
 提供 start/stop/status，让 Agent/Web GUI 可以控制 `embodied-agent speech pc`。
@@ -14,8 +15,8 @@ from pathlib import Path
 
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.ops.eai_deploy import find_uv, port_open, spawn_with_file_log, tail_file
+from embodied_agent.speech.client.health_probe import WORDING_LOCAL_SERVICE, probe_speech_health_sync
 from embodied_agent.speech.config import SpeechConfig
-from embodied_agent.speech.health_probe import WORDING_LOCAL_SERVICE, probe_speech_health_sync
 
 _log = logging.getLogger(__name__)
 

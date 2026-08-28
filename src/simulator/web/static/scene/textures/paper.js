@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/textures/paper.js —— 纸张程序纹理（白纸铺面 / 托盘 A4 纸共用族）。
 //
 // 对照真机反伽马参照图（data/benchmark_photos/degamma/ 00_20260801114212066）的

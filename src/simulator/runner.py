@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真三件套一键启动编排（issue #408；#923/ADR 0025 渲染装配改造）。
 
 `run_sim` 构造同一个 SimWorld 实例（`default_world(seed)`），共享注入到三件套，

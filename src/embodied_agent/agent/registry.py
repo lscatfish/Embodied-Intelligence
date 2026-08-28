@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务注册表（issue #398）：任务定义的唯一登记表。
 
 加新任务的仪式收敛为：写任务类（继承 BaseTask、设 name）+ AgentState 加枚举值 +

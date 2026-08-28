@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """标定会话共享 I/O 替身（issue #682）：HomographySweep 与 PlaneCalibration 会话测试共用。
 
 test_homography_sweep.py 与 test_plane_session.py 原各自复刻的会话装配替身

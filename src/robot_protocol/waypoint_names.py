@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """生产航点名常量（单一事实来源，issue #578/#618，下沉见 issue #679）。
 
 `SOURCE_AREA_OBS`/`TARGET_AREA_OBS` 因 calibration 侧 4 处消费构成

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """配置事务管家（issue #309）：.env 更新的唯一入口。
 
 铁律链：收 patch → pydantic 整候选验证（未知字段/非法值整批拒绝）→ 类型安全 diff →

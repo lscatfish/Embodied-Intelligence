@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """渲染入口抽象与照片命名（issue #404 / #752；#923 / ADR 0025 改接口）。
 
 `SceneRenderer` 是 CAPTURE 渲染 seam（ADR 0025 决策 1）：OptiX 与 WebGL 是两个

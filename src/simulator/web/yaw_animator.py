@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """旋转步进动画执行器（issue #553 / spec #561，面板观感服务对象）。
 
 把一次 yaw 步进（±5°/±45°，SimWorld.rotate_yaw 的原子语义）拆成若干小步、按

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """台面对象英文缝键公式：kind 前缀表 + 键生产与反向解析（issue #678）。
 
 "T_RED" 式英文缝键是建图内存键与 constellation/补偿路由/样本落盘的跨层契约

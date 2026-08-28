@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/materials.js —— 表面材质应用（issue #742 / #752 PR-3；#923 改为消费
 // Python 推入的已校验档案）。
 //

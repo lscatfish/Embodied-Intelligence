@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """统一运动控制互斥器（issue #667 期 4，4c 终态）。
 
 `MotionControlHub` 是机械臂运动下发权的唯一裁决者：同一时刻仅一个模块 ID

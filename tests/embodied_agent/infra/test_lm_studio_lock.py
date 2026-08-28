@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """LM Studio 跨 worker 互斥锁单测（issue #365）：互斥、stale 自愈、离线零成本。
 
 锁本体在 `tests/conftest.py`（`_lm_studio_lock` / `lm_studio_online` fixture），

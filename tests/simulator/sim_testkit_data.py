@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """simulator 测试数据单一事实来源（#576 手法，issue #607）。
 
 仿真世界无航点概念：下列航点名是 building 侧 embodied_agent.robot.waypoint

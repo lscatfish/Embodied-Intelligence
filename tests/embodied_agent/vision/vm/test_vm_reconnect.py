@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """VmClient 断线重连测试（使用现有 vm_smoke_server 基础设施）。"""
 
 from __future__ import annotations

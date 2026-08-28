@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """批次③：点位统一路由测试——zones label 从 note、点位改名、detect 新入参与兼容、错误三分。
 
 （#590 用途层退役：layer 参数已从 detect 路由移除，相关用例删除。）

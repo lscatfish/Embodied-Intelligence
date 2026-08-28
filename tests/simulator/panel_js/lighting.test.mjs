@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // 环境光档前端纯逻辑单测（#795 双光源模型；原 #752 PR-2 / #747 整档光影模式拆分）：
 // node 内置 test runner。
 //

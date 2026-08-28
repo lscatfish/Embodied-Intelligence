@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """confirm_placed 空检出双帧确认回归（issue #193）。
 
 放置确认与托盘检测共用的检测器不稳健：单帧漏检会把"放置失败"误判为成功

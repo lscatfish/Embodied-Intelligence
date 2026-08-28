@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Speech subsystem configuration."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/card_texture.js —— 任务卡贴图（#960 任务卡像素契约的 JS 侧消费端）。
 //
 // 两条职责严格分开：

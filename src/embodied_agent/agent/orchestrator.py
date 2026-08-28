@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Agent 主控状态机。
 
 职责边界（刻意做薄）：

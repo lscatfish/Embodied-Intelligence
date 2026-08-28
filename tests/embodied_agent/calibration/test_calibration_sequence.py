@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """标定动作序列引擎单测（issue #672 期 3 PR-A）。
 
 引擎无替身直接构造（L1 无 I/O）：fake 步骤只声明 done 语义与 ctx 显式字段读写，

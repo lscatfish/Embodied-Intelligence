@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """HTTP 语音服务端点值对象（issue #410）：8765 端口与 PC 地址的一处权威定义。
 
 只统一「HTTP 语音服务端点」一个概念：`port` / `pc_url` / `box_url(ip)`。

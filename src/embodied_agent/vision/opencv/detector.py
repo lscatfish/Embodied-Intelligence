@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """HSV 颜色块检测管线。对 6 种颜色使用完全相同的逻辑，仅阈值不同。"""
 
 from __future__ import annotations

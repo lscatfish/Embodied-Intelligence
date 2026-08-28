@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Web 运行时退出顺序回归测试。"""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真三件套一键启动入口（issue #408 / #449）：独立命令 `embodied-sim`。
 
 从 `embodied_agent/cli.py` 的 sim 子命令平移而来（issue #449：sim 不再寄生在

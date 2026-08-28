@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/lights.js —— 双光源模型：环境光预设 × 腕部光（issue #795；原 #747 整档
 // 光影模式拆分；#923 参数定义改由 Python 推入）。
 //

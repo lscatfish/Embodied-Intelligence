@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """补偿会话测试共享装配（issue #783 拆三块收敛）：会话服务装配与闭环接线的单一事实来源。
 
 test_compensation_session（会话行为）与 test_compensation_centering（归中集成）共用；
@@ -26,7 +27,7 @@ from step_testkit import (  # noqa: E402
 from embodied_agent.calibration.compensation.session import PlacementCompensationService  # noqa: E402
 from embodied_agent.calibration.compensation.store import PlacementCompensationStore  # noqa: E402
 from embodied_agent.camera.store import CameraModelStore  # noqa: E402
-from embodied_agent.robot.placement_composition import PlacementCorrectionStack  # noqa: E402
+from embodied_agent.robot.placement.composition import PlacementCorrectionStack  # noqa: E402
 
 
 def _camera_store(tmp_path) -> CameraModelStore:

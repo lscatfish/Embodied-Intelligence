@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """pytest 全局夹具：测试基础设施的唯一共享层（按域的用例放各子目录）。"""
 
 from __future__ import annotations

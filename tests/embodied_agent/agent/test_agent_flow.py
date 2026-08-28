@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Agent 流程测试：orchestrator + 任务对象 + 服务对象（全 mock，无硬件）。
 
 任务一 happy path 与「唤醒→ASR→意图→执行→完成」事件链已由 L2 联动测试覆盖
@@ -22,7 +23,7 @@ from embodied_agent.agent.evidence import EvidenceStore
 from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import AssemblyTaskRunner, SceneRecognitionTask
-from embodied_agent.agent.tasks.assembly_step import AssemblyStepExecutor
+from embodied_agent.agent.tasks.assembly.step import AssemblyStepExecutor
 from embodied_agent.agent.tasks.observation_stations import ObservationStationStore
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyTask
@@ -31,7 +32,7 @@ from embodied_agent.motion.configuration import MotionActionId, MotionConfigurat
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
-from embodied_agent.speech.announcer import Announcer
+from embodied_agent.speech.client.announcer import Announcer
 from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm.adapter import VmDetectAdapter

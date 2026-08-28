@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务二观测站位 REST adapter（issue #550）：站位清单进前端。
 
 站位配置 = 2 个主观察位各挂 0~N 个子观察点；子点位是 waypoints.json 里的点位，

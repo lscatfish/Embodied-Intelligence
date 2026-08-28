@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """拍摄路径换序（issue #188）：单步循环"先托盘后物块" + 已在观察位则跳过 goto。
 
 换序动机：复测后臂停在 target 侧，旧序下一步长途回 source 拍照再去 target，每步多一次
@@ -12,11 +13,11 @@ from pathlib import Path
 
 import pytest
 
-from embodied_agent.agent.tasks.assembly_step import (
+from embodied_agent.agent.tasks.assembly.step import (
     OBS_SKIP_TOLERANCE_M,
     AssemblyStepFailure,
 )
-from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
+from embodied_agent.agent.tasks.assembly.task import AssemblyTaskRunner
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
 from embodied_agent.motion.flows.task2 import Task2Motion

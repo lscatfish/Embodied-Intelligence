@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """相机模型标定前端契约（issue #276 取消 / #668 jog / #672 期 3 通用序列步骤端点）。"""
 
 from __future__ import annotations

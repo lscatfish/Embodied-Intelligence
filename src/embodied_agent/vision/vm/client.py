@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """VisionMaster TCP 客户端（asyncio 原生）。纯连接层，协议解析交给 VmProtocol 策略。
 
 职责：连接管理 + 发命令 + 收原始字符串。
@@ -13,7 +14,7 @@ from pathlib import Path
 from embodied_agent.logging_utils import logged
 from embodied_agent.net.tcp_line_client import TcpLineClient
 from embodied_agent.vision.models import DetectResult
-from embodied_agent.vision.protocol import VmProtocol, VmProtocolV2
+from embodied_agent.vision.vm.protocol import VmProtocol, VmProtocolV2
 from robot_protocol.colors import to_en
 
 

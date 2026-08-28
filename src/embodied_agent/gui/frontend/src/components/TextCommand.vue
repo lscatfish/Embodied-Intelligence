@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 <template>
   <div class="panel">
     <h3>{{ $t('textCommand.title') }}</h3>

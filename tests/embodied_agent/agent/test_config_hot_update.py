@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """配置热更新测试：Web 保存配置 → 服务对象运行时内存同步（不重启进程）。"""
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from embodied_agent.agent.tasks.observation_stations import ObservationStationSt
 from embodied_agent.ai.client import AIClient
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
-from embodied_agent.speech.client import SpeechClient
+from embodied_agent.speech.client.client import SpeechClient
 from embodied_agent.vision.vm.client import VmClient
 
 
@@ -149,7 +150,7 @@ class TestSpeechClientApplyConfig:
     async def test_url_change_triggers_reconnect(self, tmp_path):
         speech = SpeechClient(base_url="http://127.0.0.1:8765", assets_dir=str(tmp_path))
         old_ws = _StickyWS()
-        with patch("embodied_agent.speech.client.websockets.connect", AsyncMock(return_value=old_ws)):
+        with patch("embodied_agent.speech.client.client.websockets.connect", AsyncMock(return_value=old_ws)):
             ok = await speech.connect_once()
         assert ok is True
         assert speech.ws is old_ws  # 旧连接已建立
@@ -165,7 +166,7 @@ class TestSpeechClientApplyConfig:
     async def test_same_url_noop(self, tmp_path):
         speech = SpeechClient(base_url="http://127.0.0.1:8765", assets_dir=str(tmp_path))
         old_ws = _StickyWS()
-        with patch("embodied_agent.speech.client.websockets.connect", AsyncMock(return_value=old_ws)):
+        with patch("embodied_agent.speech.client.client.websockets.connect", AsyncMock(return_value=old_ws)):
             ok = await speech.connect_once()
         assert ok is True
         assert speech.ws is old_ws

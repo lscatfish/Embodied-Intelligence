@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """板位姿跟随（issue #273，ADR 0011）：三信号触发 → 全板观测 → 跟随/中止 + 失败不毒化。
 
 覆盖：位置偏离/框角跳变/同色歧义三触发器；constellation 一致跟随（先验+补偿同步）；
@@ -12,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from embodied_agent.agent.tasks.assembly_step import AssemblyStepFailure
-from embodied_agent.agent.tasks.assembly_task import AssemblyTaskRunner
+from embodied_agent.agent.tasks.assembly.step import AssemblyStepFailure
+from embodied_agent.agent.tasks.assembly.task import AssemblyTaskRunner
 from embodied_agent.agent.workspace import AssemblyWorkspace, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.models import BlockObject, TrayObject

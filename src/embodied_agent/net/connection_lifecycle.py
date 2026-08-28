@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """连接生命周期值对象：TcpLineClient 连接状态的唯一存放处（纯状态，无 I/O）。
 
 原散落在客户端上的 7+ 个字段（冷却时间戳 / 单飞标志 / 在途建连任务 / 连接代次 /

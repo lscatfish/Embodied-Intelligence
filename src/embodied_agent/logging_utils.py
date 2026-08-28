@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """统一日志抽象：LogSink 契约 + get_logger 零样板 + @logged 方法级装饰器。
 
 分层：

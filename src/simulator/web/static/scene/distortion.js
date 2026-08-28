@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/distortion.js —— 镜头畸变 GLSL 后处理（issue #795）。
 //
 // 真机 VM 出图 = 镜头原始出图（带畸变，若镜头有），视觉后端检测前去畸变

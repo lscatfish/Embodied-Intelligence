@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """tests/embodied_agent/speech 共享 fixture：dummy 模型文件与 4 引擎 mock 块（消除多文件重复样板）。"""
 
 from __future__ import annotations
@@ -38,9 +39,9 @@ def engine_env():
     bus = MagicMock()
     bus.publish = AsyncMock()
     with (
-        patch("embodied_agent.speech.pc_service.create_wake_word_engine", return_value=mocks["wake"]),
-        patch("embodied_agent.speech.pc_service.Qwen3ASR", return_value=mocks["asr"]),
-        patch("embodied_agent.speech.pc_service.PiperTTS", return_value=mocks["tts"]),
-        patch("embodied_agent.speech.pc_service.RealtimeSession", return_value=mocks["session"]),
+        patch("embodied_agent.speech.pc.pc_service.create_wake_word_engine", return_value=mocks["wake"]),
+        patch("embodied_agent.speech.pc.pc_service.Qwen3ASR", return_value=mocks["asr"]),
+        patch("embodied_agent.speech.pc.pc_service.PiperTTS", return_value=mocks["tts"]),
+        patch("embodied_agent.speech.pc.pc_service.RealtimeSession", return_value=mocks["session"]),
     ):
         yield mocks, bus

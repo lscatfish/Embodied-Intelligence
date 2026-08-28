@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """sherpa-onnx KWS 唤醒引擎：中文关键词检测（WenetSpeech zipformer，拼音建模）。
 
 接口与 WakeWordEngine 完全一致；纯 CPU 流式推理，无会话/流模型阻塞问题。

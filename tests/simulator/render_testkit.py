@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """simulator 渲染测试共享基建（tests/AGENTS.md「共享替身收敛 testkit」）。
 
 - `make_capture_service()`：CAPTURE 出图服务工厂——复用生产 `CaptureService` 与

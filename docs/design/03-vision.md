@@ -87,7 +87,7 @@ VM 命令只接受六种大写颜色。`to_en` 未知颜色会原样转大写，
 
 ## TCP 协议（V2.0）
 
-权威说明见 `docs/VisionMaster_TCP视觉接口协议.md`。当前代码实现为 `src/embodied_agent/vision/protocol.py` 中的 `VmProtocolV2`。
+权威说明见 `docs/VisionMaster_TCP视觉接口协议.md`。当前代码实现为 `src/embodied_agent/vision/vm/protocol.py` 中的 `VmProtocolV2`。
 
 ### 检测命令
 

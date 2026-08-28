@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Review 修复：标定真实检测 + async to_thread + 全局相机模型位移吸收接入（#590）。
 
 旧「拍照位姿位移需超闸拦截 / z 取层 anchor_z / ΔZ 5mm 闸」语义随单层体系退役：

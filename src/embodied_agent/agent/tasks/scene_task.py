@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务一：场景识别。"""
 
 from __future__ import annotations

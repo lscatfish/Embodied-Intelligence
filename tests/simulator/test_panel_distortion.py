@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板镜头畸变端点测试（#795；#923 状态收口改造）。
 
 FastAPI TestClient 直测 create_panel_app：GET/POST /api/camera/distortion +

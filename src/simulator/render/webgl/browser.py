@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """常驻 headless Edge（playwright channel="msedge"）出图浏览器（issue #752）。
 
 同步 playwright API 不能与 asyncio 事件循环同线程 → 本类用**专属工作线程**持有

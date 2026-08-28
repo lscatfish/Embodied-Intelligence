@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """serve 命令自动打开浏览器相关测试。"""
 
 from __future__ import annotations

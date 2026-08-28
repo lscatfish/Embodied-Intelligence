@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """语音客户端共享替身（issue #682）：Announcer 单测 / agent 流程 / step 装配 / 回放栈共用。
 
 原四处 mock 变体收敛为单一 FakeSpeechClient（以 test_announcer 现实现为基底扩展）：

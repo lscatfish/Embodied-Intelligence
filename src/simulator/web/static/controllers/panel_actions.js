@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // panel_actions —— 吸盘按钮 + 姿态人工干预控制器（issue #872，原 app.js「吸盘按钮 +
 // 姿态人工干预」分区）。返回体为 {ok, reason?, ...} 结构化载荷（非视图载荷）：成功 →
 // 拉最新视图（状态栏吸盘持有文本 / 泵工作音与按钮变色由视图 pump_on 泵态驱动）；失败

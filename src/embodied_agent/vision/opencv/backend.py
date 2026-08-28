@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """OpenCVDetectBackend：组合 detector + 全局相机模型快照 + 图像读取。
 
 解算内核（issue #590）：全局相机模型一次标定、全场共用——每个检测到的

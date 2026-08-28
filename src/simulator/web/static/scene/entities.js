@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/entities.js —— 场景实体构建（由 panel_view geometry 建网格，现 app.js
 // buildScene 逻辑迁入，issue #752）。面板页与出图页共用同一实体构建；六色 RGB
 // 常量在此为 JS 场景侧**单一颜色源**——原 renderer.py 六色 BGR 常量随 PinholeRenderer

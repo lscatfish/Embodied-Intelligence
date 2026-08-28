@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """机器人点位管理。持久化到 runtime_config/waypoints.json（路径由 AppConfig.waypoint_file 决定）。"""
 
 from __future__ import annotations

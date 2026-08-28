@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """GUI REST API 路由测试（/api/status、/api/config、点位 CRUD、/api/text_command）。"""
 
 from __future__ import annotations
@@ -242,7 +243,7 @@ class TestObservationStations:
     def test_stations_derivation_from_real_store(self, client, gui):
         """真实 ObservationStationStore.stations() 的非空派生（user story 13）：主位在前、
         子点位按配置序，calibration_owner/detects 从所属区主观察位派生（评审发现 4）。"""
-        from embodied_agent.agent.tasks.assembly_position_prior import MappingStation
+        from embodied_agent.agent.tasks.assembly.prior import MappingStation
 
         client.post("/api/observation-stations/sub", json=sub_station("source"))
         client.post("/api/observation-stations/sub", json=sub_station("source"))

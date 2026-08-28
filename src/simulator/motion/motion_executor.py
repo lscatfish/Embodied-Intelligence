@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真机械臂运动执行器（issue #481，deep module）。
 
 容纳从 `net/robot_server` 迁出的全部运动语义：五档运动档案与时长模型、插值步进

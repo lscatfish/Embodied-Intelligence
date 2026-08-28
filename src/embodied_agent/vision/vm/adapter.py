@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """VM 检测适配器：VM 协议检测 + 相机→绝对坐标解算。
 
 VmClient 检测返回相机系 mm；本适配器按「拍照位姿 + VM 偏移(mm→m) +

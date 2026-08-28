@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """agent step 级共享测试工具（issue #429 装配接线锁配套）。
 
 窄依赖真对象装配单点：生产深模块（AssemblyStepExecutor / BoardPoseFollower /
@@ -50,15 +51,15 @@ from testkit_data import (
 )
 
 from embodied_agent.agent.context import CancellationGuard
-from embodied_agent.agent.tasks.assembly_position_prior import AssemblyPositionPriorBuilder, MappingStation
-from embodied_agent.agent.tasks.assembly_step import AssemblyStepExecutor
+from embodied_agent.agent.tasks.assembly.prior import AssemblyPositionPriorBuilder, MappingStation
+from embodied_agent.agent.tasks.assembly.step import AssemblyStepExecutor
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
 from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS, StationProvider, build_stations
 from embodied_agent.agent.tasks.visual_search import VisualSearcher
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyResult, IntentResult, SceneResult
-from embodied_agent.robot.placement_composition import PlacementCorrectionStack, compose_place_pose
-from embodied_agent.speech.announcer import Announcer
+from embodied_agent.robot.placement.composition import PlacementCorrectionStack, compose_place_pose
+from embodied_agent.speech.client.announcer import Announcer
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import (
     DISAMBIGUATE_THRESHOLD_M,

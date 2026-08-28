@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """EAI_BOX 一键部署模块测试（单元，不连真实盒子）。"""
 
 from __future__ import annotations
@@ -6,14 +7,14 @@ import sys
 from unittest.mock import MagicMock
 
 from embodied_agent.gui.ops.eai_deploy import (
-    SKIP_NAMES,
     LOCAL_DIST,
     PEER_SERVICE_NAME,
     SERVICE_NAME,
+    SKIP_NAMES,
     UNIT_TEMPLATE,
     EaiBoxDeployer,
-    systemctl_cmd,
     spawn_with_file_log,
+    systemctl_cmd,
     tail_file,
 )
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/lights.js 双光源正交性单测（#795；#923 参数定义改 Python 推入）：node 内置
 // test runner。
 //

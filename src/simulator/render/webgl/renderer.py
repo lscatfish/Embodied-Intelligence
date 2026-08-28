@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """WebGL 出图渲染器（issue #752；#923 / ADR 0025 改造；#960 任务卡纹理增量同步）。
 
 WebGLRenderer(SceneRenderer) 是 WebGL 渲染统一后的唯一实现（PinholeRenderer 已随

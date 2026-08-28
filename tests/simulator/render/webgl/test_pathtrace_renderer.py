@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """路径追踪出图引擎语义测试（拟真渲染 2026-08-24，scene/pathtrace/；#923 快照
 架构 + #908 Neutral tone mapping 回归；#926 收敛共享契约）。
 

@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 <template>
   <div class="homo-page">
     <h2>{{ $t('homography.title') }}</h2>

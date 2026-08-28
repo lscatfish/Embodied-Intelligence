@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """槽位建档与站位过滤测试（issue #341，ADR 0014）。
 
 新语义：建档 = 目标区主观察位一帧六槽同帧全检（位置 + 当帧框角直接建档）；
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from embodied_agent.agent.tasks.assembly_position_prior import (
+from embodied_agent.agent.tasks.assembly.prior import (
     DEFAULT_TRAY_MAPPING_STATION,
     MappingStation,
     eligible_stations,

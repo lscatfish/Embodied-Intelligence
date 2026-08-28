@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """WebGL 出图协议：Python↔JS 契约单一来源（issue #752；#923 改造；#960 任务卡纹理）。
 
 `CapturePayload` 是一次出图请求的数据契约——字段序列化即 `page.evaluate` 实参

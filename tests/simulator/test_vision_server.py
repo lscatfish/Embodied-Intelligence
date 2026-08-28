@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真视觉 TCP 服务端测试（issue #406）：协议层回归。
 
 全部用**真实 VmClient**（src/embodied_agent/vision/vm/client.py，不改一行）直连
@@ -21,8 +22,8 @@ import pytest
 import pytest_asyncio
 from render_testkit import make_capture_service
 
-from embodied_agent.vision.protocol import VmProtocolError
 from embodied_agent.vision.vm.client import VmClient
+from embodied_agent.vision.vm.protocol import VmProtocolError
 from simulator.net.vision_server import create_vision_server
 from simulator.world.layout import default_world
 

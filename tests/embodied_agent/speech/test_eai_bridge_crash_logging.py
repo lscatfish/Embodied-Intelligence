@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """崩溃捕获测试：run_eai_bridge 捕获未处理异常 -> logger.exception -> re-raise。
 
 背景：原先 run_eai_bridge 仅 except KeyboardInterrupt，未捕获异常的 traceback 走 Python

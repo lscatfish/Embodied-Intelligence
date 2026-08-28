@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/pathtrace/lights.js —— 路径追踪光配装（光线追踪引擎的照明模型）。
 //
 // 光栅管线（scene/lights.js）用 AmbientLight + DirectionalLight 近似现场光照；

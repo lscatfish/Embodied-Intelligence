@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真机械臂 TCP 服务端（全真 AUBO 协议，issue #405）。
 
 与 src/embodied_agent/robot/client.py 的 RobotClient 全协议兼容：LF 分隔 ASCII、

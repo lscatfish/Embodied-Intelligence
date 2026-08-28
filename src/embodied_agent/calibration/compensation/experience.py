@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """补偿经验状态管家（issue #308）：prepare → persist → publish 铁律的唯一拥有者。
 
 所有对补偿经验的领域变更（学习入账、层/通道启停、板位姿跟随、锚点建档、清空、

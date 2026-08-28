@@ -1,10 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
 """视觉检测结果数据类（面向对象：物体携带绝对坐标与抓取/放置目标解算）。"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from embodied_agent.robot.placement_math import PickTarget
+from embodied_agent.robot.placement.math import PickTarget
 from robot_protocol.pose import RobotPose
 
 

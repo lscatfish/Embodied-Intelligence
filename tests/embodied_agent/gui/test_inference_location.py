@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """推理位置切换与盒子端部署 API 测试。
 
 覆盖：GET/POST /speech/inference-location（前置校验、生命周期跟随、热更新）、
@@ -9,11 +10,13 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
 
 from fastapi.testclient import TestClient
 
-from embodied_agent.speech.health_probe import SpeechHealth
+from embodied_agent.gui.ops.speech import box_env
+from embodied_agent.speech.client.health_probe import SpeechHealth
 
 # config / gui / app / client 共享 fixture 见 conftest.py（issue #683 装配单点）
 # box_health / ssh 经 make_app 构造注入（issue #789），不再 patch 模块级函数
@@ -279,9 +282,11 @@ class TestEaiBoxDeployDispatch:
         assert len(st["steps"]) == 2
 
     def test_speech_env_get(self, client, monkeypatch, tmp_path):
+        # frozen 实例不改字段，整体换成指向 tmp_path 的临时实例
         monkeypatch.setattr(
-            "embodied_agent.gui.ops.speech.box_env.ENV_PATH",
-            tmp_path / "speech_dist" / ".env",
+            box_env,
+            "SPEECH_BOX_ENV",
+            replace(box_env.SPEECH_BOX_ENV, env_path=tmp_path / "speech_dist" / ".env"),
         )
         resp = client.get("/api/eai_box/speech_env")
         assert resp.status_code == 200

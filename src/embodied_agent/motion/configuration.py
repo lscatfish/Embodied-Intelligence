@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """运动动作目录、档案分配快照与原子持久化。"""
 
 from __future__ import annotations

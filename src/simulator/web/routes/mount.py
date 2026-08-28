@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板工具头安装参数路由（issue #868）：工具头安装参数（4 端点）。
 
 自 `web/app.py` 单工厂纯搬迁（#868）：`_current_mount`/`_mount_dict` 由嵌套闭包 →

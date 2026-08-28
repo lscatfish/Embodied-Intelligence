@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """PC 语音服务与推理位置 REST adapter。
 
 除既有的本地语音服务生命周期外，新增「推理位置」（PC 端推理 / 盒子端推理）：
@@ -19,7 +20,7 @@ from embodied_agent.gui.ops.speech import box_env, env
 from embodied_agent.gui.ops.speech.location import InferenceLocationSwitcher, LocalSpeechStartError
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.net.speech_endpoints import DEFAULT_SPEECH_ENDPOINTS
-from embodied_agent.speech.health_probe import WORDING_BOX_SERVICE, SpeechHealth, probe_speech_health
+from embodied_agent.speech.client.health_probe import WORDING_BOX_SERVICE, SpeechHealth, probe_speech_health
 
 
 class SpeechEnvUpdateRequest(BaseModel):
@@ -153,7 +154,7 @@ def create_speech_router(gui: GuiServer, *, box_health: Callable[[str], Awaitabl
         """
         try:
             env.update_wakeup_engine(req.wakeup_engine)
-            box_env.update_speech_box_env({env.WAKEUP_ENGINE_KEY: req.wakeup_engine})
+            box_env.SPEECH_BOX_ENV.update({env.WAKEUP_ENGINE_KEY: req.wakeup_engine})
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {

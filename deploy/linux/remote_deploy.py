@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """One-click remote deployment of the EAI_BOX packages over SSH.
 
 Runs on the LOCAL PC. Two deployment targets (--package):

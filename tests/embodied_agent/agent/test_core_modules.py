@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """核心模块集成测试。使用 mock 替代真实硬件。"""
 
 from __future__ import annotations
@@ -179,7 +180,7 @@ class TestTargetComposition:
         )
 
     def test_pick_target(self):
-        from embodied_agent.robot.placement_math import PickTarget
+        from embodied_agent.robot.placement.math import PickTarget
 
         robot = self._robot_service()
         # 绝对坐标（米）：原相机系 (40.2,-15.3)mm 经拍照位 (0.3,-0.2) 解算后的结果
@@ -190,7 +191,7 @@ class TestTargetComposition:
         assert result.z == self.config.work_z
 
     def test_place_target_keeps_orientation(self):
-        from embodied_agent.robot.placement_math import PickTarget
+        from embodied_agent.robot.placement.math import PickTarget
 
         robot = self._robot_service()
         target = PickTarget(x=0.31, y=-0.18, z=self.config.work_z, angle_deg=0.0, capture_pose=self.pose)
@@ -300,13 +301,13 @@ class TestAddressParsing:
         assert c.base_url == "http://127.0.0.1:1234/v1"
 
     def test_speech_client_bare_host(self):
-        from embodied_agent.speech.client import SpeechClient
+        from embodied_agent.speech.client.client import SpeechClient
 
         c = SpeechClient(base_url="localhost:8765")
         assert c.base_url == "http://localhost:8765"
 
     def test_speech_client_ws_derivation(self):
-        from embodied_agent.speech.client import SpeechClient
+        from embodied_agent.speech.client.client import SpeechClient
 
         c = SpeechClient(base_url="http://localhost:8765/")
         assert c.base_url == "http://localhost:8765"

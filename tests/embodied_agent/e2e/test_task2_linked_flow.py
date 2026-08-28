@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务二主链路 L2 联动测试（#697 期 3）：orchestrator 全栈走通
 「语音事件链 → 意图 task2 → fake AI 装配指令 → 建档/逐条抓放 → 报告」。
 
@@ -61,7 +62,7 @@ from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
-from embodied_agent.speech.announcer import Announcer
+from embodied_agent.speech.client.announcer import Announcer
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import (
     HOME,

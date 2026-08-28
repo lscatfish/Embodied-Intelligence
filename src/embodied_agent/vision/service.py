@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """视觉服务对象：检测路由 + 同色消歧。
 
 对上（任务对象）只暴露简单方法，内部按 vision_backend 路由到检测适配器
@@ -14,7 +15,7 @@ from typing import Literal
 
 from embodied_agent.camera.model import GlobalCameraModel
 from embodied_agent.logging_utils import logged
-from embodied_agent.robot.placement_math import PickTarget
+from embodied_agent.robot.placement.math import PickTarget
 from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import PLANE_SLOT_FLOOR, OpenCVDetectBackend

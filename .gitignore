@@ -297,8 +297,7 @@ src/embodied_agent/gui/frontend/node_modules/
 kws/train_data
 .claude/tmp/
 实测数据/
-.claude/skills
-.codex/
+.codex/**
 .claude/scratch
 
 # sherpa-onnx KWS 模型文件（大文件，从 GitHub Releases 下载，不提交）
@@ -314,6 +313,14 @@ AGENTS.local.md
 .agents/temp
 
 optix_refs
+
+!.codex/hooks.json
+!.codex/hooks/
+!.codex/hooks/session-start-load-agents-local.ps1
+
 # #926 测量/人工闸样图不入库（一次性 debug 图，结论在 results.md/json 与 issue 回写）
 tools/optix_probe/results_pr_d/**/*.png
 tools/optix_probe/results_pr_d/**/*.jpg
+# optix_probe 测量产物目录不入库（本机一次性结果，结论回写 issue；历史入库文件解除跟踪）
+tools/optix_probe/results/
+tools/optix_probe/results_production/

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """ticket-02: Tracer bullet — 红色块检测 → 世界坐标端到端。"""
 
 from __future__ import annotations

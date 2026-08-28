@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Agent↔Simulator 联动 e2e 全栈 rig 装配 testkit（#697 期 2，联动共享夹具）。
 
 同一功能全仓库单一实现（根 AGENTS.md「同一功能禁止重复实现」），e2e 目录内消费：

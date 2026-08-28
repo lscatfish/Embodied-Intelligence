@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """日志查看器后端测试：归一化、历史读取、文件 tail、EAI_BOX ingest 解析。"""
 
 from __future__ import annotations

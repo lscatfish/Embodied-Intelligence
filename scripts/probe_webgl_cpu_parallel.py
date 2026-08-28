@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """探针：webgl raster 渲染「CPU 并行」可行性（explore/webgl-cpu-parallel，临时脚本）。
 
 回答两个问题：

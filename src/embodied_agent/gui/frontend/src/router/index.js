@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { createRouter, createWebHashHistory } from 'vue-router'
 import HomeView from '../views/HomeView.vue'
 import LogsView from '../views/LogsView.vue'

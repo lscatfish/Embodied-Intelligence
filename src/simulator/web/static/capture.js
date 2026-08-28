@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // 出图页脚本（issue #752）：由常驻 headless Edge（playwright channel="msedge"）
 // 加载，无 UI。暴露两个全局钩子供 WebGLRenderer 经 CDP 调用：
 //

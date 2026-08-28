@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """吸盘垂直度标定 REST adapter（issue #268 / #254；#672 期 3 序列引擎形态）。
 
 会话经通用步骤端点驱动（``step/{step_id}/prepare|confirm|skip``；jogging 单步

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """TCP 服务端：VmSmokeServer + 请求处理器 + 协议格式化。"""
 
 from __future__ import annotations

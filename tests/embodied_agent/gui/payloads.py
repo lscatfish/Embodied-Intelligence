@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """gui 测试请求体单一事实来源（issue #595 试点）。
 
 本模块是 GUI REST 测试请求体的单一事实来源：每个端点族一个工厂函数
@@ -30,7 +31,7 @@ from embodied_agent.gui.api.eai import EaiBoxEnvUpdateRequest, EaiBoxRequest
 from embodied_agent.gui.api.motion import MotionConfigurationRequest
 from embodied_agent.gui.api.motion_control import MotionJogRequest, MotionModuleRequest
 from embodied_agent.gui.api.observation_stations import AddSubStationRequest
-from embodied_agent.gui.api.placement_correction import (
+from embodied_agent.gui.api.placement.correction import (
     PlacementSettingsRequest,
     PlacementStartRequest,
     SampleActivationRequest,

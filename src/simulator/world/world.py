@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真世界核心 SimWorld（纯 Python 数据模型，无 I/O、无 asyncio）。
 
 供渲染器 / TCP 服务 / Web 面板三方复用。坐标约定见 docs/design/coordinate-system.md：

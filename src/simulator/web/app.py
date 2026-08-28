@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板 FastAPI 应用工厂（issue #407 / #457；组合根 issue #868）。
 
 `create_panel_app(world, renderer, executor=None)` 注入仿真世界与渲染器（引用注入，

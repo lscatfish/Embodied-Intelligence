@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """补偿经验状态管家（issue #308）：prepare → persist → publish 铁律的 interface 测试。
 
 铁律：任何领域变更先构造新快照、原子持久化成功后才一次性发布；持久化失败时

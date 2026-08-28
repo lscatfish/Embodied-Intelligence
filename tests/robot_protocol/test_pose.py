@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """robot_protocol.pose 姿态数学直测：四元数→旋转矩阵原语（issue #526 搬移落点）。
 
 已知值断言（单位四元数、三轴 +90°）+ 与既有原语 rotate_vector 的一致性互证；

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """盒子端推理管线测试：本地音频输入/输出路径 + 唤醒→VAD→ASR→TTS 事件链。
 
 铺平包（deploy/linux/speech_dist）通过 sys.path 引入，mock 全部推理引擎，

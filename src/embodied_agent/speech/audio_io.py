@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """sounddevice-based audio capture and playback."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """PoolResultCache 单元测试（issue #357 子步 2）。
 
 验证缓存 helper 的：key 稳定性、输入变化失效（照片/档案/源码）、原子写

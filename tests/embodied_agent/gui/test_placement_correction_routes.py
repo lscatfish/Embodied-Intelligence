@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置校正 REST 会话接缝：真实服务、真实目录，仅替换硬件边界。"""
 
 from __future__ import annotations
@@ -28,10 +29,10 @@ from embodied_agent.calibration.placement.correction import PlacementCorrectionS
 from embodied_agent.calibration.placement.session import PlacementCorrectionService  # noqa: E402
 from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
-from embodied_agent.gui.api.placement_correction import create_placement_correction_router  # noqa: E402
+from embodied_agent.gui.api.placement.correction import create_placement_correction_router  # noqa: E402
 from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
-from embodied_agent.robot.placement_math import PickTarget  # noqa: E402
+from embodied_agent.robot.placement.math import PickTarget  # noqa: E402
 from embodied_agent.vision.models import BlockObject, TrayObject  # noqa: E402
 from embodied_agent.vision.service import VisionSelectionResult, assemble_pick_target  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402

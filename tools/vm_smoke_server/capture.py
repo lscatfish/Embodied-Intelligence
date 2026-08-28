@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """拍照存图逻辑。"""
 
 from __future__ import annotations

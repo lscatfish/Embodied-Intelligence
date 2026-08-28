@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """推理位置切换事务服务对象单测（issue #410）：脱离 HTTP，fake 只伪造 I/O 边界。
 
 锁定的正确性语义（与 tests/gui/test_inference_location.py 的路由级锁同源）：
@@ -23,7 +24,7 @@ from embodied_agent.gui.ops.speech.location import (
     service_name_for_package,
 )
 from embodied_agent.net.speech_endpoints import SpeechEndpoints
-from embodied_agent.speech.health_probe import SpeechHealth
+from embodied_agent.speech.client.health_probe import SpeechHealth
 
 
 def _config(tmp_path, **overrides) -> AppConfig:

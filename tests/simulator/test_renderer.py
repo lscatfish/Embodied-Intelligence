@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """渲染层纯 Python 测试：camera.py 投影数学（保留，issue #752）与照片命名 +
 RenderState/CaptureService 行为（#923/ADR 0025，快照架构的 L0/L1 锁）。
 

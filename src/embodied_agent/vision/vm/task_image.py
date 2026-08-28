@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务图片展示的类型与窄观察端口。"""
 
 from __future__ import annotations

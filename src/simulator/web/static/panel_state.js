@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // PanelState —— 面板控制器共享状态容器（issue #872）。app.js 启动装配创建唯一实例，
 // 各控制器经 init(state, deps) 读写同一对象，收敛「视图 → 面板」跨控制器共享的轮询
 // 状态：

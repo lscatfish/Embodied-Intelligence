@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Homography 纯数学模型：求解像素到世界坐标的映射。"""
 
 from __future__ import annotations

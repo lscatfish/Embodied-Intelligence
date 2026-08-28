@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真器安装参数文件（simulator.yaml）加载测试（ADR 0018 / issue #444 票 06）。
 
 外部行为：文件缺失 → 内置默认（相机 dx=0.10 占位）；部分字段 → 缺省字段回落默认；

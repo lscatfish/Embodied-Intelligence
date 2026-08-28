@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // arm_panel —— 机械臂控制控制器（issue #872，原 app.js「机械臂控制」分区）。
 // 点动按钮盘（12 个）+ 速度挡位/步长 + 目标位姿直达表单 + 读取当前位姿。步长/挡位
 // 载荷组装在 panel_logic 纯逻辑（jogRequest/gotoRequest，node 单测覆盖）；POST 后

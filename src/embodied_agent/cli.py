@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Embodied Agent CLI."""
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
     from embodied_agent.config_committer import ConfigApplier
     from embodied_agent.robot.service import RobotService
     from embodied_agent.runtime_config import RuntimeConfigItem
-    from embodied_agent.speech.client import SpeechClient
+    from embodied_agent.speech.client.client import SpeechClient
     from embodied_agent.vision.service import VisionService
 
 
@@ -188,7 +189,7 @@ def speech() -> None:
 @speech.command(name="pc")
 def run_pc() -> None:
     """Run the PC speech service."""
-    from embodied_agent.speech.pc_service import run_pc_service
+    from embodied_agent.speech.pc.pc_service import run_pc_service
 
     run_pc_service()
 
@@ -359,11 +360,11 @@ def serve() -> None:
     from embodied_agent.robot.client import RobotClient
     from embodied_agent.robot.service import RobotService
     from embodied_agent.runtime_config import prepare_runtime_config
-    from embodied_agent.speech.announcer import Announcer
-    from embodied_agent.speech.client import SpeechClient
-    from embodied_agent.vision.protocol import create_protocol
+    from embodied_agent.speech.client.announcer import Announcer
+    from embodied_agent.speech.client.client import SpeechClient
     from embodied_agent.vision.service import VisionService
     from embodied_agent.vision.vm.client import VmClient
+    from embodied_agent.vision.vm.protocol import create_protocol
 
     config = AppConfig()
     runtime_paths = prepare_runtime_config(items=runtime_config_items())
@@ -564,7 +565,7 @@ def serve() -> None:
     )
 
     # 三类服务均构建完成后一次性绑定完整校正栈，避免 RobotService 暴露部分注入中间态。
-    from embodied_agent.robot.placement_composition import PlacementCorrectionStack
+    from embodied_agent.robot.placement.composition import PlacementCorrectionStack
     from robot_protocol.compensation_math import RigidCorrection
 
     # 杯尖水平偏心（issue #658）：随相机模型发布/删除热更新的内存快照——校正栈提供者

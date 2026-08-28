@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/camera_math.js —— 相机矩阵纯逻辑（不依赖 three.js / DOM，node 单测覆盖）。
 //
 // 仿真渲染统一（issue #752）：WebGL 路径的相机矩阵由 Python 侧给出，JS 只做组装，

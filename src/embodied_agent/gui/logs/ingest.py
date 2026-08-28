@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """EAI_BOX 日志推送接收。专用端口 WS 服务。
 
 bridge（eai_bridge.py 的 _WsLogPushSink）通过 WS 把日志行推到本端口，

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板环境光档端点测试（#795 双光源模型；#923 状态收口改造）。
 
 FastAPI TestClient 直测 create_panel_app：GET/POST /api/render/lighting——当前

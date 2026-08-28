@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Announcer（播报唯一入口，issue #340）单元测试。
 
 四性质直接对应需求：FIFO 串行零重叠、打断清队列+掐在途、语音离线不阻塞、
@@ -18,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from speech_testkit import FakeSpeechClient  # noqa: E402
 
-from embodied_agent.speech.announcer import Announcer
+from embodied_agent.speech.client.announcer import Announcer
 
 
 @pytest.mark.asyncio

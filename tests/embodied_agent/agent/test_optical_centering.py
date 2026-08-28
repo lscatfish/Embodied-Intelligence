@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """光心归中原语与服务对象单测（issue #670 期 2）：本期只落地不接线（期 5 接任务 2）。
 
 - 纯函数 centered_capture_pose：有模型（光轴闭环对准目标）/无模型（机械偏移

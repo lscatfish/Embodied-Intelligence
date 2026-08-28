@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """AgentContext 依赖的 Protocol 定义（structural typing，零运行时开销，不引入导入环）。"""
 
 from __future__ import annotations

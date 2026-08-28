@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务测量归中双拍（issue #673 期 5）：CenteredMeasurement 服务对象层测试。
 
 覆盖三处测量入口（找块/找槽/落槽复检/放置确认）的双拍全流程、开关两侧行为锁
@@ -35,7 +36,7 @@ from camera_model_testkit import (  # noqa: E402
 )
 from step_testkit import LogRecorder, make_cancel  # noqa: E402
 
-from embodied_agent.agent.tasks.assembly_step import (  # noqa: E402
+from embodied_agent.agent.tasks.assembly.step import (  # noqa: E402
     AssemblyStepExecutor,
     PlacementConfirmation,
 )

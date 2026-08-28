@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Debug 路由聚合（/api/debug/*）。
 
 机械臂调试端点统一在此挂载。

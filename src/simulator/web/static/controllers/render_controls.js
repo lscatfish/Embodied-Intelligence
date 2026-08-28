@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // render_controls —— 灯光/材质下拉 change + 镜头畸变调参 + OptiX 档位控制器
 // （issue #872，原 app.js「环境光档」「表面材质」「镜头畸变调参」三分区；#961
 // 增 OptiX 渲染档区）。灯光/材质下拉切换 → POST 写服务端 RenderState 唯一运行态

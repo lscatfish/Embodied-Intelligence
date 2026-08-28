@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真世界模型测试：坐标换算、弹簧引擎化语义、抓放、随机布局、快照、工作半径。"""
 
 import json

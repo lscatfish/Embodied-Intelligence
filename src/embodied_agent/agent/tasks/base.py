@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务对象基类。"""
 
 from __future__ import annotations

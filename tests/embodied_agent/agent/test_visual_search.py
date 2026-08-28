@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """反应式视觉搜索测试（issue #341，ADR 0014）。
 
 覆盖：块侧遍历/重拍/首命即停/预算耗尽；槽侧观测池合并（最新胜 + 冲突落日志）、
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from embodied_agent.agent.tasks.assembly_step import AssemblyStepFailure
+from embodied_agent.agent.tasks.assembly.step import AssemblyStepFailure
 from embodied_agent.agent.workspace import BoardAbortReason, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.models import BlockObject, TrayObject

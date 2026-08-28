@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """板位姿跟随协调层(issue #273/#311/#341,ADR 0011/0014)。
 
 裁决与提交已收编进任务二工作区 aggregate(agent/workspace.py):三信号触发判定、
@@ -14,7 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from embodied_agent.agent.tasks.assembly_position_prior import (
+from embodied_agent.agent.tasks.assembly.prior import (
     DEFAULT_TRAY_MAPPING_STATION,
     MappingStation,
 )

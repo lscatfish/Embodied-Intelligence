@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置自动补偿存储层：共享 yaw、工具推压、板位姿与会话恢复状态。
 
 目录结构（runtime_config/calibration/placement_compensation/）：
