@@ -71,7 +71,7 @@ def _default_webgl_factory(page_url: Callable[[], str], engine: str, pt_samples:
     return WebGLRenderer(page_url=page_url, engine=engine, pt_samples=pt_samples)
 
 
-def _candidate_chain(config: RenderConfig) -> tuple[tuple[str, str | None], ...]:
+def _candidate_chain(config: RenderConfig) -> tuple[tuple[Literal["optix", "webgl"], str | None], ...]:
     """配置 → 候选链（("optix", None) / ("webgl", engine)，顺序即优先级）。"""
     if config.backend == "optix":
         return (("optix", None),)
@@ -140,7 +140,7 @@ def select_capture_renderer(
             # 后端故障：不试下一档；释放半初始化 adapter 的外部资源后原样传播
             renderer.close()
             raise
-        return RendererSelection(backend=backend, renderer=renderer, profile=profile)  # type: ignore[arg-type]
+        return RendererSelection(backend=backend, renderer=renderer, profile=profile)
     raise SimulatorError(
         "无可用 CAPTURE 渲染后端（render.backend=auto 已穷尽候选链）：\n  - " + "\n  - ".join(failures)
     )

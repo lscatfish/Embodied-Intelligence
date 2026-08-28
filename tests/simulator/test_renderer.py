@@ -273,4 +273,6 @@ def test_capture_service_lifecycle_public_interface() -> None:
 
     capture.close()
     capture.close()
-    assert fake.close_calls == 1  # #961：close 幂等在 service 层（closed 标志），renderer 单次关闭；close 后 render 拒绝（不复活）由 test_panel_optix_profile 锁定
+    assert (
+        fake.close_calls == 1
+    )  # #961：close 幂等在 service 层（closed 标志），renderer 单次关闭；close 后 render 拒绝（不复活）由 test_panel_optix_profile 锁定

@@ -17,6 +17,7 @@ from simulator.config.mount import (
     DEFAULT_PT_SAMPLES,
     DEFAULT_RENDER_BACKEND,
     DEFAULT_RENDER_ENGINE,
+    OPTIX_PROFILES,
     CollisionLimits,
     RenderConfig,
     ToolheadMount,
@@ -704,6 +705,18 @@ def test_save_render_optix_profile_rejects_unknown_profile(tmp_path) -> None:
     with pytest.raises(SimulatorError, match="render.optix.profile"):
         save_render_optix_profile("reference", path)
     assert not path.exists()  # 校验失败不落盘
+
+
+def test_optix_profiles_mirror_native_registry() -> None:
+    """跨包对拍（#961）：OPTIX_PROFILES 与 native 唯一事实源
+    simulator_optix.profiles.PROFILES 名集一致（含次序）——mount 表是无 optix
+    extra 环境的 schema 白名单镜像，两表静默漂移会使 load 放行 native 不认识的
+    档名。未装 optix extra 的环境跳过（镜像表自身合法性由本文件其余测试锁）。"""
+    simulator_optix = pytest.importorskip(
+        "simulator_optix", reason="跨包对拍需 optix extra wheel（未装环境跳过，见 tests/AGENTS.md）"
+    )
+    assert OPTIX_PROFILES == tuple(profile.name for profile in simulator_optix.profiles.PROFILES)
+    assert DEFAULT_OPTIX_PROFILE in OPTIX_PROFILES
 
 
 # ---------- 接线：面板帧预览分辨率（issue #642 / #752） ----------

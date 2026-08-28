@@ -270,13 +270,6 @@ def test_replace_after_capture_close_rejects_and_closes_candidate(rig) -> None:
         rig.capture.render()  # close 后不复活
 
 
-def test_capture_close_is_idempotent(rig) -> None:
-    """close 幂等：二次 close 直接返回（renderer 只关一次）。"""
-    rig.capture.close()
-    rig.capture.close()
-    assert rig.initial.close_calls == 1
-
-
 def test_prepare_failure_closes_candidate_and_keeps_old(rig) -> None:
     """prepare 失败：候选 close、原错抛出、旧 renderer 仍是服务 renderer。"""
     candidate = RecordingRenderer("balanced", fail_prepare=True)

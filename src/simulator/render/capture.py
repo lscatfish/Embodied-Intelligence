@@ -20,6 +20,7 @@ frame.jpeg）只碰 `render()/render_jpeg()`，不接触快照构造细节——
 
 from __future__ import annotations
 
+import logging
 import threading
 
 import numpy as np
@@ -29,6 +30,8 @@ from simulator.render.renderer import SceneRenderer
 from simulator.render.state import RenderState
 from simulator.world.errors import SimulatorError
 from simulator.world.world import SimWorld
+
+_log = logging.getLogger("simulator")
 
 
 class CaptureService:
@@ -92,7 +95,12 @@ class CaptureService:
                 raise SimulatorError("CAPTURE 服务已关闭，拒绝替换 renderer（不得复活）")
             old = self._renderer
             self._renderer = candidate
-        old.close()
+        # 交换已成事实：旧实例清理失败只警告不回滚（回滚无从做起——candidate 已在
+        # 服务；抛错会让调用方误以为切换失败而 active 与真 renderer 错位）
+        try:
+            old.close()
+        except Exception:
+            _log.warning("已换出的旧 renderer 关闭失败（资源可能延迟释放）", exc_info=True)
 
     def close(self) -> None:
         """关闭底层 adapter（幂等；持锁覆盖 close 调用，与在途帧互斥）。"""

@@ -182,18 +182,20 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
     async def save_distortion() -> dict:
         """保存畸变系数到 simulator.yaml：把当前运行态五系数写回 camera 节
         （ruamel round-trip 保留注释/格式/其他节）。只持久化、不改变运行态。
+        写盘在线程池执行（禁事件循环阻塞 I/O）。
         """
         coeffs = ctx.render_state.view().distortion
-        _app.save_camera_distortion(coeffs)
+        await asyncio.to_thread(_app.save_camera_distortion, coeffs)
         return ctx.render_state.view().distortion_payload()
 
     @router.post("/api/camera/distortion/reload")
     async def reload_distortion() -> dict:
         """重置为文件值：从 simulator.yaml 重读畸变五系数重置运行态。文件缺失/
         键缺省 → 全零（NO_DISTORTION 内置默认，load_camera_distortion 口径）；
-        文件损坏 → SimulatorError（全局 handler 转 409）。
+        文件损坏 → SimulatorError（全局 handler 转 409）。读盘在线程池执行。
         """
-        ctx.render_state.set_distortion(_app.load_camera_distortion())
+        coeffs = await asyncio.to_thread(_app.load_camera_distortion)
+        ctx.render_state.set_distortion(coeffs)
         return ctx.render_state.view().distortion_payload()
 
     # ---------- OptiX 档位（#961 / ADR 0025 决策 8：运行时档位热切） ----------
@@ -202,9 +204,10 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
     async def get_optix_profile() -> dict:
         """当前 OptiX 档位状态（active=运行态、saved=simulator.yaml 真值、
         switching=切档任务在途）。backend 非 OptiX 时 available=False 其余字段
-        仍完整返回（前端禁用控件但能显示档位清单与文件值）。
+        仍完整返回（前端禁用控件但能显示档位清单与文件值）。saved 每次重读
+        simulator.yaml（线程池执行，禁事件循环阻塞 I/O）。
         """
-        return asdict(ctx.optix_profiles.view())
+        return asdict(await asyncio.to_thread(ctx.optix_profiles.view))
 
     @router.post("/api/render/optix-profile")
     async def apply_optix_profile(body: _OptixProfileRequest) -> dict:

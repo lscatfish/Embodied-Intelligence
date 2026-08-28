@@ -109,6 +109,33 @@ Part of #947（施工顺序 #960 → #955 → #961 的最后一环）。PR 基�
 - wheel：`embodied_simulator_optix-0.9.1.dev47`（vsdev uv build，纯 Python 档
   表改动，native 二进制增量未变）。
 
+## 双轴评审与修复
+
+双轴评审（spec：0 Blocker/1 Major/2 Minor；standards：0 Blocker/2 Major/4 Minor/
+5 Note），全部采纳修复于同一 commit：
+
+- **跨包对拍测试缺失（两轴 Major 重叠）**：mount.py 注释声称「跨包测试锁两表一致」
+  但测试不存在——补 `test_optix_profiles_mirror_native_registry`
+  （`pytest.importorskip("simulator_optix")` 守卫，锁 OPTIX_PROFILES 与 native
+  PROFILES 名集一致含次序），注释就此成真。
+- **GET /api/render/optix-profile 事件循环读盘（standards Major）**：`view()` 每次
+  读盘+全量 YAML 解析，补 `to_thread`；顺手收敛同文件 pre-existing 同类——
+  save/reload_distortion 的读写盘也下放线程池。
+- **白名单校验收敛（standards Minor）**：mount 内部抽 `_validated_optix_profile`
+  共享 helper（load/save 同一文案单一来源；service 一行防线与路由 422 分流保持
+  分层消费同一 OPTIX_PROFILES 常量）。
+- **杂项**：renderer.py profile_name docstring 残留 reference 改 full_resolution；
+  删 test_panel_optix_profile 重复的 close 幂等用例（语义属主 test_renderer）；
+  render_controls.js 抽 `setOptixControlsDisabled`（禁用集合单一实现）+ 失败二次
+  fetch 兜底；profile_service/selection 两处 `type: ignore` 以显式不变量断言与
+  Literal 类型收窄消除；capture.replace_renderer 换出旧实例 close 失败改为
+  warning 不回滚（交换已成事实，抛错会让 active 与真 renderer 错位）。
+
+Spec 轴三条已知偏离复核全部认可（provider 晚绑 / backend 保持 webgl / 「重置」
+文案）；Note「save 未 apply 时写启动档」语义合理不改。
+
+修复后复验：ruff 全绿、panel_js 94 过、simulator 全量 470 过（跨包对拍真跑）。
+
 ## 遗留
 
 - **缺省 backend 切 `auto`（最终 commit）**：等人工业务闸——backend=optix +

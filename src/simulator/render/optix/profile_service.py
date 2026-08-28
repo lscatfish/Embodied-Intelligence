@@ -153,7 +153,11 @@ class OptixProfileService:
         return selection
 
     def _current_profile(self, selection: RendererSelection) -> str:
-        return self._active if self._active is not None else selection.profile  # type: ignore[return-value]
+        if self._active is not None:
+            return self._active
+        # 不变量：backend=optix 的选择结果必带档名（selection 构造方约定）
+        assert selection.profile is not None
+        return selection.profile
 
     def _validate_profile(self, profile: str) -> None:
         if profile not in OPTIX_PROFILES:

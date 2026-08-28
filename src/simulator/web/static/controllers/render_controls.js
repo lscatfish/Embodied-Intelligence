@@ -151,6 +151,14 @@ function optixStatus(text) {
   document.getElementById("optixProfileStatus").textContent = text ?? "";
 }
 
+// 三按钮 + 下拉统一禁用开关（available/switching 两处消费同一实现，禁用集合不漂移）
+function setOptixControlsDisabled(disabled) {
+  optixSelect().disabled = disabled;
+  for (const id of ["optixProfileApplyBtn", "optixProfileSaveBtn", "optixProfileReloadBtn"]) {
+    document.getElementById(id).disabled = disabled;
+  }
+}
+
 function labelOf(id) {
   const hit = optixProfileOptions([id])[0];
   return hit ? hit.label : id;
@@ -168,11 +176,7 @@ function applyOptixView(view, note) {
     }
   }
   if (view.active) select.value = view.active;
-  const disabled = !view.available || view.switching;
-  select.disabled = disabled;
-  for (const id of ["optixProfileApplyBtn", "optixProfileSaveBtn", "optixProfileReloadBtn"]) {
-    document.getElementById(id).disabled = disabled;
-  }
+  setOptixControlsDisabled(!view.available || view.switching);
   if (!view.available) {
     optixStatus("CAPTURE 非 OptiX 后端，档位切换不可用（backend 运行期固定，改 simulator.yaml 重启生效）");
     return;
@@ -188,16 +192,14 @@ async function fetchOptixProfile(note) {
 
 async function runOptixAction(path, body, successNote) {
   optixStatus("切换中…");
-  for (const id of ["optixProfileApplyBtn", "optixProfileSaveBtn", "optixProfileReloadBtn"]) {
-    document.getElementById(id).disabled = true;
-  }
-  optixSelect().disabled = true;
+  setOptixControlsDisabled(true);
   try {
     const data = await postJson(path, body);
     applyOptixView(flattenOptixProfileResponse(data), successNote);
   } catch (error) {
     console.error(error);
-    await fetchOptixProfile(); // 失败重新 GET 权威状态（旧 active 与真实 saved）
+    // 失败重新 GET 权威状态（旧 active 与真实 saved）；GET 再失败只记日志（控件保持禁用态由下次 init/操作恢复）
+    await fetchOptixProfile().catch((fetchError) => console.error("OptiX 档位状态回读失败", fetchError));
     optixStatus(error.message);
   }
 }

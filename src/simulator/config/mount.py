@@ -721,11 +721,9 @@ def load_render_config(path: Path = MOUNT_CONFIG_PATH) -> RenderConfig:
     optix_raw = section.get("optix", {})
     optix_raw = _require_mapping(optix_raw, f"{path}: `render.optix`")
     _require_keys(optix_raw, ("profile",), f"{path}: `render.optix`")
-    optix_profile = optix_raw.get("profile", DEFAULT_OPTIX_PROFILE)
-    if not isinstance(optix_profile, str) or optix_profile not in OPTIX_PROFILES:
-        raise SimulatorError(
-            f"{path}: `render.optix.profile` 必须是 OptiX 渲染档白名单值（{'/'.join(OPTIX_PROFILES)}），得到 {optix_profile!r}"
-        )
+    optix_profile = _validated_optix_profile(
+        optix_raw.get("profile", DEFAULT_OPTIX_PROFILE), f"{path}: `render.optix.profile`"
+    )
     return RenderConfig(
         backend=backend,
         webgl=WebGLRenderConfig(engine=engine, pt_samples=pt_samples),
@@ -811,19 +809,25 @@ def save_camera_distortion(coeffs: tuple[float, float, float, float, float], pat
     _dump_yaml_roundtrip(yaml_rt, data, path)
 
 
+def _validated_optix_profile(profile: object, where: str) -> str:
+    """OptiX 档名白名单校验共享实现（load_render_config / save_render_optix_profile
+    同一语义：非字符串或未知名 SimulatorError，文案单一来源）。"""
+    if not isinstance(profile, str) or profile not in OPTIX_PROFILES:
+        raise SimulatorError(f"{where} 必须是 OptiX 渲染档白名单值（{'/'.join(OPTIX_PROFILES)}），得到 {profile!r}")
+    return profile
+
+
 def save_render_optix_profile(profile: str, path: Path = MOUNT_CONFIG_PATH) -> None:
     """把 OptiX 渲染档写回 `simulator.yaml` render.optix.profile（#961 面板「保存」）。
 
     - 先用同一 profile 白名单（OPTIX_PROFILES）校验，未知档 SimulatorError——
-      与 load_render_config 同源白名单，不出现「能写进文件却读不回来」的值；
+      与 load_render_config 同源白名单（共享 _validated_optix_profile），不出现
+      「能写进文件却读不回来」的值；
     - ruamel.yaml round-trip：保留未知节/注释/render 下其他键（backend/webgl 等
       原样不动），只写 `render.optix.profile` 一个键；
     - 文件不存在则新建（含父目录缺失），非法 YAML / 顶层非映射抛 SimulatorError。
     """
-    if profile not in OPTIX_PROFILES:
-        raise SimulatorError(
-            f"render.optix.profile 必须是 OptiX 渲染档白名单值（{'/'.join(OPTIX_PROFILES)}），得到 {profile!r}"
-        )
+    _validated_optix_profile(profile, "render.optix.profile")
     yaml_rt, data = _load_yaml_roundtrip(path)
     render = data.get("render")
     if not isinstance(render, dict):
