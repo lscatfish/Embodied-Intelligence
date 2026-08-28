@@ -39,6 +39,7 @@ __all__ = [
     "StaticSceneDesc",
     "TextureDesc",
     "get_profile",
+    "materials_patchable",
     "probe_runtime",
 ]
 
@@ -47,6 +48,23 @@ __version__ = "0.0.0+source"  # 实际版本随仓库 Git/VCS（wheel 构建时�
 
 def _load_native():
     return import_module("simulator_optix._native")
+
+
+def materials_patchable(old: StaticSceneDesc, new: StaticSceneDesc) -> str | None:
+    """材质热更新兼容性判定（#959）：None = 可经 update_materials 增量 patch SBT。
+
+    只 patch 材质数值字段（diffuse/PBR 参数）；网格表、材质数量、逐位 texture_id
+    绑定任一变化都不可 patch（返回原因，调用方走 prepare 整棵重建）。材质 id 逐位
+    变化允许（SBT record 只存参数不存 id，实例索引逐帧按新 scene 解析）。
+    """
+    if old.mesh_payload() != new.mesh_payload():
+        return "网格表变化（几何重建须走 prepare）"
+    if len(old.materials) != len(new.materials):
+        return f"材质数量变化（{len(old.materials)} → {len(new.materials)}），须 prepare"
+    for previous, current in zip(old.materials, new.materials, strict=True):
+        if (previous.texture_id or "") != (current.texture_id or ""):
+            return f"材质纹理绑定变化（{previous.id!r} → {current.id!r}），纹理链不归热更新，须 prepare"
+    return None
 
 
 def probe_runtime() -> dict:
@@ -131,6 +149,24 @@ class NativeRenderer:
             self._renderer.update_textures(changed)
             for texture_id, _, _, _, fingerprint in changed:
                 self._texture_fingerprints[texture_id] = fingerprint
+
+    def update_materials(self, scene: StaticSceneDesc) -> None:
+        """材质参数增量热更新（#959）：只 patch 变化材质的 SBT 数值字段，不重建 GAS/IAS。
+
+        结构不兼容（`materials_patchable` 返回原因）抛 ValueError——调用方据此改走
+        prepare；纹理像素链独立（update_textures），本方法不触碰纹理资源与指纹表。
+        """
+        if self._closed:
+            raise RuntimeError("NativeRenderer 已 close，不能再 update_materials（幂等关闭后须新建实例）")
+        if self._scene is None:
+            raise RuntimeError("必须先 prepare 静态场景，才能 update_materials")
+        if not isinstance(scene, StaticSceneDesc):
+            raise ValueError(f"update_materials 只接受 StaticSceneDesc，得到 {type(scene).__name__}")
+        reason = materials_patchable(self._scene, scene)
+        if reason is not None:
+            raise ValueError(f"材质热更新结构不兼容：{reason}")
+        self._renderer.update_materials(scene.material_payload())
+        self._scene = scene
 
     def render_frame(self, frame: FrameDesc) -> RenderResult:
         """渲染一帧，返回 RenderResult(BGR uint8 图像, 分段耗时 ms)。"""

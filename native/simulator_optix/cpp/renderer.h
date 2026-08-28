@@ -34,8 +34,13 @@ struct MeshInput {
 };
 struct MaterialInput {
     std::string id;
-    std::array<float, 3> diffuse;  // 线性漫反射反照率
+    std::array<float, 3> diffuse;  // 线性反照率
     std::string texture_id;        // 纹理绑定（空串 = 无纹理；像素经 update_textures 独立同步）
+    // glTF metallic-roughness PBR 参数（#959，[0,1] 标量；(0,1,0,0) = Lambertian 精确退化组）
+    float metalness = 0.0f;
+    float roughness = 1.0f;
+    float clearcoat = 0.0f;
+    float clearcoat_roughness = 0.0f;
 };
 
 // 纹理像素描述（#955 update_textures 输入；sRGB RGB8，native 上传时转 uchar4）
@@ -97,6 +102,9 @@ public:
     void prepare(const std::vector<MeshInput>& meshes, const std::vector<MaterialInput>& materials);
     RenderResult render_frame(const FrameInput& frame);
     void update_textures(const std::vector<TextureInput>& textures);
+    // 材质参数增量热更新（#959）：只 patch 变化材质的 SBT 数值字段，不重建 GAS/IAS；
+    // 材质数量/纹理绑定与已 prepare 目录不一致即抛错（调用方改走 prepare）
+    void update_materials(const std::vector<MaterialInput>& materials);
     void close();
 
     std::unordered_map<std::string, double> cold_start_timings() const;

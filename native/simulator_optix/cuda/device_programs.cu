@@ -1,4 +1,5 @@
-// 路径追踪设备程序（#924：#914 P0 内核迁移，4 反弹契约不变）。
+// 路径追踪设备程序（#924：#914 P0 内核迁移，4 反弹契约不变；#959：glTF
+// metallic-roughness PBR + 面积光 NEE×BSDF MIS + depth≥2 Russian roulette）。
 // 逐帧参数（FrameParams）由 Python 侧 frame_desc 装配上传；环境天空渐变、
 // 腕部光开关为生产参数，P0 的硬编码常量已删除。
 
@@ -18,6 +19,7 @@ struct RadiancePayload {
     float3 next_direction;
     float3 first_albedo;
     float3 first_normal;
+    float bsdf_pdf;  // 生成 next_direction 的混合 PDF（miss 侧光源命中 MIS 用）
     unsigned int seed;
     unsigned int depth;
     bool done;
@@ -109,6 +111,201 @@ static __forceinline__ __device__ float3 cosine_hemisphere(float3 normal, unsign
     return normalize3(add(add(mul(tangent, x), mul(bitangent, y)), mul(normal, z)));
 }
 
+// ---- glTF metallic-roughness BRDF（#959 / ADR 0026）----
+// 真相源 = glTF 2.0 spec Appendix B（GGX + height-correlated Smith + Fresnel-Schlick
+// + 能量守恒 diffuse 混合 + KHR_clearcoat 第二 lobe）；性质 oracle（Furnace 能量守恒
+// 等）在 native 闸经渲染对拍。退化契约（#948 防线）：(metalness=0, roughness=1,
+// clearcoat=0) 时求值 ≡ albedo/π、采样 ≡ 余弦半球——固定色/六色材质直照路径与
+// PBR 前逐值一致。
+
+constexpr float kPi = 3.14159265359f;
+
+struct BrdfMaterial {
+    float3 albedo;  // 线性反照率（纹理调制后）
+    float metalness;
+    float roughness;
+    float clearcoat;
+    float clearcoat_roughness;
+};
+
+static __forceinline__ __device__ bool brdf_is_lambertian(const BrdfMaterial& m) {
+    return m.metalness == 0.0f && m.roughness >= 1.0f && m.clearcoat == 0.0f;
+}
+
+static __forceinline__ __device__ float pow5(float x) {
+    const float x2 = x * x;
+    return x2 * x2 * x;
+}
+
+static __forceinline__ __device__ float luminance(float3 c) {
+    return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z;
+}
+
+// α = roughness²，下限防数值奇异（roughness→0 的狄拉克退化；测试 oracle 同口径）
+static __forceinline__ __device__ float brdf_alpha(float roughness) {
+    return fmaxf(roughness * roughness, 1.0e-3f);
+}
+
+static __forceinline__ __device__ float3 fresnel_schlick(float cos_theta, float3 f0) {
+    const float3 one = make_float3(1.0f, 1.0f, 1.0f);
+    return add(f0, mul(sub(one, f0), pow5(1.0f - fminf(fmaxf(cos_theta, 0.0f), 1.0f))));
+}
+
+static __forceinline__ __device__ float ggx_ndf(float n_dot_h, float alpha) {
+    const float a2 = alpha * alpha;
+    const float denom = n_dot_h * n_dot_h * (a2 - 1.0f) + 1.0f;
+    return a2 / fmaxf(kPi * denom * denom, 1.0e-20f);
+}
+
+// Smith Λ(ω) = (−1 + √(1 + α²(1−c²)/c²))/2 的稳定形态（c = n·ω > 0）
+static __forceinline__ __device__ float smith_lambda(float n_dot_w, float alpha) {
+    const float a2 = alpha * alpha;
+    const float c2 = n_dot_w * n_dot_w;
+    const float s = sqrtf(fmaxf(c2 + a2 * (1.0f - c2), 0.0f));
+    return 0.5f * (s / fmaxf(n_dot_w, 1.0e-7f) - 1.0f);
+}
+
+// height-correlated Smith 可见性 V = G2/(4·n·l·n·v)，G2 = 1/(1+Λ(l)+Λ(v))
+static __forceinline__ __device__ float smith_visibility(float n_dot_v, float n_dot_l, float alpha) {
+    const float g2 = 1.0f / (1.0f + smith_lambda(n_dot_v, alpha) + smith_lambda(n_dot_l, alpha));
+    return g2 / fmaxf(4.0f * n_dot_v * n_dot_l, 1.0e-7f);
+}
+
+// KHR_clearcoat 的 Kelemen 可见性：V = 0.25/(v·h)²
+static __forceinline__ __device__ float kelemen_visibility(float v_dot_h) {
+    return 0.25f / fmaxf(v_dot_h * v_dot_h, 1.0e-7f);
+}
+
+static __forceinline__ __device__ float3 brdf_f0(const BrdfMaterial& m) {
+    return add(mul(make_float3(0.04f, 0.04f, 0.04f), 1.0f - m.metalness), mul(m.albedo, m.metalness));
+}
+
+// lobe 选择概率（采样与 PDF 必须同源）：clearcoat 份额 = 0.5·cc；基础层内按 F0
+// 亮度分镜面/漫反射（绝缘体 ~0.04，金属随 albedo）
+static __forceinline__ __device__ void brdf_lobe_weights(const BrdfMaterial& m, float& w_cc, float& w_spec, float& w_diff) {
+    w_cc = fminf(0.5f * m.clearcoat, 0.5f);
+    const float rest = 1.0f - w_cc;
+    const float p_spec = fminf(fmaxf(luminance(brdf_f0(m)), 0.04f), 0.9f);
+    w_spec = rest * p_spec;
+    w_diff = rest * (1.0f - p_spec);
+}
+
+// VNDF（可见法线分布）反射方向的 PDF：pdf(wi) = G1(v)·D(h)/(4·n·v)
+static __forceinline__ __device__ float ggx_vndf_pdf(float n_dot_v, float n_dot_h, float alpha) {
+    const float g1 = 1.0f / (1.0f + smith_lambda(n_dot_v, alpha));
+    return g1 * ggx_ndf(n_dot_h, alpha) / fmaxf(4.0f * n_dot_v, 1.0e-7f);
+}
+
+// f = clearcoat·F_cc·D_cc·V_cc + (1 − clearcoat·F_cc)·base；base = (1−F)·(1−m)·albedo/π + F·D·V。
+// 求值与混合 PDF 融合（同一方向的 h/Fresnel/NDF/Λ/lobe 权重只算一遍——NEE 与
+// 弹射延续共用本函数，pdf 出参即 MIS 的 pdf_bsdf）
+static __forceinline__ __device__ float3 brdf_eval_pdf(const BrdfMaterial& m, float3 n, float3 v, float3 wi, float& pdf) {
+    const float n_dot_l = dot3(n, wi);
+    const float n_dot_v = dot3(n, v);
+    if (n_dot_l <= 0.0f || n_dot_v <= 0.0f) {
+        pdf = 0.0f;
+        return make_float3(0.0f, 0.0f, 0.0f);
+    }
+    if (brdf_is_lambertian(m)) {
+        pdf = n_dot_l / kPi;
+        return mul(m.albedo, 1.0f / kPi);
+    }
+    float w_cc;
+    float w_spec;
+    float w_diff;
+    brdf_lobe_weights(m, w_cc, w_spec, w_diff);
+    pdf = w_diff * n_dot_l / kPi;
+    const float alpha = brdf_alpha(m.roughness);
+    // 镜面瓣（基础 GGX + clearcoat）：h 退化（v≈−wi）或反射不成对（v·h≤0）时无定义
+    const float3 hv = add(v, wi);
+    float3 f = make_float3(0.0f, 0.0f, 0.0f);
+    float n_dot_h = 0.0f;
+    float v_dot_h = 0.0f;
+    const float h2 = dot3(hv, hv);
+    const bool specular_live = h2 >= 1.0e-12f && dot3(v, mul(hv, rsqrtf(h2))) > 0.0f;
+    if (specular_live) {
+        const float3 h = mul(hv, rsqrtf(h2));
+        n_dot_h = fmaxf(dot3(n, h), 0.0f);
+        v_dot_h = fmaxf(dot3(v, h), 0.0f);
+        f = fresnel_schlick(v_dot_h, brdf_f0(m));
+        if (w_spec > 0.0f) {
+            pdf += w_spec * ggx_vndf_pdf(n_dot_v, n_dot_h, alpha);
+        }
+        if (w_cc > 0.0f) {
+            pdf += w_cc * ggx_vndf_pdf(n_dot_v, n_dot_h, brdf_alpha(m.clearcoat_roughness));
+        }
+    }
+    const float3 one = make_float3(1.0f, 1.0f, 1.0f);
+    float3 base = mul(sub(one, f), mul(mul(m.albedo, 1.0f - m.metalness), 1.0f / kPi));
+    if (specular_live) {
+        base = add(base, mul(f, ggx_ndf(n_dot_h, alpha) * smith_visibility(n_dot_v, n_dot_l, alpha)));
+        if (m.clearcoat > 0.0f) {
+            const float f_cc = 0.04f + 0.96f * pow5(1.0f - v_dot_h);
+            const float cc = m.clearcoat * f_cc * ggx_ndf(n_dot_h, brdf_alpha(m.clearcoat_roughness)) * kelemen_visibility(v_dot_h);
+            base = add(mul(base, 1.0f - m.clearcoat * f_cc), make_float3(cc, cc, cc));
+        }
+    }
+    return base;
+}
+
+// GGX VNDF 采样（Heitz 2018，局部系 n=+Z）：拉伸→圆盘采样→逆拉伸
+static __forceinline__ __device__ float3 sample_ggx_vndf_local(float3 v_local, float alpha, float r1, float r2) {
+    const float3 vh = normalize3(make_float3(alpha * v_local.x, alpha * v_local.y, v_local.z));
+    const float lensq = vh.x * vh.x + vh.y * vh.y;
+    const float3 t1 = lensq > 0.0f ? mul(make_float3(-vh.y, vh.x, 0.0f), rsqrtf(lensq)) : make_float3(1.0f, 0.0f, 0.0f);
+    const float3 t2 = cross3(vh, t1);
+    const float r = sqrtf(r1);
+    const float phi = 2.0f * kPi * r2;
+    const float p1 = r * cosf(phi);
+    float p2 = r * sinf(phi);
+    const float s = 0.5f * (1.0f + vh.z);
+    p2 = (1.0f - s) * sqrtf(fmaxf(0.0f, 1.0f - p1 * p1)) + s * p2;
+    const float p3 = sqrtf(fmaxf(0.0f, 1.0f - p1 * p1 - p2 * p2));
+    const float3 nh = add(add(mul(t1, p1), mul(t2, p2)), mul(vh, p3));
+    return normalize3(make_float3(alpha * nh.x, alpha * nh.y, fmaxf(nh.z, 0.0f)));
+}
+
+// 世界系 GGX 镜面方向：h ← VNDF 采样，wi = reflect(−v, h)
+static __forceinline__ __device__ float3 sample_ggx(float3 n, float3 v, float alpha, unsigned int& seed) {
+    float3 tangent;
+    float3 bitangent;
+    make_basis(n, tangent, bitangent);
+    const float3 v_local = make_float3(dot3(v, tangent), dot3(v, bitangent), dot3(v, n));
+    const float3 h_local = sample_ggx_vndf_local(v_local, alpha, random_float(seed), random_float(seed));
+    const float3 h = normalize3(add(add(mul(tangent, h_local.x), mul(bitangent, h_local.y)), mul(n, h_local.z)));
+    return normalize3(sub(mul(h, 2.0f * dot3(v, h)), v));
+}
+
+// BRDF 重要性采样：返回 wi 并带出该方向的求值与混合 PDF（Lambertian 退化组 ≡ 余弦半球）
+static __forceinline__ __device__ float3 brdf_sample(const BrdfMaterial& m, float3 n, float3 v, unsigned int& seed,
+                                                     float3& eval, float& pdf) {
+    float3 wi;
+    if (brdf_is_lambertian(m)) {
+        wi = cosine_hemisphere(n, seed);
+    } else {
+        float w_cc;
+        float w_spec;
+        float w_diff;
+        brdf_lobe_weights(m, w_cc, w_spec, w_diff);
+        const float u = random_float(seed);
+        if (u < w_cc) {
+            wi = sample_ggx(n, v, brdf_alpha(m.clearcoat_roughness), seed);
+        } else if (u < w_cc + w_spec) {
+            wi = sample_ggx(n, v, brdf_alpha(m.roughness), seed);
+        } else {
+            wi = cosine_hemisphere(n, seed);
+        }
+    }
+    eval = brdf_eval_pdf(m, n, v, wi, pdf);
+    return wi;
+}
+
+// MIS power heuristic（β=2）
+static __forceinline__ __device__ float power_heuristic(float pdf_a, float pdf_b) {
+    const float a2 = pdf_a * pdf_a;
+    return a2 / fmaxf(a2 + pdf_b * pdf_b, 1.0e-20f);
+}
+
 static __forceinline__ __device__ bool visible(float3 origin, float3 direction, float distance) {
     unsigned int blocked = 0;
     optixTrace(
@@ -128,7 +325,10 @@ static __forceinline__ __device__ bool visible(float3 origin, float3 direction, 
     return blocked == 0;
 }
 
-static __forceinline__ __device__ float3 direct_lighting(float3 point, float3 normal, unsigned int& seed) {
+// 直接光（#959：面积光 NEE × MIS；腕部点光纯 NEE——点光 PDF 为 delta，不参与 MIS）。
+// 腕部光 emission 沿用 P0 标定口径（历史上不含 1/π），为保持标定不漂移，贡献 =
+// emission·(π·eval)·cos/d²——Lambertian 退化下与 #959 前逐值一致（#948 防线）。
+static __forceinline__ __device__ float3 direct_lighting(const BrdfMaterial& m, float3 point, float3 normal, float3 wo, unsigned int& seed) {
     const float sample_u = random_float(seed);
     const float sample_v = random_float(seed);
     const AreaLight light = params.key_light;
@@ -142,7 +342,11 @@ static __forceinline__ __device__ float3 direct_lighting(float3 point, float3 no
     float3 result = make_float3(0.0f, 0.0f, 0.0f);
     if (surface_cosine > 0.0f && light_cosine > 0.0f && visible(add(point, mul(normal, 0.001f)), direction, distance)) {
         const float area = sqrtf(dot3(cross3(light.edge_u, light.edge_v), cross3(light.edge_u, light.edge_v)));
-        result = mul(light.emission, surface_cosine * light_cosine * area / (3.14159265359f * distance_squared));
+        const float pdf_light = distance_squared / fmaxf(area * light_cosine, 1.0e-12f);  // 立体角 PDF
+        float pdf_bsdf = 0.0f;
+        const float3 eval = brdf_eval_pdf(m, normal, wo, direction, pdf_bsdf);
+        const float w = power_heuristic(pdf_light, pdf_bsdf);
+        result = mul(mul(light.emission, eval), surface_cosine * w / pdf_light);
     }
 
     if (params.wrist_on) {
@@ -152,7 +356,9 @@ static __forceinline__ __device__ float3 direct_lighting(float3 point, float3 no
         const float3 wrist_direction = mul(wrist_delta, 1.0f / wrist_distance);
         const float wrist_cosine = fmaxf(0.0f, dot3(normal, wrist_direction));
         if (wrist_cosine > 0.0f && visible(add(point, mul(normal, 0.001f)), wrist_direction, wrist_distance)) {
-            result = add(result, mul(params.wrist_emission, wrist_cosine / wrist_distance_squared));
+            float wrist_pdf = 0.0f;  // 点光 delta PDF 不参与 MIS，pdf 出参弃用
+            result = add(result, mul(mul(params.wrist_emission, brdf_eval_pdf(m, normal, wo, wrist_direction, wrist_pdf)),
+                                     kPi * wrist_cosine / wrist_distance_squared));
         }
     }
     return result;
@@ -175,10 +381,12 @@ extern "C" __global__ void __raygen__render() {
         float3 direction = normalize3(add(params.camera_w, add(mul(params.camera_u, screen.x), mul(params.camera_v, screen.y))));
         float3 throughput = make_float3(1.0f, 1.0f, 1.0f);
         float3 sample_radiance = make_float3(0.0f, 0.0f, 0.0f);
+        float bsdf_pdf = 0.0f;  // 生成当前 ray 的混合 PDF（逐弹接力进 payload，供 miss 侧 MIS）
 
         for (unsigned int depth = 0; depth < params.max_depth; ++depth) {
             RadiancePayload payload{};
             payload.attenuation = throughput;
+            payload.bsdf_pdf = bsdf_pdf;
             payload.seed = seed;
             payload.depth = depth;
             payload.done = false;
@@ -212,6 +420,7 @@ extern "C" __global__ void __raygen__render() {
             throughput = payload.attenuation;
             origin = payload.next_origin;
             direction = payload.next_direction;
+            bsdf_pdf = payload.bsdf_pdf;
         }
         accumulated = add(accumulated, sample_radiance);
     }
@@ -228,6 +437,32 @@ extern "C" __global__ void __raygen__render() {
 extern "C" __global__ void __miss__radiance() {
     RadiancePayload* payload = radiance_payload();
     const float3 direction = optixGetWorldRayDirection();
+    // BSDF 采样 ray 的面积光命中（#959 MIS 光源侧）：面积光非场景几何，命中它的
+    // ray 必 miss 场景（光源悬于场景上方，无遮挡分支）——解析 ray-rect 求交计入
+    // emission × power_heuristic(pdf_bsdf, pdf_light)。相机 ray（depth 0）不参与：
+    // 保持光源对相机不可见（与 #959 前画面一致）。emission 全零 = 光源关闭：
+    // 不遮挡环境光（否则零发射矩形会在天空挖洞）。
+    if (payload->depth > 0 && payload->bsdf_pdf > 0.0f && luminance(params.key_light.emission) > 0.0f) {
+        const float denom = dot3(params.key_light.normal, direction);
+        if (denom < 0.0f) {  // 射向光源正面
+            const float3 origin = optixGetWorldRayOrigin();
+            const float t = dot3(sub(params.key_light.corner, origin), params.key_light.normal) / denom;
+            if (t > 0.0f) {
+                const float3 local = sub(add(origin, mul(direction, t)), params.key_light.corner);
+                const float u = dot3(local, params.key_light.edge_u) / dot3(params.key_light.edge_u, params.key_light.edge_u);
+                const float v = dot3(local, params.key_light.edge_v) / dot3(params.key_light.edge_v, params.key_light.edge_v);
+                if (u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f) {
+                    const float area = sqrtf(dot3(cross3(params.key_light.edge_u, params.key_light.edge_v),
+                                                  cross3(params.key_light.edge_u, params.key_light.edge_v)));
+                    const float pdf_light = t * t / fmaxf(area * (-denom), 1.0e-12f);
+                    payload->radiance = mul(payload->attenuation,
+                                            mul(params.key_light.emission, power_heuristic(payload->bsdf_pdf, pdf_light)));
+                    payload->done = true;
+                    return;
+                }
+            }
+        }
+    }
     const float gradient = 0.5f * (direction.z + 1.0f);
     const float3 environment = add(mul(params.environment_bottom, 1.0f - gradient),
                                    mul(params.environment_top, gradient));
@@ -257,8 +492,8 @@ extern "C" __global__ void __closesthit__radiance() {
     }
     const float3 point = add(optixGetWorldRayOrigin(), mul(ray_direction, optixGetRayTmax()));
     // 纹理采样（#955）：重心插值 UV → tex2D（归一化读数 [0,1]，sRGB 样本）→ 唯一
-    // srgb_to_linear 转线性后与 diffuse 相乘；无纹理保持纯 diffuse Lambertian 路径。
-    // UV/纹理只改 albedo——不新增 alpha cutout、normal map、metalness 或 BRDF 分支。
+    // srgb_to_linear 转线性后与 diffuse 相乘；无纹理保持纯 diffuse。纹理只调制
+    // albedo（PBR 参数不经纹理；normal map/alpha cutout 不在 #959 范围）。
     float3 albedo = data->diffuse;
     if (data->has_texture != 0u) {
         const float2 bary = optixGetTriangleBarycentrics();
@@ -273,13 +508,35 @@ extern "C" __global__ void __closesthit__radiance() {
         const float4 sample_rgba = tex2D<float4>(data->texture, uv.x, uv.y);
         albedo = mul(albedo, srgb_to_linear(make_float3(sample_rgba.x, sample_rgba.y, sample_rgba.z)));
     }
-    const float3 direct = direct_lighting(point, normal, payload->seed);
+    const BrdfMaterial material{albedo, data->metalness, data->roughness, data->clearcoat, data->clearcoat_roughness};
+    const float3 wo = mul(ray_direction, -1.0f);
+    const float3 direct = direct_lighting(material, point, normal, wo, payload->seed);
     // primary guide albedo 写最终采样后的线性 albedo（denoiser guide 与 beauty 一致）
-    payload->radiance = mul(payload->attenuation, mul(albedo, direct));
-    payload->attenuation = mul(payload->attenuation, albedo);
-    payload->next_origin = add(point, mul(normal, 0.001f));
-    payload->next_direction = cosine_hemisphere(normal, payload->seed);
+    payload->radiance = mul(payload->attenuation, direct);
     payload->first_albedo = albedo;
     payload->first_normal = normal;
+    // 下一弹：BRDF 重要性采样（#959；Lambertian 退化组 ≡ 余弦半球，#948 防线）
+    float pdf = 0.0f;
+    float3 eval = make_float3(0.0f, 0.0f, 0.0f);
+    const float3 wi = brdf_sample(material, normal, wo, payload->seed, eval, pdf);
+    const float cos_wi = dot3(normal, wi);
+    if (pdf <= 0.0f || cos_wi <= 0.0f) {
+        payload->done = true;
+        return;
+    }
+    float3 next = mul(payload->attenuation, mul(eval, cos_wi / pdf));
+    // Russian roulette（#959）：depth≥2 按 throughput 亮度求生存，无偏化 4 弹截断
+    if (payload->depth >= 2) {
+        const float survival = fminf(fmaxf(luminance(next), 0.05f), 0.95f);
+        if (random_float(payload->seed) > survival) {
+            payload->done = true;
+            return;
+        }
+        next = mul(next, 1.0f / survival);
+    }
+    payload->attenuation = next;
+    payload->next_origin = add(point, mul(normal, 0.001f));
+    payload->next_direction = wi;
+    payload->bsdf_pdf = pdf;
     payload->done = false;
 }

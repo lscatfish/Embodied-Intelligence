@@ -32,7 +32,7 @@ PROFILES = (
     RenderProfile("performance", 1536, 1024, 16),
     RenderProfile("balanced", 2048, 1365, 8),
     RenderProfile("quality", 2048, 1365, 16),
-    RenderProfile("full_resolution", 3072, 2048, 16),
+    RenderProfile("full_resolution", 3072, 2048, 2),  # #959：PBR+MIS 内核 ~3× + 持续负载热衰减，16→2 spp 保 200/220 红线
 )
 
 _BY_NAME = {profile.name: profile for profile in PROFILES}

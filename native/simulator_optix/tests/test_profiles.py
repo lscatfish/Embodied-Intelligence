@@ -9,7 +9,7 @@ def test_registry_locks_four_production_profiles():
         RenderProfile("performance", 1536, 1024, 16),
         RenderProfile("balanced", 2048, 1365, 8),
         RenderProfile("quality", 2048, 1365, 16),
-        RenderProfile("full_resolution", 3072, 2048, 16),
+        RenderProfile("full_resolution", 3072, 2048, 2),  # #959：PBR+MIS 内核 ~3× + 热衰减，16→2 spp 保红线
     )
 
 
@@ -25,7 +25,7 @@ def test_nis_usage_only_where_render_resolution_lower():
 def test_get_profile_resolves_by_name():
     assert get_profile("quality").samples == 16
     assert get_profile("balanced").samples == 8
-    assert get_profile("full_resolution").samples == 16
+    assert get_profile("full_resolution").samples == 2
 
 
 def test_get_profile_unknown_name_raises():
