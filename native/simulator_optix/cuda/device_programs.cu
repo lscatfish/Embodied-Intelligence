@@ -51,6 +51,16 @@ static __forceinline__ __device__ float3 normalize3(float3 value) {
     return mul(value, rsqrtf(fmaxf(dot3(value, value), 1.0e-20f)));
 }
 
+// sRGB → 线性（IEC 61966-2-1 官方传递函数；#955：device 侧唯一转换点，不依赖
+// 驱动隐式色彩转换，与 params.py/_srgb_to_linear 同口径）
+static __forceinline__ __device__ float srgb_to_linear_channel(float channel) {
+    return channel <= 0.04045f ? channel / 12.92f : powf((channel + 0.055f) / 1.055f, 2.4f);
+}
+
+static __forceinline__ __device__ float3 srgb_to_linear(float3 value) {
+    return make_float3(srgb_to_linear_channel(value.x), srgb_to_linear_channel(value.y), srgb_to_linear_channel(value.z));
+}
+
 static __forceinline__ __device__ unsigned int tea(unsigned int value0, unsigned int value1) {
     unsigned int sum = 0;
     for (unsigned int round = 0; round < 4; ++round) {
@@ -246,12 +256,30 @@ extern "C" __global__ void __closesthit__radiance() {
         normal = mul(normal, -1.0f);
     }
     const float3 point = add(optixGetWorldRayOrigin(), mul(ray_direction, optixGetRayTmax()));
+    // 纹理采样（#955）：重心插值 UV → tex2D（归一化读数 [0,1]，sRGB 样本）→ 唯一
+    // srgb_to_linear 转线性后与 diffuse 相乘；无纹理保持纯 diffuse Lambertian 路径。
+    // UV/纹理只改 albedo——不新增 alpha cutout、normal map、metalness 或 BRDF 分支。
+    float3 albedo = data->diffuse;
+    if (data->has_texture != 0u) {
+        const float2 bary = optixGetTriangleBarycentrics();
+        const float2 uv0 = data->texcoords[primitive * 3 + 0];
+        const float2 uv1 = data->texcoords[primitive * 3 + 1];
+        const float2 uv2 = data->texcoords[primitive * 3 + 2];
+        const float w0 = 1.0f - bary.x - bary.y;
+        const float2 uv = make_float2(
+            w0 * uv0.x + bary.x * uv1.x + bary.y * uv2.x,
+            w0 * uv0.y + bary.x * uv1.y + bary.y * uv2.y
+        );
+        const float4 sample_rgba = tex2D<float4>(data->texture, uv.x, uv.y);
+        albedo = mul(albedo, srgb_to_linear(make_float3(sample_rgba.x, sample_rgba.y, sample_rgba.z)));
+    }
     const float3 direct = direct_lighting(point, normal, payload->seed);
-    payload->radiance = mul(payload->attenuation, mul(data->diffuse, direct));
-    payload->attenuation = mul(payload->attenuation, data->diffuse);
+    // primary guide albedo 写最终采样后的线性 albedo（denoiser guide 与 beauty 一致）
+    payload->radiance = mul(payload->attenuation, mul(albedo, direct));
+    payload->attenuation = mul(payload->attenuation, albedo);
     payload->next_origin = add(point, mul(normal, 0.001f));
     payload->next_direction = cosine_hemisphere(normal, payload->seed);
-    payload->first_albedo = data->diffuse;
+    payload->first_albedo = albedo;
     payload->first_normal = normal;
     payload->done = false;
 }

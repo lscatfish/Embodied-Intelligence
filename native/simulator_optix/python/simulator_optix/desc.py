@@ -1,9 +1,13 @@
 """静态场景与逐帧描述值对象（#924：native 渲染契约的 Python 侧形态）。
 
 全部为冻结值对象 + 构造期校验（不依赖 `_native`，普通无 GPU 环境可测）：
-- `StaticSceneDesc`：prepare 输入——唯一网格（三角面汤）+ 材质目录；
+- `StaticSceneDesc`：prepare 输入——唯一网格（三角面汤 + 可选 UV）+ 材质目录
+  （材质可声明 texture_id 绑定，像素不烘焙进场景，#955）；
+- `TextureDesc`：纹理像素描述（update_textures 输入，sRGB RGB8 + 指纹，#955）；
 - `FrameDesc`：render_frame 输入——实例（网格/材质 id + 3x4 transform）、
   相机（eye/u/v/w 基向量，与 PR-A CameraFrame 约定一致）、解析光、环境天空。
+  不携带纹理像素（避免每帧复制；纹理经 `NativeRenderer.update_textures` 独立
+  资源同步，调用顺序由 adapter 在同一 render 流程内保证）。
 
 native_payload() 把 id 解析为索引并产出 `_native` 调用的关键字载荷；
 id 不在静态场景内直接 ValueError（错误在 Python 侧暴露，不做 native 往返）。
@@ -25,8 +29,10 @@ __all__ = [
     "MeshDesc",
     "RenderResult",
     "StaticSceneDesc",
+    "TextureDesc",
 ]
 
+Vec2 = tuple[float, float]
 Vec3 = tuple[float, float, float]
 Transform = tuple[float, float, float, float, float, float, float, float, float, float, float, float]
 
@@ -46,10 +52,15 @@ def _validate_vec3(value: Vec3, label: str) -> None:
 
 @dataclass(frozen=True, slots=True)
 class MeshDesc:
-    """唯一网格：三角面汤顶点（每顶点 3 个浮点，至少 1 个三角形）。"""
+    """唯一网格：三角面汤顶点（每顶点 3 个浮点，至少 1 个三角形）+ 可选 UV。
+
+    texcoords 非空时长度必须与顶点数一致且所有分量有限；无纹理网格允许 None
+    （#955：quad UV 方向与 Three.js PlaneGeometry 同约定，uv(0,0) = 局部左下）。
+    """
 
     id: str
     vertices: tuple[Vec3, ...]
+    texcoords: tuple[Vec2, ...] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id:
@@ -59,23 +70,80 @@ class MeshDesc:
         for index, vertex in enumerate(self.vertices):
             if len(vertex) != 3 or not all(math.isfinite(component) for component in vertex):
                 raise ValueError(f"网格 {self.id!r} 第 {index} 个顶点必须是 3 个有限浮点数，得到 {vertex!r}")
+        if self.texcoords is not None:
+            if len(self.texcoords) != len(self.vertices):
+                raise ValueError(
+                    f"网格 {self.id!r} 的 texcoords 长度 {len(self.texcoords)} 必须与顶点数 {len(self.vertices)} 一致"
+                )
+            for index, texcoord in enumerate(self.texcoords):
+                if len(texcoord) != 2 or not all(math.isfinite(component) for component in texcoord):
+                    raise ValueError(f"网格 {self.id!r} 第 {index} 个 UV 必须是 2 个有限浮点数，得到 {texcoord!r}")
 
-    def native_payload(self) -> tuple[str, tuple[float, ...]]:
-        """展平为 (id, 浮点序列)。"""
-        return self.id, tuple(component for vertex in self.vertices for component in vertex)
+    def native_payload(self) -> tuple[str, tuple[float, ...], tuple[float, ...]]:
+        """展平为 (id, 顶点浮点序列, UV 浮点序列)。"""
+        flat_vertices = tuple(component for vertex in self.vertices for component in vertex)
+        flat_texcoords = self.texcoords or ()
+        return (
+            self.id,
+            flat_vertices,
+            tuple(component for texcoord in flat_texcoords for component in texcoord),
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class MaterialDesc:
-    """一档材质：线性漫反射反照率（路径追踪内核当前唯一材质参数）。"""
+    """一档材质：线性漫反射反照率（路径追踪内核当前唯一材质参数）+ 可选纹理绑定。
+
+    texture_id 非空时引用 `update_textures` 独立同步的 TextureDesc（像素不烘焙
+    进静态场景，#955）；None = 纯 diffuse Lambertian 路径。
+    """
 
     id: str
     diffuse: Vec3
+    texture_id: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id:
             raise ValueError(f"材质 id 必须是非空字符串，得到 {self.id!r}")
         _validate_vec3(self.diffuse, f"材质 {self.id!r} 的 diffuse")
+        if self.texture_id is not None and (not isinstance(self.texture_id, str) or not self.texture_id):
+            raise ValueError(f"材质 {self.id!r} 的 texture_id 必须是非空字符串或 None，得到 {self.texture_id!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class TextureDesc:
+    """纹理像素描述（#955：update_textures 输入，与静态场景/逐帧解耦）。
+
+    rgb8 为逐行紧密排列、RGB 通道、每通道 uint8、按 sRGB 样本解释（与
+    CardTextureSnapshot 渲染真值同契约）；fingerprint 为 64 位十六进制资源身份
+    （native 侧按指纹短路重复上传）。
+    """
+
+    id: str
+    width: int
+    height: int
+    rgb8: bytes
+    fingerprint: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id:
+            raise ValueError(f"纹理 id 必须是非空字符串，得到 {self.id!r}")
+        if self.width <= 0 or self.height <= 0:
+            raise ValueError(f"纹理 {self.id!r} 尺寸必须为正，得到 {self.width}×{self.height}")
+        if not isinstance(self.rgb8, bytes) or len(self.rgb8) != self.width * self.height * 3:
+            expected = self.width * self.height * 3
+            raise ValueError(
+                f"纹理 {self.id!r} 的 rgb8 长度必须等于 width*height*3（{expected}），"
+                f"得到 {len(self.rgb8) if isinstance(self.rgb8, bytes) else type(self.rgb8).__name__}"
+            )
+        if not isinstance(self.fingerprint, str) or len(self.fingerprint) != 64:
+            raise ValueError(f"纹理 {self.id!r} 的 fingerprint 必须是 64 位十六进制串，得到 {self.fingerprint!r}")
+        try:
+            int(self.fingerprint, 16)
+        except ValueError as exc:
+            raise ValueError(
+                f"纹理 {self.id!r} 的 fingerprint 必须是 64 位十六进制串，得到 {self.fingerprint!r}"
+            ) from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,12 +164,21 @@ class StaticSceneDesc:
         material_ids = [material.id for material in self.materials]
         if len(set(material_ids)) != len(material_ids):
             raise ValueError(f"材质 id 重复：{material_ids}")
+        # 纹理绑定唯一（#955）：一个 texture_id 至多被一档材质绑定——native 按
+        # texture_id 定位 hit record，重复绑定会让热更新目标歧义
+        texture_ids = [material.texture_id for material in self.materials if material.texture_id is not None]
+        if len(set(texture_ids)) != len(texture_ids):
+            raise ValueError(f"材质的 texture_id 绑定重复：{texture_ids}")
 
-    def mesh_payload(self) -> tuple[tuple[str, tuple[float, ...]], ...]:
+    def mesh_payload(self) -> tuple[tuple[str, tuple[float, ...], tuple[float, ...]], ...]:
         return tuple(mesh.native_payload() for mesh in self.meshes)
 
-    def material_payload(self) -> tuple[tuple[str, Vec3], ...]:
-        return tuple((material.id, material.diffuse) for material in self.materials)
+    def material_payload(self) -> tuple[tuple[str, Vec3, str], ...]:
+        return tuple((material.id, material.diffuse, material.texture_id or "") for material in self.materials)
+
+    def declared_texture_ids(self) -> tuple[str, ...]:
+        """材质目录声明的 texture_id（升序去重；像素经 update_textures 独立同步）。"""
+        return tuple(sorted({material.texture_id for material in self.materials if material.texture_id is not None}))
 
     def mesh_index(self) -> MappingProxyType:
         """网格 id -> 索引（只读）。"""
