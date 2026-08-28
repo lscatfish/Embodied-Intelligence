@@ -34,8 +34,10 @@ snapshot.lighting.pathtrace——与 WebGL PT 引擎同一套物理映射系数�
 色彩空间：材质/光色十六进制一律按 sRGB 解析转线性（three.js THREE.Color 同
 口径；native 消费线性值）。方块六色表与 JS `scene/entities.js` 的 COLOR_RGB
 单一源对齐（tests/simulator/render/optix/test_params.py 锁两表一致，防跨语言
-漂移）。OptiX native 只支持 Lambertian 漫反射——材质档案的
-metalness/roughness/clearcoat/纹理族不进 PR-C（贴图与光泽对拍归 PR-D）；
+漂移）。OptiX native 着色 = Lambertian 漫反射 × 可选 UV 纹理采样（#955：任务
+卡 sRGB 纹理经 `texture_descs_from_snapshot` 增量同步，device 侧唯一
+srgb_to_linear 转线性后与 diffuse 相乘）；材质档案的 metalness/roughness/
+clearcoat/纹理族不进 native（steel/paper 纹理与 PBR 光泽归 #947 后续票）；
 RenderSnapshot.distortion 不进 native 光线生成（针孔模型），由
 optix/renderer.py 在 adapter 侧按 OpenCV 惯例逆变换后处理（#926）。
 """
@@ -54,6 +56,7 @@ from simulator_optix.desc import (
     MaterialDesc,
     MeshDesc,
     StaticSceneDesc,
+    TextureDesc,
 )
 
 from robot_protocol.pose import quaternion_to_rotation_matrix
@@ -74,9 +77,9 @@ _BLOCK_FACE_SRGB: dict[str, int] = {
     "blue": 0x0055FF,
     "purple": 0xFF00FF,
 }
-# 固定色（entities.js 常量同源）：方块白坯侧面 / 卡纸 / 法兰盘 / 吸盘
+# 固定色（entities.js 常量同源）：方块白坯侧面 / 法兰盘 / 吸盘（卡面全量走
+# 纹理，#955 起 card 固定色退役——无图卡也是 CardTextureService 占位纹理）
 _BLOCK_SIDE_SRGB = 0xF0F0F0
-_CARD_SRGB = 0xF5F5F5
 _FLANGE_SRGB = 0xCCCCCC
 _SUCTION_SRGB = 0x333333
 
@@ -143,7 +146,12 @@ def _unit_cube() -> MeshDesc:
 
 
 def _unit_quad() -> MeshDesc:
-    """单位面片（x/y ∈ [-0.5, 0.5]，z = 0，面朝 +Z，2 三角形；贴纸/台面/卡）。"""
+    """单位面片（x/y ∈ [-0.5, 0.5]，z = 0，面朝 +Z，2 三角形；贴纸/台面/卡）。
+
+    UV 与 Three.js PlaneGeometry 同约定（#955）：uv(0,0) = 局部左下 (-0.5,-0.5)、
+    uv(1,1) = 局部右上 (0.5,0.5)——图像上缘显示在几何 y+ 方向（native 上传时
+    host 侧行序预翻转对齐，方向由 GPU 四象限纹理测试锁定）。
+    """
     return MeshDesc(
         "quad",
         (
@@ -153,6 +161,14 @@ def _unit_quad() -> MeshDesc:
             (-0.5, -0.5, 0.0),
             (0.5, 0.5, 0.0),
             (-0.5, 0.5, 0.0),
+        ),
+        texcoords=(
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
         ),
     )
 
@@ -259,18 +275,44 @@ def static_scene_desc_from_snapshot(snapshot: RenderSnapshot) -> StaticSceneDesc
     网格固定为三个单位基元（立方体/面片/棱柱），实体几何尺寸全部经实例变换
     缩放实现（与 JS buildEntities 同构——尺寸单一源 = snapshot.geometry）。
     材质目录 = 激活表面材质（table/tray_board 两 surface，档案 baseColor 走
-    sRGB→线性）+ 六色贴纸 + 固定色（方块侧面/卡纸/工具头三件）。
+    sRGB→线性）+ 六色贴纸 + 固定色（方块侧面/工具头三件）；任务卡按实际槽位
+    拆为 card/&lt;slot&gt; 独立材质（白 diffuse × 纹理，#955——卡面内容全量走
+    CardTextureSnapshot 纹理，无图卡也是占位纹理，不再有纯色卡）。
     """
     materials = [
         MaterialDesc(_table_material_id(snapshot), _linear_rgb(snapshot.materials["table"].base_color)),
         MaterialDesc(_tray_material_id(snapshot), _linear_rgb(snapshot.materials["tray_board"].base_color)),
         *(MaterialDesc(f"block/{color}", _linear_rgb(value)) for color, value in _BLOCK_FACE_SRGB.items()),
         MaterialDesc("block_side", _linear_rgb(_BLOCK_SIDE_SRGB)),
-        MaterialDesc("card", _linear_rgb(_CARD_SRGB)),
+        # 任务卡材质：白 diffuse 与 sRGB 纹理相乘 = 原样卡面；texture_id 与
+        # texture_descs_from_snapshot 的纹理 id 同源（card/<slot>）
+        *(
+            MaterialDesc(f"card/{card.slot_index}", (1.0, 1.0, 1.0), texture_id=f"card/{card.slot_index}")
+            for card in snapshot.world.task_cards
+        ),
         MaterialDesc("flange", _linear_rgb(_FLANGE_SRGB)),
         MaterialDesc("suction", _linear_rgb(_SUCTION_SRGB)),
     ]
     return StaticSceneDesc(meshes=(_unit_cube(), _unit_quad(), _unit_prism()), materials=tuple(materials))
+
+
+def texture_descs_from_snapshot(snapshot: RenderSnapshot) -> tuple[TextureDesc, ...]:
+    """快照 → 纹理像素描述（#955 唯一转换：只消费 snapshot.card_textures）。
+
+    不读取 TaskCard.image（原始编码字节在 RenderState.snapshot 阶段二已清空，
+    规范化像素的唯一来源是 CardTextureService 产出的 card_textures）；纹理 id
+    与静态场景 card/&lt;slot&gt; 材质的 texture_id 同源绑定。
+    """
+    return tuple(
+        TextureDesc(
+            id=f"card/{texture.slot_index}",
+            width=texture.width,
+            height=texture.height,
+            rgb8=texture.rgb8,
+            fingerprint=texture.fingerprint,
+        )
+        for texture in snapshot.card_textures
+    )
 
 
 # ---------- 逐帧描述（实例摆位 + 相机 + 光照语义映射） ----------
@@ -414,7 +456,8 @@ def frame_desc_from_snapshot(snapshot: RenderSnapshot) -> FrameDesc:
         )
         instances.append(InstanceDesc("quad", f"block/{color}", patch))
 
-    # 任务卡：基系坐标 + 基系 yaw（卡面高度 z；贴图不进 PR-C，纯卡纸色）
+    # 任务卡：基系坐标 + 基系 yaw（卡面高度 z）；每槽引用自己的 card/<slot>
+    # 纹理材质（#955——槽位绑定显式在材质 id，不经 instance index 隐式猜）
     for card in world.task_cards:
         transform = _compose(
             _translate(card.base_x, card.base_y, card.z),
@@ -423,7 +466,7 @@ def frame_desc_from_snapshot(snapshot: RenderSnapshot) -> FrameDesc:
                 _scale(2.0 * geometry.card_half_x, 2.0 * geometry.card_half_y, 1.0),
             ),
         )
-        instances.append(InstanceDesc("quad", "card", transform))
+        instances.append(InstanceDesc("quad", f"card/{card.slot_index}", transform))
 
     # 方块 = 白坯本体（立方体）+ 局部 +Z 彩色贴纸面片（issue #503 彩色面绑物理面）
     for block in world.blocks:

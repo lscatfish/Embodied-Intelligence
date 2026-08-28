@@ -19,7 +19,9 @@
    （两 adapter 消费同一 `MaterialProfile`）；
 6. 畸变方向与公开 oracle 一致：非零五参数（桶形 k1 主项）下
    `project_camera`（带同系数）预测像素命中方块色域、针孔预测像素不命中——
-   内容确实被 warp 到预测位置，非直通。
+   内容确实被 warp 到预测位置，非直通；
+7. 任务卡纹理方向（#955）：不对称纹理卡（四象限 + 中心黑白条）上传后悬停
+   出图，四象限采样与 `VirtualCamera.project` oracle 一致——UV 不镜像、不倒置。
 
 本文件不是 pytest 收集文件（无 test_ 前缀）；WebGL/OptiX 的 GPU 测试文件经
 `assert_renderer_contract` 消费（#926：删两引擎重复断言，契约单一实现）。
@@ -255,3 +257,14 @@ def assert_renderer_contract(capture: CaptureService, expected: RendererContract
     assert not _hsv_in_color_range(_sample_hsv(image, max_pin[0], max_pin[1]), max_color), (
         f"[{label}] 针孔预测像素 {max_pin} 仍命中 {max_color} 色域——内容未被 warp，疑为直通路径"
     )
+
+    # 7. 任务卡纹理（#955）：不对称纹理卡四象限方向与公开投影 oracle 一致——
+    # 上传 → 悬停卡上方 → render，UV 镜像/倒置任一错误都使采样落错象限；方向
+    # 断言单一实现在 render_testkit.assert_card_quadrant_orientation（#960 建立，
+    # WebGL raster/pathtrace 与 OptiX 三后端同一 fixture 同一断言）
+    _reset_baseline(state, world)
+    from render_testkit import assert_card_quadrant_orientation, asymmetric_card_png, hover_over_card
+
+    world.set_card_image(1, asymmetric_card_png())
+    hover_over_card(world, 1)
+    assert_card_quadrant_orientation(capture.render(), world, 1, f"{label}/任务卡纹理")

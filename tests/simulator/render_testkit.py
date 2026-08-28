@@ -223,10 +223,12 @@ CARD_QUADRANT_RGB = {
 
 
 def asymmetric_card_png(size: int = 64) -> bytes:
-    """四象限不对称任务卡 PNG（#960 方向锁定 fixture，手写纯色象限）。
+    """四象限不对称任务卡 PNG（#960 方向锁定 fixture，手写纯色象限 + 中心黑白条）。
 
     图像行 0 = 数据首行 = 卡局部 +Y 侧（Python 规范化像素与 JS 行序预翻转的
-    上下游约定由 GPU 测试锁死，勿在此复刻解码数学）。
+    上下游约定由 GPU 测试锁死，勿在此复刻解码数学）。#955 起中心加水平黑带 +
+    上缘白线（spec 方向 fixture 组成；四象限采样点距象限边界 ~半宽/4，不被条带
+    触碰，既有 #960 断言不受影响）。
     """
     half = size // 2
     bgr_quadrants = {  # np 数组按 BGR 填充（cv2.imencode 输入）
@@ -240,6 +242,11 @@ def asymmetric_card_png(size: int = 64) -> bytes:
     image[:half, half:] = bgr_quadrants["red"]  # 上右 = (+X, +Y)
     image[half:, :half] = bgr_quadrants["yellow"]  # 下左 = (-X, -Y)
     image[half:, half:] = bgr_quadrants["blue"]  # 下右 = (+X, -Y)
+    # 中心水平条：黑带（全宽中段）+ 上缘白线（偏 +Y 侧——上下翻转后白线偏移，
+    # 四色象限之外的额外倒置标记，人眼并排检查辅助）
+    band = max(2, size // 16)
+    image[half - band : half + band, size // 4 : 3 * size // 4] = (0, 0, 0)
+    image[half - band : half - band + 2, size // 4 : 3 * size // 4] = (255, 255, 255)
     ok, buffer = cv2.imencode(".png", image)
     assert ok
     return buffer.tobytes()
