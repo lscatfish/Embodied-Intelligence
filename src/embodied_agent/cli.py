@@ -362,9 +362,9 @@ def serve() -> None:
     from embodied_agent.runtime_config import prepare_runtime_config
     from embodied_agent.speech.client.announcer import Announcer
     from embodied_agent.speech.client.client import SpeechClient
-    from embodied_agent.vision.protocol import create_protocol
     from embodied_agent.vision.service import VisionService
     from embodied_agent.vision.vm.client import VmClient
+    from embodied_agent.vision.vm.protocol import create_protocol
 
     config = AppConfig()
     runtime_paths = prepare_runtime_config(items=runtime_config_items())

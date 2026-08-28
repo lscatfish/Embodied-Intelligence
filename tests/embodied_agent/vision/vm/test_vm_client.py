@@ -15,8 +15,8 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
-from embodied_agent.vision.protocol import VmProtocolError
 from embodied_agent.vision.vm.client import VmClient
+from embodied_agent.vision.vm.protocol import VmProtocolError
 
 _spec = importlib.util.spec_from_file_location(
     "vm_smoke_main", Path(__file__).resolve().parents[4] / "tools" / "vm_smoke_server" / "main.py"

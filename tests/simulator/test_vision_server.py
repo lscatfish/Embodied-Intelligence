@@ -22,8 +22,8 @@ import pytest
 import pytest_asyncio
 from render_testkit import FakeJpegRenderer
 
-from embodied_agent.vision.protocol import VmProtocolError
 from embodied_agent.vision.vm.client import VmClient
+from embodied_agent.vision.vm.protocol import VmProtocolError
 from simulator.net.vision_server import create_vision_server
 from simulator.world.layout import default_world
 
