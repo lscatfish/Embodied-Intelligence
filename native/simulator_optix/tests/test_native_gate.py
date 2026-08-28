@@ -47,6 +47,8 @@ _QUAD_UV = (
     (0.0, 1.0),
 )
 _IDENTITY12 = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+# 无 UV 三角面汤（36 顶点；实例级 UV 校验只关心"网格无 texcoords"）
+_TRIANGLE_SOUP = _QUAD * 12
 
 
 def _scene() -> StaticSceneDesc:
@@ -348,5 +350,34 @@ def test_update_textures_rejects_undeclared_id():
         rgb8, width, height = _asymmetric_rgb8()
         with pytest.raises(ValueError, match="未在静态场景材质目录内声明"):
             renderer.update_textures((TextureDesc("ghost", width, height, rgb8, _fingerprint(rgb8)),))
+    finally:
+        renderer.close()
+
+
+def test_texture_material_on_uvless_mesh_rejected():
+    """纹理材质落在无 UV 网格（评审 M1）：实例级显式拒绝——closest-hit 在
+    has_texture 时无条件解引用 texcoords，无 UV 组合不静默无纹理也不 UB。"""
+    scene = StaticSceneDesc(
+        meshes=(MeshDesc("quad", _QUAD, texcoords=_QUAD_UV), MeshDesc("cube", _TRIANGLE_SOUP)),
+        materials=(MaterialDesc("card", (1.0, 1.0, 1.0), texture_id="card/1"),),
+    )
+    renderer = NativeRenderer("performance")
+    try:
+        renderer.prepare(scene)
+        rgb8, width, height = _asymmetric_rgb8()
+        renderer.update_textures((TextureDesc("card/1", width, height, rgb8, _fingerprint(rgb8)),))
+        with pytest.raises(ValueError, match="无 UV 网格"):
+            renderer.render_frame(
+                FrameDesc(
+                    instances=(InstanceDesc("cube", "card", _IDENTITY12),),
+                    camera=_camera(),
+                    key_light=_frame().key_light,
+                    wrist_position=_frame().wrist_position,
+                    wrist_emission=_frame().wrist_emission,
+                    wrist_on=True,
+                    environment_bottom=_frame().environment_bottom,
+                    environment_top=_frame().environment_top,
+                )
+            )
     finally:
         renderer.close()

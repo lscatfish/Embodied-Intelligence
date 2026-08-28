@@ -458,8 +458,13 @@ public:
         check_cuda(cudaMalloc(reinterpret_cast<void**>(&gas.vertices), vertices.size() * sizeof(float3)), "分配 GAS 顶点");
         check_cuda(cudaMemcpy(reinterpret_cast<void*>(gas.vertices), vertices.data(), vertices.size() * sizeof(float3), cudaMemcpyHostToDevice), "上传 GAS 顶点");
         if (!texcoords.empty()) {
-            check_cuda(cudaMalloc(reinterpret_cast<void**>(&gas.texcoords), texcoords.size() * sizeof(float2)), "分配 GAS UV");
-            check_cuda(cudaMemcpy(reinterpret_cast<void*>(gas.texcoords), texcoords.data(), texcoords.size() * sizeof(float2), cudaMemcpyHostToDevice), "上传 GAS UV");
+            try {
+                check_cuda(cudaMalloc(reinterpret_cast<void**>(&gas.texcoords), texcoords.size() * sizeof(float2)), "分配 GAS UV");
+                check_cuda(cudaMemcpy(reinterpret_cast<void*>(gas.texcoords), texcoords.data(), texcoords.size() * sizeof(float2), cudaMemcpyHostToDevice), "上传 GAS UV");
+            } catch (...) {
+                cudaFree(reinterpret_cast<void*>(gas.vertices));  // 评审 m3：UV 失败不泄漏已上传顶点
+                throw;
+            }
         }
         const uint32_t flags = OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT;
         OptixBuildInput input{};
@@ -508,6 +513,14 @@ public:
 
         hit_records_.assign(static_cast<std::size_t>(meshes.size()) * materials.size() * RAY_TYPE_COUNT, HitRecord{});
         texture_bindings_.clear();
+        mesh_has_uv_.assign(meshes.size(), false);
+        material_texture_ids_.assign(materials.size(), std::string{});
+        for (std::size_t mesh = 0; mesh < meshes.size(); ++mesh) {
+            mesh_has_uv_[mesh] = !meshes[mesh].texcoords.empty();
+        }
+        for (std::size_t material = 0; material < materials.size(); ++material) {
+            material_texture_ids_[material] = materials[material].texture_id;
+        }
         for (std::size_t mesh = 0; mesh < meshes.size(); ++mesh) {
             for (std::size_t material = 0; material < materials.size(); ++material) {
                 const std::size_t record = (mesh * materials.size() + material) * RAY_TYPE_COUNT;
@@ -518,7 +531,10 @@ public:
                 radiance.data.diffuse = to_float3(materials[material].diffuse);
                 radiance.data.texture = 0;
                 radiance.data.has_texture = 0;
-                if (!materials[material].texture_id.empty()) {
+                // 纹理绑定只登记带 UV 的网格（评审 M1：无 UV 网格 × 纹理材质的
+                // record 不进 patch 表——device closest-hit 在 has_texture 时无条件
+                // 解引用 texcoords，无 UV 组合会被实例级校验显式拒绝而非静默无纹理）
+                if (!materials[material].texture_id.empty() && mesh_has_uv_[mesh]) {
                     texture_bindings_[materials[material].texture_id].push_back(record);
                 }
                 HitRecord& shadow = hit_records_[record + 1];
@@ -557,14 +573,26 @@ public:
                 continue;  // 指纹未变：零上传（调用方已过滤，此处兜底短路）
             }
             TextureResource resource = create_texture_resource(texture);
-            // SBT patch 全部命中 record 成功后才 swap 资源；中途异常 → 新资源由
-            // RAII 析构释放，旧 SBT/资源保持（下一帧照旧可用）
-            for (std::size_t record : binding->second) {
-                hit_records_[record].data.texture = resource.object;
-                hit_records_[record].data.has_texture = 1;
-                check_cuda(cudaMemcpy(reinterpret_cast<void*>(d_hit_records + record * sizeof(HitRecord)),
-                                      &hit_records_[record], sizeof(HitRecord), cudaMemcpyHostToDevice),
-                           std::format("回写纹理 hit SBT（{}）", texture.id).c_str());
+            // SBT patch：逐条写 device，中途失败用旧值回滚已写记录（旧资源仍在
+            // textures_ 未释放，回滚后旧 SBT/资源完整保持——评审 m4：不留指向即将
+            // 析构新纹理的悬垂 record），全成功才 swap 资源
+            std::vector<std::pair<std::size_t, HitRecord>> rollback;
+            try {
+                for (std::size_t record : binding->second) {
+                    rollback.emplace_back(record, hit_records_[record]);
+                    hit_records_[record].data.texture = resource.object;
+                    hit_records_[record].data.has_texture = 1;
+                    check_cuda(cudaMemcpy(reinterpret_cast<void*>(d_hit_records + record * sizeof(HitRecord)),
+                                          &hit_records_[record], sizeof(HitRecord), cudaMemcpyHostToDevice),
+                               std::format("回写纹理 hit SBT（{}）", texture.id).c_str());
+                }
+            } catch (...) {
+                for (const auto& [record, previous] : rollback) {
+                    hit_records_[record] = previous;
+                    cudaMemcpy(reinterpret_cast<void*>(d_hit_records + record * sizeof(HitRecord)),
+                               &hit_records_[record], sizeof(HitRecord), cudaMemcpyHostToDevice);
+                }
+                throw;
             }
             textures_[texture.id] = std::move(resource);
         }
@@ -765,7 +793,7 @@ public:
         params.traversable = ias_handle;
     }
 
-    static void validate_frame(const FrameInput& frame, std::size_t mesh_count, std::size_t material_count) {
+    void validate_frame(const FrameInput& frame, std::size_t mesh_count, std::size_t material_count) {
         if (frame.instances.empty()) {
             throw std::invalid_argument("逐帧描述至少包含一个实例");
         }
@@ -778,6 +806,13 @@ public:
             }
             if (!finite12(instance.transform)) {
                 throw std::invalid_argument("实例 transform 包含非有限浮点数");
+            }
+            // 纹理材质只能落在带 UV 的网格上（评审 M1：closest-hit 在 has_texture 时
+            // 无条件解引用 texcoords——无 UV 组合显式拒绝，不静默无纹理也不 UB）
+            if (!material_texture_ids_[instance.material].empty() && !mesh_has_uv_[instance.mesh]) {
+                throw std::invalid_argument(std::format(
+                    "实例把纹理材质 {} 用在无 UV 网格上（纹理采样需要网格提供 UV）",
+                    material_texture_ids_[instance.material]));
             }
         }
         for (const auto* vector : {&frame.camera.eye, &frame.camera.u, &frame.camera.v, &frame.camera.w,
@@ -882,8 +917,10 @@ public:
             if (gas.output) cudaFree(reinterpret_cast<void*>(gas.output));
         }
         mesh_gas_.clear();
-        textures_.clear();          // RAII：逐个 destroy texture object → free array
+        textures_.clear();        // RAII：逐个 destroy texture object → free array
         texture_bindings_.clear();
+        mesh_has_uv_.clear();
+        material_texture_ids_.clear();
         hit_records_.clear();
         pending_texture_ms_ = 0.0;
         if (d_raygen_record) {
@@ -1014,8 +1051,10 @@ public:
     CUdeviceptr d_miss_records{};
     CUdeviceptr d_hit_records{};
     std::vector<HitRecord> hit_records_;                                  // SBT host 副本（#955 纹理 patch）
-    std::unordered_map<std::string, std::vector<std::size_t>> texture_bindings_;  // texture_id → radiance record 索引
+    std::unordered_map<std::string, std::vector<std::size_t>> texture_bindings_;  // texture_id → radiance record 索引（仅带 UV 网格）
     std::unordered_map<std::string, TextureResource> textures_;          // 已上传纹理（RAII）
+    std::vector<bool> mesh_has_uv_;                                       // 网格是否带 UV（实例级纹理校验）
+    std::vector<std::string> material_texture_ids_;                       // 材质索引 → 绑定的 texture_id（空串=无）
     double pending_texture_ms_{0.0};                                      // 累计待附到下一帧 timings 的纹理更新耗时
     CUdeviceptr d_noisy{};
     CUdeviceptr d_albedo{};

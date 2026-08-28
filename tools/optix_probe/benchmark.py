@@ -47,7 +47,11 @@ from robot_protocol.pose import RobotPose
 from simulator.config.mount import DEFAULT_LIGHTING, DEFAULT_LIGHTING_ACTIVE, DEFAULT_MATERIALS
 from simulator.render.camera import VirtualCamera
 from simulator.render.materials import load_material_catalog
-from simulator.render.optix.params import frame_desc_from_snapshot, static_scene_desc_from_snapshot
+from simulator.render.optix.params import (
+    frame_desc_from_snapshot,
+    static_scene_desc_from_snapshot,
+    texture_descs_from_snapshot,
+)
 from simulator.render.optix.renderer import OptixRenderer
 from simulator.render.state import RenderState
 from simulator.world.entities import CAMERA_DX_DEFAULT
@@ -164,10 +168,14 @@ def _ias_segment(profile: RenderProfile, world, state: RenderState, camera: Virt
     try:
         snapshot = state.snapshot(world, camera)
         native.prepare(static_scene_desc_from_snapshot(snapshot))
+        native.update_textures(
+            texture_descs_from_snapshot(snapshot)
+        )  # 评审 M2：场景含 card/<slot> 纹理材质，缺同步会被门面拒绝
         timings: list[dict[str, float]] = []
         for step in range(_IAS_FRAMES):
             world.move_flange(_jitter_pose(world, step))
             frame = state.snapshot(world, camera)
+            native.update_textures(texture_descs_from_snapshot(frame))  # 与生产 adapter 同节奏（指纹不变零传输）
             timings.append(native.render_frame(frame_desc_from_snapshot(frame)).timings_ms)
         return _mean_timings(timings)
     finally:
