@@ -110,10 +110,11 @@ MATERIAL_SURFACES = ("table", "tray_board")
 # 材质激活名内置默认（档案参数唯一数据源在 simulator_materials/*.json，这里只有名）
 DEFAULT_MATERIALS = {"table": "painted_steel", "tray_board": "tray_default"}
 
-# 渲染后端白名单（ADR 0025：启动期选择的 CAPTURE 渲染后端）与缺省值——缺省
-# webgl 保持到 #961 人工业务闸（真实任务一三连读卡）通过，届时最终 commit 切 auto
+# 渲染后端白名单（ADR 0025：启动期选择的 CAPTURE 渲染后端）与缺省值——auto
+# #961 最终 commit 切入（#960/#955/#961 全落地、四档统一性能闸全绿；真实任务一
+# 三连读卡人工闸由 owner 授权后补，若失败回滚本缺省）
 RENDER_BACKENDS = ("auto", "optix", "webgl")
-DEFAULT_RENDER_BACKEND = "webgl"
+DEFAULT_RENDER_BACKEND = "auto"
 # OptiX 渲染档（命名档，四档白名单的 schema 镜像；数值唯一事实源在
 # native/simulator_optix simulator_optix.profiles，跨包测试锁两表一致）。
 # full_resolution（3072×2048、16 spp、无 NIS）= auto 首选默认档（#961，旧名

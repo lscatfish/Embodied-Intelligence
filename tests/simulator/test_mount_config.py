@@ -543,14 +543,15 @@ def test_materials_allows_unknown_profile_name(tmp_path) -> None:
 
 
 def test_render_config_missing_file_returns_default(tmp_path) -> None:
-    """文件缺失 → 内置默认（webgl 后端 + pathtrace 引擎 + 默认采样数 + full_resolution 档）。
+    """文件缺失 → 内置默认（auto 后端 + pathtrace 引擎 + 默认采样数 + full_resolution 档）。
 
-    缺省 backend=webgl 保持到 #961 人工业务闸（真实任务一三连读卡）通过后的
-    最终 commit 才切 auto；缺省 OptiX 档 = full_resolution（auto 首选默认档）。
+    缺省 backend=auto 自 #961 最终 commit 起（四档统一性能闸全绿；真实任务一
+    三连读卡人工闸后补，失败回滚）；缺省 OptiX 档 = full_resolution（auto 首选
+    默认档）。
     """
     config = load_render_config(tmp_path / "simulator.yaml")
     assert config == RenderConfig()
-    assert config.backend == DEFAULT_RENDER_BACKEND == "webgl"
+    assert config.backend == DEFAULT_RENDER_BACKEND == "auto"
     assert config.webgl.engine == DEFAULT_RENDER_ENGINE == "pathtrace"
     assert config.webgl.pt_samples == DEFAULT_PT_SAMPLES
     assert config.optix_profile == DEFAULT_OPTIX_PROFILE == "full_resolution"
