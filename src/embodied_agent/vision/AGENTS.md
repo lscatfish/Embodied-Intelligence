@@ -9,7 +9,7 @@
 - `vm/client.py` — VmClient：VM TCP 连接层（继承 TcpLineClient，CRLF 一问一答串行），只管收发，不解析协议（原顶层 `vm_client.py`，#720 归位）
 - `vm/adapter.py` — VmDetectAdapter：VM 检测结果（相机系 mm）内联解算为基坐标（米）——拍照位姿 + 偏移(mm→m) + 相机→吸盘平移，Z 取 `work_z`（issue #424：transform 包退役内联）；忽略 waypoint/plane（原顶层 `vm_adapter.py`，#720 归位）
 - `vm/task_image.py` — 任务拍照阶段展示的类型与窄观察端口：`TaskImageStage`（业务拍照阶段 kind + label/payload，供 GUI 展示）、`TaskImagePresentationPort`（VisionService 图片阶段上报的窄观察缝）、`image_stage_scope`（阶段上下文）；任务 name 兼作 task_image 会话 kind（原顶层 `task_image.py`，#720 归位）
-- `protocol.py` — VM 协议策略层：VmProtocol 抽象 + VmProtocolV2（请求构造/响应解析）；`create_protocol(name)` 按配置名实例化
+- `vm/protocol.py` — VM 协议策略层：VmProtocol 抽象 + VmProtocolV2（请求构造/响应解析）；`create_protocol(name)` 按配置名实例化；`VmProtocolError` 协议层异常（原顶层 `protocol.py`，#931 归位）
 - `backend.py` — 检测后端接缝：只保留 `DetectBackend` Protocol，由 `VmDetectAdapter` 与 `OpenCVDetectBackend` 两个真实 adapter 实现
 - `service.py` — VisionService（检测路由 + 同色消歧，消歧阈值 20mm 基坐标）；`find_block_detailed`/`find_tray_detailed` 新增 `hint_xy`/`exclude_near` 参数，由调用方显式传入建图先验与排除点；抓放目标高度组装公共方法 `build_pick_target(block, *, press_m)` / `build_place_target(tray)` / `block_top_touch_z()`（issue #637 单点：z = 台面触摸 + 块高 − 下压 / 槽底 + 块高 / 台面触摸 + 块高，VM/未标定/press_m None 分支收在服务内部，调用方零取数；press_m 是 config 热更新量故显式传参、服务不持 config；组装数学在模块级纯函数 `assemble_pick_target`/`assemble_place_target`/`assemble_block_top_touch_z`，测试替身直接复用不复制公式）；OpenCV 特有的证据、多色、就绪检查与台面存档能力封装在 VisionService 实现内部；`confirm_placed` 已引入空检出双帧确认（首帧空则重拍复核，两帧皆空才判成功，issue #193）；台面模型（已放置/占用/建图先验/板位姿裁决）归 `agent/workspace.py` 的 `AssemblyWorkspace` 统一拥有，VisionService 不持有任务状态（issue #311）
 - `models.py` — VisionObject/BlockObject/TrayObject 数据类（携带绝对坐标、capture_pose，可产出 PickTarget）
@@ -46,7 +46,7 @@
   - 存档缺省语义（#649）：模型已发布但平面存档未标定（模块 1 完成、模块 2 未做）的窗口期，`PLANE_SLOT_FLOOR` 槽检测遇 `plane_archives=None` 抛 `PlaneNotCalibratedError`（明确业务错误「平面未标定，请先完成平面标定」，含空检帧，GUI 可见），不静默用错平面；`plane=None` 逐检测估高路径不受影响。GUI 标定页模型状态经 `GET /api/calibration/homography/status` 的 `plane_calibrated` 展示平面标定状态。
   - `TrayObject.z` 语义：盘面接触高度（存档平面；槽位印刷与盘面同平面，槽无深度）；放置 z = z + 块高（全触摸链：anchor 块顶触摸 − 盘面触摸，issue #660/#661），由 `VisionService.build_pick_target` / `build_place_target` 单点计算（issue #637：装配步/补偿学习/放置校正教学共用，调用方零取数）。`VisionService.table_plane_touch_z()` 提供台面存档读取，`VisionService.block_height_m()` 提供块高读取（运行期唯一读取点，未标定/VM 返回 None）；`block_top_touch_z()` 提供块顶接触高度（台面触摸 + 块高，归中双拍平面口径，issue #673）。
   - 守卫：拍照朝向与标定基准差 >1° 拒绝解算（`ObservationPoseMismatchError`，ADR 0014 延续）；旧「拍照高度差 5mm 拒绝」闸已删除；不设拍照高度上限闸。
-- **协议扩展方式**：视觉侧改协议（如规划中的 V3：请求携带机器人位姿 x,y,r、VM 直接返回世界坐标）时，新增 `VmProtocolV3` 策略类并注册进 `protocol.py` 的 `_PROTOCOLS` 表，再把 .env 的 `VM_PROTOCOL` 切到新 name——业务层（VisionService/任务对象）不动。
+- **协议扩展方式**：视觉侧改协议（如规划中的 V3：请求携带机器人位姿 x,y,r、VM 直接返回世界坐标）时，新增 `VmProtocolV3` 策略类并注册进 `vm/protocol.py` 的 `_PROTOCOLS` 表，再把 .env 的 `VM_PROTOCOL` 切到新 name——业务层（VisionService/任务对象）不动。
 
 ## 注意事项
 
