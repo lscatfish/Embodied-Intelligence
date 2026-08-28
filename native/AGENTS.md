@@ -29,7 +29,7 @@ vsdev uv build --project native/simulator_optix --wheel
 # 2. 装轮跑测试（含原生闸：无 wheel 的环境自动 skip）
 uv run --with ./native/simulator_optix/dist/*.whl pytest native/simulator_optix/tests -v
 
-# 3. 四档正式测量（performance/balanced/quality 门槛 ≤200ms；reference 只记录）
+# 3. 四档正式测量（#961 统一口径：四档全门控 mean ≤200ms / P95 ≤220ms）
 vsdev uv run --extra optix python tools/optix_probe/benchmark.py
 ```
 
@@ -42,7 +42,9 @@ vsdev uv run --extra optix python tools/optix_probe/benchmark.py
 | performance | 1536×1024 | 16 | 降噪 + NIS x2 | 3072×2048 BGR |
 | balanced | 2048×1365 | 8 | 降噪 + NIS x1.5 | 3072×2048 BGR |
 | quality | 2048×1365 | 16 | 降噪 + NIS x1.5 | 3072×2048 BGR |
-| reference | 3072×2048 | 16 | 降噪，直出 | 3072×2048 BGR |
+| full_resolution | 3072×2048 | 16 | 降噪，全分辨率直出（无 NIS） | 3072×2048 BGR |
+
+`full_resolution` 是 auto 首选默认档（#961；旧名 `reference` 已删除不保留别名）。
 
 ## 目录地图
 
