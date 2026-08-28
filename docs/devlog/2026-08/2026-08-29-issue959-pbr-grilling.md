@@ -39,11 +39,17 @@
 
 ## 性能与调档过程（Q7 兑现记录）
 
-- PBR+MIS 内核成本 ≈ 1.8×（三档实测回归一致）；full_resolution@16spp 325.7/354.0 超线 → 融合 `brdf_eval_pdf`（同方向中间量只算一遍）+ 逐档试 spp：8→227/259（超）、4→179.6/241.5（P95 超）、3→166.8/228.7（P95 超）、**2→通过**。
-- 关键机制发现：full_resolution 的固定成本大头是 denoise ≈102ms（6.3MP AOV），帧长尾来自持续负载热衰减（本机 RTX 5060 Laptop，30 帧连跑后段 150→290ms 渐变）；2spp 下 benchmark 两次连跑 P95 = 213.0/241.5（热饱和敏感度），pytest 闸两轮全过。**遗留风险**：full_resolution 在热饱和下 P95 贴线，人工拟真闸与后续 #956 开工前需留意。
+- PBR+MIS 成本：帧级总成本 ≈1.8×（performance/balanced/quality 实测回归一致）；内核每采样 ≈3×，被 denoise 等固定成本摊薄（full_resolution denoise ≈102ms/帧 为固定大头）。full_resolution@16spp 325.7/354.0 超线 → 融合 `brdf_eval_pdf`（同方向中间量只算一遍）+ 逐档试 spp：8→227/259（超）、4→179.6/241.5（P95 超）、3→166.8/228.7（P95 超）、**2→通过**。
+- 关键机制发现：帧长尾来自持续负载热衰减（本机 RTX 5060 Laptop，30 帧连跑后段 150→290ms 渐变）；2spp 下 benchmark 两次连跑 P95 = 213.0/241.5（热饱和敏感度），pytest 闸两轮全过。**遗留风险**：full_resolution 在热饱和下 P95 贴线（越线 ~20ms），人工拟真闸与后续 #956 开工前需留意；若再现，方向是降 denoise 固定成本或 1spp。
 
 ## 与落档方案的偏差
 
 - BRDF 数学未单列 `cuda/brdf.h`，收敛在 `device_programs.cu` 一节：复用文件内 float3 helper，避免同一编译单元内重复工具函数。
-- L0 oracle 的「逐点对拍」实现为**渲染级性质断言**（Furnace/能量守恒/高光单调性）：不引入测试专用 native 绑定、不在测试里第三份复刻 Neutral tone mapping。偏差在 issue 评论裁决 8 的口径内（A+C 组合以 C 为主）。
+- L0 oracle 的「逐点对拍」实现为**渲染级性质断言**：不引入测试专用 native 绑定、不在测试里第三份复刻 Neutral tone mapping。裁决 8 性质测试清单中 **reciprocity / PDF 归一化 / cosine 半球积分=π 三项未单列断言**——它们在渲染级不可直接观测，且被 Furnace 能量守恒覆盖（PDF 错/互易错必然破坏白炉能量守恒）；Furnace + 无能量创造 + 高光单调性 + clearcoat 增量 + Lambertian 退化五项为实装集合。
 - full_resolution 16→2 spp 超出 grilling 时的预估（当时估计 8spp 足够），授权口径（Q7：SLA 不动、重调档内参数并重验证）不变；读字观感归人工拟真闸裁决。
+
+## 评审修复（code-review 双轴）
+
+- Standards 硬违规：renderer.cpp PBR 参数校验在 prepare/update_materials 逐字重复 → 抽 `validate_material_params` 单点（已修，原生闸 67 回归通过）。
+- Standards 判断项记录不修复：门面 `update_materials` 内重复 `materials_patchable` 判定 = 公共边界自保护（adapter 预检不替代边界校验）；`_prepared_materials`/`_prepared_desc` 双字段 = 触发比对（轻量 dict）与结构判定（重 desc）分离的有意设计。
+- Spec 轴：上述 oracle 三项裁剪补记（本节）；人工拟真闸为人工裁决项，随 PR 交接待跑。

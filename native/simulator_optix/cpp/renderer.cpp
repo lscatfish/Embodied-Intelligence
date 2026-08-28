@@ -121,6 +121,20 @@ float3 to_float3(const std::array<float, 3>& value) {
     return make_float3(value[0], value[1], value[2]);
 }
 
+// 材质数值字段校验（prepare/update_materials 共用单点）：diffuse 有限 + PBR 四参数 [0,1]
+void validate_material_params(const MaterialInput& material) {
+    for (float element : material.diffuse) {
+        if (!std::isfinite(element)) {
+            throw std::invalid_argument(std::format("材质 {} 的反照率包含非有限浮点数", material.id));
+        }
+    }
+    for (float param : {material.metalness, material.roughness, material.clearcoat, material.clearcoat_roughness}) {
+        if (!std::isfinite(param) || param < 0.0f || param > 1.0f) {
+            throw std::invalid_argument(std::format("材质 {} 的 PBR 参数必须是 [0,1] 内数值，得到 {}", material.id, param));
+        }
+    }
+}
+
 bool finite12(const std::array<float, 12>& value) {
     for (float element : value) {
         if (!std::isfinite(element)) {
@@ -421,17 +435,7 @@ public:
         }
         std::vector<std::string> bound_texture_ids;
         for (const MaterialInput& material : materials) {
-            for (float element : material.diffuse) {
-                if (!std::isfinite(element)) {
-                    throw std::invalid_argument(std::format("材质 {} 的反照率包含非有限浮点数", material.id));
-                }
-            }
-            // PBR 四参数（#959）：[0,1] 有界标量
-            for (float param : {material.metalness, material.roughness, material.clearcoat, material.clearcoat_roughness}) {
-                if (!std::isfinite(param) || param < 0.0f || param > 1.0f) {
-                    throw std::invalid_argument(std::format("材质 {} 的 PBR 参数必须是 [0,1] 内数值，得到 {}", material.id, param));
-                }
-            }
+            validate_material_params(material);
             if (!material.texture_id.empty()) {
                 bound_texture_ids.push_back(material.texture_id);
             }
@@ -632,11 +636,7 @@ public:
                 throw std::invalid_argument(std::format("材质 {} 的纹理绑定变化（{} → {}），纹理链不归热更新（须 prepare）",
                                                         next.id, material_texture_ids_[material], next.texture_id));
             }
-            for (float param : {next.metalness, next.roughness, next.clearcoat, next.clearcoat_roughness}) {
-                if (!std::isfinite(param) || param < 0.0f || param > 1.0f) {
-                    throw std::invalid_argument(std::format("材质 {} 的 PBR 参数必须是 [0,1] 内数值，得到 {}", next.id, param));
-                }
-            }
+            validate_material_params(next);
             // 与 mesh=0 的 radiance record 比对（同材质各网格 record 参数一致）
             HitGroupData& current = hit_records_[material * RAY_TYPE_COUNT].data;
             const float3 diffuse = to_float3(next.diffuse);
