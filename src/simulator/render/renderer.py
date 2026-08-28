@@ -1,14 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
-"""渲染入口抽象与照片命名（issue #404 / #752）。
+"""渲染入口抽象与照片命名（issue #404 / #752；#923 / ADR 0025 改接口）。
 
-PinholeRenderer 已随 WebGL 渲染统一删除（issue #752）：渲染唯一实现 = WebGLRenderer
-（render/webgl/renderer.py），经 headless Edge（web/static/scene/ 场景模块）出图。
-本模块保留 `SceneRenderer` 抽象（render 返回 BGR uint8 / render_jpeg 默认 render 后
-cv2 编码，直接出 JPEG 的 WebGL 管线整体覆盖）与 `capture_filename` 真机命名。
+`SceneRenderer` 是 CAPTURE 渲染 seam（ADR 0025 决策 1）：OptiX 与 WebGL 是两个
+可替换 adapter；接口吃不可变 `RenderSnapshot`（一帧的全部输入，环境光/腕部光/
+材质/畸变参数都在快照里）——**adapter 不持有渲染参数状态**，也不提供任何
+set_*() 切换（运行态唯一持有者 = `render/state.py` 的 RenderState）。
 
-六色 BGR 常量已随 PinholeRenderer 删除——颜色单一来源迁至 web/static/scene/
-entities.js（JS 场景侧，面板与出图共用，对齐 vision/opencv/detector.py
-DEFAULT_THRESHOLDS 色域中段；消灭「两份常量注释转 hex 对齐」）。
+生命周期约定：`prepare(snapshot)` 在 simulator 对外就绪前调用（adapter 做资源
+初始化与预热——如 WebGL 启动浏览器并完成着色器编译，错误原样抛出不降级）；
+`render(snapshot)` 渲一帧返回 BGR uint8；`render_jpeg(snapshot)` 默认 render 后
+cv2 编码（直接出 JPEG 的管线如 WebGL 整体覆盖）；`close()` 幂等释放外部资源
+（阻塞式清理，事件循环线程调用须包 asyncio.to_thread）。
+
+`capture_filename` 真机照片命名（src/ 侧唯一实现）。
 """
 
 from __future__ import annotations
@@ -19,8 +23,8 @@ from datetime import datetime
 import cv2
 import numpy as np
 
+from simulator.render.snapshot import RenderSnapshot
 from simulator.world.errors import SimulatorError
-from simulator.world.world import SimWorld
 
 # JPEG 编码参数（与真机 .jpeg 出图一致）
 _JPEG_ENCODE_PARAMS = (cv2.IMWRITE_JPEG_QUALITY, 95)
@@ -37,92 +41,34 @@ def capture_filename(now: datetime | None = None) -> str:
 
 
 class SceneRenderer(ABC):
-    """渲染入口抽象（WebGL 出图实现接口）。
+    """渲染入口抽象（WebGL/OptiX adapter 接口，#923 / ADR 0025）。
 
-    实现约定：render 返回 BGR uint8 np.ndarray；render_jpeg 默认 render 后 cv2 编码，
-    直接出 JPEG 的管线（如 WebGL 的 WebGLRenderer）可整体覆盖 render_jpeg；持有外部
-    资源（headless 浏览器等）的实现覆盖 close（阻塞式清理，事件循环线程调用须包
-    asyncio.to_thread），默认无资源需释放。双光源模型（#795）：lighting 为当前
-    环境光档预设 id（预设表唯一数据源在 JS 侧 lights.js）、wrist_light 为腕部光
-    开关（DO_00 协议为源，与环境光档正交），无光影能力实现恒 None（本抽象默认），
-    set_lighting / set_wrist_light 默认空操作；WebGLRenderer 覆盖四者。表面材质
-    （#752 PR-3）：materials 为当前 {surface: 材质档案名} 映射（档案参数唯一数据源
-    在仓库根 simulator_materials/*.json，经 JS 静态路由消费），无材质能力实现恒
-    None，set_materials 默认空操作；WebGLRenderer 覆盖二者。镜头畸变（#795）：
-    distortion 为当前五系数（GLSL 后处理与 project_camera 同一数学模型），无畸变
-    能力实现恒 None，set_distortion 默认空操作；WebGLRenderer 覆盖二者。
+    实现约定：render 返回 BGR uint8 np.ndarray；render_jpeg 默认 render 后 cv2
+    编码，直接出 JPEG 的管线（如 WebGL 的 WebGLRenderer）可整体覆盖 render_jpeg；
+    prepare 在对外就绪前完成资源初始化与预热（默认空操作，有资源 adapter 覆盖，
+    失败原样抛出——「后端故障必须显式失败」，ADR 0025）；close 幂等释放外部
+    资源。渲染参数（光照/腕部光/材质/畸变）一律从 snapshot 取，本抽象不定义
+    任何状态属性或 setter（旧 lighting/wrist_light/materials/distortion 属性及
+    set_*() 已随 RenderState 收口删除，#923）。
     """
 
-    @abstractmethod
-    def render(self, world: SimWorld) -> np.ndarray:
-        """渲染当前世界一帧，返回 BGR uint8 图像。"""
+    def prepare(self, snapshot: RenderSnapshot) -> None:
+        """资源初始化与预热（simulator 对外就绪前调用一次；默认空操作）。
 
-    def render_jpeg(self, world: SimWorld) -> bytes:
+        adapter 被判可用后的初始化/预热/出图失败属于后端故障，必须原样抛出，
+        不得伪装成能力不可用降级（ADR 0025 决策 2）。
+        """
+
+    @abstractmethod
+    def render(self, snapshot: RenderSnapshot) -> np.ndarray:
+        """渲染快照一帧，返回 BGR uint8 图像。"""
+
+    def render_jpeg(self, snapshot: RenderSnapshot) -> bytes:
         """渲染并编码为 JPEG 字节流。"""
-        ok, buffer = cv2.imencode(".jpg", self.render(world), list(_JPEG_ENCODE_PARAMS))
+        ok, buffer = cv2.imencode(".jpg", self.render(snapshot), list(_JPEG_ENCODE_PARAMS))
         if not ok:
             raise SimulatorError("JPEG 编码失败")
         return bytes(buffer)
 
-    @property
-    def lighting(self) -> str | None:
-        """当前环境光档预设 id（#795 双光源模型）；无光影能力的实现恒 None。
-
-        面板 API 与视图载荷（web/app.py）经本属性读当前预设；实现覆盖时返回真实
-        状态（如 WebGLRenderer 返回构造/切换后的预设）。
-        """
-        return None
-
-    def set_lighting(self, preset: str | None) -> None:
-        """切换环境光档预设 id（#795）；无光影能力实现的默认空操作。
-
-        预设合法性由具体实现的 JS 侧 lights.js 校验（未知 id 在下次出图时抛错），
-        本抽象不校验、不复制预设清单。只动环境光层，腕部光不受影响。
-        """
-        del preset
-
-    @property
-    def wrist_light(self) -> bool | None:
-        """当前腕部光开关（#795 双光源模型：DO_00 协议为源）；无光影能力实现恒 None。"""
-        return None
-
-    def set_wrist_light(self, on: bool | None) -> None:
-        """切换腕部光开关（#795）；无光影能力实现的默认空操作。
-
-        唯一写入源 = DO_00 协议链路（runner 的 on_light_change 回调），与环境光档
-        正交。注入替身（如 render_testkit.FakeJpegRenderer）无需覆盖——走本空操作。
-        """
-        del on
-
-    @property
-    def distortion(self) -> tuple[float, float, float, float, float] | None:
-        """当前镜头畸变五系数（k1,k2,p1,p2,k3；#795）；无畸变能力实现恒 None。
-
-        面板 API（/api/camera/distortion）经本属性读当前系数；WebGLRenderer 返回
-        camera.distortion 真值。
-        """
-        return None
-
-    def set_distortion(self, coeffs: tuple[float, float, float, float, float]) -> None:
-        """切换镜头畸变系数（#795）；无畸变能力实现的默认空操作。"""
-        del coeffs
-
-    @property
-    def materials(self) -> dict[str, str] | None:
-        """当前表面材质映射 {surface: 材质档案名}（#752 PR-3）；无材质能力实现恒 None。
-
-        面板 API 与视图载荷（web/app.py）经本属性读当前映射；实现覆盖时返回真实
-        状态（如 WebGLRenderer 返回构造/切换后的映射）。
-        """
-        return None
-
-    def set_materials(self, materials: dict[str, str] | None) -> None:
-        """切换表面材质映射（#752 PR-3）；无材质能力实现的默认空操作。
-
-        档案合法性由 JS 侧 scene/materials.js 在应用时校验（坏档案在下次出图时
-        抛错），本抽象不校验、不复制档案。
-        """
-        del materials
-
     def close(self) -> None:
-        """释放渲染器持有的外部资源（默认空操作：无资源实现不必覆盖）。"""
+        """释放渲染器持有的外部资源（默认空操作：无资源实现不必覆盖；幂等）。"""

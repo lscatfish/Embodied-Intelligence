@@ -20,7 +20,7 @@ import asyncio
 import cv2
 import pytest
 import pytest_asyncio
-from render_testkit import FakeJpegRenderer
+from render_testkit import make_capture_service
 
 from embodied_agent.vision.vm.client import VmClient
 from embodied_agent.vision.vm.protocol import VmProtocolError
@@ -33,7 +33,7 @@ async def rig(tmp_path):
     """默认布局世界 + 假渲染器 + 仿真视觉服务 + 已连接的真实 VmClient（共享 image_dir）。"""
     world = default_world(seed=42)
     image_dir = tmp_path / "images"
-    async with create_vision_server(world, FakeJpegRenderer(), image_dir, "127.0.0.1", 0) as server:
+    async with create_vision_server(make_capture_service(world), image_dir, "127.0.0.1", 0) as server:
         client = VmClient("127.0.0.1", server.port, timeout=5.0, image_dir=str(image_dir))
         yield world, server, client, image_dir
         await client.close()
@@ -81,7 +81,7 @@ async def test_capture_rolling_retention(tmp_path):
     """目录管理对齐真机：连续 CAPTURE 超出保存上限时删最旧，保留最新 max_images 张。"""
     world = default_world(seed=42)
     image_dir = tmp_path / "images"
-    async with create_vision_server(world, FakeJpegRenderer(), image_dir, "127.0.0.1", 0, max_images=5) as server:
+    async with create_vision_server(make_capture_service(world), image_dir, "127.0.0.1", 0, max_images=5) as server:
         for _ in range(8):
             assert await _raw_command(server.port, "CAPTURE") == "SUCCESS;0;CAPTURE;"
     images = sorted(image_dir.glob("00_*.jpeg"))
@@ -108,7 +108,9 @@ async def test_capture_fail_injection(tmp_path):
     """故障注入：capture_fail=True 时 CAPTURE 不写图、回 FAILED，VmClient 抛 VmProtocolError。"""
     world = default_world(seed=42)
     image_dir = tmp_path / "images"
-    async with create_vision_server(world, FakeJpegRenderer(), image_dir, "127.0.0.1", 0, capture_fail=True) as server:
+    async with create_vision_server(
+        make_capture_service(world), image_dir, "127.0.0.1", 0, capture_fail=True
+    ) as server:
         assert await _raw_command(server.port, "CAPTURE") == "FAILED;0;CAPTURE;"
         client = VmClient("127.0.0.1", server.port, timeout=5.0, image_dir=str(image_dir))
         with pytest.raises(VmProtocolError, match="FAILED"):

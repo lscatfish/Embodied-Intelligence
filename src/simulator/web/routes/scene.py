@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from simulator.store.layout_store import sniff_image_ext
 from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y, BlockColor, BlockState, TaskCard
+from simulator.world.errors import SimulatorError
 from simulator.world.world import clamp_point_to_fence
 
 if TYPE_CHECKING:
@@ -80,12 +81,12 @@ def register_scene_routes(router: APIRouter, ctx: PanelContext) -> None:
 
     @router.get("/api/frame.jpeg")
     async def get_frame() -> Response:
-        """腕部相机实时画面（渲染器按当前法兰位姿出 JPEG）。
+        """腕部相机实时画面（面板预览出图服务按当前法兰位姿出 JPEG，#923）。
 
         渲染放线程池（issue #642）：软渲染一帧耗时随分辨率走数百毫秒，
         同步调用会把视图轮询/点动/TCP 全堵在同一事件循环上。
         """
-        jpeg = await asyncio.to_thread(ctx.renderer.render_jpeg, ctx.world)
+        jpeg = await asyncio.to_thread(ctx.preview_capture.render_jpeg)
         return Response(content=jpeg, media_type="image/jpeg")
 
     # ---------- 裁判模式 ----------
@@ -155,21 +156,37 @@ def register_scene_routes(router: APIRouter, ctx: PanelContext) -> None:
 
     @router.post("/api/cards/{slot}/image")
     async def upload_card_image(slot: int, request: Request) -> dict:
-        """上传任务卡图片：请求体即图片字节，存为 TaskCard.image（渲染器直接解码贴图）。"""
-        card = _find_card(ctx.world, slot)
+        """上传任务卡图片（#960 像素契约的上传闸）。
+
+        固定顺序：读体（空体 400）→ 经共享 CardTextureService 解码校验（线程池
+        下放，坏图显式转 422——app 层 SimulatorError 全局 handler 会转 409，本
+        端点必须拦截改写；此时尚未写 world，旧图保持不变）→ `world.set_card_image`
+        原子替换原始字节 → 返回视图载荷。原始字节是 GET/布局存档的无损真值，
+        派生像素不落库。
+        """
+        _find_card(ctx.world, slot)
         data = await request.body()
         if not data:
             raise HTTPException(status_code=400, detail="请求体为空：需要图片字节")
-        card.image = data
+        try:
+            await asyncio.to_thread(ctx.card_textures.validate_upload, slot, data)
+        except SimulatorError as exc:
+            raise HTTPException(status_code=422, detail=f"任务卡 {slot} 图片不可解码: {exc}") from exc
+        ctx.world.set_card_image(slot, data)
         return ctx.view()
 
     @router.get("/api/cards/{slot}/image")
     async def get_card_image(slot: int) -> Response:
-        """任务卡图片字节（供 three.js 贴图）；未上传过图片时 404（前端画占位卡）。"""
-        card = _find_card(ctx.world, slot)
-        if not isinstance(card.image, bytes) or not card.image:
+        """任务卡原始上传字节（逐字节无损，供上传回显与面板 3D 观察窗贴图）。
+
+        CAPTURE 渲染已不走本端点（任务卡内容经渲染快照 card_textures 下发，#960）。
+        无图 404；MIME 沿用魔数嗅探；不得把规范化 RGB 像素暴露为 GET 结果。
+        """
+        _find_card(ctx.world, slot)
+        image = ctx.world.card_image(slot)
+        if image is None:
             raise HTTPException(status_code=404, detail=f"任务卡 {slot} 尚无上传图片")
-        return Response(content=card.image, media_type=_sniff_image_media_type(card.image))
+        return Response(content=image, media_type=_sniff_image_media_type(image))
 
     @router.post("/api/randomize")
     async def randomize(body: _RandomizeRequest) -> dict:

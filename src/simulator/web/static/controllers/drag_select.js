@@ -14,7 +14,7 @@
 // - refreshCard()：随机重置/载入布局后刷新任务卡贴图（layout_panel 复用）。
 
 import * as THREE from "three";
-import { refreshCardTexture } from "../scene/card_texture.js";
+import { refreshPanelCardTexture } from "../scene/card_texture.js";
 import {
   canDrag,
   clampDragPreview,
@@ -372,10 +372,11 @@ export function getSelected() {
   return selected;
 }
 
-// 任务卡贴图刷新（随机重置/重置/载入布局后随场景重摆刷新，layout_panel 复用）
+// 任务卡贴图刷新（随机重置/重置/载入布局后随场景重摆刷新，layout_panel 复用）；
+// 面板观察窗观感路径——CAPTURE 渲染不走这里（内容随快照下发，#960）
 export function refreshCard(slot) {
   const mesh = sceneEntities()?.cardMeshes?.[slot]?.mesh;
-  if (mesh) refreshCardTexture(slot, mesh);
+  if (mesh) refreshPanelCardTexture(slot, mesh);
 }
 
 function bindJudgeButtons() {

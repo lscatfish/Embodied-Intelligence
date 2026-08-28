@@ -1,31 +1,34 @@
 # SPDX-License-Identifier: Apache-2.0
-"""路径追踪出图引擎语义测试（拟真渲染 2026-08-24，scene/pathtrace/）。
+"""路径追踪出图引擎语义测试（拟真渲染 2026-08-24，scene/pathtrace/；#923 快照
+架构 + #908 Neutral tone mapping 回归；#926 收敛共享契约）。
 
-真实 headless Edge 出图，全部标记 skipif（无浏览器/GPU 环境跳过，同
-test_webgl_renderer.py 口径，登记见 tests/AGENTS.md）。断言语义化：
-- `render` 返回形状/dtype（3072×2048×3 uint8）；
-- 渲染**不改变世界状态**（渲染前后 `world.panel_view()` 语义相等）；
-- 默认场景**六色块顶面色域命中**（PT 照明下 HSV 仍落 vision DEFAULT_THRESHOLDS，
-  锁"拟真不破坏好识别默认场景"红线）；
-- **双光源两层亮度语义在 PT 下成立**（环境档对比 + 腕部光开关对比，#795 语义
-  在路径追踪引擎的镜像锁定）。
+业务断言（形状/无副作用/六色检测/双光源/材质/畸变）已收敛到共享契约
+`tests/simulator/render/contract.py`（WebGL/OptiX 单一实现，#926）；本文件在
+真实 headless Edge（pathtrace 引擎 + Neutral tone mapping）上执行共享契约——
+锁"拟真 + tone map 不破好识别默认场景"红线。#948 修复按显式 renderOrder
+固定面积主光→腕灯的 PT 灯纹理顺序，不再受每进程随机 UUID 影响。skipif 同
+test_webgl_renderer.py 口径（tests/AGENTS.md 登记）。
 
-测试一律低采样（pt_samples=4~8）——语义断言不吃采样数（噪点由生产默认 16 采样
-+ 降噪承担，观感由主会话人眼把关）。`pt_renderer` 为 module 级共享渲染器（#889）：
-浏览器启动 + PT 着色器编译只付一次，不再每用例各起一个 headless Edge。
+测试采样数 16（与生产默认一致，配合降噪保证生产 ColorDetector 契约稳定，观感由
+主会话人眼把关）；出图走生产 `CaptureService`，契约摆位由 `make_contract_rig`
+提供；`pt_renderer` module 级共享（#889：浏览器启动 + PT 着色器编译只付一次）。
 """
 
 from __future__ import annotations
 
-import cv2
-import numpy as np
 import pytest
-from render_testkit import start_panel_server, webgl_available
+from render.contract import RendererContract, assert_renderer_contract, make_contract_rig
+from render_testkit import (
+    assert_card_quadrant_orientation,
+    asymmetric_card_png,
+    hover_over_card,
+    start_panel_server,
+    webgl_available,
+)
 
-from embodied_agent.vision.opencv.detector import DEFAULT_THRESHOLDS
-from simulator.render.camera import CAMERA_HEIGHT, CAMERA_WIDTH, VirtualCamera
+from simulator.render.camera import VirtualCamera
+from simulator.render.capture import CaptureService
 from simulator.render.webgl.renderer import WebGLRenderer
-from simulator.world.layout import default_world
 
 pytestmark = [
     pytest.mark.skipif(
@@ -33,145 +36,80 @@ pytestmark = [
         reason="WebGL 出图需 playwright + 系统 Edge + GPU（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）",
     ),
     pytest.mark.xdist_group(
-        "webgl_gpu"
-    ),  # 真 GPU 出图测试同组串行：多 headless 浏览器并发抢独显会互相拖超时（路径追踪着色器编译尤甚）
+        "render_gpu"
+    ),  # 真 GPU 出图测试（WebGL/OptiX）同组串行：并发抢独显互相拖超时（#926 统一 render_gpu 组）
     pytest.mark.webgl_gpu,  # GPU 串行组标记（#902）：解锁 `-m "not webgl_gpu"` 快速通道
 ]
 
-# 测试采样数：语义断言不吃采样数（噪点属观感范畴）；4 采样单帧 ~0.7s
-_PT_TEST_SAMPLES = 4
-
-
-def _bgr_to_hsv(bgr: tuple[int, int, int]) -> tuple[int, int, int]:
-    pixel = np.array([[bgr]], dtype=np.uint8)
-    hsv = cv2.cvtColor(pixel, cv2.COLOR_BGR2HSV)[0, 0]
-    return (int(hsv[0]), int(hsv[1]), int(hsv[2]))
+# 测试采样数 = 生产默认 16（带降噪）：#926 契约的色检测走生产 ColorDetector.detect_all
+# （比旧单像素色域采样严格），8 采样微噪下 ORANGE 曾在全量负载中检出 0（实测两跑一挂），
+# 16 采样 + glslSmartDeNoise 稳定通过（~2.6s/帧，GPU 串行组可承受）
+_PT_TEST_SAMPLES = 16
 
 
 @pytest.fixture(scope="module")
 def pt_renderer():
-    """默认布局世界 + 面板服务 + 路径追踪 WebGLRenderer（低采样），module 级共享。
+    """契约摆位世界 + 面板服务 + 共享 RenderState + 路径追踪出图服务（低采样），
+    module 级共享。
 
     #889：本文件原为函数级 async fixture，5 用例各自 launch 全新 headless Edge +
-    PT 着色器编译（~20s/次；webgl_gpu 组串行，全量并发时占墙钟 ~115s/194s）——
-    共享后浏览器 + 编译只付一次。用 sync fixture 内一次 ``asyncio.run`` 装配，
-    不经过 pytest-asyncio 的 loop 机制（其 1.4 的 function 级测试 loop 无法承载
-    async module fixture，实测第一个用例 worker 崩死，[gw0] node down）。预热必须
-    在面板存活期间完成（浏览器启动时 page.goto 面板托管页），故装配与预热同在一个
-    asyncio.run 内；此后渲染只走 browser.capture（工作线程 + page.evaluate，不再
-    访问面板），面板任务随装配 loop 关闭而终止，无需单独 stop。共享渲染器有状态
-    （lighting/腕部光），用例不得依赖新实例默认值：ambient/腕部光两用例已显式
-    set；三个默认渲染用例在渲染前自行 set_lighting("default") +
-    set_wrist_light(True)，自描述且顺序无关。wrist_light=True 对齐生产
-    （runner 以 world.toolhead.light_on 为腕部光初值）。
+    PT 着色器编译（~20s/次）——共享后浏览器 + 编译只付一次。用 sync fixture 内一次
+    ``asyncio.run`` 装配，不经过 pytest-asyncio 的 loop 机制。预热必须在面板存活
+    期间完成（浏览器启动时 page.goto 面板托管页），故装配与预热同在一个
+    asyncio.run 内；此后渲染只走 browser.capture（pathtrace 程序化场景不再访问
+    面板），面板任务随装配 loop 关闭而终止，无需单独 stop。契约每节自复位基态、
+    顺序无关。
     """
     import asyncio
 
-    async def _assemble() -> tuple[object, WebGLRenderer]:
-        world = default_world(seed=42)
+    async def _assemble():
+        world, state = make_contract_rig()
         panel_url, _panel_task, _panel_server = await start_panel_server(world)
-        renderer = WebGLRenderer(
-            camera=VirtualCamera(),
-            page_url=lambda: panel_url + "/capture.html",
-            wrist_light=True,
-            engine="pathtrace",
-            pt_samples=_PT_TEST_SAMPLES,
+        capture = CaptureService(
+            world,
+            state,
+            VirtualCamera(),
+            WebGLRenderer(
+                page_url=lambda: panel_url + "/capture.html",
+                engine="pathtrace",
+                pt_samples=_PT_TEST_SAMPLES,
+            ),
         )
-        await asyncio.to_thread(renderer.render_jpeg, world)  # 预热：浏览器 + 编译 + 变体预热
-        return world, renderer
+        await asyncio.to_thread(capture.render_jpeg)  # 预热：浏览器 + 编译 + 变体预热（prepare 同语义）
+        return world, state, capture
 
-    world, renderer = asyncio.run(_assemble())
-    yield world, renderer
-    renderer.close()
-
-
-@pytest.mark.asyncio
-async def test_pt_render_shape_and_dtype(pt_renderer) -> None:
-    """路径追踪 render 返回 3072×2048×3 uint8（与光栅同一出图契约）。"""
-    import asyncio
-
-    world, renderer = pt_renderer
-    renderer.set_lighting("default")  # 共享渲染器先复位默认档（#889 module 级共享）
-    renderer.set_wrist_light(True)  # 共享渲染器先复位腕部光（#889 module 级共享）
-    image = await asyncio.to_thread(renderer.render, world)
-    assert image.dtype == np.uint8
-    assert image.shape == (CAMERA_HEIGHT, CAMERA_WIDTH, 3)
+    world, state, capture = asyncio.run(_assemble())
+    yield world, state, capture
+    capture.close()
 
 
 @pytest.mark.asyncio
-async def test_pt_render_does_not_change_world_state(pt_renderer) -> None:
-    """路径追踪渲染不改变世界状态（渲染只读，与光栅同一红线）。"""
+async def test_pt_renderer_contract(pt_renderer) -> None:
+    """共享渲染契约（pathtrace 引擎 + Neutral tone mapping）：形状/无副作用/六色/
+    双光源/材质/畸变六节（断言单一实现者在 contract.py，WebGL 与 OptiX 同一合同）。"""
     import asyncio
 
-    world, renderer = pt_renderer
-    renderer.set_lighting("default")  # 共享渲染器先复位默认档（#889 module 级共享）
-    renderer.set_wrist_light(True)  # 共享渲染器先复位腕部光（#889 module 级共享）
-    before = world.panel_view()
-    await asyncio.to_thread(renderer.render, world)
-    assert world.panel_view() == before
+    world, state, capture = pt_renderer
+    await asyncio.to_thread(
+        assert_renderer_contract, capture, RendererContract(world=world, state=state, label="webgl/pathtrace")
+    )
 
 
 @pytest.mark.asyncio
-async def test_pt_six_block_top_colors_in_thresholds(pt_renderer) -> None:
-    """PT 照明下六色块顶面像素 HSV 仍落在检测管线对应色域（拟真不破好识别）。
-
-    采样点与光栅版测试同一实现（块心 + 半边长投影）；低采样噪点经多点中位
-    过滤（3×3 邻域中位）抑制——语义锁的是色域归属，不是单像素精确值。
-    """
+async def test_pt_card_texture_orientation(pt_renderer) -> None:
+    """任务卡纹理方向（#960 GPU 语义，pathtrace 引擎）：与 raster 测试共用同一
+    四象限不对称 fixture 与摆位 helper（render_testkit 收敛，评审 M6）——PT 场景
+    合并后材质贴图同样不镜像、不倒置（采样断言单一实现者
+    render_testkit.assert_card_quadrant_orientation）。法兰挪到卡上方、结束前恢复
+    契约摆位（顺序无关）。"""
     import asyncio
 
-    world, renderer = pt_renderer
-    renderer.set_lighting("default")  # 共享渲染器先复位默认档（#889 module 级共享）
-    renderer.set_wrist_light(True)  # 共享渲染器先复位腕部光（#889 module 级共享）
-    image = await asyncio.to_thread(renderer.render, world)
-    camera = VirtualCamera()
-    view = camera.view_from_toolhead(world.toolhead)
-    for block in world.blocks:
-        pose = world.block_pose(block)
-        uv = camera.project(view, (pose.x, pose.y, pose.z + block.edge / 2.0))
-        assert uv is not None, f"{block.color} 投影在近裁剪面后"
-        u, v = round(uv[0]), round(uv[1])
-        assert 0 < u < CAMERA_WIDTH - 1 and 0 < v < CAMERA_HEIGHT - 1, f"{block.color} 投影出画面 {(u, v)}"
-        patch = image[v - 1 : v + 2, u - 1 : u + 2]
-        bgr = tuple(int(c) for c in np.median(patch.reshape(-1, 3), axis=0))
-        h, s, val = _bgr_to_hsv(bgr)
-        ranges = DEFAULT_THRESHOLDS[block.color.value.upper()]
-        assert any(r["H"][0] <= h <= r["H"][1] for r in ranges), f"{block.color} H={h} 不在色域"
-        assert s >= min(r["S"][0] for r in ranges) - 5, f"{block.color} S={s} 过低"
-        assert val >= min(r["V"][0] for r in ranges) - 5, f"{block.color} V={val} 过低"
-
-
-@pytest.mark.asyncio
-async def test_pt_ambient_only_darker_than_default(pt_renderer) -> None:
-    """PT 下环境光档语义（#795 镜像）：ambient_only 平均亮度显著低于 default。
-
-    腕部光两层都固定关（隔离环境光层变量）；保守阈值同光栅版（< 默认 × 0.5）。
-    """
-    import asyncio
-
-    world, renderer = pt_renderer
-    renderer.set_wrist_light(False)
-    renderer.set_lighting("default")
-    bright = await asyncio.to_thread(renderer.render, world)
-    renderer.set_lighting("ambient_only")
-    dark = await asyncio.to_thread(renderer.render, world)
-    assert dark.mean() < bright.mean() * 0.5
-
-
-@pytest.mark.asyncio
-async def test_pt_wrist_light_toggle_changes_brightness(pt_renderer) -> None:
-    """PT 下腕部光层语义（#795 镜像）：残余环境光下腕部光开/关亮度显著不同。
-
-    同时锁正交性：环境档全程 ambient_only 不变，亮度差只能来自腕部光。
-    保守阈值同光栅版（开 > 关 × 1.5）。
-    """
-    import asyncio
-
-    world, renderer = pt_renderer
-    renderer.set_lighting("ambient_only")
-    renderer.set_wrist_light(True)
-    lit = await asyncio.to_thread(renderer.render, world)
-    renderer.set_wrist_light(False)
-    unlit = await asyncio.to_thread(renderer.render, world)
-    assert renderer.lighting == "ambient_only"  # 环境档未被腕部光切换影响
-    assert lit.mean() > unlit.mean() * 1.5
+    world, _state, capture = pt_renderer
+    original_pose = world.toolhead.flange
+    try:
+        hover_over_card(world, slot_index=1)
+        world.set_card_image(1, asymmetric_card_png())
+        image = await asyncio.to_thread(capture.render)
+        assert_card_quadrant_orientation(image, world, slot_index=1, label="webgl/pathtrace/card")
+    finally:
+        world.move_flange(original_pose)

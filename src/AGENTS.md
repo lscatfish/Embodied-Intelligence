@@ -2,6 +2,8 @@
 
 `src/` 下三大顶层包：`embodied_agent/`（Agent 主控，hatchling 构建，入口 `embodied_agent:cli`）、`robot_protocol/`（中立协议底座）、`simulator/`（仿真世界）。
 
+> OptiX 生产渲染内核不在 `src/`：sidecar wheel 位于仓库根 `native/simulator_optix/`（#924/ADR 0025），主包经可选 extra `optix` 接入、运行期探测 import；见 [../native/AGENTS.md](../native/AGENTS.md)。
+
 > **⚠️【强制】模块文档先行**：进入任何包目录改代码前，必须先读该目录的 `AGENTS.md`。
 
 | 包 | 定位 | 文档 |

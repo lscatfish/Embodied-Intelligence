@@ -14,8 +14,8 @@
 
 import * as THREE from "three";
 import { applyView as applySceneView } from "../scene/index.js";
-import { LIGHTING_PRESETS, applyLighting, applyWristLight } from "../scene/lights.js";
-import { applyMaterials, fetchProfile } from "../scene/materials.js";
+import { applyLighting, applyWristLight } from "../scene/lights.js";
+import { applyMaterials } from "../scene/materials.js";
 import { lightingOptions, materialOptions, shouldApplyPoll } from "../panel_logic.js";
 import { applyPumpSound } from "../pump_audio.js";
 
@@ -24,11 +24,12 @@ let scene = null; // createScene 产物（app.js 经 deps.scene 注入）
 let updateSelectionPanel = () => {}; // drag_select 注入（场景锁变化 → 点选按钮可用性）
 let getDragPollState = () => ({ epoch: 0, frozen: false }); // drag_select 注入
 
-// 环境光档下拉（#795）：选项集合 = Object.keys(LIGHTING_PRESETS)（唯一数据源
-// lights.js，不硬编码第二份清单），label 文案由 panel_logic.lightingOptions 映射
-function buildLightingSelect() {
+// 环境光档下拉（#795 + #923）：选项集合 = 视图载荷 lighting.presets 键（Python
+// simulator.yaml 唯一真相源，不硬编码第二份清单），label 文案由
+// panel_logic.lightingOptions 映射（缺省回落键名）
+function buildLightingSelect(presetIds) {
   const select = document.getElementById("lightingSelect");
-  for (const opt of lightingOptions(Object.keys(LIGHTING_PRESETS))) {
+  for (const opt of lightingOptions(presetIds)) {
     const option = document.createElement("option");
     option.value = opt.value;
     option.textContent = opt.label;
@@ -48,20 +49,27 @@ export function syncMaterialSelect(name) {
   if (name && select.value !== name) select.value = name;
 }
 
-// 材质映射是否变化（逐 surface 值比较，不依赖键序）
-function materialsChanged(view, current) {
+// 材质激活名是否变化（视图 materials 为 {surface: 完整档案}，#923 取 name 比较）
+function materialsChanged(viewMaterials, current) {
   if (!current) return true;
-  return Object.keys(view).some((surface) => (view[surface] ?? null) !== (current[surface] ?? null));
+  return Object.keys(viewMaterials).some(
+    (surface) => (viewMaterials[surface]?.name ?? null) !== (current[surface] ?? null),
+  );
 }
 
-// 初始化：GET /api/materials 取清单（available 来自服务端扫描档案目录）→ 逐档
-// fetchProfile 取 label（缓存供后续 applyMaterials 复用）→ 填充下拉并选中激活档。
-// 前端不硬编码第二份档案清单——清单来自 API、label 来自档案 JSON。
+// 当前激活档案名映射（视图 materials → {surface: name}，供比较/下拉回显）
+function activeNames(viewMaterials) {
+  return Object.fromEntries(Object.entries(viewMaterials).map(([surface, p]) => [surface, p?.name ?? null]));
+}
+
+// 初始化：GET /api/materials 取清单 + 完整档案（#923：profiles 字段随响应携带，
+// 无运行时 fetch）→ 填充下拉并选中激活档。前端不硬编码第二份档案清单——清单与
+// label 都来自服务端（MaterialCatalog 唯一扫描源）。
 async function fetchMaterials() {
   const data = await fetch("/api/materials").then((r) => r.json());
   const table = data.surfaces?.table;
   if (!table) return;
-  const profiles = await Promise.all(table.available.map((name) => fetchProfile(name)));
+  const profiles = Object.values(data.profiles?.table ?? {});
   const select = document.getElementById("materialSelect");
   for (const opt of materialOptions(profiles)) {
     const option = document.createElement("option");
@@ -89,15 +97,19 @@ export function flangeRpyDeg(qw, qx, qy, qz) {
 // 泵音、gripBtn 变色、点选按钮可用性）在本件更新。
 export function applyView(view) {
   state.latestView = view;
+  // 腕部光参数定义（#923：视图载荷 lighting.wrist 推入，首帧 attachWristLight
+  // 消费——scene.wristLight 须在场景 applyView 之前就位）
+  if (view.lighting?.wrist) scene.wristLight = view.lighting.wrist;
   // 场景摆位（实体首帧按 view.geometry 构建）迁 scene/index.js applyView
   applySceneView(scene, view);
-  // 环境光档（#795 双光源模型）：轮询带回服务端当前档（视图载荷 lighting，app 层
-  // 附加），变化则面板场景即时 applyLighting（只动环境光层，腕部光不受影响）；
-  // 本地 currentLighting 防重复应用（POST 已应用过的值轮询回来不再 apply）
-  if (view.lighting && view.lighting !== state.currentLighting) {
+  // 环境光档（#795 双光源 + #923 完整定义推入）：轮询带回服务端当前档（视图载荷
+  // lighting.active，app 层附加完整定义），变化则面板场景即时 applyLighting
+  // （只动环境光层，腕部光不受影响）；本地 currentLighting 防重复应用（POST 后
+  // pollView 已应用过的值轮询回来不再 apply）
+  if (view.lighting && view.lighting.active !== state.currentLighting) {
     applyLighting(scene.lights, view.lighting);
-    state.currentLighting = view.lighting;
-    syncLightingSelect(view.lighting);
+    state.currentLighting = view.lighting.active;
+    syncLightingSelect(view.lighting.active);
   }
   // 腕部光（#795：DO_00 协议为源）：轮询带回服务端腕部光开关（视图载荷
   // wrist_light），变化则同步 3D 观察窗腕部光层；面板只读，无写入口（状态栏
@@ -106,18 +118,19 @@ export function applyView(view) {
     applyWristLight(scene.lights, view.wrist_light);
     state.currentWristLight = view.wrist_light;
   }
-  // 表面材质（#752 PR-3）：轮询带回服务端当前映射（视图载荷 materials，app 层附加），
-  // 变化则面板场景即时 applyMaterials（面板页与出图页共用 scene/materials.js）。
-  // applyMaterials 是 async（档案 fetch，命中缓存零开销）——不阻塞本帧渲染；与
-  // change 处理器同序：**apply 成功后**才置 currentMaterials/同步下拉（失败保持
-  // 旧态，下一轮轮询 materialsChanged 仍为 true 自动重试），错误走 console.error
-  // （与 pollView 失败同款路由，不静默吞）
+  // 表面材质（#752 PR-3 + #923 完整档案推入）：轮询带回服务端当前激活（视图载荷
+  // materials = {surface: 完整档案}，app 层附加），变化则面板场景即时
+  // applyMaterials（面板页与出图页共用 scene/materials.js，无运行时 fetch）。
+  // applyMaterials 是 async——不阻塞本帧渲染；与 change 处理器同序：**apply 成功
+  // 后**才置 currentMaterials/同步下拉（失败保持旧态，下一轮轮询
+  // materialsChanged 仍为 true 自动重试），错误走 console.error（与 pollView
+  // 失败同款路由，不静默吞）
   if (view.materials && materialsChanged(view.materials, state.currentMaterials)) {
     const target = view.materials;
     applyMaterials(scene.entities, target, THREE)
       .then(() => {
-        state.currentMaterials = target;
-        syncMaterialSelect(target.table ?? null);
+        state.currentMaterials = activeNames(target);
+        syncMaterialSelect(target.table?.name ?? null);
       })
       .catch((error) => console.error(error));
   }
@@ -194,19 +207,20 @@ export function refreshCameraFrame() {
   document.getElementById("camera").src = `/api/frame.jpeg?t=${Date.now()}`;
 }
 
-// 启动（app.js boot 中调用）：先建环境光档下拉（首帧 applyView 才能同步选中值），
-// 再异步拉材质清单，随后取首帧视图（含 geometry）建场景。
+// 启动（app.js boot 中调用）：先取首帧视图（含 geometry + lighting 完整定义，
+// #923）——按 lighting.presets 建环境光档下拉（首帧 applyView 才能同步选中值），
+// 再异步拉材质清单（profiles 随响应携带）。
 export async function init(panelState, deps) {
   state = panelState;
   scene = deps.scene;
   if (deps.updateSelectionPanel) updateSelectionPanel = deps.updateSelectionPanel;
   if (deps.getDragPollState) getDragPollState = deps.getDragPollState;
-  buildLightingSelect(); // 环境光档下拉（#795）：先建选项，首帧 applyView 才能同步选中值
-  fetchMaterials().catch((error) => console.error("材质清单获取失败", error)); // 材质下拉（#752 PR-3）
   try {
     const initial = await fetch("/api/panel/view").then((r) => r.json());
+    if (initial.lighting?.presets) buildLightingSelect(Object.keys(initial.lighting.presets));
     applyView(initial); // 首次 applyView 按 view.geometry 建实体
   } catch (error) {
     console.error("面板视图初始化失败", error);
   }
+  fetchMaterials().catch((error) => console.error("材质清单获取失败", error)); // 材质下拉（#752 PR-3）
 }

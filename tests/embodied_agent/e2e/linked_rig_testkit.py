@@ -38,6 +38,7 @@ from robot_protocol.pose import RobotPose
 from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera
+from simulator.render.capture import CaptureService
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.world.entities import BLOCK_EDGE, PLATE_THICKNESS
 from simulator.world.layout import default_world
@@ -47,7 +48,7 @@ from simulator.world.world import TABLE_SURFACE_Z, SimWorld
 # 联动共享 testkit 跨目录复用（同 calibration/vision testkit 互引先例）
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simulator"))
 from camera_ground_truth_testkit import synthesize_ground_truth_model  # noqa: E402
-from render_testkit import start_panel_server, stop_panel_server  # noqa: E402
+from render_testkit import make_render_state, start_panel_server, stop_panel_server  # noqa: E402
 
 # 固定种子：布局/渲染噪声可复现（world 微扰流与 renderer 噪声各用独立随机源）
 SEED = 42
@@ -110,11 +111,14 @@ async def start_linked_rig(tmp_path: Path) -> LinkedRig:
     colors_dir = tmp_path / "colors"
 
     world = default_world(seed=SEED)
-    # WebGL 渲染统一（#752）：出图页由面板静态托管（与生产同构），renderer.page_url 指向它
+    # WebGL 渲染统一（#752/#923）：出图页由面板静态托管（与生产同构），renderer.page_url
+    # 指向它；相机/渲染状态经 CaptureService 进快照（#923 后 renderer 零渲染参数状态，
+    # vision_server 吃 CaptureService 而非裸 renderer——本行随 #923 签名迁移补齐）
     panel_url, panel_task, panel_server = await start_panel_server(world)
-    renderer = WebGLRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
+    renderer = WebGLRenderer(page_url=lambda: panel_url + "/capture.html")
+    capture = CaptureService(world, make_render_state(), VirtualCamera(), renderer)
     arm_server = create_robot_server(world, "127.0.0.1", 0, time_scale=TIME_SCALE, step_hz=STEP_HZ)
-    vision_server = create_vision_server(world, renderer, image_dir, "127.0.0.1", 0)
+    vision_server = create_vision_server(capture, image_dir, "127.0.0.1", 0)
     await arm_server.start()
     await vision_server.start()
 

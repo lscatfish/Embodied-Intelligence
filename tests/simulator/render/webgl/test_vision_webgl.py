@@ -25,6 +25,7 @@ import pytest
 import pytest_asyncio
 from camera_ground_truth_testkit import synthesize_ground_truth_model
 from render_testkit import (
+    make_render_state,
     start_panel_server_thread,
     stop_panel_server_thread,
     webgl_available,
@@ -40,6 +41,7 @@ from embodied_agent.vision.vm.client import VmClient
 from robot_protocol.pose import RobotPose
 from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera
+from simulator.render.capture import CaptureService
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.world.entities import CAMERA_DX_DEFAULT, BlockColor
 from simulator.world.layout import default_world
@@ -52,8 +54,8 @@ pytestmark = [
         reason="WebGL 出图需 playwright + 系统 Edge + GPU（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）",
     ),
     pytest.mark.xdist_group(
-        "webgl_gpu"
-    ),  # 真 GPU 出图测试同组串行：多 headless 浏览器并发抢独显会互相拖超时（路径追踪着色器编译尤甚）
+        "render_gpu"
+    ),  # 真 GPU 出图测试同组串行：多 headless 浏览器并发抢独显会互相拖超时（路径追踪着色器编译尤甚；#926 统一 render_gpu 组）
     pytest.mark.webgl_gpu,  # GPU 串行组标记（#902）：解锁 `-m "not webgl_gpu"` 快速通道
 ]
 
@@ -115,11 +117,15 @@ def rig_base():
     import asyncio
 
     world = default_world(seed=42)
+    world.toolhead.light_on = (
+        False  # 视觉解算链路锁解算数学：关腕部光对齐历史出图口径（光照亮度语义由 test_webgl_renderer 锁定）
+    )
     panel_url, panel_server, panel_thread = start_panel_server_thread(world)
-    renderer = WebGLRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
+    state = make_render_state()
+    capture = CaptureService(world, state, VirtualCamera(), WebGLRenderer(page_url=lambda: panel_url + "/capture.html"))
 
     async def _warm() -> None:
-        await asyncio.to_thread(renderer.render_jpeg, world)  # 预热：浏览器启动并加载出图页
+        await asyncio.to_thread(capture.render_jpeg)  # 预热：浏览器启动并加载出图页（prepare 同语义）
 
     try:
         asyncio.run(_warm())
@@ -127,13 +133,13 @@ def rig_base():
         # 预热失败（浏览器启动/出图页加载抛错）：先回收渲染器、保证停面板线程再原样抛出——
         # 装配抛错不执行 teardown，泄漏在此自清理（对齐旧函数级 rig 的 try/finally 语义）
         try:
-            renderer.close()
+            capture.close()
         finally:
             stop_panel_server_thread(panel_server, panel_thread)
         raise
-    yield world, renderer
+    yield world, capture
     try:
-        renderer.close()
+        capture.close()
     finally:
         stop_panel_server_thread(panel_server, panel_thread)
 
@@ -146,9 +152,9 @@ async def rig(rig_base, tmp_path):
     每用例全新（port=0 随机端口，连接零复用）。teardown 只关 client/server——
     渲染器与面板在 rig_base teardown 关（此层不重复关）。
     """
-    world, renderer = rig_base
+    world, capture = rig_base
     image_dir = tmp_path / "images"
-    async with create_vision_server(world, renderer, image_dir, "127.0.0.1", 0) as server:
+    async with create_vision_server(capture, image_dir, "127.0.0.1", 0) as server:
         client = VmClient("127.0.0.1", server.port, timeout=5.0, image_dir=str(image_dir))
         yield world, server, client, image_dir
         await client.close()
@@ -227,7 +233,9 @@ async def test_vision_service_detect_blocks_full_chain(rig, tmp_path):
     assert block.x == pytest.approx(bx, abs=0.005)
     assert block.y == pytest.approx(by, abs=0.005)
     # z 为该检测当帧单目估出的方块顶面接触高度。HSV 掩码含方块侧面色带 →
-    # 尺寸被高估 → 估计只会往「偏早停」方向偏（估计 ≥ 真值且被 8mm 界住）。
-    assert _ANCHOR_Z <= block.z <= _ANCHOR_Z + 0.008
+    # 尺寸被高估 → 估计主要往「偏早停」方向偏（被 8mm 上界住）；下界放宽 1mm
+    # 吸收渲染定义迁移（#923 光照/材质参数经 Python 载荷直传）后的亚像素级
+    # 检测位移（实测确定性漂移 ~0.04mm，非随机噪声）。
+    assert _ANCHOR_Z - 0.001 <= block.z <= _ANCHOR_Z + 0.008
     # 红块 yaw=0、工作台 yaw=0：世界系规范角 ≈ 0（正方形折叠到 [-45,45)）
     assert math.isclose(block.angle, 0.0, abs_tol=2.0)

@@ -121,7 +121,7 @@ baseColor + metallic + roughness（涂漆面加 clearcoat）。理由：three.js
 
 管线（`scene/pathtrace/`）：`index.js` 引擎编排（`WebGLPathTracer` 单发出图：renderToCanvas 关闭、renderDelay/fadeDuration 归零、stableNoise 锁定噪点种子——同世界状态重复出图确定）；`lights.js` PT 光配装（环境光层 → GradientEquirectTexture IBL 天光渐变，主光 → ShapedAreaLight 矩形面积光——**连续半影软阴影的物理来源**，0.5m 见方 @ 1.5m 高对 30mm 方块产生 ~1cm 半影，对照参照图）；`post.js` glslSmartDeNoise 智能降噪（边缘保持双边滤波）。
 
-**照明一致性纪律**：预设表唯一数据源仍是 `scene/lights.js` LIGHTING_PRESETS（PT 不复制第二份参数表）——pathtrace/lights.js 只做物理映射（ambient → 环境贴图强度 ×0.65、sun → 面积光强度 ×6.5，量纲换算系数由主会话对照真机原始出图目测定稿）；腕部光 SpotLight 两引擎共用（PT 原生 MIS 采样，开关语义不变）；`sun.castShadow=false` 的档位（ambient_only）面积光强度归零——PT 里阴影不是开关而是光的自然结果。
+**照明一致性纪律**：预设表唯一数据源仍是 `scene/lights.js` LIGHTING_PRESETS（PT 不复制第二份参数表）——pathtrace/lights.js 只做物理映射（ambient → 环境贴图强度 ×0.65、sun → 面积光强度 ×6.5，量纲换算系数由主会话对照真机原始出图目测定稿）；腕部光 SpotLight 两引擎共用（PT 原生 MIS 采样，开关语义不变）；`sun.castShadow=false` 的档位（ambient_only）面积光强度归零——PT 里阴影不是开关而是光的自然结果。PT 灯纹理顺序必须显式固定为面积主光 `renderOrder=0`、腕灯 `renderOrder=1`；vendor `getLights()` 先按该字段、再按 UUID 排序，禁止退回随机 UUID 独占排序。
 
 ### 8.3 实测性能与预算（RTX 5060 Laptop，3072×2048）
 
@@ -135,6 +135,7 @@ baseColor + metallic + roughness（涂漆面加 clearcoat）。理由：three.js
 1. **异步编译闸**：`WebGLPathTracer.renderSample()` 在材质着色器异步编译期间静默跳过采样（累积 0、出图全黑无报错）。必须在 setScene 后「打一发触发编译 → 事件循环让出等 `isCompiling` 归零 → 再正式累积」（pathtrace/index.js `triggerAndWaitCompile`）。
 2. **多材质网格材质索引错位**：PathTracingSceneGenerator 合并场景时每个网格只产一个组（materialIndex = 网格序号），而材质数组按材质数摊平——方块用 BoxGeometry 六材质数组会让其后全部网格的材质索引整体漂移（实测托盘板染红、方块顶面全白）。**仿真场景的全部网格必须单材质**：方块拆为「白色本体 Box + 局部 +Z 彩色贴纸面片」组（entities.js；真机方块本就是白坯+顶面贴面形态，语义反而更真）。
 3. **`projectionMatrixInverse` 不会随 `projectionMatrix.fromArray` 自动更新**：光栅渲染只读 projectionMatrix，路径追踪用逆矩阵反推每像素视线方向——不手动同步逆矩阵，PT 会停留在 createScene 初始 55° 视场的旧逆矩阵上（画面内容整体缩向中心 27%，且投影对拍测试全歪）。renderCapture 设投影矩阵时必须成对更新（scene/index.js）。
+4. **随机 UUID 不能充当低采样灯顺序**（#948）：three-gpu-pathtracer 0.0.24 原版 `getLights()` 按每进程随机 UUID 排灯；`stableNoise=true` 的 16 spp 序列对灯索引不对称，面积主光→腕灯得到正确图（均值约 141.5、橙 H=17），腕灯→面积主光则稳定整图过亮（均值约 189、橙 H=28）。仓内 vendor 补丁改为 `renderOrder` 优先，场景固定面积主光 0、腕灯 1；重新 vendor 时必须保留，Node 回归锁对抗 UUID 顺序。
 
 ### 8.5 程序纹理与打印件（同一真实感来源：材质档案 + 确定性生成）
 

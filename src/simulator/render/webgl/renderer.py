@@ -1,30 +1,34 @@
 # SPDX-License-Identifier: Apache-2.0
-"""WebGL 出图渲染器（issue #752）：对外的渲染器实现，经 CDP 向出图页要图。
+"""WebGL 出图渲染器（issue #752；#923 / ADR 0025 改造；#960 任务卡纹理增量同步）。
 
 WebGLRenderer(SceneRenderer) 是 WebGL 渲染统一后的唯一实现（PinholeRenderer 已随
-切换 PR 删除）。投影数学单一来源保留在 render/camera.py：render_jpeg 用
-view_from_toolhead 组装 view_matrix、fx/fy/cx/cy 从 VirtualCamera 直传，JS 侧只
-消费矩阵（web/static/scene/ 是面板与出图页共用的场景模块）。headless 浏览器
-**懒启动**（首次 render 时 start()），浏览器生命周期由 HeadlessBrowser 持有。
+切换 PR 删除）。#923 起渲染参数（光照/腕部光/材质/畸变/相机）一律从
+`RenderSnapshot` 取（CapturePayload.from_snapshot 组装）——本类不持有任何渲染
+参数状态；构造只剩 page_url 回调、引擎模式、采样数与超时。#960 起任务卡内容也从
+快照消费：renderer 维护 {slot: fingerprint} 已发送表，只为指纹变化的槽生成
+`CardTextureUpdate`（base64 RGB8）随出图请求原子下发——内容不变的帧 updates 为空，
+零重复像素传输。
 
-镜头畸变（#795）：非零畸变经出图页 GLSL 后处理 pass 应用（先渲染无畸变离屏图，
-再按 OpenCV 五系数逐像素扭曲采样，scene/distortion.js；GLSL 与 project_camera
-同一数学模型，webgl 语义测试对拍锁定）。全零畸变走直通路径零开销。
+生命周期（ADR 0025）：`prepare(snapshot)` 启动 headless 浏览器并按目标模式完成
+一次预热出图（光栅首帧 / 路径追踪着色器编译 + 腕部光开·关双变体），错误原样
+抛出（后端故障必须显式失败）；`render(snapshot)` / `render_jpeg(snapshot)` 出图；
+`close()` 幂等关浏览器。投影数学单一来源保留在 render/camera.py。
 """
 
 from __future__ import annotations
 
+import base64
+import threading
 from collections.abc import Callable
 
 import cv2
 import numpy as np
 
-from simulator.render.camera import VirtualCamera, validate_distortion
 from simulator.render.renderer import SceneRenderer
+from simulator.render.snapshot import RenderSnapshot
 from simulator.render.webgl.browser import HeadlessBrowser
-from simulator.render.webgl.protocol import CapturePayload, view_matrix_from_camera_view
+from simulator.render.webgl.protocol import CapturePayload, CardTextureRef, CardTextureUpdate
 from simulator.world.errors import SimulatorError
-from simulator.world.world import SimWorld
 
 # 出图超时默认值（毫秒）：光栅 10s 沿用既有口径；路径追踪首帧含着色器异步编译
 # （实测 ~10s/变体，首帧还会预热腕部光开/关两个变体）+ 采样累积（RTX 5060
@@ -36,31 +40,21 @@ _CAPTURE_TIMEOUT_PATHTRACE_MS = 120_000
 class WebGLRenderer(SceneRenderer):
     """WebGL 出图渲染器：经常驻 headless Edge（HeadlessBrowser）向出图页要图。
 
-    构造参数 camera（VirtualCamera，内参/外参单一来源）与 page_url 回调（headless
-    出图页 URL 依赖面板端口，懒求值，见 HeadlessBrowser）。畸变随 camera.distortion
-    全量直传出图页（#795 GLSL 后处理），运行时可经 set_distortion 切换。lighting
-    为环境光档预设 id（#795 双光源模型，预设表在 scene/lights.js），运行时可经
-    set_lighting 切换；wrist_light 为腕部光开关（DO_00 协议为源，与环境光档正交），
-    运行时可经 set_wrist_light 切换；materials 为表面材质映射 {surface: 材质档案名}
-    （#752 PR-3，档案唯一数据源在仓库根 simulator_materials/*.json），运行时
-    可经 set_materials 切换。
+    构造参数 page_url 为回调（headless 出图页 URL 依赖面板端口，懒求值，见
+    HeadlessBrowser）；engine/pt_samples 为 WebGL 引擎模式与采样数（render.webgl
+    配置经 runner 注入）；capture_timeout_ms 缺省按引擎分档。分辨率/内参/光照/
+    材质/畸变/任务卡纹理每帧从 RenderSnapshot 直传（相机帧由 CaptureService 的
+    VirtualCamera 组装），本类零渲染参数状态（#923）；唯一实例态是任务卡纹理
+    已发送表 {slot: fingerprint}（#960 增量同步簿记，渲染内容真值仍在快照）。
     """
 
     def __init__(
         self,
-        camera: VirtualCamera,
         page_url: Callable[[], str],
-        lighting: str | None = None,
-        wrist_light: bool | None = None,
-        materials: dict[str, str] | None = None,
         engine: str | None = None,
         pt_samples: int | None = None,
         capture_timeout_ms: int | None = None,
     ) -> None:
-        self.camera = camera
-        self._lighting = lighting
-        self._wrist_light = wrist_light
-        self._materials = materials
         self._engine = engine
         self._pt_samples = pt_samples
         # 出图超时：显式传 > 按引擎取默认（路径追踪含着色器编译预热，上限更宽）
@@ -68,98 +62,63 @@ class WebGLRenderer(SceneRenderer):
         if timeout_ms is None:
             timeout_ms = _CAPTURE_TIMEOUT_PATHTRACE_MS if engine == "pathtrace" else _CAPTURE_TIMEOUT_RASTER_MS
         self._browser = HeadlessBrowser(page_url, timeout_ms=timeout_ms)
+        # 任务卡纹理增量同步（#960）：{slot_index: fingerprint} 已成功下发像素的
+        # 槽位表——RLock 串行化「比对指纹 → 生成 updates → capture → 提交指纹」
+        # 整个临界区（并发帧交叉时不漏不重）
+        self._texture_lock = threading.RLock()
+        self._sent_fingerprints: dict[int, str] = {}
 
-    @property
-    def lighting(self) -> str | None:
-        """当前环境光档预设 id（构造值或 set_lighting 切换后的值；#795 双光源）。
+    def prepare(self, snapshot: RenderSnapshot) -> None:
+        """启动 headless 浏览器并完成一次目标模式预热出图（错误原样抛出，#923）。
 
-        面板 API/视图载荷（web/app.py）经本属性读当前预设；预设表唯一数据源在
-        JS 侧 lights.js，Python 只存 id 不复制参数。环境光档与腕部光正交——
-        DO_00 协议联动只写 wrist_light，不经本属性。
+        simulator 对外就绪的硬条件（ADR 0025 决策 3）：正式 CAPTURE 不承担冷启动
+        成本——浏览器拉起、出图页场景构建、着色器编译（路径追踪含腕部光双变体）
+        都在此完成；预热帧丢弃，只保留编译好的程序缓存。已发送表初始为空 →
+        预热帧全量下发任务卡纹理（#960）。
         """
-        return self._lighting
+        self._browser.start()
+        self.render_jpeg(snapshot)
 
-    def set_lighting(self, preset: str | None) -> None:
-        """切换环境光档预设（预设合法性由 JS 侧 lights.js 校验，未知 id 在下次
-        出图时抛错——预设表唯一数据源在 JS，Python 不复制清单）。只动环境光层，
-        腕部光开关不受影响。"""
-        self._lighting = preset
-
-    @property
-    def wrist_light(self) -> bool | None:
-        """当前腕部光开关（构造值或 set_wrist_light 切换后的值；#795 双光源）。
-
-        唯一写入源 = DO_00 协议链路（runner 的 on_light_change 回调；面板/环境档
-        切换不写）。面板视图载荷（web/app.py）经本属性读当前开关供 3D 观察窗同步。
-        """
-        return self._wrist_light
-
-    def set_wrist_light(self, on: bool | None) -> None:
-        """切换腕部光开关（与环境光档正交，只动腕部光层）。"""
-        self._wrist_light = on
-
-    @property
-    def distortion(self) -> tuple[float, float, float, float, float]:
-        """当前镜头畸变五系数（k1,k2,p1,p2,k3；值即 camera.distortion，#795）。
-
-        面板 API（web/app.py /api/camera/distortion）经本属性读当前系数；GLSL
-        后处理与 project_camera 共用这组系数（同一数学模型）。
-        """
-        return self.camera.distortion
-
-    def set_distortion(self, coeffs: tuple[float, float, float, float, float]) -> None:
-        """切换镜头畸变系数（运行时生效，下次出图经 CapturePayload.distortion 全量
-        直传出图页）。长度校验单一来源 = camera.validate_distortion（ValueError）。"""
-        self.camera.distortion = validate_distortion(coeffs)
-
-    @property
-    def materials(self) -> dict[str, str] | None:
-        """当前表面材质映射 {surface: 材质档案名}（构造值或 set_materials 切换后的值）。
-
-        面板 API/视图载荷（web/app.py）经本属性读当前映射；档案参数唯一数据源在
-        仓库根 simulator_materials/*.json（JS 经静态路由消费），Python 只存档案名。
-        """
-        return self._materials
-
-    def set_materials(self, materials: dict[str, str] | None) -> None:
-        """切换表面材质映射（档案合法性由 JS 侧 scene/materials.js 应用时校验，
-        坏档案在下次出图时抛错——档案唯一数据源在 JSON 文件，Python 不复制）。"""
-        self._materials = materials
-
-    def render(self, world: SimWorld) -> np.ndarray:
-        """渲染当前世界一帧，返回 BGR uint8 图像（capture → cv2.imdecode）。"""
-        jpeg = self.render_jpeg(world)
+    def render(self, snapshot: RenderSnapshot) -> np.ndarray:
+        """渲染快照一帧，返回 BGR uint8 图像（capture → cv2.imdecode）。"""
+        jpeg = self.render_jpeg(snapshot)
         decoded = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
         if decoded is None:
             raise SimulatorError("WebGL 出图字节无法解码为图像")
         return decoded
 
-    def render_jpeg(self, world: SimWorld) -> bytes:
-        """渲染并返回 JPEG 字节流（整体覆盖 SceneRenderer 默认路径：直接取 JS 侧
-        canvas.toBlob('image/jpeg', 0.95) 字节，不经过 cv2 编码）。
+    def render_jpeg(self, snapshot: RenderSnapshot) -> bytes:
+        """渲染快照并返回 JPEG 字节流（整体覆盖 SceneRenderer 默认路径：直接取
+        JS 侧 canvas.toBlob('image/jpeg', 0.95) 字节，不经过 cv2 编码）。
 
-        内部：懒启动浏览器 → 组装 CapturePayload（view=world.panel_view() 原样、
-        相机=view_from_toolhead 组装 view_matrix 与内参直传）→ browser.capture。
+        内部：懒启动浏览器（幂等——prepare 已启动则零开销，ADR 0025 生产链路
+        恒先 prepare；此兜底保证不经 runner 的直接调用也能出图）→ 组装
+        CapturePayload（from_snapshot，快照字段全量直传）→ 与浏览器同步任务卡
+        纹理（同一临界区内：只为 fingerprint 变化的槽生成 CardTextureUpdate →
+        browser.capture(payload, updates) → 成功后提交已发送表；浏览器任务失败
+        不提交指纹，下一帧自动重发）→ 返回 JPEG 字节。
         """
         self._browser.start()
-        view = self.camera.view_from_toolhead(world.toolhead)
-        payload = CapturePayload(
-            view=world.panel_view(),
-            width=self.camera.width,
-            height=self.camera.height,
-            fx=self.camera.fx,
-            fy=self.camera.fy,
-            cx=self.camera.cx,
-            cy=self.camera.cy,
-            view_matrix=view_matrix_from_camera_view(view),
-            lighting=self._lighting,
-            wrist_light=self._wrist_light,
-            materials=self._materials,
-            distortion=self.camera.distortion,
-            engine=self._engine,
-            pt_samples=self._pt_samples,
-        )
-        return self._browser.capture(payload)
+        with self._texture_lock:
+            payload = CapturePayload.from_snapshot(snapshot, self._engine, self._pt_samples)
+            updates: list[CardTextureUpdate] = []
+            for texture in snapshot.card_textures:
+                if self._sent_fingerprints.get(texture.slot_index) != texture.fingerprint:
+                    updates.append(
+                        CardTextureUpdate(
+                            ref=CardTextureRef(
+                                slot_index=texture.slot_index,
+                                width=texture.width,
+                                height=texture.height,
+                                fingerprint=texture.fingerprint,
+                            ),
+                            rgb_b64=base64.b64encode(texture.rgb8).decode("ascii"),
+                        )
+                    )
+            jpeg = self._browser.capture(payload, tuple(updates))
+            for update in updates:
+                self._sent_fingerprints[update.ref.slot_index] = update.ref.fingerprint
+        return jpeg
 
     def close(self) -> None:
         """关闭底层 headless 浏览器（幂等；runner finally 清理链尾部调用）。"""

@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from render_testkit import FakeJpegRenderer
+from render_testkit import make_capture_service
 
 from simulator.config.mount import ToolheadMount
 from simulator.web.app import STATIC_DIR, create_panel_app
@@ -27,7 +27,7 @@ def rig():
     world = default_world(seed=42)
     # 渲染器注入假渲染器（只伪造浏览器 I/O，见 render_testkit）：本文件只测面板
     # REST 契约，渲染内容语义由 tests/simulator/render/webgl/ 真实 WebGLRenderer 锁
-    app = create_panel_app(world, FakeJpegRenderer())
+    app = create_panel_app(world, make_capture_service(world))
     return world, TestClient(app)
 
 
@@ -194,6 +194,41 @@ def test_card_image_empty_body_rejected(rig) -> None:
     assert client.post("/api/cards/1/image", content=b"").status_code == 400
 
 
+def test_card_image_corrupt_upload_rejected_keeps_old(rig) -> None:
+    """坏图 422 且旧图保持（#960：上传端只接受可解码图片，非空坏图不是「无图」）。
+
+    随机字节与「合法 PNG 头 + 损坏体」两种坏图都 422；失败后 GET 逐字节等于旧值
+    （尚未写 world，不静默清卡也不回落占位）。
+    """
+    _world, client = rig
+    good = _jpeg_bytes()
+    assert client.post("/api/cards/1/image", content=good, headers={"Content-Type": "image/jpeg"}).status_code == 200
+
+    for corrupt in (b"plain garbage bytes", b"\x89PNG\r\n\x1a\n" + b"\x00" * 64):
+        response = client.post(
+            "/api/cards/1/image", content=corrupt, headers={"Content-Type": "application/octet-stream"}
+        )
+        assert response.status_code == 422
+        assert "任务卡 1" in response.json()["detail"]
+        fetched = client.get("/api/cards/1/image")
+        assert fetched.status_code == 200
+        assert fetched.content == good  # 旧字节逐字节保持
+
+
+def test_card_image_roundtrip_lossless_and_view_payload(rig) -> None:
+    """合法图上传后 GET 逐字节一致（原始字节是无损真值，不返回规范化 RGB）。"""
+    world, client = rig
+    payload = _jpeg_bytes()
+    response = client.post("/api/cards/2/image", content=payload, headers={"Content-Type": "image/jpeg"})
+    assert response.status_code == 200
+    body = response.json()
+    assert "task_cards" in body  # 上传成功返回视图载荷
+    fetched = client.get("/api/cards/2/image")
+    assert fetched.status_code == 200
+    assert fetched.content == payload  # 逐字节无损
+    assert world.card_image(2) == payload
+
+
 # ---------- 裁判模式：随机与重置 ----------
 
 
@@ -292,9 +327,11 @@ def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
     # （渲染器实例属性）；#752 PR-3：表面材质映射同例附加 materials 字段。四个 app
     # 层附加字段 pop 后，其余载荷与 panel_view() 逐字一致
     assert response.json()["scene_locked"] is False
-    assert response.json()["lighting"] is None  # FakeJpegRenderer 无光影能力 → null
-    assert response.json()["wrist_light"] is None  # FakeJpegRenderer 无腕部光能力 → null
-    assert response.json()["materials"] is None  # FakeJpegRenderer 无材质能力 → null
+    # #923：lighting = 完整光照定义 + active（RenderState 运行态，default 档）、
+    # wrist_light = 世界真值（默认开）、materials = 激活档完整档案
+    assert response.json()["lighting"]["active"] == "default"
+    assert response.json()["wrist_light"] is True
+    assert response.json()["materials"]["table"]["name"] == "painted_steel"
     view = dict(response.json())
     view.pop("scene_locked")
     view.pop("lighting")

@@ -11,11 +11,9 @@ GRIP/RELEASE/LIGHT_ON/LIGHT_OFF/GETPOSE/GET_MOTION_PROFILES）；STOP 为仿真�
 碰撞钳制、STOP、运动串行锁）全部住在 `motion/motion_executor.MotionExecutor`——命令
 解析后调 `executor.move_to`，把 `MotionOutcome` 映射回协议串；GRIP/RELEASE/
 LIGHT/GETPOSE 等非运动命令仍在本层处理（GRIP=开泵、RELEASE=关泵，走 SimWorld
-泵开关与持续判定语义，issue #508）。LIGHT_ON/LIGHT_OFF 写
-`world.toolhead.light_on` 后经可选回调 `on_light_change(light_on)` 通知注入方
-（#795 双光源模型「协议为源、渲染为果」：runner 闭包据此对 CAPTURE + 面板预览
-两个渲染器同步切腕部光层 set_wrist_light——环境光档正交不受影响；缺省不注入
-则不联动，本层不认识渲染器）。
+泵开关与持续判定语义，issue #508）。LIGHT_ON/LIGHT_OFF 唯一写
+`world.toolhead.light_on`（#795 双光源模型「协议为源」；#923 起渲染快照每帧从
+世界读灯态真值，渲染器零状态——旧 on_light_change 联动回调已删除）。
 
 关键语义（协议行为与迁移前完全一致）：
 
@@ -190,16 +188,16 @@ def _handle_release(server: SimRobotTcpServer, args: list[str]) -> str:
 
 
 def _handle_light_on(server: SimRobotTcpServer, args: list[str]) -> str:
-    """LIGHT_ON：开腕部光（#795 双光源模型）——写 light_on 后回调注入方切渲染器腕部光层。"""
+    """LIGHT_ON：开腕部光（#795 双光源模型）——唯一写 world.toolhead.light_on
+    （渲染快照每帧读真值，#923 渲染器零状态无联动回调）。"""
     server._world.toolhead.light_on = True
-    server._notify_light_change(True)
     return "OK"
 
 
 def _handle_light_off(server: SimRobotTcpServer, args: list[str]) -> str:
-    """LIGHT_OFF：关腕部光（#795 双光源模型）——写 light_on 后回调注入方切渲染器腕部光层。"""
+    """LIGHT_OFF：关腕部光（#795 双光源模型）——唯一写 world.toolhead.light_on
+    （渲染快照每帧读真值，#923 渲染器零状态无联动回调）。"""
     server._world.toolhead.light_on = False
-    server._notify_light_change(False)
     return "OK"
 
 
@@ -239,7 +237,6 @@ class SimRobotTcpServer:
         *,
         step_hz: float = DEFAULT_STEP_HZ,
         motion_executor: MotionExecutor | None = None,
-        on_light_change: Callable[[bool], None] | None = None,
     ) -> None:
         self._world = world
         self._host = host
@@ -250,10 +247,6 @@ class SimRobotTcpServer:
         self._motion_executor = (
             motion_executor if motion_executor is not None else MotionExecutor(world, time_scale, step_hz=step_hz)
         )
-        # 灯态联动回调（#795 双光源模型「协议为源、渲染为果」）：LIGHT_ON/LIGHT_OFF 写
-        # world.toolhead.light_on 后回调注入方（runner 闭包切两个渲染器的腕部光层）。
-        # 缺省 None 不联动（渲染器不进 net 层，同 motion_executor 注入先例 #481）。
-        self._on_light_change = on_light_change
         self._server: asyncio.Server | None = None
         self._writers: set[asyncio.StreamWriter] = set()
 
@@ -379,16 +372,6 @@ class SimRobotTcpServer:
         current = self._world.toolhead.flange
         target = spec.parse(args, current)
         return target, gear
-
-    # ---------- I/O ----------
-
-    def _notify_light_change(self, light_on: bool) -> None:
-        """灯态联动通知（issue #763）：LIGHT_ON/OFF 写 world 后回调注入方。
-
-        缺省未注入时静默不联动（协议行为与迁移前完全一致）；回调异常不吞——
-        联动失败即暴露（禁过度兜底）。"""
-        if self._on_light_change is not None:
-            self._on_light_change(light_on)
 
 
 def create_robot_server(
