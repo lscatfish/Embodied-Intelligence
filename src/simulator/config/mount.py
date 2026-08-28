@@ -109,13 +109,16 @@ MATERIAL_SURFACES = ("table", "tray_board")
 # 材质激活名内置默认（档案参数唯一数据源在 simulator_materials/*.json，这里只有名）
 DEFAULT_MATERIALS = {"table": "painted_steel", "tray_board": "tray_default"}
 
-# 渲染后端白名单（ADR 0025：启动期选择的 CAPTURE 渲染后端；PR-A 期仅 webgl 可用，
-# optix 接入在 PR-C、auto 缺省在 PR-D）与缺省值（首期缺省与仓库示例均为 webgl）
+# 渲染后端白名单（ADR 0025：启动期选择的 CAPTURE 渲染后端）与缺省值——缺省
+# webgl 保持到 #961 人工业务闸（真实任务一三连读卡）通过，届时最终 commit 切 auto
 RENDER_BACKENDS = ("auto", "optix", "webgl")
 DEFAULT_RENDER_BACKEND = "webgl"
-# OptiX 渲染档（命名档，PR-B 生产 wheel 认证四档；PR-A 只做 schema 校验不消费）
-OPTIX_PROFILES = ("performance", "balanced", "quality", "reference")
-DEFAULT_OPTIX_PROFILE = "quality"
+# OptiX 渲染档（命名档，四档白名单的 schema 镜像；数值唯一事实源在
+# native/simulator_optix simulator_optix.profiles，跨包测试锁两表一致）。
+# full_resolution（3072×2048、16 spp、无 NIS）= auto 首选默认档（#961，旧名
+# reference 已删除不保留别名——v1.0.0 破坏性 schema 收口期）
+OPTIX_PROFILES = ("performance", "balanced", "quality", "full_resolution")
+DEFAULT_OPTIX_PROFILE = "full_resolution"
 
 
 @dataclass(frozen=True)
@@ -686,7 +689,7 @@ def load_render_config(path: Path = MOUNT_CONFIG_PATH) -> RenderConfig:
 
     语义与分工：
     - 文件缺失 / 无 `render` 节 → 内置默认（backend=webgl、pathtrace + 16 采样、
-      quality 档）；
+      full_resolution 档）；
     - 严格读取新嵌套 schema：旧顶层键 `engine` / `pt_samples`、新旧混合键、
       未知 backend/engine/profile、bool 伪装整数一律 SimulatorError（v1.0.0
       不兼容删除，不写迁移 shim，ADR 0025）；
@@ -805,4 +808,30 @@ def save_camera_distortion(coeffs: tuple[float, float, float, float, float], pat
         data["camera"] = camera
     for key, value in zip(_CAMERA_LENS_KEYS, validate_distortion(coeffs), strict=True):
         camera[key] = value
+    _dump_yaml_roundtrip(yaml_rt, data, path)
+
+
+def save_render_optix_profile(profile: str, path: Path = MOUNT_CONFIG_PATH) -> None:
+    """把 OptiX 渲染档写回 `simulator.yaml` render.optix.profile（#961 面板「保存」）。
+
+    - 先用同一 profile 白名单（OPTIX_PROFILES）校验，未知档 SimulatorError——
+      与 load_render_config 同源白名单，不出现「能写进文件却读不回来」的值；
+    - ruamel.yaml round-trip：保留未知节/注释/render 下其他键（backend/webgl 等
+      原样不动），只写 `render.optix.profile` 一个键；
+    - 文件不存在则新建（含父目录缺失），非法 YAML / 顶层非映射抛 SimulatorError。
+    """
+    if profile not in OPTIX_PROFILES:
+        raise SimulatorError(
+            f"render.optix.profile 必须是 OptiX 渲染档白名单值（{'/'.join(OPTIX_PROFILES)}），得到 {profile!r}"
+        )
+    yaml_rt, data = _load_yaml_roundtrip(path)
+    render = data.get("render")
+    if not isinstance(render, dict):
+        render = {}
+        data["render"] = render
+    optix = render.get("optix")
+    if not isinstance(optix, dict):
+        optix = {}
+        render["optix"] = optix
+    optix["profile"] = profile
     _dump_yaml_roundtrip(yaml_rt, data, path)
