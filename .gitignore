@@ -297,7 +297,6 @@ src/embodied_agent/gui/frontend/node_modules/
 kws/train_data
 .claude/tmp/
 实测数据/
-.claude/skills
 .codex/**
 .claude/scratch
 
