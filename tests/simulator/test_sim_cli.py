@@ -28,6 +28,7 @@ from embodied_agent.robot.client import RobotClient
 from embodied_agent.vision.vm.client import VmClient
 from simulator.cli import main as sim_cli_main
 from simulator.config.mount import load_toolhead_mount
+from simulator.render.selection import RendererSelection
 from simulator.runner import SimEndpoints, run_sim
 from simulator.store.layout_store import LayoutStore
 from simulator.web.app import PANEL_DEFAULT_PORT
@@ -106,81 +107,52 @@ async def test_run_sim_full_stack_and_graceful_shutdown(tmp_path, wait_until):
         await probe_server.wait_closed()
 
 
-def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path, wait_until):
-    """runner 缺省构造的两个 WebGLRenderer 收到 lighting=load_lighting_preset() +
-    wrist_light=world.toolhead.light_on（#795 双光源模型），且面板
-    /api/render/lighting 能对两个渲染器（CAPTURE + 面板预览）同步切换环境档、
-    不动腕部光层（#752 PR-2 接线先例演进）。
+def test_run_sim_render_config_and_prepare_wiring(monkeypatch, tmp_path, wait_until):
+    """runner 渲染装配接线（#923/#925/ADR 0025）：CAPTURE adapter 经
+    select_capture_renderer（选择吃 render 节配置、返回已 prepare 的 adapter）、
+    面板预览恒 raster 且直接构造；两个出图服务对外就绪前各完成一次 prepare
+    （on_started 回调时渲染必然已预热）；RenderState 启动初值 = lighting 节。
 
-    monkeypatch WebGLRenderer 为记录构造参数的替身（不拉浏览器）+ monkeypatch
-    load_lighting_preset 返回特定预设——注入缝既有模式（替身只伪造浏览器 I/O，
-    布局恢复/编排断言不受浏览器环境门控）。
+    monkeypatch WebGLRenderer 为记录构造参数的替身（只伪造浏览器 I/O）+
+    select_capture_renderer 记录替身——注入缝既有模式；选择矩阵本体由
+    tests/simulator/render/test_selection.py 锁定。
     """
     import httpx
 
     import simulator.runner as runner_module
+    from simulator.config.mount import DEFAULT_LIGHTING, LightingConfig, RenderConfig, WebGLRenderConfig
 
     constructed = []
 
     class SpyingRenderer(FakeJpegRenderer):
-        """记录构造参数与 set_lighting/set_wrist_light/set_materials 切换的替身（渲染仍走 FakeJpegRenderer）。"""
+        """记录构造参数的替身（渲染/prepare 记录仍走 FakeJpegRenderer）。"""
 
-        def __init__(
-            self,
-            camera=None,
-            page_url=None,
-            lighting=None,
-            wrist_light=None,
-            materials=None,
-            engine=None,
-            pt_samples=None,
-            width=3072,
-            height=2048,
-        ):
-            super().__init__(width=width, height=height)
-            self.camera = camera
-            self._lighting = lighting
-            self._wrist_light = wrist_light
-            self._materials = materials
-            self._engine = engine
-            self._pt_samples = pt_samples
+        def __init__(self, page_url=None, engine=None, pt_samples=None, capture_timeout_ms=None):
+            super().__init__()
+            self.engine = engine
+            self.pt_samples = pt_samples
             constructed.append(self)
 
-        @property
-        def engine(self):
-            return self._engine
-
-        @property
-        def pt_samples(self):
-            return self._pt_samples
-
-        @property
-        def lighting(self):
-            return self._lighting
-
-        def set_lighting(self, preset):
-            self._lighting = preset
-
-        @property
-        def wrist_light(self):
-            return self._wrist_light
-
-        def set_wrist_light(self, on):
-            self._wrist_light = on
-
-        @property
-        def materials(self):
-            return self._materials
-
-        def set_materials(self, materials):
-            self._materials = materials
-
     monkeypatch.setattr(runner_module, "WebGLRenderer", SpyingRenderer)
-    monkeypatch.setattr(runner_module, "load_lighting_preset", lambda: "dim")
-    # 出图引擎接线（拟真渲染）：CAPTURE 吃 load_render_config，面板预览恒 raster
-    from simulator.config.mount import RenderConfig
+    # lighting 节启动初值 = dim（RenderState 收 load_lighting_config 结果）
+    monkeypatch.setattr(runner_module, "load_lighting_config", lambda: LightingConfig(DEFAULT_LIGHTING, "dim"))
+    # render 节：webgl 后端 + pathtrace + 8 采样（选择与预览共同消费）
+    monkeypatch.setattr(
+        runner_module,
+        "load_render_config",
+        lambda: RenderConfig(webgl=WebGLRenderConfig(engine="pathtrace", pt_samples=8)),
+    )
+    # CAPTURE 后端选择替身：记录 (config, page_url, snapshot)，按配置返回已 prepare
+    # 的替身 adapter（生产语义 = probe 后构造 + prepare，见 selection.py）
+    select_calls: list = []
 
-    monkeypatch.setattr(runner_module, "load_render_config", lambda: RenderConfig(engine="pathtrace", pt_samples=8))
+    def fake_select(config, page_url, initial_snapshot):
+        select_calls.append((config, page_url, initial_snapshot))
+        capture = SpyingRenderer(engine=config.webgl.engine, pt_samples=config.webgl.pt_samples)
+        capture.prepare(initial_snapshot)
+        return RendererSelection("webgl", capture, None)
+
+    monkeypatch.setattr(runner_module, "select_capture_renderer", fake_select)
 
     started: list[SimEndpoints] = []
 
@@ -199,32 +171,25 @@ def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path, 
             )
         )
         try:
-            await wait_until(lambda: started, timeout=5.0)  # 最多等 5s 面板进入服务态
+            await wait_until(lambda: started, timeout=5.0)
             assert started, "仿真三件套未在超时内就绪"
             endpoints = started[0]
-            # 两个渲染器（CAPTURE + 面板预览）构造都收到同一环境档启动初值 dim；
-            # 腕部光初值 = 协议灯态（light_on 默认 True，DO_00 为源，无 yaml 入口）
-            assert [r.lighting for r in constructed] == ["dim", "dim"]
-            assert [r.wrist_light for r in constructed] == [True, True]
-            # 分辨率：CAPTURE 全分辨率、面板预览 768×512（issue #642）
-            assert constructed[0].camera.width == 3072
-            assert constructed[1].camera.width == 768
-            # 出图引擎（拟真渲染）：CAPTURE = render 节配置（pathtrace + 采样数），
-            # 面板预览恒 raster（交互轮询路径不吃路径追踪耗时）
-            assert constructed[0].engine == "pathtrace"
-            assert constructed[0].pt_samples == 8
-            assert constructed[1].engine == "raster"
+            # 预览恒 raster（runner 直接构造）；CAPTURE 由选择替身按配置构造
+            assert len(constructed) == 2
+            assert constructed[0].engine == "raster"
+            assert constructed[1].engine == "pathtrace"
+            assert constructed[1].pt_samples == 8
+            assert len(select_calls) == 1
+            config, page_url, _snapshot = select_calls[0]
+            assert config.backend == "webgl"
+            assert config.webgl.engine == "pathtrace"
+            assert config.webgl.pt_samples == 8
+            assert "/capture.html" in page_url()  # 选择收到的出图页回调可用（面板已起）
+            # 选择返回的 CAPTURE adapter 已 prepare；预览在 on_started 前各预热一次
+            assert [renderer.prepare_calls for renderer in constructed] == [1, 1]
+            # RenderState 启动初值 = lighting.active（面板与 CAPTURE 同一状态源）
             async with httpx.AsyncClient(trust_env=False) as http:
                 assert (await http.get(f"{endpoints.panel_url}/api/render/lighting")).json() == {"preset": "dim"}
-                response = await http.post(
-                    f"{endpoints.panel_url}/api/render/lighting", json={"preset": "ambient_only"}
-                )
-                assert response.status_code == 200
-                assert response.json() == {"preset": "ambient_only"}
-            # 面板 API 对两个渲染器同步切换环境档（capture_renderer 注入 create_panel_app）
-            assert [r.lighting for r in constructed] == ["ambient_only", "ambient_only"]
-            # 正交性：环境档切换不动腕部光层（腕部光唯一源 = DO_00 协议）
-            assert [r.wrist_light for r in constructed] == [True, True]
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -232,49 +197,139 @@ def test_run_sim_webgl_renderers_receive_lighting_preset(monkeypatch, tmp_path, 
     asyncio.run(_run())
 
 
-def test_run_sim_webgl_renderers_receive_materials_preset(monkeypatch, tmp_path, wait_until):
-    """runner 缺省构造的两个 WebGLRenderer 收到 materials=load_materials()，且面板
-    /api/materials/activate 能对两个渲染器（CAPTURE + 面板预览）同步切换、GET
-    /api/materials 清单来自档案目录扫描（#752 PR-3，镜像 lighting 接线先例）。
-
-    monkeypatch WebGLRenderer 为记录构造参数的替身（不拉浏览器）+ monkeypatch
-    load_materials 返回特定映射——注入缝既有模式。
-    """
-    import httpx
+def test_run_sim_lifecycle_panel_first_then_selection(monkeypatch, tmp_path, wait_until):
+    """#925 启动顺序：面板先起（选择的 page_url 回调已可用）→ 预览 prepare →
+    CAPTURE 选择（probe→构造→prepare）→ on_started——严格次序、无跳步。"""
 
     import simulator.runner as runner_module
 
-    constructed = []
+    events: list[str] = []
 
-    class SpyingRenderer(FakeJpegRenderer):
-        """记录构造参数与 set_materials 切换的替身（渲染仍走 FakeJpegRenderer）。"""
-
-        def __init__(
-            self,
-            camera=None,
-            page_url=None,
-            lighting=None,
-            wrist_light=None,
-            materials=None,
-            engine=None,
-            pt_samples=None,
-            width=3072,
-            height=2048,
-        ):
+    class OrderRenderer(FakeJpegRenderer):
+        def __init__(self, tag: str, width: int = 3072, height: int = 2048) -> None:
             super().__init__(width=width, height=height)
-            self.camera = camera
-            self._materials = materials
-            constructed.append(self)
+            self.tag = tag
 
-        @property
-        def materials(self):
-            return self._materials
+        def prepare(self, snapshot) -> None:  # noqa: ANN001
+            events.append(f"{self.tag}.prepare")
+            super().prepare(snapshot)
 
-        def set_materials(self, materials):
-            self._materials = materials
+    def fake_select(config, page_url, initial_snapshot):
+        events.append("select")
+        assert "/capture.html" in page_url()  # 面板未就绪时回调抛错——这里必须已可用
+        renderer = OrderRenderer("capture")
+        renderer.prepare(initial_snapshot)
+        return RendererSelection("webgl", renderer, None)
 
-    monkeypatch.setattr(runner_module, "WebGLRenderer", SpyingRenderer)
-    monkeypatch.setattr(runner_module, "load_materials", lambda: {"table": "white_paper", "tray_board": "tray_default"})
+    monkeypatch.setattr(runner_module, "select_capture_renderer", fake_select)
+
+    def on_started(_endpoints: SimEndpoints) -> None:
+        events.append("on_started")
+
+    async def _run() -> None:
+        task = asyncio.create_task(
+            run_sim(
+                host="127.0.0.1",
+                robot_port=0,
+                vision_port=0,
+                panel_port=0,
+                seed=42,
+                image_dir=tmp_path / "images",
+                layout_root=tmp_path / "layouts",
+                panel_renderer=OrderRenderer("preview", width=768, height=512),
+                on_started=on_started,
+            )
+        )
+        try:
+            await wait_until(lambda: "on_started" in events, timeout=5.0)
+            assert events == ["preview.prepare", "select", "capture.prepare", "on_started"]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(_run())
+
+
+def test_run_sim_selection_failure_cleans_up_in_reverse(monkeypatch, tmp_path):
+    """#925 失败清理：CAPTURE 选择失败原样抛出，单一 finally 按已创建资源逆序清理
+    ——预览 adapter close、robot/vision 未监听、面板端口释放（可重新绑定）。"""
+    import socket
+
+    import simulator.runner as runner_module
+    from simulator.world.errors import SimulatorError
+
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    panel_port = probe.getsockname()[1]
+    probe.close()
+
+    def failing_select(config, page_url, initial_snapshot):
+        raise SimulatorError("无可用 CAPTURE 渲染后端（probe 全档不可用）")
+
+    monkeypatch.setattr(runner_module, "select_capture_renderer", failing_select)
+    preview = FakeJpegRenderer(width=768, height=512)
+    with pytest.raises(SimulatorError, match="无可用 CAPTURE 渲染后端"):
+        asyncio.run(
+            run_sim(
+                host="127.0.0.1",
+                robot_port=0,
+                vision_port=0,
+                panel_port=panel_port,
+                image_dir=tmp_path / "images",
+                layout_root=tmp_path / "layouts",
+                panel_renderer=preview,
+            )
+        )
+    assert preview.prepare_calls == 1  # 选择失败前预览已完成预热
+    assert preview.close_calls == 1  # 逆序清理关掉了已创建的预览 adapter
+
+    async def _rebind() -> None:
+        server = await asyncio.start_server(lambda r, w: None, "127.0.0.1", panel_port)
+        server.close()
+        await server.wait_closed()
+
+    asyncio.run(_rebind())  # 面板端口已释放
+
+
+def test_run_sim_explicit_optix_backend_wiring(monkeypatch, tmp_path, wait_until):
+    """#925 显式启用：backend=optix + render.optix.profile → 选择吃配置，optix 工厂
+    收到命名档（真实 select_capture_renderer + 注入 probes/factories，工单注入面）；
+    #961 档位服务：选择结果（RendererSelection）经 provider 晚读——面板 GET 档位
+    状态 available=True 且 active=启动档。"""
+    import httpx
+
+    import simulator.runner as runner_module
+    from simulator.config.mount import RenderConfig
+    from simulator.render.availability import Availability
+
+    real_select = runner_module.select_capture_renderer
+    profiles: list[str] = []
+    capture_prepare: list[int] = []
+
+    class RecordingOptix(FakeJpegRenderer):
+        def prepare(self, snapshot) -> None:  # noqa: ANN001
+            super().prepare(snapshot)
+            capture_prepare.append(1)
+
+    def recording_select(config, page_url, initial_snapshot):
+        return real_select(
+            config,
+            page_url,
+            initial_snapshot,
+            probes={
+                "optix": lambda: Availability.ok(),
+                "webgl": lambda engine: Availability.unavailable("webgl2_missing", "替身：webgl 不可用"),
+            },
+            factories={
+                "optix": lambda profile: (profiles.append(profile), RecordingOptix())[1],
+                "webgl": lambda *args: pytest.fail("backend=optix 不应构造 webgl adapter"),
+            },
+        )
+
+    monkeypatch.setattr(runner_module, "select_capture_renderer", recording_select)
+    monkeypatch.setattr(
+        runner_module, "load_render_config", lambda: RenderConfig(backend="optix", optix_profile="balanced")
+    )
 
     started: list[SimEndpoints] = []
 
@@ -287,37 +342,169 @@ def test_run_sim_webgl_renderers_receive_materials_preset(monkeypatch, tmp_path,
                 panel_port=0,
                 seed=42,
                 image_dir=tmp_path / "images",
+                layout_root=tmp_path / "layouts",
+                panel_renderer=FakeJpegRenderer(
+                    width=768, height=512
+                ),  # CI 无 Edge：预览替身，本测试只锁 CAPTURE 侧接线
+                on_started=started.append,
+            )
+        )
+        try:
+            await wait_until(lambda: started, timeout=5.0)
+            assert started, "backend=optix 装配未在超时内就绪"
+            assert profiles == ["balanced"]  # render.optix.profile 传到 optix 工厂
+            assert capture_prepare == [1]  # on_started 前 CAPTURE 已 prepare（ADR 0025）
+            # #961 档位服务接线：backend=optix → available + active=启动档
+            async with httpx.AsyncClient(trust_env=False) as http:
+                view = (await http.get(f"{started[0].panel_url}/api/render/optix-profile")).json()
+            assert view["available"] is True
+            assert view["active"] == "balanced"
+            assert view["profiles"] == ["performance", "balanced", "quality", "full_resolution"]
+            # 显式后端接通视觉链路：CAPTURE 经 vision server 出图（替身渲染）
+            from embodied_agent.vision.vm.client import VmClient as _Vm
+
+            vm = _Vm("127.0.0.1", started[0].vision_port, timeout=5.0, image_dir=str(tmp_path / "images"))
+            captured = await vm.capture_task_card()
+            assert Path(captured).exists()
+            await vm.close()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(_run())
+
+
+def test_run_sim_injected_renderer_keeps_profile_service_unavailable(tmp_path, wait_until):
+    """#961 注入替身路径：capture_renderer 直接注入 = 无选择结果——面板档位服务
+    恒 unavailable（select/按钮禁用语义的 GET 侧锁定；POST 409 由
+    test_panel_optix_profile.py 锁定），WebGL/替身路径不散落 None 分支。"""
+    import httpx
+
+    started: list[SimEndpoints] = []
+
+    async def _run() -> None:
+        task = asyncio.create_task(
+            _run_sim_with_fake_renderers(
+                host="127.0.0.1",
+                robot_port=0,
+                vision_port=0,
+                panel_port=0,
+                seed=42,
+                image_dir=tmp_path / "images",
+                layout_root=tmp_path / "layouts",
+                on_started=started.append,
+            )
+        )
+        try:
+            await wait_until(lambda: started, timeout=5.0)
+            async with httpx.AsyncClient(trust_env=False) as http:
+                view = (await http.get(f"{started[0].panel_url}/api/render/optix-profile")).json()
+            assert view["available"] is False
+            assert view["active"] is None
+            assert view["profiles"] == ["performance", "balanced", "quality", "full_resolution"]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(_run())
+
+
+def test_run_sim_shares_single_card_texture_service(monkeypatch, tmp_path, wait_until):
+    """runner 单实例 CardTextureService 接线（#960）：create_panel_app 收到的
+    card_textures 与 RenderState 持有的是同一实例——上传校验（panel app）与渲染
+    解码（RenderState.snapshot）共享同一缓存，不能各建（spec 硬约束，评审 M1
+    防回归锁）。
+
+    接线断言走公开面：monkeypatch runner 的 create_panel_app 为记录 kwargs 的
+    wrapper（只伪造装配边界、真身照跑，render_state.card_textures 为公开只读
+    属性），run_sim 起来后核对两处注入为同一对象。
+    """
+    import simulator.runner as runner_module
+
+    panel_kwargs: dict = {}
+    real_create = runner_module.create_panel_app
+
+    def recording_create(*args, **kwargs):
+        panel_kwargs.update(kwargs)
+        return real_create(*args, **kwargs)
+
+    monkeypatch.setattr(runner_module, "create_panel_app", recording_create)
+
+    started: list[SimEndpoints] = []
+
+    async def _run() -> None:
+        task = asyncio.create_task(
+            _run_sim_with_fake_renderers(
+                host="127.0.0.1",
+                robot_port=0,
+                vision_port=0,
+                panel_port=0,
+                seed=42,
+                image_dir=tmp_path / "images",
                 time_scale=100.0,
                 layout_root=tmp_path / "layouts",
                 on_started=started.append,
             )
         )
         try:
-            await wait_until(lambda: started, timeout=5.0)  # 最多等 5s 面板进入服务态
+            await wait_until(lambda: started, timeout=5.0)
+            assert started, "仿真三件套未在超时内就绪"
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(_run())
+    render_state = panel_kwargs["render_state"]
+    assert "card_textures" in panel_kwargs, "runner 未把 CardTextureService 注入面板（M1 回归）"
+    assert panel_kwargs["card_textures"] is render_state.card_textures, (
+        "panel 与 RenderState 各建 CardTextureService 实例（上传校验与渲染解码缓存分裂，违反 #960 单实例约束）"
+    )
+
+
+def test_run_sim_render_state_receives_materials(monkeypatch, tmp_path, wait_until):
+    """runner 渲染状态接线（#923）：RenderState 收 load_materials() 启动初值，面板
+    /api/materials/activate 写共享状态（CAPTURE 与面板预览同一 RenderState，下次
+    出图同步生效）、GET /api/materials 清单来自 MaterialCatalog 目录扫描。"""
+    import httpx
+
+    import simulator.runner as runner_module
+
+    monkeypatch.setattr(runner_module, "load_materials", lambda: {"table": "white_paper", "tray_board": "tray_default"})
+
+    started: list[SimEndpoints] = []
+
+    async def _run() -> None:
+        task = asyncio.create_task(
+            _run_sim_with_fake_renderers(
+                host="127.0.0.1",
+                robot_port=0,
+                vision_port=0,
+                panel_port=0,
+                seed=42,
+                image_dir=tmp_path / "images",
+                time_scale=100.0,
+                layout_root=tmp_path / "layouts",
+                on_started=started.append,
+            )
+        )
+        try:
+            await wait_until(lambda: started, timeout=5.0)
             assert started, "仿真三件套未在超时内就绪"
             endpoints = started[0]
-            # 两个渲染器（CAPTURE + 面板预览）构造都收到同一启动初值映射
-            assert [r.materials for r in constructed] == [
-                {"table": "white_paper", "tray_board": "tray_default"},
-                {"table": "white_paper", "tray_board": "tray_default"},
-            ]
             async with httpx.AsyncClient(trust_env=False) as http:
                 # GET 清单：available 扫描仓库档案目录（不硬编码清单），active = 启动初值
                 listed = (await http.get(f"{endpoints.panel_url}/api/materials")).json()
                 assert listed["surfaces"]["table"]["active"] == "white_paper"
                 assert "painted_steel" in listed["surfaces"]["table"]["available"]
-                # 静态路由可用（出图页 fetch 档案的通道）
-                assert (await http.get(f"{endpoints.panel_url}/materials/white_paper.json")).status_code == 200
-                # 激活切换对两个渲染器同步
+                assert listed["profiles"]["table"]["white_paper"]["surface"] == "table"
+                # 激活切换写共享 RenderState（GET 跟随）
                 response = await http.post(
                     f"{endpoints.panel_url}/api/materials/activate",
                     json={"surface": "table", "material": "reflective"},
                 )
                 assert response.status_code == 200
-                assert [r.materials for r in constructed] == [
-                    {"table": "reflective", "tray_board": "tray_default"},
-                    {"table": "reflective", "tray_board": "tray_default"},
-                ]
+                listed = (await http.get(f"{endpoints.panel_url}/api/materials")).json()
+                assert listed["surfaces"]["table"]["active"] == "reflective"
                 # 未知 surface / 未知档案 422（不兜底）
                 for bad in ({"surface": "slot", "material": "reflective"}, {"surface": "table", "material": "no_such"}):
                     assert (
@@ -330,69 +517,28 @@ def test_run_sim_webgl_renderers_receive_materials_preset(monkeypatch, tmp_path,
     asyncio.run(_run())
 
 
-# ---------- DO_00 腕部光联动（#795 双光源模型；原 #763 整档联动演进） ----------
+# ---------- DO_00 腕部光（#795 双光源模型；#923 渲染零状态演进） ----------
 
 
 def test_default_world_light_on_initial_state():
     """默认世界灯开（issue #763 裁决「light_on 初值 = true（默认）」）——腕部光
-    启动初值的根基：默认观感保持灯开（「好识别默认场景」红线）。"""
+    开关真值的根基：默认观感保持灯开（「好识别默认场景」红线）。"""
     assert default_world(seed=42).toolhead.light_on is True
 
 
-def test_run_sim_do00_light_commands_link_renderers(monkeypatch, tmp_path, wait_until):
-    """DO_00 协议命令联动渲染腕部光层（#795 双光源模型「协议为源、渲染为果」）：
-    启动腕部光初值 = world.toolhead.light_on（无 yaml 矛盾态——环境档与腕部光
-    正交，yaml 环境档原样保留）；经真实 TCP 发 LIGHT_OFF → 两个渲染器
-    set_wrist_light(False)、环境档不动；LIGHT_ON → set_wrist_light(True)。
-    反向不打通（面板 API 切环境档不回写 light_on）由 test_panel_lighting 锁定。"""
-    import simulator.runner as runner_module
-
-    constructed = []
-
-    class LightSpyRenderer(FakeJpegRenderer):
-        """记录构造 lighting/wrist_light 初值与切换的替身（渲染仍走 FakeJpegRenderer）。"""
-
-        def __init__(
-            self,
-            camera=None,
-            page_url=None,
-            lighting=None,
-            wrist_light=None,
-            materials=None,
-            engine=None,
-            pt_samples=None,
-            width=3072,
-            height=2048,
-        ):
-            super().__init__(width=width, height=height)
-            self.camera = camera
-            self._lighting = lighting
-            self._wrist_light = wrist_light
-            constructed.append(self)
-
-        @property
-        def lighting(self):
-            return self._lighting
-
-        def set_lighting(self, preset):
-            self._lighting = preset
-
-        @property
-        def wrist_light(self):
-            return self._wrist_light
-
-        def set_wrist_light(self, on):
-            self._wrist_light = on
-
-    monkeypatch.setattr(runner_module, "WebGLRenderer", LightSpyRenderer)
-    # yaml 环境档 dim：与灯态正交（DO_00 命令绝不改环境档），全程应保持 dim
-    monkeypatch.setattr(runner_module, "load_lighting_preset", lambda: "dim")
+def test_run_sim_do00_light_commands_update_world_and_view(tmp_path, wait_until):
+    """DO_00 协议命令写腕部光开关真值（#923「协议为源」：LIGHT_ON/LIGHT_OFF 唯一写
+    world.toolhead.light_on，渲染器零状态——每次出图快照读真值）；面板视图载荷
+    wrist_light 跟随世界真值、环境档正交不动。反向不打通（面板 API 切环境档不回写
+    light_on）由 test_panel_lighting 锁定。"""
 
     started: list[SimEndpoints] = []
 
     async def _run() -> None:
+        import httpx
+
         task = asyncio.create_task(
-            run_sim(
+            _run_sim_with_fake_renderers(
                 host="127.0.0.1",
                 robot_port=0,
                 vision_port=0,
@@ -405,25 +551,23 @@ def test_run_sim_do00_light_commands_link_renderers(monkeypatch, tmp_path, wait_
             )
         )
         try:
-            await wait_until(lambda: started, timeout=5.0)  # 最多等 5s 面板进入服务态
+            await wait_until(lambda: started, timeout=5.0)
             assert started, "仿真三件套未在超时内就绪"
             endpoints = started[0]
-            # 启动：环境档 = yaml 原样（dim 保留，不再被灯态强制改写）；腕部光 = 协议
-            # 灯态（light_on 默认 True）
-            assert [r.lighting for r in constructed] == ["dim", "dim"]
-            assert [r.wrist_light for r in constructed] == [True, True]
-            # 经真实 TCP 发 DO_00 命令：LIGHT_OFF → 两渲染器同步腕部光灭、环境档不动
-            robot = RobotClient("127.0.0.1", endpoints.robot_port, timeout=10.0)
-            assert await robot.establish()
-            try:
-                assert await robot.light_off()
-                assert [r.wrist_light for r in constructed] == [False, False]
-                assert [r.lighting for r in constructed] == ["dim", "dim"]
-                assert await robot.light_on()
-                assert [r.wrist_light for r in constructed] == [True, True]
-                assert [r.lighting for r in constructed] == ["dim", "dim"]
-            finally:
-                await robot.close()
+            async with httpx.AsyncClient(trust_env=False) as http:
+                assert (await http.get(f"{endpoints.panel_url}/api/panel/view")).json()["wrist_light"] is True
+                # 经真实 TCP 发 DO_00 命令：LIGHT_OFF → 世界灯态翻转，视图跟随
+                robot = RobotClient("127.0.0.1", endpoints.robot_port, timeout=10.0)
+                assert await robot.establish()
+                try:
+                    assert await robot.light_off()
+                    view = (await http.get(f"{endpoints.panel_url}/api/panel/view")).json()
+                    assert view["wrist_light"] is False
+                    assert view["lighting"]["active"] == "default"  # 环境档正交不动
+                    assert await robot.light_on()
+                    assert (await http.get(f"{endpoints.panel_url}/api/panel/view")).json()["wrist_light"] is True
+                finally:
+                    await robot.close()
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

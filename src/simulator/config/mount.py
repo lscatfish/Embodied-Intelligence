@@ -12,24 +12,22 @@
 运动碰撞钳制超限阈值（issue #444 票 06）：`collision` 节，穿透深度/法向接触力
 上限（超限只落 sim 内部日志，不回任何协议错误码）。
 
-环境光档（#795 双光源模型；原 #747 / #752 PR-2 整档光影模式拆分）：`lighting` 节，
-键 `preset` = 环境光档预设 id（WebGL 场景 `web/static/scene/lights.js` 的
-LIGHTING_PRESETS 键：default 标准顶光 / dim 压暗 / ambient_only 残余环境光，
-默认 `default`）。**预设表唯一数据源在 JS 侧 lights.js，Python 不复制清单**——
-本模块只做「非空字符串」级别的校验（值非法/空串抛 SimulatorError，不静默回落）；
-预设 id 的最终合法性由 JS 在出图时校验（未知 id 在下次出图时抛 SimulatorError）。
-`lighting` 节**只作环境光层启动初值**：面板切换环境档改运行态（渲染器
-set_lighting），**不写回 simulator.yaml**（无「面板修改写回 yaml」的既有通用路径，
-不新造写回机制）。腕部光层无 yaml 入口——开关唯一源 = DO_00 协议（runner 以
-world.toolhead.light_on 为启动初值，LIGHT_ON/LIGHT_OFF 命令运行期切换）。
+光照定义（#923 / ADR 0025）：`lighting` 节是环境光/腕部光/阴影/路径追踪光参数的
+**唯一真相源**（原 JS 常量表 LIGHTING_PRESETS / WRIST_LIGHT / SHADOW /
+KEY_LIGHT_SIZE 等已退役，参数全部搬进 yaml + Python 内置默认）。`active` 键 =
+启动时激活的环境光档预设 id（必须能在 `presets` 表内解析）。`RenderState`
+（render/state.py）以本节加载结果为唯一运行态初值；面板切换只改运行态，不写回
+yaml。腕部光**开关**仍无 yaml 入口（DO_00 协议独占，world.toolhead.light_on）；
+本节只有腕部光的**参数**定义。子节键白名单：active/presets/wrist/shadow/pathtrace，
+每个预设完整校验（颜色 "0xRRGGBB" 字符串、数值类型、3 元向量、bool 伪装整数拒绝）。
 
 表面材质（issue #742 / #752 PR-3）：`materials` 节，键 = surface 白名单
 （`table` 桌面 / `tray_board` 托盘板，**服务端单一来源在 `_MATERIAL_SURFACES`**，
 面板 API 校验同源 import），值 = 材质档案名（仓库根 `simulator_materials/<名>.json`，
-glTF metallic-roughness 参数模型的唯一数据源——Python 不复制档案参数，JS 经静态
-路由 `/materials/` 按需 fetch）。缺省取内置默认（table=painted_steel、
-tray_board=tray_default）；未知 surface / 值非字符串/空串抛 SimulatorError。与
-`lighting` 同口径：**只作启动初值，面板切换材质不写回 yaml**。
+glTF metallic-roughness 参数模型的唯一数据源——档案的**完整校验**在
+`render/materials.py` 的 MaterialCatalog，本模块只读激活档案名）。缺省取内置默认
+（table=painted_steel、tray_board=tray_default）；未知 surface / 值非字符串/空串
+抛 SimulatorError。与 `lighting` 同口径：**只作启动初值，面板切换材质不写回 yaml**。
 
 持久化在仓库根 `simulator.yaml`（仿真器专属）——刻意不进根 `.env`（其与真机共读，
 仿真专属参数会污染真机配置面），不走 CLI 选项。**调参 = 面板实时调节 + 显式保存
@@ -44,8 +42,11 @@ YAML 抛 SimulatorError，不兜底。本模块是 `simulator.yaml` 的唯一加
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 
 import yaml
 from ruamel.yaml import YAML, YAMLError
@@ -74,24 +75,16 @@ _CAMERA_LENS_KEYS = ("k1", "k2", "p1", "p2", "k3")  # 镜头畸变（load_camera
 _CAMERA_KEYS = _CAMERA_MOUNT_KEYS + _CAMERA_LENS_KEYS  # camera 节白名单全集
 _SUCTION_KEYS = ("mount_drop", "tilt_sx", "tilt_sy", "rest_length")
 _COLLISION_KEYS = ("max_penetration", "max_contact_force")
-_LIGHTING_KEYS = ("preset",)  # 环境光档预设 id（#795；键集合单一数据源在 JS lights.js）
-_RENDER_KEYS = ("engine", "pt_samples")  # 出图引擎与路径追踪采样数（拟真渲染）
+# lighting 节子键白名单（#923：预设表/腕部光/阴影/PT 光参数唯一真相源搬进 yaml）
+_LIGHTING_KEYS = ("active", "presets", "wrist", "shadow", "pathtrace")
+# render 节子键白名单（#923 新 schema：backend/webgl/optix 三键；旧 engine/pt_samples
+# 顶层键不在白名单内，出现即拒绝——v1.0.0 不兼容删除，ADR 0025）
+_RENDER_KEYS = ("backend", "webgl", "optix")
 # 顶层节白名单（simulator.yaml 唯一加载入口）：camera/suction 归工具头（ADR 0018），
-# collision 归运动碰撞钳制超限阈值（issue #444 票 06），lighting 归环境光档预设
-# （#795 双光源模型），materials 归表面材质激活名（issue #742 / #752 PR-3），
-# render 归出图引擎与路径追踪采样数（拟真渲染）；
-# 其余节未知即拒绝
+# collision 归运动碰撞钳制超限阈值（issue #444 票 06），lighting 归光照定义
+# （#923/ADR 0025），materials 归表面材质激活名（issue #742 / #752 PR-3），
+# render 归渲染后端配置（#923/ADR 0025）；其余节未知即拒绝
 _KNOWN_SECTIONS = ("camera", "suction", "collision", "lighting", "materials", "render")
-
-# 环境光档默认预设 id（对齐 lights.js LIGHTING_PRESETS 的 default 标准顶光）
-DEFAULT_LIGHTING_PRESET = "default"
-
-# 可切换材质的 surface 白名单（issue #742 / #752 PR-3，服务端单一来源：面板 API
-# 校验 / load_materials 节键校验同源 import；JS 侧 scene/materials.js SURFACES 同集合）
-MATERIAL_SURFACES = ("table", "tray_board")
-
-# 材质激活名内置默认（档案参数唯一数据源在 simulator_materials/*.json，这里只有名）
-DEFAULT_MATERIALS = {"table": "painted_steel", "tray_board": "tray_default"}
 
 # 出图引擎（拟真渲染，2026-08-24 目标「分不清楚真假」）：raster = 光栅直出（~50ms/帧，
 # 面板预览与测试快路径）；pathtrace = 路径追踪（three-gpu-pathtracer：面积光连续软
@@ -101,8 +94,229 @@ DEFAULT_MATERIALS = {"table": "painted_steel", "tray_board": "tray_default"}
 RENDER_ENGINES = ("raster", "pathtrace")
 DEFAULT_RENDER_ENGINE = "pathtrace"
 # 路径追踪默认采样数：16 采样 + 智能降噪在本场景（漫反射为主）已达观感收敛起点；
-# 现场可按 GPU 档位在 simulator.yaml `render.pt_samples` 调（8 快噪 / 32 慢净）
+# 现场可按 GPU 档位在 simulator.yaml `render.webgl.pt_samples` 调（8 快噪 / 32 慢净）
 DEFAULT_PT_SAMPLES = 16
+
+# ---------- 光照定义（#923 / ADR 0025：yaml 唯一真相源，原 JS 常量表退役） ----------
+
+# 颜色统一 "0xRRGGBB" 字符串（glTF 档案同款人类可读写法；JS 侧 parseInt 消费）
+_COLOR_RE = re.compile(r"^0x[0-9a-fA-F]{6}$")
+_COLOR_HINT = '"0xRRGGBB" 格式字符串（如 "0xffffff"）'
+
+# 可切换材质的 surface 白名单（issue #742 / #752 PR-3，服务端单一来源：面板 API
+# 校验 / load_materials 节键校验同源 import；JS 侧 scene/materials.js SURFACES 同集合）
+MATERIAL_SURFACES = ("table", "tray_board")
+
+# 材质激活名内置默认（档案参数唯一数据源在 simulator_materials/*.json，这里只有名）
+DEFAULT_MATERIALS = {"table": "painted_steel", "tray_board": "tray_default"}
+
+# 渲染后端白名单（ADR 0025：启动期选择的 CAPTURE 渲染后端）与缺省值——缺省
+# webgl 保持到 #961 人工业务闸（真实任务一三连读卡）通过，届时最终 commit 切 auto
+RENDER_BACKENDS = ("auto", "optix", "webgl")
+DEFAULT_RENDER_BACKEND = "webgl"
+# OptiX 渲染档（命名档，四档白名单的 schema 镜像；数值唯一事实源在
+# native/simulator_optix simulator_optix.profiles，跨包测试锁两表一致）。
+# full_resolution（3072×2048、16 spp、无 NIS）= auto 首选默认档（#961，旧名
+# reference 已删除不保留别名——v1.0.0 破坏性 schema 收口期）
+OPTIX_PROFILES = ("performance", "balanced", "quality", "full_resolution")
+DEFAULT_OPTIX_PROFILE = "full_resolution"
+
+
+@dataclass(frozen=True)
+class AmbientLightSpec:
+    """环境光参数（光照预设的环境层；color 为 "0xRRGGBB" 字符串）。"""
+
+    color: str
+    intensity: float
+
+
+@dataclass(frozen=True)
+class SunLightSpec:
+    """主方向光参数（光照预设的主光层；position/target 为基系 3 元向量、米）。"""
+
+    color: str
+    intensity: float
+    position: tuple[float, float, float]
+    target: tuple[float, float, float]
+    cast_shadow: bool
+
+
+@dataclass(frozen=True)
+class LightingPresetSpec:
+    """一档环境光预设 = 环境光 + 主方向光（正交于腕部光层，ADR 0025）。"""
+
+    ambient: AmbientLightSpec
+    sun: SunLightSpec
+
+
+@dataclass(frozen=True)
+class WristShadowSpec:
+    """腕部光阴影贴图参数（无 bound——聚光灯阴影相机随光锥走）。"""
+
+    map_size: int
+    near: float
+    far: float
+    bias: float
+    normal_bias: float
+
+
+@dataclass(frozen=True)
+class WristLightSpec:
+    """腕部光参数定义（DO_00 协议控制开关，参数本体在此；ADR 0025）。"""
+
+    color: str
+    intensity: float
+    angle: float
+    penumbra: float
+    distance: float
+    decay: float
+    cast_shadow: bool
+    shadow: WristShadowSpec
+
+
+@dataclass(frozen=True)
+class SunShadowSpec:
+    """环境光主光阴影贴图参数（各档共用，仅开关随预设）。"""
+
+    map_size: int
+    bound: float
+    near: float
+    far: float
+    bias: float
+    normal_bias: float
+
+
+@dataclass(frozen=True)
+class PathtraceLightSpec:
+    """路径追踪光配装换算参数（光栅 → PT 的物理映射系数）。"""
+
+    key_light_size: float
+    env_intensity_scale: float
+    key_intensity_scale: float
+
+
+@dataclass(frozen=True)
+class LightingDefinition:
+    """完整光照定义（`lighting` 节加载结果，RenderState 唯一运行态基底）。
+
+    presets 为完整预设表（active id 由 RenderState 单独持有、运行期可切换）；
+    值全部冻结，payload() 产出 JS 消费的 JSON 结构（snake_case 键与 yaml 一致）。
+    """
+
+    presets: Mapping[str, LightingPresetSpec]
+    wrist: WristLightSpec
+    shadow: SunShadowSpec
+    pathtrace: PathtraceLightSpec
+
+    def payload(self) -> dict:
+        """完整定义 → JSON 载荷（视图载荷 lighting 字段：含全部预设表）。"""
+        return {
+            "presets": {pid: _preset_payload(p) for pid, p in self.presets.items()},
+            "wrist": _wrist_payload(self.wrist),
+            "shadow": _shadow_payload(self.shadow),
+            "pathtrace": {
+                "key_light_size": self.pathtrace.key_light_size,
+                "env_intensity_scale": self.pathtrace.env_intensity_scale,
+                "key_intensity_scale": self.pathtrace.key_intensity_scale,
+            },
+        }
+
+
+def _preset_payload(preset: LightingPresetSpec) -> dict:
+    return {
+        "ambient": {"color": preset.ambient.color, "intensity": preset.ambient.intensity},
+        "sun": {
+            "color": preset.sun.color,
+            "intensity": preset.sun.intensity,
+            "position": list(preset.sun.position),
+            "target": list(preset.sun.target),
+            "cast_shadow": preset.sun.cast_shadow,
+        },
+    }
+
+
+def _wrist_payload(wrist: WristLightSpec) -> dict:
+    return {
+        "color": wrist.color,
+        "intensity": wrist.intensity,
+        "angle": wrist.angle,
+        "penumbra": wrist.penumbra,
+        "distance": wrist.distance,
+        "decay": wrist.decay,
+        "cast_shadow": wrist.cast_shadow,
+        "shadow": {
+            "map_size": wrist.shadow.map_size,
+            "near": wrist.shadow.near,
+            "far": wrist.shadow.far,
+            "bias": wrist.shadow.bias,
+            "normal_bias": wrist.shadow.normal_bias,
+        },
+    }
+
+
+def _shadow_payload(shadow: SunShadowSpec) -> dict:
+    return {
+        "map_size": shadow.map_size,
+        "bound": shadow.bound,
+        "near": shadow.near,
+        "far": shadow.far,
+        "bias": shadow.bias,
+        "normal_bias": shadow.normal_bias,
+    }
+
+
+# 内置默认光照定义 = 原 JS 常量表（lights.js / pathtrace/lights.js）原值搬迁，
+# 调参基准 = 反伽马还原的真机参照照片（#743 验收口径：人眼并排对比）
+DEFAULT_LIGHTING = LightingDefinition(
+    presets=MappingProxyType(
+        {
+            "default": LightingPresetSpec(
+                ambient=AmbientLightSpec(color="0xffffff", intensity=0.6),
+                sun=SunLightSpec(
+                    color="0xffffff",
+                    intensity=1.0,
+                    position=(0.9, -0.9, 1.5),
+                    target=(-0.2, 0.0, 0.0),
+                    cast_shadow=True,
+                ),
+            ),
+            "dim": LightingPresetSpec(
+                ambient=AmbientLightSpec(color="0xfff4e6", intensity=0.28),
+                sun=SunLightSpec(
+                    color="0xffeedd",
+                    intensity=0.45,
+                    position=(0.9, -0.9, 1.5),
+                    target=(-0.2, 0.0, 0.0),
+                    cast_shadow=True,
+                ),
+            ),
+            "ambient_only": LightingPresetSpec(
+                ambient=AmbientLightSpec(color="0xe8ecf4", intensity=0.15),
+                sun=SunLightSpec(
+                    color="0xffffff",
+                    intensity=0.0,
+                    position=(0.9, -0.9, 1.5),
+                    target=(-0.2, 0.0, 0.0),
+                    cast_shadow=False,
+                ),
+            ),
+        }
+    ),
+    wrist=WristLightSpec(
+        color="0xfff2e0",
+        intensity=0.8,
+        angle=0.6,
+        penumbra=0.4,
+        distance=0.0,
+        decay=2.0,
+        cast_shadow=True,
+        shadow=WristShadowSpec(map_size=1024, near=0.05, far=2.0, bias=-0.0003, normal_bias=0.005),
+    ),
+    shadow=SunShadowSpec(map_size=2048, bound=0.9, near=0.2, far=3.5, bias=-0.0003, normal_bias=0.005),
+    pathtrace=PathtraceLightSpec(key_light_size=0.5, env_intensity_scale=0.65, key_intensity_scale=6.5),
+)
+# 环境光档默认激活 id（标准顶光；须在 DEFAULT_LIGHTING.presets 表内）
+DEFAULT_LIGHTING_ACTIVE = "default"
 
 
 @dataclass(frozen=True)
@@ -226,35 +440,187 @@ def load_collision_limits(path: Path = MOUNT_CONFIG_PATH) -> CollisionLimits:
     return limits
 
 
-def load_lighting_preset(path: Path = MOUNT_CONFIG_PATH) -> str:
-    """加载环境光档预设 id（simulator.yaml `lighting` 节；#795 双光源模型）。
+@dataclass(frozen=True)
+class LightingConfig:
+    """`lighting` 节加载结果：完整光照定义 + 启动激活的环境光档 id。
+
+    definition 喂 RenderState 作唯一运行态基底；active 必须能在
+    definition.presets 内解析（构造后由 RenderState 校验持有）。
+    """
+
+    definition: LightingDefinition
+    active: str
+
+
+# ---------- 光照节校验辅助（数值/颜色/向量/bool 逐键把关，bool 伪装整数拒绝） ----------
+
+
+def _require_mapping(value: object, where: str) -> dict:
+    if not isinstance(value, dict):
+        raise SimulatorError(f"{where} 必须是键值映射，得到 {type(value).__name__}")
+    return value
+
+
+def _require_keys(raw: dict, keys: tuple[str, ...], where: str) -> None:
+    unknown = sorted(set(raw) - set(keys))
+    if unknown:
+        raise SimulatorError(f"{where} 存在未知键 {unknown}（合法键：{list(keys)}）")
+
+
+def _require_number(value: object, where: str) -> float:
+    # bool 是 int 子类但语义非法（YAML `intensity: true` 不是数值），显式拒绝
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise SimulatorError(f"{where} 必须是数值，得到 {value!r}")
+    return float(value)
+
+
+def _require_int(value: object, where: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise SimulatorError(f"{where} 必须是整数，得到 {value!r}")
+    return value
+
+
+def _require_bool(value: object, where: str) -> bool:
+    if not isinstance(value, bool):
+        raise SimulatorError(f"{where} 必须是布尔值，得到 {value!r}")
+    return value
+
+
+def _require_color(value: object, where: str) -> str:
+    if not isinstance(value, str) or not _COLOR_RE.match(value):
+        raise SimulatorError(f"{where} 必须是 {_COLOR_HINT}，得到 {value!r}")
+    return value
+
+
+def _require_vec3(value: object, where: str) -> tuple[float, float, float]:
+    if not isinstance(value, list | tuple) or len(value) != 3:
+        raise SimulatorError(f"{where} 必须是 3 元数值向量（基系坐标，米），得到 {value!r}")
+    return tuple(_require_number(v, f"{where} 第 {i} 分量") for i, v in enumerate(value))  # type: ignore[return-value]
+
+
+def _parse_preset(pid: str, raw: object, path: Path) -> LightingPresetSpec:
+    where = f"`lighting.presets.{pid}`"
+    section = _require_mapping(raw, f"{path}: {where}")
+    _require_keys(section, ("ambient", "sun"), f"{path}: {where}")
+    ambient = _require_mapping(section["ambient"], f"{path}: {where}.ambient")
+    _require_keys(ambient, ("color", "intensity"), f"{path}: {where}.ambient")
+    sun = _require_mapping(section["sun"], f"{path}: {where}.sun")
+    _require_keys(sun, ("color", "intensity", "position", "target", "cast_shadow"), f"{path}: {where}.sun")
+    return LightingPresetSpec(
+        ambient=AmbientLightSpec(
+            color=_require_color(ambient["color"], f"{path}: {where}.ambient.color"),
+            intensity=_require_number(ambient["intensity"], f"{path}: {where}.ambient.intensity"),
+        ),
+        sun=SunLightSpec(
+            color=_require_color(sun["color"], f"{path}: {where}.sun.color"),
+            intensity=_require_number(sun["intensity"], f"{path}: {where}.sun.intensity"),
+            position=_require_vec3(sun["position"], f"{path}: {where}.sun.position"),
+            target=_require_vec3(sun["target"], f"{path}: {where}.sun.target"),
+            cast_shadow=_require_bool(sun["cast_shadow"], f"{path}: {where}.sun.cast_shadow"),
+        ),
+    )
+
+
+def _parse_wrist(raw: object, path: Path) -> WristLightSpec:
+    where = "`lighting.wrist`"
+    section = _require_mapping(raw, f"{path}: {where}")
+    _require_keys(
+        section,
+        ("color", "intensity", "angle", "penumbra", "distance", "decay", "cast_shadow", "shadow"),
+        f"{path}: {where}",
+    )
+    shadow = _require_mapping(section["shadow"], f"{path}: {where}.shadow")
+    _require_keys(shadow, ("map_size", "near", "far", "bias", "normal_bias"), f"{path}: {where}.shadow")
+    return WristLightSpec(
+        color=_require_color(section["color"], f"{path}: {where}.color"),
+        intensity=_require_number(section["intensity"], f"{path}: {where}.intensity"),
+        angle=_require_number(section["angle"], f"{path}: {where}.angle"),
+        penumbra=_require_number(section["penumbra"], f"{path}: {where}.penumbra"),
+        distance=_require_number(section["distance"], f"{path}: {where}.distance"),
+        decay=_require_number(section["decay"], f"{path}: {where}.decay"),
+        cast_shadow=_require_bool(section["cast_shadow"], f"{path}: {where}.cast_shadow"),
+        shadow=WristShadowSpec(
+            map_size=_require_int(shadow["map_size"], f"{path}: {where}.shadow.map_size"),
+            near=_require_number(shadow["near"], f"{path}: {where}.shadow.near"),
+            far=_require_number(shadow["far"], f"{path}: {where}.shadow.far"),
+            bias=_require_number(shadow["bias"], f"{path}: {where}.shadow.bias"),
+            normal_bias=_require_number(shadow["normal_bias"], f"{path}: {where}.shadow.normal_bias"),
+        ),
+    )
+
+
+def _parse_shadow(raw: object, path: Path) -> SunShadowSpec:
+    where = "`lighting.shadow`"
+    section = _require_mapping(raw, f"{path}: {where}")
+    _require_keys(section, ("map_size", "bound", "near", "far", "bias", "normal_bias"), f"{path}: {where}")
+    return SunShadowSpec(
+        map_size=_require_int(section["map_size"], f"{path}: {where}.map_size"),
+        bound=_require_number(section["bound"], f"{path}: {where}.bound"),
+        near=_require_number(section["near"], f"{path}: {where}.near"),
+        far=_require_number(section["far"], f"{path}: {where}.far"),
+        bias=_require_number(section["bias"], f"{path}: {where}.bias"),
+        normal_bias=_require_number(section["normal_bias"], f"{path}: {where}.normal_bias"),
+    )
+
+
+def _parse_pathtrace(raw: object, path: Path) -> PathtraceLightSpec:
+    where = "`lighting.pathtrace`"
+    section = _require_mapping(raw, f"{path}: {where}")
+    _require_keys(section, ("key_light_size", "env_intensity_scale", "key_intensity_scale"), f"{path}: {where}")
+    return PathtraceLightSpec(
+        key_light_size=_require_number(section["key_light_size"], f"{path}: {where}.key_light_size"),
+        env_intensity_scale=_require_number(section["env_intensity_scale"], f"{path}: {where}.env_intensity_scale"),
+        key_intensity_scale=_require_number(section["key_intensity_scale"], f"{path}: {where}.key_intensity_scale"),
+    )
+
+
+def load_lighting_config(path: Path = MOUNT_CONFIG_PATH) -> LightingConfig:
+    """加载完整光照定义与启动激活档（simulator.yaml `lighting` 节；#923/ADR 0025）。
 
     语义与分工：
-    - 文件缺失 / 无 `lighting` 节 / 节内无 `preset` 键 → 返回内置默认 `default`
-      （标准顶光，对齐 lights.js LIGHTING_PRESETS 的 default 档）；
-    - `preset` 值存在但**非字符串**（数字/bool/列表等）或**空串**（含纯空白）→
-      SimulatorError，不静默回落；
-    - **预设表唯一数据源在 JS 侧 `web/static/scene/lights.js`（LIGHTING_PRESETS），
-      Python 不复制清单**——本函数只做「非空字符串」级别校验，非空字符串（即使
-      当前不在 LIGHTING_PRESETS）一律放行；预设 id 的最终合法性由 JS 在出图时
-      校验（未知 id 在下次出图时抛 SimulatorError）。只作环境光层启动初值——
-      腕部光开关无 yaml 入口（DO_00 协议为源，见 runner）。
+    - 文件缺失 / 无 `lighting` 节 / 节内键缺省 → 内置默认定义
+      （DEFAULT_LIGHTING = 原 JS 常量表原值搬迁）+ active `default`；
+    - `presets` 为空映射或缺失 → 内置默认预设表；非空 → **全量替换**（每档预设
+      逐键完整校验：ambient/sun、颜色 "0xRRGGBB"、3 元向量、bool；不与内置表
+      合并——换表就整表换，避免「半新半旧」的混合态）；
+    - `active` 必须是非空字符串且能在最终预设表内解析（预设引用校验，未知 id
+      启动即抛错——Python 侧持有完整预设表后不再「放行等 JS 出图报错」）；
+    - wrist / shadow / pathtrace 子节缺省取内置默认，出现即全量校验（未知键/
+      类型错/bool 伪装整数一律 SimulatorError，不兜底）；
+    - 只作启动初值：面板切换环境档改 RenderState 运行态，不写回 yaml。腕部光
+      **开关**无 yaml 入口（DO_00 协议为源，见 runner）；本节只有腕部光参数。
     """
     data = load_sim_config(path)
     section = data.get("lighting")
     if section is None:
-        return DEFAULT_LIGHTING_PRESET
+        return LightingConfig(definition=DEFAULT_LIGHTING, active=DEFAULT_LIGHTING_ACTIVE)
     if not isinstance(section, dict):
         raise SimulatorError(f"{path}: `lighting` 节必须是键值映射")
-    unknown = sorted(set(section) - set(_LIGHTING_KEYS))
-    if unknown:
-        raise SimulatorError(f"{path}: `lighting` 节存在未知键 {unknown}（合法键：{list(_LIGHTING_KEYS)}）")
-    preset = section.get("preset", DEFAULT_LIGHTING_PRESET)
-    if not isinstance(preset, str) or not preset.strip():
-        raise SimulatorError(
-            f"{path}: `lighting.preset` 必须是非空字符串（预设表唯一数据源在 JS 侧 lights.js），得到 {preset!r}"
-        )
-    return preset
+    _require_keys(section, _LIGHTING_KEYS, f"{path}: `lighting`")
+    presets_raw = section.get("presets", {})
+    if presets_raw is None or presets_raw == {}:
+        presets = DEFAULT_LIGHTING.presets
+    else:
+        presets_raw = _require_mapping(presets_raw, f"{path}: `lighting.presets`")
+        if not presets_raw:
+            raise SimulatorError(f"{path}: `lighting.presets` 非空时每档预设须完整定义（空表请删除该键取内置默认）")
+        presets = MappingProxyType({pid: _parse_preset(pid, raw, path) for pid, raw in presets_raw.items()})
+    active = section.get("active", DEFAULT_LIGHTING_ACTIVE)
+    if not isinstance(active, str) or not active.strip():
+        raise SimulatorError(f"{path}: `lighting.active` 必须是非空字符串（环境光档预设 id），得到 {active!r}")
+    if active not in presets:
+        raise SimulatorError(f"{path}: `lighting.active` 引用的预设不存在: {active!r}（可选：{sorted(presets)}）")
+    return LightingConfig(
+        definition=LightingDefinition(
+            presets=presets,
+            wrist=_parse_wrist(section["wrist"], path) if "wrist" in section else DEFAULT_LIGHTING.wrist,
+            shadow=_parse_shadow(section["shadow"], path) if "shadow" in section else DEFAULT_LIGHTING.shadow,
+            pathtrace=_parse_pathtrace(section["pathtrace"], path)
+            if "pathtrace" in section
+            else DEFAULT_LIGHTING.pathtrace,
+        ),
+        active=active,
+    )
 
 
 def load_materials(path: Path = MOUNT_CONFIG_PATH) -> dict[str, str]:
@@ -292,48 +658,78 @@ def load_materials(path: Path = MOUNT_CONFIG_PATH) -> dict[str, str]:
 
 
 @dataclass(frozen=True)
-class RenderConfig:
-    """出图渲染配置（simulator.yaml `render` 节；拟真渲染 2026-08-24）。
+class WebGLRenderConfig:
+    """WebGL 后端内部配置（`render.webgl` 节）：引擎模式 + 路径追踪采样数。
 
-    engine：出图引擎（`RENDER_ENGINES` 白名单：raster 光栅直出 / pathtrace 路径
-    追踪）；pt_samples：路径追踪每帧蒙特卡洛采样数（只随 pathtrace 消费，
-    raster 忽略）。
+    engine 是 WebGL 引擎模式（raster 光栅直出 / pathtrace 路径追踪），与
+    `render.backend`（渲染后端身份）是两个正交维度（ADR 0025）；pt_samples
+    只随 pathtrace 消费。
     """
 
     engine: str = DEFAULT_RENDER_ENGINE
     pt_samples: int = DEFAULT_PT_SAMPLES
 
 
-def load_render_config(path: Path = MOUNT_CONFIG_PATH) -> RenderConfig:
-    """加载出图渲染配置（simulator.yaml `render` 节）。
+@dataclass(frozen=True)
+class RenderConfig:
+    """渲染后端配置（simulator.yaml `render` 节；#923 / ADR 0025 新 schema）。
 
-    语义与分工（镜像 load_lighting_preset / load_materials 口径）：
-    - 文件缺失 / 无 `render` 节 → 内置默认（pathtrace 引擎 + DEFAULT_PT_SAMPLES）；
-    - 节非映射 / 未知键 → SimulatorError，不静默回落；
-    - `engine` 必须在 `RENDER_ENGINES` 白名单（服务端单一来源——JS 侧出图页按
-      载荷 engine 字段分支，不另存清单）；`pt_samples` 必须为正整数（bool 拒绝）；
-    - 只作 CAPTURE 渲染器启动配置：面板预览渲染器恒为 raster（runner 接线，
-      交互轮询路径不吃路径追踪耗时）；运行期无切换通道（引擎是渲染器构造参数，
-      改 yaml 重启生效）。
+    - backend：CAPTURE 渲染后端（auto/optix/webgl 白名单；PR-A 期仅 webgl
+      可用——runner 遇非 webgl 显式报错，optix 接入在 PR-C、auto 缺省在 PR-D）；
+    - webgl：WebGL 后端内部配置（引擎模式 + 采样数）；
+    - optix_profile：OptiX 渲染档命名档（四档白名单；PR-A 只校验不消费）。
+    """
+
+    backend: str = DEFAULT_RENDER_BACKEND
+    webgl: WebGLRenderConfig = field(default_factory=WebGLRenderConfig)
+    optix_profile: str = DEFAULT_OPTIX_PROFILE
+
+
+def load_render_config(path: Path = MOUNT_CONFIG_PATH) -> RenderConfig:
+    """加载渲染后端配置（simulator.yaml `render` 节，#923 / ADR 0025 新 schema）。
+
+    语义与分工：
+    - 文件缺失 / 无 `render` 节 → 内置默认（backend=webgl、pathtrace + 16 采样、
+      full_resolution 档）；
+    - 严格读取新嵌套 schema：旧顶层键 `engine` / `pt_samples`、新旧混合键、
+      未知 backend/engine/profile、bool 伪装整数一律 SimulatorError（v1.0.0
+      不兼容删除，不写迁移 shim，ADR 0025）；
+    - 面板预览恒 raster（runner 接线）；运行期无切换通道（改 yaml 重启生效）。
     """
     data = load_sim_config(path)
     section = data.get("render")
     if section is None:
         return RenderConfig()
     if not isinstance(section, dict):
-        raise SimulatorError(f"{path}: `render` 节必须是键值映射（engine / pt_samples）")
-    unknown = sorted(set(section) - set(_RENDER_KEYS))
-    if unknown:
-        raise SimulatorError(f"{path}: `render` 节存在未知键 {unknown}（合法键：{list(_RENDER_KEYS)}）")
-    engine = section.get("engine", DEFAULT_RENDER_ENGINE)
+        raise SimulatorError(f"{path}: `render` 节必须是键值映射（backend / webgl / optix）")
+    _require_keys(section, _RENDER_KEYS, f"{path}: `render`")
+    backend = section.get("backend", DEFAULT_RENDER_BACKEND)
+    if not isinstance(backend, str) or backend not in RENDER_BACKENDS:
+        raise SimulatorError(
+            f"{path}: `render.backend` 必须是渲染后端白名单值（{'/'.join(RENDER_BACKENDS)}），得到 {backend!r}"
+        )
+    webgl_raw = section.get("webgl", {})
+    webgl_raw = _require_mapping(webgl_raw, f"{path}: `render.webgl`")
+    _require_keys(webgl_raw, ("engine", "pt_samples"), f"{path}: `render.webgl`")
+    engine = webgl_raw.get("engine", DEFAULT_RENDER_ENGINE)
     if not isinstance(engine, str) or engine not in RENDER_ENGINES:
         raise SimulatorError(
-            f"{path}: `render.engine` 必须是出图引擎白名单值（{'/'.join(RENDER_ENGINES)}），得到 {engine!r}"
+            f"{path}: `render.webgl.engine` 必须是出图引擎白名单值（{'/'.join(RENDER_ENGINES)}），得到 {engine!r}"
         )
-    pt_samples = section.get("pt_samples", DEFAULT_PT_SAMPLES)
+    pt_samples = webgl_raw.get("pt_samples", DEFAULT_PT_SAMPLES)
     if isinstance(pt_samples, bool) or not isinstance(pt_samples, int) or pt_samples < 1:
-        raise SimulatorError(f"{path}: `render.pt_samples` 必须是正整数（路径追踪采样数），得到 {pt_samples!r}")
-    return RenderConfig(engine=engine, pt_samples=pt_samples)
+        raise SimulatorError(f"{path}: `render.webgl.pt_samples` 必须是正整数（路径追踪采样数），得到 {pt_samples!r}")
+    optix_raw = section.get("optix", {})
+    optix_raw = _require_mapping(optix_raw, f"{path}: `render.optix`")
+    _require_keys(optix_raw, ("profile",), f"{path}: `render.optix`")
+    optix_profile = _validated_optix_profile(
+        optix_raw.get("profile", DEFAULT_OPTIX_PROFILE), f"{path}: `render.optix.profile`"
+    )
+    return RenderConfig(
+        backend=backend,
+        webgl=WebGLRenderConfig(engine=engine, pt_samples=pt_samples),
+        optix_profile=optix_profile,
+    )
 
 
 def _load_yaml_roundtrip(path: Path) -> tuple[YAML, dict]:
@@ -411,4 +807,36 @@ def save_camera_distortion(coeffs: tuple[float, float, float, float, float], pat
         data["camera"] = camera
     for key, value in zip(_CAMERA_LENS_KEYS, validate_distortion(coeffs), strict=True):
         camera[key] = value
+    _dump_yaml_roundtrip(yaml_rt, data, path)
+
+
+def _validated_optix_profile(profile: object, where: str) -> str:
+    """OptiX 档名白名单校验共享实现（load_render_config / save_render_optix_profile
+    同一语义：非字符串或未知名 SimulatorError，文案单一来源）。"""
+    if not isinstance(profile, str) or profile not in OPTIX_PROFILES:
+        raise SimulatorError(f"{where} 必须是 OptiX 渲染档白名单值（{'/'.join(OPTIX_PROFILES)}），得到 {profile!r}")
+    return profile
+
+
+def save_render_optix_profile(profile: str, path: Path = MOUNT_CONFIG_PATH) -> None:
+    """把 OptiX 渲染档写回 `simulator.yaml` render.optix.profile（#961 面板「保存」）。
+
+    - 先用同一 profile 白名单（OPTIX_PROFILES）校验，未知档 SimulatorError——
+      与 load_render_config 同源白名单（共享 _validated_optix_profile），不出现
+      「能写进文件却读不回来」的值；
+    - ruamel.yaml round-trip：保留未知节/注释/render 下其他键（backend/webgl 等
+      原样不动），只写 `render.optix.profile` 一个键；
+    - 文件不存在则新建（含父目录缺失），非法 YAML / 顶层非映射抛 SimulatorError。
+    """
+    _validated_optix_profile(profile, "render.optix.profile")
+    yaml_rt, data = _load_yaml_roundtrip(path)
+    render = data.get("render")
+    if not isinstance(render, dict):
+        render = {}
+        data["render"] = render
+    optix = render.get("optix")
+    if not isinstance(optix, dict):
+        optix = {}
+        render["optix"] = optix
+    optix["profile"] = profile
     _dump_yaml_roundtrip(yaml_rt, data, path)

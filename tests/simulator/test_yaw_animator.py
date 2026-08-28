@@ -122,7 +122,12 @@ async def test_block_and_card_targets_animate() -> None:
 
 @pytest.mark.asyncio
 async def test_duration_floor_and_speed() -> None:
-    """默认节奏：45°→90°/s=0.5s、5°→最短时长下限 0.15s；大步明显慢于小步。"""
+    """默认节奏：45°→90°/s=0.5s、5°→最短时长下限 0.15s；大步明显慢于小步。
+
+    断言直接用名义时长不用容差：动画每小步先等 step_wall 再施加（含首步），名义
+    总时长精确等于 duration，墙钟测量只可能因调度拖延更长（issue #953 合同修正：
+    此前首步免等少了一个 step_wall，并行负载下可早于下限返回）。
+    """
     world = default_world(seed=42)
     animator = YawAnimator(world)  # 90°/s + 0.15s 下限
     t0 = time.perf_counter()
@@ -131,8 +136,8 @@ async def test_duration_floor_and_speed() -> None:
     t0 = time.perf_counter()
     assert await animator.rotate("tray", 5) is True
     d5 = time.perf_counter() - t0
-    assert d45 >= 0.45  # 45° 按 90°/s 需 0.5s（容 Windows 定时器误差）
-    assert d5 >= 0.14  # 5° 命中最短时长下限 0.15s
+    assert d45 >= 0.5  # 45° 按 90°/s 名义总时长 0.5s
+    assert d5 >= 0.15  # 5° 命中最短时长下限 0.15s
     assert d45 > d5
 
 

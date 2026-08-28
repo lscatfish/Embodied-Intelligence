@@ -48,12 +48,80 @@ collision:
   # 碰撞冲击力远超。工程选值，真机实测可调
   max_contact_force: 50.0
 
+# 光照定义（#923 / ADR 0025）：环境光/腕部光/阴影/路径追踪光参数唯一真相源
+# （原 JS 常量表 lights.js/pathtrace 已退役，参数全部搬进本节）。面板切换环境档/
+# 材质只改运行态（RenderState），不写回本文件。腕部光「开关」无 yaml 入口——
+# DO_00 协议（LIGHT_ON/LIGHT_OFF）独占；本节只有腕部光参数定义。
+lighting:
+  # 启动时激活的环境光档预设 id（必须在 presets 表内）
+  active: default
+  # 环境光档预设表（default 标准顶光 / dim 压暗 / ambient_only 残余环境光）。
+  # 调参基准 = 反伽马还原的真机参照照片（#743 人眼并排对比）。非空即全量替换
+  # （每档预设须完整定义），空/缺失取内置默认表
+  presets:
+    default:
+      ambient: { color: "0xffffff", intensity: 0.6 }
+      sun:
+        color: "0xffffff"
+        intensity: 1.0
+        position: [0.9, -0.9, 1.5]
+        target: [-0.2, 0.0, 0.0]
+        cast_shadow: true
+    dim:
+      ambient: { color: "0xfff4e6", intensity: 0.28 }
+      sun:
+        color: "0xffeedd"
+        intensity: 0.45
+        position: [0.9, -0.9, 1.5]
+        target: [-0.2, 0.0, 0.0]
+        cast_shadow: true
+    ambient_only:
+      ambient: { color: "0xe8ecf4", intensity: 0.15 }
+      sun:
+        color: "0xffffff"
+        intensity: 0.0
+        position: [0.9, -0.9, 1.5]
+        target: [-0.2, 0.0, 0.0]
+        cast_shadow: false
+  # 腕部光参数（相机旁 LED，真机实训台唯一受机器控制的光源；物理光强 candela，
+  # decay=2 反平方衰减下 0.55m 工作距离处照度 ≈ intensity / 0.55²）
+  wrist:
+    color: "0xfff2e0" # 暖白 LED
+    intensity: 0.8
+    angle: 0.6 # 半锥角 rad：0.55m 工作距离覆盖半径 ~0.38m（罩住台面工作区）
+    penumbra: 0.4 # 锥边软化
+    distance: 0.0 # 0 = 无距离截断（衰减全由 decay 反平方表达）
+    decay: 2.0
+    cast_shadow: true # 腕部光独立投影（关灯档下只亮腕部光时方块阴影仍真实）
+    shadow: { map_size: 1024, near: 0.05, far: 2.0, bias: -0.0003, normal_bias: 0.005 }
+  # 环境光主光阴影贴图参数（各档共用，仅开关随预设）：正交阴影相机罩住工作台全域
+  shadow: { map_size: 2048, bound: 0.9, near: 0.2, far: 3.5, bias: -0.0003, normal_bias: 0.005 }
+  # 路径追踪光配装换算（光栅 → PT 物理映射）：面积光尺寸决定阴影半影宽度；
+  # 强度换算对照真机原始出图主会话目测定稿（环境偏弱 + 主光偏强）
+  pathtrace: { key_light_size: 0.5, env_intensity_scale: 0.65, key_intensity_scale: 6.5 }
+
 render:
-  # 出图引擎（拟真渲染 2026-08-24）：pathtrace = 路径追踪（面积光连续软阴影 +
-  # IBL 环境光 + 蒙特卡洛累积 + 降噪，默认）；raster = 光栅直出（~50ms/帧，
-  # 无 GPU 环境/调试快路径用）。只作 CAPTURE 渲染器启动配置，面板预览恒为
-  # 光栅（交互轮询路径）；运行期无切换通道，改后重启生效
-  engine: pathtrace
-  # 路径追踪每帧采样数（只随 pathtrace 消费）：RTX 5060 Laptop 实测
-  # ~155ms/采样 @ 3072×2048——8 快而微噪 / 16 默认均衡（整帧 ≈3.3s 含降噪收尾）/ 32 慢而净
-  pt_samples: 16
+  # CAPTURE 渲染后端（#923/#925 / ADR 0025）：webgl = 严格 WebGL（engine 指定
+  # 引擎，不可用启动即报错）；optix = 显式启用 OptiX（需 optix extra + sm_120
+  # GPU，不可用即报错不降级）；auto = OptiX → WebGL pathtrace → raster 分级
+  # 降级（探测到可用档为止）。缺省/示例仍为 webgl——#926 双闸对拍：契约/红线
+  # 三档全过，人工拟真闸因 OptiX 缺任务卡内容与纹理（#947）不过，auto 切换
+  # 阻塞，三闸齐过后再切；运行期无切换通道，改后重启生效
+  backend: webgl
+  # WebGL 后端内部配置：engine 是引擎模式（pathtrace 路径追踪 = 面积光连续软
+  # 阴影 + IBL 环境光 + 蒙特卡洛累积 + 降噪；raster 光栅直出 ~50ms/帧，无 GPU
+  # 环境/调试快路径——auto 降级链末档含 SwiftShader 软件渲染）。面板预览恒为
+  # raster（runner 接线，交互轮询路径）
+  webgl:
+    engine: pathtrace
+    # 路径追踪每帧采样数（只随 pathtrace 消费）：RTX 5060 Laptop 实测
+    # ~155ms/采样 @ 3072×2048——8 快而微噪 / 16 默认均衡 / 32 慢而净
+    pt_samples: 16
+  # OptiX 后端渲染档（#925 接入；命名档四选一，数值唯一事实源在
+  # simulator_optix.profiles）：performance 1536×1024/16spp、balanced 2048×1365/8spp、
+  # quality 2048×1365/16spp（三者经 NIS 放大到 3072×2048 出图）、full_resolution
+  # 3072×2048/16spp 原分辨率直出（无 NIS，仍经 OptiXDenoiser 与 Neutral tone
+  # mapping）——auto 首选默认档（#961；性能闸口径：稳态 mean ≤200ms / P95 ≤220ms，
+  # 换纹理后的首个业务帧计入）。面板「应用」只改运行态，「保存」写回本键
+  optix:
+    profile: full_resolution

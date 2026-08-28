@@ -1,20 +1,44 @@
 # SPDX-License-Identifier: Apache-2.0
-"""仿真三件套一键启动编排（issue #408）。
+"""仿真三件套一键启动编排（issue #408；#923/ADR 0025 渲染装配改造）。
 
 `run_sim` 构造同一个 SimWorld 实例（`default_world(seed)`），共享注入到三件套，
 在同一事件循环里拉起：
 
-1. 仿真机械臂 TCP 服务端（issue #405，全真 AUBO 协议，真时长 + 真物理）
-2. 仿真视觉 TCP 服务端（issue #406，VmClient 兼容，CAPTURE 出真渲染图）
-3. uvicorn Web 面板（issue #407，REST 快照/裁判操作 + 腕部相机图）
+1. uvicorn Web 面板（issue #407，REST 快照/裁判操作 + 腕部相机图）
+2. CAPTURE/预览两个渲染后端的 prepare（ADR 0025：对外就绪前完成初始化与预热）
+3. 仿真机械臂 TCP 服务端（issue #405，全真 AUBO 协议，真时长 + 真物理）
+4. 仿真视觉 TCP 服务端（issue #406，VmClient 兼容，CAPTURE 出真渲染图）
+
+渲染装配（#923/#925/ADR 0025）：单一 `RenderState` 持有环境光档/材质/畸变唯一运行态，
+CAPTURE（全分辨率）与面板预览（低分辨率）两个 `CaptureService`（深模块：快照原子
+组装 → renderer 出图）共享同一状态与世界。面板预览恒 WebGL raster；CAPTURE 后端经
+`select_capture_renderer`（render/selection.py）启动期选择：backend=webgl 严格用
+`render.webgl.engine` 指定引擎、backend=optix 显式启用（`render.optix.profile` 选档）、
+backend=auto 沿 OptiX → WebGL pathtrace → raster 分级降级（缺省仍为 webgl，真实
+任务一三连读卡闸通过后切 auto，#961）。选择返回冻结 `RendererSelection`（真后端
+身份 + OptiX 档位）——`OptixProfileService`（render/optix/profile_service.py，
+#961）经 provider 回调晚读它，供面板「OptiX 渲染档」控制区运行时切档（backend
+非 optix 时恒 unavailable）；注入替身路径无选择结果，面板档位控件同样 unavailable。
+启动顺序（ADR 0025 决策 3，对外就绪前渲染必然已就绪）：面板静态服务先起（出图页由
+面板托管）→ 面板预览 prepare → CAPTURE adapter 选择（probe + 构造 + prepare，失败
+原样抛出不降级）→ vision/robot TCP → 物理 ticker → `on_started`。vision server 在
+capture service 完成后创建（CAPTURE 出图服务是其构造依赖）。任一步失败进同一
+finally，按已创建资源逆序清理（顺序反于启动）；不得用 try/fallback 选择后端。
+
+DO_00 腕部光（#795 双光源模型）：LIGHT_ON/LIGHT_OFF 唯一写 world.toolhead.light_on
+（robot_server 直接写字段）；渲染快照每帧从世界读灯态真值（#923：渲染器零状态，
+无联动回调）。环境光档启动初值 = simulator.yaml `lighting.active`；面板/API 切换
+只写 RenderState 运行态，不回写 yaml、不回写 light_on。
 
 端口默认值与真机一致（robot 8888 / vision 8000，单点定义见 simulator.config.settings），
 对接真机代码只需把 `.env` 的 ROBOT_HOST / VISION_HOST 改成 127.0.0.1；面板默认端口
 8090（`web/app.py` PANEL_DEFAULT_PORT）。
 
 退出语义：Ctrl+C（uvicorn 信号处理置 `should_exit`）、面板自身退出或任务取消
-都走同一条 finally 清理链——先停面板（不再接受写世界状态的 HTTP 请求），再关
-两个 TCP 服务端（断开全部客户端连接），清理顺序反于启动顺序。
+都走同一条 finally 清理链——按已创建资源逆序清理：停物理 ticker → 关 vision
+TCP → 关 robot TCP → 关 CAPTURE capture service → 关面板预览 capture service
+（close 含工作线程 join，包 `asyncio.to_thread` 下放线程池）→ 停面板（顺序反于
+启动，#925 重排）。
 """
 
 from __future__ import annotations
@@ -30,7 +54,7 @@ import uvicorn
 from simulator.config.mount import (
     ToolheadMount,
     load_camera_distortion,
-    load_lighting_preset,
+    load_lighting_config,
     load_materials,
     load_render_config,
 )
@@ -39,7 +63,11 @@ from simulator.motion.motion_executor import MotionExecutor
 from simulator.net.robot_server import SimRobotTcpServer
 from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera
+from simulator.render.capture import CaptureService
+from simulator.render.optix.profile_service import OptixProfileService
 from simulator.render.renderer import SceneRenderer
+from simulator.render.selection import RendererSelection, select_capture_renderer
+from simulator.render.state import RenderState
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.store.layout_store import LAYOUT_DIR_DEFAULT, LayoutStore
 from simulator.web.app import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app
@@ -97,25 +125,22 @@ async def run_sim(
 ) -> None:
     """拉起仿真三件套并运行到退出（Ctrl+C / 面板退出 / 任务取消）。
 
-    全部件就绪（面板进入服务态）后回调 `on_started`（同步函数，常用于打印实际
-    端口或打通测试等待点）；port=0 由系统分配端口，实际端口经 SimEndpoints 透出。
-    mount 为工具头安装参数（ADR 0018），默认取内置值。
+    全部件就绪（渲染预热完成 + TCP 服务监听 + 面板进入服务态）后回调 `on_started`
+    （同步函数，常用于打印实际端口或打通测试等待点）；port=0 由系统分配端口，实际
+    端口经 SimEndpoints 透出。mount 为工具头安装参数（ADR 0018），默认取内置值。
 
     layout_root 为布局存档根目录（issue #507）：启动时自动恢复 last 指针指向的布局
     （指针缺失/存档损坏 → 警告日志 + 回默认布局；成功才刷新指针）。缺省取仓库
     `data/sim_layouts/`，测试可注入 tmp 目录。
 
-    capture_renderer / panel_renderer 为渲染器注入缝（对外签名只增不改）：缺省
-    构造 WebGLRenderer（生产路径，需 playwright + 系统 Edge）；测试注入替身
-    （如 render_testkit.FakeJpegRenderer）后布局恢复等纯逻辑测试在无浏览器环境
-    也能跑（CAPTURE/frame.jpeg 出替身图，真实 WebGL 出图语义由
-    tests/simulator/render/webgl/ 锁定）。
-
-    DO_00 腕部光联动（#795 双光源模型，#763「协议为源」演进）：环境光档与腕部光
-    正交——环境档启动初值 = simulator.yaml `lighting` 节（面板/API 切换只动环境
-    层）；腕部光开关唯一源 = world.toolhead.light_on（启动初值直接作腕部光初态，
-    运行期 LIGHT_ON/LIGHT_OFF 经 robot_server 回调只切腕部光层、绝不动环境档）。
-    面板/API 切环境档不回写 light_on（反向不打通）。
+    capture_renderer / panel_renderer 为渲染 adapter 注入缝（对外签名只增不改）：
+    panel_renderer 缺省构造 WebGL raster 预览渲染器；capture_renderer 缺省经
+    `select_capture_renderer`（render/selection.py，#925）按 `render` 节配置与
+    真实能力探测选择（生产路径，需 playwright + 系统 Edge / OptiX wheel），
+    测试注入替身（如 render_testkit.FakeJpegRenderer）= 调用方已选定 adapter
+    （跳过选择，布局恢复等纯逻辑测试无浏览器环境也能跑；真实出图语义由
+    tests/simulator/render/ 锁定）。adapter 一律包进 CaptureService——调用方
+    （vision_server/panel frame）只碰快照出图深模块（#923）。
     """
     world = default_world(seed=seed, mount=mount)
     # 启动恢复 last 布局（issue #507）：世界构造后、服务拉起前应用——指针有效且存档
@@ -129,12 +154,29 @@ async def run_sim(
             _log.info("已恢复布局存档: %s", last)
         except SimulatorError as exc:
             _log.warning("布局存档恢复失败（%s），回默认布局", exc)
-    # 渲染器缺省实现 = WebGLRenderer（WebGL 渲染统一，issue #752）：经 headless
-    # Edge 向面板托管的出图页（capture.html）要图；投影数学单一来源在 render/camera.py。
+
+    # 渲染配置与共享渲染状态（#923/#925/ADR 0025）：RenderState 是环境光档/材质/畸变
+    # 唯一运行态（CAPTURE 与面板预览两个出图链路共享）；render 节 backend 交给
+    # select_capture_renderer 消费（webgl 严格 / optix 显式 / auto 分级降级）。
+    # 任务卡像素契约服务（#960）单实例同时注入 RenderState（渲染解码）与
+    # create_panel_app（上传校验）——两处共享同一缓存，不各建。
+    render_config = load_render_config()
+    lighting_config = load_lighting_config()
+    from simulator.render.card_texture import CardTextureService
+    from simulator.render.materials import load_material_catalog
+
+    card_textures = CardTextureService()
+    render_state = RenderState(
+        lighting=lighting_config.definition,
+        materials=load_material_catalog(),
+        active_lighting=lighting_config.active,
+        active_materials=load_materials(),
+        distortion=load_camera_distortion(),
+        card_textures=card_textures,
+    )
+
     # headless 出图页 URL 依赖面板端口 → page_url 懒求值回调（面板服务起来后
-    # endpoints 才有真值，首次 render 时浏览器才 start()，见 WebGLRenderer docstring）。
-    # 相机带 simulator.yaml 镜头畸变系数（issue #504，默认全 0 无畸变；#795 起非零
-    # 畸变经出图页 GLSL 后处理应用，GLSL 与 project_camera 同一数学模型）
+    # endpoints 才有真值，prepare 时浏览器才 start，见 WebGLRenderer docstring）
     endpoints: SimEndpoints | None = None
 
     def panel_url() -> str:
@@ -144,97 +186,63 @@ async def run_sim(
         # 会加载面板页 index.html、不置 window.__ready，导致浏览器启动超时）
         return f"http://{endpoints.probe_host}:{endpoints.panel_port}/capture.html"
 
-    # 渲染器注入缝（评审修复）：缺省构造 WebGLRenderer（生产路径，见 docstring），
-    # 测试注入替身后纯逻辑测试（布局恢复/三件套起停清理）不再被浏览器环境门控。
-    # 双光源模型（#795）：环境光档启动初值 = simulator.yaml `lighting` 节
-    # （load_lighting_preset，缺省 "default"），运行期经面板 API /api/render/lighting
-    # 对两个渲染器同步切换（只动环境层）；腕部光开关启动初值 = world.toolhead.light_on
-    # （协议为源，无 yaml 入口），运行期 LIGHT_ON/LIGHT_OFF 经 on_light_change 回调
-    # 只切腕部光层。表面材质（#752 PR-3）：同环境档模式——启动初值 = simulator.yaml
-    # `materials` 节（load_materials，缺省 table=painted_steel/tray_board=tray_default）；
-    # 运行期经面板 API /api/materials/activate 同步切换（档案唯一数据源
-    # simulator_materials/）。
-    lighting_preset = load_lighting_preset()
-    materials_preset = load_materials()
-    # 出图渲染配置（拟真渲染）：CAPTURE 渲染器引擎/路径追踪采样数 = simulator.yaml
-    # `render` 节（load_render_config，缺省 pathtrace + 16 采样）；面板预览渲染器
-    # 恒为 raster——frame.jpeg 是交互轮询路径（issue #642 低分辨率预览），不吃
-    # 路径追踪的单帧采样累积与着色器编译耗时
-    render_config = load_render_config()
-    if capture_renderer is None:
-        capture_renderer = WebGLRenderer(
-            camera=VirtualCamera(distortion=load_camera_distortion()),
-            page_url=panel_url,
-            lighting=lighting_preset,
-            wrist_light=world.toolhead.light_on,
-            materials=materials_preset,
-            engine=render_config.engine,
-            pt_samples=render_config.pt_samples,
-        )
+    # CAPTURE 选择结果绑定槽（#961）：panel app 组合根构造在 CAPTURE 选择完成之前
+    # （ADR 0025 决策 3 启动顺序），OptixProfileService 经 provider 回调晚读到
+    # 真实 selection/capture——None = 启动未完成/注入替身路径，面板档位控件不可用
+    capture_binding: list[tuple[RendererSelection, CaptureService] | None] = [None]
+    profile_service = OptixProfileService(
+        lambda: capture_binding[0][1] if capture_binding[0] else None,
+        lambda: capture_binding[0][0] if capture_binding[0] else None,
+    )
+
+    # 渲染 adapter 注入缝（缺省生产路径，测试注入替身）。面板预览恒 WebGL raster
+    # （issue #642 低分辨率交互轮询路径，不吃路径追踪/OptiX 耗时）；CAPTURE 缺省经
+    # select_capture_renderer 启动期选择（#925），注入 capture_renderer = 调用方已
+    # 选定 adapter（布局恢复等纯逻辑测试无浏览器环境可跑）
     if panel_renderer is None:
-        # 面板预览专用低分辨率渲染器（issue #642）：与 CAPTURE 渲染器同 HFOV/同畸变、
-        # 仅分辨率不同（像素量 1/16）——frame.jpeg 不再以全分辨率渲染拖死面板事件循环
-        panel_renderer = WebGLRenderer(
-            camera=VirtualCamera(
-                distortion=load_camera_distortion(),
-                width=PANEL_PREVIEW_WIDTH,
-                height=PANEL_PREVIEW_HEIGHT,
-            ),
-            page_url=panel_url,
-            lighting=lighting_preset,
-            wrist_light=world.toolhead.light_on,
-            materials=dict(materials_preset),
-            engine="raster",
-        )
+        panel_renderer = WebGLRenderer(page_url=panel_url, engine="raster")
+    capture_camera = VirtualCamera()
+    preview_service = CaptureService(
+        world,
+        render_state,
+        VirtualCamera(width=PANEL_PREVIEW_WIDTH, height=PANEL_PREVIEW_HEIGHT),
+        panel_renderer,
+    )
+
     # 运动执行器显式构造并注入 net/robot_server（issue #481：#457 面板机械臂按钮复用
     # 同一实例，保证 TCP 与面板共享同一运动语义/串行锁/STOP）；create_robot_server
     # 仍保留内部自建执行器的兼容路径（既有测试零改动）
     executor = MotionExecutor(world, time_scale)
-
-    # DO_00 联动（#795 双光源模型，#763「协议为源、渲染为果」）：LIGHT_ON/LIGHT_OFF
-    # 经 robot_server 回调对 CAPTURE + 面板预览两个渲染器同步切**腕部光层**（环境
-    # 光档正交不受影响——旧整档切换会把面板选好的环境档冲掉，#795 修正的病根）。
-    # 闭包引用最终生效的两个渲染器实例（注入或缺省构造均可联动）；注入替身未覆盖
-    # set_wrist_light 时走 SceneRenderer 基类空操作。反向不打通：面板/API 切环境档
-    # 不回写 light_on。
-    def on_light_change(light_on: bool) -> None:
-        capture_renderer.set_wrist_light(light_on)
-        panel_renderer.set_wrist_light(light_on)
-
-    robot_server = SimRobotTcpServer(
-        world,
-        host,
-        robot_port,
-        time_scale,
-        motion_executor=executor,
-        on_light_change=on_light_change,
-    )
-    vision_server = create_vision_server(world, capture_renderer, image_dir, host, vision_port, capture_fail)
+    robot_server = SimRobotTcpServer(world, host, robot_port, time_scale, motion_executor=executor)
+    # vision server 在 capture service 完成后创建（CAPTURE 出图服务是其构造依赖，
+    # #925 生命周期重排：避免面板先行持有未就绪引用）
+    vision_server = None
     panel = uvicorn.Server(
         uvicorn.Config(
-            # 同一执行器实例注入面板（issue #457）：机械臂按钮端点与 TCP 通道共用
-            # 同一运动语义/串行锁/STOP；同一 LayoutStore 实例注入（issue #507）：
-            # 面板布局端点与启动恢复读写同一个 root，自定义 layout_root 时布局互通；
-            # 预览专用低分辨率渲染器（issue #642），CAPTURE 渲染器不进面板。
-            # CAPTURE 渲染器额外注入面板（#795 双光源模型）：/api/render/lighting
-            # 切换环境光档需对两个渲染器（CAPTURE + 面板预览）同步 set_lighting
+            # 同一执行器实例注入面板（issue #457）；同一 LayoutStore 实例注入（issue #507）；
+            # 同一 RenderState 注入（#923：面板渲染路由与两个出图链路共享唯一运行态）；
+            # 同一 CardTextureService 实例注入（#960：上传校验与渲染解码共享缓存，
+            # 不能各建）；OptiX 档位服务（#961：provider 晚读 CAPTURE 选择结果，
+            # backend 非 optix 时面板恒 unavailable）；预览专用低分辨率出图服务
+            # （issue #642），CAPTURE 服务不进面板
             create_panel_app(
                 world,
-                panel_renderer,
+                preview_service,
                 executor=executor,
                 layout_store=layout_store,
-                capture_renderer=capture_renderer,
+                render_state=render_state,
+                card_textures=card_textures,
+                optix_profiles=profile_service,
             ),
             host=host,
             port=panel_port,
             log_level="warning",  # 压低防刷屏：面板轮询高频，access 日志无调试价值
         )
     )
+    # capture 出图服务：面板/预览 prepare 之后才装配（adapter 选择见下方）
+    capture_service = None
 
-    await robot_server.start()
-    await vision_server.start()
-    # 世界连续演进：常驻物理 tick 接管（04/05 票在此之上叠加抓放引擎化）
-    world.ticker.start(_TICK_HZ)
+    # 面板静态服务先起（headless 出图页由面板托管，探测与 prepare 都需要它可达）
     serve_task = asyncio.create_task(panel.serve())
     try:
         # 等面板进入服务态；serve 先完成 = 启动失败（端口被占等），原样抛出
@@ -247,12 +255,52 @@ async def run_sim(
         actual_panel_port = panel_port
         if panel_port == 0 and panel.servers:
             actual_panel_port = panel.servers[0].sockets[0].getsockname()[1]
+        # prepare 阶段只需要面板地址（出图页 URL）；robot/vision 尚未监听，端口
+        # 先取构造参数（port=0 时的系统分配真值在下方 start 后回填）
+        endpoints = SimEndpoints(
+            host=host,
+            robot_port=robot_port,
+            vision_port=vision_port,
+            panel_port=actual_panel_port,
+        )
+
+        # 面板预览先预热（ADR 0025 决策 3）：出图页由面板托管，预览 raster 就绪后
+        # 才做 CAPTURE 后端选择（探测的临时页面同样依赖面板服务）
+        await asyncio.to_thread(preview_service.prepare)
+
+        # CAPTURE 渲染后端启动期选择（#925/#961/ADR 0025）：初始快照喂 probe 判可用
+        # 后的构造 + prepare（返回冻结选择结果——真后端身份与 OptiX 档位供面板
+        # 档位服务晚读；严格模式 unavailable / 后端故障均原样抛出，不用 try/fallback
+        # 选后端）。注入 capture_renderer = 调用方已选定，走 CaptureService.prepare
+        # 同一预热语义（无选择结果，面板档位服务保持 unavailable）。
+        capture_prepared = False
+        if capture_renderer is None:
+            initial_snapshot = render_state.snapshot(world, capture_camera)
+            selection = await asyncio.to_thread(select_capture_renderer, render_config, panel_url, initial_snapshot)
+            capture_renderer = selection.renderer
+            capture_prepared = True
+        capture_service = CaptureService(world, render_state, capture_camera, capture_renderer)
+        if capture_prepared:
+            capture_binding[0] = (
+                selection,
+                capture_service,
+            )  # 选择走本函数时才有档位服务身份（#961：provider 晚读生效）
+        else:
+            await asyncio.to_thread(capture_service.prepare)  # 注入替身 = 调用方已选定，同一预热语义
+
+        # CAPTURE 出图服务就绪后才创建 vision server（其 CAPTURE 命令依赖注入）
+        vision_server = create_vision_server(capture_service, image_dir, host, vision_port, capture_fail)
+        await robot_server.start()
+        await vision_server.start()
+        # port=0 时回填系统分配真值（on_started 前就绪，供测试/调用方对接）
         endpoints = SimEndpoints(
             host=host,
             robot_port=robot_server.port,
             vision_port=vision_server.port,
             panel_port=actual_panel_port,
         )
+        # 世界连续演进：常驻物理 tick 接管（04/05 票在此之上叠加抓放引擎化）
+        world.ticker.start(_TICK_HZ)
         _log.info(
             "仿真三件套就绪：机械臂 %s:%s，视觉 %s:%s，面板 %s",
             endpoints.probe_host,
@@ -271,19 +319,20 @@ async def run_sim(
                 raise RuntimeError("仿真面板服务异常退出")
             await asyncio.sleep(_POLL_INTERVAL_S)
     finally:
-        # 清理顺序反于启动：先停面板（uvicorn 优雅关闭，等活动请求退出），
-        # 再关两个 TCP 服务端（断全部客户端连接），然后关 WebGL 渲染器的
-        # headless 浏览器（issue #752：停面板→关 TCP→关浏览器→停 tick），
-        # 最后停常驻物理 tick。
+        # 按已创建资源逆序清理（顺序反于启动，#925 重排）：停物理 ticker → 关
+        # vision TCP → 关 robot TCP → 关 CAPTURE capture service → 关面板预览
+        # capture service → 停面板。capture service close 委托 renderer.close
+        # （含工作线程 join，阻塞清理）——包 to_thread 下放线程池，不在事件循环
+        # 线程阻塞（禁事件循环阻塞 I/O）。
         # 取消路径同样走到这里。serve_task 的异常已在上方 result() 处原样抛出过，
         # 清理阶段不再重复传播
+        world.ticker.stop()
+        if vision_server is not None:
+            await vision_server.close()
+        await robot_server.close()
+        if capture_service is not None:
+            await asyncio.to_thread(capture_service.close)
+        await asyncio.to_thread(preview_service.close)
         panel.should_exit = True
         await asyncio.gather(serve_task, return_exceptions=True)
-        await robot_server.close()
-        await vision_server.close()
-        # 渲染器 close 含工作线程 join（阻塞清理）——包 to_thread 下放线程池，
-        # 不在事件循环线程阻塞（评审修复：禁事件循环阻塞 I/O）
-        await asyncio.to_thread(capture_renderer.close)
-        await asyncio.to_thread(panel_renderer.close)
-        world.ticker.stop()
         _log.info("仿真三件套已全部关闭")

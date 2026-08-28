@@ -1,30 +1,30 @@
 # SPDX-License-Identifier: Apache-2.0
-"""WebGL 出图协议纯数学测试（render/webgl/protocol.py，L0，无浏览器可跑）。
+"""WebGL 出图协议纯数学测试（render/webgl/protocol.py + camera.py，L0，无浏览器可跑）。
 
-锁 view_matrix 组装与 CapturePayload 序列化契约（Python↔JS 矩阵约定单一来源，
-issue #752 风险登记「JS/Python 矩阵约定漂移」的 Python 侧防线；JS 侧矩阵组装由
-node 单测 tests/simulator/panel_js/scene_math.test.mjs 锁）。畸变载荷契约与
-set_distortion 校验（#795 GLSL 后处理）也在此锁——不需要浏览器。
+锁 view_matrix 组装与 CapturePayload.from_snapshot 映射契约（Python↔JS 矩阵约定
+单一来源，issue #752 风险登记「JS/Python 矩阵约定漂移」的 Python 侧防线；JS 侧
+矩阵组装由 node 单测 tests/simulator/panel_js/scene_math.test.mjs 锁）。#923 后
+矩阵组装唯一实现在 render/camera.py（自 protocol.py 迁入），snapshot → payload
+的字段映射（光照完整定义/腕部光参数与开关/材质完整档案/畸变直传 JS）也在此锁——
+不需要浏览器。
 """
-
-from dataclasses import replace
 
 import numpy as np
 import pytest
+from render_testkit import make_render_state
 
-from simulator.render.camera import VirtualCamera
-from simulator.render.webgl.protocol import CapturePayload, view_matrix_from_camera_view
-from simulator.render.webgl.renderer import WebGLRenderer
+from simulator.render.camera import VirtualCamera, view_matrix_from_camera_view
+from simulator.render.webgl.protocol import CapturePayload
 from simulator.world.layout import default_world
 
 
 def test_view_matrix_maps_world_point_to_camera_frame() -> None:
     """view_matrix（列主序 4×4）把基系点映射为出图页相机系坐标。
 
-    view_matrix = R_T^T（R_T = R_C·Rx(π)，见 protocol.py docstring：three 相机视线
-    沿 -Z，CameraView 相机系 +z 沿光轴，需翻转 π 对齐）。对任意点，结果必须是
-    camera.to_camera 结果经 Rx(π) 翻转（y/z 取反）——这是 Python↔JS 视图矩阵
-    约定的 Python 侧防线（渲染与投影同源，像素方向一致）。
+    view_matrix = R_T^T（R_T = R_C·Rx(π)，见 camera.py view_matrix_from_camera_view
+    docstring：three 相机视线沿 -Z，CameraView 相机系 +z 沿光轴，需翻转 π 对齐）。
+    对任意点，结果必须是 camera.to_camera 结果经 Rx(π) 翻转（y/z 取反）——这是
+    Python↔JS 视图矩阵约定的 Python 侧防线（渲染与投影同源，像素方向一致）。
     """
     world = default_world()
     camera = VirtualCamera()
@@ -51,77 +51,120 @@ def test_view_matrix_orthonormal_rotation_part() -> None:
     assert np.linalg.det(rot) == pytest.approx(1.0, abs=1e-12)
 
 
+def test_capture_payload_from_snapshot_maps_fields() -> None:
+    """from_snapshot：不可变 RenderSnapshot → 出图载荷的完整映射（#923 契约）。
+
+    - view = 快照序列化（与 panel_view 同构）；相机参数 = CameraFrame 内参/矩阵直传；
+    - lighting = active 预设完整定义 + 阴影/PT 参数；wrist = 腕部光参数定义、
+      wrist_light = 开关（世界真值）；
+    - materials = {surface: 完整档案}（Python 已校验，JS 零 fetch）；
+    - distortion 五系数全量直传（None/全零 = 无畸变）；engine/pt_samples 原样。
+    """
+    world = default_world()
+    state = make_render_state()
+    state.set_lighting("dim")
+    state.set_distortion((-0.2, 0.05, 0.001, -0.002, 0.01))
+    snapshot = state.snapshot(world, VirtualCamera())
+    payload = CapturePayload.from_snapshot(snapshot, engine="pathtrace", pt_samples=8)
+
+    assert payload.view == world.panel_view()
+    assert payload.width == 3072 and payload.height == 2048
+    assert payload.fx == snapshot.camera.fx
+    assert payload.view_matrix == list(snapshot.camera.view_matrix)
+    # 光照：active 预设完整定义 + shadow/pathtrace 参数（snake_case 键与 yaml 一致）
+    assert payload.lighting["preset"]["ambient"]["intensity"] == 0.28  # dim 档
+    assert payload.lighting["preset"]["sun"]["cast_shadow"] is True
+    assert payload.lighting["shadow"]["map_size"] == 2048
+    assert payload.lighting["pathtrace"]["key_light_size"] == 0.5
+    # 腕部光：参数定义 + 开关（世界真值 = toolhead.light_on，默认开）
+    assert payload.wrist["intensity"] == 0.8
+    assert payload.wrist_light is True
+    # 材质：默认激活档的完整档案（baseColor 已是 int）
+    assert payload.materials["table"]["name"] == "painted_steel"
+    assert isinstance(payload.materials["table"]["baseColor"], int)
+    assert payload.materials["tray_board"]["surface"] == "tray_board"
+    # 畸变（OpenCV 次序 (k1,k2,p1,p2,k3)）与引擎参数原样直传
+    assert payload.distortion == (-0.2, 0.05, 0.001, -0.002, 0.01)
+    assert payload.engine == "pathtrace"
+    assert payload.pt_samples == 8
+
+
 def test_capture_payload_as_evaluate_args_serializes_fields() -> None:
     """CapturePayload 序列化即 page.evaluate 实参（契约单一来源，字段直传 JS）。"""
-    payload = CapturePayload(
-        view={"k": 1},
-        width=3072,
-        height=2048,
-        fx=1.0,
-        fy=1.0,
-        cx=1536.0,
-        cy=1024.0,
-        view_matrix=[float(i) for i in range(16)],
+    payload = CapturePayload.from_snapshot(
+        make_render_state().snapshot(default_world(), VirtualCamera()),
+        engine="raster",
+        pt_samples=None,
     )
     args = payload.as_evaluate_args()
-    assert args == {
-        "view": {"k": 1},
-        "width": 3072,
-        "height": 2048,
-        "fx": 1.0,
-        "fy": 1.0,
-        "cx": 1536.0,
-        "cy": 1024.0,
-        "view_matrix": [float(i) for i in range(16)],
-        # 环境光档预设 id（#795 双光源模型）：缺省 None = 出图页保持当前档
-        "lighting": None,
-        # 腕部光开关（#795：DO_00 协议为源）：缺省 None = 出图页保持当前开关
-        "wrist_light": None,
-        # 表面材质映射（#752 PR-3）：缺省 None = 出图页保持当前材质
-        "materials": None,
-        # 镜头畸变五系数（#795）：缺省 None = 无畸变（出图页跳过后处理 pass）
-        "distortion": None,
-        # 出图引擎（拟真渲染）：缺省 None/"raster" = 光栅；"pathtrace" = 路径追踪
-        "engine": None,
-        # 路径追踪采样数：缺省 None = JS 侧默认
-        "pt_samples": None,
-    }
-    assert replace(payload, lighting="dim").as_evaluate_args()["lighting"] == "dim"
-    assert replace(payload, wrist_light=False).as_evaluate_args()["wrist_light"] is False
-    # 表面材质映射随载荷进 evaluate 实参（{surface: 档案名} 原样直传 JS）
-    assert replace(payload, materials={"table": "white_paper"}).as_evaluate_args()["materials"] == {
-        "table": "white_paper"
-    }
-    # 畸变五系数随载荷全量直传（OpenCV 次序 (k1,k2,p1,p2,k3)，GLSL 同源）
-    assert replace(payload, distortion=(-0.2, 0.05, 0.001, -0.002, 0.01)).as_evaluate_args()["distortion"] == (
-        -0.2,
-        0.05,
-        0.001,
-        -0.002,
-        0.01,
+    assert args["view"] == payload.view
+    assert args["lighting"] == payload.lighting
+    assert args["wrist"] == payload.wrist
+    assert args["wrist_light"] == payload.wrist_light
+    assert args["materials"] == payload.materials
+    assert args["distortion"] == payload.distortion
+    assert args["engine"] == "raster"
+    assert args["pt_samples"] is None
+
+
+def test_capture_payload_card_texture_refs_serialize_with_slot_order() -> None:
+    """card_texture_refs 序列化（#960）：从 snapshot.card_textures 生成、按 slot 升序、
+    键名稳定（slot_index/width/height/fingerprint）；载荷不内嵌 RGB bytes——像素
+    只经 renderer 的 texture_updates 增量通道下发。"""
+    import cv2
+    import numpy as np
+
+    world = default_world()
+    ok, buffer = cv2.imencode(".png", np.full((16, 12, 3), 60, dtype=np.uint8))
+    assert ok
+    world.set_card_image(2, buffer.tobytes())
+    snapshot = make_render_state().snapshot(world, VirtualCamera())
+    payload = CapturePayload.from_snapshot(snapshot, engine=None, pt_samples=None)
+
+    # refs 与快照 card_textures 一一对应（slot 升序）
+    assert [ref.slot_index for ref in payload.card_texture_refs] == [1, 2]
+    ref1, ref2 = payload.card_texture_refs
+    texture2 = next(t for t in snapshot.card_textures if t.slot_index == 2)
+    assert (ref2.width, ref2.height, ref2.fingerprint) == (texture2.width, texture2.height, texture2.fingerprint)
+    assert ref1.width == 240  # 槽 1 无图 → Python 占位卡
+
+    # 序列化键名稳定、不携带像素本体
+    serialized = payload.as_evaluate_args()["card_texture_refs"]
+    assert [item["slot_index"] for item in serialized] == [1, 2]
+    for item in serialized:
+        assert set(item) == {"slot_index", "width", "height", "fingerprint"}
+        assert "rgb8" not in item and "rgb_b64" not in item
+    flat = repr(payload.as_evaluate_args())
+    assert "rgb_b64" not in flat and texture2.rgb8[:16].hex() not in flat
+
+
+def test_card_texture_update_serialization_flattens_ref() -> None:
+    """CardTextureUpdate（renderer→浏览器增量通道）：序列化展平 ref 字段 + base64 RGB，
+    不进 CapturePayload/as_evaluate_args（每帧载荷只带 refs，#960）。"""
+    import base64
+
+    from simulator.render.webgl.protocol import CardTextureRef, CardTextureUpdate
+
+    update = CardTextureUpdate(
+        ref=CardTextureRef(slot_index=1, width=2, height=1, fingerprint="abc"),
+        rgb_b64=base64.b64encode(b"\x01\x02\x03\x04\x05\x06").decode("ascii"),
     )
+    assert update.as_dict() == {
+        "slot_index": 1,
+        "width": 2,
+        "height": 1,
+        "fingerprint": "abc",
+        "rgb_b64": update.rgb_b64,
+    }
 
 
-def test_webgl_renderer_accepts_and_switches_distortion(monkeypatch) -> None:
-    """非零畸变（#795 GLSL 后处理）：构造不再拒绝，distortion 属性读回 camera 系数；
-    set_distortion 切换运行态（下次出图经载荷全量直传），非 5 元素抛 ValueError
-    （校验单一来源 = camera.validate_distortion，与 VirtualCamera 构造同口径）。
-
-    本文件定位「L0 无浏览器可跑」：#795 删掉构造期「非零畸变提前拒绝」后，
-    WebGLRenderer 构造会触发真 HeadlessBrowser（依赖 playwright）。这里用假浏览器
-    替身只伪造浏览器 I/O（render_testkit「fake 只伪造 I/O」同款），不装 playwright
-    的环境（CI 无 --extra webgl）也能跑（#821 CI 红修复）。"""
-
-    class _FakeBrowser:
-        def __init__(self, page_url, timeout_ms=10_000):
-            self._page_url = page_url
-            self._timeout_ms = timeout_ms
-
-    monkeypatch.setattr("simulator.render.webgl.renderer.HeadlessBrowser", _FakeBrowser)
-    camera = VirtualCamera(distortion=(-0.1, 0.0, 0.0, 0.0, 0.0))
-    renderer = WebGLRenderer(camera=camera, page_url=lambda: "http://127.0.0.1:1")
-    assert renderer.distortion == (-0.1, 0.0, 0.0, 0.0, 0.0)
-    renderer.set_distortion((0.2, 0.0, 0.001, 0.0, 0.0))
-    assert renderer.distortion == (0.2, 0.0, 0.001, 0.0, 0.0)
-    with pytest.raises(ValueError, match="5"):
-        renderer.set_distortion((0.1, 0.2))
+def test_snapshot_camera_frame_eye_uvw_consistent() -> None:
+    """CameraFrame 的 eye/u/v/w 与 view_matrix 一致（native 光线生成所需，PR-C 消费）。"""
+    world = default_world()
+    frame = make_render_state().snapshot(world, VirtualCamera()).camera
+    matrix = np.asarray(frame.view_matrix).reshape(4, 4, order="F")
+    # eye 的齐次逆变换 = 世界原点（view_matrix @ [eye,1] = 0）：平移列即 -R·eye
+    assert matrix[:3, 3] == pytest.approx(-(matrix[:3, :3] @ np.asarray(frame.eye)), abs=1e-9)
+    # u/v/w 为正交单位基（相机系三轴的基系表示）
+    basis = np.column_stack([frame.u, frame.v, frame.w])
+    assert np.allclose(basis.T @ basis, np.eye(3), atol=1e-12)

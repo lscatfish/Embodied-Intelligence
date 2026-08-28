@@ -43,7 +43,7 @@ import numpy as np
 import pytest
 import pytest_asyncio
 from camera_ground_truth_testkit import synthesize_ground_truth_model
-from render_testkit import start_panel_server, stop_panel_server, webgl_available
+from render_testkit import make_capture_service, start_panel_server, stop_panel_server, webgl_available
 from sim_testkit_data import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 from embodied_agent.camera.model import GlobalCameraModel
@@ -60,7 +60,6 @@ from robot_protocol.colors import to_zh
 from robot_protocol.pose import RobotPose
 from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
-from simulator.render.camera import VirtualCamera
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.world.entities import (
     BLOCK_EDGE,
@@ -85,8 +84,8 @@ pytestmark = [
         reason="WebGL 出图需 playwright + 系统 Edge（无浏览器/GPU 环境跳过，见 tests/AGENTS.md）",
     ),
     pytest.mark.xdist_group(
-        "webgl_gpu"
-    ),  # 真 GPU 出图测试同组串行：多 headless 浏览器并发抢独显会互相拖超时（issue #733）
+        "render_gpu"
+    ),  # 真 GPU 出图测试同组串行：多 headless 浏览器/OptiX 并发抢独显会互相拖超时（issue #733；#926 统一 render_gpu 组）
     pytest.mark.webgl_gpu,  # GPU 串行组标记（#902）：解锁 `-m "not webgl_gpu"` 快速通道
 ]
 
@@ -173,13 +172,16 @@ async def assembly_rig(tmp_path):
     page_url 指向面板托管的出图页）；无浏览器/GPU 环境 skipif（模块级 pytestmark）。
     """
     world = default_world(seed=_SEED)
+    world.toolhead.light_on = (
+        False  # 视觉检测链路锁装配闭环：关腕部光对齐历史出图口径（光照语义由 test_webgl_renderer 锁定）
+    )
     panel_url, panel_task, panel_server = await start_panel_server(world)
-    renderer = WebGLRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
+    capture = make_capture_service(world, renderer=WebGLRenderer(page_url=lambda: panel_url + "/capture.html"))
     image_dir = tmp_path / "images"
     colors_dir = tmp_path / "colors"
 
     robot_server = create_robot_server(world, "127.0.0.1", 0, time_scale=_TIME_SCALE, step_hz=_STEP_HZ)
-    vision_server = create_vision_server(world, renderer, image_dir, "127.0.0.1", 0)
+    vision_server = create_vision_server(capture, image_dir, "127.0.0.1", 0)
     await robot_server.start()
     await vision_server.start()
 
@@ -227,7 +229,7 @@ async def assembly_rig(tmp_path):
 
     await vision.close()
     await robot.close()
-    renderer.close()
+    capture.close()
     await stop_panel_server(panel_task, panel_server)
     await robot_server.close()
     await vision_server.close()
@@ -321,11 +323,14 @@ async def test_task_card_capture_non_empty(tmp_path):
     capture 页每次渲染前刷新任务卡贴图（同源面板 API /api/cards/{slot}/image），
     上传图片后下一次 CAPTURE 即拍到自定义卡图（WebGL 渲染，issue #752）。"""
     world = default_world(seed=_SEED)
+    world.toolhead.light_on = (
+        False  # 视觉检测链路锁装配闭环：关腕部光对齐历史出图口径（光照语义由 test_webgl_renderer 锁定）
+    )
     panel_url, panel_task, panel_server = await start_panel_server(world)
-    renderer = WebGLRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
+    capture = make_capture_service(world, renderer=WebGLRenderer(page_url=lambda: panel_url + "/capture.html"))
     image_dir = tmp_path / "images"
     try:
-        async with create_vision_server(world, renderer, image_dir, "127.0.0.1", 0) as server:
+        async with create_vision_server(capture, image_dir, "127.0.0.1", 0) as server:
             client = VmClient("127.0.0.1", server.port, timeout=5.0, image_dir=str(image_dir))
             # 占位卡基线
             base = cv2.imread(await client.capture_task_card())
@@ -344,5 +349,5 @@ async def test_task_card_capture_non_empty(tmp_path):
             assert float(np.mean(np.abs(custom.astype(np.int16) - base.astype(np.int16)))) > 1.0
             await client.close()
     finally:
-        renderer.close()
+        capture.close()
         await stop_panel_server(panel_task, panel_server)

@@ -393,3 +393,39 @@ export function materialOptions(profiles) {
 export function materialRequest(surface, materialName) {
   return { surface, material: materialName };
 }
+
+// ---------- OptiX 渲染档纯逻辑（#961 / ADR 0025 决策 8） ----------
+
+// 档位展示文案覆盖（与 LIGHTING_LABELS 同模式）：**选项集合不由本表决定**——由
+// 调用方从 GET /api/render/optix-profile 的 profiles 字段传入（服务端白名单唯一
+// 数据源，面板不硬编码第二份清单），本表只是 label 文案覆盖、缺省回落键名。
+// full_resolution 固定显示「全分辨率」（正式术语，见 CONTEXT.md：避免称直出）。
+export const OPTIX_PROFILE_LABELS = {
+  performance: "性能",
+  balanced: "均衡",
+  quality: "画质",
+  full_resolution: "全分辨率",
+};
+
+// 档位 id 数组 → 下拉选项 [{value, label}]：value = 四档命名档（POST 载荷原样
+// 使用），label = 展示文案（OPTIX_PROFILE_LABELS 覆盖，缺省回落键名）。
+export function optixProfileOptions(ids) {
+  return ids.map((value) => ({ value, label: OPTIX_PROFILE_LABELS[value] ?? value }));
+}
+
+// 应用请求载荷（POST /api/render/optix-profile 契约）：{profile: <命名档>}。
+export function optixProfileRequest(profile) {
+  return { profile };
+}
+
+// 回显规整：GET/POST /api/render/optix-profile 响应 → 视图对象（available/active/
+// saved/switching 规整为可判定值；profiles 原样透传供下拉构建）。
+export function flattenOptixProfileResponse(data) {
+  return {
+    available: data.available === true,
+    active: data.active ?? null,
+    saved: data.saved ?? null,
+    profiles: Array.isArray(data.profiles) ? data.profiles : [],
+    switching: data.switching === true,
+  };
+}

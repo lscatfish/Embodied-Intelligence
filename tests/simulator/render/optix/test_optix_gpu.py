@@ -1,0 +1,219 @@
+"""OptiX 真实 GPU 契约与四档性能矩阵（#926 自动业务契约闸 / 性能闸；#961 定稿）。
+
+`optix_available()` skipif：wheel 未装 / 无 sm_120 GPU 等环境跳过（tests/AGENTS.md
+登记）；wheel 已装但损坏时 optix_available 抛 SimulatorError → 收集错误显式失败
+（后端故障不静默，ADR 0025 决策 2）。optix_gpu marker + xdist_group("render_gpu")
+（与 WebGL GPU 测试同组串行，两 adapter 不并发抢独显，#926）——快速通道
+`-m "not webgl_gpu and not optix_gpu"`。
+
+- `test_optix_renderer_contract`：共享契约（tests/simulator/render/contract.py
+  七节：形状/无副作用/六色/双光源/材质/畸变/任务卡纹理）在 quality 档真实
+  adapter 上执行——含 #926 畸变后处理与 #955 任务卡纹理方向节；
+- `test_optix_perf_matrix`：performance/balanced/quality/full_resolution 四档各
+  「预热 3 + 正式 30」帧，Python `SceneRenderer.render()` 入口（快照→desc 转换 +
+  native 出图）到 BGR host buffer 可读的统一红线 mean ≤200ms / P95 ≤220ms
+  （#961：full_resolution 是 auto 首选默认档，不再「只记录」；JPEG/TCP 不计）。
+  帧间微移法兰（±1mm）触发逐帧实例更新——对拍真实 CAPTURE 节奏（每次拍照位姿
+  不同）；首次启动/prepare/首个业务帧/IAS update 分段细化测量归
+  tools/optix_probe/benchmark.py（分段不混入红线）。
+- `test_full_resolution_textured_steady` / `test_full_resolution_texture_ab_swap`
+  （#955→#961）：full_resolution 档纹理帧性能——稳态连续 30 帧 mean ≤200/
+  P95 ≤220ms；30 帧 A/B 换图交替 P95 ≤220ms（换图成本计入 render() 红线，不做
+  未计时旁路），texture_upload 分段记录。
+"""
+
+from __future__ import annotations
+
+import time
+
+import numpy as np
+import pytest
+from render.contract import RendererContract, assert_renderer_contract, make_contract_rig
+from render_testkit import asymmetric_card_png, uniform_card_png
+
+from robot_protocol.pose import RobotPose
+from simulator.render.camera import VirtualCamera
+from simulator.render.capture import CaptureService
+from simulator.render.optix.available import optix_available
+from simulator.render.optix.renderer import OptixRenderer
+from simulator.world.spring import FLANGE_DOWN_QUATERNION
+from simulator.world.world import SimWorld
+
+pytestmark = [
+    pytest.mark.skipif(
+        not optix_available().available,
+        reason="OptiX 出图需 optix extra wheel + sm_120 GPU（未装/无 GPU 环境跳过，见 tests/AGENTS.md 登记）",
+    ),
+    pytest.mark.xdist_group(
+        "render_gpu"
+    ),  # 真 GPU 出图测试（WebGL/OptiX）同组串行：两 adapter 并发抢独显互相拖超时（#926 统一 render_gpu 组）
+    pytest.mark.optix_gpu,  # GPU 串行组标记（#926）：解锁 `-m "not webgl_gpu and not optix_gpu"` 快速通道
+]
+
+# 性能矩阵（#961 定稿：四档全进矩阵，full_resolution 是 auto 首选默认档）
+_PERF_PROFILES = ("performance", "balanced", "quality", "full_resolution")
+_WARMUP_FRAMES = 3
+_MEASURE_FRAMES = 30
+_RED_LINE_MS = 200.0
+# P95 红线（#961 统一口径：四档 mean ≤200ms / P95 ≤220ms）
+_RED_LINE_P95_MS = 220.0
+# full_resolution 档纹理闸（#955 spec → #961 改名）：连续帧 mean/P95 与换纹理帧上限
+_TEXTURE_MEAN_MS = 200.0
+_TEXTURE_P95_MS = 220.0
+# 帧间微移量（米）：逐帧实例更新（IAS）对拍真实 CAPTURE 节奏
+_FRAME_JITTER_M = 0.001
+
+
+@pytest.fixture(scope="module")
+def optix_capture():
+    """契约摆位世界 + quality 档 OptixRenderer + 全分辨率出图服务，module 级共享
+    （native prepare ~百毫秒量级 + 预热帧只付一次；契约每节自复位基态）。"""
+    world, state = make_contract_rig()
+    capture = CaptureService(world, state, VirtualCamera(), OptixRenderer("quality"))
+    capture.prepare()
+    yield world, state, capture
+    capture.close()
+
+
+def test_optix_renderer_contract(optix_capture) -> None:
+    """共享渲染契约（OptiX quality 档）：与 WebGL raster/pathtrace 同一合同
+    （断言单一实现在 contract.py，#926 双闸对拍）。"""
+    world, state, capture = optix_capture
+    assert_renderer_contract(capture, RendererContract(world=world, state=state, label="optix/quality"))
+
+
+def _jitter_pose(world: SimWorld, step: int) -> RobotPose:
+    """法兰微移 ±1mm（x/y/z 交替）：每帧实例变换不同，触发逐帧 IAS 更新。"""
+    flange = world.toolhead.flange
+    delta = _FRAME_JITTER_M * (1 if step % 2 == 0 else -1)
+    return RobotPose(
+        x=flange.x + delta,
+        y=flange.y,
+        z=flange.z + delta,
+        qw=FLANGE_DOWN_QUATERNION[0],
+        qx=FLANGE_DOWN_QUATERNION[1],
+        qy=FLANGE_DOWN_QUATERNION[2],
+        qz=FLANGE_DOWN_QUATERNION[3],
+    )
+
+
+def test_optix_perf_matrix() -> None:
+    """四档性能矩阵：每档「预热 3 + 正式 30」帧，render() 入口 mean ≤200/P95 ≤220ms。
+
+    快照组装在计时外（红线口径 = SceneRenderer.render() 入口 → BGR host buffer
+    可读）；首个业务帧单独记录不作红线（冷启动不混入）；分段细化（首次启动/
+    prepare/IAS）归 tools/optix_probe/benchmark.py。
+    """
+    world, state = make_contract_rig()
+    camera = VirtualCamera()
+    for profile in _PERF_PROFILES:
+        cold_start = time.perf_counter()
+        renderer = OptixRenderer(profile)
+        cold_ms = (time.perf_counter() - cold_start) * 1000.0
+        try:
+            prepare_start = time.perf_counter()
+            renderer.prepare(state.snapshot(world, camera))
+            prepare_ms = (time.perf_counter() - prepare_start) * 1000.0
+
+            for index in range(_WARMUP_FRAMES):
+                world.move_flange(_jitter_pose(world, index))
+                renderer.render(state.snapshot(world, camera))
+
+            walls: list[float] = []
+            first_business_ms = 0.0
+            for index in range(_MEASURE_FRAMES):
+                world.move_flange(_jitter_pose(world, _WARMUP_FRAMES + index))
+                snapshot = state.snapshot(world, camera)
+                started = time.perf_counter()
+                renderer.render(snapshot)
+                wall_ms = (time.perf_counter() - started) * 1000.0
+                if index == 0:
+                    first_business_ms = wall_ms
+                walls.append(wall_ms)
+
+            samples = np.asarray(walls, dtype=np.float64)
+            mean_ms = float(samples.mean())
+            p95_ms = float(np.percentile(samples, 95))
+            assert mean_ms <= _RED_LINE_MS and p95_ms <= _RED_LINE_P95_MS, (
+                f"optix/{profile} 预热后 {_MEASURE_FRAMES} 帧 mean={mean_ms:.1f}ms "
+                f"P95={p95_ms:.1f}ms 超红线 {_RED_LINE_MS:.0f}/{_RED_LINE_P95_MS:.0f}ms"
+                f"（首次启动 {cold_ms:.0f}ms / prepare {prepare_ms:.0f}ms / "
+                f"首个业务帧 {first_business_ms:.1f}ms 均在红线外）"
+            )
+        finally:
+            renderer.close()
+
+
+def _full_resolution_texture_rig():
+    """full_resolution 档纹理闸摆位：卡 1 上传不对称图 + 法兰悬停卡正上方（方向可复检）。"""
+    from render_testkit import hover_over_card
+
+    world, state = make_contract_rig()
+    world.set_card_image(1, asymmetric_card_png())
+    hover_over_card(world, 1)
+    return world, state
+
+
+def test_full_resolution_textured_steady() -> None:
+    """full_resolution 档（auto 首选默认档，#961）纹理连续 30 帧：mean ≤200 / P95 ≤220ms。
+
+    纹理内容全程不变（零像素传输路径）+ 法兰微移触发逐帧 IAS——对拍真实 CAPTURE：
+    稳态渲染不吃纹理链开销。
+    """
+    world, state = _full_resolution_texture_rig()
+    camera = VirtualCamera()
+    renderer = OptixRenderer("full_resolution")
+    try:
+        renderer.prepare(state.snapshot(world, camera))
+        for index in range(_WARMUP_FRAMES):
+            world.move_flange(_jitter_pose(world, index))
+            renderer.render(state.snapshot(world, camera))
+        walls = []
+        for index in range(_MEASURE_FRAMES):
+            world.move_flange(_jitter_pose(world, _WARMUP_FRAMES + index))
+            snapshot = state.snapshot(world, camera)
+            started = time.perf_counter()
+            renderer.render(snapshot)
+            walls.append((time.perf_counter() - started) * 1000.0)
+        samples = np.asarray(walls, dtype=np.float64)
+        mean_ms, p95_ms = float(samples.mean()), float(np.percentile(samples, 95))
+        assert mean_ms <= _TEXTURE_MEAN_MS and p95_ms <= _TEXTURE_P95_MS, (
+            f"optix/full_resolution 纹理稳态 30 帧 mean={mean_ms:.1f}ms P95={p95_ms:.1f}ms "
+            f"超线 {_TEXTURE_MEAN_MS:.0f}/{_TEXTURE_P95_MS:.0f}ms"
+        )
+    finally:
+        renderer.close()
+
+
+def test_full_resolution_texture_ab_swap() -> None:
+    """full_resolution 档 30 帧 A/B 纹理交替：每帧换图，P95 ≤220ms。
+
+    每帧 set_card_image 换 A/B 两图 → 每帧都有 texture_upload 分段（换图成本计入
+    render() 红线，无未计时旁路）；分段耗时附在断言消息供回归对照。
+    """
+    world, state = _full_resolution_texture_rig()
+    camera = VirtualCamera()
+    texture_a = asymmetric_card_png()
+    texture_b = uniform_card_png((160, 32, 240))
+    renderer = OptixRenderer("full_resolution")
+    try:
+        renderer.prepare(state.snapshot(world, camera))
+        for index in range(_WARMUP_FRAMES):  # 预热 3 帧（A→B→A，含换图路径本身）
+            world.set_card_image(1, texture_a if index % 2 == 0 else texture_b)
+            renderer.render(state.snapshot(world, camera))
+        walls = []
+        for index in range(_MEASURE_FRAMES):
+            world.set_card_image(1, texture_a if index % 2 == 0 else texture_b)
+            snapshot = state.snapshot(world, camera)
+            started = time.perf_counter()
+            renderer.render(snapshot)
+            walls.append((time.perf_counter() - started) * 1000.0)
+        samples = np.asarray(walls, dtype=np.float64)
+        p95_ms = float(np.percentile(samples, 95))
+        worst_ms = float(samples.max())
+        assert p95_ms <= _TEXTURE_P95_MS, (
+            f"optix/full_resolution 换图交替 30 帧 P95={p95_ms:.1f}ms 超线 {_TEXTURE_P95_MS:.0f}ms"
+            f"（最差帧 {worst_ms:.1f}ms；texture_upload 分段存在性由原生闸 test_native_gate 锁定）"
+        )
+    finally:
+        renderer.close()
