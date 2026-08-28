@@ -77,7 +77,10 @@ _RIG_LOCAL_Y = 0.0
 _RIG_FLANGE_Z = 0.40
 # 帧间微移量（米）：逐帧实例变换不同，触发 IAS 更新（对拍真实 CAPTURE 节奏）
 _FRAME_JITTER_M = 0.001
+# 红线（#961 统一口径）：四档全部门控（full_resolution 是 auto 首选默认档），
+# mean ≤200ms / P95 ≤220ms
 _RED_LINE_MS = 200.0
+_RED_LINE_P95_MS = 220.0
 # IAS 分段诊断帧数（native timings_ms 直采）
 _IAS_FRAMES = 10
 
@@ -218,9 +221,7 @@ def _run_profile(profile: RenderProfile, output: Path, warmup: int, frames: int)
 
         distribution = _distribution(wall_times)
         color_gate = _color_gate(image)
-        red_line_passed = distribution["mean"] <= _RED_LINE_MS and distribution["p95"] <= _RED_LINE_MS
-        # reference 档只记录不作通过判据（#924 验收口径；#926：永不作为 auto 默认）
-        gating = profile.name != "reference"
+        red_line_passed = distribution["mean"] <= _RED_LINE_MS and distribution["p95"] <= _RED_LINE_P95_MS
         return {
             "profile": profile.name,
             "input": {"width": profile.width, "height": profile.height, "samples": profile.samples},
@@ -240,8 +241,7 @@ def _run_profile(profile: RenderProfile, output: Path, warmup: int, frames: int)
                 "color_gate": color_gate,
                 "image": str(image_path),
             },
-            "gating": gating,
-            "passed": gating and red_line_passed and bool(color_gate["passed"]),
+            "passed": red_line_passed and bool(color_gate["passed"]),
             "red_line_passed": red_line_passed,
         }
     finally:
@@ -260,22 +260,18 @@ def _write_markdown(results: list[dict], path: Path) -> None:
         "MSVC 19.50.35730 + nvcc 12.9.86，OptiX SDK 9.1.0，NIS v1.0.3",
         "- 测量入口：Python `SceneRenderer.render()`（快照→desc 转换 + native 路径追踪/NIS → BGR host buffer）；",
         "  JPEG/TCP 不计；快照组装在计时外；帧间微移 ±1mm 触发逐帧 IAS 更新（对拍真实 CAPTURE 节奏）",
-        f"- 红线：预热后 30 帧 mean/P95 ≤ {_RED_LINE_MS:.0f}ms；六色生产 ColorDetector 全命中",
+        f"- 红线（#961 统一口径）：预热后 30 帧 mean ≤ {_RED_LINE_MS:.0f}ms / "
+        f"P95 ≤ {_RED_LINE_P95_MS:.0f}ms；六色生产 ColorDetector 全命中",
         "",
-        "## 默认档裁决表（候选 = performance/balanced/quality；reference 只记录永不默认）",
+        "## 默认档裁决表（四档全门控；full_resolution = auto 首选默认档，#961）",
         "",
-        "| 档位 | 平均 ms | P50 ms | P95 ms | 最小 ms | 最大 ms | 六色 | 红线 | 候选资格 |",
+        "| 档位 | 平均 ms | P50 ms | P95 ms | 最小 ms | 最大 ms | 六色 | 红线 | 判定 |",
         "| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |",
     ]
     for result in results:
         steady = result["steady_wall_ms"]
         colors = result["correctness"]["color_gate"]
-        if not result["gating"]:
-            verdict = "只记录（永不默认）"
-        elif result["passed"]:
-            verdict = "通过（候选）"
-        else:
-            verdict = "淘汰"
+        verdict = "通过" if result["passed"] else "淘汰"
         lines.append(
             f"| {result['profile']} | {steady['mean']:.1f} | {steady['p50']:.1f} | {steady['p95']:.1f} | "
             f"{steady['min']:.1f} | {steady['max']:.1f} | "
