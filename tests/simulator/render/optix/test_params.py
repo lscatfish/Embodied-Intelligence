@@ -6,28 +6,27 @@
 
 from __future__ import annotations
 
-import importlib.util
 import math
 import re
 from pathlib import Path
 
 import pytest
-from render_testkit import make_render_state
 
-from simulator.render.camera import VirtualCamera
-from simulator.render.optix.params import (
+# 收集期守卫：params 顶部 import simulator_optix.desc（#955 纹理契约），未装 wheel
+# 的环境必须在模块级 import 之前跳过（skipif 守卫在 import 后不救收集期 ImportError）
+pytest.importorskip("simulator_optix", reason="params 转换测试需要 optix extra 的 desc 值对象（uv sync --extra optix；见 tests/AGENTS.md 登记）")
+
+from render_testkit import make_render_state  # noqa: E402
+
+from simulator.render.camera import VirtualCamera  # noqa: E402
+from simulator.render.optix.params import (  # noqa: E402
     _BLOCK_FACE_SRGB,
     _WRIST_EMISSION_SCALE,
     frame_desc_from_snapshot,
     static_scene_desc_from_snapshot,
     texture_descs_from_snapshot,
 )
-from simulator.world.layout import default_world
-
-pytestmark = pytest.mark.skipif(
-    importlib.util.find_spec("simulator_optix") is None,
-    reason="params 转换测试需要 optix extra 的 desc 值对象（uv sync --extra optix；见 tests/AGENTS.md 登记）",
-)
+from simulator.world.layout import default_world  # noqa: E402
 
 # entities.js 路径（六色单一源；跨语言一致性锁定用）
 _ENTITIES_JS = Path(__file__).resolve().parents[4] / "src" / "simulator" / "web" / "static" / "scene" / "entities.js"
