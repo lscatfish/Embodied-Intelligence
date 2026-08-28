@@ -1,5 +1,6 @@
-"""select_capture_renderer 选择矩阵测试（#925 / ADR 0025）：表驱动覆盖全部
-配置/能力组合、严格模式、only-unavailable 降级、prepare 故障不降级、清理。
+"""select_capture_renderer 选择矩阵测试（#925/#961 / ADR 0025）：表驱动覆盖
+全部配置/能力组合、严格模式、only-unavailable 降级、prepare 故障不降级、清理，
+以及冻结结果 RendererSelection 的身份断言（auto 降级后的真后端 + OptiX 档名）。
 
 probes/factories 全部注入替身（工单：测试注入 probe/factory，不 monkeypatch 私有
 函数）——本文件不触碰真实 OptiX/WebGL 探测与渲染器。
@@ -10,10 +11,10 @@ from __future__ import annotations
 import pytest
 from render_testkit import make_render_state
 
-from simulator.config.mount import RenderConfig, WebGLRenderConfig
+from simulator.config.mount import DEFAULT_OPTIX_PROFILE, RenderConfig, WebGLRenderConfig
 from simulator.render.availability import CODE_OK, Availability
 from simulator.render.renderer import SceneRenderer
-from simulator.render.selection import select_capture_renderer
+from simulator.render.selection import RendererSelection, select_capture_renderer
 from simulator.world.errors import SimulatorError
 
 # 各不可用码代表值（覆盖不同失败类别）
@@ -67,7 +68,7 @@ def _factories(record: list):
     return {"optix": optix_factory, "webgl": webgl_factory}
 
 
-def _select(config: RenderConfig, probes=None, factories=None) -> SceneRenderer:
+def _select(config: RenderConfig, probes=None, factories=None) -> RendererSelection:
     return select_capture_renderer(
         config,
         page_url=lambda: "http://127.0.0.1:9/capture.html",
@@ -77,17 +78,19 @@ def _select(config: RenderConfig, probes=None, factories=None) -> SceneRenderer:
     )
 
 
-def _config(backend: str, engine: str = "pathtrace") -> RenderConfig:
-    return RenderConfig(backend=backend, webgl=WebGLRenderConfig(engine=engine, pt_samples=7), optix_profile="balanced")
+def _config(backend: str, engine: str = "pathtrace", profile: str = "balanced") -> RenderConfig:
+    return RenderConfig(backend=backend, webgl=WebGLRenderConfig(engine=engine, pt_samples=7), optix_profile=profile)
 
 
 class TestStrictBackend:
     def test_optix_available_selects_and_prepares(self):
         record: list = []
-        renderer = _select(_config("optix"), probes=_probes(optix=Availability.ok()), factories=_factories(record))
-        assert renderer is record[0]
-        assert renderer.tag == "optix:balanced"  # 档位来自 config.optix_profile
-        assert renderer.prepare_calls == 1  # 返回前已 prepare，调用方无需了解候选链
+        selection = _select(_config("optix"), probes=_probes(optix=Availability.ok()), factories=_factories(record))
+        assert selection.backend == "optix"
+        assert selection.profile == "balanced"  # 档位来自 config.optix_profile
+        assert selection.renderer is record[0]
+        assert selection.renderer.tag == "optix:balanced"
+        assert selection.renderer.prepare_calls == 1  # 返回前已 prepare，调用方无需了解候选链
 
     def test_optix_unavailable_raises_without_fallback(self):
         record: list = []
@@ -97,12 +100,14 @@ class TestStrictBackend:
 
     def test_webgl_uses_specified_engine_only(self):
         record: list = []
-        renderer = _select(
+        selection = _select(
             _config("webgl", engine="pathtrace"),
             probes=_probes(pathtrace=Availability.ok()),
             factories=_factories(record),
         )
-        assert renderer.tag == "webgl:pathtrace:7"  # 采样数来自 config.webgl.pt_samples
+        assert selection.backend == "webgl"
+        assert selection.profile is None  # WebGL 无 OptiX 档位身份（不伪装）
+        assert selection.renderer.tag == "webgl:pathtrace:7"  # 采样数来自 config.webgl.pt_samples
 
     def test_webgl_pathtrace_unavailable_no_raster_fallback(self):
         record: list = []
@@ -122,27 +127,42 @@ class TestStrictBackend:
 class TestAutoFallback:
     def test_auto_prefers_optix(self):
         record: list = []
-        renderer = _select(_config("auto"), probes=_probes(optix=Availability.ok()), factories=_factories(record))
-        assert renderer.tag == "optix:balanced"
+        selection = _select(_config("auto"), probes=_probes(optix=Availability.ok()), factories=_factories(record))
+        assert (selection.backend, selection.profile) == ("optix", "balanced")
         assert len(record) == 1
+
+    def test_auto_default_config_selects_optix_full_resolution(self):
+        """缺省 optix 档 = full_resolution（#961 auto 首选默认档）：RenderConfig
+        缺省 optix_profile 直达选择链——auto+OptiX 可用时胜出且带默认档名。"""
+        record: list = []
+        selection = _select(
+            RenderConfig(backend="auto"),
+            probes=_probes(optix=Availability.ok()),
+            factories=_factories(record),
+        )
+        assert (selection.backend, selection.profile) == ("optix", DEFAULT_OPTIX_PROFILE)
+        assert selection.profile == "full_resolution"
+        assert selection.renderer.tag == "optix:full_resolution"
 
     def test_auto_pathtrace_falls_to_webgl_pathtrace(self):
         record: list = []
-        renderer = _select(
+        selection = _select(
             _config("auto"),
             probes=_probes(optix=_OPTIX_FAIL, pathtrace=Availability.ok()),
             factories=_factories(record),
         )
-        assert renderer.tag == "webgl:pathtrace:7"
+        assert (selection.backend, selection.profile) == ("webgl", None)  # 降级后真身份
+        assert selection.renderer.tag == "webgl:pathtrace:7"
 
     def test_auto_pathtrace_falls_to_raster(self):
         record: list = []
-        renderer = _select(
+        selection = _select(
             _config("auto"),
             probes=_probes(optix=_OPTIX_FAIL, pathtrace=_PT_FAIL, raster=Availability.ok()),
             factories=_factories(record),
         )
-        assert renderer.tag == "webgl:raster:7"  # SwiftShader 末档在 webgl 探测内部
+        assert selection.backend == "webgl"
+        assert selection.renderer.tag == "webgl:raster:7"  # SwiftShader 末档在 webgl 探测内部
 
     def test_auto_raster_engine_skips_pathtrace(self):
         record: list = []
@@ -151,12 +171,12 @@ class TestAutoFallback:
             assert engine == "raster", f"engine=raster 时不得探测 {engine}"
             return Availability.ok()
 
-        renderer = _select(
+        selection = _select(
             _config("auto", engine="raster"),
             probes={"optix": lambda: _OPTIX_FAIL, "webgl": webgl_probe},
             factories=_factories(record),
         )
-        assert renderer.tag == "webgl:raster:7"
+        assert selection.renderer.tag == "webgl:raster:7"
 
     def test_auto_all_unavailable_lists_every_tier(self):
         record: list = []
@@ -225,14 +245,14 @@ class TestProbeContract:
 
         monkeypatch.setattr(selection_module, "webgl_available", fake_webgl)
         record: list = []
-        renderer = select_capture_renderer(
+        selection = select_capture_renderer(
             _config("webgl"),
             page_url=lambda: "http://127.0.0.1:9/capture.html",
             initial_snapshot=object(),
             factories=_factories(record),
         )
         assert received == [("http://127.0.0.1:9/capture.html", "pathtrace")]
-        assert renderer.tag == "webgl:pathtrace:7"
+        assert selection.renderer.tag == "webgl:pathtrace:7"
 
     def test_availability_value_object_invariants(self):
         with pytest.raises(ValueError, match="code"):
@@ -259,7 +279,7 @@ def test_selection_uses_real_snapshot_shape():
         def render(self, snap) -> None:  # noqa: ANN001
             raise AssertionError("不渲染")
 
-    renderer = select_capture_renderer(
+    selection = select_capture_renderer(
         _config("optix"),
         page_url=lambda: "http://127.0.0.1:9/capture.html",
         initial_snapshot=snapshot,
@@ -267,4 +287,4 @@ def test_selection_uses_real_snapshot_shape():
         factories={"optix": lambda profile: SnapshotSpy(), "webgl": lambda *args: SnapshotSpy()},
     )
     assert received == [snapshot]
-    assert renderer is not None
+    assert selection.renderer is not None
