@@ -3,7 +3,9 @@
 档位是渲染语义契约，不是自由参数：native 侧只接受这四组的
 （width, height, samples, output），不提供 YAML 自由参数构造器。
 `src/simulator/config/mount.py` 的 OPTIX_PROFILES 仅做 schema 白名单校验，
-数值以本表为准（PR-C 接线时按本表选择）。
+数值以本表为准。`full_resolution`（3072×2048 原分辨率直出，无 NIS）是
+auto 首选默认档（#961；旧名 `reference` 已删除，不保留别名——v1.0.0
+破坏性 schema 收口期）。
 """
 
 from dataclasses import dataclass
@@ -22,7 +24,7 @@ class RenderProfile:
 
     @property
     def uses_nis(self) -> bool:
-        """渲染分辨率低于输出分辨率时经 NIS 超分（reference 直出）。"""
+        """渲染分辨率低于输出分辨率时经 NIS 超分（full_resolution 直出）。"""
         return (self.width, self.height) != (self.output_width, self.output_height)
 
 
@@ -30,7 +32,7 @@ PROFILES = (
     RenderProfile("performance", 1536, 1024, 16),
     RenderProfile("balanced", 2048, 1365, 8),
     RenderProfile("quality", 2048, 1365, 16),
-    RenderProfile("reference", 3072, 2048, 16),
+    RenderProfile("full_resolution", 3072, 2048, 16),
 )
 
 _BY_NAME = {profile.name: profile for profile in PROFILES}

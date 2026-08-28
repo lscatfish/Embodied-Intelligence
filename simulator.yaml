@@ -117,8 +117,11 @@ render:
     # 路径追踪每帧采样数（只随 pathtrace 消费）：RTX 5060 Laptop 实测
     # ~155ms/采样 @ 3072×2048——8 快而微噪 / 16 默认均衡 / 32 慢而净
     pt_samples: 16
-  # OptiX 后端渲染档（#925 接入；命名档四选一：performance 1536×1024/16spp、
-  # balanced 2048×1365/8spp、quality 2048×1365/16spp、reference 3072×2048/16spp
-  # 直出——全部 NIS 放大到 3072×2048 出图）
+  # OptiX 后端渲染档（#925 接入；命名档四选一，数值唯一事实源在
+  # simulator_optix.profiles）：performance 1536×1024/16spp、balanced 2048×1365/8spp、
+  # quality 2048×1365/16spp（三者经 NIS 放大到 3072×2048 出图）、full_resolution
+  # 3072×2048/16spp 原分辨率直出（无 NIS，仍经 OptiXDenoiser 与 Neutral tone
+  # mapping）——auto 首选默认档（#961；性能闸口径：稳态 mean ≤200ms / P95 ≤220ms，
+  # 换纹理后的首个业务帧计入）。面板「应用」只改运行态，「保存」写回本键
   optix:
-    profile: quality
+    profile: full_resolution

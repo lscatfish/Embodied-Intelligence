@@ -13,7 +13,11 @@ CAPTURE（全分辨率）与面板预览（低分辨率）两个 `CaptureService
 组装 → renderer 出图）共享同一状态与世界。面板预览恒 WebGL raster；CAPTURE 后端经
 `select_capture_renderer`（render/selection.py）启动期选择：backend=webgl 严格用
 `render.webgl.engine` 指定引擎、backend=optix 显式启用（`render.optix.profile` 选档）、
-backend=auto 沿 OptiX → WebGL pathtrace → raster 分级降级（缺省仍为 webgl）。
+backend=auto 沿 OptiX → WebGL pathtrace → raster 分级降级（缺省仍为 webgl，真实
+任务一三连读卡闸通过后切 auto，#961）。选择返回冻结 `RendererSelection`（真后端
+身份 + OptiX 档位）——`OptixProfileService`（render/optix/profile_service.py，
+#961）经 provider 回调晚读它，供面板「OptiX 渲染档」控制区运行时切档（backend
+非 optix 时恒 unavailable）；注入替身路径无选择结果，面板档位控件同样 unavailable。
 启动顺序（ADR 0025 决策 3，对外就绪前渲染必然已就绪）：面板静态服务先起（出图页由
 面板托管）→ 面板预览 prepare → CAPTURE adapter 选择（probe + 构造 + prepare，失败
 原样抛出不降级）→ vision/robot TCP → 物理 ticker → `on_started`。vision server 在
@@ -59,8 +63,9 @@ from simulator.net.robot_server import SimRobotTcpServer
 from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera
 from simulator.render.capture import CaptureService
+from simulator.render.optix.profile_service import OptixProfileService
 from simulator.render.renderer import SceneRenderer
-from simulator.render.selection import select_capture_renderer
+from simulator.render.selection import RendererSelection, select_capture_renderer
 from simulator.render.state import RenderState
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.store.layout_store import LAYOUT_DIR_DEFAULT, LayoutStore
@@ -180,6 +185,15 @@ async def run_sim(
         # 会加载面板页 index.html、不置 window.__ready，导致浏览器启动超时）
         return f"http://{endpoints.probe_host}:{endpoints.panel_port}/capture.html"
 
+    # CAPTURE 选择结果绑定槽（#961）：panel app 组合根构造在 CAPTURE 选择完成之前
+    # （ADR 0025 决策 3 启动顺序），OptixProfileService 经 provider 回调晚读到
+    # 真实 selection/capture——None = 启动未完成/注入替身路径，面板档位控件不可用
+    capture_binding: list[tuple[RendererSelection, CaptureService] | None] = [None]
+    profile_service = OptixProfileService(
+        lambda: capture_binding[0][1] if capture_binding[0] else None,
+        lambda: capture_binding[0][0] if capture_binding[0] else None,
+    )
+
     # 渲染 adapter 注入缝（缺省生产路径，测试注入替身）。面板预览恒 WebGL raster
     # （issue #642 低分辨率交互轮询路径，不吃路径追踪/OptiX 耗时）；CAPTURE 缺省经
     # select_capture_renderer 启动期选择（#925），注入 capture_renderer = 调用方已
@@ -207,7 +221,9 @@ async def run_sim(
             # 同一执行器实例注入面板（issue #457）；同一 LayoutStore 实例注入（issue #507）；
             # 同一 RenderState 注入（#923：面板渲染路由与两个出图链路共享唯一运行态）；
             # 同一 CardTextureService 实例注入（#960：上传校验与渲染解码共享缓存，
-            # 不能各建）；预览专用低分辨率出图服务（issue #642），CAPTURE 服务不进面板
+            # 不能各建）；OptiX 档位服务（#961：provider 晚读 CAPTURE 选择结果，
+            # backend 非 optix 时面板恒 unavailable）；预览专用低分辨率出图服务
+            # （issue #642），CAPTURE 服务不进面板
             create_panel_app(
                 world,
                 preview_service,
@@ -215,6 +231,7 @@ async def run_sim(
                 layout_store=layout_store,
                 render_state=render_state,
                 card_textures=card_textures,
+                optix_profiles=profile_service,
             ),
             host=host,
             port=panel_port,
@@ -250,20 +267,25 @@ async def run_sim(
         # 才做 CAPTURE 后端选择（探测的临时页面同样依赖面板服务）
         await asyncio.to_thread(preview_service.prepare)
 
-        # CAPTURE 渲染后端启动期选择（#925/ADR 0025）：初始快照喂 probe 判可用后的
-        # 构造 + prepare（返回已就绪 adapter；严格模式 unavailable / 后端故障均
-        # 原样抛出，不用 try/fallback 选后端）。注入 capture_renderer = 调用方已
-        # 选定，走 CaptureService.prepare 同一预热语义。
+        # CAPTURE 渲染后端启动期选择（#925/#961/ADR 0025）：初始快照喂 probe 判可用
+        # 后的构造 + prepare（返回冻结选择结果——真后端身份与 OptiX 档位供面板
+        # 档位服务晚读；严格模式 unavailable / 后端故障均原样抛出，不用 try/fallback
+        # 选后端）。注入 capture_renderer = 调用方已选定，走 CaptureService.prepare
+        # 同一预热语义（无选择结果，面板档位服务保持 unavailable）。
         capture_prepared = False
         if capture_renderer is None:
             initial_snapshot = render_state.snapshot(world, capture_camera)
-            capture_renderer = await asyncio.to_thread(
-                select_capture_renderer, render_config, panel_url, initial_snapshot
-            )
+            selection = await asyncio.to_thread(select_capture_renderer, render_config, panel_url, initial_snapshot)
+            capture_renderer = selection.renderer
             capture_prepared = True
         capture_service = CaptureService(world, render_state, capture_camera, capture_renderer)
-        if not capture_prepared:
-            await asyncio.to_thread(capture_service.prepare)
+        if capture_prepared:
+            capture_binding[0] = (
+                selection,
+                capture_service,
+            )  # 选择走本函数时才有档位服务身份（#961：provider 晚读生效）
+        else:
+            await asyncio.to_thread(capture_service.prepare)  # 注入替身 = 调用方已选定，同一预热语义
 
         # CAPTURE 出图服务就绪后才创建 vision server（其 CAPTURE 命令依赖注入）
         vision_server = create_vision_server(capture_service, image_dir, host, vision_port, capture_fail)

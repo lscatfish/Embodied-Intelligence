@@ -83,6 +83,16 @@ handler 实现归属见 `web/routes/` 各域模块）：
                                      （ruamel round-trip）；渲染器无畸变能力 409
 - POST /api/camera/distortion/reload 从 simulator.yaml 重读畸变系数重置运行态（文件
                                      缺失/键缺省 → 全零；文件损坏 → 409）
+- GET  /api/render/optix-profile      OptiX 档位状态 {available, active, saved,
+                                     profiles, switching}（#961；saved 每次从
+                                     simulator.yaml 重读）
+- POST /api/render/optix-profile      {profile} 应用档位：只改运行态，候选 renderer
+                                     prepare 就绪后帧边界换入（失败保留旧档）；
+                                     未知档 422、非 OptiX 后端/切换中 409
+- POST /api/render/optix-profile/save 保存当前 active 档到 simulator.yaml
+                                     render.optix.profile（ruamel round-trip）
+- POST /api/render/optix-profile/reload 读文件档位并走同一热切路径重置（切换失败
+                                     active 保持）
 
 **双光源模型（#795；原 #747 / #752 PR-2 整档光影模式拆分）**：光照 = 环境光层 ×
 腕部光层两个正交维度。环境档预设表唯一数据源在 `web/static/scene/lights.js`
@@ -151,6 +161,7 @@ from simulator.motion.motion_executor import MotionExecutor
 from simulator.render.capture import CaptureService
 from simulator.render.card_texture import CardTextureService
 from simulator.render.materials import MATERIALS_DIR, load_material_catalog
+from simulator.render.optix.profile_service import OptixProfileService
 from simulator.render.state import RenderState
 from simulator.store.layout_store import LayoutStore
 from simulator.web.routes.arm import register_arm_routes
@@ -204,6 +215,7 @@ class PanelContext:
     layout_store: LayoutStore
     render_state: RenderState
     card_textures: CardTextureService
+    optix_profiles: OptixProfileService  # OptiX 档位运行时切换（#961；非 optix 后端恒 unavailable）
     scene_lock: _SceneLock  # 会话态场景锁（web 层）
     yaw_animator: YawAnimator  # 旋转步进动画（web 层）
 
@@ -237,6 +249,7 @@ def create_panel_app(
     layout_store: LayoutStore | None = None,
     render_state: RenderState | None = None,
     card_textures: CardTextureService | None = None,
+    optix_profiles: OptixProfileService | None = None,
 ) -> FastAPI:
     """创建仿真 Web 面板 FastAPI 应用（组合根，issue #868）。
 
@@ -259,6 +272,10 @@ def create_panel_app(
     card_textures（#960）为任务卡像素契约服务（上传校验 + 渲染解码共用）；缺省
     None 时自建一个实例，且若 render_state 也是缺省自建的，把**同一实例**注入该
     RenderState（缺省装配共享单例，不各建缓存）；runner 显式构造并同源注入两处。
+
+    optix_profiles（#961）为 OptiX 档位运行时切换服务；缺省 None 时自建恒
+    unavailable 的服务（provider 无绑定——CAPTURE 选择结果缺失/非 optix 后端，
+    面板档位控件禁用）。runner 注入经 provider 晚读真实选择结果的实例。
     """
     app = FastAPI(title="仿真 Web 面板", docs_url=None, redoc_url=None, openapi_url=None)
     # 任务卡像素契约服务缺省自建（#960）：render_state 缺省装配时注入同一实例
@@ -275,6 +292,10 @@ def create_panel_app(
             distortion=load_camera_distortion(),
             card_textures=card_textures,
         )
+    # OptiX 档位服务缺省自建（#961）：恒 unavailable（无 CAPTURE 选择绑定——
+    # 非 runner 装配路径下面板档位控件禁用，路由层不做 None 分支）
+    if optix_profiles is None:
+        optix_profiles = OptixProfileService(lambda: None, lambda: None)
     # 材质档案目录入库（issue #742 / #752 PR-3）：缺失 = 仓库损坏，直接抛错不兜底
     # （GET /api/materials 的 available 与 POST 的档案名校验都以它为唯一数据源）
     if not MATERIALS_DIR.is_dir():
@@ -293,6 +314,7 @@ def create_panel_app(
         layout_store=store,
         render_state=render_state,
         card_textures=card_textures,
+        optix_profiles=optix_profiles,
         scene_lock=scene_lock,
         yaw_animator=yaw_animator,
     )

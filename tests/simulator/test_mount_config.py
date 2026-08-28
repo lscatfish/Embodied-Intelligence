@@ -17,6 +17,7 @@ from simulator.config.mount import (
     DEFAULT_PT_SAMPLES,
     DEFAULT_RENDER_BACKEND,
     DEFAULT_RENDER_ENGINE,
+    OPTIX_PROFILES,
     CollisionLimits,
     RenderConfig,
     ToolheadMount,
@@ -28,6 +29,7 @@ from simulator.config.mount import (
     load_render_config,
     load_toolhead_mount,
     save_camera_distortion,
+    save_render_optix_profile,
     save_toolhead_mount,
 )
 from simulator.render.camera import NO_DISTORTION
@@ -540,13 +542,17 @@ def test_materials_allows_unknown_profile_name(tmp_path) -> None:
 
 
 def test_render_config_missing_file_returns_default(tmp_path) -> None:
-    """文件缺失 → 内置默认（webgl 后端 + pathtrace 引擎 + 默认采样数 + quality 档）。"""
+    """文件缺失 → 内置默认（webgl 后端 + pathtrace 引擎 + 默认采样数 + full_resolution 档）。
+
+    缺省 backend=webgl 保持到 #961 人工业务闸（真实任务一三连读卡）通过后的
+    最终 commit 才切 auto；缺省 OptiX 档 = full_resolution（auto 首选默认档）。
+    """
     config = load_render_config(tmp_path / "simulator.yaml")
     assert config == RenderConfig()
     assert config.backend == DEFAULT_RENDER_BACKEND == "webgl"
     assert config.webgl.engine == DEFAULT_RENDER_ENGINE == "pathtrace"
     assert config.webgl.pt_samples == DEFAULT_PT_SAMPLES
-    assert config.optix_profile == DEFAULT_OPTIX_PROFILE == "quality"
+    assert config.optix_profile == DEFAULT_OPTIX_PROFILE == "full_resolution"
 
 
 def test_render_config_section_missing_returns_default(tmp_path) -> None:
@@ -625,11 +631,20 @@ def test_render_config_rejects_bad_samples(tmp_path) -> None:
 
 
 def test_render_config_rejects_unknown_optix_profile(tmp_path) -> None:
-    """optix.profile 不在四档命名白名单（performance/balanced/quality/reference，
-    PR-B 认证口径）→ SimulatorError（PR-A 只校验 schema 不消费）。"""
+    """optix.profile 不在四档命名白名单（performance/balanced/quality/
+    full_resolution，#961 档名定稿）→ SimulatorError。"""
     path = tmp_path / "simulator.yaml"
     path.write_text("render:\n  optix:\n    profile: ultra\n", encoding="utf-8")
     with pytest.raises(SimulatorError, match="optix.profile"):
+        load_render_config(path)
+
+
+def test_render_config_rejects_legacy_reference_profile(tmp_path) -> None:
+    """旧名 reference 直接删除不保留别名（#961 / ADR 0025 决策 7）：明确报未知档
+    引导迁移，不静默回落。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("render:\n  optix:\n    profile: reference\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="optix.profile.*full_resolution"):
         load_render_config(path)
 
 
@@ -639,6 +654,69 @@ def test_render_config_rejects_unknown_key(tmp_path) -> None:
     path.write_text("render:\n  quality: high\n", encoding="utf-8")
     with pytest.raises(SimulatorError, match="render"):
         load_render_config(path)
+
+
+# ---------- OptiX 档位保存写回（#961 面板「保存」路径） ----------
+
+
+def test_save_render_optix_profile_roundtrip_preserves_rest(tmp_path) -> None:
+    """写回只动 render.optix.profile 一个键：backend/webgl、注释与其他节原样保留。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text(
+        "# 顶层注释\n"
+        "camera:\n"
+        "  dx: 0.1  # 行内注释\n"
+        "render:\n"
+        "  backend: optix\n"
+        "  webgl:\n"
+        "    engine: raster\n"
+        "    pt_samples: 8\n"
+        "  optix:\n"
+        "    profile: quality\n",
+        encoding="utf-8",
+    )
+    save_render_optix_profile("balanced", path)
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert data["render"]["optix"]["profile"] == "balanced"  # 只写目标键
+    assert data["render"]["backend"] == "optix"  # render 下其他键不动
+    assert data["render"]["webgl"] == {"engine": "raster", "pt_samples": 8}
+    assert data["camera"]["dx"] == 0.1  # 其他节不动
+    text = path.read_text(encoding="utf-8")
+    assert "# 顶层注释" in text and "# 行内注释" in text  # round-trip 保留注释
+    assert load_render_config(path).optix_profile == "balanced"  # 写回的值读得回来
+
+
+def test_save_render_optix_profile_creates_missing_sections(tmp_path) -> None:
+    """文件缺失/无 render 节 → 新建节结构只写 profile 键（缺省语义交给 load）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("camera:\n  dx: 0.1\n", encoding="utf-8")
+    save_render_optix_profile("performance", path)
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert data["render"] == {"optix": {"profile": "performance"}}
+    assert data["camera"] == {"dx": 0.1}
+
+
+def test_save_render_optix_profile_rejects_unknown_profile(tmp_path) -> None:
+    """保存前白名单校验（与 load 同源）：未知档（含旧名 reference）拒绝写盘——
+    不出现「能写进文件却读不回来」的值。"""
+    path = tmp_path / "simulator.yaml"
+    with pytest.raises(SimulatorError, match="render.optix.profile"):
+        save_render_optix_profile("ultra", path)
+    with pytest.raises(SimulatorError, match="render.optix.profile"):
+        save_render_optix_profile("reference", path)
+    assert not path.exists()  # 校验失败不落盘
+
+
+def test_optix_profiles_mirror_native_registry() -> None:
+    """跨包对拍（#961）：OPTIX_PROFILES 与 native 唯一事实源
+    simulator_optix.profiles.PROFILES 名集一致（含次序）——mount 表是无 optix
+    extra 环境的 schema 白名单镜像，两表静默漂移会使 load 放行 native 不认识的
+    档名。未装 optix extra 的环境跳过（镜像表自身合法性由本文件其余测试锁）。"""
+    simulator_optix = pytest.importorskip(
+        "simulator_optix", reason="跨包对拍需 optix extra wheel（未装环境跳过，见 tests/AGENTS.md）"
+    )
+    assert OPTIX_PROFILES == tuple(profile.name for profile in simulator_optix.profiles.PROFILES)
+    assert DEFAULT_OPTIX_PROFILE in OPTIX_PROFILES
 
 
 # ---------- 接线：面板帧预览分辨率（issue #642 / #752） ----------

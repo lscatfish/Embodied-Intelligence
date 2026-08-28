@@ -81,7 +81,7 @@ class OptixRenderer(SceneRenderer):
 
     @property
     def profile_name(self) -> str:
-        """命名渲染档 id（performance/balanced/quality/reference）。"""
+        """命名渲染档 id（performance/balanced/quality/full_resolution）。"""
         return self._profile_name
 
     def prepare(self, snapshot: RenderSnapshot) -> None:
