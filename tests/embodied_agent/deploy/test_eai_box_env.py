@@ -24,9 +24,7 @@ def _client(tmp_path):
     )
     gui = GuiServer(config)
     app = FastAPI()
-    app.include_router(
-        create_router(gui, config, camera_model_store=CameraModelStore(tmp_path / "camera_model.json"))
-    )
+    app.include_router(create_router(gui, config, camera_model_store=CameraModelStore(tmp_path / "camera_model.json")))
     return TestClient(app)
 
 
