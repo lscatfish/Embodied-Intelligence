@@ -106,6 +106,57 @@ def test_capture_payload_as_evaluate_args_serializes_fields() -> None:
     assert args["pt_samples"] is None
 
 
+def test_capture_payload_card_texture_refs_serialize_with_slot_order() -> None:
+    """card_texture_refs 序列化（#960）：从 snapshot.card_textures 生成、按 slot 升序、
+    键名稳定（slot_index/width/height/fingerprint）；载荷不内嵌 RGB bytes——像素
+    只经 renderer 的 texture_updates 增量通道下发。"""
+    import cv2
+    import numpy as np
+
+    world = default_world()
+    ok, buffer = cv2.imencode(".png", np.full((16, 12, 3), 60, dtype=np.uint8))
+    assert ok
+    world.set_card_image(2, buffer.tobytes())
+    snapshot = make_render_state().snapshot(world, VirtualCamera())
+    payload = CapturePayload.from_snapshot(snapshot, engine=None, pt_samples=None)
+
+    # refs 与快照 card_textures 一一对应（slot 升序）
+    assert [ref.slot_index for ref in payload.card_texture_refs] == [1, 2]
+    ref1, ref2 = payload.card_texture_refs
+    texture2 = next(t for t in snapshot.card_textures if t.slot_index == 2)
+    assert (ref2.width, ref2.height, ref2.fingerprint) == (texture2.width, texture2.height, texture2.fingerprint)
+    assert ref1.width == 240  # 槽 1 无图 → Python 占位卡
+
+    # 序列化键名稳定、不携带像素本体
+    serialized = payload.as_evaluate_args()["card_texture_refs"]
+    assert [item["slot_index"] for item in serialized] == [1, 2]
+    for item in serialized:
+        assert set(item) == {"slot_index", "width", "height", "fingerprint"}
+        assert "rgb8" not in item and "rgb_b64" not in item
+    flat = repr(payload.as_evaluate_args())
+    assert "rgb_b64" not in flat and texture2.rgb8[:16].hex() not in flat
+
+
+def test_card_texture_update_serialization_flattens_ref() -> None:
+    """CardTextureUpdate（renderer→浏览器增量通道）：序列化展平 ref 字段 + base64 RGB，
+    不进 CapturePayload/as_evaluate_args（每帧载荷只带 refs，#960）。"""
+    import base64
+
+    from simulator.render.webgl.protocol import CardTextureRef, CardTextureUpdate
+
+    update = CardTextureUpdate(
+        ref=CardTextureRef(slot_index=1, width=2, height=1, fingerprint="abc"),
+        rgb_b64=base64.b64encode(b"\x01\x02\x03\x04\x05\x06").decode("ascii"),
+    )
+    assert update.as_dict() == {
+        "slot_index": 1,
+        "width": 2,
+        "height": 1,
+        "fingerprint": "abc",
+        "rgb_b64": update.rgb_b64,
+    }
+
+
 def test_snapshot_camera_frame_eye_uvw_consistent() -> None:
     """CameraFrame 的 eye/u/v/w 与 view_matrix 一致（native 光线生成所需，PR-C 消费）。"""
     world = default_world()

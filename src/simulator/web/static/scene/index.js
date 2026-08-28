@@ -18,7 +18,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BACKGROUND_COLOR, buildEntities } from "./entities.js";
-import { refreshCardTexture } from "./card_texture.js";
+import { applyCachedCardTextures } from "./card_texture.js";
 import { projectionMatrixFromIntrinsics } from "./camera_math.js";
 import { createDistortionPass, isZeroDistortion } from "./distortion.js";
 import { applyLighting, applyWristLight, attachWristLight, createLights } from "./lights.js";
@@ -182,7 +182,9 @@ export function applyView(scene, view) {
  * 取 camera_math.js 常量（render/camera.py NEAR_PLANE_M 对齐）。
  *
  * @param {ReturnType<typeof createScene>} scene
- * @param {object} payload CapturePayload（view/width/height/fx/fy/cx/cy/view_matrix）
+ * @param {object} payload CapturePayload（view/width/height/fx/fy/cx/cy/view_matrix/
+ *   card_texture_refs——任务卡纹理须已由 window.__capture 的 applyCardTextureUpdates
+ *   同步入页面缓存，本函数经 applyCachedCardTextures 消费缓存，#960）
  * @returns {Promise<Blob>} image/jpeg（quality 0.95）
  */
 export async function renderCapture(scene, payload) {
@@ -215,6 +217,12 @@ export async function renderCapture(scene, payload) {
   scene.wristLight = payload.wrist;
   applyView(scene, payload.view);
 
+  // 任务卡纹理（#960：内容只来自快照纹理链）：纹理增量已由 window.__capture 的
+  // applyCardTextureUpdates 原子同步进页面缓存——这里把缓存纹理挂上卡网格（首帧
+  // 实体刚建，后续帧幂等零动作）；refs 校验失败即抛错（不渲染旧卡面）。光栅/
+  // 路径追踪分支共用同一 mesh material map
+  applyCachedCardTextures(scene.entities.cardMeshes, payload.card_texture_refs);
+
   // 光照（#923：载荷恒带完整定义，幂等全量应用）：环境光层 = active 预设 + 阴影
   // 贴图参数（applyLighting）；腕部光层开关 = payload.wrist_light（DO_00 协议为
   // 源，真值 world.toolhead.light_on），须在 applyView 之后（首帧才挂上相机盒）
@@ -225,11 +233,6 @@ export async function renderCapture(scene, payload) {
   // 无运行时 fetch）；坏通道（归属错配等防御性拒绝）抛错（不静默回落）。
   // 须在 applyView 之后——实体首帧才构建
   if (payload.materials) await applyMaterials(scene.entities, payload.materials, THREE);
-
-  // 任务卡贴图：出图页每次渲染前刷新（同源面板 API 最新上传图，失败回落占位卡）
-  for (const card of payload.view.task_cards) {
-    await refreshCardTexture(card.slot_index, scene.entities.cardMeshes[card.slot_index].mesh);
-  }
 
   // 统一出图链（拟真渲染）：场景 → 镜头收尾（暗角+颗粒，post/finish.js）→
   // （非零畸变时）GLSL 全屏 warp（scene/distortion.js，与 project_camera 同一

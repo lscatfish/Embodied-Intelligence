@@ -1,10 +1,14 @@
-"""WebGL 出图协议：Python↔JS 契约单一来源（issue #752；#923 改造）。
+"""WebGL 出图协议：Python↔JS 契约单一来源（issue #752；#923 改造；#960 任务卡纹理）。
 
 `CapturePayload` 是一次出图请求的数据契约——字段序列化即 `page.evaluate` 实参
-（浏览器端 `window.__capture(payload)` 直接消费，见 web/static/scene/index.js）。
-#923 起经 `CapturePayload.from_snapshot()` 从不可变 `RenderSnapshot` 组装：光照
-（active 预设完整定义 + 阴影/PT 参数）、腕部光参数与开关、材质完整档案、畸变
-系数全部直传——出图页 JS 不存任何渲染参数状态，幂等消费全量载荷。
+（浏览器端 `window.__capture({payload, texture_updates})` 直接消费，见
+web/static/capture.js）。#923 起经 `CapturePayload.from_snapshot()` 从不可变
+`RenderSnapshot` 组装：光照（active 预设完整定义 + 阴影/PT 参数）、腕部光参数与
+开关、材质完整档案、畸变系数全部直传——出图页 JS 不存任何渲染参数状态，幂等消费
+全量载荷。#960 起任务卡内容只以 `card_texture_refs`（槽位/尺寸/像素指纹）随载荷
+下发；RGB 像素经内部 `CardTextureUpdate`（ref + base64 RGB，只供 WebGLRenderer →
+HeadlessBrowser 资源同步，**不进** CapturePayload/as_evaluate_args 的常规字段）由
+renderer 增量推送——fingerprint 未变的槽零重复传输。
 
 投影数学单一来源保留在 render/camera.py（VirtualCamera/project_camera 含畸变
 语义；非零畸变经 #795 的 GLSL 后处理 pass 应用，GLSL 与 project_camera 同一数学
@@ -14,11 +18,42 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from simulator.render.snapshot import RenderSnapshot
+
+
+@dataclass(frozen=True)
+class CardTextureRef:
+    """任务卡纹理引用（轻量身份：槽位/尺寸/像素指纹，不含像素本体）。
+
+    序列化进 CapturePayload.card_texture_refs——出图页按指纹比对本地缓存，缓存
+    缺失或指纹不匹配必须抛错（不沿用旧卡面渲染，#960）。
+    """
+
+    slot_index: int
+    width: int
+    height: int
+    fingerprint: str
+
+
+@dataclass(frozen=True)
+class CardTextureUpdate:
+    """任务卡纹理增量（ref + base64 RGB8 字符串；renderer→浏览器资源同步专用）。
+
+    内部传输对象：只经 `HeadlessBrowser.capture(payload, updates)` 与
+    `window.__capture` 的 texture_updates 通道流转，不进 CapturePayload
+    （as_evaluate_args 不展开本类型——每帧载荷只带 refs，不重复携带像素）。
+    """
+
+    ref: CardTextureRef
+    rgb_b64: str
+
+    def as_dict(self) -> dict:
+        """序列化为 JS 消费结构（ref 字段展平 + base64 RGB）。"""
+        return {**asdict(self.ref), "rgb_b64": self.rgb_b64}
 
 
 @dataclass(frozen=True)
@@ -31,8 +66,9 @@ class CapturePayload:
     PT 参数（snake_case 键与 simulator.yaml lighting 节一致）；wrist 为腕部光
     参数定义、wrist_light 为开关（DO_00 协议为源）；materials 为 {surface:
     完整材质档案}（JS 不再运行时 fetch）；distortion 为镜头畸变五系数（None/全零
-    = 无畸变，出图页跳过畸变后处理 pass）。engine/pt_samples 为 WebGL 引擎模式
-    与路径追踪采样数。
+    = 无畸变，出图页跳过畸变后处理 pass）。card_texture_refs 为任务卡纹理引用
+    （按 slot 升序；像素本体经 texture_updates 增量通道下发，#960）。
+    engine/pt_samples 为 WebGL 引擎模式与路径追踪采样数。
     """
 
     view: dict  # WorldRenderSnapshot.as_view_dict()
@@ -49,6 +85,8 @@ class CapturePayload:
     materials: dict[str, dict]  # {surface: 完整材质档案 payload}
     # 镜头畸变五系数 (k1,k2,p1,p2,k3)，None/全零 = 无畸变（#795 shader 后处理）
     distortion: tuple[float, float, float, float, float] | None
+    # 任务卡纹理引用（slot 升序；只携带身份不携带像素，#960）
+    card_texture_refs: list[CardTextureRef] = field(default_factory=list)
     # 出图引擎模式：None/"raster" = 光栅直出；"pathtrace" = 路径追踪（scene/pathtrace/）
     engine: str | None = None
     # 路径追踪采样数（只随 engine="pathtrace" 消费，None 由 JS 取默认 16）
@@ -58,10 +96,15 @@ class CapturePayload:
     def from_snapshot(cls, snapshot: RenderSnapshot, engine: str | None, pt_samples: int | None) -> CapturePayload:
         """从不可变 RenderSnapshot 组装出图载荷（WebGLRenderer 不手工拆字段）。
 
-        光照/腕部光/材质/畸变全部来自快照（渲染参数唯一运行态 = RenderState，
-        本函数是 snapshot → payload 的唯一映射点）。
+        光照/腕部光/材质/畸变/任务卡纹理引用全部来自快照（渲染参数唯一运行态 =
+        RenderState，本函数是 snapshot → payload 的唯一映射点）。card_texture_refs
+        按 slot 升序生成（快照 card_textures 已由 RenderSnapshot 构造期保证升序
+        唯一），槽位重复视为契约破坏当场抛错。
         """
         camera = snapshot.camera
+        slots = [texture.slot_index for texture in snapshot.card_textures]
+        if len(set(slots)) != len(slots):
+            raise ValueError(f"card_textures 槽位重复: {slots}")
         return cls(
             view=snapshot.world.as_view_dict(),
             width=camera.width,
@@ -76,10 +119,24 @@ class CapturePayload:
             wrist_light=snapshot.wrist_light,
             materials={surface: profile.payload() for surface, profile in snapshot.materials.items()},
             distortion=snapshot.distortion,
+            card_texture_refs=[
+                CardTextureRef(
+                    slot_index=texture.slot_index,
+                    width=texture.width,
+                    height=texture.height,
+                    fingerprint=texture.fingerprint,
+                )
+                for texture in snapshot.card_textures
+            ],
             engine=engine,
             pt_samples=pt_samples,
         )
 
     def as_evaluate_args(self) -> dict:
-        """page.evaluate 实参：字段序列化即契约（asdict 展平 dataclass）。"""
+        """page.evaluate 实参：字段序列化即契约（asdict 展平 dataclass）。
+
+        card_texture_refs 里的 CardTextureRef 一并展平为 dict（JS 按字段名消费）；
+        像素本体（CardTextureUpdate）不在此通道——经 renderer 的 texture_updates
+        增量下发。
+        """
         return asdict(self)

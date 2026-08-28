@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import pytest
 from render.contract import RendererContract, assert_renderer_contract, make_contract_rig
-from render_testkit import start_panel_server, webgl_available
+from render_testkit import assert_card_quadrant_orientation, asymmetric_card_png, start_panel_server, webgl_available
 
 from simulator.render.camera import VirtualCamera
 from simulator.render.capture import CaptureService
@@ -79,10 +79,45 @@ def pt_renderer():
 @pytest.mark.asyncio
 async def test_pt_renderer_contract(pt_renderer) -> None:
     """共享渲染契约（pathtrace 引擎 + Neutral tone mapping）：形状/无副作用/六色/
-    双光源/材质/畸变六节（断言单一实现在 contract.py，WebGL 与 OptiX 同一合同）。"""
+    双光源/材质/畸变六节（断言单一实现者在 contract.py，WebGL 与 OptiX 同一合同）。"""
     import asyncio
 
     world, state, capture = pt_renderer
     await asyncio.to_thread(
         assert_renderer_contract, capture, RendererContract(world=world, state=state, label="webgl/pathtrace")
     )
+
+
+@pytest.mark.asyncio
+async def test_pt_card_texture_orientation(pt_renderer) -> None:
+    """任务卡纹理方向（#960 GPU 语义，pathtrace 引擎）：与 raster 测试共用同一
+    四象限不对称 fixture——PT 场景合并后材质贴图同样不镜像、不倒置（采样断言
+    单一实现者 render_testkit.assert_card_quadrant_orientation）。法兰挪到卡上方、
+    结束前恢复契约摆位（顺序无关）。"""
+    import asyncio
+
+    from robot_protocol.pose import RobotPose
+    from simulator.world.entities import CAMERA_DX_DEFAULT
+    from simulator.world.spring import FLANGE_DOWN_QUATERNION
+
+    world, _state, capture = pt_renderer
+    original_pose = world.toolhead.flange
+    try:
+        card = next(c for c in world.task_cards if c.slot_index == 1)
+        base_x, base_y = world.table_to_base(card.x, card.y)
+        world.move_flange(
+            RobotPose(
+                x=base_x - CAMERA_DX_DEFAULT,
+                y=base_y,
+                z=0.40,
+                qw=FLANGE_DOWN_QUATERNION[0],
+                qx=FLANGE_DOWN_QUATERNION[1],
+                qy=FLANGE_DOWN_QUATERNION[2],
+                qz=FLANGE_DOWN_QUATERNION[3],
+            )
+        )
+        world.set_card_image(1, asymmetric_card_png())
+        image = await asyncio.to_thread(capture.render)
+        assert_card_quadrant_orientation(image, world, slot_index=1, label="webgl/pathtrace/card")
+    finally:
+        world.move_flange(original_pose)

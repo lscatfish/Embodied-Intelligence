@@ -2,8 +2,12 @@
 // 加载，无 UI。暴露两个全局钩子供 WebGLRenderer 经 CDP 调用：
 //
 // - window.__ready：场景建完置 true（HeadlessBrowser.start 等待它，确认出图页就绪）；
-// - window.__capture(payload)：接收 CapturePayload（view + 相机内参 + view_matrix），
-//   renderCapture 离屏渲染一帧，返回 base64 JPEG 字符串（Python 侧解码为 bytes）。
+// - window.__capture({payload, texture_updates})：接收 CapturePayload（view + 相机
+//   内参 + view_matrix + card_texture_refs）与任务卡纹理增量（#960：base64 RGB8，
+//   fingerprint 未变的槽为空数组）——同一调用内先 applyCardTextureUpdates 把
+//   增量写入页面持久纹理缓存并全量校验 refs（缓存缺失/指纹不匹配 → throw，不
+//   沿用旧卡面渲染），再 renderCapture 离屏渲染一帧，返回 base64 JPEG 字符串
+//   （Python 侧解码为 bytes）。任务卡内容只来自快照纹理链，出图页零网络请求。
 //
 // 投影/视图矩阵全部由 payload 提供（JS 不含内参推导，issue #752）；近/远裁剪面
 // 取 scene/camera_math.js 常量。
@@ -16,6 +20,8 @@
 // pathtrace 不可用（软渲染一帧分钟级，属物理不可用而非可降级能力）——SwiftShader
 // 只进 raster。
 
+import * as THREE from "three";
+import { applyCardTextureUpdates } from "./scene/card_texture.js";
 import { createScene, renderCapture } from "./scene/index.js";
 
 window.__renderCapabilities = (() => {
@@ -54,7 +60,11 @@ const scene = createScene(document.getElementById("capture-container"), {
 window.__scene = scene;
 window.__ready = true;
 
-window.__capture = async (payload) => {
+window.__capture = async ({ payload, texture_updates }) => {
+  // #960：纹理增量先入页面持久缓存 + 全量校验 refs（失败即 throw，不渲染旧
+  // 卡面）；首帧实体未建（entities 为 null）时只更新缓存，renderCapture 在
+  // applyView 建实体后经 applyCachedCardTextures 补挂
+  applyCardTextureUpdates(scene.entities?.cardMeshes ?? null, texture_updates, payload.card_texture_refs, THREE);
   const blob = await renderCapture(scene, payload);
   return blobToBase64(blob);
 };
