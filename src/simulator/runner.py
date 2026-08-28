@@ -152,16 +152,21 @@ async def run_sim(
     # 渲染配置与共享渲染状态（#923/#925/ADR 0025）：RenderState 是环境光档/材质/畸变
     # 唯一运行态（CAPTURE 与面板预览两个出图链路共享）；render 节 backend 交给
     # select_capture_renderer 消费（webgl 严格 / optix 显式 / auto 分级降级）。
+    # 任务卡像素契约服务（#960）单实例同时注入 RenderState（渲染解码）与
+    # create_panel_app（上传校验）——两处共享同一缓存，不各建。
     render_config = load_render_config()
     lighting_config = load_lighting_config()
+    from simulator.render.card_texture import CardTextureService
     from simulator.render.materials import load_material_catalog
 
+    card_textures = CardTextureService()
     render_state = RenderState(
         lighting=lighting_config.definition,
         materials=load_material_catalog(),
         active_lighting=lighting_config.active,
         active_materials=load_materials(),
         distortion=load_camera_distortion(),
+        card_textures=card_textures,
     )
 
     # headless 出图页 URL 依赖面板端口 → page_url 懒求值回调（面板服务起来后
