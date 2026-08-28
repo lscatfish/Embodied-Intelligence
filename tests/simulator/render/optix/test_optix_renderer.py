@@ -32,6 +32,7 @@ class FakeNativeRenderer:
 
     update_textures 记录收到的纹理项（生产门面的指纹过滤之后）；failure_textures
     命中的纹理 id 抛错（模拟 CUDA 上传失败，锁"失败不提交指纹、下帧重发"）。
+    update_materials 记录收到的材质 payload（#959 SBT patch 链）。
     """
 
     last: "FakeNativeRenderer | None" = None
@@ -41,6 +42,7 @@ class FakeNativeRenderer:
         self.prepare_calls: list = []
         self.render_calls: list = []
         self.update_calls: list[list[tuple]] = []
+        self.update_materials_calls: list[list[tuple]] = []
         self.close_calls = 0
         self.failure_textures: set[str] = set()
         FakeNativeRenderer.last = self
@@ -54,6 +56,9 @@ class FakeNativeRenderer:
             if entry[0] in self.failure_textures:
                 raise RuntimeError(f"纹理 {entry[0]} 上传失败（fake CUDA 故障）")
         self.update_calls.append(entries)
+
+    def update_materials(self, materials) -> None:  # noqa: ANN001
+        self.update_materials_calls.append(list(materials))
 
     def render_frame(self, **kwargs):
         self.render_calls.append(kwargs)
@@ -161,8 +166,10 @@ class TestLifecycle:
         assert (decoded == 120).all()
 
 
-class TestMaterialReprepare:
-    def test_material_change_reprepares_scene(self, fake_native):
+class TestMaterialHotUpdate:
+    """材质档案切换走 SBT 增量 patch（#959）：不重建 GAS/IAS、不动纹理链。"""
+
+    def test_material_change_patches_sbt_without_reprepare(self, fake_native):
         from simulator.render.optix.renderer import OptixRenderer
 
         default = _snapshot()
@@ -171,10 +178,28 @@ class TestMaterialReprepare:
         renderer.prepare(default)
         renderer.render(default)
         assert len(fake_native.last.prepare_calls) == 1
-        renderer.render(switched)  # 面板切换材质 → 下一帧自动重建 SBT
-        assert len(fake_native.last.prepare_calls) == 2
-        materials = fake_native.last.prepare_calls[-1][1]
-        assert materials[0][0] == "table/white_paper"  # 新材质档案进 SBT
+        renderer.render(switched)  # 面板切换材质 → SBT patch（不重 prepare）
+        native = fake_native.last
+        assert len(native.prepare_calls) == 1
+        assert len(native.update_materials_calls) == 1
+        materials = native.update_materials_calls[0]
+        assert materials[0][0] == "table/white_paper"  # 新材质档案进 SBT（patch 载荷为全量目录）
+        assert materials[0][3:] == (0.0, 0.85, 0.0, 0.0)  # white_paper 的 PBR 四参数
+
+    def test_material_patch_keeps_texture_chain(self, fake_native):
+        """patch 路径不清纹理指纹表：切材质后卡纹理零重发（资源链独立）。"""
+        from simulator.render.optix.renderer import OptixRenderer
+
+        world = default_world(seed=42)
+        renderer = OptixRenderer("quality")
+        renderer.prepare(_snapshot_with_card(world, (200, 30, 30)))
+        renderer.render(_snapshot_with_card(world, (200, 30, 30)))
+        switched = make_render_state(active_materials={"table": "white_paper", "tray_board": "tray_default"})
+        renderer.render(switched.snapshot(world, VirtualCamera()))
+        native = fake_native.last
+        assert len(native.prepare_calls) == 1
+        assert len(native.update_materials_calls) == 1
+        assert len(native.update_calls) == 1  # 仅 prepare 时的首帧全量，无重发
 
     def test_lighting_change_does_not_reprepare(self, fake_native):
         from simulator.render.optix.renderer import OptixRenderer
@@ -183,6 +208,7 @@ class TestMaterialReprepare:
         renderer.prepare(_snapshot())
         renderer.render(_snapshot(lighting="dim"))  # 光照是逐帧参数
         assert len(fake_native.last.prepare_calls) == 1
+        assert not fake_native.last.update_materials_calls
         kwargs = fake_native.last.render_calls[-1]
         assert kwargs["environment_bottom"][0] < 0.3  # dim 档环境更暗（帧参数生效）
 
@@ -255,15 +281,16 @@ class TestCardTextureSync:
         assert [entry[0] for entry in native.update_calls[-1]] == ["card/2"]
 
     def test_reprepare_clears_fingerprints_and_resends_all(self, fake_native):
+        """显式 re-prepare（结构变化路径，#959 起材质切换已走 patch 不再触发）：
+        指纹表清空 → 全量重发（纹理资源已被释放）。"""
         from simulator.render.optix.renderer import OptixRenderer
 
         world = default_world(seed=42)
         renderer = OptixRenderer("quality")
         renderer.prepare(_snapshot_with_card(world, (200, 30, 30)))
         renderer.render(make_render_state().snapshot(world, VirtualCamera()))
-        # 材质档切换触发 re-prepare → 指纹表清空 → 全量重发（纹理资源已被释放）
-        switched = make_render_state(active_materials={"table": "white_paper", "tray_board": "tray_default"})
-        renderer.render(switched.snapshot(world, VirtualCamera()))
+        renderer.prepare(_snapshot_with_card(world, (200, 30, 30)))
+        renderer.render(make_render_state().snapshot(world, VirtualCamera()))
         native = fake_native.last
         assert len(native.prepare_calls) == 2
         assert sorted(entry[0] for entry in native.update_calls[-1]) == ["card/1", "card/2"]

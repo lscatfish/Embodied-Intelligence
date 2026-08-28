@@ -34,10 +34,12 @@ snapshot.lighting.pathtrace——与 WebGL PT 引擎同一套物理映射系数�
 色彩空间：材质/光色十六进制一律按 sRGB 解析转线性（three.js THREE.Color 同
 口径；native 消费线性值）。方块六色表与 JS `scene/entities.js` 的 COLOR_RGB
 单一源对齐（tests/simulator/render/optix/test_params.py 锁两表一致，防跨语言
-漂移）。OptiX native 着色 = Lambertian 漫反射 × 可选 UV 纹理采样（#955：任务
-卡 sRGB 纹理经 `texture_descs_from_snapshot` 增量同步，device 侧唯一
-srgb_to_linear 转线性后与 diffuse 相乘）；材质档案的 metalness/roughness/
-clearcoat/纹理族不进 native（steel/paper 纹理与 PBR 光泽归 #947 后续票）；
+漂移）。OptiX native 着色 = glTF metallic-roughness PBR（#959：table/tray_board
+两 surface 的 metalness/roughness/clearcoat/clearcoat_roughness 经
+`_surface_material` 标量直传 native，其余固定色/六色材质走 Lambertian 精确
+退化组）× 可选 UV 纹理采样（#955：任务卡 sRGB 纹理经 `texture_descs_from_snapshot`
+增量同步，device 侧唯一 srgb_to_linear 转线性后与 diffuse 相乘）；材质档案的
+程序纹理族不进 native（steel/paper 纹理归 #956）；
 RenderSnapshot.distortion 不进 native 光线生成（针孔模型），由
 optix/renderer.py 在 adapter 侧按 OpenCV 惯例逆变换后处理（#926）。
 """
@@ -259,14 +261,21 @@ def _quat_align_z(axis: tuple[float, float, float]) -> tuple[float, float, float
 # ---------- 静态场景（网格 + 材质目录；不随帧改变） ----------
 
 
-def _table_material_id(snapshot: RenderSnapshot) -> str:
-    profile = snapshot.materials["table"]
-    return f"table/{profile.name}"
+def _surface_material(snapshot: RenderSnapshot, surface: str) -> MaterialDesc:
+    """激活表面材质档案 → MaterialDesc（#959：glTF PBR 四参数标量直传，无色彩空间）。
 
-
-def _tray_material_id(snapshot: RenderSnapshot) -> str:
-    profile = snapshot.materials["tray_board"]
-    return f"tray_board/{profile.name}"
+    baseColor 走 sRGB→线性；metalness/roughness/clearcoat/clearcoat_roughness 是
+    [0,1] 物理参数（MaterialProfile 已校验），native 侧原值消费。
+    """
+    profile = snapshot.materials[surface]
+    return MaterialDesc(
+        f"{surface}/{profile.name}",
+        _linear_rgb(profile.base_color),
+        metalness=profile.metalness,
+        roughness=profile.roughness,
+        clearcoat=profile.clearcoat,
+        clearcoat_roughness=profile.clearcoat_roughness,
+    )
 
 
 def static_scene_desc_from_snapshot(snapshot: RenderSnapshot) -> StaticSceneDesc:
@@ -274,14 +283,15 @@ def static_scene_desc_from_snapshot(snapshot: RenderSnapshot) -> StaticSceneDesc
 
     网格固定为三个单位基元（立方体/面片/棱柱），实体几何尺寸全部经实例变换
     缩放实现（与 JS buildEntities 同构——尺寸单一源 = snapshot.geometry）。
-    材质目录 = 激活表面材质（table/tray_board 两 surface，档案 baseColor 走
-    sRGB→线性）+ 六色贴纸 + 固定色（方块侧面/工具头三件）；任务卡按实际槽位
-    拆为 card/&lt;slot&gt; 独立材质（白 diffuse × 纹理，#955——卡面内容全量走
-    CardTextureSnapshot 纹理，无图卡也是占位纹理，不再有纯色卡）。
+    材质目录 = 激活表面材质（table/tray_board 两 surface：档案 baseColor 走
+    sRGB→线性 + PBR 四参数，#959）+ 六色贴纸 + 固定色（方块侧面/工具头三件，
+    全部取 Lambertian 精确退化组 m=0/r=1/cc=0——#948 防线：直照路径与 PBR 前
+    逐值一致）；任务卡按实际槽位拆为 card/<slot> 独立材质（白 diffuse × 纹理，
+    #955——卡面内容全量走 CardTextureSnapshot 纹理，无图卡也是占位纹理）。
     """
     materials = [
-        MaterialDesc(_table_material_id(snapshot), _linear_rgb(snapshot.materials["table"].base_color)),
-        MaterialDesc(_tray_material_id(snapshot), _linear_rgb(snapshot.materials["tray_board"].base_color)),
+        _surface_material(snapshot, "table"),
+        _surface_material(snapshot, "tray_board"),
         *(MaterialDesc(f"block/{color}", _linear_rgb(value)) for color, value in _BLOCK_FACE_SRGB.items()),
         MaterialDesc("block_side", _linear_rgb(_BLOCK_SIDE_SRGB)),
         # 任务卡材质：白 diffuse 与 sRGB 纹理相乘 = 原样卡面；texture_id 与
@@ -414,8 +424,8 @@ def frame_desc_from_snapshot(snapshot: RenderSnapshot) -> FrameDesc:
     geometry = world.geometry
     camera = snapshot.camera
     preset = snapshot.lighting.presets[snapshot.active_lighting]
-    table_material = _table_material_id(snapshot)
-    tray_material = _tray_material_id(snapshot)
+    table_material = f"table/{snapshot.materials['table'].name}"
+    tray_material = f"tray_board/{snapshot.materials['tray_board'].name}"
 
     instances: list[InstanceDesc] = [
         # 台面：工作台位姿（基系 x/y/yaw），单位面片缩放到 2×table_half_extent

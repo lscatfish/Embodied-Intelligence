@@ -139,6 +139,44 @@ class TestStaticScene:
         assert r == pytest.approx(1.0, abs=0.01)  # 0xff → 1.0
         assert g < 0.05 and b == pytest.approx(0.0, abs=0.01)  # 0x2a → ~0.014 线性
 
+    def test_surface_materials_carry_profile_pbr_params(self, snapshot):
+        """table/tray_board 材质直传档案 PBR 四参数（#959：painted_steel 档案值逐项锁定）。"""
+        scene = static_scene_desc_from_snapshot(snapshot)
+        table = next(material for material in scene.materials if material.id == "table/painted_steel")
+        assert (table.metalness, table.roughness, table.clearcoat, table.clearcoat_roughness) == (0.2, 0.5, 0.6, 0.2)
+        tray = next(material for material in scene.materials if material.id == "tray_board/tray_default")
+        assert (tray.metalness, tray.roughness, tray.clearcoat, tray.clearcoat_roughness) == (0.0, 0.85, 0.0, 0.0)
+
+    def test_fixed_materials_use_lambertian_degenerate_params(self, snapshot):
+        """六色/固定色/卡材质全部走 Lambertian 精确退化组（m=0/r=1/cc=0，#948 防线）。"""
+        scene = static_scene_desc_from_snapshot(snapshot)
+        surfaces = {"table/painted_steel", "tray_board/tray_default"}
+        fixed = [material for material in scene.materials if material.id not in surfaces]
+        assert fixed, "固定色材质清单为空（场景结构变化，本测试需同步）"
+        for material in fixed:
+            assert (material.metalness, material.roughness, material.clearcoat, material.clearcoat_roughness) == (
+                0.0,
+                1.0,
+                0.0,
+                0.0,
+            ), f"{material.id} 未取 Lambertian 退化组"
+
+    def test_material_switch_changes_params_not_structure(self):
+        """切 white_paper：目录数量/纹理绑定不变（patch 兼容），仅参数与 id 变化。"""
+        from simulator_optix import materials_patchable
+
+        world = default_world(seed=42)
+        default = static_scene_desc_from_snapshot(make_render_state().snapshot(world, VirtualCamera()))
+        switched = static_scene_desc_from_snapshot(
+            make_render_state(active_materials={"table": "white_paper", "tray_board": "tray_default"}).snapshot(
+                world, VirtualCamera()
+            )
+        )
+        assert materials_patchable(default, switched) is None
+        table = switched.materials[0]
+        assert table.id == "table/white_paper"
+        assert (table.metalness, table.roughness) == (0.0, 0.85)
+
 
 class TestFrameInstances:
     def test_instance_inventory(self, snapshot):
