@@ -14,8 +14,8 @@ CAPTURE（全分辨率）与面板预览（低分辨率）两个 `CaptureService
 组装 → renderer 出图）共享同一状态与世界。面板预览恒 WebGL raster；CAPTURE 后端经
 `select_capture_renderer`（render/selection.py）启动期选择：backend=webgl 严格用
 `render.webgl.engine` 指定引擎、backend=optix 显式启用（`render.optix.profile` 选档）、
-backend=auto 沿 OptiX → WebGL pathtrace → raster 分级降级（缺省仍为 webgl，真实
-任务一三连读卡闸通过后切 auto，#961）。选择返回冻结 `RendererSelection`（真后端
+backend=auto 沿 OptiX → WebGL pathtrace → raster 分级降级（缺省即 auto，#961
+最终 commit 起）。选择返回冻结 `RendererSelection`（真后端
 身份 + OptiX 档位）——`OptixProfileService`（render/optix/profile_service.py，
 #961）经 provider 回调晚读它，供面板「OptiX 渲染档」控制区运行时切档（backend
 非 optix 时恒 unavailable）；注入替身路径无选择结果，面板档位控件同样 unavailable。

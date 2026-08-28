@@ -146,3 +146,24 @@ Spec 轴三条已知偏离复核全部认可（provider 晚绑 / backend 保持 
   闸结果后追加该 commit（同 PR 或后续 PR）。
 - 面板 OptiX 档位控件的人眼过一遍（切换即时性/禁用态文案）随人工业务闸同场
   检查。
+
+## 最终 commit：缺省 backend 切 auto（追加）
+
+PR #973 合入 sim 后追加：`DEFAULT_RENDER_BACKEND = "auto"` + simulator.yaml
+`backend: auto` + 缺省断言/文档四处同步（test_mount_config / runner docstring /
+src/simulator/AGENTS.md×4 / ADR 0025 状态行）。
+
+**时序说明**：票面原定「真实任务一三连读卡人工闸通过后才切」；owner 指示先切、
+人工闸后补（「你先完成，我之后再来测试」）——已按指示执行并在注释/ADR/本日志
+如实记录；若三连任一失败，回滚本 commit（恢复 webgl 缺省）。
+
+**人工闸准备过程中的环境问题**：worktree venv 曾装着旧构建 dev28（无 #955
+TextureDesc，`uv run embodied-sim` backend=optix 时 ImportError）——旧包来自
+早期带 optix extra 的源码路径构建，此后日常标准 sync（不带 optix）从不更新它；
+已 `uv pip install` dev47 wheel 修复。native 源码变化后需重跑
+`vsdev uv sync --extra optix --extra speech --extra dev --extra vision --extra webgl`
+或直接装新 wheel。
+
+**人工闸执行清单（后补）**：backend=optix（现缺省 auto 即首推 OptiX）+
+full_resolution，真实任务一 `move_to_scene_observation → capture_task_card →
+analyze_scene` 三连；三次均命中卡片关键事实 = 通过；任一失败回滚本 commit。

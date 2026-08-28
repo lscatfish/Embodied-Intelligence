@@ -104,10 +104,10 @@ render:
   # CAPTURE 渲染后端（#923/#925 / ADR 0025）：webgl = 严格 WebGL（engine 指定
   # 引擎，不可用启动即报错）；optix = 显式启用 OptiX（需 optix extra + sm_120
   # GPU，不可用即报错不降级）；auto = OptiX → WebGL pathtrace → raster 分级
-  # 降级（探测到可用档为止）。缺省/示例仍为 webgl——#926 双闸对拍：契约/红线
-  # 三档全过，人工拟真闸因 OptiX 缺任务卡内容与纹理（#947）不过，auto 切换
-  # 阻塞，三闸齐过后再切；运行期无切换通道，改后重启生效
-  backend: webgl
+  # 降级（探测到可用档为止）。#961 最终 commit 起缺省即 auto（#960/#955/#961
+  # 全落地、四档统一性能闸全绿，真实任务一三连读卡人工闸后补）；运行期无
+  # 切换通道，改后重启生效
+  backend: auto
   # WebGL 后端内部配置：engine 是引擎模式（pathtrace 路径追踪 = 面积光连续软
   # 阴影 + IBL 环境光 + 蒙特卡洛累积 + 降噪；raster 光栅直出 ~50ms/帧，无 GPU
   # 环境/调试快路径——auto 降级链末档含 SwiftShader 软件渲染）。面板预览恒为
