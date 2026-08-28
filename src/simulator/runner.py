@@ -206,13 +206,15 @@ async def run_sim(
         uvicorn.Config(
             # 同一执行器实例注入面板（issue #457）；同一 LayoutStore 实例注入（issue #507）；
             # 同一 RenderState 注入（#923：面板渲染路由与两个出图链路共享唯一运行态）；
-            # 预览专用低分辨率出图服务（issue #642），CAPTURE 服务不进面板
+            # 同一 CardTextureService 实例注入（#960：上传校验与渲染解码共享缓存，
+            # 不能各建）；预览专用低分辨率出图服务（issue #642），CAPTURE 服务不进面板
             create_panel_app(
                 world,
                 preview_service,
                 executor=executor,
                 layout_store=layout_store,
                 render_state=render_state,
+                card_textures=card_textures,
             ),
             host=host,
             port=panel_port,

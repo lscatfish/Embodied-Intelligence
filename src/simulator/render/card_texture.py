@@ -79,6 +79,11 @@ class CardTextureService:
         # 同图不同槽各自持条目（指纹不含 slot，但不跨槽复用值对象）
         self._cache: OrderedDict[tuple[int, str], CardTextureSnapshot] = OrderedDict()
         self._cache_limit = cache_limit
+        # 同槽上次输入记忆 {slot: (encoded, digest)}：world 冻结 bytes 引用稳定
+        # （set_card_image 原子替换 + 快照冻结引用），同一 bytes 对象连续帧直接
+        # 复用 digest 跳过全量 sha256——编码大图时逐帧哈希是缓存命中路径的主要
+        # 开销（评审 M3 快速路径；记忆条目最多槽数条，旧 bytes 引用替换时释放）
+        self._last_inputs: dict[int, tuple[bytes, str]] = {}
 
     def resolve(self, slot_index: int, encoded: bytes | None) -> CardTextureSnapshot:
         """原始编码字节 → 规范化纹理快照（渲染链路消费）。
@@ -105,7 +110,18 @@ class CardTextureService:
 
     def _normalize(self, slot_index: int, encoded: bytes) -> CardTextureSnapshot:
         """解码 + 规范化为 RGB8（validate_upload/resolve 唯一共用路径）。"""
-        key = (slot_index, hashlib.sha256(encoded).hexdigest())
+        # 快速路径（M3）：同槽上次输入为同一 bytes 对象 → 复用记忆 digest，跳过
+        # 全量 sha256（锁外哈希，锁只护记忆读写；竞态最坏重复算一次 digest，值
+        # 语义确定不受影响）
+        with self._lock:
+            last = self._last_inputs.get(slot_index)
+        if last is not None and last[0] is encoded:
+            key = (slot_index, last[1])
+        else:
+            digest = hashlib.sha256(encoded).hexdigest()
+            with self._lock:
+                self._last_inputs[slot_index] = (encoded, digest)
+            key = (slot_index, digest)
         with self._lock:
             cached = self._cache.get(key)
         if cached is not None:

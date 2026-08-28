@@ -143,6 +143,17 @@ def test_cache_does_not_return_mutable_ndarray() -> None:
         first.rgb8[:3] = b"\x00\x00\x00"  # type: ignore[index]
 
 
+def test_cache_hits_across_distinct_but_equal_bytes_objects() -> None:
+    """快速路径不破坏内容语义（评审 M3 防回归）：同槽「同一 bytes 对象」走引用
+    相等快速路径、「内容相同的新 bytes 对象」走 sha256 路径——两者都命中缓存
+    返回同一值对象（引用比较只是加速，不是身份判断）。"""
+    service = CardTextureService()
+    image = np.full((4, 4, 3), (11, 22, 33), dtype=np.uint8)
+    first = service.resolve(1, _encode_png(image))
+    distinct = _encode_png(image)  # 新 bytes 对象、内容相同（非同一引用）
+    assert service.resolve(1, distinct) is first
+
+
 def test_resolution_does_not_mutate_slot_for_same_image_other_slot() -> None:
     """缓存键含槽位：同图不同槽各自返回正确 slot_index 的值对象。"""
     service = CardTextureService()

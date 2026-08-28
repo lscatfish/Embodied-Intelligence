@@ -253,6 +253,32 @@ def uniform_card_png(rgb: tuple[int, int, int], size: int = 64) -> bytes:
     return buffer.tobytes()
 
 
+def hover_over_card(world: SimWorld, slot_index: int, z: float = 0.40) -> None:
+    """把法兰悬停到任务卡正上方（x 预偏 −CAMERA_DX_DEFAULT，光心对准卡心）。
+
+    方向/换图 GPU 测试的共享摆位（raster 与 pathtrace 同一装配，评审 M6 收敛）：
+    契约 fixture 的相机在六方块条带上方，任务卡（局部 ±0.16 y）不在其视野内——
+    先把工具头挪过去（move_flange 同步沉降，卡为非物理实体不受影响）。
+    """
+    from robot_protocol.pose import RobotPose
+    from simulator.world.entities import CAMERA_DX_DEFAULT
+    from simulator.world.spring import FLANGE_DOWN_QUATERNION
+
+    card = next(c for c in world.task_cards if c.slot_index == slot_index)
+    base_x, base_y = world.table_to_base(card.x, card.y)
+    world.move_flange(
+        RobotPose(
+            x=base_x - CAMERA_DX_DEFAULT,
+            y=base_y,
+            z=z,
+            qw=FLANGE_DOWN_QUATERNION[0],
+            qx=FLANGE_DOWN_QUATERNION[1],
+            qy=FLANGE_DOWN_QUATERNION[2],
+            qz=FLANGE_DOWN_QUATERNION[3],
+        )
+    )
+
+
 def card_quadrant_pixels(world: SimWorld, slot_index: int) -> dict[str, tuple[float, float]]:
     """卡四象限中心的投影像素（公开 oracle：VirtualCamera.project；含卡 yaw）。
 

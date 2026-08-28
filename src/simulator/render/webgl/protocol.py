@@ -98,13 +98,10 @@ class CapturePayload:
 
         光照/腕部光/材质/畸变/任务卡纹理引用全部来自快照（渲染参数唯一运行态 =
         RenderState，本函数是 snapshot → payload 的唯一映射点）。card_texture_refs
-        按 slot 升序生成（快照 card_textures 已由 RenderSnapshot 构造期保证升序
-        唯一），槽位重复视为契约破坏当场抛错。
+        的升序/槽位唯一契约由 RenderSnapshot 构造期（__post_init__）在源头锁定，
+        本函数不重复校验（评审 M2：单一实现）。
         """
         camera = snapshot.camera
-        slots = [texture.slot_index for texture in snapshot.card_textures]
-        if len(set(slots)) != len(slots):
-            raise ValueError(f"card_textures 槽位重复: {slots}")
         return cls(
             view=snapshot.world.as_view_dict(),
             width=camera.width,

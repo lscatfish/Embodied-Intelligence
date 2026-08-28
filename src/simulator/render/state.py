@@ -125,6 +125,16 @@ class RenderState:
         self._active_materials: dict[str, str] = frozen
         self._distortion = validate_distortion(distortion)
 
+    @property
+    def card_textures(self) -> CardTextureService:
+        """注入的任务卡像素契约服务（只读；#960）。
+
+        供组合根装配接线核对「RenderState 与 panel app 持同一实例」（上传校验与
+        渲染解码共享缓存），测试据此锁装配不回归（MotionExecutor.busy 同款只读
+        属性先例）。
+        """
+        return self._card_textures
+
     def view(self) -> RenderStateView:
         """当前运行态冻结只读视图（面板 GET/回显的唯一读点）。"""
         with self._lock:

@@ -19,6 +19,8 @@ from render.contract import RendererContract, assert_renderer_contract, make_con
 from render_testkit import (
     assert_card_quadrant_orientation,
     asymmetric_card_png,
+    card_quadrant_pixels,
+    hover_over_card,
     make_render_state,
     start_panel_server,
     start_panel_server_thread,
@@ -31,9 +33,7 @@ from render_testkit import (
 from simulator.render.camera import VirtualCamera
 from simulator.render.capture import CaptureService
 from simulator.render.webgl.renderer import WebGLRenderer
-from simulator.world.entities import CAMERA_DX_DEFAULT
 from simulator.world.layout import default_world
-from simulator.world.spring import FLANGE_DOWN_QUATERNION
 
 pytestmark = [
     pytest.mark.skipif(
@@ -118,29 +118,6 @@ async def test_panel_preview_render_shape() -> None:
         await stop_panel_server(panel_task, panel_server)
 
 
-def hover_over_card(world, slot_index: int, z: float = 0.40) -> None:
-    """把法兰悬停到任务卡正上方（x 预偏 −CAMERA_DX_DEFAULT，光心对准卡心）。
-
-    契约 fixture 的相机在六方块条带上方，任务卡（局部 ±0.16 y）不在其视野内——
-    方向/换图测试先把工具头挪过去（move_flange 同步沉降，卡为非物理实体不受影响）。
-    """
-    from robot_protocol.pose import RobotPose
-
-    card = next(c for c in world.task_cards if c.slot_index == slot_index)
-    base_x, base_y = world.table_to_base(card.x, card.y)
-    world.move_flange(
-        RobotPose(
-            x=base_x - CAMERA_DX_DEFAULT,
-            y=base_y,
-            z=z,
-            qw=FLANGE_DOWN_QUATERNION[0],
-            qx=FLANGE_DOWN_QUATERNION[1],
-            qy=FLANGE_DOWN_QUATERNION[2],
-            qz=FLANGE_DOWN_QUATERNION[3],
-        )
-    )
-
-
 @pytest.mark.asyncio
 async def test_card_texture_orientation_and_update_hits(webgl_renderer) -> None:
     """任务卡纹理方向 + 换图命中（#960 GPU 语义，raster）：四象限不对称卡经
@@ -178,8 +155,6 @@ async def test_card_texture_orientation_and_update_hits(webgl_renderer) -> None:
 
 def card_center_pixel(world, slot_index: int) -> tuple[float, float]:
     """卡中心投影像素（象限 oracle 四点均值 = 卡心；同一投影数学源）。"""
-    from render_testkit import card_quadrant_pixels
-
     quadrants = card_quadrant_pixels(world, slot_index)
     us = [u for u, _ in quadrants.values()]
     vs = [v for _, v in quadrants.values()]
