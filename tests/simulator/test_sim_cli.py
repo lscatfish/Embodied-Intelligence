@@ -27,6 +27,7 @@ from embodied_agent.robot.client import RobotClient
 from embodied_agent.vision.vm.client import VmClient
 from simulator.cli import main as sim_cli_main
 from simulator.config.mount import load_toolhead_mount
+from simulator.render.selection import RendererSelection
 from simulator.runner import SimEndpoints, run_sim
 from simulator.store.layout_store import LayoutStore
 from simulator.web.app import PANEL_DEFAULT_PORT
@@ -148,7 +149,7 @@ def test_run_sim_render_config_and_prepare_wiring(monkeypatch, tmp_path, wait_un
         select_calls.append((config, page_url, initial_snapshot))
         capture = SpyingRenderer(engine=config.webgl.engine, pt_samples=config.webgl.pt_samples)
         capture.prepare(initial_snapshot)
-        return capture
+        return RendererSelection("webgl", capture, None)
 
     monkeypatch.setattr(runner_module, "select_capture_renderer", fake_select)
 
@@ -217,7 +218,7 @@ def test_run_sim_lifecycle_panel_first_then_selection(monkeypatch, tmp_path, wai
         assert "/capture.html" in page_url()  # 面板未就绪时回调抛错——这里必须已可用
         renderer = OrderRenderer("capture")
         renderer.prepare(initial_snapshot)
-        return renderer
+        return RendererSelection("webgl", renderer, None)
 
     monkeypatch.setattr(runner_module, "select_capture_renderer", fake_select)
 
@@ -291,7 +292,11 @@ def test_run_sim_selection_failure_cleans_up_in_reverse(monkeypatch, tmp_path):
 
 def test_run_sim_explicit_optix_backend_wiring(monkeypatch, tmp_path, wait_until):
     """#925 显式启用：backend=optix + render.optix.profile → 选择吃配置，optix 工厂
-    收到命名档（真实 select_capture_renderer + 注入 probes/factories，工单注入面）。"""
+    收到命名档（真实 select_capture_renderer + 注入 probes/factories，工单注入面）；
+    #961 档位服务：选择结果（RendererSelection）经 provider 晚读——面板 GET 档位
+    状态 available=True 且 active=启动档。"""
+    import httpx
+
     import simulator.runner as runner_module
     from simulator.config.mount import RenderConfig
     from simulator.render.availability import Availability
@@ -345,6 +350,12 @@ def test_run_sim_explicit_optix_backend_wiring(monkeypatch, tmp_path, wait_until
             assert started, "backend=optix 装配未在超时内就绪"
             assert profiles == ["balanced"]  # render.optix.profile 传到 optix 工厂
             assert capture_prepare == [1]  # on_started 前 CAPTURE 已 prepare（ADR 0025）
+            # #961 档位服务接线：backend=optix → available + active=启动档
+            async with httpx.AsyncClient(trust_env=False) as http:
+                view = (await http.get(f"{started[0].panel_url}/api/render/optix-profile")).json()
+            assert view["available"] is True
+            assert view["active"] == "balanced"
+            assert view["profiles"] == ["performance", "balanced", "quality", "full_resolution"]
             # 显式后端接通视觉链路：CAPTURE 经 vision server 出图（替身渲染）
             from embodied_agent.vision.vm.client import VmClient as _Vm
 
@@ -352,6 +363,41 @@ def test_run_sim_explicit_optix_backend_wiring(monkeypatch, tmp_path, wait_until
             captured = await vm.capture_task_card()
             assert Path(captured).exists()
             await vm.close()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(_run())
+
+
+def test_run_sim_injected_renderer_keeps_profile_service_unavailable(tmp_path, wait_until):
+    """#961 注入替身路径：capture_renderer 直接注入 = 无选择结果——面板档位服务
+    恒 unavailable（select/按钮禁用语义的 GET 侧锁定；POST 409 由
+    test_panel_optix_profile.py 锁定），WebGL/替身路径不散落 None 分支。"""
+    import httpx
+
+    started: list[SimEndpoints] = []
+
+    async def _run() -> None:
+        task = asyncio.create_task(
+            _run_sim_with_fake_renderers(
+                host="127.0.0.1",
+                robot_port=0,
+                vision_port=0,
+                panel_port=0,
+                seed=42,
+                image_dir=tmp_path / "images",
+                layout_root=tmp_path / "layouts",
+                on_started=started.append,
+            )
+        )
+        try:
+            await wait_until(lambda: started, timeout=5.0)
+            async with httpx.AsyncClient(trust_env=False) as http:
+                view = (await http.get(f"{started[0].panel_url}/api/render/optix-profile")).json()
+            assert view["available"] is False
+            assert view["active"] is None
+            assert view["profiles"] == ["performance", "balanced", "quality", "full_resolution"]
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
