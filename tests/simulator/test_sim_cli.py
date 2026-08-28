@@ -139,7 +139,7 @@ def test_run_sim_render_config_and_prepare_wiring(monkeypatch, tmp_path, wait_un
     monkeypatch.setattr(
         runner_module,
         "load_render_config",
-        lambda: RenderConfig(webgl=WebGLRenderConfig(engine="pathtrace", pt_samples=8)),
+        lambda: RenderConfig(backend="webgl", webgl=WebGLRenderConfig(engine="pathtrace", pt_samples=8)),
     )
     # CAPTURE 后端选择替身：记录 (config, page_url, snapshot)，按配置返回已 prepare
     # 的替身 adapter（生产语义 = probe 后构造 + prepare，见 selection.py）
