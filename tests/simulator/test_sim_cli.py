@@ -343,7 +343,9 @@ def test_run_sim_explicit_optix_backend_wiring(monkeypatch, tmp_path, wait_until
                 seed=42,
                 image_dir=tmp_path / "images",
                 layout_root=tmp_path / "layouts",
-                panel_renderer=FakeJpegRenderer(width=768, height=512),  # CI 无 Edge：预览替身，本测试只锁 CAPTURE 侧接线
+                panel_renderer=FakeJpegRenderer(
+                    width=768, height=512
+                ),  # CI 无 Edge：预览替身，本测试只锁 CAPTURE 侧接线
                 on_started=started.append,
             )
         )

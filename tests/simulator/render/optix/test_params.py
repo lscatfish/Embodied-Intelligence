@@ -14,7 +14,10 @@ import pytest
 
 # 收集期守卫：params 顶部 import simulator_optix.desc（#955 纹理契约），未装 wheel
 # 的环境必须在模块级 import 之前跳过（skipif 守卫在 import 后不救收集期 ImportError）
-pytest.importorskip("simulator_optix", reason="params 转换测试需要 optix extra 的 desc 值对象（uv sync --extra optix；见 tests/AGENTS.md 登记）")
+pytest.importorskip(
+    "simulator_optix",
+    reason="params 转换测试需要 optix extra 的 desc 值对象（uv sync --extra optix；见 tests/AGENTS.md 登记）",
+)
 
 from render_testkit import make_render_state  # noqa: E402
 
