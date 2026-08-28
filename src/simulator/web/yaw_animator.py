@@ -99,14 +99,15 @@ class YawAnimator:
             for i in range(1, steps + 1):
                 if self._stop_event.is_set():
                     return False
-                if i > 1 and step_wall > 0:
-                    # 用事件等待代替 sleep：打断立即唤醒，不用等满一个步进
-                    try:
-                        await asyncio.wait_for(self._stop_event.wait(), timeout=step_wall)
-                    except TimeoutError:
-                        pass
-                    else:
-                        return False
+                # 每小步（含首步）先等 step_wall 再施加：总等待 = steps × step_wall = duration，
+                # 最短时长下限兑现为总墙钟合同（5°→0.15s）；用事件等待代替 sleep，打断
+                # 立即唤醒，不用等满一个步进
+                try:
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=step_wall)
+                except TimeoutError:
+                    pass
+                else:
+                    return False
                 # 逐小步增量施加（增量 = 目标角 × i/steps − 已施加之和，末步精确归位）
                 self._world.apply_yaw_delta(target, delta_deg * i / steps - delta_deg * (i - 1) / steps)
             # 结束后一次统一沉降（语义单一源在 world；任务卡非物理实体由其内部跳过）
