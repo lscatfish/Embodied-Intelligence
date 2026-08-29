@@ -1,0 +1,23 @@
+# tests/simulator/panel_js/ — 仿真 Web 面板/scene 前端纯逻辑 node 单测
+
+node 内置 test runner（无需 npm），仓库根运行 `node --test "tests/simulator/panel_js/*.test.mjs"`；被测对象为 `src/simulator/web/static/` 的 panel_logic.js 与 scene/ 模块。行为防护与 pytest 双轨：本目录锁前端纯逻辑，后端端点行为由 `tests/simulator/test_panel_*.py` 覆盖。依赖分层：多数文件零依赖纯逻辑；`lights`/`card_texture` import three，经 `three_vendor_loader.mjs` 注册 resolve 钩子映射 vendor（git 跟踪入库，fresh checkout 自带），vendor 缺失整体 skip（登记见 tests/AGENTS.md）。
+
+## 文件词典
+
+- `card_texture.test.mjs` — scene/card_texture.js 任务卡纹理缓存/校验（#960）：applyCardTextureUpdates 的 RGB8→RGBA8 展开（alpha=255、通道序保留、行序预翻转）、纹理挂 mesh（map 引用 + 材质底色让位）、同槽换图 dispose 旧纹理/缺 ref 错 fingerprint 显式抛错、applyCachedCardTextures 幂等/首帧只更新缓存；THREE 经依赖注入 fake（只伪造 DataTexture I/O），像素 fixture 手写小数组（Python 解码数学由 render/test_card_texture.py 锁，不重复断言）。
+- `distortion.test.mjs` — panel_logic.js 畸变纯逻辑（#795）：DISTORTION_PARAMS 五系数键序 = OpenCV 惯例（与 simulator.yaml camera 节 / project_camera / GLSL 后处理同序，每参数带注释）、distortionRequest 全量载荷组装、flattenDistortionResponse 回显铺平。
+- `lighting.test.mjs` — panel_logic.js 环境光档纯逻辑（#795 双光源模型）：LIGHTING_LABELS 三档文案、lightingOptions 选项映射（value = lights.js 预设键、缺 label 回落键名，面板不硬编码第二份预设清单）、lightingRequest 载荷；腕部光无下拉（DO_00 协议独占）不在本模块。
+- `lights.test.mjs` — scene/lights.js 双光源正交性（#795/#923）：环境档切换不动腕部层、腕部开关不动环境层、applyLighting 全量应用推入定义（预设 + 阴影贴图参数）、腕部光初始默认关/挂相机盒、pathtrace 显式灯顺序优先于随机 UUID（#948）；需 vendor 在场（skip 守卫）。
+- `materials.test.mjs` — scene/materials.js + panel_logic.js 材质映射与应用（#742/#752 PR-3/#923 完整档案 Python 推入）：SURFACES 两表面、materialFromProfile 参数直传（缺键防御性抛错）、applyMaterials 按 {surface: 完整档案} 换材质（归属错配/出图页声明纹理缺 binding 抛错、面板观察窗通道跳过纹理挂载 #990）、materialOptions/materialRequest 激活载荷。
+- `optix_profile.test.mjs` — panel_logic.js OptiX 档位纯逻辑（#961/ADR 0025 决策 8）：四档 label（full_resolution 固定「全分辨率」）、optixProfileOptions 选项映射、optixProfileRequest 载荷、flattenOptixProfileResponse 状态规整（非 OptiX 后端回显档位清单、畸变字段安全缺省不误判可用）。
+- `panel_arm.test.mjs` — panel_logic.js 机械臂控制与场景锁纯逻辑（issue #457）：jogStepFor 步长随轴类型（平移 mm/旋转 °）、jogRequest/gotoRequest 载荷（mm→米换算、与真机 GUI manualPose 口径一致）、canDrag 场景锁/工作台锁两级拖拽判定。
+- `panel_logic.test.mjs` — panel_logic.js 拖拽会话核心（issue #487 + #441/#443 回归）：抓取偏移 = 对象中心 − 按下点（中心不吸附鼠标、多次 move 不累计漂移、z 全程不置 0）、submitLocal 工作台 yaw 刚体变换（与 SimWorld.base_to_table 一致）、shouldApplyPoll 轮询冻结/epoch 作废、骑板判定（镜像后端 TRAY_RIDE_Z_TOL=5e-3、gripped 不算骑板）。
+- `panel_mount.test.mjs` — panel_logic.js 工具头调参纯逻辑（issue #469）：MOUNT_GROUPS camera 六参 + suction 四参（与 simulator.yaml/ADR 0018 同构，camera.rz 全角度合法 ±π #533）、mountRequest 平铺 values → 两节请求体、flattenMountResponse 回显铺平。
+- `panel_ux.test.mjs` — panel_logic.js 点选/钳制/吸盘纯逻辑（issue #503/#508）：clampToFence/dragHalfSize/clampDragPreview 前端钳制镜像（与服务端 SimWorld.clamp_point_to_fence 同语义，yaw≠0 经局部系换算）、selectionActions 按钮可用性矩阵、rotateYawRequest 载荷、shouldRunSuctionPump 泵态唯一真源。
+- `scene_math.test.mjs` — scene/camera_math.js 相机矩阵数学（issue #752）：投影矩阵按 fx/fy/cx/cy/近远面组装（针孔公式，JS 不含内参推导）、近远面 NDC z 映射（OpenGL 深度约定）、视锥体边由内参反推、主点方向投图像中心；Python 侧对防线为 render/webgl/test_protocol.py。
+- `textures.test.mjs` — scene/textures/ 纯逻辑（拟真渲染）：prng.js（mulberry32 同种子确定性、hash2i 坐标无关确定性、valueNoise/fbm 值域）与 tray_print.js 版式数学 trayRingLayout（槽位局部坐标与 applyView 槽色块同一变换、环矩形清单）；canvas 栅格化外观由人眼把关（#743 口径）。
+- `three_vendor_loader.mjs` — node ESM resolve 钩子：把 scene/lights.js 的裸导入 "three" 映射到 vendor 相对路径（浏览器侧同一映射由 index.html importmap 完成）；lights/card_texture 测试注册后动态 import；不判 vendor 存在性（skip 守卫在各测试文件自带）。
+- `tone_map.test.mjs` — scene/post/tone_map_math.js neutralToneMap 固定向量基准（#908/#923，three r170 NeutralToneMapping 同公式）：暗部直通/黑恒等/强光压缩去饱和/纯白 shoulder 曲线/固定输入输出向量组——改公式必须 GLSL 两处同改并更新本测试；OptiX/CUDA 镜像对拍基准；测试只锁向量不复刻公式。
+
+---
+写/改测试前先读 [`tests/AGENTS.md`](../../AGENTS.md) 核心纪律（分层模型/公开接口断言/testkit 复用）。
