@@ -223,7 +223,10 @@ class TestCardTextureSync:
         # prepare → update_textures → render_frame（预热帧在纹理就位后；门面校验兜底）
         assert len(native.prepare_calls) == 1
         assert len(native.update_calls) == 1  # 首帧全量两槽
-        assert sorted(entry[0] for entry in native.update_calls[0] if entry[0].startswith("card/")) == ["card/1", "card/2"]
+        assert sorted(entry[0] for entry in native.update_calls[0] if entry[0].startswith("card/")) == [
+            "card/1",
+            "card/2",
+        ]
         assert len(native.render_calls) == 1
 
     def test_same_fingerprint_zero_update(self, fake_native):
@@ -290,4 +293,7 @@ class TestCardTextureSync:
         renderer.render(make_render_state().snapshot(world, VirtualCamera()))
         native = fake_native.last
         assert len(native.prepare_calls) == 2
-        assert sorted(entry[0] for entry in native.update_calls[-1] if entry[0].startswith("card/")) == ["card/1", "card/2"]
+        assert sorted(entry[0] for entry in native.update_calls[-1] if entry[0].startswith("card/")) == [
+            "card/1",
+            "card/2",
+        ]
