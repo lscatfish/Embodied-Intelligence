@@ -59,7 +59,7 @@ git config core.hooksPath .githooks
 - **禁止在事件循环中调用阻塞 I/O**：socket/HTTP/子进程必须 `await`；同步 CPU 密集（如 TTS 合成）放 `run_in_executor`
 - **`hardware_refs/` 纪律**：旧版实现参考资料（仅本机存在，不入库），勿修改；其中 `aubo_dev/` 已 gitignore，禁止参考
 - **网络服务对标交换机**：与硬件通信优先有线网卡 IP；自动获取本机 IP 时选择顺序：有线（以太网/eth*）→ 无线（WLAN/wlan*），过滤虚拟/VPN/回环；用户可手动覆盖
-- **更改提交**：禁止一次提交所有变更；agent 功能基于 building、simulator 功能基于 sim 开新分支，PR 合入对应分支；PR 测试通过后关联 issue 全部链接 + 加 `completed` 标签（强制），issue 不关闭，合入 main 时关闭
+- **更改提交**：禁止一次提交所有变更；agent 功能基于 building、simulator 功能基于 sim 开新分支，PR 合入对应分支；PR 测试通过后关联 issue 全部链接 + 为关联 issue 加 `completed` 标签（强制），issue 关闭与否不强制，合入 main 后可关闭
 - **测试纪律**：分层模型（L0~L3，同一生产数学只锁一层）、断言只走公开接口（禁 `._` 私有）、测试与数据同生共死（数据集退役即删测试不留 skip）、共享替身收敛 testkit（fake 只伪造 I/O）；细则见 [tests/AGENTS.md](tests/AGENTS.md)「核心纪律」与 [常开指导 #689](https://github.com/lscatfish/Embodied-Intelligence/issues/689)。单测试目标 <5s（硬上限 220s，pyproject `timeout = 220`）；asyncio 服务端模拟避免无界 `reader.read()` + `wait_closed()`；脆弱测试可修但不得降低断言敏感度
 
 ## 安全规则（严格执行）
@@ -111,7 +111,7 @@ git config core.hooksPath .githooks
 
 Issues 追踪在 GitHub Issues（lscatfish/Embodied-Intelligence），用 `gh` CLI。详见 `docs/agents/issue-tracker.md`，标签体系见 `docs/agents/triage-labels.md`（needs-triage / needs-info / ready-for-agent / ready-for-human / wontfix）。
 
-- (强制)向`building`/`sim`开启pr时 → 关联 issue 全部链接 + 加 `completed`；issue 可以不关闭，合入 `main` 时关闭
+- (强制)向`building`/`sim`开启pr时 → 关联 issue 全部链接 + 为关联 issue 加 `completed`；issue 关闭与否不强制，合入 `main` 后可关闭
 - **建票即挂对应里程碑**，无对应的就不挂
 - 方案与决策必须落到 issue 评论（会话里达成共识不落档 = 未决）；扫描/方案/技术决策进子票，母票只回写一行结论
 - 常开票（`standing-guidance`）：body 即唯一状态源（直接编辑表格），评论只做一行通知；body 超一屏即拆子票/瘦身

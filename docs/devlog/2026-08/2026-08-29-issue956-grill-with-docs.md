@@ -14,7 +14,7 @@ Issue：[#956](https://github.com/lscatfish/Embodied-Intelligence/issues/956)（
 
 ## 交付物
 
-- 新增 ADR 0026，记录程序纹理规范资源、可插拔生成器、物理 UV 与跨后端边界。
+- 新增 ADR 0027，记录程序纹理规范资源、可插拔生成器、物理 UV 与跨后端边界。
 - 更新 `CONTEXT.md`，补充程序纹理族、纹理规范版本、物理尺度 UV、规范纹理资源和纹理生成器术语。
 
 ## 下一步
