@@ -23,6 +23,7 @@
 
 import * as THREE from "three";
 import { applyCardTextureUpdates } from "./scene/card_texture.js";
+import { applySurfaceTextureUpdates } from "./scene/surface_texture.js";
 import { createScene, renderCapture } from "./scene/index.js";
 
 window.__renderCapabilities = (() => {
@@ -65,7 +66,17 @@ window.__capture = async ({ payload, texture_updates }) => {
   // #960：纹理增量先入页面持久缓存 + 全量校验 refs（失败即 throw，不渲染旧
   // 卡面）；首帧实体未建（entities 为 null）时只更新缓存，renderCapture 在
   // applyView 建实体后经 applyCachedCardTextures 补挂
-  applyCardTextureUpdates(scene.entities?.cardMeshes ?? null, texture_updates, payload.card_texture_refs, THREE);
+  applyCardTextureUpdates(
+    scene.entities?.cardMeshes ?? null,
+    (texture_updates ?? []).filter((update) => update.rgb_b64 !== undefined),
+    payload.card_texture_refs,
+    THREE
+  );
+  applySurfaceTextureUpdates(
+    (texture_updates ?? []).filter((update) => update.bytes_b64 !== undefined),
+    payload.surface_texture_refs,
+    THREE
+  );
   const blob = await renderCapture(scene, payload);
   return blobToBase64(blob);
 };

@@ -144,15 +144,15 @@ class TestMaterialAndScene:
         with pytest.raises(ValueError, match="材质 id 重复"):
             StaticSceneDesc(meshes=(MeshDesc("cube", _TRIANGLE * 12),), materials=(material, material))
 
-    def test_rejects_duplicate_texture_bindings(self):
-        with pytest.raises(ValueError, match="texture_id 绑定重复"):
-            StaticSceneDesc(
-                meshes=(MeshDesc("quad", _TRIANGLE * 2),),
-                materials=(
-                    MaterialDesc("card/1", (1.0, 1.0, 1.0), texture_id="card/1"),
-                    MaterialDesc("card/2", (1.0, 1.0, 1.0), texture_id="card/1"),
-                ),
-            )
+    def test_allows_shared_texture_binding_across_material_records(self):
+        scene = StaticSceneDesc(
+            meshes=(MeshDesc("quad", _TRIANGLE * 2),),
+            materials=(
+                MaterialDesc("card/1", (1.0, 1.0, 1.0), texture_id="card/1"),
+                MaterialDesc("card/2", (1.0, 1.0, 1.0), texture_id="card/1"),
+            ),
+        )
+        assert scene.declared_texture_ids() == ("card/1",)
 
     def test_payloads_carry_texcoords_and_texture_binding(self):
         scene = StaticSceneDesc(
@@ -168,9 +168,34 @@ class TestMaterialAndScene:
             (0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0),
         )
         assert scene.material_payload() == (
-            ("card/1", (1.0, 1.0, 1.0), "card/1"),
-            ("plain", (0.5, 0.5, 0.5), ""),
+            ("card/1", (1.0, 1.0, 1.0), "card/1", "", "", 0.0, 1.0, 0.0, 0.0, 1.0, 1.0),
+            ("plain", (0.5, 0.5, 0.5), "", "", "", 0.0, 1.0, 0.0, 0.0, 1.0, 1.0),
         )
+
+    def test_pbr_fields_default_to_lambertian_degenerate(self):
+        """缺省 PBR 参数组 = Lambertian 精确退化组（m=0/r=1/cc=0，#948 防线）。"""
+        material = MaterialDesc("red", (1.0, 0.0, 0.0))
+        assert (material.metalness, material.roughness, material.clearcoat, material.clearcoat_roughness) == (
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+        )
+
+    def test_pbr_fields_in_payload(self):
+        material = MaterialDesc(
+            "steel", (0.4, 0.4, 0.4), metalness=0.2, roughness=0.5, clearcoat=0.6, clearcoat_roughness=0.2
+        )
+        scene = StaticSceneDesc(meshes=(MeshDesc("cube", _TRIANGLE * 12),), materials=(material,))
+        assert scene.material_payload() == (("steel", (0.4, 0.4, 0.4), "", "", "", 0.2, 0.5, 0.6, 0.2, 1.0, 1.0),)
+
+    def test_rejects_out_of_range_pbr_field(self):
+        with pytest.raises(ValueError, match="metalness"):
+            MaterialDesc("bad", (1.0, 0.0, 0.0), metalness=1.5)
+
+    def test_rejects_non_numeric_pbr_field(self):
+        with pytest.raises(ValueError, match="roughness"):
+            MaterialDesc("bad", (1.0, 0.0, 0.0), roughness="0.5")
 
     def test_declared_texture_ids_sorted_and_unique(self):
         scene = StaticSceneDesc(
@@ -182,6 +207,50 @@ class TestMaterialAndScene:
             ),
         )
         assert scene.declared_texture_ids() == ("card/1", "card/2")
+
+
+class TestMaterialsPatchable:
+    """materials_patchable（#959）：SBT 增量 patch 的结构兼容性判定。"""
+
+    def test_param_or_id_change_is_patchable(self):
+        from simulator_optix import materials_patchable
+
+        old = _scene()
+        new = StaticSceneDesc(
+            meshes=old.meshes,
+            materials=(
+                MaterialDesc("grey_v2", (0.5, 0.5, 0.5), metalness=0.3),
+                MaterialDesc("red", (1.0, 0.0, 0.0), roughness=0.4, clearcoat=0.6),
+            ),
+        )
+        assert materials_patchable(old, new) is None
+
+    def test_mesh_change_rejected(self):
+        from simulator_optix import materials_patchable
+
+        old = _scene()
+        new = StaticSceneDesc(meshes=(MeshDesc("cube", _TRIANGLE * 4),), materials=old.materials)
+        assert "网格" in materials_patchable(old, new)
+
+    def test_material_count_change_rejected(self):
+        from simulator_optix import materials_patchable
+
+        old = _scene()
+        new = StaticSceneDesc(meshes=old.meshes, materials=old.materials[:1])
+        assert "数量" in materials_patchable(old, new)
+
+    def test_texture_binding_change_rejected(self):
+        from simulator_optix import materials_patchable
+
+        old = StaticSceneDesc(
+            meshes=(MeshDesc("quad", _TRIANGLE * 2, texcoords=_QUAD_UV),),
+            materials=(MaterialDesc("card/1", (1.0, 1.0, 1.0), texture_id="card/1"),),
+        )
+        new = StaticSceneDesc(
+            meshes=old.meshes,
+            materials=(MaterialDesc("card/1", (1.0, 1.0, 1.0)),),
+        )
+        assert "纹理绑定" in materials_patchable(old, new)
 
 
 class TestFrameDesc:

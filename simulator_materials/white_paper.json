@@ -7,5 +7,6 @@
   "roughness": 0.85,
   "clearcoat": 0.0,
   "clearcoatRoughness": 0.0,
-  "texture": "paper"
+  "texture": "paper",
+  "texture_spec_version": "v1"
 }

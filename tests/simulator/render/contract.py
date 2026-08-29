@@ -16,7 +16,8 @@
    检出中心与投影落点对齐（同一投影数学在两 adapter 上同一落点）；
 4. 双光源正交：`ambient_only` 显著暗于 `default`；腕部光开/关改变亮度且不动环境档；
 5. 材质档只影响对应表面：table 换 `white_paper` 后亮度显著变化、六色检出仍各恰 1
-   （两 adapter 消费同一 `MaterialProfile`）；
+   （两 adapter 消费同一 `MaterialProfile`）；PBR 光泽（#959）：table 换
+   `reflective`（roughness 0.15）后高光对比度显著强于 white_paper（0.85 漫反射）；
 6. 畸变方向与公开 oracle 一致：非零五参数（桶形 k1 主项）下
    `project_camera`（带同系数）预测像素命中方块色域、针孔预测像素不命中——
    内容确实被 warp 到预测位置，非直通；
@@ -137,6 +138,14 @@ def _hsv_in_color_range(hsv: tuple[int, int, int], color: str) -> bool:
     return any(r["H"][0] <= h <= r["H"][1] and s >= r["S"][0] - 5 for r in DEFAULT_THRESHOLDS[color.upper()])
 
 
+def _highlight_contrast(image: np.ndarray) -> float:
+    """高光对比度：模糊抑制路径追踪噪点后 p99.9 / 中位数（光滑面的光源镜面反射
+    拉高峰值，漫反射面平坦 → 比值 ≈ 1；与绝对亮度解耦，锁 PBR roughness 生效）。"""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    blurred = cv2.blur(gray, (9, 9))
+    return float(np.percentile(blurred, 99.9)) / max(float(np.median(blurred)), 1.0)
+
+
 def _block_marker_points(world: SimWorld) -> list[tuple[str, tuple[float, float, float], tuple[float, float]]]:
     """六方块固定标志点：颜色 + 顶面中心世界坐标 + 针孔投影像素（公开 oracle）。"""
     camera = VirtualCamera()
@@ -230,6 +239,16 @@ def assert_renderer_contract(capture: CaptureService, expected: RendererContract
         f"[{label}] table→white_paper 均值 {before_mean:.1f}→{after_mean:.1f} 变化不足（材质档未进入链路）"
     )
     _assert_color_gate(after, world, f"{label}/材质切换后")
+
+    # 5b. PBR 光泽进入渲染链（#959）：table 换 reflective（roughness 0.15）后光源
+    # 镜面反射产生高光——峰值/中位对比度显著高于 white_paper（roughness 0.85 漫反射）
+    state.set_material("table", "reflective")
+    glossy_contrast = _highlight_contrast(capture.render())
+    paper_contrast = _highlight_contrast(after)
+    assert glossy_contrast > paper_contrast * 1.2 + 0.05, (
+        f"[{label}] reflective 高光对比度 {glossy_contrast:.2f} 未显著强于 white_paper {paper_contrast:.2f}"
+        f"（PBR roughness 未进入渲染链）"
+    )
 
     # 6. 畸变方向与 project_camera 同一模型（畸变预测像素命中、针孔落点已挪空）。
     # 在世界初始拍照位执行：方块贴画面左缘（归一化半径 ~0.57），k1=-0.5 的 warp

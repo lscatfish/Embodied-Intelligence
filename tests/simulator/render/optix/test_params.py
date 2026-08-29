@@ -79,6 +79,15 @@ class TestStaticScene:
         for vertex, uv in zip(quad.vertices, quad.texcoords, strict=True):
             assert expected[vertex[:2]] == uv
 
+    def test_cube_has_face_uv_for_surface_materials(self, snapshot):
+        """托盘板使用 cube 网格时仍提供可采样的面 UV，避免 OptiX 预热拒绝。"""
+        scene = static_scene_desc_from_snapshot(snapshot)
+        cube = next(mesh for mesh in scene.meshes if mesh.id == "cube")
+        assert cube.texcoords is not None
+        assert len(cube.texcoords) == len(cube.vertices) == 36
+        top = cube.texcoords[6:12]
+        assert top == ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+
     def test_card_materials_bind_textures_per_slot(self, snapshot):
         """两卡独立材质：白 diffuse × 纹理相乘 = 原样卡面，texture_id 按槽绑定（#955）。"""
         scene = static_scene_desc_from_snapshot(snapshot)
@@ -88,7 +97,10 @@ class TestStaticScene:
             assert material.diffuse == (1.0, 1.0, 1.0)
             assert material.texture_id == material_id
         others = [material for material in scene.materials if not material.id.startswith("card/")]
-        assert all(material.texture_id is None for material in others)
+        assert {material.id for material in others if material.texture_id is not None} == {
+            "table/painted_steel",
+            "tray_board/tray_default",
+        }
 
     def test_card_instances_reference_own_slot_material(self, snapshot):
         """每张任务卡实例引用自己的 card/<slot> 材质（不经 instance index 隐式猜）。"""
@@ -103,16 +115,23 @@ class TestStaticScene:
             assert own[0].transform[3] == pytest.approx(card.base_x)
             assert own[0].transform[7] == pytest.approx(card.base_y)
 
-    def test_texture_descs_map_from_card_textures_only(self, snapshot):
+    def test_texture_descs_map_from_snapshot_textures(self, snapshot):
         """texture_descs_from_snapshot 唯一映射（#955）：只消费 snapshot.card_textures，
         id=card/<slot>，像素/指纹逐字段同源；不读 TaskCard.image（原始字节已清空）。"""
         from simulator.render.snapshot import RenderSnapshot
 
         textures = texture_descs_from_snapshot(snapshot)
-        assert [texture.id for texture in textures] == ["card/1", "card/2"]
+        assert [texture.id for texture in textures] == [
+            "card/1",
+            "card/2",
+            "surface/steel/v1/albedo",
+            "surface/steel/v1/normal",
+            "surface/paper/v1/albedo",
+            "surface/paper/v1/roughness",
+        ]
         assert all(card.image_bytes is None for card in snapshot.world.task_cards)  # 原始字节不进 adapter
         assert isinstance(snapshot, RenderSnapshot)
-        for texture, source in zip(textures, snapshot.card_textures, strict=True):
+        for texture, source in zip(textures[:2], snapshot.card_textures, strict=True):
             assert texture.width == source.width
             assert texture.height == source.height
             assert texture.rgb8 == source.rgb8
@@ -138,6 +157,53 @@ class TestStaticScene:
         r, g, b = red.diffuse
         assert r == pytest.approx(1.0, abs=0.01)  # 0xff → 1.0
         assert g < 0.05 and b == pytest.approx(0.0, abs=0.01)  # 0x2a → ~0.014 线性
+
+    def test_surface_materials_carry_profile_pbr_params(self, snapshot):
+        """table/tray_board 材质直传档案 PBR 四参数（#959：painted_steel 档案值逐项锁定）。"""
+        scene = static_scene_desc_from_snapshot(snapshot)
+        table = next(material for material in scene.materials if material.id == "table/painted_steel")
+        assert (table.metalness, table.roughness, table.clearcoat, table.clearcoat_roughness) == (0.2, 0.5, 0.6, 0.2)
+        tray = next(material for material in scene.materials if material.id == "tray_board/tray_default")
+        assert (tray.metalness, tray.roughness, tray.clearcoat, tray.clearcoat_roughness) == (0.0, 0.85, 0.0, 0.0)
+
+    def test_surface_materials_carry_physical_repeat(self, snapshot):
+        scene = static_scene_desc_from_snapshot(snapshot)
+        table = next(material for material in scene.materials if material.id == "table/painted_steel")
+        tray = next(material for material in scene.materials if material.id == "tray_board/tray_default")
+        assert table.repeat_u == pytest.approx(1.2 / 0.9)
+        assert table.repeat_v == pytest.approx(1.2 / 0.9)
+        assert tray.repeat_u == pytest.approx(0.297 / 0.9)
+        assert tray.repeat_v == pytest.approx(0.21 / 0.9)
+
+    def test_fixed_materials_use_lambertian_degenerate_params(self, snapshot):
+        """六色/固定色/卡材质全部走 Lambertian 精确退化组（m=0/r=1/cc=0，#948 防线）。"""
+        scene = static_scene_desc_from_snapshot(snapshot)
+        surfaces = {"table/painted_steel", "tray_board/tray_default"}
+        fixed = [material for material in scene.materials if material.id not in surfaces]
+        assert fixed, "固定色材质清单为空（场景结构变化，本测试需同步）"
+        for material in fixed:
+            assert (material.metalness, material.roughness, material.clearcoat, material.clearcoat_roughness) == (
+                0.0,
+                1.0,
+                0.0,
+                0.0,
+            ), f"{material.id} 未取 Lambertian 退化组"
+
+    def test_material_switch_changes_params_not_structure(self):
+        """切 white_paper：目录数量/纹理绑定不变（patch 兼容），仅参数与 id 变化。"""
+        from simulator_optix import materials_patchable
+
+        world = default_world(seed=42)
+        default = static_scene_desc_from_snapshot(make_render_state().snapshot(world, VirtualCamera()))
+        switched = static_scene_desc_from_snapshot(
+            make_render_state(active_materials={"table": "white_paper", "tray_board": "tray_default"}).snapshot(
+                world, VirtualCamera()
+            )
+        )
+        assert materials_patchable(default, switched) is not None
+        table = switched.materials[0]
+        assert table.id == "table/white_paper"
+        assert (table.metalness, table.roughness) == (0.0, 0.85)
 
 
 class TestFrameInstances:

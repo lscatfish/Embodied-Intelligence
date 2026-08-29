@@ -30,12 +30,14 @@ std::vector<MeshInput> parse_meshes(
     return result;
 }
 
-std::vector<MaterialInput> parse_materials(
-    const std::vector<std::tuple<std::string, std::array<float, 3>, std::string>>& materials) {
+// 材质元组 = (id, diffuse, albedo_id, roughness_id, normal_id, PBR 四参数)
+using MaterialTuple = std::tuple<std::string, std::array<float, 3>, std::string, std::string, std::string, float, float, float, float, float, float>;
+
+std::vector<MaterialInput> parse_materials(const std::vector<MaterialTuple>& materials) {
     std::vector<MaterialInput> result;
     result.reserve(materials.size());
-    for (const auto& [id, diffuse, texture_id] : materials) {
-        result.push_back(MaterialInput{id, diffuse, texture_id});
+    for (const auto& [id, diffuse, texture_id, roughness_id, normal_id, metalness, roughness, clearcoat, clearcoat_roughness, repeat_u, repeat_v] : materials) {
+        result.push_back(MaterialInput{id, diffuse, texture_id, roughness_id, normal_id, metalness, roughness, clearcoat, clearcoat_roughness, repeat_u, repeat_v});
     }
     return result;
 }
@@ -80,7 +82,7 @@ PYBIND11_MODULE(_native, module) {
             "prepare",
             [](NativeRenderer& renderer,
                const std::vector<std::tuple<std::string, std::vector<float>, std::vector<float>>>& meshes,
-               const std::vector<std::tuple<std::string, std::array<float, 3>, std::string>>& materials) {
+               const std::vector<MaterialTuple>& materials) {
                 py::gil_scoped_release release;
                 renderer.prepare(parse_meshes(meshes), parse_materials(materials));
             },
@@ -89,22 +91,31 @@ PYBIND11_MODULE(_native, module) {
             "构建唯一网格 GAS 与材质 SBT（静态场景，可重复调用替换场景）"
         )
         .def(
+            "update_materials",
+            [](NativeRenderer& renderer, const std::vector<MaterialTuple>& materials) {
+                py::gil_scoped_release release;
+                renderer.update_materials(parse_materials(materials));
+            },
+            py::arg("materials"),
+            "材质参数增量热更新（#959：只 patch 变化材质的 SBT 数值字段，不重建 GAS/IAS）"
+        )
+        .def(
             "update_textures",
             [](NativeRenderer& renderer,
-               const std::vector<std::tuple<std::string, unsigned int, unsigned int, py::bytes, std::string>>& textures) {
+               const std::vector<std::tuple<std::string, unsigned int, unsigned int, py::bytes, unsigned int, std::string, std::string, std::string, std::string>>& textures) {
                 // GIL 纪律：持 GIL 完成 bytes → std::vector 的生命周期拷贝，释放
                 // GIL 后 native 只持自有内存（不持悬空 Python 指针）
                 std::vector<TextureInput> inputs;
                 inputs.reserve(textures.size());
-                for (const auto& [id, width, height, rgb8, fingerprint] : textures) {
-                    const char* data = PYBIND11_BYTES_AS_STRING(rgb8.ptr());
-                    const py::ssize_t size = PYBIND11_BYTES_SIZE(rgb8.ptr());
+                for (const auto& [id, width, height, bytes, channels, encoding, color_space, map_type, fingerprint] : textures) {
+                    const char* data = PYBIND11_BYTES_AS_STRING(bytes.ptr());
+                    const py::ssize_t size = PYBIND11_BYTES_SIZE(bytes.ptr());
                     if (data == nullptr) {
-                        throw std::invalid_argument(std::format("纹理 {} 的 rgb8 无法读取为字节串", id));
+                        throw std::invalid_argument(std::format("纹理 {} 的 bytes 无法读取为字节串", id));
                     }
                     std::vector<unsigned char> pixels(static_cast<std::size_t>(size));
                     std::memcpy(pixels.data(), data, static_cast<std::size_t>(size));
-                    inputs.push_back(TextureInput{id, width, height, std::move(pixels), fingerprint});
+                    inputs.push_back(TextureInput{id, width, height, std::move(pixels), channels, encoding, color_space, map_type, fingerprint});
                 }
                 py::gil_scoped_release release;
                 renderer.update_textures(inputs);

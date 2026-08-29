@@ -21,7 +21,7 @@ import queue
 import threading
 from collections.abc import Callable, Sequence
 
-from simulator.render.webgl.protocol import CapturePayload, CardTextureUpdate
+from simulator.render.webgl.protocol import CapturePayload, CardTextureUpdate, SurfaceTextureUpdate
 from simulator.world.errors import SimulatorError
 
 # playwright 延迟 import：未装 webgl extra 时构造抛 SimulatorError（指引同步命令）
@@ -113,7 +113,9 @@ class HeadlessBrowser:
                 raise error
             self._started = True
 
-    def capture(self, payload: CapturePayload, updates: Sequence[CardTextureUpdate] = ()) -> bytes:
+    def capture(
+        self, payload: CapturePayload, updates: Sequence[CardTextureUpdate | SurfaceTextureUpdate] = ()
+    ) -> bytes:
         """阻塞式出图：提交工作线程执行并等待结果（线程安全）。
 
         updates（#960）为任务卡纹理增量（fingerprint 变化的槽），与 payload 在

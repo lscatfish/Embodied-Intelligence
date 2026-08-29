@@ -324,3 +324,5 @@ tools/optix_probe/results_pr_d/**/*.jpg
 # optix_probe 测量产物目录不入库（本机一次性结果，结论回写 issue；历史入库文件解除跟踪）
 tools/optix_probe/results/
 tools/optix_probe/results_production/
+# OptiX PBR 本地测量结果（图片与 JSON/Markdown 仅作一次性证据，不入库）
+tools/optix_probe/results_*/

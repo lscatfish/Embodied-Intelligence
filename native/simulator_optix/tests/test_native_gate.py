@@ -381,3 +381,164 @@ def test_texture_material_on_uvless_mesh_rejected():
             )
     finally:
         renderer.close()
+
+
+# ---------- PBR 材质（#959 / ADR 0026）：BRDF 性质 oracle + 材质 SBT patch ----------
+#
+# oracle 形态（grilling 裁决 8 的实现口径）：不在测试里第三份复刻 Neutral tone
+# mapping、不给 native 加测试专用求值绑定——BRDF 数学经**渲染性质断言**锁定：
+# 能量守恒（Furnace 白炉）、无能量创造、粗糙度单调高光、clearcoat 增量、
+# Lambertian 精确退化（#948 防线）。所有断言跑同一后处理链，比较的是同曲线下的
+# 相对关系而非绝对数值。
+
+
+def _pbr_frame(material: str, key_emission=(0.0, 0.0, 0.0), environment=(0.0, 0.0, 0.0)) -> FrameDesc:
+    """单 quad 正对相机 + 可控光照：Furnace（均匀白环境）/ 高光（纯面积光）两用。"""
+    return FrameDesc(
+        instances=(InstanceDesc("quad", material, _IDENTITY12),),
+        camera=_camera(),
+        key_light=AreaLightDesc(
+            corner=(-0.4, -0.4, 1.5),
+            edge_u=(0.8, 0.0, 0.0),
+            edge_v=(0.0, 0.8, 0.0),
+            normal=(0.0, 0.0, -1.0),
+            emission=key_emission,
+        ),
+        wrist_position=(0.05, 0.05, 1.9),
+        wrist_emission=(0.018, 0.017, 0.015),
+        wrist_on=False,
+        environment_bottom=environment,
+        environment_top=environment,
+    )
+
+
+def _render_material(material: MaterialDesc, frame: FrameDesc | None = None) -> np.ndarray:
+    renderer = NativeRenderer("performance")
+    try:
+        renderer.prepare(StaticSceneDesc(meshes=(MeshDesc("quad", _QUAD),), materials=(material,)))
+        return renderer.render_frame(frame or _pbr_frame(material.id)).image
+    finally:
+        renderer.close()
+
+
+def _center_means(image: np.ndarray) -> tuple[float, float, float]:
+    """画面中央 1/4 区域（quad 覆盖区）逐通道均值。"""
+    height, width = image.shape[:2]
+    patch = image[height * 3 // 8 : height * 5 // 8, width * 3 // 8 : width * 5 // 8]
+    return tuple(float(c) for c in patch.reshape(-1, 3).mean(axis=0))
+
+
+def test_furnace_mirror_and_diffuse_conserve_energy():
+    """Furnace 白炉（均匀白环境、无光源）：白 diffuse 与白镜面的反射能量都必须
+    ≈ 环境能量（两条完全不同的采样路径——余弦半球 vs GGX VNDF——收敛到同一值，
+    是 BRDF 求值/采样/PDF/RR 自洽的最强性质断言）。"""
+    frame = _pbr_frame("m", environment=(1.0, 1.0, 1.0))
+    diffuse = _center_means(_render_material(MaterialDesc("m", (1.0, 1.0, 1.0)), frame))
+    mirror = _center_means(_render_material(MaterialDesc("m", (1.0, 1.0, 1.0), metalness=1.0, roughness=0.02), frame))
+    for channel, (d, s) in enumerate(zip(diffuse, mirror, strict=True)):
+        assert abs(d - s) <= 0.05 * d, f"通道 {channel}：diffuse {d:.1f} vs mirror {s:.1f} 能量不守恒"
+
+
+def test_rough_metal_never_gains_energy():
+    """粗糙金属（单散射 GGX 有物理性能量损失）：白炉下不得比白 diffuse 亮
+    （无能量创造），也不得暗到失真（下界兜住实现错误）。"""
+    frame = _pbr_frame("m", environment=(1.0, 1.0, 1.0))
+    diffuse = _center_means(_render_material(MaterialDesc("m", (1.0, 1.0, 1.0)), frame))
+    rough = _center_means(_render_material(MaterialDesc("m", (1.0, 1.0, 1.0), metalness=1.0, roughness=0.8), frame))
+    for channel, (d, r) in enumerate(zip(diffuse, rough, strict=True)):
+        assert r <= d * 1.05, f"通道 {channel}：粗糙金属 {r:.1f} 超过白 diffuse {d:.1f}（能量创造）"
+        assert r >= d * 0.5, f"通道 {channel}：粗糙金属 {r:.1f} 远低于白 diffuse {d:.1f}（能量损失异常）"
+
+
+def test_smooth_vs_rough_specular_highlight():
+    """纯面积光 + 黑环境：光滑金属的镜面高光显著强于粗糙金属（PBR 参数真实生效，
+    且锁 MIS 的 BSDF 侧光源命中路径——高光能量主要来自 BSDF 采样打中光源矩形）。
+    用金属（f0=albedo）而非绝缘体：绝缘体 F0=0.04 的高光本就微弱，对拍不出差异。"""
+    key = (6.5, 6.5, 6.5)
+    smooth = _render_material(
+        MaterialDesc("m", (0.9, 0.9, 0.9), metalness=1.0, roughness=0.05), _pbr_frame("m", key_emission=key)
+    )
+    rough = _render_material(
+        MaterialDesc("m", (0.9, 0.9, 0.9), metalness=1.0, roughness=0.9), _pbr_frame("m", key_emission=key)
+    )
+    peak_smooth = float(np.percentile(smooth.astype(np.float32).mean(axis=2), 99.9))
+    peak_rough = float(np.percentile(rough.astype(np.float32).mean(axis=2), 99.9))
+    assert peak_smooth > peak_rough * 1.5, f"光滑高光 {peak_smooth:.0f} 未显著强于粗糙 {peak_rough:.0f}"
+
+
+def test_clearcoat_adds_specular_highlight():
+    """纯面积光 + 黑环境：清漆第二 lobe（绝缘体 F0=0.04，物理上本就微弱）在漫反射
+    基底上叠加可测的定向高光——p99.9 峰值断言（cc_roughness=0.05 窄瓣）。"""
+    key = (6.5, 6.5, 6.5)
+    base = _render_material(MaterialDesc("m", (0.7, 0.7, 0.7), roughness=0.85), _pbr_frame("m", key_emission=key))
+    coated = _render_material(
+        MaterialDesc("m", (0.7, 0.7, 0.7), roughness=0.85, clearcoat=1.0, clearcoat_roughness=0.05),
+        _pbr_frame("m", key_emission=key),
+    )
+    peak_base = float(np.percentile(base.astype(np.float32).mean(axis=2), 99.9))
+    peak_coated = float(np.percentile(coated.astype(np.float32).mean(axis=2), 99.9))
+    assert peak_coated > peak_base * 1.15, f"clearcoat 高光 {peak_coated:.0f} 未显著强于基底 {peak_base:.0f}"
+
+
+def test_material_update_patches_sbt_without_ias_rebuild():
+    """材质热更新（#959）：换材质帧有 material_update 分段、无 ias_update（不重建
+    GAS/IAS）；新参数真实生效（红→绿金属）；零变化不 patch。"""
+    renderer = _renderer("performance")
+    try:
+        baseline = renderer.render_frame(_frame())
+        assert "ias_update" in baseline.timings_ms  # 首帧建 IAS（基线）
+        steady = renderer.render_frame(_frame())
+        assert "ias_update" not in steady.timings_ms
+        assert "material_update" not in steady.timings_ms
+
+        green = StaticSceneDesc(
+            meshes=_scene().meshes,
+            materials=(MaterialDesc("green", (0.05, 0.8, 0.05), metalness=0.5, roughness=0.3),),
+        )
+        renderer.update_materials(green)
+        changed = renderer.render_frame(_frame("green"))
+        assert "material_update" in changed.timings_ms, "换材质帧必须有 material_update 分段"
+        assert "ias_update" not in changed.timings_ms, "材质热更新不得触发 IAS 重建"
+        height, width = changed.image.shape[:2]
+        red, green_channel, blue = _median_bgr(changed.image, width / 2, height / 2)
+        assert green_channel > red + 30.0 and green_channel > blue + 30.0, (
+            f"切绿金属后中心采样 RGB=({red:.0f},{green_channel:.0f},{blue:.0f}) 非绿主导（patch 未生效）"
+        )
+
+        renderer.update_materials(green)  # 零变化：native diff 短路，不 patch
+        settled = renderer.render_frame(_frame("green"))
+        assert "material_update" not in settled.timings_ms
+        assert "ias_update" not in settled.timings_ms
+    finally:
+        renderer.close()
+
+
+def test_update_materials_rejects_structure_change():
+    """结构不兼容（纹理绑定/材质数量变化）显式拒绝——调用方改走 prepare。"""
+    renderer = _renderer("performance")
+    try:
+        binding_changed = StaticSceneDesc(
+            meshes=_scene().meshes,
+            materials=(MaterialDesc("red", (0.85, 0.05, 0.05), texture_id="card/1"),),
+        )
+        with pytest.raises(ValueError, match="纹理绑定"):
+            renderer.update_materials(binding_changed)
+        count_changed = StaticSceneDesc(
+            meshes=_scene().meshes,
+            materials=(MaterialDesc("red", (0.85, 0.05, 0.05)), MaterialDesc("extra", (0.1, 0.1, 0.1))),
+        )
+        with pytest.raises(ValueError, match="数量"):
+            renderer.update_materials(count_changed)
+    finally:
+        renderer.close()
+
+
+def test_update_materials_requires_prepare_and_alive():
+    renderer = NativeRenderer("performance")
+    try:
+        with pytest.raises(RuntimeError, match="先 prepare"):
+            renderer.update_materials(_scene())
+    finally:
+        renderer.close()
+    with pytest.raises(RuntimeError, match="已 close"):
+        renderer.update_materials(_scene())

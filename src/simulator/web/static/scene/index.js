@@ -233,7 +233,14 @@ export async function renderCapture(scene, payload) {
   // 表面材质（#923：载荷带 {surface: 完整档案}，Python 已校验并推入完整定义，
   // 无运行时 fetch）；坏通道（归属错配等防御性拒绝）抛错（不静默回落）。
   // 须在 applyView 之后——实体首帧才构建
-  if (payload.materials) await applyMaterials(scene.entities, payload.materials, THREE);
+  if (payload.materials)
+    await applyMaterials(
+      scene.entities,
+      payload.materials,
+      THREE,
+      payload.surface_texture_bindings,
+      payload.surface_texture_refs
+    );
 
   // 统一出图链（拟真渲染）：场景 → 镜头收尾（暗角+颗粒，post/finish.js）→
   // （非零畸变时）GLSL 全屏 warp（scene/distortion.js，与 project_camera 同一

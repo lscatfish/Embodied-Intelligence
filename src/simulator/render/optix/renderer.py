@@ -13,10 +13,12 @@ simulator.yaml `render.optix.profile` 同源）；快照 → native 描述全部
   （render_jpeg 沿用基类 OpenCV 编码——JPEG 不进 200ms native 红线）；
 - `close()`：幂等关闭 native 实例（CUDA/OptiX 资源释放）。
 
-材质切换的即时生效：native 材质烘焙在 prepare 的 SBT 里，`render` 每帧比对
-快照激活材质——档案变化时自动重跑 prepare（native prepare 可重复调用，重建
-唯一网格 GAS ~百毫秒量级，面板切换材质是低频操作；光照档切换是逐帧参数、无需
-重建）。
+材质切换的即时生效（#959）：`render` 每帧比对快照激活材质——档案变化时结构
+兼容（仅参数/id 变化，面板切 table/tray_board 档案属此类）走
+`update_materials` SBT 增量 patch，不重建 GAS/IAS；结构不兼容（任务卡数量/
+网格表变化）才整棵重跑 prepare（native prepare 可重复调用，重建唯一网格
+GAS ~百毫秒量级）。兼容性判定唯一实现 = wheel 门面 `materials_patchable`。
+光照档切换是逐帧参数、无需重建。
 
 任务卡纹理（#955）：`prepare`/`render` 都在材质档处理之后、render_frame 之前
 经 `_sync_card_textures` 把 `snapshot.card_textures` 增量下发 native（指纹未变
@@ -77,6 +79,7 @@ class OptixRenderer(SceneRenderer):
         self._profile_name = profile
         self._native = NativeRenderer(profile)
         self._prepared_materials: dict[str, object] | None = None
+        self._prepared_desc: object | None = None
         self._distortion_maps: tuple[tuple[float, ...], np.ndarray, np.ndarray] | None = None
 
     @property
@@ -88,21 +91,31 @@ class OptixRenderer(SceneRenderer):
         """静态场景 native prepare → 卡纹理同步 → 同一 snapshot 预热一帧（错误原样抛出）。"""
         from simulator.render.optix.params import frame_desc_from_snapshot, static_scene_desc_from_snapshot
 
-        self._native.prepare(static_scene_desc_from_snapshot(snapshot))
+        self._prepared_desc = static_scene_desc_from_snapshot(snapshot)
+        self._native.prepare(self._prepared_desc)
         self._sync_card_textures(snapshot)  # 缺纹理时下方预热 render 由 native/门面报错
         self._native.render_frame(frame_desc_from_snapshot(snapshot))  # 预热帧丢弃
         self._prepared_materials = dict(snapshot.materials)
 
     def render(self, snapshot: RenderSnapshot) -> np.ndarray:
         """渲染快照一帧，返回 BGR uint8 图像（native 直出 BGR + 畸变后处理）。"""
-        from simulator.render.optix.params import frame_desc_from_snapshot
+        from simulator_optix import materials_patchable
+
+        from simulator.render.optix.params import frame_desc_from_snapshot, static_scene_desc_from_snapshot
 
         if self._prepared_materials is None:
             raise RuntimeError("OptixRenderer 必须先 prepare（启动期经 select_capture_renderer/ CaptureService 预热）")
         if self._prepared_materials != dict(snapshot.materials):
-            # 激活材质变化：SBT 需重建（见模块 docstring「材质切换的即时生效」；
-            # 卡内容指纹变化不在此分支——纹理走 _sync_card_textures 增量链）
-            self.prepare(snapshot)
+            # 激活材质变化（#959）：结构兼容（仅参数/id 变化）走 SBT 增量 patch，
+            # 不重建 GAS/IAS；结构不兼容（任务卡数量/网格表变化）才整棵 prepare。
+            # 卡内容指纹变化不在此分支——纹理走 _sync_card_textures 增量链。
+            new_desc = static_scene_desc_from_snapshot(snapshot)
+            if materials_patchable(self._prepared_desc, new_desc) is None:
+                self._native.update_materials(new_desc)
+                self._prepared_desc = new_desc
+                self._prepared_materials = dict(snapshot.materials)
+            else:
+                self.prepare(snapshot)
         self._sync_card_textures(snapshot)
         image = self._native.render_frame(frame_desc_from_snapshot(snapshot)).image
         if any(snapshot.distortion):

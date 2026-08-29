@@ -122,7 +122,7 @@
 - **渲染后端选择**：仿真器启动期按配置与能力探测一次性选定 CAPTURE 渲染后端的过程；只对能力不可用选择下一后端，已选后端的故障不会触发运行期切换。_Avoid_: 运行期降级、异常兜底
 - **WebGL 引擎模式**：WebGL 渲染后端内部的 `pathtrace` 或 `raster` 算法选择，与 CAPTURE 渲染后端身份是两个正交维度。
 - **OptiX 渲染档**：一组经过验证、不可拆分的 OptiX 内部分辨率、采样数、降噪和 NIS 参数；生产配置与运行时面板选择命名档，不自由拼接未经验证的参数。档位切换不改变 CAPTURE 渲染后端身份。
-- **全分辨率档**：OptiX 的 `full_resolution` 命名档，以 3072×2048、16 spp 原分辨率渲染，不经过 NIS，仍经过 OptiXDenoiser 与 Neutral tone mapping；它是任务卡读字优先的默认档。_Avoid_: reference（旧名）、直出（容易误解为不做降噪/色调映射）
+- **全分辨率档**：OptiX 的 `full_resolution` 命名档，以 3072×2048、2 spp 原分辨率渲染（#959：PBR+MIS 内核成本 ~3× + 持续负载热衰减，16→2 spp 保 200/220 红线），不经过 NIS，仍经过 OptiXDenoiser 与 Neutral tone mapping；它是任务卡读字优先的默认档。_Avoid_: reference（旧名）、直出（容易误解为不做降噪/色调映射）
 - **任务卡渲染内容**：一次 CAPTURE 快照中冻结的任务卡题面像素；WebGL 与 OptiX 必须消费同一份规范化 sRGB RGB8 内容。原始上传字节只用于无损回显与布局存档，不是渲染契约。_Avoid_: 任务卡 HTTP 旁路、各后端独立解码
 - **程序纹理族**：由材质档案 `texture` 指向的表面纹理语义（当前为 `paper`/`steel`）；族通过 `family + spec_version` 解析为不可变 map 资源，桌面与托盘按物理 UV 尺度消费同一族，不在后端各自生成。_Avoid_: 材质名隐含纹理算法、后端专用纹理
 - **纹理规范版本**：程序纹理生成器、seed、map 通道、尺寸、物理 tile 尺度和编码契约的不可变版本；材质档案与渲染快照必须冻结具体版本，未知版本显式报错。_Avoid_: 随默认别名漂移

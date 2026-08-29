@@ -42,14 +42,25 @@ struct FrameParams {
     OptixTraversableHandle traversable;
 };
 
-// 命中组数据（#955 扩展：UV + CUDA 纹理对象；设备/host 共用，同一头文件编译，
-// 禁止手写镜像 struct，自然对齐由编译器保证）
+// 命中组数据（#955 扩展：UV + CUDA 纹理对象；#959 扩展：glTF PBR 四参数。
+// 设备/host 共用，同一头文件编译，禁止手写镜像 struct，自然对齐由编译器保证）
 struct HitGroupData {
     const float3* vertices;
     const float2* texcoords;        // 可空（网格无 UV 时 nullptr，不采样）
     float3 diffuse;
-    cudaTextureObject_t texture;    // 0 = 无纹理（纯 diffuse Lambertian 路径）
+    cudaTextureObject_t texture;    // 0 = 无纹理
     unsigned int has_texture;       // 0/1
+    cudaTextureObject_t roughness_texture;
+    unsigned int has_roughness_texture;
+    cudaTextureObject_t normal_texture;
+    unsigned int has_normal_texture;
+    float repeat_u;
+    float repeat_v;
+    // glTF metallic-roughness（#959）：(0, 1, 0, 0) = Lambertian 精确退化组
+    float metalness;
+    float roughness;
+    float clearcoat;
+    float clearcoat_roughness;
 };
 
 struct EmptyRecordData {};
