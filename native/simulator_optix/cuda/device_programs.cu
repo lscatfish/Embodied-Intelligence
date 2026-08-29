@@ -306,6 +306,11 @@ static __forceinline__ __device__ float power_heuristic(float pdf_a, float pdf_b
     return a2 / fmaxf(a2 + pdf_b * pdf_b, 1.0e-20f);
 }
 
+static __forceinline__ __device__ float area_light_area(const AreaLight& light) {
+    const float3 cross = cross3(light.edge_u, light.edge_v);
+    return sqrtf(dot3(cross, cross));
+}
+
 static __forceinline__ __device__ bool visible(float3 origin, float3 direction, float distance) {
     unsigned int blocked = 0;
     optixTrace(
@@ -328,7 +333,8 @@ static __forceinline__ __device__ bool visible(float3 origin, float3 direction, 
 // 直接光（#959：面积光 NEE × MIS；腕部点光纯 NEE——点光 PDF 为 delta，不参与 MIS）。
 // 腕部光 emission 沿用 P0 标定口径（历史上不含 1/π），为保持标定不漂移，贡献 =
 // emission·(π·eval)·cos/d²——Lambertian 退化下与 #959 前逐值一致（#948 防线）。
-static __forceinline__ __device__ float3 direct_lighting(const BrdfMaterial& m, float3 point, float3 normal, float3 wo, unsigned int& seed) {
+static __forceinline__ __device__ float3 direct_lighting(const BrdfMaterial& m, float3 point, float3 normal, float3 wo,
+                                                         unsigned int& seed, bool enable_mis) {
     const float sample_u = random_float(seed);
     const float sample_v = random_float(seed);
     const AreaLight light = params.key_light;
@@ -341,11 +347,11 @@ static __forceinline__ __device__ float3 direct_lighting(const BrdfMaterial& m, 
     const float light_cosine = fmaxf(0.0f, -dot3(light.normal, direction));
     float3 result = make_float3(0.0f, 0.0f, 0.0f);
     if (surface_cosine > 0.0f && light_cosine > 0.0f && visible(add(point, mul(normal, 0.001f)), direction, distance)) {
-        const float area = sqrtf(dot3(cross3(light.edge_u, light.edge_v), cross3(light.edge_u, light.edge_v)));
+        const float area = area_light_area(light);
         const float pdf_light = distance_squared / fmaxf(area * light_cosine, 1.0e-12f);  // 立体角 PDF
         float pdf_bsdf = 0.0f;
         const float3 eval = brdf_eval_pdf(m, normal, wo, direction, pdf_bsdf);
-        const float w = power_heuristic(pdf_light, pdf_bsdf);
+        const float w = enable_mis ? power_heuristic(pdf_light, pdf_bsdf) : 1.0f;
         result = mul(mul(light.emission, eval), surface_cosine * w / pdf_light);
     }
 
@@ -452,8 +458,7 @@ extern "C" __global__ void __miss__radiance() {
                 const float u = dot3(local, params.key_light.edge_u) / dot3(params.key_light.edge_u, params.key_light.edge_u);
                 const float v = dot3(local, params.key_light.edge_v) / dot3(params.key_light.edge_v, params.key_light.edge_v);
                 if (u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f) {
-                    const float area = sqrtf(dot3(cross3(params.key_light.edge_u, params.key_light.edge_v),
-                                                  cross3(params.key_light.edge_u, params.key_light.edge_v)));
+                    const float area = area_light_area(params.key_light);
                     const float pdf_light = t * t / fmaxf(area * (-denom), 1.0e-12f);
                     payload->radiance = mul(payload->attenuation,
                                             mul(params.key_light.emission, power_heuristic(payload->bsdf_pdf, pdf_light)));
@@ -510,11 +515,16 @@ extern "C" __global__ void __closesthit__radiance() {
     }
     const BrdfMaterial material{albedo, data->metalness, data->roughness, data->clearcoat, data->clearcoat_roughness};
     const float3 wo = mul(ray_direction, -1.0f);
-    const float3 direct = direct_lighting(material, point, normal, wo, payload->seed);
+    const bool can_trace_next = payload->depth + 1 < params.max_depth;
+    const float3 direct = direct_lighting(material, point, normal, wo, payload->seed, can_trace_next);
     // primary guide albedo 写最终采样后的线性 albedo（denoiser guide 与 beauty 一致）
     payload->radiance = mul(payload->attenuation, direct);
     payload->first_albedo = albedo;
     payload->first_normal = normal;
+    if (!can_trace_next) {
+        payload->done = true;
+        return;
+    }
     // 下一弹：BRDF 重要性采样（#959；Lambertian 退化组 ≡ 余弦半球，#948 防线）
     float pdf = 0.0f;
     float3 eval = make_float3(0.0f, 0.0f, 0.0f);

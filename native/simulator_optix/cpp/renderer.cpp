@@ -630,6 +630,8 @@ public:
         }
         const auto stage_start = Clock::now();
         bool any_patched = false;
+        std::vector<std::pair<std::size_t, HitRecord>> rollback;
+        rollback.reserve(hit_records_.size());
         for (std::size_t material = 0; material < materials.size(); ++material) {
             const MaterialInput& next = materials[material];
             if (next.texture_id != material_texture_ids_[material]) {
@@ -637,16 +639,18 @@ public:
                                                         next.id, material_texture_ids_[material], next.texture_id));
             }
             validate_material_params(next);
-            // 与 mesh=0 的 radiance record 比对（同材质各网格 record 参数一致）
-            HitGroupData& current = hit_records_[material * RAY_TYPE_COUNT].data;
-            const float3 diffuse = to_float3(next.diffuse);
-            if (current.diffuse.x == diffuse.x && current.diffuse.y == diffuse.y && current.diffuse.z == diffuse.z &&
-                current.metalness == next.metalness && current.roughness == next.roughness &&
-                current.clearcoat == next.clearcoat && current.clearcoat_roughness == next.clearcoat_roughness) {
-                continue;  // 数值未变：零 patch
-            }
-            std::vector<std::pair<std::size_t, HitRecord>> rollback;
-            try {
+        }
+        try {
+            for (std::size_t material = 0; material < materials.size(); ++material) {
+                const MaterialInput& next = materials[material];
+                // 与 mesh=0 的 radiance record 比对（同材质各网格 record 参数一致）
+                HitGroupData& current = hit_records_[material * RAY_TYPE_COUNT].data;
+                const float3 diffuse = to_float3(next.diffuse);
+                if (current.diffuse.x == diffuse.x && current.diffuse.y == diffuse.y && current.diffuse.z == diffuse.z &&
+                    current.metalness == next.metalness && current.roughness == next.roughness &&
+                    current.clearcoat == next.clearcoat && current.clearcoat_roughness == next.clearcoat_roughness) {
+                    continue;  // 数值未变：零 patch
+                }
                 for (std::size_t mesh = 0; mesh < mesh_gas_.size(); ++mesh) {
                     const std::size_t record = (mesh * num_materials_ + material) * RAY_TYPE_COUNT;
                     rollback.emplace_back(record, hit_records_[record]);
@@ -659,15 +663,15 @@ public:
                                           &hit_records_[record], sizeof(HitRecord), cudaMemcpyHostToDevice),
                                std::format("回写材质 hit SBT（{}）", next.id).c_str());
                 }
-            } catch (...) {
-                for (const auto& [record, previous] : rollback) {
-                    hit_records_[record] = previous;
-                    cudaMemcpy(reinterpret_cast<void*>(d_hit_records + record * sizeof(HitRecord)),
-                               &hit_records_[record], sizeof(HitRecord), cudaMemcpyHostToDevice);
-                }
-                throw;
+                any_patched = true;
             }
-            any_patched = true;
+        } catch (...) {
+            for (const auto& [record, previous] : rollback) {
+                hit_records_[record] = previous;
+                cudaMemcpy(reinterpret_cast<void*>(d_hit_records + record * sizeof(HitRecord)),
+                           &hit_records_[record], sizeof(HitRecord), cudaMemcpyHostToDevice);
+            }
+            throw;
         }
         // 零变化短路：没有任何材质被 patch 时不产生 material_update 分段
         if (any_patched) {

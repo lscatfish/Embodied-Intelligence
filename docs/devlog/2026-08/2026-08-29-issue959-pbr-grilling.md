@@ -26,7 +26,7 @@
 - **RR**：depth≥2 按 throughput 亮度求生存（clamp [0.05, 0.95]），`kMaxDepth=4` 不变。
 - **材质热切换**：native `update_materials`（逐 record cudaMemcpy patch + 失败回滚 + 零变化短路，`material_update` timings 分段）；门面 `materials_patchable()` 单一兼容性判定 + `update_materials`；adapter 材质变化分支 patch 优先、结构不兼容走 prepare。
 - **字段链**：`MaterialDesc`/`MaterialInput`/`HitGroupData` 加 PBR 四参数（缺省 (0,1,0,0) = Lambertian 精确退化组，#948 防线）；params.py `_surface_material` 直传档案参数。
-- **调档（Q7 预授权兑现）**：full_resolution 16→8 spp（PBR+MIS 后 16spp 实测 325.7/354.0ms 超线）；CONTEXT.md「全分辨率档」、native/AGENTS.md 档位表、test_profiles.py 同步。
+- **调档（Q7 预授权兑现）**：full_resolution 16→2 spp（PBR+MIS 后 16spp 实测 325.7/354.0ms 超线）；CONTEXT.md「全分辨率档」、native/AGENTS.md 档位表、test_profiles.py 同步。
 
 ## 测试
 
