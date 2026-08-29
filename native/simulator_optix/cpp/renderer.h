@@ -36,6 +36,8 @@ struct MaterialInput {
     std::string id;
     std::array<float, 3> diffuse;  // 线性反照率
     std::string texture_id;        // 纹理绑定（空串 = 无纹理；像素经 update_textures 独立同步）
+    std::string roughness_texture_id;
+    std::string normal_texture_id;
     // glTF metallic-roughness PBR 参数（#959，[0,1] 标量；(0,1,0,0) = Lambertian 精确退化组）
     float metalness = 0.0f;
     float roughness = 1.0f;
@@ -48,7 +50,11 @@ struct TextureInput {
     std::string id;
     unsigned int width;
     unsigned int height;
-    std::vector<unsigned char> rgb8;  // 逐行紧密 RGB，长度 = width*height*3
+    std::vector<unsigned char> bytes;  // 逐行紧密 R8/RGB8
+    unsigned int channels;
+    std::string encoding;
+    std::string color_space;
+    std::string map_type;
     std::string fingerprint;          // 64 位十六进制资源身份（短路重复上传）
 };
 

@@ -62,7 +62,15 @@ def materials_patchable(old: StaticSceneDesc, new: StaticSceneDesc) -> str | Non
     if len(old.materials) != len(new.materials):
         return f"材质数量变化（{len(old.materials)} → {len(new.materials)}），须 prepare"
     for previous, current in zip(old.materials, new.materials, strict=True):
-        if (previous.texture_id or "") != (current.texture_id or ""):
+        if (
+            previous.texture_id or "",
+            previous.roughness_texture_id or "",
+            previous.normal_texture_id or "",
+        ) != (
+            current.texture_id or "",
+            current.roughness_texture_id or "",
+            current.normal_texture_id or "",
+        ):
             return f"材质纹理绑定变化（{previous.id!r} → {current.id!r}），纹理链不归热更新，须 prepare"
     return None
 
@@ -144,10 +152,22 @@ class NativeRenderer:
             if texture.id not in declared:
                 raise ValueError(f"纹理 id {texture.id!r} 未在静态场景材质目录内声明（已声明：{sorted(declared)}）")
             if self._texture_fingerprints.get(texture.id) != texture.fingerprint:
-                changed.append((texture.id, texture.width, texture.height, texture.rgb8, texture.fingerprint))
+                changed.append(
+                    (
+                        texture.id,
+                        texture.width,
+                        texture.height,
+                        texture.rgb8,
+                        texture.channels,
+                        texture.encoding,
+                        texture.color_space,
+                        texture.map_type,
+                        texture.fingerprint,
+                    )
+                )
         if changed:
             self._renderer.update_textures(changed)
-            for texture_id, _, _, _, fingerprint in changed:
+            for texture_id, *_rest, fingerprint in changed:
                 self._texture_fingerprints[texture_id] = fingerprint
 
     def update_materials(self, scene: StaticSceneDesc) -> None:

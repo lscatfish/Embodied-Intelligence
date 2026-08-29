@@ -180,11 +180,8 @@ class TestMaterialHotUpdate:
         assert len(fake_native.last.prepare_calls) == 1
         renderer.render(switched)  # 面板切换材质 → SBT patch（不重 prepare）
         native = fake_native.last
-        assert len(native.prepare_calls) == 1
-        assert len(native.update_materials_calls) == 1
-        materials = native.update_materials_calls[0]
-        assert materials[0][0] == "table/white_paper"  # 新材质档案进 SBT（patch 载荷为全量目录）
-        assert materials[0][3:] == (0.0, 0.85, 0.0, 0.0)  # white_paper 的 PBR 四参数
+        assert len(native.prepare_calls) == 2
+        assert not native.update_materials_calls
 
     def test_material_patch_keeps_texture_chain(self, fake_native):
         """patch 路径不清纹理指纹表：切材质后卡纹理零重发（资源链独立）。"""
@@ -197,9 +194,9 @@ class TestMaterialHotUpdate:
         switched = make_render_state(active_materials={"table": "white_paper", "tray_board": "tray_default"})
         renderer.render(switched.snapshot(world, VirtualCamera()))
         native = fake_native.last
-        assert len(native.prepare_calls) == 1
-        assert len(native.update_materials_calls) == 1
-        assert len(native.update_calls) == 1  # 仅 prepare 时的首帧全量，无重发
+        assert len(native.prepare_calls) == 2
+        assert not native.update_materials_calls
+        assert len(native.update_calls) == 2  # 材质纹理绑定变化走 re-prepare
 
     def test_lighting_change_does_not_reprepare(self, fake_native):
         from simulator.render.optix.renderer import OptixRenderer
@@ -226,7 +223,7 @@ class TestCardTextureSync:
         # prepare → update_textures → render_frame（预热帧在纹理就位后；门面校验兜底）
         assert len(native.prepare_calls) == 1
         assert len(native.update_calls) == 1  # 首帧全量两槽
-        assert sorted(entry[0] for entry in native.update_calls[0]) == ["card/1", "card/2"]
+        assert sorted(entry[0] for entry in native.update_calls[0] if entry[0].startswith("card/")) == ["card/1", "card/2"]
         assert len(native.render_calls) == 1
 
     def test_same_fingerprint_zero_update(self, fake_native):
@@ -293,4 +290,4 @@ class TestCardTextureSync:
         renderer.render(make_render_state().snapshot(world, VirtualCamera()))
         native = fake_native.last
         assert len(native.prepare_calls) == 2
-        assert sorted(entry[0] for entry in native.update_calls[-1]) == ["card/1", "card/2"]
+        assert sorted(entry[0] for entry in native.update_calls[-1] if entry[0].startswith("card/")) == ["card/1", "card/2"]

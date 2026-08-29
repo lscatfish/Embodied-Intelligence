@@ -496,24 +496,41 @@ extern "C" __global__ void __closesthit__radiance() {
         normal = mul(normal, -1.0f);
     }
     const float3 point = add(optixGetWorldRayOrigin(), mul(ray_direction, optixGetRayTmax()));
-    // 纹理采样（#955）：重心插值 UV → tex2D（归一化读数 [0,1]，sRGB 样本）→ 唯一
-    // srgb_to_linear 转线性后与 diffuse 相乘；无纹理保持纯 diffuse。纹理只调制
-    // albedo（PBR 参数不经纹理；normal map/alpha cutout 不在 #959 范围）。
-    float3 albedo = data->diffuse;
-    if (data->has_texture != 0u) {
+    float2 uv = make_float2(0.0f, 0.0f);
+    if (data->has_texture != 0u || data->has_roughness_texture != 0u || data->has_normal_texture != 0u) {
         const float2 bary = optixGetTriangleBarycentrics();
         const float2 uv0 = data->texcoords[primitive * 3 + 0];
         const float2 uv1 = data->texcoords[primitive * 3 + 1];
         const float2 uv2 = data->texcoords[primitive * 3 + 2];
         const float w0 = 1.0f - bary.x - bary.y;
-        const float2 uv = make_float2(
+        uv = make_float2(
             w0 * uv0.x + bary.x * uv1.x + bary.y * uv2.x,
             w0 * uv0.y + bary.x * uv1.y + bary.y * uv2.y
         );
+    }
+    float3 albedo = data->diffuse;
+    if (data->has_texture != 0u) {
         const float4 sample_rgba = tex2D<float4>(data->texture, uv.x, uv.y);
         albedo = mul(albedo, srgb_to_linear(make_float3(sample_rgba.x, sample_rgba.y, sample_rgba.z)));
     }
-    const BrdfMaterial material{albedo, data->metalness, data->roughness, data->clearcoat, data->clearcoat_roughness};
+    if (data->has_normal_texture != 0u) {
+        const float4 sample_rgba = tex2D<float4>(data->normal_texture, uv.x, uv.y);
+        const float3 tangent_normal = normalize3(make_float3(
+            sample_rgba.x * 2.0f - 1.0f,
+            sample_rgba.y * 2.0f - 1.0f,
+            sample_rgba.z * 2.0f - 1.0f
+        ));
+        float3 tangent;
+        float3 bitangent;
+        make_basis(normal, tangent, bitangent);
+        normal = normalize3(add(add(mul(tangent, tangent_normal.x), mul(bitangent, tangent_normal.y)),
+                                mul(normal, tangent_normal.z)));
+    }
+    BrdfMaterial material{albedo, data->metalness, data->roughness, data->clearcoat, data->clearcoat_roughness};
+    if (data->has_roughness_texture != 0u) {
+        const float4 sample_rgba = tex2D<float4>(data->roughness_texture, uv.x, uv.y);
+        material.roughness = fminf(fmaxf(material.roughness * sample_rgba.x, 0.0f), 1.0f);
+    }
     const float3 wo = mul(ray_direction, -1.0f);
     const bool can_trace_next = payload->depth + 1 < params.max_depth;
     const float3 direct = direct_lighting(material, point, normal, wo, payload->seed, can_trace_next);

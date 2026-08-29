@@ -268,9 +268,17 @@ def _surface_material(snapshot: RenderSnapshot, surface: str) -> MaterialDesc:
     [0,1] 物理参数（MaterialProfile 已校验），native 侧原值消费。
     """
     profile = snapshot.materials[surface]
+    binding = snapshot.surface_texture_bindings.get(surface)
+    resources_by_id = {resource.id: resource for resource in snapshot.surface_textures}
+    texture_ids = {
+        resources_by_id[resource_id].map_type: resource_id for resource_id in (binding.map_ids if binding else ())
+    }
     return MaterialDesc(
         f"{surface}/{profile.name}",
         _linear_rgb(profile.base_color),
+        texture_id=texture_ids.get("albedo") if binding else None,
+        roughness_texture_id=texture_ids.get("roughness") if binding else None,
+        normal_texture_id=texture_ids.get("normal") if binding else None,
         metalness=profile.metalness,
         roughness=profile.roughness,
         clearcoat=profile.clearcoat,
@@ -313,7 +321,7 @@ def texture_descs_from_snapshot(snapshot: RenderSnapshot) -> tuple[TextureDesc, 
     规范化像素的唯一来源是 CardTextureService 产出的 card_textures）；纹理 id
     与静态场景 card/&lt;slot&gt; 材质的 texture_id 同源绑定。
     """
-    return tuple(
+    cards = tuple(
         TextureDesc(
             id=f"card/{texture.slot_index}",
             width=texture.width,
@@ -323,6 +331,21 @@ def texture_descs_from_snapshot(snapshot: RenderSnapshot) -> tuple[TextureDesc, 
         )
         for texture in snapshot.card_textures
     )
+    surfaces = tuple(
+        TextureDesc(
+            id=texture.id,
+            width=texture.width,
+            height=texture.height,
+            rgb8=texture.bytes,
+            fingerprint=texture.fingerprint,
+            map_type=texture.map_type,
+            encoding=texture.encoding,
+            color_space=texture.color_space,
+            channels=texture.channels,
+        )
+        for texture in snapshot.surface_textures
+    )
+    return cards + surfaces
 
 
 # ---------- 逐帧描述（实例摆位 + 相机 + 光照语义映射） ----------

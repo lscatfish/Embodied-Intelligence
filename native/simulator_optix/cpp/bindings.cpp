@@ -30,14 +30,14 @@ std::vector<MeshInput> parse_meshes(
     return result;
 }
 
-// 材质元组 = (id, diffuse, texture_id, metalness, roughness, clearcoat, clearcoat_roughness)（#959）
-using MaterialTuple = std::tuple<std::string, std::array<float, 3>, std::string, float, float, float, float>;
+// 材质元组 = (id, diffuse, albedo_id, roughness_id, normal_id, PBR 四参数)
+using MaterialTuple = std::tuple<std::string, std::array<float, 3>, std::string, std::string, std::string, float, float, float, float>;
 
 std::vector<MaterialInput> parse_materials(const std::vector<MaterialTuple>& materials) {
     std::vector<MaterialInput> result;
     result.reserve(materials.size());
-    for (const auto& [id, diffuse, texture_id, metalness, roughness, clearcoat, clearcoat_roughness] : materials) {
-        result.push_back(MaterialInput{id, diffuse, texture_id, metalness, roughness, clearcoat, clearcoat_roughness});
+    for (const auto& [id, diffuse, texture_id, roughness_id, normal_id, metalness, roughness, clearcoat, clearcoat_roughness] : materials) {
+        result.push_back(MaterialInput{id, diffuse, texture_id, roughness_id, normal_id, metalness, roughness, clearcoat, clearcoat_roughness});
     }
     return result;
 }
@@ -102,20 +102,20 @@ PYBIND11_MODULE(_native, module) {
         .def(
             "update_textures",
             [](NativeRenderer& renderer,
-               const std::vector<std::tuple<std::string, unsigned int, unsigned int, py::bytes, std::string>>& textures) {
+               const std::vector<std::tuple<std::string, unsigned int, unsigned int, py::bytes, unsigned int, std::string, std::string, std::string, std::string>>& textures) {
                 // GIL 纪律：持 GIL 完成 bytes → std::vector 的生命周期拷贝，释放
                 // GIL 后 native 只持自有内存（不持悬空 Python 指针）
                 std::vector<TextureInput> inputs;
                 inputs.reserve(textures.size());
-                for (const auto& [id, width, height, rgb8, fingerprint] : textures) {
-                    const char* data = PYBIND11_BYTES_AS_STRING(rgb8.ptr());
-                    const py::ssize_t size = PYBIND11_BYTES_SIZE(rgb8.ptr());
+                for (const auto& [id, width, height, bytes, channels, encoding, color_space, map_type, fingerprint] : textures) {
+                    const char* data = PYBIND11_BYTES_AS_STRING(bytes.ptr());
+                    const py::ssize_t size = PYBIND11_BYTES_SIZE(bytes.ptr());
                     if (data == nullptr) {
-                        throw std::invalid_argument(std::format("纹理 {} 的 rgb8 无法读取为字节串", id));
+                        throw std::invalid_argument(std::format("纹理 {} 的 bytes 无法读取为字节串", id));
                     }
                     std::vector<unsigned char> pixels(static_cast<std::size_t>(size));
                     std::memcpy(pixels.data(), data, static_cast<std::size_t>(size));
-                    inputs.push_back(TextureInput{id, width, height, std::move(pixels), fingerprint});
+                    inputs.push_back(TextureInput{id, width, height, std::move(pixels), channels, encoding, color_space, map_type, fingerprint});
                 }
                 py::gil_scoped_release release;
                 renderer.update_textures(inputs);

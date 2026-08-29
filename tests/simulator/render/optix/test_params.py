@@ -88,7 +88,10 @@ class TestStaticScene:
             assert material.diffuse == (1.0, 1.0, 1.0)
             assert material.texture_id == material_id
         others = [material for material in scene.materials if not material.id.startswith("card/")]
-        assert all(material.texture_id is None for material in others)
+        assert {material.id for material in others if material.texture_id is not None} == {
+            "table/painted_steel",
+            "tray_board/tray_default",
+        }
 
     def test_card_instances_reference_own_slot_material(self, snapshot):
         """每张任务卡实例引用自己的 card/<slot> 材质（不经 instance index 隐式猜）。"""
@@ -103,16 +106,23 @@ class TestStaticScene:
             assert own[0].transform[3] == pytest.approx(card.base_x)
             assert own[0].transform[7] == pytest.approx(card.base_y)
 
-    def test_texture_descs_map_from_card_textures_only(self, snapshot):
+    def test_texture_descs_map_from_snapshot_textures(self, snapshot):
         """texture_descs_from_snapshot 唯一映射（#955）：只消费 snapshot.card_textures，
         id=card/<slot>，像素/指纹逐字段同源；不读 TaskCard.image（原始字节已清空）。"""
         from simulator.render.snapshot import RenderSnapshot
 
         textures = texture_descs_from_snapshot(snapshot)
-        assert [texture.id for texture in textures] == ["card/1", "card/2"]
+        assert [texture.id for texture in textures] == [
+            "card/1",
+            "card/2",
+            "surface/steel/v1/albedo",
+            "surface/steel/v1/normal",
+            "surface/paper/v1/albedo",
+            "surface/paper/v1/roughness",
+        ]
         assert all(card.image_bytes is None for card in snapshot.world.task_cards)  # 原始字节不进 adapter
         assert isinstance(snapshot, RenderSnapshot)
-        for texture, source in zip(textures, snapshot.card_textures, strict=True):
+        for texture, source in zip(textures[:2], snapshot.card_textures, strict=True):
             assert texture.width == source.width
             assert texture.height == source.height
             assert texture.rgb8 == source.rgb8
@@ -172,7 +182,7 @@ class TestStaticScene:
                 world, VirtualCamera()
             )
         )
-        assert materials_patchable(default, switched) is None
+        assert materials_patchable(default, switched) is not None
         table = switched.materials[0]
         assert table.id == "table/white_paper"
         assert (table.metalness, table.roughness) == (0.0, 0.85)
