@@ -110,6 +110,8 @@ class MaterialDesc:
     roughness: float = 1.0
     clearcoat: float = 0.0
     clearcoat_roughness: float = 0.0
+    repeat_u: float = 1.0
+    repeat_v: float = 1.0
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id:
@@ -123,6 +125,10 @@ class MaterialDesc:
             value = getattr(self, key)
             if isinstance(value, bool) or not isinstance(value, int | float) or not 0.0 <= float(value) <= 1.0:
                 raise ValueError(f"材质 {self.id!r} 的 {key} 必须是 [0,1] 内数值，得到 {value!r}")
+        for key in ("repeat_u", "repeat_v"):
+            value = getattr(self, key)
+            if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(float(value)) or float(value) <= 0.0:
+                raise ValueError(f"材质 {self.id!r} 的 {key} 必须是正数，得到 {value!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,7 +199,7 @@ class StaticSceneDesc:
     def mesh_payload(self) -> tuple[tuple[str, tuple[float, ...], tuple[float, ...]], ...]:
         return tuple(mesh.native_payload() for mesh in self.meshes)
 
-    def material_payload(self) -> tuple[tuple[str, Vec3, str, str, str, float, float, float, float], ...]:
+    def material_payload(self) -> tuple[tuple[str, Vec3, str, str, str, float, float, float, float, float, float], ...]:
         return tuple(
             (
                 material.id,
@@ -205,6 +211,8 @@ class StaticSceneDesc:
                 float(material.roughness),
                 float(material.clearcoat),
                 float(material.clearcoat_roughness),
+                float(material.repeat_u),
+                float(material.repeat_v),
             )
             for material in self.materials
         )

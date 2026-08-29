@@ -31,13 +31,13 @@ std::vector<MeshInput> parse_meshes(
 }
 
 // 材质元组 = (id, diffuse, albedo_id, roughness_id, normal_id, PBR 四参数)
-using MaterialTuple = std::tuple<std::string, std::array<float, 3>, std::string, std::string, std::string, float, float, float, float>;
+using MaterialTuple = std::tuple<std::string, std::array<float, 3>, std::string, std::string, std::string, float, float, float, float, float, float>;
 
 std::vector<MaterialInput> parse_materials(const std::vector<MaterialTuple>& materials) {
     std::vector<MaterialInput> result;
     result.reserve(materials.size());
-    for (const auto& [id, diffuse, texture_id, roughness_id, normal_id, metalness, roughness, clearcoat, clearcoat_roughness] : materials) {
-        result.push_back(MaterialInput{id, diffuse, texture_id, roughness_id, normal_id, metalness, roughness, clearcoat, clearcoat_roughness});
+    for (const auto& [id, diffuse, texture_id, roughness_id, normal_id, metalness, roughness, clearcoat, clearcoat_roughness, repeat_u, repeat_v] : materials) {
+        result.push_back(MaterialInput{id, diffuse, texture_id, roughness_id, normal_id, metalness, roughness, clearcoat, clearcoat_roughness, repeat_u, repeat_v});
     }
     return result;
 }

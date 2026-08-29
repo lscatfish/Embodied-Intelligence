@@ -58,5 +58,5 @@ def test_registry_is_pluggable() -> None:
     registry = type(DEFAULT_TEXTURE_REGISTRY)()
     spec = TextureFamilySpec("test", "v1", 0.9, (("albedo", 1, 1, "RGB8", "srgb", 3),))
     registry.register(spec, lambda _: ())
-    with pytest.raises(Exception, match="纹理生成器输出 map"):
+    with pytest.raises(SimulatorError, match="纹理生成器输出 map"):
         registry.generate("test", "v1")

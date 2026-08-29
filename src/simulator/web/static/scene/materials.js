@@ -101,7 +101,7 @@ export async function applyMaterials(entities, active, THREE, bindings = {}, ref
     }
     const material = materialFromProfile(profile, THREE);
     // 程序纹理只消费 Python 随快照下发的规范资源，不在 JS 重算。
-    if (profile.texture && bindings[surface]) {
+    if (profile.texture) {
       const binding = bindings[surface];
       if (!binding) throw new Error(`表面纹理绑定缺失: ${surface}`);
       for (const id of binding.map_ids ?? []) {

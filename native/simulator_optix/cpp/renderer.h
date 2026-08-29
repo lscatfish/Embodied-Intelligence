@@ -43,6 +43,8 @@ struct MaterialInput {
     float roughness = 1.0f;
     float clearcoat = 0.0f;
     float clearcoat_roughness = 0.0f;
+    float repeat_u = 1.0f;
+    float repeat_v = 1.0f;
 };
 
 // 纹理像素描述（#955 update_textures 输入；sRGB RGB8，native 上传时转 uchar4）

@@ -79,6 +79,15 @@ class TestStaticScene:
         for vertex, uv in zip(quad.vertices, quad.texcoords, strict=True):
             assert expected[vertex[:2]] == uv
 
+    def test_cube_has_face_uv_for_surface_materials(self, snapshot):
+        """托盘板使用 cube 网格时仍提供可采样的面 UV，避免 OptiX 预热拒绝。"""
+        scene = static_scene_desc_from_snapshot(snapshot)
+        cube = next(mesh for mesh in scene.meshes if mesh.id == "cube")
+        assert cube.texcoords is not None
+        assert len(cube.texcoords) == len(cube.vertices) == 36
+        top = cube.texcoords[6:12]
+        assert top == ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+
     def test_card_materials_bind_textures_per_slot(self, snapshot):
         """两卡独立材质：白 diffuse × 纹理相乘 = 原样卡面，texture_id 按槽绑定（#955）。"""
         scene = static_scene_desc_from_snapshot(snapshot)
@@ -156,6 +165,15 @@ class TestStaticScene:
         assert (table.metalness, table.roughness, table.clearcoat, table.clearcoat_roughness) == (0.2, 0.5, 0.6, 0.2)
         tray = next(material for material in scene.materials if material.id == "tray_board/tray_default")
         assert (tray.metalness, tray.roughness, tray.clearcoat, tray.clearcoat_roughness) == (0.0, 0.85, 0.0, 0.0)
+
+    def test_surface_materials_carry_physical_repeat(self, snapshot):
+        scene = static_scene_desc_from_snapshot(snapshot)
+        table = next(material for material in scene.materials if material.id == "table/painted_steel")
+        tray = next(material for material in scene.materials if material.id == "tray_board/tray_default")
+        assert table.repeat_u == pytest.approx(1.2 / 0.9)
+        assert table.repeat_v == pytest.approx(1.2 / 0.9)
+        assert tray.repeat_u == pytest.approx(0.297 / 0.9)
+        assert tray.repeat_v == pytest.approx(0.21 / 0.9)
 
     def test_fixed_materials_use_lambertian_degenerate_params(self, snapshot):
         """六色/固定色/卡材质全部走 Lambertian 精确退化组（m=0/r=1/cc=0，#948 防线）。"""

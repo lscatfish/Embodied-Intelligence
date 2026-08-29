@@ -260,10 +260,24 @@ class TextureRegistry:
         if spec is None or generator is None:
             raise SimulatorError(f"未知程序纹理规范: family={family!r}, spec_version={spec_version!r}")
         resources = tuple(generator(spec))
-        expected = {item[0] for item in spec.maps}
-        actual = {resource.map_type for resource in resources}
-        if actual != expected:
+        expected = {item[0]: item for item in spec.maps}
+        actual = {resource.map_type: resource for resource in resources}
+        if set(actual) != set(expected) or len(actual) != len(resources):
             raise SimulatorError(f"纹理生成器输出 map 不匹配: expected={sorted(expected)}, actual={sorted(actual)}")
+        for map_type, resource in actual.items():
+            _, width, height, encoding, color_space, channels = expected[map_type]
+            if (
+                resource.family != spec.family
+                or resource.spec_version != spec.spec_version
+                or resource.width != width
+                or resource.height != height
+                or resource.encoding != encoding
+                or resource.color_space != color_space
+                or resource.channels != channels
+                or resource.tile_size_m != spec.tile_size_m
+                or resource.fingerprint != _fingerprint(resource)
+            ):
+                raise SimulatorError(f"纹理生成器输出契约不匹配: map_type={map_type!r}")
         self._cache[key] = resources
         return resources
 

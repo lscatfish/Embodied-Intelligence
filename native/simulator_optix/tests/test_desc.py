@@ -168,8 +168,8 @@ class TestMaterialAndScene:
             (0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0),
         )
         assert scene.material_payload() == (
-            ("card/1", (1.0, 1.0, 1.0), "card/1", "", "", 0.0, 1.0, 0.0, 0.0),
-            ("plain", (0.5, 0.5, 0.5), "", "", "", 0.0, 1.0, 0.0, 0.0),
+            ("card/1", (1.0, 1.0, 1.0), "card/1", "", "", 0.0, 1.0, 0.0, 0.0, 1.0, 1.0),
+            ("plain", (0.5, 0.5, 0.5), "", "", "", 0.0, 1.0, 0.0, 0.0, 1.0, 1.0),
         )
 
     def test_pbr_fields_default_to_lambertian_degenerate(self):
@@ -187,7 +187,7 @@ class TestMaterialAndScene:
             "steel", (0.4, 0.4, 0.4), metalness=0.2, roughness=0.5, clearcoat=0.6, clearcoat_roughness=0.2
         )
         scene = StaticSceneDesc(meshes=(MeshDesc("cube", _TRIANGLE * 12),), materials=(material,))
-        assert scene.material_payload() == (("steel", (0.4, 0.4, 0.4), "", "", "", 0.2, 0.5, 0.6, 0.2),)
+        assert scene.material_payload() == (("steel", (0.4, 0.4, 0.4), "", "", "", 0.2, 0.5, 0.6, 0.2, 1.0, 1.0),)
 
     def test_rejects_out_of_range_pbr_field(self):
         with pytest.raises(ValueError, match="metalness"):

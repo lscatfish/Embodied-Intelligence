@@ -25,6 +25,7 @@
 #include <format>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -134,6 +135,11 @@ void validate_material_params(const MaterialInput& material) {
     for (float param : {material.metalness, material.roughness, material.clearcoat, material.clearcoat_roughness}) {
         if (!std::isfinite(param) || param < 0.0f || param > 1.0f) {
             throw std::invalid_argument(std::format("材质 {} 的 PBR 参数必须是 [0,1] 内数值，得到 {}", material.id, param));
+        }
+    }
+    for (float repeat : {material.repeat_u, material.repeat_v}) {
+        if (!std::isfinite(repeat) || repeat <= 0.0f) {
+            throw std::invalid_argument(std::format("材质 {} 的纹理 repeat 必须是正数，得到 {}", material.id, repeat));
         }
     }
 }
@@ -538,6 +544,8 @@ public:
                 radiance.data.has_roughness_texture = 0;
                 radiance.data.normal_texture = 0;
                 radiance.data.has_normal_texture = 0;
+                radiance.data.repeat_u = materials[material].repeat_u;
+                radiance.data.repeat_v = materials[material].repeat_v;
                 // 纹理绑定只登记带 UV 的网格（评审 M1：无 UV 网格 × 纹理材质的
                 // record 不进 patch 表——device closest-hit 在 has_texture 时无条件
                 // 解引用 texcoords，无 UV 组合会被实例级校验显式拒绝而非静默无纹理）
@@ -579,7 +587,13 @@ public:
         }
         check_driver(cuCtxSetCurrent(cuda_context), "切换 CUDA context");
         const auto stage_start = Clock::now();
+        std::unordered_set<std::string> seen;
+        std::vector<std::pair<std::string, TextureResource>> candidates;
+        candidates.reserve(textures.size());
         for (const TextureInput& texture : textures) {
+            if (!seen.insert(texture.id).second) {
+                throw std::invalid_argument(std::format("纹理更新列表包含重复 id: {}", texture.id));
+            }
             const auto binding = texture_bindings_.find(texture.id);
             if (binding == texture_bindings_.end()) {
                 throw std::invalid_argument(std::format("纹理 id {} 未在静态场景材质目录内声明", texture.id));
@@ -588,15 +602,20 @@ public:
             if (existing != textures_.end() && existing->second.fingerprint == texture.fingerprint) {
                 continue;  // 指纹未变：零上传（调用方已过滤，此处兜底短路）
             }
-            TextureResource resource = create_texture_resource(texture);
-            // SBT patch：逐条写 device，中途失败用旧值回滚已写记录（旧资源仍在
-            // textures_ 未释放，回滚后旧 SBT/资源完整保持——评审 m4：不留指向即将
-            // 析构新纹理的悬垂 record），全成功才 swap 资源
-            std::vector<std::pair<std::size_t, HitRecord>> rollback;
-            try {
-                for (std::size_t record : binding->second) {
-                    rollback.emplace_back(record, hit_records_[record]);
-                    const auto role = texture_roles_.at(texture.id);
+            candidates.emplace_back(texture.id, create_texture_resource(texture));
+        }
+        // 整个 map 列表作为一个候选事务：全部资源创建成功后才 patch SBT；任一
+        // device 写失败，恢复已写记录并由候选 RAII 释放新资源，旧资源不变。
+        std::vector<std::pair<std::size_t, HitRecord>> rollback;
+        std::unordered_set<std::size_t> rollback_seen;
+        try {
+            for (auto& [texture_id, resource] : candidates) {
+                const auto binding = texture_bindings_.at(texture_id);
+                const auto role = texture_roles_.at(texture_id);
+                for (std::size_t record : binding) {
+                    if (rollback_seen.insert(record).second) {
+                        rollback.emplace_back(record, hit_records_[record]);
+                    }
                     if (role == "albedo") {
                         hit_records_[record].data.texture = resource.object;
                         hit_records_[record].data.has_texture = 1;
@@ -609,17 +628,19 @@ public:
                     }
                     check_cuda(cudaMemcpy(reinterpret_cast<void*>(d_hit_records + record * sizeof(HitRecord)),
                                           &hit_records_[record], sizeof(HitRecord), cudaMemcpyHostToDevice),
-                               std::format("回写纹理 hit SBT（{}）", texture.id).c_str());
+                               std::format("回写纹理 hit SBT（{}）", texture_id).c_str());
                 }
-            } catch (...) {
-                for (const auto& [record, previous] : rollback) {
-                    hit_records_[record] = previous;
-                    cudaMemcpy(reinterpret_cast<void*>(d_hit_records + record * sizeof(HitRecord)),
-                               &hit_records_[record], sizeof(HitRecord), cudaMemcpyHostToDevice);
-                }
-                throw;
             }
-            textures_[texture.id] = std::move(resource);
+        } catch (...) {
+            for (const auto& [record, previous] : rollback) {
+                hit_records_[record] = previous;
+                cudaMemcpy(reinterpret_cast<void*>(d_hit_records + record * sizeof(HitRecord)),
+                           &hit_records_[record], sizeof(HitRecord), cudaMemcpyHostToDevice);
+            }
+            throw;
+        }
+        for (auto& [texture_id, resource] : candidates) {
+            textures_[texture_id] = std::move(resource);
         }
         pending_texture_ms_ += elapsed_ms(stage_start);
     }
@@ -729,8 +750,8 @@ public:
         resource_desc.resType = cudaResourceTypeArray;
         resource_desc.res.array.array = resource.array;
         cudaTextureDesc texture_desc{};
-        texture_desc.addressMode[0] = cudaAddressModeClamp;
-        texture_desc.addressMode[1] = cudaAddressModeClamp;
+        texture_desc.addressMode[0] = cudaAddressModeWrap;
+        texture_desc.addressMode[1] = cudaAddressModeWrap;
         texture_desc.filterMode = cudaFilterModeLinear;
         texture_desc.readMode = cudaReadModeNormalizedFloat;
         texture_desc.normalizedCoords = 1;

@@ -228,7 +228,8 @@ class RenderState:
         for surface, profile in materials.items():
             if profile.texture is None:
                 continue
-            assert profile.texture_spec_version is not None
+            if profile.texture_spec_version is None:
+                raise SimulatorError(f"材质档案 {profile.name!r} 声明纹理但缺少 texture_spec_version")
             generated = generate_surface_texture(profile.texture, profile.texture_spec_version)
             for resource in generated:
                 surface_textures_by_id[resource.id] = resource

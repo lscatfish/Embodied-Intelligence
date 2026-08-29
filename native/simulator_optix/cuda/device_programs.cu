@@ -94,9 +94,42 @@ static __forceinline__ __device__ RadiancePayload* radiance_payload() {
 }
 
 static __forceinline__ __device__ void make_basis(float3 normal, float3& tangent, float3& bitangent) {
-    tangent = normalize3(fabsf(normal.x) > 0.5f ? cross3(make_float3(0.0f, 1.0f, 0.0f), normal)
-                                                 : cross3(make_float3(1.0f, 0.0f, 0.0f), normal));
+    tangent = normalize3(fabsf(normal.z) > 0.5f ? cross3(normal, make_float3(0.0f, 1.0f, 0.0f))
+                                                 : cross3(make_float3(0.0f, 0.0f, 1.0f), normal));
     bitangent = cross3(normal, tangent);
+}
+
+static __forceinline__ __device__ void make_uv_basis(
+    const HitGroupData* data,
+    unsigned int primitive,
+    float3 normal,
+    float3& tangent,
+    float3& bitangent
+) {
+    const float3 p0 = data->vertices[primitive * 3 + 0];
+    const float3 p1 = data->vertices[primitive * 3 + 1];
+    const float3 p2 = data->vertices[primitive * 3 + 2];
+    const float2 uv0 = data->texcoords[primitive * 3 + 0];
+    const float2 uv1 = data->texcoords[primitive * 3 + 1];
+    const float2 uv2 = data->texcoords[primitive * 3 + 2];
+    const float3 e1 = optixTransformVectorFromObjectToWorldSpace(sub(p1, p0));
+    const float3 e2 = optixTransformVectorFromObjectToWorldSpace(sub(p2, p0));
+    const float du1 = uv1.x - uv0.x;
+    const float dv1 = uv1.y - uv0.y;
+    const float du2 = uv2.x - uv0.x;
+    const float dv2 = uv2.y - uv0.y;
+    const float determinant = du1 * dv2 - du2 * dv1;
+    if (fabsf(determinant) < 1.0e-8f) {
+        make_basis(normal, tangent, bitangent);
+        return;
+    }
+    const float inverse = 1.0f / determinant;
+    tangent = normalize3(mul(sub(mul(e1, dv2), mul(e2, dv1)), inverse));
+    bitangent = normalize3(mul(sub(mul(e2, du1), mul(e1, du2)), inverse));
+    // Back-face hits flip the shading normal; preserve a right-handed basis.
+    if (dot3(cross3(tangent, bitangent), normal) < 0.0f) {
+        bitangent = mul(bitangent, -1.0f);
+    }
 }
 
 static __forceinline__ __device__ float3 cosine_hemisphere(float3 normal, unsigned int& seed) {
@@ -507,6 +540,8 @@ extern "C" __global__ void __closesthit__radiance() {
             w0 * uv0.x + bary.x * uv1.x + bary.y * uv2.x,
             w0 * uv0.y + bary.x * uv1.y + bary.y * uv2.y
         );
+        uv.x *= data->repeat_u;
+        uv.y *= data->repeat_v;
     }
     float3 albedo = data->diffuse;
     if (data->has_texture != 0u) {
@@ -522,7 +557,7 @@ extern "C" __global__ void __closesthit__radiance() {
         ));
         float3 tangent;
         float3 bitangent;
-        make_basis(normal, tangent, bitangent);
+        make_uv_basis(data, primitive, normal, tangent, bitangent);
         normal = normalize3(add(add(mul(tangent, tangent_normal.x), mul(bitangent, tangent_normal.y)),
                                 mul(normal, tangent_normal.z)));
     }

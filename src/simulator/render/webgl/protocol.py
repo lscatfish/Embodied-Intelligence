@@ -118,8 +118,6 @@ class CapturePayload:
     card_texture_refs: list[CardTextureRef] = field(default_factory=list)
     surface_texture_refs: list[SurfaceTextureRef] = field(default_factory=list)
     surface_texture_bindings: dict[str, dict] = field(default_factory=dict)
-    surface_texture_refs: list[SurfaceTextureRef] = field(default_factory=list)
-    surface_texture_bindings: dict[str, dict] = field(default_factory=dict)
     # 出图引擎模式：None/"raster" = 光栅直出；"pathtrace" = 路径追踪（scene/pathtrace/）
     engine: str | None = None
     # 路径追踪采样数（只随 engine="pathtrace" 消费，None 由 JS 取默认 16）

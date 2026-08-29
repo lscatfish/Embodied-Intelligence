@@ -54,6 +54,8 @@ struct HitGroupData {
     unsigned int has_roughness_texture;
     cudaTextureObject_t normal_texture;
     unsigned int has_normal_texture;
+    float repeat_u;
+    float repeat_v;
     // glTF metallic-roughness（#959）：(0, 1, 0, 0) = Lambertian 精确退化组
     float metalness;
     float roughness;
