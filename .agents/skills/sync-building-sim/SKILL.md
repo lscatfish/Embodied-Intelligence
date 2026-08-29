@@ -66,6 +66,19 @@ disable-model-invocation: true
    ```
    完成判据：`git rev-parse building sim origin/building origin/sim` 四者输出同一哈希。任何 `--ff-only` 失败 = 仓库实际状态与流程假设不符：停止，报告，等待指示。
 
+## 单侧领先退化路
+
+前置检查分叉形如 `N 0`（building 领先、sim 无独有提交，sim 严格落后）时，无需 PR——sim 直接快进到 building 并推送：
+
+```bash
+git -C D:/code/Embodied-Intelligence/.agents/worktree/sim merge --ff-only origin/building
+git -C D:/code/Embodied-Intelligence/.agents/worktree/sim push origin sim
+```
+
+完成判据同快路（四引用同哈希）。
+
+对称情形（sim 领先、building 无独有提交，分叉 `0 N`）**不走退化路**：仍开同步 PR，由 GitHub 在 building 上生成同步合并提交——building 无法直推，必须经 PR 留痕。
+
 ## 冲突路（可合并性为 CONFLICTING，或需本地跑测试验证后再合入）
 
 `<SYNC>` = `sync/building-sim-YYYYMMDD`（当天日期）。
