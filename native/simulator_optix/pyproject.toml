@@ -14,7 +14,8 @@ dependencies = ["numpy>=2.0"]
 [tool.scikit-build]
 cmake.build-type = "Release"
 # Ninja 是唯一生成器（CMakeLists 内有显式闸）；构建机需 vsdev 环境（cl + nvcc 在 PATH）
-cmake.args = ["-GNinja"]
+# 导出 compile_commands.json：编辑器 IntelliSense（C_Cpp.default.compileCommands）复用真实构建参数
+cmake.args = ["-GNinja", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]
 wheel.packages = ["python/simulator_optix"]
 build-dir = "build/{wheel_tag}"
 
