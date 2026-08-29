@@ -11,7 +11,6 @@
 2. 应答播放期间 VAD 自动抑制（音频时长 + 0.4s），避免麦克风回声被当成命令
 3. 命令语音 → VAD 截断 → GPU ASR 解码 → 事件发布到 `/v1/events`
 4. 解码完 2s ASR 引擎自动卸载，显存归还基线（下次解码重载 ~4.3s）
-5. 观察事件流：`uv run python scripts/watch_speech_events.py`
 
 两种部署场景：
 

@@ -100,7 +100,6 @@ git config core.hooksPath .githooks
 | `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（音频桥接）+ `linux/speech_dist/`（盒子端推理）+ `remote_deploy.py`（一键 SSH 部署）；改 `speech/` 必须同步对应部署包 |
 | `docs/` | 文档库：`design/`（领域文档）、`devlog/`（按月归档）、`adr/`、`agents/`、`calibration/`（标定指南）、`archive/`；导航见 [docs/AGENTS.md](docs/AGENTS.md)；`THIRD_PARTY_LICENSES.md` 第三方许可清单（改 LICENSE 或增删依赖须同步） |
 | `kws/` | sherpa-onnx KWS 唤醒脚本；模型不入库（ModelScope 获取，`kws/sherpa-onnx-*/` gitignore），测试样本入库 |
-| `scripts/` | 临时渲染性能探针脚本 |
 
 ## 补充说明
 
