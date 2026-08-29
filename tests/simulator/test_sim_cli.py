@@ -37,6 +37,23 @@ from simulator.world.layout import FLANGE_HOME_Z, default_world
 # ---------- runner 集成 ----------
 
 
+@pytest.fixture(autouse=True)
+def _no_surface_texture_synthesis(monkeypatch):
+    """编排测试不吃程序纹理首算（#991）。
+
+    本文件替身渲染器（FakeJpegRenderer）不消费纹理字节，但 run_sim 首次
+    snapshot 会对带纹理声明的激活材质现算程序纹理（默认 painted_steel+
+    tray_default 在慢机上数秒，超过 5s 就绪窗口）——编排/清理链测试不该
+    依赖这笔纯开销。注入无纹理档案跳过现算（load_materials 注入缝既有
+    模式）；纹理生成数学由 tests/simulator/render/test_textures.py 锁定，
+    材质服务语义由 test_run_sim_render_state_receives_materials 以真实
+    档案覆盖（其自设 monkeypatch 后到优先，不受本 fixture 影响）。
+    """
+    import simulator.runner as runner_module
+
+    monkeypatch.setattr(runner_module, "load_materials", lambda: {"table": "reflective"})
+
+
 async def _run_sim_with_fake_renderers(**kwargs):
     """run_sim 包装：注入 FakeJpegRenderer 替身（渲染器注入缝，评审修复）。
 
@@ -470,6 +487,11 @@ def test_run_sim_render_state_receives_materials(monkeypatch, tmp_path, wait_unt
     import simulator.runner as runner_module
 
     monkeypatch.setattr(runner_module, "load_materials", lambda: {"table": "white_paper", "tray_board": "tray_default"})
+    # 真实档案带 paper 纹理声明，run_sim 首次 snapshot 会现算——xdist 满载下
+    # 现算挤不进 5s 就绪窗口，先经生产公开 API 预热进程级缓存（#991）
+    from simulator.render.textures import generate_surface_texture
+
+    generate_surface_texture("paper")
 
     started: list[SimEndpoints] = []
 
