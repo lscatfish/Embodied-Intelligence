@@ -19,6 +19,9 @@ from simulator.world.errors import SimulatorError
 
 TEXTURE_SPEC_VERSION = "v1"
 TEXTURE_TILE_SIZE_M = 0.9
+# 纸纹浅渍的截断半径（归一化距离 d）：d 超过该值时 stain·0.53 < 2⁻⁵⁴，对
+# float64 乘法恒等（1.0 - s 舍入为 1.0）——窗口化更新的位级安全边界
+_STAIN_CUTOFF_D = 4.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,14 +120,31 @@ def _hash2i(x: np.ndarray, y: np.ndarray, seed: int) -> np.ndarray:
 
 
 def _value_noise(x: np.ndarray, y: np.ndarray, seed: int) -> np.ndarray:
-    xi = np.floor(x).astype(np.int64)
-    yi = np.floor(y).astype(np.int64)
+    """值噪声：唯一网格角点哈希查表 + 双线性 smoothstep 插值。
+
+    哈希只在角点坐标的唯一网格上求值一次（本模块各纹理族频率低、角点域
+    远小于像素域——如 2048² 画布上最高频 octave 也只有数百个角点），像素侧
+    经 fancy-index 取四角哈希后插值。与逐像素哈希路径位级一致：哈希公式/
+    dtype 不变，插值表达式逐项相同（``xf = x - floor(x)`` 与 ``x - int64(floor(x))``
+    在坐标 < 2^53 时同为精确 float64 减法）——指纹断言（tests）锁死该等价性。
+    """
+    xi = np.floor(x)
+    yi = np.floor(y)
     xf = x - xi
     yf = y - yi
-    tl = _hash2i(xi, yi, seed)
-    tr = _hash2i(xi + 1, yi, seed)
-    bl = _hash2i(xi, yi + 1, seed)
-    br = _hash2i(xi + 1, yi + 1, seed)
+    xi = xi.astype(np.int64)
+    yi = yi.astype(np.int64)
+    x_lo, x_hi = int(xi.min()), int(xi.max())
+    y_lo, y_hi = int(yi.min()), int(yi.max())
+    gx = np.arange(x_lo, x_hi + 2, dtype=np.int64)
+    gy = np.arange(y_lo, y_hi + 2, dtype=np.int64)
+    table = _hash2i(gx[None, :], gy[:, None], seed)
+    col = xi - x_lo
+    row = yi - y_lo
+    tl = table[row, col]
+    tr = table[row, col + 1]
+    bl = table[row + 1, col]
+    br = table[row + 1, col + 1]
     u = xf * xf * (3.0 - 2.0 * xf)
     v = yf * yf * (3.0 - 2.0 * yf)
     return tl + (tr - tl) * u + (bl - tl) * v + (tl - tr - bl + br) * u * v
@@ -164,15 +184,26 @@ def _paper(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
     mottle = _fbm(xx / (albedo_size / 28.0), yy / (albedo_size / 28.0), 38, 4) - 0.5
     value = np.clip(np.rint(255.0 * (1.0 + grain * 0.04 + mottle * 0.05)), 0, 255).astype(np.uint8)
     # 低透明度径向浅渍，保持旧 JS 生成器的种子与数量语义。
+    # 渍是紧支撑的：归一化距离 d > _STAIN_CUTOFF_D 时 stain·0.53 < 2⁻⁵⁴，
+    # float64 中 1.0 - s 舍入为精确 1.0、乘法恒等、rint/clip/uint8 原样通过
+    # ——窗口外像素位级不变，只需更新椭圆窗口内的像素（指纹不变的前提）。
     rand = _mulberry32(84)
     for _ in range(round(albedo_size / 128)):
         cx, cy = rand() * albedo_size, rand() * albedo_size
         rx = (0.01 + rand() * 0.05) * albedo_size
         ry = rx * (0.4 + rand() * 0.6)
         alpha = 0.02 + rand() * 0.03
-        distance = ((xx - cx) / max(rx, 1.0)) ** 2 + ((yy - cy) / max(ry, 1.0)) ** 2
+        sx, sy = max(rx, 1.0), max(ry, 1.0)
+        j0 = max(int(cx - _STAIN_CUTOFF_D * sx), 0)
+        j1 = min(int(cx + _STAIN_CUTOFF_D * sx) + 1, albedo_size)
+        i0 = max(int(cy - _STAIN_CUTOFF_D * sy), 0)
+        i1 = min(int(cy + _STAIN_CUTOFF_D * sy) + 1, albedo_size)
+        window_xx, window_yy = xx[i0:i1, j0:j1], yy[i0:i1, j0:j1]
+        distance = ((window_xx - cx) / sx) ** 2 + ((window_yy - cy) / sy) ** 2
         stain = np.exp(-distance * 2.0) * alpha
-        value = np.clip(np.rint(value.astype(np.float64) * (1.0 - stain * 0.53)), 0, 255).astype(np.uint8)
+        value[i0:i1, j0:j1] = np.clip(
+            np.rint(value[i0:i1, j0:j1].astype(np.float64) * (1.0 - stain * 0.53)), 0, 255
+        ).astype(np.uint8)
 
     yy, xx = np.mgrid[0:roughness_size, 0:roughness_size]
     scale = roughness_size / 64.0
