@@ -10,7 +10,7 @@
 
 > **强制规则：本项目只能使用 `uv` 管理 Python 环境和依赖。**禁止 `pip install`、`conda`、`virtualenv`、`poetry` 等任何其他包管理器；所有 Python 命令必须 `uv run` 执行。
 
-> **⚠️ 禁止裸跑 `uv sync`（不带 `--extra`）**：会卸载 `speech`/`dev` 可选依赖。onnxruntime 版本错配时加 `--reinstall-package onnxruntime-gpu`。
+> **⚠️ 禁止裸跑 `uv sync`（不带 `--extra`）**：会卸载全部可选依赖（`speech`/`dev`/`vision`/`webgl`/`optix`）。onnxruntime 版本错配时加 `--reinstall-package onnxruntime-gpu`。
 
 ```bash
 # 安装依赖（唯一方式）  **必须带全 extras 同步**；误裁后同命令恢复
@@ -22,8 +22,11 @@ uv run ruff check src/ tests/
 # 格式化（先做）
 uv run ruff format src/ tests/
 
-# 运行 CLI
+# 运行 Agent CLI
 uv run embodied-agent --help
+
+# 运行仿真器 CLI
+uv run embodied-sim --help
 
 # 运行测试（先格式化，只改代码时跑）
 uv run pytest tests/ -v
@@ -42,9 +45,9 @@ git config core.hooksPath .githooks
 
 > **⚠️【强制】模块文档先行**：进入任何模块目录改代码前，必须先读该目录的 `AGENTS.md`——各模块/包的定位、文件地图与关键约定均以各自目录下的 `AGENTS.md` 为准。
 
-源码在 `src/embodied_agent/`，hatchling 构建，入口 `embodied_agent:cli`（Click）。Agent 最新稳定代码在 building 分支，simulator 最新稳定代码在 sim 分支；开发进入对应分支开新分支。
+源码三大顶层包：`src/embodied_agent/`（Agent 主控）、`src/simulator/`（仿真世界）、`src/robot_protocol/`（中立协议底座）。hatchling 构建，CLI 入口 `embodied_agent:cli`（`embodied-agent`，Click）与 `simulator.cli:main`（`embodied-sim`）。Agent 最新稳定代码在 building 分支，simulator 最新稳定代码在 sim 分支；开发进入对应分支开新分支。
 
-模块/包文档索引：`src/` 三大顶层包见 [`src/AGENTS.md`](src/AGENTS.md)；Agent 子模块（agent/robot/vision/camera/calibration/motion/speech/gui）索引见 [`src/embodied_agent/AGENTS.md`](src/embodied_agent/AGENTS.md)。
+模块/包文档索引：`src/` 三大顶层包见 [`src/AGENTS.md`](src/AGENTS.md)；Agent 子模块（agent/ai/robot/vision/camera/calibration/motion/speech/gui/debug/net）索引见 [`src/embodied_agent/AGENTS.md`](src/embodied_agent/AGENTS.md)。
 
 ## 重要约束
 
@@ -54,16 +57,16 @@ git config core.hooksPath .githooks
 - **同一功能禁止重复实现（强制）**：全仓库只允许一处实现，发现重复合并到一处。四类典型违规：跨模块工具函数复制、测试 fake 复刻生产数学、同一结果重复计算、同一状态多处拆装
 - **修改不得破坏已有业务逻辑**：改动优先新增方法/类；必须改已有方法时对外签名与语义不变，既有测试全部通过；已测试通过的模块非必要不重构
 - **禁止在事件循环中调用阻塞 I/O**：socket/HTTP/子进程必须 `await`；同步 CPU 密集（如 TTS 合成）放 `run_in_executor`
-- **`hardware_refs/` 纪律**：旧版实现参考资料，勿修改；其中 `aubo_dev/` 已 gitignore，禁止参考
+- **`hardware_refs/` 纪律**：旧版实现参考资料（仅本机存在，不入库），勿修改；其中 `aubo_dev/` 已 gitignore，禁止参考
 - **网络服务对标交换机**：与硬件通信优先有线网卡 IP；自动获取本机 IP 时选择顺序：有线（以太网/eth*）→ 无线（WLAN/wlan*），过滤虚拟/VPN/回环；用户可手动覆盖
-- **更改提交**：禁止一次提交所有变更；agent 功能基于 building、simulator 功能基于 sim 开新分支，PR 合入对应分支；PR 测试通过后关联 issue 全部链接 + 加 `completed` 标签（强制），issue 不关闭，合入 main 时关闭
-- **测试纪律**：分层模型（L0~L3，同一生产数学只锁一层）、断言只走公开接口（禁 `._` 私有）、测试与数据同生共死（数据集退役即删测试不留 skip）、共享替身收敛 testkit（fake 只伪造 I/O）；细则见 [tests/AGENTS.md](tests/AGENTS.md)「核心纪律」与 [常开指导 #689](https://github.com/lscatfish/Embodied-Intelligence/issues/689)。单测试目标 <5s（硬上限 220s）；asyncio 服务端模拟避免无界 `reader.read()` + `wait_closed()`；脆弱测试可修但不得降低断言敏感度
+- **更改提交**：禁止一次提交所有变更；agent 功能基于 building、simulator 功能基于 sim 开新分支，PR 合入对应分支；PR 测试通过后关联 issue 全部链接 + 为关联 issue 加 `completed` 标签（强制），issue 关闭与否不强制，合入 main 后可关闭
+- **测试纪律**：分层模型（L0~L3，同一生产数学只锁一层）、断言只走公开接口（禁 `._` 私有）、测试与数据同生共死（数据集退役即删测试不留 skip）、共享替身收敛 testkit（fake 只伪造 I/O）；细则见 [tests/AGENTS.md](tests/AGENTS.md)「核心纪律」与 [常开指导 #689](https://github.com/lscatfish/Embodied-Intelligence/issues/689)。单测试目标 <5s（硬上限 220s，pyproject `timeout = 220`）；asyncio 服务端模拟避免无界 `reader.read()` + `wait_closed()`；脆弱测试可修但不得降低断言敏感度
 
 ## 安全规则（严格执行）
 
 - **禁止过多兜底机制**：不要写层层 fallback/try-except 嵌套，错误该抛就抛、该停就停
 - **前后端通信必须严格对应**：API 路径、字段名、事件名前后端一致，改了后端必须同步前端
-- **代码与文档同步（强制）**：新增/删除/重命名顶层目录或 `src` 模块 → 更新根 AGENTS.md 速查表与 [`src/AGENTS.md`](src/AGENTS.md) 包索引/`src/embodied_agent/AGENTS.md` 子模块索引；改变模块文件结构/接口/端口/配置项 → 更新该模块 AGENTS.md；前后端 API/事件名变化 → 更新 gui/AGENTS.md。找不到条目先补再改
+- **代码与文档同步（强制）**：新增/删除/重命名顶层目录或 `src` 模块 → 更新根 AGENTS.md 速查表与 [`src/AGENTS.md`](src/AGENTS.md) 包索引/`src/embodied_agent/AGENTS.md` 子模块索引；改变模块文件结构/接口/端口/配置项 → 更新该模块 AGENTS.md；前后端 API/事件名变化 → 更新 `src/embodied_agent/gui/AGENTS.md`。找不到条目先补再改
 - **测试与模块同生共死（强制）**：删除/退役生产模块、兼容层、配置模板时，专属测试同 commit 删除；替换实现时，锁旧实现内部细节的测试一并迁移或删除
 - **少兼容（强制）**：兼容/迁移必须声明删除时限；到期兼容代码与其测试一起删除；删完派子代理全仓扫描相似残留，每个问题开 issue
 - **发现 bug 或文档不兼容：开 issue**
@@ -89,13 +92,15 @@ git config core.hooksPath .githooks
 | `tools/` | 独立辅助工具包，见 [tools/AGENTS.md](tools/AGENTS.md) 与 [README](tools/README.md) |
 | `native/` | OptiX/CUDA 生产渲染 sidecar wheel（`simulator_optix/`，#924/ADR 0025；extra `optix` + uv 路径源接入，普通 sync 不构建），见 [native/AGENTS.md](native/AGENTS.md) |
 | `.githooks/` | 随仓库提交的 git hooks：`post-checkout`（LFS 集成 + 新建 worktree 自动同步 uv 环境（全 extras，`--frozen`；native 构建失败自动回退去 optix）+ 建代码图谱索引）、`pre-push`（LFS 集成）、`worktree-remove.sh`（删树并清理索引，建议 alias `git wrm <路径>`） |
+| `.github/` | CI 工作流（`ci.yml`、`warm-cache.yml`）与 PR 模板 |
 | `assets/` | 预合成语音素材（`speech/*.wav`） |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案），仅主线无法运行时考虑 |
-| `simulator.yaml` | 仿真器配置：工具头安装参数（相机偏移/倾角/畸变系数、吸盘下垂/倾角/静止长度，ADR 0018）、`lighting:` 光照完整定义（预设表/腕部光/阴影/PT 参数唯一真相源，ADR 0025）、`materials:` 材质激活名、`render:` 渲染后端（backend/webgl/optix 新 schema）；仅仿真器消费，与真机 `.env` 零关系，缺失取内置默认 |
+| `simulator.yaml` | 仿真器配置：工具头安装参数（`camera:` 偏移/倾角/畸变系数、`suction:` 下垂/倾角/静止长度，ADR 0018）、`collision:` 碰撞钳制阈值、`lighting:` 光照完整定义（预设表/腕部光/阴影/PT 参数唯一真相源，ADR 0025）、`render:` 渲染后端（backend/webgl/optix）；仅仿真器消费，与真机 `.env` 零关系，缺失取内置默认 |
 | `simulator_materials/` | 仿真材质档案（glTF metallic-roughness JSON），JS 经 `/materials/` 静态路由消费（目录即档案唯一数据源） |
 | `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（音频桥接）+ `linux/speech_dist/`（盒子端推理）+ `remote_deploy.py`（一键 SSH 部署）；改 `speech/` 必须同步对应部署包 |
-| `docs/` | 文档：`design/`、`devlog/`（按月归档）、`agents/`、`adr/`、协议/环境/调试指南；`THIRD_PARTY_LICENSES.md` 第三方许可清单（改 LICENSE 或增删依赖须同步） |
-| `kws/` | sherpa-onnx KWS 唤醒模型与脚本，模型/样本 gitignore |
+| `docs/` | 文档库：`design/`（领域文档）、`devlog/`（按月归档）、`adr/`、`agents/`、`calibration/`（标定指南）、`archive/`；导航见 [docs/AGENTS.md](docs/AGENTS.md)；`THIRD_PARTY_LICENSES.md` 第三方许可清单（改 LICENSE 或增删依赖须同步） |
+| `kws/` | sherpa-onnx KWS 唤醒脚本；模型不入库（ModelScope 获取，`kws/sherpa-onnx-*/` gitignore），测试样本入库 |
+| `scripts/` | 临时渲染性能探针脚本 |
 
 ## 补充说明
 
@@ -106,7 +111,7 @@ git config core.hooksPath .githooks
 
 Issues 追踪在 GitHub Issues（lscatfish/Embodied-Intelligence），用 `gh` CLI。详见 `docs/agents/issue-tracker.md`，标签体系见 `docs/agents/triage-labels.md`（needs-triage / needs-info / ready-for-agent / ready-for-human / wontfix）。
 
-- (强制)向`building`/`sim`开启pr时 → 关联 issue 全部链接 + 加 `completed`；issue 可以不关闭，合入 `main` 时关闭
+- (强制)向`building`/`sim`开启pr时 → 关联 issue 全部链接 + 为关联 issue 加 `completed`；issue 关闭与否不强制，合入 `main` 后可关闭
 - **建票即挂对应里程碑**，无对应的就不挂
 - 方案与决策必须落到 issue 评论（会话里达成共识不落档 = 未决）；扫描/方案/技术决策进子票，母票只回写一行结论
 - 常开票（`standing-guidance`）：body 即唯一状态源（直接编辑表格），评论只做一行通知；body 超一屏即拆子票/瘦身
