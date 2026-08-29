@@ -1,0 +1,293 @@
+"""表面程序纹理规范资源与可插拔生成器（issue #956）。
+
+生成器只负责把 ``family + spec_version`` 转换为不可变 map 资源；渲染器、材质
+档案和 native adapter 不在本模块生成纹理。第一版数学与现有 WebGL 纹理族保持
+一致，资源以物理米尺度描述 UV，供两个后端共享同一份字节。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import struct
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+
+import numpy as np
+
+from simulator.world.errors import SimulatorError
+
+TEXTURE_SPEC_VERSION = "v1"
+TEXTURE_TILE_SIZE_M = 0.9
+
+
+@dataclass(frozen=True, slots=True)
+class TextureMap:
+    """不可变规范纹理 map（字节按行紧密排列）。"""
+
+    id: str
+    family: str
+    spec_version: str
+    map_type: str
+    width: int
+    height: int
+    encoding: str
+    color_space: str
+    channels: int
+    bytes: bytes
+    fingerprint: str
+    tile_size_m: float = TEXTURE_TILE_SIZE_M
+
+    def __post_init__(self) -> None:
+        if not self.id or not self.family or not self.spec_version or not self.map_type:
+            raise ValueError("纹理资源 id/family/spec_version/map_type 不得为空")
+        if self.width <= 0 or self.height <= 0 or self.channels not in (1, 3):
+            raise ValueError("纹理资源尺寸或通道数非法")
+        if len(self.bytes) != self.width * self.height * self.channels:
+            raise ValueError("纹理资源字节长度与尺寸/通道数不符")
+        if self.encoding != "R8" and self.encoding != "RGB8":
+            raise ValueError(f"未知纹理编码: {self.encoding}")
+        if self.encoding == "R8" and self.channels != 1:
+            raise ValueError("R8 纹理必须是单通道")
+        if self.encoding == "RGB8" and self.channels != 3:
+            raise ValueError("RGB8 纹理必须是三通道")
+        if self.color_space not in {"srgb", "linear"}:
+            raise ValueError(f"未知纹理颜色空间: {self.color_space}")
+        if self.tile_size_m <= 0:
+            raise ValueError("纹理 tile_size_m 必须为正数")
+
+
+@dataclass(frozen=True, slots=True)
+class TextureFamilySpec:
+    """一个纹理族版本的生成参数。"""
+
+    family: str
+    spec_version: str
+    tile_size_m: float
+    maps: tuple[tuple[str, int, int, str, str, int], ...]
+
+
+Generator = Callable[[TextureFamilySpec], tuple[TextureMap, ...]]
+
+
+def _fingerprint(resource: TextureMap | tuple[str, str, str, int, int, bytes]) -> str:
+    if isinstance(resource, TextureMap):
+        family, version, map_type = resource.family, resource.spec_version, resource.map_type
+        width, height, data = resource.width, resource.height, resource.bytes
+    else:
+        family, version, map_type, width, height, data = resource
+    digest = hashlib.sha256()
+    for value in (family, version, map_type):
+        encoded = value.encode("utf-8")
+        digest.update(struct.pack(">I", len(encoded)))
+        digest.update(encoded)
+    digest.update(struct.pack(">II", width, height))
+    digest.update(data)
+    return digest.hexdigest()
+
+
+def _resource(spec: TextureFamilySpec, map_type: str, data: np.ndarray, color_space: str, encoding: str) -> TextureMap:
+    if data.dtype != np.uint8 or (encoding == "R8" and data.ndim != 2) or (encoding == "RGB8" and data.ndim != 3):
+        raise ValueError("纹理生成器必须输出 uint8 二维/三维数组")
+    height, width = data.shape[:2]
+    channels = 1 if data.ndim == 2 else data.shape[2]
+    packed = data.tobytes(order="C")
+    identity = (spec.family, spec.spec_version, map_type, width, height, packed)
+    return TextureMap(
+        id=f"surface/{spec.family}/{spec.spec_version}/{map_type}",
+        family=spec.family,
+        spec_version=spec.spec_version,
+        map_type=map_type,
+        width=width,
+        height=height,
+        encoding=encoding,
+        color_space=color_space,
+        channels=channels,
+        bytes=packed,
+        fingerprint=_fingerprint(identity),
+        tile_size_m=spec.tile_size_m,
+    )
+
+
+def _hash2i(x: np.ndarray, y: np.ndarray, seed: int) -> np.ndarray:
+    """逐像素移植 JS ``hash2i``，所有中间结果按 uint32 截断。"""
+    h = (x.astype(np.int64) * 374761393 + y.astype(np.int64) * 668265263 + seed * 2147483647) & 0xFFFFFFFF
+    h = ((h ^ (h >> 13)) * 1274126177) & 0xFFFFFFFF
+    return ((h ^ (h >> 16)).astype(np.float64)) / 4294967296.0
+
+
+def _value_noise(x: np.ndarray, y: np.ndarray, seed: int) -> np.ndarray:
+    xi = np.floor(x).astype(np.int64)
+    yi = np.floor(y).astype(np.int64)
+    xf = x - xi
+    yf = y - yi
+    tl = _hash2i(xi, yi, seed)
+    tr = _hash2i(xi + 1, yi, seed)
+    bl = _hash2i(xi, yi + 1, seed)
+    br = _hash2i(xi + 1, yi + 1, seed)
+    u = xf * xf * (3.0 - 2.0 * xf)
+    v = yf * yf * (3.0 - 2.0 * yf)
+    return tl + (tr - tl) * u + (bl - tl) * v + (tl - tr - bl + br) * u * v
+
+
+def _fbm(x: np.ndarray, y: np.ndarray, seed: int, octaves: int) -> np.ndarray:
+    result = np.zeros_like(x, dtype=np.float64)
+    amplitude = 0.5
+    norm = 0.0
+    for octave in range(octaves):
+        result += amplitude * _value_noise(x, y, seed + octave * 101)
+        norm += amplitude
+        x *= 2.0
+        y *= 2.0
+        amplitude *= 0.5
+    return result / norm
+
+
+def _mulberry32(seed: int) -> Callable[[], float]:
+    value = seed & 0xFFFFFFFF
+
+    def random() -> float:
+        nonlocal value
+        value = (value + 0x6D2B79F5) & 0xFFFFFFFF
+        t = ((value ^ (value >> 15)) * (1 | value)) & 0xFFFFFFFF
+        t = (t + (((t ^ (t >> 7)) * (61 | t)) & 0xFFFFFFFF)) & 0xFFFFFFFF
+        t ^= (t + (((t ^ (t >> 14)) * (1 | t)) & 0xFFFFFFFF)) & 0xFFFFFFFF
+        return (t & 0xFFFFFFFF) / 4294967296.0
+
+    return random
+
+
+def _paper(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
+    albedo_size, roughness_size = spec.maps[0][1], spec.maps[1][1]
+    yy, xx = np.mgrid[0:albedo_size, 0:albedo_size]
+    grain = _fbm(xx / (albedo_size / 3.0), yy / (albedo_size / 3.0), 7, 2) - 0.5
+    mottle = _fbm(xx / (albedo_size / 28.0), yy / (albedo_size / 28.0), 38, 4) - 0.5
+    value = np.clip(np.rint(255.0 * (1.0 + grain * 0.04 + mottle * 0.05)), 0, 255).astype(np.uint8)
+    # 低透明度径向浅渍，保持旧 JS 生成器的种子与数量语义。
+    rand = _mulberry32(84)
+    for _ in range(round(albedo_size / 128)):
+        cx, cy = rand() * albedo_size, rand() * albedo_size
+        rx = (0.01 + rand() * 0.05) * albedo_size
+        ry = rx * (0.4 + rand() * 0.6)
+        alpha = 0.02 + rand() * 0.03
+        distance = ((xx - cx) / max(rx, 1.0)) ** 2 + ((yy - cy) / max(ry, 1.0)) ** 2
+        stain = np.exp(-distance * 2.0) * alpha
+        value = np.clip(np.rint(value.astype(np.float64) * (1.0 - stain * 0.53)), 0, 255).astype(np.uint8)
+
+    yy, xx = np.mgrid[0:roughness_size, 0:roughness_size]
+    scale = roughness_size / 64.0
+    roughness = np.clip(
+        np.rint(np.clip(0.7 + (_fbm(xx / scale, yy / scale, 8, 3) - 0.5) * 0.24, 0.0, 1.0) * 255.0),
+        0,
+        255,
+    ).astype(np.uint8)
+    return (
+        _resource(spec, "albedo", value[:, :, None].repeat(3, axis=2), "srgb", "RGB8"),
+        _resource(spec, "roughness", roughness, "linear", "R8"),
+    )
+
+
+def _steel(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
+    size = spec.maps[0][1]
+    yy, xx = np.mgrid[0:size, 0:size]
+    scale = size / 48.0
+    albedo_value = np.clip(np.rint(255.0 * (1.0 + (_fbm(xx / scale, yy / scale, 21, 3) - 0.5) * 0.04)), 0, 255).astype(
+        np.uint8
+    )
+    height_scale = size / 2.5
+    height = _fbm(xx / height_scale, yy / height_scale, 22, 3)
+    dx = np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)
+    dy = np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)
+    strength = 0.18
+    inv_len = 1.0 / np.sqrt((dx * strength) ** 2 + (dy * strength) ** 2 + 1.0)
+    normal = (
+        np.stack(
+            (
+                np.rint(((-dx * strength * inv_len) * 0.5 + 0.5) * 255.0),
+                np.rint(((dy * strength * inv_len) * 0.5 + 0.5) * 255.0),
+                np.rint((inv_len * 0.5 + 0.5) * 255.0),
+            ),
+            axis=2,
+        )
+        .clip(0, 255)
+        .astype(np.uint8)
+    )
+    return (
+        _resource(spec, "albedo", albedo_value[:, :, None].repeat(3, axis=2), "srgb", "RGB8"),
+        _resource(spec, "normal", normal, "linear", "RGB8"),
+    )
+
+
+_SPECS: dict[tuple[str, str], TextureFamilySpec] = {
+    ("paper", "v1"): TextureFamilySpec(
+        "paper",
+        "v1",
+        TEXTURE_TILE_SIZE_M,
+        (("albedo", 2048, 2048, "RGB8", "srgb", 3), ("roughness", 1024, 1024, "R8", "linear", 1)),
+    ),
+    ("steel", "v1"): TextureFamilySpec(
+        "steel",
+        "v1",
+        TEXTURE_TILE_SIZE_M,
+        (("albedo", 1024, 1024, "RGB8", "srgb", 3), ("normal", 1024, 1024, "RGB8", "linear", 3)),
+    ),
+}
+_GENERATORS: dict[tuple[str, str], Generator] = {("paper", "v1"): _paper, ("steel", "v1"): _steel}
+
+
+class TextureRegistry:
+    """按族/版本选择生成器并缓存不可变资源。"""
+
+    def __init__(self, specs: Mapping[tuple[str, str], TextureFamilySpec] | None = None) -> None:
+        self._specs = MappingProxyType(dict(_SPECS if specs is None else specs))
+        self._generators: dict[tuple[str, str], Generator] = dict(_GENERATORS)
+        self._cache: dict[tuple[str, str], tuple[TextureMap, ...]] = {}
+
+    def register(self, spec: TextureFamilySpec, generator: Generator) -> None:
+        key = (spec.family, spec.spec_version)
+        if key in self._specs:
+            raise ValueError(f"纹理规范已注册: {key}")
+        self._specs = MappingProxyType({**self._specs, key: spec})
+        self._generators[key] = generator
+
+    def generate(self, family: str, spec_version: str = TEXTURE_SPEC_VERSION) -> tuple[TextureMap, ...]:
+        key = (family, spec_version)
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        spec = self._specs.get(key)
+        generator = self._generators.get(key)
+        if spec is None or generator is None:
+            raise SimulatorError(f"未知程序纹理规范: family={family!r}, spec_version={spec_version!r}")
+        resources = tuple(generator(spec))
+        expected = {item[0]: item for item in spec.maps}
+        actual = {resource.map_type: resource for resource in resources}
+        if set(actual) != set(expected) or len(actual) != len(resources):
+            raise SimulatorError(f"纹理生成器输出 map 不匹配: expected={sorted(expected)}, actual={sorted(actual)}")
+        for map_type, resource in actual.items():
+            _, width, height, encoding, color_space, channels = expected[map_type]
+            if (
+                resource.family != spec.family
+                or resource.spec_version != spec.spec_version
+                or resource.width != width
+                or resource.height != height
+                or resource.encoding != encoding
+                or resource.color_space != color_space
+                or resource.channels != channels
+                or resource.tile_size_m != spec.tile_size_m
+                or resource.fingerprint != _fingerprint(resource)
+            ):
+                raise SimulatorError(f"纹理生成器输出契约不匹配: map_type={map_type!r}")
+        self._cache[key] = resources
+        return resources
+
+    def specs(self) -> tuple[TextureFamilySpec, ...]:
+        return tuple(self._specs.values())
+
+
+DEFAULT_TEXTURE_REGISTRY = TextureRegistry()
+
+
+def generate_surface_texture(family: str, spec_version: str = TEXTURE_SPEC_VERSION) -> tuple[TextureMap, ...]:
+    """使用默认注册表生成/获取表面纹理资源。"""
+    return DEFAULT_TEXTURE_REGISTRY.generate(family, spec_version)

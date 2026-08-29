@@ -94,9 +94,42 @@ static __forceinline__ __device__ RadiancePayload* radiance_payload() {
 }
 
 static __forceinline__ __device__ void make_basis(float3 normal, float3& tangent, float3& bitangent) {
-    tangent = normalize3(fabsf(normal.x) > 0.5f ? cross3(make_float3(0.0f, 1.0f, 0.0f), normal)
-                                                 : cross3(make_float3(1.0f, 0.0f, 0.0f), normal));
+    tangent = normalize3(fabsf(normal.z) > 0.5f ? cross3(normal, make_float3(0.0f, 1.0f, 0.0f))
+                                                 : cross3(make_float3(0.0f, 0.0f, 1.0f), normal));
     bitangent = cross3(normal, tangent);
+}
+
+static __forceinline__ __device__ void make_uv_basis(
+    const HitGroupData* data,
+    unsigned int primitive,
+    float3 normal,
+    float3& tangent,
+    float3& bitangent
+) {
+    const float3 p0 = data->vertices[primitive * 3 + 0];
+    const float3 p1 = data->vertices[primitive * 3 + 1];
+    const float3 p2 = data->vertices[primitive * 3 + 2];
+    const float2 uv0 = data->texcoords[primitive * 3 + 0];
+    const float2 uv1 = data->texcoords[primitive * 3 + 1];
+    const float2 uv2 = data->texcoords[primitive * 3 + 2];
+    const float3 e1 = optixTransformVectorFromObjectToWorldSpace(sub(p1, p0));
+    const float3 e2 = optixTransformVectorFromObjectToWorldSpace(sub(p2, p0));
+    const float du1 = uv1.x - uv0.x;
+    const float dv1 = uv1.y - uv0.y;
+    const float du2 = uv2.x - uv0.x;
+    const float dv2 = uv2.y - uv0.y;
+    const float determinant = du1 * dv2 - du2 * dv1;
+    if (fabsf(determinant) < 1.0e-8f) {
+        make_basis(normal, tangent, bitangent);
+        return;
+    }
+    const float inverse = 1.0f / determinant;
+    tangent = normalize3(mul(sub(mul(e1, dv2), mul(e2, dv1)), inverse));
+    bitangent = normalize3(mul(sub(mul(e2, du1), mul(e1, du2)), inverse));
+    // Back-face hits flip the shading normal; preserve a right-handed basis.
+    if (dot3(cross3(tangent, bitangent), normal) < 0.0f) {
+        bitangent = mul(bitangent, -1.0f);
+    }
 }
 
 static __forceinline__ __device__ float3 cosine_hemisphere(float3 normal, unsigned int& seed) {
@@ -496,24 +529,43 @@ extern "C" __global__ void __closesthit__radiance() {
         normal = mul(normal, -1.0f);
     }
     const float3 point = add(optixGetWorldRayOrigin(), mul(ray_direction, optixGetRayTmax()));
-    // 纹理采样（#955）：重心插值 UV → tex2D（归一化读数 [0,1]，sRGB 样本）→ 唯一
-    // srgb_to_linear 转线性后与 diffuse 相乘；无纹理保持纯 diffuse。纹理只调制
-    // albedo（PBR 参数不经纹理；normal map/alpha cutout 不在 #959 范围）。
-    float3 albedo = data->diffuse;
-    if (data->has_texture != 0u) {
+    float2 uv = make_float2(0.0f, 0.0f);
+    if (data->has_texture != 0u || data->has_roughness_texture != 0u || data->has_normal_texture != 0u) {
         const float2 bary = optixGetTriangleBarycentrics();
         const float2 uv0 = data->texcoords[primitive * 3 + 0];
         const float2 uv1 = data->texcoords[primitive * 3 + 1];
         const float2 uv2 = data->texcoords[primitive * 3 + 2];
         const float w0 = 1.0f - bary.x - bary.y;
-        const float2 uv = make_float2(
+        uv = make_float2(
             w0 * uv0.x + bary.x * uv1.x + bary.y * uv2.x,
             w0 * uv0.y + bary.x * uv1.y + bary.y * uv2.y
         );
+        uv.x *= data->repeat_u;
+        uv.y *= data->repeat_v;
+    }
+    float3 albedo = data->diffuse;
+    if (data->has_texture != 0u) {
         const float4 sample_rgba = tex2D<float4>(data->texture, uv.x, uv.y);
         albedo = mul(albedo, srgb_to_linear(make_float3(sample_rgba.x, sample_rgba.y, sample_rgba.z)));
     }
-    const BrdfMaterial material{albedo, data->metalness, data->roughness, data->clearcoat, data->clearcoat_roughness};
+    if (data->has_normal_texture != 0u) {
+        const float4 sample_rgba = tex2D<float4>(data->normal_texture, uv.x, uv.y);
+        const float3 tangent_normal = normalize3(make_float3(
+            sample_rgba.x * 2.0f - 1.0f,
+            sample_rgba.y * 2.0f - 1.0f,
+            sample_rgba.z * 2.0f - 1.0f
+        ));
+        float3 tangent;
+        float3 bitangent;
+        make_uv_basis(data, primitive, normal, tangent, bitangent);
+        normal = normalize3(add(add(mul(tangent, tangent_normal.x), mul(bitangent, tangent_normal.y)),
+                                mul(normal, tangent_normal.z)));
+    }
+    BrdfMaterial material{albedo, data->metalness, data->roughness, data->clearcoat, data->clearcoat_roughness};
+    if (data->has_roughness_texture != 0u) {
+        const float4 sample_rgba = tex2D<float4>(data->roughness_texture, uv.x, uv.y);
+        material.roughness = fminf(fmaxf(material.roughness * sample_rgba.x, 0.0f), 1.0f);
+    }
     const float3 wo = mul(ray_direction, -1.0f);
     const bool can_trace_next = payload->depth + 1 < params.max_depth;
     const float3 direct = direct_lighting(material, point, normal, wo, payload->seed, can_trace_next);

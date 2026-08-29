@@ -57,6 +57,7 @@ class MaterialProfile:
     clearcoat: float
     clearcoat_roughness: float
     texture: str | None
+    texture_spec_version: str | None
 
     def payload(self) -> dict:
         return {
@@ -69,6 +70,7 @@ class MaterialProfile:
             "clearcoat": self.clearcoat,
             "clearcoatRoughness": self.clearcoat_roughness,
             "texture": self.texture,
+            "texture_spec_version": self.texture_spec_version,
         }
 
 
@@ -104,6 +106,11 @@ def _parse_profile(path: Path) -> MaterialProfile:
     texture = raw.get("texture")
     if texture is not None and (not isinstance(texture, str) or not texture.strip()):
         raise SimulatorError(f"材质档案 {path} 的 `texture` 必须是非空字符串（纹理族名），得到 {texture!r}")
+    texture_spec_version = raw.get("texture_spec_version")
+    if texture is not None and (not isinstance(texture_spec_version, str) or not texture_spec_version.strip()):
+        raise SimulatorError(f"材质档案 {path} 使用纹理时必须提供非空 `texture_spec_version`")
+    if texture is None and texture_spec_version is not None:
+        raise SimulatorError(f"材质档案 {path} 未声明 texture，不得提供 texture_spec_version")
     return MaterialProfile(
         name=raw["name"],
         label=raw["label"],
@@ -114,6 +121,7 @@ def _parse_profile(path: Path) -> MaterialProfile:
         clearcoat=float(raw["clearcoat"]),
         clearcoat_roughness=float(raw["clearcoatRoughness"]),
         texture=texture,
+        texture_spec_version=texture_spec_version,
     )
 
 

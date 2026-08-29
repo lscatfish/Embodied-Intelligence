@@ -25,6 +25,7 @@
 #include <format>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -54,6 +55,7 @@ struct TextureResource {
     unsigned int width{};
     unsigned int height{};
     std::string fingerprint;
+    std::string map_type;
 
     TextureResource() = default;
     TextureResource(const TextureResource&) = delete;
@@ -63,7 +65,8 @@ struct TextureResource {
           object(std::exchange(other.object, 0)),
           width(std::exchange(other.width, 0u)),
           height(std::exchange(other.height, 0u)),
-          fingerprint(std::move(other.fingerprint)) {}
+          fingerprint(std::move(other.fingerprint)),
+          map_type(std::move(other.map_type)) {}
     TextureResource& operator=(TextureResource&& other) noexcept {
         if (this != &other) {
             release();
@@ -72,6 +75,7 @@ struct TextureResource {
             width = std::exchange(other.width, 0u);
             height = std::exchange(other.height, 0u);
             fingerprint = std::move(other.fingerprint);
+            map_type = std::move(other.map_type);
         }
         return *this;
     }
@@ -133,6 +137,11 @@ void validate_material_params(const MaterialInput& material) {
             throw std::invalid_argument(std::format("材质 {} 的 PBR 参数必须是 [0,1] 内数值，得到 {}", material.id, param));
         }
     }
+    for (float repeat : {material.repeat_u, material.repeat_v}) {
+        if (!std::isfinite(repeat) || repeat <= 0.0f) {
+            throw std::invalid_argument(std::format("材质 {} 的纹理 repeat 必须是正数，得到 {}", material.id, repeat));
+        }
+    }
 }
 
 bool finite12(const std::array<float, 12>& value) {
@@ -146,17 +155,6 @@ bool finite12(const std::array<float, 12>& value) {
 
 bool finite3(const std::array<float, 3>& value) {
     return std::isfinite(value[0]) && std::isfinite(value[1]) && std::isfinite(value[2]);
-}
-
-std::string fmt_join(const std::vector<std::string>& values) {
-    std::string result;
-    for (std::size_t index = 0; index < values.size(); ++index) {
-        if (index) {
-            result += ", ";
-        }
-        result += values[index];
-    }
-    return result;
 }
 
 void optix_log(unsigned int level, const char* tag, const char* message, void*) {
@@ -433,19 +431,11 @@ public:
                 }
             }
         }
-        std::vector<std::string> bound_texture_ids;
         for (const MaterialInput& material : materials) {
             validate_material_params(material);
-            if (!material.texture_id.empty()) {
-                bound_texture_ids.push_back(material.texture_id);
-            }
         }
-        // 纹理绑定唯一（#955）：一个 texture_id 至多一档材质绑定（重复让 SBT 热更新目标歧义）；
-        // 纹理像素允许 prepare 时尚缺（update_textures 独立同步），render 前补齐
-        std::sort(bound_texture_ids.begin(), bound_texture_ids.end());
-        if (std::adjacent_find(bound_texture_ids.begin(), bound_texture_ids.end()) != bound_texture_ids.end()) {
-            throw std::invalid_argument(std::format("材质的 texture_id 绑定重复：{}", fmt_join(bound_texture_ids)));
-        }
+        // 同一族资源允许被多个材质记录共享；texture_bindings_ 在 create_sbt 中
+        // 收集所有命中记录，update_textures 一次 patch 全部消费者。
     }
 
     // 按唯一网格构建并缓存 GAS（替代 P0 只接受 make_unit_cube/make_unit_plane 的 build_gas）；
@@ -523,13 +513,18 @@ public:
 
         hit_records_.assign(static_cast<std::size_t>(meshes.size()) * materials.size() * RAY_TYPE_COUNT, HitRecord{});
         texture_bindings_.clear();
+        texture_roles_.clear();
         mesh_has_uv_.assign(meshes.size(), false);
         material_texture_ids_.assign(materials.size(), std::string{});
+        material_roughness_texture_ids_.assign(materials.size(), std::string{});
+        material_normal_texture_ids_.assign(materials.size(), std::string{});
         for (std::size_t mesh = 0; mesh < meshes.size(); ++mesh) {
             mesh_has_uv_[mesh] = !meshes[mesh].texcoords.empty();
         }
         for (std::size_t material = 0; material < materials.size(); ++material) {
             material_texture_ids_[material] = materials[material].texture_id;
+            material_roughness_texture_ids_[material] = materials[material].roughness_texture_id;
+            material_normal_texture_ids_[material] = materials[material].normal_texture_id;
         }
         for (std::size_t mesh = 0; mesh < meshes.size(); ++mesh) {
             for (std::size_t material = 0; material < materials.size(); ++material) {
@@ -545,11 +540,26 @@ public:
                 radiance.data.clearcoat_roughness = materials[material].clearcoat_roughness;
                 radiance.data.texture = 0;
                 radiance.data.has_texture = 0;
+                radiance.data.roughness_texture = 0;
+                radiance.data.has_roughness_texture = 0;
+                radiance.data.normal_texture = 0;
+                radiance.data.has_normal_texture = 0;
+                radiance.data.repeat_u = materials[material].repeat_u;
+                radiance.data.repeat_v = materials[material].repeat_v;
                 // 纹理绑定只登记带 UV 的网格（评审 M1：无 UV 网格 × 纹理材质的
                 // record 不进 patch 表——device closest-hit 在 has_texture 时无条件
                 // 解引用 texcoords，无 UV 组合会被实例级校验显式拒绝而非静默无纹理）
                 if (!materials[material].texture_id.empty() && mesh_has_uv_[mesh]) {
                     texture_bindings_[materials[material].texture_id].push_back(record);
+                    texture_roles_[materials[material].texture_id] = "albedo";
+                }
+                if (!materials[material].roughness_texture_id.empty() && mesh_has_uv_[mesh]) {
+                    texture_bindings_[materials[material].roughness_texture_id].push_back(record);
+                    texture_roles_[materials[material].roughness_texture_id] = "roughness";
+                }
+                if (!materials[material].normal_texture_id.empty() && mesh_has_uv_[mesh]) {
+                    texture_bindings_[materials[material].normal_texture_id].push_back(record);
+                    texture_roles_[materials[material].normal_texture_id] = "normal";
                 }
                 HitRecord& shadow = hit_records_[record + 1];
                 check_optix(optixSbtRecordPackHeader(hit_groups[1], &shadow), "打包 shadow hit SBT");
@@ -577,7 +587,13 @@ public:
         }
         check_driver(cuCtxSetCurrent(cuda_context), "切换 CUDA context");
         const auto stage_start = Clock::now();
+        std::unordered_set<std::string> seen;
+        std::vector<std::pair<std::string, TextureResource>> candidates;
+        candidates.reserve(textures.size());
         for (const TextureInput& texture : textures) {
+            if (!seen.insert(texture.id).second) {
+                throw std::invalid_argument(std::format("纹理更新列表包含重复 id: {}", texture.id));
+            }
             const auto binding = texture_bindings_.find(texture.id);
             if (binding == texture_bindings_.end()) {
                 throw std::invalid_argument(std::format("纹理 id {} 未在静态场景材质目录内声明", texture.id));
@@ -586,29 +602,45 @@ public:
             if (existing != textures_.end() && existing->second.fingerprint == texture.fingerprint) {
                 continue;  // 指纹未变：零上传（调用方已过滤，此处兜底短路）
             }
-            TextureResource resource = create_texture_resource(texture);
-            // SBT patch：逐条写 device，中途失败用旧值回滚已写记录（旧资源仍在
-            // textures_ 未释放，回滚后旧 SBT/资源完整保持——评审 m4：不留指向即将
-            // 析构新纹理的悬垂 record），全成功才 swap 资源
-            std::vector<std::pair<std::size_t, HitRecord>> rollback;
-            try {
-                for (std::size_t record : binding->second) {
-                    rollback.emplace_back(record, hit_records_[record]);
-                    hit_records_[record].data.texture = resource.object;
-                    hit_records_[record].data.has_texture = 1;
+            candidates.emplace_back(texture.id, create_texture_resource(texture));
+        }
+        // 整个 map 列表作为一个候选事务：全部资源创建成功后才 patch SBT；任一
+        // device 写失败，恢复已写记录并由候选 RAII 释放新资源，旧资源不变。
+        std::vector<std::pair<std::size_t, HitRecord>> rollback;
+        std::unordered_set<std::size_t> rollback_seen;
+        try {
+            for (auto& [texture_id, resource] : candidates) {
+                const auto binding = texture_bindings_.at(texture_id);
+                const auto role = texture_roles_.at(texture_id);
+                for (std::size_t record : binding) {
+                    if (rollback_seen.insert(record).second) {
+                        rollback.emplace_back(record, hit_records_[record]);
+                    }
+                    if (role == "albedo") {
+                        hit_records_[record].data.texture = resource.object;
+                        hit_records_[record].data.has_texture = 1;
+                    } else if (role == "roughness") {
+                        hit_records_[record].data.roughness_texture = resource.object;
+                        hit_records_[record].data.has_roughness_texture = 1;
+                    } else if (role == "normal") {
+                        hit_records_[record].data.normal_texture = resource.object;
+                        hit_records_[record].data.has_normal_texture = 1;
+                    }
                     check_cuda(cudaMemcpy(reinterpret_cast<void*>(d_hit_records + record * sizeof(HitRecord)),
                                           &hit_records_[record], sizeof(HitRecord), cudaMemcpyHostToDevice),
-                               std::format("回写纹理 hit SBT（{}）", texture.id).c_str());
+                               std::format("回写纹理 hit SBT（{}）", texture_id).c_str());
                 }
-            } catch (...) {
-                for (const auto& [record, previous] : rollback) {
-                    hit_records_[record] = previous;
-                    cudaMemcpy(reinterpret_cast<void*>(d_hit_records + record * sizeof(HitRecord)),
-                               &hit_records_[record], sizeof(HitRecord), cudaMemcpyHostToDevice);
-                }
-                throw;
             }
-            textures_[texture.id] = std::move(resource);
+        } catch (...) {
+            for (const auto& [record, previous] : rollback) {
+                hit_records_[record] = previous;
+                cudaMemcpy(reinterpret_cast<void*>(d_hit_records + record * sizeof(HitRecord)),
+                           &hit_records_[record], sizeof(HitRecord), cudaMemcpyHostToDevice);
+            }
+            throw;
+        }
+        for (auto& [texture_id, resource] : candidates) {
+            textures_[texture_id] = std::move(resource);
         }
         pending_texture_ms_ += elapsed_ms(stage_start);
     }
@@ -634,7 +666,9 @@ public:
         rollback.reserve(hit_records_.size());
         for (std::size_t material = 0; material < materials.size(); ++material) {
             const MaterialInput& next = materials[material];
-            if (next.texture_id != material_texture_ids_[material]) {
+            if (next.texture_id != material_texture_ids_[material]
+                || next.roughness_texture_id != material_roughness_texture_ids_[material]
+                || next.normal_texture_id != material_normal_texture_ids_[material]) {
                 throw std::invalid_argument(std::format("材质 {} 的纹理绑定变化（{} → {}），纹理链不归热更新（须 prepare）",
                                                         next.id, material_texture_ids_[material], next.texture_id));
             }
@@ -679,28 +713,33 @@ public:
         }
     }
 
-    // RGB8（逐行紧密、图像首行在数组头）→ uchar4 CUDA array（alpha=255、行序预
+    // R8/RGB8（逐行紧密、图像首行在数组头）→ uchar4 CUDA array（alpha=255、行序预
     // 翻转）：uv(0,0) 采样数组首行 = 图像末行——与 Three.js PlaneGeometry +
     // TextureLoader（flipY）同一最终朝向，方向由 GPU 四象限纹理测试锁定
     TextureResource create_texture_resource(const TextureInput& texture) {
         const std::size_t pixel_count = static_cast<std::size_t>(texture.width) * texture.height;
-        if (texture.rgb8.size() != pixel_count * 3) {
-            throw std::invalid_argument(std::format("纹理 {} 的 rgb8 长度 {} 不等于 width*height*3（{}）",
-                                                    texture.id, texture.rgb8.size(), pixel_count * 3));
+        if (texture.channels != 1 && texture.channels != 3) {
+            throw std::invalid_argument(std::format("纹理 {} 通道数非法: {}", texture.id, texture.channels));
+        }
+        if (texture.bytes.size() != pixel_count * texture.channels) {
+            throw std::invalid_argument(std::format("纹理 {} 的 bytes 长度不等于 width*height*channels", texture.id));
         }
         std::vector<uchar4> packed(pixel_count);
         for (unsigned int row = 0; row < texture.height; ++row) {
             const std::size_t source_row = static_cast<std::size_t>(texture.height - 1 - row);
             for (unsigned int column = 0; column < texture.width; ++column) {
-                const std::size_t source = (source_row * texture.width + column) * 3;
-                packed[static_cast<std::size_t>(row) * texture.width + column] =
-                    make_uchar4(texture.rgb8[source], texture.rgb8[source + 1], texture.rgb8[source + 2], 255);
+                const std::size_t source = (source_row * texture.width + column) * texture.channels;
+                const unsigned char red = texture.bytes[source];
+                const unsigned char green = texture.channels == 1 ? red : texture.bytes[source + 1];
+                const unsigned char blue = texture.channels == 1 ? red : texture.bytes[source + 2];
+                packed[static_cast<std::size_t>(row) * texture.width + column] = make_uchar4(red, green, blue, 255);
             }
         }
         TextureResource resource;
         resource.width = texture.width;
         resource.height = texture.height;
         resource.fingerprint = texture.fingerprint;
+        resource.map_type = texture.map_type;
         const cudaChannelFormatDesc channel = cudaCreateChannelDesc<uchar4>();
         check_cuda(cudaMallocArray(&resource.array, &channel, texture.width, texture.height), std::format("分配纹理数组（{}）", texture.id).c_str());
         check_cuda(cudaMemcpy2DToArray(resource.array, 0, 0, packed.data(), texture.width * sizeof(uchar4),
@@ -711,8 +750,8 @@ public:
         resource_desc.resType = cudaResourceTypeArray;
         resource_desc.res.array.array = resource.array;
         cudaTextureDesc texture_desc{};
-        texture_desc.addressMode[0] = cudaAddressModeClamp;
-        texture_desc.addressMode[1] = cudaAddressModeClamp;
+        texture_desc.addressMode[0] = cudaAddressModeWrap;
+        texture_desc.addressMode[1] = cudaAddressModeWrap;
         texture_desc.filterMode = cudaFilterModeLinear;
         texture_desc.readMode = cudaReadModeNormalizedFloat;
         texture_desc.normalizedCoords = 1;
@@ -889,7 +928,10 @@ public:
             }
             // 纹理材质只能落在带 UV 的网格上（评审 M1：closest-hit 在 has_texture 时
             // 无条件解引用 texcoords——无 UV 组合显式拒绝，不静默无纹理也不 UB）
-            if (!material_texture_ids_[instance.material].empty() && !mesh_has_uv_[instance.mesh]) {
+            if ((!material_texture_ids_[instance.material].empty()
+                 || !material_roughness_texture_ids_[instance.material].empty()
+                 || !material_normal_texture_ids_[instance.material].empty())
+                && !mesh_has_uv_[instance.mesh]) {
                 throw std::invalid_argument(std::format(
                     "实例把纹理材质 {} 用在无 UV 网格上（纹理采样需要网格提供 UV）",
                     material_texture_ids_[instance.material]));
@@ -1004,8 +1046,11 @@ public:
         mesh_gas_.clear();
         textures_.clear();        // RAII：逐个 destroy texture object → free array
         texture_bindings_.clear();
+        texture_roles_.clear();
         mesh_has_uv_.clear();
         material_texture_ids_.clear();
+        material_roughness_texture_ids_.clear();
+        material_normal_texture_ids_.clear();
         hit_records_.clear();
         pending_texture_ms_ = 0.0;
         pending_material_ms_ = 0.0;
@@ -1138,9 +1183,12 @@ public:
     CUdeviceptr d_hit_records{};
     std::vector<HitRecord> hit_records_;                                  // SBT host 副本（#955 纹理 patch）
     std::unordered_map<std::string, std::vector<std::size_t>> texture_bindings_;  // texture_id → radiance record 索引（仅带 UV 网格）
+    std::unordered_map<std::string, std::string> texture_roles_;                 // texture_id → albedo/roughness/normal
     std::unordered_map<std::string, TextureResource> textures_;          // 已上传纹理（RAII）
     std::vector<bool> mesh_has_uv_;                                       // 网格是否带 UV（实例级纹理校验）
     std::vector<std::string> material_texture_ids_;                       // 材质索引 → 绑定的 texture_id（空串=无）
+    std::vector<std::string> material_roughness_texture_ids_;
+    std::vector<std::string> material_normal_texture_ids_;
     double pending_texture_ms_{0.0};                                      // 累计待附到下一帧 timings 的纹理更新耗时
     double pending_material_ms_{0.0};                                     // 同上：材质 SBT patch（#959）
     CUdeviceptr d_noisy{};

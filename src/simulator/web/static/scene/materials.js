@@ -23,6 +23,8 @@
 
 // 可切换材质的表面白名单（table=桌面 / tray_board=托盘板）。前后端契约一致：
 // Python 侧 simulator/config/mount.py 的 MATERIAL_SURFACES 同一集合（服务端单一来源）。
+import { surfaceTexture } from "./surface_texture.js";
+
 export const SURFACES = ["table", "tray_board"];
 
 // 档案必需键全集（Python MaterialProfile.payload 的键集；缺键 = 通道损坏，防御拒绝）
@@ -83,7 +85,7 @@ export function surfaceMesh(entities, surface) {
  *   推入的已校验 payload，无运行时 fetch）
  * @param {object} THREE three.js 命名空间（宿主页注入）
  */
-export async function applyMaterials(entities, active, THREE) {
+export async function applyMaterials(entities, active, THREE, bindings = {}, refs = []) {
   if (!active) return;
   for (const [surface, profile] of Object.entries(active)) {
     if (!SURFACES.includes(surface)) {
@@ -98,13 +100,25 @@ export async function applyMaterials(entities, active, THREE) {
       throw new Error(`材质档案 ${profile.name} 不属于表面 ${surface}（档案归属：${profile.surface}）`);
     }
     const material = materialFromProfile(profile, THREE);
-    // 程序纹理（拟真渲染）：档案可选 `texture` 键声明纹理族（纸/喷漆钢板），
-    // 贴图集由 scene/textures/ 注册表生成（族名非法应用时抛错，不静默回落）；
-    // 动态 import 保持本模块 node 可测（纹理生成依赖 DOM canvas，仅在档案
-    // 声明纹理族且真实应用时才加载）
+    // 程序纹理只消费 Python 随快照下发的规范资源，不在 JS 重算。
     if (profile.texture) {
-      const { surfaceMaps } = await import("./textures/index.js");
-      Object.assign(material, surfaceMaps(profile.texture, THREE));
+      const binding = bindings[surface];
+      if (!binding) throw new Error(`表面纹理绑定缺失: ${surface}`);
+      for (const id of binding.map_ids ?? []) {
+        const ref = refs.find((item) => item.id === id);
+        const texture = surfaceTexture(id);
+        if (!texture || !ref) throw new Error(`表面纹理资源缺失: ${id}`);
+        if (ref.map_type === "albedo") material.map = texture;
+        else if (ref.map_type === "roughness") material.roughnessMap = texture;
+        else if (ref.map_type === "normal") material.normalMap = texture;
+      }
+      for (const texture of [material.map, material.roughnessMap, material.normalMap]) {
+        if (texture) {
+          texture.repeat.set(binding.repeat_u, binding.repeat_v);
+          texture.offset.set(0, 0);
+        }
+      }
+      material.needsUpdate = true;
     }
     mesh.material = material;
   }

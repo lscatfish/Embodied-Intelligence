@@ -144,7 +144,26 @@ def _unit_cube() -> MeshDesc:
         ("p100", "p110", "p111"),
         ("p100", "p111", "p101"),
     )
-    return MeshDesc("cube", tuple(corners[c] for face in faces for c in face))
+    # 每个面独立展开 UV：顶/底面使用局部 +X/+Y，侧面使用其局部平面轴。
+    face_uv = (
+        ((0.0, 0.0), (1.0, 1.0), (1.0, 0.0)),
+        ((0.0, 0.0), (0.0, 1.0), (1.0, 1.0)),
+        ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0)),
+        ((0.0, 0.0), (1.0, 1.0), (0.0, 1.0)),
+        ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0)),
+        ((0.0, 0.0), (1.0, 1.0), (0.0, 1.0)),
+        ((0.0, 0.0), (0.0, 1.0), (1.0, 1.0)),
+        ((0.0, 0.0), (1.0, 1.0), (1.0, 0.0)),
+        ((0.0, 0.0), (1.0, 1.0), (0.0, 1.0)),
+        ((0.0, 0.0), (0.0, 1.0), (1.0, 1.0)),
+        ((0.0, 0.0), (1.0, 1.0), (1.0, 0.0)),
+        ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0)),
+    )
+    return MeshDesc(
+        "cube",
+        tuple(corners[c] for face in faces for c in face),
+        texcoords=tuple(uv for face in face_uv for uv in face),
+    )
 
 
 def _unit_quad() -> MeshDesc:
@@ -268,9 +287,22 @@ def _surface_material(snapshot: RenderSnapshot, surface: str) -> MaterialDesc:
     [0,1] 物理参数（MaterialProfile 已校验），native 侧原值消费。
     """
     profile = snapshot.materials[surface]
+    binding = snapshot.surface_texture_bindings.get(surface)
+    resources_by_id = {resource.id: resource for resource in snapshot.surface_textures}
+    texture_ids = {
+        resources_by_id[resource_id].map_type: resource_id for resource_id in (binding.map_ids if binding else ())
+    }
+    repeat_u = repeat_v = 1.0
+    if binding:
+        repeat_u, repeat_v = binding.repeat_u, binding.repeat_v
     return MaterialDesc(
         f"{surface}/{profile.name}",
         _linear_rgb(profile.base_color),
+        texture_id=texture_ids.get("albedo") if binding else None,
+        roughness_texture_id=texture_ids.get("roughness") if binding else None,
+        normal_texture_id=texture_ids.get("normal") if binding else None,
+        repeat_u=repeat_u,
+        repeat_v=repeat_v,
         metalness=profile.metalness,
         roughness=profile.roughness,
         clearcoat=profile.clearcoat,
@@ -307,13 +339,13 @@ def static_scene_desc_from_snapshot(snapshot: RenderSnapshot) -> StaticSceneDesc
 
 
 def texture_descs_from_snapshot(snapshot: RenderSnapshot) -> tuple[TextureDesc, ...]:
-    """快照 → 纹理像素描述（#955 唯一转换：只消费 snapshot.card_textures）。
+    """快照 → 任务卡与表面程序纹理的 native 纹理描述（唯一转换点）。
 
     不读取 TaskCard.image（原始编码字节在 RenderState.snapshot 阶段二已清空，
-    规范化像素的唯一来源是 CardTextureService 产出的 card_textures）；纹理 id
-    与静态场景 card/&lt;slot&gt; 材质的 texture_id 同源绑定。
+    规范化像素的唯一来源是快照中的 card_textures/surface_textures；纹理 id 与
+    静态场景材质绑定同源，并保留表面 map 类型/编码/色彩空间元数据。
     """
-    return tuple(
+    cards = tuple(
         TextureDesc(
             id=f"card/{texture.slot_index}",
             width=texture.width,
@@ -323,6 +355,21 @@ def texture_descs_from_snapshot(snapshot: RenderSnapshot) -> tuple[TextureDesc, 
         )
         for texture in snapshot.card_textures
     )
+    surfaces = tuple(
+        TextureDesc(
+            id=texture.id,
+            width=texture.width,
+            height=texture.height,
+            rgb8=texture.bytes,
+            fingerprint=texture.fingerprint,
+            map_type=texture.map_type,
+            encoding=texture.encoding,
+            color_space=texture.color_space,
+            channels=texture.channels,
+        )
+        for texture in snapshot.surface_textures
+    )
+    return cards + surfaces
 
 
 # ---------- 逐帧描述（实例摆位 + 相机 + 光照语义映射） ----------

@@ -104,21 +104,31 @@ class MaterialDesc:
     id: str
     diffuse: Vec3
     texture_id: str | None = None
+    roughness_texture_id: str | None = None
+    normal_texture_id: str | None = None
     metalness: float = 0.0
     roughness: float = 1.0
     clearcoat: float = 0.0
     clearcoat_roughness: float = 0.0
+    repeat_u: float = 1.0
+    repeat_v: float = 1.0
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id:
             raise ValueError(f"材质 id 必须是非空字符串，得到 {self.id!r}")
         _validate_vec3(self.diffuse, f"材质 {self.id!r} 的 diffuse")
-        if self.texture_id is not None and (not isinstance(self.texture_id, str) or not self.texture_id):
-            raise ValueError(f"材质 {self.id!r} 的 texture_id 必须是非空字符串或 None，得到 {self.texture_id!r}")
+        for key in ("texture_id", "roughness_texture_id", "normal_texture_id"):
+            value = getattr(self, key)
+            if value is not None and (not isinstance(value, str) or not value):
+                raise ValueError(f"材质 {self.id!r} 的 {key} 必须是非空字符串或 None，得到 {value!r}")
         for key in ("metalness", "roughness", "clearcoat", "clearcoat_roughness"):
             value = getattr(self, key)
             if isinstance(value, bool) or not isinstance(value, int | float) or not 0.0 <= float(value) <= 1.0:
                 raise ValueError(f"材质 {self.id!r} 的 {key} 必须是 [0,1] 内数值，得到 {value!r}")
+        for key in ("repeat_u", "repeat_v"):
+            value = getattr(self, key)
+            if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(float(value)) or float(value) <= 0.0:
+                raise ValueError(f"材质 {self.id!r} 的 {key} 必须是正数，得到 {value!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,16 +145,26 @@ class TextureDesc:
     height: int
     rgb8: bytes
     fingerprint: str
+    map_type: str = "albedo"
+    encoding: str = "RGB8"
+    color_space: str = "srgb"
+    channels: int = 3
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id:
             raise ValueError(f"纹理 id 必须是非空字符串，得到 {self.id!r}")
         if self.width <= 0 or self.height <= 0:
             raise ValueError(f"纹理 {self.id!r} 尺寸必须为正，得到 {self.width}×{self.height}")
-        if not isinstance(self.rgb8, bytes) or len(self.rgb8) != self.width * self.height * 3:
-            expected = self.width * self.height * 3
+        if self.map_type not in {"albedo", "roughness", "normal"}:
+            raise ValueError(f"纹理 {self.id!r} 的 map_type 非法: {self.map_type!r}")
+        if (self.encoding, self.channels) not in {("R8", 1), ("RGB8", 3)}:
+            raise ValueError(f"纹理 {self.id!r} 的编码与通道不匹配")
+        if self.color_space not in {"srgb", "linear"}:
+            raise ValueError(f"纹理 {self.id!r} 的颜色空间非法: {self.color_space!r}")
+        if not isinstance(self.rgb8, bytes) or len(self.rgb8) != self.width * self.height * self.channels:
+            expected = self.width * self.height * self.channels
             raise ValueError(
-                f"纹理 {self.id!r} 的 rgb8 长度必须等于 width*height*3（{expected}），"
+                f"纹理 {self.id!r} 的 rgb8 长度必须等于 width*height*channels（{expected}），"
                 f"得到 {len(self.rgb8) if isinstance(self.rgb8, bytes) else type(self.rgb8).__name__}"
             )
         if not isinstance(self.fingerprint, str) or len(self.fingerprint) != 64:
@@ -175,32 +195,40 @@ class StaticSceneDesc:
         material_ids = [material.id for material in self.materials]
         if len(set(material_ids)) != len(material_ids):
             raise ValueError(f"材质 id 重复：{material_ids}")
-        # 纹理绑定唯一（#955）：一个 texture_id 至多被一档材质绑定——native 按
-        # texture_id 定位 hit record，重复绑定会让热更新目标歧义
-        texture_ids = [material.texture_id for material in self.materials if material.texture_id is not None]
-        if len(set(texture_ids)) != len(texture_ids):
-            raise ValueError(f"材质的 texture_id 绑定重复：{texture_ids}")
 
     def mesh_payload(self) -> tuple[tuple[str, tuple[float, ...], tuple[float, ...]], ...]:
         return tuple(mesh.native_payload() for mesh in self.meshes)
 
-    def material_payload(self) -> tuple[tuple[str, Vec3, str, float, float, float, float], ...]:
+    def material_payload(self) -> tuple[tuple[str, Vec3, str, str, str, float, float, float, float, float, float], ...]:
         return tuple(
             (
                 material.id,
                 material.diffuse,
                 material.texture_id or "",
+                material.roughness_texture_id or "",
+                material.normal_texture_id or "",
                 float(material.metalness),
                 float(material.roughness),
                 float(material.clearcoat),
                 float(material.clearcoat_roughness),
+                float(material.repeat_u),
+                float(material.repeat_v),
             )
             for material in self.materials
         )
 
     def declared_texture_ids(self) -> tuple[str, ...]:
         """材质目录声明的 texture_id（升序去重；像素经 update_textures 独立同步）。"""
-        return tuple(sorted({material.texture_id for material in self.materials if material.texture_id is not None}))
+        return tuple(
+            sorted(
+                {
+                    texture_id
+                    for material in self.materials
+                    for texture_id in (material.texture_id, material.roughness_texture_id, material.normal_texture_id)
+                    if texture_id is not None
+                }
+            )
+        )
 
     def mesh_index(self) -> MappingProxyType:
         """网格 id -> 索引（只读）。"""

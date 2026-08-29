@@ -58,6 +58,34 @@ class CardTextureUpdate:
 
 
 @dataclass(frozen=True)
+class SurfaceTextureRef:
+    """表面程序纹理引用（资源身份与采样元数据，不含像素）。"""
+
+    id: str
+    family: str
+    spec_version: str
+    map_type: str
+    width: int
+    height: int
+    encoding: str
+    color_space: str
+    channels: int
+    fingerprint: str
+    tile_size_m: float
+
+
+@dataclass(frozen=True)
+class SurfaceTextureUpdate:
+    """表面程序纹理增量（ref + base64 像素）。"""
+
+    ref: SurfaceTextureRef
+    bytes_b64: str
+
+    def as_dict(self) -> dict:
+        return {**asdict(self.ref), "bytes_b64": self.bytes_b64}
+
+
+@dataclass(frozen=True)
 class CapturePayload:
     """一次出图请求（Python→JS 契约；字段序列化即 page.evaluate 实参）。
 
@@ -88,6 +116,8 @@ class CapturePayload:
     distortion: tuple[float, float, float, float, float] | None
     # 任务卡纹理引用（slot 升序；只携带身份不携带像素，#960）
     card_texture_refs: list[CardTextureRef] = field(default_factory=list)
+    surface_texture_refs: list[SurfaceTextureRef] = field(default_factory=list)
+    surface_texture_bindings: dict[str, dict] = field(default_factory=dict)
     # 出图引擎模式：None/"raster" = 光栅直出；"pathtrace" = 路径追踪（scene/pathtrace/）
     engine: str | None = None
     # 路径追踪采样数（只随 engine="pathtrace" 消费，None 由 JS 取默认 16）
@@ -126,6 +156,30 @@ class CapturePayload:
                 )
                 for texture in snapshot.card_textures
             ],
+            surface_texture_refs=[
+                SurfaceTextureRef(
+                    id=texture.id,
+                    family=texture.family,
+                    spec_version=texture.spec_version,
+                    map_type=texture.map_type,
+                    width=texture.width,
+                    height=texture.height,
+                    encoding=texture.encoding,
+                    color_space=texture.color_space,
+                    channels=texture.channels,
+                    fingerprint=texture.fingerprint,
+                    tile_size_m=texture.tile_size_m,
+                )
+                for texture in snapshot.surface_textures
+            ],
+            surface_texture_bindings={
+                surface: {
+                    "map_ids": list(binding.map_ids),
+                    "repeat_u": binding.repeat_u,
+                    "repeat_v": binding.repeat_v,
+                }
+                for surface, binding in snapshot.surface_texture_bindings.items()
+            },
             engine=engine,
             pt_samples=pt_samples,
         )
