@@ -22,9 +22,9 @@ snapshot.lighting.pathtrace——与 WebGL PT 引擎同一套物理映射系数�
   pathtrace.key_light_size、面法线朝向 target（照射方向对齐，非 P0 的水平
   摆放）、emission = linear(sun.color) × intensity × key_intensity_scale
   （default 档白光 ×1.0×6.5 = P0 标定值 6.5）；
-- 环境光（preset.ambient）→ miss 渐变：bottom = top = linear(ambient.color)
-  × intensity × env_intensity_scale（单色环境平铺；P0 蓝天渐变的色差归
-  PR-D 对拍）；
+- 环境光（preset.ambient）→ miss 渐变：top = linear(ambient.color)
+  × intensity × env_intensity_scale、bottom = top × 0.5（地面方向环境光减半，
+  对齐 WebGL PT 的 GradientEquirectTexture bottomColor×0.5，#990）；
 - 腕部光（lighting.wrist + snapshot.wrist_light）→ 腕部发射体：位置 = 相机
   光心（JS attachWristLight 挂相机盒，CameraFrame.eye 即相机盒中心）、
   emission = linear(wrist.color) × intensity × _WRIST_EMISSION_SCALE（0.0225
@@ -405,7 +405,7 @@ def _key_light_desc(snapshot: RenderSnapshot) -> AreaLightDesc:
     norm = float(np.linalg.norm(direction))
     if norm < 1.0e-12:
         raise ValueError(f"主光 position/target 重合（{sun.position} vs {sun.target}），照射方向未定义")
-    normal = -direction / norm  # 面法线朝照射目标
+    normal = direction / norm  # 面法线朝照射目标（光源→target 方向）；取反会让台面落在发光面背面（#990 主光恒灭）
     # 稳定切向基：优先用世界 Z 叉积（顶光近竖直时回落 X 轴，基不退化）
     reference = np.array((0.0, 0.0, 1.0)) if abs(float(normal[2])) < 0.95 else np.array((1.0, 0.0, 0.0))
     edge_u = np.cross(reference, normal)
@@ -553,7 +553,10 @@ def frame_desc_from_snapshot(snapshot: RenderSnapshot) -> FrameDesc:
         channel * (wrist.intensity * _WRIST_EMISSION_SCALE) for channel in _linear_rgb_from_hex(wrist.color)
     )
     env_value = preset.ambient.intensity * snapshot.lighting.pathtrace.env_intensity_scale
-    environment = tuple(channel * env_value for channel in _linear_rgb_from_hex(preset.ambient.color))
+    environment_top = tuple(channel * env_value for channel in _linear_rgb_from_hex(preset.ambient.color))
+    # 地面方向环境光减半（台面下方的环境反弹天然更暗）——与 WebGL PT 的
+    # GradientEquirectTexture bottomColor×0.5 同一语义（scene/pathtrace/lights.js）
+    environment_bottom = tuple(channel * 0.5 for channel in environment_top)
     return FrameDesc(
         instances=tuple(instances),
         camera=_camera_desc(snapshot),
@@ -561,6 +564,6 @@ def frame_desc_from_snapshot(snapshot: RenderSnapshot) -> FrameDesc:
         wrist_position=camera.eye,
         wrist_emission=wrist_emission,  # type: ignore[arg-type]
         wrist_on=snapshot.wrist_light,
-        environment_bottom=environment,  # type: ignore[arg-type]
-        environment_top=environment,  # type: ignore[arg-type]
+        environment_bottom=environment_bottom,  # type: ignore[arg-type]
+        environment_top=environment_top,  # type: ignore[arg-type]
     )
