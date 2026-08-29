@@ -15,7 +15,8 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 | `api/motion_control.py` | 统一运动控制：模块激活互斥与统一点动（`/motion/active`（心跳带 `?holder=` 身份）、`step-options`、`activate`/`deactivate`/`jog`），与 `api/motion.py` 同前缀共存；会话模块 jog dispatch 到组合根注入的会话服务 |
 | `logs/` | `logger.py` `AgentLogger`（JSONL 落盘 `data/logs/` + `gui.push_log()`）；`reader.py`（`SOURCE_PREFIXES` = agent/speech/eai_box 三源；公开纯函数 `infer_agent_level`/`downgrade_heartbeat`/`normalize_entry`/`normalize_line`/`list_log_files`/`read_tail`/`read_before`）；`visibility.py` `VisibilityPolicy`（Web 可见性裁决：debug 隐藏 + agent 源 info 节流，单一拥有点）；`tail.py` `FileLogTail`（tail 日志文件增量推 GUI，支持轮转；`latest_log_file` 模块级公开纯函数）；`ingest.py` `LogIngestServer`（WS 接收 EAI_BOX bridge 推送，端口 `config.log_ingest_port` 默认 8081；`parse_ingest_message` 公开纯函数，公开面 `handle_ws`/`persist`/`close`/`current_log_path`，close 跟随 server 关停生命周期） |
 | `ops/` | 主机侧操作：`env_file.py` `EnvFileStore` 白名单式 `.env` 读写唯一实现（bridge 与 speech_dist 两 `.env` 共用实例 `BRIDGE_ENV`/`SPEECH_BOX_ENV`，禁止复制第三份）；`host_info.py` 本机 IP 发现（有线→无线，过滤虚拟/VPN/回环）；`eai_deploy.py` `EaiBoxDeployer`（bridge 包部署）；`model_sync.py` 模型 manifest 增量同步（`build_model_sources` 唯一来源）；`speech/` 子包：`service.py` 本地语音服务生命周期、`location.py` 推理位置切换事务与 location↔部署包↔服务名映射唯一登记处、`env.py` 根 `.env` 唤醒引擎、`box_env.py` speech_dist `.env`、`box_deploy.py` `SpeechBoxDeployer` |
-| `frontend/` | Vue 3 + Vite 前端；构建产物 `dist/` 已入库 |
+| `static_files.py` | `NoCacheStaticFiles`：`cli.py::serve` 挂载 dist 的静态托管类，所有响应带 `Cache-Control: no-cache`（配合 ETag revalidate）；构建产物固定文件名（`frontend/vite.config.js` 已去 content hash），缓存破坏唯一依赖此头 |
+| `frontend/` | Vue 3 + Vite 前端；构建产物 `dist/` 已入库（固定文件名 `assets/index.js`/`assets/index.css`，见 `vite.config.js` build 段） |
 
 ## 前后端通信（根 AGENTS.md「前后端必须严格对应」的具体化）
 

@@ -344,7 +344,6 @@ def serve() -> None:
     import socketio
     import uvicorn
     from fastapi import FastAPI
-    from fastapi.staticfiles import StaticFiles
 
     from embodied_agent.agent.context import AgentContext
     from embodied_agent.agent.evidence import EvidenceStore
@@ -666,10 +665,12 @@ def serve() -> None:
         )
     )
 
-    # 静态前端（构建后的 dist/）
+    # 静态前端（构建后的 dist/）；产物固定文件名，缓存破坏靠 no-cache 头
     frontend_dist = Path(__file__).parent / "gui" / "frontend" / "dist"
     if frontend_dist.exists():
-        app.mount("/", StaticFiles(directory=str(frontend_dist), html=True), name="frontend")
+        from embodied_agent.gui.static_files import NoCacheStaticFiles
+
+        app.mount("/", NoCacheStaticFiles(directory=str(frontend_dist), html=True), name="frontend")
 
     gui._register_events()
     asgi_app = socketio.ASGIApp(gui.sio, other_asgi_app=app)
