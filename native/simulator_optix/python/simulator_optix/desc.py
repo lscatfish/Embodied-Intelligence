@@ -92,15 +92,22 @@ class MeshDesc:
 
 @dataclass(frozen=True, slots=True)
 class MaterialDesc:
-    """一档材质：线性漫反射反照率（路径追踪内核当前唯一材质参数）+ 可选纹理绑定。
+    """一档材质：线性反照率 + glTF metallic-roughness PBR 参数（#959）+ 可选纹理绑定。
 
+    metalness/roughness/clearcoat/clearcoat_roughness 为 [0,1] 标量（无色彩空间，
+    直传 native）。缺省组 (metalness=0, roughness=1, clearcoat=0) 是 Lambertian
+    精确退化组——固定色/六色材质用它进入，直照路径与 PBR 前逐值一致（#948 防线）。
     texture_id 非空时引用 `update_textures` 独立同步的 TextureDesc（像素不烘焙
-    进静态场景，#955）；None = 纯 diffuse Lambertian 路径。
+    进静态场景，#955）；None = 无纹理路径。
     """
 
     id: str
     diffuse: Vec3
     texture_id: str | None = None
+    metalness: float = 0.0
+    roughness: float = 1.0
+    clearcoat: float = 0.0
+    clearcoat_roughness: float = 0.0
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id:
@@ -108,6 +115,10 @@ class MaterialDesc:
         _validate_vec3(self.diffuse, f"材质 {self.id!r} 的 diffuse")
         if self.texture_id is not None and (not isinstance(self.texture_id, str) or not self.texture_id):
             raise ValueError(f"材质 {self.id!r} 的 texture_id 必须是非空字符串或 None，得到 {self.texture_id!r}")
+        for key in ("metalness", "roughness", "clearcoat", "clearcoat_roughness"):
+            value = getattr(self, key)
+            if isinstance(value, bool) or not isinstance(value, int | float) or not 0.0 <= float(value) <= 1.0:
+                raise ValueError(f"材质 {self.id!r} 的 {key} 必须是 [0,1] 内数值，得到 {value!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,8 +184,19 @@ class StaticSceneDesc:
     def mesh_payload(self) -> tuple[tuple[str, tuple[float, ...], tuple[float, ...]], ...]:
         return tuple(mesh.native_payload() for mesh in self.meshes)
 
-    def material_payload(self) -> tuple[tuple[str, Vec3, str], ...]:
-        return tuple((material.id, material.diffuse, material.texture_id or "") for material in self.materials)
+    def material_payload(self) -> tuple[tuple[str, Vec3, str, float, float, float, float], ...]:
+        return tuple(
+            (
+                material.id,
+                material.diffuse,
+                material.texture_id or "",
+                float(material.metalness),
+                float(material.roughness),
+                float(material.clearcoat),
+                float(material.clearcoat_roughness),
+            )
+            for material in self.materials
+        )
 
     def declared_texture_ids(self) -> tuple[str, ...]:
         """材质目录声明的 texture_id（升序去重；像素经 update_textures 独立同步）。"""

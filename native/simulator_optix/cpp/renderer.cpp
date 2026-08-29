@@ -121,6 +121,20 @@ float3 to_float3(const std::array<float, 3>& value) {
     return make_float3(value[0], value[1], value[2]);
 }
 
+// 材质数值字段校验（prepare/update_materials 共用单点）：diffuse 有限 + PBR 四参数 [0,1]
+void validate_material_params(const MaterialInput& material) {
+    for (float element : material.diffuse) {
+        if (!std::isfinite(element)) {
+            throw std::invalid_argument(std::format("材质 {} 的反照率包含非有限浮点数", material.id));
+        }
+    }
+    for (float param : {material.metalness, material.roughness, material.clearcoat, material.clearcoat_roughness}) {
+        if (!std::isfinite(param) || param < 0.0f || param > 1.0f) {
+            throw std::invalid_argument(std::format("材质 {} 的 PBR 参数必须是 [0,1] 内数值，得到 {}", material.id, param));
+        }
+    }
+}
+
 bool finite12(const std::array<float, 12>& value) {
     for (float element : value) {
         if (!std::isfinite(element)) {
@@ -421,11 +435,7 @@ public:
         }
         std::vector<std::string> bound_texture_ids;
         for (const MaterialInput& material : materials) {
-            for (float element : material.diffuse) {
-                if (!std::isfinite(element)) {
-                    throw std::invalid_argument(std::format("材质 {} 的反照率包含非有限浮点数", material.id));
-                }
-            }
+            validate_material_params(material);
             if (!material.texture_id.empty()) {
                 bound_texture_ids.push_back(material.texture_id);
             }
@@ -529,6 +539,10 @@ public:
                 radiance.data.vertices = reinterpret_cast<const float3*>(mesh_gas_[mesh].vertices);
                 radiance.data.texcoords = reinterpret_cast<const float2*>(mesh_gas_[mesh].texcoords);
                 radiance.data.diffuse = to_float3(materials[material].diffuse);
+                radiance.data.metalness = materials[material].metalness;
+                radiance.data.roughness = materials[material].roughness;
+                radiance.data.clearcoat = materials[material].clearcoat;
+                radiance.data.clearcoat_roughness = materials[material].clearcoat_roughness;
                 radiance.data.texture = 0;
                 radiance.data.has_texture = 0;
                 // 纹理绑定只登记带 UV 的网格（评审 M1：无 UV 网格 × 纹理材质的
@@ -597,6 +611,72 @@ public:
             textures_[texture.id] = std::move(resource);
         }
         pending_texture_ms_ += elapsed_ms(stage_start);
+    }
+
+    // ---- 材质参数增量热更新（#959）：只 patch 变化材质的 SBT 数值字段 ----
+    // 结构与已 prepare 目录不一致（数量/纹理绑定变化）抛错——调用方改走 prepare；
+    // 复用 update_textures 的逐 record cudaMemcpy + 失败回滚模式，GAS/IAS 不动。
+    void update_materials(const std::vector<MaterialInput>& materials) {
+        if (closed) {
+            throw std::runtime_error("NativeRenderer 已 close，不能再 update_materials（幂等关闭后须新建实例）");
+        }
+        if (!scene_ready) {
+            throw std::runtime_error("必须先 prepare 静态场景，才能 update_materials");
+        }
+        check_driver(cuCtxSetCurrent(cuda_context), "切换 CUDA context");
+        if (materials.size() != num_materials_) {
+            throw std::invalid_argument(std::format("材质数量 {} 与已 prepare 目录 {} 不一致（须 prepare）",
+                                                    materials.size(), num_materials_));
+        }
+        const auto stage_start = Clock::now();
+        bool any_patched = false;
+        std::vector<std::pair<std::size_t, HitRecord>> rollback;
+        rollback.reserve(hit_records_.size());
+        for (std::size_t material = 0; material < materials.size(); ++material) {
+            const MaterialInput& next = materials[material];
+            if (next.texture_id != material_texture_ids_[material]) {
+                throw std::invalid_argument(std::format("材质 {} 的纹理绑定变化（{} → {}），纹理链不归热更新（须 prepare）",
+                                                        next.id, material_texture_ids_[material], next.texture_id));
+            }
+            validate_material_params(next);
+        }
+        try {
+            for (std::size_t material = 0; material < materials.size(); ++material) {
+                const MaterialInput& next = materials[material];
+                // 与 mesh=0 的 radiance record 比对（同材质各网格 record 参数一致）
+                HitGroupData& current = hit_records_[material * RAY_TYPE_COUNT].data;
+                const float3 diffuse = to_float3(next.diffuse);
+                if (current.diffuse.x == diffuse.x && current.diffuse.y == diffuse.y && current.diffuse.z == diffuse.z &&
+                    current.metalness == next.metalness && current.roughness == next.roughness &&
+                    current.clearcoat == next.clearcoat && current.clearcoat_roughness == next.clearcoat_roughness) {
+                    continue;  // 数值未变：零 patch
+                }
+                for (std::size_t mesh = 0; mesh < mesh_gas_.size(); ++mesh) {
+                    const std::size_t record = (mesh * num_materials_ + material) * RAY_TYPE_COUNT;
+                    rollback.emplace_back(record, hit_records_[record]);
+                    hit_records_[record].data.diffuse = diffuse;
+                    hit_records_[record].data.metalness = next.metalness;
+                    hit_records_[record].data.roughness = next.roughness;
+                    hit_records_[record].data.clearcoat = next.clearcoat;
+                    hit_records_[record].data.clearcoat_roughness = next.clearcoat_roughness;
+                    check_cuda(cudaMemcpy(reinterpret_cast<void*>(d_hit_records + record * sizeof(HitRecord)),
+                                          &hit_records_[record], sizeof(HitRecord), cudaMemcpyHostToDevice),
+                               std::format("回写材质 hit SBT（{}）", next.id).c_str());
+                }
+                any_patched = true;
+            }
+        } catch (...) {
+            for (const auto& [record, previous] : rollback) {
+                hit_records_[record] = previous;
+                cudaMemcpy(reinterpret_cast<void*>(d_hit_records + record * sizeof(HitRecord)),
+                           &hit_records_[record], sizeof(HitRecord), cudaMemcpyHostToDevice);
+            }
+            throw;
+        }
+        // 零变化短路：没有任何材质被 patch 时不产生 material_update 分段
+        if (any_patched) {
+            pending_material_ms_ += elapsed_ms(stage_start);
+        }
     }
 
     // RGB8（逐行紧密、图像首行在数组头）→ uchar4 CUDA array（alpha=255、行序预
@@ -852,6 +932,11 @@ public:
             result.timings_ms["texture_upload"] = pending_texture_ms_;
             pending_texture_ms_ = 0.0;
         }
+        // 材质 SBT patch 同理（#959）：发生材质热更新的帧带 material_update 分段
+        if (pending_material_ms_ > 0.0) {
+            result.timings_ms["material_update"] = pending_material_ms_;
+            pending_material_ms_ = 0.0;
+        }
 
         // 无实例变化时内部分支直接跳过（不产生 ias_update 计时段）
         create_or_update_instances(frame.instances, timer, result.timings_ms);
@@ -923,6 +1008,7 @@ public:
         material_texture_ids_.clear();
         hit_records_.clear();
         pending_texture_ms_ = 0.0;
+        pending_material_ms_ = 0.0;
         if (d_raygen_record) {
             cudaFree(reinterpret_cast<void*>(d_raygen_record));
             d_raygen_record = 0;
@@ -1056,6 +1142,7 @@ public:
     std::vector<bool> mesh_has_uv_;                                       // 网格是否带 UV（实例级纹理校验）
     std::vector<std::string> material_texture_ids_;                       // 材质索引 → 绑定的 texture_id（空串=无）
     double pending_texture_ms_{0.0};                                      // 累计待附到下一帧 timings 的纹理更新耗时
+    double pending_material_ms_{0.0};                                     // 同上：材质 SBT patch（#959）
     CUdeviceptr d_noisy{};
     CUdeviceptr d_albedo{};
     CUdeviceptr d_normal{};
@@ -1087,6 +1174,10 @@ RenderResult NativeRenderer::render_frame(const FrameInput& frame) {
 
 void NativeRenderer::update_textures(const std::vector<TextureInput>& textures) {
     impl_->update_textures(textures);
+}
+
+void NativeRenderer::update_materials(const std::vector<MaterialInput>& materials) {
+    impl_->update_materials(materials);
 }
 
 void NativeRenderer::close() {

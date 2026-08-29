@@ -8,7 +8,7 @@ OptiX/CUDA 生产渲染 sidecar wheel 集合（#924 / ADR 0025）：独立于主
 
 | 包 | 作用 |
 | --- | --- |
-| `simulator_optix/` | `embodied-simulator-optix` 发行版（import `simulator_optix`，扩展 `simulator_optix._native`）：OptiX sm_120 渲染内核——路径追踪（4 反弹）→ OptiXDenoiser → Neutral tone mapping（#908）→ NIS/直出 BGR；Python 门面 `NativeRenderer`/`probe_runtime()`/`get_profile()` + `desc` 值对象（`StaticSceneDesc`/`FrameDesc`/`TextureDesc`，#955 纹理）；任务卡 UV/CUDA 纹理采样 + 指纹增量热更新（#955：`update_textures` 只传变化槽，RGB8→uchar4 CUDA array→texture object→SBT patch，不重建 GAS/IAS）；已接入 simulator 组合根（`src/simulator/render/optix/`，#925：OptixRenderer adapter + params 快照转换 + optix_available 探测，经 render/selection.py 启动期选择） |
+| `simulator_optix/` | `embodied-simulator-optix` 发行版（import `simulator_optix`，扩展 `simulator_optix._native`）：OptiX sm_120 渲染内核——路径追踪（4 反弹；#959 起 glTF metallic-roughness PBR + 面积光 NEE×BSDF MIS + depth≥2 RR）→ OptiXDenoiser → Neutral tone mapping（#908）→ NIS/直出 BGR；Python 门面 `NativeRenderer`/`probe_runtime()`/`get_profile()`/`materials_patchable()` + `desc` 值对象（`StaticSceneDesc`/`FrameDesc`/`TextureDesc`，#955 纹理；`MaterialDesc` 带 PBR 四参数，缺省 (0,1,0,0) = Lambertian 精确退化组）；任务卡 UV/CUDA 纹理采样 + 指纹增量热更新（#955：`update_textures` 只传变化槽，RGB8→uchar4 CUDA array→texture object→SBT patch，不重建 GAS/IAS）；材质参数热更新（#959：`update_materials` 逐 record patch SBT 数值字段、失败回滚，结构不兼容抛错由调用方走 prepare）；已接入 simulator 组合根（`src/simulator/render/optix/`，#925：OptixRenderer adapter + params 快照转换 + optix_available 探测，经 render/selection.py 启动期选择） |
 
 ## 铁律
 
@@ -42,7 +42,7 @@ vsdev uv run --extra optix python tools/optix_probe/benchmark.py
 | performance | 1536×1024 | 16 | 降噪 + NIS x2 | 3072×2048 BGR |
 | balanced | 2048×1365 | 8 | 降噪 + NIS x1.5 | 3072×2048 BGR |
 | quality | 2048×1365 | 16 | 降噪 + NIS x1.5 | 3072×2048 BGR |
-| full_resolution | 3072×2048 | 16 | 降噪，全分辨率直出（无 NIS） | 3072×2048 BGR |
+| full_resolution | 3072×2048 | 2 | 降噪，全分辨率直出（无 NIS） | 3072×2048 BGR |
 
 `full_resolution` 是 auto 首选默认档（#961；旧名 `reference` 已删除不保留别名）。
 

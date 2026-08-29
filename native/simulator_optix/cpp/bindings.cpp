@@ -30,12 +30,14 @@ std::vector<MeshInput> parse_meshes(
     return result;
 }
 
-std::vector<MaterialInput> parse_materials(
-    const std::vector<std::tuple<std::string, std::array<float, 3>, std::string>>& materials) {
+// 材质元组 = (id, diffuse, texture_id, metalness, roughness, clearcoat, clearcoat_roughness)（#959）
+using MaterialTuple = std::tuple<std::string, std::array<float, 3>, std::string, float, float, float, float>;
+
+std::vector<MaterialInput> parse_materials(const std::vector<MaterialTuple>& materials) {
     std::vector<MaterialInput> result;
     result.reserve(materials.size());
-    for (const auto& [id, diffuse, texture_id] : materials) {
-        result.push_back(MaterialInput{id, diffuse, texture_id});
+    for (const auto& [id, diffuse, texture_id, metalness, roughness, clearcoat, clearcoat_roughness] : materials) {
+        result.push_back(MaterialInput{id, diffuse, texture_id, metalness, roughness, clearcoat, clearcoat_roughness});
     }
     return result;
 }
@@ -80,13 +82,22 @@ PYBIND11_MODULE(_native, module) {
             "prepare",
             [](NativeRenderer& renderer,
                const std::vector<std::tuple<std::string, std::vector<float>, std::vector<float>>>& meshes,
-               const std::vector<std::tuple<std::string, std::array<float, 3>, std::string>>& materials) {
+               const std::vector<MaterialTuple>& materials) {
                 py::gil_scoped_release release;
                 renderer.prepare(parse_meshes(meshes), parse_materials(materials));
             },
             py::arg("meshes"),
             py::arg("materials"),
             "构建唯一网格 GAS 与材质 SBT（静态场景，可重复调用替换场景）"
+        )
+        .def(
+            "update_materials",
+            [](NativeRenderer& renderer, const std::vector<MaterialTuple>& materials) {
+                py::gil_scoped_release release;
+                renderer.update_materials(parse_materials(materials));
+            },
+            py::arg("materials"),
+            "材质参数增量热更新（#959：只 patch 变化材质的 SBT 数值字段，不重建 GAS/IAS）"
         )
         .def(
             "update_textures",
