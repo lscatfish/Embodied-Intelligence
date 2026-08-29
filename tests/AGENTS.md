@@ -46,7 +46,7 @@
 
 ### simulator/
 
-详见 [README.md](simulator/README.md)。仿真世界模型测试：e2e 装配联调、面板端点、渲染、布局存档、panel_js node 单测。
+详见 [AGENTS.md](simulator/AGENTS.md)。仿真世界模型测试：e2e 装配联调、面板端点、渲染、布局存档、panel_js node 单测。
 
 - **渲染测试分层**：`render/webgl/` 四件（`test_webgl_renderer`/`test_pathtrace_renderer`/`test_vision_webgl`/`test_webgl_available`）真 headless Edge 出图，`test_protocol`（出图协议纯数学 L0）/`test_texture_sync`（L1 fake browser）无需浏览器；`render/test_selection.py` 选择矩阵与 `render/optix/test_optix_available.py` 探测分类纯注入、全环境可跑；`render/optix/test_params.py`/`test_optix_renderer.py` 需 optix extra（`find_spec("simulator_optix")` 收集期守卫，纯 Python 无 GPU）；`render/optix/test_optix_gpu.py` 在真 wheel + sm_120 GPU 上跑契约与四档性能矩阵（红线 mean ≤200ms / P95 ≤220ms）；`render/contract.py` 是 WebGL/OptiX 单点业务契约（形状/无副作用/六色检出/双光源正交/材质档/畸变方向），两 adapter 的 GPU 测试经 `assert_renderer_contract` 消费，非 pytest 收集文件。
 - **skipif 登记（环境在线性例外）**：WebGL 出图测试以 `render_testkit.webgl_available()`（playwright 可 import 且系统 Edge 存在）为守卫，依赖资源为 playwright + 系统 Edge（Windows 标配）+ 独显 GPU，无浏览器/GPU 环境（CI、他机）跳过，本地带 extras 同步后必跑；OptiX 出图测试以 `optix_available()` 为守卫，依赖 optix extra wheel + sm_120 GPU；panel_js 依赖 three vendor（`src/simulator/web/static/vendor/`，git 跟踪入库，fresh checkout 自带）；`lights`/`card_texture` 动态 import three，以 vendor 在场为守卫、缺失整体 skip，其余 panel_js 测试零依赖纯逻辑。
