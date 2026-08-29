@@ -88,7 +88,7 @@ git config core.hooksPath .githooks
 | `tests/` | 测试树，按 src 三大顶层包分块：`embodied_agent/`（按功能模块分子目录）、`simulator/`、`robot_protocol/`；运行 `uv run pytest tests/ -v`。约定与运行方式见 [tests/AGENTS.md](tests/AGENTS.md) |
 | `tools/` | 独立辅助工具包，见 [tools/AGENTS.md](tools/AGENTS.md) 与 [README](tools/README.md) |
 | `native/` | OptiX/CUDA 生产渲染 sidecar wheel（`simulator_optix/`，#924/ADR 0025；extra `optix` + uv 路径源接入，普通 sync 不构建），见 [native/AGENTS.md](native/AGENTS.md) |
-| `.githooks/` | 随仓库提交的 git hooks：`post-checkout`（LFS 集成 + worktree 自动建代码图谱索引）、`pre-push`（LFS 集成）、`worktree-remove.sh`（删树并清理索引，建议 alias `git wrm <路径>`） |
+| `.githooks/` | 随仓库提交的 git hooks：`post-checkout`（LFS 集成 + 新建 worktree 自动同步 uv 环境（全 extras，`--frozen`；native 构建失败自动回退去 optix）+ 建代码图谱索引）、`pre-push`（LFS 集成）、`worktree-remove.sh`（删树并清理索引，建议 alias `git wrm <路径>`） |
 | `assets/` | 预合成语音素材（`speech/*.wav`） |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案），仅主线无法运行时考虑 |
 | `simulator.yaml` | 仿真器配置：工具头安装参数（相机偏移/倾角/畸变系数、吸盘下垂/倾角/静止长度，ADR 0018）、`lighting:` 光照完整定义（预设表/腕部光/阴影/PT 参数唯一真相源，ADR 0025）、`materials:` 材质激活名、`render:` 渲染后端（backend/webgl/optix 新 schema）；仅仿真器消费，与真机 `.env` 零关系，缺失取内置默认 |
