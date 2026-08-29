@@ -9,6 +9,9 @@
 - `test_optix_renderer_contract`：共享契约（tests/simulator/render/contract.py
   七节：形状/无副作用/六色/双光源/材质/畸变/任务卡纹理）在 quality 档真实
   adapter 上执行——含 #926 畸变后处理与 #955 任务卡纹理方向节；
+- `test_optix_key_light_actually_lights_scene`（#990）：主光存在性回归闸——
+  default vs sun_off（主光归零对照档）均值差显著，锁死 #925 引入的法线反向
+  （主光恒灭）回归；OptiX 专属（WebGL PT 的 IBL 占比使均值差无区分度）；
 - `test_optix_perf_matrix`：performance/balanced/quality/full_resolution 四档各
   「预热 3 + 正式 30」帧，Python `SceneRenderer.render()` 入口（快照→desc 转换 +
   native 出图）到 BGR host buffer 可读的统一红线 mean ≤200ms / P95 ≤220ms
@@ -29,9 +32,15 @@ import time
 import numpy as np
 import pytest
 from render.contract import RendererContract, assert_renderer_contract, make_contract_rig
-from render_testkit import asymmetric_card_png, uniform_card_png
+from render_testkit import asymmetric_card_png, make_render_state, uniform_card_png
 
 from robot_protocol.pose import RobotPose
+from simulator.config.mount import (
+    DEFAULT_LIGHTING,
+    LightingDefinition,
+    LightingPresetSpec,
+    SunLightSpec,
+)
 from simulator.render.camera import VirtualCamera
 from simulator.render.capture import CaptureService
 from simulator.render.optix.available import optix_available
@@ -80,6 +89,63 @@ def test_optix_renderer_contract(optix_capture) -> None:
     （断言单一实现在 contract.py，#926 双闸对拍）。"""
     world, state, capture = optix_capture
     assert_renderer_contract(capture, RendererContract(world=world, state=state, label="optix/quality"))
+
+
+# 主光存在性回归闸（#990）：default vs sun_off 全图均值最小差（0-255 像素域）。
+# 实测（RTX 5060 Laptop，quality 档契约摆位）：修复后 delta≈7.7；主光恒灭
+# （#925~#990 潜伏的法线反向 bug）时两档同图，delta≈0（蒙特卡洛噪声级）。
+_KEY_LIGHT_MIN_MEAN_DELTA = 3.0
+
+
+def _sun_off_lighting() -> LightingDefinition:
+    """契约光照定义：生产默认表 + `sun_off` 对照档（default 拷贝、主光归零）——
+    把主光隔离成唯一变量（环境光层与 default 逐字一致）。"""
+    default = DEFAULT_LIGHTING.presets["default"]
+    sun_off = LightingPresetSpec(
+        ambient=default.ambient,
+        sun=SunLightSpec(
+            color=default.sun.color,
+            intensity=0.0,
+            position=default.sun.position,
+            target=default.sun.target,
+            cast_shadow=False,
+        ),
+    )
+    return LightingDefinition(
+        presets={**DEFAULT_LIGHTING.presets, "sun_off": sun_off},
+        wrist=DEFAULT_LIGHTING.wrist,
+        shadow=DEFAULT_LIGHTING.shadow,
+        pathtrace=DEFAULT_LIGHTING.pathtrace,
+    )
+
+
+def test_optix_key_light_actually_lights_scene() -> None:
+    """主光存在性回归闸（#990）：同环境光下 default（腕部光关）vs sun_off
+    （主光归零对照档）全图均值差显著。
+
+    盲区教训：共享契约的相对语义断言（环境档比率/腕部光比率/色域命中）在
+    「主光恒灭」下全绿——#925 引入的主光法线反向（法线朝天、台面落在发光面
+    背面）潜伏至 #961 auto 切默认才暴露。OptiX 专属而非进共享契约：WebGL PT
+    的 IBL 环境占比大（default/sun_off 均值差实测 <1，无区分度），三后端
+    无法共用阈值；主光在 OptiX 出图的贡献占比大（实测 delta≈7.7），此闸有效。
+    """
+    world, _ = make_contract_rig()
+    state = make_render_state(lighting=_sun_off_lighting())
+    capture = CaptureService(world, state, VirtualCamera(), OptixRenderer("quality"))
+    capture.prepare()
+    try:
+        world.toolhead.light_on = False  # 隔离腕部光变量，只留环境层+主光
+        state.set_lighting("default")
+        with_sun = float(capture.render().mean())
+        state.set_lighting("sun_off")
+        without_sun = float(capture.render().mean())
+    finally:
+        capture.close()
+    assert with_sun > without_sun + _KEY_LIGHT_MIN_MEAN_DELTA, (
+        f"default（腕部光关）均值 {with_sun:.1f} vs sun_off {without_sun:.1f} 差异不足 "
+        f"{_KEY_LIGHT_MIN_MEAN_DELTA}——主光未实际照亮场景（#990 回归：检查 "
+        f"render/optix/params.py _key_light_desc 的面法线方向）"
+    )
 
 
 def _jitter_pose(world: SimWorld, step: int) -> RobotPose:

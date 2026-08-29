@@ -278,13 +278,14 @@ class TestLightingSemantics:
         assert math.hypot(*key.normal) == pytest.approx(1.0)
         sun = snapshot.lighting.presets["default"].sun
         direction = [sun.target[i] - sun.position[i] for i in range(3)]
-        assert sum(key.normal[i] * direction[i] for i in range(3)) < 0  # 法线背对照射方向
+        assert sum(key.normal[i] * direction[i] for i in range(3)) > 0  # 法线朝照射方向（#990：曾反向致主光恒灭）
 
-    def test_environment_flat_from_ambient(self, snapshot):
+    def test_environment_gradient_from_ambient(self, snapshot):
+        """环境光渐变：顶部 = ambient×PT 换算，底部减半（对齐 WebGL PT bottomColor×0.5，#990）。"""
         frame = frame_desc_from_snapshot(snapshot)
         expected = 0.6 * 0.65  # 白环境光 0.6 强度 × 0.65 PT 换算
-        assert frame.environment_bottom == pytest.approx((expected, expected, expected), abs=1e-6)
-        assert frame.environment_top == frame.environment_bottom
+        assert frame.environment_top == pytest.approx((expected, expected, expected), abs=1e-6)
+        assert frame.environment_bottom == pytest.approx(tuple(c * 0.5 for c in frame.environment_top), abs=1e-6)
 
     def test_wrist_light_at_camera_with_calibrated_emission(self, snapshot):
         frame = frame_desc_from_snapshot(snapshot)

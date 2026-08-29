@@ -120,8 +120,10 @@ render:
   # OptiX 后端渲染档（#925 接入；命名档四选一，数值唯一事实源在
   # simulator_optix.profiles）：performance 1536×1024/16spp、balanced 2048×1365/8spp、
   # quality 2048×1365/16spp（三者经 NIS 放大到 3072×2048 出图）、full_resolution
-  # 3072×2048/16spp 原分辨率直出（无 NIS，仍经 OptiXDenoiser 与 Neutral tone
-  # mapping）——auto 首选默认档（#961；性能闸口径：稳态 mean ≤200ms / P95 ≤220ms，
-  # 换纹理后的首个业务帧计入）。面板「应用」只改运行态，「保存」写回本键
+  # 3072×2048 原分辨率直出（无 NIS，仍经 OptiXDenoiser 与 Neutral tone
+  # mapping；#959 起 2spp——PBR+MIS 内核单采样成本 ~3×，16spp 超性能红线，
+  # 低采样观感噪点由 Denoiser 承担）——auto 首选默认档（#961；性能闸口径：
+  # 稳态 mean ≤200ms / P95 ≤220ms，换纹理后的首个业务帧计入）。面板「应用」
+  # 只改运行态，「保存」写回本键
   optix:
     profile: full_resolution

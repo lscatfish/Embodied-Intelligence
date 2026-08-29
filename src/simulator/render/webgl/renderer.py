@@ -36,10 +36,13 @@ from simulator.render.webgl.protocol import (
 )
 from simulator.world.errors import SimulatorError
 
-# 出图超时默认值（毫秒）：光栅 10s 沿用既有口径；路径追踪首帧含着色器异步编译
-# （实测 ~10s/变体，首帧还会预热腕部光开/关两个变体）+ 采样累积（RTX 5060
-# Laptop ~155ms/采样 @ 3072×2048），给 120s 上限
-_CAPTURE_TIMEOUT_RASTER_MS = 10_000
+# 出图超时默认值（毫秒）：光栅稳态帧 ~50ms，但首帧（prepare 预热）要全量下发
+# 表面/任务卡纹理（#955/#956：~19MB 原始字节经 base64 单次 evaluate 传输 +
+# 页面解码建 DataTexture，RTX 5060 Laptop 实测首帧 ~11s），10s 口径会在首帧
+# 误杀（#989）——raster 放宽到 60s 只覆盖首帧，稳态帧故障仍会在远小于该值的
+# 时间被上层发现；路径追踪首帧含着色器异步编译（实测 ~10s/变体，首帧还会预热
+# 腕部光开/关两个变体）+ 采样累积（~155ms/采样 @ 3072×2048），给 120s 上限
+_CAPTURE_TIMEOUT_RASTER_MS = 60_000
 _CAPTURE_TIMEOUT_PATHTRACE_MS = 120_000
 
 

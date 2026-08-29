@@ -28,18 +28,24 @@ function cacheSurfaceTexture(update, THREE) {
     data = raw;
     format = THREE.RedFormat;
   } else if (update.encoding === "RGB8") {
-    data = new Uint8Array(update.width * update.height * 4);
-    for (let y = 0; y < update.height; y++) {
-      const srcRow = update.height - 1 - y;
-      for (let x = 0; x < update.width; x++) {
-        const src = (srcRow * update.width + x) * 3;
-        const dst = (y * update.width + x) * 4;
-        data[dst] = raw[src];
-        data[dst + 1] = raw[src + 1];
-        data[dst + 2] = raw[src + 2];
-        data[dst + 3] = 255;
+    // RGB→RGBA 展开走 Uint32 视图一次写 4 字节（小端 0xAABBGGRR）——首帧
+    // 全量纹理 ~630 万像素（#956 paper 2048² + steel 1024²×2），逐字节循环
+    // 是 #989 首帧 prepare 超时的主因之一（行序预翻转对齐 TextureLoader 语义不变）。
+    // DataTexture 消费同一 buffer 的 Uint8Array 视图：直接传 Uint32Array 会被
+    // three/WebGL 按元素语义处理而非原始字节（台面曾因此全黑，#990 回归教训）。
+    const height = update.height;
+    const width = update.width;
+    const buffer = new ArrayBuffer(width * height * 4);
+    const words = new Uint32Array(buffer);
+    for (let y = 0; y < height; y++) {
+      const srcRow = (height - 1 - y) * width;
+      const dstRow = y * width;
+      for (let x = 0; x < width; x++) {
+        const src = (srcRow + x) * 3;
+        words[dstRow + x] = 0xff000000 | (raw[src + 2] << 16) | (raw[src + 1] << 8) | raw[src];
       }
     }
+    data = new Uint8Array(buffer);
     format = THREE.RGBAFormat;
   } else {
     throw new Error(`未知表面纹理编码: ${update.encoding}`);
@@ -56,8 +62,7 @@ function cacheSurfaceTexture(update, THREE) {
 }
 
 function base64ToBytes(b64) {
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
+  // Uint8Array.from 的映射回调经 V8 内联优化，显著快于逐字节下标赋值循环
+  // （首帧全量纹理 base64 解码 ~19MB，#989）
+  return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 }
