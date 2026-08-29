@@ -94,7 +94,6 @@ export const api = {
   getObservationStations: () => request('GET', '/observation-stations'),
   addSubStation: (area) => request('POST', '/observation-stations/sub', { area }),
   removeSubStation: (name) => request('DELETE', `/observation-stations/sub/${name}`),
-  calibDetect: (waypoint, color, layer = null, purpose = null) => request('POST', '/calibration/detect', { waypoint, color, layer, purpose }),
   placementCorrectionStatus: () => request('GET', '/placement-correction'),
   placementCorrectionSession: () => request('GET', '/placement-correction/session'),
   placementCorrectionSettings: (approachMarginMm) => request('PUT', '/placement-correction/settings', { approach_margin_mm: approachMarginMm }),
