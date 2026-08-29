@@ -10,11 +10,11 @@
 
 > **强制规则：本项目只能使用 `uv` 管理 Python 环境和依赖。**禁止 `pip install`、`conda`、`virtualenv`、`poetry` 等任何其他包管理器；所有 Python 命令必须 `uv run` 执行。
 
-> **⚠️ 禁止裸跑 `uv sync`（不带 `--extra`）**：会卸载 `speech`/`dev` 可选依赖。**必须带全 extras 同步**：`uv sync --extra speech --extra dev --extra vision --extra webgl`；误裁后同命令恢复；onnxruntime 版本错配时加 `--reinstall-package onnxruntime-gpu`。
+> **⚠️ 禁止裸跑 `uv sync`（不带 `--extra`）**：会卸载 `speech`/`dev` 可选依赖。onnxruntime 版本错配时加 `--reinstall-package onnxruntime-gpu`。
 
 ```bash
-# 安装依赖（唯一方式）
-uv sync --extra speech --extra dev --extra vision --extra webgl
+# 安装依赖（唯一方式）  **必须带全 extras 同步**；误裁后同命令恢复
+uv sync --extra speech --extra dev --extra vision --extra webgl --extra optix
 
 # Lint（先做）
 uv run ruff check src/ tests/
