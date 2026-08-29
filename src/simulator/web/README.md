@@ -12,7 +12,7 @@ layout_store=None, capture_renderer=None)`（REST 快照/裁判操作/机械臂�
 前端无构建、无 npm；three.js 及路径追踪依赖以 ES module 直接 vendor 到本地
 （**已入库（git 跟踪），clone 即有**，现场无网可跑）。缺失时页面会提示本 README。
 
-获取步骤（有网环境执行一次即可；版本固定 three r185）：
+获取步骤（仅重新 vendor / 升级 three 版本时执行；正常 clone 已自带，版本固定 three r185）：
 
 ```bash
 # 在仓库根目录
