@@ -18,7 +18,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const staticDir = path.resolve(here, "../../../src/simulator/web/static");
 const vendorThreePath = path.join(staticDir, "vendor", "three.module.min.js");
 const haveVendor = existsSync(vendorThreePath);
-const skipReason = "vendor three.js 缺失（gitignore 不入库，获取见 src/simulator/web/README.md）";
+const skipReason = "vendor three.js 缺失（正常 checkout 应自带，获取见 src/simulator/web/README.md）";
 
 register(new URL("./three_vendor_loader.mjs", import.meta.url));
 

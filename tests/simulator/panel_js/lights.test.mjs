@@ -2,7 +2,7 @@
 // scene/lights.js 双光源正交性单测（#795；#923 参数定义改 Python 推入）：node 内置
 // test runner。
 //
-// lights.js 静态 import three（vendor/three.module.min.js，gitignore 不入库）——
+// lights.js 静态 import three（vendor/three.module.min.js，git 跟踪入库）——
 // 与 panel_logic 系测试（零依赖纯逻辑）不同，本文件需要 vendor 在场；vendor 缺失
 // 时整体 skip（环境在线性登记见 tests/AGENTS.md；vendor 获取见 src/simulator/web/
 // README.md）。#923 后 JS 不再有 LIGHTING_PRESETS/WRIST_LIGHT 常量表（唯一真相源
@@ -21,7 +21,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const staticDir = path.resolve(here, "../../../src/simulator/web/static");
 const vendorThreePath = path.join(staticDir, "vendor", "three.module.min.js");
 const haveVendor = existsSync(vendorThreePath);
-const skipReason = "vendor three.js 缺失（gitignore 不入库，获取见 src/simulator/web/README.md）";
+const skipReason = "vendor three.js 缺失（正常 checkout 应自带，获取见 src/simulator/web/README.md）";
 
 // lights.js 裸导入 "three"（浏览器经 importmap 映射到 vendor）——node 无 importmap，
 // 注册 resolve 钩子完成同一映射后再动态 import（见 three_vendor_loader.mjs）
