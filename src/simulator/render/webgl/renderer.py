@@ -27,7 +27,13 @@ import numpy as np
 from simulator.render.renderer import SceneRenderer
 from simulator.render.snapshot import RenderSnapshot
 from simulator.render.webgl.browser import HeadlessBrowser
-from simulator.render.webgl.protocol import CapturePayload, CardTextureRef, CardTextureUpdate
+from simulator.render.webgl.protocol import (
+    CapturePayload,
+    CardTextureRef,
+    CardTextureUpdate,
+    SurfaceTextureRef,
+    SurfaceTextureUpdate,
+)
 from simulator.world.errors import SimulatorError
 
 # 出图超时默认值（毫秒）：光栅 10s 沿用既有口径；路径追踪首帧含着色器异步编译
@@ -101,7 +107,7 @@ class WebGLRenderer(SceneRenderer):
         self._browser.start()
         with self._texture_lock:
             payload = CapturePayload.from_snapshot(snapshot, self._engine, self._pt_samples)
-            updates: list[CardTextureUpdate] = []
+            updates: list[CardTextureUpdate | SurfaceTextureUpdate] = []
             for texture in snapshot.card_textures:
                 if self._sent_fingerprints.get(texture.slot_index) != texture.fingerprint:
                     updates.append(
@@ -115,9 +121,30 @@ class WebGLRenderer(SceneRenderer):
                             rgb_b64=base64.b64encode(texture.rgb8).decode("ascii"),
                         )
                     )
+            for texture in snapshot.surface_textures:
+                if self._sent_fingerprints.get(texture.id) != texture.fingerprint:
+                    updates.append(
+                        SurfaceTextureUpdate(
+                            ref=SurfaceTextureRef(
+                                id=texture.id,
+                                family=texture.family,
+                                spec_version=texture.spec_version,
+                                map_type=texture.map_type,
+                                width=texture.width,
+                                height=texture.height,
+                                encoding=texture.encoding,
+                                color_space=texture.color_space,
+                                channels=texture.channels,
+                                fingerprint=texture.fingerprint,
+                                tile_size_m=texture.tile_size_m,
+                            ),
+                            bytes_b64=base64.b64encode(texture.bytes).decode("ascii"),
+                        )
+                    )
             jpeg = self._browser.capture(payload, tuple(updates))
             for update in updates:
-                self._sent_fingerprints[update.ref.slot_index] = update.ref.fingerprint
+                key = update.ref.slot_index if isinstance(update, CardTextureUpdate) else update.ref.id
+                self._sent_fingerprints[key] = update.ref.fingerprint
         return jpeg
 
     def close(self) -> None:

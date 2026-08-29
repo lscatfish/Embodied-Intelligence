@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from robot_protocol.pose import RobotPose
@@ -31,6 +32,17 @@ if TYPE_CHECKING:  # 值对象只做类型标注，运行时零依赖（避免 m
     from simulator.config.mount import LightingDefinition
     from simulator.render.card_texture import CardTextureSnapshot
     from simulator.render.materials import MaterialProfile
+    from simulator.render.textures import TextureMap
+
+
+@dataclass(frozen=True, slots=True)
+class SurfaceTextureBinding:
+    """表面材质到规范 map 的引用及物理 UV repeat。"""
+
+    surface: str
+    map_ids: tuple[str, ...]
+    repeat_u: float
+    repeat_v: float
 
 
 @dataclass(frozen=True)
@@ -271,11 +283,15 @@ class RenderSnapshot:
     materials: Mapping[str, MaterialProfile]
     distortion: tuple[float, float, float, float, float]
     card_textures: tuple[CardTextureSnapshot, ...] = ()
+    surface_textures: tuple[TextureMap, ...] = ()
+    surface_texture_bindings: Mapping[str, SurfaceTextureBinding] = MappingProxyType({})
 
     def __post_init__(self) -> None:
         slots = [texture.slot_index for texture in self.card_textures]
         if slots != sorted(slots) or len(set(slots)) != len(slots):
             raise ValueError(f"card_textures 须按 slot_index 升序且槽位唯一: {slots}")
+        if len({texture.id for texture in self.surface_textures}) != len(self.surface_textures):
+            raise ValueError("surface_textures 的 id 必须唯一")
 
     def lighting_payload(self) -> dict:
         """出图光照载荷（active 预设完整定义 + 阴影/PT 参数；CapturePayload 消费）。"""

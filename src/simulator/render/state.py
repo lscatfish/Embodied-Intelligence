@@ -26,7 +26,8 @@ from simulator.config.mount import LightingDefinition
 from simulator.render.camera import VirtualCamera, validate_distortion
 from simulator.render.card_texture import CardTextureService
 from simulator.render.materials import MaterialCatalog
-from simulator.render.snapshot import RenderSnapshot
+from simulator.render.snapshot import RenderSnapshot, SurfaceTextureBinding
+from simulator.render.textures import TextureMap, generate_surface_texture
 from simulator.world.errors import SimulatorError
 from simulator.world.world import SimWorld
 
@@ -220,6 +221,29 @@ class RenderState:
         card_textures = tuple(
             self._card_textures.resolve(card.slot_index, card.image_bytes) for card in world_snapshot.task_cards
         )
+        # 表面程序纹理在锁外生成/取缓存，避免百万像素计算占用 state/world 锁。
+        surface_textures_by_id: dict[str, TextureMap] = {}
+        surface_bindings: dict[str, SurfaceTextureBinding] = {}
+        geometry = world_snapshot.geometry
+        for surface, profile in materials.items():
+            if profile.texture is None:
+                continue
+            assert profile.texture_spec_version is not None
+            generated = generate_surface_texture(profile.texture, profile.texture_spec_version)
+            for resource in generated:
+                surface_textures_by_id[resource.id] = resource
+            half_u, half_v = (
+                (geometry.table_half_extent, geometry.table_half_extent)
+                if surface == "table"
+                else (geometry.plate_half_x, geometry.plate_half_y)
+            )
+            tile_size = generated[0].tile_size_m
+            surface_bindings[surface] = SurfaceTextureBinding(
+                surface=surface,
+                map_ids=tuple(resource.id for resource in generated),
+                repeat_u=(2.0 * half_u) / tile_size,
+                repeat_v=(2.0 * half_v) / tile_size,
+            )
         cleared_world = replace(
             world_snapshot,
             task_cards=tuple(replace(card, image_bytes=None) for card in world_snapshot.task_cards),
@@ -233,4 +257,6 @@ class RenderState:
             materials=materials,
             distortion=distortion,
             card_textures=tuple(sorted(card_textures, key=lambda texture: texture.slot_index)),
+            surface_textures=tuple(surface_textures_by_id.values()),
+            surface_texture_bindings=MappingProxyType(surface_bindings),
         )

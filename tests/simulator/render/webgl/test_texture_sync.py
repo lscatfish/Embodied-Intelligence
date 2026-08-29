@@ -88,9 +88,12 @@ def test_first_frame_full_then_unchanged_frames_send_nothing(fake_browser) -> No
     browser = fake_browser()
     assert len(browser.calls) == 3
     first_payload, first_updates = browser.calls[0]
-    assert [u.ref.slot_index for u in first_updates] == [1, 2]  # 首帧全量
+    card_updates = [u for u in first_updates if hasattr(u.ref, "slot_index")]
+    surface_updates = [u for u in first_updates if hasattr(u.ref, "id")]
+    assert [u.ref.slot_index for u in card_updates] == [1, 2]  # 首帧全量
+    assert surface_updates  # 默认表面纹理也在首帧下发
     # updates 只携带 base64 RGB + ref 身份，payload 只携带 refs
-    assert all(hasattr(u, "rgb_b64") and u.rgb_b64 for u in first_updates)
+    assert all(hasattr(u, "rgb_b64") and u.rgb_b64 for u in card_updates)
     assert [ref.slot_index for ref in first_payload.card_texture_refs] == [1, 2]
     assert browser.calls[1][1] == ()  # 次帧零重复传输
     assert browser.calls[2][1] == ()
@@ -110,7 +113,8 @@ def test_changed_card_resends_only_that_slot(fake_browser) -> None:
 
     browser = fake_browser()
     changed_updates = browser.calls[1][1]
-    assert [u.ref.slot_index for u in changed_updates] == [1]  # 只发变化槽
+    card_updates = [u for u in changed_updates if hasattr(u.ref, "slot_index")]
+    assert [u.ref.slot_index for u in card_updates] == [1]  # 只发变化槽
     # 同图再一帧：又回到零传输（新指纹已提交）
     renderer.render_jpeg(state.snapshot(world, camera))
     assert browser.calls[2][1] == ()
@@ -131,5 +135,6 @@ def test_browser_failure_does_not_commit_fingerprint(fake_browser) -> None:
     assert len(browser.calls) == 1
     # 下一帧重发全量（失败帧的指纹未提交）
     renderer.render_jpeg(state.snapshot(world, camera))
-    assert [u.ref.slot_index for u in browser.calls[1][1]] == [1, 2]
+    card_updates = [u for u in browser.calls[1][1] if hasattr(u.ref, "slot_index")]
+    assert [u.ref.slot_index for u in card_updates] == [1, 2]
     renderer.close()
