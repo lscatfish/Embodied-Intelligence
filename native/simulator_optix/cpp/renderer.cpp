@@ -151,17 +151,6 @@ bool finite3(const std::array<float, 3>& value) {
     return std::isfinite(value[0]) && std::isfinite(value[1]) && std::isfinite(value[2]);
 }
 
-std::string fmt_join(const std::vector<std::string>& values) {
-    std::string result;
-    for (std::size_t index = 0; index < values.size(); ++index) {
-        if (index) {
-            result += ", ";
-        }
-        result += values[index];
-    }
-    return result;
-}
-
 void optix_log(unsigned int level, const char* tag, const char* message, void*) {
     if (level <= 2) {
         OutputDebugStringA(std::format("[OptiX][{}][{}] {}\n", level, tag, message).c_str());
@@ -436,19 +425,11 @@ public:
                 }
             }
         }
-        std::vector<std::string> bound_texture_ids;
         for (const MaterialInput& material : materials) {
             validate_material_params(material);
-            if (!material.texture_id.empty()) {
-                bound_texture_ids.push_back(material.texture_id);
-            }
         }
-        // 纹理绑定唯一（#955）：一个 texture_id 至多一档材质绑定（重复让 SBT 热更新目标歧义）；
-        // 纹理像素允许 prepare 时尚缺（update_textures 独立同步），render 前补齐
-        std::sort(bound_texture_ids.begin(), bound_texture_ids.end());
-        if (std::adjacent_find(bound_texture_ids.begin(), bound_texture_ids.end()) != bound_texture_ids.end()) {
-            throw std::invalid_argument(std::format("材质的 texture_id 绑定重复：{}", fmt_join(bound_texture_ids)));
-        }
+        // 同一族资源允许被多个材质记录共享；texture_bindings_ 在 create_sbt 中
+        // 收集所有命中记录，update_textures 一次 patch 全部消费者。
     }
 
     // 按唯一网格构建并缓存 GAS（替代 P0 只接受 make_unit_cube/make_unit_plane 的 build_gas）；
