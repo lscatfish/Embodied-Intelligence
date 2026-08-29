@@ -112,15 +112,24 @@ test("applyMaterials：档案归属与应用目标 surface 错配 → 防御性�
   assert.equal(entities.tableMesh.material.id, "old-table"); // 失败不换材质
 });
 
-test("applyMaterials：声明程序纹理但缺少快照 binding → 显式抛错，不静默回落", async () => {
+test("applyMaterials：出图页通道（传了空 bindings）声明纹理但缺 binding → 显式抛错，不静默回落", async () => {
   const { THREE } = fakeThree();
   const entities = fakeEntities();
   const textured = { ...VALID_PROFILE, texture: { family: "paper", spec_version: "v1" } };
   await assert.rejects(
-    () => applyMaterials(entities, { table: textured }, THREE),
+    () => applyMaterials(entities, { table: textured }, THREE, {}, []),
     /表面纹理绑定缺失: table/
   );
   assert.equal(entities.tableMesh.material.id, "old-table");
+});
+
+test("applyMaterials：面板观察窗通道（不传 bindings）声明纹理 → 跳过纹理挂载、材质基体正常应用（#990）", async () => {
+  const { THREE } = fakeThree();
+  const entities = fakeEntities();
+  const textured = { ...VALID_PROFILE, texture: { family: "paper", spec_version: "v1" } };
+  await applyMaterials(entities, { table: textured }, THREE);
+  assert.notEqual(entities.tableMesh.material.id, "old-table"); // 材质已应用
+  assert.equal(entities.tableMesh.material.color, 0x808080);
 });
 
 test("applyMaterials：未知 surface / 档案非对象 → 抛错；active 为空不动", async () => {

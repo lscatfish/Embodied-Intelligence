@@ -84,8 +84,13 @@ export function surfaceMesh(entities, surface) {
  * @param {Record<string, object> | null} active {surface: 完整材质档案}（Python
  *   推入的已校验 payload，无运行时 fetch）
  * @param {object} THREE three.js 命名空间（宿主页注入）
+ * @param {object|null} bindings 表面纹理绑定（{surface: {map_ids, repeat_u, repeat_v}}）。
+ *   出图页恒传 payload 字段（含空对象）——档案声明纹理而缺绑定 = 通道损坏，抛错；
+ *   缺省（null）= 面板观察窗观感路径（无 Python 纹理下发通道）——跳过纹理挂载，
+ *   只应用材质基体（#990：缺省 {} 曾把面板页当成出图页，每轮轮询抛错致材质永不生效）
+ * @param {Array} refs 表面纹理引用清单（出图页随 bindings 同传）
  */
-export async function applyMaterials(entities, active, THREE, bindings = {}, refs = []) {
+export async function applyMaterials(entities, active, THREE, bindings = null, refs = []) {
   if (!active) return;
   for (const [surface, profile] of Object.entries(active)) {
     if (!SURFACES.includes(surface)) {
@@ -101,7 +106,7 @@ export async function applyMaterials(entities, active, THREE, bindings = {}, ref
     }
     const material = materialFromProfile(profile, THREE);
     // 程序纹理只消费 Python 随快照下发的规范资源，不在 JS 重算。
-    if (profile.texture) {
+    if (profile.texture && bindings !== null) {
       const binding = bindings[surface];
       if (!binding) throw new Error(`表面纹理绑定缺失: ${surface}`);
       for (const id of binding.map_ids ?? []) {
