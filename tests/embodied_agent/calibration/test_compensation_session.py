@@ -732,9 +732,7 @@ class TestSessionBoardFollow:
         session.record_placement("RED", "T_GREEN", (0.50, 0.20))
         session.record_placed_marker("RED", "T_GREEN", (0.501, 0.198))
 
-        assert session.anchor_slots["T_GREEN"] == SlotObservation(
-            x_m=0.501, y_m=0.198, frame_angle_deg=None
-        )
+        assert session.anchor_slots["T_GREEN"] == SlotObservation(x_m=0.501, y_m=0.198, frame_angle_deg=None)
         assert session.session_placed == [(0.501, 0.198)]
 
     @pytest.mark.asyncio
