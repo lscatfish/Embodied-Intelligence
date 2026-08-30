@@ -43,11 +43,12 @@ def color_app(tmp_path):
         side_effect=lambda name: MagicMock(x=0.3, y=0.1, z=0.15) if name in {SOURCE_AREA_OBS, TARGET_AREA_OBS} else None
     )
 
+    # vision fake 只保留 VisionService 真实公开接口：采样/删样本的热更新走
+    # detection.color_profiles.reload（真实存储），不再经 vision。
     ctx = SimpleNamespace(
         vision=SimpleNamespace(
             capture_task_card=AsyncMock(return_value=str(img_dir / "00_test.jpeg")),
             color_calibration_available=MagicMock(return_value=True),
-            reload_calibration=MagicMock(),
         )
     )
     gui.get_context = MagicMock(return_value=ctx)
