@@ -34,12 +34,9 @@ def test_homography_step_endpoints_frontend_contract():
     assert "`/calibration/homography/step/${stepId}/confirm`" in api
     assert "`/calibration/homography/step/${stepId}/skip`" in api
 
-    # 视图：四步全经通用端点驱动（tip/locate/sweep/review——issue #734 anchor 前置 start
-    # 记录后不再占步骤，locate 归中定位循环逐子阶段 confirm），序列视图驱动步骤条与卡片
+    # 视图：三步全经通用端点驱动（locate/sweep/review——issue #735 起 tip 杯尖双触
+    # 拆出为独立工具标定页，不再占相机标定序列步），序列视图驱动步骤条与卡片
     assert "api.homographyStepConfirm('locate')" in view
-    assert "api.homographyStepPrepare('tip', { side })" in view
-    assert "api.homographyStepConfirm('tip', { side })" in view
-    assert "api.homographyStepSkip('tip')" in view
     assert "api.homographyStepConfirm('sweep')" in view
     assert "api.homographyStepConfirm('review')" in view
     assert "api.homographyStepConfirm('review', { index: i })" in view
@@ -59,24 +56,24 @@ def test_homography_step_endpoints_frontend_contract():
 
 
 def test_homography_session_jog_frontend_contract():
-    """会话内 jog（issue #668 → #667 期 4b 统一通道）：内嵌 jog 排退役，
-    ArmMovePanel 以会话模块 homography 接管，jog 走统一端点 POST /api/motion/jog。"""
+    """会话内 jog（issue #668 → #667 期 4b 统一通道 → #735 归属修正）：homography
+    会话 jog 随 tip 步退役（相机标定序列不再有触摸就位相位），杯尖双触的点动修正
+    由独立工具标定页以 ArmMovePanel module="tool" 继承，jog 走统一端点 POST /api/motion/jog。"""
     view = (_FRONTEND_ROOT / "views" / "HomographyView.vue").read_text(encoding="utf-8")
+    tool_view = (_FRONTEND_ROOT / "views" / "ToolCalibView.vue").read_text(encoding="utf-8")
     api = (_FRONTEND_ROOT / "api.js").read_text(encoding="utf-8")
     panel = (_FRONTEND_ROOT / "components" / "ArmMovePanel.vue").read_text(encoding="utf-8")
 
-    # 视图：相机模型半区（会话进行区）嵌 compact 面板 module="homography"
-    assert '<ArmMovePanel compact module="homography" />' in view
-    # tip/locate 步骤保留（jog 就位语义不变，交互经面板；#734 anchor 前置后不再有 anchor 相位）
-    assert "phase === 'locate'" in view
-    assert "phase === 'tip'" in view
-    # 面板轴限制与后端会话守卫对齐（期 4b 评审 major-1）：仅平移词表含两会话模块，
-    # 旋转键组隐藏 + 键盘旋转过滤；步长滑块上限对齐后端闭区间（评审 major-2）
-    assert "TRANSLATION_ONLY_MODULES = ['homography', 'plane']" in panel
+    # 相机标定页不再嵌 homography 会话面板（jog 语义退役）；工具标定页以 tool 接管
+    assert '<ArmMovePanel compact module="homography"' not in view
+    assert '<ArmMovePanel compact module="tool" />' in tool_view
+    # 面板轴限制与后端会话守卫对齐：仅平移词表 = plane/tool（homography 出、tool 进，
+    # #735），旋转键组隐藏 + 键盘旋转过滤；步长滑块上限对齐后端闭区间
+    assert "TRANSLATION_ONLY_MODULES = ['plane', 'tool']" in panel
     assert 'v-if="!translationOnly"' in panel
     assert "if (this.translationOnly && !['x', 'y', 'z'].includes(m[0])) return" in panel
     assert "stepMaxMm() {\n      return this.translationOnly ? 10 : 50" in panel
-    # 旧内嵌 jog 排与封装已删（少兼容：本 PR 前后端同切；后端旁路端点保留至 4c 删）
+    # 旧内嵌 jog 排与封装已删（少兼容：前后端同切）
     for removed in ("onHomoJog", "homoJogAxis", "homographyJog:", "homographyJogSteps:"):
         assert removed not in view
         assert removed not in api
@@ -175,8 +172,9 @@ def test_homography_top_debug_panel_removed():
     会话 start 会 409，且强制接管可抢走进行中会话的运动权）。"""
     view = (_FRONTEND_ROOT / "views" / "HomographyView.vue").read_text(encoding="utf-8")
     assert 'module="debug"' not in view
-    # 半区面板是页面仅有的两个 ArmMovePanel 实例
-    assert view.count("<ArmMovePanel") == 2
+    # 半区面板是页面仅有的 ArmMovePanel 实例（issue #735 起 homography 会话 jog 退役，
+    # 仅剩 plane 半区面板；杯尖双触点动由工具标定页 module="tool" 面板承担）
+    assert view.count("<ArmMovePanel") == 1
 
 
 def test_homography_overlay_cleared_when_no_detection():
