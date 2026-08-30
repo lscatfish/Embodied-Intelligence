@@ -28,6 +28,7 @@ from calibration_session_testkit import (  # noqa: E402
     FakeMotionManager,
     FakeRobot,
     FakeWaypoints,
+    synthesize_tip_touch_poses,
 )
 from camera_model_testkit import ANCHOR_TOUCH  # noqa: E402
 
@@ -72,28 +73,6 @@ def _make_service(tmp_path, *, robot=None, motion=None, on_change=None, vertical
         on_change=on_change,
     )
     return service, robot, store
-
-
-def _touch_poses(w_true: tuple[float, float]) -> dict[str, RobotPose]:
-    """由已知偏心真值合成两侧触摸法兰位姿（生产同口径：P = 法兰 + Rz(rz)·w）。"""
-    rz0 = SWEEP_OBS.rz
-    # 物理接触点 P = anchor 法兰 + Rz(rz_anchor)·w
-    px = ANCHOR_POSE.x + math.cos(rz0) * w_true[0] - math.sin(rz0) * w_true[1]
-    py = ANCHOR_POSE.y + math.sin(rz0) * w_true[0] + math.cos(rz0) * w_true[1]
-    poses = {}
-    for side, sign in (("pos", 1.0), ("neg", -1.0)):
-        rz_i = rz0 + sign * math.pi / 4.0
-        qw, qx, qy, qz = rpy_to_quaternion(SWEEP_OBS.rx, SWEEP_OBS.ry, rz_i)
-        poses[side] = RobotPose(
-            x=px - (math.cos(rz_i) * w_true[0] - math.sin(rz_i) * w_true[1]),
-            y=py - (math.sin(rz_i) * w_true[0] + math.cos(rz_i) * w_true[1]),
-            z=ANCHOR_TOUCH,
-            qw=qw,
-            qx=qx,
-            qy=qy,
-            qz=qz,
-        )
-    return poses
 
 
 @pytest.mark.asyncio
@@ -157,7 +136,7 @@ async def test_tip_dual_touch_solves_and_publishes(tmp_path):
     await service.start(waypoint=TARGET_AREA_OBS)
 
     w_true = (0.004, 0.002)
-    touches = _touch_poses(w_true)
+    touches = synthesize_tip_touch_poses(w_true)
     for side in ("pos", "neg"):
         prepare = await service.prepare_step("tip", {"side": side})
         assert prepare["stage"] == "tip"  # prepare 不推进游标
@@ -223,7 +202,7 @@ async def test_tip_solve_guard_rejects_and_clears(tmp_path):
     service, robot, store = _make_service(tmp_path, on_change=lambda: changes.append("fired"))
     await service.start(waypoint=TARGET_AREA_OBS)
     w_true = (0.004, 0.002)
-    touches = _touch_poses(w_true)
+    touches = synthesize_tip_touch_poses(w_true)
     # 第一触合格；第二触 z 偏 5mm（未触同一点）→ 解算守卫拒收
     robot.pose = touches["pos"]
     await service.confirm_step("tip", {"side": "pos"})
@@ -344,7 +323,7 @@ async def test_delete_stored_eccentricity(tmp_path):
     # 会话进行中删除拒绝
     with pytest.raises(ToolCalibrationError, match="会话进行中"):
         await service.delete_stored_eccentricity(confirmed=True)
-    touches = _touch_poses((0.004, 0.002))
+    touches = synthesize_tip_touch_poses((0.004, 0.002))
     for side in ("pos", "neg"):
         robot.pose = touches[side]
         await service.confirm_step("tip", {"side": side})
@@ -390,3 +369,53 @@ def test_store_fingerprint_tracks_value_changes(tmp_path):
     assert fp_zero is not None and fp_zero != fp_b
     store.delete()  # 删除 → 回到键缺省
     assert store.fingerprint() is None
+
+
+@pytest.mark.asyncio
+async def test_third_fingerprint_key_drives_compensation_invalidation(tmp_path):
+    """失效链第三键闭环（issue #735 spec #8）：``cup_eccentricity`` 键仅在已测量时
+    并入 ``resolve_calibration_fingerprints``；w 重测 → 仅第三键失配 → 补偿经验按
+    #659 语义作废清零重绑（旧学习值不复活，首样本全量建基准）。"""
+    from camera_model_testkit import publish_synthetic_model
+
+    from embodied_agent.calibration.compensation.experience import CompensationExperience
+    from embodied_agent.calibration.compensation.store import PlacementCompensationStore
+    from embodied_agent.calibration.placement.correction import resolve_calibration_fingerprints
+    from embodied_agent.camera.store import CameraModelStore
+    from robot_protocol.compensation_math import ToolPushCorrection
+
+    camera_store = CameraModelStore(tmp_path / "camera_model.json")
+    publish_synthetic_model(camera_store)
+    tool_store = ToolCalibrationStore(calibration_root=tmp_path / "calibration")
+    experience = CompensationExperience(PlacementCompensationStore(calibration_root=tmp_path / "comp"))
+
+    def _fingerprints() -> dict[str, str]:
+        return resolve_calibration_fingerprints(camera_store, cup_eccentricity_fingerprint=tool_store.fingerprint())
+
+    # 未测量：键缺省（存量样本/经验不受影响）
+    assert "cup_eccentricity" not in _fingerprints()
+
+    # 测量 w 后第三键并入；经验绑定含键指纹并累积两笔（均值生效中）
+    tool_store.save((0.004, 0.002))
+    fp1 = _fingerprints()
+    assert fp1["cup_eccentricity"] == tool_store.fingerprint()
+    for yaw in (-0.8, -0.6):
+        accepted, state = await experience.record_observation(
+            yaw_sample_deg=yaw, fingerprints=fp1, tool_push_increment=ToolPushCorrection(-0.002, 0.001)
+        )
+        assert accepted is True
+    assert state.estimator.sample_count == 2
+
+    # w 重测 → 仅第三键变化（其余键逐位一致）→ 失配作废旧账、清零重绑
+    tool_store.save((0.001, -0.003))
+    fp2 = _fingerprints()
+    assert fp2["cup_eccentricity"] != fp1["cup_eccentricity"]
+    others = {k: v for k, v in fp1.items() if k != "cup_eccentricity"}
+    assert {k: v for k, v in fp2.items() if k != "cup_eccentricity"} == others
+    accepted, state = await experience.record_observation(
+        yaw_sample_deg=0.4, fingerprints=fp2, tool_push_increment=ToolPushCorrection(0.001, 0.0)
+    )
+    assert accepted is True
+    assert state.layer_fingerprints == fp2
+    assert state.estimator.sample_count == 1  # 旧两笔均值不复活
+    assert state.estimator.yaw_deg == pytest.approx(0.4)

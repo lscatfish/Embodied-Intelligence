@@ -31,6 +31,7 @@ from calibration_session_testkit import (  # noqa: E402
     FakeMotionManager,
     FakeRobot,
     FakeWaypoints,
+    synthesize_tip_touch_poses,
 )
 from camera_model_testkit import ANCHOR_TOUCH  # noqa: E402
 
@@ -177,7 +178,7 @@ class TestToolSessionRoutes:
         assert resp.status_code == 409
         assert "会话进行中" in resp.json()["detail"]
         # 完成一版测量后再删除：未二次确认 → 409
-        touches = _touch_poses((0.004, 0.002))
+        touches = synthesize_tip_touch_poses((0.004, 0.002))
         for side in ("pos", "neg"):
             robot.pose = touches[side]
             assert client.post("/api/tool/session/step/tip/confirm", json={"side": side}).status_code == 200
@@ -188,24 +189,3 @@ class TestToolSessionRoutes:
         resp = client.delete("/api/tool/eccentricity?confirmed=true")
         assert resp.status_code == 200
         assert resp.json()["calibrated"] is False
-
-
-def _touch_poses(w_true: tuple[float, float]) -> dict[str, RobotPose]:
-    """由已知偏心真值合成两侧触摸法兰位姿（生产同口径：P = 法兰 + Rz(rz)·w）。"""
-    rz0 = SWEEP_OBS.rz
-    px = ANCHOR_POSE.x + math.cos(rz0) * w_true[0] - math.sin(rz0) * w_true[1]
-    py = ANCHOR_POSE.y + math.sin(rz0) * w_true[0] + math.cos(rz0) * w_true[1]
-    poses = {}
-    for side, sign in (("pos", 1.0), ("neg", -1.0)):
-        rz_i = rz0 + sign * math.pi / 4.0
-        qw, qx, qy, qz = rpy_to_quaternion(SWEEP_OBS.rx, SWEEP_OBS.ry, rz_i)
-        poses[side] = RobotPose(
-            x=px - (math.cos(rz_i) * w_true[0] - math.sin(rz_i) * w_true[1]),
-            y=py - (math.sin(rz_i) * w_true[0] + math.cos(rz_i) * w_true[1]),
-            z=ANCHOR_TOUCH,
-            qw=qw,
-            qx=qx,
-            qy=qy,
-            qz=qz,
-        )
-    return poses
