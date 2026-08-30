@@ -34,11 +34,16 @@
   cup_eccentricity」。
 - `docs/calibration/correction-chain.md`：修正已删除文件路径引用与失效链绑定描述，补工具标定会话入口行。
 
-## 测试结果
+## 测试结果（收口终态）
 
-- `tests/embodied_agent/calibration/test_tool_session.py` 新增 15 用例通过（src 改造阶段验收）。
-- 旧测试迁移（sweep / motion_control / camera_store）与前端、文档收口由并行子代理进行中；本会话只改 .md
-  不动代码，待旧测试迁移与前端收口完成后全量验收。
+- `test_tool_session.py` 16 用例（含评审修回新增的失效链第三键闭环）+ `test_tool_routes.py` 6 用例 +
+  `test_cup_eccentricity.py` 7 用例全绿。
+- 受影响目录（calibration/camera/gui/agent/vision）收口验收：**1386 passed, 0 failed**。
+- 全量 `pytest tests/`：分支失败集 = 基线 dbb1b28a 失败集（4 个 e2e @render_gpu 预存问题，
+  已登记 issue #1157），本分支零回归；`ruff check/format` 470 文件零告警。
+- 前端：`npm run build` 通过、Vitest 42/42 全绿（lit-B 收口）。
+- 双轴评审（spec/standards）发现 6 项全部修回：testkit 收敛触摸合成（第三份拷贝）、gui/AGENTS.md
+  签名同步、失效链第三键闭环测试、test_step_payload 登记 tool、2 处陈旧注释路径。
 
 ## 遗留
 
