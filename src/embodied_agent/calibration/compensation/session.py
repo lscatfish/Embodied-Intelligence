@@ -845,6 +845,7 @@ class PlacementCompensationService:
         motion_hub: MotionControlHub | None = None,
         mean_correction_reader: Callable[[], Any] | None = None,
         verticality_store=None,
+        tool_calibration_store=None,
         logger=None,
         measurement: CenteredMeasurement | None = None,
     ) -> None:
@@ -857,6 +858,7 @@ class PlacementCompensationService:
         self._is_task_busy = is_task_busy
         self._motion_hub = motion_hub
         self._verticality_store = verticality_store
+        self._tool_calibration_store = tool_calibration_store
         self._logger = logger
         # 归中双拍测量入口（issue #673，期 5）：None = 未接线旧行为边界（三处
         # 测量现状单拍）；接线后由其内部按开关与归中前提决定双拍/单拍
@@ -922,6 +924,10 @@ class PlacementCompensationService:
                 self._camera_model_store,
                 verticality_fingerprint=(
                     self._verticality_store.fingerprint() if self._verticality_store is not None else None
+                ),
+                # 杯尖偏心（issue #735 失效链第三键）：重测/置零/删除 → 指纹变 → 经验作废
+                cup_eccentricity_fingerprint=(
+                    self._tool_calibration_store.fingerprint() if self._tool_calibration_store is not None else None
                 ),
                 # 运行时畸变开关（issue #670 期 1）：False 时指纹取等效指纹——开关翻转 +
                 # 重启 → 指纹变 → 补偿经验按失效语义自动作废（诚实清零）

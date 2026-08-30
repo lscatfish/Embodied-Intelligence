@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""杯尖水平偏心的双触测量纯数学（issue #658，ADR 0023）。
+"""杯尖水平偏心双触测量纯数学 + 持久化（issue #658，ADR 0023；#735 从 homography 拆出）。
 
 物理模型：杯尖接触点 P 固定，两次触摸各记法兰位姿 F_i（姿态相差约 90° 世界 yaw），
 F_i + R_i·t̄ = P，两式相消得 (Rz(rz_a) − Rz(rz_b))·w = F_b − F_a（xy 二维线性系统）。
@@ -15,12 +15,25 @@ R_final(rz) = Rz(rz)·R_rest（rx/ry 锁观察位基准、ΔR 右乘恒定，RPY
 守卫（不满足即拒收，不猜）：yaw 间隔 90°±15°；两触姿态倾斜一致（rx/ry 各 ≤2°）；
 两触 z 一致（≤2mm——同一点在纯 yaw 旋转下 [R·t̄]_z 不变，不一致说明没触同一点）；
 |w| ≤ 20mm（超出说明两次触摸没触同一点或块被碰动）。
+
+持久化（issue #735）：w 不再随相机模型发布（领域上属工具标定而非相机标定），
+独立落 ``runtime_config/calibration/tool/cup_eccentricity.json``；内容指纹即时计算
+（verticality ``fingerprint()`` 先例，不落盘指纹字段）——重测变化经失效链第三键
+``cup_eccentricity`` 触发下游放置校正样本与补偿经验作废（语义同 ADR 0023 的
+「重测变化即失效链触发」，粒度从相机模型整枚指纹细化为 w 自身）。
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+from datetime import datetime
+from pathlib import Path
+from typing import Any
 
+from embodied_agent.atomic_io import write_json_verified
+from embodied_agent.calibration.placement.correction import DEFAULT_CALIBRATION_ROOT
 from robot_protocol.pose import RobotPose
 
 # 双触守卫阈值
@@ -29,6 +42,8 @@ YAW_SEPARATION_TOLERANCE_DEG = 15.0
 TILT_CONSISTENCY_TOLERANCE_DEG = 2.0
 Z_CONSISTENCY_TOLERANCE_M = 0.002
 MAX_ECCENTRICITY_M = 0.020
+
+TOOL_SCHEMA_VERSION = 1
 
 
 class CupEccentricityError(ValueError):
@@ -78,10 +93,67 @@ def solve_cup_eccentricity(touch_a: RobotPose, touch_b: RobotPose) -> tuple[floa
     return (wx, wy)
 
 
+class ToolCalibrationStore:
+    """杯尖偏心的持久化：cup_eccentricity.json（w + 测量时间）。
+
+    w 值为 None 也是一次有效测量结果（「置零缺省」的显式发布，issue #735 定案 Q4）——
+    文件存在即覆盖旧值；文件不存在 = 从未测量（指纹键缺省，旧样本不受影响）。
+    """
+
+    def __init__(self, calibration_root: Path | str = DEFAULT_CALIBRATION_ROOT) -> None:
+        self.root = Path(calibration_root) / "tool"
+        self.eccentricity_path = self.root / "cup_eccentricity.json"
+
+    def load(self) -> tuple[float, float] | None:
+        """读取杯尖偏心 w（米）；未测量/已置零/文件缺失返回 None（抓取回退置零）。"""
+        record = self.load_record()
+        if record is None:
+            return None
+        value = record["cup_eccentricity_xy"]
+        if value is None:
+            return None
+        return (float(value[0]), float(value[1]))
+
+    def load_record(self) -> dict[str, Any] | None:
+        """状态展示用：{\"cup_eccentricity_xy\": [x,y]|None, \"measured_at\": ...}；未测量返回 None。"""
+        if not self.eccentricity_path.exists():
+            return None
+        data = json.loads(self.eccentricity_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("schema_version") != TOOL_SCHEMA_VERSION:
+            raise ValueError("不支持的杯尖偏心记录格式")
+        return {"cup_eccentricity_xy": data.get("cup_eccentricity_xy"), "measured_at": data.get("measured_at")}
+
+    def save(self, w: tuple[float, float] | None) -> None:
+        """发布测量结果（None = 置零缺省的显式发布，触发指纹变化）。"""
+        payload = {
+            "schema_version": TOOL_SCHEMA_VERSION,
+            "cup_eccentricity_xy": None if w is None else [float(w[0]), float(w[1])],
+            "measured_at": datetime.now().isoformat(),
+        }
+        write_json_verified(self.eccentricity_path, payload, error_message="杯尖偏心写后校验失败")
+
+    def delete(self) -> None:
+        self.eccentricity_path.unlink(missing_ok=True)
+
+    def fingerprint(self) -> str | None:
+        """内容指纹（失效链第三键 ``cup_eccentricity`` 用）：未测量返回 None（指纹键缺省）。
+
+        仅覆盖 w 值本身（verticality ``fingerprint()`` 先例：即时计算，不落盘指纹字段）——
+        重测/置零/删除变化即指纹变化，下游放置校正样本与补偿经验经指纹机制自动作废。
+        """
+        if not self.eccentricity_path.exists():
+            return None
+        data = json.loads(self.eccentricity_path.read_text(encoding="utf-8"))
+        content = json.dumps({"cup_eccentricity_xy": data.get("cup_eccentricity_xy")}, sort_keys=True)
+        return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
 __all__ = [
-    "CupEccentricityError",
     "MAX_ECCENTRICITY_M",
     "TILT_CONSISTENCY_TOLERANCE_DEG",
+    "TOOL_SCHEMA_VERSION",
+    "ToolCalibrationStore",
+    "CupEccentricityError",
     "YAW_SEPARATION_DEG",
     "YAW_SEPARATION_TOLERANCE_DEG",
     "Z_CONSISTENCY_TOLERANCE_M",

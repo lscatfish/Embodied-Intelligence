@@ -241,7 +241,7 @@ class RobotService:
         垂直度校正 ΔR（issue #268/#254）右乘作用于抓取姿态——杯轴任意 rz 恒垂直。
         杯尖偏心回退（issue #658）：偏心 w 随抓取 rz 旋转，按 [Rz(rz_ref)−Rz(rz_pick)]·w
         回退法兰指令 XY——rz_ref = 拍照位姿 rz（anchor/观察位基准），该处回退恒零，
-        与既有 anchor 吸收语义逐位一致；w 由双触测量（calibration/homography/cup_eccentricity.py）。
+        与既有 anchor 吸收语义逐位一致；w 由双触测量（calibration/tool/math.py，issue #735 拆出为独立工具标定模块）。
         """
         rz_rad = math.radians(target.angle_deg)
         if current_rz_rad is not None:

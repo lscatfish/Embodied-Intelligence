@@ -14,9 +14,11 @@ FakeContext）收敛至此唯一定义。替身只伪造 I/O（位姿读写、�
 
 from __future__ import annotations
 
-from camera_model_testkit import ANCHOR_PLANE_PHYS, CUP_OFFSET, flange_pose
+import math
 
-from robot_protocol.pose import RobotPose
+from camera_model_testkit import ANCHOR_PLANE_PHYS, ANCHOR_TOUCH, CUP_OFFSET, flange_pose
+
+from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 # 源区台面观察位（两文件原同值，随 testkit 单一定义）
@@ -47,6 +49,32 @@ SWEEP_WAYPOINTS = {
     TARGET_AREA_OBS: SWEEP_OBS,
     SOURCE_AREA_OBS: SOURCE_OBS,
 }
+
+
+def synthesize_tip_touch_poses(w_true: tuple[float, float]) -> dict[str, RobotPose]:
+    """由已知杯尖偏心真值 w 合成双触两侧的触摸法兰位姿（issue #735 单点定义）。
+
+    生产同口径构造：物理接触点 P = anchor 法兰 + Rz(rz)·w，两侧姿态 = 观察位
+    rz ±45°（与 CupTipDualTouchStep 就位姿态同族）。tool 会话测试与 tool 路由
+    测试共用——几何合成公式只此一份（同一功能禁止重复实现）。
+    """
+    rz0 = SWEEP_OBS.rz
+    px = SWEEP_ANCHOR_POSE.x + math.cos(rz0) * w_true[0] - math.sin(rz0) * w_true[1]
+    py = SWEEP_ANCHOR_POSE.y + math.sin(rz0) * w_true[0] + math.cos(rz0) * w_true[1]
+    poses = {}
+    for side, sign in (("pos", 1.0), ("neg", -1.0)):
+        rz_i = rz0 + sign * math.pi / 4.0
+        qw, qx, qy, qz = rpy_to_quaternion(SWEEP_OBS.rx, SWEEP_OBS.ry, rz_i)
+        poses[side] = RobotPose(
+            x=px - (math.cos(rz_i) * w_true[0] - math.sin(rz_i) * w_true[1]),
+            y=py - (math.sin(rz_i) * w_true[0] + math.cos(rz_i) * w_true[1]),
+            z=ANCHOR_TOUCH,
+            qw=qw,
+            qx=qx,
+            qy=qy,
+            qz=qz,
+        )
+    return poses
 
 
 class FakeRobot:

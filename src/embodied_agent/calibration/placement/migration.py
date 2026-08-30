@@ -90,15 +90,19 @@ def run_placement_migration(
     verticality_store,
     compensation_store,
     camera_model_store,
+    tool_calibration_store=None,
 ) -> dict[str, Any] | None:
     """启动时一次性折算迁移；返回审计 dict，无需迁移（ΔT_mean 恒等）返回 None。
 
     步骤顺序保证崩溃安全：先落新 ΔR（旧样本/旧经验因指纹变化自动失效），再以新指纹
     绑定落盘迁移后的补偿经验，最后写高度偏移与审计文件。任一中断点都不会产生错误施加。
     """
+    cup_fingerprint = tool_calibration_store.fingerprint() if tool_calibration_store is not None else None
     try:
         old_fingerprints = resolve_calibration_fingerprints(
-            camera_model_store, verticality_fingerprint=verticality_store.fingerprint()
+            camera_model_store,
+            verticality_fingerprint=verticality_store.fingerprint(),
+            cup_eccentricity_fingerprint=cup_fingerprint,
         )
     except (LookupError, ValueError):
         return None  # 基础标定未就绪 = 不可能有生效样本，无需迁移
@@ -127,7 +131,9 @@ def run_placement_migration(
 
     # 2. 补偿经验以新指纹重绑：推压向量与共享 yaw 叠加迁移增量
     new_fingerprints = resolve_calibration_fingerprints(
-        camera_model_store, verticality_fingerprint=verticality_store.fingerprint()
+        camera_model_store,
+        verticality_fingerprint=verticality_store.fingerprint(),
+        cup_eccentricity_fingerprint=cup_fingerprint,
     )
     state = compensation_store.load_state()
     migratable = state.is_bound_to(old_fingerprints) or not state.layer_fingerprints

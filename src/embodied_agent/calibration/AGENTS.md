@@ -1,16 +1,18 @@
 # calibration/ — 标定模块
 
-一句话定位：所有标定数学与会话编排——放置校正、放置补偿经验、板位姿估计、吸盘垂直度、Homography 层目录与扫点、扫点网格形状、标定动作序列引擎。纯数学与会话服务分层：纯函数模块不碰 I/O，会话服务负责编排与持久化入口。
+一句话定位：所有标定数学与会话编排——放置校正、放置补偿经验、板位姿估计、吸盘垂直度、吸盘工具标定（杯尖偏心双触）、Homography 层目录与扫点、扫点网格形状、标定动作序列引擎。纯数学与会话服务分层：纯函数模块不碰 I/O，会话服务负责编排与持久化入口。
 
 ## 文件地图
 
-按标定域拆子包（issue #720）：顶层序列引擎 + 六个域子包，每子包 `__init__.py` 导出公开面（内部件不导出）；消费方一律直连子包模块文件路径（零转发层，旧平铺路径不留 re-export）。
+按标定域拆子包（issue #720）：顶层序列引擎 + 七个域子包，每子包 `__init__.py` 导出公开面（内部件不导出）；消费方一律直连子包模块文件路径（零转发层，旧平铺路径不留 re-export）。
 
 ```
 calibration/
   sequence.py                  # 标定动作序列引擎（全模块共用门面）
-  jog.py                       # plane/homography 共享点动步长校验原子（纯常量+谓词，issue #853 环解）
-  homography/    sweep.py / scanner.py / errors.py / locate.py / reachability.py / grid_shapes.py / capture_utils.py / cup_eccentricity.py
+  jog.py                       # plane/homography/tool 共享点动步长校验原子（纯常量+谓词，issue #853 环解）
+  anchor.py                    # 标定块顶面接触点 anchor 记录公共原语（homography 与 tool 两会话 start 旁路共用，issue #735）
+  homography/    sweep.py / scanner.py / errors.py / locate.py / reachability.py / grid_shapes.py / capture_utils.py
+  tool/          session.py / math.py
   plane/         session.py / collector.py / errors.py
   verticality/   session.py / math.py
   placement/     session.py / correction.py / migration.py
@@ -18,32 +20,36 @@ calibration/
   board/         observation.py / pose.py
 ```
 
-- `sequence.py`（引擎门面，全模块共用） — **标定动作序列引擎（issue #672 期 3 PR-A）**：多步流程 = 显式动作序列的通用底座。`CalibrationStep`（ABC）四方法契约 `prepare / confirm / skip / view`（无 run——prepare 吸收就位动作、多点步 confirm 逐次推进并以返回 `done: bool` 声明完成；必需步 `skippable=False` 在基类拒绝 skip）；`SequenceRunner` 持步骤元组与游标驱动 prepare → confirm/skip → 推进，只有当前步骤可驱动（游标守卫），聚合 `view(ctx)` 返回 `{sequence: [{id, label, state}], current, view}`；`SequenceError` 驱动错误。规范 §2.2 两条硬条款在引擎层强制：流程状态显式传递（步骤间唯一通道是 ctx 会话状态对象上的显式字段）+ 必需/可选声明与缺省回退。序列即数据：步骤元组（如 `homography/sweep.HOMOGRAPHY_SEQUENCE`）是流程唯一声明，删/换一步只改元组。引擎不发明持久化——游标随会话服务对象同生命周期
+- `anchor.py` — 标定块顶面接触点 anchor 记录公共原语（issue #735 抽自 homography `_start` 内联）：`record_anchor(robot, obs, *, min_drop_m)` GETPOSE 记录当前法兰位 F（`{"x","y","z"}` 米），z 校验（当前 z 未比观察位低 `anchor_min_drop_m`）不过抛 `AnchorRejectedError`；homography 与 tool 两会话 start 旁路共用（同一功能禁止重复实现），robot/obs 就位守卫留各会话错误词表
+- `sequence.py`（引擎门面，全模块共用） — **标定动作序列引擎（issue #672 期 3 PR-A）**：多步流程 = 显式动作序列的通用底座。`CalibrationStep`（ABC）四方法契约 `prepare / confirm / skip / view`（无 run——prepare 吸收就位动作、多点步 confirm 逐次推进并以返回 `done: bool` 声明完成；必需步 `skippable=False` 在基类拒绝 skip）；`SequenceRunner` 持步骤元组与游标驱动 prepare → confirm/skip → 推进，只有当前步骤可驱动（游标守卫），聚合 `view(ctx)` 返回 `{sequence: [{id, label, state}], current, view}`；`SequenceError` 驱动错误。规范 §2.2 两条硬条款在引擎层强制：流程状态显式传递（步骤间唯一通道是 ctx 会话状态对象上的显式字段）+ 必需/可选声明与缺省回退。序列即数据：步骤元组（如 `homography/sweep.HOMOGRAPHY_SEQUENCE`、`tool/session.TOOL_SEQUENCE`）是流程唯一声明，删/换一步只改元组。引擎不发明持久化——游标随会话服务对象同生命周期
 
 ### homography/ — 相机模型标定域
 
 - `homography/sweep.py` — CameraCalibrationSession/HomographySweepService 相机模型标定会话服务（#590 纯模型会话，#649 收口，#672 期 3 序列引擎形态）：
-  - **流程 = 显式动作序列 `HOMOGRAPHY_SEQUENCE`**（tip → locate → sweep → review 四步，序列即数据——删一步只改元组，`test_sequence_minus_tip_step_runs_unchanged` 锁定「删除归中」式抽检）；**anchor 前置到 start 旁路（#734，ADR 0024）**：点开始即 GETPOSE 记录标定块基准 F（z 校验不过拒绝开始），不移动机器人、不占序列步
-  - **四步骤类**：`CupTipDualTouchStep`（可选可跳过，prepare 抬 50mm 转 rz±45° 后自动下降回 anchor 接触高度，confirm 带 side，双触齐解 w，跳过时下游偏心置零缺省回退）、`LocateCenterStep`（必需归中定位，实质编排在 `locate.Locator`）、`SweepStep`（必需多点步，confirm 载荷 `{"index"}` 逐点推进/重扫）、`ReviewFinishStep`（必需，confirm 带 index 为复核单点重扫，缺省即 finish 求解 + 质量闸 + 直接发布，平面存档缺省）
-  - 单点扫描协作者 `SweepPointScanner` 在 `scanner.py`（sweep 游标推进与 review 重扫共用）；会话状态与序列游标由 `HomographySweepService` 持有（引擎不持久化，重启丢会话），`phase` 字段由游标派生（= 当前步骤 id，序列完成为 done）；旁路方法 start/cancel/jog（仅 tip 步骤放行）/exclude（仅 review）留在服务上，REST 经 `prepare_step/confirm_step/skip_step` 驱动
+  - **流程 = 显式动作序列 `HOMOGRAPHY_SEQUENCE`**（locate → sweep → review 三步，序列即数据——删一步只改元组，`test_homography_sweep.py` 有「删除步骤」式抽检；杯尖双触已拆到独立工具标定会话，issue #735）；**anchor 前置到 start 旁路（#734，ADR 0024；issue #735 起经 `calibration/anchor.py` 公共原语，与 tool 会话同口径）**：点开始即 GETPOSE 记录标定块基准 F（z 校验不过拒绝开始），不移动机器人、不占序列步
+  - **三步骤类**：`LocateCenterStep`（必需归中定位，实质编排在 `locate.Locator`）、`SweepStep`（必需多点步，confirm 载荷 `{"index"}` 逐点推进/重扫）、`ReviewFinishStep`（必需，confirm 带 index 为复核单点重扫，缺省即 finish 求解 + 质量闸 + 直接发布，平面存档缺省）；发布不再带 `cup_eccentricity_xy`（issue #735：杯尖偏心拆到 tool 域独立 store，失效链经指纹第三键）
+  - 单点扫描协作者 `SweepPointScanner` 在 `scanner.py`（sweep 游标推进与 review 重扫共用）；会话状态与序列游标由 `HomographySweepService` 持有（引擎不持久化，重启丢会话），`phase` 字段由游标派生（= 当前步骤 id，序列完成为 done）；旁路方法 start/cancel/exclude（仅 review）留在服务上（会话内 jog 随 tip 步一并拆出到 tool 会话，issue #735），REST 经 `prepare_step/confirm_step/skip_step` 驱动
   - **三档扫点**（标准/+5cm/+10cm，档距可配），抬高档步长档首实测裁决（issue #773）见 `scanner.py` 条目；会话字段 `measured_base_px_per_m`/`measured_tier_ratios`（档→实测比例）与 `base_step_xy_mm` property（`tier_step_xy` 改用它），view 含 `steps_auto` 与 `measured_tier_ratios`（按档序号对齐的 list）
   - 跨档结构化 DLT + 畸变自标定在 `embodied_agent/camera/model.py`（issue #717 迁出）；`camera_model_store` 必填注入，生产始终为组合根唯一实例
   - **locate 归中定位步（#734，ADR 0024）**：抬臂回观察位 → 无模型走 3 点粗定位（观察位 + X/Y 各偏 40mm，解像素对法兰平移的雅可比 J）/ 有模型直接 `motion/optical_centering.centered_capture_pose` 一步归中 → 就位后拍照复检（色块中心距光心超图宽 2% 按当前帧复用既有映射再修正，最多 2 轮，不收敛显式报错）→ 收尾写扫点基准 `sweep_base_pose`；可达性预检/逐点扫点/点对恒等式 world = F + (P_base − P_i)、finish 标定求解 reference_pose 与档位法兰 Z 全部以它为基准（issue #784：reference_pose 误用示教观察点时抓放坐标带恒定系统偏差，重投影误差锁不住该类平移）
   - 步长未手填时按完整 2×2 方向映射（粗定位雅可比 / 模型局部雅可比求逆，两路径共用同一份全方向解算，issue #771）+ 照片分辨率自动反算 X/Y 步长铺满视野（覆盖半径逐轴取「铺满不出画」动态上界，0.435×图宽/高只是理想上限，实际还受块像素半宽与 `FRAME_MARGIN_RATIO` 余量收紧）写回会话字段，手填为高级覆盖；扫点可达性硬闸（`homography/reachability`，issue #632）在 locate 收尾执行（步长敲定后才可判，越界报错引导调小行列/挪块重开会话）
   - 日志 `camera_model_centered`/`camera_model_recenter`/`camera_model_auto_step`/`camera_model_locate`；anchor 写法兰 XY（相机模型世界系保持法兰读数约定；杯尖偏心随抓取 rz 旋转的部分由双触 w 逐 rz 回退，issue #658）
-  - **会话内 jog（issue #668）**：仅 tip 步骤放行（locate 期间点动破坏粗定位样本的位姿-像素对应；sweep/review 扫点期间禁止点动——网格点位由基准位姿推算，手动移位破坏点对恒等式），运动走 `PlacementMotion.jog_translation`（`_jog_motion` 在 start 与 `_motion` 一并建立、cancel/完成发布释放），z 向点动即 tip 双触贴合修正；仅平移（axis x/y/z）、步长校验为步长表首尾闭区间（`calibration/jog.is_valid_jog_step_mm` 单点实现，issue #667 期 4b）、返回当前位姿供前端回显。**jog 唯一入口为统一端点 `POST /api/motion/jog {module: "homography"}`**（hub.require 闸，步骤级放行守卫在服务内，issue #667 期 4）
+  - **会话内 jog 已退役（issue #735）**：tip 双触与会话内点动（z 向贴合修正）随杯尖偏心一并拆到独立工具标定会话（`tool/session.py`，统一端点 `POST /api/motion/jog {module: "tool"}`）；homography 会话内不再提供人工点动（locate 粗定位、sweep/review 网格点位全由基准位姿推算，手动移位破坏点对恒等式，原 issue #668 语义由 tool 会话继承）
   - **畸变可辨识性闸（issue #670 期 1）**：finish 时 `camera_distortion_solve=True` 且 `improvement_px = 零畸变重投影 − 解畸变重投影 ≤ 解畸变噪声 × DISTORTION_IDENTIFIABILITY_MARGIN(1.0)` → 发布零畸变模型 + warnings + `camera_model_distortion_gated` 日志 + 返回 `distortion_gated=True`；离线双解 model_d/model_z，成本可忽略。**覆盖度警告**（issue #670 期 2）：入账户对像素到主点最大半径 < COVERAGE_WARN_RATIO(0.45)×图宽 → warnings 追加引导文案，只警告不阻断。`camera_distortion_solve=False` 直接零畸变、`distortion_gated=False`，且零畸变求解超质量闸时阻断消息附「请开启 camera_distortion_solve」提示；质量闸对最终发布模型执行；`camera_distortion_solve` 与 focal 同款 finish 活读 config、进 GUI 设置页「标定」分组
 - `homography/scanner.py` — `SweepPointScanner` 单点扫描协作者（issue #841）：扫一个点 = 臂移到当前档网格位姿 → 拍照 → DetectionService 检测 → 合成点对；`index` 缺省按会话游标顺序扫（游标推进只发生在 `index=None`，指定 index = 重扫该点不动游标）。**档步长裁决（issue #773——光心≠法兰、工作高度不定，不信法兰距离比）**：固定倍率覆盖 `camera_tier_step_scale>0`（US23 物理常数进配置）旧语义不变；否则 `_resolve_tier_steps`——档 0 沿用基准步长（locate 反算/手填原值，不叠角点验证，保持首点空检记 skipped #94/#129）；抬高档 `_measure_tier_jacobian` 在当档高度、归中观察位 xy 上做 X/Y 各一次已知偏移（复用 `ROUGH_OFFSET_M`）实测当档完整像素雅可比，首次抬升前在 sweep_base 补测基准高度像素尺度（px/m，一会话一次）作档间比例基准；自动步长会话（会话字段 `steps_auto`）按当档雅可比重算铺满步长，再过 `_fit_steps_to_frame` 角点实拍验证——块 bbox 连 `FRAME_MARGIN_RATIO` 余量须在画内，出画/掉检双轴等比收缩 ×0.9 至多 3 轮（`_FIT_SHRINK`/`_FIT_MAX_SHRINK_ROUNDS`）仍出画显式报错；手填会话抬高档 = 手填值 ÷ 实测比例（不重算铺满、不验证）；零检测或比例越 0.5~2.0 显式报错
-- `homography/errors.py` — homography 域会话错误与依赖守卫：`HomographySessionError`（detail + status_code，路由转 HTTPException，API 契约不变）、`require_robot`（robot 未注入统一 503——anchor/tip/sweep 都需要真实位姿 I/O）；`capture_utils.capture_for_session` 的会话错误转换经此单点引用
+- `homography/errors.py` — homography 域会话错误与依赖守卫：`HomographySessionError`（detail + status_code，路由转 HTTPException，API 契约不变）、`require_robot`（robot 未注入统一 503——anchor/locate/sweep 等位姿与运动 I/O 需要机器人）；`capture_utils.capture_for_session` 的会话错误转换经此单点引用
 - `homography/locate.py` — 归中定位模块（#734，ADR 0024）：locate 序列步的实质编排（`Locator` 协作者，与 SweepPointScanner 同族）+ 纯函数 `solve_pixel_jacobian`（3 点粗定位样本 → 像素/法兰平移雅可比 J，奇异即拒）、`jacobian_centered_pose`（J 解归中位姿，只改 xy）、`auto_grid_steps_mm`（**issue #771 全方向解算 + 块感知动态覆盖**：接收完整 2×2 雅可比保留方向，任意相机安装转角 0°/90°/180°/斜装正确；覆盖半径逐轴取 min(理想覆盖 COVER_RADIUS_RATIO×图宽/高, 半图宽/高 − 块像素半宽 − FRAME_MARGIN_RATIO×图宽余量)，块像素半宽由复检帧检测 corners_px 实测（基准档=最低档，对抬高档保守成立），块过大无可放半径显式报错（ValueError → 会话错误）；四角点最坏位移双约束，优先两约束贴满精确解，退化（近平行/负步长）时等比收缩）。常量 `CENTER_TOLERANCE_RATIO`(0.02 图宽复检容差) / `MAX_RECHECK_ROUNDS`(2) / `COVER_RADIUS_RATIO`(0.435 理想覆盖上限) / `FRAME_MARGIN_RATIO`(0.02 块感知余量，相对图宽) / `ROUGH_OFFSET_M`(40mm 粗定位偏移——J 是光心附近局部线性化，不跟随网格步长)；有模型路径 `_model_pixel_jacobian`（中心 ±100px 差分得世界/像素仿射再求逆，与粗定位 J 同构）；失败语义无兜底：零检测/J 奇异/复检不收敛/可达性越界全部显式报错
 - `homography/reachability.py` — 扫点可达性判定纯函数（issue #632）：档位配置解析 `parse_tier_raises`、步长放大公式 `tier_step_m`（会话 `tier_step_xy` 双步长委托的唯一实现地；法兰距离比仅余可达性预估与固定倍率覆盖两消费方，sweep 实际档步长由档首实测裁决，issue #773）、逐点工作半径判定 `find_unreachable`（半径常量 `robot_protocol.limits.AUBO_I5_WORK_RADIUS_M`，含 10mm 余量；issue #670 期 2 双步长 `grid_step_y_mm` 缺省 = 与 X 同）、最大可用步长二分 `max_grid_step_mm`（显式收 `grid_step_mm` 基准值，双步长按 Y/X 比例同比缩放）、硬闸/软警告文案（硬闸出路文案含「挪标定块」——归中后扫点中心在块附近）；locate 步收尾硬闸（以归中观察位为基准）与 zones/save 保存软警告两层消费同一判定
 - `homography/grid_shapes.py` — GridShape 扫点网格形状对象体系（注册表按名解析；grid3x3/ring8/cross5/grid4x4，N 点扩展只动这里）；`offsets(step_x_m, step_y_m)` 双步长（可变长宽比）+ `resolve_shape` 支持参数化名 `grid{cols}x{rows}`（2≤cols,rows≤6，动态生成矩形网格，越界 LookupError）——前端「自定义行列」直接拼名传入
 - `homography/capture_utils.py` — 标定会话共享拍照/检测原语（homography/sweep 与 plane/collector 共用）：`capture_task_card`（统一 CAPTURE + 空图报错，`CaptureError`）、`detect_frame`（OpenCV 仅档案 / VM 纯默认阈值策略分派）；单点实现防跨模块复制。逐检测估高原语 `estimate_touch_zs` 在 `vision/opencv/touch_estimate.py`（随解算消费方归属 vision，平面采样协作者 plane/collector 经合法单向 calibration→vision 引用）
-- `homography/cup_eccentricity.py` — 杯尖水平偏心双触测量纯数学（issue #658，ADR 0023）：两次触摸位姿（观察位 rz ±45°，ΔR 校正姿态族）解 `(Rz(rz_a)−Rz(rz_b))·w = F_b−F_a` 2×2 精确解 w（无需最小二乘）；守卫拒收抛 `CupEccentricityError`（yaw 间隔 90°±15° / 姿态倾斜一致 ≤2° / 两触 z 一致 ≤2mm / |w|≤20mm 物理上限）
+### tool/ — 吸盘工具标定域
+
+- `tool/math.py` — 杯尖水平偏心双触测量纯数学 + 持久化（issue #658，ADR 0023；#735 从 homography 拆出）：`solve_cup_eccentricity`（两次触摸位姿（观察位 rz ±45°，ΔR 校正姿态族）解 `(Rz(rz_a)−Rz(rz_b))·w = F_b−F_a` 2×2 精确解 w（无需最小二乘）；守卫拒收抛 `CupEccentricityError`（yaw 间隔 90°±15° / 姿态倾斜一致 ≤2° / 两触 z 一致 ≤2mm / |w|≤20mm 物理上限））；`ToolCalibrationStore` 持久化（`runtime_config/calibration/tool/cup_eccentricity.json`；w 值 None 也是有效测量（置零缺省的显式发布），文件不存在 = 从未测量；`fingerprint()` 即时计算 sha256（verticality 先例，不落盘指纹字段），未测量返回 None（指纹键缺省，旧样本不受影响）——重测/置零/删除变化即指纹变化，经失效链第三键 `cup_eccentricity` 触发下游放置校正样本与补偿经验作废）
+- `tool/session.py` — `ToolCalibrationService` 吸盘工具标定会话（序列引擎形态，与 verticality 同级的工具标定域）：流程 = 显式动作序列 `TOOL_SEQUENCE`（单步 `CupTipDualTouchStep`，id `"tip"`，可选可跳过）；start 旁路记录 anchor（复用 `calibration/anchor.py` 公共原语，GETPOSE 不移动机器人，z 校验不过拒绝开始）；tip 步 prepare 带 `{"side": "pos"|"neg"}`——抬 50mm 转观察位 rz±45° 的 ΔR 校正姿态后自动下降回 anchor 接触高度，confirm 记录一侧触摸、双触齐即解算 w 落盘发布（守卫拒收清空重触），skip = 显式发布 w=None（置零缺省回退）；会话内 jog 仅 tip 步放行、仅平移（z 向贴合修正），唯一入口统一端点 `POST /api/motion/jog {module: "tool"}`（`calibration/jog.is_valid_jog_step_mm` 步长校验）；持久化入口集中在服务（confirm/skip/删除统一落盘 + 刷缓存 + 锁外触发 `on_change` 失效链回调）；`ToolCalibrationError` 会话错误；无 marker 恢复态（重启丢会话，同 homography 语义）；`start` 就位运动走 `HomographyMotion.move_sweep`、点动走 `PlacementMotion.jog_translation`，两会话运动在 start 一并建立、cancel/完成发布释放
 
 ### plane/ — 平面标定域
 
-- `plane/session.py` — 平面标定会话值对象 + 两步骤 + 服务（issue #649 模块 2，#660/#661 全触摸化，#672 期 3 序列引擎形态）：`PlaneCalibrationSession` 全量状态值对象（序列步骤间唯一传递通道）；流程 = 显式动作序列 `PLANE_SEQUENCE`（`SlotBottomStep` 盘面步 → `TableStep` 台面步，两步均必需多点步——触摸是存档唯一来源、无可选增强件；步骤 id slot/table，`phase` 由游标派生保持前端语义连续）；confirm 载荷 `{"action": "touch"|"capture"|"grid_sweep"（可带 index）}` 承载子动作逐次推进（子动作实现见 `plane/collector.py`，阶段身份是显式参数非会话状态，规范 §2.2 硬条款 1），缺省 confirm = 阶段完成确认：slot 步盘面 = 触摸中位、块高 = anchor（块顶触摸）− 盘面差分消压缩量、进入台面步时网格游标归零（issue #652）；table 步台面 = 块顶中位 − 块高、sanity（台面 ≥ 盘面−3mm）警告不阻断、`store.update_plane_archives` 写盘 + 热更新；旁路 start/jog/cancel/status 留在服务上。**jog 唯一入口为统一端点 `POST /api/motion/jog {module: "plane"}`**（步长校验为首尾闭区间 `is_valid_jog_step_mm`，单点实现在 `calibration/jog.py`，homography 会话共用）。**高度只信触摸**（面积估高仅作可选交叉校验，见 collector）；槽位印刷与托盘盘面同平面（槽无深度，用户现场纠正）；触摸入账 z 校验复用 anchor_min_drop 口径（issue #190）
+- `plane/session.py` — 平面标定会话值对象 + 两步骤 + 服务（issue #649 模块 2，#660/#661 全触摸化，#672 期 3 序列引擎形态）：`PlaneCalibrationSession` 全量状态值对象（序列步骤间唯一传递通道）；流程 = 显式动作序列 `PLANE_SEQUENCE`（`SlotBottomStep` 盘面步 → `TableStep` 台面步，两步均必需多点步——触摸是存档唯一来源、无可选增强件；步骤 id slot/table，`phase` 由游标派生保持前端语义连续）；confirm 载荷 `{"action": "touch"|"capture"|"grid_sweep"（可带 index）}` 承载子动作逐次推进（子动作实现见 `plane/collector.py`，阶段身份是显式参数非会话状态，规范 §2.2 硬条款 1），缺省 confirm = 阶段完成确认：slot 步盘面 = 触摸中位、块高 = anchor（块顶触摸）− 盘面差分消压缩量、进入台面步时网格游标归零（issue #652）；table 步台面 = 块顶中位 − 块高、sanity（台面 ≥ 盘面−3mm）警告不阻断、`store.update_plane_archives` 写盘 + 热更新；旁路 start/jog/cancel/status 留在服务上。**jog 唯一入口为统一端点 `POST /api/motion/jog {module: "plane"}`**（步长校验为首尾闭区间 `is_valid_jog_step_mm`，单点实现在 `calibration/jog.py`，tool 会话共用，issue #735）。**高度只信触摸**（面积估高仅作可选交叉校验，见 collector）；槽位印刷与托盘盘面同平面（槽无深度，用户现场纠正）；触摸入账 z 校验复用 anchor_min_drop 口径（issue #190）
 - `plane/collector.py` — `PlaneSampleCollector` 阶段采样协作者（issue #842，slot/table 两步骤共用的子动作单点实现，照 homography `SweepPointScanner` 先例）：`touch` 触摸入账（GETPOSE z 校验 anchor_min_drop）/ `capture` 原地拍 / `grid_sweep` 网格扫（以观察位为中心、朝向锁 reference_pose）；拍照三方式保留为**可选交叉校验**——`_estimate_color` 逐色面积估高（经 `vision/opencv/touch_estimate.estimate_touch_zs` 共享原语）逐帧逐色落日志，与触摸中位偏差 >3mm 点名警告不阻断；同色多检不入账+警告（疑似托盘残留物块）；`_capture_and_account` 每次拍摄经 `vision/opencv/backend.validate_observation_pose` 公开姿态守卫校验朝向；`SLOT_COLORS`（阶段 A 每帧检测全部六色槽印刷）
 - `plane/errors.py` — `PlaneCalibrationError` 平面标定会话业务错误：路由转换为 HTTPException（status_code + detail 保持 API 契约）；`plane/session` 与 `plane/collector` 各 raise 点复用本类，`plane/__init__` 与 session 侧再导出
 
@@ -86,7 +92,7 @@ calibration/
 
 ## 关键约定
 
-- **修正链概念总览**：六层修正机制（Homography/垂直度/抓取就近对正+杯尖偏心回退/放置校正/补偿经验/板位姿）的分工、施加顺序与失效链见 `docs/calibration/correction-chain.md`；本文件只讲代码文件地图。
+- **修正链概念总览**：六层修正机制（Homography/垂直度/抓取就近对正+杯尖偏心回退/放置校正/补偿经验/板位姿）的分工、施加顺序与失效链见 `docs/calibration/correction-chain.md`；本文件只讲代码文件地图。**失效链指纹键**：`resolve_calibration_fingerprints`（placement/correction.py 统一解析入口）产出 `{camera_model, verticality?, cup_eccentricity?}`——第三键 `cup_eccentricity` 源自 `ToolCalibrationStore.fingerprint()`（issue #735：重测/置零/删除变化即触发，粒度从相机模型整枚指纹细化到 w 自身；相机模型重标不再连带作废 w）。
 - **补偿经验唯一入口**：补偿经验状态的读写一律经 `CompensationExperience` 具名窗口，任何会话/页面不得绕过管家直接拆 `ExperienceState` 字段（issue #308）。
 - **板位姿裁决归属**：本模块提供整板位姿估计纯函数（board/pose.py）、M 施加器与全板观测编排（board/observation.py）单点；任务二的触发/裁决/提交顺序归 `agent/workspace.py` 的 `AssemblyWorkspace` 与 `agent/tasks/board_follow.py`（issue #311 / ADR 0011）；锚点更新语义（观测优先、缺测传播决策、累计真实转角不折叠）归 `compensation/store.py` 的 `ExperienceState.with_board_follow`。
 - **视觉消费口径**：复检/落槽测量统一走 `VisionService.measure_placement`（双帧复核 + 最近点 + 槽位容差），会话不自行解算（issue #310）。

@@ -305,15 +305,21 @@ def resolve_calibration_fingerprints(
     camera_model_store,
     *,
     verticality_fingerprint: str | None = None,
+    cup_eccentricity_fingerprint: str | None = None,
     distortion_apply: bool = True,
 ) -> dict[str, str]:
     """当前基础标定指纹统一解析入口（#590：全局相机模型单指纹）。
 
     放置校正、自动补偿与 place-verify 共用同一口径；模型未标定抛 LookupError
     由调用方映射为各自的业务错误。字段名 layer_fingerprints 为历史沿用——
-    内容现为 {camera_model, verticality?}，旧三层指纹样本自动失效（诚实清零）。
+    内容现为 {camera_model, verticality?, cup_eccentricity?}，旧三层指纹样本自动
+    失效（诚实清零）。
     verticality_fingerprint（issue #268）：垂直度标定内容指纹，仅在已标定时并入——
     重测垂直度 → 指纹变化 → 下游 ΔT_mean 样本与补偿经验自动失效（防双重计数）。
+    cup_eccentricity_fingerprint（issue #735）：杯尖偏心 w 的内容指纹（独立工具
+    标定 store 即时计算），仅在已测量时并入——w 重测/置零/删除 → 指纹变化 →
+    下游样本与经验自动失效（ADR 0023「重测变化即失效链触发」语义从相机模型
+    指纹里拆出、粒度细化到 w 自身；相机模型重标不再连带作废 w）。
     distortion_apply（issue #670 期 1）：运行时畸变开关，False 时 camera_model
     指纹取 effective_camera_model 等效指纹——开关翻转 + 重启 → 指纹变 → 既有经验
     按失效语义自动作废（诚实清零，不折算）。
@@ -325,6 +331,8 @@ def resolve_calibration_fingerprints(
     fingerprints = {"camera_model": effective.fingerprint}
     if verticality_fingerprint is not None:
         fingerprints["verticality"] = verticality_fingerprint
+    if cup_eccentricity_fingerprint is not None:
+        fingerprints["cup_eccentricity"] = cup_eccentricity_fingerprint
     return fingerprints
 
 

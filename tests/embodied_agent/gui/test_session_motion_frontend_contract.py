@@ -49,10 +49,11 @@ def test_compensation_view_has_no_motion_panel():
 
 
 def test_arm_panel_axis_vocab_matches_backend_session_guards():
-    """面板轴限制词表与后端会话守卫对齐：verticality 仅旋转、homography/plane 仅平移。"""
+    """面板轴限制词表与后端会话守卫对齐：verticality 仅旋转、plane/tool 仅平移
+    （issue #735：homography 会话 jog 随 tip 步退役出词表，tool 继承仅平移语义）。"""
     panel = _read("components/ArmMovePanel.vue")
     assert "const ROTATION_ONLY_MODULES = ['verticality']" in panel
-    assert "const TRANSLATION_ONLY_MODULES = ['homography', 'plane']" in panel
+    assert "const TRANSLATION_ONLY_MODULES = ['plane', 'tool']" in panel
     # 离散步长档位单源（issue #704）：前端不再持有档位字面量（后端 *_STEPS_* 常量
     # 唯一事实来源），面板 mounted 经 /motion/step-options 拉取——单源一致性由
     # test_motion_control_routes::test_step_options_serve_backend_constants 锁
