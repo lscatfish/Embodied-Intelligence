@@ -31,7 +31,7 @@
 |------|----------|
 | `agent/` | 编排流程（test_agent_flow）、接线锁（test_agent_wiring）、核心模块、机械臂 client/service、运动枢纽（心跳租约/僵持自动释放）、config 持久化 golden 与热更、视觉服务、航点/workspace、AUBO lua TCP server 脚本 |
 | `ai/` | AI 客户端：`test_ai_live` 需 LM Studio 在线；`test_ai_mock`/`test_ai_probe`/`test_ai_retry` 离线 |
-| `calibration/` | 标定域纯测试：compensation（数学/经验/会话/归中/报告/存档）、placement（校正数学/迁移/会话）、verticality、homography sweep 会话/取消/可达性、plane 会话、序列引擎与 store 标记、杯偏心；跨域集成（gui 标定路由/前端契约、agent 编排）归 `gui/`、`agent/` |
+| `calibration/` | 标定域纯测试：compensation（数学/经验/会话/归中/报告/存档）、placement（校正数学/迁移/会话）、verticality、homography sweep 会话/取消/可达性、plane 会话、tool 会话（杯尖偏心双触，test_tool_session）、序列引擎与 store 标记、杯偏心；跨域集成（gui 标定路由/前端契约、agent 编排）归 `gui/`、`agent/` |
 | `camera/` | 全局相机模块：`test_camera_model` 合成几何 L0、`test_camera_model_store` 持久化含字节级 golden；场景常数与投影 oracle 复用 `vision/camera_model_testkit.py` |
 | `cli/` | CLI 服务入口冒烟（test_serve_browser） |
 | `data/` | 测试数据集：issue141 照片、kws_samples 唤醒词样本、pack4_task2 检测回归照片集（真机照片 + 颜色档案，仅服务视觉检测回归，勿手工改动） |
