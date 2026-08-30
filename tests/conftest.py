@@ -18,6 +18,20 @@ from embodied_agent.config import AppConfig
 # 新增配置字段自动纳入，不再维护手写清单
 _DOTENV_ENV_VARS = tuple(field.upper() for field in AppConfig.model_fields)
 
+# `-n auto` 的 worker 数硬上限：本机 16GB 内存扛不住满核并发出图/推理，
+# xdist 的 -n 只认整数/auto/logical，pyproject 静态配置表达不了「auto 但封顶」，
+# 用 firstresult hook 抢在 xdist 默认实现前返回封顶值
+_XDIST_MAX_WORKERS = 16
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
+    import psutil
+
+    use_logical = config.option.numprocesses == "logical"
+    count = psutil.cpu_count(logical=use_logical) or psutil.cpu_count() or 1
+    return min(count, _XDIST_MAX_WORKERS)
+
 
 @pytest.fixture(autouse=True)
 def _isolate_dotenv_env(monkeypatch):
