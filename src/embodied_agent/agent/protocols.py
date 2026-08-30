@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     # 仅类型标注引用（TaskActivity 定义在 tasks/task_activity.py，叶模块）；
     # 运行时 import 会经 tasks/__init__ → assembly_task → context → protocols 成环
     from embodied_agent.agent.tasks.task_activity import TaskActivity
+    from embodied_agent.robot.motion_hub import MotionControlHub
 
 
 @runtime_checkable
@@ -50,6 +51,9 @@ class AnnouncerProtocol(Protocol):
 @runtime_checkable
 class GuiProtocol(Protocol):
     """Web GUI 推送接口（GuiServer 实现）。"""
+
+    motion_hub: MotionControlHub
+    """统一运动控制 hub 单例（GuiServer 持有）；orchestrator 启动任务经它 activate("agent") 抢占运动权。"""
 
     def push_state(self, state: AgentState) -> None: ...
     def push_activity(self, activity: TaskActivity) -> None:
