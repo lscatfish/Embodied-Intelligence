@@ -125,7 +125,9 @@ pythonpath = ["src"]
 # 的 headless Edge 出图）收敛到单一 worker 串行，避免 WebGL/OptiX 两 adapter
 # 并发抢独显互相拖超时（路径追踪着色器编译 ~10s 尤甚；#733 实测
 # test_e2e_assembly 漏组时全量并发必现 task2 linked flow 60s wait_until 超时；
-# #926 起 WebGL/OptiX 统一 render_gpu 组）；未标记测试照常多 worker 负载均衡
+# #926 起 WebGL/OptiX 统一 render_gpu 组）；未标记测试照常多 worker 负载均衡。
+# `-n auto` 上限 16 个 worker（tests/conftest.py 的 pytest_xdist_auto_num_workers
+# hook 封顶，-n 显式数字不受限）
 addopts = "-n auto --dist loadgroup"
 # 真 GPU 出图测试标记（#902/#926）：webgl_gpu = 真实 headless Edge 出图（render/
 # webgl 四件 + e2e 三件套 + test_e2e_assembly + test_mount_config 面板帧预览）；
