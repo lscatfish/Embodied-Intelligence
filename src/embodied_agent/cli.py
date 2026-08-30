@@ -463,10 +463,14 @@ def serve() -> None:
     # 放置专用六自由度校正：全局结果始终由当前基础标定下的生效样本派生。
     from embodied_agent.calibration.placement.correction import PlacementCorrectionStore
     from embodied_agent.calibration.placement.session import PlacementCorrectionService
+    from embodied_agent.calibration.tool.math import ToolCalibrationStore
     from embodied_agent.calibration.verticality.math import VerticalityStore
 
     # 垂直度校正存储先于各服务创建：指纹并入两层指纹链（issue #268 失效链）
     verticality_store = VerticalityStore()
+    # 杯尖偏心工具标定存储（issue #735）：失效链第三键 cup_eccentricity，
+    # 同样先于各服务创建（放置校正/补偿/迁移的指纹解析都要消费它）
+    tool_calibration_store = ToolCalibrationStore()
 
     placement_store = PlacementCorrectionStore()
     placement_correction = PlacementCorrectionService(
@@ -479,6 +483,7 @@ def serve() -> None:
         is_task_busy=lambda: gui.get_state() != "idle",
         motion_hub=gui.motion_hub,
         verticality_store=verticality_store,
+        tool_calibration_store=tool_calibration_store,
         logger=gui.logger,
     )
 
@@ -499,6 +504,7 @@ def serve() -> None:
         motion_hub=gui.motion_hub,
         mean_correction_reader=placement_correction.current_correction,
         verticality_store=verticality_store,
+        tool_calibration_store=tool_calibration_store,
         logger=gui.logger,
         # 归中双拍（issue #673）：三处测量（找槽/找块/复检）统一入口，开关热读
         measurement=CenteredMeasurement(
@@ -528,6 +534,7 @@ def serve() -> None:
         verticality_store=verticality_store,
         compensation_store=compensation_store,
         camera_model_store=camera_model_store,
+        tool_calibration_store=tool_calibration_store,
     )
     if migration_audit is not None:
         gui.logger.log(
@@ -563,20 +570,33 @@ def serve() -> None:
         logger=gui.logger,
     )
 
+    # 杯尖偏心工具标定（issue #735，从相机标定序列拆出的独立工具标定会话）：
+    # 确认/置零/删除后触发失效链——放置校正样本与补偿经验按指纹第三键作废；
+    # w 的内存快照同闭包刷新（校正栈提供者是事件循环内同步调用，不能现读盘）
+    from embodied_agent.calibration.tool.session import ToolCalibrationService
+
+    _cup_eccentricity_holder: dict[str, tuple[float, float] | None] = {"value": tool_calibration_store.load()}
+
+    def _on_tool_change() -> None:
+        _cup_eccentricity_holder["value"] = tool_calibration_store.load()
+        placement_correction.refresh_current_correction()
+        placement_compensation.refresh_state()
+
+    tool_calibration = ToolCalibrationService(
+        robot=robot_service,
+        waypoints=gui.waypoints,
+        store=tool_calibration_store,
+        config=config,
+        motion=motion_manager,
+        is_task_busy=lambda: gui.get_state() != "idle",
+        verticality_correction_provider=verticality.current_correction,
+        on_change=_on_tool_change,
+        logger=gui.logger,
+    )
+
     # 三类服务均构建完成后一次性绑定完整校正栈，避免 RobotService 暴露部分注入中间态。
     from embodied_agent.robot.placement.composition import PlacementCorrectionStack
     from robot_protocol.compensation_math import RigidCorrection
-
-    # 杯尖水平偏心（issue #658）：随相机模型发布/删除热更新的内存快照——校正栈提供者
-    # 是事件循环内的同步调用，不能每次现读盘（阻塞 I/O）
-    _cup_eccentricity_holder: dict[str, tuple[float, float] | None] = {"value": None}
-
-    def _refresh_cup_eccentricity() -> None:
-        stored = camera_model_store.load()
-        _cup_eccentricity_holder["value"] = stored.cup_eccentricity_xy if stored is not None else None
-
-    _refresh_cup_eccentricity()
-    camera_model_store.add_subscriber(lambda _change: _refresh_cup_eccentricity())
 
     def _placement_correction_stack(tray_key: str | None) -> PlacementCorrectionStack:
         snapshot = placement_compensation.correction_snapshot(tray_key)
@@ -614,12 +634,17 @@ def serve() -> None:
             await placement_compensation.cancel()
         elif verticality.is_active():
             await verticality.cancel()
+        elif tool_calibration.is_active():
+            await tool_calibration.cancel()
         else:
             await placement_correction.cancel()
 
     orchestrator.set_external_operation_guard(
         is_busy=lambda: (
-            placement_correction.is_active() or placement_compensation.is_active() or verticality.is_active()
+            placement_correction.is_active()
+            or placement_compensation.is_active()
+            or verticality.is_active()
+            or tool_calibration.is_active()
         ),
         cancel=_cancel_external_operation,
     )
@@ -644,6 +669,7 @@ def serve() -> None:
             placement_correction=placement_correction,
             placement_compensation=placement_compensation,
             verticality=verticality,
+            tool_calibration=tool_calibration,
             # I/O callable 组合根装配（issue #789）：盒子 /health 探测与远端 SSH
             # 执行显式注入生产默认实现，测试经 create_router 覆写隔离网络
             box_health=_speech_box_health,

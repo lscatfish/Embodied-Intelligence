@@ -408,6 +408,7 @@ class PlacementCorrectionService:
         is_task_busy: Callable[[], bool],
         motion_hub: MotionControlHub | None = None,
         verticality_store=None,
+        tool_calibration_store=None,
         logger=None,
     ) -> None:
         self._robot = robot
@@ -420,6 +421,7 @@ class PlacementCorrectionService:
         self._is_task_busy = is_task_busy
         self._motion_hub = motion_hub
         self._verticality_store = verticality_store
+        self._tool_calibration_store = tool_calibration_store
         self._logger = logger
         self._cached_correction = RigidCorrection()
         self._cached_fingerprints: dict[str, str] = {}
@@ -453,6 +455,7 @@ class PlacementCorrectionService:
             return resolve_calibration_fingerprints(
                 self._camera_model_store,
                 verticality_fingerprint=self._verticality_fingerprint(),
+                cup_eccentricity_fingerprint=self._cup_eccentricity_fingerprint(),
             )
         except (LookupError, ValueError) as exc:
             raise PlacementCorrectionError(
@@ -466,6 +469,12 @@ class PlacementCorrectionService:
         if self._verticality_store is None:
             return None
         return self._verticality_store.fingerprint()
+
+    def _cup_eccentricity_fingerprint(self) -> str | None:
+        """杯尖偏心内容指纹（issue #735 失效链第三键）；未注入/未测量返回 None（指纹键缺省）。"""
+        if self._tool_calibration_store is None:
+            return None
+        return self._tool_calibration_store.fingerprint()
 
     def current_correction(self) -> RigidCorrection:
         """正式放置热路径仅读取内存快照，不做磁盘或目录 I/O。"""
