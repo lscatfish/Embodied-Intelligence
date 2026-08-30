@@ -94,7 +94,6 @@ async def test_cancel_waits_for_inflight_atomic_sweep_before_discarding_session(
         camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
     )
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    await service.skip_step("tip")  # issue #734：tip 为序列首步，跳过双触后 locate 才是可驱动步骤
 
     locate_task = asyncio.create_task(service.confirm_step("locate"))
     await vision.capture_started.wait()

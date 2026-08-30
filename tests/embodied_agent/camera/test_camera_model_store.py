@@ -162,51 +162,73 @@ def test_update_plane_archives_requires_model(tmp_path) -> None:
         store.update_plane_archives(PlaneArchives(slot_floor_touch_z=0.33, table_touch_z=0.12))
 
 
-def test_cup_eccentricity_roundtrip_and_fingerprint(tmp_path) -> None:
-    """杯尖偏心（issue #658）：随模型发布/读回；测量值变化 → 内容指纹变化（失效链触发）。"""
-    store = CameraModelStore(tmp_path / "camera_model.json")
-    stored = store.publish(_make_model(), plane_archives=None, cup_eccentricity_xy=(0.0042, -0.0028))
-    loaded = store.load()
-    assert loaded is not None
-    assert loaded.cup_eccentricity_xy == pytest.approx((0.0042, -0.0028), abs=1e-15)
-    # 偏心不同 → 内容 sha 不同（同模型同存档）
-    other = store.publish(_make_model(), plane_archives=None, cup_eccentricity_xy=(0.001, 0.0))
-    assert other.content_sha256 != stored.content_sha256
+def test_legacy_file_with_eccentricity_key_loads(tmp_path) -> None:
+    """v1 旧文件（含 cup_eccentricity_xy 键，issue #658）读兼容：按含键 sha 公式
+    校验通过，偏心值被忽略（不迁移到工具标定 store，一次性重测），模型其余字段完好。"""
+    import hashlib
 
+    model = _make_model()
+    payload = {
+        "schema_version": 1,
+        "model": model.to_dict(),
+        "plane_archives": None,
+        "calibrated_at": "2026-01-01T00:00:00",
+        "revision_id": "legacy-ecc",
+        "cup_eccentricity_xy": [0.004, 0.0],
+    }
+    # 含键公式：sha 内容 = 模型 + 存档 + 偏心键（值被忽略，仅参与校验）
+    content = {
+        "model": payload["model"],
+        "plane_archives": payload["plane_archives"],
+        "cup_eccentricity_xy": [float(0.004), float(0.0)],
+    }
+    content_sha256 = hashlib.sha256(
+        json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
+    identity = {"revision_id": payload["revision_id"], "content_sha256": content_sha256}
+    payload["content_sha256"] = content_sha256
+    payload["fingerprint"] = hashlib.sha256(
+        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    path = tmp_path / "camera_model.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
-def test_update_plane_archives_carries_cup_eccentricity(tmp_path) -> None:
-    """模块 2 重写平面存档不丢杯尖偏心测量结果。"""
-    store = CameraModelStore(tmp_path / "camera_model.json")
-    store.publish(_make_model(), plane_archives=None, cup_eccentricity_xy=(0.0042, -0.0028))
-    store.update_plane_archives(PlaneArchives(slot_floor_touch_z=0.33, table_touch_z=0.12))
-    loaded = store.load()
+    loaded = CameraModelStore(path).load()
     assert loaded is not None
-    assert loaded.cup_eccentricity_xy == pytest.approx((0.0042, -0.0028), abs=1e-15)
-    assert loaded.plane_archives is not None
+    assert loaded.model.to_dict() == model.to_dict()
+    assert loaded.plane_archives is None
+    assert loaded.revision_id == "legacy-ecc"
 
 
 def test_legacy_file_without_eccentricity_key_loads(tmp_path) -> None:
-    """v1 旧文件（无 cup_eccentricity_xy 键）按旧公式校验通过，偏心读为 None。"""
-    path = tmp_path / "camera_model.json"
-    store = CameraModelStore(path)
-    store.publish(_make_model(), plane_archives=None, cup_eccentricity_xy=(0.004, 0.0))
-    data = json.loads(path.read_text(encoding="utf-8"))
-    # 模拟旧格式：移除偏心键，内容 sha 回退旧公式（模型+存档）
-    del data["cup_eccentricity_xy"]
+    """无键新文件（issue #735 起 publish 停写偏心键）读兼容：按无键 sha 公式校验通过。"""
     import hashlib
 
-    content = {"model": data["model"], "plane_archives": data["plane_archives"]}
-    data["content_sha256"] = hashlib.sha256(
+    model = _make_model()
+    payload = {
+        "schema_version": 1,
+        "model": model.to_dict(),
+        "plane_archives": None,
+        "calibrated_at": "2026-01-01T00:00:00",
+        "revision_id": "no-ecc",
+    }
+    content = {"model": payload["model"], "plane_archives": payload["plane_archives"]}
+    content_sha256 = hashlib.sha256(
         json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     ).hexdigest()
-    identity = {"revision_id": data["revision_id"], "content_sha256": data["content_sha256"]}
-    data["fingerprint"] = hashlib.sha256(
+    identity = {"revision_id": payload["revision_id"], "content_sha256": content_sha256}
+    payload["content_sha256"] = content_sha256
+    payload["fingerprint"] = hashlib.sha256(
         json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
-    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    loaded = store.load()
+    path = tmp_path / "camera_model.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    loaded = CameraModelStore(path).load()
     assert loaded is not None
-    assert loaded.cup_eccentricity_xy is None
+    assert loaded.model.to_dict() == model.to_dict()
+    assert loaded.plane_archives is None
+    assert loaded.revision_id == "no-ecc"
 
 
 def test_backend_block_height_reader(tmp_path) -> None:
@@ -244,7 +266,7 @@ def test_effective_camera_model_apply_true_returns_same_object(tmp_path) -> None
 
 
 def test_effective_camera_model_apply_false_zeroes_distortion(tmp_path) -> None:
-    """apply=False：replace 副本畸变置零 + 等效指纹；结构/存档/偏心/内容 sha 不动。"""
+    """apply=False：replace 副本畸变置零 + 等效指纹；结构/存档/内容 sha 不动。"""
     store = CameraModelStore(tmp_path / "camera_model.json")
     stored = _publish(store)
     effective = effective_camera_model(stored, distortion_apply=False)
@@ -253,7 +275,6 @@ def test_effective_camera_model_apply_false_zeroes_distortion(tmp_path) -> None:
     assert effective.model.to_dict()["h1"] == stored.model.to_dict()["h1"]  # 结构列不变
     assert effective.content_sha256 == stored.content_sha256  # 校验盘文件原文，与等效视图无关
     assert effective.revision_id == stored.revision_id
-    assert effective.cup_eccentricity_xy == stored.cup_eccentricity_xy
     assert effective.plane_archives == stored.plane_archives
     assert effective.fingerprint != stored.fingerprint  # 等效指纹翻转 → 失效链触发
     # 原对象不被修改；盘文件不动（load 再读仍是原畸变）
