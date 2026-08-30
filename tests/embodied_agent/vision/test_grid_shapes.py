@@ -218,9 +218,8 @@ def _run_locate(client) -> None:
 
 
 def _start_sweep_all(client, total):
-    """会话已 start（前置记录 anchor，issue #734）→ 跳过杯尖双触（issue #658 可选
-    相位）→ locate 归中 → 按游标扫完全部点，返回最后一次 sweep 响应。"""
-    assert client.post("/api/calibration/homography/step/tip/skip").status_code == 200
+    """会话已 start（前置记录 anchor，issue #734；#735 序列无 tip）→ locate 归中 →
+    按游标扫完全部点，返回最后一次 sweep 响应。"""
     _run_locate(client)
     last = None
     for _ in range(total):
@@ -314,7 +313,6 @@ class TestShapeApi:
         client, _, _ = shape_app
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "cross5"})
         assert resp.json()["total_points"] == 15
-        assert client.post("/api/calibration/homography/step/tip/skip").status_code == 200
         _run_locate(client)
 
         # 指定 index 重扫语义按 15 点校验
