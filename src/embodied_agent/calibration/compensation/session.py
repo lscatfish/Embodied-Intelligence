@@ -92,6 +92,8 @@ TRAY_POSITION_TOLERANCE_M = 0.015
 # 框角一致性守卫（issue #272）：会话内托盘物理不动，框角跳变超阈值即检测伪影，
 # 该样本 yaw 拒学（XY 照学），框角基准保持旧值不被污染
 FRAME_ANGLE_GUARD_DEG = 1.5
+# 板跟随用于亚毫米补偿时的最大拟合 RMS；点数满足但几何质量不足仍须停
+BOARD_FOLLOW_MAX_RMS_RESIDUAL_M = 0.005
 # 落槽前 yaw 一致性守卫（issue #656）：重测框角与板 yaw 通道（跟随累计转角 wrap90）
 # 折叠差超限 = 放置 yaw 与槽位实际朝向不符（首次跟随前的板动/yaw 通道关闭），
 # 显式失败不硬放——90° 折叠 + 正方形双解（180° 歧义）下不猜修正量；
@@ -221,6 +223,18 @@ class CompensationSession:
         """落点同写两处：同色排除集 + 全板观测的已放块清单。"""
         self.session_placed.append(point)
         self.session_placed_map[block_color] = tray_key
+
+    def record_placed_marker(self, block_color: str, tray_key: str, point: tuple[float, float]) -> None:
+        """登记成功复检后的已放块中心，作为托盘刚体运动的被动标记。
+
+        方块放置残差是该标记相对槽中心的固定偏置，不能丢回理论槽中心；
+        框角保持 ``None``，因为已放块只提供中心约束，不提供可靠的板角度观测。
+        """
+        self.anchor_slots[tray_key] = SlotObservation(x_m=point[0], y_m=point[1], frame_angle_deg=None)
+        self.tray_references[tray_key] = point
+        self.session_placed_map[block_color] = tray_key
+        if self.session_placed:
+            self.session_placed[-1] = point
 
     def clear_placements(self) -> None:
         """轮间人工摆回（issue #291）：场上无残留，两份已放置记录一并清空。"""
@@ -434,6 +448,7 @@ class PlaceBlockFlow:
                 executed_pose=executed_pose,
                 followed=guard.followed,
             )
+            session.record_placed_marker(block_color, tray_key, (actual.x, actual.y))
             sample = replace(
                 sample,
                 tray_angle_deg=tray.angle,
@@ -541,6 +556,20 @@ class PlaceBlockFlow:
                         )
                         fail_code = "tray_position_anomaly"
                         tray = None
+            if fail_code is None and tray is not None and tray.angle is not None:
+                # 框角守卫必须在抓放前裁决：轮间托盘真实移动应先重建板基准，
+                # 不能等本块放完后才把一个本可学习的样本判成几何污染。
+                previous_frame_angle = session.tray_frame_angles.get(tray_key)
+                if previous_frame_angle is not None:
+                    frame_jump_deg = abs(wrap_yaw_deviation_deg(tray.angle - previous_frame_angle))
+                    if frame_jump_deg > FRAME_ANGLE_GUARD_DEG:
+                        fail_reason = (
+                            f"{tray_color} 槽框角 {tray.angle:+.2f}° 相对会话基准 "
+                            f"{previous_frame_angle:+.2f}° 跳变 {frame_jump_deg:.2f}°，"
+                            "先尝试全板刚体重建"
+                        )
+                        fail_code = "frame_angle_jump"
+                        tray = None
             if fail_code is None:
                 break
             if follow_attempted or not await self._deps.try_session_board_follow(trigger=fail_code):
@@ -552,12 +581,16 @@ class PlaceBlockFlow:
                     fail_code=fail_code,
                 )
             follow_attempted = True
-            followed = True
+            # 这是抓放前的基准重建，不污染本块残差；只有放置周期内触发的
+            # 跟随才由 ``followed`` 传入学习闸，拒绝当前样本。循环下一次
+            # 会把新鲜槽角写入守卫基准，避免本块放置后重复命中旧角度。
         # 板位姿锚点建档（issue #273）：守卫通过后的槽位观测累积进 constellation。
         # 位置守卫触发路径（fail_code 已判，旧观测被丢弃过）：tray 是循环内的新鲜重测，
         # 必须采信——不可被经验侧 anchor（含旧板位传播值）覆盖（issue #656）
         if fail_code is not None or not followed:
             session.anchor_slots[tray_key] = SlotObservation(x_m=tray.x, y_m=tray.y, frame_angle_deg=tray.angle)
+        if tray.angle is not None:
+            session.tray_frame_angles[tray_key] = tray.angle
         # 落槽前 yaw 一致性守卫（issue #656）：板 yaw 通道（跟随累计转角 wrap90）已覆盖
         # 重测框角时直接落槽；覆盖不了 = 放置 yaw 与槽位实际朝向不符——显式失败不硬放
         # （90° 折叠 + 正方形双解下不猜修正量）。仅在板跟随已尝试后裁决——跟随尝试前
@@ -1028,6 +1061,14 @@ class PlacementCompensationService:
             self._log(
                 "compensation_board_follow",
                 f"触发 {trigger}，板位姿不可重建（检出 {len(observed)} 点）——特征不足或几何矛盾，该块停止",
+            )
+            return False
+        if transform.rms_residual_m > BOARD_FOLLOW_MAX_RMS_RESIDUAL_M:
+            self._log(
+                "compensation_board_follow",
+                f"触发 {trigger}，板位姿拟合质量不足（inlier {transform.inlier_count}，"
+                f"RMS {transform.rms_residual_m * 1000.0:.2f}mm，"
+                f"限 {BOARD_FOLLOW_MAX_RMS_RESIDUAL_M * 1000.0:.1f}mm）——该块停止",
             )
             return False
         # 先把会话锚点同步进经验（传播基准），再跟随——锚点更新语义（观测优先、遮挡

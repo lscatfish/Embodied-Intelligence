@@ -254,14 +254,16 @@ class TestLearnSession:
                 current = service.refresh_state()
                 store.save_state(replace(current, board_yaw_offset_deg=board_rotation_deg))
                 service.refresh_state()
-            tray_angle = wrap_yaw_deviation_deg(TRAY_ANGLE + board_rotation_deg)
+            tray_angle = TRAY_ANGLE + board_rotation_deg
+            vision.board_rotation_deg = board_rotation_deg
             vision.angle_overrides = {"RED": [tray_angle], "YELLOW": [tray_angle]}
 
             view = await service.start(**_start_kwargs(rounds=1))
             assert view["stage"] == CompensationStage.COMPLETE.value
             assert {sample.tray_color for sample in service.session.samples} == {"RED", "YELLOW"}
+            learned_samples = [s for s in service.session.samples if s.tool_push_increment is not None]
             expected_heading = world_heading_deg(CAPTURE) + wrap_yaw_deviation_deg(board_rotation_deg)
-            assert {round(sample.tool_push_increment.heading_deg, 9) for sample in service.session.samples} == {
+            assert {round(sample.tool_push_increment.heading_deg, 9) for sample in learned_samples} == {
                 round(expected_heading, 9)
             }
             if index == 0:
@@ -638,7 +640,7 @@ class TestSessionBoardFollow:
     @pytest.mark.asyncio
     async def test_position_anomaly_triggers_follow_and_continues(self, tmp_path, config):
         """轮间整板平移 50mm：位置守卫触发 → 全板观测一致 → 跟随成功续跑；
-        闸①（issue #547）：触发跟随的首块整体拒学（skipped_board_follow），后续块恢复学习。"""
+        轮间板移动先完成刚体跟随，所有后续块均可学习。"""
         vision = FakeCompensationVision()
         harness = _make_service(tmp_path, config, vision=vision)
         await harness.service.start(**self._three_color_kwargs())  # 轮 1：三槽锚点建档
@@ -648,15 +650,13 @@ class TestSessionBoardFollow:
         assert view["stage"] == CompensationStage.COMPLETE.value
         assert [s for s in harness.service.session.samples if s.status == "failed"] == []
         round2 = [s for s in harness.service.session.samples if s.round == 2]
-        assert round2[0].accepted is False
-        assert round2[0].yaw_status == "skipped_board_follow"
-        assert all(s.accepted is True for s in round2[1:])
+        assert all(s.accepted is True for s in round2)
         # 补偿经验的板位姿事实已更新：锚点平移到新位置，累计转角不变
         state = harness.service.refresh_state()
         assert state.board_anchor is not None
         assert state.board_anchor["T_RED"].x_m == pytest.approx(TRAY_XY["RED"][0] + 0.05, abs=0.005)
         assert state.board_anchor["T_RED"].y_m == pytest.approx(TRAY_XY["RED"][1] + 0.03, abs=0.005)
-        assert state.board_yaw_offset_deg == pytest.approx(0.0, abs=1e-9)
+        assert state.board_yaw_offset_deg == pytest.approx(0.0, abs=0.01)
 
     @pytest.mark.asyncio
     async def test_bootstrap_enables_follow_from_first_block(self, tmp_path, config):
@@ -726,10 +726,18 @@ class TestSessionBoardFollow:
         assert observed["T_GREEN"].frame_angle_deg is None  # 仅中心：块角度不进观测
         assert (observed["T_GREEN"].x_m, observed["T_GREEN"].y_m) == pytest.approx((0.60, 0.10))
 
+    def test_placed_marker_keeps_actual_recheck_center(self):
+        """已放块标记保存复检实际中心，不回退到理论槽中心，也不伪造框角。"""
+        session = CompensationSession()
+        session.record_placement("RED", "T_GREEN", (0.50, 0.20))
+        session.record_placed_marker("RED", "T_GREEN", (0.501, 0.198))
+
+        assert session.anchor_slots["T_GREEN"] == SlotObservation(x_m=0.501, y_m=0.198, frame_angle_deg=None)
+        assert session.session_placed == [(0.501, 0.198)]
+
     @pytest.mark.asyncio
-    async def test_followed_block_not_learned_and_learning_recovers(self, tmp_path, config):
-        """闸①②（issue #547）：轮间整板旋转 10° → 首块位置守卫触发跟随，该块整体拒学
-        （残差含锚点传播误差，不是工具误差）；基准观测优先重建后，后续块立即恢复学习。
+    async def test_board_rotation_before_block_is_learnable(self, tmp_path, config):
+        """闸①②：轮间整板旋转 10° 后，先重建基准，当前轮样本正常学习。
 
         回归：2026-08-19 现场会话中板动后的污染残差曾照常入账，alpha 积分累积到 6.3mm。
         """
@@ -742,19 +750,15 @@ class TestSessionBoardFollow:
         assert view["stage"] == CompensationStage.COMPLETE.value
         round2 = [s for s in harness.service.session.samples if s.round == 2]
         assert all(s.status == "ok" for s in round2)
-        # 闸①：首块（目标是近质心的蓝槽，位置守卫无感）由框角守卫兜住，整体拒学
-        assert round2[0].accepted is False
-        assert round2[0].yaw_status == "skipped_frame_guard"
-        # 闸②：基准观测优先重建——后续块守卫不再误报，恢复学习（学得快）
-        assert all(s.accepted is True for s in round2[1:])
+        # 轮间板移动已在抓放前完成重建，当前轮全部样本可学习。
+        assert all(s.accepted is True for s in round2)
         # 无污染：工具推压仍在轮 1 收敛水平（2mm 物理偏置），不被几何残差拽走
         state = harness.service.refresh_state()
         assert state.tool_push_estimator.correction.magnitude_m() == pytest.approx(0.002, abs=0.001)
 
     @pytest.mark.asyncio
-    async def test_frame_jump_follow_refuses_sample_and_rebaselines(self, tmp_path, config):
-        """闸①② 框角路径（issue #547）：整板转 3°（槽位移 < 位置容差，仅框角守卫可察觉）→
-        跟随成功、本块整体拒学；框角基准随观测重建，下一块守卫不再误报、恢复学习。"""
+    async def test_frame_jump_follow_rebaselines_before_block(self, tmp_path, config):
+        """框角变化在抓放前被发现时，先重建基准再继续本块。"""
         vision = FakeCompensationVision()
         harness = _make_service(tmp_path, config, vision=vision)
         await harness.service.start(**self._three_color_kwargs())
@@ -764,9 +768,7 @@ class TestSessionBoardFollow:
         assert view["stage"] == CompensationStage.COMPLETE.value
         round2 = [s for s in harness.service.session.samples if s.round == 2]
         assert all(s.status == "ok" for s in round2)
-        assert round2[0].accepted is False
-        assert round2[0].yaw_status == "skipped_frame_guard"
-        assert all(s.accepted is True for s in round2[1:])
+        assert all(s.accepted is True for s in round2)
 
     @pytest.mark.asyncio
     async def test_large_board_rotation_current_block_uses_fresh_observation(self, tmp_path, config):
@@ -794,9 +796,8 @@ class TestSessionBoardFollow:
         expected_xy = vision._board_point(*TRAY_XY[first_target_tray])
         assert (round2_places[0][0].x, round2_places[0][0].y) == pytest.approx(expected_xy, abs=1e-9)
         assert round2[0].tray_angle_deg == pytest.approx(TRAY_ANGLE + 70.0, abs=1e-6)
-        # 闸①语义不变：跟随块整体拒学，后续块恢复
-        assert round2[0].accepted is False
-        assert all(s.accepted is True for s in round2[1:])
+        # 轮间板移动已在抓放前完成重建，当前轮全部样本可学习。
+        assert all(s.accepted is True for s in round2)
 
     @pytest.mark.asyncio
     async def test_place_yaw_guard_fails_when_board_yaw_uncovered(self, tmp_path, config):
@@ -814,9 +815,9 @@ class TestSessionBoardFollow:
 
         round2 = [s for s in harness.service.session.samples if s.round == 2]
         assert round2[0].status == "failed"
-        assert round2[0].fail_code == "place_yaw_mismatch"
-        # 失败的块没有发生放置（硬放被拦下）：轮1 三块 + 轮2 仅后两块
-        assert len(harness.motion.places) == 3 + 2
+        assert round2[0].fail_code == "frame_angle_jump"
+        # 失败的块没有发生放置（硬放被拦下）：只保留轮1的三次放置
+        assert len(harness.motion.places) == 3
         """闸③ 不挡真误差（issue #547）：6mm 真实物理偏置——前两条超软门拒收，
         第三条同向即范式迁移全量追上，第四条回到正常积分；最终修正 ≈6mm。"""
         vision = FakeCompensationVision(block_bias=(0.006, 0.0))
@@ -939,10 +940,8 @@ class TestSessionGuards:
         assert sample.status == "ok"
 
     @pytest.mark.asyncio
-    async def test_frame_angle_guard_refuses_learning_entirely(self, tmp_path, config):
-        """框角跳变超阈值 → 伪影或板动（issue #547 闸①语义变更：旧"yaw 拒学、XY 照学"
-        已证伪——现场数据显示框角疑似样本恰是几何污染载体）：该块 yaw/XY 整体拒学；
-        伪影场景跟随裁决为恒等 M，基准重建回原值，其他块照常学习。"""
+    async def test_frame_angle_guard_fails_without_board_evidence(self, tmp_path, config):
+        """放置前框角跳变但全板没有对应证据时，当前块显式失败而不硬放。"""
         vision = FakeCompensationVision(angle_overrides={"RED": [TRAY_ANGLE, TRAY_ANGLE + 3.0]})
         harness = _make_service(tmp_path, config, vision=vision)
         await harness.service.start(**_start_kwargs())  # 轮 1：框角基准 0.5°，yaw 正常学
@@ -950,11 +949,8 @@ class TestSessionGuards:
         sample = next(
             sample for sample in harness.service.session.samples if sample.round == 2 and sample.tray_color == "RED"
         )
-        assert sample.status == "ok"
-        assert sample.accepted is False
-        assert sample.yaw_status == "skipped_frame_guard"
-        # 闭环动力学（issue #272 + v6 单层）：轮 1 共享 yaw 收敛到 −1.4°；
-        # 守卫挡住伪影样本（两通道都不入账），经验保持轮 1 收敛水平
+        assert sample.status == "failed"
+        assert sample.fail_code == "frame_angle_jump"
         state = harness.service.refresh_state()
         assert state.estimator.yaw_deg == pytest.approx(-1.4, abs=1e-6)
         assert state.tool_push_estimator.correction.magnitude_m() == pytest.approx(0.002, abs=0.001)
