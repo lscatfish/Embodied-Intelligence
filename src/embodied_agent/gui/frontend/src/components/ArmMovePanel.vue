@@ -32,7 +32,7 @@
 
         <!-- 步长选择（速度已改五挡机制，在设置页"运动参数"组按动作段配置，issue #138）：
              离散档位模块（placement/verticality，档位表非等距、服务端精确匹配）用下拉；
-             闭区间校验模块（homography/plane 0.5~10mm）与 debug 保持滑块 -->
+             闭区间校验模块（plane/tool 0.5~10mm）与 debug 保持滑块 -->
         <div class="sliders">
           <template v-if="stepOptions">
             <label v-if="stepOptions.translation">{{ $t('debugView.arm.posStep') }}:
@@ -186,18 +186,19 @@ const QUICK_CMDS = [
 const POLL_MS = 250
 const JOG_INTERVAL_MS = 200
 
-// 仅平移的会话模块（issue #667 期 4b 评审 major-1）：homography/plane 会话服务
-// jog 仅接受 x/y/z（触摸就位流程锁定姿态），面板按同一词表隐藏旋转键组与键盘
-// 旋转映射；仅旋转的会话模块（期 4c）：verticality 垂直度标定不平移——反向词表
-// 隐藏平移键组。轴限制是模块固有属性（与后端会话守卫词表对齐），新模块接入时
-// 在此登记
-const TRANSLATION_ONLY_MODULES = ['homography', 'plane']
+// 仅平移的会话模块（issue #667 期 4b 评审 major-1）：plane/tool 会话服务 jog 仅接受
+// x/y/z（触摸/贴合就位流程锁定姿态），面板按同一词表隐藏旋转键组与键盘旋转映射；
+// #735 homography 会话内 jog 随 tip 步一并退役（词表不再含 homography），tool
+// 会话继承该语义（z 向贴合修正）；仅旋转的会话模块（期 4c）：verticality 垂直度
+// 标定不平移——反向词表隐藏平移键组。轴限制是模块固有属性（与后端会话守卫词表
+// 对齐），新模块接入时在此登记
+const TRANSLATION_ONLY_MODULES = ['plane', 'tool']
 const ROTATION_ONLY_MODULES = ['verticality']
 
 // 离散步长档位（issue #667 期 4c；#704 单源化）：placement/verticality 服务端对
 // 步长精确匹配离散档位表（非等距，滑块无法表达），档位表后端 *_STEPS_* 常量
 // 唯一拥有、经 GET /motion/step-options 获取（mounted 时拉取，见 loadStepOptions）；
-// homography/plane（闭区间校验）与 debug 保持滑块
+// plane/tool（闭区间校验，tool 与 homography 同口径）与 debug 保持滑块
 // 焦点在可输入元素上时不响应键盘 jog（否则输入框打字 W/A/S/D 会误触机械臂）
 function isEditableTarget(t) {
   if (!t || !t.tagName) return false

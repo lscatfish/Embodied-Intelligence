@@ -82,11 +82,9 @@
         </div>
       </template>
 
-      <!-- 进行中：步骤条 + 通用步骤卡片（issue #672 期 3；#734 anchor 前置 start：tip（可选）→ locate → sweep → review） -->
+      <!-- 进行中：步骤条 + 通用步骤卡片（issue #672 期 3；#734 anchor 前置 start；#735
+           杯尖双触拆出为独立「工具标定」页后，相机标定序列 = locate → sweep → review） -->
       <div v-else class="homo-progress">
-        <!-- 会话运动面板（issue #667 期 4b）：内嵌 jog 排退役，ArmMovePanel 以会话模块接管——
-             tip 步骤点动修正（服务端步骤级放行，#734 起仅 tip 放行），位姿/拍照预览/点位快捷一并就地可用 -->
-        <ArmMovePanel compact module="homography" />
         <CalibrationStepBar :sequence="homoSequence" :current="homoCurrent" />
         <div class="row">
           <span>{{ $t('homography.progress') }}: {{ homoCollected }}/{{ totalPoints }}</span>
@@ -97,35 +95,13 @@
 
         <CalibrationStepCard
           :step="currentStep || { id: phase, label: phase, state: 'active' }"
-          :skippable="stepSkippable"
           :confirm-text="confirmText"
-          :skip-text="stepSkippable ? skipText : ''"
           :busy="busy || sweeping || locating"
           @confirm="onStepPrimary"
-          @skip="onTipSkip"
         >
           <template #controls>
-            <!-- tip 步骤：杯尖偏心双触（可选，issue #658；#734 prepare 自动下降到
-                 anchor 接触高度）；就位 = 通用 prepare 端点，贴合修正点动经上方会话运动面板 -->
-            <template v-if="phase === 'tip'">
-              <div class="pending"><span>{{ $t('homography.tipHint') }}</span></div>
-              <div class="row">
-                <button :disabled="busy" @click="onTipPrepare('pos')">{{ $t('homography.tipPreparePos') }}</button>
-                <button :disabled="busy" @click="onTipConfirm('pos')">{{ $t('homography.tipConfirmPos') }}</button>
-                <span v-if="tipTouches.includes('pos')" class="ok-tag">✓</span>
-              </div>
-              <div class="row">
-                <button :disabled="busy" @click="onTipPrepare('neg')">{{ $t('homography.tipPrepareNeg') }}</button>
-                <button :disabled="busy" @click="onTipConfirm('neg')">{{ $t('homography.tipConfirmNeg') }}</button>
-                <span v-if="tipTouches.includes('neg')" class="ok-tag">✓</span>
-              </div>
-              <div v-if="tipEccentricity" class="row">
-                <span class="ok-tag">✓ {{ $t('homography.tipSolved', { mm: tipEccentricityMag }) }}</span>
-              </div>
-            </template>
-
             <!-- locate 步骤：归中定位自动推进中（issue #734：粗定位→归中→复检迭代） -->
-            <template v-else-if="phase === 'locate'">
+            <template v-if="phase === 'locate'">
               <div class="pending">
                 <span>{{ $t('homography.locating', { stage: locateStageLabel, rounds: locateRounds }) }}</span>
               </div>
@@ -421,8 +397,8 @@ export default {
       gridCols: 5,     // 自定义行列（issue #670 期 2）：2~6，拼参数化名 grid{cols}x{rows}
       gridRows: 3,
       shapes: [],
-      // 相机模型会话（序列引擎形态，issue #672 期 3；#734 anchor 前置 start 记录：
-      // tip（杯尖双触，可选，#658） → locate（归中定位，#734） → sweep（多档） → review 复核发布）
+      // 相机模型会话（序列引擎形态，issue #672 期 3；#734 anchor 前置 start 记录；#735
+      // 杯尖双触拆出为独立「工具标定」页后，序列 = locate（归中定位，#734） → sweep（多档） → review 复核发布）
       homoActive: false,
       phase: '',
       homoSequence: [],     // 步骤条数据 [{id, label, state}]（后端 sequence 聚合）
@@ -430,8 +406,6 @@ export default {
       stepView: {},         // 当前步骤 view（步骤卡片驱动：jog_allowed / skippable / 计数等）
       sessionAnchor: null,  // {x, y, z}：start 记录的法兰位姿，xy=标定块世界坐标，z=块顶接触高度
       locating: false,      // 归中定位自动循环进行中（issue #734）
-      tipTouches: [],       // 杯尖双触已记录侧（"pos"/"neg"）
-      tipEccentricity: null, // 双触解算结果 [wx, wy]（mm），未测量为 null
       totalPoints: 27,
       pointsPerTier: 9,
       tierCount: 3,
@@ -496,19 +470,12 @@ export default {
       const rows = Math.min(6, Math.max(2, Math.round(this.gridRows || 3)))
       return `grid${cols}x${rows}`
     },
-    tipEccentricityMag() {
-      if (!this.tipEccentricity) return '0.00'
-      return Math.hypot(this.tipEccentricity[0], this.tipEccentricity[1]).toFixed(2)
-    },
     // 序列步骤（issue #672 期 3）：当前步 / 卡片按钮语义
     currentStep() {
       return this.homoSequence.find((s) => s.state === 'active') || null
     },
     planeCurrentStep() {
       return this.planeSequence.find((s) => s.state === 'active') || null
-    },
-    stepSkippable() {
-      return this.stepView ? this.stepView.skippable === true : false
     },
     locateRounds() {
       return this.stepView ? this.stepView.locate_rounds || 0 : 0
@@ -520,11 +487,7 @@ export default {
       if (this.phase === 'locate') return this.$t('homography.locateContinue')
       if (this.phase === 'sweep') return this.$t('homography.sweepContinue')
       if (this.phase === 'review') return this.$t('homography.finish')
-      return ''  // tip：确认走控件（双触逐侧），卡片只渲染跳过
-    },
-    skipText() {
-      // 双触解算成功即自动推进，tip 卡随即消失（tipGotoSweep 分支是死路径）
-      return this.$t('homography.tipSkip')
+      return ''
     },
   },
   async mounted() {
@@ -591,8 +554,6 @@ export default {
           this.homoCurrent = s.current || ''
           this.stepView = s.view || {}
           this.sessionAnchor = s.anchor
-          this.tipTouches = s.tip_touches || []
-          this.tipEccentricity = s.tip_eccentricity_xy || null
           this.pointsPerTier = s.points_per_tier || 9
           this.tierCount = (s.raises_m || [0, 0.05, 0.10]).length
           this.totalPoints = s.total_points || this.pointsPerTier * this.tierCount
@@ -680,13 +641,12 @@ export default {
         this.busy = false
       }
       this.homoActive = true
-      this.phase = (startRes && startRes.phase) || 'tip'
+      // #735 杯尖双触拆出后，start 首步即 locate（归中定位自动跑）
+      this.phase = (startRes && startRes.phase) || 'locate'
       this.homoSequence = []
       this.homoCurrent = this.phase
       this.stepView = {}
       this.sessionAnchor = (startRes && startRes.anchor) || null
-      this.tipTouches = []
-      this.tipEccentricity = null
       this.pointsPerTier = (startRes && startRes.points_per_tier) || 9
       this.tierCount = (startRes && startRes.raises_m && startRes.raises_m.length) || 3
       this.totalPoints = (startRes && startRes.total_points) || this.pointsPerTier * this.tierCount
@@ -711,7 +671,7 @@ export default {
       if (this.phase === 'sweep') return this.onSweepContinue()
       if (this.phase === 'review') return this.onHomoFinish()
     },
-    // 相位推进后的自动接力（issue #734）：tip 完成/跳过 → 归中定位自动跑；
+    // 相位推进后的自动接力（issue #734）：start 后首步 locate 自动归中定位；
     // locate 完成 → 扫点自动跑（每段出错中断后可从卡片按钮断点恢复）
     async continueAutoFlow() {
       if (this.cancelRequested) return
@@ -739,53 +699,6 @@ export default {
           this.locating = false
         }
       })()
-    },
-    async onTipPrepare(side) {
-      // 杯尖双触就位（issue #658/#734，通用 prepare 端点）：臂抬 50mm 转 rz ±45° ΔR 校正姿态后自动下降回 anchor 接触高度
-      try {
-        this.busy = true
-        this.message = ''
-        await api.homographyStepPrepare('tip', { side })
-        this.notify(this.$t('homography.tipReady'))
-      } catch (e) {
-        this.notify(String(e.message || e), true)
-      } finally {
-        this.busy = false
-      }
-    },
-    async onTipConfirm(side) {
-      try {
-        this.busy = true
-        this.message = ''
-        const res = await api.homographyStepConfirm('tip', { side })
-        this.applyStepResult(res)
-        this.tipTouches = res.tip_touches || []
-        this.tipEccentricity = res.tip_eccentricity_xy || null
-      } catch (e) {
-        this.notify(String(e.message || e), true)
-        // 解算拒收时后端已清空触摸记录——刷新会话视图同步显示
-        await this.restoreSession()
-        return
-      } finally {
-        this.busy = false
-      }
-      // 双触齐自动推进（confirm done=True）：归中定位/扫点自动接力（issue #734）
-      await this.continueAutoFlow()
-    },
-    async onTipSkip() {
-      try {
-        this.busy = true
-        this.message = ''
-        const res = await api.homographyStepSkip('tip')
-        this.applyStepResult(res)
-      } catch (e) {
-        this.notify(String(e.message || e), true)
-        this.busy = false
-        return
-      } finally {
-        this.busy = false
-      }
-      await this.continueAutoFlow()
     },
     onSweepContinue() {
       if (!this.cancelRequested) return this.runSweepLoop()

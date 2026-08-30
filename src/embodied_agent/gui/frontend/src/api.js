@@ -127,6 +127,21 @@ export const api = {
   // flags: { xy_active?, yaw_active? }（issue #272 通道级启停；v6 起单层共享 yaw，ADR 0013）
   placementCompensationLayers: (flags) => request('PUT', '/placement-compensation/layers', flags),
   placementCompensationResetExperience: () => request('POST', '/placement-compensation/experience/reset'),
+  // 吸盘工具标定（issue #735：杯尖偏心双触从相机标定序列拆出为独立模块；单步 tip 序列）
+  toolStatus: () => request('GET', '/tool'),
+  toolSession: () => request('GET', '/tool/session'),
+  toolStart: (waypoint = 'target_area_obs') => request('POST', '/tool/session/start', { waypoint }),
+  // 通用序列步骤端点（issue #672 期 3）：tip 双触 prepare/confirm 带 {"side": "pos"|"neg"}，
+  // confirm 双触齐自动完成落盘发布；skip 无载荷即显式置零发布
+  toolStepPrepare: (stepId, payload = {}) =>
+    request('POST', `/tool/session/step/${stepId}/prepare`, payload),
+  toolStepConfirm: (stepId, payload = {}) =>
+    request('POST', `/tool/session/step/${stepId}/confirm`, payload),
+  toolStepSkip: (stepId) => request('POST', `/tool/session/step/${stepId}/skip`),
+  // 会话点动走统一端点 motionJog {module: "tool"}（仅平移，z 向贴合修正）
+  toolDeleteEccentricity: () => request('DELETE', '/tool/eccentricity?confirmed=true'),
+  toolCancel: () => request('POST', '/tool/session/cancel'),
+  toolEnd: () => request('POST', '/tool/session/end'),
   // 吸盘垂直度标定（issue #268/#254；#672 期 3 序列引擎形态）
   verticalityStatus: () => request('GET', '/verticality'),
   verticalitySession: () => request('GET', '/verticality/session'),
