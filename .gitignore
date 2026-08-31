@@ -306,6 +306,7 @@ kws/sherpa-onnx-*/
 
 # 本地 agent 个人配置（不提交）
 AGENTS.local.md
+AGENTS.override.md
 
 .dsh/
 .agents/worktree
