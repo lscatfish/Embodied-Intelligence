@@ -208,6 +208,48 @@ async def test_bad_args_and_bad_gear(rig):
     assert await _raw_command(server.port, "") == "ERROR,EMPTY"
 
 
+# ---------- 非法输入消毒与超长帧（issue #1096） ----------
+
+
+@pytest.mark.asyncio
+async def test_non_ascii_unknown_command_sanitized_echo_keeps_connection(rig):
+    """非 ASCII 帧（#1096）：U+FFFD 回显消毒为 ?，连接保持可继续一问一答。
+
+    修复前回显原样携带 U+FFFD，encode("ascii") 抛 UnicodeEncodeError 逃逸，
+    客户端只见 EOF 无协议回执。
+    """
+    _, server, _ = rig
+    reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+    try:
+        # "移动"（UTF-8 6 字节）→ 6 个 U+FFFD → 全部消毒为 ?；部分坏帧只替换坏字符
+        writer.write("移动\n".encode("utf-8"))
+        writer.write(b"MOVEJ\xff\n")
+        await writer.drain()
+        assert (await reader.readline()).decode("ascii").rstrip("\r\n") == "ERROR,UNKNOWN_CMD,??????"
+        assert (await reader.readline()).decode("ascii").rstrip("\r\n") == "ERROR,UNKNOWN_CMD,MOVEJ?"
+        # 同一连接继续一问一答，不再裸断
+        writer.write(b"GETPOSE\n")
+        await writer.drain()
+        assert (await reader.readline()).startswith(b"POSE,")
+    finally:
+        writer.close()
+
+
+@pytest.mark.asyncio
+async def test_oversized_line_error_receipt_then_disconnect(rig):
+    """超长无换行帧（>64KB 行限，#1096）：回 ERROR,LONG_LINE 后断连——每条输入必有回执，不裸断。"""
+    _, server, _ = rig
+    reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+    try:
+        writer.write(b"A" * 70000)
+        await writer.drain()
+        assert (await reader.readline()).decode("ascii").rstrip("\r\n") == "ERROR,LONG_LINE"
+        # 回执后服务端主动断连（帧失控，重连重新同步）
+        assert await reader.readline() == b""
+    finally:
+        writer.close()
+
+
 # ---------- 运动碰撞钳制（issue #444 票 06） ----------
 
 

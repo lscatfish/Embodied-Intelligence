@@ -58,6 +58,7 @@ from simulator.motion.motion_executor import (
     MotionOutcome,
     normalize_quaternion,
 )
+from simulator.net.ascii_sanitize import sanitize_command_echo
 from simulator.world.errors import SpringOverCompressionError, WorkRadiusExceededError
 from simulator.world.world import SimWorld
 
@@ -297,7 +298,14 @@ class SimRobotTcpServer:
         logger.debug("客户端接入: %s", peer)
         try:
             while True:
-                raw = await reader.readline()
+                try:
+                    raw = await reader.readline()
+                except ValueError:
+                    # 超过 StreamReader 64KB 行限且无换行：帧已失控无法重新同步，
+                    # 回执后断连（客户端重连恢复），不令异常逃逸裸断（issue #1096）
+                    writer.write(b"ERROR,LONG_LINE\n")
+                    await writer.drain()
+                    break
                 if not raw:
                     break
                 line = raw.decode("ascii", errors="replace").rstrip("\r\n")
@@ -327,7 +335,9 @@ class SimRobotTcpServer:
             handler = _SIMPLE_HANDLERS.get(cmd)
             if handler is not None:
                 return handler(self, parts[1:])
-            return f"ERROR,UNKNOWN_CMD,{cmd}"
+            # 回显消毒（issue #1096）：非 ASCII 输入解码出的 U+FFFD 直接拼接会让
+            # 上层 encode("ascii") 抛 UnicodeEncodeError、连接裸断无回执
+            return f"ERROR,UNKNOWN_CMD,{sanitize_command_echo(cmd)}"
         except _CommandError as exc:
             return f"ERROR,{exc}"
         except WorkRadiusExceededError:

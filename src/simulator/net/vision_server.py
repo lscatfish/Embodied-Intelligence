@@ -38,6 +38,7 @@ import logging
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from simulator.net.ascii_sanitize import sanitize_command_echo
 from simulator.render.capture import CaptureService
 from simulator.render.renderer import capture_filename
 
@@ -47,18 +48,6 @@ logger = logging.getLogger(__name__)
 MAX_CAPTURE_IMAGES = 50
 # Windows 上 datetime.now() 分辨率约 15.6ms，连拍同刻会撞名；撞名时按该步长后推
 _FILENAME_COLLISION_STEP = timedelta(microseconds=100)
-
-
-def _safe_error_command(command: str) -> str:
-    """ERROR 回执的命令回显消毒：空命令回 EMPTY，非 ASCII 字母数字/_/- 一律 ?。
-
-    解码用的 errors="replace" 会产生 U+FFFD，原样回显会让 ascii 编码炸掉；
-    与 tools/vm_smoke_server 的同名逻辑保持一致。
-    """
-    normalized = command.strip().upper()
-    if not normalized:
-        return "EMPTY"
-    return "".join(ch if ch.isascii() and (ch.isalnum() or ch in "_-") else "?" for ch in normalized)
 
 
 class SimVisionTcpServer:
@@ -126,7 +115,14 @@ class SimVisionTcpServer:
         logger.debug("客户端接入: %s", peer)
         try:
             while True:
-                raw = await reader.readline()
+                try:
+                    raw = await reader.readline()
+                except ValueError:
+                    # 超过 StreamReader 64KB 行限且无换行：帧已失控无法重新同步，
+                    # 回执后断连（客户端重连恢复），不令异常逃逸裸断（issue #1096）
+                    writer.write(b"ERROR;0;LONG_LINE;\r\n")
+                    await writer.drain()
+                    break
                 if not raw:
                     break
                 line = raw.decode("ascii", errors="replace").rstrip("\r\n")
@@ -148,7 +144,7 @@ class SimVisionTcpServer:
         if cmd == "CAPTURE":
             return await self._capture()
         # PING / 颜色命令 / 一切未知命令：协议 4.3 非法命令回执
-        return f"ERROR;0;{_safe_error_command(line)};\r\n"
+        return f"ERROR;0;{sanitize_command_echo(line)};\r\n"
 
     async def _capture(self) -> str:
         """CAPTURE：渲染当前世界一帧写 image_dir，维护保存上限，回成功回执。
@@ -159,7 +155,13 @@ class SimVisionTcpServer:
         """
         if self._capture_fail:
             return "FAILED;0;CAPTURE;\r\n"
-        jpeg = await asyncio.to_thread(self._capture_service.render_jpeg)
+        try:
+            jpeg = await asyncio.to_thread(self._capture_service.render_jpeg)
+        except Exception:
+            # 渲染后端故障按协议回 FAILED（与 capture_fail 注入口径一致；ADR 0025
+            # 决策 2 不降级出图）：完整记录栈、连接保持，不令异常逃逸裸断（issue #1104）
+            logger.exception("CAPTURE 渲染失败，回 FAILED 回执")
+            return "FAILED;0;CAPTURE;\r\n"
         path = self._write_image(jpeg)
         logger.debug("CAPTURE -> %s", path)
         return "SUCCESS;0;CAPTURE;\r\n"
