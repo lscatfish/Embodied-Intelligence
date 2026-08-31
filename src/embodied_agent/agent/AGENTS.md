@@ -63,7 +63,7 @@
 
 ## 注意事项（改动影响面）
 
-- `orchestrator.py` 是状态机核心：`_event_lock` 只做状态校验/迁移的短锁，**不得跨大模型调用/播报持有**（用 `_intent_busy` 标志防重入，保证停止路径始终可达）；改事件处理先想清楚持锁边界
+- `orchestrator.py` 是状态机核心：`_event_lock` 只做状态校验/迁移的短锁，**不得跨大模型调用/播报持有**（用 `_intent_busy` 标志防重入，保证停止路径始终可达；例外：停止/复位事务自身的播报打断与收口播报在锁内完成，见 `docs/design/07-agent.md` 停止与复位节）；改事件处理先想清楚持锁边界
 - `context.py` 动 `AgentContext` 字段影响所有任务对象；动取消机制影响全部任务
 - `intent.py` FUZZY_RULES 顺序敏感（"停止装配"须先命中 stop，"重新开始"须先命中 reset）：stop/reset 固定在前，任务关键词按 `registry.py` TASK_SPECS 顺序随后；给任务加关键词注意截胡
 - `assembly/step.py` 是正式任务二单步业务，改动直接影响任务二装配链路
