@@ -186,11 +186,9 @@ async def assembly_rig(tmp_path):
     vision_server = create_vision_server(capture, image_dir, "127.0.0.1", 0)
     await robot_server.start()
     await vision_server.start()
-    # 预热（ADR 0025 决策 3，与生产 runner 同口径）：正式 CAPTURE 不承担冷启动
-    # 成本——浏览器拉起、出图页就绪、首帧全量纹理下发（#960）合计本机实测 ~7s，
-    # 远超 VmClient 5s 事务超时；不预热则首个 CAPTURE 必超时、冷却断路器打开、
-    # 链路中止（#1014 同模式）。render_jpeg 阻塞等待浏览器，放线程池防阻塞事件
-    # 循环（与 vision_server CAPTURE 处理同模式，#752）。
+    # 预热（ADR 0025 决策 3；纪律与预算口径详见 tests/embodied_agent/e2e/AGENTS.md，
+    # #1014 同模式）：WebGL 冷启 ~7s > VmClient 5s 事务超时；render_jpeg 阻塞等待
+    # 浏览器，放线程池防阻塞事件循环（#752 同模式）
     await asyncio.to_thread(capture.prepare)
 
     robot_client = RobotClient("127.0.0.1", robot_server.port, timeout=10.0)

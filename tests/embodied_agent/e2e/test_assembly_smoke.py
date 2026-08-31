@@ -129,7 +129,9 @@ class TestVisionChainAbsoluteCoords:
         block_x, block_y = world.table_to_base(block.x, block.y)
 
         # 移动到该块正上方观察位：法兰 X 预偏 −相机安装偏移使光心正对目标，
-        # 避免偏轴侧面色带破坏「实心正方形」检测约束（同 test_e2e_assembly 口径）
+        # 避免偏轴侧面色带破坏「实心正方形」检测约束——本 rig 沿用内置占位
+        # mount dx=0.10（sim 侧 test_e2e_assembly 已切 simulator.yaml 真相源，
+        # #1144；agent rig 切 yaml 属遗留，见 devlog 2026-08-31）
         assert await stack["robot_service"].move_to(_down_pose(block_x - CAMERA_DX_DEFAULT, block_y, _OBSERVE_Z))
         capture_pose = await stack["robot_service"].get_pose()
 
