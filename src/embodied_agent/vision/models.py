@@ -75,14 +75,3 @@ class DetectResult:
     not_found: bool = False  # VM 返回零结果（BRANCH;0），与通信错误区分
     image_path: str = ""
     timestamp: str = ""
-
-
-def average_detections(detections: list[VisionObject]) -> tuple[float, float, float]:
-    """多次检测结果取平均，减少单次误差。返回 (avg_x, avg_y, avg_angle)。"""
-    if not detections:
-        return (0.0, 0.0, 0.0)
-    n = len(detections)
-    avg_x = sum(d.x for d in detections) / n
-    avg_y = sum(d.y for d in detections) / n
-    avg_angle = sum(d.angle for d in detections) / n
-    return (avg_x, avg_y, avg_angle)

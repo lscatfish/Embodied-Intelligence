@@ -13,7 +13,6 @@ from embodied_agent.agent.state import AgentState
 from embodied_agent.ai.client import AIClient
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.config import CONFIG_GROUP_KEYS, AppConfig
-from embodied_agent.vision.models import VisionObject, average_detections
 from robot_protocol.pose import RobotPose, quaternion_to_rpy, rpy_to_quaternion
 
 # ─── Config ───
@@ -198,20 +197,6 @@ class TestTargetComposition:
         result = robot.compute_place_target(target)
         assert result.qw == self.pose.qw
         assert result.qx == self.pose.qx
-
-    def test_average_detections(self):
-        objs = [
-            VisionObject(x=10, y=20, angle=1),
-            VisionObject(x=12, y=22, angle=3),
-            VisionObject(x=14, y=24, angle=5),
-        ]
-        ax, ay, aa = average_detections(objs)
-        assert ax == pytest.approx(12.0)
-        assert ay == pytest.approx(22.0)
-        assert aa == pytest.approx(3.0)
-
-    def test_average_empty(self):
-        assert average_detections([]) == (0.0, 0.0, 0.0)
 
 
 # ─── AI Parsing ───
