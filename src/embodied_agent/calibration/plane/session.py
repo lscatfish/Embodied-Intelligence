@@ -16,7 +16,8 @@ phase 值一致（slot/table），游标派生 phase 保持前端语义连续。
 ``{"action": "touch"|"capture"|"grid_sweep"}`` 逐次承载子动作（触摸入账是存档
 唯一来源；拍照/网格扫是可选交叉校验：逐检测面积口径估 z 落日志，与触摸中位偏差
 >3mm 警告不阻断；一帧某色 ≥2 个检测 → 该色当帧不入账 + 警告，文案指向「托盘上
-可能残留物块」）；缺省 confirm = 阶段完成确认（slot 步即原 confirm_slots 语义、
+可能残留物块」——仅 ``slot`` 盘面步有此规则，``table`` 台面步多检全量入账保持
+异常可见）；缺省 confirm = 阶段完成确认（slot 步即原 confirm_slots 语义、
 table 步即原 confirm_table：sanity 台面 ≥ 盘面 − 3mm 只警告不阻断，
 ``store.update_plane_archives`` 写入并热更新，沿 publish 既有通知机制，指纹变化
 一次失效链触发一次）。
