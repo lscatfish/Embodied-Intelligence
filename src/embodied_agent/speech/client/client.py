@@ -204,7 +204,10 @@ class SpeechClient:
 
     @logged("speech")
     async def cancel_speak(self) -> None:
-        """打断当前播报。"""
+        """打断当前播报。服务不可达 / 响应超时（如语音服务事件循环冻结）不抛异常，
+        与 _post_tts 同口径（语音为可选模块，停止/复位事务不得被拖垮）；
+        置位 tts_event 让卡在 wait_for_tts_done 的消费协程立即放行（与
+        tts.cancelled 事件同语义：取消总解开等待）。"""
         try:
             resp = await self._http.post(
                 f"{self._base_url}/v1/tts/cancel",
@@ -213,8 +216,9 @@ class SpeechClient:
             )
             if resp.status_code >= 400:
                 _log.warning("TTS cancel 被拒绝: HTTP %s", resp.status_code)
-        except httpx.ConnectError as exc:
-            _log.warning("TTS cancel 失败：语音服务未连接 (%s)", exc)
+        except (httpx.ConnectError, httpx.TimeoutException) as exc:
+            _log.warning("TTS cancel 失败：语音服务不可达或响应超时 (%s)", exc)
+            self.tts_event.set()
 
     # ─── 输入（监听事件） ───
 

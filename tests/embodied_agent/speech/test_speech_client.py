@@ -178,3 +178,32 @@ async def test_speak_http_error_does_not_hang():
     client = SpeechClient(base_url="http://127.0.0.1:8765", http_client=fake_http)
     await client.speak("hello")
     assert client.tts_event.is_set()
+
+
+# ─── cancel_speak 失败不拖垮停止/复位事务（issue #1151） ───
+
+
+@pytest.mark.asyncio
+async def test_cancel_speak_does_not_raise_on_read_timeout(client):
+    """语音服务事件循环冻结（TCP 仍 accept 但无响应）时 cancel 超时不抛异常，
+    且置位 tts_event 让在途播报等待立即放行——否则停止事务卡在
+    wait_for_tts_done 30s、状态迟迟不回 IDLE。"""
+    client.tts_event.clear()
+    with patch(
+        "embodied_agent.speech.client.client.httpx.AsyncClient.post",
+        side_effect=httpx.ReadTimeout("frozen"),
+    ):
+        await client.cancel_speak()
+    assert client.tts_event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_cancel_speak_does_not_raise_when_service_down(client):
+    """语音服务未连接时 cancel 不抛异常（与 speak 同口径），同样置位事件。"""
+    client.tts_event.clear()
+    with patch(
+        "embodied_agent.speech.client.client.httpx.AsyncClient.post",
+        side_effect=httpx.ConnectError("connect error"),
+    ):
+        await client.cancel_speak()
+    assert client.tts_event.is_set()
