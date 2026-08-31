@@ -46,24 +46,26 @@ def _isolate_dotenv_env(monkeypatch):
 
 
 def pytest_collection_modifyitems(config, items):
-    """webgl_gpu 串行组收集前排（issue #901）。
+    """render_gpu 串行组收集前排（issue #901）。
 
     原理：xdist loadgroup 模式下，同一 xdist_group 的条目整体派给首个取到该组的
-    worker 串行执行——把 webgl_gpu 组（真实 headless Edge 出图，~75s 单核长尾）
-    排到最前即 t≈0 起跑，GPU 串行链与 CPU 大部队重叠，总耗时 = max(CPU, GPU)
-    而非两者相加。单进程（无 xdist）下只改变执行顺序，对结果无害。
+    worker 串行执行——把 render_gpu 组（真 GPU 出图：WebGL headless Edge + OptiX，
+    ~75s 单核长尾）排到最前即 t≈0 起跑，GPU 串行链与 CPU 大部队重叠，总耗时 =
+    max(CPU, GPU) 而非两者相加。单进程（无 xdist）下只改变执行顺序，对结果无害。
 
-    只允许稳定排序把 webgl_gpu 条目前置：其余条目保持原相对顺序，不重排任何东西。
+    只允许稳定排序把 render_gpu 条目前置：其余条目保持原相对顺序，不重排任何东西。
+    （组名漂移修正：#926 起 WebGL/OptiX 统一 xdist_group("render_gpu")，本排序
+    曾长期匹配旧组名 webgl_gpu 而静默失效——marker 名 webgl_gpu 是另一概念，勿混）
     """
 
-    def _in_webgl_gpu_group(item):
+    def _in_render_gpu_group(item):
         marker = item.get_closest_marker("xdist_group")
         if marker is None:
             return False
         group = marker.args[0] if marker.args else marker.kwargs.get("group")
-        return group == "webgl_gpu"
+        return group == "render_gpu"
 
-    items[:] = sorted(items, key=_in_webgl_gpu_group, reverse=True)
+    items[:] = sorted(items, key=_in_render_gpu_group, reverse=True)
 
 
 @lru_cache(maxsize=1)

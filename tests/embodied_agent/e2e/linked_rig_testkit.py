@@ -15,7 +15,9 @@ RobotService/WaypointManager。任务级编排（AgentContext/MotionManager/fake
 
 运动墙钟经 time_scale 压缩、插值步频降为 step_hz（Windows 每步 wait_for ~5ms
 定时器开销，同 test_e2e_assembly 先例）；WebGL 出图（#752 渲染统一，headless Edge
-常驻实例）毫秒级，不再是墙钟大头；无浏览器/GPU 环境由消费方 skipif 门控（tests/AGENTS.md 登记）。
+常驻实例）稳态毫秒级，不再是墙钟大头——但冷启动（浏览器拉起 + 出图页就绪 +
+首帧全量纹理下发）本机实测 ~7s，rig 内恒先 capture.prepare() 预热付清（ADR 0025
+决策 3 生产同口径，#1014）；无浏览器/GPU 环境由消费方 skipif 门控（tests/AGENTS.md 登记）。
 """
 
 from __future__ import annotations
@@ -121,6 +123,10 @@ async def start_linked_rig(tmp_path: Path) -> LinkedRig:
     vision_server = create_vision_server(capture, image_dir, "127.0.0.1", 0)
     await arm_server.start()
     await vision_server.start()
+    # 预热（ADR 0025 决策 3；纪律与预算口径详见 tests/embodied_agent/e2e/AGENTS.md）：
+    # WebGL 冷启 ~7s > VmClient 5s 事务超时，不预热则首个 CAPTURE 必超时（#1014）。
+    # render_jpeg 阻塞等待浏览器，放线程池防阻塞事件循环（#752 同模式）
+    await asyncio.to_thread(capture.prepare)
 
     # 相机模型真值 fixture：default_world 法兰初始位姿（真机拍照位反推）为标定
     # 基准，锚定面 = 方块顶面；合成内部带 round-trip 自检并复位法兰到基准位姿

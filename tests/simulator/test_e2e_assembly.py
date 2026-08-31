@@ -29,12 +29,16 @@ pick_at → place_at → confirm_placed），不做任何检测/位姿合成算�
   公式由 vision L1 测试锁定，本测试只验证闭环入槽，不锁组装公式。
 
 保真度约束（#406 实测）：偏离光轴的方块侧面色带会破坏「实心正方形」约束，故拍照位
-一律让相机正对目标——源区逐块、目标区托盘（相机带默认安装偏移 dx=CAMERA_DX_DEFAULT，
-法兰 X 预偏 −dx，ADR 0018；法兰 z 取工作半径内 0.28m）。
+一律让相机正对目标——源区逐块、目标区托盘（相机安装偏移取生产真相源 simulator.yaml
+经 load_toolhead_mount 加载，#1144：法兰 X 预偏 −dx、Y 预偏 +dy 使光心正对目标，
+ADR 0018；法兰 z 取工作半径内 0.28m）。腕部光：装配闭环显式锁灯关——仿真渲染在
+生产默认灯开（#763「好识别默认场景」）下源区方块 OpenCV 漏检（#1171 二分实证），
+灯开口径待 #1171 修复后解锁；光照语义本身由 test_webgl_renderer 锁定。
 """
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -59,12 +63,12 @@ from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm.client import VmClient
 from robot_protocol.colors import to_zh
 from robot_protocol.pose import RobotPose
+from simulator.config.mount import load_toolhead_mount
 from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.world.entities import (
     BLOCK_EDGE,
-    CAMERA_DX_DEFAULT,
     PLATE_THICKNESS,
     SLOT_COLORS,
     BlockColor,
@@ -166,10 +170,13 @@ async def assembly_rig(tmp_path):
     WebGL 渲染（issue #752）：vision_server 注入 WebGLRenderer（headless Edge 出图，
     page_url 指向面板托管的出图页）；无浏览器/GPU 环境 skipif（模块级 pytestmark）。
     """
-    world = default_world(seed=_SEED)
-    world.toolhead.light_on = (
-        False  # 视觉检测链路锁装配闭环：关腕部光对齐历史出图口径（光照语义由 test_webgl_renderer 锁定）
-    )
+    # 生产几何（#1144）：mount 从 simulator.yaml 真相源加载（与 embodied-sim 生产
+    # 启动同链路），不用内置占位值——yaml 再改时本闭环自动跟随，几何漂移在此红
+    world = default_world(seed=_SEED, mount=load_toolhead_mount())
+    # 腕部光显式关闭（#1147 处置结论）：仿真渲染在灯开（生产默认，#763）下源区
+    # 方块 OpenCV 漏检（#1171 二分实证：灯开红灯关绿，与 mount 几何正交）——闭环
+    # 锁灯关口径直到 #1171 修复；显式引用替代原先模糊的「历史出图口径」注释
+    world.toolhead.light_on = False
     panel_url, panel_task, panel_server = await start_panel_server(world)
     capture = make_capture_service(world, renderer=WebGLRenderer(page_url=lambda: panel_url + "/capture.html"))
     image_dir = tmp_path / "images"
@@ -179,6 +186,10 @@ async def assembly_rig(tmp_path):
     vision_server = create_vision_server(capture, image_dir, "127.0.0.1", 0)
     await robot_server.start()
     await vision_server.start()
+    # 预热（ADR 0025 决策 3；纪律与预算口径详见 tests/embodied_agent/e2e/AGENTS.md，
+    # #1014 同模式）：WebGL 冷启 ~7s > VmClient 5s 事务超时；render_jpeg 阻塞等待
+    # 浏览器，放线程池防阻塞事件循环（#752 同模式）
+    await asyncio.to_thread(capture.prepare)
 
     robot_client = RobotClient("127.0.0.1", robot_server.port, timeout=10.0)
     assert await robot_client.establish()
@@ -230,13 +241,16 @@ async def assembly_rig(tmp_path):
     await vision_server.close()
 
 
-async def _move_and_observe(robot: RobotService, x: float, y: float) -> RobotPose:
-    """直线移动到观察位（相机正对目标，z=0.4），返回实测法兰位姿（供视觉解算与位姿校验）。
+async def _move_and_observe(robot: RobotService, world, x: float, y: float) -> RobotPose:
+    """直线移动到观察位（相机正对目标，z=0.28），返回实测法兰位姿（供视觉解算与位姿校验）。
 
-    相机带默认安装偏移：法兰 X 预偏 −CAMERA_DX_DEFAULT 使光心正对目标，
-    避免偏轴侧面色带破坏「实心正方形」约束（与标定位同一口径）。
+    相机安装偏移从世界工具头读取（生产 yaml mount 注入，#1144）：法兰 X 预偏
+    −dx、Y 预偏 +dy 使光心正对目标（法兰朝下姿态 = 绕 X 转 180°，安装偏移局部
+    Y 映射基系 −Y，docs/design/coordinate-system.md §1），避偏轴侧面色带破坏
+    「实心正方形」约束（与标定位同一口径）。
     """
-    await robot.move_line_to(_down_pose(x - CAMERA_DX_DEFAULT, y, _CAPTURE_Z))
+    toolhead = world.toolhead
+    await robot.move_line_to(_down_pose(x - toolhead.camera_dx, y + toolhead.camera_dy, _CAPTURE_Z))
     return await robot.get_pose()
 
 
@@ -264,7 +278,7 @@ async def test_assembly_six_blocks_into_matching_slots(assembly_rig):
         color_zh = to_zh(block_color.value)
 
         # 1) 目标区：定位托盘槽（移到托盘正上方再拍，槽底存档平面解算）
-        tray_pose = await _move_and_observe(robot, tray_obs_x, tray_obs_y)
+        tray_pose = await _move_and_observe(robot, world, tray_obs_x, tray_obs_y)
         tray = await vision.find_tray(color_zh, tray_pose, waypoint=TARGET_AREA_OBS)
         assert tray is not None, f"{color_zh} 托盘槽未检出"
         assert tray.color == color_zh
@@ -274,7 +288,7 @@ async def test_assembly_six_blocks_into_matching_slots(assembly_rig):
 
         # 2) 源区：定位方块（移到该方块正上方再拍，避侧面色带破坏正方形约束）
         block_x, block_y = _block_base_xy(world, block_color)
-        block_pose = await _move_and_observe(robot, block_x, block_y)
+        block_pose = await _move_and_observe(robot, world, block_x, block_y)
         block = await vision.find_block(color_zh, block_pose, waypoint=SOURCE_AREA_OBS)
         assert block is not None, f"{color_zh} 方块未检出"
         assert block.color == color_zh
@@ -291,7 +305,7 @@ async def test_assembly_six_blocks_into_matching_slots(assembly_rig):
         assert await robot.place_at(place_target, tray_key=f"T_{block_color.value}")
 
         # 5) 复测：移到该槽正上方（避侧面色带），验证块落预期槽位（OpenCV 后端走落槽测量）
-        confirm_pose = await _move_and_observe(robot, tray.x, tray.y)
+        confirm_pose = await _move_and_observe(robot, world, tray.x, tray.y)
         placed = await vision.confirm_placed(
             color_zh,
             confirm_pose,
@@ -317,25 +331,27 @@ async def test_task_card_capture_non_empty(tmp_path):
 
     capture 页每次渲染前刷新任务卡贴图（同源面板 API /api/cards/{slot}/image），
     上传图片后下一次 CAPTURE 即拍到自定义卡图（WebGL 渲染，issue #752）。"""
-    world = default_world(seed=_SEED)
-    world.toolhead.light_on = (
-        False  # 视觉检测链路锁装配闭环：关腕部光对齐历史出图口径（光照语义由 test_webgl_renderer 锁定）
-    )
+    # 生产几何（#1144，与 assembly_rig 同口径）；腕部光保持默认灯开——本用例
+    # 只断言画面变化不跑检测，顺带给出图链保留一档灯开渲染覆盖
+    world = default_world(seed=_SEED, mount=load_toolhead_mount())
     panel_url, panel_task, panel_server = await start_panel_server(world)
     capture = make_capture_service(world, renderer=WebGLRenderer(page_url=lambda: panel_url + "/capture.html"))
     image_dir = tmp_path / "images"
     try:
+        # 预热：首个 CAPTURE 不吃冷启动（ADR 0025 决策 3，#1014 同模式）
+        await asyncio.to_thread(capture.prepare)
         async with create_vision_server(capture, image_dir, "127.0.0.1", 0) as server:
             client = VmClient("127.0.0.1", server.port, timeout=5.0, image_dir=str(image_dir))
             # 占位卡基线
             base = cv2.imread(await client.capture_task_card())
 
-            # cv2 现场生成任务卡小图（亮橙底 + 黑边框），写入卡位 1
+            # cv2 现场生成任务卡小图（亮橙底 + 黑边框），写入卡位 1——走生产唯一
+            # 写口 set_card_image（#1146：与面板上传链路同口径，不裸写属性绕锁）
             card = np.full((180, 240, 3), (0, 200, 255), dtype=np.uint8)
             cv2.rectangle(card, (10, 10), (230, 170), (0, 0, 0), 3)
             ok, buffer = cv2.imencode(".jpg", card)
             assert ok
-            world.task_cards[0].image = bytes(buffer)
+            world.set_card_image(1, bytes(buffer))
 
             custom = cv2.imread(await client.capture_task_card())
             assert base is not None and base.shape == (2048, 3072, 3)
