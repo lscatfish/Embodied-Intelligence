@@ -3,17 +3,30 @@
 
 from __future__ import annotations
 
-import asyncio
-import tempfile
-import time
-from collections.abc import Callable
-from functools import lru_cache
-from pathlib import Path
+import os
 
-import pytest
-from filelock import FileLock
+# OpenBLAS 线程池预留钳制（issue #1183）：numpy 的 scipy-openblas 与 scipy 自带
+# 的 OpenBLAS 各按 MAX_THREADS=24 在 import 期 VirtualAlloc 预留线程缓冲池——
+# 单进程 import numpy/scipy/cv2/mujoco 实测 commit 1577MB（RSS 仅 ~130MB，纯
+# 预留不占物理内存）；每个 xdist worker 全量收集都会重复一遍，8 worker ≈ 12G
+# commit 纯浪费（#1180 时代全量峰值增量 +12G 的真正大头）。设 1 后同链路
+# commit 91MB。必须先于一切 numpy/scipy import 执行：本文件是 pytest 最先加载
+# 的用户代码，放在 import 块前面（后续 import 因此带 noqa: E402），对将来新增
+# 的 import 同样成立；xdist worker 继承控制器环境。测试矩阵均小，BLAS 单线程
+# 无感，顺带消除 8 worker × 24 BLAS 线程超卖抖动；只影响测试进程，不碰生产代码
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
-from embodied_agent.config import AppConfig
+import asyncio  # noqa: E402
+import tempfile  # noqa: E402
+import time  # noqa: E402
+from collections.abc import Callable  # noqa: E402
+from functools import lru_cache  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import pytest  # noqa: E402
+from filelock import FileLock  # noqa: E402
+
+from embodied_agent.config import AppConfig  # noqa: E402
 
 # pydantic-settings 按字段名大写匹配环境变量，从 AppConfig 字段派生隔离清单，
 # 新增配置字段自动纳入，不再维护手写清单
