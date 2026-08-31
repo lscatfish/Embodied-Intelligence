@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板工具头安装参数路由（issue #868）：工具头安装参数（4 端点）。
 
-自 `web/app.py` 单工厂纯搬迁（#868）：`_current_mount`/`_mount_dict` 由嵌套闭包 →
-模块级函数，`executor`/`world`/`yaw_animator` 闭包变量 → `ctx.` 前缀机械改写。
+自 `web/app.py` 单工厂纯搬迁（#868）：`_mount_dict` 由嵌套闭包 → 模块级函数，
+`executor`/`world`/`yaw_animator` 闭包变量 → `ctx.` 前缀机械改写。
 `save_toolhead_mount`/`load_toolhead_mount` 经 `web.app` 模块属性在调用时解析（测试
 monkeypatch 目标，见 tests/simulator/test_panel_mount.py）。handler 内部逻辑一字不改
-（HTTP 面零变化）。
+（HTTP 面零变化）。运行态参数读取经 `SimWorld.current_mount()`（世界层唯一映射，
+#1165 自本模块 `_current_mount` 下沉）。
 """
 
 from __future__ import annotations
@@ -21,7 +22,6 @@ from simulator.config.mount import ToolheadMount
 
 if TYPE_CHECKING:
     from simulator.web.app import PanelContext
-    from simulator.world.world import SimWorld
 
 # 工具头安装参数字段映射（issue #469）：POST 请求体键 → ToolheadMount 字段名
 # （camera/suction 两节；值与 simulator.yaml / ADR 0018 同构）
@@ -73,28 +73,6 @@ class _MountRequest(BaseModel):
     suction: _SuctionParams | None = None
 
 
-def _current_mount(world: SimWorld) -> ToolheadMount:
-    """当前运行态工具头安装参数（相机字段直写 + 吸盘弹簧参数 → ToolheadMount，issue #469）。
-
-    面板调参的权威读取：保存写回 / reload 重置 / GET 回显 / 部分调参合并都用它，
-    全仓库唯一一处「ToolHead + SuctionSpring → ToolheadMount」映射。
-    """
-    toolhead = world.toolhead
-    spring = toolhead.spring
-    return ToolheadMount(
-        camera_dx=toolhead.camera_dx,
-        camera_dy=toolhead.camera_dy,
-        camera_dz=toolhead.camera_dz,
-        camera_rx=toolhead.camera_rx,
-        camera_ry=toolhead.camera_ry,
-        camera_rz=toolhead.camera_rz,
-        suction_mount_drop=spring.mount_drop,
-        suction_tilt_sx=spring.tilt_sx,
-        suction_tilt_sy=spring.tilt_sy,
-        suction_rest_length=spring.rest_length,
-    )
-
-
 def _mount_dict(mount: ToolheadMount) -> dict:
     """ToolheadMount → REST 载荷（camera/suction 两节，与 POST /api/toolhead/mount 请求同构）。"""
     return {
@@ -126,7 +104,7 @@ def register_mount_routes(router: APIRouter, ctx: PanelContext) -> None:
         几何派生（mount/axis/rest_length），原始倾角 tilt_sx/tilt_sy 不在此列，滑块
         初始化与调参后回读经本端点取原始十参数（唯一源 = 当前运行态）。
         """
-        return _mount_dict(_current_mount(ctx.world))
+        return _mount_dict(ctx.world.current_mount())
 
     @router.post("/api/toolhead/mount")
     async def adjust_mount(body: _MountRequest) -> dict:
@@ -143,7 +121,7 @@ def register_mount_routes(router: APIRouter, ctx: PanelContext) -> None:
         if body.camera is None and body.suction is None:
             raise HTTPException(status_code=400, detail="请求体为空：至少提供 camera 或 suction 一节")
         # 合并请求更新到当前运行态参数（frozen dataclass 用 dataclasses.replace 重建）
-        merged = _current_mount(ctx.world)
+        merged = ctx.world.current_mount()
         if body.camera is not None:
             for key, attr in _CAMERA_FIELD_ATTRS:
                 value = getattr(body.camera, key)
@@ -178,7 +156,7 @@ def register_mount_routes(router: APIRouter, ctx: PanelContext) -> None:
         注释/格式/未知节）。只持久化、不改变运行态——调参只改运行态不自动落盘，
         显式保存才写回（issue #469 定案）。
         """
-        _app.save_toolhead_mount(_current_mount(ctx.world))
+        _app.save_toolhead_mount(ctx.world.current_mount())
         return ctx.view()
 
     @router.post("/api/toolhead/mount/reload")

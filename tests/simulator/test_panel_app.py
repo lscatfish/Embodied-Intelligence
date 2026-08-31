@@ -19,7 +19,6 @@ from simulator.config.mount import ToolheadMount
 from simulator.web.app import STATIC_DIR, create_panel_app
 from simulator.world.entities import BlockColor, BlockState
 from simulator.world.layout import TRAY_DEFAULT_X, TRAY_DEFAULT_Y, default_world
-from simulator.world.spring import SUCTION_REST_LENGTH
 
 
 @pytest.fixture
@@ -273,23 +272,28 @@ def test_reset_restores_default_layout_in_place(rig) -> None:
     assert world.tray.y == pytest.approx(TRAY_DEFAULT_Y)
 
 
-def test_reset_restores_default_mount_params(rig) -> None:
-    """reset 走重物化：安装参数一并还原（issue #485 吞并 D，消解「reset 不还原参数」bug）。
+def test_reset_keeps_current_mount_params(rig) -> None:
+    """reset 不吞运行态调参：布局回默认、安装参数保持 reset 前值（#1165）。
 
-    先经重物化改吸盘安装参数（引擎场景随新参数重建），reset 后布局回默认 + 安装
-    参数还原为内置默认——与 fresh default_world() 逐位一致。
+    #485 吞并 D 的「reset 安装参数一并还原」在此修正为「保持当前」：还原目标
+    不再是本会话从未用过的内置占位（会把相机几何静默改写出图漂移），而是当前
+    运行态（启动 yaml 几何/面板调参不被 reset 改写）。先经重物化改吸盘安装参数
+    （引擎场景随新参数重建），POST /api/reset 后与 default_world(mount=同参数)
+    构造态逐位一致。
     """
     world, client = rig
-    world.rematerialize(mount=ToolheadMount(suction_rest_length=0.05, suction_mount_drop=0.01))
+    mount = ToolheadMount(suction_rest_length=0.05, suction_mount_drop=0.01)
+    world.rematerialize(mount=mount)
     assert world.toolhead.spring.rest_length == 0.05
 
     response = client.post("/api/reset")
     assert response.status_code == 200
 
-    fresh = default_world()
+    fresh = default_world(mount=mount)
     assert world.snapshot() == fresh.snapshot()
-    assert world.toolhead.spring.rest_length == fresh.toolhead.spring.rest_length == SUCTION_REST_LENGTH
-    assert world.toolhead.spring.mount_drop == fresh.toolhead.spring.mount_drop == 0.0
+    # 安装参数保持调参值（不再回退内置占位 SUCTION_REST_LENGTH/0.0）
+    assert world.toolhead.spring.rest_length == 0.05
+    assert world.toolhead.spring.mount_drop == 0.01
 
 
 # ---------- 静态文件 ----------

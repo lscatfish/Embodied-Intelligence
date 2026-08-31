@@ -25,8 +25,8 @@ panel_view() 提供——引擎 3D 位姿（z/四元数，含翻倒）与几何�
 重物化（rematerialize，issue #485）：工具头安装参数（编译期烘焙进引擎 slide 关节）
 运行时调节的唯一通道——带着现有世界状态整体重建引擎场景（读全 3D 位姿 → 新参数
 重建 → 写回 → 持有中方块重焊 → 沉降），调参不得改变除工具头几何外的世界状态；
-裁判 reset 复用此路径（reset_to_default，从 default_world() 状态重物化，安装参数
-一并还原）。
+裁判 reset 复用此路径（reset_to_default，从 default_world() 状态重物化；mount
+缺省保持当前安装参数，不回退内置占位，#1165）。
 
 布局存档应用（issue #507）：`apply_layout` 把 LayoutData（静止世界快照，由
 store/layout_store 序列化层产出）纯数据应用到实体并镜像引擎——翻倒方块基系 3D 位姿
@@ -521,7 +521,32 @@ class SimWorld:
                 self._sync_block_to_engine(block)
             self._sync_fence_to_engine()
 
-    # ---------- [2] 重物化（issue #485：工具头安装参数运行时重建引擎场景） ----------
+    # ---------- [2] 工具头安装参数运行时操作（issue #485：重物化；#1165：运行态读取） ----------
+
+    def current_mount(self) -> ToolheadMount:
+        """当前运行态工具头安装参数（ToolHead 相机六参数 + SuctionSpring 吸盘四参数
+        → ToolheadMount，#1165 自 web/routes/mount.py 下沉，全仓唯一映射）。
+
+        面板调参回显/保存写回/部分调参合并与 reset 的「保持当前安装参数」共用本
+        读取。无锁（字段级读取，与 web 面板 GET 同步语义；reset 在 _state_lock
+        持锁内调用，本方法不可再抢该锁）。ToolheadMount 延迟导入同 layout.py
+        （config.mount ⟲ world 包环，issue #527）。
+        """
+        from simulator.config.mount import ToolheadMount
+
+        spring = self.toolhead.spring
+        return ToolheadMount(
+            camera_dx=self.toolhead.camera_dx,
+            camera_dy=self.toolhead.camera_dy,
+            camera_dz=self.toolhead.camera_dz,
+            camera_rx=self.toolhead.camera_rx,
+            camera_ry=self.toolhead.camera_ry,
+            camera_rz=self.toolhead.camera_rz,
+            suction_mount_drop=spring.mount_drop,
+            suction_tilt_sx=spring.tilt_sx,
+            suction_tilt_sy=spring.tilt_sy,
+            suction_rest_length=spring.rest_length,
+        )
 
     def rematerialize(
         self, mount: ToolheadMount | None = None, *, settle_steps: int = REMATERIALIZE_SETTLE_STEPS
@@ -593,19 +618,22 @@ class SimWorld:
 
     def reset_to_default(self, mount: ToolheadMount | None = None) -> None:
         """就地重置为默认布局（裁判 reset，issue #485 吞并 D）：从 fresh default_world()
-        状态重物化——把默认布局与默认安装参数应用到现有实体，再整体重建引擎场景。
+        状态重物化——把默认布局应用到现有实体，再整体重建引擎场景。
 
         世界对象身份不变（web app 引用注入语义不变，不替换任何实体对象）：实体仍由
         调用方持有引用，仅字段回到默认；引擎场景经 `rematerialize` 重建（复用重物化
-        路径），安装参数一并还原（消解 #469 后「reset 不还原参数」的预备 bug）。
-        mount 缺省取内置默认（ToolheadMount()，与 `default_world()` 同源，保持 reset
-        后确定性语义不变）；传给 `default_world(mount)` 生成默认态。
+        路径）。mount 缺省 = 保持当前安装参数（`current_mount()`，与 rematerialize
+        的 None 同参语义一致，#1165）：reset 只清布局/灯态/持有/泵，不改变工具头
+        安装几何——启动加载的 yaml 几何 reset 后保持，不回退到本会话从未用过的
+        内置占位；显式传 mount 则整组还原到指定安装参数。
         """
         # 延迟导入：layout 模块级依赖本模块（default_world 构造 SimWorld），故本模块
         # 反向引用 layout 须在方法内延迟导入，避免模块级双向环（issue #527）。
         from simulator.world.layout import default_world
 
         with self._state_lock:
+            if mount is None:
+                mount = self.current_mount()
             fresh = default_world(mount=mount)
             # 泵态/持有的读-改-写收进 _suction_lock（与后台 ticker 并发；锁序
             # _suction_lock → PhysicsWorld 内部锁不变，unweld 为引擎短操作留锁内）：
@@ -648,8 +676,8 @@ class SimWorld:
                 card.image = source.image
             # 把默认布局整体镜像到旧引擎（引擎 = 位姿权威），再重物化：rematerialize 从
             # 引擎读回默认布局 3D 位姿并重建场景。法兰回默认悬停位、吸盘压缩量归零（fresh
-            # 初始态）；settle_steps=0 使重建后与 default_world() 构造态逐位一致（既有
-            # reset 精确等值测试依赖此语义）。
+            # 初始态）；settle_steps=0 使重建后与 default_world(mount) 构造态逐位一致
+            # （既有 reset 精确等值测试依赖此语义）。
             self.sync_entities_to_engine()
             self.physics.set_mocap(FLANGE_BODY, self.toolhead.flange)
             self.physics.set_spring_compression(SUCTION_BODY, 0.0)
