@@ -10,12 +10,11 @@ SimWorld.apply_layout 的持有拒绝（世界层）一并覆盖。
 
 from __future__ import annotations
 
-import math
-
 import pytest
 import yaml
+from sim_world_testkit import _tip_block_side
 
-from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
+from robot_protocol.pose import rotate_vector
 from simulator.store.layout_store import LAST_FILE, LayoutStore
 from simulator.world.entities import BlockColor, BlockState
 from simulator.world.errors import SimulatorError
@@ -23,18 +22,6 @@ from simulator.world.layout import default_world
 
 # 假 PNG 图片字节（魔数 + 载荷）：save 应原样落盘、load 原样读回（无损 round-trip）
 _FAKE_PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(32))
-
-
-def _tip_block_side(world, block) -> None:
-    """把方块在台面放倒（绕 X 转 90° 侧躺）并沉降到静止。"""
-    pose = world.block_pose(block)
-    half = block.edge / 2.0
-    q = rpy_to_quaternion(math.pi / 2, 0.0, 0.0)
-    world.physics.set_pose(
-        world.block_body(block),
-        RobotPose(x=pose.x, y=pose.y, z=half, qw=q[0], qx=q[1], qy=q[2], qz=q[3]),
-    )
-    world.step(2000)
 
 
 # ---------- round-trip：完整布局逐字段还原 ----------

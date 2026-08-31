@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 
 import pytest
+from sim_world_testkit import _grip_block, _tip_block_side
 
 from robot_protocol.pose import (
     RobotPose,
@@ -24,40 +25,6 @@ from simulator.world.entities import BlockColor, BlockState
 from simulator.world.errors import SimulatorError
 from simulator.world.layout import default_world
 from simulator.world.world import PLATE_BODY, TABLE_HALF_EXTENT, TABLE_SURFACE_Z, clamp_point_to_fence
-
-# 抓取时法兰高度：台面 z=0 + 方块边长 0.03 = 方块顶面；flange_z=0.07 时压缩量 0.02 ≥ 密封量
-GRIP_Z = 0.07
-
-
-def _down_pose(x: float, y: float, z: float, yaw: float = 0.0) -> RobotPose:
-    qw, qx, qy, qz = rpy_to_quaternion(math.pi, 0.0, yaw)
-    return RobotPose(x=x, y=y, z=z, qw=qw, qx=qx, qy=qy, qz=qz)
-
-
-def _descend_to(world, x: float, y: float, z: float) -> None:
-    """真实机器人抓放下压流程：先平移到 (x,y) 悬停再垂直下降到 z（与 test_world_model 同口径）。"""
-    world.move_flange(_down_pose(x, y, 0.2))
-    world.move_flange(_down_pose(x, y, z))
-
-
-def _grip_block(world, block) -> None:
-    """把法兰移到方块正上方并吸取（前置成功断言）。"""
-    bx, by = world.table_to_base(block.x, block.y)
-    _descend_to(world, bx, by, GRIP_Z)
-    assert world.grip() is block
-
-
-def _tip_block_side(world, block) -> None:
-    """把方块在台面放倒（绕 X 转 90° 侧躺）并沉降（立方体侧躺中心高 = 半边长）。"""
-    pose = world.block_pose(block)
-    half = block.edge / 2.0
-    q = rpy_to_quaternion(math.pi / 2, 0.0, 0.0)
-    world.physics.set_pose(
-        world.block_body(block),
-        RobotPose(x=pose.x, y=pose.y, z=half, qw=q[0], qx=q[1], qy=q[2], qz=q[3]),
-    )
-    world.step(2000)
-
 
 # ---------- 隐形围栏（issue #503：工作台边缘恒启用物理边界） ----------
 

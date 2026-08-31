@@ -20,28 +20,16 @@ import math
 
 import pytest
 import pytest_asyncio
+from sim_world_testkit import GRIP_Z, HOVER_Z, _down_pose
 
 from embodied_agent.robot.client import RobotClient, RobotCommandError
-from robot_protocol.pose import RobotPose
 from robot_protocol.speed import SpeedGear
 from simulator.config.mount import CollisionLimits
 from simulator.net.robot_server import create_robot_server
 from simulator.world.entities import BlockColor, BlockState
 from simulator.world.layout import default_world
-from simulator.world.spring import SUCTION_MAX_COMPRESSION
+from simulator.world.spring import FLANGE_DOWN_QUATERNION, SUCTION_MAX_COMPRESSION
 from simulator.world.world import SUCTION_BODY
-
-# 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
-_DOWN_QUATERNION = (0.0, 1.0, 0.0, 0.0)
-# 抓取法兰高度：台面 z=0 + 方块边长 0.03 = 方块顶面 0.03；flange_z=0.07 时压缩量 0.02 ≥ 密封量
-_GRIP_Z = 0.07
-_HOVER_Z = 0.12
-
-
-def _down_pose(x: float, y: float, z: float) -> RobotPose:
-    return RobotPose(
-        x=x, y=y, z=z, qw=_DOWN_QUATERNION[0], qx=_DOWN_QUATERNION[1], qy=_DOWN_QUATERNION[2], qz=_DOWN_QUATERNION[3]
-    )
 
 
 @pytest_asyncio.fixture
@@ -77,7 +65,7 @@ async def test_getpose_returns_default_flange_pose(rig):
     assert pose.x == pytest.approx(flange.x, abs=1e-9)
     assert pose.y == pytest.approx(flange.y, abs=1e-9)
     assert pose.z == pytest.approx(flange.z, abs=1e-9)
-    assert (pose.qw, pose.qx, pose.qy, pose.qz) == pytest.approx(_DOWN_QUATERNION)
+    assert (pose.qw, pose.qx, pose.qy, pose.qz) == pytest.approx(FLANGE_DOWN_QUATERNION)
 
 
 @pytest.mark.asyncio
@@ -105,7 +93,7 @@ async def test_movej_arrives_at_target_pose(rig):
     assert await client.movej(target, SpeedGear.FAST)
     pose = await client.get_pose()
     assert (pose.x, pose.y, pose.z) == pytest.approx((target.x, target.y, target.z), abs=1e-9)
-    assert (pose.qw, pose.qx, pose.qy, pose.qz) == pytest.approx(_DOWN_QUATERNION)
+    assert (pose.qw, pose.qx, pose.qy, pose.qz) == pytest.approx(FLANGE_DOWN_QUATERNION)
     flange = world.toolhead.flange
     assert (flange.x, flange.y, flange.z) == pytest.approx((target.x, target.y, target.z), abs=1e-9)
 
@@ -153,26 +141,26 @@ async def test_grip_carry_release_into_slot(rig):
     sx_base, sy_base = world.table_to_base(sx, sy)
 
     # 抓取：hover → 下降 → 吸 → 抬升（GRIP 幂等：已持有再吸仍 OK）
-    assert await client.movel(_down_pose(bx, by, _HOVER_Z))
-    assert await client.descend(_HOVER_Z - _GRIP_Z)
+    assert await client.movel(_down_pose(bx, by, HOVER_Z))
+    assert await client.descend(HOVER_Z - GRIP_Z)
     assert await client.grip()
     assert world.toolhead.holding is red
     assert await client.grip()  # 幂等
-    assert await client.ascend(_HOVER_Z - _GRIP_Z)
+    assert await client.ascend(HOVER_Z - GRIP_Z)
 
     # 搬运：方块随法兰走（05 票：weld 约束由引擎承担，无手工簿记）
-    assert await client.movel(_down_pose(sx_base, sy_base, _HOVER_Z))
+    assert await client.movel(_down_pose(sx_base, sy_base, HOVER_Z))
     # 引擎 weld 跟随 + 亚毫米级沉降噪声：1e-4 容差（旧解析模型 1e-9 已不适用）
     assert (red.x, red.y) == pytest.approx((sx, sy), abs=1e-4)
 
     # 放置：下降 → 释放 → 抬升；落槽判定正确（含 ±0.0005m 微扰仍在槽口半宽 0.02 内）
-    assert await client.descend(_HOVER_Z - _GRIP_Z)
+    assert await client.descend(HOVER_Z - GRIP_Z)
     assert await client.release()
     assert world.toolhead.holding is None
     assert red.state is BlockState.IN_SLOT
     assert world.tray.slot_at(red.x, red.y) is BlockColor.RED
     assert abs(red.x - sx) <= 0.001 and abs(red.y - sy) <= 0.001
-    assert await client.ascend(_HOVER_Z - _GRIP_Z)
+    assert await client.ascend(HOVER_Z - GRIP_Z)
 
 
 @pytest.mark.asyncio
@@ -234,11 +222,11 @@ async def test_descend_onto_block_top_is_exempt_and_grip_ok(rig):
     world, _, client = rig
     red = next(b for b in world.blocks if b.color is BlockColor.RED)
     bx, by = world.table_to_base(red.x, red.y)
-    assert await client.movel(_down_pose(bx, by, _HOVER_Z))
-    assert await client.descend(_HOVER_Z - _GRIP_Z)  # 0.12 → 0.07
+    assert await client.movel(_down_pose(bx, by, HOVER_Z))
+    assert await client.descend(HOVER_Z - GRIP_Z)  # 0.12 → 0.07
     # 未提前截停：法兰精确到位（钳制若误伤会回退到 hover 高度）
     pose = await client.get_pose()
-    assert pose.z == pytest.approx(_GRIP_Z, abs=1e-9)
+    assert pose.z == pytest.approx(GRIP_Z, abs=1e-9)
     # 吸嘴尖被方块顶面顶住：引擎弹簧压缩量 ≈0.02（行程内由弹簧吸收；压缩量不再是
     # 吸附门槛，判据改接触口径——issue #508）
     compression = world.physics.get_spring_compression(SUCTION_BODY)
@@ -286,11 +274,11 @@ async def test_carry_into_plate_clamps_then_release_rests_on_plate(rig):
     hover_x = plate_left - 0.05
     target_x = plate_left + 0.08  # 板区深处（无碰撞时方块会悬在板区中央）
     # 抓取 + 抬升
-    assert await client.movel(_down_pose(bx, by, _HOVER_Z))
-    assert await client.descend(_HOVER_Z - _GRIP_Z)
+    assert await client.movel(_down_pose(bx, by, HOVER_Z))
+    assert await client.descend(HOVER_Z - GRIP_Z)
     assert await client.grip()
     assert world.toolhead.holding is red
-    assert await client.ascend(_HOVER_Z - _GRIP_Z)
+    assert await client.ascend(HOVER_Z - GRIP_Z)
     # 高空绕开源区方块到板外台面上方，再降到低高度（块底略高于台面、低于板面）
     assert await client.movel(_down_pose(hover_x, by, 0.3))
     assert await client.movel(_down_pose(hover_x, by, 0.091))
@@ -303,7 +291,7 @@ async def test_carry_into_plate_clamps_then_release_rests_on_plate(rig):
     assert world.block_pose(red).x <= plate_left + 0.03
     # 抬升 → 垂直放置到板面上方（块底触板豁免）→ RELEASE 停在板面
     assert await client.movel(_down_pose(target_x, by, 0.3))
-    assert await client.movel(_down_pose(target_x, by, _GRIP_Z))
+    assert await client.movel(_down_pose(target_x, by, GRIP_Z))
     assert await client.release()
     assert world.toolhead.holding is None
     world.refresh_block(red)

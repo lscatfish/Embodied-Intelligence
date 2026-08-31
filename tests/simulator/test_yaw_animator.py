@@ -15,27 +15,11 @@ import math
 import time
 
 import pytest
+from sim_world_testkit import _grip_block
 
-from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from simulator.web.yaw_animator import YawAnimator
 from simulator.world.entities import BlockColor, BlockState
 from simulator.world.layout import default_world
-
-# 抓取时法兰高度（与 test_world_ops / test_panel_ux 同口径）
-GRIP_Z = 0.07
-
-
-def _down_pose(x: float, y: float, z: float, yaw: float = 0.0) -> RobotPose:
-    qw, qx, qy, qz = rpy_to_quaternion(math.pi, 0.0, yaw)
-    return RobotPose(x=x, y=y, z=z, qw=qw, qx=qx, qy=qy, qz=qz)
-
-
-def _grip_block(world, block) -> None:
-    """把法兰移到方块正上方并吸取（前置成功断言）。"""
-    bx, by = world.table_to_base(block.x, block.y)
-    world.move_flange(_down_pose(bx, by, 0.2))
-    world.move_flange(_down_pose(bx, by, GRIP_Z))
-    assert world.grip() is block
 
 
 def _fast_animator(world, **overrides) -> YawAnimator:

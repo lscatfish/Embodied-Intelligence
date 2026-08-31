@@ -45,6 +45,7 @@ import pytest_asyncio
 from camera_ground_truth_testkit import synthesize_ground_truth_model
 from render_testkit import make_capture_service, start_panel_server, stop_panel_server, webgl_available
 from sim_testkit_data import SOURCE_AREA_OBS, TARGET_AREA_OBS
+from sim_world_testkit import _down_pose
 
 from embodied_agent.camera.model import GlobalCameraModel
 from embodied_agent.camera.store import CameraModelStore, PlaneArchives
@@ -89,8 +90,6 @@ pytestmark = [
     pytest.mark.webgl_gpu,  # GPU 串行组标记（#902）：解锁 `-m "not webgl_gpu"` 快速通道
 ]
 
-# 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
-_DOWN = (0.0, 1.0, 0.0, 0.0)
 # 固定种子：布局/渲染噪声可复现（world 微扰流与 renderer 噪声各用独立随机源）
 _SEED = 42
 # 时间加速因子：运动墙钟除以它，保证单测 <5s
@@ -122,10 +121,6 @@ _CALIB_XY = (0.30, 0.0)
 
 # 装配中间解算与 ground truth 的容差（米）：参考 #406 的 <5mm 量级
 _POS_TOLERANCE_M = 0.005
-
-
-def _down_pose(x: float, y: float, z: float) -> RobotPose:
-    return RobotPose(x=x, y=y, z=z, qw=_DOWN[0], qx=_DOWN[1], qy=_DOWN[2], qz=_DOWN[3])
 
 
 def _block_base_xy(world, color: BlockColor) -> tuple[float, float]:

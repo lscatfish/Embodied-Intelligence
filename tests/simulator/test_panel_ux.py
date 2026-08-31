@@ -14,25 +14,13 @@ import math
 import pytest
 from fastapi.testclient import TestClient
 from render_testkit import make_capture_service
+from sim_world_testkit import GRIP_Z, _descend_to, _down_pose, _tip_block_side
 
-from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
+from robot_protocol.pose import rotate_vector
 from simulator.web.app import create_panel_app
 from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y, BlockColor, BlockState
 from simulator.world.layout import default_world
 from simulator.world.world import TABLE_HALF_EXTENT
-
-# 抓取时法兰高度（与 test_world_model 同口径）
-GRIP_Z = 0.07
-
-
-def _down_pose(x: float, y: float, z: float, yaw: float = 0.0) -> RobotPose:
-    qw, qx, qy, qz = rpy_to_quaternion(math.pi, 0.0, yaw)
-    return RobotPose(x=x, y=y, z=z, qw=qw, qx=qx, qy=qy, qz=qz)
-
-
-def _descend_to(world, x: float, y: float, z: float) -> None:
-    world.move_flange(_down_pose(x, y, 0.2))
-    world.move_flange(_down_pose(x, y, z))
 
 
 @pytest.fixture
@@ -40,18 +28,6 @@ def rig():
     world = default_world(seed=42)
     app = create_panel_app(world, make_capture_service(world))
     return world, TestClient(app)
-
-
-def _tip_block_side(world, block) -> None:
-    """把方块在台面放倒（绕 X 转 90° 侧躺）并沉降。"""
-    pose = world.block_pose(block)
-    half = block.edge / 2.0
-    q = rpy_to_quaternion(math.pi / 2, 0.0, 0.0)
-    world.physics.set_pose(
-        world.block_body(block),
-        RobotPose(x=pose.x, y=pose.y, z=half, qw=q[0], qx=q[1], qy=q[2], qz=q[3]),
-    )
-    world.step(2000)
 
 
 # ---------- 吸盘按钮（与 TCP GRIP/RELEASE 同一底层实现） ----------
