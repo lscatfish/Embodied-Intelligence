@@ -5,6 +5,7 @@ import json
 import math
 
 import pytest
+from sim_world_testkit import GRIP_Z, _descend_to, _down_pose, _grip_block
 
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
 from simulator.config.mount import ToolheadMount
@@ -29,14 +30,6 @@ from simulator.world.world import (
     WORK_RADIUS,
 )
 
-# 抓取时法兰高度：台面 z=0 + 方块边长 0.03 = 方块顶面；flange_z=0.07 时压缩量 = 0.03-(0.07-0.06) = 0.02 ≥ 密封量
-GRIP_Z = 0.07
-
-
-def _down_pose(x: float, y: float, z: float, yaw: float = 0.0) -> RobotPose:
-    qw, qx, qy, qz = rpy_to_quaternion(math.pi, 0.0, yaw)
-    return RobotPose(x=x, y=y, z=z, qw=qw, qx=qx, qy=qy, qz=qz)
-
 
 def _block_base_xy(world, block) -> tuple[float, float]:
     return world.table_to_base(block.x, block.y)
@@ -51,23 +44,6 @@ def _engine_tip(world) -> tuple[float, float, float]:
 def _engine_compression(world) -> float:
     """引擎读弹簧压缩量（票 04 判定数据源）。"""
     return world.physics.get_spring_compression(SUCTION_BODY)
-
-
-def _descend_to(world, x: float, y: float, z: float) -> None:
-    """真实机器人抓放下压流程：先平移到 (x,y) 悬停再垂直下降到 z。
-
-    斜向深穿透会把轻量方块弹开（引擎深穿透接触求解的既有约束），直上直下
-    与 robot_server 的 movel(hover) → DESCEND 同口径。
-    """
-    world.move_flange(_down_pose(x, y, 0.2))
-    world.move_flange(_down_pose(x, y, z))
-
-
-def _grip_block(world, block) -> None:
-    """把法兰移到方块正上方（悬停后垂直下降）并吸取（前置成功断言）。"""
-    bx, by = _block_base_xy(world, block)
-    _descend_to(world, bx, by, GRIP_Z)
-    assert world.grip() is block
 
 
 # ---------- 坐标换算 ----------

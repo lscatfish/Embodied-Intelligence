@@ -13,21 +13,13 @@ import math
 import time
 
 import pytest
+from sim_world_testkit import _down_pose
 
 from robot_protocol.pose import RobotPose
 from simulator.config.mount import CollisionLimits
 from simulator.motion.motion_executor import MotionExecutor
 from simulator.world.entities import BlockColor
 from simulator.world.layout import default_world
-
-# 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
-_DOWN_QUATERNION = (0.0, 1.0, 0.0, 0.0)
-
-
-def _down_pose(x: float, y: float, z: float) -> RobotPose:
-    return RobotPose(
-        x=x, y=y, z=z, qw=_DOWN_QUATERNION[0], qx=_DOWN_QUATERNION[1], qy=_DOWN_QUATERNION[2], qz=_DOWN_QUATERNION[3]
-    )
 
 
 def _flange_xyz(pose: RobotPose) -> tuple[float, float, float]:

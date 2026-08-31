@@ -31,6 +31,7 @@ from render_testkit import (
     webgl_available,
 )
 from sim_testkit_data import SOURCE_AREA_OBS
+from sim_world_testkit import _down_pose
 
 from embodied_agent.camera.store import CameraModelStore, PlaneArchives
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
@@ -59,8 +60,6 @@ pytestmark = [
     pytest.mark.webgl_gpu,  # GPU 串行组标记（#902）：解锁 `-m "not webgl_gpu"` 快速通道
 ]
 
-# 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
-_DOWN = (0.0, 1.0, 0.0, 0.0)
 # 拍照悬停高度：相机正对红块上方 0.35m。红块在远侧 x=-0.702，相机带默认偏移
 # （法兰预偏 −0.10 后法兰到基座距离 0.883，逼近工作半径上限 0.8865——z 不能再高）；
 # 视野半宽 ≈0.20m 只罩住来源区局部（同色槽心距 0.295m 不进画面）。
@@ -69,10 +68,6 @@ _CAPTURE_Z = 0.35
 _ANCHOR_Z = TABLE_SURFACE_Z + 0.03 + SUCTION_REST_LENGTH
 # 台面接触高度（本场景无托盘存档需求，占位值取台面）
 _TABLE_TOUCH_Z = TABLE_SURFACE_Z + SUCTION_REST_LENGTH
-
-
-def _down_pose(x: float, y: float, z: float) -> RobotPose:
-    return RobotPose(x=x, y=y, z=z, qw=_DOWN[0], qx=_DOWN[1], qy=_DOWN[2], qz=_DOWN[3])
 
 
 def _hover_over_red(world) -> RobotPose:
