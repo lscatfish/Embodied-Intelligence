@@ -95,11 +95,46 @@ _ROUTE_CONTRACT = {
     ("POST", "/api/calibration/color/sample"),
     ("GET", "/api/calibration/color/profile/{waypoint}"),
     ("DELETE", "/api/calibration/color/sample"),
+    # verticality 域（条件注册，issue #1132：注入前两侧同缺恒等盲区）
+    ("GET", "/api/verticality"),
+    ("GET", "/api/verticality/session"),
+    ("POST", "/api/verticality/session/start"),
+    ("POST", "/api/verticality/session/step/{step_id}/prepare"),
+    ("POST", "/api/verticality/session/step/{step_id}/confirm"),
+    ("POST", "/api/verticality/session/step/{step_id}/skip"),
+    ("DELETE", "/api/verticality/correction"),
+    ("POST", "/api/verticality/session/cancel"),
+    ("POST", "/api/verticality/session/end"),
+    ("POST", "/api/verticality/session/resolve-recovery"),
+    # placement-compensation 域（条件注册，issue #1132）
+    ("GET", "/api/placement-compensation"),
+    ("GET", "/api/placement-compensation/precheck"),
+    ("POST", "/api/placement-compensation/session/start"),
+    ("POST", "/api/placement-compensation/session/confirm-reset"),
+    ("POST", "/api/placement-compensation/session/cancel"),
+    ("POST", "/api/placement-compensation/session/resolve-recovery"),
+    ("POST", "/api/placement-compensation/session/dismiss"),
+    ("PUT", "/api/placement-compensation/layers"),
+    ("POST", "/api/placement-compensation/experience/reset"),
+    # tool 域（条件注册，issue #1132：同文件同机制第三处盲区）
+    ("GET", "/api/tool"),
+    ("GET", "/api/tool/session"),
+    ("POST", "/api/tool/session/start"),
+    ("POST", "/api/tool/session/step/{step_id}/prepare"),
+    ("POST", "/api/tool/session/step/{step_id}/confirm"),
+    ("POST", "/api/tool/session/step/{step_id}/skip"),
+    ("DELETE", "/api/tool/eccentricity"),
+    ("POST", "/api/tool/session/cancel"),
+    ("POST", "/api/tool/session/end"),
 }
 
 
 def _full_app(gui, config, tmp_path, make_app):
-    """契约面装配：create_router 全量 + 契约覆盖的扩展路由（motion/placement 等）。"""
+    """契约面装配：create_router 全量，含三条件注册域（verticality / placement-compensation / tool）。
+
+    openapi 生成只读路由注册不执行 handler 体，三域服务以 MagicMock 注入即可；
+    补齐后契约「全量」名副其实（issue #1132：注入前两侧同缺、恒等盲区）。
+    """
     return make_app(
         gui,
         config,
@@ -108,6 +143,9 @@ def _full_app(gui, config, tmp_path, make_app):
         motion=MagicMock(),
         robot=MagicMock(),
         placement_correction=MagicMock(),
+        placement_compensation=MagicMock(),
+        verticality=MagicMock(),
+        tool_calibration=MagicMock(),
     )
 
 
