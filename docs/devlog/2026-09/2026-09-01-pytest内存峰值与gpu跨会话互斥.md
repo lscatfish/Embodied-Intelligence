@@ -24,6 +24,16 @@
 - 双会话并发 GPU 范围（锁生效）：P95 从 363ms → 228ms，两会话从各挂 3 个 → 各挂 ≤1 个；剩余失败为 GPU 功耗钳制态的独立边缘性（见下）。
 - 锁机制验证：`--setup-show` 确认闭包与实例化顺序；持锁/直通单测；filelock 释放即删锁文件（无 stale）。
 
+## 双轴评审整改（PR #1182）
+
+评审结论 1 P1 + 2 P2 + 3 P3，全部整改：
+
+- **P1（覆盖缺口）**：module 级守卫在 Module 节点上取不到 function 级 `xdist_group` 标记，`test_mount_config.py` 面板帧预览（函数级标记、混合模块 59 测仅 1 GPU）静默逃逸机器锁。整改为**互补双粒度**：收集期在 `config.stash` 登记纯 GPU 模块路径集（模块内全部条目属 render_gpu 组）；`_render_gpu_module_lock`（module 级 autouse）对纯模块整模块持锁（罩住模块级 GPU 资源 fixture），`_render_gpu_item_lock`（function 级 autouse）对混合模块的 render_gpu 条目按测试持锁（该条目资源函数内自持）。守卫互补不嵌套（同路径两把 FileLock 实例同进程互卡）。接线验证：optix `SETUP M _render_gpu_module_lock` 先于 `SETUP M optix_capture`；mount_config 该条目出现 `SETUP F _render_gpu_item_lock` 且通过。
+- **P2**：worker 上限注释「全量耗时 5.5→约 7 分钟」为被证伪的预测值，改实测（8 worker 全量 4:28 反快于 16 worker 的 5:25，峰值 29.7G）；`tests/embodied_agent/infra/AGENTS.md` 词条补 render_gpu 锁测试登记。
+- **P3**：测试文件补私有名访问豁免标注；锁 docstring 等待上界改为「以模块时长为界（render_gpu 模块实测均 <220s），filelock 默认无限等待与 LM Studio 锁同款」。
+
+整改后：infra 42 passed；全量 **2188 passed / 21 skipped / 0 failed，4:07**。
+
 ## 遗留
 
 - **#1181（新开）**：`test_optix_perf_matrix` 在 GPU 功耗钳制（~40W，AC + 平衡计划，温度正常）状态下边缘性失败——新旧代码同样受影响、与并发无关（单进程隔离跑通过、同机同范围无锁 building 原样代码也挂）。候选方向：排查本机 GPU 功耗策略；断言敏感度问题需单独评审。

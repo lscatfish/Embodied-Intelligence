@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from _pytest.outcomes import Skipped
@@ -36,11 +37,16 @@ def _load_root_conftest():
 conftest = _load_root_conftest()
 _file_lock = conftest._file_lock
 
+# 豁免标注（tests/AGENTS.md「断言只走公开接口」）：锁 fixture/路径/stash 键是
+# conftest 测试基建的模块级私有名，本文件按既有接线验证模式（#365 起沿用）经
+# 路径加载 conftest 直接访问，被测对象即基建机制本身
+
 
 class _FakeNode:
-    """只实现 get_closest_marker 的最小节点替身（供 GPU 锁守卫判定）。"""
+    """最小节点替身：GPU 锁守卫消费 path 与 xdist_group 标记两件事。"""
 
-    def __init__(self, group: str | None):
+    def __init__(self, path, group: str | None):
+        self.path = path
         self._group = group
 
     def get_closest_marker(self, name: str):
@@ -49,13 +55,16 @@ class _FakeNode:
         return None
 
 
-class _FakeRequest:
-    def __init__(self, node: _FakeNode):
-        self.node = node
+def _request_of(group: str | None, *, pure: bool) -> object:
+    """伪 request（鸭子类型，锁 fixture 只消费 node/config.stash）：
+    pure=True 时节点所在路径登记为纯 GPU 模块。"""
+    from pytest import Stash
 
-
-def _request_of(group: str | None) -> _FakeRequest:
-    return _FakeRequest(_FakeNode(group))
+    node = _FakeNode(Path("fake_gpu_module.py"), group)
+    config = SimpleNamespace()
+    config.stash = Stash()
+    config.stash[conftest._RENDER_GPU_PURE_MODULE_PATHS] = frozenset({node.path}) if pure else frozenset()
+    return SimpleNamespace(node=node, config=config)
 
 
 def test_lock_mutual_exclusion(tmp_path):
@@ -122,35 +131,67 @@ def test_offline_skips_without_touching_lock(monkeypatch):
         next(gen)
 
 
-def test_render_gpu_fixture_holds_machine_lock(monkeypatch, tmp_path):
-    """render_gpu_machine_lock 对组内条目在模块执行期持锁、teardown 后释放（#1180）。
+def _drive(fixture, request) -> None:
+    """驱动 autouse 锁 fixture 生成器走完 setup→yield→teardown（模拟一次执行）。"""
+    gen = fixture._fixture_function(request)
+    next(gen)
+    gen.close()
 
-    锁路径替换到 tmp（不触碰真实 %TEMP% 锁）；跨进程互斥由 test_lock_mutual_
-    exclusion 锁的同一机制保证，此处只锁 fixture 语义：setup 即持锁、yield 中
-    他人抢不到、gen.close()（模块 teardown）后立即可取。
-    """
-    lock_path = tmp_path / "render_gpu.lock"
-    monkeypatch.setattr(conftest, "_RENDER_GPU_LOCK_PATH", lock_path)
 
-    gen = conftest.render_gpu_machine_lock._fixture_function(_request_of("render_gpu"))
+def _holds_lock_during_yield(fixture, request, lock_path: Path) -> bool:
+    """断言 fixture 在 yield 期间持锁（他人抢不到）、teardown 后释放。"""
+    gen = fixture._fixture_function(request)
     next(gen)
     try:
         with pytest.raises(Timeout):
             _file_lock(lock_path).acquire(timeout=0.2)
     finally:
         gen.close()
-
     with _file_lock(lock_path).acquire(timeout=2):
         pass
 
 
-def test_render_gpu_fixture_passes_through_non_group(monkeypatch, tmp_path):
-    """非 render_gpu 条目直通：不触锁不建锁文件（普通测试零成本）。"""
+def test_render_gpu_module_lock_pure_module(monkeypatch, tmp_path):
+    """纯 GPU 模块：_render_gpu_module_lock 整模块持锁（罩住模块级 GPU 资源）。"""
     lock_path = tmp_path / "render_gpu.lock"
     monkeypatch.setattr(conftest, "_RENDER_GPU_LOCK_PATH", lock_path)
 
-    gen = conftest.render_gpu_machine_lock._fixture_function(_request_of(None))
-    next(gen)
-    gen.close()
+    _holds_lock_during_yield(
+        conftest._render_gpu_module_lock,
+        _request_of("render_gpu", pure=True),
+        lock_path,
+    )
+
+
+def test_render_gpu_module_lock_mixed_module_passes_through(monkeypatch, tmp_path):
+    """混合模块：module 锁直通不建锁文件（GPU 条目由 item 锁接管）。"""
+    lock_path = tmp_path / "render_gpu.lock"
+    monkeypatch.setattr(conftest, "_RENDER_GPU_LOCK_PATH", lock_path)
+
+    _drive(conftest._render_gpu_module_lock, _request_of("render_gpu", pure=False))
+
+    assert not lock_path.exists()
+
+
+def test_render_gpu_item_lock_mixed_module_item(monkeypatch, tmp_path):
+    """混合模块的 render_gpu 条目（函数级标记，如 test_mount_config 面板帧预览）：
+    _render_gpu_item_lock 按测试持锁——模块节点判定抓不住的 P1 缺口由此覆盖。"""
+    lock_path = tmp_path / "render_gpu.lock"
+    monkeypatch.setattr(conftest, "_RENDER_GPU_LOCK_PATH", lock_path)
+
+    _holds_lock_during_yield(
+        conftest._render_gpu_item_lock,
+        _request_of("render_gpu", pure=False),
+        lock_path,
+    )
+
+
+def test_render_gpu_item_lock_pure_module_and_non_group_pass_through(monkeypatch, tmp_path):
+    """直通两类：纯 GPU 模块条目（module 锁已罩住，重复持锁会同进程互卡）、非组条目。"""
+    lock_path = tmp_path / "render_gpu.lock"
+    monkeypatch.setattr(conftest, "_RENDER_GPU_LOCK_PATH", lock_path)
+
+    _drive(conftest._render_gpu_item_lock, _request_of("render_gpu", pure=True))
+    _drive(conftest._render_gpu_item_lock, _request_of(None, pure=False))
 
     assert not lock_path.exists()
