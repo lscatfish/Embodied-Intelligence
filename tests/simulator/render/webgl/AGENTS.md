@@ -1,6 +1,6 @@
 # tests/simulator/render/webgl/ — WebGL 渲染后端测试（光栅/路径追踪/协议/能力探测）
 
-GPU 语义测试（raster 与 pathtrace 两件）在真实 headless Edge 上执行共享契约（`render/contract.py`），两件离线测试锁纯数学与增量同步；skipif 守卫 `render_testkit.webgl_available()`（playwright 可 import 且系统 Edge 存在）+ `xdist_group("render_gpu")` 与 OptiX GPU 测试同组串行，登记见 tests/AGENTS.md。
+GPU 语义测试（raster 与 pathtrace 两件）在真实 headless Edge 上执行共享契约（`render/contract.py`），三件离线测试锁纯数学、增量同步与分级降级编排；skipif 守卫 `render_testkit.webgl_available()`（playwright 可 import 且系统 Edge 存在）+ `xdist_group("render_gpu")` 与 OptiX GPU 测试同组串行，登记见 tests/AGENTS.md。
 
 ## 文件词典
 
@@ -10,6 +10,7 @@ GPU 语义测试（raster 与 pathtrace 两件）在真实 headless Edge 上执�
 - `test_texture_sync.py` — WebGL 任务卡纹理增量同步（webgl/renderer.py L1，#960）：{slot: fingerprint} 已发送表——首帧全量下发、内容不变零重复 RGB 传输、换图下一帧只发变化槽、浏览器任务失败不提前提交指纹；替身只伪造浏览器 I/O，快照组装走生产 RenderState.snapshot。
 - `test_vision_webgl.py` — 视觉 TCP 服务端 + WebGL 渲染链路回归（#406/#752）：真实 WebGLRenderer 出图下 CAPTURE 按法兰位姿出图（两帧内容显著不同）、HSV 检测检出、detect_blocks 全链路（真实 VisionService + OpenCVDetectBackend + 全局相机模型，不经修改直连）解算基坐标；协议层用例留在 tests/simulator/test_vision_server.py；面板服务经 start_panel_server 托管出图页。
 - `test_webgl_available.py` — WebGL 能力探测（#925/ADR 0025）：真实 headless Edge 读出图页 capability——硬件 raster/pathtrace、SwiftShader raster（显式 flags 单次探测）、SwiftShader 对 pathtrace 物理排除（软件渲染器一帧分钟级，capability 层拒绝 pathtrace_unsupported）。
+- `test_webgl_fallback.py` — webgl_available 分级降级编排（#1150，无浏览器可跑）：probe 经 `webgl_available(probe=)` 注入缝替换为脚本化替身——raster 硬件 WebGL2 不可用以 SWIFTSHADER_LAUNCH_ARGS 重探并取第二次结果、pathtrace/显式 launch_args/硬件可用时不重探、后端故障原样传播不降级（ADR 0025 决策 2）；SwiftShader 档真浏览器可用性由 test_webgl_available.py 守护，两层合取覆盖降级链。
 - `test_webgl_renderer.py` — WebGL 光栅出图语义（#752/#923/#926）：真实 headless Edge（raster 引擎）执行共享契约七节 + WebGL 专属面板预览低分辨率出图；面板服务线程版保活（#891：raster 出图页每帧经 /api/cards 拉任务卡贴图，面板死则 evaluate 挂起），出图走生产 CaptureService，契约摆位由 make_contract_rig 提供（六方块条带正上方悬停，每色恰 1 检出可判串色）。
 
 ---
