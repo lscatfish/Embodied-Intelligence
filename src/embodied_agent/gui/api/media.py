@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -84,6 +85,10 @@ def create_media_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def read_logs_before(source: str, file: str, before_time: str, limit: int = 500):
         if source not in log_reader.SOURCE_PREFIXES:
             raise HTTPException(status_code=400, detail=f"unknown source: {source}")
-        return {"entries": log_reader.read_before(config.log_dir, source, file, before_time, min(limit, 1000))}
+        # 整文件同步扫描卸载到线程池，避免阻塞事件循环（issue #1065）
+        entries = await asyncio.to_thread(
+            log_reader.read_before, config.log_dir, source, file, before_time, min(limit, 1000)
+        )
+        return {"entries": entries}
 
     return router
