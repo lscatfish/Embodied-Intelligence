@@ -5,7 +5,8 @@
 - 切盒子端：探测未就绪 → BOX_NOT_READY 且配置不动、本地服务不停；
   就绪 → 先 commit 后 stop（顺序）；stop 失败无害（仍 ok，msg 带提示）。
 - 切 PC 端：先 start 后 commit（顺序）；start 失败 → LocalSpeechStartError，
-  配置不动（仍指向盒子）。
+  配置不动（仍指向盒子）；commit 失败 → 回滚停止已 start 的本地服务，
+  异常原样上浮，不留「配置指向盒子 + 本地服务已起」的半事务残留（issue #1071）。
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from __future__ import annotations
 import pytest
 
 from embodied_agent.config import AppConfig
-from embodied_agent.config_committer import ConfigPatchError
+from embodied_agent.config_committer import ConfigApplyError, ConfigPatchError
 from embodied_agent.gui.ops.speech.location import (
     PACKAGE_SERVICE_NAMES,
     PEER_PACKAGES,
@@ -194,6 +195,62 @@ async def test_pc_start_failure_raises_and_commits_nothing(tmp_path):
     assert patches == []
     assert config.speech_inference_location == "box"
     assert config.speech_url == "http://10.0.0.5:8765"
+
+
+@pytest.mark.asyncio
+async def test_pc_commit_error_rolls_back_started_service(tmp_path):
+    """commit 失败回滚（issue #1071）：已 start 的本地服务被停止，异常原样上浮。"""
+    calls: list[str] = []
+
+    async def _bad_commit(patch) -> None:
+        calls.append("commit")
+        raise ConfigApplyError("热应用到 speech 失败")
+
+    config = _config(
+        tmp_path,
+        speech_inference_location="box",
+        speech_box_ip="10.0.0.5",
+        speech_url="http://10.0.0.5:8765",
+    )
+
+    async def _probe(url: str) -> SpeechHealth:
+        calls.append("probe")
+        return SpeechHealth(reachable=True, ready=True, msg="已就绪", status_code=200)
+
+    switcher = InferenceLocationSwitcher(
+        config, commit=_bad_commit, local_service=_FakeLocalService(calls), probe=_probe
+    )
+
+    with pytest.raises(ConfigApplyError, match="热应用到 speech 失败"):
+        await switcher.switch("pc", "")
+
+    # 顺序锁：start → commit（失败）→ stop（回滚）；配置不动，无双活残留
+    assert calls == ["start", "commit", "stop"]
+    assert config.speech_inference_location == "box"
+    assert config.speech_url == "http://10.0.0.5:8765"
+
+
+@pytest.mark.asyncio
+async def test_pc_commit_error_rollback_stop_failure_still_raises(tmp_path):
+    """回滚 stop 失败不吞原始异常：commit 异常仍上浮，路由照常翻译错误码。"""
+    calls: list[str] = []
+
+    async def _bad_commit(patch) -> None:
+        calls.append("commit")
+        raise ConfigApplyError("热应用到 speech 失败")
+
+    config = _config(tmp_path, speech_inference_location="box", speech_url="http://10.0.0.5:8765")
+    local = _FakeLocalService(calls, stop_result={"ok": False, "msg": "端口仍被占用"})
+
+    async def _probe(url: str) -> SpeechHealth:
+        return SpeechHealth(reachable=True, ready=True, msg="已就绪", status_code=200)
+
+    switcher = InferenceLocationSwitcher(config, commit=_bad_commit, local_service=local, probe=_probe)
+
+    with pytest.raises(ConfigApplyError, match="热应用到 speech 失败"):
+        await switcher.switch("pc", "")
+
+    assert calls == ["start", "commit", "stop"]
 
 
 @pytest.mark.asyncio

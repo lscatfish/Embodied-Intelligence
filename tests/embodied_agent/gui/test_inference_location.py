@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from fastapi.testclient import TestClient
 
+from embodied_agent.config_committer import ConfigApplyError
 from embodied_agent.gui.ops.speech import box_env
 from embodied_agent.speech.client.health_probe import SpeechHealth
 
@@ -111,6 +112,22 @@ class TestInferenceLocationSwitch:
         assert resp.status_code == 500
         assert gui.config.speech_inference_location == "box"
         assert gui.config.speech_url == "http://10.0.0.5:8765"
+
+    def test_switch_to_pc_commit_failure_stops_local(self, client, gui):
+        """commit 失败回滚（issue #1071）：已启动的本地服务被停止，配置不动、无双活残留。"""
+        gui.speech_service.start = MagicMock(return_value={"ok": True})
+        gui.speech_service.stop = MagicMock(return_value={"ok": True})
+        gui.commit_config = AsyncMock(side_effect=ConfigApplyError("热应用到 speech 失败"))
+        gui.config.speech_inference_location = "box"
+        gui.config.speech_box_ip = "10.0.0.5"
+        gui.config.speech_url = "http://10.0.0.5:8765"
+
+        resp = client.post("/api/speech/inference-location", json={"location": "pc", "box_ip": ""})
+
+        assert resp.status_code == 502
+        assert gui.config.speech_inference_location == "box"
+        assert gui.config.speech_url == "http://10.0.0.5:8765"
+        gui.speech_service.stop.assert_called_once()
 
     def test_switch_to_box_requires_ip(self, client):
         resp = client.post("/api/speech/inference-location", json={"location": "box", "box_ip": "  "})
