@@ -24,8 +24,11 @@ CAPTURE 渲染放**线程池**（`asyncio.to_thread`，
 issue #752 修正）——WebGL 渲染的 `render_jpeg` 是阻塞等待 headless 浏览器出图，
 且出图页刷新任务卡贴图需访问面板 API（capture.html 由面板托管、同源 fetch）；
 若在事件循环线程直接调用，事件循环被阻塞、面板无法响应浏览器，出图页任务卡
-fetch 挂起 → 整帧超时。to_thread 让事件循环保持可调度（与面板 /api/frame.jpeg
-的 to_thread 同一模式）。协议语义不变：CAPTURE 仍是同步一问一答，渲染期间其他
+fetch 挂起 → 整帧超时。**存图路径（`_write_image`）同样放线程池**
+（issue #1099 修正）：mkdir/写盘/glob/unlink 是全分辨率 JPEG 的阻塞磁盘 I/O，
+image_dir 落在慢速介质（网络盘/机械盘）时单次 CAPTURE 可阻塞事件循环 50~500ms。
+to_thread 让事件循环保持可调度（与面板 /api/frame.jpeg 的 to_thread 同一模式）。
+协议语义不变：CAPTURE 仍是同步一问一答，渲染/存图期间其他
 客户端的响应最多晚一帧（与真机拍照阻塞一致）。本服务是薄 TCP adapter：不构造
 快照、相机或 renderer（渲染编排归注入的 CaptureService，#923）。
 
@@ -104,9 +107,10 @@ class SimVisionTcpServer(TcpLineServer):
     async def _capture(self) -> str:
         """CAPTURE：渲染当前世界一帧写 image_dir，维护保存上限，回成功回执。
 
-        渲染放线程池（asyncio.to_thread，issue #752）：WebGL render_jpeg 阻塞等待
-        headless 浏览器，且出图页刷新任务卡贴图需访问面板 API——事件循环线程直接
-        调用会阻塞面板响应而超时（详见模块 docstring）。协议/回执语义不变。
+        渲染与存图都放线程池（asyncio.to_thread，渲染 issue #752、写盘 issue #1099）：
+        WebGL render_jpeg 阻塞等待 headless 浏览器，且出图页刷新任务卡贴图需访问面板
+        API——事件循环线程直接调用会阻塞面板响应而超时；存图（mkdir/写盘/glob/unlink）
+        是全分辨率 JPEG 的阻塞磁盘 I/O，同样不能占用事件循环线程。协议/回执语义不变。
         """
         if self._capture_fail:
             return "FAILED;0;CAPTURE;\r\n"
@@ -117,7 +121,10 @@ class SimVisionTcpServer(TcpLineServer):
             # 决策 2 不降级出图）：完整记录栈、连接保持，不令异常逃逸裸断（issue #1104）
             logger.exception("CAPTURE 渲染失败，回 FAILED 回执")
             return "FAILED;0;CAPTURE;\r\n"
-        path = self._write_image(jpeg)
+        # 存图（mkdir/写盘/glob/unlink）同样是阻塞磁盘 I/O，与渲染一并下放线程池
+        # （issue #1099）：全分辨率 JPEG 写盘+目录维护放在事件循环线程会让
+        # robot/vision TCP 响应与面板长轮询在慢速介质（网络盘/机械盘）下整帧停摆。
+        path = await asyncio.to_thread(self._write_image, jpeg)
         logger.debug("CAPTURE -> %s", path)
         return "SUCCESS;0;CAPTURE;\r\n"
 
