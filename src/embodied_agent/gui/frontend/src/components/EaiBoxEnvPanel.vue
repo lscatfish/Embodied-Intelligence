@@ -22,6 +22,7 @@
 
 <script>
 import { api } from '../api.js'
+import { createMessageTimer } from '../utils/messageTimer.js'
 
 const BRIDGE_KEYS = [
   'AUBO_SPEECH_BRIDGE_TARGET_HOST',
@@ -75,6 +76,12 @@ export default {
     inferenceLocation() {
       this.load()
     },
+  },
+  created() {
+    this.messageTimer = createMessageTimer()
+  },
+  beforeUnmount() {
+    this.messageTimer.clear()
   },
   computed: {
     target() {
@@ -141,7 +148,7 @@ export default {
     },
     show(ok, text) {
       this.message = { ok, text }
-      setTimeout(() => { this.message = null }, 3000)
+      this.messageTimer.set(() => { this.message = null }, 3000)
     },
   },
 }

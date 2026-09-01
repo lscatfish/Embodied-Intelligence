@@ -45,6 +45,7 @@
 
 <script>
 import { api } from '../api.js'
+import { createMessageTimer } from '../utils/messageTimer.js'
 
 export default {
   name: 'SpeechServicePanel',
@@ -71,6 +72,12 @@ export default {
     await this.loadConfig()
     await this.loadStatus()
     await this.loadSpeechEnv()
+  },
+  created() {
+    this.messageTimer = createMessageTimer()
+  },
+  beforeUnmount() {
+    this.messageTimer.clear()
   },
   computed: {
     locationDraft: {
@@ -195,7 +202,7 @@ export default {
     },
     show(ok, text) {
       this.message = { ok, text }
-      setTimeout(() => { this.message = null }, 4000)
+      this.messageTimer.set(() => { this.message = null }, 4000)
     },
   },
 }
