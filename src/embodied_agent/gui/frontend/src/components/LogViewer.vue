@@ -16,11 +16,14 @@
     </div>
     <div class="log-list" ref="list" @scroll="onScroll">
       <div v-if="loadingOlder" class="loading">{{ $t('logViewer.loadingOlder') }}</div>
-      <div v-for="(l, i) in filtered" :key="i" class="log-line" :class="l.level">
+      <!-- 有界渲染（issue #1078）：窗口外的行以等高 spacer 占位，DOM 节点数恒定 -->
+      <div :style="{ height: visibleSlice.topPad + 'px' }"></div>
+      <div v-for="(l, i) in visibleSlice.items" :key="visibleSlice.first + i" class="log-line" :class="l.level">
         <span class="time">{{ l.time ? l.time.slice(11, 23) : '--:--:--.---' }}</span>
         <span class="src" :class="l.source">{{ $t('logViewer.sourceLabels.' + l.source) }}</span>
         <span class="msg">{{ l.message }}</span>
       </div>
+      <div :style="{ height: visibleSlice.bottomPad + 'px' }"></div>
     </div>
   </div>
 </template>
@@ -35,6 +38,13 @@ const SOURCE_LIST = [
   { key: 'eai_box' },
 ]
 const TAIL_N = 500
+// 有界渲染（issue #1078，设计文档「可见窗口」要求）：日志行等高（.log-list 显式
+// line-height），按滚动位置只渲染视口上下各 VIEWPORT_PAD 行 + 等高 spacer 占位
+const LINE_HEIGHT_PX = 20
+const VIEWPORT_PAD = 10
+// live 缓冲软上限：超限丢最旧 live 条目（更早历史经 loadOlder 从文件续读），
+// 限住 entries 规模 = 限住每次 push 的 filtered 全量重算与响应式内存
+const MAX_ENTRIES = 20000
 
 export default {
   name: 'LogViewer',
@@ -45,7 +55,9 @@ export default {
       search: '',
       showDebug: false,       // DEBUG 级（wire 收发）默认隐藏，文件里全量保留
       autoFollow: true,
-      entries: [],          // 全部已加载条目（按 time 升序）
+      entries: [],          // 已加载条目（按 time 升序；live 侧超 MAX_ENTRIES 丢最旧）
+      scrollTop: 0,         // 可见窗口定位（onScroll 同步）
+      viewportHeight: 320,  // 渲染窗口高度基准（.log-list max-height）
       newCount: 0,
       loadingOlder: false,
       fileBySource: {},     // 每源当前读取的文件名（翻页用）
@@ -65,6 +77,19 @@ export default {
       }
       return out
     },
+    // 可见窗口切片：窗口外条目不进 DOM，spacer 撑起等高滚动区
+    visibleSlice() {
+      const total = this.filtered.length
+      const first = Math.max(0, Math.floor(this.scrollTop / LINE_HEIGHT_PX) - VIEWPORT_PAD)
+      const count = Math.ceil(this.viewportHeight / LINE_HEIGHT_PX) + VIEWPORT_PAD * 2
+      const last = Math.min(total, first + count)
+      return {
+        first,
+        items: this.filtered.slice(first, last),
+        topPad: first * LINE_HEIGHT_PX,
+        bottomPad: (total - last) * LINE_HEIGHT_PX,
+      }
+    },
   },
   watch: {
     enabled: {
@@ -75,6 +100,7 @@ export default {
   },
   async mounted() {
     socket.on('log.entry', this.onLogEntry)
+    this.viewportHeight = this.$refs.list?.clientHeight || this.viewportHeight
     await this.loadInitial()
     this.$nextTick(() => this.scrollToBottom())
   },
@@ -104,6 +130,12 @@ export default {
     },
     onLogEntry(entry) {
       this.entries.push(entry)
+      // live 软上限：超限丢最旧一条并把该源翻页游标前移到它，loadOlder 从文件
+      // 续读被丢区间（游标只前移，不回退、不断档）
+      if (this.entries.length > MAX_ENTRIES) {
+        const oldest = this.entries.shift()
+        this.oldestBySource[oldest.source] = oldest.time
+      }
       const passes = this.enabled[entry.source]
         && (entry.level !== 'debug' || this.showDebug)
         && (!this.search || entry.message.toLowerCase().includes(this.search.toLowerCase()))
@@ -121,6 +153,8 @@ export default {
     onScroll() {
       const el = this.$refs.list
       if (!el) return
+      this.scrollTop = el.scrollTop
+      this.viewportHeight = el.clientHeight || this.viewportHeight
       if (this.atBottom()) {
         this.autoFollow = true
         this.newCount = 0
@@ -186,7 +220,7 @@ export default {
 .follow-btn { padding: 3px 10px; border: 1px solid #d1d5db; border-radius: 4px; background: #f3f4f6; cursor: pointer; font-size: 12px; }
 .follow-btn.on { background: #22c55e; color: #fff; border-color: #22c55e; }
 .new-indicator { font-size: 12px; color: #2563eb; cursor: pointer; margin-left: auto; }
-.log-list { max-height: 320px; overflow-y: auto; font-family: monospace; font-size: 12px; line-height: 1.6; }
+.log-list { max-height: 320px; overflow-y: auto; font-family: monospace; font-size: 12px; line-height: 20px; }
 .log-line { white-space: nowrap; }
 .log-line.error .msg { color: #dc2626; }
 .log-line.warning .msg { color: #d97706; }

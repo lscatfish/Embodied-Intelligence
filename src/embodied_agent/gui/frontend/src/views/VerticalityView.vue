@@ -71,6 +71,7 @@ import { api } from '../api.js'
 import ArmMovePanel from '../components/ArmMovePanel.vue'
 import CalibrationStepBar from '../components/CalibrationStepBar.vue'
 import CalibrationStepCard from '../components/CalibrationStepCard.vue'
+import { SerialPoller } from '../serial_poller.js'
 
 export default {
   name: 'VerticalityView',
@@ -81,7 +82,7 @@ export default {
       sceneConfirmed: false,
       busy: false,
       error: '',
-      polling: false,
+      poller: null,
     }
   },
   computed: {
@@ -92,11 +93,15 @@ export default {
       return this.sequence.find((step) => step.id === this.current) || null
     },
   },
+  watch: {
+    // jogging 会话轮询跟随 stage 启停（issue #1079 统一 SerialPoller）：
+    // 进入 jogging 启动，离开（确认/取消/恢复态）停止并中止在途请求
+    stage() { this.syncPolling() },
+  },
   async mounted() {
     await this.refresh()
-    if (this.stage === 'jogging') void this.pollJogging()
   },
-  beforeUnmount() { this.polling = false },
+  beforeUnmount() { this.poller?.stop() },
   methods: {
     num(value) { return Number(value || 0).toFixed(2) },
     async run(action) {
@@ -107,19 +112,25 @@ export default {
     async start() {
       if (!window.confirm(this.$t('verticality.startConfirm'))) return
       await this.run(async () => { this.status = await api.verticalityStart(this.sceneConfirmed) })
-      if (this.stage === 'jogging') void this.pollJogging()
     },
-    // 点动经会话运动面板（ArmMovePanel module="verticality"）下发，视图不再持有
-    // jog 响应——边界余量等会话字段靠本轮询刷新
-    async pollJogging() {
-      this.polling = true
-      while (this.polling) {
-        await new Promise(resolve => window.setTimeout(resolve, 500))
-        if (!this.polling) break
-        try {
-          this.status = await api.verticalityStatus()
-          if (this.stage !== 'jogging') this.polling = false
-        } catch { /* 瞬时失败下一轮重试；主操作错误由各 action 展示 */ }
+    // 点动经会话运动面板（ArmMovePanel module="verticality"）下发，视图不持有
+    // jog 响应——边界余量等会话字段靠轮询刷新（单飞/页面隐藏暂停/失败退避）
+    syncPolling() {
+      const active = this.stage === 'jogging'
+      if (active === !!this.poller) return
+      if (active) {
+        this.poller = new SerialPoller(
+          (signal) => api.verticalityStatus({ signal }),
+          {
+            intervalMs: 500,
+            onResult: (status) => { this.status = status; this.error = '' },
+            onError: (error) => { this.error = String(error.message || error) },
+          },
+        )
+        this.poller.start()
+      } else {
+        this.poller.stop()
+        this.poller = null
       }
     },
     async confirm() { await this.run(async () => { this.status = await api.verticalityStepConfirm('jogging') }) },
