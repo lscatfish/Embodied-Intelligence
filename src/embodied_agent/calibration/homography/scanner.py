@@ -280,7 +280,9 @@ class SweepPointScanner:
         unit_offsets = session.shape.offsets(1.0, 1.0)
         corners = [(dx, dy) for dx, dy in unit_offsets if abs(dx) == max_index_x and abs(dy) == max_index_y]
         if not corners:
-            # cross5 等无对角点形状：退到单轴极值点并集（边中点），仍覆盖各轴最坏位移
+            # 无对角点形状（如十字形；#773 评审修复，原例 cross5 已退出本流程，
+            # 分支保留服务 GridShape 开放扩展——新增 ≥6 点的无对角点形状时同样适用）：
+            # 退到单轴极值点并集（边中点），仍覆盖各轴最坏位移
             corners = [(dx, dy) for dx, dy in unit_offsets if abs(dx) == max_index_x or abs(dy) == max_index_y]
         for attempt in range(_FIT_MAX_SHRINK_ROUNDS + 1):
             out_corner = None

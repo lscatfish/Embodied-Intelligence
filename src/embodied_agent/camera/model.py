@@ -42,6 +42,12 @@ DIST_COUNT = 4
 # 结构参数未知量布局（DLT 方程按此顺序展开）：h1(3) h2(3) h3_ref(3) w(3)
 _STRUCT_DIM = 12
 
+# 每档最少点对数（求解下限，公开常量）：每档点对约束的独立组合量（h1/h2 跨档共享
+# + 当档 h3 组合共 9 个）需超定，且每档自由单应一致性检验（cv2.findHomography）
+# 亦需充分冗余——扫点会话（calibration/homography）与形状下限校验共用本单点声明
+# （issue #1042：每档点数低于此的形状在该流程不可完成，homography start 拒绝）
+MIN_POINTS_PER_TIER = 6
+
 
 @dataclass(frozen=True)
 class SweepTier:
@@ -393,8 +399,8 @@ class GlobalCameraModel:
             raise RuntimeError("opencv-python 未安装")
         if len(tiers) < 2:
             raise ValueError("多高度标定至少需要 2 档扫点")
-        if any(len(tier.point_pairs) < 6 for tier in tiers):
-            raise ValueError("每档扫点至少需要 6 个点对")
+        if any(len(tier.point_pairs) < MIN_POINTS_PER_TIER for tier in tiers):
+            raise ValueError(f"每档扫点至少需要 {MIN_POINTS_PER_TIER} 个点对")
         z_values = sorted(tier.flange_z for tier in tiers)
         if any(b - a < 1e-4 for a, b in zip(z_values, z_values[1:])):
             raise ValueError("各档法兰 Z 过于接近，无法约束高度维")
@@ -544,4 +550,4 @@ class GlobalCameraModel:
         return model
 
 
-__all__ = ["CameraModelQuality", "GlobalCameraModel", "SweepTier"]
+__all__ = ["CameraModelQuality", "GlobalCameraModel", "MIN_POINTS_PER_TIER", "SweepTier"]

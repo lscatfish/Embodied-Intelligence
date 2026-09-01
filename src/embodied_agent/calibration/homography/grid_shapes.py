@@ -14,7 +14,9 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 
-# 参数化网格名的合法范围（grid2x2 下限与 finish 每档 ≥6 点约束兼容、grid6x6 上限防超时）
+# 参数化网格名的合法范围（2/6 是命名语法边界；grid6x6 上限防超时。全局相机模型
+# 流程另有每档 ≥6 点求解下限——grid2x2（4 点）在该流程被 homography start 拒绝，
+# 见 sweep.py 会话闸与 camera/model.MIN_POINTS_PER_TIER，issue #1042）
 PARAMETRIC_MIN = 2
 PARAMETRIC_MAX = 6
 _PARAMETRIC_RE = re.compile(r"^grid(\d+)x(\d+)$")
@@ -74,7 +76,10 @@ class Ring8(GridShape):
 
 
 class Cross5(GridShape):
-    """十字（5 点）：中心 + 四边中点。减点下限场景（finish 最低 4 点，留 1 点余量）。"""
+    """十字（5 点）：中心 + 四边中点。plane 网格扫点流程可用；homography 全局相机
+    模型流程每档需 ≥6 点（#590 结构化 DLT 下限），5 点低于下限，start 即拒绝
+    （issue #1042）。旧 docstring「finish 最低 4 点」是 #590 前单档单应求解时代的
+    语义，已随求解器重写失效。"""
 
     name = "cross5"
     label = "十字五点"
