@@ -214,6 +214,25 @@ class PlacementCorrectionStore:
             {"schema_version": SCHEMA_VERSION, "migrated_at": datetime.now().isoformat(), **audit},
         )
 
+    def load_migration_generation(self) -> dict[str, str] | None:
+        """读取已迁移代际——上次迁移完成时刻的标定指纹（issue #1046）。
+
+        迁移一次性边界的判定锚点：当前指纹与代际一致 = 世界仍是迁移后世界，
+        新采调试样本（ADR 0013 后人工校正页定位调试工具）不再折算进生产通道；
+        指纹变化（重测垂直度/相机模型/杯尖偏心）则与代际不一致，走既有判据
+        （旧代际样本已按失效链自动作废）。未迁移或旧审计（#1046 之前格式）
+        无代际字段返回 None。
+        """
+        if not self.migration_audit_path.exists():
+            return None
+        data = json.loads(self.migration_audit_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("不支持的迁移审计格式")
+        fingerprints = data.get("new_fingerprints")
+        if not isinstance(fingerprints, dict):
+            return None
+        return {str(key): str(value) for key, value in fingerprints.items()}
+
     def save_sample(self, sample: PlacementSample) -> None:
         path = self.samples_dir / f"{sample.id}.json"
         payload = _jsonable(sample.to_dict())

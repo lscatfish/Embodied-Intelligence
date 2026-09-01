@@ -19,6 +19,13 @@ rz 的实际姿态少一个世界 Z 左乘，而朝向系投影与世界 Z 左�
 补完剩余步骤（覆盖写，不重算叠加）——步骤 1 落盘即翻转垂直度指纹、旧样本失效，
 若无 journal 该崩溃态重启后会因 ΔT_mean 恒等短路而永久丢失尚未落盘的迁移值。
 错误方向安全仍由指纹链兜底：指纹不匹配 = 不生效，任何中间态都不会错误施加。
+
+一次性（issue #1046）：触发判据（当前指纹下存在活跃 ΔT_mean）无法区分「迁移前
+存量」与「迁移后新采调试样本」——迁移后操作员经调试页（ADR 0013 后定位调试
+工具）新采的样本同样满足判据，重启即被再次折算进生产通道形成棘轮。边界是
+「已迁移代际」：迁移完成时把迁移后指纹随审计落盘，启动时当前指纹与代际一致
+= 世界仍是迁移后世界，直接跳过；指纹变化则与代际不一致，走既有判据（旧代际
+样本已按失效链自动作废）——代际标记与失效链、journal 原子性均正交。
 """
 
 from __future__ import annotations
@@ -116,6 +123,10 @@ def _load_journal(path: Path) -> dict[str, Any] | None:
         or not all(isinstance(done, bool) for done in steps.values())
     ):
         raise ValueError("迁移 journal 步骤位图不完整")
+    # new_fingerprints 是已迁移代际边界（issue #1046）的锚点：旧格式 journal（#1250，
+    # 无该字段）升级后重启应在加载阶段抛可判定错误，而非 _execute 阶段裸 KeyError
+    if not isinstance(data.get("new_fingerprints"), dict):
+        raise ValueError("迁移 journal 缺少 new_fingerprints（已迁移代际指纹）")
     return data
 
 
@@ -126,8 +137,9 @@ class PlacementMigrationService:
     - 磁盘上存在未完成 journal（上次迁移中途崩溃）→ 跳过检测，按 journal 记录的
       终态补完剩余步骤——此时旧样本已随指纹翻转失效、ΔT_mean 恒等短路无法重算，
       journal 是唯一可判定状态；
-    - 无 journal → 检测存量 ΔT_mean，需要迁移时先落盘 journal（终态目标全部算好），
-      再依次执行三步。
+    - 无 journal → 先对「已迁移代际」（issue #1046）：当前指纹与代际一致说明世界
+      仍是迁移后世界，新采调试样本不再折算；否则检测存量 ΔT_mean，需要迁移时先
+      落盘 journal（终态目标全部算好），再依次执行三步。
     """
 
     def __init__(
@@ -146,7 +158,12 @@ class PlacementMigrationService:
         self._tool_calibration_store = tool_calibration_store
 
     def run(self) -> dict[str, Any] | None:
-        """执行或补完迁移；返回审计 dict（补完路径含 completed_from_journal=True）。"""
+        """执行或补完迁移；返回审计 dict（补完路径含 completed_from_journal=True）。
+
+        journal 存在 → 按终态补完剩余步骤（崩溃恢复，不经 _plan）；否则走检测：
+        当前指纹与已迁移代际一致（issue #1046）直接跳过，需要迁移则先落 journal
+        再依次执行三步。
+        """
         journal_path = self._placement_store.migration_journal_path
         existing = _load_journal(journal_path)
         if existing is not None:
@@ -174,6 +191,10 @@ class PlacementMigrationService:
             )
         except (LookupError, ValueError):
             return None  # 基础标定未就绪 = 不可能有生效样本，无需迁移
+        # 代际边界（issue #1046）：当前指纹与已迁移代际一致 = 世界仍是迁移后世界，
+        # 此时活跃 ΔT_mean 只能是迁移后新采的调试样本，不得再折算进生产通道
+        if self._placement_store.load_migration_generation() == old_fingerprints:
+            return None
         correction = self._placement_store.current_correction(old_fingerprints)
         if correction.distance_m < _IDENTITY_TRANSLATION_M and correction.angle_deg < _IDENTITY_ANGLE_DEG:
             return None
@@ -243,6 +264,7 @@ class PlacementMigrationService:
             "steps": {"verticality": False, "experience": False, "height": False},
             "verticality": {"quaternion": new_quaternion, "reference": new_reference},
             "verticality_fingerprint": new_verticality_fingerprint,
+            "new_fingerprints": new_fingerprints,
             "experience": migrated.to_payload(),
             "height_offset_m": plan.height_offset_m,
             "audit": {
@@ -286,7 +308,9 @@ class PlacementMigrationService:
             self._placement_store.save_place_height_offset(journal["height_offset_m"])
             steps["height"] = True
             _write_journal(journal_path, journal)
-        audit = journal["audit"]
+        # 审计随附迁移后完整指纹 = 已迁移代际（issue #1046 一次性边界的判定锚点）；
+        # 补完路径同样生效——journal 在 _plan 时已携带终态指纹，崩溃恢复不丢代际
+        audit = {**journal["audit"], "new_fingerprints": journal["new_fingerprints"]}
         if recovered:
             audit = {**audit, "completed_from_journal": True}
         self._placement_store.save_migration_audit(audit)
@@ -302,11 +326,12 @@ def run_placement_migration(
     camera_model_store,
     tool_calibration_store=None,
 ) -> dict[str, Any] | None:
-    """启动时一次性折算迁移；返回审计 dict，无需迁移（ΔT_mean 恒等）返回 None。
+    """启动时一次性折算迁移；返回审计 dict，无需迁移（代际一致或 ΔT_mean 恒等）返回 None。
 
     编排收敛在 PlacementMigrationService（issue #1047）：终态 journal 先行落盘，
     三步依次执行、每步后置位图，全部完成后写审计并清 journal——任一步崩溃后
-    重启按 journal 终态补完，不产生错误施加也不丢失迁移值。
+    重启按 journal 终态补完，不产生错误施加也不丢失迁移值。一次性边界由
+    已迁移代际保证（issue #1046）：迁移后世界内新采的调试样本不再折算。
     """
     return PlacementMigrationService(
         placement_store=placement_store,

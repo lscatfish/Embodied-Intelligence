@@ -21,7 +21,7 @@ L0 纯数学与 L1 会话服务对象分层明确；跨域集成（gui 标定路
 - `test_homography_cancel.py` — Homography 标定会话安全取消（issue #276）：cancel 等在途拍照原子操作完成后再清会话，不打断机械臂命令
 - `test_homography_sweep.py` — HomographySweepService 序列会话直测（issue #590/#672）：anchor → tip 杯尖双触 → locate → sweep → review 全游标守卫、质量门、发布链
 - `test_placement_correction.py` — 放置校正公开数学与存储接缝：法兰系校正往返、Markley 平均符号不变性、每样本原子 schema 文件与均值派生、证据绑定删除
-- `test_placement_migration.py` — ΔT_mean 折算迁移（issue #331/ADR 0013）：swing/twist 分解、跨 RZ 平行度性质、新旧链端到端位姿等价、指纹链失效/重绑编排
+- `test_placement_migration.py` — ΔT_mean 折算迁移（issue #331/ADR 0013）：swing/twist 分解、跨 RZ 平行度性质、新旧链端到端位姿等价、指纹链失效/重绑编排；journal 崩溃恢复三断点补完与不二次叠加（#1047）；迁移后新采调试样本不再折算的代际一次性（#1046，含跨代际不误拦边界）
 - `test_placement_session.py` — PlacementCorrectionService 状态机 agent 级直测（issue #283）：jog 硬边界、confirm 指纹漂移防护、持物/未持物两条取消分叉、断线宽限
 - `test_plane_session.py` — PlaneCalibrationService 平面标定序列会话（issue #649）：slot 盘面/table 台面多点步（touch/capture/grid_sweep）、缺省 confirm 中位口径、存档指纹与警告不阻断
 - `test_sweep_reachability.py` — homography 可达性纯函数（issue #632）：AUBO-i5 工作半径、档位步长、不可达点定位与报错文案；红线场景为 2026-08-21 现场 IK_FAIL 事故的逐位复刻
