@@ -744,13 +744,21 @@ class PlacementCorrectionService:
 
     @logged("placement_correction")
     async def cancel(self) -> dict[str, Any]:
-        if self._automatic_running():
-            self._cancel_requested.set()
-            await self._automatic_finished.wait()
-            return self.session_view()
+        # 分流判定在锁内（issue #1045）：获锁时 start 必已建好或已回滚 _runner，
+        # 判定无 TOCTOU 空窗——锁外判定会在「RUNNING 已置、_runner 未建」的
+        # start_placement 挂起窗口误走安全取消通道，与锁外驱动的自动编排并发
+        # （幽灵编排 + 假 marker 残留）。
         async with self._lock:
-            await self._safe_cancel()
-            return self.session_view()
+            cooperative = self._automatic_running()
+            if cooperative:
+                # 协作取消只置标志，锁外等编排退出（编排路径不取 self._lock，
+                # start 收尾 _automatic_finished.set() 唤醒，不长期持锁阻塞旁路端点）。
+                self._cancel_requested.set()
+            else:
+                await self._safe_cancel()
+        if cooperative:
+            await self._automatic_finished.wait()
+        return self.session_view()
 
     def _automatic_running(self) -> bool:
         """自动编排进行中（游标仍在 automatic 步）——安全取消走协作标志等待原子点退出。"""
