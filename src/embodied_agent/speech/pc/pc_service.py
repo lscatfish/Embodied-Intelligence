@@ -352,9 +352,11 @@ class SpeechPipeline:
                     voice=req.voice,
                 )
             )
-            # __file__: 前缀 = 预合成 WAV 直接播放，跳过 Piper 合成
+            # __file__: 前缀 = 预合成 WAV 直接播放，跳过 Piper 合成（读盘移出事件循环，issue #1056）
             if req.text.startswith("__file__:"):
-                pcm, sr = self._load_wav_file(req.text[len("__file__:") :])
+                pcm, sr = await asyncio.get_running_loop().run_in_executor(
+                    None, self._load_wav_file, req.text[len("__file__:") :]
+                )
             else:
                 pcm, sr = await asyncio.get_running_loop().run_in_executor(None, self.tts.synthesize, req.text)
             duration_s = len(pcm) / sr
