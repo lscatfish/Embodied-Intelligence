@@ -146,6 +146,26 @@ class TestWaypointCRUD:
         assert data[HOME]["builtin"] is True
         assert data["user_wp"]["builtin"] is False
 
+    def test_get_waypoints_orders_builtin_by_template_definition(self, config, make_app):
+        """展示顺序不依赖文件物理键序（issue #1030）：落盘原子写固定 sort_keys，
+        文件键序为字母序，响应仍须按「内设位模板定义序 → 用户自建位」返回。"""
+        from fastapi.testclient import TestClient
+
+        from embodied_agent.atomic_io import write_json
+        from embodied_agent.gui.server import GuiServer
+        from embodied_agent.robot.waypoint import DEFAULT_WAYPOINTS
+
+        write_json(
+            Path(config.waypoint_file),
+            {**{k: dict(v) for k, v in DEFAULT_WAYPOINTS.items()}, "user_wp": {"x": 0, "y": 0, "z": 0, "note": "自建"}},
+        )
+        gui = GuiServer(config)
+        client = TestClient(make_app(gui, config, calibration=MagicMock()))
+
+        data = client.get("/api/waypoints").json()
+
+        assert list(data.keys()) == [*DEFAULT_WAYPOINTS.keys(), "user_wp"]
+
     def test_delete_builtin_waypoint_returns_400(self, client, gui):
         resp = client.delete(f"/api/waypoints/{HOME}")
         assert resp.status_code == 400
