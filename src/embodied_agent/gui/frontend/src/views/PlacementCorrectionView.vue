@@ -115,8 +115,11 @@ import { api } from '../api.js'
 import ArmMovePanel from '../components/ArmMovePanel.vue'
 import CalibrationStepBar from '../components/CalibrationStepBar.vue'
 import CalibrationStepCard from '../components/CalibrationStepCard.vue'
+import { SerialPoller } from '../serial_poller.js'
 
 const COLORS = ['RED', 'ORANGE', 'YELLOW', 'GREEN', 'BLUE', 'PURPLE']
+// 会话进行中的 stage 词表（automatic → manual 两步）
+const ACTIVE_SESSION_STAGES = ['automatic', 'manual']
 
 const CorrectionReadout = {
   props: { correction: { type: Object, default: () => ({}) } },
@@ -138,7 +141,7 @@ export default {
       status: { session: { stage: 'idle', sequence: [], current: null }, samples: [], settings: {}, layer_fingerprints: {} },
       blockColor: 'RED', trayColor: 'BLUE', sceneConfirmed: false,
       margin: 2.0, busy: false, error: '', colors: COLORS,
-      startPending: false, manualPolling: false,
+      poller: null, startInFlight: false,
       marginOptions: Array.from({ length: 20 }, (_, index) => (index + 1) * 0.5),
     }
   },
@@ -153,15 +156,15 @@ export default {
     held() { return !!this.session.held },
     live() { return this.session.live_correction || {} },
   },
+  watch: {
+    // 会话轮询跟随 stage 启停（issue #1079 统一 SerialPoller）：进入 automatic/manual
+    // 启动，离开（完成/取消/恢复态）停止并中止在途请求
+    stage() { this.syncPolling() },
+  },
   async mounted() {
     await this.refresh()
-    if (this.stage === 'automatic') {
-      this.startPending = true
-      void this.pollAutomatic()
-    }
-    if (this.stage === 'manual') void this.pollManual()
   },
-  beforeUnmount() { this.startPending = false; this.manualPolling = false },
+  beforeUnmount() { this.poller?.stop() },
   methods: {
     short(value) { return value ? value.slice(0, 12) + '…' : '—' },
     num(value) { return Number(value || 0).toFixed(2) },
@@ -189,42 +192,50 @@ export default {
     async start() {
       if (!window.confirm(this.$t('placement.startConfirm'))) return
       this.error = ''
+      // 乐观置 automatic：start POST 内部驱动完整 automatic 步（长阻塞），期间靠轮询刷 step 进度
       this.status.session = { stage: 'automatic', step: this.$t('placement.working'), held: false, sequence: [], current: 'automatic' }
-      this.startPending = true
-      const polling = this.pollAutomatic()
+      this.startInFlight = true
       try {
         try { await api.placementCorrectionStart(this.blockColor, this.trayColor, this.sceneConfirmed) }
         finally {
-          this.startPending = false
-          await polling
+          this.startInFlight = false
           this.status = await api.placementCorrectionStatus()
         }
       } catch (error) { this.error = String(error.message || error) }
     },
-    async pollAutomatic() {
-      while (this.startPending) {
-        await new Promise(resolve => window.setTimeout(resolve, 500))
-        if (!this.startPending) break
-        try {
-          this.status = await api.placementCorrectionStatus()
-          if (this.stage !== 'automatic') this.startPending = false
-        } catch { /* 启动请求负责展示主错误 */ }
+    // 会话轮询（issue #1079 统一 SerialPoller）：automatic 期轮全量状态（step 进度），
+    // manual 步微调经会话运动面板（ArmMovePanel module="placement"）下发、只轮 /session
+    // （服务内存投影，无样本盘读）——live 校正/边界余量等会话字段靠轮询刷新
+    syncPolling() {
+      const active = ACTIVE_SESSION_STAGES.includes(this.stage)
+      if (active === !!this.poller) return
+      if (active) {
+        this.poller = new SerialPoller(
+          (signal) => (this.stage === 'manual'
+            ? api.placementCorrectionSession({ signal })
+            : api.placementCorrectionStatus({ signal })),
+          {
+            intervalMs: 500,
+            onResult: (result) => {
+              // start 在途时丢弃早于后端建会话的「无会话」旧响应，防乐观 automatic 态被回滚
+              if (this.startInFlight && !this.sessionActiveResult(result)) return
+              this.error = ''
+              if (result.session === undefined) this.status.session = result
+              else this.status = result
+            },
+            onError: (error) => { this.error = String(error.message || error) },
+          },
+        )
+        this.poller.start()
+      } else {
+        this.poller.stop()
+        this.poller = null
       }
-      if (this.stage === 'manual') void this.pollManual()
     },
-    // manual 步微调经会话运动面板（ArmMovePanel module="placement"）下发，
-    // 视图不再持有 jog 响应——live 校正/边界余量等会话字段靠本轮询刷新
-    //（/session 为服务内存投影，无样本盘读）
-    async pollManual() {
-      this.manualPolling = true
-      while (this.manualPolling) {
-        await new Promise(resolve => window.setTimeout(resolve, 500))
-        if (!this.manualPolling) break
-        try {
-          this.status.session = await api.placementCorrectionSession()
-          if (this.stage !== 'manual') this.manualPolling = false
-        } catch { /* 瞬时失败下一轮重试；主操作错误由各 action 展示 */ }
-      }
+    // 轮询结果是否为进行中的会话（兼容 /session 投影与全量状态两种载荷形状）
+    sessionActiveResult(result) {
+      const stage = result.session !== undefined ? result.session?.stage : result.stage
+      return ACTIVE_SESSION_STAGES.includes(stage)
     },
     async confirmSample() {
       // manual 步无载荷 confirm（issue #672 期 3）：指纹防护 + 样本落盘 + 释放 + 完成
