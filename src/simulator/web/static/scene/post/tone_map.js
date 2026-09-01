@@ -78,11 +78,14 @@ export function createToneMapPass() {
   });
   quadScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material));
 
-  /** 懒建/复用线性中间目标（全屏 pass 输入，无 MSAA） */
+  /** 懒建/复用线性中间目标（全屏 pass 输入，无 MSAA）。HalfFloatType：输入域
+   *  是 HDR（> 1）经 tone map 压回的线性显示值，8 位定点量化会在暗部产生色带
+   *  且吃掉后续收尾 pass 的 ±0.3% 颗粒（#1110 同链裁决；本 pass 仅 PT 出图链
+   *  使用，EXT_color_buffer_float 已被 pathtrace 能力探测保证）。 */
   function ensureTarget(w, h) {
     if (!target || target.width !== w || target.height !== h) {
       if (target) target.dispose();
-      target = new THREE.WebGLRenderTarget(w, h);
+      target = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType });
     }
     return target;
   }

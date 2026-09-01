@@ -24,15 +24,18 @@ function cacheSurfaceTexture(update, THREE) {
   if (raw.length !== expected) throw new Error(`表面纹理像素长度不匹配: ${update.id}`);
   let data;
   let format;
-  if (update.encoding === "R8") {
-    data = raw;
-    format = THREE.RedFormat;
-  } else if (update.encoding === "RGB8") {
-    // RGB→RGBA 展开走 Uint32 视图一次写 4 字节（小端 0xAABBGGRR）——首帧
-    // 全量纹理 ~630 万像素（#956 paper 2048² + steel 1024²×2），逐字节循环
-    // 是 #989 首帧 prepare 超时的主因之一（行序预翻转对齐 TextureLoader 语义不变）。
+  if (update.encoding === "R8" || update.encoding === "RGB8") {
+    // R8/RGB8（逐行紧密、图像首行在数组头）→ RGBA 展开。R8 单通道值复制进 RGB
+    // 三通道 (v,v,v,255)——与 OptiX create_texture_resource 同构，且 three 光栅
+    // （roughnessmap_fragment）与 pathtracer（get_surface_record）的 roughnessMap
+    // 都采样 **G 通道**，RedFormat 的 swizzle (R,0,0,1) 会让 .g 恒 0、粗糙度归零
+    // 成镜面（#1112）。
+    // RGBA 展开走 Uint32 视图一次写 4 字节（小端 0xAABBGGRR）——首帧全量纹理
+    // ~630 万像素（#956 paper 2048² + steel 1024²×2），逐字节循环是 #989 首帧
+    // prepare 超时的主因之一（行序预翻转对齐 TextureLoader 语义不变）。
     // DataTexture 消费同一 buffer 的 Uint8Array 视图：直接传 Uint32Array 会被
     // three/WebGL 按元素语义处理而非原始字节（台面曾因此全黑，#990 回归教训）。
+    const channels = update.encoding === "R8" ? 1 : 3;
     const height = update.height;
     const width = update.width;
     const buffer = new ArrayBuffer(width * height * 4);
@@ -41,8 +44,11 @@ function cacheSurfaceTexture(update, THREE) {
       const srcRow = (height - 1 - y) * width;
       const dstRow = y * width;
       for (let x = 0; x < width; x++) {
-        const src = (srcRow + x) * 3;
-        words[dstRow + x] = 0xff000000 | (raw[src + 2] << 16) | (raw[src + 1] << 8) | raw[src];
+        const src = (srcRow + x) * channels;
+        const red = raw[src];
+        const green = channels === 1 ? red : raw[src + 1];
+        const blue = channels === 1 ? red : raw[src + 2];
+        words[dstRow + x] = 0xff000000 | (blue << 16) | (green << 8) | red;
       }
     }
     data = new Uint8Array(buffer);

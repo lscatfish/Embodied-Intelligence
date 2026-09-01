@@ -102,19 +102,24 @@ TABLE_SURFACE_Z = 0.0
 # 台面渲染四边形与物理围栏（隐形墙）共用此常量；渲染器从本模块读（renderer 依赖
 # world 而非反向），panel_view 的 geometry 表直接读本模块常量（#526 断环后不再涉及 renderer）。
 TABLE_HALF_EXTENT = 0.6
-# 隐形围栏（issue #503）：工作台边缘恒启用的不可见物理墙——以工作台 (x,y) 为中心、
-# 随 yaw 旋转、半边长 TABLE_HALF_EXTENT 的正方形四堵墙，对方块与托盘板生效，工具头
-# 不受影响（contype/conaffinity 隔离，见 physics.add_wall）。墙高/厚为引擎建模常量。
+# 隐形围栏（issue #503）：工作台边缘恒启用的不可见物理墙——墙内侧面围成以工作台
+# (x,y) 为中心、随 yaw 旋转、半边长 TABLE_HALF_EXTENT 的正方形，对方块与托盘板生效，
+# 工具头不受影响（contype/conaffinity 隔离，见 physics.add_wall）。墙高/厚为引擎建模常量。
 FENCE_WALL_HEIGHT = 0.4
 FENCE_WALL_THICKNESS = 0.01
+# 墙体中心离边界的偏移（issue #1092）：边界外半墙厚——墙内侧面贴 ±TABLE_HALF_EXTENT
+# 渲染边界。拖拽钳制（clamp_point_to_fence）把对象 footprint 外缘钳到渲染边界，写入
+# 位姿与墙体零穿透（此前墙中心压在边界上，对象外缘穿入墙 5mm，软接触下一 tick 把
+# 对象弹开 ~13mm，裁判看到的落点与引擎沉降后的真实位置不一致）。
+FENCE_WALL_OFFSET = TABLE_HALF_EXTENT + FENCE_WALL_THICKNESS / 2.0
 # 墙体引擎名 → 墙体中心的工作台局部系坐标（±X/±Y 四条边）。墙体名的唯一数据源：
 # 建墙（_build_fence）与位姿同步（_sync_fence_to_engine）都从这里取墙体名与位置，
 # 全仓库无第二处墙体名簿记；墙尺寸由墙所在轴推导（见 _build_fence）。
 FENCE_WALL_BODIES: dict[str, tuple[float, float]] = {
-    "fence_wall_px": (TABLE_HALF_EXTENT, 0.0),
-    "fence_wall_nx": (-TABLE_HALF_EXTENT, 0.0),
-    "fence_wall_py": (0.0, TABLE_HALF_EXTENT),
-    "fence_wall_ny": (0.0, -TABLE_HALF_EXTENT),
+    "fence_wall_px": (FENCE_WALL_OFFSET, 0.0),
+    "fence_wall_nx": (-FENCE_WALL_OFFSET, 0.0),
+    "fence_wall_py": (0.0, FENCE_WALL_OFFSET),
+    "fence_wall_ny": (0.0, -FENCE_WALL_OFFSET),
 }
 # release 删 weld 后给方块自由落体/沉降的引擎步数（500 步 = 1s 仿真）：
 # 从 hover 高度（~0.2m）松手落地 + 静止足够（自由落体 0.17s ≈ 85 步，余量给弹跳/滑动）
@@ -295,27 +300,30 @@ class SimWorld:
     def _build_fence(self) -> None:
         """在引擎内建隐形围栏：工作台边缘四堵墙（mocap 运动学体 + 盒几何）。
 
-        边界 = 工作台局部系 (±TABLE_HALF_EXTENT, ±TABLE_HALF_EXTENT) 的正方形四边：
-        ±X 两堵沿 Y 向伸展（厚度沿 X）、±Y 两堵沿 X 向伸展（厚度沿 Y）。墙体名与
-        局部坐标单一数据源在 FENCE_WALL_BODIES，尺寸由墙所在轴推导。位姿随工作台
-        x/y/yaw 同步（_sync_fence_to_engine，墙由 set_mocap 驱动）。墙体不可见是天然
-        的（软渲染器与 three.js 都不渲染物理 geom，无需隐藏逻辑），panel_view 不新增
-        墙的表达。
+        边界 = 工作台局部系 ±TABLE_HALF_EXTENT 的正方形：墙中心在边界外半墙厚处
+        （FENCE_WALL_BODIES，issue #1092），墙内侧面贴渲染边界——钳制写入的对象
+        footprint 外缘到边界即与墙体零穿透。墙伸展半长 = 边界 + 半墙厚：相邻墙在
+        四角恢复重叠（墙中心外移后若墙长仍只到边界，四角仅对角接触、留角缝）。
+        墙体名与局部坐标单一数据源在 FENCE_WALL_BODIES，尺寸由墙所在轴推导。位姿随
+        工作台 x/y/yaw 同步（_sync_fence_to_engine，墙由 set_mocap 驱动）。墙体不可见
+        是天然的（软渲染器与 three.js 都不渲染物理 geom，无需隐藏逻辑），panel_view
+        不新增墙的表达。
         """
         extent = TABLE_HALF_EXTENT
         half_t = FENCE_WALL_THICKNESS / 2.0
         half_h = FENCE_WALL_HEIGHT / 2.0
+        span = extent + half_t
         for body, (lx, ly) in FENCE_WALL_BODIES.items():
             # 墙沿伸展轴 = 中心所在轴：±X 墙（ly=0）沿 Y 伸展、±Y 墙（lx=0）沿 X 伸展
             if ly == 0.0:
-                size = (half_t, extent, half_h)
+                size = (half_t, span, half_h)
             else:
-                size = (extent, half_t, half_h)
+                size = (span, half_t, half_h)
             self.physics.add_wall(body, size=size)
         self._sync_fence_to_engine()
 
     def _sync_fence_to_engine(self) -> None:
-        """隐形围栏随工作台位姿同步：四堵墙贴在工作台局部系 (±extent, 0)/(0, ±extent) 边。
+        """隐形围栏随工作台位姿同步：四堵墙贴在工作台局部系边界（±offset, 0)/(0, ±offset)。
 
         工作台 x/y/yaw 的写入统一走 sync_entities_to_engine（拖拽/裁判随机/重物化），
         本方法在其内被调，围栏位姿与工作台变换永远一致——无第二处手工簿记。
@@ -417,17 +425,66 @@ class SimWorld:
         rot = quaternion_to_rotation_matrix(pose.qw, pose.qx, pose.qy, pose.qz)
         return float(pose.z - half * (abs(rot[2, 0]) + abs(rot[2, 1]) + abs(rot[2, 2])))
 
-    def _rest_z_for_xy(self, x: float, y: float) -> float:
-        """工作台局部系点 (x, y) 应停靠的底面高度：板面 Plate.thickness，否则台面 0。
+    def _points_on_plate(self, points: tuple[tuple[float, float], ...]) -> bool:
+        """工作台局部系点集中是否存在点落在托盘板矩形内（含托盘 yaw 的旋转判定）。
 
-        以托盘局部系判定是否落在板面范围（含托盘 yaw）。
+        点 → 板判定唯一实现：`_rest_z_for_xy`（单点）与 `_rest_z_for_block`
+        （footprint 四角）共用，不复制坐标变换。
         """
         plate = self.tray.plate
         c, s = math.cos(self.tray.yaw), math.sin(self.tray.yaw)
-        dx, dy = x - self.tray.x, y - self.tray.y
-        tx = c * dx + s * dy
-        ty = -s * dx + c * dy
-        return plate.thickness if abs(tx) <= plate.half_x and abs(ty) <= plate.half_y else 0.0
+        for px, py in points:
+            dx, dy = px - self.tray.x, py - self.tray.y
+            if abs(c * dx + s * dy) <= plate.half_x and abs(-s * dx + c * dy) <= plate.half_y:
+                return True
+        return False
+
+    def _rest_z_for_xy(self, x: float, y: float) -> float:
+        """工作台局部系点 (x, y) 应停靠的底面高度：板面 Plate.thickness，否则台面 0。
+
+        点判定（不含对象尺寸）：骑板方块收集（set_tray_pose，#549「中心在板矩形内」
+        语义）使用；方块落高的 footprint 判定见 `_rest_z_for_block`。
+        """
+        plate = self.tray.plate
+        return plate.thickness if self._points_on_plate(((x, y),)) else 0.0
+
+    def _rest_z_for_block(self, x: float, y: float, yaw: float, half: float) -> float:
+        """方块（中心 x/y、朝向 yaw、半边长 half，工作台局部系）应停靠的底面高度。
+
+        按整块 footprint 与板矩形是否相交判定（issue #1092）：方块中心在板外但
+        footprint 压住板边时，底面写板面高度而非台面 0——此前点判定把压边方块写
+        z=0，与板体（占 z∈[0, thickness]）穿透 6mm，物理沉降把方块横向弹开 ~25mm。
+        相交判定 = 方块四角（自身 yaw 旋转）任一在板矩形内，或板四角任一在方块
+        footprint 内（板角顶入方块底面的反向构型）；小方块 vs 大板下该组条件完备
+        （十字交叉构型要求板边穿过整个方块，几何上不可达）。
+        """
+        plate = self.tray.plate
+        bc, bs = math.cos(yaw) * half, math.sin(yaw) * half
+        corners = (
+            (x + bc + bs, y + bs - bc),
+            (x + bc - bs, y + bs + bc),
+            (x - bc + bs, y - bs - bc),
+            (x - bc - bs, y - bs + bc),
+        )
+        c, s = math.cos(self.tray.yaw), math.sin(self.tray.yaw)
+        plate_corners = tuple(
+            (
+                self.tray.x + c * sx * plate.half_x - s * sy * plate.half_y,
+                self.tray.y + s * sx * plate.half_x + c * sy * plate.half_y,
+            )
+            for sx in (-1.0, 1.0)
+            for sy in (-1.0, 1.0)
+        )
+        if self._points_on_plate(corners):
+            return plate.thickness
+        return (
+            plate.thickness
+            if any(
+                coords.xy_within_square(math.cos(yaw), math.sin(yaw), pcx - x, pcy - y, half)
+                for pcx, pcy in plate_corners
+            )
+            else 0.0
+        )
 
     def step(self, n: int = 1) -> None:
         """推进引擎 n 个内部步长（同步，测试直接驱动），把方块位姿投影回实体缓存，
@@ -446,12 +503,13 @@ class SimWorld:
     def set_block_pose(self, block: Block, x: float, y: float, yaw: float) -> None:
         """裁判/引擎共用的方块位姿写入（工作台局部系）：镜像到引擎并重判落槽状态。
 
-        底高由落点决定（板面/台面），与 web 面板拖拽同一语义（set_block_pose 后
-        snapshot/renderer 从引擎读到同一位置）。
+        底高按方块 footprint 与板矩形相交判定（`_rest_z_for_block`，issue #1092：
+        压板边的方块落板面高度，与板体零穿透），与 web 面板拖拽同一语义
+        （set_block_pose 后 snapshot/renderer 从引擎读到同一位置）。
         """
         with self._state_lock:
             block.x, block.y, block.yaw = x, y, yaw
-            block.z = self._rest_z_for_xy(x, y)
+            block.z = self._rest_z_for_block(x, y, yaw, block.edge / 2.0)
             self._sync_block_to_engine(block)
             slot_color = self.tray.slot_at(x, y)
             block.state = BlockState.IN_SLOT if slot_color is not None else BlockState.ON_TABLE
@@ -564,10 +622,12 @@ class SimWorld:
         语义保证：调参不得改变除工具头几何外的世界状态——方块/托盘板/工作台位姿、
         持有关系、吸盘压缩状态全部保留，翻倒方块重建后不「站起来」。
 
-        **前提：无在途运动**——运动执行器插值循环正在写引擎，重建会抽掉其脚下状态；
-        运动中拒调是 #469 面板端点的 409 职责，本方法只声明该前提。引擎重建在
-        PhysicsWorld 内部锁保护下同步完成，最终位姿写回是权威（并发后台 tick 的
-        中间步进不影响重建结果）。
+        **前提：无在途运动**——运动执行器插值循环正在写引擎，重建会抽掉其脚下状态。
+        执法在调用方：面板场景级写入统一经 `PanelContext.scene_write_window`
+        （`MotionExecutor.exclusive_window` 持运动锁，issue #1098——「busy 快照 →
+        让位 → 重建」的 await 缝隙已闭合），调参/载入端点另有运动中 409 快速失败
+        （#469）；本方法只声明该前提。引擎重建在 PhysicsWorld 内部锁保护下同步
+        完成，最终位姿写回是权威（并发后台 tick 的中间步进不影响重建结果）。
 
         mount 参数（ADR 0018）：吸盘安装参数（mount_drop/tilt_sx/tilt_sy/rest_length）
         经新 SuctionSpring 应用（参数校验沿用 SuctionSpring 构造期校验——非法倾角

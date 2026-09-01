@@ -128,9 +128,12 @@ ok 分流），不抛 500。grip/release 是泵开关（issue #508，全幂等�
 中间帧即真实状态（agent 中途拍照可见自洽半程位姿），骑板随动经
 SimWorld.apply_yaw_delta → set_tray_pose 唯一实现每小步维持；前端零改动，10Hz 轮询
 逐帧呈现；请求内推进完整动画后返回（返回即到位契约不变）。动画中再点打断续转
-（旧请求 interrupted:true 提前返回，新动画从当前真实 yaw 续转）。场景级/对象级写入
-端点（拖拽提交、随机、重置、载入布局、扶正、重物化调参）写世界前先令在途动画让位
-（yaw_animator.stop_and_wait）；吸取/释放与动画共存（持有中方块每小步被随动排除）。
+（旧请求 interrupted:true 提前返回，新动画从当前真实 yaw 续转）。场景级写入端点
+（随机、重置、载入布局、重物化调参）统一经 `PanelContext.scene_write_window`
+独占（issue #1098）：先占运动通道（在途/新运动排队，不在重建脚下插值）再令在途
+动画让位；对象级写入端点（拖拽提交、扶正）只令在途动画让位
+（yaw_animator.stop_and_wait，与运动并存的既有语义）；吸取/释放与动画共存
+（持有中方块每小步被随动排除）。
 
 **裁判 POST 返回体统一切为面板视图载荷（SimWorld.panel_view() + app 层附加场景锁）**：
 这些端点的唯一消费者就是本 Web 前端，属 sim 内部通道（ADR 0019 预留「内部信息走
@@ -143,6 +146,8 @@ sim 自有面板内部通道」）；对外 GET /api/snapshot 一字不改（协
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -241,6 +246,27 @@ class PanelContext:
         view["wrist_light"] = view["toolhead"]["light_on"]
         view["materials"] = state.materials_payload()
         return view
+
+    @contextlib.asynccontextmanager
+    async def scene_write_window(self) -> AsyncIterator[None]:
+        """场景级写入（引擎重建/重摆：重物化调参、重置为文件值、载入布局、随机、
+        重置）统一独占前置（issue #1098）。
+
+        先占运动通道（`MotionExecutor.exclusive_window`——「busy 快照 → 让位 →
+        重建」的 await 缝隙从执行器源上闭合，窗口内新运动排队不启动、在途运动
+        走完后窗口才进入），再打断在途 yaw 动画并等其退出（#561 让位）；之后
+        写入者独占引擎场景。锁序 motion → anim 单向（无反向嵌套路径，无死锁）。
+        executor 未注入（测试装配，无运动通道）时退化为仅令动画让位。调用方
+        保留各自的 busy 409 快速失败（调参/载入，#469）——409 是 UX 优化，
+        正确性由本窗口的持锁事实保证。
+        """
+        if self.executor is None:
+            await self.yaw_animator.stop_and_wait()
+            yield
+            return
+        async with self.executor.exclusive_window():
+            await self.yaw_animator.stop_and_wait()
+            yield
 
 
 def create_panel_app(

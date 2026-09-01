@@ -59,12 +59,13 @@ def register_layouts_routes(router: APIRouter, ctx: PanelContext) -> None:
             raise HTTPException(status_code=409, detail="运动中拒载入：请等待当前运动结束后再载入布局")
         if body.name not in ctx.layout_store.list_layouts():
             raise HTTPException(status_code=404, detail=f"布局存档不存在: {body.name}")
-        # 载入是场景级重摆（改写全部位姿），在途旋转动画先让位（issue #561）
-        await ctx.yaw_animator.stop_and_wait()
-        try:
-            ctx.layout_store.apply(ctx.world, body.name)
-        except SimulatorError as exc:
-            return {"ok": False, "reason": str(exc)}
+        # 载入是场景级重摆（改写全部位姿）：场景写入独占窗口（issue #1098：
+        # 占运动通道——重摆不再落在在途插值脚下 + 在途旋转动画让位 issue #561）
+        async with ctx.scene_write_window():
+            try:
+                ctx.layout_store.apply(ctx.world, body.name)
+            except SimulatorError as exc:
+                return {"ok": False, "reason": str(exc)}
         return {"ok": True, "name": body.name}
 
     @router.post("/api/layouts/delete")

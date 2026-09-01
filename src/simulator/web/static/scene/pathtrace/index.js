@@ -18,6 +18,7 @@
 // setScene 重建 BVH（场景仅几千三角形，重建毫秒级，远比采样累积便宜）。
 // 采样数经 payload.pt_samples 下发（Python 侧默认值见 config/mount.py）。
 
+import * as THREE from "three";
 import { WebGLPathTracer } from "three-gpu-pathtracer";
 import { createDistortionPass, isZeroDistortion } from "../distortion.js";
 import { createFinishPass } from "../post/finish.js";
@@ -130,8 +131,10 @@ export function createPathTraceEngine(sceneCtx) {
     // → 显示域，#908/#923——只在 PT 分支应用，光栅不重复）→ 镜头收尾（暗角+
     // 颗粒，线性域）→（非零畸变时）GLSL warp 上屏。收尾/畸变两 pass 与光栅路径
     // 共用同一模块（finishTarget 作线性中间缓冲，distortionPass.ensureTarget
-    // 作 warp 输入缓冲）
-    const finishTarget = finishPass.ensureTarget(payload.width, payload.height);
+    // 作 warp 输入缓冲）。finishTarget 必须 HalfFloat：降噪输出是线性 HDR（辐照
+    // 可 > 1），默认 8 位目标写入即钳 [0,1]、tone map 只见截断数据（#1110；
+    // pathtrace 能力探测已保证 EXT_color_buffer_float）
+    const finishTarget = finishPass.ensureTarget(payload.width, payload.height, THREE.HalfFloatType);
     denoise.render(renderer, pt.target.texture, finishTarget);
     const toneTarget = toneMapPass.ensureTarget(payload.width, payload.height);
     toneMapPass.render(renderer, finishTarget.texture, toneTarget);

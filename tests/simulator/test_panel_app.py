@@ -3,19 +3,25 @@
 
 FastAPI TestClient（httpx）直测 create_panel_app：快照 schema 与 SimWorld.snapshot
 一致；裁判操作写世界状态且快照立即可见；工作台锁定语义；任务卡图片上传/取回；
-randomize 带种子可复现；reset 就地重置为默认布局（不替换世界对象）。
+randomize 带种子可复现；reset 就地重置为默认布局（不替换世界对象）；运动中
+reset 排队等运动结束再重建（场景写入独占窗口，issue #1098）。
 不测 JS；静态文件仅做存在性轻量断言。
 """
 
 from __future__ import annotations
 
+import asyncio
+
 import cv2
+import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from render_testkit import make_capture_service
 
+from robot_protocol.pose import RobotPose
 from simulator.config.mount import ToolheadMount
+from simulator.motion.motion_executor import MotionExecutor
 from simulator.web.app import STATIC_DIR, create_panel_app
 from simulator.world.entities import BlockColor, BlockState
 from simulator.world.layout import TRAY_DEFAULT_X, TRAY_DEFAULT_Y, default_world
@@ -294,6 +300,44 @@ def test_reset_keeps_current_mount_params(rig) -> None:
     # 安装参数保持调参值（不再回退内置占位 SUCTION_REST_LENGTH/0.0）
     assert world.toolhead.spring.rest_length == 0.05
     assert world.toolhead.spring.mount_drop == 0.01
+
+
+# ---------- 场景写入独占窗口（issue #1098） ----------
+
+
+def test_reset_waits_for_in_flight_motion(wait_until) -> None:
+    """运动中 reset（场景级重建，走 rematerialize）：排队等运动结束再重置——
+    不再在插值脚下重建场景（issue #1098；修复前 reset 无运动门立即生效，法兰
+    瞬回默认位姿，插值循环继续写重建后的场景）。锁语义由
+    test_motion_executor 的 exclusive_window 直测锁定，本测锁定端点接线。"""
+    world = default_world(seed=42)
+    executor = MotionExecutor(world, time_scale=1.0)
+    app = create_panel_app(world, make_capture_service(world), executor=executor)
+    flange_default = world.toolhead.flange
+
+    async def _run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            # 真实在途运动（VERY_SLOW 远目标持锁秒级，与 test_panel_mount 409 测试同手法）
+            target = RobotPose(x=0.5, y=0.3, z=0.2, qw=0.0, qx=1.0, qy=0.0, qz=0.0)
+            move_task = asyncio.create_task(executor.move_to(target, "VERY_SLOW"))
+            await wait_until(lambda: executor.busy)
+            reset_task = asyncio.create_task(ac.post("/api/reset"))
+            # 等 2 个以上步进周期（VERY_SLOW step_wall=0.05s）：法兰离开默认位姿，
+            # 「尚未重置」的断言才有区分度
+            await asyncio.sleep(0.12)
+            assert not reset_task.done(), "运动在途：reset 应排队等运动结束，不得立即重建"
+            assert world.toolhead.flange != flange_default, "运动在途：法兰已离开默认位姿（reset 未生效）"
+            executor.stop()  # 公开打断，运动让出锁
+            outcome = await asyncio.wait_for(move_task, timeout=5.0)
+            assert outcome.status == "stopped"
+            # 注意：stop 后排队的 reset 可能先于本协程恢复执行（锁唤醒顺序），
+            # 故「仍在途中」的断言必须在 stop 之前完成；此处只验 reset 最终生效
+            response = await asyncio.wait_for(reset_task, timeout=5.0)
+            assert response.status_code == 200
+            assert world.toolhead.flange == flange_default  # reset 在运动结束后生效
+
+    asyncio.run(_run())
 
 
 # ---------- 静态文件 ----------
