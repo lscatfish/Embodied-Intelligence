@@ -31,6 +31,7 @@ from calibration_session_testkit import (  # noqa: E402
 )
 from color_testkit import EN_RED  # noqa: E402
 
+from embodied_agent.calibration.homography.errors import HomographySessionError  # noqa: E402
 from embodied_agent.calibration.homography.sweep import HomographySweepService  # noqa: E402
 from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
@@ -107,4 +108,49 @@ async def test_cancel_waits_for_inflight_atomic_sweep_before_discarding_session(
     with pytest.raises(Exception, match="未检测到"):
         await locate_task  # 空检 → locate 首帧显式报错（原子操作正常跑完）
     assert await cancel_task == {"ok": True, "active": False}
+    assert service.session_view() == {"active": False}
+
+
+@pytest.mark.asyncio
+async def test_step_request_racing_cancel_returns_business_error(tmp_path):
+    """并发竞态回归锁（issue #1053）：步骤驱动方法的会话守卫必须在锁内。
+
+    时序（asyncio.Lock FIFO）：locate 持锁在途（拍照挂起）→ cancel 排队 →
+    步骤请求在锁外通过守卫（此刻会话尚在）后排队 → locate 完成释放锁 → cancel
+    获锁 teardown（_runner 置 None）→ 步骤请求获锁。
+    修复前：锁外旧会话引用通过守卫后对 None runner 调用 confirm_step →
+    AttributeError（REST 层不识别 → 500）；修复后：锁内重查守卫 →
+    业务错误「未开始标定会话」（API 契约口径）。
+    """
+    robot = FakeRobot(SWEEP_ANCHOR_POSE)
+    vision = _BlockingVision(_image_file(tmp_path), block_on=1)
+    service = HomographySweepService(
+        robot=robot,
+        waypoints=FakeWaypoints(SWEEP_WAYPOINTS),
+        get_context=lambda: FakeContext(vision),
+        detection=_EmptyDetection(),
+        config=AppConfig(
+            _env_file=None,
+            vision_backend="opencv",
+            camera_tier_raises_m="0.0,0.05,0.10",
+            image_dir=str(tmp_path),
+        ),
+        motion=FakeMotionManager(robot),
+        camera_model_store=CameraModelStore(tmp_path / "camera_model.json"),
+    )
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+
+    locate_task = asyncio.create_task(service.confirm_step("locate"))
+    await vision.capture_started.wait()
+    cancel_task = asyncio.create_task(service.cancel())
+    await asyncio.sleep(0)  # cancel 排队（FIFO 先于步骤请求）
+    step_task = asyncio.create_task(service.confirm_step("sweep", {"index": 0}))
+    await asyncio.sleep(0)  # 步骤请求守卫通过后排队在 cancel 之后
+
+    vision.release_capture.set()
+    with pytest.raises(Exception, match="未检测到"):
+        await locate_task  # 空检 → locate 显式报错（原子操作正常跑完）
+    assert await cancel_task == {"ok": True, "active": False}  # 取消生效清会话
+    with pytest.raises(HomographySessionError, match="未开始标定会话"):
+        await step_task  # 修复前此处为 AttributeError
     assert service.session_view() == {"active": False}
