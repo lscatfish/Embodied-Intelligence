@@ -114,7 +114,16 @@ export default {
     selectPackage(event) {
       this.$emit('select-inference-location', event.target.value === 'speech' ? 'box' : 'pc')
     },
-    async test() { this.result = await api.eaiBoxTest(this.ip, this.user, this.password) },
+    async test() {
+      this.loading = true
+      try {
+        this.result = await api.eaiBoxTest(this.ip, this.user, this.password)
+      } catch (e) {
+        this.result = { ok: false, msg: this.$t('eaiBoxPanel.testReqFailed') + e }
+      } finally {
+        this.loading = false
+      }
+    },
     async deploy() {
       this.loading = true
       this.result = { msg: this.$t('eaiBoxPanel.deployWait'), steps: [] }
@@ -140,6 +149,8 @@ export default {
       try {
         this.consumeServiceResult(await api.eaiBoxStart(this.ip, this.user, this.password, this.deploymentPackage))
         if (this.deploymentPackage === 'bridge') await this.checkPcSpeech()
+      } catch (e) {
+        this.result = { ok: false, msg: this.$t('eaiBoxPanel.startReqFailed') + e }
       } finally {
         this.loading = false
       }
@@ -148,6 +159,8 @@ export default {
       this.loading = true
       try {
         this.consumeServiceResult(await api.eaiBoxStop(this.ip, this.user, this.password, this.deploymentPackage))
+      } catch (e) {
+        this.result = { ok: false, msg: this.$t('eaiBoxPanel.stopReqFailed') + e }
       } finally {
         this.loading = false
       }
@@ -158,6 +171,8 @@ export default {
         this.consumeServiceResult(await api.eaiBoxStatus(this.ip, this.user, this.password, this.deploymentPackage))
         // 后端在非 active 且 PC 语音服务未运行时带 waiting_pc_speech 标记
         this.pcSpeechMissing = !!this.result.waiting_pc_speech
+      } catch (e) {
+        this.result = { ok: false, msg: this.$t('eaiBoxPanel.statusReqFailed') + e }
       } finally {
         this.loading = false
       }
@@ -184,7 +199,8 @@ export default {
         const s = await api.speechStatus()
         this.pcSpeechMissing = !s.running
       } catch {
-        this.pcSpeechMissing = false
+        // 探测失败说明无法确认 PC 语音已启动：保留桥接依赖提示，不静默清掉
+        this.pcSpeechMissing = true
       }
     },
     async startPcSpeech() {
