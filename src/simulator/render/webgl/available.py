@@ -46,6 +46,9 @@ _CAPABILITY_FIELDS = ("webgl2", "pathtrace", "renderer", "reason")
 # 探测超时（毫秒）：临时页面冷启动（Edge 拉起 + three.js 场景构建）比单帧出图宽
 _PROBE_TIMEOUT_MS = 30_000
 
+# 探测函数形态（webgl_available(probe=) 注入缝契约：拉起临时出图页读 capability dict）
+WebglProbe = Callable[[Callable[[], str], list[str] | None, int], dict]
+
 
 class _EdgeMissingError(Exception):
     """Edge 可执行缺失/无法拉起的内部信号（webgl_available 转 edge_missing）。"""
@@ -56,22 +59,33 @@ def webgl_available(
     engine: str,
     launch_args: list[str] | None = None,
     timeout_ms: int = _PROBE_TIMEOUT_MS,
+    *,
+    probe: WebglProbe | None = None,
 ) -> Availability:
-    """探测 WebGL 出图能力（engine ∈ raster/pathtrace，见模块 docstring 分级）。"""
+    """探测 WebGL 出图能力（engine ∈ raster/pathtrace，见模块 docstring 分级）。
+
+    probe 为探测注入缝（#1150，同 selection 的 probes/factories 缝）：缺省走
+    真实 `_probe`（含 playwright 在场检查）；注入替身时跳过检查——分级编排
+    测试（test_webgl_fallback.py）不依赖浏览器环境，不 monkeypatch 私有函数。
+    """
     from simulator.config.mount import RENDER_ENGINES
 
     if engine not in RENDER_ENGINES:
         raise ValueError(f"engine 必须是 {'/'.join(RENDER_ENGINES)}，得到 {engine!r}")
-    from simulator.render.webgl.browser import sync_playwright
+    if probe is None:
+        from simulator.render.webgl.browser import sync_playwright
 
-    if sync_playwright is None:
-        return Availability.unavailable(
-            CODE_PLAYWRIGHT_MISSING,
-            "缺少 playwright：WebGL 渲染需要带 extras 同步依赖"
-            "（uv sync --extra speech --extra dev --extra vision --extra webgl）",
-        )
+        if sync_playwright is None:
+            return Availability.unavailable(
+                CODE_PLAYWRIGHT_MISSING,
+                "缺少 playwright：WebGL 渲染需要带 extras 同步依赖"
+                "（uv sync --extra speech --extra dev --extra vision --extra webgl）",
+            )
+        resolved_probe = _probe
+    else:
+        resolved_probe = probe
     try:
-        hardware = _probe(page_url, launch_args, timeout_ms)
+        hardware = resolved_probe(page_url, launch_args, timeout_ms)
     except _EdgeMissingError as exc:
         return Availability.unavailable(CODE_EDGE_MISSING, f"系统 Edge 缺失或无法拉起：{exc}")
     result = _classify(hardware, engine)
@@ -79,7 +93,7 @@ def webgl_available(
         return result
     # raster 硬件不可用 → SwiftShader 末档探测（只进 raster）
     try:
-        software = _probe(page_url, SWIFTSHADER_LAUNCH_ARGS, timeout_ms)
+        software = resolved_probe(page_url, SWIFTSHADER_LAUNCH_ARGS, timeout_ms)
     except _EdgeMissingError as exc:  # 同一可执行，硬件档已拉起过，理论不可达
         return Availability.unavailable(CODE_EDGE_MISSING, f"系统 Edge 缺失或无法拉起：{exc}")
     return _classify(software, engine)

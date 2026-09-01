@@ -18,7 +18,9 @@ CRLF 变体）：每条请求一行以 CRLF 结尾，响应一行以 CRLF 结尾
 故障注入：构造参数 ``capture_fail=True`` 时 CAPTURE 不写图、回
 ``FAILED;0;CAPTURE;``（对齐 tools/vm_smoke_server 的同名能力）。
 
-并发模型：多客户端各自一问一答；CAPTURE 渲染放**线程池**（`asyncio.to_thread`，
+并发模型：多客户端各自一问一答（连接与生命周期骨架继承
+`net/tcp_line_server.TcpLineServer`，与 robot_server 共用，issue #1101）；
+CAPTURE 渲染放**线程池**（`asyncio.to_thread`，
 issue #752 修正）——WebGL 渲染的 `render_jpeg` 是阻塞等待 headless 浏览器出图，
 且出图页刷新任务卡贴图需访问面板 API（capture.html 由面板托管、同源 fetch）；
 若在事件循环线程直接调用，事件循环被阻塞、面板无法响应浏览器，出图页任务卡
@@ -39,6 +41,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from simulator.net.ascii_sanitize import sanitize_command_echo
+from simulator.net.tcp_line_server import TcpLineServer
 from simulator.render.capture import CaptureService
 from simulator.render.renderer import capture_filename
 
@@ -50,8 +53,8 @@ MAX_CAPTURE_IMAGES = 50
 _FILENAME_COLLISION_STEP = timedelta(microseconds=100)
 
 
-class SimVisionTcpServer:
-    """仿真视觉 TCP 服务端（asyncio，一问一答）。
+class SimVisionTcpServer(TcpLineServer):
+    """仿真视觉 TCP 服务端（asyncio，一问一答；连接骨架继承 TcpLineServer）。
 
     start()/close() 或 async with 管理生命周期；port=0 时由系统分配端口，
     start 后经 port 属性读取实际端口。
@@ -69,70 +72,24 @@ class SimVisionTcpServer:
     ) -> None:
         if max_images < 1:
             raise ValueError(f"max_images 必须为正: {max_images}")
+        super().__init__(host, port)
         self._capture_service = capture
         self._image_dir = Path(image_dir)
-        self._host = host
-        self._port = port
         self._capture_fail = capture_fail
         self._max_images = max_images
-        self._server: asyncio.Server | None = None
 
-    @property
-    def port(self) -> int:
-        """实际监听端口（start 后可用）。"""
-        if self._server is None or not self._server.sockets:
-            raise RuntimeError("服务未启动")
-        return self._server.sockets[0].getsockname()[1]
+    # ---------- 骨架钩子（TcpLineServer） ----------
 
-    async def start(self) -> None:
-        """启动监听。"""
-        self._server = await asyncio.start_server(self._handle_client, self._host, self._port)
+    def _log_started(self) -> None:
         logger.info("仿真视觉 TCP 服务监听 %s:%d（image_dir=%s）", self._host, self.port, self._image_dir)
 
-    async def close(self) -> None:
-        """停止监听并断开所有客户端连接（close_clients 含接入中连接，#1100）。"""
-        if self._server is not None:
-            self._server.close()
-            # close_clients（3.13+）：关闭 server._clients 权威集合里的全部连接——含
-            # "已 accept 但 handler 尚未登记"的接入中连接。旧 _writers 快照只覆盖已
-            # 登记写者，漏掉的连接 readline 阻塞致 wait_closed 永不返回（#1100 竞态）
-            self._server.close_clients()
-            await self._server.wait_closed()
-            self._server = None
+    async def _handle_line(self, line: str) -> str:
+        """一行命令 → 完整响应（_handle_command 返回已含 CRLF 结尾的报文）。"""
+        return await self._handle_command(line)
 
-    async def __aenter__(self) -> SimVisionTcpServer:
-        await self.start()
-        return self
-
-    async def __aexit__(self, *exc: object) -> None:
-        await self.close()
-
-    # ---------- 连接处理 ----------
-
-    async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        peer = writer.get_extra_info("peername")
-        logger.debug("客户端接入: %s", peer)
-        try:
-            while True:
-                try:
-                    raw = await reader.readline()
-                except ValueError:
-                    # 超过 StreamReader 64KB 行限且无换行：帧已失控无法重新同步，
-                    # 回执后断连（客户端重连恢复），不令异常逃逸裸断（issue #1096）
-                    writer.write(b"ERROR;0;LONG_LINE;\r\n")
-                    await writer.drain()
-                    break
-                if not raw:
-                    break
-                line = raw.decode("ascii", errors="replace").rstrip("\r\n")
-                response = await self._handle_command(line)
-                logger.debug("%s -> %s", line, response.strip())
-                writer.write(response.encode("ascii"))
-                await writer.drain()
-        except (ConnectionResetError, BrokenPipeError):
-            pass
-        finally:
-            writer.close()
+    def _long_line_response(self) -> str:
+        """超长无换行帧回执（#1096），骨架回执后断连。"""
+        return "ERROR;0;LONG_LINE;\r\n"
 
     # ---------- 命令分发 ----------
 

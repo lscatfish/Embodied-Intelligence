@@ -20,7 +20,9 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BACKGROUND_COLOR, buildEntities } from "./entities.js";
 import { applyCachedCardTextures } from "./card_texture.js";
-import { projectionMatrixFromIntrinsics } from "./camera_math.js";
+import { cameraBoxQuaternion } from "./camera_box.js";
+import { FAR_PLANE_M, NEAR_PLANE_M, projectionMatrixFromIntrinsics } from "./camera_math.js";
+import { trayLocalPoint } from "./coords.js";
 import { createDistortionPass, isZeroDistortion } from "./distortion.js";
 import { applyLighting, applyWristLight, attachWristLight, createLights } from "./lights.js";
 import { applyMaterials } from "./materials.js";
@@ -45,7 +47,7 @@ export function createScene(container, { width, height, interactive }) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(BACKGROUND_COLOR);
 
-  const camera = new THREE.PerspectiveCamera(55, width / height, 0.01, 10);
+  const camera = new THREE.PerspectiveCamera(55, width / height, NEAR_PLANE_M, FAR_PLANE_M);
   camera.position.set(-0.9, 0.9, 0.9); // three 世界系（Y 向上）
   camera.lookAt(-0.4, 0, 0);
 
@@ -130,12 +132,9 @@ export function applyView(scene, view) {
   trayGroup.quaternion.set(view.tray.pose3d.qx, view.tray.pose3d.qy, view.tray.pose3d.qz, view.tray.pose3d.qw);
   for (const slot of view.tray.slots) {
     // 槽心（工作台局部系）→ 托盘局部系（trayGroup 已带托盘位姿）
-    const dx = slot.x - view.tray.x;
-    const dy = slot.y - view.tray.y;
-    const tc = Math.cos(view.tray.yaw);
-    const ts = Math.sin(view.tray.yaw);
-    slotMeshes[slot.color].position.x = tc * dx + ts * dy;
-    slotMeshes[slot.color].position.y = -ts * dx + tc * dy;
+    const local = trayLocalPoint(view.tray, slot.x, slot.y);
+    slotMeshes[slot.color].position.x = local.x;
+    slotMeshes[slot.color].position.y = local.y;
   }
 
   // 任务卡：基系坐标 + 基系 yaw（含卡面高度 z）
@@ -169,12 +168,11 @@ export function applyView(scene, view) {
   suctionTip.scale.set(suction.tip_radius, suction.tip_radius, 1);
   suctionTip.position.copy(mount).addScaledVector(axis, suction.rest_length);
 
-  // 相机盒：安装偏移位置 + 光轴倾角（RPY Z-Y-X 序 yaw=0 → q = qy⊗qx）
+  // 相机盒：安装偏移位置 + 安装姿态（camera_box.js 与 Python rpy_to_quaternion
+  // 的 Z-Y-X 序对齐；rz 为绕法兰安装轴的全角物理安装转角，issue #533）
   const cam = view.toolhead.camera;
   cameraBox.position.set(cam.dx, cam.dy, cam.dz);
-  cameraBox.quaternion
-    .setFromAxisAngle(new THREE.Vector3(0, 1, 0), cam.ry)
-    .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), cam.rx));
+  cameraBox.quaternion.copy(cameraBoxQuaternion(cam.rx, cam.ry, cam.rz));
 }
 
 /**

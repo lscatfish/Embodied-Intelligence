@@ -38,13 +38,14 @@ LIGHT/GETPOSE 等非运动命令仍在本层处理（GRIP=开泵、RELEASE=关�
 - MOVEJ/MOVEL 在仿真中不区分关节/直线轨迹（轨迹本身是仿真量），统一走同一
   插值通道；差异只在真机轨迹形状，对协议与时长语义无影响。
 
-并发模型：多客户端各自一问一答；运动命令由执行器锁串行化（后到者排队），
-STOP 经共享事件打断在途运动，不需要任务取消。
+并发模型：多客户端各自一问一答（连接与生命周期骨架继承
+`net/tcp_line_server.TcpLineServer`，与 vision_server 共用，issue #1101）；
+运动命令由执行器锁串行化（后到者排队），STOP 经共享事件打断在途运动，
+不需要任务取消。
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -59,6 +60,7 @@ from simulator.motion.motion_executor import (
     normalize_quaternion,
 )
 from simulator.net.ascii_sanitize import sanitize_command_echo
+from simulator.net.tcp_line_server import TcpLineServer
 from simulator.world.errors import SpringOverCompressionError, WorkRadiusExceededError
 from simulator.world.world import SimWorld
 
@@ -222,8 +224,8 @@ _SIMPLE_HANDLERS: dict[str, Callable[[SimRobotTcpServer, list[str]], str]] = {
 }
 
 
-class SimRobotTcpServer:
-    """仿真机械臂 TCP 服务端（asyncio，一问一答）。
+class SimRobotTcpServer(TcpLineServer):
+    """仿真机械臂 TCP 服务端（asyncio，一问一答；连接骨架继承 TcpLineServer）。
 
     start()/close() 或 async with 管理生命周期；port=0 时由系统分配端口，
     start 后经 port 属性读取实际端口。
@@ -239,32 +241,23 @@ class SimRobotTcpServer:
         step_hz: float = DEFAULT_STEP_HZ,
         motion_executor: MotionExecutor | None = None,
     ) -> None:
+        super().__init__(host, port)
         self._world = world
-        self._host = host
-        self._port = port
         # 运动执行器容纳全部运动语义（五档时长/slerp/碰撞钳制/STOP/串行锁），
         # 本类只是薄 adapter。默认自建（create_robot_server 兼容路径，time_scale/
         # step_hz 由执行器构造校验）；runner 为 #457 面板复用同一实例而显式注入。
         self._motion_executor = (
             motion_executor if motion_executor is not None else MotionExecutor(world, time_scale, step_hz=step_hz)
         )
-        self._server: asyncio.Server | None = None
-
-    @property
-    def port(self) -> int:
-        """实际监听端口（start 后可用）。"""
-        if self._server is None or not self._server.sockets:
-            raise RuntimeError("服务未启动")
-        return self._server.sockets[0].getsockname()[1]
 
     @property
     def light_on(self) -> bool:
         """光源状态（LIGHT_ON/LIGHT_OFF 记录；真值存 ToolHead.light_on，供快照/面板读取）。"""
         return self._world.toolhead.light_on
 
-    async def start(self) -> None:
-        """启动监听。"""
-        self._server = await asyncio.start_server(self._handle_client, self._host, self._port)
+    # ---------- 骨架钩子（TcpLineServer） ----------
+
+    def _log_started(self) -> None:
         logger.info(
             "仿真机械臂 TCP 服务监听 %s:%d（time_scale=%g）",
             self._host,
@@ -272,50 +265,13 @@ class SimRobotTcpServer:
             self._motion_executor.time_scale,
         )
 
-    async def close(self) -> None:
-        """停止监听并断开所有客户端连接（close_clients 含接入中连接，#1100）。"""
-        if self._server is not None:
-            self._server.close()
-            # close_clients（3.13+）：关闭 server._clients 权威集合里的全部连接——含
-            # "已 accept 但 handler 尚未登记"的接入中连接。旧 _writers 快照只覆盖已
-            # 登记写者，漏掉的连接 readline 阻塞致 wait_closed 永不返回（#1100 竞态）
-            self._server.close_clients()
-            await self._server.wait_closed()
-            self._server = None
+    async def _handle_line(self, line: str) -> str:
+        """一行命令 → LF 结尾完整响应（分发与回执格式见 _handle_command）。"""
+        return await self._handle_command(line) + "\n"
 
-    async def __aenter__(self) -> SimRobotTcpServer:
-        await self.start()
-        return self
-
-    async def __aexit__(self, *exc: object) -> None:
-        await self.close()
-
-    # ---------- 连接处理 ----------
-
-    async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        peer = writer.get_extra_info("peername")
-        logger.debug("客户端接入: %s", peer)
-        try:
-            while True:
-                try:
-                    raw = await reader.readline()
-                except ValueError:
-                    # 超过 StreamReader 64KB 行限且无换行：帧已失控无法重新同步，
-                    # 回执后断连（客户端重连恢复），不令异常逃逸裸断（issue #1096）
-                    writer.write(b"ERROR,LONG_LINE\n")
-                    await writer.drain()
-                    break
-                if not raw:
-                    break
-                line = raw.decode("ascii", errors="replace").rstrip("\r\n")
-                response = await self._handle_command(line)
-                logger.debug("%s -> %s", line, response)
-                writer.write((response + "\n").encode("ascii"))
-                await writer.drain()
-        except (ConnectionResetError, BrokenPipeError):
-            pass
-        finally:
-            writer.close()
+    def _long_line_response(self) -> str:
+        """超长无换行帧回执（#1096），骨架回执后断连。"""
+        return "ERROR,LONG_LINE\n"
 
     # ---------- 命令分发（薄 adapter） ----------
 

@@ -14,11 +14,14 @@ simulator.yaml `render.optix.profile` 同源）；快照 → native 描述全部
 - `close()`：幂等关闭 native 实例（CUDA/OptiX 资源释放）。
 
 材质切换的即时生效（#959）：`render` 每帧比对快照激活材质——档案变化时结构
-兼容（仅参数/id 变化，面板切 table/tray_board 档案属此类）走
-`update_materials` SBT 增量 patch，不重建 GAS/IAS；结构不兼容（任务卡数量/
-网格表变化）才整棵重跑 prepare（native prepare 可重复调用，重建唯一网格
-GAS ~百毫秒量级）。兼容性判定唯一实现 = wheel 门面 `materials_patchable`。
-光照档切换是逐帧参数、无需重建。
+兼容（仅参数/id 变化、纹理绑定不变）走 `update_materials` SBT 增量 patch，不
+重建 GAS/IAS；结构不兼容（纹理绑定/任务卡数量/网格表变化）整棵重跑 prepare
+（native prepare 可重复调用，重建唯一网格 GAS ~百毫秒量级）。兼容性判定唯一
+实现 = wheel 门面 `materials_patchable`。注意：#956 表面纹理接入后，现档案目录
+table 三档纹理绑定互异（painted_steel=steel / white_paper=paper / reflective=
+无），面板可达的档案切换恒变纹理绑定、恒走 re-prepare——patch 快路径面向
+「同纹理族仅参数变化」的档案组合，当前目录无此组合，行为由注入孪生档案的
+adapter 测试锁定（#1148）。光照档切换是逐帧参数、无需重建。
 
 任务卡纹理（#955）：`prepare`/`render` 都在材质档处理之后、render_frame 之前
 经 `_sync_card_textures` 把 `snapshot.card_textures` 增量下发 native（指纹未变
@@ -106,8 +109,9 @@ class OptixRenderer(SceneRenderer):
         if self._prepared_materials is None:
             raise RuntimeError("OptixRenderer 必须先 prepare（启动期经 select_capture_renderer/ CaptureService 预热）")
         if self._prepared_materials != dict(snapshot.materials):
-            # 激活材质变化（#959）：结构兼容（仅参数/id 变化）走 SBT 增量 patch，
-            # 不重建 GAS/IAS；结构不兼容（任务卡数量/网格表变化）才整棵 prepare。
+            # 激活材质变化（#959）：结构兼容（仅参数/id 变化、纹理绑定不变）走
+            # SBT 增量 patch，不重建 GAS/IAS；结构不兼容（纹理绑定/任务卡数量/
+            # 网格表变化）整棵 prepare（当前档案目录的切换恒属后者，见模块 docstring）。
             # 卡内容指纹变化不在此分支——纹理走 _sync_card_textures 增量链。
             new_desc = static_scene_desc_from_snapshot(snapshot)
             if materials_patchable(self._prepared_desc, new_desc) is None:

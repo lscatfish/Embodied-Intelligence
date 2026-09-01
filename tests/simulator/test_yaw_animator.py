@@ -251,6 +251,25 @@ async def test_validation_error_touches_nothing() -> None:
     assert await animator.rotate("tray", 5) is True
 
 
+@pytest.mark.asyncio
+async def test_invalid_rotate_does_not_interrupt_in_flight() -> None:
+    """非法请求零副作用含动画器状态（issue #1109）：校验先于打断登记——在途动画
+    不被非法 rotate 打断（修复前 bump 先于 validate，非法请求把在途动画停在半程
+    且无人续转）。"""
+    world = default_world(seed=42)
+    animator = YawAnimator(world)
+    yaw0 = world.tray.yaw
+    task = asyncio.create_task(animator.rotate("tray", 45))  # 0.5s
+    await asyncio.sleep(0.1)
+    assert world.tray.yaw > yaw0 + math.radians(1)  # 前置：动画确实在途
+    with pytest.raises(ValueError, match="档位"):
+        await animator.rotate("tray", 10)  # 非法档位
+    with pytest.raises(ValueError, match="未知旋转目标"):
+        await animator.rotate("car:1", 5)  # 未知目标
+    assert await task is True, "在途动画不应被非法请求打断"
+    assert world.tray.yaw == pytest.approx(yaw0 + math.radians(45), abs=1e-6)
+
+
 # ---------- 吸取与动画共存 ----------
 
 

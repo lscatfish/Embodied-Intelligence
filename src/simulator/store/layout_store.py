@@ -31,6 +31,7 @@ ACL 异常/磁盘错误）收敛为 SimulatorError（`read_last` 视为失效指
 
 from __future__ import annotations
 
+import math
 import re
 import shutil
 from pathlib import Path
@@ -76,9 +77,15 @@ def _is_number(value: object) -> bool:
 
 
 def _num(value: object, path: Path, key: str) -> float:
+    """数值字段校验转换：非数值或非有限（YAML `.nan`/`.inf`）→ SimulatorError 带路径。
+    NaN/Inf 过类型判定后原样放行会直达引擎刚体位姿且无任何报错（#1103），在文件层拦截。
+    """
     if not _is_number(value):
         raise SimulatorError(f"{path}: `{key}` 必须是数值，得到 {value!r}")
-    return float(value)
+    result = float(value)
+    if not math.isfinite(result):
+        raise SimulatorError(f"{path}: `{key}` 必须是有限数值，得到 {value!r}")
+    return result
 
 
 def _mapping(value: object, path: Path, where: str, allowed: tuple[str, ...]) -> dict:
@@ -148,10 +155,21 @@ class LayoutStore:
         """保存布局存档：同名覆盖（文件夹已存在先整体删除重建）。
 
         流程：命名校验 → 快照（持有中拒绝，快照失败不触发任何写盘）→ 写 layout.yaml
-        + 卡片图片文件 → 刷新 last 指针。
+        + 卡片图片文件 → 刷新 last 指针。web 路由把快照捕获（引擎读）留在事件循环、
+        仅落盘经 `write_snapshot` to_thread 下放（见 web/routes/layouts.py）。
         """
         self._check_name(name)
         data = self.snapshot(world)
+        self.write_snapshot(name, data)
+
+    def write_snapshot(self, name: str, data: LayoutData) -> None:
+        """已捕获快照落盘（save 的 I/O 段）：命名校验 → 删旧建新 → 写 layout.yaml +
+        卡片图片文件 → 刷新 last 指针。
+
+        web 路由将本方法经 `asyncio.to_thread` 下放线程池（磁盘 I/O 不进事件循环，
+        #1105）；快照捕获（`snapshot`，引擎读）留在事件循环保证读取原子。
+        """
+        self._check_name(name)
         target = self.root / name
         if target.exists():
             shutil.rmtree(target)
@@ -213,8 +231,8 @@ class LayoutStore:
         """读取并严格校验一份布局存档 → LayoutData（纯数据，不碰世界）。
 
         命名校验（防路径穿越）→ 文件缺失/非法 YAML/顶层非映射/未知键/数值类型非法
-        （bool 不是数）/颜色名非法/卡片缺 slot 或重复/方块缺色或越界/slot 越界或
-        缺卡/图片引用非纯文件名 → 一律 SimulatorError 带文件路径。
+        （bool 不是数）或非有限（`.nan`/`.inf`，#1103）/颜色名非法/卡片缺 slot 或重复/
+        方块缺色或越界/slot 越界或缺卡/图片引用非纯文件名 → 一律 SimulatorError 带文件路径。
         """
         self._check_name(name)
         path = self.root / name / LAYOUT_FILE

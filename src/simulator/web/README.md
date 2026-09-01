@@ -133,8 +133,8 @@ static/
   固定 FAST 挡）经注入的 `MotionExecutor`（`create_panel_app(..., executor=...)`，
   缺省 None 时端点 503；runner 注入同一实例与 TCP 通道共用运动语义）。
   **场景锁定键（issue #457）**：`POST/GET /api/scene/lock` 会话态内存锁（重启回
-  默认不锁），锁定后拖拽类端点（blocks/tray/cards/workbench move）返 409，机械臂
-  端点不受限（锁场景不锁臂）。
+  默认不锁），锁定后拖拽类端点（blocks/tray/cards/workbench move）与场景级重摆端点
+  （一键随机/场景重置/载入布局）返 409，机械臂端点不受限（锁场景不锁臂）。
   **吸盘按钮 + 姿态人工干预（issue #503）**：`POST /api/panel/grip`（吸取）/
   `POST /api/panel/release`（释放）直接调 `SimWorld.grip()/release()`——与 TCP
   `GRIP`/`RELEASE` 同一底层实现，面板 adapter 零抓放语义；返回 `{ok, holding,
@@ -238,9 +238,10 @@ GET 权威状态；中文 label 纯逻辑在 panel_logic.js `OPTIX_PROFILE_LABEL
   机械臂控制/场景锁部分——步长选择（`jogStepFor`：平移轴用平移步长、旋转轴用
   旋转步长）、请求载荷组装（`jogRequest`/`gotoRequest`：mm/° → 服务端 REST 载荷）、
   拖拽允许判定（`canDrag`：场景锁 = 总闸，workbench.locked 只锁工作台）。
-  工具头安装参数调参部分（issue #469）——参数分组（`MOUNT_GROUPS`：camera 五参 /
+  工具头安装参数调参部分（issue #469）——参数分组（`MOUNT_GROUPS`：camera 六参 /
   suction 四参 + 滑块宽松范围，不预设硬边界）、载荷组装（`mountRequest`：平铺值 →
-  POST 请求体）、回显铺平（`flattenMountResponse`：GET 响应 → 平铺值）。
+  POST 请求体，缺省全量两节 / 按变更分组只发对应节——#1106 相机直写与吸盘重建
+  分治前端侧）、回显铺平（`flattenMountResponse`：GET 响应 → 平铺值）。
   环境光档部分（issue #795 双光源模型；原 #752 PR-2）——预设下拉选项映射
   （`lightingOptions`：选项集合
   由调用方从 `scene/lights.js` LIGHTING_PRESETS 键传入（唯一数据源）、label 文案
@@ -281,9 +282,10 @@ GET 权威状态；中文 label 纯逻辑在 panel_logic.js `OPTIX_PROFILE_LABEL
   串行锁排队（与 TCP 通道同语义）；运动中反馈由视图轮询（10Hz）里法兰位姿实时
   变化承担。
 - **场景锁定键**：服务端会话态锁（面板 app 内存，重启回默认不锁）。锁定后拖拽
-  类端点返 409、机械臂端点不受限（锁场景不锁臂）；前端按锁定态禁用拖拽（canDrag
-  拒绝 + 观察窗置灰叠加提示）。与既有 workbench.locked 两级叠加（场景锁 = 总闸，
-  workbench.locked 语义不变）。锁状态经面板视图载荷 `scene_locked` 与
+  类端点与场景级重摆端点（一键随机/场景重置/载入布局）返 409、机械臂端点不受限
+  （锁场景不锁臂）；前端按锁定态禁用拖拽（canDrag 拒绝 + 观察窗置灰叠加提示），
+  一键随机/场景重置被拒时控制台记录。与既有 workbench.locked 两级叠加（场景锁 =
+  总闸，workbench.locked 语义不变）。锁状态经面板视图载荷 `scene_locked` 与
   `GET /api/scene/lock` 双通道可读。
 
 ## 前端纯逻辑测试（node，无需 npm）
