@@ -443,7 +443,8 @@ class FakeCompensationVision:
     - not_found: True 时目标区全盲（托盘未就位场景，issue #277）。
     复检旋钮（原 FakeBackend 物理闭环）：block_bias 世界系物理偏置 / tool_bias 工具朝向系
     物理偏置 / exec_rotation 执行旋转 / miss_colors 复检漏检；块落点 = 托盘中心 +
-    物理偏置 + 已施加补偿（块随法兰刚性跟随）。
+    物理偏置 + 已施加补偿（块随法兰刚性跟随）。exec_rotation 为公开属性，会话中途可变
+    （轮间 yaw 台阶场景，issue #1122），其余复检旋钮仅构造注入。
     force_failure：直接指定测量失败类别（interface 级注入）；evidence_missing：证据帧缺失。
     容差判定归生产 measure_placement（tests/vision/test_measure_placement.py 覆盖），
     fake 不复制该规则——检出即 failure=None。
@@ -479,7 +480,7 @@ class FakeCompensationVision:
         self._motion = motion
         self._block_bias = block_bias
         self._tool_bias = tool_bias
-        self._exec_rotation = exec_rotation
+        self.exec_rotation = exec_rotation
         self._miss_colors = set(miss_colors)
         self._force_failure = force_failure
         self._evidence_missing = evidence_missing
@@ -496,8 +497,11 @@ class FakeCompensationVision:
         self._block_height_m = block_height
         self.robot = None  # _wire 接线：读取已施加补偿
 
-    def _board_point(self, x: float, y: float) -> tuple[float, float]:
-        """整板刚体运动：绕 constellation 质心旋转后再平移（物理一致）。"""
+    def board_point(self, x: float, y: float) -> tuple[float, float]:
+        """整板刚体运动：绕 constellation 质心旋转后再平移（物理一致）。
+
+        公开几何 helper：测试构造「当前板位下的槽位落点」期望时使用（issue #1122）。
+        """
         theta = math.radians(self.board_rotation_deg)
         dx, dy = x - _BOARD_CENTER[0], y - _BOARD_CENTER[1]
         x, y = (
@@ -528,14 +532,14 @@ class FakeCompensationVision:
         if self.not_found:
             return SimpleNamespace(selected=None, candidates=[], selection_reason="not_found")
         x, y = self._next(self.position_overrides, color) or TRAY_XY[color]
-        x, y = self._board_point(x, y)
+        x, y = self.board_point(x, y)
         angle = self._next(self.angle_overrides, color)
         if angle is None:
             angle = self._board_angle()
         tray = TrayObject(x=x, y=y, z=0.06, angle=angle, capture_pose=CAPTURE, color=color)
         candidates = [SimpleNamespace(excluded=False, obj=tray)]
         for extra_x, extra_y, extra_angle in self.extra_candidates.get(color, []):
-            extra_x, extra_y = self._board_point(extra_x, extra_y)
+            extra_x, extra_y = self.board_point(extra_x, extra_y)
             candidates.append(
                 SimpleNamespace(
                     excluded=False,
@@ -568,7 +572,7 @@ class FakeCompensationVision:
         for color in colors:
             if color not in TRAY_XY:
                 continue
-            x, y = self._board_point(*TRAY_XY[color])
+            x, y = self.board_point(*TRAY_XY[color])
             result[color] = [
                 TrayObject(
                     x=x,
@@ -640,7 +644,7 @@ class FakeCompensationVision:
                 failure=self._force_failure,
             )
         tray_key = self._motion.places[-1][1]  # "T_RED" -> "RED"
-        tray_x, tray_y = self._board_point(*TRAY_XY[tray_key.removeprefix("T_")])
+        tray_x, tray_y = self.board_point(*TRAY_XY[tray_key.removeprefix("T_")])
         applied_dx, applied_dy, applied_yaw = self.robot.applied if self.robot is not None else (0.0, 0.0, 0.0)
         bias_dx, bias_dy = self._block_bias
         if self._tool_bias is not None:
@@ -652,7 +656,7 @@ class FakeCompensationVision:
         measured = SimpleNamespace(
             x=tray_x + bias_dx + applied_dx,
             y=tray_y + bias_dy + applied_dy,
-            angle=BLOCK_ANGLE + self._exec_rotation + applied_yaw,
+            angle=BLOCK_ANGLE + self.exec_rotation + applied_yaw,
         )
         return PlacementMeasurement(
             measured=measured,

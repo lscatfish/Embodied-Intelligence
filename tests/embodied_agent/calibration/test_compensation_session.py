@@ -334,7 +334,7 @@ class TestLearnSession:
         )
         view = await service.start(**_start_kwargs())  # 轮 1 干净建基准（残差 ~0°）
         baseline_yaw = view["experience"]["learned_yaw_deg"]
-        vision._exec_rotation = 12.0  # 轮间出现 12° 台阶（伪影或真实皆先拒）
+        vision.exec_rotation = 12.0  # 轮间出现 12° 台阶（伪影或真实皆先拒）
         await service.confirm_reset()
         round2 = [s for s in service.session.samples if s.round == 2 and s.status == "ok"]
         assert [s.yaw_status for s in round2] == ["skipped_outlier"] * len(round2)
@@ -793,7 +793,7 @@ class TestSessionBoardFollow:
         # 当前块（轮 2 首块）落点 = 旋转后的真实目标槽位（旧行为曾按旧板位硬放）
         round2_places = harness.motion.places[3:]  # 轮1 三块之后
         first_target_tray = round2[0].tray_color
-        expected_xy = vision._board_point(*TRAY_XY[first_target_tray])
+        expected_xy = vision.board_point(*TRAY_XY[first_target_tray])
         assert (round2_places[0][0].x, round2_places[0][0].y) == pytest.approx(expected_xy, abs=1e-9)
         assert round2[0].tray_angle_deg == pytest.approx(TRAY_ANGLE + 70.0, abs=1e-6)
         # 轮间板移动已在抓放前完成重建，当前轮全部样本可学习。
