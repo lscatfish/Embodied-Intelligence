@@ -348,12 +348,16 @@ class TestShapeApi:
         assert resp.status_code == 200
         assert resp.json()["index"] == 23
 
-        # 缺省游标从显式重扫点所在档续扫：显式 index 23 落在第 3 档（tier=2），
-        # 该档剩 8 点扫完即 review
+        # 重扫不动游标（issue #1041 契约）：显式 index 23 落第 3 档，但缺省游标不被带走，
+        # 须把 24 点全扫完才进 review——跨档重扫不把流程带跑（旧实现游标被写到重扫档、
+        # 前档残留 pending 无法 finish，收尾语义与契约矛盾）
+        view = client.get("/api/calibration/homography/session").json()
+        assert view["tier_index"] == 0
+        assert view["point_index"] == 0
         last = None
-        for _ in range(8):
+        for _ in range(24):
             last = client.post("/api/calibration/homography/step/sweep/confirm")
             assert last.status_code == 200
         assert last.json()["phase"] == "review"
-        # 扫完后缺省调用被拒（游标越界 400），须指定 index 重扫
+        # 扫完后缺省调用被拒（当前步骤为 review，400），须指定 index 重扫
         assert client.post("/api/calibration/homography/step/sweep/confirm").status_code == 400

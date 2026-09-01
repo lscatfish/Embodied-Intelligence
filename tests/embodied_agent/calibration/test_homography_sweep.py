@@ -1004,6 +1004,69 @@ async def test_sweep_tier_step_scale_override_skips_probe(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scale_config", [{}, {"camera_tier_step_scale": 1.2}])
+async def test_sweep_index_rescan_keeps_cursor(tmp_path, scale_config):
+    """回归（issue #1041）：sweep 期带 index 重扫「不动游标」契约。
+
+    旧实现 scan 无条件写 session.tier_index = 目标档（仅缺省路径恒为 no-op），
+    index 路径（重扫）把档位游标带到目标档——跨档前跳后缺省扫点从错误档继续、
+    前档残留 pending 无法 finish；跨档后跳则已扫点被重复执行。修复后重扫不得
+    改写 (tier_index, point_index)。固定倍率（scale>0）与档首实测两条步长裁决
+    路径一并锁定。
+    """
+    service, _robot, _store = _make_service(tmp_path, config=_config(image_dir=str(tmp_path), **scale_config))
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await _run_locate(service)
+    await service.confirm_step("sweep")  # 缺省扫点推进游标到 (档 0, 点 1)
+    assert service.session_view()["tier_index"] == 0
+    assert service.session_view()["point_index"] == 1
+
+    # 跨档前跳重扫：档 2 中心点（2×9+4=22）——返回目标档信息，但游标不得改写
+    resweep = await service.confirm_step("sweep", {"index": 22})
+    assert resweep["tier_index"] == 2
+    assert service.session_view()["tier_index"] == 0
+    assert service.session_view()["point_index"] == 1
+
+    # 跨档后跳重扫：档 0 点 0——游标仍不得改写
+    await service.confirm_step("sweep", {"index": 0})
+    assert service.session_view()["tier_index"] == 0
+    assert service.session_view()["point_index"] == 1
+
+    # 缺省扫点继续从原游标推进（重扫没把游标带跑）：下一缺省扫 = 档 0 点 1
+    result = await service.confirm_step("sweep")
+    assert result["tier_index"] == 0
+    assert service.session_view()["tier_index"] == 0
+    assert service.session_view()["point_index"] == 2
+
+
+@pytest.mark.asyncio
+async def test_sweep_cross_tier_rescan_then_full_finish(tmp_path):
+    """跨档重扫不破坏后续缺省扫点（issue #1041 失败链回归）。
+
+    sweep 期档 0 扫 2 点后跨档前跳重扫档 2，随后缺省扫点须把全部档扫完进 review
+    且 finish 通过——旧实现游标被带走到档 2，档 0/档 1 残留 pending，流程提前
+    done，finish 必报「第 X 档确认点不足」恒败，整场标定作废重来。
+    """
+    service, _robot, _store = _make_service(tmp_path)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await _run_locate(service)
+    await service.confirm_step("sweep")
+    await service.confirm_step("sweep")
+    assert service.session_view()["point_index"] == 2  # 档 0 已扫 2 点
+    await service.confirm_step("sweep", {"index": 22})  # 跨档前跳重扫档 2
+    assert service.session_view()["tier_index"] == 0  # 游标不被带走
+    for _ in range(30):
+        result = await service.confirm_step("sweep")
+        if result["phase"] == "review":
+            break
+    else:
+        raise AssertionError("sweep 未在预期轮数内推进到 review")
+    assert service.session_view()["phase"] == "review"
+    finish = await service.confirm_step("review")
+    assert finish["published"] is True
+
+
+@pytest.mark.asyncio
 async def test_sweep_corner_fit_persistent_out_of_frame_raises(tmp_path):
     """角点实拍验证失败语义（#773，无兜底）：抬高档角点持续出画（收缩 3 轮仍出画）→
     显式报错，不静默放行出画的步长。虚拟小画幅 fake：块中心落在中央 40% 画幅带外即
