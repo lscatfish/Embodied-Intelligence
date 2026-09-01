@@ -40,3 +40,20 @@
 - 旧版审计（#1046 之前格式）无代际字段返回 None：升级后首启走既有判据，行为与修复前
   一致不会更糟；#1250 未发布，无真实生产过渡窗口。
 - #1048（一次性迁移模块的删除时限声明）未在本票处理。
+
+## 评审补充（PR #1267 评审 P2）
+
+- `src/embodied_agent/calibration/placement/migration.py`：`_load_journal` 补
+  `new_fingerprints` 为 dict 的 schema 校验（抛描述性 ValueError）——旧格式 journal
+  （#1250 中途崩溃残留、无该字段）升级 #1046 后重启在加载阶段即可判定错误，而非
+  `_execute` 阶段裸 KeyError；`run()` docstring 补代际分支一句说明。
+- `tests/embodied_agent/calibration/test_placement_migration.py`：恢复测试补逐值断言
+  `audit["new_fingerprints"] == journal["new_fingerprints"]`（补完路径不丢代际）；
+  新增 `test_legacy_journal_without_generation_rejected`（旧格式 journal 走公开入口
+  `run_placement_migration` 被拒）。
+
+## 评审补充测试结果
+
+- `uv run pytest tests/embodied_agent/calibration/test_placement_migration.py -v`：25 passed。
+- `uv run ruff format --check` / `ruff check`：All checks passed。
+- 全量门禁 `uv run pytest tests/embodied_agent/ tests/robot_protocol/ -n 4`：1783 passed, 17 skipped。

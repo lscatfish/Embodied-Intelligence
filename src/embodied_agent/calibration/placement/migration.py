@@ -123,6 +123,10 @@ def _load_journal(path: Path) -> dict[str, Any] | None:
         or not all(isinstance(done, bool) for done in steps.values())
     ):
         raise ValueError("迁移 journal 步骤位图不完整")
+    # new_fingerprints 是已迁移代际边界（issue #1046）的锚点：旧格式 journal（#1250，
+    # 无该字段）升级后重启应在加载阶段抛可判定错误，而非 _execute 阶段裸 KeyError
+    if not isinstance(data.get("new_fingerprints"), dict):
+        raise ValueError("迁移 journal 缺少 new_fingerprints（已迁移代际指纹）")
     return data
 
 
@@ -154,7 +158,12 @@ class PlacementMigrationService:
         self._tool_calibration_store = tool_calibration_store
 
     def run(self) -> dict[str, Any] | None:
-        """执行或补完迁移；返回审计 dict（补完路径含 completed_from_journal=True）。"""
+        """执行或补完迁移；返回审计 dict（补完路径含 completed_from_journal=True）。
+
+        journal 存在 → 按终态补完剩余步骤（崩溃恢复，不经 _plan）；否则走检测：
+        当前指纹与已迁移代际一致（issue #1046）直接跳过，需要迁移则先落 journal
+        再依次执行三步。
+        """
         journal_path = self._placement_store.migration_journal_path
         existing = _load_journal(journal_path)
         if existing is not None:

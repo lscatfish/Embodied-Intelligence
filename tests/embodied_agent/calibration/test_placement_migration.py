@@ -542,8 +542,11 @@ class TestJournalRecovery:
             _run_migration(make_crashing_rig(rig, crash_dir))
         placement_store = rig[0]
         assert placement_store.migration_journal_path.exists()  # journal 先行落盘
+        journal = json.loads(placement_store.migration_journal_path.read_text(encoding="utf-8"))
 
         audit = _run_migration(rig)  # 重启：全部真 store
+        # 补完路径的代际值逐值锁定 = journal 终态指纹（崩溃恢复不丢代际，issue #1046）
+        assert audit["new_fingerprints"] == journal["new_fingerprints"]
         return audit, rig, baseline_audit, baseline_rig
 
     def _assert_final_states_match(self, rig, baseline_rig):
@@ -605,6 +608,29 @@ class TestJournalRecovery:
         journal = json.loads(placement_store.migration_journal_path.read_text(encoding="utf-8"))
         assert journal["steps"] == {"verticality": False, "experience": False, "height": False}
         assert not placement_store.migration_audit_path.exists()
+
+    def test_legacy_journal_without_generation_rejected(self, tmp_path):
+        """旧格式 journal（#1250 中途崩溃残留，无 new_fingerprints 字段）在加载阶段被拒绝。
+
+        #1046 后 new_fingerprints 是已迁移代际边界锚点；旧格式 journal 若被恢复会在
+        _execute 抛裸 KeyError，这里由 _load_journal 改为可判定的 ValueError。
+        """
+        crash_dir = tmp_path / "legacy"
+        crash_dir.mkdir()
+        rig = _assemble_migration_rig(crash_dir)
+        placement_store = rig[0]
+        legacy_journal = {
+            "schema_version": 1,
+            "steps": {"verticality": False, "experience": False, "height": False},
+            "verticality": {"quaternion": [1.0, 0.0, 0.0, 0.0], "reference": {}},
+            "verticality_fingerprint": {"camera": "legacy", "verticality": "legacy"},
+            "experience": {"layer_fingerprints": {}},
+            "height_offset_m": 0.001,
+            "audit": {"plan": {}},
+        }
+        placement_store.migration_journal_path.write_text(json.dumps(legacy_journal), encoding="utf-8")
+        with pytest.raises(ValueError, match="new_fingerprints"):
+            _run_migration(rig)
 
     def test_crash_after_step1_completes_from_journal(self, tmp_path):
         """崩溃点 A：垂直度已落盘（旧样本失效、ΔT_mean 恒等短路无法重算）——journal 补完经验与高度。"""
