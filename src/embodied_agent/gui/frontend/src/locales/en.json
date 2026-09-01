@@ -47,7 +47,8 @@
   "textCommand": {
     "title": "Text Command (Voice Fallback)",
     "placeholder": "Enter command...",
-    "send": "Send"
+    "send": "Send",
+    "sendFailed": "Text command failed: {msg}"
   },
   "imagePreview": {
     "title": "Image Preview",
@@ -114,6 +115,8 @@
     "title": "Configuration",
     "save": "Save",
     "restartRequired": "Saved and hot-applied. These require a restart: ",
+    "saveFailed": "Config save failed: {msg}",
+    "loadFailed": "Config load failed: {msg}",
     "groups": {
       "网络": "Network",
       "AI 大模型": "AI Model",
@@ -170,7 +173,8 @@
   "precheckPanel": {
     "title": "Precheck",
     "run": "Run Again",
-    "empty": "Click \"Run Again\" to start precheck"
+    "empty": "Click \"Run Again\" to start precheck",
+    "runFailed": "Precheck failed: {msg}"
   },
   "debugView": {
     "arm": {
