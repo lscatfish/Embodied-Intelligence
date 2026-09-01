@@ -285,8 +285,8 @@ async def test_start_validations(tmp_path):
     bad_service, _, _ = _make_service(tmp_path, config=_config(camera_tier_raises_m="0.05,0.10"))
     with pytest.raises(HomographySessionError, match="标准高度"):
         await bad_service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    # 低点数形状 start 即拒（issue #1042）：每档 <6 点低于求解下限，整场扫完也
-    # 无法 finish——闸前移到会话开始，0 成本报错引导换形状（plane 流程不受影响）
+    # 低点数形状 start 即拒（issue #1042）：每档 <6 点低于工程鲁棒性阈值，整场扫完也
+    # 无法可靠 finish——闸前移到会话开始，0 成本报错引导换形状（plane 流程不受影响）
     with pytest.raises(HomographySessionError, match="每档 5 点"):
         await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0, shape_name="cross5")
     with pytest.raises(HomographySessionError, match="每档 4 点"):

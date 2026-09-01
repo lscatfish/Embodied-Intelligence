@@ -298,11 +298,11 @@ class TestShapeApi:
         assert all(r["status"] == "confirmed" for r in view["records"])
 
     def test_cross5_start_rejected(self, shape_app):
-        """cross5（每档 5 点 < 求解下限 6）：homography start 即拒绝（issue #1042）。
+        """cross5（每档 5 点 < 工程鲁棒性阈值 6）：homography start 即拒绝（issue #1042）。
 
-        #590 全局相机模型求解（结构化 DLT）每档需 ≥6 点，低点数形状整场扫完也
-        无法 finish（records 上限封死、无追加点语义）——闸前移到 start 在 0 成本
-        报错引导换形状；plane 流程共用注册表不受影响，cross5 仍可用。"""
+        #590 全局相机模型标定每档需 ≥6 点（工程阈值：4 点/档即唯一可解但含噪泛化敏感），
+        低点数形状整场扫完也无法可靠 finish（records 上限封死、无追加点语义）——闸
+        前移到 start 在 0 成本报错引导换形状；plane 流程共用注册表不受影响，cross5 仍可用。"""
         client, *_ = shape_app
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "cross5"})
         assert resp.status_code == 400
@@ -319,9 +319,9 @@ class TestShapeApi:
         assert "每档 4 点" in resp.json()["detail"]
 
     def test_grid2x3_full_flow_finishes(self, shape_app):
-        """每档恰 6 点（求解下限边界，issue #1042）：grid2x3 全程可用——start →
+        """每档恰 6 点（工程鲁棒性阈值边界，issue #1042）：grid2x3 全程可用——start →
         3 档 × 6 点扫完 → review finish 求解发布成功（从形状定义推导的最小合法
-        每档点数，锁定下限边界不放行 5/4 点、不误伤 6 点）。"""
+        每档点数，锁定阈值边界不放行 5/4 点、不误伤 6 点）。"""
         client, *_ = shape_app
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "grid2x3"})
         assert resp.status_code == 200
