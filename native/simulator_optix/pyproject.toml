@@ -26,3 +26,22 @@ provider = "scikit_build_core.metadata.setuptools_scm"
 
 [tool.setuptools_scm]
 root = "../.."
+
+# uv 构建缓存键（#1193）：默认仅按本目录 pyproject mtime 判失效——commit 前进后
+# sync 仍静默装着旧 commit 的 wheel（主仓实测陈旧安装）。改为「构建输入 ctime +
+# git commit（tags 供含 tag 的点位版本）」后，commit 前进时正确重建（真 clone 与
+# worktree 均实测；worktree 需 uv ≥0.11.20，早期版本受上游 #19705 影响读 null）。
+# 跨 worktree 不复用 wheel：file 键是 ctime 非内容哈希，每树仍需构建一次。
+# cache-keys 整体替换默认键，新增构建输入目录须同步补条目
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "CMakeLists.txt" },
+    { file = "cmake/**" },
+    { file = "cpp/**" },
+    { file = "cuda/**" },
+    { file = "include/**" },
+    { file = "python/**" },
+    { file = "third_party/**" },
+    { git = { commit = true, tags = true } },
+]
