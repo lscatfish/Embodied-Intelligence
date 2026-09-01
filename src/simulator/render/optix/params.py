@@ -37,9 +37,9 @@ snapshot.lighting.pathtrace——与 WebGL PT 引擎同一套物理映射系数�
 漂移）。OptiX native 着色 = glTF metallic-roughness PBR（#959：table/tray_board
 两 surface 的 metalness/roughness/clearcoat/clearcoat_roughness 经
 `_surface_material` 标量直传 native，其余固定色/六色材质走 Lambertian 精确
-退化组）× 可选 UV 纹理采样（#955：任务卡 sRGB 纹理经 `texture_descs_from_snapshot`
-增量同步，device 侧唯一 srgb_to_linear 转线性后与 diffuse 相乘）；材质档案的
-程序纹理族不进 native（steel/paper 纹理归 #956）；
+退化组）× 可选 UV 纹理采样（#955 任务卡 sRGB 纹理与 #956 表面程序纹理族
+steel/paper 均经 `texture_descs_from_snapshot` 增量同步，device 侧唯一
+srgb_to_linear 转线性后与 diffuse 相乘）；
 RenderSnapshot.distortion 不进 native 光线生成（针孔模型），由
 optix/renderer.py 在 adapter 侧按 OpenCV 惯例逆变换后处理（#926）。
 """

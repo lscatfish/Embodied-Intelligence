@@ -188,8 +188,10 @@ class TestStaticScene:
                 0.0,
             ), f"{material.id} 未取 Lambertian 退化组"
 
-    def test_material_switch_changes_params_not_structure(self):
-        """切 white_paper：目录数量/纹理绑定不变（patch 兼容），仅参数与 id 变化。"""
+    def test_material_switch_changes_params_and_rejects_patch(self):
+        """切 white_paper：参数与 id 变化，且纹理绑定 steel→paper 变化 →
+        materials_patchable 返回原因（非 None = 不可 patch），render 侧走整棵 re-prepare
+        （#956 表面纹理接入后档案切换恒属此类，#1148）。"""
         from simulator_optix import materials_patchable
 
         world = default_world(seed=42)
@@ -203,6 +205,7 @@ class TestStaticScene:
         table = switched.materials[0]
         assert table.id == "table/white_paper"
         assert (table.metalness, table.roughness) == (0.0, 0.85)
+        assert table.texture_id != default.materials[0].texture_id  # steel → paper 绑定变化
 
 
 class TestFrameInstances:
