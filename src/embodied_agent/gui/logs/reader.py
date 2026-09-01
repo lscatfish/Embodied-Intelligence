@@ -147,7 +147,13 @@ def _resolve_file(log_dir: str, source: str, file: str | None) -> Path | None:
 
 
 def _tail_lines(path: Path, n: int) -> list[str]:
-    """从文件末尾反读取最后 n 行（不全量加载）。"""
+    """从文件末尾反读取最后 n 行（不全量加载）。
+
+    n<=0 约定为 0 条（issue #1068）：lines[-0:] 等价 lines[0:] 会反转成整块，
+    显式短路避免 n=0 时返回不确定条数。
+    """
+    if n <= 0:
+        return []
     with open(path, "rb") as f:
         f.seek(0, os.SEEK_END)
         size = f.tell()

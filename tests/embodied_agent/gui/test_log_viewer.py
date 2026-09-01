@@ -136,6 +136,19 @@ def test_read_tail_returns_last_n(tmp_path):
     assert "19" in entries[-1]["message"]
 
 
+def test_read_tail_n_zero_returns_empty(tmp_path):
+    """tail=0 语义为 0 条：不得因 lines[-0:] == lines[0:] 反转成返回整块行（issue #1068）。
+
+    大文件（>8192B 触发分块反读）与整文件都在 8192B 内的小文件两种形态都断言为空。
+    """
+    big = "\n".join(_agent_line(i) for i in range(200)) + "\n"  # 每行 ~200B -> >8192B
+    assert len(big.encode("utf-8")) > 8192
+    _write(tmp_path / "big.log", big.splitlines())
+    assert read_tail(str(tmp_path), "agent", file="big.log", n=0) == []
+    _write(tmp_path / "small.log", [_agent_line(i) for i in range(3)])
+    assert read_tail(str(tmp_path), "agent", file="small.log", n=0) == []
+
+
 def test_read_before_time_cursor(tmp_path):
     name = "20260724_100000.log"
     _write(tmp_path / name, [_agent_line(i) for i in range(10)])
