@@ -418,6 +418,62 @@ class TestVerifySession:
         assert "验收判定: 通过" in report
 
 
+class TestFinalizeReportAtomicWrite:
+    """report.txt 落盘必须经 atomic_io 原子写且在线程池执行（issue #1038）：
+
+    - 原子性：_finalize 直写（truncate→写→close 无 fsync）断电窗口会留半截验收档案，
+      必须复用 `atomic_io.write_text_atomic`（临时文件+fsync+原子替换）；
+    - 线程归属：写盘为阻塞 I/O，不得在事件循环线程同步执行（同文件其余 8 处 I/O
+      全部 asyncio.to_thread，本处是 calibration 域唯一漏网）。
+    走公开接口（start/confirm_reset 全流程），经 session 模块级名字打点观测。
+    """
+
+    @pytest.mark.asyncio
+    async def test_finalize_report_write_uses_atomic_io(self, tmp_path, config, monkeypatch):
+        from embodied_agent.calibration.compensation import session as cs
+
+        written = []
+        original = cs.write_text_atomic
+
+        def atomic_spy(path, content):
+            written.append(path)
+            original(path, content)
+
+        monkeypatch.setattr(cs, "write_text_atomic", atomic_spy)
+        harness = _make_service(tmp_path, config)
+        view = await harness.service.start(**_start_kwargs())
+        assert view["stage"] == CompensationStage.WAITING_RESET.value
+        await harness.service.confirm_reset()
+
+        # 末轮报告只落一次盘，且必须经 atomic_io 原子写（不能直写 report.txt）
+        assert len(written) == 1
+        assert written[0] == Path(view["session_dir"]) / "report.txt"
+        assert (Path(view["session_dir"]) / "report.txt").exists()
+
+    @pytest.mark.asyncio
+    async def test_finalize_report_write_runs_off_event_loop(self, tmp_path, config, monkeypatch):
+        import threading
+
+        from embodied_agent.calibration.compensation import session as cs
+
+        loop_thread = threading.get_ident()  # 测试协程运行在事件循环线程
+        write_threads = []
+        original = cs.write_text_atomic
+
+        def atomic_spy(path, content):
+            write_threads.append(threading.get_ident())
+            original(path, content)
+
+        monkeypatch.setattr(cs, "write_text_atomic", atomic_spy)
+        harness = _make_service(tmp_path, config)
+        await harness.service.start(**_start_kwargs())
+        await harness.service.confirm_reset()
+
+        # 写盘发生且不在事件循环线程（asyncio.to_thread 卸载到线程池）
+        assert write_threads
+        assert all(ident != loop_thread for ident in write_threads)
+
+
 class TestFailureHandling:
     @pytest.mark.asyncio
     async def test_recheck_miss_records_failed_sample_and_continues(self, tmp_path, config):
@@ -582,15 +638,19 @@ class TestIoFailureNotStuck:
     @pytest.mark.asyncio
     async def test_finalize_report_write_failure_aborts_to_idle(self, tmp_path, config, monkeypatch):
         """出错点 D：末轮 report.txt 写盘失败 → 经 _abort 收尾回 IDLE（cause 链保留
-        原始错误），不卡 RUNNING。"""
-        harness = self._hub_harness(tmp_path, config)
-        original = Path.write_text
+        原始错误），不卡 RUNNING。
 
-        def disk_full(self, *args, **kwargs):
-            Path.write_text = original  # 一次性：收尾样本落盘（原子写）不受影响
+        report.txt 走 `atomic_io.write_text_atomic`（issue #1038）后，注入点在 session
+        模块级名字打点；samples.json（store.write_json）不受该 patch 影响，无需一次性恢复。
+        """
+        from embodied_agent.calibration.compensation import session as cs
+
+        harness = self._hub_harness(tmp_path, config)
+
+        def disk_full(_path, _content):
             raise OSError("disk full")
 
-        monkeypatch.setattr(Path, "write_text", disk_full)
+        monkeypatch.setattr(cs, "write_text_atomic", disk_full)
         with pytest.raises(CompensationSessionError) as exc_info:
             await harness.service.start(**_start_kwargs(rounds=1))
 

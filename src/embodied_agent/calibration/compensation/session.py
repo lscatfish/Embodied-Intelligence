@@ -30,6 +30,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from embodied_agent.atomic_io import write_text_atomic
 from embodied_agent.calibration.board.observation import observe_board
 from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation, estimate_board_transform
 from embodied_agent.calibration.compensation.core import (
@@ -1497,7 +1498,10 @@ class PlacementCompensationService:
         report = render_session_report(session.samples, meta=meta)
         session_dir = Path(session.session_dir) if session.session_dir else None
         if session_dir is not None:
-            (session_dir / "report.txt").write_text(report, encoding="utf-8")
+            # 验收档案经 atomic_io 原子写（临时文件+fsync+原子替换，issue #1038）：
+            # 直写（truncate→写→close 无 fsync）断电窗口会留半截/空 report.txt；
+            # 同文件其余 I/O 全部 to_thread，此处阻塞写盘同样卸载到线程池
+            await asyncio.to_thread(write_text_atomic, session_dir / "report.txt", report)
         # 结构化报告留存（页内展示，issue #272）：与 report.txt 同源，dismiss 后不消失
         self._last_report = {
             "mode": session.mode,
