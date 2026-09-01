@@ -167,9 +167,15 @@ class TestLifecycle:
 
 
 class TestMaterialHotUpdate:
-    """材质档案切换走 SBT 增量 patch（#959）：不重建 GAS/IAS、不动纹理链。"""
+    """材质档案切换的生效路径（#959/#956/#1148）：现档案目录 table 三档纹理绑定
+    互异（painted_steel=steel / white_paper=paper / reflective=无），面板可达的
+    档案切换恒变纹理绑定 → materials_patchable 判不可 patch → 整棵 re-prepare
+    （百毫秒级 GAS 重建）；SBT patch 快路径仅「同纹理族仅参数变化」可达，由
+    注入孪生档案的用例锁定（生产目录暂无此组合，若赛事需切档零卡顿再评估档案
+    纹理族设计）。"""
 
-    def test_material_change_patches_sbt_without_reprepare(self, fake_native):
+    def test_material_switch_with_texture_change_reprepares(self, fake_native):
+        """painted_steel→white_paper 变纹理绑定（steel→paper）：不可 patch，整棵 re-prepare。"""
         from simulator.render.optix.renderer import OptixRenderer
 
         default = _snapshot()
@@ -178,13 +184,13 @@ class TestMaterialHotUpdate:
         renderer.prepare(default)
         renderer.render(default)
         assert len(fake_native.last.prepare_calls) == 1
-        renderer.render(switched)  # 面板切换材质 → SBT patch（不重 prepare）
+        renderer.render(switched)  # 面板切换材质 → 纹理绑定变化 → 整棵重 prepare
         native = fake_native.last
         assert len(native.prepare_calls) == 2
         assert not native.update_materials_calls
 
-    def test_material_patch_keeps_texture_chain(self, fake_native):
-        """patch 路径不清纹理指纹表：切材质后卡纹理零重发（资源链独立）。"""
+    def test_material_reprepare_resends_all_textures(self, fake_native):
+        """档案切换触发 re-prepare：纹理指纹表清空 → 卡纹理全量重发（资源随场景重建）。"""
         from simulator.render.optix.renderer import OptixRenderer
 
         world = default_world(seed=42)
@@ -197,6 +203,49 @@ class TestMaterialHotUpdate:
         assert len(native.prepare_calls) == 2
         assert not native.update_materials_calls
         assert len(native.update_calls) == 2  # 材质纹理绑定变化走 re-prepare
+
+    def test_param_twin_switch_patches_sbt_without_reprepare(self, fake_native):
+        """同纹理族（steel）仅 PBR 参数变化的孪生档案切换：SBT 增量 patch——
+        不重 prepare（GAS/IAS 不重建）、纹理绑定与首帧逐位一致、纹理链零重发
+        （指纹表不清）、patch 状态提交后重复渲染零 patch/零 prepare。"""
+        from dataclasses import replace
+
+        from simulator.render.materials import MaterialCatalog, load_material_catalog
+        from simulator.render.optix.renderer import OptixRenderer
+
+        base = load_material_catalog()
+        profiles = {name: base.profile(surface, name) for surface, names in base.available().items() for name in names}
+        profiles["steel_param_twin"] = replace(
+            profiles["painted_steel"],
+            name="steel_param_twin",
+            label="钢面参数孪生",
+            roughness=0.7,
+            clearcoat=0.3,
+        )
+        catalog = MaterialCatalog(profiles)
+
+        world = default_world(seed=42)
+        default = make_render_state(materials=catalog).snapshot(world, VirtualCamera())
+        switched = make_render_state(
+            materials=catalog,
+            active_materials={"table": "steel_param_twin", "tray_board": "tray_default"},
+        ).snapshot(world, VirtualCamera())
+        renderer = OptixRenderer("quality")
+        renderer.prepare(default)
+        renderer.render(default)
+        assert len(fake_native.last.prepare_calls) == 1
+        renderer.render(switched)  # 同族仅参数变化 → SBT patch
+        native = fake_native.last
+        assert len(native.prepare_calls) == 1
+        assert len(native.update_materials_calls) == 1
+        table = native.update_materials_calls[0][0]  # 材质目录首位 = table
+        assert table[0] == "table/steel_param_twin"  # 新档案进 SBT（patch 载荷为全量目录）
+        assert table[5:9] == (0.2, 0.7, 0.3, 0.2)  # 孪生 PBR 四参（m/r/cc/cc_roughness）
+        assert table[2:5] == native.prepare_calls[0][1][0][2:5]  # 纹理绑定与首帧逐位一致
+        assert len(native.update_calls) == 1  # patch 不清指纹表：纹理零重发
+        renderer.render(switched)  # patch 已提交（_prepared_* 状态更新）：重复渲染零调用
+        assert len(native.prepare_calls) == 1
+        assert len(native.update_materials_calls) == 1
 
     def test_lighting_change_does_not_reprepare(self, fake_native):
         from simulator.render.optix.renderer import OptixRenderer
@@ -281,8 +330,8 @@ class TestCardTextureSync:
         assert [entry[0] for entry in native.update_calls[-1]] == ["card/2"]
 
     def test_reprepare_clears_fingerprints_and_resends_all(self, fake_native):
-        """显式 re-prepare（结构变化路径，#959 起材质切换已走 patch 不再触发）：
-        指纹表清空 → 全量重发（纹理资源已被释放）。"""
+        """显式 re-prepare（结构变化路径；#956 起档案切换恒走此路，仅同族参数档
+        走 patch）：指纹表清空 → 全量重发（纹理资源已被释放）。"""
         from simulator.render.optix.renderer import OptixRenderer
 
         world = default_world(seed=42)
