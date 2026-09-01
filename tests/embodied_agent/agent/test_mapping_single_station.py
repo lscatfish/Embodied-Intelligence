@@ -42,9 +42,6 @@ class FakeMultiColorBackend(OpenCVDetectBackend):
         super().__init__(CameraModelStore(base_dir / "camera_model.json"), color_profiles=color_profiles)
         self.multi_calls: list[tuple[str, tuple[str, ...], str | None]] = []  # (waypoint, colors, plane)
 
-    def place_anchor_z(self, waypoint):
-        return 0.24
-
     async def detect_colors(self, colors, waypoint, capture_pose, *, plane=None):
         self.multi_calls.append((waypoint, tuple(colors), plane))
         return {
