@@ -400,3 +400,67 @@ def test_set_block_pose_plate_edge_write_settles_without_pop() -> None:
     world.step(300)
     assert abs(block.x - cx) < 0.015, f"压板边写入沉降弹飞: {block.x:.4f}（写入 {cx:.4f}）"
     assert block.z == pytest.approx(TABLE_SURFACE_Z, abs=5e-3)  # 翻落到台面
+
+
+# ---------- 拖拽翻倒方块保持翻倒（issue #1091：对齐 set_tray_pose 保持语义） ----------
+
+
+def test_set_block_pose_tipped_block_stays_tipped() -> None:
+    """裁判拖拽翻倒方块：位置可平移、姿态不被静默扶正（对齐 set_tray_pose/apply_layout
+    的「翻倒保持」语义）。
+
+    此前 set_block_pose 恒以直立四元数镜像引擎，拖拽翻倒方块被静默扶正、彩色贴纸面
+    朝向由投影 rz 决定（半任意）——「翻倒缺陷场景」被无声销毁；修复后姿态保引擎值、
+    只平移 XY，yaw 参数对翻倒块不生效（投影 rz 无意义，扶正是 right_block 显式职责）。
+    """
+    world = default_world(seed=1)
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    world.set_block_pose(block, -0.15, 0.05, 0.0)
+    world.step(100)
+    _tip_block_side(world, block)  # 台面放倒（绕 X 90° 侧躺）
+    tipped_q = world.block_pose(block).quaternion
+    assert abs(rotate_vector(tipped_q, (0.0, 0.0, 1.0))[2]) < 0.5  # 前置：已翻倒
+
+    # 拖拽到新 XY（yaw 传翻倒方块缓存投影 rz，与 web 面板拖拽提交一致）；
+    # 目标点选台面空旷处，避开默认布局其他方块（此前 (-0.08, 0.12) 与 PURPLE
+    # 角部重叠，沉降时被撞开 ~24mm 干扰位置断言）
+    new_local = (-0.25, 0.05)
+    world.set_block_pose(block, new_local[0], new_local[1], block.yaw)
+    world.step(100)
+
+    bx, by = world.table_to_base(new_local[0], new_local[1])
+    after = world.block_pose(block)
+    # 位置已平移（拖拽改变位置）
+    assert after.x == pytest.approx(bx, abs=2e-3)
+    assert after.y == pytest.approx(by, abs=2e-3)
+    # 姿态保持翻倒：上方向向量 z 分量仍 < 0.5（未被静默扶正），四元数与翻倒前一致
+    up_after = rotate_vector(after.quaternion, (0.0, 0.0, 1.0))
+    assert abs(up_after[2]) < 0.5, "拖拽翻倒方块不应被静默扶正"
+    assert after.quaternion == pytest.approx(tipped_q, abs=1e-3)
+    # 底高仍贴台面（footprint 重算，拖到台面落高 0）
+    assert block.z == pytest.approx(TABLE_SURFACE_Z, abs=1e-3)
+
+
+def test_set_block_pose_tipped_block_rest_z_recomputed_on_plate() -> None:
+    """拖拽翻倒方块落高按物理几何重算：从台面拖上板面，底面贴板面（thickness），
+    姿态仍保持翻倒（不被扶正）。"""
+    world = default_world(seed=1)
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    world.set_block_pose(block, -0.15, 0.05, 0.0)
+    world.step(100)
+    _tip_block_side(world, block)
+    tipped_q = world.block_pose(block).quaternion
+    assert abs(rotate_vector(tipped_q, (0.0, 0.0, 1.0))[2]) < 0.5  # 前置：已翻倒
+
+    # 拖到板面内（footprint 全落板矩形内），yaw 传投影 rz
+    plate = world.tray.plate
+    on_plate = (world.tray.x + 0.02, world.tray.y)
+    world.set_block_pose(block, on_plate[0], on_plate[1], block.yaw)
+    world.step(100)
+
+    after = world.block_pose(block)
+    up_after = rotate_vector(after.quaternion, (0.0, 0.0, 1.0))
+    assert abs(up_after[2]) < 0.5, "拖拽翻倒方块不应被静默扶正"
+    assert after.quaternion == pytest.approx(tipped_q, abs=1e-3)
+    # 底高重算为板面厚度（物理几何：底面贴板面）
+    assert block.z == pytest.approx(plate.thickness, abs=1e-3)
