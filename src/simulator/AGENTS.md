@@ -72,7 +72,7 @@ embodied-sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-
 - **rematerialize**：工具头安装参数运行时调节唯一通道（重建引擎场景并写回全部刚体 3D 位姿）；前提无在途运动（面板调参端点运动中 409）；reset 复用（`reset_to_default`，世界对象身份不变，mount 缺省 = 保持当前安装参数不回退内置占位，#1165；显式传 mount 整组还原）。
 - **渲染语义**：方块 = 白坯本体 + 局部 +Z 彩色贴纸面（组形态，两引擎共用；翻倒后彩色面随体转向、视觉检不到属合理行为）；六色用对准 `vision/opencv/detector.py` DEFAULT_THRESHOLDS 色域中段的纯色；渲染不改变世界状态。
 - **双光源正交**：环境光档住 RenderState（面板/API 切换），腕部光真值 = `world.toolhead.light_on`（DO_00 协议独占写）；两层级互不联动，切环境档不回写 light_on。
-- **隐形围栏**：工作台边缘四堵 mocap 墙恒启用（`TABLE_HALF_EXTENT` 随 yaw 旋转），工具头经 contype 隔离不受影响；拖拽落点一律经 `clamp_point_to_fence` 钳制（工作台自身拖拽除外）；扶正/yaw 步进受场景锁与持有中拒绝约束。
+- **隐形围栏**：工作台边缘四堵 mocap 墙恒启用，墙内侧面贴 `±TABLE_HALF_EXTENT` 渲染边界（墙中心外移半墙厚，#1092：钳制写入零穿透），随工作台 yaw 旋转；工具头经 contype 隔离不受影响；拖拽落点一律经 `clamp_point_to_fence` 钳制（工作台自身拖拽除外）；方块拖拽落高按整块 footprint 与板矩形相交判定（压板边/板角落板面高度，#1092）；扶正/yaw 步进受场景锁与持有中拒绝约束。
 - **拟真渲染**：CAPTURE 缺省 backend=auto（OptiX 首选 → WebGL pathtrace → raster 分级）；设计思想/调参方法论见 `docs/design/12-simulator-realistic-rendering.md`。
 
 ## 测试
