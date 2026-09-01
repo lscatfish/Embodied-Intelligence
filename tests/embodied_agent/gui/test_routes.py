@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from embodied_agent.agent.tasks.observation_stations import sub_station_name, sub_station_note
+from embodied_agent.gui.ops import env_file
 from robot_protocol.waypoint_names import HOME, SCENE_OBS, SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 # payloads.py 同目录导入（issue #595，同 tools 测试纪律）
@@ -505,6 +507,16 @@ class TestLogsEndpoints:
 class TestEaiBoxEnv:
     """GET/POST /api/eai_box/env（PC 侧 bridge_dist/.env 编辑）。"""
 
+    @pytest.fixture(autouse=True)
+    def _isolate_bridge_env(self, tmp_path, monkeypatch):
+        # 路由读写的是入库文件 deploy/linux/bridge_dist/.env，必须隔离到临时目录；
+        # frozen 实例不改字段，整体换成指向 tmp_path 的临时实例（同 test_eai_box_env.py）
+        monkeypatch.setattr(
+            env_file,
+            "BRIDGE_ENV",
+            replace(env_file.BRIDGE_ENV, env_path=tmp_path / "bridge_dist" / ".env"),
+        )
+
     def test_get_env(self, client):
         resp = client.get("/api/eai_box/env")
         assert resp.status_code == 200
@@ -512,10 +524,14 @@ class TestEaiBoxEnv:
         assert data["ok"] is True
         assert "data" in data
 
-    def test_update_env_invalid_400(self, client):
+    def test_update_env_unknown_key_dropped(self, client):
+        # EnvFileStore.validate 对白名单外 key 静默丢弃（#934 定稿语义）→ 200，
+        # 且垃圾键不写入 .env（白名单过滤回归时会在此暴露并污染文件）
         resp = client.post("/api/eai_box/env", json=eai_box_env(INVALID_KEY_XYZ="val"))
-        # update_bridge_env 对未知 key 抛 ValueError → 400
-        assert resp.status_code in (200, 400)
+        assert resp.status_code == 200
+        assert resp.json() == {"ok": True}
+        env_text = env_file.BRIDGE_ENV.env_path.read_text(encoding="utf-8")
+        assert "INVALID_KEY_XYZ" not in env_text
 
 
 class TestEaiBoxStatusRoute:
