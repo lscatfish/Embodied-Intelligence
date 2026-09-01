@@ -283,15 +283,21 @@ class SpeechBoxDeployer:
             ok, out = self._run(f"echo {self.password} | sudo -S loginctl enable-linger {self.user} 2>&1", timeout=15)
         ok_v, verify = self._run(f"loginctl show-user {self.user} --value -p Linger 2>&1", timeout=10)
         lingering = ok_v and "yes" in verify.lower()
+        # 失败时验证输出恒为非空 "no"，单取它会丢弃 enable-linger 的真实报错，两段都留（issue #1164）
+        output = verify if lingering else f"enable-linger 输出: {out or '(空)'}\nshow-user 验证: {verify or '(空)'}"
         self._steps.append(
             {
                 "name": "enable-linger(持久化)",
                 "ok": lingering,
-                "output": (verify or out)[-500:],
+                "output": output[-500:],
             }
         )
         if not lingering:
-            _log.warning("linger 未生效，服务可能在 SSH 断开后停止：%s", verify)
+            _log.warning(
+                "linger 未生效，服务可能在 SSH 断开后停止；enable-linger 输出: %s；show-user 验证: %s",
+                out,
+                verify,
+            )
 
     def _verify_health(self) -> None:
         """从 PC 请求盒子 /health 验证服务就绪（2.5s 超时 × 12 轮）。"""

@@ -60,6 +60,69 @@ def test_install_service_disables_peer():
     assert all(s["ok"] for s in deployer.steps)
 
 
+def _root_linger_ssh(linger_out: bytes, linger_status: int, verify_out: bytes) -> MagicMock:
+    """root 登录（id -u=0）假 SSH：enable-linger / show-user 输出与退出码可控，其余命令恒成功。"""
+
+    def exec_command(cmd, timeout=None):
+        stdout, stderr = MagicMock(), MagicMock()
+        stderr.read.return_value = b""
+        if "id -u" in cmd:
+            stdout.read.return_value = b"0"
+            status = 0
+        elif "enable-linger" in cmd:
+            stdout.read.return_value = linger_out
+            status = linger_status
+        elif "show-user" in cmd:
+            stdout.read.return_value = verify_out
+            status = 0
+        else:
+            stdout.read.return_value = b""
+            status = 0
+        stdout.channel.recv_exit_status.return_value = status
+        return MagicMock(), stdout, stderr
+
+    client = MagicMock()
+    client.exec_command = exec_command
+    client.open_sftp.return_value = MagicMock()
+    return client
+
+
+def _deploy_with_root_linger(monkeypatch, tmp_path, linger_out: bytes, linger_status: int, verify_out: bytes) -> dict:
+    """空包目录 + 打桩 PC 代理后跑完整 deploy，linger 由 fake SSH 控制。"""
+
+    def fake_prepare(self):
+        self._pc_ip = "10.0.0.2"
+        return True
+
+    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy.LOCAL_DIST", tmp_path)
+    monkeypatch.setattr(EaiBoxDeployer, "_prepare_pc_proxy", fake_prepare)
+    client = _root_linger_ssh(linger_out, linger_status, verify_out)
+    return EaiBoxDeployer("10.0.0.1", "root", "p", ssh_client=client).deploy()
+
+
+def _linger_step(result: dict) -> dict:
+    return next(s for s in result["steps"] if "enable-linger" in s["name"])
+
+
+def test_deploy_root_linger_failure_keeps_real_error(monkeypatch, tmp_path):
+    """issue #1164：root 主路径 linger 失败时步骤 output 须保留 enable-linger 真实报错，不得只剩验证值 no。"""
+    result = _deploy_with_root_linger(monkeypatch, tmp_path, b"Failed to enable linger: ...\n", 1, b"no")
+    linger = _linger_step(result)
+    assert linger["ok"] is False
+    assert result["ok"] is False
+    assert "Failed to enable linger" in linger["output"]
+    assert "no" in linger["output"]
+
+
+def test_deploy_root_linger_success_output_yes(monkeypatch, tmp_path):
+    """root 主路径 linger 成功：output 即验证值 yes（root 分支此前全仓零测试）。"""
+    result = _deploy_with_root_linger(monkeypatch, tmp_path, b"", 0, b"yes")
+    linger = _linger_step(result)
+    assert result["ok"] is True
+    assert linger["ok"] is True
+    assert linger["output"] == "yes"
+
+
 def test_systemctl_cmd():
     cmd = systemctl_cmd("start")
     assert "XDG_RUNTIME_DIR=/run/user/$(id -u)" in cmd
