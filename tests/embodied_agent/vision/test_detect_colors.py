@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 cv2 = pytest.importorskip("cv2")
@@ -19,14 +21,26 @@ from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402
 
 
 class _CountingVm:
-    """CAPTURE 计数 mock：一图多色的核心断言对象（每站位只拍一张）。"""
+    """CAPTURE 计数 mock：一图多色的核心断言对象（每站位只拍一张）。
 
-    def __init__(self):
+    返回目录内绝对路径（与生产 VmClient._latest_image 一致）：_capture_once
+    消费返回值后不再自行 glob，fake 须给出与落盘一致的路径（#1026）。
+    """
+
+    def __init__(self, image_dir):
         self.capture_count = 0
+        self._image_path = str(Path(image_dir) / "00_20260802120000000.jpeg")
 
     async def capture_task_card(self):
         self.capture_count += 1
-        return "00_20260802120000000.jpeg"
+        return self._image_path
+
+
+class _NoSaveVm:
+    """CAPTURE 回执成功但图片未落盘（#1026）：返回空串，模拟等新图超时。"""
+
+    async def capture_task_card(self):
+        return ""
 
 
 class _StubDetectBackend(OpenCVDetectBackend):
@@ -56,7 +70,7 @@ class TestDetectColorsOneShotMultiColor:
     async def test_one_capture_shared_image_per_station(self, tmp_path):
         """一次拍照、同帧多色：CAPTURE 只调一次，各色检测共用同一图像路径。"""
         (tmp_path / "00_20260802120000000.jpeg").write_bytes(b"\xff\xd8\xff")  # 伪 jpeg（检测已打桩不读内容）
-        vm = _CountingVm()
+        vm = _CountingVm(tmp_path)
         backend = _StubDetectBackend(tmp_path, vm)
         pose = flange_pose()
 
@@ -69,10 +83,21 @@ class TestDetectColorsOneShotMultiColor:
         assert {b.image_path for b in batches.values()} == {str(tmp_path / "00_20260802120000000.jpeg")}
 
     @pytest.mark.asyncio
+    async def test_capture_no_new_image_raises(self, tmp_path):
+        """_capture_once 消费返回值：回执成功不落盘 → 空串 → 上抛 FileNotFoundError。
+
+        目录已有旧图也不静默取旧图（否则旧帧解算过期坐标），失败沿既有链路浮出。
+        """
+        (tmp_path / "00_20260802120000000.jpeg").write_bytes(b"\xff\xd8\xff")  # 旧图仍在目录
+        backend = _StubDetectBackend(tmp_path, _NoSaveVm())
+        with pytest.raises(FileNotFoundError):
+            await backend.detect_with_evidence(ZH_RED, SOURCE_AREA_OBS, flange_pose())
+
+    @pytest.mark.asyncio
     async def test_per_color_results_equivalent_to_single_detect(self, tmp_path):
         """同色结果与逐色 detect_with_evidence 等价（同模型同解算，仅拍照次数不同）。"""
         (tmp_path / "00_20260802120000000.jpeg").write_bytes(b"\xff\xd8\xff")
-        vm = _CountingVm()
+        vm = _CountingVm(tmp_path)
         backend = _StubDetectBackend(tmp_path, vm)
         pose = flange_pose()
 

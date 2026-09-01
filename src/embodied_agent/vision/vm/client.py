@@ -104,6 +104,8 @@ class VmClient(TcpLineClient):
         先记录拍照前的最新图片，发送拍照命令后轮询等待出现更新的图片，
         避免 VM 尚未存好新图时读到上一次拍照的旧图（图片命名
         00_YYYYMMDDhhmmssXXXX.jpeg，VM 侧有保存上限，旧图可能是悬空文件）。
+        超时未等到新图返回空字符串（回执成功 ≠ 文件已落盘，协议 §8.2 弱解析），
+        调用方按失败处理（任务对象播报失败、标定抛 CaptureError、REST 502）。
         """
         before = self._latest_image()
         command = self._protocol.build_capture(self._capture_cmd)
@@ -112,7 +114,7 @@ class VmClient(TcpLineClient):
         return await self._wait_for_new_image(before, wait_timeout)
 
     async def _wait_for_new_image(self, before: str, timeout: float) -> str:
-        """轮询等待比 before 更新（mtime 更大）的图片。"""
+        """轮询等待比 before 更新（mtime 更大）的图片；超时返回 ""（未等到新图）。"""
         before_mtime = Path(before).stat().st_mtime if before and Path(before).exists() else 0.0
         deadline = asyncio.get_running_loop().time() + timeout
         while asyncio.get_running_loop().time() < deadline:
@@ -120,7 +122,7 @@ class VmClient(TcpLineClient):
             if latest and Path(latest).exists() and Path(latest).stat().st_mtime > before_mtime:
                 return latest
             await asyncio.sleep(0.1)
-        return self._latest_image()
+        return ""
 
     def _latest_image(self) -> str:
         """读取图片目录中最新的 00_*.jpeg / 00_*.jpg 文件（按文件名倒序 = 时间戳倒序）。"""
