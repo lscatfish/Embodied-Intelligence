@@ -313,6 +313,83 @@ class TestTextCommand:
         resp = client.post("/api/text_command", json=text_command("测试"))
         assert resp.status_code == 503
 
+    @pytest.mark.asyncio
+    async def test_text_command_background_error_logged(self, app, gui):
+        """后台指令异常不得静默吞掉：写一条 error 日志（issue #1066）。
+
+        端点是「请求已受理」语义（立即返回 ok），后台异常无法同步回响应；若被
+        done_callback 读出即丢弃，赛事中止/语音指令失败将无迹可寻。锁定异常必须
+        经既有 AgentLogger 落日志（error 经可见性策略必上浮到前端 log.entry）。
+        """
+        import httpx
+
+        orchestrator = MagicMock()
+        gui.set_orchestrator(orchestrator)
+
+        async def failing_handler(text):
+            raise RuntimeError("模拟后台指令失败")
+
+        orchestrator.handle_text_command = failing_handler
+
+        recorded: list[tuple[tuple, dict]] = []
+
+        def _record_log(*args, **kwargs):
+            recorded.append((args, kwargs))
+
+        gui.logger.log = _record_log
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp = await ac.post("/api/text_command", json=text_command("把红色方块放到黄色托盘"))
+
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+        # 让权数拍：后台任务跑完 + done_callback 调度均需事件循环迭代
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert any(
+            args[0] == "gui" and args[1] == "background_task_error" and kwargs.get("level") == "error"
+            for args, kwargs in recorded
+        ), "后台指令异常未写入 error 日志"
+
+
+class TestAbortTask:
+    """POST /api/task/abort：后台执行，异常必须写日志（issue #1066）。"""
+
+    @pytest.mark.asyncio
+    async def test_abort_background_error_logged(self, app, gui):
+        """中止后台任务异常（如机器人复位失败）不得被吞掉：写 error 日志。"""
+        import httpx
+
+        orchestrator = MagicMock()
+        gui.set_orchestrator(orchestrator)
+
+        async def failing_stop():
+            raise RuntimeError("模拟中止时机器人复位失败")
+
+        orchestrator.handle_stop = failing_stop
+
+        recorded: list[tuple[tuple, dict]] = []
+
+        def _record_log(*args, **kwargs):
+            recorded.append((args, kwargs))
+
+        gui.logger.log = _record_log
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp = await ac.post("/api/task/abort")
+
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+        # 让权数拍：后台任务跑完 + done_callback 调度均需事件循环迭代
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert any(
+            args[0] == "gui" and args[1] == "background_task_error" and kwargs.get("level") == "error"
+            for args, kwargs in recorded
+        ), "中止后台任务异常未写入 error 日志"
+
 
 class TestCalibDetect:
     """POST /api/calibration/detect：校核页识别测试（前端传英文颜色名 + zone）。"""
