@@ -821,27 +821,48 @@ def test_rematerialize_rejects_invalid_tilt_without_state_change() -> None:
     assert world.snapshot() == before
 
 
-def test_reset_to_default_restores_layout_and_mount() -> None:
-    """reset 走重物化（世界方法）：布局回默认 + 安装参数一并还原（issue #485 吞并 D）。
+def test_reset_keeps_current_mount() -> None:
+    """reset 走重物化（世界方法）：布局回默认，安装参数保持当前值（#1165）。
 
-    先调参（rematerialize 改 rest_length）+ 拖动方块/工作台，reset 后与
-    default_world() 构造态逐位一致（snapshot 精确等值），安装参数还原为默认。
+    以非默认 mount 构造世界（yaml 式几何，异于内置占位）+ 拖动方块/工作台，
+    reset 后与 default_world(mount=同参数) 构造态逐位一致（snapshot 精确等值）
+    ——reset 只清布局，不把相机/吸盘几何回退到本会话从未用过的内置占位。
     """
-    world = default_world(seed=1)
-    world.rematerialize(mount=ToolheadMount(suction_rest_length=0.05))
+    mount = ToolheadMount(camera_dx=0.0, camera_dy=0.056, suction_rest_length=0.05)
+    world = default_world(seed=1, mount=mount)
     world.set_block_pose(world.blocks[0], -0.22, 0.12, 0.9)
     world.workbench.x, world.workbench.y, world.workbench.yaw = 0.3, 0.3, 1.0
     world.sync_entities_to_engine()
     world.reset_to_default()
-    fresh = default_world()
+    fresh = default_world(mount=mount)
     assert world.snapshot() == fresh.snapshot()
-    assert world.toolhead.spring.rest_length == fresh.toolhead.spring.rest_length == SUCTION_REST_LENGTH
-    assert world.toolhead.spring.mount_drop == fresh.toolhead.spring.mount_drop == 0.0
+    assert world.toolhead.camera_dx == 0.0
+    assert world.toolhead.camera_dy == 0.056
+    assert world.toolhead.spring.rest_length == 0.05
     assert (world.workbench.x, world.workbench.y, world.workbench.yaw) == (
         fresh.workbench.x,
         fresh.workbench.y,
         fresh.workbench.yaw,
     )
+
+
+def test_reset_restores_explicit_mount() -> None:
+    """reset 显式传 mount：整组还原到指定安装参数（#485 吞并 D 保留口子）。
+
+    运行态先调参到 A（rematerialize 改 rest_length），reset 传 B 后布局与
+    安装参数都按 B 还原（snapshot 与 default_world(mount=B) 逐位一致）。
+    """
+    world = default_world(seed=1)
+    world.rematerialize(mount=ToolheadMount(suction_rest_length=0.05))
+    assert world.toolhead.spring.rest_length == 0.05
+
+    explicit = ToolheadMount(suction_mount_drop=0.01)
+    world.reset_to_default(mount=explicit)
+
+    fresh = default_world(mount=explicit)
+    assert world.snapshot() == fresh.snapshot()
+    assert world.toolhead.spring.rest_length == fresh.toolhead.spring.rest_length == SUCTION_REST_LENGTH
+    assert world.toolhead.spring.mount_drop == fresh.toolhead.spring.mount_drop == 0.01
 
 
 # ---------- 快照 ----------

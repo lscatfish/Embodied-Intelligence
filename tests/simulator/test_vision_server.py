@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 
 import cv2
+import numpy as np
 import pytest
 import pytest_asyncio
 from render_testkit import make_capture_service
@@ -25,6 +26,8 @@ from render_testkit import make_capture_service
 from embodied_agent.vision.vm.client import VmClient
 from embodied_agent.vision.vm.protocol import VmProtocolError
 from simulator.net.vision_server import create_vision_server
+from simulator.render.renderer import SceneRenderer
+from simulator.render.snapshot import RenderSnapshot
 from simulator.world.layout import default_world
 
 
@@ -34,7 +37,10 @@ async def rig(tmp_path):
     world = default_world(seed=42)
     image_dir = tmp_path / "images"
     async with create_vision_server(make_capture_service(world), image_dir, "127.0.0.1", 0) as server:
-        client = VmClient("127.0.0.1", server.port, timeout=5.0, image_dir=str(image_dir))
+        # timeout 15s：首个 CAPTURE 要付 RenderState.snapshot 一次性冷成本（任务卡
+        # 占位纹理生成实测 ~3.4s）+ 3072×2048 JPEG 编码，xdist 并发争 CPU 时 5s
+        # deadline 会被击穿（曾致 capture_writes 偶发超时假失败）
+        client = VmClient("127.0.0.1", server.port, timeout=15.0, image_dir=str(image_dir))
         yield world, server, client, image_dir
         await client.close()
 
@@ -117,3 +123,54 @@ async def test_capture_fail_injection(tmp_path):
             await client.capture_task_card()
         await client.close()
     assert not list(image_dir.glob("00_*.jpeg"))
+
+
+class _ExplodingRenderer(SceneRenderer):
+    """渲染后端故障替身（issue #1104）：render 恒抛错（伪造渲染 I/O 边界故障）。
+
+    render_jpeg 走基类默认实现（render 后编码），render 抛错即原样上抛。
+    """
+
+    def render(self, snapshot: RenderSnapshot) -> np.ndarray:
+        raise RuntimeError("渲染后端故障")
+
+
+@pytest.mark.asyncio
+async def test_capture_renderer_failure_returns_failed_keeps_connection(tmp_path):
+    """CAPTURE 渲染后端故障（#1104）：回 FAILED 回执且连接保持，不写图。
+
+    修复前渲染异常从 handler 逃逸 → 客户端只见 EOF 无回执，VmClient 误判为
+    连接掉线进重连循环（坏渲染器继续服役，视觉服务表现成反复掉线）。
+    """
+    world = default_world(seed=42)
+    image_dir = tmp_path / "images"
+    async with create_vision_server(
+        make_capture_service(world, renderer=_ExplodingRenderer()), image_dir, "127.0.0.1", 0
+    ) as server:
+        reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+        try:
+            writer.write(b"CAPTURE\r\n")
+            await writer.drain()
+            assert (await reader.readline()).decode("ascii").rstrip("\r\n") == "FAILED;0;CAPTURE;"
+            # 同一连接继续一问一答，不再裸断
+            writer.write(b"PING\r\n")
+            await writer.drain()
+            assert (await reader.readline()).decode("ascii").rstrip("\r\n") == "ERROR;0;PING;"
+        finally:
+            writer.close()
+    assert not list(image_dir.glob("00_*.jpeg"))
+
+
+@pytest.mark.asyncio
+async def test_oversized_line_error_receipt_then_disconnect(rig):
+    """超长无换行帧（>64KB 行限，#1096）：回 ERROR;0;LONG_LINE; 后断连——每条输入必有回执，不裸断。"""
+    _, server, _, _ = rig
+    reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+    try:
+        writer.write(b"A" * 70000)
+        await writer.drain()
+        assert (await reader.readline()).decode("ascii").rstrip("\r\n") == "ERROR;0;LONG_LINE;"
+        # 回执后服务端主动断连（帧失控，重连重新同步）
+        assert await reader.readline() == b""
+    finally:
+        writer.close()
