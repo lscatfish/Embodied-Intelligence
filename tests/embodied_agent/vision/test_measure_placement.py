@@ -46,9 +46,6 @@ class _ScriptedMeasureBackend(OpenCVDetectBackend):
             for color in colors
         }
 
-    def place_anchor_z(self, waypoint: str):
-        return 0.244
-
     async def detect_with_evidence(self, color, waypoint, capture_pose, *, plane=None):
         objects = self._frames.pop(0) if self._frames else []
         return OpenCVDetectionBatch(
