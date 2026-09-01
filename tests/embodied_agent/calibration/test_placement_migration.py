@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import sys
 from dataclasses import replace
@@ -345,3 +346,180 @@ class TestRunMigration:
         # 只剩迁移增量：陈旧的 -9.9° / -9mm 不带入新经验
         assert state.estimator.yaw_deg == pytest.approx(plan.world_yaw_deg, abs=1e-9)
         assert state.tool_push_estimator.correction == plan.tool_push
+
+
+# ─── 迁移 journal 崩溃恢复（issue #1047，ADR 0013 原子性要求） ───
+
+
+class _CrashBeforeVerticalitySave(VerticalityStore):
+    """I/O 故障注入：垂直度落盘前崩溃（journal 必须已先行落盘）。"""
+
+    def save(self, correction, *, reference):
+        raise RuntimeError("模拟崩溃：垂直度落盘前")
+
+
+class _CrashAfterVerticalitySave(VerticalityStore):
+    """I/O 故障注入：崩溃点 A——垂直度落盘后、位图更新前（指纹已翻转，旧样本失效）。"""
+
+    def save(self, correction, *, reference):
+        super().save(correction, reference=reference)
+        raise RuntimeError("模拟崩溃：垂直度落盘后")
+
+
+class _CrashAfterExperienceSave(PlacementCompensationStore):
+    """I/O 故障注入：崩溃点 B——经验落盘后、位图更新前。"""
+
+    def save_state(self, state):
+        super().save_state(state)
+        raise RuntimeError("模拟崩溃：经验落盘后")
+
+
+class _CrashAfterHeightSave(PlacementCorrectionStore):
+    """I/O 故障注入：崩溃点 C——高度落盘后、审计/journal 清除前。"""
+
+    def save_place_height_offset(self, offset_m):
+        super().save_place_height_offset(offset_m)
+        raise RuntimeError("模拟崩溃：高度落盘后")
+
+
+def _assemble_migration_rig(tmp_path):
+    """迁移编排前置（同 test_full_migration 的装配）：四 store + ΔT_mean 样本 + 既有经验。"""
+    placement_store = PlacementCorrectionStore(calibration_root=tmp_path)
+    verticality_store = VerticalityStore(calibration_root=tmp_path)
+    compensation_store = PlacementCompensationStore(calibration_root=tmp_path)
+    camera_store = _make_camera_store(tmp_path)
+
+    delta_r = _rpy_correction(roll_deg=1.2, pitch_deg=-0.6)
+    verticality_store.save(delta_r, reference={"source": "test"})
+    old_fingerprints = resolve_calibration_fingerprints(
+        camera_store, verticality_fingerprint=verticality_store.fingerprint()
+    )
+    delta_t = _rpy_correction(roll_deg=0.8, yaw_deg=1.2, translation=(0.002, 0.001, -0.0005))
+    _save_sample(placement_store, old_fingerprints, delta_t)
+    compensation_store.save_state(
+        ExperienceState(
+            old_fingerprints,
+            True,
+            True,
+            SharedYawEstimator().observed(-0.4)[0],
+            tool_push_estimator=ToolPushEstimator(correction=ToolPushCorrection(forward_m=-0.001), sample_count=2),
+        )
+    )
+    return placement_store, verticality_store, compensation_store, camera_store
+
+
+def _run_migration(rig):
+    placement_store, verticality_store, compensation_store, camera_store = rig
+    return run_placement_migration(
+        placement_store=placement_store,
+        verticality_store=verticality_store,
+        compensation_store=compensation_store,
+        camera_model_store=camera_store,
+    )
+
+
+class TestJournalRecovery:
+    """三步任一崩溃点后重启：按 journal 终态补完——不丢迁移值、不二次叠加。"""
+
+    def _crash_then_recover(self, tmp_path, make_crashing_rig):
+        """装配 baseline（完整迁移）与 crash（注入崩溃）两套目录，崩溃后重启补完。
+
+        make_crashing_rig(rig, crash_dir) 返回注入故障 store 的四元组。返回
+        (恢复审计, crash rig, baseline 审计, baseline rig)。
+        """
+        baseline_dir = tmp_path / "baseline"
+        baseline_dir.mkdir()
+        baseline_rig = _assemble_migration_rig(baseline_dir)
+        baseline_audit = _run_migration(baseline_rig)
+
+        crash_dir = tmp_path / "crash"
+        crash_dir.mkdir()
+        rig = _assemble_migration_rig(crash_dir)
+        with pytest.raises(RuntimeError):
+            _run_migration(make_crashing_rig(rig, crash_dir))
+        placement_store = rig[0]
+        assert placement_store.migration_journal_path.exists()  # journal 先行落盘
+
+        audit = _run_migration(rig)  # 重启：全部真 store
+        return audit, rig, baseline_audit, baseline_rig
+
+    def _assert_final_states_match(self, rig, baseline_rig):
+        """崩溃恢复终态与完整迁移终态一致（覆盖「不丢失、不二次叠加」）。
+
+        layer_fingerprints 跨目录不可比（camera_model 指纹含随机 revision_id），
+        绑定正确性在恢复 rig 内以落盘后真值指纹断言——该指纹即 journal 预测值，
+        _execute 已在步骤 1 后校验两者一致。
+        """
+        placement_store, verticality_store, compensation_store, camera_store = rig
+        base_placement, base_verticality, base_compensation, _ = baseline_rig
+        assert quaternion_angle_deg(
+            verticality_store.load().quaternion, base_verticality.load().quaternion
+        ) == pytest.approx(0.0, abs=1e-9)
+        state = compensation_store.load_state()
+        assert state.is_bound_to(
+            resolve_calibration_fingerprints(camera_store, verticality_fingerprint=verticality_store.fingerprint())
+        )
+        baseline_state = base_compensation.load_state()
+        assert state.activation_flags() == baseline_state.activation_flags()
+        assert state.estimator.yaw_deg == pytest.approx(baseline_state.estimator.yaw_deg, abs=1e-12)
+        assert state.estimator.sample_count == baseline_state.estimator.sample_count
+        assert state.tool_push_estimator.correction.forward_m == pytest.approx(
+            baseline_state.tool_push_estimator.correction.forward_m, abs=1e-12
+        )
+        assert state.tool_push_estimator.correction.left_m == pytest.approx(
+            baseline_state.tool_push_estimator.correction.left_m, abs=1e-12
+        )
+        assert state.tool_push_estimator.sample_count == baseline_state.tool_push_estimator.sample_count
+        assert state.board_anchor == baseline_state.board_anchor
+        assert state.board_yaw_offset_deg == pytest.approx(baseline_state.board_yaw_offset_deg, abs=1e-12)
+        assert placement_store.load_place_height_offset() == base_placement.load_place_height_offset()
+
+    def test_journal_written_before_first_step(self, tmp_path):
+        """步骤 1 落盘前崩溃：journal 已落盘且三步位图全 False（意图先于执行）。"""
+        crash_dir = tmp_path / "crash"
+        crash_dir.mkdir()
+        rig = _assemble_migration_rig(crash_dir)
+        placement_store = rig[0]
+        with pytest.raises(RuntimeError, match="垂直度落盘前"):
+            _run_migration((placement_store, _CrashBeforeVerticalitySave(calibration_root=crash_dir), rig[2], rig[3]))
+
+        journal = json.loads(placement_store.migration_journal_path.read_text(encoding="utf-8"))
+        assert journal["steps"] == {"verticality": False, "experience": False, "height": False}
+        assert not placement_store.migration_audit_path.exists()
+
+    def test_crash_after_step1_completes_from_journal(self, tmp_path):
+        """崩溃点 A：垂直度已落盘（旧样本失效、ΔT_mean 恒等短路无法重算）——journal 补完经验与高度。"""
+        audit, rig, baseline_audit, baseline_rig = self._crash_then_recover(
+            tmp_path,
+            lambda rig, crash_dir: (rig[0], _CrashAfterVerticalitySave(calibration_root=crash_dir), rig[2], rig[3]),
+        )
+        assert audit is not None
+        assert audit["completed_from_journal"] is True
+        assert audit["plan"] == baseline_audit["plan"]
+        assert not rig[0].migration_journal_path.exists()  # 补完即清 journal
+        assert rig[0].migration_audit_path.exists()
+        self._assert_final_states_match(rig, baseline_rig)
+
+    def test_crash_after_step2_completes_from_journal(self, tmp_path):
+        """崩溃点 B：经验已落盘——journal 只补高度，且经验不被二次叠加。"""
+        audit, rig, baseline_audit, baseline_rig = self._crash_then_recover(
+            tmp_path,
+            lambda rig, crash_dir: (rig[0], rig[1], _CrashAfterExperienceSave(calibration_root=crash_dir), rig[3]),
+        )
+        assert audit is not None
+        assert audit["completed_from_journal"] is True
+        assert audit["plan"] == baseline_audit["plan"]
+        assert not rig[0].migration_journal_path.exists()
+        self._assert_final_states_match(rig, baseline_rig)
+
+    def test_crash_after_step3_completes_audit_only(self, tmp_path):
+        """崩溃点 C：三个 owner 均已落盘、仅审计缺失——补完只写审计并清 journal。"""
+        audit, rig, baseline_audit, baseline_rig = self._crash_then_recover(
+            tmp_path,
+            lambda rig, crash_dir: (_CrashAfterHeightSave(calibration_root=crash_dir), rig[1], rig[2], rig[3]),
+        )
+        assert audit is not None
+        assert audit["completed_from_journal"] is True
+        assert not rig[0].migration_journal_path.exists()
+        assert rig[0].migration_audit_path.exists()
+        self._assert_final_states_match(rig, baseline_rig)

@@ -184,6 +184,7 @@ class PlacementCorrectionStore:
         self.session_marker_path = self.root / "session.json"
         self.place_height_path = self.root / "place_height.json"
         self.migration_audit_path = self.root / "migration.json"
+        self.migration_journal_path = self.root / "migration_journal.json"
 
     # ─── 放置高度偏移（ADR 0013：ΔT_mean 退出后唯一保留的独立 Z 通道） ───
 
