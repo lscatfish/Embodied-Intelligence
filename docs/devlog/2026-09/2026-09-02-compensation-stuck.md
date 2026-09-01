@@ -37,3 +37,9 @@ issue #1033 复查结论成立，逐点用代码证据核实：
 ## 遗留
 
 - #1038（`_finalize` 同步直写未复用 atomic_io）不在本票范围，未动。
+
+## 评审补充（PR #1254 双轴评审 P2/P3，同日追加）
+
+- **P2 测试缺口闭合**：fix ④（`_teardown` 重排）无变红测试（评审变异 5：还原旧序全绿）。新增 `TestIoFailureNotStuck::test_teardown_persist_failure_still_exits`——取消路径（WAITING_RESET → `_cancel_cleanup` → `_teardown`）注入 `store.save_session_payload` 抛 OSError，断言 stage 仍回 IDLE + hub 释放 + marker 清除，且异常确实上抛（锁「不吞错」）。临时还原旧序（persist 先行）验证测试变红（stage 卡 waiting_reset），还原后变绿。
+- **P3 hub 装配收敛**：`compensation_testkit._make_service` 增加 `motion_hub=` 参数并回传 `store`/`manager`/`hub`；`_hub_harness` 与 `test_start_baseline_failure_aborts_cleanly` 两处 hub 装配收敛到 testkit（缺省 None 保持既有调用兼容）。
+- 门禁（本地等效全绿）：`test_compensation_session.py` 63 passed（4.91s）；`tests/embodied_agent/ tests/robot_protocol/ -n 4` 1737 passed, 21 skipped（67.62s）；ruff format/check 全绿。

@@ -517,33 +517,19 @@ class TestFailureHandling:
             raise OSError("vision link down")
 
         vision.detect_trays_multi = fail_baseline
-        hub = MotionControlHub()
-        robot = FakeCompensationRobot()
-        store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
-        service = _wire(
-            PlacementCompensationService(
-                robot=robot,
-                camera_model_store=_camera_store(tmp_path),
-                store=store,
-                config=config,
-                motion=FakeCompensationMotionManager(motion),
-                is_task_busy=lambda: False,
-                vision=vision,
-                motion_hub=hub,
-            ),
-            robot=robot,
-            vision=vision,
-        )
+        # hub 装配经 compensation_testkit._make_service(motion_hub=) 收敛（评审 P3）；
+        # 本测试仍需自建 vision/motion（首帧检测注入 + motion 收尾断言），故显式传入
+        harness = _make_service(tmp_path, config, motion=motion, vision=vision, motion_hub=MotionControlHub())
 
         with pytest.raises(CompensationSessionError) as exc_info:
-            await service.start(**_start_kwargs())
+            await harness.service.start(**_start_kwargs())
 
         assert exc_info.value.reason == "round_failed"
         assert isinstance(exc_info.value.__cause__, OSError)  # cause 链保留原始错误
-        assert service.session_view()["stage"] == CompensationStage.IDLE.value
-        assert store.load_session_marker() is None  # marker 已清除
-        assert hub.active is None  # hub 已释放
-        assert HOME in motion.moves  # abort 收尾 return_home 已执行（motion 释放路径）
+        assert harness.service.session_view()["stage"] == CompensationStage.IDLE.value
+        assert harness.store.load_session_marker() is None  # marker 已清除
+        assert harness.hub.active is None  # hub 已释放
+        assert HOME in harness.motion.moves  # abort 收尾 return_home 已执行（motion 释放路径）
 
 
 class TestIoFailureNotStuck:
@@ -552,32 +538,9 @@ class TestIoFailureNotStuck:
 
     @staticmethod
     def _hub_harness(tmp_path, config):
-        """含 MotionControlHub 与 motion manager 引用的装配（收尾链测试共用）。"""
-        image = tmp_path / "capture.jpg"
-        image.write_bytes(b"fake-image")
-        motion = FakeCompensationMotion()
-        robot = FakeCompensationRobot()
-        vision = FakeCompensationVision(image_path=image, motion=motion)
-        store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
-        hub = MotionControlHub()
-        manager = FakeCompensationMotionManager(motion)
-        service = _wire(
-            PlacementCompensationService(
-                robot=robot,
-                camera_model_store=_camera_store(tmp_path),
-                store=store,
-                config=config,
-                motion=manager,
-                is_task_busy=lambda: False,
-                vision=vision,
-                motion_hub=hub,
-            ),
-            robot=robot,
-            vision=vision,
-        )
-        return SimpleNamespace(
-            service=service, motion=motion, store=store, robot=robot, vision=vision, hub=hub, manager=manager
-        )
+        """含 MotionControlHub 与 motion manager 引用的装配（收尾链测试共用；
+        hub 装配经 compensation_testkit._make_service(motion_hub=) 收敛，评审 P3）。"""
+        return _make_service(tmp_path, config, motion_hub=MotionControlHub())
 
     @pytest.mark.asyncio
     async def test_start_session_dir_failure_rolls_back_to_idle(self, tmp_path, config, monkeypatch):
@@ -682,6 +645,28 @@ class TestIoFailureNotStuck:
         assert view["stage"] == CompensationStage.IDLE.value
         assert harness.hub.active is None
         assert harness.store.load_session_marker() is None
+
+    @pytest.mark.asyncio
+    async def test_teardown_persist_failure_still_exits(self, tmp_path, config, monkeypatch):
+        """fix ④ 回归（评审 P2，变异 5 未锁）：teardown 内样本落盘失败（真实盘满最可能
+        命中路径：轮末落盘先炸 → _abort → teardown 同盘再炸）——「状态机出口先行、
+        marker 清除随后、样本落盘最后」的重排保证落盘失败仍回 IDLE + 释放 hub +
+        清除 marker，且异常确实上抛（锁「不吞错」）；旧序 persist 先行会把会话留在
+        WAITING_RESET/RUNNING 无出口。"""
+        harness = self._hub_harness(tmp_path, config)
+        await harness.service.start(**_start_kwargs())  # 首轮完成 → WAITING_RESET（marker 已写、hub 占用）
+
+        def disk_full(_session_dir, _payload):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(harness.store, "save_session_payload", disk_full)
+        with pytest.raises(OSError, match="disk full"):  # 异常确实上抛（不吞）
+            await harness.service.cancel()  # WAITING_RESET 取消 → _cancel_cleanup → _teardown
+
+        # 状态机出口与 marker 清除先于落盘完成：落盘失败不残留任何会话占用
+        assert harness.service.session_view()["stage"] == CompensationStage.IDLE.value
+        assert harness.hub.active is None  # hub 已释放
+        assert harness.store.load_session_marker() is None  # marker 已清除
 
 
 class TestPersistFailureKeepsOldExperience:
