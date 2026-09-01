@@ -468,6 +468,7 @@ def session_app(tmp_path):
 
     ctx.vision.capture_task_card = AsyncMock(side_effect=fake_capture)
     gui.get_context = MagicMock(return_value=ctx)
+    gui._robot = robot  # 测试注入 seam：异常路径用例经此替换 get_pose（同 _robot_state 先例）
 
     camera_model_store = CameraModelStore(tmp_path / "camera_model.json")
 
@@ -612,6 +613,29 @@ class TestFullSessionFlow:
         # 合成模型畸变非全零且 config 缺省 apply=True → active
         assert status["distortion_active"] is True
         assert tuple(store.load().model.distortion) != (0.0, 0.0, 0.0, 0.0)
+
+    def test_start_connection_error_releases_hub_activation(self, session_app):
+        """issue #1063：start 后半段非会话异常（机械臂 TCP 瞬断 → robot.get_pose 抛
+        ConnectionError）后 hub 激活必须释放——否则 30s 宽限内其他模块一律 409。"""
+        client, gui, detection, store = session_app
+        robot = gui._robot
+
+        async def failing_get_pose():
+            raise ConnectionError("机械臂 TCP 瞬断")
+
+        robot.get_pose = failing_get_pose
+
+        # 非会话异常穿透路由层（生产经 FastAPI 泛型异常中间件 → 500；TestClient
+        # 默认 raise_server_exceptions=True 直接重抛，语义等价：未被吞成会话错误）
+        with pytest.raises(ConnectionError):
+            client.post(
+                "/api/calibration/homography/start",
+                json={"waypoint": TARGET_AREA_OBS, "grid_step_mm": 150.0},
+            )
+        assert gui.motion_hub.active is None  # 修复后：激活被释放，不再泄漏
+        # 30s 宽限内不再全模块互斥：debug 可正常激活
+        assert client.post("/api/motion/activate", json={"module": "debug"}).status_code == 200
+        assert gui.motion_hub.active == "debug"
 
 
 # ─── 平面标定 REST（issue #649 模块 2：槽底 + 台面多拍聚合） ───
@@ -806,3 +830,18 @@ class TestPlaneCalibrationAPI:
         assert resp.status_code == 400
         # 未知字段同样 400（拼写错误不静默忽略）
         assert client.post("/api/calibration/plane/step/slot/confirm", json={"typo": 1}).status_code == 400
+
+    def test_plane_start_io_error_releases_hub_activation(self, plane_app):
+        """issue #1063（同型）：plane start 后半段非会话异常（store.load IO 错）后
+        hub 激活必须释放，否则 30s 宽限内其他模块一律 409。"""
+        client, gui, detection, store, robot = plane_app
+
+        def failing_load():
+            raise OSError("配置文件读取失败")
+
+        store.load = failing_load
+
+        with pytest.raises(OSError):
+            client.post("/api/calibration/plane/start", json={"color": EN_RED})
+        assert gui.motion_hub.active is None  # 修复后：激活被释放
+        assert client.post("/api/motion/activate", json={"module": "debug"}).status_code == 200
