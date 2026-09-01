@@ -3,18 +3,21 @@
 
 FastAPI TestClient 直测 create_panel_app：grip/release 端点直接调 SimWorld.grip()/
 release()（与 TCP GRIP/RELEASE 同一底层实现），返回 {ok, holding, ...}；扶正与
-yaw 步进受场景锁约束、被拒（持有中/锁定/未知目标/非法档位）返回 ok:false + 原因；
+yaw 步进受场景锁约束、被拒（持有中/锁定/未知目标/非法档位）返回 ok:false + 原因，
+且注定失败的请求不打断在途 yaw 动画（issue #1109，ASGITransport 单循环并发）；
 拖拽类端点（方块/托盘/任务卡）落点被钳制在围栏内，工作台自身拖拽不钳制。
 """
 
 from __future__ import annotations
 
+import asyncio
 import math
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from render_testkit import make_capture_service
-from sim_world_testkit import GRIP_Z, _descend_to, _down_pose, _tip_block_side
+from sim_world_testkit import GRIP_Z, _descend_to, _down_pose, _grip_block, _tip_block_side
 
 from robot_protocol.pose import rotate_vector
 from simulator.web.app import create_panel_app
@@ -240,6 +243,66 @@ def test_rotate_yaw_endpoint_unknown_target_not_ok(rig) -> None:
     response = client.post("/api/panel/rotate_yaw", json={"target": "car:1", "delta_deg": 5})
     assert response.status_code == 200
     assert response.json()["ok"] is False
+
+
+# ---------- 注定失败的请求不打断在途动画（issue #1109） ----------
+
+
+def test_rejected_requests_do_not_interrupt_in_flight_animation(wait_until) -> None:
+    """在途 yaw 动画 + 并发注定失败的请求：拒绝发生在打断登记/让位之前——非法档位
+    rotate 与非法颜色 right_block 回 ok:false，在途动画完整走完回 interrupted:false
+    （修复前 bump/stop 先于校验，动画被停在半程且无人续转）。
+
+    TestClient 逐请求自建事件循环，并发在途动画须与被测端点同循环——用 ASGITransport
+    在单一 asyncio.run 内并发（与 test_panel_app 的运动在途测试同手法）。"""
+    world = default_world(seed=42)
+    app = create_panel_app(world, make_capture_service(world))
+    yaw0 = world.tray.yaw
+
+    async def _run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            rotate_task = asyncio.create_task(
+                ac.post("/api/panel/rotate_yaw", json={"target": "tray", "delta_deg": 45})
+            )
+            await wait_until(lambda: world.tray.yaw > yaw0 + math.radians(1))  # 前置：动画在途
+            bad_rotate = await ac.post("/api/panel/rotate_yaw", json={"target": "tray", "delta_deg": 10})
+            assert bad_rotate.json()["ok"] is False
+            assert "档位" in bad_rotate.json()["reason"]
+            bad_right = await ac.post("/api/panel/right_block", json={"color": "cyan"})
+            assert bad_right.json()["ok"] is False
+            response = await rotate_task
+            assert response.json() == {"ok": True, "interrupted": False}
+            assert world.tray.yaw == pytest.approx(yaw0 + math.radians(45), abs=1e-6)
+
+    asyncio.run(_run())
+
+
+def test_right_all_rejected_while_holding_does_not_interrupt_animation(wait_until) -> None:
+    """持有中的全部扶正必拒：拒绝判定前置到 stop_and_wait 之前，不打断在途动画。"""
+    world = default_world(seed=42)
+    app = create_panel_app(world, make_capture_service(world))
+    red = next(b for b in world.blocks if b.color is BlockColor.RED)
+    _grip_block(world, red)
+    assert world.toolhead.holding is red
+    yaw0 = world.tray.yaw
+
+    async def _run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            rotate_task = asyncio.create_task(
+                ac.post("/api/panel/rotate_yaw", json={"target": "tray", "delta_deg": 45})
+            )
+            await wait_until(lambda: world.tray.yaw > yaw0 + math.radians(1))  # 前置：动画在途
+            rejected = await ac.post("/api/panel/right_all_blocks")
+            data = rejected.json()
+            assert data["ok"] is False
+            assert "持有" in data["reason"]
+            response = await rotate_task
+            assert response.json() == {"ok": True, "interrupted": False}
+            assert world.tray.yaw == pytest.approx(yaw0 + math.radians(45), abs=1e-6)
+
+    asyncio.run(_run())
 
 
 # ---------- 场景锁约束（扶正/yaw 步进与拖拽同一拦截） ----------
