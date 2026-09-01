@@ -27,8 +27,11 @@ def test_placement_view_jog_row_retired_and_panel_takes_over():
     for removed in ("jog-grid", "KEYMAP", "placementCorrectionJog"):
         assert removed not in view
     assert "placementCorrectionJog:" not in api
-    # jog 后会话字段靠轮询刷新（jog 响应不再回视图）
-    assert "pollManual" in view
+    # jog 后会话字段靠轮询刷新（jog 响应不再回视图）；轮询统一 SerialPoller、
+    # 随 stage 经 syncPolling 启停（issue #1079），行为细节由前端
+    # tests/views/PlacementCorrectionView.test.js 锁
+    assert "SerialPoller" in view
+    assert "syncPolling" in view
 
 
 def test_verticality_view_jog_row_retired_and_panel_takes_over():
@@ -39,7 +42,11 @@ def test_verticality_view_jog_row_retired_and_panel_takes_over():
     for removed in ("jog-grid", "KEYMAP", "verticalityJog"):
         assert removed not in view
     assert "verticalityJog:" not in api
-    assert "pollJogging" in view
+    # jog 后会话字段靠轮询刷新（jog 响应不再回视图）；轮询统一 SerialPoller、
+    # 随 stage 经 syncPolling 启停（issue #1079），行为细节由前端
+    # tests/views/VerticalityView.test.js 锁
+    assert "SerialPoller" in view
+    assert "syncPolling" in view
 
 
 def test_compensation_view_has_no_motion_panel():
