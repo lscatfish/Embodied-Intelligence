@@ -215,11 +215,13 @@ def create_arm_router(
 
     @router.post("/goto", dependencies=_arm_write_lock)
     async def goto(req: GotoRequest):
-        """移动到命名点位（透传 goto_waypoint；点位不存在 400）。"""
+        """移动到命名点位（透传 goto_waypoint；点位不存在/未示教 400）。"""
         try:
             await (await _ctx().motion.manual()).goto_named(req.name)
         except KeyError as exc:
             raise HTTPException(status_code=400, detail=str(exc).strip("'")) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "name": req.name}
 
     @router.post("/save", dependencies=_arm_write_lock)
