@@ -574,6 +574,35 @@ class TestProbeTemplate:
             server.close()
 
     @pytest.mark.asyncio
+    async def test_probe_self_heals_after_transient_outage_when_idle(self):
+        """闩锁自愈回归（#1036）：瞬时离线把连续失败推过阈值后，空闲探活不得被冻结。
+
+        时序：对端停摆 → 首轮探活真实事务失败(+1 开冷却) → 冷却期内次轮探活预检快速
+        失败(+1 达阈值)。修复前冻结分支先于一切判定：空闲探活也被钉死为 False、
+        零 I/O——设备恢复、冷却过期后仍永不真实收发（状态条永久红、标定页探活门控
+        409、无自愈路径，违背 08-gui.md「一次成功立即恢复」）；修复后冻结只压持锁
+        捷径，空闲照常真实探活——冷却过期后首轮真连成功即清零计数、恢复在线。
+        """
+        server, port = await _start_slow_echo(drop_first_connection=True)
+        clock = _FakeClock()
+        client = _FastCoolClient("127.0.0.1", port, timeout=2.0, clock=clock)
+        try:
+            await client.open()  # 首连（对端接受但读一行即断：设备停摆现场）
+            assert client.is_connected is True
+
+            for _ in range(2):  # 闩锁形成：真实失败(+1) + 冷却预检快速失败(+1)
+                assert await client.probe() is False
+            assert client.consecutive_comm_failures >= 2
+
+            _expire_cooldown(clock)  # 设备恢复现场：冷却过期，第二连起正常回显
+            assert await client.probe() is True  # 修复前此处冻结为 False（零 I/O 永不自愈）
+            assert client.consecutive_comm_failures == 0  # 首轮成功即清零
+            assert client.is_connected is True
+        finally:
+            await client.disconnect()
+            server.close()
+
+    @pytest.mark.asyncio
     async def test_success_clears_failure_count_restores_lock_shortcut(self, wait_until):
         """任一事务成功清零连续失败计数，持锁捷径恢复原语义（不误伤长运动命令）。"""
         server, port = await _start_slow_echo(drop_first_connection=True)

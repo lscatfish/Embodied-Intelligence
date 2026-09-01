@@ -86,11 +86,12 @@ class ConnectionLifecycle:
 
         业务命令持锁期间不抢锁、不探活：持锁按连接实况（writer 是否存在）区分——
         writer 在 = 连接正被业务使用 = 在线；writer 不在 = 占用方卡在重连 = 离线。
-        重连风暴例外：连续通信失败达阈值后无视锁状态直接判离线（防假绿灯）。
+        重连风暴例外：连续通信失败达阈值后压过持锁捷径直接判离线（防假绿灯）。
+        空闲不参与冻结——照常真实探活（None），设备恢复后首轮成功即清零计数自愈（#1036）。
         """
-        if self._consecutive_comm_failures >= offline_failures:
-            return False
         if command_busy:
+            if self._consecutive_comm_failures >= offline_failures:
+                return False
             return is_connected
         return None
 
