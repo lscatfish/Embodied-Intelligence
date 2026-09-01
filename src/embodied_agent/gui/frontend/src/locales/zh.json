@@ -51,8 +51,25 @@
     "sendFailed": "文字指令发送失败：{msg}"
   },
   "imagePreview": {
-    "title": "图片预览",
-    "empty": "暂无图片",
+    "waitingForCapture": "等待任务拍照",
+    "imageUnavailable": "图片已不可用",
+    "historyTitle": "任务图片",
+    "backToLatest": "回到最新",
+    "newPhotos": "有 {count} 张新照片",
+    "noOverlay": "当前后端不提供检测框",
+    "detectionCount": "{count} 框",
+    "status": {
+      "raw_only": "原图",
+      "detecting": "识别中",
+      "detected": "已识别",
+      "no_detections": "未检出",
+      "detection_failed": "识别失败"
+    },
+    "selection": {
+      "selected": "已选",
+      "candidate": "候选",
+      "excluded": "已排除"
+    },
     "detectionTarget": "目标",
     "activity": {
       "title": "当前工作",

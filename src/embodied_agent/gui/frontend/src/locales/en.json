@@ -51,8 +51,25 @@
     "sendFailed": "Text command failed: {msg}"
   },
   "imagePreview": {
-    "title": "Image Preview",
-    "empty": "No images",
+    "waitingForCapture": "Waiting for capture",
+    "imageUnavailable": "Image unavailable",
+    "historyTitle": "Task images",
+    "backToLatest": "Back to latest",
+    "newPhotos": "{count} new photo(s)",
+    "noOverlay": "Detection overlay not available",
+    "detectionCount": "{count} box(es)",
+    "status": {
+      "raw_only": "Original",
+      "detecting": "Detecting",
+      "detected": "Detected",
+      "no_detections": "No detections",
+      "detection_failed": "Detection failed"
+    },
+    "selection": {
+      "selected": "Selected",
+      "candidate": "Candidate",
+      "excluded": "Excluded"
+    },
     "detectionTarget": "target",
     "activity": {
       "title": "Current activity",

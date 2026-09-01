@@ -103,11 +103,16 @@ class LocalSpeechServiceManager:
         killed, detail = self._kill_by_port()
         if killed:
             # taskkill 返回不等于进程已退出：立即 start 会误判"已在运行"而不拉新进程。
-            # 轮询等待端口真正释放，保证 stop 返回后可安全重启。
+            # 轮询等待端口真正释放；5s 后仍未释放说明杀失败（权限不足/进程受保护等），
+            # 如实报失败，不把"已停止"的假象传给 GUI（issue #1070）。
+            released = False
             for _ in range(20):  # 最多等 5s
                 if not self.is_running():
+                    released = True
                     break
                 time.sleep(0.25)
+            if not released:
+                return {"ok": False, "msg": f"端口 {self._port} 仍被占用，停止失败"}
             return {"ok": True, "msg": f"语音服务已停止（{detail}）"}
         if self.is_running():
             return {"ok": False, "msg": f"端口 {self._port} 仍被占用，停止失败"}
@@ -169,11 +174,14 @@ class LocalSpeechServiceManager:
         try:
             if os.name == "nt":
                 # /T 杀进程树（uv 的 python 子进程），/F 强制
-                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+                result = subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
             else:
-                subprocess.run(["kill", "-TERM", str(pid)], capture_output=True)
+                result = subprocess.run(["kill", "-TERM", str(pid)], capture_output=True)
         except Exception:  # noqa: BLE001
             return False, ""
+        if result.returncode != 0:
+            # 权限不足 / PID 已失效 / 进程受保护：taskkill/kill 返回非零即杀失败（issue #1070）
+            return False, f"终止命令返回非零（{result.returncode}，PID {pid}）"
         return True, f"PID {pid}"
 
     def find_pid_by_port(self) -> int | None:

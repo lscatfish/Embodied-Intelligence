@@ -101,6 +101,68 @@ def test_stop_terminates_and_kills(manager):
     assert manager.proc is None
 
 
+def test_stop_reports_failure_when_kill_command_fails(manager):
+    """taskkill/kill 返回非零（权限不足/PID 已失效/进程受保护）→ stop 不误报已停止。
+
+    _kill_by_port 此前从不检查 returncode，杀失败仍返回 True，stop() 轮询后无条件
+    报 ok=True（issue #1070）。本测试锁：returncode 非零 → 走 killed=False 分支，
+    端口仍占 → 如实返回 ok=False。
+    """
+    manager.find_pid_by_port = MagicMock(return_value=4321)
+
+    class _FailedRun:
+        returncode = 5
+
+    with patch("embodied_agent.gui.ops.speech.service.port_open", return_value=True):
+        with patch.object(speech_service.subprocess, "run", return_value=_FailedRun()):
+            with patch("embodied_agent.gui.ops.speech.service.time.sleep") as sleep_mock:
+                res = manager.stop()
+
+    assert res["ok"] is False
+    assert "停止失败" in res["msg"]
+    # returncode 失败路径不进入端口轮询（killed=False 直接收口），不 sleep
+    sleep_mock.assert_not_called()
+
+
+def test_stop_reports_failure_when_port_stays_occupied(manager):
+    """taskkill 成功但 5s 轮询后端口仍未释放 → stop 如实报失败（issue #1070）。
+
+    锁：killed=True 分支轮询耗尽 20 次仍未见端口释放时，必须返回 ok=False，
+    不能像旧实现那样无条件返回"语音服务已停止"。
+    """
+    manager.find_pid_by_port = MagicMock(return_value=4321)
+
+    class _OkRun:
+        returncode = 0
+
+    with patch("embodied_agent.gui.ops.speech.service.port_open", return_value=True):
+        with patch.object(speech_service.subprocess, "run", return_value=_OkRun()):
+            with patch("embodied_agent.gui.ops.speech.service.time.sleep") as sleep_mock:
+                res = manager.stop()
+
+    assert res["ok"] is False
+    assert "停止失败" in res["msg"]
+    assert sleep_mock.call_count == 20  # 5s 轮询完整耗尽
+
+
+def test_stop_ok_when_port_released(manager):
+    """taskkill 成功且端口随后释放 → stop 返回 ok=True（正常路径回归，勿破坏 #438 语义）。"""
+    manager.find_pid_by_port = MagicMock(return_value=4321)
+
+    class _OkRun:
+        returncode = 0
+
+    with patch("embodied_agent.gui.ops.speech.service.port_open", side_effect=[True, True, False]):
+        with patch.object(speech_service.subprocess, "run", return_value=_OkRun()):
+            with patch("embodied_agent.gui.ops.speech.service.time.sleep") as sleep_mock:
+                res = manager.stop()
+
+    assert res["ok"] is True
+    assert "已停止" in res["msg"]
+    assert "PID 4321" in res["msg"]
+    assert sleep_mock.call_count == 2  # 第 3 次探测端口已释放，提前结束轮询
+
+
 def test_find_pid_by_port_tolerates_gbk_bad_bytes(manager):
     """netstat 输出的 GBK 表头坏字节不炸解码、TCP 行 PID 照常解析（issue #711）。
 
