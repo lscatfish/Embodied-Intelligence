@@ -19,7 +19,7 @@
 - `test_eai_bridge_crash_logging.py` — run_eai_bridge 崩溃捕获：未处理异常 → logger.exception → re-raise（进日志推送可取证）；KeyboardInterrupt 不算崩溃。
 - `test_gap_attribution.py` — gap 日志归因：重连后首包不计 gap、连接内 gap>0.5 标"连接内卡顿"；假时钟注入控制块间间隔。
 - `test_health_probe.py` — 语音服务 /health 就绪探针判定逻辑行为锁（只伪造 httpx I/O，措辞与解析走生产实现）：同步/异步探针与 make_speech_probe 装配。
-- `test_kws_wakeup.py` — KwsWakeWord 真实模型 + 仓库 kws 样本（模型缺失自动跳过）：模型文件在位、process 接口、检出/冷却/防污染 reset、引擎工厂按参数分桶共享构造。
+- `test_kws_wakeup.py` — KwsWakeWord 真实模型 + 仓库 kws 样本：模型依赖用例按模型缺失 skip（守卫收窄到真需模型用例，issue #1139），纯逻辑契约（文件名/精度 ValueError/缺模型 FileNotFoundError/required 结构）无条件跑；覆盖模型文件在位、process 接口、检出/冷却/防污染 reset、引擎工厂按参数分桶共享构造。
 - `test_loop_watchdog.py` — 循环看门狗：健康心跳记日志、循环冻结时 faulthandler C 定时器 dump 全线程栈。
 - `test_pc_service_http.py` — PC 语音服务 HTTP：/health 就绪与未就绪、/tts 返回响应、audio_bridge 收 PCM/hello。
 - `test_pc_service_logging.py` — run_pc_service loguru sink 配置：stderr 只留 WARNING+（console 捕获文件回归取证本位）、INFO+ 落 speech_*.log；文件 sink 失败不致命。
