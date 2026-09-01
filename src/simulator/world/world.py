@@ -429,13 +429,14 @@ class SimWorld:
         """工作台局部系点集中是否存在点落在托盘板矩形内（含托盘 yaw 的旋转判定）。
 
         点 → 板判定唯一实现：`_rest_z_for_xy`（单点）与 `_rest_z_for_block`
-        （footprint 四角）共用，不复制坐标变换。
+        （footprint 四角）共用，不复制坐标变换；点先经 `coords.base_to_table`
+        转入托盘局部系（2D yaw 刚体变换单一实现），再作半边长矩形判定
+        （half_x ≠ half_y 非正方形，不适用 coords.xy_within_square）。
         """
         plate = self.tray.plate
-        c, s = math.cos(self.tray.yaw), math.sin(self.tray.yaw)
         for px, py in points:
-            dx, dy = px - self.tray.x, py - self.tray.y
-            if abs(c * dx + s * dy) <= plate.half_x and abs(-s * dx + c * dy) <= plate.half_y:
+            tx, ty = coords.base_to_table(self.tray.x, self.tray.y, self.tray.yaw, px, py)
+            if abs(tx) <= plate.half_x and abs(ty) <= plate.half_y:
                 return True
         return False
 
@@ -459,19 +460,14 @@ class SimWorld:
         （十字交叉构型要求板边穿过整个方块，几何上不可达）。
         """
         plate = self.tray.plate
-        bc, bs = math.cos(yaw) * half, math.sin(yaw) * half
-        corners = (
-            (x + bc + bs, y + bs - bc),
-            (x + bc - bs, y + bs + bc),
-            (x - bc + bs, y - bs - bc),
-            (x - bc - bs, y - bs + bc),
+        # 方块四角（自身 yaw 旋转）：角点 = 方块局部系 ±half 经纯 yaw 刚体变换（委托 coords）
+        corners = tuple(
+            coords.table_to_base(x, y, yaw, sx * half, sy * half)
+            for sx, sy in ((1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0))
         )
-        c, s = math.cos(self.tray.yaw), math.sin(self.tray.yaw)
+        # 板四角：托盘局部系 ±(half_x, half_y) 经纯 yaw 刚体变换（委托 coords）
         plate_corners = tuple(
-            (
-                self.tray.x + c * sx * plate.half_x - s * sy * plate.half_y,
-                self.tray.y + s * sx * plate.half_x + c * sy * plate.half_y,
-            )
+            coords.table_to_base(self.tray.x, self.tray.y, self.tray.yaw, sx * plate.half_x, sy * plate.half_y)
             for sx in (-1.0, 1.0)
             for sy in (-1.0, 1.0)
         )

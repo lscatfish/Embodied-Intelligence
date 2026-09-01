@@ -285,6 +285,13 @@ async def test_start_validations(tmp_path):
     bad_service, _, _ = _make_service(tmp_path, config=_config(camera_tier_raises_m="0.05,0.10"))
     with pytest.raises(HomographySessionError, match="标准高度"):
         await bad_service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    # 低点数形状 start 即拒（issue #1042）：每档 <6 点低于工程鲁棒性阈值，整场扫完也
+    # 无法可靠 finish——闸前移到会话开始，0 成本报错引导换形状（plane 流程不受影响）
+    with pytest.raises(HomographySessionError, match="每档 5 点"):
+        await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0, shape_name="cross5")
+    with pytest.raises(HomographySessionError, match="每档 4 点"):
+        await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0, shape_name="grid2x2")
+    assert service.session_view() == {"active": False}  # 拒绝发生在建会话之前
 
 
 class _FlakyHomographyMotionManager(FakeMotionManager):
@@ -997,29 +1004,66 @@ async def test_sweep_tier_step_scale_override_skips_probe(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_sweep_corner_fit_covers_cross5_edge_midpoints(tmp_path):
-    """cross5 无对角点形状（#773 评审修复）：角点验证退到单轴极值点并集——验证帧
-    打在 4 个边中点位姿上（不静默跳过）。"""
-    robot = FakeRobot(ANCHOR_POSE)
-    detection = FakeDetection(robot, distortion=np.zeros(4))
-    service, _, _store = _make_service(tmp_path, robot=robot, detection=detection)
-    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=None, shape_name="cross5")
+@pytest.mark.parametrize("scale_config", [{}, {"camera_tier_step_scale": 1.2}])
+async def test_sweep_index_rescan_keeps_cursor(tmp_path, scale_config):
+    """回归（issue #1041）：sweep 期带 index 重扫「不动游标」契约。
+
+    旧实现 scan 无条件写 session.tier_index = 目标档（仅缺省路径恒为 no-op），
+    index 路径（重扫）把档位游标带到目标档——跨档前跳后缺省扫点从错误档继续、
+    前档残留 pending 无法 finish；跨档后跳则已扫点被重复执行。修复后重扫不得
+    改写 (tier_index, point_index)。固定倍率（scale>0）与档首实测两条步长裁决
+    路径一并锁定。
+    """
+    service, _robot, _store = _make_service(tmp_path, config=_config(image_dir=str(tmp_path), **scale_config))
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     await _run_locate(service)
-    sweep_base = RobotPose.from_dict(service.session_view()["sweep_base_pose"])
-    moves_before = len(robot.moves)
-    await service.confirm_step("sweep", {"index": 5})  # 档 2 首点（cross5 每档 5 点）
-    tier_moves = robot.moves[moves_before:]
-    tier_z = sweep_base.z + 0.05
-    # 当档高度的相对位移集合，排除探针已知偏移（中心/X+40mm/Y+40mm）后，剩余即
-    # 角点验证帧（边中点；收缩重验会产生多组）——验证确实打在 4 个边中点方位上
-    probe_offsets = {(0.0, 0.0), (0.04, 0.0), (0.0, 0.04)}
-    rel = {
-        (round(m.x - sweep_base.x, 6), round(m.y - sweep_base.y, 6)) for m in tier_moves if abs(m.z - tier_z) < 1e-9
-    } - probe_offsets
-    x_hits = {dx for dx, dy in rel if dy == 0.0}
-    y_hits = {dy for dx, dy in rel if dx == 0.0}
-    assert any(d > 0 for d in x_hits) and any(d < 0 for d in x_hits), f"缺 X 向边中点验证帧: {rel}"
-    assert any(d > 0 for d in y_hits) and any(d < 0 for d in y_hits), f"缺 Y 向边中点验证帧: {rel}"
+    await service.confirm_step("sweep")  # 缺省扫点推进游标到 (档 0, 点 1)
+    assert service.session_view()["tier_index"] == 0
+    assert service.session_view()["point_index"] == 1
+
+    # 跨档前跳重扫：档 2 中心点（2×9+4=22）——返回目标档信息，但游标不得改写
+    resweep = await service.confirm_step("sweep", {"index": 22})
+    assert resweep["tier_index"] == 2
+    assert service.session_view()["tier_index"] == 0
+    assert service.session_view()["point_index"] == 1
+
+    # 跨档后跳重扫：档 0 点 0——游标仍不得改写
+    await service.confirm_step("sweep", {"index": 0})
+    assert service.session_view()["tier_index"] == 0
+    assert service.session_view()["point_index"] == 1
+
+    # 缺省扫点继续从原游标推进（重扫没把游标带跑）：下一缺省扫 = 档 0 点 1
+    result = await service.confirm_step("sweep")
+    assert result["tier_index"] == 0
+    assert service.session_view()["tier_index"] == 0
+    assert service.session_view()["point_index"] == 2
+
+
+@pytest.mark.asyncio
+async def test_sweep_cross_tier_rescan_then_full_finish(tmp_path):
+    """跨档重扫不破坏后续缺省扫点（issue #1041 失败链回归）。
+
+    sweep 期档 0 扫 2 点后跨档前跳重扫档 2，随后缺省扫点须把全部档扫完进 review
+    且 finish 通过——旧实现游标被带走到档 2，档 0/档 1 残留 pending，流程提前
+    done，finish 必报「第 X 档确认点不足」恒败，整场标定作废重来。
+    """
+    service, _robot, _store = _make_service(tmp_path)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await _run_locate(service)
+    await service.confirm_step("sweep")
+    await service.confirm_step("sweep")
+    assert service.session_view()["point_index"] == 2  # 档 0 已扫 2 点
+    await service.confirm_step("sweep", {"index": 22})  # 跨档前跳重扫档 2
+    assert service.session_view()["tier_index"] == 0  # 游标不被带走
+    for _ in range(30):
+        result = await service.confirm_step("sweep")
+        if result["phase"] == "review":
+            break
+    else:
+        raise AssertionError("sweep 未在预期轮数内推进到 review")
+    assert service.session_view()["phase"] == "review"
+    finish = await service.confirm_step("review")
+    assert finish["published"] is True
 
 
 @pytest.mark.asyncio

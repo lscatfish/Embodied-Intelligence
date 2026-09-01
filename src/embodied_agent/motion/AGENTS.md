@@ -4,7 +4,7 @@
 
 ## 文件地图
 
-- `configuration.py` — 36 项运动动作目录（`MotionActionId` 枚举 + `ACTION_CATALOG`，字段：flow/标签/默认档案/推荐上限/风险级）、档案分配不可变快照 `MotionConfigurationSnapshot`（revision/assignments/超档确认）、超档确认与原子持久化 `MotionConfigurationRepository`；`MOTION_ASSIGNMENTS_CONFIG_ITEM` 现场配置项描述符（assignments.json 创建/校验归属本模块，组合根 `cli.runtime_config_items()` 装配，issue #813）
+- `configuration.py` — 36 项运动动作目录（`MotionActionId` 枚举 + `ACTION_CATALOG`，字段：flow/标签/默认档案/推荐上限/风险级）、档案分配不可变快照 `MotionConfigurationSnapshot`（revision/assignments/超档确认）、超档确认与原子持久化 `MotionConfigurationRepository`（**落盘一律走 `atomic_io.write_json_verified`，issue #1032，断电位不留半截文件**）；`MOTION_ASSIGNMENTS_CONFIG_ITEM` 现场配置项描述符（assignments.json 创建/校验归属本模块，组合根 `cli.runtime_config_items()` 装配，issue #813）
 - `executor.py` — `MotionManager`：按场合工厂方法 `start_task1`/`start_task2`/`start_homography`/`start_placement`/`manual`/`recovery`/`recovery_for` 创建绑定不可变配置快照的 flow；`load_configuration`/`save_configuration` 供配置界面读写（revision 冲突与超档确认由仓库校验）
 - `flows/base.py` — `MotionFlowBase` flow 基类：结构化执行日志 `_log`、抓放复合档案 `_pick_place_speeds`、点位缺失回退 `_goto_waypoint`（missing_fallback 回原点）的统一骨架
 - `flows/task1.py` / `flows/task2.py` — `Task1Motion`/`Task2Motion` 任务一/任务二运动语义（任务启动时经工厂创建一次，冻结本轮配置快照）；`Task2Motion.move_to_centered_observation(pose, *, area)` 是归中双拍的中段微移（issue #673）：档位沿用所在区观察位动作（源区=前往物块观察位、目标区=复测观察位），不新增动作目录项（assignments.json 键集全等校验，加项破坏存量现场配置）
