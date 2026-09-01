@@ -68,7 +68,7 @@ export const api = {
   health: () => request('GET', '/health'),
   eaiBoxTest: (ip, user, password) => request('POST', '/eai_box/test', { ip, user, password }),
   eaiBoxDeploy: (ip, user, password, pkg = 'bridge', forceModels = false) => request('POST', '/eai_box/deploy', { ip, user, password, package: pkg, force_models: forceModels }),
-  eaiBoxDeployStatus: () => request('GET', '/eai_box/deploy-status'),
+  eaiBoxDeployStatus: (options = {}) => request('GET', '/eai_box/deploy-status', null, options),
   eaiBoxStart: (ip, user, password, pkg = 'bridge') => request('POST', '/eai_box/start', { ip, user, password, package: pkg }),
   eaiBoxStop: (ip, user, password, pkg = 'bridge') => request('POST', '/eai_box/stop', { ip, user, password, package: pkg }),
   eaiBoxStatus: (ip, user, password, pkg = 'bridge') => request('POST', '/eai_box/status', { ip, user, password, package: pkg }),

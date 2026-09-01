@@ -12,6 +12,9 @@ const mocks = vi.hoisted(() => ({
     getConfig: vi.fn(),
     getTaskImagePreview: vi.fn(),
     getHostIps: vi.fn(),
+    textCommand: vi.fn(),
+    updateConfig: vi.fn(),
+    precheck: vi.fn(),
   },
 }))
 
@@ -39,6 +42,9 @@ describe('HomeView', () => {
     mocks.api.getConfig.mockReset().mockResolvedValue({})
     mocks.api.getTaskImagePreview.mockReset().mockResolvedValue({ session: makeTaskSession() })
     mocks.api.getHostIps.mockReset().mockResolvedValue({ ips: [] })
+    mocks.api.textCommand.mockReset().mockResolvedValue({})
+    mocks.api.updateConfig.mockReset().mockResolvedValue({ ok: true, restart_required: [] })
+    mocks.api.precheck.mockReset().mockResolvedValue({ items: [] })
   })
 
   it('卸载时用原 handler 引用移除全部 Socket 监听器', async () => {
@@ -127,5 +133,68 @@ describe('HomeView', () => {
     wrapper.vm.revertInferenceLocation()
     expect(inferenceLocationState.location).toBe('pc')
     expect(inferenceLocationState.boxIp).toBe('192.168.1.20')
+  })
+
+  // issue #1077：四处 async 处理失败时必须显式提示，不得静默（事件处理 + 挂载加载）
+  it('文本指令失败时 alert 提示具体原因（Agent 未启动等）', async () => {
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})
+    const wrapper = mountView()
+    await flushPromises()
+    mocks.api.textCommand.mockRejectedValue(new Error('Agent 未启动'))
+
+    await wrapper.vm.onTextCommand('启动任务')
+
+    expect(alertSpy).toHaveBeenCalledWith('textCommand.sendFailed')
+  })
+
+  it('配置保存失败时 alert 提示且不再重读配置', async () => {
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})
+    const wrapper = mountView()
+    await flushPromises()
+    mocks.api.getConfig.mockClear()
+    mocks.api.updateConfig.mockRejectedValue(new Error('非法字段'))
+
+    await wrapper.vm.onSaveConfig({ some_key: 'x' })
+
+    expect(alertSpy).toHaveBeenCalledWith('configPanel.saveFailed')
+    expect(mocks.api.getConfig).not.toHaveBeenCalled()
+  })
+
+  it('配置保存成功时提示需重启项并重读配置', async () => {
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})
+    const wrapper = mountView()
+    await flushPromises()
+    mocks.api.getConfig.mockClear()
+    mocks.api.updateConfig.mockResolvedValue({ ok: true, restart_required: ['web_port'] })
+
+    await wrapper.vm.onSaveConfig({ web_port: '9090' })
+    await flushPromises()
+
+    expect(alertSpy).toHaveBeenCalledTimes(1)
+    expect(alertSpy).toHaveBeenCalledWith('configPanel.restartRequiredweb_port')
+    expect(mocks.api.getConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('预检失败时 alert 提示且保留旧 items', async () => {
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.vm.precheckItems = [{ name: 'robot', ok: true }]
+    mocks.api.precheck.mockRejectedValue(new Error('预检异常'))
+
+    await wrapper.vm.onPrecheck()
+
+    expect(alertSpy).toHaveBeenCalledWith('precheckPanel.runFailed')
+    expect(wrapper.vm.precheckItems).toEqual([{ name: 'robot', ok: true }])
+  })
+
+  it('挂载时配置加载失败 alert 提示而不是静默空白', async () => {
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})
+    mocks.api.getConfig.mockRejectedValue(new Error('HTTP 503'))
+
+    mountView()
+    await flushPromises()
+
+    expect(alertSpy).toHaveBeenCalledWith('configPanel.loadFailed')
   })
 })

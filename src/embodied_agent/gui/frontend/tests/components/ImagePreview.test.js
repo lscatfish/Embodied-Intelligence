@@ -35,13 +35,14 @@ describe('ImagePreview', () => {
     await nextTick()
 
     expect(wrapper.vm.selected.record_id).toBe('record-1')
-    expect(wrapper.text()).toContain('有 1 张新照片')
+    expect(wrapper.vm.newCount).toBe(1)
+    expect(wrapper.text()).toContain('imagePreview.newPhotos')
 
-    const followButton = wrapper.findAll('button').find(button => button.text() === '回到最新')
+    const followButton = wrapper.findAll('button').find(button => button.text() === 'imagePreview.backToLatest')
     await followButton.trigger('click')
     expect(wrapper.vm.selected.record_id).toBe('record-3')
     expect(wrapper.vm.followLatest).toBe(true)
-    expect(wrapper.text()).not.toContain('有 1 张新照片')
+    expect(wrapper.text()).not.toContain('imagePreview.newPhotos')
   })
 
   it('图片图源变化和加载成功都会清除旧错误', async () => {
@@ -51,7 +52,7 @@ describe('ImagePreview', () => {
     const image = wrapper.find('.media img')
 
     await image.trigger('error')
-    expect(wrapper.text()).toContain('图片已不可用')
+    expect(wrapper.text()).toContain('imagePreview.imageUnavailable')
 
     await wrapper.setProps({
       session: makeTaskSession({
@@ -59,12 +60,12 @@ describe('ImagePreview', () => {
         records: [makeTaskRecord({ revision: 2, image_url: '/api/images/task-2.jpg' })],
       }),
     })
-    expect(wrapper.text()).not.toContain('图片已不可用')
+    expect(wrapper.text()).not.toContain('imagePreview.imageUnavailable')
 
     await wrapper.find('.media img').trigger('error')
-    expect(wrapper.text()).toContain('图片已不可用')
+    expect(wrapper.text()).toContain('imagePreview.imageUnavailable')
     await wrapper.find('.media img').trigger('load')
-    expect(wrapper.text()).not.toContain('图片已不可用')
+    expect(wrapper.text()).not.toContain('imagePreview.imageUnavailable')
   })
 
   it('后端不提供检测框时保留原图并显示明确提示', () => {
@@ -73,6 +74,6 @@ describe('ImagePreview', () => {
     })
 
     expect(wrapper.find('.media img').attributes('src')).toContain('/api/images/task-1.jpg?v=1')
-    expect(wrapper.text()).toContain('当前后端不提供检测框')
+    expect(wrapper.text()).toContain('imagePreview.noOverlay')
   })
 })

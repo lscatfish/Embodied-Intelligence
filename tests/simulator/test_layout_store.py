@@ -10,6 +10,8 @@ SimWorld.apply_layout 的持有拒绝（世界层）一并覆盖。
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 import yaml
 from sim_world_testkit import _tip_block_side
@@ -206,6 +208,56 @@ def test_load_data_missing_card_image_file_reports_path(tmp_path) -> None:
         img.unlink()
     with pytest.raises(SimulatorError, match="卡片图片文件缺失"):
         store.load_data("A")
+
+
+def test_load_data_unreadable_card_image_raises_simulator_error(tmp_path, monkeypatch) -> None:
+    """图片文件存在但 OS 层读失败（Windows 独占/ACL/磁盘）→ SimulatorError（#1102）。
+
+    与「文件缺失」同属「存档不可恢复」族——OSError 收敛进唯一 I/O 层为 SimulatorError，
+    不穿透击溃 run_sim 启动恢复。monkeypatch read_bytes 伪造 I/O 边界失败
+    （先例 test_config_committer：monkeypatch AppConfig.save 抛 OSError）。
+    """
+    store = LayoutStore(tmp_path)
+    world = default_world(seed=42)
+    world.task_cards[0].image = _FAKE_PNG
+    store.save(world, "A")
+    card_files = list((tmp_path / "A").glob("card*"))
+    assert len(card_files) == 1  # 文件确实存在，只模拟「读不出」而非「缺失」
+
+    def _blocked(self: Path, *args, **kwargs) -> bytes:  # noqa: ANN002, ANN003
+        raise PermissionError("模拟文件被占用")
+
+    monkeypatch.setattr(Path, "read_bytes", _blocked)
+    with pytest.raises(SimulatorError, match="卡片图片文件读取失败"):
+        store.load_data("A")
+
+
+def test_load_data_unreadable_layout_yaml_raises_simulator_error(tmp_path, monkeypatch) -> None:
+    """layout.yaml 存在但读不出（锁定/ACL）→ SimulatorError，与卡片图片同族收敛（#1102）。"""
+    store = LayoutStore(tmp_path)
+    world = default_world(seed=42)
+    store.save(world, "A")
+
+    def _blocked(self: Path, *args, **kwargs) -> str:  # noqa: ANN002, ANN003
+        raise PermissionError("模拟文件被占用")
+
+    monkeypatch.setattr(Path, "read_text", _blocked)
+    with pytest.raises(SimulatorError, match="布局存档读取失败"):
+        store.load_data("A")
+
+
+def test_read_last_unreadable_returns_none(tmp_path, monkeypatch) -> None:
+    """last.txt 存在但读不出 → None（视为失效指针 → 回默认布局），不让 OSError 击溃启动（#1102）。"""
+    store = LayoutStore(tmp_path)
+    world = default_world(seed=42)
+    store.save(world, "A")
+    assert store.read_last() == "A"
+
+    def _blocked(self: Path, *args, **kwargs) -> str:  # noqa: ANN002, ANN003
+        raise PermissionError("模拟文件被占用")
+
+    monkeypatch.setattr(Path, "read_text", _blocked)
+    assert store.read_last() is None
 
 
 def test_load_data_image_path_escape_rejected(tmp_path) -> None:

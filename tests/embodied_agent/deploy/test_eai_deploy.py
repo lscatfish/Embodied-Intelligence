@@ -277,6 +277,40 @@ def test_pc_proxy_command_uses_correct_entrypoint(monkeypatch):
     assert proc is not None
 
 
+def test_pc_proxy_console_log_uses_console_prefix_and_repo_root(monkeypatch):
+    """proxy 取证文件必须命中 issue #124 的 console_ 排除前缀、且落在 REPO_ROOT/data/logs。
+
+    回归（issue #1069）：旧名 proxy_console_*.log 不匹配 log_reader._source_files 的
+    排除名单（speech_/eai_box_/console_），会被 agent 源 glob 拾取，把 uv/pip 原始行
+    混进 Web 日志流——与 issue #124 修掉的 speech_console_* 是同一类问题换前缀复发。
+    """
+    from embodied_agent.gui.ops.eai_deploy import PC_PROXY_PORT, REPO_ROOT, ensure_pc_proxy
+
+    calls: list[int] = []
+
+    def fake_port_open(port, host="127.0.0.1"):
+        calls.append(1)
+        return len(calls) > 1  # 第一次未监听（走拉起路径），启动后已监听
+
+    captured = {}
+
+    def fake_spawn(cmd, log_path, cwd=None):
+        captured["log_path"] = log_path
+        return MagicMock()
+
+    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy.port_open", fake_port_open)
+    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy.find_uv", lambda: "uv")
+    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy.spawn_with_file_log", fake_spawn)
+    monkeypatch.setattr("time.sleep", lambda _x: None)
+
+    ensure_pc_proxy(PC_PROXY_PORT)
+    log_path = captured["log_path"]
+    assert log_path.name.startswith("console_proxy_"), log_path.name
+    assert not log_path.name.startswith("proxy_console_"), log_path.name
+    # 绝对路径且与 speech 服务同目录（service.py 的 console_speech_ 先例），不依赖 cwd
+    assert log_path.parent == REPO_ROOT / "data" / "logs"
+
+
 def test_pc_proxy_port_constant():
     from embodied_agent.gui.ops.eai_deploy import PC_PROXY_PORT
 

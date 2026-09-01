@@ -47,11 +47,29 @@
   "textCommand": {
     "title": "文字指令（语音备用）",
     "placeholder": "输入指令...",
-    "send": "发送"
+    "send": "发送",
+    "sendFailed": "文字指令发送失败：{msg}"
   },
   "imagePreview": {
-    "title": "图片预览",
-    "empty": "暂无图片",
+    "waitingForCapture": "等待任务拍照",
+    "imageUnavailable": "图片已不可用",
+    "historyTitle": "任务图片",
+    "backToLatest": "回到最新",
+    "newPhotos": "有 {count} 张新照片",
+    "noOverlay": "当前后端不提供检测框",
+    "detectionCount": "{count} 框",
+    "status": {
+      "raw_only": "原图",
+      "detecting": "识别中",
+      "detected": "已识别",
+      "no_detections": "未检出",
+      "detection_failed": "识别失败"
+    },
+    "selection": {
+      "selected": "已选",
+      "candidate": "候选",
+      "excluded": "已排除"
+    },
     "detectionTarget": "目标",
     "activity": {
       "title": "当前工作",
@@ -114,6 +132,8 @@
     "title": "配置面板",
     "save": "保存到本地",
     "restartRequired": "已保存并热更新，以下项需重启后生效: ",
+    "saveFailed": "配置保存失败：{msg}",
+    "loadFailed": "配置加载失败：{msg}",
     "groups": {
       "网络": "网络",
       "AI 大模型": "AI 大模型",
@@ -170,7 +190,8 @@
   "precheckPanel": {
     "title": "预检",
     "run": "重新检测",
-    "empty": "点击\"重新检测\"开始预检"
+    "empty": "点击\"重新检测\"开始预检",
+    "runFailed": "预检失败：{msg}"
   },
   "debugView": {
     "arm": {
@@ -272,7 +293,11 @@
     "enabled": "已启用",
     "appliedRoute": "已应用推理",
     "routeConnected": "已接入 Agent",
-    "routeMismatch": "未接入 Agent"
+    "routeMismatch": "未接入 Agent",
+    "testReqFailed": "测试连接请求失败: ",
+    "startReqFailed": "启动请求失败: ",
+    "stopReqFailed": "停止请求失败: ",
+    "statusReqFailed": "状态请求失败: "
   },
   "eaiBoxEnvPanel": {
     "title": "EAI_BOX 配置",
