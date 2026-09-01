@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
+
 from vad import SileroVAD
 
 
@@ -35,6 +36,8 @@ class RealtimeSession:
         self.vad.reset()
         self.buffer: list[np.ndarray] = []
         self.ring: list[np.ndarray] = []
+        # 跨 chunk 凑窗残差：不足一窗的尾段留待与下一 chunk 拼接，不补零（issue #1054）
+        self.residual = np.array([], dtype=np.float32)
         self.speaking = False
         self.generating = False
         self.interrupt = False
@@ -49,12 +52,17 @@ class RealtimeSession:
 
         ``chunk`` is expected to be float32 normalized to [-1, 1].
         Returns the session state after processing the chunk.
+
+        不足一窗的尾段累积为残差留待下一 chunk 拼接，禁止补零成窗喂 VAD/进缓冲：
+        上游 MiniMind-O 发送端恒发整块（补零分支永不触发），本项目按 100ms/1600
+        样本接入后若无凑窗层，补零会成为常态路径，向 ASR 缓冲周期性注入零样本。
         """
         status: Literal["listening", "speech_start", "speech_end", "interrupt"] = "listening"
-        for i in range(0, len(chunk), window_size):
-            window = chunk[i : i + window_size]
-            if len(window) < window_size:
-                window = np.pad(window, (0, window_size - len(window)))
+        merged = np.concatenate([self.residual, chunk]) if len(self.residual) else chunk
+        usable = len(merged) - len(merged) % window_size
+        self.residual = merged[usable:]
+        for i in range(0, usable, window_size):
+            window = merged[i : i + window_size]  # 恒满窗，无补零
             prob = self.vad(window, self.sr)
             if prob > self.threshold:
                 self.silence_samples = 0
@@ -68,6 +76,7 @@ class RealtimeSession:
                     status = "speech_start"
                 if self.generating and self.speaking:
                     self.interrupt = True
+                    self.residual = merged[:0]  # 中断点之后的样本不再处理（对齐原循环中断语义）
                     return "interrupt"
             elif self.speaking:
                 self.silence_samples += len(window)
@@ -80,6 +89,7 @@ class RealtimeSession:
                     self.speech_samples = 0
                     self.silence_samples = 0
                     self.tail_silence = 0
+                    self.residual = merged[:0]  # 判停后剩余样本丢弃（调用方随后 reset）
                     return "speech_end"
             else:
                 if self.speech_samples > 0:
