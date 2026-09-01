@@ -53,24 +53,39 @@ class TestDetectUsesToThread:
 
     @pytest.mark.asyncio
     async def test_detect_does_not_block_loop(self, tmp_path):
-        """detect 执行期间事件循环仍能处理其他协程。"""
+        """detect 执行期间事件循环仍能处理其他协程。
+
+        #1131 假绿修复：旧断言 loop_responsive 恒真——gather 保证 check_loop 最终
+        必被执行，与 detect 是否让权无关。改为排序断言：锁「detect 完成前 check_loop
+        已被调度执行」。detect 链路首个真实让权点是 to_thread(detect_sync)（无
+        vm_client 时 _capture_once 无 await）；只要 CPU 工作仍下放线程池，check_loop
+        必然在 detect 挂起期间被调度；一旦退回同步调用，detect 零让权跑到完成、
+        detect_done 先置位，本断言即红。
+        """
         write_consistent_block(tmp_path, (0.42, -0.28))
         backend = make_backend(tmp_path)
 
-        # 并发：detect + 一个 sleep(0) 协程
-        loop_responsive = False
+        # 并发：detect + 一个让权协程，锁排序而非墙钟
+        detect_done = False
+        checked_while_detect_pending = False
+
+        async def detect_tracked():
+            nonlocal detect_done
+            results = await backend.detect(EN_RED, "obs", flange_pose())
+            detect_done = True
+            return results
 
         async def check_loop():
-            nonlocal loop_responsive
+            nonlocal checked_while_detect_pending
+            # 检查放在 sleep(0) 之前：detect 挂起期间本协程首次被调度即置位，
+            # 不依赖 check_loop 恢复与 to_thread 完成之间的调度时序
+            if not detect_done:
+                checked_while_detect_pending = True
             await asyncio.sleep(0)
-            loop_responsive = True
 
-        results, _ = await asyncio.gather(
-            backend.detect(EN_RED, "obs", flange_pose()),
-            check_loop(),
-        )
+        results, _ = await asyncio.gather(detect_tracked(), check_loop())
         assert len(results) == 1
-        assert loop_responsive
+        assert checked_while_detect_pending
 
 
 class TestDetectAbsorbsDisplacement:
