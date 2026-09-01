@@ -18,6 +18,14 @@
 - `tests/embodied_agent/calibration/test_placement_migration.py`：21 passed（原 17 全绿 + 新增 4 个 journal 用例：三步前 journal 先行落盘、崩溃点 A/B/C 注入崩溃后重启补完、终态与完整迁移逐位一致无二次叠加）。
 - CI 等效门禁（CI 临时关闭，本地对照 ci.yml python job）：`ruff format --check` 376 files OK；`ruff check` All checks passed；`pytest tests/embodied_agent/ tests/robot_protocol/ -n 4` 全绿。
 
+## 评审补充（PR #1250 双轴评审 P2-1/P2-2）
+
+- **P2-1（预测四元数归一化对齐）**：`_plan` 中 `new_quaternion` 显式 `normalize_quaternion(new_delta_r.quaternion)`（二次归一化字节入 journal），且预测指纹基于 `normalize_quaternion(new_quaternion)`——即 `_execute` 经 `RigidCorrection.__post_init__` 再归一化后的真实落盘字节。数值验证：若只做字面一行修复（journal 二次归一化、预测仍用 journal 字节），随机单位四元数仍有 ~1.1% 指纹不匹配（`_execute` 的再归一化所致）；完整对齐后 30 万样本 0 不匹配——严格消除 `normalize_quaternion` 非幂等引发的理论误报。
+- **P2-2（指纹校验失败分支补测）**：新增 `_CorruptVerticalitySave` fake（save 落盘篡改 qz 分量，只伪造 I/O）+ `test_fingerprint_mismatch_raises_value_error_and_keeps_journal`——断言步骤 1 后 `ValueError` 抛出且步骤位图不前进、审计不落盘。
+- P2-3（journal payload 键校验）与 P3（审计标记语义）本次不做，评审判定留后续。
+
+测试结果：`test_placement_migration.py` 22 passed（原 21 + 新增 1）；`ruff format --check` / `ruff check` 全绿；`pytest tests/embodied_agent/ tests/robot_protocol/ -n 4` 1736 passed / 21 skipped。
+
 ## 遗留问题
 
 - #331 评论回写实际取舍结论（方案落档）由主控收口时执行。

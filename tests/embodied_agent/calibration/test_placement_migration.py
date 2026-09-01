@@ -382,6 +382,18 @@ class _CrashAfterHeightSave(PlacementCorrectionStore):
         raise RuntimeError("模拟崩溃：高度落盘后")
 
 
+class _CorruptVerticalitySave(VerticalityStore):
+    """I/O 故障注入：save 落盘写入与预测不同的四元数（步骤 1 指纹校验失败分支）。"""
+
+    def save(self, correction, *, reference):
+        quaternion = correction.quaternion
+        tampered = RigidCorrection(
+            translation=correction.translation,
+            quaternion=(quaternion[0], quaternion[1], quaternion[2], quaternion[3] + 0.01),
+        )
+        super().save(tampered, reference=reference)
+
+
 def _assemble_migration_rig(tmp_path):
     """迁移编排前置（同 test_full_migration 的装配）：四 store + ΔT_mean 样本 + 既有经验。"""
     placement_store = PlacementCorrectionStore(calibration_root=tmp_path)
@@ -483,6 +495,22 @@ class TestJournalRecovery:
         with pytest.raises(RuntimeError, match="垂直度落盘前"):
             _run_migration((placement_store, _CrashBeforeVerticalitySave(calibration_root=crash_dir), rig[2], rig[3]))
 
+        journal = json.loads(placement_store.migration_journal_path.read_text(encoding="utf-8"))
+        assert journal["steps"] == {"verticality": False, "experience": False, "height": False}
+        assert not placement_store.migration_audit_path.exists()
+
+    def test_fingerprint_mismatch_raises_value_error_and_keeps_journal(self, tmp_path):
+        """save 落盘四元数与 journal 预测不一致：步骤 1 后指纹校验抛 ValueError，步骤位图不前进。
+
+        经验终态按预测指纹绑定，落盘真值与预测不一致意味着绑定永不生效——守卫把
+        静默失效转成响亮启动错误，且不写位图、不清 journal（人工介入前可判定）。
+        """
+        corrupt_dir = tmp_path / "corrupt"
+        corrupt_dir.mkdir()
+        rig = _assemble_migration_rig(corrupt_dir)
+        placement_store = rig[0]
+        with pytest.raises(ValueError, match="垂直度落盘指纹与 journal 预测不一致"):
+            _run_migration((placement_store, _CorruptVerticalitySave(calibration_root=corrupt_dir), rig[2], rig[3]))
         journal = json.loads(placement_store.migration_journal_path.read_text(encoding="utf-8"))
         assert journal["steps"] == {"verticality": False, "experience": False, "height": False}
         assert not placement_store.migration_audit_path.exists()

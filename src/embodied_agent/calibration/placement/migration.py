@@ -195,9 +195,13 @@ class PlacementMigrationService:
         )
         reference = self._verticality_store.reference() or {}
         new_reference = {**dict(reference.get("reference") or {}), "placement_migration": "swing 并入（ADR 0013）"}
-        new_quaternion = [float(value) for value in new_delta_r.quaternion]
-        # 经验终态按预测的新指纹绑定：落盘前后 fingerprint 同源（fingerprint_for）
-        new_verticality_fingerprint = self._verticality_store.fingerprint_for(new_quaternion, new_reference)
+        # journal 存二次归一化字节；预测 = _execute 实际落盘字节（save 前 RigidCorrection
+        # 再归一化一次，评审 P2-1）——使步骤 1 后指纹校验与落盘严格一致，
+        # 避免 normalize_quaternion 非幂等导致的低概率理论误报
+        new_quaternion = [float(value) for value in normalize_quaternion(new_delta_r.quaternion)]
+        new_verticality_fingerprint = self._verticality_store.fingerprint_for(
+            normalize_quaternion(new_quaternion), new_reference
+        )
         new_fingerprints = resolve_calibration_fingerprints(
             self._camera_model_store,
             verticality_fingerprint=new_verticality_fingerprint,
