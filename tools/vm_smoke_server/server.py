@@ -134,6 +134,7 @@ class VmSmokeServer(socketserver.ThreadingTCPServer):
         region: str,
         image_dir: str = "./data/images",
         capture_fail: bool = False,
+        capture_no_save: bool = False,
         backend: str = "vm",
         scene_image_base: str = "./data/smoke_images",
     ):
@@ -143,6 +144,7 @@ class VmSmokeServer(socketserver.ThreadingTCPServer):
         self.current_scene = region if region in SCENES else "source_area"
         self.image_dir = Path(image_dir)
         self.capture_fail = capture_fail
+        self.capture_no_save = capture_no_save
         self._scene_image_base = Path(scene_image_base)
         self.image_pool: list[Path] = []
         self.pool_index = 0
@@ -180,10 +182,16 @@ class VmSmokeServer(socketserver.ThreadingTCPServer):
     # ---- CAPTURE（唯一出图入口；两模式推进时机不同）----
 
     def perform_capture(self) -> tuple[bytes, "Path | None"]:
-        """返回 (响应字节, 已写图路径或 None)。capture_fail 与 exhausted 都回 FAILED、不写图。"""
+        """返回 (响应字节, 已写图路径或 None)。
+
+        capture_fail 与 exhausted 都回 FAILED、不写图；capture_no_save 回
+        SUCCESS 但不写图（模拟"回执成功 ≠ 文件已落盘"，供等待新图超时路径测试）。
+        """
         with self._pool_lock:
             if self.capture_fail:
                 return b"FAILED;0;CAPTURE;\r\n", None
+            if self.capture_no_save:
+                return b"SUCCESS;0;CAPTURE;\r\n", None
             if self.pool_source == "custom":
                 # 自定义模式一次性队列：先读后推，首张发 custom_pool[0]。
                 if self.pool_index < len(self.custom_pool):

@@ -257,6 +257,14 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(response, b"FAILED;0;CAPTURE;\r\n")
             self.assertEqual(list(Path(tmp).glob("00_*.jpeg")), [])
 
+    def test_capture_no_save_returns_success_without_writing(self):
+        """回执成功但图片未落盘：总控"等新图超时"路径的模拟前提（#1026）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with running_server(Scene({}), "block", image_dir=tmp, capture_no_save=True) as address:
+                response = exchange_lines(address, (b"CAPTURE\r\n", b"CAPTURE\r\n"))
+            self.assertEqual(response, [b"SUCCESS;0;CAPTURE;\r\n"] * 2)
+            self.assertEqual(list(Path(tmp).glob("00_*.jpeg")), [])
+
 
 class CaptureRefactorTests(unittest.TestCase):
     def test_write_capture_image_writes_given_bytes(self):

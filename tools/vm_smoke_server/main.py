@@ -94,6 +94,11 @@ def build_argument_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--capture-fail", action="store_true", help="模拟拍照失败")
     parser.add_argument(
+        "--capture-no-save",
+        action="store_true",
+        help="模拟回执成功但图片未落盘（CAPTURE 回 SUCCESS 不写图，测总控等待新图超时）",
+    )
+    parser.add_argument(
         "--initial-scene",
         default=None,
         choices=("scene_obs", "task_card_obs", "source_area", "target_area"),
@@ -130,7 +135,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"  {block_color} 物块 -> {tray_color} 托盘", flush=True)
     print(f"TCP 监听：{args.host}:{args.port}", flush=True)
     print(f"HTTP 控制页：http://{args.host}:{args.http_port}", flush=True)
-    print(f"拍照目录：{args.image_dir}{'（模拟失败）' if args.capture_fail else ''}", flush=True)
+    print(
+        f"拍照目录：{args.image_dir}{'（模拟失败）' if args.capture_fail else ''}{'（回执成功不落盘）' if args.capture_no_save else ''}",
+        flush=True,
+    )
     print(f"场景图像池：{args.scene_image_base}", flush=True)
     print("按 Ctrl+C 停止。", flush=True)
 
@@ -141,6 +149,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.region,
             image_dir=args.image_dir,
             capture_fail=args.capture_fail,
+            capture_no_save=args.capture_no_save,
             backend=args.backend,
             scene_image_base=args.scene_image_base,
         ) as server:
