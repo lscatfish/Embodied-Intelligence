@@ -65,6 +65,15 @@ export function shouldApplyPoll({ epoch, currentEpoch, frozen, force = false }) 
   return epoch === currentEpoch;
 }
 
+// 拖拽提交收尾判定（issue #1107）：pointerup 提交 `await postView` 期间若插入了新
+// 拖拽（其 pointerdown 已递增 viewEpoch），旧提交的 tail 不得强制应用/解冻——否则
+// 会作废新拖拽的冻结/epoch 保护，使其被 10Hz 轮询反复覆盖（#437 闪动回归）。提交
+// 开始时记下 epochAtSubmit，恢复后比较：epoch 未变 = 无嵌套拖拽，照常收尾；已变 =
+// 交给新拖拽自己的 pointerup 收尾。单拖拽路径下恒相等，行为零变化。
+export function shouldFinalizeDrag({ epochAtSubmit, currentEpoch }) {
+  return currentEpoch === epochAtSubmit;
+}
+
 // ---------- 机械臂控制纯逻辑（issue #457） ----------
 
 // 速度挡位（与 simulator.motion.motion_executor.MOTION_PROFILES 对齐，默认 MEDIUM）。

@@ -23,6 +23,7 @@ import {
   dragMove,
   dragPreviewCenter,
   selectionActions,
+  shouldFinalizeDrag,
   submitLocal,
   trayRiderOffsets,
 } from "../panel_logic.js";
@@ -250,6 +251,10 @@ function bindPointerEvents() {
       dragHalfSize(target.kind, state.latestView.geometry),
       state.latestView.geometry.table_half_extent
     );
+    // 提交起点 epoch（issue #1107）：提交 await 期间若用户再次 pointerdown 建新拖拽
+    // 会话（pointerdown 已递增 viewEpoch），本 tail 不得收尾——否则 force 轮询会
+    // 把新拖拽中的对象拉回服务端旧位置、解冻会作废新拖拽的冻结/epoch 保护
+    const epochAtSubmit = viewEpoch;
     try {
       if (target.kind === "workbench") {
         await postView("/api/workbench/move", { x: center.x, y: center.y, yaw: wb.yaw });
@@ -269,10 +274,13 @@ function bindPointerEvents() {
       console.error(error);
     }
     // 写回后强制应用一次最新视图（POST 失败时也由此从服务端恢复），再解除冻结；
-    // 解冻前再递增 epoch，作废冻结期间发出的在途轮询，防旧视图延后到达覆盖新状态
-    await pollView({ force: true });
-    viewEpoch += 1;
-    viewFrozen = false;
+    // 解冻前再递增 epoch，作废冻结期间发出的在途轮询，防旧视图延后到达覆盖新状态。
+    // 仅当提交期间无嵌套拖拽插入（epoch 未变）才收尾（issue #1107）
+    if (shouldFinalizeDrag({ epochAtSubmit, currentEpoch: viewEpoch })) {
+      await pollView({ force: true });
+      viewEpoch += 1;
+      viewFrozen = false;
+    }
   });
 
   scene.renderer.domElement.addEventListener("pointercancel", () => {
