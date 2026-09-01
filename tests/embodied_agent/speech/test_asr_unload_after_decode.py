@@ -73,3 +73,44 @@ class TestUnloadAfterDecode:
     def test_config_defaults(self):
         config = SpeechConfig(_env_file=None)
         assert config.asr_idle_unload_s == 0.0  # 默认禁用卸载（显存常驻），>0 启用解码后先卸载再返回
+
+
+class TestAsrFailureVisibility:
+    """ASR 引擎失败不再静默吞掉：decode 空串 + 识别器未加载 → 发布 asr.failed（issue #1058）。
+
+    与「正常空识别」（空串但识别器已加载 → asr.final）在服务层即可区分，失败对 Agent 侧可见。
+    """
+
+    @pytest.mark.asyncio
+    async def test_engine_failure_publishes_asr_failed(self, pipeline):
+        """decode 返空串 + is_loaded False = 引擎失败：只发布 asr.failed（error_code/retryable 归位）。"""
+        pipe, mock_asr, mock_bus = pipeline
+        mock_asr.decode.return_value = ""
+        mock_asr.is_loaded = False
+
+        await pipe.on_bridge_pcm(b"\x00\x00" * 1600)
+
+        events = [c.args[0] for c in mock_bus.publish.await_args_list]
+        assert len(events) == 1
+        evt = events[0]
+        assert evt.event == "asr.failed"
+        assert evt.error_code == "ASR_ENGINE_UNAVAILABLE"
+        assert evt.retryable is True
+        assert evt.message
+        # 失败后同样重新武装唤醒（与 asr.final 一致）
+        assert pipe.wakeup_enabled is True
+
+    @pytest.mark.asyncio
+    async def test_normal_empty_recognition_stays_asr_final(self, pipeline):
+        """空串但识别器已加载 = 正常空识别：照常发布 asr.final 空串，绝不发布 asr.failed。"""
+        pipe, mock_asr, mock_bus = pipeline
+        mock_asr.decode.return_value = ""
+        mock_asr.is_loaded = True
+
+        await pipe.on_bridge_pcm(b"\x00\x00" * 1600)
+
+        events = [c.args[0] for c in mock_bus.publish.await_args_list]
+        assert len(events) == 1
+        evt = events[0]
+        assert evt.event == "asr.final"
+        assert evt.text == ""

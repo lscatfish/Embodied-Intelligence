@@ -81,9 +81,9 @@ class AgentContext:
     logger: LoggerProtocol | None = None
     cancel: CancellationGuard = field(default_factory=CancellationGuard)
 
-    def log(self, module: str, action: str, data: str) -> None:
+    def log(self, module: str, action: str, data: str, level: str = "info") -> None:
         if self.logger:
-            self.logger.log(module, action, data)
+            self.logger.log(module, action, data, level)
 
     def asset(self, filename: str) -> str:
         """预合成语音文件路径。"""

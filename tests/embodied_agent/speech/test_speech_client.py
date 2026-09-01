@@ -130,6 +130,26 @@ async def test_callback_dispatched_on_asr_event(client, wait_until):
     assert received == ["开始任务一"]
 
 
+@pytest.mark.asyncio
+async def test_asr_failed_dispatches_callback(client, wait_until):
+    """收到 asr.failed 事件后 asr_failed 回调被调用（payload 透传事件字段，issue #1058）。"""
+    received = []
+
+    def cb(payload):
+        received.append(payload)
+
+    client.on_asr_failed(cb)
+
+    dispatch = asyncio.create_task(client.dispatch_loop())
+    ws = FakeWS(['{"event": "asr.failed", "error_code": "ASR_ENGINE_UNAVAILABLE", "retryable": true}'])
+    await client.listen(ws)
+    # 等 dispatcher 消费完队列
+    await wait_until(lambda: received)
+    dispatch.cancel()
+
+    assert received == [{"event": "asr.failed", "error_code": "ASR_ENGINE_UNAVAILABLE", "retryable": True}]
+
+
 # ─── tts.finished 按 request_id 精确匹配 ───
 
 

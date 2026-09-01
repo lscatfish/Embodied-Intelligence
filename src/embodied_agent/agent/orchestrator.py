@@ -69,6 +69,7 @@ class AgentOrchestrator:
         """注册语音事件回调后常驻。事件驱动，无轮询逻辑。"""
         self.ctx.speech.on_wakeup(self._on_wakeup)
         self.ctx.speech.on_asr_result(self._on_asr)
+        self.ctx.speech.on_asr_failed(self._on_asr_failed)
         self._push_state()
         while True:
             await asyncio.sleep(3600)
@@ -158,6 +159,22 @@ class AgentOrchestrator:
                     self._push_state()
         finally:
             self._intent_busy = False
+
+    async def _on_asr_failed(self, payload: dict) -> None:
+        """ASR 引擎失败事件（服务端初始化失败/识别器未加载，issue #1058）。
+
+        与正常空识别（asr.final 空串）不同：不触发空意图 LLM 调用与「没听清」播报，
+        只留 error 级日志（error 永不抑制必推送 GUI log.entry）并复位回 IDLE，
+        提示改用文字指令通道（handle_text_command 与语音同流程）。
+        """
+        code = payload.get("error_code") or "UNKNOWN"
+        msg = payload.get("message") or "ASR engine unavailable"
+        self._log("agent", "asr_failed", f"语音识别引擎不可用（{code}）：{msg}，可改用文字指令通道", level="error")
+        if self.state == AgentState.WAITING:
+            async with self._event_lock:
+                if self.state == AgentState.WAITING:
+                    self.state = AgentState.IDLE
+                    self._push_state()
 
     async def handle_text_command(self, text: str) -> None:
         """文字指令入口（语音备用）。IDLE 状态也接受（先切 WAITING 再走同一流程）。"""
@@ -334,5 +351,5 @@ class AgentOrchestrator:
         if self.ctx.gui:
             self.ctx.gui.push_state(self.state)
 
-    def _log(self, module: str, action: str, data: str) -> None:
-        self.ctx.log(module, action, data)
+    def _log(self, module: str, action: str, data: str, level: str = "info") -> None:
+        self.ctx.log(module, action, data, level)

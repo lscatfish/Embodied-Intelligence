@@ -10,6 +10,7 @@ import wave
 from pathlib import Path
 
 import numpy as np
+from loguru import logger
 
 # cuDNN 9 split libraries, leaf dependencies first.
 _CUDNN_LOAD_ORDER = (
@@ -141,10 +142,16 @@ class Qwen3ASR:
                 decoding_method="greedy_search",
                 provider=self._provider,
             )
-        except Exception:
+        except Exception as exc:
             self._recognizer = None
+            logger.warning(f"Qwen3ASR init failed: {exc}")
             return False
         return True
+
+    @property
+    def is_loaded(self) -> bool:
+        """识别器是否已加载（只读快照；初始化失败/卸载后为 False，供服务层区分「引擎失败」与「正常空识别」）。"""
+        return self._recognizer is not None
 
     def unload(self) -> None:
         """Destroy the recognizer and release its GPU memory.
