@@ -24,7 +24,6 @@ from render_testkit import make_render_state  # noqa: E402
 from simulator.render.camera import VirtualCamera  # noqa: E402
 from simulator.render.optix.params import (  # noqa: E402
     _BLOCK_FACE_SRGB,
-    _WRIST_EMISSION_SCALE,
     frame_desc_from_snapshot,
     static_scene_desc_from_snapshot,
     texture_descs_from_snapshot,
@@ -189,8 +188,10 @@ class TestStaticScene:
                 0.0,
             ), f"{material.id} 未取 Lambertian 退化组"
 
-    def test_material_switch_changes_params_not_structure(self):
-        """切 white_paper：目录数量/纹理绑定不变（patch 兼容），仅参数与 id 变化。"""
+    def test_material_switch_changes_params_and_rejects_patch(self):
+        """切 white_paper：参数与 id 变化，且纹理绑定 steel→paper 变化 →
+        materials_patchable 返回原因（非 None = 不可 patch），render 侧走整棵 re-prepare
+        （#956 表面纹理接入后档案切换恒属此类，#1148）。"""
         from simulator_optix import materials_patchable
 
         world = default_world(seed=42)
@@ -204,6 +205,7 @@ class TestStaticScene:
         table = switched.materials[0]
         assert table.id == "table/white_paper"
         assert (table.metalness, table.roughness) == (0.0, 0.85)
+        assert table.texture_id != default.materials[0].texture_id  # steel → paper 绑定变化
 
 
 class TestFrameInstances:
@@ -288,11 +290,15 @@ class TestLightingSemantics:
         assert frame.environment_bottom == pytest.approx(tuple(c * 0.5 for c in frame.environment_top), abs=1e-6)
 
     def test_wrist_light_at_camera_with_calibrated_emission(self, snapshot):
+        """腕部光 emission 绝对锚（#1149）：期望字面量按 IEC 61966-2-1 手工导出
+        （0xfff2e0 → 线性 1.0/0.8879/0.7454，× 0.8 强度 × 0.0225 换算），R 通道
+        0.018 即 P0 探针（#914）标定量级——不 import 生产 _WRIST_EMISSION_SCALE
+        自证期望，换算常数或 yaml 色/强度任一漂移时本锚报警；三通道全锁（原断言
+        只查 R 且期望由被测常数算出，漂移恒绿）。"""
         frame = frame_desc_from_snapshot(snapshot)
         assert frame.wrist_position == snapshot.camera.eye
         assert frame.wrist_on is snapshot.wrist_light
-        scale = 0.8 * _WRIST_EMISSION_SCALE  # 腕部光 0xfff2e0 × 0.8 强度
-        assert frame.wrist_emission[0] == pytest.approx(1.0 * scale, rel=1e-3)
+        assert frame.wrist_emission == pytest.approx((0.018, 0.015983, 0.013417), rel=1e-3)
 
     def test_dim_preset_darkens_environment(self):
         world = default_world(seed=42)
