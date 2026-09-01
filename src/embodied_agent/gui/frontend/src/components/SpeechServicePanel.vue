@@ -35,7 +35,7 @@
       <button class="save-btn" @click="saveEngine" :disabled="loading || wakeupEngine === savedEngine">{{ $t('speechServicePanel.save') }}</button>
     </div>
     <div class="actions">
-      <button class="start-btn" @click="start" :disabled="loading || status.running || locationDraft === 'box'">{{ $t('speechServicePanel.start') }}</button>
+      <button class="start-btn" @click="start" :disabled="loading || status.running || savedInferenceLocation === 'box'">{{ $t('speechServicePanel.start') }}</button>
       <button class="stop-btn" @click="stop" :disabled="loading || !status.running">{{ $t('speechServicePanel.stop') }}</button>
       <button @click="loadStatus" :disabled="loading">{{ $t('speechServicePanel.refresh') }}</button>
     </div>
@@ -179,7 +179,7 @@ export default {
       try {
         const envRes = await api.updateSpeechEnv(this.wakeupEngine)
         this.savedEngine = this.wakeupEngine
-        if (this.status.running && this.inferenceLocation === 'pc') {
+        if (this.status.running && this.savedInferenceLocation === 'pc') {
           let text = this.$t('speechServicePanel.restartConfirm')
           if (!this.readiness[this.wakeupEngine]) {
             text = this.$t('speechServicePanel.restartWarnMissing') + '\n' + text
@@ -193,7 +193,7 @@ export default {
           }
         }
         // 盒子端推理：后端已把引擎同步进 speech_dist/.env，提示需重部署/重启盒子服务生效
-        this.show(true, this.inferenceLocation === 'box' && envRes.msg ? envRes.msg : this.$t('speechServicePanel.saved'))
+        this.show(true, this.savedInferenceLocation === 'box' && envRes.msg ? envRes.msg : this.$t('speechServicePanel.saved'))
       } catch (e) {
         this.show(false, this.$t('speechServicePanel.saveFailed') + ': ' + e)
       } finally {
