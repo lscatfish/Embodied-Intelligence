@@ -62,11 +62,11 @@ from embodied_agent.robot.placement.composition import PlacementCorrectionStack,
 from embodied_agent.speech.client.announcer import Announcer
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import (
-    DISAMBIGUATE_THRESHOLD_M,
     PlacementMeasurement,
     assemble_block_top_touch_z,
     assemble_pick_target,
     assemble_place_target,
+    select_candidates,
 )
 from robot_protocol.compensation_math import apply_world_compensation
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
@@ -537,32 +537,22 @@ class FakeCompensationVision:
         if angle is None:
             angle = self._board_angle()
         tray = TrayObject(x=x, y=y, z=0.06, angle=angle, capture_pose=CAPTURE, color=color)
-        candidates = [SimpleNamespace(excluded=False, obj=tray)]
+        objs = [tray]
         for extra_x, extra_y, extra_angle in self.extra_candidates.get(color, []):
             extra_x, extra_y = self.board_point(extra_x, extra_y)
-            candidates.append(
-                SimpleNamespace(
-                    excluded=False,
-                    obj=TrayObject(
-                        x=extra_x,
-                        y=extra_y,
-                        z=0.06,
-                        angle=extra_angle,
-                        capture_pose=CAPTURE,
-                        color=color,
-                    ),
+            objs.append(
+                TrayObject(
+                    x=extra_x,
+                    y=extra_y,
+                    z=0.06,
+                    angle=extra_angle,
+                    capture_pose=CAPTURE,
+                    color=color,
                 )
             )
-        # exclude_near（issue #310）：与生产同一阈值的就近排除（I/O 整形，非状态转换）
-        for point in exclude_near or ():
-            for candidate in candidates:
-                if (
-                    not candidate.excluded
-                    and math.hypot(candidate.obj.x - point[0], candidate.obj.y - point[1]) < DISAMBIGUATE_THRESHOLD_M
-                ):
-                    candidate.excluded = True
-                    candidate.reason = "near_placed_object"
-        return SimpleNamespace(selected=tray, candidates=candidates, selection_reason="first_available")
+        # 排除/选择算法与生产共用同一纯函数（issue #1114，tests/AGENTS.md 纪律 4）——
+        # fake 不复制就近排除规则，阈值漂移与规则漂移都随生产单点
+        return select_candidates(objs, exclude_near=exclude_near)
 
     async def detect_trays_multi(self, colors, capture_pose, *, waypoint):
         """全板观测 fake：返回各槽 先验 + board_offset（整板平移物理一致）。"""
