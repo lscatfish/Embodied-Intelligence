@@ -154,10 +154,15 @@ export const MOUNT_GROUPS = [
 ];
 
 // 载荷组装：当前各参数值（键 = `camera.dx` 平铺形式）→ REST POST /api/toolhead/mount
-// 请求体（camera/suction 两节，全量十参——服务端支持部分字段，全量发送更直观）。
-export function mountRequest(values) {
+// 请求体。groups = 本次发送的分组键（缺省全量）——面板按「变更分组」只发送发生过变更
+// 的分组（issue #1106）：仅 camera 节时服务端走字段直写不重建引擎，含 suction 节才
+// rematerialize（ADR 0018 分治）；恒发全量会把相机微调也打进重建重路径。未知分组键
+// 抛错（错误该抛就抛，不静默产出非法请求体）。
+export function mountRequest(values, groups = MOUNT_GROUPS.map((g) => g.key)) {
   const body = {};
-  for (const group of MOUNT_GROUPS) {
+  for (const key of groups) {
+    const group = MOUNT_GROUPS.find((g) => g.key === key);
+    if (!group) throw new Error(`未知工具头安装参数分组: ${key}`);
     const section = {};
     for (const p of group.params) {
       section[p.key] = Number(values[`${group.key}.${p.key}`]);
