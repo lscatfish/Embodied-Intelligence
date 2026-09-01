@@ -185,3 +185,55 @@ async def test_out_of_radius_rejected_without_moving():
     assert outcome.collision is None
     assert _flange_xyz(outcome.final_pose) == pytest.approx(_flange_xyz(home), abs=1e-9)
     assert _flange_xyz(world.toolhead.flange) == pytest.approx(_flange_xyz(home), abs=1e-9)
+
+
+# ---------- 场景写入独占窗口（issue #1098） ----------
+
+
+@pytest.mark.asyncio
+async def test_exclusive_window_holds_busy_and_defers_move_to():
+    """窗口核心语义：持锁即 busy=True，窗口内新 move_to 在锁外排队不启动
+    （法兰零移动——「无在途运动」由持锁事实保证），释放后排队运动取窗口内写下
+    的世界状态为起点续跑完成。"""
+    world = default_world(seed=42)
+    executor = MotionExecutor(world, time_scale=100.0)
+    target = _down_pose(-0.6, 0.1, 0.3)
+    async with executor.exclusive_window():
+        assert executor.busy is True
+        flange_before = world.toolhead.flange
+        task = asyncio.create_task(executor.move_to(target, "FAST"))
+        for _ in range(10):  # 多个调度周期：move_to 只能停在锁等待，不得插值
+            await asyncio.sleep(0)
+        assert _flange_xyz(world.toolhead.flange) == pytest.approx(_flange_xyz(flange_before), abs=1e-12)
+    outcome = await asyncio.wait_for(task, timeout=5.0)
+    assert outcome.status == "completed"
+    assert _flange_xyz(world.toolhead.flange) == pytest.approx(_flange_xyz(target), abs=1e-9)
+
+
+@pytest.mark.asyncio
+async def test_exclusive_window_waits_for_in_flight_motion():
+    """在途运动时进窗口 = 排队等它让出：窗口进入时刻运动必然已结束（区别于
+    busy 快照的 advisory 检查——原 TOCTOU 缝隙的根源）。"""
+    world = default_world(seed=42)
+    executor = MotionExecutor(world, time_scale=1.0)
+    # VERY_SLOW 远目标自然时长 ~45s，持锁秒级（与 test_panel_mount 409 测试同手法）
+    target = RobotPose(x=0.5, y=0.3, z=0.2, qw=0.0, qx=1.0, qy=0.0, qz=0.0)
+    move_task = asyncio.create_task(executor.move_to(target, "VERY_SLOW"))
+    await asyncio.sleep(0.05)
+    assert executor.busy is True
+
+    records: list[bool] = []
+
+    async def _enter_window_and_record() -> None:
+        async with executor.exclusive_window():
+            records.append(executor.busy)  # 窗口内锁必被本窗口持有
+            records.append(move_task.done())  # 进入时刻在途运动必然已结束
+
+    window_task = asyncio.create_task(_enter_window_and_record())
+    await asyncio.sleep(0.05)
+    assert not records, "运动在途，窗口应仍在锁外排队"
+    executor.stop()  # 公开打断，运动让出锁
+    outcome = await asyncio.wait_for(move_task, timeout=5.0)
+    assert outcome.status == "stopped"
+    await asyncio.wait_for(window_task, timeout=5.0)
+    assert records == [True, True]

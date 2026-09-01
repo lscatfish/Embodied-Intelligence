@@ -112,9 +112,11 @@ def register_mount_routes(router: APIRouter, ctx: PanelContext) -> None:
         引擎场景；相机参数 → 字段直写（活参数，不重建引擎）。
 
         **运动中拒调**：`MotionExecutor.busy`（运动锁占用中 = 插值循环正在写引擎）时
-        返 409——重建会抽掉其脚下状态（#485 前提）。未注入 executor 时无运动通道，
-        不做 busy 检查。非法吸盘倾角由 SuctionSpring 构造校验（rematerialize 内，
-        失败不改变世界状态）经 422 透出。
+        返 409——重建会抽掉其脚下状态（#485 前提）。409 是快速失败快照，正确性由
+        场景写入独占窗口保证（`ctx.scene_write_window`，issue #1098：检查与重建之间
+        不可能再撞入新运动）。未注入 executor 时无运动通道，不做 busy 检查。非法
+        吸盘倾角由 SuctionSpring 构造校验（rematerialize 内，失败不改变世界状态）
+        经 422 透出。
         """
         if ctx.executor is not None and ctx.executor.busy:
             raise HTTPException(status_code=409, detail="运动中拒调：请等待当前运动结束后再调节工具头安装参数")
@@ -134,12 +136,12 @@ def register_mount_routes(router: APIRouter, ctx: PanelContext) -> None:
                     merged = replace(merged, **{attr: value})
         if body.suction is not None:
             # 吸盘参数 → rematerialize 重建引擎场景（合并后的相机参数随 mount 一并应用）；
-            # 重建会抽掉在途旋转动画脚下的引擎状态，先令其让位（issue #561，#485 同前提）
-            await ctx.yaw_animator.stop_and_wait()
-            try:
-                ctx.world.rematerialize(merged)
-            except ValueError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            # 场景写入独占窗口：占运动通道（1098 缝隙闭合）+ 在途旋转动画让位（issue #561）
+            async with ctx.scene_write_window():
+                try:
+                    ctx.world.rematerialize(merged)
+                except ValueError as exc:
+                    raise HTTPException(status_code=422, detail=str(exc)) from exc
         else:
             # 仅相机参数 → 字段直写（活参数，不重建引擎）
             ctx.world.toolhead.camera_dx = merged.camera_dx
@@ -168,10 +170,11 @@ def register_mount_routes(router: APIRouter, ctx: PanelContext) -> None:
         if ctx.executor is not None and ctx.executor.busy:
             raise HTTPException(status_code=409, detail="运动中拒调：请等待当前运动结束后再重置工具头安装参数")
         mount = _app.load_toolhead_mount()
-        # 吸盘参数重置走 rematerialize 重建引擎场景，在途旋转动画先让位（issue #561）
-        await ctx.yaw_animator.stop_and_wait()
-        try:
-            ctx.world.rematerialize(mount)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        # 吸盘参数重置走 rematerialize 重建引擎场景；场景写入独占窗口
+        # （issue #1098：占运动通道 + 在途旋转动画让位 issue #561）
+        async with ctx.scene_write_window():
+            try:
+                ctx.world.rematerialize(mount)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
         return ctx.view()

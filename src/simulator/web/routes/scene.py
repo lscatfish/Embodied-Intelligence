@@ -190,15 +190,17 @@ def register_scene_routes(router: APIRouter, ctx: PanelContext) -> None:
 
     @router.post("/api/randomize")
     async def randomize(body: _RandomizeRequest) -> dict:
-        # 整体重摆：在途旋转动画先让位（issue #561）
-        await ctx.yaw_animator.stop_and_wait()
-        ctx.world.randomize_layout(seed=body.seed)
+        # 整体重摆：场景写入独占窗口（issue #1098：占运动通道——在途运动排队走完
+        # 后再重摆，重摆不再落在插值脚下 + 在途旋转动画让位 issue #561）
+        async with ctx.scene_write_window():
+            ctx.world.randomize_layout(seed=body.seed)
         return ctx.view()
 
     @router.post("/api/reset")
     async def reset() -> dict:
-        await ctx.yaw_animator.stop_and_wait()
-        ctx.world.reset_to_default()
+        # reset 走 rematerialize（#485 吞并 D），同受场景写入独占窗口保护（issue #1098）
+        async with ctx.scene_write_window():
+            ctx.world.reset_to_default()
         return ctx.view()
 
     # ---------- 场景锁定键（issue #457，会话态内存，重启回默认不锁） ----------
