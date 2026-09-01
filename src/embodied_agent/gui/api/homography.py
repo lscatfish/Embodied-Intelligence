@@ -184,6 +184,13 @@ def create_homography_router(
             if not already_owned:
                 hub.deactivate("homography")
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        except BaseException:
+            # 会话错误之外的异常（如 start 前置 anchor GETPOSE 的机械臂通信异常）同样
+            # 必须释放本次激活——否则 30s 宽限内其他模块一律 409（issue #1063）。
+            # 只补释放、原样重抛，不吞异常（该抛就抛）；already_owned 幂等重激活不释放。
+            if not already_owned:
+                hub.deactivate("homography")
+            raise
 
     @router.get("/calibration/homography/shapes")
     async def homography_shapes():
@@ -269,6 +276,11 @@ def create_homography_router(
             if not already_owned:
                 hub.deactivate("plane")
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        except BaseException:
+            # 同 homography_start（issue #1063）：非会话异常原样重抛前释放本次激活
+            if not already_owned:
+                hub.deactivate("plane")
+            raise
 
     @router.post("/calibration/plane/step/{step_id}/prepare")
     async def plane_step_prepare(step_id: str, payload: dict | None = None):
