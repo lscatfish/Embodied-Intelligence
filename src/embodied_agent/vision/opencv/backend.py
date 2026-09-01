@@ -219,10 +219,18 @@ class OpenCVDetectBackend:
         }
 
     async def _capture_once(self) -> str:
-        """CAPTURE 一次并返回最新图路径。"""
+        """CAPTURE 一次并返回本次拍照的新图路径；未等到新图抛 FileNotFoundError。
+
+        消费 capture_task_card 的返回值而非再次 glob：超时兜底返回空串时
+        （回执成功 ≠ 落盘），不再静默取目录里上一张旧图——失败沿既有链路
+        浮出（与 _latest_image 目录空抛 FileNotFoundError 同风格）。
+        """
         if self._vm_client is not None:
-            await self._vm_client.capture_task_card()
-        path = self._latest_image()
+            path = await self._vm_client.capture_task_card()
+            if not path:
+                raise FileNotFoundError("拍照后未等到新图片")
+        else:
+            path = self._latest_image()
         if self._capture_observer is not None:
             self._capture_observer(path)
         return path

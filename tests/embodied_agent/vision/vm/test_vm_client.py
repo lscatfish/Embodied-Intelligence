@@ -109,6 +109,24 @@ class TestCapture:
         await client.disconnect()
         handle.stop()
 
+    @pytest.mark.asyncio
+    async def test_capture_timeout_no_new_image_returns_empty(self, tmp_path):
+        """回执成功但不落盘：等新图超时 → 返回空字符串（不回退返回目录旧图，#1026）。
+
+        协议 §8.2 只约定 CAPTURE 回执含 SUCCESS/FAILED 且总控弱解析，回执成功
+        ≠ 文件已落盘；超时未等到新图返回 ""，与上层"未等到新图 = 失败"契约
+        （任务对象播报失败 / CaptureError / REST 502）天然对接。
+        """
+        handle = _start_server("block", image_dir=str(tmp_path), capture_no_save=True)
+        client = VmClient("127.0.0.1", handle.address[1], timeout=2.0, image_dir=str(tmp_path))
+        assert await client.connect()
+        # 目录已有旧图：超时不得回退返回该旧图（非空字符串会绕过失败感知链）
+        (tmp_path / "00_202001010000000000.jpeg").write_bytes(b"stale")
+        path = await client.capture_task_card(wait_timeout=0.2)
+        assert path == ""
+        await client.disconnect()
+        handle.stop()
+
 
 class TestProbe:
     @pytest.mark.asyncio
