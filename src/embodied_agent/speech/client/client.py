@@ -61,6 +61,7 @@ class SpeechClient:
 
         self._wakeup_callbacks: list[Callable] = []
         self._asr_callbacks: list[Callable[[str], None]] = []
+        self._asr_failed_callbacks: list[Callable[[dict], None]] = []
         self._tts_finished_callbacks: list[Callable] = []
         self._connection_change_callbacks: list[Callable[[bool], None]] = []
 
@@ -230,6 +231,10 @@ class SpeechClient:
         """注册 ASR 结果回调。"""
         self._asr_callbacks.append(callback)
 
+    def on_asr_failed(self, callback: Callable[[dict], None]) -> None:
+        """注册 ASR 失败回调（payload = asr.failed 事件原始字段：error_code/message/retryable 等）。"""
+        self._asr_failed_callbacks.append(callback)
+
     def on_tts_finished(self, callback: Callable) -> None:
         """注册播报完成回调。"""
         self._tts_finished_callbacks.append(callback)
@@ -324,6 +329,9 @@ class SpeechClient:
                     self._enqueue_event(("wakeup", None))
                 elif event_type == "asr.final":
                     self._enqueue_event(("asr", data.get("text", "")))
+                elif event_type == "asr.failed":
+                    # 引擎失败事件（服务端无法初始化/识别器未加载，issue #1058）：原样透传事件字段
+                    self._enqueue_event(("asr_failed", data))
                 elif event_type == "tts.finished":
                     # 按 request_id 精确匹配：上一段迟到的 finished 不得解开本次等待
                     if data.get("session_id") == self.tts_request_id:
@@ -362,6 +370,11 @@ class SpeechClient:
                             await result
                 elif kind == "asr":
                     for cb in self._asr_callbacks:
+                        result = cb(payload)
+                        if asyncio.iscoroutine(result):
+                            await result
+                elif kind == "asr_failed":
+                    for cb in self._asr_failed_callbacks:
                         result = cb(payload)
                         if asyncio.iscoroutine(result):
                             await result

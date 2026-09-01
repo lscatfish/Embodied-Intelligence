@@ -550,6 +550,37 @@ class TestOrchestrator:
             assert orch.current_task is None
 
     @pytest.mark.asyncio
+    async def test_asr_failed_logs_error_and_returns_to_idle(self, tmp_path):
+        """ASR 引擎失败事件（issue #1058）：error 级日志留痕 + 从 WAITING 复位回 IDLE，不播「没听清」。
+
+        与正常空识别（asr.final 空串 → not_clear.wav）区分：失败不触发空意图 LLM 调用与误导播报。
+        """
+
+        class _FakeLogger:
+            def __init__(self):
+                self.entries = []
+
+            def log(self, module, action, data, level="info"):
+                self.entries.append({"module": module, "action": action, "data": data, "level": level})
+
+        ctx, vm, robot = make_ctx(tmp_path, intent="task1")
+        fake_logger = _FakeLogger()
+        ctx.logger = fake_logger
+        orch = AgentOrchestrator(ctx)
+        async with drive_orchestrator(orch):
+            await ctx.speech.emit_wakeup()
+            assert orch.state == AgentState.WAITING
+
+            await ctx.speech.emit_asr_failed(
+                {"error_code": "ASR_ENGINE_UNAVAILABLE", "message": "Qwen3ASR engine not loaded", "retryable": True}
+            )
+
+            assert orch.state == AgentState.IDLE
+            # 失败不触发「没听清」空意图播报（区别于正常空识别）
+            assert not any("not_clear.wav" in f for f in ctx.speech.files)
+            assert any(e["action"] == "asr_failed" and e["level"] == "error" for e in fake_logger.entries)
+
+    @pytest.mark.asyncio
     async def test_wakeup_after_all_done_starts_new_round(self, tmp_path):
         """ALL_DONE 后唤醒 = 开新一轮：完成标记与放置状态复位，转 WAITING。"""
         ctx, vm, robot = make_ctx(tmp_path, intent="task1")

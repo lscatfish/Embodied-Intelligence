@@ -249,17 +249,36 @@ class SpeechPipeline:
                 logger.info(f"VAD: speech end, {len(audio) / self.config.sample_rate:.2f}s audio, decoding...")
                 text = await asyncio.get_running_loop().run_in_executor(None, self.asr.decode, audio)
                 logger.info(f"ASR result: {text!r}")
+                # 区分「引擎失败」与「正常空识别」：decode 返空串 + 识别器未加载 = 引擎不可用
+                # （懒重建/卸载后重新初始化失败），发布 asr.failed 让 Agent 侧可感知（issue #1058）。
+                # 须在 unload_asr 前读取：卸载会销毁识别器，其后 is_loaded 恒为 False。
+                engine_unavailable = not text and not self.asr.is_loaded
                 await self.unload_asr()
-                await self.bus.publish(
-                    AgentEvent(
-                        event="asr.final",
-                        session_id=str(uuid.uuid4()),
-                        text=text,
-                        input_mode="live_capture",
-                        record_seconds=len(audio) / self.config.sample_rate,
-                        sample_rate=self.config.sample_rate,
+                if engine_unavailable:
+                    logger.error("ASR engine unavailable, publishing asr.failed")
+                    await self.bus.publish(
+                        AgentEvent(
+                            event="asr.failed",
+                            session_id=str(uuid.uuid4()),
+                            error_code="ASR_ENGINE_UNAVAILABLE",
+                            message="Qwen3ASR engine not loaded, decode returned empty result",
+                            retryable=True,
+                            input_mode="live_capture",
+                            record_seconds=len(audio) / self.config.sample_rate,
+                            sample_rate=self.config.sample_rate,
+                        )
                     )
-                )
+                else:
+                    await self.bus.publish(
+                        AgentEvent(
+                            event="asr.final",
+                            session_id=str(uuid.uuid4()),
+                            text=text,
+                            input_mode="live_capture",
+                            record_seconds=len(audio) / self.config.sample_rate,
+                            sample_rate=self.config.sample_rate,
+                        )
+                    )
                 # Re-enable wake word listening after processing a command
                 self._wakeup_enabled = True
                 self.session.reset()
