@@ -249,7 +249,6 @@ class SimRobotTcpServer:
             motion_executor if motion_executor is not None else MotionExecutor(world, time_scale, step_hz=step_hz)
         )
         self._server: asyncio.Server | None = None
-        self._writers: set[asyncio.StreamWriter] = set()
 
     @property
     def port(self) -> int:
@@ -274,12 +273,13 @@ class SimRobotTcpServer:
         )
 
     async def close(self) -> None:
-        """停止监听并断开所有客户端连接。"""
-        for writer in list(self._writers):
-            writer.close()
-        self._writers.clear()
+        """停止监听并断开所有客户端连接（close_clients 含接入中连接，#1100）。"""
         if self._server is not None:
             self._server.close()
+            # close_clients（3.13+）：关闭 server._clients 权威集合里的全部连接——含
+            # "已 accept 但 handler 尚未登记"的接入中连接。旧 _writers 快照只覆盖已
+            # 登记写者，漏掉的连接 readline 阻塞致 wait_closed 永不返回（#1100 竞态）
+            self._server.close_clients()
             await self._server.wait_closed()
             self._server = None
 
@@ -293,7 +293,6 @@ class SimRobotTcpServer:
     # ---------- 连接处理 ----------
 
     async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        self._writers.add(writer)
         peer = writer.get_extra_info("peername")
         logger.debug("客户端接入: %s", peer)
         try:
@@ -316,7 +315,6 @@ class SimRobotTcpServer:
         except (ConnectionResetError, BrokenPipeError):
             pass
         finally:
-            self._writers.discard(writer)
             writer.close()
 
     # ---------- 命令分发（薄 adapter） ----------
