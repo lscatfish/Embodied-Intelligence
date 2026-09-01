@@ -818,6 +818,9 @@ class TestSessionBoardFollow:
         assert round2[0].fail_code == "frame_angle_jump"
         # 失败的块没有发生放置（硬放被拦下）：只保留轮1的三次放置
         assert len(harness.motion.places) == 3
+
+    @pytest.mark.asyncio
+    async def test_genuine_large_bias_regime_shift_learns_fast(self, tmp_path, config):
         """闸③ 不挡真误差（issue #547）：6mm 真实物理偏置——前两条超软门拒收，
         第三条同向即范式迁移全量追上，第四条回到正常积分；最终修正 ≈6mm。"""
         vision = FakeCompensationVision(block_bias=(0.006, 0.0))
