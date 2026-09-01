@@ -15,7 +15,9 @@ layout.yaml + 卡片图片文件（save/load/list/delete + last 指针）；SimW
 
 last 指针：`<root>/last.txt` 记录最后一次保存或载入的布局名；run_sim 启动时读取并
 恢复（指针缺失/失效/存档损坏 → 警告 + 回默认布局）。保存与载入刷新指针；删除所
-指向的布局时指针一并清除。
+指向的布局时指针一并清除。作为唯一 I/O 层，本模块把 OS 层读失败（文件被独占/
+ACL 异常/磁盘错误）收敛为 SimulatorError（`read_last` 视为失效指针返回 None），
+对外不泄漏 OSError——保证 run_sim 启动恢复对「存档不可恢复」一律不阻塞启动。
 
 魔数嗅探 `sniff_image_ext` 是本仓库唯一实现（web/app.py 的图片媒体类型映射基于它，
 禁止第二份魔数表）。命名安全过滤 `_NAME_RE`：布局名做文件系统安全白名单（中英文
@@ -222,6 +224,11 @@ class LayoutStore:
             raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         except yaml.YAMLError as exc:
             raise SimulatorError(f"{path}: YAML 解析失败：{exc}") from exc
+        except OSError as exc:
+            # 文件存在但 OS 层读失败（权限/占用/磁盘）→ 同属「存档不可恢复」族，收敛
+            # 为 SimulatorError（本模块 = 唯一 I/O 层，对外只抛 SimulatorError，runner
+            # 启动恢复据此外化「存档不可恢复 → 警告 + 回默认布局」，不阻塞启动）
+            raise SimulatorError(f"{path}: 布局存档读取失败：{exc}") from exc
         if not isinstance(raw, dict):
             raise SimulatorError(f"{path}: 顶层必须是键值映射（version/workbench/tray/blocks/cards）")
         _mapping(raw, path, "顶层", ("version", "workbench", "tray", "blocks", "cards"))
@@ -313,7 +320,12 @@ class LayoutStore:
                 image_path = path.parent / image_raw
                 if not image_path.is_file():
                     raise SimulatorError(f"{path}: 卡片图片文件缺失: {image_path}")
-                image = image_path.read_bytes()
+                try:
+                    image = image_path.read_bytes()
+                except OSError as exc:
+                    # 文件存在但读不出（Windows 独占/ACL/磁盘错误）→ 收敛为 SimulatorError，
+                    # 与「文件缺失」同属「存档不可恢复」族，避免 OSError 穿透击溃 run_sim 启动
+                    raise SimulatorError(f"{path}: 卡片图片文件读取失败: {image_path}（{exc}）") from exc
             else:
                 raise SimulatorError(f"{path}: `cards 条目` 的 image 必须是文件名或 null，得到 {image_raw!r}")
             cards.append(
@@ -358,7 +370,12 @@ class LayoutStore:
         path = self.root / LAST_FILE
         if not path.exists():
             return None
-        return path.read_text(encoding="utf-8").strip() or None
+        try:
+            return path.read_text(encoding="utf-8").strip() or None
+        except OSError:
+            # 指针文件存在但读不出（权限/占用）→ 视为失效指针（None → 回默认布局），
+            # 不让 OSError 在 run_sim 启动恢复路径上击溃启动
+            return None
 
     def write_last(self, name: str) -> None:
         """写 last 指针（调用方已做命名校验）。"""

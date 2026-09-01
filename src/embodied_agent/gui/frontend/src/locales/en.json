@@ -289,7 +289,11 @@
     "enabled": "Enabled",
     "appliedRoute": "Applied inference",
     "routeConnected": "Connected to Agent",
-    "routeMismatch": "Not connected to Agent"
+    "routeMismatch": "Not connected to Agent",
+    "testReqFailed": "Test request failed: ",
+    "startReqFailed": "Start request failed: ",
+    "stopReqFailed": "Stop request failed: ",
+    "statusReqFailed": "Status request failed: "
   },
   "eaiBoxEnvPanel": {
     "title": "EAI_BOX Configuration",
