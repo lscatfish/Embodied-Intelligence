@@ -4,6 +4,8 @@
 SwiftShader 对 pathtrace 的物理排除（软件渲染器一帧分钟级，capability 层拒绝）。
 断言按「任何有 Edge 的环境都成立」表述：raster（含 SwiftShader 链）恒可用；
 pathtrace 在硬件渲染器上可用、在软件渲染器上必须 pathtrace_unsupported。
+raster 分级降级编排（硬件不可用 → SwiftShader 重探）的纯注入测试在
+test_webgl_fallback.py（无浏览器可跑，#1150）。
 
 skipif 守卫与 GPU 串行组同 test_webgl_renderer.py（见 tests/AGENTS.md 登记）。
 """
@@ -74,23 +76,3 @@ class TestSwiftShaderProbe:
         assert result.code == CODE_PATHTRACE_UNSUPPORTED
         assert "软件渲染器" in result.reason
         assert "SwiftShader" in result.details["renderer"]
-
-
-def test_raster_probe_falls_back_to_swiftshader_when_hardware_webgl2_missing(capture_page_url, monkeypatch):
-    """raster 分级：硬件 WebGL2 不可用时以 SwiftShader flags 重探并可用（降级链）。"""
-    import simulator.render.webgl.available as available_module
-
-    real_probe = available_module._probe
-    seen_args: list[list[str] | None] = []
-
-    def fake_probe(page_url, launch_args, timeout_ms):
-        seen_args.append(list(launch_args) if launch_args else None)
-        if launch_args is None:  # 硬件档：模拟 GPU 被封锁 → WebGL2 不可用
-            return {"webgl2": False, "pathtrace": False, "renderer": None, "reason": "WebGL2 上下文不可用"}
-        return real_probe(page_url, launch_args, timeout_ms)  # SwiftShader 档走真实浏览器
-
-    monkeypatch.setattr(available_module, "_probe", fake_probe)
-    result = probe_webgl(capture_page_url, "raster")
-    assert result.available  # 硬件失败 → SwiftShader 末档救回
-    assert seen_args == [None, ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]]
-    assert "SwiftShader" in result.details["renderer"]
