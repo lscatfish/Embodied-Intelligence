@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from embodied_agent.config import AppConfig
 from embodied_agent.config_committer import ConfigApplyError, ConfigPatchError, ConfigPersistError
+from embodied_agent.gui.logs.logger import AgentLogger
 from embodied_agent.gui.server import GuiServer
 
 
@@ -49,9 +50,23 @@ class TextCommandRequest(BaseModel):
     text: str
 
 
-def _spawn_background(coro) -> None:
+def _spawn_background(coro, logger: AgentLogger) -> None:
+    """派发后台任务；异常接入既有日志体系而非静默丢弃（issue #1066）。
+
+    HTTP 端点语义是「请求已受理」而非「操作已成功」，后台异常无法同步回请求；
+    静默丢弃会让赛事中止/语音指令失败无迹可寻。done_callback 读出异常后写一条
+    error 日志：落 data/logs/，并经可见性策略推送到前端 log.entry（error 永不抑制）。
+    """
     task = asyncio.create_task(coro)
-    task.add_done_callback(lambda running: running.exception() if not running.cancelled() else None)
+
+    def _on_done(running: asyncio.Task) -> None:
+        if running.cancelled():
+            return
+        exc = running.exception()
+        if exc is not None:
+            logger.log("gui", "background_task_error", f"后台任务异常: {exc!r}", level="error")
+
+    task.add_done_callback(_on_done)
 
 
 def create_agent_router(gui: GuiServer, config: AppConfig) -> APIRouter:
@@ -145,13 +160,13 @@ def create_agent_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def text_command(req: TextCommandRequest):
         if not gui.agent_running:
             raise HTTPException(status_code=503, detail="Agent 未启动")
-        _spawn_background(gui.handle_text_command(req.text))
+        _spawn_background(gui.handle_text_command(req.text), logger=gui.logger)
         return {"ok": True}
 
     @router.post("/task/abort")
     async def abort_task():
         if gui.agent_running:
-            _spawn_background(gui.handle_stop())
+            _spawn_background(gui.handle_stop(), logger=gui.logger)
         return {"ok": True}
 
     @router.post("/precheck")
