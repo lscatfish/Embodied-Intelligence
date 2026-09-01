@@ -21,11 +21,11 @@ from pathlib import Path  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "calibration"))
 
 from calibration_session_testkit import (  # noqa: E402
-    SOURCE_OBS,
     SWEEP_ANCHOR_POSE,
     SWEEP_BLOCK_XY,
-    SWEEP_OBS,
     SWEEP_WAYPOINTS,
+    FakeRobot,
+    FakeWaypoints,
 )
 from camera_model_testkit import (  # noqa: E402
     ANCHOR_TOUCH,
@@ -48,15 +48,11 @@ from robot_protocol.waypoint_names import (  # noqa: E402
 
 # 完整会话夹具（session_app）的几何真值随 calibration_session_testkit 单一定义
 # （#672 期 3 收敛）：标定块顶面在 BLOCK_XY，锚定 = 块顶接触高度；槽底 = 块顶
-# − 30mm；台面 = 0.09
-_SWEEP_OBS = SWEEP_OBS
+# − 30mm；台面 = 0.09；替身（FakeRobot/FakeWaypoints）同样随 testkit 收敛
 _BLOCK_XY = SWEEP_BLOCK_XY
-_ANCHOR_POSE = SWEEP_ANCHOR_POSE
-_SOURCE_OBS = SOURCE_OBS
 _SLOT_FLOOR_TOUCH = ANCHOR_TOUCH - 0.03
 _TABLE_TOUCH = 0.09
 _BLOCK_HEIGHT = ANCHOR_TOUCH - _SLOT_FLOOR_TOUCH  # = 0.03
-_WAYPOINTS = SWEEP_WAYPOINTS
 
 
 @pytest.fixture
@@ -388,34 +384,8 @@ class TestAnchorValidation:
 
 
 # ─── 完整会话夹具：testkit 几何 + 自洽假检测（finish/table 全链路可跑） ───
-
-
-class _FakeRobot:
-    """状态驱动的机械臂 fake：move_to/goto_waypoint 改当前位姿，get_pose 读回。"""
-
-    def __init__(self, pose=None):
-        self.pose = pose or _ANCHOR_POSE
-        self.moves: list[RobotPose] = []
-
-    async def get_pose(self) -> RobotPose:
-        return self.pose
-
-    async def move_to(self, pose, speed_gear=None) -> bool:
-        self.pose = pose
-        self.moves.append(pose)
-        return True
-
-    async def goto_waypoint(self, name: str, speed_gear=None) -> bool:
-        self.pose = _WAYPOINTS.get(name) or flange_pose()
-        return True
-
-    async def go_home(self, speed_gear=None) -> bool:
-        return True
-
-
-class _FakeWaypoints:
-    def get(self, name: str):
-        return _WAYPOINTS.get(name)
+# 机械臂/点位替身复用 calibration_session_testkit 的 FakeRobot/FakeWaypoints
+# （#682/#672 期 3 收敛；场景几何由测试侧显式注入，与 test_homography_sweep.py 同式）
 
 
 class _ConsistentDetection:
@@ -426,7 +396,7 @@ class _ConsistentDetection:
     - 掉检控制：fail_calls 集合内的调用序号返回空检。
     """
 
-    def __init__(self, robot: _FakeRobot, *, block_color: str = EN_RED):
+    def __init__(self, robot: FakeRobot, *, block_color: str = EN_RED):
         self._robot = robot
         self._block_color = ZH_TO_EN.get(block_color, block_color)
         self.fail_calls: set[int] = set()
@@ -489,11 +459,11 @@ def session_app(tmp_path):
     image_path = str(img_dir / "00_frame.jpeg")
     cv2.imwrite(image_path, np.zeros((960, 1280), dtype=np.uint8))
 
-    robot = _FakeRobot()
+    robot = FakeRobot(pose=SWEEP_ANCHOR_POSE)
     detection = _ConsistentDetection(robot)
 
     gui = MagicMock()
-    gui.waypoints = _FakeWaypoints()
+    gui.waypoints = FakeWaypoints(mapping=SWEEP_WAYPOINTS)
     gui.motion_hub = MotionControlHub()
 
     ctx = MagicMock()
@@ -697,11 +667,11 @@ def plane_app(tmp_path):
     image_path = str(img_dir / "00_frame.jpeg")
     cv2.imwrite(image_path, np.zeros((960, 1280), dtype=np.uint8))
 
-    robot = _FakeRobot()
+    robot = FakeRobot(pose=SWEEP_ANCHOR_POSE)
     detection = _PlaneConsistentDetection(robot)
 
     gui = MagicMock()
-    gui.waypoints = _FakeWaypoints()
+    gui.waypoints = FakeWaypoints(mapping=SWEEP_WAYPOINTS)
     gui.motion_hub = MotionControlHub()
 
     ctx = MagicMock()
