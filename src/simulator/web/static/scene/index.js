@@ -21,7 +21,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BACKGROUND_COLOR, buildEntities } from "./entities.js";
 import { applyCachedCardTextures } from "./card_texture.js";
 import { cameraBoxQuaternion } from "./camera_box.js";
-import { projectionMatrixFromIntrinsics } from "./camera_math.js";
+import { FAR_PLANE_M, NEAR_PLANE_M, projectionMatrixFromIntrinsics } from "./camera_math.js";
 import { trayLocalPoint } from "./coords.js";
 import { createDistortionPass, isZeroDistortion } from "./distortion.js";
 import { applyLighting, applyWristLight, attachWristLight, createLights } from "./lights.js";
@@ -47,7 +47,7 @@ export function createScene(container, { width, height, interactive }) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(BACKGROUND_COLOR);
 
-  const camera = new THREE.PerspectiveCamera(55, width / height, 0.01, 10);
+  const camera = new THREE.PerspectiveCamera(55, width / height, NEAR_PLANE_M, FAR_PLANE_M);
   camera.position.set(-0.9, 0.9, 0.9); // three 世界系（Y 向上）
   camera.lookAt(-0.4, 0, 0);
 

@@ -173,6 +173,36 @@ def test_load_data_bool_as_number_rejected(tmp_path) -> None:
         store.load_data("A")
 
 
+# 非有限数值改写点：四类数值通道各取一字段（workbench/tray/方块 pose3d/任务卡），
+# 参数化坏值 .nan/.inf/-.inf（load→改→dump 回写，不依赖默认布局的具体数值）
+_NON_FINITE_FIELDS = {
+    "workbench.x": lambda raw, v: raw["workbench"].__setitem__("x", v),
+    "tray.yaw": lambda raw, v: raw["tray"].__setitem__("yaw", v),
+    "blocks[0].pose3d.qw": lambda raw, v: raw["blocks"][0]["pose3d"].__setitem__("qw", v),
+    "cards[1].y": lambda raw, v: raw["cards"][1].__setitem__("y", v),
+}
+
+
+@pytest.mark.parametrize("field", list(_NON_FINITE_FIELDS))
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_load_data_non_finite_number_rejected(tmp_path, field, value) -> None:
+    """非有限数值（YAML `.nan`/`.inf`）通过类型判定 → SimulatorError 带文件路径（#1103）。
+
+    NaN/Inf 若放行会直达引擎刚体位姿且无任何报错（物理爆值保存的毒档静默恢复成坏世界），
+    必须在文件层拦下。
+    """
+    store = LayoutStore(tmp_path)
+    world = default_world(seed=42)
+    store.save(world, "A")
+    layout_path = tmp_path / "A" / "layout.yaml"
+    raw = yaml.safe_load(layout_path.read_text(encoding="utf-8"))
+    _NON_FINITE_FIELDS[field](raw, value)
+    layout_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="必须是有限数值") as exc:
+        store.load_data("A")
+    assert str(layout_path) in str(exc.value)
+
+
 def test_load_data_unknown_key_rejected(tmp_path) -> None:
     """未知顶层键 → SimulatorError 带文件路径。"""
     store = LayoutStore(tmp_path)
