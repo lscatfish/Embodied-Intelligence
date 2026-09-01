@@ -290,6 +290,8 @@ export default {
         if (resp.warning) this.notify(resp.warning, true)
         await this.loadZones()
         await this.loadWaypoints()
+        // 主观察位 taught 随点位落盘翻转（issue #1087）：保存后刷新观测站位，避免分组头部展示陈旧
+        await this.loadStations()
       })
     },
     async onGotoWp(name) {
