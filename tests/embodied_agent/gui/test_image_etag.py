@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from unittest.mock import MagicMock
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -65,3 +66,47 @@ class TestImageETag:
     def test_missing_image_404(self, client):
         c, _ = client
         assert c.get("/api/images/nope.jpeg").status_code == 404
+
+
+class TestImagePathSafety:
+    """/api/images/{filename} 路径归一化与越界拒绝（issue #1064）。
+
+    Windows 下 `\\` 是路径分隔符：`..\\` 可逐级上跳、带盘符的绝对路径可直接重置
+    pathlib 拼接，裸拼接会把「只能看比赛图片」的端点放大为任意文件读取。越界
+    一律 404（与「图片不存在」同语义，不泄露越界事实），合法文件名不受影响。
+    """
+
+    @pytest.fixture
+    def secret(self, client):
+        """image_dir 之外的一个可读文件，作为穿越/注入的受害目标。"""
+        c, image_dir = client
+        victim = image_dir.parent / "secret.txt"
+        victim.write_text("TOP-SECRET-CONTENT", encoding="utf-8")
+        return c, victim
+
+    def test_normal_file_still_accessible(self, client):
+        c, _ = client
+        assert c.get("/api/images/00_test.jpeg").status_code == 200
+
+    def test_percent_encoded_backslash_dotdot_404(self, secret):
+        c, victim = secret
+        resp = c.get("/api/images/..%5C" + victim.name)
+        assert resp.status_code == 404
+        assert "TOP-SECRET-CONTENT" not in resp.text
+
+    def test_raw_backslash_dotdot_404(self, secret):
+        c, victim = secret
+        resp = c.get("/api/images/..\\" + victim.name)
+        assert resp.status_code == 404
+
+    def test_encoded_dots_backslash_dotdot_404(self, secret):
+        c, victim = secret
+        resp = c.get("/api/images/%2e%2e%5C" + victim.name)
+        assert resp.status_code == 404
+
+    def test_absolute_windows_path_injection_404(self, secret):
+        c, victim = secret
+        encoded = quote(str(victim), safe=":")  # C:\... → C:%5C...，模拟盘符绝对路径注入
+        resp = c.get("/api/images/" + encoded)
+        assert resp.status_code == 404
+        assert "TOP-SECRET-CONTENT" not in resp.text

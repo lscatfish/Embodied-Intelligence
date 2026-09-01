@@ -20,6 +20,8 @@ import os
 from collections import deque
 from pathlib import Path
 
+from embodied_agent.gui.path_utils import resolve_within
+
 # 源 -> 文件名前缀。Agent 无前缀（沿用 AgentLogger 现状，不改名）。
 SOURCE_PREFIXES: dict[str, str] = {"agent": "", "speech": "speech_", "eai_box": "eai_box_"}
 
@@ -139,12 +141,7 @@ def _resolve_file(log_dir: str, source: str, file: str | None) -> Path | None:
     """解析要读的文件：指定 file 则校验路径安全；否则取该源最新文件。"""
     d = Path(log_dir)
     if file:
-        p = (d / file).resolve()
-        try:
-            p.relative_to(d.resolve())
-        except ValueError:
-            return None  # 路径越界，拒绝
-        return p
+        return resolve_within(d, file)
     files = _source_files(d, source)
     return files[0] if files else None
 
