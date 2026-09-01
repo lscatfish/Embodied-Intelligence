@@ -916,32 +916,30 @@ def test_panel_view_serializes_render_snapshot() -> None:
 
 
 def test_render_snapshot_not_torn_under_concurrent_ticker() -> None:
-    """并发 ticker 下单帧位姿不撕裂（#923 世界级锁纪律）：后台 200Hz 物理步进与
-    快照读取并发，每份快照的方块位姿是同刻读数（as_view_dict 与快照自洽——
-    锁内组装保证 pose3d 与缓存投影一致，无半更新状态）。"""
-    import threading
+    """并发 ticker 下单帧位姿不撕裂（#923 世界级锁纪律）：后台物理步进与快照读取
+    并发，每份快照的方块位姿是同刻读数（as_view_dict 与快照自洽——锁内组装保证
+    pose3d 与缓存投影一致，无半更新状态）。
+
+    走公开 `world.ticker`（on_step 已由 `SimWorld.__init__` 装配为持续吸附判定），
+    不复刻手搓循环；读窗口取墙钟时长（非固定迭代数）：PhysicsTicker 按 accumulator
+    对齐墙钟，窗口过短会「一次都没步进」的空跑、等于把守卫撤掉（#1142）。"""
+    import time
 
     world = default_world(seed=42)
-    stop = threading.Event()
-
-    def _tick() -> None:
-        while not stop.is_set():
-            world.physics.step(1)
-            world._evaluate_suction()  # noqa: SLF001 — ticker 同款持续语义（步进 + 判定）
-
-    thread = threading.Thread(target=_tick, daemon=True)
-    thread.start()
+    world.ticker.start(hz=200)
     try:
-        for _ in range(20):
+        deadline = time.monotonic() + 0.12
+        while time.monotonic() < deadline:
             snapshot = world.render_snapshot()
             # 快照自洽性：局部系 x/y 与 pose3d 基系读数经同一变换互推（同锁读出，
             # 撕裂（半更新）会导致两套读数不一致）
             for block in snapshot.blocks:
                 bx, by = world.table_to_base(block.x, block.y)
                 assert math.hypot(bx - block.pose3d[0], by - block.pose3d[1]) < 1e-9
+        # 空跑守卫：窗口内物理必须真实推进过（ticker 步进过），否则并发窗口不可达
+        assert world.physics.sim_time > 0.0
     finally:
-        stop.set()
-        thread.join(timeout=5.0)
+        world.ticker.stop()
 
 
 # ---------- 任务卡图片原始字节（#960：唯一读写口 + 同锁冻结 + 序列化不含字节） ----------
