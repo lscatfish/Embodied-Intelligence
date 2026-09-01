@@ -20,6 +20,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BACKGROUND_COLOR, buildEntities } from "./entities.js";
 import { applyCachedCardTextures } from "./card_texture.js";
+import { cameraBoxQuaternion } from "./camera_box.js";
 import { FAR_PLANE_M, NEAR_PLANE_M, projectionMatrixFromIntrinsics } from "./camera_math.js";
 import { trayLocalPoint } from "./coords.js";
 import { createDistortionPass, isZeroDistortion } from "./distortion.js";
@@ -167,12 +168,11 @@ export function applyView(scene, view) {
   suctionTip.scale.set(suction.tip_radius, suction.tip_radius, 1);
   suctionTip.position.copy(mount).addScaledVector(axis, suction.rest_length);
 
-  // 相机盒：安装偏移位置 + 光轴倾角（RPY Z-Y-X 序 yaw=0 → q = qy⊗qx）
+  // 相机盒：安装偏移位置 + 安装姿态（camera_box.js 与 Python rpy_to_quaternion
+  // 的 Z-Y-X 序对齐；rz 为绕法兰安装轴的全角物理安装转角，issue #533）
   const cam = view.toolhead.camera;
   cameraBox.position.set(cam.dx, cam.dy, cam.dz);
-  cameraBox.quaternion
-    .setFromAxisAngle(new THREE.Vector3(0, 1, 0), cam.ry)
-    .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), cam.rx));
+  cameraBox.quaternion.copy(cameraBoxQuaternion(cam.rx, cam.ry, cam.rz));
 }
 
 /**
