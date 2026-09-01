@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from embodied_agent.atomic_io import write_json
 from embodied_agent.runtime_config import RuntimeConfigError, RuntimeConfigItem
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import (  # 内部消费：DEFAULT_WAYPOINTS 键引用；对外不再转发（issue #679，全仓消费方直连 robot_protocol.waypoint_names）
@@ -91,14 +92,14 @@ class WaypointManager:
             for waypoint in data.values():
                 waypoint.setdefault("pinned", False)
             return data
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(DEFAULT_WAYPOINTS, ensure_ascii=False, indent=2), encoding="utf-8")
+        # 缺文件：经配置项同一模板写入（原子写，issue #1030），再深拷贝返回
+        _write_default_waypoints(self._path)
         # 深拷贝：dict() 浅拷贝会让内层点位 dict 与 DEFAULT_WAYPOINTS 共享引用，
         # update_note/set 直接改内层会污染模块级模板（测试间/多实例串数据）
         return {k: dict(v) for k, v in DEFAULT_WAYPOINTS.items()}
 
     def save(self) -> None:
-        self._path.write_text(json.dumps(self._waypoints, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json(self._path, self._waypoints)
 
     def get(self, name: str) -> RobotPose | None:
         wp = self._waypoints.get(name)
@@ -183,11 +184,7 @@ class WaypointManager:
 
 
 def _write_default_waypoints(path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(DEFAULT_WAYPOINTS, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    write_json(path, DEFAULT_WAYPOINTS)
 
 
 def _validate_waypoints(path: Path) -> None:

@@ -78,7 +78,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 
 ### 点位与观测站位 REST 契约
 
-- `GET /api/waypoints`：全部点位字典，响应层标注 `builtin`（前端据此渲染「清除示教」/「删除」），不改存储 schema。`POST /api/waypoints/clear` 请求 `{name}`：内设点位坐标清零回未示教占位（note/pinned 保留），非内设点位 400。`DELETE /api/waypoints/{name}`：被任务二观测站位配置引用的子点位 400，内设点位 400。`POST /api/waypoints/pin` 请求 `{name, pinned}` 置顶；`GET /api/waypoints` 与 `GET /api/zones` 均返回 `pinned` 字段。
+- `GET /api/waypoints`：全部点位字典，响应层标注 `builtin`（前端据此渲染「清除示教」/「删除」），不改存储 schema；**展示顺序锁为「内设位按模板定义序 → 用户自建位随后」，不依赖文件物理键序**（落盘原子写固定 sort_keys，issue #1030）。`POST /api/waypoints/clear` 请求 `{name}`：内设点位坐标清零回未示教占位（note/pinned 保留），非内设点位 400。`DELETE /api/waypoints/{name}`：被任务二观测站位配置引用的子点位 400，内设点位 400。`POST /api/waypoints/pin` 请求 `{name, pinned}` 置顶；`GET /api/waypoints` 与 `GET /api/zones` 均返回 `pinned` 字段。
 - `GET /api/observation-stations` → `{"areas": [{"key", "label", "main": {"waypoint", "note", "taught"}, "sub_stations": [{"name", "note", "taught", "pinned"}]}]}`；`taught` 口径与点位搜索一致（`pose_is_taught`：位姿存在且四元数范数 ≥0.5）；`label`：source→物块区、target→托盘区。
 - `POST /api/observation-stations/sub` 请求 `{area}`（`source`/`target`，否则 400）：自动命名 `{area}_sub_{n}` 建点位，返回 `{"ok", "name", "note"}`。`DELETE /api/observation-stations/sub/{name}`：移除子点位配置及点位，不存在 404，成功 `{"ok": true}`。
 - 前端 `api.js` 对应 `getObservationStations()`/`addSubStation(area)`/`removeSubStation(name)`/`clearWaypoint(name)`；`CalibrationView.vue` 在「拍照区」与「其他点位」之间渲染「任务二观测站位」分组（每区可展开/收起），主观察位仅状态展示，子点位复用前往/示教保存/改名/删除；内设点位与拍照区只显示「清除示教」，子点位名从「其他点位」组排除。拍照区无 per-zone 标定状态列（标定状态只在多高度标定页）；`/api/zones` 的 `needs_calibration` 保留，供颜色标定页筛选用。

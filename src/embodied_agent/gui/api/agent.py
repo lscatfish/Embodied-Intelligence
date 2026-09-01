@@ -12,6 +12,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.config_committer import ConfigApplyError, ConfigPatchError, ConfigPersistError
 from embodied_agent.gui.logs.logger import AgentLogger
 from embodied_agent.gui.server import GuiServer
+from embodied_agent.robot.waypoint import DEFAULT_WAYPOINTS
 
 
 class ConfigUpdateRequest(BaseModel):
@@ -92,8 +93,14 @@ def create_agent_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     @router.get("/waypoints")
     async def get_waypoints():
         all_waypoints = gui.waypoints.list_all()
-        # 响应层标注内设标记（前端据此渲染清除/删除按钮），不改存储 schema
-        return {name: {**wp, "builtin": gui.waypoints.is_builtin(name)} for name, wp in all_waypoints.items()}
+        # 响应层标注内设标记（前端据此渲染清除/删除按钮），不改存储 schema；
+        # 展示顺序锁为「内设位按模板定义序 → 用户自建位随后」，不依赖文件物理键序
+        # （落盘原子写固定 sort_keys，issue #1030）
+        ordered = [
+            *[name for name in DEFAULT_WAYPOINTS if name in all_waypoints],
+            *[name for name in all_waypoints if name not in DEFAULT_WAYPOINTS],
+        ]
+        return {name: {**all_waypoints[name], "builtin": gui.waypoints.is_builtin(name)} for name in ordered}
 
     @router.post("/waypoints/capture")
     async def capture_waypoint(req: WaypointCaptureRequest):
