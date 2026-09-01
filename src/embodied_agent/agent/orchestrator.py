@@ -174,16 +174,7 @@ class AgentOrchestrator:
                 if fuzzy == "stop":
                     await self._handle_stop_locked()
                 elif fuzzy == "reset":
-                    self._log("agent", "reset", "收到复位指令")
-                    task = self._active_task
-                    await self._cancel_current_task()
-                    # 打断播报（issue #340）：与语音复位同语义，清未播队列 + 掐在途
-                    await self.ctx.announcer.cancel()
-                    await self._reset_after_agent_event(task)
-                    self._active_task = None
-                    self._reset_round()
-                    self.state = AgentState.IDLE
-                    self._push_state()
+                    await self._handle_reset_locked(announce=False)
                 else:
                     self._log("agent", "text_ignored", "任务执行中，忽略非停止/复位文字指令")
                 return
@@ -212,19 +203,7 @@ class AgentOrchestrator:
             await self._external_operation_cancel()
             return
         async with self._event_lock:
-            if self._external_operation_busy():
-                raise RuntimeError("放置校正会话正在占用机械臂")
-            self._log("agent", "reset", "收到复位指令")
-            task = self._active_task
-            await self._cancel_current_task()
-            # 打断播报（issue #340）：清未播队列 + 掐在途，"已复位"不得排在预告/失败句之后
-            await self.ctx.announcer.cancel()
-            await self._reset_after_agent_event(task)  # 未连接时自动跳过
-            self._active_task = None
-            self._reset_round()
-            await self.ctx.announcer.announce_and_wait("已复位，可以重新开始")
-            self.state = AgentState.IDLE
-            self._push_state()
+            await self._handle_reset_locked(announce=True)
 
     # ─── 任务生命周期 ───
 
@@ -296,6 +275,25 @@ class AgentOrchestrator:
         await self._reset_after_agent_event(task)  # 未连接时自动跳过
         self._active_task = None
         await self._speak_asset("stopped.wav")
+        self.state = AgentState.IDLE
+        self._push_state()
+
+    async def _handle_reset_locked(self, *, announce: bool) -> None:
+        """复位收尾：取消当前任务 + 机器人复位 + 一轮状态清空（需在 _event_lock 内调用）。
+
+        语音与文字两条复位入口共用（issue #1019）；announce=True 播报"已复位"
+        （仅语音路径，现行为），差异经参数显式表达。
+        """
+        self._log("agent", "reset", "收到复位指令")
+        task = self._active_task
+        await self._cancel_current_task()
+        # 打断播报（issue #340）：清未播队列 + 掐在途，"已复位"不得排在预告/失败句之后
+        await self.ctx.announcer.cancel()
+        await self._reset_after_agent_event(task)  # 未连接时自动跳过
+        self._active_task = None
+        self._reset_round()
+        if announce:
+            await self.ctx.announcer.announce_and_wait("已复位，可以重新开始")
         self.state = AgentState.IDLE
         self._push_state()
 

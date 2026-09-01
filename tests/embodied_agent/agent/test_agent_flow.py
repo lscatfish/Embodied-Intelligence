@@ -596,6 +596,27 @@ class TestOrchestrator:
             assert ctx.speech.cancel_count >= 1
 
     @pytest.mark.asyncio
+    async def test_text_reset_during_execution(self, tmp_path, wait_until):
+        """执行中文字"重置"（issue #1019）：与语音复位同一收尾序列（取消任务 +
+        打断播报 + 机器人复位 + 一轮状态清空），差异仅不播报（现行为锁定）。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
+        orch = AgentOrchestrator(ctx)
+        orch.mark_task_done("task1")
+        ctx.workspace.record_placement("红", "黄", (0.0, 0.0), confirmed=True)
+        async with drive_orchestrator(orch):
+            await ctx.speech.emit_wakeup()
+            await ctx.speech.emit_asr("开始装配")
+            await wait_until(lambda: len(robot.commands) >= 1)
+
+            await orch.handle_text_command("重置")
+            assert orch.state == AgentState.IDLE
+            assert not orch.completed_tasks  # 一轮完成标记清空
+            assert not ctx.workspace.is_tray_occupied("黄")  # 放置状态清空
+            assert ctx.speech.cancel_count >= 1  # 打断播报与语音复位同语义
+            assert not any("已复位" in s for s in ctx.speech.spoken)  # 文字复位不播报
+
+    @pytest.mark.asyncio
     async def test_task_exception_speaks_error_and_recovers(self, tmp_path):
         """任务异常路径（issue #206）：出错语音反馈 + 机器人复位 + 回 IDLE。"""
         ctx, vm, robot = make_ctx(tmp_path, intent="task1")

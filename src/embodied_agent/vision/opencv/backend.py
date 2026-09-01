@@ -22,6 +22,7 @@ from embodied_agent.camera.store import (
     StoredCameraModel,
     effective_camera_model,
 )
+from embodied_agent.vision.image_selector import latest_capture_image
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
@@ -381,18 +382,15 @@ class OpenCVDetectBackend:
         return self._detection.detect_multi(image, colors, waypoint)
 
     def _latest_image(self) -> str:
-        """取最新 00_*.jpeg / 00_*.jpg（按文件名倒序 = 时间戳倒序），与 VmClient 选择器一致。"""
-        from pathlib import Path
+        """取最新 00_*.jpeg / 00_*.jpg（按文件名倒序 = 时间戳倒序）。
 
-        img_dir = Path(self._image_dir)
-        files = sorted(
-            [*img_dir.glob("00_*.jpeg"), *img_dir.glob("00_*.jpg")],
-            key=lambda f: f.name,
-            reverse=True,
-        )
-        if not files:
+        无图抛 FileNotFoundError（终止语义：检测前无图 = 检测无从进行，该抛就抛），
+        选择器本体为 vision.image_selector 唯一实现。
+        """
+        latest = latest_capture_image(self._image_dir)
+        if latest is None:
             raise FileNotFoundError(f"图像目录为空: {self._image_dir}")
-        return str(files[0])
+        return str(latest)
 
 
 def validate_observation_pose(model: GlobalCameraModel, capture_pose: RobotPose) -> None:

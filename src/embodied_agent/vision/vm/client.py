@@ -13,6 +13,7 @@ from pathlib import Path
 
 from embodied_agent.logging_utils import logged
 from embodied_agent.net.tcp_line_client import TcpLineClient
+from embodied_agent.vision.image_selector import latest_capture_image
 from embodied_agent.vision.models import DetectResult
 from embodied_agent.vision.vm.protocol import VmProtocol, VmProtocolV2
 from robot_protocol.colors import to_en
@@ -123,12 +124,10 @@ class VmClient(TcpLineClient):
         return self._latest_image()
 
     def _latest_image(self) -> str:
-        """读取图片目录中最新的 00_*.jpeg / 00_*.jpg 文件（按文件名倒序 = 时间戳倒序）。"""
-        if not self._image_dir.exists():
-            return ""
-        images = sorted(
-            [*self._image_dir.glob("00_*.jpeg"), *self._image_dir.glob("00_*.jpg")],
-            key=lambda p: p.name,
-            reverse=True,
-        )
-        return str(images[0]) if images else ""
+        """读取图片目录中最新的 00_*.jpeg / 00_*.jpg 文件（按文件名倒序 = 时间戳倒序）。
+
+        无图返回 ""（轮询中间态：capture_task_card 等待新图期间目录尚无
+        新图属正常，非错误），选择器本体为 vision.image_selector 唯一实现。
+        """
+        latest = latest_capture_image(self._image_dir)
+        return str(latest) if latest is not None else ""

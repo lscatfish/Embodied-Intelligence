@@ -38,7 +38,7 @@ uv run pytest --testmon
 git config core.hooksPath .githooks
 ```
 
-> **⚠️ CI 临时关闭时的本地兜底**：CI 不可用（如临时关闭）时，提交前必须在本地跑通 CI 等效流程——`uv run ruff check src/ tests/`、`uv run ruff format --check src/ tests/` 与受影响测试（`uv run pytest --testmon`，无基线则先全量建基线），通过后再提交；纯文档（`*.md`）变更 CI 本就跳过，ruff 全绿即可。
+> **⚠️ CI 临时关闭时的本地兜底**：CI 不可用（如临时关闭）时，提交前必须在本地跑通 CI 等效流程——请按照 `.github\workflows\ci.yml` 中的流程在本地跑
 
 ## 架构
 
