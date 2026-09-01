@@ -14,9 +14,11 @@ node 内置 test runner（无需 npm），仓库根运行 `node --test "tests/si
 - `panel_logic.test.mjs` — panel_logic.js 拖拽会话核心（issue #487 + #441/#443 回归）：抓取偏移 = 对象中心 − 按下点（中心不吸附鼠标、多次 move 不累计漂移、z 全程不置 0）、submitLocal 工作台 yaw 刚体变换（与 SimWorld.base_to_table 一致）、shouldApplyPoll 轮询冻结/epoch 作废、骑板判定（镜像后端 TRAY_RIDE_Z_TOL=5e-3、gripped 不算骑板）。
 - `panel_mount.test.mjs` — panel_logic.js 工具头调参纯逻辑（issue #469）：MOUNT_GROUPS camera 六参 + suction 四参（与 simulator.yaml/ADR 0018 同构，camera.rz 全角度合法 ±π #533）、mountRequest 平铺 values → 两节请求体、flattenMountResponse 回显铺平。
 - `panel_ux.test.mjs` — panel_logic.js 点选/钳制/吸盘纯逻辑（issue #503/#508）：clampToFence/dragHalfSize/clampDragPreview 前端钳制镜像（与服务端 SimWorld.clamp_point_to_fence 同语义，yaw≠0 经局部系换算）、selectionActions 按钮可用性矩阵、rotateYawRequest 载荷、shouldRunSuctionPump 泵态唯一真源。
+- `post.test.mjs` — scene/post/（finish.js + tone_map.js）中间缓冲类型契约（#1110）：finishTarget 默认 UnsignedByteType+MSAA 4×（光栅场景目标档，raster 末档不保证浮点扩展）、PT 链传 HalfFloatType（降噪线性 HDR 不被定点钳 [0,1]）、缓存键含 type（同尺寸不同类型重建）、toneTarget 恒 HalfFloatType；需 vendor 在场（skip 守卫）。
 - `scene_math.test.mjs` — scene/camera_math.js 相机矩阵数学（issue #752）：投影矩阵按 fx/fy/cx/cy/近远面组装（针孔公式，JS 不含内参推导）、近远面 NDC z 映射（OpenGL 深度约定）、视锥体边由内参反推、主点方向投图像中心；Python 侧对防线为 render/webgl/test_protocol.py。
+- `surface_texture.test.mjs` — scene/surface_texture.js 表面纹理缓存（#956/#1112）：R8 → RGBA(v,v,v,255) 展开（值复制进 G 通道——roughnessMap 两引擎采样 .g，RedFormat 的 G 恒 0 会致粗糙度归零成镜面；与 OptiX create_texture_resource 打包同构）、RGB8 → RGBA 通道序/alpha/行序预翻转回归锁、同 id 幂等/换指纹替换并 dispose、refs 缓存缺失/指纹不匹配/未知编码/长度不匹配抛错；THREE 经依赖注入 fake。
 - `textures.test.mjs` — scene/textures/ 纯逻辑（拟真渲染）：prng.js（mulberry32 同种子确定性、hash2i 坐标无关确定性、valueNoise/fbm 值域）与 tray_print.js 版式数学 trayRingLayout（槽位局部坐标与 applyView 槽色块同一变换、环矩形清单）；canvas 栅格化外观由人眼把关（#743 口径）。
-- `three_vendor_loader.mjs` — node ESM resolve 钩子：把 scene/lights.js 的裸导入 "three" 映射到 vendor 相对路径（浏览器侧同一映射由 index.html importmap 完成）；lights/card_texture 测试注册后动态 import；不判 vendor 存在性（skip 守卫在各测试文件自带）。
+- `three_vendor_loader.mjs` — node ESM resolve 钩子：把 scene 模块的裸导入 "three" 映射到 vendor 相对路径（浏览器侧同一映射由 index.html importmap 完成）；lights/card_texture/post 测试注册后动态 import；不判 vendor 存在性（skip 守卫在各测试文件自带）。
 - `tone_map.test.mjs` — scene/post/tone_map_math.js neutralToneMap 固定向量基准（#908/#923，three r170 NeutralToneMapping 同公式）：暗部直通/黑恒等/强光压缩去饱和/纯白 shoulder 曲线/固定输入输出向量组——改公式必须 GLSL 两处同改并更新本测试；OptiX/CUDA 镜像对拍基准；测试只锁向量不复刻公式。
 
 ---
