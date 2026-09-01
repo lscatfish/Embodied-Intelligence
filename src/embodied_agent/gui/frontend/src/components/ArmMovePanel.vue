@@ -332,9 +332,6 @@ export default {
         this.show(true, this.$t('motionControl.deactivated'))
       } catch (e) { this.show(false, String(e)) }
     },
-    async poll() {
-      return this.poller?.refresh()
-    },
     async loadWaypoints() {
       try {
         const res = await api.getWaypoints()

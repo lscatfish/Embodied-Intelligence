@@ -78,6 +78,7 @@ import { api } from '../api.js'
 import ArmMovePanel from '../components/ArmMovePanel.vue'
 import CalibrationStepBar from '../components/CalibrationStepBar.vue'
 import CalibrationStepCard from '../components/CalibrationStepCard.vue'
+import { SerialPoller } from '../serial_poller.js'
 
 export default {
   name: 'ToolCalibView',
@@ -87,7 +88,7 @@ export default {
       status: { stage: 'idle', sequence: [], current: null },
       busy: false,
       error: '',
-      polling: false,
+      poller: null,
     }
   },
   computed: {
@@ -107,11 +108,15 @@ export default {
       return v ? Math.hypot(v[0], v[1]).toFixed(2) : '0.00'
     },
   },
+  watch: {
+    // tip 会话轮询跟随 stage 启停（issue #1079 统一 SerialPoller，照 verticality 惯例）：
+    // 进入 tip 启动，离开（完成/取消）停止并中止在途请求
+    stage() { this.syncPolling() },
+  },
   async mounted() {
     await this.refresh()
-    if (this.stage === 'tip') void this.pollSession()
   },
-  beforeUnmount() { this.polling = false },
+  beforeUnmount() { this.poller?.stop() },
   methods: {
     num(value) { return Number(value || 0).toFixed(2) },
     async run(action) {
@@ -122,19 +127,25 @@ export default {
     async start() {
       if (!window.confirm(this.$t('toolCalib.startConfirm'))) return
       await this.run(async () => { this.status = await api.toolStart() })
-      if (this.stage === 'tip') void this.pollSession()
     },
     // 点动经会话运动面板（ArmMovePanel module="tool"）下发，视图不持有 jog 响应——
-    // 会话字段靠本轮询刷新（照 verticality 惯例）
-    async pollSession() {
-      this.polling = true
-      while (this.polling) {
-        await new Promise(resolve => window.setTimeout(resolve, 500))
-        if (!this.polling) break
-        try {
-          this.status = await api.toolStatus()
-          if (this.stage !== 'tip') this.polling = false
-        } catch { /* 瞬时失败下一轮重试；主操作错误由各 action 展示 */ }
+    // 会话字段靠轮询刷新（单飞/页面隐藏暂停/失败退避）
+    syncPolling() {
+      const active = this.stage === 'tip'
+      if (active === !!this.poller) return
+      if (active) {
+        this.poller = new SerialPoller(
+          (signal) => api.toolStatus({ signal }),
+          {
+            intervalMs: 500,
+            onResult: (status) => { this.status = status; this.error = '' },
+            onError: (error) => { this.error = String(error.message || error) },
+          },
+        )
+        this.poller.start()
+      } else {
+        this.poller.stop()
+        this.poller = null
       }
     },
     async tipPrepare(side) {

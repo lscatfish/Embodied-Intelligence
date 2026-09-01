@@ -58,8 +58,10 @@ def tail_file(path: Path | None, limit: int = 800) -> str:
         return ""
 
 
+REPO_ROOT = Path(__file__).resolve().parents[4]
+
 # bridge_dist 在 PC 上的位置：项目根/deploy/linux/bridge_dist
-LOCAL_DIST = Path(__file__).resolve().parents[4] / "deploy" / "linux" / "bridge_dist"
+LOCAL_DIST = REPO_ROOT / "deploy" / "linux" / "bridge_dist"
 
 SERVICE_NAME = "eai-bridge.service"
 # 对端互斥服务（盒子端推理包）：两语音服务抢同一麦克风/喇叭，绝不允许同时运行（issue #237）
@@ -137,7 +139,9 @@ def ensure_pc_proxy(port: int = PC_PROXY_PORT) -> tuple[subprocess.Popen | None,
         )
 
     cmd = [uv, "run", "--with", "proxy.py", "proxy", "--hostname", "0.0.0.0", "--port", str(port)]
-    log_path = Path("data/logs") / f"proxy_console_{datetime.now():%Y%m%d_%H%M%S}.log"
+    # 取证文件用 console_ 前缀 + REPO_ROOT 绝对路径：避开 log_reader 的 agent 源
+    # glob（issue #124 排除约定，proxy_console_* 旧名会混入 agent 日志流，issue #1069）
+    log_path = REPO_ROOT / "data" / "logs" / f"console_proxy_{datetime.now():%Y%m%d_%H%M%S}.log"
     try:
         proc = spawn_with_file_log(cmd, log_path)
     except Exception as exc:  # noqa: BLE001

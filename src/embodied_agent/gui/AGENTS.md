@@ -32,7 +32,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 - `GET /api/service_status` 与预检返回 `[{name, ok, msg}]`。`health.snapshot` 只做变化推送；手动预检（decisive）与看门狗轮不共享同一探活轮，预检不拿防抖结果。
 - 状态面板公开接口面：`service_status_items()` 只读快照（monitor 单一事实源，未接线时全离线兜底）；`run_precheck()` 手动预检；`probe_services_once()` 单轮防抖探活；`record_eai_box_heartbeat(seen_at)` 被动心跳 seam（LogIngestServer 每条推送调用）；`set_health_probes(...)` 探活覆写 seam（组合根不调用）；构造参数 `emit=None` 可注入推送出口供测试/嵌入（`TaskImagePresentationService` 同源接线）。
 - 前端周期请求统一 `frontend/src/serial_poller.js` 的 `SerialPoller`：单飞（上一轮完成后才排下一轮），页面隐藏时暂停并中止在途请求、恢复可见立即刷新，`stop()` 经 `AbortController` 取消在途请求并以代次隔离旧响应；失败按 `retryIntervalMs` 调度（缺省为 `intervalMs` 两倍）。
-- 轮询参数：机械臂位姿 250ms（`ArmMovePanel.vue`）、服务状态 5s（`ServiceStatusBar.vue`）、放置补偿状态/预检 2s（`PlacementCompensationView.vue`）。机械臂实时位姿是遥测，不作健康探活证据。
+- 轮询参数：机械臂位姿 250ms（`ArmMovePanel.vue`）、服务状态 5s（`ServiceStatusBar.vue`）、放置补偿状态/预检 2s（`PlacementCompensationView.vue`）、会话状态 500ms 随 stage 启停（`PlacementCorrectionView.vue` automatic 期轮全量/manual 期轮 `/session`、`VerticalityView.vue` jogging、`ToolCalibView.vue` tip，issue #1079）。机械臂实时位姿是遥测，不作健康探活证据。
 
 ### 首页当前任务图片流
 

@@ -47,11 +47,29 @@
   "textCommand": {
     "title": "Text Command (Voice Fallback)",
     "placeholder": "Enter command...",
-    "send": "Send"
+    "send": "Send",
+    "sendFailed": "Text command failed: {msg}"
   },
   "imagePreview": {
-    "title": "Image Preview",
-    "empty": "No images",
+    "waitingForCapture": "Waiting for capture",
+    "imageUnavailable": "Image unavailable",
+    "historyTitle": "Task images",
+    "backToLatest": "Back to latest",
+    "newPhotos": "{count} new photo(s)",
+    "noOverlay": "Detection overlay not available",
+    "detectionCount": "{count} box(es)",
+    "status": {
+      "raw_only": "Original",
+      "detecting": "Detecting",
+      "detected": "Detected",
+      "no_detections": "No detections",
+      "detection_failed": "Detection failed"
+    },
+    "selection": {
+      "selected": "Selected",
+      "candidate": "Candidate",
+      "excluded": "Excluded"
+    },
     "detectionTarget": "target",
     "activity": {
       "title": "Current activity",
@@ -114,6 +132,8 @@
     "title": "Configuration",
     "save": "Save",
     "restartRequired": "Saved and hot-applied. These require a restart: ",
+    "saveFailed": "Config save failed: {msg}",
+    "loadFailed": "Config load failed: {msg}",
     "groups": {
       "网络": "Network",
       "AI 大模型": "AI Model",
@@ -170,7 +190,8 @@
   "precheckPanel": {
     "title": "Precheck",
     "run": "Run Again",
-    "empty": "Click \"Run Again\" to start precheck"
+    "empty": "Click \"Run Again\" to start precheck",
+    "runFailed": "Precheck failed: {msg}"
   },
   "debugView": {
     "arm": {
@@ -272,7 +293,11 @@
     "enabled": "Enabled",
     "appliedRoute": "Applied inference",
     "routeConnected": "Connected to Agent",
-    "routeMismatch": "Not connected to Agent"
+    "routeMismatch": "Not connected to Agent",
+    "testReqFailed": "Test request failed: ",
+    "startReqFailed": "Start request failed: ",
+    "stopReqFailed": "Stop request failed: ",
+    "statusReqFailed": "Status request failed: "
   },
   "eaiBoxEnvPanel": {
     "title": "EAI_BOX Configuration",
