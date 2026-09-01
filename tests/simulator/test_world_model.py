@@ -527,6 +527,41 @@ def test_randomize_layout_blocks_rest_non_overlapping() -> None:
     assert all(abs(b.z) <= 1e-3 for b in world.blocks)
 
 
+def test_randomize_layout_tray_in_scatter_area_blocks_stay_on_table() -> None:
+    """托盘拖入散摆区时 randomize_layout 不穿板/叠板（issue #1093）：散摆排除托盘板
+    占用区域——全部方块静置台面（z≈0）、两两不重叠、且 footprint 不与托盘板相交，
+    不会因初始穿透被引擎推上板面/弹出。托盘位姿本身不被 randomize 改动。
+    """
+    world = default_world(seed=1)
+    # 托盘拖到散摆区中央（面板 /api/tray/move 合法可达）：板覆盖散摆区大部分面积
+    world.set_tray_pose(-0.1, 0.0, 0.0)
+    world.randomize_layout(42)
+    # 全部静置台面（穿板/叠板/被弹出的方块 z 不会 ≈0）
+    assert all(abs(b.z) <= 1e-3 for b in world.blocks)
+    # 两两中心距 ≥ 边长（沿用既有不重叠断言）
+    positions = [(b["x"], b["y"]) for b in world.snapshot()["blocks"]]
+    for i, (x, y) in enumerate(positions):
+        for px, py in positions[i + 1 :]:
+            assert math.hypot(x - px, y - py) >= BLOCK_EDGE - 1e-9
+    # footprint 四角均不在托盘板矩形内（散摆必须绕板；几何判据从公开实体直接计算）
+    tray = world.tray
+    c, s = math.cos(tray.yaw), math.sin(tray.yaw)
+    for b in world.blocks:
+        bc, bs = math.cos(b.yaw) * b.edge / 2.0, math.sin(b.yaw) * b.edge / 2.0
+        for cx, cy in (
+            (b.x + bc + bs, b.y + bs - bc),
+            (b.x + bc - bs, b.y + bs + bc),
+            (b.x - bc + bs, b.y - bs - bc),
+            (b.x - bc - bs, b.y - bs + bc),
+        ):
+            dx, dy = cx - tray.x, cy - tray.y
+            assert not (abs(c * dx + s * dy) <= tray.plate.half_x and abs(-s * dx + c * dy) <= tray.plate.half_y), (
+                f"{b.color} footprint 与托盘板相交"
+            )
+    # 托盘位姿保持裁判拖入的位置（randomize 不重摆托盘）
+    assert (world.tray.x, world.tray.y, world.tray.yaw) == pytest.approx((-0.1, 0.0, 0.0))
+
+
 # ---------- 引擎 3D 位姿与快照协议（issue #444 票 03） ----------
 
 

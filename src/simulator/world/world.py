@@ -1103,8 +1103,11 @@ class SimWorld:
         不污染全局随机源，也不消费世界级微扰流。
 
         3D 不重叠（ADR 0019）：方块先在台面区域做 XY 拒绝采样（中心距 ≥
-        SCATTER_MIN_DISTANCE，即不重叠），底高 0 静置，再整体镜像到引擎并沉降
-        RANDOMIZE_SETTLE_STEPS 步到 3D 静止态——任何初始穿透由引擎消解。
+        SCATTER_MIN_DISTANCE 且与托盘板 footprint 不相交，issue #1093——托盘可被
+        裁判拖入散摆区，若方块生成在板下会穿板，沉降把轻块推上板面/弹出，破坏
+        「全部静置台面」布局；几何判定复用 `_rest_z_for_block`，不复制代码），底高
+        0 静置，再整体镜像到引擎并沉降 RANDOMIZE_SETTLE_STEPS 步到 3D 静止态——
+        采样已排除任何初始穿透，沉降只消解引擎浮点/软接触噪声。
         """
         with self._state_lock:
             rng = random.Random(seed)
@@ -1129,12 +1132,20 @@ class SimWorld:
                 for _ in range(SCATTER_MAX_TRIES):
                     x = rng.uniform(SCATTER_X_MIN, SCATTER_X_MAX)
                     y = rng.uniform(SCATTER_Y_MIN, SCATTER_Y_MAX)
-                    if all(math.hypot(x - px, y - py) >= SCATTER_MIN_DISTANCE for px, py in placed):
-                        break
+                    if not all(math.hypot(x - px, y - py) >= SCATTER_MIN_DISTANCE for px, py in placed):
+                        continue
+                    yaw = rng.uniform(-math.pi, math.pi)
+                    # 与托盘板 footprint 不相交（issue #1093）：复用 `_rest_z_for_block`
+                    # 相交判定——返回板面高度即方块压住/穿入板矩形，重采样绕板散摆；
+                    # 托盘被裁判拖入散摆区时方块绕板摆放，空间不足（SCATTER_MAX_TRIES
+                    # 耗尽）复用下方统一报错，不静默生成穿模布局。
+                    if self._rest_z_for_block(x, y, yaw, block.edge / 2.0) != 0.0:
+                        continue
+                    break
                 else:
                     raise SimulatorError("方块散摆空间不足，无法在约束内完成不重叠摆放")
                 block.x, block.y = x, y
-                block.yaw = rng.uniform(-math.pi, math.pi)
+                block.yaw = yaw
                 block.state = BlockState.ON_TABLE
                 block.z = 0.0
                 placed.append((x, y))
