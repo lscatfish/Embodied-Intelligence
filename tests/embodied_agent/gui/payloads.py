@@ -24,6 +24,7 @@ from embodied_agent.gui.api.agent import (
     TextCommandRequest,
     WaypointClearRequest,
     WaypointCreateRequest,
+    WaypointGotoRequest,
     WaypointPinRequest,
 )
 from embodied_agent.gui.api.calibration import CalibDetectRequest
@@ -70,6 +71,11 @@ def waypoint_pin(name: str, pinned: bool, **overrides: object) -> dict:
 def waypoint_clear(name: str, **overrides: object) -> dict:
     """POST /api/waypoints/clear 请求体。"""
     return {**WaypointClearRequest(name=name).model_dump(), **overrides}
+
+
+def waypoint_goto(name: str, **overrides: object) -> dict:
+    """POST /api/waypoints/goto 请求体。"""
+    return {**WaypointGotoRequest(name=name).model_dump(), **overrides}
 
 
 def text_command(text: str, **overrides: object) -> dict:

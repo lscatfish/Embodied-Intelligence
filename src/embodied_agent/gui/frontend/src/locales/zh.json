@@ -508,6 +508,7 @@
     "ownedBadge": "已激活",
     "idleBadge": "未激活",
     "occupiedBy": "运动被 {module} 占用",
+    "notActivatedHint": "运动控制未激活：请先在上方机械臂面板点「激活本页控制」",
     "activate": "激活本页控制",
     "forceTakeover": "强制接管",
     "deactivate": "释放控制",

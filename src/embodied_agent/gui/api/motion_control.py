@@ -60,6 +60,7 @@ from embodied_agent.robot.motion_hub import (
     MOTION_JOG_READY_MODULES,
     MOTION_MODULE_IDS,
     MotionBusyError,
+    MotionControlHub,
 )
 
 # 强制接管仅对 debug 模块开放（issue #667 拍板"防误抢会话"的服务端兜底；
@@ -105,6 +106,24 @@ class MotionJogRequest(BaseModel):
 
 def _busy_detail(exc: MotionBusyError) -> dict:
     return {"active": exc.active_id, "message": str(exc)}
+
+
+def require_motion_module(hub: MotionControlHub, module_id: str = "debug"):
+    """构造运动闸 FastAPI 依赖（issue #1062）：操作员快捷移动端点复用。
+
+    `/api/waypoints/goto` 与 `/api/zones/goto` 等 debug 语义的移动端点挂本依赖，
+    未激活/被他人占用（含 Agent 任务、各标定会话）一律 409，detail 形态与统一
+    端点一致（`{"active", "message"}`，与 /api/debug/arm/* 写端点同范式）。
+    """
+
+    async def _require_module():
+        try:
+            hub.require(module_id)
+        except MotionBusyError as exc:
+            raise HTTPException(status_code=409, detail=_busy_detail(exc)) from exc
+        yield
+
+    return _require_module
 
 
 def _dispatch_session_jog(module: str, service, req: MotionJogRequest):
@@ -261,4 +280,5 @@ __all__ = [
     "MotionJogRequest",
     "MotionModuleRequest",
     "create_motion_control_router",
+    "require_motion_module",
 ]

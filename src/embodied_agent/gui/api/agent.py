@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.config import AppConfig
 from embodied_agent.config_committer import ConfigApplyError, ConfigPatchError, ConfigPersistError
+from embodied_agent.gui.api.motion_control import require_motion_module
 from embodied_agent.gui.logs.logger import AgentLogger
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.robot.waypoint import DEFAULT_WAYPOINTS
@@ -73,6 +74,9 @@ def _spawn_background(coro, logger: AgentLogger) -> None:
 def create_agent_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     """创建 Agent 控制、配置和点位路由。"""
     router = APIRouter()
+    # 点位前往是 debug 语义的快捷移动：挂统一运动控制闸（issue #1062），与
+    # Agent 任务/标定会话互斥——未激活/被他人占用 409（detail={"active","message"}）
+    _debug_gate = [Depends(require_motion_module(gui.motion_hub))]
 
     @router.get("/config")
     async def get_config():
@@ -115,7 +119,7 @@ def create_agent_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         gui.waypoints.create(req.name, req.note)
         return {"ok": True}
 
-    @router.post("/waypoints/goto")
+    @router.post("/waypoints/goto", dependencies=_debug_gate)
     async def goto_waypoint(req: WaypointGotoRequest):
         if not gui.agent_running:
             raise HTTPException(status_code=503, detail="Agent 未启动")

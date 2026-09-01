@@ -508,6 +508,7 @@
     "ownedBadge": "Active",
     "idleBadge": "Inactive",
     "occupiedBy": "Motion occupied by {module}",
+    "notActivatedHint": "Motion control not activated: click \"Activate this page\" in the arm panel above first",
     "activate": "Activate this page",
     "forceTakeover": "Force takeover",
     "deactivate": "Release control",

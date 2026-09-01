@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.calibration.homography.grid_shapes import DEFAULT_SHAPE, resolve_shape
@@ -19,6 +19,7 @@ from embodied_agent.calibration.homography.reachability import (
 )
 from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
+from embodied_agent.gui.api.motion_control import require_motion_module
 from embodied_agent.gui.server import GuiServer
 from robot_protocol.waypoint_names import SCENE_OBS, SOURCE_AREA_OBS, TARGET_AREA_OBS, TASK_CARD_OBS
 
@@ -75,6 +76,9 @@ async def sweep_base_warning(config: AppConfig, store: CameraModelStore, pose, l
 def create_zone_router(gui: GuiServer, config: AppConfig, *, camera_model_store: CameraModelStore) -> APIRouter:
     """创建拍照区查询、示教和移动路由。"""
     router = APIRouter()
+    # 拍照区前往是 debug 语义的快捷移动：挂统一运动控制闸（issue #1062），与
+    # Agent 任务/标定会话互斥——未激活/被他人占用 409（detail={"active","message"}）
+    _debug_gate = [Depends(require_motion_module(gui.motion_hub))]
 
     @router.get("/zones")
     async def list_zones():
@@ -106,7 +110,7 @@ def create_zone_router(gui: GuiServer, config: AppConfig, *, camera_model_store:
         )
         return {"ok": True, "pose": {"x": pose.x, "y": pose.y, "z": pose.z}, "warning": warning}
 
-    @router.post("/zones/goto")
+    @router.post("/zones/goto", dependencies=_debug_gate)
     async def goto_zone(req: ZoneGotoRequest):
         if not gui.agent_running:
             raise HTTPException(status_code=503, detail="Agent 未启动")

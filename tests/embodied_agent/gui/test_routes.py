@@ -27,6 +27,7 @@ from payloads import (  # noqa: E402
     text_command,
     waypoint_clear,
     waypoint_create,
+    waypoint_goto,
     waypoint_pin,
     zone_goto,
 )
@@ -199,6 +200,59 @@ class TestWaypointCRUD:
         resp = client.post("/api/waypoints/clear", json=waypoint_clear("user_wp"))
         assert resp.status_code == 400
         assert "不是内设点位" in resp.json()["detail"]
+
+
+class TestWaypointGoto:
+    """POST /api/waypoints/goto：操作员快捷前往，经统一运动控制闸 hub.require("debug")（issue #1062）。"""
+
+    def _manual_mock(self, gui):
+        """注入 orchestrator 替身并返回 manual mock（断言 move_joint 是否被下发）。"""
+        orchestrator = MagicMock()
+        manual = MagicMock()
+        manual.move_joint = AsyncMock(return_value=True)
+        orchestrator.ctx.motion.manual = AsyncMock(return_value=manual)
+        gui.set_orchestrator(orchestrator)
+        return manual
+
+    def test_goto_waypoint_moves_after_debug_activation(self, client, gui):
+        from embodied_agent.robot.waypoint import RobotPose
+
+        manual = self._manual_mock(gui)
+        gui.waypoints.set(HOME, RobotPose(x=0.3, y=0.2, z=0.15, qw=1, qx=0, qy=0, qz=0))
+        gui.motion_hub.activate("debug")
+
+        resp = client.post("/api/waypoints/goto", json=waypoint_goto(HOME))
+
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+        manual.move_joint.assert_awaited_once()
+
+    def test_goto_waypoint_not_found(self, client, gui):
+        self._manual_mock(gui)
+        gui.motion_hub.activate("debug")
+        resp = client.post("/api/waypoints/goto", json=waypoint_goto("ghost_wp"))
+        assert resp.status_code == 404
+
+    def test_goto_waypoint_without_activation_409(self, client, gui):
+        """hub 空闲（无任何模块激活）时快捷前往被拒：须先激活调试权。"""
+        manual = self._manual_mock(gui)
+
+        resp = client.post("/api/waypoints/goto", json=waypoint_goto(HOME))
+
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["active"] is None
+        manual.move_joint.assert_not_awaited()
+
+    def test_goto_waypoint_rejected_while_agent_holds_hub(self, client, gui):
+        """任务运动在途（hub=agent，orchestrator._start_task 激活）时手动 goto 被拒（issue #1062 危害链回归）。"""
+        manual = self._manual_mock(gui)
+        gui.motion_hub.activate("agent")
+
+        resp = client.post("/api/waypoints/goto", json=waypoint_goto(HOME))
+
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["active"] == "agent"
+        manual.move_joint.assert_not_awaited()
 
 
 class TestObservationStations:
@@ -534,16 +588,49 @@ class TestZones:
         orchestrator.ctx.motion.manual = AsyncMock(return_value=manual)
         gui.set_orchestrator(orchestrator)
         gui.waypoints.set(TARGET_AREA_OBS, RobotPose(x=0.4, y=0.2, z=0.15, qw=1, qx=0, qy=0, qz=0))
+        # goto 走统一运动控制闸（issue #1062）：拍照区前往是 debug 语义操作，先激活
+        gui.motion_hub.activate("debug")
 
         resp = client.post("/api/zones/goto", json=zone_goto(TARGET_AREA_OBS))
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
+        manual.move_joint.assert_awaited_once()
 
     def test_goto_zone_not_found(self, client, gui):
         orchestrator = MagicMock()
         gui.set_orchestrator(orchestrator)
+        gui.motion_hub.activate("debug")
         resp = client.post("/api/zones/goto", json=zone_goto("nonexistent_obs"))
         assert resp.status_code == 404
+
+    def test_goto_zone_without_activation_409(self, client, gui):
+        """hub 空闲（无任何模块激活）时拍照区前往被拒：须先激活调试权。"""
+        orchestrator = MagicMock()
+        manual = MagicMock()
+        manual.move_joint = AsyncMock(return_value=True)
+        orchestrator.ctx.motion.manual = AsyncMock(return_value=manual)
+        gui.set_orchestrator(orchestrator)
+
+        resp = client.post("/api/zones/goto", json=zone_goto(TARGET_AREA_OBS))
+
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["active"] is None
+        manual.move_joint.assert_not_awaited()
+
+    def test_goto_zone_rejected_while_agent_holds_hub(self, client, gui):
+        """任务运动在途（hub=agent）时手动 goto 被拒（issue #1062 危害链回归）。"""
+        orchestrator = MagicMock()
+        manual = MagicMock()
+        manual.move_joint = AsyncMock(return_value=True)
+        orchestrator.ctx.motion.manual = AsyncMock(return_value=manual)
+        gui.set_orchestrator(orchestrator)
+        gui.motion_hub.activate("agent")
+
+        resp = client.post("/api/zones/goto", json=zone_goto(TARGET_AREA_OBS))
+
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["active"] == "agent"
+        manual.move_joint.assert_not_awaited()
 
 
 class TestSpeechEndpoints:

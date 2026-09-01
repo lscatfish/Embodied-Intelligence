@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
   motionActivate: vi.fn(),
   motionDeactivate: vi.fn(),
   motionJog: vi.fn(),
+  gotoWaypoint: vi.fn(),
   getWaypoints: vi.fn(),
   debugArmGetLimits: vi.fn(),
 }))
@@ -142,6 +143,36 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4，4c 终态�
 
     expect(api.motionJog).toHaveBeenCalledWith('debug', 'x', 1, wrapper.vm.posStep, wrapper.vm.rotStep)
     expect(api.motionJog).toHaveBeenCalledTimes(1)
+  })
+
+  it('点位前往被统一运动控制闸拒（409）：按 detail.active 渲染本地化占用/未激活提示（issue #1062）', async () => {
+    // 会话模块持 hub 期间（前端门控失效或租约过期的竞态）：占用文案带激活者 ID
+    api.gotoWaypoint.mockRejectedValue(Object.assign(new Error('occupied'), {
+      status: 409,
+      detail: { active: 'agent', message: '机械臂正被 agent 占用' },
+    }))
+    const wrapper = mountPanel({ module: 'debug' })
+    await flushPromises()
+    emitPoll('debug')
+    await flushPromises()
+
+    wrapper.vm.wpName = 'home'
+    await wrapper.vm.goto()
+    await flushPromises()
+
+    expect(api.gotoWaypoint).toHaveBeenCalledWith('home')
+    expect(wrapper.vm.msg.kind).toBe('fail')
+    expect(wrapper.vm.msg.text).toContain('agent')
+
+    // hub 空闲（未激活任何模块）：提示先激活本页控制，而非裸服务端字符串
+    api.gotoWaypoint.mockRejectedValue(Object.assign(new Error('idle'), {
+      status: 409,
+      detail: { active: null, message: '运动控制尚未激活任何模块' },
+    }))
+    await wrapper.vm.goto()
+    await flushPromises()
+    expect(wrapper.vm.msg.kind).toBe('fail')
+    expect(wrapper.vm.msg.text).toContain('激活')
   })
 
   it('compact 标定页面板（compact + module="debug"）三态与统一 jog 照常', async () => {
