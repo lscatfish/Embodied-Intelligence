@@ -182,7 +182,7 @@ class FakeCompensation:
 
 
 class LogRecorder:
-    """日志留痕替身：log 可绑定注入（与 LoggerProtocol 同签名），logs 供断言。"""
+    """日志留痕替身：log 可绑定注入（窄签名 module/action/data 三参，不带 level；非 LoggerProtocol 全量），logs 供断言。"""
 
     def __init__(self):
         self.logs: list[tuple[str, str, str]] = []

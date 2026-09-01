@@ -18,6 +18,9 @@ def pipeline(dummy_speech_config, engine_env):
     config = dummy_speech_config.model_copy(update={"asr_idle_unload_s": 1.0})  # 启用解码后卸载
     mocks["asr"].init_asr_engine.return_value = True
     mocks["asr"].decode.return_value = "开始任务一"
+    # 模拟真实卸载：unload() 销毁识别器、is_loaded 随之置 False（对齐 Qwen3ASR.unload 语义），
+    # 使「is_loaded 读取须在 unload_asr 之前」的顺序成为可锁定的不变量（PR #1281 评审 P2）。
+    mocks["asr"].unload.side_effect = lambda: setattr(mocks["asr"], "is_loaded", False)
     mocks["session"].push_chunk.return_value = "speech_end"
     mocks["session"].get_audio.return_value = np.zeros(16000, dtype=np.float32)
     # wakeup_enabled=False：跳过唤醒检测，直接走 VAD/ASR 路径
@@ -102,15 +105,22 @@ class TestAsrFailureVisibility:
 
     @pytest.mark.asyncio
     async def test_normal_empty_recognition_stays_asr_final(self, pipeline):
-        """空串但识别器已加载 = 正常空识别：照常发布 asr.final 空串，绝不发布 asr.failed。"""
+        """空串但识别器已加载 = 正常空识别：照常发布 asr.final 空串，绝不发布 asr.failed。
+
+        顺序锁定：is_loaded 必须在 unload_asr() 之前读取（pc_service.py:255-256）。
+        卸载保险启用时 unload 会把 is_loaded 置 False，若读取挪到卸载之后，
+        「正常空识别」会被误判为引擎失败、误发 asr.failed——本用例保证该变异必红。
+        """
         pipe, mock_asr, mock_bus = pipeline
         mock_asr.decode.return_value = ""
         mock_asr.is_loaded = True
 
         await pipe.on_bridge_pcm(b"\x00\x00" * 1600)
 
+        mock_asr.unload.assert_called_once()  # 卸载保险已启用（asr_idle_unload_s=1.0）
+        assert mock_asr.is_loaded is False  # 卸载已销毁识别器：读取若挪到卸载后即为 False，将误判引擎失败
         events = [c.args[0] for c in mock_bus.publish.await_args_list]
         assert len(events) == 1
         evt = events[0]
-        assert evt.event == "asr.final"
+        assert evt.event == "asr.final"  # 未误发 asr.failed
         assert evt.text == ""

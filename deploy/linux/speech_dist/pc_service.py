@@ -265,6 +265,7 @@ class SpeechPipeline:
                             sample_rate=self.config.sample_rate,
                         )
                     )
+                # Re-enable wake word listening after processing a command
                 self._wakeup_enabled = True
                 self.session.reset()
                 # 重置 gap 基准：decode/unload/publish 属本机自身处理耗时（采集循环被

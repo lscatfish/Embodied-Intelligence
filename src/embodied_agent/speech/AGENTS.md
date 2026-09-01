@@ -39,6 +39,7 @@
 - `pc/pc_service.py::SpeechPipeline`：公开方法 `do_agent_tts` / `unload_asr` / `play_wakeup_reply` / `send_pcm_to_bridge` / `cancel_tts` / `on_playback_done` / `load_wakeup_reply(path_str)`（构造时若配置 `wakeup_reply_path` 亦调用）；只读快照 `wakeup_enabled` / `vad_suppress_until` / `last_chunk_ts`；构造注入 `wakeup_enabled=True` / `monotonic=time.monotonic` / `send_retry_backoff_s=None`。注意：三个构造参数为 **src 专属**——盒端 `speech_dist/pc_service.py` 无 WS 桥接发送路径（本地 aplay 播放），盒端 `__init__` 构造签名自此处显式分叉（传输层差异，非漏同步）。
 - `audio_io.py::AudioIO`：`playback_callback` 公开（sounddevice 播放回调契约）、`play_queue_size` 只读快照。
 - `engines/azure_wakeup.py::AzureKeywordWakeWord`：`queue_size` 只读快照、`close()` 生命周期收尾（幂等）。
+- `engines/qwen3_asr.py::Qwen3ASR`：`is_loaded` 只读快照（识别器是否已加载；初始化失败/卸载后为 False，供服务层区分「引擎失败」与「正常空识别」，须在 `unload_asr()` 之前读取）。
 - `eai_bridge.py`：`EaiAudioBridge.playing` 只读快照、`AplayPlayer.buffer_len` 只读快照、`_WsLogPushSink` 的 `next_entry` / `started` / `queue_size` 公开（类名保持私有，`speech_dist/log_push.py::WsLogPushSink` 同名同步）。
 
 ## 关键约定
