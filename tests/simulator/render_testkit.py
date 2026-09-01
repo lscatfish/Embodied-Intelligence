@@ -43,6 +43,7 @@ from simulator.render.materials import load_material_catalog
 from simulator.render.renderer import SceneRenderer
 from simulator.render.snapshot import RenderSnapshot
 from simulator.render.state import RenderState
+from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y
 from simulator.world.world import SimWorld
 
 # 默认相机畸变（无畸变，对齐 simulator.yaml 缺省）
@@ -222,6 +223,15 @@ CARD_QUADRANT_RGB = {
     "yellow": (255, 255, 0),  # 局部 (+X, -Y)
 }
 
+# 四象限中心偏移（卡局部系，#1141 起唯一数据源）：投影定位与失败消息的象限符号
+# 均由此派生——此前消息文案与 offsets 是两份独立字面量，前者 X 符号整体抄反
+CARD_QUADRANT_OFFSETS = {
+    "red": (-CARD_HALF_X / 2, CARD_HALF_Y / 2),  # 局部 (-X, +Y)
+    "green": (CARD_HALF_X / 2, CARD_HALF_Y / 2),  # 局部 (+X, +Y)
+    "blue": (-CARD_HALF_X / 2, -CARD_HALF_Y / 2),  # 局部 (-X, -Y)
+    "yellow": (CARD_HALF_X / 2, -CARD_HALF_Y / 2),  # 局部 (+X, -Y)
+}
+
 
 def asymmetric_card_png(size: int = 64) -> bytes:
     """四象限不对称任务卡 PNG（#960 方向锁定 fixture，手写纯色象限 + 中心黑白条）。
@@ -291,26 +301,21 @@ def hover_over_card(world: SimWorld, slot_index: int, z: float = 0.40) -> None:
 def card_quadrant_pixels(world: SimWorld, slot_index: int) -> dict[str, tuple[float, float]]:
     """卡四象限中心的投影像素（公开 oracle：VirtualCamera.project；含卡 yaw）。
 
-    象限中心 = 卡心 ± (半宽/2, 半高/2)（卡局部系），经卡 yaw → 工作台局部 →
-    基系 → project；采样点距象限边界 ~半宽/4（远离插值边缘）。
+    象限中心 = 卡心 ± (半宽/2, 半高/2)（卡局部系，偏移唯一来源
+    CARD_QUADRANT_OFFSETS），经卡 yaw → 工作台局部 → 基系 → project；
+    采样点距象限边界 ~半宽/4（远离插值边缘）。
     """
     import math
 
     from simulator.render.camera import VirtualCamera
-    from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y, CARD_Z
+    from simulator.world.entities import CARD_Z
 
     card = next(c for c in world.task_cards if c.slot_index == slot_index)
     camera = VirtualCamera()
     view = camera.view_from_toolhead(world.toolhead)
-    offsets = {
-        "red": (-CARD_HALF_X / 2, CARD_HALF_Y / 2),
-        "green": (CARD_HALF_X / 2, CARD_HALF_Y / 2),
-        "blue": (-CARD_HALF_X / 2, -CARD_HALF_Y / 2),
-        "yellow": (CARD_HALF_X / 2, -CARD_HALF_Y / 2),
-    }
     pixels: dict[str, tuple[float, float]] = {}
     cos_y, sin_y = math.cos(card.yaw), math.sin(card.yaw)
-    for name, (dx, dy) in offsets.items():
+    for name, (dx, dy) in CARD_QUADRANT_OFFSETS.items():
         local_x = card.x + dx * cos_y - dy * sin_y
         local_y = card.y + dx * sin_y + dy * cos_y
         base_x, base_y = world.table_to_base(local_x, local_y)
@@ -329,30 +334,29 @@ def assert_card_quadrant_orientation(image: np.ndarray, world: SimWorld, slot_in
 
     以 `VirtualCamera.project` 为公开几何 oracle 定位卡四象限中心，采样出图像素
     （3×3 中位）按通道优势匹配 fixture 象限色——行序翻转/UV 镜像任一实现错误都
-    会使采样落到错误象限而红。
+    会使采样落到错误象限而红。失败消息的象限符号由 CARD_QUADRANT_OFFSETS 派生、
+    采样像素坐标随消息给出（对齐 native 闸形态），与采样点单一数据源（#1141）。
     """
     for name, (u, v) in card_quadrant_pixels(world, slot_index).items():
         ui, vi = round(u), round(v)
+        dx, dy = CARD_QUADRANT_OFFSETS[name]
+        spot = f"局部 ({'+' if dx > 0 else '-'}X,{'+' if dy > 0 else '-'}Y) 象限像素 ({ui},{vi})"
         patch = image[vi - 1 : vi + 2, ui - 1 : ui + 2].reshape(-1, 3)
         blue, green, red = (float(c) for c in np.median(patch, axis=0))
         margin = 40.0
         if name == "red":
             assert red > green + margin and red > blue + margin, (
-                f"[{label}] 局部 (+X,+Y) 象限采样 RGB=({red:.0f},{green:.0f},{blue:.0f}) 非红"
-                "（任务卡纹理上下倒置或左右镜像）"
+                f"[{label}] {spot} 采样 RGB=({red:.0f},{green:.0f},{blue:.0f}) 非红（任务卡纹理上下倒置或左右镜像）"
             )
         elif name == "green":
             assert green > red + margin and green > blue + margin, (
-                f"[{label}] 局部 (-X,+Y) 象限采样 RGB=({red:.0f},{green:.0f},{blue:.0f}) 非绿"
-                "（任务卡纹理上下倒置或左右镜像）"
+                f"[{label}] {spot} 采样 RGB=({red:.0f},{green:.0f},{blue:.0f}) 非绿（任务卡纹理上下倒置或左右镜像）"
             )
         elif name == "blue":
             assert blue > red + margin and blue > green + margin, (
-                f"[{label}] 局部 (+X,-Y) 象限采样 RGB=({red:.0f},{green:.0f},{blue:.0f}) 非蓝"
-                "（任务卡纹理上下倒置或左右镜像）"
+                f"[{label}] {spot} 采样 RGB=({red:.0f},{green:.0f},{blue:.0f}) 非蓝（任务卡纹理上下倒置或左右镜像）"
             )
         else:
             assert red > blue + margin and green > blue + margin, (
-                f"[{label}] 局部 (-X,-Y) 象限采样 RGB=({red:.0f},{green:.0f},{blue:.0f}) 非黄"
-                "（任务卡纹理上下倒置或左右镜像）"
+                f"[{label}] {spot} 采样 RGB=({red:.0f},{green:.0f},{blue:.0f}) 非黄（任务卡纹理上下倒置或左右镜像）"
             )
