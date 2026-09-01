@@ -21,6 +21,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BACKGROUND_COLOR, buildEntities } from "./entities.js";
 import { applyCachedCardTextures } from "./card_texture.js";
 import { projectionMatrixFromIntrinsics } from "./camera_math.js";
+import { trayLocalPoint } from "./coords.js";
 import { createDistortionPass, isZeroDistortion } from "./distortion.js";
 import { applyLighting, applyWristLight, attachWristLight, createLights } from "./lights.js";
 import { applyMaterials } from "./materials.js";
@@ -130,12 +131,9 @@ export function applyView(scene, view) {
   trayGroup.quaternion.set(view.tray.pose3d.qx, view.tray.pose3d.qy, view.tray.pose3d.qz, view.tray.pose3d.qw);
   for (const slot of view.tray.slots) {
     // 槽心（工作台局部系）→ 托盘局部系（trayGroup 已带托盘位姿）
-    const dx = slot.x - view.tray.x;
-    const dy = slot.y - view.tray.y;
-    const tc = Math.cos(view.tray.yaw);
-    const ts = Math.sin(view.tray.yaw);
-    slotMeshes[slot.color].position.x = tc * dx + ts * dy;
-    slotMeshes[slot.color].position.y = -ts * dx + tc * dy;
+    const local = trayLocalPoint(view.tray, slot.x, slot.y);
+    slotMeshes[slot.color].position.x = local.x;
+    slotMeshes[slot.color].position.y = local.y;
   }
 
   // 任务卡：基系坐标 + 基系 yaw（含卡面高度 z）
