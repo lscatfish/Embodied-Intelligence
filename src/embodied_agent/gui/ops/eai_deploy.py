@@ -6,6 +6,11 @@
 
 网络策略：盒子安装**默认走 PC 代理（proxy.py :18080）**，绝不直接使用盒子网络。
 部署时自动在 PC 拉起 proxy.py（若未运行），盒子 pip 经 http://<PC-IP>:18080 下载。
+
+本模块同时是两部署器公共骨架的唯一实现（issue #1074）：`_SshDeployerBase` 收编
+SSH 连接 / PC 代理 / 命令执行与步骤记录 / 传码 SFTP 生命周期 / 写 .env / systemd 安装 /
+linger / deploy() 编排；`EaiBoxDeployer`（本模块）与 `SpeechBoxDeployer`
+（gui/ops/speech/box_deploy.py）只登记差异点（模板字段 + 钩子），禁止再复制第三份骨架。
 """
 
 from __future__ import annotations
@@ -88,11 +93,6 @@ WantedBy=default.target
 SKIP_NAMES = {"venv", "logs", "__pycache__"}
 
 
-def systemctl_cmd(action: str) -> str:
-    """构造 systemctl --user 命令（带 XDG_RUNTIME_DIR，非交互 SSH 下必需）。"""
-    return f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user {action} {SERVICE_NAME}"
-
-
 def port_open(port: int, host: str = "127.0.0.1") -> bool:
     try:
         with socket.create_connection((host, port), timeout=0.5):
@@ -164,8 +164,38 @@ def ensure_pc_proxy(port: int = PC_PROXY_PORT) -> tuple[subprocess.Popen | None,
     return None, False, f"30s 内 proxy 未绑定端口 {port}（首次下载可能超时）；输出: {err_text or '(无输出)'}"
 
 
-class EaiBoxDeployer:
-    """一键部署 bridge_dist 到 EAI_BOX 并安装 systemd 用户服务。"""
+class _SshDeployerBase:
+    """EAI_BOX SSH 部署器骨架：两部署器公共逻辑的唯一实现（issue #1074）。
+
+    骨架承载：deploy() 编排（SSH 连接 → PC 代理 → 创建目录 → 传输代码 → 增量负载 →
+    安装依赖 → 写 .env → systemd 安装 → linger → 健康验证 → 关代理），以及
+    `_run`/`_step`/`_prepare_pc_proxy`/`_stop_pc_proxy`/transfer 的 SFTP 生命周期/
+    `_write_env`/`install_service`/`systemctl_cmd`/`_enable_linger`。
+
+    子类只登记差异点，不复制骨架：
+    - 必填模板字段：`SERVICE_NAME` / `PEER_SERVICE_NAME` / `UNIT_TEMPLATE` / `REMOTE_DIR_NAME`
+      （远端安装目录名，拼进 `/home/<user>/MyProj/<name>`）；
+    - 带缺省模板字段：`SETUP_TIMEOUT`（setup.sh 安装窗口）、`ENV_GREP_KEYS`（写 .env 后
+      远端回显的键过滤模式）、`SUCCESS_MSG`（部署完成文案）、`TRANSFER_STEP_NAME` /
+      `TRANSFER_COUNT_LABEL`（传输步骤展示）；
+    - 必填钩子：`_upload_entries()`（枚举并上传本地部署包条目）；
+    - 可选增强件（缺省 no-op，删除不影响流程其余步骤）：`_sync_extras()`（代码包之外的
+      增量负载，如模型同步）、`_verify_health()`（部署后健康验证）；
+    - 带缺省实现钩子：`_mkdir_cmd()`（缺省只建 remote_dir，子类按需扩展子目录）。
+    """
+
+    # ─── 模板字段（子类必填登记）───
+    SERVICE_NAME: str
+    PEER_SERVICE_NAME: str
+    UNIT_TEMPLATE: str
+    REMOTE_DIR_NAME: str
+
+    # ─── 模板字段（带缺省，子类按需覆写）───
+    SETUP_TIMEOUT = 600.0
+    ENV_GREP_KEYS = "HOST|PORT"
+    SUCCESS_MSG = "部署完成，服务已启动"
+    TRANSFER_STEP_NAME = "传输文件"
+    TRANSFER_COUNT_LABEL = "个"
 
     def __init__(
         self,
@@ -184,11 +214,12 @@ class EaiBoxDeployer:
         self.ip = ip
         self.user = user
         self.password = password
-        self.remote_dir = remote_dir or f"/home/{user}/MyProj/bridge_dist"
+        self.remote_dir = remote_dir or f"/home/{user}/MyProj/{self.REMOTE_DIR_NAME}"
         # 注入的 SSH 客户端优先（duck-typed）；None 时 deploy() 自建 paramiko 连接
         self._client: "paramiko.SSHClient | None" = ssh_client
         self._steps: list[dict] = []
         self._proxy_proc: subprocess.Popen | None = None
+        self._pc_ip = ""
 
     @property
     def steps(self) -> list[dict]:
@@ -219,18 +250,20 @@ class EaiBoxDeployer:
         try:
             if not self._prepare_pc_proxy():
                 return {"ok": False, "msg": "PC 代理未就绪，无法安装依赖（不使用盒子网络）", "steps": self._steps}
-            self._step("创建目录", f"mkdir -p {self.remote_dir}")
+            self._step("创建目录", self._mkdir_cmd())
             self.transfer()
+            self._sync_extras()
             self._step(
                 "安装依赖(setup.sh)",
                 f"cd {self.remote_dir} && PROXY=http://{self._pc_ip}:{PC_PROXY_PORT} bash setup.sh",
-                timeout=600,
+                timeout=self.SETUP_TIMEOUT,
             )
             self._write_env()
             self.install_service()
             self._enable_linger()
+            self._verify_health()
             ok = all(s["ok"] for s in self._steps)
-            msg = "部署完成，服务已启动" if ok else "部署未完全成功，见步骤详情"
+            msg = self.SUCCESS_MSG if ok else "部署未完全成功，见步骤详情"
             return {"ok": ok, "msg": msg, "steps": self._steps}
         finally:
             self._stop_pc_proxy()
@@ -238,6 +271,20 @@ class EaiBoxDeployer:
                 # 只关自建客户端：deployer 一次性对象，注入客户端生命周期归调用方
                 # （与 #788 monitor 长生命周期"连注入也关"不同）
                 client.close()
+
+    # ─── 钩子（差异点）───
+
+    def _mkdir_cmd(self) -> str:
+        """创建远端目录的命令（缺省只建安装目录，子类按需扩展子目录/模型目录）。"""
+        return f"mkdir -p {self.remote_dir}"
+
+    def _sync_extras(self) -> None:
+        """代码包之外的增量负载（可选增强件：缺省无额外负载）。"""
+
+    def _verify_health(self) -> None:
+        """部署后健康验证（可选增强件：缺省无验证步骤）。"""
+
+    # ─── 前置：PC 代理 ───
 
     def _prepare_pc_proxy(self) -> bool:
         """探测 PC IP（盒子视角）+ 确保 PC 代理运行。失败返回 False。"""
@@ -274,7 +321,7 @@ class EaiBoxDeployer:
                 pass
         self._proxy_proc = None
 
-    # ─── 步骤 ───
+    # ─── SSH 基础 ───
 
     def _run(self, cmd: str, timeout: float = 60.0) -> tuple[bool, str]:
         _, stdout, stderr = self._client.exec_command(cmd, timeout=timeout)
@@ -289,55 +336,58 @@ class EaiBoxDeployer:
         if not ok:
             _log.warning("deploy step %s failed: %s", name, out[-500:])
 
+    # ─── 步骤 ───
+
+    @staticmethod
+    def _put_normalized(sftp, local: Path, remote_path: str) -> None:
+        """上传单个文件；含 CRLF 时归一化为 LF（Windows 编辑的脚本在盒子上必须 LF）。"""
+        data = local.read_bytes()
+        if b"\r\n" in data:
+            sftp.putfo(BytesIO(data.replace(b"\r\n", b"\n")), remote_path)
+        else:
+            sftp.put(str(local), remote_path)
+
+    @staticmethod
+    def _transfer_skipped(name: str) -> bool:
+        """不传输的条目判定（SKIP_NAMES / .pid / .pyc / .pyo / 含 __pycache__）。"""
+        return name in SKIP_NAMES or name.endswith(".pid") or name.endswith((".pyc", ".pyo")) or "__pycache__" in name
+
     def transfer(self) -> None:
+        """传输部署包代码到盒子（SFTP 生命周期与步骤记录在骨架，条目枚举在钩子）。"""
         sftp = self._client.open_sftp()
         transferred: list[str] = []
         try:
-            for p in LOCAL_DIST.iterdir():
-                if not p.is_file():
-                    continue
-                if (
-                    p.name in SKIP_NAMES
-                    or p.name.endswith(".pid")
-                    or p.name.endswith(".pyc")
-                    or p.name.endswith(".pyo")
-                    or "__pycache__" in p.name
-                ):
-                    continue
-                remote_path = f"{self.remote_dir}/{p.name}"
-                data = p.read_bytes()
-                # Windows 工作区可能检出 CRLF，盒子 bash 只能识别 LF
-                if b"\r\n" in data:
-                    data = data.replace(b"\r\n", b"\n")
-                    sftp.putfo(BytesIO(data), remote_path)
-                else:
-                    sftp.put(str(p), remote_path)
-                # 保留本地权限（setup.sh/start.sh 需要可执行位）
-                sftp.chmod(remote_path, p.stat().st_mode)
-                transferred.append(p.name)
+            self._upload_entries(sftp, transferred)
             self._steps.append(
-                {"name": "传输文件", "ok": True, "output": f"{len(transferred)} 个: " + ", ".join(transferred)}
+                {
+                    "name": self.TRANSFER_STEP_NAME,
+                    "ok": True,
+                    "output": f"{len(transferred)} {self.TRANSFER_COUNT_LABEL}: " + ", ".join(transferred),
+                }
             )
         except Exception as exc:  # noqa: BLE001
-            self._steps.append({"name": "传输文件", "ok": False, "output": str(exc)})
+            self._steps.append({"name": self.TRANSFER_STEP_NAME, "ok": False, "output": str(exc)})
         finally:
             sftp.close()
 
+    def _upload_entries(self, sftp, transferred: list[str]) -> None:
+        """枚举并上传本地部署包条目（子类必填钩子，往 transferred 追加展示名）。"""
+        raise NotImplementedError
+
     def _write_env(self) -> None:
-        # .env 已随 bridge_dist 传到盒子；这里只把 BRIDGE_TARGET_HOST patch 为盒子视角的 PC IP
+        # .env 已随部署包传到盒子；只把 BRIDGE_TARGET_HOST patch 为盒子视角的 PC IP
+        # （speech 端该键兼作日志推送目标）
         cmd = (
             f"cd {self.remote_dir} && "
             "PC_IP=$(echo $SSH_CONNECTION | awk '{print $1}') && "
             'sed -i "s/^AUBO_SPEECH_BRIDGE_TARGET_HOST=.*/AUBO_SPEECH_BRIDGE_TARGET_HOST=$PC_IP/" .env && '
-            "grep -E 'HOST|PORT' .env"
+            f"grep -E '{self.ENV_GREP_KEYS}' .env"
         )
         self._step("同步 .env（含 PC IP）", cmd)
 
     def install_service(self) -> None:
-        unit = UNIT_TEMPLATE.format(remote_dir=self.remote_dir)
-        write_cmd = (
-            f"mkdir -p ~/.config/systemd/user && cat > ~/.config/systemd/user/{SERVICE_NAME} <<'UNITEOF'\n{unit}UNITEOF"
-        )
+        unit = self.UNIT_TEMPLATE.format(remote_dir=self.remote_dir)
+        write_cmd = f"mkdir -p ~/.config/systemd/user && cat > ~/.config/systemd/user/{self.SERVICE_NAME} <<'UNITEOF'\n{unit}UNITEOF"
         self._step("写 systemd unit", write_cmd)
         # daemon-reload 不需要服务名
         self._step("daemon-reload", "XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user daemon-reload")
@@ -345,10 +395,14 @@ class EaiBoxDeployer:
         # 部署本包即停用对端；对端未安装时命令失败属正常，不阻塞部署
         self._step(
             "停用对端语音服务(互斥)",
-            f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user disable --now {PEER_SERVICE_NAME} 2>&1 || true",
+            f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user disable --now {self.PEER_SERVICE_NAME} 2>&1 || true",
         )
-        self._step("enable", systemctl_cmd("enable"))
-        self._step("restart(启动)", systemctl_cmd("restart"))
+        self._step("enable", self.systemctl_cmd("enable"))
+        self._step("restart(启动)", self.systemctl_cmd("restart"))
+
+    def systemctl_cmd(self, action: str) -> str:
+        """构造 systemctl --user 命令（带 XDG_RUNTIME_DIR，非交互 SSH 下必需）。"""
+        return f"XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user {action} {self.SERVICE_NAME}"
 
     def _enable_linger(self) -> None:
         """开启 linger，使服务在 SSH 会话结束后仍运行。root 免 sudo，否则 sudo -S。"""
@@ -376,3 +430,27 @@ class EaiBoxDeployer:
                 out,
                 verify,
             )
+
+
+class EaiBoxDeployer(_SshDeployerBase):
+    """一键部署 bridge_dist 到 EAI_BOX 并安装 systemd 用户服务。"""
+
+    # 模板字段登记（右侧取本模块级常量：模块常量是对外单一事实源，
+    # api/eai.py、ops/speech/location.py、deploy/linux/remote_deploy.py 均从模块级导入）
+    SERVICE_NAME = SERVICE_NAME
+    PEER_SERVICE_NAME = PEER_SERVICE_NAME
+    UNIT_TEMPLATE = UNIT_TEMPLATE
+    REMOTE_DIR_NAME = "bridge_dist"
+
+    def _upload_entries(self, sftp, transferred: list[str]) -> None:
+        # LOCAL_DIST 取模块级（测试 monkeypatch 部署包目录的接缝）
+        for p in LOCAL_DIST.iterdir():
+            if not p.is_file():
+                continue
+            if self._transfer_skipped(p.name):
+                continue
+            remote_path = f"{self.remote_dir}/{p.name}"
+            self._put_normalized(sftp, p, remote_path)
+            # 保留本地权限（setup.sh/start.sh 需要可执行位）
+            sftp.chmod(remote_path, p.stat().st_mode)
+            transferred.append(p.name)

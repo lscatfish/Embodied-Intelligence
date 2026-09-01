@@ -256,7 +256,6 @@ def _fake_paramiko(monkeypatch):
 class TestSpeechBoxDeployer:
     def test_deploy_runs_full_flow(self, monkeypatch, tmp_path):
         ssh, sftp = _fake_paramiko(monkeypatch)
-        monkeypatch.setattr(speech_box_deploy, "ensure_pc_proxy", lambda: (None, True, "ok"))
 
         fake_model = tmp_path / "tiny.onnx"
         fake_model.write_bytes(b"model")
@@ -288,6 +287,10 @@ class TestSpeechBoxDeployer:
         assert any(k.endswith("/engines/base.py") for k in remote_files), remote_files
         cmds = [c.args[0] for c in ssh.exec_command.call_args_list]
         assert any("mkdir -p" in cmd and "/engines" in cmd for cmd in cmds), cmds
+        # speech 含模型加载，setup.sh 安装窗口比 bridge 长（骨架差异点，不得漂移回 600）
+        setup_calls = [c for c in ssh.exec_command.call_args_list if "setup.sh" in c.args[0]]
+        assert setup_calls, cmds
+        assert setup_calls[0].kwargs.get("timeout") == 900
         for expected in (
             "传输代码",
             "传输模型(增量同步)",

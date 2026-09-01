@@ -14,7 +14,6 @@ from embodied_agent.gui.ops.eai_deploy import (
     UNIT_TEMPLATE,
     EaiBoxDeployer,
     spawn_with_file_log,
-    systemctl_cmd,
     tail_file,
 )
 
@@ -123,8 +122,29 @@ def test_deploy_root_linger_success_output_yes(monkeypatch, tmp_path):
     assert linger["output"] == "yes"
 
 
+def test_deploy_full_flow_step_sequence(monkeypatch, tmp_path):
+    """issue #1074 骨架收敛回归：bridge 步骤序列与完成文案逐位锁死，
+    基类可选钩子（模型同步/健康验证）不得给 bridge 流程加步骤。"""
+    result = _deploy_with_root_linger(monkeypatch, tmp_path, b"", 0, b"yes")
+    assert result["ok"] is True
+    assert result["msg"] == "部署完成，服务已启动"
+    names = [s["name"] for s in result["steps"]]
+    assert names == [
+        "创建目录",
+        "传输文件",
+        "安装依赖(setup.sh)",
+        "同步 .env（含 PC IP）",
+        "写 systemd unit",
+        "daemon-reload",
+        "停用对端语音服务(互斥)",
+        "enable",
+        "restart(启动)",
+        "enable-linger(持久化)",
+    ]
+
+
 def test_systemctl_cmd():
-    cmd = systemctl_cmd("start")
+    cmd = EaiBoxDeployer("10.0.0.1", "u", "p").systemctl_cmd("start")
     assert "XDG_RUNTIME_DIR=/run/user/$(id -u)" in cmd
     assert f"systemctl --user start {SERVICE_NAME}" in cmd
 
