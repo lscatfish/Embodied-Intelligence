@@ -29,6 +29,7 @@ last 指针：`<root>/last.txt` 记录最后一次保存或载入的布局名；
 
 from __future__ import annotations
 
+import math
 import re
 import shutil
 from pathlib import Path
@@ -74,9 +75,15 @@ def _is_number(value: object) -> bool:
 
 
 def _num(value: object, path: Path, key: str) -> float:
+    """数值字段校验转换：非数值或非有限（YAML `.nan`/`.inf`）→ SimulatorError 带路径。
+    NaN/Inf 过类型判定后原样放行会直达引擎刚体位姿且无任何报错（#1103），在文件层拦截。
+    """
     if not _is_number(value):
         raise SimulatorError(f"{path}: `{key}` 必须是数值，得到 {value!r}")
-    return float(value)
+    result = float(value)
+    if not math.isfinite(result):
+        raise SimulatorError(f"{path}: `{key}` 必须是有限数值，得到 {value!r}")
+    return result
 
 
 def _mapping(value: object, path: Path, where: str, allowed: tuple[str, ...]) -> dict:
@@ -211,8 +218,8 @@ class LayoutStore:
         """读取并严格校验一份布局存档 → LayoutData（纯数据，不碰世界）。
 
         命名校验（防路径穿越）→ 文件缺失/非法 YAML/顶层非映射/未知键/数值类型非法
-        （bool 不是数）/颜色名非法/卡片缺 slot 或重复/方块缺色或越界/slot 越界或
-        缺卡/图片引用非纯文件名 → 一律 SimulatorError 带文件路径。
+        （bool 不是数）或非有限（`.nan`/`.inf`，#1103）/颜色名非法/卡片缺 slot 或重复/
+        方块缺色或越界/slot 越界或缺卡/图片引用非纯文件名 → 一律 SimulatorError 带文件路径。
         """
         self._check_name(name)
         path = self.root / name / LAYOUT_FILE
