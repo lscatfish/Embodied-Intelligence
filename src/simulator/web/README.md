@@ -238,9 +238,10 @@ GET 权威状态；中文 label 纯逻辑在 panel_logic.js `OPTIX_PROFILE_LABEL
   机械臂控制/场景锁部分——步长选择（`jogStepFor`：平移轴用平移步长、旋转轴用
   旋转步长）、请求载荷组装（`jogRequest`/`gotoRequest`：mm/° → 服务端 REST 载荷）、
   拖拽允许判定（`canDrag`：场景锁 = 总闸，workbench.locked 只锁工作台）。
-  工具头安装参数调参部分（issue #469）——参数分组（`MOUNT_GROUPS`：camera 五参 /
+  工具头安装参数调参部分（issue #469）——参数分组（`MOUNT_GROUPS`：camera 六参 /
   suction 四参 + 滑块宽松范围，不预设硬边界）、载荷组装（`mountRequest`：平铺值 →
-  POST 请求体）、回显铺平（`flattenMountResponse`：GET 响应 → 平铺值）。
+  POST 请求体，缺省全量两节 / 按变更分组只发对应节——#1106 相机直写与吸盘重建
+  分治前端侧）、回显铺平（`flattenMountResponse`：GET 响应 → 平铺值）。
   环境光档部分（issue #795 双光源模型；原 #752 PR-2）——预设下拉选项映射
   （`lightingOptions`：选项集合
   由调用方从 `scene/lights.js` LIGHTING_PRESETS 键传入（唯一数据源）、label 文案
