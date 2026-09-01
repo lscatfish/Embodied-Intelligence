@@ -194,7 +194,11 @@ class SpeechPipeline:
 
     @property
     def last_chunk_ts(self) -> float:
-        """最近一次 PCM 块到达的单调时钟时间戳（只读快照；gap 归因基准）。"""
+        """gap 归因基准的单调时钟时间戳（只读快照；0 表示尚未建立基准）。
+
+        语义：距上一块开始处理的时长。0 出现在连接后首包之前、重连后以及
+        speech_end 解码/卸载处理完成后（PC 自身耗时不计入 gap）。
+        """
         return self._last_chunk_ts
 
     async def on_bridge_pcm(self, pcm_bytes: bytes) -> None:
@@ -247,7 +251,11 @@ class SpeechPipeline:
                     )
                     logger.info(f"ASR debug wav dumped: {dump_path}")
                 logger.info(f"VAD: speech end, {len(audio) / self.config.sample_rate:.2f}s audio, decoding...")
+                _decode_t0 = self._monotonic()
                 text = await asyncio.get_running_loop().run_in_executor(None, self.asr.decode, audio)
+                _decode_cost = self._monotonic() - _decode_t0
+                if _decode_cost > 0.5:
+                    logger.warning(f"ASR decode took {_decode_cost:.2f}s (PC 侧解码耗时)")
                 logger.info(f"ASR result: {text!r}")
                 await self.unload_asr()
                 await self.bus.publish(
@@ -263,6 +271,10 @@ class SpeechPipeline:
                 # Re-enable wake word listening after processing a command
                 self._wakeup_enabled = True
                 self.session.reset()
+                # 重置 gap 基准：decode/unload/publish 属 PC 自身处理耗时（接收循环被
+                # 串行 await 阻塞，期间到达的帧排队），不计入下一包的"盒子/网络卡顿"gap；
+                # 慢解码由上方 ASR decode took 显式归因。其余路径的 gap 探测面不变。
+                self._last_chunk_ts = 0.0
             elif status == "interrupt":
                 await self.cancel_tts("wakeup")
 

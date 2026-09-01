@@ -43,6 +43,23 @@ def pipeline(dummy_speech_config, engine_env):
     yield pipe, clock
 
 
+@pytest.fixture
+def speech_end_pipeline(dummy_speech_config, engine_env):
+    """驱动 on_bridge_pcm 走 speech_end 解码路径：session 依次报 speech_start/speech_end。
+
+    返回 (pipe, clock, mocks)。decode 由测试注入慢速 side_effect（拨动注入时钟）
+    模拟 PC 自身处理耗时——期间接收循环被 await 阻塞，到达的帧排队等处理。
+    """
+    mocks, bus = engine_env
+    mocks["wake"].process.return_value = -1  # speech_end 后 _wakeup_enabled 复位 True，唤醒须不命中
+    mocks["asr"].init_asr_engine.return_value = True
+    mocks["session"].get_audio.return_value = np.zeros(16000, dtype=np.float32)
+    mocks["session"].push_chunk.side_effect = ["speech_start", "speech_end"]
+    clock = FakeClock()
+    pipe = SpeechPipeline(dummy_speech_config, bus, wakeup_enabled=False, monotonic=clock)
+    yield pipe, clock, mocks
+
+
 class TestGapAttribution:
     @pytest.mark.asyncio
     async def test_first_chunk_after_connect_no_gap(self, pipeline) -> None:
@@ -83,3 +100,51 @@ class TestGapAttribution:
         finally:
             logger.remove(sink_id)
         assert not any("chunk gap" in m for m in messages)
+
+    @pytest.mark.asyncio
+    async def test_no_gap_after_speech_end_processing(self, speech_end_pipeline) -> None:
+        """speech_end 解码耗时不计入下一包 gap（PC 自身阻塞不被误报为盒子/网络卡顿）。
+
+        背景：on_bridge_pcm 的 gap 以「本包开始处理时刻」为锚点。speech_end 分支的
+        decode/unload/publish 都在接收循环的 await 链上，期间 WS 缓冲里到达的帧排队
+        等待；下一帧开始处理时会把这段 PC 处理耗时算进 gap（实测形态：gap≈解码耗时，
+        时间戳与 ASR result 逐条同毫秒），告警措辞却指向盒子/网络。修复：speech_end
+        处理完成后重置基准（_last_chunk_ts=0），下一包按「处理后首包」重建基准，
+        不继承 PC 处理时长。
+        """
+        pipe, clock, mocks = speech_end_pipeline
+
+        def _slow_decode(audio):
+            clock.advance(5.0)  # 模拟解码阻塞 5s（拨注入时钟，不做真实 sleep）
+            return "任务一"
+
+        mocks["asr"].decode.side_effect = _slow_decode
+        messages: list[str] = []
+        sink_id = logger.add(lambda m: messages.append(str(m)), level="DEBUG")
+        try:
+            await pipe.on_bridge_pcm(b"\x00\x00" * 1600)  # 首包建基准
+            await pipe.on_bridge_pcm(b"\x00\x00" * 1600)  # speech_end：解码(时钟+5s)→卸载→publish
+            assert pipe.last_chunk_ts == 0.0  # 处理后基准已重置，下一包不继承解码时长
+            await pipe.on_bridge_pcm(b"\x00\x00" * 1600)  # 处理后首包：重建基准，不报 gap
+        finally:
+            logger.remove(sink_id)
+        assert not any("chunk gap" in m for m in messages)
+
+    @pytest.mark.asyncio
+    async def test_slow_asr_decode_logged_with_pc_attribution(self, speech_end_pipeline) -> None:
+        """解码超阈值打 ASR decode 耗时告警（PC 自身慢的取证信号归位，不再藏在 gap 里）。"""
+        pipe, clock, mocks = speech_end_pipeline
+
+        def _slow_decode(audio):
+            clock.advance(5.0)
+            return "任务一"
+
+        mocks["asr"].decode.side_effect = _slow_decode
+        messages: list[str] = []
+        sink_id = logger.add(lambda m: messages.append(str(m)), level="DEBUG")
+        try:
+            await pipe.on_bridge_pcm(b"\x00\x00" * 1600)
+            await pipe.on_bridge_pcm(b"\x00\x00" * 1600)
+        finally:
+            logger.remove(sink_id)
+        assert any("ASR decode took" in m and "5.00s" in m for m in messages)
