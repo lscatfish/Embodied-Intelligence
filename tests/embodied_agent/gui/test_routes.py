@@ -265,15 +265,49 @@ class TestObservationStations:
 class TestTextCommand:
     """POST /api/text_command：后台执行，HTTP 立即返回。"""
 
-    def test_text_command_returns_immediately(self, client, gui):
-        # 模拟 orchestrator 存在
+    @pytest.mark.asyncio
+    async def test_text_command_background(self, app, gui):
+        """指令确被派发且为后台：响应返回时处理器仍挂起未完成。
+
+        #1135 强化：旧测试只断 200+ok——路由漏掉 _spawn_background 派发或退化成
+        同步 await，AsyncMock(return_value=None) 都立即返回，照旧绿。改为阻塞处理器：
+        - entered/received 置位 → 指令已送达编排器（派发发生）；
+        - 响应返回后 release 仍挂起 → 路由未 await 完整管线（后台语义）；
+        - 路由退化成 `await` 时处理器永不返回，wait_for 5s 超时快速红（非 220s 挂死）。
+        """
+        import httpx
+
         orchestrator = MagicMock()
-        orchestrator.handle_text_command = AsyncMock(return_value=None)
         gui.set_orchestrator(orchestrator)
 
-        resp = client.post("/api/text_command", json=text_command("把红色方块放到黄色托盘"))
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        received = None
+
+        async def blocking_handler(text):
+            nonlocal received
+            received = text
+            entered.set()
+            await release.wait()
+
+        orchestrator.handle_text_command = blocking_handler
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp = await asyncio.wait_for(
+                ac.post("/api/text_command", json=text_command("把红色方块放到黄色托盘")),
+                timeout=5,
+            )
+
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
+        # 让权一拍：后台任务在下一次循环迭代才被调度（httpx ASGITransport 无超时包装）
+        await asyncio.sleep(0)
+        assert received == "把红色方块放到黄色托盘", "指令文本未送达编排器"
+        assert entered.is_set(), "指令未被派发到编排器"
+        assert not release.is_set(), "响应返回时指令已完成——路由可能退化成同步 await"
+        release.set()
+        await asyncio.sleep(0)
 
     def test_text_command_503_without_orchestrator(self, client):
         resp = client.post("/api/text_command", json=text_command("测试"))

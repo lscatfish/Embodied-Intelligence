@@ -599,6 +599,9 @@ def test_run_sim_do00_light_commands_update_world_and_view(tmp_path, wait_until)
 
 # ---------- 启动恢复 last 布局（issue #507） ----------
 
+# 假 PNG 图片字节（魔数 + 载荷）：带图存档的卡片图片文件落盘用
+_FAKE_PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(32))
+
 
 def _make_archive(root: Path, name: str, block_pos: tuple[float, float]) -> None:
     """用 LayoutStore 对 default_world 存档一份布局：把红块挪到独特位置后保存。"""
@@ -705,6 +708,57 @@ async def test_run_sim_corrupt_last_layout_falls_back_to_default(tmp_path, wait_
     assert response.status_code == 200
     red = next(b for b in response.json()["blocks"] if b["color"] == "red")
     # 损坏档未恢复：回默认布局（红块默认位）
+    assert red["x"] == pytest.approx(-0.20, abs=1e-3)
+    assert red["y"] == pytest.approx(-0.10, abs=1e-3)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_run_sim_unreadable_card_image_falls_back_to_default(tmp_path, wait_until, monkeypatch):
+    """last 指向存档的卡片图片存在但读不出（权限/占用）→ 启动不阻塞，警告 + 回默认布局（#1102）。
+
+    与截断 YAML 同属「存档不可恢复」族：OSError 在唯一 I/O 层收敛为 SimulatorError 后，
+    被 runner 既有捕获兜住回默认布局——修复前该路径的 OSError 会直接击溃 run_sim 启动。
+    """
+    root = tmp_path / "layouts"
+    world = default_world(seed=42)
+    red = next(b for b in world.blocks if b.color.value == "red")
+    world.set_block_pose(red, -0.25, 0.12, 0.7)
+    world.task_cards[0].image = _FAKE_PNG
+    LayoutStore(root).save(world, "存档A")
+    card_path = next(iter((root / "存档A").glob("card*")))
+    orig_read_bytes = Path.read_bytes
+
+    def _blocked(self: Path, *args, **kwargs):  # noqa: ANN002, ANN003
+        if self == card_path:
+            raise PermissionError("模拟文件被占用")
+        return orig_read_bytes(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_bytes", _blocked)
+    started: list[SimEndpoints] = []
+
+    task = asyncio.create_task(
+        _run_sim_with_fake_renderers(
+            host="127.0.0.1",
+            robot_port=0,
+            vision_port=0,
+            panel_port=0,
+            seed=7,
+            image_dir=tmp_path / "images",
+            time_scale=100.0,
+            layout_root=root,
+            on_started=started.append,
+        )
+    )
+    await wait_until(lambda: started, timeout=5.0)  # 最多等 5s 面板进入服务态
+    assert started, "仿真三件套未在超时内就绪"
+    endpoints = started[0]
+    async with httpx.AsyncClient(trust_env=False) as http:
+        response = await http.get(f"{endpoints.panel_url}/api/snapshot")
+    assert response.status_code == 200
+    red = next(b for b in response.json()["blocks"] if b["color"] == "red")
+    # 图片读不出的存档未恢复：回默认布局（红块默认位，与损坏 YAML 同语义）
     assert red["x"] == pytest.approx(-0.20, abs=1e-3)
     assert red["y"] == pytest.approx(-0.10, abs=1e-3)
     task.cancel()
