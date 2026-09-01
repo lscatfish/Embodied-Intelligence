@@ -4,7 +4,6 @@
 
 ## 文件词典
 
-- `__init__.py` — 测试包标记。
 - `camera_model_testkit.py` — camera 域测试的场景常数与投影 oracle 单一定义处：合成观测经 cv2.projectPoints 独立 oracle 生成（不复制生产投影），另提供相机模型发布与后端组装工厂；vision/vm 及 gui/simulator 等跨目录经 sys.path 复用。
 - `color_testkit.py` — vision 测试颜色名单一事实源：中文色名锚点（`ZH_RED` 等，测试侧唯一定义处）+ 英文色名自生产 `robot_protocol.colors.ZH_TO_EN` 派生（`EN_RED` 等）+ 英文六色全集 `COLORS_EN`；数据集真值契约（检出数/像素/容差/照片名）留各测试文件。
 - `pool_cache.py` — Pool 回归检测结果文件缓存（测试设施，不进 src）：内容寻址 key（照片字节 + 档案 + 检测源码 + 库版本）落盘 `.pytest_cache/pool_detection/`，xdist 下每张照片全进程只算一次，输入任一变化自动全量失效。
