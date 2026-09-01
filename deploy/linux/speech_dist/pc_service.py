@@ -317,7 +317,9 @@ class SpeechPipeline:
                 )
             )
             if req.text.startswith("__file__:"):
-                pcm, sr = self._load_wav_file(req.text[len("__file__:") :])
+                pcm, sr = await asyncio.get_running_loop().run_in_executor(
+                    None, self._load_wav_file, req.text[len("__file__:") :]
+                )
             else:
                 pcm, sr = await asyncio.get_running_loop().run_in_executor(None, self.tts.synthesize, req.text)
             duration_s = len(pcm) / sr
