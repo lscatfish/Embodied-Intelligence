@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import click
 
-from embodied_agent.health import SERVICE_LABELS, SERVICE_ORDER
+from embodied_agent.health import SERVICE_LABELS
 from robot_protocol.waypoint_names import SCENE_OBS, TASK_CARD_OBS
 
 if TYPE_CHECKING:
@@ -56,6 +56,34 @@ async def _serve_with_exit_cleanup(
             watcher.cancel()
             await asyncio.gather(watcher, return_exceptions=True)
         await _cleanup_once()
+
+
+async def _close_resources(
+    logger,
+    *,
+    close_health_monitor: Callable[[], Awaitable[object]],
+    close_announcer: Callable[[], Awaitable[object]],
+    shutdown_items: tuple[tuple[str, Callable[[], Awaitable[object]]], ...],
+) -> None:
+    """关停收尾（issue #322/#1020）：先停看门狗与外设 I/O，再核对关闭结果。
+
+    顺序：健康监控先关（避免设备关闭过程中又发起新探活）→ 停播报消费协程（避免
+    在途播报撞上断连）→ 并发关闭设备。`shutdown_items` 为 (label, closer) 单一
+    来源：label 序列与 asyncio.gather 实参均由它派生，zip(strict=True) 哨兵保证
+    两端恒对齐；eai_box 走被动心跳、无设备可关，不入清单。单项关闭失败仅记
+    warning、不抛出，关停收尾不被单项拖崩。
+    """
+    labels = ("健康监控", *(label for label, _ in shutdown_items))
+    monitor_result = await asyncio.gather(close_health_monitor(), return_exceptions=True)
+    await close_announcer()
+    device_results = await asyncio.gather(
+        *(closer() for _, closer in shutdown_items),
+        return_exceptions=True,
+    )
+    results = (*monitor_result, *device_results)
+    for label, result in zip(labels, results, strict=True):
+        if isinstance(result, BaseException):
+            logger.log("agent", "shutdown_error", f"关闭{label}资源失败: {result}", level="warning")
 
 
 def register_camera_model_subscribers(
@@ -759,22 +787,19 @@ def serve() -> None:
             tasks.append(browser_task)
 
         async def _close_runtime() -> None:
-            # 先停看门狗，避免设备关闭过程中又发起新探活。
-            monitor_result = await asyncio.gather(gui.close_health_monitor(), return_exceptions=True)
-            # 先停播报消费协程，再断语音连接（避免在途播报撞上断连）
-            await announcer.close()
-            labels = ("健康监控", *(SERVICE_LABELS[service_id] for service_id in SERVICE_ORDER))
-            device_results = await asyncio.gather(
-                robot_service.close(),
-                vision_service.close(),
-                speech_client.disconnect(),
-                ai.close(),
-                return_exceptions=True,
+            # 可关设备收尾清单（label, closer）单一来源：新增/删除只改这一组条目；
+            # eai_box 走被动心跳、无设备可关，不入清单（issue #1020）。
+            await _close_resources(
+                gui.logger,
+                close_health_monitor=gui.close_health_monitor,
+                close_announcer=announcer.close,
+                shutdown_items=(
+                    (SERVICE_LABELS["robot"], robot_service.close),
+                    (SERVICE_LABELS["vision"], vision_service.close),
+                    (SERVICE_LABELS["speech"], speech_client.disconnect),
+                    (SERVICE_LABELS["ai"], ai.close),
+                ),
             )
-            results = (*monitor_result, *device_results)
-            for label, result in zip(labels, results, strict=True):
-                if isinstance(result, BaseException):
-                    gui.logger.log("agent", "shutdown_error", f"关闭{label}资源失败: {result}", level="warning")
 
         try:
             await _serve_with_exit_cleanup(server, _close_runtime)
