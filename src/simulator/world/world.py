@@ -137,6 +137,11 @@ YAW_STEP_STOPS = frozenset({5.0, -5.0, 45.0, -45.0})
 # 「噪声充分吸收（≫1e-5）且不越 1mm 边界」的折中——改 plate.thickness 或调大容差
 # 时须防误收台面方块。
 TRAY_RIDE_Z_TOL = 5e-3
+# 翻倒判定容差（弧度，issue #1091）：`set_block_pose` 依引擎 roll/pitch 判断方块是否翻倒
+# ——直立块 roll/pitch ≈ 0（引擎噪声 ~1e-6），躺倒块（落面接触）roll 或 pitch = ±π/2；
+# 1e-3 清晰分隔两态且余量充足（距直立 >0.05° 即视为翻倒）。翻倒方块拖拽保持姿态
+# （禁止扶正——扶正是 right_block/right_all_blocks 显式职责）。
+TIP_ROLL_PITCH_EPS = 1e-3
 
 # randomize_layout 参数：工作台中心在基座周围该半径圆盘内均匀取样（覆盖四象限）
 WORKBENCH_RANDOM_RADIUS = 0.45
@@ -499,14 +504,31 @@ class SimWorld:
     def set_block_pose(self, block: Block, x: float, y: float, yaw: float) -> None:
         """裁判/引擎共用的方块位姿写入（工作台局部系）：镜像到引擎并重判落槽状态。
 
-        底高按方块 footprint 与板矩形相交判定（`_rest_z_for_block`，issue #1092：
-        压板边的方块落板面高度，与板体零穿透），与 web 面板拖拽同一语义
+        yaw 仅对直立方块生效：直立块按给定 yaw 摆直立（既有语义）；**翻倒块
+        （引擎 roll/pitch 非零）保持翻倒姿态、只平移 XY**——yaw 参数对翻倒块不生效
+        （缓存 yaw 是引擎四元数投影出的半任意 rz，无独立意义；扶正是
+        right_block/right_all_blocks 显式职责），对齐 set_tray_pose/apply_layout
+        的「翻倒保持」语义（issue #1091）。底高按方块 footprint 与板矩形相交判定
+        （`_rest_z_for_block`，issue #1092：压板边的方块落板面高度，与板体零穿透），
+        翻倒块同用（落面贴台面 0 / 板面 thickness），与 web 面板拖拽同一语义
         （set_block_pose 后 snapshot/renderer 从引擎读到同一位置）。
         """
         with self._state_lock:
+            pose = self.block_pose(block)
             block.x, block.y, block.yaw = x, y, yaw
             block.z = self._rest_z_for_block(x, y, yaw, block.edge / 2.0)
-            self._sync_block_to_engine(block)
+            if abs(pose.rx) < TIP_ROLL_PITCH_EPS and abs(pose.ry) < TIP_ROLL_PITCH_EPS:
+                # 直立：按给定 yaw 镜像直立位姿（既有路径，语义不变）
+                self._sync_block_to_engine(block)
+            else:
+                # 翻倒保持：姿态四元数保引擎值、只平移 XY（禁止扶正）；底高已按
+                # footprint 重算，中心 z = 底高 + 半边长（立方体任意落面同成立）
+                bx, by = self.table_to_base(block.x, block.y)
+                q = pose.quaternion
+                self.physics.set_pose(
+                    self.block_body(block),
+                    RobotPose(x=bx, y=by, z=block.z + block.edge / 2.0, qw=q[0], qx=q[1], qy=q[2], qz=q[3]),
+                )
             slot_color = self.tray.slot_at(x, y)
             block.state = BlockState.IN_SLOT if slot_color is not None else BlockState.ON_TABLE
 
