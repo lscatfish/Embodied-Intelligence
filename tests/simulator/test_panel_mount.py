@@ -329,3 +329,38 @@ def test_mount_endpoints_work_without_executor() -> None:
     client = TestClient(create_panel_app(world, make_capture_service(world)))
     assert client.post("/api/toolhead/mount", json={"camera": {"dx": 0.11}}).status_code == 200
     assert world.toolhead.camera_dx == pytest.approx(0.11)
+
+
+# ---------- 事件循环红线（#1105：save/reload 磁盘 I/O 必须 to_thread 下放） ----------
+
+
+def _off_loop_guard() -> None:
+    """to_thread 工作线程无 running loop；在事件循环线程执行即失败（#1105 红线）。"""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    raise AssertionError("磁盘 I/O 不得在事件循环线程执行")
+
+
+def test_save_reload_offload_disk_io_to_thread(rig, monkeypatch, tmp_path) -> None:
+    """save/reload：写回/重读 simulator.yaml 在 to_thread 工作线程执行（#1105 红线，
+    对齐 test_panel_optix_profile 的事件循环红线手法）。"""
+    _world, _executor, client = rig
+    path = tmp_path / "simulator.yaml"
+    path.write_text(_YAML_WITH_COMMENTS, encoding="utf-8")
+    real_save = partial(save_toolhead_mount, path=path)
+    real_load = partial(load_toolhead_mount, path=path)
+
+    def _guarded_save(mount: ToolheadMount) -> None:
+        _off_loop_guard()
+        real_save(mount)
+
+    def _guarded_load() -> ToolheadMount:
+        _off_loop_guard()
+        return real_load()
+
+    monkeypatch.setattr("simulator.web.app.save_toolhead_mount", _guarded_save)
+    monkeypatch.setattr("simulator.web.app.load_toolhead_mount", _guarded_load)
+    assert client.post("/api/toolhead/mount/save", json={}).status_code == 200
+    assert client.post("/api/toolhead/mount/reload", json={}).status_code == 200

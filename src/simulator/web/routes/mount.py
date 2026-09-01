@@ -4,13 +4,15 @@
 自 `web/app.py` 单工厂纯搬迁（#868）：`_mount_dict` 由嵌套闭包 → 模块级函数，
 `executor`/`world`/`yaw_animator` 闭包变量 → `ctx.` 前缀机械改写。
 `save_toolhead_mount`/`load_toolhead_mount` 经 `web.app` 模块属性在调用时解析（测试
-monkeypatch 目标，见 tests/simulator/test_panel_mount.py）。handler 内部逻辑一字不改
-（HTTP 面零变化）。运行态参数读取经 `SimWorld.current_mount()`（世界层唯一映射，
-#1165 自本模块 `_current_mount` 下沉）。
+monkeypatch 目标，见 tests/simulator/test_panel_mount.py）。运行态参数读取经
+`SimWorld.current_mount()`（世界层唯一映射，#1165 自本模块 `_current_mount` 下沉）。
+save/reload 的磁盘 I/O（写回/重读 simulator.yaml）一律 `asyncio.to_thread` 下放线程池
+（render.py 纪律：事件循环禁阻塞 I/O，#1105 补齐）。
 """
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -156,9 +158,10 @@ def register_mount_routes(router: APIRouter, ctx: PanelContext) -> None:
     async def save_mount() -> dict:
         """保存到 simulator.yaml：把当前运行态参数写回 YAML（ruamel round-trip 保留
         注释/格式/未知节）。只持久化、不改变运行态——调参只改运行态不自动落盘，
-        显式保存才写回（issue #469 定案）。
+        显式保存才写回（issue #469 定案）。写盘放线程池（事件循环禁阻塞 I/O）。
         """
-        _app.save_toolhead_mount(ctx.world.current_mount())
+        # current_mount 在事件循环侧求值（纯字段读取），仅写盘 to_thread 下放
+        await asyncio.to_thread(_app.save_toolhead_mount, ctx.world.current_mount())
         return ctx.view()
 
     @router.post("/api/toolhead/mount/reload")
@@ -166,10 +169,11 @@ def register_mount_routes(router: APIRouter, ctx: PanelContext) -> None:
         """重置为文件值：从 simulator.yaml 重读（load_toolhead_mount 现成）重置运行态，
         吸盘参数同样走 rematerialize（重建引擎场景）。运动中同样拒调（409）；
         文件中途损坏 → SimulatorError（全局 handler 转 409）；吸盘倾角非法 → 422。
+        读盘放线程池（事件循环禁阻塞 I/O）。
         """
         if ctx.executor is not None and ctx.executor.busy:
             raise HTTPException(status_code=409, detail="运动中拒调：请等待当前运动结束后再重置工具头安装参数")
-        mount = _app.load_toolhead_mount()
+        mount = await asyncio.to_thread(_app.load_toolhead_mount)
         # 吸盘参数重置走 rematerialize 重建引擎场景；场景写入独占窗口
         # （issue #1098：占运动通道 + 在途旋转动画让位 issue #561）
         async with ctx.scene_write_window():

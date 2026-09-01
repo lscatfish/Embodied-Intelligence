@@ -153,10 +153,21 @@ class LayoutStore:
         """保存布局存档：同名覆盖（文件夹已存在先整体删除重建）。
 
         流程：命名校验 → 快照（持有中拒绝，快照失败不触发任何写盘）→ 写 layout.yaml
-        + 卡片图片文件 → 刷新 last 指针。
+        + 卡片图片文件 → 刷新 last 指针。web 路由把快照捕获（引擎读）留在事件循环、
+        仅落盘经 `write_snapshot` to_thread 下放（见 web/routes/layouts.py）。
         """
         self._check_name(name)
         data = self.snapshot(world)
+        self.write_snapshot(name, data)
+
+    def write_snapshot(self, name: str, data: LayoutData) -> None:
+        """已捕获快照落盘（save 的 I/O 段）：命名校验 → 删旧建新 → 写 layout.yaml +
+        卡片图片文件 → 刷新 last 指针。
+
+        web 路由将本方法经 `asyncio.to_thread` 下放线程池（磁盘 I/O 不进事件循环，
+        #1105）；快照捕获（`snapshot`，引擎读）留在事件循环保证读取原子。
+        """
+        self._check_name(name)
         target = self.root / name
         if target.exists():
             shutil.rmtree(target)
