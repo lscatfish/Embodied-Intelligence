@@ -16,11 +16,12 @@ renderer 字符串，见其注释）后**完整关闭**浏览器。判定依据�
   参数探测（测试 SwiftShader 专用）。
 
 分类（结构见 render/availability.py）：playwright 缺失 → `playwright_missing`；
-Edge 可执行缺失/无法拉起 → `edge_missing`；WebGL2 上下文不可用 →
+Edge 可执行缺失 → `edge_missing`；WebGL2 上下文不可用 →
 `webgl2_missing`；pathtrace 引擎但浮点扩展缺失/软件渲染器 →
 `pathtrace_unsupported`。**页面加载成功后的 shader 初始化异常、能力对象结构
 非法、非 Edge 缺失的浏览器故障 → 抛 SimulatorError**（后端故障不降级，
-ADR 0025 决策 2）。
+ADR 0025 决策 2；#1095：已装 Edge 拉起失败按后端故障处理，不再误判
+edge_missing）。
 """
 
 from __future__ import annotations
@@ -51,7 +52,7 @@ WebglProbe = Callable[[Callable[[], str], list[str] | None, int], dict]
 
 
 class _EdgeMissingError(Exception):
-    """Edge 可执行缺失/无法拉起的内部信号（webgl_available 转 edge_missing）。"""
+    """Edge 可执行缺失的内部信号（webgl_available 转 edge_missing）。"""
 
 
 def webgl_available(
@@ -87,7 +88,7 @@ def webgl_available(
     try:
         hardware = resolved_probe(page_url, launch_args, timeout_ms)
     except _EdgeMissingError as exc:
-        return Availability.unavailable(CODE_EDGE_MISSING, f"系统 Edge 缺失或无法拉起：{exc}")
+        return Availability.unavailable(CODE_EDGE_MISSING, f"系统 Edge 缺失：{exc}")
     result = _classify(hardware, engine)
     if result.available or launch_args is not None or engine != "raster":
         return result
@@ -95,7 +96,7 @@ def webgl_available(
     try:
         software = resolved_probe(page_url, SWIFTSHADER_LAUNCH_ARGS, timeout_ms)
     except _EdgeMissingError as exc:  # 同一可执行，硬件档已拉起过，理论不可达
-        return Availability.unavailable(CODE_EDGE_MISSING, f"系统 Edge 缺失或无法拉起：{exc}")
+        return Availability.unavailable(CODE_EDGE_MISSING, f"系统 Edge 缺失：{exc}")
     return _classify(software, engine)
 
 
@@ -124,9 +125,15 @@ def _probe(page_url: Callable[[], str], launch_args: list[str] | None, timeout_m
 
 
 def _is_edge_missing(exc: Exception) -> bool:
-    """playwright 报错是否为 Edge 可执行缺失/无法拉起（按报错文案识别）。"""
-    message = str(exc)
-    return "Executable doesn't exist" in message or "msedge" in message.lower()
+    """playwright 报错是否为 Edge 可执行缺失（按报错文案精确识别，#1095）。
+
+    只认 `Executable doesn't exist`（driver executablePathOrDie 的缺失信号）：
+    裸 `msedge` 子串分支已删除——已装 Edge 但拉起故障（策略损坏/更新坏档/
+    权限/杀软拦截）时 playwright 把启动命令行回显进报错（`<launching>
+    ...\\msedge.exe ...`），文案必含 msedge，会被误判为「未安装」而降级；缺失
+    侧本就被精确分支覆盖，msedge 分支对缺失侧冗余、对故障侧有害。
+    """
+    return "Executable doesn't exist" in str(exc)
 
 
 def _classify(capabilities: dict, engine: str) -> Availability:

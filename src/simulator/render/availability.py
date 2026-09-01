@@ -13,7 +13,8 @@ code 白名单（不可用码为封闭集合，新增须同步 selection 矩阵�
   `unsupported_arch`（非 sm_120）/ `driver_too_old`（driver CUDA 接口 < 12.0，
   不满足静态链接 CUDA 12.9 运行时的小版本兼容下限）；
 - WebGL 侧（`render/webgl/available.py` 产出）：`edge_missing`（Edge 可执行
-  缺失或无法拉起）/ `playwright_missing`（未安装 webgl extra——与 optix 的
+  缺失——已装 Edge 的拉起故障属后端故障按 SimulatorError 抛，不判此码，
+  #1095）/ `playwright_missing`（未安装 webgl extra——与 optix 的
   not_installed 同性质的依赖缺失码，工单最低清单之外按同一口径补充）/
   `webgl2_missing`（上下文级 WebGL2 不可用）/ `pathtrace_unsupported`
   （WebGL2 可用但浮点渲染目标/浮点线性过滤缺失，或 SwiftShader 等软件渲染器
