@@ -161,6 +161,7 @@
 import { api } from '../api.js'
 import ArmSnapshot from './ArmSnapshot.vue'
 import { SerialPoller } from '../serial_poller.js'
+import { motionBusyMessage } from '../utils/motionErrors.js'
 
 // 键盘码 -> [axis, dir]
 const KBD_MAP = {
@@ -413,7 +414,8 @@ export default {
     onVisibility() { if (document.hidden) this.stopJog() },
     async goto() {
       try { await api.gotoWaypoint(this.wpName); this.show(true, this.$t('debugView.arm.gotoOk', { name: this.wpName })) }
-      catch (e) { this.show(false, String(e)) }
+      // 前往被统一运动控制闸拒（409，issue #1062）：渲染占用/未激活本地化提示
+      catch (e) { this.show(false, motionBusyMessage(e) || String(e)) }
     },
     async save() {
       if (!this.saveName) return
