@@ -366,9 +366,38 @@ class TestProbeTemplate:
 
     @pytest.mark.asyncio
     async def test_probe_offline_returns_false_capped(self):
-        """离线 → False，且 2s 封顶（业务超时故意设长，验证探活自身封顶不堵业务）。"""
-        client = _EchoLineClient("127.0.0.1", 1, timeout=30.0)
-        assert await asyncio.wait_for(client.probe(), timeout=3.0) is False
+        """对端建连但永不回话（臂上 Lua 停摆/半死连接）→ 探活按探活超时封顶返回 False，不落业务超时。
+
+        服务端读一行不回一行，探活 readline 真实挂起、wait_for 封顶分支真正跑满
+        （回归 #1119：旧用例用 127.0.0.1:1 拒连即时失败，从未锻炼过封顶）。
+        注入短探活超时免真实等 2s；业务超时故意设长，验证探活不借道业务超时
+        堵住看门狗/状态条轮询。
+        """
+        server, port = await _start_echo(responder=lambda _: None)  # 读一行不回一行
+        try:
+            client = _EchoLineClient("127.0.0.1", port, timeout=30.0, probe_timeout_s=0.1)
+            assert await asyncio.wait_for(client.probe(), timeout=1.0) is False
+            assert client.is_connected is False  # 可疑连接已断开，下次命令锁内惰性重连
+            await client.disconnect()
+        finally:
+            server.close()
+
+    @pytest.mark.asyncio
+    async def test_probe_hanging_connect_times_out_capped(self, monkeypatch):
+        """connect 挂起（半通/防火墙丢包，open_connection 永不完成）→ 探活封顶快速返回 False。
+
+        与持锁捷径无关（未持锁、未连接）：monkeypatch 挂起 open_connection 让建连
+        永不完成，探活必须按探活超时截断建连快速判 False，不等满业务超时（#1119）。
+        """
+
+        async def _hanging_connect(*_args, **_kwargs):
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(asyncio, "open_connection", _hanging_connect)
+        client = _EchoLineClient("127.0.0.1", 1, timeout=30.0, probe_timeout_s=0.1)
+        assert await asyncio.wait_for(client.probe(), timeout=1.0) is False
+        assert client.is_connected is False
+        await client.disconnect()
 
     @pytest.mark.asyncio
     async def test_probe_wrong_response_is_false(self):

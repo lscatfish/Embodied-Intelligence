@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """RobotClient 测试（仿真机械臂服务端 simulator robot_server，真实 TCP 环路）。
 
-覆盖客户端自身语义：锁内惰性重连、探活（复用业务连接/持锁快速路径/2s 封顶）、
+覆盖客户端自身语义：锁内惰性重连、探活（复用业务连接/持锁快速路径；2s 封顶由基类
+tests/embodied_agent/net/test_tcp_line_client.py 锁定）、
 send_command 的 shield/取消语义、release() 双发兜底、速度挡位与运动档案解析。
 断言只走公开接口（send_command/send_and_expect_ok/command_busy/state/is_connected），
 锁占用用慢响应真实服务端让事务真实持锁，不读写私有状态。
@@ -252,9 +253,15 @@ class TestProbe:
         await client.disconnect()
 
     @pytest.mark.asyncio
-    async def test_probe_unreachable_capped(self):
-        """离线 → False（不抛异常），且 2s 封顶不堵业务（看门狗后台探活不卡请求路径）。"""
-        client = RobotClient("127.0.0.1", 1, timeout=30.0)  # 业务超时故意设长，验证探活自身封顶
+    async def test_probe_unreachable_returns_false(self):
+        """拒连端口 → False（不抛异常）。
+
+        探活自身封顶（对端不回话/建连挂起时按探活超时快速判 False，不落业务超时）
+        是 TcpLineClient 基类行为，由 tests/embodied_agent/net/test_tcp_line_client.py
+        的 test_probe_offline_returns_false_capped / test_probe_hanging_connect_times_out_capped
+        真实跑满（回归 #1119），本文件按非冗余判据不再重复。
+        """
+        client = RobotClient("127.0.0.1", 1, timeout=30.0)  # 拒连即时失败，业务超时长短不影响
         assert await asyncio.wait_for(client.probe(), timeout=3.0) is False
 
     @pytest.mark.asyncio
