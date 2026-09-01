@@ -354,6 +354,84 @@ class TestConnectCooldown:
         assert client.connect_blocked_reason() == "客户端已关闭"
 
 
+class TestExternalCancelOfConnect:
+    """他方 _close() 取消在途建连（issue #1037）：CancelledError 不得逃逸业务调用方、不得落伪冷却。
+
+    场景：业务命令（锁内惰性重连 / 直连 open）在建连在途时被 disconnect()/apply_config()/
+    探活收尾的 _close() 取消。修复前 open() 的 CancelledError 分支一律 connect_failed() 落
+    5s 冷却并把 CancelledError 原样抛给调用方——业务命令被误判「任务被停止」、新地址立即
+    重连被「离线冷却中」拒绝。修复后按取消来源分流：他方失效转 ConnectionError 软失败、不落冷却。
+    """
+
+    @staticmethod
+    async def _start_hanging_connect(monkeypatch) -> asyncio.Event:
+        started = asyncio.Event()
+
+        async def _hanging_open_connection(*_args, **_kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(asyncio, "open_connection", _hanging_open_connection)
+        return started
+
+    @pytest.mark.asyncio
+    async def test_external_close_during_direct_connect_raises_connection_error(self, monkeypatch):
+        """直连 open() 在途被 disconnect() 取消 → ConnectionError（非 CancelledError 逃逸）。
+
+        覆盖 VmClient.connect/apply_config 直连路径：软失败语义要求 CancelledError 不得穿透。
+        """
+        started = await self._start_hanging_connect(monkeypatch)
+        client = _FastCoolClient("192.0.2.1", 8888, timeout=5.0)
+        opening = asyncio.create_task(client.open())
+        await asyncio.wait_for(started.wait(), timeout=0.2)
+        try:
+            await client.disconnect()  # 他方 _close()（断开并允许立即重连）
+            with pytest.raises(ConnectionError, match="连接已取消"):
+                await asyncio.wait_for(opening, timeout=1.0)
+            assert client.connect_blocked_reason() is None  # 无伪冷却，允许立即重连
+        finally:
+            await client.close()
+
+    @pytest.mark.asyncio
+    async def test_external_close_during_lazy_reconnect_raises_connection_error(self, monkeypatch):
+        """业务命令锁内惰性重连在途被断开 → send_command 抛 ConnectionError 而非 CancelledError。
+
+        回归链2：修复前 CancelledError 穿透 send_command，编排层误判「任务被停止」导致状态悬挂。
+        """
+        started = await self._start_hanging_connect(monkeypatch)
+        client = _FastCoolClient("192.0.2.1", 8888, timeout=5.0)
+        cmd = asyncio.create_task(client.send_command("PING"))
+        await asyncio.wait_for(started.wait(), timeout=0.2)  # 锁内惰性重连在途
+        try:
+            await client.disconnect()  # apply_config/disconnect 同款他方 _close()
+            with pytest.raises(ConnectionError, match="连接已取消"):
+                await asyncio.wait_for(cmd, timeout=1.0)
+            assert client.connect_blocked_reason() is None
+        finally:
+            await client.close()
+
+    @pytest.mark.asyncio
+    async def test_probe_close_during_direct_connect_no_pseudo_cooldown(self, monkeypatch):
+        """探活预检快速失败收尾 _close() 取消直连建连在途 → 不落伪冷却（#1037 链1/链3）。
+
+        apply_config 换地址直连建连在途（不持命令锁，故探活不走持锁捷径）时，看门狗探活
+        预检「连接进行中」快速失败 → _close() 抢断该建连；修复前 open() 取消分支落 5s 伪冷却
+        + CancelledError 逃逸（VmClient.connect 只捕 ConnectionError 会继续穿透），
+        修复后转 ConnectionError 软失败、不落冷却、立即重连畅通。
+        """
+        started = await self._start_hanging_connect(monkeypatch)
+        client = _FastCoolClient("192.0.2.1", 8888, timeout=5.0)
+        opening = asyncio.create_task(client.open())  # 直连建连在途（apply_config.connect 同款）
+        await asyncio.wait_for(started.wait(), timeout=0.2)
+        try:
+            assert await client.probe() is False  # 预检快速失败 → 收尾 _close() 取消在途建连
+            with pytest.raises(ConnectionError, match="连接已取消"):
+                await asyncio.wait_for(opening, timeout=1.0)
+            assert client.connect_blocked_reason() is None  # 无伪冷却
+        finally:
+            await client.close()
+
+
 class TestProbeTemplate:
     @pytest.mark.asyncio
     async def test_probe_success_reuses_connection(self, echo_server):
@@ -397,6 +475,9 @@ class TestProbeTemplate:
         client = _EchoLineClient("127.0.0.1", 1, timeout=30.0, probe_timeout_s=0.1)
         assert await asyncio.wait_for(client.probe(), timeout=1.0) is False
         assert client.is_connected is False
+        # 自取消（探活封顶截断建连）作废进冷却（#148）：随后的立即重连被「离线冷却中」快速拒绝
+        # （与他方失效不落冷却的语义相反，issue #1037 修复不得改变此分支）
+        assert client.connect_blocked_reason() is not None
         await client.disconnect()
 
     @pytest.mark.asyncio

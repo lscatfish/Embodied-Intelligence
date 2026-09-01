@@ -130,6 +130,12 @@ class TcpLineClient:
         冷却/单飞：connect 失败（含探活 2s 截断导致的取消，本次尝试作废等价失败）
         记录时间戳，冷却期内直接快速失败；连接进行中的并发进入者也快速失败。
         timeout 覆盖本次建连（deadline 链路传入剩余时间；None 用默认 _timeout）。
+
+        取消语义（issue #1037）：被取消时按取消来源分流——
+        - 自取消（探活 2s 封顶 / 上层真实取消 / 终止关闭）：维持 #148 语义，作废进冷却；
+        - 他方失效（disconnect/apply_config/探活收尾的 _close() 取消本建连）：不落冷却，
+          转 ConnectionError 软失败——取消方意图是"重置并允许立即重连"，且避免
+          CancelledError 逃逸业务调用方被误判为「任务被停止」（issue #1037 链1/链2）。
         """
         reason = self.connect_blocked_reason()
         if reason is not None:
@@ -155,8 +161,18 @@ class TcpLineClient:
             self._lifecycle.connect_failed()
             raise ConnectionError(f"无法连接 {self._host}:{self._port}: {exc}") from exc
         except asyncio.CancelledError:
-            # 探活封顶截断建连：尝试作废进冷却——否则看门狗每轮都真连一次，
-            # 锁长期被探活建连占用，业务命令拿不到锁
+            if self._lifecycle.closed:
+                # 终止关闭（close()）：主动打断挂起建连是设计行为，CancelledError 照常上浮
+                raise
+            if self._lifecycle.connect_voided(generation):
+                # 他方失效（disconnect/apply_config/探活收尾的 _close() 取消本建连）：
+                # 取消方意图是"重置并允许立即重连"，本尝试作废但不落冷却、
+                # 转 ConnectionError 软失败，避免 CancelledError 逃逸业务调用方（#1037）
+                self._reader = None
+                self._writer = None
+                raise ConnectionError(f"无法连接 {self._host}:{self._port}: 连接已取消") from None
+            # 自取消（探活 2s 封顶截断 / 上层真实取消）：尝试作废进冷却——否则
+            # 看门狗每轮都真连一次，锁长期被探活建连占用，业务命令拿不到锁（#148）
             self._reader = None
             self._writer = None
             self._lifecycle.connect_failed()
