@@ -87,13 +87,25 @@ async def test_capture_rolling_retention(tmp_path):
     """目录管理对齐真机：连续 CAPTURE 超出保存上限时删最旧，保留最新 max_images 张。"""
     world = default_world(seed=42)
     image_dir = tmp_path / "images"
+
+    def image_names() -> set[str]:
+        return {p.name for p in image_dir.glob("00_*.jpeg")}
+
     async with create_vision_server(make_capture_service(world), image_dir, "127.0.0.1", 0, max_images=5) as server:
+        # 回执即本轮写盘+目录维护完成（无并发 CAPTURE），回执后快照即终态：
+        # 每轮集合差 = 本轮新写入的文件名——按写入时间序直接锁滚动方向（#1145）
+        prev: set[str] = set()
+        written: list[set[str]] = []
         for _ in range(8):
             assert await _raw_command(server.port, "CAPTURE") == "SUCCESS;0;CAPTURE;"
-    images = sorted(image_dir.glob("00_*.jpeg"))
-    assert len(images) == 5
-    # 保留的是最新 5 张（文件名为时间戳，字典序即时间序）
-    assert images[-1].name > images[0].name
+            current = image_names()
+            written.append(current - prev)
+            prev = current
+    final = image_names()
+    assert len(final) == 5  # 保存上限
+    assert all(len(names) == 1 for names in written)  # 每次 CAPTURE 恰写一张，且活过本轮
+    # 保留的恰是最后 5 次 CAPTURE 写入的那批（删最旧保最新；写反则留的是 written[:5] 必红）
+    assert final == set().union(*written[-5:])
 
 
 # ---------- 非法命令与故障注入 ----------
