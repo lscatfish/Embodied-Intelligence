@@ -17,6 +17,7 @@ OptiX/CUDA 生产渲染 sidecar wheel 集合（ADR 0025）：独立于主 Hatch 
 - **不提交 wheel、CUDA DLL、OptiX SDK 文件**；CUDA runtime 静态链接，运行期只依赖 NVIDIA 驱动（`nvcuda.dll` + 驱动自带 `optix.64.dll`），导入不读 `CUDA_PATH`。
 - **native 零文件 I/O、零 Python 回调**：场景/光照/相机全部由 Python `desc` 值对象推入；pybind 边界不公开内部 struct。
 - **主包接入方式**：根 `pyproject.toml` 可选 extra `optix` + `[tool.uv.sources]` 路径源 `embodied-simulator-optix = { path = "native/simulator_optix" }`；普通 extras 不触发 native 构建；`src/` 只允许运行期探测 import（`render/optix/available.py`），不静态依赖。
+- **uv 构建缓存键**：`simulator_optix/pyproject.toml` 的 `[tool.uv] cache-keys`（构建输入 ctime + git commit/tags）让 commit 前进时正确重建 wheel（默认 mtime 启发式会静默装旧 commit 版本，#1193；真 clone 与 worktree 均实测，worktree 需 uv ≥0.11.20，早期版本受 [#19705](https://github.com/astral-sh/uv/issues/19705) 影响读 null）；跨 worktree 不复用已编 wheel（uv file 键为 ctime 非内容哈希，每棵新树仍需构建一次）。新增构建输入目录须同步补键（cache-keys 整体替换默认键），`build/`/`dist/` 不参与判定。
 - **测量与证据**：六色/正式测量走 `tools/optix_probe/benchmark.py`（直驱生产 RenderSnapshot fixture，与共享契约 `tests/simulator/render/contract.py` 同款摆位；输出 `results_pr_d/` 下 results.json + results.md，样图不入库）；红线 mean ≤200ms / P95 ≤220ms（JPEG/TCP 另计）。
 - **后端缺省与选择**：`render.backend` 缺省 `auto`（候选链：engine=pathtrace → OptiX → WebGL pathtrace → WebGL raster，全部 unavailable 才报错）；backend 选择只发生在启动期，运行期无切换通道（OptiX 档位内热切归 `render/optix/profile_service.py`）；改 backend/engine/profile 改 `simulator.yaml` 重启生效；probe 判可用之后的构造/prepare 失败 = 后端故障，原样抛出不尝试下一档。
 
