@@ -133,7 +133,11 @@ class TestProbe:
 
     @pytest.mark.asyncio
     async def test_probe_unreachable(self, tmp_path):
-        """连不上：锁内惰性重连失败 → False（2s 封顶，不抛异常）。"""
+        """连不上：锁内惰性重连失败 → False（不抛异常）。
+
+        探活封顶（#1119）由基类 tests/embodied_agent/net/test_tcp_line_client.py 锁定，
+        本用例只验证拒连场景的 False 语义。
+        """
         client = VmClient("127.0.0.1", 1, timeout=0.5, image_dir=str(tmp_path))
         assert await client.probe() is False
         assert client.is_connected is False
