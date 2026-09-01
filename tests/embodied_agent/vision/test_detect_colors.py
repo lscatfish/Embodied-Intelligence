@@ -30,31 +30,43 @@ class _CountingVm:
 
 
 class _StubDetectBackend(OpenCVDetectBackend):
-    """本地像素检测打桩（不读真图）：记录每次检测用的图像路径，按色返回固定候选。
+    """本地像素检测打桩（不读真图）：按色返回固定候选，不锁定像素检测内部。
 
     候选像素经 camera_model_testkit.consistent_detection 从合成模型自洽生成
     （30mm 方块投影），后端逐检测估高/解算全链路可跑真实数学。
+    多色路径打桩在 detect_multi_sync（一次 imread 的多色入口，issue #1028）；
+    单色路径 detect_sync 同步打桩（逐色对比用例用）。
     """
 
     def __init__(self, image_dir, vm):
         store, _backend, _archives = build_backend(image_dir)
         super().__init__(store, stored=store.load(), image_dir=str(image_dir), vm_client=vm)
         self.detect_calls: list[tuple[str, str]] = []  # (image_path, color)
+        self.multi_sync_calls = 0  # 一次 imread 的多色入口调用计数（旧逐色路径 = 每色 1 次 imread）
         self._det = consistent_detection((0.366, -0.244))
 
-    def detect_sync(self, path, color, waypoint=None):
+    def _fixed_detections(self, color):
         from robot_protocol.colors import to_en
 
+        return [self._det] if to_en(color) == EN_RED else []
+
+    def detect_sync(self, path, color, waypoint=None):
         self.detect_calls.append((path, color))
-        if to_en(color) != EN_RED:
-            return []
-        return [self._det]
+        return self._fixed_detections(color)
+
+    def detect_multi_sync(self, path, colors, waypoint=None):
+        self.multi_sync_calls += 1
+        result = {}
+        for color in colors:
+            self.detect_calls.append((path, color))
+            result[color] = (self._fixed_detections(color), "default")
+        return result
 
 
 class TestDetectColorsOneShotMultiColor:
     @pytest.mark.asyncio
     async def test_one_capture_shared_image_per_station(self, tmp_path):
-        """一次拍照、同帧多色：CAPTURE 只调一次，各色检测共用同一图像路径。"""
+        """一次拍照、同帧多色：CAPTURE 只调一次、多色入口只调一次（一次 imread），各色共用同一图像路径。"""
         (tmp_path / "00_20260802120000000.jpeg").write_bytes(b"\xff\xd8\xff")  # 伪 jpeg（检测已打桩不读内容）
         vm = _CountingVm()
         backend = _StubDetectBackend(tmp_path, vm)
@@ -62,7 +74,8 @@ class TestDetectColorsOneShotMultiColor:
 
         batches = await backend.detect_colors([ZH_RED, ZH_GREEN, ZH_BLUE], SOURCE_AREA_OBS, pose)
 
-        assert vm.capture_count == 1  # 旧逐色路径为每色一次（3 次）
+        assert vm.capture_count == 1  # 每站位只拍一张（旧逐色路径为每色一次）
+        assert backend.multi_sync_calls == 1  # 一次 imread 的多色入口（旧逐色路径每色 1 次 imread+预处理）
         assert [path for path, _ in backend.detect_calls] == [str(tmp_path / "00_20260802120000000.jpeg")] * 3
         assert set(batches) == {ZH_RED, ZH_GREEN, ZH_BLUE}
         # 各色批次共用同一张图
