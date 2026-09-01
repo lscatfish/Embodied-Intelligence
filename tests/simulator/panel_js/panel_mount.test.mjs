@@ -2,7 +2,8 @@
 // 仿真 Web 面板工具头安装参数调参纯逻辑单测（issue #469）：node 内置 test runner。
 //
 // 覆盖 panel_logic.js 的调参纯逻辑：参数分组（camera 六参 / suction 四参，与
-// simulator.yaml / ADR 0018 同构）、载荷组装（平铺 values → REST POST 请求体）、
+// simulator.yaml / ADR 0018 同构）、载荷组装（平铺 values → REST POST 请求体，
+// 缺省全量 / 按变更分组只发对应节——issue #1106 相机直写与吸盘重建分治的前端侧）、
 // 回显铺平（GET /api/toolhead/mount 响应 → 平铺 values）。滑块宽松范围与「不预设
 // 硬边界」（数值输入可超出滑块范围）在此定义。camera.rz 为绕法兰安装轴的物理安装
 // 转角（全角度合法，滑块 ±π，issue #533）。后端端点行为由
@@ -54,7 +55,7 @@ test("MOUNT_GROUPS：每参数带滑块宽松范围（min/max/step），数值�
 
 // ---------- 载荷组装（服务端 REST 契约） ----------
 
-test("mountRequest：平铺 values → camera/suction 两节请求体（全量十参，数值化）", () => {
+test("mountRequest：缺省全量——平铺 values → camera/suction 两节请求体（十参，数值化）", () => {
   const values = {
     "camera.dx": 0.12,
     "camera.dy": "-0.02",
@@ -75,11 +76,38 @@ test("mountRequest：平铺 values → camera/suction 两节请求体（全量�
   assert.equal(typeof body.camera.rz, "number");
 });
 
-test("mountRequest：载荷结构恰好 = camera/suction 两节（键与分组一致）", () => {
+test("mountRequest：缺省载荷结构恰好 = camera/suction 两节（键与分组一致）", () => {
   const body = mountRequest(Object.fromEntries(MOUNT_GROUPS.flatMap((g) => g.params.map((p) => [`${g.key}.${p.key}`, 0]))));
   assert.deepEqual(Object.keys(body).sort(), ["camera", "suction"]);
   assert.deepEqual(Object.keys(body.camera).sort(), ["dx", "dy", "dz", "rx", "ry", "rz"]);
   assert.deepEqual(Object.keys(body.suction).sort(), ["mount_drop", "rest_length", "tilt_sx", "tilt_sy"]);
+});
+
+// ---------- 变更分组载荷（issue #1106：ADR 0018 相机直写/吸盘重建分治） ----------
+
+test("mountRequest：仅 camera 分组 → 请求体只含 camera 节（服务端字段直写不重建引擎）", () => {
+  const values = Object.fromEntries(MOUNT_GROUPS.flatMap((g) => g.params.map((p) => [`${g.key}.${p.key}`, 0.01])));
+  const body = mountRequest(values, ["camera"]);
+  // 契约断言：无 suction 节——服务端 adjust_mount 走相机直写分支（不 rematerialize）
+  assert.deepEqual(Object.keys(body), ["camera"]);
+  assert.deepEqual(Object.keys(body.camera).sort(), ["dx", "dy", "dz", "rx", "ry", "rz"]);
+});
+
+test("mountRequest：仅 suction 分组 → 请求体只含 suction 节（服务端 rematerialize）", () => {
+  const values = Object.fromEntries(MOUNT_GROUPS.flatMap((g) => g.params.map((p) => [`${g.key}.${p.key}`, 0.05])));
+  const body = mountRequest(values, ["suction"]);
+  assert.deepEqual(Object.keys(body), ["suction"]);
+  assert.deepEqual(Object.keys(body.suction).sort(), ["mount_drop", "rest_length", "tilt_sx", "tilt_sy"]);
+});
+
+test("mountRequest：显式两分组 = 缺省全量（顺序按传入分组）", () => {
+  const values = Object.fromEntries(MOUNT_GROUPS.flatMap((g) => g.params.map((p) => [`${g.key}.${p.key}`, 0])));
+  assert.deepEqual(mountRequest(values, ["camera", "suction"]), mountRequest(values));
+});
+
+test("mountRequest：未知分组键抛错（不静默产出非法请求体）", () => {
+  const values = Object.fromEntries(MOUNT_GROUPS.flatMap((g) => g.params.map((p) => [`${g.key}.${p.key}`, 0])));
+  assert.throws(() => mountRequest(values, ["laser"]), /未知工具头安装参数分组/);
 });
 
 // ---------- 回显铺平（GET /api/toolhead/mount） ----------
