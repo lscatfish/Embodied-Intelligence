@@ -285,6 +285,13 @@ async def test_start_validations(tmp_path):
     bad_service, _, _ = _make_service(tmp_path, config=_config(camera_tier_raises_m="0.05,0.10"))
     with pytest.raises(HomographySessionError, match="标准高度"):
         await bad_service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    # 低点数形状 start 即拒（issue #1042）：每档 <6 点低于工程鲁棒性阈值，整场扫完也
+    # 无法可靠 finish——闸前移到会话开始，0 成本报错引导换形状（plane 流程不受影响）
+    with pytest.raises(HomographySessionError, match="每档 5 点"):
+        await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0, shape_name="cross5")
+    with pytest.raises(HomographySessionError, match="每档 4 点"):
+        await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0, shape_name="grid2x2")
+    assert service.session_view() == {"active": False}  # 拒绝发生在建会话之前
 
 
 class _FlakyHomographyMotionManager(FakeMotionManager):
@@ -994,32 +1001,6 @@ async def test_sweep_tier_step_scale_override_skips_probe(tmp_path):
     assert move.x == pytest.approx(sweep_base.x)
     assert move.y == pytest.approx(sweep_base.y - 0.15 * 1.2)
     assert move.z == pytest.approx(sweep_base.z + 0.05)
-
-
-@pytest.mark.asyncio
-async def test_sweep_corner_fit_covers_cross5_edge_midpoints(tmp_path):
-    """cross5 无对角点形状（#773 评审修复）：角点验证退到单轴极值点并集——验证帧
-    打在 4 个边中点位姿上（不静默跳过）。"""
-    robot = FakeRobot(ANCHOR_POSE)
-    detection = FakeDetection(robot, distortion=np.zeros(4))
-    service, _, _store = _make_service(tmp_path, robot=robot, detection=detection)
-    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=None, shape_name="cross5")
-    await _run_locate(service)
-    sweep_base = RobotPose.from_dict(service.session_view()["sweep_base_pose"])
-    moves_before = len(robot.moves)
-    await service.confirm_step("sweep", {"index": 5})  # 档 2 首点（cross5 每档 5 点）
-    tier_moves = robot.moves[moves_before:]
-    tier_z = sweep_base.z + 0.05
-    # 当档高度的相对位移集合，排除探针已知偏移（中心/X+40mm/Y+40mm）后，剩余即
-    # 角点验证帧（边中点；收缩重验会产生多组）——验证确实打在 4 个边中点方位上
-    probe_offsets = {(0.0, 0.0), (0.04, 0.0), (0.0, 0.04)}
-    rel = {
-        (round(m.x - sweep_base.x, 6), round(m.y - sweep_base.y, 6)) for m in tier_moves if abs(m.z - tier_z) < 1e-9
-    } - probe_offsets
-    x_hits = {dx for dx, dy in rel if dy == 0.0}
-    y_hits = {dy for dx, dy in rel if dx == 0.0}
-    assert any(d > 0 for d in x_hits) and any(d < 0 for d in x_hits), f"缺 X 向边中点验证帧: {rel}"
-    assert any(d > 0 for d in y_hits) and any(d < 0 for d in y_hits), f"缺 Y 向边中点验证帧: {rel}"
 
 
 @pytest.mark.asyncio

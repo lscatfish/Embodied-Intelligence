@@ -349,6 +349,22 @@ async def test_grid_sweep_moves_and_accounts_all_slots(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_cross5_shape_usable_in_plane_flow(tmp_path):
+    """plane 流程 cross5 仍可用（issue #1042 回归）：plane 共用形状注册表只扫点不解算，
+    不触 MIN_POINTS_PER_TIER 闸——建会话、网格扫 5 点全部放行并 grid_done。"""
+    service, robot, _store = _make_service(tmp_path)
+    res = await service.start(color=EN_RED, shape_name="cross5")
+    assert res["ok"] is True
+    assert res["shape"] == "cross5"
+    assert service.session_view()["grid_total"] == 5  # 网格扫按形状点数推进
+    for _ in range(4):
+        await service.confirm_step("slot", GRID_SWEEP)
+    res = await service.confirm_step("slot", GRID_SWEEP)
+    assert res["grid_done"] is True
+    assert service.session_view()["grid_done"] is True
+
+
+@pytest.mark.asyncio
 async def test_grid_cursor_resets_entering_table_phase(tmp_path):
     """issue #652 回归：阶段 A 扫满 9 点后确认盘面，阶段 B 网格游标必须归零——
     否则阶段 B 网格扫游标越界不可达（前端 planeGridDone 闩锁同源）。"""
