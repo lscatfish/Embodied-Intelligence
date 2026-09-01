@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""仿真世界高阶操作测试（issue #503 + #549）：隐形围栏物理、扶正、对象 yaw 步进、拖拽钳制纯函数。
+"""仿真世界高阶操作测试（issue #503 + #549 + #1092）：隐形围栏物理、扶正、对象 yaw 步进、拖拽钳制纯函数。
 
 直接驱动 SimWorld / 物理引擎（无网络）：方块/托盘板被推向工作台边缘被隐形围栏拦下
 不出界；翻转方块扶正后直立（彩色面朝上）且 XY 不变、持有中扶正被拒；方块/托盘整板/
 任务卡绕世界 Z 步进旋转（±5°/±45°）后姿态正确——托盘整板旋转/移动时板上接触方块
 钢体随动（issue #549：含翻倒方块保持翻倒姿态、纯平移用例）；拖拽钳制纯函数界内
-不动/界外钳到边。
+不动/界外钳到边；拖拽写入零穿透（issue #1092：钳制落点贴墙不被弹开、落高按
+footprint 判定不嵌板体）。
 """
 
 from __future__ import annotations
@@ -339,3 +340,63 @@ def test_clamp_point_to_fence_clamps_outside_to_edge() -> None:
     # 只钳出界的轴
     assert clamp_point_to_fence(5.0, 0.1, 0.015, 0.015) == (limit, 0.1)
     assert clamp_point_to_fence(0.1, -5.0, 0.015, 0.015) == (0.1, -limit)
+
+
+# ---------- 拖拽写入零穿透（issue #1092：钳制落点不穿墙、落高不嵌板） ----------
+
+
+def test_fence_clamped_edge_write_settles_in_place() -> None:
+    """方块钳到围栏极限写入后不被弹开：墙内侧面贴 ±TABLE_HALF_EXTENT 渲染边界，
+    footprint 外缘到边界即停、与墙体零穿透（此前墙中心压边界，对象外缘穿墙 5mm
+    被软接触弹开 ~13mm，裁判落点与沉降后位置不一致）。"""
+    world = default_world(seed=1)
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    x, y = clamp_point_to_fence(5.0, 0.0, block.edge / 2.0, block.edge / 2.0)
+    world.set_block_pose(block, x, y, 0.0)
+    world.step(100)
+    assert block.x == pytest.approx(x, abs=2e-3), f"围栏极限落点被弹开: {block.x:.4f} ≠ {x:.4f}"
+    assert block.z == pytest.approx(TABLE_SURFACE_Z, abs=1e-3)
+
+
+def test_set_block_pose_rest_z_by_footprint_over_plate_edge() -> None:
+    """方块落高按整块 footprint 与板矩形相交判定：中心在板外但 footprint 压板边
+    → 板面厚度；完全在板外 → 台面 0（此前点判定把压边方块写 z=0，与板体穿透
+    6mm，沉降弹开 ~25mm）。"""
+    world = default_world(seed=1)
+    plate = world.tray.plate
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    edge = world.tray.x + plate.half_x  # 板 +X 边
+    world.set_block_pose(block, edge + 0.0065, 0.0, 0.0)  # 中心板外 6.5mm、压板边 8.5mm
+    assert block.z == pytest.approx(plate.thickness, abs=1e-9)
+    world.set_block_pose(block, edge + 0.05, 0.0, 0.0)  # 完全在板外
+    assert block.z == pytest.approx(0.0, abs=1e-9)
+    world.set_block_pose(block, world.tray.x, world.tray.y, 0.0)  # 中心在板内（既有行为）
+    assert block.z == pytest.approx(plate.thickness, abs=1e-9)
+
+
+def test_set_block_pose_rest_z_block_riding_plate_corner() -> None:
+    """方块骑压板角（四角全在板外、板角顶入 footprint）同样落板面高度：板角
+    反向判定补全四角判定的漏网构型。"""
+    world = default_world(seed=1)
+    plate = world.tray.plate
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    corner_x = world.tray.x + plate.half_x
+    corner_y = world.tray.y + plate.half_y
+    yaw = math.radians(30.0)
+    # 方块中心在板角外对角方向 (8mm, 12mm)、yaw 30°：方块四角全在板外、
+    # 板角落在方块 footprint 内
+    world.set_block_pose(block, corner_x + 0.008, corner_y + 0.012, yaw)
+    assert block.z == pytest.approx(plate.thickness, abs=1e-9)
+
+
+def test_set_block_pose_plate_edge_write_settles_without_pop() -> None:
+    """压板边写入不再被穿透弹飞：底高写板面后沉降只剩自然翻落（重心在板外、
+    绕板边翻到台面），横向漂移远小于穿透弹飞的 ~25mm。"""
+    world = default_world(seed=1)
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    edge = world.tray.x + world.tray.plate.half_x
+    cx = edge + 0.0065
+    world.set_block_pose(block, cx, 0.0, 0.0)
+    world.step(300)
+    assert abs(block.x - cx) < 0.015, f"压板边写入沉降弹飞: {block.x:.4f}（写入 {cx:.4f}）"
+    assert block.z == pytest.approx(TABLE_SURFACE_Z, abs=5e-3)  # 翻落到台面
