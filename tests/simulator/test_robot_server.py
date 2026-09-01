@@ -405,3 +405,27 @@ async def test_stop_interrupts_in_flight_motion():
         finally:
             await mover.close()
             await observer.close()
+
+
+# ---------- 生命周期（issue #1100） ----------
+
+
+@pytest.mark.asyncio
+async def test_close_with_idle_client_returns_bounded():
+    """#1100：close 时存在已连接未下发数据的客户端，close 有界返回（wait_closed 不挂起）。
+
+    修复前 close() 快照 _writers 关闭已知写者后靠 server.wait_closed() 兜剩余——
+    已 accept 但 handler 尚未登记的连接不在快照、readline 阻塞等客户端数据 →
+    wait_closed 永不返回，关停链卡死。修复后 close_clients() 关闭权威集合，
+    close 必有界返回、客户端随后收 EOF。
+    """
+    world = default_world(seed=42)
+    server = create_robot_server(world, "127.0.0.1", 0, time_scale=100.0)
+    await server.start()
+    reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+    try:
+        # wait_for 兜底：若回归到 wait_closed 挂死路径则超时失败，而不是卡住测试
+        await asyncio.wait_for(server.close(), timeout=2.0)
+        assert await reader.readline() == b""  # close 后服务端主动断连
+    finally:
+        writer.close()
