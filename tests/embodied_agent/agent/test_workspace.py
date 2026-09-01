@@ -24,19 +24,9 @@ from embodied_agent.agent.workspace import (
 from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation
 from embodied_agent.vision.models import TrayObject
 
-# 复用 tests/agent 的共享 Mock 群(tests/agent 目录入 sys.path)
+# 复用 tests/agent 的共享 Mock 群与 testkit 数据(tests/agent 目录入 sys.path)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-# 六槽整板建图先验:2 行 × 3 列,槽距 85mm,框角建档 5°(与 test_board_follow 同真值)
-_TRAY_PRIORS = {
-    "红": (0.30, 0.40),
-    "橙": (0.385, 0.40),
-    "黄": (0.47, 0.40),
-    "绿": (0.30, 0.485),
-    "蓝": (0.385, 0.485),
-    "紫": (0.47, 0.485),
-}
-_FRAME_ANGLE = 5.0
+from testkit_data import FRAME_ANGLE_DEG, TRAY_PRIORS  # noqa: E402
 
 
 class FailingCompensation:
@@ -72,16 +62,16 @@ def _observed_at(*, dx: float = 0.0) -> dict[str, SlotObservation]:
     """全板观测:六槽位于 先验 + (dx, 0) 处(整板一致平移)。英文键(board_pose seam 口径)。"""
     return {
         WorkspaceObject.tray(color).constellation_key: SlotObservation(
-            x_m=xy[0] + dx, y_m=xy[1], frame_angle_deg=_FRAME_ANGLE
+            x_m=xy[0] + dx, y_m=xy[1], frame_angle_deg=FRAME_ANGLE_DEG
         )
-        for color, xy in _TRAY_PRIORS.items()
+        for color, xy in TRAY_PRIORS.items()
     }
 
 
 def _workspace(compensation) -> AssemblyWorkspace:
     ws = AssemblyWorkspace(compensation)
-    for color, xy in _TRAY_PRIORS.items():
-        ws.record_mapping(WorkspaceObject.tray(color), xy, frame_angle_deg=_FRAME_ANGLE)
+    for color, xy in TRAY_PRIORS.items():
+        ws.record_mapping(WorkspaceObject.tray(color), xy, frame_angle_deg=FRAME_ANGLE_DEG)
     if isinstance(compensation, RecordingCompensation):
         compensation.workspace = ws
     return ws
@@ -102,9 +92,9 @@ class TestCommitOrdering:
         assert ok is False
         assert compensation.attempts == 1  # 确实尝试过写盘
         assert ws.prior_positions(WorkspaceObject.tray("黄")) == before
-        for color in _TRAY_PRIORS:
-            assert ws.prior_positions(WorkspaceObject.tray(color)) == (_TRAY_PRIORS[color],)
-            assert ws.prior_frame_angle(WorkspaceObject.tray(color)) == _FRAME_ANGLE
+        for color in TRAY_PRIORS:
+            assert ws.prior_positions(WorkspaceObject.tray(color)) == (TRAY_PRIORS[color],)
+            assert ws.prior_frame_angle(WorkspaceObject.tray(color)) == FRAME_ANGLE_DEG
 
     @pytest.mark.asyncio
     async def test_persist_success_publishes_after_persist(self):
@@ -117,11 +107,11 @@ class TestCommitOrdering:
         assert ok is True
         assert len(compensation.follows) == 1
         # 顺序断言:写盘发生的瞬间,内存先验仍是旧世界
-        assert compensation.priors_at_persist == (_TRAY_PRIORS["黄"],)
+        assert compensation.priors_at_persist == (TRAY_PRIORS["黄"],)
         # 写盘成功后,先验随 M 平移发布
         assert ws.prior_positions(WorkspaceObject.tray("黄"))[0][0] == pytest.approx(0.50, abs=1e-9)
         # 纯平移不改变框角
-        assert ws.prior_frame_angle(WorkspaceObject.tray("黄")) == pytest.approx(_FRAME_ANGLE)
+        assert ws.prior_frame_angle(WorkspaceObject.tray("黄")) == pytest.approx(FRAME_ANGLE_DEG)
 
     @pytest.mark.asyncio
     async def test_commit_rotates_frame_angle_with_fold(self):
@@ -133,7 +123,7 @@ class TestCommitOrdering:
         ok = await ws.commit_board_follow(rotation, _observed_at())
 
         assert ok is True
-        assert ws.prior_frame_angle(WorkspaceObject.tray("黄")) == pytest.approx(_FRAME_ANGLE + 4.0)
+        assert ws.prior_frame_angle(WorkspaceObject.tray("黄")) == pytest.approx(FRAME_ANGLE_DEG + 4.0)
 
 
 class TestPlacementRecord:
@@ -191,7 +181,7 @@ class TestAbortNeverCommits:
         assert outcome.action is BoardFollowAction.ABORT
         assert outcome.reason is BoardAbortReason.MISIDENTIFICATION
         assert compensation.follows == []
-        assert ws.prior_positions(WorkspaceObject.tray("黄")) == (_TRAY_PRIORS["黄"],)
+        assert ws.prior_positions(WorkspaceObject.tray("黄")) == (TRAY_PRIORS["黄"],)
 
     @pytest.mark.asyncio
     async def test_unreconstructable_aborts_without_commit(self):
