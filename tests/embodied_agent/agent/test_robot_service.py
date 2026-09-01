@@ -18,6 +18,7 @@ from embodied_agent.robot.waypoint import WaypointManager
 from robot_protocol.compensation_math import RigidCorrection, ToolPushCorrection, apply_world_compensation
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
 from robot_protocol.speed import PickPlaceSpeeds, SpeedGear
+from robot_protocol.waypoint_names import SCENE_OBS
 
 # tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -477,6 +478,41 @@ class TestGotoWaypoint:
         assert actual_pose.x == pytest.approx(0.5)
         assert actual_pose.y == pytest.approx(0.3)
 
+    @pytest.mark.asyncio
+    async def test_untaught_waypoint_raises(self, service, mock_client):
+        """未示教占位点位：抛显式错误，movej 不下发（issue #1027 守卫）。
+
+        默认模板的观测位（SCENE_OBS 等）为全零占位，四元数范数 0 → 未示教。
+        直接发全零坐标到 Lua 只会得到不可读的 IK 报错，守卫把它变成显式业务错误。
+        """
+        with pytest.raises(ValueError, match="未示教"):
+            await service.goto_waypoint(SCENE_OBS)
+        mock_client.movej.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_go_home_untaught_home_raises(self, service, mock_client):
+        """未示教 HOME：go_home 抛显式错误，不直发模板坐标（issue #1027 根因）。
+
+        新现场（waypoints.json 缺失落盘默认模板）的 HOME 为全零占位，必须示教后才能复位；
+        模板坐标 (0,-0.2,0.15,法兰朝上) 是占位值不是安全复位目标（ADR 0003 遗留，
+        此处补上「home 必须显式示教」守卫）。
+        """
+        with pytest.raises(ValueError, match="未示教"):
+            await service.go_home()
+        mock_client.movej.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_go_home_taught_home_moves(self, service, mock_client, waypoints):
+        """已示教 HOME：go_home 正常走 home 点位 -> move_to -> movej。"""
+        waypoints.set(HOME, RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0), note="原点")
+
+        result = await service.go_home()
+        assert result is True
+        mock_client.movej.assert_awaited_once()
+        actual_pose: RobotPose = mock_client.movej.call_args[0][0]
+        assert actual_pose.x == pytest.approx(0.3)
+        assert actual_pose.y == pytest.approx(-0.2)
+
 
 class TestSoftLimits:
     """软限幅目标预检（仅 Z 下限 = 极限层）：越界抛 ValueError，命令不下发。
@@ -548,8 +584,9 @@ class TestSoftLimits:
         mock_client.movej.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_go_home_uses_move_to_not_client_command(self, service, mock_client):
+    async def test_go_home_uses_move_to_not_client_command(self, service, mock_client, waypoints):
         """go_home 走 home 命名点位 -> move_to -> movej，不调用 client.go_home。"""
+        waypoints.set(HOME, RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0), note="原点")
         await service.go_home()
         await service.rotate_rel(0.1, 0.0, 0.0)
         # go_home 经 goto_waypoint -> move_to -> movej，不再走 client.go_home
@@ -665,6 +702,7 @@ class TestConfigSpeedGears:
         config.speed_gear_travel = "FAST"
         pose = RobotPose(x=0.3, y=0.0, z=0.15, qw=1.0)
         waypoints.set("wp", pose)
+        waypoints.set(HOME, pose, note="原点")  # 未示教守卫（issue #1027）要求先示教 HOME
 
         await service.move_to(pose)
         await service.move_line_to(pose)
@@ -701,6 +739,7 @@ class TestConfigSpeedGears:
     async def test_reset_home_uses_travel_gear(self, service, mock_client, config, waypoints):
         """reset 的回原点走 travel 挡位（经 go_home -> goto_waypoint -> move_to）。"""
         config.speed_gear_travel = "SLOW"
+        waypoints.set(HOME, RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0), note="原点")  # 守卫（#1027）要求先示教
 
         await service.reset()
 

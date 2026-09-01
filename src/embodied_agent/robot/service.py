@@ -130,10 +130,17 @@ class RobotService:
 
     @logged("robot")
     async def goto_waypoint(self, name: str, speed_gear: SpeedGear | str | None = None) -> bool:
-        """移动到命名点位（内部 = 查表 + move_to 精确坐标）。挡位缺省走 travel。"""
+        """移动到命名点位（内部 = 查表 + move_to 精确坐标）。挡位缺省走 travel。
+
+        守卫：点位未示教（全零占位，含 HOME 模板占位，issue #1027）抛 ValueError，
+        不把模板/占位坐标直发机械臂——否则 movej 只会得到不可读的 IK 报错，
+        复位/收尾链路（异常恢复、语音复位）会在运行中途失效。
+        """
         pose = self._waypoints.get(name)
         if pose is None:
             raise KeyError(f"点位 {name} 不存在（先在点位管理中示教保存）")
+        if not pose_is_taught(pose):
+            raise ValueError(f"点位 {name} 未示教，请先在点位与校核页示教")
         return await self.move_to(pose, speed_gear)
 
     def waypoint_pose(self, name: str) -> RobotPose | None:

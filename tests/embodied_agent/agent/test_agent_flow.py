@@ -47,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 from speech_testkit import FakeSpeechClient  # noqa: E402
 from step_testkit import FakeCompensation, MockAI, drive_orchestrator  # noqa: E402
 from testkit_data import (  # noqa: E402
+    HOME,
     SCENE_OBS,
     SOURCE_POSE,
     TARGET_POSE,
@@ -195,6 +196,8 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
     waypoints.set(TASK_CARD_OBS, SOURCE_POSE)
     waypoints.set(WAYPOINT_SOURCE_OBS, SOURCE_POSE)
     waypoints.set(WAYPOINT_TARGET_OBS, TARGET_POSE)
+    # 未示教守卫（issue #1027）：HOME 模板已归零占位，复位/收尾 go_home 前须示教
+    waypoints.set(HOME, RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0), note="原点")
 
     backend = VmDetectAdapter(vm, config)
     robot_service = RobotService(robot_client, waypoints, config)

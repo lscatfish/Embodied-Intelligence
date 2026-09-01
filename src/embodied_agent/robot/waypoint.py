@@ -48,7 +48,7 @@ def _wp(
 
 
 DEFAULT_WAYPOINTS: dict[str, dict] = {
-    HOME: _wp(y=-0.2, z=0.15, qw=1.0, note="原点"),
+    HOME: _wp(note="原点"),
     SCENE_OBS: _wp(note="任务一拍照区"),
     TASK_CARD_OBS: _wp(note="任务二卡拍照区"),
     SOURCE_AREA_OBS: _wp(note="物块源拍照区"),

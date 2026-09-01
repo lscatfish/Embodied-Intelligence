@@ -37,6 +37,7 @@ from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm.client import VmClient
 from robot_protocol.pose import RobotPose
+from robot_protocol.waypoint_names import HOME
 from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera
@@ -153,6 +154,8 @@ async def start_linked_rig(tmp_path: Path) -> LinkedRig:
         color_profiles=ColorProfileStore(base_dir=str(colors_dir)),
     )
     waypoints = WaypointManager(file_path=str(tmp_path / "waypoints.json"))
+    # 未示教守卫（issue #1027）：HOME 模板已归零占位，e2e 复位/收尾 go_home 前须示教
+    waypoints.set(HOME, capture_home, note="原点")
 
     return LinkedRig(
         world=world,

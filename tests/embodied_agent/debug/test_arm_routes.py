@@ -155,6 +155,14 @@ class TestArmControl:
         resp = client.post("/api/debug/arm/goto", json={"name": "foo"})
         assert resp.status_code == 400
 
+    def test_goto_untaught_waypoint_400(self):
+        """未示教点位经 goto_waypoint 守卫抛 ValueError → 400（issue #1027）。"""
+        client, ctx, _ = _make_client()
+        ctx.robot.goto_waypoint = AsyncMock(side_effect=ValueError("点位 foo 未示教，请先在点位与校核页示教"))
+        resp = client.post("/api/debug/arm/goto", json={"name": "foo"})
+        assert resp.status_code == 400
+        assert "未示教" in resp.json()["detail"]
+
     def test_save_reads_pose_and_sets_waypoint(self):
         wp = MagicMock()
         client, ctx, _ = _make_client(pose=RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0), waypoints=wp)
