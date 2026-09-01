@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import inspect
 from typing import runtime_checkable
 
 
@@ -39,22 +40,31 @@ class TestDetectBackendProtocol:
         assert runtime_checkable(DetectBackend) is DetectBackend
 
     def test_protocol_requires_detect_method(self):
+        """FakeBackend 是可读规格/示例实现：isinstance 锁方法存在，签名镜像锁 #590 契约。
+
+        runtime_checkable 的 isinstance 只查方法名存在、不校验签名，故补签名全等断言，
+        使 plane 语义（#590 由 layer/purpose 改名）或无参 reload/remove 的回归立即变红。
+        """
         from embodied_agent.vision.backend import DetectBackend
+        from embodied_agent.vision.models import VisionObject
         from robot_protocol.pose import RobotPose
 
         class FakeBackend:
             async def detect(
-                self, color: str, waypoint: str, capture_pose: RobotPose, *, layer: str | None = None
-            ) -> list:
+                self, color: str, waypoint: str, capture_pose: RobotPose, *, plane: str | None = None
+            ) -> list[VisionObject]:
                 return []
 
-            def reload(self, waypoint: str) -> None:
+            def reload(self) -> None:
                 pass
 
-            def remove(self, waypoint: str) -> None:
+            def remove(self) -> None:
                 pass
 
         assert isinstance(FakeBackend(), DetectBackend)
+        assert inspect.signature(DetectBackend.detect) == inspect.signature(FakeBackend.detect)
+        assert inspect.signature(DetectBackend.reload) == inspect.signature(FakeBackend.reload)
+        assert inspect.signature(DetectBackend.remove) == inspect.signature(FakeBackend.remove)
 
     def test_protocol_rejects_missing_detect(self):
         from embodied_agent.vision.backend import DetectBackend
