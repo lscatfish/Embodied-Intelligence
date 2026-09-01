@@ -18,7 +18,7 @@
 
 4. **sim 独立启动入口（一档）**：新建 `simulator/cli.py` 承载 `embodied-sim` 命令，`pyproject.toml [project.scripts]` 注册；端口/image_dir 默认值不再取 `AppConfig`，改由 sim 自己的 `SimSettings(BaseSettings)` 从 `.env` 实时加载（CLI 显式参数 > .env > 内置默认 8888/8000/`./data/images`）；runner 与 CLI 日志改用 stdlib logging（摘除 `get_logger` 与 loguru sink）。旧入口 `embodied-agent sim` 保留薄转发并打印 deprecation 提示，后续移除另立 issue。本轮不拆独立 uv 工程（二档，待底座落地后另行评估）。
 
-5. **分支联动**：底座先落 building 集成线；sim 分支 sync building 后把 import 切到底座，随 sync PR 回合 building。`tests_simulator/` 跟随 sim 分支维护（sim 分支为模拟器开发线，building 上那份为同步快照）。
+5. **分支联动**：底座先落 building 集成线；sim 分支 sync building 后把 import 切到底座，随 sync PR 回合 building。`tests_simulator/` 跟随 sim 分支维护（sim 分支为模拟器开发线，building 上那份为同步快照）。**（2026-09-02 作废：sim 分支停用冻结，模拟器开发线并入 building，`tests_simulator/` 随 building 统一维护）**
 
 ## Considered Options
 

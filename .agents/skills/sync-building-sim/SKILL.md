@@ -1,10 +1,12 @@
 ---
 name: sync-building-sim
-description: 同步长期分支 building 与 sim：开 PR 把 sim 合入 building（冲突时本地临时分支预合并解决），合并后两分支各自快进收敛到同一提交——同哈希同内容。building 走 PR 收口、sim 直接推送；历史只增不改，禁止 rebase 与强推。
+description: 同步长期分支 building 与 sim：开 PR 把 sim 合入 building（冲突时本地临时分支预合并解决），合并后两分支各自快进收敛到同一提交——同哈希同内容。building 走 PR 收口、sim 直接推送；历史只增不改，禁止 rebase 与强推。**已停用（2026-09-02）：sim 分支冻结，本技能不再执行，仅保留作历史回溯。**
 disable-model-invocation: true
 ---
 
 # sync-building-sim
+
+> ⚠️ **已停用（2026-09-02）**：sim 分支已停用冻结，building↔sim 同步流程不再执行。本文保留仅作历史回溯，不再调用。
 
 协助完成 building ↔ sim 双向同步。调用即视为明确指示：完成同步、合入并推送。单向请求（如"把 sim 同步进 building"）走同一流程——流程总是让两分支收敛到同一提交。
 
