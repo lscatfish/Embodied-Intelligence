@@ -162,6 +162,8 @@ def _validate_manifest(path: Path) -> None:
         manifest = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeConfigError(f"现场配置 JSON 无效: {path.parent}") from exc
+    if not isinstance(manifest, dict):
+        raise RuntimeConfigError(f"现场配置格式无效: {path}")
     if manifest.get("schema_version") != RUNTIME_CONFIG_SCHEMA_VERSION:
         raise RuntimeConfigError(f"不支持的现场配置 schema_version: {manifest.get('schema_version')}")
 

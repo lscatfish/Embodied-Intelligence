@@ -112,6 +112,16 @@ def test_invalid_manifest_schema_fails(tmp_path: Path) -> None:
         _prepare_runtime_config(root=paths.root)
 
 
+def test_invalid_manifest_top_level_non_dict_fails(tmp_path: Path) -> None:
+    """manifest.json 顶层为合法 JSON 但非对象 → 报格式无效而非裸 AttributeError（#1152）。"""
+    for index, content in enumerate(("[]", '"1"', "42", "null")):
+        paths = _prepare_runtime_config(root=tmp_path / f"runtime_config_{index}")
+        paths.manifest.write_text(content, encoding="utf-8")
+
+        with pytest.raises(RuntimeConfigError, match="现场配置格式无效"):
+            _prepare_runtime_config(root=paths.root)
+
+
 def test_invalid_camera_model_fails(tmp_path: Path) -> None:
     """全局相机模型文件存在但损坏（指纹不符/格式无效）→ 校验失败（#590）。"""
     paths = _prepare_runtime_config(root=tmp_path / "runtime_config")
