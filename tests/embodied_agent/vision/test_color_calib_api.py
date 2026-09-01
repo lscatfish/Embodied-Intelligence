@@ -211,7 +211,7 @@ class TestColorSampleFlow:
         assert resp.json()["warning"] is None
 
     def test_profile_marks_low_saturation_samples(self, color_app):
-        """健康标记：S 下限 < 30 的存量样本在档案查询中被打 low_saturation 标。"""
+        """健康标记：S 下限 < 10 的存量样本在档案查询中被打 low_saturation 标。"""
         client, tmp_path = color_app
         from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample
 
@@ -224,11 +224,17 @@ class TestColorSampleFlow:
         store.add_sample(
             SOURCE_AREA_OBS, EN_GREEN, ColorSample(ranges=[{"H": (75, 100), "S": (0, 63), "V": (62, 175)}], area=4972)
         )
-        # S 下限 24~26 的暗色样本是合法的（量化+边距的正常结果），不应被标记
+        # S 下限 24~26 的暗色样本是合法的（量化+边距的正常结果），高于阈值 10，不应被标记
         store.add_sample(
             SOURCE_AREA_OBS,
             EN_GREEN,
             ColorSample(ranges=[{"H": (60, 79), "S": (24, 105), "V": (48, 196)}], area=98854),
+        )
+        # S 下限 8~9 的样本低于阈值 10，应被打 low_saturation 标（与 24 的正常样本对照，钉住 10 阈值）
+        store.add_sample(
+            SOURCE_AREA_OBS,
+            EN_GREEN,
+            ColorSample(ranges=[{"H": (60, 79), "S": (9, 105), "V": (48, 196)}], area=98853),
         )
 
         resp = client.get(f"/api/calibration/color/profile/{SOURCE_AREA_OBS}")
@@ -236,3 +242,4 @@ class TestColorSampleFlow:
         assert samples[0]["flags"] == []
         assert samples[1]["flags"] == ["low_saturation"]
         assert samples[2]["flags"] == []
+        assert samples[3]["flags"] == ["low_saturation"]
