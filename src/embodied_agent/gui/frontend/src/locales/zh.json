@@ -272,7 +272,11 @@
     "enabled": "已启用",
     "appliedRoute": "已应用推理",
     "routeConnected": "已接入 Agent",
-    "routeMismatch": "未接入 Agent"
+    "routeMismatch": "未接入 Agent",
+    "testReqFailed": "测试连接请求失败: ",
+    "startReqFailed": "启动请求失败: ",
+    "stopReqFailed": "停止请求失败: ",
+    "statusReqFailed": "状态请求失败: "
   },
   "eaiBoxEnvPanel": {
     "title": "EAI_BOX 配置",
