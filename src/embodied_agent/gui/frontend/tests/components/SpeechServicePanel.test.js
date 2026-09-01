@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import SpeechServicePanel from '../../src/components/SpeechServicePanel.vue'
 
@@ -30,6 +30,7 @@ describe('SpeechServicePanel', () => {
     api.speechStatus.mockResolvedValue({ running: false, reachable: false, ready: false, url: '', msg: '' })
     api.getSpeechEnv.mockResolvedValue({ wakeup_engine: 'azure', readiness: { azure: true, kws: true } })
   })
+  afterEach(() => { vi.useRealTimers() })
 
   it('选择推理位置只发出草稿事件，不直接提交配置', async () => {
     const wrapper = mountPanel()
@@ -82,5 +83,20 @@ describe('SpeechServicePanel', () => {
     expect(wrapper.emitted('location-reverted')).toEqual([[]])
     expect(wrapper.emitted('location-applied')).toBeUndefined()
     expect(wrapper.vm.applying).toBe(false)
+  })
+
+  it('连续两次 show 时前一条的清除定时器不会提前清掉后一条', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+    const vm = wrapper.vm
+
+    vi.useFakeTimers()
+    vm.show(false, '盒子未就绪')
+    vi.advanceTimersByTime(3000)
+    vm.show(false, '状态获取失败')
+    vi.advanceTimersByTime(1000)
+    expect(vm.message).toEqual({ ok: false, text: '状态获取失败' })
+    vi.advanceTimersByTime(3000)
+    expect(vm.message).toBeNull()
   })
 })
