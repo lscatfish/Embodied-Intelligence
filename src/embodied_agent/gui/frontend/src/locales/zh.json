@@ -47,7 +47,8 @@
   "textCommand": {
     "title": "文字指令（语音备用）",
     "placeholder": "输入指令...",
-    "send": "发送"
+    "send": "发送",
+    "sendFailed": "文字指令发送失败：{msg}"
   },
   "imagePreview": {
     "waitingForCapture": "等待任务拍照",
@@ -131,6 +132,8 @@
     "title": "配置面板",
     "save": "保存到本地",
     "restartRequired": "已保存并热更新，以下项需重启后生效: ",
+    "saveFailed": "配置保存失败：{msg}",
+    "loadFailed": "配置加载失败：{msg}",
     "groups": {
       "网络": "网络",
       "AI 大模型": "AI 大模型",
@@ -187,7 +190,8 @@
   "precheckPanel": {
     "title": "预检",
     "run": "重新检测",
-    "empty": "点击\"重新检测\"开始预检"
+    "empty": "点击\"重新检测\"开始预检",
+    "runFailed": "预检失败：{msg}"
   },
   "debugView": {
     "arm": {
