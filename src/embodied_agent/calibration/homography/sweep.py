@@ -58,14 +58,14 @@ from embodied_agent.calibration.homography.reachability import (
 )
 from embodied_agent.calibration.homography.scanner import SweepPointScanner
 from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
-from embodied_agent.camera.model import GlobalCameraModel, SweepTier
+from embodied_agent.camera.model import MIN_POINTS_PER_TIER, GlobalCameraModel, SweepTier
 from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.vision.opencv.detection_service import DetectionService
 from robot_protocol.pose import RobotPose
 
-# 每档最少确认点数（结构化 DLT 需要跨档共享约束；与模型的下限一致）
-_MIN_POINTS_PER_TIER = 6
+# 每档最少确认点数：工程鲁棒性阈值，唯一声明在 camera/model.MIN_POINTS_PER_TIER
+# （与 calibrate 入口校验共用单点；issue #1042 起 start 会话闸同源引用）
 # finish 质量闸阈值（px）：在参考宽度下标定，按实际图宽等比换算（issue #644——
 # #641 分辨率 1280→3072 后同一物理误差像素数 ×2.4，旧绝对阈值误拦合格数据）。
 # #639 复审裁决：阈值大幅放宽到名义保留——跨档一致性指标对量化噪声敏感
@@ -508,8 +508,8 @@ class ReviewFinishStep(HomographyStep):
             pairs = [
                 (tuple(record.pixel_xy), tuple(record.world_xy)) for record in records if record.status == "confirmed"
             ]
-            if len(pairs) < _MIN_POINTS_PER_TIER:
-                raise HomographySessionError(f"第 {tier_index + 1} 档确认点不足（{len(pairs)}/{_MIN_POINTS_PER_TIER}）")
+            if len(pairs) < MIN_POINTS_PER_TIER:
+                raise HomographySessionError(f"第 {tier_index + 1} 档确认点不足（{len(pairs)}/{MIN_POINTS_PER_TIER}）")
             tiers.append(SweepTier(flange_z=base_z + session.raises_m[tier_index], point_pairs=tuple(pairs)))
         return tiers
 
@@ -721,6 +721,21 @@ class HomographySweepService:
             shape = resolve_shape(shape_name)
         except LookupError as exc:
             raise HomographySessionError(str(exc)) from exc
+        # 每档点数闸（issue #1042）：全局相机模型标定每档需 ≥MIN_POINTS_PER_TIER 点
+        # （工程鲁棒性阈值——4 点/档即唯一可解，但 4/5 点对噪声敏感，6 点是噪声均化 +
+        # 畸变可辨识 + 一致性冗余所需的保守点数，非求解数学下限），低点数形状
+        # （cross5=5 / grid2x2=4）records 上限封死、整场扫完也无法可靠 finish
+        # （会话不可挽救，只能 cancel 重开）——闸前移到 start 在 0 成本报错引导换形状。
+        # 每档 ≥6 是「本求解流程的属性」而非「形状的属性」：形状注册表与 plane 网格
+        # 扫点流程共用（只扫点不解算），低点数形状在 plane 流程仍合法，故不删形状、
+        # 不把阈值写进注册表。
+        if shape.total_points < MIN_POINTS_PER_TIER:
+            raise HomographySessionError(
+                f"形状 {shape.name} 每档 {shape.total_points} 点，低于全局相机模型标定的"
+                f"工程鲁棒性阈值（每档 {MIN_POINTS_PER_TIER} 点），扫完也难以保证可靠的"
+                f"求解质量——请改选每档不少于 {MIN_POINTS_PER_TIER} 点的网格"
+                f"（如 2×3 / 3×2 起步、九点、十六点）"
+            )
         raises = self._tier_raises()
         robot = require_robot(self._robot)
         try:

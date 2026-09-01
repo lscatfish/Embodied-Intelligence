@@ -26,6 +26,7 @@ from embodied_agent.calibration.homography.locate import (
     block_half_extents_px,
     solve_pixel_jacobian,
 )
+from embodied_agent.calibration.homography.reachability import tier_step_m
 
 if TYPE_CHECKING:
     from embodied_agent.calibration.homography.sweep import CameraCalibrationSession
@@ -79,12 +80,15 @@ class SweepPointScanner:
         # 扫点基准 = locate 归中观察位（issue #734；序列守卫保证 sweep 及之后
         # 必已 locate 完成——sweep_base_pose 必设，缺省即内部不变量破坏）
         base = session.sweep_base_pose
-        session.tier_index = tier_index
         tier_z = base.z + session.raises_m[tier_index]
         scale = float(getattr(self._config, "camera_tier_step_scale", 0.0))
         if scale > 1e-9:
-            # 固定倍率覆盖（US23 物理常数进配置）：旧语义零变化，不做档首实测
-            step_x_m, step_y_m = session.tier_step_xy(base.z, scale=scale)
+            # 固定倍率覆盖（US23 物理常数进配置）：旧语义零变化，不做档首实测。
+            # 目标档显式传参取步长，不借道会话游标（重扫不动游标契约，issue #1041）
+            base_x_mm, base_y_mm = session.base_step_xy_mm
+            anchor_z = session.anchor["z"]
+            step_x_m = tier_step_m(base_x_mm, base.z, anchor_z, session.raises_m, tier_index, scale=scale)
+            step_y_m = tier_step_m(base_y_mm, base.z, anchor_z, session.raises_m, tier_index, scale=scale)
         else:
             # 每档步长裁决（issue #773）：档首实测/角点验证，结果缓存于会话
             step_x_m, step_y_m = await self._resolve_tier_steps(session, tier_index, base)
@@ -280,7 +284,9 @@ class SweepPointScanner:
         unit_offsets = session.shape.offsets(1.0, 1.0)
         corners = [(dx, dy) for dx, dy in unit_offsets if abs(dx) == max_index_x and abs(dy) == max_index_y]
         if not corners:
-            # cross5 等无对角点形状：退到单轴极值点并集（边中点），仍覆盖各轴最坏位移
+            # 无对角点形状（如十字形；#773 评审修复，原例 cross5 已退出本流程，
+            # 分支保留服务 GridShape 开放扩展——新增 ≥6 点的无对角点形状时同样适用）：
+            # 退到单轴极值点并集（边中点），仍覆盖各轴最坏位移
             corners = [(dx, dy) for dx, dy in unit_offsets if abs(dx) == max_index_x or abs(dy) == max_index_y]
         for attempt in range(_FIT_MAX_SHRINK_ROUNDS + 1):
             out_corner = None

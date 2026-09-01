@@ -771,8 +771,11 @@ class TestEaiBoxEnv:
 class TestEaiBoxStatusRoute:
     """POST /api/eai_box/status：非 active 时区分「等待 PC 语音服务」与真异常（issue #122）。
 
-    bridge 无重连循环，PC 语音服务不在就崩溃循环——「未运行(activating)」对用户的
+    bridge 无重连循环，PC 语音服务不在就崩溃循环——bridge 非 active 对用户的
     真实含义是「先启动 PC 语音服务」，路由必须把这两种情况分开表达。
+
+    探测输出以标记形式返回双服务状态；缺标记（输出被截断/替换）显式报「未返回
+    状态标记」，不再对旧裸 `is-active` 输出做布尔兜底判定（issue #1067 删除兼容分支）。
     """
 
     def _fake_paramiko(self, monkeypatch, is_active_output: str, exit_status: int = 0):
@@ -789,7 +792,11 @@ class TestEaiBoxStatusRoute:
 
     def test_status_waiting_pc_speech(self, client, gui, monkeypatch):
         """bridge 非 active 且 PC 语音服务未运行 → 提示依赖缺失，带 waiting_pc_speech 标记。"""
-        self._fake_paramiko(monkeypatch, "activating\n", exit_status=3)
+        output = (
+            "__EAI_BRIDGE_ACTIVE__\ninactive\n__EAI_BRIDGE_ENABLED__\ndisabled\n"
+            "__EAI_SPEECH_ACTIVE__\ninactive\n__EAI_SPEECH_ENABLED__\ndisabled\n"
+        )
+        self._fake_paramiko(monkeypatch, output, exit_status=3)
         gui.speech_service.is_running = MagicMock(return_value=False)
         resp = client.post("/api/eai_box/status", json=eai_box_request())
         data = resp.json()
@@ -798,23 +805,40 @@ class TestEaiBoxStatusRoute:
         assert "PC 语音服务" in data["msg"]
 
     def test_status_abnormal_when_pc_speech_running(self, client, gui, monkeypatch):
-        """bridge 非 active 但 PC 语音服务在跑 → 原样报 systemd 状态，不误报依赖缺失。"""
-        self._fake_paramiko(monkeypatch, "activating\n", exit_status=3)
+        """bridge 非 active 但 PC 语音服务在跑 → 报未运行，不误报依赖缺失。"""
+        output = (
+            "__EAI_BRIDGE_ACTIVE__\ninactive\n__EAI_BRIDGE_ENABLED__\ndisabled\n"
+            "__EAI_SPEECH_ACTIVE__\ninactive\n__EAI_SPEECH_ENABLED__\ndisabled\n"
+        )
+        self._fake_paramiko(monkeypatch, output, exit_status=3)
         gui.speech_service.is_running = MagicMock(return_value=True)
         resp = client.post("/api/eai_box/status", json=eai_box_request())
         data = resp.json()
         assert data["ok"] is False
         assert "waiting_pc_speech" not in data
-        assert "activating" in data["msg"]
+        assert data["msg"] == "未运行"
 
     def test_status_running(self, client, gui, monkeypatch):
         """active → 运行中，不触发 PC 语音服务检查。"""
-        self._fake_paramiko(monkeypatch, "active\n")
+        output = (
+            "__EAI_BRIDGE_ACTIVE__\nactive\n__EAI_BRIDGE_ENABLED__\nenabled\n"
+            "__EAI_SPEECH_ACTIVE__\ninactive\n__EAI_SPEECH_ENABLED__\ndisabled\n"
+        )
+        self._fake_paramiko(monkeypatch, output)
         gui.speech_service.is_running = MagicMock(side_effect=AssertionError("不应被调用"))
         resp = client.post("/api/eai_box/status", json=eai_box_request())
         data = resp.json()
         assert data["ok"] is True
         assert data["msg"] == "运行中"
+
+    def test_status_marker_missing_is_explicit_anomaly(self, client, gui, monkeypatch):
+        """探测输出缺标记（被截断/替换）→ 显式报「未返回状态标记」，不静默当布尔误判。"""
+        self._fake_paramiko(monkeypatch, "activating\n")
+        resp = client.post("/api/eai_box/status", json=eai_box_request())
+        data = resp.json()
+        assert data["ok"] is False
+        assert "未返回状态标记" in data["msg"]
+        assert data["detail"] == "activating"
 
     def test_status_returns_both_service_states(self, client, monkeypatch):
         output = (

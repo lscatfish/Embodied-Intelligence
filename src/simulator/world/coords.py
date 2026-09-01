@@ -10,7 +10,12 @@
 SimWorld 的坐标换算方法（table_to_base / base_to_table / table_yaw_to_base /
 base_yaw_to_table / _table_upright_quaternion）与吸附几何判定（xy_within_square）
 全部委托本模块；`clamp_point_to_fence` 本体留在 world/world.py（已公开纯函数，
-本模块不复制）。
+本模块不复制）。托盘槽位几何（entities.Tray 的 slot_center / slot_at）与板面
+矩形判定（world.py `_points_on_plate` / `_rest_z_for_block` 角点生成）同样委托
+本模块（issue #1090）——「父系位姿 (x, y, yaw) ↔ 子系点」的 2D 纯 yaw 平面
+刚体变换全仓只此一处实现，任何父子系实例（工作台↔基系、托盘↔工作台系、
+方块/板自身 yaw 角点）复用同一函数；coords 的「工作台」命名只是首个语义场景，
+参数为普通浮点位姿，函数本体不引用任何工作台实体。
 """
 
 from __future__ import annotations

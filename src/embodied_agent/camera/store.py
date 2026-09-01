@@ -151,6 +151,10 @@ class CameraModelStore:
         """读取并校验模型文件；缺失/损坏/指纹不符返回 None（视为未标定）。"""
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
+            # 顶层 JSON 非 dict（如数组/标量）是数据契约违例：与 schema_version 检查同族，
+            # 属契约校验而非异常兜底——损坏即拒载，避免后续 .get 裸抛 AttributeError。
+            if not isinstance(data, dict):
+                return None
             if data.get("schema_version") != CAMERA_MODEL_SCHEMA_VERSION:
                 return None
             revision_id = str(data["revision_id"])
@@ -180,7 +184,7 @@ class CameraModelStore:
                 content_sha256=content_sha256,
                 fingerprint=fingerprint,
             )
-        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError, IndexError):
             return None
 
     def publish(

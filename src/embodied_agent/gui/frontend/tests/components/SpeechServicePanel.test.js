@@ -7,7 +7,10 @@ import SpeechServicePanel from '../../src/components/SpeechServicePanel.vue'
 const api = vi.hoisted(() => ({
   getConfig: vi.fn(),
   speechStatus: vi.fn(),
+  speechStart: vi.fn(),
+  speechStop: vi.fn(),
   getSpeechEnv: vi.fn(),
+  updateSpeechEnv: vi.fn(),
   updateInferenceLocation: vi.fn(),
 }))
 
@@ -98,5 +101,35 @@ describe('SpeechServicePanel', () => {
     expect(vm.message).toEqual({ ok: false, text: '状态获取失败' })
     vi.advanceTimersByTime(3000)
     expect(vm.message).toBeNull()
+  })
+
+  it('已应用 PC 推理、草稿为盒子时保存引擎仍弹重启确认并重启本地服务', async () => {
+    // 回归：重启确认必须按 saved 推理位置判断——草稿切到盒子未应用时，
+    // 本地服务仍按已应用路由运行，保存引擎不能静默不重启（issue #1081）
+    api.speechStatus.mockResolvedValue({ running: true, reachable: true, ready: true, url: 'http://127.0.0.1:8765', msg: '' })
+    api.updateSpeechEnv.mockResolvedValue({ ok: true, box_env_synced: true, msg: '已同步' })
+    api.speechStop.mockResolvedValue({ ok: true, msg: '' })
+    api.speechStart.mockResolvedValue({ ok: true, msg: '' })
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const wrapper = mountPanel({ inferenceLocation: 'box', savedInferenceLocation: 'pc' })
+    await flushPromises()
+    vi.spyOn(wrapper.vm, 'show').mockImplementation(() => {})
+    wrapper.vm.wakeupEngine = 'kws'
+
+    await wrapper.vm.saveEngine()
+
+    expect(api.updateSpeechEnv).toHaveBeenCalledWith('kws')
+    expect(confirmSpy).toHaveBeenCalled()
+    expect(api.speechStop).toHaveBeenCalled()
+    expect(api.speechStart).toHaveBeenCalled()
+  })
+
+  it('已应用盒子推理、草稿切回 PC 时启动按钮仍禁用', async () => {
+    // 回归：启动按钮按 saved 推理位置判断——saved=box 时本地服务不属于
+    // 已应用路由，即使草稿切回 pc 也不应放行（issue #1081）
+    const wrapper = mountPanel({ inferenceLocation: 'pc', savedInferenceLocation: 'box' })
+    await flushPromises()
+
+    expect(wrapper.find('button.start-btn').attributes('disabled')).toBeDefined()
   })
 })

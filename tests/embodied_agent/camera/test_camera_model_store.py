@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 
 from embodied_agent.camera.model import CameraModelQuality, GlobalCameraModel
 from embodied_agent.camera.store import (
+    CAMERA_MODEL_CONFIG_ITEM,
     CameraModelChange,
     CameraModelStore,
     ChangeKind,
@@ -22,6 +23,7 @@ from embodied_agent.camera.store import (
     StoredCameraModel,
     effective_camera_model,
 )
+from embodied_agent.runtime_config import RuntimeConfigError
 from robot_protocol.pose import RobotPose
 
 
@@ -326,3 +328,109 @@ def test_resolve_fingerprints_distortion_apply_false_changes_camera_fingerprint(
     off = resolve_calibration_fingerprints(store, distortion_apply=False)
     assert off["camera_model"] != on["camera_model"]
     assert off["camera_model"] == effective_camera_model(store.load(), distortion_apply=False).fingerprint
+
+
+# ─── issue #1039：畸形存档的 load() 契约一致性（损坏 → None，不裸抛） ───
+
+
+def _no_ecc_payload() -> dict:
+    """无键（issue #735 后 publish 形态）且 sha/fingerprint 正确的基准 payload。"""
+    import hashlib
+
+    model = _make_model()
+    payload = {
+        "schema_version": 1,
+        "model": model.to_dict(),
+        "plane_archives": None,
+        "calibrated_at": "2026-01-01T00:00:00",
+        "revision_id": "base",
+    }
+    content = {"model": payload["model"], "plane_archives": payload["plane_archives"]}
+    content_sha256 = hashlib.sha256(
+        json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
+    payload["content_sha256"] = content_sha256
+    payload["fingerprint"] = hashlib.sha256(
+        json.dumps(
+            {"revision_id": "base", "content_sha256": content_sha256},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    return payload
+
+
+def _legacy_payload_with_ecc(ecc: list) -> dict:
+    """含 cup_eccentricity_xy 键的旧文件形态（#658/#735 读兼容）；长度 ≥2 时按
+    含键 sha 公式补齐可校验的指纹（ecc 长度 0/1 时写入方 sha 公式本身无法求值，
+    畸形路径在 sha 校验前即应被拒，指纹取占位值即可）。"""
+    import hashlib
+
+    payload = _no_ecc_payload()
+    payload["revision_id"] = "ecc-malformed"
+    payload["cup_eccentricity_xy"] = ecc
+    if len(ecc) >= 2:
+        content = {
+            "model": payload["model"],
+            "plane_archives": payload["plane_archives"],
+            "cup_eccentricity_xy": [float(ecc[0]), float(ecc[1])],
+        }
+        content_sha256 = hashlib.sha256(
+            json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        payload["content_sha256"] = content_sha256
+        payload["fingerprint"] = hashlib.sha256(
+            json.dumps(
+                {"revision_id": "ecc-malformed", "content_sha256": content_sha256},
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+    return payload
+
+
+@pytest.mark.parametrize("ecc", [[], [0.004]])
+def test_malformed_ecc_too_short_load_returns_none(tmp_path, ecc) -> None:
+    """issue #1039：cup_eccentricity_xy 短数组（列表越界形态，[] 或 [x]）→ load()
+    返回 None 而非裸抛 IndexError（#658 引入索引解析时漏扩 except 元组的疏漏归队）；
+    validate 链把损坏转成可读 RuntimeConfigError（而非裸 IndexError 穿透）。"""
+    path = tmp_path / "camera_model.json"
+    path.write_text(json.dumps(_legacy_payload_with_ecc(ecc), ensure_ascii=False), encoding="utf-8")
+    assert CameraModelStore(path).load() is None
+    with pytest.raises(RuntimeConfigError, match="全局相机模型文件无效"):
+        CAMERA_MODEL_CONFIG_ITEM.validate(path)
+
+
+def test_malformed_ecc_length_three_still_loads(tmp_path) -> None:
+    """issue #1039：ecc 长度 ≥3 的宽容解析现状锁定（取前两元素，值被忽略，不强制收紧）。"""
+    path = tmp_path / "camera_model.json"
+    path.write_text(json.dumps(_legacy_payload_with_ecc([0.004, 0.0, 0.001]), ensure_ascii=False), encoding="utf-8")
+    loaded = CameraModelStore(path).load()
+    assert loaded is not None
+    assert loaded.model.to_dict() == _make_model().to_dict()
+
+
+def test_top_level_non_dict_load_returns_none(tmp_path) -> None:
+    """issue #1039：JSON 顶层非 dict（如数组）→ load() 返回 None（数据契约校验，
+    非异常兜底），不裸抛 AttributeError（#590 起同族逃逸，复查补修）。"""
+    path = tmp_path / "camera_model.json"
+    path.write_text(json.dumps([1, 2, 3], ensure_ascii=False), encoding="utf-8")
+    assert CameraModelStore(path).load() is None
+
+
+def test_single_sided_null_plane_archives_rejected(tmp_path) -> None:
+    """issue #1039 声称 2 修正：单边 null 平面存档无法由写路径产生（publish 写时
+    float(None) 即抛 TypeError，两字段同存同空），盘上出现必然来自外部改动 →
+    load() 返回 None、validate 报「文件无效」——不是静默判未标定（有效模型未丢失），
+    行为正确，仅锁回归。"""
+    payload = _no_ecc_payload()
+    payload["plane_archives"] = {"slot_floor_touch_z": 0.33, "table_touch_z": None}
+    path = tmp_path / "camera_model.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    assert CameraModelStore(path).load() is None
+    with pytest.raises(RuntimeConfigError, match="全局相机模型文件无效"):
+        CAMERA_MODEL_CONFIG_ITEM.validate(path)
