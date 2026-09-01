@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import socket
 import webbrowser
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
@@ -97,18 +96,21 @@ async def _open_browser_when_ready(host: str, port: int, max_wait_s: float = 10.
     """
     probe_host = "127.0.0.1" if host in ("0.0.0.0", "") else host
     url = f"http://{probe_host}:{port}"
-    attempts = int(max_wait_s / 0.2)
 
-    for _ in range(attempts):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max_wait_s
+    while loop.time() < deadline:
         try:
-            with socket.create_connection((probe_host, port), timeout=0.2):
-                break
+            _, writer = await asyncio.wait_for(asyncio.open_connection(probe_host, port), timeout=0.2)
+            writer.close()
+            break
         except OSError:
             await asyncio.sleep(0.2)
     else:
         return
 
-    webbrowser.open(url)
+    # webbrowser.open 同步派生子进程（Windows 走 ShellExecuteW），须下放工作线程
+    await asyncio.to_thread(webbrowser.open, url)
     click.echo(f"已自动打开浏览器：{url}")
 
 
