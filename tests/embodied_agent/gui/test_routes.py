@@ -439,7 +439,13 @@ class TestSpeechEndpoints:
 
     @pytest.mark.asyncio
     async def test_speech_start_does_not_block_event_loop(self, app, gui):
-        """start 同步阻塞（模拟 ≤30s 轮询）经 to_thread 卸载，事件循环不被冻结。"""
+        """start 同步阻塞（模拟 ≤30s 轮询）经 to_thread 卸载，事件循环不被冻结。
+
+        #1134 假绿修复：旧断言 `heartbeats == 5` 恒真——阻塞只是把计时器回调
+        推迟（计时器延迟 ≠ 丢计数），5 次心跳串行补跑照样到 5。改为排序断言：
+        锁「响应返回前心跳已推进」。to_thread 卸载后事件循环空闲，start 的 0.5s
+        阻塞期间心跳至少跑完一拍；阻塞留在事件循环上则响应返回前心跳零推进。
+        """
         import time
 
         import httpx
@@ -450,22 +456,32 @@ class TestSpeechEndpoints:
 
         gui.speech_service.start = slow_start
 
-        heartbeats = 0
+        heartbeats_before_response = 0
+        response_returned = False
 
         async def heartbeat():
-            nonlocal heartbeats
+            nonlocal heartbeats_before_response
             for _ in range(5):
                 await asyncio.sleep(0.1)
-                heartbeats += 1
+                if not response_returned:
+                    heartbeats_before_response += 1
 
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
-            resp, _ = await asyncio.gather(ac.post("/api/speech/start"), heartbeat())
+
+            async def post_tracked():
+                nonlocal response_returned
+                resp = await ac.post("/api/speech/start")
+                response_returned = True
+                return resp
+
+            resp, _ = await asyncio.gather(post_tracked(), heartbeat())
 
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
-        # 阻塞若留在事件循环上，heartbeat 会被冻结（计数 <5）；卸载后应全部跑完
-        assert heartbeats == 5
+        # 排序断言（无墙钟阈值）：to_thread 卸载则响应返回前心跳已推进 >0；
+        # 阻塞留在事件循环上则 =0
+        assert heartbeats_before_response > 0
 
 
 class TestLogsEndpoints:
