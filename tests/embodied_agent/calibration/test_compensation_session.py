@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import sys
 from dataclasses import replace
@@ -543,6 +544,144 @@ class TestFailureHandling:
         assert store.load_session_marker() is None  # marker 已清除
         assert hub.active is None  # hub 已释放
         assert HOME in motion.moves  # abort 收尾 return_home 已执行（motion 释放路径）
+
+
+class TestIoFailureNotStuck:
+    """issue #1033：start 后半段与收尾链 I/O 失败必须走既有回滚/_abort 收尾——
+    会话不卡死 RUNNING（hub 可释放、可重新开始、cancel 可退出）。"""
+
+    @staticmethod
+    def _hub_harness(tmp_path, config):
+        """含 MotionControlHub 与 motion manager 引用的装配（收尾链测试共用）。"""
+        image = tmp_path / "capture.jpg"
+        image.write_bytes(b"fake-image")
+        motion = FakeCompensationMotion()
+        robot = FakeCompensationRobot()
+        vision = FakeCompensationVision(image_path=image, motion=motion)
+        store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
+        hub = MotionControlHub()
+        manager = FakeCompensationMotionManager(motion)
+        service = _wire(
+            PlacementCompensationService(
+                robot=robot,
+                camera_model_store=_camera_store(tmp_path),
+                store=store,
+                config=config,
+                motion=manager,
+                is_task_busy=lambda: False,
+                vision=vision,
+                motion_hub=hub,
+            ),
+            robot=robot,
+            vision=vision,
+        )
+        return SimpleNamespace(
+            service=service, motion=motion, store=store, robot=robot, vision=vision, hub=hub, manager=manager
+        )
+
+    @pytest.mark.asyncio
+    async def test_start_session_dir_failure_rolls_back_to_idle(self, tmp_path, config, monkeypatch):
+        """出错点 B：会话目录建立失败（盘满/权限）→ 回滚到 IDLE 并释放 hub，
+        可立即重新开始。"""
+        harness = self._hub_harness(tmp_path, config)
+
+        def disk_full():
+            raise OSError("disk full")
+
+        monkeypatch.setattr(harness.store, "new_session_dir", disk_full)
+        with pytest.raises(OSError, match="disk full"):
+            await harness.service.start(**_start_kwargs())
+
+        assert harness.service.session_view()["stage"] == CompensationStage.IDLE.value
+        assert harness.store.load_session_marker() is None
+        assert harness.hub.active is None
+
+        monkeypatch.undo()  # 恢复目录建立后可立即重新开始（状态机真正走出去）
+        view = await harness.service.start(**_start_kwargs())
+        assert view["stage"] == CompensationStage.WAITING_RESET.value
+
+    @pytest.mark.asyncio
+    async def test_start_motion_task_failure_rolls_back_to_idle(self, tmp_path, config, monkeypatch):
+        """出错点 A：机器人任务建立失败（运动链路 I/O）→ 回滚到 IDLE 并释放 hub。"""
+        harness = self._hub_harness(tmp_path, config)
+
+        async def link_down():
+            raise OSError("robot link down")
+
+        monkeypatch.setattr(harness.manager, "start_task2", link_down)
+        with pytest.raises(OSError, match="robot link down"):
+            await harness.service.start(**_start_kwargs())
+
+        assert harness.service.session_view()["stage"] == CompensationStage.IDLE.value
+        assert harness.store.load_session_marker() is None
+        assert harness.hub.active is None
+
+    @pytest.mark.asyncio
+    async def test_finalize_report_write_failure_aborts_to_idle(self, tmp_path, config, monkeypatch):
+        """出错点 D：末轮 report.txt 写盘失败 → 经 _abort 收尾回 IDLE（cause 链保留
+        原始错误），不卡 RUNNING。"""
+        harness = self._hub_harness(tmp_path, config)
+        original = Path.write_text
+
+        def disk_full(self, *args, **kwargs):
+            Path.write_text = original  # 一次性：收尾样本落盘（原子写）不受影响
+            raise OSError("disk full")
+
+        monkeypatch.setattr(Path, "write_text", disk_full)
+        with pytest.raises(CompensationSessionError) as exc_info:
+            await harness.service.start(**_start_kwargs(rounds=1))
+
+        assert isinstance(exc_info.value.__cause__, OSError)
+        assert harness.service.session_view()["stage"] == CompensationStage.IDLE.value
+        assert harness.store.load_session_marker() is None
+        assert harness.hub.active is None
+
+    @pytest.mark.asyncio
+    async def test_confirm_reset_marker_failure_stays_waiting_reset(self, tmp_path, config, monkeypatch):
+        """出错点 G：轮间确认 marker 写盘失败 → 回滚保持 WAITING_RESET（可重试），
+        不残留无驱动的 RUNNING。"""
+        harness = self._hub_harness(tmp_path, config)
+        await harness.service.start(**_start_kwargs())  # 首轮完成 → WAITING_RESET
+
+        def disk_full(_payload):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(harness.store, "save_session_marker", disk_full)
+        with pytest.raises(OSError, match="disk full"):
+            await harness.service.confirm_reset()
+
+        assert harness.service.session_view()["stage"] == CompensationStage.WAITING_RESET.value
+
+        monkeypatch.undo()  # 确认可重试（会话数据完好，第二轮正常收尾）
+        view = await harness.service.confirm_reset()
+        assert view["stage"] == CompensationStage.COMPLETE.value
+
+    @pytest.mark.asyncio
+    async def test_cancel_exits_orphaned_running_session(self, tmp_path, config, monkeypatch):
+        """泄漏态出口：驱动协程被外部取消（CancelledError 绕过 _abort）把会话留在
+        RUNNING 时，cancel 必须能收尾退出并释放 hub。"""
+        harness = self._hub_harness(tmp_path, config)
+        original_detect = harness.vision.detect_trays_multi
+
+        async def slow_detect(*args, **kwargs):
+            await asyncio.sleep(0.2)
+            return await original_detect(*args, **kwargs)
+
+        monkeypatch.setattr(harness.vision, "detect_trays_multi", slow_detect)
+        task = asyncio.create_task(harness.service.start(**_start_kwargs()))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 1.0
+        while not harness.motion.moves and loop.time() < deadline:
+            await asyncio.sleep(0.005)  # 已进入开局建档观测（detect 挂起中）
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert harness.service.session_view()["stage"] == CompensationStage.RUNNING.value  # 已泄漏
+
+        view = await harness.service.cancel()
+        assert view["stage"] == CompensationStage.IDLE.value
+        assert harness.hub.active is None
+        assert harness.store.load_session_marker() is None
 
 
 class TestPersistFailureKeepsOldExperience:
