@@ -133,8 +133,8 @@ static/
   固定 FAST 挡）经注入的 `MotionExecutor`（`create_panel_app(..., executor=...)`，
   缺省 None 时端点 503；runner 注入同一实例与 TCP 通道共用运动语义）。
   **场景锁定键（issue #457）**：`POST/GET /api/scene/lock` 会话态内存锁（重启回
-  默认不锁），锁定后拖拽类端点（blocks/tray/cards/workbench move）返 409，机械臂
-  端点不受限（锁场景不锁臂）。
+  默认不锁），锁定后拖拽类端点（blocks/tray/cards/workbench move）与场景级重摆端点
+  （一键随机/场景重置/载入布局）返 409，机械臂端点不受限（锁场景不锁臂）。
   **吸盘按钮 + 姿态人工干预（issue #503）**：`POST /api/panel/grip`（吸取）/
   `POST /api/panel/release`（释放）直接调 `SimWorld.grip()/release()`——与 TCP
   `GRIP`/`RELEASE` 同一底层实现，面板 adapter 零抓放语义；返回 `{ok, holding,
@@ -282,9 +282,10 @@ GET 权威状态；中文 label 纯逻辑在 panel_logic.js `OPTIX_PROFILE_LABEL
   串行锁排队（与 TCP 通道同语义）；运动中反馈由视图轮询（10Hz）里法兰位姿实时
   变化承担。
 - **场景锁定键**：服务端会话态锁（面板 app 内存，重启回默认不锁）。锁定后拖拽
-  类端点返 409、机械臂端点不受限（锁场景不锁臂）；前端按锁定态禁用拖拽（canDrag
-  拒绝 + 观察窗置灰叠加提示）。与既有 workbench.locked 两级叠加（场景锁 = 总闸，
-  workbench.locked 语义不变）。锁状态经面板视图载荷 `scene_locked` 与
+  类端点与场景级重摆端点（一键随机/场景重置/载入布局）返 409、机械臂端点不受限
+  （锁场景不锁臂）；前端按锁定态禁用拖拽（canDrag 拒绝 + 观察窗置灰叠加提示），
+  一键随机/场景重置被拒时控制台记录。与既有 workbench.locked 两级叠加（场景锁 =
+  总闸，workbench.locked 语义不变）。锁状态经面板视图载荷 `scene_locked` 与
   `GET /api/scene/lock` 双通道可读。
 
 ## 前端纯逻辑测试（node，无需 npm）

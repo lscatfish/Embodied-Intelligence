@@ -190,15 +190,23 @@ def register_scene_routes(router: APIRouter, ctx: PanelContext) -> None:
 
     @router.post("/api/randomize")
     async def randomize(body: _RandomizeRequest) -> dict:
-        # 整体重摆：场景写入独占窗口（issue #1098：占运动通道——在途运动排队走完
-        # 后再重摆，重摆不再落在插值脚下 + 在途旋转动画让位 issue #561）
+        # 整体重摆 = 场景级重摆（与载入布局同语义）：场景锁拒绝（issue #1108——锁场景
+        # 冻结布局供演练，随机重摆不得绕过冻结）；场景写入独占窗口（issue #1098：
+        # 占运动通道——在途运动排队走完后再重摆，重摆不再落在插值脚下 + 在途旋转
+        # 动画让位 issue #561）
+        if ctx.scene_lock.locked:
+            raise HTTPException(status_code=409, detail="场景已锁定，一键随机被禁用")
         async with ctx.scene_write_window():
             ctx.world.randomize_layout(seed=body.seed)
         return ctx.view()
 
     @router.post("/api/reset")
     async def reset() -> dict:
-        # reset 走 rematerialize（#485 吞并 D），同受场景写入独占窗口保护（issue #1098）
+        # 场景级重摆（重物化回默认布局）：场景锁拒绝（issue #1108，同 randomize/载入
+        # 布局语义）；reset 走 rematerialize（#485 吞并 D），同受场景写入独占窗口
+        # 保护（issue #1098）
+        if ctx.scene_lock.locked:
+            raise HTTPException(status_code=409, detail="场景已锁定，场景重置被禁用")
         async with ctx.scene_write_window():
             ctx.world.reset_to_default()
         return ctx.view()

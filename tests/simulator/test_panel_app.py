@@ -4,7 +4,8 @@
 FastAPI TestClient（httpx）直测 create_panel_app：快照 schema 与 SimWorld.snapshot
 一致；裁判操作写世界状态且快照立即可见；工作台锁定语义；任务卡图片上传/取回；
 randomize 带种子可复现；reset 就地重置为默认布局（不替换世界对象）；运动中
-reset 排队等运动结束再重建（场景写入独占窗口，issue #1098）。
+reset 排队等运动结束再重建（场景写入独占窗口，issue #1098）；场景锁定时
+randomize/reset 409（场景级重摆，issue #1108）。
 不测 JS；静态文件仅做存在性轻量断言。
 """
 
@@ -338,6 +339,23 @@ def test_reset_waits_for_in_flight_motion(wait_until) -> None:
             assert world.toolhead.flange == flange_default  # reset 在运动结束后生效
 
     asyncio.run(_run())
+
+
+# ---------- 场景锁约束随机/重置（issue #1108） ----------
+
+
+def test_scene_lock_rejects_randomize_and_reset_409(rig) -> None:
+    """场景锁 = 场景级重摆总闸（issue #1108）：锁定后 randomize/reset 返 409 且
+    世界不被改写（与载入布局同语义——冻结场景供演练期间不得整体重摆）；解锁后恢复。"""
+    world, client = rig
+    client.post("/api/randomize", json={"seed": 7})  # 先摆出一个非默认布局
+    snap_before = client.get("/api/snapshot").json()
+    client.post("/api/scene/lock", json={"locked": True})
+    assert client.post("/api/randomize", json={"seed": 99}).status_code == 409
+    assert client.post("/api/reset").status_code == 409
+    assert client.get("/api/snapshot").json() == snap_before  # 锁期间世界未被改写
+    client.post("/api/scene/lock", json={"locked": False})
+    assert client.post("/api/reset").status_code == 200
 
 
 # ---------- 静态文件 ----------
