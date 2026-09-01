@@ -771,9 +771,13 @@ class HomographySweepService:
     # ─── 序列驱动（issue #672 期 3：通用步骤端点的服务面）───
 
     async def prepare_step(self, step_id: str, payload: dict | None = None) -> dict:
-        """当前步骤就位（如 tip 双触的 side 就位）；不推进游标。"""
-        session = self._require_session()
+        """当前步骤就位（如 tip 双触的 side 就位）；不推进游标。
+
+        会话守卫在锁内（issue #1053）：与 cancel 的 teardown 同临界区——锁外旧
+        会话引用会在并发取消后对 None runner 解引用，AttributeError 逃过业务错误口径。
+        """
         async with self._operation_lock:
+            session = self._require_session()
             try:
                 result = await self._runner.prepare_step(session, step_id, payload)
             except SequenceError as exc:
@@ -782,9 +786,12 @@ class HomographySweepService:
             return result
 
     async def confirm_step(self, step_id: str, payload: dict | None = None) -> dict:
-        """确认推进（多点步逐次推进）；序列完成（finish 发布）时清会话。"""
-        session = self._require_session()
+        """确认推进（多点步逐次推进）；序列完成（finish 发布）时清会话。
+
+        会话守卫在锁内（issue #1053），理由同 ``prepare_step``。
+        """
         async with self._operation_lock:
+            session = self._require_session()
             try:
                 result = await self._runner.confirm_step(session, step_id, payload)
             except SequenceError as exc:
@@ -795,9 +802,12 @@ class HomographySweepService:
             return result
 
     async def skip_step(self, step_id: str) -> dict:
-        """跳过当前可选步骤（必需步骤拒绝）；推进游标。"""
-        session = self._require_session()
+        """跳过当前可选步骤（必需步骤拒绝）；推进游标。
+
+        会话守卫在锁内（issue #1053），理由同 ``prepare_step``。
+        """
         async with self._operation_lock:
+            session = self._require_session()
             try:
                 result = await self._runner.skip_step(session, step_id)
             except SequenceError as exc:
