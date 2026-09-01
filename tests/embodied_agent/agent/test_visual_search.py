@@ -34,6 +34,7 @@ from step_testkit import (  # noqa: E402
 # 复用 test_assembly_step_order 的运动工厂
 from test_assembly_step_order import make_motion  # noqa: E402
 from testkit_data import (  # noqa: E402
+    FRAME_ANGLE_DEG,
     SOURCE_OBS,
     SOURCE_POSE,
     SOURCE_SUB_POSES,
@@ -42,19 +43,12 @@ from testkit_data import (  # noqa: E402
     TARGET_POSE,
     TARGET_SUB_POSES,
     TARGET_SUBS,
+    TRAY_PRIORS,
     fake_waypoint_world,
     goto,
 )
 
-# 六槽整板先验（2 行 × 3 列，槽距 85mm），与 test_board_follow 同形态
-_TRAY_PRIORS = {
-    "红": (0.30, 0.40),
-    "橙": (0.385, 0.40),
-    "黄": (0.47, 0.40),
-    "绿": (0.30, 0.485),
-    "蓝": (0.385, 0.485),
-    "紫": (0.47, 0.485),
-}
+# 六槽整板先验在 testkit_data 单点定义（2 行 × 3 列，槽距 85mm），此处不再手抄
 
 
 class SearchVision(VmHeightSeam):
@@ -95,12 +89,12 @@ class SearchVision(VmHeightSeam):
         return (obj.x, obj.y)
 
 
-def _tray(color: str, xy: tuple[float, float], angle: float = 5.0) -> TrayObject:
+def _tray(color: str, xy: tuple[float, float], angle: float = FRAME_ANGLE_DEG) -> TrayObject:
     return TrayObject(x=xy[0], y=xy[1], z=0.10, angle=angle, color=color, capture_pose=TARGET_POSE)
 
 
 def _board(colors=()) -> dict[str, list[TrayObject]]:
-    return {color: [_tray(color, _TRAY_PRIORS[color])] for color in colors}
+    return {color: [_tray(color, TRAY_PRIORS[color])] for color in colors}
 
 
 def _make_ctx(*, with_search=True, with_follow=True, retry_delay_s: float = 0.0, stations=None):
@@ -119,8 +113,8 @@ def _make_ctx(*, with_search=True, with_follow=True, retry_delay_s: float = 0.0,
 
 
 def _seed_tray_priors(ctx) -> None:
-    for color, xy in _TRAY_PRIORS.items():
-        ctx.workspace.record_mapping(WorkspaceObject.tray(color), xy, frame_angle_deg=5.0)
+    for color, xy in TRAY_PRIORS.items():
+        ctx.workspace.record_mapping(WorkspaceObject.tray(color), xy, frame_angle_deg=FRAME_ANGLE_DEG)
 
 
 class TestBlockSearch:
@@ -223,7 +217,7 @@ class TestBoardSearch:
     async def test_cross_frame_conflict_latest_wins_with_log(self):
         """同槽跨帧偏差 >20mm 判冲突：最新帧胜、旧观测退役、冲突落日志不报警。"""
         ctx, vision, robot = _make_ctx()
-        moved = {"红": [_tray("红", (_TRAY_PRIORS["红"][0] + 0.030, _TRAY_PRIORS["红"][1]))]}
+        moved = {"红": [_tray("红", (TRAY_PRIORS["红"][0] + 0.030, TRAY_PRIORS["红"][1]))]}
         vision.board_by_pose_x = {
             round(TARGET_POSE.x, 3): _board(("红", "橙")),  # 池不足 3 且无目标,继续走
             round(TARGET_SUB_POSES[0].x, 3): {**_board(("黄",)), **moved},
@@ -232,7 +226,7 @@ class TestBoardSearch:
         result = await ctx.searcher.reobserve_board("黄", motion=make_motion(ctx), follower=ctx.follower)
 
         assert result is not None
-        assert result.observed["T_RED"].x_m == pytest.approx(_TRAY_PRIORS["红"][0] + 0.030)
+        assert result.observed["T_RED"].x_m == pytest.approx(TRAY_PRIORS["红"][0] + 0.030)
         conflicts = [msg for _module, action, msg in ctx.log_recorder.logs if action == "search_observation_conflict"]
         assert len(conflicts) == 1 and "30.0mm" in conflicts[0]
 
@@ -256,7 +250,7 @@ class TestBoardSearch:
     async def test_follower_unwired_returns_none(self):
         """板跟随未接线（旧行为边界）：无观测编排可用，不搜索直接 None。"""
         ctx, vision, robot = _make_ctx(with_follow=False)
-        vision.board_by_pose_x = {round(TARGET_POSE.x, 3): _board(tuple(_TRAY_PRIORS))}
+        vision.board_by_pose_x = {round(TARGET_POSE.x, 3): _board(tuple(TRAY_PRIORS))}
 
         result = await ctx.searcher.reobserve_board("黄", motion=make_motion(ctx), follower=ctx.follower)
 
@@ -292,7 +286,7 @@ class TestExecutorRecovery:
         vision.block_script = [block]  # 槽恢复后源区现拍一次命中
         vision.board_by_pose_x = {
             round(TARGET_POSE.x, 3): {},  # 主位全空（板被拖走）
-            round(TARGET_SUB_POSES[0].x, 3): _board(tuple(_TRAY_PRIORS)),
+            round(TARGET_SUB_POSES[0].x, 3): _board(tuple(TRAY_PRIORS)),
         }
 
         result = await make_executor(
@@ -308,8 +302,8 @@ class TestExecutorRecovery:
         """搜索找到的槽不在板几何上（>20mm 偏离预测）→ 误识别中止，不放置不毒化。"""
         ctx, vision, robot = _make_ctx()
         _seed_tray_priors(ctx)
-        off_geometry = {color: [_tray(color, xy)] for color, xy in _TRAY_PRIORS.items() if color != "黄"}
-        off_geometry["黄"] = [_tray("黄", (_TRAY_PRIORS["黄"][0] + 0.050, _TRAY_PRIORS["黄"][1]))]
+        off_geometry = {color: [_tray(color, xy)] for color, xy in TRAY_PRIORS.items() if color != "黄"}
+        off_geometry["黄"] = [_tray("黄", (TRAY_PRIORS["黄"][0] + 0.050, TRAY_PRIORS["黄"][1]))]
         vision.board_by_pose_x = {
             round(TARGET_POSE.x, 3): {},
             round(TARGET_SUB_POSES[0].x, 3): off_geometry,

@@ -40,16 +40,12 @@ from test_assembly_step_order import (  # noqa: E402
     make_motion,
 )
 
-# 六槽整板建图先验：2 行 × 3 列，槽距 85mm，框角建档 5°（英文缝键，workspace 内部口径）
-_TRAY_PRIORS = {
-    "T_RED": (0.30, 0.40),
-    "T_ORANGE": (0.385, 0.40),
-    "T_YELLOW": (0.47, 0.40),
-    "T_GREEN": (0.30, 0.485),
-    "T_BLUE": (0.385, 0.485),
-    "T_PURPLE": (0.47, 0.485),
-}
-_FRAME_ANGLE = 5.0
+# 六槽整板先验在 testkit_data 单点定义（中文色，2 行 × 3 列，槽距 85mm，框角 5°）；
+# 本文件消费英文缝键（workspace 内部口径），由 TRAY_PRIORS 经 constellation_key 派生
+# （#390/#678 唯一生产者），不新增第二张英文表
+from testkit_data import FRAME_ANGLE_DEG, TRAY_PRIORS  # noqa: E402
+
+_TRAY_PRIORS = {WorkspaceObject.tray(color).constellation_key: xy for color, xy in TRAY_PRIORS.items()}
 
 
 class BoardFakeVision(VmHeightSeam):
@@ -98,11 +94,11 @@ class BoardFakeVision(VmHeightSeam):
         return (obj.x, obj.y)
 
 
-def _tray(color: str, x: float, y: float, angle: float = _FRAME_ANGLE) -> TrayObject:
+def _tray(color: str, x: float, y: float, angle: float = FRAME_ANGLE_DEG) -> TrayObject:
     return TrayObject(x=x, y=y, z=0.10, angle=angle, color=color, capture_pose=TARGET_POSE)
 
 
-def _board_at(*, dx: float = 0.0, dy: float = 0.0, angle: float = _FRAME_ANGLE) -> dict[str, list[TrayObject]]:
+def _board_at(*, dx: float = 0.0, dy: float = 0.0, angle: float = FRAME_ANGLE_DEG) -> dict[str, list[TrayObject]]:
     """全板观测：六槽位于 先验 + (dx, dy) 处（平移场景）。键为中文色（检测口径）。"""
     return {
         to_zh(key.removeprefix("T_")): [_tray(to_zh(key.removeprefix("T_")), xy[0] + dx, xy[1] + dy, angle)]
@@ -121,7 +117,7 @@ def _board_rotated(rotation_deg: float) -> dict[str, list[TrayObject]]:
         color = to_zh(key.removeprefix("T_"))
         rx, ry = x - cx, y - cy
         board[color] = [
-            _tray(color, cx + rx * cos_t - ry * sin_t, cy + rx * sin_t + ry * cos_t, _FRAME_ANGLE + rotation_deg)
+            _tray(color, cx + rx * cos_t - ry * sin_t, cy + rx * sin_t + ry * cos_t, FRAME_ANGLE_DEG + rotation_deg)
         ]
     return board
 
@@ -144,7 +140,7 @@ def _make_ctx(*, tray, candidates=None, board=None, blocks=None, placed_ok=True,
     ctx.workspace = AssemblyWorkspace(compensation, log=ctx.log)
     for key, xy in _TRAY_PRIORS.items():
         ctx.workspace.record_mapping(
-            WorkspaceObject.tray(to_zh(key.removeprefix("T_"))), xy, frame_angle_deg=_FRAME_ANGLE
+            WorkspaceObject.tray(to_zh(key.removeprefix("T_"))), xy, frame_angle_deg=FRAME_ANGLE_DEG
         )
     ctx.follower = make_follower(robot, vision, ctx.workspace)
     return ctx, compensation
@@ -245,7 +241,7 @@ class TestFrameAngleTrigger:
     async def test_frame_angle_jump_triggers_follow(self):
         """纯旋转（板绕心转 4°，槽位偏移 ~7mm < 25mm 位置触发器失明）：框角跳变触发跟随。"""
         x, y = _slot_rotated("T_YELLOW", 4.0)
-        tray = _tray("黄", x, y, angle=_FRAME_ANGLE + 4.0)
+        tray = _tray("黄", x, y, angle=FRAME_ANGLE_DEG + 4.0)
         ctx, compensation = _make_ctx(tray=tray, board=_board_rotated(4.0))
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
@@ -256,7 +252,9 @@ class TestFrameAngleTrigger:
         assert len(compensation.follows) == 1
         assert compensation.follows[0].rotation_deg == pytest.approx(4.0, abs=1.0)
         # 先验框角随 M 折叠更新
-        assert ctx.workspace.prior_frame_angle(WorkspaceObject.tray("黄")) == pytest.approx(_FRAME_ANGLE + 4.0, abs=1.0)
+        assert ctx.workspace.prior_frame_angle(WorkspaceObject.tray("黄")) == pytest.approx(
+            FRAME_ANGLE_DEG + 4.0, abs=1.0
+        )
 
 
 class TestAbortSpeech:
@@ -284,7 +282,7 @@ class TestGameStartAlignment:
         from embodied_agent.calibration.board.pose import SlotObservation
 
         return {
-            key: SlotObservation(x_m=xy[0] + dx, y_m=xy[1], frame_angle_deg=_FRAME_ANGLE)
+            key: SlotObservation(x_m=xy[0] + dx, y_m=xy[1], frame_angle_deg=FRAME_ANGLE_DEG)
             for key, xy in _TRAY_PRIORS.items()
         }
 
