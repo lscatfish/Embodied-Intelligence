@@ -65,3 +65,27 @@ issue #1058 复查结论属实（真问题，含原票三处夸大修正）。�
 - 部署包已同步（`deploy/linux/speech_dist/engines/qwen3_asr.py` 与
   `pc_service.py`），下次一键重推盒子即可生效。
 - GUI 告警面（asr.failed 高亮/提示）留待后续 issue 迭代，本票不阻塞。
+
+## 评审补充（PR #1281 事后双轴评审 P2/P3，2026-09-02）
+
+PR #1281 合并后双轴评审 PASS-with-nits，本段落实其 2 项 P2 + 2 项 P3：
+
+- P2-1 服务层顺序锁定：`test_asr_unload_after_decode.py` 的 `pipeline` fixture 令
+  `unload()` 把 `is_loaded` 置 False（对齐 `Qwen3ASR.unload` 真实销毁语义），并把
+  `test_normal_empty_recognition_stays_asr_final` 强化为顺序锁用例（新增
+  `unload.assert_called_once()` + 卸载后 `is_loaded is False` 断言）。变异验证：
+  临时把 `pc_service.py` 的 `is_loaded` 读取挪到 `unload_asr()` 之后，该用例转红
+  （误发 `asr.failed`），证明确实锁住了「读取须在卸载前」不变量。
+- P2-2 文档同步：`speech/AGENTS.md`「公开接口面」登记 `Qwen3ASR.is_loaded`
+  只读快照（对齐 `AzureKeywordWakeWord.queue_size` 先例格式，注明须在
+  `unload_asr()` 之前读取）。
+- P3×2：盒端 `deploy/linux/speech_dist/pc_service.py` 补回 src 同款注释
+  `# Re-enable wake word listening after processing a command`（纯注释同步）；
+  `tests/embodied_agent/agent/step_testkit.py::LogRecorder` docstring 修正
+  「与 LoggerProtocol 同签名」的陈旧表述（实为 3 参窄签名，不带 level）。
+
+测试结果：`tests/embodied_agent/speech` 全绿；ruff format --check / ruff check
+（CI 等效范围）全绿；全量 `tests/embodied_agent/ tests/robot_protocol/ -n 4` 其余
+1820 passed / 17 skipped，唯一失败为已知既有偶发
+`test_vm_client.py::TestCapture::test_capture_returns_new_image`（-n 4 下 socket
+超时竞态，issue #1282 已跟踪，基线复现、与本次改动无关）。

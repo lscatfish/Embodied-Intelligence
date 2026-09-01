@@ -257,6 +257,7 @@ class SpeechPipeline:
                             sample_rate=self.config.sample_rate,
                         )
                     )
+                # Re-enable wake word listening after processing a command
                 self._wakeup_enabled = True
                 self.session.reset()
             elif status == "interrupt":
