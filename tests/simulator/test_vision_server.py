@@ -16,6 +16,7 @@ I/O）——本文件只锁 TCP 协议与落盘链路，CI 无浏览器环境可
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -106,6 +107,67 @@ async def test_capture_rolling_retention(tmp_path):
     assert all(len(names) == 1 for names in written)  # 每次 CAPTURE 恰写一张，且活过本轮
     # 保留的恰是最后 5 次 CAPTURE 写入的那批（删最旧保最新；写反则留的是 written[:5] 必红）
     assert final == set().union(*written[-5:])
+
+
+# ---------- 事件循环红线（#1099：存图磁盘 I/O 必须 to_thread 下放） ----------
+
+
+def _off_loop_guard() -> None:
+    """to_thread 工作线程无 running loop；在事件循环线程执行即失败（#1099 红线）。"""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    raise AssertionError("存图磁盘 I/O 不得在事件循环线程执行")
+
+
+@pytest.mark.asyncio
+async def test_capture_offloads_disk_io_to_thread(monkeypatch, tmp_path) -> None:
+    """CAPTURE 存图磁盘 I/O（mkdir/写盘/glob/unlink）在 to_thread 工作线程执行。
+
+    #1099 红线（手法对齐 test_panel_layouts/#1105）：修复前 _write_image 同步跑在
+    事件循环线程，image_dir 落在慢速介质时事件循环整体冻结。本测试把存图路径的四个
+    磁盘操作（全为 `_write_image` 独用、客户端不碰）逐一包上 off-loop 守卫，走真实
+    CAPTURE 回执验证：任一操作回到事件循环线程即红。客户端用裸 socket 收尾
+    （_raw_command），避免 VmClient 轮询的 exists/stat 干扰守卫。
+    """
+    world = default_world(seed=42)
+    capture = make_capture_service(world)  # 先构造出图服务，避免装载期 Path I/O 误触守卫
+    image_dir = tmp_path / "images"
+    real_write = Path.write_bytes
+    real_mkdir = Path.mkdir
+    real_glob = Path.glob
+    real_unlink = Path.unlink
+
+    def _guarded_write(self: Path, data: bytes) -> None:
+        _off_loop_guard()
+        real_write(self, data)
+
+    def _guarded_mkdir(self: Path, *args, **kwargs) -> None:
+        _off_loop_guard()
+        real_mkdir(self, *args, **kwargs)
+
+    def _guarded_glob(self: Path, pattern: str):
+        _off_loop_guard()
+        yield from real_glob(self, pattern)
+
+    def _guarded_unlink(self: Path, *args, **kwargs) -> None:
+        _off_loop_guard()
+        real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_bytes", _guarded_write)
+    monkeypatch.setattr(Path, "mkdir", _guarded_mkdir)
+    monkeypatch.setattr(Path, "glob", _guarded_glob)
+    monkeypatch.setattr(Path, "unlink", _guarded_unlink)
+
+    # 连续 CAPTURE 触发滚动保留（删最旧），覆盖 unlink 路径也在工作线程执行
+    async with create_vision_server(capture, image_dir, "127.0.0.1", 0, max_images=2) as server:
+        for _ in range(3):
+            assert await _raw_command(server.port, "CAPTURE") == "SUCCESS;0;CAPTURE;"
+    # 终态断言用 iterdir（守卫下不再做 glob）：保留上限 2，先写的那张已被删
+    names = sorted(p.name for p in image_dir.iterdir())
+    assert len(names) == 2
+    assert all(n.startswith("00_") and n.endswith(".jpeg") for n in names)
 
 
 # ---------- 非法命令与故障注入 ----------
