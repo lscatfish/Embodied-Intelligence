@@ -147,3 +147,12 @@ class TestLoadRejectsInvalidDocument:
 
         with pytest.raises(MotionConfigurationError, match="schema_version"):
             repository.load()
+
+    @pytest.mark.parametrize("payload", ["[]", "42", '"abc"', "null"])
+    def test_load_rejects_non_dict_top_level(self, tmp_path: Path, payload: str) -> None:
+        repository = MotionConfigurationRepository.create(tmp_path / "assignments.json")
+        path = tmp_path / "assignments.json"
+        path.write_text(payload, encoding="utf-8")
+
+        with pytest.raises(MotionConfigurationError, match="格式无效"):
+            repository.load()

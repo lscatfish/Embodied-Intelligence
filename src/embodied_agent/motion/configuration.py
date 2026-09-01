@@ -303,6 +303,8 @@ class MotionConfigurationRepository:
             data = json.loads(self._path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise MotionConfigurationError(f"无法读取运动配置: {self._path}") from exc
+        if not isinstance(data, dict):
+            raise MotionConfigurationError(f"运动配置格式无效: {self._path}")
         if data.get("schema_version") != SCHEMA_VERSION:
             raise MotionConfigurationError(f"不支持的运动配置 schema_version: {data.get('schema_version')}")
         return data
