@@ -90,4 +90,4 @@ embodied-sim [--host 0.0.0.0] [--robot-port 8888] [--vision-port 8000] [--panel-
 node --test "tests/simulator/panel_js/*.test.mjs"
 ```
 
-  覆盖 panel_logic / panel_arm / panel_mount / panel_ux / scene_math / lighting / materials / distortion / lights / textures / card_texture / optix_profile / tone_map 各 `*.test.mjs`；`three_vendor_loader.mjs` 为 vendor three 动态 import 共享装载器（vendor 缺失时相关用例整体 skip）。运行方式与真浏览器人工验证清单见 `web/README.md`。
+  覆盖 panel_logic / panel_arm / panel_mount / panel_ux / scene_math / lighting / materials / distortion / lights / textures / card_texture / surface_texture / optix_profile / tone_map / post 各 `*.test.mjs`；`three_vendor_loader.mjs` 为 vendor three 动态 import 共享装载器（vendor 缺失时相关用例整体 skip）。运行方式与真浏览器人工验证清单见 `web/README.md`。
