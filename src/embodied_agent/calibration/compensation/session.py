@@ -1233,13 +1233,16 @@ class PlacementCompensationService:
                 seed=seed,
             )
             self._last_report = None  # 跨会话页内留存：新会话开始才清上一份报告
-            self._motion = await self._motion_manager.start_task2()
             self._cancel_requested.clear()
             # 序列即数据（issue #781）：BoardBaselineStep 开局建档 + 每轮一个
             # RoundStep（id round_1..round_N，引擎唯一 id 约束）；自动步由本方法
             # 锁外驱动整轮（placement AutomaticStep 先例）
             self._runner = SequenceRunner(self._build_sequence(rounds))
+            # start 后半段（机器人任务建立 → 预检/指纹 → 会话目录与 marker 落盘）整体
+            # 受回滚段保护（issue #1033）：任一步 I/O 失败回 IDLE 并释放 hub，不残留
+            # 半启动会话（stage=RUNNING 且无驱动 = 无出口）
             try:
+                self._motion = await self._motion_manager.start_task2()
                 precheck = await self.precheck()
                 failed = [item for item in precheck if not item.get("ok")]
                 if failed:
@@ -1247,6 +1250,11 @@ class PlacementCompensationService:
                         "补偿会话预检未通过", status_code=409, reason=str(failed[0].get("reason") or "precheck_failed")
                     )
                 fingerprints = await asyncio.to_thread(self.layer_fingerprints)
+                session_dir = await asyncio.to_thread(self._store.new_session_dir)
+                self._session.session_dir = str(session_dir)
+                self._session.round_index = 1
+                self._session.session_fingerprints = fingerprints
+                await self._persist_marker()
             except BaseException:
                 self._session = CompensationSession()
                 self._runner = None
@@ -1254,11 +1262,6 @@ class PlacementCompensationService:
                 if self._motion_hub is not None:
                     self._motion_hub.deactivate("compensation")
                 raise
-            session_dir = await asyncio.to_thread(self._store.new_session_dir)
-            self._session.session_dir = str(session_dir)
-            self._session.round_index = 1
-            self._session.session_fingerprints = fingerprints
-            await self._persist_marker()
         # 锁外驱动序列至首轮完成：BoardBaselineStep（若存在，删步抽检下即不存在）→
         # 首轮（轮编排单点）；异常经 _abort 收尾（开局建档失败同样清理，不再残留半启动会话）
         self._round_finished.clear()
@@ -1284,7 +1287,14 @@ class PlacementCompensationService:
             self._session.clear_placements()  # 轮间人工摆回（issue #291）：场上无残留，排除集随轮清空
             self._session.stage = CompensationStage.RUNNING
             self._session.round_index += 1
-            await self._persist_marker()
+            try:
+                await self._persist_marker()
+            except BaseException:
+                # marker 写盘失败回滚到等待摆回态（issue #1033）：样本与会话数据完好，
+                # 可重试确认或取消，不残留无驱动的 RUNNING
+                self._session.stage = CompensationStage.WAITING_RESET
+                self._session.round_index -= 1
+                raise
         # 锁外驱动下一轮 RoundStep（轮编排单点：驱动 + 轮末统计 + 前进/等待；
         # 游标停在 round_N，引擎守卫校验 id）
         await self._drive_current_round()
@@ -1336,9 +1346,18 @@ class PlacementCompensationService:
             was_running = session.stage is CompensationStage.RUNNING
             self._cancel_requested.set()
         if was_running:
-            # start/confirm_reset 侧的检查点会抛取消错误并执行 _abort 收尾，这里只等不重复清理
+            # start/confirm_reset 侧的检查点会抛取消错误并执行 _abort 收尾，这里只等不重复清理；
+            # 等待后仍 RUNNING = 驱动链已终止但收尾未执行（收尾失败泄漏，issue #1033），
+            # 走同一收尾路径强制退出
             await self._round_finished.wait()
+            if self._session.stage is CompensationStage.RUNNING:
+                await self._cancel_cleanup()
             return self.session_view()
+        await self._cancel_cleanup()
+        return self.session_view()
+
+    async def _cancel_cleanup(self) -> None:
+        """取消收尾单点（issue #1033 提取）：释放持物 → 回观察位 → teardown。"""
         try:
             if self._session.held:
                 await self._robot.release()
@@ -1346,7 +1365,6 @@ class PlacementCompensationService:
                 await self._motion.return_home()
         finally:
             await self._teardown(error="已人工取消")
-        return self.session_view()
 
     async def resolve_recovery(self) -> dict[str, Any]:
         """后端重启后的恢复确认：人工已确认现场安全，释放占用。"""
@@ -1387,15 +1405,19 @@ class PlacementCompensationService:
         await self._teardown(error=str(exc))
 
     async def _teardown(self, *, error: str | None) -> None:
-        await asyncio.to_thread(self._persist_samples)
-        self._store.clear_session_marker()
-        if self._motion_hub is not None:
-            self._motion_hub.deactivate("compensation")
+        # 状态机出口（纯内存 + hub 释放）先行（issue #1033）：marker 清除与样本落盘的
+        # I/O 失败（盘满/权限）不得把会话留在 RUNNING 无出口；marker 先于样本清除——
+        # unlink 不受盘满影响，样本落盘最易失败放最后，失败在完成清理后自然上抛
+        # （样本此前每轮末已落盘，对齐 _abort「收尾失败不掩盖原错误」先例，不加兜底）
         self._session.stage = CompensationStage.IDLE
         self._session.held = False
         self._session.error = error
         self._runner = None
         self._motion = None
+        if self._motion_hub is not None:
+            self._motion_hub.deactivate("compensation")
+        self._store.clear_session_marker()
+        await asyncio.to_thread(self._persist_samples)
 
     def _build_sequence(self, rounds: int) -> tuple[CalibrationStep, ...]:
         """按 COMPENSATION_SEQUENCE 实例化本会话步骤：BoardBaselineStep 单例开局
@@ -1431,6 +1453,9 @@ class PlacementCompensationService:
         self._round_finished.clear()
         try:
             await self._drive_step(self._runner.current_id)
+            # 轮末收尾（统计/_finalize/WAITING_RESET marker）与轮内失败同走 _abort 收尾
+            # （issue #1033）：收尾链 I/O 失败不再绕过收尾把会话留在 RUNNING
+            await self._advance_or_wait()
         except Exception as exc:
             await self._abort(exc)
             if isinstance(exc, CompensationSessionError):
@@ -1438,7 +1463,6 @@ class PlacementCompensationService:
             raise CompensationSessionError(str(exc), status_code=500, reason="round_failed") from exc
         finally:
             self._round_finished.set()
-        await self._advance_or_wait()
 
     async def _advance_or_wait(self) -> None:
         """轮末前进裁决（issue #783）：末轮 _finalize，否则置 WAITING_RESET 并持久化 marker。"""
