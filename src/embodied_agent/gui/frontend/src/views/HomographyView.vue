@@ -631,7 +631,8 @@ export default {
             this.$t('homography.conflictConfirm', { n: s.tier_index * (s.points_per_tier || 9) + s.point_index, total: s.total_points })
           )
           if (!ok) { this.busy = false; return }
-          startRes = await api.homographyStart({ ...startPayload(), force: true })
+          // issue #1076：409 二次确认后的 force 重试独立成方法，失败走统一 notify 通道
+          startRes = await this.startWithConflictRetry(startPayload())
         } else {
           this.notify(String(e.message || e), true)
           this.busy = false
@@ -640,6 +641,8 @@ export default {
       } finally {
         this.busy = false
       }
+      // 冲突重试失败（startWithConflictRetry 返回 null 并已提示）：不进入会话态
+      if (startRes === null) return
       this.homoActive = true
       // #735 杯尖双触拆出后，start 首步即 locate（归中定位自动跑）
       this.phase = (startRes && startRes.phase) || 'locate'
@@ -657,6 +660,17 @@ export default {
       this.currentDetection = null
       this.history = emptyRecords(this.totalPoints)
       this.finishResult = null
+    },
+    // 会话互斥重试（issue #1076）：start 409 二次确认后以 force 单次重试；重试失败
+    // （仍 409 / 503 运动会话建立失败 / 400 anchor 拒绝 / 网络错误）走统一 notify
+    // 通道显式提示，避免此前静默吞错——UI 零反馈、操作工误以为接管成功
+    async startWithConflictRetry(payload) {
+      try {
+        return await api.homographyStart({ ...payload, force: true })
+      } catch (e) {
+        this.notify(String(e.message || e), true)
+        return null
+      }
     },
     // 步骤操作结果统一回填（issue #672 期 3）：游标派生 phase + 序列聚合 + 步骤视图
     applyStepResult(res) {
