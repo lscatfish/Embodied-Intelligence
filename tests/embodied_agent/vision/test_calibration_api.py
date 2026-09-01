@@ -392,15 +392,14 @@ class _ConsistentDetection:
     """按当前臂位姿用投影 oracle 生成与生产数学自洽的检测。
 
     - 标定色（RED）：投影锚定块（固定世界位置，任意臂位姿）；
-    - 槽色（非 RED）：在槽底平面铺六个 30mm 方块（固定世界位置）；
-    - 掉检控制：fail_calls 集合内的调用序号返回空检。
+    - 槽色（非 RED）：在槽底平面铺六个 30mm 方块（固定世界位置）。
+    只伪造 I/O，不做掉检注入——低覆盖/掉检场景走公开端点构造（如 exclude
+    人工剔除，issue #1127）。
     """
 
     def __init__(self, robot: FakeRobot, *, block_color: str = EN_RED):
         self._robot = robot
         self._block_color = ZH_TO_EN.get(block_color, block_color)
-        self.fail_calls: set[int] = set()
-        self.calls = 0
         slot_centers = [
             (0.42 + 0.085 * i, -0.24)
             for i in range(6)  # 85mm 间距六槽
@@ -412,12 +411,8 @@ class _ConsistentDetection:
         }
 
     def detect(self, image, color, waypoint, *, policy=None):
-        index = self.calls
-        self.calls += 1
         color_en = ZH_TO_EN.get(color, color)
         pose = self._robot.pose
-        if index in self.fail_calls:
-            return ([], "calibrated")
         if color_en == self._block_color:
             # table 阶段以源区观察位调检测：块已挪到源区台面（顶 = 台面 + 块高）
             if waypoint == SOURCE_AREA_OBS:
@@ -436,8 +431,8 @@ class _ConsistentDetection:
 def session_app(tmp_path):
     """完整会话 REST 夹具：testkit 几何 + 自洽假检测。
 
-    返回 (client, gui, detection, camera_model_store)——测试经 detection.fail_calls
-    控制掉检、经 store 校验发布结果。
+    返回 (client, gui, detection, camera_model_store)——测试经 store 校验发布结果；
+    掉检/低覆盖场景经公开端点构造（如 exclude 人工剔除，issue #1127）。
     """
     from unittest.mock import AsyncMock, MagicMock
 
@@ -558,16 +553,17 @@ class TestFullSessionFlow:
     def test_finish_warns_when_confirmed_ratio_low(self, session_app):
         """质量门：3 档每档只确认 6 点（18/27 < 67%）→ 覆盖率偏低警告（不阻断）。
 
-        fail_calls 按检测调用序号计：locate 步先消耗 4 次调用（粗定位 3 帧 + 复检
-        1 帧，issue #734）；抬高档首点前档首实测探针额外消耗调用（issue #773：
-        档 2 首点前 5 次 = 基准高度 2 帧 + 当档 X/Y 探针 3 帧；档 3 首点前 3 次
-        = 当档探针，基准高度已缓存）——档 1 点 p = 调用 p+4，档 2 点 p = p+9，
-        档 3 点 p = p+12。
+        用公开 exclude 端点（review 复核剔除，全局点序号 = 档 × 每档点数 + 档内序号）
+        构造"9 点不参与确认"——旧实现按检测调用序号硬编码掉检（locate/probe 帧数
+        恒等式，issue #734/#773），定位/探针策略一变即静默错位（issue #1127）；
+        改走业务游标后锁的是质量门本身，与生产内部调用序解耦。
         """
-        client, _, detection, store = session_app
-        detection.fail_calls = {10, 11, 12, 24, 25, 26, 36, 37, 38}  # 扫点点 6..8/15..17/24..26
-
+        client, _, _, _ = session_app
         _start_anchor_sweep_all(client)
+        # 复核阶段人工剔除各档点 6..8（全局序号 6..8/15..17/24..26）→ 每档剩 6 点
+        for index in (6, 7, 8, 15, 16, 17, 24, 25, 26):
+            assert client.post("/api/calibration/homography/exclude", json={"index": index}).status_code == 200
+
         view = client.get("/api/calibration/homography/session").json()
         assert view["phase"] == "review"
         confirmed = sum(1 for r in view["records"] if r["status"] == "confirmed")
