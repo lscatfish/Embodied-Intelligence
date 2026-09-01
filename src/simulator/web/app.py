@@ -56,8 +56,8 @@ handler 实现归属见 `web/routes/` 各域模块）：
 - GET  /api/cards/{slot}/image       返回任务卡原始上传字节（逐字节无损；无图 404）。
                                      仅保留给上传回显与面板 3D 观察窗——CAPTURE 渲染
                                      不再请求本端点（任务卡内容经渲染快照下发，#960）
-- POST /api/randomize                {seed?: int} 调 world.randomize_layout
-- POST /api/reset                    就地重置为默认布局（SimWorld.reset_to_default 走重物化），不替换世界对象
+- POST /api/randomize                {seed?: int} 调 world.randomize_layout（场景级重摆：场景锁定时 409）
+- POST /api/reset                    就地重置为默认布局（SimWorld.reset_to_default 走重物化），不替换世界对象（场景级重摆：场景锁定时 409）
 - GET  /api/layouts                  布局存档列表 {"names": [...], "last": 名|None}（issue #507）
 - POST /api/layouts/save             {name} 保存当前布局快照（持有中 ok:false + 原因；运动中 409）
 - POST /api/layouts/load             {name} 载入布局（场景锁/运动中 409；未知名 404；持有中/损坏 ok:false + 原因）
@@ -195,8 +195,9 @@ STATIC_DIR = Path(__file__).parent / "static"
 class _SceneLock:
     """面板会话态场景锁（web 层内存，重启回默认不锁）。
 
-    锁定后拖拽类端点（blocks/tray/cards/workbench move）返 409；机械臂端点**不受限**
-    （锁场景不锁臂）。与 `world.workbench.locked` 两级叠加：场景锁 = 总闸，
+    锁定后拖拽类端点（blocks/tray/cards/workbench move）与场景级重摆端点
+    （载入布局/一键随机/场景重置）返 409；机械臂端点**不受限**（锁场景不锁臂）。
+    与 `world.workbench.locked` 两级叠加：场景锁 = 总闸，
     workbench.locked 语义不变（默认 True 只锁工作台）。锁是 web 层会话态，**不放
     world**——面板视图（SimWorld.panel_view）是 world 层方法，锁由 app 层附加到
     视图载荷（见 `PanelContext.view`）。

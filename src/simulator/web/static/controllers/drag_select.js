@@ -399,11 +399,22 @@ function bindJudgeButtons() {
 
   document.getElementById("randomizeBtn").addEventListener("click", async () => {
     const raw = document.getElementById("seedInput").value.trim();
-    await postView("/api/randomize", { seed: raw === "" ? null : Number(raw) });
+    try {
+      await postView("/api/randomize", { seed: raw === "" ? null : Number(raw) });
+    } catch (error) {
+      // 场景锁定时后端 409（issue #1108）：静默记录，不弹窗（与 layout_panel 一致）
+      console.error(error.message);
+    }
   });
 
   document.getElementById("resetBtn").addEventListener("click", async () => {
-    await postView("/api/reset", {});
+    try {
+      await postView("/api/reset", {});
+    } catch (error) {
+      // 场景锁定时后端 409（issue #1108）：静默记录，不弹窗（与 layout_panel 一致）
+      console.error(error.message);
+      return;
+    }
     refreshCard(1);
     refreshCard(2);
   });
