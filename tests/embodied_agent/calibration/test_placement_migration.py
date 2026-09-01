@@ -306,6 +306,97 @@ class TestRunMigration:
         )
         assert audit is None
 
+    def test_post_migration_debug_sample_not_migrated_again(self, tmp_path):
+        """issue #1046：迁移完成后经调试页（ADR 0013 后定位调试工具）新采的样本，
+        绑的是迁移后当前指纹、非恒等——重启时不得再次折算进生产通道。
+
+        现场最常见形态：纯 yaw/XY 残差（swing=identity，roll/pitch 已被垂直度
+        ΔR 吸收），此时再次迁移不翻指纹、样本不失效，若无代际边界则形成
+        每次重启叠加一次的棘轮。
+        """
+        placement_store = PlacementCorrectionStore(calibration_root=tmp_path)
+        verticality_store = VerticalityStore(calibration_root=tmp_path)
+        compensation_store = PlacementCompensationStore(calibration_root=tmp_path)
+        store = _make_camera_store(tmp_path)
+        verticality_store.save(_rpy_correction(roll_deg=1.0), reference={"source": "test"})
+        old_fingerprints = resolve_calibration_fingerprints(
+            store, verticality_fingerprint=verticality_store.fingerprint()
+        )
+        _save_sample(placement_store, old_fingerprints, _rpy_correction(yaw_deg=0.9, translation=(0.002, 0.0, 0.0)))
+
+        first = run_placement_migration(
+            placement_store=placement_store,
+            verticality_store=verticality_store,
+            compensation_store=compensation_store,
+            camera_model_store=store,
+        )
+        assert first is not None
+
+        # 迁移后新采调试样本：与迁移检测同一指纹口径（会话 start 时 resolve），
+        # correction 为 mm 级生产通道等效值（远超恒等阈值）
+        new_fingerprints = resolve_calibration_fingerprints(
+            store, verticality_fingerprint=verticality_store.fingerprint()
+        )
+        _save_sample(placement_store, new_fingerprints, _rpy_correction(yaw_deg=0.8, translation=(0.001, 0.0005, 0.0)))
+        state_before = compensation_store.load_state()
+        height_before = placement_store.load_place_height_offset()
+
+        second = run_placement_migration(
+            placement_store=placement_store,
+            verticality_store=verticality_store,
+            compensation_store=compensation_store,
+            camera_model_store=store,
+        )
+
+        assert second is None  # 代际一致：当前世界已是迁移后世界，不再折算
+        state_after = compensation_store.load_state()
+        assert state_after.estimator.yaw_deg == pytest.approx(state_before.estimator.yaw_deg, abs=1e-12)
+        assert state_after.tool_push_estimator.correction == state_before.tool_push_estimator.correction
+        assert placement_store.load_place_height_offset() == pytest.approx(height_before, abs=1e-12)
+
+    def test_fingerprint_change_after_migration_allows_remigration(self, tmp_path):
+        """issue #1046 边界：重测垂直度（代际不一致）后新采样本按既有判据正常折算。
+
+        指纹变化意味着旧代际样本/经验已按失效链自动作废，新样本是新世界的
+        存量——代际标记不得误拦（跨代际迁移等价于存量重建，非双重计数）。
+        """
+        placement_store = PlacementCorrectionStore(calibration_root=tmp_path)
+        verticality_store = VerticalityStore(calibration_root=tmp_path)
+        compensation_store = PlacementCompensationStore(calibration_root=tmp_path)
+        store = _make_camera_store(tmp_path)
+        verticality_store.save(_rpy_correction(roll_deg=1.0), reference={"source": "test"})
+        old_fingerprints = resolve_calibration_fingerprints(
+            store, verticality_fingerprint=verticality_store.fingerprint()
+        )
+        _save_sample(placement_store, old_fingerprints, _rpy_correction(yaw_deg=0.9, translation=(0.002, 0.0, 0.0)))
+
+        first = run_placement_migration(
+            placement_store=placement_store,
+            verticality_store=verticality_store,
+            compensation_store=compensation_store,
+            camera_model_store=store,
+        )
+        assert first is not None
+
+        # 重测垂直度 → 指纹变化；此后新采样本绑新代际指纹
+        verticality_store.save(_rpy_correction(roll_deg=1.5), reference={"source": "retest"})
+        retest_fingerprints = resolve_calibration_fingerprints(
+            store, verticality_fingerprint=verticality_store.fingerprint()
+        )
+        _save_sample(placement_store, retest_fingerprints, _rpy_correction(yaw_deg=0.6, translation=(0.0012, 0.0, 0.0)))
+
+        audit = run_placement_migration(
+            placement_store=placement_store,
+            verticality_store=verticality_store,
+            compensation_store=compensation_store,
+            camera_model_store=store,
+        )
+
+        assert audit is not None  # 代际不一致 → 走既有判据，存量折算正常执行
+        assert compensation_store.load_state().is_bound_to(
+            resolve_calibration_fingerprints(store, verticality_fingerprint=verticality_store.fingerprint())
+        )
+
     def test_stale_experience_keeps_only_migrated_values(self, tmp_path):
         """绑着更早一代指纹的失效经验：旧学习值本就不生效，只保留几何迁移增量。"""
         placement_store = PlacementCorrectionStore(calibration_root=tmp_path)
