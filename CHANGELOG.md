@@ -13,6 +13,17 @@
 ### Fixed
 *（待下次发布整理）*
 
+## [1.0.1] - 2026-09-02
+
+### Added
+- 新增 `sync-third-party-licenses` 工程技能（PR #1319）：第三方许可全量审计 + SPDX 声明维护唯一口径，承接常开指导 #727 关闭后的落地追踪。
+
+### Changed
+- README 补全为完整 onboarding（issue #1320，PR #1321）：项目概览、核心能力、项目结构快照、快速开始、文档导航。
+- THIRD_PARTY_LICENSES 全量第三方依赖审计（PR #1318）：补 playwright/onnxruntime 条目、前端措辞修正、审计结论落档。
+- native sidecar wheel 附 Apache-2.0 LICENSE/NOTICE 与第三方许可声明（NIS MIT + OptiX/CUDA 合规记录，issue #1317）：THIRD_PARTY_LICENSES 补 OptiX/CUDA 条目，native/AGENTS.md 同步打包许可配置。
+- 源码文件头 SPDX 声明按分支分期补齐（常开指导 #727）：simulator render 子包与 web 静态脚本、tests、tools optix_probe benchmark、native simulator_optix 源码与测试。
+
 ## [1.0.0] - 2026-09-02
 
 ### Added
