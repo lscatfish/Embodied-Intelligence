@@ -192,8 +192,12 @@ class GuiServer:
     async def robot_get_pose(self):
         return await self._orchestrator.ctx.robot.get_pose()
 
-    async def robot_move_to(self, pose) -> None:
-        await (await self._orchestrator.ctx.motion.manual()).move_joint(pose)
+    async def robot_goto_waypoint(self, name: str) -> None:
+        """移动到命名点位（查表 + #1027 未示教守卫，统一命名点位移动挡位）。
+
+        waypoints/zones goto 与 debug/arm/goto 收敛到同一服务端路径（issue #1293）。
+        """
+        await (await self._orchestrator.ctx.motion.manual()).goto_named(name)
 
     async def handle_text_command(self, text: str) -> None:
         await self._orchestrator.handle_text_command(text)
