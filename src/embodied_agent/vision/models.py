@@ -170,23 +170,6 @@ class BlockMeasurement:
         if self.top_contact_z_m is None or self.xy_m is None or self.capture_pose is None:
             raise ValueError(f"物块 {self.color} 高度测量结果不完整，禁止{action}")
 
-    def to_block_object(self) -> BlockObject:
-        """转换为业务块对象（携带多目实例字段；抓取链消费形态）。"""
-        return BlockObject(
-            x=self.xy_m[0] if self.xy_m else 0.0,
-            y=self.xy_m[1] if self.xy_m else 0.0,
-            z=self.top_contact_z_m if self.top_contact_z_m is not None else 0.0,
-            angle=self.angle_deg if self.angle_deg is not None else 0.0,
-            capture_pose=self.capture_pose,
-            color=self.color,
-            instance_id=self.instance_id,
-            size_mm=self.size_mm,
-            top_contact_z_m=self.top_contact_z_m,
-            top_world_z_m=self.top_world_z_m,
-            height_m=self.height_m,
-            quality=self.quality,
-        )
-
 
 @dataclass
 class DetectResult:

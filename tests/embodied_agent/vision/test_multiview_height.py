@@ -85,7 +85,9 @@ async def test_baseline_insufficient_appends_station(tmp_path):
     assert measurement.quality.status == "valid"
     # 近共线帧收缩（基线不足时窗口只留最新一帧）：保留帧 + 远站 = 2 帧双目
     assert measurement.quality.frame_count == 2
-    assert measurement.quality.failure_count >= 1  # 基线不足计一次异常（成功帧不清零）
+    # 质量类异常（基线不足）在候选序列耗尽才计数（方案 §5.2）：序列内换站
+    # 恢复成功 = 0 次异常（即时异常类见其它用例）
+    assert measurement.quality.failure_count == 0
     assert measurement.top_contact_z_m == pytest.approx(centered_block.contact_z, abs=2e-3)
     assert measurement.size_mm == 28.0
     assert STATION_FAR in motion.gotos

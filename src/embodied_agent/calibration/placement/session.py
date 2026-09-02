@@ -40,6 +40,7 @@ from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
+from embodied_agent.vision.multiview import MainOnlyStationProvider
 from robot_protocol.block_specs import top_size_mm_for
 from robot_protocol.compensation_math import RigidCorrection, apply_correction
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, quaternion_to_rpy, rpy_to_quaternion
@@ -181,17 +182,6 @@ def observation_evidence(result) -> dict[str, Any]:
         "capture_pose": _pose_dict(result.capture_pose),
         "displacement_xy_m": list(result.displacement_xy_m),
     }
-
-
-def _default_stations():
-    """未注入 StationProvider 的回退（测试边界）：只提供源区主观察位。"""
-    from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS
-
-    class _MainOnly:
-        def stations(self, area):
-            return [AREA_MAIN_STATIONS[area]]
-
-    return _MainOnly()
 
 
 @dataclass(frozen=True)
@@ -670,7 +660,7 @@ class PlacementCorrectionService:
             robot=self._robot,
             vision=self._vision,
             multiview=self._multiview,
-            stations=(lambda: self._stations) if self._stations is not None else _default_stations,
+            stations=lambda: self._stations if self._stations is not None else MainOnlyStationProvider(SOURCE_WAYPOINT),
             store=self._store,
             config=self._config,
             get_motion=self._require_motion,

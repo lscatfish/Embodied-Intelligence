@@ -83,6 +83,28 @@ def new_instance_id() -> str:
     return f"MV-{uuid4().hex[:8]}"
 
 
+class MainOnlyStationProvider:
+    """仅主观察位的站位提供者（多目测量依赖的缺省回退）。
+
+    未注入完整 StationProvider 的调用方（补偿/教学测试边界）使用：stations
+    序列只有主观察位一项。公共实现收敛在 vision 层（multiview 消费端口），
+    避免各调用方复制。
+    """
+
+    def __init__(self, waypoint: str):
+        self._waypoint = waypoint
+
+    def stations(self, area: str) -> list:
+        return [_NamedStation(self._waypoint)]
+
+
+class _NamedStation:
+    """最小站位形态（waypoint 名即可驱动多目换位）。"""
+
+    def __init__(self, waypoint: str):
+        self.waypoint = waypoint
+
+
 class TaskMotionMultiviewAdapter:
     """把任务/补偿会话的 motion flow（Task2Motion 等）适配到多目运动端口。
 
@@ -108,6 +130,8 @@ class TaskMotionMultiviewAdapter:
             await self._motion.sample_source_prior(waypoint)
 
     async def move_centered(self, pose: RobotPose, *, area: str) -> None:
+        """归中微移。area 形参仅为对齐多目运动端口；实际区取构造区
+        （同一测量会话不跨区）。"""
         await self._motion.move_to_centered_observation(pose, area=self._area)
 
 
@@ -126,6 +150,7 @@ class _MultiviewWindow:
     discarded_frame_count: int = 0
     track_point_mm: np.ndarray | None = None
     triangulation: TriangulationResult | None = None
+    gate_reason: HeightFailureReason | None = None  # 本轮质量闸主导原因（序列耗尽时计一次）
 
     def reset(self) -> None:
         """清空全部观测（连续性中断）；失败计数与剔除计数是会话累计，不清零。"""
@@ -133,6 +158,7 @@ class _MultiviewWindow:
         self.frames = []
         self.track_point_mm = None
         self.triangulation = None
+        self.gate_reason = None
 
 
 class _EvidenceSession:
@@ -175,6 +201,7 @@ class _EvidenceSession:
             "captured_at": frame.captured_at,
             "capture_pose": frame.capture_pose.to_dict(),
             "center_px": list(frame.center_px),
+            "corners_px": [list(corner) for corner in frame.corners_px],
             "detection_quality": frame.detection_quality,
             "angle_deg": frame.angle_deg,
         }
@@ -317,7 +344,14 @@ class MultiViewHeightMeasurement:
                 return self._finalize(color_zh, size_mm, window, evidence, started, status="unresolved")
             station = self._choose_next_station(window.frames, station_sequence, tried, model, motion)
             if station is None:
-                # 一轮候选位耗尽：未达失败上限，重新走候选序列（决议：可重走）
+                # 一轮候选位耗尽仍未过质量闸（方案 §5.2）：质量类异常此时统一
+                # 累计一次，随后重走候选序列（未达失败上限）；即时异常类
+                # （漏检/身份/静止/采集层）在发生现场已逐次计数
+                if window.gate_reason is not None:
+                    self._register_failure(
+                        window, evidence, window.gate_reason, detail="候选观察位序列一轮耗尽仍未过质量闸"
+                    )
+                    window.gate_reason = None
                 tried.clear()
                 continue
             tried.append(station)
@@ -489,13 +523,14 @@ class MultiViewHeightMeasurement:
         track_point_mm: np.ndarray | None,
         model: GlobalCameraModel | None = None,
     ) -> bool:
-        """跨帧实例关联（方案 §5.3）：由上一帧/轨迹重投影的像素邻域可解释。
+        """跨帧实例关联的帧级证据校验（方案 §5.3 签名保留）。
 
-        颜色与规格一致性由检测路由与构造保证（同色查询 + 规格类型表）；
-        几何邻域在候选选择阶段完成，此处校验中心与角点证据在场（角点
-        缺失 = 中心不可靠的帧无效）。
+        几何邻域条件（轨迹/参考帧重投影的像素邻域可解释 + 唯一性）在
+        ``_select_associated_candidate`` 完成；颜色与规格一致性由检测路由与
+        构造保证（同色查询 + 规格类型表）。本方法校验两帧的中心/角点证据
+        在场——角点缺失 = 中心不可靠的帧无效（决议 10）。
         """
-        return bool(candidate.corners_px)
+        return bool(reference.corners_px and candidate.corners_px)
 
     def _static_check(
         self, window: _MultiviewWindow, frame: BlockObservationFrame, model: GlobalCameraModel
@@ -595,7 +630,9 @@ class MultiViewHeightMeasurement:
         try:
             result = triangulate_rays([self._ray_for(model, frame) for frame in window.frames])
         except TriangulationError as exc:
-            self._register_failure(window, evidence, HeightFailureReason.QUALITY_BELOW_GATE, detail=str(exc))
+            # 质量类异常：待序列耗尽统一计数（§5.2），证据仍留痕
+            window.gate_reason = HeightFailureReason.QUALITY_BELOW_GATE
+            evidence.failure(HeightFailureReason.QUALITY_BELOW_GATE, detail=str(exc))
             return None
         reprojection = self._reprojection_rms_px(model, window.frames, result.point_mm)
         track_spread = self._track_spread_mm(model, window.frames, result.point_mm)
@@ -606,13 +643,9 @@ class MultiViewHeightMeasurement:
             # 不构成有效约束——留在联合解里会把检测亚像素差沿弱约束方向放大成
             # 厘米级 Z 偏差（e2e 实测：光轴双目 + 远站三帧联合解偏 24mm），窗口
             # 收缩到最新一帧；track 不更新（Z 不可观，病态三维点会污染关联与
-            # 静止检查）
-            self._register_failure(
-                window,
-                evidence,
-                HeightFailureReason.BASELINE_INSUFFICIENT,
-                detail=f"基线 {result.lateral_baseline_mm:.1f}mm/视差 {result.parallax_deg:.2f}° 不足",
-            )
+            # 静止检查）。不即时计失败——方案 §5.2：质量类异常（基线/三角化
+            # 不达标）在候选位序列一轮耗尽时统一累计一次，换站继续是正常路径
+            window.gate_reason = HeightFailureReason.BASELINE_INSUFFICIENT
             if len(window.frames) > 1:
                 keep = window.frames[-1]
                 for dropped in window.frames[:-1]:
@@ -622,13 +655,12 @@ class MultiViewHeightMeasurement:
         if result.max_residual_mm > self._max_ray_residual_mm or reprojection > self._max_reprojection_px:
             # 残差最大帧视为异常观测剔除（决议 11），重算窗口；其余帧保留。
             # track 同样不更新（含异常帧的解不可信），下一轮重算后再提交
+            # 同基线不足：质量类异常待候选序列耗尽统一计数（§5.2）
+            window.gate_reason = HeightFailureReason.QUALITY_BELOW_GATE
             worst = int(np.argmax(result.residual_mm))
             discarded = window.frames.pop(worst)
             evidence.discarded(discarded.frame_id, detail=f"残差 {result.residual_mm[worst]:.2f}mm 超限")
             window.discarded_frame_count += 1
-            self._register_failure(
-                window, evidence, HeightFailureReason.QUALITY_BELOW_GATE, detail="残差超限，剔除异常帧"
-            )
             return None
         window.track_point_mm = result.point_mm
         window.triangulation = result
@@ -866,6 +898,7 @@ def wrap90(delta_deg: float) -> float:
 
 __all__ = [
     "HeightFailureReason",
+    "MainOnlyStationProvider",
     "MultiViewHeightMeasurement",
     "MultiViewMeasurementError",
     "ResetReason",

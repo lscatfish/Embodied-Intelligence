@@ -69,6 +69,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.motion.optical_centering import CenteredMeasurement
 from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
+from embodied_agent.vision.multiview import MainOnlyStationProvider
 from robot_protocol.block_specs import top_size_mm_for
 from robot_protocol.colors import to_en
 from robot_protocol.compensation_math import PlaceHeadingFrame, ToolPushCorrection
@@ -310,17 +311,6 @@ def _fail_sample(
     session.samples.append(failed)
     log("compensation_sample_failed", f"轮{session.round_index} {failed.block_color}→{failed.tray_color}: {reason}")
     return failed
-
-
-def _default_stations():
-    """未注入 StationProvider 的回退（测试边界）：只提供源区主观察位。"""
-    from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS
-
-    class _MainOnly:
-        def stations(self, area):
-            return [AREA_MAIN_STATIONS[area]]
-
-    return _MainOnly()
 
 
 @dataclass(frozen=True)
@@ -984,7 +974,9 @@ class PlacementCompensationService:
                 config=self._config,
                 measurement=self._measurement,
                 multiview=self._multiview,
-                stations=(lambda: self._stations) if self._stations is not None else _default_stations,
+                stations=lambda: (
+                    self._stations if self._stations is not None else MainOnlyStationProvider(SOURCE_WAYPOINT)
+                ),
                 session_exclusions=lambda: tuple(self._session.session_placed) if self._session else (),
                 experience=self._experience,
                 get_motion=lambda: self._motion,

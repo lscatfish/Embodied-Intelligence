@@ -658,9 +658,6 @@ class FakeCompensationVision:
     def table_plane_touch_z(self):
         return self._table_touch_z
 
-    def block_height_m(self):
-        return self._block_height_m
-
     def build_pick_target(self, measurement, *, press_m):
         """高度组装复用生产单点（issue #637 → #1332）：逐实例测量入参，公式在生产纯函数。"""
         return assemble_pick_target(measurement, press_m=press_m)
@@ -910,14 +907,9 @@ class FakePlacementVision(VmHeightSeam):
     def table_plane_touch_z(self):
         return self._table_touch_z
 
-    def block_height_m(self):
-        return self._block_height_m
-
-    def build_pick_target(self, block, *, press_m):
-        """高度组装复用生产单点（issue #637）：本 fake 只注入存档数据，不复制公式。"""
-        return assemble_pick_target(
-            block, press_m=press_m, table_touch_z=self._table_touch_z, block_height_m=self._block_height_m
-        )
+    def build_pick_target(self, measurement, *, press_m):
+        """高度组装复用生产单点（issue #637 → #1332 逐实例测量入参）。"""
+        return assemble_pick_target(measurement, press_m=press_m)
 
 
 class FakeRobotService:

@@ -39,7 +39,6 @@ from embodied_agent.vision.models import BlockObject, TrayObject  # noqa: E402
 from embodied_agent.vision.service import (  # noqa: E402
     VisionSelectionResult,
     assemble_pick_target,
-    assemble_place_in_slot_target,
 )
 from robot_protocol.pose import RobotPose  # noqa: E402
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402

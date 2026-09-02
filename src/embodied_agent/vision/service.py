@@ -681,10 +681,6 @@ class VisionService:
         stored = backend.stored_model() if backend is not None else None
         return stored.model if stored is not None else None
 
-    def block_height_m(self) -> float | None:
-        """已退役（issue #1332）：总决赛不存在全局块高，逐实例高度见多目测量。"""
-        raise NotImplementedError("全局块高已退役（issue #1332）：高度 = 多目 BlockMeasurement，见 vision/multiview.py")
-
     # ─── 抓放目标组装（高度语义单点，issue #637 → #1332 逐实例化）───
 
     def build_pick_target(self, measurement: BlockMeasurement, *, press_m: float) -> PickTarget:
