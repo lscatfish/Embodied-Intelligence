@@ -21,10 +21,9 @@ from multiview_testkit import (  # noqa: E402
     STATION_FAR,
     STATION_MAIN,
     STATION_SIDE,
-    ANCHOR,
+    TABLE_TOUCH,
     CaptureScript,
     SyntheticBlock,
-    TABLE_TOUCH,
     make_rig,
 )
 
