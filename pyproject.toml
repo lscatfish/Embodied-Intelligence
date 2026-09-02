@@ -144,8 +144,15 @@ timeout_method = "thread"
 faulthandler_timeout = 220
 
 [[tool.uv.index]]
-url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+# 默认源 = 官方 PyPI（#972）；清华镜像保留为显式备用源（explicit：不参与常规解析），
+# 官方源网络不稳时临时切换：`uv sync --default-index tuna` / `uv lock --default-index tuna`
+url = "https://pypi.org/simple"
 default = true
+
+[[tool.uv.index]]
+name = "tuna"
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+explicit = true
 
 [tool.uv.sources]
 # OptiX sidecar wheel 路径源（#924）：uv sync --extra optix 时从本仓库子工程构建，
