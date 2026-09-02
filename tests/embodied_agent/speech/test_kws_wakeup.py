@@ -12,8 +12,8 @@
 
 防污染：接缝复用生产已有的 ``KwsWakeWord.reset()``（stream 换新 + cooldown
 清零，与新建引擎等价）；每个用例进入前由 function 级包裹 fixture 自动
-reset，不依赖用例自觉。wav 样本（2 正 + 9 负）读盘解码提为 module 级
-帧序列共享。生产引擎代码零改动，断言逐条不变。
+reset，不依赖用例自觉。wav 样本（正/负样本数以仓库现有数据集为准）
+读盘解码提为 module 级帧序列共享。生产引擎代码零改动，断言逐条不变。
 """
 
 from __future__ import annotations
@@ -147,14 +147,14 @@ def engine_cooldown10(_engine_cooldown10_shared: KwsWakeWord) -> KwsWakeWord:
 
 @pytest.fixture(scope="module")
 def positive_samples() -> list[tuple[str, list[np.ndarray]]]:
-    """2 个正样本（小具同学*.wav）的 (文件名, 帧序列)，module 级共享。"""
+    """仓库现有正样本（小具同学*.wav）的 (文件名, 帧序列)，module 级共享。"""
     paths = sorted((TRAIN_DATA / "wav").glob("小具同学*.wav"))
     return [(p.name, _wav_frames(p)) for p in paths]
 
 
 @pytest.fixture(scope="module")
 def negative_samples() -> list[tuple[str, list[np.ndarray]]]:
-    """9 个干净负样本（wav_quiet + wav_negative）的 (文件名, 帧序列)，module 级共享。"""
+    """仓库现有干净负样本（wav_quiet + wav_negative）的 (文件名, 帧序列)，module 级共享。"""
     paths = sorted((TRAIN_DATA / "wav_quiet").glob("*.wav"))
     paths += sorted((TRAIN_DATA / "wav_negative").glob("*.wav"))
     return [(p.name, _wav_frames(p)) for p in paths]
