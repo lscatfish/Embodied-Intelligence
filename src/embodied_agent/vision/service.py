@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from math import hypot
 from typing import Literal
 
@@ -18,7 +19,7 @@ from embodied_agent.logging_utils import logged
 from embodied_agent.robot.placement.math import PickTarget
 from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.capture import FrameSource
-from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
+from embodied_agent.vision.models import BlockFrameDetections, BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import PLANE_SLOT_FLOOR, OpenCVDetectBackend
 from embodied_agent.vision.vm.client import VmClient
 from embodied_agent.vision.vm.task_image import TaskImagePresentationPort, TaskImageStage
@@ -29,6 +30,11 @@ from robot_protocol.pose import RobotPose
 DISAMBIGUATE_THRESHOLD_M = 0.02
 # 复检块落槽容差（米，issue #273）：检测噪声数 mm 之上、半槽间距（约 42mm）之下
 _CONFIRM_SLOT_TOLERANCE_M = 0.02
+
+
+def _utc_now_iso() -> str:
+    """UTC 时间戳（观测帧证据用，ISO 8601）。"""
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
 # ─── 抓放目标高度组装纯函数（公式唯一实现，issue #637）───
@@ -376,6 +382,30 @@ class VisionService:
         batch = await backend.detect_with_evidence(color, waypoint, capture_pose)
         batch.objects = [self._wrap(obj, BlockObject, color, capture_pose) for obj in batch.objects]
         return batch
+
+    @logged("vision")
+    async def capture_block_frame(
+        self,
+        color: str,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+    ) -> BlockFrameDetections:
+        """只返回当前图像的像素候选和证据，不做单目 Z 解算（issue #1332 多目消费入口）。
+
+        多目高度测量消费形态：拍照 + 像素检测；世界 XY 与接触高度统一由
+        多目服务的射线三角化给出，本入口与逐检测估高链路无关。
+        """
+        backend = self._opencv_backend
+        if backend is None:
+            raise RuntimeError("多目像素候选采集仅支持 OpenCV 视觉后端")
+        batch = await backend.detect_block_pixels(color, waypoint, capture_pose)
+        return BlockFrameDetections(
+            image_path=batch.image_path,
+            captured_at=_utc_now_iso(),
+            capture_pose=capture_pose,
+            detections=batch.detections,
+        )
 
     @logged("vision")
     async def detect_trays_with_evidence(

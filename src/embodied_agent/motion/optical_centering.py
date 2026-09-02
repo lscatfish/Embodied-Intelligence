@@ -64,6 +64,32 @@ def centered_capture_pose(
     )
 
 
+def centered_capture_pose_from_observation(
+    model: GlobalCameraModel,
+    base_pose: RobotPose,
+    center_px: tuple[float, float],
+) -> RobotPose:
+    """由一帧像素观测计算归中观察位姿（issue #1332 多目 framing 原语）。
+
+    只为把目标移入光心区域：像素中心在参考锚平面（anchor_touch_z，相机模型
+    参考坐标锚——块高不定，锚只作近似 framing）上的落点即目标世界 XY，
+    归中位姿 = 让光轴对准该 XY。近似只用于 framing，不输出任何高度；
+    精确高度始终来自多目射线三角化。
+    """
+    world_x_mm, world_y_mm = model.transform(
+        center_px[0],
+        center_px[1],
+        capture_pose=base_pose,
+        plane_touch_z=model.anchor_touch_z,
+    )
+    return centered_capture_pose(
+        model,
+        base_pose,
+        (world_x_mm / 1000.0, world_y_mm / 1000.0),
+        model.anchor_touch_z,
+    )
+
+
 # 双拍前提缺失的原因文案：模型未发布（VM 后端/未标定）——三入口共用
 _MODEL_MISSING = "未发布全局相机模型（VM 后端或未标定）"
 
@@ -459,4 +485,5 @@ __all__ = [
     "OpticalCentering",
     "OpticalCenteringError",
     "centered_capture_pose",
+    "centered_capture_pose_from_observation",
 ]

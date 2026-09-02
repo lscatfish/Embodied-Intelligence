@@ -80,6 +80,18 @@ class OpenCVDetectionBatch:
     displacement_xy_m: tuple[float, float] = (0.0, 0.0)
 
 
+@dataclass(frozen=True)
+class OpenCVPixelBatch:
+    """一次 CAPTURE 的像素候选与原图路径（不解算世界坐标，issue #1332 多目消费形态）。
+
+    多目高度测量只消费像素证据（中心/角点/面积），三维解算统一走相机模型
+    射线三角化——本入口与逐检测单目估高彻底解耦。
+    """
+
+    image_path: str
+    detections: tuple[dict, ...]
+
+
 class OpenCVDetectBackend:
     """OpenCV 检测后端。经 FrameSource 拍照，本地完成检测与坐标解算。"""
 
@@ -235,6 +247,23 @@ class OpenCVDetectBackend:
         if self._capture_observer is not None:
             self._capture_observer(path)
         return path
+
+    async def detect_block_pixels(
+        self,
+        color: str,
+        waypoint: str,
+        capture_pose: RobotPose,
+    ) -> OpenCVPixelBatch:
+        """拍照并返回当前图像的像素候选（不做单目 Z 解算，issue #1332 多目消费入口）。
+
+        只执行姿态守卫与像素检测；三维解算（世界 XY 与接触高度）统一由
+        多目服务的射线三角化完成，本入口不触碰平面语义。
+        """
+        model, _archives = self._resolve_model()
+        validate_observation_pose(model, capture_pose)
+        path = await self._capture_once()
+        detections = await asyncio.to_thread(self.detect_sync, path, color, waypoint)
+        return OpenCVPixelBatch(image_path=path, detections=tuple(detections))
 
     async def _detect_from_image(
         self,

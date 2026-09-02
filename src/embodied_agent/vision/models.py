@@ -100,6 +100,21 @@ class BlockObservationFrame:
     corners_px: tuple[tuple[float, float], ...]
     detection_quality: float | None
     angle_deg: float | None = None  # 当帧顶面规范角（正方形 90° 对称，[-45°,45°)）
+    waypoint: str = ""  # 拍照站位名（颜色档案上下文）
+
+
+@dataclass(frozen=True)
+class BlockFrameDetections:
+    """一次拍照的方块像素候选（不解算世界坐标与高度，issue #1332 多目消费入口）。
+
+    detections 为像素域候选 dict（center_u/center_v/corners_px/area/…）；
+    三维解算统一由多目服务经相机模型射线三角化完成。
+    """
+
+    image_path: str
+    captured_at: str
+    capture_pose: RobotPose
+    detections: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
