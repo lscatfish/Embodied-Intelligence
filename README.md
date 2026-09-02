@@ -22,7 +22,7 @@
 
 **仓库组成**：`src/` 三大顶层包——`embodied_agent/`（Agent 主控与网页控制台 GUI）、`simulator/`（仿真世界）、`robot_protocol/`（中立协议底座），外加语音（kws + TTS）、仿真渲染（WebGL/OptiX）、辅助工具包与文档库，详见下文「项目结构」。
 
-**技术栈**：Python 3.13（`uv` 管理环境）+ Click CLI + 异步 I/O + 网页控制台 GUI + AUBO 运动控制 + VisionMaster 视觉协议 + sherpa-onnx 语音唤醒 + 大模型（本地/云端）+ 仿真器（WebGL/OptiX 渲染、MuJoCo 物理）。
+**技术栈**：Python 3.13（`uv` 管理环境）+ Click CLI + 异步 I/O + 网页控制台 GUI + AUBO 运动控制 + VisionMaster 视觉协议 / 海康 MVS SDK 直连 + sherpa-onnx 语音唤醒 + 大模型（本地/云端）+ 仿真器（WebGL/OptiX 渲染、MuJoCo 物理）。
 
 ## 核心能力
 

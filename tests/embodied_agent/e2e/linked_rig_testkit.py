@@ -32,6 +32,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
+from embodied_agent.vision.capture import VmFrameSource
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.service import VisionService
@@ -146,11 +147,12 @@ async def start_linked_rig(tmp_path: Path) -> LinkedRig:
     # 联动测试中零消费——非配置驱动，故不设该字段，避免误导读者）
     config = AppConfig(_env_file=None)
     vm_client = VmClient("127.0.0.1", vision_server.port, timeout=5.0, image_dir=str(image_dir))
+    frame_source = VmFrameSource(vm_client)
     robot_client = RobotClient("127.0.0.1", arm_server.port, timeout=5.0)
     backend = OpenCVDetectBackend.load_all(
         store,
         image_dir=str(image_dir),
-        vm_client=vm_client,
+        frame_source=frame_source,
         color_profiles=ColorProfileStore(base_dir=str(colors_dir)),
     )
     waypoints = WaypointManager(file_path=str(tmp_path / "waypoints.json"))
@@ -172,6 +174,6 @@ async def start_linked_rig(tmp_path: Path) -> LinkedRig:
         backend=backend,
         waypoints=waypoints,
         robot_service=RobotService(robot_client, waypoints, config),
-        vision=VisionService(vm_client, backend),
+        vision=VisionService(vm_client, backend, frame_source=frame_source),
         capture_home=capture_home,
     )

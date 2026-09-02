@@ -24,6 +24,7 @@ from testkit_data import WAYPOINT_TARGET_OBS  # noqa: E402
 
 from embodied_agent.agent.workspace import WorkspaceObject  # noqa: E402
 from embodied_agent.camera.store import CameraModelStore  # noqa: E402
+from embodied_agent.vision.capture import VmFrameSource  # noqa: E402
 from embodied_agent.vision.models import VisionObject  # noqa: E402
 from embodied_agent.vision.opencv.backend import (  # noqa: E402
     PLANE_SLOT_FLOOR,
@@ -64,7 +65,7 @@ def _make_opencv_ctx(tmp_path, *, profile_colors=None):
     for color in profile_colors if profile_colors is not None else set(ZH_TO_EN.values()):
         color_profiles.add_sample(WAYPOINT_TARGET_OBS, color, sample)
     backend = FakeMultiColorBackend(color_profiles, tmp_path)
-    ctx.vision = VisionService(vm, backend)
+    ctx.vision = VisionService(vm, backend, frame_source=VmFrameSource(vm))
     return ctx, robot, backend
 
 

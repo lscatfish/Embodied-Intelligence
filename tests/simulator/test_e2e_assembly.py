@@ -57,6 +57,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
+from embodied_agent.vision.capture import VmFrameSource
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.service import VisionService
@@ -223,13 +224,14 @@ async def assembly_rig(tmp_path):
             table_touch_z=_TABLE_TOUCH_Z,
         ),
     )
+    frame_source = VmFrameSource(vm)
     backend = OpenCVDetectBackend.load_all(
         store,
         image_dir=str(image_dir),
-        vm_client=vm,
+        frame_source=frame_source,
         color_profiles=ColorProfileStore(base_dir=colors_dir),
     )
-    vision = VisionService(vm, backend)
+    vision = VisionService(vm, backend, frame_source=frame_source)
 
     yield SimpleNamespace(world=world, robot=robot, vision=vision, config=config)
 

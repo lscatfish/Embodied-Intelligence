@@ -192,10 +192,10 @@ async def update_config(req: ConfigUpdateRequest):
 
 - AI 大模型标量（model / max_tokens / temperature / timeout / api_key / base_url）立即生效，连接参数变化时重建底层 `AsyncOpenAI`；
 - 语音服务地址变化时断开当前 WS，靠自动重连接新地址；
-- 视觉 host/port/timeout/image_dir 变化时断开并自动重连一次；
+- VM 视觉 host/port/timeout 变化时断开并自动重连一次，当前采图源的 image_dir 立即更新；
 - 机器人断开即由下条命令锁内惰性重连（机器人恒为服务端，PC 主动连接）；
 - `compensation_*` 仅在用户显式修改时经机器人服务同步到 `transform`（`offset.json` 运行时偏移优先）；
-- 结构性参数（`web_port`、`log_ingest_port`、`vision_backend`）无法热更新，直接加入 `restart_required`。
+- 结构性参数（`web_port`、`log_ingest_port`、检测/采图后端及 MVS SDK/选机参数）无法热更新，直接加入 `restart_required`。
 
 ## 预检面板
 
@@ -204,7 +204,7 @@ async def update_config(req: ConfigUpdateRequest):
 | 模块 | 探活方式 | 失败提示 |
 |------|----------|----------|
 | 机器人 | `RobotService.probe()` → `GETPOSE` 真实往返（复用业务连接，只读无副作用） | 核对 `robot_host:robot_port` 与臂上 Lua 服务端脚本 |
-| 视觉 | `VisionService.probe()` → 发送无害非法命令 `PING`（协议 4.3 保证 `ERROR` 回执，复用业务连接） | 核对 `vision_host:vision_port` 与 VisionMaster 服务 |
+| 视觉 | `VisionService.probe()` → VM 模式发送 `PING`；MVS 模式在线程中枚举、选机并确认 SDK 连接 | VM：核对地址与服务；MVS：核对 SDK、选择器与 GigE 网卡 |
 | 语音 | 先取 `ctx.speech.is_connected`，失败再用 `/api/speech/status` 兜底 `/health` | 服务未就绪 / 不可达 |
 
 前端预检按钮触发 `POST /api/precheck`（REST），后端 `run_precheck` 委托 `SystemHealthMonitor.refresh(decisive=True)` 执行无防抖的决定性刷新，并返回兼容结构 `{items: [{name, ok, msg}]}`。
@@ -218,7 +218,7 @@ App 头部常驻五项服务徽标：**机器人 / 视觉 / 语音 / EAI_BOX / �
 | 服务 | 探活方式 | 说明 |
 |------|----------|------|
 | 机器人 | `RobotService.probe()` → `GETPOSE` 真实往返 | 同预检 |
-| 视觉 | `VisionService.probe()` → 非法命令 `ERROR` 回执 | 同预检 |
+| 视觉 | `VisionService.probe()` → 当前 `FrameSource` 的真实设备探活 | 同预检 |
 | 语音 | 先使用 `ctx.speech.is_connected` 的 WebSocket 连接证据，断开时在线程请求现有 `/health` | 同预检；同步 HTTP 不阻塞事件循环 |
 | EAI_BOX | 被动心跳：`LogIngestServer` 收到每条消息调用 `note_eai_box_activity()`；超过 10s 无推送判失联 | 不做盒子侧主动调用，避免盒子网络不可靠 |
 | 大模型 | `AIClient.probe()` → `GET {base_url}/models`（OpenAI 协议模型列表），超时 2s | 直接探测大模型服务端 |
