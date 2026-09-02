@@ -103,6 +103,53 @@ def _linger_step(result: dict) -> dict:
     return next(s for s in result["steps"] if "enable-linger" in s["name"])
 
 
+def _deploy_with_sudo_linger(monkeypatch, tmp_path, commands: list[str], stdin_writes: list) -> dict:
+    """普通账号（id -u=1000）假 SSH：记录命令串与 stdin 写入，linger 验证恒 yes。"""
+
+    def fake_prepare(self):
+        self._pc_ip = "10.0.0.2"
+        return True
+
+    def exec_command(cmd, timeout=None):
+        commands.append(cmd)
+        stdout, stderr = MagicMock(), MagicMock()
+        stderr.read.return_value = b""
+        if "id -u" in cmd:
+            stdout.read.return_value = b"1000"
+        elif "show-user" in cmd:
+            stdout.read.return_value = b"yes"
+        else:
+            stdout.read.return_value = b""
+        stdout.channel.recv_exit_status.return_value = 0
+        stdin = MagicMock()
+        stdin.write.side_effect = lambda data: stdin_writes.append((cmd, data))
+        return stdin, stdout, stderr
+
+    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy.LOCAL_DIST", tmp_path)
+    monkeypatch.setattr(EaiBoxDeployer, "_prepare_pc_proxy", fake_prepare)
+    client = MagicMock()
+    client.exec_command = exec_command
+    client.open_sftp.return_value = MagicMock()
+    return EaiBoxDeployer("10.0.0.1", "u", "p", ssh_client=client).deploy()
+
+
+def test_deploy_sudo_linger_password_via_stdin_not_command(monkeypatch, tmp_path):
+    """issue #1072/#1294：普通账号 sudo 密码经 stdin 通道写入，命令串不得内插密码。
+
+    密码含 shell 元字符（本用例密码 "p" 仅示意）内插命令串会破坏命令语义导致
+    linger 静默失效；修复后命令串恒为 `sudo -S loginctl enable-linger <user>`。
+    """
+    commands: list[str] = []
+    stdin_writes: list[tuple[str, bytes]] = []
+    result = _deploy_with_sudo_linger(monkeypatch, tmp_path, commands, stdin_writes)
+
+    assert result["ok"] is True
+    linger_cmds = [c for c in commands if "enable-linger" in c]
+    assert linger_cmds == ["sudo -S loginctl enable-linger u 2>&1"], linger_cmds
+    assert stdin_writes == [("sudo -S loginctl enable-linger u 2>&1", b"p\n")], stdin_writes
+    assert _linger_step(result)["ok"] is True
+
+
 def test_deploy_root_linger_failure_keeps_real_error(monkeypatch, tmp_path):
     """issue #1164：root 主路径 linger 失败时步骤 output 须保留 enable-linger 真实报错，不得只剩验证值 no。"""
     result = _deploy_with_root_linger(monkeypatch, tmp_path, b"Failed to enable linger: ...\n", 1, b"no")

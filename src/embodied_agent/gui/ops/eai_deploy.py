@@ -11,6 +11,10 @@
 SSH 连接 / PC 代理 / 命令执行与步骤记录 / 传码 SFTP 生命周期 / 写 .env / systemd 安装 /
 linger / deploy() 编排；`EaiBoxDeployer`（本模块）与 `SpeechBoxDeployer`
 （gui/ops/speech/box_deploy.py）只登记差异点（模板字段 + 钩子），禁止再复制第三份骨架。
+
+CLI 部署器（deploy/linux/remote_deploy.py）按 issue #1294 向本模块逻辑对齐（不并类），
+并复用模块级共享件：`ensure_pc_proxy` / `stop_proxy_proc` / `normalize_crlf` /
+`iter_dist_entries`（部署包条目范围唯一来源）。
 """
 
 from __future__ import annotations
@@ -91,6 +95,44 @@ WantedBy=default.target
 
 # 不传输的条目（本地生成 / 目录 / pid）
 SKIP_NAMES = {"venv", "logs", "__pycache__"}
+
+
+def normalize_crlf(data: bytes) -> bytes:
+    """CRLF→LF 归一（Windows 编辑的脚本在盒子上必须 LF）；无 CRLF 时返回原对象。"""
+    return data.replace(b"\r\n", b"\n") if b"\r\n" in data else data
+
+
+def iter_dist_entries(dist_dir: Path) -> list[tuple[Path, str]]:
+    """枚举部署包待传输条目 → (本地路径, 远端相对路径)。
+
+    条目范围唯一来源（issue #1294）：顶层文件 + engines/ 子目录文件；跳过 venv/logs/
+    __pycache__/pid/pyc/pyo。GUI 部署器与 CLI（remote_deploy.py）共用，改动一处两端一致。
+    """
+    entries: list[tuple[Path, str]] = []
+    for p in sorted(dist_dir.iterdir()):
+        if p.is_dir() or p.name in SKIP_NAMES or p.name.endswith((".pid", ".pyc", ".pyo")):
+            continue
+        entries.append((p, p.name))
+    engines = dist_dir / "engines"
+    if engines.is_dir():
+        for p in sorted(engines.iterdir()):
+            if p.is_file() and not p.name.endswith((".pyc", ".pyo")):
+                entries.append((p, f"engines/{p.name}"))
+    return entries
+
+
+def stop_proxy_proc(proc: subprocess.Popen | None) -> None:
+    """停止部署器拉起的 PC 代理进程（None 则无操作；GUI 部署器与 CLI 共用，issue #1294）。"""
+    if proc is None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=5)
+    except Exception:  # noqa: BLE001
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def port_open(port: int, host: str = "127.0.0.1") -> bool:
@@ -309,22 +351,19 @@ class _SshDeployerBase:
         return ok
 
     def _stop_pc_proxy(self) -> None:
-        if self._proxy_proc is None:
-            return
-        try:
-            self._proxy_proc.terminate()
-            self._proxy_proc.wait(timeout=5)
-        except Exception:  # noqa: BLE001
-            try:
-                self._proxy_proc.kill()
-            except Exception:  # noqa: BLE001
-                pass
+        stop_proxy_proc(self._proxy_proc)
         self._proxy_proc = None
 
     # ─── SSH 基础 ───
 
-    def _run(self, cmd: str, timeout: float = 60.0) -> tuple[bool, str]:
-        _, stdout, stderr = self._client.exec_command(cmd, timeout=timeout)
+    def _run(self, cmd: str, timeout: float = 60.0, *, stdin_data: str | None = None) -> tuple[bool, str]:
+        """执行远端命令；stdin_data 非空时经 stdin 通道写入（如 sudo -S 密码，#1072/#1294）。"""
+        stdin, stdout, stderr = self._client.exec_command(cmd, timeout=timeout)
+        if stdin_data is not None:
+            # sudo -S 从 stdin 读密码：密码绝不内插进命令串（shell 元字符会破坏命令语义）
+            stdin.write((stdin_data + "\n").encode())
+            stdin.flush()
+        stdin.channel.shutdown_write()
         out = stdout.read().decode("utf-8", errors="replace")
         err = stderr.read().decode("utf-8", errors="replace")
         status = stdout.channel.recv_exit_status()
@@ -342,15 +381,11 @@ class _SshDeployerBase:
     def _put_normalized(sftp, local: Path, remote_path: str) -> None:
         """上传单个文件；含 CRLF 时归一化为 LF（Windows 编辑的脚本在盒子上必须 LF）。"""
         data = local.read_bytes()
-        if b"\r\n" in data:
-            sftp.putfo(BytesIO(data.replace(b"\r\n", b"\n")), remote_path)
+        normalized = normalize_crlf(data)
+        if normalized is not data:
+            sftp.putfo(BytesIO(normalized), remote_path)
         else:
             sftp.put(str(local), remote_path)
-
-    @staticmethod
-    def _transfer_skipped(name: str) -> bool:
-        """不传输的条目判定（SKIP_NAMES / .pid / .pyc / .pyo / 含 __pycache__）。"""
-        return name in SKIP_NAMES or name.endswith(".pid") or name.endswith((".pyc", ".pyo")) or "__pycache__" in name
 
     def transfer(self) -> None:
         """传输部署包代码到盒子（SFTP 生命周期与步骤记录在骨架，条目枚举在钩子）。"""
@@ -410,8 +445,13 @@ class _SshDeployerBase:
         if ok_uid and uid.strip() == "0":
             ok, out = self._run(f"loginctl enable-linger {self.user} 2>&1", timeout=15)
         else:
-            # sudo -S 从 stdin 读密码；输出不含密码本身
-            ok, out = self._run(f"echo {self.password} | sudo -S loginctl enable-linger {self.user} 2>&1", timeout=15)
+            # sudo -S 从 stdin 通道读密码（#1072/#1294）：命令串不含密码，
+            # 含 shell 元字符的密码不再破坏命令语义
+            ok, out = self._run(
+                f"sudo -S loginctl enable-linger {self.user} 2>&1",
+                timeout=15,
+                stdin_data=self.password,
+            )
         # 验证 linger 是否生效
         ok_v, verify = self._run(f"loginctl show-user {self.user} --value -p Linger 2>&1", timeout=10)
         lingering = ok_v and "yes" in verify.lower()
@@ -444,13 +484,9 @@ class EaiBoxDeployer(_SshDeployerBase):
 
     def _upload_entries(self, sftp, transferred: list[str]) -> None:
         # LOCAL_DIST 取模块级（测试 monkeypatch 部署包目录的接缝）
-        for p in LOCAL_DIST.iterdir():
-            if not p.is_file():
-                continue
-            if self._transfer_skipped(p.name):
-                continue
-            remote_path = f"{self.remote_dir}/{p.name}"
-            self._put_normalized(sftp, p, remote_path)
+        for local, rel in iter_dist_entries(LOCAL_DIST):
+            remote_path = f"{self.remote_dir}/{rel}"
+            self._put_normalized(sftp, local, remote_path)
             # 保留本地权限（setup.sh/start.sh 需要可执行位）
-            sftp.chmod(remote_path, p.stat().st_mode)
-            transferred.append(p.name)
+            sftp.chmod(remote_path, local.stat().st_mode)
+            transferred.append(rel)

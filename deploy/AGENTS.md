@@ -22,7 +22,7 @@ deploy/
     │   ├── log_push.py     # eai_bridge._WsLogPushSink 的同源铺平拷贝（推 PC ingest 端口）
     │   ├── engines/        # base / kws_wakeup / piper_tts / qwen3_asr / azure_wakeup
     │   └── requirements.txt / setup.sh / start.sh / stop.sh / .env / README.md
-    ├── remote_deploy.py    # 一键 SSH 部署/运维/卸载：deploy/status/logs/start/stop/restart/uninstall，--package 选 bridge|speech（默认 bridge）
+    ├── remote_deploy.py    # 一键 SSH 部署/运维/卸载：deploy/status/logs/start/stop/restart/uninstall，--package 选 bridge|speech（默认 bridge）；deploy 编排与 GUI 部署器对齐（issue #1294，不并类）：强制 PC 代理（自动拉起/自动关）、互斥停对端、linger 验证、PC 侧 /health 探测、传输条目与 CRLF→LF 复用 eai_deploy 单一来源
     └── README.md           # 完整部署指南（场景 A/B、systemd、故障排查）
 ```
 

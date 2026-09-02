@@ -16,11 +16,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from embodied_agent.gui.ops.eai_deploy import _SshDeployerBase
-from embodied_agent.gui.ops.model_sync import build_model_sources, sync_models
+from embodied_agent.gui.ops.eai_deploy import _SshDeployerBase, iter_dist_entries
+from embodied_agent.gui.ops.model_sync import SftpSyncBackend, build_model_sources, sync_models
 from embodied_agent.gui.ops.speech.box_env import LOCAL_SPEECH_DIST
 from embodied_agent.net.speech_endpoints import DEFAULT_SPEECH_ENDPOINTS
-from embodied_agent.speech.client.health_probe import WORDING_LOCAL_SERVICE, probe_speech_health_sync
+from embodied_agent.speech.client.health_probe import WORDING_LOCAL_SERVICE, SpeechHealth, probe_speech_health_sync
 
 if TYPE_CHECKING:
     import paramiko
@@ -85,28 +85,18 @@ class SpeechBoxDeployer(_SshDeployerBase):
 
     def _upload_entries(self, sftp, transferred: list[str]) -> None:
         # LOCAL_SPEECH_DIST 取模块级（测试 monkeypatch 部署包目录的接缝）
-        for p in LOCAL_SPEECH_DIST.iterdir():
-            if p.is_dir():
-                continue
-            if self._transfer_skipped(p.name):
-                continue
-            remote_path = f"{self.remote_dir}/{p.name}"
-            self._put_normalized(sftp, p, remote_path)
-            sftp.chmod(remote_path, p.stat().st_mode)
-            transferred.append(p.name)
-        # engines 子目录
-        for p in (LOCAL_SPEECH_DIST / "engines").iterdir():
-            if p.is_file() and not p.name.endswith((".pyc", ".pyo")):
-                remote_path = f"{self.remote_dir}/engines/{p.name}"
-                self._put_normalized(sftp, p, remote_path)
-                transferred.append(f"engines/{p.name}")
+        for local, rel in iter_dist_entries(LOCAL_SPEECH_DIST):
+            remote_path = f"{self.remote_dir}/{rel}"
+            self._put_normalized(sftp, local, remote_path)
+            sftp.chmod(remote_path, local.stat().st_mode)
+            transferred.append(rel)
 
     def _sync_extras(self) -> None:
         """代码包之外的增量负载：模型 SHA-256 manifest 增量同步（speech 特有）。"""
         sftp = self._client.open_sftp()
         try:
             sources = build_model_sources()
-            report = sync_models(sftp, sources, self.remote_models_dir, force=self.force_models)
+            report = sync_models(SftpSyncBackend(sftp), sources, self.remote_models_dir, force=self.force_models)
             label = "全量重传" if report["force"] else "增量同步"
             self._steps.append(
                 {
@@ -136,18 +126,21 @@ class SpeechBoxDeployer(_SshDeployerBase):
             # wording 必填（issue #416 评审），传本地服务预设占位
             wording=WORDING_LOCAL_SERVICE,
         )
-        if result.ready:
-            output = "盒子端推理服务已就绪"
-        elif result.error is not None:
-            output = f"未就绪: {result.error[:200]}"
-        elif result.status_code == 200:
-            output = f"未就绪: ready={result.ready} checks={result.checks}"
-        else:
-            output = f"未就绪: HTTP {result.status_code}"
         self._steps.append(
             {
                 "name": "健康验证(/health)",
                 "ok": result.ready,
-                "output": output,
+                "output": render_health_step_output(result),
             }
         )
+
+
+def render_health_step_output(result: SpeechHealth) -> str:
+    """健康探测结果 → 展示文案（GUI 部署步骤与 CLI 输出共用，issue #1294）。"""
+    if result.ready:
+        return "盒子端推理服务已就绪"
+    if result.error is not None:
+        return f"未就绪: {result.error[:200]}"
+    if result.status_code == 200:
+        return f"未就绪: ready={result.ready} checks={result.checks}"
+    return f"未就绪: HTTP {result.status_code}"
