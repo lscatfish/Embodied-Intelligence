@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """optix_available 能力探测分类测试（#925）：缺包/无驱动/无设备/非 sm_120/驱动过老
 → unavailable；坏 wheel/异常/非法数据 → SimulatorError。
 

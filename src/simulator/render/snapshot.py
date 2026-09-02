@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """渲染快照值对象（#923 / ADR 0025：一次 CAPTURE 的不可变帧描述）。
 
 `RenderSnapshot` 在帧请求开始时由 `RenderState.snapshot()` 原子生成（持有渲染

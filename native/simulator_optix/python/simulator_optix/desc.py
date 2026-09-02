@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """静态场景与逐帧描述值对象（#924：native 渲染契约的 Python 侧形态）。
 
 全部为冻结值对象 + 构造期校验（不依赖 `_native`，普通无 GPU 环境可测）：

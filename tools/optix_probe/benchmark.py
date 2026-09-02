@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """#926 OptiX 默认档裁决测量 harness（双闸对拍的性能闸 + 裁决表）。
 
 生产 `RenderSnapshot` fixture（与 tests/simulator/render/contract.py 契约摆位

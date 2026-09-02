@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """OptiX 出图渲染器（#925 / ADR 0025）：native wheel 的 SceneRenderer adapter。
 
 `OptixRenderer` 把 PR-B sidecar wheel（`simulator_optix.NativeRenderer`）适配到

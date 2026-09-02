@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """静态场景 / 逐帧描述的 Python 参数校验（#924：普通无 GPU 环境可测）。"""
 
 import hashlib

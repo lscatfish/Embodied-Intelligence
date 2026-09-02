@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """native 测试引导：源码目录仅作兜底（追加到 sys.path 尾部）。
 
 纯 Python 部分（profiles/desc）无 wheel 也可测；已安装 wheel 时 wheel 优先

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务卡像素契约服务（#960 / ADR 0025：任务卡内容进不可变渲染契约）。
 
 `CardTextureService` 是任务卡图片解码/规范化/占位卡的**全仓唯一实现**——上传端

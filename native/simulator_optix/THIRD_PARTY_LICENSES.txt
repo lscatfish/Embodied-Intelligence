@@ -1,0 +1,65 @@
+Embodied Simulator OptiX —— 第三方许可声明
+===========================================
+
+本 wheel（embodied-simulator-optix）自身以 Apache License, Version 2.0 发布
+（见同目录 LICENSE，Copyright 2026 The Embodied-Intelligence Contributors）。
+本文件列出构建/运行本发行物所涉及的第三方组件及其许可，随 wheel 分发
+（.dist-info/licenses/）。
+
+----------------------------------------------------------------------------
+1. NVIDIA Image Scaling (NIS) v1.0.3 —— MIT License
+----------------------------------------------------------------------------
+
+NIS 算法代码（NIS_Scaler.h / NIS_Config.h）编译进本发行物的原生扩展
+（_native 模块），随二进制分发。许可全文：
+
+// The MIT License(MIT)
+//
+// Copyright(c) 2022 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy of
+// this software and associated documentation files(the "Software"), to deal in
+// the Software without restriction, including without limitation the rights to
+// use, copy, modify, merge, publish, distribute, sublicense, and / or sell copies of
+// the Software, and to permit persons to whom the Software is furnished to do so,
+// subject to the following conditions :
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+// FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.IN NO EVENT SHALL THE AUTHORS OR
+// COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+// IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+// CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+----------------------------------------------------------------------------
+2. NVIDIA OptiX SDK —— NVIDIA 专有免费许可（非开源）
+----------------------------------------------------------------------------
+
+本发行物仅于构建期使用 OptiX SDK 的 API 头文件编译链接，wheel 内不包含任何
+OptiX SDK 文件；运行期依赖 NVIDIA 显卡驱动自带的 optix.64.dll（随驱动分发，
+不属于本发行物）。
+
+适用许可：NVIDIA Software Developer Kits, Samples and Tools License
+Agreement (with distribution rights)，即 OptiX End User License
+（https://developer.nvidia.com/optix ；安装目录含 OptiX_EndUserLicense.pdf
+与 OptiX_ThirdParty_Licenses.txt）。
+
+依该协议第 2.1(v) 条，保留 NVIDIA 以下声明：
+  OptiX is a trademark of NVIDIA Corporation.
+  本产品使用 OptiX 光线追踪技术，由 NVIDIA Corporation 授权使用。
+
+----------------------------------------------------------------------------
+3. NVIDIA CUDA Toolkit —— NVIDIA EULA
+----------------------------------------------------------------------------
+
+CUDA runtime（cudart_static.lib）以静态链接方式并入本发行物的原生扩展
+（_native 模块）。CUDA Toolkit EULA Attachment A 明确允许随应用再分发
+CUDA Runtime（含 cudart_static.lib）；wheel 不包含 CUDA Toolkit 文件本体
+（静态链接已成为二进制组成部分）。
+
+适用许可：NVIDIA Software License Agreement and CUDA Supplement to Software
+License Agreement（CUDA Toolkit 安装目录 EULA.txt，2025-01-12 更新；
+https://docs.nvidia.com/cuda/eula/ ）。完整条款以该 EULA 为准。

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """表面程序纹理规范资源与可插拔生成器（issue #956）。
 
 生成器只负责把 ``family + spec_version`` 转换为不可变 map 资源；渲染器、材质

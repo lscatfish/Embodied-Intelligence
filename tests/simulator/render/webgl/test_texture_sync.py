@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """WebGL 任务卡纹理增量同步测试（webgl/renderer.py，L1：fake browser 记录更新）。
 
 #960：renderer 维护 {slot: fingerprint} 已发送表——首帧（prepare 后表为空）全量

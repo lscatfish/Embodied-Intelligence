@@ -17,6 +17,9 @@ cmake.build-type = "Release"
 # 导出 compile_commands.json：编辑器 IntelliSense（C_Cpp.default.compileCommands）复用真实构建参数
 cmake.args = ["-GNinja", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]
 wheel.packages = ["python/simulator_optix"]
+# wheel 内 .dist-info/licenses/ 附本发行物 LICENSE/NOTICE 与第三方许可声明
+# （NIS MIT 全文 + OptiX/CUDA 使用声明，见 THIRD_PARTY_LICENSES.txt）
+wheel.license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt"]
 build-dir = "build/{wheel_tag}"
 
 [[tool.dynamic-metadata]]

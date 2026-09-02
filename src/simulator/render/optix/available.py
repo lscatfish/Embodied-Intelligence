@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """OptiX 后端能力探测（#925 / ADR 0025：消费 PR-B wheel 的公开 probe_runtime）。
 
 `optix_available()` 是 selection（render/selection.py）的默认 OptiX 探测入口：
