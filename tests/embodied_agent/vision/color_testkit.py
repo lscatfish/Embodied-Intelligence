@@ -14,6 +14,9 @@ ZH_YELLOW = "黄"
 ZH_GREEN = "绿"
 ZH_BLUE = "蓝"
 ZH_PURPLE = "紫"
+ZH_CYAN = "青"
+ZH_PINK = "粉"
+ZH_BROWN = "棕"
 
 EN_RED = ZH_TO_EN[ZH_RED]
 EN_ORANGE = ZH_TO_EN[ZH_ORANGE]
@@ -21,6 +24,9 @@ EN_YELLOW = ZH_TO_EN[ZH_YELLOW]
 EN_GREEN = ZH_TO_EN[ZH_GREEN]
 EN_BLUE = ZH_TO_EN[ZH_BLUE]
 EN_PURPLE = ZH_TO_EN[ZH_PURPLE]
+EN_CYAN = ZH_TO_EN[ZH_CYAN]
+EN_PINK = ZH_TO_EN[ZH_PINK]
+EN_BROWN = ZH_TO_EN[ZH_BROWN]
 
-# 英文六色全集（ZH_TO_EN 插入序）。中文全集 COLORS_ZH 因测试树零引用已删（#611 评审 H1）。
+# 英文九色全集（ZH_TO_EN 插入序）。中文全集 COLORS_ZH 因测试树零引用已删（#611 评审 H1）。
 COLORS_EN = tuple(ZH_TO_EN.values())

@@ -400,10 +400,8 @@ class _ConsistentDetection:
     def __init__(self, robot: FakeRobot, *, block_color: str = EN_RED):
         self._robot = robot
         self._block_color = ZH_TO_EN.get(block_color, block_color)
-        slot_centers = [
-            (0.42 + 0.085 * i, -0.24)
-            for i in range(6)  # 85mm 间距六槽
-        ]
+        # 九槽两排布局（5+4，85mm 间距）：单排排到 x≈1.1m 超出合成模型视野
+        slot_centers = [(0.42 + 0.085 * (i % 5), -0.24 - 0.09 * (i // 5)) for i in range(len(ZH_TO_EN))]
         self._slot_squares = {
             en: (center, _SLOT_FLOOR_TOUCH)
             for en, center in zip(ZH_TO_EN.values(), slot_centers)
@@ -648,7 +646,9 @@ class _PlaneConsistentDetection:
         self._robot = robot
         self.calls = 0
         self.block_on_table = True
-        self.slot_centers = {en: (0.42 + 0.085 * i, -0.24) for i, en in enumerate(ZH_TO_EN.values())}
+        self.slot_centers = {
+            en: (0.42 + 0.085 * (i % 5), -0.24 - 0.09 * (i // 5)) for i, en in enumerate(ZH_TO_EN.values())
+        }
 
     def detect(self, image, color, waypoint, *, policy=None):
         self.calls += 1

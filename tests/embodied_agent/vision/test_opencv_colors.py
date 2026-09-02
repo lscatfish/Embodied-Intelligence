@@ -9,7 +9,18 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 
 
-from color_testkit import COLORS_EN, EN_BLUE, EN_GREEN, EN_ORANGE, EN_PURPLE, EN_RED, EN_YELLOW  # noqa: E402
+from color_testkit import (  # noqa: E402
+    COLORS_EN,
+    EN_BLUE,
+    EN_BROWN,
+    EN_CYAN,
+    EN_GREEN,
+    EN_ORANGE,
+    EN_PINK,
+    EN_PURPLE,
+    EN_RED,
+    EN_YELLOW,
+)
 
 
 def make_color_block_image(
@@ -34,7 +45,7 @@ def make_color_block_image(
     return img
 
 
-# 6 色 BGR 值（高饱和度）
+# 9 色 BGR 值（高饱和度；青/粉/棕为总决赛新增三色，issue #1332）
 COLORS_BGR = {
     EN_RED: (0, 0, 220),
     EN_ORANGE: (0, 130, 255),
@@ -42,11 +53,14 @@ COLORS_BGR = {
     EN_GREEN: (0, 200, 0),
     EN_BLUE: (220, 100, 0),
     EN_PURPLE: (200, 0, 150),
+    EN_CYAN: (220, 190, 0),
+    EN_PINK: (230, 135, 230),
+    EN_BROWN: (30, 60, 100),
 }
 
 
 class TestAllSixColors:
-    """6 种颜色各至少一个检测用例。"""
+    """9 种颜色各至少一个检测用例。"""
 
     @pytest.mark.parametrize("color", list(COLORS_EN))
     def test_detect_color_center(self, color):

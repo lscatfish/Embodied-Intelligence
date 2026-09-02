@@ -223,7 +223,7 @@ async def test_partial_visibility_tolerated(tmp_path):
     await service.confirm_step("slot", CAPTURE)
     view = service.session_view()
     covered = sum(1 for c in ZH_TO_EN.values() if view["slot_counts"].get(c, 0) > 0)
-    assert covered == 4
+    assert covered == len(ZH_TO_EN) - len(detection.miss)
     await _touch_at(robot, service, SLOT_FLOOR_TOUCH)
     res = await service.confirm_step("slot")
     assert res["phase"] == "table"
@@ -252,7 +252,7 @@ async def test_coverage_insufficient_warns_but_not_blocks(tmp_path):
     """覆盖不足（1 槽 / 1 样本）只警告不阻断，仍可确认进入阶段 B。"""
     robot = FakeRobot()
     detection = FakePlaneDetection(robot)
-    detection.miss = {to_en(c) for c in ("橙", "黄", "绿", "蓝", "紫")}
+    detection.miss = set(ZH_TO_EN.values()) - {EN_RED}  # 九色全 miss 保障「仅 1 槽覆盖」
     service, robot, _store = _make_service(tmp_path, robot=robot, detection=detection)
     await service.start(color=EN_RED)
     await service.confirm_step("slot", CAPTURE)  # 仅 RED 1 样本
