@@ -59,7 +59,6 @@ git config core.hooksPath .githooks
 - **同一功能禁止重复实现（强制）**：全仓库只允许一处实现，发现重复合并到一处。四类典型违规：跨模块工具函数复制、测试 fake 复刻生产数学、同一结果重复计算、同一状态多处拆装
 - **修改不得破坏已有业务逻辑**：改动优先新增方法/类；必须改已有方法时对外签名与语义不变，既有测试全部通过；已测试通过的模块非必要不重构
 - **禁止在事件循环中调用阻塞 I/O**：socket/HTTP/子进程必须 `await`；同步 CPU 密集（如 TTS 合成）放 `run_in_executor`
-- **`hardware_refs/` 纪律**：旧版实现参考资料（仅本机存在，不入库），勿修改；其中 `aubo_dev/` 已 gitignore，禁止参考
 - **网络服务对标交换机**：与硬件通信优先有线网卡 IP；自动获取本机 IP 时选择顺序：有线（以太网/eth*）→ 无线（WLAN/wlan*），过滤虚拟/VPN/回环；用户可手动覆盖
 - **更改提交**：禁止一次提交大量变更；所有功能统一基于 building 开新分支，PR 合入 building；向`building`开启pr时，立即关联 issue 全部链接，为关联 issue 加 `completed`；issue 关闭不强制，合入 `main` 必须关闭
 - **测试纪律**：分层模型（L0~L3，同一生产数学只锁一层）、断言只走公开接口（禁 `._` 私有）、测试与数据同生共死（数据集退役即删测试不留 skip）、共享替身收敛 testkit（fake 只伪造 I/O）；细则见 [tests/AGENTS.md](tests/AGENTS.md)「核心纪律」与 [常开指导 #689](https://github.com/lscatfish/Embodied-Intelligence/issues/689)。单测试目标 <5s（硬上限 220s，pyproject `timeout = 220`）；asyncio 服务端模拟避免无界 `reader.read()` + `wait_closed()`；脆弱测试可修但不得降低断言敏感度
