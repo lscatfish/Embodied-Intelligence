@@ -22,6 +22,7 @@
 - `test_gamma_robustness.py` — 02 组 Gamma 洗白照片鲁棒性交叉回归：confirmed 点必须检出且像素误差 ≤15px、世界坐标 ≤2mm；历史 skipped 照片默认策略必须检出；pack4 交叉基线。
 - `test_grid_shapes.py` — N 点标定网格形状：GridShape 对象体系、start shape 参数、形状端点；多高度会话下按 per-tier 点数推进游标/越界/收尾。
 - `test_homography_calibration.py` — 九点标定流程 + 持久化精度。
+- `test_image_selector.py` — `latest_capture_image` 选择器 L0 单测（issue #1029 收敛后唯一锁定点）：不存在/空目录与非拍照文件忽略 → None、按拍照文件名取全局最新（.jpeg/.jpg 并存亦取最新）、接受 str 路径。
 - `test_issue141_washed_colors.py` — gamma 洗白双绿识别回归：低饱和绿托盘样本可采可入库全图双命中零误检、默认路径自适应 S 增强兜底、增强开关只作用于洗白图。
 - `test_measure_placement.py` — `measure_placement` 落槽测量（生产放置确认与补偿学习共用唯一落槽语义）：统一双帧复核、最近点消歧、槽位容差判定、exclude_near 排除收编。
 - `test_multipoint.py` — 标定 pose 持久化（全局相机模型）。
