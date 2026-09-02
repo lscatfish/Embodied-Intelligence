@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """params 纯值转换测试（#925）：snapshot → native 描述的语义映射（摆位/相机/光照）。
 
 需要 optix extra（`simulator_optix.desc` 值对象与 wheel 门面同包；纯 Python，无 GPU

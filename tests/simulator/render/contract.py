@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """WebGL/OptiX 共享渲染契约（#926 自动业务契约闸）：单点断言，两 adapter 复用。
 
 只经 `SceneRenderer`/`CaptureService` 公开接口驱动 adapter（render/render_jpeg），

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务卡像素契约单测（render/card_texture.py，L0：解码/规范化/占位/指纹数学）。
 
 #960：CardTextureService 是任务卡图片解码/占位/指纹的全仓唯一实现——本文件锁

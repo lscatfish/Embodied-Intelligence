@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """tests/simulator/render/ 目录 conftest：把 tests/simulator/ 加入 sys.path 以便
 子目录（render/optix/、test_selection.py）复用 render_testkit（FakeJpegRenderer /
 make_render_state 等）。

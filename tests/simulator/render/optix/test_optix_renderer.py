@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """OptixRenderer adapter 测试（#925）：注入 fake `_native`（只伪造 GPU I/O 边界，
 wheel 门面/desc 值对象/params 转换全是生产代码），断公开 prepare/render/close 与
 snapshot→params 语义；fake 不复刻 native 数学。

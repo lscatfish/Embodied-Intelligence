@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/card_texture.js 任务卡纹理缓存/校验单测（#960）：node 内置 test runner。
 //
 // applyCardTextureUpdates/applyCachedCardTextures 的 THREE 经依赖注入传 fake

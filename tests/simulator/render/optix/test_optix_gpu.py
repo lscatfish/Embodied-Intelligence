@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """OptiX 真实 GPU 契约与四档性能矩阵（#926 自动业务契约闸 / 性能闸；#961 定稿）。
 
 `optix_available()` skipif：wheel 未装 / 无 sm_120 GPU 等环境跳过（tests/AGENTS.md
