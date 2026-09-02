@@ -115,12 +115,17 @@ class VmClient(TcpLineClient):
         return await self._wait_for_new_image(before, wait_timeout)
 
     async def _wait_for_new_image(self, before: str, timeout: float) -> str:
-        """轮询等待比 before 更新（mtime 更大）的图片；超时返回 ""（未等到新图）。"""
-        before_mtime = Path(before).stat().st_mtime if before and Path(before).exists() else 0.0
+        """轮询等待出现比 before 更新的图片；超时返回 ""（未等到新图）。
+
+        "出现新图"判定用名字差异（目录按名字最新的文件 ≠ before）而非 mtime：
+        拍照文件名 00_YYYYMMDDhhmmssXXXX.jpeg 时间编码且单调递增，名字即时序；
+        Windows 文件时间戳粒度下后写入文件的 mtime 可能 ≤ 参考图（#1282），
+        严格 st_mtime > 比较会漏判导致空超时。名字差异不受 mtime 平手/反序影响。
+        """
         deadline = asyncio.get_running_loop().time() + timeout
         while asyncio.get_running_loop().time() < deadline:
             latest = self._latest_image()
-            if latest and Path(latest).exists() and Path(latest).stat().st_mtime > before_mtime:
+            if latest and latest != before and Path(latest).exists():
                 return latest
             await asyncio.sleep(0.1)
         return ""

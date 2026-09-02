@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -101,6 +103,24 @@ class TestCapture:
         assert Path(path).name.startswith("00_")
         assert Path(path).name != stale.name
         assert Path(path).parent == tmp_path
+
+    @pytest.mark.asyncio
+    async def test_capture_returns_new_image_mtime_inverted(self, vm_pair):
+        """参考图 mtime 领先新图（#1282 并行负载竞态）仍按名字差异识别新图。
+
+        真实竞态：并行负载下后写入的新拍图 mtime 可能 ≤ 参考图（Windows
+        时间戳粒度 200ns 级反序），严格 st_mtime > 比较会漏判空超时返回 ""。
+        把 stale 图 mtime 拨到未来确定性构造该条件，断言仍返回本次新图。
+        """
+        client, tmp_path = vm_pair
+        stale = tmp_path / "00_202001010000000000.jpeg"
+        stale.write_bytes(b"stale")
+        future = time.time() + 3600
+        os.utime(stale, (future, future))
+        path = await client.capture_task_card()
+        assert path
+        assert Path(path).name.startswith("00_")
+        assert Path(path).name != stale.name
 
     @pytest.mark.asyncio
     async def test_capture_failed_raises(self, tmp_path):
