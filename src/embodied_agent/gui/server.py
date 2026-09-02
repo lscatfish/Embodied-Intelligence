@@ -110,7 +110,11 @@ class GuiServer:
                 "active_probe",
                 lambda: self._override_probe("vision", ctx.vision.probe)(),
                 ok_message="已连接（探活通过）",
-                fail_message="未连接（无法与 VisionMaster 通信，核对 vision_host:vision_port 与 VM 服务）",
+                fail_message=(
+                    "未连接（检查 MVS SDK、相机选择器与 GigE 网卡）"
+                    if self.config.vision_capture_backend == "mvs"
+                    else "未连接（无法与 VisionMaster 通信，核对 vision_host:vision_port 与 VM 服务）"
+                ),
             ),
             "ai": ProbeDescriptor("active_probe", _ai_status),
             "speech": ProbeDescriptor("connection", speech_probe, close=speech_probe.close),

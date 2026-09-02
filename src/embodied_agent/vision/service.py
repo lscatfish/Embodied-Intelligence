@@ -17,6 +17,7 @@ from embodied_agent.camera.model import GlobalCameraModel
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.placement.math import PickTarget
 from embodied_agent.vision.backend import DetectBackend
+from embodied_agent.vision.capture import FrameSource, VmFrameSource
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import PLANE_SLOT_FLOOR, OpenCVDetectBackend
 from embodied_agent.vision.vm.client import VmClient
@@ -183,12 +184,14 @@ class VisionService:
 
     def __init__(
         self,
-        vm: VmClient,
+        vm: VmClient | None,
         backend: DetectBackend,
         logger=None,
         image_presentation: TaskImagePresentationPort | None = None,
+        frame_source: FrameSource | None = None,
     ):
-        self._vm = vm  # 共享连接层：拍照 / 探活 / 裸检测（两后端都走 VM TCP）
+        self._vm = vm  # VM 检测/调试连接；MVS + OpenCV 组合中为 None
+        self._frame_source = frame_source or (VmFrameSource(vm) if vm is not None else None)
         self._backend = backend  # 检测接缝：VmDetectAdapter / OpenCVDetectBackend
         self._opencv_backend = backend if isinstance(backend, OpenCVDetectBackend) else None
         self._image_presentation = image_presentation
@@ -217,7 +220,7 @@ class VisionService:
 
     @property
     def is_connected(self) -> bool:
-        return self._vm.is_connected
+        return bool(self._frame_source is not None and self._frame_source.is_connected)
 
     def color_calibration_available(self) -> bool:
         """当前实际接线是否支持本地颜色标定。"""
@@ -242,20 +245,27 @@ class VisionService:
         }
 
     async def apply_config(self, *, host: str, port: int, timeout: float, image_dir: str) -> None:
-        """热更新视觉连接参数（透传 VmClient；host/port 变化自动重连一次）。"""
-        await self._vm.apply_config(host=host, port=port, timeout=timeout, image_dir=image_dir)
+        """热更新视觉连接参数与采图目录。"""
+        if self._vm is not None:
+            await self._vm.apply_config(host=host, port=port, timeout=timeout, image_dir=image_dir)
+        if self._frame_source is not None:
+            self._frame_source.set_image_dir(image_dir)
 
     async def probe(self) -> bool:
-        """探活：透传 VmClient（复用业务连接主动往返）。"""
-        return await self._vm.probe()
+        """探活当前采图设备。"""
+        if self._frame_source is None:
+            return False
+        return await self._frame_source.probe()
 
     async def close(self) -> None:
-        """终止关闭 VisionMaster 连接，并打断挂起的命令。"""
-        if self._vm is not None:
-            await self._vm.close()
+        """终止关闭当前采图设备并释放底层资源。"""
+        if self._frame_source is not None:
+            await self._frame_source.close()
 
     async def detect_raw(self, color: str):
         """裸检测（调试用）：不做区域包装与消歧，直接返回 VM 的 DetectResult（相机系 mm）。"""
+        if self._vm is None:
+            raise RuntimeError("当前视觉方案未启用 VisionMaster 裸检测")
         return await self._vm.detect_objects(color)
 
     # ─── 拍照 ───
@@ -263,10 +273,17 @@ class VisionService:
     @logged("vision")
     async def capture_task_card(self) -> str:
         """触发任务卡拍照，返回新图片路径。"""
-        image_path = await self._vm.capture_task_card()
+        if self._frame_source is None:
+            raise RuntimeError("当前视觉服务未配置采图后端")
+        image_path = await self._frame_source.capture()
         if self._image_presentation is not None and self._image_stage is not None and image_path:
             self._present(
-                lambda: self._image_presentation.captured(self._image_stage, image_path, backend="vm", raw_only=True)
+                lambda: self._image_presentation.captured(
+                    self._image_stage,
+                    image_path,
+                    backend=self._frame_source.backend_name,
+                    raw_only=True,
+                )
             )
         return image_path
 

@@ -391,6 +391,7 @@ def serve() -> None:
     from embodied_agent.runtime_config import prepare_runtime_config
     from embodied_agent.speech.client.announcer import Announcer
     from embodied_agent.speech.client.client import SpeechClient
+    from embodied_agent.vision.capture import create_frame_source
     from embodied_agent.vision.service import VisionService
     from embodied_agent.vision.vm.client import VmClient
     from embodied_agent.vision.vm.protocol import create_protocol
@@ -407,15 +408,22 @@ def serve() -> None:
     set_default_sink(gui.logger)
 
     # 底层客户端（asyncio 原生）
-    vm_client = VmClient(
-        host=config.vision_host,
-        port=config.vision_port,
-        timeout=config.vision_timeout,
-        image_dir=config.image_dir,
-        protocol=create_protocol(config.vm_protocol),
-        capture_cmd=config.vision_capture_cmd,
-        logger=gui.logger,
-    )
+    vm_client = None
+    if config.vision_backend == "vm" or config.vision_capture_backend == "vm":
+        vm_client = VmClient(
+            host=config.vision_host,
+            port=config.vision_port,
+            timeout=config.vision_timeout,
+            image_dir=config.image_dir,
+            protocol=create_protocol(config.vm_protocol),
+            capture_cmd=config.vision_capture_cmd,
+            logger=gui.logger,
+        )
+
+    try:
+        frame_source = create_frame_source(config, vm_client=vm_client)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     robot_client = RobotClient(host=config.robot_host, port=config.robot_port, logger=gui.logger)
     ai = AIClient(
         base_url=config.ai_base_url,
@@ -454,7 +462,7 @@ def serve() -> None:
         backend = OpenCVDetectBackend.load_all(
             camera_model_store,
             image_dir=config.image_dir,
-            vm_client=vm_client,
+            frame_source=frame_source,
             detection=detection,
             block_edge_mm=config.block_edge_mm,
             distortion_apply=config.camera_distortion_apply,
@@ -465,9 +473,16 @@ def serve() -> None:
         from embodied_agent.vision.vm.adapter import VmDetectAdapter
 
         # VM 适配器按拍照位姿 + 偏移 + 相机→吸盘平移直接解算绝对坐标（issue #424 内联）
+        assert vm_client is not None
         backend = VmDetectAdapter(vm_client, config)
 
-    vision_service = VisionService(vm_client, backend, logger=gui.logger, image_presentation=gui.task_images)
+    vision_service = VisionService(
+        vm_client,
+        backend,
+        logger=gui.logger,
+        image_presentation=gui.task_images,
+        frame_source=frame_source,
+    )
     if config.vision_backend == "opencv":
         backend.set_capture_observer(vision_service.on_image_captured)
     robot_service = RobotService(robot_client, gui.waypoints, config, logger=gui.logger)
@@ -742,11 +757,11 @@ def serve() -> None:
                 "robot", "connect_fail", f"AUBO 未连接 {config.robot_host}:{config.robot_port}（使用时自动重连）"
             )
 
-        # 视觉同样以 PING 非空回执确认业务链路，而非只看 TCP 握手。
+        # 视觉按当前采图后端探活：VM 做协议往返，MVS 确认 SDK 相机连接。
         if await vision_service.probe():
-            gui.logger.log("vision", "connect", f"VisionMaster 已连接 {config.vision_host}:{config.vision_port}")
+            gui.logger.log("vision", "connect", f"视觉采图后端已连接：{config.vision_capture_backend}")
         else:
-            gui.logger.log("vision", "connect_fail", "VisionMaster 未连接（可稍后重试）")
+            gui.logger.log("vision", "connect_fail", f"视觉采图后端未连接：{config.vision_capture_backend}")
 
         # 连接语音服务（可选，连不上不影响 Agent 启动，文字指令仍可用）
         if await speech_client.connect():

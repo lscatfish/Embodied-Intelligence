@@ -1,0 +1,359 @@
+# SPDX-License-Identifier: Apache-2.0
+"""海康 MVS SDK 直连采图适配器。
+
+厂商 Python 封装与动态库从已安装的 MVS SDK 加载，仓库不复制或分发厂商代码。
+所有 SDK 调用和文件 I/O 都由 ``asyncio.to_thread`` 移出事件循环。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import importlib
+import os
+import sys
+import threading
+from ctypes import POINTER, byref, cast, memset, sizeof
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from types import ModuleType
+from uuid import uuid4
+
+
+class MvsError(RuntimeError):
+    """MVS 采集链统一错误基类。"""
+
+
+class MvsSdkNotAvailableError(MvsError):
+    """本机未找到或无法加载 MVS SDK Python 封装。"""
+
+
+class MvsDeviceSelectionError(MvsError):
+    """枚举结果无法按显式规则唯一选出相机。"""
+
+
+class MvsCaptureError(MvsError):
+    """MVS SDK 操作失败，保留操作名与十六进制错误码。"""
+
+    def __init__(self, operation: str, code: int):
+        self.operation = operation
+        self.code = int(code) & 0xFFFFFFFF
+        super().__init__(f"MVS {operation} 失败（0x{self.code:08x}）")
+
+
+@dataclass(frozen=True)
+class MvsDevice:
+    """MVS 枚举出的 GigE 设备描述。"""
+
+    index: int
+    model: str
+    serial: str
+    ip: str
+    native: object = field(repr=False, compare=False)
+
+
+def choose_mvs_device(devices: list[MvsDevice], *, serial: str = "", ip: str = "") -> MvsDevice:
+    """按序列号/IP 唯一选择设备；无选择器时仅接受恰好一台。"""
+    serial = serial.strip()
+    ip = ip.strip()
+    if not devices:
+        raise MvsDeviceSelectionError("未发现 MVS GigE 相机")
+
+    if not serial and not ip:
+        if len(devices) != 1:
+            raise MvsDeviceSelectionError(f"发现 {len(devices)} 台 MVS GigE 相机，请配置序列号或 IP")
+        return devices[0]
+
+    matches = [device for device in devices if (not serial or device.serial == serial) and (not ip or device.ip == ip)]
+    if not matches:
+        if serial and ip:
+            raise MvsDeviceSelectionError(f"没有同时匹配序列号 {serial} 与 IP {ip} 的 MVS GigE 相机")
+        selector = f"序列号 {serial}" if serial else f"IP {ip}"
+        raise MvsDeviceSelectionError(f"没有匹配{selector}的 MVS GigE 相机")
+    if len(matches) > 1:
+        raise MvsDeviceSelectionError("设备选择器匹配到多台 MVS GigE 相机")
+    return matches[0]
+
+
+_IMPORT_LOCK = threading.Lock()
+
+
+def resolve_mvs_python_path(configured: str | Path = "") -> Path:
+    """解析厂商 ``MvImport`` 目录；空配置时从 MVCAM_COMMON_RUNENV 推导。"""
+    if str(configured).strip():
+        path = Path(configured).expanduser()
+    else:
+        runtime = os.environ.get("MVCAM_COMMON_RUNENV", "").strip()
+        if not runtime:
+            raise MvsSdkNotAvailableError("未配置 MVS_PYTHON_PATH，且环境变量 MVCAM_COMMON_RUNENV 不存在")
+        path = Path(runtime) / "Samples" / "Python" / "MvImport"
+    path = path.resolve()
+    if not (path / "MvCameraControl_class.py").is_file():
+        raise MvsSdkNotAvailableError(f"MVS Python 封装目录无效：{path}")
+    return path
+
+
+def load_mvs_sdk(python_path: str | Path = "") -> ModuleType:
+    """从 MVS 安装目录加载厂商 Python 封装。"""
+    path = resolve_mvs_python_path(python_path)
+    with _IMPORT_LOCK:
+        path_text = str(path)
+        if path_text not in sys.path:
+            sys.path.insert(0, path_text)
+        importlib.invalidate_caches()
+        try:
+            module = importlib.import_module("MvCameraControl_class")
+        except (ImportError, OSError) as exc:
+            raise MvsSdkNotAvailableError(f"无法加载 MVS SDK：{exc}") from exc
+    return module
+
+
+def _decode_chars(value) -> str:
+    raw = memoryview(value).tobytes().split(b"\x00", 1)[0]
+    for encoding in ("utf-8", "gbk", "latin-1"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("latin-1", errors="replace")
+
+
+def _ip_text(value: int) -> str:
+    return ".".join(str((value >> shift) & 0xFF) for shift in (24, 16, 8, 0))
+
+
+def _check(code: int, operation: str) -> None:
+    if int(code) != 0:
+        raise MvsCaptureError(operation, int(code))
+
+
+class MvsSdkDriver:
+    """MVS SDK 同步驱动：隐藏枚举、独占打开、软触发、取帧与释放顺序。"""
+
+    def __init__(self, *, python_path: str = "", serial: str = "", ip: str = "") -> None:
+        self._python_path = python_path
+        self._serial = serial
+        self._ip = ip
+        self._sdk: ModuleType | None = None
+        self._camera = None
+        self._initialized = False
+        self._handle_created = False
+        self._opened = False
+        self._grabbing = False
+
+    def open(self) -> None:
+        if self.is_connected():
+            return
+        sdk = load_mvs_sdk(self._python_path)
+        self._sdk = sdk
+        try:
+            _check(sdk.MvCamera.MV_CC_Initialize(), "initialize")
+            self._initialized = True
+            devices = self._enumerate_devices(sdk)
+            selected = choose_mvs_device(devices, serial=self._serial, ip=self._ip)
+
+            camera = sdk.MvCamera()
+            self._camera = camera
+            _check(camera.MV_CC_CreateHandle(selected.native), "create_handle")
+            self._handle_created = True
+            _check(camera.MV_CC_OpenDevice(sdk.MV_ACCESS_Exclusive, 0), "open_device")
+            self._opened = True
+
+            packet_size = int(camera.MV_CC_GetOptimalPacketSize())
+            if 0 < packet_size < 0x80000000:
+                _check(camera.MV_CC_SetIntValue("GevSCPSPacketSize", packet_size), "set_packet_size")
+
+            _check(camera.MV_CC_SetEnumValue("TriggerMode", sdk.MV_TRIGGER_MODE_ON), "set_trigger_mode")
+            _check(
+                camera.MV_CC_SetEnumValue("TriggerSource", sdk.MV_TRIGGER_SOURCE_SOFTWARE),
+                "set_trigger_source",
+            )
+            _check(camera.MV_CC_StartGrabbing(), "start_grabbing")
+            self._grabbing = True
+        except Exception:
+            self._cleanup(raise_on_error=False)
+            raise
+
+    def _enumerate_devices(self, sdk: ModuleType) -> list[MvsDevice]:
+        device_list = sdk.MV_CC_DEVICE_INFO_LIST()
+        _check(sdk.MvCamera.MV_CC_EnumDevices(sdk.MV_GIGE_DEVICE, device_list), "enum_devices")
+        devices: list[MvsDevice] = []
+        for index in range(int(device_list.nDeviceNum)):
+            native = cast(device_list.pDeviceInfo[index], POINTER(sdk.MV_CC_DEVICE_INFO)).contents
+            native = copy.copy(native)
+            info = native.SpecialInfo.stGigEInfo
+            devices.append(
+                MvsDevice(
+                    index=index,
+                    model=_decode_chars(info.chModelName),
+                    serial=_decode_chars(info.chSerialNumber),
+                    ip=_ip_text(int(info.nCurrentIp)),
+                    native=native,
+                )
+            )
+        return devices
+
+    def is_connected(self) -> bool:
+        return bool(self._camera is not None and self._opened and self._camera.MV_CC_IsDeviceConnected())
+
+    def capture_jpeg(self, path: Path, timeout_ms: int) -> None:
+        self.open()
+        sdk = self._sdk
+        camera = self._camera
+        if sdk is None or camera is None:
+            raise MvsError("MVS 相机未初始化")
+        try:
+            str(path).encode("ascii")
+        except UnicodeEncodeError as exc:
+            raise MvsError(f"MVS SDK 4.8 仅支持 ASCII 存图路径：{path}") from exc
+
+        _check(camera.MV_CC_SetCommandValue("TriggerSoftware"), "software_trigger")
+        frame = sdk.MV_FRAME_OUT()
+        memset(byref(frame), 0, sizeof(frame))
+        code = camera.MV_CC_GetImageBuffer(frame, int(timeout_ms))
+        if int(code) != 0 or not frame.pBufAddr:
+            raise MvsCaptureError("get_frame", int(code))
+        primary_error: BaseException | None = None
+        try:
+            info = frame.stFrameInfo
+            image = sdk.MV_CC_IMAGE()
+            memset(byref(image), 0, sizeof(image))
+            image.nWidth = int(info.nExtendWidth or info.nWidth)
+            image.nHeight = int(info.nExtendHeight or info.nHeight)
+            image.enPixelType = info.enPixelType
+            image.pImageBuf = frame.pBufAddr
+            image.nImageBufSize = int(info.nFrameLenEx or info.nFrameLen)
+            image.nImageLen = int(info.nFrameLenEx or info.nFrameLen)
+
+            save = sdk.MV_CC_SAVE_IMAGE_PARAM()
+            memset(byref(save), 0, sizeof(save))
+            save.enImageType = sdk.MV_Image_Jpeg
+            save.nQuality = 95
+            save.iMethodValue = 1
+            _check(camera.MV_CC_SaveImageToFileEx2(image, save, str(path)), "save_jpeg")
+        except BaseException as exc:
+            primary_error = exc
+            raise
+        finally:
+            free_code = int(camera.MV_CC_FreeImageBuffer(frame))
+            if free_code != 0 and primary_error is None:
+                raise MvsCaptureError("free_frame", free_code)
+
+    def close(self) -> None:
+        self._cleanup(raise_on_error=True)
+
+    def _cleanup(self, *, raise_on_error: bool) -> None:
+        failures: list[MvsError] = []
+
+        def run(operation: str, call) -> None:
+            try:
+                code = int(call())
+                if code != 0:
+                    failures.append(MvsCaptureError(operation, code))
+            except Exception as exc:
+                failures.append(MvsError(f"MVS {operation} 清理失败：{exc}"))
+
+        if self._camera is not None and self._grabbing:
+            run("stop_grabbing", self._camera.MV_CC_StopGrabbing)
+        self._grabbing = False
+        if self._camera is not None and self._opened:
+            run("close_device", self._camera.MV_CC_CloseDevice)
+        self._opened = False
+        if self._camera is not None and self._handle_created:
+            run("destroy_handle", self._camera.MV_CC_DestroyHandle)
+        self._handle_created = False
+        self._camera = None
+        if self._sdk is not None and self._initialized:
+            run("finalize", self._sdk.MvCamera.MV_CC_Finalize)
+        self._initialized = False
+        self._sdk = None
+        if raise_on_error and failures:
+            raise failures[0]
+
+
+class MvsFrameSource:
+    """MVS SDK 单帧采集服务对象；连接惰性建立并跨拍照复用。"""
+
+    backend_name = "mvs"
+
+    def __init__(
+        self,
+        *,
+        image_dir: str | Path,
+        python_path: str = "",
+        serial: str = "",
+        ip: str = "",
+        timeout_ms: int = 3000,
+        driver=None,
+    ) -> None:
+        if int(timeout_ms) <= 0:
+            raise ValueError("MVS 拍照超时必须大于 0ms")
+        self._image_dir = Path(image_dir)
+        self._timeout_ms = int(timeout_ms)
+        self._driver = driver or MvsSdkDriver(python_path=python_path, serial=serial, ip=ip)
+        self._lock = asyncio.Lock()
+        self._connected = False
+
+    @property
+    def is_connected(self) -> bool:
+        return self._connected
+
+    async def capture(self) -> str:
+        async with self._lock:
+            return await asyncio.to_thread(self._capture_sync)
+
+    def _capture_sync(self) -> str:
+        self._connected = False
+        self._driver.open()
+        self._connected = bool(self._driver.is_connected())
+        image_dir = self._image_dir
+        image_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"00_{datetime.now().strftime('%Y%m%d%H%M%S%f')}.jpeg"
+        destination = image_dir / filename
+        temporary = image_dir / f".{filename}.{uuid4().hex}.tmp"
+        try:
+            self._driver.capture_jpeg(temporary, self._timeout_ms)
+            if not temporary.is_file() or temporary.stat().st_size == 0:
+                raise MvsError("MVS SDK 返回成功但未生成有效图片")
+            temporary.replace(destination)
+            return str(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    async def probe(self) -> bool:
+        async with self._lock:
+            try:
+                return await asyncio.to_thread(self._probe_sync)
+            except MvsError:
+                return False
+
+    def _probe_sync(self) -> bool:
+        self._connected = False
+        self._driver.open()
+        self._connected = bool(self._driver.is_connected())
+        return self._connected
+
+    def set_image_dir(self, image_dir: str | Path) -> None:
+        self._image_dir = Path(image_dir)
+
+    async def close(self) -> None:
+        async with self._lock:
+            try:
+                await asyncio.to_thread(self._driver.close)
+            finally:
+                self._connected = False
+
+
+__all__ = [
+    "MvsCaptureError",
+    "MvsDevice",
+    "MvsDeviceSelectionError",
+    "MvsError",
+    "MvsFrameSource",
+    "MvsSdkDriver",
+    "MvsSdkNotAvailableError",
+    "choose_mvs_device",
+    "load_mvs_sdk",
+    "resolve_mvs_python_path",
+]

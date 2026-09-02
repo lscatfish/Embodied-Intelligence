@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""OpenCVDetectBackend：组合 detector + 全局相机模型快照 + 图像读取。
+"""OpenCVDetectBackend：组合 detector + 全局相机模型快照 + 可插拔采图源。
 
 解算内核（issue #590）：全局相机模型一次标定、全场共用——每个检测到的
 30mm 色块从当帧照片自带 Z（尺寸先验估高，方块/已放块），槽检测用存档
@@ -22,6 +22,7 @@ from embodied_agent.camera.store import (
     StoredCameraModel,
     effective_camera_model,
 )
+from embodied_agent.vision.capture import FrameSource
 from embodied_agent.vision.image_selector import latest_capture_image
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
@@ -80,7 +81,7 @@ class OpenCVDetectionBatch:
 
 
 class OpenCVDetectBackend:
-    """OpenCV 检测后端。持有 VmClient 用于 CAPTURE 拍照，本地做检测 + 坐标解算。"""
+    """OpenCV 检测后端。经 FrameSource 拍照，本地完成检测与坐标解算。"""
 
     def __init__(
         self,
@@ -88,7 +89,7 @@ class OpenCVDetectBackend:
         stored: StoredCameraModel | None = None,
         image_dir: str = "./data/images",
         detector: ColorDetector | None = None,
-        vm_client=None,
+        frame_source: FrameSource | None = None,
         color_profiles: ColorProfileStore | None = None,
         detection: DetectionService | None = None,
         capture_observer=None,
@@ -100,7 +101,7 @@ class OpenCVDetectBackend:
         self._store = store
         self._stored = stored
         self._image_dir = image_dir
-        self._vm_client = vm_client  # VmClient | None（用于 CAPTURE 拍照）
+        self._frame_source = frame_source
         # 像素级检测统一委托 DetectionService（issue #94：策略显式化）。
         # 未注入时按 detector/color_profiles 参数现场组合（测试与独立用法保持兼容）。
         self._detection = detection or DetectionService(detector=detector, color_profiles=color_profiles)
@@ -130,7 +131,7 @@ class OpenCVDetectBackend:
         store: CameraModelStore,
         image_dir: str = "./data/images",
         detector: ColorDetector | None = None,
-        vm_client=None,
+        frame_source: FrameSource | None = None,
         color_profiles: ColorProfileStore | None = None,
         detection: DetectionService | None = None,
         block_edge_mm: float = 30.0,
@@ -146,7 +147,7 @@ class OpenCVDetectBackend:
             stored=effective_camera_model(store.load(), distortion_apply=distortion_apply),
             image_dir=image_dir,
             detector=detector,
-            vm_client=vm_client,
+            frame_source=frame_source,
             color_profiles=color_profiles,
             detection=detection,
             block_edge_mm=block_edge_mm,
@@ -174,7 +175,7 @@ class OpenCVDetectBackend:
         plane: 解算平面语义（#590）——None = 逐检测估高（方块顶面/已放块顶面，
         z 为该检测当帧估出的接触高度）；PLANE_SLOT_FLOOR = 槽底存档平面（找槽）。
         capture_pose: 拍照位姿（模型按其相对标定基准修正，XY/高度平移精确吸收）。
-        拍照统一经 VmClient CAPTURE 后取最新图。
+        拍照统一经注入的 FrameSource；独立回放未注入时取目录最新图。
         """
         batch = await self.detect_with_evidence(color, waypoint, capture_pose, plane=plane)
         return batch.objects
@@ -225,8 +226,8 @@ class OpenCVDetectBackend:
         （回执成功 ≠ 落盘），不再静默取目录里上一张旧图——失败沿既有链路
         浮出（与 _latest_image 目录空抛 FileNotFoundError 同风格）。
         """
-        if self._vm_client is not None:
-            path = await self._vm_client.capture_task_card()
+        if self._frame_source is not None:
+            path = await self._frame_source.capture()
             if not path:
                 raise FileNotFoundError("拍照后未等到新图片")
         else:

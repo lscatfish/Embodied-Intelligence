@@ -58,13 +58,17 @@ class VmClient(TcpLineClient):
         换地址时清除连接冷却：新地址不背旧地址的离线冷却，下面的 connect 才能立即真连。
         """
         self._timeout = timeout
-        self._image_dir = Path(image_dir)
+        self.set_image_dir(image_dir)
         if (host, port) == (self._host, self._port):
             return
         self._host, self._port = host, port
         self.reset_cooldown()
         await self._close()
         await self.connect()
+
+    def set_image_dir(self, image_dir: str) -> None:
+        """热更新 VM 拍照图片目录，不改变连接状态。"""
+        self._image_dir = Path(image_dir)
 
     # ─── 探活（复用业务连接：PING → 协议 4.3 保证 ERROR 回执，非空即活） ───
 
