@@ -203,13 +203,15 @@ class TestWaypointCRUD:
 
 
 class TestWaypointGoto:
-    """POST /api/waypoints/goto：操作员快捷前往，经统一运动控制闸 hub.require("debug")（issue #1062）。"""
+    """POST /api/waypoints/goto：操作员快捷前往，经统一运动控制闸 hub.require("debug")（issue #1062），
+    收敛到 ManualMotion.goto_named（issue #1293）：查表 + #1027 未示教守卫在服务内。
+    """
 
     def _manual_mock(self, gui):
-        """注入 orchestrator 替身并返回 manual mock（断言 move_joint 是否被下发）。"""
+        """注入 orchestrator 替身并返回 manual mock（断言 goto_named 是否被下发）。"""
         orchestrator = MagicMock()
         manual = MagicMock()
-        manual.move_joint = AsyncMock(return_value=True)
+        manual.goto_named = AsyncMock(return_value=True)
         orchestrator.ctx.motion.manual = AsyncMock(return_value=manual)
         gui.set_orchestrator(orchestrator)
         return manual
@@ -225,13 +227,23 @@ class TestWaypointGoto:
 
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
-        manual.move_joint.assert_awaited_once()
+        manual.goto_named.assert_awaited_once_with(HOME)
 
     def test_goto_waypoint_not_found(self, client, gui):
-        self._manual_mock(gui)
+        manual = self._manual_mock(gui)
+        manual.goto_named = AsyncMock(side_effect=KeyError("点位 ghost_wp 不存在（先在点位管理中示教保存）"))
         gui.motion_hub.activate("debug")
         resp = client.post("/api/waypoints/goto", json=waypoint_goto("ghost_wp"))
         assert resp.status_code == 404
+
+    def test_goto_waypoint_untaught_400(self, client, gui):
+        """未示教占位点位经 goto_named 守卫抛 ValueError → 400（issue #1027/#1293）。"""
+        manual = self._manual_mock(gui)
+        manual.goto_named = AsyncMock(side_effect=ValueError("点位 SCENE_OBS 未示教，请先在点位与校核页示教"))
+        gui.motion_hub.activate("debug")
+        resp = client.post("/api/waypoints/goto", json=waypoint_goto(SCENE_OBS))
+        assert resp.status_code == 400
+        assert "未示教" in resp.json()["detail"]
 
     def test_goto_waypoint_without_activation_409(self, client, gui):
         """hub 空闲（无任何模块激活）时快捷前往被拒：须先激活调试权。"""
@@ -241,7 +253,7 @@ class TestWaypointGoto:
 
         assert resp.status_code == 409
         assert resp.json()["detail"]["active"] is None
-        manual.move_joint.assert_not_awaited()
+        manual.goto_named.assert_not_awaited()
 
     def test_goto_waypoint_rejected_while_agent_holds_hub(self, client, gui):
         """任务运动在途（hub=agent，orchestrator._start_task 激活）时手动 goto 被拒（issue #1062 危害链回归）。"""
@@ -252,7 +264,7 @@ class TestWaypointGoto:
 
         assert resp.status_code == 409
         assert resp.json()["detail"]["active"] == "agent"
-        manual.move_joint.assert_not_awaited()
+        manual.goto_named.assert_not_awaited()
 
 
 class TestObservationStations:
@@ -584,7 +596,7 @@ class TestZones:
 
         orchestrator = MagicMock()
         manual = MagicMock()
-        manual.move_joint = AsyncMock(return_value=True)
+        manual.goto_named = AsyncMock(return_value=True)
         orchestrator.ctx.motion.manual = AsyncMock(return_value=manual)
         gui.set_orchestrator(orchestrator)
         gui.waypoints.set(TARGET_AREA_OBS, RobotPose(x=0.4, y=0.2, z=0.15, qw=1, qx=0, qy=0, qz=0))
@@ -594,20 +606,35 @@ class TestZones:
         resp = client.post("/api/zones/goto", json=zone_goto(TARGET_AREA_OBS))
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
-        manual.move_joint.assert_awaited_once()
+        manual.goto_named.assert_awaited_once_with(TARGET_AREA_OBS)
 
     def test_goto_zone_not_found(self, client, gui):
         orchestrator = MagicMock()
+        manual = MagicMock()
+        manual.goto_named = AsyncMock(side_effect=KeyError("点位 nonexistent_obs 不存在（先在点位管理中示教保存）"))
+        orchestrator.ctx.motion.manual = AsyncMock(return_value=manual)
         gui.set_orchestrator(orchestrator)
         gui.motion_hub.activate("debug")
         resp = client.post("/api/zones/goto", json=zone_goto("nonexistent_obs"))
         assert resp.status_code == 404
 
+    def test_goto_zone_untaught_400(self, client, gui):
+        """未示教拍照区点位经 goto_named 守卫抛 ValueError → 400（issue #1027/#1293）。"""
+        orchestrator = MagicMock()
+        manual = MagicMock()
+        manual.goto_named = AsyncMock(side_effect=ValueError("点位 TARGET_AREA_OBS 未示教，请先在点位与校核页示教"))
+        orchestrator.ctx.motion.manual = AsyncMock(return_value=manual)
+        gui.set_orchestrator(orchestrator)
+        gui.motion_hub.activate("debug")
+        resp = client.post("/api/zones/goto", json=zone_goto(TARGET_AREA_OBS))
+        assert resp.status_code == 400
+        assert "未示教" in resp.json()["detail"]
+
     def test_goto_zone_without_activation_409(self, client, gui):
         """hub 空闲（无任何模块激活）时拍照区前往被拒：须先激活调试权。"""
         orchestrator = MagicMock()
         manual = MagicMock()
-        manual.move_joint = AsyncMock(return_value=True)
+        manual.goto_named = AsyncMock(return_value=True)
         orchestrator.ctx.motion.manual = AsyncMock(return_value=manual)
         gui.set_orchestrator(orchestrator)
 
@@ -615,13 +642,13 @@ class TestZones:
 
         assert resp.status_code == 409
         assert resp.json()["detail"]["active"] is None
-        manual.move_joint.assert_not_awaited()
+        manual.goto_named.assert_not_awaited()
 
     def test_goto_zone_rejected_while_agent_holds_hub(self, client, gui):
         """任务运动在途（hub=agent）时手动 goto 被拒（issue #1062 危害链回归）。"""
         orchestrator = MagicMock()
         manual = MagicMock()
-        manual.move_joint = AsyncMock(return_value=True)
+        manual.goto_named = AsyncMock(return_value=True)
         orchestrator.ctx.motion.manual = AsyncMock(return_value=manual)
         gui.set_orchestrator(orchestrator)
         gui.motion_hub.activate("agent")
@@ -630,7 +657,7 @@ class TestZones:
 
         assert resp.status_code == 409
         assert resp.json()["detail"]["active"] == "agent"
-        manual.move_joint.assert_not_awaited()
+        manual.goto_named.assert_not_awaited()
 
 
 class TestSpeechEndpoints:

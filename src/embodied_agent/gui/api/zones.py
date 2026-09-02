@@ -114,10 +114,13 @@ def create_zone_router(gui: GuiServer, config: AppConfig, *, camera_model_store:
     async def goto_zone(req: ZoneGotoRequest):
         if not gui.agent_running:
             raise HTTPException(status_code=503, detail="Agent 未启动")
-        pose = gui.waypoints.get(req.key)
-        if pose is None:
-            raise HTTPException(status_code=404, detail=f"点位 {req.key} 不存在")
-        await gui.robot_move_to(pose)
+        # 与 /waypoints/goto 同一收敛路径（issue #1293）：KeyError→404、未示教→400
+        try:
+            await gui.robot_goto_waypoint(req.key)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc).strip("'")) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True}
 
     return router

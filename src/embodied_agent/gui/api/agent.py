@@ -123,10 +123,14 @@ def create_agent_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def goto_waypoint(req: WaypointGotoRequest):
         if not gui.agent_running:
             raise HTTPException(status_code=503, detail="Agent 未启动")
-        pose = gui.waypoints.get(req.name)
-        if pose is None:
-            raise HTTPException(status_code=404, detail=f"点位 {req.name} 不存在")
-        await gui.robot_move_to(pose)
+        # 收敛到 ManualMotion.goto_named（issue #1293）：查表 + 未示教守卫在服务内，
+        # 点位缺失 KeyError→404（保留原口径）、未示教 ValueError→400（#1027 语义）
+        try:
+            await gui.robot_goto_waypoint(req.name)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc).strip("'")) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True}
 
     @router.delete("/waypoints/{name}")
