@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """四档命名档精确锁定（#924：与 #914 P0 测量矩阵一一对应；#961 档名定稿）。"""
 
 import pytest

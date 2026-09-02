@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """OptiX 生产渲染 sidecar wheel（#924 / ADR 0025）。
 
 公开 API：`NativeRenderer`、`probe_runtime()`、`get_profile()` 与
