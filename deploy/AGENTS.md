@@ -34,7 +34,7 @@ deploy/
 - `speech_dist/log_push.py`（= `eai_bridge.py::_WsLogPushSink` 铺平拷贝）与 `bridge_dist/eai_bridge.py` 内联 `_WsLogPushSink` 的退避节拍内联展开，须与 `speech/backoff.py::Backoff` 默认值（1.0 起步、翻倍、10.0 封顶）人工对齐。
 - src 与部署包副本共用的公开接口面描述见 `speech/AGENTS.md`「公开接口面」。
 - `bridge_dist/` 只依赖 sounddevice、websockets、numpy、loguru、pydantic、pydantic-settings，不含任何推理库；不把项目依赖塞进它的 requirements.txt。
-- 部署只传自包含包（`remote_deploy.py deploy --package bridge|speech` 或 Web GUI 一键部署 `POST /eai_box/deploy`），不传整个项目。
+- 部署只传自包含包（`remote_deploy.py deploy --package bridge|speech` 或 Web GUI 一键部署 `POST /api/eai_box/deploy`），不传整个项目。
 
 ## 注意事项
 
