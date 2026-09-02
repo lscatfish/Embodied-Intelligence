@@ -67,6 +67,7 @@
 - `embodied_agent/vision/camera_model_testkit.py`：camera/ 域测试的场景常数与投影 oracle（project/flange_pose）单一定义处。
 - `embodied_agent/calibration/` 三个会话 testkit：`calibration_session_testkit.py`（homography/sweep 与 plane/session 会话共用的 Fake 替身与缺省点位映射，sweep 场景观察位由测试侧显式注入）、`testkit_verticality.py`（垂直度会话替身，gui 侧 `test_verticality_routes.py` 经 sys.path.insert 复用）、`compensation_testkit.py`（补偿会话共享装配）；同目录 `conftest.py` 提供 VISION_BACKEND=opencv 的 AppConfig fixture。会话测试装配一律经对应 testkit。
 - `embodied_agent/speech/speech_testkit.py`：语音客户端替身单一事实源——`FakeSpeechClient`（auto_finish 可控节奏、emit_wakeup/emit_asr 驱动事件链、calls/spoken/files 留痕），供 announcer 单测、agent 流程/step 装配、e2e 联动复用，可子类化覆盖时序；语音客户端 mock 一律复用此类，不各自复刻。
+- `embodied_agent/net/tcp_line_testkit.py`：假 TCP 行协议服务端单一事实源（issue #1297）——`FakeLineServer` 句柄（生命周期/端口/close 取消挂起 handler）+ 行回显（HOLD 挂起/首连即断）、延迟断开、读一行后挂起、持连接探活、拒连端口；net/agent/vision 测试树经 sys.path.insert 跨目录复用，假 TCP 服务端一律经此模块，不各自手写 `asyncio.start_server` 循环。
 - `simulator/sim_testkit_data.py`：simulator 测试数据单一事实源——航点透传标签 `SOURCE_AREA_OBS`/`TARGET_AREA_OBS` 只在此定义一次；名字为 building 侧生产航点常量的仿真镜像，受依赖方向约束（simulator 不依赖 embodied_agent）不做 import，改名需人工对齐；`sim_` 前缀避免与 agent 侧同名遮蔽。
 - `simulator/sim_world_testkit.py`：simulator 世界操作测试共享助手（issue #1143，单一实现）——抓取几何常量与流程助手（`GRIP_Z`/`HOVER_Z`/`_down_pose`/`_descend_to`/`_grip_block`/`_tip_block_side`），曾在 tests/simulator 九处逐字复制；测试引用一律经此模块符号，改抓取/放倒口径只动本文件。
 - `simulator/render_testkit.py`：渲染测试共享替身——`FakeJpegRenderer`、`webgl_available()` 守卫、`start_panel_server`；`simulator/camera_ground_truth_testkit.py`：相机模型合成真值（含 round-trip 自检）。

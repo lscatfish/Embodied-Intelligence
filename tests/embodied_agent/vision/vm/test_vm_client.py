@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import importlib.util
 import sys
 import threading
@@ -17,6 +16,10 @@ import pytest_asyncio
 
 from embodied_agent.vision.vm.client import VmClient
 from embodied_agent.vision.vm.protocol import VmProtocolError
+
+# 复用 net/ 下假 TCP 服务端 testkit（issue #1297 收敛）
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "net"))
+from tcp_line_testkit import start_hold_conn_server  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location(
     "vm_smoke_main", Path(__file__).resolve().parents[4] / "tools" / "vm_smoke_server" / "main.py"
@@ -167,29 +170,17 @@ class TestProbe:
         新语义：probe 复用业务连接发 PING，对端已死 → send_command 收发失败自行断开
         业务连接，is_connected 反映真实离线状态（探活与工作同一接缝，矛盾从构造上消失）。
         """
-        holder: dict = {"tasks": []}
-
-        async def _on_conn(reader, writer):
-            holder["tasks"].append(asyncio.current_task())
-            holder["writer"] = writer
-            try:
-                await reader.read(1024)
-            except (ConnectionError, OSError, asyncio.CancelledError):
-                pass
-
-        server = await asyncio.start_server(_on_conn, "127.0.0.1", 0)
-        port = server.sockets[0].getsockname()[1]
-        client = VmClient("127.0.0.1", port, timeout=0.5, image_dir=str(tmp_path))
+        server, held = await start_hold_conn_server()
+        client = VmClient("127.0.0.1", server.port, timeout=0.5, image_dir=str(tmp_path))
         assert await client.connect()
 
-        holder["writer"].close()  # 对端异常死亡（客户端不知情）
+        assert held.writer is not None
+        held.writer.close()  # 对端异常死亡（客户端不知情）
         # 探活复用业务连接：PING 收发失败 → False，且 send_command 断开假连接
         assert await client.probe() is False
         assert client.is_connected is False
 
-        # 收尾不 wait_closed：Windows Proactor 上服务端 transport 的 EOF 关闭
-        # 不可靠，等它会挂死；listening socket 关闭即可，残留由事件循环回收
+        # FakeLineServer.close() 取消挂起 handler 后收口（Windows Proactor 上
+        # 服务端 transport 的 EOF 关闭不可靠，依赖 close 内部取消而非等 EOF）
         await client.disconnect()
-        for t in holder["tasks"]:
-            t.cancel()
-        server.close()
+        await server.close()
