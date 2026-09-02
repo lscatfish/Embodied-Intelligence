@@ -4,7 +4,7 @@ command -v git-lfs >/dev/null 2>&1 || { printf >&2 "\n%s\n\n" "This repository i
 git lfs post-checkout "$@"
 # END Git LFS
 
-# ── 新建 worktree 时自动初始化环境（uv 依赖同步 + 代码图谱）──
+# ── 新建 worktree 时自动初始化环境（uv 依赖同步）──
 # 触发条件：分支式 checkout（flag=1）且旧 HEAD 为全零（新 worktree）；排除 git clone 与 checkout --orphan
 hook_is_branch_checkout="$3"
 previous_head="$1"
@@ -27,7 +27,4 @@ if [ "$hook_is_branch_checkout" = "1" ] && [ "$is_zero_head" = "1" ]; then
   else
     printf >&2 "警告：未找到 uv，跳过 worktree uv 环境初始化\n"
   fi
-  # codebase-memory-mcp 是本机开发工具（npm 全局安装），未安装时跳过（不影响 worktree 创建）
-  command -v codebase-memory-mcp >/dev/null 2>&1 || { printf >&2 "警告：未找到 codebase-memory-mcp，跳过 worktree 代码图谱初始化\n"; exit 0; }
-  codebase-memory-mcp cli index_repository --repo-path "$(pwd)"
 fi
