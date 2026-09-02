@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # changes job 需查询 BEFORE_SHA 对应 run 的结论（issue #1209 增量前提校验）
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -36,6 +37,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BEFORE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }} # gh api 查询前一 run 结论（配 actions: read）
         run: |
           # 路径归属规则（四 job 分工：Agent Python / Agent 前端 / 仿真 Python / 仿真前端）：
           #   前端目录有变更                       → frontend（Agent 前端）
@@ -56,6 +58,11 @@ jobs:
           # → 回退全量 base...HEAD，保守不漏。merge building 进 PR 分支再 push 时 before
           # 是 HEAD 的祖先，增量 diff 即 base 分支带入的变更，该跑的照跑；rebase 后 push
           # merge-base 回退到分叉点，等效全量重跑，同样保守。
+          # 增量前提（issue #1209）：before 对应的本工作流最近一次 PR run 必须已完整
+          # 成功——concurrency 的 cancel-in-progress 会取消前一 run，被取消 run 里未跑完
+          # 的 job 从未被验证，此时直接增量会丢"已验证"状态形成验证空档（未验证代码被
+          # 标绿）。故采用增量前先查 before 对应 run 的结论，仅 completed+success 才增量；
+          # cancelled/failure/仍在跑/查不到/查询失败一律回退全量 base...HEAD。
           python=false
           frontend=false
           sim=false
@@ -71,7 +78,12 @@ jobs:
             if [ -n "$BEFORE_SHA" ] \
               && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] \
               && git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
-              RANGE="$BEFORE_SHA...HEAD"
+              PREV=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$BEFORE_SHA&event=pull_request&per_page=1" \
+                --jq '.workflow_runs[0] | if . == null then "none" elif .status == "completed" then .conclusion else .status end' 2>/dev/null) || PREV="query_failed"
+              echo "before($BEFORE_SHA) 对应 run 结论: $PREV"
+              if [ "$PREV" = "success" ]; then
+                RANGE="$BEFORE_SHA...HEAD"
+              fi
             fi
             echo "diff 基准: $RANGE"
             while IFS= read -r f; do
