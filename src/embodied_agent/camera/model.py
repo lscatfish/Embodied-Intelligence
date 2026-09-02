@@ -23,7 +23,9 @@ H = [h1, h2, h3] 满足——前两列不随相机平移与目标面高度变化
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from math import acos, degrees
 
 import numpy as np
 
@@ -49,6 +51,10 @@ _STRUCT_DIM = 12
 # 低于此的形状在该流程不可完成，homography start 拒绝）
 MIN_POINTS_PER_TIER = 6
 
+# 像素射线矩阵（3x4 投影前 3 列）病态判定阈值（公开常量）：条件数超限说明结构列
+# 退化（h1/h2/w 共面），射线解算不可信，宁可停不猜（issue #1332 ADR 0030）
+MAX_RAY_CONDITION_NUMBER = 1e6
+
 
 @dataclass(frozen=True)
 class SweepTier:
@@ -70,6 +76,44 @@ class CameraModelQuality:
     tier_consistency_px: float  # 各档自由单应相互不一致度（数据自检：第三列不共线/前两列不重合的 px 表现）
     point_count: int
     tier_count: int
+
+
+class CameraGeometryError(RuntimeError):
+    """多目射线解算几何病态（结构列退化，issue #1332）：射线不可信，宁可停不猜。"""
+
+
+class TriangulationError(ValueError):
+    """射线联合三角化退化（射线近共线/不足两条）：无法形成三维交汇。"""
+
+
+@dataclass(frozen=True)
+class Ray3D:
+    """接触高度坐标世界系中的像素观测射线（issue #1332 ADR 0030）。
+
+    origin_mm 即相机光心，direction 为单位射线方向；第三轴是接触高度（mm，
+    杯尖触到该平面时的法兰 Z×1000），与结构列模型同一坐标系。
+    """
+
+    origin_mm: np.ndarray
+    direction: np.ndarray
+
+
+@dataclass(frozen=True)
+class TriangulationResult:
+    """多帧射线联合三角化结果：共同三维点 + 逐帧残差 + 几何质量指标。
+
+    残差为点到各射线的垂直距离（mm）；条件数来自求交矩阵 M = Σ(I − ddᵀ)。
+    有效横向基线与视差角取全部射线对中的最大值（质量闸按最强约束评估）。
+    """
+
+    point_mm: np.ndarray
+    residual_mm: tuple[float, ...]
+    rms_mm: float
+    max_residual_mm: float
+    condition_number: float
+    ray_count: int
+    lateral_baseline_mm: float
+    parallax_deg: float
 
 
 def _nelder_mead(
@@ -259,6 +303,46 @@ class GlobalCameraModel:
         """
         world_pts = self.transform_points(corners_px, capture_pose=capture_pose, plane_touch_z=plane_touch_z)
         return canonical_angle_from_corners(world_pts)
+
+    # ─── 多目射线（issue #1332 / ADR 0030：接触高度坐标 3D 投影） ───
+
+    def projection_matrix_for_contact(self, capture_pose: RobotPose) -> np.ndarray:
+        """返回接触高度坐标下的世界点 → 去畸变像素 3x4 投影矩阵。
+
+        输入齐次世界点为 [X_mm, Y_mm, C_mm, 1]（C_mm = contact_z_m × 1000，
+        第三轴即接触高度坐标——杯尖触到该平面时的法兰 Z），输出像素齐次坐标。
+        当 C_mm 取某平面 touch_z×1000 时，结果与既有 world_to_pixel 的平面
+        语义严格一致（结构列 h3 = h3_ref + t·w − Δx·h1 − Δy·h2 的改写，
+        t = 法兰抬升 − 平面抬高并入第三列系数，数学恒等、非近似）。
+        """
+        h1 = np.asarray(self.h1, dtype=np.float64)
+        h2 = np.asarray(self.h2, dtype=np.float64)
+        w = np.asarray(self.w, dtype=np.float64)
+        dx_mm = (capture_pose.x - self.reference_pose.x) * 1000.0
+        dy_mm = (capture_pose.y - self.reference_pose.y) * 1000.0
+        base_contact_m = capture_pose.z - self.reference_pose.z + self.anchor_touch_z
+        h3_const = np.asarray(self.h3_ref, dtype=np.float64) + base_contact_m * w - dx_mm * h1 - dy_mm * h2
+        return np.column_stack([h1, h2, -w / 1000.0, h3_const])
+
+    def pixel_ray_for_contact(self, capture_pose: RobotPose, pixel: tuple[float, float]) -> Ray3D:
+        """原始像素去畸变后，返回接触高度坐标世界系中的射线（光心 + 单位方向）。"""
+        rectified_u, rectified_v = self.rectify_pixels([pixel])[0]
+        p = np.array([rectified_u, rectified_v, 1.0], dtype=np.float64)
+        projection = self.projection_matrix_for_contact(capture_pose)
+        matrix = projection[:, :3]
+        rhs = projection[:, 3]
+        if np.linalg.cond(matrix) > MAX_RAY_CONDITION_NUMBER:
+            raise CameraGeometryError("像素射线矩阵病态")
+        origin_mm = -np.linalg.solve(matrix, rhs)
+        direction_mm = np.linalg.solve(matrix, p)
+        direction_mm /= np.linalg.norm(direction_mm)
+        return Ray3D(origin_mm=origin_mm, direction=direction_mm)
+
+    def reproject_contact_point(self, capture_pose: RobotPose, point_mm: np.ndarray) -> tuple[float, float]:
+        """接触坐标三维点重投影到去畸变像素（多目质量评估用，与 world_to_pixel 同链）。"""
+        projection = self.projection_matrix_for_contact(capture_pose)
+        pixel_h = projection @ np.asarray([point_mm[0], point_mm[1], point_mm[2], 1.0], dtype=np.float64)
+        return (float(pixel_h[0] / pixel_h[2]), float(pixel_h[1] / pixel_h[2]))
 
     def estimate_plane_touch_z(
         self,
@@ -553,4 +637,63 @@ class GlobalCameraModel:
         return model
 
 
-__all__ = ["CameraModelQuality", "GlobalCameraModel", "MIN_POINTS_PER_TIER", "SweepTier"]
+def triangulate_rays(rays: Sequence[Ray3D]) -> TriangulationResult:
+    """最少两条射线联合求共同三维点（接触高度坐标，mm），并给出全部几何质量指标。
+
+    对每条单位射线 o_i + λ·d_i，垂直投影矩阵 N_i = I − d_i d_iᵀ 满足
+    N_i·(X − o_i) = 0；联合求解 M·X = rhs（M = ΣN_i，rhs = ΣN_i·o_i）是最小
+    二乘意义下的公共交点，两帧以上天然联合、不对帧对结果做平均（issue #1332
+    决议 11）。残差为点到各射线的垂直距离；条件数刻画射线几何的病态程度；
+    近共线/射线不足由秩检验显式拒绝。
+    """
+    if len(rays) < 2:
+        raise TriangulationError("射线联合三角化至少需要两条射线")
+    identity = np.eye(3)
+    normals = [identity - np.outer(ray.direction, ray.direction) for ray in rays]
+    matrix = np.zeros((3, 3))
+    for normal in normals:
+        matrix += normal
+    rhs = np.zeros(3)
+    for normal, ray in zip(normals, rays):
+        rhs += normal @ ray.origin_mm
+    if np.linalg.matrix_rank(matrix) < 3:
+        raise TriangulationError("射线几何退化")
+    point_mm = np.linalg.solve(matrix, rhs)
+    residual_mm = tuple(
+        float(np.linalg.norm(normal @ (point_mm - ray.origin_mm))) for normal, ray in zip(normals, rays)
+    )
+    condition_number = float(np.linalg.cond(matrix))
+    # 有效横向基线 / 视差角取全部射线对中的最大值：质量闸按最强约束评估
+    lateral_baseline_mm = 0.0
+    parallax_deg = 0.0
+    for i, ray_a in enumerate(rays):
+        for ray_b in rays[i + 1 :]:
+            delta = ray_b.origin_mm - ray_a.origin_mm
+            baseline = float(np.linalg.norm(delta - np.dot(delta, ray_a.direction) * ray_a.direction))
+            parallax = float(degrees(acos(min(1.0, max(-1.0, float(np.dot(ray_a.direction, ray_b.direction)))))))
+            lateral_baseline_mm = max(lateral_baseline_mm, baseline)
+            parallax_deg = max(parallax_deg, parallax)
+    return TriangulationResult(
+        point_mm=point_mm,
+        residual_mm=residual_mm,
+        rms_mm=float(np.sqrt(np.mean(np.square(residual_mm)))),
+        max_residual_mm=max(residual_mm),
+        condition_number=condition_number,
+        ray_count=len(rays),
+        lateral_baseline_mm=lateral_baseline_mm,
+        parallax_deg=parallax_deg,
+    )
+
+
+__all__ = [
+    "CameraGeometryError",
+    "CameraModelQuality",
+    "GlobalCameraModel",
+    "MAX_RAY_CONDITION_NUMBER",
+    "MIN_POINTS_PER_TIER",
+    "Ray3D",
+    "SweepTier",
+    "TriangulationError",
+    "TriangulationResult",
+    "triangulate_rays",
+]
