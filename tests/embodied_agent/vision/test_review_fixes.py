@@ -16,7 +16,7 @@ from robot_protocol.pose import RobotPose
 
 cv2 = pytest.importorskip("cv2")
 
-from camera_model_testkit import ANCHOR_TOUCH, consistent_detection, flange_pose  # noqa: E402
+from camera_model_testkit import TABLE_TOUCH, consistent_detection, flange_pose  # noqa: E402
 from color_testkit import EN_RED  # noqa: E402
 
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402
@@ -36,7 +36,7 @@ def make_backend(tmp_path):
     return backend
 
 
-def write_consistent_block(tmp_path, world_xy, *, plane_touch_z=ANCHOR_TOUCH, pose=None):
+def write_consistent_block(tmp_path, world_xy, *, plane_touch_z=TABLE_TOUCH, pose=None):
     """在合成投影角点处绘制 30mm 红色方块（与全局相机模型自洽）。"""
     det = consistent_detection(world_xy, plane_touch_z=plane_touch_z, pose=pose or flange_pose())
     img = np.zeros((960, 1280, 3), dtype=np.uint8)
@@ -163,14 +163,13 @@ class TestDetectReturnsPlaneZ:
 
     @pytest.mark.asyncio
     async def test_z_is_block_plane_touch_z(self, tmp_path):
-        # 隔离检测器噪声：直接喂 oracle 角点（估高数学在 camera_model 单测已覆盖），
-        # 锁定「后端返回的 z 即该检测的块顶接触高度」这一后端语义。
+        # 隔离检测器噪声：直接喂 oracle 角点，锁定「后端返回的 z 即解算平面接触高度」语义。
         from camera_model_testkit import build_backend
 
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
         from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 
-        det = consistent_detection((0.42, -0.28), plane_touch_z=ANCHOR_TOUCH, pose=flange_pose())
+        det = consistent_detection((0.42, -0.28), plane_touch_z=TABLE_TOUCH, pose=flange_pose())
         cv2.imwrite(str(tmp_path / "00_test.jpeg"), np.zeros((960, 1280, 3), dtype=np.uint8))
 
         store, _b, _archives = build_backend(
@@ -187,8 +186,8 @@ class TestDetectReturnsPlaneZ:
 
         results = await backend.detect(EN_RED, "obs", flange_pose())
         assert len(results) == 1
-        # 30mm 块逐检测估高：z ≈ 该平面接触高度（oracle 角点，亚毫米级）
-        assert results[0].z == pytest.approx(ANCHOR_TOUCH, abs=1e-3)
+        # z = 台面解算平面接触高度（方块 XY 用台面存档解算，z 非块高，issue #1332）
+        assert results[0].z == pytest.approx(TABLE_TOUCH, abs=1e-4)
 
 
 class TestCalibrationRealDetection:

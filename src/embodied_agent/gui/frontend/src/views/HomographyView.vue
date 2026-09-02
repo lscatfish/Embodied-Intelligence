@@ -157,16 +157,6 @@
             </template>
           </div>
           <div class="row">
-            <span class="dim">{{ $t('plane.color') }}:</span>
-            <select v-model="planeColor">
-              <option v-for="c in colors" :key="c.en" :value="c.en">{{ c.zh }}</option>
-            </select>
-            <span class="dim">{{ $t('plane.gridShape') }}:</span>
-            <select v-model="planeShape">
-              <option v-for="s in shapes" :key="s.name" :value="s.name">{{ s.label }}（{{ s.total_points }}{{ $t('homography.points') }}）</option>
-            </select>
-            <span class="dim">{{ $t('plane.gridStepMm') }}:</span>
-            <input v-model.number="planeGridStepMm" type="number" class="num-input" min="10" max="200" step="5" />
             <button class="primary" :disabled="busy" @click="onPlaneStart">
               {{ model.plane_calibrated ? $t('plane.retry') : $t('plane.start') }}
             </button>
@@ -189,57 +179,30 @@
         <CalibrationStepCard
           :step="planeCurrentStep || { id: planePhase, label: planePhase, state: 'active' }"
           :confirm-text="planePhase === 'slot' ? $t('plane.confirmSlots') : $t('plane.confirmTable')"
-          :busy="busy || planeGridSweeping"
+          :busy="busy"
           @confirm="onPlaneStepFinish"
         >
           <template #controls>
-            <!-- 触摸入账（全触摸链，issue #660/#661）：高度只信触摸，面积估高仅交叉校验 -->
+            <!-- 触摸入账（直触基准，issue #1332）：台面/槽面各自单点一次直接接触，
+                 不再有「标定块顶面 − 块高」推导与拍照/网格扫交叉校验 -->
             <div class="row">
-              <button class="primary" :disabled="busy || planeGridSweeping" @click="onPlaneTouch">
+              <button class="primary" :disabled="busy" @click="onPlaneTouch">
                 {{ planePhase === 'slot' ? $t('plane.touchSlot') : $t('plane.touchTable') }}
               </button>
               <span class="dim">{{ $t('plane.touchCount') }}:</span>
               <span class="mono">{{ planePhase === 'slot' ? planeSlotTouchCount : planeTableTouchCount }}</span>
             </div>
-            <!-- 拍照（可选交叉校验：面积估高与触摸中位对账，偏差点名警告）；
-                 触摸/换位点动经上方会话运动面板（issue #667 期 4b） -->
-            <div class="row">
-              <button :disabled="busy || planeGridSweeping" @click="planeRunGridSweep">{{ $t('plane.gridSweep') }}</button>
-              <button :disabled="busy || planeGridSweeping" @click="onPlaneCapture">{{ $t('plane.capture') }}</button>
-            </div>
 
-            <!-- slot 步：每槽入账计数（交叉校验参考） -->
-            <div v-if="planePhase === 'slot'" class="row">
-              <table class="slot-count">
-                <thead>
-                  <tr>
-                    <th>{{ $t('plane.color') }}</th>
-                    <th>{{ $t('plane.accounted') }}</th>
-                    <th>{{ $t('plane.skipped') }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="c in colors" :key="c.en">
-                    <td>{{ c.zh }}</td>
-                    <td class="mono">{{ planeSlotCounts[c.en] || 0 }}</td>
-                    <td class="mono">{{ planeSlotSkipped[c.en] || 0 }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <!-- table 步：块顶触摸计数 + 盘面确认结果 -->
-            <div v-else class="row">
+            <!-- table 步：台面触摸计数 + 盘面确认结果 -->
+            <div v-if="planePhase !== 'slot'" class="row">
               <span class="dim">{{ $t('plane.tableSamples') }}:</span>
               <span class="mono">{{ planeTableTouchCount }}</span>
               <span class="dim">{{ $t('homography.slotFloorZ') }}:</span>
               <span class="mono">{{ planeSlotFloorMm }}mm</span>
-              <span class="dim">{{ $t('homography.blockHeight') }}:</span>
-              <span class="mono">{{ planeBlockHeightMm }}mm</span>
             </div>
           </template>
           <template #actions>
-            <button class="danger" :disabled="busy || planeGridSweeping" @click="onPlaneCancel">{{ $t('plane.cancel') }}</button>
+            <button class="danger" :disabled="busy" @click="onPlaneCancel">{{ $t('plane.cancel') }}</button>
           </template>
         </CalibrationStepCard>
 
@@ -422,23 +385,13 @@ export default {
       planeSequence: [],     // 步骤条数据 [{id, label, state}]（后端 sequence 聚合）
       planeCurrent: '',      // 当前步骤 id（游标派生 phase 同源）
       planeStepView: {},     // 当前步骤 view（步骤卡片驱动）
-      planeColor: 'RED',
-      planeGridStepMm: 40,
-      planeShape: 'grid3x3',
-      planeSlotCounts: {},   // 每槽入账帧数（颜色 → 计数）
-      planeSlotSkipped: {},  // 每槽因同色多检跳过的帧数
-      planeTableCount: 0,
-      planeSlotTouchCount: 0,  // 阶段 A 盘面触摸次数（存档来源，issue #660）
-      planeTableTouchCount: 0, // 阶段 B 块顶触摸次数
+
+      planeSlotTouchCount: 0,  // 阶段 A 盘面触摸次数（存档来源，issue #660/#1332 直触）
+      planeTableTouchCount: 0, // 阶段 B 裸台面触摸次数（直接接触存档）
       planeWarnings: [],
       planeResult: null,
-      planeGridIndex: 0,
-      planeGridTotal: 9,
-      planeGridDone: false,
-      planeGridSweeping: false,
-      planeCancelRequested: false, // 协作式取消：在途网格点完成后不再发下一点（对齐 homography 卡模式）
-      planeSlotFloorMm: null,   // confirm_slots 后的槽底（mm）
-      planeBlockHeightMm: null, // confirm_slots 后的块高（mm）
+      planeCancelRequested: false, // 协作式取消（对齐 homography 卡模式）
+      planeSlotFloorMm: null,   // 盘面确认后的槽底（mm）
       // 图像与检测
       currentImageFilename: '',
       currentDetection: null,
@@ -578,20 +531,12 @@ export default {
           this.planeSequence = p.sequence || []
           this.planeCurrent = p.current || ''
           this.planeStepView = p.view || {}
-          this.planeColor = p.color || 'RED'
-          this.planeGridStepMm = p.grid_step_mm || 40
-          this.planeShape = p.shape || 'grid3x3'
-          this.planeSlotCounts = p.slot_counts || {}
-          this.planeSlotSkipped = p.slot_skipped || {}
-          this.planeTableCount = p.table_sample_count || 0
+
           this.planeSlotTouchCount = p.slot_touch_count || 0
           this.planeTableTouchCount = p.table_touch_count || 0
           this.planeWarnings = p.warnings || []
-          this.planeGridIndex = p.grid_index || 0
-          this.planeGridTotal = p.grid_total || 9
-          this.planeGridDone = !!p.grid_done
           this.planeSlotFloorMm = p.slot_floor_touch_z != null ? (p.slot_floor_touch_z * 1000).toFixed(1) : null
-          this.planeBlockHeightMm = p.block_height_m != null ? (p.block_height_m * 1000).toFixed(1) : null
+
           this.planeResult = null
         }
       } catch { /* 平面标定不支持——按未开始处理 */ }
@@ -839,28 +784,18 @@ export default {
     // ─── 平面标定操作（模块 2，issue #672 期 3 序列引擎形态） ───
     async onPlaneStart() {
       await this.run(async () => {
-        const res = await api.planeStart({
-          color: this.planeColor,
-          gridStepMm: this.planeGridStepMm,
-          shape: this.planeShape,
-        })
+        const res = await api.planeStart({})
         this.planeActive = true
         this.planePhase = res.phase || 'slot'
         this.planeCurrent = res.phase || 'slot'
         this.planeSequence = []
         this.planeStepView = {}
         this.planeCancelRequested = false
-        this.planeSlotCounts = {}
-        this.planeSlotSkipped = {}
-        this.planeTableCount = 0
         this.planeSlotTouchCount = 0
         this.planeTableTouchCount = 0
         this.planeWarnings = []
         this.planeResult = null
-        this.planeGridIndex = 0
-        this.planeGridDone = false
         this.planeSlotFloorMm = null
-        this.planeBlockHeightMm = null
         this.notify(this.$t('plane.started'))
       })
     },
@@ -873,56 +808,19 @@ export default {
       if (res.view) this.planeStepView = res.view
       if (res.slot_touch_count != null) this.planeSlotTouchCount = res.slot_touch_count
       if (res.table_touch_count != null) this.planeTableTouchCount = res.table_touch_count
-      if (res.last_capture && res.last_capture.image_filename) {
-        this.currentImageFilename = res.last_capture.image_filename
-        this.currentDetection = null
-        this.imageTimestamp = Date.now()
-      }
-      if (res.slot_counts) this.planeSlotCounts = res.slot_counts
-      if (res.slot_skipped) this.planeSlotSkipped = res.slot_skipped
-      if (res.table_sample_count != null) this.planeTableCount = res.table_sample_count
       if (res.warnings && res.warnings.length) this.planeWarnings = res.warnings
-      if (res.grid_index != null) this.planeGridIndex = res.grid_index
-      if (res.grid_done != null) this.planeGridDone = res.grid_done
       if (res.slot_floor_touch_z != null) {
         this.planeSlotFloorMm = (res.slot_floor_touch_z * 1000).toFixed(1)
       }
-      if (res.block_height_m != null) {
-        this.planeBlockHeightMm = (res.block_height_m * 1000).toFixed(1)
-      }
     },
     async onPlaneTouch() {
-      // 记录一次触摸（issue #660/#661 全触摸链）：slot 步盘面任意空位 / table 步标定块顶面
+      // 记录一次触摸（issue #1332 直触基准）：slot 步盘面任意空位 / table 步轻触裸台面
       await this.run(async () => {
         const res = await api.planeStepConfirm(this.planeCurrent, { action: 'touch' })
         this.applyPlaneStepResult(res)
         const n = this.planePhase === 'slot' ? res.slot_touch_count : res.table_touch_count
         this.notify(this.$t('plane.touchRecorded', { z: (res.touch_z * 1000).toFixed(1), n }))
       })
-    },
-    async onPlaneCapture() {
-      await this.run(async () => {
-        const res = await api.planeStepConfirm(this.planeCurrent, { action: 'capture' })
-        this.applyPlaneStepResult(res)
-        this.notify(this.$t('plane.captured'))
-      })
-    },
-    planeRunGridSweep() {
-      // 自动网格扫：逐点 confirm 当前步骤 grid_sweep 子动作（移动+拍照+入账在后端串行完成）；
-      // 取消置 planeCancelRequested 后本点在途完成即停，消除与后端清会话的竞态窗口
-      return (async () => {
-        this.planeGridSweeping = true
-        try {
-          while (this.planeActive && !this.planeGridDone && !this.planeCancelRequested) {
-            const res = await api.planeStepConfirm(this.planeCurrent, { action: 'grid_sweep' })
-            this.applyPlaneStepResult(res)
-          }
-        } catch (e) {
-          this.notify(String(e.message || e), true)
-        } finally {
-          this.planeGridSweeping = false
-        }
-      })()
     },
     async onPlaneStepFinish() {
       // 卡片确认按钮（issue #672 期 3）：缺省载荷 confirm——slot 步=确认盘面进 table 步、

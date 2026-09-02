@@ -31,6 +31,7 @@ from typing import Any
 
 from embodied_agent.calibration.board.pose import SlotObservation
 from embodied_agent.vision.models import TrayObject
+from embodied_agent.vision.opencv.backend import PLANE_SLOT_FLOOR
 from robot_protocol.workspace_keys import constellation_key
 
 
@@ -71,6 +72,7 @@ async def observe_board(
                 [block_color for block_color, _tray_color in placed],
                 pose,
                 waypoint=waypoint,
+                plane=PLANE_SLOT_FLOOR,
             )
             if placed
             else {}

@@ -29,8 +29,6 @@ def test_none_payload_yields_empty_model():
         ({"side": "pos"}, {"side": "pos"}),  # tool 会话 tip 双触就位/确认（issue #735）
         ({"side": "neg"}, {"side": "neg"}),
         ({"action": "touch"}, {"action": "touch"}),
-        ({"action": "capture"}, {"action": "capture"}),
-        ({"action": "grid_sweep", "index": 3}, {"action": "grid_sweep", "index": 3}),
         ({"index": 0}, {"index": 0}),
         ({}, {}),
     ],

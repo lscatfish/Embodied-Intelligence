@@ -212,11 +212,8 @@ export const api = {
   homographyDeleteModel: () => request('DELETE', '/calibration/homography/model'),
   // 平面标定（模块 2，issue #649；#672 期 3 序列引擎形态：slot 盘面步 → table 台面步）
   planeSession: () => request('GET', '/calibration/plane/session'),
-  planeStart: ({ color = 'RED', gridStepMm = 40, shape = 'grid3x3', force = false }) =>
+  planeStart: ({ force = false }) =>
     request('POST', '/calibration/plane/start', {
-      color,
-      grid_step_mm: gridStepMm,
-      shape,
       force,
     }),
   // 通用序列步骤端点（issue #672 期 3）：载荷按子动作语义（touch/capture/grid_sweep，

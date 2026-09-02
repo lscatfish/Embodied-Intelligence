@@ -161,6 +161,7 @@ class BlockMeasurement:
     xy_m: tuple[float, float] | None = None
     angle_deg: float | None = None
     capture_pose: RobotPose | None = None
+    bound_image_path: str | None = None  # 动作绑定帧的原图（证据图来源）
 
     def require_executable(self, *, action: str) -> None:
         """执行前置检查：未过质量闸或高度缺失时显式拒绝（不静默降级）。"""

@@ -438,7 +438,8 @@ class PlaceBlockFlow:
             if block is None:
                 _fail_sample(session, sample, f"源区未检出 {block_color} 方块", "block_not_found", log=self._log)
                 return None
-            sample = replace(sample, pick_angle_deg=block.angle)
+            # block 为 BlockMeasurement（issue #1332 多目）：抓取角取动作绑定帧规范角
+            sample = replace(sample, pick_angle_deg=block.angle_deg if block.angle_deg is not None else 0.0)
             # 3. 抓取 → 放置（三层串联由 place_at(tray_key=...) 内部生效；指令位姿同口径记录）
             commanded_pose, executed_pose = await self._pick_and_place(
                 session, block_color=block_color, block=block, tray=tray, tray_key=tray_key
@@ -748,7 +749,9 @@ class PlaceBlockFlow:
         dx = actual.x - tray.x
         dy = actual.y - tray.y
         yaw_err = frame_yaw_error_deg(recheck_angle_deg=actual.angle, tray_angle_deg=tray.angle)
-        transport = transport_rotation_deg(recheck_angle_deg=actual.angle, pick_angle_deg=block.angle)
+        transport = transport_rotation_deg(
+            recheck_angle_deg=actual.angle, pick_angle_deg=block.angle_deg if block.angle_deg is not None else 0.0
+        )
         # 框角一致性守卫（issue #272）：会话内托盘物理不动时框角跳变 = 检测伪影，
         # 该样本 yaw 拒学（XY 照学）；框角基准保持旧值，不被伪影污染。
         # ADR 0013：跳变也可能是板在放置/复检之间被转动——先尝试一次板跟随重同步
@@ -781,7 +784,7 @@ class PlaceBlockFlow:
         self._log(
             "compensation_angles",
             f"轮{session.round_index} {block_color}→{tray_color}: "
-            f"抓取角 {block.angle:+.2f}° 指令放置yaw {math.degrees(commanded_pose.rz):+.2f}° "
+            f"抓取角 {(block.angle_deg or 0.0):+.2f}° 指令放置yaw {math.degrees(commanded_pose.rz):+.2f}° "
             f"实测放置yaw {math.degrees(executed_pose.rz):+.2f}° "
             f"复检块角 {actual.angle:+.2f}° 框角 {tray.angle:+.2f}°",
         )
@@ -822,7 +825,7 @@ class PlaceBlockFlow:
                 transport_rotation_deg=transport,
             ),
             yaw_chain=YawChain(
-                pick_angle_deg=block.angle,
+                pick_angle_deg=block.angle_deg if block.angle_deg is not None else 0.0,
                 commanded_place_yaw_deg=math.degrees(commanded_pose.rz),
                 executed_place_yaw_deg=math.degrees(executed_pose.rz),
                 recheck_angle_deg=actual.angle,

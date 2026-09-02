@@ -67,6 +67,7 @@ def _make_service(
     logger=None,
     measurement=None,
     motion_hub=None,
+    multiview=None,
 ):
     image = tmp_path / "capture.jpg"
     image.write_bytes(b"fake-image")
@@ -93,7 +94,7 @@ def _make_service(
             measurement=measurement,
             # 多目逐实例高度测量（issue #1332）：块定位+高度唯一来源（默认恒
             # valid 替身；失败场景由用例替换 service 依赖或注入 status fake）
-            multiview=FakeMultiview(),
+            multiview=FakeMultiview() if multiview is None else multiview,
             # 运动枢纽（issue #667）：None = 未接线旧行为；收尾链测试（评审 P3）
             # 经 motion_hub= 注入，hub 装配收敛在此
             motion_hub=motion_hub,

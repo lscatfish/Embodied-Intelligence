@@ -218,9 +218,7 @@ class AssemblyStepExecutor:
             assert tray is not None
             place_target = self._vision.build_place_in_slot_target(tray, block_measurement)
             # tray_key 路由自动补偿层 B（issue #265）；缺省行为与无补偿时完全一致
-            await motion.place_block(
-                place_target, tray_key=WorkspaceObject.tray(target_color).constellation_key
-            )
+            await motion.place_block(place_target, tray_key=WorkspaceObject.tray(target_color).constellation_key)
         self._cancel.checkpoint()
 
         if block_color == target_color:
@@ -229,7 +227,9 @@ class AssemblyStepExecutor:
             await self._goto_area_obs("target", motion, reobserve=True)
             # 复检升级（issue #273）：验证块落预期槽位；旧「托盘消失即成功」在残留/
             # 遮挡场景静默误判成功（2026-08-07 实锤）
-            expected_xy = support_measurement.xy_m if support_measurement is not None else self._vision.base_position(tray)
+            expected_xy = (
+                support_measurement.xy_m if support_measurement is not None else self._vision.base_position(tray)
+            )
             with image_stage_scope(
                 self._vision, TaskImageStage("placement_check", block_color=block_color, tray_color=target_color)
             ):
@@ -308,11 +308,8 @@ class AssemblyStepExecutor:
         waypoint, _owner = self._obs_station(area)
         names = [waypoint]
         if self._stations is not None:
-            names.extend(
-                station.waypoint for station in self._stations.stations(area) if station.waypoint not in names
-            )
+            names.extend(station.waypoint for station in self._stations.stations(area) if station.waypoint not in names)
         return names
-
 
     async def _locate_tray(self, color: str, motion) -> VisionSelectionResult:
         """目标区找槽：接线归中双拍时同款双拍（归中目标 = 建图先验/选中槽位）。"""

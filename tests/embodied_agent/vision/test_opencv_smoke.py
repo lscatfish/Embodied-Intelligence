@@ -13,8 +13,8 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 
 from camera_model_testkit import (  # noqa: E402
-    ANCHOR_TOUCH,
     HEIGHT,
+    TABLE_TOUCH,
     WIDTH,
     build_backend,
     consistent_detection,
@@ -53,7 +53,8 @@ class TestOpenCVSmokeEndToEnd:
     async def test_smoke_detect_after_calibration(self, calibrated_backend, tmp_path):
         """标定后检测：合成图像 → 绝对坐标输出（米）。"""
         world_xy = (0.42, -0.28)
-        det = consistent_detection(world_xy, plane_touch_z=ANCHOR_TOUCH, pose=flange_pose())
+        # 块造在台面平面（issue #1332：方块 XY 用台面存档解算，z = 解算平面）
+        det = consistent_detection(world_xy, plane_touch_z=TABLE_TOUCH, pose=flange_pose())
         cv2.imwrite(str(tmp_path / "00_smoke.jpeg"), make_calibration_image(det["corners_px"]))
 
         pose = flange_pose()
@@ -72,7 +73,8 @@ class TestOpenCVSmokeEndToEnd:
         svc = VisionService(vm=None, backend=calibrated_backend)
 
         world_xy = (0.40, -0.26)
-        det = consistent_detection(world_xy, plane_touch_z=ANCHOR_TOUCH, pose=flange_pose())
+        # 块造在台面平面（issue #1332：方块 XY 用台面存档解算，z = 解算平面）
+        det = consistent_detection(world_xy, plane_touch_z=TABLE_TOUCH, pose=flange_pose())
         cv2.imwrite(str(tmp_path / "00_svc_test.jpeg"), make_calibration_image(det["corners_px"]))
 
         pose = flange_pose()

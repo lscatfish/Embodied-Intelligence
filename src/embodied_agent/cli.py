@@ -465,7 +465,6 @@ def serve() -> None:
             image_dir=config.image_dir,
             frame_source=frame_source,
             detection=detection,
-            block_edge_mm=config.block_edge_mm,
             distortion_apply=config.camera_distortion_apply,
         )
         if backend.has_model:
@@ -519,7 +518,6 @@ def serve() -> None:
     # 同样先于各服务创建（放置校正/补偿/迁移的指纹解析都要消费它）
     tool_calibration_store = ToolCalibrationStore()
 
-
     placement_store = PlacementCorrectionStore()
     placement_correction = PlacementCorrectionService(
         robot=robot_service,
@@ -552,9 +550,7 @@ def serve() -> None:
     compensation_multiview = MultiViewHeightMeasurement(
         robot=robot_service,
         vision=vision_service,
-        log=lambda action, message: gui.logger.log("placement_compensation", action, message)
-        if gui.logger
-        else None,
+        log=lambda action, message: gui.logger.log("placement_compensation", action, message) if gui.logger else None,
     )
     placement_compensation = PlacementCompensationService(
         robot=robot_service,

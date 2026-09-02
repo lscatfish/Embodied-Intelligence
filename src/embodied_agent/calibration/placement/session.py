@@ -234,9 +234,7 @@ async def run_automatic_flow(session: PlacementSession, deps: PlacementStepDeps)
     from embodied_agent.vision.multiview import TaskMotionMultiviewAdapter
 
     station_names = [SOURCE_WAYPOINT] + [
-        station.waypoint
-        for station in deps.stations().stations("source")
-        if station.waypoint != SOURCE_WAYPOINT
+        station.waypoint for station in deps.stations().stations("source") if station.waypoint != SOURCE_WAYPOINT
     ]
     block_measurement = await deps.multiview.measure_block(
         session.block_color,
@@ -252,8 +250,14 @@ async def run_automatic_flow(session: PlacementSession, deps: PlacementStepDeps)
             reason="height_unresolved",
         )
     deps.raise_if_cancelled()
-    session.block_image_path = ""
-    session.block_observation = {"instance_id": block_measurement.instance_id, "color": block_measurement.color}
+    # 块证据 = 多目动作绑定帧原图 + 实例元数据（issue #1332：块观测走像素候选，
+    # 图片证据随绑定帧携带）
+    session.block_image_path = block_measurement.bound_image_path
+    session.block_observation = {
+        "instance_id": block_measurement.instance_id,
+        "color": block_measurement.color,
+        "top_contact_z_m": block_measurement.top_contact_z_m,
+    }
     session.step = "picking"
     # 抓取高度组装纳入生产单点（issue #637 → #1332 逐实例化）：z = 当前实例
     # 顶面接触 Z − 下压量（多目测量）
@@ -437,8 +441,8 @@ class PlacementCorrectionService:
         verticality_store=None,
         tool_calibration_store=None,
         logger=None,
-    multiview=None,
-    stations=None,
+        multiview=None,
+        stations=None,
     ) -> None:
         self._multiview = multiview
         self._stations = stations

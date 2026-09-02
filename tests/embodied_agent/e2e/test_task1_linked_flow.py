@@ -49,6 +49,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 from linked_rig_testkit import start_linked_rig  # noqa: E402
 from render_testkit import webgl_available  # noqa: E402
 
+from embodied_agent.vision.multiview import MultiViewHeightMeasurement
+
 # 联动 e2e 依赖真实 WebGL 出图（#752 渲染统一）：无浏览器/GPU 环境整体跳过
 # （环境在线性例外，tests/AGENTS.md 已登记；真机部署机有 Edge）
 pytestmark = [
@@ -94,6 +96,7 @@ async def stack(tmp_path):
         workspace=AssemblyWorkspace(FakeCompensation()),
         evidence=EvidenceStore(str(tmp_path / "evidence")),
         stations=ObservationStationStore(str(tmp_path / "observation_stations.json")),
+        multiview=MultiViewHeightMeasurement(robot=rig.robot_service, vision=rig.vision),
         gui=None,
         logger=None,
     )

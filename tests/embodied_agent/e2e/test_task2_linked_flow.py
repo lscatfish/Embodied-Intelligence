@@ -82,6 +82,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 from linked_rig_testkit import start_linked_rig  # noqa: E402
 from render_testkit import webgl_available  # noqa: E402
 
+from embodied_agent.vision.multiview import MultiViewHeightMeasurement
+
 # 联动 e2e 依赖真实 WebGL 出图（#752 渲染统一）：无浏览器/GPU 环境整体跳过
 # （环境在线性例外，tests/AGENTS.md 已登记；真机部署机有 Edge）
 pytestmark = [
@@ -159,6 +161,12 @@ async def stack(tmp_path):
     rig.waypoints.set(TASK_CARD_OBS, TASK_CARD_OBS_POSE)
     rig.waypoints.set(SOURCE_AREA_OBS, SOURCE_OBS_POSE)
     rig.waypoints.set(TARGET_AREA_OBS, TARGET_OBS_POSE)
+    # 多目换位子站（issue #1332）：源区观察位横向 +150mm（光心仍对块区，视野内
+    # 远基线候选位）；观察位序列 = runtime_config 配置（现场加站位不动代码）
+    rig.waypoints.set("source_sub_1", _down_pose(SOURCE_OBS_POSE.x + 0.15, -0.018), note="源区多目补充位1")
+    stations = ObservationStationStore(str(tmp_path / "observation_stations.json"))
+    stations._data["areas"]["source"]["sub_stations"] = ["source_sub_1"]
+    stations.save()
 
     speech = FakeSpeechClient()
     ctx = AgentContext(
@@ -175,6 +183,7 @@ async def stack(tmp_path):
         workspace=AssemblyWorkspace(FakeCompensation()),
         evidence=EvidenceStore(str(tmp_path / "evidence")),
         stations=ObservationStationStore(str(tmp_path / "observation_stations.json")),
+        multiview=MultiViewHeightMeasurement(robot=rig.robot_service, vision=rig.vision),
         gui=None,
         logger=None,
     )

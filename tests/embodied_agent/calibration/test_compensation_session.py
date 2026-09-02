@@ -35,6 +35,7 @@ from step_testkit import (  # noqa: E402
     FakeCompensationMotionManager,
     FakeCompensationRobot,
     FakeCompensationVision,
+    FakeMultiview,
     world_heading_deg,
 )
 
@@ -80,6 +81,8 @@ def harness(tmp_path, config):
             motion=FakeCompensationMotionManager(motion),
             is_task_busy=lambda: False,
             vision=vision,
+            # 多目逐实例高度测量（issue #1332）：默认恒 valid 替身，块定位+高度唯一来源
+            multiview=FakeMultiview(),
         ),
         robot=robot,
         vision=vision,
@@ -87,6 +90,17 @@ def harness(tmp_path, config):
     return SimpleNamespace(
         service=service, motion=motion, store=store, robot=robot, vision=vision, camera_store=camera_store
     )
+
+
+class _PlaneAwareCompensationVision(FakeCompensationVision):
+    """observe_board 已给 detect_blocks_multi 传 plane 语义（issue #1332），fake 补签名。
+
+    step_testkit 的 FakeCompensationVision.detect_blocks_multi 未带 plane 形参（旧签名），
+    本文件按生产签名覆盖（透传掉 plane，复检语义不变）。
+    """
+
+    async def detect_blocks_multi(self, colors, capture_pose, *, waypoint, purpose=None, plane=None):
+        return await super().detect_blocks_multi(colors, capture_pose, waypoint=waypoint, purpose=purpose)
 
 
 class TestSequenceMinusBoardBaselineStep:
@@ -163,19 +177,30 @@ class TestLearnSession:
 
     @pytest.mark.asyncio
     async def test_pick_place_height_semantics_with_table_archive(self, tmp_path, config):
-        """抓放高度全触摸链（issue #660/#661）：抓取 Z = 台面触摸 + 块高 − grip_press_m、
-        放置 Z = 盘面触摸 + 块高；无存档（VM）沿用原 z 不动。"""
+        """抓放高度全触摸链（issue #660/#661 → #1332 逐实例化）：抓取 Z = 多目顶面
+        接触 Z − grip_press_m、放置 Z = 槽面接触 Z + 实例块高。"""
         vision = FakeCompensationVision(table_touch_z=0.041, block_height=0.03)
-        harness = _make_service(tmp_path, config, vision=vision)
+        # 新链高度唯一来源为多目测量：contact_z = 旧台面触摸 + 块高 = 0.071、
+        # height_m = 块高 0.03，使下方断言数值与旧链（table_touch + block_height）一致
+        harness = _make_service(
+            tmp_path,
+            config,
+            vision=vision,
+            multiview=FakeMultiview(contact_z=0.041 + 0.03, height_m=0.03),
+        )
         await harness.service.start(**_start_kwargs(rounds=1))
 
-        # 台面存档 0.041、槽底存档（托盘检测 Z）0.06、块高 30mm、下压默认 4mm
+        # 多目顶面接触 0.071、槽底接触（托盘检测 Z）0.06、块高 30mm、下压默认 4mm
         assert [t.z for t in harness.motion.picks] == [pytest.approx(0.041 + 0.03 - 0.004)] * 2
         assert [t.z for t, _key in harness.motion.places] == [pytest.approx(0.06 + 0.03)] * 2
 
     @pytest.mark.asyncio
-    async def test_pick_place_height_kept_without_table_archive(self, harness):
-        """VM 后端无台面存档：抓放 Z 直传检测值，旧语义不变（issue #636）。"""
+    async def test_pick_place_height_kept_without_table_archive(self, tmp_path, config):
+        """多目测量注入零块高（height_m=0.0）：放置 Z 保持槽面接触 Z 直传（issue #636
+        旧「无存档直传」语义的数值等价）。"""
+        # 新链高度唯一来源为多目测量：contact_z − press_m = 0.054 − 0.004 = 0.05（pick）、
+        # 槽面 0.06 + 块高 0.0 = 0.06（place）——断言数值与旧检测值直传口径一致
+        harness = _make_service(tmp_path, config, multiview=FakeMultiview(contact_z=0.054, height_m=0.0))
         await harness.service.start(**_start_kwargs(rounds=1))
 
         assert [t.z for t in harness.motion.picks] == [pytest.approx(0.05)] * 2
@@ -198,6 +223,7 @@ class TestLearnSession:
                 motion=FakeCompensationMotionManager(motion),
                 is_task_busy=lambda: False,
                 vision=vision,
+                multiview=FakeMultiview(),
             ),
             robot=robot,
             vision=vision,
@@ -244,6 +270,7 @@ class TestLearnSession:
                 motion=FakeCompensationMotionManager(motion),
                 is_task_busy=lambda: False,
                 vision=vision,
+                multiview=FakeMultiview(),
             ),
             robot=robot,
             vision=vision,
@@ -300,6 +327,7 @@ class TestLearnSession:
                 motion=FakeCompensationMotionManager(motion),
                 is_task_busy=lambda: False,
                 vision=vision,
+                multiview=FakeMultiview(),
             ),
             robot=robot,
             vision=vision,
@@ -329,6 +357,7 @@ class TestLearnSession:
                 motion=FakeCompensationMotionManager(motion),
                 is_task_busy=lambda: False,
                 vision=vision,
+                multiview=FakeMultiview(),
             ),
             robot=robot,
             vision=vision,
@@ -408,6 +437,7 @@ class TestVerifySession:
                 motion=FakeCompensationMotionManager(motion),
                 is_task_busy=lambda: False,
                 vision=vision,
+                multiview=FakeMultiview(),
             ),
             robot=robot,
             vision=vision,
@@ -492,6 +522,7 @@ class TestFailureHandling:
                 motion=FakeCompensationMotionManager(motion),
                 is_task_busy=lambda: False,
                 vision=vision,
+                multiview=FakeMultiview(),
             ),
             robot=robot,
             vision=vision,
@@ -542,6 +573,7 @@ class TestFailureHandling:
             motion=FakeCompensationMotionManager(motion),
             is_task_busy=lambda: False,
             vision=FakeCompensationVision(image_path=image, motion=motion),
+            multiview=FakeMultiview(),
         )
         with pytest.raises(CompensationSessionError, match="预检"):
             await service.start(**_start_kwargs())
@@ -882,7 +914,7 @@ class TestSessionBoardFollow:
     @pytest.mark.asyncio
     async def test_ambiguity_adjudicated_by_board_geometry_after_follow(self, tmp_path, config):
         """同色多候选（真槽 + 远处游离块）：锚点足够时跟随裁决出落在基准容差内的真槽。"""
-        vision = FakeCompensationVision()
+        vision = _PlaneAwareCompensationVision()
         harness = _make_service(tmp_path, config, vision=vision)
         await harness.service.start(**self._three_color_kwargs())  # 轮 1 干净建档
         vision.extra_candidates = {"RED": [(0.90, 0.90, TRAY_ANGLE)]}  # 轮 2 红槽出现游离候选
@@ -894,7 +926,7 @@ class TestSessionBoardFollow:
     @pytest.mark.asyncio
     async def test_session_observation_uses_placed_block_centers(self, tmp_path, config):
         """会话全板观测：本轮已放块以仅中心（frame_angle=None）顶替其缺测槽位。"""
-        vision = FakeCompensationVision(block_positions={"RED": (0.60, 0.10)})
+        vision = _PlaneAwareCompensationVision(block_positions={"RED": (0.60, 0.10)})
         harness = _make_service(tmp_path, config, vision=vision)
         # 白盒解锁（issue #781）：直接构造 CompensationSession 值对象 + 调模块级公开
         # 函数，不再直写服务私有会话 / 直调私有方法
@@ -1373,6 +1405,7 @@ class TestLearnClosedLoopConvergence:
                 motion=FakeCompensationMotionManager(motion),
                 is_task_busy=lambda: False,
                 vision=vision,
+                multiview=FakeMultiview(),
             ),
             robot=robot,
             vision=vision,

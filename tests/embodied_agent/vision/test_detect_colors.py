@@ -58,7 +58,8 @@ class _StubDetectBackend(OpenCVDetectBackend):
         super().__init__(store, stored=store.load(), image_dir=str(image_dir), frame_source=VmFrameSource(vm))
         self.detect_calls: list[tuple[str, str]] = []  # (image_path, color)
         self.multi_sync_calls = 0  # 一次 imread 的多色入口调用计数（旧逐色路径 = 每色 1 次 imread）
-        self._det = consistent_detection((0.366, -0.244))
+        # 块造在台面平面（issue #1332：方块 XY 用台面存档解算，z = 解算平面）
+        self._det = consistent_detection((0.366, -0.244), plane_touch_z=0.09)
 
     def _fixed_detections(self, color):
         from robot_protocol.colors import to_en
@@ -126,5 +127,5 @@ class TestDetectColorsOneShotMultiColor:
         # 与合成模型自洽：解算结果 = 方块真实世界位置（0.366, -0.244)m
         assert multi_obj.x == pytest.approx(0.366, abs=1e-4)
         assert multi_obj.y == pytest.approx(-0.244, abs=1e-4)
-        # 逐检测估高：z = 方块所在平面接触高度（±1mm 级）
-        assert multi_obj.z == pytest.approx(0.33, abs=2e-3)
+        # z = 台面解算平面接触高度（方块类 XY 用台面存档，z 非块高，issue #1332）
+        assert multi_obj.z == pytest.approx(0.09, abs=1e-4)

@@ -600,11 +600,28 @@ class MultiViewHeightMeasurement:
         reprojection = self._reprojection_rms_px(model, window.frames, result.point_mm)
         track_spread = self._track_spread_mm(model, window.frames, result.point_mm)
         evidence.triangulated(result, reprojection_px=reprojection, track_spread_mm=track_spread)
-        window.track_point_mm = result.point_mm
-        window.triangulation = result
 
+        if result.lateral_baseline_mm < self._min_lateral_baseline_mm or result.parallax_deg < self._min_parallax_deg:
+            # 基线不足（决议 15：换观察位继续，物块未动不重置实例）。近共线帧对
+            # 不构成有效约束——留在联合解里会把检测亚像素差沿弱约束方向放大成
+            # 厘米级 Z 偏差（e2e 实测：光轴双目 + 远站三帧联合解偏 24mm），窗口
+            # 收缩到最新一帧；track 不更新（Z 不可观，病态三维点会污染关联与
+            # 静止检查）
+            self._register_failure(
+                window,
+                evidence,
+                HeightFailureReason.BASELINE_INSUFFICIENT,
+                detail=f"基线 {result.lateral_baseline_mm:.1f}mm/视差 {result.parallax_deg:.2f}° 不足",
+            )
+            if len(window.frames) > 1:
+                keep = window.frames[-1]
+                for dropped in window.frames[:-1]:
+                    evidence.discarded(dropped.frame_id, detail="近共线帧（基线不足，收缩窗口重建双目）")
+                window.frames = [keep]
+            return None
         if result.max_residual_mm > self._max_ray_residual_mm or reprojection > self._max_reprojection_px:
-            # 残差最大帧视为异常观测剔除（决议 11），重算窗口；其余帧保留
+            # 残差最大帧视为异常观测剔除（决议 11），重算窗口；其余帧保留。
+            # track 同样不更新（含异常帧的解不可信），下一轮重算后再提交
             worst = int(np.argmax(result.residual_mm))
             discarded = window.frames.pop(worst)
             evidence.discarded(discarded.frame_id, detail=f"残差 {result.residual_mm[worst]:.2f}mm 超限")
@@ -613,15 +630,8 @@ class MultiViewHeightMeasurement:
                 window, evidence, HeightFailureReason.QUALITY_BELOW_GATE, detail="残差超限，剔除异常帧"
             )
             return None
-        if result.lateral_baseline_mm < self._min_lateral_baseline_mm or result.parallax_deg < self._min_parallax_deg:
-            # 基线不足：帧保留（物块未动且关联成立），换观察位继续（决议 15）
-            self._register_failure(
-                window,
-                evidence,
-                HeightFailureReason.BASELINE_INSUFFICIENT,
-                detail=f"基线 {result.lateral_baseline_mm:.1f}mm/视差 {result.parallax_deg:.2f}° 不足",
-            )
-            return None
+        window.track_point_mm = result.point_mm
+        window.triangulation = result
         return HeightQuality(
             status="valid",
             frame_count=len(window.frames),
@@ -689,6 +699,7 @@ class MultiViewHeightMeasurement:
             xy_m=xy_m,
             angle_deg=bound.angle_deg if bound is not None else None,
             capture_pose=bound.capture_pose if bound is not None else None,
+            bound_image_path=bound.image_path if bound is not None else None,
         )
         evidence.concluded(measurement, duration_s=duration_s)
         evidence.flush()

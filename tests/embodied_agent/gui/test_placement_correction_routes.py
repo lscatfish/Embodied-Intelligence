@@ -11,8 +11,10 @@ import pytest
 
 # 跨目录导入测试工具（tests/vision 共享，同 tools 测试纪律）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
 
 from camera_model_testkit import publish_synthetic_model  # noqa: E402
+from step_testkit import FakeMultiview  # noqa: E402
 
 # payloads.py 同目录导入（issue #595，同 tools 测试纪律）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -111,6 +113,12 @@ class _VisionBoundary:
     def __init__(self, image_path):
         self.image_path = str(image_path)
 
+    def build_pick_target(self, measurement, *, press_m):
+        return assemble_pick_target(measurement, press_m=press_m)
+
+    def build_place_in_slot_target(self, tray, carried):
+        return assemble_place_in_slot_target(tray, carried)
+
     @property
     def is_connected(self):
         return True
@@ -134,9 +142,9 @@ class _VisionBoundary:
         obj = TrayObject(x=0.40, y=0.20, z=0.10, color=color, capture_pose=pose)
         return self._result(obj, pose)
 
-    def build_pick_target(self, block, *, press_m):
-        """高度组装复用生产单点（issue #637）：本 fake 无存档（VM 语义），原 z 不动。"""
-        return assemble_pick_target(block, press_m=press_m, table_touch_z=None, block_height_m=None)
+    def build_pick_target(self, measurement, *, press_m):
+        """高度组装复用生产单点（issue #637 → #1332 逐实例测量入参）。"""
+        return assemble_pick_target(measurement, press_m=press_m)
 
 
 def _service(tmp_path, robot_type=_RobotBoundary):
@@ -151,6 +159,9 @@ def _service(tmp_path, robot_type=_RobotBoundary):
     service = PlacementCorrectionService(
         robot=robot,
         vision=_VisionBoundary(image_path),
+        # 多目逐实例高度测量（issue #1332）：教学轮块定位+高度唯一来源（替身
+        # 恒 valid，块证据图即本夹具的 image_path——样本落盘要求证据齐全）
+        multiview=FakeMultiview(bound_image_path=str(image_path)),
         camera_model_store=_camera_model_store(tmp_path),
         store=store,
         config=AppConfig(_env_file=None, vision_backend="opencv", release_settle_s=0.0),

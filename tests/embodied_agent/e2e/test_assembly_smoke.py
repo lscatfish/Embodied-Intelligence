@@ -36,7 +36,7 @@ from simulator.world.spring import FLANGE_DOWN_QUATERNION
 
 # 本目录入 sys.path（联动 rig 装配 testkit，#697 期 2 收敛单一实现）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from linked_rig_testkit import BLOCK_TOP_TOUCH_Z, start_linked_rig  # noqa: E402
+from linked_rig_testkit import start_linked_rig  # noqa: E402
 from render_testkit import webgl_available  # noqa: E402
 
 # 联动 e2e 依赖真实 WebGL 出图（#752 渲染统一）：无浏览器/GPU 环境整体跳过
@@ -141,8 +141,11 @@ class TestVisionChainAbsoluteCoords:
         # 绝对坐标对引擎真值（世界局部系 → 基系）
         assert obj.x == pytest.approx(block_x, abs=_POS_TOLERANCE_M)
         assert obj.y == pytest.approx(block_y, abs=_POS_TOLERANCE_M)
-        # z = 块顶接触高度（单目估高，见 _Z_TOLERANCE_M 注释）
-        assert obj.z == pytest.approx(BLOCK_TOP_TOUCH_Z, abs=_Z_TOLERANCE_M)
+        # z = 台面解算平面接触高度（issue #1332：方块 XY 用台面存档解算，z 非块高；
+        # 块顶真值见多目链路——test_multiview_recovery / 仿真真值对照）
+        from linked_rig_testkit import TABLE_TOUCH_Z
+
+        assert obj.z == pytest.approx(TABLE_TOUCH_Z, abs=_Z_TOLERANCE_M)
         # 朝向对引擎真值 yaw 折叠后的规范角（obj.angle 为 canonical 角 [-45°,45°)；
         # 用生产 wrap_yaw_deviation_deg 折叠真值再断言，消除布局把 BLUE yaw 改到
         # 规范区间外的脆性耦合）

@@ -38,7 +38,7 @@ from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm.client import VmClient
 from robot_protocol.pose import RobotPose
-from robot_protocol.waypoint_names import HOME
+from robot_protocol.waypoint_names import HOME, SOURCE_AREA_OBS, TARGET_AREA_OBS
 from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera
@@ -158,6 +158,11 @@ async def start_linked_rig(tmp_path: Path) -> LinkedRig:
     waypoints = WaypointManager(file_path=str(tmp_path / "waypoints.json"))
     # 未示教守卫（issue #1027）：HOME 模板已归零占位，e2e 复位/收尾 go_home 前须示教
     waypoints.set(HOME, capture_home, note="原点")
+    # 源区/目标区观察位示教（= 标定基准位姿，同姿态族 XY 平移由模型精确吸收）；
+    # 多目换位子站（issue #1332）：源区横向 150mm 偏移位，保障默认双目基线不足时
+    # 有可达的远基线候选位（现场形态：观察位序列是 runtime_config 配置数据）
+    waypoints.set(SOURCE_AREA_OBS, capture_home, note="源区观察位")
+    waypoints.set(TARGET_AREA_OBS, capture_home, note="目标区观察位")
 
     return LinkedRig(
         world=world,

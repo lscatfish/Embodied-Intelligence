@@ -83,7 +83,8 @@ async def test_baseline_insufficient_appends_station(tmp_path):
         "青", size_mm=28.0, waypoint=STATION_MAIN, stations=ALL_STATIONS, motion=motion
     )
     assert measurement.quality.status == "valid"
-    assert measurement.quality.frame_count == 3  # 粗拍 + 归中 + 远站
+    # 近共线帧收缩（基线不足时窗口只留最新一帧）：保留帧 + 远站 = 2 帧双目
+    assert measurement.quality.frame_count == 2
     assert measurement.quality.failure_count >= 1  # 基线不足计一次异常（成功帧不清零）
     assert measurement.top_contact_z_m == pytest.approx(centered_block.contact_z, abs=2e-3)
     assert measurement.size_mm == 28.0
@@ -133,7 +134,7 @@ async def test_movement_resets_window(tmp_path):
     assert measurement.xy_m == pytest.approx(moved_xy, abs=5e-3)
     evidence_files = list((Path(tmp_path) / "ev").glob("*.jsonl"))
     all_lines = [json.loads(line) for path in evidence_files for line in path.read_text(encoding="utf-8").splitlines()]
-    assert any(line["kind"] == "window_reset" and line["reason"] == "static_check_failed" for line in all_lines)
+    assert any(line["kind"] == "window_reset" and line["reason"] == "identity_uncertain" for line in all_lines)
 
 
 @pytest.mark.asyncio

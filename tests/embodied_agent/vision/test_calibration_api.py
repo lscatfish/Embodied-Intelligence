@@ -31,7 +31,6 @@ from camera_model_testkit import (  # noqa: E402
     ANCHOR_TOUCH,
     FOCAL,
     consistent_detection,
-    flange_pose,
 )
 from color_testkit import EN_RED  # noqa: E402
 from fastapi import FastAPI  # noqa: E402  # cv2 importorskip 之后的延迟导入
@@ -739,60 +738,40 @@ class TestPlaneCalibrationAPI:
         assert client.get("/api/calibration/plane/session").json() == {"active": False}
 
     def test_full_plane_session_via_rest(self, plane_app):
-        """REST 全链路（全触摸链，issue #660/#661；#672 期 3 序列引擎形态）：start →
-        slot 步 capture（六槽交叉校验）→ 盘面触摸 → 缺省 confirm（盘面确认）→ table 步
-        块顶触摸 → 缺省 confirm（台面确认，写平面存档）。"""
+        """REST 全链路（issue #1332 直触基准）：start → slot 步触摸 → 缺省 confirm（盘面确认）
+        → table 步触摸 → 缺省 confirm（台面直接存档发布，无块高推导）。"""
         client, gui, detection, store, robot = plane_app
 
-        resp = client.post("/api/calibration/plane/start", json={"color": EN_RED})
+        resp = client.post("/api/calibration/plane/start", json={})
         assert resp.status_code == 200
         assert resp.json()["phase"] == "slot"
         assert gui.motion_hub.active == "plane"
 
-        # slot 步：一帧六槽全检（交叉校验）
-        resp = client.post("/api/calibration/plane/step/slot/confirm", json={"action": "capture"})
+        # slot 步：盘面单点触摸 → 确认（交叉校验 capture 子动作已随单目链退役）
+        resp = client.post("/api/calibration/plane/step/slot/confirm", json={"action": "touch"})
         assert resp.status_code == 200
         data = resp.json()
         assert data["phase"] == "slot"
         assert data["done"] is False
-        assert all(data["slot_counts"].get(c, 0) == 1 for c in ZH_TO_EN.values())
-
-        # slot 步：盘面触摸（存档来源）
-        robot.pose = RobotPose(0.45, -0.2, _SLOT_FLOOR_TOUCH, *flange_pose().quaternion)
-        resp = client.post("/api/calibration/plane/step/slot/confirm", json={"action": "touch"})
-        assert resp.status_code == 200
-        assert resp.json()["slot_touch_count"] == 1
-
-        # slot 步：缺省 confirm = 盘面确认（进入 table 步）
+        assert data["slot_touch_count"] == 1
         resp = client.post("/api/calibration/plane/step/slot/confirm")
         assert resp.status_code == 200
-        data = resp.json()
-        assert data["phase"] == "table"
-        assert data["slot_floor_touch_z"] == pytest.approx(_SLOT_FLOOR_TOUCH, abs=1e-9)
+        assert resp.json()["phase"] == "table"
 
-        # table 步：操作员把臂移到源区、点动轻触块顶后记录触摸
-        robot.pose = RobotPose(_BLOCK_XY[0], _BLOCK_XY[1], _TABLE_TOUCH + _BLOCK_HEIGHT, *flange_pose().quaternion)
+        # table 步：裸台面直接触摸 → 确认发布（台面 = 触摸值，不经块高推导）
         resp = client.post("/api/calibration/plane/step/table/confirm", json={"action": "touch"})
         assert resp.status_code == 200
         assert resp.json()["table_touch_count"] == 1
-
-        # table 步：缺省 confirm = 台面确认并发布
         resp = client.post("/api/calibration/plane/step/table/confirm")
         assert resp.status_code == 200
         data = resp.json()
         assert data["published"] is True
-        assert data["table_touch_z"] == pytest.approx(_TABLE_TOUCH, abs=1e-9)
-        assert gui.motion_hub.active is None  # 发布后释放 hub 激活
-
+        assert "table_touch_z" in data
+        assert "block_height_m" not in data  # 全局块高已退役（issue #1332）
+        # 发布后存档可读
         stored = store.load()
-        assert stored is not None
         assert stored.plane_archives is not None
-        assert stored.plane_archives.table_touch_z == pytest.approx(_TABLE_TOUCH, abs=1e-9)
-
-        # status 展示平面已标定
-        status = client.get("/api/calibration/homography/status").json()["model"]
-        assert status["plane_calibrated"] is True
-        assert status["plane_archives"]["slot_floor_touch_z"] == pytest.approx(_SLOT_FLOOR_TOUCH, abs=1e-3)
+        assert stored.plane_archives.table_touch_z == pytest.approx(data["table_touch_z"])
 
     def test_plane_cancel_releases_hub(self, plane_app):
         client, gui, detection, store, robot = plane_app

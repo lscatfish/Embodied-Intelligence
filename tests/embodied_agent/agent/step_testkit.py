@@ -428,10 +428,18 @@ class FakeMultiview:
     （顶面接触 Z/块高）由用例注入，组装公式仍走生产纯函数。
     """
 
-    def __init__(self, *, status: str = "valid", contact_z: float = 0.06, height_m: float = 0.03):
+    def __init__(
+        self,
+        *,
+        status: str = "valid",
+        contact_z: float = 0.06,
+        height_m: float = 0.03,
+        bound_image_path: str | None = None,
+    ):
         self._status = status
         self._contact_z = contact_z
         self._height_m = height_m
+        self._bound_image_path = bound_image_path
         self.calls: list[str] = []
 
     async def measure_block(self, color, *, size_mm, waypoint, stations, motion, instance_hint=None, exclude_near=()):
@@ -448,10 +456,13 @@ class FakeMultiview:
             top_world_z_m=None,
             height_m=self._height_m if executable else None,
             bound_frame_id="F-fake0001" if executable else None,
-            quality=HeightQuality(status=self._status, frame_count=2 if executable else 0, failure_count=0 if executable else 3),
+            quality=HeightQuality(
+                status=self._status, frame_count=2 if executable else 0, failure_count=0 if executable else 3
+            ),
             xy_m=xy if executable else None,
             angle_deg=BLOCK_ANGLE if executable else None,
             capture_pose=CAPTURE if executable else None,
+            bound_image_path=self._bound_image_path if executable else None,
         )
 
 

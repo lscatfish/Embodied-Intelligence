@@ -32,7 +32,6 @@ from pydantic import BaseModel
 from embodied_agent.calibration.homography.errors import HomographySessionError
 from embodied_agent.calibration.homography.sweep import HomographySweepService
 from embodied_agent.calibration.plane.session import (
-    DEFAULT_GRID_STEP_MM,
     PlaneCalibrationError,
     PlaneCalibrationService,
 )
@@ -59,9 +58,6 @@ class HomographyExcludeRequest(BaseModel):
 
 
 class PlaneStartRequest(BaseModel):
-    color: str = "RED"
-    grid_step_mm: float = DEFAULT_GRID_STEP_MM
-    shape: str = "grid3x3"
     force: bool = False
 
 
@@ -94,8 +90,6 @@ def create_calibration_session_services(
     plane_service = PlaneCalibrationService(
         robot=robot,
         waypoints=gui.waypoints,
-        get_context=gui.get_context,
-        detection=detection,
         config=config,
         motion=motion,
         logger=gui.logger,
@@ -264,12 +258,7 @@ def create_homography_router(
         already_owned = hub.active == "plane"
         try:
             hub.activate("plane")
-            return await plane_service.start(
-                color=req.color,
-                grid_step_mm=req.grid_step_mm,
-                force=req.force,
-                shape_name=req.shape,
-            )
+            return await plane_service.start(force=req.force)
         except MotionBusyError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except PlaneCalibrationError as exc:
