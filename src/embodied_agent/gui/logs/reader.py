@@ -185,7 +185,11 @@ def read_before(log_dir: str, source: str, file: str, before_time: str, limit: i
     """取早于 before_time 的最近 limit 条（往前翻页，时间游标）。
 
     流式扫描文件，仅保留最近 limit 条匹配，控制内存。返回按时间升序。
+    limit<=0 约定为 0 条（issue #1296）：与 _tail_lines 的 n<=0 显式短路口径收敛，
+    负 limit 不再经 deque(maxlen=-1) 抛 ValueError。
     """
+    if limit <= 0:
+        return []
     path = _resolve_file(log_dir, source, file)
     if path is None or not path.exists():
         return []

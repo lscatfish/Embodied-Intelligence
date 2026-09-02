@@ -159,6 +159,20 @@ def test_read_before_time_cursor(tmp_path):
     assert entries[0]["message"].endswith("2")
 
 
+def test_read_before_limit_zero_returns_empty(tmp_path):
+    """limit=0 语义为 0 条：显式短路，与 _tail_lines 的 n<=0 口径一致（issue #1296）。"""
+    name = "20260724_100000.log"
+    _write(tmp_path / name, [_agent_line(i) for i in range(10)])
+    assert read_before(str(tmp_path), "agent", name, "2026-07-24T10:00:05.000", limit=0) == []
+
+
+def test_read_before_negative_limit_returns_empty(tmp_path):
+    """负 limit 语义为 0 条：不得经 deque(maxlen=-1) 抛 ValueError（issue #1296）。"""
+    name = "20260724_100000.log"
+    _write(tmp_path / name, [_agent_line(i) for i in range(10)])
+    assert read_before(str(tmp_path), "agent", name, "2026-07-24T10:00:05.000", limit=-1) == []
+
+
 def test_read_tail_path_traversal_blocked(tmp_path):
     assert read_tail(str(tmp_path), "agent", file="../../etc/passwd", n=10) == []
 
