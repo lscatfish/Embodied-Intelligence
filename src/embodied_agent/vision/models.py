@@ -1,9 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-"""视觉检测结果数据类（面向对象：物体携带绝对坐标与抓取/放置目标解算）。"""
+"""视觉检测结果数据类（面向对象：物体携带绝对坐标与抓取/放置目标解算）。
+
+多目高度数据契约（issue #1332 / ADR 0029/0030）：BlockObservationFrame 是
+一帧顶面中心观测的不可变证据，HeightQuality 是质量闸指标束，BlockMeasurement
+是逐实例高度测量结果（顶面接触 Z 为主真值，物理块高仅在台面基准可靠时派生）。
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Literal
 
 from embodied_agent.robot.placement.math import PickTarget
 from robot_protocol.pose import RobotPose
@@ -27,7 +33,7 @@ class VisionObject:
 
     x: float  # 绝对坐标 x（米）
     y: float  # 绝对坐标 y（米）
-    z: float = 0.0  # 目标面接触高度（米）：OpenCV=逐检测估高/存档平面（杯尖触到该面时的法兰 Z），VM=work_z
+    z: float = 0.0  # 目标面接触高度（米）：OpenCV=解算平面存档（杯尖触到该面时的法兰 Z），VM=work_z
     angle: float = 0.0  # 世界系逆时针正（度）
     capture_pose: RobotPose | None = None
 
@@ -38,9 +44,20 @@ class VisionObject:
 
 @dataclass
 class BlockObject(VisionObject):
-    """源区方块。"""
+    """源区方块（物块实例，issue #1332 / ADR 0029）。
+
+    颜色只是实例属性，不是唯一身份；单帧检测的 z 是解算平面（台面存档）
+    的接触高度，不是本块高度——块高/顶面接触高度只能来自多目测量
+    （top_contact_z_m 系字段），未测量时为 None，消费方不得把 z 当块高用。
+    """
 
     color: str = ""
+    instance_id: str = ""  # 会话实例身份（多目测量后填充；单帧检测为空）
+    size_mm: float | None = None  # 顶面规格（规格类型表；None = 未按颜色解析）
+    top_contact_z_m: float | None = None  # 顶面接触高度（多目三角化；未测量 None）
+    top_world_z_m: float | None = None  # 顶面世界 Z（有独立转换链才输出，否则 None）
+    height_m: float | None = None  # 物理块高（台面基准可靠时派生；未测量 None）
+    quality: HeightQuality | None = None  # 多目测量质量闸（未测量 None）
 
     def to_pick_target(self) -> PickTarget:
         """产出抓取目标（绝对坐标 + 方块角度）；完整位姿由机器人服务合成。"""
@@ -52,10 +69,9 @@ class BlockObject(VisionObject):
 class TrayObject(VisionObject):
     """目标托盘色块。
 
-    z 语义（#590）：槽底接触高度（存档平面）。放置下压深度 = z + 本块高度
-    （本块顶检测 Z − 台面存档），由 VisionService.build_place_target 单点组装
-    （issue #637）——块高厘米级不固定，不再存在「槽内物块层 anchor_z」式的
-    单一放置工作高度。
+    z 语义：槽面接触高度（存档平面，issue #1332 平面基准）。放置下压深度 =
+    槽面接触 + 被放置实例自己的实际高度（逐实例多目测量，不再有全局块高），
+    由 VisionService.build_place_in_slot_target 单点组装。
     """
 
     color: str = ""
@@ -64,6 +80,96 @@ class TrayObject(VisionObject):
         """产出放置目标（绝对坐标）；完整位姿由机器人服务合成（保持拍照位姿态）。"""
         self._require_capture_pose()
         return PickTarget(x=self.x, y=self.y, z=self.z, angle_deg=self.angle, capture_pose=self.capture_pose)
+
+
+@dataclass(frozen=True)
+class BlockObservationFrame:
+    """一帧物块顶面中心观测（多目静止窗口内的不可变证据，issue #1332）。
+
+    center_px 是主对应点（原始畸变域像素）；corners_px 只辅助方向、遮挡与
+    质量判断。capture_pose 必须是曝光时刻附近的实测法兰位姿（非命令目标）。
+    """
+
+    frame_id: str
+    image_path: str
+    captured_at: str
+    capture_pose: RobotPose
+    color: str
+    size_mm: float
+    center_px: tuple[float, float]
+    corners_px: tuple[tuple[float, float], ...]
+    detection_quality: float | None
+    angle_deg: float | None = None  # 当帧顶面规范角（正方形 90° 对称，[-45°,45°)）
+
+
+@dataclass(frozen=True)
+class HeightQuality:
+    """多目高度质量闸指标束（issue #1332 决议 20）。
+
+    status：valid=过闸可执行；insufficient=帧数/基线不足；inconsistent=静止
+    或一致性不通过；unresolved=失败次数达上限（高度未确定）。任一非 valid
+    状态不得进入抓取、入槽或叠放。
+    """
+
+    status: Literal["valid", "insufficient", "inconsistent", "unresolved"]
+    frame_count: int = 0
+    discarded_frame_count: int = 0
+    failure_count: int = 0
+    lateral_baseline_mm: float = 0.0
+    parallax_deg: float = 0.0
+    reprojection_rms_px: float = 0.0
+    max_ray_residual_mm: float = 0.0
+    track_spread_mm: float = 0.0
+    condition_number: float = 0.0
+
+
+@dataclass(frozen=True)
+class BlockMeasurement:
+    """一次逐实例多目高度测量结果（issue #1332 / ADR 0030）。
+
+    top_contact_z_m 是当前实例的主高度真值（多目三角化顶面中心接触高度）；
+    height_m 仅在台面接触基准可靠时由「顶面 − 台面」派生；top_world_z_m 仅在
+    有独立接触→世界 Z 转换时输出（本仓库无该转换链，恒 None，不猜世界 Z）。
+    xy_m/angle_deg/capture_pose 取联合三维结果与动作绑定帧（残差最小、光心
+    最近、位姿完整的帧，不机械取最后一帧）。
+    """
+
+    instance_id: str
+    color: str
+    size_mm: float
+    top_contact_z_m: float | None
+    top_world_z_m: float | None
+    height_m: float | None
+    bound_frame_id: str | None
+    quality: HeightQuality
+    evidence_ids: tuple[str, ...] = ()
+    xy_m: tuple[float, float] | None = None
+    angle_deg: float | None = None
+    capture_pose: RobotPose | None = None
+
+    def require_executable(self, *, action: str) -> None:
+        """执行前置检查：未过质量闸或高度缺失时显式拒绝（不静默降级）。"""
+        if self.quality.status != "valid":
+            raise ValueError(f"物块 {self.color} 高度测量未过质量闸（{self.quality.status}），禁止{action}")
+        if self.top_contact_z_m is None or self.xy_m is None or self.capture_pose is None:
+            raise ValueError(f"物块 {self.color} 高度测量结果不完整，禁止{action}")
+
+    def to_block_object(self) -> BlockObject:
+        """转换为业务块对象（携带多目实例字段；抓取链消费形态）。"""
+        return BlockObject(
+            x=self.xy_m[0] if self.xy_m else 0.0,
+            y=self.xy_m[1] if self.xy_m else 0.0,
+            z=self.top_contact_z_m if self.top_contact_z_m is not None else 0.0,
+            angle=self.angle_deg if self.angle_deg is not None else 0.0,
+            capture_pose=self.capture_pose,
+            color=self.color,
+            instance_id=self.instance_id,
+            size_mm=self.size_mm,
+            top_contact_z_m=self.top_contact_z_m,
+            top_world_z_m=self.top_world_z_m,
+            height_m=self.height_m,
+            quality=self.quality,
+        )
 
 
 @dataclass
