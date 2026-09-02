@@ -6,7 +6,7 @@ L2 集成层：真实 RobotClient/VmClient/RobotService/VisionService/WaypointMa
 
 - **rig 恒预热**：`start_linked_rig` 内 `await asyncio.to_thread(capture.prepare)`（ADR 0025 决策 3，与生产 runner 同口径）。WebGL 冷启动（浏览器拉起 + 出图页就绪 + 首帧全量纹理下发）本机实测 ~7s，远超 VmClient 5s 事务超时——不预热则首个 CAPTURE 必超时、冷却断路器打开、链路中止。
 - **预算分层**：冷启动成本只归 prepare（首帧全量纹理下发受 #989 10s 红线约束）；CAPTURE 稳态毫秒级，VmClient 5s 超时只在预热后成立。新 rig/新渲染路径必须走同一预热纪律。
-- **不进 CI（用户裁决 2026-08-31）**：本目录用例依赖 playwright + 系统 Edge + 独显，CI 永远 skip；**本地全量是唯一验收口径**——改渲染/纹理/net/视觉链路的 PR 合并前必须本地跑过 `uv run pytest tests/ -q`（历史教训：#923 后本目录全 ERROR 三周无人察觉）。
+- **不进 CI（用户裁决 2026-08-31）**：本目录用例依赖 playwright + 系统 Edge + 独显，CI 永远 skip；本地全量是唯一验收口径（登记与验收要求见 tests/AGENTS.md「skipif 登记」）。
 
 ## 文件词典
 

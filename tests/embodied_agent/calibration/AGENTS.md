@@ -1,7 +1,7 @@
 # tests/embodied_agent/calibration/ — 标定域测试
 
 标定域纯测试：补偿（数学/经验/会话/归中/报告/存档）、放置校正（数学/迁移/会话/存储标记）、
-垂直度、homography sweep 会话/取消/可达性、plane 会话、序列引擎、杯偏心。
+垂直度、homography sweep 会话/取消/可达性、plane 会话、tool 会话（杯尖偏心双触）、序列引擎、杯偏心。
 L0 纯数学与 L1 会话服务对象分层明确；跨域集成（gui 标定路由/前端契约、agent 编排）归 `gui/`、`agent/`。
 
 ## 文件词典
@@ -25,6 +25,7 @@ L0 纯数学与 L1 会话服务对象分层明确；跨域集成（gui 标定路
 - `test_placement_session.py` — PlacementCorrectionService 状态机 agent 级直测（issue #283）：jog 硬边界、confirm 指纹漂移防护、持物/未持物两条取消分叉、断线宽限
 - `test_plane_session.py` — PlaneCalibrationService 平面标定序列会话（issue #649）：slot 盘面/table 台面多点步（touch/capture/grid_sweep）、缺省 confirm 中位口径、存档指纹与警告不阻断
 - `test_sweep_reachability.py` — homography 可达性纯函数（issue #632）：AUBO-i5 工作半径、档位步长、不可达点定位与报错文案；红线场景为 2026-08-21 现场 IK_FAIL 事故的逐位复刻
+- `test_tool_session.py` — ToolCalibrationService 杯尖偏心双触会话直测（issue #735，从 homography 序列拆出）：start（旁路记录 anchor）→ prepare/confirm(tip 双触)/skip(tip) → 落盘发布 + 失效链回调 → end 收口的游标/z 窗口/解算守卫（拒收清空重触）、会话内 jog（仅 tip 放行、仅平移）、已落盘删除；触摸位姿由已知偏心真值按生产同口径合成，解算数学守卫边界锁在 test_cup_eccentricity
 - `test_verticality.py` — 吸盘垂直度标定（issue #268/#254）：倾斜数学、存储、会话服务、失效链、序列形态
 - `testkit_verticality.py` — 垂直度会话共享替身（issue #647）：名义下视姿态常量与 `FakeRobot`/`FakeWaypoints`/`FakeMotion`/`FakeMotionManager`；gui 侧 `test_verticality_routes.py` 经 sys.path.insert 复用
 

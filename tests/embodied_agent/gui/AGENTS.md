@@ -34,6 +34,7 @@
 - `test_static_files.py` — 静态前端托管契约：固定名构建产物靠 no-cache 响应头做缓存破坏。
 - `test_step_payload.py` — 通用步骤载荷校验 helper：四会话 step prepare/confirm 共用的畸形载荷 400 类型层单源（词表/类型/未知字段/detail 形态）。
 - `test_task_image_presentation.py` — 首页任务图片展示会话：旧记录替换与内部路径隐藏、同拍更新、检测证据颜色继承、任务活动投影、步数/跳过/失败语义。
+- `test_tool_routes.py` — 吸盘工具标定 REST 接缝（issue #735：杯尖双触从相机标定序列拆出为独立工具标定会话）：通用步骤端点 `/tool/session/step/{step_id}/...` 与旁路 start/cancel/end/delete 的 HTTP 映射 + 错误码转换；会话业务语义在 calibration 侧 test_tool_session.py 锁定，此处只锁路由适配层；几何常量与 I/O 替身跨目录复用 calibration_session_testkit。
 - `test_verticality_routes.py` — 吸盘垂直度标定 REST：删除已落盘校正端点（确认要求、会话中 409、视图字段排除）；几何替身跨目录复用 calibration 侧 testkit_verticality。
 - `test_waypoint_frontend_contract.py` — 移动面板前往点位与点位置顶前端契约。
 - `test_waypoint_zones.py` — 点位统一路由：zones label 取自 note、点位改名/置顶、detect 新参（layer 参数已退役）。
