@@ -83,6 +83,34 @@ def new_instance_id() -> str:
     return f"MV-{uuid4().hex[:8]}"
 
 
+class TaskMotionMultiviewAdapter:
+    """把任务/补偿会话的 motion flow（Task2Motion 等）适配到多目运动端口。
+
+    duck 适配（无类型依赖）：``goto_station`` 按构造区选源区/目标区采样动作，
+    ``move_centered`` 走归中微移语义，``station_pose`` 经 robot 的点位查询。
+    PlacementMotion 需先具备 ``sample_block_station``/``move_centered_observation``
+    两个同名方法（放置校正教学轮迁移，见 motion/flows/placement.py）。
+    """
+
+    def __init__(self, motion, robot, *, area: str):
+        self._motion = motion
+        self._robot = robot
+        self._area = area
+
+    def station_pose(self, waypoint: str) -> RobotPose | None:
+        getter = getattr(self._robot, "waypoint_pose", None)
+        return getter(waypoint) if getter is not None else None
+
+    async def goto_station(self, waypoint: str) -> None:
+        if self._area == "target":
+            await self._motion.sample_target_prior(waypoint)
+        else:
+            await self._motion.sample_source_prior(waypoint)
+
+    async def move_centered(self, pose: RobotPose, *, area: str) -> None:
+        await self._motion.move_to_centered_observation(pose, area=self._area)
+
+
 def _camera_center_mm(model: GlobalCameraModel, pose: RobotPose) -> np.ndarray:
     """该拍摄位姿下的相机光心（接触高度坐标世界系，mm）——任意像素射线的原点。"""
     return model.pixel_ray_for_contact(pose, (model.principal_u, model.principal_v)).origin_mm
@@ -831,6 +859,7 @@ __all__ = [
     "MultiViewMeasurementError",
     "ResetReason",
     "StaticCheckResult",
+    "TaskMotionMultiviewAdapter",
     "new_instance_id",
     "wrap90",
 ]

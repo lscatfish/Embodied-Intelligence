@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from embodied_agent.robot.service import RobotService
     from embodied_agent.runtime_config import RuntimeConfigItem
     from embodied_agent.speech.client.client import SpeechClient
-    from embodied_agent.vision.service import VisionService
+from embodied_agent.vision.service import VisionService
 
 
 async def _serve_with_exit_cleanup(
@@ -392,6 +392,7 @@ def serve() -> None:
     from embodied_agent.speech.client.announcer import Announcer
     from embodied_agent.speech.client.client import SpeechClient
     from embodied_agent.vision.capture import create_frame_source
+    from embodied_agent.vision.multiview import MultiViewHeightMeasurement
     from embodied_agent.vision.service import VisionService
     from embodied_agent.vision.vm.client import VmClient
     from embodied_agent.vision.vm.protocol import create_protocol
@@ -518,10 +519,18 @@ def serve() -> None:
     # 同样先于各服务创建（放置校正/补偿/迁移的指纹解析都要消费它）
     tool_calibration_store = ToolCalibrationStore()
 
+
     placement_store = PlacementCorrectionStore()
     placement_correction = PlacementCorrectionService(
         robot=robot_service,
         vision=vision_service,
+        # 逐实例多目高度测量（issue #1332）：教学轮块定位+高度唯一来源
+        multiview=MultiViewHeightMeasurement(
+            robot=robot_service,
+            vision=vision_service,
+            log=lambda action, message: gui.logger.log("placement", action, message) if gui.logger else None,
+        ),
+        stations=gui.stations,
         camera_model_store=camera_model_store,
         store=placement_store,
         config=config,
@@ -537,8 +546,16 @@ def serve() -> None:
     from embodied_agent.calibration.compensation.session import PlacementCompensationService
     from embodied_agent.calibration.compensation.store import PlacementCompensationStore
     from embodied_agent.motion.optical_centering import CenteredMeasurement
+    from embodied_agent.vision.multiview import MultiViewHeightMeasurement
 
     compensation_store = PlacementCompensationStore()
+    compensation_multiview = MultiViewHeightMeasurement(
+        robot=robot_service,
+        vision=vision_service,
+        log=lambda action, message: gui.logger.log("placement_compensation", action, message)
+        if gui.logger
+        else None,
+    )
     placement_compensation = PlacementCompensationService(
         robot=robot_service,
         camera_model_store=camera_model_store,
@@ -552,13 +569,16 @@ def serve() -> None:
         verticality_store=verticality_store,
         tool_calibration_store=tool_calibration_store,
         logger=gui.logger,
-        # 归中双拍（issue #673）：三处测量（找槽/找块/复检）统一入口，开关热读
+        # 归中双拍（issue #673）：槽侧测量（找槽/复检）统一入口，开关热读
         measurement=CenteredMeasurement(
             robot=robot_service,
             vision=vision_service,
             config=config,
             log=lambda action, message: gui.logger.log("placement_compensation", action, message),
         ),
+        # 逐实例多目高度测量（issue #1332）：块定位+高度唯一来源
+        multiview=compensation_multiview,
+        stations=gui.stations,
     )
 
     # 写入即通知（issue #401/#590）：全局相机模型变更的订阅注册全部在组合根，
@@ -670,6 +690,11 @@ def serve() -> None:
         workspace=workspace,
         evidence=EvidenceStore(),
         stations=gui.stations,
+        multiview=MultiViewHeightMeasurement(
+            robot=robot_service,
+            vision=vision_service,
+            log=lambda action, message: gui.logger.log("agent", action, message) if gui.logger else None,
+        ),
         gui=gui,
         logger=gui.logger,
     )

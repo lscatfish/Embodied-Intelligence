@@ -27,11 +27,17 @@ class SceneResult:
 
 @dataclass
 class AssemblyTask:
-    """单条装配指令。"""
+    """单条装配指令。
+
+    target_kind（issue #1332 叠放支持）：``tray`` = 目标是托盘槽（默认，
+    入槽）；``block`` = 目标是已放置方块（叠放，承载面 = 该块当前重新
+    多目观测的顶面）。目标色在两种 kind 下分别解释为槽色/已放置块色。
+    """
 
     seq: int = 0
     block_color: str = ""
     target_color: str = ""
+    target_kind: str = "tray"
 
 
 @dataclass

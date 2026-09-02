@@ -22,6 +22,7 @@ from step_testkit import (  # noqa: E402
     FakeCompensationMotionManager,
     FakeCompensationRobot,
     FakeCompensationVision,
+    FakeMultiview,
 )
 
 from embodied_agent.calibration.compensation.session import PlacementCompensationService  # noqa: E402
@@ -88,8 +89,11 @@ def _make_service(
             is_task_busy=lambda: False,
             vision=vision,
             logger=logger,
-            # 归中双拍入口（issue #673）：None = 未接线旧行为（单拍）
+            # 槽侧归中双拍入口（issue #673）：None = 未接线旧行为（单拍）
             measurement=measurement,
+            # 多目逐实例高度测量（issue #1332）：块定位+高度唯一来源（默认恒
+            # valid 替身；失败场景由用例替换 service 依赖或注入 status fake）
+            multiview=FakeMultiview(),
             # 运动枢纽（issue #667）：None = 未接线旧行为；收尾链测试（评审 P3）
             # 经 motion_hub= 注入，hub 装配收敛在此
             motion_hub=motion_hub,

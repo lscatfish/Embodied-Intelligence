@@ -73,6 +73,8 @@ class AssemblyTaskRunner(BaseTask):
             follower=board_follow,
             searcher=visual_search,
             measurement=measurement,
+            multiview=ctx.multiview,
+            stations=ctx.stations,
         )
 
     async def start(self) -> bool:

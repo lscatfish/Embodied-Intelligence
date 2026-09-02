@@ -28,7 +28,14 @@ from robot_protocol.pose import RobotPose
 
 # tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from step_testkit import RecordingRobot, StepEnv, VmHeightSeam, make_cancel, make_executor  # noqa: E402
+from step_testkit import (  # noqa: E402
+    FakeMultiview,
+    RecordingRobot,
+    StepEnv,
+    VmHeightSeam,
+    make_cancel,
+    make_executor,
+)
 from testkit_data import (  # noqa: E402
     AWAY_POSE,
     SOURCE_POSE,
@@ -114,7 +121,7 @@ class TestStepOrder:
             "place",
             goto(WAYPOINT_TARGET_OBS),  # 复测
         ]
-        assert ctx.vision.calls == ["find_tray", "find_block", "confirm"]
+        assert ctx.vision.calls == ["find_tray", "confirm"]  # 块测量走多目（不进 vision.calls）
         assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == {"黄"}
 
     @pytest.mark.asyncio
@@ -213,19 +220,20 @@ class TestFailureOrder:
         assert "pick" not in ctx.robot.calls
 
     @pytest.mark.asyncio
-    async def test_block_not_found_after_tray_located(self):
-        """托盘找到而方块缺失：BLOCK_NOT_FOUND，托盘选择结果保留在业务结果里。"""
+    async def test_height_unresolved_after_tray_located(self):
+        """托盘找到而块高度测量失败：HEIGHT_UNRESOLVED（多目质量闸未过），托盘选择结果保留。"""
         ctx = make_ctx(block_found=False)
-        executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log)
+        executor = make_executor(
+            ctx.robot, ctx.vision, ctx.workspace, ctx.log, multiview=FakeMultiview(status="unresolved")
+        )
 
         result = await executor.execute(
             AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
         )
 
-        assert result.failure is AssemblyStepFailure.BLOCK_NOT_FOUND
+        assert result.failure is AssemblyStepFailure.HEIGHT_UNRESOLVED
         assert result.tray_selection is not None and result.tray_selection.selected is not None
-        assert result.block_selection is not None and result.block_selection.selected is None
-        assert ctx.vision.calls == ["find_tray", "find_block"]
+        assert ctx.vision.calls == ["find_tray"]
         assert "pick" not in ctx.robot.calls
 
     @pytest.mark.asyncio

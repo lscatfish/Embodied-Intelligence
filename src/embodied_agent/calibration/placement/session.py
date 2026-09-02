@@ -40,6 +40,7 @@ from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
+from robot_protocol.block_specs import top_size_mm_for
 from robot_protocol.compensation_math import RigidCorrection, apply_correction
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, quaternion_to_rpy, rpy_to_quaternion
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
@@ -182,6 +183,17 @@ def observation_evidence(result) -> dict[str, Any]:
     }
 
 
+def _default_stations():
+    """未注入 StationProvider 的回退（测试边界）：只提供源区主观察位。"""
+    from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS
+
+    class _MainOnly:
+        def stations(self, area):
+            return [AREA_MAIN_STATIONS[area]]
+
+    return _MainOnly()
+
+
 @dataclass(frozen=True)
 class PlacementStepDeps:
     """placement 序列步骤依赖束（会话级：编排/确认经服务回调复用会话状态与缓存）。
@@ -193,6 +205,8 @@ class PlacementStepDeps:
 
     robot: Any  # RobotService（位姿/吸盘 I/O）
     vision: Any  # VisionService（物块/托盘识别）
+    multiview: Any  # 多目逐实例高度测量（issue #1332，块定位+高度唯一来源）
+    stations: Callable[[], Any]  # 候选观察位提供者（StationProvider）
     store: PlacementCorrectionStore  # 样本与设置持久化
     config: AppConfig  # hover_clearance / z_lower / release_settle
     get_motion: Callable[[], Any]  # 运动快照守卫（缺快照 409）
@@ -215,25 +229,38 @@ async def run_automatic_flow(session: PlacementSession, deps: PlacementStepDeps)
     motion = deps.get_motion()
     await motion.move_to_source_observation()
     deps.raise_if_cancelled()
-    source_pose = await deps.robot.get_pose()
-    block_result = await deps.vision.find_block_detailed(
+    # 逐实例多目高度测量（issue #1332）：教学轮与生产同一测量链——块定位与
+    # 高度统一来自多目（候选观察位状态机），不再走单目估高的 find_block
+    from embodied_agent.vision.multiview import TaskMotionMultiviewAdapter
+
+    station_names = [SOURCE_WAYPOINT] + [
+        station.waypoint
+        for station in deps.stations().stations("source")
+        if station.waypoint != SOURCE_WAYPOINT
+    ]
+    block_measurement = await deps.multiview.measure_block(
         session.block_color,
-        source_pose,
+        size_mm=top_size_mm_for(session.block_color),
         waypoint=SOURCE_WAYPOINT,
+        stations=station_names,
+        motion=TaskMotionMultiviewAdapter(motion, deps.robot, area="source"),
     )
-    if block_result.selected is None:
-        raise PlacementCorrectionError("源区未识别到指定颜色物块", status_code=404, reason="block_not_found")
+    if block_measurement.quality.status != "valid":
+        raise PlacementCorrectionError(
+            f"源区{session.block_color}块高度测量未过质量闸（{block_measurement.quality.status}）",
+            status_code=404,
+            reason="height_unresolved",
+        )
     deps.raise_if_cancelled()
-    session.block_image_path = block_result.image_path
-    session.block_observation = observation_evidence(block_result)
+    session.block_image_path = ""
+    session.block_observation = {"instance_id": block_measurement.instance_id, "color": block_measurement.color}
     session.step = "picking"
-    # 抓取高度组装纳入生产单点（issue #637）：教学轮与生产/补偿学习同一全触摸链
-    # z 语义（z = 台面触摸 + 块高 − 下压）——#636 已证明无下压会吸空，教学轮
-    # 同源风险；VM 后端/未标定无存档时沿用检测 z 不动（与生产逐位一致）
-    pick_target = deps.vision.build_pick_target(block_result.selected, press_m=deps.config.grip_press_m)
+    # 抓取高度组装纳入生产单点（issue #637 → #1332 逐实例化）：z = 当前实例
+    # 顶面接触 Z − 下压量（多目测量）
+    pick_target = deps.vision.build_pick_target(block_measurement, press_m=deps.config.grip_press_m)
     # pick_at 内部包含下降、吸取、抬升；在调用前记录源区安全高度，确保任一子步骤异常时仍可先垂直抬升。
     session.hover_z = pick_target.z + deps.config.hover_clearance
-    session.current_pose = source_pose
+    session.current_pose = await deps.robot.get_pose()
     session.hold_uncertain = True
     await deps.persist_marker()
     await motion.pick_block(pick_target)
@@ -410,7 +437,11 @@ class PlacementCorrectionService:
         verticality_store=None,
         tool_calibration_store=None,
         logger=None,
+    multiview=None,
+    stations=None,
     ) -> None:
+        self._multiview = multiview
+        self._stations = stations
         self._robot = robot
         self._vision = vision
         self._camera_model_store = camera_model_store
@@ -634,6 +665,8 @@ class PlacementCorrectionService:
         deps = PlacementStepDeps(
             robot=self._robot,
             vision=self._vision,
+            multiview=self._multiview,
+            stations=(lambda: self._stations) if self._stations is not None else _default_stations,
             store=self._store,
             config=self._config,
             get_motion=self._require_motion,

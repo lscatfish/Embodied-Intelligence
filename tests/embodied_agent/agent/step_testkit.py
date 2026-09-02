@@ -60,12 +60,12 @@ from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyResult, IntentResult, SceneResult
 from embodied_agent.robot.placement.composition import PlacementCorrectionStack, compose_place_pose
 from embodied_agent.speech.client.announcer import Announcer
-from embodied_agent.vision.models import BlockObject, TrayObject
+from embodied_agent.vision.models import BlockMeasurement, BlockObject, HeightQuality, TrayObject
 from embodied_agent.vision.service import (
     PlacementMeasurement,
-    assemble_block_top_touch_z,
     assemble_pick_target,
-    assemble_place_target,
+    assemble_place_in_slot_target,
+    assemble_place_on_block_target,
     select_candidates,
 )
 from robot_protocol.compensation_math import apply_world_compensation
@@ -200,7 +200,7 @@ class StepEnv:
     只承载测试数据与窄依赖组装，不复刻 AgentContext（issue #429）。
     """
 
-    def __init__(self, robot, vision, *, gui=None):
+    def __init__(self, robot, vision, *, gui=None, stations=None):
         self.robot = robot
         self.vision = vision
         # config 缺省 None：AssemblyStepExecutor 不施加吸取下压（生产经 ctx.config 注入）
@@ -212,6 +212,10 @@ class StepEnv:
         self.speech = FakeSpeechClient()  # auto_finish=True：即发即完（原 MockSpeech 行为）
         self.announcer = Announcer(self.speech)  # 播报唯一入口（issue #340）
         self.gui = gui
+        # 候选观察位（issue #1332 多目）：缺省无子站位的内存 provider
+        self.stations = stations if stations is not None else make_station_provider()
+        # 多目测量替身（issue #1332）：默认恒 valid；失败场景由用例替换
+        self.multiview = FakeMultiview()
 
 
 def make_cancel() -> CancellationGuard:
@@ -264,8 +268,14 @@ def make_searcher(
     )
 
 
-def make_executor(robot, vision, workspace, log, *, cancel=None, follower=None, searcher=None) -> AssemblyStepExecutor:
-    """真实 AssemblyStepExecutor 窄构造装配；follower/searcher 缺省未接线（旧行为边界）。"""
+def make_executor(
+    robot, vision, workspace, log, *, cancel=None, follower=None, searcher=None, multiview=None
+) -> AssemblyStepExecutor:
+    """真实 AssemblyStepExecutor 窄构造装配；follower/searcher 缺省未接线（旧行为边界）。
+
+    multiview（issue #1332）缺省 FakeMultiview()：装配步块测量恒有测量来源，
+    失败场景由用例显式注入 status 非 valid 的 fake。
+    """
     return AssemblyStepExecutor(
         robot=robot,
         vision=vision,
@@ -274,6 +284,7 @@ def make_executor(robot, vision, workspace, log, *, cancel=None, follower=None, 
         cancel=cancel or make_cancel(),
         follower=follower,
         searcher=searcher,
+        multiview=multiview if multiview is not None else FakeMultiview(),
     )
 
 
@@ -410,6 +421,40 @@ class FakeCompensationMotionManager:
         return self._motion
 
 
+class FakeMultiview:
+    """多目测量 fake（issue #1332）：按颜色返回固定有效测量；status 可注入失败态。
+
+    只伪造 I/O 边界（不模拟换位/三角化——那在生产 L1 已覆盖）；高度语义
+    （顶面接触 Z/块高）由用例注入，组装公式仍走生产纯函数。
+    """
+
+    def __init__(self, *, status: str = "valid", contact_z: float = 0.06, height_m: float = 0.03):
+        self._status = status
+        self._contact_z = contact_z
+        self._height_m = height_m
+        self.calls: list[str] = []
+
+    async def measure_block(self, color, *, size_mm, waypoint, stations, motion, instance_hint=None, exclude_near=()):
+        from robot_protocol.colors import to_zh
+
+        self.calls.append(to_zh(color))
+        xy = instance_hint if instance_hint is not None else (0.45, -0.15)
+        executable = self._status == "valid"
+        return BlockMeasurement(
+            instance_id="MV-fake0001",
+            color=to_zh(color),
+            size_mm=size_mm,
+            top_contact_z_m=self._contact_z if executable else None,
+            top_world_z_m=None,
+            height_m=self._height_m if executable else None,
+            bound_frame_id="F-fake0001" if executable else None,
+            quality=HeightQuality(status=self._status, frame_count=2 if executable else 0, failure_count=0 if executable else 3),
+            xy_m=xy if executable else None,
+            angle_deg=BLOCK_ANGLE if executable else None,
+            capture_pose=CAPTURE if executable else None,
+        )
+
+
 class VmHeightSeam:
     """VM 后端语义的高度 seam（issue #637）：无存档（None）→ 抓放目标组装原 z 不动。
 
@@ -419,18 +464,17 @@ class VmHeightSeam:
     """
 
     def table_plane_touch_z(self):
-        # VM 后端无台面存档（#590）：返回 None，放置深度不做本块高度抬升，保持旧语义
+        # VM 后端无台面存档（#590）：多目链路在 capture_block_frame 前置已拒绝
         return None
 
-    def block_height_m(self):
-        # VM 后端无块高存档（#660）：返回 None，抓放 z 保持原语义
-        return None
+    def build_pick_target(self, measurement, *, press_m):
+        return assemble_pick_target(measurement, press_m=press_m)
 
-    def build_pick_target(self, block, *, press_m):
-        return assemble_pick_target(block, press_m=press_m, table_touch_z=None, block_height_m=None)
+    def build_place_in_slot_target(self, tray, carried):
+        return assemble_place_in_slot_target(tray, carried)
 
-    def build_place_target(self, tray):
-        return assemble_place_target(tray, block_height_m=None)
+    def build_place_on_block_target(self, support, carried):
+        return assemble_place_on_block_target(support, carried)
 
 
 class FakeCompensationVision:
@@ -606,17 +650,15 @@ class FakeCompensationVision:
     def block_height_m(self):
         return self._block_height_m
 
-    def build_pick_target(self, block, *, press_m):
-        """高度组装复用生产单点（issue #637）：本 fake 只注入存档数据，不复制公式。"""
-        return assemble_pick_target(
-            block, press_m=press_m, table_touch_z=self._table_touch_z, block_height_m=self._block_height_m
-        )
+    def build_pick_target(self, measurement, *, press_m):
+        """高度组装复用生产单点（issue #637 → #1332）：逐实例测量入参，公式在生产纯函数。"""
+        return assemble_pick_target(measurement, press_m=press_m)
 
-    def build_place_target(self, tray):
-        return assemble_place_target(tray, block_height_m=self._block_height_m)
+    def build_place_in_slot_target(self, tray, carried):
+        return assemble_place_in_slot_target(tray, carried)
 
-    def block_top_touch_z(self):
-        return assemble_block_top_touch_z(self._table_touch_z, self._block_height_m)
+    def build_place_on_block_target(self, support, carried):
+        return assemble_place_on_block_target(support, carried)
 
     async def measure_placement(self, block_color, capture_pose, *, waypoint, expected_xy):
         """落槽测量 fake（issue #310）：闭环物理一致——块落点 = 托盘中心 + 物理偏置 + 已施加补偿。"""

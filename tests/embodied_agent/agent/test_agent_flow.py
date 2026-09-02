@@ -46,7 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # speech 目录入 sys.path（speech_testkit 语音替身，issue #682 收敛）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 from speech_testkit import FakeSpeechClient  # noqa: E402
-from step_testkit import FakeCompensation, MockAI, drive_orchestrator  # noqa: E402
+from step_testkit import FakeCompensation, FakeMultiview, MockAI, drive_orchestrator  # noqa: E402
 from testkit_data import (  # noqa: E402
     HOME,
     SCENE_OBS,
@@ -178,7 +178,7 @@ class MockRobotClient:
 # ─── 上下文工厂 ───
 
 
-def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
+def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0, multiview=None):
     image = tmp_path / "card.jpeg"
     image.write_bytes(b"\xff\xd8\xff")  # 伪 jpeg
 
@@ -217,6 +217,7 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
         workspace=workspace,
         evidence=EvidenceStore(str(tmp_path / "evidence")),
         stations=ObservationStationStore(str(tmp_path / "observation_stations.json")),
+        multiview=multiview if multiview is not None else FakeMultiview(),
         gui=None,
         logger=None,
     )
@@ -268,6 +269,8 @@ async def test_shared_step_executor_returns_the_exact_visual_selections(tmp_path
         workspace=ctx.workspace,
         log=ctx.log,
         cancel=ctx.cancel,
+        multiview=FakeMultiview(),
+        stations=ctx.stations,
     )
 
     result = await executor.execute(
@@ -276,9 +279,9 @@ async def test_shared_step_executor_returns_the_exact_visual_selections(tmp_path
     )
 
     assert result.failure is None
-    assert result.block_selection.selected is not None
+    assert result.block_selection.top_contact_z_m is not None
     assert result.tray_selection.selected is not None
-    assert result.block_selection.selected.color == "红"
+    assert result.block_selection.color == "红"
     assert result.tray_selection.selected.color == "黄"
     assert robot.commands.count("GRIP") == 1
     assert robot.commands.count("RELEASE") == 1
@@ -312,7 +315,10 @@ class TestAssemblyTask:
                 return await super().detect_objects(color)
 
         tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
-        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        # 块测量走多目（issue #1332）：VM 空检出的旧语义由多目失败态表达
+        ctx, vm, robot = make_ctx(
+            tmp_path, intent="task2", assembly_tasks=tasks, multiview=FakeMultiview(status="unresolved")
+        )
         no_block_vm = NoBlockVm()
         no_block_vm._image_path = vm._image_path
         ctx.vision = VisionService(
@@ -323,7 +329,8 @@ class TestAssemblyTask:
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
         await ctx.announcer.wait_idle()
-        assert any("缺失" in s for s in ctx.speech.spoken)
+        # 多目失败态播报（issue #1332：高度未确定取代旧「方块缺失」）
+        assert any("高度测量未确定" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
     async def test_tray_missing_skipped_before_block_visit(self, tmp_path):

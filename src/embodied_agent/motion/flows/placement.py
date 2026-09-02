@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from embodied_agent.motion.configuration import MotionActionId
 from embodied_agent.motion.flows.base import MotionFlowBase
+from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 
@@ -15,6 +16,22 @@ class PlacementMotion(MotionFlowBase):
         return await self._goto_waypoint(
             "move_to_source_observation", SOURCE_AREA_OBS, MotionActionId.PLACEMENT_SOURCE_OBSERVATION
         )
+
+    async def sample_source_prior(self, waypoint: str) -> bool:
+        """goto 任意源区观察站位（issue #1332 多目换位；复用任务二源区采样动作，
+        不新增动作目录项——assignments.json 键集全等校验会破坏存量现场配置）。"""
+        return await self._goto_waypoint(
+            "sample_block_station",
+            waypoint,
+            MotionActionId.TASK2_SOURCE_PRIOR_SAMPLING,
+            missing_fallback=MotionActionId.RECOVERY_MISSING_WAYPOINT_HOME,
+        )
+
+    async def move_to_centered_observation(self, pose: RobotPose, *, area: str) -> bool:
+        """归中观察位微移（issue #1332 多目 framing；沿任务二源区观察位档位）。"""
+        action_id = MotionActionId.TASK2_SOURCE_OBSERVATION
+        self._log("move_to_centered_observation", action_id)
+        return await self._robot.move_to(pose, self._profile(action_id))
 
     async def pick_block(self, target) -> bool:
         return await self._pick(

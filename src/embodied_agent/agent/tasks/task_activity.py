@@ -91,6 +91,9 @@ class TaskActivity:
             return f"{self.tray_color}位置已占用，跳过"
         if self.reason == "block_not_found":
             return f"{self.block_color}方块缺失，跳过"
+        if self.reason == "height_unresolved":
+            # 多目高度测量未确定（issue #1332）：不退回单目/历史高度，动作不执行
+            return f"{self.block_color}高度测量未确定，跳过"
         if self.reason == "tray_not_found":
             return f"{self.tray_color}托盘识别失败，跳过"
         if self.reason == "tray_pose_uncertain":

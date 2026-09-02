@@ -69,6 +69,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.motion.optical_centering import CenteredMeasurement
 from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
+from robot_protocol.block_specs import top_size_mm_for
 from robot_protocol.colors import to_en
 from robot_protocol.compensation_math import PlaceHeadingFrame, ToolPushCorrection
 from robot_protocol.placement_math import wrap_yaw_deviation_deg
@@ -311,6 +312,17 @@ def _fail_sample(
     return failed
 
 
+def _default_stations():
+    """未注入 StationProvider 的回退（测试边界）：只提供源区主观察位。"""
+    from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS
+
+    class _MainOnly:
+        def stations(self, area):
+            return [AREA_MAIN_STATIONS[area]]
+
+    return _MainOnly()
+
+
 @dataclass(frozen=True)
 class PlaceBlockDeps:
     """单块放置流程依赖束（issue #783）：六子阶段共用的 I/O 入口与回调注入。
@@ -320,10 +332,13 @@ class PlaceBlockDeps:
     """
 
     robot: Any  # RobotService（位姿 I/O、放置目标合成）
-    vision: Any  # VisionService（消歧/复检测量、build_pick_target/build_place_target）
+    vision: Any  # VisionService（消歧/复检测量、build_pick_target/build_place_in_slot_target）
     store: PlacementCompensationStore  # 证据帧拷贝
     config: AppConfig  # grip_press_m 下压量
-    measurement: CenteredMeasurement | None  # 归中双拍入口（None = 未接线单拍）
+    measurement: CenteredMeasurement | None  # 槽侧归中双拍入口（None = 未接线单拍）
+    multiview: Any  # 多目逐实例高度测量（issue #1332，块定位+高度唯一来源）
+    stations: Callable[[], Any]  # 候选观察位提供者（StationProvider）
+    session_exclusions: Callable[[], tuple[tuple[float, float], ...]]  # 会话内已放置排除集
     experience: CompensationExperience  # 学习入账管家（issue #308 唯一入口）
     get_motion: Callable[[], Any]  # 会话运动快照（start 建立的任务 motion）
     correction_snapshot: Callable[[str | None], PlacementCompensationSnapshot]  # 板 yaw 通道守卫
@@ -616,27 +631,46 @@ class PlaceBlockFlow:
         )
 
     async def _locate_block(self, *, block_color: str):
-        """子阶段 2：源区定位块（生产同款消歧管线；抓取角 = 规范角）。
-        归中双拍（issue #673）：接线时粗拍定位 → 归中 → 精拍取块位与抓取角。
-        返回块观测（含 angle）；未检出返回 None。"""
+        """子阶段 2：源区定位块 + 逐实例多目测高（issue #1332）。
+
+        块定位与高度统一走多目测量（候选观察位状态机，含已放置排除集）；
+        质量闸未过返回 None（会话按块缺失失败，不退回单目/历史高度）。
+        """
         motion = self._deps.get_motion()
         await motion.move_to_source_observation()
-        if self._deps.measurement is not None:
-            return (
-                await self._deps.measurement.find_block(block_color, waypoint=SOURCE_WAYPOINT, motion=motion)
-            ).selected
-        source_pose = await self._deps.robot.get_pose()
-        return await self._deps.vision.find_block(block_color, source_pose, waypoint=SOURCE_WAYPOINT)
+        from embodied_agent.vision.multiview import TaskMotionMultiviewAdapter
+
+        station_names = [SOURCE_WAYPOINT] + [
+            station.waypoint
+            for station in self._deps.stations().stations("source")
+            if station.waypoint != SOURCE_WAYPOINT
+        ]
+        measurement = await self._deps.multiview.measure_block(
+            block_color,
+            size_mm=top_size_mm_for(block_color),
+            waypoint=SOURCE_WAYPOINT,
+            stations=station_names,
+            motion=TaskMotionMultiviewAdapter(motion, self._deps.robot, area="source"),
+            exclude_near=self._deps.session_exclusions(),
+        )
+        if measurement.quality.status != "valid":
+            self._deps.log(
+                "compensation_multiview_failed",
+                f"{block_color} 块高度测量未过质量闸（{measurement.quality.status}）",
+            )
+            return None
+        return measurement
 
     async def _pick_and_place(
         self, session: CompensationSession, *, block_color: str, block, tray, tray_key: str
     ) -> tuple[RobotPose, RobotPose]:
         """子阶段 3：抓取 → 放置（三层串联由 place_at(tray_key=...) 内部生效；指令位姿
         同口径记录）。返回 (指令放置位姿, 实测放置位姿)；会话 held/排除集经值对象方法内聚。"""
-        # 抓放高度组装与生产装配步同一单点（issue #636→#637 收口）：全触摸链 z 语义
-        # 由 VisionService.build_pick_target / build_place_target 组装，本会话零取数
+        # 抓放高度组装与生产装配步同一单点（issue #636→#637 → #1332 逐实例化）：
+        # z 语义由 VisionService.build_pick_target / build_place_in_slot_target 组装，
+        # 本会话零取数（block 为 BlockMeasurement）
         pick_target = self._deps.vision.build_pick_target(block, press_m=self._deps.config.grip_press_m)
-        place_target = self._deps.vision.build_place_target(tray)
+        place_target = self._deps.vision.build_place_in_slot_target(tray, block)
         commanded_pose = self._deps.robot.compute_place_target_for_tray(place_target, tray_key)
         motion = self._deps.get_motion()
         session.held = True
@@ -882,6 +916,8 @@ class PlacementCompensationService:
         tool_calibration_store=None,
         logger=None,
         measurement: CenteredMeasurement | None = None,
+        multiview=None,
+        stations=None,
     ) -> None:
         self._robot = robot
         self._camera_model_store = camera_model_store
@@ -933,6 +969,10 @@ class PlacementCompensationService:
         # 单块放置流程协作者（issue #783）：六子阶段单点实现；依赖束注入服务 I/O 入口
         # 与回调（marker 持久化/板跟随裁决/经验管家/correction 快照/运动快照），
         # 协作者零服务私有状态
+        # 多目逐实例高度测量（issue #1332）：块定位+高度唯一来源；stations 提供
+        # 候选观察位序列（None = 仅主观察位，测试边界）
+        self._multiview = multiview
+        self._stations = stations
         self._place_flow = PlaceBlockFlow(
             deps=PlaceBlockDeps(
                 robot=self._robot,
@@ -940,6 +980,9 @@ class PlacementCompensationService:
                 store=self._store,
                 config=self._config,
                 measurement=self._measurement,
+                multiview=self._multiview,
+                stations=(lambda: self._stations) if self._stations is not None else _default_stations,
+                session_exclusions=lambda: tuple(self._session.session_placed) if self._session else (),
                 experience=self._experience,
                 get_motion=lambda: self._motion,
                 correction_snapshot=self.correction_snapshot,
