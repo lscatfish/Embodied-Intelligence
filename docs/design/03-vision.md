@@ -176,6 +176,8 @@ class VmClient:
 - SDK 与文件 I/O 全部经 `asyncio.to_thread` 移出事件循环；同一相机的探活、拍照与关闭由异步锁串行化。
 - 图片先写隐藏临时文件，确认非空后原子改名为 `00_YYYYMMDDHHMMSSffffff.jpeg`；失败不留下半张正式图片。
 - 当前 MVS 4.8 Python 文件保存接口只接受 ASCII 路径，路径不满足时明确报错，不静默改目录。
+- 本机需安装 MVS SDK ≥ 4.8（4.8.1.2 / 5.0.0 实测通过）。≤3.x 旧版 Python 封装缺取帧/存图接口且按裸名加载 DLL，Python 3.8+ 下必然加载失败；SDK 缺失或过旧时 `MvsSdkNotAvailableError` 明确报错。
+- `probe()` 保持布尔探活契约；失败原因以 `mvs_probe_failed` 事件落日志（模块 `vision`），操作员据此区分 SDK 缺失、无相机、多相机未指定等场景。断线重连时先完整释放旧会话（停流/关设备/毁句柄/Finalize）再重建，不泄漏句柄。
 
 ## VisionService —— 业务层与消歧
 

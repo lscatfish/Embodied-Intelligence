@@ -17,7 +17,7 @@ from embodied_agent.camera.model import GlobalCameraModel
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.placement.math import PickTarget
 from embodied_agent.vision.backend import DetectBackend
-from embodied_agent.vision.capture import FrameSource, VmFrameSource
+from embodied_agent.vision.capture import FrameSource
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import PLANE_SLOT_FLOOR, OpenCVDetectBackend
 from embodied_agent.vision.vm.client import VmClient
@@ -191,7 +191,9 @@ class VisionService:
         frame_source: FrameSource | None = None,
     ):
         self._vm = vm  # VM 检测/调试连接；MVS + OpenCV 组合中为 None
-        self._frame_source = frame_source or (VmFrameSource(vm) if vm is not None else None)
+        # 采图后端只在组合根经 create_frame_source 装配后注入（插拔规范 §3.2），
+        # 本服务不 import 具体适配器、不自行挑选实现
+        self._frame_source = frame_source
         self._backend = backend  # 检测接缝：VmDetectAdapter / OpenCVDetectBackend
         self._opencv_backend = backend if isinstance(backend, OpenCVDetectBackend) else None
         self._image_presentation = image_presentation

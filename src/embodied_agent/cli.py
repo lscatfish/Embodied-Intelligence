@@ -473,7 +473,8 @@ def serve() -> None:
         from embodied_agent.vision.vm.adapter import VmDetectAdapter
 
         # VM 适配器按拍照位姿 + 偏移 + 相机→吸盘平移直接解算绝对坐标（issue #424 内联）
-        assert vm_client is not None
+        if vm_client is None:
+            raise RuntimeError("VM 检测后端缺少 VmClient，组合根装配缺漏（vision_backend=vm 时必须创建）")
         backend = VmDetectAdapter(vm_client, config)
 
     vision_service = VisionService(

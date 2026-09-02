@@ -17,6 +17,7 @@ import pytest
 
 from embodied_agent.agent.workspace import AssemblyWorkspace, WorkspaceObject
 from embodied_agent.config import AppConfig
+from embodied_agent.vision.capture import VmFrameSource
 from embodied_agent.vision.models import DetectResult, VisionObject
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.service import VisionService
@@ -52,7 +53,7 @@ def mock_vm():
 @pytest.fixture
 def vision_service(mock_vm, config):
     backend = VmDetectAdapter(mock_vm, config)
-    return VisionService(vm=mock_vm, backend=backend)
+    return VisionService(vm=mock_vm, backend=backend, frame_source=VmFrameSource(mock_vm))
 
 
 # 拍照位姿：原点（默认配置下解算 = pose.xy + x_mm/1000）
@@ -187,7 +188,8 @@ class TestConfirmPlacedBlockVerification:
 
     def _service(self, blocks):
         backend = self._FakeOpenCVBackend(blocks)
-        return VisionService(vm=AsyncMock(spec=VmClient), backend=backend), backend
+        vm = AsyncMock(spec=VmClient)
+        return VisionService(vm=vm, backend=backend, frame_source=VmFrameSource(vm)), backend
 
     @pytest.mark.asyncio
     async def test_block_in_expected_slot_confirms(self):

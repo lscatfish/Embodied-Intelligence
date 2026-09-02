@@ -20,6 +20,8 @@ from pathlib import Path
 from types import ModuleType
 from uuid import uuid4
 
+from embodied_agent.logging_utils import get_logger
+
 
 class MvsError(RuntimeError):
     """MVS 采集链统一错误基类。"""
@@ -77,6 +79,8 @@ def choose_mvs_device(devices: list[MvsDevice], *, serial: str = "", ip: str = "
 
 
 _IMPORT_LOCK = threading.Lock()
+
+_LOGGER = get_logger("vision")
 
 
 def resolve_mvs_python_path(configured: str | Path = "") -> Path:
@@ -145,6 +149,10 @@ class MvsSdkDriver:
     def open(self) -> None:
         if self.is_connected():
             return
+        if self._camera is not None or self._initialized:
+            # 断线重连：先完整释放旧会话（停流/关设备/毁句柄/Finalize）再重建，
+            # 否则旧句柄与设备独占状态泄漏
+            self._cleanup(raise_on_error=False)
         sdk = load_mvs_sdk(self._python_path)
         self._sdk = sdk
         try:
@@ -304,9 +312,7 @@ class MvsFrameSource:
             return await asyncio.to_thread(self._capture_sync)
 
     def _capture_sync(self) -> str:
-        self._connected = False
-        self._driver.open()
-        self._connected = bool(self._driver.is_connected())
+        self._ensure_connected()
         image_dir = self._image_dir
         image_dir.mkdir(parents=True, exist_ok=True)
         filename = f"00_{datetime.now().strftime('%Y%m%d%H%M%S%f')}.jpeg"
@@ -325,14 +331,20 @@ class MvsFrameSource:
         async with self._lock:
             try:
                 return await asyncio.to_thread(self._probe_sync)
-            except MvsError:
+            except MvsError as exc:
+                # 布尔探活契约不变；失败原因必须落日志，操作员才能区分
+                # SDK 缺失 / 无相机 / 多相机未指定等场景（issue #1323 验收）
+                _LOGGER.log("mvs_probe_failed", str(exc), level="warning")
                 return False
 
     def _probe_sync(self) -> bool:
+        self._ensure_connected()
+        return self._connected
+
+    def _ensure_connected(self) -> None:
         self._connected = False
         self._driver.open()
         self._connected = bool(self._driver.is_connected())
-        return self._connected
 
     def set_image_dir(self, image_dir: str | Path) -> None:
         self._image_dir = Path(image_dir)
