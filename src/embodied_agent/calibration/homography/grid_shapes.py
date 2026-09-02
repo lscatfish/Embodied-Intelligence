@@ -7,6 +7,10 @@
 issue #670 期 2：offsets 接受 X/Y 双步长（可变长宽比铺满视野）；resolve_shape
 支持参数化名 ``grid{cols}x{rows}``（2≤cols,rows≤6）——前端「自定义行×列」直接
 拼名传入，无需逐个注册。
+
+对角点契约（issue #1295）：homography 流程要求形状有对角点（`diagonal_corners`/
+`has_diagonal_corners`——角点推导唯一声明地，角点实拍验证依赖对角点取各轴最坏
+位移，start 闸拦截）；plane 流程不要求。
 """
 
 from __future__ import annotations
@@ -45,6 +49,23 @@ class GridShape(ABC):
         """最大 |列/行序号|（步长反算与角点验证的极端点推导共用单点，issue #771/#773）。"""
         unit_offsets = self.offsets(1.0, 1.0)
         return (max(abs(dx) for dx, _ in unit_offsets), max(abs(dy) for _, dy in unit_offsets))
+
+    def diagonal_corners(self) -> list[tuple[float, float]]:
+        """对角点坐标（|dx|、|dy| 同时到各轴极值的点，issue #1295）。
+
+        homography 角点实拍验证逐角点移机使用；角点推导唯一声明地，
+        ``has_diagonal_corners`` 与 scanner._fit_steps_to_frame 共用本方法。
+        """
+        max_index_x, max_index_y = self.max_indices()
+        return [(dx, dy) for dx, dy in self.offsets(1.0, 1.0) if abs(dx) == max_index_x and abs(dy) == max_index_y]
+
+    def has_diagonal_corners(self) -> bool:
+        """是否存在对角点（issue #1295）。
+
+        homography 流程的角点实拍验证依赖对角点取各轴最坏位移（start 闸消费本谓词，
+        scanner 消费 ``diagonal_corners``）；plane 流程不消费。
+        """
+        return bool(self.diagonal_corners())
 
 
 class Grid3x3(GridShape):

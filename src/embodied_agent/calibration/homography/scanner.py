@@ -278,16 +278,14 @@ class SweepPointScanner:
         （FRAME_MARGIN_RATIO × 图宽，与 locate 余量口径一致）须在画内；出画/掉检
         → 双轴等比收缩 ×_FIT_SHRINK 重验，至多 _FIT_MAX_SHRINK_ROUNDS 轮仍出画
         显式报错（不静默放行）。块被画面裁切时可见轮廓 bbox 必贴画面边缘、余量
-        检查必失败，故部分出画也能可靠识别。"""
+        检查必失败，故部分出画也能可靠识别。形状须有对角点（start 闸拦截，
+        issue #1295）。"""
         tier_z = base.z + session.raises_m[tier_index]
-        max_index_x, max_index_y = session.shape.max_indices()
-        unit_offsets = session.shape.offsets(1.0, 1.0)
-        corners = [(dx, dy) for dx, dy in unit_offsets if abs(dx) == max_index_x and abs(dy) == max_index_y]
+        corners = session.shape.diagonal_corners()
         if not corners:
-            # 无对角点形状（如十字形；#773 评审修复，原例 cross5 已退出本流程，
-            # 分支保留服务 GridShape 开放扩展——新增 ≥6 点的无对角点形状时同样适用）：
-            # 退到单轴极值点并集（边中点），仍覆盖各轴最坏位移
-            corners = [(dx, dy) for dx, dy in unit_offsets if abs(dx) == max_index_x or abs(dy) == max_index_y]
+            # 契约防线（issue #1295）：无对角点形状已由 sweep.start 闸拦截（公开接口
+            # 不可达）；此防御把「形状须有对角点」固化为显式报错而非静默跳过验证。
+            raise HomographySessionError(f"形状 {session.shape.name} 无对角点，角点验证契约不覆盖（issue #1295）")
         for attempt in range(_FIT_MAX_SHRINK_ROUNDS + 1):
             out_corner = None
             for dx, dy in corners:
