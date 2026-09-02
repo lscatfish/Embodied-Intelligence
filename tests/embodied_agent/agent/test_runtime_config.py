@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import ast
@@ -111,6 +112,16 @@ def test_invalid_manifest_schema_fails(tmp_path: Path) -> None:
         _prepare_runtime_config(root=paths.root)
 
 
+def test_invalid_manifest_top_level_non_dict_fails(tmp_path: Path) -> None:
+    """manifest.json 顶层为合法 JSON 但非对象 → 报格式无效而非裸 AttributeError（#1152）。"""
+    for index, content in enumerate(("[]", '"1"', "42", "null")):
+        paths = _prepare_runtime_config(root=tmp_path / f"runtime_config_{index}")
+        paths.manifest.write_text(content, encoding="utf-8")
+
+        with pytest.raises(RuntimeConfigError, match="现场配置格式无效"):
+            _prepare_runtime_config(root=paths.root)
+
+
 def test_invalid_camera_model_fails(tmp_path: Path) -> None:
     """全局相机模型文件存在但损坏（指纹不符/格式无效）→ 校验失败（#590）。"""
     paths = _prepare_runtime_config(root=tmp_path / "runtime_config")
@@ -215,7 +226,8 @@ def test_runtime_config_has_no_domain_imports() -> None:
     领域配置项经描述符归还 owner 模块、由组合根（cli.runtime_config_items()）装配，
     调度核心只认契约不认领域。AST 扫描生产文件，口径与验收 grep 一致。
     """
-    path = Path("src/embodied_agent/runtime_config.py")
+    # cwd 相对写法在非仓库根运行时解析到不存在的路径（issue #1111），须以 __file__ 锚定仓库根。
+    path = Path(__file__).resolve().parents[3] / "src" / "embodied_agent" / "runtime_config.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     forbidden = ("agent", "calibration", "camera", "motion", "robot", "vision", "speech")
     violations = [

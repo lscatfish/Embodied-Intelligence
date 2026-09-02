@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """agent 测试数据单一事实来源（issue #575 首批）。
 
 本模块是 agent 测试数据的单一事实来源：点位名、位姿、fake 子点位只在此定义一次，
@@ -60,6 +61,31 @@ TARGET_SUB_POSES: tuple[RobotPose, ...] = (
     RobotPose(x=TARGET_POSE.x + 0.1, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0),
     RobotPose(x=TARGET_POSE.x - 0.1, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0),
 )
+
+# 六槽托盘整板先验（issue #1120 收敛）：2 行 × 3 列，槽距 85mm，框角建档 5°。
+# 测试场景真值——agent 生产侧无镜像常量（物理真相在 simulator，依赖方向禁止 import），
+# 只在此定义一次；workspace.py 生产阈值注释以 85mm 槽距为校准基准，槽距一改派生全表跟随。
+TRAY_SLOT_PITCH_M = 0.085
+FRAME_ANGLE_DEG = 5.0
+# 槽心网格锚：红槽 (0.30, 0.40) 为左下角，列 +x / 行 +y 按槽距派生
+_TRAY_GRID_ORIGIN_XY = (0.30, 0.40)
+_TRAY_GRID = {
+    "红": (0, 0),
+    "橙": (1, 0),
+    "黄": (2, 0),
+    "绿": (0, 1),
+    "蓝": (1, 1),
+    "紫": (2, 1),
+}
+# 中文色 → 槽心坐标（mm 精度取整消除浮点尾差，与原手抄字面量逐位一致）；
+# 英文缝键由消费方经 WorkspaceObject.tray(color).constellation_key 派生（#390/#678）
+TRAY_PRIORS: dict[str, tuple[float, float]] = {
+    color: (
+        round(_TRAY_GRID_ORIGIN_XY[0] + col * TRAY_SLOT_PITCH_M, 6),
+        round(_TRAY_GRID_ORIGIN_XY[1] + row * TRAY_SLOT_PITCH_M, 6),
+    )
+    for color, (col, row) in _TRAY_GRID.items()
+}
 
 
 def fake_waypoint_world(*, with_subs: bool = False) -> dict[str, RobotPose]:

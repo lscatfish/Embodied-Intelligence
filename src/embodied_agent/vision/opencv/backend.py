@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """OpenCVDetectBackend：组合 detector + 全局相机模型快照 + 图像读取。
 
 解算内核（issue #590）：全局相机模型一次标定、全场共用——每个检测到的
@@ -21,6 +22,7 @@ from embodied_agent.camera.store import (
     StoredCameraModel,
     effective_camera_model,
 )
+from embodied_agent.vision.image_selector import latest_capture_image
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
@@ -201,22 +203,34 @@ class OpenCVDetectBackend:
     ) -> dict[str, OpenCVDetectionBatch]:
         """一次拍照、同帧多色检测（issue #208 站位外循环建图）：每站位只 CAPTURE 一次。
 
-        检测输入是已拍照片，多色共用同一图像路径逐色检测，各色结果与逐色
+        检测输入是已拍照片，一次 imread + 一次多色检测共享预处理（issue #1028：
+        复用 detect_all，多色不再逐色重复解码/预处理），各色结果与逐色
         detect_with_evidence 等价（场景静态，同站位照片内容一致）。
         """
         model, archives = self._resolve_model()
         validate_observation_pose(model, capture_pose)
         path = await self._capture_once()
+        detections_by_color = await asyncio.to_thread(self.detect_multi_sync, path, colors, waypoint)
         return {
-            color: await self._detect_from_image(model, archives, path, color, waypoint, capture_pose, plane)
+            color: await self._solve_detections(
+                model, archives, path, color, waypoint, capture_pose, plane, detections_by_color[color][0]
+            )
             for color in colors
         }
 
     async def _capture_once(self) -> str:
-        """CAPTURE 一次并返回最新图路径。"""
+        """CAPTURE 一次并返回本次拍照的新图路径；未等到新图抛 FileNotFoundError。
+
+        消费 capture_task_card 的返回值而非再次 glob：超时兜底返回空串时
+        （回执成功 ≠ 落盘），不再静默取目录里上一张旧图——失败沿既有链路
+        浮出（与 _latest_image 目录空抛 FileNotFoundError 同风格）。
+        """
         if self._vm_client is not None:
-            await self._vm_client.capture_task_card()
-        path = self._latest_image()
+            path = await self._vm_client.capture_task_card()
+            if not path:
+                raise FileNotFoundError("拍照后未等到新图片")
+        else:
+            path = self._latest_image()
         if self._capture_observer is not None:
             self._capture_observer(path)
         return path
@@ -237,9 +251,27 @@ class OpenCVDetectBackend:
         换算为世界坐标——z 即该检测目标面的接触高度（语义沿用旧 anchor_z：
         杯尖触到该平面时的法兰 Z）。
         """
+        detections = await asyncio.to_thread(self.detect_sync, path, color, waypoint)
+        return await self._solve_detections(model, archives, path, color, waypoint, capture_pose, plane, detections)
+
+    async def _solve_detections(
+        self,
+        model: GlobalCameraModel,
+        archives: PlaneArchives | None,
+        path: str,
+        color: str,
+        waypoint: str,
+        capture_pose: RobotPose,
+        plane: str | None,
+        detections: list[dict],
+    ) -> OpenCVDetectionBatch:
+        """逐检测解算（估高 / transform / #673 对齐过滤）；单色与多色路径共用。
+
+        detections 已由检测阶段产出（单色 detect_sync 或一次 imread 的多色
+        detect_multi_sync），本链只做与颜色相关的解算，不重复解码/预处理。
+        """
         color_en = to_en(color)
         profile = self.color_profiles.profile_for(waypoint, color_en)
-        detections = await asyncio.to_thread(self.detect_sync, path, color, waypoint)
 
         # 存档缺省（模块 1 已发布、模块 2 未标定的窗口期）：槽检测明确业务错误，
         # 不静默用错平面——空检帧同样拒绝（不能只按「有检出才拦」）
@@ -344,19 +376,29 @@ class OpenCVDetectBackend:
         detections, _ = self._detection.detect(image, color, waypoint, policy=SearchPolicy.PROFILE_THEN_DEFAULT)
         return detections
 
-    def _latest_image(self) -> str:
-        """取最新 00_*.jpeg / 00_*.jpg（按文件名倒序 = 时间戳倒序），与 VmClient 选择器一致。"""
-        from pathlib import Path
+    def detect_multi_sync(
+        self, path: str, colors: list[str], waypoint: str | None = None
+    ) -> dict[str, tuple[list[dict], str]]:
+        """同步多色检测（在 to_thread 中执行，不阻塞事件循环）：一次 imread，多色共享预处理。
 
-        img_dir = Path(self._image_dir)
-        files = sorted(
-            [*img_dir.glob("00_*.jpeg"), *img_dir.glob("00_*.jpg")],
-            key=lambda f: f.name,
-            reverse=True,
-        )
-        if not files:
+        waypoint 有颜色档案时按档案过滤。返回 {颜色: (检出列表, 档案状态)}
+        （issue #1028：detect_colors 一次拍照多色走此入口，不再逐色 imread）。
+        """
+        image = cv2.imread(path)
+        if image is None:
+            raise FileNotFoundError(f"无法读取图像: {path}")
+        return self._detection.detect_multi(image, colors, waypoint)
+
+    def _latest_image(self) -> str:
+        """取最新 00_*.jpeg / 00_*.jpg（按文件名倒序 = 时间戳倒序）。
+
+        无图抛 FileNotFoundError（终止语义：检测前无图 = 检测无从进行，该抛就抛），
+        选择器本体为 vision.image_selector 唯一实现。
+        """
+        latest = latest_capture_image(self._image_dir)
+        if latest is None:
             raise FileNotFoundError(f"图像目录为空: {self._image_dir}")
-        return str(files[0])
+        return str(latest)
 
 
 def validate_observation_pose(model: GlobalCameraModel, capture_pose: RobotPose) -> None:

@@ -1,9 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
 """通用步骤载荷校验（issue #704 子项 2）：畸形载荷 400 而非 500 的类型层单源。
 
-四会话（homography/plane/verticality/placement）的 step prepare/confirm 端点共用
+五会话（homography/plane/verticality/placement/tool，issue #735 起 tool 的 tip
+双触步 ``{"side"}`` 载荷同走本 helper）的 step prepare/confirm 端点共用
 ``validate_step_payload``——本文件锁 helper 行为（词表 / 类型 / 未知字段 / detail
-形态）；端点级集成（畸形 grid_sweep index 不再 500）由 test_calibration_api 的
-plane 会话回归锁，同一语义只在类型层单点锁。
+形态）；端点级集成由 test_calibration_api（plane 会话）与 test_tool_routes
+（tool 会话 ``{"side": "up"}`` 400）回归锁，同一语义只在类型层单点锁。
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ def test_none_payload_yields_empty_model():
 @pytest.mark.parametrize(
     ("payload", "expected"),
     [
-        ({"side": "pos"}, {"side": "pos"}),
+        ({"side": "pos"}, {"side": "pos"}),  # tool 会话 tip 双触就位/确认（issue #735）
         ({"side": "neg"}, {"side": "neg"}),
         ({"action": "touch"}, {"action": "touch"}),
         ({"action": "capture"}, {"action": "capture"}),

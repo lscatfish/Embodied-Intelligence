@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置校正域：六自由度刚体校正数学与样本存档、ΔT_mean 迁移、键盘点动会话。"""
 
 from embodied_agent.calibration.placement.correction import (
@@ -10,6 +11,7 @@ from embodied_agent.calibration.placement.correction import (
 )
 from embodied_agent.calibration.placement.migration import (
     PlacementMigrationPlan,
+    PlacementMigrationService,
     plan_placement_migration,
     run_placement_migration,
     split_swing_twist,
@@ -30,6 +32,7 @@ __all__ = [
     "PlacementCorrectionService",
     "PlacementCorrectionStore",
     "PlacementMigrationPlan",
+    "PlacementMigrationService",
     "PlacementSample",
     "PlacementSession",
     "build_session_view",

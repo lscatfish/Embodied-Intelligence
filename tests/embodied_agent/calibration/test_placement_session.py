@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """PlacementCorrectionService 状态机 agent 级直测（issue #283）。
 
 此前 762 行的放置校正会话服务只被 tests/gui/test_placement_correction_routes.py
@@ -25,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))  # agent 
 
 from camera_model_testkit import publish_synthetic_model  # noqa: E402
 from step_testkit import (  # noqa: E402
+    PLACEMENT_SOURCE_POSE,
     PLACEMENT_TARGET_POSE,
     FakePlacementMotion,
     FakePlacementMotionManager,
@@ -226,6 +228,61 @@ class TestStart:
         assert cancelled["stage"] == "recovery_required"
         assert harness.robot.released is False
         assert "hover" not in harness.motion.calls
+
+    @pytest.mark.asyncio
+    async def test_cancel_during_start_window_waits_cooperative_exit(self, tmp_path):
+        """issue #1045 回归：cancel 落在 start 锁内 start_placement 挂起窗口
+        （RUNNING 已置、_runner 未建）时不得走安全取消通道——该通道会在 start
+        释放锁后把会话收成 idle，而锁外自动编排因取消标志未置位继续跑完
+        （幽灵编排 + {stage:idle, held:true} marker 残留）。分流判定必须在获锁后
+        复查：协作取消置标志等编排退出，取消与编排不并发下发机器人指令。"""
+        robot = FakePlacementRobot()
+        source_motion_started = asyncio.Event()
+        source_motion_release = asyncio.Event()
+
+        class BlockingMotion(FakePlacementMotion):
+            async def move_to_source_observation(self):
+                self.calls.append("source_obs")
+                source_motion_started.set()
+                await source_motion_release.wait()
+                self._robot.pose = PLACEMENT_SOURCE_POSE
+                return True
+
+        class BlockingManager(FakePlacementMotionManager):
+            """start_placement 受控挂起：制造「lifecycle=RUNNING 而 _runner 未建」的锁内窗口。"""
+
+            def __init__(self, motion):
+                super().__init__(motion)
+                self.start_called = asyncio.Event()
+                self.start_release = asyncio.Event()
+
+            async def start_placement(self):
+                self.start_called.set()
+                await self.start_release.wait()
+                return self._motion
+
+        motion = BlockingMotion(robot)
+        manager = BlockingManager(motion)
+        harness = _build(tmp_path, robot=robot, motion=motion, motion_manager=manager)
+        starting = asyncio.create_task(harness.service.start(block_color="红", tray_color="黄", scene_confirmed=True))
+        await manager.start_called.wait()  # start 持锁挂在 start_placement（_runner 未建）
+        cancelling = asyncio.create_task(harness.service.cancel())
+        await asyncio.sleep(0)  # cancel 完成锁外判定（窗口内为 False）并挂到锁等待队列
+        # 放行 start：建 runner → precheck → 释放锁 → 锁外编排首个原子动作（在途挂起）
+        # ——cancel 随后获锁，修复前 _safe_cancel 把会话收成 idle 而编排继续跑（幽灵编排）。
+        manager.start_release.set()
+        await source_motion_started.wait()
+
+        source_motion_release.set()
+        with pytest.raises(PlacementCorrectionError, match="安全取消"):
+            await starting
+        cancelled = await cancelling
+        assert cancelled["stage"] == "idle"
+        # 协作退出点在首个原子动作之后：无抓取/搬运指令，取消不与编排并发驱动机械臂
+        assert motion.calls == ["source_obs"]
+        # 终态一致：无 {stage:idle, held:true} 假 marker 残留、gate 归还
+        assert harness.store.load_session_marker() is None
+        assert harness.gate.active is None
 
 
 class TestJog:

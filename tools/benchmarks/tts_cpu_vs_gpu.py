@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Benchmark Piper TTS on CPU vs GPU and ASR unload side effects."""
 
 import os

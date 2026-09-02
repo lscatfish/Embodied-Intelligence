@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """AI 客户端 mock 测试：验证意图解析、装配指令解析、场景识别的返回值结构。
 
 通过 mock AsyncOpenAI 的 chat.completions.create 方法，

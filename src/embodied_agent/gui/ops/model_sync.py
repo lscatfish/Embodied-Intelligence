@@ -1,7 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
 """模型清单与增量同步：SHA-256 manifest + 远端比对跳过未变化文件。
 
-纯函数（build_manifest / diff_manifests）可单测；sync_models 依赖 paramiko SFTP
-（fake 可测）。部署时首次全量（约 1GB），之后只传缺失/变化文件。
+纯函数（build_manifest / diff_manifests）可单测；sync_models 的传输后端参数化
+（SFTP 后端供 GUI 部署器，ssh/scp 后端在 deploy/linux/remote_deploy.py，issue #1294），
+编排（校验 → diff → 传输 → manifest 回写）单源。部署时首次全量（约 1GB），
+之后只传缺失/变化文件。
 
 build_model_sources 是模型传输范围的唯一来源：GUI 部署器（`gui/ops/speech/box_deploy.py`）
 与 CLI（deploy/linux/remote_deploy.py）共用，改动一处两端一致。
@@ -95,38 +98,59 @@ def diff_manifests(remote: dict[str, str], local: dict[str, str]) -> tuple[list[
     return missing, changed
 
 
-def read_remote_manifest(sftp, remote_dir: str) -> dict[str, str]:
-    """读取远端 manifest；不存在或损坏时返回空（触发全量）。"""
+class SftpSyncBackend:
+    """SFTP 传输后端（GUI 部署器用）：sync_models 的文件通道之一（issue #1294）。
+
+    duck-typed 协议（CLI 侧 ssh/scp 后端在 deploy/linux/remote_deploy.py 按同一协议实现）：
+    read_json(path) / ensure_dir(dir) / upload(local, remote) / write_text(path, text)。
+    """
+
+    def __init__(self, sftp) -> None:
+        self._sftp = sftp
+
+    def read_json(self, remote_path: str):
+        with self._sftp.open(remote_path, "r") as handle:
+            return json.load(handle)
+
+    def ensure_dir(self, remote_dir: str) -> None:
+        # SFTP mkdir 无 -p：逐级创建，已存在则忽略
+        current = ""
+        for part in PurePosixPath(remote_dir).parts:
+            current = f"{current}/{part}" if current else part
+            try:
+                self._sftp.mkdir(current)
+            except OSError:
+                pass
+
+    def upload(self, local: str, remote: str) -> None:
+        self._sftp.put(local, remote)
+
+    def write_text(self, remote_path: str, text: str) -> None:
+        with self._sftp.open(remote_path, "w") as handle:
+            handle.write(text)
+
+
+def _read_manifest_safe(backend, remote_dir: str) -> dict[str, str]:
+    """读远端 manifest（不存在/损坏返回空，触发全量）；容错在编排层，对两类后端一致。"""
     try:
-        with sftp.open(f"{remote_dir}/{MANIFEST_NAME}", "r") as handle:
-            data = json.load(handle)
-        return data if isinstance(data, dict) else {}
+        data = backend.read_json(f"{remote_dir}/{MANIFEST_NAME}")
     except Exception:  # noqa: BLE001 - 远端无清单即全量
         return {}
-
-
-def _ensure_remote_dir(sftp, remote_path: str) -> None:
-    """逐级创建远端目录（已存在则忽略）。"""
-    current = ""
-    for part in PurePosixPath(remote_path).parts[:-1]:
-        current = f"{current}/{part}" if current else part
-        try:
-            sftp.mkdir(current)
-        except OSError:
-            pass
+    return data if isinstance(data, dict) else {}
 
 
 def sync_models(
-    sftp,
+    backend,
     sources: list[tuple[Path, str]],
     remote_dir: str,
     *,
     force: bool = False,
 ) -> dict:
-    """增量同步模型文件并回写远端 manifest。
+    """增量同步模型文件并回写远端 manifest（传输后端参数化，issue #1294）。
 
-    返回 {total, uploaded, skipped, force}；force=True 时全量重传。
-    任一文件上传失败或 manifest 回写失败都会抛 ModelSyncError——失败文件绝不
+    backend 为 duck-typed 传输后端（SFTP 见 SftpSyncBackend；CLI ssh/scp 后端见
+    deploy/linux/remote_deploy.py）。返回 {total, uploaded, skipped, force}；force=True
+    时全量重传。任一文件上传失败或 manifest 回写失败都会抛 ModelSyncError——失败文件绝不
     写入远端 manifest，下次同步会重试（不会被误标为已同步而永久跳过）。
     """
     local = build_manifest(sources)
@@ -134,7 +158,7 @@ def sync_models(
     if force:
         targets = sorted(local)
     else:
-        remote = read_remote_manifest(sftp, remote_dir)
+        remote = _read_manifest_safe(backend, remote_dir)
         missing, changed = diff_manifests(remote, local)
         targets = sorted(set(missing) | set(changed))
 
@@ -144,9 +168,9 @@ def sync_models(
     for rel in targets:
         local_path = rel_to_local[rel]
         remote_path = f"{remote_dir}/{rel}"
-        _ensure_remote_dir(sftp, remote_path)
+        backend.ensure_dir(str(PurePosixPath(remote_path).parent))
         try:
-            sftp.put(str(local_path), remote_path)
+            backend.upload(str(local_path), remote_path)
             uploaded += 1
         except Exception as exc:  # noqa: BLE001 - 收集全部失败后统一抛出
             _log.warning("模型上传失败 %s: %s", rel, exc)
@@ -156,8 +180,7 @@ def sync_models(
         raise ModelSyncError(f"{len(failures)} 个模型文件上传失败: " + "; ".join(failures[:5]))
 
     try:
-        with sftp.open(f"{remote_dir}/{MANIFEST_NAME}", "w") as handle:
-            handle.write(json.dumps(local, ensure_ascii=False, sort_keys=True))
+        backend.write_text(f"{remote_dir}/{MANIFEST_NAME}", json.dumps(local, ensure_ascii=False, sort_keys=True))
     except Exception as exc:  # noqa: BLE001
         raise ModelSyncError(f"写入远端模型清单失败（下次同步将全量重传）: {exc}") from exc
 

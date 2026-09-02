@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // 镜头畸变前端纯逻辑单测（#795）：node 内置 test runner。
 //
 // 覆盖 panel_logic.js 的畸变部分——五系数参数表（键序 = OpenCV 惯例，与

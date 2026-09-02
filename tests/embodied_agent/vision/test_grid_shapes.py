@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """issue #128：N 点标定网格形状（GridShape 对象体系 + start shape 参数 + shapes 端点）。
 
 多高度会话（#590）下形状语义泛化为「每档点数 × 档数」：游标/越界/收尾全部
@@ -15,7 +16,12 @@ from camera_model_testkit import consistent_detection  # noqa: E402
 from fastapi import FastAPI  # noqa: E402  # cv2 importorskip 之后的延迟导入
 from fastapi.testclient import TestClient  # noqa: E402
 
-from embodied_agent.calibration.homography.grid_shapes import GRID_SHAPES, resolve_shape, shapes_info  # noqa: E402
+from embodied_agent.calibration.homography.grid_shapes import (  # noqa: E402
+    GRID_SHAPES,
+    GridShape,
+    resolve_shape,
+    shapes_info,
+)
 
 
 class TestGridShapes:
@@ -74,6 +80,41 @@ class TestGridShapes:
         assert set(info) == {"grid3x3", "ring8", "cross5", "grid4x4"}
         assert info["ring8"]["total_points"] == 8
         assert all(s["label"] for s in info.values())
+
+    def test_has_diagonal_corners_registered_shapes(self):
+        """对角点契约（issue #1295）：矩形网格族注册形状（grid3x3/ring8/grid4x4）均有
+        对角点——homography 角点实拍验证依赖「|dx|、|dy| 同时到各轴极值」的对角点取
+        各轴最坏位移；cross5（十字）无对角点（plane 流程合法消费者，不消费此谓词）。"""
+        for name in ("grid3x3", "ring8", "grid4x4"):
+            assert GRID_SHAPES[name].has_diagonal_corners(), f"{name} 应声明有对角点"
+        assert not GRID_SHAPES["cross5"].has_diagonal_corners()  # 十字无对角点
+
+    def test_has_diagonal_corners_parametric_grids(self):
+        """参数化矩形网格（代表性边界 grid2x3 / grid6x6）：均有对角点。"""
+        assert resolve_shape("grid2x3").has_diagonal_corners()
+        assert resolve_shape("grid6x6").has_diagonal_corners()
+
+    def test_has_diagonal_corners_false_for_cross_family(self):
+        """无对角点形状（≥6 点十字族）：谓词返回 False——homography 角点实拍验证的
+        契约边界（issue #1295）：无对角点即拒绝，不静默退边中点。"""
+
+        class CrossFamily(GridShape):
+            name = "test_cross_family"
+            label = "测试十字族"
+
+            @property
+            def total_points(self) -> int:
+                return 9
+
+            def offsets(self, step_x_m: float, step_y_m: float) -> list[tuple[float, float]]:
+                pts = [(0.0, 0.0)]
+                for sign in (-1.0, 1.0):
+                    for half in (0.5, 1.0):
+                        pts.append((sign * half * step_x_m, 0.0))
+                        pts.append((0.0, sign * half * step_y_m))
+                return pts
+
+        assert not CrossFamily().has_diagonal_corners()
 
 
 class TestParametricGrid:
@@ -217,9 +258,8 @@ def _run_locate(client) -> None:
 
 
 def _start_sweep_all(client, total):
-    """会话已 start（前置记录 anchor，issue #734）→ 跳过杯尖双触（issue #658 可选
-    相位）→ locate 归中 → 按游标扫完全部点，返回最后一次 sweep 响应。"""
-    assert client.post("/api/calibration/homography/step/tip/skip").status_code == 200
+    """会话已 start（前置记录 anchor，issue #734；#735 序列无 tip）→ locate 归中 →
+    按游标扫完全部点，返回最后一次 sweep 响应。"""
     _run_locate(client)
     last = None
     for _ in range(total):
@@ -297,37 +337,67 @@ class TestShapeApi:
         assert len(view["records"]) == 24
         assert all(r["status"] == "confirmed" for r in view["records"])
 
-    def test_cross5_full_flow_to_review(self, shape_app):
-        """十字 5 点：每档 5 点、3 档共 15 点，扫完进 review。"""
-        client, tmp_path, gui = shape_app
-        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "cross5"})
-        assert resp.json()["total_points"] == 15
+    def test_cross5_start_rejected(self, shape_app):
+        """cross5（每档 5 点 < 工程鲁棒性阈值 6）：homography start 即拒绝（issue #1042）。
 
-        last = _start_sweep_all(client, 15)
+        #590 全局相机模型标定每档需 ≥6 点（工程阈值：4 点/档即唯一可解但含噪泛化敏感），
+        低点数形状整场扫完也无法可靠 finish（records 上限封死、无追加点语义）——闸
+        前移到 start 在 0 成本报错引导换形状；plane 流程共用注册表不受影响，cross5 仍可用。"""
+        client, *_ = shape_app
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "cross5"})
+        assert resp.status_code == 400
+        assert "每档 5 点" in resp.json()["detail"]
+        assert "每档 6 点" in resp.json()["detail"]
+        # 未建会话（拒绝发生在 anchor 记录之前）
+        assert client.get("/api/calibration/homography/session").json()["active"] is False
+
+    def test_grid2x2_start_rejected(self, shape_app):
+        """参数化 grid2x2（每档 4 点，前端「自定义 2×2」拼名可达）同样被 start 拒绝。"""
+        client, *_ = shape_app
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "grid2x2"})
+        assert resp.status_code == 400
+        assert "每档 4 点" in resp.json()["detail"]
+
+    def test_grid2x3_full_flow_finishes(self, shape_app):
+        """每档恰 6 点（工程鲁棒性阈值边界，issue #1042）：grid2x3 全程可用——start →
+        3 档 × 6 点扫完 → review finish 求解发布成功（从形状定义推导的最小合法
+        每档点数，锁定阈值边界不放行 5/4 点、不误伤 6 点）。"""
+        client, *_ = shape_app
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "grid2x3"})
+        assert resp.status_code == 200
+        assert resp.json()["total_points"] == 18  # 3 档 × 6 点
+
+        last = _start_sweep_all(client, 18)
 
         assert last["phase"] == "review"
-        assert last["total"] == 15
+        finish = client.post("/api/calibration/homography/step/review/confirm")
+        assert finish.status_code == 200
+        assert finish.json()["published"] is True
 
-    def test_cross5_cursor_and_bounds(self, shape_app):
-        """十字 5 点：游标/越界/收尾全部按形状的 per-tier 点数泛化（3 档 × 5 点）。"""
+    def test_ring8_cursor_and_bounds(self, shape_app):
+        """游标/越界/收尾按形状的 per-tier 点数泛化（3 档 × 8 点，原 cross5 用例随
+        cross5 退出 homography 流程迁移至 ring8，语义不变，issue #1042）。"""
         client, _, _ = shape_app
-        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "cross5"})
-        assert resp.json()["total_points"] == 15
-        assert client.post("/api/calibration/homography/step/tip/skip").status_code == 200
+        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "ring8"})
+        assert resp.json()["total_points"] == 24
         _run_locate(client)
 
-        # 指定 index 重扫语义按 15 点校验
-        assert client.post("/api/calibration/homography/step/sweep/confirm", json={"index": 15}).status_code == 400
-        resp = client.post("/api/calibration/homography/step/sweep/confirm", json={"index": 14})
+        # 指定 index 重扫语义按 24 点校验
+        assert client.post("/api/calibration/homography/step/sweep/confirm", json={"index": 24}).status_code == 400
+        resp = client.post("/api/calibration/homography/step/sweep/confirm", json={"index": 23})
         assert resp.status_code == 200
-        assert resp.json()["index"] == 14
+        assert resp.json()["index"] == 23
 
-        # 缺省游标从显式重扫点所在档续扫：显式 index 14 落在第 3 档（tier=2），
-        # 该档剩 5 点扫完即 review
+        # 重扫不动游标（issue #1041 契约）：显式 index 23 落第 3 档，但缺省游标不被带走，
+        # 须把 24 点全扫完才进 review——跨档重扫不把流程带跑（旧实现游标被写到重扫档、
+        # 前档残留 pending 无法 finish，收尾语义与契约矛盾）
+        view = client.get("/api/calibration/homography/session").json()
+        assert view["tier_index"] == 0
+        assert view["point_index"] == 0
         last = None
-        for _ in range(5):
+        for _ in range(24):
             last = client.post("/api/calibration/homography/step/sweep/confirm")
             assert last.status_code == 200
         assert last.json()["phase"] == "review"
-        # 扫完后缺省调用被拒（游标越界 400），须指定 index 重扫
+        # 扫完后缺省调用被拒（当前步骤为 review，400），须指定 index 重扫
         assert client.post("/api/calibration/homography/step/sweep/confirm").status_code == 400

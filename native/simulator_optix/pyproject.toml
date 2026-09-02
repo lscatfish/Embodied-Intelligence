@@ -1,0 +1,47 @@
+[build-system]
+requires = ["scikit-build-core>=0.11", "pybind11>=3.0", "setuptools-scm>=8"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "embodied-simulator-optix"
+dynamic = ["version"]
+description = "仿真 CAPTURE OptiX sm_120 生产渲染内核（sidecar wheel，#924 / ADR 0025）"
+license = "Apache-2.0"
+authors = [{ name = "The Embodied-Intelligence Contributors" }]
+requires-python = ">=3.13"
+dependencies = ["numpy>=2.0"]
+
+[tool.scikit-build]
+cmake.build-type = "Release"
+# Ninja 是唯一生成器（CMakeLists 内有显式闸）；构建机需 vsdev 环境（cl + nvcc 在 PATH）
+# 导出 compile_commands.json：编辑器 IntelliSense（C_Cpp.default.compileCommands）复用真实构建参数
+cmake.args = ["-GNinja", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]
+wheel.packages = ["python/simulator_optix"]
+build-dir = "build/{wheel_tag}"
+
+[[tool.dynamic-metadata]]
+# 版本随仓库 Git/VCS 走（#924：不维护独立 0.1.0）；root 指向仓库根（worktree）
+field = "version"
+provider = "scikit_build_core.metadata.setuptools_scm"
+
+[tool.setuptools_scm]
+root = "../.."
+
+# uv 构建缓存键（#1193）：默认仅按本目录 pyproject mtime 判失效——commit 前进后
+# sync 仍静默装着旧 commit 的 wheel（主仓实测陈旧安装）。改为「构建输入 ctime +
+# git commit（tags 供含 tag 的点位版本）」后，commit 前进时正确重建（真 clone 与
+# worktree 均实测；worktree 需 uv ≥0.11.20，早期版本受上游 #19705 影响读 null）。
+# 跨 worktree 不复用 wheel：file 键是 ctime 非内容哈希，每树仍需构建一次。
+# cache-keys 整体替换默认键，新增构建输入目录须同步补条目
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "CMakeLists.txt" },
+    { file = "cmake/**" },
+    { file = "cpp/**" },
+    { file = "cuda/**" },
+    { file = "include/**" },
+    { file = "python/**" },
+    { file = "third_party/**" },
+    { git = { commit = true, tags = true } },
+]

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """颜色标定 REST adapter。"""
 
 from __future__ import annotations
@@ -39,11 +40,6 @@ _LOW_SAT_FLAG_THRESHOLD = 10
 def create_color_calibration_router(gui: GuiServer, detection, image_dir: str | None) -> APIRouter:
     """创建颜色档案采样与管理路由。"""
     router = APIRouter()
-
-    def _reload_vision_calibration(waypoint: str) -> None:
-        ctx = gui.get_context()
-        if ctx is not None:
-            ctx.vision.reload_calibration(waypoint)
 
     def _check_color_waypoint(waypoint: str) -> None:
         if gui.waypoints.get(waypoint) is None:
@@ -109,7 +105,7 @@ def create_color_calibration_router(gui: GuiServer, detection, image_dir: str | 
             )
         store = detection.color_profiles
         store.add_sample(req.waypoint, color_en, sample)
-        _reload_vision_calibration(req.waypoint)
+        store.reload(req.waypoint)
         count = len(store.list_samples(req.waypoint, color_en))
         gui.logger.log(
             "calibration",
@@ -148,7 +144,7 @@ def create_color_calibration_router(gui: GuiServer, detection, image_dir: str | 
         store = detection.color_profiles
         if not store.delete_sample(req.waypoint, to_en(req.color), req.index):
             raise HTTPException(status_code=404, detail=f"样本不存在: {req.waypoint}/{req.color}[{req.index}]")
-        _reload_vision_calibration(req.waypoint)
+        store.reload(req.waypoint)
         return {"ok": True}
 
     return router

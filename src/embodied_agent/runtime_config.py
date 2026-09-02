@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """统一现场配置根的初始化与完整性校验。
 
 现场配置项 = 可插拔条目（规范 §4 注册表 + 组合根，#813）：每个 owner 模块导出自己的
@@ -161,6 +162,8 @@ def _validate_manifest(path: Path) -> None:
         manifest = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeConfigError(f"现场配置 JSON 无效: {path.parent}") from exc
+    if not isinstance(manifest, dict):
+        raise RuntimeConfigError(f"现场配置格式无效: {path}")
     if manifest.get("schema_version") != RUNTIME_CONFIG_SCHEMA_VERSION:
         raise RuntimeConfigError(f"不支持的现场配置 schema_version: {manifest.get('schema_version')}")
 

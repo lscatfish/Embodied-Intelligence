@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """场景数据：Pose、Scene、坐标 fixtures、移行解析。"""
 
 from __future__ import annotations

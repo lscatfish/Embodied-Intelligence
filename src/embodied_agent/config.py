@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """统一配置层。所有 IP、端口与运行参数集中管理，从 .env 加载。"""
 
 from __future__ import annotations
@@ -104,7 +105,7 @@ class AppConfig(BaseSettings):
     vision_timeout: float = 5.0
     image_dir: str = "./data/images"
     vision_capture_cmd: str = "CAPTURE"  # VM 拍照分支命令名（联调对齐）
-    vm_protocol: str = "v2"  # VM 协议策略（vision/protocol.py），视觉侧改协议时切换
+    vm_protocol: str = "v2"  # VM 协议策略（vision/vm/protocol.py），视觉侧改协议时切换
 
     # ─── 语音参数 ───
     speech_assets_dir: str = "./assets/speech"

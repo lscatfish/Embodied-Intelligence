@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """SpeechClient 断线自动重连测试（轻量、不依赖真实网络/等待）。
 
 断言只走公开接口（connect/disconnect/connect_once/listen/dispatch_loop/set_connected/
@@ -13,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from embodied_agent.speech.client import SpeechClient
+from embodied_agent.speech.client.client import SpeechClient
 
 
 class FakeWS:
@@ -88,7 +89,7 @@ async def test_reconnect_loop_retries_until_success(client):
 async def test_listen_marks_disconnected_on_close(client, wait_until):
     """WebSocket 正常结束后 is_connected 应置为 False（经 connect_once 的真实清理路径）。"""
     ws = FakeWS([])
-    with patch("embodied_agent.speech.client.websockets.connect", AsyncMock(return_value=ws)):
+    with patch("embodied_agent.speech.client.client.websockets.connect", AsyncMock(return_value=ws)):
         ok = await client.connect_once()
     assert ok is True
     # connect_once 已启动后台 listen 任务：空队列立即结束 → finally 清理（断线 + 关连接）
@@ -101,7 +102,9 @@ async def test_listen_marks_disconnected_on_close(client, wait_until):
 @pytest.mark.asyncio
 async def test_speak_does_not_raise_when_service_down(client):
     """语音服务未连接时 speak 不应抛未处理异常，避免拖垮 Agent。"""
-    with patch("embodied_agent.speech.client.httpx.AsyncClient.post", side_effect=httpx.ConnectError("connect error")):
+    with patch(
+        "embodied_agent.speech.client.client.httpx.AsyncClient.post", side_effect=httpx.ConnectError("connect error")
+    ):
         await client.speak("hello")
     # tts_event 应被设置，wait_for_tts_done 不会永久阻塞
     assert client.tts_event.is_set()
@@ -125,6 +128,26 @@ async def test_callback_dispatched_on_asr_event(client, wait_until):
     dispatch.cancel()
 
     assert received == ["开始任务一"]
+
+
+@pytest.mark.asyncio
+async def test_asr_failed_dispatches_callback(client, wait_until):
+    """收到 asr.failed 事件后 asr_failed 回调被调用（payload 透传事件字段，issue #1058）。"""
+    received = []
+
+    def cb(payload):
+        received.append(payload)
+
+    client.on_asr_failed(cb)
+
+    dispatch = asyncio.create_task(client.dispatch_loop())
+    ws = FakeWS(['{"event": "asr.failed", "error_code": "ASR_ENGINE_UNAVAILABLE", "retryable": true}'])
+    await client.listen(ws)
+    # 等 dispatcher 消费完队列
+    await wait_until(lambda: received)
+    dispatch.cancel()
+
+    assert received == [{"event": "asr.failed", "error_code": "ASR_ENGINE_UNAVAILABLE", "retryable": True}]
 
 
 # ─── tts.finished 按 request_id 精确匹配 ───
@@ -174,4 +197,33 @@ async def test_speak_http_error_does_not_hang():
     fake_http.aclose = AsyncMock()
     client = SpeechClient(base_url="http://127.0.0.1:8765", http_client=fake_http)
     await client.speak("hello")
+    assert client.tts_event.is_set()
+
+
+# ─── cancel_speak 失败不拖垮停止/复位事务（issue #1151） ───
+
+
+@pytest.mark.asyncio
+async def test_cancel_speak_does_not_raise_on_read_timeout(client):
+    """语音服务事件循环冻结（TCP 仍 accept 但无响应）时 cancel 超时不抛异常，
+    且置位 tts_event 让在途播报等待立即放行——否则停止事务卡在
+    wait_for_tts_done 30s、状态迟迟不回 IDLE。"""
+    client.tts_event.clear()
+    with patch(
+        "embodied_agent.speech.client.client.httpx.AsyncClient.post",
+        side_effect=httpx.ReadTimeout("frozen"),
+    ):
+        await client.cancel_speak()
+    assert client.tts_event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_cancel_speak_does_not_raise_when_service_down(client):
+    """语音服务未连接时 cancel 不抛异常（与 speak 同口径），同样置位事件。"""
+    client.tts_event.clear()
+    with patch(
+        "embodied_agent.speech.client.client.httpx.AsyncClient.post",
+        side_effect=httpx.ConnectError("connect error"),
+    ):
+        await client.cancel_speak()
     assert client.tts_event.is_set()

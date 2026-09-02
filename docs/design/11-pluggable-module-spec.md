@@ -14,7 +14,7 @@
 | ------ | ------ | ------ |
 | `src/embodied_agent/`（含 gui/） | ✅ 适用 | 本文全部条款 |
 | `src/robot_protocol/` | ➖ 不变 | 遵循 ADR 0017 既有约束（纯值/纯数学/无 I/O），本文不新增条款 |
-| `src/simulator/` | ❌ 排除 | 是否采用同款规范另行决策（sim 分支） |
+| `src/simulator/` | ❌ 排除 | 是否采用同款规范另行决策（building 分支） |
 | `tools/` | ❌ 排除 | 遵循 [tools/AGENTS.md](../../tools/AGENTS.md) 既有铁律 |
 
 配套：测试侧规范见 [`tests/AGENTS.md`](../../tests/AGENTS.md)（分层模型、断言边界、

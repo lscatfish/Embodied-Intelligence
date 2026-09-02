@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """VisionMaster TCP 客户端（asyncio 原生）。纯连接层，协议解析交给 VmProtocol 策略。
 
 职责：连接管理 + 发命令 + 收原始字符串。
@@ -12,8 +13,9 @@ from pathlib import Path
 
 from embodied_agent.logging_utils import logged
 from embodied_agent.net.tcp_line_client import TcpLineClient
+from embodied_agent.vision.image_selector import latest_capture_image
 from embodied_agent.vision.models import DetectResult
-from embodied_agent.vision.protocol import VmProtocol, VmProtocolV2
+from embodied_agent.vision.vm.protocol import VmProtocol, VmProtocolV2
 from robot_protocol.colors import to_en
 
 
@@ -103,6 +105,8 @@ class VmClient(TcpLineClient):
         先记录拍照前的最新图片，发送拍照命令后轮询等待出现更新的图片，
         避免 VM 尚未存好新图时读到上一次拍照的旧图（图片命名
         00_YYYYMMDDhhmmssXXXX.jpeg，VM 侧有保存上限，旧图可能是悬空文件）。
+        超时未等到新图返回空字符串（回执成功 ≠ 文件已落盘，协议 §8.2 弱解析），
+        调用方按失败处理（任务对象播报失败、标定抛 CaptureError、REST 502）。
         """
         before = self._latest_image()
         command = self._protocol.build_capture(self._capture_cmd)
@@ -111,23 +115,26 @@ class VmClient(TcpLineClient):
         return await self._wait_for_new_image(before, wait_timeout)
 
     async def _wait_for_new_image(self, before: str, timeout: float) -> str:
-        """轮询等待比 before 更新（mtime 更大）的图片。"""
-        before_mtime = Path(before).stat().st_mtime if before and Path(before).exists() else 0.0
+        """轮询等待出现比 before 更新的图片；超时返回 ""（未等到新图）。
+
+        "出现新图"判定用名字差异（目录按名字最新的文件 ≠ before）而非 mtime：
+        拍照文件名 00_YYYYMMDDhhmmssXXXX.jpeg 时间编码且单调递增，名字即时序；
+        Windows 文件时间戳粒度下后写入文件的 mtime 可能 ≤ 参考图（#1282），
+        严格 st_mtime > 比较会漏判导致空超时。名字差异不受 mtime 平手/反序影响。
+        """
         deadline = asyncio.get_running_loop().time() + timeout
         while asyncio.get_running_loop().time() < deadline:
             latest = self._latest_image()
-            if latest and Path(latest).exists() and Path(latest).stat().st_mtime > before_mtime:
+            if latest and latest != before and Path(latest).exists():
                 return latest
             await asyncio.sleep(0.1)
-        return self._latest_image()
+        return ""
 
     def _latest_image(self) -> str:
-        """读取图片目录中最新的 00_*.jpeg / 00_*.jpg 文件（按文件名倒序 = 时间戳倒序）。"""
-        if not self._image_dir.exists():
-            return ""
-        images = sorted(
-            [*self._image_dir.glob("00_*.jpeg"), *self._image_dir.glob("00_*.jpg")],
-            key=lambda p: p.name,
-            reverse=True,
-        )
-        return str(images[0]) if images else ""
+        """读取图片目录中最新的 00_*.jpeg / 00_*.jpg 文件（按文件名倒序 = 时间戳倒序）。
+
+        无图返回 ""（轮询中间态：capture_task_card 等待新图期间目录尚无
+        新图属正常，非错误），选择器本体为 vision.image_selector 唯一实现。
+        """
+        latest = latest_capture_image(self._image_dir)
+        return str(latest) if latest is not None else ""

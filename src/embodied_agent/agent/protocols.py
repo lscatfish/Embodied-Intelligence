@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """AgentContext 依赖的 Protocol 定义（structural typing，零运行时开销，不引入导入环）。"""
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ if TYPE_CHECKING:
     # 仅类型标注引用（TaskActivity 定义在 tasks/task_activity.py，叶模块）；
     # 运行时 import 会经 tasks/__init__ → assembly_task → context → protocols 成环
     from embodied_agent.agent.tasks.task_activity import TaskActivity
+    from embodied_agent.robot.motion_hub import MotionControlHub
 
 
 @runtime_checkable
@@ -22,6 +24,7 @@ class SpeechProtocol(Protocol):
 
     def on_wakeup(self, callback: Callable) -> None: ...
     def on_asr_result(self, callback: Callable[[str], None]) -> None: ...
+    def on_asr_failed(self, callback: Callable[[dict], None]) -> None: ...
 
     async def speak(self, text: str) -> None: ...
     async def speak_file(self, wav_path: str) -> None: ...
@@ -50,6 +53,9 @@ class AnnouncerProtocol(Protocol):
 class GuiProtocol(Protocol):
     """Web GUI 推送接口（GuiServer 实现）。"""
 
+    motion_hub: MotionControlHub
+    """统一运动控制 hub 单例（GuiServer 持有）；orchestrator 启动任务经它 activate("agent") 抢占运动权。"""
+
     def push_state(self, state: AgentState) -> None: ...
     def push_activity(self, activity: TaskActivity) -> None:
         """推送任务二 TaskActivity 结构化事件（issue #393）：GUI activity 投影的
@@ -65,4 +71,4 @@ class GuiProtocol(Protocol):
 class LoggerProtocol(Protocol):
     """方法级日志接口（AgentLogger 实现）。"""
 
-    def log(self, module: str, action: str, data: str) -> None: ...
+    def log(self, module: str, action: str, data: str, level: str = "info") -> None: ...

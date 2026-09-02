@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """ticket-04: 九点标定流程 + 持久化精度测试。"""
 
 from __future__ import annotations

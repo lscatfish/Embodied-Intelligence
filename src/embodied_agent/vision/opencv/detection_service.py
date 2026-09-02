@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """DetectionService：色块检测的统一入口。
 
 工作检测、颜色标定找候选、九点标定采集三个流程共用同一套检测管线
@@ -92,6 +93,43 @@ class DetectionService:
         else:
             detections = self._detector.detect(image, color_en)
         return detections, ("calibrated" if profile is not None else "default")
+
+    def detect_multi(
+        self,
+        image: np.ndarray,
+        colors: list[str],
+        waypoint: str | None = None,
+        *,
+        policy: SearchPolicy = SearchPolicy.PROFILE_THEN_DEFAULT,
+    ) -> dict[str, tuple[list[dict], str]]:
+        """一次预处理检测多种颜色（issue #1028：detect_all 生产接线），返回 {颜色: (检出列表, 档案状态)}。
+
+        与逐色 detect() 逐位等价（ColorDetector.detect_all 保证，等价性由
+        test_detect_all_equivalence.py 深比较锁定）：与颜色无关的预处理
+        （洗白增强 + GaussianBlur + BGR2HSV）每种形态只算一次，同形态多色共享，
+        不再逐色重复解码/预处理。策略语义逐色保持——PROFILE_THEN_DEFAULT 下有
+        档案色走档案（空检出补 _warn_if_profile_suspect_stale 旁路告警，与 detect
+        一致）、无档案色回退默认阈值；DEFAULT_ONLY 全走默认阈值。UNION 是
+        find_candidates 专用的并集逻辑，不接入多色入口。
+        """
+        if policy is SearchPolicy.UNION:
+            raise ValueError("detect_multi 不支持 UNION 策略（颜色标定 find_candidates 专用，请逐色 detect）")
+        colors_en = [to_en(c) for c in colors]
+        profiles: dict[str, dict | None] = {}
+        for color_en in colors_en:
+            profile = None
+            if policy is not SearchPolicy.DEFAULT_ONLY and waypoint:
+                profile = self._color_profiles.profile_for(waypoint, color_en)
+            profiles[color_en] = profile
+        detections = self._detector.detect_all(image, colors_en, profiles)
+        results: dict[str, tuple[list[dict], str]] = {}
+        for color, color_en in zip(colors, colors_en, strict=True):
+            profile = profiles[color_en]
+            color_dets = detections[color_en]
+            if profile is not None and not color_dets:
+                self._warn_if_profile_suspect_stale(image, color_en, waypoint)
+            results[color] = (color_dets, "calibrated" if profile is not None else "default")
+        return results
 
     def _warn_if_profile_suspect_stale(self, image: np.ndarray, color_en: str, waypoint: str) -> None:
         """档案疑似过期告警（issue #193）：档案路径检出为空时做默认阈值旁路试检，

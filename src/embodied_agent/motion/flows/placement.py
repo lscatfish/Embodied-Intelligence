@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置校正会话的机械臂运动语义接口。"""
 
 from __future__ import annotations

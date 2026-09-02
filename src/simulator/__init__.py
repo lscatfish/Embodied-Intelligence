@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真世界模型与坐标骨架（issue #403）+ 渲染器（#404）+ 仿真机械臂 TCP 服务（#405）+ 仿真视觉 TCP 服务（#406）+ 一键启动编排（#408）。
 
 world/entities/spring/layout 为纯 Python、无 I/O、无 asyncio 的世界数据模型；

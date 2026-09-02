@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """文件 tail 监听。周期读增量，解析后推 GUI。"""
 
 from __future__ import annotations

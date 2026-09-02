@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """全局相机模型持久化：单文件存取、内容指纹与「写入即通知」生命周期。
 
 原属 `calibration/camera_model_store.py`，相机能力独立成模块时整体迁入
@@ -33,11 +34,15 @@ from robot_protocol.pose import normalize_quaternion
 CAMERA_MODEL_FILE = Path("runtime_config/calibration/camera_model.json")
 CAMERA_MODEL_SCHEMA_VERSION = 1
 
-# v1 旧文件「无 cup_eccentricity_xy 键」哨兵（issue #658）：sha 校验据此走旧公式
-# 少兼容删除时限（#818）：现场相机模型文件全部经新版重发布（含 cup_eccentricity_xy 键）
-# 后删除，预计 2026 年秋季赛前复标后；届时本哨兵与 store.py 中 v1 兼容分支
-# （load/_content_sha256）连同 tests/embodied_agent/camera/test_camera_model_store.py 的
-# v1 字节级 golden 用例 test_legacy_file_without_eccentricity_key_loads 一起删。
+# v1 旧文件「无 cup_eccentricity_xy 键」哨兵（issue #658）：sha 校验据此走旧公式。
+# issue #735 起杯尖偏心拆到独立工具标定 store（calibration/tool/），publish 停写该键
+# ——新发布回到「无键」旧公式；读兼容保留：含键旧文件仍按含键公式校验（w 值忽略
+# 不迁移，偏心一次性重测）。
+# 少兼容删除时限（#818 同机制）：现场相机模型文件全部经新版重发布（不再含
+# cup_eccentricity_xy 键）后删除，预计 2026 年秋季赛前复标后；届时本哨兵与 store.py
+# 中全部双公式分支（load/_content_sha256）连同
+# tests/embodied_agent/camera/test_camera_model_store.py 的两条字节级 golden 用例
+# （含键/无键各一）一起删，只留无键公式。
 _KEY_ABSENT = object()
 
 _log = logging.getLogger(__name__)
@@ -82,7 +87,7 @@ class PlaneArchives:
 
 @dataclass(frozen=True)
 class StoredCameraModel:
-    """已持久化的全局相机模型 + 平面存档（平面未标定时为 None）+ 杯尖偏心（未测量为 None）。"""
+    """已持久化的全局相机模型 + 平面存档（平面未标定时为 None）。"""
 
     model: GlobalCameraModel
     plane_archives: PlaneArchives | None
@@ -90,9 +95,6 @@ class StoredCameraModel:
     revision_id: str
     content_sha256: str
     fingerprint: str
-    # 杯尖水平偏心 w（米，双触测量，issue #658）：随模型一同发布，进内容指纹——
-    # 重测变化即触发失效链；None = 未测量（抓取回退置零）
-    cup_eccentricity_xy: tuple[float, float] | None = None
 
 
 def effective_camera_model(stored: StoredCameraModel | None, *, distortion_apply: bool) -> StoredCameraModel | None:
@@ -149,6 +151,10 @@ class CameraModelStore:
         """读取并校验模型文件；缺失/损坏/指纹不符返回 None（视为未标定）。"""
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
+            # 顶层 JSON 非 dict（如数组/标量）是数据契约违例：与 schema_version 检查同族，
+            # 属契约校验而非异常兜底——损坏即拒载，避免后续 .get 裸抛 AttributeError。
+            if not isinstance(data, dict):
+                return None
             if data.get("schema_version") != CAMERA_MODEL_SCHEMA_VERSION:
                 return None
             revision_id = str(data["revision_id"])
@@ -162,13 +168,10 @@ class CameraModelStore:
                     table_touch_z=float(plane_data["table_touch_z"]),
                 )
             )
-            # 杯尖偏心（issue #658）：v1 旧文件无此键——按旧公式校验内容 sha
-            # （首次重新发布即写新格式）
-            # 少兼容删除时限（#818）：现场相机模型文件全部经新版重发布（含该键）后删除，
-            # 预计 2026 年秋季赛前复标后；届时连同 test_camera_model_store.py 的
-            # test_legacy_file_without_eccentricity_key_loads 一起删。
+            # 杯尖偏心键仅存于旧文件（issue #735 起停写，拆到独立工具标定 store）：
+            # 读兼容仅此一处——按有无该键选择 sha 公式，值忽略不迁移（偏心一次性重测）
+            # 少兼容删除时限：现场文件全部重发布（无键）后随 _KEY_ABSENT 哨兵同批删除。
             ecc_raw = data.get("cup_eccentricity_xy", _KEY_ABSENT)
-            cup_eccentricity_xy = None if ecc_raw in (None, _KEY_ABSENT) else (float(ecc_raw[0]), float(ecc_raw[1]))
             content_sha256 = self._content_sha256(model, plane_archives, ecc_raw)
             fingerprint = self._fingerprint(revision_id, content_sha256)
             if data.get("content_sha256") != content_sha256 or data.get("fingerprint") != fingerprint:
@@ -180,9 +183,8 @@ class CameraModelStore:
                 revision_id=revision_id,
                 content_sha256=content_sha256,
                 fingerprint=fingerprint,
-                cup_eccentricity_xy=cup_eccentricity_xy,
             )
-        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError, IndexError):
             return None
 
     def publish(
@@ -191,14 +193,13 @@ class CameraModelStore:
         *,
         plane_archives: PlaneArchives | None = None,
         calibrated_at: str | None = None,
-        cup_eccentricity_xy: tuple[float, float] | None = None,
     ) -> StoredCameraModel:
-        """原子写入模型 + 平面存档 + 杯尖偏心，写完广播订阅者（热更新）。
+        """原子写入模型 + 平面存档，写完广播订阅者（热更新）。
 
         plane_archives 缺省（None）时平面存档落空值（模块 1 只发布相机模型、
         平面未标定；模块 2 完成后经 update_plane_archives 写入）。
-        cup_eccentricity_xy（issue #658）：双触测量的杯尖水平偏心，None = 未测量
-        （抓取回退置零）；进内容指纹——重测变化即触发失效链。
+        杯尖偏心（issue #735）不再随模型发布——领域上属工具标定，独立落
+        calibration/tool/ 的 store（失效链经指纹第三键 cup_eccentricity 触发）。
         """
         archives_none = plane_archives is None
         if plane_archives is None:
@@ -211,7 +212,7 @@ class CameraModelStore:
         )
         timestamp = calibrated_at or datetime.now().isoformat()
         revision_id = str(uuid4())
-        content_sha256 = self._content_sha256(normalized, plane_archives, cup_eccentricity_xy)
+        content_sha256 = self._content_sha256(normalized, plane_archives)
         fingerprint = self._fingerprint(revision_id, content_sha256)
         stored = StoredCameraModel(
             model=normalized,
@@ -220,15 +221,11 @@ class CameraModelStore:
             revision_id=revision_id,
             content_sha256=content_sha256,
             fingerprint=fingerprint,
-            cup_eccentricity_xy=cup_eccentricity_xy,
         )
         payload = {
             "schema_version": CAMERA_MODEL_SCHEMA_VERSION,
             "model": normalized.to_dict(),
             "plane_archives": plane_archives.to_dict(),
-            "cup_eccentricity_xy": (
-                None if cup_eccentricity_xy is None else [float(cup_eccentricity_xy[0]), float(cup_eccentricity_xy[1])]
-            ),
             "calibrated_at": timestamp,
             "revision_id": revision_id,
             "content_sha256": content_sha256,
@@ -256,8 +253,7 @@ class CameraModelStore:
             raise ValueError("相机模型未发布，无法写入平面存档（请先完成相机模型标定）")
         timestamp = calibrated_at or current.calibrated_at
         revision_id = str(uuid4())
-        # 杯尖偏心随模型内容一并携带（issue #658）：重写平面存档不丢测量结果
-        content_sha256 = self._content_sha256(current.model, plane_archives, current.cup_eccentricity_xy)
+        content_sha256 = self._content_sha256(current.model, plane_archives)
         fingerprint = self._fingerprint(revision_id, content_sha256)
         stored = StoredCameraModel(
             model=current.model,
@@ -266,17 +262,11 @@ class CameraModelStore:
             revision_id=revision_id,
             content_sha256=content_sha256,
             fingerprint=fingerprint,
-            cup_eccentricity_xy=current.cup_eccentricity_xy,
         )
         payload = {
             "schema_version": CAMERA_MODEL_SCHEMA_VERSION,
             "model": current.model.to_dict(),
             "plane_archives": plane_archives.to_dict(),
-            "cup_eccentricity_xy": (
-                None
-                if current.cup_eccentricity_xy is None
-                else [float(current.cup_eccentricity_xy[0]), float(current.cup_eccentricity_xy[1])]
-            ),
             "calibrated_at": timestamp,
             "revision_id": revision_id,
             "content_sha256": content_sha256,
@@ -301,9 +291,8 @@ class CameraModelStore:
         plane_archives: PlaneArchives | None,
         cup_eccentricity_xy: tuple[float, float] | None | object = _KEY_ABSENT,
     ) -> str:
-        # cup_eccentricity_xy=_KEY_ABSENT（v1 旧文件无此键）按旧公式——内容不含该键
-        # 少兼容删除时限（#818）：与 _KEY_ABSENT 哨兵 / load() 的 v1 兼容分支同批删除，
-        # 现场文件全部重发布后到期（见文件头哨兵处注释）。
+        # cup_eccentricity_xy=_KEY_ABSENT（无键文件）按无键公式——issue #735 起新发布
+        # 均为无键；含键仅余旧文件读兼容（值不参与模型语义，见文件头哨兵注释删除时限）。
         content = {
             "model": model.to_dict(),
             "plane_archives": plane_archives.to_dict() if plane_archives is not None else None,

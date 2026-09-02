@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """机械臂服务对象：高阶动作封装（点位运动、抓取/放置序列、复位）。
 
 对上（任务对象）只暴露简单方法，内部组合 RobotClient 原子命令与点位表。
@@ -12,12 +13,12 @@ from collections.abc import Callable
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.robot.client import MotionProfileParameters, RobotClient
-from embodied_agent.robot.placement_composition import (
+from embodied_agent.robot.placement.composition import (
     PlacementCorrectionStack,
     compose_place_pose,
     compose_raw_place_pose,
 )
-from embodied_agent.robot.placement_math import PickTarget, grip_eccentricity_offset_xy, nearest_square_alignment_rad
+from embodied_agent.robot.placement.math import PickTarget, grip_eccentricity_offset_xy, nearest_square_alignment_rad
 from embodied_agent.robot.waypoint import WaypointManager, pose_is_taught
 from robot_protocol.compensation_math import apply_correction
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
@@ -129,10 +130,17 @@ class RobotService:
 
     @logged("robot")
     async def goto_waypoint(self, name: str, speed_gear: SpeedGear | str | None = None) -> bool:
-        """移动到命名点位（内部 = 查表 + move_to 精确坐标）。挡位缺省走 travel。"""
+        """移动到命名点位（内部 = 查表 + move_to 精确坐标）。挡位缺省走 travel。
+
+        守卫：点位未示教（全零占位，含 HOME 模板占位，issue #1027）抛 ValueError，
+        不把模板/占位坐标直发机械臂——否则 movej 只会得到不可读的 IK 报错，
+        复位/收尾链路（异常恢复、语音复位）会在运行中途失效。
+        """
         pose = self._waypoints.get(name)
         if pose is None:
             raise KeyError(f"点位 {name} 不存在（先在点位管理中示教保存）")
+        if not pose_is_taught(pose):
+            raise ValueError(f"点位 {name} 未示教，请先在点位与校核页示教")
         return await self.move_to(pose, speed_gear)
 
     def waypoint_pose(self, name: str) -> RobotPose | None:
@@ -240,7 +248,7 @@ class RobotService:
         垂直度校正 ΔR（issue #268/#254）右乘作用于抓取姿态——杯轴任意 rz 恒垂直。
         杯尖偏心回退（issue #658）：偏心 w 随抓取 rz 旋转，按 [Rz(rz_ref)−Rz(rz_pick)]·w
         回退法兰指令 XY——rz_ref = 拍照位姿 rz（anchor/观察位基准），该处回退恒零，
-        与既有 anchor 吸收语义逐位一致；w 由双触测量（calibration/homography/cup_eccentricity.py）。
+        与既有 anchor 吸收语义逐位一致；w 由双触测量（calibration/tool/math.py，issue #735 拆出为独立工具标定模块）。
         """
         rz_rad = math.radians(target.angle_deg)
         if current_rz_rad is not None:

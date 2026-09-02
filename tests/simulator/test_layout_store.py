@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真布局存档服务对象测试（issue #507）：多份命名布局存档的序列化层。
 
 LayoutStore（唯一文件 I/O 层）在 tmp_path 注入 root 下：save → 全新世界 apply →
@@ -9,12 +10,13 @@ SimWorld.apply_layout 的持有拒绝（世界层）一并覆盖。
 
 from __future__ import annotations
 
-import math
+from pathlib import Path
 
 import pytest
 import yaml
+from sim_world_testkit import _tip_block_side
 
-from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
+from robot_protocol.pose import rotate_vector
 from simulator.store.layout_store import LAST_FILE, LayoutStore
 from simulator.world.entities import BlockColor, BlockState
 from simulator.world.errors import SimulatorError
@@ -22,18 +24,6 @@ from simulator.world.layout import default_world
 
 # 假 PNG 图片字节（魔数 + 载荷）：save 应原样落盘、load 原样读回（无损 round-trip）
 _FAKE_PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(32))
-
-
-def _tip_block_side(world, block) -> None:
-    """把方块在台面放倒（绕 X 转 90° 侧躺）并沉降到静止。"""
-    pose = world.block_pose(block)
-    half = block.edge / 2.0
-    q = rpy_to_quaternion(math.pi / 2, 0.0, 0.0)
-    world.physics.set_pose(
-        world.block_body(block),
-        RobotPose(x=pose.x, y=pose.y, z=half, qw=q[0], qx=q[1], qy=q[2], qz=q[3]),
-    )
-    world.step(2000)
 
 
 # ---------- round-trip：完整布局逐字段还原 ----------
@@ -185,6 +175,36 @@ def test_load_data_bool_as_number_rejected(tmp_path) -> None:
         store.load_data("A")
 
 
+# 非有限数值改写点：四类数值通道各取一字段（workbench/tray/方块 pose3d/任务卡），
+# 参数化坏值 .nan/.inf/-.inf（load→改→dump 回写，不依赖默认布局的具体数值）
+_NON_FINITE_FIELDS = {
+    "workbench.x": lambda raw, v: raw["workbench"].__setitem__("x", v),
+    "tray.yaw": lambda raw, v: raw["tray"].__setitem__("yaw", v),
+    "blocks[0].pose3d.qw": lambda raw, v: raw["blocks"][0]["pose3d"].__setitem__("qw", v),
+    "cards[1].y": lambda raw, v: raw["cards"][1].__setitem__("y", v),
+}
+
+
+@pytest.mark.parametrize("field", list(_NON_FINITE_FIELDS))
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_load_data_non_finite_number_rejected(tmp_path, field, value) -> None:
+    """非有限数值（YAML `.nan`/`.inf`）通过类型判定 → SimulatorError 带文件路径（#1103）。
+
+    NaN/Inf 若放行会直达引擎刚体位姿且无任何报错（物理爆值保存的毒档静默恢复成坏世界），
+    必须在文件层拦下。
+    """
+    store = LayoutStore(tmp_path)
+    world = default_world(seed=42)
+    store.save(world, "A")
+    layout_path = tmp_path / "A" / "layout.yaml"
+    raw = yaml.safe_load(layout_path.read_text(encoding="utf-8"))
+    _NON_FINITE_FIELDS[field](raw, value)
+    layout_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="必须是有限数值") as exc:
+        store.load_data("A")
+    assert str(layout_path) in str(exc.value)
+
+
 def test_load_data_unknown_key_rejected(tmp_path) -> None:
     """未知顶层键 → SimulatorError 带文件路径。"""
     store = LayoutStore(tmp_path)
@@ -218,6 +238,56 @@ def test_load_data_missing_card_image_file_reports_path(tmp_path) -> None:
         img.unlink()
     with pytest.raises(SimulatorError, match="卡片图片文件缺失"):
         store.load_data("A")
+
+
+def test_load_data_unreadable_card_image_raises_simulator_error(tmp_path, monkeypatch) -> None:
+    """图片文件存在但 OS 层读失败（Windows 独占/ACL/磁盘）→ SimulatorError（#1102）。
+
+    与「文件缺失」同属「存档不可恢复」族——OSError 收敛进唯一 I/O 层为 SimulatorError，
+    不穿透击溃 run_sim 启动恢复。monkeypatch read_bytes 伪造 I/O 边界失败
+    （先例 test_config_committer：monkeypatch AppConfig.save 抛 OSError）。
+    """
+    store = LayoutStore(tmp_path)
+    world = default_world(seed=42)
+    world.task_cards[0].image = _FAKE_PNG
+    store.save(world, "A")
+    card_files = list((tmp_path / "A").glob("card*"))
+    assert len(card_files) == 1  # 文件确实存在，只模拟「读不出」而非「缺失」
+
+    def _blocked(self: Path, *args, **kwargs) -> bytes:  # noqa: ANN002, ANN003
+        raise PermissionError("模拟文件被占用")
+
+    monkeypatch.setattr(Path, "read_bytes", _blocked)
+    with pytest.raises(SimulatorError, match="卡片图片文件读取失败"):
+        store.load_data("A")
+
+
+def test_load_data_unreadable_layout_yaml_raises_simulator_error(tmp_path, monkeypatch) -> None:
+    """layout.yaml 存在但读不出（锁定/ACL）→ SimulatorError，与卡片图片同族收敛（#1102）。"""
+    store = LayoutStore(tmp_path)
+    world = default_world(seed=42)
+    store.save(world, "A")
+
+    def _blocked(self: Path, *args, **kwargs) -> str:  # noqa: ANN002, ANN003
+        raise PermissionError("模拟文件被占用")
+
+    monkeypatch.setattr(Path, "read_text", _blocked)
+    with pytest.raises(SimulatorError, match="布局存档读取失败"):
+        store.load_data("A")
+
+
+def test_read_last_unreadable_returns_none(tmp_path, monkeypatch) -> None:
+    """last.txt 存在但读不出 → None（视为失效指针 → 回默认布局），不让 OSError 击溃启动（#1102）。"""
+    store = LayoutStore(tmp_path)
+    world = default_world(seed=42)
+    store.save(world, "A")
+    assert store.read_last() == "A"
+
+    def _blocked(self: Path, *args, **kwargs) -> str:  # noqa: ANN002, ANN003
+        raise PermissionError("模拟文件被占用")
+
+    monkeypatch.setattr(Path, "read_text", _blocked)
+    assert store.read_last() is None
 
 
 def test_load_data_image_path_escape_rejected(tmp_path) -> None:

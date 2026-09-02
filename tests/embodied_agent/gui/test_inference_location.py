@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """推理位置切换与盒子端部署 API 测试。
 
 覆盖：GET/POST /speech/inference-location（前置校验、生命周期跟随、热更新）、
@@ -9,11 +10,14 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
 
 from fastapi.testclient import TestClient
 
-from embodied_agent.speech.health_probe import SpeechHealth
+from embodied_agent.config_committer import ConfigApplyError
+from embodied_agent.gui.ops.speech import box_env
+from embodied_agent.speech.client.health_probe import SpeechHealth
 
 # config / gui / app / client 共享 fixture 见 conftest.py（issue #683 装配单点）
 # box_health / ssh 经 make_app 构造注入（issue #789），不再 patch 模块级函数
@@ -108,6 +112,22 @@ class TestInferenceLocationSwitch:
         assert resp.status_code == 500
         assert gui.config.speech_inference_location == "box"
         assert gui.config.speech_url == "http://10.0.0.5:8765"
+
+    def test_switch_to_pc_commit_failure_stops_local(self, client, gui):
+        """commit 失败回滚（issue #1071）：已启动的本地服务被停止，配置不动、无双活残留。"""
+        gui.speech_service.start = MagicMock(return_value={"ok": True})
+        gui.speech_service.stop = MagicMock(return_value={"ok": True})
+        gui.commit_config = AsyncMock(side_effect=ConfigApplyError("热应用到 speech 失败"))
+        gui.config.speech_inference_location = "box"
+        gui.config.speech_box_ip = "10.0.0.5"
+        gui.config.speech_url = "http://10.0.0.5:8765"
+
+        resp = client.post("/api/speech/inference-location", json={"location": "pc", "box_ip": ""})
+
+        assert resp.status_code == 502
+        assert gui.config.speech_inference_location == "box"
+        assert gui.config.speech_url == "http://10.0.0.5:8765"
+        gui.speech_service.stop.assert_called_once()
 
     def test_switch_to_box_requires_ip(self, client):
         resp = client.post("/api/speech/inference-location", json={"location": "box", "box_ip": "  "})
@@ -279,9 +299,11 @@ class TestEaiBoxDeployDispatch:
         assert len(st["steps"]) == 2
 
     def test_speech_env_get(self, client, monkeypatch, tmp_path):
+        # frozen 实例不改字段，整体换成指向 tmp_path 的临时实例
         monkeypatch.setattr(
-            "embodied_agent.gui.ops.speech.box_env.ENV_PATH",
-            tmp_path / "speech_dist" / ".env",
+            box_env,
+            "SPEECH_BOX_ENV",
+            replace(box_env.SPEECH_BOX_ENV, env_path=tmp_path / "speech_dist" / ".env"),
         )
         resp = client.get("/api/eai_box/speech_env")
         assert resp.status_code == 200

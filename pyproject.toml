@@ -88,6 +88,12 @@ dev = [
 webgl = [
     "playwright>=1.40.0",
 ]
+# OptiX 生产渲染 sidecar wheel（ADR 0025 分级渲染后端；native/simulator_optix
+# 经 [tool.uv.sources] 路径源构建）。仅限已认证构建机安装（Windows + sm_120 +
+# CUDA 12.9 + OptiX 9.1，构建需 vsdev 环境）；普通 extras 不触发 native 构建。
+optix = [
+    "embodied-simulator-optix",
+]
 
 [project.scripts]
 embodied-agent = "embodied_agent:cli"
@@ -99,10 +105,11 @@ packages = ["src/embodied_agent", "src/simulator", "src/robot_protocol"]
 [tool.ruff]
 line-length = 120
 target-version = "py313"
-# deploy/（盒子端 3.10 独立副本）与 hardware_refs/（外部参考代码）不做日常
-# check/format；注意 exclude 只拦默认扫描，显式传路径的 ruff format --check
-# 仍会命中，存量债务（#830）已格式化对齐
-exclude = ["deploy", "hardware_refs"]
+# 仅排除仓库根的 deploy/（盒子端 3.10 独立副本）与 hardware_refs/（外部参考
+# 代码），不做日常 check/format；用根锚定 "/deploy" 避免 gitignore 语义误伤任意
+# 层级的同名目录（#939：曾连带排除 tests/embodied_agent/deploy/）。注意 exclude
+# 只拦默认扫描，显式传路径的 ruff format --check 仍会命中，存量债务（#830）已格式化对齐
+exclude = ["/deploy", "hardware_refs"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W"]
@@ -112,25 +119,45 @@ ignore = ["E501"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-# --dist loadgroup：xdist_group 标记生效——真 GPU 出图测试（webgl_gpu 组：
-# tests/simulator/test_e2e_assembly.py、tests/simulator/render/webgl/ 与
-# tests/embodied_agent/e2e/ 的 headless Edge 出图）收敛到单一 worker 串行，
-# 避免多个浏览器并发抢独显互相拖超时（路径追踪着色器编译 ~10s 尤甚；#733
-# 实测 test_e2e_assembly 漏组时全量并发必现 task2 linked flow 60s wait_until 超时）；
-# 未标记测试照常多 worker 负载均衡
+# --dist loadgroup：xdist_group 标记生效——真 GPU 出图测试（render_gpu 组：
+# tests/simulator/test_e2e_assembly.py、tests/simulator/render/webgl/ 四件、
+# tests/simulator/render/optix/test_optix_gpu.py 与 tests/embodied_agent/e2e/
+# 的 headless Edge 出图）收敛到单一 worker 串行，避免 WebGL/OptiX 两 adapter
+# 并发抢独显互相拖超时（路径追踪着色器编译 ~10s 尤甚；#733 实测
+# test_e2e_assembly 漏组时全量并发必现 task2 linked flow 60s wait_until 超时；
+# #926 起 WebGL/OptiX 统一 render_gpu 组）；未标记测试照常多 worker 负载均衡。
+# `-n auto` 上限 8 个 worker（tests/conftest.py 的 pytest_xdist_auto_num_workers
+# hook 封顶，-n 显式数字不受限；#1180 实测 16 worker 内存提交峰值 +~25G 逼近
+# 16G RAM + 30G pagefile 的提交上限，8 个峰值近似线性减半）
 addopts = "-n auto --dist loadgroup"
-# 真 GPU 出图测试标记（#902）：8 个真实 headless Edge 出图文件（render/webgl 三件 +
-# e2e 三件套 + test_e2e_assembly + test_mount_config 面板帧预览）打此标记，
-# 解锁 `-m "not webgl_gpu"` 快速通道（日常迭代跳过 GPU 串行长尾）
-markers = ["webgl_gpu: 真实 headless Edge 出图测试（GPU 串行组）"]
+# 真 GPU 出图测试标记（#902/#926）：webgl_gpu = 真实 headless Edge 出图（render/
+# webgl 四件 + e2e 三件套 + test_e2e_assembly + test_mount_config 面板帧预览）；
+# optix_gpu = 真实 OptiX native wheel 出图（render/optix/test_optix_gpu.py）。
+# 解锁 `-m "not webgl_gpu and not optix_gpu"` 快速通道（日常迭代跳过 GPU 串行长尾）
+markers = [
+    "webgl_gpu: 真实 headless Edge 出图测试（GPU 串行组）",
+    "optix_gpu: 真实 OptiX native wheel 出图测试（GPU 串行组）",
+]
 # 单测试 220s 硬上限：挂死的测试被杀掉并 dump 栈，不再拖垮整个回归（Windows 无 SIGALRM，用 thread）
 timeout = 220
 timeout_method = "thread"
 faulthandler_timeout = 220
 
 [[tool.uv.index]]
-url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+# 默认源 = 官方 PyPI（#972）；清华镜像保留为显式备用源（explicit：不参与常规解析），
+# 官方源网络不稳时临时切换：`uv sync --default-index tuna` / `uv lock --default-index tuna`
+url = "https://pypi.org/simple"
 default = true
+
+[[tool.uv.index]]
+name = "tuna"
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+explicit = true
+
+[tool.uv.sources]
+# OptiX sidecar wheel 路径源（#924）：uv sync --extra optix 时从本仓库子工程构建，
+# 其余 extras 不触发 native 构建
+embodied-simulator-optix = { path = "native/simulator_optix" }
 
 [dependency-groups]
 dev = [

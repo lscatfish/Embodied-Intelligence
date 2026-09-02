@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """平面标定会话业务错误（issue #842 自 ``plane/session`` 下沉独立成件）。"""
 
 from typing import Any

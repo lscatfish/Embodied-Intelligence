@@ -1,24 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板 REST 契约测试（issue #407）。
 
 FastAPI TestClient（httpx）直测 create_panel_app：快照 schema 与 SimWorld.snapshot
 一致；裁判操作写世界状态且快照立即可见；工作台锁定语义；任务卡图片上传/取回；
-randomize 带种子可复现；reset 就地重置为默认布局（不替换世界对象）。
+randomize 带种子可复现；reset 就地重置为默认布局（不替换世界对象）；运动中
+reset 排队等运动结束再重建（场景写入独占窗口，issue #1098）；场景锁定时
+randomize/reset 409（场景级重摆，issue #1108）。
 不测 JS；静态文件仅做存在性轻量断言。
 """
 
 from __future__ import annotations
 
+import asyncio
+
 import cv2
+import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from render_testkit import FakeJpegRenderer
+from render_testkit import make_capture_service
 
+from robot_protocol.pose import RobotPose
 from simulator.config.mount import ToolheadMount
+from simulator.motion.motion_executor import MotionExecutor
 from simulator.web.app import STATIC_DIR, create_panel_app
 from simulator.world.entities import BlockColor, BlockState
 from simulator.world.layout import TRAY_DEFAULT_X, TRAY_DEFAULT_Y, default_world
-from simulator.world.spring import SUCTION_REST_LENGTH
 
 
 @pytest.fixture
@@ -26,7 +33,7 @@ def rig():
     world = default_world(seed=42)
     # 渲染器注入假渲染器（只伪造浏览器 I/O，见 render_testkit）：本文件只测面板
     # REST 契约，渲染内容语义由 tests/simulator/render/webgl/ 真实 WebGLRenderer 锁
-    app = create_panel_app(world, FakeJpegRenderer())
+    app = create_panel_app(world, make_capture_service(world))
     return world, TestClient(app)
 
 
@@ -193,6 +200,41 @@ def test_card_image_empty_body_rejected(rig) -> None:
     assert client.post("/api/cards/1/image", content=b"").status_code == 400
 
 
+def test_card_image_corrupt_upload_rejected_keeps_old(rig) -> None:
+    """坏图 422 且旧图保持（#960：上传端只接受可解码图片，非空坏图不是「无图」）。
+
+    随机字节与「合法 PNG 头 + 损坏体」两种坏图都 422；失败后 GET 逐字节等于旧值
+    （尚未写 world，不静默清卡也不回落占位）。
+    """
+    _world, client = rig
+    good = _jpeg_bytes()
+    assert client.post("/api/cards/1/image", content=good, headers={"Content-Type": "image/jpeg"}).status_code == 200
+
+    for corrupt in (b"plain garbage bytes", b"\x89PNG\r\n\x1a\n" + b"\x00" * 64):
+        response = client.post(
+            "/api/cards/1/image", content=corrupt, headers={"Content-Type": "application/octet-stream"}
+        )
+        assert response.status_code == 422
+        assert "任务卡 1" in response.json()["detail"]
+        fetched = client.get("/api/cards/1/image")
+        assert fetched.status_code == 200
+        assert fetched.content == good  # 旧字节逐字节保持
+
+
+def test_card_image_roundtrip_lossless_and_view_payload(rig) -> None:
+    """合法图上传后 GET 逐字节一致（原始字节是无损真值，不返回规范化 RGB）。"""
+    world, client = rig
+    payload = _jpeg_bytes()
+    response = client.post("/api/cards/2/image", content=payload, headers={"Content-Type": "image/jpeg"})
+    assert response.status_code == 200
+    body = response.json()
+    assert "task_cards" in body  # 上传成功返回视图载荷
+    fetched = client.get("/api/cards/2/image")
+    assert fetched.status_code == 200
+    assert fetched.content == payload  # 逐字节无损
+    assert world.card_image(2) == payload
+
+
 # ---------- 裁判模式：随机与重置 ----------
 
 
@@ -237,23 +279,83 @@ def test_reset_restores_default_layout_in_place(rig) -> None:
     assert world.tray.y == pytest.approx(TRAY_DEFAULT_Y)
 
 
-def test_reset_restores_default_mount_params(rig) -> None:
-    """reset 走重物化：安装参数一并还原（issue #485 吞并 D，消解「reset 不还原参数」bug）。
+def test_reset_keeps_current_mount_params(rig) -> None:
+    """reset 不吞运行态调参：布局回默认、安装参数保持 reset 前值（#1165）。
 
-    先经重物化改吸盘安装参数（引擎场景随新参数重建），reset 后布局回默认 + 安装
-    参数还原为内置默认——与 fresh default_world() 逐位一致。
+    #485 吞并 D 的「reset 安装参数一并还原」在此修正为「保持当前」：还原目标
+    不再是本会话从未用过的内置占位（会把相机几何静默改写出图漂移），而是当前
+    运行态（启动 yaml 几何/面板调参不被 reset 改写）。先经重物化改吸盘安装参数
+    （引擎场景随新参数重建），POST /api/reset 后与 default_world(mount=同参数)
+    构造态逐位一致。
     """
     world, client = rig
-    world.rematerialize(mount=ToolheadMount(suction_rest_length=0.05, suction_mount_drop=0.01))
+    mount = ToolheadMount(suction_rest_length=0.05, suction_mount_drop=0.01)
+    world.rematerialize(mount=mount)
     assert world.toolhead.spring.rest_length == 0.05
 
     response = client.post("/api/reset")
     assert response.status_code == 200
 
-    fresh = default_world()
+    fresh = default_world(mount=mount)
     assert world.snapshot() == fresh.snapshot()
-    assert world.toolhead.spring.rest_length == fresh.toolhead.spring.rest_length == SUCTION_REST_LENGTH
-    assert world.toolhead.spring.mount_drop == fresh.toolhead.spring.mount_drop == 0.0
+    # 安装参数保持调参值（不再回退内置占位 SUCTION_REST_LENGTH/0.0）
+    assert world.toolhead.spring.rest_length == 0.05
+    assert world.toolhead.spring.mount_drop == 0.01
+
+
+# ---------- 场景写入独占窗口（issue #1098） ----------
+
+
+def test_reset_waits_for_in_flight_motion(wait_until) -> None:
+    """运动中 reset（场景级重建，走 rematerialize）：排队等运动结束再重置——
+    不再在插值脚下重建场景（issue #1098；修复前 reset 无运动门立即生效，法兰
+    瞬回默认位姿，插值循环继续写重建后的场景）。锁语义由
+    test_motion_executor 的 exclusive_window 直测锁定，本测锁定端点接线。"""
+    world = default_world(seed=42)
+    executor = MotionExecutor(world, time_scale=1.0)
+    app = create_panel_app(world, make_capture_service(world), executor=executor)
+    flange_default = world.toolhead.flange
+
+    async def _run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            # 真实在途运动（VERY_SLOW 远目标持锁秒级，与 test_panel_mount 409 测试同手法）
+            target = RobotPose(x=0.5, y=0.3, z=0.2, qw=0.0, qx=1.0, qy=0.0, qz=0.0)
+            move_task = asyncio.create_task(executor.move_to(target, "VERY_SLOW"))
+            await wait_until(lambda: executor.busy)
+            reset_task = asyncio.create_task(ac.post("/api/reset"))
+            # 等 2 个以上步进周期（VERY_SLOW step_wall=0.05s）：法兰离开默认位姿，
+            # 「尚未重置」的断言才有区分度
+            await asyncio.sleep(0.12)
+            assert not reset_task.done(), "运动在途：reset 应排队等运动结束，不得立即重建"
+            assert world.toolhead.flange != flange_default, "运动在途：法兰已离开默认位姿（reset 未生效）"
+            executor.stop()  # 公开打断，运动让出锁
+            outcome = await asyncio.wait_for(move_task, timeout=5.0)
+            assert outcome.status == "stopped"
+            # 注意：stop 后排队的 reset 可能先于本协程恢复执行（锁唤醒顺序），
+            # 故「仍在途中」的断言必须在 stop 之前完成；此处只验 reset 最终生效
+            response = await asyncio.wait_for(reset_task, timeout=5.0)
+            assert response.status_code == 200
+            assert world.toolhead.flange == flange_default  # reset 在运动结束后生效
+
+    asyncio.run(_run())
+
+
+# ---------- 场景锁约束随机/重置（issue #1108） ----------
+
+
+def test_scene_lock_rejects_randomize_and_reset_409(rig) -> None:
+    """场景锁 = 场景级重摆总闸（issue #1108）：锁定后 randomize/reset 返 409 且
+    世界不被改写（与载入布局同语义——冻结场景供演练期间不得整体重摆）；解锁后恢复。"""
+    world, client = rig
+    client.post("/api/randomize", json={"seed": 7})  # 先摆出一个非默认布局
+    snap_before = client.get("/api/snapshot").json()
+    client.post("/api/scene/lock", json={"locked": True})
+    assert client.post("/api/randomize", json={"seed": 99}).status_code == 409
+    assert client.post("/api/reset").status_code == 409
+    assert client.get("/api/snapshot").json() == snap_before  # 锁期间世界未被改写
+    client.post("/api/scene/lock", json={"locked": False})
+    assert client.post("/api/reset").status_code == 200
 
 
 # ---------- 静态文件 ----------
@@ -291,9 +393,11 @@ def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
     # （渲染器实例属性）；#752 PR-3：表面材质映射同例附加 materials 字段。四个 app
     # 层附加字段 pop 后，其余载荷与 panel_view() 逐字一致
     assert response.json()["scene_locked"] is False
-    assert response.json()["lighting"] is None  # FakeJpegRenderer 无光影能力 → null
-    assert response.json()["wrist_light"] is None  # FakeJpegRenderer 无腕部光能力 → null
-    assert response.json()["materials"] is None  # FakeJpegRenderer 无材质能力 → null
+    # #923：lighting = 完整光照定义 + active（RenderState 运行态，default 档）、
+    # wrist_light = 世界真值（默认开）、materials = 激活档完整档案
+    assert response.json()["lighting"]["active"] == "default"
+    assert response.json()["wrist_light"] is True
+    assert response.json()["materials"]["table"]["name"] == "painted_steel"
     view = dict(response.json())
     view.pop("scene_locked")
     view.pop("lighting")

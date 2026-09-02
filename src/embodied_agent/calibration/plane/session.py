@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """平面标定会话服务（issue #649 模块 2；#660/#661 高度全触摸化；#672 期 3 序列引擎形态）：
 盘面 + 台面触摸标定。
 
@@ -15,7 +16,8 @@ phase 值一致（slot/table），游标派生 phase 保持前端语义连续。
 ``{"action": "touch"|"capture"|"grid_sweep"}`` 逐次承载子动作（触摸入账是存档
 唯一来源；拍照/网格扫是可选交叉校验：逐检测面积口径估 z 落日志，与触摸中位偏差
 >3mm 警告不阻断；一帧某色 ≥2 个检测 → 该色当帧不入账 + 警告，文案指向「托盘上
-可能残留物块」）；缺省 confirm = 阶段完成确认（slot 步即原 confirm_slots 语义、
+可能残留物块」——仅 ``slot`` 盘面步有此规则，``table`` 台面步多检全量入账保持
+异常可见）；缺省 confirm = 阶段完成确认（slot 步即原 confirm_slots 语义、
 table 步即原 confirm_table：sanity 台面 ≥ 盘面 − 3mm 只警告不阻断，
 ``store.update_plane_archives`` 写入并热更新，沿 publish 既有通知机制，指纹变化
 一次失效链触发一次）。
@@ -509,9 +511,13 @@ class PlaneCalibrationService:
     # ─── 序列驱动（issue #672 期 3：通用步骤端点的服务面）───
 
     async def prepare_step(self, step_id: str, payload: dict | None = None) -> dict:
-        """当前步骤就位（plane 两步均为人工点动就位，基类缺省无操作）；不推进游标。"""
-        session = self._require_session()
+        """当前步骤就位（plane 两步均为人工点动就位，基类缺省无操作）；不推进游标。
+
+        会话守卫在锁内（issue #1053）：与 cancel 的 teardown 同临界区——锁外旧
+        会话引用会在并发取消后对 None runner 解引用，AttributeError 逃过业务错误口径。
+        """
         async with self._operation_lock:
+            session = self._require_session()
             try:
                 result = await self._runner.prepare_step(session, step_id, payload)
             except SequenceError as exc:
@@ -520,9 +526,12 @@ class PlaneCalibrationService:
             return result
 
     async def confirm_step(self, step_id: str, payload: dict | None = None) -> dict:
-        """确认推进（多点步载荷 action 分派子动作、缺省为阶段完成确认）；序列完成（台面发布）时清会话。"""
-        session = self._require_session()
+        """确认推进（多点步载荷 action 分派子动作、缺省为阶段完成确认）；序列完成（台面发布）时清会话。
+
+        会话守卫在锁内（issue #1053），理由同 ``prepare_step``。
+        """
         async with self._operation_lock:
+            session = self._require_session()
             try:
                 result = await self._runner.confirm_step(session, step_id, payload)
             except SequenceError as exc:
@@ -533,9 +542,12 @@ class PlaneCalibrationService:
             return result
 
     async def skip_step(self, step_id: str) -> dict:
-        """跳过当前可选步骤（plane 两步均必需，基类拒绝）。"""
-        session = self._require_session()
+        """跳过当前可选步骤（plane 两步均必需，基类拒绝）。
+
+        会话守卫在锁内（issue #1053），理由同 ``prepare_step``。
+        """
         async with self._operation_lock:
+            session = self._require_session()
             try:
                 result = await self._runner.skip_step(session, step_id)
             except SequenceError as exc:

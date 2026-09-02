@@ -20,7 +20,8 @@
       "debug": "Debug",
       "debug_en": "Debug",
       "placementCompensation": "Compensation",
-      "verticality": "Verticality"
+      "verticality": "Verticality",
+      "toolCalib": "Tool Calibration"
     },
     "language": "Language",
     "language_en": "Language"
@@ -46,11 +47,29 @@
   "textCommand": {
     "title": "Text Command (Voice Fallback)",
     "placeholder": "Enter command...",
-    "send": "Send"
+    "send": "Send",
+    "sendFailed": "Text command failed: {msg}"
   },
   "imagePreview": {
-    "title": "Image Preview",
-    "empty": "No images",
+    "waitingForCapture": "Waiting for capture",
+    "imageUnavailable": "Image unavailable",
+    "historyTitle": "Task images",
+    "backToLatest": "Back to latest",
+    "newPhotos": "{count} new photo(s)",
+    "noOverlay": "Detection overlay not available",
+    "detectionCount": "{count} box(es)",
+    "status": {
+      "raw_only": "Original",
+      "detecting": "Detecting",
+      "detected": "Detected",
+      "no_detections": "No detections",
+      "detection_failed": "Detection failed"
+    },
+    "selection": {
+      "selected": "Selected",
+      "candidate": "Candidate",
+      "excluded": "Excluded"
+    },
     "detectionTarget": "target",
     "activity": {
       "title": "Current activity",
@@ -113,6 +132,8 @@
     "title": "Configuration",
     "save": "Save",
     "restartRequired": "Saved and hot-applied. These require a restart: ",
+    "saveFailed": "Config save failed: {msg}",
+    "loadFailed": "Config load failed: {msg}",
     "groups": {
       "网络": "Network",
       "AI 大模型": "AI Model",
@@ -169,7 +190,8 @@
   "precheckPanel": {
     "title": "Precheck",
     "run": "Run Again",
-    "empty": "Click \"Run Again\" to start precheck"
+    "empty": "Click \"Run Again\" to start precheck",
+    "runFailed": "Precheck failed: {msg}"
   },
   "debugView": {
     "arm": {
@@ -271,7 +293,11 @@
     "enabled": "Enabled",
     "appliedRoute": "Applied inference",
     "routeConnected": "Connected to Agent",
-    "routeMismatch": "Not connected to Agent"
+    "routeMismatch": "Not connected to Agent",
+    "testReqFailed": "Test request failed: ",
+    "startReqFailed": "Start request failed: ",
+    "stopReqFailed": "Stop request failed: ",
+    "statusReqFailed": "Status request failed: "
   },
   "eaiBoxEnvPanel": {
     "title": "EAI_BOX Configuration",
@@ -393,20 +419,11 @@
     "gridStepYMm": "Y step (mm)",
     "gridStepYSame": "same as X",
     "wideSweepHint": "Step size is automatic by default: after centering it is computed from the camera frame so the grid fills the whole photo (corners included) — distortion and far-field homography get real constraints (finish warns on low coverage, issue #670/#734). Uncheck Auto step to override manually (advanced).",
-    "startHint": "Flow: place a calibration block in a tray slot → press the suction tip onto the block top center with the teach pendant → Start (anchor recorded in place, arm stays) → cup-tip dual touch (optional, skippable) → automatic optical centering (rough locate → center → photo recheck) → automatic multi-tier sweep (standard/+5cm/+10cm, wider steps on raised tiers) → review → solve and publish the camera model. Slot floor / table are calibrated in the Plane Calibration card below. Done once per site.",
+    "startHint": "Flow: place a calibration block in a tray slot → press the suction tip onto the block top center with the teach pendant → Start (anchor recorded in place, arm stays) → automatic optical centering (rough locate → center → photo recheck) → automatic multi-tier sweep (standard/+5cm/+10cm, wider steps on raised tiers) → review → solve and publish the camera model. The cup-tip dual-touch eccentricity is now a separate Tool Calibration page (optional). Slot floor / table are calibrated in the Plane Calibration card below. Done once per site.",
     "progress": "Progress",
     "tierProgress": "Tier {tier}/{total}",
-    "phase_tip": "Tip",
     "phase_sweep": "Sweep",
     "phase_review": "Review",
-    "tipHint": "Optional cup-tip eccentricity dual-touch: the arm aligns to the block angle when gripping; if the cup contact point is off the flange axis, the offset rotates with the grip angle and shifts the grip. Flow: click Prepare — the arm rotates 45° and descends to the block-top touch height automatically — verify light contact at the block top center, then Confirm; once at +45° and once at −45°. Skip if the cup is nearly concentric.",
-    "tipPreparePos": "Prepare (+45°)",
-    "tipPrepareNeg": "Prepare (−45°)",
-    "tipConfirmPos": "Confirm touch (+45°)",
-    "tipConfirmNeg": "Confirm touch (−45°)",
-    "tipReady": "In place and auto-descended to touch height: verify the cup lightly touches the block top center, then Confirm (jog z via the panel above if not touching)",
-    "tipSolved": "Cup-tip eccentricity measured: |w| = {mm}mm",
-    "tipSkip": "Skip to centering",
     "anchorPreconfirm": "The current arm position is recorded as the block anchor the moment you start, then everything runs automatically: centering → multi-tier sweep. Use the teach pendant to press the suction tip onto the block top center in a tray slot first (z at least 50mm below the observation pose) — starting at the observation pose is rejected by the backend!",
     "sweeping": "Auto sweeping… ({n}/{total}, tiers in sequence), watch the detection box",
     "sweepContinue": "Continue sweep",
@@ -491,6 +508,7 @@
     "ownedBadge": "Active",
     "idleBadge": "Inactive",
     "occupiedBy": "Motion occupied by {module}",
+    "notActivatedHint": "Motion control not activated: click \"Activate this page\" in the arm panel above first",
     "activate": "Activate this page",
     "forceTakeover": "Force takeover",
     "deactivate": "Release control",
@@ -721,5 +739,33 @@
     "keyHint": "Keys: U/O=Roll∓, I/K=Pitch±, J/L=Yaw∓ (Yaw is not part of the correction; view aid only)",
     "deleteCorrection": "Delete verticality correction",
     "deleteCorrectionConfirm": "Delete the verticality correction? Related compensation samples and experience will be invalidated by fingerprint."
+  },
+  "toolCalib": {
+    "title": "Tool Calibration (Cup-Tip Eccentricity)",
+    "stored": "Stored eccentricity",
+    "eccentricity": "Cup-tip eccentricity",
+    "magnitude": "Magnitude",
+    "measuredAt": "Measured at",
+    "uncalibrated": "Not calibrated (gripping falls back to the nominal axis)",
+    "startHint": "The arm aligns to the block angle when gripping; if the cup contact point is off the flange axis, the offset rotates with the grip angle and shifts the grip. Press the suction tip onto the block top center in a tray slot with the teach pendant first (z at least 50mm below the observation pose); Start records that position as the anchor (arm stays) — starting at the observation pose is rejected by the backend.",
+    "start": "Start",
+    "startConfirm": "Confirm the suction tip is pressed onto the block top center?",
+    "session": "Session (cup-tip dual touch)",
+    "tipHint": "Prepare raises the arm, rotates +45°/−45° correction pose, then descends straight to the block-top touch height; verify light contact at the block top center, then Confirm; once at +45° and once at −45°. Two touches solve and publish automatically (jog z via the panel above if not touching). Skip if the cup is nearly concentric.",
+    "tipPreparePos": "Prepare (+45°)",
+    "tipPrepareNeg": "Prepare (−45°)",
+    "tipConfirmPos": "Confirm touch (+45°)",
+    "tipConfirmNeg": "Confirm touch (−45°)",
+    "tipSolved": "Cup-tip eccentricity measured: |w| = {mm}mm",
+    "skipTip": "Skip dual touch (publish zero)",
+    "skipConfirm": "Skipping publishes the cup-tip eccentricity as zero (no compensation); placement samples and compensation experience will be invalidated by fingerprint. Skip?",
+    "cancel": "Cancel",
+    "cancelConfirm": "Cancel this tool calibration? Recorded touches are discarded; stored eccentricity stays untouched.",
+    "complete": "Calibration complete",
+    "zeroed": "Cup-tip eccentricity zeroed (not measured; nominal axis fallback)",
+    "invalidated": "Placement samples and compensation experience were invalidated; please redo them.",
+    "end": "Done",
+    "deleteEccentricity": "Delete cup-tip eccentricity",
+    "deleteEccentricityConfirm": "Delete the stored cup-tip eccentricity? Placement samples and compensation experience will be invalidated by fingerprint."
   }
 }

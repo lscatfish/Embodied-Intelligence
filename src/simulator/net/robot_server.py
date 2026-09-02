@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真机械臂 TCP 服务端（全真 AUBO 协议，issue #405）。
 
 与 src/embodied_agent/robot/client.py 的 RobotClient 全协议兼容：LF 分隔 ASCII、
@@ -10,11 +11,9 @@ GRIP/RELEASE/LIGHT_ON/LIGHT_OFF/GETPOSE/GET_MOTION_PROFILES）；STOP 为仿真�
 碰撞钳制、STOP、运动串行锁）全部住在 `motion/motion_executor.MotionExecutor`——命令
 解析后调 `executor.move_to`，把 `MotionOutcome` 映射回协议串；GRIP/RELEASE/
 LIGHT/GETPOSE 等非运动命令仍在本层处理（GRIP=开泵、RELEASE=关泵，走 SimWorld
-泵开关与持续判定语义，issue #508）。LIGHT_ON/LIGHT_OFF 写
-`world.toolhead.light_on` 后经可选回调 `on_light_change(light_on)` 通知注入方
-（#795 双光源模型「协议为源、渲染为果」：runner 闭包据此对 CAPTURE + 面板预览
-两个渲染器同步切腕部光层 set_wrist_light——环境光档正交不受影响；缺省不注入
-则不联动，本层不认识渲染器）。
+泵开关与持续判定语义，issue #508）。LIGHT_ON/LIGHT_OFF 唯一写
+`world.toolhead.light_on`（#795 双光源模型「协议为源」；#923 起渲染快照每帧从
+世界读灯态真值，渲染器零状态——旧 on_light_change 联动回调已删除）。
 
 关键语义（协议行为与迁移前完全一致）：
 
@@ -39,13 +38,14 @@ LIGHT/GETPOSE 等非运动命令仍在本层处理（GRIP=开泵、RELEASE=关�
 - MOVEJ/MOVEL 在仿真中不区分关节/直线轨迹（轨迹本身是仿真量），统一走同一
   插值通道；差异只在真机轨迹形状，对协议与时长语义无影响。
 
-并发模型：多客户端各自一问一答；运动命令由执行器锁串行化（后到者排队），
-STOP 经共享事件打断在途运动，不需要任务取消。
+并发模型：多客户端各自一问一答（连接与生命周期骨架继承
+`net/tcp_line_server.TcpLineServer`，与 vision_server 共用，issue #1101）；
+运动命令由执行器锁串行化（后到者排队），STOP 经共享事件打断在途运动，
+不需要任务取消。
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -59,6 +59,8 @@ from simulator.motion.motion_executor import (
     MotionOutcome,
     normalize_quaternion,
 )
+from simulator.net.ascii_sanitize import sanitize_command_echo
+from simulator.net.tcp_line_server import TcpLineServer
 from simulator.world.errors import SpringOverCompressionError, WorkRadiusExceededError
 from simulator.world.world import SimWorld
 
@@ -189,16 +191,16 @@ def _handle_release(server: SimRobotTcpServer, args: list[str]) -> str:
 
 
 def _handle_light_on(server: SimRobotTcpServer, args: list[str]) -> str:
-    """LIGHT_ON：开腕部光（#795 双光源模型）——写 light_on 后回调注入方切渲染器腕部光层。"""
+    """LIGHT_ON：开腕部光（#795 双光源模型）——唯一写 world.toolhead.light_on
+    （渲染快照每帧读真值，#923 渲染器零状态无联动回调）。"""
     server._world.toolhead.light_on = True
-    server._notify_light_change(True)
     return "OK"
 
 
 def _handle_light_off(server: SimRobotTcpServer, args: list[str]) -> str:
-    """LIGHT_OFF：关腕部光（#795 双光源模型）——写 light_on 后回调注入方切渲染器腕部光层。"""
+    """LIGHT_OFF：关腕部光（#795 双光源模型）——唯一写 world.toolhead.light_on
+    （渲染快照每帧读真值，#923 渲染器零状态无联动回调）。"""
     server._world.toolhead.light_on = False
-    server._notify_light_change(False)
     return "OK"
 
 
@@ -222,8 +224,8 @@ _SIMPLE_HANDLERS: dict[str, Callable[[SimRobotTcpServer, list[str]], str]] = {
 }
 
 
-class SimRobotTcpServer:
-    """仿真机械臂 TCP 服务端（asyncio，一问一答）。
+class SimRobotTcpServer(TcpLineServer):
+    """仿真机械臂 TCP 服务端（asyncio，一问一答；连接骨架继承 TcpLineServer）。
 
     start()/close() 或 async with 管理生命周期；port=0 时由系统分配端口，
     start 后经 port 属性读取实际端口。
@@ -238,39 +240,24 @@ class SimRobotTcpServer:
         *,
         step_hz: float = DEFAULT_STEP_HZ,
         motion_executor: MotionExecutor | None = None,
-        on_light_change: Callable[[bool], None] | None = None,
     ) -> None:
+        super().__init__(host, port)
         self._world = world
-        self._host = host
-        self._port = port
         # 运动执行器容纳全部运动语义（五档时长/slerp/碰撞钳制/STOP/串行锁），
         # 本类只是薄 adapter。默认自建（create_robot_server 兼容路径，time_scale/
         # step_hz 由执行器构造校验）；runner 为 #457 面板复用同一实例而显式注入。
         self._motion_executor = (
             motion_executor if motion_executor is not None else MotionExecutor(world, time_scale, step_hz=step_hz)
         )
-        # 灯态联动回调（#795 双光源模型「协议为源、渲染为果」）：LIGHT_ON/LIGHT_OFF 写
-        # world.toolhead.light_on 后回调注入方（runner 闭包切两个渲染器的腕部光层）。
-        # 缺省 None 不联动（渲染器不进 net 层，同 motion_executor 注入先例 #481）。
-        self._on_light_change = on_light_change
-        self._server: asyncio.Server | None = None
-        self._writers: set[asyncio.StreamWriter] = set()
-
-    @property
-    def port(self) -> int:
-        """实际监听端口（start 后可用）。"""
-        if self._server is None or not self._server.sockets:
-            raise RuntimeError("服务未启动")
-        return self._server.sockets[0].getsockname()[1]
 
     @property
     def light_on(self) -> bool:
         """光源状态（LIGHT_ON/LIGHT_OFF 记录；真值存 ToolHead.light_on，供快照/面板读取）。"""
         return self._world.toolhead.light_on
 
-    async def start(self) -> None:
-        """启动监听。"""
-        self._server = await asyncio.start_server(self._handle_client, self._host, self._port)
+    # ---------- 骨架钩子（TcpLineServer） ----------
+
+    def _log_started(self) -> None:
         logger.info(
             "仿真机械臂 TCP 服务监听 %s:%d（time_scale=%g）",
             self._host,
@@ -278,44 +265,13 @@ class SimRobotTcpServer:
             self._motion_executor.time_scale,
         )
 
-    async def close(self) -> None:
-        """停止监听并断开所有客户端连接。"""
-        for writer in list(self._writers):
-            writer.close()
-        self._writers.clear()
-        if self._server is not None:
-            self._server.close()
-            await self._server.wait_closed()
-            self._server = None
+    async def _handle_line(self, line: str) -> str:
+        """一行命令 → LF 结尾完整响应（分发与回执格式见 _handle_command）。"""
+        return await self._handle_command(line) + "\n"
 
-    async def __aenter__(self) -> SimRobotTcpServer:
-        await self.start()
-        return self
-
-    async def __aexit__(self, *exc: object) -> None:
-        await self.close()
-
-    # ---------- 连接处理 ----------
-
-    async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        self._writers.add(writer)
-        peer = writer.get_extra_info("peername")
-        logger.debug("客户端接入: %s", peer)
-        try:
-            while True:
-                raw = await reader.readline()
-                if not raw:
-                    break
-                line = raw.decode("ascii", errors="replace").rstrip("\r\n")
-                response = await self._handle_command(line)
-                logger.debug("%s -> %s", line, response)
-                writer.write((response + "\n").encode("ascii"))
-                await writer.drain()
-        except (ConnectionResetError, BrokenPipeError):
-            pass
-        finally:
-            self._writers.discard(writer)
-            writer.close()
+    def _long_line_response(self) -> str:
+        """超长无换行帧回执（#1096），骨架回执后断连。"""
+        return "ERROR,LONG_LINE\n"
 
     # ---------- 命令分发（薄 adapter） ----------
 
@@ -333,7 +289,9 @@ class SimRobotTcpServer:
             handler = _SIMPLE_HANDLERS.get(cmd)
             if handler is not None:
                 return handler(self, parts[1:])
-            return f"ERROR,UNKNOWN_CMD,{cmd}"
+            # 回显消毒（issue #1096）：非 ASCII 输入解码出的 U+FFFD 直接拼接会让
+            # 上层 encode("ascii") 抛 UnicodeEncodeError、连接裸断无回执
+            return f"ERROR,UNKNOWN_CMD,{sanitize_command_echo(cmd)}"
         except _CommandError as exc:
             return f"ERROR,{exc}"
         except WorkRadiusExceededError:
@@ -378,16 +336,6 @@ class SimRobotTcpServer:
         current = self._world.toolhead.flange
         target = spec.parse(args, current)
         return target, gear
-
-    # ---------- I/O ----------
-
-    def _notify_light_change(self, light_on: bool) -> None:
-        """灯态联动通知（issue #763）：LIGHT_ON/OFF 写 world 后回调注入方。
-
-        缺省未注入时静默不联动（协议行为与迁移前完全一致）；回调异常不吞——
-        联动失败即暴露（禁过度兜底）。"""
-        if self._on_light_change is not None:
-            self._on_light_change(light_on)
 
 
 def create_robot_server(

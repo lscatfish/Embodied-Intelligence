@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """盒子端推理服务配置（speech_dist 自包含包）。
 
 与 src/embodied_agent/speech/config.py 同构，差异：

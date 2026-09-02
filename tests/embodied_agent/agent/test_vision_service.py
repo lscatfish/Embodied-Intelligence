@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """VisionService 消歧逻辑隔离测试（经 VmDetectAdapter，绝对坐标米）。
 
 验证 _disambiguate 在不同场景下的行为：多候选取最近建图位、全部排除返回 None、
@@ -26,7 +27,7 @@ from robot_protocol.pose import RobotPose
 # 复用 step_testkit 的共享 FakeCompensation（tests/agent 目录入 sys.path）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from step_testkit import FakeCompensation  # noqa: E402
-from testkit_data import WAYPOINT_SOURCE_OBS, WAYPOINT_TARGET_OBS  # noqa: E402
+from testkit_data import TRAY_PRIORS, WAYPOINT_SOURCE_OBS, WAYPOINT_TARGET_OBS  # noqa: E402
 
 
 @pytest.fixture
@@ -194,7 +195,7 @@ class TestConfirmPlacedBlockVerification:
         service, _ = self._service({"红": [block]})
 
         ok = await service.confirm_placed(
-            "黄", POSE_ORIGIN, waypoint=WAYPOINT_TARGET_OBS, block_color="红", expected_xy=(0.47, 0.40)
+            "黄", POSE_ORIGIN, waypoint=WAYPOINT_TARGET_OBS, block_color="红", expected_xy=TRAY_PRIORS["黄"]
         )
 
         assert ok is True
@@ -206,7 +207,7 @@ class TestConfirmPlacedBlockVerification:
         service, backend = self._service({"红": [block]})
 
         ok = await service.confirm_placed(
-            "黄", POSE_ORIGIN, waypoint=WAYPOINT_TARGET_OBS, block_color="红", expected_xy=(0.47, 0.40)
+            "黄", POSE_ORIGIN, waypoint=WAYPOINT_TARGET_OBS, block_color="红", expected_xy=TRAY_PRIORS["黄"]
         )
 
         assert ok is False
@@ -218,7 +219,7 @@ class TestConfirmPlacedBlockVerification:
         service, backend = self._service({})
 
         ok = await service.confirm_placed(
-            "黄", POSE_ORIGIN, waypoint=WAYPOINT_TARGET_OBS, block_color="红", expected_xy=(0.47, 0.40)
+            "黄", POSE_ORIGIN, waypoint=WAYPOINT_TARGET_OBS, block_color="红", expected_xy=TRAY_PRIORS["黄"]
         )
 
         assert ok is False

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """反应式视觉搜索（issue #341，ADR 0014）。
 
 现拍找不到目标（块/槽出视野）时的恢复机制：遍历本区已配置站位重新观测。
@@ -19,7 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from embodied_agent.agent.tasks.assembly_position_prior import (
+from embodied_agent.agent.tasks.assembly.prior import (
     MappingStation,
     eligible_stations,
 )

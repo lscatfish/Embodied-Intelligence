@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/textures/tray_print.js —— 托盘板打印纹（槽位同心方环 decal）。
 //
 // 真机托盘 = A4 打印纸（反伽马参照图 00_20260801114003343 / …114303647）：每个槽位
@@ -7,11 +8,13 @@
 //
 // - 透明底让材质档案切换（#752 PR-3，tray_board 档换纸）后纸面基底仍是档案材质，
 //   打印纹独立于材质存续（印刷内容 ≠ 纸面参数）；
-// - 版式数学（槽位局部坐标提取 + 环矩形清单）是纯函数 trayRingLayout，node 单测
-//   覆盖；canvas 栅格化只做描边，零业务逻辑。
+// - 版式数学（槽位局部坐标提取经 scene/coords.js 唯一实现 + 环矩形清单）是纯函数
+//   trayRingLayout，node 单测覆盖；canvas 栅格化只做描边，零业务逻辑。
 //
 // 环组版式（对照真机照片目测定参）：8 层嵌套方环，自槽色块外缘 1.4× 起到 2.6× 槽
 // 半宽止，线宽 ~0.4mm，等间距；油墨近黑微透明（alpha 0.85，打印墨迹不遮死纸纹）。
+
+import { trayLocalPoint } from "../coords.js";
 
 // 版式参数（唯一调参点；相对槽色块半宽 slot_patch_half 的倍数）
 export const RING_COUNT = 10; // 嵌套层数（真机托盘打印件目数 ~10 层）
@@ -29,15 +32,8 @@ export const RING_LINE_ALPHA = 0.7; // 油墨不透明度（打印墨迹是灰�
  */
 export function trayRingLayout(view, geometry) {
   const { tray } = view;
-  const tc = Math.cos(tray.yaw);
-  const ts = Math.sin(tray.yaw);
-  // 槽位工作台局部系坐标 → 托盘局部系（与 scene/index.js applyView 槽色块摆位同一
-  // 变换：dx/dy 相对托盘中心，逆 yaw 旋转）
-  const slots = tray.slots.map((slot) => {
-    const dx = slot.x - tray.x;
-    const dy = slot.y - tray.y;
-    return { x: tc * dx + ts * dy, y: -ts * dx + tc * dy };
-  });
+  // 槽位工作台局部系坐标 → 托盘局部系（coords.js 唯一实现，applyView 槽色块同调）
+  const slots = tray.slots.map((slot) => trayLocalPoint(tray, slot.x, slot.y));
   const inner = geometry.slot_patch_half * RING_INNER_RATIO;
   const outer = geometry.slot_patch_half * RING_OUTER_RATIO;
   const rings = Array.from(

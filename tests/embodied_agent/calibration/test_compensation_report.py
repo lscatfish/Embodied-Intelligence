@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """补偿会话报告渲染测试（issue #783 拆块）：report.txt 文本与抓取角回归诊断。
 
 自 test_compensation_session 拆出；纯函数级单测，直接构造 CompensationSample 调用

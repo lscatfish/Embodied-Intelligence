@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Agent 上下文：组合根装配的核心服务容器，传给 orchestrator 与任务协调者。
 
 任务二深模块（单步执行/板跟随/视觉搜索/建档）不再接收本容器，改为构造期
@@ -80,9 +81,9 @@ class AgentContext:
     logger: LoggerProtocol | None = None
     cancel: CancellationGuard = field(default_factory=CancellationGuard)
 
-    def log(self, module: str, action: str, data: str) -> None:
+    def log(self, module: str, action: str, data: str, level: str = "info") -> None:
         if self.logger:
-            self.logger.log(module, action, data)
+            self.logger.log(module, action, data, level)
 
     def asset(self, filename: str) -> str:
         """预合成语音文件路径。"""

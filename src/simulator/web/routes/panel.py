@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板吸盘/姿态人工干预路由（issue #868）：吸盘按钮/扶正/yaw 步进（5 端点）。
 
 自 `web/app.py` 单工厂纯搬迁（#868）：`world`/`scene_lock`/`yaw_animator` 闭包变量
@@ -74,11 +75,16 @@ def register_panel_routes(router: APIRouter, ctx: PanelContext) -> None:
         """扶正单块：保持方块 XY，姿态写回直立（彩色面朝上）。场景锁与持有中拒绝。"""
         if ctx.scene_lock.locked:
             return {"ok": False, "reason": "场景已锁定，扶正操作被禁用"}
+        # 注定失败的请求在打断在途动画之前拒绝（issue #1109）：先解析颜色
+        try:
+            color = BlockColor(body.color)
+        except ValueError as exc:
+            return {"ok": False, "reason": str(exc)}
         # 扶正写方块位姿，在途旋转动画先让位（issue #561）
         await ctx.yaw_animator.stop_and_wait()
         try:
-            ctx.world.right_block(BlockColor(body.color))
-        except (ValueError, SimulatorError) as exc:
+            ctx.world.right_block(color)
+        except SimulatorError as exc:
             return {"ok": False, "reason": str(exc)}
         return {"ok": True}
 
@@ -87,6 +93,10 @@ def register_panel_routes(router: APIRouter, ctx: PanelContext) -> None:
         """全部扶正：所有方块原地直立。场景锁与持有中拒绝。"""
         if ctx.scene_lock.locked:
             return {"ok": False, "reason": "场景已锁定，扶正操作被禁用"}
+        # 持有中必拒（world.right_all_blocks 持锁复核兜底）：注定失败的请求在打断
+        # 在途动画之前拒绝（issue #1109），复用 toolhead.holding 只读判定
+        if ctx.world.toolhead.holding is not None:
+            return {"ok": False, "reason": "吸盘持有方块中，不能全部扶正"}
         await ctx.yaw_animator.stop_and_wait()
         try:
             ctx.world.right_all_blocks()

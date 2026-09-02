@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 export const makeTaskRecord = (overrides = {}) => ({
   record_id: 'record-1',
   sequence: 1,

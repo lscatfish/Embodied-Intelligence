@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """embodied-agent debug vm CLI helper 测试（issue #21）。"""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """VmDetectAdapter 隔离单测：VM 相机系 mm → 绝对坐标米解算。
 
 接缝契约：detect(color, waypoint, capture_pose, *, plane) 输出绝对坐标 VisionObject

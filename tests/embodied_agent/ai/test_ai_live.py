@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """真实大模型冒烟测试（LM Studio 在线才运行，否则自动跳过）。
 
 验证 AIClient 三个方法的真实调用链路：意图识别 / 场景识别（图片）/ 装配解析（图片）。
@@ -13,7 +14,6 @@ from embodied_agent.ai.client import AIClient
 from embodied_agent.ai.models import AssemblyResult
 from embodied_agent.config import AppConfig
 
-_CONFIG = AppConfig()
 # 任务卡照片取自 pack4_task2 检测回归照片集（e2e 回放用途已退役、照片资产保留，#573）；
 # 图片缺失时图片用例经 _IMAGE_SKIP 自动跳过，不连坐纯文本意图用例
 _SAMPLE_IMAGE = (
@@ -35,11 +35,15 @@ _IMAGE_SKIP = pytest.mark.skipif(not _SAMPLE_IMAGE.exists(), reason="样例图�
 
 @pytest.fixture
 def ai() -> AIClient:
+    # 隔离后构造：autouse _isolate_dotenv_env 先于本 fixture 清掉 OS 环境变量，
+    # live 冒烟有意消费 .env 的真实 LM Studio 地址；勿改 _env_file=None（会落到
+    # 内置默认 198.18.0.1:1234，破坏 live 语义）——与 _lm_studio_up 探测同源
+    config = AppConfig()
     return AIClient(
-        base_url=_CONFIG.ai_base_url,
-        model=_CONFIG.ai_model,
-        max_tokens=_CONFIG.ai_max_tokens,
-        timeout_s=_CONFIG.ai_timeout_s,
+        base_url=config.ai_base_url,
+        model=config.ai_model,
+        max_tokens=config.ai_max_tokens,
+        timeout_s=config.ai_timeout_s,
     )
 
 

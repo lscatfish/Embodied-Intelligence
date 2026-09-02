@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """ASR 调试音频转储测试（issue #237 取证开关）。
 
 dump_asr_debug_wav 把喂给 ASR 的 VAD 段写成标准 16bit 单声道 wav，
@@ -11,7 +12,7 @@ import wave
 import numpy as np
 
 from embodied_agent.speech.config import SpeechConfig
-from embodied_agent.speech.pc_service import dump_asr_debug_wav
+from embodied_agent.speech.pc.pc_service import dump_asr_debug_wav
 
 
 def test_debug_dump_dir_default_off():

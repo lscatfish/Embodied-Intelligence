@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 <template>
   <div class="calib-page">
     <h2>{{ $t('calib.title') }}</h2>
@@ -166,6 +167,7 @@
 <script>
 import { api } from '../api.js'
 import ArmMovePanel from '../components/ArmMovePanel.vue'
+import { motionBusyMessage } from '../utils/motionErrors.js'
 
 export default {
   name: 'CalibrationView',
@@ -279,9 +281,13 @@ export default {
     async loadPlacementStatus() {
       try { this.placementStatus = await api.placementCorrectionStatus() } catch { this.placementStatus = null }
     },
+    // 前往被统一运动控制闸拒（409，issue #1062）：渲染占用/未激活本地化提示
     async onGotoZone(key) {
       if (!window.confirm(this.$t('calib.confirmGoto'))) return
-      await this.run(async () => { await api.gotoZone(key) })
+      await this.run(async () => {
+        try { await api.gotoZone(key) }
+        catch (e) { throw new Error(motionBusyMessage(e) || String(e.message || e)) }
+      })
     },
     async onSaveZone(key) {
       await this.run(async () => {
@@ -289,11 +295,16 @@ export default {
         if (resp.warning) this.notify(resp.warning, true)
         await this.loadZones()
         await this.loadWaypoints()
+        // 主观察位 taught 随点位落盘翻转（issue #1087）：保存后刷新观测站位，避免分组头部展示陈旧
+        await this.loadStations()
       })
     },
     async onGotoWp(name) {
       if (!window.confirm(this.$t('calib.confirmGoto'))) return
-      await this.run(async () => { await api.gotoWaypoint(name) })
+      await this.run(async () => {
+        try { await api.gotoWaypoint(name) }
+        catch (e) { throw new Error(motionBusyMessage(e) || String(e.message || e)) }
+      })
       await this.loadStations()
     },
     async onTogglePin(name, pinned) {

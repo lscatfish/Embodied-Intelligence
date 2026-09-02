@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { createRouter, createWebHashHistory } from 'vue-router'
 import HomeView from '../views/HomeView.vue'
 import LogsView from '../views/LogsView.vue'
@@ -9,6 +10,7 @@ import PlacementCorrectionView from '../views/PlacementCorrectionView.vue'
 import PlacementCompensationView from '../views/PlacementCompensationView.vue'
 import MotionConfigurationView from '../views/MotionConfigurationView.vue'
 import VerticalityView from '../views/VerticalityView.vue'
+import ToolCalibView from '../views/ToolCalibView.vue'
 
 const routes = [
   { path: '/', component: HomeView },
@@ -17,6 +19,7 @@ const routes = [
   { path: '/homography', component: HomographyView },
   { path: '/color-calibration', component: ColorCalibView },
   { path: '/verticality', component: VerticalityView },
+  { path: '/tool-calibration', component: ToolCalibView },
   { path: '/placement-correction', component: PlacementCorrectionView },
   { path: '/placement-compensation', component: PlacementCompensationView },
   { path: '/motion', component: MotionConfigurationView },

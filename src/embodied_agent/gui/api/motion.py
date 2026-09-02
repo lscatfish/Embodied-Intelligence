@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """业务运动档案配置与 Lua 参数只读查询 REST adapter。"""
 
 from __future__ import annotations

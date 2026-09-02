@@ -1,6 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
 """RobotClient 测试（仿真机械臂服务端 simulator robot_server，真实 TCP 环路）。
 
-覆盖客户端自身语义：锁内惰性重连、探活（复用业务连接/持锁快速路径/2s 封顶）、
+覆盖客户端自身语义：锁内惰性重连、探活（复用业务连接/持锁快速路径；2s 封顶由基类
+tests/embodied_agent/net/test_tcp_line_client.py 锁定）、
 send_command 的 shield/取消语义、release() 双发兜底、速度挡位与运动档案解析。
 断言只走公开接口（send_command/send_and_expect_ok/command_busy/state/is_connected），
 锁占用用慢响应真实服务端让事务真实持锁，不读写私有状态。
@@ -16,6 +18,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import sys
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -26,6 +30,10 @@ from robot_protocol.pose import RobotPose
 from robot_protocol.speed import SpeedGear, normalize_speed_gear
 from simulator.net.robot_server import create_robot_server
 from simulator.world.layout import default_world
+
+# 复用 net/ 下假 TCP 服务端 testkit（issue #1297 收敛）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "net"))
+from tcp_line_testkit import refused_port, start_echo_server, start_hang_server  # noqa: E402
 
 # 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
 _DOWN_QUATERNION = (0.0, 1.0, 0.0, 0.0)
@@ -46,22 +54,6 @@ async def _raw_command(port: int, line: str) -> str:
         return (await reader.readline()).decode("ascii").rstrip("\r\n")
     finally:
         writer.close()
-
-
-async def _start_slow_holder() -> tuple[asyncio.Server, int]:
-    """慢服务端：读一行后挂起不响应（让 RobotClient 事务真实持锁）。"""
-
-    async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-        try:
-            await reader.readline()
-            await asyncio.sleep(30)
-        except (ConnectionError, OSError, asyncio.CancelledError):
-            pass
-        finally:
-            writer.close()
-
-    server = await asyncio.start_server(_handle, "127.0.0.1", 0)
-    return server, server.sockets[0].getsockname()[1]
 
 
 @pytest_asyncio.fixture()
@@ -181,10 +173,7 @@ class TestLazyReconnect:
     @pytest.mark.asyncio
     async def test_reconnects_after_server_restart(self):
         """先连失败 → 服务起来后下条命令锁内重连成功。"""
-        probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
-        port = probe.sockets[0].getsockname()[1]
-        probe.close()
-        await probe.wait_closed()
+        port = await refused_port()
 
         client = RobotClient("127.0.0.1", port, timeout=1.0)
         with pytest.raises(ConnectionError):
@@ -201,10 +190,7 @@ class TestLazyReconnect:
     @pytest.mark.asyncio
     async def test_establish_soft_fail_then_lazy_reconnect(self):
         """establish 软失败：首连失败返回 False 不抛，服务起来后下条命令锁内惰性重连。"""
-        probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
-        port = probe.sockets[0].getsockname()[1]
-        probe.close()
-        await probe.wait_closed()
+        port = await refused_port()
 
         client = RobotClient("127.0.0.1", port, timeout=1.0)
         assert await client.establish() is False
@@ -251,9 +237,15 @@ class TestProbe:
         await client.disconnect()
 
     @pytest.mark.asyncio
-    async def test_probe_unreachable_capped(self):
-        """离线 → False（不抛异常），且 2s 封顶不堵业务（看门狗后台探活不卡请求路径）。"""
-        client = RobotClient("127.0.0.1", 1, timeout=30.0)  # 业务超时故意设长，验证探活自身封顶
+    async def test_probe_unreachable_returns_false(self):
+        """拒连端口 → False（不抛异常）。
+
+        探活自身封顶（对端不回话/建连挂起时按探活超时快速判 False，不落业务超时）
+        是 TcpLineClient 基类行为，由 tests/embodied_agent/net/test_tcp_line_client.py
+        的 test_probe_offline_returns_false_capped / test_probe_hanging_connect_times_out_capped
+        真实跑满（回归 #1119），本文件按非冗余判据不再重复。
+        """
+        client = RobotClient("127.0.0.1", 1, timeout=30.0)  # 拒连即时失败，业务超时长短不影响
         assert await asyncio.wait_for(client.probe(), timeout=3.0) is False
 
     @pytest.mark.asyncio
@@ -264,19 +256,13 @@ class TestProbe:
         不含任何生产数学）。
         """
 
-        async def _handler(reader, writer):
-            while await reader.readline():
-                writer.write(b"ERROR,INJECTED\n")
-                await writer.drain()
-
-        server = await asyncio.start_server(_handler, "127.0.0.1", 0)
-        port = server.sockets[0].getsockname()[1]
+        server = await start_echo_server(responder=lambda _: "ERROR,INJECTED")
         try:
-            client = RobotClient("127.0.0.1", port)
+            client = RobotClient("127.0.0.1", server.port)
             assert await client.probe() is False
             await client.disconnect()
         finally:
-            server.close()
+            await server.close()
 
     @pytest.mark.asyncio
     async def test_probe_skips_when_business_lock_held(self, wait_until):
@@ -285,8 +271,8 @@ class TestProbe:
         运动命令持命令锁等待 lua 阻塞运动完成（可能 >2s）；探活若等锁会 2s
         超时断连、打断运动。快速路径让探活在锁占用时立即返回 True。
         """
-        server, port = await _start_slow_holder()
-        client = RobotClient("127.0.0.1", port, timeout=2.0)
+        server = await start_hang_server()
+        client = RobotClient("127.0.0.1", server.port, timeout=2.0)
         hold: asyncio.Task | None = None
         try:
             assert await client.establish() is True
@@ -302,7 +288,7 @@ class TestProbe:
                 hold.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await hold
-            server.close()
+            await server.close()
 
     @pytest.mark.asyncio
     async def test_probe_lock_held_while_reconnecting_returns_false(self, monkeypatch):

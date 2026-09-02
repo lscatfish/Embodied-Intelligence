@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务一主链路 L2 联动测试（#697 期 2）：orchestrator 全栈走通
 「唤醒 → 意图 → 场景识别 → 播报 → 完成」。
 
@@ -37,7 +38,7 @@ from embodied_agent.agent.tasks.observation_stations import ObservationStationSt
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.motion.configuration import MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
-from embodied_agent.speech.announcer import Announcer
+from embodied_agent.speech.client.announcer import Announcer
 from robot_protocol.waypoint_names import HOME, SCENE_OBS
 
 # 本目录 / agent / speech 入 sys.path（rig testkit 与 step_testkit、speech_testkit
@@ -56,8 +57,8 @@ pytestmark = [
         reason="联动 e2e 需 playwright + 系统 Edge + GPU（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）",
     ),
     pytest.mark.xdist_group(
-        "webgl_gpu"
-    ),  # 真 GPU 出图测试同组串行：多 headless 浏览器并发抢独显会互相拖超时（路径追踪着色器编译尤甚）
+        "render_gpu"
+    ),  # 真 GPU 出图测试同组串行：多 headless 浏览器并发抢独显会互相拖超时（#926 统一 render_gpu 组，与 simulator 侧 GPU 用例同组）
     pytest.mark.webgl_gpu,  # GPU 串行组标记（#902）：解锁 `-m "not webgl_gpu"` 快速通道
 ]
 from speech_testkit import FakeSpeechClient  # noqa: E402

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """连接生命周期值对象：TcpLineClient 连接状态的唯一存放处（纯状态，无 I/O）。
 
 原散落在客户端上的 7+ 个字段（冷却时间戳 / 单飞标志 / 在途建连任务 / 连接代次 /
@@ -85,11 +86,12 @@ class ConnectionLifecycle:
 
         业务命令持锁期间不抢锁、不探活：持锁按连接实况（writer 是否存在）区分——
         writer 在 = 连接正被业务使用 = 在线；writer 不在 = 占用方卡在重连 = 离线。
-        重连风暴例外：连续通信失败达阈值后无视锁状态直接判离线（防假绿灯）。
+        重连风暴例外：连续通信失败达阈值后压过持锁捷径直接判离线（防假绿灯）。
+        空闲不参与冻结——照常真实探活（None），设备恢复后首轮成功即清零计数自愈（#1036）。
         """
-        if self._consecutive_comm_failures >= offline_failures:
-            return False
         if command_busy:
+            if self._consecutive_comm_failures >= offline_failures:
+                return False
             return is_connected
         return None
 

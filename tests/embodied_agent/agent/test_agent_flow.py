@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Agent 流程测试：orchestrator + 任务对象 + 服务对象（全 mock，无硬件）。
 
 任务一 happy path 与「唤醒→ASR→意图→执行→完成」事件链已由 L2 联动测试覆盖
@@ -22,7 +23,7 @@ from embodied_agent.agent.evidence import EvidenceStore
 from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import AssemblyTaskRunner, SceneRecognitionTask
-from embodied_agent.agent.tasks.assembly_step import AssemblyStepExecutor
+from embodied_agent.agent.tasks.assembly.step import AssemblyStepExecutor
 from embodied_agent.agent.tasks.observation_stations import ObservationStationStore
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyTask
@@ -31,7 +32,7 @@ from embodied_agent.motion.configuration import MotionActionId, MotionConfigurat
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
-from embodied_agent.speech.announcer import Announcer
+from embodied_agent.speech.client.announcer import Announcer
 from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm.adapter import VmDetectAdapter
@@ -46,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 from speech_testkit import FakeSpeechClient  # noqa: E402
 from step_testkit import FakeCompensation, MockAI, drive_orchestrator  # noqa: E402
 from testkit_data import (  # noqa: E402
+    HOME,
     SCENE_OBS,
     SOURCE_POSE,
     TARGET_POSE,
@@ -194,6 +196,8 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
     waypoints.set(TASK_CARD_OBS, SOURCE_POSE)
     waypoints.set(WAYPOINT_SOURCE_OBS, SOURCE_POSE)
     waypoints.set(WAYPOINT_TARGET_OBS, TARGET_POSE)
+    # 未示教守卫（issue #1027）：HOME 模板已归零占位，复位/收尾 go_home 前须示教
+    waypoints.set(HOME, RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0), note="原点")
 
     backend = VmDetectAdapter(vm, config)
     robot_service = RobotService(robot_client, waypoints, config)
@@ -546,6 +550,37 @@ class TestOrchestrator:
             assert orch.current_task is None
 
     @pytest.mark.asyncio
+    async def test_asr_failed_logs_error_and_returns_to_idle(self, tmp_path):
+        """ASR 引擎失败事件（issue #1058）：error 级日志留痕 + 从 WAITING 复位回 IDLE，不播「没听清」。
+
+        与正常空识别（asr.final 空串 → not_clear.wav）区分：失败不触发空意图 LLM 调用与误导播报。
+        """
+
+        class _FakeLogger:
+            def __init__(self):
+                self.entries = []
+
+            def log(self, module, action, data, level="info"):
+                self.entries.append({"module": module, "action": action, "data": data, "level": level})
+
+        ctx, vm, robot = make_ctx(tmp_path, intent="task1")
+        fake_logger = _FakeLogger()
+        ctx.logger = fake_logger
+        orch = AgentOrchestrator(ctx)
+        async with drive_orchestrator(orch):
+            await ctx.speech.emit_wakeup()
+            assert orch.state == AgentState.WAITING
+
+            await ctx.speech.emit_asr_failed(
+                {"error_code": "ASR_ENGINE_UNAVAILABLE", "message": "Qwen3ASR engine not loaded", "retryable": True}
+            )
+
+            assert orch.state == AgentState.IDLE
+            # 失败不触发「没听清」空意图播报（区别于正常空识别）
+            assert not any("not_clear.wav" in f for f in ctx.speech.files)
+            assert any(e["action"] == "asr_failed" and e["level"] == "error" for e in fake_logger.entries)
+
+    @pytest.mark.asyncio
     async def test_wakeup_after_all_done_starts_new_round(self, tmp_path):
         """ALL_DONE 后唤醒 = 开新一轮：完成标记与放置状态复位，转 WAITING。"""
         ctx, vm, robot = make_ctx(tmp_path, intent="task1")
@@ -593,6 +628,27 @@ class TestOrchestrator:
             assert orch.state == AgentState.IDLE
             # 复位路径打断播报（issue #340）：清未播队列 + 掐在途
             assert ctx.speech.cancel_count >= 1
+
+    @pytest.mark.asyncio
+    async def test_text_reset_during_execution(self, tmp_path, wait_until):
+        """执行中文字"重置"（issue #1019）：与语音复位同一收尾序列（取消任务 +
+        打断播报 + 机器人复位 + 一轮状态清空），差异仅不播报（现行为锁定）。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
+        orch = AgentOrchestrator(ctx)
+        orch.mark_task_done("task1")
+        ctx.workspace.record_placement("红", "黄", (0.0, 0.0), confirmed=True)
+        async with drive_orchestrator(orch):
+            await ctx.speech.emit_wakeup()
+            await ctx.speech.emit_asr("开始装配")
+            await wait_until(lambda: len(robot.commands) >= 1)
+
+            await orch.handle_text_command("重置")
+            assert orch.state == AgentState.IDLE
+            assert not orch.completed_tasks  # 一轮完成标记清空
+            assert not ctx.workspace.is_tray_occupied("黄")  # 放置状态清空
+            assert ctx.speech.cancel_count >= 1  # 打断播报与语音复位同语义
+            assert not any("已复位" in s for s in ctx.speech.spoken)  # 文字复位不播报
 
     @pytest.mark.asyncio
     async def test_task_exception_speaks_error_and_recovers(self, tmp_path):

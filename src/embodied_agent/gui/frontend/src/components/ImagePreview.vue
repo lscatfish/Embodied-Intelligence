@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 <template>
   <section class="image-workspace">
     <header :class="['activity-bar', activityTone]">
@@ -13,23 +14,23 @@
         <span :style="{ width: activityProgress + '%' }"></span>
       </div>
     </header>
-    <div v-if="!session" class="empty workspace-empty">等待任务拍照</div>
+    <div v-if="!session" class="empty workspace-empty">{{ $t('imagePreview.waitingForCapture') }}</div>
     <template v-else>
       <div class="viewer">
         <div v-if="selected" class="media" @click="zoomed = true">
           <img ref="image" :src="imageUrl" @load="onImageLoad" @error="onImageError" />
           <canvas ref="canvas"></canvas>
-          <span v-if="imageError" class="image-error">图片已不可用</span>
+          <span v-if="imageError" class="image-error">{{ $t('imagePreview.imageUnavailable') }}</span>
         </div>
-        <div v-else class="empty">等待任务拍照</div>
+        <div v-else class="empty">{{ $t('imagePreview.waitingForCapture') }}</div>
       </div>
       <aside class="history">
-        <div class="history-head"><h3>任务图片</h3><button v-if="!followLatest" @click="follow">回到最新</button></div>
+        <div class="history-head"><h3>{{ $t('imagePreview.historyTitle') }}</h3><button v-if="!followLatest" @click="follow">{{ $t('imagePreview.backToLatest') }}</button></div>
         <button v-for="record in records" :key="record.record_id" :class="['record', { active: record.record_id === selectedId }]" @click="select(record.record_id)">
-          <b>#{{ record.sequence }} {{ record.stage.label }}</b><span>{{ formatTime(record.captured_at) }} · {{ record.detection_count }} 框 · {{ status(record) }}</span>
+          <b>#{{ record.sequence }} {{ record.stage.label }}</b><span>{{ formatTime(record.captured_at) }} · {{ $t('imagePreview.detectionCount', { count: record.detection_count }) }} · {{ status(record) }}</span>
         </button>
-        <div v-if="newCount" class="new-notice">有 {{ newCount }} 张新照片</div>
-        <div v-if="selected" class="details"><b>{{ selected.stage.label }}</b><span v-if="!selected.overlay_available">当前后端不提供检测框</span><span v-for="item in selected.detections" :key="item.candidate_id || item.center_u + ':' + item.center_v">{{ detectionColor(item) }}·{{ selectionLabel(item.selection) }} ({{ item.center_u.toFixed(0) }}, {{ item.center_v.toFixed(0) }}) {{ item.area.toFixed(0) }}px² {{ item.angle_deg.toFixed(1) }}°</span></div>
+        <div v-if="newCount" class="new-notice">{{ $t('imagePreview.newPhotos', { count: newCount }) }}</div>
+        <div v-if="selected" class="details"><b>{{ selected.stage.label }}</b><span v-if="!selected.overlay_available">{{ $t('imagePreview.noOverlay') }}</span><span v-for="item in selected.detections" :key="item.candidate_id || item.center_u + ':' + item.center_v">{{ detectionColor(item) }}·{{ selectionLabel(item.selection) }} ({{ item.center_u.toFixed(0) }}, {{ item.center_v.toFixed(0) }}) {{ item.area.toFixed(0) }}px² {{ item.angle_deg.toFixed(1) }}°</span></div>
       </aside>
     </template>
     <div v-if="zoomed && selected" class="zoom" @click="zoomed = false"><div class="zoom-media" @click.stop><img ref="zoomImage" :src="imageUrl" @load="drawZoom" /><canvas ref="zoomCanvas"></canvas></div></div>
@@ -126,8 +127,14 @@ export default {
     select(id) { this.selectedId = id; this.followLatest = false; this.newCount = 0; this.imageError = false },
     follow() { const latest = this.records.at(-1); if (latest) this.selectedId = latest.record_id; this.followLatest = true; this.newCount = 0; this.imageError = false },
     formatTime(value) { return new Date(value).toLocaleTimeString() },
-    status(record) { return { raw_only: '原图', detecting: '识别中', detected: '已识别', no_detections: '未检出', detection_failed: '识别失败' }[record.status] || record.status },
-    selectionLabel(value) { return { selected: '已选', candidate: '候选', excluded: '已排除' }[value] || '候选' },
+    status(record) {
+      const key = `imagePreview.status.${record.status}`
+      return this.$te(key) ? this.$t(key) : record.status
+    },
+    selectionLabel(value) {
+      const key = `imagePreview.selection.${value}`
+      return this.$te(key) ? this.$t(key) : this.$t('imagePreview.selection.candidate')
+    },
     detectionColor(item) {
       const stage = this.selected?.stage || {}
       return item.color || stage.color || stage.block_color || stage.tray_color || this.$t('imagePreview.detectionTarget')

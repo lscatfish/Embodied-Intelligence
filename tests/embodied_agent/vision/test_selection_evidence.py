@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """视觉定位详细结果：最终选择与业务消歧必须同源。"""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -9,6 +10,7 @@ const api = vi.hoisted(() => ({
   motionActivate: vi.fn(),
   motionDeactivate: vi.fn(),
   motionJog: vi.fn(),
+  gotoWaypoint: vi.fn(),
   getWaypoints: vi.fn(),
   debugArmGetLimits: vi.fn(),
 }))
@@ -143,6 +145,36 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4，4c 终态�
     expect(api.motionJog).toHaveBeenCalledTimes(1)
   })
 
+  it('点位前往被统一运动控制闸拒（409）：按 detail.active 渲染本地化占用/未激活提示（issue #1062）', async () => {
+    // 会话模块持 hub 期间（前端门控失效或租约过期的竞态）：占用文案带激活者 ID
+    api.gotoWaypoint.mockRejectedValue(Object.assign(new Error('occupied'), {
+      status: 409,
+      detail: { active: 'agent', message: '机械臂正被 agent 占用' },
+    }))
+    const wrapper = mountPanel({ module: 'debug' })
+    await flushPromises()
+    emitPoll('debug')
+    await flushPromises()
+
+    wrapper.vm.wpName = 'home'
+    await wrapper.vm.goto()
+    await flushPromises()
+
+    expect(api.gotoWaypoint).toHaveBeenCalledWith('home')
+    expect(wrapper.vm.msg.kind).toBe('fail')
+    expect(wrapper.vm.msg.text).toContain('agent')
+
+    // hub 空闲（未激活任何模块）：提示先激活本页控制，而非裸服务端字符串
+    api.gotoWaypoint.mockRejectedValue(Object.assign(new Error('idle'), {
+      status: 409,
+      detail: { active: null, message: '运动控制尚未激活任何模块' },
+    }))
+    await wrapper.vm.goto()
+    await flushPromises()
+    expect(wrapper.vm.msg.kind).toBe('fail')
+    expect(wrapper.vm.msg.text).toContain('激活')
+  })
+
   it('compact 标定页面板（compact + module="debug"）三态与统一 jog 照常', async () => {
     api.motionActivate.mockResolvedValue({ ok: true, active: 'debug' })
     api.motionJog.mockResolvedValue({ ok: true })
@@ -197,8 +229,8 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4，4c 终态�
     expect(api.motionActive).toHaveBeenCalledWith('debug', expect.anything())
   })
 
-  it('会话模块（homography）被 debug 占用：显示占用文案且无强制接管按钮（issue #667 期 4b）', async () => {
-    const wrapper = mountPanel({ compact: true, module: 'homography' })
+  it('会话模块（tool）被 debug 占用：显示占用文案且无强制接管按钮（issue #667 期 4b）', async () => {
+    const wrapper = mountPanel({ compact: true, module: 'tool' })
     await flushPromises()
     emitPoll('debug')
     await flushPromises()
@@ -209,8 +241,8 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4，4c 终态�
     expect(wrapper.vm.motionOwns).toBe(false)
   })
 
-  it('会话模块（homography）仅平移：旋转键组与旋转滑块隐藏，显示仅平移提示（期 4b 评审 major-1）', async () => {
-    const wrapper = mountPanel({ compact: true, module: 'homography' })
+  it('会话模块（tool）仅平移：旋转键组与旋转滑块隐藏，显示仅平移提示（期 4b 评审 major-1；#735 homography 退役后 tool 为代表）', async () => {
+    const wrapper = mountPanel({ compact: true, module: 'tool' })
     await flushPromises()
     const text = wrapper.text()
     expect(text).toContain('debugView.arm.translate')  // 平移键组保留
@@ -220,11 +252,11 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4，4c 终态�
     expect(wrapper.findAll('.pad').length).toBe(1)  // 只剩平移 pad
   })
 
-  it('会话模块（homography）键盘旋转键不触发 jog，平移键照常（期 4b 评审 major-1）', async () => {
+  it('会话模块（tool）键盘旋转键不触发 jog，平移键照常（期 4b 评审 major-1）', async () => {
     api.motionJog.mockResolvedValue({ ok: true })
-    const wrapper = mountPanel({ compact: true, module: 'homography' })
+    const wrapper = mountPanel({ compact: true, module: 'tool' })
     await flushPromises()
-    emitPoll('homography')
+    emitPoll('tool')
     await flushPromises()
 
     const key = (code) => ({ code, repeat: false, target: {}, preventDefault: () => {} })
@@ -235,7 +267,7 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4，4c 终态�
 
     wrapper.vm.onKeydown(key('KeyW'))  // X+（平移）
     await flushPromises()
-    expect(api.motionJog).toHaveBeenCalledWith('homography', 'x', 1, wrapper.vm.posStep, wrapper.vm.rotStep)
+    expect(api.motionJog).toHaveBeenCalledWith('tool', 'x', 1, wrapper.vm.posStep, wrapper.vm.rotStep)
   })
 
   it('会话模块步长滑块对齐后端闭区间 0.5~10mm，debug 保持 1~50 档（期 4b 评审 major-2）', async () => {
@@ -254,10 +286,10 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4，4c 终态�
     expect(debugRange.attributes('step')).toBe('1')
   })
 
-  it('会话模块（homography）空闲态可自救重激活：激活按钮不传 force，jog 走统一端点', async () => {
-    api.motionActivate.mockResolvedValue({ ok: true, active: 'homography' })
-    api.motionJog.mockResolvedValue({ ok: true, module: 'homography', phase: 'anchor' })
-    const wrapper = mountPanel({ compact: true, module: 'homography' })
+  it('会话模块（tool）空闲态可自救重激活：激活按钮不传 force，jog 走统一端点', async () => {
+    api.motionActivate.mockResolvedValue({ ok: true, active: 'tool' })
+    api.motionJog.mockResolvedValue({ ok: true, module: 'tool', phase: 'tip' })
+    const wrapper = mountPanel({ compact: true, module: 'tool' })
     await flushPromises()
 
     // 场景：会话被 debug 强抢后释放（hub 空闲、会话仍在）——空闲态普通激活
@@ -266,14 +298,14 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4，4c 终态�
     expect(wrapper.text()).toContain('motionControl.idleBadge')
     await wrapper.find('h3 .act-btn').trigger('click')
     await flushPromises()
-    expect(api.motionActivate).toHaveBeenCalledWith('homography', false)
+    expect(api.motionActivate).toHaveBeenCalledWith('tool', false)
 
     // 本模块激活后 jog 按 module 分发到会话通道
-    emitPoll('homography')
+    emitPoll('tool')
     await flushPromises()
     await wrapper.vm.jog('z', -1)
     await flushPromises()
-    expect(api.motionJog).toHaveBeenCalledWith('homography', 'z', -1, wrapper.vm.posStep, wrapper.vm.rotStep)
+    expect(api.motionJog).toHaveBeenCalledWith('tool', 'z', -1, wrapper.vm.posStep, wrapper.vm.rotStep)
   })
 
   it('会话模块（verticality）仅旋转：平移键组与平移滑块隐藏，键盘平移键不触发（期 4c）', async () => {

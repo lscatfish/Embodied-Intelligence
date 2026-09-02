@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 <template>
   <div class="panel">
     <h3>{{ $t('precheckPanel.title') }} <button class="run-btn" @click="$emit('run')">{{ $t('precheckPanel.run') }}</button></h3>

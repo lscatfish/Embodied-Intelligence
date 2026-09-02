@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """`.env` 保留式编辑共享函数（issue #373 / #381）。
 
 全仓库 .env 编辑算法的唯一实现来源：此前 `config.py::AppConfig.save` 与

@@ -1,10 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
 """视觉检测结果数据类（面向对象：物体携带绝对坐标与抓取/放置目标解算）。"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from embodied_agent.robot.placement_math import PickTarget
+from embodied_agent.robot.placement.math import PickTarget
 from robot_protocol.pose import RobotPose
 
 
@@ -74,14 +75,3 @@ class DetectResult:
     not_found: bool = False  # VM 返回零结果（BRANCH;0），与通信错误区分
     image_path: str = ""
     timestamp: str = ""
-
-
-def average_detections(detections: list[VisionObject]) -> tuple[float, float, float]:
-    """多次检测结果取平均，减少单次误差。返回 (avg_x, avg_y, avg_angle)。"""
-    if not detections:
-        return (0.0, 0.0, 0.0)
-    n = len(detections)
-    avg_x = sum(d.x for d in detections) / n
-    avg_y = sum(d.y for d in detections) / n
-    avg_angle = sum(d.angle for d in detections) / n
-    return (avg_x, avg_y, avg_angle)

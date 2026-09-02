@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """盒子端语音服务：唤醒/VAD/ASR/TTS 全在本地运行（CPU），音频采集/播放走本地设备。
 
 与 src/embodied_agent/speech/pc_service.py 同源的铺平拷贝，差异仅在传输层：
@@ -156,7 +157,11 @@ class SpeechPipeline:
 
     @property
     def last_chunk_ts(self) -> float:
-        """最近一次 PCM 块到达的单调时钟时间戳（只读快照；gap 归因基准）。"""
+        """gap 归因基准的单调时钟时间戳（只读快照；0 表示尚未建立基准）。
+
+        语义：距上一块开始处理的时长。0 出现在采集启动前、重连后以及
+        speech_end 解码/卸载处理完成后（本机自身耗时不计入 gap）。
+        """
         return self._last_chunk_ts
 
     @property
@@ -224,21 +229,49 @@ class SpeechPipeline:
                     )
                     logger.info(f"ASR debug wav dumped: {dump_path}")
                 logger.info(f"VAD: speech end, {len(audio) / self.config.sample_rate:.2f}s audio, decoding...")
+                _decode_t0 = time.monotonic()
                 text = await asyncio.get_running_loop().run_in_executor(None, self.asr.decode, audio)
+                _decode_cost = time.monotonic() - _decode_t0
+                if _decode_cost > 0.5:
+                    logger.warning(f"ASR decode took {_decode_cost:.2f}s (本机解码耗时)")
                 logger.info(f"ASR result: {text!r}")
+                # 区分「引擎失败」与「正常空识别」：decode 返空串 + 识别器未加载 = 引擎不可用
+                # （懒重建/卸载后重新初始化失败），发布 asr.failed 让 Agent 侧可感知（issue #1058）。
+                # 须在 unload_asr 前读取：卸载会销毁识别器，其后 is_loaded 恒为 False。
+                engine_unavailable = not text and not self.asr.is_loaded
                 await self.unload_asr()
-                await self.bus.publish(
-                    AgentEvent(
-                        event="asr.final",
-                        session_id=str(uuid.uuid4()),
-                        text=text,
-                        input_mode="live_capture",
-                        record_seconds=len(audio) / self.config.sample_rate,
-                        sample_rate=self.config.sample_rate,
+                if engine_unavailable:
+                    logger.error("ASR engine unavailable, publishing asr.failed")
+                    await self.bus.publish(
+                        AgentEvent(
+                            event="asr.failed",
+                            session_id=str(uuid.uuid4()),
+                            error_code="ASR_ENGINE_UNAVAILABLE",
+                            message="Qwen3ASR engine not loaded, decode returned empty result",
+                            retryable=True,
+                            input_mode="live_capture",
+                            record_seconds=len(audio) / self.config.sample_rate,
+                            sample_rate=self.config.sample_rate,
+                        )
                     )
-                )
+                else:
+                    await self.bus.publish(
+                        AgentEvent(
+                            event="asr.final",
+                            session_id=str(uuid.uuid4()),
+                            text=text,
+                            input_mode="live_capture",
+                            record_seconds=len(audio) / self.config.sample_rate,
+                            sample_rate=self.config.sample_rate,
+                        )
+                    )
+                # Re-enable wake word listening after processing a command
                 self._wakeup_enabled = True
                 self.session.reset()
+                # 重置 gap 基准：decode/unload/publish 属本机自身处理耗时（采集循环被
+                # 串行 await 阻塞，期间采集到的帧排队），不计入下一包的"盒子侧/负载"gap；
+                # 慢解码由上方 ASR decode took 显式归因。其余路径的 gap 探测面不变。
+                self._last_chunk_ts = 0.0
             elif status == "interrupt":
                 await self.cancel_tts("wakeup")
 
@@ -316,7 +349,9 @@ class SpeechPipeline:
                 )
             )
             if req.text.startswith("__file__:"):
-                pcm, sr = self._load_wav_file(req.text[len("__file__:") :])
+                pcm, sr = await asyncio.get_running_loop().run_in_executor(
+                    None, self._load_wav_file, req.text[len("__file__:") :]
+                )
             else:
                 pcm, sr = await asyncio.get_running_loop().run_in_executor(None, self.tts.synthesize, req.text)
             duration_s = len(pcm) / sr

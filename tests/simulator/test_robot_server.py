@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真机械臂 TCP 服务端测试（issue #405）。
 
 全部用**真实 RobotClient**（src/embodied_agent/robot/client.py，不改一行）直连
@@ -19,28 +20,16 @@ import math
 
 import pytest
 import pytest_asyncio
+from sim_world_testkit import GRIP_Z, HOVER_Z, _down_pose
 
 from embodied_agent.robot.client import RobotClient, RobotCommandError
-from robot_protocol.pose import RobotPose
 from robot_protocol.speed import SpeedGear
 from simulator.config.mount import CollisionLimits
-from simulator.net.robot_server import SimRobotTcpServer, create_robot_server
+from simulator.net.robot_server import create_robot_server
 from simulator.world.entities import BlockColor, BlockState
 from simulator.world.layout import default_world
-from simulator.world.spring import SUCTION_MAX_COMPRESSION
+from simulator.world.spring import FLANGE_DOWN_QUATERNION, SUCTION_MAX_COMPRESSION
 from simulator.world.world import SUCTION_BODY
-
-# 法兰朝下工作姿态（docs/design/coordinate-system.md §1）
-_DOWN_QUATERNION = (0.0, 1.0, 0.0, 0.0)
-# 抓取法兰高度：台面 z=0 + 方块边长 0.03 = 方块顶面 0.03；flange_z=0.07 时压缩量 0.02 ≥ 密封量
-_GRIP_Z = 0.07
-_HOVER_Z = 0.12
-
-
-def _down_pose(x: float, y: float, z: float) -> RobotPose:
-    return RobotPose(
-        x=x, y=y, z=z, qw=_DOWN_QUATERNION[0], qx=_DOWN_QUATERNION[1], qy=_DOWN_QUATERNION[2], qz=_DOWN_QUATERNION[3]
-    )
 
 
 @pytest_asyncio.fixture
@@ -76,7 +65,7 @@ async def test_getpose_returns_default_flange_pose(rig):
     assert pose.x == pytest.approx(flange.x, abs=1e-9)
     assert pose.y == pytest.approx(flange.y, abs=1e-9)
     assert pose.z == pytest.approx(flange.z, abs=1e-9)
-    assert (pose.qw, pose.qx, pose.qy, pose.qz) == pytest.approx(_DOWN_QUATERNION)
+    assert (pose.qw, pose.qx, pose.qy, pose.qz) == pytest.approx(FLANGE_DOWN_QUATERNION)
 
 
 @pytest.mark.asyncio
@@ -104,7 +93,7 @@ async def test_movej_arrives_at_target_pose(rig):
     assert await client.movej(target, SpeedGear.FAST)
     pose = await client.get_pose()
     assert (pose.x, pose.y, pose.z) == pytest.approx((target.x, target.y, target.z), abs=1e-9)
-    assert (pose.qw, pose.qx, pose.qy, pose.qz) == pytest.approx(_DOWN_QUATERNION)
+    assert (pose.qw, pose.qx, pose.qy, pose.qz) == pytest.approx(FLANGE_DOWN_QUATERNION)
     flange = world.toolhead.flange
     assert (flange.x, flange.y, flange.z) == pytest.approx((target.x, target.y, target.z), abs=1e-9)
 
@@ -139,34 +128,6 @@ async def test_light_on_off(rig):
     assert server.light_on is False
 
 
-@pytest.mark.asyncio
-async def test_light_on_off_notifies_injected_callback():
-    """LIGHT_ON/LIGHT_OFF 写 light_on 后回调注入方（issue #763 联动缝）：
-    回调参数序列与灯态翻转逐次一致，协议应答仍恒 OK。回调记录 (参数, 调用时
-    世界灯态) 二元组——锁「先写 light_on 后回调」顺序（评审 S3：回调挪到写入
-    之前则两值不一致、测试必红）。缺省不注入回调时行为由上方 test_light_on_off
-    （create_robot_server 工厂路径）锁定，零改动。"""
-    world = default_world(seed=42)
-    observed: list[tuple[bool, bool]] = []
-
-    def on_light_change(light_on: bool) -> None:
-        observed.append((light_on, world.toolhead.light_on))
-
-    async with SimRobotTcpServer(world, "127.0.0.1", 0, time_scale=100.0, on_light_change=on_light_change) as server:
-        client = RobotClient("127.0.0.1", server.port, timeout=10.0)
-        assert await client.establish()
-        try:
-            assert await client.light_on()
-            assert server.light_on is True
-            assert await client.light_off()
-            assert server.light_on is False
-            assert await client.light_on()
-        finally:
-            await client.close()
-    # 每次回调参数 == 调用瞬间世界灯态（先写后调），序列随命令逐次翻转
-    assert observed == [(True, True), (False, False), (True, True)]
-
-
 # ---------- 抓放全流程 ----------
 
 
@@ -180,26 +141,26 @@ async def test_grip_carry_release_into_slot(rig):
     sx_base, sy_base = world.table_to_base(sx, sy)
 
     # 抓取：hover → 下降 → 吸 → 抬升（GRIP 幂等：已持有再吸仍 OK）
-    assert await client.movel(_down_pose(bx, by, _HOVER_Z))
-    assert await client.descend(_HOVER_Z - _GRIP_Z)
+    assert await client.movel(_down_pose(bx, by, HOVER_Z))
+    assert await client.descend(HOVER_Z - GRIP_Z)
     assert await client.grip()
     assert world.toolhead.holding is red
     assert await client.grip()  # 幂等
-    assert await client.ascend(_HOVER_Z - _GRIP_Z)
+    assert await client.ascend(HOVER_Z - GRIP_Z)
 
     # 搬运：方块随法兰走（05 票：weld 约束由引擎承担，无手工簿记）
-    assert await client.movel(_down_pose(sx_base, sy_base, _HOVER_Z))
+    assert await client.movel(_down_pose(sx_base, sy_base, HOVER_Z))
     # 引擎 weld 跟随 + 亚毫米级沉降噪声：1e-4 容差（旧解析模型 1e-9 已不适用）
     assert (red.x, red.y) == pytest.approx((sx, sy), abs=1e-4)
 
     # 放置：下降 → 释放 → 抬升；落槽判定正确（含 ±0.0005m 微扰仍在槽口半宽 0.02 内）
-    assert await client.descend(_HOVER_Z - _GRIP_Z)
+    assert await client.descend(HOVER_Z - GRIP_Z)
     assert await client.release()
     assert world.toolhead.holding is None
     assert red.state is BlockState.IN_SLOT
     assert world.tray.slot_at(red.x, red.y) is BlockColor.RED
     assert abs(red.x - sx) <= 0.001 and abs(red.y - sy) <= 0.001
-    assert await client.ascend(_HOVER_Z - _GRIP_Z)
+    assert await client.ascend(HOVER_Z - GRIP_Z)
 
 
 @pytest.mark.asyncio
@@ -247,6 +208,48 @@ async def test_bad_args_and_bad_gear(rig):
     assert await _raw_command(server.port, "") == "ERROR,EMPTY"
 
 
+# ---------- 非法输入消毒与超长帧（issue #1096） ----------
+
+
+@pytest.mark.asyncio
+async def test_non_ascii_unknown_command_sanitized_echo_keeps_connection(rig):
+    """非 ASCII 帧（#1096）：U+FFFD 回显消毒为 ?，连接保持可继续一问一答。
+
+    修复前回显原样携带 U+FFFD，encode("ascii") 抛 UnicodeEncodeError 逃逸，
+    客户端只见 EOF 无协议回执。
+    """
+    _, server, _ = rig
+    reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+    try:
+        # "移动"（UTF-8 6 字节）→ 6 个 U+FFFD → 全部消毒为 ?；部分坏帧只替换坏字符
+        writer.write("移动\n".encode("utf-8"))
+        writer.write(b"MOVEJ\xff\n")
+        await writer.drain()
+        assert (await reader.readline()).decode("ascii").rstrip("\r\n") == "ERROR,UNKNOWN_CMD,??????"
+        assert (await reader.readline()).decode("ascii").rstrip("\r\n") == "ERROR,UNKNOWN_CMD,MOVEJ?"
+        # 同一连接继续一问一答，不再裸断
+        writer.write(b"GETPOSE\n")
+        await writer.drain()
+        assert (await reader.readline()).startswith(b"POSE,")
+    finally:
+        writer.close()
+
+
+@pytest.mark.asyncio
+async def test_oversized_line_error_receipt_then_disconnect(rig):
+    """超长无换行帧（>64KB 行限，#1096）：回 ERROR,LONG_LINE 后断连——每条输入必有回执，不裸断。"""
+    _, server, _ = rig
+    reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+    try:
+        writer.write(b"A" * 70000)
+        await writer.drain()
+        assert (await reader.readline()).decode("ascii").rstrip("\r\n") == "ERROR,LONG_LINE"
+        # 回执后服务端主动断连（帧失控，重连重新同步）
+        assert await reader.readline() == b""
+    finally:
+        writer.close()
+
+
 # ---------- 运动碰撞钳制（issue #444 票 06） ----------
 
 
@@ -261,11 +264,11 @@ async def test_descend_onto_block_top_is_exempt_and_grip_ok(rig):
     world, _, client = rig
     red = next(b for b in world.blocks if b.color is BlockColor.RED)
     bx, by = world.table_to_base(red.x, red.y)
-    assert await client.movel(_down_pose(bx, by, _HOVER_Z))
-    assert await client.descend(_HOVER_Z - _GRIP_Z)  # 0.12 → 0.07
+    assert await client.movel(_down_pose(bx, by, HOVER_Z))
+    assert await client.descend(HOVER_Z - GRIP_Z)  # 0.12 → 0.07
     # 未提前截停：法兰精确到位（钳制若误伤会回退到 hover 高度）
     pose = await client.get_pose()
-    assert pose.z == pytest.approx(_GRIP_Z, abs=1e-9)
+    assert pose.z == pytest.approx(GRIP_Z, abs=1e-9)
     # 吸嘴尖被方块顶面顶住：引擎弹簧压缩量 ≈0.02（行程内由弹簧吸收；压缩量不再是
     # 吸附门槛，判据改接触口径——issue #508）
     compression = world.physics.get_spring_compression(SUCTION_BODY)
@@ -313,11 +316,11 @@ async def test_carry_into_plate_clamps_then_release_rests_on_plate(rig):
     hover_x = plate_left - 0.05
     target_x = plate_left + 0.08  # 板区深处（无碰撞时方块会悬在板区中央）
     # 抓取 + 抬升
-    assert await client.movel(_down_pose(bx, by, _HOVER_Z))
-    assert await client.descend(_HOVER_Z - _GRIP_Z)
+    assert await client.movel(_down_pose(bx, by, HOVER_Z))
+    assert await client.descend(HOVER_Z - GRIP_Z)
     assert await client.grip()
     assert world.toolhead.holding is red
-    assert await client.ascend(_HOVER_Z - _GRIP_Z)
+    assert await client.ascend(HOVER_Z - GRIP_Z)
     # 高空绕开源区方块到板外台面上方，再降到低高度（块底略高于台面、低于板面）
     assert await client.movel(_down_pose(hover_x, by, 0.3))
     assert await client.movel(_down_pose(hover_x, by, 0.091))
@@ -330,7 +333,7 @@ async def test_carry_into_plate_clamps_then_release_rests_on_plate(rig):
     assert world.block_pose(red).x <= plate_left + 0.03
     # 抬升 → 垂直放置到板面上方（块底触板豁免）→ RELEASE 停在板面
     assert await client.movel(_down_pose(target_x, by, 0.3))
-    assert await client.movel(_down_pose(target_x, by, _GRIP_Z))
+    assert await client.movel(_down_pose(target_x, by, GRIP_Z))
     assert await client.release()
     assert world.toolhead.holding is None
     world.refresh_block(red)
@@ -402,3 +405,27 @@ async def test_stop_interrupts_in_flight_motion():
         finally:
             await mover.close()
             await observer.close()
+
+
+# ---------- 生命周期（issue #1100） ----------
+
+
+@pytest.mark.asyncio
+async def test_close_with_idle_client_returns_bounded():
+    """#1100：close 时存在已连接未下发数据的客户端，close 有界返回（wait_closed 不挂起）。
+
+    修复前 close() 快照 _writers 关闭已知写者后靠 server.wait_closed() 兜剩余——
+    已 accept 但 handler 尚未登记的连接不在快照、readline 阻塞等客户端数据 →
+    wait_closed 永不返回，关停链卡死。修复后 close_clients() 关闭权威集合，
+    close 必有界返回、客户端随后收 EOF。
+    """
+    world = default_world(seed=42)
+    server = create_robot_server(world, "127.0.0.1", 0, time_scale=100.0)
+    await server.start()
+    reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+    try:
+        # wait_for 兜底：若回归到 wait_closed 挂死路径则超时失败，而不是卡住测试
+        await asyncio.wait_for(server.close(), timeout=2.0)
+        assert await reader.readline() == b""  # close 后服务端主动断连
+    finally:
+        writer.close()

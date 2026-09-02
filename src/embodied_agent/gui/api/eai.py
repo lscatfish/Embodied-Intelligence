@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """EAI_BOX 配置、部署与主机网络 REST adapter。
 
 部署目标（package）：bridge（音频桥，PC 端推理时盒子跑它）或 speech（盒子端推理包，
@@ -148,24 +149,24 @@ def create_eai_router(gui: GuiServer, *, ssh: Callable[..., Awaitable[tuple[bool
 
     @router.get("/eai_box/env")
     async def eai_box_env():
-        return {"ok": True, "data": env_file.read_bridge_env()}
+        return {"ok": True, "data": env_file.BRIDGE_ENV.read()}
 
     @router.post("/eai_box/env")
     async def eai_box_env_update(req: EaiBoxEnvUpdateRequest):
         try:
-            env_file.update_bridge_env(req.data)
+            env_file.BRIDGE_ENV.update(req.data)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True}
 
     @router.get("/eai_box/speech_env")
     async def eai_box_speech_env():
-        return {"ok": True, "data": box_env.read_speech_box_env()}
+        return {"ok": True, "data": box_env.SPEECH_BOX_ENV.read()}
 
     @router.post("/eai_box/speech_env")
     async def eai_box_speech_env_update(req: EaiBoxEnvUpdateRequest):
         try:
-            box_env.update_speech_box_env(req.data)
+            box_env.SPEECH_BOX_ENV.update(req.data)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True}
@@ -265,18 +266,21 @@ def create_eai_router(gui: GuiServer, *, ssh: Callable[..., Awaitable[tuple[bool
             _, out = await ssh(req.ip, req.user, req.password, command, timeout=10)
             runtime = _runtime_service_payload(out)
             selected_active = runtime["services"][req.package]["active"]
-            # 兼容旧测试替身及旧 SSH 输出；真实探针始终带完整标记。
-            legacy_status = None
+            # 真实探针始终回显标记；标记缺失 = 远端输出异常（被截断/替换），
+            # 显式暴露而非静默兜底（issue #1067 已删旧裸 is-active 兼容分支）。
             if selected_active is None:
-                legacy_status = out.strip()
-                selected_active = legacy_status == "active"
+                return {
+                    "ok": False,
+                    "msg": "探测输出未返回状态标记，无法确认服务状态",
+                    "detail": out,
+                    **runtime,
+                }
             if runtime["service_conflict"]:
                 return {"ok": False, "msg": "bridge 与 speech 服务冲突：两者同时运行", "detail": out, **runtime}
             if selected_active:
                 return {"ok": True, "msg": "运行中", "detail": out, **runtime}
             if req.package == "speech":
-                message = f"未运行({legacy_status})" if legacy_status else "未运行"
-                return {"ok": False, "msg": message, "detail": out, **runtime}
+                return {"ok": False, "msg": "未运行", "detail": out, **runtime}
             speech_running = await asyncio.to_thread(gui.speech_service.is_running)
             if not speech_running:
                 return {
@@ -286,8 +290,7 @@ def create_eai_router(gui: GuiServer, *, ssh: Callable[..., Awaitable[tuple[bool
                     "detail": out,
                     **runtime,
                 }
-            message = f"未运行({legacy_status})" if legacy_status else "未运行"
-            return {"ok": False, "msg": message, "detail": out, **runtime}
+            return {"ok": False, "msg": "未运行", "detail": out, **runtime}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "msg": f"检查失败: {exc}"}
 

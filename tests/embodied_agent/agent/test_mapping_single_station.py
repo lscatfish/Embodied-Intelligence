@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """单站位槽侧建档的 OpenCV 后端测试（issue #341，ADR 0014）。
 
 建档 = 目标区主观察位一帧六槽同帧全检：一图多色（detect_colors）只调一次、
@@ -40,9 +41,6 @@ class FakeMultiColorBackend(OpenCVDetectBackend):
     def __init__(self, color_profiles: ColorProfileStore, base_dir: Path):
         super().__init__(CameraModelStore(base_dir / "camera_model.json"), color_profiles=color_profiles)
         self.multi_calls: list[tuple[str, tuple[str, ...], str | None]] = []  # (waypoint, colors, plane)
-
-    def place_anchor_z(self, waypoint):
-        return 0.24
 
     async def detect_colors(self, colors, waypoint, capture_pose, *, plane=None):
         self.multi_calls.append((waypoint, tuple(colors), plane))

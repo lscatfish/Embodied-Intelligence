@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """播报与运动并行 + Announcer 串行纪律测试（issue #340，承接并反转 issue #189 的时序不变量）。
 
 新时序不变量：
@@ -26,7 +27,7 @@ from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
 from embodied_agent.agent.state import AgentState  # noqa: E402
 from embodied_agent.agent.tasks import AssemblyTaskRunner  # noqa: E402
 from embodied_agent.ai.models import AssemblyTask  # noqa: E402
-from embodied_agent.speech.announcer import Announcer  # noqa: E402
+from embodied_agent.speech.client.announcer import Announcer  # noqa: E402
 
 
 class BlockingSpeech(FakeSpeechClient):
@@ -63,17 +64,6 @@ class BlockingSpeech(FakeSpeechClient):
         self.playback_released.set()
 
 
-async def _wait_commands(robot, cmd: str, count: int) -> None:
-    """轮询等待机器人指令数达标（配合 asyncio.wait_for 限时，失败即断言时序不成立）。"""
-    while robot.commands.count(cmd) < count:
-        await asyncio.sleep(0.01)
-
-
-async def _wait_spoken(speech, count: int) -> None:
-    while len(speech.spoken) < count:
-        await asyncio.sleep(0.01)
-
-
 _TASKS = [
     AssemblyTask(seq=1, block_color="红", target_color="黄"),
     AssemblyTask(seq=2, block_color="绿", target_color="红"),
@@ -91,7 +81,7 @@ class TestMotionDoesNotWaitForSpeech:
     """运动不等播报（issue #340 核心）：总起句在途时建图与首步抓放照常发生。"""
 
     @pytest.mark.asyncio
-    async def test_mapping_and_first_pick_run_while_opening_inflight(self, tmp_path):
+    async def test_mapping_and_first_pick_run_while_opening_inflight(self, tmp_path, wait_until):
         """capture_positions=3：总起句未播完时建图 MOVEJ 与首个 GRIP 均已发生。"""
         ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=_TASKS)
         ctx.config.capture_positions = 3
@@ -102,11 +92,11 @@ class TestMotionDoesNotWaitForSpeech:
         run_task = asyncio.create_task(runner.start())
         try:
             # 总起句已在途（Announcer 消费中，播完事件未放行）
-            await asyncio.wait_for(_wait_spoken(speech, 1), timeout=5)
+            await wait_until(lambda: len(speech.spoken) >= 1, timeout=5)
             assert speech.spoken == ["识别完成，我将执行以下装配指令，共 2 步。"]
             # 建图站位移动与首个抓放在总起句在途期间照常发生（运动不等播报）
-            await asyncio.wait_for(_wait_commands(robot, "MOVEJ", 2), timeout=5)
-            await asyncio.wait_for(_wait_commands(robot, "GRIP", 1), timeout=5)
+            await wait_until(lambda: robot.commands.count("MOVEJ") >= 2, timeout=5)
+            await wait_until(lambda: robot.commands.count("GRIP") >= 1, timeout=5)
 
             speech.playback_released.set()
             assert await asyncio.wait_for(run_task, timeout=10) is True
@@ -125,7 +115,7 @@ class TestMotionDoesNotWaitForSpeech:
         ]
 
     @pytest.mark.asyncio
-    async def test_capture_positions_1_first_pick_runs_while_opening_inflight(self, tmp_path):
+    async def test_capture_positions_1_first_pick_runs_while_opening_inflight(self, tmp_path, wait_until):
         """capture_positions=1（无建图）：总起句未播完时第 1 步抓放照样执行——
         #189 的"收口先于首次抓放"不变量被 #340 正式反转。"""
         tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
@@ -137,9 +127,9 @@ class TestMotionDoesNotWaitForSpeech:
         runner = AssemblyTaskRunner(ctx, ctx.cancel)
         run_task = asyncio.create_task(runner.start())
         try:
-            await asyncio.wait_for(_wait_spoken(speech, 1), timeout=5)
+            await wait_until(lambda: len(speech.spoken) >= 1, timeout=5)
             # 总起句在途（未放行）：GRIP 仍然发生——运动不再等播报收口
-            await asyncio.wait_for(_wait_commands(robot, "GRIP", 1), timeout=5)
+            await wait_until(lambda: robot.commands.count("GRIP") >= 1, timeout=5)
 
             speech.playback_released.set()
             assert await asyncio.wait_for(run_task, timeout=10) is True
@@ -156,7 +146,7 @@ class TestAnnouncerFifo:
     """单槽串行（Announcer 内部机制）：上一条未播完时下一条不得发出。"""
 
     @pytest.mark.asyncio
-    async def test_preview_not_sent_until_opening_finished(self, tmp_path):
+    async def test_preview_not_sent_until_opening_finished(self, tmp_path, wait_until):
         """总起句在途期间，步首预告已在步首触发但不得发出（FIFO 零重叠）。"""
         tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
         ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
@@ -166,9 +156,9 @@ class TestAnnouncerFifo:
         runner = AssemblyTaskRunner(ctx, ctx.cancel)
         run_task = asyncio.create_task(runner.start())
         try:
-            await asyncio.wait_for(_wait_spoken(speech, 1), timeout=5)
+            await wait_until(lambda: len(speech.spoken) >= 1, timeout=5)
             # 第 1 步已开跑（预告已入队），但总起句未播完 → 预告不得发出
-            await asyncio.wait_for(_wait_commands(robot, "GRIP", 1), timeout=5)
+            await wait_until(lambda: robot.commands.count("GRIP") >= 1, timeout=5)
             assert speech.spoken == ["识别完成，我将执行以下装配指令，共 1 步。"]
 
             speech.playback_released.set()
@@ -189,7 +179,7 @@ class TestStopCancelsSpeech:
     """停止路径打断播报（issue #340）：清未播队列 + 掐在途。"""
 
     @pytest.mark.asyncio
-    async def test_stop_clears_queue_and_interrupts_inflight(self, tmp_path):
+    async def test_stop_clears_queue_and_interrupts_inflight(self, tmp_path, wait_until):
         """总起句在途 + 预告排队时喊停止：任务取消 + cancel_speak + 未播预告被丢弃 + stopped.wav 照播。"""
         # move_delay 拖慢运动：新流程无收口阻塞点，零延迟任务会在停止前跑完
         ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=_TASKS, move_delay=0.3)
@@ -202,8 +192,8 @@ class TestStopCancelsSpeech:
             await ctx.speech.emit_asr("开始装配")
             assert orch.state == AgentState.EXECUTING_TASK2
             # 总起句在途，且第 1 步已开跑（其预告已排队待播）
-            await asyncio.wait_for(_wait_spoken(speech, 1), timeout=5)
-            await asyncio.wait_for(_wait_commands(robot, "GRIP", 1), timeout=5)
+            await wait_until(lambda: len(speech.spoken) >= 1, timeout=5)
+            await wait_until(lambda: robot.commands.count("GRIP") >= 1, timeout=5)
 
             await orch.handle_stop()
 

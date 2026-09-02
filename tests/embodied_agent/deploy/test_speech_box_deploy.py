@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """盒子端推理包（speech_dist）部署器测试（单元，不连真实盒子）。"""
 
 from __future__ import annotations
@@ -45,3 +46,45 @@ def test_install_service_disables_peer():
     assert peer_cmds, "安装步骤应包含 disable --now 对端服务"
     assert "|| true" in peer_cmds[0], "对端未安装时不得阻塞部署"
     assert all(s["ok"] for s in deployer.steps)
+
+
+def test_deploy_root_linger_failure_keeps_real_error(monkeypatch):
+    """issue #1164：root 主路径 linger 失败时步骤 output 须保留 enable-linger 真实报错，不得只剩验证值 no。"""
+
+    def exec_command(cmd, timeout=None):
+        stdout, stderr = MagicMock(), MagicMock()
+        stderr.read.return_value = b""
+        if "id -u" in cmd:
+            stdout.read.return_value = b"0"
+            status = 0
+        elif "enable-linger" in cmd:
+            stdout.read.return_value = b"Failed to enable linger: ...\n"
+            status = 1
+        elif "show-user" in cmd:
+            stdout.read.return_value = b"no"
+            status = 0
+        else:
+            stdout.read.return_value = b""
+            status = 0
+        stdout.channel.recv_exit_status.return_value = status
+        return MagicMock(), stdout, stderr
+
+    def fake_prepare(self):
+        self._pc_ip = "10.0.0.2"
+        return True
+
+    monkeypatch.setattr(SpeechBoxDeployer, "_prepare_pc_proxy", fake_prepare)
+    # 健康验证需真实 HTTP 轮询盒子，本测试焦点在 linger 输出，不在就绪断言
+    monkeypatch.setattr(SpeechBoxDeployer, "_verify_health", lambda self: None)
+    monkeypatch.setattr("embodied_agent.gui.ops.speech.box_deploy.build_model_sources", lambda: [])
+
+    client = MagicMock()
+    client.exec_command = exec_command
+    client.open_sftp.return_value = MagicMock()
+    result = SpeechBoxDeployer("10.0.0.1", "root", "p", ssh_client=client).deploy()
+
+    linger = next(s for s in result["steps"] if "enable-linger" in s["name"])
+    assert linger["ok"] is False
+    assert result["ok"] is False
+    assert "Failed to enable linger" in linger["output"]
+    assert "no" in linger["output"]

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """视觉服务对象：检测路由 + 同色消歧。
 
 对上（任务对象）只暴露简单方法，内部按 vision_backend 路由到检测适配器
@@ -14,7 +15,7 @@ from typing import Literal
 
 from embodied_agent.camera.model import GlobalCameraModel
 from embodied_agent.logging_utils import logged
-from embodied_agent.robot.placement_math import PickTarget
+from embodied_agent.robot.placement.math import PickTarget
 from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import PLANE_SLOT_FLOOR, OpenCVDetectBackend
@@ -95,6 +96,73 @@ class VisionSelectionResult:
     calibration_pose: RobotPose | None = None
     capture_pose: RobotPose | None = None
     displacement_xy_m: tuple[float, float] = (0.0, 0.0)
+
+
+def _base_xy(obj: VisionObject) -> tuple[float, float]:
+    """物体基坐标 (x_m, y_m)：适配器已输出绝对坐标米。"""
+    return (obj.x, obj.y)
+
+
+def select_candidates(
+    objects: list[VisionObject],
+    *,
+    hint_xy: tuple[float, float] | None = None,
+    pixels: list[dict] | None = None,
+    exclude_near: list[tuple[float, float]] | None = None,
+) -> VisionSelectionResult:
+    """同色候选消歧纯函数：排除/选择算法全系统仅此一份（issue #1114）。
+
+    入参为纯数据（物体基坐标列表 + 排除集/hint），不碰任何服务状态；生产
+    VisionService._select 与测试替身 FakeCompensationVision 共用本函数，
+    替身不复制规则（tests/AGENTS.md 纪律 4——同一生产数学只锁一层）。
+    排除集完全由调用方传入（任务二已放置位置、补偿会话内已放置落点等，
+    issue #310/#311），视觉不持有任何任务状态；同一阈值同一规则。
+    """
+    candidates = [
+        SelectionCandidate(index=index, obj=obj, pixel=pixels[index] if pixels and index < len(pixels) else None)
+        for index, obj in enumerate(objects)
+    ]
+    if not candidates:
+        return VisionSelectionResult(selected=None, candidates=[], selection_reason="not_found")
+
+    exclusion_points = exclude_near or []
+    for candidate in candidates:
+        base_xy = _base_xy(candidate.obj)
+        distances = [hypot(base_xy[0] - x, base_xy[1] - y) for x, y in exclusion_points]
+        if distances:
+            candidate.distance_to_placed_m = min(distances)
+            if candidate.distance_to_placed_m < DISAMBIGUATE_THRESHOLD_M:
+                candidate.excluded = True
+                candidate.reason = "near_placed_object"
+
+    available = [candidate for candidate in candidates if not candidate.excluded]
+    if not available:
+        return VisionSelectionResult(
+            selected=None,
+            candidates=candidates,
+            selection_reason="all_candidates_near_placed",
+        )
+
+    if len(available) > 1 and hint_xy is not None:
+        for candidate in available:
+            base_xy = _base_xy(candidate.obj)
+            candidate.distance_to_hint_m = hypot(base_xy[0] - hint_xy[0], base_xy[1] - hint_xy[1])
+        selected = min(available, key=lambda candidate: candidate.distance_to_hint_m)
+        selection_reason = "nearest_mapped_hint"
+    else:
+        selected = available[0]
+        selection_reason = "first_available"
+
+    selected.selected = True
+    selected.reason = selection_reason
+    for candidate in available:
+        if candidate is not selected:
+            candidate.reason = "not_selected"
+    return VisionSelectionResult(
+        selected=selected.obj,
+        candidates=candidates,
+        selection_reason=selection_reason,
+    )
 
 
 @dataclass(frozen=True)
@@ -673,59 +741,8 @@ class VisionService:
         pixels: list[dict] | None = None,
         exclude_near: list[tuple[float, float]] | None = None,
     ) -> VisionSelectionResult:
-        candidates = [
-            SelectionCandidate(index=index, obj=obj, pixel=pixels[index] if pixels and index < len(pixels) else None)
-            for index, obj in enumerate(objects)
-        ]
-        if not candidates:
-            return VisionSelectionResult(selected=None, candidates=[], selection_reason="not_found")
-
-        # 就近排除：排除集完全由调用方传入（任务二已放置位置、会话内已放置落点等，
-        # issue #310/#311），视觉不持有任何任务状态；同一阈值同一规则
-        exclusion_points = exclude_near or []
-        for candidate in candidates:
-            base_xy = self._base_xy(candidate.obj)
-            distances = [hypot(base_xy[0] - x, base_xy[1] - y) for x, y in exclusion_points]
-            if distances:
-                candidate.distance_to_placed_m = min(distances)
-                if candidate.distance_to_placed_m < DISAMBIGUATE_THRESHOLD_M:
-                    candidate.excluded = True
-                    candidate.reason = "near_placed_object"
-
-        available = [candidate for candidate in candidates if not candidate.excluded]
-        if not available:
-            return VisionSelectionResult(
-                selected=None,
-                candidates=candidates,
-                selection_reason="all_candidates_near_placed",
-            )
-
-        if len(available) > 1 and hint_xy is not None:
-            for candidate in available:
-                base_xy = self._base_xy(candidate.obj)
-                candidate.distance_to_hint_m = hypot(base_xy[0] - hint_xy[0], base_xy[1] - hint_xy[1])
-            selected = min(available, key=lambda candidate: candidate.distance_to_hint_m)
-            selection_reason = "nearest_mapped_hint"
-        else:
-            selected = available[0]
-            selection_reason = "first_available"
-
-        selected.selected = True
-        selected.reason = selection_reason
-        for candidate in available:
-            if candidate is not selected:
-                candidate.reason = "not_selected"
-        return VisionSelectionResult(
-            selected=selected.obj,
-            candidates=candidates,
-            selection_reason=selection_reason,
-        )
-
-    @staticmethod
-    def _base_xy(obj: VisionObject) -> tuple[float, float]:
-        """物体基坐标 (x_m, y_m)：适配器已输出绝对坐标米。"""
-        return (obj.x, obj.y)
+        return select_candidates(objects, hint_xy=hint_xy, pixels=pixels, exclude_near=exclude_near)
 
     def base_position(self, obj: VisionObject) -> tuple[float, float]:
         """公开：物体基坐标（任务二工作区记录放置结果用）。"""
-        return self._base_xy(obj)
+        return _base_xy(obj)

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """统一运动控制 hub 单测（issue #667 期 4a 起步、4c 终态）。
 
 L1 服务对象测试：`MotionControlHub` 是无 I/O 的纯状态机，直接 import 生产类，
@@ -64,12 +65,15 @@ class TestActivate:
         assert hub.active == "debug"
 
     def test_module_vocabulary_contains_all_known_modules(self):
+        # issue #735：新增 tool（杯尖偏心工具标定，jog 白名单成员）；homography 保留
+        # 模块 ID（会话仍可激活占锁），仅退出 jog 白名单
         assert set(MOTION_MODULE_IDS) == {
             "debug",
             "homography",
             "plane",
             "placement",
             "verticality",
+            "tool",
             "compensation",
             "agent",
         }

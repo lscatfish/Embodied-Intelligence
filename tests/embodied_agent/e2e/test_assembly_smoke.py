@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """端到端冒烟主链路：真实 TCP 客户端 ↔ 仿真双服务端（机械臂 + 视觉渲染），全栈走通。
 
 覆盖核心接缝（不依赖真机）：
@@ -46,8 +47,8 @@ pytestmark = [
         reason="联动 e2e 需 playwright + 系统 Edge + GPU（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）",
     ),
     pytest.mark.xdist_group(
-        "webgl_gpu"
-    ),  # 真 GPU 出图测试同组串行：多 headless 浏览器并发抢独显会互相拖超时（路径追踪着色器编译尤甚）
+        "render_gpu"
+    ),  # 真 GPU 出图测试同组串行：多 headless 浏览器并发抢独显会互相拖超时（#926 统一 render_gpu 组，与 simulator 侧 GPU 用例同组）
     pytest.mark.webgl_gpu,  # GPU 串行组标记（#902）：解锁 `-m "not webgl_gpu"` 快速通道
 ]
 
@@ -128,7 +129,9 @@ class TestVisionChainAbsoluteCoords:
         block_x, block_y = world.table_to_base(block.x, block.y)
 
         # 移动到该块正上方观察位：法兰 X 预偏 −相机安装偏移使光心正对目标，
-        # 避免偏轴侧面色带破坏「实心正方形」检测约束（同 test_e2e_assembly 口径）
+        # 避免偏轴侧面色带破坏「实心正方形」检测约束——本 rig 沿用内置占位
+        # mount dx=0.10（sim 侧 test_e2e_assembly 已切 simulator.yaml 真相源，
+        # #1144；agent rig 切 yaml 属遗留，见 devlog 2026-08-31）
         assert await stack["robot_service"].move_to(_down_pose(block_x - CAMERA_DX_DEFAULT, block_y, _OBSERVE_Z))
         capture_pose = await stack["robot_service"].get_pose()
 

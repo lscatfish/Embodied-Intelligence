@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置校正会话服务：自动抓放、人工六自由度点动、安全确认与样本管理。
 
 序列引擎形态（issue #672 期 3 PR-C）：流程 = 显式动作序列 ``PLACEMENT_SEQUENCE``
@@ -407,6 +408,7 @@ class PlacementCorrectionService:
         is_task_busy: Callable[[], bool],
         motion_hub: MotionControlHub | None = None,
         verticality_store=None,
+        tool_calibration_store=None,
         logger=None,
     ) -> None:
         self._robot = robot
@@ -419,6 +421,7 @@ class PlacementCorrectionService:
         self._is_task_busy = is_task_busy
         self._motion_hub = motion_hub
         self._verticality_store = verticality_store
+        self._tool_calibration_store = tool_calibration_store
         self._logger = logger
         self._cached_correction = RigidCorrection()
         self._cached_fingerprints: dict[str, str] = {}
@@ -452,6 +455,7 @@ class PlacementCorrectionService:
             return resolve_calibration_fingerprints(
                 self._camera_model_store,
                 verticality_fingerprint=self._verticality_fingerprint(),
+                cup_eccentricity_fingerprint=self._cup_eccentricity_fingerprint(),
             )
         except (LookupError, ValueError) as exc:
             raise PlacementCorrectionError(
@@ -465,6 +469,12 @@ class PlacementCorrectionService:
         if self._verticality_store is None:
             return None
         return self._verticality_store.fingerprint()
+
+    def _cup_eccentricity_fingerprint(self) -> str | None:
+        """杯尖偏心内容指纹（issue #735 失效链第三键）；未注入/未测量返回 None（指纹键缺省）。"""
+        if self._tool_calibration_store is None:
+            return None
+        return self._tool_calibration_store.fingerprint()
 
     def current_correction(self) -> RigidCorrection:
         """正式放置热路径仅读取内存快照，不做磁盘或目录 I/O。"""
@@ -734,13 +744,21 @@ class PlacementCorrectionService:
 
     @logged("placement_correction")
     async def cancel(self) -> dict[str, Any]:
-        if self._automatic_running():
-            self._cancel_requested.set()
-            await self._automatic_finished.wait()
-            return self.session_view()
+        # 分流判定在锁内（issue #1045）：获锁时 start 必已建好或已回滚 _runner，
+        # 判定无 TOCTOU 空窗——锁外判定会在「RUNNING 已置、_runner 未建」的
+        # start_placement 挂起窗口误走安全取消通道，与锁外驱动的自动编排并发
+        # （幽灵编排 + 假 marker 残留）。
         async with self._lock:
-            await self._safe_cancel()
-            return self.session_view()
+            cooperative = self._automatic_running()
+            if cooperative:
+                # 协作取消只置标志，锁外等编排退出（编排路径不取 self._lock，
+                # start 收尾 _automatic_finished.set() 唤醒，不长期持锁阻塞旁路端点）。
+                self._cancel_requested.set()
+            else:
+                await self._safe_cancel()
+        if cooperative:
+            await self._automatic_finished.wait()
+        return self.session_view()
 
     def _automatic_running(self) -> bool:
         """自动编排进行中（游标仍在 automatic 步）——安全取消走协作标志等待原子点退出。"""

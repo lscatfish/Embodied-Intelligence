@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板布局存档端点测试（issue #507）。
 
 FastAPI TestClient + tmp_path 注入 LayoutStore（绝不碰仓库根 data/sim_layouts）：
@@ -12,7 +13,7 @@ import asyncio
 
 import pytest
 from fastapi.testclient import TestClient
-from render_testkit import FakeJpegRenderer
+from render_testkit import make_capture_service
 
 from robot_protocol.pose import RobotPose
 from simulator.motion.motion_executor import MotionExecutor
@@ -28,7 +29,7 @@ def rig(tmp_path):
     world = default_world(seed=42)
     executor = MotionExecutor(world, time_scale=100.0)
     store = LayoutStore(tmp_path)
-    app = create_panel_app(world, FakeJpegRenderer(), executor=executor, layout_store=store)
+    app = create_panel_app(world, make_capture_service(world), executor=executor, layout_store=store)
     return world, store, executor, TestClient(app)
 
 
@@ -150,7 +151,7 @@ def test_save_load_rejected_while_motion_busy(tmp_path, wait_until) -> None:
     world = default_world(seed=42)
     executor = MotionExecutor(world, time_scale=1.0)
     store = LayoutStore(tmp_path)
-    client = TestClient(create_panel_app(world, FakeJpegRenderer(), executor=executor, layout_store=store))
+    client = TestClient(create_panel_app(world, make_capture_service(world), executor=executor, layout_store=store))
 
     async def _run() -> None:
         # 真实在途运动：VERY_SLOW 远目标（距 home ≈1.12m，自然时长 ~45s）持锁秒级，
@@ -178,7 +179,107 @@ def test_layouts_endpoints_work_without_executor(tmp_path) -> None:
     """未注入 MotionExecutor 时布局端点照常可用（busy 检查跳过：无运动通道）。"""
     world = default_world(seed=42)
     store = LayoutStore(tmp_path)
-    client = TestClient(create_panel_app(world, FakeJpegRenderer(), layout_store=store))
+    client = TestClient(create_panel_app(world, make_capture_service(world), layout_store=store))
     assert client.post("/api/layouts/save", json={"name": "A"}).status_code == 200
     assert client.post("/api/layouts/load", json={"name": "A"}).status_code == 200
     assert client.get("/api/layouts").json()["last"] == "A"
+
+
+# ---------- 事件循环红线（#1105：磁盘 I/O to_thread 下放，引擎读/写留在事件循环） ----------
+
+
+def _off_loop_guard() -> None:
+    """to_thread 工作线程无 running loop；在事件循环线程执行即失败（#1105 红线）。"""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    raise AssertionError("磁盘 I/O 不得在事件循环线程执行")
+
+
+def _on_loop_guard() -> None:
+    """引擎读/写必须留在事件循环线程（与 scene.py 纪律一致，#1105 红线）。"""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        raise AssertionError("引擎读/写必须留在事件循环线程执行")
+
+
+def test_save_offloads_write_to_thread_keeps_snapshot_on_loop(rig, monkeypatch) -> None:
+    """save_layout：write_snapshot（磁盘写）在 to_thread 工作线程，snapshot（引擎读）留在
+    事件循环——快照捕获与落盘解耦，是 #1105 对「整包 to_thread」建议的修正点。"""
+    world, store, _executor, client = rig
+    real_write = store.write_snapshot
+    real_snapshot = store.snapshot
+
+    def _guarded_write(name: str, data: object) -> None:
+        _off_loop_guard()
+        real_write(name, data)
+
+    def _guarded_snapshot(world_) -> object:
+        _on_loop_guard()
+        return real_snapshot(world_)
+
+    monkeypatch.setattr(store, "write_snapshot", _guarded_write)
+    monkeypatch.setattr(store, "snapshot", _guarded_snapshot)
+    response = client.post("/api/layouts/save", json={"name": "A"})
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert store.list_layouts() == ["A"]
+
+
+def test_load_offloads_read_and_last_to_thread_keeps_apply_on_loop(rig, monkeypatch) -> None:
+    """load_layout：load_data/write_last（磁盘 I/O）在 to_thread，apply_layout（引擎重摆）
+    留在事件循环（scene.py 纪律：世界变更不离开独占窗口线程）。"""
+    world, store, _executor, client = rig
+    client.post("/api/layouts/save", json={"name": "A"})  # 先存一份有效存档
+    real_load = store.load_data
+    real_last = store.write_last
+    real_apply = world.apply_layout
+
+    def _guarded_load(name: str) -> object:
+        _off_loop_guard()
+        return real_load(name)
+
+    def _guarded_last(name: str) -> None:
+        _off_loop_guard()
+        real_last(name)
+
+    def _guarded_apply(data: object) -> None:
+        _on_loop_guard()
+        real_apply(data)
+
+    monkeypatch.setattr(store, "load_data", _guarded_load)
+    monkeypatch.setattr(store, "write_last", _guarded_last)
+    monkeypatch.setattr(world, "apply_layout", _guarded_apply)
+    response = client.post("/api/layouts/load", json={"name": "A"})
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+
+
+def test_get_and_delete_layouts_offload_io_to_thread(rig, monkeypatch) -> None:
+    """get_layouts/delete_layout：列表扫描/read_last/delete 均在 to_thread 工作线程。"""
+    _world, store, _executor, client = rig
+    client.post("/api/layouts/save", json={"name": "A"})
+    real_list = store.list_layouts
+    real_last = store.read_last
+    real_delete = store.delete
+
+    def _guarded_list() -> list[str]:
+        _off_loop_guard()
+        return real_list()
+
+    def _guarded_last() -> str | None:
+        _off_loop_guard()
+        return real_last()
+
+    def _guarded_delete(name: str) -> None:
+        _off_loop_guard()
+        real_delete(name)
+
+    monkeypatch.setattr(store, "list_layouts", _guarded_list)
+    monkeypatch.setattr(store, "read_last", _guarded_last)
+    monkeypatch.setattr(store, "delete", _guarded_delete)
+    data = client.get("/api/layouts").json()
+    assert data["names"] == ["A"]
+    assert client.post("/api/layouts/delete", json={"name": "A"}).status_code == 200

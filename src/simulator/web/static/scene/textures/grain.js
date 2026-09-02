@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/textures/grain.js —— 通用细颗粒纹理（方块白坯塑料/彩色贴纸的细微起伏）。
 //
 // 真机方块是 3D 打印/注塑白坯 + 顶面彩色贴面（参照图可见顶面细微丝纹与塑料

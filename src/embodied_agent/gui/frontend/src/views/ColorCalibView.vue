@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 <template>
   <div class="cc-page">
     <h2>{{ $t('colorCalib.title') }}</h2>

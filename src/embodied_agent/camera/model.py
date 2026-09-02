@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """全局相机模型纯数学：多高度扫点标定 + 畸变自标定 + 任意平面/任意位姿解算。
 
 原属 `vision/opencv/camera_model.py`，相机能力独立成模块时整体迁入（issue
@@ -40,6 +41,13 @@ DIST_COUNT = 4
 
 # 结构参数未知量布局（DLT 方程按此顺序展开）：h1(3) h2(3) h3_ref(3) w(3)
 _STRUCT_DIM = 12
+
+# 每档最少点对数（工程鲁棒性阈值，公开常量）：结构化 DLT 每档 4 点（一般位置）即
+# 可唯一求解，但 4/5 点对噪声敏感、含噪泛化劣化明显——6 点是噪声均化 + 畸变可辨识 +
+# 每档一致性检验（cv2.findHomography）冗余所需的保守工程点数，非求解数学下限。扫点
+# 会话（calibration/homography）与形状点数校验共用本单点声明（issue #1042：每档点数
+# 低于此的形状在该流程不可完成，homography start 拒绝）
+MIN_POINTS_PER_TIER = 6
 
 
 @dataclass(frozen=True)
@@ -382,7 +390,9 @@ class GlobalCameraModel:
 
         外层 Nelder-Mead 优化畸变系数（目标 = 结构模型正向重投影残差平方和），
         内层对给定畸变系数做结构化 DLT（12 未知量跨档共享）线性求解。
-        至少 2 档、每档 ≥6 点；档间法兰 Z 须互异（相对距离约束需要）。
+        至少 2 档、每档 ≥MIN_POINTS_PER_TIER 点（工程鲁棒性阈值：4 点/档即唯一可解，
+        6 点是噪声/畸变可辨识/一致性冗余所需的保守点数，非求解数学下限）；档间法兰
+        Z 须互异（相对距离约束需要）。
 
         solve_distortion=False（issue #670 期 1）：跳过畸变优化（Nelder-Mead）、
         直接零畸变结构求解——质量指标（重投影/跨档一致性）计算路径不变，只是
@@ -392,8 +402,8 @@ class GlobalCameraModel:
             raise RuntimeError("opencv-python 未安装")
         if len(tiers) < 2:
             raise ValueError("多高度标定至少需要 2 档扫点")
-        if any(len(tier.point_pairs) < 6 for tier in tiers):
-            raise ValueError("每档扫点至少需要 6 个点对")
+        if any(len(tier.point_pairs) < MIN_POINTS_PER_TIER for tier in tiers):
+            raise ValueError(f"每档扫点至少需要 {MIN_POINTS_PER_TIER} 个点对")
         z_values = sorted(tier.flange_z for tier in tiers)
         if any(b - a < 1e-4 for a, b in zip(z_values, z_values[1:])):
             raise ValueError("各档法兰 Z 过于接近，无法约束高度维")
@@ -543,4 +553,4 @@ class GlobalCameraModel:
         return model
 
 
-__all__ = ["CameraModelQuality", "GlobalCameraModel", "SweepTier"]
+__all__ = ["CameraModelQuality", "GlobalCameraModel", "MIN_POINTS_PER_TIER", "SweepTier"]

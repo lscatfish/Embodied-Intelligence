@@ -1,7 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置自动补偿校正会话测试（issue #265）：fake robot/vision/motion/backend 注入。"""
 
 from __future__ import annotations
 
+import asyncio
 import math
 import sys
 from dataclasses import replace
@@ -253,14 +255,16 @@ class TestLearnSession:
                 current = service.refresh_state()
                 store.save_state(replace(current, board_yaw_offset_deg=board_rotation_deg))
                 service.refresh_state()
-            tray_angle = wrap_yaw_deviation_deg(TRAY_ANGLE + board_rotation_deg)
+            tray_angle = TRAY_ANGLE + board_rotation_deg
+            vision.board_rotation_deg = board_rotation_deg
             vision.angle_overrides = {"RED": [tray_angle], "YELLOW": [tray_angle]}
 
             view = await service.start(**_start_kwargs(rounds=1))
             assert view["stage"] == CompensationStage.COMPLETE.value
             assert {sample.tray_color for sample in service.session.samples} == {"RED", "YELLOW"}
+            learned_samples = [s for s in service.session.samples if s.tool_push_increment is not None]
             expected_heading = world_heading_deg(CAPTURE) + wrap_yaw_deviation_deg(board_rotation_deg)
-            assert {round(sample.tool_push_increment.heading_deg, 9) for sample in service.session.samples} == {
+            assert {round(sample.tool_push_increment.heading_deg, 9) for sample in learned_samples} == {
                 round(expected_heading, 9)
             }
             if index == 0:
@@ -331,7 +335,7 @@ class TestLearnSession:
         )
         view = await service.start(**_start_kwargs())  # 轮 1 干净建基准（残差 ~0°）
         baseline_yaw = view["experience"]["learned_yaw_deg"]
-        vision._exec_rotation = 12.0  # 轮间出现 12° 台阶（伪影或真实皆先拒）
+        vision.exec_rotation = 12.0  # 轮间出现 12° 台阶（伪影或真实皆先拒）
         await service.confirm_reset()
         round2 = [s for s in service.session.samples if s.round == 2 and s.status == "ok"]
         assert [s.yaw_status for s in round2] == ["skipped_outlier"] * len(round2)
@@ -412,6 +416,62 @@ class TestVerifySession:
         session_dir = Path(view["session_dir"])
         report = (session_dir / "report.txt").read_text(encoding="utf-8")
         assert "验收判定: 通过" in report
+
+
+class TestFinalizeReportAtomicWrite:
+    """report.txt 落盘必须经 atomic_io 原子写且在线程池执行（issue #1038）：
+
+    - 原子性：_finalize 直写（truncate→写→close 无 fsync）断电窗口会留半截验收档案，
+      必须复用 `atomic_io.write_text_atomic`（临时文件+fsync+原子替换）；
+    - 线程归属：写盘为阻塞 I/O，不得在事件循环线程同步执行（同文件其余 8 处 I/O
+      全部 asyncio.to_thread，本处是 calibration 域唯一漏网）。
+    走公开接口（start/confirm_reset 全流程），经 session 模块级名字打点观测。
+    """
+
+    @pytest.mark.asyncio
+    async def test_finalize_report_write_uses_atomic_io(self, tmp_path, config, monkeypatch):
+        from embodied_agent.calibration.compensation import session as cs
+
+        written = []
+        original = cs.write_text_atomic
+
+        def atomic_spy(path, content):
+            written.append(path)
+            original(path, content)
+
+        monkeypatch.setattr(cs, "write_text_atomic", atomic_spy)
+        harness = _make_service(tmp_path, config)
+        view = await harness.service.start(**_start_kwargs())
+        assert view["stage"] == CompensationStage.WAITING_RESET.value
+        await harness.service.confirm_reset()
+
+        # 末轮报告只落一次盘，且必须经 atomic_io 原子写（不能直写 report.txt）
+        assert len(written) == 1
+        assert written[0] == Path(view["session_dir"]) / "report.txt"
+        assert (Path(view["session_dir"]) / "report.txt").exists()
+
+    @pytest.mark.asyncio
+    async def test_finalize_report_write_runs_off_event_loop(self, tmp_path, config, monkeypatch):
+        import threading
+
+        from embodied_agent.calibration.compensation import session as cs
+
+        loop_thread = threading.get_ident()  # 测试协程运行在事件循环线程
+        write_threads = []
+        original = cs.write_text_atomic
+
+        def atomic_spy(path, content):
+            write_threads.append(threading.get_ident())
+            original(path, content)
+
+        monkeypatch.setattr(cs, "write_text_atomic", atomic_spy)
+        harness = _make_service(tmp_path, config)
+        await harness.service.start(**_start_kwargs())
+        await harness.service.confirm_reset()
+
+        # 写盘发生且不在事件循环线程（asyncio.to_thread 卸载到线程池）
+        assert write_threads
+        assert all(ident != loop_thread for ident in write_threads)
 
 
 class TestFailureHandling:
@@ -513,33 +573,160 @@ class TestFailureHandling:
             raise OSError("vision link down")
 
         vision.detect_trays_multi = fail_baseline
-        hub = MotionControlHub()
-        robot = FakeCompensationRobot()
-        store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
-        service = _wire(
-            PlacementCompensationService(
-                robot=robot,
-                camera_model_store=_camera_store(tmp_path),
-                store=store,
-                config=config,
-                motion=FakeCompensationMotionManager(motion),
-                is_task_busy=lambda: False,
-                vision=vision,
-                motion_hub=hub,
-            ),
-            robot=robot,
-            vision=vision,
-        )
+        # hub 装配经 compensation_testkit._make_service(motion_hub=) 收敛（评审 P3）；
+        # 本测试仍需自建 vision/motion（首帧检测注入 + motion 收尾断言），故显式传入
+        harness = _make_service(tmp_path, config, motion=motion, vision=vision, motion_hub=MotionControlHub())
 
         with pytest.raises(CompensationSessionError) as exc_info:
-            await service.start(**_start_kwargs())
+            await harness.service.start(**_start_kwargs())
 
         assert exc_info.value.reason == "round_failed"
         assert isinstance(exc_info.value.__cause__, OSError)  # cause 链保留原始错误
-        assert service.session_view()["stage"] == CompensationStage.IDLE.value
-        assert store.load_session_marker() is None  # marker 已清除
-        assert hub.active is None  # hub 已释放
-        assert HOME in motion.moves  # abort 收尾 return_home 已执行（motion 释放路径）
+        assert harness.service.session_view()["stage"] == CompensationStage.IDLE.value
+        assert harness.store.load_session_marker() is None  # marker 已清除
+        assert harness.hub.active is None  # hub 已释放
+        assert HOME in harness.motion.moves  # abort 收尾 return_home 已执行（motion 释放路径）
+
+
+class TestIoFailureNotStuck:
+    """issue #1033：start 后半段与收尾链 I/O 失败必须走既有回滚/_abort 收尾——
+    会话不卡死 RUNNING（hub 可释放、可重新开始、cancel 可退出）。"""
+
+    @staticmethod
+    def _hub_harness(tmp_path, config):
+        """含 MotionControlHub 与 motion manager 引用的装配（收尾链测试共用；
+        hub 装配经 compensation_testkit._make_service(motion_hub=) 收敛，评审 P3）。"""
+        return _make_service(tmp_path, config, motion_hub=MotionControlHub())
+
+    @pytest.mark.asyncio
+    async def test_start_session_dir_failure_rolls_back_to_idle(self, tmp_path, config, monkeypatch):
+        """出错点 B：会话目录建立失败（盘满/权限）→ 回滚到 IDLE 并释放 hub，
+        可立即重新开始。"""
+        harness = self._hub_harness(tmp_path, config)
+
+        def disk_full():
+            raise OSError("disk full")
+
+        monkeypatch.setattr(harness.store, "new_session_dir", disk_full)
+        with pytest.raises(OSError, match="disk full"):
+            await harness.service.start(**_start_kwargs())
+
+        assert harness.service.session_view()["stage"] == CompensationStage.IDLE.value
+        assert harness.store.load_session_marker() is None
+        assert harness.hub.active is None
+
+        monkeypatch.undo()  # 恢复目录建立后可立即重新开始（状态机真正走出去）
+        view = await harness.service.start(**_start_kwargs())
+        assert view["stage"] == CompensationStage.WAITING_RESET.value
+
+    @pytest.mark.asyncio
+    async def test_start_motion_task_failure_rolls_back_to_idle(self, tmp_path, config, monkeypatch):
+        """出错点 A：机器人任务建立失败（运动链路 I/O）→ 回滚到 IDLE 并释放 hub。"""
+        harness = self._hub_harness(tmp_path, config)
+
+        async def link_down():
+            raise OSError("robot link down")
+
+        monkeypatch.setattr(harness.manager, "start_task2", link_down)
+        with pytest.raises(OSError, match="robot link down"):
+            await harness.service.start(**_start_kwargs())
+
+        assert harness.service.session_view()["stage"] == CompensationStage.IDLE.value
+        assert harness.store.load_session_marker() is None
+        assert harness.hub.active is None
+
+    @pytest.mark.asyncio
+    async def test_finalize_report_write_failure_aborts_to_idle(self, tmp_path, config, monkeypatch):
+        """出错点 D：末轮 report.txt 写盘失败 → 经 _abort 收尾回 IDLE（cause 链保留
+        原始错误），不卡 RUNNING。
+
+        report.txt 走 `atomic_io.write_text_atomic`（issue #1038）后，注入点在 session
+        模块级名字打点；samples.json（store.write_json）不受该 patch 影响，无需一次性恢复。
+        """
+        from embodied_agent.calibration.compensation import session as cs
+
+        harness = self._hub_harness(tmp_path, config)
+
+        def disk_full(_path, _content):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(cs, "write_text_atomic", disk_full)
+        with pytest.raises(CompensationSessionError) as exc_info:
+            await harness.service.start(**_start_kwargs(rounds=1))
+
+        assert isinstance(exc_info.value.__cause__, OSError)
+        assert harness.service.session_view()["stage"] == CompensationStage.IDLE.value
+        assert harness.store.load_session_marker() is None
+        assert harness.hub.active is None
+
+    @pytest.mark.asyncio
+    async def test_confirm_reset_marker_failure_stays_waiting_reset(self, tmp_path, config, monkeypatch):
+        """出错点 G：轮间确认 marker 写盘失败 → 回滚保持 WAITING_RESET（可重试），
+        不残留无驱动的 RUNNING。"""
+        harness = self._hub_harness(tmp_path, config)
+        await harness.service.start(**_start_kwargs())  # 首轮完成 → WAITING_RESET
+
+        def disk_full(_payload):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(harness.store, "save_session_marker", disk_full)
+        with pytest.raises(OSError, match="disk full"):
+            await harness.service.confirm_reset()
+
+        assert harness.service.session_view()["stage"] == CompensationStage.WAITING_RESET.value
+
+        monkeypatch.undo()  # 确认可重试（会话数据完好，第二轮正常收尾）
+        view = await harness.service.confirm_reset()
+        assert view["stage"] == CompensationStage.COMPLETE.value
+
+    @pytest.mark.asyncio
+    async def test_cancel_exits_orphaned_running_session(self, tmp_path, config, monkeypatch):
+        """泄漏态出口：驱动协程被外部取消（CancelledError 绕过 _abort）把会话留在
+        RUNNING 时，cancel 必须能收尾退出并释放 hub。"""
+        harness = self._hub_harness(tmp_path, config)
+        original_detect = harness.vision.detect_trays_multi
+
+        async def slow_detect(*args, **kwargs):
+            await asyncio.sleep(0.2)
+            return await original_detect(*args, **kwargs)
+
+        monkeypatch.setattr(harness.vision, "detect_trays_multi", slow_detect)
+        task = asyncio.create_task(harness.service.start(**_start_kwargs()))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 1.0
+        while not harness.motion.moves and loop.time() < deadline:
+            await asyncio.sleep(0.005)  # 已进入开局建档观测（detect 挂起中）
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert harness.service.session_view()["stage"] == CompensationStage.RUNNING.value  # 已泄漏
+
+        view = await harness.service.cancel()
+        assert view["stage"] == CompensationStage.IDLE.value
+        assert harness.hub.active is None
+        assert harness.store.load_session_marker() is None
+
+    @pytest.mark.asyncio
+    async def test_teardown_persist_failure_still_exits(self, tmp_path, config, monkeypatch):
+        """fix ④ 回归（评审 P2，变异 5 未锁）：teardown 内样本落盘失败（真实盘满最可能
+        命中路径：轮末落盘先炸 → _abort → teardown 同盘再炸）——「状态机出口先行、
+        marker 清除随后、样本落盘最后」的重排保证落盘失败仍回 IDLE + 释放 hub +
+        清除 marker，且异常确实上抛（锁「不吞错」）；旧序 persist 先行会把会话留在
+        WAITING_RESET/RUNNING 无出口。"""
+        harness = self._hub_harness(tmp_path, config)
+        await harness.service.start(**_start_kwargs())  # 首轮完成 → WAITING_RESET（marker 已写、hub 占用）
+
+        def disk_full(_session_dir, _payload):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(harness.store, "save_session_payload", disk_full)
+        with pytest.raises(OSError, match="disk full"):  # 异常确实上抛（不吞）
+            await harness.service.cancel()  # WAITING_RESET 取消 → _cancel_cleanup → _teardown
+
+        # 状态机出口与 marker 清除先于落盘完成：落盘失败不残留任何会话占用
+        assert harness.service.session_view()["stage"] == CompensationStage.IDLE.value
+        assert harness.hub.active is None  # hub 已释放
+        assert harness.store.load_session_marker() is None  # marker 已清除
 
 
 class TestPersistFailureKeepsOldExperience:
@@ -637,7 +824,7 @@ class TestSessionBoardFollow:
     @pytest.mark.asyncio
     async def test_position_anomaly_triggers_follow_and_continues(self, tmp_path, config):
         """轮间整板平移 50mm：位置守卫触发 → 全板观测一致 → 跟随成功续跑；
-        闸①（issue #547）：触发跟随的首块整体拒学（skipped_board_follow），后续块恢复学习。"""
+        轮间板移动先完成刚体跟随，所有后续块均可学习。"""
         vision = FakeCompensationVision()
         harness = _make_service(tmp_path, config, vision=vision)
         await harness.service.start(**self._three_color_kwargs())  # 轮 1：三槽锚点建档
@@ -647,15 +834,13 @@ class TestSessionBoardFollow:
         assert view["stage"] == CompensationStage.COMPLETE.value
         assert [s for s in harness.service.session.samples if s.status == "failed"] == []
         round2 = [s for s in harness.service.session.samples if s.round == 2]
-        assert round2[0].accepted is False
-        assert round2[0].yaw_status == "skipped_board_follow"
-        assert all(s.accepted is True for s in round2[1:])
+        assert all(s.accepted is True for s in round2)
         # 补偿经验的板位姿事实已更新：锚点平移到新位置，累计转角不变
         state = harness.service.refresh_state()
         assert state.board_anchor is not None
         assert state.board_anchor["T_RED"].x_m == pytest.approx(TRAY_XY["RED"][0] + 0.05, abs=0.005)
         assert state.board_anchor["T_RED"].y_m == pytest.approx(TRAY_XY["RED"][1] + 0.03, abs=0.005)
-        assert state.board_yaw_offset_deg == pytest.approx(0.0, abs=1e-9)
+        assert state.board_yaw_offset_deg == pytest.approx(0.0, abs=0.01)
 
     @pytest.mark.asyncio
     async def test_bootstrap_enables_follow_from_first_block(self, tmp_path, config):
@@ -725,10 +910,18 @@ class TestSessionBoardFollow:
         assert observed["T_GREEN"].frame_angle_deg is None  # 仅中心：块角度不进观测
         assert (observed["T_GREEN"].x_m, observed["T_GREEN"].y_m) == pytest.approx((0.60, 0.10))
 
+    def test_placed_marker_keeps_actual_recheck_center(self):
+        """已放块标记保存复检实际中心，不回退到理论槽中心，也不伪造框角。"""
+        session = CompensationSession()
+        session.record_placement("RED", "T_GREEN", (0.50, 0.20))
+        session.record_placed_marker("RED", "T_GREEN", (0.501, 0.198))
+
+        assert session.anchor_slots["T_GREEN"] == SlotObservation(x_m=0.501, y_m=0.198, frame_angle_deg=None)
+        assert session.session_placed == [(0.501, 0.198)]
+
     @pytest.mark.asyncio
-    async def test_followed_block_not_learned_and_learning_recovers(self, tmp_path, config):
-        """闸①②（issue #547）：轮间整板旋转 10° → 首块位置守卫触发跟随，该块整体拒学
-        （残差含锚点传播误差，不是工具误差）；基准观测优先重建后，后续块立即恢复学习。
+    async def test_board_rotation_before_block_is_learnable(self, tmp_path, config):
+        """闸①②：轮间整板旋转 10° 后，先重建基准，当前轮样本正常学习。
 
         回归：2026-08-19 现场会话中板动后的污染残差曾照常入账，alpha 积分累积到 6.3mm。
         """
@@ -741,19 +934,15 @@ class TestSessionBoardFollow:
         assert view["stage"] == CompensationStage.COMPLETE.value
         round2 = [s for s in harness.service.session.samples if s.round == 2]
         assert all(s.status == "ok" for s in round2)
-        # 闸①：首块（目标是近质心的蓝槽，位置守卫无感）由框角守卫兜住，整体拒学
-        assert round2[0].accepted is False
-        assert round2[0].yaw_status == "skipped_frame_guard"
-        # 闸②：基准观测优先重建——后续块守卫不再误报，恢复学习（学得快）
-        assert all(s.accepted is True for s in round2[1:])
+        # 轮间板移动已在抓放前完成重建，当前轮全部样本可学习。
+        assert all(s.accepted is True for s in round2)
         # 无污染：工具推压仍在轮 1 收敛水平（2mm 物理偏置），不被几何残差拽走
         state = harness.service.refresh_state()
         assert state.tool_push_estimator.correction.magnitude_m() == pytest.approx(0.002, abs=0.001)
 
     @pytest.mark.asyncio
-    async def test_frame_jump_follow_refuses_sample_and_rebaselines(self, tmp_path, config):
-        """闸①② 框角路径（issue #547）：整板转 3°（槽位移 < 位置容差，仅框角守卫可察觉）→
-        跟随成功、本块整体拒学；框角基准随观测重建，下一块守卫不再误报、恢复学习。"""
+    async def test_frame_jump_follow_rebaselines_before_block(self, tmp_path, config):
+        """框角变化在抓放前被发现时，先重建基准再继续本块。"""
         vision = FakeCompensationVision()
         harness = _make_service(tmp_path, config, vision=vision)
         await harness.service.start(**self._three_color_kwargs())
@@ -763,9 +952,7 @@ class TestSessionBoardFollow:
         assert view["stage"] == CompensationStage.COMPLETE.value
         round2 = [s for s in harness.service.session.samples if s.round == 2]
         assert all(s.status == "ok" for s in round2)
-        assert round2[0].accepted is False
-        assert round2[0].yaw_status == "skipped_frame_guard"
-        assert all(s.accepted is True for s in round2[1:])
+        assert all(s.accepted is True for s in round2)
 
     @pytest.mark.asyncio
     async def test_large_board_rotation_current_block_uses_fresh_observation(self, tmp_path, config):
@@ -790,12 +977,11 @@ class TestSessionBoardFollow:
         # 当前块（轮 2 首块）落点 = 旋转后的真实目标槽位（旧行为曾按旧板位硬放）
         round2_places = harness.motion.places[3:]  # 轮1 三块之后
         first_target_tray = round2[0].tray_color
-        expected_xy = vision._board_point(*TRAY_XY[first_target_tray])
+        expected_xy = vision.board_point(*TRAY_XY[first_target_tray])
         assert (round2_places[0][0].x, round2_places[0][0].y) == pytest.approx(expected_xy, abs=1e-9)
         assert round2[0].tray_angle_deg == pytest.approx(TRAY_ANGLE + 70.0, abs=1e-6)
-        # 闸①语义不变：跟随块整体拒学，后续块恢复
-        assert round2[0].accepted is False
-        assert all(s.accepted is True for s in round2[1:])
+        # 轮间板移动已在抓放前完成重建，当前轮全部样本可学习。
+        assert all(s.accepted is True for s in round2)
 
     @pytest.mark.asyncio
     async def test_place_yaw_guard_fails_when_board_yaw_uncovered(self, tmp_path, config):
@@ -813,9 +999,12 @@ class TestSessionBoardFollow:
 
         round2 = [s for s in harness.service.session.samples if s.round == 2]
         assert round2[0].status == "failed"
-        assert round2[0].fail_code == "place_yaw_mismatch"
-        # 失败的块没有发生放置（硬放被拦下）：轮1 三块 + 轮2 仅后两块
-        assert len(harness.motion.places) == 3 + 2
+        assert round2[0].fail_code == "frame_angle_jump"
+        # 失败的块没有发生放置（硬放被拦下）：只保留轮1的三次放置
+        assert len(harness.motion.places) == 3
+
+    @pytest.mark.asyncio
+    async def test_genuine_large_bias_regime_shift_learns_fast(self, tmp_path, config):
         """闸③ 不挡真误差（issue #547）：6mm 真实物理偏置——前两条超软门拒收，
         第三条同向即范式迁移全量追上，第四条回到正常积分；最终修正 ≈6mm。"""
         vision = FakeCompensationVision(block_bias=(0.006, 0.0))
@@ -938,10 +1127,8 @@ class TestSessionGuards:
         assert sample.status == "ok"
 
     @pytest.mark.asyncio
-    async def test_frame_angle_guard_refuses_learning_entirely(self, tmp_path, config):
-        """框角跳变超阈值 → 伪影或板动（issue #547 闸①语义变更：旧"yaw 拒学、XY 照学"
-        已证伪——现场数据显示框角疑似样本恰是几何污染载体）：该块 yaw/XY 整体拒学；
-        伪影场景跟随裁决为恒等 M，基准重建回原值，其他块照常学习。"""
+    async def test_frame_angle_guard_fails_without_board_evidence(self, tmp_path, config):
+        """放置前框角跳变但全板没有对应证据时，当前块显式失败而不硬放。"""
         vision = FakeCompensationVision(angle_overrides={"RED": [TRAY_ANGLE, TRAY_ANGLE + 3.0]})
         harness = _make_service(tmp_path, config, vision=vision)
         await harness.service.start(**_start_kwargs())  # 轮 1：框角基准 0.5°，yaw 正常学
@@ -949,11 +1136,8 @@ class TestSessionGuards:
         sample = next(
             sample for sample in harness.service.session.samples if sample.round == 2 and sample.tray_color == "RED"
         )
-        assert sample.status == "ok"
-        assert sample.accepted is False
-        assert sample.yaw_status == "skipped_frame_guard"
-        # 闭环动力学（issue #272 + v6 单层）：轮 1 共享 yaw 收敛到 −1.4°；
-        # 守卫挡住伪影样本（两通道都不入账），经验保持轮 1 收敛水平
+        assert sample.status == "failed"
+        assert sample.fail_code == "frame_angle_jump"
         state = harness.service.refresh_state()
         assert state.estimator.yaw_deg == pytest.approx(-1.4, abs=1e-6)
         assert state.tool_push_estimator.correction.magnitude_m() == pytest.approx(0.002, abs=0.001)

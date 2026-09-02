@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """机械臂调试路由测试（/api/debug/arm/*）。
 
 HTTP 接缝：TestClient + mock RobotService/WaypointManager，复用
@@ -153,6 +154,14 @@ class TestArmControl:
         ctx.robot.goto_waypoint = AsyncMock(side_effect=KeyError("点位 foo 不存在"))
         resp = client.post("/api/debug/arm/goto", json={"name": "foo"})
         assert resp.status_code == 400
+
+    def test_goto_untaught_waypoint_400(self):
+        """未示教点位经 goto_waypoint 守卫抛 ValueError → 400（issue #1027）。"""
+        client, ctx, _ = _make_client()
+        ctx.robot.goto_waypoint = AsyncMock(side_effect=ValueError("点位 foo 未示教，请先在点位与校核页示教"))
+        resp = client.post("/api/debug/arm/goto", json={"name": "foo"})
+        assert resp.status_code == 400
+        assert "未示教" in resp.json()["detail"]
 
     def test_save_reads_pose_and_sets_waypoint(self):
         wp = MagicMock()

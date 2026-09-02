@@ -293,28 +293,35 @@ async def _handle_stop_locked(self) -> None:
 async def handle_reset(self) -> None:
     """语音复位入口：停止当前工作 + 机器人复位 + 一轮状态复位 + 回报。"""
     async with self._event_lock:
-        self._log("agent", "reset", "收到复位指令")
-        task = self._active_task
-        await self._cancel_current_task()
-        # 打断播报（issue #340）：清未播队列 + 掐在途，"已复位"不得排在预告/失败句之后
-        await self.ctx.announcer.cancel()
-        await self.ctx.robot.reset()      # 未连接时自动跳过
-        self._reset_round()
+        await self._handle_reset_locked(announce=True)
+
+async def _handle_reset_locked(self, *, announce: bool) -> None:
+    """复位收尾（需在 _event_lock 内调用）。语音与文字两条复位入口共用
+    （issue #1019）；announce=True 播报"已复位"（仅语音路径）。"""
+    self._log("agent", "reset", "收到复位指令")
+    task = self._active_task
+    await self._cancel_current_task()
+    # 打断播报（issue #340）：清未播队列 + 掐在途，"已复位"不得排在预告/失败句之后
+    await self.ctx.announcer.cancel()
+    await self._reset_after_agent_event(task)  # 未连接时自动跳过
+    self._active_task = None
+    self._reset_round()
+    if announce:
         await self.ctx.announcer.announce_and_wait("已复位，可以重新开始")
-        self.state = AgentState.IDLE
-        self._push_state()
+    self.state = AgentState.IDLE
+    self._push_state()
 
 def _reset_round(self) -> None:
     """复位一轮状态：完成标记 + 任务二工作区已放置记录。
     机器人动作由各流程自行负责。"""
-    self.task1_done = False
-    self.task2_done = False
+    self._done.clear()
     self.ctx.workspace.reset_game()
 ```
 
 **复位全链路**：语音/文字中的"复位"等关键词 → `fuzzy_match` 命中 `reset`（执行中）或
-`judge_intent` 命中 `reset`（WAITING 状态）→ `handle_reset` / 文字复位分支 →
-取消当前后台任务 → `announcer.cancel()` 清未播队列并掐在途 → 机器人复位 → 重置任务完成标记与任务二工作区 → `announcer.announce_and_wait` 播报"已复位，可以重新开始" →
+`judge_intent` 命中 `reset`（WAITING 状态）→ `handle_reset`（语音，播报）/
+`_handle_reset_locked(announce=False)`（文字复位分支，不播报）→
+取消当前后台任务 → `announcer.cancel()` 清未播队列并掐在途 → 机器人复位 → 重置任务完成标记与任务二工作区 →（语音路径）`announcer.announce_and_wait` 播报"已复位，可以重新开始" →
 回到 `IDLE`。
 
 ## 任务生命周期
@@ -436,7 +443,7 @@ class SceneRecognitionTask(BaseTask):
 ## 任务二：智能装配
 
 ```python
-# src/embodied_agent/agent/tasks/assembly_task.py
+# src/embodied_agent/agent/tasks/assembly/task.py
 class AssemblyTaskRunner(BaseTask):
     name = "task2"
 
@@ -639,8 +646,9 @@ src/embodied_agent/agent/
     ├── __init__.py
     ├── base.py           # BaseTask 抽象基类
     ├── scene_task.py     # SceneRecognitionTask
-    ├── assembly_step.py  # AssemblyStepExecutor：正式任务二单步业务
-    ├── assembly_task.py  # AssemblyTaskRunner：正式任务二策略
-    ├── assembly_position_prior.py  # AssemblyPositionPriorBuilder + MappingStation：建图站位配置化
+    ├── assembly/
+    │   ├── task.py       # AssemblyTaskRunner：正式任务二策略
+    │   ├── step.py       # AssemblyStepExecutor：正式任务二单步业务
+    │   └── prior.py      # AssemblyPositionPriorBuilder + MappingStation：建图站位配置化
     └── board_follow.py   # BoardPoseFollower：板位姿跟随薄协调层（单口 resolve）
 ```

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """常驻后台 tick 薄驱动 PhysicsTicker（issue #444 票 02，03 票定稿墙钟对齐）。
 
 与 PhysicsWorld 的纯同步 step() 原语二选一并写进包文档：本模块提供后台线程驱动，

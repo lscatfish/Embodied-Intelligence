@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """calibration 域测试共享 fixture（issue #783）：VISION_BACKEND=opencv 的 AppConfig。
 
 补偿会话测试（test_compensation_session / test_compensation_centering）共用；

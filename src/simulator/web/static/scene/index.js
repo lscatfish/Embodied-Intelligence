@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/index.js —— 面板页与出图页共用的 three.js 场景模块（issue #752）。
 //
 // 渲染唯一实现收敛到这里：面板页（index.html/app.js）与出图页（capture.html/
@@ -18,8 +19,10 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BACKGROUND_COLOR, buildEntities } from "./entities.js";
-import { refreshCardTexture } from "./card_texture.js";
-import { projectionMatrixFromIntrinsics } from "./camera_math.js";
+import { applyCachedCardTextures } from "./card_texture.js";
+import { cameraBoxQuaternion } from "./camera_box.js";
+import { FAR_PLANE_M, NEAR_PLANE_M, projectionMatrixFromIntrinsics } from "./camera_math.js";
+import { trayLocalPoint } from "./coords.js";
 import { createDistortionPass, isZeroDistortion } from "./distortion.js";
 import { applyLighting, applyWristLight, attachWristLight, createLights } from "./lights.js";
 import { applyMaterials } from "./materials.js";
@@ -44,7 +47,7 @@ export function createScene(container, { width, height, interactive }) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(BACKGROUND_COLOR);
 
-  const camera = new THREE.PerspectiveCamera(55, width / height, 0.01, 10);
+  const camera = new THREE.PerspectiveCamera(55, width / height, NEAR_PLANE_M, FAR_PLANE_M);
   camera.position.set(-0.9, 0.9, 0.9); // three 世界系（Y 向上）
   camera.lookAt(-0.4, 0, 0);
 
@@ -87,9 +90,11 @@ export function createScene(container, { width, height, interactive }) {
   }
   scene.add(baseGroup);
 
-  // 光照（#795 双光源模型）：环境光层挂基系根组、基系坐标，两宿主同一组参数；
-  // 环境档预设表唯一数据源在 lights.js（初始 = default 标准顶光）。腕部光层在
-  // 实体首帧构建后挂工具头相机盒（applyView 内 attachWristLight）
+  // 光照骨架（#795 双光源模型 + #923 参数推入）：环境光层挂基系根组、基系坐标，
+  // 两宿主同一组定义；参数（预设/阴影）经 applyLighting 由载荷/视图推入（不再有
+  // JS 常量表）。腕部光层在实体首帧构建后挂工具头相机盒（applyView 内
+  // attachWristLight，参数同样由载荷推入——scene.wristLightDef 由调用方在首帧
+  // applyView 之前设置）
   const lights = createLights(baseGroup);
 
   return { renderer: glRenderer, scene, camera, controls, baseGroup, camRig, entities: null, lights };
@@ -106,9 +111,10 @@ export function createScene(container, { width, height, interactive }) {
 export function applyView(scene, view) {
   if (!scene.entities) {
     scene.entities = buildEntities(view.geometry, scene.baseGroup);
-    // 腕部光（#795）：挂工具头相机盒（随法兰动、沿光轴朝下）——相机盒首帧才存在，
-    // 故挂载在实体构建点；此后灯随相机盒每帧摆位自动移动，无需逐帧重摆
-    attachWristLight(scene.lights, scene.entities.cameraBox);
+    // 腕部光（#795 + #923 参数推入）：挂工具头相机盒（随法兰动、沿光轴朝下）——
+    // 相机盒首帧才存在，故挂载在实体构建点；腕部光参数定义由调用方在首帧前写入
+    // scene.wristLightDef（出图页 = payload.wrist，面板页 = 视图载荷 lighting.wrist）
+    attachWristLight(scene.lights, scene.entities.cameraBox, scene.wristLight);
     // 托盘打印纹 decal（拟真渲染）：槽位同心方环，版式由首帧视图的槽位局部坐标
     // 定格（槽位相对托盘几何固定，世界模型里槽偏不可变）
     scene.entities.trayPrintDecal = buildTrayPrintDecal(THREE, view, view.geometry, scene.entities.trayGroup);
@@ -126,12 +132,9 @@ export function applyView(scene, view) {
   trayGroup.quaternion.set(view.tray.pose3d.qx, view.tray.pose3d.qy, view.tray.pose3d.qz, view.tray.pose3d.qw);
   for (const slot of view.tray.slots) {
     // 槽心（工作台局部系）→ 托盘局部系（trayGroup 已带托盘位姿）
-    const dx = slot.x - view.tray.x;
-    const dy = slot.y - view.tray.y;
-    const tc = Math.cos(view.tray.yaw);
-    const ts = Math.sin(view.tray.yaw);
-    slotMeshes[slot.color].position.x = tc * dx + ts * dy;
-    slotMeshes[slot.color].position.y = -ts * dx + tc * dy;
+    const local = trayLocalPoint(view.tray, slot.x, slot.y);
+    slotMeshes[slot.color].position.x = local.x;
+    slotMeshes[slot.color].position.y = local.y;
   }
 
   // 任务卡：基系坐标 + 基系 yaw（含卡面高度 z）
@@ -165,12 +168,11 @@ export function applyView(scene, view) {
   suctionTip.scale.set(suction.tip_radius, suction.tip_radius, 1);
   suctionTip.position.copy(mount).addScaledVector(axis, suction.rest_length);
 
-  // 相机盒：安装偏移位置 + 光轴倾角（RPY Z-Y-X 序 yaw=0 → q = qy⊗qx）
+  // 相机盒：安装偏移位置 + 安装姿态（camera_box.js 与 Python rpy_to_quaternion
+  // 的 Z-Y-X 序对齐；rz 为绕法兰安装轴的全角物理安装转角，issue #533）
   const cam = view.toolhead.camera;
   cameraBox.position.set(cam.dx, cam.dy, cam.dz);
-  cameraBox.quaternion
-    .setFromAxisAngle(new THREE.Vector3(0, 1, 0), cam.ry)
-    .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), cam.rx));
+  cameraBox.quaternion.copy(cameraBoxQuaternion(cam.rx, cam.ry, cam.rz));
 }
 
 /**
@@ -179,7 +181,9 @@ export function applyView(scene, view) {
  * 取 camera_math.js 常量（render/camera.py NEAR_PLANE_M 对齐）。
  *
  * @param {ReturnType<typeof createScene>} scene
- * @param {object} payload CapturePayload（view/width/height/fx/fy/cx/cy/view_matrix）
+ * @param {object} payload CapturePayload（view/width/height/fx/fy/cx/cy/view_matrix/
+ *   card_texture_refs——任务卡纹理须已由 window.__capture 的 applyCardTextureUpdates
+ *   同步入页面缓存，本函数经 applyCachedCardTextures 消费缓存，#960）
  * @returns {Promise<Blob>} image/jpeg（quality 0.95）
  */
 export async function renderCapture(scene, payload) {
@@ -207,28 +211,34 @@ export async function renderCapture(scene, payload) {
   camera.matrixAutoUpdate = false;
   camera.matrixWorldNeedsUpdate = true; // 强制级联重算 matrixWorld / matrixWorldInverse
 
-  // 摆位（首次同时按 view.geometry 建实体）
+  // 摆位（首次同时按 view.geometry 建实体；腕部光参数定义须先入 scene，首帧
+  // attachWristLight 消费）
+  scene.wristLight = payload.wrist;
   applyView(scene, payload.view);
 
-  // 环境光档（#795 双光源模型）：载荷带 lighting 预设 id 时切环境光层（缺省保持
-  // 当前档）；预设表唯一数据源 lights.js，未知 id 抛错（不静默回落）
-  if (payload.lighting) applyLighting(scene.lights, payload.lighting);
+  // 任务卡纹理（#960：内容只来自快照纹理链）：纹理增量已由 window.__capture 的
+  // applyCardTextureUpdates 原子同步进页面缓存——这里把缓存纹理挂上卡网格（首帧
+  // 实体刚建，后续帧幂等零动作）；refs 校验失败即抛错（不渲染旧卡面）。光栅/
+  // 路径追踪分支共用同一 mesh material map
+  applyCachedCardTextures(scene.entities.cardMeshes, payload.card_texture_refs);
 
-  // 腕部光层（#795：DO_00 协议为源，与环境光档正交）：载荷带 wrist_light 布尔时
-  // 切腕部光开关，绝不动环境层；须在 applyView 之后（腕部光首帧才挂上相机盒）
-  if (payload.wrist_light !== null && payload.wrist_light !== undefined) {
-    applyWristLight(scene.lights, payload.wrist_light);
-  }
+  // 光照（#923：载荷恒带完整定义，幂等全量应用）：环境光层 = active 预设 + 阴影
+  // 贴图参数（applyLighting）；腕部光层开关 = payload.wrist_light（DO_00 协议为
+  // 源，真值 world.toolhead.light_on），须在 applyView 之后（首帧才挂上相机盒）
+  applyLighting(scene.lights, payload.lighting);
+  applyWristLight(scene.lights, payload.wrist_light);
 
-  // 表面材质（#752 PR-3）：载荷带 materials 映射时对桌面/托盘板换材质（缺省保持
-  // 当前材质）；档案唯一数据源 simulator_materials/（静态路由 fetch + 缓存），
-  // 坏档案/未知 surface 抛错（不静默回落）。须在 applyView 之后——实体首帧才构建
-  if (payload.materials) await applyMaterials(scene.entities, payload.materials, THREE);
-
-  // 任务卡贴图：出图页每次渲染前刷新（同源面板 API 最新上传图，失败回落占位卡）
-  for (const card of payload.view.task_cards) {
-    await refreshCardTexture(card.slot_index, scene.entities.cardMeshes[card.slot_index].mesh);
-  }
+  // 表面材质（#923：载荷带 {surface: 完整档案}，Python 已校验并推入完整定义，
+  // 无运行时 fetch）；坏通道（归属错配等防御性拒绝）抛错（不静默回落）。
+  // 须在 applyView 之后——实体首帧才构建
+  if (payload.materials)
+    await applyMaterials(
+      scene.entities,
+      payload.materials,
+      THREE,
+      payload.surface_texture_bindings,
+      payload.surface_texture_refs
+    );
 
   // 统一出图链（拟真渲染）：场景 → 镜头收尾（暗角+颗粒，post/finish.js）→
   // （非零畸变时）GLSL 全屏 warp（scene/distortion.js，与 project_camera 同一

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """盒子端推理部署测试：模型 manifest 增量同步 + speech_dist 部署器（fake paramiko）。
 
 先例：tests/gui/test_routes.py 的 _fake_paramiko 手法；纯函数先例 test_speech_env.py。
@@ -5,6 +6,8 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -12,10 +15,11 @@ import pytest
 
 from embodied_agent.gui.ops.model_sync import (
     EXPECTED_ASR_DECODER_SHA256,
+    MANIFEST_NAME,
     ModelSyncError,
+    SftpSyncBackend,
     build_manifest,
     diff_manifests,
-    read_remote_manifest,
     sync_models,
 )
 from embodied_agent.gui.ops.speech import box_deploy as speech_box_deploy
@@ -101,7 +105,7 @@ class TestModelManifest:
         sftp = FakeSftp()
 
         with pytest.raises(ModelSyncError, match="decoder.int8.onnx"):
-            sync_models(sftp, [(decoder, "asr/decoder.int8.onnx")], "/home/u/speech_models")
+            sync_models(SftpSyncBackend(sftp), [(decoder, "asr/decoder.int8.onnx")], "/home/u/speech_models")
 
         assert sftp.puts == []
 
@@ -135,20 +139,20 @@ class TestModelManifest:
         sftp = FakeSftp()
         remote_dir = "/home/u/speech_models"
 
-        first = sync_models(sftp, sources, remote_dir)
+        first = sync_models(SftpSyncBackend(sftp), sources, remote_dir)
         assert first["uploaded"] == 3
         assert len(sftp.puts) == 3
 
-        second = sync_models(sftp, sources, remote_dir)
+        second = sync_models(SftpSyncBackend(sftp), sources, remote_dir)
         assert second["uploaded"] == 0
         assert second["skipped"] == 3
 
         files[1].write_bytes(b"changed-content")
-        third = sync_models(sftp, sources, remote_dir)
+        third = sync_models(SftpSyncBackend(sftp), sources, remote_dir)
         assert third["uploaded"] == 1
         assert sftp.puts[-1].endswith("models/m1.onnx")
 
-        force = sync_models(sftp, sources, remote_dir, force=True)
+        force = sync_models(SftpSyncBackend(sftp), sources, remote_dir, force=True)
         assert force["uploaded"] == 3
         assert force["force"] is True
 
@@ -168,10 +172,12 @@ class TestModelManifest:
         sftp = FailingSftp()
         remote_dir = "/home/u/speech_models"
         with pytest.raises(ModelSyncError, match="m1.onnx"):
-            sync_models(sftp, sources, remote_dir)
+            sync_models(SftpSyncBackend(sftp), sources, remote_dir)
 
-        # 失败文件未被标记为已同步：下次增量同步仍会尝试它
-        remote = read_remote_manifest(sftp, remote_dir)
+        # 失败文件未被标记为已同步：下次增量同步仍会尝试它（直接读 fake 文件表里的 manifest；
+        # manifest 可能因失败而从未写入，等价于空清单）
+        manifest_bytes = sftp.files.get(f"{remote_dir}/{MANIFEST_NAME}")
+        remote = json.loads(manifest_bytes) if manifest_bytes else {}
         assert "models/m1.onnx" not in remote
 
     def test_sync_models_manifest_write_failure_raises(self, tmp_path):
@@ -185,7 +191,7 @@ class TestModelManifest:
                 return super().open(path, mode)
 
         with pytest.raises(ModelSyncError, match="清单"):
-            sync_models(NoWriteSftp(), [(f, "models/m.onnx")], "/home/u/speech_models")
+            sync_models(SftpSyncBackend(NoWriteSftp()), [(f, "models/m.onnx")], "/home/u/speech_models")
 
     def test_build_model_sources_lists_existing_files(self):
         sources = speech_box_deploy.build_model_sources()
@@ -200,19 +206,28 @@ class TestModelManifest:
 
 class TestSpeechBoxEnv:
     def test_update_and_read_env(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(speech_box_env, "ENV_PATH", tmp_path / "speech_dist" / ".env")
-        speech_box_env.update_speech_box_env(
+        # frozen 实例不改字段，整体换成指向 tmp_path 的临时实例
+        monkeypatch.setattr(
+            speech_box_env,
+            "SPEECH_BOX_ENV",
+            replace(speech_box_env.SPEECH_BOX_ENV, env_path=tmp_path / "speech_dist" / ".env"),
+        )
+        speech_box_env.SPEECH_BOX_ENV.update(
             {"AUBO_SPEECH_PC_HTTP_PORT": "9000", "AUBO_SPEECH_WAKEUP_ENGINE": "kws", "BAD_KEY": "x"}
         )
-        data = speech_box_env.read_speech_box_env()
+        data = speech_box_env.SPEECH_BOX_ENV.read()
         assert data["AUBO_SPEECH_PC_HTTP_PORT"] == "9000"
         assert data["AUBO_SPEECH_WAKEUP_ENGINE"] == "kws"
         assert "BAD_KEY" not in data
 
     def test_update_rejects_non_int(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(speech_box_env, "ENV_PATH", tmp_path / "speech_dist" / ".env")
+        monkeypatch.setattr(
+            speech_box_env,
+            "SPEECH_BOX_ENV",
+            replace(speech_box_env.SPEECH_BOX_ENV, env_path=tmp_path / "speech_dist" / ".env"),
+        )
         with pytest.raises(ValueError):
-            speech_box_env.update_speech_box_env({"AUBO_SPEECH_ASR_NUM_THREADS": "abc"})
+            speech_box_env.SPEECH_BOX_ENV.update({"AUBO_SPEECH_ASR_NUM_THREADS": "abc"})
 
 
 # ─── SpeechBoxDeployer 全流程 ───
@@ -232,7 +247,9 @@ def _fake_paramiko(monkeypatch):
         stdout.channel.recv_exit_status.return_value = 0
         stderr = MagicMock()
         stderr.read.return_value = b""
-        return (None, stdout, stderr)
+        # stdin 须为可写 stub：sudo 分支密码经 stdin 通道写入（#1072/#1294，
+        # 对齐 test_eai_deploy.py::_fake_ssh_client 做法）
+        return (MagicMock(), stdout, stderr)
 
     ssh = MagicMock()
     ssh.exec_command.side_effect = exec_command
@@ -245,7 +262,6 @@ def _fake_paramiko(monkeypatch):
 class TestSpeechBoxDeployer:
     def test_deploy_runs_full_flow(self, monkeypatch, tmp_path):
         ssh, sftp = _fake_paramiko(monkeypatch)
-        monkeypatch.setattr(speech_box_deploy, "ensure_pc_proxy", lambda: (None, True, "ok"))
 
         fake_model = tmp_path / "tiny.onnx"
         fake_model.write_bytes(b"model")
@@ -277,6 +293,10 @@ class TestSpeechBoxDeployer:
         assert any(k.endswith("/engines/base.py") for k in remote_files), remote_files
         cmds = [c.args[0] for c in ssh.exec_command.call_args_list]
         assert any("mkdir -p" in cmd and "/engines" in cmd for cmd in cmds), cmds
+        # speech 含模型加载，setup.sh 安装窗口比 bridge 长（骨架差异点，不得漂移回 600）
+        setup_calls = [c for c in ssh.exec_command.call_args_list if "setup.sh" in c.args[0]]
+        assert setup_calls, cmds
+        assert setup_calls[0].kwargs.get("timeout") == 900
         for expected in (
             "传输代码",
             "传输模型(增量同步)",

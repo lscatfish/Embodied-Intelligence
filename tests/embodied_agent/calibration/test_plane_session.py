@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """PlaneCalibrationService 平面标定序列会话直测（issue #649 模块 2；#672 期 3 PR-B 序列引擎形态）。
 
 直接注入 fake 依赖驱动：前置校验（模块 1 已发布）→ slot 盘面步（必需多点步：
@@ -348,6 +349,22 @@ async def test_grid_sweep_moves_and_accounts_all_slots(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_cross5_shape_usable_in_plane_flow(tmp_path):
+    """plane 流程 cross5 仍可用（issue #1042 回归）：plane 共用形状注册表只扫点不解算，
+    不触 MIN_POINTS_PER_TIER 闸——建会话、网格扫 5 点全部放行并 grid_done。"""
+    service, robot, _store = _make_service(tmp_path)
+    res = await service.start(color=EN_RED, shape_name="cross5")
+    assert res["ok"] is True
+    assert res["shape"] == "cross5"
+    assert service.session_view()["grid_total"] == 5  # 网格扫按形状点数推进
+    for _ in range(4):
+        await service.confirm_step("slot", GRID_SWEEP)
+    res = await service.confirm_step("slot", GRID_SWEEP)
+    assert res["grid_done"] is True
+    assert service.session_view()["grid_done"] is True
+
+
+@pytest.mark.asyncio
 async def test_grid_cursor_resets_entering_table_phase(tmp_path):
     """issue #652 回归：阶段 A 扫满 9 点后确认盘面，阶段 B 网格游标必须归零——
     否则阶段 B 网格扫游标越界不可达（前端 planeGridDone 闩锁同源）。"""
@@ -451,6 +468,48 @@ async def test_cancel_discards_session(tmp_path):
     assert res == {"ok": True, "active": False}
     assert service.session_view() == {"active": False}
     assert store.load().plane_archives is None  # 未发布任何平面存档
+
+
+@pytest.mark.asyncio
+async def test_step_request_racing_cancel_returns_business_error(tmp_path):
+    """并发竞态回归锁（issue #1053）：步骤驱动方法的会话守卫必须在锁内。
+
+    时序（asyncio.Lock FIFO）：touch 持锁在途（GETPOSE 挂起）→ cancel 排队 →
+    步骤请求在锁外通过守卫（此刻会话尚在）后排队 → touch 完成释放锁 → cancel
+    获锁 teardown（_runner 置 None）→ 步骤请求获锁。
+    修复前：锁外旧会话引用通过守卫后对 None runner 调用 confirm_step →
+    AttributeError（REST 层不识别 → 500）；修复后：锁内重查守卫 →
+    业务错误「未开始平面标定会话」（API 契约口径）。
+    """
+    service, robot, _store = _make_service(tmp_path)
+    await service.start(color=EN_RED)
+    robot.pose = RobotPose(0.4, -0.2, SLOT_FLOOR_TOUCH, *flange_pose().quaternion)
+
+    in_flight = asyncio.Event()
+    release = asyncio.Event()
+    original_get_pose = robot.get_pose
+
+    async def gated_get_pose() -> RobotPose:
+        """把持锁原子操作挂起在 GETPOSE I/O 上（替身只伪造 I/O 时机）。"""
+        in_flight.set()
+        await release.wait()
+        return await original_get_pose()
+
+    robot.get_pose = gated_get_pose
+
+    touch_task = asyncio.create_task(service.confirm_step("slot", TOUCH))
+    await in_flight.wait()  # touch 已获锁在途
+    cancel_task = asyncio.create_task(service.cancel())
+    await asyncio.sleep(0)  # cancel 排队（FIFO 先于步骤请求）
+    step_task = asyncio.create_task(service.confirm_step("slot", TOUCH))
+    await asyncio.sleep(0)  # 步骤请求守卫通过后排队在 cancel 之后
+
+    release.set()
+    assert (await touch_task)["slot_touch_count"] == 1  # 在途原子操作正常完成
+    assert await cancel_task == {"ok": True, "active": False}  # 取消生效清会话
+    with pytest.raises(PlaneCalibrationError, match="未开始平面标定会话"):
+        await step_task  # 修复前此处为 AttributeError
+    assert service.session_view() == {"active": False}
 
 
 @pytest.mark.asyncio

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """全局相机模型标定 REST adapter（issue #590；#649 拆两段：相机模型 + 平面标定）。
 
 相机模型会话（模块 1）为序列引擎形态（issue #672 期 3）：start 建会话即前置记录
@@ -72,14 +73,13 @@ def create_calibration_session_services(
     robot,
     detection,
     motion=None,
-    verticality=None,
 ) -> tuple[HomographySweepService, PlaneCalibrationService]:
     """创建 homography/plane 两个标定会话服务（组合根共享单例，issue #667 期 4b）。
 
     服务由 api/router.py 组合根创建一次，同源注入本域路由与会话 jog 通道
     （统一端点 POST /api/motion/jog dispatch 到同两个服务对象——同一功能一处实现；
-    旧旁路 jog 端点已删，issue #667 期 4c）。verticality（垂直度会话服务）提供
-    ΔR 读取器——杯尖双触就位姿态须与生产抓取同族（issue #658）。
+    旧旁路 jog 端点已删，issue #667 期 4c）。杯尖双触的 ΔR 读取器接线随 tip 步
+    一并迁往工具标定会话（issue #735，calibration/tool/，组合根 cli.py 装配）。
     """
     sweep_service = HomographySweepService(
         robot=robot,
@@ -90,7 +90,6 @@ def create_calibration_session_services(
         motion=motion,
         logger=gui.logger,
         camera_model_store=camera_model_store,
-        verticality_correction_provider=(verticality.current_correction if verticality is not None else None),
     )
     plane_service = PlaneCalibrationService(
         robot=robot,
@@ -185,6 +184,13 @@ def create_homography_router(
             if not already_owned:
                 hub.deactivate("homography")
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        except BaseException:
+            # 会话错误之外的异常（如 start 前置 anchor GETPOSE 的机械臂通信异常）同样
+            # 必须释放本次激活——否则 30s 宽限内其他模块一律 409（issue #1063）。
+            # 只补释放、原样重抛，不吞异常（该抛就抛）；already_owned 幂等重激活不释放。
+            if not already_owned:
+                hub.deactivate("homography")
+            raise
 
     @router.get("/calibration/homography/shapes")
     async def homography_shapes():
@@ -270,6 +276,11 @@ def create_homography_router(
             if not already_owned:
                 hub.deactivate("plane")
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        except BaseException:
+            # 同 homography_start（issue #1063）：非会话异常原样重抛前释放本次激活
+            if not already_owned:
+                hub.deactivate("plane")
+            raise
 
     @router.post("/calibration/plane/step/{step_id}/prepare")
     async def plane_step_prepare(step_id: str, payload: dict | None = None):

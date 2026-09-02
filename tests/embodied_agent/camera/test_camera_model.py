@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """GlobalCameraModel 合成几何单测（issue #590 Slice A）。
 
 投影 oracle 纪律与仿真渲染器对拍测试同款：用 cv2.projectPoints 独立生成
@@ -242,38 +243,44 @@ def test_calibration_input_validation() -> None:
         _calibrate([tiers[1], tiers[2]])
 
 
-def _manual_zero_distortion_reprojection(model: GlobalCameraModel, tiers: list[SweepTier]) -> float:
-    """零畸变手工重投影（独立 oracle，不复刻生产代码）：raw 像素（零畸变下
-    undistort = 恒等）与结构单应投影的逐点 L2 平均。w 为每米相对距离增量，
-    h3 = h3_ref + (档法兰 Z − 基准 Z, 米) · w。"""
-    h1 = np.array(model.h1, dtype=np.float64)
-    h2 = np.array(model.h2, dtype=np.float64)
-    h3_ref = np.array(model.h3_ref, dtype=np.float64)
-    w = np.array(model.w, dtype=np.float64)
+def _reprojection_via_world_to_pixel(model: GlobalCameraModel, tiers: list[SweepTier]) -> float:
+    """零畸变重投影（消费生产共用原语 world_to_pixel）：raw 像素（零畸变下
+    undistort = 恒等）与结构单应投影的逐点 L2 平均。
+
+    交叉验证而非独立 oracle：逐点调用生产原语 world_to_pixel（#590 预留
+    「标定残差与测试 oracle 共用」，本测试即其消费方），校验 calibrate 内部
+    向量化重投影与公开原语口径一致（防双实现分叉）。公式独立背书由
+    camera_model_testkit.project（cv2.projectPoints + DIST_TRUE 真值路径）承担。
+    拍照位姿取基准 XY、平面取锚定面接触高度 → Δx=Δy=0、t = 档法兰 Z − 基准 Z，
+    与生产质量指标聚合口径（h3 = h3_ref + t·w）逐位一致。
+    """
     errs = []
     for tier in tiers:
-        t_m = tier.flange_z - model.reference_pose.z
-        hom = np.column_stack([h1, h2, h3_ref + t_m * w])
+        capture_pose = flange_pose(OBS_XY[0], OBS_XY[1], tier.flange_z)
         world = np.array([pair[1] for pair in tier.point_pairs], dtype=np.float64)
-        pts = np.column_stack([world, np.ones(len(world))])
-        proj = (hom @ pts.T).T
-        proj = proj[:, :2] / proj[:, 2:3]
         raw = np.array([pair[0] for pair in tier.point_pairs], dtype=np.float64)
+        proj = np.array(
+            [
+                model.world_to_pixel(x_mm, y_mm, capture_pose=capture_pose, plane_touch_z=ANCHOR_TOUCH)
+                for x_mm, y_mm in world
+            ]
+        )
         errs.append(np.linalg.norm(proj - raw, axis=1))
     return float(np.mean(np.concatenate(errs)))
 
 
 def test_solve_distortion_false_zeroes_distortion_and_keeps_metrics() -> None:
     """solve_distortion=False：跳过畸变优化直接零畸变结构求解——畸变全零、
-    质量指标照常计算、重投影 ≈ 同数据零畸变手工值（确定性求解）。"""
+    质量指标照常计算、重投影 ≈ 同数据经生产原语 world_to_pixel 的重投影值
+    （确定性求解）。"""
     model = _calibrate(_make_tiers(), solve_distortion=False)
     assert model.distortion == (0.0, 0.0, 0.0, 0.0)
     assert model.quality.point_count == 27
     assert model.quality.tier_count == 3
     assert model.quality.reprojection_error_px > 0.0
     assert model.quality.tier_consistency_px > 0.0
-    manual = _manual_zero_distortion_reprojection(model, _make_tiers())
-    assert model.quality.reprojection_error_px == pytest.approx(manual, rel=1e-6)
+    cross_check = _reprojection_via_world_to_pixel(model, _make_tiers())
+    assert model.quality.reprojection_error_px == pytest.approx(cross_check, rel=1e-6)
     # 确定性：同数据两次零畸变求解逐位一致（默认参数保持既有行为，结构可复现）
     again = _calibrate(_make_tiers(), solve_distortion=False)
     assert model.to_dict() == again.to_dict()

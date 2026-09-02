@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """托盘整板位姿估计（issue #273，ADR 0011）。
 
 纯函数域：观测六槽 constellation + 锚点 constellation → 整板刚体变换 M（平移 + 旋转，无缩放）。

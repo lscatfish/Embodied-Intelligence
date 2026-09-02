@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Agent↔Simulator 联动 e2e 全栈 rig 装配 testkit（#697 期 2，联动共享夹具）。
 
 同一功能全仓库单一实现（根 AGENTS.md「同一功能禁止重复实现」），e2e 目录内消费：
@@ -14,7 +15,9 @@ RobotService/WaypointManager。任务级编排（AgentContext/MotionManager/fake
 
 运动墙钟经 time_scale 压缩、插值步频降为 step_hz（Windows 每步 wait_for ~5ms
 定时器开销，同 test_e2e_assembly 先例）；WebGL 出图（#752 渲染统一，headless Edge
-常驻实例）毫秒级，不再是墙钟大头；无浏览器/GPU 环境由消费方 skipif 门控（tests/AGENTS.md 登记）。
+常驻实例）稳态毫秒级，不再是墙钟大头——但冷启动（浏览器拉起 + 出图页就绪 +
+首帧全量纹理下发）本机实测 ~7s，rig 内恒先 capture.prepare() 预热付清（ADR 0025
+决策 3 生产同口径，#1014）；无浏览器/GPU 环境由消费方 skipif 门控（tests/AGENTS.md 登记）。
 """
 
 from __future__ import annotations
@@ -34,9 +37,11 @@ from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm.client import VmClient
 from robot_protocol.pose import RobotPose
+from robot_protocol.waypoint_names import HOME
 from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera
+from simulator.render.capture import CaptureService
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.world.entities import BLOCK_EDGE, PLATE_THICKNESS
 from simulator.world.layout import default_world
@@ -46,7 +51,7 @@ from simulator.world.world import TABLE_SURFACE_Z, SimWorld
 # 联动共享 testkit 跨目录复用（同 calibration/vision testkit 互引先例）
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simulator"))
 from camera_ground_truth_testkit import synthesize_ground_truth_model  # noqa: E402
-from render_testkit import start_panel_server, stop_panel_server  # noqa: E402
+from render_testkit import make_render_state, start_panel_server, stop_panel_server  # noqa: E402
 
 # 固定种子：布局/渲染噪声可复现（world 微扰流与 renderer 噪声各用独立随机源）
 SEED = 42
@@ -109,13 +114,20 @@ async def start_linked_rig(tmp_path: Path) -> LinkedRig:
     colors_dir = tmp_path / "colors"
 
     world = default_world(seed=SEED)
-    # WebGL 渲染统一（#752）：出图页由面板静态托管（与生产同构），renderer.page_url 指向它
+    # WebGL 渲染统一（#752/#923）：出图页由面板静态托管（与生产同构），renderer.page_url
+    # 指向它；相机/渲染状态经 CaptureService 进快照（#923 后 renderer 零渲染参数状态，
+    # vision_server 吃 CaptureService 而非裸 renderer——本行随 #923 签名迁移补齐）
     panel_url, panel_task, panel_server = await start_panel_server(world)
-    renderer = WebGLRenderer(camera=VirtualCamera(), page_url=lambda: panel_url + "/capture.html")
+    renderer = WebGLRenderer(page_url=lambda: panel_url + "/capture.html")
+    capture = CaptureService(world, make_render_state(), VirtualCamera(), renderer)
     arm_server = create_robot_server(world, "127.0.0.1", 0, time_scale=TIME_SCALE, step_hz=STEP_HZ)
-    vision_server = create_vision_server(world, renderer, image_dir, "127.0.0.1", 0)
+    vision_server = create_vision_server(capture, image_dir, "127.0.0.1", 0)
     await arm_server.start()
     await vision_server.start()
+    # 预热（ADR 0025 决策 3；纪律与预算口径详见 tests/embodied_agent/e2e/AGENTS.md）：
+    # WebGL 冷启 ~7s > VmClient 5s 事务超时，不预热则首个 CAPTURE 必超时（#1014）。
+    # render_jpeg 阻塞等待浏览器，放线程池防阻塞事件循环（#752 同模式）
+    await asyncio.to_thread(capture.prepare)
 
     # 相机模型真值 fixture：default_world 法兰初始位姿（真机拍照位反推）为标定
     # 基准，锚定面 = 方块顶面；合成内部带 round-trip 自检并复位法兰到基准位姿
@@ -142,6 +154,8 @@ async def start_linked_rig(tmp_path: Path) -> LinkedRig:
         color_profiles=ColorProfileStore(base_dir=str(colors_dir)),
     )
     waypoints = WaypointManager(file_path=str(tmp_path / "waypoints.json"))
+    # 未示教守卫（issue #1027）：HOME 模板已归零占位，e2e 复位/收尾 go_home 前须示教
+    waypoints.set(HOME, capture_home, note="原点")
 
     return LinkedRig(
         world=world,

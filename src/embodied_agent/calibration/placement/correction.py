@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置专用六自由度刚体校正：数学真值、样本与原子持久化。
 
 刚体校正的施加数学（`RigidCorrection`/`apply_correction`/`IDENTITY_QUATERNION`）
@@ -183,6 +184,7 @@ class PlacementCorrectionStore:
         self.session_marker_path = self.root / "session.json"
         self.place_height_path = self.root / "place_height.json"
         self.migration_audit_path = self.root / "migration.json"
+        self.migration_journal_path = self.root / "migration_journal.json"
 
     # ─── 放置高度偏移（ADR 0013：ΔT_mean 退出后唯一保留的独立 Z 通道） ───
 
@@ -211,6 +213,25 @@ class PlacementCorrectionStore:
             self.migration_audit_path,
             {"schema_version": SCHEMA_VERSION, "migrated_at": datetime.now().isoformat(), **audit},
         )
+
+    def load_migration_generation(self) -> dict[str, str] | None:
+        """读取已迁移代际——上次迁移完成时刻的标定指纹（issue #1046）。
+
+        迁移一次性边界的判定锚点：当前指纹与代际一致 = 世界仍是迁移后世界，
+        新采调试样本（ADR 0013 后人工校正页定位调试工具）不再折算进生产通道；
+        指纹变化（重测垂直度/相机模型/杯尖偏心）则与代际不一致，走既有判据
+        （旧代际样本已按失效链自动作废）。未迁移或旧审计（#1046 之前格式）
+        无代际字段返回 None。
+        """
+        if not self.migration_audit_path.exists():
+            return None
+        data = json.loads(self.migration_audit_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("不支持的迁移审计格式")
+        fingerprints = data.get("new_fingerprints")
+        if not isinstance(fingerprints, dict):
+            return None
+        return {str(key): str(value) for key, value in fingerprints.items()}
 
     def save_sample(self, sample: PlacementSample) -> None:
         path = self.samples_dir / f"{sample.id}.json"
@@ -304,15 +325,21 @@ def resolve_calibration_fingerprints(
     camera_model_store,
     *,
     verticality_fingerprint: str | None = None,
+    cup_eccentricity_fingerprint: str | None = None,
     distortion_apply: bool = True,
 ) -> dict[str, str]:
     """当前基础标定指纹统一解析入口（#590：全局相机模型单指纹）。
 
     放置校正、自动补偿与 place-verify 共用同一口径；模型未标定抛 LookupError
     由调用方映射为各自的业务错误。字段名 layer_fingerprints 为历史沿用——
-    内容现为 {camera_model, verticality?}，旧三层指纹样本自动失效（诚实清零）。
+    内容现为 {camera_model, verticality?, cup_eccentricity?}，旧三层指纹样本自动
+    失效（诚实清零）。
     verticality_fingerprint（issue #268）：垂直度标定内容指纹，仅在已标定时并入——
     重测垂直度 → 指纹变化 → 下游 ΔT_mean 样本与补偿经验自动失效（防双重计数）。
+    cup_eccentricity_fingerprint（issue #735）：杯尖偏心 w 的内容指纹（独立工具
+    标定 store 即时计算），仅在已测量时并入——w 重测/置零/删除 → 指纹变化 →
+    下游样本与经验自动失效（ADR 0023「重测变化即失效链触发」语义从相机模型
+    指纹里拆出、粒度细化到 w 自身；相机模型重标不再连带作废 w）。
     distortion_apply（issue #670 期 1）：运行时畸变开关，False 时 camera_model
     指纹取 effective_camera_model 等效指纹——开关翻转 + 重启 → 指纹变 → 既有经验
     按失效语义自动作废（诚实清零，不折算）。
@@ -324,6 +351,8 @@ def resolve_calibration_fingerprints(
     fingerprints = {"camera_model": effective.fingerprint}
     if verticality_fingerprint is not None:
         fingerprints["verticality"] = verticality_fingerprint
+    if cup_eccentricity_fingerprint is not None:
+        fingerprints["cup_eccentricity"] = cup_eccentricity_fingerprint
     return fingerprints
 
 

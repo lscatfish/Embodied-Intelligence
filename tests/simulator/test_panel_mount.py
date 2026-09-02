@@ -1,11 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板工具头安装参数调参端点测试（issue #469）。
 
 FastAPI TestClient 直测 create_panel_app：GET/POST /api/toolhead/mount（相机字段直写 +
 吸盘 rematerialize 重建引擎场景——吸嘴尖/安装几何随新参数变化、相机参数视图回显）、
 保存写回 simulator.yaml（ruamel round-trip 保留注释/格式）、重置为文件值、运动中拒调
 409（真实在途运动 move_to + busy + stop 驱动，与 test_panel_layouts 同手法）、非法吸盘
-倾角 422。save/reload 端点经 monkeypatch 把文件路径引到 tmp_path，绝不
-触碰仓库根真实 simulator.yaml。TCP 协议零改动（既有 test_robot_server 兜底）。
+倾角 422、场景写入独占窗口竞态回归（动画在途调参 + 同窗口并发运动，issue #1098，
+AsyncClient 同循环并发编排）。save/reload 端点经 monkeypatch 把文件路径引到 tmp_path，
+绝不触碰仓库根真实 simulator.yaml。TCP 协议零改动（既有 test_robot_server 兜底）。
 """
 
 from __future__ import annotations
@@ -13,9 +15,11 @@ from __future__ import annotations
 import asyncio
 from functools import partial
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
-from render_testkit import FakeJpegRenderer
+from render_testkit import make_capture_service
+from sim_world_testkit import _down_pose
 
 from robot_protocol.pose import RobotPose
 from simulator.config.mount import ToolheadMount, load_toolhead_mount, save_toolhead_mount
@@ -46,7 +50,7 @@ def rig():
     """面板 + 注入同一 MotionExecutor（time_scale 加速，测试快跑）。"""
     world = default_world(seed=42)
     executor = MotionExecutor(world, time_scale=100.0)
-    app = create_panel_app(world, FakeJpegRenderer(), executor=executor)
+    app = create_panel_app(world, make_capture_service(world), executor=executor)
     return world, executor, TestClient(app)
 
 
@@ -155,7 +159,7 @@ def test_adjust_and_reload_rejected_while_motion_busy(wait_until) -> None:
     保存（只写文件不碰引擎）不受限。"""
     world = default_world(seed=42)
     executor = MotionExecutor(world, time_scale=1.0)
-    client = TestClient(create_panel_app(world, FakeJpegRenderer(), executor=executor))
+    client = TestClient(create_panel_app(world, make_capture_service(world), executor=executor))
 
     async def _run() -> None:
         # 真实在途运动：VERY_SLOW 远目标（距 home ≈1.12m，自然时长 ~45s）持锁秒级，
@@ -182,6 +186,50 @@ def test_busy_property_readonly_and_safe(rig) -> None:
     """busy 是只读属性：无在途运动时 False，运动结束后恢复 False（只增不改）。"""
     _world, executor, _client = rig
     assert executor.busy is False
+
+
+# ---------- 场景写入独占窗口（issue #1098） ----------
+
+
+def test_adjust_mount_rebuild_exclusive_with_animation_and_motion() -> None:
+    """竞态回归（issue #1098）：动画在途（stop_and_wait 真实让位 = 原 TOCTOU 窗口）
+    时调吸盘参数，同窗口内并发 move_to——重建独占运动通道，运动排队到重建完成后
+    才起步，全链结果正确（调参生效/动画让位/运动 completed）。
+
+    锁语义（窗口内新运动不插值、busy 快照与获锁之间无调度点）由
+    test_motion_executor 的 exclusive_window 直测锁定，本测锁定端点接线。
+    """
+    world = default_world(seed=42)
+    executor = MotionExecutor(world, time_scale=100.0)
+    app = create_panel_app(world, make_capture_service(world), executor=executor)
+    yaw0 = world.tray.yaw
+    rest0 = world.toolhead.spring.rest_length
+
+    async def _run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            # ① 动画在途（45° → 0.5s；调参端点的 stop_and_wait 将真实让位）
+            rotate_task = asyncio.create_task(
+                ac.post("/api/panel/rotate_yaw", json={"target": "tray", "delta_deg": 45})
+            )
+            await asyncio.sleep(0.1)
+            assert world.tray.yaw > yaw0, "前置：动画确实在途"
+            # ② 调参（busy=False 通过快照检查 → 进独占窗口 → 挂起等动画让位）
+            adjust_task = asyncio.create_task(
+                ac.post("/api/toolhead/mount", json={"suction": {"rest_length": rest0 + 0.01}})
+            )
+            await asyncio.sleep(0.01)  # 让 adjust 走到窗口内的动画让位点
+            # ③ 同窗口内并发运动（TCP/面板共用同一 executor 通道）
+            move_task = asyncio.create_task(executor.move_to(_down_pose(-0.6, 0.1, 0.3), "FAST"))
+            response = await asyncio.wait_for(adjust_task, timeout=5.0)
+            assert response.status_code == 200
+            assert world.toolhead.spring.rest_length == pytest.approx(rest0 + 0.01)
+            rotate_response = await asyncio.wait_for(rotate_task, timeout=5.0)
+            assert rotate_response.json()["interrupted"] is True, "动画应被让位打断"
+            outcome = await asyncio.wait_for(move_task, timeout=5.0)
+            assert outcome.status == "completed", "重建完成后从新场景起步，正常走完"
+
+    asyncio.run(_run())
 
 
 # ---------- 保存写回 / 重置为文件值 ----------
@@ -278,6 +326,41 @@ def test_reload_missing_file_resets_to_defaults(tmp_path, monkeypatch, rig) -> N
 def test_mount_endpoints_work_without_executor() -> None:
     """未注入 MotionExecutor 时调参端点照常可用（busy 检查跳过：无运动通道）。"""
     world = default_world(seed=42)
-    client = TestClient(create_panel_app(world, FakeJpegRenderer()))
+    client = TestClient(create_panel_app(world, make_capture_service(world)))
     assert client.post("/api/toolhead/mount", json={"camera": {"dx": 0.11}}).status_code == 200
     assert world.toolhead.camera_dx == pytest.approx(0.11)
+
+
+# ---------- 事件循环红线（#1105：save/reload 磁盘 I/O 必须 to_thread 下放） ----------
+
+
+def _off_loop_guard() -> None:
+    """to_thread 工作线程无 running loop；在事件循环线程执行即失败（#1105 红线）。"""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    raise AssertionError("磁盘 I/O 不得在事件循环线程执行")
+
+
+def test_save_reload_offload_disk_io_to_thread(rig, monkeypatch, tmp_path) -> None:
+    """save/reload：写回/重读 simulator.yaml 在 to_thread 工作线程执行（#1105 红线，
+    对齐 test_panel_optix_profile 的事件循环红线手法）。"""
+    _world, _executor, client = rig
+    path = tmp_path / "simulator.yaml"
+    path.write_text(_YAML_WITH_COMMENTS, encoding="utf-8")
+    real_save = partial(save_toolhead_mount, path=path)
+    real_load = partial(load_toolhead_mount, path=path)
+
+    def _guarded_save(mount: ToolheadMount) -> None:
+        _off_loop_guard()
+        real_save(mount)
+
+    def _guarded_load() -> ToolheadMount:
+        _off_loop_guard()
+        return real_load()
+
+    monkeypatch.setattr("simulator.web.app.save_toolhead_mount", _guarded_save)
+    monkeypatch.setattr("simulator.web.app.load_toolhead_mount", _guarded_load)
+    assert client.post("/api/toolhead/mount/save", json={}).status_code == 200
+    assert client.post("/api/toolhead/mount/reload", json={}).status_code == 200

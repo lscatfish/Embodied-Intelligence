@@ -1,0 +1,309 @@
+"""params 纯值转换测试（#925）：snapshot → native 描述的语义映射（摆位/相机/光照）。
+
+需要 optix extra（`simulator_optix.desc` 值对象与 wheel 门面同包；纯 Python，无 GPU
+调用）——未装 wheel 的环境整体跳过（登记见 tests/AGENTS.md）。
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from pathlib import Path
+
+import pytest
+
+# 收集期守卫：params 顶部 import simulator_optix.desc（#955 纹理契约），未装 wheel
+# 的环境必须在模块级 import 之前跳过（skipif 守卫在 import 后不救收集期 ImportError）
+pytest.importorskip(
+    "simulator_optix",
+    reason="params 转换测试需要 optix extra 的 desc 值对象（uv sync --extra optix；见 tests/AGENTS.md 登记）",
+)
+
+from render_testkit import make_render_state  # noqa: E402
+
+from simulator.render.camera import VirtualCamera  # noqa: E402
+from simulator.render.optix.params import (  # noqa: E402
+    _BLOCK_FACE_SRGB,
+    frame_desc_from_snapshot,
+    static_scene_desc_from_snapshot,
+    texture_descs_from_snapshot,
+)
+from simulator.world.layout import default_world  # noqa: E402
+
+# entities.js 路径（六色单一源；跨语言一致性锁定用）
+_ENTITIES_JS = Path(__file__).resolve().parents[4] / "src" / "simulator" / "web" / "static" / "scene" / "entities.js"
+
+
+@pytest.fixture(scope="module")
+def snapshot():
+    world = default_world(seed=42)
+    return make_render_state().snapshot(world, VirtualCamera())
+
+
+class TestStaticScene:
+    def test_meshes_are_unit_primitives(self, snapshot):
+        scene = static_scene_desc_from_snapshot(snapshot)
+        assert [mesh.id for mesh in scene.meshes] == ["cube", "quad", "prism"]
+
+    def test_material_catalog_ids(self, snapshot):
+        scene = static_scene_desc_from_snapshot(snapshot)
+        assert [material.id for material in scene.materials] == [
+            "table/painted_steel",
+            "tray_board/tray_default",
+            "block/red",
+            "block/orange",
+            "block/yellow",
+            "block/green",
+            "block/blue",
+            "block/purple",
+            "block_side",
+            "card/1",
+            "card/2",
+            "flange",
+            "suction",
+        ]
+
+    def test_quad_uv_matches_plane_geometry_convention(self, snapshot):
+        """quad UV 与 Three.js PlaneGeometry 同约定（#955）：uv(0,0)=局部左下、
+        uv(1,1)=局部右上——六个展开顶点逐一断言（顶点与 UV 平行数组）。"""
+        scene = static_scene_desc_from_snapshot(snapshot)
+        quad = next(mesh for mesh in scene.meshes if mesh.id == "quad")
+        assert quad.texcoords is not None
+        expected = {
+            (-0.5, -0.5): (0.0, 0.0),
+            (0.5, -0.5): (1.0, 0.0),
+            (0.5, 0.5): (1.0, 1.0),
+            (-0.5, 0.5): (0.0, 1.0),
+        }
+        for vertex, uv in zip(quad.vertices, quad.texcoords, strict=True):
+            assert expected[vertex[:2]] == uv
+
+    def test_cube_has_face_uv_for_surface_materials(self, snapshot):
+        """托盘板使用 cube 网格时仍提供可采样的面 UV，避免 OptiX 预热拒绝。"""
+        scene = static_scene_desc_from_snapshot(snapshot)
+        cube = next(mesh for mesh in scene.meshes if mesh.id == "cube")
+        assert cube.texcoords is not None
+        assert len(cube.texcoords) == len(cube.vertices) == 36
+        top = cube.texcoords[6:12]
+        assert top == ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+
+    def test_card_materials_bind_textures_per_slot(self, snapshot):
+        """两卡独立材质：白 diffuse × 纹理相乘 = 原样卡面，texture_id 按槽绑定（#955）。"""
+        scene = static_scene_desc_from_snapshot(snapshot)
+        cards = {material.id: material for material in scene.materials if material.id.startswith("card/")}
+        assert set(cards) == {"card/1", "card/2"}
+        for material_id, material in cards.items():
+            assert material.diffuse == (1.0, 1.0, 1.0)
+            assert material.texture_id == material_id
+        others = [material for material in scene.materials if not material.id.startswith("card/")]
+        assert {material.id for material in others if material.texture_id is not None} == {
+            "table/painted_steel",
+            "tray_board/tray_default",
+        }
+
+    def test_card_instances_reference_own_slot_material(self, snapshot):
+        """每张任务卡实例引用自己的 card/<slot> 材质（不经 instance index 隐式猜）。"""
+        frame = frame_desc_from_snapshot(snapshot)
+        for card in snapshot.world.task_cards:
+            own = [
+                instance
+                for instance in frame.instances
+                if instance.material == f"card/{card.slot_index}" and instance.mesh == "quad"
+            ]
+            assert len(own) == 1, f"槽 {card.slot_index} 应恰有 1 个 card 实例"
+            assert own[0].transform[3] == pytest.approx(card.base_x)
+            assert own[0].transform[7] == pytest.approx(card.base_y)
+
+    def test_texture_descs_map_from_snapshot_textures(self, snapshot):
+        """texture_descs_from_snapshot 唯一映射（#955）：只消费 snapshot.card_textures，
+        id=card/<slot>，像素/指纹逐字段同源；不读 TaskCard.image（原始字节已清空）。"""
+        from simulator.render.snapshot import RenderSnapshot
+
+        textures = texture_descs_from_snapshot(snapshot)
+        assert [texture.id for texture in textures] == [
+            "card/1",
+            "card/2",
+            "surface/steel/v1/albedo",
+            "surface/steel/v1/normal",
+            "surface/paper/v1/albedo",
+            "surface/paper/v1/roughness",
+        ]
+        assert all(card.image_bytes is None for card in snapshot.world.task_cards)  # 原始字节不进 adapter
+        assert isinstance(snapshot, RenderSnapshot)
+        for texture, source in zip(textures[:2], snapshot.card_textures, strict=True):
+            assert texture.width == source.width
+            assert texture.height == source.height
+            assert texture.rgb8 == source.rgb8
+            assert texture.fingerprint == source.fingerprint
+
+    def test_block_face_colors_match_entities_js(self):
+        """六色表与 JS COLOR_RGB 单一源一致（防跨语言漂移，issue #503 语义）。"""
+        text = _ENTITIES_JS.read_text(encoding="utf-8")
+        js_colors = {name: int(value, 16) for name, value in re.findall(r"(\w+):\s*(0x[0-9a-fA-F]{6}),", text)}
+        assert js_colors["red"] == _BLOCK_FACE_SRGB["red"]
+        assert {name: js_colors[name] for name in _BLOCK_FACE_SRGB} == dict(_BLOCK_FACE_SRGB)
+
+    def test_table_diffuse_is_linearized_greenish_gray(self, snapshot):
+        scene = static_scene_desc_from_snapshot(snapshot)
+        table = next(material for material in scene.materials if material.id.startswith("table/"))
+        r, g, b = table.diffuse
+        assert all(0.0 <= channel <= 1.0 for channel in (r, g, b))
+        assert g == max(r, g, b)  # 0x9aa19b：灰绿，绿色分量最高（sRGB→线性保主序）
+
+    def test_block_red_is_linear_pure_red(self, snapshot):
+        scene = static_scene_desc_from_snapshot(snapshot)
+        red = next(material for material in scene.materials if material.id == "block/red")
+        r, g, b = red.diffuse
+        assert r == pytest.approx(1.0, abs=0.01)  # 0xff → 1.0
+        assert g < 0.05 and b == pytest.approx(0.0, abs=0.01)  # 0x2a → ~0.014 线性
+
+    def test_surface_materials_carry_profile_pbr_params(self, snapshot):
+        """table/tray_board 材质直传档案 PBR 四参数（#959：painted_steel 档案值逐项锁定）。"""
+        scene = static_scene_desc_from_snapshot(snapshot)
+        table = next(material for material in scene.materials if material.id == "table/painted_steel")
+        assert (table.metalness, table.roughness, table.clearcoat, table.clearcoat_roughness) == (0.2, 0.5, 0.6, 0.2)
+        tray = next(material for material in scene.materials if material.id == "tray_board/tray_default")
+        assert (tray.metalness, tray.roughness, tray.clearcoat, tray.clearcoat_roughness) == (0.0, 0.85, 0.0, 0.0)
+
+    def test_surface_materials_carry_physical_repeat(self, snapshot):
+        scene = static_scene_desc_from_snapshot(snapshot)
+        table = next(material for material in scene.materials if material.id == "table/painted_steel")
+        tray = next(material for material in scene.materials if material.id == "tray_board/tray_default")
+        assert table.repeat_u == pytest.approx(1.2 / 0.9)
+        assert table.repeat_v == pytest.approx(1.2 / 0.9)
+        assert tray.repeat_u == pytest.approx(0.297 / 0.9)
+        assert tray.repeat_v == pytest.approx(0.21 / 0.9)
+
+    def test_fixed_materials_use_lambertian_degenerate_params(self, snapshot):
+        """六色/固定色/卡材质全部走 Lambertian 精确退化组（m=0/r=1/cc=0，#948 防线）。"""
+        scene = static_scene_desc_from_snapshot(snapshot)
+        surfaces = {"table/painted_steel", "tray_board/tray_default"}
+        fixed = [material for material in scene.materials if material.id not in surfaces]
+        assert fixed, "固定色材质清单为空（场景结构变化，本测试需同步）"
+        for material in fixed:
+            assert (material.metalness, material.roughness, material.clearcoat, material.clearcoat_roughness) == (
+                0.0,
+                1.0,
+                0.0,
+                0.0,
+            ), f"{material.id} 未取 Lambertian 退化组"
+
+    def test_material_switch_changes_params_and_rejects_patch(self):
+        """切 white_paper：参数与 id 变化，且纹理绑定 steel→paper 变化 →
+        materials_patchable 返回原因（非 None = 不可 patch），render 侧走整棵 re-prepare
+        （#956 表面纹理接入后档案切换恒属此类，#1148）。"""
+        from simulator_optix import materials_patchable
+
+        world = default_world(seed=42)
+        default = static_scene_desc_from_snapshot(make_render_state().snapshot(world, VirtualCamera()))
+        switched = static_scene_desc_from_snapshot(
+            make_render_state(active_materials={"table": "white_paper", "tray_board": "tray_default"}).snapshot(
+                world, VirtualCamera()
+            )
+        )
+        assert materials_patchable(default, switched) is not None
+        table = switched.materials[0]
+        assert table.id == "table/white_paper"
+        assert (table.metalness, table.roughness) == (0.0, 0.85)
+        assert table.texture_id != default.materials[0].texture_id  # steel → paper 绑定变化
+
+
+class TestFrameInstances:
+    def test_instance_inventory(self, snapshot):
+        frame = frame_desc_from_snapshot(snapshot)
+        meshes = [instance.mesh for instance in frame.instances]
+        # 台面 1 + 托盘板 1 + 槽色块 6 + 方块（本体+贴纸）12 + 任务卡 2 + 工具头 3
+        assert len(frame.instances) == 25
+        assert meshes.count("quad") == 1 + 6 + 6 + 2  # 台面 + 槽色块 + 贴纸 + 卡
+        assert meshes.count("cube") == 7  # 托盘板 + 方块本体（相机盒不进 OptiX 场景）
+        assert meshes.count("prism") == 3  # 法兰盘 + 吸盘柱 + 吸嘴
+
+    def test_table_transform_places_workbench(self, snapshot):
+        frame = frame_desc_from_snapshot(snapshot)
+        table = frame.instances[0]
+        assert table.mesh == "quad"
+        wb_x, wb_y, wb_yaw, _ = snapshot.world.workbench
+        assert table.transform[3] == pytest.approx(wb_x)
+        assert table.transform[7] == pytest.approx(wb_y)
+        assert table.transform[11] == pytest.approx(0.0)  # 台面贴 z=0
+        half = snapshot.world.geometry.table_half_extent
+        assert table.transform[0] == pytest.approx(2.0 * half)  # 单位面片缩放到全幅
+        assert table.transform[5] == pytest.approx(2.0 * half)
+
+    def test_block_sticker_sits_on_local_plus_z_face(self, snapshot):
+        """方块贴纸面片中心 = 方块中心 + R·(0, 0, edge/2 + 0.1mm)（局部 +Z 彩色面，
+        issue #503；期望值经公共四元数原语计算，不复刻 params 的组合链）。"""
+        from robot_protocol.pose import quaternion_to_rotation_matrix
+
+        block = snapshot.world.blocks[0]
+        x, y, z, qw, qx, qy, qz = block.pose3d
+        rotation = quaternion_to_rotation_matrix(qw, qx, qy, qz)
+        local = rotation @ [0.0, 0.0, snapshot.world.geometry.block_edge / 2.0 + 0.0001]
+        frame = frame_desc_from_snapshot(snapshot)
+        # 同材质 + quad 的实例有二：方块贴纸与托盘槽色块——按贴近方块中心区分
+        candidates = [
+            instance
+            for instance in frame.instances
+            if instance.material == f"block/{block.color}" and instance.mesh == "quad"
+        ]
+        assert len(candidates) == 2
+        sticker = min(candidates, key=lambda instance: abs(instance.transform[3] - x) + abs(instance.transform[7] - y))
+        assert sticker.transform[3] == pytest.approx(x + local[0], abs=1e-9)
+        assert sticker.transform[7] == pytest.approx(y + local[1], abs=1e-9)
+        assert sticker.transform[11] == pytest.approx(z + local[2], abs=1e-9)
+
+
+class TestCameraMapping:
+    def test_camera_desc_scales_axes_by_tan_half_fov(self, snapshot):
+        frame = frame_desc_from_snapshot(snapshot)
+        camera = frame.camera
+        source = snapshot.camera
+        assert camera.eye == source.eye
+        assert camera.w == source.w
+        tan_h = (source.width / 2.0) / source.fx
+        tan_v = (source.height / 2.0) / source.fy
+        assert math.hypot(*camera.u) == pytest.approx(tan_h)
+        assert math.hypot(*camera.v) == pytest.approx(tan_v)
+        # 方向保持：u/v 与源轴同向（非取反）
+        assert camera.u[0] == pytest.approx(source.u[0] * tan_h, rel=1e-6)
+
+
+class TestLightingSemantics:
+    def test_default_preset_key_light_matches_p0_calibration(self, snapshot):
+        """default 档白光 ×1.0 强度 ×6.5 换算 = P0 标定 emission (6.5, 6.5, 6.5)。"""
+        frame = frame_desc_from_snapshot(snapshot)
+        key = frame.key_light
+        assert key.emission == pytest.approx((6.5, 6.5, 6.5), rel=1e-3)
+        # 面积光边长 = key_light_size（0.5），法线单位且朝 target
+        assert math.hypot(*key.edge_u) == pytest.approx(0.5)
+        assert math.hypot(*key.edge_v) == pytest.approx(0.5)
+        assert math.hypot(*key.normal) == pytest.approx(1.0)
+        sun = snapshot.lighting.presets["default"].sun
+        direction = [sun.target[i] - sun.position[i] for i in range(3)]
+        assert sum(key.normal[i] * direction[i] for i in range(3)) > 0  # 法线朝照射方向（#990：曾反向致主光恒灭）
+
+    def test_environment_gradient_from_ambient(self, snapshot):
+        """环境光渐变：顶部 = ambient×PT 换算，底部减半（对齐 WebGL PT bottomColor×0.5，#990）。"""
+        frame = frame_desc_from_snapshot(snapshot)
+        expected = 0.6 * 0.65  # 白环境光 0.6 强度 × 0.65 PT 换算
+        assert frame.environment_top == pytest.approx((expected, expected, expected), abs=1e-6)
+        assert frame.environment_bottom == pytest.approx(tuple(c * 0.5 for c in frame.environment_top), abs=1e-6)
+
+    def test_wrist_light_at_camera_with_calibrated_emission(self, snapshot):
+        """腕部光 emission 绝对锚（#1149）：期望字面量按 IEC 61966-2-1 手工导出
+        （0xfff2e0 → 线性 1.0/0.8879/0.7454，× 0.8 强度 × 0.0225 换算），R 通道
+        0.018 即 P0 探针（#914）标定量级——不 import 生产 _WRIST_EMISSION_SCALE
+        自证期望，换算常数或 yaml 色/强度任一漂移时本锚报警；三通道全锁（原断言
+        只查 R 且期望由被测常数算出，漂移恒绿）。"""
+        frame = frame_desc_from_snapshot(snapshot)
+        assert frame.wrist_position == snapshot.camera.eye
+        assert frame.wrist_on is snapshot.wrist_light
+        assert frame.wrist_emission == pytest.approx((0.018, 0.015983, 0.013417), rel=1e-3)
+
+    def test_dim_preset_darkens_environment(self):
+        world = default_world(seed=42)
+        snapshot = make_render_state(active_lighting="dim").snapshot(world, VirtualCamera())
+        frame = frame_desc_from_snapshot(snapshot)
+        dim_level = frame.environment_bottom[0]
+        frame_default = frame_desc_from_snapshot(make_render_state().snapshot(world, VirtualCamera()))
+        assert dim_level < frame_default.environment_bottom[0]

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """吸盘垂直度标定：带载倾斜的法兰系常量校正（issue #268 / #254）。
 
 物理依据：杯子（含软壁带载变形）的倾斜方向在法兰系里固结。操作工吸住块提到安全
@@ -104,10 +105,16 @@ class VerticalityStore:
         if not self.correction_path.exists():
             return None
         data = json.loads(self.correction_path.read_text(encoding="utf-8"))
-        content = json.dumps(
-            {"quaternion": data.get("quaternion"), "reference": data.get("reference")},
-            sort_keys=True,
-        )
+        return self.fingerprint_for(data.get("quaternion"), data.get("reference"))
+
+    def fingerprint_for(self, quaternion: Any, reference: Any) -> str:
+        """按 ΔR 内容（quaternion + reference 的规范 JSON）计算 SHA256 指纹。
+
+        fingerprint() 的唯一内容组装来源；迁移 journal（issue #1047）借此在落盘前
+        预测终态指纹，以构造按新指纹绑定的经验终态——入参与 save() 落盘读回的
+        quaternion/reference 同构时，与落盘后 fingerprint() 严格一致。
+        """
+        content = json.dumps({"quaternion": quaternion, "reference": reference}, sort_keys=True)
         return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
     # ─── 会话恢复标记 ───

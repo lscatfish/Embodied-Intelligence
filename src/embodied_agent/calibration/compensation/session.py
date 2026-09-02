@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """放置自动补偿校正会话：六块双模式（学习/验证）闭环（issue #265）。
 
 一轮 = 6 块全放（随机块→托盘双射），每放一块回目标观察位复检：
@@ -29,6 +30,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from embodied_agent.atomic_io import write_text_atomic
 from embodied_agent.calibration.board.observation import observe_board
 from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation, estimate_board_transform
 from embodied_agent.calibration.compensation.core import (
@@ -91,6 +93,8 @@ TRAY_POSITION_TOLERANCE_M = 0.015
 # 框角一致性守卫（issue #272）：会话内托盘物理不动，框角跳变超阈值即检测伪影，
 # 该样本 yaw 拒学（XY 照学），框角基准保持旧值不被污染
 FRAME_ANGLE_GUARD_DEG = 1.5
+# 板跟随用于亚毫米补偿时的最大拟合 RMS；点数满足但几何质量不足仍须停
+BOARD_FOLLOW_MAX_RMS_RESIDUAL_M = 0.005
 # 落槽前 yaw 一致性守卫（issue #656）：重测框角与板 yaw 通道（跟随累计转角 wrap90）
 # 折叠差超限 = 放置 yaw 与槽位实际朝向不符（首次跟随前的板动/yaw 通道关闭），
 # 显式失败不硬放——90° 折叠 + 正方形双解（180° 歧义）下不猜修正量；
@@ -220,6 +224,18 @@ class CompensationSession:
         """落点同写两处：同色排除集 + 全板观测的已放块清单。"""
         self.session_placed.append(point)
         self.session_placed_map[block_color] = tray_key
+
+    def record_placed_marker(self, block_color: str, tray_key: str, point: tuple[float, float]) -> None:
+        """登记成功复检后的已放块中心，作为托盘刚体运动的被动标记。
+
+        方块放置残差是该标记相对槽中心的固定偏置，不能丢回理论槽中心；
+        框角保持 ``None``，因为已放块只提供中心约束，不提供可靠的板角度观测。
+        """
+        self.anchor_slots[tray_key] = SlotObservation(x_m=point[0], y_m=point[1], frame_angle_deg=None)
+        self.tray_references[tray_key] = point
+        self.session_placed_map[block_color] = tray_key
+        if self.session_placed:
+            self.session_placed[-1] = point
 
     def clear_placements(self) -> None:
         """轮间人工摆回（issue #291）：场上无残留，两份已放置记录一并清空。"""
@@ -433,6 +449,7 @@ class PlaceBlockFlow:
                 executed_pose=executed_pose,
                 followed=guard.followed,
             )
+            session.record_placed_marker(block_color, tray_key, (actual.x, actual.y))
             sample = replace(
                 sample,
                 tray_angle_deg=tray.angle,
@@ -540,6 +557,20 @@ class PlaceBlockFlow:
                         )
                         fail_code = "tray_position_anomaly"
                         tray = None
+            if fail_code is None and tray is not None and tray.angle is not None:
+                # 框角守卫必须在抓放前裁决：轮间托盘真实移动应先重建板基准，
+                # 不能等本块放完后才把一个本可学习的样本判成几何污染。
+                previous_frame_angle = session.tray_frame_angles.get(tray_key)
+                if previous_frame_angle is not None:
+                    frame_jump_deg = abs(wrap_yaw_deviation_deg(tray.angle - previous_frame_angle))
+                    if frame_jump_deg > FRAME_ANGLE_GUARD_DEG:
+                        fail_reason = (
+                            f"{tray_color} 槽框角 {tray.angle:+.2f}° 相对会话基准 "
+                            f"{previous_frame_angle:+.2f}° 跳变 {frame_jump_deg:.2f}°，"
+                            "先尝试全板刚体重建"
+                        )
+                        fail_code = "frame_angle_jump"
+                        tray = None
             if fail_code is None:
                 break
             if follow_attempted or not await self._deps.try_session_board_follow(trigger=fail_code):
@@ -551,12 +582,16 @@ class PlaceBlockFlow:
                     fail_code=fail_code,
                 )
             follow_attempted = True
-            followed = True
+            # 这是抓放前的基准重建，不污染本块残差；只有放置周期内触发的
+            # 跟随才由 ``followed`` 传入学习闸，拒绝当前样本。循环下一次
+            # 会把新鲜槽角写入守卫基准，避免本块放置后重复命中旧角度。
         # 板位姿锚点建档（issue #273）：守卫通过后的槽位观测累积进 constellation。
         # 位置守卫触发路径（fail_code 已判，旧观测被丢弃过）：tray 是循环内的新鲜重测，
         # 必须采信——不可被经验侧 anchor（含旧板位传播值）覆盖（issue #656）
         if fail_code is not None or not followed:
             session.anchor_slots[tray_key] = SlotObservation(x_m=tray.x, y_m=tray.y, frame_angle_deg=tray.angle)
+        if tray.angle is not None:
+            session.tray_frame_angles[tray_key] = tray.angle
         # 落槽前 yaw 一致性守卫（issue #656）：板 yaw 通道（跟随累计转角 wrap90）已覆盖
         # 重测框角时直接落槽；覆盖不了 = 放置 yaw 与槽位实际朝向不符——显式失败不硬放
         # （90° 折叠 + 正方形双解下不猜修正量）。仅在板跟随已尝试后裁决——跟随尝试前
@@ -844,6 +879,7 @@ class PlacementCompensationService:
         motion_hub: MotionControlHub | None = None,
         mean_correction_reader: Callable[[], Any] | None = None,
         verticality_store=None,
+        tool_calibration_store=None,
         logger=None,
         measurement: CenteredMeasurement | None = None,
     ) -> None:
@@ -856,6 +892,7 @@ class PlacementCompensationService:
         self._is_task_busy = is_task_busy
         self._motion_hub = motion_hub
         self._verticality_store = verticality_store
+        self._tool_calibration_store = tool_calibration_store
         self._logger = logger
         # 归中双拍测量入口（issue #673，期 5）：None = 未接线旧行为边界（三处
         # 测量现状单拍）；接线后由其内部按开关与归中前提决定双拍/单拍
@@ -921,6 +958,10 @@ class PlacementCompensationService:
                 self._camera_model_store,
                 verticality_fingerprint=(
                     self._verticality_store.fingerprint() if self._verticality_store is not None else None
+                ),
+                # 杯尖偏心（issue #735 失效链第三键）：重测/置零/删除 → 指纹变 → 经验作废
+                cup_eccentricity_fingerprint=(
+                    self._tool_calibration_store.fingerprint() if self._tool_calibration_store is not None else None
                 ),
                 # 运行时畸变开关（issue #670 期 1）：False 时指纹取等效指纹——开关翻转 +
                 # 重启 → 指纹变 → 补偿经验按失效语义自动作废（诚实清零）
@@ -1021,6 +1062,14 @@ class PlacementCompensationService:
             self._log(
                 "compensation_board_follow",
                 f"触发 {trigger}，板位姿不可重建（检出 {len(observed)} 点）——特征不足或几何矛盾，该块停止",
+            )
+            return False
+        if transform.rms_residual_m > BOARD_FOLLOW_MAX_RMS_RESIDUAL_M:
+            self._log(
+                "compensation_board_follow",
+                f"触发 {trigger}，板位姿拟合质量不足（inlier {transform.inlier_count}，"
+                f"RMS {transform.rms_residual_m * 1000.0:.2f}mm，"
+                f"限 {BOARD_FOLLOW_MAX_RMS_RESIDUAL_M * 1000.0:.1f}mm）——该块停止",
             )
             return False
         # 先把会话锚点同步进经验（传播基准），再跟随——锚点更新语义（观测优先、遮挡
@@ -1185,13 +1234,16 @@ class PlacementCompensationService:
                 seed=seed,
             )
             self._last_report = None  # 跨会话页内留存：新会话开始才清上一份报告
-            self._motion = await self._motion_manager.start_task2()
             self._cancel_requested.clear()
             # 序列即数据（issue #781）：BoardBaselineStep 开局建档 + 每轮一个
             # RoundStep（id round_1..round_N，引擎唯一 id 约束）；自动步由本方法
             # 锁外驱动整轮（placement AutomaticStep 先例）
             self._runner = SequenceRunner(self._build_sequence(rounds))
+            # start 后半段（机器人任务建立 → 预检/指纹 → 会话目录与 marker 落盘）整体
+            # 受回滚段保护（issue #1033）：任一步 I/O 失败回 IDLE 并释放 hub，不残留
+            # 半启动会话（stage=RUNNING 且无驱动 = 无出口）
             try:
+                self._motion = await self._motion_manager.start_task2()
                 precheck = await self.precheck()
                 failed = [item for item in precheck if not item.get("ok")]
                 if failed:
@@ -1199,6 +1251,11 @@ class PlacementCompensationService:
                         "补偿会话预检未通过", status_code=409, reason=str(failed[0].get("reason") or "precheck_failed")
                     )
                 fingerprints = await asyncio.to_thread(self.layer_fingerprints)
+                session_dir = await asyncio.to_thread(self._store.new_session_dir)
+                self._session.session_dir = str(session_dir)
+                self._session.round_index = 1
+                self._session.session_fingerprints = fingerprints
+                await self._persist_marker()
             except BaseException:
                 self._session = CompensationSession()
                 self._runner = None
@@ -1206,11 +1263,6 @@ class PlacementCompensationService:
                 if self._motion_hub is not None:
                     self._motion_hub.deactivate("compensation")
                 raise
-            session_dir = await asyncio.to_thread(self._store.new_session_dir)
-            self._session.session_dir = str(session_dir)
-            self._session.round_index = 1
-            self._session.session_fingerprints = fingerprints
-            await self._persist_marker()
         # 锁外驱动序列至首轮完成：BoardBaselineStep（若存在，删步抽检下即不存在）→
         # 首轮（轮编排单点）；异常经 _abort 收尾（开局建档失败同样清理，不再残留半启动会话）
         self._round_finished.clear()
@@ -1236,7 +1288,14 @@ class PlacementCompensationService:
             self._session.clear_placements()  # 轮间人工摆回（issue #291）：场上无残留，排除集随轮清空
             self._session.stage = CompensationStage.RUNNING
             self._session.round_index += 1
-            await self._persist_marker()
+            try:
+                await self._persist_marker()
+            except BaseException:
+                # marker 写盘失败回滚到等待摆回态（issue #1033）：样本与会话数据完好，
+                # 可重试确认或取消，不残留无驱动的 RUNNING
+                self._session.stage = CompensationStage.WAITING_RESET
+                self._session.round_index -= 1
+                raise
         # 锁外驱动下一轮 RoundStep（轮编排单点：驱动 + 轮末统计 + 前进/等待；
         # 游标停在 round_N，引擎守卫校验 id）
         await self._drive_current_round()
@@ -1288,9 +1347,18 @@ class PlacementCompensationService:
             was_running = session.stage is CompensationStage.RUNNING
             self._cancel_requested.set()
         if was_running:
-            # start/confirm_reset 侧的检查点会抛取消错误并执行 _abort 收尾，这里只等不重复清理
+            # start/confirm_reset 侧的检查点会抛取消错误并执行 _abort 收尾，这里只等不重复清理；
+            # 等待后仍 RUNNING = 驱动链已终止但收尾未执行（收尾失败泄漏，issue #1033），
+            # 走同一收尾路径强制退出
             await self._round_finished.wait()
+            if self._session.stage is CompensationStage.RUNNING:
+                await self._cancel_cleanup()
             return self.session_view()
+        await self._cancel_cleanup()
+        return self.session_view()
+
+    async def _cancel_cleanup(self) -> None:
+        """取消收尾单点（issue #1033 提取）：释放持物 → 回观察位 → teardown。"""
         try:
             if self._session.held:
                 await self._robot.release()
@@ -1298,7 +1366,6 @@ class PlacementCompensationService:
                 await self._motion.return_home()
         finally:
             await self._teardown(error="已人工取消")
-        return self.session_view()
 
     async def resolve_recovery(self) -> dict[str, Any]:
         """后端重启后的恢复确认：人工已确认现场安全，释放占用。"""
@@ -1339,15 +1406,19 @@ class PlacementCompensationService:
         await self._teardown(error=str(exc))
 
     async def _teardown(self, *, error: str | None) -> None:
-        await asyncio.to_thread(self._persist_samples)
-        self._store.clear_session_marker()
-        if self._motion_hub is not None:
-            self._motion_hub.deactivate("compensation")
+        # 状态机出口（纯内存 + hub 释放）先行（issue #1033）：marker 清除与样本落盘的
+        # I/O 失败（盘满/权限）不得把会话留在 RUNNING 无出口；marker 先于样本清除——
+        # unlink 不受盘满影响，样本落盘最易失败放最后，失败在完成清理后自然上抛
+        # （样本此前每轮末已落盘，对齐 _abort「收尾失败不掩盖原错误」先例，不加兜底）
         self._session.stage = CompensationStage.IDLE
         self._session.held = False
         self._session.error = error
         self._runner = None
         self._motion = None
+        if self._motion_hub is not None:
+            self._motion_hub.deactivate("compensation")
+        self._store.clear_session_marker()
+        await asyncio.to_thread(self._persist_samples)
 
     def _build_sequence(self, rounds: int) -> tuple[CalibrationStep, ...]:
         """按 COMPENSATION_SEQUENCE 实例化本会话步骤：BoardBaselineStep 单例开局
@@ -1383,6 +1454,9 @@ class PlacementCompensationService:
         self._round_finished.clear()
         try:
             await self._drive_step(self._runner.current_id)
+            # 轮末收尾（统计/_finalize/WAITING_RESET marker）与轮内失败同走 _abort 收尾
+            # （issue #1033）：收尾链 I/O 失败不再绕过收尾把会话留在 RUNNING
+            await self._advance_or_wait()
         except Exception as exc:
             await self._abort(exc)
             if isinstance(exc, CompensationSessionError):
@@ -1390,7 +1464,6 @@ class PlacementCompensationService:
             raise CompensationSessionError(str(exc), status_code=500, reason="round_failed") from exc
         finally:
             self._round_finished.set()
-        await self._advance_or_wait()
 
     async def _advance_or_wait(self) -> None:
         """轮末前进裁决（issue #783）：末轮 _finalize，否则置 WAITING_RESET 并持久化 marker。"""
@@ -1425,7 +1498,10 @@ class PlacementCompensationService:
         report = render_session_report(session.samples, meta=meta)
         session_dir = Path(session.session_dir) if session.session_dir else None
         if session_dir is not None:
-            (session_dir / "report.txt").write_text(report, encoding="utf-8")
+            # 验收档案经 atomic_io 原子写（临时文件+fsync+原子替换，issue #1038）：
+            # 直写（truncate→写→close 无 fsync）断电窗口会留半截/空 report.txt；
+            # 同文件其余 I/O 全部 to_thread，此处阻塞写盘同样卸载到线程池
+            await asyncio.to_thread(write_text_atomic, session_dir / "report.txt", report)
         # 结构化报告留存（页内展示，issue #272）：与 report.txt 同源，dismiss 后不消失
         self._last_report = {
             "mode": session.mode,

@@ -1,35 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0
 """全局相机模型标定会话服务（issue #590；#649 收口为纯模型会话，槽底/台面拆到 plane/session）。
 
 序列引擎形态（issue #672 期 3 PR-A）：流程 = 显式动作序列 ``HOMOGRAPHY_SEQUENCE``
 （序列即数据），步骤对象实现统一四方法契约（``sequence.CalibrationStep`` 的
 prepare / confirm / skip / view，无 run）；anchor 锚定前置到 start 旁路
-（issue #734，ADR 0024——点开始即 GETPOSE 记录标定块世界坐标 F，不移动机器人）：
+（issue #734，ADR 0024——点开始即 GETPOSE 记录标定块世界坐标 F，不移动机器人；
+记录与 z 校验走 ``calibration/anchor.py`` 公共原语，issue #735）：
 
-1. tip（可选，issue #658，可跳过）：杯尖偏心双触测量——prepare 命令臂抬 50mm
-   余量转观察位 rz ±45° 的 ΔR 校正姿态后**自动下降回 start 记录的 anchor 接触
-   高度**（该 z 本就是接触 z），人工 confirm 记录；双触齐即解算杯尖水平偏心 w
-   （生产抓取就近对正后偏心随 rz 旋转，无 w 则抓取回退置零——缺省回退语义）；
-   skip 直接进归中定位；
-2. locate（必需，issue #734）：归中定位——抬臂回观察位，无模型走 3 点粗定位
+1. locate（必需，issue #734）：归中定位——抬臂回观察位，无模型走 3 点粗定位
    （观察位 + X/Y 各偏一步解像素雅可比）取代机械偏移盲猜，有模型直接一步归中；
    就位后拍照复检（色块中心距光心超图宽 2% 按当前帧再修正，最多 2 轮，不收敛
    显式报错）；步长未手填时按像素-per-mm + 照片分辨率自动反算铺满视野；收尾记
    sweep_base_pose + 可达性硬闸（#632 自 anchor 步迁入本步——步长敲定后才可判）；
-3. sweep（必需，多点步）：多档高度（标准 / +5cm / +10cm，可配）各扫一遍网格——
+2. sweep（必需，多点步）：多档高度（标准 / +5cm / +10cm，可配）各扫一遍网格——
    confirm 逐点推进（载荷 ``{"index": n}`` 可指定重扫），抬高档步长按档首实测
    比例放大（issue #773：光心工作高度不定，不信法兰距离比；自动步长会话抬高档
    角点实拍验证不出画），检测目标 = 标定块彩色顶面，点对合成沿用平移恒等式
    world = F + (P_base − P_i)；finish 标定求解的 reference_pose 与档位法兰 Z
    同样以 sweep_base_pose 为基准（issue #784——若以示教观察点 obs 求解，
    归中后 base ≠ obs 会使模型世界系整体平移 (base − obs)，抓放带恒定系统偏差）；
-4. review（必需）：复核——confirm 载荷带 ``{"index"}`` 为单点重扫、缺省即 finish
+3. review（必需）：复核——confirm 载荷带 ``{"index"}`` 为单点重扫、缺省即 finish
    求解模型（含畸变自标定，结构化 DLT + Nelder-Mead）→ 质量闸 → 直接发布相机模型
    （平面存档缺省，模块 2 plane/session 另行标定）。
 
 步骤间传递中间结果的唯一通道是会话状态对象（``CameraCalibrationSession``）上的
 显式字段（规范 §2.2 硬条款）；序列游标由 ``SequenceRunner`` 随会话持有（引擎不
-发明持久化——重启丢会话，维持 #590 既有语义）。旁路操作（start / cancel / jog /
+发明持久化——重启丢会话，维持 #590 既有语义）。旁路操作（start / cancel /
 exclude）不进序列，留在 ``HomographySweepService``（#672 裁决 4）。
+杯尖偏心双触（原序列第一步 tip，issue #658）已按领域归属拆出为独立工具标定
+会话（``calibration/tool/``，issue #735）——相机标定序列不再含工具标定步骤，
+会话内 jog 亦随 tip 步一并退役（#668 的 jog 语义由 tool 会话继承）。
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ try:
 except ImportError:
     cv2 = None  # type: ignore[assignment]
 
-from embodied_agent.calibration.homography.cup_eccentricity import CupEccentricityError, solve_cup_eccentricity
+from embodied_agent.calibration.anchor import AnchorRejectedError, record_anchor
 from embodied_agent.calibration.homography.errors import HomographySessionError, require_robot
 from embodied_agent.calibration.homography.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
 from embodied_agent.calibration.homography.locate import Locator
@@ -57,17 +57,15 @@ from embodied_agent.calibration.homography.reachability import (
     tier_step_m,
 )
 from embodied_agent.calibration.homography.scanner import SweepPointScanner
-from embodied_agent.calibration.jog import is_valid_jog_step_mm
 from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
-from embodied_agent.camera.model import GlobalCameraModel, SweepTier
+from embodied_agent.camera.model import MIN_POINTS_PER_TIER, GlobalCameraModel, SweepTier
 from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.vision.opencv.detection_service import DetectionService
-from robot_protocol.compensation_math import RigidCorrection, apply_correction
-from robot_protocol.pose import RobotPose, rpy_to_quaternion
+from robot_protocol.pose import RobotPose
 
-# 每档最少确认点数（结构化 DLT 需要跨档共享约束；与模型的下限一致）
-_MIN_POINTS_PER_TIER = 6
+# 每档最少确认点数：工程鲁棒性阈值，唯一声明在 camera/model.MIN_POINTS_PER_TIER
+# （与 calibrate 入口校验共用单点；issue #1042 起 start 会话闸同源引用）
 # finish 质量闸阈值（px）：在参考宽度下标定，按实际图宽等比换算（issue #644——
 # #641 分辨率 1280→3072 后同一物理误差像素数 ×2.4，旧绝对阈值误拦合格数据）。
 # #639 复审裁决：阈值大幅放宽到名义保留——跨档一致性指标对量化噪声敏感
@@ -82,15 +80,6 @@ GATE_REFERENCE_WIDTH_PX = 1280
 # 属噪声拟合，外推致远槽 1~3mm 径向系统偏差。旧「效应 ~0.5px」口径（仅估径向项、
 # 漏切向 p1/p2）已废弃。
 DISTORTION_IDENTIFIABILITY_MARGIN = 1.0
-
-# 杯尖偏心双触（issue #658）：两触摸姿态相对观察位 rz 各偏 45°（相对彼此 90°）——
-# 现场物理约束：从观察位直接转 90° 会撞相机/机械臂
-TIP_TOUCH_YAW_OFFSET_RAD = math.pi / 4.0
-# 双触就位高度：anchor 块顶上方的安全余量（人工 z 向点动接触的行程）
-TIP_TOUCH_CLEARANCE_M = 0.05
-# 触摸确认的 z 窗口：与 anchor 块顶接触高度的容许差（宽松挡「没降下去」，严丝合缝
-# 由 solve 的双触 z 一致性守卫兜底）
-TIP_TOUCH_Z_WINDOW_M = 0.008
 
 # 扫点覆盖度警告比例（issue #670 期 2）：入账户对像素到主点最大半径低于
 # 该比例 × 图宽 → 远场单应/畸变外推无约束，警告引导铺满视野（只警告不阻断，
@@ -159,7 +148,7 @@ class CameraCalibrationSession:
     """一次多高度标定会话的全量状态（序列步骤间显式传递的唯一通道，规范 §2.2）。
 
     步骤推进状态由 SequenceRunner 游标派生（view 的 ``phase`` 由服务注入，
-    取值 = 当前步骤 id：tip / locate / sweep / review，序列完成为 done）。
+    取值 = 当前步骤 id：locate / sweep / review，序列完成为 done）。
     anchor 由 start 旁路前置记录（issue #734）：点开始即 GETPOSE 落 F。
     """
 
@@ -175,8 +164,6 @@ class CameraCalibrationSession:
     point_index: int = 0  # 档内游标：下一个待扫点序号
     records: list[list[SweepRecord]] = field(default_factory=list)
     model: GlobalCameraModel | None = None
-    tip_touches: dict[str, RobotPose] = field(default_factory=dict)  # "pos"/"neg" → 触摸法兰位姿
-    tip_eccentricity_xy: tuple[float, float] | None = None  # 双触解算的杯尖水平偏心 w（米）
     # locate 步子状态（issue #734）：子阶段游标 / 粗定位样本 / 雅可比 / 复检轮数
     locate_stage: str = "obs"
     locate_samples: list[dict] = field(default_factory=list)
@@ -270,10 +257,6 @@ class CameraCalibrationSession:
             "total_points": self.total_points,
             "records": [r.to_dict() for tier_records in self.records for r in tier_records],
             "model_solved": self.model is not None,
-            "tip_touches": sorted(self.tip_touches.keys()),
-            "tip_eccentricity_xy": (
-                None if self.tip_eccentricity_xy is None else [round(v * 1000.0, 3) for v in self.tip_eccentricity_xy]
-            ),
             "locate_stage": self.locate_stage,
             "locate_rounds": self.locate_rounds,
             "steps_auto": self.steps_auto,
@@ -300,7 +283,6 @@ class HomographyStepDeps:
     motion: Any  # HomographyMotion（本会话扫点/就位移动）
     scanner: "SweepPointScanner"  # 单点扫描协作者（sweep 游标推进与 review 重扫共用）
     locator: Any  # locate.Locator（issue #734 归中定位协作者：粗定位/归中复检/步长反算）
-    verticality_correction_provider: Callable[[], RigidCorrection | None] | None
     log: Callable[[str, str], None]  # (action, message) 日志回调
 
 
@@ -335,137 +317,6 @@ class LocateCenterStep(HomographyStep):
             "skippable": self.skippable,
             "locate_stage": session.locate_stage,
             "locate_rounds": session.locate_rounds,
-        }
-
-
-class CupTipDualTouchStep(HomographyStep):
-    """杯尖偏心双触（可选，issue #658）：prepare 就位（side=pos/neg），confirm 记录触摸。
-
-    prepare 命令臂抬 50mm 余量转 rz ±45° 的 ΔR 校正姿态后自动下降回 start 记录的
-    anchor 接触高度（issue #734：该 z 本就是接触 z，不再要求人工 z 向点动；未贴合
-    可点动修正后再 confirm）；就位姿态与生产抓取同姿态族，解出的偏心才能直接进抓取
-    回退。双触齐即解算 w（done=True 自动推进）；守卫拒收则清空重触（本步不完成）。
-    skip = 完成或跳过双触进归中定位——未测量时下游以「偏心置零」缺省语义继续
-    （规范 §2.2 硬条款 2 的可选步缺省回退）。
-    """
-
-    id = "tip"
-    label = "杯尖双触"
-    skippable = True
-
-    @staticmethod
-    def _side(payload: dict | None) -> str:
-        side = (payload or {}).get("side")
-        if side not in ("pos", "neg"):
-            raise HomographySessionError("side 必须为 pos（+45°）或 neg（−45°）")
-        return side
-
-    async def prepare(self, session: CameraCalibrationSession, payload: dict | None = None) -> dict:
-        deps = self._deps
-        side = self._side(payload)
-        require_robot(deps.robot)
-        obs = deps.waypoints.get(session.waypoint)
-        sign = 1.0 if side == "pos" else -1.0
-        yaw = obs.rz + sign * TIP_TOUCH_YAW_OFFSET_RAD
-        qw, qx, qy, qz = rpy_to_quaternion(obs.rx, obs.ry, yaw)
-        pose = RobotPose(
-            x=session.anchor["x"],
-            y=session.anchor["y"],
-            z=session.anchor["z"] + TIP_TOUCH_CLEARANCE_M,
-            qw=qw,
-            qx=qx,
-            qy=qy,
-            qz=qz,
-        )
-        correction = (
-            deps.verticality_correction_provider() if deps.verticality_correction_provider is not None else None
-        )
-        if correction is not None:
-            pose = apply_correction(pose, correction)
-        await deps.motion.move_sweep(pose)
-        # 自动下降回 start 记录的 anchor 接触高度（issue #734：该 z 本就是接触 z，
-        # 不再要求人工 z 向点动）；先抬 50mm 余量旋转再直降，避免带着旋转蹭块
-        await deps.motion.move_sweep(replace(pose, z=session.anchor["z"]))
-        deps.log(
-            "camera_model_tip_prepare",
-            f"杯尖双触就位（{'+45°' if side == 'pos' else '−45°'}）：已自动下降到 anchor 接触高度 "
-            f"{session.anchor['z'] * 1000:.1f}mm，请确认触摸（未贴合可 z 向点动修正后确认）",
-        )
-        return {"ok": True, "step": self.id, "side": side}
-
-    async def confirm(self, session: CameraCalibrationSession, payload: dict | None = None) -> dict:
-        deps = self._deps
-        side = self._side(payload)
-        robot = require_robot(deps.robot)
-        pose = await robot.get_pose()
-        anchor_z = session.anchor["z"]
-        if abs(pose.z - anchor_z) > TIP_TOUCH_Z_WINDOW_M:
-            raise HomographySessionError(
-                f"未触到标定块顶面：当前 z={pose.z * 1000:.1f}mm 与 anchor 接触高度 "
-                f"{anchor_z * 1000:.1f}mm 差 {abs(pose.z - anchor_z) * 1000:.1f}mm"
-                f"（限 ±{TIP_TOUCH_Z_WINDOW_M * 1000:.0f}mm）——请 z 向点动到接触后再确认"
-            )
-        session.tip_touches[side] = pose
-        deps.log(
-            "camera_model_tip_touch",
-            f"杯尖触摸记录（{'+45°' if side == 'pos' else '−45°'}）: "
-            f"法兰=({pose.x * 1000:.1f},{pose.y * 1000:.1f},{pose.z * 1000:.1f})mm",
-        )
-        done = set(session.tip_touches) == {"pos", "neg"}
-        if done:
-            try:
-                w = solve_cup_eccentricity(session.tip_touches["pos"], session.tip_touches["neg"])
-            except CupEccentricityError as exc:
-                session.tip_touches = {}
-                deps.log("camera_model_tip_rejected", f"杯尖偏心解算拒收：{exc}")
-                raise HomographySessionError(f"杯尖偏心解算拒收：{exc}——两次触摸已清空，请重新双触") from exc
-            session.tip_eccentricity_xy = w
-            deps.log(
-                "camera_model_tip_solved",
-                f"杯尖水平偏心解算: w=({w[0] * 1000:+.2f},{w[1] * 1000:+.2f})mm，"
-                f"|w|={math.hypot(*w) * 1000:.2f}mm（随模型发布，进内容指纹）",
-            )
-        return {
-            "ok": True,
-            "done": done,
-            "step": self.id,
-            "side": side,
-            "tip_touches": sorted(session.tip_touches.keys()),
-            "tip_eccentricity_xy": (
-                None
-                if session.tip_eccentricity_xy is None
-                else [round(v * 1000.0, 3) for v in session.tip_eccentricity_xy]
-            ),
-        }
-
-    async def skip(self, session: CameraCalibrationSession) -> dict:
-        """完成或跳过双触（可选步）：未测量时下游以偏心置零的缺省语义继续。"""
-        if session.tip_eccentricity_xy is None:
-            self._deps.log(
-                "camera_model_tip_skipped",
-                "未测量杯尖偏心：抓取回退置零（吸盘明显偏心时抓取会带旋转性偏移，建议完成双触测量）",
-            )
-        return {
-            "ok": True,
-            "skipped": True,
-            "step": self.id,
-            "tip_eccentricity_xy": (
-                None
-                if session.tip_eccentricity_xy is None
-                else [round(v * 1000.0, 3) for v in session.tip_eccentricity_xy]
-            ),
-        }
-
-    def view(self, session: CameraCalibrationSession) -> dict:
-        return {
-            "jog_allowed": True,
-            "skippable": self.skippable,
-            "tip_touches": sorted(session.tip_touches.keys()),
-            "tip_eccentricity_xy": (
-                None
-                if session.tip_eccentricity_xy is None
-                else [round(v * 1000.0, 3) for v in session.tip_eccentricity_xy]
-            ),
         }
 
 
@@ -627,19 +478,11 @@ class ReviewFinishStep(HomographyStep):
             )
             warnings.append(coverage_warning)
             deps.log("camera_model_coverage_warn", coverage_warning)
-        stored = await asyncio.to_thread(
-            deps.store.publish, model, plane_archives=None, cup_eccentricity_xy=session.tip_eccentricity_xy
-        )
+        stored = await asyncio.to_thread(deps.store.publish, model, plane_archives=None)
         deps.log(
             "camera_model_finish",
             f"模型求解完成并发布: {confirmed_count} 点，重投影 {model.quality.reprojection_error_px:.3f}px，"
-            f"畸变 {np.round(model.distortion, 5).tolist()}，杯尖偏心 "
-            + (
-                f"({session.tip_eccentricity_xy[0] * 1000:+.2f},{session.tip_eccentricity_xy[1] * 1000:+.2f})mm"
-                if session.tip_eccentricity_xy is not None
-                else "未测量"
-            )
-            + "（平面存档缺省，待平面标定模块写入）",
+            f"畸变 {np.round(model.distortion, 5).tolist()}（平面存档缺省，待平面标定模块写入）",
         )
         for warning in warnings:
             deps.log("camera_model_finish_warn", warning)
@@ -665,8 +508,8 @@ class ReviewFinishStep(HomographyStep):
             pairs = [
                 (tuple(record.pixel_xy), tuple(record.world_xy)) for record in records if record.status == "confirmed"
             ]
-            if len(pairs) < _MIN_POINTS_PER_TIER:
-                raise HomographySessionError(f"第 {tier_index + 1} 档确认点不足（{len(pairs)}/{_MIN_POINTS_PER_TIER}）")
+            if len(pairs) < MIN_POINTS_PER_TIER:
+                raise HomographySessionError(f"第 {tier_index + 1} 档确认点不足（{len(pairs)}/{MIN_POINTS_PER_TIER}）")
             tiers.append(SweepTier(flange_z=base_z + session.raises_m[tier_index], point_pairs=tuple(pairs)))
         return tiers
 
@@ -684,10 +527,10 @@ class ReviewFinishStep(HomographyStep):
 
 
 # 序列即数据（issue #672 期 3）：homography 流程的唯一声明——删/换一步只改本元组，
-# 其余步骤零改动（「删除归中」式抽检锚点：去掉 CupTipDualTouchStep 后其余照常）。
-# issue #734：anchor 前置为 start 旁路动作（不再占序列步），新增 locate 归中定位步。
+# 其余步骤零改动。issue #734：anchor 前置为 start 旁路动作（不占序列步），新增
+# locate 归中定位步；issue #735：杯尖双触（tip）按领域归属拆出到 calibration/tool/
+# 独立工具标定会话，相机标定序列回归纯相机域三步。
 HOMOGRAPHY_SEQUENCE: tuple[type[HomographyStep], ...] = (
-    CupTipDualTouchStep,
     LocateCenterStep,
     SweepStep,
     ReviewFinishStep,
@@ -700,7 +543,7 @@ class HomographySweepService:
     会话状态（含 ``SequenceRunner`` 游标）由本服务对象持有：start 建会话并按
     ``HOMOGRAPHY_SEQUENCE`` 实例化步骤；序列推进经 ``prepare_step`` / ``confirm_step``
     / ``skip_step``（旧 anchor/tip_*/sweep/finish 相位端点已删，#672 裁决 2 无兼容期）。
-    旁路操作（start/cancel/status/jog/exclude）不进序列，留在本服务（裁决 4）。
+    旁路操作（start/cancel/status/exclude）不进序列，留在本服务（裁决 4）。
     ``phase`` 字段语义由游标派生（= 当前步骤 id，序列完成为 done），保持返回 dict
     中前端所需字段语义连续。
 
@@ -722,7 +565,6 @@ class HomographySweepService:
         motion=None,
         logger=None,
         camera_model_store: CameraModelStore,
-        verticality_correction_provider: Callable[[], RigidCorrection | None] | None = None,
     ):
         self._robot = robot
         self._waypoints = waypoints
@@ -731,12 +573,8 @@ class HomographySweepService:
         self._config = config
         self._motion_manager = motion
         self._motion = None  # HomographyMotion：扫点移动
-        self._jog_motion = None  # PlacementMotion：会话内平移点动（issue #668）
         self._logger = logger
         self._store = camera_model_store
-        # 垂直度校正提供者（issue #658）：双触就位姿态须与生产抓取同族（ΔR 右乘），
-        # 解出的杯尖偏心才能直接进抓取回退；未注入/未标定按单位校正（与无 ΔR 生产一致）
-        self._verticality_correction_provider = verticality_correction_provider
         self._session: CameraCalibrationSession | None = None
         self._runner: SequenceRunner | None = None
         self._operation_lock = asyncio.Lock()
@@ -792,7 +630,6 @@ class HomographySweepService:
                 log=self._log,
                 session_error=HomographySessionError,
             ),
-            verticality_correction_provider=self._verticality_correction_provider,
             log=self._log,
         )
         return tuple(step_cls(deps) for step_cls in HOMOGRAPHY_SEQUENCE)
@@ -820,7 +657,6 @@ class HomographySweepService:
         self._session = None
         self._runner = None
         self._motion = None
-        self._jog_motion = None
 
     # ─── 会话 ───
 
@@ -885,19 +721,39 @@ class HomographySweepService:
             shape = resolve_shape(shape_name)
         except LookupError as exc:
             raise HomographySessionError(str(exc)) from exc
+        # 每档点数闸（issue #1042）：全局相机模型标定每档需 ≥MIN_POINTS_PER_TIER 点
+        # （工程鲁棒性阈值——4 点/档即唯一可解，但 4/5 点对噪声敏感，6 点是噪声均化 +
+        # 畸变可辨识 + 一致性冗余所需的保守点数，非求解数学下限），低点数形状
+        # （cross5=5 / grid2x2=4）records 上限封死、整场扫完也无法可靠 finish
+        # （会话不可挽救，只能 cancel 重开）——闸前移到 start 在 0 成本报错引导换形状。
+        # 每档 ≥6 是「本求解流程的属性」而非「形状的属性」：形状注册表与 plane 网格
+        # 扫点流程共用（只扫点不解算），低点数形状在 plane 流程仍合法，故不删形状、
+        # 不把阈值写进注册表。
+        if shape.total_points < MIN_POINTS_PER_TIER:
+            raise HomographySessionError(
+                f"形状 {shape.name} 每档 {shape.total_points} 点，低于全局相机模型标定的"
+                f"工程鲁棒性阈值（每档 {MIN_POINTS_PER_TIER} 点），扫完也难以保证可靠的"
+                f"求解质量——请改选每档不少于 {MIN_POINTS_PER_TIER} 点的网格"
+                f"（如 2×3 / 3×2 起步、九点、十六点）"
+            )
+        # 对角点闸（issue #1295）：全局相机模型标定的角点实拍验证（scanner.
+        # _fit_steps_to_frame）依赖对角点取各轴最坏位移；无对角点形状若通过点数闸
+        # 静默进入验证会零次执行直接放行——兜底网漏洞。与点数闸同语义：「本求解
+        # 流程的属性」而非「形状的属性」，不写进注册表。正常顺序下 cross5 先被
+        # 点数闸拦截，本闸只为未来「≥6 点无对角点」形状服务。
+        if not shape.has_diagonal_corners():
+            raise HomographySessionError(
+                f"形状 {shape.name} 无对角点，全局相机模型标定的角点实拍验证依赖对角点"
+                "取各轴最坏位移——请改选矩形网格形状（如九点、十六点）；"
+                "确需无对角点形状请先扩展角点选取契约（issue #1295）"
+            )
         raises = self._tier_raises()
         robot = require_robot(self._robot)
-        pose = await robot.get_pose()
-        min_drop = self._config.anchor_min_drop_m
-        if obs.z - pose.z < min_drop:
-            self._log(
-                "camera_model_anchor_rejected",
-                f"anchor 拒绝: 当前 z={pose.z * 1000:.0f}mm 未比观察位 z={obs.z * 1000:.0f}mm 低 {min_drop * 1000:.0f}mm 以上",
-            )
-            raise HomographySessionError(
-                f"臂还在观察位附近（当前 z={pose.z * 1000:.0f}mm，观察位 z={obs.z * 1000:.0f}mm）。"
-                f"请先用示教器把吸盘贴到标定块顶面中心（z 至少比观察位低 {min_drop * 1000:.0f}mm），再点开始"
-            )
+        try:
+            anchor = await record_anchor(robot, obs, min_drop_m=self._config.anchor_min_drop_m)
+        except AnchorRejectedError as exc:
+            self._log("camera_model_anchor_rejected", f"anchor 拒绝: {exc}")
+            raise HomographySessionError(str(exc)) from exc
         self._session = CameraCalibrationSession(
             waypoint=waypoint,
             color=color,
@@ -905,16 +761,13 @@ class HomographySweepService:
             raises_m=raises,
             shape=shape,
             grid_step_y_mm=grid_step_y_mm,
-            anchor={"x": pose.x, "y": pose.y, "z": pose.z},
+            anchor=anchor,
         )
         if self._motion_manager is None:
             self._session = None
             raise HomographySessionError("运动管理器未注入", status_code=503)
         try:
             self._motion = await self._motion_manager.start_homography()
-            # 会话内平移点动（issue #668）走 PlacementMotion.jog_translation（HomographyMotion
-            # 只有扫点移动；照 plane_service.jog 同路径），start 时一并建立，cancel/finish 释放
-            self._jog_motion = await self._motion_manager.start_placement()
         except Exception as exc:
             # 运动建立失败须对称清理（issue #758）：会话已置上，不清则悬挂——
             # 后续 start 恒 409、hub liveness 恒判活跃，只能 force 强开解锁
@@ -928,12 +781,12 @@ class HomographySweepService:
         )
         self._log(
             "camera_model_anchor",
-            f"anchor 记录（start 前置，issue #734）: 标定块世界=({pose.x * 1000:.1f},{pose.y * 1000:.1f})mm，"
-            f"块顶接触高度={pose.z:.4f}m（未移动机器人）",
+            f"anchor 记录（start 前置，issue #734）: 标定块世界=({anchor['x'] * 1000:.1f},{anchor['y'] * 1000:.1f})mm，"
+            f"块顶接触高度={anchor['z']:.4f}m（未移动机器人）",
         )
         return {
             "ok": True,
-            "phase": "tip",
+            "phase": self._current_step_id(),
             "waypoint": waypoint,
             "anchor": self._session.anchor,
             "raises_m": list(raises),
@@ -944,9 +797,13 @@ class HomographySweepService:
     # ─── 序列驱动（issue #672 期 3：通用步骤端点的服务面）───
 
     async def prepare_step(self, step_id: str, payload: dict | None = None) -> dict:
-        """当前步骤就位（如 tip 双触的 side 就位）；不推进游标。"""
-        session = self._require_session()
+        """当前步骤就位（如 tip 双触的 side 就位）；不推进游标。
+
+        会话守卫在锁内（issue #1053）：与 cancel 的 teardown 同临界区——锁外旧
+        会话引用会在并发取消后对 None runner 解引用，AttributeError 逃过业务错误口径。
+        """
         async with self._operation_lock:
+            session = self._require_session()
             try:
                 result = await self._runner.prepare_step(session, step_id, payload)
             except SequenceError as exc:
@@ -955,9 +812,12 @@ class HomographySweepService:
             return result
 
     async def confirm_step(self, step_id: str, payload: dict | None = None) -> dict:
-        """确认推进（多点步逐次推进）；序列完成（finish 发布）时清会话。"""
-        session = self._require_session()
+        """确认推进（多点步逐次推进）；序列完成（finish 发布）时清会话。
+
+        会话守卫在锁内（issue #1053），理由同 ``prepare_step``。
+        """
         async with self._operation_lock:
+            session = self._require_session()
             try:
                 result = await self._runner.confirm_step(session, step_id, payload)
             except SequenceError as exc:
@@ -968,9 +828,12 @@ class HomographySweepService:
             return result
 
     async def skip_step(self, step_id: str) -> dict:
-        """跳过当前可选步骤（必需步骤拒绝）；推进游标。"""
-        session = self._require_session()
+        """跳过当前可选步骤（必需步骤拒绝）；推进游标。
+
+        会话守卫在锁内（issue #1053），理由同 ``prepare_step``。
+        """
         async with self._operation_lock:
+            session = self._require_session()
             try:
                 result = await self._runner.skip_step(session, step_id)
             except SequenceError as exc:
@@ -981,50 +844,6 @@ class HomographySweepService:
             return result
 
     # ─── 旁路操作（#672 裁决 4：不进序列）───
-
-    async def jog(self, *, axis: str, direction: int, translation_step_mm: float) -> dict:
-        """会话内平移点动（issue #668）：仅 tip 步骤放行（issue #734：anchor 已前置到
-        start 记录，不再有点动对准相位；locate 期间点动会破坏粗定位样本的位姿-像素
-        对应）。
-
-        sweep/review 步骤的网格点位由基准位姿推算，手动移位会破坏点对恒等式
-        （world = F + (P_obs − P_i)）——拒绝并明确提示「扫点期间禁止点动」；
-        z 向下降即满足 tip 双触的触摸就位修正（#658）。
-        运动走 PlacementMotion.jog_translation（与会话 `_motion`（HomographyMotion
-        扫点移动）分离，照 plane_service.jog 同路径）；仅平移（axis x/y/z），
-        步长须在步长表首尾闭区间内（issue #667 期 4b 统一面板滑块自由值可过，
-        超上限拒绝）；返回当前位姿供前端回显。
-        """
-        async with self._operation_lock:
-            self._require_session()
-            if self._current_step_id() != "tip":
-                raise HomographySessionError(
-                    "当前步骤禁止点动：仅杯尖双触（tip）阶段可点动修正；"
-                    "locate/sweep/review 相位点位由服务推算，手动移位会破坏样本对应"
-                )
-            if direction not in (-1, 1):
-                raise HomographySessionError("direction 必须为 -1 或 1")
-            if axis not in ("x", "y", "z"):
-                raise HomographySessionError("axis 必须为 x/y/z（会话内点动仅平移）")
-            if not is_valid_jog_step_mm(translation_step_mm):
-                raise HomographySessionError("无效的平移步长")
-            if self._jog_motion is None:
-                raise HomographySessionError("运动会话未建立", status_code=409)
-            robot = require_robot(self._robot)
-            step_m = direction * translation_step_mm / 1000.0
-            deltas = {"x": 0.0, "y": 0.0, "z": 0.0}
-            deltas[axis] = step_m
-            await self._jog_motion.jog_translation(deltas["x"], deltas["y"], deltas["z"])
-            pose = await robot.get_pose()  # 当前位姿（GETPOSE）供前端回显
-            self._log(
-                "camera_model_jog",
-                f"会话内点动 {axis} {direction:+d} × {translation_step_mm:.1f}mm（phase={self._current_step_id()}）",
-            )
-            return {
-                "ok": True,
-                "phase": self._current_step_id() or "done",
-                "pose": {"x": pose.x, "y": pose.y, "z": pose.z},
-            }
 
     def exclude(self, index: int) -> dict:
         """复核环节剔除误识别点（旁路，review 步骤可用）：置 skipped + excluded 标记。"""
@@ -1055,7 +874,6 @@ class HomographySweepService:
 
 __all__ = [
     "CameraCalibrationSession",
-    "CupTipDualTouchStep",
     "HOMOGRAPHY_SEQUENCE",
     "HomographySessionError",
     "HomographyStep",

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """托盘区检测回归：用 pack4 真机照片 + 配套颜色档案，校验每色检出数在预期区间。
 
 数据源：tests/embodied_agent/data/pack4_task2/（PR #185 建立的权威基准集）。

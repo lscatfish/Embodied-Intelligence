@@ -42,6 +42,6 @@ PC 侧本就存在完整的命名点位机制：`WaypointManager` 持久化 `dat
 
 **代价与遗留：**
 
-- `home` 默认 pose 是占位值（`y=-0.2, z=0.15, qw=1.0, x=0`），未示教时 `waypoint_readiness` 因四元数合法（qw=1.0）仍放行--操作员须现场示教原点才安全。是否未来加"home 必须显式示教"的 precheck 留待后续。
+- `home` 默认 pose 已改为全零占位（issue #1027）：未示教时 `pose_is_taught` 正确判 False，`goto_waypoint` 未示教守卫（抛「点位 home 未示教」）保证不把占位坐标直发机械臂——「home 必须显式示教」的 precheck 已落地（原「留待后续」项于 2026-09-02 关闭）。存量已示教现场配置零迁移；仅在文件缺失重建时生效。
 - Lua `HOME` 分支与冒烟服务的 HOME 处理原保留为未用代码（红线/tools 独立，不动），issue #238 已改为**两侧同步移除**：协议死命令清删，等价性由"Lua 与冒烟同步"保持，不违背 ADR 0001。Lua 变更需现场重新烧录脚本。
 - `RobotClient.go_home()` 移除后，客户端层无 `go_home` 残留；服务层 `go_home` 成为复位唯一入口。

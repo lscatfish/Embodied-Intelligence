@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """日志查看器后端测试：归一化、历史读取、文件 tail、EAI_BOX ingest 解析。"""
 
 from __future__ import annotations
@@ -135,6 +136,19 @@ def test_read_tail_returns_last_n(tmp_path):
     assert "19" in entries[-1]["message"]
 
 
+def test_read_tail_n_zero_returns_empty(tmp_path):
+    """tail=0 语义为 0 条：不得因 lines[-0:] == lines[0:] 反转成返回整块行（issue #1068）。
+
+    大文件（>8192B 触发分块反读）与整文件都在 8192B 内的小文件两种形态都断言为空。
+    """
+    big = "\n".join(_agent_line(i) for i in range(200)) + "\n"  # 每行 ~200B -> >8192B
+    assert len(big.encode("utf-8")) > 8192
+    _write(tmp_path / "big.log", big.splitlines())
+    assert read_tail(str(tmp_path), "agent", file="big.log", n=0) == []
+    _write(tmp_path / "small.log", [_agent_line(i) for i in range(3)])
+    assert read_tail(str(tmp_path), "agent", file="small.log", n=0) == []
+
+
 def test_read_before_time_cursor(tmp_path):
     name = "20260724_100000.log"
     _write(tmp_path / name, [_agent_line(i) for i in range(10)])
@@ -143,6 +157,20 @@ def test_read_before_time_cursor(tmp_path):
     assert len(entries) == 3
     assert "4" in entries[-1]["message"]
     assert entries[0]["message"].endswith("2")
+
+
+def test_read_before_limit_zero_returns_empty(tmp_path):
+    """limit=0 语义为 0 条：显式短路，与 _tail_lines 的 n<=0 口径一致（issue #1296）。"""
+    name = "20260724_100000.log"
+    _write(tmp_path / name, [_agent_line(i) for i in range(10)])
+    assert read_before(str(tmp_path), "agent", name, "2026-07-24T10:00:05.000", limit=0) == []
+
+
+def test_read_before_negative_limit_returns_empty(tmp_path):
+    """负 limit 语义为 0 条：不得经 deque(maxlen=-1) 抛 ValueError（issue #1296）。"""
+    name = "20260724_100000.log"
+    _write(tmp_path / name, [_agent_line(i) for i in range(10)])
+    assert read_before(str(tmp_path), "agent", name, "2026-07-24T10:00:05.000", limit=-1) == []
 
 
 def test_read_tail_path_traversal_blocked(tmp_path):

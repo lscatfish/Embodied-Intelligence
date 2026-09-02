@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """EAI_BOX audio bridge: forwards mic audio to PC and plays PC audio via aplay."""
 
 from __future__ import annotations
@@ -316,7 +317,8 @@ class EaiAudioBridge:
                 logger.info("Playback started")
             elif ctrl.type == "playback_end":
                 self._playing = False
-                proc = self.player.finish()
+                # 写 WAV + Popen 启动移出事件循环（issue #1056）：finish 保持同步签名，返回 Popen 语义不变
+                proc = await asyncio.to_thread(self.player.finish)
                 logger.info(f"Playback ended (received {self._pcm_received}B)")
                 if proc is not None:
                     asyncio.create_task(self._notify_playback_done(ws, proc, current_seq))

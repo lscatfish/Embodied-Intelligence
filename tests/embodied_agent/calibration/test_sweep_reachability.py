@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """homography/reachability 纯函数直测（issue #632）。
 
 红灯场景是 2026-08-21 现场事故的逐位复刻：target_area_obs 观察位 + anchor

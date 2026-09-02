@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """单点扫描协作者（issue #841：SweepPointScanner 自 sweep.py 拆出独立成件）。
 
 SweepStep 游标推进与 ReviewFinishStep 复核重扫共用的单点扫描实现；连同其私有的
@@ -25,6 +26,7 @@ from embodied_agent.calibration.homography.locate import (
     block_half_extents_px,
     solve_pixel_jacobian,
 )
+from embodied_agent.calibration.homography.reachability import tier_step_m
 
 if TYPE_CHECKING:
     from embodied_agent.calibration.homography.sweep import CameraCalibrationSession
@@ -78,12 +80,15 @@ class SweepPointScanner:
         # 扫点基准 = locate 归中观察位（issue #734；序列守卫保证 sweep 及之后
         # 必已 locate 完成——sweep_base_pose 必设，缺省即内部不变量破坏）
         base = session.sweep_base_pose
-        session.tier_index = tier_index
         tier_z = base.z + session.raises_m[tier_index]
         scale = float(getattr(self._config, "camera_tier_step_scale", 0.0))
         if scale > 1e-9:
-            # 固定倍率覆盖（US23 物理常数进配置）：旧语义零变化，不做档首实测
-            step_x_m, step_y_m = session.tier_step_xy(base.z, scale=scale)
+            # 固定倍率覆盖（US23 物理常数进配置）：旧语义零变化，不做档首实测。
+            # 目标档显式传参取步长，不借道会话游标（重扫不动游标契约，issue #1041）
+            base_x_mm, base_y_mm = session.base_step_xy_mm
+            anchor_z = session.anchor["z"]
+            step_x_m = tier_step_m(base_x_mm, base.z, anchor_z, session.raises_m, tier_index, scale=scale)
+            step_y_m = tier_step_m(base_y_mm, base.z, anchor_z, session.raises_m, tier_index, scale=scale)
         else:
             # 每档步长裁决（issue #773）：档首实测/角点验证，结果缓存于会话
             step_x_m, step_y_m = await self._resolve_tier_steps(session, tier_index, base)
@@ -273,14 +278,14 @@ class SweepPointScanner:
         （FRAME_MARGIN_RATIO × 图宽，与 locate 余量口径一致）须在画内；出画/掉检
         → 双轴等比收缩 ×_FIT_SHRINK 重验，至多 _FIT_MAX_SHRINK_ROUNDS 轮仍出画
         显式报错（不静默放行）。块被画面裁切时可见轮廓 bbox 必贴画面边缘、余量
-        检查必失败，故部分出画也能可靠识别。"""
+        检查必失败，故部分出画也能可靠识别。形状须有对角点（start 闸拦截，
+        issue #1295）。"""
         tier_z = base.z + session.raises_m[tier_index]
-        max_index_x, max_index_y = session.shape.max_indices()
-        unit_offsets = session.shape.offsets(1.0, 1.0)
-        corners = [(dx, dy) for dx, dy in unit_offsets if abs(dx) == max_index_x and abs(dy) == max_index_y]
+        corners = session.shape.diagonal_corners()
         if not corners:
-            # cross5 等无对角点形状：退到单轴极值点并集（边中点），仍覆盖各轴最坏位移
-            corners = [(dx, dy) for dx, dy in unit_offsets if abs(dx) == max_index_x or abs(dy) == max_index_y]
+            # 契约防线（issue #1295）：无对角点形状已由 sweep.start 闸拦截（公开接口
+            # 不可达）；此防御把「形状须有对角点」固化为显式报错而非静默跳过验证。
+            raise HomographySessionError(f"形状 {session.shape.name} 无对角点，角点验证契约不覆盖（issue #1295）")
         for attempt in range(_FIT_MAX_SHRINK_ROUNDS + 1):
             out_corner = None
             for dx, dy in corners:

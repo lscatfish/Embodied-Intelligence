@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """KwsWakeWord 引擎测试（真实模型 + 仓库现有样本）。
 
 测试 seam：`WakeWordEngine.process()` 接口 + 引擎工厂（issue #234 Testing Decisions）。
@@ -11,8 +12,8 @@
 
 防污染：接缝复用生产已有的 ``KwsWakeWord.reset()``（stream 换新 + cooldown
 清零，与新建引擎等价）；每个用例进入前由 function 级包裹 fixture 自动
-reset，不依赖用例自觉。wav 样本（2 正 + 9 负）读盘解码提为 module 级
-帧序列共享。生产引擎代码零改动，断言逐条不变。
+reset，不依赖用例自觉。wav 样本（正/负样本数以仓库现有数据集为准）
+读盘解码提为 module 级帧序列共享。生产引擎代码零改动，断言逐条不变。
 """
 
 from __future__ import annotations
@@ -40,11 +41,15 @@ KEYWORDS_FILE = REPO_ROOT / "kws" / "keywords_xiaoju.txt"
 # （录音 (34)/(60).wav）在入库时已排除，无需运行时过滤（issue #234）
 TRAIN_DATA = REPO_ROOT / "tests" / "embodied_agent" / "data" / "kws_samples"
 
-# skipif 登记（#686，环境在线性）：守卫条件 = kws/<模型目录>/ 首个模型文件存在；
+# KWS 模型可用性（#686 环境在线性登记）：kws/<模型目录>/ 首个模型文件存在与否。
 # 依赖资源 = sherpa-onnx KWS 唤醒模型（kws/ 下模型文件 gitignore，获取方式见
-# kws/README.md；精剪评估样本已入库 kws_samples）。模型缺失时跳过。
-pytestmark = pytest.mark.skipif(
-    not (KWS_MODEL_DIR / kws_model_files()[0]).exists(),
+# kws/README.md；精剪评估样本已入库 kws_samples）。
+# 守卫粒度（issue #1139）：模型缺失只跳过真需模型的用例；纯逻辑契约用例
+# （文件名/精度 ValueError/缺模型 FileNotFoundError/required 结构）无条件跑，
+# 避免模块级 skipif 连坐导致这组契约在 CI 零覆盖。
+KWS_MODEL_AVAILABLE = (KWS_MODEL_DIR / kws_model_files()[0]).exists()
+_MODEL_SKIP = pytest.mark.skipif(
+    not KWS_MODEL_AVAILABLE,
     reason="KWS model not available（模型获取见 kws/README.md）",
 )
 
@@ -142,14 +147,14 @@ def engine_cooldown10(_engine_cooldown10_shared: KwsWakeWord) -> KwsWakeWord:
 
 @pytest.fixture(scope="module")
 def positive_samples() -> list[tuple[str, list[np.ndarray]]]:
-    """2 个正样本（小具同学*.wav）的 (文件名, 帧序列)，module 级共享。"""
+    """仓库现有正样本（小具同学*.wav）的 (文件名, 帧序列)，module 级共享。"""
     paths = sorted((TRAIN_DATA / "wav").glob("小具同学*.wav"))
     return [(p.name, _wav_frames(p)) for p in paths]
 
 
 @pytest.fixture(scope="module")
 def negative_samples() -> list[tuple[str, list[np.ndarray]]]:
-    """9 个干净负样本（wav_quiet + wav_negative）的 (文件名, 帧序列)，module 级共享。"""
+    """仓库现有干净负样本（wav_quiet + wav_negative）的 (文件名, 帧序列)，module 级共享。"""
     paths = sorted((TRAIN_DATA / "wav_quiet").glob("*.wav"))
     paths += sorted((TRAIN_DATA / "wav_negative").glob("*.wav"))
     return [(p.name, _wav_frames(p)) for p in paths]
@@ -170,13 +175,19 @@ class TestKwsModelFiles:
         with pytest.raises(ValueError, match="fp32 / int8"):
             kws_model_files("fp16")
 
-    def test_required_files_and_ready(self) -> None:
+    def test_required_files_structure(self) -> None:
+        """required 文件结构契约（纯逻辑，不依赖模型文件）。"""
         assert kws_required_files("fp32")[-1] == KWS_TOKENS_FILE
         assert len(kws_required_files("int8")) == 4
+
+    @_MODEL_SKIP
+    def test_model_ready_check(self) -> None:
+        """kws_model_ready 就绪口径（需真实模型目录）。"""
         assert kws_model_ready(KWS_MODEL_DIR, KEYWORDS_FILE, "fp32") is True
         assert kws_model_ready(KWS_MODEL_DIR, KEYWORDS_FILE, "int8") is True
         assert kws_model_ready(KWS_MODEL_DIR / "nonexistent", KEYWORDS_FILE) is False
 
+    @_MODEL_SKIP
     def test_int8_precision_engine_loads(self, engine_int8: KwsWakeWord) -> None:
         assert engine_int8.process(np.zeros(CHUNK, dtype=np.int16)) == -1
 
@@ -184,11 +195,13 @@ class TestKwsModelFiles:
 class TestKwsWakeWordInterface:
     """验证 KwsWakeWord 实现 WakeWordEngine 接口。"""
 
+    @_MODEL_SKIP
     def test_is_wakeword_engine(self, engine_default: KwsWakeWord) -> None:
         assert isinstance(engine_default, WakeWordEngine)
         assert engine_default.sample_rate == 16000
         assert engine_default.frame_length == 1600
 
+    @_MODEL_SKIP
     def test_silence_does_not_trigger(self, engine_default: KwsWakeWord) -> None:
         for _ in range(20):
             assert engine_default.process(np.zeros(CHUNK, dtype=np.int16)) == -1
@@ -199,7 +212,9 @@ class TestKwsWakeWordInterface:
 
 
 class TestKwsDetection:
-    """验证真实样本上的命中与误触发行为。"""
+    """验证真实样本上的命中与误触发行为（全部需要真实模型）。"""
+
+    pytestmark = _MODEL_SKIP
 
     def test_detects_all_positive_samples(
         self,
@@ -261,6 +276,7 @@ class TestKwsDetection:
 class TestFactory:
     """验证引擎工厂。"""
 
+    @_MODEL_SKIP
     def test_factory_kws(self, engine_default: KwsWakeWord) -> None:
         # 工厂成功路径（engine="kws" → KwsWakeWord）的引擎加载已由桶 A 共享
         # fixture 覆盖（issue #359）：create_wake_word_engine 的同参构造与

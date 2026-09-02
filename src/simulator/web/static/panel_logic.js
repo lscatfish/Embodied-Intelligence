@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // 仿真 Web 面板纯逻辑模块（issue #487）：拖拽交互中不依赖 three.js / DOM 的部分。
 // 无任何外部依赖，node 可直接 import 做单测（本目录 package.json 声明 type:module）；
 // 浏览器端由 app.js 经相对路径 import。three.js 对象操作（mesh/quaternion/raycast/
@@ -62,6 +63,15 @@ export function shouldApplyPoll({ epoch, currentEpoch, frozen, force = false }) 
   if (force) return true;
   if (frozen) return false;
   return epoch === currentEpoch;
+}
+
+// 拖拽提交收尾判定（issue #1107）：pointerup 提交 `await postView` 期间若插入了新
+// 拖拽（其 pointerdown 已递增 viewEpoch），旧提交的 tail 不得强制应用/解冻——否则
+// 会作废新拖拽的冻结/epoch 保护，使其被 10Hz 轮询反复覆盖（#437 闪动回归）。提交
+// 开始时记下 epochAtSubmit，恢复后比较：epoch 未变 = 无嵌套拖拽，照常收尾；已变 =
+// 交给新拖拽自己的 pointerup 收尾。单拖拽路径下恒相等，行为零变化。
+export function shouldFinalizeDrag({ epochAtSubmit, currentEpoch }) {
+  return currentEpoch === epochAtSubmit;
 }
 
 // ---------- 机械臂控制纯逻辑（issue #457） ----------
@@ -144,10 +154,15 @@ export const MOUNT_GROUPS = [
 ];
 
 // 载荷组装：当前各参数值（键 = `camera.dx` 平铺形式）→ REST POST /api/toolhead/mount
-// 请求体（camera/suction 两节，全量十参——服务端支持部分字段，全量发送更直观）。
-export function mountRequest(values) {
+// 请求体。groups = 本次发送的分组键（缺省全量）——面板按「变更分组」只发送发生过变更
+// 的分组（issue #1106）：仅 camera 节时服务端走字段直写不重建引擎，含 suction 节才
+// rematerialize（ADR 0018 分治）；恒发全量会把相机微调也打进重建重路径。未知分组键
+// 抛错（错误该抛就抛，不静默产出非法请求体）。
+export function mountRequest(values, groups = MOUNT_GROUPS.map((g) => g.key)) {
   const body = {};
-  for (const group of MOUNT_GROUPS) {
+  for (const key of groups) {
+    const group = MOUNT_GROUPS.find((g) => g.key === key);
+    if (!group) throw new Error(`未知工具头安装参数分组: ${key}`);
     const section = {};
     for (const p of group.params) {
       section[p.key] = Number(values[`${group.key}.${p.key}`]);
@@ -391,4 +406,40 @@ export function materialOptions(profiles) {
 // 切换请求载荷（POST /api/materials/activate 契约）：{surface, material}。
 export function materialRequest(surface, materialName) {
   return { surface, material: materialName };
+}
+
+// ---------- OptiX 渲染档纯逻辑（#961 / ADR 0025 决策 8） ----------
+
+// 档位展示文案覆盖（与 LIGHTING_LABELS 同模式）：**选项集合不由本表决定**——由
+// 调用方从 GET /api/render/optix-profile 的 profiles 字段传入（服务端白名单唯一
+// 数据源，面板不硬编码第二份清单），本表只是 label 文案覆盖、缺省回落键名。
+// full_resolution 固定显示「全分辨率」（正式术语，见 CONTEXT.md：避免称直出）。
+export const OPTIX_PROFILE_LABELS = {
+  performance: "性能",
+  balanced: "均衡",
+  quality: "画质",
+  full_resolution: "全分辨率",
+};
+
+// 档位 id 数组 → 下拉选项 [{value, label}]：value = 四档命名档（POST 载荷原样
+// 使用），label = 展示文案（OPTIX_PROFILE_LABELS 覆盖，缺省回落键名）。
+export function optixProfileOptions(ids) {
+  return ids.map((value) => ({ value, label: OPTIX_PROFILE_LABELS[value] ?? value }));
+}
+
+// 应用请求载荷（POST /api/render/optix-profile 契约）：{profile: <命名档>}。
+export function optixProfileRequest(profile) {
+  return { profile };
+}
+
+// 回显规整：GET/POST /api/render/optix-profile 响应 → 视图对象（available/active/
+// saved/switching 规整为可判定值；profiles 原样透传供下拉构建）。
+export function flattenOptixProfileResponse(data) {
+  return {
+    available: data.available === true,
+    active: data.active ?? null,
+    saved: data.saved ?? null,
+    profiles: Array.isArray(data.profiles) ? data.profiles : [],
+    switching: data.switching === true,
+  };
 }

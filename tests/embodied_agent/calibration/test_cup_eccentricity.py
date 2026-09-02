@@ -1,4 +1,5 @@
-"""杯尖双触解算（issue #658）纯数学单测：已知偏心合成两触位姿 → 解算精确恢复；
+# SPDX-License-Identifier: Apache-2.0
+"""杯尖双触解算（issue #658；#735 迁到 calibration/tool/）纯数学单测：已知偏心合成两触位姿 → 解算精确恢复；
 四类守卫（yaw 间隔/姿态一致/z 一致/幅值上限）逐一拒收。"""
 
 from __future__ import annotations
@@ -7,7 +8,7 @@ import math
 
 import pytest
 
-from embodied_agent.calibration.homography.cup_eccentricity import (
+from embodied_agent.calibration.tool.math import (
     MAX_ECCENTRICITY_M,
     CupEccentricityError,
     solve_cup_eccentricity,

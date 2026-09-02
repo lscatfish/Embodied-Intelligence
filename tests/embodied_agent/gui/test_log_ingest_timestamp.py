@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """日志 ingest 时间戳测试：盒子墙钟不可信，PC 侧接收时用 PC 时间覆盖。
 
 背景：盒子墙钟未校准会跳变（07-30 -> 06-05/06-06），原样保留导致 eai_box 日志

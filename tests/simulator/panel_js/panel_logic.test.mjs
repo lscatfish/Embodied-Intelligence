@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // 仿真 Web 面板纯逻辑模块单测（issue #487）：node 内置 test runner（无需 npm）。
 //
 // 运行（仓库根目录）：
@@ -16,6 +17,7 @@ import {
   dragMove,
   dragPreviewCenter,
   shouldApplyPoll,
+  shouldFinalizeDrag,
   submitLocal,
   trayRiderOffsets,
 } from "../../../src/simulator/web/static/panel_logic.js";
@@ -148,6 +150,23 @@ test("shouldApplyPoll：解冻后 epoch 不一致的在途轮询作废（防旧�
 
 test("shouldApplyPoll：解冻后 epoch 一致才应用（正常轮询）", () => {
   assert.equal(shouldApplyPoll({ epoch: 2, currentEpoch: 2, frozen: false }), true);
+});
+
+test("shouldFinalizeDrag：单拖拽路径 epoch 未变，提交收尾照常（issue #1107 回归）", () => {
+  // 提交 A 全程无嵌套拖拽插入：tail 恢复时 epoch 仍等于提交起点值 → 强制应用 + 解冻
+  assert.equal(shouldFinalizeDrag({ epochAtSubmit: 2, currentEpoch: 2 }), true);
+});
+
+test("shouldFinalizeDrag：提交 await 期间插入新拖拽（epoch 已变），旧提交不得收尾（issue #1107）", () => {
+  // 提交 A 的 await 窗口内 B 的 pointerdown 已递增 epoch（2 → 3），B 冻结保护在生效：
+  // A 的 tail 若照旧 force 应用/解冻会作废 B 的保护（#437 闪动回归），应判定不收尾
+  const epochAtSubmit = 2; // A 提交开始时记下
+  const currentEpoch = 3; // B 已插入，epoch 已变
+  assert.equal(shouldFinalizeDrag({ epochAtSubmit, currentEpoch }), false);
+  // 对比：B 冻结期间普通轮询被 shouldApplyPoll 拦下，但 force 会绕过——
+  // 故必须在调用侧用 shouldFinalizeDrag 把 force 应用一并拦住
+  assert.equal(shouldApplyPoll({ epoch: currentEpoch, currentEpoch, frozen: true }), false);
+  assert.equal(shouldApplyPoll({ epoch: currentEpoch, currentEpoch, frozen: true, force: true }), true);
 });
 
 // ---------- 托盘拖拽"骑板方块"随动预览（issue #549） ----------

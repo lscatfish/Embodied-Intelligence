@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Review 修复：标定真实检测 + async to_thread + 全局相机模型位移吸收接入（#590）。
 
 旧「拍照位姿位移需超闸拦截 / z 取层 anchor_z / ΔZ 5mm 闸」语义随单层体系退役：
@@ -52,24 +53,39 @@ class TestDetectUsesToThread:
 
     @pytest.mark.asyncio
     async def test_detect_does_not_block_loop(self, tmp_path):
-        """detect 执行期间事件循环仍能处理其他协程。"""
+        """detect 执行期间事件循环仍能处理其他协程。
+
+        #1131 假绿修复：旧断言 loop_responsive 恒真——gather 保证 check_loop 最终
+        必被执行，与 detect 是否让权无关。改为排序断言：锁「detect 完成前 check_loop
+        已被调度执行」。detect 链路首个真实让权点是 to_thread(detect_sync)（无
+        vm_client 时 _capture_once 无 await）；只要 CPU 工作仍下放线程池，check_loop
+        必然在 detect 挂起期间被调度；一旦退回同步调用，detect 零让权跑到完成、
+        detect_done 先置位，本断言即红。
+        """
         write_consistent_block(tmp_path, (0.42, -0.28))
         backend = make_backend(tmp_path)
 
-        # 并发：detect + 一个 sleep(0) 协程
-        loop_responsive = False
+        # 并发：detect + 一个让权协程，锁排序而非墙钟
+        detect_done = False
+        checked_while_detect_pending = False
+
+        async def detect_tracked():
+            nonlocal detect_done
+            results = await backend.detect(EN_RED, "obs", flange_pose())
+            detect_done = True
+            return results
 
         async def check_loop():
-            nonlocal loop_responsive
+            nonlocal checked_while_detect_pending
+            # 检查放在 sleep(0) 之前：detect 挂起期间本协程首次被调度即置位，
+            # 不依赖 check_loop 恢复与 to_thread 完成之间的调度时序
+            if not detect_done:
+                checked_while_detect_pending = True
             await asyncio.sleep(0)
-            loop_responsive = True
 
-        results, _ = await asyncio.gather(
-            backend.detect(EN_RED, "obs", flange_pose()),
-            check_loop(),
-        )
+        results, _ = await asyncio.gather(detect_tracked(), check_loop())
         assert len(results) == 1
-        assert loop_responsive
+        assert checked_while_detect_pending
 
 
 class TestDetectAbsorbsDisplacement:
@@ -181,8 +197,8 @@ class TestCalibrationRealDetection:
     def test_confirm_stores_real_pixel_coords(self, tmp_path):
         """sweep 后标定会话中的像素坐标来自实际检测，非硬编码。
 
-        issue #734：anchor 前置 start 记录，流程为 start → tip skip → locate 归中 →
-        sweep。locate 需检测像素随臂位姿变化（粗定位解雅可比），故按当前臂位姿经
+        issue #734/#735：anchor 前置 start 记录（序列无 tip），流程为 start → locate
+        归中 → sweep。locate 需检测像素随臂位姿变化（粗定位解雅可比），故按当前臂位姿经
         投影 oracle 渲染红块（与生产解算数学自洽，不复刻公式，tests/AGENTS.md 纪律）。
         """
         from unittest.mock import AsyncMock, MagicMock
@@ -277,10 +293,8 @@ class TestCalibrationRealDetection:
         app.include_router(router)
         client = TestClient(app)
 
-        # 开始标定 → 跳过杯尖双触（issue #658 可选相位）→ locate 归中（issue #734）→ 扫第一个点
+        # 开始标定（issue #735 序列无 tip）→ locate 归中（issue #734）→ 扫第一个点
         resp = client.post("/api/calibration/homography/start", json={"waypoint": SOURCE_AREA_OBS})
-        assert resp.status_code == 200
-        resp = client.post("/api/calibration/homography/step/tip/skip")
         assert resp.status_code == 200
         for _ in range(10):
             resp = client.post("/api/calibration/homography/step/locate/confirm")

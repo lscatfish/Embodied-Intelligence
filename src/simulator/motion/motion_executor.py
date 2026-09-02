@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真机械臂运动执行器（issue #481，deep module）。
 
 容纳从 `net/robot_server` 迁出的全部运动语义：五档运动档案与时长模型、插值步进
@@ -26,14 +27,18 @@ GETPOSE 等非运动语义不进本模块。后续 issue #457（Web 面板机械
   不动机械臂）；直线插值路径在半径球内是凸的，端点合法即全程合法。
 
 并发模型：运动命令由锁串行化（后到者排队），STOP 经共享事件打断在途运动，
-不需要任务取消。
+不需要任务取消。场景级重建/重摆（rematerialize、载入布局、随机、重置）经
+`exclusive_window` 独占同一把锁——「无在途运动」由持锁事实保证，「查 busy →
+await 让位 → 重建」之间的 await 缝隙从执行器源上闭合（issue #1098）。
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import math
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Literal
 
@@ -143,13 +148,32 @@ class MotionExecutor:
 
     @property
     def busy(self) -> bool:
-        """运动锁占用中（在途运动正在写引擎）为 True（issue #469）。
+        """运动锁占用中为 True（issue #469）：在途运动正在写引擎，或场景写入正经
+        `exclusive_window` 独占（issue #1098）——两者都意味着引擎场景不可重建。
 
-        供工具头安装参数调参端点做「运动中拒调」判定：重建引擎场景（rematerialize）
-        会抽掉插值循环脚下状态（#485 前提），故吸盘调参须在无在途运动时进行。
+        供工具头安装参数调参等端点做「运动中拒调」快速失败判定（409）；正确性
+        由 `exclusive_window` 的持锁事实保证（快照检查与获锁之间无调度点）。
         只读属性、只增不改——运动串行化/STOP 语义不受影响，TCP 协议零改动。
         """
         return self._motion_lock.locked()
+
+    @contextlib.asynccontextmanager
+    async def exclusive_window(self) -> AsyncIterator[None]:
+        """场景写入独占窗口：持运动锁执行引擎场景重建/重摆（rematerialize、载入
+        布局、随机、重置，issue #1098）。
+
+        消费者旧写法「查 busy → await 让位（停 yaw 动画等）→ 重建」在让位处让出
+        事件循环，TCP 运动可在窗口内获锁启动插值，重建抽掉其脚下状态——本窗口把
+        「无在途运动」变成持锁事实：窗口内新 `move_to` 在锁外排队不启动，窗口
+        释放后从重建后的世界取起点续跑；busy 快照检查与本窗口获锁之间无调度点
+        （锁空闲时 acquire 同步完成），检查通过后不可能再撞入新运动。
+
+        窗口内调用方自行令 yaw 动画让位（`YawAnimator.stop_and_wait`；锁序
+        motion → anim 单向，无死锁）；**窗口内不得再调 `move_to` 或本窗口**
+        （同任务重入本锁即死锁）。
+        """
+        async with self._motion_lock:
+            yield
 
     async def move_to(self, target: RobotPose, gear: str) -> MotionOutcome:
         """插值运动到目标位姿，返回最终结果（值对象）。

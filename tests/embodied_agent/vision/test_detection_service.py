@@ -1,4 +1,5 @@
-"""DetectionService 策略行为矩阵：仅档案 / 无档案回退默认 / 仅默认 / 并集去重。"""
+# SPDX-License-Identifier: Apache-2.0
+"""DetectionService 策略行为矩阵：仅档案 / 无档案回退默认 / 仅默认 / 并集去重 / 多色共享。"""
 
 from __future__ import annotations
 
@@ -7,7 +8,7 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
-from color_testkit import EN_BLUE  # noqa: E402
+from color_testkit import EN_BLUE, EN_RED  # noqa: E402
 
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample  # noqa: E402
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy  # noqa: E402
@@ -21,6 +22,17 @@ def _make_image(extra_fragment: bool = True) -> np.ndarray:
     cv2.rectangle(img, (290, 210), (350, 270), bgr, -1)
     if extra_fragment:
         cv2.rectangle(img, (94, 94), (106, 106), bgr, -1)
+    return img
+
+
+def _make_two_color_image() -> np.ndarray:
+    """灰底 + 蓝色块 60px + 红色块 60px（互不遮挡，供多色共享预处理验证）。"""
+    img = np.zeros((480, 640, 3), dtype=np.uint8)
+    img[:] = (40, 40, 40)
+    blue_bgr = tuple(int(v) for v in cv2.cvtColor(np.uint8([[(107, 180, 128)]]), cv2.COLOR_HSV2BGR)[0, 0])
+    red_bgr = tuple(int(v) for v in cv2.cvtColor(np.uint8([[(0, 200, 150)]]), cv2.COLOR_HSV2BGR)[0, 0])
+    cv2.rectangle(img, (100, 100), (160, 160), blue_bgr, -1)
+    cv2.rectangle(img, (300, 300), (360, 360), red_bgr, -1)
     return img
 
 
@@ -92,6 +104,59 @@ class TestFindCandidates:
         assert len(candidates) == 1
         assert candidates[0]["guessed_color"] == EN_BLUE
         assert abs(candidates[0]["area"] - 3600) < 500
+
+
+class TestDetectMulti:
+    """多色入口（issue #1028）：一次预处理多色共享，逐色等价 + 档案状态 + 旁路告警语义保持。"""
+
+    def test_matches_per_color_detect_mixed_profiles(self, tmp_path):
+        """PROFILE_THEN_DEFAULT 混合形态：有档案色走档案、无档案色回退默认，结果/状态与逐色 detect 一致。"""
+        service = _service(tmp_path)  # 仅 wp1/BLUE 有档案
+        img = _make_two_color_image()
+        via_multi = service.detect_multi(img, [EN_BLUE, EN_RED], "wp1")
+        for color in (EN_BLUE, EN_RED):
+            assert via_multi[color] == service.detect(img, color, "wp1")
+        assert via_multi[EN_BLUE][1] == "calibrated"
+        assert via_multi[EN_RED][1] == "default"
+
+    def test_zh_color_names(self, tmp_path):
+        """中文色名入参：to_en 归一后与英文入参逐位一致。"""
+        service = _service(tmp_path)
+        img = _make_two_color_image()
+        via_zh = service.detect_multi(img, ["蓝", "红"], "wp1")
+        via_en = service.detect_multi(img, [EN_BLUE, EN_RED], "wp1")
+        assert via_zh["蓝"] == via_en[EN_BLUE]
+        assert via_zh["红"] == via_en[EN_RED]
+
+    def test_default_only_ignores_profiles(self, tmp_path):
+        """DEFAULT_ONLY：即使有档案也不用，全部状态 default。"""
+        service = _service(tmp_path)
+        via_multi = service.detect_multi(_make_two_color_image(), [EN_BLUE], "wp1", policy=SearchPolicy.DEFAULT_ONLY)
+        assert via_multi[EN_BLUE][1] == "default"
+
+    def test_union_not_supported(self, tmp_path):
+        """UNION 是 find_candidates 专用并集逻辑，多色入口明确拒绝。"""
+        service = _service(tmp_path)
+        with pytest.raises(ValueError):
+            service.detect_multi(_make_image(), [EN_BLUE], "wp1", policy=SearchPolicy.UNION)
+
+
+class TestDetectMultiStaleProfile:
+    """多色入口保留 #193 旁路告警：档案空检出但默认阈值能检出时告警，只告警不回退。"""
+
+    def test_stale_profile_warns_and_does_not_fallback(self, tmp_path, sink):
+        service = _stale_service(tmp_path)  # 蓝块画面 + 蓝 Hue 漂移档案（必空检）
+        via_multi = service.detect_multi(_make_image(extra_fragment=False), [EN_BLUE], "wp1")
+        assert via_multi[EN_BLUE][0] == []  # 档案锁死，不回退默认阈值参与业务
+        assert via_multi[EN_BLUE][1] == "calibrated"
+        warnings = [r for r in sink.records if r[1] == "color_profile_suspect_stale"]
+        assert len(warnings) == 1
+        assert "重新标定" in warnings[0][2]
+
+    def test_healthy_profile_no_warning(self, tmp_path, sink):
+        service = _service(tmp_path)
+        service.detect_multi(_make_two_color_image(), [EN_BLUE, EN_RED], "wp1")
+        assert not any(r[1] == "color_profile_suspect_stale" for r in sink.records)
 
 
 class _CaptureSink:

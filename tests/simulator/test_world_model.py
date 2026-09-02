@@ -1,9 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真世界模型测试：坐标换算、弹簧引擎化语义、抓放、随机布局、快照、工作半径。"""
 
 import json
 import math
 
 import pytest
+from sim_world_testkit import GRIP_Z, _descend_to, _down_pose, _grip_block
 
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
 from simulator.config.mount import ToolheadMount
@@ -28,14 +30,6 @@ from simulator.world.world import (
     WORK_RADIUS,
 )
 
-# 抓取时法兰高度：台面 z=0 + 方块边长 0.03 = 方块顶面；flange_z=0.07 时压缩量 = 0.03-(0.07-0.06) = 0.02 ≥ 密封量
-GRIP_Z = 0.07
-
-
-def _down_pose(x: float, y: float, z: float, yaw: float = 0.0) -> RobotPose:
-    qw, qx, qy, qz = rpy_to_quaternion(math.pi, 0.0, yaw)
-    return RobotPose(x=x, y=y, z=z, qw=qw, qx=qx, qy=qy, qz=qz)
-
 
 def _block_base_xy(world, block) -> tuple[float, float]:
     return world.table_to_base(block.x, block.y)
@@ -50,23 +44,6 @@ def _engine_tip(world) -> tuple[float, float, float]:
 def _engine_compression(world) -> float:
     """引擎读弹簧压缩量（票 04 判定数据源）。"""
     return world.physics.get_spring_compression(SUCTION_BODY)
-
-
-def _descend_to(world, x: float, y: float, z: float) -> None:
-    """真实机器人抓放下压流程：先平移到 (x,y) 悬停再垂直下降到 z。
-
-    斜向深穿透会把轻量方块弹开（引擎深穿透接触求解的既有约束），直上直下
-    与 robot_server 的 movel(hover) → DESCEND 同口径。
-    """
-    world.move_flange(_down_pose(x, y, 0.2))
-    world.move_flange(_down_pose(x, y, z))
-
-
-def _grip_block(world, block) -> None:
-    """把法兰移到方块正上方（悬停后垂直下降）并吸取（前置成功断言）。"""
-    bx, by = _block_base_xy(world, block)
-    _descend_to(world, bx, by, GRIP_Z)
-    assert world.grip() is block
 
 
 # ---------- 坐标换算 ----------
@@ -550,6 +527,41 @@ def test_randomize_layout_blocks_rest_non_overlapping() -> None:
     assert all(abs(b.z) <= 1e-3 for b in world.blocks)
 
 
+def test_randomize_layout_tray_in_scatter_area_blocks_stay_on_table() -> None:
+    """托盘拖入散摆区时 randomize_layout 不穿板/叠板（issue #1093）：散摆排除托盘板
+    占用区域——全部方块静置台面（z≈0）、两两不重叠、且 footprint 不与托盘板相交，
+    不会因初始穿透被引擎推上板面/弹出。托盘位姿本身不被 randomize 改动。
+    """
+    world = default_world(seed=1)
+    # 托盘拖到散摆区中央（面板 /api/tray/move 合法可达）：板覆盖散摆区大部分面积
+    world.set_tray_pose(-0.1, 0.0, 0.0)
+    world.randomize_layout(42)
+    # 全部静置台面（穿板/叠板/被弹出的方块 z 不会 ≈0）
+    assert all(abs(b.z) <= 1e-3 for b in world.blocks)
+    # 两两中心距 ≥ 边长（沿用既有不重叠断言）
+    positions = [(b["x"], b["y"]) for b in world.snapshot()["blocks"]]
+    for i, (x, y) in enumerate(positions):
+        for px, py in positions[i + 1 :]:
+            assert math.hypot(x - px, y - py) >= BLOCK_EDGE - 1e-9
+    # footprint 四角均不在托盘板矩形内（散摆必须绕板；几何判据从公开实体直接计算）
+    tray = world.tray
+    c, s = math.cos(tray.yaw), math.sin(tray.yaw)
+    for b in world.blocks:
+        bc, bs = math.cos(b.yaw) * b.edge / 2.0, math.sin(b.yaw) * b.edge / 2.0
+        for cx, cy in (
+            (b.x + bc + bs, b.y + bs - bc),
+            (b.x + bc - bs, b.y + bs + bc),
+            (b.x - bc + bs, b.y - bs - bc),
+            (b.x - bc - bs, b.y - bs + bc),
+        ):
+            dx, dy = cx - tray.x, cy - tray.y
+            assert not (abs(c * dx + s * dy) <= tray.plate.half_x and abs(-s * dx + c * dy) <= tray.plate.half_y), (
+                f"{b.color} footprint 与托盘板相交"
+            )
+    # 托盘位姿保持裁判拖入的位置（randomize 不重摆托盘）
+    assert (world.tray.x, world.tray.y, world.tray.yaw) == pytest.approx((-0.1, 0.0, 0.0))
+
+
 # ---------- 引擎 3D 位姿与快照协议（issue #444 票 03） ----------
 
 
@@ -844,27 +856,48 @@ def test_rematerialize_rejects_invalid_tilt_without_state_change() -> None:
     assert world.snapshot() == before
 
 
-def test_reset_to_default_restores_layout_and_mount() -> None:
-    """reset 走重物化（世界方法）：布局回默认 + 安装参数一并还原（issue #485 吞并 D）。
+def test_reset_keeps_current_mount() -> None:
+    """reset 走重物化（世界方法）：布局回默认，安装参数保持当前值（#1165）。
 
-    先调参（rematerialize 改 rest_length）+ 拖动方块/工作台，reset 后与
-    default_world() 构造态逐位一致（snapshot 精确等值），安装参数还原为默认。
+    以非默认 mount 构造世界（yaml 式几何，异于内置占位）+ 拖动方块/工作台，
+    reset 后与 default_world(mount=同参数) 构造态逐位一致（snapshot 精确等值）
+    ——reset 只清布局，不把相机/吸盘几何回退到本会话从未用过的内置占位。
     """
-    world = default_world(seed=1)
-    world.rematerialize(mount=ToolheadMount(suction_rest_length=0.05))
+    mount = ToolheadMount(camera_dx=0.0, camera_dy=0.056, suction_rest_length=0.05)
+    world = default_world(seed=1, mount=mount)
     world.set_block_pose(world.blocks[0], -0.22, 0.12, 0.9)
     world.workbench.x, world.workbench.y, world.workbench.yaw = 0.3, 0.3, 1.0
     world.sync_entities_to_engine()
     world.reset_to_default()
-    fresh = default_world()
+    fresh = default_world(mount=mount)
     assert world.snapshot() == fresh.snapshot()
-    assert world.toolhead.spring.rest_length == fresh.toolhead.spring.rest_length == SUCTION_REST_LENGTH
-    assert world.toolhead.spring.mount_drop == fresh.toolhead.spring.mount_drop == 0.0
+    assert world.toolhead.camera_dx == 0.0
+    assert world.toolhead.camera_dy == 0.056
+    assert world.toolhead.spring.rest_length == 0.05
     assert (world.workbench.x, world.workbench.y, world.workbench.yaw) == (
         fresh.workbench.x,
         fresh.workbench.y,
         fresh.workbench.yaw,
     )
+
+
+def test_reset_restores_explicit_mount() -> None:
+    """reset 显式传 mount：整组还原到指定安装参数（#485 吞并 D 保留口子）。
+
+    运行态先调参到 A（rematerialize 改 rest_length），reset 传 B 后布局与
+    安装参数都按 B 还原（snapshot 与 default_world(mount=B) 逐位一致）。
+    """
+    world = default_world(seed=1)
+    world.rematerialize(mount=ToolheadMount(suction_rest_length=0.05))
+    assert world.toolhead.spring.rest_length == 0.05
+
+    explicit = ToolheadMount(suction_mount_drop=0.01)
+    world.reset_to_default(mount=explicit)
+
+    fresh = default_world(mount=explicit)
+    assert world.snapshot() == fresh.snapshot()
+    assert world.toolhead.spring.rest_length == fresh.toolhead.spring.rest_length == SUCTION_REST_LENGTH
+    assert world.toolhead.spring.mount_drop == fresh.toolhead.spring.mount_drop == 0.01
 
 
 # ---------- 快照 ----------
@@ -898,3 +931,118 @@ def test_move_flange_within_reach_ok() -> None:
     world.move_flange(pose)
     assert world.toolhead.flange is pose
     assert math.sqrt(pose.x**2 + pose.y**2 + pose.z**2) <= WORK_RADIUS
+
+
+# ---------- 世界渲染快照（#923 / ADR 0025：panel_view 序列化自 render_snapshot） ----------
+
+
+def test_panel_view_serializes_render_snapshot() -> None:
+    """panel_view() = render_snapshot().as_view_dict()（同一序列化、同一把锁——
+    不保留第二套几何/位姿组装路径，#923）；快照读数为引擎真值。"""
+    world = default_world(seed=42)
+    world.randomize_layout(seed=7)
+    assert world.panel_view() == world.render_snapshot().as_view_dict()
+    # 快照结构齐备（blocks pose3d / tray pose3d / geometry / toolhead pump_on）
+    snapshot = world.render_snapshot()
+    assert len(snapshot.blocks) == 6
+    assert all(len(block.pose3d) == 7 for block in snapshot.blocks)
+    assert snapshot.geometry.block_edge == BLOCK_EDGE
+    assert snapshot.toolhead.pump_on is False
+
+
+def test_render_snapshot_not_torn_under_concurrent_ticker() -> None:
+    """并发 ticker 下单帧位姿不撕裂（#923 世界级锁纪律）：后台物理步进与快照读取
+    并发，每份快照的方块位姿是同刻读数（as_view_dict 与快照自洽——锁内组装保证
+    pose3d 与缓存投影一致，无半更新状态）。
+
+    走公开 `world.ticker`（on_step 已由 `SimWorld.__init__` 装配为持续吸附判定），
+    不复刻手搓循环；读窗口取墙钟时长（非固定迭代数）：PhysicsTicker 按 accumulator
+    对齐墙钟，窗口过短会「一次都没步进」的空跑、等于把守卫撤掉（#1142）。"""
+    import time
+
+    world = default_world(seed=42)
+    world.ticker.start(hz=200)
+    try:
+        deadline = time.monotonic() + 0.12
+        while time.monotonic() < deadline:
+            snapshot = world.render_snapshot()
+            # 快照自洽性：局部系 x/y 与 pose3d 基系读数经同一变换互推（同锁读出，
+            # 撕裂（半更新）会导致两套读数不一致）
+            for block in snapshot.blocks:
+                bx, by = world.table_to_base(block.x, block.y)
+                assert math.hypot(bx - block.pose3d[0], by - block.pose3d[1]) < 1e-9
+        # 空跑守卫：窗口内物理必须真实推进过（ticker 步进过），否则并发窗口不可达
+        assert world.physics.sim_time > 0.0
+    finally:
+        world.ticker.stop()
+
+
+# ---------- 任务卡图片原始字节（#960：唯一读写口 + 同锁冻结 + 序列化不含字节） ----------
+
+
+def test_card_image_accessors_and_unknown_slot() -> None:
+    """set_card_image/card_image 是任务卡原始字节唯一读写口：写入/读回逐字节一致、
+    无图与历史 str 一律 None、未知槽抛 SimulatorError。"""
+    import cv2
+    import numpy as np
+
+    from simulator.world.errors import SimulatorError
+
+    world = default_world(seed=1)
+    image = np.full((8, 8, 3), (1, 2, 3), dtype=np.uint8)
+    ok, buffer = cv2.imencode(".png", image)
+    assert ok
+    payload = buffer.tobytes()
+
+    assert world.card_image(1) is None  # 默认无图
+    world.set_card_image(1, payload)
+    assert world.card_image(1) == payload  # 逐字节无损
+    world.set_card_image(1, b"")  # 清空 → 无图
+    assert world.card_image(1) is None
+
+    for call in (lambda: world.set_card_image(9, payload), lambda: world.card_image(9)):
+        with pytest.raises(SimulatorError, match="任务卡卡位不存在"):
+            call()
+
+
+def test_card_bytes_never_enter_serialized_views() -> None:
+    """卡片原始字节不进对外 snapshot()/panel_view()/as_view_dict()（#960 锁死现状）：
+    对外 image 字段保持 `<bytes:N>` 标记字符串，内部视图本就不含 image 字段。"""
+    import cv2
+    import numpy as np
+
+    world = default_world(seed=1)
+    ok, buffer = cv2.imencode(".png", np.full((4, 4, 3), 9, dtype=np.uint8))
+    assert ok
+    world.set_card_image(2, buffer.tobytes())
+
+    snap = world.snapshot()
+    card = next(c for c in snap["task_cards"] if c["slot_index"] == 2)
+    assert card["image"] == f"<bytes:{len(buffer.tobytes())}>"  # 标记字符串，非字节本体
+    assert not isinstance(card["image"], bytes)
+    for item in world.panel_view()["task_cards"]:
+        assert "image" not in item and "image_bytes" not in item
+    rendered = world.render_snapshot()
+    assert "image" not in str(rendered.as_view_dict()).lower()
+
+
+def test_render_snapshot_freezes_card_bytes_with_pose() -> None:
+    """同锁冻结：同一份 render_snapshot 的位姿与 image_bytes 来自同一次 world 锁内
+    读取——上传后下一次快照立即可见字节；快照持有期间再上传不影响旧快照。"""
+    import cv2
+    import numpy as np
+
+    world = default_world(seed=1)
+    ok, buffer = cv2.imencode(".png", np.full((6, 5, 3), (7, 8, 9), dtype=np.uint8))
+    assert ok
+    payload = buffer.tobytes()
+
+    empty = world.render_snapshot()
+    assert all(card.image_bytes is None for card in empty.task_cards)
+    world.set_card_image(1, payload)
+    uploaded = world.render_snapshot()
+    frozen = next(card for card in uploaded.task_cards if card.slot_index == 1)
+    assert frozen.image_bytes == payload  # 上传后快照可见（bytes 引用冻结，不拷贝）
+    # 快照不可变：再清空不影响已冻结读数
+    world.set_card_image(1, b"")
+    assert frozen.image_bytes == payload

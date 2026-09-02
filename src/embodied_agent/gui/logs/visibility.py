@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Web 可见性策略：push_log 处一处裁决"哪些日志下发到前端"。
 
 规则：

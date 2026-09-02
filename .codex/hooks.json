@@ -1,0 +1,20 @@
+{
+  "description": "加载 Embodied-Intelligence 项目的本地约定。",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh -NoProfile -File \"$(git rev-parse --show-toplevel)/.codex/hooks/session-start-load-agents-local.ps1\"",
+            "commandWindows": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path (git rev-parse --show-toplevel) '.codex\\hooks\\session-start-load-agents-local.ps1')\"",
+            "timeout": 10,
+            "statusMessage": "正在加载 AGENTS.local.md",
+            "additionalContextLimit": 20000
+          }
+        ]
+      }
+    ]
+  }
+}

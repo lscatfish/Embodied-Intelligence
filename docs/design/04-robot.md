@@ -272,7 +272,7 @@ class RobotService:
     def calibration_gear(self) -> str: ...
 
     async def goto_waypoint(self, name: str, speed_gear: SpeedGear | str | None = None) -> bool:
-        """按命名点位查表后 move_to。点位不存在抛 KeyError。挡位缺省走 config.speed_gear_travel。"""
+        """按命名点位查表后 move_to。点位不存在抛 KeyError；点位未示教（全零占位，含 HOME 模板占位）抛 ValueError（issue #1027）。挡位缺省走 config.speed_gear_travel。"""
 
     async def go_home(self, speed_gear: SpeedGear | str | None = None) -> bool: ...
 

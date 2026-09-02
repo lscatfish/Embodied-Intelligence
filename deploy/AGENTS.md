@@ -12,7 +12,7 @@ deploy/
     │   ├── audio_io.py     # sounddevice 录音、WAV 缓存、aplay 播放
     │   ├── config.py       # 环境变量配置（前缀 AUBO_SPEECH_）
     │   ├── protocol.py     # 与 PC 服务约定的控制帧模型
-    │   ├── requirements.txt / setup.sh / start.sh / stop.sh
+    │   ├── requirements.txt / setup.sh / start.sh / stop.sh / README.md
     │   └── .env            # 真实配置，由 PC 端编辑并随部署同步到盒子
     ├── speech_dist/        # EAI_BOX 盒子端推理完整语音服务（语音全链路在盒子 CPU 运行）
     │   ├── box_service.py  # 盒端入口：HTTP/WS 服务 + 推理调度（盒端专有，无 src 对应）
@@ -21,25 +21,23 @@ deploy/
     │   ├── playback.py     # 盒端本地播放（盒端专有）
     │   ├── log_push.py     # eai_bridge._WsLogPushSink 的同源铺平拷贝（推 PC ingest 端口）
     │   ├── engines/        # base / kws_wakeup / piper_tts / qwen3_asr / azure_wakeup
-    │   ├── requirements.txt / setup.sh / start.sh / stop.sh / .env / README.md
-    ├── remote_deploy.py    # 一键 SSH 部署/运维/卸载（status/logs/restart/uninstall，--package 选 bridge/speech）
+    │   └── requirements.txt / setup.sh / start.sh / stop.sh / .env / README.md
+    ├── remote_deploy.py    # 一键 SSH 部署/运维/卸载：deploy/status/logs/start/stop/restart/uninstall，--package 选 bridge|speech（默认 bridge）；deploy 编排与 GUI 部署器对齐（issue #1294，不并类）：强制 PC 代理（自动拉起/自动关）、互斥停对端、linger 验证、PC 侧 /health 探测、传输条目与 CRLF→LF 复用 eai_deploy 单一来源
     └── README.md           # 完整部署指南（场景 A/B、systemd、故障排查）
 ```
 
-> 与 `src/embodied_agent/speech/` 的同步纪律见 `speech/AGENTS.md`「改代码必须同步部署包」：`bridge_dist/` 铺平拷贝 `eai_bridge.py` / `audio_io.py` / `config.py` / `protocol.py`；`speech_dist/` 铺平拷贝 `pc_service.py` / `config.py` / `protocol.py` / `session.py` / `vad.py` / `audio_io.py` / `engines/*.py`（`box_service.py`、`playback.py` 盒端专有；`log_push.py` 退避参数须与 `backoff.py::Backoff` 默认值人工对齐，issue #420）。`bridge_dist/eai_bridge.py` 内联的 `_WsLogPushSink` 同款内联退避对齐（去 0.1s 忙轮询、`started`/`next_entry()`/`stop()` 生命周期，issue #800）。插拔化公开面（只读快照/公开方法，issue #790）随同步纪律一并铺平到副本——`speech/AGENTS.md`「公开接口面」一节为 src 与副本共用的公开契约描述。
+## 关键约定：自包含包双份维护
 
-## 关键约定：bridge_dist 双份维护
-
-`bridge_dist/` 是**自包含包**（只依赖 sounddevice、websockets、numpy、loguru、pydantic、pydantic-settings，不含任何推理库），
-与 `src/embodied_agent/speech/` 下的同名模块（`eai_bridge.py`/`audio_io.py`/`config.py`/`protocol.py`）
-是**手工双份维护**关系：src 侧是开发主，bridge_dist 副本仅把 import 从
-`embodied_agent.speech.X` 改为顶层 `X`。**没有自动生成/同步脚本**，
-改 `src/embodied_agent/speech/eai_bridge.py` 等必须手工同步此目录。
-
-部署只传自包含包（`remote_deploy.py deploy --package bridge|speech` 或 Web GUI 一键部署），不传整个项目。
+- `bridge_dist/`、`speech_dist/` 是**自包含包**，与 `src/embodied_agent/speech/` **手工双份维护**：src 侧是开发主，副本仅把 import 从 `embodied_agent.speech.X` 改为顶层 `X`（去子包铺平）。**没有自动同步脚本**，改 `src/embodied_agent/speech/` 对应文件必须同 PR 手工同步。
+- 同步文件清单以 `src/embodied_agent/speech/AGENTS.md`「关键约定 → 改代码必须同步部署包」为唯一清单：bridge_dist 同步 `eai_bridge.py` / `audio_io.py` / `config.py` / `protocol.py`；speech_dist 同步 `pc/pc_service.py` / `pc/session.py` / `pc/vad.py`（去子包铺平）与 `config.py` / `protocol.py` / `audio_io.py` / `engines/*.py`。
+- 盒端专有文件（无 src 对应）：`box_service.py`、`playback.py`；`speech_dist/pc_service.py` 构造签名在 WS 桥接发送路径上与 src 显式分叉（盒端无 WS 桥接、本地 aplay 播放，传输层差异，非漏同步）。
+- `speech_dist/log_push.py`（= `eai_bridge.py::_WsLogPushSink` 铺平拷贝）与 `bridge_dist/eai_bridge.py` 内联 `_WsLogPushSink` 的退避节拍内联展开，须与 `speech/backoff.py::Backoff` 默认值（1.0 起步、翻倍、10.0 封顶）人工对齐。
+- src 与部署包副本共用的公开接口面描述见 `speech/AGENTS.md`「公开接口面」。
+- `bridge_dist/` 只依赖 sounddevice、websockets、numpy、loguru、pydantic、pydantic-settings，不含任何推理库；不把项目依赖塞进它的 requirements.txt。
+- 部署只传自包含包（`remote_deploy.py deploy --package bridge|speech` 或 Web GUI 一键部署 `POST /api/eai_box/deploy`），不传整个项目。
 
 ## 注意事项
 
 - 部署产物勿随手改：bridge_dist 的改动应与 src 侧同源同因，改完跑 `uv run pytest tests/embodied_agent/deploy tests/embodied_agent/speech -v`。
-- `bridge_dist/.env` 由 PC 端（Web GUI `/api/eai_box/env`）编辑并随部署同步；`venv/`、`logs/`、`*.pid` 为本地生成，不提交 Git。
+- `bridge_dist/.env` 由 PC 端（Web GUI `/api/eai_box/env`）编辑并随部署同步；`venv/`、`logs/`、`*.pid` 为盒端本地生成，不提交 Git。
 - 部署细节（一键命令、代理、systemd、故障排查）一律以 [linux/README.md](linux/README.md) 为准。

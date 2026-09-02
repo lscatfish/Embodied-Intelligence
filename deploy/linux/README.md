@@ -11,7 +11,6 @@
 2. 应答播放期间 VAD 自动抑制（音频时长 + 0.4s），避免麦克风回声被当成命令
 3. 命令语音 → VAD 截断 → GPU ASR 解码 → 事件发布到 `/v1/events`
 4. 解码完 2s ASR 引擎自动卸载，显存归还基线（下次解码重载 ~4.3s）
-5. 观察事件流：`uv run python scripts/watch_speech_events.py`
 
 两种部署场景：
 
@@ -28,14 +27,12 @@
 
 ### 一键部署（推荐）
 
-在本机 PC 上执行，通过 SSH 自动完成传输、装环境、写配置、装 systemd、启动：
+在本机 PC 上执行，通过 SSH 自动完成传输、装环境、写配置、装 systemd、启动。
+
+网络策略（与 Web GUI 部署一致，issue #1294）：盒子安装**一律强制走 PC 代理（proxy.py :18080）**，绝不直连盒子内部网络（盒子在赛事环境无外部网络）；代理未运行时脚本自动拉起，部署结束自动关掉本次拉起的代理进程，用户预先手动运行的代理不受影响。
 
 ```powershell
-# 远程有外部网络时
 uv run python deploy/linux/remote_deploy.py <user>@<eai-box-ip> deploy
-
-# 远程无外部网络时（pip 走本机代理，需先启动代理：uv run --with proxy.py proxy --hostname 0.0.0.0 --port 18080）
-uv run python deploy/linux/remote_deploy.py <user>@<eai-box-ip> deploy --proxy 18080
 ```
 
 日常运维：
@@ -54,6 +51,7 @@ uv run python deploy/linux/remote_deploy.py <user>@<eai-box-ip> uninstall  # 完
 - PC 的 IP 由远端从 `SSH_CONNECTION` 自动探测，写入 `.env` 和 pip 代理地址
 - 远程首次需手动装系统依赖：`sudo apt-get install python3.10-venv libportaudio2 alsa-utils`
 - 免密需先 `ssh-copy-id <user>@<eai-box-ip>`，否则部署过程中会交互式询问密码
+- linger 步骤为终端交互 sudo（输一次 sudo 密码）；部署本包会自动停用对端语音服务（互斥）
 
 下面的手动分步流程与一键脚本完全等价，供理解原理或脚本不可用时参考。
 
@@ -308,7 +306,7 @@ uv run python deploy/linux/remote_deploy.py <user>@<eai-box-ip> deploy --package
 ```
 
 - 模型**增量同步**：SHA-256 manifest，首次全量约 1GB，之后只传缺失/变化文件；
-- 无外部网络时加 `--proxy 18080`（PC 代理，机制与 bridge 一致）。
+- 安装依赖强制走 PC 代理（自动拉起/自动关，机制与 bridge 一致）；部署完成后从 PC 侧探测盒子 `/health` 验证。
 
 ### 前端部署
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """web/routes/ — 仿真 Web 面板路由子包（issue #868）。
 
 `web/app.py` 组合根构造 `PanelContext` 后逐个注册的 6 个域路由模块：

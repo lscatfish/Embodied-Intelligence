@@ -20,7 +20,8 @@
       "debug": "调试",
       "debug_en": "Debug",
       "placementCompensation": "放置补偿",
-      "verticality": "垂直度标定"
+      "verticality": "垂直度标定",
+      "toolCalib": "工具标定"
     },
     "language": "语言",
     "language_en": "Language"
@@ -46,11 +47,29 @@
   "textCommand": {
     "title": "文字指令（语音备用）",
     "placeholder": "输入指令...",
-    "send": "发送"
+    "send": "发送",
+    "sendFailed": "文字指令发送失败：{msg}"
   },
   "imagePreview": {
-    "title": "图片预览",
-    "empty": "暂无图片",
+    "waitingForCapture": "等待任务拍照",
+    "imageUnavailable": "图片已不可用",
+    "historyTitle": "任务图片",
+    "backToLatest": "回到最新",
+    "newPhotos": "有 {count} 张新照片",
+    "noOverlay": "当前后端不提供检测框",
+    "detectionCount": "{count} 框",
+    "status": {
+      "raw_only": "原图",
+      "detecting": "识别中",
+      "detected": "已识别",
+      "no_detections": "未检出",
+      "detection_failed": "识别失败"
+    },
+    "selection": {
+      "selected": "已选",
+      "candidate": "候选",
+      "excluded": "已排除"
+    },
     "detectionTarget": "目标",
     "activity": {
       "title": "当前工作",
@@ -113,6 +132,8 @@
     "title": "配置面板",
     "save": "保存到本地",
     "restartRequired": "已保存并热更新，以下项需重启后生效: ",
+    "saveFailed": "配置保存失败：{msg}",
+    "loadFailed": "配置加载失败：{msg}",
     "groups": {
       "网络": "网络",
       "AI 大模型": "AI 大模型",
@@ -169,7 +190,8 @@
   "precheckPanel": {
     "title": "预检",
     "run": "重新检测",
-    "empty": "点击\"重新检测\"开始预检"
+    "empty": "点击\"重新检测\"开始预检",
+    "runFailed": "预检失败：{msg}"
   },
   "debugView": {
     "arm": {
@@ -271,7 +293,11 @@
     "enabled": "已启用",
     "appliedRoute": "已应用推理",
     "routeConnected": "已接入 Agent",
-    "routeMismatch": "未接入 Agent"
+    "routeMismatch": "未接入 Agent",
+    "testReqFailed": "测试连接请求失败: ",
+    "startReqFailed": "启动请求失败: ",
+    "stopReqFailed": "停止请求失败: ",
+    "statusReqFailed": "状态请求失败: "
   },
   "eaiBoxEnvPanel": {
     "title": "EAI_BOX 配置",
@@ -393,20 +419,11 @@
     "gridStepYMm": "Y 步长 (mm)",
     "gridStepYSame": "同 X",
     "wideSweepHint": "步长默认自动：归中定位后按相机视野反算，让网格铺满整个照片（含四角），畸变与远场单应才有真实约束（覆盖不足 finish 会警告，issue #670/#734）；取消勾选「自动步长」可手动覆盖（高级）。",
-    "startHint": "流程：托盘槽内放一个标定块 → 示教器把吸盘贴到块顶中心 → 点开始（当场记录 anchor，臂不动）→ 杯尖双触（可选，可跳过）→ 自动归中定位（粗定位 → 光心对准 → 拍照复检）→ 自动多档扫点（标准/+5cm/+10cm，抬高档步距自动放大）→ 复核 → 求解并直接发布相机模型。槽底/台面在下方「平面标定」卡完成。全场只做一次。",
+    "startHint": "流程：托盘槽内放一个标定块 → 示教器把吸盘贴到块顶中心 → 点开始（当场记录 anchor，臂不动）→ 自动归中定位（粗定位 → 光心对准 → 拍照复检）→ 自动多档扫点（标准/+5cm/+10cm，抬高档步距自动放大）→ 复核 → 求解并直接发布相机模型。杯尖偏心双触已拆出为独立「工具标定」页（可选）。槽底/台面在下方「平面标定」卡完成。全场只做一次。",
     "progress": "进度",
     "tierProgress": "档 {tier}/{total}",
-    "phase_tip": "杯尖",
     "phase_sweep": "扫点",
     "phase_review": "复核",
-    "tipHint": "杯尖偏心双触测量（可选）：抓取时机械臂会对正方块角度，吸盘接触点若偏离法兰轴心，偏心会随抓取角度旋转造成抓偏。流程：点「就位」臂自动偏转 45° 并下降到块顶接触高度，确认吸盘轻触块顶中心后点「确认触摸」；+45° 与 −45° 各一次。吸盘基本同心可直接跳过。",
-    "tipPreparePos": "就位 (+45°)",
-    "tipPrepareNeg": "就位 (−45°)",
-    "tipConfirmPos": "确认触摸 (+45°)",
-    "tipConfirmNeg": "确认触摸 (−45°)",
-    "tipReady": "已就位并自动下降到接触高度：确认吸盘轻触标定块顶面中心后点「确认触摸」（未贴合可用上方面板 z 点动修正）",
-    "tipSolved": "杯尖偏心测量完成：|w| = {mm}mm",
-    "tipSkip": "跳过，进入归中定位",
     "anchorPreconfirm": "点开始即把机械臂当前位置记录为标定块基准（anchor），随后全自动：归中定位 → 多档扫点。必须先用示教器把吸盘贴到托盘槽内标定块的顶面中心（z 至少比观察位低 50mm），在观察位点开始会被后端拒绝！",
     "sweeping": "自动扫点中…（{n}/{total}，多档连续），请留意识别框是否正确",
     "sweepContinue": "继续扫点",
@@ -491,6 +508,7 @@
     "ownedBadge": "已激活",
     "idleBadge": "未激活",
     "occupiedBy": "运动被 {module} 占用",
+    "notActivatedHint": "运动控制未激活：请先在上方机械臂面板点「激活本页控制」",
     "activate": "激活本页控制",
     "forceTakeover": "强制接管",
     "deactivate": "释放控制",
@@ -721,5 +739,33 @@
     "keyHint": "键盘：U/O=Roll∓，I/K=Pitch±，J/L=Yaw∓（Yaw 不进入校正量，仅供换面观察）",
     "deleteCorrection": "删除垂直度校正",
     "deleteCorrectionConfirm": "确定删除垂直度校正？删除后相关补偿样本与经验将按指纹作废。"
+  },
+  "toolCalib": {
+    "title": "工具标定（杯尖偏心双触）",
+    "stored": "已落盘偏心",
+    "eccentricity": "杯尖偏心",
+    "magnitude": "偏心幅值",
+    "measuredAt": "测量时间",
+    "uncalibrated": "未标定（抓取按名义轴线回退）",
+    "startHint": "抓取时机械臂会对正方块角度，吸盘接触点若偏离法兰轴心，偏心会随抓取角度旋转造成抓偏。开始前先用示教器把吸盘贴到托盘槽内标定块的顶面中心（z 至少比观察位低 50mm），点开始即记录该位置为 anchor 基准（臂不动），在观察位点开始会被后端拒绝。",
+    "start": "开始标定",
+    "startConfirm": "确认已用示教器把吸盘贴到标定块顶面中心？",
+    "session": "标定会话（杯尖双触）",
+    "tipHint": "点「就位」臂自动抬余量、偏转 +45°/−45° 校正姿态后直降回块顶接触高度；确认吸盘轻触块顶中心后点「确认触摸」；+45° 与 −45° 各一次，双触齐自动解算并落盘发布（未贴合可用上方面板 z 点动修正）。吸盘基本同心可直接跳过。",
+    "tipPreparePos": "就位 (+45°)",
+    "tipPrepareNeg": "就位 (−45°)",
+    "tipConfirmPos": "确认触摸 (+45°)",
+    "tipConfirmNeg": "确认触摸 (−45°)",
+    "tipSolved": "杯尖偏心测量完成：|w| = {mm}mm",
+    "skipTip": "跳过双触（置零发布）",
+    "skipConfirm": "跳过双触将以置零（无偏心补偿）发布杯尖偏心，放置样本与补偿经验将按指纹作废。确认跳过？",
+    "cancel": "取消标定",
+    "cancelConfirm": "确定取消本次工具标定？已记录的触摸将丢弃，已落盘的偏心不动。",
+    "complete": "标定完成",
+    "zeroed": "杯尖偏心已置零（未测量，按名义轴线回退）",
+    "invalidated": "放置校正样本与放置补偿经验已按指纹作废，请按流程重采。",
+    "end": "完成",
+    "deleteEccentricity": "删除杯尖偏心",
+    "deleteEccentricityConfirm": "确定删除已落盘的杯尖偏心？删除后放置样本与补偿经验将按指纹作废。"
   }
 }

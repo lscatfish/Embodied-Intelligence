@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真世界实体模型（纯数据，无 I/O、无 asyncio）。
 
 坐标约定（严格遵守 docs/design/coordinate-system.md）：
@@ -8,11 +9,11 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 from enum import Enum
 
 from robot_protocol.pose import RobotPose
+from simulator.world import coords
 from simulator.world.spring import SuctionSpring
 
 # 方块边长（米）：30mm 彩色方块
@@ -122,10 +123,9 @@ class Tray:
         return ((col - 1) * self.pitch, (0.5 - row) * self.pitch)
 
     def slot_center(self, color: BlockColor) -> tuple[float, float]:
-        """槽心在工作台局部系的坐标。"""
+        """槽心在工作台局部系的坐标（托盘局部系 → 工作台局部系纯 yaw 刚体变换，委托 coords）。"""
         tx, ty = self._slot_center_tray_local(color)
-        c, s = math.cos(self.yaw), math.sin(self.yaw)
-        return (self.x + c * tx - s * ty, self.y + s * tx + c * ty)
+        return coords.table_to_base(self.x, self.y, self.yaw, tx, ty)
 
     def slot_centers(self) -> dict[BlockColor, tuple[float, float]]:
         """全部槽心（工作台局部系），供快照/渲染。"""
@@ -133,10 +133,7 @@ class Tray:
 
     def slot_at(self, local_x: float, local_y: float) -> BlockColor | None:
         """工作台局部系点 (local_x, local_y) 落入哪个槽；不在任何槽内返回 None。"""
-        c, s = math.cos(self.yaw), math.sin(self.yaw)
-        dx, dy = local_x - self.x, local_y - self.y
-        tx = c * dx + s * dy
-        ty = -s * dx + c * dy
+        tx, ty = coords.base_to_table(self.x, self.y, self.yaw, local_x, local_y)
         for color in SLOT_COLORS:
             cx, cy = self._slot_center_tray_local(color)
             if abs(tx - cx) <= self.slot_half and abs(ty - cy) <= self.slot_half:

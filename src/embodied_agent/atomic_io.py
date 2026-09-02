@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """崩溃安全的 JSON 落盘（issue #282）。
 
 四个标定 store（放置校正、补偿经验、垂直度、Homography 目录）此前各自持有一份逐字

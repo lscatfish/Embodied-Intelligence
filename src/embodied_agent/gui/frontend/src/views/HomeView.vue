@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 <template>
   <div class="home">
     <StatusBar :state="agentState" />
@@ -98,7 +99,14 @@ export default {
     }
   },
   methods: {
-    async loadConfig() { this.configGroups = await api.getConfig() },
+    async loadConfig() {
+      try {
+        this.configGroups = await api.getConfig()
+      } catch (e) {
+        // 后端重启窗口内加载失败：提示而不是静默空白（issue #1077）
+        alert(this.$t('configPanel.loadFailed', { msg: String(e.message || e) }))
+      }
+    },
     selectInferenceLocation(location) {
       this.inferenceLocation = location
     },
@@ -156,16 +164,35 @@ export default {
         this.hostIps = []
       }
     },
-    async onTextCommand(text) { await api.textCommand(text) },
-    async onSaveConfig(data) {
-      const res = await api.updateConfig(data)
-      // 保存即热更新运行时；结构性参数（端口/模式）需重启才生效，提示用户
-      if (res && res.restart_required && res.restart_required.length) {
-        alert(this.$t('configPanel.restartRequired') + res.restart_required.join(', '))
+    async onTextCommand(text) {
+      try {
+        await api.textCommand(text)
+      } catch (e) {
+        // 语音备用通道失效要当场告知（Agent 未启动等），否则操作工误以为指令已下发（issue #1077）
+        alert(this.$t('textCommand.sendFailed', { msg: String(e.message || e) }))
       }
-      this.loadConfig()
     },
-    async onPrecheck() { const r = await api.precheck(); this.precheckItems = r.items },
+    async onSaveConfig(data) {
+      try {
+        const res = await api.updateConfig(data)
+        // 保存即热更新运行时；结构性参数（端口/模式）需重启才生效，提示用户
+        if (res && res.restart_required && res.restart_required.length) {
+          alert(this.$t('configPanel.restartRequired') + res.restart_required.join(', '))
+        }
+        this.loadConfig()
+      } catch (e) {
+        // 校验失败 400 / 应用失败 502 / 持久化失败 500：提示，表单保留用户编辑值（issue #1077）
+        alert(this.$t('configPanel.saveFailed', { msg: String(e.message || e) }))
+      }
+    },
+    async onPrecheck() {
+      try {
+        const r = await api.precheck()
+        this.precheckItems = r.items
+      } catch (e) {
+        alert(this.$t('precheckPanel.runFailed', { msg: String(e.message || e) }))
+      }
+    },
   },
 }
 </script>

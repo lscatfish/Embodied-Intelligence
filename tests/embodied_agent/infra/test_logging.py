@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """分级日志机制测试：logged 装饰器 + AgentLogger level 透传。"""
 
 from __future__ import annotations
@@ -202,7 +203,7 @@ class TestLogFormatting:
 
     @pytest.mark.asyncio
     async def test_pick_target_includes_angle(self, default_sink):
-        from embodied_agent.robot.placement_math import PickTarget
+        from embodied_agent.robot.placement.math import PickTarget
         from robot_protocol.pose import RobotPose
 
         class _Svc:

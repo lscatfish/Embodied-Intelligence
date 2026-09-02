@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // drag_select —— 裁判拖拽 + 点选 + 选择面板控制器（issue #872，原 app.js「裁判模式：
 // 拖拽」「点选对象」「裁判模式：按钮与表单」「随机/重置/任务卡上传」四分区）。
 // 模块级状态全部留在本件（raycaster/pointerNdc/dragPlane/dragging/viewFrozen/
@@ -13,7 +14,7 @@
 // - refreshCard()：随机重置/载入布局后刷新任务卡贴图（layout_panel 复用）。
 
 import * as THREE from "three";
-import { refreshCardTexture } from "../scene/card_texture.js";
+import { refreshPanelCardTexture } from "../scene/card_texture.js";
 import {
   canDrag,
   clampDragPreview,
@@ -22,6 +23,7 @@ import {
   dragMove,
   dragPreviewCenter,
   selectionActions,
+  shouldFinalizeDrag,
   submitLocal,
   trayRiderOffsets,
 } from "../panel_logic.js";
@@ -249,6 +251,10 @@ function bindPointerEvents() {
       dragHalfSize(target.kind, state.latestView.geometry),
       state.latestView.geometry.table_half_extent
     );
+    // 提交起点 epoch（issue #1107）：提交 await 期间若用户再次 pointerdown 建新拖拽
+    // 会话（pointerdown 已递增 viewEpoch），本 tail 不得收尾——否则 force 轮询会
+    // 把新拖拽中的对象拉回服务端旧位置、解冻会作废新拖拽的冻结/epoch 保护
+    const epochAtSubmit = viewEpoch;
     try {
       if (target.kind === "workbench") {
         await postView("/api/workbench/move", { x: center.x, y: center.y, yaw: wb.yaw });
@@ -268,10 +274,13 @@ function bindPointerEvents() {
       console.error(error);
     }
     // 写回后强制应用一次最新视图（POST 失败时也由此从服务端恢复），再解除冻结；
-    // 解冻前再递增 epoch，作废冻结期间发出的在途轮询，防旧视图延后到达覆盖新状态
-    await pollView({ force: true });
-    viewEpoch += 1;
-    viewFrozen = false;
+    // 解冻前再递增 epoch，作废冻结期间发出的在途轮询，防旧视图延后到达覆盖新状态。
+    // 仅当提交期间无嵌套拖拽插入（epoch 未变）才收尾（issue #1107）
+    if (shouldFinalizeDrag({ epochAtSubmit, currentEpoch: viewEpoch })) {
+      await pollView({ force: true });
+      viewEpoch += 1;
+      viewFrozen = false;
+    }
   });
 
   scene.renderer.domElement.addEventListener("pointercancel", () => {
@@ -371,10 +380,11 @@ export function getSelected() {
   return selected;
 }
 
-// 任务卡贴图刷新（随机重置/重置/载入布局后随场景重摆刷新，layout_panel 复用）
+// 任务卡贴图刷新（随机重置/重置/载入布局后随场景重摆刷新，layout_panel 复用）；
+// 面板观察窗观感路径——CAPTURE 渲染不走这里（内容随快照下发，#960）
 export function refreshCard(slot) {
   const mesh = sceneEntities()?.cardMeshes?.[slot]?.mesh;
-  if (mesh) refreshCardTexture(slot, mesh);
+  if (mesh) refreshPanelCardTexture(slot, mesh);
 }
 
 function bindJudgeButtons() {
@@ -389,11 +399,22 @@ function bindJudgeButtons() {
 
   document.getElementById("randomizeBtn").addEventListener("click", async () => {
     const raw = document.getElementById("seedInput").value.trim();
-    await postView("/api/randomize", { seed: raw === "" ? null : Number(raw) });
+    try {
+      await postView("/api/randomize", { seed: raw === "" ? null : Number(raw) });
+    } catch (error) {
+      // 场景锁定时后端 409（issue #1108）：静默记录，不弹窗（与 layout_panel 一致）
+      console.error(error.message);
+    }
   });
 
   document.getElementById("resetBtn").addEventListener("click", async () => {
-    await postView("/api/reset", {});
+    try {
+      await postView("/api/reset", {});
+    } catch (error) {
+      // 场景锁定时后端 409（issue #1108）：静默记录，不弹窗（与 layout_panel 一致）
+      console.error(error.message);
+      return;
+    }
     refreshCard(1);
     refreshCard(2);
   });

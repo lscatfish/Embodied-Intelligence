@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """任务二工作区 aggregate(issue #311)。
 
 台面模型(见 CONTEXT.md)的唯一 owner,统一拥有五类运行场景:

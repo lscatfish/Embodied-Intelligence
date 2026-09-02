@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """语音客户端共享替身（issue #682）：Announcer 单测 / agent 流程 / step 装配 / 回放栈共用。
 
 原四处 mock 变体收敛为单一 FakeSpeechClient（以 test_announcer 现实现为基底扩展）：
@@ -26,6 +27,7 @@ class FakeSpeechClient:
         self.files: list[str] = []
         self._wakeup_cbs = []
         self._asr_cbs = []
+        self._asr_failed_cbs = []
         self._auto_finish = auto_finish
         self._finish_gate = asyncio.Event()
         if auto_finish:
@@ -40,6 +42,9 @@ class FakeSpeechClient:
 
     def on_asr_result(self, cb) -> None:
         self._asr_cbs.append(cb)
+
+    def on_asr_failed(self, cb) -> None:
+        self._asr_failed_cbs.append(cb)
 
     async def speak(self, text: str) -> None:
         self.calls.append(("speak", text))
@@ -73,3 +78,8 @@ class FakeSpeechClient:
         """测试驱动口：触发识别结果回调。"""
         for cb in self._asr_cbs:
             await cb(text)
+
+    async def emit_asr_failed(self, payload: dict) -> None:
+        """测试驱动口：触发识别失败回调。"""
+        for cb in self._asr_failed_cbs:
+            await cb(payload)

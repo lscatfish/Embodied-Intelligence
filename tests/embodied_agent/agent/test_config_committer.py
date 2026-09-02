@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """配置事务管家（issue #309）：验证 → diff → 热应用 → 全成才提交 的 interface 测试。
 
 铁律：热应用全部成功才提交（先换内存再落盘）；任何一步失败都不留下

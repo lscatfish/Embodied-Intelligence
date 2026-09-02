@@ -1,41 +1,106 @@
-"""WebGL 出图协议：Python↔JS 契约单一来源（issue #752）。
+# SPDX-License-Identifier: Apache-2.0
+"""WebGL 出图协议：Python↔JS 契约单一来源（issue #752；#923 改造；#960 任务卡纹理）。
 
 `CapturePayload` 是一次出图请求的数据契约——字段序列化即 `page.evaluate` 实参
-（浏览器端 `window.__capture(payload)` 直接消费，见 web/static/scene/index.js）。
-投影数学单一来源保留在 render/camera.py（VirtualCamera/project_camera 含畸变语义；
-非零畸变经 #795 的 GLSL 后处理 pass 应用，GLSL 与 project_camera 同一数学模型）；
-本模块只负责把 `CameraView(center, rotation)` 组装成 JS 可消费的 view_matrix
-（4×4 列主序 world→camera，OpenGL 约定，与 three.Matrix4 布局一致），JS 侧不做
-内参推导。
+（浏览器端 `window.__capture({payload, texture_updates})` 直接消费，见
+web/static/capture.js）。#923 起经 `CapturePayload.from_snapshot()` 从不可变
+`RenderSnapshot` 组装：光照（active 预设完整定义 + 阴影/PT 参数）、腕部光参数与
+开关、材质完整档案、畸变系数全部直传——出图页 JS 不存任何渲染参数状态，幂等消费
+全量载荷。#960 起任务卡内容只以 `card_texture_refs`（槽位/尺寸/像素指纹）随载荷
+下发；RGB 像素经内部 `CardTextureUpdate`（ref + base64 RGB，只供 WebGLRenderer →
+HeadlessBrowser 资源同步，**不进** CapturePayload/as_evaluate_args 的常规字段）由
+renderer 增量推送——fingerprint 未变的槽零重复传输。
+
+投影数学单一来源保留在 render/camera.py（VirtualCamera/project_camera 含畸变
+语义；非零畸变经 #795 的 GLSL 后处理 pass 应用，GLSL 与 project_camera 同一数学
+模型）；view_matrix 组装亦在 camera.py（view_matrix_from_camera_view，#923 迁入
+——全仓库唯一矩阵组装），本模块只做快照字段 → JSON 的映射。
 """
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
+from typing import TYPE_CHECKING
 
-import numpy as np
+if TYPE_CHECKING:
+    from simulator.render.snapshot import RenderSnapshot
 
-from simulator.render.camera import CameraView
+
+@dataclass(frozen=True)
+class CardTextureRef:
+    """任务卡纹理引用（轻量身份：槽位/尺寸/像素指纹，不含像素本体）。
+
+    序列化进 CapturePayload.card_texture_refs——出图页按指纹比对本地缓存，缓存
+    缺失或指纹不匹配必须抛错（不沿用旧卡面渲染，#960）。
+    """
+
+    slot_index: int
+    width: int
+    height: int
+    fingerprint: str
+
+
+@dataclass(frozen=True)
+class CardTextureUpdate:
+    """任务卡纹理增量（ref + base64 RGB8 字符串；renderer→浏览器资源同步专用）。
+
+    内部传输对象：只经 `HeadlessBrowser.capture(payload, updates)` 与
+    `window.__capture` 的 texture_updates 通道流转，不进 CapturePayload
+    （as_evaluate_args 不展开本类型——每帧载荷只带 refs，不重复携带像素）。
+    """
+
+    ref: CardTextureRef
+    rgb_b64: str
+
+    def as_dict(self) -> dict:
+        """序列化为 JS 消费结构（ref 字段展平 + base64 RGB）。"""
+        return {**asdict(self.ref), "rgb_b64": self.rgb_b64}
+
+
+@dataclass(frozen=True)
+class SurfaceTextureRef:
+    """表面程序纹理引用（资源身份与采样元数据，不含像素）。"""
+
+    id: str
+    family: str
+    spec_version: str
+    map_type: str
+    width: int
+    height: int
+    encoding: str
+    color_space: str
+    channels: int
+    fingerprint: str
+    tile_size_m: float
+
+
+@dataclass(frozen=True)
+class SurfaceTextureUpdate:
+    """表面程序纹理增量（ref + base64 像素）。"""
+
+    ref: SurfaceTextureRef
+    bytes_b64: str
+
+    def as_dict(self) -> dict:
+        return {**asdict(self.ref), "bytes_b64": self.bytes_b64}
 
 
 @dataclass(frozen=True)
 class CapturePayload:
     """一次出图请求（Python→JS 契约；字段序列化即 page.evaluate 实参）。
 
-    view 为 world.panel_view() 原样（几何+位姿单一数据源，ADR 0019）；fx/fy/cx/cy
-    为 VirtualCamera 内参直传；view_matrix 为 4×4 列主序 world→camera（CameraView
-    组装，见 view_matrix_from_camera_view）。lighting 为环境光档预设 id
-    （#795 双光源模型，预设表唯一数据源在 web/static/scene/lights.js），
-    None = 出图页保持当前档不变；wrist_light 为腕部光开关（DO_00 协议为源，
-    与环境光档正交），None = 出图页保持当前开关不变。materials 为表面材质映射
-    {surface: 材质档案名}（#752 PR-3 / #742，档案唯一数据源在仓库根
-    simulator_materials/*.json），None = 出图页保持当前材质不变。distortion 为
-    镜头畸变五系数（#795，OpenCV 惯例 (k1,k2,p1,p2,k3)，渲染器每次出图全量直传——
-    数值契约由 Python 持有，JS 不存态；None/全零 = 无畸变，出图页跳过畸变
-    后处理 pass，GLSL 与 render/camera.py project_camera 同一数学模型）。
+    view 为 WorldRenderSnapshot.as_view_dict()（几何+位姿单一数据源，ADR 0019）；
+    相机参数来自 CameraFrame（fx/fy/cx/cy 内参直传 + view_matrix 4×4 列主序
+    world→camera，JS 侧不做内参推导）。lighting 为 active 预设完整定义 + 阴影/
+    PT 参数（snake_case 键与 simulator.yaml lighting 节一致）；wrist 为腕部光
+    参数定义、wrist_light 为开关（DO_00 协议为源）；materials 为 {surface:
+    完整材质档案}（JS 不再运行时 fetch）；distortion 为镜头畸变五系数（None/全零
+    = 无畸变，出图页跳过畸变后处理 pass）。card_texture_refs 为任务卡纹理引用
+    （按 slot 升序；像素本体经 texture_updates 增量通道下发，#960）。
+    engine/pt_samples 为 WebGL 引擎模式与路径追踪采样数。
     """
 
-    view: dict  # world.panel_view() 原样
+    view: dict  # WorldRenderSnapshot.as_view_dict()
     width: int
     height: int
     fx: float
@@ -43,55 +108,87 @@ class CapturePayload:
     cx: float
     cy: float
     view_matrix: list[float]  # 4×4 列主序，world→camera
-    lighting: str | None = None  # 环境光档预设 id（lights.js LIGHTING_PRESETS 键，#795 双光源）
-    wrist_light: bool | None = None  # 腕部光开关（#795：DO_00 协议为源），None = 出图页保持当前
-    materials: dict[str, str] | None = None  # {surface: 材质档案名}（simulator_materials/<名>.json）
+    lighting: dict  # {preset: {...}, shadow: {...}, pathtrace: {...}}
+    wrist: dict  # 腕部光参数定义
+    wrist_light: bool  # 腕部光开关（DO_00 协议为源）
+    materials: dict[str, dict]  # {surface: 完整材质档案 payload}
     # 镜头畸变五系数 (k1,k2,p1,p2,k3)，None/全零 = 无畸变（#795 shader 后处理）
-    distortion: tuple[float, float, float, float, float] | None = None
-    # 出图引擎（拟真渲染演进，2026-08-24 目标「分不清楚真假」）：None/"raster" =
-    # 光栅直出（默认，面板预览/测试快路径）；"pathtrace" = 路径追踪（scene/pathtrace/，
-    # 面积光连续软阴影 + IBL 环境 + 蒙特卡洛累积 + 降噪）
+    distortion: tuple[float, float, float, float, float] | None
+    # 任务卡纹理引用（slot 升序；只携带身份不携带像素，#960）
+    card_texture_refs: list[CardTextureRef] = field(default_factory=list)
+    surface_texture_refs: list[SurfaceTextureRef] = field(default_factory=list)
+    surface_texture_bindings: dict[str, dict] = field(default_factory=dict)
+    # 出图引擎模式：None/"raster" = 光栅直出；"pathtrace" = 路径追踪（scene/pathtrace/）
     engine: str | None = None
     # 路径追踪采样数（只随 engine="pathtrace" 消费，None 由 JS 取默认 16）
     pt_samples: int | None = None
 
+    @classmethod
+    def from_snapshot(cls, snapshot: RenderSnapshot, engine: str | None, pt_samples: int | None) -> CapturePayload:
+        """从不可变 RenderSnapshot 组装出图载荷（WebGLRenderer 不手工拆字段）。
+
+        光照/腕部光/材质/畸变/任务卡纹理引用全部来自快照（渲染参数唯一运行态 =
+        RenderState，本函数是 snapshot → payload 的唯一映射点）。card_texture_refs
+        的升序/槽位唯一契约由 RenderSnapshot 构造期（__post_init__）在源头锁定，
+        本函数不重复校验（评审 M2：单一实现）。
+        """
+        camera = snapshot.camera
+        return cls(
+            view=snapshot.world.as_view_dict(),
+            width=camera.width,
+            height=camera.height,
+            fx=camera.fx,
+            fy=camera.fy,
+            cx=camera.cx,
+            cy=camera.cy,
+            view_matrix=list(camera.view_matrix),
+            lighting=snapshot.lighting_payload(),
+            wrist=snapshot.lighting.payload()["wrist"],
+            wrist_light=snapshot.wrist_light,
+            materials={surface: profile.payload() for surface, profile in snapshot.materials.items()},
+            distortion=snapshot.distortion,
+            card_texture_refs=[
+                CardTextureRef(
+                    slot_index=texture.slot_index,
+                    width=texture.width,
+                    height=texture.height,
+                    fingerprint=texture.fingerprint,
+                )
+                for texture in snapshot.card_textures
+            ],
+            surface_texture_refs=[
+                SurfaceTextureRef(
+                    id=texture.id,
+                    family=texture.family,
+                    spec_version=texture.spec_version,
+                    map_type=texture.map_type,
+                    width=texture.width,
+                    height=texture.height,
+                    encoding=texture.encoding,
+                    color_space=texture.color_space,
+                    channels=texture.channels,
+                    fingerprint=texture.fingerprint,
+                    tile_size_m=texture.tile_size_m,
+                )
+                for texture in snapshot.surface_textures
+            ],
+            surface_texture_bindings={
+                surface: {
+                    "map_ids": list(binding.map_ids),
+                    "repeat_u": binding.repeat_u,
+                    "repeat_v": binding.repeat_v,
+                }
+                for surface, binding in snapshot.surface_texture_bindings.items()
+            },
+            engine=engine,
+            pt_samples=pt_samples,
+        )
+
     def as_evaluate_args(self) -> dict:
-        """page.evaluate 实参：字段序列化即契约（asdict 展平 dataclass）。"""
+        """page.evaluate 实参：字段序列化即契约（asdict 展平 dataclass）。
+
+        card_texture_refs 里的 CardTextureRef 一并展平为 dict（JS 按字段名消费）；
+        像素本体（CardTextureUpdate）不在此通道——经 renderer 的 texture_updates
+        增量下发。
+        """
         return asdict(self)
-
-
-def view_matrix_from_camera_view(view: CameraView) -> list[float]:
-    """CameraView → 4×4 列主序 view matrix（world→camera，OpenGL 约定）。
-
-    CameraView.rotation 语义为「基系向量 = rotation @ 相机系向量」（camera.py）：
-    相机系 z 轴沿**光轴方向**（朝下相机 +z_cam 指基系 -Z）。而 three/WebGL 相机
-    视线沿自身 **-Z**。若直接取 rotation 转置作为 view matrix，出图页相机视线会
-    反转（视前方点 z 变正被近裁剪面剔除，场景不可见）。因此需把相机绕 x_cam 轴
-    翻转 180°（R_T = R_C · Rx(π)，y/z 轴同时反转，det=+1 仍为刚体旋转）——该翻转
-    同时使投影像素 v 方向与 camera.py 的 project_camera 完全一致（渲染与投影同源，
-    test_protocol 单测锁定）。旋转部分取 R_T 的转置（基系→相机系），平移 =
-    -R_T^T·center。列主序 16 元数组，与 three.Matrix4.fromArray 一致（JS 侧直设
-    camera.matrixWorldInverse）。
-    """
-    # 相机系→基系；视线沿 +z_cam → three 相机视线沿 -z_T，绕 x_cam 翻转 π 对齐
-    rot = view.rotation @ np.diag([1.0, -1.0, -1.0])
-    rot_t = rot.T
-    t = -(rot_t @ np.asarray(view.center, dtype=np.float64))
-    return [
-        float(rot_t[0, 0]),
-        float(rot_t[1, 0]),
-        float(rot_t[2, 0]),
-        0.0,
-        float(rot_t[0, 1]),
-        float(rot_t[1, 1]),
-        float(rot_t[2, 1]),
-        0.0,
-        float(rot_t[0, 2]),
-        float(rot_t[1, 2]),
-        float(rot_t[2, 2]),
-        0.0,
-        float(t[0]),
-        float(t[1]),
-        float(t[2]),
-        1.0,
-    ]

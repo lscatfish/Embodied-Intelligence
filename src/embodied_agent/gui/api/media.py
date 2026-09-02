@@ -1,7 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
 """图像、健康检查与日志读取 REST adapter。"""
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -9,6 +11,7 @@ from fastapi.responses import FileResponse
 
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.logs import reader as log_reader
+from embodied_agent.gui.path_utils import resolve_within
 from embodied_agent.gui.server import GuiServer
 
 
@@ -53,8 +56,8 @@ def create_media_router(gui: GuiServer, config: AppConfig) -> APIRouter:
 
     @router.get("/images/{filename}")
     async def get_image(filename: str, request: Request):
-        image_path = Path(config.image_dir) / filename
-        if not image_path.exists():
+        image_path = resolve_within(config.image_dir, filename)
+        if image_path is None or not image_path.exists():
             raise HTTPException(status_code=404, detail="图片不存在")
         stat = image_path.stat()
         etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
@@ -82,6 +85,10 @@ def create_media_router(gui: GuiServer, config: AppConfig) -> APIRouter:
     async def read_logs_before(source: str, file: str, before_time: str, limit: int = 500):
         if source not in log_reader.SOURCE_PREFIXES:
             raise HTTPException(status_code=400, detail=f"unknown source: {source}")
-        return {"entries": log_reader.read_before(config.log_dir, source, file, before_time, min(limit, 1000))}
+        # 整文件同步扫描卸载到线程池，避免阻塞事件循环（issue #1065）
+        entries = await asyncio.to_thread(
+            log_reader.read_before, config.log_dir, source, file, before_time, min(limit, 1000)
+        )
+        return {"entries": entries}
 
     return router

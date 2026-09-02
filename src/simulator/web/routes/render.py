@@ -1,23 +1,30 @@
-"""仿真 Web 面板渲染路由（issue #868）：环境光档/表面材质/镜头畸变（8 端点）。
+# SPDX-License-Identifier: Apache-2.0
+"""仿真 Web 面板渲染路由（issue #868；#923/#961/ADR 0025 改造）：环境光档/
+表面材质/镜头畸变/OptiX 档位（12 端点）。
 
-自 `web/app.py` 单工厂纯搬迁（#868）：`_surface_materials`/`_distortion_dict` 由嵌套
-闭包 → 模块级函数，`renderer`/`capture_renderer` 闭包变量 → `ctx.` 前缀机械改写。
-`save_camera_distortion`/`load_camera_distortion`/`MATERIALS_DIR` 经 `web.app` 模块
-属性在调用时解析（测试 monkeypatch 目标，见 tests/simulator/test_panel_distortion.py）。
-handler 内部逻辑一字不改（HTTP 面零变化）。
+光照/材质/畸变端点读写共享 `ctx.render_state`（RenderState 唯一运行态，CAPTURE 与
+面板预览两个出图链路消费同一状态——「双 renderer 手工同步」已删，渲染器零状态）。
+OptiX 档位端点（#961）读写 `ctx.optix_profiles`（OptixProfileService）——档位切换
+是 CAPTURE adapter 实例级操作（候选 prepare → 帧边界换入），不走 RenderState；
+阻塞段（native 构造/prepare/close）一律 `asyncio.to_thread` 下放线程池，不在事件
+循环执行。HTTP 语义：未知档 422（白名单在路由分流）；非 OptiX 后端/切换中/服务
+未就绪 = SimulatorError → 409（全局 handler 之外的显式 409，与端点语义一致）。
+
+`save_camera_distortion`/`load_camera_distortion` 经 `web.app` 模块属性在调用时
+解析（测试 monkeypatch 目标，见 tests/simulator/test_panel_distortion.py）。
 """
 
 from __future__ import annotations
 
-import json
+import asyncio
+from dataclasses import asdict
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 import simulator.web.app as _app
-from simulator.config.mount import MATERIAL_SURFACES
-from simulator.render.renderer import SceneRenderer
+from simulator.config.mount import MATERIAL_SURFACES, OPTIX_PROFILES
 from simulator.world.errors import SimulatorError
 
 if TYPE_CHECKING:
@@ -25,11 +32,11 @@ if TYPE_CHECKING:
 
 
 class _LightingRequest(BaseModel):
-    """环境光档切换请求（#795 双光源模型）：preset = lights.js LIGHTING_PRESETS 键。
+    """环境光档切换请求（#795 双光源模型）：preset = lighting.presets 预设表键。
 
-    非字符串/缺字段由 pydantic 422 拒绝；空串（含纯空白）在本端点显式 400 拒绝。
-    非空字符串一律放行——预设表唯一数据源在 JS 侧 lights.js，未知 id 在下次出图
-    时由 JS 抛 SimulatorError（Python 不复制清单）。只切环境光层，腕部光不受影响。
+    非字符串/缺字段由 pydantic 422 拒绝；空串（含纯空白）在本端点显式 400 拒绝；
+    未知预设 id 在本端点当场 422 拒绝（#923：预设表唯一真相源在 Python
+    RenderState，不再「放行等 JS 出图报错」）。只切环境光层，腕部光不受影响。
     """
 
     preset: str
@@ -39,8 +46,8 @@ class _MaterialActivateRequest(BaseModel):
     """表面材质切换请求（#752 PR-3）：surface ∈ MATERIAL_SURFACES 白名单、
     material = simulator_materials/<名>.json 档案名。
 
-    非字符串/缺字段由 pydantic 422 拒绝；未知 surface / 档案不在目录内由本端点
-    显式 422 拒绝（surface 白名单服务端单一来源 mount.py；档案目录即唯一数据源）。
+    非字符串/缺字段由 pydantic 422 拒绝；未知 surface / 档案不存在或不属于该
+    surface（含跨组）由本端点显式 422 拒绝（校验源 = MaterialCatalog）。
     """
 
     surface: str
@@ -62,181 +69,182 @@ class _DistortionRequest(BaseModel):
     k3: float
 
 
-def _surface_materials() -> dict[str, list[str]]:
-    """按档案 surface 字段归组的可用档案名（{surface: [档案名，排序稳定]}）。
+class _OptixProfileRequest(BaseModel):
+    """OptiX 档位应用请求（#961）：profile = 四档白名单命名档。
 
-    目录即唯一数据源——不硬编码清单（新增档 = 放一个 JSON 并写对 surface 字段，
-    API 自动归组）。读取失败 / 档案缺 surface 字段或值不在白名单 → SimulatorError
-    （坏档案必须暴露，不静默跳过）。档案参数本身的完整校验在 JS 侧
-    scene/materials.js（Python 只读归组字段，不复制参数——lighting 分工同款）。
+    非字符串/缺字段由 pydantic 422 拒绝；未知档名在本端点显式 422（白名单与
+    config.mount OPTIX_PROFILES 同源；service 层再校验一遍作直接调用防线）。
     """
-    grouped: dict[str, list[str]] = {surface: [] for surface in MATERIAL_SURFACES}
-    for path in sorted(_app.MATERIALS_DIR.glob("*.json")):
-        try:
-            profile = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise SimulatorError(f"材质档案读取失败: {path}（{exc}）") from exc
-        surface = profile.get("surface") if isinstance(profile, dict) else None
-        if surface not in MATERIAL_SURFACES:
-            raise SimulatorError(f"材质档案 {path} 的 surface 字段非法: {surface!r}（合法：{list(MATERIAL_SURFACES)}）")
-        grouped[surface].append(path.stem)
-    return grouped
 
-
-def _distortion_dict(renderer: SceneRenderer) -> dict:
-    """当前运行态畸变五系数 → REST 载荷（键名与 yaml/GLSL 一致）。"""
-    coeffs = renderer.distortion
-    if coeffs is None:
-        return {"k1": None, "k2": None, "p1": None, "p2": None, "k3": None}
-    k1, k2, p1, p2, k3 = coeffs
-    return {"k1": k1, "k2": k2, "p1": p1, "p2": p2, "k3": k3}
+    profile: str
 
 
 def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
-    """注册渲染域 8 端点（环境光档/表面材质/镜头畸变）。
+    """注册渲染域 12 端点（环境光档/表面材质/镜头畸变/OptiX 档位）。
 
-    环境光档语义：环境档预设表唯一数据源在 JS 侧 lights.js（LIGHTING_PRESETS：
-    default 标准顶光 / dim 压暗 / ambient_only 残余环境光），Python 只存预设 id、
-    不复制清单；POST 只改渲染器运行态的环境光层（set_lighting，实际光照在下次出
-    图时经 CapturePayload.lighting 由 JS 应用）——**腕部光层正交不受影响**（腕部
-    光唯一源 = DO_00 协议，见 runner.on_light_change）。切换对两个渲染器（CAPTURE
-    全分辨率 + 面板预览）同步——面板页（用户浏览器场景）由前端轮询视图载荷
-    lighting 字段后 applyLighting 即时同步；CAPTURE 出图页在下次 render 时生效。
-    **不写回 simulator.yaml**（`lighting` 节只作启动初值，见 config/mount.py
-    docstring）。
+    环境光档语义：光照定义唯一真相源在 simulator.yaml `lighting` 节（经
+    RenderState 持有）；POST 只改运行态环境层（set_lighting → RenderState，实际
+    光照在下次出图时经快照载荷由 JS 应用）——**腕部光层正交不受影响**（开关唯一
+    源 = DO_00 协议，真值 world.toolhead.light_on）。切换不写回 simulator.yaml。
 
-    表面材质语义：材质档案唯一数据源在仓库根 simulator_materials/*.json（glTF
-    metallic-roughness，挂为 /materials/ 静态路由由 JS 消费），Python 只存
-    {surface: 档案名} 映射；POST 只改渲染器运行态（set_materials，实际材质在
-    下次出图时经 CapturePayload.materials 由 JS 应用）。切换对两个渲染器（CAPTURE
-    全分辨率 + 面板预览）同步；面板页由前端轮询视图载荷 materials 字段后
-    applyMaterials 即时同步。**不写回 simulator.yaml**（`materials` 节只作启动
-    初值，见 config/mount.py）。surface 白名单服务端单一来源 mount.MATERIAL_SURFACES。
+    表面材质语义：档案唯一数据源在仓库根 simulator_materials/*.json（glTF
+    metallic-roughness，MaterialCatalog 完整校验）；POST 只改运行态（set_material，
+    实际材质在下次出图时经快照载荷的完整档案由 JS 应用——运行时不再 fetch）。
+    切换不写回 simulator.yaml。
 
-    镜头畸变语义：当前系数权威值 = 渲染器 camera.distortion（GLSL 后处理与
-    project_camera 同一数学模型）；POST 只改运行态（对 CAPTURE 与面板预览两个
-    渲染器同步 set_distortion，下次出图经 CapturePayload.distortion 全量直传生效）；
-    「保存」经 save_camera_distortion 写回 simulator.yaml camera 节（ruamel
-    round-trip 保留注释/格式）。默认全零 = 无畸变（「好识别默认场景」红线）。真机
-    畸变口径见 docs/design/12-simulator-realistic-rendering.md §7。
+    镜头畸变语义：当前系数权威值 = RenderState（GLSL 后处理与 project_camera
+    同一数学模型）；POST 只改运行态（下次出图经快照载荷全量直传生效）；「保存」
+    经 save_camera_distortion 写回 simulator.yaml camera 节（ruamel round-trip
+    保留注释/格式）。默认全零 = 无畸变（「好识别默认场景」红线）。
     """
 
-    # ---------- 环境光档（#795 双光源模型；原 #747 / #752 PR-2 整档光影模式拆分） ----------
+    # ---------- 环境光档（#795 双光源模型；#923 状态收口） ----------
 
     @router.get("/api/render/lighting")
     async def get_lighting() -> dict:
-        """当前环境光档预设（面板渲染器实例属性；GET 独立端点供 curl/测试读取）。
-
-        前端面板场景的即时同步经视图载荷 `lighting` 字段（_view 附加）轮询获得，
-        本端点是同一值的独立读取通道。无光影能力的渲染器（如 FakeJpegRenderer）
-        返回 {"preset": null}。
-        """
-        return {"preset": ctx.renderer.lighting}
+        """当前环境光档预设（RenderState 运行态；GET 独立端点供 curl/测试读取）。"""
+        return {"preset": ctx.render_state.view().lighting}
 
     @router.post("/api/render/lighting")
     async def set_lighting(body: _LightingRequest) -> dict:
-        """切换环境光档：对 CAPTURE 与面板预览两个渲染器同步 set_lighting。
+        """切换环境光档：写共享 RenderState（CAPTURE 与面板预览两个出图链路同一
+        状态，下次出图同步生效）。
 
         只动环境光层（腕部光开关由 DO_00 协议独占，本端点绝不触碰）。空串（含纯
-        空白）→ 400；缺字段/非字符串由 pydantic 422。非空字符串一律放行——预设表
-        唯一数据源在 JS 侧 lights.js，**未知预设 id 不在本层校验**，在下次出图时
-        由 JS 抛 SimulatorError（Python 不复制清单、不做静默回落）。
+        空白）→ 400；缺字段/非字符串由 pydantic 422。未知预设 id 当场 422（#923：
+        预设表在 Python，RenderState.set_lighting 校验拒绝）。
         """
         preset = body.preset.strip()
         if not preset:
             raise HTTPException(status_code=400, detail="preset 不能为空串")
-        ctx.renderer.set_lighting(preset)
-        if ctx.capture_renderer is not None:
-            ctx.capture_renderer.set_lighting(preset)
+        try:
+            ctx.render_state.set_lighting(preset)
+        except SimulatorError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"preset": preset}
 
-    # ---------- 表面材质（#742 / #752 PR-3） ----------
+    # ---------- 表面材质（#742 / #752 PR-3；#923 状态收口） ----------
 
     @router.get("/api/materials")
     async def get_materials() -> dict:
-        """表面材质清单：每个 surface 的当前激活档案名 + 可用档案名列表。
+        """表面材质清单：每个 surface 的当前激活档案名 + 可用档案名列表 + 完整档案。
 
-        available 按档案 surface 字段归组（目录即唯一数据源——桌面只见桌面档、
-        托盘只见托盘档，跨组档案不混入）；active 来自渲染器实例属性（无材质能力
-        的替身渲染器为 null）。
+        available 来自 MaterialCatalog.available()（目录扫描 + 完整校验的唯一
+        实现，#923——跨组档案不混入、排序稳定）；active 来自 RenderState 运行态；
+        profiles 为 {surface: {档案名: 完整档案}}（#923 新增字段：JS 不再运行时
+        fetch，前端下拉 label 与 applyMaterials 消费同一份数据）。
         """
-        grouped = _surface_materials()
-        active = ctx.renderer.materials or {}
+        state = ctx.render_state.view()
+        grouped = ctx.render_state.available_materials()
+        catalog = ctx.render_state.catalog_payloads()
+        active = state.materials
         return {
             "surfaces": {
                 surface: {"active": active.get(surface), "available": grouped[surface]} for surface in MATERIAL_SURFACES
-            }
+            },
+            "profiles": catalog,
         }
 
     @router.post("/api/materials/activate")
     async def activate_material(body: _MaterialActivateRequest) -> dict:
-        """切换表面材质：对 CAPTURE 与面板预览两个渲染器同步 set_materials。
+        """切换表面材质：写共享 RenderState（下次出图经快照载荷的完整档案生效）。
 
-        校验（不兜底）：surface 不在白名单 → 422；material 不是该 surface 归组的
-        档案名（含跨组档案，如托盘档激活到桌面）→ 422；缺字段/非字符串由 pydantic
-        422。档案参数本身的合法性由 JS 侧 scene/materials.js 应用时校验（坏档案在
-        下次出图时抛错）。
+        校验（不兜底，单一校验源 = MaterialCatalog.profile）：surface 不在白名单
+        → 422；档案不存在或归属错配（含跨组档案）→ 422；缺字段/非字符串由
+        pydantic 422。
         """
         if body.surface not in MATERIAL_SURFACES:
             raise HTTPException(
                 status_code=422, detail=f"未知材质表面: {body.surface}（合法：{list(MATERIAL_SURFACES)}）"
             )
-        available = _surface_materials()[body.surface]
-        if body.material not in available:
-            raise HTTPException(
-                status_code=422,
-                detail=f"材质档案不存在或不属于表面 {body.surface}: {body.material}（可扫描 simulator_materials/ 目录）",
-            )
-        updated = dict(ctx.renderer.materials or {})
-        updated[body.surface] = body.material
-        ctx.renderer.set_materials(updated)
-        if ctx.capture_renderer is not None:
-            ctx.capture_renderer.set_materials(dict(updated))
-        return {"materials": updated}
+        try:
+            ctx.render_state.set_material(body.surface, body.material)
+        except SimulatorError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"materials": dict(ctx.render_state.view().materials)}
 
     # ---------- 镜头畸变（#795：面板五参数调参 + 显式保存写回） ----------
 
     @router.get("/api/camera/distortion")
     async def get_distortion() -> dict:
-        """当前镜头畸变五系数（渲染器实例属性；面板数值输入回显源）。
-
-        无畸变能力的渲染器（如 FakeJpegRenderer）各键返回 null。
-        """
-        return _distortion_dict(ctx.renderer)
+        """当前镜头畸变五系数（RenderState 运行态；面板数值输入回显源）。"""
+        return ctx.render_state.view().distortion_payload()
 
     @router.post("/api/camera/distortion")
     async def set_distortion(body: _DistortionRequest) -> dict:
-        """实时调畸变（五系数全量）：对 CAPTURE 与面板预览两个渲染器同步
-        set_distortion，下次出图生效（GLSL 后处理）。只改运行态，不落盘——
-        持久化走 /api/camera/distortion/save（同 #469「调参不自动落盘」定案）。
-        缺字段/非数值由 pydantic 422。
+        """实时调畸变（五系数全量）：写共享 RenderState，下次出图生效（GLSL 后处理）。
+        只改运行态，不落盘——持久化走 /api/camera/distortion/save（同 #469「调参
+        不自动落盘」定案）。缺字段/非数值由 pydantic 422。
         """
-        coeffs = (body.k1, body.k2, body.p1, body.p2, body.k3)
-        ctx.renderer.set_distortion(coeffs)
-        if ctx.capture_renderer is not None:
-            ctx.capture_renderer.set_distortion(coeffs)
-        return _distortion_dict(ctx.renderer)
+        ctx.render_state.set_distortion((body.k1, body.k2, body.p1, body.p2, body.k3))
+        return ctx.render_state.view().distortion_payload()
 
     @router.post("/api/camera/distortion/save")
     async def save_distortion() -> dict:
         """保存畸变系数到 simulator.yaml：把当前运行态五系数写回 camera 节
         （ruamel round-trip 保留注释/格式/其他节）。只持久化、不改变运行态。
-        无畸变能力的渲染器（distortion 为 None）→ 409（无值可保存，不静默写零）。
+        写盘在线程池执行（禁事件循环阻塞 I/O）。
         """
-        coeffs = ctx.renderer.distortion
-        if coeffs is None:
-            raise HTTPException(status_code=409, detail="当前渲染器无畸变能力，无系数可保存")
-        _app.save_camera_distortion(coeffs)
-        return _distortion_dict(ctx.renderer)
+        coeffs = ctx.render_state.view().distortion
+        await asyncio.to_thread(_app.save_camera_distortion, coeffs)
+        return ctx.render_state.view().distortion_payload()
 
     @router.post("/api/camera/distortion/reload")
     async def reload_distortion() -> dict:
-        """重置为文件值：从 simulator.yaml 重读畸变五系数重置运行态（对 CAPTURE 与
-        面板预览两个渲染器同步）。文件缺失/键缺省 → 全零（NO_DISTORTION 内置默认，
-        load_camera_distortion 口径）；文件损坏 → SimulatorError（全局 handler 转 409）。
+        """重置为文件值：从 simulator.yaml 重读畸变五系数重置运行态。文件缺失/
+        键缺省 → 全零（NO_DISTORTION 内置默认，load_camera_distortion 口径）；
+        文件损坏 → SimulatorError（全局 handler 转 409）。读盘在线程池执行。
         """
-        coeffs = _app.load_camera_distortion()
-        ctx.renderer.set_distortion(coeffs)
-        if ctx.capture_renderer is not None:
-            ctx.capture_renderer.set_distortion(coeffs)
-        return _distortion_dict(ctx.renderer)
+        coeffs = await asyncio.to_thread(_app.load_camera_distortion)
+        ctx.render_state.set_distortion(coeffs)
+        return ctx.render_state.view().distortion_payload()
+
+    # ---------- OptiX 档位（#961 / ADR 0025 决策 8：运行时档位热切） ----------
+
+    @router.get("/api/render/optix-profile")
+    async def get_optix_profile() -> dict:
+        """当前 OptiX 档位状态（active=运行态、saved=simulator.yaml 真值、
+        switching=切档任务在途）。backend 非 OptiX 时 available=False 其余字段
+        仍完整返回（前端禁用控件但能显示档位清单与文件值）。saved 每次重读
+        simulator.yaml（线程池执行，禁事件循环阻塞 I/O）。
+        """
+        return asdict(await asyncio.to_thread(ctx.optix_profiles.view))
+
+    @router.post("/api/render/optix-profile")
+    async def apply_optix_profile(body: _OptixProfileRequest) -> dict:
+        """应用档位（只改运行态）：候选 renderer 构造+prepare+纹理同步+预热在
+        线程池完成后帧边界换入（CaptureService.replace_renderer）；失败保留旧档
+        原错抛出。未知档 422；非 OptiX 后端/切换中 409。阻塞段全部 to_thread
+        ——native 构造/prepare/close 绝不在事件循环执行。
+        """
+        if body.profile not in OPTIX_PROFILES:
+            raise HTTPException(
+                status_code=422, detail=f"未知 OptiX 渲染档: {body.profile}（合法：{list(OPTIX_PROFILES)}）"
+            )
+        try:
+            view = await asyncio.to_thread(ctx.optix_profiles.apply, body.profile)
+        except SimulatorError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return asdict(view)
+
+    @router.post("/api/render/optix-profile/save")
+    async def save_optix_profile() -> dict:
+        """保存当前 active 档到 simulator.yaml render.optix.profile（ruamel
+        round-trip 保留注释/其他键）。非 OptiX 后端/切换中 409。
+        """
+        try:
+            view = await asyncio.to_thread(ctx.optix_profiles.save)
+        except SimulatorError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return asdict(view)
+
+    @router.post("/api/render/optix-profile/reload")
+    async def reload_optix_profile() -> dict:
+        """重置为文件值：读 simulator.yaml 档位并走与 apply 相同的热切路径
+        （切换失败 active 保持，不能只改回显）。非 OptiX 后端/切换中 409。
+        """
+        try:
+            view = await asyncio.to_thread(ctx.optix_profiles.reload)
+        except SimulatorError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return asdict(view)

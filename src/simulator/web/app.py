@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板 FastAPI 应用工厂（issue #407 / #457；组合根 issue #868）。
 
 `create_panel_app(world, renderer, executor=None)` 注入仿真世界与渲染器（引用注入，
@@ -49,10 +50,14 @@ handler 实现归属见 `web/routes/` 各域模块）：
                                      吸盘 rematerialize；MotionExecutor.busy 时 409 运动中拒调）
 - POST /api/toolhead/mount/save      把当前运行态参数写回 simulator.yaml（ruamel round-trip）
 - POST /api/toolhead/mount/reload    从 simulator.yaml 重读重置运行态（吸盘走 rematerialize）
-- POST /api/cards/{slot}/image       请求体即图片字节（image/*），存为 TaskCard.image
-- GET  /api/cards/{slot}/image       返回任务卡图片字节（无图 404，前端画占位卡）
-- POST /api/randomize                {seed?: int} 调 world.randomize_layout
-- POST /api/reset                    就地重置为默认布局（SimWorld.reset_to_default 走重物化），不替换世界对象
+- POST /api/cards/{slot}/image       请求体即图片字节（image/*），经 CardTextureService
+                                     校验后存为 TaskCard.image；坏图 422（旧图保持），
+                                     空体 400（#960：上传端只接受可解码图片）
+- GET  /api/cards/{slot}/image       返回任务卡原始上传字节（逐字节无损；无图 404）。
+                                     仅保留给上传回显与面板 3D 观察窗——CAPTURE 渲染
+                                     不再请求本端点（任务卡内容经渲染快照下发，#960）
+- POST /api/randomize                {seed?: int} 调 world.randomize_layout（场景级重摆：场景锁定时 409）
+- POST /api/reset                    就地重置为默认布局（SimWorld.reset_to_default 走重物化），不替换世界对象（场景级重摆：场景锁定时 409）
 - GET  /api/layouts                  布局存档列表 {"names": [...], "last": 名|None}（issue #507）
 - POST /api/layouts/save             {name} 保存当前布局快照（持有中 ok:false + 原因；运动中 409）
 - POST /api/layouts/load             {name} 载入布局（场景锁/运动中 409；未知名 404；持有中/损坏 ok:false + 原因）
@@ -79,6 +84,16 @@ handler 实现归属见 `web/routes/` 各域模块）：
                                      （ruamel round-trip）；渲染器无畸变能力 409
 - POST /api/camera/distortion/reload 从 simulator.yaml 重读畸变系数重置运行态（文件
                                      缺失/键缺省 → 全零；文件损坏 → 409）
+- GET  /api/render/optix-profile      OptiX 档位状态 {available, active, saved,
+                                     profiles, switching}（#961；saved 每次从
+                                     simulator.yaml 重读）
+- POST /api/render/optix-profile      {profile} 应用档位：只改运行态，候选 renderer
+                                     prepare 就绪后帧边界换入（失败保留旧档）；
+                                     未知档 422、非 OptiX 后端/切换中 409
+- POST /api/render/optix-profile/save 保存当前 active 档到 simulator.yaml
+                                     render.optix.profile（ruamel round-trip）
+- POST /api/render/optix-profile/reload 读文件档位并走同一热切路径重置（切换失败
+                                     active 保持）
 
 **双光源模型（#795；原 #747 / #752 PR-2 整档光影模式拆分）**：光照 = 环境光层 ×
 腕部光层两个正交维度。环境档预设表唯一数据源在 `web/static/scene/lights.js`
@@ -113,9 +128,12 @@ ok 分流），不抛 500。grip/release 是泵开关（issue #508，全幂等�
 中间帧即真实状态（agent 中途拍照可见自洽半程位姿），骑板随动经
 SimWorld.apply_yaw_delta → set_tray_pose 唯一实现每小步维持；前端零改动，10Hz 轮询
 逐帧呈现；请求内推进完整动画后返回（返回即到位契约不变）。动画中再点打断续转
-（旧请求 interrupted:true 提前返回，新动画从当前真实 yaw 续转）。场景级/对象级写入
-端点（拖拽提交、随机、重置、载入布局、扶正、重物化调参）写世界前先令在途动画让位
-（yaw_animator.stop_and_wait）；吸取/释放与动画共存（持有中方块每小步被随动排除）。
+（旧请求 interrupted:true 提前返回，新动画从当前真实 yaw 续转）。场景级写入端点
+（随机、重置、载入布局、重物化调参）统一经 `PanelContext.scene_write_window`
+独占（issue #1098）：先占运动通道（在途/新运动排队，不在重建脚下插值）再令在途
+动画让位；对象级写入端点（拖拽提交、扶正）只令在途动画让位
+（yaw_animator.stop_and_wait，与运动并存的既有语义）；吸取/释放与动画共存
+（持有中方块每小步被随动排除）。
 
 **裁判 POST 返回体统一切为面板视图载荷（SimWorld.panel_view() + app 层附加场景锁）**：
 这些端点的唯一消费者就是本 Web 前端，属 sim 内部通道（ADR 0019 预留「内部信息走
@@ -128,6 +146,8 @@ sim 自有面板内部通道」）；对外 GET /api/snapshot 一字不改（协
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -137,12 +157,18 @@ from fastapi.staticfiles import StaticFiles
 
 from simulator.config.mount import (  # noqa: F401 — 组合根自身不调用，但须保留为模块属性：
     load_camera_distortion,  # routes/render 经本模块属性访问（测试 monkeypatch 目标）
+    load_lighting_config,  # render_state 缺省自建消费（本模块）
+    load_materials,  # render_state 缺省自建消费（本模块）
     load_toolhead_mount,  # routes/mount 经本模块属性访问（测试 monkeypatch 目标）
     save_camera_distortion,  # routes/render 经本模块属性访问（测试 monkeypatch 目标）
     save_toolhead_mount,  # routes/mount 经本模块属性访问（测试 monkeypatch 目标）
 )
 from simulator.motion.motion_executor import MotionExecutor
-from simulator.render.renderer import SceneRenderer
+from simulator.render.capture import CaptureService
+from simulator.render.card_texture import CardTextureService
+from simulator.render.materials import MATERIALS_DIR, load_material_catalog
+from simulator.render.optix.profile_service import OptixProfileService
+from simulator.render.state import RenderState
 from simulator.store.layout_store import LayoutStore
 from simulator.web.routes.arm import register_arm_routes
 from simulator.web.routes.layouts import register_layouts_routes
@@ -161,19 +187,17 @@ PANEL_DEFAULT_PORT = 8090
 # 静态资源目录（无构建纯静态前端；vendor/three.js 现场按 README 放置，gitignore 不入库）
 STATIC_DIR = Path(__file__).parent / "static"
 
-# 材质档案目录（issue #742 / #752 PR-3）：仓库根 simulator_materials/（入库，与
-# simulator.yaml 同级），锚定方式同 config/mount.py MOUNT_CONFIG_PATH；挂为静态路由
-# /materials/ 供 JS（scene/materials.js）按需 fetch——目录即档案唯一数据源。
-# 入库目录缺失 = 仓库损坏 → create_panel_app 直接抛 SimulatorError，不兜底。
-MATERIALS_DIR = Path(__file__).resolve().parents[3] / "simulator_materials"
+# 材质档案目录：单一来源在 render/materials.py（MATERIALS_DIR，#923 收敛——本模块
+# import 消费，挂为静态路由 /materials/ 供归档查阅；运行时渲染不 fetch）
 
 
 @dataclass
 class _SceneLock:
     """面板会话态场景锁（web 层内存，重启回默认不锁）。
 
-    锁定后拖拽类端点（blocks/tray/cards/workbench move）返 409；机械臂端点**不受限**
-    （锁场景不锁臂）。与 `world.workbench.locked` 两级叠加：场景锁 = 总闸，
+    锁定后拖拽类端点（blocks/tray/cards/workbench move）与场景级重摆端点
+    （载入布局/一键随机/场景重置）返 409；机械臂端点**不受限**（锁场景不锁臂）。
+    与 `world.workbench.locked` 两级叠加：场景锁 = 总闸，
     workbench.locked 语义不变（默认 True 只锁工作台）。锁是 web 层会话态，**不放
     world**——面板视图（SimWorld.panel_view）是 world 层方法，锁由 app 层附加到
     视图载荷（见 `PanelContext.view`）。
@@ -186,49 +210,79 @@ class _SceneLock:
 class PanelContext:
     """面板域路由共享上下文（issue #868）：组合根构造后注入各 `register_xxx_routes`。
 
-    字段 = `create_panel_app` 注入件 + web 层会话态（场景锁/旋转动画）；`view()` 为
-    原 `_view()` 闭包迁移（`world.panel_view()` + app 层附加 scene_locked/lighting/
-    wrist_light/materials，附加顺序不变）。
+    字段 = `create_panel_app` 注入件 + web 层会话态（场景锁/旋转动画）。渲染面
+    （#923/ADR 0025）：preview_capture 为面板预览出图服务（frame.jpeg 经 CaptureService
+    快照出图）；render_state 为共享渲染状态唯一运行态（环境光档/材质/畸变的读写
+    都走它——旧「双 renderer 同步」已删，渲染器零状态）。
     """
 
     world: SimWorld
-    renderer: SceneRenderer
+    preview_capture: CaptureService
     executor: MotionExecutor | None
     layout_store: LayoutStore
-    capture_renderer: SceneRenderer | None  # #795 双渲染器同步用
+    render_state: RenderState
+    card_textures: CardTextureService
+    optix_profiles: OptixProfileService  # OptiX 档位运行时切换（#961；非 optix 后端恒 unavailable）
     scene_lock: _SceneLock  # 会话态场景锁（web 层）
     yaw_animator: YawAnimator  # 旋转步进动画（web 层）
 
     def view(self) -> dict:
-        """面板视图载荷 + 会话态场景锁 + 环境光档 + 腕部光开关 + 表面材质映射（app
-        层附加，world 保持纯 world 层）。
+        """面板视图载荷 + 会话态场景锁 + 光照/腕部光/材质（app 层附加）。
 
         全部裁判/机械臂 POST 与 GET /api/panel/view 统一返回本函数结果——前端单轮询源
-        （10Hz）即可读到场景锁态与光照状态，无需第二个轮询端点；锁是 web 层会话态，
-        塞进 world 层方法会污染世界模型，故在 app 层附加 `scene_locked` 字段；双光源
-        （#795）同理在 app 层附加 `lighting`（环境光档）与 `wrist_light`（腕部光开关，
-        DO_00 协议为源）、表面材质（#752 PR-3）附加 `materials` 字段（值 = 渲染器
-        实例属性，按 #457 scene_locked 先例，不放 world）。
+        （10Hz）即可读到场景锁态与渲染状态，无需第二个轮询端点。附加字段（不放
+        world，保持纯 world 层）：
+        - `scene_locked`：web 层会话态；
+        - `lighting`：完整光照定义 + active 档（RenderStateView.lighting_payload，
+          前端下拉选项与 applyLighting 消费完整定义，#923）；
+        - `wrist_light`：腕部光开关（读世界快照 toolhead.light_on——DO_00 协议为
+          唯一写源，渲染状态不复制开关）；
+        - `materials`：{surface: 完整材质档案}（applyMaterials 直接消费，JS 不再
+          运行时 fetch）。
         """
         view = self.world.panel_view()
+        state = self.render_state.view()
         view["scene_locked"] = self.scene_lock.locked
-        view["lighting"] = self.renderer.lighting
-        view["wrist_light"] = self.renderer.wrist_light
-        view["materials"] = self.renderer.materials
+        view["lighting"] = state.lighting_payload()
+        view["wrist_light"] = view["toolhead"]["light_on"]
+        view["materials"] = state.materials_payload()
         return view
+
+    @contextlib.asynccontextmanager
+    async def scene_write_window(self) -> AsyncIterator[None]:
+        """场景级写入（引擎重建/重摆：重物化调参、重置为文件值、载入布局、随机、
+        重置）统一独占前置（issue #1098）。
+
+        先占运动通道（`MotionExecutor.exclusive_window`——「busy 快照 → 让位 →
+        重建」的 await 缝隙从执行器源上闭合，窗口内新运动排队不启动、在途运动
+        走完后窗口才进入），再打断在途 yaw 动画并等其退出（#561 让位）；之后
+        写入者独占引擎场景。锁序 motion → anim 单向（无反向嵌套路径，无死锁）。
+        executor 未注入（测试装配，无运动通道）时退化为仅令动画让位。调用方
+        保留各自的 busy 409 快速失败（调参/载入，#469）——409 是 UX 优化，
+        正确性由本窗口的持锁事实保证。
+        """
+        if self.executor is None:
+            await self.yaw_animator.stop_and_wait()
+            yield
+            return
+        async with self.executor.exclusive_window():
+            await self.yaw_animator.stop_and_wait()
+            yield
 
 
 def create_panel_app(
     world: SimWorld,
-    renderer: SceneRenderer,
+    preview_capture: CaptureService,
     executor: MotionExecutor | None = None,
     layout_store: LayoutStore | None = None,
-    capture_renderer: SceneRenderer | None = None,
+    render_state: RenderState | None = None,
+    card_textures: CardTextureService | None = None,
+    optix_profiles: OptixProfileService | None = None,
 ) -> FastAPI:
     """创建仿真 Web 面板 FastAPI 应用（组合根，issue #868）。
 
-    world / renderer 均为引用注入：面板操作直接写 world；frame 端点调
-    renderer.render_jpeg(world) 按当前法兰位姿出图。
+    world / preview_capture 均为引用注入：面板操作直接写 world；frame 端点经
+    preview_capture.render_jpeg()（快照原子组装，#923）按当前法兰位姿出图。
 
     executor（issue #457）为运动执行器引用注入：机械臂控制端点（点动/直达）调
     `executor.move_to`，与 TCP 通道（net/robot_server）共用同一运动语义/串行锁；
@@ -236,15 +290,40 @@ def create_panel_app(
     零改动；runner 显式注入同一实例，见 runner.py）。
 
     layout_store（issue #507）为布局存档存取服务对象引用注入（缺省自建指向仓库
-    `data/sim_layouts/`）；runner 显式传入与启动恢复同一个实例。save/load 端点
-    的「运动中拒保存/载入」经注入的 executor.busy 判定（缺省 None 时跳过）。
+    `data/sim_layouts/`）；runner 显式传入与启动恢复同一个实例。
 
-    capture_renderer（#795 双光源模型）为 CAPTURE 全分辨率渲染器引用注入（runner 把
-    与 vision_server 同一个渲染器传入）：环境光档切换需对**两个**渲染器（CAPTURE
-    + 面板预览 renderer）同步 set_lighting——缺省 None 时 /api/render/lighting
-    只切 renderer（单渲染器测试零改动）。
+    render_state（#923/ADR 0025）为共享渲染状态（环境光档/材质/畸变唯一运行态，
+    runner 与 CAPTURE 服务传同一实例——两个出图链路消费同一状态）；缺省 None 时
+    自建（simulator.yaml 光照定义 + simulator_materials 目录 + materials 节激活档，
+    与 runner 缺省装配同源）。
+
+    card_textures（#960）为任务卡像素契约服务（上传校验 + 渲染解码共用）；缺省
+    None 时自建一个实例，且若 render_state 也是缺省自建的，把**同一实例**注入该
+    RenderState（缺省装配共享单例，不各建缓存）；runner 显式构造并同源注入两处。
+
+    optix_profiles（#961）为 OptiX 档位运行时切换服务；缺省 None 时自建恒
+    unavailable 的服务（provider 无绑定——CAPTURE 选择结果缺失/非 optix 后端，
+    面板档位控件禁用）。runner 注入经 provider 晚读真实选择结果的实例。
     """
     app = FastAPI(title="仿真 Web 面板", docs_url=None, redoc_url=None, openapi_url=None)
+    # 任务卡像素契约服务缺省自建（#960）：render_state 缺省装配时注入同一实例
+    if card_textures is None:
+        card_textures = CardTextureService()
+    # 渲染状态缺省自建（与 runner 同源装配）：lighting 节 + 材质目录 + materials 激活档
+    if render_state is None:
+        lighting_config = load_lighting_config()
+        render_state = RenderState(
+            lighting=lighting_config.definition,
+            materials=load_material_catalog(),
+            active_lighting=lighting_config.active,
+            active_materials=load_materials(),
+            distortion=load_camera_distortion(),
+            card_textures=card_textures,
+        )
+    # OptiX 档位服务缺省自建（#961）：恒 unavailable（无 CAPTURE 选择绑定——
+    # 非 runner 装配路径下面板档位控件禁用，路由层不做 None 分支）
+    if optix_profiles is None:
+        optix_profiles = OptixProfileService(lambda: None, lambda: None)
     # 材质档案目录入库（issue #742 / #752 PR-3）：缺失 = 仓库损坏，直接抛错不兜底
     # （GET /api/materials 的 available 与 POST 的档案名校验都以它为唯一数据源）
     if not MATERIALS_DIR.is_dir():
@@ -258,10 +337,12 @@ def create_panel_app(
     yaw_animator = YawAnimator(world)
     ctx = PanelContext(
         world=world,
-        renderer=renderer,
+        preview_capture=preview_capture,
         executor=executor,
         layout_store=store,
-        capture_renderer=capture_renderer,
+        render_state=render_state,
+        card_textures=card_textures,
+        optix_profiles=optix_profiles,
         scene_lock=scene_lock,
         yaw_animator=yaw_animator,
     )

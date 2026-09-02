@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板场景路由（issue #868）：视图/画面/裁判拖拽/随机重置/任务卡/场景锁（14 端点）。
 
 自 `web/app.py` 单工厂纯搬迁（#868）：`_view()` 闭包 → `PanelContext.view()`，
@@ -15,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from simulator.store.layout_store import sniff_image_ext
 from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y, BlockColor, BlockState, TaskCard
+from simulator.world.errors import SimulatorError
 from simulator.world.world import clamp_point_to_fence
 
 if TYPE_CHECKING:
@@ -79,12 +81,12 @@ def register_scene_routes(router: APIRouter, ctx: PanelContext) -> None:
 
     @router.get("/api/frame.jpeg")
     async def get_frame() -> Response:
-        """腕部相机实时画面（渲染器按当前法兰位姿出 JPEG）。
+        """腕部相机实时画面（面板预览出图服务按当前法兰位姿出 JPEG，#923）。
 
         渲染放线程池（issue #642）：软渲染一帧耗时随分辨率走数百毫秒，
         同步调用会把视图轮询/点动/TCP 全堵在同一事件循环上。
         """
-        jpeg = await asyncio.to_thread(ctx.renderer.render_jpeg, ctx.world)
+        jpeg = await asyncio.to_thread(ctx.preview_capture.render_jpeg)
         return Response(content=jpeg, media_type="image/jpeg")
 
     # ---------- 裁判模式 ----------
@@ -154,33 +156,59 @@ def register_scene_routes(router: APIRouter, ctx: PanelContext) -> None:
 
     @router.post("/api/cards/{slot}/image")
     async def upload_card_image(slot: int, request: Request) -> dict:
-        """上传任务卡图片：请求体即图片字节，存为 TaskCard.image（渲染器直接解码贴图）。"""
-        card = _find_card(ctx.world, slot)
+        """上传任务卡图片（#960 像素契约的上传闸）。
+
+        固定顺序：读体（空体 400）→ 经共享 CardTextureService 解码校验（线程池
+        下放，坏图显式转 422——app 层 SimulatorError 全局 handler 会转 409，本
+        端点必须拦截改写；此时尚未写 world，旧图保持不变）→ `world.set_card_image`
+        原子替换原始字节 → 返回视图载荷。原始字节是 GET/布局存档的无损真值，
+        派生像素不落库。
+        """
+        _find_card(ctx.world, slot)
         data = await request.body()
         if not data:
             raise HTTPException(status_code=400, detail="请求体为空：需要图片字节")
-        card.image = data
+        try:
+            await asyncio.to_thread(ctx.card_textures.validate_upload, slot, data)
+        except SimulatorError as exc:
+            raise HTTPException(status_code=422, detail=f"任务卡 {slot} 图片不可解码: {exc}") from exc
+        ctx.world.set_card_image(slot, data)
         return ctx.view()
 
     @router.get("/api/cards/{slot}/image")
     async def get_card_image(slot: int) -> Response:
-        """任务卡图片字节（供 three.js 贴图）；未上传过图片时 404（前端画占位卡）。"""
-        card = _find_card(ctx.world, slot)
-        if not isinstance(card.image, bytes) or not card.image:
+        """任务卡原始上传字节（逐字节无损，供上传回显与面板 3D 观察窗贴图）。
+
+        CAPTURE 渲染已不走本端点（任务卡内容经渲染快照 card_textures 下发，#960）。
+        无图 404；MIME 沿用魔数嗅探；不得把规范化 RGB 像素暴露为 GET 结果。
+        """
+        _find_card(ctx.world, slot)
+        image = ctx.world.card_image(slot)
+        if image is None:
             raise HTTPException(status_code=404, detail=f"任务卡 {slot} 尚无上传图片")
-        return Response(content=card.image, media_type=_sniff_image_media_type(card.image))
+        return Response(content=image, media_type=_sniff_image_media_type(image))
 
     @router.post("/api/randomize")
     async def randomize(body: _RandomizeRequest) -> dict:
-        # 整体重摆：在途旋转动画先让位（issue #561）
-        await ctx.yaw_animator.stop_and_wait()
-        ctx.world.randomize_layout(seed=body.seed)
+        # 整体重摆 = 场景级重摆（与载入布局同语义）：场景锁拒绝（issue #1108——锁场景
+        # 冻结布局供演练，随机重摆不得绕过冻结）；场景写入独占窗口（issue #1098：
+        # 占运动通道——在途运动排队走完后再重摆，重摆不再落在插值脚下 + 在途旋转
+        # 动画让位 issue #561）
+        if ctx.scene_lock.locked:
+            raise HTTPException(status_code=409, detail="场景已锁定，一键随机被禁用")
+        async with ctx.scene_write_window():
+            ctx.world.randomize_layout(seed=body.seed)
         return ctx.view()
 
     @router.post("/api/reset")
     async def reset() -> dict:
-        await ctx.yaw_animator.stop_and_wait()
-        ctx.world.reset_to_default()
+        # 场景级重摆（重物化回默认布局）：场景锁拒绝（issue #1108，同 randomize/载入
+        # 布局语义）；reset 走 rematerialize（#485 吞并 D），同受场景写入独占窗口
+        # 保护（issue #1098）
+        if ctx.scene_lock.locked:
+            raise HTTPException(status_code=409, detail="场景已锁定，场景重置被禁用")
+        async with ctx.scene_write_window():
+            ctx.world.reset_to_default()
         return ctx.view()
 
     # ---------- 场景锁定键（issue #457，会话态内存，重启回默认不锁） ----------

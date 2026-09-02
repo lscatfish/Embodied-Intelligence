@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """ticket-03: 全 6 色检测。"""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """标定网格形状对象体系（issue #127 提取 / issue #128 扩展点；#670 期 2 双步长 + 参数化名）。
 
 形状即对象：每种扫点网格形状一个实现类，注册表按名解析。
@@ -6,6 +7,10 @@
 issue #670 期 2：offsets 接受 X/Y 双步长（可变长宽比铺满视野）；resolve_shape
 支持参数化名 ``grid{cols}x{rows}``（2≤cols,rows≤6）——前端「自定义行×列」直接
 拼名传入，无需逐个注册。
+
+对角点契约（issue #1295）：homography 流程要求形状有对角点（`diagonal_corners`/
+`has_diagonal_corners`——角点推导唯一声明地，角点实拍验证依赖对角点取各轴最坏
+位移，start 闸拦截）；plane 流程不要求。
 """
 
 from __future__ import annotations
@@ -13,7 +18,9 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 
-# 参数化网格名的合法范围（grid2x2 下限与 finish 每档 ≥6 点约束兼容、grid6x6 上限防超时）
+# 参数化网格名的合法范围（2/6 是命名语法边界；grid6x6 上限防超时。全局相机模型
+# 流程另有每档 ≥6 点工程鲁棒性阈值——grid2x2（4 点）在该流程被 homography start
+# 拒绝，见 sweep.py 会话闸与 camera/model.MIN_POINTS_PER_TIER，issue #1042）
 PARAMETRIC_MIN = 2
 PARAMETRIC_MAX = 6
 _PARAMETRIC_RE = re.compile(r"^grid(\d+)x(\d+)$")
@@ -42,6 +49,23 @@ class GridShape(ABC):
         """最大 |列/行序号|（步长反算与角点验证的极端点推导共用单点，issue #771/#773）。"""
         unit_offsets = self.offsets(1.0, 1.0)
         return (max(abs(dx) for dx, _ in unit_offsets), max(abs(dy) for _, dy in unit_offsets))
+
+    def diagonal_corners(self) -> list[tuple[float, float]]:
+        """对角点坐标（|dx|、|dy| 同时到各轴极值的点，issue #1295）。
+
+        homography 角点实拍验证逐角点移机使用；角点推导唯一声明地，
+        ``has_diagonal_corners`` 与 scanner._fit_steps_to_frame 共用本方法。
+        """
+        max_index_x, max_index_y = self.max_indices()
+        return [(dx, dy) for dx, dy in self.offsets(1.0, 1.0) if abs(dx) == max_index_x and abs(dy) == max_index_y]
+
+    def has_diagonal_corners(self) -> bool:
+        """是否存在对角点（issue #1295）。
+
+        homography 流程的角点实拍验证依赖对角点取各轴最坏位移（start 闸消费本谓词，
+        scanner 消费 ``diagonal_corners``）；plane 流程不消费。
+        """
+        return bool(self.diagonal_corners())
 
 
 class Grid3x3(GridShape):
@@ -73,7 +97,10 @@ class Ring8(GridShape):
 
 
 class Cross5(GridShape):
-    """十字（5 点）：中心 + 四边中点。减点下限场景（finish 最低 4 点，留 1 点余量）。"""
+    """十字（5 点）：中心 + 四边中点。plane 网格扫点流程可用；homography 全局相机
+    模型流程每档需 ≥6 点（#590 定的工程鲁棒性阈值），5 点低于该阈值，start 即拒绝
+    （issue #1042）。旧 docstring「finish 最低 4 点」是 #590 前单档单应求解时代的
+    语义，已随求解器重写失效。"""
 
     name = "cross5"
     label = "十字五点"

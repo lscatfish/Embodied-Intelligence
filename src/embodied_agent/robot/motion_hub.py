@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """统一运动控制互斥器（issue #667 期 4，4c 终态）。
 
 `MotionControlHub` 是机械臂运动下发权的唯一裁决者：同一时刻仅一个模块 ID
@@ -37,14 +38,17 @@ MOTION_MODULE_IDS: tuple[str, ...] = (
     "plane",
     "placement",
     "verticality",
+    "tool",
     "compensation",
     "agent",
 )
 
 # 已接入统一 jog 端点的模块（issue #667）：4a 接 debug、4b 接 homography/plane、
-# 4c 接 placement/verticality。compensation 不在其中——其会话内运动是全自动
-# 抓放编排，无人工点动语义，调用 /motion/jog 一律 400。
-MOTION_JOG_READY_MODULES: tuple[str, ...] = ("debug", "homography", "plane", "placement", "verticality")
+# 4c 接 placement/verticality；issue #735 接 tool（杯尖双触贴合修正，仅平移）——
+# homography 的会话内 jog 随 tip 步一并退役（#668 语义由 tool 会话继承）。
+# compensation 不在其中——其会话内运动是全自动抓放编排，无人工点动语义，
+# 调用 /motion/jog 一律 400。
+MOTION_JOG_READY_MODULES: tuple[str, ...] = ("debug", "plane", "placement", "verticality", "tool")
 
 
 class MotionBusyError(RuntimeError):

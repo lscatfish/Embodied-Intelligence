@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/camera_math.js 纯逻辑单测（issue #752）：相机矩阵组装数学。
 //
 // 渲染统一后 scene/ 纯逻辑部分（参数映射、矩阵组装）走 node 内置 test runner

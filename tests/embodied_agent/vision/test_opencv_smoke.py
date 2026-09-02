@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """ticket-07: OpenCV 视觉后端冒烟测试（端到端，无需真实设备）。
 
 全局相机模型（#590）：合成模型经 testkit 发布进 store，真实检测链路

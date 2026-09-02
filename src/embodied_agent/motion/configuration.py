@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """运动动作目录、档案分配快照与原子持久化。"""
 
 from __future__ import annotations
@@ -9,8 +10,8 @@ from pathlib import Path
 from threading import RLock
 from types import MappingProxyType
 from typing import Mapping
-from uuid import uuid4
 
+from embodied_agent.atomic_io import write_json_verified
 from embodied_agent.runtime_config import RuntimeConfigError, RuntimeConfigItem
 from robot_protocol.speed import SpeedGear, normalize_speed_gear
 
@@ -302,6 +303,8 @@ class MotionConfigurationRepository:
             data = json.loads(self._path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise MotionConfigurationError(f"无法读取运动配置: {self._path}") from exc
+        if not isinstance(data, dict):
+            raise MotionConfigurationError(f"运动配置格式无效: {self._path}")
         if data.get("schema_version") != SCHEMA_VERSION:
             raise MotionConfigurationError(f"不支持的运动配置 schema_version: {data.get('schema_version')}")
         return data
@@ -327,15 +330,10 @@ class MotionConfigurationRepository:
         )
 
     def _write_document(self, document: dict) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self._path.with_name(f".{self._path.name}.{uuid4().hex}.tmp")
-        try:
-            temporary.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            read_back = json.loads(temporary.read_text(encoding="utf-8"))
-            self._snapshot_from_document(read_back)
-            temporary.replace(self._path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        # 崩溃安全落盘收敛到 atomic_io 全仓唯一原子写原语（issue #282），不再自建同目录
+        # 临时文件 + replace；write_json_verified 在替换后读回等值比对，「写坏当场知道」。
+        # save()/create() 传入的 document 已在仓库内完成字段级校验，无需再堆一层领域读回。
+        write_json_verified(self._path, document, error_message=f"运动配置写入校验失败: {self._path}")
 
 
 # ─── 现场配置项描述符（规范 §4 注册表 + 组合根，#813） ───

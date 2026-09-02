@@ -1,10 +1,11 @@
-"""渲染层纯 Python 测试：camera.py 投影数学（保留，issue #752）与照片命名。
+# SPDX-License-Identifier: Apache-2.0
+"""渲染层纯 Python 测试：camera.py 投影数学（保留，issue #752）与照片命名 +
+RenderState/CaptureService 行为（#923/ADR 0025，快照架构的 L0/L1 锁）。
 
-PinholeRenderer 已随 WebGL 渲染统一删除（issue #752）；其专属测试（确定性/面片
-裁剪/深度缓冲/着色/噪声/逐字节一致/任务卡贴图/偏转遮挡/空场景）同批删除，渲染
-内容语义迁移到 `tests/simulator/render/webgl/`（真实 WebGLRenderer + skipif）。
-本文件只保留 `render/camera.py` 的投影数学单测（纯 Python、无 I/O，CI 可跑）与
-`capture_filename` 真机命名回归。
+渲染内容语义在 `tests/simulator/render/webgl/`（真实 WebGLRenderer + skipif）；
+本文件锁：投影数学单测（纯 Python、无 I/O，CI 可跑）、`capture_filename` 真机
+命名回归、RenderState 状态切换与快照隔离（世界继续变化不影响旧快照）、
+CaptureService 生命周期只走公开 interface。
 """
 
 import math
@@ -181,3 +182,98 @@ def test_distortion_shifts_edge_pixel_inward() -> None:
     # 畸变不动光轴点：主点方向 (0,0,z) 投影仍为图像中心
     uc, vc = camera.project_camera(0.0, 0.0, z)
     assert (uc, vc) == pytest.approx((camera.cx, camera.cy), abs=1e-12)
+
+
+# ---------- RenderState / CaptureService（#923 / ADR 0025） ----------
+
+
+def test_render_state_switches_and_views() -> None:
+    """RenderState 状态切换 + 冻结只读视图：set_lighting/set_material/set_distortion
+    原子替换，view() 读到新值；未知预设 id / 错配档案当场抛错。"""
+    from render_testkit import make_render_state
+
+    state = make_render_state()
+    view = state.view()
+    assert view.lighting == "default"
+    assert dict(view.materials) == {"table": "painted_steel", "tray_board": "tray_default"}
+    assert view.distortion == (0.0, 0.0, 0.0, 0.0, 0.0)
+
+    state.set_lighting("dim")
+    state.set_material("table", "white_paper")
+    state.set_distortion((0.1, 0.0, 0.0, 0.0, 0.0))
+    view = state.view()
+    assert view.lighting == "dim"
+    assert dict(view.materials)["table"] == "white_paper"
+    assert view.distortion == (0.1, 0.0, 0.0, 0.0, 0.0)
+    # 视图载荷：完整光照定义（含 active/preset）与完整材质档案
+    payload = view.lighting_payload()
+    assert payload["active"] == "dim"
+    assert payload["preset"]["ambient"]["intensity"] == 0.28
+    assert view.materials_payload()["table"]["name"] == "white_paper"
+    assert view.distortion_payload() == {"k1": 0.1, "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0}
+
+    # 错误语义（不兜底）：未知预设 / 跨组档案 / 非法畸变长度
+    from simulator.world.errors import SimulatorError
+
+    with pytest.raises(SimulatorError, match="morning"):
+        state.set_lighting("morning")
+    with pytest.raises(SimulatorError, match="tray_default"):
+        state.set_material("table", "tray_default")
+    with pytest.raises(ValueError, match="5"):
+        state.set_distortion((0.1, 0.2))
+    # 非法切换零触碰（状态不变）
+    assert state.view().lighting == "dim"
+
+
+def test_render_state_snapshot_isolation() -> None:
+    """快照隔离（ADR 0025 决策 4）：RenderSnapshot 生成后世界继续变化不影响旧
+    快照（快照只消费生成时刻的世界），腕部光开关读世界真值、active 定义随状态。"""
+    from render_testkit import make_render_state
+
+    from simulator.render.camera import VirtualCamera
+
+    world = default_world(seed=42)
+    state = make_render_state()
+    snapshot = state.snapshot(world, VirtualCamera())
+    assert snapshot.active_lighting == "default"
+    assert snapshot.wrist_light is True  # 世界真值（toolhead.light_on 默认开）
+    assert snapshot.world.as_view_dict() == world.panel_view()
+
+    # 世界变化 + 状态切换：旧快照保持生成时刻读数
+    world.toolhead.light_on = False
+    red = next(b for b in world.blocks if b.color.value == "red")
+    world.set_block_pose(red, -0.1, -0.1, 0.5)
+    state.set_lighting("ambient_only")
+    assert snapshot.wrist_light is True  # 旧快照不随世界翻转
+    assert snapshot.active_lighting == "default"
+    old_red = next(b for b in snapshot.world.blocks if b.color == "red")
+    assert (old_red.x, old_red.y) != (-0.1, -0.1)
+    # 新快照反映新状态
+    fresh = state.snapshot(world, VirtualCamera())
+    assert fresh.wrist_light is False
+    assert fresh.active_lighting == "ambient_only"
+
+
+def test_capture_service_lifecycle_public_interface() -> None:
+    """CaptureService 生命周期只走公开 interface：prepare 构造首份快照喂
+    renderer.prepare、render/render_jpeg 每次构造新快照、close 幂等委托 renderer。"""
+    from render_testkit import FakeJpegRenderer, make_capture_service
+
+    world = default_world(seed=42)
+    fake = FakeJpegRenderer()
+    capture = make_capture_service(world, renderer=fake)
+    capture.prepare()
+    assert fake.prepare_calls == 1
+    assert len(fake.snapshots) == 1
+
+    jpeg = capture.render_jpeg()
+    assert jpeg[:2] == b"\xff\xd8"  # JPEG 魔数（FakeJpegRenderer 经基类 cv2 编码）
+    image = capture.render()
+    assert image.shape == (2048, 3072, 3)
+    assert len(fake.snapshots) == 3  # prepare + render_jpeg + render 各一份新快照
+
+    capture.close()
+    capture.close()
+    assert (
+        fake.close_calls == 1
+    )  # #961：close 幂等在 service 层（closed 标志），renderer 单次关闭；close 后 render 拒绝（不复活）由 test_panel_optix_profile 锁定

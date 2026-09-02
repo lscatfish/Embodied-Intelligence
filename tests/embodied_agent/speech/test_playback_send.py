@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """播放发送层测试：PCM 分片、单次 send 超时、整段重发（最多 3 次）、失败兜底。"""
 
 from __future__ import annotations
@@ -8,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import numpy as np
 import pytest
 
-from embodied_agent.speech.pc_service import SpeechPipeline
+from embodied_agent.speech.pc.pc_service import SpeechPipeline
 from embodied_agent.speech.protocol import TtsRequest
 
 

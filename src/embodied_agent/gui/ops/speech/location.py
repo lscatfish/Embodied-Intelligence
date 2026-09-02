@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """推理位置切换事务服务对象（issue #410）。
 
 把「PC 端推理 ↔ 盒子端推理」切换从 REST 路由闭包收编为可脱离 HTTP 单测的
@@ -12,12 +13,14 @@
 
 切换顺序语义（正确性设计，tests/embodied_agent/gui/test_inference_location.py 锁定）：
 - 切盒子端：先 commit 后 stop 本地服务（停失败无害，本地服务闲置而已）；
-- 切 PC 端：先 start 本地服务后 commit（起不来则配置不动，仍指向盒子）。
+- 切 PC 端：先 start 本地服务后 commit（起不来则配置不动，仍指向盒子）；
+  commit 失败则回滚停止已起服务，不留「配置指向盒子 + 本地服务已起」的半事务残留（issue #1071）。
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -25,11 +28,13 @@ from typing import TYPE_CHECKING, Any, Literal
 from embodied_agent.gui.ops.eai_deploy import SERVICE_NAME as BRIDGE_SERVICE_NAME
 from embodied_agent.gui.ops.speech.box_deploy import SERVICE_NAME as SPEECH_SERVICE_NAME
 from embodied_agent.net.speech_endpoints import DEFAULT_SPEECH_ENDPOINTS, SpeechEndpoints
-from embodied_agent.speech.health_probe import SpeechHealth
+from embodied_agent.speech.client.health_probe import SpeechHealth
 
 if TYPE_CHECKING:
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.ops.speech.service import LocalSpeechServiceManager
+
+_log = logging.getLogger(__name__)
 
 Package = Literal["bridge", "speech"]
 InferenceLocation = Literal["pc", "box"]
@@ -132,7 +137,15 @@ class InferenceLocationSwitcher:
             raise LocalSpeechStartError(started.get("msg"))
         box_ip = self._config.speech_box_ip
         target_url = self._endpoints.url_for_location("pc")
-        await self._commit(self._patch("pc", box_ip, target_url))
+        try:
+            await self._commit(self._patch("pc", box_ip, target_url))
+        except Exception:
+            # commit 失败 → 切换未成立，配置仍指向盒子：回滚停止已 start 的本地服务，
+            # 回到切换前状态（issue #1071）。stop 失败不吞原始异常，仅记日志提示手动停止。
+            stopped = await asyncio.to_thread(self._local_service.stop)
+            if not stopped.get("ok"):
+                _log.warning("commit 失败后回滚停止本地语音服务失败（%s），请手动停止", stopped.get("msg"))
+            raise
         return LocationSwitchResult(
             ok=True,
             location="pc",

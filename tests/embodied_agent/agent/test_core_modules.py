@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """核心模块集成测试。使用 mock 替代真实硬件。"""
 
 from __future__ import annotations
@@ -12,7 +13,6 @@ from embodied_agent.agent.state import AgentState
 from embodied_agent.ai.client import AIClient
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.config import CONFIG_GROUP_KEYS, AppConfig
-from embodied_agent.vision.models import VisionObject, average_detections
 from robot_protocol.pose import RobotPose, quaternion_to_rpy, rpy_to_quaternion
 
 # ─── Config ───
@@ -179,7 +179,7 @@ class TestTargetComposition:
         )
 
     def test_pick_target(self):
-        from embodied_agent.robot.placement_math import PickTarget
+        from embodied_agent.robot.placement.math import PickTarget
 
         robot = self._robot_service()
         # 绝对坐标（米）：原相机系 (40.2,-15.3)mm 经拍照位 (0.3,-0.2) 解算后的结果
@@ -190,27 +190,13 @@ class TestTargetComposition:
         assert result.z == self.config.work_z
 
     def test_place_target_keeps_orientation(self):
-        from embodied_agent.robot.placement_math import PickTarget
+        from embodied_agent.robot.placement.math import PickTarget
 
         robot = self._robot_service()
         target = PickTarget(x=0.31, y=-0.18, z=self.config.work_z, angle_deg=0.0, capture_pose=self.pose)
         result = robot.compute_place_target(target)
         assert result.qw == self.pose.qw
         assert result.qx == self.pose.qx
-
-    def test_average_detections(self):
-        objs = [
-            VisionObject(x=10, y=20, angle=1),
-            VisionObject(x=12, y=22, angle=3),
-            VisionObject(x=14, y=24, angle=5),
-        ]
-        ax, ay, aa = average_detections(objs)
-        assert ax == pytest.approx(12.0)
-        assert ay == pytest.approx(22.0)
-        assert aa == pytest.approx(3.0)
-
-    def test_average_empty(self):
-        assert average_detections([]) == (0.0, 0.0, 0.0)
 
 
 # ─── AI Parsing ───
@@ -300,13 +286,13 @@ class TestAddressParsing:
         assert c.base_url == "http://127.0.0.1:1234/v1"
 
     def test_speech_client_bare_host(self):
-        from embodied_agent.speech.client import SpeechClient
+        from embodied_agent.speech.client.client import SpeechClient
 
         c = SpeechClient(base_url="localhost:8765")
         assert c.base_url == "http://localhost:8765"
 
     def test_speech_client_ws_derivation(self):
-        from embodied_agent.speech.client import SpeechClient
+        from embodied_agent.speech.client.client import SpeechClient
 
         c = SpeechClient(base_url="http://localhost:8765/")
         assert c.base_url == "http://localhost:8765"

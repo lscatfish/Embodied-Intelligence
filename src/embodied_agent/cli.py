@@ -1,16 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
 """Embodied Agent CLI."""
 
 from __future__ import annotations
 
 import asyncio
-import socket
 import webbrowser
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 import click
 
-from embodied_agent.health import SERVICE_LABELS, SERVICE_ORDER
+from embodied_agent.health import SERVICE_LABELS
 from robot_protocol.waypoint_names import SCENE_OBS, TASK_CARD_OBS
 
 if TYPE_CHECKING:
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from embodied_agent.config_committer import ConfigApplier
     from embodied_agent.robot.service import RobotService
     from embodied_agent.runtime_config import RuntimeConfigItem
-    from embodied_agent.speech.client import SpeechClient
+    from embodied_agent.speech.client.client import SpeechClient
     from embodied_agent.vision.service import VisionService
 
 
@@ -56,6 +56,34 @@ async def _serve_with_exit_cleanup(
             watcher.cancel()
             await asyncio.gather(watcher, return_exceptions=True)
         await _cleanup_once()
+
+
+async def _close_resources(
+    logger,
+    *,
+    close_health_monitor: Callable[[], Awaitable[object]],
+    close_announcer: Callable[[], Awaitable[object]],
+    shutdown_items: tuple[tuple[str, Callable[[], Awaitable[object]]], ...],
+) -> None:
+    """关停收尾（issue #322/#1020）：先停看门狗与外设 I/O，再核对关闭结果。
+
+    顺序：健康监控先关（避免设备关闭过程中又发起新探活）→ 停播报消费协程（避免
+    在途播报撞上断连）→ 并发关闭设备。`shutdown_items` 为 (label, closer) 单一
+    来源：label 序列与 asyncio.gather 实参均由它派生，zip(strict=True) 哨兵保证
+    两端恒对齐；eai_box 走被动心跳、无设备可关，不入清单。单项关闭失败仅记
+    warning、不抛出，关停收尾不被单项拖崩。
+    """
+    labels = ("健康监控", *(label for label, _ in shutdown_items))
+    monitor_result = await asyncio.gather(close_health_monitor(), return_exceptions=True)
+    await close_announcer()
+    device_results = await asyncio.gather(
+        *(closer() for _, closer in shutdown_items),
+        return_exceptions=True,
+    )
+    results = (*monitor_result, *device_results)
+    for label, result in zip(labels, results, strict=True):
+        if isinstance(result, BaseException):
+            logger.log("agent", "shutdown_error", f"关闭{label}资源失败: {result}", level="warning")
 
 
 def register_camera_model_subscribers(
@@ -96,18 +124,21 @@ async def _open_browser_when_ready(host: str, port: int, max_wait_s: float = 10.
     """
     probe_host = "127.0.0.1" if host in ("0.0.0.0", "") else host
     url = f"http://{probe_host}:{port}"
-    attempts = int(max_wait_s / 0.2)
 
-    for _ in range(attempts):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max_wait_s
+    while loop.time() < deadline:
         try:
-            with socket.create_connection((probe_host, port), timeout=0.2):
-                break
+            _, writer = await asyncio.wait_for(asyncio.open_connection(probe_host, port), timeout=0.2)
+            writer.close()
+            break
         except OSError:
             await asyncio.sleep(0.2)
     else:
         return
 
-    webbrowser.open(url)
+    # webbrowser.open 同步派生子进程（Windows 走 ShellExecuteW），须下放工作线程
+    await asyncio.to_thread(webbrowser.open, url)
     click.echo(f"已自动打开浏览器：{url}")
 
 
@@ -188,7 +219,7 @@ def speech() -> None:
 @speech.command(name="pc")
 def run_pc() -> None:
     """Run the PC speech service."""
-    from embodied_agent.speech.pc_service import run_pc_service
+    from embodied_agent.speech.pc.pc_service import run_pc_service
 
     run_pc_service()
 
@@ -343,7 +374,6 @@ def serve() -> None:
     import socketio
     import uvicorn
     from fastapi import FastAPI
-    from fastapi.staticfiles import StaticFiles
 
     from embodied_agent.agent.context import AgentContext
     from embodied_agent.agent.evidence import EvidenceStore
@@ -359,11 +389,11 @@ def serve() -> None:
     from embodied_agent.robot.client import RobotClient
     from embodied_agent.robot.service import RobotService
     from embodied_agent.runtime_config import prepare_runtime_config
-    from embodied_agent.speech.announcer import Announcer
-    from embodied_agent.speech.client import SpeechClient
-    from embodied_agent.vision.protocol import create_protocol
+    from embodied_agent.speech.client.announcer import Announcer
+    from embodied_agent.speech.client.client import SpeechClient
     from embodied_agent.vision.service import VisionService
     from embodied_agent.vision.vm.client import VmClient
+    from embodied_agent.vision.vm.protocol import create_protocol
 
     config = AppConfig()
     runtime_paths = prepare_runtime_config(items=runtime_config_items())
@@ -463,10 +493,14 @@ def serve() -> None:
     # 放置专用六自由度校正：全局结果始终由当前基础标定下的生效样本派生。
     from embodied_agent.calibration.placement.correction import PlacementCorrectionStore
     from embodied_agent.calibration.placement.session import PlacementCorrectionService
+    from embodied_agent.calibration.tool.math import ToolCalibrationStore
     from embodied_agent.calibration.verticality.math import VerticalityStore
 
     # 垂直度校正存储先于各服务创建：指纹并入两层指纹链（issue #268 失效链）
     verticality_store = VerticalityStore()
+    # 杯尖偏心工具标定存储（issue #735）：失效链第三键 cup_eccentricity，
+    # 同样先于各服务创建（放置校正/补偿/迁移的指纹解析都要消费它）
+    tool_calibration_store = ToolCalibrationStore()
 
     placement_store = PlacementCorrectionStore()
     placement_correction = PlacementCorrectionService(
@@ -479,6 +513,7 @@ def serve() -> None:
         is_task_busy=lambda: gui.get_state() != "idle",
         motion_hub=gui.motion_hub,
         verticality_store=verticality_store,
+        tool_calibration_store=tool_calibration_store,
         logger=gui.logger,
     )
 
@@ -499,6 +534,7 @@ def serve() -> None:
         motion_hub=gui.motion_hub,
         mean_correction_reader=placement_correction.current_correction,
         verticality_store=verticality_store,
+        tool_calibration_store=tool_calibration_store,
         logger=gui.logger,
         # 归中双拍（issue #673）：三处测量（找槽/找块/复检）统一入口，开关热读
         measurement=CenteredMeasurement(
@@ -528,6 +564,7 @@ def serve() -> None:
         verticality_store=verticality_store,
         compensation_store=compensation_store,
         camera_model_store=camera_model_store,
+        tool_calibration_store=tool_calibration_store,
     )
     if migration_audit is not None:
         gui.logger.log(
@@ -563,20 +600,33 @@ def serve() -> None:
         logger=gui.logger,
     )
 
+    # 杯尖偏心工具标定（issue #735，从相机标定序列拆出的独立工具标定会话）：
+    # 确认/置零/删除后触发失效链——放置校正样本与补偿经验按指纹第三键作废；
+    # w 的内存快照同闭包刷新（校正栈提供者是事件循环内同步调用，不能现读盘）
+    from embodied_agent.calibration.tool.session import ToolCalibrationService
+
+    _cup_eccentricity_holder: dict[str, tuple[float, float] | None] = {"value": tool_calibration_store.load()}
+
+    def _on_tool_change() -> None:
+        _cup_eccentricity_holder["value"] = tool_calibration_store.load()
+        placement_correction.refresh_current_correction()
+        placement_compensation.refresh_state()
+
+    tool_calibration = ToolCalibrationService(
+        robot=robot_service,
+        waypoints=gui.waypoints,
+        store=tool_calibration_store,
+        config=config,
+        motion=motion_manager,
+        is_task_busy=lambda: gui.get_state() != "idle",
+        verticality_correction_provider=verticality.current_correction,
+        on_change=_on_tool_change,
+        logger=gui.logger,
+    )
+
     # 三类服务均构建完成后一次性绑定完整校正栈，避免 RobotService 暴露部分注入中间态。
-    from embodied_agent.robot.placement_composition import PlacementCorrectionStack
+    from embodied_agent.robot.placement.composition import PlacementCorrectionStack
     from robot_protocol.compensation_math import RigidCorrection
-
-    # 杯尖水平偏心（issue #658）：随相机模型发布/删除热更新的内存快照——校正栈提供者
-    # 是事件循环内的同步调用，不能每次现读盘（阻塞 I/O）
-    _cup_eccentricity_holder: dict[str, tuple[float, float] | None] = {"value": None}
-
-    def _refresh_cup_eccentricity() -> None:
-        stored = camera_model_store.load()
-        _cup_eccentricity_holder["value"] = stored.cup_eccentricity_xy if stored is not None else None
-
-    _refresh_cup_eccentricity()
-    camera_model_store.add_subscriber(lambda _change: _refresh_cup_eccentricity())
 
     def _placement_correction_stack(tray_key: str | None) -> PlacementCorrectionStack:
         snapshot = placement_compensation.correction_snapshot(tray_key)
@@ -614,12 +664,17 @@ def serve() -> None:
             await placement_compensation.cancel()
         elif verticality.is_active():
             await verticality.cancel()
+        elif tool_calibration.is_active():
+            await tool_calibration.cancel()
         else:
             await placement_correction.cancel()
 
     orchestrator.set_external_operation_guard(
         is_busy=lambda: (
-            placement_correction.is_active() or placement_compensation.is_active() or verticality.is_active()
+            placement_correction.is_active()
+            or placement_compensation.is_active()
+            or verticality.is_active()
+            or tool_calibration.is_active()
         ),
         cancel=_cancel_external_operation,
     )
@@ -644,6 +699,7 @@ def serve() -> None:
             placement_correction=placement_correction,
             placement_compensation=placement_compensation,
             verticality=verticality,
+            tool_calibration=tool_calibration,
             # I/O callable 组合根装配（issue #789）：盒子 /health 探测与远端 SSH
             # 执行显式注入生产默认实现，测试经 create_router 覆写隔离网络
             box_health=_speech_box_health,
@@ -665,10 +721,12 @@ def serve() -> None:
         )
     )
 
-    # 静态前端（构建后的 dist/）
+    # 静态前端（构建后的 dist/）；产物固定文件名，缓存破坏靠 no-cache 头
     frontend_dist = Path(__file__).parent / "gui" / "frontend" / "dist"
     if frontend_dist.exists():
-        app.mount("/", StaticFiles(directory=str(frontend_dist), html=True), name="frontend")
+        from embodied_agent.gui.static_files import NoCacheStaticFiles
+
+        app.mount("/", NoCacheStaticFiles(directory=str(frontend_dist), html=True), name="frontend")
 
     gui._register_events()
     asgi_app = socketio.ASGIApp(gui.sio, other_asgi_app=app)
@@ -729,22 +787,19 @@ def serve() -> None:
             tasks.append(browser_task)
 
         async def _close_runtime() -> None:
-            # 先停看门狗，避免设备关闭过程中又发起新探活。
-            monitor_result = await asyncio.gather(gui.close_health_monitor(), return_exceptions=True)
-            # 先停播报消费协程，再断语音连接（避免在途播报撞上断连）
-            await announcer.close()
-            labels = ("健康监控", *(SERVICE_LABELS[service_id] for service_id in SERVICE_ORDER))
-            device_results = await asyncio.gather(
-                robot_service.close(),
-                vision_service.close(),
-                speech_client.disconnect(),
-                ai.close(),
-                return_exceptions=True,
+            # 可关设备收尾清单（label, closer）单一来源：新增/删除只改这一组条目；
+            # eai_box 走被动心跳、无设备可关，不入清单（issue #1020）。
+            await _close_resources(
+                gui.logger,
+                close_health_monitor=gui.close_health_monitor,
+                close_announcer=announcer.close,
+                shutdown_items=(
+                    (SERVICE_LABELS["robot"], robot_service.close),
+                    (SERVICE_LABELS["vision"], vision_service.close),
+                    (SERVICE_LABELS["speech"], speech_client.disconnect),
+                    (SERVICE_LABELS["ai"], ai.close),
+                ),
             )
-            results = (*monitor_result, *device_results)
-            for label, result in zip(labels, results, strict=True):
-                if isinstance(result, BaseException):
-                    gui.logger.log("agent", "shutdown_error", f"关闭{label}资源失败: {result}", level="warning")
 
         try:
             await _serve_with_exit_cleanup(server, _close_runtime)

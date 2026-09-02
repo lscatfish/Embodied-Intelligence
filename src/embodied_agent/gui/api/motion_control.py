@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """统一运动控制 REST adapter（/api/motion/*，issue #667 期 4，4c 终态）。
 
 与运动配置路由（api/motion.py）同前缀共存：本文件只管模块激活互斥与统一点动，
@@ -34,7 +35,6 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.calibration.homography.errors import HomographySessionError
-from embodied_agent.calibration.homography.sweep import HomographySweepService
 from embodied_agent.calibration.placement.session import (
     ROTATION_STEPS_DEG as PLACEMENT_ROTATION_STEPS_DEG,
 )
@@ -44,6 +44,7 @@ from embodied_agent.calibration.placement.session import (
     PlacementCorrectionService,
 )
 from embodied_agent.calibration.plane.session import PlaneCalibrationError, PlaneCalibrationService
+from embodied_agent.calibration.tool.session import ToolCalibrationError, ToolCalibrationService
 from embodied_agent.calibration.verticality.session import (
     ROTATION_STEPS_DEG as VERTICALITY_ROTATION_STEPS_DEG,
 )
@@ -59,6 +60,7 @@ from embodied_agent.robot.motion_hub import (
     MOTION_JOG_READY_MODULES,
     MOTION_MODULE_IDS,
     MotionBusyError,
+    MotionControlHub,
 )
 
 # 强制接管仅对 debug 模块开放（issue #667 拍板"防误抢会话"的服务端兜底；
@@ -84,6 +86,7 @@ _SESSION_ERRORS = (
     HomographySessionError,
     PlaneCalibrationError,
     PlacementCorrectionError,
+    ToolCalibrationError,
     VerticalityCalibrationError,
 )
 
@@ -105,10 +108,28 @@ def _busy_detail(exc: MotionBusyError) -> dict:
     return {"active": exc.active_id, "message": str(exc)}
 
 
+def require_motion_module(hub: MotionControlHub, module_id: str = "debug"):
+    """构造运动闸 FastAPI 依赖（issue #1062）：操作员快捷移动端点复用。
+
+    `/api/waypoints/goto` 与 `/api/zones/goto` 等 debug 语义的移动端点挂本依赖，
+    未激活/被他人占用（含 Agent 任务、各标定会话）一律 409，detail 形态与统一
+    端点一致（`{"active", "message"}`，与 /api/debug/arm/* 写端点同范式）。
+    """
+
+    async def _require_module():
+        try:
+            hub.require(module_id)
+        except MotionBusyError as exc:
+            raise HTTPException(status_code=409, detail=_busy_detail(exc)) from exc
+        yield
+
+    return _require_module
+
+
 def _dispatch_session_jog(module: str, service, req: MotionJogRequest):
     """按各会话服务 jog 签名分派传参（步长参数面因会话语义而异）。
 
-    homography/plane 仅平移（translation_step_mm）；placement 平移+旋转双步长；
+    plane/tool 仅平移（translation_step_mm）；placement 平移+旋转双步长；
     verticality 仅旋转（rotation_step_deg）。
     """
     if module == "placement":
@@ -127,24 +148,26 @@ def create_motion_control_router(
     gui: GuiServer,
     motion: MotionManager | None = None,
     *,
-    homography_service: HomographySweepService | None = None,
     plane_service: PlaneCalibrationService | None = None,
     placement_service: PlacementCorrectionService | None = None,
     verticality_service: VerticalityCalibrationService | None = None,
+    tool_service: ToolCalibrationService | None = None,
 ) -> APIRouter:
     """创建统一运动控制路由。
 
-    motion：共享 MotionManager（组合根注入）；四个会话服务（组合根共享单例，
+    motion：共享 MotionManager（组合根注入）；会话服务（组合根共享单例，
     会话模块 jog dispatch 到其公开 `jog` 方法）。未注入时 activate/deactivate 等
     互斥端点仍可用，对应模块 jog 返回 503（测试/独立运行形态）。
+    homography 无人工点动语义（issue #735：会话内 jog 随 tip 步退役），不在 jog
+    接入词表（调用一律 400，与 compensation 同口径）。
     """
 
     router = APIRouter()
     session_services = {
-        "homography": homography_service,
         "plane": plane_service,
         "placement": placement_service,
         "verticality": verticality_service,
+        "tool": tool_service,
     }
 
     @router.get("/motion/active")
@@ -257,4 +280,5 @@ __all__ = [
     "MotionJogRequest",
     "MotionModuleRequest",
     "create_motion_control_router",
+    "require_motion_module",
 ]

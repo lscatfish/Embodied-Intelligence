@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/pathtrace/index.js —— 路径追踪出图引擎（光线追踪 CAPTURE 管线）。
 //
 // 与光栅出图（scene/index.js renderCapture 直通路径）共用同一场景：实体摆位
@@ -6,17 +7,22 @@
 //
 // - 照明：环境光层映射为 IBL 环境贴图 + 矩形面积光主光（pathtrace/lights.js，
 //   连续半影软阴影的物理来源）；腕部光 SpotLight 两引擎共用（PT 原生 MIS 采样）。
+//   光参数定义由载荷推入（#923：simulator.yaml `lighting:` 节唯一真相源）——rig
+//   在首个载荷到来时才建（那时才有 pathtrace 换算参数）。
 // - 求值：WebGLPathTracer（three-gpu-pathtracer，WebGL2 计算着色器路径追踪 +
-//   three-mesh-bvh 加速）逐帧累积 N 个采样，经降噪（post.js）后上屏/进畸变 pass。
+//   three-mesh-bvh 加速）逐帧累积 N 个采样，经降噪（post.js）与 Neutral tone
+//   mapping（../post/tone_map.js，#908/#923）后上屏/进畸变 pass。
 //
 // 性能契约：出图是「重置 → 累积 N 采样 → 一次读出」的单发流程，不是交互渐进
 // （renderToCanvas 关闭，显示/降噪由 post.js 显式驱动）；场景每次出图全量
 // setScene 重建 BVH（场景仅几千三角形，重建毫秒级，远比采样累积便宜）。
-// 采样数经 payload.pt_samples 下发（Python 侧默认值见 render/webgl/renderer.py）。
+// 采样数经 payload.pt_samples 下发（Python 侧默认值见 config/mount.py）。
 
+import * as THREE from "three";
 import { WebGLPathTracer } from "three-gpu-pathtracer";
 import { createDistortionPass, isZeroDistortion } from "../distortion.js";
 import { createFinishPass } from "../post/finish.js";
+import { createToneMapPass } from "../post/tone_map.js";
 import { applyPTLighting, createPTLightRig } from "./lights.js";
 import { createDenoiseQuad } from "./post.js";
 
@@ -53,20 +59,16 @@ export function createPathTraceEngine(sceneCtx) {
   pt.tiles.set(1, 1); // 非交互出图无需分块调度，单块一次画全幅
   pt.textureSize.set(PT_TEXTURE_SIZE, PT_TEXTURE_SIZE);
 
-  // PT 光配装：面积光 + IBL 环境；一次性把场景切到 PT 照明——光栅主光隐藏
-  // （getLights 只收集 visible 灯，两引擎同页共存不重复计光）、环境贴图常驻
-  // （本页只服务本引擎；光栅 ambient 对 PT 无物理意义，由环境贴图接替）
-  const rig = createPTLightRig(baseGroup);
-  sceneCtx.lights.sun.visible = false;
-  sceneCtx.lights.ambient.visible = false;
-  rig.key.visible = true;
-  scene.environment = rig.env;
-  let currentPreset = "default";
-  applyPTLighting(rig, currentPreset);
-  scene.environmentIntensity = rig.envIntensity;
+  // PT 光配装：面积光 + IBL 环境。rig 首帧才建（PT 换算参数在载荷里，#923）；
+  // 一次性把场景切到 PT 照明——光栅主光隐藏（getLights 只收集 visible 灯，
+  // 两引擎同页共存不重复计光）、环境贴图常驻（本页只服务本引擎；光栅 ambient
+  // 对 PT 无物理意义，由环境贴图接替）
+  let rig = null;
 
   const denoise = createDenoiseQuad();
-  // 收尾/畸变 pass（与光栅路径同模块同形态）：构造零 GPU 开销（目标懒建）
+  // tone map / 收尾 / 畸变 pass（与光栅路径同模块同形态）：构造零 GPU 开销
+  // （目标懒建）
+  const toneMapPass = createToneMapPass();
   const finishPass = createFinishPass();
   const distortionPass = createDistortionPass();
   let warmedUp = false;
@@ -85,11 +87,20 @@ export function createPathTraceEngine(sceneCtx) {
    * 路径追踪出一帧画到画布。调用顺序约定与光栅路径一致——须在 applyView /
    * 材质切换 / 任务卡贴图刷新之后调用（本函数末端 setScene 全量重建，把当前
    * 场景状态烘焙进 BVH 与贴图图集）。
+   *
+   * 出图链（#923）：PT 累积 → 降噪 → Neutral tone map（HDR 线性 → 显示域，
+   * #908）→ 镜头收尾（暗角+颗粒）→（非零畸变时）GLSL warp 上屏。
    */
   async function render(payload) {
+    if (!rig) {
+      rig = createPTLightRig(baseGroup, payload.lighting.pathtrace);
+      sceneCtx.lights.sun.visible = false;
+      sceneCtx.lights.ambient.visible = false;
+      rig.key.visible = true;
+      scene.environment = rig.env;
+    }
     if (payload.lighting) {
-      currentPreset = payload.lighting;
-      applyPTLighting(rig, currentPreset);
+      applyPTLighting(rig, payload.lighting);
       scene.environmentIntensity = rig.envIntensity;
     }
 
@@ -116,17 +127,22 @@ export function createPathTraceEngine(sceneCtx) {
       pt.renderSample();
     }
 
-    // 统一出图链（与光栅同构）：PT 累积 → 降噪 → 镜头收尾（暗角+颗粒，线性域）
-    // →（非零畸变时）GLSL warp 上屏。收尾/畸变两 pass 与光栅路径共用同一模块
-    // （finishPass.ensureTarget 作线性中间缓冲，distortionPass.ensureTarget
-    // 作 warp 输入缓冲）
-    const finishTarget = finishPass.ensureTarget(payload.width, payload.height);
+    // 统一出图链（与光栅同构 + tone map）：PT 累积 → 降噪 → tone map（线性 HDR
+    // → 显示域，#908/#923——只在 PT 分支应用，光栅不重复）→ 镜头收尾（暗角+
+    // 颗粒，线性域）→（非零畸变时）GLSL warp 上屏。收尾/畸变两 pass 与光栅路径
+    // 共用同一模块（finishTarget 作线性中间缓冲，distortionPass.ensureTarget
+    // 作 warp 输入缓冲）。finishTarget 必须 HalfFloat：降噪输出是线性 HDR（辐照
+    // 可 > 1），默认 8 位目标写入即钳 [0,1]、tone map 只见截断数据（#1110；
+    // pathtrace 能力探测已保证 EXT_color_buffer_float）
+    const finishTarget = finishPass.ensureTarget(payload.width, payload.height, THREE.HalfFloatType);
     denoise.render(renderer, pt.target.texture, finishTarget);
+    const toneTarget = toneMapPass.ensureTarget(payload.width, payload.height);
+    toneMapPass.render(renderer, finishTarget.texture, toneTarget);
     if (!isZeroDistortion(payload.distortion)) {
-      finishPass.render(renderer, finishTarget.texture, distortionPass.ensureTarget(payload.width, payload.height), payload.width, payload.height);
+      finishPass.render(renderer, toneTarget.texture, distortionPass.ensureTarget(payload.width, payload.height), payload.width, payload.height);
       distortionPass.warpToCanvas(renderer, payload);
     } else {
-      finishPass.render(renderer, finishTarget.texture, null, payload.width, payload.height);
+      finishPass.render(renderer, toneTarget.texture, null, payload.width, payload.height);
     }
   }
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """服务状态条聚合测试：五项服务探活聚合、EAI_BOX 被动心跳、短缓存。
 
 接缝：GuiServer.get_service_status() 直接调用（同 test_precheck.py 模式）

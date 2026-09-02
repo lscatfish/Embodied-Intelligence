@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """旋转步进动画执行器直测（issue #553 / spec #561）。
 
 不经过 HTTP：直接构造 YawAnimator 驱动世界，验证动画语义——分步推进终态与原子
@@ -14,27 +15,11 @@ import math
 import time
 
 import pytest
+from sim_world_testkit import _grip_block
 
-from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from simulator.web.yaw_animator import YawAnimator
 from simulator.world.entities import BlockColor, BlockState
 from simulator.world.layout import default_world
-
-# 抓取时法兰高度（与 test_world_ops / test_panel_ux 同口径）
-GRIP_Z = 0.07
-
-
-def _down_pose(x: float, y: float, z: float, yaw: float = 0.0) -> RobotPose:
-    qw, qx, qy, qz = rpy_to_quaternion(math.pi, 0.0, yaw)
-    return RobotPose(x=x, y=y, z=z, qw=qw, qx=qx, qy=qy, qz=qz)
-
-
-def _grip_block(world, block) -> None:
-    """把法兰移到方块正上方并吸取（前置成功断言）。"""
-    bx, by = world.table_to_base(block.x, block.y)
-    world.move_flange(_down_pose(bx, by, 0.2))
-    world.move_flange(_down_pose(bx, by, GRIP_Z))
-    assert world.grip() is block
 
 
 def _fast_animator(world, **overrides) -> YawAnimator:
@@ -121,7 +106,12 @@ async def test_block_and_card_targets_animate() -> None:
 
 @pytest.mark.asyncio
 async def test_duration_floor_and_speed() -> None:
-    """默认节奏：45°→90°/s=0.5s、5°→最短时长下限 0.15s；大步明显慢于小步。"""
+    """默认节奏：45°→90°/s=0.5s、5°→最短时长下限 0.15s；大步明显慢于小步。
+
+    断言直接用名义时长不用容差：动画每小步先等 step_wall 再施加（含首步），名义
+    总时长精确等于 duration，墙钟测量只可能因调度拖延更长（issue #953 合同修正：
+    此前首步免等少了一个 step_wall，并行负载下可早于下限返回）。
+    """
     world = default_world(seed=42)
     animator = YawAnimator(world)  # 90°/s + 0.15s 下限
     t0 = time.perf_counter()
@@ -130,8 +120,8 @@ async def test_duration_floor_and_speed() -> None:
     t0 = time.perf_counter()
     assert await animator.rotate("tray", 5) is True
     d5 = time.perf_counter() - t0
-    assert d45 >= 0.45  # 45° 按 90°/s 需 0.5s（容 Windows 定时器误差）
-    assert d5 >= 0.14  # 5° 命中最短时长下限 0.15s
+    assert d45 >= 0.5  # 45° 按 90°/s 名义总时长 0.5s
+    assert d5 >= 0.15  # 5° 命中最短时长下限 0.15s
     assert d45 > d5
 
 
@@ -259,6 +249,25 @@ async def test_validation_error_touches_nothing() -> None:
     assert (world.tray.x, world.tray.y, world.tray.yaw) == (x0, y0, yaw0)
     # 校验失败不影响后续正常动画
     assert await animator.rotate("tray", 5) is True
+
+
+@pytest.mark.asyncio
+async def test_invalid_rotate_does_not_interrupt_in_flight() -> None:
+    """非法请求零副作用含动画器状态（issue #1109）：校验先于打断登记——在途动画
+    不被非法 rotate 打断（修复前 bump 先于 validate，非法请求把在途动画停在半程
+    且无人续转）。"""
+    world = default_world(seed=42)
+    animator = YawAnimator(world)
+    yaw0 = world.tray.yaw
+    task = asyncio.create_task(animator.rotate("tray", 45))  # 0.5s
+    await asyncio.sleep(0.1)
+    assert world.tray.yaw > yaw0 + math.radians(1)  # 前置：动画确实在途
+    with pytest.raises(ValueError, match="档位"):
+        await animator.rotate("tray", 10)  # 非法档位
+    with pytest.raises(ValueError, match="未知旋转目标"):
+        await animator.rotate("car:1", 5)  # 未知目标
+    assert await task is True, "在途动画不应被非法请求打断"
+    assert world.tray.yaw == pytest.approx(yaw0 + math.radians(45), abs=1e-6)
 
 
 # ---------- 吸取与动画共存 ----------

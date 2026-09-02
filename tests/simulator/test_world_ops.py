@@ -1,10 +1,12 @@
-"""仿真世界高阶操作测试（issue #503 + #549）：隐形围栏物理、扶正、对象 yaw 步进、拖拽钳制纯函数。
+# SPDX-License-Identifier: Apache-2.0
+"""仿真世界高阶操作测试（issue #503 + #549 + #1092）：隐形围栏物理、扶正、对象 yaw 步进、拖拽钳制纯函数。
 
 直接驱动 SimWorld / 物理引擎（无网络）：方块/托盘板被推向工作台边缘被隐形围栏拦下
 不出界；翻转方块扶正后直立（彩色面朝上）且 XY 不变、持有中扶正被拒；方块/托盘整板/
 任务卡绕世界 Z 步进旋转（±5°/±45°）后姿态正确——托盘整板旋转/移动时板上接触方块
 钢体随动（issue #549：含翻倒方块保持翻倒姿态、纯平移用例）；拖拽钳制纯函数界内
-不动/界外钳到边。
+不动/界外钳到边；拖拽写入零穿透（issue #1092：钳制落点贴墙不被弹开、落高按
+footprint 判定不嵌板体）。
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import math
 
 import pytest
+from sim_world_testkit import _grip_block, _tip_block_side
 
 from robot_protocol.pose import (
     RobotPose,
@@ -23,40 +26,6 @@ from simulator.world.entities import BlockColor, BlockState
 from simulator.world.errors import SimulatorError
 from simulator.world.layout import default_world
 from simulator.world.world import PLATE_BODY, TABLE_HALF_EXTENT, TABLE_SURFACE_Z, clamp_point_to_fence
-
-# 抓取时法兰高度：台面 z=0 + 方块边长 0.03 = 方块顶面；flange_z=0.07 时压缩量 0.02 ≥ 密封量
-GRIP_Z = 0.07
-
-
-def _down_pose(x: float, y: float, z: float, yaw: float = 0.0) -> RobotPose:
-    qw, qx, qy, qz = rpy_to_quaternion(math.pi, 0.0, yaw)
-    return RobotPose(x=x, y=y, z=z, qw=qw, qx=qx, qy=qy, qz=qz)
-
-
-def _descend_to(world, x: float, y: float, z: float) -> None:
-    """真实机器人抓放下压流程：先平移到 (x,y) 悬停再垂直下降到 z（与 test_world_model 同口径）。"""
-    world.move_flange(_down_pose(x, y, 0.2))
-    world.move_flange(_down_pose(x, y, z))
-
-
-def _grip_block(world, block) -> None:
-    """把法兰移到方块正上方并吸取（前置成功断言）。"""
-    bx, by = world.table_to_base(block.x, block.y)
-    _descend_to(world, bx, by, GRIP_Z)
-    assert world.grip() is block
-
-
-def _tip_block_side(world, block) -> None:
-    """把方块在台面放倒（绕 X 转 90° 侧躺）并沉降（立方体侧躺中心高 = 半边长）。"""
-    pose = world.block_pose(block)
-    half = block.edge / 2.0
-    q = rpy_to_quaternion(math.pi / 2, 0.0, 0.0)
-    world.physics.set_pose(
-        world.block_body(block),
-        RobotPose(x=pose.x, y=pose.y, z=half, qw=q[0], qx=q[1], qy=q[2], qz=q[3]),
-    )
-    world.step(2000)
-
 
 # ---------- 隐形围栏（issue #503：工作台边缘恒启用物理边界） ----------
 
@@ -371,3 +340,127 @@ def test_clamp_point_to_fence_clamps_outside_to_edge() -> None:
     # 只钳出界的轴
     assert clamp_point_to_fence(5.0, 0.1, 0.015, 0.015) == (limit, 0.1)
     assert clamp_point_to_fence(0.1, -5.0, 0.015, 0.015) == (0.1, -limit)
+
+
+# ---------- 拖拽写入零穿透（issue #1092：钳制落点不穿墙、落高不嵌板） ----------
+
+
+def test_fence_clamped_edge_write_settles_in_place() -> None:
+    """方块钳到围栏极限写入后不被弹开：墙内侧面贴 ±TABLE_HALF_EXTENT 渲染边界，
+    footprint 外缘到边界即停、与墙体零穿透（此前墙中心压边界，对象外缘穿墙 5mm
+    被软接触弹开 ~13mm，裁判落点与沉降后位置不一致）。"""
+    world = default_world(seed=1)
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    x, y = clamp_point_to_fence(5.0, 0.0, block.edge / 2.0, block.edge / 2.0)
+    world.set_block_pose(block, x, y, 0.0)
+    world.step(100)
+    assert block.x == pytest.approx(x, abs=2e-3), f"围栏极限落点被弹开: {block.x:.4f} ≠ {x:.4f}"
+    assert block.z == pytest.approx(TABLE_SURFACE_Z, abs=1e-3)
+
+
+def test_set_block_pose_rest_z_by_footprint_over_plate_edge() -> None:
+    """方块落高按整块 footprint 与板矩形相交判定：中心在板外但 footprint 压板边
+    → 板面厚度；完全在板外 → 台面 0（此前点判定把压边方块写 z=0，与板体穿透
+    6mm，沉降弹开 ~25mm）。"""
+    world = default_world(seed=1)
+    plate = world.tray.plate
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    edge = world.tray.x + plate.half_x  # 板 +X 边
+    world.set_block_pose(block, edge + 0.0065, 0.0, 0.0)  # 中心板外 6.5mm、压板边 8.5mm
+    assert block.z == pytest.approx(plate.thickness, abs=1e-9)
+    world.set_block_pose(block, edge + 0.05, 0.0, 0.0)  # 完全在板外
+    assert block.z == pytest.approx(0.0, abs=1e-9)
+    world.set_block_pose(block, world.tray.x, world.tray.y, 0.0)  # 中心在板内（既有行为）
+    assert block.z == pytest.approx(plate.thickness, abs=1e-9)
+
+
+def test_set_block_pose_rest_z_block_riding_plate_corner() -> None:
+    """方块骑压板角（四角全在板外、板角顶入 footprint）同样落板面高度：板角
+    反向判定补全四角判定的漏网构型。"""
+    world = default_world(seed=1)
+    plate = world.tray.plate
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    corner_x = world.tray.x + plate.half_x
+    corner_y = world.tray.y + plate.half_y
+    yaw = math.radians(30.0)
+    # 方块中心在板角外对角方向 (8mm, 12mm)、yaw 30°：方块四角全在板外、
+    # 板角落在方块 footprint 内
+    world.set_block_pose(block, corner_x + 0.008, corner_y + 0.012, yaw)
+    assert block.z == pytest.approx(plate.thickness, abs=1e-9)
+
+
+def test_set_block_pose_plate_edge_write_settles_without_pop() -> None:
+    """压板边写入不再被穿透弹飞：底高写板面后沉降只剩自然翻落（重心在板外、
+    绕板边翻到台面），横向漂移远小于穿透弹飞的 ~25mm。"""
+    world = default_world(seed=1)
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    edge = world.tray.x + world.tray.plate.half_x
+    cx = edge + 0.0065
+    world.set_block_pose(block, cx, 0.0, 0.0)
+    world.step(300)
+    assert abs(block.x - cx) < 0.015, f"压板边写入沉降弹飞: {block.x:.4f}（写入 {cx:.4f}）"
+    assert block.z == pytest.approx(TABLE_SURFACE_Z, abs=5e-3)  # 翻落到台面
+
+
+# ---------- 拖拽翻倒方块保持翻倒（issue #1091：对齐 set_tray_pose 保持语义） ----------
+
+
+def test_set_block_pose_tipped_block_stays_tipped() -> None:
+    """裁判拖拽翻倒方块：位置可平移、姿态不被静默扶正（对齐 set_tray_pose/apply_layout
+    的「翻倒保持」语义）。
+
+    此前 set_block_pose 恒以直立四元数镜像引擎，拖拽翻倒方块被静默扶正、彩色贴纸面
+    朝向由投影 rz 决定（半任意）——「翻倒缺陷场景」被无声销毁；修复后姿态保引擎值、
+    只平移 XY，yaw 参数对翻倒块不生效（投影 rz 无意义，扶正是 right_block 显式职责）。
+    """
+    world = default_world(seed=1)
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    world.set_block_pose(block, -0.15, 0.05, 0.0)
+    world.step(100)
+    _tip_block_side(world, block)  # 台面放倒（绕 X 90° 侧躺）
+    tipped_q = world.block_pose(block).quaternion
+    assert abs(rotate_vector(tipped_q, (0.0, 0.0, 1.0))[2]) < 0.5  # 前置：已翻倒
+
+    # 拖拽到新 XY（yaw 传翻倒方块缓存投影 rz，与 web 面板拖拽提交一致）；
+    # 目标点选台面空旷处，避开默认布局其他方块（此前 (-0.08, 0.12) 与 PURPLE
+    # 角部重叠，沉降时被撞开 ~24mm 干扰位置断言）
+    new_local = (-0.25, 0.05)
+    world.set_block_pose(block, new_local[0], new_local[1], block.yaw)
+    world.step(100)
+
+    bx, by = world.table_to_base(new_local[0], new_local[1])
+    after = world.block_pose(block)
+    # 位置已平移（拖拽改变位置）
+    assert after.x == pytest.approx(bx, abs=2e-3)
+    assert after.y == pytest.approx(by, abs=2e-3)
+    # 姿态保持翻倒：上方向向量 z 分量仍 < 0.5（未被静默扶正），四元数与翻倒前一致
+    up_after = rotate_vector(after.quaternion, (0.0, 0.0, 1.0))
+    assert abs(up_after[2]) < 0.5, "拖拽翻倒方块不应被静默扶正"
+    assert after.quaternion == pytest.approx(tipped_q, abs=1e-3)
+    # 底高仍贴台面（footprint 重算，拖到台面落高 0）
+    assert block.z == pytest.approx(TABLE_SURFACE_Z, abs=1e-3)
+
+
+def test_set_block_pose_tipped_block_rest_z_recomputed_on_plate() -> None:
+    """拖拽翻倒方块落高按物理几何重算：从台面拖上板面，底面贴板面（thickness），
+    姿态仍保持翻倒（不被扶正）。"""
+    world = default_world(seed=1)
+    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    world.set_block_pose(block, -0.15, 0.05, 0.0)
+    world.step(100)
+    _tip_block_side(world, block)
+    tipped_q = world.block_pose(block).quaternion
+    assert abs(rotate_vector(tipped_q, (0.0, 0.0, 1.0))[2]) < 0.5  # 前置：已翻倒
+
+    # 拖到板面内（footprint 全落板矩形内），yaw 传投影 rz
+    plate = world.tray.plate
+    on_plate = (world.tray.x + 0.02, world.tray.y)
+    world.set_block_pose(block, on_plate[0], on_plate[1], block.yaw)
+    world.step(100)
+
+    after = world.block_pose(block)
+    up_after = rotate_vector(after.quaternion, (0.0, 0.0, 1.0))
+    assert abs(up_after[2]) < 0.5, "拖拽翻倒方块不应被静默扶正"
+    assert after.quaternion == pytest.approx(tipped_q, abs=1e-3)
+    # 底高重算为板面厚度（物理几何：底面贴板面）
+    assert block.z == pytest.approx(plate.thickness, abs=1e-3)

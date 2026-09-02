@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Setup script for the EAI_BOX audio bridge.
 # Creates a Python 3.10 venv and installs only lightweight bridge dependencies.
 #

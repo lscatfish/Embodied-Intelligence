@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """心跳日志降级测试：hb alive / pc hb alive → debug（文件保留、Web 默认隐藏）。
 
 关键约束：降级只作用于归一化后的 level；event loop lag/frozen 等

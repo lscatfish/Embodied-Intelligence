@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -108,6 +109,18 @@
         <button id="distortionReloadBtn">重置为文件值</button>
       </div>
       <div id="distortionStatus"></div>
+      <h2>OptiX 渲染档</h2>
+      <div class="row">
+        <label>档位
+          <select id="optixProfileSelect"></select>
+        </label>
+      </div>
+      <div class="row">
+        <button id="optixProfileApplyBtn">应用</button>
+        <button id="optixProfileSaveBtn">保存</button>
+        <button id="optixProfileReloadBtn">重置</button>
+      </div>
+      <div id="optixProfileStatus"></div>
       <h2>机械臂控制</h2>
       <div class="row">
         <label>挡位
@@ -211,7 +224,7 @@
         <button id="layoutDeleteBtn">删除</button>
       </div>
       <p class="section-note">保存当前布局快照（含卡片图片）；同名覆盖；下次启动自动恢复最后保存/载入的布局。</p>
-      <p id="hint">拖拽：直接拖方块/托盘/任务卡（工作台解锁后也可拖台面）。单击方块/托盘/任务卡：点选对象，可扶正/±yaw 步进旋转。拖视角：空白处左键旋转 / 右键平移 / 滚轮缩放。场景锁定后拖拽与扶正/旋转被禁用，吸盘与机械臂控制不受限。</p>
+      <p id="hint">拖拽：直接拖方块/托盘/任务卡（工作台解锁后也可拖台面）。单击方块/托盘/任务卡：点选对象，可扶正/±yaw 步进旋转。拖视角：空白处左键旋转 / 右键平移 / 滚轮缩放。场景锁定后拖拽、扶正/旋转、一键随机、场景重置与载入布局被禁用，吸盘与机械臂控制不受限。</p>
     </div>
   </div>
   <script>

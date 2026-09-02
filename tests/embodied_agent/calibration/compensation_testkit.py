@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """补偿会话测试共享装配（issue #783 拆三块收敛）：会话服务装配与闭环接线的单一事实来源。
 
 test_compensation_session（会话行为）与 test_compensation_centering（归中集成）共用；
@@ -26,7 +27,7 @@ from step_testkit import (  # noqa: E402
 from embodied_agent.calibration.compensation.session import PlacementCompensationService  # noqa: E402
 from embodied_agent.calibration.compensation.store import PlacementCompensationStore  # noqa: E402
 from embodied_agent.camera.store import CameraModelStore  # noqa: E402
-from embodied_agent.robot.placement_composition import PlacementCorrectionStack  # noqa: E402
+from embodied_agent.robot.placement.composition import PlacementCorrectionStack  # noqa: E402
 
 
 def _camera_store(tmp_path) -> CameraModelStore:
@@ -55,7 +56,17 @@ def _wire(service, *, robot, vision):
     return service
 
 
-def _make_service(tmp_path, config, *, vision=None, motion=None, robot=None, logger=None, measurement=None):
+def _make_service(
+    tmp_path,
+    config,
+    *,
+    vision=None,
+    motion=None,
+    robot=None,
+    logger=None,
+    measurement=None,
+    motion_hub=None,
+):
     image = tmp_path / "capture.jpg"
     image.write_bytes(b"fake-image")
     motion = motion or FakeCompensationMotion()
@@ -65,23 +76,39 @@ def _make_service(tmp_path, config, *, vision=None, motion=None, robot=None, log
         # 测试基建回填：守卫测试自建 FakeVision 时不重复传 image/motion
         vision.bind_recheck(image_path=image, motion=motion)
     robot = robot or FakeCompensationRobot()
+    store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
+    manager = FakeCompensationMotionManager(motion)
     service = _wire(
         PlacementCompensationService(
             robot=robot,
             camera_model_store=_camera_store(tmp_path),
-            store=PlacementCompensationStore(calibration_root=tmp_path / "calib"),
+            store=store,
             config=config,
-            motion=FakeCompensationMotionManager(motion),
+            motion=manager,
             is_task_busy=lambda: False,
             vision=vision,
             logger=logger,
             # 归中双拍入口（issue #673）：None = 未接线旧行为（单拍）
             measurement=measurement,
+            # 运动枢纽（issue #667）：None = 未接线旧行为；收尾链测试（评审 P3）
+            # 经 motion_hub= 注入，hub 装配收敛在此
+            motion_hub=motion_hub,
         ),
         robot=robot,
         vision=vision,
     )
-    return SimpleNamespace(service=service, motion=motion, image=image, robot=robot, vision=vision)
+    # store/manager/hub 随装配回传（评审 P3）：收尾链测试（hub 释放/marker 清除/
+    # start_task2 注入）共用同一装配，不再各自重写；缺省 None 保持既有调用兼容
+    return SimpleNamespace(
+        service=service,
+        motion=motion,
+        image=image,
+        robot=robot,
+        vision=vision,
+        store=store,
+        manager=manager,
+        hub=motion_hub,
+    )
 
 
 def _start_kwargs(**overrides):

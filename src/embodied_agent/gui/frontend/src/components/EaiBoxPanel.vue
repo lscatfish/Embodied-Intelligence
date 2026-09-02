@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 <template>
   <div class="panel">
     <h3>{{ $t('eaiBoxPanel.title') }}</h3>
@@ -61,6 +62,7 @@
 
 <script>
 import { api } from '../api.js'
+import { SerialPoller } from '../serial_poller.js'
 
 export default {
   name: 'EaiBoxPanel',
@@ -77,6 +79,8 @@ export default {
       password: localStorage.getItem('eaiBox.password') || '',
       result: {},
       loading: false,
+      // 部署进度轮询（SerialPoller）：随组件卸载 stop，避免切页后空打 status 接口（issue #1086）
+      deployPoller: null,
       forceModels: false,
       serviceStates: {
         bridge: { active: null, enabled: null },
@@ -109,36 +113,66 @@ export default {
   async mounted() {
     if (this.password) await this.status()
   },
+  beforeUnmount() {
+    // 部署是长任务：卸载/切页必须停轮询并取消在途请求，避免空打 status 接口（issue #1086）
+    this.deployPoller?.stop()
+  },
   methods: {
     selectPackage(event) {
       this.$emit('select-inference-location', event.target.value === 'speech' ? 'box' : 'pc')
     },
-    async test() { this.result = await api.eaiBoxTest(this.ip, this.user, this.password) },
+    async test() {
+      this.loading = true
+      try {
+        this.result = await api.eaiBoxTest(this.ip, this.user, this.password)
+      } catch (e) {
+        this.result = { ok: false, msg: this.$t('eaiBoxPanel.testReqFailed') + e }
+      } finally {
+        this.loading = false
+      }
+    },
     async deploy() {
       this.loading = true
       this.result = { msg: this.$t('eaiBoxPanel.deployWait'), steps: [] }
       try {
         await api.eaiBoxDeploy(this.ip, this.user, this.password, this.deploymentPackage, this.forceModels)
-        // 部署在后台执行：轮询进度，步骤随部署推进实时渲染
-        for (;;) {
-          await new Promise((r) => setTimeout(r, 1500))
-          const st = await api.eaiBoxDeployStatus()
-          this.result = st.running
-            ? { msg: this.$t('eaiBoxPanel.deploying') + '…', steps: st.steps }
-            : { ...(st.result || {}), steps: (st.result && st.result.steps) || st.steps }
-          if (!st.running) break
-        }
       } catch (e) {
         this.result = { ok: false, msg: this.$t('eaiBoxPanel.deployReqFailed') + e, steps: this.result.steps }
-      } finally {
         this.loading = false
+        return
       }
+      // 部署在后台执行：轮询进度，步骤随部署推进实时渲染。轮询随组件卸载 stop
+      // （SerialPoller 单飞 + 隐藏暂停 + AbortController 取消在途，issue #1086）
+      this.deployPoller = new SerialPoller(
+        (signal) => api.eaiBoxDeployStatus({ signal }),
+        {
+          intervalMs: 1500,
+          onResult: (st) => {
+            this.result = st.running
+              ? { msg: this.$t('eaiBoxPanel.deploying') + '…', steps: st.steps }
+              : { ...(st.result || {}), steps: (st.result && st.result.steps) || st.steps }
+            if (!st.running) {
+              this.deployPoller?.stop()
+              this.loading = false
+            }
+          },
+          onError: (e) => {
+            // 部署仍在后台继续，但进度跟踪失败：保持原「状态请求失败即中止跟踪」语义
+            this.deployPoller?.stop()
+            this.result = { ok: false, msg: this.$t('eaiBoxPanel.deployReqFailed') + e, steps: this.result.steps }
+            this.loading = false
+          },
+        },
+      )
+      this.deployPoller.start()
     },
     async start() {
       this.loading = true
       try {
         this.consumeServiceResult(await api.eaiBoxStart(this.ip, this.user, this.password, this.deploymentPackage))
         if (this.deploymentPackage === 'bridge') await this.checkPcSpeech()
+      } catch (e) {
+        this.result = { ok: false, msg: this.$t('eaiBoxPanel.startReqFailed') + e }
       } finally {
         this.loading = false
       }
@@ -147,6 +181,8 @@ export default {
       this.loading = true
       try {
         this.consumeServiceResult(await api.eaiBoxStop(this.ip, this.user, this.password, this.deploymentPackage))
+      } catch (e) {
+        this.result = { ok: false, msg: this.$t('eaiBoxPanel.stopReqFailed') + e }
       } finally {
         this.loading = false
       }
@@ -157,6 +193,8 @@ export default {
         this.consumeServiceResult(await api.eaiBoxStatus(this.ip, this.user, this.password, this.deploymentPackage))
         // 后端在非 active 且 PC 语音服务未运行时带 waiting_pc_speech 标记
         this.pcSpeechMissing = !!this.result.waiting_pc_speech
+      } catch (e) {
+        this.result = { ok: false, msg: this.$t('eaiBoxPanel.statusReqFailed') + e }
       } finally {
         this.loading = false
       }
@@ -183,7 +221,8 @@ export default {
         const s = await api.speechStatus()
         this.pcSpeechMissing = !s.running
       } catch {
-        this.pcSpeechMissing = false
+        // 探测失败说明无法确认 PC 语音已启动：保留桥接依赖提示，不静默清掉
+        this.pcSpeechMissing = true
       }
     },
     async startPcSpeech() {

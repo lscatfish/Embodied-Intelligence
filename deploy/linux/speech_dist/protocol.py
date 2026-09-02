@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """WebSocket and HTTP message protocols."""
 
 from __future__ import annotations

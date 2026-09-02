@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """issue #141 回归：gamma 洗白现场图的双绿（物块 + 低饱和托盘）识别。
 
 背景：VM 相机 gamma 矫正把暗色饱和度洗没（绿托盘 S=17、绿物块 S=61、紫托盘 S=53），

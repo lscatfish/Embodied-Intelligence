@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Agent 主控状态机。
 
 职责边界（刻意做薄）：
@@ -68,6 +69,7 @@ class AgentOrchestrator:
         """注册语音事件回调后常驻。事件驱动，无轮询逻辑。"""
         self.ctx.speech.on_wakeup(self._on_wakeup)
         self.ctx.speech.on_asr_result(self._on_asr)
+        self.ctx.speech.on_asr_failed(self._on_asr_failed)
         self._push_state()
         while True:
             await asyncio.sleep(3600)
@@ -158,6 +160,22 @@ class AgentOrchestrator:
         finally:
             self._intent_busy = False
 
+    async def _on_asr_failed(self, payload: dict) -> None:
+        """ASR 引擎失败事件（服务端初始化失败/识别器未加载，issue #1058）。
+
+        与正常空识别（asr.final 空串）不同：不触发空意图 LLM 调用与「没听清」播报，
+        只留 error 级日志（error 永不抑制必推送 GUI log.entry）并复位回 IDLE，
+        提示改用文字指令通道（handle_text_command 与语音同流程）。
+        """
+        code = payload.get("error_code") or "UNKNOWN"
+        msg = payload.get("message") or "ASR engine unavailable"
+        self._log("agent", "asr_failed", f"语音识别引擎不可用（{code}）：{msg}，可改用文字指令通道", level="error")
+        if self.state == AgentState.WAITING:
+            async with self._event_lock:
+                if self.state == AgentState.WAITING:
+                    self.state = AgentState.IDLE
+                    self._push_state()
+
     async def handle_text_command(self, text: str) -> None:
         """文字指令入口（语音备用）。IDLE 状态也接受（先切 WAITING 再走同一流程）。"""
         if self._external_operation_busy():
@@ -173,16 +191,7 @@ class AgentOrchestrator:
                 if fuzzy == "stop":
                     await self._handle_stop_locked()
                 elif fuzzy == "reset":
-                    self._log("agent", "reset", "收到复位指令")
-                    task = self._active_task
-                    await self._cancel_current_task()
-                    # 打断播报（issue #340）：与语音复位同语义，清未播队列 + 掐在途
-                    await self.ctx.announcer.cancel()
-                    await self._reset_after_agent_event(task)
-                    self._active_task = None
-                    self._reset_round()
-                    self.state = AgentState.IDLE
-                    self._push_state()
+                    await self._handle_reset_locked(announce=False)
                 else:
                     self._log("agent", "text_ignored", "任务执行中，忽略非停止/复位文字指令")
                 return
@@ -211,19 +220,7 @@ class AgentOrchestrator:
             await self._external_operation_cancel()
             return
         async with self._event_lock:
-            if self._external_operation_busy():
-                raise RuntimeError("放置校正会话正在占用机械臂")
-            self._log("agent", "reset", "收到复位指令")
-            task = self._active_task
-            await self._cancel_current_task()
-            # 打断播报（issue #340）：清未播队列 + 掐在途，"已复位"不得排在预告/失败句之后
-            await self.ctx.announcer.cancel()
-            await self._reset_after_agent_event(task)  # 未连接时自动跳过
-            self._active_task = None
-            self._reset_round()
-            await self.ctx.announcer.announce_and_wait("已复位，可以重新开始")
-            self.state = AgentState.IDLE
-            self._push_state()
+            await self._handle_reset_locked(announce=True)
 
     # ─── 任务生命周期 ───
 
@@ -298,6 +295,25 @@ class AgentOrchestrator:
         self.state = AgentState.IDLE
         self._push_state()
 
+    async def _handle_reset_locked(self, *, announce: bool) -> None:
+        """复位收尾：取消当前任务 + 机器人复位 + 一轮状态清空（需在 _event_lock 内调用）。
+
+        语音与文字两条复位入口共用（issue #1019）；announce=True 播报"已复位"
+        （仅语音路径，现行为），差异经参数显式表达。
+        """
+        self._log("agent", "reset", "收到复位指令")
+        task = self._active_task
+        await self._cancel_current_task()
+        # 打断播报（issue #340）：清未播队列 + 掐在途，"已复位"不得排在预告/失败句之后
+        await self.ctx.announcer.cancel()
+        await self._reset_after_agent_event(task)  # 未连接时自动跳过
+        self._active_task = None
+        self._reset_round()
+        if announce:
+            await self.ctx.announcer.announce_and_wait("已复位，可以重新开始")
+        self.state = AgentState.IDLE
+        self._push_state()
+
     async def _recover_to_idle(self, task: BaseTask) -> None:
         """异常/失败后恢复到 IDLE。"""
         self._current_task = None
@@ -335,5 +351,5 @@ class AgentOrchestrator:
         if self.ctx.gui:
             self.ctx.gui.push_state(self.state)
 
-    def _log(self, module: str, action: str, data: str) -> None:
-        self.ctx.log(module, action, data)
+    def _log(self, module: str, action: str, data: str, level: str = "info") -> None:
+        self.ctx.log(module, action, data, level)
