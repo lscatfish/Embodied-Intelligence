@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -14,10 +15,11 @@ import pytest
 
 from embodied_agent.gui.ops.model_sync import (
     EXPECTED_ASR_DECODER_SHA256,
+    MANIFEST_NAME,
     ModelSyncError,
+    SftpSyncBackend,
     build_manifest,
     diff_manifests,
-    read_remote_manifest,
     sync_models,
 )
 from embodied_agent.gui.ops.speech import box_deploy as speech_box_deploy
@@ -103,7 +105,7 @@ class TestModelManifest:
         sftp = FakeSftp()
 
         with pytest.raises(ModelSyncError, match="decoder.int8.onnx"):
-            sync_models(sftp, [(decoder, "asr/decoder.int8.onnx")], "/home/u/speech_models")
+            sync_models(SftpSyncBackend(sftp), [(decoder, "asr/decoder.int8.onnx")], "/home/u/speech_models")
 
         assert sftp.puts == []
 
@@ -137,20 +139,20 @@ class TestModelManifest:
         sftp = FakeSftp()
         remote_dir = "/home/u/speech_models"
 
-        first = sync_models(sftp, sources, remote_dir)
+        first = sync_models(SftpSyncBackend(sftp), sources, remote_dir)
         assert first["uploaded"] == 3
         assert len(sftp.puts) == 3
 
-        second = sync_models(sftp, sources, remote_dir)
+        second = sync_models(SftpSyncBackend(sftp), sources, remote_dir)
         assert second["uploaded"] == 0
         assert second["skipped"] == 3
 
         files[1].write_bytes(b"changed-content")
-        third = sync_models(sftp, sources, remote_dir)
+        third = sync_models(SftpSyncBackend(sftp), sources, remote_dir)
         assert third["uploaded"] == 1
         assert sftp.puts[-1].endswith("models/m1.onnx")
 
-        force = sync_models(sftp, sources, remote_dir, force=True)
+        force = sync_models(SftpSyncBackend(sftp), sources, remote_dir, force=True)
         assert force["uploaded"] == 3
         assert force["force"] is True
 
@@ -170,10 +172,12 @@ class TestModelManifest:
         sftp = FailingSftp()
         remote_dir = "/home/u/speech_models"
         with pytest.raises(ModelSyncError, match="m1.onnx"):
-            sync_models(sftp, sources, remote_dir)
+            sync_models(SftpSyncBackend(sftp), sources, remote_dir)
 
-        # 失败文件未被标记为已同步：下次增量同步仍会尝试它
-        remote = read_remote_manifest(sftp, remote_dir)
+        # 失败文件未被标记为已同步：下次增量同步仍会尝试它（直接读 fake 文件表里的 manifest；
+        # manifest 可能因失败而从未写入，等价于空清单）
+        manifest_bytes = sftp.files.get(f"{remote_dir}/{MANIFEST_NAME}")
+        remote = json.loads(manifest_bytes) if manifest_bytes else {}
         assert "models/m1.onnx" not in remote
 
     def test_sync_models_manifest_write_failure_raises(self, tmp_path):
@@ -187,7 +191,7 @@ class TestModelManifest:
                 return super().open(path, mode)
 
         with pytest.raises(ModelSyncError, match="清单"):
-            sync_models(NoWriteSftp(), [(f, "models/m.onnx")], "/home/u/speech_models")
+            sync_models(SftpSyncBackend(NoWriteSftp()), [(f, "models/m.onnx")], "/home/u/speech_models")
 
     def test_build_model_sources_lists_existing_files(self):
         sources = speech_box_deploy.build_model_sources()
@@ -243,7 +247,9 @@ def _fake_paramiko(monkeypatch):
         stdout.channel.recv_exit_status.return_value = 0
         stderr = MagicMock()
         stderr.read.return_value = b""
-        return (None, stdout, stderr)
+        # stdin 须为可写 stub：sudo 分支密码经 stdin 通道写入（#1072/#1294，
+        # 对齐 test_eai_deploy.py::_fake_ssh_client 做法）
+        return (MagicMock(), stdout, stderr)
 
     ssh = MagicMock()
     ssh.exec_command.side_effect = exec_command
