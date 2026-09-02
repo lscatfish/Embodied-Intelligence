@@ -38,8 +38,6 @@ uv run pytest --testmon
 git config core.hooksPath .githooks
 ```
 
-> **⚠️仓库CI最近临时关闭**：提交前必须在本地跑通CI等效流程——请按照 `.github\workflows\ci.yml` 中的流程在本地跑
-
 ## 架构
 
 > **⚠️坐标系与角度约定（强制）**：所有坐标、角度、旋转代码遵循
