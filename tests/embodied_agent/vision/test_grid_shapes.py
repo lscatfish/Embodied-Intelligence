@@ -16,7 +16,12 @@ from camera_model_testkit import consistent_detection  # noqa: E402
 from fastapi import FastAPI  # noqa: E402  # cv2 importorskip 之后的延迟导入
 from fastapi.testclient import TestClient  # noqa: E402
 
-from embodied_agent.calibration.homography.grid_shapes import GRID_SHAPES, resolve_shape, shapes_info  # noqa: E402
+from embodied_agent.calibration.homography.grid_shapes import (  # noqa: E402
+    GRID_SHAPES,
+    GridShape,
+    resolve_shape,
+    shapes_info,
+)
 
 
 class TestGridShapes:
@@ -75,6 +80,41 @@ class TestGridShapes:
         assert set(info) == {"grid3x3", "ring8", "cross5", "grid4x4"}
         assert info["ring8"]["total_points"] == 8
         assert all(s["label"] for s in info.values())
+
+    def test_has_diagonal_corners_registered_shapes(self):
+        """对角点契约（issue #1295）：矩形网格族注册形状（grid3x3/ring8/grid4x4）均有
+        对角点——homography 角点实拍验证依赖「|dx|、|dy| 同时到各轴极值」的对角点取
+        各轴最坏位移；cross5（十字）无对角点（plane 流程合法消费者，不消费此谓词）。"""
+        for name in ("grid3x3", "ring8", "grid4x4"):
+            assert GRID_SHAPES[name].has_diagonal_corners(), f"{name} 应声明有对角点"
+        assert not GRID_SHAPES["cross5"].has_diagonal_corners()  # 十字无对角点
+
+    def test_has_diagonal_corners_parametric_grids(self):
+        """参数化矩形网格（代表性边界 grid2x3 / grid6x6）：均有对角点。"""
+        assert resolve_shape("grid2x3").has_diagonal_corners()
+        assert resolve_shape("grid6x6").has_diagonal_corners()
+
+    def test_has_diagonal_corners_false_for_cross_family(self):
+        """无对角点形状（≥6 点十字族）：谓词返回 False——homography 角点实拍验证的
+        契约边界（issue #1295）：无对角点即拒绝，不静默退边中点。"""
+
+        class CrossFamily(GridShape):
+            name = "test_cross_family"
+            label = "测试十字族"
+
+            @property
+            def total_points(self) -> int:
+                return 9
+
+            def offsets(self, step_x_m: float, step_y_m: float) -> list[tuple[float, float]]:
+                pts = [(0.0, 0.0)]
+                for sign in (-1.0, 1.0):
+                    for half in (0.5, 1.0):
+                        pts.append((sign * half * step_x_m, 0.0))
+                        pts.append((0.0, sign * half * step_y_m))
+                return pts
+
+        assert not CrossFamily().has_diagonal_corners()
 
 
 class TestParametricGrid:

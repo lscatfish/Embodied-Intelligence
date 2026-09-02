@@ -294,6 +294,39 @@ async def test_start_validations(tmp_path):
     assert service.session_view() == {"active": False}  # 拒绝发生在建会话之前
 
 
+@pytest.mark.asyncio
+async def test_start_rejects_shape_without_diagonal_corners(tmp_path, monkeypatch):
+    """对角点契约闸（issue #1295）：≥6 点但无对角点的形状（十字族）start 即拒绝。
+
+    全局相机模型标定的角点实拍验证（scanner._fit_steps_to_frame）依赖对角点取各轴
+    最坏位移；无对角点形状静默跳过验证是兜底网漏洞。点数闸（#1042）只拦低点数
+    （cross5 先被拦），本闸兜未来「≥6 点无对角点」形状——0 成本报错引导扩展契约。
+    """
+    from embodied_agent.calibration.homography.grid_shapes import GRID_SHAPES, GridShape
+
+    class CrossFamily(GridShape):
+        name = "test_cross_family"
+        label = "测试十字族"
+
+        @property
+        def total_points(self) -> int:
+            return 9
+
+        def offsets(self, step_x_m: float, step_y_m: float) -> list[tuple[float, float]]:
+            pts = [(0.0, 0.0)]
+            for sign in (-1.0, 1.0):
+                for half in (0.5, 1.0):
+                    pts.append((sign * half * step_x_m, 0.0))
+                    pts.append((0.0, sign * half * step_y_m))
+            return pts
+
+    monkeypatch.setitem(GRID_SHAPES, CrossFamily.name, CrossFamily())
+    service, _robot, _store = _make_service(tmp_path)
+    with pytest.raises(HomographySessionError, match="对角点"):
+        await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0, shape_name=CrossFamily.name)
+    assert service.session_view() == {"active": False}  # 拒绝发生在建会话之前
+
+
 class _FlakyHomographyMotionManager(FakeMotionManager):
     """start_homography 可抛错的 fake（issue #758 回归）：模拟运动会话建立失败。
 
