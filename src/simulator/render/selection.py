@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """CAPTURE 渲染后端启动期选择（#925 / ADR 0025：分级后端唯一选择入口）。
 
 `select_capture_renderer(config, page_url, initial_snapshot)` 按配置与**真实能力

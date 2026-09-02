@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """渲染后端能力探测结果值对象（#925 / ADR 0025：启动期分级后端选择）。
 
 `Availability` 是 optix/WebGL 两类能力探测的统一返回形态：`available` + 结构化

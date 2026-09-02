@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/post/tone_map_math.js —— Neutral tone mapping 纯函数（#908/#923）。
 //
 // 与 tone_map.js 的 GLSL pass 同公式（three.js r170 NeutralToneMapping 逐行对照，

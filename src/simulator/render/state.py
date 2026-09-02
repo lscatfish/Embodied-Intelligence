@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """渲染状态（#923 / ADR 0025：环境光档、材质档与镜头畸变的唯一运行态）。
 
 Python 侧以单一 `RenderState` 持有渲染参数运行态（腕部光**开关**例外：真值 =

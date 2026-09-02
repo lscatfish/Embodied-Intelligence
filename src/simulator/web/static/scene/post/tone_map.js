@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // scene/post/tone_map.js —— Neutral tone mapping（#908/#923：路径追踪 HDR 出图
 // 进入 sRGB OETF/8 位目标前的显示变换）。
 //

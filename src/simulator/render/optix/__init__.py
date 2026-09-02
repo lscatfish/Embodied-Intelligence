@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """OptiX 出图渲染子包（#925 / ADR 0025）：PR-B native wheel 的 simulator 侧 adapter。
 
 公开面 = `renderer.OptixRenderer`（SceneRenderer 实现）+ `available.optix_available`
