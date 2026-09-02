@@ -1,6 +1,6 @@
 # tests/simulator/panel_js/ — 仿真 Web 面板/scene 前端纯逻辑 node 单测
 
-node 内置 test runner（无需 npm），仓库根运行 `node --test "tests/simulator/panel_js/*.test.mjs"`；被测对象为 `src/simulator/web/static/` 的 panel_logic.js 与 scene/ 模块。行为防护与 pytest 双轨：本目录锁前端纯逻辑，后端端点行为由 `tests/simulator/test_panel_*.py` 覆盖。依赖分层：多数文件零依赖纯逻辑；`lights`/`card_texture` import three，经 `three_vendor_loader.mjs` 注册 resolve 钩子映射 vendor（git 跟踪入库，fresh checkout 自带），vendor 缺失整体 skip（登记见 tests/AGENTS.md）。
+node 内置 test runner（无需 npm），仓库根运行 `node --test "tests/simulator/panel_js/*.test.mjs"`；被测对象为 `src/simulator/web/static/` 的 panel_logic.js 与 scene/ 模块。行为防护与 pytest 双轨：本目录锁前端纯逻辑，后端端点行为由 `tests/simulator/test_panel_*.py` 覆盖。依赖分层：多数文件零依赖纯逻辑；`lights`/`card_texture`/`post`/`camera_box` import three，经 `three_vendor_loader.mjs` 注册 resolve 钩子映射 vendor（git 跟踪入库，fresh checkout 自带），vendor 缺失整体 skip（登记见 tests/AGENTS.md）。
 
 ## 文件词典
 
@@ -15,6 +15,7 @@ node 内置 test runner（无需 npm），仓库根运行 `node --test "tests/si
 - `panel_mount.test.mjs` — panel_logic.js 工具头调参纯逻辑（issue #469）：MOUNT_GROUPS camera 六参 + suction 四参（与 simulator.yaml/ADR 0018 同构，camera.rz 全角度合法 ±π #533）、mountRequest 平铺 values → 两节请求体、flattenMountResponse 回显铺平。
 - `panel_ux.test.mjs` — panel_logic.js 点选/钳制/吸盘纯逻辑（issue #503/#508）：clampToFence/dragHalfSize/clampDragPreview 前端钳制镜像（与服务端 SimWorld.clamp_point_to_fence 同语义，yaw≠0 经局部系换算）、selectionActions 按钮可用性矩阵、rotateYawRequest 载荷、shouldRunSuctionPump 泵态唯一真源。
 - `post.test.mjs` — scene/post/（finish.js + tone_map.js）中间缓冲类型契约（#1110）：finishTarget 默认 UnsignedByteType+MSAA 4×（光栅场景目标档，raster 末档不保证浮点扩展）、PT 链传 HalfFloatType（降噪线性 HDR 不被定点钳 [0,1]）、缓存键含 type（同尺寸不同类型重建）、toneTarget 恒 HalfFloatType；需 vendor 在场（skip 守卫）。
+- `scene_camera_box.test.mjs` — scene/camera_box.js 相机盒安装姿态四元数（#1113）：`cameraBoxQuaternion = Rz(rz)⊗Ry(ry)⊗Rx(rx)` 与 Python `robot_protocol.pose.rpy_to_quaternion`（Z-Y-X 序）逐用例对拍（rz≈-90° 真机拍照位 + 非零倾角交叉，独立 oracle 不互引用）；`applyView` 只乘 Ry⊗Rx 时代相机盒在 rz≠0 不转的回归锁；静态 import three，需 vendor 在场（skip 守卫）。
 - `scene_math.test.mjs` — scene/camera_math.js 相机矩阵数学（issue #752）：投影矩阵按 fx/fy/cx/cy/近远面组装（针孔公式，JS 不含内参推导）、近远面 NDC z 映射（OpenGL 深度约定）、视锥体边由内参反推、主点方向投图像中心；Python 侧对防线为 render/webgl/test_protocol.py。
 - `surface_texture.test.mjs` — scene/surface_texture.js 表面纹理缓存（#956/#1112）：R8 → RGBA(v,v,v,255) 展开（值复制进 G 通道——roughnessMap 两引擎采样 .g，RedFormat 的 G 恒 0 会致粗糙度归零成镜面；与 OptiX create_texture_resource 打包同构）、RGB8 → RGBA 通道序/alpha/行序预翻转回归锁、同 id 幂等/换指纹替换并 dispose、refs 缓存缺失/指纹不匹配/未知编码/长度不匹配抛错；THREE 经依赖注入 fake。
 - `textures.test.mjs` — scene/textures/ 纯逻辑（拟真渲染）：prng.js（mulberry32 同种子确定性、hash2i 坐标无关确定性、valueNoise/fbm 值域）与 tray_print.js 版式数学 trayRingLayout（槽位局部坐标与 applyView 槽色块同一变换、环矩形清单）；canvas 栅格化外观由人眼把关（#743 口径）。
