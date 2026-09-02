@@ -11,7 +11,7 @@
 | **B. 安装期依赖** | PyPI 安装的第三方库（pip/uv 从镜像拉取，不随源码仓库分发） | 源码分发（GitHub 仓库）无义务；**打包成独立二进制/安装包分发时**须附第三方声明，GPL 项见第 4 节 |
 | **C. 模型与素材（运行时）** | 语音/唤醒模型文件，全部 gitignore 不入库，部署时自备或运行时下载 | 不随仓分发、不随包分发，仅内部部署使用，无再分发义务；来源与许可仅为记录 |
 
-## 1. 依赖库（B 类，uv.lock 全量 110 包 + 前端）
+## 1. 依赖库（B 类，uv.lock 全量 115 包 + 前端）
 
 ### 1.1 直接依赖
 
@@ -39,11 +39,12 @@
 | **piper-tts** | 1.5.0 | **GPL-3.0-or-later** | 🔴 见第 4 节；PyPI 由 OHF-voice/piper1-gpl 发布（GitHub 已核实 GPL-3.0；上游 rhasspy/piper 仓库为 MIT，但本项目安装的 PyPI 包即 GPL 版） |
 | **azure-cognitiveservices-speech** | 1.51.0 | **专有许可** | 🔴 见第 4 节；PyPI 分类器 "License :: Other/Proprietary License" |
 | httpx | 0.28.1 | BSD-3-Clause | speech |
-| onnxruntime-gpu | 1.24.4 | MIT | speech |
+| onnxruntime-gpu | 1.24.4 | MIT | speech；另 piper-tts 依赖 CPU 版 onnxruntime（1.27.0，同 MIT） |
 | scikit-learn | 1.9.0 | BSD-3-Clause | speech |
 | scipy | 1.18.0 | BSD-3-Clause | speech；捆绑 libgfortran（GPL-3.0+GCC 例外）/ libquadmath（LGPL-2.1）运行时 |
 | sherpa-onnx | 1.13.0 | Apache-2.0 | speech；KWS/ASR 推理引擎 |
 | sounddevice | 0.5.5 | MIT | speech |
+| playwright | 1.62.0 | Apache-2.0 | webgl；浏览器自动化（仿真 WebGL 渲染截图/测试），运行期下载浏览器到用户缓存，不随仓分发 |
 
 dev 组依赖（aiohttp、filelock、mypy、pytest 系、ruff、pytest-asyncio、pytest-cov、pytest-timeout、pytest-xdist）均为宽松许可，仅开发期使用，不随产品分发。
 
@@ -64,7 +65,7 @@ dev 组依赖（aiohttp、filelock、mypy、pytest 系、ruff、pytest-asyncio�
 
 ## 2. 前端依赖（B 类，gui/frontend）
 
-全部为 MIT，无风险：vue 3.5.40、vue-router 4.6.4、vue-i18n 9.14.4、socket.io-client 4.8.3；dev：vite 6.4.3、@vitejs/plugin-vue、vitest、@vue/test-utils、jsdom。
+顶层依赖全部为宽松许可，无 copyleft：vue 3.5.40（MIT）、vue-router 4.6.4（MIT）、vue-i18n 9.14.4（MIT）、socket.io-client 4.8.3（MIT）；dev：vite 6.4.3（MIT）、@vitejs/plugin-vue 5.2.4（MIT）、vitest 4.1.10（MIT）、@vue/test-utils 2.4.11（MIT）、jsdom 29.1.1（MIT）。传递依赖（node_modules 全量）均为 MIT/ISC/BSD-2/3/BlueOak-1.0/CC0/Apache-2.0 等宽松许可，无 copyleft 风险。
 
 ## 3. 模型与素材（C 类，不随仓分发）
 
@@ -139,5 +140,6 @@ dev 组依赖（aiohttp、filelock、mypy、pytest 系、ruff、pytest-asyncio�
 **2026-09-02 追加确认**：
 3. **sidecar wheel 第三方声明**：已落档——`embodied-simulator-optix` wheel 内附自身 Apache-2.0 LICENSE/NOTICE 与 THIRD_PARTY_LICENSES.txt（NIS MIT 全文 + OptiX/CUDA 声明，§3.5），经 `uv build` 实测进入 `.dist-info/licenses/`。
 4. **OptiX/CUDA 性质**：已核实——OptiX SDK 为 NVIDIA 专有免费许可（非开源，仅构建期链接、文件不随包分发，运行期依赖驱动自带 `optix.64.dll`）；CUDA runtime 静态链接由 EULA Attachment A 明确允许。
+5. **全量依赖审计**：已闭环——对照 `uv.lock`（115 包）与前端 node_modules 全量扫描：非宽松项（GPL/专有/LGPL/MPL，§1.1/§1.2/§4）逐一核实无遗漏；`playwright`（webgl 直接依赖，Apache-2.0）与 `onnxruntime`（piper-tts 传递，MIT）已补入 §1.1；vendor three.js 生态（§3.3）版本/许可与目录实测一致；deploy/linux 仅用标准库与已列依赖；前端传递依赖全宽松。
 
 > 此前"需人工复核"项均已核实并填入第 1~3 节表格，无遗留悬项。若未来改变分发形式（打包发布/分发模型文件），须回到第 4 节逐项复核。

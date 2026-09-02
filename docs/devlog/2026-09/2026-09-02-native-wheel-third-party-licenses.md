@@ -28,3 +28,15 @@
 
 - 若未来 wheel 新增第三方组件（如 OptiX SDK 升级、新 CUDA 库），须同步更新 `THIRD_PARTY_LICENSES.txt` 与 `docs/THIRD_PARTY_LICENSES.md`
 - 主包 Hatch wheel（`embodied-agent`/`embodied-simulator`）本身无原生组件，不涉及第三方随包分发；若未来用 PyInstaller 打包二进制，B 类 GPL/专有义务将触发（`docs/THIRD_PARTY_LICENSES.md` §4 已有预案）
+
+## 追加：全量第三方依赖审计（2026-09-02 晚）
+
+对照 `uv.lock`（115 包，dist-info 实测许可）与前端 node_modules 全量扫描：
+
+- **Python 依赖**：非宽松项（piper-tts GPL-3.0、azure 专有、paramiko LGPL-2.1、pyinstaller GPLv2、pyinstaller-hooks-contrib GPLv2、bidict/certifi/pathspec MPL-2.0、tqdm MPL+MIT、scipy 捆绑 GPL/LGPL 运行时）全部已在文档 §1.1/§1.2/§4 覆盖；新增补充 **playwright**（webgl 直接依赖，Apache-2.0）与 **onnxruntime**（piper-tts 传递，MIT）两行
+- **前端**：顶层 9 包全 MIT（版本与 package-lock 实测一致）；传递依赖全宽松（MIT/ISC/BSD/BlueOak/CC0/Apache-2.0），无 copyleft；§2 措辞由"全部为 MIT"修正为"全宽松"
+- **vendor three.js 生态**：three r185（头部 Copyright 2010-2026 MIT）、three-gpu-pathtracer 0.0.24、three-mesh-bvh 0.9.14，版本/许可与文档 §3.3 一致，LICENSE 文件齐全
+- **deploy/linux**：仅标准库 + 已列依赖（numpy/pydantic/fastapi/loguru），无新增第三方
+- **版本核对**：§1.1 表 29 项版本号与 uv.lock 全一致，无过期
+
+测试结果：文档-only 改动，无代码变更；审计结论已落 `docs/THIRD_PARTY_LICENSES.md` §5 第 5 条。
