@@ -38,14 +38,14 @@ uv run pytest --testmon
 git config core.hooksPath .githooks
 ```
 
-> **⚠️ CI 最近临时关闭**：提交前必须在本地跑通 CI 等效流程——请按照 `.github\workflows\ci.yml` 中的流程在本地跑
+> **⚠️仓库CI最近临时关闭**：提交前必须在本地跑通CI等效流程——请按照 `.github\workflows\ci.yml` 中的流程在本地跑
 
 ## 架构
 
-> **⚠️ 坐标系与角度约定（强制）**：所有坐标、角度、旋转代码遵循
+> **⚠️坐标系与角度约定（强制**：所有坐标、角度、旋转代码遵循
 > [`docs/design/coordinate-system.md`](docs/design/coordinate-system.md)（基/图像/世界坐标系轴向、角度符号、转换链路）。
 
-> **⚠️【强制】模块文档先行**：进入任何模块目录改代码前，必须先读该目录的 `AGENTS.md`——各模块/包的定位、文件地图与关键约定均以各自目录下的 `AGENTS.md` 为准。
+> **【强制】模块文档先行**：进入任何模块目录改代码前，必须先读该目录的 `AGENTS.md`——各模块/包的定位、文件地图与关键约定均以各自目录下的 `AGENTS.md` 为准。
 
 源码三大顶层包：`src/embodied_agent/`（Agent 主控）、`src/simulator/`（仿真世界）、`src/robot_protocol/`（中立协议底座）。hatchling 构建，CLI 入口 `embodied_agent:cli`（`embodied-agent`，Click）与 `simulator.cli:main`（`embodied-sim`）。Agent 与 simulator 的最新稳定代码统一在 building 分支；**sim 分支自 2026-09-02 起停用冻结**（历史保留、不再开发），所有开发（含仿真）一律基于 building 开新分支。
 
