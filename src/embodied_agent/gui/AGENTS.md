@@ -17,7 +17,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 | `ops/` | 主机侧操作：`env_file.py` `EnvFileStore` 白名单式 `.env` 读写唯一实现（bridge 与 speech_dist 两 `.env` 共用实例 `BRIDGE_ENV`/`SPEECH_BOX_ENV`，禁止复制第三份）；`host_info.py` 本机 IP 发现（有线→无线，过滤虚拟/VPN/回环）；`eai_deploy.py` `EaiBoxDeployer`（bridge 包部署）与 `_SshDeployerBase`（两部署器公共骨架唯一实现：SSH 连接/PC 代理/步骤记录/传码/systemd/linger/deploy 编排，子类只登记模板字段 + 钩子差异点，issue #1074，禁止复制第三份；模块级 `ensure_pc_proxy`/`stop_proxy_proc`/`normalize_crlf`/`iter_dist_entries`（部署包条目范围唯一来源）为 CLI（deploy/linux/remote_deploy.py）复用，#1294）；`model_sync.py` 模型 manifest 增量同步（`build_model_sources` 唯一来源；`sync_models` 传输后端参数化（SFTP 后端 `SftpSyncBackend`，CLI ssh/scp 后端在 remote_deploy.py），#1294）；`speech/` 子包：`service.py` 本地语音服务生命周期、`location.py` 推理位置切换事务与 location↔部署包↔服务名映射唯一登记处、`env.py` 根 `.env` 唤醒引擎、`box_env.py` speech_dist `.env`、`box_deploy.py` `SpeechBoxDeployer`（继承 `_SshDeployerBase`，只登记 speech 差异点：engines 子目录传输/模型增量同步/健康验证/900s 安装窗口） |
 | `static_files.py` | `NoCacheStaticFiles`：`cli.py::serve` 挂载 dist 的静态托管类，所有响应带 `Cache-Control: no-cache`（配合 ETag revalidate）；构建产物固定文件名（`frontend/vite.config.js` 已去 content hash），缓存破坏唯一依赖此头 |
 | `path_utils.py` | `resolve_within`：目录内按名解析 + 越界拒绝唯一实现（Windows `..\` 上跳/带盘符绝对路径注入返回 None）；日志读取 `logs/reader.py::_resolve_file` 与 `/api/images/{filename}`（`api/media.py`）共用，不各自手抄（issue #1064） |
-| `frontend/` | Vue 3 + Vite 前端；`ConfigPanel.vue` 分别用下拉选择检测后端 `vision_backend` 与采图后端 `vision_capture_backend`；构建产物 `dist/` 已入库（固定文件名 `assets/index.js`/`assets/index.css`，见 `vite.config.js` build 段） |
+| `frontend/` | Vue 3 + Vite 前端；`ConfigPanel.vue` 分别用下拉选择检测后端 `vision_backend` 与采图后端 `vision_capture_backend`；构建产物 `dist/` 不入库（gitignore，固定文件名 `assets/index.js`/`assets/index.css`，见 `vite.config.js` build 段，本地/CI 自跑 `npm run build`） |
 
 ## 前后端通信（根 AGENTS.md「前后端必须严格对应」的具体化）
 
@@ -86,7 +86,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 ## 构建 / 运行
 
 - 后端：仓库根 `embodied-agent serve`（`cli.py::serve`）：组装 FastAPI + Socket.IO（`socketio.ASGIApp`），挂 `frontend/dist/` 为静态站，监听 `config.web_port`（默认 8080）；同时启动 `LogIngestServer`（`log_ingest_port` 默认 8081）与 speech 日志 `FileLogTail`。
-- **前端是构建产物生效**：改 `frontend/src/` 后必须 `cd frontend && npm run build`；**`frontend/dist/` 已入库**，重建后必须随前端变更同 PR 提交，否则其他机器拉代码后页面仍是旧版。
+- **前端是构建产物生效**：改 `frontend/src/` 后必须 `cd frontend && npm run build`；**`frontend/dist/` 不入库**（gitignore，本地/CI 自行构建），fresh checkout 或现场机器需先 `npm run build` 才有页面；`cli.py::serve` 在 dist 缺失时静默跳过挂载（不报错，但无前端页面）。
 - 前端热开发：`cd frontend && npm run dev`（vite 端口 5173，`vite.config.js` 已配 `/api` 与 `/socket.io` 代理到 8080）。
 - 前端测试：`cd frontend && npm test`（Vitest，运行 `frontend/tests/`）；开发中可用 `npm run test:watch`。前端变更的合并门槛同时包含 `npm test` 与 `npm run build`；测试不连接真实后端、Socket、机器人、视觉设备或图片目录。
 - 前端测试集中在 `frontend/tests/`，按 `unit/`、`components/`、`views/`、`fixtures/` 分层（`tests/setup.js` 为 Vitest 全局 setup）；生产目录 `frontend/src/` 不放测试文件。不设覆盖率硬门槛，不引入浏览器 E2E。
@@ -94,7 +94,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 
 ## 注意事项
 
-- `frontend/dist/` 是构建产物，**禁止手改**（只能由 `npm run build` 生成，前端变更同 PR 提交）；`frontend/node_modules/` 由 gitignore 忽略，禁止手改。
+- `frontend/dist/` 是构建产物，**禁止手改**（只能由 `npm run build` 生成，gitignore 不入库）；`frontend/node_modules/` 由 gitignore 忽略，禁止手改。
 - 依赖注入在 `cli.py::serve`：`GuiServer` 经 `set_orchestrator()` 回接 `AgentOrchestrator`（避免循环依赖）；routes 只能走 `GuiServer` 的 Facade 方法，不穿透私有字段。
 - `create_router(gui, config, calibration=None, *, camera_model_store, robot=None, image_dir=None, detection=None, motion=None, placement_correction=None, placement_compensation=None, verticality=None, tool_calibration=None, box_health=None, ssh=None)`：`camera_model_store`（CameraModelStore）必填注入——生产为组合根唯一实例，路由层不自建存储、不挂变更回调（订阅注册集中在组合根 `register_camera_model_subscribers`）；`detection` 未注入时现场创建 `DetectionService`（供测试/独立使用）；`box_health`/`ssh` 缺省取生产默认实现（`api/speech.py::box_health`、`api/eai.py::ssh`），生产 cli.py 显式装配，测试经本参数注入 fake 隔离网络。
 - 路由实例每次 `create_router()` 新建（防测试间闭包残留），不做模块级共享实例；领域 adapter 只注册本域端点，不改变公开方法、路径、请求体或响应字段。
