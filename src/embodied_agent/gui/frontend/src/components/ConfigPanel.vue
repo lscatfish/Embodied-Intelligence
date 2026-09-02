@@ -11,6 +11,10 @@
             <option value="vm">VisionMaster</option>
             <option value="opencv">OpenCV</option>
           </select>
+          <select v-else-if="key === 'vision_capture_backend'" v-model="form[key]">
+            <option value="vm">VisionMaster</option>
+            <option value="mvs">MVS SDK</option>
+          </select>
           <input v-else v-model="form[key]" :placeholder="String(val)" />
         </div>
       </div>
