@@ -97,7 +97,7 @@ git config core.hooksPath .githooks
 | `simulator.yaml` | 仿真器配置：工具头安装参数（`camera:` 偏移/倾角/畸变系数、`suction:` 下垂/倾角/静止长度，ADR 0018）、`collision:` 碰撞钳制阈值、`lighting:` 光照完整定义（预设表/腕部光/阴影/PT 参数唯一真相源，ADR 0025）、`render:` 渲染后端（backend/webgl/optix）；仅仿真器消费，与真机 `.env` 零关系，缺失取内置默认 |
 | `simulator_materials/` | 仿真材质档案（glTF metallic-roughness JSON），JS 经 `/materials/` 静态路由消费（目录即档案唯一数据源） |
 | `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（音频桥接）+ `linux/speech_dist/`（盒子端推理）+ `remote_deploy.py`（一键 SSH 部署）；改 `speech/` 必须同步对应部署包 |
-| `docs/` | 文档库：`design/`（领域文档）、`devlog/`（按月归档）、`adr/`、`agents/`、`calibration/`（标定指南）、`archive/`；导航见 [docs/AGENTS.md](docs/AGENTS.md)；`THIRD_PARTY_LICENSES.md` 第三方许可清单（改 LICENSE 或增删依赖须同步） |
+| `docs/` | 文档库：`design/`（领域文档）、`devlog/`（按月归档）、`adr/`、`agents/`、`calibration/`（标定指南）、`research/`（调研与实测记录）、`archive/`（冻结归档）；导航见 [docs/AGENTS.md](docs/AGENTS.md)；`THIRD_PARTY_LICENSES.md` 第三方许可清单（改 LICENSE 或增删依赖须同步） |
 | [`docs/2026年中国大学生机械工程创新创意大赛具身智能精密装配赛赛题任务书.md`](docs/2026年中国大学生机械工程创新创意大赛具身智能精密装配赛赛题任务书.md) | 官方赛题任务书文本版（赛事业务目标/规则权威来源；配图在 `docs/assets/taskbook/`；原始 PDF 在本机 `赛事文件/`，不入库） |
 | `kws/` | sherpa-onnx KWS 唤醒脚本；模型不入库（ModelScope 获取，`kws/sherpa-onnx-*/` gitignore），测试样本入库 |
 
