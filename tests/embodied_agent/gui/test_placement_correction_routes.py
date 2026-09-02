@@ -117,12 +117,6 @@ class _VisionBoundary:
     def __init__(self, image_path):
         self.image_path = str(image_path)
 
-    def build_pick_target(self, measurement, *, press_m):
-        return assemble_pick_target(measurement, press_m=press_m)
-
-    def build_place_in_slot_target(self, tray, carried):
-        return assemble_place_in_slot_target(tray, carried)
-
     @property
     def is_connected(self):
         return True
