@@ -13,6 +13,33 @@
 ### Fixed
 *（待下次发布整理）*
 
+## [1.0.0] - 2026-09-02
+
+### Added
+- 仿真渲染 OptiX 原生后端（issue #909 长线，ADR 0025）：pybind11 接入与 OptiX SDK 编译要点（PR #911/#912）；C++ OptiX sm_120 生产 native wheel 与原生验证闸（issue #924，PR #937）；共享渲染契约 RenderState/RenderSnapshot 与 WebGL 迁移（issue #923，PR #928）；OptixRenderer 接入与启动期分级后端选择（issue #925，PR #946）；WebGL/OptiX 双闸对拍、共享渲染契约与默认档裁决（issue #926，PR #950）。
+- OptiX 渲染能力批次（issue #947 系列）：任务卡像素契约、不可变快照与 WebGL 去 /api/cards 旁路（issue #960，PR #968）；OptiX UV/CUDA 任务卡纹理与增量热更新（issue #955，PR #969）；glTF metallic-roughness PBR 材质 + MIS 光传输 + 材质 SBT 热更新（issue #959，PR #979，ADR 0026）；全分辨率默认、运行时档位热切与缺省 auto（issue #961，PR #973/#974）；OptiX steel/paper 程序纹理族对齐（issue #956，PR #985）。
+- 版本化程序纹理生成器与跨后端契约（issue #981–#984）：程序纹理接入材质档案、快照与 WebGL，OptiX roughness/normal 接入，跨后端集成验收与人工对拍闸。
+- 杯尖偏心双触拆分为独立工具标定模块 `calibration/tool`（issue #735，PR #1158）：相机标定页摘除杯尖双触 UI、新增工具标定页，偏心数学迁入 tool.math。
+- building/sim 长期分支合并式同步 skill（issue #1009，PR #1010/#1012/#1013）；前端构建产物固定文件名 + 静态托管 no-cache 缓存头（PR #1005）；worktree 建树钩子自动初始化 uv 环境（PR #994）。
+
+### Changed
+- 域子包归位批次（SI-1~6）：vision VM 协议策略层归位 `vision/vm/`（issue #931，PR #964）；robot `placement_*` 收编 `robot/placement/` 域子包（issue #932，PR #941）；agent `assembly_*` 收编 `agent/tasks/assembly/` 域子包（issue #933，PR #944）；gui/ops `.env` 编辑三胞胎收敛 EnvFileStore 单一实现（issue #934，PR #940）；gui/api `placement_*` 收编 `gui/api/placement/` 域子包（issue #935，PR #942）；speech 12 文件按运行时上下文收编 `client/` 与 `pc/` 子包（issue #936，PR #943）。
+- 部署器收编：CLI remote_deploy 向 GUI 部署器对齐（PC 代理/互斥/linger 验证/传输归一，issue #1294，PR #1304）+ sudo 密码经 stdin 通道写入；两部署器公共骨架收敛 `_SshDeployerBase` 单一实现（issue #1074，PR #1272）。
+- waypoints/zones goto 收敛到 `ManualMotion.goto_named`，删除 `robot_move_to` 双实现并接入 motion_hub 互斥闸（issue #1293/#1062，PR #1301/#1274）。
+- uv 默认源换回官方 PyPI，清华源降级为显式备用（issue #972，PR #1298）；pytest 并发上限 16→8 + render_gpu 机器级跨会话锁（PR #1182）、OpenBLAS 线程池预留钳制（PR #1184）、uv cache-keys 修正 optix wheel 陈旧安装（issue #1193，PR #1196）。
+- 退役 codebase-memory-mcp 代码图谱索引机制（issue #1305，PR #1311）；sync-building-sim 技能移入 `.agents/retired-skills/`；删除 orchestration-state.md 批量处理记录（PR #1302）。
+- 全仓 AGENTS.md 同步梳理（issue #997，PR #1001/#1313–#1315）：去叙事/去冗余/与代码对齐，测试树词典补齐与叙述精简。
+
+### Fixed
+- 原子写与落盘批次：waypoints.json 原子写断电位不留半截文件（issue #1030，PR #1262）、motion `_write_document` 收敛 atomic_io（issue #1032，PR #1264）、补偿会话 report.txt 原子写 + 卸载线程池（issue #1038，PR #1265）、迁移 journal 化 ΔT_mean 折算可补完（issue #1047，PR #1250）、迁移触发补代际边界阻止调试样本再折算（issue #1046，PR #1267）。
+- 阻塞 I/O 与事件循环批次：CAPTURE 存图路径下放线程池（issue #1099，PR #1255）、gui /logs/read_before 整文件扫描卸载线程池（PR #1252）、sim web 布局/工具头配置端点 to_thread 下放（issue #1105，PR #1221）、speech 事件循环内 WAV 读写与子进程启动改异步（issue #1056，PR #1248）、cli 浏览器就绪探测改原生异步（#1022，PR #1241）、关停收尾清单收敛单一来源修 zip(strict) ValueError（#1020，PR #1257）。
+- 会话锁与取消竞态批次：placement cancel 分流判定移入锁内（#1045，PR #1258）、plane/sweep 步骤驱动守卫移入锁内（#1053，PR #1256）、补偿会话收尾链 I/O 失败不再卡死 RUNNING（#1033，PR #1254）、homography/plane start 非会话异常释放 hub 激活（#1063，PR #1276）、homography scan index 重扫不再改写会话游标（#1041，PR #1270）、低点数网格形状 cross5/grid2x2 start 即拒绝（#1042，PR #1260）、net open() 区分他方/自取消（#1037，PR #1253）、probe 冻结分支收窄到持锁语境（#1036，PR #1279）。
+- 语音修复批次：RealtimeSession 跨 chunk 残差凑窗不再补零进 VAD/ASR（#1054，PR #1288）、capture_iter 改自限时 Queue.get 消除线程泄漏（#1055，PR #1286）、speech_end 后重置 gap 基准（#1059，PR #1283）、Qwen3-ASR 失败不再静默吞掉并落地 asr.failed（#1058，PR #1281）、cancel_speak 捕获超时不被冻结拖垮（PR #1176）、stop() 检查 taskkill 退出码（#1070，PR #1233）、/v1/tts 成功契约与 503 契约锁定（#1140，PR #1285）、切换 PC 端推理失败回滚已启动语音服务（PR #1289）。
+- 视觉/相机修复批次：拍照等待新图改名字差异判定修并行空超时（#1282，PR #1310）、拍照等新图超时兜底返回空串不再静默用旧图（#1026，PR #1245）、detect_colors 接线 detect_all 单次 imread 多色共享（#1028，PR #1244）、拍照最新图选择器收敛唯一实现（#1029，PR #1243）、camera load() 对畸形数据拒载不裸抛（#1039，PR #1273）、homography 固化「无对角点即拒绝」契约（#1295，PR #1309）。
+- 前端/GUI 修复批次：/api/images 路径穿越封堵（#1064，PR #1246）、颜色标定采样/删样本 500 修复（#1159，PR #1160）、路由契约测试补齐三条件注册域（#1132，PR #1172）、首页四处 async 失败显式提示（#1077，PR #1235）、EaiBoxPanel 异步失败提示与部署轮询接入 SerialPoller（#1085/#1086，PR #1231/#1234）、LogViewer 有界渲染与 live 缓冲软上限（#1078，PR #1238）、四处会话手写轮询统一 SerialPoller（#1079，PR #1237）、ImagePreview 全量 i18n（#1083，PR #1232）、前端一次性提示定时器抽共用工具（#1080/#1163，PR #1200）、保存拍照区点位后刷新观测站位（#1087，PR #1268）、SpeechServicePanel 启动禁用改用 saved 推理位置（#1081，PR #1271）、删除 /eai_box/status 旧裸输出兼容分支（#1067，PR #1269）、后台任务异常接入日志体系（#1066，PR #1249）。
+- 仿真修复批次：set_block_pose 拖拽翻倒方块保持翻倒姿态（#1091，PR #1284）、randomize_layout 散摆排除托盘板占用区（#1093，PR #1280）、_is_edge_missing 删裸 msedge 分支（#1095，PR #1261）、拖拽写入零穿透（#1092，PR #1194）、randomize/reset 补场景锁检查（#1108，PR #1220）、相机盒四元数补 rz 对齐 Python RPY Z-Y-X 序（#1113，PR #1224）、PT 出图链 HDR 中间缓冲与 R8 粗糙度通道（#1110/#1112，PR #1198）、面板安装参数按变更分组发送（#1106，PR #1214）、reset 保持当前工具头安装参数（#1165，PR #1174）、仿真 TCP 服务端 close 竞态与异常外泄收口（#1100/#1096/#1104，PR #1188/#1179）、两 TCP 服务端骨架收敛 TcpLineServer（#1101，PR #1219）、程序纹理冷成本预热移出 CAPTURE 超时窗口（#1177，PR #1306）、固定 PT 灯顺序修复橙黄串色（#948，PR #954）、yaw 动画最短时长兑现总墙钟合同（#953，PR #966）。
+- 测试硬化批次：fake 契约漂移修复（#1125/#1124/#1126/#1127/#1130/#1129，PR #1191/#1192/#1210/#1223/#1226/#1189）、假绿断言修复（#1131/#1134/#1135/#1133/#1136/#1141/#1145/#1148/#1149/#1150/#1119/#1111，PR #1187/#1190/#1230/#1186/#1169/#1247/#1212/#1213/#1201/#1204/#1206/#1215）、testkit 收敛（#1143/#1120/#1114/#1297/#1122/#1121，PR #1167/#1207/#1229/#1308/#1208/#1197）、语音并行测试等状态就绪收敛共享 wait_until（#1116，PR #1218）、e2e 装配闭环对齐生产口径（#1144/#1146/#1147/#1014/#1157/#949，PR #1173）、KWS 唤醒测试守卫粒度收窄（#1139，PR #1251）、程序纹理冷成本（#1177，PR #1306）、net 假 TCP 服务端助手收敛 testkit（#1297，PR #1308）。
+
 ## [0.9.0] - 2026-08-26
 
 ### Added
