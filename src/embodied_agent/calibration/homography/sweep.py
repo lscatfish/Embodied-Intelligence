@@ -736,6 +736,17 @@ class HomographySweepService:
                 f"求解质量——请改选每档不少于 {MIN_POINTS_PER_TIER} 点的网格"
                 f"（如 2×3 / 3×2 起步、九点、十六点）"
             )
+        # 对角点闸（issue #1295）：全局相机模型标定的角点实拍验证（scanner.
+        # _fit_steps_to_frame）依赖对角点取各轴最坏位移；无对角点形状若通过点数闸
+        # 静默进入验证会零次执行直接放行——兜底网漏洞。与点数闸同语义：「本求解
+        # 流程的属性」而非「形状的属性」，不写进注册表。正常顺序下 cross5 先被
+        # 点数闸拦截，本闸只为未来「≥6 点无对角点」形状服务。
+        if not shape.has_diagonal_corners():
+            raise HomographySessionError(
+                f"形状 {shape.name} 无对角点，全局相机模型标定的角点实拍验证依赖对角点"
+                "取各轴最坏位移——请改选矩形网格形状（如九点、十六点）；"
+                "确需无对角点形状请先扩展角点选取契约（issue #1295）"
+            )
         raises = self._tier_raises()
         robot = require_robot(self._robot)
         try:
