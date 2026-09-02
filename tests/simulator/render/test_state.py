@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """RenderState 两阶段快照测试（render/state.py，L1：公开接口断言）。
 
 #960：snapshot() 第一阶段锁内冻结世界读数（含任务卡原始字节 image_bytes）、

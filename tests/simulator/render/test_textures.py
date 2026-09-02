@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """#956 Python 程序纹理规范资源测试。"""
 
 import pytest

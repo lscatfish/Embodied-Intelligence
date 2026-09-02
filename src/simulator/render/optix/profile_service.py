@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """OptiX 渲染档运行时切换服务（#961 / ADR 0025 决策 8：档位热切的服务对象）。
 
 `OptixProfileService` 是面板「OptiX 渲染档」控制区的唯一业务入口——路由只调它，

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """WebGL 能力探测测试（#925 / ADR 0025）：真实 headless Edge 读出图页 capability。
 
 覆盖：硬件 raster、硬件 pathtrace、SwiftShader raster（显式 flags 单次探测）、

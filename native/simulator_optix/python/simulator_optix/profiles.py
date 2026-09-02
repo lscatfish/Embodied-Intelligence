@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """OptiX 渲染命名档（#924 / ADR 0025：四档白名单的唯一事实源）。
 
 档位是渲染语义契约，不是自由参数：native 侧只接受这四组的

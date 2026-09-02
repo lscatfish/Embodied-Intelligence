@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // OptiX 渲染档前端纯逻辑单测（#961 / ADR 0025 决策 8）：node 内置 test runner。
 //
 // 覆盖 panel_logic.js 的 OptiX 档位部分——档位下拉选项映射（选项集合由调用方从

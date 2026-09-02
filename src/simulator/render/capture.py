@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """CAPTURE 出图服务（#923 / ADR 0025：vision/panel 的外部 deep module）。
 
 `CaptureService` 把「构造渲染快照 → 调 renderer 出图」编排为一个深模块：依赖

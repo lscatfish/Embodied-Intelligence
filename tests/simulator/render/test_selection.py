@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """select_capture_renderer 选择矩阵测试（#925/#961 / ADR 0025）：表驱动覆盖
 全部配置/能力组合、严格模式、only-unavailable 降级、prepare 故障不降级、清理，
 以及冻结结果 RendererSelection 的身份断言（auto 降级后的真后端 + OptiX 档名）。

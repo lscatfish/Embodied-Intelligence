@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板 OptiX 档位端点与切换服务测试（#961 / ADR 0025 决策 8）。
 
 三层覆盖：

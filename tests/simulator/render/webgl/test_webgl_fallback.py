@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """webgl_available 分级降级编排测试（#925 / ADR 0025 / #1150）：纯注入、全环境可跑。
 
 probe 经 `webgl_available(probe=)` 注入缝替换为脚本化替身（按调用序返回

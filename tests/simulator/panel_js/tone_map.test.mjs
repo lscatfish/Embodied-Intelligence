@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Neutral tone mapping 固定向量单测（#908 / #923）：node 内置 test runner。
 //
 // scene/post/tone_map_math.js 的 neutralToneMap 纯函数（零依赖，node 直接 import）

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """WebGL 后端能力探测（#925 / ADR 0025：启动临时页面读取 JS 能力对象）。
 
 `webgl_available(page_url, engine)` 是 selection（render/selection.py）的默认

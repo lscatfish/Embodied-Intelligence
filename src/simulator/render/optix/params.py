@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """OptiX adapter 的快照→native 描述纯值转换（#925 / ADR 0025）。
 
 两个纯函数是 snapshot 与 `simulator_optix.desc` 值对象之间的**唯一**映射点

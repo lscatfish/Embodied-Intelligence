@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """原生验证闸（#924）：仅在已安装 native wheel 的环境运行，无 wheel 自动跳过。
 
 覆盖票面验收项：wheel 导入不要求 CUDA_PATH（本文件在普通 PATH 下运行）、

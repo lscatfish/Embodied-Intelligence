@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """材质档案目录（#923 / ADR 0025：档案参数唯一数据源 + 唯一完整校验点）。
 
 材质参数模型 = glTF metallic-roughness（baseColor + metalness + roughness，涂漆
