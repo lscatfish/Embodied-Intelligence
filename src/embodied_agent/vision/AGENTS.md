@@ -1,6 +1,6 @@
 # vision/ — 视觉模块
 
-一句话定位：VisionMaster（VM）TCP 检测 + OpenCV 自建检测双后端，统一输出机器人基坐标系绝对坐标（米）的检测服务。
+一句话定位：VisionMaster（VM）/MVS SDK 双采图适配器 + VM/OpenCV 双检测后端，统一输出机器人基坐标系绝对坐标（米）的检测服务。
 
 ## 文件地图
 
@@ -10,10 +10,12 @@
 - `vm/adapter.py` — VmDetectAdapter：VM 检测结果（相机系 mm）内联解算为基坐标（米）——拍照位姿 + 偏移(mm→m) + 相机→吸盘平移，Z 取 `work_z`；忽略 waypoint/plane
 - `vm/task_image.py` — 任务拍照阶段展示的类型与窄观察端口：`TaskImageStage`（业务拍照阶段 kind + label/payload，供 GUI 展示）、`TaskImagePresentationPort`（VisionService 图片阶段上报的窄观察缝）、`image_stage_scope`（阶段上下文）；任务 name 兼作 task_image 会话 kind
 - `vm/protocol.py` — VM 协议策略层：VmProtocol 抽象 + VmProtocolV2（请求构造/响应解析）；`create_protocol(name)` 按配置名查 `_PROTOCOLS` 表实例化；`VmProtocolError` 协议层异常
+- `capture.py` — 采图接缝：`FrameSource` Protocol、`VmFrameSource` 适配器与 `FRAME_SOURCE_FACTORIES` 显式注册表；采图后端只在组合根装配
+- `mvs.py` — `MvsFrameSource`：海康 MVS SDK GigE 相机直连采图；惰性独占打开、软件触发、JPEG 原子落盘、序列号/IP 唯一选机、SDK 阻塞调用线程卸载；厂商 Python 封装从外部安装目录加载，不入库
 - `backend.py` — 检测后端接缝：只保留 `DetectBackend` Protocol，由 `VmDetectAdapter` 与 `OpenCVDetectBackend` 两个真实 adapter 实现
 - `service.py` — VisionService（检测路由 + 同色消歧，消歧阈值 20mm 基坐标）；`find_block_detailed`/`find_tray_detailed` 带 `hint_xy`/`exclude_near` 参数，由调用方显式传入建图先验与排除点；抓放目标高度组装公共方法 `build_pick_target(block, *, press_m)` / `build_place_target(tray)` / `block_top_touch_z()`（z = 台面触摸 + 块高 − 下压 / 槽底 + 块高 / 台面触摸 + 块高；press_m 是 config 热更新量故显式传参、服务不持 config；组装数学在模块级纯函数 `assemble_pick_target`/`assemble_place_target`/`assemble_block_top_touch_z`，测试替身直接复用不复制公式）；同色候选排除/选择算法在模块级纯函数 `select_candidates`（含 20mm 就近排除 + hint 最近选择 + 全排除/多候选分支，测试替身 `FakeCompensationVision` 与生产共用，不复制规则）；OpenCV 特有的证据、多色、就绪检查与台面存档能力封装在实现内部；`confirm_placed` 空检出双帧确认（首帧空则重拍复核，两帧皆空才判成功）；台面模型（已放置/占用/建图先验/板位姿裁决）归 `agent/workspace.py` 的 `AssemblyWorkspace`，VisionService 不持有任务状态
 - `models.py` — VisionObject/BlockObject/TrayObject 数据类（携带绝对坐标、capture_pose，可产出 PickTarget）
-- `opencv/backend.py` — OpenCVDetectBackend：组合 detector + 全局相机模型 store 不可变快照，像素级检测委托 `DetectionService`；按 plane 语义解算（`None`=逐检测单目估高，`PLANE_SLOT_FLOOR`=槽底存档平面），1° 朝向闸（拍照朝向 vs 标定基准）；槽检测遇平面存档缺省抛 `PlaneNotCalibratedError` 明确业务错误（含空检帧），不静默用错平面；store 一律构造注入（组合根唯一生产实例）；**运行时畸变开关**：构造与 `load_all` 带 `distortion_apply: bool = True`（cli 组合根从 config 捕获注入，仅 .env 重启生效），加载与热更新（reload）经 `effective_camera_model` 走零畸变等效视图（store 层单一实现，见 `../camera/store.py`）；单色 `detect_sync` 与多色 `detect_multi_sync`（一次 imread，issue #1028 复用 detect_all）两个同步检测入口都经 to_thread 跑，不阻塞事件循环
+- `opencv/backend.py` — OpenCVDetectBackend：组合 `FrameSource` + detector + 全局相机模型 store 不可变快照，像素级检测委托 `DetectionService`；按 plane 语义解算（`None`=逐检测单目估高，`PLANE_SLOT_FLOOR`=槽底存档平面），1° 朝向闸（拍照朝向 vs 标定基准）；槽检测遇平面存档缺省抛 `PlaneNotCalibratedError` 明确业务错误（含空检帧），不静默用错平面；store 一律构造注入（组合根唯一生产实例）；**运行时畸变开关**：构造与 `load_all` 带 `distortion_apply: bool = True`（cli 组合根从 config 捕获注入，仅 .env 重启生效），加载与热更新（reload）经 `effective_camera_model` 走零畸变等效视图（store 层单一实现，见 `../camera/store.py`）；单色 `detect_sync` 与多色 `detect_multi_sync`（一次 imread，issue #1028 复用 detect_all）两个同步检测入口都经 to_thread 跑，不阻塞事件循环
 - `opencv/detection_service.py` — DetectionService：色块检测统一入口（构造注入 detector + color_profiles），显式 `SearchPolicy` 策略；`find_candidates` 供颜色标定页用；多色 `detect_multi` 一次预处理多色共享（issue #1028：detect_all 生产接线，策略语义逐色保持、档案空检出补旁路告警）
 - `image_selector.py` — 拍照图片目录最新图选择原语 `latest_capture_image`（唯一实现，issue #1029）：glob `00_*.jpeg`/`00_*.jpg` 按文件名倒序取最新，无图返回 None；VmClient（无图 → `""` 轮询中间态）与 OpenCVDetectBackend（无图 → FileNotFoundError 终止态）两处 `_latest_image` 均为其一行语义包装，VM 命名规则变化只改本文件
 - `opencv/detector.py` — ColorDetector：HSV 颜色块检测管线（6 色同逻辑，仅阈值不同，默认阈值 `DEFAULT_THRESHOLDS`）；`detect_all(img, colors, profiles)` 一次预处理多色共享，与逐色 `detect` 逐位等价
@@ -27,6 +29,9 @@
 
 ## 关键约定
 
+- **采图后端注入**：`config.vision_capture_backend`（`"vm" | "mvs"`，.env 用 `VISION_CAPTURE_BACKEND`）在 `cli.py` 组合根经 `create_frame_source()` 注册表装配，默认 `vm`。`OpenCVDetectBackend` 只依赖 `FrameSource`，不依赖 `VmClient`。不自动降级；失败明确上浮，由操作员改配置并重启切换。
+- **有效组合**：`vm + vm` 为完整 VisionMaster 方案；`opencv + vm` 为既有 VM 采图/OpenCV 检测方案；`opencv + mvs` 为 SDK 直连方案。`vm + mvs` 启动时拒绝，避免两个程序争抢相机。
+- **MVS 设备选择**：优先按 `mvs_camera_serial`，也可按 `mvs_camera_ip`；两者同时配置时必须匹配同一台。均为空时仅接受恰好一台 GigE 相机，多台或零台明确报错。`mvs_python_path` 为空时从 `MVCAM_COMMON_RUNENV/Samples/Python/MvImport` 推导。
 - **后端注入**：`config.vision_backend`（"vm" | "opencv"，定义于 `src/embodied_agent/config.py`，.env 用 `VISION_BACKEND`）在 `src/embodied_agent/cli.py` 组合根处切换——opencv 走 `OpenCVDetectBackend.load_all(store, ...)`（与组合根共享同一 CameraModelStore 实例），vm 走 `VmDetectAdapter(vm_client, config)`（解算算术内联于适配器）。
 - **后端能力封装**：`DetectBackend` 是两个真实 adapter 共用的唯一检测接缝。带证据检测、同帧多色检测、标定就绪检查与放置高度解析只在 VisionService 实现内部经 concrete OpenCV adapter 完成，调用方只使用 VisionService 的高阶接口；当前后端非 OpenCV 时调用带证据接口明确报错。`VisionService.color_calibration_available()` 按当前实际接线判断本地颜色标定能力。
 - **装配位置先验颜色门**：`VisionService.position_prior_colors(required_colors)` 返回可建立装配位置先验的颜色。OpenCV 仅返回已有本地颜色档案的颜色；VM 无法由 PC 检查其内部颜色经验，视 VisionMaster 内部标定有效并保留全部请求颜色。该接口只约束先验采样，正式检测策略不变。

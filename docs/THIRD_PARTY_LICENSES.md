@@ -1,7 +1,7 @@
 # 第三方许可清单（THIRD PARTY LICENSES）
 
 > 本仓库以 Apache-2.0 发布（见根 `LICENSE`）。本文档按**分发边界**分三类说明第三方许可，供源码分发与比赛分发包合规使用。
-> 许可证信息经 PyPI 元数据与 GitHub/官方仓库核实（2026-08-22）；2026-09-02 追加 native sidecar wheel 涉及的 NVIDIA 组件（§3.5）。
+> 许可证信息经 PyPI 元数据与 GitHub/官方仓库核实（2026-08-22）；2026-09-02 追加 native sidecar wheel 涉及的 NVIDIA 组件（§3.5）与海康机器人 MVS SDK 外部运行时（§3.6）。
 
 ## 0. 三类边界（先读这段）
 
@@ -10,6 +10,7 @@
 | **A. 仓库内分发物** | 全部源码（src/、deploy/、tools/、kws/ 脚本、tests/）+ 自产素材（assets/speech wav、自录音样本）+ 前端构建产物 | 受本项目 Apache-2.0 约束，随仓分发无需额外动作 |
 | **B. 安装期依赖** | PyPI 安装的第三方库（pip/uv 从镜像拉取，不随源码仓库分发） | 源码分发（GitHub 仓库）无义务；**打包成独立二进制/安装包分发时**须附第三方声明，GPL 项见第 4 节 |
 | **C. 模型与素材（运行时）** | 语音/唤醒模型文件，全部 gitignore 不入库，部署时自备或运行时下载 | 不随仓分发、不随包分发，仅内部部署使用，无再分发义务；来源与许可仅为记录 |
+| **D. 外部硬件 SDK** | 操作员在运行主机独立安装的厂商 SDK；仓库仅动态加载其 Python 封装与动态库 | 不随仓、不随包分发；使用与后续再分发均受厂商随 SDK 提供的许可约束 |
 
 ## 1. 依赖库（B 类，uv.lock 全量 115 包 + 前端）
 
@@ -116,6 +117,15 @@ dev 组依赖（aiohttp、filelock、mypy、pytest 系、ruff、pytest-asyncio�
 | NVIDIA OptiX SDK 9.1.0 | 构建期 API 头文件编译链接；wheel 不含 SDK 文件 | **NVIDIA 专有免费许可**（Software Developer Kits, Samples and Tools License Agreement, with distribution rights，即 OptiX End User License） | 不随仓库/wheel 分发；运行期依赖驱动自带 `optix.64.dll`；按 EULA 2.1(v) 保留 NVIDIA 专有声明 |
 | NVIDIA CUDA Toolkit 12.9 | CUDA runtime（`cudart_static.lib`）**静态链接**进 `_native` 扩展 | NVIDIA EULA（Software License Agreement + CUDA Supplement） | EULA Attachment A 允许再分发 CUDA Runtime；静态链接已并入二进制，wheel 不含 Toolkit 文件；保留 NVIDIA EULA 声明 |
 
+### 3.6 海康机器人 MVS SDK 外部运行时（D 类）
+
+MVS 直连采图适配器只在运行时从用户已安装的 SDK 加载 `MvCameraControl_class.py` 与
+`MvCameraControl.dll`，仓库、Python 依赖锁和分发包均不包含厂商文件。开发机实测版本为
+MVS SDK Development 4.8.1.2；厂商安装目录中的
+`License/CLIENT_MVS_Win_license_notice.txt` 列出了 SDK 所含开源组件及相应许可。部署机器须
+自行安装与相机兼容的 MVS SDK，并遵守安装包随附许可；若未来将 SDK 文件并入项目发行物，
+必须在分发前重新审查厂商条款及其中第三方组件的声明义务。
+
 ## 4. 合规说明
 
 **A 类（仓库内）**：自产代码/素材随 Apache-2.0 发布，无额外动作；随仓分发的第三方 vendor（three.js 生态，§3.3；NVIDIA Image Scaling，§3.4）**各自保留 MIT 许可**，由 vendor 目录内 LICENSE/版权头满足署名义务。
@@ -131,6 +141,9 @@ dev 组依赖（aiohttp、filelock、mypy、pytest 系、ruff、pytest-asyncio�
 5. **scipy 捆绑运行时**（libgfortran/libquadmath）：GCC 运行时例外，通常可接受。
 
 **C 类（模型）**：不随仓、不随包分发，仅内部部署使用，无再分发义务；若未来把模型文件对外分发，需按上表各自许可（均为宽松许可，附声明即可）。
+
+**D 类（外部硬件 SDK）**：MVS SDK 由运行主机独立安装，本仓库仅动态调用，不重新分发；
+项目发行物不得复制 `MvImport`、`MvCameraControl.dll` 或 MVS 安装目录中的其他文件，除非先完成厂商许可复核。
 
 ## 5. 已闭环确认（2026-08-22）
 

@@ -115,10 +115,15 @@ class AppConfig(BaseSettings):
 
     # ─── 视觉参数 ───
     vision_backend: str = "vm"             # "vm" | "opencv"
+    vision_capture_backend: str = "vm"     # "vm" | "mvs"
     vision_timeout: float = 5.0
     image_dir: str = "./data/images"
     vision_capture_cmd: str = "CAPTURE"   # VM 拍照分支命令名
     vm_protocol: str = "v2"               # VM 协议策略
+    mvs_python_path: str = ""              # 空值从 MVCAM_COMMON_RUNENV 推导 MvImport 目录
+    mvs_camera_serial: str = ""            # 可选设备选择器
+    mvs_camera_ip: str = ""                # 可选设备选择器；与序列号同时配置时须匹配同一台
+    mvs_capture_timeout_ms: int = 3000
 
     # ─── 语音参数 ───
     speech_assets_dir: str = "./assets/speech"
@@ -324,20 +329,22 @@ async def apply_config(self, base_url: str) -> None:
     self._set_connected(False)
 ```
 
-### 视觉（`src/embodied_agent/vision/service.py` → `vm_client.py`）
+### 视觉（`src/embodied_agent/vision/service.py` → `FrameSource`）
 
-`VisionService.apply_config(host, port, timeout, image_dir)` 透传到 `VmClient.apply_config`。
-`host/port` 变化时断开并尝试重连一次；`timeout` 与 `image_dir` 直接替换。**无需重启。**
+`VISION_BACKEND` 只选择检测后端，`VISION_CAPTURE_BACKEND` 只选择采图后端。有效组合为
+`vm + vm`、`opencv + vm`、`opencv + mvs`；`vm + mvs` 会在启动时拒绝，避免 VM 与 SDK
+争抢相机。切换任一后端均需重启，运行中不做自动降级。
+
+`VisionService.apply_config(host, port, timeout, image_dir)` 在 VM 存在时透传网络参数到
+`VmClient.apply_config`，并把 `image_dir` 推给当前 `FrameSource`。因此图片目录可热更新；
+VM 的 `host/port/timeout` 可热更新；MVS SDK 路径、设备选择器和取帧超时需重启。
 
 ```python
 async def apply_config(self, *, host: str, port: int, timeout: float, image_dir: str) -> None:
-    self._timeout = timeout
-    self._image_dir = Path(image_dir)
-    if (host, port) == (self._host, self._port):
-        return
-    self._host, self._port = host, port
-    await self._close()
-    await self.connect()
+    if self._vm is not None:
+        await self._vm.apply_config(host=host, port=port, timeout=timeout, image_dir=image_dir)
+    if self._frame_source is not None:
+        self._frame_source.set_image_dir(image_dir)
 ```
 
 ### 机器人（`src/embodied_agent/robot/client.py`）
@@ -372,8 +379,13 @@ async def apply_config(self, *, host: str, port: int) -> bool:
 | `log_ingest_host` | EAI_BOX 日志推送监听地址在启动时绑定。 |
 | `log_ingest_port` | EAI_BOX bridge 日志推送监听端口在启动时绑定。 |
 | `vision_backend` | 检测后端（vm/opencv）在启动时构建适配器，切换需重启。 |
+| `vision_capture_backend` | 采图后端（vm/mvs）在启动时构建适配器，切换需重启。 |
 | `vision_capture_cmd` | VM 拍照分支命令名由 `VmClient` 构造时读取。 |
 | `vm_protocol` | VM 协议策略在启动时创建协议实例。 |
+| `mvs_python_path` | MVS Python 封装目录在启动时解析。 |
+| `mvs_camera_serial` | MVS 设备在启动探活时按序列号选择。 |
+| `mvs_camera_ip` | MVS 设备在启动探活时按 IP 选择。 |
+| `mvs_capture_timeout_ms` | MVS 取帧超时由采图适配器构造时读取。 |
 | `speech_assets_dir` | 语音素材目录由 `SpeechClient` 构造时读取。 |
 | `waypoint_file` | 点位文件路径由启动阶段准备。 |
 | `task_timeout_s` | 当前 `src` 中无消费方（完全未接线），归 restart 是最不撒谎的分类。 |
@@ -469,10 +481,15 @@ SWEEP_MIN_CONFIRMED_RATIO=0.67
 
 # ─── 视觉 ───
 VISION_BACKEND=opencv
+VISION_CAPTURE_BACKEND=vm
 VISION_TIMEOUT=5.0
 IMAGE_DIR=./data/images
 VISION_CAPTURE_CMD=CAPTURE
 VM_PROTOCOL=v2
+MVS_PYTHON_PATH=
+MVS_CAMERA_SERIAL=
+MVS_CAMERA_IP=
+MVS_CAPTURE_TIMEOUT_MS=3000
 
 # ─── 语音（AppConfig 侧） ───
 SPEECH_ASSETS_DIR=./assets/speech

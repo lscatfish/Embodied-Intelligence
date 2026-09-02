@@ -2,14 +2,25 @@
 
 ## 概述
 
-视觉模块负责与 VisionMaster（VM）通信，获取检测结果。
+视觉模块把“采一帧”和“从帧中检测目标”拆成两个独立接缝。检测可选 VisionMaster（VM）
+或本地 OpenCV，采图可选 VM 或海康 MVS SDK 直连。
 
-**核心原则：VM 是纯检测工具，Agent 是决策者。**
+| `VISION_BACKEND`（检测） | `VISION_CAPTURE_BACKEND`（采图） | 状态 |
+|---|---|---|
+| `vm` | `vm` | 既有 VM 完整方案 |
+| `opencv` | `vm` | VM 采图、本地 OpenCV 检测 |
+| `opencv` | `mvs` | MVS SDK 直连采图、本地 OpenCV 检测 |
+| `vm` | `mvs` | 启动时拒绝，避免 VM 与 SDK 同时独占相机 |
+
+两套采图方案不做运行时自动降级；失败明确上浮，由操作员修改配置并重启切换，避免一次业务
+请求在状态不明时跨后端重复拍照。
+
+**核心原则：检测后端是纯检测工具，Agent 是决策者。**
 
 - VM 只返回当前视野中**指定颜色**的所有色块（可能 0、1、2 个），每个带 `(X, Y, ANGLE)`。
 - VM **不感知区域**：发 `RED` 和发 `YELLOW` 对 VM 来说没有区别，它不区分当前是物块区还是托盘区。
 - **区域由机械臂所在的拍照位姿决定**：总控知道当前机器人停在哪个观察位，于是把裸颜色查询结果解释为"源区方块"或"目标托盘"。
-- 拍照命令 `CAPTURE` 触发任务卡拍照，图片保存在 VM 本地图片目录，总控按"最新 `00_*.jpeg`"取图。
+- VM 采图由 `CAPTURE` 触发并等待新文件；MVS 采图由总控直接软触发、取帧并原子发布 JPEG。
 
 ## 坐标系说明
 
@@ -150,6 +161,22 @@ class VmClient:
 
 以上变更只收口 PC 侧连接生命周期与失败调度；VM 的 CRLF 分帧、现有命令名、响应字段、端口和 `VmProtocolV2` 解析规则均不改变。
 
+## FrameSource —— 采图接缝
+
+`src/embodied_agent/vision/capture.py` 定义最小 `FrameSource` 协议：`capture()`、`probe()`、
+`close()`、`set_image_dir()`、`is_connected` 与稳定的 `backend_name`。`VmFrameSource` 只把
+既有 `VmClient` 适配到该协议；`OpenCVDetectBackend` 和 `VisionService` 不感知具体采图实现。
+组合根通过显式 `FRAME_SOURCE_FACTORIES` 注册表选择适配器。
+
+`src/embodied_agent/vision/mvs.py` 的 `MvsFrameSource` / `MvsSdkDriver` 实现 MVS SDK 直连：
+
+- 只枚举 GigE 相机；序列号优先、IP 可选，两者同时配置时必须指向同一台设备；均为空时只接受恰好一台相机。
+- Python 封装从 `MVS_PYTHON_PATH` 加载；留空时按 `MVCAM_COMMON_RUNENV/Samples/Python/MvImport` 推导。厂商代码与 DLL 不进入仓库或 Python 依赖锁。
+- 设备以独占方式打开，设置 GigE 最优包长、软件触发模式并复用连接；每次拍照执行软触发、取帧、SDK JPEG 编码、释放帧。
+- SDK 与文件 I/O 全部经 `asyncio.to_thread` 移出事件循环；同一相机的探活、拍照与关闭由异步锁串行化。
+- 图片先写隐藏临时文件，确认非空后原子改名为 `00_YYYYMMDDHHMMSSffffff.jpeg`；失败不留下半张正式图片。
+- 当前 MVS 4.8 Python 文件保存接口只接受 ASCII 路径，路径不满足时明确报错，不静默改目录。
+
 ## VisionService —— 业务层与消歧
 
 `src/embodied_agent/vision/service.py`。
@@ -163,8 +190,9 @@ class VmClient:
 
 ```python
 class VisionService:
-    def __init__(self, vm: VmClient, backend: DetectBackend,
-                 logger=None, image_presentation=None): ...
+    def __init__(self, vm: VmClient | None, backend: DetectBackend,
+                 logger=None, image_presentation=None,
+                 frame_source: FrameSource | None = None): ...
 
     @property
     def is_connected(self) -> bool: ...
@@ -280,7 +308,7 @@ VisionService 的详细定位与同帧多色路径在内部调用 concrete `Open
 调用流程：
 
 1. 从全局相机模型（`camera_model_store`，#590）解析解算平面：槽底存档（`slot_floor`）或逐检测估高（`None`），据此选择模型与平面基准。
-2. 通过 `VmClient` 执行一次 `CAPTURE`，读取本次最新图片。
+2. 通过当前 `FrameSource` 获取一张本次新图片（VM `CAPTURE` 或 MVS SDK 软触发）。
 3. 颜色统一经 `to_en` 归一化。
 4. `DetectionService.detect(image, color, waypoint, policy=PROFILE_THEN_DEFAULT)` 返回像素候选与本次使用的档案状态（`calibrated` / `default`；九点标定 sweep 兜底命中时为第三个值 `fallback`，表示档案未命中、由 `UNION` 兜底检出，档案仍需到颜色标定页核查重采，issue #129）。
 5. 全局相机模型（内参 + 畸变 + 平面基准）把中心与角点解算为世界坐标和世界角度，并应用拍照位姿相对标定位姿的位移补偿。
@@ -351,6 +379,9 @@ VM 后端，或 OpenCV 调用方未提供块色/期望位姿时，维持旧口�
 | 异常 | 检测方式 | 处理 |
 |------|----------|------|
 | VM 连接失败 | `connect()`/`probe()` 失败 | 预检/Web 提示检查 `VISION_HOST`/`VISION_PORT`，可热更新重试 |
+| MVS SDK/相机不可用 | SDK 加载、枚举、独占打开或 `probe()` 失败 | 检查 SDK、GigE 网卡和设备选择器；修复后重试探活 |
+| MVS 设备不唯一 | 未配置选择器且枚举到多台，或序列号/IP 不匹配 | 配置 `MVS_CAMERA_SERIAL` 或 `MVS_CAMERA_IP` 后重启 |
+| MVS 软触发/取帧/存图失败 | SDK 返回非零十六进制错误码 | 释放已取得帧并明确上抛；不自动切换 VM |
 | 命令超时无响应 | `asyncio.wait_for(readline())` 超时 | 关闭连接、进入冷却并抛 `ConnectionError`；不自动重试命令 |
 | 某颜色返回零结果 | `DetectResult.not_found == True` | 流程层播报"未检测到"并跳过/重试 |
 | 同色多物体无法消歧 | `_disambiguate` 排除后无候选 | 返回 `None`，流程层处理 |
@@ -409,14 +440,17 @@ python -m embodied_agent.cli debug vm \
 ```text
 src/embodied_agent/vision/
 ├── __init__.py
+├── capture.py              # FrameSource 接缝、VmFrameSource 与显式工厂注册表
+├── mvs.py                  # MVS SDK GigE 枚举、选机、软触发与原子 JPEG 发布
 ├── service.py              # VisionService（检测路由、消歧、复测；不持有任务状态）
-├── vm_client.py            # VmClient（异步 TCP，连接/探活/拍照/取图）
-├── protocol.py             # VmProtocolV2（协议 V2.0 请求构造与响应解析）
 ├── models.py               # VisionObject / BlockObject / TrayObject / DetectResult
 ├── colors.py               # ZH_TO_EN 映射与 to_en / to_zh
-├── vm_adapter.py           # VmDetectAdapter（VM 检测 + 相机→基坐标内联解算，issue #424）
+├── vm/
+│   ├── client.py           # VmClient（异步 TCP，连接/探活/拍照/取图）
+│   ├── protocol.py         # VmProtocolV2（协议 V2.0 请求构造与响应解析）
+│   └── adapter.py          # VmDetectAdapter（VM 检测 + 相机→基坐标内联解算）
 └── opencv/
-    ├── backend.py          # OpenCVDetectBackend（CAPTURE+DetectionService+全局相机模型+位移补偿）
+    ├── backend.py          # OpenCVDetectBackend（FrameSource+DetectionService+全局相机模型）
     ├── detection_service.py # DetectionService：色块检测统一入口 + SearchPolicy
     ├── detector.py         # ColorDetector（HSV 颜色块检测管线）
     ├── homography.py       # HomographyModel（纯数学：单应性求解+像素→世界坐标映射）
@@ -448,5 +482,5 @@ tools/vm_smoke_server/
 | Agent 主控 | `workspace.record_placement(...)` / `workspace.is_tray_occupied(...)` / `workspace.placement_of(...)` | 放置记录与占用检查 |
 | 预检 | `vision.probe()` | 真实探活 |
 | Robot 模块 | 提供 `RobotPose`（`GETPOSE`） | 检测时记录 `capture_pose` |
-| Config | 提供 `vision_host`/`vision_port`/`vision_timeout`/`image_dir`/`vm_protocol`/`vision_capture_cmd` | 初始化与热更新 |
+| Config | 提供检测/采图后端、VM 连接参数、MVS SDK/选机参数与 `image_dir` | 组合根装配及热更新 |
 | GUI | `GET /api/images/{filename}` | 图片展示 |

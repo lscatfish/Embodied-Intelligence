@@ -17,7 +17,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 | `ops/` | 主机侧操作：`env_file.py` `EnvFileStore` 白名单式 `.env` 读写唯一实现（bridge 与 speech_dist 两 `.env` 共用实例 `BRIDGE_ENV`/`SPEECH_BOX_ENV`，禁止复制第三份）；`host_info.py` 本机 IP 发现（有线→无线，过滤虚拟/VPN/回环）；`eai_deploy.py` `EaiBoxDeployer`（bridge 包部署）与 `_SshDeployerBase`（两部署器公共骨架唯一实现：SSH 连接/PC 代理/步骤记录/传码/systemd/linger/deploy 编排，子类只登记模板字段 + 钩子差异点，issue #1074，禁止复制第三份；模块级 `ensure_pc_proxy`/`stop_proxy_proc`/`normalize_crlf`/`iter_dist_entries`（部署包条目范围唯一来源）为 CLI（deploy/linux/remote_deploy.py）复用，#1294）；`model_sync.py` 模型 manifest 增量同步（`build_model_sources` 唯一来源；`sync_models` 传输后端参数化（SFTP 后端 `SftpSyncBackend`，CLI ssh/scp 后端在 remote_deploy.py），#1294）；`speech/` 子包：`service.py` 本地语音服务生命周期、`location.py` 推理位置切换事务与 location↔部署包↔服务名映射唯一登记处、`env.py` 根 `.env` 唤醒引擎、`box_env.py` speech_dist `.env`、`box_deploy.py` `SpeechBoxDeployer`（继承 `_SshDeployerBase`，只登记 speech 差异点：engines 子目录传输/模型增量同步/健康验证/900s 安装窗口） |
 | `static_files.py` | `NoCacheStaticFiles`：`cli.py::serve` 挂载 dist 的静态托管类，所有响应带 `Cache-Control: no-cache`（配合 ETag revalidate）；构建产物固定文件名（`frontend/vite.config.js` 已去 content hash），缓存破坏唯一依赖此头 |
 | `path_utils.py` | `resolve_within`：目录内按名解析 + 越界拒绝唯一实现（Windows `..\` 上跳/带盘符绝对路径注入返回 None）；日志读取 `logs/reader.py::_resolve_file` 与 `/api/images/{filename}`（`api/media.py`）共用，不各自手抄（issue #1064） |
-| `frontend/` | Vue 3 + Vite 前端；构建产物 `dist/` 已入库（固定文件名 `assets/index.js`/`assets/index.css`，见 `vite.config.js` build 段） |
+| `frontend/` | Vue 3 + Vite 前端；`ConfigPanel.vue` 分别用下拉选择检测后端 `vision_backend` 与采图后端 `vision_capture_backend`；构建产物 `dist/` 已入库（固定文件名 `assets/index.js`/`assets/index.css`，见 `vite.config.js` build 段） |
 
 ## 前后端通信（根 AGENTS.md「前后端必须严格对应」的具体化）
 
