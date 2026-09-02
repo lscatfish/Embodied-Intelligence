@@ -62,5 +62,12 @@ native/simulator_optix/
   include/shared.h        # 主机/设备共享契约
   python/simulator_optix/ # 门面：__init__（NativeRenderer/probe_runtime）+ profiles + desc
   third_party/nis/        # NVIDIA Image Scaling v1.0.3（MIT，许可见 docs/THIRD_PARTY_LICENSES.md）
+  LICENSE                 # Apache-2.0 全文（wheel 分发，进 .dist-info/licenses/）
+  NOTICE                  # 版权与许可指引（wheel 分发）
+  THIRD_PARTY_LICENSES.txt# wheel 内第三方声明：NIS MIT 全文 + OptiX/CUDA 使用声明
   tests/                  # profiles/desc 无 GPU 可测；test_native_gate 需 wheel
 ```
+
+> wheel 分发合规：`pyproject.toml` 的 `[tool.scikit-build] wheel.license-files` 把
+> LICENSE/NOTICE/THIRD_PARTY_LICENSES.txt 打进 `.dist-info/licenses/`；改这三个文件
+> 或新增分发组件时，同步更新 `THIRD_PARTY_LICENSES.txt` 与 `docs/THIRD_PARTY_LICENSES.md`（§3.5）。

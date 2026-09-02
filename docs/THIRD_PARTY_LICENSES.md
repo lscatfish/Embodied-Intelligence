@@ -1,7 +1,7 @@
 # 第三方许可清单（THIRD PARTY LICENSES）
 
 > 本仓库以 Apache-2.0 发布（见根 `LICENSE`）。本文档按**分发边界**分三类说明第三方许可，供源码分发与比赛分发包合规使用。
-> 许可证信息经 PyPI 元数据与 GitHub/官方仓库核实（2026-08-22）。
+> 许可证信息经 PyPI 元数据与 GitHub/官方仓库核实（2026-08-22）；2026-09-02 追加 native sidecar wheel 涉及的 NVIDIA 组件（§3.5）。
 
 ## 0. 三类边界（先读这段）
 
@@ -104,11 +104,22 @@ dev 组依赖（aiohttp、filelock、mypy、pytest 系、ruff、pytest-asyncio�
 
 | 库 | 版本 | 许可证 | 备注 |
 |---|---|---|---|
-| NVIDIA Image Scaling | 1.0.3 | MIT | 随生产 sidecar wheel 保留在 `native/simulator_optix/third_party/nis/`（官方配置、系数、算法头与许可；#914 引入 → #924 迁入 native 包），不进入 `src/` |
+| NVIDIA Image Scaling | 1.0.3 | MIT | 随生产 sidecar wheel 保留在 `native/simulator_optix/third_party/nis/`（官方配置、系数、算法头与许可；#914 引入 → #924 迁入 native 包），不进入 `src/`；MIT 全文随 wheel 分发（`.dist-info/licenses/THIRD_PARTY_LICENSES.txt`） |
+
+### 3.5 生产 sidecar wheel 涉及的 NVIDIA 组件（`native/simulator_optix/`）
+
+`embodied-simulator-optix` 原生扩展（`_native`）构建/链接层面的 NVIDIA 组件。**OptiX SDK 为 NVIDIA 专有免费许可（非开源）**，CUDA 为 NVIDIA EULA；两者均**不随仓库分发**，声明随 wheel 分发（`native/simulator_optix/THIRD_PARTY_LICENSES.txt` → `.dist-info/licenses/`）：
+
+| 组件 | 使用方式 | 许可证 | 分发边界与声明 |
+|---|---|---|---|
+| NVIDIA OptiX SDK 9.1.0 | 构建期 API 头文件编译链接；wheel 不含 SDK 文件 | **NVIDIA 专有免费许可**（Software Developer Kits, Samples and Tools License Agreement, with distribution rights，即 OptiX End User License） | 不随仓库/wheel 分发；运行期依赖驱动自带 `optix.64.dll`；按 EULA 2.1(v) 保留 NVIDIA 专有声明 |
+| NVIDIA CUDA Toolkit 12.9 | CUDA runtime（`cudart_static.lib`）**静态链接**进 `_native` 扩展 | NVIDIA EULA（Software License Agreement + CUDA Supplement） | EULA Attachment A 允许再分发 CUDA Runtime；静态链接已并入二进制，wheel 不含 Toolkit 文件；保留 NVIDIA EULA 声明 |
 
 ## 4. 合规说明
 
 **A 类（仓库内）**：自产代码/素材随 Apache-2.0 发布，无额外动作；随仓分发的第三方 vendor（three.js 生态，§3.3；NVIDIA Image Scaling，§3.4）**各自保留 MIT 许可**，由 vendor 目录内 LICENSE/版权头满足署名义务。
+
+**sidecar wheel（`embodied-simulator-optix`）**：该发行物随 `.dist-info/licenses/` 附带自身 Apache-2.0 `LICENSE`、`NOTICE` 与 `THIRD_PARTY_LICENSES.txt`（NIS MIT 全文 + OptiX/CUDA 声明，见 §3.5）。分发该 wheel 时无需再额外动作；`uv build` 产物即含上述声明。
 
 **B 类（依赖）——本项目为纯源码开源（GitHub 仓库），不打包发布独立二进制/安装包**，安装期依赖由用户侧 `uv sync` 从镜像拉取，仓库不重新分发依赖代码，因此 piper-tts（GPL-3.0）与 azure SDK（专有）均**不触发再分发义务**。仅作记录：
 
@@ -124,5 +135,9 @@ dev 组依赖（aiohttp、filelock、mypy、pytest 系、ruff、pytest-asyncio�
 
 1. **分发包形式**：已确认——纯源码开源，不打包发布独立二进制，B 类 GPL/专有依赖义务不触发。
 2. **版权归属**：已落档——`NOTICE` 文件声明 `Copyright 2026 The Embodied-Intelligence Contributors`，README License 章节同步引用。
+
+**2026-09-02 追加确认**：
+3. **sidecar wheel 第三方声明**：已落档——`embodied-simulator-optix` wheel 内附自身 Apache-2.0 LICENSE/NOTICE 与 THIRD_PARTY_LICENSES.txt（NIS MIT 全文 + OptiX/CUDA 声明，§3.5），经 `uv build` 实测进入 `.dist-info/licenses/`。
+4. **OptiX/CUDA 性质**：已核实——OptiX SDK 为 NVIDIA 专有免费许可（非开源，仅构建期链接、文件不随包分发，运行期依赖驱动自带 `optix.64.dll`）；CUDA runtime 静态链接由 EULA Attachment A 明确允许。
 
 > 此前"需人工复核"项均已核实并填入第 1~3 节表格，无遗留悬项。若未来改变分发形式（打包发布/分发模型文件），须回到第 4 节逐项复核。
