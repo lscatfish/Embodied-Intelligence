@@ -4,7 +4,8 @@
 - `make_capture_service()`：CAPTURE 出图服务工厂——复用生产 `CaptureService` 与
   快照数学（RenderState.snapshot 原子组装），renderer 缺省 FakeJpegRenderer。
   面板/视觉 TCP/runner 等协议与状态链路测试经它注入完整出图链（快照组装是生产
-  代码，不再需要替身复刻；#923）。
+  代码，不再需要替身复刻；#923）。构造时经公开 API 预热激活材质的程序纹理
+  （进程级缓存首算 ~2.9s，移出首个 CAPTURE 的客户端超时窗口；#1177）。
 - `make_render_state()`：默认渲染状态工厂（内置默认光照定义 + 生产材质目录 +
   默认激活档/零畸变）——面板渲染路由与 RenderState 行为测试的共享起点。
 - `FakeJpegRenderer`：只伪造浏览器 I/O 的假渲染器——固定返回指定分辨率 JPEG
@@ -43,6 +44,7 @@ from simulator.render.materials import load_material_catalog
 from simulator.render.renderer import SceneRenderer
 from simulator.render.snapshot import RenderSnapshot
 from simulator.render.state import RenderState
+from simulator.render.textures import generate_surface_texture
 from simulator.world.entities import CARD_HALF_X, CARD_HALF_Y
 from simulator.world.world import SimWorld
 
@@ -67,6 +69,24 @@ def make_render_state(**overrides) -> RenderState:
     return RenderState(**params)
 
 
+def _prewarm_surface_textures(state: RenderState) -> None:
+    """构造期预热激活材质的程序纹理（进程级缓存；#1177）。
+
+    默认激活材质 paper/steel 首次 snapshot 现算程序纹理 ~2.9s，若落在首个
+    CAPTURE 的客户端超时窗口内，xdist 并发下会击穿 VmClient deadline（#1177）。
+    纹理注册表 DEFAULT_TEXTURE_REGISTRY 是进程级缓存，这里在服务构造时（任何
+    server/客户端就绪前）经公开 API 预热一次，后续 snapshot 全部命中缓存——把
+    一次性冷成本移出超时窗口（与 #991 同源，收敛到共享 testkit 一处）。只走公开
+    接口：激活材质经 RenderState.view().materials_payload()，纹理族/版本来自档案
+    载荷的 texture 声明；未声明纹理的表面跳过，不产生任何额外生成。
+    """
+    for surface, profile in state.view().materials_payload().items():
+        family = profile.get("texture")
+        version = profile.get("texture_spec_version")
+        if family:
+            generate_surface_texture(family, version)
+
+
 def make_capture_service(
     world: SimWorld,
     *,
@@ -81,10 +101,13 @@ def make_capture_service(
     协议/状态链路测试（面板 REST、视觉 TCP、runner 起停）注入它——快照组装走生产
     代码（RenderState.snapshot），renderer 边界伪造（不渲染）。width/height 在未
     显式传 camera 时构造 VirtualCamera 用（预览低分辨率传 width=768/height=512）。
+    构造即预热激活材质程序纹理（_prewarm_surface_textures，#1177）。
     """
+    effective_state = state if state is not None else make_render_state()
+    _prewarm_surface_textures(effective_state)
     return CaptureService(
         world,
-        state if state is not None else make_render_state(),
+        effective_state,
         camera if camera is not None else VirtualCamera(width=width, height=height),
         renderer if renderer is not None else FakeJpegRenderer(width=width, height=height),
     )

@@ -38,10 +38,11 @@ async def rig(tmp_path):
     world = default_world(seed=42)
     image_dir = tmp_path / "images"
     async with create_vision_server(make_capture_service(world), image_dir, "127.0.0.1", 0) as server:
-        # timeout 15s：首个 CAPTURE 要付 RenderState.snapshot 一次性冷成本（任务卡
-        # 占位纹理生成实测 ~3.4s）+ 3072×2048 JPEG 编码，xdist 并发争 CPU 时 5s
-        # deadline 会被击穿（曾致 capture_writes 偶发超时假失败）
-        client = VmClient("127.0.0.1", server.port, timeout=15.0, image_dir=str(image_dir))
+        # timeout 5s：程序表面纹理（paper/steel）进程级首算 ~2.9s 已被
+        # make_capture_service 构造期预热移出 CAPTURE 窗口（#1177），首帧 CAPTURE
+        # 只剩 3072×2048 假渲染出图 + JPEG 编码——xdist 并发争 CPU 时 5s 足够
+        # （曾因冷成本落在窗口内被击穿，误归因于任务卡占位纹理后临时放宽到 15s）
+        client = VmClient("127.0.0.1", server.port, timeout=5.0, image_dir=str(image_dir))
         yield world, server, client, image_dir
         await client.close()
 
