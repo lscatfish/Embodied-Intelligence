@@ -62,5 +62,8 @@
   BoardPoseFollower 收缩为触发裁决、AssemblyTaskRunner bootstrap）；退役 assembly/prior.py、
   visual_search.py、VisionService.confirm_placed、首选观察位机制。
 - **B2f（板跟随锚点修复）**：板跟随锚点口径修复（并行批次，未合入则注明并行中）。
+- **已知偏离（评审补记，#1333 双轴评审 P2）**：`explorer.discover` 相对方案 §2
+  签名增加 `motion` 参数（motion flow 生命周期绑定单局任务，与 `prior.build`/
+  `measure_block` 模式一致；已在 explorer docstring 与 agent/AGENTS.md 记录）。
 - **B3（扫尾，本批）**：observation_stations 整体退役（校正链迁移 sites 适配）、v1 配置项/
   字段/注册退役、STEP_FAILED 删除、测试残留清理、AGENTS.md 全量同步、devlog 收口。
