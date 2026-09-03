@@ -30,9 +30,10 @@ emit_asr 走真实语音事件链（orchestrator.run() 注册回调）。
 - CAPTURE 真到达仿真：image_dir 落盘新渲染图；
 - 运动真值：完成后世界法兰 ≈ HOME 航点（引擎真值）。
 
-建档预期行为（#697 任务书）：capture_positions 默认 3 走建档分支，tmp 空
-colors 目录 → 建档颜色全被本地颜色档案过滤（仅已建档案色可写入）→
-建档缺失不阻断正式装配。
+bootstrap 预期行为（#1333 W3b v2）：explorer 无条件区域探索建立托盘基线；
+观察采图（bootstrap/tray_locate/placement_check）经 LinkedVisionProxy 替身
+（真采图落盘 + 仿真真值槽观测回放——OpenCV 默认颜色判据对渲染色检出不可靠，
+颜色档案为空）；多目块测量/抓放/复检链路全部真实服务对象。
 
 墙钟：全流程含渲染（~430ms/帧 × 任务卡/粗拍/精拍/复检 ≈7 帧）+ 双区往返
 运动（time_scale=100 压缩），预计 10~20s，超 5s 单测目标属 #697 设计文档
@@ -46,7 +47,9 @@ orchestrator.state is AgentState.ALL_DONE。
 from __future__ import annotations
 
 import json
+import math
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -55,9 +58,9 @@ import pytest_asyncio
 
 from embodied_agent.agent.context import AgentContext
 from embodied_agent.agent.evidence import EvidenceStore
+from embodied_agent.agent.observation.sites import ObservationSiteStore
 from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
-from embodied_agent.agent.tasks.observation_stations import ObservationStationStore
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import MotionConfigurationRepository
@@ -82,7 +85,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 from linked_rig_testkit import start_linked_rig  # noqa: E402
 from render_testkit import webgl_available  # noqa: E402
 
+from embodied_agent.vision.models import ObservationSnapshot, TraySlotObservation
 from embodied_agent.vision.multiview import MultiViewHeightMeasurement
+from robot_protocol.workspace_keys import constellation_key
 
 # 联动 e2e 依赖真实 WebGL 出图（#752 渲染统一）：无浏览器/GPU 环境整体跳过
 # （环境在线性例外，tests/AGENTS.md 已登记；真机部署机有 Edge）
@@ -101,6 +106,72 @@ from step_testkit import FakeCompensation, MockAI, drive_orchestrator  # noqa: E
 
 # 观察悬停高度（基坐标系 z，米）：视野半宽 ≈0.21m（test_assembly_smoke 同款口径）
 _OBSERVE_Z = 0.4
+
+
+class LinkedVisionProxy:
+    """e2e 观察采图替身（I/O 边界，#1333 W3b v2）：capture_observation 真值回放。
+
+    采图 I/O 复用真帧源（真渲染帧落盘 image_dir，「CAPTURE 真到达仿真」断言语义
+    不变）；检测侧不跑 OpenCV 颜色判据（tmp 颜色档案为空、默认判据对渲染色检出
+    不可靠），槽观测 = ``world.tray.slot_centers()`` 基坐标真值 + 已落槽块中心候选
+    （复检帧「块盖在槽上」形态）。其余调用全部转发真 VisionService（相机模型/
+    平面存档/多目像素检测照真）——观察域 v2 的 explorer/归类/裁决链路全真跑。
+    """
+
+    def __init__(self, real, world):
+        self._real = real
+        self._world = world
+
+    async def capture_observation(self, *, site, stage, capture_pose, session_id, snapshot_revision):
+        image_path = await self._real.capture_task_card()
+        # 坐标系：Tray.slot_centers()/Block 位姿均为工作台局部系，视觉世界观测是
+        # 基坐标系——经 world.table_to_base 换算（单一实现，不复制变换公式）
+        yaw_deg = math.degrees(self._world.tray.yaw)
+        slots = [
+            TraySlotObservation(
+                slot_id=constellation_key("tray", color.name),
+                color=color.name,
+                center_xy_m=self._world.table_to_base(*xy),
+                frame_angle_deg=yaw_deg,
+                source="direct_color",
+                visible=True,
+                line_quality=None,
+                evidence_ids=(),
+            )
+            for color, xy in self._world.tray.slot_centers().items()
+        ]
+        for block in self._world.blocks:
+            if block.state is BlockState.IN_SLOT:
+                slots.append(
+                    TraySlotObservation(
+                        slot_id=constellation_key("tray", block.color.name),
+                        color=block.color.name,
+                        center_xy_m=self._world.table_to_base(block.x, block.y),
+                        frame_angle_deg=None,
+                        source="direct_color",
+                        visible=True,
+                        line_quality=None,
+                        evidence_ids=(),
+                    )
+                )
+        return ObservationSnapshot(
+            session_id=session_id,
+            snapshot_revision=snapshot_revision,
+            site_id=site.site_id,
+            waypoint=site.waypoint,
+            stage=stage,
+            image_path=image_path,
+            captured_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            capture_pose=capture_pose,
+            color_candidates=(),
+            tray_slots=tuple(slots),
+            blocks=(),
+            task_card_precheck=None,
+            evidence_ids=(),
+        )
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
 
 
 def _down_pose(x: float, y: float) -> RobotPose:
@@ -162,18 +233,17 @@ async def stack(tmp_path):
     rig.waypoints.set(SOURCE_AREA_OBS, SOURCE_OBS_POSE)
     rig.waypoints.set(TARGET_AREA_OBS, TARGET_OBS_POSE)
     # 多目换位子站（issue #1332）：源区观察位横向 +150mm（光心仍对块区，视野内
-    # 远基线候选位）；观察位序列 = runtime_config 配置（现场加站位不动代码）
+    # 远基线候选位）；观察点序列 = observation_sites.json 配置（现场加站位不动代码）
     rig.waypoints.set("source_sub_1", _down_pose(SOURCE_OBS_POSE.x + 0.15, -0.018), note="源区多目补充位1")
-    stations = ObservationStationStore(str(tmp_path / "observation_stations.json"))
-    stations._data["areas"]["source"]["sub_stations"] = ["source_sub_1"]
-    stations.save()
+    sites = ObservationSiteStore(str(tmp_path / "observation_sites.json"))
+    sites.add_sub_site("source_main")
 
     speech = FakeSpeechClient()
     ctx = AgentContext(
         config=rig.config,
         speech=speech,
         announcer=Announcer(speech),
-        vision=rig.vision,
+        vision=LinkedVisionProxy(rig.vision, rig.world),
         robot=rig.robot_service,
         motion=MotionManager(
             MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
@@ -182,7 +252,7 @@ async def stack(tmp_path):
         ai=MockAI(intent="task2", assembly_tasks=BLUE_TO_ORANGE),
         workspace=AssemblyWorkspace(FakeCompensation()),
         evidence=EvidenceStore(str(tmp_path / "evidence")),
-        stations=ObservationStationStore(str(tmp_path / "observation_stations.json")),
+        sites=sites,
         multiview=MultiViewHeightMeasurement(robot=rig.robot_service, vision=rig.vision),
         gui=None,
         logger=None,

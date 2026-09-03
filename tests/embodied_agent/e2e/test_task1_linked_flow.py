@@ -32,9 +32,9 @@ import pytest_asyncio
 
 from embodied_agent.agent.context import AgentContext
 from embodied_agent.agent.evidence import EvidenceStore
+from embodied_agent.agent.observation.sites import ObservationSiteStore
 from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
-from embodied_agent.agent.tasks.observation_stations import ObservationStationStore
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.motion.configuration import MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
@@ -95,7 +95,7 @@ async def stack(tmp_path):
         ai=MockAI(intent="task1"),
         workspace=AssemblyWorkspace(FakeCompensation()),
         evidence=EvidenceStore(str(tmp_path / "evidence")),
-        stations=ObservationStationStore(str(tmp_path / "observation_stations.json")),
+        sites=ObservationSiteStore(str(tmp_path / "observation_sites.json")),
         multiview=MultiViewHeightMeasurement(robot=rig.robot_service, vision=rig.vision),
         gui=None,
         logger=None,
