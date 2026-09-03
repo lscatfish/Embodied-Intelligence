@@ -179,7 +179,7 @@ class TestLearnSession:
     async def test_pick_place_height_semantics_with_table_archive(self, tmp_path, config):
         """抓放高度全触摸链（issue #660/#661 → #1332 逐实例化）：抓取 Z = 多目顶面
         接触 Z − grip_press_m、放置 Z = 槽面接触 Z + 实例块高。"""
-        vision = FakeCompensationVision(table_touch_z=0.041, block_height=0.03)
+        vision = FakeCompensationVision(table_touch_z=0.041)
         # 新链高度唯一来源为多目测量：contact_z = 旧台面触摸 + 块高 = 0.071、
         # height_m = 块高 0.03，使下方断言数值与旧链（table_touch + block_height）一致
         harness = _make_service(

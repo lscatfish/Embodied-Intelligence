@@ -469,9 +469,9 @@ class FakeMultiview:
 class VmHeightSeam:
     """VM 后端语义的高度 seam（issue #637）：无存档（None）→ 抓放目标组装原 z 不动。
 
-    VM 形态的 vision fake 混入本类获得 table_plane_touch_z / block_height_m /
-    build_pick_target / build_place_target 四个高度接口；组装委托生产纯函数
-    （公式单点在 embodied_agent.vision.service，本类零复制）。
+    VM 形态的 vision fake 混入本类获得 table_plane_touch_z / build_pick_target /
+    build_place_in_slot_target / build_place_on_block_target 高度接口；组装委托
+    生产纯函数（公式单点在 embodied_agent.vision.service，本类零复制）。
     """
 
     def table_plane_touch_z(self):
@@ -524,7 +524,6 @@ class FakeCompensationVision:
         board_rotation_deg=0.0,
         block_positions=None,
         table_touch_z=None,
-        block_height=None,
     ):
         self.placed: list[str] = []
         self.extra_candidates = extra_candidates or {}
@@ -548,8 +547,6 @@ class FakeCompensationVision:
         self.block_positions = block_positions or {}
         # #590 台面存档 seam：None = VM 后端无存档（抓放 z 语义保持原样）
         self._table_touch_z = table_touch_z
-        # #660 块高 seam（全触摸链）：None = VM 后端无存档
-        self._block_height_m = block_height
         self.robot = None  # _wire 接线：读取已施加补偿
 
     def board_point(self, x: float, y: float) -> tuple[float, float]:
@@ -854,7 +851,6 @@ class FakePlacementVision(VmHeightSeam):
         probe_ok=True,
         image_dir=None,
         table_touch_z=None,
-        block_height=None,
     ):
         self.block_found = block_found
         self.tray_found = tray_found
@@ -863,7 +859,6 @@ class FakePlacementVision(VmHeightSeam):
         # #637 高度存档 seam：None = VM 后端无存档（build_pick_target 原 z 不动），
         # 注入值经生产 assemble_pick_target 单点组装（与 FakeCompensationVision 同款）
         self._table_touch_z = table_touch_z
-        self._block_height_m = block_height
 
     async def probe(self):
         return self.probe_ok

@@ -3,8 +3,7 @@
 
 CAPTURE 与帧检测的编排两处会话共用，抽到本模块单点实现，避免跨模块复制工具函数
 （tests/AGENTS.md「同一功能禁止重复实现」纪律）。逐检测面积口径估高原语
-`estimate_touch_zs` 原在此处，issue #717 迁入 `vision/opencv/touch_estimate.py`
-（随解算消费方归属 vision，平面标定会话经合法单向 calibration→vision 引用）。
+`estimate_touch_zs` 已随 issue #1332 单目链退役删除（块高度走多目测量）。
 """
 
 from __future__ import annotations

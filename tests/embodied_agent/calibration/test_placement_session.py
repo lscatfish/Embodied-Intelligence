@@ -163,7 +163,6 @@ class TestStart:
         vision = _MultiviewPlacementVision(
             image_dir=tmp_path / "images",
             table_touch_z=0.041,
-            block_height=0.03,
         )
         harness = _build(
             tmp_path,
