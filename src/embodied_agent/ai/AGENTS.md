@@ -24,4 +24,4 @@ Agent 的大模型接入层：OpenAI 协议客户端（AsyncOpenAI，LM Studio�
   计数 `card_total`（含 unresolved）/`executable_total`/`unresolved_total`，`total` 仅作兼容别名等价 `card_total`
 - **容错**：单步错误不连坐整卡；至少一个完整步骤才部分成功，零完整步骤整体失败；
   旧结构（`tray_tasks`/`stack_tasks`/`groups`/旧两字段任务）整体拒绝，不做语义兼容
-- **消费方**：`agent/tasks/assembly/task.py` 消费解析结果；运行时实体绑定（EntityRef）与三态收口属 #1338 W2/W3 范围
+- **消费方**：`agent/tasks/assembly/task.py` 消费解析结果；运行时实体绑定（`EntityRef`）与三态收口由 `agent/tasks/assembly/entity.py` + `task.py` 承担（#1338 W2/W3，#1367 已落地）
