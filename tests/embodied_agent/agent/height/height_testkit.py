@@ -12,9 +12,9 @@ from pathlib import Path
 
 from embodied_agent.agent.height.profile import ManualHeightProfileStore
 from embodied_agent.agent.height.service import BlockHeightService
+from embodied_agent.agent.observation.models import BlockObservation
 from embodied_agent.vision.models import (
     BlockMeasurement,
-    BlockObservation,
     HeightQuality,
     ObservationSnapshot,
 )
@@ -86,7 +86,6 @@ def make_frame(*, session_id: str = "s1", revision: int = 1) -> ObservationSnaps
         capture_pose=RobotPose(x=0.4, y=0.0, z=0.3),
         color_candidates=(),
         tray_slots=(),
-        blocks=(),
         task_card_precheck=None,
         evidence_ids=(f"frame-{revision}",),
     )

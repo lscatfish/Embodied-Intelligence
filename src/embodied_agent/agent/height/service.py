@@ -9,9 +9,8 @@ VisionService/AssemblyWorkspace/AppConfig 或任务对象私有字典。
 来源两态互不静默兜底：MULTIVIEW 只接受同一 ``instance_id`` 的 VALID 视觉记录，
 MANUAL 只接受该实例颜色对应已填人工值（毫米转米），任一缺失明确抛错。
 
-``apply_transitions`` 的入参 ``ObservationTransition`` 由 #1331/#1355 子票
-落地（本 worktree 尚无该类型）：当前以只读结构化入参协议（``.kind``/
-``.instance_id``）接收，运行时 duck-typing，不复制 #1331 的完整定义。
+``apply_transitions`` 直接消费 #1331 落地的 ``ObservationTransition``
+（观察域事件契约，import 自 ``agent.observation.models``）。
 """
 
 from __future__ import annotations
@@ -19,7 +18,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Protocol
 
 from embodied_agent.agent.height.models import (
     BlockHeightRecord,
@@ -33,30 +31,17 @@ from embodied_agent.agent.height.models import (
     utc_now_iso,
 )
 from embodied_agent.agent.height.profile import ManualHeightProfileStore
+from embodied_agent.agent.observation.models import (
+    BlockObservation,
+    ObservationTransition,
+)
 from embodied_agent.vision.models import (
     BlockMeasurement,
-    BlockObservation,
     HeightQuality,
     ObservationSnapshot,
 )
 
-if TYPE_CHECKING:
-    # ObservationTransition 由 #1331/#1355 落地后收紧为真实 import。
-    # 当前只用只读属性 kind/instance_id（见 _ObservationTransitionProtocol）。
-    pass
-
 _INVALIDATING_TRANSITION_KINDS: frozenset[str] = frozenset({"moved", "ambiguous", "reappeared", "instance_ended"})
-
-
-class _ObservationTransitionProtocol(Protocol):
-    """ObservationTransition 的最小只读入参协议（duck-typing，不复制 #1331 定义）。
-
-    #1355 落地 ObservationTransition 后，``apply_transitions`` 的入参注解收紧
-    为该类型，本协议与 TYPE_CHECKING 注释一并删除。
-    """
-
-    kind: str
-    instance_id: str
 
 
 @dataclass
@@ -267,7 +252,7 @@ class BlockHeightService:
         self,
         *,
         session_id: str,
-        transitions: Sequence[_ObservationTransitionProtocol],
+        transitions: Sequence[ObservationTransition],
     ) -> HeightSessionSnapshot:
         """消费轨迹事件：moved/无法证明连续的 reappeared/ambiguous/实例结束置 INVALIDATED。
 

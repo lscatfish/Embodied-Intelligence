@@ -1017,7 +1017,7 @@ class TestHeightSourceCommand:
     @pytest.mark.asyncio
     async def test_stop_priority_not_intercepted(self, tmp_path, wait_until):
         """stop/reset 优先级不被高度命令截胡：「停止使用人工高度」触发停止而非切换。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, _vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         service = self._make_height_service(tmp_path)
         service.start_session("s1")
