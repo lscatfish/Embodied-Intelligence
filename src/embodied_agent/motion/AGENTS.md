@@ -16,7 +16,7 @@
   - 纯函数 `centered_capture_pose`（有模型光轴落点/无模型机械偏移 fallback）与 `centered_capture_pose_from_observation`（issue #1332 多目 framing 原语：像素观测 → 参考锚平面近似归中位姿，只做 framing 不输出高度）
   - 纯函数 `centered_capture_pose`：有模型用 `GlobalCameraModel.optical_footprint_xy` 光轴落点，无模型走机械安装偏移 fallback，只改 xy 一步到位
   - 服务对象 `OpticalCentering.reobserve_centered`：粗拍定位 → 移位对光心 → 精拍复测；move/model_provider 构造注入、detect 调用方注入（签名 `async (waypoint) -> list[ColorCandidate]`，#1333 强类型；`CenteringResult.detection` 即 ColorCandidate）；零/多目标与无模型显式抛 `OpticalCenteringError`（`.stage` 区分粗拍/精拍失败阶段），不兜底
-  - 任务测量双拍适配层 `CenteredMeasurement`：测量入口 find_tray/measure_placement/confirm_placed（块侧 find_block 已退役，issue #1332：块定位+高度统一走 vision/multiview 多目测量）（形态镜像 VisionService 高阶测量，多一个 motion 参数）统一接入归中双拍；开关 `task_optical_centering_enabled`（config.py，热读，默认开）：关/VM 后端/模型未发布/平面未存档 = 自动单拍并留 `task_optical_centering` 日志（能力边界声明，非失败兜底）；粗拍选择失败原样透传现有失败路径，精拍丢目标显式报错；日志证据链「粗拍位置 → 归中移位量 → 精拍位置」；消费方 = 任务二装配步（agent/registry 工厂接线）与放置补偿会话单块放置编排（cli 接线），均经构造注入、None = 未接线旧行为边界
+  - 任务测量双拍适配层 `CenteredMeasurement`：测量入口 find_tray/measure_placement（块侧 find_block 已退役，issue #1332：块定位+高度统一走 vision/multiview 多目测量；confirm_placed 已随 #1333 W3b-B2 退役——任务二复检改走观察帧四档处置）（形态镜像 VisionService 高阶测量，多一个 motion 参数）统一接入归中双拍；开关 `task_optical_centering_enabled`（config.py，热读，默认开）：关/VM 后端/模型未发布/平面未存档 = 自动单拍并留 `task_optical_centering` 日志（能力边界声明，非失败兜底）；粗拍选择失败原样透传现有失败路径，精拍丢目标显式报错；日志证据链「粗拍位置 → 归中移位量 → 精拍位置」；消费方 = 放置补偿会话单块放置编排（cli 接线，任务二装配步接线已随 #1333 W3b-B2 退役），经构造注入、None = 未接线旧行为边界
 
 ## 关键约定
 
