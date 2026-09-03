@@ -117,6 +117,40 @@ def test_request_mode_during_step_pending_deferred(tmp_path):
     assert service.snapshot("s1").pending_mode is None
 
 
+def test_request_current_mode_cancels_pending(tmp_path):
+    """空闲重申当前模式：取消待生效切换，旧 pending 不得在下一步意外生效（评审 Spec P2）。"""
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.begin_step(session_id="s1", step=1)
+    service.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")  # pending=MANUAL
+    service.end_step(session_id="s1", step=1)
+    # 空闲改口重申当前模式 MULTIVIEW → 取消 pending
+    change = service.request_mode(HeightSourceMode.MULTIVIEW, request_text="使用视觉高度")
+    assert change.applied is True
+    assert change.effective_step is None
+    assert change.reason == "已取消待生效切换"
+    assert service.snapshot("s1").pending_mode is None
+    # 下一步 begin 不再应用旧 pending
+    step2 = service.begin_step(session_id="s1", step=2)
+    assert step2.mode == HeightSourceMode.MULTIVIEW
+
+
+def test_request_mode_idle_applies_pending_target_immediately(tmp_path):
+    """空闲重申待生效目标模式：立即生效并清除 pending（而非重复登记）。"""
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.begin_step(session_id="s1", step=1)
+    service.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")  # pending=MANUAL
+    service.end_step(session_id="s1", step=1)
+    change = service.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")
+    assert change.applied is True
+    assert change.effective_step is None
+    assert service.snapshot("s1").mode == HeightSourceMode.MANUAL
+    assert service.snapshot("s1").pending_mode is None
+    step2 = service.begin_step(session_id="s1", step=2)
+    assert step2.mode == HeightSourceMode.MANUAL
+
+
 def test_step_snapshot_frozen_during_step(tmp_path):
     _, service = make_service(tmp_path)
     service.start_session("s1")
