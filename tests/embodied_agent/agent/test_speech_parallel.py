@@ -66,7 +66,7 @@ class BlockingSpeech(FakeSpeechClient):
 
 
 _TASKS = [
-    AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),  # 临时适配，#1366 迁移
+    AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
     AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红"),
 ]
 

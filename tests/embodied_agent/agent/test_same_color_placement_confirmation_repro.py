@@ -101,9 +101,7 @@ async def test_same_color_placement_is_completed_without_claiming_visual_confirm
     runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer)
 
     ok = await runner.execute_one(
-        AssemblyTask(
-            seq=1, block_color=block_color, target_kind="tray", target_color=target_color
-        ),  # 临时适配，#1366 迁移
+        AssemblyTask(seq=1, block_color=block_color, target_kind="tray", target_color=target_color),
         total=1,
         motion=_motion(ctx),
         session_id=_SESSION,

@@ -374,7 +374,7 @@ class TestAssemblyTask:
     async def test_occupied_tray_skipped(self, tmp_path):
         """目标托盘已被占用（前面指令放过）→ 跳过，该条不发抓取命令。"""
         tasks = [
-            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),  # 临时适配，#1366 迁移
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
             AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="黄"),  # 黄托盘已被第一条占用
         ]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)

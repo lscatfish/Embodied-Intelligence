@@ -87,7 +87,10 @@ def test_assembly_instruction_stays_visible_above_changing_substep() -> None:
     assert "ASSEMBLY_STEP_CODES" in source
     assert "activityHeadline" in source
     assert "activitySubstepText" in source
-    assert '"currentInstruction"' in zh
+    # target_kind 分型键（issue #1338）：tray/block 各自文案
+    assert '"currentInstruction_tray"' in zh
+    assert '"currentInstruction_block"' in zh
     assert '"currentSubstep"' in zh
-    assert '"currentInstruction"' in en
+    assert '"currentInstruction_tray"' in en
+    assert '"currentInstruction_block"' in en
     assert '"currentSubstep"' in en
