@@ -4,8 +4,9 @@
 档 1 槽位容差内有预期色候选 → CONFIRMED；档 2 看不到块色候选（推定遮挡）→
 INDETERMINATE 且固连关系不撤销；档 3 显著偏离 → ANOMALOUS + 关系标异常 +
 步仍成功（failure=None）；档 4 偏离超滑出口径 → ANOMALOUS + 滑出排除集写入。
-另锁触发路径：位置偏离 → resolve_from_classification FOLLOW 后放置坐标 = 裁决
-选中的托盘候选。
+另锁触发路径：位置偏离 → resolve_from_observation FOLLOW 后放置坐标 = 偏移后
+的槽位置（B2f 恢复：跟随提交后基线随 M 传播）；AMBIGUITY FOLLOW 后放置
+坐标 = 裁决选中的托盘候选。
 
 替身只伪造 I/O（FakeExplorer 脚本帧 / FakeMultiview 恒有效测量 / RecordingVision
 高度 seam）；归类、触发判定、裁决全部复用生产实现；托盘几何真值复用
@@ -141,12 +142,11 @@ class TestRecheckTiers:
 
 
 class TestTriggeredAdjudicationPath:
-    """触发路径：resolve_from_classification FOLLOW 后放置坐标 = 裁决选中的托盘候选。
+    """触发路径：位置偏离/歧义触发 → resolve_from_observation 全板锚点裁决 FOLLOW。
 
-    注：位置偏离触发（>25mm）在 v2 锚点口径下 FOLLOW 数学不可达——classify 的
-    槽匹配容差（20mm）小于位置触发阈值（25mm），板偏超容差时锚点全部转
-    propagated、裁决必中止（unreconstructable，安全不放置）。FOLLOW 语义经
-    AMBIGUITY（板未动、同色多候选）路径锁定；位置偏离路径锁中止行为。
+    B2f 恢复位置偏离跟随：锚点无容差就近配对（每槽取解释色离基线先验最近的
+    候选），板平移 30mm（>25mm 触发阈值、>20mm 槽匹配容差）时六槽锚点同步
+    偏移，最小二乘解出平移 M、提交后基线随 M 传播。
     """
 
     @pytest.mark.asyncio
@@ -174,22 +174,37 @@ class TestTriggeredAdjudicationPath:
         assert ctx.robot.places[0].y == pytest.approx(_YELLOW[1], abs=1e-9)
 
     @pytest.mark.asyncio
-    async def test_position_deviation_aborts_when_anchors_lost(self):
-        """板平移 30mm（> 槽匹配容差）：锚点全部 propagated → 裁决不可重建 →
-        TRAY_POSE_UNCERTAIN/unreconstructable，不放置不毒化。"""
+    async def test_position_deviation_follows_board_translation(self):
+        """板平移 30mm（>25mm 触发阈值、>20mm 槽匹配容差）：位置偏离触发 →
+        六槽锚点同步偏移 → M=平移 30mm 经补偿持久化提交、基线随 M 传播 →
+        放置坐标 = 偏移后的槽位置；复检在传播后的基线上照常 CONFIRMED。"""
         offset = (0.03, 0.0)
 
         def tray_locate_frame():
             return make_snapshot(tray_slots=six_direct_slots(offset_xy=offset))
 
-        explorer = FakeExplorer(default=tray_locate_frame)
+        def placement_check_frame():
+            # 复检帧六槽与块候选同偏移（板已动，块落偏移后槽位的物理一致形态）
+            slots = six_direct_slots(offset_xy=offset)
+            slots.append(slot_obs("RED", (_YELLOW[0] + offset[0], _YELLOW[1] + offset[1])))
+            return make_snapshot(tray_slots=slots)
+
+        explorer = FakeExplorer(
+            frames={"placement_check": [placement_check_frame()]},
+            default=tray_locate_frame,
+        )
         ctx = _env(explorer)
         result = await _execute(ctx, explorer)
 
-        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
-        assert result.abort_reason.value == "unreconstructable"
-        assert ctx.robot.places == []
-        assert not any(ctx.workspace.is_tray_occupied(c) for c in ("红", "橙", "黄", "绿", "蓝", "紫"))
+        assert result.failure is None
+        assert result.confirmation is PlacementConfirmation.CONFIRMED
+        # 跟随提交链走通：补偿持久化记录到 M（平移 30mm），先验随 M 传播
+        assert len(ctx.compensation.follows) == 1
+        assert ctx.compensation.follows[0].dx_m == pytest.approx(offset[0], abs=1e-6)
+        assert ctx.compensation.follows[0].dy_m == pytest.approx(offset[1], abs=1e-6)
+        # 放置目标 = 偏移后的槽位置（裁决选中的托盘候选）
+        assert ctx.robot.places[0].x == pytest.approx(_YELLOW[0] + offset[0], abs=1e-9)
+        assert ctx.robot.places[0].y == pytest.approx(_YELLOW[1] + offset[1], abs=1e-9)
 
 
 class TestGuardRails:
