@@ -111,14 +111,14 @@ class BlockObservationFrame:
 class BlockFrameDetections:
     """一次拍照的方块像素候选（不解算世界坐标与高度，issue #1332 多目消费入口）。
 
-    detections 为像素域候选 dict（center_u/center_v/corners_px/area/…）；
+    detections 为像素域 ColorCandidate 候选（issue #1333 强类型出口）；
     三维解算统一由多目服务经相机模型射线三角化完成。
     """
 
     image_path: str
     captured_at: str
     capture_pose: RobotPose
-    detections: tuple[dict, ...] = ()
+    detections: tuple[ColorCandidate, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -195,7 +195,7 @@ class ColorCandidate:
     corners_px: tuple[tuple[float, float], ...]  # 四角点（顺时针或检测器原生序）
     area_px: float  # 掩码像素面积
     angle_deg: float | None  # 检测方向角（度，可缺省）
-    quality: float | None  # 检测质量 [0,1]，派生口径后续批次实现，此处仅字段
+    quality: float | None  # 检测质量 [0,1]（正方形门裕度派生，见 detector._square_quality；面积规格一致性归分类层）
 
 
 @dataclass(frozen=True)
