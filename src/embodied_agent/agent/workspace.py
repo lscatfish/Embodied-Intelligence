@@ -11,7 +11,11 @@
 4. **板跟随裁决**:三信号触发判定(follow_trigger)+ 全板观测裁决(follow_board),
    调用方只消费「继续/中止 + 目标槽位」,不驱动两阶段 interface;
 5. **提交顺序**:commit_board_follow——补偿持久化成功后才发布内存先验;
-   写盘失败两边一致停在旧世界,返回 False 由调用方走中止路径(无半同步)。
+   写盘失败两边一致停在旧世界,返回 False 由调用方走中止路径(无半同步);
+   apply_observation_transitions——帧级原子提交(issue #1331 §五/#1357):
+   一整帧 transition 元组为提交单位,先验证全部事件,board_moved 复用
+   commit_board_follow,再把明确独立移动的已固连方块转 ANOMALOUS,任一验证或
+   板提交失败不应用其余内存变化(无半更新)。
 
 固连关系与槽位状态(issue #1333 grilling 4/7):单一事实源 = BlockOnSlotRelation
 关系对象 + 托盘基线;占用/配对/排除集/已放置清单全部从关系派生,不存第二份;
@@ -36,6 +40,7 @@ from embodied_agent.agent.observation.models import (
     BlockObservation,
     BlockOnSlotRelation,
     ExplorationSnapshot,
+    ObservationTransition,
     RelationState,
 )
 from embodied_agent.calibration.board.pose import (
@@ -150,6 +155,42 @@ class BoardAdjudication:
     reason: BoardAbortReason | None = None
 
 
+@dataclass(frozen=True)
+class ObservationCommitResult:
+    """一帧观察事件元组的工作区原子提交结果（issue #1331 §八 / #1357）。
+
+    - applied=True：全部事件验证通过且板提交成功，明确独立移动（moved）的
+      已固连方块已转 ANOMALOUS；
+    - applied=False：任一验证或板提交失败，旧基线与固连关系保持不变（无半更新），
+      reason 给出失败原因；
+    - board_revision：提交后的板状态版本号（每次成功板基线提交 +1，与
+      ``commit_board_follow`` 共享单点计数）；
+    - changed_instance_ids：本帧被转为 ANOMALOUS 的实例 ID（moved 且已
+      CONFIRMED 固连，按事件序）。
+    """
+
+    applied: bool
+    board_revision: int
+    changed_instance_ids: tuple[str, ...]
+    reason: str
+
+
+# 观察事件合法词表（ObservationTransition.kind 的字面量全集，运行时防御校验用）
+_VALID_TRANSITION_KINDS = frozenset(
+    {
+        "new",
+        "stable",
+        "moved",
+        "occluded",
+        "reappeared",
+        "ambiguous",
+        "board_moved",
+        "board_inconsistent",
+        "capture_failed",
+    }
+)
+
+
 class AssemblyWorkspace:
     """任务二工作区 aggregate。占用检查、消歧排除、固连关系与建图先验的唯一事实来源。"""
 
@@ -178,6 +219,9 @@ class AssemblyWorkspace:
         # 复检「滑出」档的额外排除圆心(世界固定点,不随板跟随传播;与基线派生
         # 圆心合流返回,保序去重口径见 placed_exclusions)
         self._slideout_exclusions: list[tuple[float, float]] = []
+        # 板状态版本号:每次 commit_board_follow 成功提交 +1(板基线唯一提交点,
+        # apply_observation_transitions 的结果携带当前版本供调用方判定板是否变动)
+        self._board_revision = 0
 
     # ─── 场景 3:局中单步支撑 ───
 
@@ -506,7 +550,104 @@ class AssemblyWorkspace:
             )
             return False
         self._apply_board_transform(transform)
+        self._board_revision += 1
         return True
+
+    async def apply_observation_transitions(
+        self,
+        transitions: Sequence[ObservationTransition],
+    ) -> ObservationCommitResult:
+        """帧级原子提交（issue #1331 §5/§八，#1357 W5）。
+
+        提交单位是一整帧的 transition 元组，顺序与语义固定（§5.1-5.5）：
+        1. 先验证全部事件（非法事件/一帧多个 board_moved/板事件缺变换/基线未建
+           /moved 缺实例 → applied=False 且不应用任何变化）；
+        2. board_moved 复用 ``commit_board_follow()``（补偿持久化成功后才发布
+           基线传播；禁止复制第二套刚体拟合/传播数学）；无板事件则板基线不动；
+        3. 板提交成功后，把明确独立移动（moved）的已固连（CONFIRMED）方块关系
+           转 ANOMALOUS（经 ``mark_relation_anomalous()`` 内部路径）；
+        4. occluded/reappeared/capture_failed 不撤销固连关系；
+        5. 任一验证或板提交失败 → 返 applied=False，旧基线与固连关系保持不变
+           （不得半更新）。
+
+        现有 ``record_block_on_slot()``/``mark_relation_anomalous()`` 保持为动作
+        完成/显式维护接口不变；观察链一律经本入口提交，不得绕过逐项调用。
+        """
+        # ① 先验证全部事件与板状态可用性（不做任何内存变化）
+        board_events = [transition for transition in transitions if transition.kind == "board_moved"]
+        if len(board_events) > 1:
+            return ObservationCommitResult(
+                applied=False,
+                board_revision=self._board_revision,
+                changed_instance_ids=(),
+                reason=f"一帧最多一个 board_moved 事件（实际 {len(board_events)} 个）",
+            )
+        for transition in transitions:
+            if transition.kind not in _VALID_TRANSITION_KINDS:
+                return ObservationCommitResult(
+                    applied=False,
+                    board_revision=self._board_revision,
+                    changed_instance_ids=(),
+                    reason=f"非法观察事件 kind={transition.kind}",
+                )
+        board = board_events[0] if board_events else None
+        if board is not None:
+            if board.board_transform is None:
+                return ObservationCommitResult(
+                    applied=False,
+                    board_revision=self._board_revision,
+                    changed_instance_ids=(),
+                    reason="board_moved 事件缺少 board_transform",
+                )
+            if self._tray_baseline is None:
+                return ObservationCommitResult(
+                    applied=False,
+                    board_revision=self._board_revision,
+                    changed_instance_ids=(),
+                    reason="托盘基线未建，无法提交板移动",
+                )
+        for transition in transitions:
+            if transition.kind == "moved" and transition.instance_id is None:
+                return ObservationCommitResult(
+                    applied=False,
+                    board_revision=self._board_revision,
+                    changed_instance_ids=(),
+                    reason="moved 事件缺少 instance_id",
+                )
+
+        # ② 板先：board_moved 复用 commit_board_follow（持久化成功才发布基线）
+        if board is not None:
+            assert board.board_transform is not None
+            # 观测锚点 = 当前基线槽位经板先拟合变换传播（拟合数学已在评估层完成，
+            # 此处只施加 M；与基线传播同口径，禁止复制第二套刚体拟合）
+            observed = {key: board.board_transform.apply_slot(slot) for key, slot in self.tray_constellation().items()}
+            if not await self.commit_board_follow(board.board_transform, observed):
+                return ObservationCommitResult(
+                    applied=False,
+                    board_revision=self._board_revision,
+                    changed_instance_ids=(),
+                    reason="板位姿跟随持久化失败——旧基线与固连关系保持不变",
+                )
+
+        # ③ 块后：明确独立移动的已固连方块关系转 ANOMALOUS（经 mark_relation_anomalous）
+        changed: list[str] = []
+        for transition in transitions:
+            if transition.kind != "moved" or transition.instance_id is None:
+                continue
+            relation = self._relations.get(transition.instance_id)
+            if relation is None or relation.state is not RelationState.CONFIRMED:
+                continue
+            self.mark_relation_anomalous(
+                instance_id=transition.instance_id,
+                reason=f"observe_moved:{transition.reason}",
+            )
+            changed.append(transition.instance_id)
+        return ObservationCommitResult(
+            applied=True,
+            board_revision=self._board_revision,
+            changed_instance_ids=tuple(changed),
+            reason="ok",
+        )
 
     # ─── 场景 2:开局对齐 ───
 
@@ -584,6 +725,7 @@ __all__ = [
     "BoardAlignResult",
     "BoardFollowAction",
     "BoardFollowTrigger",
+    "ObservationCommitResult",
     "SlotState",
     "WorkspaceObject",
 ]
