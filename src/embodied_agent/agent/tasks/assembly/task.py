@@ -101,7 +101,7 @@ class AssemblyTaskRunner(BaseTask):
         # 2. 开场总起句（issue #340）：任务书"复述指令内容"由总起句 + 各步步首分句
         # 合计满足。announce 入队即返，播报与探索/装配运动并行——复述收口已退役，
         # 播报串行（单槽不变量）收敛为 Announcer 内部机制，业务侧无需任何等待
-        recap = TaskActivity(kind=TaskActivityKind.RECAP, total=len(result.tasks))
+        recap = TaskActivity(kind=TaskActivityKind.RECAP, total=result.card_total)
         ctx.log("agent", "recap", recap.announcement_text())
         self._emit_activity(recap)
 
@@ -133,7 +133,9 @@ class AssemblyTaskRunner(BaseTask):
             self._emit_activity(TaskActivity(kind=TaskActivityKind.ALIGN_FAILED))
 
         # 4. 逐条执行装配
-        total = len(result.tasks)
+        # 总步数显示消费 card_total（issue #1338 §四.5）：含 unresolved 的任务卡
+        # 全量步数；执行迭代只走可执行步骤，unresolved/依赖阻断由 C2 收口
+        total = result.card_total
         done = 0
         skipped = 0
         for task in result.tasks:
@@ -154,7 +156,13 @@ class AssemblyTaskRunner(BaseTask):
                 "done": done,
                 "skipped": skipped,
                 "tasks": [
-                    {"seq": t.seq, "block_color": t.block_color, "target_color": t.target_color} for t in result.tasks
+                    {
+                        "seq": t.seq,
+                        "block_color": t.block_color,
+                        "target_kind": t.target_kind,
+                        "target_color": t.target_color,
+                    }
+                    for t in result.tasks
                 ],
             },
         )
@@ -183,7 +191,8 @@ class AssemblyTaskRunner(BaseTask):
                 step=task.seq,
                 total=total,
                 block_color=block_color,
-                tray_color=target_color,
+                target_kind=task.target_kind,
+                target_color=target_color,
             )
         )
         result = await self._step_executor.execute(task, motion=motion, session_id=session_id)
@@ -196,7 +205,8 @@ class AssemblyTaskRunner(BaseTask):
                     step=task.seq,
                     total=total,
                     block_color=block_color,
-                    tray_color=target_color,
+                    target_kind=task.target_kind,
+                    target_color=target_color,
                     reason=result.failure.value,
                     abort_reason=result.abort_reason.value if result.abort_reason is not None else None,
                 )
@@ -211,7 +221,8 @@ class AssemblyTaskRunner(BaseTask):
                     step=task.seq,
                     total=total,
                     block_color=block_color,
-                    tray_color=target_color,
+                    target_kind=task.target_kind,
+                    target_color=target_color,
                     reason=result.anomaly_reason,
                 )
             )
@@ -222,7 +233,8 @@ class AssemblyTaskRunner(BaseTask):
                 step=task.seq,
                 total=total,
                 block_color=block_color,
-                tray_color=target_color,
+                target_kind=task.target_kind,
+                target_color=target_color,
             )
         )
         ctx.log(

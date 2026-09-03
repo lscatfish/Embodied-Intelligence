@@ -374,8 +374,8 @@ class TestAssemblyTask:
     async def test_occupied_tray_skipped(self, tmp_path):
         """目标托盘已被占用（前面指令放过）→ 跳过，该条不发抓取命令。"""
         tasks = [
-            AssemblyTask(seq=1, block_color="红", target_color="黄"),
-            AssemblyTask(seq=2, block_color="绿", target_color="黄"),  # 黄托盘已被第一条占用
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="黄"),  # 黄托盘已被第一条占用
         ]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]})
@@ -396,7 +396,7 @@ class TestAssemblyTask:
                     return []
                 return super().find(color_en, capture_pose)
 
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         # 块测量走多目（issue #1332）：源区空检出的旧语义由多目失败态表达
         ctx, vm, robot = make_ctx(
             tmp_path,
@@ -422,7 +422,7 @@ class TestAssemblyTask:
                     return []
                 return super().find(color_en, capture_pose)
 
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=NoTrayVm())
         # tray_locate 帧无目标色槽观测（空帧）→ TRAY_NOT_FOUND
         explorer = FakeExplorer(frames={"tray_locate": [make_snapshot()]})
@@ -451,12 +451,12 @@ class TestAssemblyTask:
             TRAY_SPACING_M = 0.050
 
         tasks = [
-            AssemblyTask(seq=1, block_color="红", target_color="黄"),
-            AssemblyTask(seq=2, block_color="绿", target_color="红"),
-            AssemblyTask(seq=3, block_color="蓝", target_color="绿"),
-            AssemblyTask(seq=4, block_color="紫", target_color="蓝"),
-            AssemblyTask(seq=5, block_color="橙", target_color="紫"),
-            AssemblyTask(seq=6, block_color="黄", target_color="橙"),
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红"),
+            AssemblyTask(seq=3, block_color="蓝", target_kind="tray", target_color="绿"),
+            AssemblyTask(seq=4, block_color="紫", target_kind="tray", target_color="蓝"),
+            AssemblyTask(seq=5, block_color="橙", target_kind="tray", target_color="紫"),
+            AssemblyTask(seq=6, block_color="黄", target_kind="tray", target_color="橙"),
         ]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=SixBlockVm())
         # 六步复检帧：每步块色候选落在目标槽（bootstrap 基线 = FakeExplorer 确认快照）
@@ -555,7 +555,7 @@ class TestOrchestrator:
     @pytest.mark.asyncio
     async def test_stop_cancels_running_task(self, tmp_path, wait_until):
         """执行中喊停止 → 任务取消 + 机器人复位 + 回 IDLE。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         async with drive_orchestrator(orch):
@@ -591,7 +591,7 @@ class TestOrchestrator:
     @pytest.mark.asyncio
     async def test_stop_intent_during_execution(self, tmp_path, wait_until):
         """执行中 ASR"停止"走 fuzzy 快速匹配触发停止。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         async with drive_orchestrator(orch):
@@ -679,7 +679,7 @@ class TestOrchestrator:
     @pytest.mark.asyncio
     async def test_reset_during_execution(self, tmp_path, wait_until):
         """执行中喊"重置"（fuzzy）：取消任务 + 复位回 IDLE。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         async with drive_orchestrator(orch):
@@ -697,7 +697,7 @@ class TestOrchestrator:
     async def test_text_reset_during_execution(self, tmp_path, wait_until):
         """执行中文字"重置"（issue #1019）：与语音复位同一收尾序列（取消任务 +
         打断播报 + 机器人复位 + 一轮状态清空），差异仅不播报（现行为锁定）。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         orch.mark_task_done("task1")

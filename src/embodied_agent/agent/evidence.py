@@ -49,7 +49,15 @@ class EvidenceStore:
         payload = {
             "time": datetime.now().isoformat(timespec="milliseconds"),
             "model": model,
-            "tasks": [{"seq": t.seq, "block_color": t.block_color, "target_color": t.target_color} for t in tasks],
+            "tasks": [
+                {
+                    "seq": t.seq,
+                    "block_color": t.block_color,
+                    "target_kind": t.target_kind,
+                    "target_color": t.target_color,
+                }
+                for t in tasks
+            ],
             "raw": raw,
         }
         dst.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

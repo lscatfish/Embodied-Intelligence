@@ -195,7 +195,7 @@ TASK_CARD_OBS_POSE = _down_pose(-0.452 - 0.10, -0.178)
 
 # 装配指令（1 条控时长）：蓝块 → 橙槽（异色走完整落槽复检链，颜色与
 # default_world 布局自洽）
-BLUE_TO_ORANGE = [AssemblyTask(seq=1, block_color="蓝", target_color="橙")]
+BLUE_TO_ORANGE = [AssemblyTask(seq=1, block_color="蓝", target_kind="tray", target_color="橙")]
 
 # 完成条件轮询上限（秒）：单任务全流程含渲染预计 10~20s（#697 风险 3 批准
 # 口径），上限给足渲染抖动与系统负载余量

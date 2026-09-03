@@ -101,7 +101,7 @@ async def test_same_color_placement_is_completed_without_claiming_visual_confirm
     runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer)
 
     ok = await runner.execute_one(
-        AssemblyTask(seq=1, block_color=block_color, target_color=target_color),
+        AssemblyTask(seq=1, block_color=block_color, target_kind="tray", target_color=target_color),
         total=1,
         motion=_motion(ctx),
         session_id=_SESSION,
@@ -126,7 +126,7 @@ async def test_block_only_color_target_skips_as_tray_not_found(color):
     runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer)
 
     ok = await runner.execute_one(
-        AssemblyTask(seq=1, block_color=color, target_color=color),
+        AssemblyTask(seq=1, block_color=color, target_kind="tray", target_color=color),
         total=1,
         motion=_motion(ctx),
         session_id=_SESSION,
@@ -147,7 +147,10 @@ async def test_different_color_block_on_slot_confirms():
     runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer)
 
     ok = await runner.execute_one(
-        AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx), session_id=_SESSION
+        AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+        total=1,
+        motion=_motion(ctx),
+        session_id=_SESSION,
     )
 
     assert ok is True
@@ -168,7 +171,10 @@ async def test_different_color_deviation_is_anomalous_but_protected():
     runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer)
 
     ok = await runner.execute_one(
-        AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx), session_id=_SESSION
+        AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+        total=1,
+        motion=_motion(ctx),
+        session_id=_SESSION,
     )
 
     assert ok is True  # 档 3 步仍成功
@@ -194,7 +200,10 @@ async def test_place_command_failure_does_not_mark_target_occupied():
 
     with pytest.raises(RuntimeError, match="模拟放置失败"):
         await runner.execute_one(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx), session_id=_SESSION
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            total=1,
+            motion=_motion(ctx),
+            session_id=_SESSION,
         )
 
     assert not ctx.workspace.is_tray_occupied("黄")

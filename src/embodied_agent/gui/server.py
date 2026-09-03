@@ -252,8 +252,9 @@ class GuiServer:
             self._emit_sink("log.entry", entry)
 
     def push_activity(self, activity: TaskActivity) -> None:
-        """TaskActivity 结构化事件（issue #393）：只交展示层投影，不新增 Socket 事件——
-        task_image.snapshot/upsert/activity 三事件载荷形状不变，前端零改动。"""
+        """TaskActivity 结构化事件（issue #393/#1338）：只交展示层投影，不新增
+        Socket 事件——task_image.snapshot/upsert/activity 三事件载荷形状不变；
+        事件颜色字段统一为 target_kind/target_color（前端同步消费）。"""
         self.task_images.observe_task_activity(activity.payload())
 
     def begin_task_image_session(self, task_kind: str) -> None:
