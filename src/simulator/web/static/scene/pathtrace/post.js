@@ -8,8 +8,10 @@
 // 渲染到离屏目标保持线性——畸变路径（scene/distortion.js）正是利用这一点，
 // 先落离屏目标再做镜头 warp 上屏。
 //
-// 色彩空间裁决（docs/design/12 §5 线性直出）：renderer 不做 tone mapping
-// （NoToneMapping 默认），本模块不引入任何曝光/白平衡后处理。
+// 色彩空间裁决（docs/design/12 §5 线性直出）：PT 链的 tone map 只走显式 pass
+// （post/tone_map.js）——renderer 级 toneMapping（#1348 起 = Neutral，供面板
+// 直渲）对渲到离屏目标的材质不生效，本 pass 恒落离屏目标，不被二次压缩；
+// 本模块不引入任何曝光/白平衡后处理。
 
 import { FullScreenQuad } from "three/examples/jsm/postprocessing/Pass.js";
 import { DenoiseMaterial } from "three-gpu-pathtracer";

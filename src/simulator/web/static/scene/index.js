@@ -27,6 +27,7 @@ import { createDistortionPass, isZeroDistortion } from "./distortion.js";
 import { applyLighting, applyWristLight, attachWristLight, createLights } from "./lights.js";
 import { applyMaterials } from "./materials.js";
 import { createFinishPass } from "./post/finish.js";
+import { createToneMapPass } from "./post/tone_map.js";
 import { buildTrayPrintDecal } from "./textures/tray_print.js";
 
 /**
@@ -66,6 +67,10 @@ export function createScene(container, { width, height, interactive }) {
   // 阴影（#752 PR-2）：软阴影贴图常驻启用，是否投影随光影模式预设（lights.js）
   glRenderer.shadowMap.enabled = true;
   glRenderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  // #1348：Neutral tone mapping 防近距腕部光下高光硬削顶（橙块 R 先削顶漂黄）。
+  // 只对面板页直渲画布生效——three 仅在渲染目标为画布时应用材质级 tone mapping；
+  // 出图页场景渲进 HDR 中间目标，tone map 由显式 pass（post/tone_map.js）承担
+  glRenderer.toneMapping = THREE.NeutralToneMapping;
 
   let controls = null;
   if (interactive) {
@@ -240,10 +245,11 @@ export async function renderCapture(scene, payload) {
       payload.surface_texture_refs
     );
 
-  // 统一出图链（拟真渲染）：场景 → 镜头收尾（暗角+颗粒，post/finish.js）→
-  // （非零畸变时）GLSL 全屏 warp（scene/distortion.js，与 project_camera 同一
-  // 数学模型）→ 画布。光栅零畸变原本直渲画布——为接入收尾 pass 改经离屏目标
-  // （MSAA 4× 对齐抗锯齿口径，多一次全屏 pass 开销可忽略）
+  // 统一出图链（拟真渲染）：场景 →（光栅链先经 HDR 中间目标 + Neutral tone map，
+  // #1348）→ 镜头收尾（暗角+颗粒，post/finish.js）→（非零畸变时）GLSL 全屏
+  // warp（scene/distortion.js，与 project_camera 同一数学模型）→ 画布。
+  // 光栅零畸变原本直渲画布——为接入收尾 pass 改经离屏目标（MSAA 4× 对齐抗锯齿
+  // 口径，多一次全屏 pass 开销可忽略）
   if (payload.engine === "pathtrace") {
     // 路径追踪出图引擎（scene/pathtrace/）：懒建（首次 PT 载荷才加载库模块——
     // 动态 import 让光栅单引擎页面不背负路径追踪依赖链）；引擎内部完成累积、
@@ -254,18 +260,25 @@ export async function renderCapture(scene, payload) {
     }
     await scene.ptEngine.render(payload);
   } else {
+    // 光栅出图链（#1348）：场景 → HDR 中间目标（HalfFloat——近距腕部光下辐照
+    // 可 > 1，UnsignedByte 会硬裁，橙块 R 先削顶漂黄）→ Neutral tone map（显式
+    // pass，与 PT 链同一模块；渲染目标非画布时 three 不做材质级 tone mapping）
+    // → 镜头收尾 →（畸变 warp）→ 画布
     if (!scene.finishPass) scene.finishPass = createFinishPass();
-    const finishTarget = scene.finishPass.ensureTarget(payload.width, payload.height);
+    if (!scene.toneMapPass) scene.toneMapPass = createToneMapPass();
+    const finishTarget = scene.finishPass.ensureTarget(payload.width, payload.height, THREE.HalfFloatType);
     renderer.setRenderTarget(finishTarget);
     renderer.render(scene.scene, camera);
     renderer.setRenderTarget(null);
+    const toneTarget = scene.toneMapPass.ensureTarget(payload.width, payload.height);
+    scene.toneMapPass.render(renderer, finishTarget.texture, toneTarget);
     if (!isZeroDistortion(payload.distortion)) {
       // 畸变路径：收尾 → 畸变 pass 离屏目标（保持线性）→ warp 上屏
       if (!scene.distortionPass) scene.distortionPass = createDistortionPass();
-      scene.finishPass.render(renderer, finishTarget.texture, scene.distortionPass.ensureTarget(payload.width, payload.height), payload.width, payload.height);
+      scene.finishPass.render(renderer, toneTarget.texture, scene.distortionPass.ensureTarget(payload.width, payload.height), payload.width, payload.height);
       scene.distortionPass.warpToCanvas(renderer, payload);
     } else {
-      scene.finishPass.render(renderer, finishTarget.texture, null, payload.width, payload.height);
+      scene.finishPass.render(renderer, toneTarget.texture, null, payload.width, payload.height);
     }
   }
   return new Promise((resolve) => renderer.domElement.toBlob(resolve, "image/jpeg", 0.95));

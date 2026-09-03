@@ -83,15 +83,18 @@ lighting:
         position: [0.9, -0.9, 1.5]
         target: [-0.2, 0.0, 0.0]
         cast_shadow: false
-  # 腕部光参数（相机旁 LED，真机实训台唯一受机器控制的光源；物理光强 candela，
-  # decay=2 反平方衰减下 0.55m 工作距离处照度 ≈ intensity / 0.55²）
+  # 腕部光参数（相机旁 LED，真机实训台唯一受机器控制的光源；物理光强 candela）。
+  # decay=1.0（#1348）：实测工作距离 0.25~0.6m 内真机出图曝光稳定（腕部 LED 带
+  # 扩散罩属近场扩展源，衰减慢于点源反平方）——decay=2 在 0.25m 近距观察位照度
+  # 虚高 ~4 倍，色块洗白/串色。decay 只影响 WebGL 两引擎（OptiX 无对应语义，见
+  # render/optix/params.py docstring）；intensity 不动（OptiX 换算锚 #1149 锁定）
   wrist:
     color: "0xfff2e0" # 暖白 LED
     intensity: 0.8
     angle: 0.6 # 半锥角 rad：0.55m 工作距离覆盖半径 ~0.38m（罩住台面工作区）
     penumbra: 0.4 # 锥边软化
-    distance: 0.0 # 0 = 无距离截断（衰减全由 decay 反平方表达）
-    decay: 2.0
+    distance: 0.0 # 0 = 无距离截断（衰减全由 decay 幂律表达）
+    decay: 1.0
     cast_shadow: true # 腕部光独立投影（关灯档下只亮腕部光时方块阴影仍真实）
     shadow: { map_size: 1024, near: 0.05, far: 2.0, bias: -0.0003, normal_bias: 0.005 }
   # 环境光主光阴影贴图参数（各档共用，仅开关随预设）：正交阴影相机罩住工作台全域
