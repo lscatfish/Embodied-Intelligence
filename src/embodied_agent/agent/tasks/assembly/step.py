@@ -255,17 +255,21 @@ class AssemblyStepExecutor:
                     )
             confirmation = PlacementConfirmation.CONFIRMED if placed_ok else PlacementConfirmation.FAILED
 
-        # 复检 FAILED：只记占用保护（不重复触碰目标位），不记位置——放置位置未知，
-        # 写入排除集即毒化「就近已放置排除」（issue #273 修复失败也毒化）
-        placement_base = (
-            support_measurement.xy_m if support_measurement is not None else self._vision.base_position(tray)
+        # 固连关系建立(issue #1333 grilling 4/7):单步落槽即写 block_on_slot;
+        # 复检 FAILED 记 ANOMALOUS——仍占槽(目标位不再被后续步骤触碰),但不进排除集
+        # (放置位置未知,写入即毒化「就近已放置排除」,issue #273 口径延续);
+        # ANOMALOUS 播报语义随 W3b 复检重定义落地,本批保持既有行为等价
+        slot_key = WorkspaceObject.tray(target_color).constellation_key
+        self._workspace.record_block_on_slot(
+            instance_id=block_measurement.instance_id,
+            slot_id=slot_key,
+            reason="placement_action",
         )
-        self._workspace.record_placement(
-            block_color,
-            target_color,
-            placement_base,
-            confirmed=confirmation is not PlacementConfirmation.FAILED,
-        )
+        if confirmation is PlacementConfirmation.FAILED:
+            self._workspace.mark_relation_anomalous(
+                instance_id=block_measurement.instance_id,
+                reason="placement_check_failed",
+            )
         return AssemblyStepResult(
             task=task,
             block_selection=block_measurement,

@@ -9,7 +9,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 | `server.py` | `GuiServer`：Socket.IO 事件注册、`push_*` 推送；五项服务状态委托 `embodied_agent/health.py` 的 `SystemHealthMonitor`；持有统一运动控制 hub 单例 `motion_hub`；配置提交唯一 seam `commit_config` |
 | `task_image_presentation.py` | `TaskImagePresentationService`：首页任务图片与当前工作状态的内存缓存、只读事件投影（TaskActivity 事件 + 结构化日志 + 状态迁移 + 图片阶段）；revision 与 Socket 推送单一拥有者；只保存公开展示状态，不参与视觉或任务决策 |
 | `routes.py` | REST 公开入口，仅重导出 `api.router.create_router` |
-| `api/` | REST 路由 adapter：`router.py` 组合根（`prefix="/api"`）；按 agent、speech、media、eai、zones、motion（运动配置）、motion_control（统一运动控制）、calibration、homography（含平面标定）、tool（吸盘工具标定）、color_calibration、observation_stations、verticality、placement（correction/compensation）分域注册；请求体 Pydantic 模型随域模块放置 |
+| `api/` | REST 路由 adapter：`router.py` 组合根（`prefix="/api"`）；按 agent、speech、media、eai、zones、motion（运动配置）、motion_control（统一运动控制）、calibration、homography（含平面标定）、tool（吸盘工具标定）、color_calibration、observation_sites（任务二观察点）、verticality、placement（correction/compensation）分域注册；请求体 Pydantic 模型随域模块放置 |
 | `api/motion.py` | 运动配置完整草稿读写、revision/超档冲突响应，以及 Lua 五档四参数实时只读查询 |
 | `api/step_payload.py` | 四会话通用步骤端点载荷模型与校验（`StepPayload`：side/action 词表 + StrictInt index + extra=forbid，畸形载荷 400） |
 | `api/motion_control.py` | 统一运动控制：模块激活互斥与统一点动（`/motion/active`（心跳带 `?holder=` 身份）、`step-options`、`activate`/`deactivate`/`jog`），与 `api/motion.py` 同前缀共存；会话模块 jog dispatch 到组合根注入的会话服务 |
@@ -79,9 +79,9 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 ### 点位与观测站位 REST 契约
 
 - `POST /api/waypoints/goto` 与 `POST /api/zones/goto`：快捷前往是 debug 语义移动，经统一运动控制闸 `hub.require("debug")`（issue #1062）——未激活/被 Agent 任务、标定会话等占用 409 `detail={"active","message"}`；已收敛到 `ManualMotion.goto_named` 单一服务端路径（issue #1293，与 `/api/debug/arm/goto` 同源）：点位不存在 404、未示教 400（#1027 守卫，前端 `motionErrors.js` 对 409 渲染占用/未激活文案）；`/zones/save`、`/waypoints/capture` 只读位姿不设闸。`GET /api/waypoints`：全部点位字典，响应层标注 `builtin`（前端据此渲染「清除示教」/「删除」），不改存储 schema；**展示顺序锁为「内设位按模板定义序 → 用户自建位随后」，不依赖文件物理键序**（落盘原子写固定 sort_keys，issue #1030）。`POST /api/waypoints/clear` 请求 `{name}`：内设点位坐标清零回未示教占位（note/pinned 保留），非内设点位 400。`DELETE /api/waypoints/{name}`：被任务二观测站位配置引用的子点位 400，内设点位 400。`POST /api/waypoints/pin` 请求 `{name, pinned}` 置顶；`GET /api/waypoints` 与 `GET /api/zones` 均返回 `pinned` 字段。
-- `GET /api/observation-stations` → `{"areas": [{"key", "label", "main": {"waypoint", "note", "taught"}, "sub_stations": [{"name", "note", "taught", "pinned"}]}]}`；`taught` 口径与点位搜索一致（`pose_is_taught`：位姿存在且四元数范数 ≥0.5）；`label`：source→物块区、target→托盘区。
-- `POST /api/observation-stations/sub` 请求 `{area}`（`source`/`target`，否则 400）：自动命名 `{area}_sub_{n}` 建点位，返回 `{"ok", "name", "note"}`。`DELETE /api/observation-stations/sub/{name}`：移除子点位配置及点位，不存在 404，成功 `{"ok": true}`。
-- 前端 `api.js` 对应 `getObservationStations()`/`addSubStation(area)`/`removeSubStation(name)`/`clearWaypoint(name)`；`CalibrationView.vue` 在「拍照区」与「其他点位」之间渲染「任务二观测站位」分组（每区可展开/收起），主观察位仅状态展示，子点位复用前往/示教保存/改名/删除；内设点位与拍照区只显示「清除示教」，子点位名从「其他点位」组排除。拍照区无 per-zone 标定状态列（标定状态只在多高度标定页）；`/api/zones` 的 `needs_calibration` 保留，供颜色标定页筛选用。
+- `GET /api/observation-sites` → `{"sites": [{"site_id", "label", "waypoint", "note", "taught", "pinned", "priority", "enabled", "candidate_roles", "base_site_id"}]}`（平铺站点列表，#1333 sites 口径：area 概念已退役，`base_site_id` 标子观察位归属、主位为 null）；`taught` 口径与点位搜索一致（`pose_is_taught`：位姿存在且四元数范数 ≥0.5）；`label`：source_main→物块区主观察位、target_main→托盘区主观察位、task_card→任务卡观察位、`{area}_sub_{n}`→源区/托盘区补充位 n。数据源是 `agent/observation/sites.py::ObservationSiteStore`（v2 唯一真实实现；v1 `observation_stations.json` 启动自动升级）。
+- `POST /api/observation-sites/sub` 请求 `{site_id}`（`source_main`/`target_main`，否则 400）：自动命名 `{area}_sub_{n}` 建点位，返回 `{"ok", "name", "note"}`。`DELETE /api/observation-sites/sub/{name}`：移除子观察位配置及点位，不存在 404、主观察位不可删 400，成功 `{"ok": true}`。旧 `/api/observation-stations`（areas 两区口径）已随改接退役。
+- 前端 `api.js` 对应 `getObservationSites()`/`addSubSite(siteId)`/`removeSubSite(name)`/`clearWaypoint(name)`；`CalibrationView.vue` 在「拍照区」与「其他点位」之间渲染「任务二观察点」分组（按主观察位 `base_site_id` 归组、可展开/收起），主观察位仅状态展示，子观察位复用前往/示教保存/改名/删除；内设点位与拍照区只显示「清除示教」，子观察位名从「其他点位」组排除。拍照区无 per-zone 标定状态列（标定状态只在多高度标定页）；`/api/zones` 的 `needs_calibration` 保留，供颜色标定页筛选用。
 
 ## 构建 / 运行
 

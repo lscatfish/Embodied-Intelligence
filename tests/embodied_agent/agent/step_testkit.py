@@ -443,13 +443,14 @@ class FakeMultiview:
         self.calls: list[str] = []
 
     async def measure_block(self, color, *, size_mm, waypoint, stations, motion, instance_hint=None, exclude_near=()):
-        from robot_protocol.colors import to_zh
+        from robot_protocol.colors import to_en, to_zh
 
         self.calls.append(to_zh(color))
         xy = instance_hint if instance_hint is not None else (0.45, -0.15)
         executable = self._status == "valid"
+        # 实例 ID 按色派生（生产每实例唯一；固定 ID 会让多步任务的固连关系互相覆盖）
         return BlockMeasurement(
-            instance_id="MV-fake0001",
+            instance_id=f"MV-fake-{to_en(color)}0001",
             color=to_zh(color),
             size_mm=size_mm,
             top_contact_z_m=self._contact_z if executable else None,

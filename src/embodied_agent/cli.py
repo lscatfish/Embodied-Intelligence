@@ -189,6 +189,7 @@ def runtime_config_items() -> tuple[RuntimeConfigItem, ...]:
     ``prepare_runtime_config`` 只认契约不认领域。测试夹具复用本函数即锁定生产接线
     （register_camera_model_subscribers 同款先例），而非复刻一份。
     """
+    from embodied_agent.agent.observation import OBSERVATION_SITES_CONFIG_ITEM
     from embodied_agent.agent.tasks.observation_stations import OBSERVATION_STATIONS_CONFIG_ITEM
     from embodied_agent.calibration.placement.correction import PLACEMENT_CORRECTION_CONFIG_ITEM
     from embodied_agent.camera.store import CAMERA_MODEL_CONFIG_ITEM
@@ -196,9 +197,12 @@ def runtime_config_items() -> tuple[RuntimeConfigItem, ...]:
     from embodied_agent.robot.waypoint import WAYPOINTS_CONFIG_ITEM
     from embodied_agent.vision.opencv.color_profile import COLORS_CONFIG_ITEM
 
+    # observation_sites（v2）与 observation_stations（v1）双注册过渡窗口：
+    # v1 的消费链（StationProvider 注入系）随 W3b 退役旧实现时一并下线（#1333 grilling 1/7）
     return (
         WAYPOINTS_CONFIG_ITEM,
         OBSERVATION_STATIONS_CONFIG_ITEM,
+        OBSERVATION_SITES_CONFIG_ITEM,
         MOTION_ASSIGNMENTS_CONFIG_ITEM,
         COLORS_CONFIG_ITEM,
         CAMERA_MODEL_CONFIG_ITEM,
@@ -401,6 +405,7 @@ def serve() -> None:
     runtime_paths = prepare_runtime_config(items=runtime_config_items())
     config.waypoint_file = str(runtime_paths.waypoints)
     config.observation_stations_file = str(runtime_paths.observation_stations)
+    config.observation_sites_file = str(runtime_paths.observation_sites)
     gui = GuiServer(config)
 
     # 组合根注入进程默认日志 sink：未显式注入 logger 的模块也经 AgentLogger 记录

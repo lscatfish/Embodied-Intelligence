@@ -50,7 +50,7 @@
         </tbody>
       </table>
 
-      <!-- 任务二观测站位组（issue #550）：主观察位 + 补充观察点，展开/收起为页面级简单实现 -->
+      <!-- 任务二观察点组（issue #1333 sites 口径）：主观察位 + 补充观察位，展开/收起为页面级简单实现 -->
       <h4 class="group-title">{{ $t('calib.stationGroup') }}</h4>
       <div v-for="area in stationsView" :key="area.key" class="station-area">
         <div class="station-header">
@@ -177,8 +177,8 @@ export default {
       // 点位管理
       zones: [],
       waypoints: {},
-      // 任务二观测站位（issue #550）
-      stations: { areas: [] },
+      // 任务二观察点（issue #1333 sites 口径，平铺站点列表）
+      sites: { sites: [] },
       expandedAreas: {},
       placementStatus: null,
       editingNote: null,
@@ -193,21 +193,29 @@ export default {
   computed: {
     otherWaypoints() {
       const zoneKeys = new Set(this.zones.map((z) => z.key))
-      // 子点位已在「任务二观测站位」分组展示，本组排除，避免重复
-      const subNames = new Set((this.stations.areas || []).flatMap((a) => a.sub_stations.map((s) => s.name)))
+      // 子观察位已在「任务二观察点」分组展示，本组排除，避免重复
+      const subNames = new Set((this.sites.sites || []).filter((s) => s.base_site_id).map((s) => s.waypoint))
       return Object.entries(this.waypoints)
         .filter(([name]) => !zoneKeys.has(name) && !subNames.has(name))
         .map(([name, wp]) => ({ name, ...wp }))
     },
     stationsView() {
-      // 站位分组视图：子点位坐标从 waypoints 数据带出（stations 接口只给 taught/note/pinned）
-      return (this.stations.areas || []).map((area) => ({
-        ...area,
-        subs: area.sub_stations.map((s) => {
-          const wp = this.waypoints[s.name] || {}
-          return { ...s, x: wp.x, y: wp.y, z: wp.z }
-        }),
-      }))
+      // 观察点分组视图：平铺站点按 base_site_id 归组到主观察位（source_main/target_main）；
+      // 子位坐标从 waypoints 数据带出（sites 接口只给 taught/note/pinned）
+      const all = this.sites.sites || []
+      return all
+        .filter((site) => !site.base_site_id && site.site_id.endsWith('_main'))
+        .map((main) => ({
+          key: main.site_id,
+          label: main.label,
+          main,
+          subs: all
+            .filter((site) => site.base_site_id === main.site_id)
+            .map((s) => {
+              const wp = this.waypoints[s.waypoint] || {}
+              return { ...s, name: s.waypoint, x: wp.x, y: wp.y, z: wp.z }
+            }),
+        }))
     },
     effectivePlacementSamples() {
       return (this.placementStatus?.samples || []).filter((sample) => sample.effective).length
@@ -215,7 +223,7 @@ export default {
   },
   async mounted() {
     await Promise.all([
-      this.loadZones(), this.loadWaypoints(), this.loadStations(), this.loadPlacementStatus(),
+      this.loadZones(), this.loadWaypoints(), this.loadSites(), this.loadPlacementStatus(),
     ])
   },
   methods: {
@@ -245,8 +253,8 @@ export default {
     async loadWaypoints() {
       this.waypoints = await api.getWaypoints()
     },
-    async loadStations() {
-      try { this.stations = await api.getObservationStations() } catch { this.stations = { areas: [] } }
+    async loadSites() {
+      try { this.sites = await api.getObservationSites() } catch { this.sites = { sites: [] } }
     },
     isAreaExpanded(key) {
       return this.expandedAreas[key] !== false
@@ -254,19 +262,19 @@ export default {
     toggleArea(key) {
       this.expandedAreas[key] = !this.isAreaExpanded(key)
     },
-    async onAddSub(area) {
+    async onAddSub(siteId) {
       await this.run(async () => {
-        await api.addSubStation(area)
+        await api.addSubSite(siteId)
         await this.loadWaypoints()
-        await this.loadStations()
+        await this.loadSites()
       })
     },
     async onRemoveSub(name) {
       if (!window.confirm(this.$t('calib.confirmDelete', { name }))) return
       await this.run(async () => {
-        await api.removeSubStation(name)
+        await api.removeSubSite(name)
         await this.loadWaypoints()
-        await this.loadStations()
+        await this.loadSites()
       })
     },
     async onClearWp(name) {
@@ -275,7 +283,7 @@ export default {
         await api.clearWaypoint(name)
         await this.loadWaypoints()
         await this.loadZones()
-        await this.loadStations()
+        await this.loadSites()
       })
     },
     async loadPlacementStatus() {
@@ -296,7 +304,7 @@ export default {
         await this.loadZones()
         await this.loadWaypoints()
         // 主观察位 taught 随点位落盘翻转（issue #1087）：保存后刷新观测站位，避免分组头部展示陈旧
-        await this.loadStations()
+        await this.loadSites()
       })
     },
     async onGotoWp(name) {
@@ -305,7 +313,7 @@ export default {
         try { await api.gotoWaypoint(name) }
         catch (e) { throw new Error(motionBusyMessage(e) || String(e.message || e)) }
       })
-      await this.loadStations()
+      await this.loadSites()
     },
     async onTogglePin(name, pinned) {
       await this.run(async () => {
@@ -319,7 +327,7 @@ export default {
         await api.captureWaypoint(name, '')
         await this.loadWaypoints()
         await this.loadZones()
-        await this.loadStations()
+        await this.loadSites()
       })
     },
     startEditNote(name, current) {
@@ -332,7 +340,7 @@ export default {
         this.editingNote = null
         await this.loadWaypoints()
         await this.loadZones()
-        await this.loadStations()
+        await this.loadSites()
       })
     },
     async onCreateWp() {

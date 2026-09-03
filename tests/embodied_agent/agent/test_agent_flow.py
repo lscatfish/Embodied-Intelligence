@@ -34,7 +34,7 @@ from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.speech.client.announcer import Announcer
 from embodied_agent.vision.capture import VmFrameSource
-from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
+from embodied_agent.vision.models import DetectResult, TrayObject, VisionObject
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm.adapter import VmDetectAdapter
 from robot_protocol.colors import ZH_TO_EN, to_en, to_zh
@@ -47,15 +47,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 from speech_testkit import FakeSpeechClient  # noqa: E402
 from step_testkit import FakeCompensation, FakeMultiview, MockAI, drive_orchestrator  # noqa: E402
-from testkit_data import (  # noqa: E402
+from testkit_data import (  # noqa: E402  # noqa: E402
     HOME,
     SCENE_OBS,
     SOURCE_POSE,
     TARGET_POSE,
     TASK_CARD_OBS,
+    TRAY_PRIORS,
     WAYPOINT_SOURCE_OBS,
     WAYPOINT_TARGET_OBS,
+    block_instance_snapshot,
+    tray_baseline_snapshot,
 )
+
+from robot_protocol.workspace_keys import constellation_key  # noqa: E402
 
 # ─── Mock VM（供 VisionService） ───
 
@@ -405,6 +410,15 @@ class TestAssemblyTask:
         assert robot.commands.count("GRIP") == 6
         assert robot.commands.count("RELEASE") == 6
 
+        # 实例色登记与托盘基线（issue #1333 过渡窗口：生产由 explorer 发布，测试侧
+        # 按六步配对补装配——placement_of 中文配对与排除集坐标都从固连关系 + 基线派生）
+        ctx.workspace.publish_exploration(
+            block_instance_snapshot({f"MV-fake-{en}0001": en for en in ZH_TO_EN.values()})
+        )
+        ctx.workspace.record_tray_baseline(
+            tray_baseline_snapshot({constellation_key("tray", color): xy for color, xy in TRAY_PRIORS.items()})
+        )
+
         # 已放置状态：6 条记录，方块色→托盘色
         assert ctx.workspace.placement_of("红") == "黄"
         assert ctx.workspace.placement_of("绿") == "红"
@@ -450,10 +464,11 @@ class TestDisambiguation:
         pose = RobotPose(x=0.3, y=-0.2, z=0.15)
 
         placed_tray = TrayObject(x=0.31, y=-0.17, color="yellow", capture_pose=pose)
-        block = BlockObject(x=0.34, y=-0.185, color="red", capture_pose=pose)
-        ctx.workspace.record_placement(
-            block.color, placed_tray.color, ctx.vision.base_position(placed_tray), confirmed=True
-        )
+        # 已放置排除集（issue #1333 固连派生）：基线槽坐标 = 放置时观测位置
+        slot_key = constellation_key("tray", placed_tray.color)
+        ctx.workspace.record_tray_baseline(tray_baseline_snapshot({slot_key: ctx.vision.base_position(placed_tray)}))
+        ctx.workspace.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
+        ctx.workspace.record_block_on_slot(instance_id="B_RED_1", slot_id=slot_key, reason="placement_action")
 
         class TwoRedVm(MockVm):
             async def detect_objects(self, color):
@@ -602,7 +617,7 @@ class TestOrchestrator:
         orch.state = AgentState.ALL_DONE
         orch.mark_task_done("task1")
         orch.mark_task_done("task2")
-        ctx.workspace.record_placement("red", "yellow", (0.0, 0.0), confirmed=True)
+        ctx.workspace.record_block_on_slot(instance_id="MV-fake-RED0001", slot_id="T_YELLOW", reason="placement_action")
 
         async with drive_orchestrator(orch):
             await ctx.speech.emit_wakeup()
@@ -651,7 +666,7 @@ class TestOrchestrator:
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         orch.mark_task_done("task1")
-        ctx.workspace.record_placement("红", "黄", (0.0, 0.0), confirmed=True)
+        ctx.workspace.record_block_on_slot(instance_id="MV-fake-RED0001", slot_id="T_YELLOW", reason="placement_action")
         async with drive_orchestrator(orch):
             await ctx.speech.emit_wakeup()
             await ctx.speech.emit_asr("开始装配")

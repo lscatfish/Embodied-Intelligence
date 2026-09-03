@@ -28,7 +28,13 @@ from robot_protocol.pose import RobotPose
 # 复用 step_testkit 的共享 FakeCompensation（tests/agent 目录入 sys.path）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from step_testkit import FakeCompensation  # noqa: E402
-from testkit_data import TRAY_PRIORS, WAYPOINT_SOURCE_OBS, WAYPOINT_TARGET_OBS  # noqa: E402
+from testkit_data import (  # noqa: E402
+    TRAY_PRIORS,
+    WAYPOINT_SOURCE_OBS,
+    WAYPOINT_TARGET_OBS,
+    block_instance_snapshot,
+    tray_baseline_snapshot,
+)
 
 
 @pytest.fixture
@@ -105,8 +111,10 @@ class TestDisambiguateAllExcludedReturnsNone:
         # 方块绝对坐标 = (0.2, 0.1)
         obj = _vm_obj(200.0, 100.0)
         mock_vm.detect_objects = AsyncMock(return_value=DetectResult(command="RED", objects=[obj]))
-        # 已放置位置恰好在 (0.2, 0.1)（阈值 0.02m 内）
-        world.record_placement("红", "黄", (0.2, 0.1), confirmed=True)
+        # 已放置位置恰好在 (0.2, 0.1)（阈值 0.02m 内）：基线槽坐标 + CONFIRMED 固连
+        world.record_tray_baseline(tray_baseline_snapshot({"T_YELLOW": (0.2, 0.1)}))
+        world.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
+        world.record_block_on_slot(instance_id="B_RED_1", slot_id="T_YELLOW", reason="placement_action")
 
         result = await vision_service.find_block_detailed(
             "红",
@@ -232,12 +240,15 @@ class TestWorkspaceResetClearsAll:
     """reset_game() 后 placed/placed_positions/mapped 全部清空。"""
 
     def test_workspace_reset_clears_all(self, world):
-        world.record_placement("红", "黄", (0.3, 0.2), confirmed=True)
+        world.record_tray_baseline(tray_baseline_snapshot({"T_YELLOW": (0.3, 0.2)}))
+        world.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
+        world.record_block_on_slot(instance_id="B_RED_1", slot_id="T_YELLOW", reason="placement_action")
         world.record_mapping(WorkspaceObject.block("红"), (0.1, 0.05), frame_angle_deg=5.0)
 
         assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if world.is_tray_occupied(c)} == {"黄"}
         assert len(world.placed_exclusions()) == 1
-        assert world.mapped_count() == 1
+        # 基线槽位（T_YELLOW）+ 块建图（B_RED）：基线即建图先验（issue #1333）
+        assert world.mapped_count() == 2
         assert world.prior_frame_angle(WorkspaceObject.block("红")) == pytest.approx(5.0)
 
         world.reset_game()
