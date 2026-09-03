@@ -35,6 +35,7 @@ from embodied_agent.agent.observation.models import (
     SemanticRegionBinding,
 )
 from embodied_agent.agent.observation.sites import (
+    AREA_CANDIDATE_ROLES,
     MAIN_SITE_IDS,
     OBSERVATION_SITES_CONFIG_ITEM,
     OBSERVATION_SITES_SCHEMA_VERSION,
@@ -43,6 +44,7 @@ from embodied_agent.agent.observation.sites import (
 )
 
 __all__ = [
+    "AREA_CANDIDATE_ROLES",
     "BlockOnSlotRelation",
     "ExplorationFailure",
     "ExplorationSnapshot",

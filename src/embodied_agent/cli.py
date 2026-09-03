@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import click
 
+from embodied_agent.agent.observation.sites import AREA_CANDIDATE_ROLES
 from embodied_agent.health import SERVICE_LABELS
 from robot_protocol.waypoint_names import SCENE_OBS, TASK_CARD_OBS
 
@@ -36,20 +37,19 @@ class _SitesStationProvider:
 
     v1 ``observation_stations`` 整体退役后，放置校正/补偿会话的 ``stations``
     注入系改由本适配消费 v2 观察点配置（gui.sites）：``stations(area)`` 按区角色
-    （source→block_area、target→tray_area）返回轻量站位记录，``calibration_owner``
+    （source→block_area、target→tray_area，映射单点 = ``AREA_CANDIDATE_ROLES``）
+    返回轻量站位记录，``calibration_owner``
     = 该区主 site（site_id == f"{area}_main"）的 waypoint 名（子点经观察位 XY
     补偿复用主位标定层，与旧 v1 owner 语义一致），主位自身 owner = 自己 waypoint。
     会话侧鸭子型只消费 ``stations(area)``/``.waypoint``/``.calibration_owner``，
     一行不改。
     """
 
-    _AREA_ROLES = {"source": "block_area", "target": "tray_area"}
-
     def __init__(self, sites: ObservationSiteStore) -> None:
         self._sites = sites
 
     def stations(self, area: str) -> list[_CalibrationStation]:
-        role = self._AREA_ROLES[area]
+        role = AREA_CANDIDATE_ROLES[area]
         # 主 site 取全量表（schema 保证存在且不可删），不受 enabled 过滤影响：
         # 即使主位被临时禁用，子点的标定属主仍然解析到它
         all_sites = self._sites.sites()

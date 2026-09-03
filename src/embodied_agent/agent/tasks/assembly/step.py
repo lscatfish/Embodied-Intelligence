@@ -35,7 +35,7 @@ from embodied_agent.agent.observation.assessment import (
     candidates_by_color,
     classify_scene_candidates,
 )
-from embodied_agent.agent.observation.sites import ObservationSiteStore
+from embodied_agent.agent.observation.sites import AREA_CANDIDATE_ROLES, ObservationSiteStore
 from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.models import BlockMeasurement, ObservationSnapshot, TrayObject, TraySlotObservation
@@ -61,9 +61,6 @@ OBS_SKIP_TOLERANCE_M = 0.02
 # 复检「滑出」判定距离（米）：块色候选距预测槽位超过它判滑出（槽外），否则判
 # 偏离（槽内/近槽错误位置）。未校准，口径 = 槽外/滑出判定距离，#1351 实测后调
 _SLIDEOUT_M = 0.15
-
-# 区 → 观察点角色映射（observation/sites 候选角色词汇表）
-_AREA_ROLES: dict[str, str] = {"source": "block_area", "target": "tray_area"}
 
 
 class PlacementConfirmation(Enum):
@@ -394,7 +391,7 @@ class AssemblyStepExecutor:
 
     def _station_names(self, area: Literal["source", "target"]) -> list[str]:
         """本区候选观察位序列（主观察位 + 同角色其余观察点，issue #1332 多目换位）。"""
-        sites = self._sites.sites_for(_AREA_ROLES[area])
+        sites = self._sites.sites_for(AREA_CANDIDATE_ROLES[area])
         if not sites:
             raise RuntimeError(f"{area} 区无可用观察点（生产配置三主位恒存在，显式错误不兜底）")
         names = [sites[0].waypoint]
@@ -403,7 +400,7 @@ class AssemblyStepExecutor:
 
     def _main_site(self, area: Literal["source", "target"]):
         """本区主观察点（sites_for 首个；无可用观察点显式报错）。"""
-        sites = self._sites.sites_for(_AREA_ROLES[area])
+        sites = self._sites.sites_for(AREA_CANDIDATE_ROLES[area])
         if not sites:
             raise RuntimeError(f"{area} 区无可用观察点（生产配置三主位恒存在，显式错误不兜底）")
         return sites[0]

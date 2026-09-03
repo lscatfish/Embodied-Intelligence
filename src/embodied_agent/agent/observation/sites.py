@@ -37,6 +37,9 @@ OBSERVATION_SITES_SCHEMA_VERSION = 2
 # 候选角色全集（先验词汇表，不是语义真值）
 VALID_CANDIDATE_ROLES = frozenset({"block_area", "tray_area", "task_card_1", "task_card_2"})
 
+# 区名 → 观察角色先验（组合根校正/补偿适配与装配步共用，全仓库唯一实现）
+AREA_CANDIDATE_ROLES: dict[str, str] = {"source": "block_area", "target": "tray_area"}
+
 # 主观察位 site_id 常量（默认文档与 v1→v2 迁移映射的单一事实来源）
 SOURCE_MAIN_SITE_ID = "source_main"
 TARGET_MAIN_SITE_ID = "target_main"
@@ -386,6 +389,7 @@ OBSERVATION_SITES_CONFIG_ITEM = RuntimeConfigItem(
 
 
 __all__ = [
+    "AREA_CANDIDATE_ROLES",
     "MAIN_SITE_IDS",
     "OBSERVATION_SITES_CONFIG_ITEM",
     "OBSERVATION_SITES_SCHEMA_VERSION",
