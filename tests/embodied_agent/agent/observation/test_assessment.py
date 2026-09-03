@@ -383,6 +383,8 @@ class TestClassifyScene:
         assert result.block_candidates == ()
         unexplained = {amb.reason.split()[0] for amb in result.ambiguities}
         assert unexplained == {"GREEN", "BLUE", "PURPLE"}
+
+    def test_board_moved_while_block_independent(self):
         """板块同时移动（#1331 §七）：板整体平移 8mm（仍落槽匹配容差内）→ 板先
         拟合恢复 M；远处独立方块候选照常进入块候选。finalize 后产出 board_moved
         板事件（先于块事件）。"""
