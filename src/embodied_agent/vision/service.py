@@ -428,7 +428,6 @@ class VisionService:
             capture_pose=capture_pose,
             color_candidates=(),
             tray_slots=(),
-            blocks=(),
             task_card_precheck=None,
             evidence_ids=(),
         )
@@ -450,9 +449,9 @@ class VisionService:
           基线，归类层按独立方块解释）。块点为纯像素域：仅产出颜色候选，不
           做任何世界解算（槽/块世界解算归 agent 域 assessment 与多目测量，
           无需台面存档平面）。
-        - ``blocks`` 恒为空 tuple：槽/块实体分类归 agent 域 assessment，本快照
-          只是检测容器——分类结果由探索层经 dataclasses.replace 填充。
         - ``task_card_precheck`` 恒为 None：任务卡链路另行填充。
+        - 快照只携带原始证据（颜色候选带 candidate_id），不产出槽/块实体——
+          槽/块实体分类归 agent 域 assessment（issue #1331 W1，快照不再做实体容器）。
         """
         backend = self._opencv_backend
         if backend is None:
@@ -471,6 +470,12 @@ class VisionService:
         colors = list(BLOCK_PROFILE_COLORS)
         detections_by_color = await asyncio.to_thread(backend.detection.detect_multi, image, colors, snapshot.waypoint)
         candidates = [det for color in colors for det in detections_by_color[color][0]]
+        # 原始候选可追溯 ID 单点生成（issue #1331 W1）：session_id/snapshot_revision/index，
+        # 供 agent 域候选关联与评估经 candidate_id 回链原始像素证据——禁止消费方各自拼 ID
+        candidates = [
+            replace(det, candidate_id=f"{snapshot.session_id}:{snapshot.snapshot_revision}:{index}")
+            for index, det in enumerate(candidates)
+        ]
 
         tray_slots: tuple[TraySlotObservation, ...] = ()
         if is_tray_site:

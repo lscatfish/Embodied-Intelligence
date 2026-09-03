@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""探索状态域值对象（issue #1333）。
+"""探索状态域与物块实体身份值对象（issue #1333 / #1331 W1）。
 
-区别于 ``vision/models.py`` 的观察数据契约（视觉产出/消费的原始观测），本模块是
-agent 编排层的探索状态域：区域绑定、方块-槽位固连关系与不可变探索快照。依赖
-单向 agent → vision（import vision 契约，vision 不反向依赖本模块）。
+本模块是 agent 编排层的观察/探索状态域：区域绑定、方块-槽位固连关系、物块
+实体身份值对象（BlockObservation 等，issue #1331 从 vision/models.py 迁入——
+实体身份是 Agent 会话概念，不是视觉原始输出）、关联结果与事件。依赖单向
+agent → vision（import vision 契约，vision 不反向依赖本模块）。
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from enum import StrEnum
 from typing import Literal
 
 from embodied_agent.calibration.board.pose import BoardTransform
-from embodied_agent.vision.models import BlockObservation, ObservationSnapshot, TraySlotObservation
+from embodied_agent.vision.models import ObservationSnapshot, TraySlotObservation
 from robot_protocol.colors import ZH_TO_EN
 
 # 青/粉/棕只进物块候选（#1333 九色分工：三色 28mm 块不对应任何托盘槽）
@@ -45,6 +46,134 @@ class BlockOnSlotRelation:
     established_by: str  # 建立来源，如 "placement_action"
     established_at: str  # UTC ISO 时间戳
     evidence_ids: tuple[str, ...]
+
+
+class TrackState(StrEnum):
+    """物块实例轨迹状态（issue #1331 W1）。
+
+    active=当前帧已确认关联；occluded=暂时不可见但轨迹保留（不撤销固连）；
+    ended=轨迹结束（会话重置/局部实例失效由探索层产生）。
+    """
+
+    ACTIVE = "active"
+    OCCLUDED = "occluded"
+    ENDED = "ended"
+
+
+@dataclass(frozen=True)
+class BlockCandidateObservation:
+    """当前帧物块候选（分类层的物理解释输出，issue #1331 W1）。
+
+    中心/角度/质量均可缺省（像素域候选未解算世界坐标时 center 为 None）；
+    region_roles 保留同一物理方块在一帧中的多重语义角色，不复制实例。
+    """
+
+    candidate_id: str
+    color: str
+    size_mm: float
+    center_xy_m: tuple[float, float] | None
+    position_sigma_m: float | None
+    angle_deg: float | None
+    detection_quality: float | None
+    region_roles: tuple[str, ...]
+    evidence_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class BlockObservation:
+    """方块观测（实体身份语义，issue #1331 从 vision/models.py 迁入）。
+
+    同一物理方块在一帧只生成一个 BlockObservation；颜色不能单独充当实例身份。
+    candidate_id 回链本帧原始颜色候选证据（空串 = 尚未回链，待评估器填充）；
+    position_sigma_m 是中心的位置不确定度（米，未知为 None）。
+    注：新增可缺省字段排在末尾（dataclass 缺省字段必须居后），字段集与规格
+    §1 完全一致。
+    """
+
+    instance_id: str
+    color: str
+    size_mm: float
+    center_xy_m: tuple[float, float] | None
+    top_contact_z_m: float | None
+    angle_deg: float | None
+    region_roles: tuple[str, ...]
+    evidence_ids: tuple[str, ...]
+    candidate_id: str = ""
+    position_sigma_m: float | None = None
+
+
+@dataclass(frozen=True)
+class BlockTrack:
+    """会话内实例轨迹（探索层持有，issue #1331 W1）。
+
+    last_center_xy_m：自由方块为世界系坐标；固连方块（relation_slot_id 非空）
+    为板归一化坐标 p_board = R(θ).T @ (p_world − t)（板动块不动时不变，供关联
+    在板基准系比较）。state=occluded 时保留轨迹待重现。
+    """
+
+    instance_id: str
+    color: str
+    size_mm: float
+    state: TrackState
+    last_center_xy_m: tuple[float, float] | None
+    position_sigma_m: float | None
+    last_angle_deg: float | None
+    last_seen_revision: int
+    relation_slot_id: str | None
+    evidence_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ObservationAmbiguity:
+    """结构化歧义证据（issue #1331 §四）：已检测到候选但无法唯一解释。"""
+
+    candidate_ids: tuple[str, ...]
+    possible_instance_ids: tuple[str, ...]
+    possible_slot_ids: tuple[str, ...]
+    reason: str
+    evidence_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ObservationTransition:
+    """观察状态事件（不可变；一个快照可含多个事件共同存在）。
+
+    kind 词表覆盖：block 移动/遮挡/重现/新实例/歧义、板移动/板不一致与
+    采集失败；scope 区分事件作用域。board_transform 只由板事件携带。
+    """
+
+    kind: Literal[
+        "new",
+        "stable",
+        "moved",
+        "occluded",
+        "reappeared",
+        "ambiguous",
+        "board_moved",
+        "board_inconsistent",
+        "capture_failed",
+    ]
+    scope: Literal["block", "tray", "scene", "capture"]
+    instance_id: str | None
+    previous_xy_m: tuple[float, float] | None
+    current_xy_m: tuple[float, float] | None
+    board_transform: BoardTransform | None
+    evidence_ids: tuple[str, ...]
+    reason: str
+
+
+@dataclass(frozen=True)
+class BlockAssociationResult:
+    """一帧全局一对一关联的完整结果（issue #1331 §3）。
+
+    确认观测/未决歧义/事件/下一版轨迹四件同时返回；调用方不得再逐候选
+    贪心改写结果。
+    """
+
+    observations: tuple[BlockObservation, ...]
+    ambiguities: tuple[ObservationAmbiguity, ...]
+    transitions: tuple[ObservationTransition, ...]
+    tracks: tuple[BlockTrack, ...]
 
 
 class RegionStatus(StrEnum):
@@ -93,6 +222,9 @@ class SceneClassification:
     status: Literal["ok", "unresolved", "inconsistent"]
     reason: str
     board_transform: BoardTransform | None = None
+    # 结构化歧义与状态事件（issue #1331 W1）：歧义/事件多项可共存，不丢弃候选
+    ambiguities: tuple[ObservationAmbiguity, ...] = ()
+    transitions: tuple[ObservationTransition, ...] = ()
 
 
 # binding_for 的状态秩：confirmed > candidate > unresolved/inconsistent > unknown
@@ -116,6 +248,30 @@ class ExplorationSnapshot:
     entities: tuple[TraySlotObservation | BlockObservation, ...]
     relations: tuple[BlockOnSlotRelation, ...]
     failures: tuple[ExplorationFailure, ...]
+    # 会话实例轨迹与观察事件（issue #1331 W1；探索层持有并随快照发布）
+    tracks: tuple[BlockTrack, ...] = ()
+    transitions: tuple[ObservationTransition, ...] = ()
+
+    def block_for(self, instance_id: str) -> BlockObservation | None:
+        """按实例 ID 查块观测；无返回 None。"""
+        for entity in self.entities:
+            if isinstance(entity, BlockObservation) and entity.instance_id == instance_id:
+                return entity
+        return None
+
+    def active_blocks(self, *, color: str | None = None) -> tuple[BlockObservation, ...]:
+        """本快照的块观测（可按色过滤）；无实体返回空元组。"""
+        blocks = tuple(entity for entity in self.entities if isinstance(entity, BlockObservation))
+        if color is None:
+            return blocks
+        return tuple(block for block in blocks if block.color == color)
+
+    def track_for(self, instance_id: str) -> BlockTrack | None:
+        """按实例 ID 查轨迹；无返回 None。"""
+        for track in self.tracks:
+            if track.instance_id == instance_id:
+                return track
+        return None
 
     def binding_for(self, role: str) -> SemanticRegionBinding | None:
         """role 的最高状态绑定；无该 role 返回 None。

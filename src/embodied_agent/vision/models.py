@@ -6,8 +6,10 @@
 是逐实例高度测量结果（顶面接触 Z 为主真值，物理块高仅在台面基准可靠时派生）。
 
 观察数据契约（issue #1333）：ColorCandidate/ObservationSite/TaskCardPrecheck/
-TraySlotObservation/BlockObservation 为分类输出值对象，ObservationSnapshot 是
+TraySlotObservation 为分类输出值对象，ObservationSnapshot 是
 一次采图的不可变快照（后续检测消费同一原图与拍摄位姿）。
+物块实体身份 BlockObservation 已迁至 ``agent/observation/models.py``
+（issue #1331：实体身份是 Agent 会话概念，不是视觉原始输出）。
 VM 颜色检测（DetectResult/相机系 mm 报文）已随 #1333 退役删除。
 """
 
@@ -176,7 +178,12 @@ class BlockMeasurement:
 
 @dataclass(frozen=True)
 class ColorCandidate:
-    """OpenCV 颜色检测统一候选（观察数据契约，issue #1333）；不决定 block/tray_slot 归属。"""
+    """OpenCV 颜色检测统一候选（观察数据契约，issue #1333）；不决定 block/tray_slot 归属。
+
+    candidate_id：可追溯候选 ID（issue #1331 W1），由 VisionService.
+    detect_observation 以 session_id/snapshot_revision/index 单点生成；
+    其他链路产出的候选为 None（未绑定观察快照，无跨帧身份语义）。
+    """
 
     color: str  # 英文色名大写（RED/ORANGE/...）
     center_px: tuple[float, float]  # 像素中心
@@ -184,6 +191,7 @@ class ColorCandidate:
     area_px: float  # 掩码像素面积
     angle_deg: float | None  # 检测方向角（度，可缺省）
     quality: float | None  # 检测质量 [0,1]（正方形门裕度派生，见 detector._square_quality；面积规格一致性归分类层）
+    candidate_id: str | None = None  # 观察快照内可追溯候选 ID（单点生成，见上）
 
 
 @dataclass(frozen=True)
@@ -225,22 +233,13 @@ class TraySlotObservation:
 
 
 @dataclass(frozen=True)
-class BlockObservation:
-    """方块观测（分类输出，观察数据契约，issue #1333）；顶面规格只是尺寸不是高度。"""
-
-    instance_id: str
-    color: str
-    size_mm: float  # 30/28，来自 robot_protocol.block_specs
-    center_xy_m: tuple[float, float] | None
-    top_contact_z_m: float | None
-    angle_deg: float | None
-    region_roles: tuple[str, ...]
-    evidence_ids: tuple[str, ...]
-
-
-@dataclass(frozen=True)
 class ObservationSnapshot:
-    """一次采图的不可变快照（观察数据契约，issue #1333）；后续检测消费同一原图与拍摄位姿。"""
+    """一次采图的不可变快照（观察数据契约，issue #1333）；后续检测消费同一原图与拍摄位姿。
+
+    只保留原始采图证据（原图/位姿/颜色候选/槽线世界候选/任务卡预检），不携带
+    跨帧实体身份——槽/块实体分类归 agent 域 assessment，快照不做实体容器
+    （issue #1331：ObservationSnapshot.blocks 已删除）。
+    """
 
     session_id: str
     snapshot_revision: int
@@ -252,6 +251,5 @@ class ObservationSnapshot:
     capture_pose: RobotPose
     color_candidates: tuple[ColorCandidate, ...]
     tray_slots: tuple[TraySlotObservation, ...]
-    blocks: tuple[BlockObservation, ...]
     task_card_precheck: TaskCardPrecheck | None
     evidence_ids: tuple[str, ...]
