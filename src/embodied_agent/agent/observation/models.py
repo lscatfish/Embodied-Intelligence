@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Literal
 
+from embodied_agent.calibration.board.pose import BoardTransform
 from embodied_agent.vision.models import BlockObservation, ObservationSnapshot, TraySlotObservation
 
 
@@ -68,6 +70,23 @@ class ExplorationFailure:
     role: str
     site_id: str
     reason: str
+
+
+@dataclass(frozen=True)
+class SceneClassification:
+    """一次场景归类的结果（issue #1333 方案 §7；生产者 = assessment.classify_scene_candidates）。
+
+    slots 是分类+传播补全后的槽观测集（direct/block_marker/propagated 全来源），
+    blocks 是独立方块 + 槽上方块标记观测；status 是本帧解释的一致性结论，
+    非 ok 时 reason 给出人类可读原因。board_transform 是本帧锚点拟合出的整板
+    刚体变换（锚点不足或拟合失败为 None；来源/RMS 证据即 BoardTransform 字段）。
+    """
+
+    slots: tuple[TraySlotObservation, ...]
+    blocks: tuple[BlockObservation, ...]
+    status: Literal["ok", "unresolved", "inconsistent"]
+    reason: str
+    board_transform: BoardTransform | None = None
 
 
 # binding_for 的状态秩：confirmed > candidate > unresolved/inconsistent > unknown
