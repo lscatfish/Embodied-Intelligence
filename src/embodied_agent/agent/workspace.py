@@ -106,12 +106,14 @@ class BoardAlignResult(str, Enum):
 
 
 class BoardFollowTrigger(StrEnum):
-    """局中跟随触发信号词(三信号 + 搜索恢复)。字面量即日志文本,逐位不动。"""
+    """局中跟随触发信号词（三信号）。字面量即日志文本,逐位不动。
+
+    （视觉搜索恢复信号 SEARCH_RECOVERY 已随 #1333 W3b-B2 视觉搜索退役删除。）
+    """
 
     AMBIGUITY = "ambiguity"
     POSITION_DEVIATION = "position_deviation"
     FRAME_ANGLE_JUMP = "frame_angle_jump"
-    SEARCH_RECOVERY = "search_recovery"
 
 
 class BoardAbortReason(StrEnum):
