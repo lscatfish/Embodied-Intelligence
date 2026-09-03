@@ -133,6 +133,11 @@ class OpenCVDetectBackend:
         return self._detection.color_profiles
 
     @property
+    def detection(self) -> DetectionService:
+        """色块检测服务（共享单例；观察采图入口对已有图像做一次 imread 多色检测）。"""
+        return self._detection
+
+    @property
     def has_model(self) -> bool:
         """是否已加载全局相机模型（启动日志用）。"""
         return self._stored is not None
