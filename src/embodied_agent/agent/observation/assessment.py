@@ -39,7 +39,7 @@ unresolved / inconsistent 判据（#1333 状态语义共识）：
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -545,6 +545,21 @@ def _associate_instance(
     return f"{snapshot.site_id}:{color}", ("未关联",)
 
 
+def candidates_by_color(
+    candidates: Iterable[ColorCandidate],
+) -> dict[str, tuple[ColorCandidate, ...]]:
+    """像素候选按英文色名分组（保持插入序）——``classify_scene_candidates``
+    的 ``color_candidates`` 入参组装器（探索编排消费）。
+
+    W3b-A 按 #1333 技术规范先行补入；并行批次 W3b-B1 如重复落同名实现，
+    合并时保留任一份即可（同签名纯函数，无行为差异）。
+    """
+    grouped: dict[str, list[ColorCandidate]] = {}
+    for candidate in candidates:
+        grouped.setdefault(candidate.color, []).append(candidate)
+    return {color: tuple(group) for color, group in grouped.items()}
+
+
 __all__ = [
     "BLOCK_ONLY_COLORS",
     "MIN_FIT_ANCHORS",
@@ -558,5 +573,6 @@ __all__ = [
     "assess_task_card",
     "assess_tray_area",
     "board_transform_from_anchors",
+    "candidates_by_color",
     "classify_scene_candidates",
 ]
