@@ -21,7 +21,7 @@ from embodied_agent.robot.service import RobotService
 from embodied_agent.vision.service import VisionService
 
 if TYPE_CHECKING:
-    from embodied_agent.agent.tasks.observation_stations import ObservationStationStore
+    from embodied_agent.agent.observation.sites import ObservationSiteStore
     from embodied_agent.vision.multiview import MultiViewHeightMeasurement
 
 
@@ -74,8 +74,9 @@ class AgentContext:
     ai: AIClient
     workspace: AssemblyWorkspace
     evidence: EvidenceStore
-    # 任务二观测站位配置（issue #550）：registry 任务工厂经本字段装配 VisualSearcher 的站位
-    stations: ObservationStationStore
+    # 观察点配置 v2（issue #1333 grilling 1/7）：观察域（explorer/单步链路）
+    # 与任务工厂经本字段装配 ObservationExplorer / AssemblyStepExecutor 的观察点
+    sites: ObservationSiteStore
     # 逐实例多目高度测量（issue #1332）：块测量唯一来源，组合根装配生产实现
     multiview: MultiViewHeightMeasurement
     gui: GuiProtocol | None = None

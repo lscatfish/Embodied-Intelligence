@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """任务二观测站位配置（issue #550）：站位清单产品化为 runtime_config 配置数据。
 
+**v1 旧链路过渡保留（#1333 W3b-B2）**：任务二链路（executor/explorer）已切
+observation/sites.py（schema v2 唯一真实实现）；本 v1 模块仅剩 gui.server
+`self.stations` 实例与补偿/放置校正会话的 StationProvider 注入系消费，随
+gui.server 实例一起在 B3 扫尾批次退役（届时本文件与 v1 配置注册一并删除）。
+
 站位集合从代码常量（旧 DEFAULT_MAPPING_STATIONS）迁移为运行时配置
 observation_stations.json——2 个固定主观察位（source/target 两区）各挂 0~N 个子
 观察点（子点位 = waypoints.json 里的点位名），兑现 ADR 0014「现场加站位不动代码」。
@@ -15,26 +20,38 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-from embodied_agent.agent.tasks.assembly.prior import (
-    DEFAULT_TRAY_MAPPING_STATION,
-    MappingStation,
-)
 from embodied_agent.robot.waypoint import DEFAULT_WAYPOINTS
 from embodied_agent.runtime_config import RuntimeConfigError, RuntimeConfigItem
-from robot_protocol.waypoint_names import SOURCE_AREA_OBS
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 Area = Literal["source", "target"]
 
 OBSERVATION_STATIONS_SCHEMA_VERSION = 1
 
+
+@dataclass(frozen=True)
+class MappingStation:
+    """观测站位:示教点位 + 标定属主观察位 + 检测类别。
+
+    标定层与颜色标定档案都挂在标定属主下;站位只是不同站位,经观察位 XY 补偿
+    复用属主标定层(同 Z 同姿态纯平移,ΔZ≤5mm / 旋转≤1° 守卫)。
+    （原定义在 assembly/prior.py，#1333 W3b-B2 prior 退役后随本 v1 过渡模块保留）
+    """
+
+    waypoint: str
+    calibration_owner: str
+    detects: Literal["block", "tray"]
+
+
 # 区定义常量（单一事实来源）：source → 自属主物块主观察位；target → 复用建档主站位。
 # 子点位的 calibration_owner/detects 从所属区主观察位派生。
 AREA_MAIN_STATIONS: dict[str, MappingStation] = {
     "source": MappingStation(SOURCE_AREA_OBS, SOURCE_AREA_OBS, "block"),
-    "target": DEFAULT_TRAY_MAPPING_STATION,
+    "target": MappingStation(TARGET_AREA_OBS, TARGET_AREA_OBS, "tray"),
 }
 
 _AREA_LABELS = {"source": "物块区", "target": "托盘区"}
@@ -42,7 +59,7 @@ _SUB_NOTES = {"source": "源区补充位{n}", "target": "托盘区补充位{n}"}
 
 
 class StationProvider(Protocol):
-    """站位提供接缝：visual_search 与测试 fake 共同实现。
+    """站位提供接缝（#1333 W3b-B2 过渡窗口）：补偿/放置校正会话与测试 fake 共同实现。
 
     返回某区的完整搜索站位序 = 主观察位 + 按配置顺序的子观察点（已按区过滤
     检测类别，调用方无需再按 detects 过滤）。

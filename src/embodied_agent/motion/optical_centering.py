@@ -189,8 +189,7 @@ class OpticalCentering:
 class CenteredMeasurement:
     """任务测量双拍适配服务（issue #673 期 5）：三处测量调用点统一走归中双拍。
 
-    把 VisionService 高阶测量（find_block_detailed / find_tray_detailed /
-    measure_placement / confirm_placed）适配到 reobserve_centered 的 detect
+    把 VisionService 高阶测量（find_tray_detailed / measure_placement）适配到 reobserve_centered 的 detect
     形态：detect = 现行选择管线原样跑一遍，返回选中候选的 ColorCandidate
     （0 或 1 个）——选择、消歧、排除全部复用既有管线，本层零检测逻辑。
 
@@ -309,40 +308,6 @@ class CenteredMeasurement:
             raise
         self._log_centering("复检", _xy_of(shots[0].measured), outcome, _xy_of(shots[-1].measured))
         return state["latest"]
-
-    async def confirm_placed(
-        self,
-        tray_color: str,
-        *,
-        waypoint: str,
-        block_color: str | None = None,
-        expected_xy: tuple[float, float] | None = None,
-        exclude_near: list[tuple[float, float]] | None = None,
-        motion=None,
-    ) -> bool:
-        """生产放置确认（复测）：可双拍时走归中落槽测量，否则委托 VisionService 原路径。
-
-        分支谓词镜像 VisionService.confirm_placed 的「OpenCV 后端 + 块色 + 期望
-        槽位 → 落槽测量」口径（本层再加开关与归中前提）。
-        """
-        if (
-            block_color is not None
-            and expected_xy is not None
-            and self._double_shot_ready(self._vision.slot_floor_touch_z() is not None)
-        ):
-            measurement = await self.measure_placement(
-                block_color, waypoint=waypoint, expected_xy=expected_xy, motion=motion
-            )
-            return measurement.failure is None
-        pose = await self._robot.get_pose()
-        return await self._vision.confirm_placed(
-            tray_color,
-            pose,
-            waypoint=waypoint,
-            block_color=block_color,
-            expected_xy=expected_xy,
-            exclude_near=exclude_near,
-        )
 
     # ─── 内部 ───
 

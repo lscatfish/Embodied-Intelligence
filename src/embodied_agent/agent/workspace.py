@@ -171,9 +171,6 @@ class AssemblyWorkspace:
         # 建图框角建档(issue #273):仅 T_ 槽位(刚性整板)记录,纯旋转移动的触发信号;
         # B_ 块每局随机摆放,角度无建档意义
         self._mapped_frame_angles: dict[str, float] = {}
-        # 首选观察位(issue #341,ADR 0014):视觉搜索成功后记录的本局首选站位,
-        # "source"/"target" -> (示教点位, 标定属主);只活本局内存,不落盘
-        self._preferred_stations: dict[str, tuple[str, str]] = {}
         # 复检「滑出」档的额外排除圆心(世界固定点,不随板跟随传播;与基线派生
         # 圆心合流返回,保序去重口径见 placed_exclusions)
         self._slideout_exclusions: list[tuple[float, float]] = []
@@ -182,7 +179,7 @@ class AssemblyWorkspace:
 
     def reset_game(self) -> None:
         """清空(新一局装配开始前调用):固连关系、实例色登记、托盘基线、探索快照、
-        滑出排除集与既有建图先验/首选观察位全部随新局清空(点位配置持久化不跨局)。"""
+        滑出排除集与既有建图先验全部随新局清空(点位配置持久化不跨局)。"""
         self._relations.clear()
         self._instance_colors.clear()
         self._tray_baseline = None
@@ -190,16 +187,7 @@ class AssemblyWorkspace:
         self._exploration = None
         self._mapped.clear()
         self._mapped_frame_angles.clear()
-        self._preferred_stations.clear()
         self._slideout_exclusions.clear()
-
-    def set_preferred_station(self, area: Literal["source", "target"], station: tuple[str, str]) -> None:
-        """记录本区首选观察位(示教点位, 标定属主)——视觉搜索成功后调用(issue #341)。"""
-        self._preferred_stations[area] = station
-
-    def preferred_station(self, area: Literal["source", "target"]) -> tuple[str, str] | None:
-        """本区首选观察位;未设置返回 None(调用方回落主观察位,行为与旧版一致)。"""
-        return self._preferred_stations.get(area)
 
     # ─── 固连关系(单一事实源;占用/配对/排除集全部由此派生) ───
 

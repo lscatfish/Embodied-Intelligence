@@ -10,9 +10,9 @@ v1（``observation_stations.json``，areas.source/target 两区）→ v2 启动�
 构造/补建时发现旧文件且新文件不存在即转换写 v2，旧文件保留不删
 （删除时限：升级稳定一个里程碑后随 W3b 退役观察点旧实现一并删除）。
 
-站位过滤纪律（未示教跳过 + 20mm 内去重）自 ``prior.eligible_stations`` 提取为
-公共函数 ``eligible_waypoints``（detects 类别过滤随 MappingStation 退役消失，
-由 ``sites_for(role)`` 承担）；prior.py 旧实现本批不动（W3b 删）。
+站位过滤纪律（未示教跳过 + 20mm 内去重）公共函数 = ``eligible_waypoints``
+（detects 类别过滤已随 v1 站位链退役，由 ``sites_for(role)`` 承担），
+本模块是唯一实现（原 ``prior.eligible_stations`` 已随 #1333 W3b-B2 退役）。
 """
 
 from __future__ import annotations
@@ -306,7 +306,7 @@ def eligible_waypoints(
 ) -> tuple[list[str], list[tuple[str, str]]]:
     """过滤观察点点位，返回 (有效点位名, [(跳过点位名, 原因)])。
 
-    从 ``prior.eligible_stations`` 提取的核心纪律（W3b 后唯一实现）：
+    站位过滤核心纪律（本模块唯一实现，原 ``prior.eligible_stations`` 已退役）：
     未示教占位（位姿缺失或四元数范数无效）跳过；``dedup_m`` 内与已保留点位
     重复去重。类别/角色过滤由 ``ObservationSiteStore.sites_for(role)`` 承担
     （detects 随 MappingStation 退役消失）。``on_skip`` 注入跳过日志回调。

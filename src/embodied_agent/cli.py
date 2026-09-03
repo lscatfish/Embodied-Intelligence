@@ -634,7 +634,7 @@ def serve() -> None:
         ai=ai,
         workspace=workspace,
         evidence=EvidenceStore(),
-        stations=gui.stations,
+        sites=gui.sites,
         multiview=MultiViewHeightMeasurement(
             robot=robot_service,
             vision=vision_service,

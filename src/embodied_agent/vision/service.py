@@ -749,31 +749,6 @@ class VisionService:
         )
 
     @logged("vision")
-    async def confirm_placed(
-        self,
-        tray_color: str,
-        capture_pose: RobotPose,
-        *,
-        waypoint: str,
-        block_color: str | None = None,
-        expected_xy: tuple[float, float] | None = None,
-        exclude_near: list[tuple[float, float]] | None = None,
-    ) -> bool:
-        """放置后复测（issue #273 复检升级口径，VM 旧口径已随 #1333 退役）。
-
-        走落槽测量（issue #310，与补偿学习共用）：在槽位容差内 = 成功；
-        检出但在别处 = 误放失败（位置真相，不重试）；未检出 = 双帧复核皆空
-        才判失败（issue #193：单帧漏检不误判）。块色与预期槽位必填——
-        缺失即配置错误，显式拒绝（无回退口径）。
-        """
-        if block_color is None or expected_xy is None:
-            raise ValueError("复检需要块色（block_color）与预期槽位（expected_xy）")
-        measurement = await self.measure_placement(
-            block_color, capture_pose, waypoint=waypoint, expected_xy=expected_xy
-        )
-        return measurement.failure is None
-
-    @logged("vision")
     async def measure_placement(
         self, block_color: str, capture_pose: RobotPose, *, waypoint: str, expected_xy: tuple[float, float]
     ) -> PlacementMeasurement:

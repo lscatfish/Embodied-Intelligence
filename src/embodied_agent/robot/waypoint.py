@@ -69,8 +69,8 @@ def pose_is_taught(pose: RobotPose | None) -> bool:
     """点位是否已示教（未示教占位判定，全仓库单一实现）。
 
     ``None``（点位缺失）或四元数范数 < TAUGHT_QUAT_NORM_MIN 视为未示教占位。
-    调用方：assembly_position_prior.eligible_stations、robot.service.waypoint_readiness、
-    观测站位 REST（gui.api.observation_stations）——同源调用，避免阈值漂移。
+    调用方：robot.service.waypoint_readiness、观察点/站位过滤
+    （observation/sites.eligible_waypoints、观测站位 REST）——同源调用，避免阈值漂移。
     """
     if pose is None:
         return False

@@ -1,112 +1,74 @@
 # SPDX-License-Identifier: Apache-2.0
-"""板位姿跟随协调层(issue #273/#311/#341,ADR 0011/0014)。
+"""板位姿触发裁决(issue #273/#311/#341,ADR 0011/0014 → #1333 v2 收缩)。
 
-裁决与提交已收编进任务二工作区 aggregate(agent/workspace.py):三信号触发判定、
-全板观测估计 M、选中槽身份交叉验证、「补偿持久化成功后才发布先验」的提交顺序,
-全部归 aggregate 统一拥有;观测 I/O 编排已单点化到 calibration/board/observation.py
-(issue #388),本对象只剩观测调用的差异面注入(全六色/标定属主 waypoint/建图先验/
-已确认放置块/证据 stage)与两个裁决入口:`resolve(...)`(三信号触发,无触发零观测
-开销)、`resolve_recovery(...)`(视觉搜索后裁决,搜索本身就是触发,issue #341)。
-裁决结果类型唯一(issue #390):两个入口直接透传 aggregate 的 BoardAdjudication,
-AssemblyStepExecutor 经此消费「继续/中止 + 目标托盘」裁决,不再驱动两阶段 interface。
+裁决与提交收编在任务二工作区 aggregate(agent/workspace.py):全板观测估计 M、
+选中槽身份交叉验证、「补偿持久化成功后才发布先验」的提交顺序全部归 aggregate
+统一拥有;唯一采图入口 = VisionService.capture_observation(观察域 explorer /
+单步链路编排,旧 observe_board_at 站位观测编排已随 v2 退役)。本对象只剩差异面
+注入:锚点来源过滤(混合锚点 = 可见槽 + 方块标记,propagated 是基线派生的传播
+值,进拟合即循环论证,一律排除)与候选集透传;裁决入口唯一
+(``resolve_from_classification``),结果类型唯一(BoardAdjudication,issue #390),
+AssemblyStepExecutor 经此消费「继续/中止 + 目标托盘」。
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from embodied_agent.agent.tasks.assembly.prior import (
-    DEFAULT_TRAY_MAPPING_STATION,
-    MappingStation,
-)
-from embodied_agent.agent.workspace import BoardAdjudication, BoardFollowTrigger, WorkspaceObject
-from embodied_agent.calibration.board.observation import BoardObservation, observe_board
+from embodied_agent.agent.observation.models import SceneClassification
+from embodied_agent.agent.workspace import BoardAdjudication, BoardFollowTrigger
+from embodied_agent.calibration.board.pose import SlotObservation
 from embodied_agent.vision.models import TrayObject
-from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
-from robot_protocol.colors import ZH_TO_EN
-from robot_protocol.workspace_keys import tray_color_zh_from_key
 
 if TYPE_CHECKING:
     from embodied_agent.agent.workspace import AssemblyWorkspace
-    from embodied_agent.calibration.board.pose import SlotObservation
-    from embodied_agent.robot.service import RobotService
-    from embodied_agent.vision.service import VisionSelectionResult, VisionService
 
-# 主观察位站位(resolve 的默认观测站位;与建图主站位同一定义,单一事实来源)
-_DEFAULT_TARGET_STATION = DEFAULT_TRAY_MAPPING_STATION
+# 混合构型锚点来源(与 assessment._MATCHED_SLOT_SOURCES 同口径):直接可见槽
+# (direct_line/direct_color)+ 方块标记(block_marker,已确认放置块的仅中心观测);
+# propagated 槽不进拟合
+_ANCHOR_SLOT_SOURCES = frozenset({"direct_line", "direct_color", "block_marker"})
 
 
 class BoardPoseFollower:
-    """全板观测 I/O 编排(observe_board_at)+ 裁决入口(resolve / resolve_recovery)。
+    """板位姿触发裁决:全场景帧分类结果的混合锚点 → workspace.follow_board 单口裁决。
 
-    依赖经构造期显式注入（issue #429）：robot/vision/workspace 三个窄依赖。
+    依赖经构造期显式注入(issue #429):仅 workspace 一个窄依赖(采图编排归
+    explorer,本对象不再持有 robot/vision)。
     """
 
-    def __init__(self, robot: RobotService, vision: VisionService, workspace: AssemblyWorkspace):
-        self._robot = robot
-        self._vision = vision
+    def __init__(self, workspace: AssemblyWorkspace):
         self._workspace = workspace
 
-    async def resolve(
-        self, target_color: str, tray: TrayObject, selection: VisionSelectionResult
-    ) -> BoardAdjudication | None:
-        """单口裁决:无触发信号返回 None(零观测开销);触发则全板观测后交 aggregate 裁决。"""
-        available = [candidate for candidate in selection.candidates if not candidate.excluded]
-        trigger = self._workspace.follow_trigger(
-            target_color, self._vision.base_position(tray), tray.angle, available_count=len(available)
-        )
-        if trigger is None:
-            return None
-        observed = await self.observe_board_at(_DEFAULT_TARGET_STATION)
-        pool = [candidate.obj for candidate in available] or [tray]
+    async def resolve_from_classification(
+        self,
+        target_color: str,
+        *,
+        trigger: BoardFollowTrigger,
+        classification: SceneClassification,
+        candidates: Sequence[TrayObject],
+    ) -> BoardAdjudication:
+        """把场景归类的槽观测过滤为混合锚点后交 aggregate 单口裁决。
+
+        锚点 = ``classification.slots`` 中来源为可见槽/方块标记的槽观测
+        (方块标记槽不带托盘框角,frame_angle_deg 恒 None,复用其 None 语义);
+        candidates 为调用方组装的同色候选集,裁决选中逻辑归 aggregate。
+        """
+        observed = {
+            slot.slot_id: SlotObservation(
+                x_m=slot.center_xy_m[0],
+                y_m=slot.center_xy_m[1],
+                frame_angle_deg=slot.frame_angle_deg,
+            )
+            for slot in classification.slots
+            if slot.source in _ANCHOR_SLOT_SOURCES
+        }
         return await self._workspace.follow_board(
             target_color=target_color,
-            candidates=pool,
-            observed=observed.pool,
+            candidates=candidates,
+            observed=observed,
             trigger=trigger,
         )
 
-    async def resolve_recovery(
-        self, target_color: str, tray: TrayObject, observed: dict[str, SlotObservation]
-    ) -> BoardAdjudication:
-        """视觉搜索后的裁决(issue #341,ADR 0014):搜索本身就是触发,跳过三信号判定,
-        搜索拼出的 constellation 直接交单口裁决;选中槽身份交叉验证照常(候选必须落在
-        板几何上,防搜索帧混入的假槽)。FOLLOW 即返回搜索找到的托盘对象本身。"""
-        return await self._workspace.follow_board(
-            target_color=target_color,
-            candidates=[tray],
-            observed=observed,
-            trigger=BoardFollowTrigger.SEARCH_RECOVERY,
-        )
 
-    # ─── 观测 I/O ───
-
-    async def observe_board_at(self, station: MappingStation) -> BoardObservation:
-        """指定站位一帧六色全检,每色取离既有先验最近的候选(先验缺失取首个)。
-
-        编排本体在 calibration/board/observation.py(issue #388 单点化);任务侧差异面
-        在此注入:固定全六色检测、waypoint 取站位标定属主、先验查询走工作区建图先验、
-        已确认放置块仅中心进观测(ADR 0013)、证据 stage 包装(board_observation)。
-        检测类别由站位写死(块/槽两套判据分离)。
-        """
-        return await observe_board(
-            robot=self._robot,
-            vision=self._vision,
-            colors=list(ZH_TO_EN),
-            waypoint=station.calibration_owner,
-            slot_prior=lambda slot_key: _mapped_prior(self._workspace, slot_key),
-            placed=list(self._workspace.placed_blocks()),
-            evidence_scope=image_stage_scope(self._vision, TaskImageStage("board_observation")),
-        )
-
-
-def _mapped_prior(workspace: AssemblyWorkspace, slot_key: str) -> tuple[float, float] | None:
-    """槽键("T_<EN>")→ 建图先验 (x, y);先验缺失返回 None(观测方取首个候选)。
-
-    槽键→中文色的反向解析收敛在 robot_protocol.workspace_keys(issue #678)。
-    """
-    priors = workspace.prior_positions(WorkspaceObject.tray(tray_color_zh_from_key(slot_key)))
-    return priors[0] if priors else None
-
-
-__all__ = ["BoardObservation", "BoardPoseFollower"]
+__all__ = ["BoardPoseFollower"]
