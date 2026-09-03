@@ -4,10 +4,13 @@
 正式任务与实验性颜色识别调试都通过此深模块执行一次“定位托盘 → 定位方块 →
 抓取放置 → 复检并更新世界状态”，调用方只负责会话、播报和失败策略。
 
-槽侧链路（issue #1333 W3b v2）：explorer 单步采图（不移动）→ 全场景帧归类 →
-同色候选择主（先验最近）→ workspace.follow_trigger 三信号判定 → 无触发直用
-观测、有触发交 BoardPoseFollower.resolve_from_classification 单口裁决；旧
-「归中双拍找槽 + 视觉搜索恢复」已退役。
+槽侧链路（issue #1333 W3b v2）：explorer 单步采图（不移动）→ 同色候选择主
+（先验最近）→ workspace.follow_trigger 三信号判定 → 无触发直用观测、有触发交
+BoardPoseFollower.resolve_from_observation（无容差就近锚点，B2f）单口裁决；旧
+「归中双拍找槽 + 视觉搜索恢复」已退役。归类（classify_scene_candidates）在
+槽侧只服务复检帧的预测槽位比对——三信号触发消费原始槽观测、锚点归 follower
+无容差构建（v2 决议「一致性判定」三信号语义逐字保留，实现消费原始观测），
+tray_locate 帧不跑 classify（产物无消费方）。
 
 复检四档（#1333 复检重定义）：采帧归类后与预测槽位比对——档 1 槽位容差内有
 预期色候选 = CONFIRMED；档 2 看不到块色候选（推定遮挡）= INDETERMINATE，不撤销
@@ -232,12 +235,14 @@ class AssemblyStepExecutor:
     async def _locate_tray(
         self, target_color: str, *, site, session_id: str, task: AssemblyTask
     ) -> TrayObject | AssemblyStepResult:
-        """槽侧链路（#1333 v2）：单步采帧 → 全场景归类 → 择主 → 触发裁决。
+        """槽侧链路（#1333 v2）：单步采帧 → 同色择主 → 触发裁决。
 
         返回目标 TrayObject；无可行托盘/裁决中止返回携带失败码的 AssemblyStepResult。
+        归类在槽侧职责收窄到复检帧（v2 决议「一致性判定」三信号语义逐字保留，
+        实现消费原始槽观测；锚点归 follower 无容差构建，B2f），tray_locate 帧
+        不跑 classify——归类产物在本链路无消费方。
         """
         frame = await self._explorer.capture_at_current(site=site, stage="tray_locate", session_id=session_id)
-        classification = self._classify(frame)
         same_color = [slot for slot in frame.tray_slots if slot.color == to_en(target_color)]
         if not same_color:
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TRAY_NOT_FOUND)
@@ -257,10 +262,10 @@ class AssemblyStepExecutor:
         follower = self._follower
         if follower is None:
             raise RuntimeError("板跟随触发但未接线 BoardPoseFollower（生产恒接线）")
-        adjudication = await follower.resolve_from_classification(
+        adjudication = await follower.resolve_from_observation(
             target_color=target_color,
             trigger=trigger,
-            classification=classification,
+            frame=frame,
             candidates=[self._tray_object(slot, frame, target_color) for slot in same_color],
         )
         if adjudication.action is BoardFollowAction.ABORT:
