@@ -203,25 +203,6 @@ requires_pack4 = pytest.mark.skipif(
 _SIX_COLORS = (EN_BLUE, EN_GREEN, EN_ORANGE, EN_PURPLE, EN_RED, EN_YELLOW)
 
 
-def _as_color_candidate(color: str, det) -> ColorCandidate:
-    """颜色检测候选 → ColorCandidate。
-
-    W1a（#1333 detector 强类型迁移）合流前 detect_all 仍返回 dict；合流后
-    直接产出 ColorCandidate——届时删除 dict 分支直连（过渡缝，删除时限 =
-    #1333 强类型批次合入 building）。
-    """
-    if isinstance(det, ColorCandidate):
-        return det
-    return ColorCandidate(
-        color=color,
-        center_px=(float(det["center_u"]), float(det["center_v"])),
-        corners_px=tuple((float(x), float(y)) for x, y in det["corners_px"]),
-        area_px=float(det["area"]),
-        angle_deg=float(det["angle_deg"]) if det.get("angle_deg") is not None else None,
-        quality=None,
-    )
-
-
 @pytest.fixture(scope="module")
 def photo_results() -> dict[str, list[SlotLineCandidate]]:
     """四张照片的颜色候选 + 槽线检测（module 级只算一遍）。"""
@@ -233,8 +214,7 @@ def photo_results() -> dict[str, list[SlotLineCandidate]]:
         img = cv2.imread(str(_PHOTOS_DIR / name))
         assert img is not None, name
         raw = detector.detect_all(img, sorted(profiles), profiles)
-        candidates = [_as_color_candidate(color, det) for color, dets in raw.items() for det in dets]
-        out[name] = TrayLineDetector().detect_tray_line_candidates(img, candidates)
+        out[name] = TrayLineDetector().detect_tray_line_candidates(img, [d for dets in raw.values() for d in dets])
     return out
 
 
