@@ -22,47 +22,14 @@ from embodied_agent.calibration.board.pose import BoardTransform
 # tests/agent 目录入 sys.path（复用 testkit 数据/工厂单一事实源）
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from assessment_testkit import TRAY_COLOR_PRIORS, slot_priors  # noqa: E402
+from step_testkit import FailingCompensation, RecordingCompensation  # noqa: E402
 from testkit_data import tray_baseline_snapshot  # noqa: E402
 
 
-class RecordingCompensation:
-    """补偿持久化 fake：记录板跟随（只伪造 I/O，不重写业务算法）。"""
-
-    def __init__(self):
-        self.follows: list = []
-
-    async def apply_board_follow(self, transform, observed_anchor):
-        self.follows.append(transform)
-
-
-class FailingCompensation:
-    """补偿持久化 failure injection：写盘永远失败（磁盘满/文件占用等价物）。"""
-
-    def __init__(self):
-        self.attempts = 0
-
-    async def apply_board_follow(self, transform, observed_anchor):
-        self.attempts += 1
-        raise RuntimeError("disk full")
-
-
-class OrderProbeCompensation(RecordingCompensation):
-    """提交顺序探针：在板持久化发生的瞬间抓取固连关系状态。
-
-    只伪造 I/O 边界（apply_board_follow 即持久化点），经公开查询
-    relation_for_block 读取状态，证明「板先、块后」（板提交时刻块关系仍是
-    CONFIRMED，尚未被标异常）。workspace 为公开字段，构造后接线。
-    """
-
-    def __init__(self):
-        super().__init__()
-        self.workspace: AssemblyWorkspace | None = None
-        self.relation_state_at_persist: RelationState | None = None
-
-    async def apply_board_follow(self, transform, observed_anchor):
-        assert self.workspace is not None
-        self.relation_state_at_persist = self.workspace.relation_for_block("INST_RED_1").state
-        await super().apply_board_follow(transform, observed_anchor)
+def _relation_state_probe(workspace):
+    """提交顺序探针（原 OrderProbeCompensation 语义收敛为 probe 回调）：在板
+    持久化发生的瞬间抓取固连关系状态，证明「板先、块后」。"""
+    return workspace.relation_for_block("INST_RED_1").state
 
 
 def _workspace(compensation) -> AssemblyWorkspace:
@@ -178,14 +145,14 @@ class TestBoardBeforeBlocks:
     async def test_board_persist_happens_before_anomalous_marking(self):
         """提交顺序探针：apply_board_follow（板持久化点）瞬间，moved 块关系仍
         CONFIRMED；提交完成后才转 ANOMALOUS。"""
-        compensation = OrderProbeCompensation()
+        compensation = RecordingCompensation(probe=_relation_state_probe)
         ws = _workspace(compensation)
         compensation.workspace = ws
 
         result = await ws.apply_observation_transitions([_board_moved(), _moved("INST_RED_1")])
 
         assert result.applied is True
-        assert compensation.relation_state_at_persist is RelationState.CONFIRMED  # 板先
+        assert compensation.probe_results == [RelationState.CONFIRMED]  # 板先：持久化时刻关系未动
         assert ws.relation_for_block("INST_RED_1").state is RelationState.ANOMALOUS  # 块后
         assert len(compensation.follows) == 1
 

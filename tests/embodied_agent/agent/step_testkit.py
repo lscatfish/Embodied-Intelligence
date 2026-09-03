@@ -230,6 +230,43 @@ class FakeCompensation:
         self._anchor = observed_anchor
 
 
+class FailingCompensation:
+    """补偿持久化 failure injection：写盘永远失败（磁盘满/文件占用等价物）。
+
+    自 test_workspace.py / test_transition_commit.py 的逐字重复处收敛
+    （#1331 整线评审 Standards-P2-2，tests/AGENTS.md 纪律 4 同目录不复制）。
+    """
+
+    def __init__(self):
+        self.attempts = 0
+
+    async def apply_board_follow(self, transform, observed_anchor):
+        self.attempts += 1
+        raise RuntimeError("disk full")
+
+
+class RecordingCompensation:
+    """补偿持久化 fake：记录板跟随，可在持久化瞬间经 probe 回调抓取工作区状态。
+
+    probe(workspace) 在 apply_board_follow（即持久化提交点）发生的瞬间同步调用，
+    供测试断言提交顺序（写盘时刻内存先验/固连关系必须还是旧值——「板先、块后」
+    与「先写盘后发布」两类顺序断言共用本 fake）；workspace 由测试装配后绑定。
+    自 test_workspace.py / test_transition_commit.py 的近重复处收敛
+    （#1331 整线评审 Standards-P2-2）。
+    """
+
+    def __init__(self, probe: Callable[[object], object] | None = None):
+        self.follows: list = []
+        self.workspace: AssemblyWorkspace | None = None
+        self._probe = probe
+        self.probe_results: list = []
+
+    async def apply_board_follow(self, transform, observed_anchor):
+        if self._probe is not None and self.workspace is not None:
+            self.probe_results.append(self._probe(self.workspace))
+        self.follows.append(transform)
+
+
 class LogRecorder:
     """日志留痕替身：log 可绑定注入（窄签名 module/action/data 三参，不带 level；非 LoggerProtocol 全量），logs 供断言。"""
 

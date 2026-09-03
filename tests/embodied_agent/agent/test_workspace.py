@@ -27,8 +27,9 @@ from embodied_agent.agent.workspace import (
 from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation
 from embodied_agent.vision.models import TrayObject
 
-# 复用 tests/agent 的共享 Mock 群与 testkit 数据(tests/agent 目录入 sys.path)
+# 复用 tests/agent 的共享 Mock 群和 testkit 数据(tests/agent 目录入 sys.path)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from step_testkit import FailingCompensation, RecordingCompensation  # noqa: E402
 from testkit_data import (  # noqa: E402
     FRAME_ANGLE_DEG,
     TRAY_PRIORS,
@@ -37,29 +38,11 @@ from testkit_data import (  # noqa: E402
 )
 
 
-class FailingCompensation:
-    """补偿服务 failure injection:写盘永远失败(磁盘满/文件占用/断电等价物)。"""
-
-    def __init__(self):
-        self.attempts = 0
-
-    async def apply_board_follow(self, transform, observed_anchor):
-        self.attempts += 1
-        raise RuntimeError("disk full")
-
-
-class RecordingCompensation:
-    """补偿服务 fake:记录跟随,并在写盘时刻抓取先验快照(断言提交顺序用)。"""
-
-    def __init__(self):
-        self.follows: list = []
-        self.priors_at_persist: tuple | None = None
-        self.workspace: AssemblyWorkspace | None = None
-
-    async def apply_board_follow(self, transform, observed_anchor):
-        # 提交顺序的关键探针:写盘发生的这一刻,内存先验必须还是旧值
-        self.priors_at_persist = self.workspace.prior_positions(WorkspaceObject.tray("黄"))
-        self.follows.append(transform)
+def _priors_probe(workspace) -> tuple:
+    """提交顺序探针（原本地 RecordingCompensation.priors_at_persist 收敛为共享
+    fake 的 probe 回调，#1331 整线评审 Standards-P2-2）：写盘发生的这一刻，
+    内存先验必须还是旧值。"""
+    return workspace.prior_positions(WorkspaceObject.tray("黄"))
 
 
 def _translation(dx: float) -> BoardTransform:
@@ -107,7 +90,7 @@ class TestCommitOrdering:
     @pytest.mark.asyncio
     async def test_persist_success_publishes_after_persist(self):
         """写盘成功 → 先验发布;写盘时刻先验必须还是旧值(顺序反了即半同步)。"""
-        compensation = RecordingCompensation()
+        compensation = RecordingCompensation(probe=_priors_probe)
         ws = _workspace(compensation)
 
         ok = await ws.commit_board_follow(_translation(0.03), _observed_at(dx=0.03))
@@ -115,7 +98,7 @@ class TestCommitOrdering:
         assert ok is True
         assert len(compensation.follows) == 1
         # 顺序断言:写盘发生的瞬间,内存先验仍是旧世界
-        assert compensation.priors_at_persist == (TRAY_PRIORS["黄"],)
+        assert compensation.probe_results == [(TRAY_PRIORS["黄"],)]
         # 写盘成功后,先验随 M 平移发布
         assert ws.prior_positions(WorkspaceObject.tray("黄"))[0][0] == pytest.approx(0.50, abs=1e-9)
         # 纯平移不改变框角
