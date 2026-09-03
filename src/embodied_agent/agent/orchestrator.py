@@ -15,6 +15,9 @@ import asyncio
 from collections.abc import Awaitable, Callable
 
 from embodied_agent.agent.context import AgentContext, TaskCancelledError
+from embodied_agent.agent.height.commands import looks_like_height_command, parse_height_source_command
+from embodied_agent.agent.height.models import HeightSourceMode
+from embodied_agent.agent.height.service import BlockHeightService
 from embodied_agent.agent.intent import fuzzy_match, judge_intent
 from embodied_agent.agent.registry import TASK_SPECS, TASK_SPECS_BY_NAME
 from embodied_agent.agent.state import AgentState
@@ -24,12 +27,22 @@ from embodied_agent.robot.motion_hub import MotionBusyError
 # 执行中状态集由任务注册表派生（issue #398）：加任务不再动这里
 _EXECUTING_STATES = frozenset(spec.executing_state for spec in TASK_SPECS)
 
+# 高度来源命令反馈文案（issue #1363，逐字锁定供回放/测试引用）
+_HEIGHT_MODE_SUCCESS_TEXT: dict[HeightSourceMode, str] = {
+    HeightSourceMode.MANUAL: "已切换为人工高度。",
+    HeightSourceMode.MULTIVIEW: "已切换为视觉测量高度。",
+}
+_HEIGHT_DEFERRED_TEXT = "当前步骤正在执行，切换将在下一步前生效"
+_HEIGHT_UNRECOGNIZED_TEXT = "未识别高度来源，当前设置保持不变"
+
 
 class AgentOrchestrator:
     """Agent 主控。事件驱动，任务执行为可取消的 asyncio.Task。"""
 
-    def __init__(self, ctx: AgentContext):
+    def __init__(self, ctx: AgentContext, *, height_service: BlockHeightService | None = None):
         self.ctx = ctx
+        # 高度模式服务（B6 组合根接线前可 None：未接线时高度命令走原链路不拦截）
+        self._height_service = height_service
         self.state = AgentState.IDLE
         self._done: set[str] = set()  # 本轮已完成任务的注册表 name（issue #398）
         self._current_task: asyncio.Task | None = None
@@ -110,7 +123,7 @@ class AgentOrchestrator:
                 self._log("agent", "asr_ignored", "放置校正会话占用机械臂，忽略普通任务指令")
             return
 
-        # 任务执行中：只响应"停止/复位"（fuzzy 快速匹配，不走大模型）
+        # 任务执行中：stop/reset → 明确高度命令（登记 pending 并播报）→ 其他忽略
         if self.state in _EXECUTING_STATES:
             fuzzy = fuzzy_match(text)
             if fuzzy == "stop":
@@ -118,11 +131,17 @@ class AgentOrchestrator:
             elif fuzzy == "reset":
                 await self.handle_reset()
             else:
-                self._log("agent", "asr_ignored", "任务执行中，忽略非停止/复位指令")
+                if await self._handle_local_height_command(text):
+                    return
+                self._log("agent", "asr_ignored", "任务执行中，忽略非停止/复位/高度命令指令")
             return
 
         if self.state != AgentState.WAITING:
             self._log("agent", "asr_ignored", f"当前状态 {self.state.value}，忽略识别结果（需先喊唤醒词）")
+            return
+
+        # 明确高度命令优先于大模型意图（本地确定性解析，不调大模型、不持锁）
+        if await self._handle_local_height_command(text):
             return
 
         # 意图判断与播报不持锁（可能耗时数十秒），用 busy 标志防重入，停止路径始终可达
@@ -193,7 +212,9 @@ class AgentOrchestrator:
                 elif fuzzy == "reset":
                     await self._handle_reset_locked(announce=False)
                 else:
-                    self._log("agent", "text_ignored", "任务执行中，忽略非停止/复位文字指令")
+                    if await self._handle_local_height_command(text):
+                        return
+                    self._log("agent", "text_ignored", "任务执行中，忽略非停止/复位/高度命令文字指令")
                 return
             if self.state == AgentState.ALL_DONE:
                 self._reset_round()  # 与唤醒一致：完成后开新一轮
@@ -221,6 +242,38 @@ class AgentOrchestrator:
             return
         async with self._event_lock:
             await self._handle_reset_locked(announce=True)
+
+    async def _handle_local_height_command(self, text: str) -> bool:
+        """本地确定性高度来源命令统一入口（issue #1363）。
+
+        优先级由调用方保证（stop/reset 先于本函数，_on_asr 与 handle_text_command
+        共用本入口，不得各写一套）。命中明确短语 → 请求模式切换并播报（立即生效 /
+        步骤执行中延迟生效）；执行态外含高度关键词但未命中明确短语 → 播报「未识别
+        反馈」（不落大模型）；其余返回 False 交后续链路。未接线 BlockHeightService
+        （B6 组合根负责）时恒 False，保持原链路不变。
+        """
+        if self._height_service is None:
+            return False
+        mode = parse_height_source_command(text)
+        if mode is not None:
+            change = self._height_service.request_mode(mode, request_text=text)
+            self._log(
+                "agent",
+                "height_mode_change",
+                f"旧={change.old_mode.value} 新={change.requested_mode.value} "
+                f"applied={change.applied} 生效步骤={change.effective_step} 原因={change.reason}",
+            )
+            if not change.applied and change.effective_step is not None:
+                self.ctx.announcer.announce(_HEIGHT_DEFERRED_TEXT)
+            else:
+                self.ctx.announcer.announce(_HEIGHT_MODE_SUCCESS_TEXT[mode])
+            return True
+        if self.state not in _EXECUTING_STATES and looks_like_height_command(text):
+            # 执行态外的高度命令尝试：播报未识别反馈，防止落大模型自由解释（#1340 §五.3）
+            self.ctx.announcer.announce(_HEIGHT_UNRECOGNIZED_TEXT)
+            self._log("agent", "height_mode_unrecognized", f"高度命令未命中明确短语: {text}")
+            return True
+        return False
 
     # ─── 任务生命周期 ───
 
