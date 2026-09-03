@@ -330,7 +330,59 @@ class TestClassifyScene:
         assert result.slots == ()
         assert result.block_candidates == ()
 
-    def test_board_moved_while_block_independent(self):
+    def test_large_board_shift_no_ghost_blocks_unresolved(self):
+        """大位移板动（30mm > 槽匹配容差 20mm，#1331 §七.6）：六槽候选全部不命中
+        恒等预测容差 → 无锚点、板解释失败 → 槽色候选不进独立块候选（不造幽灵
+        方块实体）、以结构化歧义上报、整帧 unresolved（不得虚报 ok）。"""
+        workspace = make_workspace()
+        slots_in = six_direct_slots(offset_xy=(0.03, 0.0))
+
+        result = _classify(workspace, slots_in)
+
+        assert result.status == "unresolved"
+        assert "板解释失败" in result.reason
+        assert result.board_transform is None
+        assert result.block_candidates == ()  # 六槽位移候选不得解释为独立方块
+        assert len(result.ambiguities) == 6  # 每条未解释槽色候选一条歧义证据
+        assert all(amb.possible_slot_ids == () for amb in result.ambiguities)
+        assert all(slot.source == "propagated" and not slot.visible for slot in result.slots)
+
+    def test_board_unexplained_pure_block_colors_still_independent(self):
+        """板解释失败时纯块色（青/粉/棕）候选不受影响：永不对应基线槽，
+        照常按独立方块候选解释（解释唯一，无需板基准）。"""
+        workspace = make_workspace()
+        slots_in = six_direct_slots(offset_xy=(0.03, 0.0))
+        slots_in.append(slot_obs("CYAN", FAR_AWAY_XY))
+
+        result = _classify(workspace, slots_in)
+
+        assert result.status == "unresolved"  # 槽色候选降级整帧，但纯块色解释保留
+        cyan = [block for block in result.block_candidates if block.color == "CYAN"]
+        assert len(cyan) == 1
+        assert cyan[0].center_xy_m == FAR_AWAY_XY
+        assert all(block.color == "CYAN" for block in result.block_candidates)
+
+    def test_inconsistent_frame_unexplained_slot_colors_not_blocks(self):
+        """拟合失败（inconsistent）帧同样不造幽灵块：锚点 ≥3 但框角交叉验证矛盾
+        时，未解释槽色候选不进独立块候选（歧义证据上报），整帧 inconsistent。"""
+        workspace = make_workspace()
+        # 3 槽 direct 命中容差（锚点）但框角集体跳 20°（交叉验证矛盾）+ 3 槽候选偏移 30mm
+        slots_in = [
+            slot_obs(color, TRAY_COLOR_PRIORS[color], frame_angle_deg=FRAME_ANGLE_DEG + 20.0)
+            for color in ("RED", "ORANGE", "YELLOW")
+        ]
+        for color in ("GREEN", "BLUE", "PURPLE"):
+            prior = TRAY_COLOR_PRIORS[color]
+            slots_in.append(slot_obs(color, (prior[0] + 0.03, prior[1])))
+
+        result = _classify(workspace, slots_in)
+
+        assert result.status == "inconsistent"
+        assert "拟合失败" in result.reason
+        # 偏移的绿/蓝/紫候选不得解释为独立方块（幽灵实体），以歧义证据上报
+        assert result.block_candidates == ()
+        unexplained = {amb.reason.split()[0] for amb in result.ambiguities}
+        assert unexplained == {"GREEN", "BLUE", "PURPLE"}
         """板块同时移动（#1331 §七）：板整体平移 8mm（仍落槽匹配容差内）→ 板先
         拟合恢复 M；远处独立方块候选照常进入块候选。finalize 后产出 board_moved
         板事件（先于块事件）。"""

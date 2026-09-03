@@ -47,7 +47,9 @@
 
 unresolved / inconsistent 判据（#1333 状态语义共识 + #1331 §六）：
 - unresolved = 信息不足：基线未建、真歧义（候选无法唯一对应）、锚点不足
-  （< ``MIN_FIT_ANCHORS``）；
+  （< ``MIN_FIT_ANCHORS``）；板解释失败时未解释的槽色候选无法区分「板位移
+  后的槽/槽上块」与「独立方块」（#1331 §七.6 不猜测）→ 不进独立块候选
+  （防幽灵实体），以结构化歧义证据上报并整帧降级 unresolved；
 - inconsistent = 证据矛盾：锚点数 ≥ ``MIN_FIT_ANCHORS`` 仍拟合失败——
   estimate_board_transform 贪心剔除后 inlier 不足（多数分裂/锚点几何互斥），
   或框角交叉验证不过（位置解与框角解是两个互不相容的板位姿）。锚点不足与
@@ -350,8 +352,17 @@ def classify_scene_candidates(
     # §7 步骤 5/6/8：未被槽/标记解释的世界系候选 → 独立方块候选（九色统一，不去重；
     # 身份归关联模块；像素候选只经 candidate_id 回链，不造第二实体）
     independent_candidates: list[BlockCandidateObservation] = []
+    # 板解释失败时的未解释槽色候选（#1331 §七.6：不猜测，保留为歧义证据上报）
+    board_unexplained: list[tuple[int, TraySlotObservation]] = []
     for index, obs in enumerate(tray_slots):
         if index in consumed or index in ambiguous:
+            continue
+        if fitted is None and obs.color in TRAY_SLOT_COLORS:
+            # 板解释失败（锚点不足或拟合失败）时，槽色候选无法区分「板位移后的
+            # 槽/槽上块」与「独立方块」（#1331 §七.6：板自身锚点不足不能区分板动
+            # 和块动，不猜测）——不进独立块候选（防幽灵方块实体），保留为结构化
+            # 歧义证据；纯块色（青/粉/棕）永不对应基线槽，照常按独立方块解释
+            board_unexplained.append((index, obs))
             continue
         independent_candidates.append(
             BlockCandidateObservation(
@@ -367,9 +378,15 @@ def classify_scene_candidates(
             )
         )
 
+    if board_unexplained:
+        failure = "锚点不足" if len(anchors) < MIN_FIT_ANCHORS else "拟合失败"
+        problems.append(f"板解释失败（{failure}）：{len(board_unexplained)} 个槽色候选无法区分板位移与独立方块，不猜测")
+
     block_candidates_out = tuple(marker_candidates + independent_candidates)
     slots_out = tuple(slot_outputs[slot_id] for slot_id in baseline)  # 按基线序输出（六槽完整）
-    ambiguities_out = _build_ambiguities(snapshot, tray_slots, ambiguous, predicted)
+    ambiguities_out = _build_ambiguities(snapshot, tray_slots, ambiguous, predicted) + tuple(
+        _board_unexplained_ambiguities(snapshot, board_unexplained)
+    )
 
     # inconsistent 优先于 unresolved 上报：几何矛盾毒化整帧构型（传播不可信），
     # 局部歧义只影响个别槽的解释
@@ -656,6 +673,31 @@ def _pixel_candidate_id(snapshot: ObservationSnapshot, world_index: int) -> str:
         if candidate_id is not None:
             return candidate_id
     return ""
+
+
+def _board_unexplained_ambiguities(
+    snapshot: ObservationSnapshot,
+    unexplained: Sequence[tuple[int, TraySlotObservation]],
+) -> tuple[ObservationAmbiguity, ...]:
+    """板解释失败时槽色候选的结构化歧义证据（#1331 §四.4/§七.6）。
+
+    候选已检测到但板锚点不足/拟合失败，无法唯一解释为「板位移后的槽/槽上块」
+    或「独立方块」——不丢弃候选、不伪造确定实体（不进 block_candidates），
+    possible_slot_ids 留空（候选未命中任何槽预测容差，无法对应具体槽）。
+    """
+    ambiguities: list[ObservationAmbiguity] = []
+    for index, obs in unexplained:
+        candidate_id = _pixel_candidate_id(snapshot, index)
+        ambiguities.append(
+            ObservationAmbiguity(
+                candidate_ids=(candidate_id,) if candidate_id else (),
+                possible_instance_ids=(),
+                possible_slot_ids=(),
+                reason=f"{obs.color} 候选未命中任何槽预测容差且板解释失败，无法区分板位移与独立方块（不猜测）",
+                evidence_ids=(candidate_id,) if candidate_id else (f"world:{obs.slot_id}",),
+            )
+        )
+    return tuple(ambiguities)
 
 
 def _build_ambiguities(
