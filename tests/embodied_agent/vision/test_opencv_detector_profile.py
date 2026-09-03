@@ -44,7 +44,7 @@ class TestProfileMode:
         p = profile([{"H": (18, 28), "S": (160, 220), "V": (150, 210)}], area=(1000, 12000))
         results = det.detect(img, EN_ORANGE, profile=p)
         assert len(results) == 1
-        assert abs(results[0]["center_u"] - 320) < 3
+        assert abs(results[0].center_px[0] - 320) < 3
 
     def test_hue_outside_profile_filtered(self):
         """默认阈值能罩住但档案范围外的色块被过滤（色相漂移防护）。"""
@@ -68,7 +68,7 @@ class TestProfileMode:
         p = profile([{"H": (100, 115), "S": (150, 210), "V": (100, 160)}], area=(1080, 10800))
         results = det.detect(img, EN_BLUE, profile=p)
         assert len(results) == 1
-        assert abs(results[0]["area"] - 60 * 60) < 60 * 60 * 0.15
+        assert abs(results[0].area_px - 60 * 60) < 60 * 60 * 0.15
 
     def test_red_dual_ranges(self):
         """档案双段（红色跨界）两段都生效。"""
@@ -118,7 +118,7 @@ class TestProfileMode:
         results = ColorDetector().detect(img, EN_GREEN)
 
         assert len(results) == 1
-        assert results[0]["center_u"] == pytest.approx(320, abs=3)
+        assert results[0].center_px[0] == pytest.approx(320, abs=3)
 
     def test_relaxed_sv_recovers_complete_block(self):
         """严格 S/V 只覆盖半块时，兜底应恢复完整方块，而不是返回半块框。"""
@@ -132,8 +132,8 @@ class TestProfileMode:
         results = det.detect(img, EN_BLUE, profile=p)
 
         assert len(results) == 1
-        assert results[0]["center_u"] == pytest.approx(320, abs=3)
-        assert results[0]["area"] == pytest.approx(160 * 160, rel=0.15)
+        assert results[0].center_px[0] == pytest.approx(320, abs=3)
+        assert results[0].area_px == pytest.approx(160 * 160, rel=0.15)
 
     def test_stale_pixel_area_window_recovers_cross_scale_block(self):
         """档案来自较低分辨率时，旧像素面积窗不应迫使检测器只截取局部。"""
@@ -144,7 +144,7 @@ class TestProfileMode:
         results = det.detect(img, EN_BLUE, profile=p)
 
         assert len(results) == 1
-        assert results[0]["area"] == pytest.approx(180 * 180, rel=0.15)
+        assert results[0].area_px == pytest.approx(180 * 180, rel=0.15)
 
     def test_shape_filter_rejects_irregular_fragment(self):
         """同色不规则连片即使命中 HSV 与面积，也不能当作方形色块返回。"""
@@ -159,7 +159,7 @@ class TestProfileMode:
         results = det.detect(img, EN_BLUE, profile=p)
 
         assert len(results) == 1
-        assert results[0]["center_u"] == pytest.approx(320, abs=3)
+        assert results[0].center_px[0] == pytest.approx(320, abs=3)
 
 
 class TestPerSampleMatchers:
@@ -198,7 +198,7 @@ class TestPerSampleMatchers:
         det = ColorDetector()
         results = det.detect(img, EN_BLUE, profile=self._far_near_profile())
         assert len(results) == 1
-        assert results[0]["area"] == pytest.approx(120 * 120, rel=0.15)
+        assert results[0].area_px == pytest.approx(120 * 120, rel=0.15)
 
     def test_same_block_two_matchers_deduped(self):
         """同一块同时命中两个匹配器（窗口重叠）→ 去重为一个。"""
@@ -229,5 +229,5 @@ class TestPerSampleMatchers:
         }
         results = det.detect(img, EN_BLUE, profile=profile)
         assert len(results) == 2
-        centers = sorted(round(d["center_u"]) for d in results)
+        centers = sorted(round(d.center_px[0]) for d in results)
         assert centers == [320, 560]

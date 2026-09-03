@@ -79,7 +79,18 @@ def create_color_calibration_router(gui: GuiServer, detection, image_dir: str | 
             "ok": True,
             "image_filename": Path(image_path).name,
             "color_profile": "calibrated" if store.has_profile(req.waypoint) else "default",
-            "candidates": candidates,
+            # 前端 ColorCalibView 契约字段（#1333 强类型候选在 REST 边界序列化）
+            "candidates": [
+                {
+                    "index": index,
+                    "guessed_color": candidate.color,
+                    "center_u": candidate.center_px[0],
+                    "center_v": candidate.center_px[1],
+                    "area": candidate.area_px,
+                    "corners_px": candidate.corners_px,
+                }
+                for index, candidate in enumerate(candidates)
+            ],
         }
 
     @router.post("/calibration/color/sample")

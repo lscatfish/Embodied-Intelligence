@@ -54,7 +54,7 @@ class TestProfileThenDefault:
         dets, status = service.detect(_make_image(), EN_BLUE, "wp1")
         assert status == "calibrated"
         assert len(dets) == 1  # 碎片被面积窗口杀掉
-        assert abs(dets[0]["area"] - 3600) < 500
+        assert abs(dets[0].area_px - 3600) < 500
 
     def test_default_fallback_when_no_profile(self, tmp_path):
         """无档案的观察位：回退默认阈值，状态 default。"""
@@ -85,7 +85,7 @@ class TestUnion:
         dets, status = service.detect(_make_image(), EN_BLUE, "wp1", policy=SearchPolicy.UNION)
         assert status == "calibrated"
         assert len(dets) == 2  # 色块两路命中去重为 1 + 默认路径的碎片 1
-        areas = sorted(d["area"] for d in dets)
+        areas = sorted(d.area_px for d in dets)
         assert abs(areas[1] - 3600) < 500
 
     def test_union_without_profile_is_default_only(self, tmp_path):
@@ -102,8 +102,8 @@ class TestFindCandidates:
         service = _service(tmp_path, with_profile=False)
         candidates = service.find_candidates(_make_image(extra_fragment=False))
         assert len(candidates) == 1
-        assert candidates[0]["guessed_color"] == EN_BLUE
-        assert abs(candidates[0]["area"] - 3600) < 500
+        assert candidates[0].color == EN_BLUE
+        assert abs(candidates[0].area_px - 3600) < 500
 
 
 class TestDetectMulti:

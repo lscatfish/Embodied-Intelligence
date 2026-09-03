@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.camera.model import GlobalCameraModel
+from embodied_agent.vision.models import ColorCandidate
 from robot_protocol.pose import RobotPose
 
 if TYPE_CHECKING:
@@ -111,7 +112,7 @@ class OpticalCenteringError(Exception):
 class CenteringResult:
     """归中复测产出：精拍结果 + 归中位姿 + 移位量。"""
 
-    detection: dict  # 精拍检测结果（检测服务输出同构 dict：center_u/center_v/...）
+    detection: ColorCandidate  # 精拍检测结果（检测管线强类型候选，#1333）
     centered_pose: RobotPose  # 归中观察位姿（精拍所在位姿）
     shift_xy_m: tuple[float, float]  # 相对 base_pose 的移位量（米）
 
@@ -122,7 +123,7 @@ class OpticalCentering:
     依赖经构造注入：move（归中移动 callable）、model_provider（当前生效全局
     相机模型提供者，返回 None = 未标定）。detect 为 reobserve_centered 的
     调用方注入检测 callable（找块/找槽/复检同一形态），签名
-    ``async (waypoint) -> list[检测 dict]``——在当前臂位姿拍照检测，
+    ``async (waypoint) -> list[ColorCandidate]``——在当前臂位姿拍照检测，
     waypoint 是颜色档案上下文点位名。
     """
 
@@ -139,7 +140,7 @@ class OpticalCentering:
 
     async def reobserve_centered(
         self,
-        detect: Callable[[str], Awaitable[list[dict]]],
+        detect: Callable[[str], Awaitable[list[ColorCandidate]]],
         base_pose: RobotPose,
         *,
         plane_touch_z_m: float,
@@ -156,8 +157,8 @@ class OpticalCentering:
             raise OpticalCenteringError("光心归中需要已发布的全局相机模型")
         coarse = self._sole_target(await detect(waypoint), "粗拍")
         world_x_mm, world_y_mm = model.transform(
-            coarse["center_u"],
-            coarse["center_v"],
+            coarse.center_px[0],
+            coarse.center_px[1],
             capture_pose=base_pose,
             plane_touch_z=plane_touch_z_m,
         )
@@ -177,7 +178,7 @@ class OpticalCentering:
         )
 
     @staticmethod
-    def _sole_target(detections: list[dict], stage: str) -> dict:
+    def _sole_target(detections: list[ColorCandidate], stage: str) -> ColorCandidate:
         if not detections:
             raise OpticalCenteringError(f"{stage}未检测到目标，归中中止", stage=stage)
         if len(detections) > 1:
@@ -190,7 +191,7 @@ class CenteredMeasurement:
 
     把 VisionService 高阶测量（find_block_detailed / find_tray_detailed /
     measure_placement / confirm_placed）适配到 reobserve_centered 的 detect
-    形态：detect = 现行选择管线原样跑一遍，返回选中候选的像素 dict
+    形态：detect = 现行选择管线原样跑一遍，返回选中候选的 ColorCandidate
     （0 或 1 个）——选择、消歧、排除全部复用既有管线，本层零检测逻辑。
 
     模式（配置开关 ``task_optical_centering_enabled``，热读，默认开）：
@@ -289,7 +290,7 @@ class CenteredMeasurement:
         shots: list = []
         state: dict = {}
 
-        async def detect(wp: str) -> list[dict]:
+        async def detect(wp: str) -> list[ColorCandidate]:
             pose = await self._robot.get_pose()
             measurement = await self._vision.measure_placement(block_color, pose, waypoint=wp, expected_xy=expected_xy)
             shots.append(measurement)
@@ -367,11 +368,11 @@ class CenteredMeasurement:
         area: Literal["source", "target"],
         motion,
     ):
-        """找块/找槽共形双拍：detect = 选择管线 + 选中候选像素 dict。"""
+        """找块/找槽共形双拍：detect = 选择管线 + 选中候选像素。"""
         shots: list = []
         state: dict = {}
 
-        async def detect(wp: str) -> list[dict]:
+        async def detect(wp: str) -> list[ColorCandidate]:
             result = await find_at(await self._robot.get_pose())
             shots.append(result)
             state["latest"] = result
@@ -395,7 +396,7 @@ class CenteredMeasurement:
 
     async def _reobserve(
         self,
-        detect: Callable[[str], Awaitable[list[dict]]],
+        detect: Callable[[str], Awaitable[list[ColorCandidate]]],
         *,
         waypoint: str,
         plane_touch_z_m: float,

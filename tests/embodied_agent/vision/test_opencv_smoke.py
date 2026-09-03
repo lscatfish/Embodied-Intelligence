@@ -55,7 +55,7 @@ class TestOpenCVSmokeEndToEnd:
         world_xy = (0.42, -0.28)
         # 块造在台面平面（issue #1332：方块 XY 用台面存档解算，z = 解算平面）
         det = consistent_detection(world_xy, plane_touch_z=TABLE_TOUCH, pose=flange_pose())
-        cv2.imwrite(str(tmp_path / "00_smoke.jpeg"), make_calibration_image(det["corners_px"]))
+        cv2.imwrite(str(tmp_path / "00_smoke.jpeg"), make_calibration_image(det.corners_px))
 
         pose = flange_pose()
         results = await calibrated_backend.detect(EN_RED, SOURCE_AREA_OBS, pose)
@@ -75,7 +75,7 @@ class TestOpenCVSmokeEndToEnd:
         world_xy = (0.40, -0.26)
         # 块造在台面平面（issue #1332：方块 XY 用台面存档解算，z = 解算平面）
         det = consistent_detection(world_xy, plane_touch_z=TABLE_TOUCH, pose=flange_pose())
-        cv2.imwrite(str(tmp_path / "00_svc_test.jpeg"), make_calibration_image(det["corners_px"]))
+        cv2.imwrite(str(tmp_path / "00_svc_test.jpeg"), make_calibration_image(det.corners_px))
 
         pose = flange_pose()
         block = await svc.find_block(EN_RED, pose, waypoint=SOURCE_AREA_OBS)

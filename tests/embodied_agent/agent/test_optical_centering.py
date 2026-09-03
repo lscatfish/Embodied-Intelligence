@@ -40,6 +40,13 @@ from embodied_agent.motion.optical_centering import (  # noqa: E402
     OpticalCenteringError,
     centered_capture_pose,
 )
+from embodied_agent.vision.models import ColorCandidate  # noqa: E402
+
+
+def _point_candidate(u: float, v: float, color: str = "RED") -> ColorCandidate:
+    """像素点候选替身（角点空缺——本组测试只消费中心像素）。"""
+    return ColorCandidate(color=color, center_px=(u, v), corners_px=(), area_px=0.0, angle_deg=None, quality=None)
+
 
 MODEL = synthetic_model()
 
@@ -101,10 +108,10 @@ class _ArmState:
         """中心投影口径 detect fake：按当前臂位姿把固定世界目标投到像素。"""
         state = self
 
-        async def detect(waypoint: str) -> list[dict]:
+        async def detect(waypoint: str) -> list[ColorCandidate]:
             world = np.array([[*world_xy, plane_touch_z - CUP_OFFSET]])
             u, v = project(world, (state.pose.x, state.pose.y, state.pose.z))[0]
-            return [{"center_u": float(u), "center_v": float(v)}]
+            return [_point_candidate(float(u), float(v))]
 
         return detect
 
@@ -126,8 +133,8 @@ async def test_reobserve_centered_two_shot_flow():
     # 闭环：归中位的光轴落点 = 粗拍反解出的目标世界点
     footprint_x_mm, footprint_y_mm = MODEL.optical_footprint_xy(result.centered_pose, ANCHOR_TOUCH)
     assert (footprint_x_mm / 1000.0, footprint_y_mm / 1000.0) == pytest.approx(target_world, abs=1e-3)
-    # 精拍检测即归中位上的目标像素（检测 dict 原样携带）
-    assert "center_u" in result.detection and "center_v" in result.detection
+    # 精拍检测即归中位上的目标像素（强类型候选原样携带）
+    assert result.detection.center_px[0] > 0.0 and result.detection.center_px[1] > 0.0
 
 
 @pytest.mark.asyncio
@@ -140,7 +147,7 @@ async def test_reobserve_rejects_zero_or_multiple_coarse_targets():
         return []
 
     async def multi(waypoint):
-        return [{"center_u": 1.0, "center_v": 1.0}, {"center_u": 2.0, "center_v": 2.0}]
+        return [_point_candidate(1.0, 1.0), _point_candidate(2.0, 2.0)]
 
     with pytest.raises(OpticalCenteringError, match="粗拍未检测到目标"):
         await service.reobserve_centered(zero, arm.pose, plane_touch_z_m=ANCHOR_TOUCH)
@@ -162,7 +169,7 @@ async def test_reobserve_rejects_fine_shot_target_loss():
             return []  # 粗拍有目标、精拍丢失
         world = np.array([[*target_world, ANCHOR_PLANE_PHYS]])
         u, v = project(world, (arm.pose.x, arm.pose.y, arm.pose.z))[0]
-        return [{"center_u": float(u), "center_v": float(v)}]
+        return [_point_candidate(float(u), float(v))]
 
     service = OpticalCentering(move=arm.move, model_provider=lambda: MODEL)
     with pytest.raises(OpticalCenteringError, match="精拍未检测到目标"):
@@ -175,7 +182,7 @@ async def test_reobserve_requires_published_model():
     arm = _ArmState(flange_pose())
 
     async def detect(waypoint):
-        return [{"center_u": 1.0, "center_v": 1.0}]
+        return [_point_candidate(1.0, 1.0)]
 
     service = OpticalCentering(move=arm.move, model_provider=lambda: None)
     with pytest.raises(OpticalCenteringError, match="全局相机模型"):

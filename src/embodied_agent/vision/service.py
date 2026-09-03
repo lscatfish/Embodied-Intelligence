@@ -19,7 +19,14 @@ from embodied_agent.logging_utils import logged
 from embodied_agent.robot.placement.math import PickTarget
 from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.capture import FrameSource
-from embodied_agent.vision.models import BlockFrameDetections, BlockMeasurement, BlockObject, TrayObject, VisionObject
+from embodied_agent.vision.models import (
+    BlockFrameDetections,
+    BlockMeasurement,
+    BlockObject,
+    ColorCandidate,
+    TrayObject,
+    VisionObject,
+)
 from embodied_agent.vision.opencv.backend import PLANE_SLOT_FLOOR, OpenCVDetectBackend
 from embodied_agent.vision.vm.client import VmClient
 from embodied_agent.vision.vm.task_image import TaskImagePresentationPort, TaskImageStage
@@ -101,7 +108,7 @@ class SelectionCandidate:
 
     index: int
     obj: VisionObject
-    pixel: dict | None = None
+    pixel: ColorCandidate | None = None
     excluded: bool = False
     selected: bool = False
     reason: str = ""
@@ -129,11 +136,22 @@ def _base_xy(obj: VisionObject) -> tuple[float, float]:
     return (obj.x, obj.y)
 
 
+def _detection_payload(det: ColorCandidate) -> dict:
+    """ColorCandidate → 首页识别框 wire 载荷（task_image.detections 前端契约字段）。"""
+    return {
+        "center_u": det.center_px[0],
+        "center_v": det.center_px[1],
+        "angle_deg": det.angle_deg,
+        "area": det.area_px,
+        "corners_px": [tuple(point) for point in det.corners_px],
+    }
+
+
 def select_candidates(
     objects: list[VisionObject],
     *,
     hint_xy: tuple[float, float] | None = None,
-    pixels: list[dict] | None = None,
+    pixels: list[ColorCandidate] | None = None,
     exclude_near: list[tuple[float, float]] | None = None,
 ) -> VisionSelectionResult:
     """同色候选消歧纯函数：排除/选择算法全系统仅此一份（issue #1114）。
@@ -199,9 +217,9 @@ class PlacementMeasurement:
     distance_m: float | None  # 最近点距期望槽位
     image_path: str | None  # 证据帧（含失败帧，供补偿会话落盘）
     failure: Literal["not_detected", "out_of_tolerance"] | None  # None=在槽
-    # 最近点检测的像素 dict（issue #673 归中双拍）：与 measured 同帧同检测，
-    # 光心归中的粗拍像素→世界解算复用（无重复投影）；单拍路径不消费
-    pixel: dict | None = None
+    # 最近点检测的像素候选（issue #673 归中双拍，#1333 强类型）：与 measured
+    # 同帧同检测，光心归中的粗拍像素→世界解算复用（无重复投影）；单拍路径不消费
+    pixel: ColorCandidate | None = None
 
 
 class VisionService:
@@ -763,7 +781,7 @@ class VisionService:
         for color, batch in batches.items():
             grouped.setdefault(batch.image_path, []).extend(
                 [
-                    {**detection, "color": to_zh(color), "selection": "candidate", "reason": ""}
+                    {**_detection_payload(detection), "color": to_zh(color), "selection": "candidate", "reason": ""}
                     for detection in batch.detections
                 ]
             )
@@ -778,7 +796,9 @@ class VisionService:
             if candidate.pixel is None:
                 continue
             selection = "excluded" if candidate.excluded else "selected" if candidate.selected else "candidate"
-            detections.append({**candidate.pixel, "selection": selection, "reason": candidate.reason})
+            detections.append(
+                {**_detection_payload(candidate.pixel), "selection": selection, "reason": candidate.reason}
+            )
         self._present(lambda: self._image_presentation.detections(self._image_stage, result.image_path, detections))
 
     def _present(self, action) -> None:
@@ -800,7 +820,7 @@ class VisionService:
         objects: list[VisionObject],
         *,
         hint_xy: tuple[float, float] | None = None,
-        pixels: list[dict] | None = None,
+        pixels: list[ColorCandidate] | None = None,
         exclude_near: list[tuple[float, float]] | None = None,
     ) -> VisionSelectionResult:
         return select_candidates(objects, hint_xy=hint_xy, pixels=pixels, exclude_near=exclude_near)

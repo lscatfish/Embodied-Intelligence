@@ -41,7 +41,7 @@ def write_consistent_block(tmp_path, world_xy, *, plane_touch_z=TABLE_TOUCH, pos
     det = consistent_detection(world_xy, plane_touch_z=plane_touch_z, pose=pose or flange_pose())
     img = np.zeros((960, 1280, 3), dtype=np.uint8)
     img[:] = (40, 40, 40)
-    box = np.array([(px[0], px[1]) for px in det["corners_px"]], dtype=np.int32)
+    box = np.array([(px[0], px[1]) for px in det.corners_px], dtype=np.int32)
     cv2.fillPoly(img, [box], (0, 0, 220))
     path = tmp_path / "00_test.jpeg"
     cv2.imwrite(str(path), img)

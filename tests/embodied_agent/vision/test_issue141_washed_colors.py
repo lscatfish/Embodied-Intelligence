@@ -45,7 +45,7 @@ _TOL_PX = 40
 
 def _has_hit(detections: list[dict], center: tuple[int, int]) -> bool:
     return any(
-        abs(d["center_u"] - center[0]) <= _TOL_PX and abs(d["center_v"] - center[1]) <= _TOL_PX for d in detections
+        abs(d.center_px[0] - center[0]) <= _TOL_PX and abs(d.center_px[1] - center[1]) <= _TOL_PX for d in detections
     )
 
 
@@ -92,7 +92,7 @@ class TestWashedDefaultPathBoost:
     def test_yellow_not_absorbed_by_orange(self, issue_image):
         """橙黄边界修正：黄物块（实测 H=25）能被 YELLOW 检出（修复前被 ORANGE 吞掉）。"""
         yellow = ColorDetector().detect(issue_image, EN_YELLOW)
-        assert any(abs(d["center_u"] - 2442) <= 60 and abs(d["center_v"] - 1444) <= 60 for d in yellow)
+        assert any(abs(d.center_px[0] - 2442) <= 60 and abs(d.center_px[1] - 1444) <= 60 for d in yellow)
 
     def test_boost_only_on_washed_images(self, issue_image):
         """自适应开关：洗白图触发增强，高饱和图原样通过。"""

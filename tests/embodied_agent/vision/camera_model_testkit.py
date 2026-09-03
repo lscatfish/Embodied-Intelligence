@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from embodied_agent.camera.model import GlobalCameraModel, SweepTier  # noqa: E402
 from embodied_agent.camera.store import CameraModelStore, PlaneArchives  # noqa: E402
+from embodied_agent.vision.models import ColorCandidate  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 
 # 合成场景常数（与真机同量级：1280×960、60° 水平视场、D≈350~450mm、斜装俯视）
@@ -160,6 +161,7 @@ def mask_area_px(corners_px) -> float:
 def consistent_detection(
     world_xy,
     *,
+    color: str = "RED",
     plane_touch_z: float = ANCHOR_TOUCH - 0.03,
     pose: RobotPose | None = None,
     size_mm: float = 30.0,
@@ -167,10 +169,12 @@ def consistent_detection(
     distortion=None,
     roll_deg: float = 0.0,
     cam_offset=None,
-):
-    """生成与合成模型自洽的像素检测 dict（30mm 方块经投影 oracle 落到像素）。
+) -> ColorCandidate:
+    """生成与合成模型自洽的像素检测 ColorCandidate（30mm 方块经投影 oracle 落到像素）。
 
-    world_xy 为方块中心世界坐标（米）；检测 dict 与生产 DetectionService 输出同构。
+    world_xy 为方块中心世界坐标（米）；候选与生产 DetectionService 输出同构
+    （#1333 强类型）。quality 置 None——testkit 只伪造 I/O 边界，不复刻生产
+    quality 派生数学（detector L0 测试单独锁）。
     distortion 透传给投影 oracle（缺省 = 强畸变真值；零向量生成无畸变观测，issue #670）。
     roll_deg 透传相机安装转角（issue #771）；cam_offset 透传光心偏移覆盖（issue #773）。
     """
@@ -186,10 +190,11 @@ def consistent_detection(
     )
     corners_px = [(float(p[0]), float(p[1])) for p in pixels]
     center = pixels.mean(axis=0)
-    return {
-        "center_u": float(center[0]),
-        "center_v": float(center[1]),
-        "corners_px": corners_px,
-        "angle_deg": angle_deg,
-        "area": mask_area_px(corners_px),
-    }
+    return ColorCandidate(
+        color=color,
+        center_px=(float(center[0]), float(center[1])),
+        corners_px=tuple(corners_px),
+        angle_deg=angle_deg,
+        area_px=mask_area_px(corners_px),
+        quality=None,
+    )

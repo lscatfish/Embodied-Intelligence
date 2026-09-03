@@ -25,7 +25,7 @@ from embodied_agent.camera.store import (
 )
 from embodied_agent.vision.capture import FrameSource
 from embodied_agent.vision.image_selector import latest_capture_image
-from embodied_agent.vision.models import VisionObject
+from embodied_agent.vision.models import ColorCandidate, VisionObject
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 from embodied_agent.vision.opencv.detector import ColorDetector
@@ -73,7 +73,7 @@ class OpenCVDetectionBatch:
     """同一次 CAPTURE 的世界坐标对象、像素检测结果和原图路径。"""
 
     objects: list[VisionObject]
-    detections: list[dict]
+    detections: list[ColorCandidate]
     image_path: str
     plane: str | None = None  # 解算平面语义（None=逐检测估高，slot_floor=槽底存档）
     color_profile: str | None = None
@@ -91,7 +91,7 @@ class OpenCVPixelBatch:
     """
 
     image_path: str
-    detections: tuple[dict, ...]
+    detections: tuple[ColorCandidate, ...]
 
 
 class OpenCVDetectBackend:
@@ -291,7 +291,7 @@ class OpenCVDetectBackend:
         waypoint: str,
         capture_pose: RobotPose,
         plane: str | None,
-        detections: list[dict],
+        detections: list[ColorCandidate],
     ) -> OpenCVDetectionBatch:
         """逐检测解算（估高 / transform / #673 对齐过滤）；单色与多色路径共用。
 
@@ -316,9 +316,9 @@ class OpenCVDetectBackend:
         # 像素检测与解算对象一一对齐（issue #673）
         kept_detections = []
         for det in detections:
-            corners = [(float(px[0]), float(px[1])) for px in det["corners_px"]]
+            corners = [(float(px[0]), float(px[1])) for px in det.corners_px]
             x_mm, y_mm = model.transform(
-                det["center_u"], det["center_v"], capture_pose=capture_pose, plane_touch_z=plane_touch_z
+                det.center_px[0], det.center_px[1], capture_pose=capture_pose, plane_touch_z=plane_touch_z
             )
             angle_deg = model.transform_angle(corners, capture_pose=capture_pose, plane_touch_z=plane_touch_z)
             results.append(
@@ -386,11 +386,11 @@ class OpenCVDetectBackend:
             raise CalibrationNotReadyError("uncalibrated")
         return stored.model, stored.plane_archives
 
-    def find_candidates(self, image, waypoint: str | None = None) -> list[dict]:
+    def find_candidates(self, image, waypoint: str | None = None) -> list[ColorCandidate]:
         """颜色标定页用：全 6 色扫描汇总候选色块（委托 DetectionService，策略=档案∪默认并集）。"""
         return self._detection.find_candidates(image, waypoint)
 
-    def detect_sync(self, path: str, color: str, waypoint: str | None = None) -> list[dict]:
+    def detect_sync(self, path: str, color: str, waypoint: str | None = None) -> list[ColorCandidate]:
         """同步检测（在 to_thread 中执行，不阻塞事件循环）。waypoint 有颜色档案时按档案过滤。"""
         image = cv2.imread(path)
         if image is None:
@@ -401,7 +401,7 @@ class OpenCVDetectBackend:
 
     def detect_multi_sync(
         self, path: str, colors: list[str], waypoint: str | None = None
-    ) -> dict[str, tuple[list[dict], str]]:
+    ) -> dict[str, tuple[list[ColorCandidate], str]]:
         """同步多色检测（在 to_thread 中执行，不阻塞事件循环）：一次 imread，多色共享预处理。
 
         waypoint 有颜色档案时按档案过滤。返回 {颜色: (检出列表, 档案状态)}

@@ -177,9 +177,9 @@ def _assert_color_gate(image: np.ndarray, world: SimWorld, context: str) -> None
             f"多检 = 跨色串色/噪点伪检出，少检 = {color} 块未被生产管线识别）"
         )
         center = found[0]
-        offset = math.hypot(center["center_u"] - u, center["center_v"] - v)
+        offset = math.hypot(center.center_px[0] - u, center.center_px[1] - v)
         assert offset <= _CENTER_TOLERANCE_PX, (
-            f"[{context}] {color} 检出中心 ({center['center_u']:.0f}, {center['center_v']:.0f}) "
+            f"[{context}] {color} 检出中心 ({center.center_px[0]:.0f}, {center.center_px[1]:.0f}) "
             f"偏离投影落点 ({u:.0f}, {v:.0f}) 达 {offset:.0f}px（> {_CENTER_TOLERANCE_PX}px，"
             f"投影/摆位/检出位置语义不一致）"
         )
