@@ -144,21 +144,29 @@ class BlockHeightService:
         下一步意外生效）；请求其他模式则立即切换并清除 pending。
         """
         occurred_at = utc_now_iso()
+        session_id = self._session.session_id if self._session is not None else None
         if self._session is None:
             old = self._mode
             if old == mode:
-                change = HeightSourceChange(old, mode, True, None, request_text, "模式未变化", occurred_at)
+                change = HeightSourceChange(old, mode, True, None, request_text, "模式未变化", occurred_at, session_id)
                 self._log.info("高度模式请求忽略（无会话，模式未变化）: %s", request_text)
                 return change
             self._mode = mode
-            change = HeightSourceChange(old, mode, True, None, request_text, "空闲立即生效", occurred_at)
+            change = HeightSourceChange(old, mode, True, None, request_text, "空闲立即生效", occurred_at, session_id)
             self._log.info("高度模式切换: %s -> %s（%s）", old, mode, change.reason)
             return change
         session = self._session
         if session.active_step is not None:
             if session.pending_mode == mode:
                 return HeightSourceChange(
-                    session.mode, mode, False, session.active_step + 1, request_text, "已在待生效队列", occurred_at
+                    session.mode,
+                    mode,
+                    False,
+                    session.active_step + 1,
+                    request_text,
+                    "已在待生效队列",
+                    occurred_at,
+                    session_id,
                 )
             self._session = replace(session, pending_mode=mode)
             change = HeightSourceChange(
@@ -169,6 +177,7 @@ class BlockHeightService:
                 request_text,
                 "步骤执行中，切换在下一步前生效",
                 occurred_at,
+                session_id,
             )
             self._log.info(
                 "高度模式切换登记 pending: %s -> %s（步骤 %s 后生效）", session.mode, mode, session.active_step
@@ -179,13 +188,15 @@ class BlockHeightService:
             if session.pending_mode is not None:
                 # 用户改口重申当前模式：取消待生效切换，旧 pending 不得在下一步意外生效
                 self._session = replace(session, pending_mode=None)
-                change = HeightSourceChange(old, mode, True, None, request_text, "已取消待生效切换", occurred_at)
+                change = HeightSourceChange(
+                    old, mode, True, None, request_text, "已取消待生效切换", occurred_at, session_id
+                )
                 self._log.info("高度模式重申当前模式，取消待生效切换: %s（%s）", mode, request_text)
                 return change
-            return HeightSourceChange(old, mode, True, None, request_text, "模式未变化", occurred_at)
+            return HeightSourceChange(old, mode, True, None, request_text, "模式未变化", occurred_at, session_id)
         self._mode = mode
         self._session = replace(session, mode=mode, pending_mode=None, revision=session.revision + 1)
-        change = HeightSourceChange(old, mode, True, None, request_text, "空闲立即生效", occurred_at)
+        change = HeightSourceChange(old, mode, True, None, request_text, "空闲立即生效", occurred_at, session_id)
         self._log.info("高度模式切换: %s -> %s（%s）", old, mode, change.reason)
         return change
 

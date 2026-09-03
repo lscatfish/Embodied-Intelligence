@@ -32,8 +32,16 @@ _HEIGHT_MODE_SUCCESS_TEXT: dict[HeightSourceMode, str] = {
     HeightSourceMode.MANUAL: "已切换为人工高度。",
     HeightSourceMode.MULTIVIEW: "已切换为视觉测量高度。",
 }
+_HEIGHT_ALREADY_TEXT: dict[HeightSourceMode, str] = {
+    # 模式未变化/重申当前模式：如实播报，不虚报「已切换」（评审 P3-⑤）
+    HeightSourceMode.MANUAL: "当前已是人工高度，设置保持不变",
+    HeightSourceMode.MULTIVIEW: "当前已是视觉测量高度，设置保持不变",
+}
 _HEIGHT_DEFERRED_TEXT = "当前步骤正在执行，切换将在下一步前生效"
 _HEIGHT_UNRECOGNIZED_TEXT = "未识别高度来源，当前设置保持不变"
+# 任务执行中、步骤间隙切换成功：成功反馈后追加「下一步生效」（#1340 §五.6，评审 P2），
+# 明确告知下一次抓取/放置才消费新高度
+_HEIGHT_NEXT_STEP_TEXT = "下一步抓取/放置时生效。"
 
 
 class AgentOrchestrator:
@@ -138,6 +146,16 @@ class AgentOrchestrator:
 
         if self.state != AgentState.WAITING:
             self._log("agent", "asr_ignored", f"当前状态 {self.state.value}，忽略识别结果（需先喊唤醒词）")
+            return
+
+        # stop/reset 优先级最高：WAITING 态同样先于高度命令闸门，组合词（如
+        # 「取消使用人工高度」）不得被高度命令识别截胡（评审 P3-②）
+        fuzzy = fuzzy_match(text)
+        if fuzzy == "stop":
+            await self.handle_stop()
+            return
+        if fuzzy == "reset":
+            await self.handle_reset()
             return
 
         # 明确高度命令优先于大模型意图（本地确定性解析，不调大模型、不持锁）
@@ -247,10 +265,12 @@ class AgentOrchestrator:
         """本地确定性高度来源命令统一入口（issue #1363）。
 
         优先级由调用方保证（stop/reset 先于本函数，_on_asr 与 handle_text_command
-        共用本入口，不得各写一套）。命中明确短语 → 请求模式切换并播报（立即生效 /
-        步骤执行中延迟生效）；执行态外含高度关键词但未命中明确短语 → 播报「未识别
-        反馈」（不落大模型）；其余返回 False 交后续链路。未接线 BlockHeightService
-        （B6 组合根负责）时恒 False，保持原链路不变。
+        共用本入口，不得各写一套）。命中明确短语 → 请求模式切换并按场景播报：
+        步骤执行中登记 pending（延迟生效文案）；任务执行中、步骤间隙切换成功追加
+        「下一步生效」；重申当前模式如实播报「当前已是…」；空闲切换播成功文案。
+        疑似高度命令但未命中明确短语 → 播报「未识别反馈」（执行态同样不静默、不
+        登记 pending，不落大模型自由解释）；其余返回 False 交后续链路。未接线
+        BlockHeightService（B6 组合根负责）时恒 False，保持原链路不变。
         """
         if self._height_service is None:
             return False
@@ -260,16 +280,25 @@ class AgentOrchestrator:
             self._log(
                 "agent",
                 "height_mode_change",
-                f"旧={change.old_mode.value} 新={change.requested_mode.value} "
+                f"session={change.session_id} 旧={change.old_mode.value} 新={change.requested_mode.value} "
                 f"applied={change.applied} 生效步骤={change.effective_step} 原因={change.reason}",
             )
             if not change.applied and change.effective_step is not None:
+                # 步骤执行中：只登记 pending，当前步骤快照不变（#1340 §五.4/5）
                 self.ctx.announcer.announce(_HEIGHT_DEFERRED_TEXT)
+            elif change.old_mode == change.requested_mode:
+                # 模式未变化/重申当前模式：如实播报，不虚报「已切换」（评审 P3-⑤）
+                self.ctx.announcer.announce(_HEIGHT_ALREADY_TEXT[mode])
+            elif self.state in _EXECUTING_STATES:
+                # 任务执行中、步骤间隙切换成功：追加「下一步生效」告知下次抓取/放置才消费
+                # （#1340 §五.6，评审 P2）
+                self.ctx.announcer.announce(_HEIGHT_MODE_SUCCESS_TEXT[mode] + _HEIGHT_NEXT_STEP_TEXT)
             else:
                 self.ctx.announcer.announce(_HEIGHT_MODE_SUCCESS_TEXT[mode])
             return True
-        if self.state not in _EXECUTING_STATES and looks_like_height_command(text):
-            # 执行态外的高度命令尝试：播报未识别反馈，防止落大模型自由解释（#1340 §五.3）
+        if looks_like_height_command(text):
+            # 疑似高度命令但未命中明确短语：播报未识别反馈，不登记 pending、不落大模型
+            # 自由解释（#1340 §五.7：来源不明播「未识别…」；执行态同样不静默，评审 P3-①）
             self.ctx.announcer.announce(_HEIGHT_UNRECOGNIZED_TEXT)
             self._log("agent", "height_mode_unrecognized", f"高度命令未命中明确短语: {text}")
             return True

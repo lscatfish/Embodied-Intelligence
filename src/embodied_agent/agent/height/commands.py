@@ -10,10 +10,11 @@
 ``MANUAL_PHRASES``/``MULTIVIEW_PHRASES`` 供测试与文档引用。容错仅限首尾空白与
 标点（ASR/文字入口可能带句尾标点），短语内部不拆词、不近义扩展。
 
-``looks_like_height_command`` 是轻量意图闸门：文本含高度命令关键词（高度/测量）
-即视为一次高度命令尝试，供 Orchestrator 在未命中明确短语时播报「未识别高度
-来源，当前设置保持不变」而非落入大模型自由解释（#1340 §五.3/7）。本模块纯
-函数、无 I/O、无状态。
+``looks_like_height_command`` 是轻量意图闸门：含「高度」，或「测量」与高度来源词
+（人工/视觉）共现即视为一次高度命令尝试，供 Orchestrator 在未命中明确短语时播报
+「未识别高度来源，当前设置保持不变」而非落入大模型自由解释（#1340 §五.3/7）。
+普通「测量」指令（如「测量一下」，与高度来源无关）不算高度命令、放行给大模型
+（评审 P3-③ 收紧，避免闸门误伤）。本模块纯函数、无 I/O、无状态。
 """
 
 from __future__ import annotations
@@ -24,8 +25,12 @@ from embodied_agent.agent.height.models import HeightSourceMode
 MANUAL_PHRASES: frozenset[str] = frozenset({"使用人工高度", "切换到人工测量"})
 MULTIVIEW_PHRASES: frozenset[str] = frozenset({"使用视觉高度", "切换到视觉测量"})
 
-# 高度命令意图关键词：命中即视为一次高度命令尝试（looks_like_height_command 用）
-HEIGHT_COMMAND_KEYWORDS: tuple[str, ...] = ("高度", "测量")
+# 高度命令意图关键词：含「高度」即视为一次高度命令尝试（looks_like_height_command 用）。
+# 「测量」单独出现（如「测量一下」）不算高度命令，须与高度来源词（人工/视觉）共现才拦截，
+# 普通测量指令放行给大模型（评审 P3-③）。
+HEIGHT_COMMAND_KEYWORDS: tuple[str, ...] = ("高度",)
+HEIGHT_SOURCE_WORDS: tuple[str, ...] = ("人工", "视觉")
+MEASURE_WORD = "测量"
 
 # 首尾容错字符：全/半角空白 + 句末标点（ASR/文字入口常见的收尾修饰）
 _TRIM_CHARS = " \t\r\n\f\v\u3000，。！？!?；;：:、~～…．."
@@ -47,14 +52,21 @@ def parse_height_source_command(text: str) -> HeightSourceMode | None:
 
 
 def looks_like_height_command(text: str) -> bool:
-    """是否一次高度命令尝试：含「高度」/「测量」关键词即视为（不含则不拦截）。"""
+    """是否一次高度命令尝试：含「高度」，或「测量」与高度来源词（人工/视觉）共现即视为。
+
+    普通「测量」指令（与高度来源无关）不拦截、放行给大模型（评审 P3-③）。
+    """
     normalized = _normalize(text)
-    return any(keyword in normalized for keyword in HEIGHT_COMMAND_KEYWORDS)
+    if "高度" in normalized:
+        return True
+    return MEASURE_WORD in normalized and any(word in normalized for word in HEIGHT_SOURCE_WORDS)
 
 
 __all__ = [
     "HEIGHT_COMMAND_KEYWORDS",
+    "HEIGHT_SOURCE_WORDS",
     "MANUAL_PHRASES",
+    "MEASURE_WORD",
     "MULTIVIEW_PHRASES",
     "looks_like_height_command",
     "parse_height_source_command",

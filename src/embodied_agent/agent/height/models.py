@@ -133,7 +133,12 @@ class ResolvedBlockHeight:
 
 @dataclass(frozen=True)
 class HeightSourceChange:
-    """一次模式变更记录（request_mode 返回值，随任务证据保存）。"""
+    """一次模式变更记录（request_mode 返回值，随任务证据保存）。
+
+    session_id 为本次变更所属会话：有会话（start_session 后）时填入；无会话
+    （进程级空闲切换）时为 None（评审 P3-④，#1340 §五.8 要求每次变更记录
+    session_id）。
+    """
 
     old_mode: HeightSourceMode
     requested_mode: HeightSourceMode
@@ -142,6 +147,7 @@ class HeightSourceChange:
     request_text: str
     reason: str
     occurred_at: str
+    session_id: str | None = None
 
 
 __all__ = [
