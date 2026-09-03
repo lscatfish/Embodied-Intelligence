@@ -551,7 +551,7 @@ class HomographySweepService:
 
     依赖经构造注入：robot（None 时 anchor/sweep 报 503）、waypoints（点位示教查询 +
     观察位取值）、get_context（取 vision 的拍照能力）、detection（色块检测）、
-    config（vision_backend 决定检测策略/焦距/档位）、logger（None 则静默）、
+    config（焦距/档位等标定参数）、logger（None 则静默）、
     camera_model_store（必填——issue #401 实例归一：生产始终注入组合根唯一实例，
     发布后的热更新经 store 订阅机制驱动）。
     """

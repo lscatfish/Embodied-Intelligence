@@ -51,9 +51,9 @@ async def capture_for_session(get_context: Callable, session_error: Callable) ->
         raise session_error(exc.detail, status_code=exc.status_code) from exc
 
 
-async def detect_frame(detection: DetectionService, image, color: str, waypoint: str, *, vision_backend: str):
-    """统一帧检测：OpenCV 模式仅档案策略（无档案回退默认）；VM 模式纯默认阈值。"""
-    policy = SearchPolicy.PROFILE_THEN_DEFAULT if vision_backend == "opencv" else SearchPolicy.DEFAULT_ONLY
+async def detect_frame(detection: DetectionService, image, color: str, waypoint: str):
+    """统一帧检测：仅档案策略（有档案用档案，无档案回退默认阈值）。"""
+    policy = SearchPolicy.PROFILE_THEN_DEFAULT
     return await asyncio.to_thread(detection.detect, image, color, waypoint, policy=policy)
 
 

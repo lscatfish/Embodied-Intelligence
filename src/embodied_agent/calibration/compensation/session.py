@@ -1207,13 +1207,7 @@ class PlacementCompensationService:
         return self._session
 
     async def precheck(self) -> list[dict[str, Any]]:
-        items: list[dict[str, Any]] = [
-            {
-                "kind": "vision_backend",
-                "ok": self._config.vision_backend == "opencv",
-                "reason": None if self._config.vision_backend == "opencv" else "opencv_backend_required",
-            }
-        ]
+        items: list[dict[str, Any]] = []
         try:
             fingerprints = await asyncio.to_thread(self.layer_fingerprints)
             items.extend(
