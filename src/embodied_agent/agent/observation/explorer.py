@@ -28,8 +28,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
-from embodied_agent.agent.context import CancellationGuard
 from embodied_agent.agent.observation.assessment import (
     TRAY_SLOT_COLORS,
     RegionAssessment,
@@ -46,7 +46,6 @@ from embodied_agent.agent.observation.models import (
     SemanticRegionBinding,
 )
 from embodied_agent.agent.observation.sites import ObservationSiteStore, eligible_waypoints
-from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.robot.service import RobotService
 from embodied_agent.vision.models import (
     BlockObservation,
@@ -55,6 +54,12 @@ from embodied_agent.vision.models import (
     TraySlotObservation,
 )
 from embodied_agent.vision.service import VisionService
+
+if TYPE_CHECKING:
+    # 协作取消守卫经构造注入（鸭子型 checkpoint）；运行时 import 会经 context →
+    # workspace → observation 包形成环，与 step.py 一律 TYPE_CHECKING
+    from embodied_agent.agent.context import CancellationGuard
+    from embodied_agent.agent.workspace import AssemblyWorkspace
 
 # bootstrap 实体集只收直接观测（detect 产出的槽观测来源仅有 direct_line/direct_color；
 # 口径窄于 assessment._MATCHED_SLOT_SOURCES——bootstrap 帧不经过归类，不会出现

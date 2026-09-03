@@ -19,7 +19,6 @@ from pathlib import Path
 
 import pytest
 
-from embodied_agent.agent.observation.assessment import classify_scene_candidates
 from embodied_agent.agent.observation.models import SceneClassification
 from embodied_agent.agent.tasks.assembly.step import AssemblyStepFailure
 from embodied_agent.agent.tasks.assembly.task import AssemblyTaskRunner
@@ -53,7 +52,6 @@ from step_testkit import (  # noqa: E402
 from test_assembly_step_order import make_motion  # noqa: E402
 from testkit_data import (  # noqa: E402
     FRAME_ANGLE_DEG,
-    TARGET_POSE,
     block_instance_snapshot,
     tray_baseline_snapshot,
 )
@@ -145,9 +143,7 @@ def _make_ctx(explorer: FakeExplorer, *, anchor=None):
 
 
 def _execute(ctx, explorer):
-    executor = make_executor(
-        ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, explorer=explorer
-    )
+    executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, explorer=explorer)
     return executor.execute(
         AssemblyTask(seq=1, block_color="红", target_color="黄"),
         motion=make_motion(ctx),
@@ -276,7 +272,6 @@ class TestFrameAngleTrigger:
     async def test_frame_angle_jump_triggers_follow(self):
         """纯旋转（板绕心转 4°，槽位偏移 ~7mm < 25mm 位置触发器失明）：框角跳变
         触发跟随，六槽 direct 锚点拟合 M，先验框角随 Δθ 折叠更新。"""
-        from step_testkit import recheck_frame
 
         rotated_yellow = _rotated_xy("T_YELLOW", 4.0)
         frame = board_frame(rotation_deg=4.0)
@@ -285,8 +280,7 @@ class TestFrameAngleTrigger:
                 # 复检帧：红块落在旋转后的黄槽（占位与板一致）
                 "placement_check": [
                     make_snapshot(
-                        tray_slots=board_frame(rotation_deg=4.0).tray_slots
-                        + (slot_obs("RED", rotated_yellow),)
+                        tray_slots=board_frame(rotation_deg=4.0).tray_slots + (slot_obs("RED", rotated_yellow),)
                     )
                 ],
             },

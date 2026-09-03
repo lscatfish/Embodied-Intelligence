@@ -19,7 +19,7 @@ from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityK
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
 from embodied_agent.motion.flows.task2 import Task2Motion
-from robot_protocol.colors import ZH_TO_EN, to_zh
+from robot_protocol.colors import to_zh
 
 # tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -94,9 +94,7 @@ _BLOCK_ONLY_COLORS = ("青", "粉", "棕")
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("block_color,target_color", [(color, color) for color in _SLOT_COLORS] + [("RED", "RED")])
-async def test_same_color_placement_is_completed_without_claiming_visual_confirmation(
-    block_color, target_color
-):
+async def test_same_color_placement_is_completed_without_claiming_visual_confirmation(block_color, target_color):
     """同色六槽色及英文输入：走捷径不采帧，步骤完成但不伪称复测通过（INDETERMINATE）。"""
     explorer = FakeExplorer()
     ctx = _env(explorer)

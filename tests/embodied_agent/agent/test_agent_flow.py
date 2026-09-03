@@ -64,7 +64,6 @@ from testkit_data import (  # noqa: E402
     SOURCE_POSE,
     TARGET_POSE,
     TASK_CARD_OBS,
-    TRAY_PRIORS,
     WAYPOINT_SOURCE_OBS,
     WAYPOINT_TARGET_OBS,
     block_instance_snapshot,
@@ -461,9 +460,7 @@ class TestAssemblyTask:
         ]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=SixBlockVm())
         # 六步复检帧：每步块色候选落在目标槽（bootstrap 基线 = FakeExplorer 确认快照）
-        explorer = FakeExplorer(
-            frames={"placement_check": [recheck_frame(b, t) for b, t in _SIX_STEPS]}
-        )
+        explorer = FakeExplorer(frames={"placement_check": [recheck_frame(b, t) for b, t in _SIX_STEPS]})
         runner = AssemblyTaskRunner(ctx, ctx.cancel, explorer=explorer)
         assert await runner.start() is True
 
@@ -539,6 +536,7 @@ class TestDisambiguation:
         found = result.selected
         assert found is not None
         assert found.x == pytest.approx(0.35)  # 选中的是远处的真托盘（绝对坐标米）
+
 
 # ─── Orchestrator ───
 

@@ -299,8 +299,14 @@ class AssemblyStepExecutor:
             self._vision, TaskImageStage("placement_check", block_color=block_color, tray_color=target_color)
         ):
             classification = self._classify(frame)
-            # classify 输出六槽完整（基线在 bootstrap 已建），slot_key 必有；缺失即崩
-            predicted = next(slot for slot in classification.slots if slot.slot_id == slot_key)
+            # classify 输出六槽完整（基线在 bootstrap 已建），slot_key 必有；
+            # 缺失 = 调用序破坏（未 bootstrap 即执行单步），显式报错不兜底
+            predicted = next((slot for slot in classification.slots if slot.slot_id == slot_key), None)
+            if predicted is None:
+                raise RuntimeError(
+                    f"场景归类缺失槽 {slot_key}（应六槽完整；托盘基线未建立或已损坏，"
+                    "单步执行前必须完成 explorer bootstrap）"
+                )
             world_candidates = [slot for slot in frame.tray_slots if slot.color == to_en(block_color)]
             in_tolerance = [
                 slot

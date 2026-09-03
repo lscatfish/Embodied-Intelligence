@@ -41,7 +41,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.agent.observation.models import (
     BLOCK_ONLY_COLORS,
@@ -50,7 +50,6 @@ from embodied_agent.agent.observation.models import (
     RelationState,
     SceneClassification,
 )
-from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.calibration.board.pose import (
     BoardTransform,
     SlotObservation,
@@ -64,6 +63,9 @@ from embodied_agent.vision.models import (
 )
 from robot_protocol.block_specs import top_size_mm_for
 from robot_protocol.workspace_keys import TRAY_KEY_PREFIX, constellation_key
+
+if TYPE_CHECKING:
+    from embodied_agent.agent.workspace import AssemblyWorkspace
 
 # ─── 判据常量（全部未经实体数据校准，#1333 黑框线评估纪律；生产闸值待 #1351 实测） ───
 

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -30,9 +29,7 @@ from robot_protocol.pose import RobotPose
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from step_testkit import FakeCompensation  # noqa: E402
 from testkit_data import (  # noqa: E402
-    TRAY_PRIORS,
     WAYPOINT_SOURCE_OBS,
-    WAYPOINT_TARGET_OBS,
     block_instance_snapshot,
     tray_baseline_snapshot,
 )

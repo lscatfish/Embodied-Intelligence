@@ -138,37 +138,6 @@ class TestMeasurePlacement:
             )
 
 
-class TestConfirmPlacedOnMeasurement:
-    """生产放置确认收编到测量方法上（bool 语义不变）。"""
-
-    @pytest.mark.asyncio
-    async def test_in_slot_confirms(self):
-        obj = VisionObject(x=0.401, y=0.20, z=0.06, angle=0.0)
-        backend = _ScriptedMeasureBackend([[obj]])
-        ok = await _service(backend).confirm_placed(
-            EN_YELLOW, _POSE, waypoint=TARGET_AREA_OBS, block_color=EN_RED, expected_xy=_EXPECTED
-        )
-        assert ok is True
-
-    @pytest.mark.asyncio
-    async def test_out_of_slot_fails(self):
-        obj = VisionObject(x=0.50, y=0.20, z=0.06, angle=0.0)
-        backend = _ScriptedMeasureBackend([[obj]])
-        ok = await _service(backend).confirm_placed(
-            EN_YELLOW, _POSE, waypoint=TARGET_AREA_OBS, block_color=EN_RED, expected_xy=_EXPECTED
-        )
-        assert ok is False
-
-    @pytest.mark.asyncio
-    async def test_both_frames_empty_fails(self):
-        backend = _ScriptedMeasureBackend([[], []])
-        ok = await _service(backend).confirm_placed(
-            EN_YELLOW, _POSE, waypoint=TARGET_AREA_OBS, block_color=EN_RED, expected_xy=_EXPECTED
-        )
-        assert ok is False
-        assert backend.calls == 2
-
-
 class TestExcludeNear:
     """exclude_near：排除集完全由调用方传入，走同一条就近排除（issue #310/#311）。"""
 

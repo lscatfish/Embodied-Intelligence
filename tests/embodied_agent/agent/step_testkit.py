@@ -48,6 +48,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # observation 子目录入 sys.path（assessment_testkit 托盘几何/快照工厂单一事实源）
 sys.path.insert(0, str(Path(__file__).resolve().parent / "observation"))
 
+# 托盘几何/快照/槽观测工厂复用导出（assessment_testkit 单一事实源，#1333 W3b-B2）
+from assessment_testkit import (  # noqa: E402
+    TRAY_COLOR_PRIORS,
+    make_snapshot,
+    six_direct_slots,
+    slot_obs,
+    slot_priors,
+)
 from speech_testkit import FakeSpeechClient  # noqa: E402
 from testkit_data import (  # noqa: E402
     AWAY_POSE,
@@ -55,6 +63,7 @@ from testkit_data import (  # noqa: E402
     WAYPOINT_SOURCE_OBS,
     fake_waypoint_world,
     goto,
+    tray_baseline_snapshot,  # noqa: E402
 )
 
 from embodied_agent.agent.context import CancellationGuard
@@ -64,7 +73,10 @@ from embodied_agent.agent.observation.models import (
     RegionStatus,
     SemanticRegionBinding,
 )
-from embodied_agent.agent.observation.sites import ObservationSiteStore
+from embodied_agent.agent.observation.sites import (
+    TARGET_MAIN_SITE_ID,  # noqa: E402
+    ObservationSiteStore,
+)
 from embodied_agent.agent.tasks.assembly.step import AssemblyStepExecutor
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
 from embodied_agent.agent.workspace import AssemblyWorkspace
@@ -88,19 +100,6 @@ from embodied_agent.vision.service import (
 from robot_protocol.colors import to_en
 from robot_protocol.compensation_math import apply_world_compensation
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
-
-# 托盘几何/快照/槽观测工厂复用导出（assessment_testkit 单一事实源，#1333 W3b-B2）
-from assessment_testkit import (  # noqa: E402
-    SIX_TRAY_COLORS,
-    TRAY_COLOR_PRIORS,
-    direct_slots_for,
-    make_snapshot,
-    six_direct_slots,
-    slot_obs,
-    slot_priors,
-)
-from embodied_agent.agent.observation.sites import TARGET_MAIN_SITE_ID  # noqa: E402
-from testkit_data import tray_baseline_snapshot  # noqa: E402
 
 
 class MockAI:
@@ -335,7 +334,9 @@ class FakeExplorer(ObservationExplorer):
             log=lambda *_args: None,
             cancel=make_cancel(),
         )
-        self._frames: dict[str, list[ObservationSnapshot]] = {stage: list(queue) for stage, queue in (frames or {}).items()}
+        self._frames: dict[str, list[ObservationSnapshot]] = {
+            stage: list(queue) for stage, queue in (frames or {}).items()
+        }
         self._default = default if default is not None else default_tray_frame
         self._snapshot = snapshot if snapshot is not None else confirmed_tray_snapshot()
         self.discover_calls: list[tuple[str, str, str]] = []  # (session_id, required_role, stage)

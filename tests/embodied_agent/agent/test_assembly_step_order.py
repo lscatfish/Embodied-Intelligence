@@ -24,13 +24,11 @@ from embodied_agent.agent.tasks.assembly.task import AssemblyTaskRunner
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
 from embodied_agent.motion.flows.task2 import Task2Motion
-from robot_protocol.colors import to_en
 from robot_protocol.pose import RobotPose
 
 # tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from step_testkit import (  # noqa: E402
-    TRAY_COLOR_PRIORS,
     FakeExplorer,
     FakeMultiview,
     RecordingRobot,
@@ -40,14 +38,11 @@ from step_testkit import (  # noqa: E402
     make_executor,
     make_snapshot,
     recheck_frame,
-    slot_obs,
     slot_priors,
 )
 from testkit_data import (  # noqa: E402
     AWAY_POSE,
-    SOURCE_POSE,
     TARGET_POSE,
-    TRAY_PRIORS,
     WAYPOINT_SOURCE_OBS,
     WAYPOINT_TARGET_OBS,
     goto,
@@ -144,9 +139,7 @@ class TestStepOrder:
     @pytest.mark.asyncio
     async def test_consecutive_steps_skip_repeat_target_goto(self):
         """连续两步：第一步复测后臂在 target 侧，第二步不再长途往返 target。"""
-        explorer = FakeExplorer(
-            frames={"placement_check": [recheck_frame("红", "黄"), recheck_frame("绿", "紫")]}
-        )
+        explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄"), recheck_frame("绿", "紫")]})
         ctx = make_ctx(explorer=explorer)
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, explorer=ctx.explorer)
         motion = make_motion(ctx)
