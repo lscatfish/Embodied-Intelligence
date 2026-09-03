@@ -34,7 +34,6 @@ from embodied_agent.agent.observation.assessment import (
     board_transform_from_anchors,
     candidates_by_color,
     classify_scene_candidates,
-    classify_scene_candidates_legacy,
     finalize_scene_classification,
 )
 from embodied_agent.agent.observation.association import (
@@ -99,7 +98,6 @@ __all__ = [
     "board_transform_from_anchors",
     "candidates_by_color",
     "classify_scene_candidates",
-    "classify_scene_candidates_legacy",
     "eligible_waypoints",
     "finalize_scene_classification",
 ]

@@ -57,11 +57,10 @@ unresolved / inconsistent 判据（#1333 状态语义共识 + #1331 §六）：
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from embodied_agent.agent.observation.association import associate_block_candidates
 from embodied_agent.agent.observation.models import (
     BLOCK_ONLY_COLORS,
     TRAY_SLOT_COLORS,
@@ -172,8 +171,8 @@ def board_transform_from_anchors(
 def candidates_by_color(candidates: Sequence[ColorCandidate]) -> dict[str, tuple[ColorCandidate, ...]]:
     """平铺颜色候选按英文色名分组（保持插入序）。
 
-    九色物理候选统一走世界系（tray_slots），本分组仅保留给像素候选消费方
-    （step.py A4 迁移前的兼容装配）；classify_scene_candidates 已不再消费它。
+    九色物理候选统一走世界系（tray_slots）；classify_scene_candidates 已不再消费
+    本分组（issue #1331 W3 删除像素块分支后仅剩外部像素候选消费方使用）。
     """
     grouped: dict[str, list[ColorCandidate]] = {}
     for candidate in candidates:
@@ -469,36 +468,6 @@ def finalize_scene_classification(
     )
 
 
-def classify_scene_candidates_legacy(
-    *,
-    color_candidates: Mapping[str, Sequence[ColorCandidate]],
-    tray_slots: Sequence[TraySlotObservation],
-    workspace,
-    snapshot: ObservationSnapshot,
-) -> SceneClassification:
-    """旧签名兼容入口（issue #1331 W3，**A4 迁移前临时**）。
-
-    ``step.py`` 在 A4（#1357 接入 observe_at_current）之前仍直接调用旧签名的
-    场景归类；本函数以现有公开写/读接口为桥，内部复用新纯函数管线：
-    workspace 只读导出 context → ``classify_scene_candidates`` → 空历史轨迹关联
-    （无会话轨迹时每候选解释唯一 → 全部 NEW uuid）→ ``finalize_scene_classification``。
-    不含 ``site_id + color`` 身份公式、不含像素候选再造块分支。
-
-    TODO(#1357): A4 迁移 step.py 到 ``explorer.observe_at_current`` 后删除本函数。
-    """
-    # 评估函数不接收可变 workspace 对象：经 observation_context 一次性导出不可变上下文
-    context = workspace.observation_context()
-    candidate_cls = classify_scene_candidates(snapshot=snapshot, context=context)
-    association = associate_block_candidates(
-        candidates=candidate_cls.block_candidates,
-        tracks=(),
-        relation_hints=context.relations,
-        board_transform=candidate_cls.board_transform,
-        revision=snapshot.snapshot_revision,
-    )
-    return finalize_scene_classification(candidate_cls, association)
-
-
 @dataclass(frozen=True)
 class RegionAssessment:
     """单帧区域评估结论（纯评估值对象； explorer 消费后落 SemanticRegionBinding）。"""
@@ -754,6 +723,5 @@ __all__ = [
     "board_transform_from_anchors",
     "candidates_by_color",
     "classify_scene_candidates",
-    "classify_scene_candidates_legacy",
     "finalize_scene_classification",
 ]
