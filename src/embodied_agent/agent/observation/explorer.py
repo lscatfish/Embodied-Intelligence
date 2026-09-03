@@ -40,6 +40,7 @@ from embodied_agent.agent.observation.assessment import (
     classify_scene_candidates,
 )
 from embodied_agent.agent.observation.models import (
+    BlockObservation,
     ExplorationFailure,
     ExplorationSnapshot,
     RegionStatus,
@@ -48,7 +49,6 @@ from embodied_agent.agent.observation.models import (
 from embodied_agent.agent.observation.sites import ObservationSiteStore, eligible_waypoints
 from embodied_agent.robot.service import RobotService
 from embodied_agent.vision.models import (
-    BlockObservation,
     ObservationSite,
     ObservationSnapshot,
     TraySlotObservation,

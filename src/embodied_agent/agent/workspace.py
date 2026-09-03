@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.agent.observation.models import (
     BLOCK_ONLY_COLORS,
+    BlockObservation,
     BlockOnSlotRelation,
     ExplorationSnapshot,
     RelationState,
@@ -41,7 +42,7 @@ from embodied_agent.calibration.board.pose import (
     SlotObservation,
     estimate_board_transform,
 )
-from embodied_agent.vision.models import BlockObservation, TrayObject, TraySlotObservation
+from embodied_agent.vision.models import TrayObject, TraySlotObservation
 from robot_protocol.colors import to_en, to_zh
 from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.workspace_keys import (

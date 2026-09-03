@@ -19,8 +19,9 @@
    直接解释（4/7 决议 5——滑出/偏离方块位置不可信）；槽无任何候选 → 由构型
    拟合传播补全（source=propagated，visible=False）；
 5. 同色多候选不去重：槽 / 独立方块 / 方块标记各自按位置解释；
-6. 不落在任何槽预测容差内的候选 → 独立方块（实例关联三级：固连关系反查 →
-   快照既有一致者 → 稳定帧内 ID，未关联在 evidence 注明）；
+6. 不落在任何槽预测容差内的候选 → 独立方块（实例关联：固连关系反查 →
+   稳定帧内 ID，未关联在 evidence 注明；快照级一致者关联已随
+   ObservationSnapshot.blocks 删除，连续轨迹关联归 association.py）；
 7. 无法唯一对应（同色两候选都落槽容差内、或一候选同时命中两槽容差）→
    unresolved；
 8. 青/粉/棕（CYAN/PINK/BROWN）只进物块候选（托盘基线只有六槽色，结构上
@@ -47,6 +48,7 @@ from typing import TYPE_CHECKING, Literal
 from embodied_agent.agent.observation.models import (
     BLOCK_ONLY_COLORS,
     TRAY_SLOT_COLORS,
+    BlockObservation,
     RegionStatus,
     RelationState,
     SceneClassification,
@@ -57,7 +59,6 @@ from embodied_agent.calibration.board.pose import (
     estimate_board_transform,
 )
 from embodied_agent.vision.models import (
-    BlockObservation,
     ColorCandidate,
     ObservationSnapshot,
     TraySlotObservation,
@@ -426,10 +427,13 @@ def assess_block_area(
     排除关系成立，分类阶段已保证）→ confirmed；有独立候选但归类未决/矛盾 →
     candidate（块解释可信度打折，不作矛盾升级）；无候选 → unresolved（单帧零
     候选不作负语义结论——可能是遮挡/曝光/漏检/暂空，不返回 inconsistent）。
-    classification 为 None 时直接评估快照块观测（无槽位排除校验 → 最高 candidate）。
+    classification 为 None 时快照不再携带块观测（issue #1331 W1），本路径无
+    实体可评估 → unresolved。
     """
     site = (snapshot.site_id,)
-    blocks = classification.blocks if classification is not None else snapshot.blocks
+    # classification 为 None 时快照不再携带块观测（ObservationSnapshot.blocks 已删除，
+    # issue #1331 W1）——无槽位排除校验的块证据归关联/评估后置链路，本路径无实体可评估
+    blocks = classification.blocks if classification is not None else ()
     independents = [block for block in blocks if "block_area" in block.region_roles]
     if not independents:
         return RegionAssessment(
@@ -523,12 +527,13 @@ def _current_board_transform() -> BoardTransform:
 def _associate_instance(
     workspace: AssemblyWorkspace, snapshot: ObservationSnapshot, color: str
 ) -> tuple[str, tuple[str, ...]]:
-    """独立方块候选的实例关联（§7 步骤 6 三级）：返回 (instance_id, evidence_ids)。
+    """独立方块候选的实例关联（§7 步骤 6，现状两级）：返回 (instance_id, evidence_ids)。
 
     1. 固连关系反查：该色已关联实例（placement_of → 槽 → 生效关系）——候选在
        槽预测容差之外出现即其关联实例的滑出证据；
-    2. 快照既有一致者：本帧 detect 侧同色块观测的 instance_id；
-    3. 稳定帧内 ID：f"{site_id}:{color}"，evidence 注明未关联。
+    2. 无关系可反查时落稳定帧内 ID（f"{site_id}:{color}"，evidence 注明未关联）。
+       （快照级既有一致者关联已随 ObservationSnapshot.blocks 删除，issue #1331
+       W1；连续实例轨迹关联由全局一对一关联模块负责，见 association.py。）
     """
     tray_color_zh = workspace.placement_of(color)
     if tray_color_zh is not None:
@@ -536,9 +541,6 @@ def _associate_instance(
         for relation in workspace.relations_for_slot(slot_id):
             if relation.state in (RelationState.CONFIRMED, RelationState.ANOMALOUS):
                 return relation.instance_id, (f"relation:{relation.instance_id}", f"outside_slot:{slot_id}")
-    for block in snapshot.blocks:
-        if block.color == color:
-            return block.instance_id, (f"snapshot_entity:{block.instance_id}",)
     return f"{snapshot.site_id}:{color}", ("未关联",)
 
 
