@@ -70,6 +70,9 @@ from testkit_data import (  # noqa: E402
 )
 
 from embodied_agent.agent.context import CancellationGuard
+from embodied_agent.agent.height.builder import BlockHeightCatalogBuilder
+from embodied_agent.agent.height.profile import ManualHeightProfileStore
+from embodied_agent.agent.height.service import BlockHeightService
 from embodied_agent.agent.observation.assessment import (
     SceneAssessmentContext,
     classify_scene_candidates,
@@ -83,8 +86,9 @@ from embodied_agent.agent.observation.models import (
     SceneClassification,
     SemanticRegionBinding,
 )
-from embodied_agent.agent.observation.sites import (
-    TARGET_MAIN_SITE_ID,  # noqa: E402
+from embodied_agent.agent.observation.sites import (  # noqa: E402
+    SOURCE_MAIN_SITE_ID,
+    TARGET_MAIN_SITE_ID,
     ObservationSiteStore,
 )
 from embodied_agent.agent.tasks.assembly.step import AssemblyStepExecutor
@@ -101,6 +105,7 @@ from embodied_agent.vision.models import (
     ObservationSnapshot,
     TrayObject,
 )
+from embodied_agent.vision.multiview import TaskMotionMultiviewAdapter
 from embodied_agent.vision.service import (
     PlacementMeasurement,
     assemble_pick_target,
@@ -108,7 +113,7 @@ from embodied_agent.vision.service import (
     assemble_place_on_block_target,
     select_candidates,
 )
-from robot_protocol.colors import to_en
+from robot_protocol.colors import to_en, to_zh
 from robot_protocol.compensation_math import apply_world_compensation
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
 
@@ -286,7 +291,7 @@ class StepEnv:
     只承载测试数据与窄依赖组装，不复刻 AgentContext（issue #429）。
     """
 
-    def __init__(self, robot, vision, *, gui=None, sites=None, explorer=None):
+    def __init__(self, robot, vision, *, gui=None, sites=None, explorer=None, multiview=None):
         self.robot = robot
         self.vision = vision
         # config 缺省 None：AssemblyStepExecutor 不施加吸取下压（生产经 ctx.config 注入）
@@ -302,8 +307,21 @@ class StepEnv:
         self.sites = sites if sites is not None else make_sites_store(tempfile.mkdtemp(prefix="obs-sites-"))
         # 观察域替身（#1333 W3b v2）：缺省六槽直接观测帧 + 确认快照
         self.explorer = explorer if explorer is not None else FakeExplorer()
-        # 多目测量替身（issue #1332）：默认恒 valid；失败场景由用例替换
-        self.multiview = FakeMultiview()
+        # 多目测量替身（issue #1332/#1362）：默认恒 valid；失败场景由用例注入
+        # （#1362 起 executor 不再直接消费多目——它是 builder 补测的测量来源，
+        # 注入必须先于高度栈组装，故作为构造参数）
+        self.multiview = multiview if multiview is not None else FakeMultiview()
+        # 高度域装配（#1362）：runner/executor 高度栈（service + builder 成对，
+        # builder 绑定同一 explorer 与 multiview——补测消费与定位相同的发布快照）
+        self.heights, self.height_builder = make_height_stack(
+            tempfile.mkdtemp(prefix="height-stack-"),
+            explorer=self.explorer,
+            multiview=self.multiview,
+            vision=vision,
+            sites=self.sites,
+            log=self.log,
+            robot=robot,
+        )
 
 
 def make_cancel() -> CancellationGuard:
@@ -358,9 +376,34 @@ def recheck_frame(
     return make_snapshot(tray_slots=slots)
 
 
+# 源区独立块候选排布基点（远离托盘网格 >0.5m，任何槽容差之外）与横向步距
+_SOURCE_BLOCK_BASE_XY = (0.10, -0.20)
+_SOURCE_BLOCK_STEP_M = 0.05
+
+
+def source_block_frame(*colors: str) -> ObservationSnapshot:
+    """源区独立块候选帧（#1340 §三/#1362）：六槽直接观测 + 各色源区世界候选。
+
+    候选走生产归类管线（远离基线槽网格 → 独立方块候选 → 全局关联出块实体），
+    fake 只伪造采帧数据。颜色接受中/英文色名。
+    """
+    slots = six_direct_slots()
+    for index, color in enumerate(colors):
+        slots.append(
+            slot_obs(
+                to_en(color),
+                (
+                    _SOURCE_BLOCK_BASE_XY[0] + index * _SOURCE_BLOCK_STEP_M,
+                    _SOURCE_BLOCK_BASE_XY[1],
+                ),
+            )
+        )
+    return make_snapshot(tray_slots=slots)
+
+
 class FakeExplorer(ObservationExplorer):
-    """ObservationExplorer I/O 替身（#1333 W3b v2 + #1331 W6/#1358）：覆写
-    discover / observe_at_current / capture_at_current。
+    """ObservationExplorer I/O 替身（#1333 W3b v2 + #1331 W6/#1358 + #1362）：覆写
+    discover / survey / observe_at_current / capture_at_current。
 
     测试替身边界：父类构造的 robot/vision/workspace/sites 传 None 占位——真实
     I/O 编排入口已被本替身全部覆写，不会被触达；归类/裁决/工作区状态全部复用
@@ -370,7 +413,13 @@ class FakeExplorer(ObservationExplorer):
 
     - ``frames``：按 stage 脚本化帧队列（Mapping[stage, list]，先入先出）；
     - ``default``：stage 无脚本（或队列耗尽）时的回放帧工厂，缺省六槽直接观测帧；
-    - ``snapshot``：discover 返回的探索快照，缺省 bootstrap 确认快照。
+    - ``snapshot``：discover 返回的探索快照，缺省 bootstrap 确认快照；
+    - ``source_blocks``：源区独立块色集（英文色名，#1362 高度链路）——block_area
+      侧观察（survey/block_locate）的回放帧自动追加源区独立候选，开局建档与
+      单步定位共用同一物理方块集合（轨迹经生产关联跨帧延续，实例 ID 稳定）；
+    - ``tracks_state``：替身持有的会话轨迹（观察链状态归 explorer，算法归生产
+      ``associate_block_candidates``）——跨帧同一物理块延续同一 instance_id，
+      与生产 explorer 会话语义一致。
     """
 
     def __init__(
@@ -379,6 +428,7 @@ class FakeExplorer(ObservationExplorer):
         frames: Mapping[str, Sequence[ObservationSnapshot]] | None = None,
         default: Callable[[], ObservationSnapshot] | None = None,
         snapshot: ExplorationSnapshot | None = None,
+        source_blocks: Sequence[str] = (),
     ):
         super().__init__(
             robot=None,
@@ -393,8 +443,12 @@ class FakeExplorer(ObservationExplorer):
         }
         self._default = default if default is not None else default_tray_frame
         self._snapshot = snapshot if snapshot is not None else confirmed_tray_snapshot()
+        self._source_blocks = tuple(source_blocks)
+        self._tracks_state: tuple = ()
+        self._published: ExplorationSnapshot | None = None
         self._observe_revision = 1
         self.discover_calls: list[tuple[str, str, str]] = []  # (session_id, required_role, stage)
+        self.survey_calls: list[tuple[str, str, str]] = []  # (session_id, required_role, stage)
         self.observe_calls: list[tuple[str, str, str, tuple[str, ...]]] = []  # (stage, site_id, session_id, roles)
         self.capture_calls: list[tuple[str, str, str]] = []  # (stage, site_id, session_id)
 
@@ -402,40 +456,45 @@ class FakeExplorer(ObservationExplorer):
         self.discover_calls.append((session_id, required_role, stage))
         return self._snapshot
 
+    async def survey(self, *, session_id: str, required_role: str, stage: str, motion) -> ExplorationSnapshot:
+        """覆写 survey（#1362 高度建档）：单帧回放归类发布（多站合并的替身简化）。
+
+        required_role=block_area 时回放帧追加 ``source_blocks`` 源区独立候选，
+        发布 entities/tracks/transitions 与 observe_at_current 同口径（生产
+        survey 语义 = 遍历全部观察点全局合并，替身以一帧等价表达可见集）。
+        """
+        self.survey_calls.append((session_id, required_role, stage))
+        frame = self._next_frame(stage)
+        if required_role == "block_area":
+            frame = self._with_source_blocks(frame)
+        frame = replace(frame, site_id=SOURCE_MAIN_SITE_ID, stage=stage, session_id=session_id)
+        return self._publish_frame(frame, session_id)
+
     async def observe_at_current(
         self, *, site, stage: str, session_id: str, roles: tuple[str, ...]
     ) -> ExplorationSnapshot:
         """覆写 observe_at_current：脚本帧回放 → 发布态快照（#1331 W6/#1358）。
 
         只伪造采图 I/O；归类/关联/发布态复用生产实现（``classify_scene_candidates``
-        + 空轨迹关联 + ``finalize_scene_classification``），entities = 发布分类槽 +
-        分类块，与真实 explorer 发布的实体口径一致。不做 workspace 提交（那是
-        test_explorer/test_transition_commit 的职责）。
+        + ``associate_block_candidates`` + ``finalize_scene_classification``），
+        entities = 发布分类槽 + 分类块，与真实 explorer 发布的实体口径一致。轨迹
+        跨帧延续（``tracks_state``），同一物理块延续同一 instance_id。不做
+        workspace 提交（那是 test_explorer/test_transition_commit 的职责）。
         """
         self.observe_calls.append((stage, site.site_id, session_id, tuple(roles)))
-        queue = self._frames.get(stage)
-        frame = queue.pop(0) if queue else self._default()
+        frame = self._next_frame(stage)
+        if "block_area" in roles:
+            frame = self._with_source_blocks(frame)
         frame = replace(frame, site_id=site.site_id, stage=stage, session_id=session_id)
-        classification = self._classify_frame(frame)
-        revision = self._observe_revision
-        self._observe_revision += 1
-        return ExplorationSnapshot(
-            session_id=session_id,
-            revision=revision,
-            regions=(),
-            observations=(frame,),
-            entities=classification.slots + classification.blocks,
-            relations=(),
-            failures=(),
-            tracks=(),
-            transitions=classification.transitions,
-        )
+        return self._publish_frame(frame, session_id)
 
     async def capture_at_current(self, *, site, stage: str, session_id: str) -> ObservationSnapshot:
         self.capture_calls.append((stage, site.site_id, session_id))
-        queue = self._frames.get(stage)
-        frame = queue.pop(0) if queue else self._default()
-        return replace(frame, site_id=site.site_id, stage=stage, session_id=session_id)
+        return replace(self._next_frame(stage), site_id=site.site_id, stage=stage, session_id=session_id)
+
+    def snapshot(self, session_id: str) -> ExplorationSnapshot | None:
+        """覆写 snapshot：返回最近发布快照（替身按单会话使用，#1362 补测链路消费）。"""
+        return self._published
 
     def bind_workspace(self, workspace) -> None:
         """绑定真实 AssemblyWorkspace（测试装配缝：#1331 W6 后 observe_at_current
@@ -443,11 +502,52 @@ class FakeExplorer(ObservationExplorer):
         生产一致；未绑定则回退测试网格真值上下文）。"""
         self._workspace = workspace
 
+    def _next_frame(self, stage: str) -> ObservationSnapshot:
+        """按 stage 取脚本帧（队列耗尽回退 default 工厂）。"""
+        queue = self._frames.get(stage)
+        return queue.pop(0) if queue else self._default()
+
+    def _with_source_blocks(self, frame: ObservationSnapshot) -> ObservationSnapshot:
+        """block_area 侧回放帧追加源区独立候选（``source_blocks`` 物理方块集）。"""
+        if not self._source_blocks:
+            return frame
+        extra = [
+            slot_obs(
+                color,
+                (
+                    _SOURCE_BLOCK_BASE_XY[0] + index * _SOURCE_BLOCK_STEP_M,
+                    _SOURCE_BLOCK_BASE_XY[1],
+                ),
+            )
+            for index, color in enumerate(self._source_blocks)
+        ]
+        return replace(frame, tray_slots=tuple(frame.tray_slots) + tuple(extra))
+
+    def _publish_frame(self, frame: ObservationSnapshot, session_id: str) -> ExplorationSnapshot:
+        """生产归类 + 轨迹延续关联 → 发布态快照（替身只伪造 I/O，复用生产数学）。"""
+        classification = self._classify_frame(frame)
+        revision = self._observe_revision
+        self._observe_revision += 1
+        published = ExplorationSnapshot(
+            session_id=session_id,
+            revision=revision,
+            regions=(),
+            observations=(frame,),
+            entities=classification.slots + classification.blocks,
+            relations=(),
+            failures=(),
+            tracks=self._tracks_state,
+            transitions=classification.transitions,
+        )
+        self._published = published
+        return published
+
     def _classify_frame(self, frame: ObservationSnapshot) -> SceneClassification:
-        """生产归类 + 空轨迹关联 → 发布态分类（替身只伪造 I/O，复用生产数学）。
+        """生产归类 + 轨迹延续关联 → 发布态分类（替身只伪造 I/O，复用生产数学）。
 
         未绑定 workspace 时以测试网格真值（slot_priors）导出不可变评估上下文
-        （runner 直配路径；绑定后走真实 workspace 基线/关系口径）。
+        （runner 直配路径；绑定后走真实 workspace 基线/关系口径）。关联消费
+        ``tracks_state`` 并回写（跨帧轨迹延续 = 生产 explorer 会话语义）。
         """
         if self._workspace is not None:
             context = self._workspace.observation_context()
@@ -460,11 +560,12 @@ class FakeExplorer(ObservationExplorer):
         candidate_cls = classify_scene_candidates(snapshot=frame, context=context)
         association = associate_block_candidates(
             candidates=candidate_cls.block_candidates,
-            tracks=(),
+            tracks=self._tracks_state,
             relation_hints=context.relations,
             board_transform=candidate_cls.board_transform,
             revision=frame.snapshot_revision,
         )
+        self._tracks_state = association.tracks
         return finalize_scene_classification(candidate_cls, association)
 
 
@@ -473,9 +574,79 @@ def make_explorer(
     frames: Mapping[str, Sequence[ObservationSnapshot]] | None = None,
     default: Callable[[], ObservationSnapshot] | None = None,
     snapshot: ExplorationSnapshot | None = None,
+    source_blocks: Sequence[str] = (),
 ) -> FakeExplorer:
     """FakeExplorer 工厂（参数语义见替身类 docstring）。"""
-    return FakeExplorer(frames=frames, default=default, snapshot=snapshot)
+    return FakeExplorer(frames=frames, default=default, snapshot=snapshot, source_blocks=source_blocks)
+
+
+def make_height_stack(
+    root,
+    *,
+    explorer,
+    multiview,
+    vision,
+    sites,
+    cancel=None,
+    log=None,
+    robot=None,
+) -> tuple[BlockHeightService, BlockHeightCatalogBuilder]:
+    """runner/executor 测试的高度域装配（service + builder 成对，#1362）。
+
+    真实 ProfileStore（root 下临时路径）+ 真实 Service + 真实 Builder；builder
+    的多目运动端口在 robot 提供时接真 ``TaskMotionMultiviewAdapter``（生产口径），
+    robot 缺省恒等（builder 测试同款先例，替身多目不校验端口）。
+    """
+    store = ManualHeightProfileStore(Path(root) / "assembly" / "manual_block_heights.json")
+    heights = BlockHeightService(store)  # log 缺省走模块 logger（service 消费 LoggerProtocol）
+    builder = BlockHeightCatalogBuilder(
+        explorer=explorer,
+        multiview=multiview,
+        heights=heights,
+        vision=vision,
+        sites=sites,
+        cancel=cancel if cancel is not None else make_cancel(),
+        log=log if log is not None else (lambda *_args: None),
+        multiview_motion_factory=(
+            (lambda motion: TaskMotionMultiviewAdapter(motion, robot, area="source"))
+            if robot is not None
+            else (lambda motion: motion)
+        ),
+    )
+    return heights, builder
+
+
+def make_assembly_runner(
+    ctx,
+    *,
+    explorer,
+    root=None,
+):
+    """AgentContext 口径的 runner 装配（#1362 高度栈接线，flow/speech 测试共用）。
+
+    高度栈与 explorer/multiview/vision/sites 同源自 ctx（builder 补测消费 runner
+    同一观察会话）；root 缺省落进程临时目录。Runner 类型经函数内 import（防
+    tasks→testkit 循环引用）。
+    """
+    from embodied_agent.agent.tasks.assembly.task import AssemblyTaskRunner
+
+    heights, height_builder = make_height_stack(
+        root if root is not None else tempfile.mkdtemp(prefix="height-stack-"),
+        explorer=explorer,
+        multiview=ctx.multiview,
+        vision=ctx.vision,
+        sites=ctx.sites,
+        cancel=ctx.cancel,
+        log=ctx.log,
+        robot=ctx.robot,
+    )
+    return AssemblyTaskRunner(
+        ctx,
+        ctx.cancel,
+        explorer=explorer,
+        heights=heights,
+        height_builder=height_builder,
+    )
 
 
 def make_executor(
@@ -489,27 +660,49 @@ def make_executor(
     explorer=None,
     sites=None,
     multiview=None,
+    heights=None,
+    height_builder=None,
 ) -> AssemblyStepExecutor:
-    """真实 AssemblyStepExecutor 窄构造装配（#1333 W3b v2：sites/explorer 必备）。
+    """真实 AssemblyStepExecutor 窄构造装配（#1333 W3b v2 + #1362 高度栈）。
 
     explorer 缺省 FakeExplorer()（六槽帧 + 确认快照）；sites 缺省默认文档仓库
-    （进程临时目录）；multiview（issue #1332）缺省 FakeMultiview()：装配步块
-    测量恒有测量来源，失败场景由用例显式注入 status 非 valid 的 fake。
-    装配时把真实 workspace 绑定给 FakeExplorer（发布态快照以真实基线/关系口径）。
+    （进程临时目录）；multiview（issue #1332/#1362）缺省 FakeMultiview()——
+    executor 不再直接消费多目（逐步测高已退役），它只作为 builder 补测的测量
+    来源（失败场景由用例显式注入 status 非 valid 的 fake）。heights/height_builder
+    缺省经 ``make_height_stack`` 成对组装（builder 绑定同一 explorer，补测链路
+    消费与定位相同的发布快照）。装配时把真实 workspace 绑定给 FakeExplorer
+    （发布态快照以真实基线/关系口径）。
     """
     explorer = explorer if explorer is not None else FakeExplorer()
     if isinstance(explorer, FakeExplorer):
         explorer.bind_workspace(workspace)
+    cancel = cancel if cancel is not None else make_cancel()
+    sites = sites if sites is not None else make_sites_store(tempfile.mkdtemp(prefix="obs-sites-"))
+    multiview = multiview if multiview is not None else FakeMultiview()
+    if heights is None or height_builder is None:
+        default_heights, default_builder = make_height_stack(
+            tempfile.mkdtemp(prefix="height-stack-"),
+            explorer=explorer,
+            multiview=multiview,
+            vision=vision,
+            sites=sites,
+            cancel=cancel,
+            log=log,
+            robot=robot,
+        )
+        heights = heights if heights is not None else default_heights
+        height_builder = height_builder if height_builder is not None else default_builder
     return AssemblyStepExecutor(
         robot=robot,
         vision=vision,
         workspace=workspace,
         log=log,
-        cancel=cancel or make_cancel(),
-        sites=sites if sites is not None else make_sites_store(tempfile.mkdtemp(prefix="obs-sites-")),
+        cancel=cancel,
+        sites=sites,
         explorer=explorer,
         follower=follower,
-        multiview=multiview if multiview is not None else FakeMultiview(),
+        heights=heights,
+        height_builder=height_builder,
     )
 
 
@@ -636,12 +829,13 @@ class FakeCompensationMotionManager:
 
 
 class FakeMultiview:
-    """多目测量 fake（issue #1332 + #1360 canonical 入口）：按请求实例返回固定
-    有效测量；status 可注入失败态。
+    """多目测量 fake（issue #1332 + #1360 canonical 入口 + #1362）：按请求实例
+    返回固定有效测量；status 可注入失败态。
 
     只伪造 I/O 边界（不模拟换位/三角化——那在生产 L1 已覆盖）；高度语义
     （顶面接触 Z/块高）由用例注入，组装公式仍走生产纯函数。入口签名与生产
-    ``measure_instance(instance=...)`` 对齐（#1360 多目只测量不拥有身份）。
+    ``measure_instance(instance=...)`` 对齐（#1360 多目只测量不拥有身份）：
+    测量结果的 instance_id 恒回传请求实例（生产语义，替身不再自造 ID）。
     """
 
     def __init__(
@@ -659,15 +853,13 @@ class FakeMultiview:
         self.calls: list[str] = []
 
     async def measure_instance(self, *, instance, waypoint, stations, motion, exclude_near=()):
-        from robot_protocol.colors import to_en, to_zh
-
         color = instance.color
         self.calls.append(to_zh(color))
         xy = instance.center_xy_m if instance.center_xy_m is not None else (0.45, -0.15)
         executable = self._status == "valid"
-        # 实例 ID 按色派生（生产每实例唯一；固定 ID 会让多步任务的固连关系互相覆盖）
         return BlockMeasurement(
-            instance_id=f"MV-fake-{to_en(color)}0001",
+            # 身份回传请求实例（#1360/#1362：多目只测量不拥有身份）
+            instance_id=instance.instance_id,
             color=to_zh(color),
             size_mm=instance.size_mm,
             top_contact_z_m=self._contact_z if executable else None,
@@ -685,16 +877,20 @@ class FakeMultiview:
 
 
 class VmHeightSeam:
-    """VM 后端语义的高度 seam（issue #637）：无存档（None）→ 抓放目标组装原 z 不动。
+    """VM 后端语义的高度 seam（issue #637 → #1362）：台面基准缺省 0.0（世界 z=0）。
 
     VM 形态的 vision fake 混入本类获得 table_plane_touch_z / build_pick_target /
     build_place_in_slot_target / build_place_on_block_target 高度接口；组装委托
     生产纯函数（公式单点在 embodied_agent.vision.service，本类零复制）。
+    #1362 起装配步高度换算强制消费台面接触基准（顶面 = 台面 + 块高），测试
+    替身缺省 0.0；需要"无存档"守卫场景的用例子类覆写返回 None。
     """
 
+    # 台面接触高度缺省值（米）：测试网格世界台面 z=0
+    table_touch_z: float | None = 0.0
+
     def table_plane_touch_z(self):
-        # VM 后端无台面存档（#590）：多目链路在 capture_block_frame 前置已拒绝
-        return None
+        return self.table_touch_z
 
     def build_pick_target(self, measurement, *, press_m):
         return assemble_pick_target(measurement, press_m=press_m)

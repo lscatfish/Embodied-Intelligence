@@ -14,6 +14,7 @@ tests/embodied_agent/e2e/test_task2_linked_flow.py，引擎真值断言强于命
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -27,7 +28,7 @@ from embodied_agent.agent.height.service import BlockHeightService
 from embodied_agent.agent.observation.sites import ObservationSiteStore
 from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
-from embodied_agent.agent.tasks import AssemblyTaskRunner, SceneRecognitionTask
+from embodied_agent.agent.tasks import SceneRecognitionTask
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.camera.store import CameraModelStore
@@ -58,6 +59,7 @@ from step_testkit import (  # noqa: E402
     FakeMultiview,
     MockAI,
     drive_orchestrator,
+    make_assembly_runner,
     make_snapshot,
     recheck_frame,
 )
@@ -169,6 +171,10 @@ class FakeAssemblyBackend(OpenCVDetectBackend):
     def slot_floor_touch_z(self):
         # 测试边界：槽底平面存档恒在（真机由平面标定链存档；本替身无相机模型）
         return 0.06
+
+    def table_plane_touch_z(self):
+        # 测试边界：台面接触存档恒在（#1362 装配步高度换算消费，测试台面 z=0）
+        return 0.0
 
     async def detect_with_evidence(self, color, waypoint, capture_pose, *, plane=None):
         color_en = to_en(color)
@@ -381,8 +387,8 @@ class TestAssemblyTask:
             AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="黄"),  # 黄托盘已被第一条占用
         ]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
-        explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]})
-        runner = AssemblyTaskRunner(ctx, ctx.cancel, explorer=explorer)
+        explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
+        runner = make_assembly_runner(ctx, explorer=explorer)
         assert await runner.start() is True
         # 只有第一条执行了抓放
         assert robot.commands.count("GRIP") == 1
@@ -391,28 +397,34 @@ class TestAssemblyTask:
 
     @pytest.mark.asyncio
     async def test_block_missing_skipped(self, tmp_path):
-        """托盘定位成功而源区找不到方块 → 播报缺失并跳过（issue #188 换序后先拍托盘）。"""
+        """托盘定位成功而源区找不到方块 → 播报缺失并跳过（issue #188 换序后先拍托盘）。
 
-        class NoBlockVm(MockVm):
-            def find(self, color_en, capture_pose):
-                if self.region == "block":
-                    return []
-                return super().find(color_en, capture_pose)
-
+        #1362 后源块定位走观察链单帧（不再走多目失败态）：源区无可见块 =
+        BLOCK_NOT_FOUND。"""
         tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
-        # 块测量走多目（issue #1332）：源区空检出的旧语义由多目失败态表达
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        runner = make_assembly_runner(ctx, explorer=FakeExplorer())  # 源区无块候选
+        assert await runner.start() is True
+        assert "GRIP" not in robot.commands
+        await ctx.announcer.wait_idle()
+        assert any("方块缺失" in s for s in ctx.speech.spoken)
+
+    @pytest.mark.asyncio
+    async def test_height_unresolved_skipped(self, tmp_path):
+        """块定位成功而高度补测不过质量闸 → HEIGHT_UNRESOLVED 跳过（#1362：
+        开局建档与抓取前补测都不退回单目/历史高度）。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(
             tmp_path,
             intent="task2",
             assembly_tasks=tasks,
             multiview=FakeMultiview(status="unresolved"),
-            vm=NoBlockVm(),
         )
-        runner = AssemblyTaskRunner(ctx, ctx.cancel, explorer=FakeExplorer())
+        explorer = FakeExplorer(source_blocks=("RED",))
+        runner = make_assembly_runner(ctx, explorer=explorer)
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
         await ctx.announcer.wait_idle()
-        # 多目失败态播报（issue #1332：高度未确定取代旧「方块缺失」）
         assert any("高度测量未确定" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
@@ -429,7 +441,7 @@ class TestAssemblyTask:
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=NoTrayVm())
         # tray_locate 帧无目标色槽观测（空帧）→ TRAY_NOT_FOUND
         explorer = FakeExplorer(frames={"tray_locate": [make_snapshot()]})
-        runner = AssemblyTaskRunner(ctx, ctx.cancel, explorer=explorer)
+        runner = make_assembly_runner(ctx, explorer=explorer)
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
         # 不去源区：复检帧未采（tray_locate 后链路短路）
@@ -462,9 +474,13 @@ class TestAssemblyTask:
             AssemblyTask(seq=6, block_color="黄", target_kind="tray", target_color="橙"),
         ]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=SixBlockVm())
-        # 六步复检帧：每步块色候选落在目标槽（bootstrap 基线 = FakeExplorer 确认快照）
-        explorer = FakeExplorer(frames={"placement_check": [recheck_frame(b, t) for b, t in _SIX_STEPS]})
-        runner = AssemblyTaskRunner(ctx, ctx.cancel, explorer=explorer)
+        # 六步复检帧：每步块色候选落在目标槽（bootstrap 基线 = FakeExplorer 确认快照）；
+        # source_blocks 六色 = 源区可见块集合（开局建档逐实例一次多目，#1362）
+        explorer = FakeExplorer(
+            frames={"placement_check": [recheck_frame(b, t) for b, t in _SIX_STEPS]},
+            source_blocks=("RED", "GREEN", "BLUE", "PURPLE", "ORANGE", "YELLOW"),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
         assert await runner.start() is True
 
         # 6 轮抓放
@@ -504,6 +520,17 @@ class TestAssemblyTask:
         assert any(f.name.startswith("assembly_") for f in evidence_files)
         assert any(f.name.startswith("report_task2_") for f in evidence_files)
         assert any(f.name.startswith("taskcard2_") for f in evidence_files)
+
+        # 任务报告记录每实例最终高度来源与 revision（#1340 W6/#1362 验收）：
+        # 六实例 MULTIVIEW/valid，测量 revision 单调；建档后步骤零补测
+        report = json.loads(sorted((tmp_path / "evidence").glob("report_task2_*.json"))[-1].read_text("utf-8"))
+        assert report["height_mode"] == "multiview"
+        records = {r["instance_id"]: r for r in report["height_records"]}
+        assert len(records) == 6
+        assert all(r["source"] == "multiview" and r["state"] == "valid" for r in records.values())
+        assert all(r["height_m"] == pytest.approx(0.03) for r in records.values())
+        revisions = [r["measurement_revision"] for r in records.values()]
+        assert revisions == sorted(revisions)
 
 
 # ─── 同色消歧（基坐标） ───

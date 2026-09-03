@@ -19,7 +19,7 @@ from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityK
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
 from embodied_agent.motion.flows.task2 import Task2Motion
-from robot_protocol.colors import to_zh
+from robot_protocol.colors import to_en, to_zh
 
 # tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -86,6 +86,21 @@ def _motion(ctx) -> Task2Motion:
 _SESSION = "same-color-test"
 
 
+def _make_runner(ctx: StepEnv, explorer: FakeExplorer) -> AssemblyTaskRunner:
+    """runner 装配（#1362 高度栈接线）+ 幂等开启高度会话（直调 execute_one 前置）。"""
+    try:
+        ctx.heights.snapshot(_SESSION)
+    except RuntimeError:
+        ctx.heights.start_session(_SESSION)
+    return AssemblyTaskRunner(
+        ctx,
+        make_cancel(),
+        explorer=explorer,
+        heights=ctx.heights,
+        height_builder=ctx.height_builder,
+    )
+
+
 # 六槽色（红橙黄绿蓝紫）有对应托盘槽；青/粉/棕是纯块色（#1333 九色分工），
 # 无对应托盘 → 同色指令在新链路天然 TRAY_NOT_FOUND 跳过
 _SLOT_COLORS = ("红", "橙", "黄", "绿", "蓝", "紫")
@@ -96,9 +111,9 @@ _BLOCK_ONLY_COLORS = ("青", "粉", "棕")
 @pytest.mark.parametrize("block_color,target_color", [(color, color) for color in _SLOT_COLORS] + [("RED", "RED")])
 async def test_same_color_placement_is_completed_without_claiming_visual_confirmation(block_color, target_color):
     """同色六槽色及英文输入：走捷径不采帧，步骤完成但不伪称复测通过（INDETERMINATE）。"""
-    explorer = FakeExplorer()
+    explorer = FakeExplorer(source_blocks=(to_en(block_color),))  # 源区独立块供给（#1362）
     ctx = _env(explorer)
-    runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer)
+    runner = _make_runner(ctx, explorer)
 
     ok = await runner.execute_one(
         AssemblyTask(seq=1, block_color=block_color, target_kind="tray", target_color=target_color),
@@ -123,7 +138,7 @@ async def test_block_only_color_target_skips_as_tray_not_found(color):
     TRAY_NOT_FOUND 跳过，不抓不放。"""
     explorer = FakeExplorer()
     ctx = _env(explorer)
-    runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer)
+    runner = _make_runner(ctx, explorer)
 
     ok = await runner.execute_one(
         AssemblyTask(seq=1, block_color=color, target_kind="tray", target_color=color),
@@ -142,9 +157,9 @@ async def test_block_only_color_target_skips_as_tray_not_found(color):
 @pytest.mark.asyncio
 async def test_different_color_block_on_slot_confirms():
     """异色块落槽：复检帧在预期槽位看到块色候选 → CONFIRMED，无异常播报。"""
-    explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]})
+    explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
     ctx = _env(explorer)
-    runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer)
+    runner = _make_runner(ctx, explorer)
 
     ok = await runner.execute_one(
         AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
@@ -166,9 +181,11 @@ async def test_different_color_deviation_is_anomalous_but_protected():
     """异色块显著偏离（40mm，<滑出口径）：步仍成功（ok=True）+ PLACEMENT_ANOMALOUS
     播报偏离 + 关系标异常（占用保护在，不再触碰该目标位）。"""
     gui = _Gui()
-    explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄", offset_xy=(0.04, 0.0))]})
+    explorer = FakeExplorer(
+        frames={"placement_check": [recheck_frame("红", "黄", offset_xy=(0.04, 0.0))]}, source_blocks=("RED",)
+    )
     ctx = _env(explorer, gui=gui)
-    runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer)
+    runner = _make_runner(ctx, explorer)
 
     ok = await runner.execute_one(
         AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
@@ -194,9 +211,9 @@ async def test_different_color_deviation_is_anomalous_but_protected():
 @pytest.mark.asyncio
 async def test_place_command_failure_does_not_mark_target_occupied():
     """机械臂放置命令失败时异常上浮，且不提前污染占用状态。"""
-    explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]})
+    explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
     ctx = _env(explorer, robot=_Robot(fail_place=True))
-    runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer)
+    runner = _make_runner(ctx, explorer)
 
     with pytest.raises(RuntimeError, match="模拟放置失败"):
         await runner.execute_one(

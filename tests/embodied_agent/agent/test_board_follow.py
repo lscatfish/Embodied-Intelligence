@@ -136,13 +136,32 @@ def _make_ctx(explorer: FakeExplorer, *, anchor=None):
     return ctx, compensation
 
 
-def _execute(ctx, explorer):
-    executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, explorer=explorer)
-    return executor.execute(
-        AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
-        motion=make_motion(ctx),
-        session_id=_SESSION,
+async def _execute(ctx, explorer):
+    """生产口径执行一步：begin_step 冻结高度快照 → execute → end_step（#1362）。"""
+    executor = make_executor(
+        ctx.robot,
+        ctx.vision,
+        ctx.workspace,
+        ctx.log,
+        follower=ctx.follower,
+        explorer=explorer,
+        heights=ctx.heights,
+        height_builder=ctx.height_builder,
     )
+    try:
+        ctx.heights.snapshot(_SESSION)
+    except RuntimeError:
+        ctx.heights.start_session(_SESSION)  # 幂等开启（生产一次/局）
+    snapshot = ctx.heights.begin_step(session_id=_SESSION, step=1)
+    try:
+        return await executor.execute(
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            motion=make_motion(ctx),
+            session_id=_SESSION,
+            height_snapshot=snapshot,
+        )
+    finally:
+        ctx.heights.end_step(session_id=_SESSION, step=1)
 
 
 # ─── 触发与跟随（executor 集成，板未动/小扰动场景） ───
@@ -159,6 +178,7 @@ class TestAmbiguityTrigger:
         explorer = FakeExplorer(
             frames={"placement_check": [recheck_frame("红", "黄")]},
             default=lambda: frame,
+            source_blocks=("RED",),
         )
         ctx, _ = _make_ctx(explorer)
 
@@ -187,6 +207,7 @@ class TestFrameAngleTrigger:
                 ],
             },
             default=lambda: frame,
+            source_blocks=("RED",),
         )
         ctx, compensation = _make_ctx(explorer)
 
@@ -255,7 +276,15 @@ class TestAbortSpeech:
         frame = board_frame(drop_colors=("YELLOW",), extra_slots=(yellow_at(yellow[0] + 0.089, yellow[1]),))
         explorer = FakeExplorer(default=lambda: frame)
         ctx, _ = _make_ctx(explorer)
-        runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer, board_follow=ctx.follower)
+        runner = AssemblyTaskRunner(
+            ctx,
+            make_cancel(),
+            explorer=explorer,
+            board_follow=ctx.follower,
+            heights=ctx.heights,
+            height_builder=ctx.height_builder,
+        )
+        ctx.heights.start_session(_SESSION)
 
         ok = await runner.execute_one(
             AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
@@ -370,7 +399,7 @@ class TestPlacedBlockObservation:
         排除圆心指向旋转后的绿槽位置。"""
         rotated_green = _rotated_xy("T_GREEN", 4.0)
         frame = board_frame(rotation_deg=4.0)
-        explorer = FakeExplorer(default=lambda: frame)
+        explorer = FakeExplorer(default=lambda: frame, source_blocks=("RED",))
         ctx, compensation = _make_ctx(explorer)
         ctx.workspace.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
         ctx.workspace.record_block_on_slot(instance_id="B_RED_1", slot_id="T_GREEN", reason="placement_action")

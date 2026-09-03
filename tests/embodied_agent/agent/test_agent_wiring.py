@@ -79,7 +79,13 @@ def test_task2_factory_wires_narrow_dependencies(tmp_path):
     assert executor._follower is follower
     assert executor._explorer is explorer
     assert executor._sites is ctx.sites
-    assert executor._multiview is ctx.multiview
+    # #1362：逐步多目测高已退役——executor 不接线 multiview，改为高度域接线
+    # （service/builder 与 runner 同实例共享，builder 补测的多目来源 = ctx.multiview）
+    assert not hasattr(executor, "_multiview")
+    assert executor._heights is task2._heights
+    assert executor._height_builder is task2._height_builder
+    assert executor._height_builder._multiview is ctx.multiview
+    assert executor._height_builder._explorer is explorer
     assert not hasattr(executor, "_searcher")  # 视觉搜索已退役
     assert not hasattr(executor, "_measurement")  # 归中双拍接线已退役（#1333 W3b-B2）
     assert executor._log.__self__ is ctx

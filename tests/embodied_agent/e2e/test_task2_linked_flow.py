@@ -155,6 +155,24 @@ class LinkedVisionProxy:
                         evidence_ids=(),
                     )
                 )
+            elif block.state is BlockState.ON_TABLE:
+                # 自由块（#1362 高度链路）：以世界候选形态进入观察帧——远离槽网格
+                # 的九色候选经生产归类解释为独立方块（开局建档/单帧定位的实体来源）；
+                # GRIPPED 块随法兰走不可见。缝键用 block 前缀（B_<COLOR>）：托盘槽色
+                # 与块色同池（六色各有对应槽），复用 T_<COLOR> 会与真槽观测同键同色，
+                # 污染 bootstrap 槽基线（同色双候选被当槽解释）
+                slots.append(
+                    TraySlotObservation(
+                        slot_id=constellation_key("block", block.color.name),
+                        color=block.color.name,
+                        center_xy_m=self._world.table_to_base(block.x, block.y),
+                        frame_angle_deg=None,
+                        source="direct_color",
+                        visible=True,
+                        line_quality=None,
+                        evidence_ids=(),
+                    )
+                )
         return ObservationSnapshot(
             session_id=session_id,
             snapshot_revision=snapshot_revision,
@@ -216,6 +234,11 @@ async def stack(tmp_path):
     压缩运动墙钟（time_scale=100 之外再加一层）。
     """
     rig = await start_linked_rig(tmp_path)
+    # e2e 世界裁剪为单蓝块源区（#1362 开局建档）：default_world 六块布局含
+    # 机械臂可达范围外的列（红/橙/黄归中位姿 IK_FAIL），非任务块的建档测量
+    # 会以运动异常炸局；本 e2e 锁任务二链路（建档→快照→抓放→复检），多块
+    # 同框消歧归 agent 侧 L1 与 sim 侧世界测试
+    rig.world.blocks[:] = [b for b in rig.world.blocks if b.color is BlockColor.BLUE]
     rig.config.grip_settle_s = 0.0
     rig.config.release_settle_s = 0.0
     rig.config.z_lower_m = 0.0

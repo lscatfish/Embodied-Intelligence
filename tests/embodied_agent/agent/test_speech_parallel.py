@@ -21,12 +21,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # speech 目录入 sys.path（speech_testkit 语音替身，issue #682 收敛）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 from speech_testkit import FakeSpeechClient  # noqa: E402
-from step_testkit import FakeExplorer, recheck_frame  # noqa: E402
+from step_testkit import FakeExplorer, make_assembly_runner, recheck_frame  # noqa: E402
 from test_agent_flow import drive_orchestrator, make_ctx  # noqa: E402
 
 from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
 from embodied_agent.agent.state import AgentState  # noqa: E402
-from embodied_agent.agent.tasks import AssemblyTaskRunner  # noqa: E402
 from embodied_agent.ai.models import AssemblyTask  # noqa: E402
 from embodied_agent.speech.client.announcer import Announcer  # noqa: E402
 
@@ -79,8 +78,13 @@ def _wire_blocking_speech(ctx, events: list[str]) -> BlockingSpeech:
 
 
 def _explorer_two_steps() -> FakeExplorer:
-    """两步装配帧脚本：bootstrap 确认快照 + 每步复检帧（块色落槽，无异常播报）。"""
-    return FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄"), recheck_frame("绿", "红")]})
+    """两步装配帧脚本：bootstrap 确认快照 + 每步复检帧（块色落槽，无异常播报）。
+
+    source_blocks 供两步源块色（#1362：开局建档与单步定位的源区独立块集合）。"""
+    return FakeExplorer(
+        frames={"placement_check": [recheck_frame("红", "黄"), recheck_frame("绿", "红")]},
+        source_blocks=("RED", "GREEN"),
+    )
 
 
 class TestMotionDoesNotWaitForSpeech:
@@ -94,7 +98,7 @@ class TestMotionDoesNotWaitForSpeech:
         events: list[str] = []
         speech = _wire_blocking_speech(ctx, events)
 
-        runner = AssemblyTaskRunner(ctx, ctx.cancel, explorer=_explorer_two_steps())
+        runner = make_assembly_runner(ctx, explorer=_explorer_two_steps())
         run_task = asyncio.create_task(runner.start())
         try:
             # 总起句已在途（Announcer 消费中，播完事件未放行）
@@ -129,8 +133,9 @@ class TestMotionDoesNotWaitForSpeech:
         events: list[str] = []
         speech = _wire_blocking_speech(ctx, events)
 
-        runner = AssemblyTaskRunner(
-            ctx, ctx.cancel, explorer=FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]})
+        runner = make_assembly_runner(
+            ctx,
+            explorer=FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",)),
         )
         run_task = asyncio.create_task(runner.start())
         try:
@@ -161,8 +166,9 @@ class TestAnnouncerFifo:
         events: list[str] = []
         speech = _wire_blocking_speech(ctx, events)
 
-        runner = AssemblyTaskRunner(
-            ctx, ctx.cancel, explorer=FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]})
+        runner = make_assembly_runner(
+            ctx,
+            explorer=FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",)),
         )
         run_task = asyncio.create_task(runner.start())
         try:
