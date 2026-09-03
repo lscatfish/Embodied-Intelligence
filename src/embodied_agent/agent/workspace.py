@@ -31,6 +31,7 @@ from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.agent.observation.models import (
+    BLOCK_ONLY_COLORS,
     BlockOnSlotRelation,
     ExplorationSnapshot,
     RelationState,
@@ -173,12 +174,15 @@ class AssemblyWorkspace:
         # 首选观察位(issue #341,ADR 0014):视觉搜索成功后记录的本局首选站位,
         # "source"/"target" -> (示教点位, 标定属主);只活本局内存,不落盘
         self._preferred_stations: dict[str, tuple[str, str]] = {}
+        # 复检「滑出」档的额外排除圆心(世界固定点,不随板跟随传播;与基线派生
+        # 圆心合流返回,保序去重口径见 placed_exclusions)
+        self._slideout_exclusions: list[tuple[float, float]] = []
 
     # ─── 场景 3:局中单步支撑 ───
 
     def reset_game(self) -> None:
-        """清空(新一局装配开始前调用):固连关系、实例色登记、托盘基线、探索快照
-        与既有建图先验/首选观察位全部随新局清空(点位配置持久化不跨局)。"""
+        """清空(新一局装配开始前调用):固连关系、实例色登记、托盘基线、探索快照、
+        滑出排除集与既有建图先验/首选观察位全部随新局清空(点位配置持久化不跨局)。"""
         self._relations.clear()
         self._instance_colors.clear()
         self._tray_baseline = None
@@ -187,6 +191,7 @@ class AssemblyWorkspace:
         self._mapped.clear()
         self._mapped_frame_angles.clear()
         self._preferred_stations.clear()
+        self._slideout_exclusions.clear()
 
     def set_preferred_station(self, area: Literal["source", "target"], station: tuple[str, str]) -> None:
         """记录本区首选观察位(示教点位, 标定属主)——视觉搜索成功后调用(issue #341)。"""
@@ -260,21 +265,41 @@ class AssemblyWorkspace:
                 return tray_color_zh_from_key(relation.slot_id)
         return None
 
-    def placed_exclusions(self) -> tuple[tuple[float, float], ...]:
-        """就近排除集:已确认放置方块的基坐标(CONFIRMED 关系对应基线槽坐标,保序去重)。
+    def register_instance_color(self, instance_id: str, color: str) -> None:
+        """登记实例色（英文色归一，中文输入亦可）。消费方 = 装配步：多目测量得到
+        instance_id 后、固连建立前后登记；``placement_of``/``placed_blocks`` 的
+        派生依赖它（探索快照发布也会登记，本方法供装配步等非快照路径先行登记）。"""
+        self._instance_colors[instance_id] = to_en(color)
 
+    def placed_exclusions(self) -> tuple[tuple[float, float], ...]:
+        """就近排除集:已确认放置方块的基坐标 + 复检「滑出」档写入的额外圆心,保序去重。
+
+        - 基线派生圆心:CONFIRMED 关系对应基线槽坐标(保插入序去重);板跟随时
+          基线随 M 传播,排除圆心自动跟随。
+        - 额外圆心:``record_slideout_exclusion`` 收集的滑出方块位置(世界固定点,
+          不随板跟随传播)。
         anomalous 关系不进排除集——放置位置不可信时写入即毒化「就近已放置排除」
-        (issue #273 修复失败不毒化口径延续)。板跟随时基线随 M 传播,排除圆心自动跟随。
+        (issue #273 修复失败不毒化口径延续)。
         """
-        if self._tray_baseline is None:
-            return ()
-        # 同槽多条 CONFIRMED 关系只取一份坐标(保插入序去重)
-        centers = [
-            self._tray_baseline[relation.slot_id]
-            for relation in self._relations.values()
-            if relation.state is RelationState.CONFIRMED and relation.slot_id in self._tray_baseline
-        ]
+        if self._tray_baseline is not None:
+            centers = [
+                self._tray_baseline[relation.slot_id]
+                for relation in self._relations.values()
+                if relation.state is RelationState.CONFIRMED and relation.slot_id in self._tray_baseline
+            ]
+            centers.extend(self._slideout_exclusions)
+        else:
+            centers = list(self._slideout_exclusions)
         return tuple(dict.fromkeys(centers))
+
+    def record_slideout_exclusion(self, xy: tuple[float, float], *, reason: str) -> None:
+        """复检「滑出」档把滑出方块位置写入排除集(世界固定点,不随板跟随传播)。
+
+        本方法只收集额外圆心;``placed_exclusions()`` 返回「基线派生 + 额外圆心」
+        拼接去重(保序口径与现有一致)。reason 仅落日志(滑出判据来源)。
+        """
+        self._log("agent", "slideout_exclusion", f"滑出排除圆心 {xy}（{reason}）")
+        self._slideout_exclusions.append(xy)
 
     def placed_blocks(self) -> tuple[tuple[str, str], ...]:
         """已确认放置的 (方块色, 托盘色) 清单(中文)——全板观测的仅中心观测点来源(ADR 0013)。"""
@@ -300,11 +325,15 @@ class AssemblyWorkspace:
 
     def record_tray_baseline(self, snapshot: ExplorationSnapshot) -> None:
         """从探索快照建立托盘六槽基线(issue #1333:槽位即建图先验,同步写入
-        _mapped/_mapped_frame_angles 供既有先验查询链路消费)。"""
+        _mapped/_mapped_frame_angles 供既有先验查询链路消费)。
+
+        跳过 ``color in BLOCK_ONLY_COLORS`` 的槽观测——托盘点复检帧的 ``T_CYAN``
+        式纯块色候选形态合法但永不匹配六槽基线,写入即污染基线/建图先验。
+        """
         baseline: dict[str, tuple[float, float]] = {}
         angles: dict[str, float] = {}
         for entity in snapshot.entities:
-            if isinstance(entity, TraySlotObservation):
+            if isinstance(entity, TraySlotObservation) and entity.color not in BLOCK_ONLY_COLORS:
                 baseline[entity.slot_id] = entity.center_xy_m
                 if entity.frame_angle_deg is not None:
                     angles[entity.slot_id] = entity.frame_angle_deg
@@ -360,9 +389,12 @@ class AssemblyWorkspace:
     # ─── 场景 4:板跟随裁决 ───
 
     def follow_trigger(
-        self, target_color: str, tray_xy: tuple[float, float], tray_angle: float, *, available_count: int
+        self, target_color: str, tray_xy: tuple[float, float], tray_angle: float | None, *, available_count: int
     ) -> BoardFollowTrigger | None:
-        """三信号判定:同色多候选歧义 / 位置偏离先验 / 框角跳变。无信号返回 None。"""
+        """三信号判定:同色多候选歧义 / 位置偏离先验 / 框角跳变。无信号返回 None。
+
+        ``tray_angle=None`` 表示无角度证据:跳过框角跳变判定(其余两信号照常)。
+        """
         target = WorkspaceObject.tray(target_color)
         if available_count > 1:
             return BoardFollowTrigger.AMBIGUITY
@@ -372,7 +404,7 @@ class AssemblyWorkspace:
             if math.hypot(tray_xy[0] - hint[0], tray_xy[1] - hint[1]) > _POSITION_TRIGGER_M:
                 return BoardFollowTrigger.POSITION_DEVIATION
         prior_angle = self.prior_frame_angle(target)
-        if prior_angle is not None:
+        if tray_angle is not None and prior_angle is not None:
             jump = abs(wrap_yaw_deviation_deg(tray_angle - prior_angle))
             if jump > _FRAME_ANGLE_TRIGGER_DEG:
                 return BoardFollowTrigger.FRAME_ANGLE_JUMP

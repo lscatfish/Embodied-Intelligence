@@ -282,6 +282,81 @@ class TestBaselineAndExploration:
         assert ws.placement_of("青") == "黄"
         assert ws.placed_blocks() == (("青", "黄"),)
 
+    def test_record_tray_baseline_skips_block_only_colors(self):
+        """改动 1 后托盘点帧的 T_CYAN 式纯块色槽观测不写进基线/建图先验。"""
+        ws = AssemblyWorkspace(RecordingCompensation())
+        ws.record_tray_baseline(tray_baseline_snapshot({"T_CYAN": (0.10, 0.42), "T_RED": (0.30, 0.40)}))
+
+        assert ws.mapped_count() == 1
+        assert ws.prior_positions(WorkspaceObject.tray("红")) == ((0.30, 0.40),)
+        assert ws.prior_positions(WorkspaceObject.tray("青")) == ()
+        assert "T_CYAN" not in ws.tray_constellation()
+
+    def test_register_instance_color_derives_placement_queries(self):
+        """装配步先行登记实例色（多目测量后、固连建立前后）：placement_of/placed_blocks 正确返回。"""
+        ws = _workspace(RecordingCompensation())
+        ws.record_tray_baseline(tray_baseline_snapshot({"T_YELLOW": (0.47, 0.40)}))
+        ws.register_instance_color("B_CYAN_1", "青")  # 中文色入参归一为英文
+        ws.record_block_on_slot(instance_id="B_CYAN_1", slot_id="T_YELLOW", reason="placement_action")
+
+        assert ws.placement_of("青") == "黄"
+        assert ws.placed_blocks() == (("青", "黄"),)
+
+
+class TestSlideoutExclusion:
+    """复检「滑出」档排除圆心（世界固定点，不随板跟随传播）。"""
+
+    def _workspace_with_slideout(self) -> AssemblyWorkspace:
+        ws = _workspace(RecordingCompensation())
+        ws.record_tray_baseline(tray_baseline_snapshot({"T_GREEN": TRAY_PRIORS["绿"]}))
+        ws.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
+        ws.record_block_on_slot(instance_id="B_RED_1", slot_id="T_GREEN", reason="placement_action")
+        ws.record_slideout_exclusion((0.30, 0.42), reason="slideout_detected")
+        return ws
+
+    def test_slideout_exclusion_merged_into_placed_exclusions(self):
+        ws = self._workspace_with_slideout()
+        assert ws.placed_exclusions() == (TRAY_PRIORS["绿"], (0.30, 0.42))
+
+    def test_reset_game_clears_slideout_exclusion(self):
+        ws = self._workspace_with_slideout()
+        ws.reset_game()
+        assert ws.placed_exclusions() == ()
+
+    @pytest.mark.asyncio
+    async def test_slideout_exclusion_not_propagated_by_board_follow(self):
+        """板跟随只传播基线派生圆心；滑出圆心是世界固定点，坐标不变。"""
+        ws = self._workspace_with_slideout()
+
+        ok = await ws.commit_board_follow(_translation(0.03), _observed_at(dx=0.03))
+
+        assert ok is True
+        green_x, green_y = TRAY_PRIORS["绿"]
+        assert ws.placed_exclusions() == ((green_x + 0.03, green_y), (0.30, 0.42))
+
+
+class TestFollowTrigger:
+    """三信号触发判定（tray_angle=None 跳过框角跳变）。"""
+
+    def test_none_angle_skips_jump_check(self):
+        """无角度证据（None）：位置/歧义两信号照常，框角跳变判定跳过。"""
+        ws = _workspace(RecordingCompensation())
+
+        assert ws.follow_trigger("黄", TRAY_PRIORS["黄"], None, available_count=1) is None
+        assert (
+            ws.follow_trigger("黄", (TRAY_PRIORS["黄"][0] + 0.05, TRAY_PRIORS["黄"][1]), None, available_count=1)
+            is BoardFollowTrigger.POSITION_DEVIATION
+        )
+        assert ws.follow_trigger("黄", TRAY_PRIORS["黄"], None, available_count=2) is BoardFollowTrigger.AMBIGUITY
+
+    def test_angle_jump_still_detected_when_angle_provided(self):
+        """有角度证据：框角跳变照常触发（改动不降低既有信号敏感度）。"""
+        ws = _workspace(RecordingCompensation())
+        assert (
+            ws.follow_trigger("黄", TRAY_PRIORS["黄"], FRAME_ANGLE_DEG + 5.0, available_count=1)
+            is BoardFollowTrigger.FRAME_ANGLE_JUMP
+        )
+
 
 class TestBoardFollowPropagatesBaseline:
     """板跟随传播基线（issue #1333 grilling 4/7 决议 6 契约：板动即排除圆心跟随）。"""
