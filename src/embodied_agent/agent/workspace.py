@@ -259,6 +259,10 @@ class AssemblyWorkspace:
         派生依赖它（探索快照发布也会登记，本方法供装配步等非快照路径先行登记）。"""
         self._instance_colors[instance_id] = to_en(color)
 
+    def instance_color(self, instance_id: str) -> str | None:
+        """实例已登记颜色（英文色）；未登记返回 None。板跟随标记锚点等消费方使用。"""
+        return self._instance_colors.get(instance_id)
+
     def placed_exclusions(self) -> tuple[tuple[float, float], ...]:
         """就近排除集:已确认放置方块的基坐标 + 复检「滑出」档写入的额外圆心,保序去重。
 

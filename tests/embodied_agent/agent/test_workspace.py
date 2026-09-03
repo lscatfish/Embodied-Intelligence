@@ -302,6 +302,14 @@ class TestBaselineAndExploration:
         assert ws.placement_of("青") == "黄"
         assert ws.placed_blocks() == (("青", "黄"),)
 
+    def test_instance_color_query(self):
+        """实例色公开查询：登记（中文入参归一英文）→ 返回英文色；未登记 → None。"""
+        ws = _workspace(RecordingCompensation())
+        ws.register_instance_color("B_CYAN_1", "青")
+
+        assert ws.instance_color("B_CYAN_1") == "CYAN"
+        assert ws.instance_color("B_UNREGISTERED_1") is None
+
 
 class TestSlideoutExclusion:
     """复检「滑出」档排除圆心（世界固定点，不随板跟随传播）。"""
