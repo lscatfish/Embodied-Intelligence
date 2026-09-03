@@ -56,6 +56,9 @@ _ROUTE_CONTRACT = {
     ("GET", "/api/observation-sites"),
     ("POST", "/api/observation-sites/sub"),
     ("DELETE", "/api/observation-sites/sub/{name}"),
+    # 人工高度档案（#1364 手填入口；条件注册，注入前两侧同缺恒等盲区）
+    ("GET", "/api/assembly/heights"),
+    ("PUT", "/api/assembly/heights"),
     ("POST", "/api/calibration/detect"),
     ("GET", "/api/placement-correction"),
     ("PUT", "/api/placement-correction/settings"),
@@ -146,6 +149,7 @@ def _full_app(gui, config, tmp_path, make_app):
         placement_compensation=MagicMock(),
         verticality=MagicMock(),
         tool_calibration=MagicMock(),
+        height_store=MagicMock(),
     )
 
 

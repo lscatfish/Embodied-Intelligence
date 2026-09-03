@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+from embodied_agent.agent.height.profile import BLOCK_HEIGHT_COLORS
 from embodied_agent.agent.observation.sites import SOURCE_MAIN_SITE_ID
 from embodied_agent.gui.api.agent import (
     ConfigUpdateRequest,
@@ -27,6 +28,7 @@ from embodied_agent.gui.api.agent import (
     WaypointGotoRequest,
     WaypointPinRequest,
 )
+from embodied_agent.gui.api.assembly_heights import AssemblyHeightsRequest
 from embodied_agent.gui.api.calibration import CalibDetectRequest
 from embodied_agent.gui.api.eai import EaiBoxEnvUpdateRequest, EaiBoxRequest
 from embodied_agent.gui.api.motion import MotionConfigurationRequest
@@ -173,3 +175,19 @@ def step_payload(**fields: object) -> dict:
     （等价无 body 的确认语义）。
     """
     return StepPayload(**fields).model_dump(exclude_none=True)
+
+
+def assembly_heights(
+    expected_revision: int = 1,
+    heights_mm: dict[str, float | None] | None = None,
+    **overrides: object,
+) -> dict:
+    """PUT /api/assembly/heights 请求体（#1364）：完整九色，缺失键按未填写 null。
+
+    ``heights_mm`` 给部分颜色即自动补齐完整九键（如 ``{"RED": 30.5}`` 其余为
+    null）；要制造「缺色」非法载荷时用 ``heights_mm={}`` + overrides 显式覆盖。
+    """
+    full = {color: None for color in BLOCK_HEIGHT_COLORS}
+    if heights_mm is not None:
+        full.update(heights_mm)
+    return {**AssemblyHeightsRequest(expected_revision=expected_revision, heights_mm=full).model_dump(), **overrides}
