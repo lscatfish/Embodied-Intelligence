@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """agent step 级共享测试工具（issue #429 装配接线锁配套）。
 
-窄依赖真对象装配单点：生产深模块（AssemblyStepExecutor / BoardPoseFollower /
-VisualSearcher）直接用真实构造签名组装；记录型替身只伪造 I/O，不重写业务算法；
-StepEnv 只承载测试数据与装配，不复刻 AgentContext。
+窄依赖真对象装配单点：生产深模块（AssemblyStepExecutor / BoardPoseFollower）
+直接用真实构造签名组装；记录型替身只伪造 I/O，不重写业务算法；StepEnv 只承载
+测试数据与装配，不复刻 AgentContext。
 
 注意：本模块命名为 step_testkit 而非 conftest，避免被根目录 tests/conftest.py
 遮蔽（pytest 会把 tests/ 与 tests/agent/ 同时插进 sys.path）。
@@ -22,6 +22,11 @@ issue #682 起，会话级 fake 家族一并收敛至此（行为分叉保留、
 #697 期 2 起，orchestrator 级共享件自 test_agent_flow 迁入：
 - MockAI（AI 客户端 fake，意图/场景/装配解析预设返回）；
 - drive_orchestrator（run() 后台任务 + FakeSpeechClient.emit_* 事件链驱动）。
+
+#1333 W3b-B2 起，观察域替身与工厂收敛至此：
+- FakeExplorer（ObservationExplorer I/O 替身：discover/capture_at_current 脚本回放）；
+- make_sites_store（观察点配置默认文档仓库）；
+- 托盘几何/快照工厂自 observation/assessment_testkit 复用导出（单一事实源）。
 """
 
 from __future__ import annotations
@@ -29,6 +34,8 @@ from __future__ import annotations
 import asyncio
 import math
 import sys
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
@@ -38,29 +45,39 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 # 本目录入 sys.path（孤立被 import 时自足，camera_model_testkit 同款先例，issue #695）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# observation 子目录入 sys.path（assessment_testkit 托盘几何/快照工厂单一事实源）
+sys.path.insert(0, str(Path(__file__).resolve().parent / "observation"))
 
-from speech_testkit import FakeSpeechClient
-from testkit_data import (
+from speech_testkit import FakeSpeechClient  # noqa: E402
+from testkit_data import (  # noqa: E402
     AWAY_POSE,
     HOME,
-    SOURCE_SUBS,
-    TARGET_SUBS,
     WAYPOINT_SOURCE_OBS,
     fake_waypoint_world,
     goto,
 )
 
 from embodied_agent.agent.context import CancellationGuard
-from embodied_agent.agent.tasks.assembly.prior import AssemblyPositionPriorBuilder, MappingStation
+from embodied_agent.agent.observation.explorer import ObservationExplorer
+from embodied_agent.agent.observation.models import (
+    ExplorationSnapshot,
+    RegionStatus,
+    SemanticRegionBinding,
+)
+from embodied_agent.agent.observation.sites import ObservationSiteStore
 from embodied_agent.agent.tasks.assembly.step import AssemblyStepExecutor
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
-from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS, StationProvider, build_stations
-from embodied_agent.agent.tasks.visual_search import VisualSearcher
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyResult, IntentResult, SceneResult
 from embodied_agent.robot.placement.composition import PlacementCorrectionStack, compose_place_pose
 from embodied_agent.speech.client.announcer import Announcer
-from embodied_agent.vision.models import BlockMeasurement, BlockObject, HeightQuality, TrayObject
+from embodied_agent.vision.models import (
+    BlockMeasurement,
+    BlockObject,
+    HeightQuality,
+    ObservationSnapshot,
+    TrayObject,
+)
 from embodied_agent.vision.service import (
     PlacementMeasurement,
     assemble_pick_target,
@@ -68,8 +85,22 @@ from embodied_agent.vision.service import (
     assemble_place_on_block_target,
     select_candidates,
 )
+from robot_protocol.colors import to_en
 from robot_protocol.compensation_math import apply_world_compensation
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
+
+# 托盘几何/快照/槽观测工厂复用导出（assessment_testkit 单一事实源，#1333 W3b-B2）
+from assessment_testkit import (  # noqa: E402
+    SIX_TRAY_COLORS,
+    TRAY_COLOR_PRIORS,
+    direct_slots_for,
+    make_snapshot,
+    six_direct_slots,
+    slot_obs,
+    slot_priors,
+)
+from embodied_agent.agent.observation.sites import TARGET_MAIN_SITE_ID  # noqa: E402
+from testkit_data import tray_baseline_snapshot  # noqa: E402
 
 
 class MockAI:
@@ -118,13 +149,16 @@ class RecordingRobot:
     """记录运动序列的机械臂 mock：goto 跟踪位姿，pick/place 只留痕（不改位姿）。
 
     抓放后真实臂停在目标上方 hover（≠ 观察位），mock 保持 goto 位姿同样 ≠ 另一观察位，
-    跳过判定结论一致。
+    跳过判定结论一致。pick_at/place_at 的目标留痕（picks/places，板跟随裁决
+    路径断言放置坐标用）。
     """
 
     def __init__(self, pose: RobotPose = AWAY_POSE, waypoints: dict | None = None):
         self._pose = pose
         self._waypoints = waypoints if waypoints is not None else fake_waypoint_world()
         self.calls: list[str] = []
+        self.picks: list = []
+        self.places: list = []
 
     def waypoint_pose(self, name):
         return self._waypoints.get(name)
@@ -149,10 +183,12 @@ class RecordingRobot:
 
     async def pick_at(self, target, speeds=None):
         self.calls.append("pick")
+        self.picks.append(target)
         return True
 
     async def place_at(self, target, speeds=None, *, tray_key=None):
         self.calls.append("place")
+        self.places.append(target)
         return True
 
 
@@ -195,12 +231,12 @@ class LogRecorder:
 
 
 class StepEnv:
-    """step 级测试装配束：真实 workspace/announcer + 注入的记录型 robot/vision。
+    """step 级测试装配束：真实 workspace/announcer/sites + 注入的记录型 robot/vision/explorer。
 
     只承载测试数据与窄依赖组装，不复刻 AgentContext（issue #429）。
     """
 
-    def __init__(self, robot, vision, *, gui=None, stations=None):
+    def __init__(self, robot, vision, *, gui=None, sites=None, explorer=None):
         self.robot = robot
         self.vision = vision
         # config 缺省 None：AssemblyStepExecutor 不施加吸取下压（生产经 ctx.config 注入）
@@ -212,8 +248,10 @@ class StepEnv:
         self.speech = FakeSpeechClient()  # auto_finish=True：即发即完（原 MockSpeech 行为）
         self.announcer = Announcer(self.speech)  # 播报唯一入口（issue #340）
         self.gui = gui
-        # 候选观察位（issue #1332 多目）：缺省无子站位的内存 provider
-        self.stations = stations if stations is not None else make_station_provider()
+        # 观察点配置（#1333 W3b v2）：缺省落进程临时目录写默认文档（三主位 I/O）
+        self.sites = sites if sites is not None else make_sites_store(tempfile.mkdtemp(prefix="obs-sites-"))
+        # 观察域替身（#1333 W3b v2）：缺省六槽直接观测帧 + 确认快照
+        self.explorer = explorer if explorer is not None else FakeExplorer()
         # 多目测量替身（issue #1332）：默认恒 valid；失败场景由用例替换
         self.multiview = FakeMultiview()
 
@@ -223,58 +261,124 @@ def make_cancel() -> CancellationGuard:
     return CancellationGuard()
 
 
-def make_follower(robot, vision, workspace) -> BoardPoseFollower:
-    """真实 BoardPoseFollower 窄构造装配。"""
-    return BoardPoseFollower(robot=robot, vision=vision, workspace=workspace)
+def make_follower(workspace) -> BoardPoseFollower:
+    """真实 BoardPoseFollower 窄构造装配（#1333 W3b v2：仅 workspace 单依赖）。"""
+    return BoardPoseFollower(workspace)
 
 
-class _MemoryStationProvider:
-    """内存 StationProvider fake：只承载子点位配置数据，主站位/派生逻辑与生产同源。"""
-
-    def __init__(self, subs: dict[str, list[str]]):
-        self._subs = subs
-
-    def stations(self, area: str) -> list[MappingStation]:
-        main = AREA_MAIN_STATIONS[area]
-        return build_stations(main, self._subs.get(area, []))
+def make_sites_store(root) -> ObservationSiteStore:
+    """观察点配置仓库（默认文档：三主位全部 enabled；文件 I/O 落 root）。"""
+    return ObservationSiteStore(Path(root) / "observation_sites.json")
 
 
-def make_station_provider(subs: dict[str, list[str]] | None = None) -> StationProvider:
-    """内存 StationProvider fake；缺省子点位引自 testkit_data 常量（单一事实来源）。
-
-    只伪造 I/O（不落盘），主站位与子点位派生复用生产区定义常量（AREA_MAIN_STATIONS），
-    不重写业务算法。
-    """
-    if subs is None:
-        subs = {"source": list(SOURCE_SUBS), "target": list(TARGET_SUBS)}
-    return _MemoryStationProvider(subs)
+# ─── 观察域替身（#1333 W3b v2：FakeExplorer + 确认快照工厂） ───
 
 
-def make_searcher(
-    robot, vision, workspace, log, *, retry_delay_s: float = 0.0, stations: StationProvider | None = None
-) -> VisualSearcher:
-    """真实 VisualSearcher 窄构造装配（测试默认重拍延时归零，单测试 <5s 纪律）。
-
-    stations 缺省 = make_station_provider()（子点位与生产自动命名公式同构）。
-    """
-    return VisualSearcher(
-        robot=robot,
-        vision=vision,
-        workspace=workspace,
-        log=log,
-        cancel=make_cancel(),
-        stations=stations if stations is not None else make_station_provider(),
-        retry_delay_s=retry_delay_s,
+def confirmed_tray_snapshot() -> ExplorationSnapshot:
+    """bootstrap 确认快照：六槽基线实体 + tray_area CONFIRMED 绑定（默认脚本）。"""
+    binding = SemanticRegionBinding(
+        role="tray_area",
+        status=RegionStatus.CONFIRMED,
+        site_ids=(TARGET_MAIN_SITE_ID,),
+        evidence_ids=("data/test/frame.jpg",),
+        confidence=1.0,
+        reason="六槽构型匹配 6 个（直接观测 + 方块标记），拟合一致",
     )
+    return replace(tray_baseline_snapshot(slot_priors()), regions=(binding,))
+
+
+def default_tray_frame() -> ObservationSnapshot:
+    """缺省观察帧：六色直接槽观测落在基线先验（归类即 ok、无触发）。"""
+    return make_snapshot(tray_slots=six_direct_slots())
+
+
+def recheck_frame(
+    block_color: str, tray_color: str, *, offset_xy: tuple[float, float] = (0.0, 0.0), block_on_slot: bool = True
+) -> ObservationSnapshot:
+    """复检帧工厂（#1333 复检四档）：六槽直接观测 + 目标槽位置的可选块色候选。
+
+    ``block_on_slot=True`` 时在 tray_color 槽心（可偏移）追加 block_color 色的
+    世界候选（块盖在槽上的 detect 形态——slot_id 随块色，缝键 T_<BLOCK>）；
+    ``block_on_slot=False`` 帧内无块色候选（遮挡/漏检档，纯块色块场景）。
+    """
+    slots = six_direct_slots()
+    if block_on_slot:
+        base = TRAY_COLOR_PRIORS[to_en(tray_color)]
+        slots.append(slot_obs(to_en(block_color), (base[0] + offset_xy[0], base[1] + offset_xy[1])))
+    return make_snapshot(tray_slots=slots)
+
+
+class FakeExplorer(ObservationExplorer):
+    """ObservationExplorer I/O 替身（#1333 W3b v2）：只覆写 discover/capture_at_current。
+
+    测试替身边界：父类构造的 robot/vision/workspace/sites 传 None 占位——真实
+    I/O 编排入口已被本替身全部覆写，不会被触达；归类/裁决/工作区状态全部复用
+    生产实现（帧只提供观测数据，不重演归类数学）。
+
+    - ``frames``：按 stage 脚本化帧队列（Mapping[stage, list]，先入先出）；
+    - ``default``：stage 无脚本（或队列耗尽）时的回放帧工厂，缺省六槽直接观测帧；
+    - ``snapshot``：discover 返回的探索快照，缺省 bootstrap 确认快照。
+    """
+
+    def __init__(
+        self,
+        *,
+        frames: Mapping[str, Sequence[ObservationSnapshot]] | None = None,
+        default: Callable[[], ObservationSnapshot] | None = None,
+        snapshot: ExplorationSnapshot | None = None,
+    ):
+        super().__init__(
+            robot=None,
+            vision=None,
+            workspace=None,
+            sites=None,
+            log=lambda *_args: None,
+            cancel=make_cancel(),
+        )
+        self._frames: dict[str, list[ObservationSnapshot]] = {stage: list(queue) for stage, queue in (frames or {}).items()}
+        self._default = default if default is not None else default_tray_frame
+        self._snapshot = snapshot if snapshot is not None else confirmed_tray_snapshot()
+        self.discover_calls: list[tuple[str, str, str]] = []  # (session_id, required_role, stage)
+        self.capture_calls: list[tuple[str, str, str]] = []  # (stage, site_id, session_id)
+
+    async def discover(self, *, session_id: str, required_role: str, stage: str, motion) -> ExplorationSnapshot:
+        self.discover_calls.append((session_id, required_role, stage))
+        return self._snapshot
+
+    async def capture_at_current(self, *, site, stage: str, session_id: str) -> ObservationSnapshot:
+        self.capture_calls.append((stage, site.site_id, session_id))
+        queue = self._frames.get(stage)
+        frame = queue.pop(0) if queue else self._default()
+        return replace(frame, site_id=site.site_id, stage=stage, session_id=session_id)
+
+
+def make_explorer(
+    *,
+    frames: Mapping[str, Sequence[ObservationSnapshot]] | None = None,
+    default: Callable[[], ObservationSnapshot] | None = None,
+    snapshot: ExplorationSnapshot | None = None,
+) -> FakeExplorer:
+    """FakeExplorer 工厂（参数语义见替身类 docstring）。"""
+    return FakeExplorer(frames=frames, default=default, snapshot=snapshot)
 
 
 def make_executor(
-    robot, vision, workspace, log, *, cancel=None, follower=None, searcher=None, multiview=None
+    robot,
+    vision,
+    workspace,
+    log,
+    *,
+    cancel=None,
+    follower=None,
+    explorer=None,
+    sites=None,
+    multiview=None,
 ) -> AssemblyStepExecutor:
-    """真实 AssemblyStepExecutor 窄构造装配；follower/searcher 缺省未接线（旧行为边界）。
+    """真实 AssemblyStepExecutor 窄构造装配（#1333 W3b v2：sites/explorer 必备）。
 
-    multiview（issue #1332）缺省 FakeMultiview()：装配步块测量恒有测量来源，
-    失败场景由用例显式注入 status 非 valid 的 fake。
+    explorer 缺省 FakeExplorer()（六槽帧 + 确认快照）；sites 缺省默认文档仓库
+    （进程临时目录）；multiview（issue #1332）缺省 FakeMultiview()：装配步块
+    测量恒有测量来源，失败场景由用例显式注入 status 非 valid 的 fake。
     """
     return AssemblyStepExecutor(
         robot=robot,
@@ -282,20 +386,10 @@ def make_executor(
         workspace=workspace,
         log=log,
         cancel=cancel or make_cancel(),
+        sites=sites if sites is not None else make_sites_store(tempfile.mkdtemp(prefix="obs-sites-")),
+        explorer=explorer if explorer is not None else FakeExplorer(),
         follower=follower,
-        searcher=searcher,
         multiview=multiview if multiview is not None else FakeMultiview(),
-    )
-
-
-def make_prior_builder(robot, vision, workspace, log, *, cancel=None) -> AssemblyPositionPriorBuilder:
-    """真实 AssemblyPositionPriorBuilder 窄构造装配。"""
-    return AssemblyPositionPriorBuilder(
-        robot=robot,
-        vision=vision,
-        workspace=workspace,
-        log=log,
-        cancel=cancel or make_cancel(),
     )
 
 
