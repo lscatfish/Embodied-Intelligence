@@ -6,14 +6,16 @@ from __future__ import annotations
 import asyncio
 import webbrowser
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import click
 
+from embodied_agent.agent.observation.sites import AREA_CANDIDATE_ROLES
 from embodied_agent.health import SERVICE_LABELS
 from robot_protocol.waypoint_names import SCENE_OBS, TASK_CARD_OBS
 
 if TYPE_CHECKING:
+    from embodied_agent.agent.observation.sites import ObservationSiteStore
     from embodied_agent.ai.client import AIClient
     from embodied_agent.config import AppConfig
     from embodied_agent.config_committer import ConfigApplier
@@ -21,6 +23,41 @@ if TYPE_CHECKING:
     from embodied_agent.runtime_config import RuntimeConfigItem
     from embodied_agent.speech.client.client import SpeechClient
 from embodied_agent.vision.service import VisionService
+
+
+class _CalibrationStation(NamedTuple):
+    """校正/补偿会话消费的轻量站位记录（旧 v1 ``MappingStation`` 子集）。"""
+
+    waypoint: str
+    calibration_owner: str
+
+
+class _SitesStationProvider:
+    """ObservationSiteStore → 校正/补偿会话的站位提供者适配（v1 站位链退役）。
+
+    v1 ``observation_stations`` 整体退役后，放置校正/补偿会话的 ``stations``
+    注入系改由本适配消费 v2 观察点配置（gui.sites）：``stations(area)`` 按区角色
+    （source→block_area、target→tray_area，映射单点 = ``AREA_CANDIDATE_ROLES``）
+    返回轻量站位记录，``calibration_owner``
+    = 该区主 site（site_id == f"{area}_main"）的 waypoint 名（子点经观察位 XY
+    补偿复用主位标定层，与旧 v1 owner 语义一致），主位自身 owner = 自己 waypoint。
+    会话侧鸭子型只消费 ``stations(area)``/``.waypoint``/``.calibration_owner``，
+    一行不改。
+    """
+
+    def __init__(self, sites: ObservationSiteStore) -> None:
+        self._sites = sites
+
+    def stations(self, area: str) -> list[_CalibrationStation]:
+        role = AREA_CANDIDATE_ROLES[area]
+        # 主 site 取全量表（schema 保证存在且不可删），不受 enabled 过滤影响：
+        # 即使主位被临时禁用，子点的标定属主仍然解析到它
+        all_sites = self._sites.sites()
+        main = next(site for site in all_sites if site.site_id == f"{area}_main")
+        return [
+            _CalibrationStation(waypoint=site.waypoint, calibration_owner=main.waypoint)
+            for site in self._sites.sites_for(role)
+        ]
 
 
 async def _serve_with_exit_cleanup(
@@ -189,16 +226,18 @@ def runtime_config_items() -> tuple[RuntimeConfigItem, ...]:
     ``prepare_runtime_config`` 只认契约不认领域。测试夹具复用本函数即锁定生产接线
     （register_camera_model_subscribers 同款先例），而非复刻一份。
     """
-    from embodied_agent.agent.tasks.observation_stations import OBSERVATION_STATIONS_CONFIG_ITEM
+    from embodied_agent.agent.observation import OBSERVATION_SITES_CONFIG_ITEM
     from embodied_agent.calibration.placement.correction import PLACEMENT_CORRECTION_CONFIG_ITEM
     from embodied_agent.camera.store import CAMERA_MODEL_CONFIG_ITEM
     from embodied_agent.motion.configuration import MOTION_ASSIGNMENTS_CONFIG_ITEM
     from embodied_agent.robot.waypoint import WAYPOINTS_CONFIG_ITEM
     from embodied_agent.vision.opencv.color_profile import COLORS_CONFIG_ITEM
 
+    # observation_sites（v2）为观察点配置唯一注册（v1 observation_stations 已随
+    # #1333 W3b-B3 退役删除，见 sites.py v1→v2 迁移保留项）
     return (
         WAYPOINTS_CONFIG_ITEM,
-        OBSERVATION_STATIONS_CONFIG_ITEM,
+        OBSERVATION_SITES_CONFIG_ITEM,
         MOTION_ASSIGNMENTS_CONFIG_ITEM,
         COLORS_CONFIG_ITEM,
         CAMERA_MODEL_CONFIG_ITEM,
@@ -241,22 +280,6 @@ _CAPTURE_SCENE_MAP = {
 }
 
 
-def _convert_moves(moves: tuple[str, ...]) -> list[str]:
-    """`--move 块:盘` 规范化：中文转英文大写 + 格式校验。
-
-    语义校验（六色/块≠盘/一盘不占两块）由冒烟服务端 parse_moves 负责。
-    """
-    from robot_protocol.colors import to_en
-
-    converted = []
-    for spec in moves:
-        parts = spec.split(":")
-        if len(parts) != 2 or not all(p.strip() for p in parts):
-            raise SystemExit(f"--move 格式错误：{spec!r}（应为 块:盘，如 黄:红 或 YELLOW:RED）")
-        converted.append(f"{to_en(parts[0])}:{to_en(parts[1])}")
-    return converted
-
-
 @cli.group()
 def debug() -> None:
     """模块级调试工具（冒烟服务，离线联调）。"""
@@ -288,18 +311,6 @@ def _load_tool_module(tool_name: str):
 
 
 @debug.command(name="vm")
-@click.option(
-    "--region",
-    type=click.Choice(["block", "tray"]),
-    default="block",
-    help="VM 模式固定观察区域（默认 block）；OpenCV 模式通过 HTTP 控制页动态切换",
-)
-@click.option(
-    "--backend",
-    type=click.Choice(["vm", "opencv"]),
-    default="vm",
-    help="后端模式：vm=完整协议（默认），opencv=仅 CAPTURE",
-)
 @click.option("--host", default="0.0.0.0", show_default=True, help="监听地址")
 @click.option("--port", default=8000, show_default=True, type=int, help="监听端口")
 @click.option(
@@ -310,23 +321,13 @@ def _load_tool_module(tool_name: str):
     help="CAPTURE 固定返回的任务卡照片（不指定则照片池循环取图）",
 )
 @click.option("--capture-fail", is_flag=True, help="模拟拍照失败（CAPTURE 一律回 FAILED）")
-@click.option(
-    "--move",
-    "moves",
-    multiple=True,
-    metavar="块:盘",
-    help="已完成的移动（可多次，如 --move 黄:红 --move 绿:蓝；中英文颜色均可）",
-)
 def debug_vm(
-    region: str,
-    backend: str,
     host: str,
     port: int,
     capture_image: str | None,
     capture_fail: bool,
-    moves: tuple[str, ...],
 ) -> None:
-    """启动 VisionMaster 冒烟服务端（检测 + 拍照，替代真实 VM 离线联调）。"""
+    """启动 VisionMaster 冒烟服务端（采图链路：CAPTURE + PING，替代真实 VM 离线联调）。"""
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.ops import host_info
 
@@ -337,10 +338,6 @@ def debug_vm(
         host,
         "--port",
         str(port),
-        "--region",
-        region,
-        "--backend",
-        backend,
         "--image-dir",
         config.image_dir,
     ]
@@ -351,18 +348,12 @@ def debug_vm(
         argv += ["--initial-scene", scene_name]
     if capture_fail:
         argv.append("--capture-fail")
-    if moves:
-        argv += ["moved", *_convert_moves(moves)]
-    else:
-        argv.append("initial")
 
     switch_ip = host_info.get_switch_ip()
     click.echo("接入提示：到 Web 配置页把 VISION_HOST 改为本机 IP 并保存（热更新免重启）：")
     click.echo(f"  本机有线 IP: {switch_ip or '未检测到，请手动确认'}:{port}")
     if capture_image:
         click.echo(f"初始场景：{_CAPTURE_SCENE_MAP[capture_image]}（CAPTURE 从该场景图像池循环取图）")
-    if moves:
-        click.echo(f"已移动物块：{', '.join(moves)}")
     raise SystemExit(smoke.main(argv))
 
 
@@ -400,7 +391,7 @@ def serve() -> None:
     config = AppConfig()
     runtime_paths = prepare_runtime_config(items=runtime_config_items())
     config.waypoint_file = str(runtime_paths.waypoints)
-    config.observation_stations_file = str(runtime_paths.observation_stations)
+    config.observation_sites_file = str(runtime_paths.observation_sites)
     gui = GuiServer(config)
 
     # 组合根注入进程默认日志 sink：未显式注入 logger 的模块也经 AgentLogger 记录
@@ -408,9 +399,10 @@ def serve() -> None:
 
     set_default_sink(gui.logger)
 
-    # 底层客户端（asyncio 原生）
+    # 底层客户端（asyncio 原生）。VM 客户端只在 VM 采图时创建（检测后端唯一
+    # = OpenCV，VM 颜色检测已随 issue #1333 退役）
     vm_client = None
-    if config.vision_backend == "vm" or config.vision_capture_backend == "vm":
+    if config.vision_capture_backend == "vm":
         vm_client = VmClient(
             host=config.vision_host,
             port=config.vision_port,
@@ -452,30 +444,22 @@ def serve() -> None:
 
     camera_model_store = CameraModelStore()
 
-    # 检测后端（vision_backend 切换；两适配器都输出绝对坐标米）
-    if config.vision_backend == "opencv":
-        from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+    # 检测后端唯一 = OpenCVDetectBackend（组合根唯一构造点；VM 检测已随 #1333 退役）
+    from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 
-        # 加载全局相机模型快照（缺失 = 未标定，检测时显式报错）；
-        # 标定完成后的热更新走 VisionService.reload_camera_model，免重启。
-        # distortion_apply（issue #670 期 1）：运行时畸变开关，仅 .env 重启生效
-        # （构造期捕获，不进 GUI 白名单）
-        backend = OpenCVDetectBackend.load_all(
-            camera_model_store,
-            image_dir=config.image_dir,
-            frame_source=frame_source,
-            detection=detection,
-            distortion_apply=config.camera_distortion_apply,
-        )
-        if backend.has_model:
-            gui.logger.log("vision", "opencv_init", "OpenCV 后端已加载全局相机模型")
-    else:
-        from embodied_agent.vision.vm.adapter import VmDetectAdapter
-
-        # VM 适配器按拍照位姿 + 偏移 + 相机→吸盘平移直接解算绝对坐标（issue #424 内联）
-        if vm_client is None:
-            raise RuntimeError("VM 检测后端缺少 VmClient，组合根装配缺漏（vision_backend=vm 时必须创建）")
-        backend = VmDetectAdapter(vm_client, config)
+    # 加载全局相机模型快照（缺失 = 未标定，检测时显式报错）；
+    # 标定完成后的热更新走 VisionService.reload_camera_model，免重启。
+    # distortion_apply（issue #670 期 1）：运行时畸变开关，仅 .env 重启生效
+    # （构造期捕获，不进 GUI 白名单）
+    backend = OpenCVDetectBackend.load_all(
+        camera_model_store,
+        image_dir=config.image_dir,
+        frame_source=frame_source,
+        detection=detection,
+        distortion_apply=config.camera_distortion_apply,
+    )
+    if backend.has_model:
+        gui.logger.log("vision", "opencv_init", "OpenCV 后端已加载全局相机模型")
 
     vision_service = VisionService(
         vm_client,
@@ -484,8 +468,7 @@ def serve() -> None:
         image_presentation=gui.task_images,
         frame_source=frame_source,
     )
-    if config.vision_backend == "opencv":
-        backend.set_capture_observer(vision_service.on_image_captured)
+    backend.set_capture_observer(vision_service.on_image_captured)
     robot_service = RobotService(robot_client, gui.waypoints, config, logger=gui.logger)
 
     # 配置事务管家（issue #309）：设置页/语音切换/debug 软限位共享同一提交语义
@@ -528,7 +511,7 @@ def serve() -> None:
             vision=vision_service,
             log=lambda action, message: gui.logger.log("placement", action, message) if gui.logger else None,
         ),
-        stations=gui.stations,
+        stations=_SitesStationProvider(gui.sites),
         camera_model_store=camera_model_store,
         store=placement_store,
         config=config,
@@ -574,7 +557,7 @@ def serve() -> None:
         ),
         # 逐实例多目高度测量（issue #1332）：块定位+高度唯一来源
         multiview=compensation_multiview,
-        stations=gui.stations,
+        stations=_SitesStationProvider(gui.sites),
     )
 
     # 写入即通知（issue #401/#590）：全局相机模型变更的订阅注册全部在组合根，
@@ -685,7 +668,7 @@ def serve() -> None:
         ai=ai,
         workspace=workspace,
         evidence=EvidenceStore(),
-        stations=gui.stations,
+        sites=gui.sites,
         multiview=MultiViewHeightMeasurement(
             robot=robot_service,
             vision=vision_service,

@@ -39,7 +39,13 @@ from embodied_agent.camera.model import (
     triangulate_rays,
 )
 from embodied_agent.motion.optical_centering import centered_capture_pose_from_observation
-from embodied_agent.vision.models import BlockFrameDetections, BlockMeasurement, BlockObservationFrame, HeightQuality
+from embodied_agent.vision.models import (
+    BlockFrameDetections,
+    BlockMeasurement,
+    BlockObservationFrame,
+    ColorCandidate,
+    HeightQuality,
+)
 from robot_protocol.colors import to_en, to_zh
 from robot_protocol.pose import RobotPose
 
@@ -473,12 +479,12 @@ class MultiViewHeightMeasurement:
 
     def _select_first_candidate(
         self,
-        candidates: list[dict],
+        candidates: list[ColorCandidate],
         model: GlobalCameraModel,
         capture_pose: RobotPose,
         instance_hint: tuple[float, float] | None,
         exclude_near: Sequence[tuple[float, float]],
-    ) -> dict | None:
+    ) -> ColorCandidate | None:
         """首帧候选选择：世界系排除集过滤 + 唯一性/hint 最近（与既有消歧同语义）。"""
         available = [det for det in candidates if not self._near_any(det, model, capture_pose, exclude_near)]
         if not available or (len(available) > 1 and instance_hint is None):
@@ -488,13 +494,17 @@ class MultiViewHeightMeasurement:
         return min(
             available,
             key=lambda det: _xy_distance(
-                self._world_xy_mm(det, model, capture_pose, model.anchor_touch_z), instance_hint
+                self._world_xy_mm(det.center_px, model, capture_pose, model.anchor_touch_z), instance_hint
             ),
         )
 
     def _select_associated_candidate(
-        self, candidates: list[dict], model: GlobalCameraModel, capture_pose: RobotPose, window: _MultiviewWindow
-    ) -> dict | None:
+        self,
+        candidates: list[ColorCandidate],
+        model: GlobalCameraModel,
+        capture_pose: RobotPose,
+        window: _MultiviewWindow,
+    ) -> ColorCandidate | None:
         """后续帧候选选择：轨迹重投影邻域内唯一最近者（多候选不唯一 = None）。
 
         无三维轨迹（首帧后的归中精拍）时用首帧世界 XY 在参考锚平面上构造
@@ -506,12 +516,7 @@ class MultiViewHeightMeasurement:
             first_xy = self._frame_world_xy_mm(model, window.frames[0])
             reference_point = np.array([first_xy[0], first_xy[1], model.anchor_touch_z * 1000.0])
         predicted = model.reproject_contact_point(capture_pose, reference_point)
-        within = [
-            det
-            for det in candidates
-            if _pixel_distance((float(det["center_u"]), float(det["center_v"])), predicted)
-            <= self._association_radius_px
-        ]
+        within = [det for det in candidates if _pixel_distance(det.center_px, predicted) <= self._association_radius_px]
         if len(within) != 1:
             return None
         return within[0]
@@ -540,7 +545,7 @@ class MultiViewHeightMeasurement:
         if track is None:
             return StaticCheckResult(passed=True, xy_deviation_mm=0.0, angle_deviation_deg=None)
         plane_z = float(track[2]) / 1000.0
-        frame_xy = self._world_xy_mm(_center_dict(frame.center_px), model, frame.capture_pose, plane_z)
+        frame_xy = self._world_xy_mm(frame.center_px, model, frame.capture_pose, plane_z)
         xy_deviation = _xy_distance(frame_xy, (float(track[0]), float(track[1])))
         angle_deviation: float | None = None
         if frame.angle_deg is not None:
@@ -794,14 +799,14 @@ class MultiViewHeightMeasurement:
     def _build_frame(
         self,
         batch: BlockFrameDetections,
-        selected: dict,
+        selected: ColorCandidate,
         color_zh: str,
         size_mm: float,
         model: GlobalCameraModel,
         *,
         waypoint: str = "",
     ) -> BlockObservationFrame:
-        corners = tuple((float(px[0]), float(px[1])) for px in selected.get("corners_px", ()))
+        corners = tuple((float(px[0]), float(px[1])) for px in selected.corners_px)
         angle = None
         if len(corners) >= 4:
             angle = model.transform_angle(
@@ -814,9 +819,9 @@ class MultiViewHeightMeasurement:
             capture_pose=batch.capture_pose,
             color=color_zh,
             size_mm=size_mm,
-            center_px=(float(selected["center_u"]), float(selected["center_v"])),
+            center_px=tuple(float(v) for v in selected.center_px),
             corners_px=corners,
-            detection_quality=_detection_quality(selected),
+            detection_quality=selected.quality,
             angle_deg=angle,
             waypoint=waypoint,
         )
@@ -825,24 +830,23 @@ class MultiViewHeightMeasurement:
         return model.pixel_ray_for_contact(frame.capture_pose, frame.center_px)
 
     def _world_xy_mm(
-        self, detection: dict, model: GlobalCameraModel, capture_pose: RobotPose, plane_touch_z: float
+        self, pixel: tuple[float, float], model: GlobalCameraModel, capture_pose: RobotPose, plane_touch_z: float
     ) -> tuple[float, float]:
-        pixel = (float(detection["center_u"]), float(detection["center_v"]))
         return model.transform(*pixel, capture_pose=capture_pose, plane_touch_z=plane_touch_z)
 
     def _frame_world_xy_mm(self, model: GlobalCameraModel, frame: BlockObservationFrame) -> tuple[float, float]:
-        return self._world_xy_mm(_center_dict(frame.center_px), model, frame.capture_pose, model.anchor_touch_z)
+        return self._world_xy_mm(frame.center_px, model, frame.capture_pose, model.anchor_touch_z)
 
     def _near_any(
         self,
-        detection: dict,
+        detection: ColorCandidate,
         model: GlobalCameraModel,
         capture_pose: RobotPose,
         exclude_near: Sequence[tuple[float, float]],
     ) -> bool:
         if not exclude_near:
             return False
-        xy = self._world_xy_mm(detection, model, capture_pose, model.anchor_touch_z)
+        xy = self._world_xy_mm(detection.center_px, model, capture_pose, model.anchor_touch_z)
         return any(_xy_distance(xy, point) < 0.020 * 1000.0 for point in exclude_near)
 
     def _reprojection_rms_px(
@@ -863,23 +867,13 @@ class MultiViewHeightMeasurement:
         plane_z = float(point_mm[2]) / 1000.0
         spread = 0.0
         for frame in frames:
-            frame_xy = self._world_xy_mm(_center_dict(frame.center_px), model, frame.capture_pose, plane_z)
+            frame_xy = self._world_xy_mm(frame.center_px, model, frame.capture_pose, plane_z)
             spread = max(spread, _xy_distance(frame_xy, (float(point_mm[0]), float(point_mm[1]))))
         return spread
 
     def _log(self, action: str, message: str) -> None:
         if self._log_cb is not None:
             self._log_cb(action, message)
-
-
-def _detection_quality(detection: dict) -> float | None:
-    """检测质量字段（检测管线当前未产出则为 None；角点在场性由 corners 数量表达）。"""
-    value = detection.get("quality")
-    return float(value) if value is not None else None
-
-
-def _center_dict(center_px: tuple[float, float]) -> dict:
-    return {"center_u": center_px[0], "center_v": center_px[1]}
 
 
 def _pixel_distance(a: tuple[float, float], b: tuple[float, float]) -> float:

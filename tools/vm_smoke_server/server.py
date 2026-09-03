@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""TCP 服务端：VmSmokeServer + 请求处理器 + 协议格式化。"""
+"""TCP 服务端：VmSmokeServer + 请求处理器 + 协议格式化。
+
+颜色检测命令（裸颜色请求 + BRANCH 点串响应）已随 issue #1333 退役——本服务
+只保留采图链路：CAPTURE 拍照（场景图像池/自定义图像池）与其余命令的 ERROR
+回执（PING 探活依赖该回执，协议 4.3）。
+"""
 
 from __future__ import annotations
 
@@ -7,14 +12,13 @@ import socketserver
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
 
 try:
     from .capture import capture_image, write_capture_image
-    from .scene import COLORS, SCENES, Pose, Scene, normalize_color
+    from .scene import SCENES
 except ImportError:
     from capture import capture_image, write_capture_image
-    from scene import COLORS, SCENES, Pose, Scene, normalize_color
+    from scene import SCENES
 
 _CUSTOM_STAGED_CAP = 200
 _MAX_UPLOAD_BYTES = 30 * 1024 * 1024
@@ -27,15 +31,6 @@ class PoolImage:
     id: int
     name: str
     data: bytes
-
-
-def format_response(color: str, poses: Iterable[Pose]) -> bytes:
-    color = normalize_color(color)
-    sorted_poses = tuple(sorted(poses, key=lambda pose: (pose.x, pose.y)))
-    points = "".join(pose.as_fragment() for pose in sorted_poses)
-    if not points:
-        return f"BRANCH;0;{color};;\r\n".encode("ascii")
-    return f"BRANCH;{len(sorted_poses)};{color};{points};\r\n".encode("ascii")
 
 
 def _safe_error_command(command: str) -> str:
@@ -60,11 +55,9 @@ def _is_valid_stage_name(name: str) -> bool:
 
 
 class VmSmokeRequestHandler(socketserver.StreamRequestHandler):
-    """Serve color queries for the single region fixed at startup."""
+    """Serve CAPTURE requests; every other command gets an ERROR receipt."""
 
     def handle(self) -> None:
-        region = self.server.region
-
         while True:
             try:
                 raw_line = self.rfile.readline()
@@ -89,18 +82,8 @@ class VmSmokeRequestHandler(socketserver.StreamRequestHandler):
                     response, captured = self.server.perform_capture()
                     if captured is not None:
                         print(f"  拍照 -> {captured}", flush=True)
-                elif command in COLORS:
-                    if self.server.backend == "opencv":
-                        valid = False
-                        response = format_error(command)
-                    else:
-                        valid = True
-                        if region == "tray":
-                            poses = self.server.scene.tray_results(command)
-                        else:
-                            poses = self.server.scene.block_results(command)
-                        response = format_response(command, poses)
                 else:
+                    # 颜色检测命令已退役（#1333）：一律 ERROR 回执（PING 探活即依赖它）
                     valid = False
                     response = format_error(command)
 
@@ -110,13 +93,7 @@ class VmSmokeRequestHandler(socketserver.StreamRequestHandler):
             except OSError:
                 return
 
-            if valid:
-                if command != "CAPTURE":
-                    print(
-                        f"[{self.client_address[0]}:{self.client_address[1]}] {region} {command} -> {len(poses)}",
-                        flush=True,
-                    )
-            else:
+            if not valid:
                 print(
                     f"[{self.client_address[0]}:{self.client_address[1]}] ERROR {command}",
                     flush=True,
@@ -130,18 +107,13 @@ class VmSmokeServer(socketserver.ThreadingTCPServer):
     def __init__(
         self,
         server_address: tuple[str, int],
-        scene: Scene,
-        region: str,
         image_dir: str = "./data/images",
         capture_fail: bool = False,
         capture_no_save: bool = False,
-        backend: str = "vm",
         scene_image_base: str = "./data/smoke_images",
+        initial_scene: str | None = None,
     ):
-        self.scene = scene
-        self.region = region
-        self.backend = backend
-        self.current_scene = region if region in SCENES else "source_area"
+        self.current_scene = initial_scene if initial_scene in SCENES else "source_area"
         self.image_dir = Path(image_dir)
         self.capture_fail = capture_fail
         self.capture_no_save = capture_no_save
@@ -249,14 +221,13 @@ class VmSmokeServer(socketserver.ThreadingTCPServer):
 
     def sort_pending(self, direction: str) -> None:
         """direction ∈ {asc,desc}：按名排未发区(custom_pool[pool_index:])，已发送不动。"""
+        if direction not in ("asc", "desc"):
+            raise ValueError("bad direction")
+        if self.pool_source != "custom":
+            raise ValueError("not custom")
         with self._pool_lock:
-            if direction not in ("asc", "desc"):
-                raise ValueError("bad direction")
-            if self.pool_source != "custom":
-                raise ValueError("not custom")
-            reverse = direction == "desc"
             self.custom_pool[self.pool_index :] = sorted(
-                self.custom_pool[self.pool_index :], key=lambda it: it.name, reverse=reverse
+                self.custom_pool[self.pool_index :], key=lambda it: it.name, reverse=direction == "desc"
             )
 
     def reset_pointer(self) -> None:
@@ -304,7 +275,7 @@ class VmSmokeServer(socketserver.ThreadingTCPServer):
             for it in self.custom_pool:
                 if it.id == item_id:
                     return it.data
-            return None
+        return None
 
     # 暴露给 HTTP 层的上传上限常量（避免控制层硬编码）
     MAX_UPLOAD_BYTES = _MAX_UPLOAD_BYTES

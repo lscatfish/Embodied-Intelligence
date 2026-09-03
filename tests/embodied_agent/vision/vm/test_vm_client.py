@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""VmClient ↔ vm_smoke_server 集成测试（协议 V2.0 全链路，无需真机）。
+"""VmClient ↔ vm_smoke_server 集成测试（采图链路全链路，无需真机）。
 
-覆盖：裸颜色检测（多点/零结果）、中文颜色、CAPTURE 拍照取新图、FAILED 报错。
+覆盖：CAPTURE 拍照取新图、FAILED 报错、回执成功不落盘、PING 探活。
+颜色检测命令已随 issue #1333 退役删除。
 """
 
 from __future__ import annotations
@@ -43,8 +44,8 @@ class _ServerHandle:
         self.thread.join(timeout=2)
 
 
-def _start_server(region="block", **kwargs):
-    server = smoke.VmSmokeServer(("127.0.0.1", 0), smoke.Scene({}), region, **kwargs)
+def _start_server(**kwargs):
+    server = smoke.VmSmokeServer(("127.0.0.1", 0), **kwargs)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return _ServerHandle(server, thread)
@@ -52,44 +53,12 @@ def _start_server(region="block", **kwargs):
 
 @pytest_asyncio.fixture()
 async def vm_pair(tmp_path):
-    handle = _start_server("block", image_dir=str(tmp_path))
+    handle = _start_server(image_dir=str(tmp_path))
     client = VmClient("127.0.0.1", handle.address[1], timeout=2.0, image_dir=str(tmp_path))
     assert await client.connect()
     yield client, tmp_path
     await client.disconnect()
     handle.stop()
-
-
-class TestDetect:
-    @pytest.mark.asyncio
-    async def test_detect_single_object(self, vm_pair):
-        client, _ = vm_pair
-        result = await client.detect_objects("RED")
-        assert len(result.objects) == 1
-        assert result.objects[0].x == pytest.approx(-47.437)
-        # VM 原始角度 -9.174（图像顺时针正），协议层取反为世界系逆时针正
-        assert result.objects[0].angle == pytest.approx(9.174)
-
-    @pytest.mark.asyncio
-    async def test_detect_chinese_color(self, vm_pair):
-        """中文颜色经 colors.to_en 转换后查询。"""
-        client, _ = vm_pair
-        result = await client.detect_objects("红")
-        assert len(result.objects) == 1
-
-    @pytest.mark.asyncio
-    async def test_detect_not_found_is_not_error(self, vm_pair):
-        """零结果与通信错误区分：not_found=True，不抛异常。"""
-        handle = _start_server("block")
-        # 移走 RED 方块后查询应得零结果
-        handle.server.scene = smoke.Scene({"RED": "YELLOW"})
-        client = VmClient("127.0.0.1", handle.address[1], timeout=2.0)
-        assert await client.connect()
-        result = await client.detect_objects("RED")
-        assert result.not_found
-        assert result.objects == []
-        await client.disconnect()
-        handle.stop()
 
 
 class TestCapture:
@@ -124,7 +93,7 @@ class TestCapture:
 
     @pytest.mark.asyncio
     async def test_capture_failed_raises(self, tmp_path):
-        handle = _start_server("block", image_dir=str(tmp_path), capture_fail=True)
+        handle = _start_server(image_dir=str(tmp_path), capture_fail=True)
         client = VmClient("127.0.0.1", handle.address[1], timeout=2.0, image_dir=str(tmp_path))
         assert await client.connect()
         with pytest.raises(VmProtocolError):
@@ -140,7 +109,7 @@ class TestCapture:
         ≠ 文件已落盘；超时未等到新图返回 ""，与上层"未等到新图 = 失败"契约
         （任务对象播报失败 / CaptureError / REST 502）天然对接。
         """
-        handle = _start_server("block", image_dir=str(tmp_path), capture_no_save=True)
+        handle = _start_server(image_dir=str(tmp_path), capture_no_save=True)
         client = VmClient("127.0.0.1", handle.address[1], timeout=2.0, image_dir=str(tmp_path))
         assert await client.connect()
         # 目录已有旧图：超时不得回退返回该旧图（非空字符串会绕过失败感知链）
@@ -164,7 +133,7 @@ class TestProbe:
 
         单客户端服务端（VM）下独立连接拿不到响应会假离线，故探活必须复用业务连接。
         """
-        handle = _start_server("block", image_dir=str(tmp_path))
+        handle = _start_server(image_dir=str(tmp_path))
         client = VmClient("127.0.0.1", handle.address[1], timeout=2.0, image_dir=str(tmp_path))
         assert await client.connect()
         assert await client.probe() is True

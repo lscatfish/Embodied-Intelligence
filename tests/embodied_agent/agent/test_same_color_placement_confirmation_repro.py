@@ -1,5 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""同色方块压同色托盘后的放置确认回归测试。"""
+"""同色方块压同色托盘后的放置确认回归测试（#1333 W3b v2 复检四档口径）。
+
+同色不可判定走旧捷径（不采帧、INDETERMINATE）；异色走复检四档——本文件锁
+复检帧证据与播报链路：槽上有预期色候选 = CONFIRMED（步完成）；显著偏离 =
+ANOMALOUS（步仍成功 + PLACEMENT_ANOMALOUS 播报 + 关系标异常 + 占用保护在）。
+复检四档的档间边界（容差/滑出口径）行为锁在 test_step_recheck_tiers.py。
+"""
 
 from __future__ import annotations
 
@@ -13,71 +19,40 @@ from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityK
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
 from embodied_agent.motion.flows.task2 import Task2Motion
-from embodied_agent.vision.capture import VmFrameSource
-from embodied_agent.vision.models import VisionObject
-from embodied_agent.vision.service import VisionService
-from robot_protocol.colors import ZH_TO_EN, to_zh
-from robot_protocol.pose import RobotPose
+from robot_protocol.colors import to_zh
 
 # tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from step_testkit import StepEnv, make_cancel  # noqa: E402
-from testkit_data import WAYPOINT_SOURCE_OBS  # noqa: E402
+from step_testkit import (  # noqa: E402
+    FakeExplorer,
+    RecordingRobot,
+    StepEnv,
+    VmHeightSeam,
+    make_cancel,
+    recheck_frame,
+    slot_priors,
+)
+from testkit_data import tray_baseline_snapshot  # noqa: E402
 
 
-class _PlacementBackend:
-    """模拟源区方块、目标托盘和放置后的目标区视觉结果。"""
+class _Vision(VmHeightSeam):
+    """最小视觉替身：高度组装 seam + 槽底接触高度存档口径。"""
 
-    def __init__(self, *, target_visible_after_placement: bool):
-        self._target_visible_after_placement = target_visible_after_placement
-        self._target_detections = 0
-
-    async def detect(self, color, waypoint, capture_pose, *, plane=None):
-        if waypoint == WAYPOINT_SOURCE_OBS:
-            return [VisionObject(x=0.1, y=0.2, z=0.0, angle=0.0)]
-        self._target_detections += 1
-        if self._target_detections > 1 and not self._target_visible_after_placement:
-            return []
-        return [VisionObject(x=0.3, y=0.4, z=0.0, angle=0.0)]
-
-    def reload(self):
-        pass
-
-    def remove(self):
-        pass
+    def slot_floor_touch_z(self):
+        return 0.06
 
 
-class _Vm:
-    @property
-    def is_connected(self):
-        return True
+class _Robot(RecordingRobot):
+    """可注入放置失败的机械臂替身（其余同 RecordingRobot）。"""
 
-
-class _Robot:
     def __init__(self, *, fail_place: bool = False):
+        super().__init__()
         self._fail_place = fail_place
-
-    def waypoint_pose(self, name):
-        return None  # 无点位表：跳过判定不适用，维持 goto 语义（issue #188 接口）
-
-    async def goto_waypoint(self, waypoint, speed_gear=None):
-        pass
-
-    async def light(self, enabled):
-        pass
-
-    async def get_pose(self):
-        return RobotPose(x=0.0, y=0.0, z=0.2, qw=1.0)
-
-    async def pick_at(self, target, speeds=None):
-        pass
 
     async def place_at(self, target, speeds=None, *, tray_key=None):
         if self._fail_place:
             raise RuntimeError("模拟放置失败")
-
-    async def go_home(self, speed_gear=None):
-        pass
+        return await super().place_at(target, speeds, tray_key=tray_key)
 
 
 class _Gui:
@@ -90,9 +65,11 @@ class _Gui:
         self.activities.append(activity)
 
 
-def _env(backend, *, robot=None, gui=None) -> StepEnv:
-    vm = _Vm()
-    return StepEnv(robot or _Robot(), VisionService(vm, backend, frame_source=VmFrameSource(vm)), gui=gui)
+def _env(explorer: FakeExplorer, *, robot=None, gui=None) -> StepEnv:
+    ctx = StepEnv(robot or _Robot(), _Vision(), gui=gui, explorer=explorer)
+    # 生产调用序：runner.start() 的 explorer.discover bootstrap 建基线（测试等价预置）
+    ctx.workspace.record_tray_baseline(tray_baseline_snapshot(slot_priors()))
+    return ctx
 
 
 def _motion(ctx) -> Task2Motion:
@@ -106,77 +83,118 @@ def _motion(ctx) -> Task2Motion:
     )
 
 
+_SESSION = "same-color-test"
+
+
+# 六槽色（红橙黄绿蓝紫）有对应托盘槽；青/粉/棕是纯块色（#1333 九色分工），
+# 无对应托盘 → 同色指令在新链路天然 TRAY_NOT_FOUND 跳过
+_SLOT_COLORS = ("红", "橙", "黄", "绿", "蓝", "紫")
+_BLOCK_ONLY_COLORS = ("青", "粉", "棕")
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("block_color,target_color", [(color, color) for color in ZH_TO_EN] + [("RED", "RED")])
-@pytest.mark.parametrize("target_visible_after_placement", [True, False])
-async def test_same_color_placement_is_completed_without_claiming_visual_confirmation(
-    block_color, target_color, target_visible_after_placement
-):
-    """六色及英文输入均不依赖同色候选显隐，步骤完成但不伪称复测通过。"""
-    ctx = _env(_PlacementBackend(target_visible_after_placement=target_visible_after_placement))
-    runner = AssemblyTaskRunner(ctx, make_cancel())
+@pytest.mark.parametrize("block_color,target_color", [(color, color) for color in _SLOT_COLORS] + [("RED", "RED")])
+async def test_same_color_placement_is_completed_without_claiming_visual_confirmation(block_color, target_color):
+    """同色六槽色及英文输入：走捷径不采帧，步骤完成但不伪称复测通过（INDETERMINATE）。"""
+    explorer = FakeExplorer()
+    ctx = _env(explorer)
+    runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer)
 
     ok = await runner.execute_one(
         AssemblyTask(seq=1, block_color=block_color, target_color=target_color),
         total=1,
         motion=_motion(ctx),
+        session_id=_SESSION,
     )
 
     assert ok is True
     assert ctx.workspace.is_tray_occupied(to_zh(target_color))
     await ctx.announcer.wait_idle()  # 步首预告经 Announcer 异步播出
     assert not any("放置异常" in text for text in ctx.speech.spoken)
-    assert any("同色不可视觉判定" in message for _, _, message in ctx.log_recorder.logs)
+    assert any("不可视觉判定" in message for _, _, message in ctx.log_recorder.logs)
+    # 同色捷径：复检不采帧（无 placement_check 帧）
+    assert all(stage != "placement_check" for stage, _site, _session in explorer.capture_calls)
 
 
 @pytest.mark.asyncio
-async def test_different_color_placement_keeps_visual_success_flow():
-    """异色托盘色消失时，维持既有复测成功语义。"""
-    ctx = _env(_PlacementBackend(target_visible_after_placement=False))
-    runner = AssemblyTaskRunner(ctx, make_cancel())
+@pytest.mark.parametrize("color", _BLOCK_ONLY_COLORS)
+async def test_block_only_color_target_skips_as_tray_not_found(color):
+    """纯块色目标（青/粉/棕无对应托盘槽，#1333 九色分工）：帧内无同色槽观测 →
+    TRAY_NOT_FOUND 跳过，不抓不放。"""
+    explorer = FakeExplorer()
+    ctx = _env(explorer)
+    runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer)
 
     ok = await runner.execute_one(
-        AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx)
+        AssemblyTask(seq=1, block_color=color, target_color=color),
+        total=1,
+        motion=_motion(ctx),
+        session_id=_SESSION,
+    )
+
+    assert ok is False
+    assert not ctx.workspace.is_tray_occupied(color)
+    assert "pick" not in ctx.robot.calls
+    await ctx.announcer.wait_idle()
+    assert any("托盘识别失败" in text for text in ctx.speech.spoken)
+
+
+@pytest.mark.asyncio
+async def test_different_color_block_on_slot_confirms():
+    """异色块落槽：复检帧在预期槽位看到块色候选 → CONFIRMED，无异常播报。"""
+    explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]})
+    ctx = _env(explorer)
+    runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer)
+
+    ok = await runner.execute_one(
+        AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx), session_id=_SESSION
     )
 
     assert ok is True
     assert ctx.workspace.is_tray_occupied("黄")
     await ctx.announcer.wait_idle()
     assert not any("放置异常" in text for text in ctx.speech.spoken)
+    assert not any("滑出" in text for text in ctx.speech.spoken)
     assert any("复测通过" in message for _, _, message in ctx.log_recorder.logs)
 
 
 @pytest.mark.asyncio
-async def test_different_color_visible_tray_is_failed_and_protected():
-    """异色托盘色仍可见时维持异常结论，同时保护目标位置不再触碰。"""
+async def test_different_color_deviation_is_anomalous_but_protected():
+    """异色块显著偏离（40mm，<滑出口径）：步仍成功（ok=True）+ PLACEMENT_ANOMALOUS
+    播报偏离 + 关系标异常（占用保护在，不再触碰该目标位）。"""
     gui = _Gui()
-    ctx = _env(_PlacementBackend(target_visible_after_placement=True), gui=gui)
-    runner = AssemblyTaskRunner(ctx, make_cancel())
+    explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄", offset_xy=(0.04, 0.0))]})
+    ctx = _env(explorer, gui=gui)
+    runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer)
 
     ok = await runner.execute_one(
-        AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx)
+        AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx), session_id=_SESSION
     )
 
-    assert ok is False
+    assert ok is True  # 档 3 步仍成功
     assert ctx.workspace.is_tray_occupied("黄")
-    # 失败步只发 step_failed，不发 step_completed（旧 push_progress 语义收编，issue #393）
-    assert [a.kind for a in gui.activities] == [TaskActivityKind.STEP_STARTED, TaskActivityKind.STEP_FAILED]
+    # 事件序：步首预告 → 复检异常（先于完成）→ 步完成（旧 step_failed 语义退役）
+    assert [a.kind for a in gui.activities] == [
+        TaskActivityKind.STEP_STARTED,
+        TaskActivityKind.PLACEMENT_ANOMALOUS,
+        TaskActivityKind.STEP_COMPLETED,
+    ]
+    assert gui.activities[1].reason == "deviation"
     await ctx.announcer.wait_idle()
-    assert any("放置异常" in text for text in ctx.speech.spoken)
-    assert any("复测异常" in message for _, _, message in ctx.log_recorder.logs)
-    assert not any("完成" in message for _, _, message in ctx.log_recorder.logs)
+    assert any("放置位置偏离" in text for text in ctx.speech.spoken)
+    assert any("复检异常" in message for _, _, message in ctx.log_recorder.logs)
 
 
 @pytest.mark.asyncio
 async def test_place_command_failure_does_not_mark_target_occupied():
     """机械臂放置命令失败时异常上浮，且不提前污染占用状态。"""
-    ctx = _env(
-        _PlacementBackend(target_visible_after_placement=False),
-        robot=_Robot(fail_place=True),
-    )
-    runner = AssemblyTaskRunner(ctx, make_cancel())
+    explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]})
+    ctx = _env(explorer, robot=_Robot(fail_place=True))
+    runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer)
 
     with pytest.raises(RuntimeError, match="模拟放置失败"):
-        await runner.execute_one(AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx))
+        await runner.execute_one(
+            AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx), session_id=_SESSION
+        )
 
     assert not ctx.workspace.is_tray_occupied("黄")

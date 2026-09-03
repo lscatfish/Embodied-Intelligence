@@ -5,12 +5,12 @@ from __future__ import annotations
 
 import time
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from embodied_agent.agent.context import CancellationGuard, TaskCancelledError
-from embodied_agent.agent.tasks.assembly.prior import AssemblyPositionPriorBuilder
+from embodied_agent.agent.observation.models import RegionStatus
 from embodied_agent.agent.tasks.assembly.step import (
     AssemblyStepExecutor,
-    AssemblyStepFailure,
     PlacementConfirmation,
 )
 from embodied_agent.agent.tasks.base import BaseTask
@@ -22,23 +22,23 @@ from robot_protocol.colors import to_zh
 
 if TYPE_CHECKING:
     from embodied_agent.agent.context import AgentContext
+    from embodied_agent.agent.observation.explorer import ObservationExplorer
     from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
-    from embodied_agent.agent.tasks.visual_search import VisualSearcher
-    from embodied_agent.motion.optical_centering import CenteredMeasurement
 
 _CONFIRMATION_LOG_TEXT = {
     PlacementConfirmation.CONFIRMED: "复测通过",
-    PlacementConfirmation.FAILED: "复测异常",
-    PlacementConfirmation.INDETERMINATE: "同色不可视觉判定",
+    PlacementConfirmation.INDETERMINATE: "不可视觉判定",
+    PlacementConfirmation.ANOMALOUS: "复检异常(步仍成功)",
 }
 
 
 class AssemblyTaskRunner(BaseTask):
-    """任务卡2：拍照解析指令 → 复述 → 逐条抓取放置。
+    """任务卡2：拍照解析指令 → 复述 → 区域探索建基线 → 逐条抓取放置。
 
-    协调者保留核心 AgentContext；单步执行/建档深模块经构造期窄依赖装配
-    （issue #429）。board_follow/visual_search 为显式可选接线：registry 工厂
-    生产恒接线；None = 未接线旧行为边界（测试锁定）。
+    协调者保留核心 AgentContext；单步执行/区域探索深模块经构造期窄依赖装配
+    （issue #429）：explorer（观察域探索唯一 I/O 编排，必传——bootstrap 与
+    单步采帧共用同一会话）；board_follow 为显式可选接线（registry 工厂生产
+    恒接线；None = 未接线旧行为边界，触发时由 executor 显式报错）。
     """
 
     name = "task2"
@@ -48,21 +48,13 @@ class AssemblyTaskRunner(BaseTask):
         ctx: AgentContext,
         cancel: CancellationGuard,
         *,
+        explorer: ObservationExplorer,
         board_follow: BoardPoseFollower | None = None,
-        visual_search: VisualSearcher | None = None,
-        measurement: CenteredMeasurement | None = None,
     ):
         super().__init__(ctx)
         self._cancel = cancel
+        self._explorer = explorer
         self._board_follow = board_follow
-        self._visual_search = visual_search
-        self._position_prior = AssemblyPositionPriorBuilder(
-            robot=ctx.robot,
-            vision=ctx.vision,
-            workspace=ctx.workspace,
-            log=ctx.log,
-            cancel=cancel,
-        )
         self._step_executor = AssemblyStepExecutor(
             robot=ctx.robot,
             vision=ctx.vision,
@@ -70,11 +62,10 @@ class AssemblyTaskRunner(BaseTask):
             log=ctx.log,
             cancel=cancel,
             config=ctx.config,
+            sites=ctx.sites,
+            explorer=explorer,
             follower=board_follow,
-            searcher=visual_search,
-            measurement=measurement,
             multiview=ctx.multiview,
-            stations=ctx.stations,
         )
 
     async def start(self) -> bool:
@@ -83,6 +74,7 @@ class AssemblyTaskRunner(BaseTask):
         started = time.monotonic()
         self._cancel.checkpoint()
         ctx.workspace.reset_game()  # 新一局：清空工作区（已放置/占用/建图先验）
+        session_id = uuid4().hex  # 一局一个探索会话（bootstrap 与单步采帧共享）
 
         # 1. 拍任务卡2 + 大模型解析装配指令
         await motion.move_to_task_card_observation()
@@ -107,23 +99,34 @@ class AssemblyTaskRunner(BaseTask):
         ctx.evidence.save_assembly(result.tasks, ctx.ai.model_name, result.raw)
 
         # 2. 开场总起句（issue #340）：任务书"复述指令内容"由总起句 + 各步步首分句
-        # 合计满足。announce 入队即返，播报与建图/装配运动并行——复述收口已退役，
+        # 合计满足。announce 入队即返，播报与探索/装配运动并行——复述收口已退役，
         # 播报串行（单槽不变量）收敛为 Announcer 内部机制，业务侧无需任何等待
         recap = TaskActivity(kind=TaskActivityKind.RECAP, total=len(result.tasks))
         ctx.log("agent", "recap", recap.announcement_text())
         self._emit_activity(recap)
 
-        # 3. 可选：3 点采样建图（CAPTURE_POSITIONS=3），与总起句播报并行
-        board_alignment = BoardAlignResult.NOOP
-        if ctx.config.capture_positions == 3:
-            await self._position_prior.build(result.tasks, motion=motion)
-            self._cancel.checkpoint()
-            # 板位姿锚点对齐（issue #273/#311）：板在开局前被重摆时，补偿经验先对齐再生产；
-            # 纯比对计算（无运动无拍照），可与总起句播报并行；裁决归任务二工作区 aggregate。
-            # 跟随未接线（board_follow=None）维持旧行为边界：跳过对齐
-            if self._board_follow is not None:
-                board_alignment = await ctx.workspace.align_at_game_start()
+        # 3. bootstrap（#1333 W3b v2，无条件）：explorer 区域探索建立托盘基线
+        # （旧 capture_positions 建图分支退役）。探索未确认 = 安全失败：不回退
+        # 旧 waypoint、不猜区域、不执行抓放
+        snapshot = await self._explorer.discover(
+            session_id=session_id,
+            required_role="tray_area",
+            stage="assembly_bootstrap",
+            motion=motion,
+        )
+        self._cancel.checkpoint()
+        binding = snapshot.binding_for("tray_area")
+        if binding is None or binding.status is not RegionStatus.CONFIRMED:
+            reason = binding.reason if binding is not None else "无区域绑定"
+            ctx.log("agent", "bootstrap_failed", f"托盘区探索未确认：{reason}")
+            self._emit_activity(TaskActivity(kind=TaskActivityKind.AREA_EXPLORATION_FAILED, reason=reason))
+            return False
+        ctx.workspace.record_tray_baseline(snapshot)
 
+        # 板位姿锚点对齐（issue #273/#311）：板在开局前被重摆时，补偿经验先对齐
+        # 再生产；纯比对计算（无运动无拍照），可与总起句播报并行；裁决归任务二
+        # 工作区 aggregate
+        board_alignment = await ctx.workspace.align_at_game_start()
         self._cancel.checkpoint()
         if board_alignment is BoardAlignResult.FAILED:
             # 锚点比对不可重建：补偿经验与当前板位姿关系不明
@@ -135,7 +138,7 @@ class AssemblyTaskRunner(BaseTask):
         skipped = 0
         for task in result.tasks:
             self._cancel.checkpoint()
-            ok = await self.execute_one(task, total, motion=motion)
+            ok = await self.execute_one(task, total, motion=motion, session_id=session_id)
             if ok:
                 done += 1
             else:
@@ -162,13 +165,17 @@ class AssemblyTaskRunner(BaseTask):
 
     # ─── 单条装配指令 ───
 
-    async def execute_one(self, task: AssemblyTask, total: int, *, motion) -> bool:
-        """执行一条装配指令（抓 block_color 放到 target_color）。返回是否成功。"""
+    async def execute_one(self, task: AssemblyTask, total: int, *, motion, session_id: str) -> bool:
+        """执行一条装配指令（抓 block_color 放到 target_color）。返回是否成功。
+
+        session_id 为本局探索会话（start() 生成，一局一个）；生产路径仅 start()
+        内部调用，测试/运维直调传入任意会话 id（需先 discover 绑定同一会话）。
+        """
         ctx = self.ctx
         block_color = to_zh(task.block_color)
         target_color = to_zh(task.target_color)
-        # 步首预告（issue #340）：触发点唯一、每步恰好一次；重拍/双帧复核/视觉搜索
-        # 等内部机制不产生播报。入队即返，整步运动与播报并行；Announcer FIFO 保证
+        # 步首预告（issue #340）：触发点唯一、每步恰好一次；重拍/复检等内部机制
+        # 不产生播报。入队即返，整步运动与播报并行；Announcer FIFO 保证
         # 上一条（含上一步失败句）播完才播本条，零重叠零重复
         self._emit_activity(
             TaskActivity(
@@ -179,23 +186,13 @@ class AssemblyTaskRunner(BaseTask):
                 tray_color=target_color,
             )
         )
-        result = await self._step_executor.execute(task, motion=motion)
+        result = await self._step_executor.execute(task, motion=motion, session_id=session_id)
         if result.failure is not None:
             # 可预期失败（issue #273 中止不放置不毒化）：事件带 reason/abort_reason
             # 细分，播报文案由事件渲染（逐字锁定）
-            if result.failure is AssemblyStepFailure.PLACEMENT_FAILED:
-                ctx.log(
-                    "agent",
-                    "place_failed",
-                    f"{block_color}→{target_color} 异常（{_CONFIRMATION_LOG_TEXT[result.confirmation]}）",
-                )
             self._emit_activity(
                 TaskActivity(
-                    kind=(
-                        TaskActivityKind.STEP_FAILED
-                        if result.failure is AssemblyStepFailure.PLACEMENT_FAILED
-                        else TaskActivityKind.STEP_SKIPPED
-                    ),
+                    kind=TaskActivityKind.STEP_SKIPPED,
                     step=task.seq,
                     total=total,
                     block_color=block_color,
@@ -206,6 +203,18 @@ class AssemblyTaskRunner(BaseTask):
             )
             return False
 
+        # 复检异常（#1333 复检四档 3/4）：步仍成功，先播异常句再发完成事件
+        if result.confirmation is PlacementConfirmation.ANOMALOUS:
+            self._emit_activity(
+                TaskActivity(
+                    kind=TaskActivityKind.PLACEMENT_ANOMALOUS,
+                    step=task.seq,
+                    total=total,
+                    block_color=block_color,
+                    tray_color=target_color,
+                    reason=result.anomaly_reason,
+                )
+            )
         # 成功：step_completed 事件收编旧 push_progress（robot.progress 已退役，issue #393）
         self._emit_activity(
             TaskActivity(

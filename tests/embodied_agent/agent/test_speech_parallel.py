@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # speech 目录入 sys.path（speech_testkit 语音替身，issue #682 收敛）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 from speech_testkit import FakeSpeechClient  # noqa: E402
+from step_testkit import FakeExplorer, recheck_frame  # noqa: E402
 from test_agent_flow import drive_orchestrator, make_ctx  # noqa: E402
 
 from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
@@ -77,24 +78,29 @@ def _wire_blocking_speech(ctx, events: list[str]) -> BlockingSpeech:
     return speech
 
 
+def _explorer_two_steps() -> FakeExplorer:
+    """两步装配帧脚本：bootstrap 确认快照 + 每步复检帧（块色落槽，无异常播报）。"""
+    return FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄"), recheck_frame("绿", "红")]})
+
+
 class TestMotionDoesNotWaitForSpeech:
     """运动不等播报（issue #340 核心）：总起句在途时建图与首步抓放照常发生。"""
 
     @pytest.mark.asyncio
-    async def test_mapping_and_first_pick_run_while_opening_inflight(self, tmp_path, wait_until):
-        """capture_positions=3：总起句未播完时建图 MOVEJ 与首个 GRIP 均已发生。"""
+    async def test_bootstrap_and_first_pick_run_while_opening_inflight(self, tmp_path, wait_until):
+        """总起句未播完时 bootstrap 探索移动（target 先验采样）与首个 GRIP 均已发生
+        （#1333 W3b v2：旧 capture_positions 建图分支由 explorer bootstrap 取代）。"""
         ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=_TASKS)
-        ctx.config.capture_positions = 3
         events: list[str] = []
         speech = _wire_blocking_speech(ctx, events)
 
-        runner = AssemblyTaskRunner(ctx, ctx.cancel)
+        runner = AssemblyTaskRunner(ctx, ctx.cancel, explorer=_explorer_two_steps())
         run_task = asyncio.create_task(runner.start())
         try:
             # 总起句已在途（Announcer 消费中，播完事件未放行）
             await wait_until(lambda: len(speech.spoken) >= 1, timeout=5)
             assert speech.spoken == ["识别完成，我将执行以下装配指令，共 2 步。"]
-            # 建图站位移动与首个抓放在总起句在途期间照常发生（运动不等播报）
+            # bootstrap 采样移动与首个抓放在总起句在途期间照常发生（运动不等播报）
             await wait_until(lambda: robot.commands.count("MOVEJ") >= 2, timeout=5)
             await wait_until(lambda: robot.commands.count("GRIP") >= 1, timeout=5)
 
@@ -115,16 +121,17 @@ class TestMotionDoesNotWaitForSpeech:
         ]
 
     @pytest.mark.asyncio
-    async def test_capture_positions_1_first_pick_runs_while_opening_inflight(self, tmp_path, wait_until):
-        """capture_positions=1（无建图）：总起句未播完时第 1 步抓放照样执行——
-        #189 的"收口先于首次抓放"不变量被 #340 正式反转。"""
+    async def test_first_pick_runs_while_opening_inflight_single_step(self, tmp_path, wait_until):
+        """单步任务：总起句未播完时第 1 步抓放照样执行——#189 的"收口先于首次
+        抓放"不变量被 #340 正式反转（bootstrap 恒在，旧开关分支退役）。"""
         tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
         ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
-        assert ctx.config.capture_positions == 1  # make_ctx 默认单点路径
         events: list[str] = []
         speech = _wire_blocking_speech(ctx, events)
 
-        runner = AssemblyTaskRunner(ctx, ctx.cancel)
+        runner = AssemblyTaskRunner(
+            ctx, ctx.cancel, explorer=FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]})
+        )
         run_task = asyncio.create_task(runner.start())
         try:
             await wait_until(lambda: len(speech.spoken) >= 1, timeout=5)
@@ -139,6 +146,7 @@ class TestMotionDoesNotWaitForSpeech:
                 run_task.cancel()
 
         assert robot.commands.count("GRIP") == 1
+        # 实例色由单步 register_instance_color 登记（无需测试侧补装配）
         assert ctx.workspace.placement_of("红") == "黄"
 
 
@@ -153,7 +161,9 @@ class TestAnnouncerFifo:
         events: list[str] = []
         speech = _wire_blocking_speech(ctx, events)
 
-        runner = AssemblyTaskRunner(ctx, ctx.cancel)
+        runner = AssemblyTaskRunner(
+            ctx, ctx.cancel, explorer=FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]})
+        )
         run_task = asyncio.create_task(runner.start())
         try:
             await wait_until(lambda: len(speech.spoken) >= 1, timeout=5)
@@ -191,9 +201,9 @@ class TestStopCancelsSpeech:
             await ctx.speech.emit_wakeup()
             await ctx.speech.emit_asr("开始装配")
             assert orch.state == AgentState.EXECUTING_TASK2
-            # 总起句在途，且第 1 步已开跑（其预告已排队待播）
+            # 总起句在途，且任务已开跑（首个运动命令 = bootstrap 采样移动）
             await wait_until(lambda: len(speech.spoken) >= 1, timeout=5)
-            await wait_until(lambda: robot.commands.count("GRIP") >= 1, timeout=5)
+            await wait_until(lambda: robot.commands.count("MOVEJ") >= 1, timeout=5)
 
             await orch.handle_stop()
 

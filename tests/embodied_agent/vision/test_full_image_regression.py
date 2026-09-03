@@ -72,13 +72,13 @@ def _export_annotated(name: str, img, results: dict[str, list[dict]]) -> None:
     out = img.copy()
     for color, dets in results.items():
         for d in dets:
-            pts = [[int(x), int(y)] for x, y in d["corners_px"]]
+            pts = [[int(x), int(y)] for x, y in d.corners_px]
             for i in range(4):
                 cv2.line(out, pts[i], pts[(i + 1) % 4], (255, 255, 255), 3)
             cv2.putText(
                 out,
                 color,
-                (int(d["center_u"]) - 40, int(d["center_v"])),
+                (int(d.center_px[0]) - 40, int(d.center_px[1])),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 1.2,
                 (255, 255, 255),
@@ -127,8 +127,8 @@ class TestSourceAreaRegression:
             dets = det.detect(img, color, profile=profile)
             results[color] = dets
             assert len(dets) >= 1, f"{color}: 未检出"
-            nearest = min(dets, key=lambda d: abs(d["center_u"] - gt_u) + abs(d["center_v"] - gt_v))
-            dist = ((nearest["center_u"] - gt_u) ** 2 + (nearest["center_v"] - gt_v) ** 2) ** 0.5
+            nearest = min(dets, key=lambda d: abs(d.center_px[0] - gt_u) + abs(d.center_px[1] - gt_v))
+            dist = ((nearest.center_px[0] - gt_u) ** 2 + (nearest.center_px[1] - gt_v) ** 2) ** 0.5
             assert dist <= _CENTER_TOL_PX, f"{color}: 偏差 {dist:.1f}px > {_CENTER_TOL_PX}px"
         _export_annotated("source_annotated.jpg", img, results)
 
@@ -153,8 +153,8 @@ class TestTargetAreaRegression:
             dets = det.detect(img, color, profile=profile)
             results[color] = dets
             assert len(dets) >= 1, f"{color}: 未检出"
-            nearest = min(dets, key=lambda d: abs(d["center_u"] - gt_u) + abs(d["center_v"] - gt_v))
-            dist = ((nearest["center_u"] - gt_u) ** 2 + (nearest["center_v"] - gt_v) ** 2) ** 0.5
+            nearest = min(dets, key=lambda d: abs(d.center_px[0] - gt_u) + abs(d.center_px[1] - gt_v))
+            dist = ((nearest.center_px[0] - gt_u) ** 2 + (nearest.center_px[1] - gt_v) ** 2) ** 0.5
             assert dist <= _CENTER_TOL_PX, f"{color}: 偏差 {dist:.1f}px > {_CENTER_TOL_PX}px"
         _export_annotated("target_annotated.jpg", img, results)
 

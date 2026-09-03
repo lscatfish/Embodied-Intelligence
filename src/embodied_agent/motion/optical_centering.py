@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.camera.model import GlobalCameraModel
+from embodied_agent.vision.models import ColorCandidate
 from robot_protocol.pose import RobotPose
 
 if TYPE_CHECKING:
@@ -90,8 +91,8 @@ def centered_capture_pose_from_observation(
     )
 
 
-# 双拍前提缺失的原因文案：模型未发布（VM 后端/未标定）——三入口共用
-_MODEL_MISSING = "未发布全局相机模型（VM 后端或未标定）"
+# 双拍前提缺失的原因文案：模型未发布（未标定）——三入口共用
+_MODEL_MISSING = "未发布全局相机模型（未标定）"
 
 
 class OpticalCenteringError(Exception):
@@ -111,7 +112,7 @@ class OpticalCenteringError(Exception):
 class CenteringResult:
     """归中复测产出：精拍结果 + 归中位姿 + 移位量。"""
 
-    detection: dict  # 精拍检测结果（检测服务输出同构 dict：center_u/center_v/...）
+    detection: ColorCandidate  # 精拍检测结果（检测管线强类型候选，#1333）
     centered_pose: RobotPose  # 归中观察位姿（精拍所在位姿）
     shift_xy_m: tuple[float, float]  # 相对 base_pose 的移位量（米）
 
@@ -122,7 +123,7 @@ class OpticalCentering:
     依赖经构造注入：move（归中移动 callable）、model_provider（当前生效全局
     相机模型提供者，返回 None = 未标定）。detect 为 reobserve_centered 的
     调用方注入检测 callable（找块/找槽/复检同一形态），签名
-    ``async (waypoint) -> list[检测 dict]``——在当前臂位姿拍照检测，
+    ``async (waypoint) -> list[ColorCandidate]``——在当前臂位姿拍照检测，
     waypoint 是颜色档案上下文点位名。
     """
 
@@ -139,7 +140,7 @@ class OpticalCentering:
 
     async def reobserve_centered(
         self,
-        detect: Callable[[str], Awaitable[list[dict]]],
+        detect: Callable[[str], Awaitable[list[ColorCandidate]]],
         base_pose: RobotPose,
         *,
         plane_touch_z_m: float,
@@ -156,8 +157,8 @@ class OpticalCentering:
             raise OpticalCenteringError("光心归中需要已发布的全局相机模型")
         coarse = self._sole_target(await detect(waypoint), "粗拍")
         world_x_mm, world_y_mm = model.transform(
-            coarse["center_u"],
-            coarse["center_v"],
+            coarse.center_px[0],
+            coarse.center_px[1],
             capture_pose=base_pose,
             plane_touch_z=plane_touch_z_m,
         )
@@ -177,7 +178,7 @@ class OpticalCentering:
         )
 
     @staticmethod
-    def _sole_target(detections: list[dict], stage: str) -> dict:
+    def _sole_target(detections: list[ColorCandidate], stage: str) -> ColorCandidate:
         if not detections:
             raise OpticalCenteringError(f"{stage}未检测到目标，归中中止", stage=stage)
         if len(detections) > 1:
@@ -188,16 +189,15 @@ class OpticalCentering:
 class CenteredMeasurement:
     """任务测量双拍适配服务（issue #673 期 5）：三处测量调用点统一走归中双拍。
 
-    把 VisionService 高阶测量（find_block_detailed / find_tray_detailed /
-    measure_placement / confirm_placed）适配到 reobserve_centered 的 detect
-    形态：detect = 现行选择管线原样跑一遍，返回选中候选的像素 dict
+    把 VisionService 高阶测量（find_tray_detailed / measure_placement）适配到 reobserve_centered 的 detect
+    形态：detect = 现行选择管线原样跑一遍，返回选中候选的 ColorCandidate
     （0 或 1 个）——选择、消歧、排除全部复用既有管线，本层零检测逻辑。
 
     模式（配置开关 ``task_optical_centering_enabled``，热读，默认开）：
 
     - 开（且已发布全局相机模型 + 平面存档齐备）：粗拍定位 → 归中移位（只改
       xy，观察位姿态族不动）→ 精拍取业务结果（xy/angle 来自精拍帧）；
-    - 关 / 前提缺失（VM 后端、模型未发布、平面未存档）：现状单拍原路径，
+    - 关 / 前提缺失（模型未发布、平面未存档）：现状单拍原路径，
       行为与未接线（None 边界）完全一致——前提缺失是能力边界声明，不是
       对已发起归中失败的兜底。
 
@@ -289,7 +289,7 @@ class CenteredMeasurement:
         shots: list = []
         state: dict = {}
 
-        async def detect(wp: str) -> list[dict]:
+        async def detect(wp: str) -> list[ColorCandidate]:
             pose = await self._robot.get_pose()
             measurement = await self._vision.measure_placement(block_color, pose, waypoint=wp, expected_xy=expected_xy)
             shots.append(measurement)
@@ -309,40 +309,6 @@ class CenteredMeasurement:
         self._log_centering("复检", _xy_of(shots[0].measured), outcome, _xy_of(shots[-1].measured))
         return state["latest"]
 
-    async def confirm_placed(
-        self,
-        tray_color: str,
-        *,
-        waypoint: str,
-        block_color: str | None = None,
-        expected_xy: tuple[float, float] | None = None,
-        exclude_near: list[tuple[float, float]] | None = None,
-        motion=None,
-    ) -> bool:
-        """生产放置确认（复测）：可双拍时走归中落槽测量，否则委托 VisionService 原路径。
-
-        分支谓词镜像 VisionService.confirm_placed 的「OpenCV 后端 + 块色 + 期望
-        槽位 → 落槽测量」分支（本层再加开关与归中前提）；VM 后端/缺期望值保持旧口径。
-        """
-        if (
-            block_color is not None
-            and expected_xy is not None
-            and self._double_shot_ready(self._vision.slot_floor_touch_z() is not None)
-        ):
-            measurement = await self.measure_placement(
-                block_color, waypoint=waypoint, expected_xy=expected_xy, motion=motion
-            )
-            return measurement.failure is None
-        pose = await self._robot.get_pose()
-        return await self._vision.confirm_placed(
-            tray_color,
-            pose,
-            waypoint=waypoint,
-            block_color=block_color,
-            expected_xy=expected_xy,
-            exclude_near=exclude_near,
-        )
-
     # ─── 内部 ───
 
     def _switch_on(self) -> bool:
@@ -350,7 +316,7 @@ class CenteredMeasurement:
         return bool(getattr(self._config, "task_optical_centering_enabled", True))
 
     def _model_ready(self) -> bool:
-        """已发布全局相机模型（VM 后端/未标定 = 双拍结构性不可用）。"""
+        """已发布全局相机模型（未标定 = 双拍结构性不可用）。"""
         return self._vision.effective_model() is not None
 
     def _double_shot_ready(self, plane_ok: bool) -> bool:
@@ -367,11 +333,11 @@ class CenteredMeasurement:
         area: Literal["source", "target"],
         motion,
     ):
-        """找块/找槽共形双拍：detect = 选择管线 + 选中候选像素 dict。"""
+        """找块/找槽共形双拍：detect = 选择管线 + 选中候选像素。"""
         shots: list = []
         state: dict = {}
 
-        async def detect(wp: str) -> list[dict]:
+        async def detect(wp: str) -> list[ColorCandidate]:
             result = await find_at(await self._robot.get_pose())
             shots.append(result)
             state["latest"] = result
@@ -395,7 +361,7 @@ class CenteredMeasurement:
 
     async def _reobserve(
         self,
-        detect: Callable[[str], Awaitable[list[dict]]],
+        detect: Callable[[str], Awaitable[list[ColorCandidate]]],
         *,
         waypoint: str,
         plane_touch_z_m: float,

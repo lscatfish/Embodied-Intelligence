@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""ticket-01: 依赖 + 配置 + DetectBackend Protocol 骨架。"""
+"""采图后端配置 + DetectBackend Protocol 骨架（VM 检测已随 issue #1333 退役）。"""
 
 from __future__ import annotations
 
@@ -7,27 +7,8 @@ import inspect
 from typing import runtime_checkable
 
 
-class TestVisionBackendConfig:
-    """VISION_BACKEND 配置项存在且默认值为 vm。"""
-
-    def test_config_has_vision_backend_field(self, monkeypatch):
-        from embodied_agent.config import AppConfig
-
-        monkeypatch.delenv("VISION_BACKEND", raising=False)  # 隔离进程环境，保证默认值
-        cfg = AppConfig(_env_file=None)
-        assert cfg.vision_backend == "vm"
-
-    def test_config_vision_backend_in_visual_group(self, monkeypatch):
-        from embodied_agent.config import AppConfig
-
-        monkeypatch.delenv("VISION_BACKEND", raising=False)
-        cfg = AppConfig(_env_file=None)
-        groups = cfg.to_groups()
-        assert "vision_backend" in groups["视觉"]
-
-
 class TestVisionCaptureBackendConfig:
-    """VISION_CAPTURE_BACKEND 独立于检测后端，默认保留 VM 采图。"""
+    """VISION_CAPTURE_BACKEND 采图后端配置，默认保留 VM 采图。"""
 
     def test_default_is_vm(self, monkeypatch):
         from embodied_agent.config import AppConfig

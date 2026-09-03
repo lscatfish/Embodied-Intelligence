@@ -53,7 +53,7 @@ class TestColorDetector:
 
         assert len(results) == 1
         # 正方形有 90° 对称性：minAreaRect 可能返回 30° 或 -60°（等价）
-        angle = results[0]["angle_deg"]
+        angle = results[0].angle_deg
         assert abs(angle - 30.0) < 3.0 or abs(angle - (-60.0)) < 3.0
 
     def test_detect_returns_four_corners(self):
@@ -63,7 +63,7 @@ class TestColorDetector:
         img = make_red_block_image(center=(320, 240), size_px=60)
         results = detector.detect(img, EN_RED)
 
-        assert len(results[0]["corners_px"]) == 4
+        assert len(results[0].corners_px) == 4
 
     def test_detect_no_target_returns_empty(self):
         from embodied_agent.vision.opencv.detector import ColorDetector
@@ -227,7 +227,7 @@ class TestOpenCVDetectBackend:
     async def test_detect_with_evidence_uses_same_image(self, backend_with_model, tmp_path):
         image_path = tmp_path / "00_evidence.jpeg"
         det = consistent_detection((0.42, -0.28), plane_touch_z=ANCHOR_TOUCH, pose=flange_pose())
-        cv2.imwrite(str(image_path), make_block_image(det["corners_px"]))
+        cv2.imwrite(str(image_path), make_block_image(det.corners_px))
 
         batch = await backend_with_model.detect_with_evidence(
             EN_RED,
@@ -238,8 +238,8 @@ class TestOpenCVDetectBackend:
         assert batch.image_path == str(image_path)
         assert len(batch.objects) == len(batch.detections) == 1
         # 像素中心 = 合成投影中心（允许检测亚像素偏移）
-        assert batch.detections[0]["center_u"] == pytest.approx(det["center_u"], abs=3)
-        assert len(batch.detections[0]["corners_px"]) == 4
+        assert batch.detections[0].center_px[0] == pytest.approx(det.center_px[0], abs=3)
+        assert len(batch.detections[0].corners_px) == 4
 
     @pytest.mark.asyncio
     async def test_detect_no_target_returns_empty(self, backend_with_model, tmp_path):

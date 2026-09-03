@@ -59,7 +59,6 @@ def test_frame_source_factory_registers_vm_and_mvs(tmp_path) -> None:
     vm_config = AppConfig(_env_file=None, vision_capture_backend="vm")
     mvs_config = AppConfig(
         _env_file=None,
-        vision_backend="opencv",
         vision_capture_backend="mvs",
         image_dir=str(tmp_path),
     )
@@ -68,8 +67,9 @@ def test_frame_source_factory_registers_vm_and_mvs(tmp_path) -> None:
     assert isinstance(create_frame_source(mvs_config), MvsFrameSource)
 
 
-def test_vm_detection_rejects_mvs_capture_combination() -> None:
-    config = AppConfig(_env_file=None, vision_backend="vm", vision_capture_backend="mvs")
+def test_vm_capture_rejects_mvs_combination() -> None:
+    """VM 采图客户端与 MVS 采图互斥（两程序不得同时独占相机，#1333 采图侧守卫）。"""
+    config = AppConfig(_env_file=None, vision_capture_backend="mvs")
 
-    with pytest.raises(ValueError, match="VM 检测必须配合 VM 采图"):
-        create_frame_source(config)
+    with pytest.raises(ValueError, match="VM 采图与 MVS SDK 互斥"):
+        create_frame_source(config, vm_client=_FakeVmClient())

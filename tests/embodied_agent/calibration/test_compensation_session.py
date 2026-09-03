@@ -51,7 +51,6 @@ from embodied_agent.calibration.compensation.session import (  # noqa: E402
     observe_board_in_session,
 )
 from embodied_agent.calibration.compensation.store import ExperienceState, PlacementCompensationStore  # noqa: E402
-from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.robot.motion_hub import MotionControlHub  # noqa: E402
 from robot_protocol.compensation_math import ToolPushCorrection  # noqa: E402
 from robot_protocol.placement_math import wrap_yaw_deviation_deg  # noqa: E402
@@ -557,26 +556,6 @@ class TestFailureHandling:
         failed = [sample for sample in harness.service.session.samples if sample.status == "failed"]
         assert len(failed) == 2
         assert all(sample.fail_code == "recheck_evidence_missing" for sample in failed)
-
-    @pytest.mark.asyncio
-    async def test_precheck_rejects_vm_backend(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("VISION_BACKEND", "vm")
-        config = AppConfig(_env_file=None)
-        image = tmp_path / "capture.jpg"
-        image.write_bytes(b"fake-image")
-        motion = FakeCompensationMotion()
-        service = PlacementCompensationService(
-            robot=FakeCompensationRobot(),
-            camera_model_store=_camera_store(tmp_path),
-            store=PlacementCompensationStore(calibration_root=tmp_path / "calib"),
-            config=config,
-            motion=FakeCompensationMotionManager(motion),
-            is_task_busy=lambda: False,
-            vision=FakeCompensationVision(image_path=image, motion=motion),
-            multiview=FakeMultiview(),
-        )
-        with pytest.raises(CompensationSessionError, match="预检"):
-            await service.start(**_start_kwargs())
 
     @pytest.mark.asyncio
     async def test_cancel_from_waiting_reset(self, harness):

@@ -98,5 +98,5 @@ class TestSkippedPhotosAreDetectable:
         assert status == "default"
         assert detections, "默认阈值应能检出 skipped 照片中的 RED 色块（档案失效≠缺块）"
         det = detections[0]
-        assert det["center_u"] == pytest.approx(1396, abs=30)
-        assert det["center_v"] == pytest.approx(1378, abs=30)
+        assert det.center_px[0] == pytest.approx(1396, abs=30)
+        assert det.center_px[1] == pytest.approx(1378, abs=30)

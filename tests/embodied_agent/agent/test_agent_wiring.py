@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""装配接线锁（issue #429）：AgentContext 显式化的结构性锁。
+"""装配接线锁（issue #429 → #1333 W3b v2）：AgentContext 显式化的结构性锁。
 
 行为锁文件守运行效果；本文件守装配结构——ctx 不再承载板跟随/搜索字段与
-check_cancel 代理，任务工厂构造期显式装配窄依赖，并共享同一 CancellationGuard。
+check_cancel 代理，任务工厂构造期显式装配窄依赖（explorer/板跟随触发裁决），
+并共享同一 CancellationGuard。视觉搜索已随 #1333 W3b-B2 退役（无 _visual_search）。
 
 接线锁豁免（tests/AGENTS.md 核心纪律 2，issue #685）：本文件刻意读写任务对象
 与窄依赖的 `._` 私有字段，断言构造期装配关系（谁注入谁、共享哪个守卫实例）——
@@ -19,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_agent_flow import make_ctx  # noqa: E402
 
+from embodied_agent.agent.observation.explorer import ObservationExplorer  # noqa: E402
 from embodied_agent.agent.registry import TASK_SPECS_BY_NAME  # noqa: E402
 
 
@@ -30,6 +32,8 @@ def test_context_no_longer_carries_wiring_fields_or_cancel_proxy(tmp_path):
     assert not hasattr(ctx, "visual_search")
     assert not hasattr(ctx, "check_cancel")
     assert hasattr(ctx, "cancel")
+    # 观察点配置 v2 字段（#1333 W3b）：sites 恒注入（explorer/executor 装配源）
+    assert ctx.sites is not None
 
 
 def test_task1_factory_shares_cancel_guard(tmp_path):
@@ -42,24 +46,30 @@ def test_task1_factory_shares_cancel_guard(tmp_path):
 
 
 def test_task2_factory_wires_narrow_dependencies(tmp_path):
-    """task2 工厂构造期装配 follower/searcher/executor，全链共享守卫与日志入口。"""
+    """task2 工厂构造期装配 explorer/follower/executor，全链共享守卫与日志入口。
+
+    #1333 W3b v2：explorer（观察域唯一 I/O 编排）恒接线；板跟随收缩为单依赖
+    （workspace）触发裁决；视觉搜索/归中双拍已退役（executor 不再接线）。
+    """
     ctx, _, _ = make_ctx(tmp_path)
 
     task2 = TASK_SPECS_BY_NAME["task2"].factory(ctx)
 
     assert task2._cancel is ctx.cancel
     assert task2._board_follow is not None
-    assert task2._visual_search is not None
+    assert not hasattr(task2, "_visual_search")  # 视觉搜索已退役（#1333 W3b-B2）
+    assert isinstance(task2._explorer, ObservationExplorer)
 
     follower = task2._board_follow
-    searcher = task2._visual_search
-    assert follower._robot is ctx.robot
-    assert follower._vision is ctx.vision
-    assert follower._workspace is ctx.workspace
-    assert searcher._robot is ctx.robot
-    assert searcher._vision is ctx.vision
-    assert searcher._workspace is ctx.workspace
-    assert searcher._cancel is ctx.cancel
+    assert follower._workspace is ctx.workspace  # 单依赖：不再持有 robot/vision
+    assert not hasattr(follower, "_robot")
+    assert not hasattr(follower, "_vision")
+
+    explorer = task2._explorer
+    assert explorer._robot is ctx.robot
+    assert explorer._vision is ctx.vision
+    assert explorer._workspace is ctx.workspace
+    assert explorer._sites is ctx.sites
 
     executor = task2._step_executor
     assert executor._robot is ctx.robot
@@ -67,5 +77,9 @@ def test_task2_factory_wires_narrow_dependencies(tmp_path):
     assert executor._workspace is ctx.workspace
     assert executor._cancel is ctx.cancel
     assert executor._follower is follower
-    assert executor._searcher is searcher
+    assert executor._explorer is explorer
+    assert executor._sites is ctx.sites
+    assert executor._multiview is ctx.multiview
+    assert not hasattr(executor, "_searcher")  # 视觉搜索已退役
+    assert not hasattr(executor, "_measurement")  # 归中双拍接线已退役（#1333 W3b-B2）
     assert executor._log.__self__ is ctx

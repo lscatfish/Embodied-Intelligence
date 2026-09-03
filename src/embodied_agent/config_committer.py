@@ -40,7 +40,6 @@ _READ_LIVE = (
     "camera_to_suction_dx",
     "camera_to_suction_dy",
     "work_z",
-    "capture_positions",
     "hover_clearance",
     "grip_press_m",
     "release_settle_s",
@@ -72,7 +71,6 @@ _RESTART = (
     "log_dir",
     "log_ingest_host",
     "log_ingest_port",
-    "vision_backend",
     "vision_capture_backend",
     "vision_capture_cmd",
     "vm_protocol",
@@ -82,7 +80,7 @@ _RESTART = (
     "mvs_capture_timeout_ms",
     "speech_assets_dir",
     "waypoint_file",
-    "observation_stations_file",
+    "observation_sites_file",
     "task_timeout_s",
     "block_edge_mm",  # cli 组装 OpenCVDetectBackend 时捕获（单目估高尺寸先验）
     "camera_distortion_apply",  # issue #670：仅 .env 重启生效（backend 构造期捕获），不进 GUI 白名单

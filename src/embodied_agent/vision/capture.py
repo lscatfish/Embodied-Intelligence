@@ -72,8 +72,8 @@ def _create_vm_source(config: AppConfig, vm_client) -> FrameSource:
 
 
 def _create_mvs_source(config: AppConfig, vm_client) -> FrameSource:
-    if config.vision_backend == "vm":
-        raise ValueError("VM 检测必须配合 VM 采图，不能与 MVS SDK 同时独占相机")
+    if vm_client is not None:
+        raise ValueError("VM 采图与 MVS SDK 互斥，不能同时独占相机")
     from embodied_agent.vision.mvs import MvsFrameSource
 
     return MvsFrameSource(

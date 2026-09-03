@@ -14,11 +14,13 @@ from pathlib import Path
 
 import pytest
 
+from embodied_agent.agent.observation.models import RelationState
 from embodied_agent.agent.workspace import (
     AssemblyWorkspace,
     BoardAbortReason,
     BoardFollowAction,
     BoardFollowTrigger,
+    SlotState,
     WorkspaceObject,
 )
 from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation
@@ -26,7 +28,12 @@ from embodied_agent.vision.models import TrayObject
 
 # 复用 tests/agent 的共享 Mock 群与 testkit 数据(tests/agent 目录入 sys.path)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from testkit_data import FRAME_ANGLE_DEG, TRAY_PRIORS  # noqa: E402
+from testkit_data import (  # noqa: E402
+    FRAME_ANGLE_DEG,
+    TRAY_PRIORS,
+    block_instance_snapshot,
+    tray_baseline_snapshot,
+)
 
 
 class FailingCompensation:
@@ -127,20 +134,29 @@ class TestCommitOrdering:
 
 
 class TestPlacementRecord:
-    """放置结果记录:成功记位置,复检 FAILED 只记占用;配对查询回答「块放哪了」。"""
+    """放置结果记录（固连关系派生，issue #1333 grilling 4/7）：CONFIRMED 记配对与
+    排除；复检 FAILED 记 ANOMALOUS 只占槽；配对查询回答「块放哪了」。"""
+
+    def _place(self, ws: AssemblyWorkspace, *, slot_xy=(0.47, 0.40), confirmed=True) -> None:
+        """单次放置的最小装配：建托盘基线 → 登记实例色 → 建关系（FAILED 追加异常标记）。"""
+        ws.record_tray_baseline(tray_baseline_snapshot({"T_YELLOW": slot_xy}))
+        ws.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
+        ws.record_block_on_slot(instance_id="B_RED_1", slot_id="T_YELLOW", reason="placement_action")
+        if not confirmed:
+            ws.mark_relation_anomalous(instance_id="B_RED_1", reason="placement_check_failed")
 
     def test_confirmed_records_pairing_and_exclusion(self):
         ws = _workspace(RecordingCompensation())
-        ws.record_placement("红", "黄", (0.47, 0.40), confirmed=True)
+        self._place(ws)
 
         assert ws.placement_of("红") == "黄"
         assert ws.is_tray_occupied("黄")
         assert ws.placed_exclusions() == ((0.47, 0.40),)
 
     def test_failed_confirmation_records_occupation_only(self):
-        """复检 FAILED:占用保护保留,但不进排除集(位置未知,写入即毒化)。"""
+        """复检 FAILED：占用保护保留（ANOMALOUS 仍占槽），但不进排除集(位置未知,写入即毒化)。"""
         ws = _workspace(RecordingCompensation())
-        ws.record_placement("红", "黄", (0.47, 0.40), confirmed=False)
+        self._place(ws, confirmed=False)
 
         assert ws.placement_of("红") == "黄"
         assert ws.is_tray_occupied("黄")
@@ -153,12 +169,221 @@ class TestPlacementRecord:
 
     def test_reset_game_clears_everything(self):
         ws = _workspace(RecordingCompensation())
-        ws.record_placement("红", "黄", (0.47, 0.40), confirmed=True)
+        self._place(ws)
         ws.reset_game()
 
         assert ws.placement_of("红") is None
         assert ws.placed_exclusions() == ()
         assert ws.mapped_count() == 0
+        assert ws.current_exploration() is None
+        assert ws.tray_slot_state("T_YELLOW") is SlotState.UNKNOWN
+
+
+def _workspace_with_baseline() -> AssemblyWorkspace:
+    """带六槽基线的工作区（TestBlockOnSlotRelation/TestTraySlotState 共用装配）。"""
+    ws = _workspace(RecordingCompensation())
+    ws.record_tray_baseline(
+        tray_baseline_snapshot({WorkspaceObject.tray(color).constellation_key: xy for color, xy in TRAY_PRIORS.items()})
+    )
+    return ws
+
+
+class TestBlockOnSlotRelation:
+    """固连关系生命周期（issue #1333 grilling 4/7 决议 4/5/6 六契约）。"""
+
+    def test_record_block_on_slot_establishes_confirmed(self):
+        ws = _workspace_with_baseline()
+
+        ws.record_block_on_slot(instance_id="B_RED_1", slot_id="T_GREEN", reason="placement_action")
+
+        relation = ws.relation_for_block("B_RED_1")
+        assert relation is not None
+        assert relation.state is RelationState.CONFIRMED
+        assert relation.established_by == "placement_action"
+        assert relation.established_at  # UTC ISO 时间戳
+        assert ws.relations_for_slot("T_GREEN") == (relation,)
+
+    def test_mark_anomalous_appends_evidence_and_keeps_slot(self):
+        """CONFIRMED→ANOMALOUS：证据追加，仍占槽（防重复放置）。"""
+        ws = _workspace_with_baseline()
+        ws.record_block_on_slot(instance_id="B_RED_1", slot_id="T_GREEN", reason="placement_action")
+
+        ws.mark_relation_anomalous(instance_id="B_RED_1", reason="block_deviation")
+
+        relation = ws.relation_for_block("B_RED_1")
+        assert relation.state is RelationState.ANOMALOUS
+        assert "block_deviation" in relation.evidence_ids
+        assert ws.is_tray_occupied("绿")
+        assert ws.tray_slot_state("T_GREEN") is SlotState.OCCUPIED
+
+    def test_mark_anomalous_without_relation_raises(self):
+        ws = _workspace_with_baseline()
+        with pytest.raises(KeyError):
+            ws.mark_relation_anomalous(instance_id="B_GHOST", reason="none")
+
+    def test_relation_cover_replaces_previous(self):
+        """覆盖语义：同实例重放新槽 = 整条替换（frozen 值对象演进）。"""
+        ws = _workspace_with_baseline()
+        ws.record_block_on_slot(instance_id="B_RED_1", slot_id="T_GREEN", reason="placement_action")
+
+        ws.record_block_on_slot(instance_id="B_RED_1", slot_id="T_BLUE", reason="placement_action")
+
+        assert ws.relation_for_block("B_RED_1").slot_id == "T_BLUE"
+        assert ws.relations_for_slot("T_GREEN") == ()
+
+
+class TestTraySlotState:
+    """槽位三态纯派生（issue #1333 grilling 4/7 决议 1）：不存第二份。"""
+
+    def test_unknown_before_baseline(self):
+        ws = _workspace(RecordingCompensation())
+        assert ws.tray_slot_state("T_YELLOW") is SlotState.UNKNOWN
+
+    def test_empty_after_baseline_without_relation(self):
+        ws = _workspace_with_baseline()
+        assert ws.tray_slot_state("T_GREEN") is SlotState.EMPTY
+
+    def test_occupied_with_confirmed_or_anomalous_relation(self):
+        ws = _workspace_with_baseline()
+        ws.record_block_on_slot(instance_id="B_RED_1", slot_id="T_GREEN", reason="placement_action")
+        assert ws.tray_slot_state("T_GREEN") is SlotState.OCCUPIED
+
+        ws.mark_relation_anomalous(instance_id="B_RED_1", reason="block_deviation")
+        # 固连未撤销不降级：ANOMALOUS 仍 OCCUPIED
+        assert ws.tray_slot_state("T_GREEN") is SlotState.OCCUPIED
+
+
+class TestBaselineAndExploration:
+    """托盘基线与探索快照（issue #1333）：基线即建图先验、实例色登记、快照发布查询。"""
+
+    def test_record_tray_baseline_writes_mapping_priors(self):
+        ws = AssemblyWorkspace(RecordingCompensation())
+        ws.record_tray_baseline(tray_baseline_snapshot({"T_RED": (0.30, 0.40)}))
+
+        assert ws.mapped_count() == 1
+        assert ws.prior_positions(WorkspaceObject.tray("红")) == ((0.30, 0.40),)
+        assert ws.prior_frame_angle(WorkspaceObject.tray("红")) == pytest.approx(FRAME_ANGLE_DEG)
+
+    def test_publish_and_query_exploration(self):
+        ws = _workspace(RecordingCompensation())
+        assert ws.current_exploration() is None
+
+        snapshot = block_instance_snapshot({"B_RED_1": "RED"})
+        ws.publish_exploration(snapshot)
+
+        assert ws.current_exploration() is snapshot
+
+    def test_publish_registers_instance_colors_for_chinese_queries(self):
+        ws = _workspace(RecordingCompensation())
+        ws.record_tray_baseline(tray_baseline_snapshot({"T_YELLOW": (0.47, 0.40)}))
+        ws.publish_exploration(block_instance_snapshot({"B_CYAN_1": "CYAN"}))
+        ws.record_block_on_slot(instance_id="B_CYAN_1", slot_id="T_YELLOW", reason="placement_action")
+
+        assert ws.placement_of("青") == "黄"
+        assert ws.placed_blocks() == (("青", "黄"),)
+
+    def test_record_tray_baseline_skips_block_only_colors(self):
+        """改动 1 后托盘点帧的 T_CYAN 式纯块色槽观测不写进基线/建图先验。"""
+        ws = AssemblyWorkspace(RecordingCompensation())
+        ws.record_tray_baseline(tray_baseline_snapshot({"T_CYAN": (0.10, 0.42), "T_RED": (0.30, 0.40)}))
+
+        assert ws.mapped_count() == 1
+        assert ws.prior_positions(WorkspaceObject.tray("红")) == ((0.30, 0.40),)
+        assert ws.prior_positions(WorkspaceObject.tray("青")) == ()
+        assert "T_CYAN" not in ws.tray_constellation()
+
+    def test_register_instance_color_derives_placement_queries(self):
+        """装配步先行登记实例色（多目测量后、固连建立前后）：placement_of/placed_blocks 正确返回。"""
+        ws = _workspace(RecordingCompensation())
+        ws.record_tray_baseline(tray_baseline_snapshot({"T_YELLOW": (0.47, 0.40)}))
+        ws.register_instance_color("B_CYAN_1", "青")  # 中文色入参归一为英文
+        ws.record_block_on_slot(instance_id="B_CYAN_1", slot_id="T_YELLOW", reason="placement_action")
+
+        assert ws.placement_of("青") == "黄"
+        assert ws.placed_blocks() == (("青", "黄"),)
+
+    def test_instance_color_query(self):
+        """实例色公开查询：登记（中文入参归一英文）→ 返回英文色；未登记 → None。"""
+        ws = _workspace(RecordingCompensation())
+        ws.register_instance_color("B_CYAN_1", "青")
+
+        assert ws.instance_color("B_CYAN_1") == "CYAN"
+        assert ws.instance_color("B_UNREGISTERED_1") is None
+
+
+class TestSlideoutExclusion:
+    """复检「滑出」档排除圆心（世界固定点，不随板跟随传播）。"""
+
+    def _workspace_with_slideout(self) -> AssemblyWorkspace:
+        ws = _workspace(RecordingCompensation())
+        ws.record_tray_baseline(tray_baseline_snapshot({"T_GREEN": TRAY_PRIORS["绿"]}))
+        ws.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
+        ws.record_block_on_slot(instance_id="B_RED_1", slot_id="T_GREEN", reason="placement_action")
+        ws.record_slideout_exclusion((0.30, 0.42), reason="slideout_detected")
+        return ws
+
+    def test_slideout_exclusion_merged_into_placed_exclusions(self):
+        ws = self._workspace_with_slideout()
+        assert ws.placed_exclusions() == (TRAY_PRIORS["绿"], (0.30, 0.42))
+
+    def test_reset_game_clears_slideout_exclusion(self):
+        ws = self._workspace_with_slideout()
+        ws.reset_game()
+        assert ws.placed_exclusions() == ()
+
+    @pytest.mark.asyncio
+    async def test_slideout_exclusion_not_propagated_by_board_follow(self):
+        """板跟随只传播基线派生圆心；滑出圆心是世界固定点，坐标不变。"""
+        ws = self._workspace_with_slideout()
+
+        ok = await ws.commit_board_follow(_translation(0.03), _observed_at(dx=0.03))
+
+        assert ok is True
+        green_x, green_y = TRAY_PRIORS["绿"]
+        assert ws.placed_exclusions() == ((green_x + 0.03, green_y), (0.30, 0.42))
+
+
+class TestFollowTrigger:
+    """三信号触发判定（tray_angle=None 跳过框角跳变）。"""
+
+    def test_none_angle_skips_jump_check(self):
+        """无角度证据（None）：位置/歧义两信号照常，框角跳变判定跳过。"""
+        ws = _workspace(RecordingCompensation())
+
+        assert ws.follow_trigger("黄", TRAY_PRIORS["黄"], None, available_count=1) is None
+        assert (
+            ws.follow_trigger("黄", (TRAY_PRIORS["黄"][0] + 0.05, TRAY_PRIORS["黄"][1]), None, available_count=1)
+            is BoardFollowTrigger.POSITION_DEVIATION
+        )
+        assert ws.follow_trigger("黄", TRAY_PRIORS["黄"], None, available_count=2) is BoardFollowTrigger.AMBIGUITY
+
+    def test_angle_jump_still_detected_when_angle_provided(self):
+        """有角度证据：框角跳变照常触发（改动不降低既有信号敏感度）。"""
+        ws = _workspace(RecordingCompensation())
+        assert (
+            ws.follow_trigger("黄", TRAY_PRIORS["黄"], FRAME_ANGLE_DEG + 5.0, available_count=1)
+            is BoardFollowTrigger.FRAME_ANGLE_JUMP
+        )
+
+
+class TestBoardFollowPropagatesBaseline:
+    """板跟随传播基线（issue #1333 grilling 4/7 决议 6 契约：板动即排除圆心跟随）。"""
+
+    @pytest.mark.asyncio
+    async def test_exclusion_follows_board_via_baseline(self):
+        """CONFIRMED 关系的排除圆心 = 基线槽坐标：板平移后基线随 M 传播，
+        排除圆心指向新位置（原 _placed_positions 传播语义）。"""
+        compensation = RecordingCompensation()
+        ws = _workspace(compensation)
+        ws.record_tray_baseline(tray_baseline_snapshot({"T_GREEN": TRAY_PRIORS["绿"]}))
+        ws.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
+        ws.record_block_on_slot(instance_id="B_RED_1", slot_id="T_GREEN", reason="placement_action")
+
+        ok = await ws.commit_board_follow(_translation(0.03), _observed_at(dx=0.03))
+
+        assert ok is True
+        green_x, green_y = TRAY_PRIORS["绿"]
+        assert ws.placed_exclusions() == ((green_x + 0.03, green_y),)
 
 
 class TestAbortNeverCommits:

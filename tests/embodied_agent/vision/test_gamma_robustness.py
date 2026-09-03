@@ -96,7 +96,7 @@ def _detect_default(image: np.ndarray, color: str, waypoint: str) -> list[dict]:
 def _nearest(detections: list[dict], u: float, v: float) -> tuple[dict, float]:
     best, best_dist = None, math.inf
     for det in detections:
-        dist = math.hypot(det["center_u"] - u, det["center_v"] - v)
+        dist = math.hypot(det.center_px[0] - u, det.center_px[1] - v)
         if dist < best_dist:
             best, best_dist = det, dist
     return best, best_dist
@@ -144,9 +144,7 @@ class TestConfirmedPointsDetection:
             image = _read_photo(waypoint, p["image_filename"])
             detections = _detect_default(image, color, waypoint)
             det, _ = _nearest(detections, *p["pixel_xy"])
-            pt = cv2.perspectiveTransform(np.array([[(det["center_u"], det["center_v"])]], dtype=np.float64), matrix)[
-                0, 0
-            ]
+            pt = cv2.perspectiveTransform(np.array([[det.center_px]], dtype=np.float64), matrix)[0, 0]
             world_err = math.hypot(pt[0] - p["world_xy"][0], pt[1] - p["world_xy"][1])
             assert world_err <= _WORLD_TOL_MM, (
                 f"{waypoint} 点 {p['index']} 世界误差 {world_err:.2f}mm 超容差 {_WORLD_TOL_MM}mm"

@@ -7,11 +7,7 @@
         <h4>{{ $t('configPanel.groups.' + group) }}</h4>
         <div class="field" v-for="(val, key) in fields" :key="key">
           <label :title="key">{{ fieldLabel(key) }}</label>
-          <select v-if="key === 'vision_backend'" v-model="form[key]">
-            <option value="vm">VisionMaster</option>
-            <option value="opencv">OpenCV</option>
-          </select>
-          <select v-else-if="key === 'vision_capture_backend'" v-model="form[key]">
+          <select v-if="key === 'vision_capture_backend'" v-model="form[key]">
             <option value="vm">VisionMaster</option>
             <option value="mvs">MVS SDK</option>
           </select>

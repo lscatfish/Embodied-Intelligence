@@ -21,11 +21,14 @@ class TaskActivityKind(StrEnum):
 
     STEP_STARTED = "step_started"
     STEP_SKIPPED = "step_skipped"
-    STEP_FAILED = "step_failed"
     STEP_COMPLETED = "step_completed"
     RECAP = "recap"
     ALIGN_FAILED = "align_failed"
     TASK_COMPLETED = "task_completed"
+    # 托盘区探索失败（#1333 W3b v2 bootstrap）：安全失败，本轮装配中止
+    AREA_EXPLORATION_FAILED = "area_exploration_failed"
+    # 复检异常（#1333 复检四档 3/4）：步仍成功，关系已标异常
+    PLACEMENT_ANOMALOUS = "placement_anomalous"
 
 
 # 板位姿跟随中止原因词 → 播报文案（issue #273/#311；键为 BoardAbortReason 枚举值，issue #390）
@@ -66,12 +69,14 @@ class TaskActivity:
             return f"第{self.step}步，把{self.block_color}方块放到{self.tray_color}托盘上。"
         if self.kind is TaskActivityKind.ALIGN_FAILED:
             return "托盘位姿对齐失败，请检查目标区或重新学习补偿"
+        if self.kind is TaskActivityKind.AREA_EXPLORATION_FAILED:
+            return "托盘区探索失败，本轮装配中止，请检查目标区"
+        if self.kind is TaskActivityKind.PLACEMENT_ANOMALOUS:
+            if self.reason == "slideout":
+                return f"{self.block_color}方块疑似滑出{self.tray_color}托盘，已标记异常"
+            return f"{self.block_color}方块放置位置偏离{self.tray_color}托盘，已标记异常"
         if self.kind is TaskActivityKind.STEP_SKIPPED:
             return self._skipped_text()
-        if self.kind is TaskActivityKind.STEP_FAILED:
-            # 文案点明吸盘（issue #207）：复测异常的最常见物理原因是吸盘未释放
-            # （方块被带走、拍到空托盘），不区分原因现场无从排查
-            return f"{self.block_color}方块放置异常，吸盘可能未释放，请检查"
         return None
 
     def payload(self) -> dict:

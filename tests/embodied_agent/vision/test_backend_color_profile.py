@@ -41,7 +41,7 @@ class TestBackendColorProfile:
 
         dets = backend.detect_sync(str(img_path), EN_BLUE, "wp1")
         assert len(dets) == 1  # 碎片被面积窗口杀掉
-        assert abs(dets[0]["area"] - 3600) < 500
+        assert abs(dets[0].area_px - 3600) < 500
 
         dets_default = backend.detect_sync(str(img_path), EN_BLUE, "wp2")
         assert len(dets_default) == 2  # 默认规则下碎片（144px² ≥ 100）照样检出
@@ -101,7 +101,7 @@ class TestFindCandidates:
             "wp", EN_PURPLE, ColorSample(ranges=[{"H": (130, 150), "S": (90, 150), "V": (20, 80)}], area=3600)
         )
         cands = self._backend(tmp_path, store).find_candidates(img, "wp")
-        assert [(c["guessed_color"], round(c["center_u"])) for c in cands] == [(EN_PURPLE, 200)]
+        assert [(c.color, round(c.center_px[0])) for c in cands] == [(EN_PURPLE, 200)]
 
     def test_dedupe_prefers_profile_color(self, tmp_path):
         """同一块被档案（黄）与默认（橙）同时检出 → 只留一个候选，猜测色取档案。"""
@@ -114,7 +114,7 @@ class TestFindCandidates:
         )
         cands = self._backend(tmp_path, store).find_candidates(img, "wp")
         assert len(cands) == 1
-        assert cands[0]["guessed_color"] == EN_YELLOW
+        assert cands[0].color == EN_YELLOW
 
     def test_fragment_filter_drops_tiny_and_env(self, tmp_path):
         """碎片（同色小角）与环境小色块（警示牌）被画面比例下限过滤，真块保留。"""
@@ -125,8 +125,8 @@ class TestFindCandidates:
         _hsv_rect(img, 540, 100, 12, (15, 220, 220))  # 环境橙块 144px²（下限=307200×0.0005≈154）
         cands = self._backend(tmp_path).find_candidates(img, None)
         assert len(cands) == 1
-        assert cands[0]["guessed_color"] == EN_RED
-        assert cands[0]["area"] == pytest.approx(3600, rel=0.15)
+        assert cands[0].color == EN_RED
+        assert cands[0].area_px == pytest.approx(3600, rel=0.15)
 
     def test_no_profile_defaults_only(self, tmp_path):
         """无档案（waypoint=None）：纯默认阈值 + 碎片过滤，不影响既有行为。"""
@@ -134,7 +134,7 @@ class TestFindCandidates:
         img[:] = (40, 40, 40)
         _hsv_rect(img, 320, 240, 60, (60, 200, 200))  # 绿
         cands = self._backend(tmp_path).find_candidates(img, None)
-        assert [c["guessed_color"] for c in cands] == [EN_GREEN]
+        assert [c.color for c in cands] == [EN_GREEN]
 
     def test_uniform_area_drops_square_outlier(self, tmp_path):
         """同一平面综合色块以中位面积为基准，明显偏大的方形候选必须被剔除。"""
@@ -154,4 +154,4 @@ class TestFindCandidates:
         cands = self._backend(tmp_path).find_candidates(img, None)
 
         assert len(cands) == 5
-        assert all(c["area"] == pytest.approx(60 * 60, rel=0.15) for c in cands)
+        assert all(c.area_px == pytest.approx(60 * 60, rel=0.15) for c in cands)

@@ -27,6 +27,22 @@ class TestAnnouncementText:
         activity = TaskActivity(kind=TaskActivityKind.ALIGN_FAILED)
         assert activity.announcement_text() == "托盘位姿对齐失败，请检查目标区或重新学习补偿"
 
+    def test_area_exploration_failed(self):
+        activity = TaskActivity(kind=TaskActivityKind.AREA_EXPLORATION_FAILED, reason="锚点不足")
+        assert activity.announcement_text() == "托盘区探索失败，本轮装配中止，请检查目标区"
+
+    def test_placement_anomalous_deviation(self):
+        activity = TaskActivity(
+            kind=TaskActivityKind.PLACEMENT_ANOMALOUS, block_color="红", tray_color="黄", reason="deviation"
+        )
+        assert activity.announcement_text() == "红方块放置位置偏离黄托盘，已标记异常"
+
+    def test_placement_anomalous_slideout(self):
+        activity = TaskActivity(
+            kind=TaskActivityKind.PLACEMENT_ANOMALOUS, block_color="红", tray_color="黄", reason="slideout"
+        )
+        assert activity.announcement_text() == "红方块疑似滑出黄托盘，已标记异常"
+
     @pytest.mark.parametrize(
         ("reason", "fields", "expected"),
         [
@@ -58,10 +74,6 @@ class TestAnnouncementText:
     def test_step_skipped(self, reason, fields, expected):
         activity = TaskActivity(kind=TaskActivityKind.STEP_SKIPPED, reason=reason, **fields)
         assert activity.announcement_text() == expected
-
-    def test_step_failed_placement(self):
-        activity = TaskActivity(kind=TaskActivityKind.STEP_FAILED, reason="placement_failed", block_color="红")
-        assert activity.announcement_text() == "红方块放置异常，吸盘可能未释放，请检查"
 
     def test_unknown_abort_reason_raises_without_fallback(self):
         """映射无兜底（issue #390）：未配文案的 abort 原因词当场 KeyError，宁停不猜。"""

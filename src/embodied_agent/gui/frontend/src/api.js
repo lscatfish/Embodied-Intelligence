@@ -90,10 +90,10 @@ export const api = {
   getZones: () => request('GET', '/zones'),
   saveZone: (key) => request('POST', '/zones/save', { key }),
   gotoZone: (key) => request('POST', '/zones/goto', { key }),
-  // 任务二观测站位（issue #550）：主观察位 + 补充观察点子点位
-  getObservationStations: () => request('GET', '/observation-stations'),
-  addSubStation: (area) => request('POST', '/observation-stations/sub', { area }),
-  removeSubStation: (name) => request('DELETE', `/observation-stations/sub/${name}`),
+  // 任务二观察点（issue #1333 sites 口径）：主观察位 + 补充观察位子点位
+  getObservationSites: () => request('GET', '/observation-sites'),
+  addSubSite: (siteId) => request('POST', '/observation-sites/sub', { site_id: siteId }),
+  removeSubSite: (name) => request('DELETE', `/observation-sites/sub/${name}`),
   placementCorrectionStatus: (options = {}) => request('GET', '/placement-correction', null, options),
   placementCorrectionSession: (options = {}) => request('GET', '/placement-correction/session', null, options),
   placementCorrectionSettings: (approachMarginMm) => request('PUT', '/placement-correction/settings', { approach_margin_mm: approachMarginMm }),

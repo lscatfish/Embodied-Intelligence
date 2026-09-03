@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING
 
 import socketio
 
+from embodied_agent.agent.observation import ObservationSiteStore
 from embodied_agent.agent.state import AgentState
-from embodied_agent.agent.tasks.observation_stations import ObservationStationStore
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.logs.logger import AgentLogger
 from embodied_agent.gui.logs.reader import normalize_entry
@@ -42,7 +42,10 @@ class GuiServer:
     def __init__(self, config: AppConfig, emit=None):
         self.config = config
         self.waypoints = WaypointManager(config.waypoint_file)
-        self.stations = ObservationStationStore(config.observation_stations_file)
+        # 站点管理 API 消费 v2 观察点配置（issue #1333 grilling 1/7：sites.py 唯一真实实现）；
+        # 旧 v1 站位链（self.stations，StationProvider 注入系）已随 #1333 W3b-B3 退役，
+        # 校正/补偿会话改由 cli 组合根 _SitesStationProvider 适配 gui.sites
+        self.sites = ObservationSiteStore(config.observation_sites_file)
         self.logger = AgentLogger(config.log_dir, gui=self)
         self._visibility = VisibilityPolicy()
         self.speech_service = LocalSpeechServiceManager(config)

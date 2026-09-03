@@ -18,6 +18,7 @@ from statistics import median
 import numpy as np
 
 from embodied_agent.logging_utils import get_logger
+from embodied_agent.vision.models import ColorCandidate
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detector import ColorDetector
 from robot_protocol.colors import to_en
@@ -74,7 +75,7 @@ class DetectionService:
         waypoint: str | None = None,
         *,
         policy: SearchPolicy = SearchPolicy.PROFILE_THEN_DEFAULT,
-    ) -> tuple[list[dict], str]:
+    ) -> tuple[list[ColorCandidate], str]:
         """检测指定颜色色块，返回 (检出列表, 档案状态)。
 
         档案状态："calibrated" = 用了该观察位的颜色档案；"default" = 无档案回退默认阈值。
@@ -101,7 +102,7 @@ class DetectionService:
         waypoint: str | None = None,
         *,
         policy: SearchPolicy = SearchPolicy.PROFILE_THEN_DEFAULT,
-    ) -> dict[str, tuple[list[dict], str]]:
+    ) -> dict[str, tuple[list[ColorCandidate], str]]:
         """一次预处理检测多种颜色（issue #1028：detect_all 生产接线），返回 {颜色: (检出列表, 档案状态)}。
 
         与逐色 detect() 逐位等价（ColorDetector.detect_all 保证，等价性由
@@ -122,7 +123,7 @@ class DetectionService:
                 profile = self._color_profiles.profile_for(waypoint, color_en)
             profiles[color_en] = profile
         detections = self._detector.detect_all(image, colors_en, profiles)
-        results: dict[str, tuple[list[dict], str]] = {}
+        results: dict[str, tuple[list[ColorCandidate], str]] = {}
         for color, color_en in zip(colors, colors_en, strict=True):
             profile = profiles[color_en]
             color_dets = detections[color_en]
@@ -144,31 +145,31 @@ class DetectionService:
                 level="warning",
             )
 
-    def _detect_union(self, image: np.ndarray, color_en: str, profile: dict | None) -> list[dict]:
+    def _detect_union(self, image: np.ndarray, color_en: str, profile: dict | None) -> list[ColorCandidate]:
         """档案∪默认并集：档案命中排前，中心距 < _DEDUPE_DIST_PX 视为同一块去重。"""
-        raw: list[dict] = []
+        raw: list[ColorCandidate] = []
         if profile is not None:
             raw.extend(self._detector.detect(image, color_en, profile=profile))
         raw.extend(self._detector.detect(image, color_en))
-        kept: list[dict] = []
+        kept: list[ColorCandidate] = []
         for det in raw:
             if all(
-                (det["center_u"] - k["center_u"]) ** 2 + (det["center_v"] - k["center_v"]) ** 2 > _DEDUPE_DIST_PX**2
+                (det.center_px[0] - k.center_px[0]) ** 2 + (det.center_px[1] - k.center_px[1]) ** 2 > _DEDUPE_DIST_PX**2
                 for k in kept
             ):
                 kept.append(det)
         return kept
 
-    def find_candidates(self, image: np.ndarray, waypoint: str | None = None) -> list[dict]:
-        """颜色标定页用：全 6 色扫描汇总候选色块，标注猜测色。
+    def find_candidates(self, image: np.ndarray, waypoint: str | None = None) -> list[ColorCandidate]:
+        """颜色标定页用：全色扫描汇总候选色块（候选颜色在 ColorCandidate.color，#1333 强类型）。
 
         候选来源取并集：该观察位有颜色档案时档案检测（框准、色对）+ 默认阈值检测
         （召回兜底——重做标定的场景正是旧档案已失效，单靠旧范围会把要重采的块漏掉）；
-        同一色块两路都检出时按中心距去重，档案命中优先（猜测色以档案为准）。
+        同一色块两路都检出时按中心距去重，档案命中优先（候选颜色以档案为准）。
         最后按画面面积比例下限过滤碎片；候选不少于 3 个时，再按中位面积 ±25%
         过滤局部或异常框，保证同一观察平面的综合色块面积近似一致。
         """
-        raw: list[tuple[str, dict, bool]] = []  # (颜色, 检出, 是否档案命中)
+        raw: list[tuple[str, ColorCandidate, bool]] = []  # (颜色, 检出, 是否档案命中)
         for color in sorted(self._detector.colors()):
             profile = self._color_profiles.profile_for(waypoint, color) if waypoint else None
             if profile is not None:
@@ -178,17 +179,17 @@ class DetectionService:
                 raw.append((color, det, False))
 
         # 去重：档案命中排前，中心距 < _DEDUPE_DIST_PX 视为同一块
-        kept: list[tuple[str, dict, bool]] = []
+        kept: list[tuple[str, ColorCandidate, bool]] = []
         for color, det, is_profile in sorted(raw, key=lambda t: not t[2]):
             if all(
-                (det["center_u"] - k[1]["center_u"]) ** 2 + (det["center_v"] - k[1]["center_v"]) ** 2
+                (det.center_px[0] - k[1].center_px[0]) ** 2 + (det.center_px[1] - k[1].center_px[1]) ** 2
                 > _DEDUPE_DIST_PX**2
                 for k in kept
             ):
                 kept.append((color, det, is_profile))
 
         # 同色嵌套碎片合并（整盘 + 盘中一条的场景），跨色保留（红块压黄托盘是两个目标）
-        by_color: dict[str, list[dict]] = {}
+        by_color: dict[str, list[ColorCandidate]] = {}
         for color, det, _ in kept:
             by_color.setdefault(color, []).append(det)
         contained_free = []
@@ -200,25 +201,12 @@ class DetectionService:
             return []
         img_area = image.shape[0] * image.shape[1]
         floor = img_area * _FRAGMENT_IMG_RATIO
-        area_candidates = [(color, det) for color, det in contained_free if det["area"] >= floor]
+        area_candidates = [(color, det) for color, det in contained_free if det.area_px >= floor]
         if len(area_candidates) >= _UNIFORM_AREA_MIN_COUNT:
-            reference_area = median(det["area"] for _, det in area_candidates)
+            reference_area = median(det.area_px for _, det in area_candidates)
             area_candidates = [
                 (color, det)
                 for color, det in area_candidates
-                if reference_area * _UNIFORM_AREA_MIN_FACTOR <= det["area"] <= reference_area * _UNIFORM_AREA_MAX_FACTOR
+                if reference_area * _UNIFORM_AREA_MIN_FACTOR <= det.area_px <= reference_area * _UNIFORM_AREA_MAX_FACTOR
             ]
-
-        candidates = []
-        for color, det in area_candidates:
-            candidates.append(
-                {
-                    "index": len(candidates),
-                    "guessed_color": color,
-                    "center_u": det["center_u"],
-                    "center_v": det["center_v"],
-                    "area": det["area"],
-                    "corners_px": det["corners_px"],
-                }
-            )
-        return candidates
+        return [det for _, det in area_candidates]

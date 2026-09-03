@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """detect_all 等价性验证（issue #357 子步 1）：同图同参下 detect_all 必须与逐色
 detect 逐位等价——对图池真照片逐色深比较两路径结果，diff 必须为空
-（数量、center_u/center_v、angle_deg、area、corners_px 全字段精确相等）。
+（数量与 ColorCandidate 全字段：center_px、angle_deg、area_px、corners_px、
+quality 精确相等）。
 
 覆盖两条预处理路径：
 - 档案路径：pack4_task2 真机照片 + 配套颜色档案（与 pool 回归同数据）；
@@ -20,6 +21,7 @@ cv2 = pytest.importorskip("cv2")
 
 from color_testkit import COLORS_EN, EN_BLUE, EN_GREEN, EN_RED  # noqa: E402
 
+from embodied_agent.vision.models import ColorCandidate  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
 from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
@@ -49,18 +51,24 @@ _SAMPLE_PHOTOS = [
 ]
 
 
-def _diff_results(color: str, expected: list[dict], actual: list[dict]) -> list[str]:
+def _diff_results(color: str, expected: list[ColorCandidate], actual: list[ColorCandidate]) -> list[str]:
     """深比较单条颜色的两路径检出，返回人类可读 diff 列表（空 = 逐位等价）。"""
     diffs: list[str] = []
     if len(expected) != len(actual):
         diffs.append(f"{color}: 检出数 {len(actual)} != {len(expected)}")
         return diffs
     for i, (det_ref, det_all) in enumerate(zip(expected, actual, strict=True)):
-        for field in ("center_u", "center_v", "angle_deg", "area"):
-            if det_ref[field] != det_all[field]:
-                diffs.append(f"{color}[{i}].{field}: {det_all[field]!r} != {det_ref[field]!r}")
-        if det_ref["corners_px"] != det_all["corners_px"]:
-            diffs.append(f"{color}[{i}].corners_px: {det_all['corners_px']!r} != {det_ref['corners_px']!r}")
+        pairs = (
+            ("color", det_ref.color, det_all.color),
+            ("center_px", det_ref.center_px, det_all.center_px),
+            ("angle_deg", det_ref.angle_deg, det_all.angle_deg),
+            ("area_px", det_ref.area_px, det_all.area_px),
+            ("corners_px", det_ref.corners_px, det_all.corners_px),
+            ("quality", det_ref.quality, det_all.quality),
+        )
+        for field, ref, got in pairs:
+            if ref != got:
+                diffs.append(f"{color}[{i}].{field}: {got!r} != {ref!r}")
     return diffs
 
 

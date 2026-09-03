@@ -61,6 +61,7 @@ from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, 
 from embodied_agent.camera.model import MIN_POINTS_PER_TIER, GlobalCameraModel, SweepTier
 from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
+from embodied_agent.vision.models import ColorCandidate
 from embodied_agent.vision.opencv.detection_service import DetectionService
 from robot_protocol.pose import RobotPose
 
@@ -111,17 +112,18 @@ class SweepRecord:
             "excluded": self.excluded,
         }
 
-    def confirm(self, det: dict, world_xy: list[float], color: str) -> None:
+    def confirm(self, det: ColorCandidate, world_xy: list[float], color: str) -> None:
         """检测命中：记录像素/世界点对与检测证据（重扫时复位人工剔除标记）。"""
         self.status = "confirmed"
-        self.pixel_xy = [det["center_u"], det["center_v"]]
+        self.pixel_xy = [det.center_px[0], det.center_px[1]]
         self.world_xy = world_xy
+        # 前端复核页识别框 wire 载荷（#1333 强类型候选在序列化边界转 dict）
         self.detection = {
-            "center_u": det["center_u"],
-            "center_v": det["center_v"],
-            "angle_deg": det["angle_deg"],
-            "area": det["area"],
-            "corners_px": det["corners_px"],
+            "center_u": det.center_px[0],
+            "center_v": det.center_px[1],
+            "angle_deg": det.angle_deg,
+            "area": det.area_px,
+            "corners_px": [tuple(point) for point in det.corners_px],
             "color": color,
         }
         self.fail_reason = None
@@ -549,7 +551,7 @@ class HomographySweepService:
 
     依赖经构造注入：robot（None 时 anchor/sweep 报 503）、waypoints（点位示教查询 +
     观察位取值）、get_context（取 vision 的拍照能力）、detection（色块检测）、
-    config（vision_backend 决定检测策略/焦距/档位）、logger（None 则静默）、
+    config（焦距/档位等标定参数）、logger（None 则静默）、
     camera_model_store（必填——issue #401 实例归一：生产始终注入组合根唯一实例，
     发布后的热更新经 store 订阅机制驱动）。
     """

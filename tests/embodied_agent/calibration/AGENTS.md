@@ -8,7 +8,7 @@ L0 纯数学与 L1 会话服务对象分层明确；跨域集成（gui 标定路
 
 - `calibration_session_testkit.py` — 标定会话共享 I/O 替身（issue #682 收敛）：`FakeRobot`/`FakeWaypoints`/`FakePlacementMotion`/`FakeMotionManager`/`FakeVision`/`FakeContext`；homography sweep 与 plane 会话共用，sweep 观察位由测试侧显式注入
 - `compensation_testkit.py` — 补偿会话共享装配（issue #783）：会话服务装配与闭环接线单一事实源；`test_compensation_session` 与 `test_compensation_centering` 共用，跨目录复用 camera_model_testkit 与 step_testkit
-- `conftest.py` — `config` fixture：VISION_BACKEND=opencv 的 AppConfig（补偿会话测试共用）
+- `conftest.py` — `config` fixture：隔离进程环境的 AppConfig（补偿会话测试共用）
 - `test_calibration_sequence.py` — 标定动作序列引擎（issue #672）：推进/多点步逐次确认/跳过/不可跳过拒绝/游标守卫/聚合视图/删步骤零改动（引擎无替身直接构造）
 - `test_calibration_storage.py` — 放置校正会话标记持久化：未完成 marker 重启存活、显式 clear 才清除
 - `test_compensation.py` — 放置自动补偿校正数学层（issue #265）：偏差口径、工具推压估计器与自适应门、共享 yaw 估计器、世界系施加（L0）

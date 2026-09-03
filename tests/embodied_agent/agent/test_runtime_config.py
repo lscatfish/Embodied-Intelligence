@@ -68,7 +68,6 @@ def test_partial_root_restores_missing_defaults(tmp_path: Path) -> None:
     paths = _prepare_runtime_config(root=root)
 
     assert paths.manifest.is_file()
-    assert paths.observation_stations.is_file()
     assert paths.motion_assignments.is_file()
     assert paths.colors.is_dir()
     assert paths.placement_correction.is_dir()
@@ -164,60 +163,24 @@ def test_invalid_placement_sample_fails(tmp_path: Path) -> None:
         _prepare_runtime_config(root=paths.root)
 
 
-class TestObservationStationsConfig:
-    """观测站位配置（issue #550）：新根生成 / 结构校验。"""
+class TestObservationSitesConfig:
+    """观察点配置（issue #1333 schema v2）：新根经组合根注册表生成默认文档。
 
-    def test_new_root_generates_observation_stations_default(self, tmp_path: Path) -> None:
+    v1 观测站位（observation_stations.json）生成/校验用例已随 #1333 W3b-B3 退役；
+    v2 schema 校验与 v1→v2 迁移用例在 observation/test_sites.py（本类只锁组合根
+    注册表接线，不复刻校验语义）。
+    """
+
+    def test_new_root_generates_observation_sites_default(self, tmp_path: Path) -> None:
         paths = _prepare_runtime_config(root=tmp_path / "runtime_config")
 
         # 新根内容契约（#582 改写为写默认模板）：点位文件即默认模板、运动分配全为默认档位
         assert json.loads(paths.waypoints.read_text(encoding="utf-8")) == DEFAULT_WAYPOINTS
         snapshot = MotionConfigurationRepository(paths.motion_assignments).load()
         assert snapshot.assignments == {action.id: action.default_profile for action in ACTION_CATALOG}
-        data = json.loads(paths.observation_stations.read_text(encoding="utf-8"))
-        assert data["schema_version"] == 1
-        assert data["areas"]["source"] == {"main": "source_area_obs", "sub_stations": []}
-        assert data["areas"]["target"] == {"main": "target_area_obs", "sub_stations": []}
-
-    def test_invalid_observation_stations_schema_fails(self, tmp_path: Path) -> None:
-        paths = _prepare_runtime_config(root=tmp_path / "runtime_config")
-        paths.observation_stations.write_text('{"schema_version": 99}', encoding="utf-8")
-
-        with pytest.raises(RuntimeConfigError, match="观测站位配置"):
-            _prepare_runtime_config(root=paths.root)
-
-    def test_invalid_observation_stations_area_fails(self, tmp_path: Path) -> None:
-        paths = _prepare_runtime_config(root=tmp_path / "runtime_config")
-        paths.observation_stations.write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "areas": {"source": {"main": "source_area_obs", "sub_stations": []}},
-                }
-            ),
-            encoding="utf-8",
-        )
-
-        with pytest.raises(RuntimeConfigError, match="观测站位配置"):
-            _prepare_runtime_config(root=paths.root)
-
-    def test_invalid_observation_stations_sub_format_fails(self, tmp_path: Path) -> None:
-        paths = _prepare_runtime_config(root=tmp_path / "runtime_config")
-        paths.observation_stations.write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "areas": {
-                        "source": {"main": "source_area_obs", "sub_stations": "bad"},
-                        "target": {"main": "target_area_obs", "sub_stations": []},
-                    },
-                }
-            ),
-            encoding="utf-8",
-        )
-
-        with pytest.raises(RuntimeConfigError, match="观测站位配置"):
-            _prepare_runtime_config(root=paths.root)
+        data = json.loads(paths.observation_sites.read_text(encoding="utf-8"))
+        assert data["schema_version"] == 2
+        assert [site["site_id"] for site in data["sites"]] == ["source_main", "target_main", "task_card"]
 
 
 def test_runtime_config_has_no_domain_imports() -> None:

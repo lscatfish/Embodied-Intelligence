@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from embodied_agent.agent.tasks.observation_stations import sub_station_name, sub_station_note
+from embodied_agent.agent.observation.sites import sub_site_name, sub_site_note
 from embodied_agent.gui.ops import env_file
 from robot_protocol.waypoint_names import HOME, SCENE_OBS, SOURCE_AREA_OBS, TARGET_AREA_OBS
 
@@ -23,7 +23,7 @@ from payloads import (  # noqa: E402
     config_body,
     eai_box_env,
     eai_box_request,
-    sub_station,
+    sub_site,
     text_command,
     waypoint_clear,
     waypoint_create,
@@ -84,14 +84,13 @@ class TestConfigEndpoint:
 
     def test_restart_required_only_for_changed_keys(self, client):
         """需重启字段（分类表判定）显式返回；变更字段才出现在 restart_required。"""
-        resp = client.post("/api/config", json=config_body(vision_backend="opencv"))
+        resp = client.post("/api/config", json=config_body(vision_capture_backend="mvs"))
         assert resp.status_code == 200
-        assert resp.json()["restart_required"] == ["vision_backend"]
+        assert resp.json()["restart_required"] == ["vision_capture_backend"]
 
     def test_no_restart_when_value_unchanged(self, client, config):
         """原样保存（值未变）不触发热应用也不报重启。"""
-        current_backend = config.vision_backend
-        resp = client.post("/api/config", json=config_body(vision_backend=current_backend))
+        resp = client.post("/api/config", json=config_body(vision_capture_backend=config.vision_capture_backend))
         assert resp.status_code == 200
         assert resp.json()["restart_required"] == []
 
@@ -172,16 +171,16 @@ class TestWaypointCRUD:
         assert resp.status_code == 400
         assert HOME in gui.waypoints.list_all()
 
-    def test_delete_sub_station_referenced_waypoint_returns_400(self, client, gui):
-        """被观测站位配置引用的子点位：禁止经通用 DELETE 删除（子点位引用保护）。"""
-        resp = client.post("/api/observation-stations/sub", json=sub_station("source"))
+    def test_delete_sub_site_referenced_waypoint_returns_400(self, client, gui):
+        """被观察点配置引用的子观察位：禁止经通用 DELETE 删除（子点位引用保护）。"""
+        resp = client.post("/api/observation-sites/sub", json=sub_site("source_main"))
         assert resp.status_code == 200
         name = resp.json()["name"]
 
         resp = client.delete(f"/api/waypoints/{name}")
 
         assert resp.status_code == 400
-        assert "观测站位" in resp.json()["detail"]
+        assert "观察点" in resp.json()["detail"]
         assert name in gui.waypoints.list_all()
 
     def test_clear_builtin_waypoint(self, client, gui):
@@ -267,85 +266,86 @@ class TestWaypointGoto:
         manual.goto_named.assert_not_awaited()
 
 
-class TestObservationStations:
-    """任务二观测站位 API：GET 结构 / POST sub 自动命名 / DELETE sub 联动移除。"""
+class TestObservationSites:
+    """任务二观察点 API（sites 口径，#1333）：GET 结构 / POST sub 自动命名 / DELETE sub 联动移除。"""
 
-    def test_get_observation_stations_structure(self, client):
-        resp = client.get("/api/observation-stations")
+    def test_get_observation_sites_structure(self, client):
+        resp = client.get("/api/observation-sites")
         assert resp.status_code == 200
         data = resp.json()
-        assert "areas" in data
-        by_key = {area["key"]: area for area in data["areas"]}
-        assert set(by_key) == {"source", "target"}
-        source = by_key["source"]
-        assert source["label"] == "物块区"
-        assert source["main"]["waypoint"] == SOURCE_AREA_OBS
-        assert source["main"]["taught"] is False
-        assert source["sub_stations"] == []
-        target = by_key["target"]
-        assert target["label"] == "托盘区"
-        assert target["main"]["waypoint"] == TARGET_AREA_OBS
-        assert target["sub_stations"] == []
+        by_id = {site["site_id"]: site for site in data["sites"]}
+        assert set(by_id) == {"source_main", "target_main", "task_card"}
+        source = by_id["source_main"]
+        assert source["label"] == "物块区主观察位"
+        assert source["waypoint"] == SOURCE_AREA_OBS
+        assert source["candidate_roles"] == ["block_area"]
+        assert source["enabled"] is True
+        assert source["taught"] is False
+        assert source["base_site_id"] is None
+        target = by_id["target_main"]
+        assert target["waypoint"] == TARGET_AREA_OBS
+        assert target["candidate_roles"] == ["tray_area"]
+        task_card = by_id["task_card"]
+        assert task_card["waypoint"] == "task_card_obs"
+        assert task_card["candidate_roles"] == ["task_card_1", "task_card_2"]
 
-    def test_add_sub_station_auto_names_and_persists(self, client, gui):
-        resp = client.post("/api/observation-stations/sub", json=sub_station("source"))
+    def test_add_sub_site_auto_names_and_persists(self, client, gui):
+        resp = client.post("/api/observation-sites/sub", json=sub_site("source_main"))
         assert resp.status_code == 200
         data = resp.json()
-        assert data == {"ok": True, "name": sub_station_name("source", 1), "note": sub_station_note("source", 1)}
-        assert sub_station_name("source", 1) in gui.waypoints.list_all()
-        assert gui.stations.sub_station_names() == [sub_station_name("source", 1)]
+        assert data == {"ok": True, "name": sub_site_name("source", 1), "note": sub_site_note("source", 1)}
+        assert sub_site_name("source", 1) in gui.waypoints.list_all()
+        assert gui.sites.sub_waypoints() == [sub_site_name("source", 1)]
 
-    def test_add_second_sub_station_increments_counter(self, client, gui):
-        client.post("/api/observation-stations/sub", json=sub_station("source"))
-        resp = client.post("/api/observation-stations/sub", json=sub_station("source"))
+    def test_add_second_sub_site_increments_counter(self, client):
+        client.post("/api/observation-sites/sub", json=sub_site("source_main"))
+        resp = client.post("/api/observation-sites/sub", json=sub_site("source_main"))
         assert resp.status_code == 200
-        assert resp.json()["name"] == sub_station_name("source", 2)
+        assert resp.json()["name"] == sub_site_name("source", 2)
 
-    def test_add_sub_station_invalid_area_400(self, client):
-        resp = client.post("/api/observation-stations/sub", json=sub_station("bogus"))
+    def test_add_sub_site_invalid_base_400(self, client):
+        resp = client.post("/api/observation-sites/sub", json=sub_site("bogus"))
         assert resp.status_code == 400
 
-    def test_remove_sub_station_removes_config_and_waypoint(self, client, gui):
-        client.post("/api/observation-stations/sub", json=sub_station("target"))
-        resp = client.delete(f"/api/observation-stations/sub/{sub_station_name('target', 1)}")
+    def test_remove_sub_site_removes_config_and_waypoint(self, client, gui):
+        client.post("/api/observation-sites/sub", json=sub_site("target_main"))
+        resp = client.delete(f"/api/observation-sites/sub/{sub_site_name('target', 1)}")
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
-        assert sub_station_name("target", 1) not in gui.waypoints.list_all()
-        assert gui.stations.sub_station_names() == []
+        assert sub_site_name("target", 1) not in gui.waypoints.list_all()
+        assert gui.sites.sub_waypoints() == []
 
-    def test_remove_sub_station_missing_404(self, client):
-        resp = client.delete("/api/observation-stations/sub/ghost")
+    def test_remove_sub_site_missing_404(self, client):
+        resp = client.delete("/api/observation-sites/sub/ghost")
         assert resp.status_code == 404
 
-    def test_add_sub_station_skips_user_waypoint_collision(self, client, gui):
-        """自动命名并入 waypoints 存量：已有用户自建首个源区子站名时顺延为下一个编号，
+    def test_add_sub_site_skips_user_waypoint_collision(self, client, gui):
+        """自动命名并入 waypoints 存量：已有用户自建首个源区子位名时顺延为下一个编号，
         不静默复用其既有 note/坐标（issue #550 评审发现 3）。"""
-        gui.waypoints.create(sub_station_name("source", 1), "用户自建位")
-        resp = client.post("/api/observation-stations/sub", json=sub_station("source"))
+        gui.waypoints.create(sub_site_name("source", 1), "用户自建位")
+        resp = client.post("/api/observation-sites/sub", json=sub_site("source_main"))
         assert resp.status_code == 200
-        assert resp.json() == {"ok": True, "name": sub_station_name("source", 2), "note": sub_station_note("source", 2)}
+        assert resp.json() == {"ok": True, "name": sub_site_name("source", 2), "note": sub_site_note("source", 2)}
         # 用户自建点位未被引用/覆盖，note 保持不变
-        assert gui.waypoints.list_all()[sub_station_name("source", 1)]["note"] == "用户自建位"
-        assert gui.stations.sub_station_names() == [sub_station_name("source", 2)]
+        assert gui.waypoints.list_all()[sub_site_name("source", 1)]["note"] == "用户自建位"
+        assert gui.sites.sub_waypoints() == [sub_site_name("source", 2)]
 
-    def test_stations_derivation_from_real_store(self, client, gui):
-        """真实 ObservationStationStore.stations() 的非空派生（user story 13）：主位在前、
-        子点位按配置序，calibration_owner/detects 从所属区主观察位派生（评审发现 4）。"""
-        from embodied_agent.agent.tasks.assembly.prior import MappingStation
+    def test_sites_for_role_filters_and_orders_from_real_store(self, client, gui):
+        """真实 ObservationSiteStore.sites_for(role) 的过滤排序（user story 13）：
+        enabled 过滤 + priority 升序 + 同 priority 保持文件序。"""
+        client.post("/api/observation-sites/sub", json=sub_site("source_main"))
+        client.post("/api/observation-sites/sub", json=sub_site("source_main"))
+        client.post("/api/observation-sites/sub", json=sub_site("target_main"))
 
-        client.post("/api/observation-stations/sub", json=sub_station("source"))
-        client.post("/api/observation-stations/sub", json=sub_station("source"))
-        client.post("/api/observation-stations/sub", json=sub_station("target"))
-
-        assert gui.stations.stations("source") == [
-            MappingStation(SOURCE_AREA_OBS, SOURCE_AREA_OBS, "block"),
-            MappingStation(sub_station_name("source", 1), SOURCE_AREA_OBS, "block"),
-            MappingStation(sub_station_name("source", 2), SOURCE_AREA_OBS, "block"),
+        block_sites = gui.sites.sites_for("block_area")
+        assert [site.waypoint for site in block_sites] == [
+            SOURCE_AREA_OBS,
+            sub_site_name("source", 1),
+            sub_site_name("source", 2),
         ]
-        assert gui.stations.stations("target") == [
-            MappingStation(TARGET_AREA_OBS, TARGET_AREA_OBS, "tray"),
-            MappingStation(sub_station_name("target", 1), TARGET_AREA_OBS, "tray"),
-        ]
+        tray_sites = gui.sites.sites_for("tray_area")
+        assert [site.waypoint for site in tray_sites] == [TARGET_AREA_OBS, sub_site_name("target", 1)]
+        assert gui.sites.sites_for("task_card_1")[0].site_id == "task_card"
 
 
 class TestTextCommand:
@@ -481,6 +481,8 @@ class TestCalibDetect:
     """POST /api/calibration/detect：校核页识别测试（前端传英文颜色名 + zone）。"""
 
     def _setup_orchestrator(self, gui):
+        from types import SimpleNamespace
+
         from embodied_agent.vision.models import BlockObject, RobotPose
 
         orchestrator = MagicMock()
@@ -488,8 +490,20 @@ class TestCalibDetect:
         pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
         ctx.robot.get_pose = AsyncMock(return_value=pose)
         block = BlockObject(x=100.0, y=-50.0, angle=5.0, color="RED", capture_pose=pose)
-        ctx.vision.detect_blocks = AsyncMock(return_value=[block])
-        ctx.vision.detect_trays = AsyncMock(return_value=[])
+        # 检测后端唯一 = OpenCV（#1333）：端点恒走带证据接口（objects↔detections 1:1）
+        from embodied_agent.vision.models import ColorCandidate
+
+        detection = ColorCandidate(
+            color="RED", center_px=(1000.0, 500.0), corners_px=(), area_px=900.0, angle_deg=None, quality=None
+        )
+        ctx.vision.detect_blocks_with_evidence = AsyncMock(
+            return_value=SimpleNamespace(
+                objects=[block], detections=[detection], image_path="data/images/00_detect.jpeg"
+            )
+        )
+        ctx.vision.detect_trays_with_evidence = AsyncMock(
+            return_value=SimpleNamespace(objects=[], detections=[], image_path="data/images/00_detect.jpeg")
+        )
         ctx.vision.base_position = MagicMock(return_value=(0.4, 0.05))
         gui.set_orchestrator(orchestrator)
         return ctx
@@ -501,8 +515,8 @@ class TestCalibDetect:
         data = resp.json()
         assert len(data["objects"]) == 1
         assert data["objects"][0]["x"] == 100.0
-        ctx.vision.detect_blocks.assert_awaited_once()
-        call_kwargs = ctx.vision.detect_blocks.call_args
+        ctx.vision.detect_blocks_with_evidence.assert_awaited_once()
+        call_kwargs = ctx.vision.detect_blocks_with_evidence.call_args
         assert call_kwargs[1]["waypoint"] == SOURCE_AREA_OBS
 
     def test_detect_target_zone(self, client, gui):
@@ -511,8 +525,8 @@ class TestCalibDetect:
         assert resp.status_code == 200
         data = resp.json()
         assert data["objects"] == []
-        ctx.vision.detect_trays.assert_awaited_once()
-        call_kwargs = ctx.vision.detect_trays.call_args
+        ctx.vision.detect_trays_with_evidence.assert_awaited_once()
+        call_kwargs = ctx.vision.detect_trays_with_evidence.call_args
         assert call_kwargs[1]["waypoint"] == TARGET_AREA_OBS
 
     def test_detect_invalid_zone_400(self, client, gui):

@@ -5,7 +5,7 @@
 RobotService + VisionService(OpenCV 后端) + 全局相机模型（CameraModelStore），
 对仿真机械臂 TCP 服务端与仿真视觉 TCP 服务端（共享同一 SimWorld）跑通
 「6 方块按颜色入对槽」的完整装配闭环。测试侧只做编排（find_tray → find_block →
-pick_at → place_at → confirm_placed），不做任何检测/位姿合成算法——检测数学、
+pick_at → place_at → 落槽测量复测），不做任何检测/位姿合成算法——检测数学、
 全局相机模型解算、抓放位姿合成全部走生产实现。
 
 测试基建要点：
@@ -308,16 +308,16 @@ async def test_assembly_six_blocks_into_matching_slots(assembly_rig):
         place_target = replace(tray.to_place_target(), z=tray.z + (block_top_touch - table_touch))
         assert await robot.place_at(place_target, tray_key=f"T_{block_color.value}")
 
-        # 5) 复测：移到该槽正上方（避侧面色带），验证块落预期槽位（OpenCV 后端走落槽测量）
+        # 5) 复测：移到该槽正上方（避侧面色带），验证块落预期槽位（OpenCV 后端走落槽测量；
+        #    confirm_placed bool 包装已随 #1333 W3b-B2 退役，此处直接消费测量结果）
         confirm_pose = await _move_and_observe(robot, world, tray.x, tray.y)
-        placed = await vision.confirm_placed(
+        measurement = await vision.measure_placement(
             color_zh,
             confirm_pose,
             waypoint=TARGET_AREA_OBS,
-            block_color=color_zh,
             expected_xy=vision.base_position(tray),
         )
-        assert placed, f"{color_zh} 放置复测失败"
+        assert measurement.failure is None, f"{color_zh} 放置复测失败"
 
     # 最终世界态：6 方块全部入槽且槽颜色匹配（color_matched=True 的等价不变量）
     assert all(block.state is BlockState.IN_SLOT for block in world.blocks)

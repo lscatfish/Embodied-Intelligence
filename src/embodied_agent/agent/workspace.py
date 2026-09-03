@@ -1,36 +1,53 @@
 # SPDX-License-Identifier: Apache-2.0
 """任务二工作区 aggregate(issue #311)。
 
-台面模型(见 CONTEXT.md)的唯一 owner,统一拥有五类运行场景:
+台面模型(见 CONTEXT.md)的唯一 owner,统一拥有运行场景:
 
 1. **开局建图**:record_mapping 写入建图先验(位置 + 可选框角建档);
+   record_tray_baseline 从探索快照建立托盘六槽基线(issue #1333,槽位即建图先验);
 2. **开局对齐**:align_at_game_start——建图后与补偿经验的板位姿锚点比对;
-3. **局中单步支撑**:占用查询、就近排除集、先验查询、记录放置结果(成功/只占位)、新局重置;
+3. **局中单步支撑**:方块-槽位固连关系(record_block_on_slot/mark_relation_anomalous,
+   issue #1333)、占用查询、就近排除集、先验查询、新局重置;
 4. **板跟随裁决**:三信号触发判定(follow_trigger)+ 全板观测裁决(follow_board),
    调用方只消费「继续/中止 + 目标槽位」,不驱动两阶段 interface;
 5. **提交顺序**:commit_board_follow——补偿持久化成功后才发布内存先验;
    写盘失败两边一致停在旧世界,返回 False 由调用方走中止路径(无半同步)。
 
-行为语义与原 WorldState/BoardPoseFollower 逐条对应(B 路线:重构不改行为)。
-VisionService 只观测、不持有本状态;calibration/board/pose.py 保持内部纯数学 seam。
+固连关系与槽位状态(issue #1333 grilling 4/7):单一事实源 = BlockOnSlotRelation
+关系对象 + 托盘基线;占用/配对/排除集/已放置清单全部从关系派生,不存第二份;
+tray_slot_state 是纯派生查询(unknown=基线未建/empty=无生效关系/occupied=
+confirmed 或 anomalous)。行为语义与原 WorldState/BoardPoseFollower 逐条对应
+(B 路线:重构不改行为)。VisionService 只观测、不持有本状态;
+calibration/board/pose.py 保持内部纯数学 seam。
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Literal
 
+from embodied_agent.agent.observation.models import (
+    BLOCK_ONLY_COLORS,
+    BlockOnSlotRelation,
+    ExplorationSnapshot,
+    RelationState,
+)
 from embodied_agent.calibration.board.pose import (
     BoardTransform,
     SlotObservation,
     estimate_board_transform,
 )
-from embodied_agent.vision.models import TrayObject
+from embodied_agent.vision.models import BlockObservation, TrayObject, TraySlotObservation
+from robot_protocol.colors import to_en, to_zh
 from robot_protocol.placement_math import wrap_yaw_deviation_deg
-from robot_protocol.workspace_keys import constellation_key as _constellation_key
+from robot_protocol.workspace_keys import (
+    constellation_key as _constellation_key,
+)
+from robot_protocol.workspace_keys import tray_color_zh_from_key
 
 if TYPE_CHECKING:
     from embodied_agent.calibration.compensation.session import PlacementCompensationService
@@ -89,12 +106,14 @@ class BoardAlignResult(str, Enum):
 
 
 class BoardFollowTrigger(StrEnum):
-    """局中跟随触发信号词(三信号 + 搜索恢复)。字面量即日志文本,逐位不动。"""
+    """局中跟随触发信号词（三信号）。字面量即日志文本,逐位不动。
+
+    （视觉搜索恢复信号 SEARCH_RECOVERY 已随 #1333 W3b-B2 视觉搜索退役删除。）
+    """
 
     AMBIGUITY = "ambiguity"
     POSITION_DEVIATION = "position_deviation"
     FRAME_ANGLE_JUMP = "frame_angle_jump"
-    SEARCH_RECOVERY = "search_recovery"
 
 
 class BoardAbortReason(StrEnum):
@@ -104,6 +123,19 @@ class BoardAbortReason(StrEnum):
     UNRECONSTRUCTABLE = "unreconstructable"
     NO_PRIOR = "no_prior"
     PERSIST_FAILED = "persist_failed"
+
+
+class SlotState(StrEnum):
+    """托盘槽位三态(纯派生,不存第二份;issue #1333 grilling 4/7 决议 1)。
+
+    unknown=托盘基线未建立;empty=基线已建且无生效固连关系;occupied=存在
+    confirmed 或 anomalous 关系(固连未撤销不降级)。观测层可见性(被遮挡等)
+    归 TraySlotObservation,不进本状态。
+    """
+
+    UNKNOWN = "unknown"
+    EMPTY = "empty"
+    OCCUPIED = "occupied"
 
 
 @dataclass(frozen=True)
@@ -117,7 +149,7 @@ class BoardAdjudication:
 
 
 class AssemblyWorkspace:
-    """任务二工作区 aggregate。占用检查、消歧排除与建图先验的唯一事实来源。"""
+    """任务二工作区 aggregate。占用检查、消歧排除、固连关系与建图先验的唯一事实来源。"""
 
     def __init__(
         self,
@@ -126,69 +158,194 @@ class AssemblyWorkspace:
     ) -> None:
         self._compensation = compensation
         self._log = log or (lambda domain, event, message: None)
-        # 已放置:方块色(中文) -> 托盘色(中文)
-        self._placed: dict[str, str] = {}
-        # 已放置方块的基坐标 (x, y)(就近排除集的圆心们)
-        self._placed_positions: list[tuple[float, float]] = []
-        # 已确认放置的 方块色 -> 托盘色（全板观测的仅中心观测点来源，ADR 0013）；
-        # 复检 FAILED 的不记录（放置位置未知）
-        self._placed_confirmed: dict[str, str] = {}
+        # 方块-槽位固连关系(instance_id → 关系;frozen 值对象,状态演进 = 整条替换,
+        # issue #1333 grilling 4/7)
+        self._relations: dict[str, BlockOnSlotRelation] = {}
+        # 实例色登记(instance_id → 英文色):探索快照发布时登记,旧中文色查询经此反查
+        self._instance_colors: dict[str, str] = {}
+        # 托盘六槽基线(槽键 "T_RED" 式 → 基坐标);None = 基线未建(槽状态一律 unknown)
+        self._tray_baseline: dict[str, tuple[float, float]] | None = None
+        self._tray_baseline_angles: dict[str, float] = {}
+        # 当前探索快照(publish_exploration 发布,current_exploration 查询)
+        self._exploration: ExplorationSnapshot | None = None
         # 建图先验:英文缝键 "T_RED" 式(WorkspaceObject.constellation_key) -> 平均基坐标
         self._mapped: dict[str, tuple[float, float]] = {}
         # 建图框角建档(issue #273):仅 T_ 槽位(刚性整板)记录,纯旋转移动的触发信号;
         # B_ 块每局随机摆放,角度无建档意义
         self._mapped_frame_angles: dict[str, float] = {}
-        # 首选观察位(issue #341,ADR 0014):视觉搜索成功后记录的本局首选站位,
-        # "source"/"target" -> (示教点位, 标定属主);只活本局内存,不落盘
-        self._preferred_stations: dict[str, tuple[str, str]] = {}
+        # 复检「滑出」档的额外排除圆心(世界固定点,不随板跟随传播;与基线派生
+        # 圆心合流返回,保序去重口径见 placed_exclusions)
+        self._slideout_exclusions: list[tuple[float, float]] = []
 
     # ─── 场景 3:局中单步支撑 ───
 
     def reset_game(self) -> None:
-        """清空(新一局装配开始前调用)。"""
-        self._placed.clear()
-        self._placed_positions.clear()
-        self._placed_confirmed.clear()
+        """清空(新一局装配开始前调用):固连关系、实例色登记、托盘基线、探索快照、
+        滑出排除集与既有建图先验全部随新局清空(点位配置持久化不跨局)。"""
+        self._relations.clear()
+        self._instance_colors.clear()
+        self._tray_baseline = None
+        self._tray_baseline_angles.clear()
+        self._exploration = None
         self._mapped.clear()
         self._mapped_frame_angles.clear()
-        self._preferred_stations.clear()
+        self._slideout_exclusions.clear()
 
-    def set_preferred_station(self, area: Literal["source", "target"], station: tuple[str, str]) -> None:
-        """记录本区首选观察位(示教点位, 标定属主)——视觉搜索成功后调用(issue #341)。"""
-        self._preferred_stations[area] = station
+    # ─── 固连关系(单一事实源;占用/配对/排除集全部由此派生) ───
 
-    def preferred_station(self, area: Literal["source", "target"]) -> tuple[str, str] | None:
-        """本区首选观察位;未设置返回 None(调用方回落主观察位,行为与旧版一致)。"""
-        return self._preferred_stations.get(area)
+    def record_block_on_slot(self, *, instance_id: str, slot_id: str, reason: str) -> None:
+        """建立/覆盖方块-槽位固连关系为 CONFIRMED。
 
-    def record_placement(
-        self, block_color: str, tray_color: str, tray_base: tuple[float, float], *, confirmed: bool
-    ) -> None:
-        """记录放置结果。confirmed=True 记位置;False 只记占用保护——
-
-        复检 FAILED 的保护语义:目标位不再被后续步骤触碰,但不写入排除集
-        (放置位置未知,写入即毒化「就近已放置排除」,2026-08-07 连锁失败实锤,issue #273)。
+        释放成功、抬升结束且运动链无异常后调用(issue #1333 grilling 6/7 v2);
+        看不到槽内方块或黑框完整不撤销关系,异常经 mark_relation_anomalous 标记。
         """
-        self._placed[block_color] = tray_color
-        if confirmed:
-            self._placed_positions.append(tray_base)
-            self._placed_confirmed[block_color] = tray_color
+        self._relations[instance_id] = BlockOnSlotRelation(
+            instance_id=instance_id,
+            slot_id=slot_id,
+            state=RelationState.CONFIRMED,
+            established_by=reason,
+            established_at=datetime.now(timezone.utc).isoformat(),
+            evidence_ids=(),
+        )
+
+    def mark_relation_anomalous(self, *, instance_id: str, reason: str) -> None:
+        """固连关系标记异常(CONFIRMED→ANOMALOUS,evidence 追加异常证据)。
+
+        anomalous 关系仍占槽(防重复放置),但不再作为构型锚点;无关系抛 KeyError,
+        已 invalidated 抛 ValueError(世界系不可信的关系不可复活)。
+        """
+        relation = self._relations.get(instance_id)
+        if relation is None:
+            raise KeyError(f"方块 {instance_id} 无固连关系,无法标记异常")
+        if relation.state is RelationState.INVALIDATED:
+            raise ValueError(f"方块 {instance_id} 固连关系已失效(invalidated),不可标记异常")
+        self._relations[instance_id] = replace(
+            relation,
+            state=RelationState.ANOMALOUS,
+            evidence_ids=relation.evidence_ids + (reason,),
+        )
+
+    def relation_for_block(self, instance_id: str) -> BlockOnSlotRelation | None:
+        """方块实例的固连关系;未建立返回 None。"""
+        return self._relations.get(instance_id)
+
+    def relations_for_slot(self, slot_id: str) -> tuple[BlockOnSlotRelation, ...]:
+        """槽位的全部固连关系(含异常关系,消费方按状态裁决)。"""
+        return tuple(relation for relation in self._relations.values() if relation.slot_id == slot_id)
+
+    def _active_relations(self) -> tuple[BlockOnSlotRelation, ...]:
+        """生效中的固连关系(CONFIRMED/ANOMALOUS;INVALIDATED 已撤销不占槽)。"""
+        return tuple(
+            relation for relation in self._relations.values() if relation.state is not RelationState.INVALIDATED
+        )
 
     def is_tray_occupied(self, tray_color: str) -> bool:
-        """目标托盘是否已被(自己)放置的方块占用。"""
-        return tray_color in self._placed.values()
+        """目标托盘是否已被(自己)放置的方块占用(固连关系派生;异常关系仍占槽)。"""
+        slot_id = _constellation_key("tray", tray_color)
+        return any(relation.slot_id == slot_id for relation in self._active_relations())
 
     def placement_of(self, block_color: str) -> str | None:
         """某方块放进了哪个托盘(中文色);未放置返回 None。"""
-        return self._placed.get(block_color)
+        en = to_en(block_color)
+        for instance_id, color in self._instance_colors.items():
+            if color != en:
+                continue
+            relation = self._relations.get(instance_id)
+            if relation is not None and relation.state is not RelationState.INVALIDATED:
+                return tray_color_zh_from_key(relation.slot_id)
+        return None
+
+    def register_instance_color(self, instance_id: str, color: str) -> None:
+        """登记实例色（英文色归一，中文输入亦可）。消费方 = 装配步：多目测量得到
+        instance_id 后、固连建立前后登记；``placement_of``/``placed_blocks`` 的
+        派生依赖它（探索快照发布也会登记，本方法供装配步等非快照路径先行登记）。"""
+        self._instance_colors[instance_id] = to_en(color)
+
+    def instance_color(self, instance_id: str) -> str | None:
+        """实例已登记颜色（英文色）；未登记返回 None。板跟随标记锚点等消费方使用。"""
+        return self._instance_colors.get(instance_id)
 
     def placed_exclusions(self) -> tuple[tuple[float, float], ...]:
-        """就近排除集:已放置方块的基坐标(传给视觉做同色误检排除,issue #310 口径)。"""
-        return tuple(self._placed_positions)
+        """就近排除集:已确认放置方块的基坐标 + 复检「滑出」档写入的额外圆心,保序去重。
+
+        - 基线派生圆心:CONFIRMED 关系对应基线槽坐标(保插入序去重);板跟随时
+          基线随 M 传播,排除圆心自动跟随。
+        - 额外圆心:``record_slideout_exclusion`` 收集的滑出方块位置(世界固定点,
+          不随板跟随传播)。
+        anomalous 关系不进排除集——放置位置不可信时写入即毒化「就近已放置排除」
+        (issue #273 修复失败不毒化口径延续)。
+        """
+        if self._tray_baseline is not None:
+            centers = [
+                self._tray_baseline[relation.slot_id]
+                for relation in self._relations.values()
+                if relation.state is RelationState.CONFIRMED and relation.slot_id in self._tray_baseline
+            ]
+            centers.extend(self._slideout_exclusions)
+        else:
+            centers = list(self._slideout_exclusions)
+        return tuple(dict.fromkeys(centers))
+
+    def record_slideout_exclusion(self, xy: tuple[float, float], *, reason: str) -> None:
+        """复检「滑出」档把滑出方块位置写入排除集(世界固定点,不随板跟随传播)。
+
+        本方法只收集额外圆心;``placed_exclusions()`` 返回「基线派生 + 额外圆心」
+        拼接去重(保序口径与现有一致)。reason 仅落日志(滑出判据来源)。
+        """
+        self._log("agent", "slideout_exclusion", f"滑出排除圆心 {xy}（{reason}）")
+        self._slideout_exclusions.append(xy)
 
     def placed_blocks(self) -> tuple[tuple[str, str], ...]:
         """已确认放置的 (方块色, 托盘色) 清单(中文)——全板观测的仅中心观测点来源(ADR 0013)。"""
-        return tuple(self._placed_confirmed.items())
+        return tuple(
+            (to_zh(self._instance_colors[relation.instance_id]), tray_color_zh_from_key(relation.slot_id))
+            for relation in self._relations.values()
+            if relation.state is RelationState.CONFIRMED and relation.instance_id in self._instance_colors
+        )
+
+    def tray_slot_state(self, slot_id: str) -> SlotState:
+        """托盘槽位三态(纯派生,不存第二份):基线未建 unknown;有 CONFIRMED/ANOMALOUS
+        关系 occupied(固连未撤销不降级);否则 empty。"""
+        if self._tray_baseline is None:
+            return SlotState.UNKNOWN
+        if any(
+            relation.state in (RelationState.CONFIRMED, RelationState.ANOMALOUS)
+            for relation in self.relations_for_slot(slot_id)
+        ):
+            return SlotState.OCCUPIED
+        return SlotState.EMPTY
+
+    # ─── 托盘基线与探索快照 ───
+
+    def record_tray_baseline(self, snapshot: ExplorationSnapshot) -> None:
+        """从探索快照建立托盘六槽基线(issue #1333:槽位即建图先验,同步写入
+        _mapped/_mapped_frame_angles 供既有先验查询链路消费)。
+
+        跳过 ``color in BLOCK_ONLY_COLORS`` 的槽观测——托盘点复检帧的 ``T_CYAN``
+        式纯块色候选形态合法但永不匹配六槽基线,写入即污染基线/建图先验。
+        """
+        baseline: dict[str, tuple[float, float]] = {}
+        angles: dict[str, float] = {}
+        for entity in snapshot.entities:
+            if isinstance(entity, TraySlotObservation) and entity.color not in BLOCK_ONLY_COLORS:
+                baseline[entity.slot_id] = entity.center_xy_m
+                if entity.frame_angle_deg is not None:
+                    angles[entity.slot_id] = entity.frame_angle_deg
+        self._tray_baseline = baseline
+        self._tray_baseline_angles = angles
+        self._mapped.update(baseline)
+        self._mapped_frame_angles.update(angles)
+
+    def publish_exploration(self, snapshot: ExplorationSnapshot) -> None:
+        """发布当前探索快照,并从实体观测登记实例色(instance_id → 英文色)。"""
+        self._exploration = snapshot
+        for entity in snapshot.entities:
+            if isinstance(entity, BlockObservation):
+                self._instance_colors[entity.instance_id] = entity.color
+
+    def current_exploration(self) -> ExplorationSnapshot | None:
+        """当前探索快照;未发布返回 None。"""
+        return self._exploration
 
     # ─── 场景 1:开局建图 ───
 
@@ -226,9 +383,12 @@ class AssemblyWorkspace:
     # ─── 场景 4:板跟随裁决 ───
 
     def follow_trigger(
-        self, target_color: str, tray_xy: tuple[float, float], tray_angle: float, *, available_count: int
+        self, target_color: str, tray_xy: tuple[float, float], tray_angle: float | None, *, available_count: int
     ) -> BoardFollowTrigger | None:
-        """三信号判定:同色多候选歧义 / 位置偏离先验 / 框角跳变。无信号返回 None。"""
+        """三信号判定:同色多候选歧义 / 位置偏离先验 / 框角跳变。无信号返回 None。
+
+        ``tray_angle=None`` 表示无角度证据:跳过框角跳变判定(其余两信号照常)。
+        """
         target = WorkspaceObject.tray(target_color)
         if available_count > 1:
             return BoardFollowTrigger.AMBIGUITY
@@ -238,7 +398,7 @@ class AssemblyWorkspace:
             if math.hypot(tray_xy[0] - hint[0], tray_xy[1] - hint[1]) > _POSITION_TRIGGER_M:
                 return BoardFollowTrigger.POSITION_DEVIATION
         prior_angle = self.prior_frame_angle(target)
-        if prior_angle is not None:
+        if tray_angle is not None and prior_angle is not None:
             jump = abs(wrap_yaw_deviation_deg(tray_angle - prior_angle))
             if jump > _FRAME_ANGLE_TRIGGER_DEG:
                 return BoardFollowTrigger.FRAME_ANGLE_JUMP
@@ -370,11 +530,12 @@ class AssemblyWorkspace:
     def _apply_board_transform(self, transform: BoardTransform) -> None:
         """T_ 先验位置随 M 变换、框角按真实 Δθ 叠加后 mod 90 折叠(ADR 0011)。
 
-        已放置块的同色排除圆心同步随 M 变换（issue #331，ADR 0013）：块坐在槽里随板
-        平动粘连，排除集不随 M 会指向旧位置、消歧防线错位。错层滑动（块未随板）由
-        全板观测的离群剔除检出，不走本路径。
+        托盘基线同步随 M 传播(issue #1333):排除圆心从「CONFIRMED 关系 + 基线槽位」
+        派生,板动即自动跟随——块坐在槽里随板平动粘连,基线不随 M 会让排除集指向
+        旧位置、消歧防线错位(原 _placed_positions 传播语义,issue #331/ADR 0013)。
+        错层滑动(块未随板)由全板观测的离群剔除检出,不走本路径。
         只能经 commit_board_follow 在补偿持久化成功后调用(提交顺序,issue #311)。
-        施加数学归 BoardTransform 施加器单点（issue #388）。
+        施加数学归 BoardTransform 施加器单点(issue #388)。
         """
         tray_keys = [key for key in self._mapped if key.startswith("T_")]
         self._mapped.update(transform.apply_points({key: self._mapped[key] for key in tray_keys}))
@@ -384,7 +545,13 @@ class AssemblyWorkspace:
                 {key: self._mapped_frame_angles[key] for key in tray_keys if key in self._mapped_frame_angles}
             )
         )
-        self._placed_positions = transform.apply_point_list(self._placed_positions)
+        if self._tray_baseline is not None:
+            self._tray_baseline = transform.apply_points(self._tray_baseline)
+            self._tray_baseline_angles.update(
+                transform.apply_frame_angles(
+                    {key: angle for key, angle in self._tray_baseline_angles.items() if key in self._tray_baseline}
+                )
+            )
 
     @staticmethod
     def _is_significant(transform: BoardTransform) -> bool:
@@ -401,5 +568,6 @@ __all__ = [
     "BoardAlignResult",
     "BoardFollowAction",
     "BoardFollowTrigger",
+    "SlotState",
     "WorkspaceObject",
 ]

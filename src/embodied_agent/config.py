@@ -57,7 +57,6 @@ class AppConfig(BaseSettings):
     camera_to_suction_dx: float = 0.0
     camera_to_suction_dy: float = 0.0
     work_z: float = 0.10
-    capture_positions: int = 3
 
     # ─── 运动参数 ───
     # 抓放高度全部相对工作高度推导（OpenCV=逐检测估高 Z；VM=work_z）：
@@ -102,7 +101,8 @@ class AppConfig(BaseSettings):
     camera_tier_step_scale: float = 0.0  # 抬高档扫点步距放大倍率（0=按几何距离比自动放大；>0 固定倍率覆盖，US23）
 
     # ─── 视觉参数 ───
-    vision_backend: Literal["vm", "opencv"] = "vm"  # 检测后端切换
+    # 检测后端唯一 = OpenCV（vision_backend 配置已随 issue #1333 VM 检测退役删除；
+    # 旧 .env 残留 VISION_BACKEND 行被 BaseSettings extra=ignore 忽略，行为即 OpenCV）
     vision_capture_backend: Literal["vm", "mvs"] = "vm"  # 采图后端；默认保留既有 VM 行为
     vision_timeout: float = 5.0
     image_dir: str = "./data/images"
@@ -140,7 +140,7 @@ class AppConfig(BaseSettings):
 
     # ─── 点位文件 ───
     waypoint_file: str = "./runtime_config/waypoints.json"
-    observation_stations_file: str = "./runtime_config/observation_stations.json"
+    observation_sites_file: str = "./runtime_config/observation_sites.json"
 
     def save(self, path: str | Path = ".env") -> None:
         """将当前配置写回 .env（原子持久化，issue #309）。
@@ -180,7 +180,6 @@ class AppConfig(BaseSettings):
                 "camera_to_suction_dx": self.camera_to_suction_dx,
                 "camera_to_suction_dy": self.camera_to_suction_dy,
                 "work_z": self.work_z,
-                "capture_positions": self.capture_positions,
             },
             "运动参数": {
                 "hover_clearance": self.hover_clearance,
@@ -196,7 +195,6 @@ class AppConfig(BaseSettings):
                 "log_ingest_port": self.log_ingest_port,
             },
             "视觉": {
-                "vision_backend": self.vision_backend,
                 "vision_capture_backend": self.vision_capture_backend,
                 "vision_timeout": self.vision_timeout,
                 "image_dir": self.image_dir,

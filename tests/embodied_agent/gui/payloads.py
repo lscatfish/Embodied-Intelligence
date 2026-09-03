@@ -12,13 +12,13 @@
 默认值派生优先级（从生产单点派生，不重写）：
 1. 生产 Pydantic 模型字段默认值（经 `model_dump()` 派生，如 package="bridge"、
    translation_step_mm=0.5、confirmations=[]、note=""）；
-2. 生产事实常量（航点名引 `robot.waypoint`，area 引 `AREA_MAIN_STATIONS` 键）；
+2. 生产事实常量（航点名引 `robot.waypoint`，主观察位 site_id 引 `agent.observation.sites` 常量）；
 3. 必填无语义默认的参数由工厂给代表性默认（如 ip/user/password 用测试假值）。
 """
 
 from __future__ import annotations
 
-from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS
+from embodied_agent.agent.observation.sites import SOURCE_MAIN_SITE_ID
 from embodied_agent.gui.api.agent import (
     ConfigUpdateRequest,
     TextCommandRequest,
@@ -31,7 +31,7 @@ from embodied_agent.gui.api.calibration import CalibDetectRequest
 from embodied_agent.gui.api.eai import EaiBoxEnvUpdateRequest, EaiBoxRequest
 from embodied_agent.gui.api.motion import MotionConfigurationRequest
 from embodied_agent.gui.api.motion_control import MotionJogRequest, MotionModuleRequest
-from embodied_agent.gui.api.observation_stations import AddSubStationRequest
+from embodied_agent.gui.api.observation_sites import AddSubSiteRequest
 from embodied_agent.gui.api.placement.correction import (
     PlacementSettingsRequest,
     PlacementStartRequest,
@@ -41,8 +41,8 @@ from embodied_agent.gui.api.step_payload import StepPayload
 from embodied_agent.gui.api.zones import ZoneGotoRequest
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS
 
-# 生产事实常量派生（优先级 ②）：area 默认取 AREA_MAIN_STATIONS 首键（source）
-_DEFAULT_AREA: str = next(iter(AREA_MAIN_STATIONS))
+# 生产事实常量派生（优先级 ②）：主观察点默认取 source_main
+_DEFAULT_BASE_SITE: str = SOURCE_MAIN_SITE_ID
 
 # 必填无语义默认的字段（优先级 ③）：EaiBoxRequest.ip/user/password 用测试假值
 _FAKE_SSH = {"ip": "1.2.3.4", "user": "u", "password": "p"}
@@ -83,9 +83,9 @@ def text_command(text: str, **overrides: object) -> dict:
     return {**TextCommandRequest(text=text).model_dump(), **overrides}
 
 
-def sub_station(area: str = _DEFAULT_AREA, **overrides: object) -> dict:
-    """POST /api/observation-stations/sub 请求体（area 默认引 AREA_MAIN_STATIONS 键）。"""
-    return {**AddSubStationRequest(area=area).model_dump(), **overrides}
+def sub_site(site_id: str = _DEFAULT_BASE_SITE, **overrides: object) -> dict:
+    """POST /api/observation-sites/sub 请求体（site_id 默认引 source_main 常量）。"""
+    return {**AddSubSiteRequest(site_id=site_id).model_dump(), **overrides}
 
 
 def zone_goto(key: str = SOURCE_AREA_OBS, **overrides: object) -> dict:

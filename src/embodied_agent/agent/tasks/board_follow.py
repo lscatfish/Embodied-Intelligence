@@ -1,112 +1,104 @@
 # SPDX-License-Identifier: Apache-2.0
-"""板位姿跟随协调层(issue #273/#311/#341,ADR 0011/0014)。
+"""板位姿触发裁决(issue #273/#311/#341,ADR 0011/0014 → #1333 v2 收缩 → B2f)。
 
-裁决与提交已收编进任务二工作区 aggregate(agent/workspace.py):三信号触发判定、
-全板观测估计 M、选中槽身份交叉验证、「补偿持久化成功后才发布先验」的提交顺序,
-全部归 aggregate 统一拥有;观测 I/O 编排已单点化到 calibration/board/observation.py
-(issue #388),本对象只剩观测调用的差异面注入(全六色/标定属主 waypoint/建图先验/
-已确认放置块/证据 stage)与两个裁决入口:`resolve(...)`(三信号触发,无触发零观测
-开销)、`resolve_recovery(...)`(视觉搜索后裁决,搜索本身就是触发,issue #341)。
-裁决结果类型唯一(issue #390):两个入口直接透传 aggregate 的 BoardAdjudication,
-AssemblyStepExecutor 经此消费「继续/中止 + 目标托盘」裁决,不再驱动两阶段 interface。
+裁决与提交收编在任务二工作区 aggregate(agent/workspace.py):全板观测估计 M、
+选中槽身份交叉验证、「补偿持久化成功后才发布先验」的提交顺序全部归 aggregate
+统一拥有;唯一采图入口 = VisionService.capture_observation(观察域 explorer /
+单步链路编排)。本对象只做锚点构建与候选集透传;裁决入口唯一
+(``resolve_from_observation``),结果类型唯一(BoardAdjudication,issue #390),
+AssemblyStepExecutor 经此消费「继续/中止 + 目标托盘」。
+
+锚点构建 = 无容差就近配对(旧 observe_board 语义恢复,B2f):每槽取该色离基线
+先验最近的世界候选,不做容差匹配——板整体平移时全部锚点同步偏移,最小二乘仍
+可解出 M;classify 的 20mm 槽匹配容差小于 25mm 位置触发阈值,板偏超容差时其
+锚点全部转 propagated、恒中止(B2 已知偏离 2),本链路不再依赖 classify 产物。
+混合锚点(v2 决议 §6):直接可见槽 + 已确认方块标记(仅中心,不带框角)。
 """
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from embodied_agent.agent.tasks.assembly.prior import (
-    DEFAULT_TRAY_MAPPING_STATION,
-    MappingStation,
-)
-from embodied_agent.agent.workspace import BoardAdjudication, BoardFollowTrigger, WorkspaceObject
-from embodied_agent.calibration.board.observation import BoardObservation, observe_board
-from embodied_agent.vision.models import TrayObject
-from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
-from robot_protocol.colors import ZH_TO_EN
-from robot_protocol.workspace_keys import tray_color_zh_from_key
+from embodied_agent.agent.observation.models import RelationState
+from embodied_agent.agent.workspace import BoardAdjudication, BoardFollowTrigger
+from embodied_agent.calibration.board.pose import SlotObservation
+from embodied_agent.vision.models import ObservationSnapshot, TrayObject
+from robot_protocol.workspace_keys import TRAY_KEY_PREFIX
 
 if TYPE_CHECKING:
     from embodied_agent.agent.workspace import AssemblyWorkspace
-    from embodied_agent.calibration.board.pose import SlotObservation
-    from embodied_agent.robot.service import RobotService
-    from embodied_agent.vision.service import VisionSelectionResult, VisionService
-
-# 主观察位站位(resolve 的默认观测站位;与建图主站位同一定义,单一事实来源)
-_DEFAULT_TARGET_STATION = DEFAULT_TRAY_MAPPING_STATION
 
 
 class BoardPoseFollower:
-    """全板观测 I/O 编排(observe_board_at)+ 裁决入口(resolve / resolve_recovery)。
+    """板位姿触发裁决:全场景帧的无容差就近锚点 → workspace.follow_board 单口裁决。
 
-    依赖经构造期显式注入（issue #429）：robot/vision/workspace 三个窄依赖。
+    依赖经构造期显式注入(issue #429):仅 workspace 一个窄依赖(采图编排归
+    explorer,本对象不持有 robot/vision)。
     """
 
-    def __init__(self, robot: RobotService, vision: VisionService, workspace: AssemblyWorkspace):
-        self._robot = robot
-        self._vision = vision
+    def __init__(self, workspace: AssemblyWorkspace):
         self._workspace = workspace
 
-    async def resolve(
-        self, target_color: str, tray: TrayObject, selection: VisionSelectionResult
-    ) -> BoardAdjudication | None:
-        """单口裁决:无触发信号返回 None(零观测开销);触发则全板观测后交 aggregate 裁决。"""
-        available = [candidate for candidate in selection.candidates if not candidate.excluded]
-        trigger = self._workspace.follow_trigger(
-            target_color, self._vision.base_position(tray), tray.angle, available_count=len(available)
-        )
-        if trigger is None:
-            return None
-        observed = await self.observe_board_at(_DEFAULT_TARGET_STATION)
-        pool = [candidate.obj for candidate in available] or [tray]
+    async def resolve_from_observation(
+        self,
+        target_color: str,
+        *,
+        trigger: BoardFollowTrigger,
+        frame: ObservationSnapshot,
+        candidates: Sequence[TrayObject],
+    ) -> BoardAdjudication:
+        """触发裁决:全场景帧的无容差就近锚点 → workspace.follow_board 单口裁决。
+
+        锚点构建恢复旧 observe_board 语义(每色取离基线先验最近的世界候选,不做
+        容差配对——板整体平移时全部锚点同步偏移,最小二乘仍可解出 M;离群剔除与
+        框角交叉验证在 estimate_board_transform 内部)。混合锚点(v2 决议):
+        直接可见槽 + 已确认方块标记。
+        candidates 为调用方组装的同色候选集,裁决选中逻辑归 aggregate。
+        """
         return await self._workspace.follow_board(
             target_color=target_color,
-            candidates=pool,
-            observed=observed.pool,
+            candidates=candidates,
+            observed=self._nearest_anchors(frame),
             trigger=trigger,
         )
 
-    async def resolve_recovery(
-        self, target_color: str, tray: TrayObject, observed: dict[str, SlotObservation]
-    ) -> BoardAdjudication:
-        """视觉搜索后的裁决(issue #341,ADR 0014):搜索本身就是触发,跳过三信号判定,
-        搜索拼出的 constellation 直接交单口裁决;选中槽身份交叉验证照常(候选必须落在
-        板几何上,防搜索帧混入的假槽)。FOLLOW 即返回搜索找到的托盘对象本身。"""
-        return await self._workspace.follow_board(
-            target_color=target_color,
-            candidates=[tray],
-            observed=observed,
-            trigger=BoardFollowTrigger.SEARCH_RECOVERY,
-        )
+    def _nearest_anchors(self, frame: ObservationSnapshot) -> dict[str, SlotObservation]:
+        """无容差就近锚点构建:基线每槽取其解释色的最近世界候选。
 
-    # ─── 观测 I/O ───
-
-    async def observe_board_at(self, station: MappingStation) -> BoardObservation:
-        """指定站位一帧六色全检,每色取离既有先验最近的候选(先验缺失取首个)。
-
-        编排本体在 calibration/board/observation.py(issue #388 单点化);任务侧差异面
-        在此注入:固定全六色检测、waypoint 取站位标定属主、先验查询走工作区建图先验、
-        已确认放置块仅中心进观测(ADR 0013)、证据 stage 包装(board_observation)。
-        检测类别由站位写死(块/槽两套判据分离)。
+        已确认(CONFIRMED)槽经固连关系取方块标记色候选替代——块坐在槽里随板
+        平动粘连,标记中心即槽位证据;方块标记只提供中心不带托盘框角(v2 决议
+        §6),frame_angle_deg 恒 None。anomalous 槽不作构型锚点,退回该槽颜色的
+        裸槽解释(4/7 决议 5——滑出/偏离方块位置不可信,不再经标记色污染板变换)。
+        空池的槽不进锚点(被完全遮挡等);锚点不足由 estimate_board_transform
+        判不可重建。
         """
-        return await observe_board(
-            robot=self._robot,
-            vision=self._vision,
-            colors=list(ZH_TO_EN),
-            waypoint=station.calibration_owner,
-            slot_prior=lambda slot_key: _mapped_prior(self._workspace, slot_key),
-            placed=list(self._workspace.placed_blocks()),
-            evidence_scope=image_stage_scope(self._vision, TaskImageStage("board_observation")),
-        )
+        observed: dict[str, SlotObservation] = {}
+        baseline = self._workspace.tray_constellation()
+        for slot_id, base in baseline.items():
+            relations = [
+                relation
+                for relation in self._workspace.relations_for_slot(slot_id)
+                if relation.state is RelationState.CONFIRMED
+            ]
+            if relations:
+                marker_color = self._workspace.instance_color(relations[0].instance_id)
+                pool_color = marker_color if marker_color is not None else slot_id.removeprefix(TRAY_KEY_PREFIX)
+                keep_angle = False  # 方块标记槽不带框角(仅中心进拟合)
+            else:
+                pool_color = slot_id.removeprefix(TRAY_KEY_PREFIX)
+                keep_angle = True  # 直接槽:框角透传观测值
+            pool = [slot for slot in frame.tray_slots if slot.color == pool_color]
+            if not pool:
+                continue
+            nearest = min(pool, key=lambda slot: math.dist(slot.center_xy_m, (base.x_m, base.y_m)))
+            observed[slot_id] = SlotObservation(
+                x_m=nearest.center_xy_m[0],
+                y_m=nearest.center_xy_m[1],
+                frame_angle_deg=nearest.frame_angle_deg if keep_angle else None,
+            )
+        return observed
 
 
-def _mapped_prior(workspace: AssemblyWorkspace, slot_key: str) -> tuple[float, float] | None:
-    """槽键("T_<EN>")→ 建图先验 (x, y);先验缺失返回 None(观测方取首个候选)。
-
-    槽键→中文色的反向解析收敛在 robot_protocol.workspace_keys(issue #678)。
-    """
-    priors = workspace.prior_positions(WorkspaceObject.tray(tray_color_zh_from_key(slot_key)))
-    return priors[0] if priors else None
-
-
-__all__ = ["BoardObservation", "BoardPoseFollower"]
+__all__ = ["BoardPoseFollower"]

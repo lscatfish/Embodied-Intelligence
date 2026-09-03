@@ -47,6 +47,7 @@ from embodied_agent.calibration.homography.reachability import (
 )
 from embodied_agent.camera.store import effective_camera_model
 from embodied_agent.motion.optical_centering import centered_capture_pose
+from embodied_agent.vision.models import ColorCandidate
 from robot_protocol.pose import RobotPose
 
 # 复检容差：色块中心到光心的像素距离上限 = 图宽 × 本比例（归中目的是「块落画面
@@ -113,12 +114,11 @@ def jacobian_centered_pose(
     return replace(current_pose, x=current_pose.x + float(delta_xy[0]), y=current_pose.y + float(delta_xy[1]))
 
 
-def block_half_extents_px(detection: dict) -> tuple[float, float]:
+def block_half_extents_px(detection: ColorCandidate) -> tuple[float, float]:
     """色块检测四角 → u/v 两轴像素半宽（块感知余量的块尺寸来源；locate 步长反算与
     sweep 档首实测共用，issue #771/#773）。"""
-    corners = detection["corners_px"]
-    us = [point[0] for point in corners]
-    vs = [point[1] for point in corners]
+    us = [point[0] for point in detection.corners_px]
+    vs = [point[1] for point in detection.corners_px]
     return ((max(us) - min(us)) / 2.0, (max(vs) - min(vs)) / 2.0)
 
 
@@ -194,6 +194,18 @@ def auto_grid_steps_mm(
     return (step_x * shrink * 1000.0, step_y * shrink * 1000.0)
 
 
+def _detection_payload(det: ColorCandidate, color: str) -> dict:
+    """ColorCandidate → 标定页识别框 wire 载荷（附颜色供前端 HomographyView 渲染）。"""
+    return {
+        "center_u": det.center_px[0],
+        "center_v": det.center_px[1],
+        "angle_deg": det.angle_deg,
+        "area": det.area_px,
+        "corners_px": [tuple(point) for point in det.corners_px],
+        "color": color,
+    }
+
+
 class Locator:
     """归中定位协作者：LocateCenterStep 的实质编排（逐 confirm 推进子阶段）。
 
@@ -246,7 +258,7 @@ class Locator:
             det, _size, filename = await self._capture_detect(session)
             pose = await self._robot.get_pose()
             world_x_mm, world_y_mm = model.transform(
-                det["center_u"], det["center_v"], capture_pose=pose, plane_touch_z=session.anchor["z"]
+                det.center_px[0], det.center_px[1], capture_pose=pose, plane_touch_z=session.anchor["z"]
             )
             centered = centered_capture_pose(
                 model, pose, (world_x_mm / 1000.0, world_y_mm / 1000.0), session.anchor["z"]
@@ -259,18 +271,18 @@ class Locator:
                 "done": False,
                 "locate_stage": session.locate_stage,
                 "image_filename": filename,
-                "detection": det,
+                "detection": _detection_payload(det, session.color),
             }
         det, _size, filename = await self._capture_detect(session)
         pose = await self._robot.get_pose()
-        session.locate_samples = [{"pixel": (det["center_u"], det["center_v"]), "pose": pose}]
+        session.locate_samples = [{"pixel": tuple(det.center_px), "pose": pose}]
         session.locate_stage = STAGE_OFFSET_X
         return {
             "ok": True,
             "done": False,
             "locate_stage": session.locate_stage,
             "image_filename": filename,
-            "detection": det,
+            "detection": _detection_payload(det, session.color),
         }
 
     async def _advance_offset(self, session) -> dict:
@@ -280,7 +292,7 @@ class Locator:
         await self._motion.move_sweep(replace(obs, x=obs.x + offset[0], y=obs.y + offset[1]))
         det, size, filename = await self._capture_detect(session)
         pose = await self._robot.get_pose()
-        session.locate_samples.append({"pixel": (det["center_u"], det["center_v"]), "pose": pose})
+        session.locate_samples.append({"pixel": tuple(det.center_px), "pose": pose})
         if session.locate_stage == STAGE_OFFSET_X:
             session.locate_stage = STAGE_OFFSET_Y
             return {
@@ -288,7 +300,7 @@ class Locator:
                 "done": False,
                 "locate_stage": session.locate_stage,
                 "image_filename": filename,
-                "detection": det,
+                "detection": _detection_payload(det, session.color),
             }
         try:
             jacobian = solve_pixel_jacobian(session.locate_samples)
@@ -309,7 +321,7 @@ class Locator:
             "done": False,
             "locate_stage": session.locate_stage,
             "image_filename": filename,
-            "detection": det,
+            "detection": _detection_payload(det, session.color),
         }
 
     async def _advance_recheck(self, session) -> dict:
@@ -318,7 +330,7 @@ class Locator:
         det, size, filename = await self._capture_detect(session)
         model = await self._load_model()
         target = (model.principal_u, model.principal_v) if model is not None else (size[0] / 2.0, size[1] / 2.0)
-        distance_px = math.hypot(det["center_u"] - target[0], det["center_v"] - target[1])
+        distance_px = math.hypot(det.center_px[0] - target[0], det.center_px[1] - target[1])
         tolerance_px = CENTER_TOLERANCE_RATIO * size[0]
         if distance_px <= tolerance_px:
             return await self._finalize(session, size, model, filename=filename, detection=det)
@@ -331,15 +343,13 @@ class Locator:
         pose = await self._robot.get_pose()
         if model is not None:
             world_x_mm, world_y_mm = model.transform(
-                det["center_u"], det["center_v"], capture_pose=pose, plane_touch_z=session.anchor["z"]
+                det.center_px[0], det.center_px[1], capture_pose=pose, plane_touch_z=session.anchor["z"]
             )
             corrected = centered_capture_pose(
                 model, pose, (world_x_mm / 1000.0, world_y_mm / 1000.0), session.anchor["z"]
             )
         else:
-            corrected = jacobian_centered_pose(
-                session.locate_jacobian, pose, (det["center_u"], det["center_v"]), target
-            )
+            corrected = jacobian_centered_pose(session.locate_jacobian, pose, tuple(det.center_px), target)
         await self._motion.return_to_base(corrected)
         self._log(
             "camera_model_recenter",
@@ -350,12 +360,14 @@ class Locator:
             "done": False,
             "locate_stage": session.locate_stage,
             "image_filename": filename,
-            "detection": det,
+            "detection": _detection_payload(det, session.color),
         }
 
     # ─── 收尾 ───
 
-    async def _finalize(self, session, image_size: tuple[int, int], model, *, filename: str, detection: dict) -> dict:
+    async def _finalize(
+        self, session, image_size: tuple[int, int], model, *, filename: str, detection: ColorCandidate
+    ) -> dict:
         """复检通过：记 sweep_base = 当前位姿 + 步长来源标记（sweep 档步长裁决分流，
         issue #773）；步长为自动时反算写回；可达性硬闸。"""
         session.sweep_base_pose = await self._robot.get_pose()
@@ -409,10 +421,12 @@ class Locator:
             "locate_stage": STAGE_RECHECK,
             "locate_rounds": session.locate_rounds,
             "image_filename": filename,
-            "detection": detection,
+            "detection": _detection_payload(detection, session.color),
         }
 
-    def _auto_steps(self, session, image_size: tuple[int, int], model, *, detection: dict) -> tuple[float, float]:
+    def _auto_steps(
+        self, session, image_size: tuple[int, int], model, *, detection: ColorCandidate
+    ) -> tuple[float, float]:
         """全方向映射（粗定位 J / 模型局部雅可比）+ 实测块半宽 → 自动步长（mm）。"""
         max_index_x, max_index_y = session.shape.max_indices()
         jacobian = session.locate_jacobian
@@ -470,15 +484,13 @@ class Locator:
         )
         return effective.model if effective is not None else None
 
-    async def _capture_detect(self, session) -> tuple[dict, tuple[int, int], str]:
-        """拍一帧并检测标定色块 → (检测 dict, (图宽, 图高), 图像文件名)；零检测显式报错。"""
+    async def _capture_detect(self, session) -> tuple[ColorCandidate, tuple[int, int], str]:
+        """拍一帧并检测标定色块 → (ColorCandidate, (图宽, 图高), 图像文件名)；零检测显式报错。"""
         image_path = await capture_for_session(self._get_context, self._session_error)
         image = await asyncio.to_thread(cv2.imread, image_path)
         if image is None:
             raise self._session_error(f"无法读取图像: {image_path}")
-        detections, profile_status = await detect_frame(
-            self._detection, image, session.color, session.waypoint, vision_backend=self._config.vision_backend
-        )
+        detections, profile_status = await detect_frame(self._detection, image, session.color, session.waypoint)
         if not detections:
             hint = (
                 "档案可能已因光照变化失效，请到颜色标定页重采样"
@@ -487,8 +499,7 @@ class Locator:
             )
             raise self._session_error(f"归中定位未检测到{session.color}色块：{hint}（issue #734）")
         height, width = image.shape[:2]
-        detection = {**detections[0], "color": session.color}  # 附颜色供前端识别框渲染
-        return detection, (int(width), int(height)), Path(image_path).name
+        return detections[0], (int(width), int(height)), Path(image_path).name
 
 
 __all__ = [

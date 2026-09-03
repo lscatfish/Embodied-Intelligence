@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""VM 冒烟服务 CLI 入口。"""
+"""VM 冒烟服务 CLI 入口。
+
+颜色检测命令已随 issue #1333 退役——本服务只模拟采图链路（CAPTURE 拍照 +
+其余命令 ERROR 回执）与 HTTP 自定义图像池。
+"""
 
 from __future__ import annotations
 
@@ -12,7 +16,6 @@ _TOOL_DATA = Path(__file__).resolve().parent / "data"
 
 try:
     from .control import ControlHTTPServer
-    from .scene import MoveSpecError, Scene, parse_moves
     from .server import VmSmokeServer
 except ImportError:
     import sys
@@ -20,36 +23,24 @@ except ImportError:
 
     sys.path.insert(0, str(_Path(__file__).resolve().parent))
     from control import ControlHTTPServer
-    from scene import MoveSpecError, Scene, parse_moves
     from server import VmSmokeServer
 
 # re-export（兼容现有测试 `from main import ...`）
 try:
     from .capture import MAX_CAPTURE_IMAGES, capture_image, write_capture_image
-    from .scene import BLOCK_POSES, COLORS, TRAY_POSES, Pose
-    from .server import format_error, format_response
+    from .server import format_error
 except ImportError:
     from capture import MAX_CAPTURE_IMAGES, capture_image, write_capture_image
-    from scene import BLOCK_POSES, COLORS, TRAY_POSES, Pose
-    from server import format_error, format_response
+    from server import format_error
 
 # 显式 re-export：这些符号供测试 `from main import ...` 使用，ruff 据此不报 F401。
 __all__ = [
-    "BLOCK_POSES",
-    "COLORS",
     "ControlHTTPServer",
     "MAX_CAPTURE_IMAGES",
-    "MoveSpecError",
-    "Pose",
-    "Scene",
-    "TRAY_POSES",
     "VmSmokeServer",
     "build_argument_parser",
     "capture_image",
-    "create_scene_from_args",
     "format_error",
-    "format_response",
-    "parse_moves",
     "write_capture_image",
 ]
 
@@ -68,21 +59,9 @@ def port_number(value: str) -> int:
 
 
 def build_argument_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="模拟 VisionMaster 的有状态 TCP 服务端，用于总控冒烟测试。")
+    parser = argparse.ArgumentParser(description="模拟 VisionMaster 的有状态 TCP 服务端（仅采图链路），用于总控冒烟测试。")
     parser.add_argument("--host", default=DEFAULT_HOST, help=f"监听 IP（默认：{DEFAULT_HOST}）")
     parser.add_argument("--port", type=port_number, default=DEFAULT_PORT, help=f"监听端口（默认：{DEFAULT_PORT}）")
-    parser.add_argument(
-        "--backend",
-        choices=("vm", "opencv"),
-        default="vm",
-        help="后端模式：vm=完整 VM 协议（默认），opencv=仅 CAPTURE（颜色检测返回 ERROR）",
-    )
-    parser.add_argument(
-        "--region",
-        choices=("block", "tray"),
-        default="block",
-        help="VM 模式固定观察区域（默认 block）；OpenCV 模式通过 HTTP 动态切换",
-    )
     parser.add_argument("--http-port", type=port_number, default=9090, help="HTTP 场景控制页端口（默认：9090）")
     parser.add_argument(
         "--scene-image-base",
@@ -102,37 +81,16 @@ def build_argument_parser() -> argparse.ArgumentParser:
         "--initial-scene",
         default=None,
         choices=("scene_obs", "task_card_obs", "source_area", "target_area"),
-        help="初始场景（覆盖 --region 推导）",
+        help="初始场景（CAPTURE 图像池按场景取图）",
     )
-
-    modes = parser.add_subparsers(dest="mode", required=True)
-    modes.add_parser("initial", help="初始模式：六个物块均未移动")
-    moved = modes.add_parser("moved", help="移行模式：按物块:托盘指定已完成的移动")
-    moved.add_argument("moves", nargs="+", metavar="BLOCK:TRAY", help="例如 YELLOW:RED")
     return parser
-
-
-def create_scene_from_args(args: argparse.Namespace) -> Scene:
-    if args.mode == "initial":
-        return Scene({})
-    return Scene(parse_moves(args.moves))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_argument_parser()
     args = parser.parse_args(argv)
 
-    try:
-        scene = create_scene_from_args(args)
-    except MoveSpecError as exc:
-        parser.error(str(exc))
-
-    backend_label = "VisionMaster（完整协议）" if args.backend == "vm" else "OpenCV（仅 CAPTURE）"
-    print("VisionMaster 冒烟测试模拟服务端", flush=True)
-    print(f"后端：{backend_label}", flush=True)
-    print(f"模式：{args.mode}；已移动物块数：{len(scene.moves)}", flush=True)
-    for block_color, tray_color in scene.moves.items():
-        print(f"  {block_color} 物块 -> {tray_color} 托盘", flush=True)
+    print("VisionMaster 冒烟测试模拟服务端（仅采图：CAPTURE + PING ERROR 回执）", flush=True)
     print(f"TCP 监听：{args.host}:{args.port}", flush=True)
     print(f"HTTP 控制页：http://{args.host}:{args.http_port}", flush=True)
     print(
@@ -145,16 +103,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         with VmSmokeServer(
             (args.host, args.port),
-            scene,
-            args.region,
             image_dir=args.image_dir,
             capture_fail=args.capture_fail,
             capture_no_save=args.capture_no_save,
-            backend=args.backend,
             scene_image_base=args.scene_image_base,
+            initial_scene=args.initial_scene,
         ) as server:
-            if args.initial_scene:
-                server.switch_scene(args.initial_scene)
             http_server = ControlHTTPServer((args.host, args.http_port), server)
             http_thread = threading.Thread(target=http_server.serve_forever, daemon=True)
             http_thread.start()

@@ -6,8 +6,9 @@
 happy path（2 块全流程）已由 L2 联动测试同口径覆盖（#697 期 3，
 tests/embodied_agent/e2e/test_task2_linked_flow.py，引擎真值断言强于命令计数）。
 本文件保留取消/异常/停止/复位等 L2 不便触发的快速失败路径与 mock 栈专属边界
-（托盘占用/块缺失/托盘缺失/六块消歧累计）。MockAI 与 drive_orchestrator
-随期 2 收敛至 step_testkit 共享。
+（托盘占用/块缺失/托盘缺失/六步全流程）。MockAI 与 drive_orchestrator
+随期 2 收敛至 step_testkit 共享；任务二观察链路走 FakeExplorer 脚本帧
+（#1333 W3b v2：bootstrap 与单步采帧替身，归类/裁决复用生产实现）。
 """
 
 from __future__ import annotations
@@ -20,13 +21,13 @@ import pytest
 
 from embodied_agent.agent.context import AgentContext
 from embodied_agent.agent.evidence import EvidenceStore
+from embodied_agent.agent.observation.sites import ObservationSiteStore
 from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import AssemblyTaskRunner, SceneRecognitionTask
-from embodied_agent.agent.tasks.assembly.step import AssemblyStepExecutor
-from embodied_agent.agent.tasks.observation_stations import ObservationStationStore
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
@@ -34,19 +35,29 @@ from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.speech.client.announcer import Announcer
 from embodied_agent.vision.capture import VmFrameSource
-from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
+from embodied_agent.vision.models import ColorCandidate, TrayObject, VisionObject
+from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch
+from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample
 from embodied_agent.vision.service import VisionService
-from embodied_agent.vision.vm.adapter import VmDetectAdapter
 from robot_protocol.colors import ZH_TO_EN, to_en, to_zh
 from robot_protocol.pose import RobotPose
 from robot_protocol.speed import SpeedGear
+from robot_protocol.waypoint_names import TARGET_AREA_OBS
 
 # 复用 step_testkit 的共享 FakeCompensation（tests/agent 目录入 sys.path）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # speech 目录入 sys.path（speech_testkit 语音替身，issue #682 收敛）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 from speech_testkit import FakeSpeechClient  # noqa: E402
-from step_testkit import FakeCompensation, FakeMultiview, MockAI, drive_orchestrator  # noqa: E402
+from step_testkit import (  # noqa: E402
+    FakeCompensation,
+    FakeExplorer,
+    FakeMultiview,
+    MockAI,
+    drive_orchestrator,
+    make_snapshot,
+    recheck_frame,
+)
 from testkit_data import (  # noqa: E402
     HOME,
     SCENE_OBS,
@@ -55,13 +66,21 @@ from testkit_data import (  # noqa: E402
     TASK_CARD_OBS,
     WAYPOINT_SOURCE_OBS,
     WAYPOINT_TARGET_OBS,
+    block_instance_snapshot,
+    tray_baseline_snapshot,
 )
 
-# ─── Mock VM（供 VisionService） ───
+from robot_protocol.workspace_keys import constellation_key  # noqa: E402
+
+# ─── Mock VM（采图客户端 + 区域感知检测状态机；检测消费归 FakeAssemblyBackend） ───
+
+# 托盘色 → 行序号（同色一行：红橙黄绿蓝紫依次 +20mm）
+_TRAY_INDEX = {en: idx for idx, en in enumerate(ZH_TO_EN.values())}
 
 
 class MockVm:
-    """区域感知的 VM mock（协议 V2.0：裸颜色查询，VM 不感知区域）。
+    """区域感知的 VM 采图/检测状态 mock（VM 检测退役后：采图走 VmFrameSource，
+    检测状态由 FakeAssemblyBackend 消费）。
 
     region 由机械臂所在拍照位决定（MockRobotClient.move_joint 按目标 y 翻转），
     与真机语义一致：同一颜色查询，在物块区返回方块、在托盘区返回托盘。
@@ -71,12 +90,15 @@ class MockVm:
     简单的"离开托盘区复位"会把下一步的不同色托盘也误遮）。
     """
 
+    TRAY_SPACING_M = 0.020  # 相邻托盘间距（SixBlockVm 加宽到 0.050 避开消歧阈值边界）
+
     def __init__(self):
         self.tray_covered = False
         self._covered_color: str | None = None  # None = 遮挡所有色（测试直接置 flag 的旧语义）
         self._last_tray_color: str | None = None
+        self._last_block_color: str | None = None  # 最近一次物块区测量的块色（release 固连模拟）
+        self._placed: dict[str, int] = {}  # 已放置块色 → 托盘行序号（复检测量口径）
         self.region = "block"
-        self.detect_count = 0  # detect_objects 调用次数（pinning VM 后端逐色检测行为用）
 
     @property
     def is_connected(self):
@@ -88,20 +110,101 @@ class MockVm:
     async def probe(self):
         return True
 
-    async def detect_objects(self, color):
-        self.detect_count += 1
+    def note_block_color(self, color_en: str) -> None:
+        """多目测量 seam 同步块色（release 固连模拟的块色来源）。"""
+        self._last_block_color = color_en
+
+    def find(self, color_en: str, capture_pose: RobotPose) -> list[VisionObject]:
+        """定位检测（find_block/find_tray 消费）：输出绝对坐标米（VM 时代口径）。
+
+        托盘区返回该色托盘自身行；已放置的同色块是另一候选，单候选 mock 不
+        模拟双候选（双候选消歧场景由测试显式构造，如 TwoRedVm）。
+        """
         if self.region == "block":
-            return DetectResult(command=to_en(color), objects=[VisionObject(x=40.2, y=-15.3)])
-        color_en = to_en(color)
+            self._last_block_color = color_en
+            return [VisionObject(x=capture_pose.x + 0.0402, y=capture_pose.y - 0.0153)]
         if self.tray_covered and (self._covered_color is None or color_en == self._covered_color):
-            return DetectResult(command=color_en, objects=[], not_found=True)
+            return []
         self._last_tray_color = color_en  # release 据此确定遮挡的是哪色托盘
-        # 不同颜色托盘返回不同坐标（避免与已放置位置混淆）
-        idx = list(ZH_TO_EN).index(to_zh(color)) if to_zh(color) in ZH_TO_EN else 0
-        return DetectResult(
-            command=color_en,
-            objects=[VisionObject(x=10.5 + idx * 20.0, y=30.2)],
+        return [self._tray_object(capture_pose, _TRAY_INDEX.get(color_en, 0))]
+
+    def measure(self, color_en: str, capture_pose: RobotPose) -> list[VisionObject]:
+        """落槽测量检测（measure_placement 消费）：已放置的块色
+        出现在目标槽位行（复检最近点 = 预期槽位）。"""
+        if self.region == "block":
+            return [VisionObject(x=capture_pose.x + 0.0402, y=capture_pose.y - 0.0153)]
+        if self.tray_covered and (self._covered_color is None or color_en == self._covered_color):
+            return []
+        if color_en in self._placed:
+            return [self._tray_object(capture_pose, self._placed[color_en])]
+        return [self._tray_object(capture_pose, _TRAY_INDEX.get(color_en, 0))]
+
+    def _tray_object(self, capture_pose: RobotPose, idx: int) -> VisionObject:
+        # 不同行托盘返回不同坐标（避免与已放置位置混淆）
+        return VisionObject(x=capture_pose.x + 0.0105 + idx * self.TRAY_SPACING_M, y=capture_pose.y + 0.0302)
+
+    def record_release(self) -> None:
+        """release 固连模拟：最近测量的块色落到最近查到的托盘色行，托盘色被遮挡。"""
+        self.tray_covered = True
+        self._covered_color = self._last_tray_color
+        if self._last_tray_color is not None and self._last_block_color is not None:
+            self._placed[self._last_block_color] = _TRAY_INDEX.get(self._last_tray_color, 0)
+
+
+class FakeAssemblyBackend(OpenCVDetectBackend):
+    """OpenCV 检测后端替身：消费 MockVm 区域状态机输出绝对坐标候选（#1333 注入缝）。"""
+
+    def __init__(self, vm: MockVm, base_dir):
+        # 真父类构造：空模型 store + 隔离颜色档案目录（profile_for/建档颜色门走真实实现）
+        super().__init__(
+            CameraModelStore(Path(base_dir) / "camera_model.json"),
+            # 档案目录与测试自建 store（tmp/colors）分开，避免磁盘档案串台
+            color_profiles=ColorProfileStore(base_dir=Path(base_dir) / "colors_seeded"),
         )
+        self.vm = vm
+
+    def slot_floor_touch_z(self):
+        # 测试边界：槽底平面存档恒在（真机由平面标定链存档；本替身无相机模型）
+        return 0.06
+
+    async def detect_with_evidence(self, color, waypoint, capture_pose, *, plane=None):
+        color_en = to_en(color)
+        objects = self.vm.find(color_en, capture_pose)
+        return self._batch(color_en, objects, capture_pose, plane)
+
+    async def detect_colors(self, colors, waypoint, capture_pose, *, plane=None):
+        return {
+            color: self._batch(to_en(color), self.vm.measure(to_en(color), capture_pose), capture_pose, plane)
+            for color in colors
+        }
+
+    def _batch(self, color_en, objects, capture_pose, plane):
+        # detections 与 objects 一一对齐（issue #673 生产接缝）
+        detections = [
+            ColorCandidate(
+                color=color_en, center_px=(0.0, 0.0), corners_px=(), area_px=1.0, angle_deg=obj.angle, quality=None
+            )
+            for obj in objects
+        ]
+        return OpenCVDetectionBatch(
+            objects=objects,
+            detections=detections,
+            image_path=self.vm._image_path,
+            plane=plane,
+            capture_pose=capture_pose,
+        )
+
+
+class FlowMultiview(FakeMultiview):
+    """把多目测量的块色同步给 VM 状态机（release 固连模拟的块色来源）。"""
+
+    def __init__(self, vm: MockVm):
+        super().__init__()
+        self.vm = vm
+
+    async def measure_block(self, color, **kwargs):
+        self.vm.note_block_color(to_en(color))
+        return await super().measure_block(color, **kwargs)
 
 
 # ─── Mock 机械臂客户端（供 RobotService） ───
@@ -161,8 +264,7 @@ class MockRobotClient:
 
     async def release(self):
         if self._vm is not None:
-            self._vm.tray_covered = True  # 放下方块后托盘被遮挡
-            self._vm._covered_color = self._vm._last_tray_color  # 遮挡按色持续（见 MockVm）
+            self._vm.record_release()  # 放下方块后托盘被遮挡 + 块固连到槽位行
         return await self._rec("RELEASE")
 
     async def light_on(self):
@@ -178,15 +280,14 @@ class MockRobotClient:
 # ─── 上下文工厂 ───
 
 
-def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0, multiview=None):
+def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0, multiview=None, vm=None):
     image = tmp_path / "card.jpeg"
     image.write_bytes(b"\xff\xd8\xff")  # 伪 jpeg
 
     config = AppConfig(_env_file=None)
-    config.capture_positions = 1  # 测试走单点路径
     config.speech_assets_dir = str(tmp_path)
 
-    vm = MockVm()
+    vm = vm or MockVm()
     vm._image_path = str(image)
     robot_client = MockRobotClient(vm=vm, move_delay=move_delay)
     workspace = AssemblyWorkspace(FakeCompensation())
@@ -200,7 +301,11 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0, m
     # 未示教守卫（issue #1027）：HOME 模板已归零占位，复位/收尾 go_home 前须示教
     waypoints.set(HOME, RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0), note="原点")
 
-    backend = VmDetectAdapter(vm, config)
+    backend = FakeAssemblyBackend(vm, tmp_path)
+    # 预置九色档案（生产语义：目标观察位档案齐备，position_prior_colors 颜色门全放行）
+    sample = ColorSample(ranges=[{"H": (0, 10), "S": (80, 255), "V": (80, 255)}], area=1000)
+    for color in ZH_TO_EN.values():
+        backend.color_profiles.add_sample(TARGET_AREA_OBS, color, sample)
     robot_service = RobotService(robot_client, waypoints, config)
     speech = FakeSpeechClient()
     ctx = AgentContext(
@@ -216,8 +321,9 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0, m
         ai=MockAI(intent=intent, assembly_tasks=assembly_tasks),
         workspace=workspace,
         evidence=EvidenceStore(str(tmp_path / "evidence")),
-        stations=ObservationStationStore(str(tmp_path / "observation_stations.json")),
-        multiview=multiview if multiview is not None else FakeMultiview(),
+        # 观察点配置 v2（#1333 W3b）：默认文档（三主位）；任务二观察链路经它装配
+        sites=ObservationSiteStore(str(tmp_path / "observation_sites.json")),
+        multiview=multiview if multiview is not None else FlowMultiview(vm),
         gui=None,
         logger=None,
     )
@@ -259,33 +365,8 @@ class TestSceneTask:
 # ─── 任务二 ───
 
 
-@pytest.mark.asyncio
-async def test_shared_step_executor_returns_the_exact_visual_selections(tmp_path):
-    """共享单步业务服务正式任务，并携带原始视觉选择结果。"""
-    ctx, _, robot = make_ctx(tmp_path)
-    executor = AssemblyStepExecutor(
-        robot=ctx.robot,
-        vision=ctx.vision,
-        workspace=ctx.workspace,
-        log=ctx.log,
-        cancel=ctx.cancel,
-        multiview=FakeMultiview(),
-        stations=ctx.stations,
-    )
-
-    result = await executor.execute(
-        AssemblyTask(seq=1, block_color="红", target_color="黄"),
-        motion=await ctx.motion.start_task2(),
-    )
-
-    assert result.failure is None
-    assert result.block_selection.top_contact_z_m is not None
-    assert result.tray_selection.selected is not None
-    assert result.block_selection.color == "红"
-    assert result.tray_selection.selected.color == "黄"
-    assert robot.commands.count("GRIP") == 1
-    assert robot.commands.count("RELEASE") == 1
-    assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == {"黄"}
+# 六步全流程配对（test_full_six_block_assembly 复检帧脚本按此出帧）
+_SIX_STEPS = (("红", "黄"), ("绿", "红"), ("蓝", "绿"), ("紫", "蓝"), ("橙", "紫"), ("黄", "橙"))
 
 
 class TestAssemblyTask:
@@ -297,7 +378,8 @@ class TestAssemblyTask:
             AssemblyTask(seq=2, block_color="绿", target_color="黄"),  # 黄托盘已被第一条占用
         ]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
-        runner = AssemblyTaskRunner(ctx, ctx.cancel)
+        explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]})
+        runner = AssemblyTaskRunner(ctx, ctx.cancel, explorer=explorer)
         assert await runner.start() is True
         # 只有第一条执行了抓放
         assert robot.commands.count("GRIP") == 1
@@ -309,23 +391,21 @@ class TestAssemblyTask:
         """托盘定位成功而源区找不到方块 → 播报缺失并跳过（issue #188 换序后先拍托盘）。"""
 
         class NoBlockVm(MockVm):
-            async def detect_objects(self, color):
+            def find(self, color_en, capture_pose):
                 if self.region == "block":
-                    return DetectResult(command=to_en(color), objects=[], not_found=True)
-                return await super().detect_objects(color)
+                    return []
+                return super().find(color_en, capture_pose)
 
         tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
-        # 块测量走多目（issue #1332）：VM 空检出的旧语义由多目失败态表达
+        # 块测量走多目（issue #1332）：源区空检出的旧语义由多目失败态表达
         ctx, vm, robot = make_ctx(
-            tmp_path, intent="task2", assembly_tasks=tasks, multiview=FakeMultiview(status="unresolved")
+            tmp_path,
+            intent="task2",
+            assembly_tasks=tasks,
+            multiview=FakeMultiview(status="unresolved"),
+            vm=NoBlockVm(),
         )
-        no_block_vm = NoBlockVm()
-        no_block_vm._image_path = vm._image_path
-        ctx.vision = VisionService(
-            no_block_vm, VmDetectAdapter(no_block_vm, ctx.config), frame_source=VmFrameSource(no_block_vm)
-        )
-        robot._vm = no_block_vm  # 区域翻转同步到新 VM（替身私有属性，非生产 `._`，#685 豁免登记）
-        runner = AssemblyTaskRunner(ctx, ctx.cancel)
+        runner = AssemblyTaskRunner(ctx, ctx.cancel, explorer=FakeExplorer())
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
         await ctx.announcer.wait_idle()
@@ -337,22 +417,20 @@ class TestAssemblyTask:
         """目标区找不到托盘 → 播报托盘识别失败并跳过（换序后先于方块缺失判断，issue #188）。"""
 
         class NoTrayVm(MockVm):
-            async def detect_objects(self, color):
+            def find(self, color_en, capture_pose):
                 if self.region == "tray":
-                    return DetectResult(command=to_en(color), objects=[], not_found=True)
-                return await super().detect_objects(color)
+                    return []
+                return super().find(color_en, capture_pose)
 
         tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
-        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
-        no_tray_vm = NoTrayVm()
-        no_tray_vm._image_path = vm._image_path
-        ctx.vision = VisionService(
-            no_tray_vm, VmDetectAdapter(no_tray_vm, ctx.config), frame_source=VmFrameSource(no_tray_vm)
-        )
-        robot._vm = no_tray_vm  # 替身私有属性，非生产 `._`，#685 豁免登记
-        runner = AssemblyTaskRunner(ctx, ctx.cancel)
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=NoTrayVm())
+        # tray_locate 帧无目标色槽观测（空帧）→ TRAY_NOT_FOUND
+        explorer = FakeExplorer(frames={"tray_locate": [make_snapshot()]})
+        runner = AssemblyTaskRunner(ctx, ctx.cancel, explorer=explorer)
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
+        # 不去源区：复检帧未采（tray_locate 后链路短路）
+        assert all(stage != "placement_check" for stage, _site, _session in explorer.capture_calls)
         await ctx.announcer.wait_idle()
         assert any("托盘识别失败" in s for s in ctx.speech.spoken)
 
@@ -370,18 +448,7 @@ class TestAssemblyTask:
         class SixBlockVm(MockVm):
             """托盘间距加大到 50mm（默认 20mm 恰好等于消歧阈值边界，浮点误差会误排除）。"""
 
-            async def detect_objects(self, color):
-                if self.region == "block":
-                    return DetectResult(command=to_en(color), objects=[VisionObject(x=40.2, y=-15.3)])
-                color_en = to_en(color)
-                if self.tray_covered and (self._covered_color is None or color_en == self._covered_color):
-                    return DetectResult(command=color_en, objects=[], not_found=True)
-                self._last_tray_color = color_en
-                idx = list(ZH_TO_EN).index(to_zh(color)) if to_zh(color) in ZH_TO_EN else 0
-                return DetectResult(
-                    command=color_en,
-                    objects=[VisionObject(x=10.5 + idx * 50.0, y=30.2)],
-                )
+            TRAY_SPACING_M = 0.050
 
         tasks = [
             AssemblyTask(seq=1, block_color="红", target_color="黄"),
@@ -391,21 +458,18 @@ class TestAssemblyTask:
             AssemblyTask(seq=5, block_color="橙", target_color="紫"),
             AssemblyTask(seq=6, block_color="黄", target_color="橙"),
         ]
-        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
-        # 替换为宽间距 VM，避免消歧阈值边界问题
-        six_vm = SixBlockVm()
-        six_vm._image_path = vm._image_path
-        ctx.vision = VisionService(six_vm, VmDetectAdapter(six_vm, ctx.config), frame_source=VmFrameSource(six_vm))
-        robot._vm = six_vm  # release() 时同步 tray_covered 状态（替身私有属性，非生产 `._`，#685 豁免登记）
-
-        runner = AssemblyTaskRunner(ctx, ctx.cancel)
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=SixBlockVm())
+        # 六步复检帧：每步块色候选落在目标槽（bootstrap 基线 = FakeExplorer 确认快照）
+        explorer = FakeExplorer(frames={"placement_check": [recheck_frame(b, t) for b, t in _SIX_STEPS]})
+        runner = AssemblyTaskRunner(ctx, ctx.cancel, explorer=explorer)
         assert await runner.start() is True
 
         # 6 轮抓放
         assert robot.commands.count("GRIP") == 6
         assert robot.commands.count("RELEASE") == 6
 
-        # 已放置状态：6 条记录，方块色→托盘色
+        # 已放置状态：6 条记录，方块色→托盘色（基线由 bootstrap 快照建立，
+        # 实例色由单步 register_instance_color 登记——无需测试侧补装配）
         assert ctx.workspace.placement_of("红") == "黄"
         assert ctx.workspace.placement_of("绿") == "红"
         assert ctx.workspace.placement_of("蓝") == "绿"
@@ -446,46 +510,32 @@ class TestDisambiguation:
     @pytest.mark.asyncio
     async def test_excludes_placed_position(self, tmp_path):
         """已放置位置附近的同色物体被排除（基坐标系比较）。"""
-        ctx, vm, robot = make_ctx(tmp_path)
+
+        class TwoRedVm(MockVm):
+            def find(self, color_en, capture_pose):
+                return [
+                    VisionObject(x=capture_pose.x + 0.050, y=capture_pose.y + 0.050),  # 真红托盘（远处 → 绝对 0.35m）
+                    VisionObject(
+                        x=capture_pose.x + 0.0106, y=capture_pose.y + 0.0301
+                    ),  # 已放置红块（→ 0.3106m，近 placed）
+                ]
+
+        ctx, vm, robot = make_ctx(tmp_path, vm=TwoRedVm())
         pose = RobotPose(x=0.3, y=-0.2, z=0.15)
 
         placed_tray = TrayObject(x=0.31, y=-0.17, color="yellow", capture_pose=pose)
-        block = BlockObject(x=0.34, y=-0.185, color="red", capture_pose=pose)
-        ctx.workspace.record_placement(
-            block.color, placed_tray.color, ctx.vision.base_position(placed_tray), confirmed=True
-        )
+        # 已放置排除集（issue #1333 固连派生）：基线槽坐标 = 放置时观测位置
+        slot_key = constellation_key("tray", placed_tray.color)
+        ctx.workspace.record_tray_baseline(tray_baseline_snapshot({slot_key: ctx.vision.base_position(placed_tray)}))
+        ctx.workspace.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
+        ctx.workspace.record_block_on_slot(instance_id="B_RED_1", slot_id=slot_key, reason="placement_action")
 
-        class TwoRedVm(MockVm):
-            async def detect_objects(self, color):
-                return DetectResult(
-                    command="RED",
-                    objects=[
-                        VisionObject(x=50.0, y=50.0),  # 真红托盘（远处，相机系 mm → 绝对 0.35m）
-                        VisionObject(x=10.6, y=30.1),  # 已放置的红方块（→ 绝对 0.3106m，靠近 placed）
-                    ],
-                )
-
-        two_red_vm = TwoRedVm()
-        ctx.vision = VisionService(
-            two_red_vm, VmDetectAdapter(two_red_vm, ctx.config), frame_source=VmFrameSource(two_red_vm)
-        )
         result = await ctx.vision.find_tray_detailed(
             "红", pose, waypoint=WAYPOINT_TARGET_OBS, exclude_near=list(ctx.workspace.placed_exclusions())
         )
         found = result.selected
         assert found is not None
         assert found.x == pytest.approx(0.35)  # 选中的是远处的真托盘（绝对坐标米）
-
-    @pytest.mark.asyncio
-    async def test_confirm_placed(self, tmp_path):
-        """放置后复测：托盘被遮挡（检测不到）= 成功。"""
-        ctx, vm, robot = make_ctx(tmp_path)
-        pose = RobotPose(x=0.3, y=-0.2, z=0.15)
-        vm.region = "tray"
-        vm.tray_covered = True
-        assert await ctx.vision.confirm_placed("黄", pose, waypoint=WAYPOINT_TARGET_OBS) is True
-        vm.tray_covered = False
-        assert await ctx.vision.confirm_placed("黄", pose, waypoint=WAYPOINT_TARGET_OBS) is False
 
 
 # ─── Orchestrator ───
@@ -602,7 +652,7 @@ class TestOrchestrator:
         orch.state = AgentState.ALL_DONE
         orch.mark_task_done("task1")
         orch.mark_task_done("task2")
-        ctx.workspace.record_placement("red", "yellow", (0.0, 0.0), confirmed=True)
+        ctx.workspace.record_block_on_slot(instance_id="MV-fake-RED0001", slot_id="T_YELLOW", reason="placement_action")
 
         async with drive_orchestrator(orch):
             await ctx.speech.emit_wakeup()
@@ -651,7 +701,7 @@ class TestOrchestrator:
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         orch.mark_task_done("task1")
-        ctx.workspace.record_placement("红", "黄", (0.0, 0.0), confirmed=True)
+        ctx.workspace.record_block_on_slot(instance_id="MV-fake-RED0001", slot_id="T_YELLOW", reason="placement_action")
         async with drive_orchestrator(orch):
             await ctx.speech.emit_wakeup()
             await ctx.speech.emit_asr("开始装配")

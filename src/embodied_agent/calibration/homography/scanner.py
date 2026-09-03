@@ -31,6 +31,7 @@ from embodied_agent.calibration.homography.reachability import tier_step_m
 if TYPE_CHECKING:
     from embodied_agent.calibration.homography.sweep import CameraCalibrationSession
     from embodied_agent.config import AppConfig
+    from embodied_agent.vision.models import ColorCandidate
     from embodied_agent.vision.opencv.detection_service import DetectionService
     from robot_protocol.pose import RobotPose
 
@@ -160,16 +161,14 @@ class SweepPointScanner:
     async def _capture_frame(self, session: CameraCalibrationSession):
         """拍一帧并检测标定色块 → (detections, (图宽, 图高), 文件名, 档案状态)。
 
-        OpenCV 模式：仅档案策略（无档案回退默认）；VM 模式：保持纯默认阈值。
-        零检测的失败语义由调用方决定（扫点 = 记 skipped；档首实测 = 显式报错）。
+        检测策略 = 仅档案（无档案回退默认阈值）。零检测的失败语义由调用方决定
+        （扫点 = 记 skipped；档首实测 = 显式报错）。
         """
         image_path = await capture_for_session(self._get_context, HomographySessionError)
         image = await asyncio.to_thread(cv2.imread, image_path)
         if image is None:
             raise HomographySessionError(f"无法读取图像: {image_path}")
-        detections, profile_status = await detect_frame(
-            self._detection, image, session.color, session.waypoint, vision_backend=self._config.vision_backend
-        )
+        detections, profile_status = await detect_frame(self._detection, image, session.color, session.waypoint)
         height, width = image.shape[:2]
         return detections, (int(width), int(height)), Path(image_path).name, profile_status
 
@@ -224,7 +223,7 @@ class SweepPointScanner:
 
     async def _measure_tier_jacobian(
         self, session: CameraCalibrationSession, tier_index: int, base: RobotPose
-    ) -> tuple[tuple[tuple[float, float], tuple[float, float]], dict, tuple[int, int], float]:
+    ) -> tuple[tuple[tuple[float, float], tuple[float, float]], ColorCandidate, tuple[int, int], float]:
         """档首全量实测（issue #773）：在当档高度、归中观察位 xy 上做 X/Y 各一次已知
         偏移（复用粗定位偏移量 ROUGH_OFFSET_M——同一「光心附近小偏移实测尺度」语义），
         实测当档完整像素雅可比；首次抬升前在 sweep_base 处补测基准高度像素尺度
@@ -239,7 +238,7 @@ class SweepPointScanner:
             det_b1, _ = await self._capture_detect_block(session, tier_index, "基准高度偏移帧")
             pose_b1 = await robot.get_pose()
             session.measured_base_px_per_m = math.hypot(
-                det_b1["center_u"] - det_b0["center_u"], det_b1["center_v"] - det_b0["center_v"]
+                det_b1.center_px[0] - det_b0.center_px[0], det_b1.center_px[1] - det_b0.center_px[1]
             ) / (pose_b1.x - pose_b0.x)
         tier_z = base.z + session.raises_m[tier_index]
         center = replace(base, z=tier_z)
@@ -247,13 +246,13 @@ class SweepPointScanner:
         # （solve_pixel_jacobian，同一功能单点实现）
         await self._motion.move_sweep(center)
         det0, image_size = await self._capture_detect_block(session, tier_index, "基准帧")
-        samples = [{"pixel": (det0["center_u"], det0["center_v"]), "pose": await robot.get_pose()}]
+        samples = [{"pixel": tuple(det0.center_px), "pose": await robot.get_pose()}]
         await self._motion.move_sweep(replace(center, x=center.x + ROUGH_OFFSET_M))
         det_x, _ = await self._capture_detect_block(session, tier_index, "X 偏移帧")
-        samples.append({"pixel": (det_x["center_u"], det_x["center_v"]), "pose": await robot.get_pose()})
+        samples.append({"pixel": tuple(det_x.center_px), "pose": await robot.get_pose()})
         await self._motion.move_sweep(replace(center, y=center.y + ROUGH_OFFSET_M))
         det_y, _ = await self._capture_detect_block(session, tier_index, "Y 偏移帧")
-        samples.append({"pixel": (det_y["center_u"], det_y["center_v"]), "pose": await robot.get_pose()})
+        samples.append({"pixel": tuple(det_y.center_px), "pose": await robot.get_pose()})
         try:
             jacobian_tier = solve_pixel_jacobian(samples)
         except ValueError as exc:
@@ -298,10 +297,10 @@ class SweepPointScanner:
                     width, height = image_size
                     margin = FRAME_MARGIN_RATIO * width
                     if (
-                        margin <= det["center_u"] - extent_u
-                        and det["center_u"] + extent_u <= width - margin
-                        and margin <= det["center_v"] - extent_v
-                        and det["center_v"] + extent_v <= height - margin
+                        margin <= det.center_px[0] - extent_u
+                        and det.center_px[0] + extent_u <= width - margin
+                        and margin <= det.center_px[1] - extent_v
+                        and det.center_px[1] + extent_v <= height - margin
                     ):
                         continue
                 out_corner = (dx, dy)

@@ -70,7 +70,6 @@ def calibration_app(tmp_path):
     from embodied_agent.vision.opencv.detection_service import DetectionService
 
     cfg = AppConfig(_env_file=None)
-    cfg.vision_backend = "opencv"  # 颜色档案仅 OpenCV 模式参与采集（VM 模式保持纯默认阈值）
 
     # 创建带红色块的测试图像（sweep 端点需要真实检测）
     img_dir = tmp_path / "images"
@@ -133,7 +132,7 @@ def calibration_app(tmp_path):
     gui._latest_image = latest_image
     gui._render_block = True  # 测试经此切空白图（sweep 掉检场景；locate 需块可见）
     gui._test_store = store  # 测试经此预置颜色档案样本
-    gui._test_cfg = cfg  # 测试经此切换 vision_backend
+    gui._test_cfg = cfg
 
     async def fake_move_to(pose, speed_gear=None):
         robot_state["pose"] = pose
@@ -340,23 +339,6 @@ class TestHomographyCalibrationAPI:
         assert data["status"] == "skipped"
         assert "无颜色档案，使用默认阈值" in data["fail_reason"]
 
-    def test_sweep_vm_mode_ignores_profile(self, calibration_app):
-        """VM 模式：即使磁盘存在匹配档案也不用（保持纯默认阈值，与旧版行为一致）。"""
-        from embodied_agent.vision.opencv.color_profile import ColorSample
-
-        client, _, gui = calibration_app
-        gui._test_cfg.vision_backend = "vm"
-        gui._test_store.add_sample(
-            SOURCE_AREA_OBS,
-            EN_RED,
-            ColorSample(ranges=[{"H": (0, 10), "S": (150, 255), "V": (150, 255)}], area=3600),
-        )
-
-        _start_to_sweep(client)
-        resp = client.post("/api/calibration/homography/step/sweep/confirm")
-        assert resp.status_code == 200
-        assert resp.json()["color_profile"] == "default"
-
 
 class TestAnchorValidation:
     """issue #190 anchor 校验链（#734 前置到 start）+ finish 质量门（#161/#181 诊断定案）。
@@ -441,7 +423,6 @@ def session_app(tmp_path):
     from embodied_agent.robot.motion_hub import MotionControlHub
 
     cfg = AppConfig(_env_file=None)
-    cfg.vision_backend = "opencv"
     cfg.camera_focal_px = FOCAL
     cfg.camera_tier_raises_m = "0.0,0.05,0.10"
     img_dir = tmp_path / "images"
@@ -680,7 +661,6 @@ def plane_app(tmp_path):
     from embodied_agent.robot.motion_hub import MotionControlHub
 
     cfg = AppConfig(_env_file=None)
-    cfg.vision_backend = "opencv"
     img_dir = tmp_path / "images"
     img_dir.mkdir()
     image_path = str(img_dir / "00_frame.jpeg")
