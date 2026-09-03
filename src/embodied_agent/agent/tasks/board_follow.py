@@ -67,10 +67,12 @@ class BoardPoseFollower:
     def _nearest_anchors(self, frame: ObservationSnapshot) -> dict[str, SlotObservation]:
         """无容差就近锚点构建:基线每槽取其解释色的最近世界候选。
 
-        占用槽(存在 CONFIRMED/ANOMALOUS 关系)经固连关系取方块标记色候选替代
-        ——块坐在槽里随板平动粘连,标记中心即槽位证据;方块标记只提供中心不带
-        托盘框角(v2 决议 §6),frame_angle_deg 恒 None。空池的槽不进锚点(被
-        完全遮挡等);锚点不足由 estimate_board_transform 判不可重建。
+        已确认(CONFIRMED)槽经固连关系取方块标记色候选替代——块坐在槽里随板
+        平动粘连,标记中心即槽位证据;方块标记只提供中心不带托盘框角(v2 决议
+        §6),frame_angle_deg 恒 None。anomalous 槽不作构型锚点,退回该槽颜色的
+        裸槽解释(4/7 决议 5——滑出/偏离方块位置不可信,不再经标记色污染板变换)。
+        空池的槽不进锚点(被完全遮挡等);锚点不足由 estimate_board_transform
+        判不可重建。
         """
         observed: dict[str, SlotObservation] = {}
         baseline = self._workspace.tray_constellation()
@@ -78,7 +80,7 @@ class BoardPoseFollower:
             relations = [
                 relation
                 for relation in self._workspace.relations_for_slot(slot_id)
-                if relation.state in (RelationState.CONFIRMED, RelationState.ANOMALOUS)
+                if relation.state is RelationState.CONFIRMED
             ]
             if relations:
                 marker_color = self._workspace.instance_color(relations[0].instance_id)

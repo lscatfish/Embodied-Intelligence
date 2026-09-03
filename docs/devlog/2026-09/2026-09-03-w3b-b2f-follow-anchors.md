@@ -37,3 +37,13 @@
   的消解说明）。
 - B2 留给 B3 的扫尾清单不受本批影响（observation_stations 退役、config v1 残留、
   AGENTS.md 全量同步等仍归 B3）。
+
+## 评审修正记录（#1333 双轴评审 P1-1）
+
+- **anomalous 锚点政策修正（4/7 决议 5 执行口径）**：本批初稿把 CONFIRMED/ANOMALOUS
+  关系一并当作构型锚点标记色来源，但 v2 决议原文是「已确认方块标记」——anomalous
+  语义 =「位置不可信」（`placed_exclusions` 明确把 anomalous 排除在排除集外），
+  纳入锚点即政策自相矛盾。修正：`board_follow._nearest_anchors` 与
+  `assessment.classify_scene_candidates` 标记路径的生效关系过滤收敛为**仅
+  CONFIRMED**——anomalous 槽不再作整板构型锚点、不再被标记解释优先占用，退回该槽
+  颜色的裸槽解释。补「anomalous 槽按裸槽解释」的板跟随锚点与归类断言用例。

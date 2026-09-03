@@ -238,6 +238,43 @@ class TestNearestAnchorConstruction:
         assert (observed["T_BLUE"].x_m, observed["T_BLUE"].y_m) == pytest.approx(_at("BLUE"))
         assert observed["T_RED"].frame_angle_deg == FRAME_ANGLE_DEG
 
+    @pytest.mark.asyncio
+    async def test_anomalous_slot_falls_back_to_bare_slot_anchor(self):
+        """anomalous 固连槽不作构型锚点（4/7 决议 5）：滑出/偏离方块位置不可信——
+        绿槽即使有 anomalous 关系也退回槽色裸槽解释（取绿候选中心并透传框角），
+        不吃已登记青块的标记色（否则污染板刚体变换）。"""
+        workspace = _RecordingWorkspace()
+        workspace.record_tray_baseline(tray_baseline_snapshot(slot_priors()))
+        workspace.register_instance_color("B_CYAN_1", "青")
+        workspace.record_block_on_slot(instance_id="B_CYAN_1", slot_id="T_GREEN", reason="placement_action")
+        workspace.mark_relation_anomalous(instance_id="B_CYAN_1", reason="偏离")
+        follower = BoardPoseFollower(workspace)
+        offset = (0.03, 0.0)
+
+        def _at(color: str) -> tuple[float, float]:
+            x, y = TRAY_COLOR_PRIORS[color]
+            return (x + offset[0], y + offset[1])
+
+        # 绿槽直接观测 + 已标记偏离的青块滑出到槽外远处（标记色候选若被当作锚点
+        # 会把 5 槽全部拉偏；新口径下它只是普通候选，不进任何槽锚点）
+        slots = [slot_obs(color, _at(color)) for color in TRAY_COLOR_PRIORS if color != "GREEN"]
+        slots.append(slot_obs("GREEN", _at("GREEN")))
+        slots.append(slot_obs("CYAN", (_at("GREEN")[0] + 0.05, _at("GREEN")[1] + 0.02), frame_angle_deg=None))
+        frame = make_snapshot(tray_slots=slots)
+
+        await follower.resolve_from_observation(
+            "黄",
+            trigger=BoardFollowTrigger.AMBIGUITY,
+            frame=frame,
+            candidates=[],
+        )
+
+        observed = workspace.observed
+        assert set(observed) == set(slot_priors())  # 六槽齐全
+        # T_GREEN 锚点 = 槽色候选（绿），带框角透传——不吃青块标记
+        assert observed["T_GREEN"].frame_angle_deg == FRAME_ANGLE_DEG
+        assert (observed["T_GREEN"].x_m, observed["T_GREEN"].y_m) == pytest.approx(_at("GREEN"))
+
 
 # ─── 触发与跟随（executor 集成，板未动/小扰动场景） ───
 

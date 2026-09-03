@@ -13,10 +13,11 @@
    基线未建 → unresolved；
 2. 基线槽经当前变换生成六槽预测位置（``BoardTransform.apply_point``）；
 3. 同色候选中心落在该色槽预测容差内 → 解释为该槽直接观测；
-4. 生效 block_on_slot 关系优先解释已占用槽：容差内方块色候选解释为方块标记
-   （进 blocks，``region_roles`` 含 ``tray_area``，evidence 注明 block_marker），
-   不再当裸槽；槽无任何候选 → 由构型拟合传播补全（source=propagated，
-   visible=False）；
+4. 已确认（CONFIRMED）block_on_slot 关系优先解释已占用槽：容差内方块色候选
+   解释为方块标记（进 blocks，``region_roles`` 含 ``tray_area``，evidence 注明
+   block_marker），不再当裸槽；anomalous 槽不按标记解释，该槽同色裸槽候选照常
+   直接解释（4/7 决议 5——滑出/偏离方块位置不可信）；槽无任何候选 → 由构型
+   拟合传播补全（source=propagated，visible=False）；
 5. 同色多候选不去重：槽 / 独立方块 / 方块标记各自按位置解释；
 6. 不落在任何槽预测容差内的候选 → 独立方块（实例关联三级：固连关系反查 →
    快照既有一致者 → 稳定帧内 ID，未关联在 evidence 注明）；
@@ -178,12 +179,11 @@ def classify_scene_candidates(
             if index not in ambiguous and hit_slot.get(index) == slot_id
         ]
         relations = [
-            relation
-            for relation in workspace.relations_for_slot(slot_id)
-            if relation.state in (RelationState.CONFIRMED, RelationState.ANOMALOUS)
+            relation for relation in workspace.relations_for_slot(slot_id) if relation.state is RelationState.CONFIRMED
         ]
 
-        # §7 步骤 4：生效 block_on_slot 关系优先解释已占用槽——方块标记先于裸槽解释
+        # §7 步骤 4：已确认 block_on_slot 关系优先解释已占用槽——方块标记先于裸槽解释
+        # （anomalous 槽不按标记解释：滑出/偏离位置不可信，该槽同色裸槽候选照常直接解释）
         marker_entries: list[tuple[int, TraySlotObservation]] = []
         if relations:
             relation = relations[0]  # 同槽多条生效关系取首条（数据异常场景，不在此裁决）

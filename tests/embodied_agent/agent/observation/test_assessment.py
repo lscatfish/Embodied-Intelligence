@@ -163,6 +163,33 @@ class TestClassifyScene:
         assert "tray_area" in marker.region_roles
         assert any("block_marker" in evidence for evidence in marker.evidence_ids)
 
+    def test_anomalous_slot_interpreted_as_bare_slot(self):
+        """anomalous 固连槽不按标记解释（4/7 决议 5）：滑出/偏离位置不可信——
+        该槽同色裸槽候选照常直接解释（source=direct_color），滑出方块的标记色
+        候选不被标记路径占用、退回独立块。"""
+        workspace = make_workspace()
+        register_instances(workspace, {"INST_CYAN_1": "CYAN"})
+        occupy_slot(workspace, "INST_CYAN_1", "GREEN")
+        workspace.mark_relation_anomalous(instance_id="INST_CYAN_1", reason="偏离")
+        # 直接观测：红/橙/蓝/紫槽 + 绿槽（自身色候选照常）+ 滑出到远处的青块
+        slots_in = direct_slots_for(["RED", "ORANGE", "BLUE", "PURPLE"])
+        slots_in.append(slot_obs("GREEN", TRAY_COLOR_PRIORS["GREEN"]))
+        slots_in.append(slot_obs("CYAN", FAR_AWAY_XY))
+
+        result = _classify(workspace, slots_in)
+
+        assert result.status == "ok"
+        slot_map = {slot.slot_id: slot for slot in result.slots}
+        assert slot_map["T_GREEN"].source == "direct_color"  # 裸槽直接解释，不吃标记
+        assert slot_map["T_GREEN"].center_xy_m == TRAY_COLOR_PRIORS["GREEN"]
+        cyan_blocks = [block for block in result.blocks if block.color == "CYAN"]
+        assert len(cyan_blocks) == 1
+        assert cyan_blocks[0].center_xy_m == FAR_AWAY_XY
+        assert "block_area" in cyan_blocks[0].region_roles
+        # 滑出青块经固连关系反查关联实例（outside_slot 滑出证据进 evidence）
+        assert cyan_blocks[0].instance_id == "INST_CYAN_1"
+        assert any(evidence.startswith("outside_slot:") for evidence in cyan_blocks[0].evidence_ids)
+
     def test_registered_instance_color_and_slot_color_coexist(self):
         """已登记实例色 + 槽自身色候选并存：绿槽有红块 CONFIRMED 关系，容差内
         红候选按方块标记解释、绿候选按裸槽直接解释——两者不互吞（生产标记色
