@@ -43,7 +43,7 @@ from test_assembly_step_order import (  # noqa: E402
 # 六槽整板先验在 testkit_data 单点定义（中文色，2 行 × 3 列，槽距 85mm，框角 5°）；
 # 本文件消费英文缝键（workspace 内部口径），由 TRAY_PRIORS 经 constellation_key 派生
 # （#390/#678 唯一生产者），不新增第二张英文表
-from testkit_data import FRAME_ANGLE_DEG, TRAY_PRIORS  # noqa: E402
+from testkit_data import FRAME_ANGLE_DEG, TRAY_PRIORS, block_instance_snapshot, tray_baseline_snapshot  # noqa: E402
 
 _TRAY_PRIORS = {WorkspaceObject.tray(color).constellation_key: xy for color, xy in TRAY_PRIORS.items()}
 
@@ -138,10 +138,8 @@ def _make_ctx(*, tray, candidates=None, board=None, blocks=None, placed_ok=True,
     compensation = FakeCompensation(anchor=anchor)
     ctx.compensation = compensation
     ctx.workspace = AssemblyWorkspace(compensation, log=ctx.log)
-    for key, xy in _TRAY_PRIORS.items():
-        ctx.workspace.record_mapping(
-            WorkspaceObject.tray(to_zh(key.removeprefix("T_"))), xy, frame_angle_deg=FRAME_ANGLE_DEG
-        )
+    # 建图走托盘基线链路（issue #1333：基线即建图先验，同步写 _mapped/_mapped_frame_angles）
+    ctx.workspace.record_tray_baseline(tray_baseline_snapshot(_TRAY_PRIORS))
     ctx.follower = make_follower(robot, vision, ctx.workspace)
     return ctx, compensation
 
@@ -369,7 +367,8 @@ class TestPlacedBlockObservation:
             "红": [BlockObject(x=green_x + 0.03, y=green_y, z=0.10, angle=44.0, color="红", capture_pose=TARGET_POSE)]
         }
         ctx, compensation = _make_ctx(tray=tray, board=board, blocks=blocks)
-        ctx.workspace.record_placement("红", "绿", (green_x + 0.03, green_y), confirmed=True)
+        ctx.workspace.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
+        ctx.workspace.record_block_on_slot(instance_id="B_RED_1", slot_id="T_GREEN", reason="placement_action")
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
             AssemblyTask(seq=2, block_color="蓝", target_color="黄"), motion=make_motion(ctx)
@@ -385,7 +384,8 @@ class TestPlacedBlockObservation:
         tray = _tray("黄", 0.47 + 0.03, 0.40)
         green_x, green_y = _TRAY_PRIORS["T_GREEN"]
         ctx, compensation = _make_ctx(tray=tray, board=_board_at(dx=0.03))
-        ctx.workspace.record_placement("红", "绿", (green_x, green_y), confirmed=True)
+        ctx.workspace.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
+        ctx.workspace.record_block_on_slot(instance_id="B_RED_1", slot_id="T_GREEN", reason="placement_action")
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
             AssemblyTask(seq=2, block_color="蓝", target_color="黄"), motion=make_motion(ctx)

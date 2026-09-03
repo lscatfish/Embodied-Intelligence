@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 from speech_testkit import FakeSpeechClient  # noqa: E402
 from test_agent_flow import drive_orchestrator, make_ctx  # noqa: E402
+from testkit_data import block_instance_snapshot  # noqa: E402
 
 from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
 from embodied_agent.agent.state import AgentState  # noqa: E402
@@ -139,6 +140,8 @@ class TestMotionDoesNotWaitForSpeech:
                 run_task.cancel()
 
         assert robot.commands.count("GRIP") == 1
+        # 实例色登记（issue #1333 过渡窗口：生产由 explorer 发布，测试侧补装配）
+        ctx.workspace.publish_exploration(block_instance_snapshot({"MV-fake-RED0001": "RED"}))
         assert ctx.workspace.placement_of("红") == "黄"
 
 
