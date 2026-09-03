@@ -72,8 +72,8 @@ def create_calibration_router(gui: GuiServer, calibration) -> APIRouter:
                             "y": obj.y,
                             "angle": obj.angle,
                             "base": ctx.vision.base_position(obj),
-                            "pixel": {"x": detection["center_u"], "y": detection["center_v"]},
-                            "corners_px": detection["corners_px"],
+                            "pixel": {"x": detection.center_px[0], "y": detection.center_px[1]},
+                            "corners_px": detection.corners_px,
                             "world_mm": {"x": obj.x * 1000.0, "y": obj.y * 1000.0},
                             "world_angle": obj.angle,
                         }
