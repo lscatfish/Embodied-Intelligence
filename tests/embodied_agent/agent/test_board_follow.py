@@ -84,7 +84,7 @@ class BoardFakeVision(VmHeightSeam):
         self.multi_calls += 1
         return {color: self._board.get(color, []) for color in colors}
 
-    async def detect_blocks_multi(self, colors, pose, *, waypoint, purpose=None):
+    async def detect_blocks_multi(self, colors, pose, *, waypoint, plane=None, purpose=None):
         return {color: self._blocks.get(color, []) for color in colors}
 
     async def confirm_placed(self, color, pose, *, waypoint, **_kwargs):

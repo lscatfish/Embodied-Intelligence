@@ -118,14 +118,18 @@ class CenteringCompensationVision(FakeCompensationVision):
 
 
 class TestCenteredMeasurementIntegration:
-    """学习会话开双拍：三处测量（找槽/找块/复检）各双拍，残差口径不变（取精拍帧）。"""
+    """学习会话开双拍：找槽/复检两处测量各双拍，残差口径不变（取精拍帧）。
+
+    找块双拍已退役（issue #1332）：源区块定位+高度统一走多目测量（FakeMultiview），
+    不再经 CenteredMeasurement.find_block（该方法已删），多目 L1 覆盖。
+    """
 
     @pytest.mark.asyncio
     async def test_learn_session_double_shot_keeps_residual_definition(self, tmp_path, config):
-        """归中开启：每块 3 次归中微移；样本残差 = 精拍实测 − 指令目标（粗拍误差不泄漏）。"""
+        """归中开启：每块 2 次归中微移（找槽 + 复检，找块已走多目）；样本残差 =
+        精拍实测 − 指令目标（粗拍误差不泄漏）。"""
         motion = CenteringCompensationMotion()
-        # 台面/块高存档齐备（找块双拍平面口径 = 台面 + 块高）
-        vision = CenteringCompensationVision(table_touch_z=0.041, block_height=0.03)
+        vision = CenteringCompensationVision()
         robot = FakeCompensationRobot()
         centering_logs: list[tuple[str, str]] = []
         harness = _make_service(
@@ -147,13 +151,13 @@ class TestCenteredMeasurementIntegration:
         assert view["stage"] == CompensationStage.COMPLETE.value
         samples = [s for s in harness.service.session.samples if s.status == "ok"]
         assert len(samples) == 2
-        # 每块三处测量各双拍：找槽 + 找块 + 复检 = 3 次归中微移 × 2 块
-        assert motion.centering_moves == 6
+        # 每块两处测量各双拍：找槽 + 复检 = 2 次归中微移 × 2 块（找块已退役经多目）
+        assert motion.centering_moves == 4
         # 复检双拍证据：每块 measure 调用 2 次（粗拍带误差、精拍真值）
         assert vision.measure_calls == 4
         # 残差口径不变：dx = 精拍实测 − 指令目标（块 1 零经验 → dx = 物理偏置 2mm；
         # 若粗拍 +3mm 误差泄漏进残差，这里会是 5mm）
         first = samples[0]
         assert first.deviation.dx_mm == pytest.approx(BIAS[0] * 1000.0, abs=1e-6)
-        # 归中证据链日志：粗拍位置 → 归中移位量 → 精拍位置（每块三处 ≥6 条）
-        assert sum(1 for action, _message in centering_logs if action == "task_optical_centering") >= 6
+        # 归中证据链日志：粗拍位置 → 归中移位量 → 精拍位置（每块两处 ≥4 条）
+        assert sum(1 for action, _message in centering_logs if action == "task_optical_centering") >= 4

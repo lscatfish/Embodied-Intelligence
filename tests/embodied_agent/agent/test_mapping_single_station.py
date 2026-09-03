@@ -83,7 +83,7 @@ class TestSingleStationMappingOpenCV:
 
         assert robot.commands.count("MOVEJ") == 1
         assert backend.multi_calls == [(WAYPOINT_TARGET_OBS, tuple(ZH_TO_EN), PLANE_SLOT_FLOOR)]
-        assert ctx.workspace.mapped_count() == 6
+        assert ctx.workspace.mapped_count() == len(ZH_TO_EN)
 
     @pytest.mark.asyncio
     async def test_without_color_profiles_builds_nothing(self, tmp_path):

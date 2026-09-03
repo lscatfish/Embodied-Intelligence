@@ -224,6 +224,7 @@ class TestExternalOperationGuard:
             workspace=MagicMock(),
             evidence=MagicMock(),
             stations=ObservationStationStore(str(tmp_path / "observation_stations.json")),
+            multiview=MagicMock(),
         )
         return AgentOrchestrator(ctx)
 

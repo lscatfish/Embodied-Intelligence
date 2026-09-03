@@ -64,6 +64,32 @@ def centered_capture_pose(
     )
 
 
+def centered_capture_pose_from_observation(
+    model: GlobalCameraModel,
+    base_pose: RobotPose,
+    center_px: tuple[float, float],
+) -> RobotPose:
+    """由一帧像素观测计算归中观察位姿（issue #1332 多目 framing 原语）。
+
+    只为把目标移入光心区域：像素中心在参考锚平面（anchor_touch_z，相机模型
+    参考坐标锚——块高不定，锚只作近似 framing）上的落点即目标世界 XY，
+    归中位姿 = 让光轴对准该 XY。近似只用于 framing，不输出任何高度；
+    精确高度始终来自多目射线三角化。
+    """
+    world_x_mm, world_y_mm = model.transform(
+        center_px[0],
+        center_px[1],
+        capture_pose=base_pose,
+        plane_touch_z=model.anchor_touch_z,
+    )
+    return centered_capture_pose(
+        model,
+        base_pose,
+        (world_x_mm / 1000.0, world_y_mm / 1000.0),
+        model.anchor_touch_z,
+    )
+
+
 # 双拍前提缺失的原因文案：模型未发布（VM 后端/未标定）——三入口共用
 _MODEL_MISSING = "未发布全局相机模型（VM 后端或未标定）"
 
@@ -211,36 +237,10 @@ class CenteredMeasurement:
         self._config = config
         self._log_cb = log
 
-    # ─── 三处测量入口（方法名/参数形态镜像 VisionService，多一个 motion） ───
-
-    async def find_block(
-        self,
-        color: str,
-        *,
-        waypoint: str,
-        hint_xy: tuple[float, float] | None = None,
-        exclude_near: list[tuple[float, float]] | None = None,
-        motion=None,
-    ):
-        """源区找块（粗拍定位 → 归中 → 精拍取 xy/angle）；不可用/关闭时现状单拍。"""
-        top_touch = self._vision.block_top_touch_z()
-        if self._double_shot_ready(top_touch is not None):
-            return await self._find_centered(
-                "找块",
-                lambda pose: self._vision.find_block_detailed(
-                    color, pose, waypoint=waypoint, hint_xy=hint_xy, exclude_near=exclude_near
-                ),
-                waypoint=waypoint,
-                plane_touch_z_m=top_touch,
-                area="source",
-                motion=motion,
-            )
-        if self._switch_on():
-            self._log_unavailable("找块", "台面存档或块高缺失")
-        pose = await self._robot.get_pose()
-        return await self._vision.find_block_detailed(
-            color, pose, waypoint=waypoint, hint_xy=hint_xy, exclude_near=exclude_near
-        )
+    # ─── 测量入口（方法名/参数形态镜像 VisionService，多一个 motion） ───
+    # 块侧测量已退役（issue #1332）：找块 + 高度统一走多目服务
+    # （vision/multiview.py 的 MultiViewHeightMeasurement），本层只保留
+    # 槽侧双拍（找槽/落槽复检）。
 
     async def find_tray(
         self,
@@ -459,4 +459,5 @@ __all__ = [
     "OpticalCentering",
     "OpticalCenteringError",
     "centered_capture_pose",
+    "centered_capture_pose_from_observation",
 ]

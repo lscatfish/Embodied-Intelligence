@@ -105,11 +105,9 @@ def test_plane_calibration_frontend_contract():
     assert "`/calibration/plane/step/${stepId}/confirm`" in api
     assert "`/calibration/plane/step/${stepId}/skip`" in api
 
-    # 视图：两步全经通用端点驱动——子动作载荷（touch/capture/grid_sweep）+ 缺省阶段确认，
+    # 视图：两步全经通用端点驱动——子动作载荷（touch，issue #1332 直触基准）+ 缺省阶段确认，
     # 序列视图驱动步骤条与卡片
     assert "api.planeStepConfirm(this.planeCurrent, { action: 'touch' })" in view
-    assert "api.planeStepConfirm(this.planeCurrent, { action: 'capture' })" in view
-    assert "api.planeStepConfirm(this.planeCurrent, { action: 'grid_sweep' })" in view
     assert "api.planeStepConfirm(this.planeCurrent)" in view
     assert '<CalibrationStepBar :sequence="planeSequence"' in view
     assert "onPlaneStepFinish" in view
@@ -122,10 +120,6 @@ def test_plane_calibration_frontend_contract():
     assert "planeJog:" not in api
     assert "planeJogSteps:" not in api
     assert "'/calibration/plane/jog'" not in api
-
-    # 平面网格扫取消协作（issue #649 评审 J4）：取消置标志后不再发下一点，对齐 homography 模式
-    assert "this.planeCancelRequested = true" in view
-    assert "while (this.planeActive && !this.planeGridDone && !this.planeCancelRequested)" in view
 
     # 旧端点封装已删（少兼容：本 PR 内前后端同切，#672 裁决 2）
     for removed in (

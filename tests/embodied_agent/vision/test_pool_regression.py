@@ -21,7 +21,7 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 
 # tests/embodied_agent/vision 同目录测试设施（prepend import 模式）
-from color_testkit import COLORS_EN, EN_BLUE, EN_GREEN, EN_ORANGE, EN_PURPLE, EN_RED, EN_YELLOW  # noqa: E402
+from color_testkit import EN_BLUE, EN_GREEN, EN_ORANGE, EN_PURPLE, EN_RED, EN_YELLOW  # noqa: E402
 from pool_cache import PoolResultCache  # noqa: E402
 
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
@@ -42,8 +42,6 @@ pytestmark = pytest.mark.skipif(
     not (_PHOTOS_DIR / "00_20260801114021094.jpg").exists() or not (_PROFILE_DIR / f"{TARGET_AREA_OBS}.json").exists(),
     reason="pack4 测试数据缺失",
 )
-
-_COLORS = list(COLORS_EN)
 
 # 预期区间：{照片文件名: {颜色: (最小, 最大)}}
 EXPECTED = {
@@ -192,6 +190,9 @@ EXPECTED = {
         EN_PURPLE: (1, 1),
     },
 }
+
+# 数据集真值只覆盖六色（青/粉/棕尚无真机照片，采集后随数据补齐）
+_COLORS = sorted({color for exp in EXPECTED.values() for color in exp})
 
 
 def _export_annotated(name: str, img, results: dict[str, list[dict]]) -> None:

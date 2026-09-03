@@ -28,6 +28,7 @@ from camera_model_testkit import publish_synthetic_model  # noqa: E402
 from step_testkit import (  # noqa: E402
     PLACEMENT_SOURCE_POSE,
     PLACEMENT_TARGET_POSE,
+    FakeMultiview,
     FakePlacementMotion,
     FakePlacementMotionManager,
     FakePlacementRobot,
@@ -55,6 +56,7 @@ from embodied_agent.config import AppConfig  # noqa: E402
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.robot.motion_hub import MotionControlHub  # noqa: E402
+from embodied_agent.vision.service import assemble_pick_target  # noqa: E402
 from robot_protocol.compensation_math import RigidCorrection  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 
@@ -64,6 +66,17 @@ def _camera_store(tmp_path) -> CameraModelStore:
     store = CameraModelStore(Path(tmp_path) / "camera_model.json")
     publish_synthetic_model(store)
     return store
+
+
+class _MultiviewPlacementVision(FakePlacementVision):
+    """多目逐实例高度（issue #1332）：build_pick_target 吃 BlockMeasurement，走生产单点。
+
+    step_testkit 的 FakePlacementVision.build_pick_target 仍是旧签名（台面存档 seam），
+    多目迁移后输入为逐实例测量，此处按新签名覆盖（公式不复制）。
+    """
+
+    def build_pick_target(self, measurement, *, press_m):
+        return assemble_pick_target(measurement, press_m=press_m)
 
 
 class Harness:
@@ -90,16 +103,19 @@ def _build(
     vision=None,
     store=None,
     motion_manager=None,
+    multiview=None,
     **vision_kwargs,
 ):
     img_dir = tmp_path / "images"
     img_dir.mkdir(exist_ok=True)
+    block_evidence = img_dir / "00_block.jpeg"
+    block_evidence.write_bytes(bytes([0xFF, 0xD8, 0xFF]) + b"block")
     cfg = AppConfig(_env_file=None)
     cfg.vision_backend = "opencv"
     cfg.release_settle_s = 0.0
     robot = robot or FakePlacementRobot(probe_ok=robot_probe_ok)
     motion = motion or FakePlacementMotion(robot)
-    vision = vision or FakePlacementVision(image_dir=img_dir, **vision_kwargs)
+    vision = vision or _MultiviewPlacementVision(image_dir=img_dir, **vision_kwargs)
     camera_store = _camera_store(tmp_path)
     gate = MotionControlHub()
     store = store or PlacementCorrectionStore(calibration_root=tmp_path / "calib")
@@ -112,6 +128,9 @@ def _build(
         motion=motion_manager or FakePlacementMotionManager(motion),
         is_task_busy=lambda: False,
         motion_hub=gate,
+        # 多目逐实例高度测量（issue #1332）：默认恒 valid 替身，块定位+高度唯一来源
+        # （bound_image_path 提供块证据图——教学样本落盘要求源区证据齐全）
+        multiview=FakeMultiview(bound_image_path=str(block_evidence)) if multiview is None else multiview,
     )
     return Harness(service, robot, motion, vision, camera_store, gate, store)
 
@@ -135,18 +154,21 @@ class TestStart:
 
     @pytest.mark.asyncio
     async def test_automatic_pick_presses_down_with_archives(self, tmp_path):
-        """教学轮 pick 在有台面存档+块高时经公共方法得到含下压目标（issue #637 唯一行为变化）。
+        """教学轮 pick 在多目高度下经公共方法得到含下压目标（issue #637 → #1332 逐实例化）。
 
-        无存档（VM 语义）路径原 z 不动由既有测试隐式覆盖；此处补有存档变体：
-        FakePlacementVision 注入台面触摸 + 块高，走生产 assemble_pick_target 单点
-        （z = 台面触摸 + 块高 − grip_press_m，默认 4mm），与生产/补偿学习同一全触摸链。
+        高度唯一来源为多目测量（FakeMultiview 注入 contact_z = 台面触摸 + 块高、
+        height_m = 块高，断言数值与旧「台面触摸 + 块高 − grip_press_m（默认 4mm）」一致），
+        与生产/补偿学习同一全触摸链（生产单点 assemble_pick_target）。
         """
-        vision = FakePlacementVision(
+        vision = _MultiviewPlacementVision(
             image_dir=tmp_path / "images",
             table_touch_z=0.041,
-            block_height=0.03,
         )
-        harness = _build(tmp_path, vision=vision)
+        harness = _build(
+            tmp_path,
+            vision=vision,
+            multiview=FakeMultiview(contact_z=0.041 + 0.03, height_m=0.03),
+        )
         await harness.service.start(block_color="红", tray_color="黄", scene_confirmed=True)
         assert len(harness.motion.picks) == 1
         assert harness.motion.picks[0].z == pytest.approx(0.041 + 0.03 - 0.004)
@@ -169,10 +191,12 @@ class TestStart:
 
     @pytest.mark.asyncio
     async def test_block_not_found_triggers_safe_cancel(self, tmp_path):
-        harness = _build(tmp_path, block_found=False)
+        # 块定位与高度统一走多目测量（issue #1332）：质量闸未过 = 旧「源区未检出物块」
+        # 语义，reason 为 height_unresolved
+        harness = _build(tmp_path, multiview=FakeMultiview(status="invalid"))
         with pytest.raises(PlacementCorrectionError) as exc:
             await harness.service.start(block_color="红", tray_color="黄", scene_confirmed=True)
-        assert exc.value.reason == "block_not_found"
+        assert exc.value.reason == "height_unresolved"
         # 未吸取（hold_uncertain 未置位前失败）→ 回 IDLE 并归还 gate
         assert harness.service.session_view()["stage"] == "idle"
         assert harness.gate.active is None
@@ -505,6 +529,7 @@ class TestCancelAndRecovery:
             motion=FakePlacementMotionManager(motion),
             is_task_busy=lambda: False,
             motion_hub=gate,
+            multiview=FakeMultiview(),
         )
         view = restarted.session_view()
         assert view["stage"] == "recovery_required"
@@ -703,7 +728,7 @@ class TestPlacementSequence:
         started = asyncio.Event()
         release = asyncio.Event()
 
-        class BlockingVision(FakePlacementVision):
+        class BlockingVision(_MultiviewPlacementVision):
             async def find_tray_detailed(self, color, pose, *, waypoint, layer=None, purpose=None):
                 started.set()
                 await release.wait()

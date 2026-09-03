@@ -23,6 +23,7 @@ from embodied_agent.agent.tasks.assembly.prior import (
     eligible_stations,
 )
 from embodied_agent.agent.workspace import WorkspaceObject
+from robot_protocol.colors import ZH_TO_EN
 from robot_protocol.pose import RobotPose
 
 # tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
@@ -48,7 +49,7 @@ class TestSingleStationMapping:
         )
 
         assert _mapping_gotos(robot) == 1
-        assert ctx.workspace.mapped_count() == 6
+        assert ctx.workspace.mapped_count() == len(ZH_TO_EN)
         for color in ("红", "橙", "黄", "绿", "蓝", "紫"):
             assert ctx.workspace.prior_positions(WorkspaceObject.tray(color))
             assert not ctx.workspace.prior_positions(WorkspaceObject.block(color))  # 块侧无模型
@@ -93,7 +94,7 @@ class TestSingleStationMapping:
         )
 
         assert _mapping_gotos(robot) == 1
-        assert ctx.workspace.mapped_count() == 6
+        assert ctx.workspace.mapped_count() == len(ZH_TO_EN)
 
     @pytest.mark.asyncio
     async def test_no_tray_station_in_list_skips_mapping(self, tmp_path):

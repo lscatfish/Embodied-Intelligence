@@ -22,6 +22,7 @@ from embodied_agent.vision.service import VisionService
 
 if TYPE_CHECKING:
     from embodied_agent.agent.tasks.observation_stations import ObservationStationStore
+    from embodied_agent.vision.multiview import MultiViewHeightMeasurement
 
 
 class TaskCancelledError(Exception):
@@ -75,6 +76,8 @@ class AgentContext:
     evidence: EvidenceStore
     # 任务二观测站位配置（issue #550）：registry 任务工厂经本字段装配 VisualSearcher 的站位
     stations: ObservationStationStore
+    # 逐实例多目高度测量（issue #1332）：块测量唯一来源，组合根装配生产实现
+    multiview: MultiViewHeightMeasurement
     gui: GuiProtocol | None = None
     # 日志入口唯一消费者是下方 log() 代理：深模块经构造期注入 ctx.log 绑定，
     # 不再经本容器读 logger（issue #429）；None = 静默丢弃（语义不变）

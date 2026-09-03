@@ -28,8 +28,8 @@ class StepPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     side: Literal["pos", "neg"] | None = None  # homography tip 双触侧
-    action: Literal["touch", "capture", "grid_sweep"] | None = None  # plane 多点步子动作
-    index: StrictInt | None = None  # 扫点/复核点序号（homography sweep/review、plane grid_sweep）
+    action: Literal["touch"] | None = None  # plane 多点步子动作（直触基准，issue #1332）
+    index: StrictInt | None = None  # 扫点/复核点序号（homography sweep/review）
 
 
 def validate_step_payload(payload: dict | None) -> StepPayload:

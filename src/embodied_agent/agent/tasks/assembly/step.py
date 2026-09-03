@@ -21,19 +21,24 @@ from typing import TYPE_CHECKING, Literal
 from embodied_agent.agent.tasks.assembly.prior import DEFAULT_TRAY_MAPPING_STATION
 from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.vision.models import BlockMeasurement, TrayObject
+from embodied_agent.vision.multiview import TaskMotionMultiviewAdapter
 from embodied_agent.vision.service import VisionSelectionResult
 from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
+from robot_protocol.block_specs import top_size_mm_for
 from robot_protocol.colors import to_zh
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS
 
 if TYPE_CHECKING:
     from embodied_agent.agent.context import CancellationGuard
     from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
+    from embodied_agent.agent.tasks.observation_stations import StationProvider
     from embodied_agent.agent.tasks.visual_search import VisualSearcher
     from embodied_agent.agent.workspace import AssemblyWorkspace
     from embodied_agent.config import AppConfig
     from embodied_agent.motion.optical_centering import CenteredMeasurement
     from embodied_agent.robot.service import RobotService
+    from embodied_agent.vision.multiview import MultiViewHeightMeasurement
     from embodied_agent.vision.service import VisionService
 
 # 观察位跳过阈值（米）：当前位姿与目标点位距离小于它则已在观察位，跳过 goto
@@ -65,6 +70,9 @@ class AssemblyStepFailure(Enum):
     PLACEMENT_FAILED = "placement_failed"
     # 板位姿跟随裁决中止（issue #273）：误识别现形 / 位姿不可重建，不放置不毒化
     TRAY_POSE_UNCERTAIN = "tray_pose_uncertain"
+    # 逐实例高度测量未确定（issue #1332）：多目质量闸未过/失败次数达上限，
+    # 不退回单目或历史高度，动作不执行
+    HEIGHT_UNRESOLVED = "height_unresolved"
 
 
 @dataclass
@@ -72,7 +80,7 @@ class AssemblyStepResult:
     """一次真实装配步骤的完整业务结果（失败判定 = failure is not None）。"""
 
     task: AssemblyTask
-    block_selection: VisionSelectionResult | None = None
+    block_selection: BlockMeasurement | None = None
     tray_selection: VisionSelectionResult | None = None
     confirmation: PlacementConfirmation | None = None
     failure: AssemblyStepFailure | None = None
@@ -101,17 +109,23 @@ class AssemblyStepExecutor:
         follower: BoardPoseFollower | None = None,
         searcher: VisualSearcher | None = None,
         measurement: CenteredMeasurement | None = None,
+        multiview: MultiViewHeightMeasurement | None = None,
+        stations: StationProvider | None = None,
     ):
         self._robot = robot
         self._vision = vision
         self._workspace = workspace
         self._log = log
         self._cancel = cancel
-        # config 缺省 None = 不下压（VM 后端 z=work_z 语义不动；旧测试边界）
+        # config 缺省 None = 不下压（旧测试边界；生产恒接线）
         self._config = config
         self._follower = follower
         self._searcher = searcher
         self._measurement = measurement
+        # 多目逐实例高度测量（issue #1332）：块测量/叠放承载面测量的唯一来源，
+        # 生产恒接线（registry 工厂）；stations 提供候选观察位序列
+        self._multiview = multiview
+        self._stations = stations
 
     async def execute(self, task: AssemblyTask, *, motion) -> AssemblyStepResult:
         """执行一条装配指令；不决定播报、继续还是终止。"""
@@ -119,81 +133,92 @@ class AssemblyStepExecutor:
         target_color = to_zh(task.target_color)
         self._log("agent", "pick_place", f"第{task.seq}步: {block_color}→{target_color}")
 
-        if self._workspace.is_tray_occupied(target_color):
+        # 叠放判定（issue #1332 决议 19）：显式 target_kind=block 指令走叠放
+        # （承载面 = 该已放置块顶面，放置前当前重新多目观测）；槽目标维持
+        # 占用跳过语义（同槽重复放置是误指令，不是叠放）
+        if task.target_kind != "block" and self._workspace.is_tray_occupied(target_color):
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TRAY_OCCUPIED)
+        support_color = target_color if task.target_kind == "block" else None
 
         # 先托盘后物块（issue #188）：上一步复测后臂在 target 侧，原地拍托盘
         await self._goto_area_obs("target", motion)
-        tray_selection = await self._locate_tray(target_color, motion)
-        self._cancel.checkpoint()
-        tray = tray_selection.selected
+        support_measurement: BlockMeasurement | None = None
+        tray_selection: VisionSelectionResult | None = None
+        tray: TrayObject | None = None
         tray_recovered = False
-        if tray is None:
-            # 板/槽出视野恢复（issue #341，ADR 0014）：先搜索再谈失败；搜索后裁决
-            # 由 resolve_recovery 完成（搜索本身就是触发），不再走三信号 resolve
-            recovery = await self._recover_tray(target_color, motion)
+        if support_color is not None:
+            # 叠放路径：承载块顶面重新多目观测（不沿用旧测量或原放置坐标）
+            support_measurement = await self._measure_block(support_color, motion, area="target")
             self._cancel.checkpoint()
-            if recovery is not None:
-                if recovery.action is BoardFollowAction.ABORT:
-                    return AssemblyStepResult(
-                        task=task,
-                        tray_selection=tray_selection,
-                        failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
-                        abort_reason=recovery.reason,
-                    )
-                tray = recovery.tray
-                tray_recovered = True
-        if tray is None:
-            return AssemblyStepResult(
-                task=task,
-                tray_selection=tray_selection,
-                failure=AssemblyStepFailure.TRAY_NOT_FOUND,
-            )
-        # 板位姿跟随（issue #273/#311，ADR 0011）：单口裁决——提交定位结果，
-        # 消费「继续/中止 + 目标托盘」，不再驱动两阶段 interface
-        follower = self._follower
-        if follower is not None and not tray_recovered:
-            outcome = await follower.resolve(target_color, tray, tray_selection)
-            if outcome is not None:
-                if outcome.action is BoardFollowAction.ABORT:
-                    return AssemblyStepResult(
-                        task=task,
-                        tray_selection=tray_selection,
-                        failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
-                        abort_reason=outcome.reason,
-                    )
-                tray = outcome.tray
+            if support_measurement is None:
+                return AssemblyStepResult(task=task, failure=AssemblyStepFailure.HEIGHT_UNRESOLVED)
+        else:
+            tray_selection = await self._locate_tray(target_color, motion)
+            self._cancel.checkpoint()
+            tray = tray_selection.selected
+            if tray is None:
+                # 板/槽出视野恢复（issue #341，ADR 0014）：先搜索再谈失败；搜索后裁决
+                # 由 resolve_recovery 完成（搜索本身就是触发），不再走三信号 resolve
+                recovery = await self._recover_tray(target_color, motion)
+                self._cancel.checkpoint()
+                if recovery is not None:
+                    if recovery.action is BoardFollowAction.ABORT:
+                        return AssemblyStepResult(
+                            task=task,
+                            tray_selection=tray_selection,
+                            failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
+                            abort_reason=recovery.reason,
+                        )
+                    tray = recovery.tray
+                    tray_recovered = True
+            if tray is None:
+                return AssemblyStepResult(
+                    task=task,
+                    tray_selection=tray_selection,
+                    failure=AssemblyStepFailure.TRAY_NOT_FOUND,
+                )
+            # 板位姿跟随（issue #273/#311，ADR 0011）：单口裁决——提交定位结果，
+            # 消费「继续/中止 + 目标托盘」，不再驱动两阶段 interface
+            follower = self._follower
+            if follower is not None and not tray_recovered:
+                outcome = await follower.resolve(target_color, tray, tray_selection)
+                if outcome is not None:
+                    if outcome.action is BoardFollowAction.ABORT:
+                        return AssemblyStepResult(
+                            task=task,
+                            tray_selection=tray_selection,
+                            failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
+                            abort_reason=outcome.reason,
+                        )
+                    tray = outcome.tray
 
         await self._goto_area_obs("source", motion)
-        block_selection = await self._locate_block(block_color, motion)
+        block_measurement = await self._measure_block(block_color, motion, area="source")
         self._cancel.checkpoint()
-        block = block_selection.selected
-        if block is None and self._searcher is not None:
-            # 块出视野恢复（issue #341，ADR 0014）：遍历源区站位再找，找到即用
-            block = await self._searcher.find_missing_block(block_color, motion=motion)
-            self._cancel.checkpoint()
-        if block is None:
+        if block_measurement is None:
             return AssemblyStepResult(
                 task=task,
-                block_selection=block_selection,
                 tray_selection=tray_selection,
-                failure=AssemblyStepFailure.BLOCK_NOT_FOUND,
+                failure=AssemblyStepFailure.HEIGHT_UNRESOLVED,
             )
 
-        # 抓放高度组装单点收口（issue #637，原 185-195 行内联公式已下沉
-        # VisionService 公共方法）：抓取 z = 台面触摸 + 块高 − 下压（全触摸链，
-        # issue #660/#661：面积估高不再进指令 z——渗色/光照漂移曾使块高系统性
-        # 低估、指令 z 随 anchor 手感漂移），下压量由弹簧吸收（安全余量，量进
-        # 配置；config 缺省 None = 不下压）；放置 z = 槽底 + 块高；VM 后端/
-        # 未标定无存档时沿用检测 z 不动
+        # 抓放高度组装单点收口（issue #637 → #1332 逐实例化）：抓取 z = 当前
+        # 实例顶面接触 Z − 下压（多目测量，无全局块高）；入槽 z = 槽面 + 本实例
+        # 高度；叠放 z = 承载实例顶面 + 本实例高度；下压量由弹簧吸收（安全余量）
         pick_target = self._vision.build_pick_target(
-            block, press_m=self._config.grip_press_m if self._config is not None else None
+            block_measurement, press_m=self._config.grip_press_m if self._config is not None else 0.0
         )
         await motion.pick_block(pick_target)
         self._cancel.checkpoint()
-        place_target = self._vision.build_place_target(tray)
-        # tray_key 路由自动补偿层 B（issue #265）；缺省行为与无补偿时完全一致
-        await motion.place_block(place_target, tray_key=WorkspaceObject.tray(target_color).constellation_key)
+        if support_measurement is not None:
+            place_target = self._vision.build_place_on_block_target(support_measurement, block_measurement)
+            # 叠放无槽位补偿路由（承载面是方块顶面，不是托盘槽）
+            await motion.place_block(place_target)
+        else:
+            assert tray is not None
+            place_target = self._vision.build_place_in_slot_target(tray, block_measurement)
+            # tray_key 路由自动补偿层 B（issue #265）；缺省行为与无补偿时完全一致
+            await motion.place_block(place_target, tray_key=WorkspaceObject.tray(target_color).constellation_key)
         self._cancel.checkpoint()
 
         if block_color == target_color:
@@ -202,6 +227,9 @@ class AssemblyStepExecutor:
             await self._goto_area_obs("target", motion, reobserve=True)
             # 复检升级（issue #273）：验证块落预期槽位；旧「托盘消失即成功」在残留/
             # 遮挡场景静默误判成功（2026-08-07 实锤）
+            expected_xy = (
+                support_measurement.xy_m if support_measurement is not None else self._vision.base_position(tray)
+            )
             with image_stage_scope(
                 self._vision, TaskImageStage("placement_check", block_color=block_color, tray_color=target_color)
             ):
@@ -211,7 +239,7 @@ class AssemblyStepExecutor:
                         target_color,
                         waypoint=self._obs_station("target")[1],
                         block_color=block_color,
-                        expected_xy=self._vision.base_position(tray),
+                        expected_xy=expected_xy,
                         exclude_near=list(self._workspace.placed_exclusions()),
                         motion=motion,
                     )
@@ -222,46 +250,66 @@ class AssemblyStepExecutor:
                         pose,
                         waypoint=self._obs_station("target")[1],
                         block_color=block_color,
-                        expected_xy=self._vision.base_position(tray),
+                        expected_xy=expected_xy,
                         exclude_near=list(self._workspace.placed_exclusions()),
                     )
             confirmation = PlacementConfirmation.CONFIRMED if placed_ok else PlacementConfirmation.FAILED
 
         # 复检 FAILED：只记占用保护（不重复触碰目标位），不记位置——放置位置未知，
         # 写入排除集即毒化「就近已放置排除」（issue #273 修复失败也毒化）
+        placement_base = (
+            support_measurement.xy_m if support_measurement is not None else self._vision.base_position(tray)
+        )
         self._workspace.record_placement(
             block_color,
             target_color,
-            self._vision.base_position(tray),
+            placement_base,
             confirmed=confirmation is not PlacementConfirmation.FAILED,
         )
         return AssemblyStepResult(
             task=task,
-            block_selection=block_selection,
+            block_selection=block_measurement,
             tray_selection=tray_selection,
             confirmation=confirmation,
             failure=AssemblyStepFailure.PLACEMENT_FAILED if confirmation is PlacementConfirmation.FAILED else None,
         )
 
-    async def _locate_block(self, color: str, motion) -> VisionSelectionResult:
-        """源区找块：接线归中双拍时粗拍定位 → 归中 → 精拍取 xy/angle（issue #673）。"""
+    async def _measure_block(self, color: str, motion, *, area: Literal["source", "target"]) -> BlockMeasurement | None:
+        """多目逐实例高度测量（issue #1332）：候选观察位状态机返回 BlockMeasurement。
+
+        质量闸未过/失败次数达上限 → None（调用方按 HEIGHT_UNRESOLVED 失败，
+        不退回单目/样例/历史高度）。源区测量带已放置排除集（20mm 消歧同语义）。
+        """
+        multiview = self._multiview
+        if multiview is None:
+            raise RuntimeError("装配步未接线多目测量服务（MultiViewHeightMeasurement）")
+        station_names = self._station_names(area)
         with image_stage_scope(self._vision, TaskImageStage("block_locate", color=color)):
-            measurement = self._measurement
-            if measurement is not None:
-                return await measurement.find_block(
-                    color,
-                    waypoint=self._obs_station("source")[1],
-                    # 块侧无模型（ADR 0014）：无 hint 可传，每次现拍现找
-                    exclude_near=list(self._workspace.placed_exclusions()),
-                    motion=motion,
-                )
-            pose = await self._robot.get_pose()
-            return await self._vision.find_block_detailed(
+            measurement = await multiview.measure_block(
                 color,
-                pose,
-                waypoint=self._obs_station("source")[1],
-                exclude_near=list(self._workspace.placed_exclusions()),
+                size_mm=top_size_mm_for(color),
+                waypoint=station_names[0],
+                stations=station_names,
+                motion=TaskMotionMultiviewAdapter(motion, self._robot, area=area),
+                exclude_near=list(self._workspace.placed_exclusions()) if area == "source" else (),
             )
+        if measurement.quality.status != "valid":
+            self._log(
+                "agent",
+                "multiview_height_failed",
+                f"{color} 块高度测量未过质量闸（{measurement.quality.status}，"
+                f"异常 {measurement.quality.failure_count} 次），本步不执行",
+            )
+            return None
+        return measurement
+
+    def _station_names(self, area: Literal["source", "target"]) -> list[str]:
+        """本区候选观察位序列（主观察位 + 配置子观察点，issue #550 站位配置）。"""
+        waypoint, _owner = self._obs_station(area)
+        names = [waypoint]
+        if self._stations is not None:
+            names.extend(station.waypoint for station in self._stations.stations(area) if station.waypoint not in names)
+        return names
 
     async def _locate_tray(self, color: str, motion) -> VisionSelectionResult:
         """目标区找槽：接线归中双拍时同款双拍（归中目标 = 建图先验/选中槽位）。"""

@@ -165,7 +165,7 @@ class TestColorSampleFlow:
         client, _ = color_app
         base = {"waypoint": SOURCE_AREA_OBS, "image_filename": "00_test.jpeg"}
         # 非法颜色
-        resp = client.post("/api/calibration/color/sample", json={**base, "color": "PINK", "corners_px": [[1, 2]] * 4})
+        resp = client.post("/api/calibration/color/sample", json={**base, "color": "NEON", "corners_px": [[1, 2]] * 4})
         assert resp.status_code == 400
         # corners 与 rect 都不给
         resp = client.post("/api/calibration/color/sample", json={**base, "color": EN_RED})

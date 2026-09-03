@@ -29,6 +29,7 @@ OBS_Z = 0.60
 ANCHOR_PLANE_PHYS = 0.20  # 锚定块顶面物理高度（米）
 CUP_OFFSET = 0.16  # 法兰 → 杯尖竖直偏移（米，常数）
 ANCHOR_TOUCH = ANCHOR_PLANE_PHYS + CUP_OFFSET
+TABLE_TOUCH = 0.09  # 平面存档缺省台面接触高度（publish_synthetic_model 同源）
 CAM_OFFSET = np.array([0.10, 0.05, 0.04])
 FLANGE_QUAT = (0.05, 0.02, -0.71, 0.70)
 

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """反应式视觉搜索（issue #341，ADR 0014）。
 
-现拍找不到目标（块/槽出视野）时的恢复机制：遍历本区已配置站位重新观测。
+现拍找不到槽（槽出视野）时的恢复机制：遍历本区已配置站位重新观测。
+块侧恢复已由多目测量的候选观察位序列取代（issue #1332）。
 搜索视点与建图站位同构（同 Z 同姿态纯 XY 平移，经观察位 XY 补偿复用标定属主
 标定层），零新标定；空检出站位原地重拍一次（~1s，覆盖裁判手瞬挡的时序坏运气）。
 搜索站位来自 runtime_config 配置（issue #550，经注入的 StationProvider 读取，
@@ -18,14 +19,13 @@ import asyncio
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 from embodied_agent.agent.tasks.assembly.prior import (
     MappingStation,
     eligible_stations,
 )
 from embodied_agent.calibration.board.pose import SlotObservation
-from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
 
 if TYPE_CHECKING:
     from embodied_agent.agent.context import CancellationGuard
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from embodied_agent.agent.tasks.observation_stations import StationProvider
     from embodied_agent.agent.workspace import AssemblyWorkspace
     from embodied_agent.robot.service import RobotService
-    from embodied_agent.vision.models import BlockObject, TrayObject
+    from embodied_agent.vision.models import TrayObject
     from embodied_agent.vision.service import VisionService
 
 # 跨帧同名观测合并阈（米）：与就近排除集半径同口径；>20mm 判冲突，最新帧胜、旧观测退役
@@ -51,11 +51,14 @@ class BoardSearchResult:
 
 
 class VisualSearcher:
-    """反应式视觉搜索。公开入口就两个：find_missing_block / reobserve_board。
+    """反应式视觉搜索。公开入口：reobserve_board（槽侧）。
 
-    依赖经构造期显式注入（issue #429）：robot/vision/workspace/log/cancel +
-    stations（站位提供者，读取 runtime_config 配置，issue #550）；
-    板跟随裁决方不持有，由 reobserve_board 调用时经 follower 参数传入。
+    块侧搜索已退役（issue #1332）：块定位与高度统一走多目测量
+    （vision/multiview.py），候选观察位序列遍历即恢复，不再有独立的
+    块出视野搜索路径。依赖经构造期显式注入（issue #429）：
+    robot/vision/workspace/log/cancel + stations（站位提供者，读取
+    runtime_config 配置，issue #550）；板跟随裁决方不持有，由
+    reobserve_board 调用时经 follower 参数传入。
     """
 
     def __init__(
@@ -78,25 +81,6 @@ class VisualSearcher:
         # 空检出站位原地重拍间隔（秒）：给裁判的手一个离开的时间窗，一次性时序重试，非兜底嵌套
         self._retry_delay_s = retry_delay_s
 
-    async def find_missing_block(self, color: str, *, motion) -> BlockObject | None:
-        """遍历源区站位找 color 块，首个命中即返（当次坐标，不写模型）；遍历完返 None。
-
-        每站位空检出原地等 ~1s 重拍一次，仍空记未覆盖继续下一站位。
-        命中后把该站位记为本区首选观察位（本局内存，ADR 0014）。
-        """
-        self._log("agent", "search_start", f"源区视觉搜索:{color}方块")
-        for station in self._stations("block"):
-            self._cancel.checkpoint()
-            await motion.sample_source_prior(station.waypoint)
-            block = await self._shoot_with_retry(station, lambda: self._find_block_at(station, color))
-            if block is None:
-                continue
-            self._workspace.set_preferred_station("source", (station.waypoint, station.calibration_owner))
-            self._log("agent", "search_found", f"站位 {station.waypoint} 找到{color}方块,记为源区首选观察位")
-            return block
-        self._log("agent", "search_exhausted", f"源区站位遍历完仍缺{color}方块")
-        return None
-
     async def reobserve_board(
         self, target_color: str, *, motion, follower: BoardPoseFollower | None
     ) -> BoardSearchResult | None:
@@ -113,7 +97,7 @@ class VisualSearcher:
         self._log("agent", "search_start", f"目标区视觉搜索:{target_color}槽")
         pool: dict[str, SlotObservation] = {}
         tray: TrayObject | None = None
-        for station in self._stations("tray"):
+        for station in self._stations():
             self._cancel.checkpoint()
             await motion.sample_target_prior(station.waypoint)
             board = await self._shoot_with_retry(station, lambda: self._observe_nonempty(follower, station))
@@ -152,12 +136,12 @@ class VisualSearcher:
         board = await follower.observe_board_at(station)
         return board if board.pool else None
 
-    def _stations(self, kind: Literal["block", "tray"]) -> list[MappingStation]:
+    def _stations(self) -> list[MappingStation]:
         """本区有效站位（未示教跳过/重复去重，与建图同一份过滤纪律）。
 
         站位序来自配置（StationProvider 已按区过滤检测类别，这里不再重复过滤）。
         """
-        area = {"block": "source", "tray": "target"}[kind]
+        area = "target"
         eligible, _skipped = eligible_stations(
             self._stations_provider.stations(area),
             self._robot.waypoint_pose,
@@ -166,18 +150,6 @@ class VisualSearcher:
             ),
         )
         return eligible
-
-    async def _find_block_at(self, station: MappingStation, color: str) -> BlockObject | None:
-        """单站位找块:候选选择与正式业务同源(hint 恒 None——块侧无模型)。"""
-        pose = await self._robot.get_pose()
-        with image_stage_scope(self._vision, TaskImageStage("block_locate", color=color)):
-            result = await self._vision.find_block_detailed(
-                color,
-                pose,
-                waypoint=station.calibration_owner,
-                exclude_near=list(self._workspace.placed_exclusions()),
-            )
-        return result.selected
 
     def _merge_pool(
         self, pool: dict[str, SlotObservation], fresh: dict[str, SlotObservation], station: MappingStation

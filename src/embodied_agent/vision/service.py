@@ -9,7 +9,8 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from math import hypot
 from typing import Literal
 
@@ -18,7 +19,7 @@ from embodied_agent.logging_utils import logged
 from embodied_agent.robot.placement.math import PickTarget
 from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.capture import FrameSource
-from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
+from embodied_agent.vision.models import BlockFrameDetections, BlockMeasurement, BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import PLANE_SLOT_FLOOR, OpenCVDetectBackend
 from embodied_agent.vision.vm.client import VmClient
 from embodied_agent.vision.vm.task_image import TaskImagePresentationPort, TaskImageStage
@@ -31,43 +32,67 @@ DISAMBIGUATE_THRESHOLD_M = 0.02
 _CONFIRM_SLOT_TOLERANCE_M = 0.02
 
 
-# ─── 抓放目标高度组装纯函数（公式唯一实现，issue #637）───
-# 输入已是标量，不做任何取数：VisionService.build_* 负责读存档（VM/未标定
-# None 分支收在服务内部，调用方零取数）后委托这里；测试替身直接复用本组
-# 纯函数注入数据，不复制公式（同一生产数学只锁一层）。
+def _utc_now_iso() -> str:
+    """UTC 时间戳（观测帧证据用，ISO 8601）。"""
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
-def assemble_pick_target(
-    block: BlockObject,
-    *,
-    press_m: float | None,
-    table_touch_z: float | None,
-    block_height_m: float | None,
-) -> PickTarget:
-    """抓取目标高度组装（#590/#660 全触摸链）：z = 台面触摸 + 块高 − 下压量。
+# ─── 抓放目标高度组装纯函数（公式唯一实现，issue #637 → #1332 逐实例化）───
+# 输入已是逐实例测量（BlockMeasurement 携带顶面接触 Z/块高/绑定帧），
+# 不做任何取数：高度或质量缺失直接结构化失败——不存在全局块高或存档
+# 兜底分支（issue #1332 决议 19）。测试替身直接复用本组纯函数注入数据，
+# 不复制公式（同一生产数学只锁一层）。
 
-    台面存档 / 块高 / 下压量任一缺失（VM 后端、未标定或 config 缺省不下压）
-    → 基础目标原 z 不动（XY/角度/拍照位姿透传 to_pick_target）。
+
+def assemble_pick_target(measurement: BlockMeasurement, *, press_m: float) -> PickTarget:
+    """抓取目标组装（方案 §7.2）：z = 当前实例顶面接触高度 − 下压量。
+
+    下压量（press_m）是吸盘弹簧安全余量（config 热更新量，调用方显式传入）。
+    XY/角度/姿态基准取多目联合结果与动作绑定帧。
     """
-    target = block.to_pick_target()
-    if table_touch_z is None or block_height_m is None or press_m is None:
-        return target
-    return replace(target, z=table_touch_z + block_height_m - press_m)
+    measurement.require_executable(action="抓取")
+    assert measurement.top_contact_z_m is not None and measurement.xy_m is not None
+    return PickTarget(
+        x=measurement.xy_m[0],
+        y=measurement.xy_m[1],
+        z=measurement.top_contact_z_m - press_m,
+        angle_deg=measurement.angle_deg if measurement.angle_deg is not None else 0.0,
+        capture_pose=measurement.capture_pose,
+    )
 
 
-def assemble_place_target(tray: TrayObject, *, block_height_m: float | None) -> PickTarget:
-    """放置目标高度组装（全触摸链）：z = 槽底(tray.z) + 块高；块高缺失 → 原 z 不动。"""
-    target = tray.to_place_target()
-    if block_height_m is None:
-        return target
-    return replace(target, z=tray.z + block_height_m)
+def assemble_place_in_slot_target(tray: TrayObject, carried: BlockMeasurement) -> PickTarget:
+    """入槽目标组装（方案 §7.2）：z = 槽面接触高度(tray.z) + 被放实例自身高度。"""
+    carried.require_executable(action="入槽")
+    if carried.height_m is None:
+        raise ValueError(f"物块 {carried.color} 物理块高未确定（台面基准缺失），禁止入槽")
+    assert carried.capture_pose is not None
+    return PickTarget(
+        x=tray.x,
+        y=tray.y,
+        z=tray.z + carried.height_m,
+        angle_deg=carried.angle_deg if carried.angle_deg is not None else tray.angle,
+        capture_pose=carried.capture_pose,
+    )
 
 
-def assemble_block_top_touch_z(table_touch_z: float | None, block_height_m: float | None) -> float | None:
-    """块顶接触高度 = 台面触摸 + 块高（归中双拍平面口径，issue #673）；任一缺失 None。"""
-    if table_touch_z is None or block_height_m is None:
-        return None
-    return table_touch_z + block_height_m
+def assemble_place_on_block_target(support: BlockMeasurement, carried: BlockMeasurement) -> PickTarget:
+    """叠放目标组装（方案 §7.2）：z = 承载实例顶面接触高度 + 被放实例自身高度。
+
+    承载块顶面必须当前重新观测（不沿用旧测量）；XY 落在承载块顶面中心。
+    """
+    support.require_executable(action="叠放承载")
+    carried.require_executable(action="叠放")
+    if carried.height_m is None:
+        raise ValueError(f"物块 {carried.color} 物理块高未确定（台面基准缺失），禁止叠放")
+    assert support.xy_m is not None and carried.capture_pose is not None
+    return PickTarget(
+        x=support.xy_m[0],
+        y=support.xy_m[1],
+        z=support.top_contact_z_m + carried.height_m,
+        angle_deg=carried.angle_deg if carried.angle_deg is not None else 0.0,
+        capture_pose=carried.capture_pose,
+    )
 
 
 @dataclass
@@ -378,6 +403,30 @@ class VisionService:
         return batch
 
     @logged("vision")
+    async def capture_block_frame(
+        self,
+        color: str,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+    ) -> BlockFrameDetections:
+        """只返回当前图像的像素候选和证据，不做单目 Z 解算（issue #1332 多目消费入口）。
+
+        多目高度测量消费形态：拍照 + 像素检测；世界 XY 与接触高度统一由
+        多目服务的射线三角化给出，本入口与逐检测估高链路无关。
+        """
+        backend = self._opencv_backend
+        if backend is None:
+            raise RuntimeError("多目像素候选采集仅支持 OpenCV 视觉后端")
+        batch = await backend.detect_block_pixels(color, waypoint, capture_pose)
+        return BlockFrameDetections(
+            image_path=batch.image_path,
+            captured_at=_utc_now_iso(),
+            capture_pose=capture_pose,
+            detections=batch.detections,
+        )
+
+    @logged("vision")
     async def detect_trays_with_evidence(
         self,
         color: str,
@@ -395,20 +444,21 @@ class VisionService:
 
     @logged("vision")
     async def detect_blocks_multi(
-        self, colors: list[str], capture_pose: RobotPose, *, waypoint: str
+        self, colors: list[str], capture_pose: RobotPose, *, waypoint: str, plane: str | None = None
     ) -> dict[str, list[BlockObject]]:
-        """一次拍照、同帧多色检测源区方块（issue #208 站位外循环建图），返回各色候选。
+        """一次拍照、同帧多色检测方块（issue #208 站位外循环建图），返回各色候选。
 
         OpenCV 后端检测输入是已拍照片，同帧多色天然支持（每站位只拍一张）；
         VM 后端协议限制（裸颜色命令即触发一次拍照，协议 V2.0）无同帧多色能力——
         逐色走 detect_blocks 旧路径，拍照/移动次数与重构前一致（VM 后端行为不变）。
-        已放块与源区块同为方块类，统一逐检测估高（#590，用途层已退役）。
+        plane 语义（issue #1332）：None/PLANE_TABLE = 台面平面解算 XY（源区块，
+        z 非块高）；PLANE_SLOT_FLOOR = 槽底平面（已放块近似，透视偏移最小）。
         """
         backend = self._opencv_backend
         if backend is None:
             return {color: await self.detect_blocks(color, capture_pose, waypoint=waypoint) for color in colors}
         try:
-            batches = await backend.detect_colors(colors, waypoint, capture_pose)
+            batches = await backend.detect_colors(colors, waypoint, capture_pose, plane=plane)
         except Exception:
             self._publish_detection_failure()
             raise
@@ -631,35 +681,28 @@ class VisionService:
         stored = backend.stored_model() if backend is not None else None
         return stored.model if stored is not None else None
 
-    def block_height_m(self) -> float | None:
-        """块高（全触摸链差分：anchor 块顶触摸 − 盘面触摸，issue #660）；VM 后端返回 None。"""
-        backend = self._opencv_backend
-        return backend.block_height_m() if backend is not None else None
+    # ─── 抓放目标组装（高度语义单点，issue #637 → #1332 逐实例化）───
 
-    # ─── 抓放目标组装（高度语义单点，issue #637）───
+    def build_pick_target(self, measurement: BlockMeasurement, *, press_m: float) -> PickTarget:
+        """抓取目标组装（方案 §7.2）：z = 当前实例顶面接触 Z − press_m。
 
-    def build_pick_target(self, block: BlockObject, *, press_m: float | None) -> PickTarget:
-        """抓取目标组装：z = 台面触摸 + 块高 − press_m（#590/#660 全触摸链）。
-
-        台面存档/块高任一缺失（VM 后端或未标定）或 press_m=None（config 缺省
-        不下压）→ 原 z 不动。press_m 由调用方显式传入（grip_press_m 是 config
-        热更新量，本服务不持有 config）；取数收在服务内部，调用方零取数
-        （issue #637：装配步/补偿学习/放置校正教学共用此单点）。
+        measurement 来自 MultiViewHeightMeasurement（顶面接触 Z 是当前实例
+        主高度真值）；质量闸未过或高度缺失直接结构化失败，无兜底。press_m
+        由调用方显式传入（grip_press_m 是 config 热更新量，本服务不持 config）。
         """
-        return assemble_pick_target(
-            block,
-            press_m=press_m,
-            table_touch_z=self.table_plane_touch_z(),
-            block_height_m=self.block_height_m(),
-        )
+        return assemble_pick_target(measurement, press_m=press_m)
 
-    def build_place_target(self, tray: TrayObject) -> PickTarget:
-        """放置目标组装：z = 槽底(tray.z) + 块高；块高缺失（VM/未标定）→ 原 z 不动。"""
-        return assemble_place_target(tray, block_height_m=self.block_height_m())
+    def build_place_in_slot_target(self, tray: TrayObject, carried: BlockMeasurement) -> PickTarget:
+        """入槽目标组装（方案 §7.2）：z = 槽面接触(tray.z) + 被放实例自身高度。"""
+        return assemble_place_in_slot_target(tray, carried)
 
-    def block_top_touch_z(self) -> float | None:
-        """块顶接触高度 = 台面触摸 + 块高（issue #673 归中双拍平面口径）；任一缺失返回 None。"""
-        return assemble_block_top_touch_z(self.table_plane_touch_z(), self.block_height_m())
+    def build_place_on_block_target(self, support: BlockMeasurement, carried: BlockMeasurement) -> PickTarget:
+        """叠放目标组装（方案 §7.2）：z = 承载实例顶面接触 Z + 被放实例自身高度。
+
+        承载块顶面必须是当前重新观测的结果（调用方负责先 measure_block），
+        不沿用旧测量或原放置坐标。
+        """
+        return assemble_place_on_block_target(support, carried)
 
     # ─── 内部 ───
 

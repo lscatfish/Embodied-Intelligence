@@ -297,13 +297,15 @@ async def test_assembly_six_blocks_into_matching_slots(assembly_rig):
         assert block.x == pytest.approx(block_x, abs=_POS_TOLERANCE_M)
         assert block.y == pytest.approx(block_y, abs=_POS_TOLERANCE_M)
 
-        # 3) 抓取（下压量吃回估高早停偏差） → 4) 放置（深度 = 槽底 + 检测块高）
-        #    抓放高度直接用逐帧检测 Z 合成，是仿真夹具的简化口径，非生产组装公式
-        #    （生产用标定块高 anchor_touch_z − slot_floor_touch_z；公式由 vision L1 锁定）。
+        # 3) 抓取（下压量吃回） → 4) 放置（深度 = 槽底 + 块高）
+        #    块高用仿真世界真值（issue #1332：单目检测 z 已退役，检测 z 是台面
+        #    解算平面而非块顶；生产链路 = 多目逐实例测量，公式由 vision L1 锁定，
+        #    多目真值对照见 e2e/test_multiview_rig.py）。
         #    tray_key 路由自动补偿层 B，缺省行为与无补偿一致。
-        pick_target = replace(block.to_pick_target(), z=block.z - assembly_rig.config.grip_press_m)
+        block_top_touch = _BLOCK_TOP_Z + SUCTION_REST_LENGTH  # 块顶接触真值（六块同边长 BLOCK_EDGE）
+        pick_target = replace(block.to_pick_target(), z=block_top_touch - assembly_rig.config.grip_press_m)
         assert await robot.pick_at(pick_target)
-        place_target = replace(tray.to_place_target(), z=tray.z + (block.z - table_touch))
+        place_target = replace(tray.to_place_target(), z=tray.z + (block_top_touch - table_touch))
         assert await robot.place_at(place_target, tray_key=f"T_{block_color.value}")
 
         # 5) 复测：移到该槽正上方（避侧面色带），验证块落预期槽位（OpenCV 后端走落槽测量）

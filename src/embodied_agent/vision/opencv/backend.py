@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """OpenCVDetectBackend：组合 detector + 全局相机模型快照 + 可插拔采图源。
 
-解算内核（issue #590）：全局相机模型一次标定、全场共用——每个检测到的
-30mm 色块从当帧照片自带 Z（尺寸先验估高，方块/已放块），槽检测用存档
-槽底平面（精度主战场，存档值比逐帧估计稳）；像素先去畸变再进模型。
-拍照位姿守卫只剩朝向闸（≤1°，ADR 0014 观测 RZ 锁定）：高度与 XY 平移
-由模型按「拍照位姿 − 标定基准位姿」修正精确吸收，ΔZ 5mm 旧闸已删除。
+解算内核（issue #590 → #1332）：全局相机模型一次标定、全场共用——方块类
+检测的 XY 用**台面存档平面**解算（z 只是解算平面高度，不是块高；块高一律
+由多目逐实例测量给出），已放块/落槽复检用槽底存档平面（更接近真实顶面，
+透视偏移最小）；单目面积估高链已随 issue #1332 退役删除。像素先去畸变
+再进模型。拍照位姿守卫只剩朝向闸（≤1°，ADR 0014 观测 RZ 锁定）：高度
+与 XY 平移由模型按「拍照位姿 − 标定基准位姿」修正精确吸收。
 """
 
 from __future__ import annotations
@@ -28,12 +29,13 @@ from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 from embodied_agent.vision.opencv.detector import ColorDetector
-from embodied_agent.vision.opencv.touch_estimate import estimate_touch_zs
 from robot_protocol.colors import to_en
 from robot_protocol.pose import RobotPose, quaternion_angle_deg
 
-# 平面语义（#590）：None = 逐检测估高（方块类）；slot_floor = 槽底存档平面
+# 平面语义（#590 → #1332）：table = 台面存档平面（方块类 XY 解算，z 非块高）；
+# slot_floor = 槽底存档平面（找槽/已放块近似）
 PLANE_SLOT_FLOOR = "slot_floor"
+PLANE_TABLE = "table"
 
 # 朝向闸（度）：整套线性模型的前提是「拍照朝向 = 标定朝向」（ADR 0014
 # 观测 RZ 锁定），超限说明示教点被改/走错点位/臂故障——宁可停不猜
@@ -80,6 +82,18 @@ class OpenCVDetectionBatch:
     displacement_xy_m: tuple[float, float] = (0.0, 0.0)
 
 
+@dataclass(frozen=True)
+class OpenCVPixelBatch:
+    """一次 CAPTURE 的像素候选与原图路径（不解算世界坐标，issue #1332 多目消费形态）。
+
+    多目高度测量只消费像素证据（中心/角点/面积），三维解算统一走相机模型
+    射线三角化——本入口与逐检测单目估高彻底解耦。
+    """
+
+    image_path: str
+    detections: tuple[dict, ...]
+
+
 class OpenCVDetectBackend:
     """OpenCV 检测后端。经 FrameSource 拍照，本地完成检测与坐标解算。"""
 
@@ -93,7 +107,6 @@ class OpenCVDetectBackend:
         color_profiles: ColorProfileStore | None = None,
         detection: DetectionService | None = None,
         capture_observer=None,
-        block_edge_mm: float = 30.0,
         distortion_apply: bool = True,
     ):
         # store 一律注入（issue #401 实例归一）：生产为组合根唯一实例，
@@ -106,7 +119,6 @@ class OpenCVDetectBackend:
         # 未注入时按 detector/color_profiles 参数现场组合（测试与独立用法保持兼容）。
         self._detection = detection or DetectionService(detector=detector, color_profiles=color_profiles)
         self._capture_observer = capture_observer
-        self._block_edge_mm = float(block_edge_mm)
         # 运行时畸变开关（issue #670 期 1）：构造期捕获，仅 .env 重启生效；
         # 关闭时加载的模型为 effective_camera_model 零畸变等效视图
         self._distortion_apply = bool(distortion_apply)
@@ -134,7 +146,6 @@ class OpenCVDetectBackend:
         frame_source: FrameSource | None = None,
         color_profiles: ColorProfileStore | None = None,
         detection: DetectionService | None = None,
-        block_edge_mm: float = 30.0,
         distortion_apply: bool = True,
     ) -> OpenCVDetectBackend:
         """加载全局相机模型快照（cli 启动与热更新共用同一套加载逻辑）。
@@ -150,7 +161,6 @@ class OpenCVDetectBackend:
             frame_source=frame_source,
             color_profiles=color_profiles,
             detection=detection,
-            block_edge_mm=block_edge_mm,
             distortion_apply=distortion_apply,
         )
 
@@ -236,6 +246,23 @@ class OpenCVDetectBackend:
             self._capture_observer(path)
         return path
 
+    async def detect_block_pixels(
+        self,
+        color: str,
+        waypoint: str,
+        capture_pose: RobotPose,
+    ) -> OpenCVPixelBatch:
+        """拍照并返回当前图像的像素候选（不做单目 Z 解算，issue #1332 多目消费入口）。
+
+        只执行姿态守卫与像素检测；三维解算（世界 XY 与接触高度）统一由
+        多目服务的射线三角化完成，本入口不触碰平面语义。
+        """
+        model, _archives = self._resolve_model()
+        validate_observation_pose(model, capture_pose)
+        path = await self._capture_once()
+        detections = await asyncio.to_thread(self.detect_sync, path, color, waypoint)
+        return OpenCVPixelBatch(image_path=path, detections=tuple(detections))
+
     async def _detect_from_image(
         self,
         model: GlobalCameraModel,
@@ -274,26 +301,21 @@ class OpenCVDetectBackend:
         color_en = to_en(color)
         profile = self.color_profiles.profile_for(waypoint, color_en)
 
-        # 存档缺省（模块 1 已发布、模块 2 未标定的窗口期）：槽检测明确业务错误，
-        # 不静默用错平面——空检帧同样拒绝（不能只按「有检出才拦」）
-        if plane == PLANE_SLOT_FLOOR and archives is None:
-            raise PlaneNotCalibratedError()
-
-        # 逐检测平面接触高度：槽底存档恒定；估高路径走共享原语 estimate_touch_zs
-        # （面积口径 #639），估高越界（None）的检测跳过、不中止整帧。
-        if plane == PLANE_SLOT_FLOOR:
-            plane_touch_zs: list[float | None] = [archives.slot_floor_touch_z] * len(detections)
+        # 平面语义归一：方块类检测（含缺省 None）用台面存档平面解算 XY——
+        # z 只是解算平面高度，不是块高（块高由多目逐实例测量给出，issue #1332）
+        if plane is None:
+            plane = PLANE_TABLE
+        if plane == PLANE_TABLE:
+            plane_touch_z = self._require_table_plane(archives)
+        elif plane == PLANE_SLOT_FLOOR:
+            plane_touch_z = self._require_slot_floor_plane(archives)
         else:
-            plane_touch_zs = await estimate_touch_zs(model, detections, capture_pose, self._block_edge_mm)
+            raise ValueError(f"未知解算平面语义: {plane}（可用: table / slot_floor）")
 
         results = []
-        # 像素检测与解算对象一一对齐（issue #673）：估高越界被跳过的检测不同时
-        # 保留其像素 dict——batch.detections[i] 恒为 batch.objects[i] 的同源检测
-        # （消费方已按此不变量做 strict zip，如 gui 权威校核接口）
+        # 像素检测与解算对象一一对齐（issue #673）
         kept_detections = []
-        for det, plane_touch_z in zip(detections, plane_touch_zs):
-            if plane_touch_z is None:
-                continue
+        for det in detections:
             corners = [(float(px[0]), float(px[1])) for px in det["corners_px"]]
             x_mm, y_mm = model.transform(
                 det["center_u"], det["center_v"], capture_pose=capture_pose, plane_touch_z=plane_touch_z
@@ -336,22 +358,22 @@ class OpenCVDetectBackend:
         archives = self.plane_archives()
         return archives.slot_floor_touch_z if archives is not None else None
 
+    def _require_slot_floor_plane(self, archives: PlaneArchives | None) -> float:
+        """槽底平面（解算用）：存档缺省/未标定明确业务错误，不静默用错平面。"""
+        if archives is None or archives.slot_floor_touch_z is None:
+            raise PlaneNotCalibratedError()
+        return archives.slot_floor_touch_z
+
+    def _require_table_plane(self, archives: PlaneArchives | None) -> float:
+        """台面平面（方块类 XY 解算用）：存档缺省明确业务错误（平面标定前置）。"""
+        if archives is None or archives.table_touch_z is None:
+            raise PlaneNotCalibratedError()
+        return archives.table_touch_z
+
     def table_plane_touch_z(self) -> float | None:
         """源区台面接触高度（块高 = 块顶检测 Z − 台面）；未标定返回 None。"""
         archives = self.plane_archives()
         return archives.table_touch_z if archives is not None else None
-
-    def block_height_m(self) -> float | None:
-        """块高 = anchor 块顶触摸 − 盘面（槽位）触摸（全触摸链差分，issue #660）。
-
-        运行期抓放指令 z 的唯一块高读取点（装配步/补偿会话共用）；未标定返回 None。
-        """
-        if self._stored is None:
-            return None
-        archives = self._stored.plane_archives
-        if archives is None or archives.slot_floor_touch_z is None:
-            return None
-        return self._stored.model.anchor_touch_z - archives.slot_floor_touch_z
 
     def fingerprint(self) -> str | None:
         """当前模型指纹（放置校正样本/补偿经验绑定用）；未标定返回 None。"""
@@ -417,6 +439,7 @@ __all__ = [
     "CalibrationNotReadyError",
     "ObservationPoseMismatchError",
     "PLANE_SLOT_FLOOR",
+    "PLANE_TABLE",
     "PlaneNotCalibratedError",
     "OpenCVDetectionBatch",
     "OpenCVDetectBackend",

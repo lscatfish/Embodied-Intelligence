@@ -28,7 +28,6 @@ from step_testkit import (  # noqa: E402
     make_executor,
     make_follower,
     make_searcher,
-    make_station_provider,
 )
 
 # 复用 test_assembly_step_order 的运动工厂
@@ -117,82 +116,6 @@ def _seed_tray_priors(ctx) -> None:
         ctx.workspace.record_mapping(WorkspaceObject.tray(color), xy, frame_angle_deg=FRAME_ANGLE_DEG)
 
 
-class TestBlockSearch:
-    """块侧搜索（ADR 0014：找到即用，不写模型；首命即停）。"""
-
-    @pytest.mark.asyncio
-    async def test_found_at_second_station_after_empty_first(self):
-        """第一站位空（含一次原地重拍），第二站位命中：记首选位、不再走第三站位。"""
-        ctx, vision, robot = _make_ctx()
-        block = BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color="红", capture_pose=SOURCE_SUB_POSES[0])
-        vision.block_script = [None, None, block]  # obs 空 + obs 重拍空 + sub_1 命中
-
-        found = await ctx.searcher.find_missing_block("红", motion=make_motion(ctx))
-
-        assert found is block
-        assert robot.calls == [goto(SOURCE_OBS), goto(SOURCE_SUBS[0])]
-        assert vision.block_calls == [SOURCE_OBS, SOURCE_OBS, SOURCE_OBS]
-        assert ctx.workspace.preferred_station("source") == (SOURCE_SUBS[0], SOURCE_OBS)
-
-    @pytest.mark.asyncio
-    async def test_retry_recovers_transient_blockage(self):
-        """空检出原地重拍一次：第二拍命中（裁判手离开），不移动即恢复。"""
-        ctx, vision, robot = _make_ctx()
-        block = BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color="红", capture_pose=SOURCE_POSE)
-        vision.block_script = [None, block]
-
-        found = await ctx.searcher.find_missing_block("红", motion=make_motion(ctx))
-
-        assert found is block
-        assert robot.calls == [goto(SOURCE_OBS)]  # 重拍不移动
-        assert ctx.workspace.preferred_station("source") == (SOURCE_OBS, SOURCE_OBS)
-
-    @pytest.mark.asyncio
-    async def test_exhausted_returns_none_without_preferred(self):
-        """遍历完（每站位 + 重拍各一次）仍缺：返 None，不记首选位。"""
-        ctx, vision, robot = _make_ctx()
-        vision.block_script = [None] * 6
-
-        found = await ctx.searcher.find_missing_block("红", motion=make_motion(ctx))
-
-        assert found is None
-        assert len(robot.calls) == 3  # 三个源区站位各一次
-        assert len(vision.block_calls) == 6
-        assert ctx.workspace.preferred_station("source") is None
-        assert any(action == "search_exhausted" for _module, action, _msg in ctx.log_recorder.logs)
-
-    @pytest.mark.asyncio
-    async def test_no_sub_stations_retries_main_once_then_exhausts(self):
-        """未配置子点位（user story 12）：块搜索 = 主观察位原地重拍一次后耗尽，不猜坐标。"""
-        ctx, vision, robot = _make_ctx(stations=make_station_provider({"source": [], "target": []}))
-        vision.block_script = [None] * 2
-
-        found = await ctx.searcher.find_missing_block("红", motion=make_motion(ctx))
-
-        assert found is None
-        assert robot.calls == [goto(SOURCE_OBS)]
-        assert vision.block_calls == [SOURCE_OBS, SOURCE_OBS]  # 现拍 + 原地重拍各一次
-        assert ctx.workspace.preferred_station("source") is None
-        assert any(action == "search_exhausted" for _module, action, _msg in ctx.log_recorder.logs)
-
-    @pytest.mark.asyncio
-    async def test_custom_sub_station_order_traversed(self):
-        """自定义子点位配置：按配置顺序遍历（块侧首命即停，不重复过滤）。"""
-        ctx, vision, robot = _make_ctx(
-            stations=make_station_provider({"source": [SOURCE_SUBS[1], SOURCE_SUBS[0]], "target": []})
-        )
-        block = BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color="红", capture_pose=SOURCE_SUB_POSES[1])
-        vision.block_script = [None, None, block]  # 主位空（现拍+重拍）→ 首个子点位命中
-
-        found = await ctx.searcher.find_missing_block("红", motion=make_motion(ctx))
-
-        assert found is block
-        assert robot.calls == [goto(SOURCE_OBS), goto(SOURCE_SUBS[1])]
-        # 子点位标定属主从所属区主观察位派生：三拍检测都挂 source_area_obs（与生产派生一致）
-        assert vision.block_calls == [SOURCE_OBS, SOURCE_OBS, SOURCE_OBS]
-        assert ctx.workspace.preferred_station("source") == (SOURCE_SUBS[1], SOURCE_OBS)
-
-
 class TestBoardSearch:
     """槽侧搜索：观测池合并（最新胜）+ 目标槽命中早停 + 首选位记录。"""
 
@@ -260,22 +183,6 @@ class TestBoardSearch:
 
 class TestExecutorRecovery:
     """执行器集成：失败先搜索，恢复成功继续；裁决中止走 TRAY_POSE_UNCERTAIN。"""
-
-    @pytest.mark.asyncio
-    async def test_block_recovered_via_search_then_pick_place(self):
-        """主观察位块缺失 → 搜索命中 → 照常抓放复检（语音路径不变）。"""
-        ctx, vision, robot = _make_ctx(with_follow=False)
-        block = BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color="红", capture_pose=SOURCE_POSE)
-        vision.block_script = [None, block]  # 主位现拍空 → 搜索第一站位（重拍前）命中
-        vision.board_by_pose_x = {round(TARGET_POSE.x, 3): _board(("黄",))}
-
-        result = await make_executor(
-            ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, searcher=ctx.searcher
-        ).execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx))
-
-        assert result.failure is None
-        assert "pick" in robot.calls and "place" in robot.calls
-        assert ctx.workspace.preferred_station("source") == (SOURCE_OBS, SOURCE_OBS)
 
     @pytest.mark.asyncio
     async def test_tray_recovered_via_search_and_follow(self):

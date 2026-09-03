@@ -12,10 +12,11 @@
 - `flows/homography.py` — `HomographyMotion`：标定扫点运动语义；`return_to_base` 回扫点基准位姿 = 归中观察位而非示教观察位（由 calibration/homography/locate.py 归中定位步写入，issue #734），动作档案沿用回观察位
 - `flows/manual.py` — `ManualMotion` 手动/点动运动语义；模块级纯函数 `jog_step_deltas`（axis/direction/步长 → 平移增量米或旋转增量弧度，非法输入抛 ValueError）是单步点动映射的唯一实现，消费端点 `POST /api/motion/jog`
 - `flows/recovery.py` — `RecoveryMotion`：停止、复位与异常恢复的运动语义
-- `optical_centering.py` — 光心归中能力件（issue #670/#673）：
+- `optical_centering.py` — 光心归中能力件（issue #670/#673/#1332）：
+  - 纯函数 `centered_capture_pose`（有模型光轴落点/无模型机械偏移 fallback）与 `centered_capture_pose_from_observation`（issue #1332 多目 framing 原语：像素观测 → 参考锚平面近似归中位姿，只做 framing 不输出高度）
   - 纯函数 `centered_capture_pose`：有模型用 `GlobalCameraModel.optical_footprint_xy` 光轴落点，无模型走机械安装偏移 fallback，只改 xy 一步到位
   - 服务对象 `OpticalCentering.reobserve_centered`：粗拍定位 → 移位对光心 → 精拍复测；move/model_provider 构造注入、detect 调用方注入；零/多目标与无模型显式抛 `OpticalCenteringError`（`.stage` 区分粗拍/精拍失败阶段），不兜底
-  - 任务测量双拍适配层 `CenteredMeasurement`：测量入口 find_block/find_tray/measure_placement/confirm_placed（形态镜像 VisionService 高阶测量，多一个 motion 参数）统一接入归中双拍；开关 `task_optical_centering_enabled`（config.py，热读，默认开）：关/VM 后端/模型未发布/平面未存档 = 自动单拍并留 `task_optical_centering` 日志（能力边界声明，非失败兜底）；粗拍选择失败原样透传现有失败路径，精拍丢目标显式报错；日志证据链「粗拍位置 → 归中移位量 → 精拍位置」；消费方 = 任务二装配步（agent/registry 工厂接线）与放置补偿会话单块放置编排（cli 接线），均经构造注入、None = 未接线旧行为边界
+  - 任务测量双拍适配层 `CenteredMeasurement`：测量入口 find_tray/measure_placement/confirm_placed（块侧 find_block 已退役，issue #1332：块定位+高度统一走 vision/multiview 多目测量）（形态镜像 VisionService 高阶测量，多一个 motion 参数）统一接入归中双拍；开关 `task_optical_centering_enabled`（config.py，热读，默认开）：关/VM 后端/模型未发布/平面未存档 = 自动单拍并留 `task_optical_centering` 日志（能力边界声明，非失败兜底）；粗拍选择失败原样透传现有失败路径，精拍丢目标显式报错；日志证据链「粗拍位置 → 归中移位量 → 精拍位置」；消费方 = 任务二装配步（agent/registry 工厂接线）与放置补偿会话单块放置编排（cli 接线），均经构造注入、None = 未接线旧行为边界
 
 ## 关键约定
 
