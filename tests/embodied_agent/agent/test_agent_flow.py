@@ -30,7 +30,7 @@ from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import SceneRecognitionTask
 from embodied_agent.agent.workspace import AssemblyWorkspace
-from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.ai.models import AssemblyTask, UnresolvedAssemblyStep
 from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
@@ -62,6 +62,8 @@ from step_testkit import (  # noqa: E402
     make_assembly_runner,
     make_snapshot,
     recheck_frame,
+    six_direct_slots,
+    stack_carried_frame,
 )
 from testkit_data import (  # noqa: E402
     HOME,
@@ -78,6 +80,14 @@ from testkit_data import (  # noqa: E402
 from robot_protocol.workspace_keys import constellation_key  # noqa: E402
 
 # ─── Mock VM（采图客户端 + 区域感知检测状态机；检测消费归 FakeAssemblyBackend） ───
+
+
+def latest_report(tmp_path) -> dict:
+    """读取最近一次任务二证据报告（#1338 §九 三态收口断言用）。"""
+    report_files = sorted((tmp_path / "evidence").glob("report_task2_*.json"))
+    assert report_files, "无任务二报告落盘"
+    return json.loads(report_files[-1].read_text("utf-8"))
+
 
 # 托盘色 → 行序号（同色一行：红橙黄绿蓝紫依次 +20mm）
 _TRAY_INDEX = {en: idx for idx, en in enumerate(ZH_TO_EN.values())}
@@ -216,6 +226,14 @@ class FlowMultiview(FakeMultiview):
         return await super().measure_instance(instance=instance, **kwargs)
 
 
+class SixBlockVm(MockVm):
+    """托盘间距加大到 50mm（默认 20mm 恰好等于消歧阈值边界，浮点误差会误排除）。
+
+    多步全流程（5+0/6+0/5+1）测试共用（原 test_full_six_block_assembly 局部类提升）。"""
+
+    TRAY_SPACING_M = 0.050
+
+
 # ─── Mock 机械臂客户端（供 RobotService） ───
 
 
@@ -289,7 +307,16 @@ class MockRobotClient:
 # ─── 上下文工厂 ───
 
 
-def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0, multiview=None, vm=None):
+def make_ctx(
+    tmp_path,
+    *,
+    intent="task1",
+    assembly_tasks=None,
+    assembly_unresolved=(),
+    move_delay=0.0,
+    multiview=None,
+    vm=None,
+):
     image = tmp_path / "card.jpeg"
     image.write_bytes(b"\xff\xd8\xff")  # 伪 jpeg
 
@@ -327,7 +354,7 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0, m
             MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
             robot_service,
         ),
-        ai=MockAI(intent=intent, assembly_tasks=assembly_tasks),
+        ai=MockAI(intent=intent, assembly_tasks=assembly_tasks, assembly_unresolved=assembly_unresolved),
         workspace=workspace,
         evidence=EvidenceStore(str(tmp_path / "evidence")),
         # 观察点配置 v2（#1333 W3b）：默认文档（三主位）；任务二观察链路经它装配
@@ -381,7 +408,10 @@ _SIX_STEPS = (("红", "黄"), ("绿", "红"), ("蓝", "绿"), ("紫", "蓝"), ("
 class TestAssemblyTask:
     @pytest.mark.asyncio
     async def test_occupied_tray_skipped(self, tmp_path):
-        """目标托盘已被占用（前面指令放过）→ 跳过，该条不发抓取命令。"""
+        """目标托盘已被占用（前面指令放过）→ 跳过，该条不发抓取命令。
+
+        三态（#1338 §九）：1 完成 + 1 跳过 = COMPLETED_WITH_SKIPS，start() 返回
+        False（不伪装完整成功）。"""
         tasks = [
             AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
             AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="黄"),  # 黄托盘已被第一条占用
@@ -389,30 +419,34 @@ class TestAssemblyTask:
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
         runner = make_assembly_runner(ctx, explorer=explorer)
-        assert await runner.start() is True
+        assert await runner.start() is False  # COMPLETED_WITH_SKIPS
         # 只有第一条执行了抓放
         assert robot.commands.count("GRIP") == 1
         await ctx.announcer.wait_idle()
         assert any("已占用" in s for s in ctx.speech.spoken)
+        report = latest_report(tmp_path)
+        assert report["status"] == "completed_with_skips"
+        assert [r["status"] for r in report["tasks"]] == ["completed", "skipped"]
 
     @pytest.mark.asyncio
     async def test_block_missing_skipped(self, tmp_path):
         """托盘定位成功而源区找不到方块 → 播报缺失并跳过（issue #188 换序后先拍托盘）。
 
         #1362 后源块定位走观察链单帧（不再走多目失败态）：源区无可见块 =
-        BLOCK_NOT_FOUND。"""
+        BLOCK_NOT_FOUND。三态：0 完成 = FAILED，start() 返回 False。"""
         tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         runner = make_assembly_runner(ctx, explorer=FakeExplorer())  # 源区无块候选
-        assert await runner.start() is True
+        assert await runner.start() is False  # FAILED
         assert "GRIP" not in robot.commands
         await ctx.announcer.wait_idle()
         assert any("方块缺失" in s for s in ctx.speech.spoken)
+        assert latest_report(tmp_path)["status"] == "failed"
 
     @pytest.mark.asyncio
     async def test_height_unresolved_skipped(self, tmp_path):
         """块定位成功而高度补测不过质量闸 → HEIGHT_UNRESOLVED 跳过（#1362：
-        开局建档与抓取前补测都不退回单目/历史高度）。"""
+        开局建档与抓取前补测都不退回单目/历史高度）。三态：0 完成 = FAILED。"""
         tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(
             tmp_path,
@@ -422,14 +456,17 @@ class TestAssemblyTask:
         )
         explorer = FakeExplorer(source_blocks=("RED",))
         runner = make_assembly_runner(ctx, explorer=explorer)
-        assert await runner.start() is True
+        assert await runner.start() is False  # FAILED
         assert "GRIP" not in robot.commands
         await ctx.announcer.wait_idle()
         assert any("高度测量未确定" in s for s in ctx.speech.spoken)
+        assert latest_report(tmp_path)["status"] == "failed"
 
     @pytest.mark.asyncio
     async def test_tray_missing_skipped_before_block_visit(self, tmp_path):
-        """目标区找不到托盘 → 播报托盘识别失败并跳过（换序后先于方块缺失判断，issue #188）。"""
+        """目标区找不到托盘 → 播报托盘识别失败并跳过（换序后先于方块缺失判断，issue #188）。
+
+        三态：0 完成 = FAILED，start() 返回 False。"""
 
         class NoTrayVm(MockVm):
             def find(self, color_en, capture_pose):
@@ -442,7 +479,7 @@ class TestAssemblyTask:
         # tray_locate 帧无目标色槽观测（空帧）→ TRAY_NOT_FOUND
         explorer = FakeExplorer(frames={"tray_locate": [make_snapshot()]})
         runner = make_assembly_runner(ctx, explorer=explorer)
-        assert await runner.start() is True
+        assert await runner.start() is False  # FAILED
         assert "GRIP" not in robot.commands
         # 不去源区：复检帧未采（tray_locate 后链路短路）
         assert all(stage != "placement_check" for stage, _site, _session, _roles in explorer.observe_calls)
@@ -459,12 +496,6 @@ class TestAssemblyTask:
         - 消歧正确：placed_exclusions 递增，后续 find_block/find_tray 不受干扰
         - 证据文件落盘
         """
-
-        class SixBlockVm(MockVm):
-            """托盘间距加大到 50mm（默认 20mm 恰好等于消歧阈值边界，浮点误差会误排除）。"""
-
-            TRAY_SPACING_M = 0.050
-
         tasks = [
             AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
             AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红"),
@@ -531,6 +562,158 @@ class TestAssemblyTask:
         assert all(r["height_m"] == pytest.approx(0.03) for r in records.values())
         revisions = [r["measurement_revision"] for r in records.values()]
         assert revisions == sorted(revisions)
+
+    # 五条入槽配对（5+0 / 5+1 复检帧脚本按此出帧）
+    _FIVE_TRAY_STEPS = (("红", "黄"), ("绿", "红"), ("蓝", "绿"), ("紫", "蓝"), ("橙", "紫"))
+
+    @pytest.mark.asyncio
+    async def test_five_zero_full_flow(self, tmp_path):
+        """5 条入槽（5+0 合法组合，#1338 §二.2）全流程 → COMPLETED，start() 返回 True。"""
+        tasks = [
+            AssemblyTask(seq=index, block_color=block, target_kind="tray", target_color=tray)
+            for index, (block, tray) in enumerate(self._FIVE_TRAY_STEPS, start=1)
+        ]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=SixBlockVm())
+        explorer = FakeExplorer(
+            frames={"placement_check": [recheck_frame(b, t) for b, t in self._FIVE_TRAY_STEPS]},
+            source_blocks=("RED", "GREEN", "BLUE", "PURPLE", "ORANGE"),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is True  # COMPLETED
+        assert robot.commands.count("GRIP") == 5
+        assert robot.commands.count("RELEASE") == 5
+        report = latest_report(tmp_path)
+        assert report["status"] == "completed"
+        assert report["card_total"] == 5
+        assert report["done"] == 5
+        assert report["skipped"] == 0
+
+    @pytest.mark.asyncio
+    async def test_five_plus_one_stack_flow(self, tmp_path):
+        """5 条入槽 + 1 条叠放（5+1 合法组合，#1338 §二.2）全流程 → COMPLETED。
+
+        第 6 步黄块叠放到橙块上（橙块第 5 步入紫托盘），叠放步按 target_kind
+        分派、叠放前重观测承载顶面、建立独立 BlockOnBlockRelation 不伪装成槽
+        固连（放置清单不重复派生）。"""
+        tasks = [
+            AssemblyTask(seq=index, block_color=block, target_kind="tray", target_color=tray)
+            for index, (block, tray) in enumerate(self._FIVE_TRAY_STEPS, start=1)
+        ]
+        tasks.append(AssemblyTask(seq=6, block_color="黄", target_kind="block", target_color="橙"))
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=SixBlockVm())
+        explorer = FakeExplorer(
+            frames={
+                # 前 5 条入槽复检帧 + 第 6 步叠放复检（黄块落在承载橙块顶面 = 紫槽位）
+                "placement_check": [recheck_frame(b, t) for b, t in self._FIVE_TRAY_STEPS]
+                + [recheck_frame("黄", "紫")],
+                # 叠放承载：橙块在紫槽位（support_locate 只被叠放步消费）
+                "support_locate": [recheck_frame("橙", "紫")],
+                # 携带复核：前 5 条入槽走默认六槽帧，第 6 步叠放帧含承载橙 + 被携带黄
+                "carried_recheck": [make_snapshot(tray_slots=six_direct_slots())] * 5
+                + [stack_carried_frame("黄", "橙", support_slot_color="紫")],
+            },
+            source_blocks=("RED", "GREEN", "BLUE", "PURPLE", "ORANGE", "YELLOW"),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is True  # COMPLETED
+        assert robot.commands.count("GRIP") == 6
+        assert robot.commands.count("RELEASE") == 6
+
+        # 5 条槽固连 + 1 条叠放：叠放不伪装成槽固连、放置清单不重复派生
+        assert ctx.workspace.placement_of("红") == "黄"
+        assert ctx.workspace.placement_of("绿") == "红"
+        assert ctx.workspace.placement_of("蓝") == "绿"
+        assert ctx.workspace.placement_of("紫") == "蓝"
+        assert ctx.workspace.placement_of("橙") == "紫"
+        assert ctx.workspace.placement_of("黄") is None  # 被叠块不算放入托盘
+        assert len(ctx.workspace.placed_blocks()) == 5  # 放置清单只含槽固连
+        assert sum(1 for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)) == 5
+
+        # 叠放关系：第 6 步报告 source_instance_id → 工作区独立 BlockOnBlockRelation
+        report = latest_report(tmp_path)
+        assert report["status"] == "completed"
+        stack_record = next(record for record in report["tasks"] if record["seq"] == 6)
+        assert stack_record["target_kind"] == "block"
+        assert stack_record["target_ref"]["kind"] == "block"
+        top_id = stack_record["source_instance_id"]
+        assert top_id is not None
+        assert ctx.workspace.block_on_block_relation(top_id) is not None
+        assert ctx.workspace.block_on_block_relation(top_id).established_by == "stacking_action"
+        assert ctx.workspace.relation_for_block(top_id) is None  # 不伪装成槽固连
+
+        # 第 6 步播报为叠放分型（#1338 §八.3）
+        await ctx.announcer.wait_idle()
+        assert any("第6步，把黄方块叠放到橙方块上。" in s for s in ctx.speech.spoken)
+
+    @pytest.mark.asyncio
+    async def test_middle_step_unresolved_keeps_others(self, tmp_path):
+        """中间步骤解析未决（#1338 §三.2/§5.4）：该步直接 STEP_SKIPPED 不调用
+        运动、保留原序号播报，其余完整步骤照常执行 → COMPLETED_WITH_SKIPS。"""
+        unresolved = UnresolvedAssemblyStep(
+            array_index=2,
+            raw={"seq": 3, "block_color": "蓝", "target_kind": "stack", "target_color": "绿"},
+            reason="target_kind 非法",
+            raw_seq=3,
+        )
+        tasks = [
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红"),
+            AssemblyTask(seq=4, block_color="紫", target_kind="tray", target_color="蓝"),
+            AssemblyTask(seq=5, block_color="橙", target_kind="tray", target_color="紫"),
+            AssemblyTask(seq=6, block_color="黄", target_kind="tray", target_color="橙"),
+        ]
+        ctx, vm, robot = make_ctx(
+            tmp_path,
+            intent="task2",
+            assembly_tasks=tasks,
+            assembly_unresolved=(unresolved,),
+            vm=SixBlockVm(),
+        )
+        five_valid = (("红", "黄"), ("绿", "红"), ("紫", "蓝"), ("橙", "紫"), ("黄", "橙"))
+        explorer = FakeExplorer(
+            frames={"placement_check": [recheck_frame(b, t) for b, t in five_valid]},
+            source_blocks=("RED", "GREEN", "BLUE", "PURPLE", "ORANGE", "YELLOW"),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is False  # COMPLETED_WITH_SKIPS
+        # 未决步不调用运动；其余 5 步照常执行
+        assert robot.commands.count("GRIP") == 5
+        await ctx.announcer.wait_idle()
+        assert any("第3步任务指令解析未决" in s for s in ctx.speech.spoken)
+        report = latest_report(tmp_path)
+        assert report["status"] == "completed_with_skips"
+        assert report["card_total"] == 6
+        assert report["executable_total"] == 5
+        assert report["unresolved_total"] == 1
+        assert report["unresolved_steps"][0]["raw_seq"] == 3
+        assert report["unresolved_steps"][0]["reason"] == "target_kind 非法"
+
+    @pytest.mark.asyncio
+    async def test_dependency_blocked_stack_skipped(self, tmp_path):
+        """叠放前置依赖未满足（承载未落槽）：该步跳过（PREREQUISITE_UNAVAILABLE、
+        不调用运动），无依赖的其他步骤继续执行（#1338 §七.3）→ COMPLETED_WITH_SKIPS。"""
+        tasks = [
+            AssemblyTask(seq=1, block_color="蓝", target_kind="block", target_color="红"),  # 依赖红块已落槽（未满足）
+            AssemblyTask(seq=2, block_color="红", target_kind="tray", target_color="黄"),  # 无依赖，照常执行
+        ]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        explorer = FakeExplorer(
+            frames={"placement_check": [recheck_frame("红", "黄")]},
+            source_blocks=("RED", "BLUE"),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is False  # COMPLETED_WITH_SKIPS
+        # 只有第 2 步执行了抓放（第 1 步依赖阻断，不调用运动）
+        assert robot.commands.count("GRIP") == 1
+        await ctx.announcer.wait_idle()
+        assert any("前置条件未满足" in s for s in ctx.speech.spoken)
+        report = latest_report(tmp_path)
+        assert report["status"] == "completed_with_skips"
+        assert [record["status"] for record in report["tasks"]] == ["skipped", "completed"]
+        assert report["tasks"][0]["failure_reason"] == "prerequisite_unavailable"
+        # 依赖索引记录到报告（block 步依赖已确认承载实例）
+        assert report["tasks"][0]["dependency"]["support"] == "红"
+        assert report["tasks"][0]["dependency"]["support_instance_id"] is None
 
 
 # ─── 同色消歧（基坐标） ───

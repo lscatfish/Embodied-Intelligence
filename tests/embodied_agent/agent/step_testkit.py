@@ -122,13 +122,16 @@ class MockAI:
     """AI 客户端 fake（合法 I/O 边界替身）：意图/场景/装配解析全部走预设返回。
 
     自 test_agent_flow 迁入（#697 期 2：联动 L2 跨目录复用，收敛 testkit 不复制）。
+    ``assembly_unresolved`` 注入解析层未决步骤（#1338 W1/W3：中间步骤 unresolved
+    场景，计数与结果结构同生产口径）。
     """
 
     model_name = "mock-model"
 
-    def __init__(self, intent="task1", assembly_tasks=None):
+    def __init__(self, intent="task1", assembly_tasks=None, assembly_unresolved=()):
         self._intent = intent
         self._assembly_tasks = assembly_tasks or []
+        self._assembly_unresolved = tuple(assembly_unresolved)
 
     async def recognize_intent(self, text):
         return IntentResult(intent=self._intent, confidence=0.9, raw_text=text)
@@ -141,7 +144,10 @@ class MockAI:
             return AssemblyResult(success=False, error="mock 无指令", raw="raw-empty")
         return AssemblyResult(
             tasks=self._assembly_tasks,
-            card_total=len(self._assembly_tasks),
+            unresolved_steps=self._assembly_unresolved,
+            card_total=len(self._assembly_tasks) + len(self._assembly_unresolved),
+            executable_total=len(self._assembly_tasks),
+            unresolved_total=len(self._assembly_unresolved),
             success=True,
             raw="raw-assembly",
         )
@@ -373,6 +379,26 @@ def recheck_frame(
     if block_on_slot:
         base = TRAY_COLOR_PRIORS[to_en(tray_color)]
         slots.append(slot_obs(to_en(block_color), (base[0] + offset_xy[0], base[1] + offset_xy[1])))
+    return make_snapshot(tray_slots=slots)
+
+
+def stack_carried_frame(
+    carried_color: str,
+    support_color: str,
+    *,
+    support_slot_color: str,
+    carried_offset_xy: tuple[float, float] = (0.01, 0.0),
+) -> ObservationSnapshot:
+    """叠放携带复核帧（#1338 §6）：六槽 + 承载方块（落在 support_slot_color 槽位）
+    + 目标侧可见的被携带方块（近承载顶面，offset 区分两候选）。
+
+    承载块色 = support_color、被携带块色 = carried_color；两者中心分开避免
+    active_blocks 同色计数干扰（叠放路径不要求同色叠放，两色天然不同）。
+    """
+    slots = six_direct_slots()
+    base = TRAY_COLOR_PRIORS[to_en(support_slot_color)]
+    slots.append(slot_obs(to_en(support_color), (base[0], base[1])))
+    slots.append(slot_obs(to_en(carried_color), (base[0] + carried_offset_xy[0], base[1] + carried_offset_xy[1])))
     return make_snapshot(tray_slots=slots)
 
 
