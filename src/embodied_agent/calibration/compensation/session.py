@@ -626,19 +626,25 @@ class PlaceBlockFlow:
 
         块定位与高度统一走多目测量（候选观察位状态机，含已放置排除集）；
         质量闸未过返回 None（会话按块缺失失败，不退回单目/历史高度）。
+
+        测量请求携带临时校准实例值对象（#1360 多目只测量不拥有身份；校准会话
+        无观察链实例，instance_id 由本会话派生）。
         """
         motion = self._deps.get_motion()
         await motion.move_to_source_observation()
-        from embodied_agent.vision.multiview import TaskMotionMultiviewAdapter
+        from embodied_agent.vision.multiview import CalibrationInstance, TaskMotionMultiviewAdapter
 
         station_names = [SOURCE_WAYPOINT] + [
             station.waypoint
             for station in self._deps.stations().stations("source")
             if station.waypoint != SOURCE_WAYPOINT
         ]
-        measurement = await self._deps.multiview.measure_block(
-            block_color,
-            size_mm=top_size_mm_for(block_color),
+        measurement = await self._deps.multiview.measure_instance(
+            instance=CalibrationInstance(
+                instance_id=f"calib-comp-{to_en(block_color).lower()}",
+                color=to_en(block_color),
+                size_mm=top_size_mm_for(block_color),
+            ),
             waypoint=SOURCE_WAYPOINT,
             stations=station_names,
             motion=TaskMotionMultiviewAdapter(motion, self._deps.robot, area="source"),

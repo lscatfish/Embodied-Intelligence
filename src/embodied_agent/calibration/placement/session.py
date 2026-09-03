@@ -42,6 +42,7 @@ from embodied_agent.logging_utils import logged
 from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
 from embodied_agent.vision.multiview import MainOnlyStationProvider
 from robot_protocol.block_specs import top_size_mm_for
+from robot_protocol.colors import to_en
 from robot_protocol.compensation_math import RigidCorrection, apply_correction
 from robot_protocol.pose import RobotPose, quaternion_angle_deg, quaternion_to_rpy, rpy_to_quaternion
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
@@ -220,15 +221,20 @@ async def run_automatic_flow(session: PlacementSession, deps: PlacementStepDeps)
     await motion.move_to_source_observation()
     deps.raise_if_cancelled()
     # 逐实例多目高度测量（issue #1332）：教学轮与生产同一测量链——块定位与
-    # 高度统一来自多目（候选观察位状态机），不再走单目估高的 find_block
-    from embodied_agent.vision.multiview import TaskMotionMultiviewAdapter
+    # 高度统一来自多目（候选观察位状态机），不再走单目估高的 find_block。
+    # 测量请求携带临时校准实例值对象（#1360 多目只测量不拥有身份；教学轮无
+    # 观察链实例，instance_id 由本会话派生）。
+    from embodied_agent.vision.multiview import CalibrationInstance, TaskMotionMultiviewAdapter
 
     station_names = [SOURCE_WAYPOINT] + [
         station.waypoint for station in deps.stations().stations("source") if station.waypoint != SOURCE_WAYPOINT
     ]
-    block_measurement = await deps.multiview.measure_block(
-        session.block_color,
-        size_mm=top_size_mm_for(session.block_color),
+    block_measurement = await deps.multiview.measure_instance(
+        instance=CalibrationInstance(
+            instance_id=f"calib-place-{to_en(session.block_color).lower()}",
+            color=to_en(session.block_color),
+            size_mm=top_size_mm_for(session.block_color),
+        ),
         waypoint=SOURCE_WAYPOINT,
         stations=station_names,
         motion=TaskMotionMultiviewAdapter(motion, deps.robot, area="source"),
