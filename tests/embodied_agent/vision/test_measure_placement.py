@@ -11,7 +11,7 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
-from color_testkit import EN_RED, EN_YELLOW  # noqa: E402
+from color_testkit import EN_RED  # noqa: E402
 
 from embodied_agent.vision.models import VisionObject  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch  # noqa: E402

@@ -129,7 +129,7 @@ class MockVm:
         return [self._tray_object(capture_pose, _TRAY_INDEX.get(color_en, 0))]
 
     def measure(self, color_en: str, capture_pose: RobotPose) -> list[VisionObject]:
-        """落槽测量检测（confirm_placed/measure_placement 消费）：已放置的块色
+        """落槽测量检测（measure_placement 消费）：已放置的块色
         出现在目标槽位行（复检最近点 = 预期槽位）。"""
         if self.region == "block":
             return [VisionObject(x=capture_pose.x + 0.0402, y=capture_pose.y - 0.0153)]

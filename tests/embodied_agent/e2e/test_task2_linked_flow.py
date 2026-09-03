@@ -5,8 +5,9 @@
 装配：linked_rig_testkit 全栈（真实 RobotClient/VmClient ↔ 仿真双服务端 +
 OpenCV 后端 + 相机模型真值 fixture）+ AgentContext（MotionManager/Task2Motion、
 EvidenceStore、真实 RobotService/VisionService/Announcer 串行器）；registry 工厂
-生产恒接线 board_follow/visual_search/measurement（板位姿跟随/视觉搜索/归中
-双拍全部真实对象，生产代码零改动）；fake 仅 AI 与语音（MockAI/FakeSpeechClient，
+生产恒接线 explorer/board_follow（观察域探索 + 板跟随触发裁决真实对象，
+生产代码零改动）；fake 仅 AI/语音与观察采图（MockAI/FakeSpeechClient/
+LinkedVisionProxy，
 合法 I/O 边界替身，tests/AGENTS.md 纪律 4）。驱动经 FakeSpeechClient.emit_wakeup/
 emit_asr 走真实语音事件链（orchestrator.run() 注册回调）。
 

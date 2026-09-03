@@ -55,8 +55,8 @@ SOURCE_POSE = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
 TARGET_POSE = RobotPose(x=0.3, y=0.4, z=0.15, qw=1.0)
 AWAY_POSE = RobotPose(x=0.0, y=0.0, z=0.5, qw=1.0)  # 远离两个观察位（默认初始位姿）
 
-# 子位姿 = 所属区主位 x 偏移（1 号 +0.1、2 号 -0.1），y/z/qw 不变；与 test_visual_search
-# 原手动展开的 _SOURCE_SUB_1_POSE 等四个值完全一致
+# 子位姿 = 所属区主位 x 偏移（1 号 +0.1、2 号 -0.1），y/z/qw 不变；与旧
+# test_visual_search（已随 #1333 W3b-B2 退役）手动展开的四个值完全一致
 SOURCE_SUB_POSES: tuple[RobotPose, ...] = (
     RobotPose(x=SOURCE_POSE.x + 0.1, y=SOURCE_POSE.y, z=SOURCE_POSE.z, qw=1.0),
     RobotPose(x=SOURCE_POSE.x - 0.1, y=SOURCE_POSE.y, z=SOURCE_POSE.z, qw=1.0),
@@ -96,9 +96,9 @@ def fake_waypoint_world(*, with_subs: bool = False) -> dict[str, RobotPose]:
     """fake 世界点位表：两区主观察位（观测站名 + 机器人航点表名并集）。
 
     正常态两来源同名（source_area_obs/target_area_obs），dict 去重后行为等同
-    step_testkit 旧缺省；生产只改区定义（AREA_MAIN_STATIONS）而航点表/运动流未改时，
-    观测站驱动（visual_search）与运动流驱动（assembly_step_order）两侧的 goto
-    都仍能命中，改名实验零红。with_subs=True 时并入 SOURCE_SUBS/TARGET_SUBS 子点位。
+    step_testkit 旧缺省；观察点配置（observation/sites）与运动流
+    （assembly_step_order）两侧的 goto 都能命中，改名实验零红。
+    with_subs=True 时并入 SOURCE_SUBS/TARGET_SUBS 子点位。
     """
     world = {
         SOURCE_OBS: SOURCE_POSE,
