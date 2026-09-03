@@ -53,8 +53,9 @@ DISAMBIGUATE_THRESHOLD_M = 0.02
 # 复检块落槽容差（米，issue #273）：检测噪声数 mm 之上、半槽间距（约 42mm）之下
 _CONFIRM_SLOT_TOLERANCE_M = 0.02
 
-# 观察采图颜色口径（#1333 方案 §4）：物块点九色（含总决赛新增青/粉/棕），
-# 托盘点只跑六色槽档案色（site.candidate_roles 含 tray_area 即视为托盘点）
+# 观察采图颜色口径（#1333 方案 §4）：物块点与托盘点都跑九色（含总决赛新增
+# 青/粉/棕）——托盘点复检帧的青/粉/棕候选是纯块色世界观测（归类层按独立方块
+# 解释）；六槽色作 BLOCK_PROFILE_COLORS 的基座（托盘六槽基线只含这六色）
 SLOT_PROFILE_COLORS: tuple[str, ...] = ("RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE")
 BLOCK_PROFILE_COLORS: tuple[str, ...] = (*SLOT_PROFILE_COLORS, "CYAN", "PINK", "BROWN")
 # 槽线中心与颜色候选中心的匹配容差（像素）：未校准管线参数（#1333 黑框线评估
@@ -438,14 +439,16 @@ class VisionService:
         """对快照原图跑观察检测（不再次采图），返回填充检测字段的新快照。
 
         - 颜色候选：``ColorDetector.detect_all`` 生产接线（一次 imread 多色共享
-          预处理，工作检测策略=仅档案无档案回退默认）；颜色口径由 site 先验决定
-          ——``candidate_roles`` 含 ``tray_area`` 只跑六色槽档案色，否则九色；
-          颜色档案仍绑定 waypoint 名（#1333 共识：档案绑定观察点不绑定运行时语义）。
-        - 槽观测（仅托盘点）：六色候选像素→世界解算用槽底存档平面，与
+          预处理，工作检测策略=仅档案无档案回退默认）；颜色口径固定九色
+          （``BLOCK_PROFILE_COLORS``）——物块点与托盘点都检青/粉/棕，档案仍绑定
+          waypoint 名（#1333 共识：档案绑定观察点不绑定运行时语义）。
+        - 槽观测（仅托盘点）：全部九色候选像素→世界解算用槽底存档平面，与
           TrayLineDetector 槽线候选按中心距离容差融合——匹配上取槽线的
           line_quality/angle_deg（source=direct_line），无槽线支持的候选
-          source=direct_color、line_quality=None（块点解算平面=台面存档，
-          沿用 detect_blocks/detect_trays 平面语义；平面未标定抛
+          source=direct_color、line_quality=None；纯块色（青/粉/棕）候选同样
+          解算进 tray_slots（slot_id="T_CYAN" 式缝键，形态合法但永不匹配六槽
+          基线，归类层按独立方块解释）。（块点解算平面=台面存档，沿用
+          detect_blocks/detect_trays 平面语义；平面未标定抛
           PlaneNotCalibratedError，模型未标定抛 CalibrationNotReadyError）。
         - ``blocks`` 恒为空 tuple：槽/块实体分类归 agent 域 assessment，本快照
           只是检测容器——分类结果由探索层经 dataclasses.replace 填充。
@@ -464,7 +467,8 @@ class VisionService:
             raise FileNotFoundError(f"无法读取图像: {snapshot.image_path}")
 
         is_tray_site = "tray_area" in site.candidate_roles
-        colors = list(SLOT_PROFILE_COLORS if is_tray_site else BLOCK_PROFILE_COLORS)
+        # 两种点位都检九色（托盘点复检帧的青/粉/棕候选进 tray_slots 供归类层按独立方块解释）
+        colors = list(BLOCK_PROFILE_COLORS)
         detections_by_color = await asyncio.to_thread(backend.detection.detect_multi, image, colors, snapshot.waypoint)
         candidates = [det for color in colors for det in detections_by_color[color][0]]
 
@@ -492,7 +496,7 @@ class VisionService:
         model: GlobalCameraModel,
         slot_floor_touch_z: float,
     ) -> tuple[TraySlotObservation, ...]:
-        """六色候选与槽线候选融合（纯像素域匹配 + 槽底平面解算）。
+        """颜色候选与槽线候选融合（纯像素域匹配 + 槽底平面解算）。
 
         匹配规则：槽线中心与候选中心距离 ≤ SLOT_LINE_MATCH_TOLERANCE_PX 时
         该候选取槽线的 line_quality/angle_deg（source=direct_line），每条槽线

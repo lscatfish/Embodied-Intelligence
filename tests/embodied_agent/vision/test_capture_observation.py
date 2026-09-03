@@ -183,7 +183,7 @@ class TestCaptureObservation:
             snapshot_revision=2,
         )
 
-        # 六色口径：九色新增三色不进托盘点候选
+        # 托盘点现跑九色（替身只检出提供的 RED/YELLOW）：进候选的仍是这两色
         assert {det.color for det in snapshot.color_candidates} == {"RED", "YELLOW"}
         slots = {slot.color: slot for slot in snapshot.tray_slots}
         assert set(slots) == {"RED", "YELLOW"}
@@ -206,6 +206,33 @@ class TestCaptureObservation:
         assert yellow_slot.visible is True
         assert yellow_slot.center_xy_m[0] == pytest.approx(0.52, abs=2e-3)
         assert yellow_slot.center_xy_m[1] == pytest.approx(-0.22, abs=2e-3)
+
+    @pytest.mark.asyncio
+    async def test_tray_site_cyan_candidate_enters_tray_slots(self, tmp_path):
+        """托盘点也检九色：青/粉/棕候选经槽底平面解算进 tray_slots——T_CYAN 式
+        缝键、source=direct_color（形态合法但永不匹配六槽基线，归类层按独立方块解释）。"""
+        pose = flange_pose()
+        service, source = _make_service(tmp_path, FakeDetection({"CYAN": (0.48, -0.18)}, SLOT_FLOOR))
+        _synthetic_image(source.image_path)
+
+        snapshot = await service.capture_observation(
+            site=TRAY_SITE,
+            stage="assembly_bootstrap",
+            capture_pose=pose,
+            session_id="sess-1",
+            snapshot_revision=2,
+        )
+
+        assert {det.color for det in snapshot.color_candidates} == {"CYAN"}
+        slots = {slot.slot_id: slot for slot in snapshot.tray_slots}
+        assert set(slots) == {"T_CYAN"}
+        cyan = slots["T_CYAN"]
+        assert cyan.color == "CYAN"
+        assert cyan.source == "direct_color"
+        assert cyan.line_quality is None
+        assert cyan.visible is True
+        assert cyan.center_xy_m[0] == pytest.approx(0.48, abs=2e-3)
+        assert cyan.center_xy_m[1] == pytest.approx(-0.18, abs=2e-3)
 
 
 # ─── detect_observation：不再次采图 ───
