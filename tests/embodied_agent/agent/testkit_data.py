@@ -6,7 +6,8 @@
 （step_testkit）分离：替身只负责装配，不各自手写默认数据。
 
 生产拥有的名字从生产常量 import 派生，不重写（两类事实来源）：
-- 区主观察位经 `observation_stations.AREA_MAIN_STATIONS` 派生；
+- 区主观察位点位名经 `robot_protocol.waypoint_names`（`SOURCE_AREA_OBS`/`TARGET_AREA_OBS`，
+  v1 `observation_stations.AREA_MAIN_STATIONS` 已随 #1333 W3b-B3 退役）；
 - 生产航点名常量全部经 `robot.waypoint` 派生（issue #578 收 SCENE_OBS 等 4 个、
   issue #618 补 home/spare_*）。
 fake 子点位/位姿只在此处定义一次，装配与断言共用。
@@ -17,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from embodied_agent.agent.observation.models import ExplorationSnapshot
-from embodied_agent.agent.tasks.observation_stations import AREA_MAIN_STATIONS, sub_station_name
+from embodied_agent.agent.observation.sites import sub_site_name
 from embodied_agent.vision.models import BlockObservation, TraySlotObservation
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import (
@@ -35,8 +36,8 @@ from robot_protocol.waypoint_names import (
 )
 
 # 生产事实派生：区主观察位点位名（"source_area_obs" / "target_area_obs"）
-SOURCE_OBS: str = AREA_MAIN_STATIONS["source"].waypoint
-TARGET_OBS: str = AREA_MAIN_STATIONS["target"].waypoint
+SOURCE_OBS: str = SOURCE_AREA_OBS
+TARGET_OBS: str = TARGET_AREA_OBS
 
 # 生产航点名常量派生（issue #578/#618 后 robot.waypoint 为唯一事实来源；测试侧符号名不变）
 SCENE_OBS: str = SCENE_OBS_KEY
@@ -45,10 +46,10 @@ HOME: str = HOME_KEY
 WAYPOINT_SOURCE_OBS: str = SOURCE_AREA_OBS
 WAYPOINT_TARGET_OBS: str = TARGET_AREA_OBS
 
-# fake 子点位（经生产公式 sub_station_name 派生，#618：#555 口径的自动命名唯一事实来源）
+# fake 子点位（经生产公式 sub_site_name 派生，#618：自动命名唯一事实来源，随 v2 sites 收敛）
 # 装配缺省与断言共用这一份，改公式自动跟随
-SOURCE_SUBS: tuple[str, ...] = tuple(sub_station_name("source", n) for n in (1, 2))
-TARGET_SUBS: tuple[str, ...] = tuple(sub_station_name("target", n) for n in (1, 2))
+SOURCE_SUBS: tuple[str, ...] = tuple(sub_site_name("source", n) for n in (1, 2))
+TARGET_SUBS: tuple[str, ...] = tuple(sub_site_name("target", n) for n in (1, 2))
 
 # 位姿常量（自 step_testkit 迁入，全测试树单一定义；值必须一字不改）
 SOURCE_POSE = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)

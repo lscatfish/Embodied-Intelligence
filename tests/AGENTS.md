@@ -59,8 +59,8 @@
 
 ## 共享 testkit 与数据单一事实源
 
-- `embodied_agent/agent/step_testkit.py`：agent step 级共享测试工具——生产深模块窄构造工厂（`make_follower`/`make_searcher`/`make_executor`/`make_prior_builder`/`make_station_provider`）+ 记录型 I/O 替身 + 会话级 fake 家族 + `MockAI`/`drive_orchestrator`（orchestrator 级 AI fake 与事件链驱动，跨目录共用）。agent 测试装配深模块一律复用这些工厂，不再各自复刻；calibration/ 域测试经 sys.path.insert 跨目录复用，fake 家族不拆分。
-- `embodied_agent/agent/testkit_data.py`：agent 测试数据单一事实源——点位名/位姿/fake 子点位只在此定义一次，step_testkit 装配与测试断言共用同一份符号。生产拥有的名字从生产常量 import 派生不重写（区主观察位经 `AREA_MAIN_STATIONS`，航点名经 `robot_protocol.waypoint_names`，fake 子点位名经生产公式 `sub_station_name` 派生，公式由 `agent/test_observation_stations.py` 锁定——改名实验时该文件红为合法红）。测试引用点位名/位姿一律经此模块符号，不手打字面量。
+- `embodied_agent/agent/step_testkit.py`：agent step 级共享测试工具——生产深模块窄构造工厂（`make_follower`/`make_explorer`/`make_sites_store`/`make_executor`）+ 观察域替身族（`FakeExplorer` 脚本化帧回放、确认快照工厂）+ 记录型 I/O 替身 + 会话级 fake 家族 + `MockAI`/`drive_orchestrator`（orchestrator 级 AI fake 与事件链驱动，跨目录共用）。agent 测试装配深模块一律复用这些工厂，不再各自复刻；calibration/ 域测试经 sys.path.insert 跨目录复用，fake 家族不拆分。
+- `embodied_agent/agent/testkit_data.py`：agent 测试数据单一事实源——点位名/位姿/fake 子点位只在此定义一次，step_testkit 装配与测试断言共用同一份符号。生产拥有的名字从生产常量 import 派生不重写（区主观察位点位名经 `robot_protocol.waypoint_names`，航点名经 `robot_protocol.waypoint_names`，fake 子点位名经生产公式 `sites.sub_site_name` 派生，v2 命名公式由 `observation/test_sites.py` 锁定——改名实验时该文件红为合法红）。测试引用点位名/位姿一律经此模块符号，不手打字面量。
 - `embodied_agent/e2e/linked_rig_testkit.py`：联动 e2e 全栈装配单一事实源——仿真机械臂/视觉双服务端（共享 SimWorld）+ 相机模型真值发布 + 真实 RobotService/VisionService/WaypointManager 一体化搭建；e2e 目录内测试装配一律复用，不各自复制装配代码；相机模型合成经 `simulator/camera_ground_truth_testkit.py` 跨目录复用。
 - `embodied_agent/gui/payloads.py`：gui 测试请求体单一事实源——每端点族一个工厂函数（核心语义参数 + `**overrides`），实例化生产 Pydantic 请求模型并 `model_dump()`，字段名与默认值由生产模型单点拥有；gui 路由测试 HTTP 请求体一律经 payloads 工厂产出，不手写 dict。
 - `embodied_agent/vision/color_testkit.py`：vision 测试颜色名单一事实源——中文色名锚点（`ZH_RED` 等，测试侧唯一定义处）+ 英文色名自生产 `robot_protocol.colors.ZH_TO_EN` 派生（`EN_RED` 等，生产改名自动跟随）+ 英文六色全集 `COLORS_EN`；测试引用颜色名一律经此符号；数据集真值契约（检出数/像素/容差/照片名）留各测试文件。

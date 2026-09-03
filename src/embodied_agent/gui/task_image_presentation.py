@@ -196,8 +196,8 @@ class TaskImagePresentationService:
                 last_result=self._consume_pending_result(),
             )
             return
-        if kind in ("step_skipped", "step_failed"):
-            # 跳过/失败原因挂到下一条指令上显示（不闪现）：reason 与前端 i18n
+        if kind == "step_skipped":
+            # 跳过原因挂到下一条指令上显示（不闪现）：reason 与前端 i18n
             # last_result code 同名同义
             reason = activity.get("reason")
             if reason is not None:

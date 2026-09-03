@@ -12,7 +12,7 @@
 默认值派生优先级（从生产单点派生，不重写）：
 1. 生产 Pydantic 模型字段默认值（经 `model_dump()` 派生，如 package="bridge"、
    translation_step_mm=0.5、confirmations=[]、note=""）；
-2. 生产事实常量（航点名引 `robot.waypoint`，area 引 `AREA_MAIN_STATIONS` 键）；
+2. 生产事实常量（航点名引 `robot.waypoint`，主观察位 site_id 引 `agent.observation.sites` 常量）；
 3. 必填无语义默认的参数由工厂给代表性默认（如 ip/user/password 用测试假值）。
 """
 

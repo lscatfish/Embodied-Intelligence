@@ -160,7 +160,6 @@
       "camera_to_suction_dx": "Camera-to-Suction DX (m)",
       "camera_to_suction_dy": "Camera-to-Suction DY (m)",
       "work_z": "Work Height (m)",
-      "capture_positions": "Capture Positions",
       "hover_clearance": "Hover Clearance (m)",
       "grip_press_m": "Grip Press (m)",
       "release_settle_s": "Release Settle (s, do not set 0)",

@@ -75,10 +75,6 @@ class TestAnnouncementText:
         activity = TaskActivity(kind=TaskActivityKind.STEP_SKIPPED, reason=reason, **fields)
         assert activity.announcement_text() == expected
 
-    def test_step_failed_placement(self):
-        activity = TaskActivity(kind=TaskActivityKind.STEP_FAILED, reason="placement_failed", block_color="红")
-        assert activity.announcement_text() == "红方块放置异常，吸盘可能未释放，请检查"
-
     def test_unknown_abort_reason_raises_without_fallback(self):
         """映射无兜底（issue #390）：未配文案的 abort 原因词当场 KeyError，宁停不猜。"""
         activity = TaskActivity(

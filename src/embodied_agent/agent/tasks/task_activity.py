@@ -21,7 +21,6 @@ class TaskActivityKind(StrEnum):
 
     STEP_STARTED = "step_started"
     STEP_SKIPPED = "step_skipped"
-    STEP_FAILED = "step_failed"
     STEP_COMPLETED = "step_completed"
     RECAP = "recap"
     ALIGN_FAILED = "align_failed"
@@ -78,10 +77,6 @@ class TaskActivity:
             return f"{self.block_color}方块放置位置偏离{self.tray_color}托盘，已标记异常"
         if self.kind is TaskActivityKind.STEP_SKIPPED:
             return self._skipped_text()
-        if self.kind is TaskActivityKind.STEP_FAILED:
-            # 文案点明吸盘（issue #207）：复测异常的最常见物理原因是吸盘未释放
-            # （方块被带走、拍到空托盘），不区分原因现场无从排查
-            return f"{self.block_color}方块放置异常，吸盘可能未释放，请检查"
         return None
 
     def payload(self) -> dict:

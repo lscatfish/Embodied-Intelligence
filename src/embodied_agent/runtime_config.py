@@ -50,7 +50,6 @@ class RuntimeConfigPaths:
     root: Path
     manifest: Path
     waypoints: Path
-    observation_stations: Path
     observation_sites: Path
     motion_assignments: Path
     calibration: Path
@@ -66,7 +65,6 @@ class RuntimeConfigPaths:
             root=root_path,
             manifest=root_path / "manifest.json",
             waypoints=root_path / "waypoints.json",
-            observation_stations=root_path / "observation_stations.json",
             observation_sites=root_path / "observation_sites.json",
             motion_assignments=root_path / "motion" / "assignments.json",
             calibration=calibration,
