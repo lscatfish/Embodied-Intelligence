@@ -2,8 +2,9 @@
 """本地高度来源命令解析测试（issue #1340 H6）。
 
 只接受明确短语集合，不做模糊近义猜测；容错仅限首尾空白与标点。looks_like_
-height_command 是 Orchestrator 播报「未识别」反馈的轻量意图闸门（含关键词即拦截，
-不含则不拦截）。
+height_command 是 Orchestrator 播报「未识别」反馈的轻量意图闸门：含「高度」、
+或「测量」与高度来源词（人工/视觉）共现即拦截；普通「测量」指令放行给大模型
+（评审 P3-③ 收紧）。
 """
 
 from __future__ import annotations
@@ -12,7 +13,9 @@ import pytest
 
 from embodied_agent.agent.height.commands import (
     HEIGHT_COMMAND_KEYWORDS,
+    HEIGHT_SOURCE_WORDS,
     MANUAL_PHRASES,
+    MEASURE_WORD,
     MULTIVIEW_PHRASES,
     looks_like_height_command,
     parse_height_source_command,
@@ -95,9 +98,18 @@ def test_near_synonym_and_incomplete_rejected(text):
 
 def test_looks_like_detects_height_command_keywords():
     assert looks_like_height_command("使用人工高度")
-    assert looks_like_height_command("切换到人工测量")  # 关键词「测量」
+    assert looks_like_height_command("切换到人工测量")  # 测量 + 来源词「人工」
     assert looks_like_height_command("改用人工高度")  # 未命中明确短语但含关键词
     assert looks_like_height_command("不完整的高度命令")
+
+
+def test_measure_alone_is_not_height_command():
+    # 普通「测量」指令（与高度来源无关）不算高度命令、放行给大模型（评审 P3-③ 收紧）
+    assert not looks_like_height_command("测量一下")
+    assert not looks_like_height_command("请测量")
+    assert not looks_like_height_command("先测量再装配")
+    assert looks_like_height_command("人工测量")  # 测量 + 来源词 → 拦截
+    assert looks_like_height_command("视觉测量")
 
 
 def test_looks_like_does_not_intercept_other_commands():
@@ -110,8 +122,10 @@ def test_looks_like_does_not_intercept_other_commands():
 
 
 def test_keywords_constant_covers_both_phrase_families():
-    # 「高度」与「测量」两条关键词足以覆盖四个明确短语的意图检测
+    # 「高度」命中即拦截；「测量」须与来源词（人工/视觉）共现——四个明确短语均被拦截
     assert "高度" in HEIGHT_COMMAND_KEYWORDS
-    assert "测量" in HEIGHT_COMMAND_KEYWORDS
+    assert "人工" in HEIGHT_SOURCE_WORDS
+    assert "视觉" in HEIGHT_SOURCE_WORDS
+    assert MEASURE_WORD == "测量"
     for phrase in MANUAL_PHRASES | MULTIVIEW_PHRASES:
         assert looks_like_height_command(phrase)

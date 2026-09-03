@@ -151,6 +151,18 @@ def test_request_mode_idle_applies_pending_target_immediately(tmp_path):
     assert step2.mode == HeightSourceMode.MANUAL
 
 
+def test_request_mode_session_id_filled(tmp_path):
+    """HeightSourceChange 带 session_id：有会话时填入，无会话（进程级）为 None（评审 P3-④）。"""
+    store, service = make_service(tmp_path)
+    # 无会话：进程级空闲切换 → session_id 为 None
+    change = service.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")
+    assert change.session_id is None
+    # 有会话：变更记录归属会话
+    service.start_session("s1")
+    change = service.request_mode(HeightSourceMode.MULTIVIEW, request_text="使用视觉高度")
+    assert change.session_id == "s1"
+
+
 def test_step_snapshot_frozen_during_step(tmp_path):
     _, service = make_service(tmp_path)
     service.start_session("s1")

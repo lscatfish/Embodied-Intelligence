@@ -909,8 +909,32 @@ class TestHeightSourceCommand:
 
     @pytest.mark.asyncio
     async def test_executing_other_commands_still_ignored(self, tmp_path):
-        """执行中非 stop/reset/高度命令仍忽略；近义高度命令（含关键词但未命中）也静默忽略不播报。"""
+        """执行中非 stop/reset/高度命令仍忽略（不播报、不落大模型）。"""
         ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        ctx.ai = _CountingAI()
+        service = self._make_height_service(tmp_path)
+        service.start_session("s1")
+        service.begin_step(session_id="s1", step=1)
+        orch = AgentOrchestrator(ctx, height_service=service)
+        async with drive_orchestrator(orch):
+            orch.state = AgentState.EXECUTING_TASK2
+            await ctx.speech.emit_asr("今天天气不错")
+            await ctx.announcer.wait_idle()
+
+            snap = service.snapshot("s1")
+            assert snap.mode == HeightSourceMode.MULTIVIEW
+            assert snap.pending_mode is None
+            assert not ctx.speech.spoken  # 普通指令执行中静默忽略
+            assert ctx.ai.recognize_calls == 0
+
+    @pytest.mark.asyncio
+    async def test_executing_near_synonym_announces_unrecognized(self, tmp_path):
+        """执行中近义高度命令（含高度词但未命中明确短语）：播报未识别、不登记 pending、不落大模型。
+
+        评审 P3-①：执行态疑似高度命令不得静默忽略（#1340 §五.7 来源不明播「未识别…」）。
+        """
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        ctx.ai = _CountingAI()
         service = self._make_height_service(tmp_path)
         service.start_session("s1")
         service.begin_step(session_id="s1", step=1)
@@ -922,8 +946,73 @@ class TestHeightSourceCommand:
 
             snap = service.snapshot("s1")
             assert snap.mode == HeightSourceMode.MULTIVIEW
-            assert snap.pending_mode is None
-            assert not ctx.speech.spoken  # 执行中不播报「未识别」
+            assert snap.pending_mode is None  # 未登记 pending
+            assert "未识别高度来源，当前设置保持不变" in ctx.speech.spoken
+            assert ctx.ai.recognize_calls == 0  # 不落大模型
+
+    @pytest.mark.asyncio
+    async def test_step_gap_switch_announces_next_step(self, tmp_path):
+        """任务执行中、步骤间隙（active_step=None）切换成功：播成功反馈并追加「下一步生效」。
+
+        现有 pending 用例均先 begin_step，本用例专门覆盖执行态无活动步骤的间隙场景
+        （评审 P2，#1340 §五.6「两步之间切换时追加『下一步生效』」）。
+        """
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        ctx.ai = _CountingAI()
+        service = self._make_height_service(tmp_path)
+        service.start_session("s1")  # 会话已开但未 begin_step → active_step=None
+        orch = AgentOrchestrator(ctx, height_service=service)
+        async with drive_orchestrator(orch):
+            orch.state = AgentState.EXECUTING_TASK2
+            await ctx.speech.emit_asr("使用人工高度")
+            await ctx.announcer.wait_idle()
+
+            assert service.snapshot("s1").mode == HeightSourceMode.MANUAL  # 间隙立即生效
+            assert "已切换为人工高度。下一步抓取/放置时生效。" in ctx.speech.spoken
+            assert ctx.ai.recognize_calls == 0
+
+    @pytest.mark.asyncio
+    async def test_reaffirm_current_mode_reports_already(self, tmp_path):
+        """重申当前模式（模式未变化）：如实播报「当前已是…」，不虚报「已切换」（评审 P3-⑤）。"""
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        service = self._make_height_service(tmp_path)
+        service.start_session("s1")
+        orch = AgentOrchestrator(ctx, height_service=service)
+        async with drive_orchestrator(orch):
+            await ctx.speech.emit_wakeup()
+            await ctx.speech.emit_asr("使用人工高度")
+            await ctx.announcer.wait_idle()
+            assert "已切换为人工高度。" in ctx.speech.spoken
+
+            await ctx.speech.emit_asr("使用人工高度")  # 重申当前模式
+            await ctx.announcer.wait_idle()
+
+            assert service.snapshot("s1").mode == HeightSourceMode.MANUAL
+            assert ctx.speech.spoken[-1] == "当前已是人工高度，设置保持不变"
+            assert not any("已切换" in s for s in ctx.speech.spoken[1:])  # 重申后不再称「已切换」
+
+    @pytest.mark.asyncio
+    async def test_waiting_stop_combo_not_intercepted(self, tmp_path):
+        """WAITING 态「取消 + 高度词」组合：stop 优先级最高，不被高度命令闸门截胡（评审 P3-②）。
+
+        不播「未识别高度来源」、高度模式不变、不登记 pending、不落大模型，走停止流程。
+        """
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        ctx.ai = _CountingAI()
+        service = self._make_height_service(tmp_path)
+        service.start_session("s1")
+        orch = AgentOrchestrator(ctx, height_service=service)
+        async with drive_orchestrator(orch):
+            await ctx.speech.emit_wakeup()
+            assert orch.state == AgentState.WAITING
+            await ctx.speech.emit_asr("取消使用人工高度")
+            await ctx.announcer.wait_idle()
+
+            assert orch.state == AgentState.IDLE  # 走停止流程
+            assert service.snapshot("s1").mode == HeightSourceMode.MULTIVIEW
+            assert service.snapshot("s1").pending_mode is None
+            assert "未识别高度来源，当前设置保持不变" not in ctx.speech.spoken
+            assert ctx.ai.recognize_calls == 0
 
     @pytest.mark.asyncio
     async def test_stop_priority_not_intercepted(self, tmp_path, wait_until):
@@ -1000,6 +1089,7 @@ class TestHeightSourceCommand:
             await ctx.announcer.wait_idle()
 
         entry = next(e for e in fake_logger.entries if e["action"] == "height_mode_change")
+        assert "session=s1" in entry["data"]  # 评审 P3-④：#1340 §五.8 每次变更记录 session_id
         assert "旧=multiview" in entry["data"]
         assert "新=manual" in entry["data"]
         assert "applied=True" in entry["data"]
