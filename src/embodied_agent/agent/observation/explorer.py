@@ -33,7 +33,9 @@ workspace 提交（issue #1331 §八/#1357）：统一经 ``workspace.apply_obse
 以整帧 transition 元组为原子提交单位（先验证全部事件 → board_moved 复用
 commit_board_follow 持久化+基线传播 → 明确独立移动的已固连方块转 ANOMALOUS →
 任一验证或板提交失败不应用其余内存变化）；occluded/reappeared/capture_failed
-不撤销固连。观察链不得绕过原子入口逐项调用现有写方法。
+不撤销固连。观察链不得绕过原子入口逐项调用现有写方法；提交失败
+（applied=False）时 explorer 显式抛错——不更新轨迹、不发布该帧，发布快照
+不得声称未提交的状态变化（端到端原子性）。
 
 快照 ``relations`` 恒空 tuple：方块-槽位固连关系唯一事实源在 workspace aggregate，
 快照不镜像。六槽色口径直接复用 ``assessment.TRAY_SLOT_COLORS``（其自
@@ -82,7 +84,7 @@ if TYPE_CHECKING:
     # 协作取消守卫经构造注入（鸭子型 checkpoint）；运行时 import 会经 context →
     # workspace → observation 包形成环，与 step.py 一律 TYPE_CHECKING
     from embodied_agent.agent.context import CancellationGuard
-    from embodied_agent.agent.workspace import AssemblyWorkspace
+    from embodied_agent.agent.workspace import AssemblyWorkspace, ObservationCommitResult
 
 # bootstrap 实体集只收直接观测（detect 产出的槽观测来源仅有 direct_line/direct_color；
 # 口径窄于 assessment.MATCHED_SLOT_SOURCES——bootstrap 帧不经过归类，不会出现
@@ -146,27 +148,16 @@ class ObservationExplorer:
 
         sites = self._eligible_sites(required_role)
         if not sites:
-            self._regions[required_role] = SemanticRegionBinding(
-                role=required_role,
-                status=RegionStatus.UNRESOLVED,
-                site_ids=(),
-                evidence_ids=(),
-                confidence=None,
-                reason="无可用观察点（全部未示教、禁用或重复）",
-            )
-            return self._publish(entities=())
+            return self._publish_unavailable(required_role)
 
         tried: list[str] = []
         last_candidate_reason: str | None = None
         for site in sites:
             self._cancel.checkpoint()
             await self._move_to_site(required_role, site, motion)
-            frame = await self._capture(site, stage=stage, session_id=session_id)
-            if not frame.color_candidates and not frame.tray_slots:
-                # 空帧原地复拍一次（同一次尝试只复拍一回，以第二帧为准）
-                self._log("agent", "explore_empty_recapture", f"site_id={site.site_id}")
-                await asyncio.sleep(self._recapture_delay_s)
-                frame = await self._capture(site, stage=stage, session_id=session_id)
+            frame = await self._capture_with_recapture(
+                site, stage=stage, session_id=session_id, event="explore_empty_recapture"
+            )
 
             if required_role == "tray_area" and not self._workspace.tray_constellation():
                 # bootstrap：基线未建不跑归类，直接评估槽观测（六槽色口径见模块 docstring）
@@ -244,15 +235,7 @@ class ObservationExplorer:
 
         sites = self._eligible_sites(required_role)
         if not sites:
-            self._regions[required_role] = SemanticRegionBinding(
-                role=required_role,
-                status=RegionStatus.UNRESOLVED,
-                site_ids=(),
-                evidence_ids=(),
-                confidence=None,
-                reason="无可用观察点（全部未示教、禁用或重复）",
-            )
-            return self._publish(entities=())
+            return self._publish_unavailable(required_role)
 
         tried: list[str] = []
         last_snapshot: ExplorationSnapshot | None = None
@@ -260,18 +243,19 @@ class ObservationExplorer:
             self._cancel.checkpoint()
             await self._move_to_site(required_role, site, motion)
             try:
-                frame = await self._capture(site, stage=stage, session_id=session_id)
-                if not frame.color_candidates and not frame.tray_slots:
-                    self._log("agent", "survey_empty_recapture", f"site_id={site.site_id}")
-                    await asyncio.sleep(self._recapture_delay_s)
-                    frame = await self._capture(site, stage=stage, session_id=session_id)
-                last_snapshot = await self._observe_frame(frame, site, (required_role,))
-                tried.append(site.site_id)
+                # 只包采集链路（采帧 + 空帧复拍）；归类/关联/workspace 帧级提交等
+                # 观察管线逻辑错误直接上抛（与 discover 口径一致），不当采集失败吞掉
+                frame = await self._capture_with_recapture(
+                    site, stage=stage, session_id=session_id, event="survey_empty_recapture"
+                )
             except Exception as exc:  # noqa: BLE001 - 采集链路异常即真正失败（不把移动/遮挡/耗时计为失败）
                 self._failures.append(
                     ExplorationFailure(role=required_role, site_id=site.site_id, reason=f"survey 采集失败: {exc}")
                 )
                 self._log("agent", "survey_site_failed", f"site_id={site.site_id} reason={exc}")
+                continue
+            last_snapshot = await self._observe_frame(frame, site, (required_role,))
+            tried.append(site.site_id)
 
         if last_snapshot is None:
             # 全部观察点采集失败：终态 UNRESOLVED（不作负语义结论，供调用方换点/补拍）
@@ -388,6 +372,8 @@ class ObservationExplorer:
 
         采帧（调用方完成）→ workspace.observation_context() 导出 → 候选归类
         （板先）→ 全局一对一关联 → workspace 提交 → 更新轨迹 → 发布不可变快照。
+        提交失败（applied=False）显式抛错：不更新轨迹、不发布该帧——发布快照
+        不得声称未提交的状态变化（端到端原子性，#1357）。
         """
         context = self._workspace.observation_context()
         candidate_cls = classify_scene_candidates(snapshot=frame, context=context)
@@ -402,7 +388,10 @@ class ObservationExplorer:
             revision=frame.snapshot_revision,
         )
         classification = finalize_scene_classification(candidate_cls, association)
-        await self._commit_observations(classification)
+        commit = await self._commit_observations(classification)
+        if not commit.applied:
+            self._log("agent", "observe_commit_failed", f"session={self._session_id} reason={commit.reason}")
+            raise RuntimeError(f"观察事件帧级提交失败（{commit.reason}），本帧不更新轨迹、不发布快照")
         # 更新轨迹：关联结果即下一版完整轨迹（含 occluded/歧义保留/NEW 全量）
         self._tracks = {track.instance_id: track for track in association.tracks}
         self._transition_history.extend(classification.transitions)
@@ -415,16 +404,17 @@ class ObservationExplorer:
             transitions=classification.transitions,
         )
 
-    async def _commit_observations(self, classification) -> None:
+    async def _commit_observations(self, classification) -> ObservationCommitResult:
         """workspace 帧级原子提交（issue #1331 §八/#1357）。
 
         统一经 ``workspace.apply_observation_transitions`` 以整帧 transition
         元组为提交单位：先验证全部事件 → board_moved 复用 commit_board_follow
         （持久化+基线传播）→ 明确独立移动的已固连方块经 mark_relation_anomalous
         转 ANOMALOUS；occluded/reappeared/capture_failed 不撤销固连。任一验证或
-        板提交失败返回 applied=False，旧基线与关系保持不变（无半更新）。
+        板提交失败返回 applied=False（旧基线与关系保持不变，无半更新），由调用方
+        决定后续处置。
         """
-        await self._workspace.apply_observation_transitions(classification.transitions)
+        return await self._workspace.apply_observation_transitions(classification.transitions)
 
     def _ensure_fixed_tracks(self, context) -> None:
         """把 workspace 已确认固连关系实例的种子轨迹补进 ``_tracks``（#1331 W4）。
@@ -472,6 +462,37 @@ class ObservationExplorer:
         )
         self._observations.append(frame)
         return frame
+
+    async def _capture_with_recapture(
+        self,
+        site: ObservationSite,
+        *,
+        stage: str,
+        session_id: str,
+        event: str,
+    ) -> ObservationSnapshot:
+        """采帧 + 空帧原地复拍一次（discover/survey 共用，仅日志事件名不同）。
+
+        同一次尝试只复拍一回，以第二帧为准。
+        """
+        frame = await self._capture(site, stage=stage, session_id=session_id)
+        if not frame.color_candidates and not frame.tray_slots:
+            self._log("agent", event, f"site_id={site.site_id}")
+            await asyncio.sleep(self._recapture_delay_s)
+            frame = await self._capture(site, stage=stage, session_id=session_id)
+        return frame
+
+    def _publish_unavailable(self, role: str) -> ExplorationSnapshot:
+        """无可用观察点：UNRESOLVED 绑定 + 空实体发布（discover/survey 共用）。"""
+        self._regions[role] = SemanticRegionBinding(
+            role=role,
+            status=RegionStatus.UNRESOLVED,
+            site_ids=(),
+            evidence_ids=(),
+            confidence=None,
+            reason="无可用观察点（全部未示教、禁用或重复）",
+        )
+        return self._publish(entities=())
 
     async def _move_to_site(self, role: str, site: ObservationSite, motion) -> None:
         """role → 运动映射：tray_area→target 先验采样、block_area→source 先验

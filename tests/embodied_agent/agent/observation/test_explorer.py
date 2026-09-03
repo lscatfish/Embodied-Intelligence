@@ -17,23 +17,27 @@ import pytest
 from assessment_testkit import (
     FAR_AWAY_XY,
     SIX_TRAY_COLORS,
+    TRAY_COLOR_PRIORS,
     direct_slots_for,
     make_snapshot,
     make_workspace,
+    occupy_slot,
+    register_instances,
     six_direct_slots,
     slot_obs,
 )
-from step_testkit import LogRecorder, RecordingRobot, make_cancel
+from step_testkit import FailingCompensation, LogRecorder, RecordingRobot, make_cancel
 from testkit_data import WAYPOINT_TARGET_OBS, fake_waypoint_world
 
 from embodied_agent.agent.observation.explorer import ObservationExplorer
-from embodied_agent.agent.observation.models import RegionStatus, TrackState
+from embodied_agent.agent.observation.models import RegionStatus, RelationState, TrackState
 from embodied_agent.agent.observation.sites import (
     OBSERVATION_SITES_SCHEMA_VERSION,
     TARGET_MAIN_SITE_ID,
     ObservationSiteStore,
     sub_site_name,
 )
+from embodied_agent.agent.workspace import AssemblyWorkspace, WorkspaceObject
 from embodied_agent.vision.models import TraySlotObservation
 
 
@@ -102,11 +106,22 @@ def write_sites_document(tmp_path, entries) -> ObservationSiteStore:
     return ObservationSiteStore(path)
 
 
-def make_rig(tmp_path, frames, *, baseline=False, with_subs=False, sites=None, failure_limit=3):
-    """探索装配束：真实 workspace/sites + 记录型 robot/vision/motion 替身。"""
+def make_rig(tmp_path, frames, *, baseline=False, with_subs=False, sites=None, failure_limit=3, compensation=None):
+    """探索装配束：真实 workspace/sites + 记录型 robot/vision/motion 替身。
+
+    compensation 非 None 时注入补偿替身（提交失败注入/探针，workspace 侧聚合
+    测试职责），基线照常经公开接口建立。
+    """
     robot = RecordingRobot(waypoints=fake_waypoint_world(with_subs=with_subs))
     vision = FakeVision(frames)
-    workspace = make_workspace(baseline=baseline)
+    if compensation is not None:
+        workspace = AssemblyWorkspace(compensation)
+        if baseline:
+            from assessment_testkit import record_six_slot_baseline
+
+            record_six_slot_baseline(workspace)
+    else:
+        workspace = make_workspace(baseline=baseline)
     store = sites if sites is not None else ObservationSiteStore(tmp_path / "observation_sites.json")
     log_recorder = LogRecorder()
     motion = FakeMotion()
@@ -529,3 +544,80 @@ class TestSurvey:
 
         assert snapshot.failures == ()
         assert {t.kind for t in snapshot.transitions} == {"occluded"}
+
+
+class TestCommitFailureAtomicity:
+    """帧级提交失败（applied=False）的端到端原子性（#1331 整线评审 Standards-P1）：
+    explorer 消费 ``ObservationCommitResult``，失败帧不更新轨迹、不发布快照。"""
+
+    @pytest.mark.asyncio
+    async def test_board_persist_failure_frame_not_published(self, tmp_path):
+        """板动帧（board_moved 事件）补偿持久化失败 → observe_at_current 显式抛错；
+        该帧未发布（snapshot 为 None）、板基线未动；后续正常帧照常提交发布。"""
+        # 六槽整体偏移 8mm：命中槽匹配容差（板可拟合）且超板动显著门槛（5mm）→ 产出 board_moved
+        moved_frame = make_snapshot(tray_slots=six_direct_slots(offset_xy=(0.008, 0.0)))
+        rig = make_rig(
+            tmp_path,
+            [moved_frame, make_snapshot(tray_slots=six_direct_slots())],
+            baseline=True,
+            compensation=FailingCompensation(),
+        )
+        site = rig.sites.sites_for("tray_area")[0]
+
+        with pytest.raises(RuntimeError, match="提交失败"):
+            await rig.explorer.observe_at_current(site=site, stage="slot_check", session_id="s1", roles=("tray_area",))
+
+        assert rig.explorer.snapshot("s1") is None  # 失败帧未发布（不携带未提交的 board_moved）
+        # 板基线未动（workspace 实态与发布快照一致停在旧世界）
+        assert rig.workspace.prior_positions(WorkspaceObject.tray("黄")) == (TRAY_COLOR_PRIORS["YELLOW"],)
+
+        # 后续正常帧（无板事件，不触补偿提交）照常发布
+        recovered = await rig.explorer.observe_at_current(
+            site=site, stage="slot_check", session_id="s1", roles=("tray_area",)
+        )
+        assert recovered.binding_for("tray_area").status is RegionStatus.CONFIRMED
+
+    @pytest.mark.asyncio
+    async def test_survey_pipeline_error_not_swallowed_as_capture_failure(self, tmp_path):
+        """survey 异常口径只覆盖采集链路：观察管线错误（帧提交失败）直接上抛，
+        不记为「survey 采集失败」静默消化（#1331 整线评审 Standards-P2-4）。"""
+        moved_frame = make_snapshot(tray_slots=six_direct_slots(offset_xy=(0.008, 0.0)))
+        rig = make_rig(tmp_path, [moved_frame], baseline=True, compensation=FailingCompensation())
+
+        with pytest.raises(RuntimeError, match="提交失败"):
+            await rig.explorer.survey(session_id="s1", required_role="tray_area", stage="assembly", motion=rig.motion)
+
+        # 观察管线错误不是采集失败：无失败记录、无快照发布
+        assert rig.explorer.snapshot("s1") is None
+
+
+class TestBoardAndFixedBlockSimultaneousMove:
+    """>2cm 板动 + 固连块随板走端到端（#1331 §七「板和方块同时移动」，整线评审
+    Spec-P1-1/P1-2 共同上游切面的验收）：板动超槽匹配容差（20mm）时无锚点、
+    板解释失败 → 六槽候选与固连块候选全部不猜实体（无幽灵 NEW、无误判 moved），
+    固连关系保持 CONFIRMED，板基线不猜测传播。"""
+
+    @pytest.mark.asyncio
+    async def test_large_shift_fixed_block_follows_no_ghost_no_anomalous(self, tmp_path):
+        offset = (0.03, 0.0)  # 板整体平移 30mm（>20mm 槽匹配容差，>25mm 位置偏离触发同级）
+        slots = six_direct_slots(offset_xy=offset)  # 六槽候选随板偏移
+        green = TRAY_COLOR_PRIORS["GREEN"]
+        # 红块固连在绿槽上、随板走（候选位于偏移后的绿槽位）
+        slots.append(slot_obs("RED", (green[0] + offset[0], green[1] + offset[1])))
+        rig = make_rig(tmp_path, [make_snapshot(tray_slots=slots)], baseline=True)
+        register_instances(rig.workspace, {"INST_RED_1": "RED"})
+        occupy_slot(rig.workspace, "INST_RED_1", "GREEN")
+
+        snapshot = await _observe(rig, roles=("tray_area",))
+
+        # 板解释失败：整帧 unresolved（不虚报 ok），无板事件提交（不猜测传播基线）
+        assert snapshot.binding_for("tray_area").status is RegionStatus.UNRESOLVED
+        assert all(t.kind != "board_moved" for t in snapshot.transitions)
+        # 无幽灵 NEW（六槽位移候选不解释为独立方块）、固连块不误判 moved
+        assert all(t.kind not in ("new", "moved") for t in snapshot.transitions)
+        # 固连块轨迹保留（候选不猜实体 → occluded 保留轨迹，不撤销固连）
+        track = snapshot.track_for("INST_RED_1")
+        assert track is not None and track.state is TrackState.OCCLUDED
+        # 固连关系不被错标 ANOMALOUS、板基线未动
+        assert rig.workspace.relation_for_block("INST_RED_1").state is RelationState.CONFIRMED
+        assert rig.workspace.prior_positions(WorkspaceObject.tray("绿")) == (TRAY_COLOR_PRIORS["GREEN"],)
