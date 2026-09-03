@@ -15,16 +15,30 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simulator"))
 
 from linked_rig_testkit import BLOCK_TOP_TOUCH_Z, start_linked_rig  # noqa: E402
+from render_testkit import webgl_available  # noqa: E402
 
 from embodied_agent.vision.multiview import MultiViewHeightMeasurement, TaskMotionMultiviewAdapter  # noqa: E402
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402
 
+# 联动 e2e 依赖真实 WebGL 出图（#752 渲染统一）：无浏览器/GPU 环境整体跳过
+# （环境在线性例外，tests/AGENTS.md 已登记；真机部署机有 Edge）
+pytestmark = [
+    pytest.mark.skipif(
+        not webgl_available(),
+        reason="联动 e2e 需 playwright + 系统 Edge + GPU（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）",
+    ),
+    pytest.mark.xdist_group(
+        "render_gpu"
+    ),  # 真 GPU 出图测试同组串行：多 headless 浏览器并发抢独显会互相拖超时（#926 统一 render_gpu 组，与 simulator 侧 GPU 用例同组）
+    pytest.mark.webgl_gpu,  # GPU 串行组标记（#902）：解锁 `-m "not webgl_gpu"` 快速通道
+]
+
 
 @pytest.mark.asyncio
-@pytest.mark.xdist_group("render_gpu")
 async def test_multiview_recovers_block_top_truth(tmp_path):
     """基线不足时换站恢复：粗拍+归中（光轴近块）→ 换横向站 → 三角化过闸，顶面真值 ±5mm。"""
     rig = await start_linked_rig(tmp_path)
