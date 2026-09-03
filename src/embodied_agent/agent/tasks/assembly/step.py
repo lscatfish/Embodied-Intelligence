@@ -41,7 +41,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.agent.observation.assessment import SLOT_MATCH_TOLERANCE_M
-from embodied_agent.agent.observation.models import ExplorationSnapshot, SceneClassification
+from embodied_agent.agent.observation.models import BlockObservation, ExplorationSnapshot, SceneClassification
 from embodied_agent.agent.observation.sites import AREA_CANDIDATE_ROLES, ObservationSiteStore
 from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
@@ -425,26 +425,25 @@ class AssemblyStepExecutor:
     ) -> BlockMeasurement | None:
         """多目逐实例高度测量（issue #1332）：候选观察位状态机返回 BlockMeasurement。
 
-        质量闸未过/失败次数达上限 → None（调用方按 HEIGHT_UNRESOLVED 失败，
-        不退回单目/样例/历史高度）。源区测量带已放置排除集（20mm 消歧同语义）。
+        质量闸未过/失败次数达上限/静止或身份不一致 → None（调用方按
+        HEIGHT_UNRESOLVED 失败，不退回单目/样例/历史高度）。源区测量带已放置
+        排除集（20mm 消歧同语义）。
 
-        测量身份随 Explorer 当前实例（#1331 W6/#1358）：以观察链已确认/跟踪的同色
-        实例中心作 ``instance_hint``（候选消歧锚定在观察链实例位置）。生产多目仍
-        自行产出 ``instance_id``——完整身份接管（多目直接复用观察链 instance_id）
-        归 #1340 高度档案，本模块不另造身份公式。
+        测量身份由请求实例提供（#1340-H3/#1360 入口改为 canonical instance）：
+        ``_explorer_instance`` 取观察链已确认的同色实例作完整请求（多目只测量
+        不拥有身份）；多目返回 inconsistent 时本方法同样返回 None（身份/移动
+        重观测归 B4 #1362 完整接管，本模块暂存）。
         """
         multiview = self._multiview
         if multiview is None:
             raise RuntimeError("装配步未接线多目测量服务（MultiViewHeightMeasurement）")
         station_names = self._station_names(area)
         with image_stage_scope(self._vision, TaskImageStage("block_locate", color=color)):
-            measurement = await multiview.measure_block(
-                color,
-                size_mm=top_size_mm_for(color),
+            measurement = await multiview.measure_instance(
+                instance=self._explorer_instance(color, session_id),
                 waypoint=station_names[0],
                 stations=station_names,
                 motion=TaskMotionMultiviewAdapter(motion, self._robot, area=area),
-                instance_hint=self._explorer_instance_hint(color, session_id),
                 exclude_near=list(self._workspace.placed_exclusions()) if area == "source" else (),
             )
         if measurement.quality.status != "valid":
@@ -457,19 +456,27 @@ class AssemblyStepExecutor:
             return None
         return measurement
 
-    def _explorer_instance_hint(self, color: str, session_id: str) -> tuple[float, float] | None:
-        """从 Explorer 当前会话实例取该色实例的关联中心（观察链身份的位置证据）。
+    def _explorer_instance(self, color: str, session_id: str) -> BlockObservation:
+        """从 Explorer 当前会话实例取该色实例作测量请求身份（观察链 canonical instance）。
 
         只消费发布快照公开查询（``active_blocks``）；无当前会话或该色无已确认
-        实例返回 None（多目侧按无先验消歧，与未接线前行为一致）。
+        实例时构造临时实例值对象（B4 #1362 完整接管前的暂存路径：只提供身份
+        容器与位置提示，center_xy_m=None = 无位置先验，多目按无 hint 消歧）。
         """
         snapshot = self._explorer.snapshot(session_id)
-        if snapshot is None:
-            return None
-        for block in snapshot.active_blocks(color=to_en(color)):
-            if block.center_xy_m is not None:
-                return block.center_xy_m
-        return None
+        if snapshot is not None:
+            for block in snapshot.active_blocks(color=to_en(color)):
+                return block
+        return BlockObservation(
+            instance_id=f"step-temp-{session_id[:8]}-{to_en(color).lower()}",
+            color=to_en(color),
+            size_mm=top_size_mm_for(color),
+            center_xy_m=None,
+            top_contact_z_m=None,
+            angle_deg=None,
+            region_roles=(),
+            evidence_ids=(),
+        )
 
     def _station_names(self, area: Literal["source", "target"]) -> list[str]:
         """本区候选观察位序列（主观察位 + 同角色其余观察点，issue #1332 多目换位）。"""

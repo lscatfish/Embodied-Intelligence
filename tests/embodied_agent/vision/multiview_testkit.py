@@ -3,7 +3,9 @@
 
 世界真值用 camera_model_testkit 的 cv2 独立 oracle 正向投影渲染像素候选
 （不复制生产解算）；fake 只伪造 robot/vision/motion 的 I/O 边界，行为注入
-（漏检/噪声/移动/多候选/采集异常）按帧脚本驱动。
+（漏检/噪声/移动/多候选/采集异常）按帧脚本驱动。canonical 请求实例由
+``make_instance`` 单点构造（#1360 入口改为调用方提供实例，测试断言结果
+instance_id 恒等于它）。
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from camera_model_testkit import ANCHOR_TOUCH, CUP_OFFSET, project, synthetic_model  # noqa: E402
 
+from embodied_agent.agent.observation.models import BlockObservation  # noqa: E402
 from embodied_agent.vision.models import BlockFrameDetections, ColorCandidate  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 
@@ -43,6 +46,32 @@ class SyntheticBlock:
     contact_z: float
     size_mm: float
     angle_deg: float = 0.0
+
+
+def make_instance(
+    block: SyntheticBlock,
+    *,
+    color: str = "RED",
+    instance_id: str = "obs-inst-0001",
+    center_xy_m: tuple[float, float] | None = None,
+) -> BlockObservation:
+    """构造 canonical 请求实例（调用方提供，多目入口消费；#1360）。
+
+    测试断言结果 instance_id 恒等于它（多目内部不生成/不换身份）。center_xy_m
+    缺省取真值块中心（测量身份的位置提示）；传 None 模拟无位置先验。
+    """
+    if center_xy_m is None:
+        center_xy_m = (block.x, block.y)
+    return BlockObservation(
+        instance_id=instance_id,
+        color=color,
+        size_mm=block.size_mm,
+        center_xy_m=center_xy_m,
+        top_contact_z_m=None,
+        angle_deg=block.angle_deg or None,
+        region_roles=(),
+        evidence_ids=(),
+    )
 
 
 def block_detections(

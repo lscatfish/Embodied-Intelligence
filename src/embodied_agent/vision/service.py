@@ -840,7 +840,7 @@ class VisionService:
     def build_place_on_block_target(self, support: BlockMeasurement, carried: BlockMeasurement) -> PickTarget:
         """叠放目标组装（方案 §7.2）：z = 承载实例顶面接触 Z + 被放实例自身高度。
 
-        承载块顶面必须是当前重新观测的结果（调用方负责先 measure_block），
+        承载块顶面必须是当前重新观测的结果（调用方负责先 measure_instance），
         不沿用旧测量或原放置坐标。
         """
         return assemble_place_on_block_target(support, carried)
