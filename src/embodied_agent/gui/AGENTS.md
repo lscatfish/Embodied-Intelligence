@@ -9,7 +9,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 | `server.py` | `GuiServer`：Socket.IO 事件注册、`push_*` 推送；五项服务状态委托 `embodied_agent/health.py` 的 `SystemHealthMonitor`；持有统一运动控制 hub 单例 `motion_hub`；配置提交唯一 seam `commit_config` |
 | `task_image_presentation.py` | `TaskImagePresentationService`：首页任务图片与当前工作状态的内存缓存、只读事件投影（TaskActivity 事件 + 结构化日志 + 状态迁移 + 图片阶段）；revision 与 Socket 推送单一拥有者；只保存公开展示状态，不参与视觉或任务决策 |
 | `routes.py` | REST 公开入口，仅重导出 `api.router.create_router` |
-| `api/` | REST 路由 adapter：`router.py` 组合根（`prefix="/api"`）；按 agent、speech、media、eai、zones、motion（运动配置）、motion_control（统一运动控制）、calibration、homography（含平面标定）、tool（吸盘工具标定）、color_calibration、observation_sites（任务二观察点）、verticality、placement（correction/compensation）分域注册；请求体 Pydantic 模型随域模块放置 |
+| `api/` | REST 路由 adapter：`router.py` 组合根（`prefix="/api"`）；按 agent、speech、media、eai、zones、motion（运动配置）、motion_control（统一运动控制）、calibration、homography（含平面标定）、tool（吸盘工具标定）、color_calibration、observation_sites（任务二观察点）、assembly_heights（人工高度档案）、verticality、placement（correction/compensation）分域注册；请求体 Pydantic 模型随域模块放置 |
 | `api/motion.py` | 运动配置完整草稿读写、revision/超档冲突响应，以及 Lua 五档四参数实时只读查询 |
 | `api/step_payload.py` | 四会话通用步骤端点载荷模型与校验（`StepPayload`：side/action 词表 + StrictInt index + extra=forbid，畸形载荷 400） |
 | `api/motion_control.py` | 统一运动控制：模块激活互斥与统一点动（`/motion/active`（心跳带 `?holder=` 身份）、`step-options`、`activate`/`deactivate`/`jog`），与 `api/motion.py` 同前缀共存；会话模块 jog dispatch 到组合根注入的会话服务 |
@@ -57,6 +57,13 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 - `GET/POST /api/speech/env`：读写根 `.env` 的 `AUBO_SPEECH_WAKEUP_ENGINE`（选项 `azure`/`kws`），GET 带两引擎就绪度（口径同语音服务 `/health`，见 `ops/speech/env.py`）；POST 同时把该键写进 `deploy/linux/speech_dist/.env`（响应含 `box_env_synced=true`；盒子端推理需重新部署或重启盒子语音服务后生效）。`GET/POST /api/eai_box/speech_env`：直接读写 `deploy/linux/speech_dist/.env`（白名单见 `ops/speech/box_env.py`）。
 - 实现登记处：HTTP 语音服务端点唯一权威定义在 `net/speech_endpoints.py::SpeechEndpoints`（8765 端口单点）；`/health` 就绪探针唯一实现在 `speech/health_probe.py`；切换事务编排在 `ops/speech/location.py::InferenceLocationSwitcher`（探测→patch→commit→启停→结构化结果），`api/speech.py` 只做参数校验与错误码翻译。i18n 键在 `locales/*.json` 的 `speechServicePanel`/`eaiBoxPanel` 下。
 
+### 人工高度档案 REST 契约（issue #1364 手填入口）
+
+- `GET /api/assembly/heights` → `{revision, updated_at, heights_mm}`（九键全量模板，未填写色为 null）。
+- `PUT /api/assembly/heights`：必传 `expected_revision` + 完整九色 `heights_mm`（部分更新拒绝 400）；revision 冲突 409 `detail={"reason":"revision_conflict","current_revision":...}`；非法值（0/负数/NaN/Infinity/字符串数字/未知颜色键/bool）与畸形载荷 400（数值合法性判定唯一实现在 `agent/height/profile.py`，路由层只做错误码翻译与「完整九色」接口层约束）；成功返回与 GET 相同的档案视图。
+- 前端 `api.js` 对应 `getAssemblyHeights()`/`updateAssemblyHeights(expectedRevision, heightsMm)`；页面 `AssemblyHeightsView.vue`（路由 `/assembly-heights`，导航「人工高度」）：九色 mm 数值输入、保存/放弃、revision 冲突提示；**无「默认填 30」按钮**，30/28 只作为顶面规格说明文案（不写进高度字段）。i18n 键 `assemblyHeights`。
+- store 由组合根（`cli.py::serve`）创建并与 `BlockHeightService` 共享同一实例（#1364 组合根收敛）：`create_router` 经 `height_store=` 注入，路由层不自建存储、不各自读盘缓存。
+
 ### 运动配置 REST 契约
 
 - `GET /api/motion/configuration` → `{revision, profiles(五档 ID 列表), assignments, actions(36 项)}`；动作项字段 `id`/`flow`/`label`/`default_profile`/`recommended_max`/`risk_level`/`over_recommended`/`override_confirmed`。
@@ -96,7 +103,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 
 - `frontend/dist/` 是构建产物，**禁止手改**（只能由 `npm run build` 生成，gitignore 不入库）；`frontend/node_modules/` 由 gitignore 忽略，禁止手改。
 - 依赖注入在 `cli.py::serve`：`GuiServer` 经 `set_orchestrator()` 回接 `AgentOrchestrator`（避免循环依赖）；routes 只能走 `GuiServer` 的 Facade 方法，不穿透私有字段。
-- `create_router(gui, config, calibration=None, *, camera_model_store, robot=None, image_dir=None, detection=None, motion=None, placement_correction=None, placement_compensation=None, verticality=None, tool_calibration=None, box_health=None, ssh=None)`：`camera_model_store`（CameraModelStore）必填注入——生产为组合根唯一实例，路由层不自建存储、不挂变更回调（订阅注册集中在组合根 `register_camera_model_subscribers`）；`detection` 未注入时现场创建 `DetectionService`（供测试/独立使用）；`box_health`/`ssh` 缺省取生产默认实现（`api/speech.py::box_health`、`api/eai.py::ssh`），生产 cli.py 显式装配，测试经本参数注入 fake 隔离网络。
+- `create_router(gui, config, calibration=None, *, camera_model_store, robot=None, image_dir=None, detection=None, motion=None, placement_correction=None, placement_compensation=None, verticality=None, tool_calibration=None, box_health=None, ssh=None, height_store=None)`：`camera_model_store`（CameraModelStore）必填注入——生产为组合根唯一实例，路由层不自建存储、不挂变更回调（订阅注册集中在组合根 `register_camera_model_subscribers`）；`detection` 未注入时现场创建 `DetectionService`（供测试/独立使用）；`box_health`/`ssh` 缺省取生产默认实现（`api/speech.py::box_health`、`api/eai.py::ssh`），生产 cli.py 显式装配，测试经本参数注入 fake 隔离网络；`height_store`（ManualHeightProfileStore，#1364）注入时注册人工高度档案路由——生产为组合根唯一实例，与 `BlockHeightService` 共享。
 - 路由实例每次 `create_router()` 新建（防测试间闭包残留），不做模块级共享实例；领域 adapter 只注册本域端点，不改变公开方法、路径、请求体或响应字段。
 - 配置写入口唯一提交 seam 是 `GuiServer.commit_config`（ConfigCommitter：验证→diff→热应用→全成才落盘换内存），`POST /api/config` 与推理位置切换都走它。`AppConfig.to_groups()`「运动参数」分组暴露 `release_settle_s`/`grip_settle_s`：设置页可改、`POST /api/config` 保存即热更新，勿置 0（会重新引入带块上移风险），见 `docs/adr/0002-suction-settle-python-configurable.md`。
 - **机械臂移动面板 `frontend/src/components/ArmMovePanel.vue`**：`module` prop 必填；`compact` 精简模式嵌入 `/homography`（`plane`）、`/placement-correction`（`placement`）、`/verticality`（`verticality`）、`/tool-calibration`（`tool`）、`/calibration`、`/color-calibration`（均 `debug`），全量模式在 `/debug`（标定页激活面板等价于激活调试权）。头部三态：已激活（含释放按钮）/ 被 {module} 占用（仅 debug 语义显示【强制接管】）/ 未激活（【激活本页控制】，不传 force）；未激活时全部写操作禁用。激活态经 250ms 轮询 `GET /api/motion/active?holder=<module>`；**jog 恒走 `POST /api/motion/jog`**。轴限制词表与后端守卫对齐：`TRANSLATION_ONLY_MODULES = [plane, tool]`（隐藏旋转键组与旋转步长，键盘 O/U/I/K/L/J 过滤，提示键 `motionControl.translationOnly`）；`ROTATION_ONLY_MODULES = [verticality]`（隐藏平移键组，W/S/D/A/Q/E 过滤，提示键 `motionControl.rotationOnly`）。步长控件：离散档位模块（placement、verticality）用下拉，档位表后端单源（mounted 拉取 `GET /api/motion/step-options`，失败回退滑块）；plane/tool 平移滑块 0.5~10mm（min/step/max=0.5/0.5/10），debug 1/1/50（旋转滑块 1/1/30），服务端对旋转轴与超上限步长 400 硬拒绝。点位从 `GET /api/waypoints` 加载，`pinned=true` 优先排序并可直接前往；点位与校准页可为任意点位切换置顶。键盘 jog 焦点保护：焦点在 input/textarea/select/contentEditable 上时按键不触发。
