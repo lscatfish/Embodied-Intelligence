@@ -30,6 +30,7 @@ from datetime import datetime, timezone
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Literal
 
+from embodied_agent.agent.observation.assessment import SceneAssessmentContext
 from embodied_agent.agent.observation.models import (
     BLOCK_ONLY_COLORS,
     BlockObservation,
@@ -347,6 +348,20 @@ class AssemblyWorkspace:
     def current_exploration(self) -> ExplorationSnapshot | None:
         """当前探索快照;未发布返回 None。"""
         return self._exploration
+
+    def observation_context(self) -> SceneAssessmentContext:
+        """一次性导出不可变单帧评估上下文（issue #1331 W3）。
+
+        评估函数不得接收可变 workspace 对象，只消费本方法导出的不可变快照：
+        tray_baseline = 槽键("T_RED" 式)→基线槽观测(含框角建档)，
+        relations = 当前全部固连关系(含 ANOMALOUS，评估层按状态裁决，
+        ANOMALOUS 不入板锚点)，instance_colors = 实例色登记(instance_id→英文色)。
+        """
+        return SceneAssessmentContext(
+            tray_baseline=tuple(self.tray_constellation().items()),
+            relations=tuple(self._relations.values()),
+            instance_colors=tuple(self._instance_colors.items()),
+        )
 
     # ─── 场景 1:开局建图 ───
 
