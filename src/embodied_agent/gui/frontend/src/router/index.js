@@ -11,6 +11,7 @@ import PlacementCompensationView from '../views/PlacementCompensationView.vue'
 import MotionConfigurationView from '../views/MotionConfigurationView.vue'
 import VerticalityView from '../views/VerticalityView.vue'
 import ToolCalibView from '../views/ToolCalibView.vue'
+import AssemblyHeightsView from '../views/AssemblyHeightsView.vue'
 
 const routes = [
   { path: '/', component: HomeView },
@@ -20,6 +21,7 @@ const routes = [
   { path: '/color-calibration', component: ColorCalibView },
   { path: '/verticality', component: VerticalityView },
   { path: '/tool-calibration', component: ToolCalibView },
+  { path: '/assembly-heights', component: AssemblyHeightsView },
   { path: '/placement-correction', component: PlacementCorrectionView },
   { path: '/placement-compensation', component: PlacementCompensationView },
   { path: '/motion', component: MotionConfigurationView },

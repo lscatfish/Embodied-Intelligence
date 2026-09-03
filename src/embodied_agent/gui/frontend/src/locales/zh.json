@@ -21,7 +21,8 @@
       "debug_en": "Debug",
       "placementCompensation": "放置补偿",
       "verticality": "垂直度标定",
-      "toolCalib": "工具标定"
+      "toolCalib": "工具标定",
+      "assemblyHeights": "人工高度"
     },
     "language": "语言",
     "language_en": "Language"
@@ -768,5 +769,35 @@
     "end": "完成",
     "deleteEccentricity": "删除杯尖偏心",
     "deleteEccentricityConfirm": "确定删除已落盘的杯尖偏心？删除后放置样本与补偿经验将按指纹作废。"
+  },
+  "assemblyHeights": {
+    "title": "人工高度档案",
+    "revision": "配置版本 {revision}",
+    "unsaved": "有未保存的修改",
+    "discard": "放弃",
+    "save": "保存",
+    "saving": "保存中…",
+    "saved": "已保存",
+    "reload": "重新加载",
+    "reloadConfirm": "服务端配置已被其他会话修改，是否重新加载？本地未保存的修改将丢失。",
+    "conflict": "保存冲突：服务端配置已更新到版本 {revision}，请重新加载后再改",
+    "invalidValue": "{color} 高度必须是有限正数（毫米），或留空",
+    "loading": "加载中…",
+    "color": "颜色",
+    "topSize": "顶面规格",
+    "heightMm": "高度（mm）",
+    "specNote": "红、橙、黄、绿、蓝、紫的顶面边长固定为 30mm，青、粉、棕固定为 28mm——30/28 只表示顶面平面尺寸，不表示物块高度；高度请按实际卡尺填写。",
+    "emptyHint": "未填写",
+    "colors": {
+      "RED": "红",
+      "ORANGE": "橙",
+      "YELLOW": "黄",
+      "GREEN": "绿",
+      "BLUE": "蓝",
+      "PURPLE": "紫",
+      "CYAN": "青",
+      "PINK": "粉",
+      "BROWN": "棕"
+    }
   }
 }

@@ -21,7 +21,8 @@
       "debug_en": "Debug",
       "placementCompensation": "Compensation",
       "verticality": "Verticality",
-      "toolCalib": "Tool Calibration"
+      "toolCalib": "Tool Calibration",
+      "assemblyHeights": "Manual Heights"
     },
     "language": "Language",
     "language_en": "Language"
@@ -768,5 +769,35 @@
     "end": "Done",
     "deleteEccentricity": "Delete cup-tip eccentricity",
     "deleteEccentricityConfirm": "Delete the stored cup-tip eccentricity? Placement samples and compensation experience will be invalidated by fingerprint."
+  },
+  "assemblyHeights": {
+    "title": "Manual Block Heights",
+    "revision": "Config revision {revision}",
+    "unsaved": "Unsaved changes",
+    "discard": "Discard",
+    "save": "Save",
+    "saving": "Saving…",
+    "saved": "Saved",
+    "reload": "Reload",
+    "reloadConfirm": "The server configuration was updated by another session. Reload? Unsaved local changes will be lost.",
+    "conflict": "Save conflict: the server configuration is now at revision {revision}. Reload before editing again",
+    "invalidValue": "Height for {color} must be a finite positive number (mm), or left empty",
+    "loading": "Loading…",
+    "color": "Color",
+    "topSize": "Top face spec",
+    "heightMm": "Height (mm)",
+    "specNote": "Red/orange/yellow/green/blue/purple top-face edge is fixed at 30 mm, cyan/pink/brown at 28 mm — 30/28 is the planar top-face size only, not the block height; fill in the actual measured height.",
+    "emptyHint": "Empty",
+    "colors": {
+      "RED": "Red",
+      "ORANGE": "Orange",
+      "YELLOW": "Yellow",
+      "GREEN": "Green",
+      "BLUE": "Blue",
+      "PURPLE": "Purple",
+      "CYAN": "Cyan",
+      "PINK": "Pink",
+      "BROWN": "Brown"
+    }
   }
 }
