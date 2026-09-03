@@ -309,7 +309,9 @@ DEFAULT_LIGHTING = LightingDefinition(
         angle=0.6,
         penumbra=0.4,
         distance=0.0,
-        decay=2.0,
+        # decay=1.0（#1348）：近场扩展源衰减，反平方（2.0）在 0.25m 近距观察位
+        # 照度虚高 ~4 倍致色块洗白串色；simulator.yaml wrist 节注释同口径
+        decay=1.0,
         cast_shadow=True,
         shadow=WristShadowSpec(map_size=1024, near=0.05, far=2.0, bias=-0.0003, normal_bias=0.005),
     ),

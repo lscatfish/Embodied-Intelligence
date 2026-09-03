@@ -82,14 +82,18 @@ export function createFinishPass({ vignette = FINISH_DEFAULTS.vignette, grain = 
     },
     depthTest: false,
     depthWrite: false,
+    // #1348：renderer.toneMapping=Neutral（面板直渲高光不削顶）后，本 pass 上屏时
+    // three 会按 TONE_MAPPING 定义再压一次——两引擎的 tone map 都已在显式 pass
+    // （post/tone_map.js）做过，这里关掉材质级 tone mapping 防二次应用
+    toneMapped: false,
   });
   quadScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material));
 
   /** 懒建/复用线性中间目标（MSAA 4×——零畸变光栅路径下它同时是场景渲染目标，
    *  对齐宿主 antialias 口径；全屏 pass 落图时多重采样无害）。
-   *  type 两档：光栅场景目标默认 UnsignedByteType（值域 ≤ 1，且 raster 末档环境
-   *  不保证浮点渲染目标扩展）；PT 降噪落图传 HalfFloatType——线性 HDR（辐照
-   *  可 > 1）写进定点目标即被钳到 [0,1]，tone map 只见截断数据（#1110）。 */
+   *  type 两档：UnsignedByteType（值域 ≤ 1 的显示级缓冲）与 HalfFloatType——
+   *  线性 HDR（辐照可 > 1）写进定点目标即被钳到 [0,1]，tone map 只见截断数据
+   *  （#1110 PT 链、#1348 光栅链同此口径：两引擎场景目标都传 HalfFloatType）。 */
   function ensureTarget(w, h, type = THREE.UnsignedByteType) {
     if (!target || target.width !== w || target.height !== h || target.texture.type !== type) {
       if (target) target.dispose();
