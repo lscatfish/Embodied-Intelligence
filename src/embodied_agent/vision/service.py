@@ -447,9 +447,9 @@ class VisionService:
           line_quality/angle_deg（source=direct_line），无槽线支持的候选
           source=direct_color、line_quality=None；纯块色（青/粉/棕）候选同样
           解算进 tray_slots（slot_id="T_CYAN" 式缝键，形态合法但永不匹配六槽
-          基线，归类层按独立方块解释）。（块点解算平面=台面存档，沿用
-          detect_blocks/detect_trays 平面语义；平面未标定抛
-          PlaneNotCalibratedError，模型未标定抛 CalibrationNotReadyError）。
+          基线，归类层按独立方块解释）。块点为纯像素域：仅产出颜色候选，不
+          做任何世界解算（槽/块世界解算归 agent 域 assessment 与多目测量，
+          无需台面存档平面）。
         - ``blocks`` 恒为空 tuple：槽/块实体分类归 agent 域 assessment，本快照
           只是检测容器——分类结果由探索层经 dataclasses.replace 填充。
         - ``task_card_precheck`` 恒为 None：任务卡链路另行填充。
@@ -481,10 +481,6 @@ class VisionService:
             tray_slots = self._fuse_tray_slots(
                 candidates, line_candidates, snapshot.capture_pose, stored.model, slot_floor
             )
-        else:
-            table_touch = stored.plane_archives.table_touch_z if stored.plane_archives else None
-            if table_touch is None:
-                raise PlaneNotCalibratedError()
 
         return replace(snapshot, color_candidates=tuple(candidates), tray_slots=tray_slots)
 
