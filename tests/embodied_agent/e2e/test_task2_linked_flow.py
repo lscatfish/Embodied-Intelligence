@@ -57,8 +57,12 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 
-from embodied_agent.agent.context import AgentContext
+from embodied_agent.agent.context import AgentContext, CancellationGuard
 from embodied_agent.agent.evidence import EvidenceStore
+from embodied_agent.agent.height.builder import BlockHeightCatalogBuilder
+from embodied_agent.agent.height.profile import ManualHeightProfileStore
+from embodied_agent.agent.height.service import BlockHeightService
+from embodied_agent.agent.observation.explorer import ObservationExplorer
 from embodied_agent.agent.observation.sites import ObservationSiteStore
 from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
@@ -87,7 +91,7 @@ from linked_rig_testkit import start_linked_rig  # noqa: E402
 from render_testkit import webgl_available  # noqa: E402
 
 from embodied_agent.vision.models import ObservationSnapshot, TraySlotObservation
-from embodied_agent.vision.multiview import MultiViewHeightMeasurement
+from embodied_agent.vision.multiview import MultiViewHeightMeasurement, TaskMotionMultiviewAdapter
 from robot_protocol.workspace_keys import constellation_key
 
 # 联动 e2e 依赖真实 WebGL 出图（#752 渲染统一）：无浏览器/GPU 环境整体跳过
@@ -262,6 +266,31 @@ async def stack(tmp_path):
     sites.add_sub_site("source_main")
 
     speech = FakeSpeechClient()
+    # 高度域组合根接线（#1364）：唯一 store/service/builder + 共享 explorer 注入
+    # ctx——registry 任务工厂只消费不另建（生产 cli.py 同构，禁止各自读盘缓存）
+    workspace = AssemblyWorkspace(FakeCompensation())
+    cancel = CancellationGuard()
+    height_multiview = MultiViewHeightMeasurement(robot=rig.robot_service, vision=rig.vision)
+    height_explorer = ObservationExplorer(
+        robot=rig.robot_service,
+        vision=LinkedVisionProxy(rig.vision, rig.world),
+        workspace=workspace,
+        sites=sites,
+        log=lambda module, action, data: None,
+        cancel=cancel,
+    )
+    height_store = ManualHeightProfileStore(tmp_path / "assembly" / "manual_block_heights.json")
+    heights = BlockHeightService(height_store)
+    height_builder = BlockHeightCatalogBuilder(
+        explorer=height_explorer,
+        multiview=height_multiview,
+        heights=heights,
+        vision=LinkedVisionProxy(rig.vision, rig.world),
+        sites=sites,
+        cancel=cancel,
+        log=lambda module, action, data: None,
+        multiview_motion_factory=lambda motion: TaskMotionMultiviewAdapter(motion, rig.robot_service, area="source"),
+    )
     ctx = AgentContext(
         config=rig.config,
         speech=speech,
@@ -273,12 +302,16 @@ async def stack(tmp_path):
             rig.robot_service,
         ),
         ai=MockAI(intent="task2", assembly_tasks=BLUE_TO_ORANGE),
-        workspace=AssemblyWorkspace(FakeCompensation()),
+        workspace=workspace,
         evidence=EvidenceStore(str(tmp_path / "evidence")),
         sites=sites,
-        multiview=MultiViewHeightMeasurement(robot=rig.robot_service, vision=rig.vision),
+        multiview=height_multiview,
         gui=None,
         logger=None,
+        cancel=cancel,
+        heights=heights,
+        height_builder=height_builder,
+        explorer=height_explorer,
     )
     try:
         yield SimpleNamespace(
@@ -286,7 +319,7 @@ async def stack(tmp_path):
             image_dir=rig.image_dir,
             speech=speech,
             ctx=ctx,
-            orch=AgentOrchestrator(ctx),
+            orch=AgentOrchestrator(ctx, height_service=heights),
             evidence_dir=tmp_path / "evidence",
             waypoints=rig.waypoints,
         )

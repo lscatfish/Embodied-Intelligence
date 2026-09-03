@@ -21,6 +21,9 @@ from embodied_agent.robot.service import RobotService
 from embodied_agent.vision.service import VisionService
 
 if TYPE_CHECKING:
+    from embodied_agent.agent.height.builder import BlockHeightCatalogBuilder
+    from embodied_agent.agent.height.service import BlockHeightService
+    from embodied_agent.agent.observation.explorer import ObservationExplorer
     from embodied_agent.agent.observation.sites import ObservationSiteStore
     from embodied_agent.vision.multiview import MultiViewHeightMeasurement
 
@@ -84,6 +87,14 @@ class AgentContext:
     # 不再经本容器读 logger（issue #429）；None = 静默丢弃（语义不变）
     logger: LoggerProtocol | None = None
     cancel: CancellationGuard = field(default_factory=CancellationGuard)
+    # 高度域组合根接线（#1364 组合根收敛，唯一组合点 = cli.py::serve）：正式任务二
+    # （registry 任务工厂）、GUI API、Orchestrator 三处共享同一实例，禁止各自读盘
+    # 缓存。None = 未接线（测试/独立使用），registry 任务工厂显式报错不兜底
+    heights: BlockHeightService | None = None
+    height_builder: BlockHeightCatalogBuilder | None = None
+    # 观察域探索编排者：本局一 session 隐式重置（新 session_id 即清空会话状态），
+    # 与 height_builder 同源共享（builder 开局建档/补测与 runner 单步采帧同一会话）
+    explorer: ObservationExplorer | None = None
 
     def log(self, module: str, action: str, data: str, level: str = "info") -> None:
         if self.logger:

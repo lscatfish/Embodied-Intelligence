@@ -16,17 +16,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 
 from embodied_agent.agent.context import AgentContext
-from embodied_agent.agent.height.builder import BlockHeightCatalogBuilder
-from embodied_agent.agent.height.profile import CONFIG_RELATIVE_PATH, ManualHeightProfileStore
-from embodied_agent.agent.height.service import BlockHeightService
-from embodied_agent.agent.observation.explorer import ObservationExplorer
 from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import AssemblyTaskRunner, BaseTask, SceneRecognitionTask
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
-from embodied_agent.vision.multiview import TaskMotionMultiviewAdapter
 
 
 @dataclass(frozen=True)
@@ -41,41 +35,29 @@ class TaskSpec:
 
 
 def _make_task2(ctx: AgentContext) -> BaseTask:
-    """task2 生产装配工厂（issue #429 → #1333 W3b v2 → #1340 §7/§10）。
+    """task2 生产装配工厂（issue #429 → #1333 W3b v2 → #1340 §7/§10 → #1364 组合根收敛）。
 
     观察域 explorer（bootstrap 与单步采帧唯一 I/O 编排）+ 板位姿触发裁决 +
-    高度域（``BlockHeightService`` 本局会话唯一状态拥有者 + builder 开局建档/
-    按需补测）构造期显式接线；Runner/executor 深模块窄依赖由 ctx 核心服务装配。
-    高度组合点 = task factory 显式构造后注入（§10 二选一之一；Builder 的多目
-    运动端口以 ``TaskMotionMultiviewAdapter`` 在此适配，开局建档源区 area=source）。
+    高度域（``BlockHeightService`` 本局会话唯一状态拥有者 + ``BlockHeightCatalogBuilder``
+    开局建档/按需补测）全部由组合根（cli.py::serve）唯一构造并注入 ``AgentContext``，
+    本工厂只消费不另建——正式任务二、GUI API、Orchestrator 三处共享同一实例，
+    禁止各自读盘缓存（#1364 验收）。未接线 = 组合根漏配，显式报错不兜底。
     """
-    explorer = ObservationExplorer(
-        robot=ctx.robot,
-        vision=ctx.vision,
-        workspace=ctx.workspace,
-        sites=ctx.sites,
-        log=ctx.log,
-        cancel=ctx.cancel,
-    )
-    heights = BlockHeightService(
-        ManualHeightProfileStore(Path("runtime_config") / CONFIG_RELATIVE_PATH),
-    )
+    explorer = ctx.explorer
+    heights = ctx.heights
+    height_builder = ctx.height_builder
+    if explorer is None or heights is None or height_builder is None:
+        raise RuntimeError(
+            "组合根未接线高度域：AgentContext 必须注入 explorer/heights/height_builder"
+            "（唯一组合点在 cli.py::serve，禁止任务工厂自建读盘实例）"
+        )
     return AssemblyTaskRunner(
         ctx,
         ctx.cancel,
         explorer=explorer,
         board_follow=BoardPoseFollower(ctx.workspace),
         heights=heights,
-        height_builder=BlockHeightCatalogBuilder(
-            explorer=explorer,
-            multiview=ctx.multiview,
-            heights=heights,
-            vision=ctx.vision,
-            sites=ctx.sites,
-            cancel=ctx.cancel,
-            log=ctx.log,
-            multiview_motion_factory=lambda motion: TaskMotionMultiviewAdapter(motion, ctx.robot, area="source"),
-        ),
+        height_builder=height_builder,
     )
 
 

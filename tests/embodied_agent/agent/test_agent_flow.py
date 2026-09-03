@@ -20,11 +20,13 @@ from pathlib import Path
 
 import pytest
 
-from embodied_agent.agent.context import AgentContext
+from embodied_agent.agent.context import AgentContext, CancellationGuard
 from embodied_agent.agent.evidence import EvidenceStore
+from embodied_agent.agent.height.builder import BlockHeightCatalogBuilder
 from embodied_agent.agent.height.models import HeightSourceMode
 from embodied_agent.agent.height.profile import ManualHeightProfileStore
 from embodied_agent.agent.height.service import BlockHeightService
+from embodied_agent.agent.observation.explorer import ObservationExplorer
 from embodied_agent.agent.observation.sites import ObservationSiteStore
 from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
@@ -40,6 +42,7 @@ from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.speech.client.announcer import Announcer
 from embodied_agent.vision.capture import VmFrameSource
 from embodied_agent.vision.models import ColorCandidate, TrayObject, VisionObject
+from embodied_agent.vision.multiview import TaskMotionMultiviewAdapter
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample
 from embodied_agent.vision.service import VisionService
@@ -318,11 +321,38 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0, m
         backend.color_profiles.add_sample(TARGET_AREA_OBS, color, sample)
     robot_service = RobotService(robot_client, waypoints, config)
     speech = FakeSpeechClient()
+    vision_service = VisionService(vm, backend, frame_source=VmFrameSource(vm))
+    # 高度域组合根接线（#1364）：与生产 cli.py 同构——唯一 store/service/builder +
+    # 共享观察域 explorer 注入 ctx；registry 任务工厂只消费不另建（接线锁文件断言
+    # 同实例）。builder 的多目运动端口用 TaskMotionMultiviewAdapter 生产口径
+    cancel = CancellationGuard()
+    sites = ObservationSiteStore(str(tmp_path / "observation_sites.json"))
+    height_multiview = multiview if multiview is not None else FlowMultiview(vm)
+    explorer = ObservationExplorer(
+        robot=robot_service,
+        vision=vision_service,
+        workspace=workspace,
+        sites=sites,
+        log=lambda module, action, data: None,
+        cancel=cancel,
+    )
+    height_store = ManualHeightProfileStore(tmp_path / "assembly" / "manual_block_heights.json")
+    heights = BlockHeightService(height_store)
+    height_builder = BlockHeightCatalogBuilder(
+        explorer=explorer,
+        multiview=height_multiview,
+        heights=heights,
+        vision=vision_service,
+        sites=sites,
+        cancel=cancel,
+        log=lambda module, action, data: None,
+        multiview_motion_factory=lambda motion: TaskMotionMultiviewAdapter(motion, robot_service, area="source"),
+    )
     ctx = AgentContext(
         config=config,
         speech=speech,
         announcer=Announcer(speech),
-        vision=VisionService(vm, backend, frame_source=VmFrameSource(vm)),
+        vision=vision_service,
         robot=robot_service,
         motion=MotionManager(
             MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
@@ -332,10 +362,14 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0, m
         workspace=workspace,
         evidence=EvidenceStore(str(tmp_path / "evidence")),
         # 观察点配置 v2（#1333 W3b）：默认文档（三主位）；任务二观察链路经它装配
-        sites=ObservationSiteStore(str(tmp_path / "observation_sites.json")),
-        multiview=multiview if multiview is not None else FlowMultiview(vm),
+        sites=sites,
+        multiview=height_multiview,
         gui=None,
         logger=None,
+        cancel=cancel,
+        heights=heights,
+        height_builder=height_builder,
+        explorer=explorer,
     )
     return ctx, vm, robot_client
 
