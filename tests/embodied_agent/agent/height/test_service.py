@@ -14,6 +14,7 @@ from embodied_agent.agent.height.models import (
     HeightSourceMode,
 )
 from embodied_agent.agent.height.profile import ManualHeightProfileStore
+from embodied_agent.agent.height.service import BlockHeightService
 
 from .height_testkit import (
     FakeTransition,
@@ -81,6 +82,43 @@ def test_mode_persists_across_sessions(tmp_path):
     service.end_session("s1")
     service.start_session("s2")
     assert service.snapshot("s2").mode == HeightSourceMode.MANUAL
+
+
+class _CollectingGuiLogger:
+    """AgentLogger.log 签名替身（log(module, action, data, level)）：收集条目不写盘。
+
+    模拟 cli.py 组合根注入的 ``gui.logger.log``（AgentLogger.log 绑定方法），
+    断言 service 不假定 logging.Logger.info（#1364 Standards-P1）。
+    """
+
+    def __init__(self) -> None:
+        self.entries: list[tuple[str, str, str, str]] = []
+
+    def log(self, module: str, action: str, data: str, level: str = "info") -> None:
+        self.entries.append((module, action, data, level))
+
+
+def test_service_accepts_gui_logger_style_callable(tmp_path):
+    """cli.py 组合根装配兼容（#1364 Standards-P1）：service 消费 AgentLogger.log
+    风格的 callable（log(module, action, data, level)），不假定注入对象有 .info。
+
+    生产 cli.py:692 以 ``log=gui.logger.log`` 装配，首个任务二 ``start_session``
+    若仍走 logging.Logger 风格调用会直接 AttributeError——本测试锁住该装配协议。
+    """
+    store, _ = make_service(tmp_path)
+    logger = _CollectingGuiLogger()
+    service = BlockHeightService(store, log=logger.log)
+
+    service.start_session("s1")
+    service.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")
+    service.end_session("s1")
+
+    modules = {m for m, _a, _d, _l in logger.entries}
+    actions = [a for _m, a, _d, _l in logger.entries]
+    assert modules == {"agent"}
+    assert "height_session_start" in actions
+    assert "height_mode_switch" in actions
+    assert "height_session_end" in actions
 
 
 # ─── 模式切换：空闲立即生效 / 步骤中 pending 延迟 ───

@@ -175,15 +175,17 @@ class AssemblyTaskRunner(BaseTask):
             # 终态记录先缓存再收口（end_session 后会话快照不可再查）；异常/取消
             # 时同样收口高度会话（不残留 active step 阻塞下一局）。
             # height_mode 取 end_session 时刻的最终模式（#1364 收口 #1362 P2 评审
-            # 遗留）：局中语音切换过模式的会话，报告如实反映会话最终状态；高度
-            # 来源快照随证据落盘（#1340 §11）
+            # 遗留）：局中语音切换过模式的会话，报告如实反映会话最终状态。
+            # 先 end_session 再写证据（#1364 Spec-P2）：final_snapshot 是不可变值
+            # 对象，会话收口后仍可序列化——证据写盘失败（如 OSError）不得跳过
+            # 会话收口，否则残留会话令下一局 start_session 直接 RuntimeError
             final_snapshot = self._heights.snapshot(session_id=session_id)
             self._final_height_records = final_snapshot.records
             self._final_manual_consumptions = final_snapshot.manual_consumptions
             self._final_manual_profile_revision = final_snapshot.manual_profile_revision
             self._final_height_mode = final_snapshot.mode.value
-            ctx.evidence.save_height_catalog(session_id=session_id, snapshot=final_snapshot)
             self._heights.end_session(session_id=session_id)
+            ctx.evidence.save_height_catalog(session_id=session_id, snapshot=final_snapshot)
 
         # 6. 完成：回报 + 回原点（报告记录每实例最终高度来源与 revision，#1340 W6）
         ctx.evidence.save_report(

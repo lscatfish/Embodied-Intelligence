@@ -608,6 +608,37 @@ class TestAssemblyTask:
         assert record["height_m"] == pytest.approx(0.025)  # 25mm → m
         assert record["source_revision"] == 2
 
+    @pytest.mark.asyncio
+    async def test_evidence_write_failure_still_closes_height_session(self, tmp_path, monkeypatch):
+        """证据写盘失败不得跳过高度会话收口（#1364 Spec-P2）：finally 先
+        end_session 再 save_height_catalog——写盘抛 OSError 时本局会话不残留
+        （残留会令下一局 start_session 直接 RuntimeError），原始异常仍如实传播。
+        """
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
+        heights, builder = make_height_stack(
+            tmp_path / "height",
+            explorer=explorer,
+            multiview=ctx.multiview,
+            vision=ctx.vision,
+            sites=ctx.sites,
+            cancel=ctx.cancel,
+            log=ctx.log,
+            robot=ctx.robot,
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer, heights=heights, height_builder=builder)
+
+        def _disk_full(session_id, snapshot):
+            raise OSError("磁盘满")
+
+        monkeypatch.setattr(ctx.evidence, "save_height_catalog", _disk_full)
+        with pytest.raises(OSError, match="磁盘满"):
+            await runner.start()
+
+        # 会话已收口：残留会话会令下一局 start_session 抛 RuntimeError（公开接口断言）
+        assert heights.start_session("s2").session_id == "s2"
+
 
 # ─── 同色消歧（基坐标） ───
 
