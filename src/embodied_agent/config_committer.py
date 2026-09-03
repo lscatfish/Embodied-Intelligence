@@ -40,7 +40,6 @@ _READ_LIVE = (
     "camera_to_suction_dx",
     "camera_to_suction_dy",
     "work_z",
-    "capture_positions",
     "hover_clearance",
     "grip_press_m",
     "release_settle_s",
@@ -81,7 +80,6 @@ _RESTART = (
     "mvs_capture_timeout_ms",
     "speech_assets_dir",
     "waypoint_file",
-    "observation_stations_file",
     "observation_sites_file",
     "task_timeout_s",
     "block_edge_mm",  # cli 组装 OpenCVDetectBackend 时捕获（单目估高尺寸先验）

@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import webbrowser
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import click
 
@@ -14,6 +14,7 @@ from embodied_agent.health import SERVICE_LABELS
 from robot_protocol.waypoint_names import SCENE_OBS, TASK_CARD_OBS
 
 if TYPE_CHECKING:
+    from embodied_agent.agent.observation.sites import ObservationSiteStore
     from embodied_agent.ai.client import AIClient
     from embodied_agent.config import AppConfig
     from embodied_agent.config_committer import ConfigApplier
@@ -21,6 +22,42 @@ if TYPE_CHECKING:
     from embodied_agent.runtime_config import RuntimeConfigItem
     from embodied_agent.speech.client.client import SpeechClient
 from embodied_agent.vision.service import VisionService
+
+
+class _CalibrationStation(NamedTuple):
+    """校正/补偿会话消费的轻量站位记录（旧 v1 ``MappingStation`` 子集）。"""
+
+    waypoint: str
+    calibration_owner: str
+
+
+class _SitesStationProvider:
+    """ObservationSiteStore → 校正/补偿会话的站位提供者适配（v1 站位链退役）。
+
+    v1 ``observation_stations`` 整体退役后，放置校正/补偿会话的 ``stations``
+    注入系改由本适配消费 v2 观察点配置（gui.sites）：``stations(area)`` 按区角色
+    （source→block_area、target→tray_area）返回轻量站位记录，``calibration_owner``
+    = 该区主 site（site_id == f"{area}_main"）的 waypoint 名（子点经观察位 XY
+    补偿复用主位标定层，与旧 v1 owner 语义一致），主位自身 owner = 自己 waypoint。
+    会话侧鸭子型只消费 ``stations(area)``/``.waypoint``/``.calibration_owner``，
+    一行不改。
+    """
+
+    _AREA_ROLES = {"source": "block_area", "target": "tray_area"}
+
+    def __init__(self, sites: ObservationSiteStore) -> None:
+        self._sites = sites
+
+    def stations(self, area: str) -> list[_CalibrationStation]:
+        role = self._AREA_ROLES[area]
+        # 主 site 取全量表（schema 保证存在且不可删），不受 enabled 过滤影响：
+        # 即使主位被临时禁用，子点的标定属主仍然解析到它
+        all_sites = self._sites.sites()
+        main = next(site for site in all_sites if site.site_id == f"{area}_main")
+        return [
+            _CalibrationStation(waypoint=site.waypoint, calibration_owner=main.waypoint)
+            for site in self._sites.sites_for(role)
+        ]
 
 
 async def _serve_with_exit_cleanup(
@@ -190,18 +227,16 @@ def runtime_config_items() -> tuple[RuntimeConfigItem, ...]:
     （register_camera_model_subscribers 同款先例），而非复刻一份。
     """
     from embodied_agent.agent.observation import OBSERVATION_SITES_CONFIG_ITEM
-    from embodied_agent.agent.tasks.observation_stations import OBSERVATION_STATIONS_CONFIG_ITEM
     from embodied_agent.calibration.placement.correction import PLACEMENT_CORRECTION_CONFIG_ITEM
     from embodied_agent.camera.store import CAMERA_MODEL_CONFIG_ITEM
     from embodied_agent.motion.configuration import MOTION_ASSIGNMENTS_CONFIG_ITEM
     from embodied_agent.robot.waypoint import WAYPOINTS_CONFIG_ITEM
     from embodied_agent.vision.opencv.color_profile import COLORS_CONFIG_ITEM
 
-    # observation_sites（v2）与 observation_stations（v1）双注册过渡窗口：
-    # v1 的消费链（StationProvider 注入系）随 W3b 退役旧实现时一并下线（#1333 grilling 1/7）
+    # observation_sites（v2）为观察点配置唯一注册（v1 observation_stations 已随
+    # #1333 W3b-B3 退役删除，见 sites.py v1→v2 迁移保留项）
     return (
         WAYPOINTS_CONFIG_ITEM,
-        OBSERVATION_STATIONS_CONFIG_ITEM,
         OBSERVATION_SITES_CONFIG_ITEM,
         MOTION_ASSIGNMENTS_CONFIG_ITEM,
         COLORS_CONFIG_ITEM,
@@ -356,7 +391,6 @@ def serve() -> None:
     config = AppConfig()
     runtime_paths = prepare_runtime_config(items=runtime_config_items())
     config.waypoint_file = str(runtime_paths.waypoints)
-    config.observation_stations_file = str(runtime_paths.observation_stations)
     config.observation_sites_file = str(runtime_paths.observation_sites)
     gui = GuiServer(config)
 
@@ -477,7 +511,7 @@ def serve() -> None:
             vision=vision_service,
             log=lambda action, message: gui.logger.log("placement", action, message) if gui.logger else None,
         ),
-        stations=gui.stations,
+        stations=_SitesStationProvider(gui.sites),
         camera_model_store=camera_model_store,
         store=placement_store,
         config=config,
@@ -523,7 +557,7 @@ def serve() -> None:
         ),
         # 逐实例多目高度测量（issue #1332）：块定位+高度唯一来源
         multiview=compensation_multiview,
-        stations=gui.stations,
+        stations=_SitesStationProvider(gui.sites),
     )
 
     # 写入即通知（issue #401/#590）：全局相机模型变更的订阅注册全部在组合根，

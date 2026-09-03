@@ -160,7 +160,6 @@
       "camera_to_suction_dx": "相机→吸盘 X 偏移（米）",
       "camera_to_suction_dy": "相机→吸盘 Y 偏移（米）",
       "work_z": "工作高度（米）",
-      "capture_positions": "建图采样点数",
       "hover_clearance": "悬停余量（米）",
       "grip_press_m": "吸取下压量（米）",
       "release_settle_s": "释放稳定等待（秒，勿置 0，防带块上移）",

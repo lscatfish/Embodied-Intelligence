@@ -42,7 +42,6 @@ def config(tmp_path):
             log_dir=str(tmp_path / "logs"),
             image_dir=str(tmp_path / "images"),
             waypoint_file=str(tmp_path / "waypoints.json"),
-            observation_stations_file=str(tmp_path / "observation_stations.json"),
             observation_sites_file=str(tmp_path / "observation_sites.json"),
         )
         Path(cfg.image_dir).mkdir(parents=True, exist_ok=True)  # 测试写图的目录先建好
