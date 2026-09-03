@@ -462,15 +462,23 @@ class AssemblyStepExecutor:
         """高度来源闸（#1340 §三.7/§8）：步骤快照解析 → 缺档处置。
 
         快照命中（同实例 VALID 视觉记录或已填人工值）直接返回——步级冻结，
-        运动中不切换；缺档时 MANUAL 明确失败（人工值不静默回退视觉）、
-        MULTIVIEW 调 Builder ``ensure_instance`` 补测，补测结果（新测量 revision）
-        直接作为本步前置数据消费，不回写步骤快照。补测失败 = HEIGHT_UNRESOLVED
+        运动中不切换；MANUAL 命中时经 service ``record_manual_consumption``
+        登记逐实例消费（任务报告口径，MANUAL 无视觉记录）。缺档时 MANUAL
+        明确失败（人工值不静默回退视觉）、MULTIVIEW 调 Builder
+        ``ensure_instance`` 补测，补测结果（新测量 revision）直接作为本步
+        前置数据消费，不回写步骤快照。补测失败 = HEIGHT_UNRESOLVED
         （不退回单目/样例/历史高度）。
         """
         try:
-            return self._heights.resolve_height(instance=instance, step_snapshot=height_snapshot)
+            resolved = self._heights.resolve_height(instance=instance, step_snapshot=height_snapshot)
         except ValueError:
             pass  # 缺档：快照无该实例有效来源，或 MANUAL 档案未填该色——下方按模式处置
+        else:
+            if resolved.source is HeightSourceMode.MANUAL:
+                # MANUAL 态每实例消费登记（报告口径 #1362 P2 修复）：人工值解析
+                # 即消费，任务报告按实例记录最终来源与人工配置 revision
+                self._heights.record_manual_consumption(session_id=session_id, resolved=resolved)
+            return resolved
         if height_snapshot.mode is HeightSourceMode.MANUAL:
             self._log("agent", "height_manual_missing", f"{instance.color} 人工高度未填写，MANUAL 模式无兜底")
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.HEIGHT_UNRESOLVED)

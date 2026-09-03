@@ -3,6 +3,7 @@
 
 ``BlockHeightService`` 拥有会话内全部高度状态：来源模式（进程级当前模式 +
 会话 pending）、start_session 冻结的人工档案 revision、逐实例视觉记录、
+MANUAL 逐实例消费登记（``record_manual_consumption``，任务报告口径）、
 步骤边界与动作高度唯一换算（``bind_to_observation``）。状态不放进
 VisionService/AssemblyWorkspace/AppConfig 或任务对象私有字典。
 
@@ -25,6 +26,7 @@ from embodied_agent.agent.height.models import (
     HeightSessionSnapshot,
     HeightSourceChange,
     HeightSourceMode,
+    ManualHeightConsumption,
     ManualHeightProfile,
     ResolvedBlockHeight,
     StepHeightSnapshot,
@@ -54,6 +56,7 @@ class _SessionState:
     manual_profile_revision: int
     manual_profile: ManualHeightProfile  # start_session 冻结的一次读取结果
     records: dict[str, BlockHeightRecord]
+    manual_consumptions: dict[str, ManualHeightConsumption]  # MANUAL 逐实例消费登记（报告口径）
     pending_mode: HeightSourceMode | None
     active_step: int | None
 
@@ -91,6 +94,7 @@ class BlockHeightService:
             manual_profile_revision=profile.revision,
             manual_profile=profile,
             records={},
+            manual_consumptions={},
             pending_mode=None,
             active_step=None,
         )
@@ -113,6 +117,7 @@ class BlockHeightService:
             manual_profile_revision=session.manual_profile_revision,
             records=tuple(session.records.values()),
             pending_mode=session.pending_mode,
+            manual_consumptions=tuple(session.manual_consumptions.values()),
         )
 
     # ─── 模式切换 ───
@@ -318,6 +323,32 @@ class BlockHeightService:
             source_revision=record.measurement_revision,
             evidence_ids=record.evidence_ids,
         )
+
+    def record_manual_consumption(
+        self,
+        *,
+        session_id: str,
+        resolved: ResolvedBlockHeight,
+    ) -> HeightSessionSnapshot:
+        """登记一次人工高度实际消费（MANUAL 模式逐实例，报告口径 #1340 W6）。
+
+        步骤执行中经 ``resolve_height`` 解析到已填人工值并绑定到实例后调用——
+        MANUAL 全程无视觉记录，任务报告据此补全「每实例最终高度来源与
+        revision」。按 instance_id 覆盖保留最后一次消费（同一实例被多步消费时
+        以最终为准）；只接受 MANUAL 来源解析结果，其他来源 = 编程错误显式报错。
+        """
+        if resolved.source is not HeightSourceMode.MANUAL:
+            raise ValueError(f"record_manual_consumption 只接受 MANUAL 来源解析结果，收到 {resolved.source}")
+        session = self._require_session(session_id)
+        consumptions = dict(session.manual_consumptions)
+        consumptions[resolved.instance_id] = ManualHeightConsumption(
+            instance_id=resolved.instance_id,
+            color=resolved.color,
+            height_m=resolved.height_m,
+            source_revision=resolved.source_revision,
+        )
+        self._session = replace(session, manual_consumptions=consumptions, revision=session.revision + 1)
+        return self.snapshot(session_id)
 
     def bind_to_observation(
         self,

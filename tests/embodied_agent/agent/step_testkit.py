@@ -621,25 +621,29 @@ def make_assembly_runner(
     *,
     explorer,
     root=None,
+    heights=None,
+    height_builder=None,
 ):
     """AgentContext 口径的 runner 装配（#1362 高度栈接线，flow/speech 测试共用）。
 
     高度栈与 explorer/multiview/vision/sites 同源自 ctx（builder 补测消费 runner
-    同一观察会话）；root 缺省落进程临时目录。Runner 类型经函数内 import（防
-    tasks→testkit 循环引用）。
+    同一观察会话）；root 缺省落进程临时目录。heights/height_builder 缺省经
+    ``make_height_stack`` 成对新建；预置场景（如 MANUAL 模式报告测试先切模式）
+    可显式注入同源栈。Runner 类型经函数内 import（防 tasks→testkit 循环引用）。
     """
     from embodied_agent.agent.tasks.assembly.task import AssemblyTaskRunner
 
-    heights, height_builder = make_height_stack(
-        root if root is not None else tempfile.mkdtemp(prefix="height-stack-"),
-        explorer=explorer,
-        multiview=ctx.multiview,
-        vision=ctx.vision,
-        sites=ctx.sites,
-        cancel=ctx.cancel,
-        log=ctx.log,
-        robot=ctx.robot,
-    )
+    if heights is None or height_builder is None:
+        heights, height_builder = make_height_stack(
+            root if root is not None else tempfile.mkdtemp(prefix="height-stack-"),
+            explorer=explorer,
+            multiview=ctx.multiview,
+            vision=ctx.vision,
+            sites=ctx.sites,
+            cancel=ctx.cancel,
+            log=ctx.log,
+            robot=ctx.robot,
+        )
     return AssemblyTaskRunner(
         ctx,
         ctx.cancel,

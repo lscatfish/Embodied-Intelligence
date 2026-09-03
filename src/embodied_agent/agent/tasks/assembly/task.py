@@ -67,6 +67,8 @@ class AssemblyTaskRunner(BaseTask):
         self._height_builder = height_builder
         # 报告用高度终态记录（end_session 前缓存；直调 execute_one 的测试路径不消费）
         self._final_height_records: tuple = ()
+        self._final_manual_consumptions: tuple = ()
+        self._final_manual_profile_revision: int | None = None
         self._step_executor = AssemblyStepExecutor(
             robot=ctx.robot,
             vision=ctx.vision,
@@ -171,7 +173,10 @@ class AssemblyTaskRunner(BaseTask):
         finally:
             # 终态记录先缓存再收口（end_session 后会话快照不可再查）；异常/取消
             # 时同样收口高度会话（不残留 active step 阻塞下一局）
-            self._final_height_records = self._heights.snapshot(session_id=session_id).records
+            final_snapshot = self._heights.snapshot(session_id=session_id)
+            self._final_height_records = final_snapshot.records
+            self._final_manual_consumptions = final_snapshot.manual_consumptions
+            self._final_manual_profile_revision = final_snapshot.manual_profile_revision
             self._heights.end_session(session_id=session_id)
 
         # 6. 完成：回报 + 回原点（报告记录每实例最终高度来源与 revision，#1340 W6）
@@ -193,6 +198,7 @@ class AssemblyTaskRunner(BaseTask):
                     for t in result.tasks
                 ],
                 "height_mode": session.mode.value,
+                "manual_profile_revision": self._final_manual_profile_revision,
                 "height_records": self._height_report_records(session_id),
             },
         )
@@ -202,13 +208,14 @@ class AssemblyTaskRunner(BaseTask):
         return True
 
     def _height_report_records(self, session_id: str) -> list[dict]:
-        """任务报告的高度档案投影：每实例最终状态、高度来源与测量 revision。
+        """任务报告的高度档案投影：每实例最终高度来源与 revision（#1340 W6）。
 
-        数据取 end_session 前缓存的 ``_final_height_records``（本局终态；
-        会话结束后快照不可再查）。
+        视觉记录（MULTIVIEW）与人工消费（MANUAL）统一进同一列表——每条含
+        source / source_revision；MULTIVIEW 记录另附 state / measurement_revision
+        / invalidated_reason（人工记录无视觉状态语义，从简）。
+        数据取 end_session 前缓存的终态（会话结束后快照不可再查）。
         """
-        records = self._final_height_records
-        return [
+        records = [
             {
                 "instance_id": record.instance_id,
                 "color": record.color,
@@ -216,10 +223,22 @@ class AssemblyTaskRunner(BaseTask):
                 "source": record.source,
                 "state": record.state.value,
                 "measurement_revision": record.measurement_revision,
+                "source_revision": record.measurement_revision,
                 "invalidated_reason": record.invalidated_reason,
             }
-            for record in records
+            for record in self._final_height_records
         ]
+        records.extend(
+            {
+                "instance_id": consumption.instance_id,
+                "color": consumption.color,
+                "height_m": consumption.height_m,
+                "source": "manual",
+                "source_revision": consumption.source_revision,
+            }
+            for consumption in self._final_manual_consumptions
+        )
+        return records
 
     # ─── 单条装配指令 ───
 

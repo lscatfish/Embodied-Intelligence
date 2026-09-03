@@ -60,6 +60,7 @@ from step_testkit import (  # noqa: E402
     MockAI,
     drive_orchestrator,
     make_assembly_runner,
+    make_height_stack,
     make_snapshot,
     recheck_frame,
 )
@@ -531,6 +532,47 @@ class TestAssemblyTask:
         assert all(r["height_m"] == pytest.approx(0.03) for r in records.values())
         revisions = [r["measurement_revision"] for r in records.values()]
         assert revisions == sorted(revisions)
+
+    @pytest.mark.asyncio
+    async def test_manual_mode_report_records_manual_consumption(self, tmp_path):
+        """MANUAL 模式任务报告高度档案（#1362 P2 修复）：每实例最终高度来源
+        =manual + 人工值 + 人工配置 revision，报告附 manual_profile_revision。
+
+        MANUAL 全程无视觉记录：逐实例消费经 step 解析登记到 service（公开接口
+        ``record_manual_consumption``），报告从会话快照投影（不读私有字段）。
+        """
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        # 预填人工档案（红=25mm，revision 1→2），再以同源根组装高度栈并切 MANUAL
+        root = tmp_path / "height"
+        store = ManualHeightProfileStore(root / "assembly" / "manual_block_heights.json")
+        store.save(expected_revision=1, heights_mm={"RED": 25.0})
+        heights, builder = make_height_stack(
+            root,
+            explorer=explorer,
+            multiview=ctx.multiview,
+            vision=ctx.vision,
+            sites=ctx.sites,
+            cancel=ctx.cancel,
+            log=ctx.log,
+            robot=ctx.robot,
+        )
+        heights.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")
+        runner = make_assembly_runner(ctx, explorer=explorer, heights=heights, height_builder=builder)
+        assert await runner.start() is True
+
+        report = json.loads(sorted((tmp_path / "evidence").glob("report_task2_*.json"))[-1].read_text("utf-8"))
+        assert report["height_mode"] == "manual"
+        assert report["manual_profile_revision"] == 2
+        # MANUAL 不建档不补测：无视觉记录，每实例来源=manual + 值 + profile revision
+        assert all(r["source"] != "multiview" for r in report["height_records"])
+        manual_records = [r for r in report["height_records"] if r["source"] == "manual"]
+        assert len(manual_records) == 1
+        record = manual_records[0]
+        assert record["color"] == "RED"
+        assert record["height_m"] == pytest.approx(0.025)  # 25mm → m
+        assert record["source_revision"] == 2
 
 
 # ─── 同色消歧（基坐标） ───

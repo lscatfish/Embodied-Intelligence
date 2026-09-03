@@ -247,6 +247,49 @@ def test_manual_resolve_unknown_instance_rejected(tmp_path):
         service.resolve_height(instance=make_instance(instance_id=""), step_snapshot=step)
 
 
+# ─── MANUAL 逐实例消费登记（报告口径，#1362 P2） ───
+
+
+def test_record_manual_consumption_registers_by_instance(tmp_path):
+    _store, service = _start_manual(tmp_path, {"RED": 30.0})
+    step = service.begin_step(session_id="s1", step=1)
+    resolved = service.resolve_height(instance=make_instance(color="RED"), step_snapshot=step)
+    snap = service.record_manual_consumption(session_id="s1", resolved=resolved)
+    assert len(snap.manual_consumptions) == 1
+    consumption = snap.manual_consumptions[0]
+    assert consumption.instance_id == "inst-1"
+    assert consumption.color == "RED"
+    assert consumption.height_m == pytest.approx(0.030)  # 人工值 mm → m
+    assert consumption.source_revision == 2  # 人工配置 revision（start_session 冻结）
+
+
+def test_record_manual_consumption_overwrites_same_instance(tmp_path):
+    _store, service = _start_manual(tmp_path, {"RED": 30.0})
+    step = service.begin_step(session_id="s1", step=1)
+    service.record_manual_consumption(
+        session_id="s1",
+        resolved=service.resolve_height(instance=make_instance(color="RED"), step_snapshot=step),
+    )
+    # 同一实例再次消费：按 instance_id 覆盖保留最后一次（报告「最终使用」口径）
+    snap = service.record_manual_consumption(
+        session_id="s1",
+        resolved=service.resolve_height(instance=make_instance(), step_snapshot=step),
+    )
+    assert len(snap.manual_consumptions) == 1
+    assert snap.manual_consumptions[0].instance_id == "inst-1"
+
+
+def test_record_manual_consumption_rejects_multiview_source(tmp_path):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_multiview(session_id="s1", measurement=make_measurement())
+    step = service.begin_step(session_id="s1", step=1)
+    resolved = service.resolve_height(instance=make_instance(), step_snapshot=step)
+    assert resolved.source == HeightSourceMode.MULTIVIEW
+    with pytest.raises(ValueError, match="只接受 MANUAL"):
+        service.record_manual_consumption(session_id="s1", resolved=resolved)
+
+
 def test_multiview_resolve_unknown_instance_rejected(tmp_path):
     _, service = make_service(tmp_path)
     service.start_session("s1")

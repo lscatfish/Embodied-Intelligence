@@ -92,6 +92,22 @@ class BlockHeightRecord:
 
 
 @dataclass(frozen=True)
+class ManualHeightConsumption:
+    """MANUAL 模式一次逐实例消费记录（报告口径，#1340 W6/#1362 P2）。
+
+    某实例高度在步骤执行中从人工档案解析并绑定到具体实例（instance_id），
+    MANUAL 全程无视觉记录，报告据此补全「每实例最终高度来源与 revision」。
+    source_revision = 人工档案 revision（start_session 冻结值，与
+    ResolvedBlockHeight.source_revision 同源）；height_m 为人工值（mm 已转米）。
+    """
+
+    instance_id: str
+    color: str
+    height_m: float
+    source_revision: int
+
+
+@dataclass(frozen=True)
 class HeightSessionSnapshot:
     """会话级高度状态快照（查询/观测面；记录按 instance_id 插入序）。"""
 
@@ -101,6 +117,7 @@ class HeightSessionSnapshot:
     manual_profile_revision: int
     records: tuple[BlockHeightRecord, ...]
     pending_mode: HeightSourceMode | None
+    manual_consumptions: tuple[ManualHeightConsumption, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -156,6 +173,7 @@ __all__ = [
     "HeightSessionSnapshot",
     "HeightSourceChange",
     "HeightSourceMode",
+    "ManualHeightConsumption",
     "ManualHeightProfile",
     "ResolvedBlockHeight",
     "StepHeightSnapshot",
