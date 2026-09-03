@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """VisionMaster TCP 客户端（asyncio 原生）。纯连接层，协议解析交给 VmProtocol 策略。
 
-职责：连接管理 + 发命令 + 收原始字符串。
+职责：连接管理 + 发命令 + 收原始字符串 + 拍照（CAPTURE）与等新图。
 不做：协议解析（VmProtocol）、决策（VisionService / 任务对象）。
+颜色检测命令已随 issue #1333 退役——本客户端只承载采图链路。
 继承 TcpLineClient 复用连接/锁/transact/探活；CRLF 分隔，探活发 PING 拿 ERROR 回执。
 """
 
@@ -14,9 +15,7 @@ from pathlib import Path
 from embodied_agent.logging_utils import logged
 from embodied_agent.net.tcp_line_client import TcpLineClient
 from embodied_agent.vision.image_selector import latest_capture_image
-from embodied_agent.vision.models import DetectResult
 from embodied_agent.vision.vm.protocol import VmProtocol, VmProtocolV2
-from robot_protocol.colors import to_en
 
 
 class VmClient(TcpLineClient):
@@ -90,17 +89,6 @@ class VmClient(TcpLineClient):
         return await super().send_command(command, timeout=timeout)
 
     # ─── 业务方法 ───
-
-    @logged("vm", level="debug")
-    async def detect_objects(self, color: str) -> DetectResult:
-        """检测当前视野中指定颜色的所有目标。接受中文（红）或英文（red）。
-
-        VM 不感知区域：方块还是托盘由机械臂所在的拍照位决定，
-        类型包装由 VisionService 按区域上下文完成。
-        """
-        command = self._protocol.build_detect(to_en(color))
-        raw = await self.send_command(command)
-        return self._protocol.parse_detect(raw, command)
 
     @logged("vm", level="debug")
     async def capture_task_card(self, wait_timeout: float = 3.0) -> str:

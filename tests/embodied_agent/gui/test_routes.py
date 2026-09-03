@@ -84,14 +84,13 @@ class TestConfigEndpoint:
 
     def test_restart_required_only_for_changed_keys(self, client):
         """需重启字段（分类表判定）显式返回；变更字段才出现在 restart_required。"""
-        resp = client.post("/api/config", json=config_body(vision_backend="opencv"))
+        resp = client.post("/api/config", json=config_body(vision_capture_backend="mvs"))
         assert resp.status_code == 200
-        assert resp.json()["restart_required"] == ["vision_backend"]
+        assert resp.json()["restart_required"] == ["vision_capture_backend"]
 
     def test_no_restart_when_value_unchanged(self, client, config):
         """原样保存（值未变）不触发热应用也不报重启。"""
-        current_backend = config.vision_backend
-        resp = client.post("/api/config", json=config_body(vision_backend=current_backend))
+        resp = client.post("/api/config", json=config_body(vision_capture_backend=config.vision_capture_backend))
         assert resp.status_code == 200
         assert resp.json()["restart_required"] == []
 
@@ -482,6 +481,8 @@ class TestCalibDetect:
     """POST /api/calibration/detect：校核页识别测试（前端传英文颜色名 + zone）。"""
 
     def _setup_orchestrator(self, gui):
+        from types import SimpleNamespace
+
         from embodied_agent.vision.models import BlockObject, RobotPose
 
         orchestrator = MagicMock()
@@ -489,8 +490,20 @@ class TestCalibDetect:
         pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
         ctx.robot.get_pose = AsyncMock(return_value=pose)
         block = BlockObject(x=100.0, y=-50.0, angle=5.0, color="RED", capture_pose=pose)
-        ctx.vision.detect_blocks = AsyncMock(return_value=[block])
-        ctx.vision.detect_trays = AsyncMock(return_value=[])
+        # 检测后端唯一 = OpenCV（#1333）：端点恒走带证据接口（objects↔detections 1:1）
+        from embodied_agent.vision.models import ColorCandidate
+
+        detection = ColorCandidate(
+            color="RED", center_px=(1000.0, 500.0), corners_px=(), area_px=900.0, angle_deg=None, quality=None
+        )
+        ctx.vision.detect_blocks_with_evidence = AsyncMock(
+            return_value=SimpleNamespace(
+                objects=[block], detections=[detection], image_path="data/images/00_detect.jpeg"
+            )
+        )
+        ctx.vision.detect_trays_with_evidence = AsyncMock(
+            return_value=SimpleNamespace(objects=[], detections=[], image_path="data/images/00_detect.jpeg")
+        )
         ctx.vision.base_position = MagicMock(return_value=(0.4, 0.05))
         gui.set_orchestrator(orchestrator)
         return ctx
@@ -502,8 +515,8 @@ class TestCalibDetect:
         data = resp.json()
         assert len(data["objects"]) == 1
         assert data["objects"][0]["x"] == 100.0
-        ctx.vision.detect_blocks.assert_awaited_once()
-        call_kwargs = ctx.vision.detect_blocks.call_args
+        ctx.vision.detect_blocks_with_evidence.assert_awaited_once()
+        call_kwargs = ctx.vision.detect_blocks_with_evidence.call_args
         assert call_kwargs[1]["waypoint"] == SOURCE_AREA_OBS
 
     def test_detect_target_zone(self, client, gui):
@@ -512,8 +525,8 @@ class TestCalibDetect:
         assert resp.status_code == 200
         data = resp.json()
         assert data["objects"] == []
-        ctx.vision.detect_trays.assert_awaited_once()
-        call_kwargs = ctx.vision.detect_trays.call_args
+        ctx.vision.detect_trays_with_evidence.assert_awaited_once()
+        call_kwargs = ctx.vision.detect_trays_with_evidence.call_args
         assert call_kwargs[1]["waypoint"] == TARGET_AREA_OBS
 
     def test_detect_invalid_zone_400(self, client, gui):

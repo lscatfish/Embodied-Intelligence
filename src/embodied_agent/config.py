@@ -102,7 +102,8 @@ class AppConfig(BaseSettings):
     camera_tier_step_scale: float = 0.0  # 抬高档扫点步距放大倍率（0=按几何距离比自动放大；>0 固定倍率覆盖，US23）
 
     # ─── 视觉参数 ───
-    vision_backend: Literal["vm", "opencv"] = "vm"  # 检测后端切换
+    # 检测后端唯一 = OpenCV（vision_backend 配置已随 issue #1333 VM 检测退役删除；
+    # 旧 .env 残留 VISION_BACKEND 行被 BaseSettings extra=ignore 忽略，行为即 OpenCV）
     vision_capture_backend: Literal["vm", "mvs"] = "vm"  # 采图后端；默认保留既有 VM 行为
     vision_timeout: float = 5.0
     image_dir: str = "./data/images"
@@ -198,7 +199,6 @@ class AppConfig(BaseSettings):
                 "log_ingest_port": self.log_ingest_port,
             },
             "视觉": {
-                "vision_backend": self.vision_backend,
                 "vision_capture_backend": self.vision_capture_backend,
                 "vision_timeout": self.vision_timeout,
                 "image_dir": self.image_dir,

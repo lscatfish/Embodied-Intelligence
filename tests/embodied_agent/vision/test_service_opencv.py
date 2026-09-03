@@ -17,8 +17,8 @@ from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E4
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 
 
-class FakeOpenCVBackend:
-    """模拟 OpenCV 后端：返回预设绝对坐标（米）。"""
+class FakeOpenCVBackend(OpenCVDetectBackend):
+    """模拟 OpenCV 后端（#1333 注入缝子类）：返回预设绝对坐标（米）。"""
 
     def __init__(self, results: dict[str, list] | None = None):
         self._results = results or {}
@@ -27,6 +27,15 @@ class FakeOpenCVBackend:
     async def detect(self, color: str, waypoint: str, capture_pose, *, plane=None) -> list:
         self.calls.append((color, waypoint))
         return self._results.get(f"{color}:{waypoint}", [])
+
+    async def detect_with_evidence(self, color: str, waypoint: str, capture_pose, *, plane=None):
+        from embodied_agent.vision.opencv.backend import OpenCVDetectionBatch
+
+        self.calls.append((color, waypoint))
+        objects = self._results.get(f"{color}:{waypoint}", [])
+        return OpenCVDetectionBatch(
+            objects=list(objects), detections=[], image_path="/fake/frame.jpg", plane=plane, capture_pose=capture_pose
+        )
 
 
 class TestVisionServiceOpenCVIntegration:
@@ -70,31 +79,6 @@ class TestVisionServiceOpenCVIntegration:
         assert result is not None
         assert result.x == pytest.approx(0.2)
         assert backend.calls == [(EN_YELLOW, TARGET_AREA_OBS)]
-
-    @pytest.mark.asyncio
-    async def test_confirm_placed_opencv_disappeared(self):
-        from robot_protocol.pose import RobotPose
-
-        # 后端返回空 = 色块消失 = 放置成功
-        backend = FakeOpenCVBackend({})
-        svc = self._make_service(backend)
-
-        pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
-        result = await svc.confirm_placed(EN_YELLOW, pose, waypoint=TARGET_AREA_OBS)
-        assert result is True
-
-    @pytest.mark.asyncio
-    async def test_confirm_placed_opencv_still_visible(self):
-        from embodied_agent.vision.models import VisionObject
-        from robot_protocol.pose import RobotPose
-
-        obj = VisionObject(x=0.2, y=0.3, z=0.0, angle=0.0)
-        backend = FakeOpenCVBackend({f"YELLOW:{TARGET_AREA_OBS}": [obj]})
-        svc = self._make_service(backend)
-
-        pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
-        result = await svc.confirm_placed(EN_YELLOW, pose, waypoint=TARGET_AREA_OBS)
-        assert result is False
 
     @pytest.mark.asyncio
     async def test_disambiguation_excludes_placed(self):

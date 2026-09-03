@@ -40,7 +40,7 @@ def client(tmp_path, make_client):
         robot=robot,
         waypoints=FakeWaypoints(),
         store=VerticalityStore(calibration_root=tmp_path / "calib"),
-        config=AppConfig(_env_file=None, vision_backend="opencv"),
+        config=AppConfig(_env_file=None),
         motion=FakeMotionManager(motion),
         is_task_busy=lambda: False,
     )

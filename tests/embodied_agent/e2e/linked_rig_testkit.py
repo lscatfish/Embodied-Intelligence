@@ -143,8 +143,8 @@ async def start_linked_rig(tmp_path: Path) -> LinkedRig:
         ),
     )
 
-    # 检测后端显式经 OpenCVDetectBackend.load_all 装配（config.vision_backend 在
-    # 联动测试中零消费——非配置驱动，故不设该字段，避免误导读者）
+    # 检测后端唯一 = OpenCV（vision_backend 配置已随 #1333 退役），显式经
+    # OpenCVDetectBackend.load_all 装配，非配置驱动
     config = AppConfig(_env_file=None)
     vm_client = VmClient("127.0.0.1", vision_server.port, timeout=5.0, image_dir=str(image_dir))
     frame_source = VmFrameSource(vm_client)

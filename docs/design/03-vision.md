@@ -2,41 +2,47 @@
 
 ## 概述
 
-视觉模块把“采一帧”和“从帧中检测目标”拆成两个独立接缝。检测可选 VisionMaster（VM）
-或本地 OpenCV，采图可选 VM 或海康 MVS SDK 直连。
+视觉模块把“采一帧”和“从帧中检测目标”拆成两个独立接缝。**检测后端唯一 = 本地 OpenCV**
+（VM 颜色检测已随 issue #1333 退役删除，`VISION_BACKEND` 配置项同批移除——旧 .env 残留
+行被 BaseSettings 忽略，行为即 OpenCV）；采图可选 VM（`CAPTURE`）或海康 MVS SDK 直连。
 
-| `VISION_BACKEND`（检测） | `VISION_CAPTURE_BACKEND`（采图） | 状态 |
-|---|---|---|
-| `vm` | `vm` | 既有 VM 完整方案 |
-| `opencv` | `vm` | VM 采图、本地 OpenCV 检测 |
-| `opencv` | `mvs` | MVS SDK 直连采图、本地 OpenCV 检测 |
-| `vm` | `mvs` | 启动时拒绝，避免 VM 与 SDK 同时独占相机 |
+| `VISION_CAPTURE_BACKEND`（采图） | 状态 |
+|---|---|
+| `vm` | VM CAPTURE 拍照 + 图片目录轮询 |
+| `mvs` | MVS SDK 直连软触发采图 |
 
 两套采图方案不做运行时自动降级；失败明确上浮，由操作员修改配置并重启切换，避免一次业务
-请求在状态不明时跨后端重复拍照。
+请求在状态不明时跨后端重复拍照。装配期守卫：VM 采图客户端存在时选 `mvs` 拒绝
+（"VM 采图与 MVS SDK 互斥"，两个程序不得同时独占相机）。
 
 **核心原则：检测后端是纯检测工具，Agent 是决策者。**
 
-- VM 只返回当前视野中**指定颜色**的所有色块（可能 0、1、2 个），每个带 `(X, Y, ANGLE)`。
-- VM **不感知区域**：发 `RED` 和发 `YELLOW` 对 VM 来说没有区别，它不区分当前是物块区还是托盘区。
-- **区域由机械臂所在的拍照位姿决定**：总控知道当前机器人停在哪个观察位，于是把裸颜色查询结果解释为"源区方块"或"目标托盘"。
+- 颜色/方块/槽/托盘检测全部由本地 OpenCV 完成（`ColorDetector.detect_all` 一次 imread
+  多色共享预处理；颜色档案绑定 waypoint 观察点名）。
+- **区域语义归运行时探索层（agent/observation）**：视觉只输出候选，不判定区域/实体归属
+  （#1333 观察数据契约：`ObservationSite` 先验不是语义真值，分类归 assessment）。
 - VM 采图由 `CAPTURE` 触发并等待新文件；MVS 采图由总控直接软触发、取帧并原子发布 JPEG。
+- VM TCP 只承载采图链路（CAPTURE/PING/图片轮询/拍照回执）；颜色检测协议仅历史归档
+  （`docs/VisionMaster_TCP视觉接口协议.md`）。
 
 ## 坐标系说明
 
 ```text
-相机坐标系（VM 输出）          机器人基坐标系（运动目标）
-    X (mm) ──→                    X (m) ──→
-    Y (mm) ──→      转化矩阵       Y (m) ──→
-    Z = 固定高度   ──────────→    Z (m) ──→
+图像像素坐标（OpenCV 检测输出）      机器人基坐标系（运动目标）
+    (u, v) px ──→                       X (m) ──→
+    角度（世界系逆时针正）  ─────────→    Y (m) ──→
+                                         Z (m) ──→
 ```
 
-- VM 输出：`(x_mm, y_mm)` 相对于相机自身原点（光轴中心）。
+- OpenCV 检测输出像素域候选（`ColorCandidate`：颜色/像素中心/角点/面积/方向/质量，
+  不决定 block/tray_slot 归属，#1333）。
 - 物体对象 `VisionObject` 携带 `capture_pose`：检测瞬间的机器人位姿，后续坐标解算依赖它。
-- 相机系 mm → 基坐标米的转换由 `VmDetectAdapter.detect` 内联完成（issue #424：原
-  `transform/coordinate.py` 三行算术内联，包退役）：
-  - `target = capture_pose.xy + (x_mm, y_mm)/1000 + camera_to_suction_dx/dy`，Z = `work_z`。
-  - 吸取/放置位姿合成（`compute_pick_target` / `compute_place_target`）在 `RobotService`。
+- 像素 → 基坐标米的解算由全局相机模型完成（`GlobalCameraModel.transform` /
+  `transform_angle`，按「拍照位姿 − 标定基准位姿」精确修正，详见
+  [`camera/AGENTS.md`](../embodied_agent/camera/AGENTS.md)）；方块类检测用台面存档平面
+  解算 XY，槽检测用槽底存档平面（`PlaneNotCalibratedError` 行为不变）。
+- 吸取/放置位姿合成（`build_pick_target` / `build_place_*_target`）在 `VisionService`
+  （模块级纯函数单点实现）。
 - **消歧/占用比较全部在机器人基坐标系进行**：不同拍照位姿下的相机坐标不能直接比较。
 
 ## 数据模型
@@ -90,11 +96,11 @@ ZH_TO_EN = {
     "绿": "GREEN", "蓝": "BLUE", "紫": "PURPLE",
 }
 
-def to_en(color: str) -> str: ...   # 中文/英文 → VM 大写命令
+def to_en(color: str) -> str: ...   # 中文/英文 → 英文大写（跨层缝键）
 def to_zh(color: str) -> str: ...   # 英文 → 中文播报/日志
 ```
 
-VM 命令只接受六种大写颜色。`to_en` 未知颜色会原样转大写，由 VM 以 `ERROR` 回执拒绝。
+`to_en` 未知颜色会原样转大写（由消费方判定未知）。
 
 ## TCP 协议（V2.0）
 
@@ -232,7 +238,7 @@ class VisionService:
 
 关键行为：
 
-- `detect_blocks` / `detect_trays` 都向 VM 发**同一个裸颜色命令**；区别只在调用方传入的 `capture_pose` 以及结果包装成 `BlockObject` 还是 `TrayObject`。
+- `detect_blocks` / `detect_trays` 走同一检测接缝（`DetectBackend.detect`，生产恒 OpenCV）；区别只在调用方传入的 `capture_pose`、解算平面（方块=台面存档、托盘=槽底存档）以及结果包装成 `BlockObject` 还是 `TrayObject`。
 - `find_block_detailed` / `find_tray_detailed` 是正式业务的权威选择接口：检测和消歧只做一次，并返回 `VisionSelectionResult`。
 - `find_block` / `find_tray` 调用对应详细接口并只返回 `selected`，是保持原有签名语义的兼容包装，不存在另一套选择规则。
 - `hint_xy`（`tuple[float, float] | None`）：调用方传入的建图先验位置提示；多候选时取离该点最近的候选，原因记为 `nearest_mapped_hint`。
@@ -240,10 +246,10 @@ class VisionService:
 - 详细结果的每个 `SelectionCandidate` 同时保留像素检测字典（中心、角点、面积等）、世界坐标对象、是否排除/选中、原因、到最近排除点的距离和到位置先验的距离；结果本身还保留最终选择原因、原图路径、解算平面（`plane`）和颜色档案状态。
 - 同色消歧排除位于任一排除点 20 mm 内的候选；若仍有多个候选且存在 `hint_xy`，则取离先验位置最近的一个。没有候选、全部候选被排除、按先验选择和取首个可用候选分别给出明确原因。
 - `measure_placement` 是 OpenCV 后端的落槽测量（按逐检测估高的解算平面检测槽内物块顶面）：统一双帧复核；取离期望槽位最近的块；距离 ≤ `_CONFIRM_SLOT_TOLERANCE_M`（20 mm）判为在槽，检出但在别处判为误放，两帧皆空判为未检出。返回结构化 `PlacementMeasurement`，供生产复检与补偿学习共用证据。
-- `confirm_placed` 在 OpenCV 后端且调用方提供 `block_color` 与 `expected_xy` 时，直接消费 `measure_placement` 的成败语义；否则维持旧口径：在托盘拍照位查该颜色托盘，托盘色块消失/遮挡为成功，仍清晰可见为失败。方块与托盘同色时仍按同色不可视觉判定处理，不调用块色落槽测量。
+- `confirm_placed` 直接消费 `measure_placement` 的成败语义（`block_color` 与 `expected_xy` 必填——缺失显式拒绝，VM 旧口径"托盘色消失即成功"已随 #1333 退役删除）。方块与托盘同色时仍按同色不可视觉判定处理，不调用块色落槽测量。
 - `base_position(obj)` 返回后端已经解算出的机器人基坐标 `(x, y)`，供 `AssemblyWorkspace` 记录放置结果。
 - `color_calibration_available()` 按当前实际接线返回是否支持本地颜色标定，避免配置已切换但尚未重启接线时误放行。
-- `position_prior_colors(required_colors)` 是装配位置先验的颜色门：OpenCV 仅允许已有本地颜色档案的颜色参与先验采样；VM 视 VisionMaster 内部标定经验为有效，保留全部请求颜色。它不改变正式检测的 HSV/档案策略、Homography 标定、候选过滤或本次任务所需颜色的完整性要求。
+- `position_prior_colors(required_colors)` 是装配位置先验的颜色门：只允许已有本地颜色档案的颜色参与先验采样（VM 内部经验分支已随 #1333 退役）。它不改变正式检测的 HSV/档案策略、Homography 标定、候选过滤或本次任务所需颜色的完整性要求。
 
 ### 与任务二工作区的关系
 
@@ -269,7 +275,7 @@ class VisionService:
 - **结构化结果**：`PlacementMeasurement` 同时携带 `measured`（最近点观测）、`distance_m`、`image_path`（证据帧，含失败帧）与 `failure`，方便调用方按需落盘或区分失败原因。
 - **展示旁路不变（issue #294）**：`measure_placement` 内部仍走 `_publish_batches` 发布证据帧；补偿会话未设置 `task_image_stage`，因此不会向首页推送，与原先生产复检的展示契约一致。
 
-调用方前置校验后端：VM 后端无落槽测量能力，直接调用会抛 `RuntimeError`。
+注入非 OpenCV 后端缝时直接调用会抛 `RuntimeError`（生产恒 OpenCV，仅防测试装配错位）。
 
 #### `find_block_detailed` / `find_tray_detailed` 的 `hint_xy` 与 `exclude_near`
 
@@ -295,9 +301,9 @@ vision.find_tray_detailed(
 
 ### 检测后端接缝
 
-`src/embodied_agent/vision/backend.py` 只定义 `DetectBackend`。这是一个真实接缝：`VmDetectAdapter` 与 `OpenCVDetectBackend` 两个 adapter 都实现 `detect` / `reload` / `remove`；VM 无本地相机模型概念，OpenCV 据全局相机模型解算基坐标。
+`src/embodied_agent/vision/backend.py` 只定义 `DetectBackend`（**测试注入缝**；VM 检测适配器已随 #1333 退役删除）。唯一生产实现 `OpenCVDetectBackend` 实现全部接口并据全局相机模型解算基坐标，组合根唯一构造。
 
-原先仅由 OpenCV 实现的 `EvidenceBackend` 以及向调用方暴露具体能力的 `VisionService.evidence_backend` 已删除。带证据检测、同帧多色检测和放置工作高度解析仍由 `OpenCVDetectBackend` 提供 concrete 实现，但只在 VisionService 内部使用；业务调用方通过 `detect_*_with_evidence`、`detect_*_multi`、`find_*_detailed` 等 VisionService 高阶接口取得结果。VM 的正式检测行为不变：基础检测继续走 `DetectBackend`，多色检测继续逐色执行。
+原先仅由 OpenCV 实现的 `EvidenceBackend` 以及向调用方暴露具体能力的 `VisionService.evidence_backend` 已删除。带证据检测、同帧多色检测和放置工作高度解析仍由 `OpenCVDetectBackend` 提供 concrete 实现，但只在 VisionService 内部使用；业务调用方通过 `detect_*_with_evidence`、`detect_*_multi`、`find_*_detailed` 等 VisionService 高阶接口取得结果。多色检测经 `detect_colors` 一次拍照同帧完成（VM 逐色旧路径已退役）。
 
 ### OpenCV 正式检测与运行元数据
 
@@ -305,7 +311,7 @@ VisionService 的详细定位与同帧多色路径在内部调用 concrete `Open
 
 - `PROFILE_THEN_DEFAULT`：有档案用档案，无档案回退默认阈值——**工作检测**与**九点标定扫点（sweep）**使用（sweep 侧另有二级降级：档案存在但档案检测空检时，自动用 `UNION` 兜底重试一次，兜底命中则 `color_profile` 标 `fallback` 并提醒档案可能失效或采错颜色，issue #129）。
 - `UNION`：档案 ∪ 默认阈值并集，档案命中优先去重——**颜色标定页找候选**使用（重做标定时旧档案可能失效，单靠旧范围会漏掉要重采的块）。
-- `DEFAULT_ONLY`：仅默认阈值——**VM 模式九点标定**保持旧行为。
+- `DEFAULT_ONLY`：仅默认阈值——保留为公开策略（VM 模式九点标定消费方已随 #1333 退役，现无生产调用方）。
 
 调用流程：
 
@@ -324,10 +330,10 @@ VisionService 的详细定位与同帧多色路径在内部调用 concrete `Open
 
 ### 问题描述
 
-红方块放到黄色托盘上后，在托盘区发 `RED`：
+红方块放到黄色托盘上后，在托盘区检测 `RED`：
 
-- VM 看到两个红色物体：红色托盘色块、黄托盘上的红方块。
-- VM **全部返回**，不做判断。
+- OpenCV 检出两个红色候选：红色托盘色块、黄托盘上的红方块。
+- 检测层**全部返回**，不做归属判断（分类归 agent 域，#1333）。
 
 反过来，在源区检测 `RED` 时如果视野有重叠，也可能看到目标区的红方块。
 
@@ -349,7 +355,7 @@ OpenCV 后端（issue #310）：`confirm_placed` 在调用方提供 `block_color
 - 检出但偏离期望槽位 > `_CONFIRM_SLOT_TOLERANCE_M` → `failed`（误放）；
 - 检出且在容差内 → `confirmed`。
 
-VM 后端，或 OpenCV 调用方未提供块色/期望位姿时，维持旧口径：在托盘拍照位再次查询托盘色，托盘色块消失/被遮挡判为 `confirmed`，仍清晰可见判为 `failed`。
+块色/期望位姿缺失时显式拒绝（配置错误，无回退口径——VM 旧口径已随 #1333 退役删除）。
 
 方块色与目标托盘色相同时，放置后仍检测到一个同色候选，无法仅凭当前颜色检测判断该候选是方块还是托盘色块；候选消失也不能独立证明物理放置成功。任务对象因此对该情况使用 `indeterminate` 语义，机械臂放置命令正常完成后按步骤完成处理，日志明确记录“同色不可视觉判定”。
 
@@ -367,13 +373,12 @@ VM 后端，或 OpenCV 调用方未提供块色/期望位姿时，维持旧口�
 7. vision.find_tray("黄", capture_pose, waypoint="target_area_obs") → TrayObject | None
 8. 若找到：tray.to_place_pose(transform) → RobotPose（放置位姿）
 9. 放置
-10. 异色 OpenCV：vision.confirm_placed(
+10. 异色：vision.confirm_placed(
       "黄", capture_pose, waypoint="target_area_obs",
       block_color="红", expected_xy=(tray.x, tray.y)
-    ) → confirmed / failed；
-    异色 VM：vision.confirm_placed("黄", capture_pose, waypoint="target_area_obs") → confirmed / failed；
+    ) → confirmed / failed（落槽测量，块色/期望槽位必填）；
     同色：indeterminate
-11. workspace.record_placement(block_color, target_color, tray_base, confirmed=...) → 记录占用与位置保护
+11. workspace.record_block_on_slot(instance_id, slot_id, reason="placement_action") → 固连关系（占用/位置保护从关系派生，#1333 grilling 4/7）
 ```
 
 ## 异常处理
@@ -385,7 +390,7 @@ VM 后端，或 OpenCV 调用方未提供块色/期望位姿时，维持旧口�
 | MVS 设备不唯一 | 未配置选择器且枚举到多台，或序列号/IP 不匹配 | 配置 `MVS_CAMERA_SERIAL` 或 `MVS_CAMERA_IP` 后重启 |
 | MVS 软触发/取帧/存图失败 | SDK 返回非零十六进制错误码 | 释放已取得帧并明确上抛；不自动切换 VM |
 | 命令超时无响应 | `asyncio.wait_for(readline())` 超时 | 关闭连接、进入冷却并抛 `ConnectionError`；不自动重试命令 |
-| 某颜色返回零结果 | `DetectResult.not_found == True` | 流程层播报"未检测到"并跳过/重试 |
+| 某颜色返回零结果 | 检测候选为空（空帧语义：不作负结论，#1333） | 流程层按漏检/遮挡处理并跳过/复拍 |
 | 同色多物体无法消歧 | `_disambiguate` 排除后无候选 | 返回 `None`，流程层处理 |
 | 响应格式异常 / `ERROR` / `FAILED` | `VmProtocolV2` 弱匹配抛 `VmProtocolError` | 不执行动作，向上抛错 |
 | TCP 半开连接 | `probe()` 真实收发 `PING` | 失败时关闭 writer 并进入冷却，避免误报已连接及并发重连雪崩 |
@@ -418,17 +423,15 @@ python -m embodied_agent.cli debug vm \
 - `--region`：冒烟服务固定观察的区域（block=物块区，tray=托盘区）。
 - `--capture-image`：指定后，`CAPTURE` 固定从 `data/image_pool/.single_<name>/` 单文件照片池返回该任务卡照片。
 - `--capture-fail`：模拟拍照失败，`CAPTURE` 一律回 `FAILED`。
-- `--move 块:盘`：指定已完成的移动（可多次），中英文颜色均可。
 
 ### 冒烟服务端
 
-`tools/vm_smoke_server/main.py`：
+`tools/vm_smoke_server/main.py`（颜色检测命令已随 #1333 退役——只模拟采图链路）：
 
-- 有状态 TCP 服务端，协议与 VM V2.0 对齐。
-- 启动时通过 `--region` 固定观察区域；所有颜色查询都返回该区结果。
-- 支持 `initial`（六个物块均未移动）和 `moved BLOCK:TRAY ...` 两种模式。
-- `CAPTURE` 按真机命名规则写 `00_*.jpeg` 到 `--image-dir`；照片池 `--image-pool` 循环取图；为空时写占位 JPEG。
-- `--capture-fail` 模拟失败回执。
+- 有状态 TCP 服务端：`CAPTURE` 拍照 + 其余命令（含 `PING`）`ERROR` 回执。
+- `--initial-scene` 选择场景图像池；HTTP 控制页可上传自定义图像池。
+- `CAPTURE` 按真机命名规则写 `00_*.jpeg` 到 `--image-dir`；场景池循环取图，为空时写占位 JPEG。
+- `--capture-fail` / `--capture-no-save` 模拟失败回执与"回执成功不落盘"。
 
 ### 图片查看接口
 
@@ -444,13 +447,12 @@ src/embodied_agent/vision/
 ├── __init__.py
 ├── capture.py              # FrameSource 接缝、VmFrameSource 与显式工厂注册表
 ├── mvs.py                  # MVS SDK GigE 枚举、选机、软触发与原子 JPEG 发布
-├── service.py              # VisionService（检测路由、消歧、复测；不持有任务状态）
-├── models.py               # VisionObject / BlockObject / TrayObject / DetectResult
-├── colors.py               # ZH_TO_EN 映射与 to_en / to_zh
+├── service.py              # VisionService（检测路由、消歧、复测、观察采图入口；不持有任务状态）
+├── models.py               # VisionObject / BlockObject / TrayObject + 观察数据契约（#1333）
 ├── vm/
-│   ├── client.py           # VmClient（异步 TCP，连接/探活/拍照/取图）
-│   ├── protocol.py         # VmProtocolV2（协议 V2.0 请求构造与响应解析）
-│   └── adapter.py          # VmDetectAdapter（VM 检测 + 相机→基坐标内联解算）
+│   ├── client.py           # VmClient（异步 TCP，连接/探活/拍照/取图——仅采图链路）
+│   ├── protocol.py         # VmProtocolV2（CAPTURE 请求构造与回执弱解析）
+│   └── task_image.py       # 任务拍照阶段展示端口
 └── opencv/
     ├── backend.py          # OpenCVDetectBackend（FrameSource+DetectionService+全局相机模型）
     ├── detection_service.py # DetectionService：色块检测统一入口 + SearchPolicy
@@ -479,10 +481,11 @@ tools/vm_smoke_server/
 | 单步装配 | `vision.find_*_detailed(..., hint_xy=..., exclude_near=...)` | 与正式选择同源的候选、坐标和消歧证据 |
 | 补偿会话 | `vision.find_tray_detailed(..., exclude_near=...)` | 本会话已放置落点的额外排除 |
 | Agent 主控 / 任务对象 | `vision.capture_task_card()` | 任务卡拍照 |
-| Agent 主控 / 任务对象 | `vision.confirm_placed(color, pose, block_color=..., expected_xy=...)` | 异色放置后复测；OpenCV 走落槽测量，VM 走后端旧口径 |
+| Agent 主控 / 任务对象 | `vision.confirm_placed(color, pose, block_color=..., expected_xy=...)` | 异色放置后复测（落槽测量，块色/期望槽位必填） |
 | 生产复检 / 补偿会话 | `vision.measure_placement(block_color, pose, waypoint=..., expected_xy=...)` | 块顶层落槽测量（双帧复核 + 最近点 + 容差） |
-| Agent 主控 | `workspace.record_placement(...)` / `workspace.is_tray_occupied(...)` / `workspace.placement_of(...)` | 放置记录与占用检查 |
+| Agent 主控 | `workspace.record_block_on_slot(...)` / `workspace.is_tray_occupied(...)` / `workspace.placement_of(...)` | 固连关系记录与占用检查（占用从关系派生，#1333） |
+| 探索编排层（#1333 W3） | `vision.capture_observation(site, stage, capture_pose, session_id, snapshot_revision)` / `detect_observation(snapshot, site)` | 唯一观察采图入口与同图重检测 |
 | 预检 | `vision.probe()` | 真实探活 |
 | Robot 模块 | 提供 `RobotPose`（`GETPOSE`） | 检测时记录 `capture_pose` |
-| Config | 提供检测/采图后端、VM 连接参数、MVS SDK/选机参数与 `image_dir` | 组合根装配及热更新 |
+| Config | 提供采图后端、VM 连接参数、MVS SDK/选机参数与 `image_dir`（检测后端唯一 = OpenCV，无配置项） | 组合根装配及热更新 |
 | GUI | `GET /api/images/{filename}` | 图片展示 |

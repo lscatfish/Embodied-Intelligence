@@ -8,7 +8,7 @@
 
 | 包 | 一句话用途 |
 | ---- | ----------- |
-| `vm_smoke_server/` | VisionMaster TCP 冒烟模拟服务端（V2.0 协议，含 CAPTURE 拍照与 HTTP 自定义图像池） |
+| `vm_smoke_server/` | VisionMaster TCP 冒烟模拟服务端（仅采图链路：CAPTURE + PING ERROR 回执 + HTTP 自定义图像池；颜色检测命令已随 #1333 退役） |
 | `speech_mock/` | Speech WebSocket mock 服务端（:8765），模拟 EAI_BOX 语音事件 |
 | `vm_tcp_test/` | VisionMaster TCP 协议全面测试（六色/边界/连续/恢复） |
 | `speech_assets/` | 批量生成预合成 TTS 语音文件 |

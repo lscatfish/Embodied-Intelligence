@@ -53,36 +53,31 @@ def create_calibration_router(gui: GuiServer, calibration) -> APIRouter:
                 },
             ) from exc
         try:
-            if ctx.config.vision_backend == "opencv":
-                if waypoint == TARGET_AREA_OBS:
-                    batch = await ctx.vision.detect_trays_with_evidence(req.color, pose, waypoint=waypoint)
-                else:
-                    batch = await ctx.vision.detect_blocks_with_evidence(req.color, pose, waypoint=waypoint)
-                objects = []
-                # strict zip 是对齐不变量断言（编程错误硬抛，issue #709 核定），不是
-                # 业务校验：backend._detect_from_image 在同一循环内同步构建 objects
-                # 与 kept_detections（估高越界的检测两侧同步剔除），该不变量
-                # 「batch.detections[i] 恒为 batch.objects[i] 的同源检测」由生产侧
-                # 保障且回归锁在 test_opencv_tracer（#673）——长度不齐只可能来自
-                # 生产者 bug，应当炸而非降级。
-                for obj, detection in zip(batch.objects, batch.detections, strict=True):
-                    objects.append(
-                        {
-                            "x": obj.x,
-                            "y": obj.y,
-                            "angle": obj.angle,
-                            "base": ctx.vision.base_position(obj),
-                            "pixel": {"x": detection.center_px[0], "y": detection.center_px[1]},
-                            "corners_px": detection.corners_px,
-                            "world_mm": {"x": obj.x * 1000.0, "y": obj.y * 1000.0},
-                            "world_angle": obj.angle,
-                        }
-                    )
-                return {"objects": objects, "image_filename": Path(batch.image_path).name}
             if waypoint == TARGET_AREA_OBS:
-                objects = await ctx.vision.detect_trays(req.color, pose, waypoint=waypoint)
+                batch = await ctx.vision.detect_trays_with_evidence(req.color, pose, waypoint=waypoint)
             else:
-                objects = await ctx.vision.detect_blocks(req.color, pose, waypoint=waypoint)
+                batch = await ctx.vision.detect_blocks_with_evidence(req.color, pose, waypoint=waypoint)
+            objects = []
+            # strict zip 是对齐不变量断言（编程错误硬抛，issue #709 核定），不是
+            # 业务校验：backend._detect_from_image 在同一循环内同步构建 objects
+            # 与 kept_detections（估高越界的检测两侧同步剔除），该不变量
+            # 「batch.detections[i] 恒为 batch.objects[i] 的同源检测」由生产侧
+            # 保障且回归锁在 test_opencv_tracer（#673）——长度不齐只可能来自
+            # 生产者 bug，应当炸而非降级。
+            for obj, detection in zip(batch.objects, batch.detections, strict=True):
+                objects.append(
+                    {
+                        "x": obj.x,
+                        "y": obj.y,
+                        "angle": obj.angle,
+                        "base": ctx.vision.base_position(obj),
+                        "pixel": {"x": detection.center_px[0], "y": detection.center_px[1]},
+                        "corners_px": detection.corners_px,
+                        "world_mm": {"x": obj.x * 1000.0, "y": obj.y * 1000.0},
+                        "world_angle": obj.angle,
+                    }
+                )
+            return {"objects": objects, "image_filename": Path(batch.image_path).name}
         except CalibrationNotReadyError as exc:
             raise HTTPException(
                 status_code=400,
@@ -91,10 +86,5 @@ def create_calibration_router(gui: GuiServer, calibration) -> APIRouter:
                     "message": str(exc),
                 },
             ) from exc
-        return {
-            "objects": [
-                {"x": obj.x, "y": obj.y, "angle": obj.angle, "base": ctx.vision.base_position(obj)} for obj in objects
-            ]
-        }
 
     return router

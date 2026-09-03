@@ -91,8 +91,8 @@ def centered_capture_pose_from_observation(
     )
 
 
-# 双拍前提缺失的原因文案：模型未发布（VM 后端/未标定）——三入口共用
-_MODEL_MISSING = "未发布全局相机模型（VM 后端或未标定）"
+# 双拍前提缺失的原因文案：模型未发布（未标定）——三入口共用
+_MODEL_MISSING = "未发布全局相机模型（未标定）"
 
 
 class OpticalCenteringError(Exception):
@@ -198,7 +198,7 @@ class CenteredMeasurement:
 
     - 开（且已发布全局相机模型 + 平面存档齐备）：粗拍定位 → 归中移位（只改
       xy，观察位姿态族不动）→ 精拍取业务结果（xy/angle 来自精拍帧）；
-    - 关 / 前提缺失（VM 后端、模型未发布、平面未存档）：现状单拍原路径，
+    - 关 / 前提缺失（模型未发布、平面未存档）：现状单拍原路径，
       行为与未接线（None 边界）完全一致——前提缺失是能力边界声明，不是
       对已发起归中失败的兜底。
 
@@ -323,7 +323,7 @@ class CenteredMeasurement:
         """生产放置确认（复测）：可双拍时走归中落槽测量，否则委托 VisionService 原路径。
 
         分支谓词镜像 VisionService.confirm_placed 的「OpenCV 后端 + 块色 + 期望
-        槽位 → 落槽测量」分支（本层再加开关与归中前提）；VM 后端/缺期望值保持旧口径。
+        槽位 → 落槽测量」口径（本层再加开关与归中前提）。
         """
         if (
             block_color is not None
@@ -351,7 +351,7 @@ class CenteredMeasurement:
         return bool(getattr(self._config, "task_optical_centering_enabled", True))
 
     def _model_ready(self) -> bool:
-        """已发布全局相机模型（VM 后端/未标定 = 双拍结构性不可用）。"""
+        """已发布全局相机模型（未标定 = 双拍结构性不可用）。"""
         return self._vision.effective_model() is not None
 
     def _double_shot_ready(self, plane_ok: bool) -> bool:

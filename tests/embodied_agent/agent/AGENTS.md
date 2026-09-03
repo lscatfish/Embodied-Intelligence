@@ -37,7 +37,7 @@
 - `test_same_color_placement_confirmation_repro.py` — 同色块压同色托盘放置确认回归：不宣称视觉确认成功、异色可见托盘失败保护、place 命令失败不标记目标占用
 - `test_speech_parallel.py` — 播报与运动并行 + Announcer 串行（issue #340）：运动不等播报、单槽 FIFO 零重叠、停止 cancel 清队并掐断在途播报
 - `test_task_activity.py` — TaskActivity 结构化事件契约（issue #393）：announcement_text 与历史播报文案逐字一致、payload 为 GUI 投影消费契约
-- `test_vision_service.py` — VisionService 消歧隔离（经 VmDetectAdapter）：多候选取最近建图位、全部排除返回 None、无提示取首个、confirm_placed 依赖 find_tray、reset_game 清空
+- `test_vision_service.py` — VisionService 消歧隔离（经 OpenCV 后端替身，#1333 注入缝）：多候选取最近建图位、全部排除返回 None、无提示取首个、confirm_placed 落槽测量口径、reset_game 清空
 - `test_visual_search.py` — 反应式视觉搜索（issue #341）：块侧遍历/重拍/首命即停/预算耗尽、槽侧观测池合并与早停、执行器恢复集成、未接线旧行为不变
 - `test_waypoint.py` — 航点状态与置顶持久化：遗留航点默认未置顶、示教后置顶存活重启、内置航点保护
 - `test_workspace.py` — 任务二工作区 aggregate（issue #311）：板跟随提交顺序 failure injection——持久化失败不发布先验、先写盘后改内存、裁决中止不提交

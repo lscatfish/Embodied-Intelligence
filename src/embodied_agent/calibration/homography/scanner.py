@@ -161,16 +161,14 @@ class SweepPointScanner:
     async def _capture_frame(self, session: CameraCalibrationSession):
         """拍一帧并检测标定色块 → (detections, (图宽, 图高), 文件名, 档案状态)。
 
-        OpenCV 模式：仅档案策略（无档案回退默认）；VM 模式：保持纯默认阈值。
-        零检测的失败语义由调用方决定（扫点 = 记 skipped；档首实测 = 显式报错）。
+        检测策略 = 仅档案（无档案回退默认阈值）。零检测的失败语义由调用方决定
+        （扫点 = 记 skipped；档首实测 = 显式报错）。
         """
         image_path = await capture_for_session(self._get_context, HomographySessionError)
         image = await asyncio.to_thread(cv2.imread, image_path)
         if image is None:
             raise HomographySessionError(f"无法读取图像: {image_path}")
-        detections, profile_status = await detect_frame(
-            self._detection, image, session.color, session.waypoint, vision_backend=self._config.vision_backend
-        )
+        detections, profile_status = await detect_frame(self._detection, image, session.color, session.waypoint)
         height, width = image.shape[:2]
         return detections, (int(width), int(height)), Path(image_path).name, profile_status
 

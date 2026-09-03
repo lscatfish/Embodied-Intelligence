@@ -72,7 +72,6 @@ _RESTART = (
     "log_dir",
     "log_ingest_host",
     "log_ingest_port",
-    "vision_backend",
     "vision_capture_backend",
     "vision_capture_cmd",
     "vm_protocol",

@@ -111,7 +111,6 @@ def _build(
     block_evidence = img_dir / "00_block.jpeg"
     block_evidence.write_bytes(bytes([0xFF, 0xD8, 0xFF]) + b"block")
     cfg = AppConfig(_env_file=None)
-    cfg.vision_backend = "opencv"
     cfg.release_settle_s = 0.0
     robot = robot or FakePlacementRobot(probe_ok=robot_probe_ok)
     motion = motion or FakePlacementMotion(robot)
@@ -519,7 +518,6 @@ class TestCancelAndRecovery:
         robot = FakePlacementRobot()
         motion = FakePlacementMotion(robot)
         cfg = AppConfig(_env_file=None)
-        cfg.vision_backend = "opencv"
         restarted = PlacementCorrectionService(
             robot=robot,
             vision=FakePlacementVision(image_dir=tmp_path / "images"),

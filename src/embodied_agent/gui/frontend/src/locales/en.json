@@ -173,7 +173,6 @@
       "block_edge_mm": "Block Top Edge (mm)",
       "camera_tier_raises_m": "Tier Raises (m, comma-separated)",
       "camera_tier_step_scale": "Tier Step Scale (0=auto)",
-      "vision_backend": "Vision Backend",
       "vision_capture_backend": "Capture Backend",
       "vision_timeout": "Vision Timeout (s)",
       "image_dir": "Image Directory",

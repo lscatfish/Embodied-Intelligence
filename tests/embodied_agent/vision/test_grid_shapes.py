@@ -165,7 +165,6 @@ def shape_app(tmp_path):
     from robot_protocol.pose import RobotPose
 
     cfg = AppConfig(_env_file=None)
-    cfg.vision_backend = "opencv"
 
     img_dir = tmp_path / "images"
     img_dir.mkdir()

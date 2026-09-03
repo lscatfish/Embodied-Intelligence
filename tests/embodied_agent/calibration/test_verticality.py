@@ -151,7 +151,7 @@ class TestVerticalityStore:
 
 @pytest.fixture
 def config(monkeypatch):
-    monkeypatch.setenv("VISION_BACKEND", "opencv")
+    monkeypatch.delenv("VISION_BACKEND", raising=False)
     from embodied_agent.config import AppConfig
 
     return AppConfig(_env_file=None)

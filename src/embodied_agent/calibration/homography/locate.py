@@ -490,9 +490,7 @@ class Locator:
         image = await asyncio.to_thread(cv2.imread, image_path)
         if image is None:
             raise self._session_error(f"无法读取图像: {image_path}")
-        detections, profile_status = await detect_frame(
-            self._detection, image, session.color, session.waypoint, vision_backend=self._config.vision_backend
-        )
+        detections, profile_status = await detect_frame(self._detection, image, session.color, session.waypoint)
         if not detections:
             hint = (
                 "档案可能已因光照变化失效，请到颜色标定页重采样"

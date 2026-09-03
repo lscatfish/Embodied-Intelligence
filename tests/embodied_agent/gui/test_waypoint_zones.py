@@ -68,19 +68,23 @@ class TestWaypointPinUpdate:
 
 
 class TestCalibDetectParams:
-    """识别测试：waypoint 透传；旧入参 zone 兼容映射；错误三分（#590 用途层退役，layer 已移除）。"""
+    """识别测试：waypoint 透传；旧入参 zone 兼容映射；错误三分（#590 用途层退役，layer 已移除）。
+
+    检测后端唯一 = OpenCV（#1333）：端点恒走带证据接口（detect_*_with_evidence）。
+    """
 
     def _client_with_vision(self, config, make_app, detect_side_effect=None):
         gui = GuiServer(config)
         ctx = MagicMock()
         pose = MagicMock()
         ctx.robot.get_pose = AsyncMock(return_value=pose)
+        batch = SimpleNamespace(objects=[], detections=[], image_path="data/images/00_detect.jpeg")
         if detect_side_effect:
-            ctx.vision.detect_blocks = AsyncMock(side_effect=detect_side_effect)
-            ctx.vision.detect_trays = AsyncMock(side_effect=detect_side_effect)
+            ctx.vision.detect_blocks_with_evidence = AsyncMock(side_effect=detect_side_effect)
+            ctx.vision.detect_trays_with_evidence = AsyncMock(side_effect=detect_side_effect)
         else:
-            ctx.vision.detect_blocks = AsyncMock(return_value=[])
-            ctx.vision.detect_trays = AsyncMock(return_value=[])
+            ctx.vision.detect_blocks_with_evidence = AsyncMock(return_value=batch)
+            ctx.vision.detect_trays_with_evidence = AsyncMock(return_value=batch)
         orchestrator = MagicMock()
         orchestrator.ctx = ctx
         gui.set_orchestrator(orchestrator)
@@ -90,21 +94,21 @@ class TestCalibDetectParams:
         c, ctx = self._client_with_vision(config, make_app)
         resp = c.post("/api/calibration/detect", json={"waypoint": SCENE_OBS, "color": "RED"})
         assert resp.status_code == 200
-        _, kwargs = ctx.vision.detect_blocks.await_args
+        _, kwargs = ctx.vision.detect_blocks_with_evidence.await_args
         assert kwargs["waypoint"] == SCENE_OBS
 
     def test_target_zone_uses_detect_trays(self, config, make_app):
         c, ctx = self._client_with_vision(config, make_app)
         resp = c.post("/api/calibration/detect", json={"waypoint": TARGET_AREA_OBS, "color": "RED"})
         assert resp.status_code == 200
-        ctx.vision.detect_trays.assert_awaited_once()
+        ctx.vision.detect_trays_with_evidence.assert_awaited_once()
 
     def test_legacy_zone_param_still_works(self, config, make_app):
         """旧入参 zone: source|target 兼容一个版本周期。"""
         c, ctx = self._client_with_vision(config, make_app)
         resp = c.post("/api/calibration/detect", json={"zone": "source", "color": "RED"})
         assert resp.status_code == 200
-        _, kwargs = ctx.vision.detect_blocks.await_args
+        _, kwargs = ctx.vision.detect_blocks_with_evidence.await_args
         assert kwargs["waypoint"] == SOURCE_AREA_OBS
 
     def test_missing_waypoint_and_zone_400(self, config, make_app):
@@ -134,8 +138,8 @@ class TestCalibDetectParams:
 
         assert resp.status_code == 503
         assert resp.json()["detail"]["reason"] == "robot_unavailable"
-        ctx.vision.detect_blocks.assert_not_awaited()
-        ctx.vision.detect_trays.assert_not_awaited()
+        ctx.vision.detect_blocks_with_evidence.assert_not_awaited()
+        ctx.vision.detect_trays_with_evidence.assert_not_awaited()
 
     def test_opencv_returns_same_capture_pixels_image_and_world(self, config, make_app):
         from embodied_agent.vision.models import BlockObject, ColorCandidate
@@ -157,7 +161,6 @@ class TestCalibDetectParams:
             ],
             image_path="data/images/00_same_capture.jpeg",
         )
-        ctx.config.vision_backend = "opencv"
         ctx.vision.detect_blocks_with_evidence = AsyncMock(return_value=batch)
         ctx.vision.base_position.return_value = (-0.487, -0.121)
 
@@ -173,4 +176,3 @@ class TestCalibDetectParams:
         assert data["objects"][0]["world_mm"] == {"x": -487.0, "y": -121.0}
         assert data["objects"][0]["world_angle"] == 12.5
         ctx.vision.detect_blocks_with_evidence.assert_awaited_once()
-        ctx.vision.detect_blocks.assert_not_awaited()

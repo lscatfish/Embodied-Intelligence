@@ -1,18 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
-"""视觉服务对象：检测路由 + 同色消歧。
+"""视觉服务对象：检测路由 + 同色消歧 + 观察采图入口。
 
-对上（任务对象）只暴露简单方法，内部按 vision_backend 路由到检测适配器
-（VmDetectAdapter / OpenCVDetectBackend）。两适配器都输出绝对坐标（米），
-消歧/占用比较在机器人基坐标系进行（不同拍照位姿下相机坐标不可比）。
+对上（任务对象）只暴露简单方法，内部委托检测后端（唯一生产实现
+OpenCVDetectBackend；VM 颜色检测已随 issue #1333 退役，DetectBackend
+Protocol 仅保留为测试注入缝）。适配器输出绝对坐标（米），消歧/占用比较
+在机器人基坐标系进行（不同拍照位姿下相机坐标不可比）。
 """
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from math import hypot
 from typing import Literal
+
+import cv2
 
 from embodied_agent.camera.model import GlobalCameraModel
 from embodied_agent.logging_utils import logged
@@ -24,19 +28,38 @@ from embodied_agent.vision.models import (
     BlockMeasurement,
     BlockObject,
     ColorCandidate,
+    ObservationSite,
+    ObservationSnapshot,
     TrayObject,
+    TraySlotObservation,
     VisionObject,
 )
-from embodied_agent.vision.opencv.backend import PLANE_SLOT_FLOOR, OpenCVDetectBackend
+from embodied_agent.vision.opencv.backend import (
+    PLANE_SLOT_FLOOR,
+    CalibrationNotReadyError,
+    OpenCVDetectBackend,
+    PlaneNotCalibratedError,
+    validate_observation_pose,
+)
+from embodied_agent.vision.opencv.tray_lines import TrayLineDetector
 from embodied_agent.vision.vm.client import VmClient
 from embodied_agent.vision.vm.task_image import TaskImagePresentationPort, TaskImageStage
 from robot_protocol.colors import to_en, to_zh
 from robot_protocol.pose import RobotPose
+from robot_protocol.workspace_keys import constellation_key
 
 # 消歧距离阈值（基坐标，米）：已放置方块 20mm 内的同色物体判定为"已放置的方块"
 DISAMBIGUATE_THRESHOLD_M = 0.02
 # 复检块落槽容差（米，issue #273）：检测噪声数 mm 之上、半槽间距（约 42mm）之下
 _CONFIRM_SLOT_TOLERANCE_M = 0.02
+
+# 观察采图颜色口径（#1333 方案 §4）：物块点九色（含总决赛新增青/粉/棕），
+# 托盘点只跑六色槽档案色（site.candidate_roles 含 tray_area 即视为托盘点）
+SLOT_PROFILE_COLORS: tuple[str, ...] = ("RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE")
+BLOCK_PROFILE_COLORS: tuple[str, ...] = (*SLOT_PROFILE_COLORS, "CYAN", "PINK", "BROWN")
+# 槽线中心与颜色候选中心的匹配容差（像素）：未校准管线参数（#1333 黑框线评估
+# 纪律，生产闸值待 #1351 实测），只决定融合归属不影响候选本身
+SLOT_LINE_MATCH_TOLERANCE_PX = 30.0
 
 
 def _utc_now_iso() -> str:
@@ -233,16 +256,17 @@ class VisionService:
         image_presentation: TaskImagePresentationPort | None = None,
         frame_source: FrameSource | None = None,
     ):
-        self._vm = vm  # VM 检测/调试连接；MVS + OpenCV 组合中为 None
+        self._vm = vm  # VM 采图连接（连接参数热更新/收尾用）；MVS 采图中为 None
         # 采图后端只在组合根经 create_frame_source 装配后注入（插拔规范 §3.2），
         # 本服务不 import 具体适配器、不自行挑选实现
         self._frame_source = frame_source
-        self._backend = backend  # 检测接缝：VmDetectAdapter / OpenCVDetectBackend
+        self._backend = backend  # 检测接缝：唯一生产实现 OpenCVDetectBackend，Protocol 保留为测试缝
         self._opencv_backend = backend if isinstance(backend, OpenCVDetectBackend) else None
         self._image_presentation = image_presentation
         self._image_stage: TaskImageStage | None = None
         self._image_stage_paths: list[str] = []
         self._logger = logger  # AgentLogger | None
+        self._tray_lines = TrayLineDetector()
 
     @contextmanager
     def image_stage(self, stage: TaskImageStage):
@@ -274,17 +298,15 @@ class VisionService:
     def position_prior_colors(self, required_colors: dict[str, set[str]]) -> dict[str, set[str]]:
         """返回各观察位可用于建立位置先验的颜色。
 
-        OpenCV 只采纳存在本地颜色档案的经验；VM 的颜色经验由 VisionMaster 内部
-        管理，PC 无本地档案可查，因此保留全部请求颜色。返回集合沿用调用方传入的
-        颜色表示，不改变正式检测策略。
+        只采纳存在本地颜色档案的经验（OpenCV 唯一检测后端）；返回集合沿用
+        调用方传入的颜色表示，不改变正式检测策略。
         """
-        if self._opencv_backend is None:
-            return {waypoint: set(colors) for waypoint, colors in required_colors.items()}
+        backend = self._opencv_backend
+        if backend is None:
+            raise RuntimeError("位置先验颜色查询需要 OpenCV 检测后端")
         return {
             waypoint: {
-                color
-                for color in colors
-                if self._opencv_backend.color_profiles.profile_for(waypoint, to_en(color)) is not None
+                color for color in colors if backend.color_profiles.profile_for(waypoint, to_en(color)) is not None
             }
             for waypoint, colors in required_colors.items()
         }
@@ -306,12 +328,6 @@ class VisionService:
         """终止关闭当前采图设备并释放底层资源。"""
         if self._frame_source is not None:
             await self._frame_source.close()
-
-    async def detect_raw(self, color: str):
-        """裸检测（调试用）：不做区域包装与消歧，直接返回 VM 的 DetectResult（相机系 mm）。"""
-        if self._vm is None:
-            raise RuntimeError("当前视觉方案未启用 VisionMaster 裸检测")
-        return await self._vm.detect_objects(color)
 
     # ─── 拍照 ───
 
@@ -341,7 +357,6 @@ class VisionService:
         并删除原文件，避免图像目录被预览图堆积；同名覆写配合 /images/{filename}
         的 ETag 语义保证前端刷新。扩展名切换时清掉旧的另一变体，不留陈旧预览图。
         """
-        import asyncio
         import shutil
         from contextlib import suppress
         from pathlib import Path
@@ -374,6 +389,145 @@ class VisionService:
             with suppress(OSError):
                 await asyncio.to_thread(src_path.unlink)
         return str(dst_path)
+
+    # ─── 观察采图入口（#1333 方案 §4：探索编排层消费） ───
+
+    @logged("vision")
+    async def capture_observation(
+        self,
+        *,
+        site: ObservationSite,
+        stage: str,
+        capture_pose: RobotPose,
+        session_id: str,
+        snapshot_revision: int,
+    ) -> ObservationSnapshot:
+        """唯一观察采图入口：采一帧原图落盘并立即检测，返回不可变快照。
+
+        移动到位姿由调用方（探索编排层）负责——本服务不持有 robot（依赖保持
+        现状）；``capture_pose`` 由调用方从机器人实测位姿读入传入。采图经注入
+        的 FrameSource（VM CAPTURE / MVS 软触发），原图落盘沿用现有图片目录
+        语义，image_path 即证据（本服务无独立证据写钩子，不新造存储）。
+        session_id/snapshot_revision 由调用方分配（一局一个 session、快照版本
+        随重拍递增）；内部构造快照后立即走 detect_observation 完成检测。
+        """
+        if self._frame_source is None:
+            raise RuntimeError("当前视觉服务未配置采图后端")
+        image_path = await self._frame_source.capture()
+        if not image_path:
+            raise FileNotFoundError("观察采图后未等到新图片")
+        snapshot = ObservationSnapshot(
+            session_id=session_id,
+            snapshot_revision=snapshot_revision,
+            site_id=site.site_id,
+            waypoint=site.waypoint,
+            stage=stage,
+            image_path=image_path,
+            captured_at=_utc_now_iso(),
+            capture_pose=capture_pose,
+            color_candidates=(),
+            tray_slots=(),
+            blocks=(),
+            task_card_precheck=None,
+            evidence_ids=(),
+        )
+        return await self.detect_observation(snapshot, site=site)
+
+    @logged("vision")
+    async def detect_observation(self, snapshot: ObservationSnapshot, *, site: ObservationSite) -> ObservationSnapshot:
+        """对快照原图跑观察检测（不再次采图），返回填充检测字段的新快照。
+
+        - 颜色候选：``ColorDetector.detect_all`` 生产接线（一次 imread 多色共享
+          预处理，工作检测策略=仅档案无档案回退默认）；颜色口径由 site 先验决定
+          ——``candidate_roles`` 含 ``tray_area`` 只跑六色槽档案色，否则九色；
+          颜色档案仍绑定 waypoint 名（#1333 共识：档案绑定观察点不绑定运行时语义）。
+        - 槽观测（仅托盘点）：六色候选像素→世界解算用槽底存档平面，与
+          TrayLineDetector 槽线候选按中心距离容差融合——匹配上取槽线的
+          line_quality/angle_deg（source=direct_line），无槽线支持的候选
+          source=direct_color、line_quality=None（块点解算平面=台面存档，
+          沿用 detect_blocks/detect_trays 平面语义；平面未标定抛
+          PlaneNotCalibratedError，模型未标定抛 CalibrationNotReadyError）。
+        - ``blocks`` 恒为空 tuple：槽/块实体分类归 agent 域 assessment，本快照
+          只是检测容器——分类结果由探索层经 dataclasses.replace 填充。
+        - ``task_card_precheck`` 恒为 None：任务卡链路另行填充。
+        """
+        backend = self._opencv_backend
+        if backend is None:
+            raise RuntimeError("观察检测仅支持 OpenCV 视觉后端")
+        stored = backend.stored_model()
+        if stored is None:
+            raise CalibrationNotReadyError("uncalibrated")
+        validate_observation_pose(stored.model, snapshot.capture_pose)
+
+        image = await asyncio.to_thread(cv2.imread, snapshot.image_path)
+        if image is None:
+            raise FileNotFoundError(f"无法读取图像: {snapshot.image_path}")
+
+        is_tray_site = "tray_area" in site.candidate_roles
+        colors = list(SLOT_PROFILE_COLORS if is_tray_site else BLOCK_PROFILE_COLORS)
+        detections_by_color = await asyncio.to_thread(backend.detection.detect_multi, image, colors, snapshot.waypoint)
+        candidates = [det for color in colors for det in detections_by_color[color][0]]
+
+        tray_slots: tuple[TraySlotObservation, ...] = ()
+        if is_tray_site:
+            slot_floor = stored.plane_archives.slot_floor_touch_z if stored.plane_archives else None
+            if slot_floor is None:
+                raise PlaneNotCalibratedError()
+            line_candidates = await asyncio.to_thread(self._tray_lines.detect_tray_line_candidates, image, candidates)
+            tray_slots = self._fuse_tray_slots(
+                candidates, line_candidates, snapshot.capture_pose, stored.model, slot_floor
+            )
+        else:
+            table_touch = stored.plane_archives.table_touch_z if stored.plane_archives else None
+            if table_touch is None:
+                raise PlaneNotCalibratedError()
+
+        return replace(snapshot, color_candidates=tuple(candidates), tray_slots=tray_slots)
+
+    @staticmethod
+    def _fuse_tray_slots(
+        candidates: list[ColorCandidate],
+        line_candidates: list,
+        capture_pose: RobotPose,
+        model: GlobalCameraModel,
+        slot_floor_touch_z: float,
+    ) -> tuple[TraySlotObservation, ...]:
+        """六色候选与槽线候选融合（纯像素域匹配 + 槽底平面解算）。
+
+        匹配规则：槽线中心与候选中心距离 ≤ SLOT_LINE_MATCH_TOLERANCE_PX 时
+        该候选取槽线的 line_quality/angle_deg（source=direct_line），每条槽线
+        至多支持一个候选（近者胜）；无槽线支持的候选 source=direct_color、
+        line_quality=None。中心世界坐标一律由颜色候选中心解算（颜色携带
+        槽的身份）；visible=True（当帧检出即可见，遮挡语义归分类层）。
+        """
+        unused_lines = list(line_candidates)
+        slots: list[TraySlotObservation] = []
+        for det in candidates:
+            matched = None
+            if unused_lines:
+                distances = [
+                    hypot(line.center_px[0] - det.center_px[0], line.center_px[1] - det.center_px[1])
+                    for line in unused_lines
+                ]
+                best = min(range(len(distances)), key=distances.__getitem__)
+                if distances[best] <= SLOT_LINE_MATCH_TOLERANCE_PX:
+                    matched = unused_lines.pop(best)
+            x_mm, y_mm = model.transform(
+                det.center_px[0], det.center_px[1], capture_pose=capture_pose, plane_touch_z=slot_floor_touch_z
+            )
+            slots.append(
+                TraySlotObservation(
+                    slot_id=constellation_key("tray", det.color),
+                    color=det.color,
+                    center_xy_m=(x_mm / 1000.0, y_mm / 1000.0),
+                    frame_angle_deg=det.angle_deg if matched is None else matched.angle_deg,
+                    source="direct_color" if matched is None else "direct_line",
+                    visible=True,
+                    line_quality=None if matched is None else matched.line_quality,
+                    evidence_ids=(),
+                )
+            )
+        return tuple(slots)
 
     # ─── 检测（原始列表，物体已带绝对坐标与 capture_pose） ───
 
@@ -466,15 +620,14 @@ class VisionService:
     ) -> dict[str, list[BlockObject]]:
         """一次拍照、同帧多色检测方块（issue #208 站位外循环建图），返回各色候选。
 
-        OpenCV 后端检测输入是已拍照片，同帧多色天然支持（每站位只拍一张）；
-        VM 后端协议限制（裸颜色命令即触发一次拍照，协议 V2.0）无同帧多色能力——
-        逐色走 detect_blocks 旧路径，拍照/移动次数与重构前一致（VM 后端行为不变）。
-        plane 语义（issue #1332）：None/PLANE_TABLE = 台面平面解算 XY（源区块，
-        z 非块高）；PLANE_SLOT_FLOOR = 槽底平面（已放块近似，透视偏移最小）。
+        检测输入是已拍照片，同帧多色天然支持（每站位只拍一张，一次 imread +
+        一次多色检测共享预处理，issue #1028）。plane 语义（issue #1332）：
+        None/PLANE_TABLE = 台面平面解算 XY（源区块，z 非块高）；
+        PLANE_SLOT_FLOOR = 槽底平面（已放块近似，透视偏移最小）。
         """
         backend = self._opencv_backend
         if backend is None:
-            return {color: await self.detect_blocks(color, capture_pose, waypoint=waypoint) for color in colors}
+            raise RuntimeError("同帧多色检测仅支持 OpenCV 视觉后端")
         try:
             batches = await backend.detect_colors(colors, waypoint, capture_pose, plane=plane)
         except Exception:
@@ -492,12 +645,11 @@ class VisionService:
     ) -> dict[str, list[TrayObject]]:
         """一次拍照、同帧多色检测目标区托盘，返回各色候选。
 
-        平面/z 语义同 detect_trays（槽底存档平面解算 XY、z = 槽底接触高度）；
-        VM 后端逐色旧路径说明见 detect_blocks_multi。
+        平面/z 语义同 detect_trays（槽底存档平面解算 XY、z = 槽底接触高度）。
         """
         backend = self._opencv_backend
         if backend is None:
-            return {color: await self.detect_trays(color, capture_pose, waypoint=waypoint) for color in colors}
+            raise RuntimeError("同帧多色检测仅支持 OpenCV 视觉后端")
         try:
             batches = await backend.detect_colors(colors, waypoint, capture_pose, plane=PLANE_SLOT_FLOOR)
         except Exception:
@@ -603,27 +755,19 @@ class VisionService:
         expected_xy: tuple[float, float] | None = None,
         exclude_near: list[tuple[float, float]] | None = None,
     ) -> bool:
-        """放置后复测。
+        """放置后复测（issue #273 复检升级口径，VM 旧口径已随 #1333 退役）。
 
-        OpenCV 后端且给出块色与预期槽位（issue #273 复检升级）：走落槽测量
-        （issue #310，与补偿学习共用）——在槽位容差内 = 成功；检出但在别处 =
-        误放失败（位置真相，不重试）；未检出 = 双帧复核皆空才判失败。
-        否则维持旧口径：T_ 色块被遮挡/消失 = 放置成功；仍清晰可见 = 疑似未放上。
-        空检出双帧确认（issue #193）：放置确认与托盘检测共用的检测器并不稳健，
-        单帧漏检会把"放置失败"误判为成功（带块上移/空中掉落场景的复检盲区）。
-        exclude_near（issue #311）：调用方（任务二工作区）传入的已放置排除集，
-        旧口径路径经 find_tray 走同一条 20mm 就近排除。
+        走落槽测量（issue #310，与补偿学习共用）：在槽位容差内 = 成功；
+        检出但在别处 = 误放失败（位置真相，不重试）；未检出 = 双帧复核皆空
+        才判失败（issue #193：单帧漏检不误判）。块色与预期槽位必填——
+        缺失即配置错误，显式拒绝（无回退口径）。
         """
-        if self._opencv_backend is not None and block_color is not None and expected_xy is not None:
-            measurement = await self.measure_placement(
-                block_color, capture_pose, waypoint=waypoint, expected_xy=expected_xy
-            )
-            return measurement.failure is None
-        tray = await self.find_tray(tray_color, capture_pose, waypoint=waypoint, exclude_near=exclude_near)
-        if tray is not None:
-            return False
-        retry = await self.find_tray(tray_color, capture_pose, waypoint=waypoint, exclude_near=exclude_near)
-        return retry is None
+        if block_color is None or expected_xy is None:
+            raise ValueError("复检需要块色（block_color）与预期槽位（expected_xy）")
+        measurement = await self.measure_placement(
+            block_color, capture_pose, waypoint=waypoint, expected_xy=expected_xy
+        )
+        return measurement.failure is None
 
     @logged("vision")
     async def measure_placement(
@@ -632,13 +776,12 @@ class VisionService:
         """落槽测量（逐检测估高；统一双帧复核，issue #193/#310）。
 
         生产放置确认与补偿学习共用的唯一落槽语义：同色块一局仅一块，
-        最近点 + 槽位容差即结论。OpenCV 专属能力（调用方前置校验后端）。
-        展示发布走既有 stage 机制：生产 stage 内发证据帧；补偿会话无 stage
-        天然不推首页展示（#294 契约不变）。
+        最近点 + 槽位容差即结论。展示发布走既有 stage 机制：生产 stage 内发
+        证据帧；补偿会话无 stage 天然不推首页展示（#294 契约不变）。
         """
         backend = self._opencv_backend
         if backend is None:
-            raise RuntimeError("落槽测量需要 OpenCV 后端（VM 后端无逐检测估高能力）")
+            raise RuntimeError("落槽测量需要 OpenCV 检测后端")
         last_image_path: str | None = None
         for _ in range(2):
             try:
@@ -672,20 +815,20 @@ class VisionService:
     # ─── 标定热更新（多高度标定完成/删除后由 store 订阅调用） ───
 
     def reload_camera_model(self) -> None:
-        """热更新全局相机模型（透传后端；VM 后端空实现）。"""
+        """热更新全局相机模型（透传后端）。"""
         self._backend.reload()
 
     def remove_camera_model(self) -> None:
-        """全局相机模型整体失效（透传后端；VM 后端空实现）。"""
+        """全局相机模型整体失效（透传后端）。"""
         self._backend.remove()
 
     def table_plane_touch_z(self) -> float | None:
-        """源区台面接触高度（放置深度按本块高度抬升用，#590）；VM 后端返回 None。"""
+        """源区台面接触高度（放置深度按本块高度抬升用，#590）；未存档返回 None。"""
         backend = self._opencv_backend
         return backend.table_plane_touch_z() if backend is not None else None
 
     def slot_floor_touch_z(self) -> float | None:
-        """槽底接触高度（找槽解算平面/归中双拍平面口径，issue #673）；VM 后端/未存档返回 None。"""
+        """槽底接触高度（找槽解算平面/归中双拍平面口径，issue #673）；未存档返回 None。"""
         backend = self._opencv_backend
         return backend.slot_floor_touch_z() if backend is not None else None
 
@@ -693,7 +836,7 @@ class VisionService:
         """当前生效全局相机模型（backend 等效视图，含运行时畸变开关语义，#670 期 1）。
 
         归中双拍（issue #673）的 model_provider：与检测管线像素→世界解算用同一
-        模型快照，两套解算不自相矛盾；VM 后端/未标定返回 None。
+        模型快照，两套解算不自相矛盾；未标定返回 None。
         """
         backend = self._opencv_backend
         stored = backend.stored_model() if backend is not None else None
@@ -730,12 +873,11 @@ class VisionService:
         return cls(x=obj.x, y=obj.y, z=obj.z, angle=obj.angle, color=to_zh(color), capture_pose=capture_pose)
 
     def _wrap_tray(self, obj: VisionObject, color: str, capture_pose: RobotPose, waypoint: str) -> TrayObject:
-        """托盘包装：OpenCV 后端 z 已是槽底接触高度（#590），无需覆写。
+        """托盘包装：z 已是槽底接触高度（#590），无需覆写。
 
         旧用途层时代此处把 z 覆写为槽内物块层 anchor_z（放置工作高度）；
         块高厘米级不固定后该常数不存在——放置深度 = 槽底 + 本块高度，
-        由 build_place_target 单点组装（issue #637）。VM 后端 z = work_z
-        （无模型概念，不覆写）。
+        由 build_place_target 单点组装（issue #637）。
         """
         return self._wrap(obj, TrayObject, color, capture_pose)
 
@@ -749,13 +891,6 @@ class VisionService:
         hint_xy: tuple[float, float] | None = None,
         exclude_near: list[tuple[float, float]] | None = None,
     ) -> VisionSelectionResult:
-        if self._opencv_backend is None:
-            if object_kind == "block":
-                objects = await self.detect_blocks(color, capture_pose, waypoint=waypoint)
-            else:
-                objects = await self.detect_trays(color, capture_pose, waypoint=waypoint)
-            return self._select(objects, hint_xy=hint_xy, exclude_near=exclude_near)
-
         try:
             if object_kind == "block":
                 batch = await self.detect_blocks_with_evidence(color, capture_pose, waypoint=waypoint)

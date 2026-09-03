@@ -87,7 +87,6 @@ async def test_cancel_waits_for_inflight_atomic_sweep_before_discarding_session(
         detection=_EmptyDetection(),
         config=AppConfig(
             _env_file=None,
-            vision_backend="opencv",
             camera_tier_raises_m="0.0,0.05,0.10",
             image_dir=str(tmp_path),
         ),
@@ -131,7 +130,6 @@ async def test_step_request_racing_cancel_returns_business_error(tmp_path):
         detection=_EmptyDetection(),
         config=AppConfig(
             _env_file=None,
-            vision_backend="opencv",
             camera_tier_raises_m="0.0,0.05,0.10",
             image_dir=str(tmp_path),
         ),

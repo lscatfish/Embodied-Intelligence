@@ -210,7 +210,6 @@ class _ScaledDetection:
 
 def _config(**overrides) -> AppConfig:
     values = {
-        "vision_backend": "opencv",
         "camera_focal_px": FOCAL,
         "camera_tier_raises_m": "0.0,0.05,0.10",
         "anchor_min_drop_m": 0.05,
