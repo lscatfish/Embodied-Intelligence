@@ -163,6 +163,28 @@ class TestClassifyScene:
         assert "tray_area" in marker.region_roles
         assert any("block_marker" in evidence for evidence in marker.evidence_ids)
 
+    def test_registered_instance_color_and_slot_color_coexist(self):
+        """已登记实例色 + 槽自身色候选并存：绿槽有红块 CONFIRMED 关系，容差内
+        红候选按方块标记解释、绿候选按裸槽直接解释——两者不互吞（生产标记色
+        查询走 workspace.instance_color 单一登记源）。"""
+        workspace = make_workspace()
+        register_instances(workspace, {"INST_RED_1": "RED"})
+        occupy_slot(workspace, "INST_RED_1", "GREEN")
+        slots_in = direct_slots_for(["ORANGE", "YELLOW", "BLUE", "PURPLE"])
+        slots_in.append(slot_obs("RED", TRAY_COLOR_PRIORS["GREEN"]))  # 红块标记在绿槽位
+        slots_in.append(slot_obs("GREEN", TRAY_COLOR_PRIORS["GREEN"]))  # 绿槽自身色候选
+
+        result = _classify(workspace, slots_in)
+
+        assert result.status == "ok"
+        slot_map = {slot.slot_id: slot for slot in result.slots}
+        assert slot_map["T_GREEN"].source == "direct_color"
+        assert slot_map["T_GREEN"].center_xy_m == TRAY_COLOR_PRIORS["GREEN"]
+        marker = [block for block in result.blocks if block.color == "RED"]
+        assert len(marker) == 1
+        assert marker[0].instance_id == "INST_RED_1"
+        assert "tray_area" in marker[0].region_roles
+
     def test_block_only_colors_never_become_slots(self):
         """青/粉/棕（CYAN/PINK/BROWN）只进物块候选；正方形质量门拦低质量候选。"""
         workspace = make_workspace()

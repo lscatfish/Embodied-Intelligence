@@ -18,7 +18,6 @@ from testkit_data import (  # noqa: E402
     FRAME_ANGLE_DEG,
     TARGET_POSE,
     TRAY_PRIORS,
-    block_instance_snapshot,
     tray_baseline_snapshot,
 )
 
@@ -59,8 +58,14 @@ def record_six_slot_baseline(workspace: AssemblyWorkspace) -> None:
 
 
 def register_instances(workspace: AssemblyWorkspace, instances: Mapping[str, str]) -> None:
-    """经公开接口 publish_exploration 登记实例色（instance_id → 英文色）。"""
-    workspace.publish_exploration(block_instance_snapshot(dict(instances)))
+    """经公开接口 register_instance_color 登记实例色（instance_id → 英文色）。
+
+    生产 v2 下探索快照实体只含托盘槽直接观测（方块实体永不进 published
+    entities），实例色登记侧唯一生产入口 = register_instance_color
+    （publish_exploration 的实体登记在块侧已无实发路径）。
+    """
+    for instance_id, color in instances.items():
+        workspace.register_instance_color(instance_id, color)
 
 
 def occupy_slot(workspace: AssemblyWorkspace, instance_id: str, slot_color: str) -> None:

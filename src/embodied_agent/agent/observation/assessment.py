@@ -187,7 +187,7 @@ def classify_scene_candidates(
         marker_entries: list[tuple[int, TraySlotObservation]] = []
         if relations:
             relation = relations[0]  # 同槽多条生效关系取首条（数据异常场景，不在此裁决）
-            block_color = _registered_block_color(workspace, relation.instance_id)
+            block_color = workspace.instance_color(relation.instance_id)
             if block_color is None:
                 # 实例色未登记：槽位关系在场，容差内全部候选按方块标记解释（evidence 注明）
                 marker_entries = in_tol
@@ -518,17 +518,6 @@ def _current_board_transform() -> BoardTransform:
     ``workspace.current_exploration()`` 读取。
     """
     return BoardTransform(dx_m=0.0, dy_m=0.0, rotation_deg=0.0, inlier_count=0, rms_residual_m=0.0)
-
-
-def _registered_block_color(workspace: AssemblyWorkspace, instance_id: str) -> str | None:
-    """实例已登记颜色（英文）：经当前探索快照实体反查（publish_exploration 登记侧）。"""
-    exploration = workspace.current_exploration()
-    if exploration is None:
-        return None
-    for entity in exploration.entities:
-        if isinstance(entity, BlockObservation) and entity.instance_id == instance_id:
-            return entity.color
-    return None
 
 
 def _associate_instance(
