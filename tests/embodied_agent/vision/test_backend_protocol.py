@@ -26,6 +26,29 @@ class TestVisionBackendConfig:
         assert "vision_backend" in groups["视觉"]
 
 
+class TestVisionCaptureBackendConfig:
+    """VISION_CAPTURE_BACKEND 独立于检测后端，默认保留 VM 采图。"""
+
+    def test_default_is_vm(self, monkeypatch):
+        from embodied_agent.config import AppConfig
+
+        monkeypatch.delenv("VISION_CAPTURE_BACKEND", raising=False)
+        cfg = AppConfig(_env_file=None)
+        assert cfg.vision_capture_backend == "vm"
+
+    def test_mvs_fields_are_in_visual_group(self, monkeypatch):
+        from embodied_agent.config import AppConfig
+
+        monkeypatch.delenv("VISION_CAPTURE_BACKEND", raising=False)
+        cfg = AppConfig(_env_file=None)
+        fields = cfg.to_groups()["视觉"]
+        assert fields["vision_capture_backend"] == "vm"
+        assert "mvs_python_path" in fields
+        assert "mvs_camera_serial" in fields
+        assert "mvs_camera_ip" in fields
+        assert "mvs_capture_timeout_ms" in fields
+
+
 class TestDetectBackendProtocol:
     """DetectBackend Protocol 定义正确。"""
 

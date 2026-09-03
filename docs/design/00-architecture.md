@@ -13,8 +13,8 @@
 |------|------|----------|
 | PC（主控电脑） | 运行 Agent、Web GUI、大模型、PC 语音服务 | — |
 | AUBO 协作机械臂 + 电动吸盘 | 执行抓取/放置 | TCP:8888（机器人做服务端，PC 做客户端） |
-| 工业单目相机 + 光源 | 拍照、定位方块和托盘 | 通过 VisionMaster |
-| VisionMaster 视觉算法盒 | 图像处理、返回坐标 | TCP:8000 |
+| 工业单目相机 + 光源 | 拍照、定位方块和托盘 | GigE；可由 VisionMaster 或 MVS SDK 接入 |
+| VisionMaster 视觉算法软件 | 备选的采图与检测方案 | TCP:8000 |
 | EAI_BOX（AI 边缘盒子） | 只做麦克风采集 + 喇叭播放 | WebSocket（PC 语音服务 `:8765/v1/audio`） |
 | 6 个彩色方块 + 6 色托盘 | 比赛道具（红橙黄绿蓝紫） | — |
 
@@ -45,10 +45,10 @@ PC 是唯一决策中心，所有外设通过 TCP/WebSocket 接入：
 │                   │         │                       │      │
 └───────────────────┼─────────┼───────────────────────┼──────┘
                     │         │                       │
-         TCP:8000   │         │  TCP:8888             │ HTTP/WebSocket
+    TCP:8000/GigE   │         │  TCP:8888             │ HTTP/WebSocket
                     │         │                       │
          ┌──────────┴──┐  ┌───┴────────┐     ┌───────┴───────┐
-         │VisionMaster │  │  AUBO 臂   │     │   浏览器前端   │
+         │VM / 工业相机│  │  AUBO 臂   │     │   浏览器前端   │
          └─────────────┘  └────────────┘     └───────────────┘
 ```
 
@@ -61,7 +61,7 @@ PC 是唯一决策中心，所有外设通过 TCP/WebSocket 接入：
 | 模块 | 定位 | 详细设计 |
 |------|------|----------|
 | config | 统一配置层（`AppConfig`/`SpeechConfig`，写入口统一经 `ConfigCommitter`） | [`01-config.md`](01-config.md) |
-| vision | VM/OpenCV 双后端检测服务（基坐标绝对坐标输出） | [`03-vision.md`](03-vision.md) |
+| vision | VM/OpenCV 检测 + VM/MVS SDK 采图（基坐标绝对坐标输出） | [`03-vision.md`](03-vision.md) |
 | robot | 机械臂 async TCP 客户端与抓放服务 | [`04-robot.md`](04-robot.md) |
 | speech | 语音双模式全链路（PC 端/盒子端推理） | [`05-speech.md`](05-speech.md) |
 | ai | 大模型意图/场景/装配解析（`AIClient`） | [`06-ai.md`](06-ai.md) |

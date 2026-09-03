@@ -34,6 +34,7 @@ from sim_testkit_data import SOURCE_AREA_OBS
 from sim_world_testkit import _down_pose
 
 from embodied_agent.camera.store import CameraModelStore, PlaneArchives
+from embodied_agent.vision.capture import VmFrameSource
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
@@ -213,13 +214,14 @@ async def test_vision_service_detect_blocks_full_chain(rig, tmp_path):
         model,
         plane_archives=PlaneArchives(slot_floor_touch_z=_TABLE_TOUCH_Z, table_touch_z=_TABLE_TOUCH_Z),
     )
+    frame_source = VmFrameSource(client)
     backend = OpenCVDetectBackend.load_all(
         store,
         image_dir=str(image_dir),
-        vm_client=client,
+        frame_source=frame_source,
         color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),
     )
-    service = VisionService(client, backend)
+    service = VisionService(client, backend, frame_source=frame_source)
 
     blocks = await service.detect_blocks("红", capture_pose, waypoint=SOURCE_AREA_OBS)
     assert len(blocks) == 1

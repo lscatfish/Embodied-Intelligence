@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings
 
@@ -101,11 +102,16 @@ class AppConfig(BaseSettings):
     camera_tier_step_scale: float = 0.0  # 抬高档扫点步距放大倍率（0=按几何距离比自动放大；>0 固定倍率覆盖，US23）
 
     # ─── 视觉参数 ───
-    vision_backend: str = "vm"  # "vm" | "opencv"：检测后端切换
+    vision_backend: Literal["vm", "opencv"] = "vm"  # 检测后端切换
+    vision_capture_backend: Literal["vm", "mvs"] = "vm"  # 采图后端；默认保留既有 VM 行为
     vision_timeout: float = 5.0
     image_dir: str = "./data/images"
     vision_capture_cmd: str = "CAPTURE"  # VM 拍照分支命令名（联调对齐）
     vm_protocol: str = "v2"  # VM 协议策略（vision/vm/protocol.py），视觉侧改协议时切换
+    mvs_python_path: str = ""  # MVS SDK Samples/Python/MvImport；空值从 MVCAM_COMMON_RUNENV 推导
+    mvs_camera_serial: str = ""  # 优先设备选择器；空值允许用 IP 或唯一设备
+    mvs_camera_ip: str = ""  # 次设备选择器；与序列号同时配置时必须匹配同一相机
+    mvs_capture_timeout_ms: int = 3000
 
     # ─── 语音参数 ───
     speech_assets_dir: str = "./assets/speech"
@@ -191,10 +197,15 @@ class AppConfig(BaseSettings):
             },
             "视觉": {
                 "vision_backend": self.vision_backend,
+                "vision_capture_backend": self.vision_capture_backend,
                 "vision_timeout": self.vision_timeout,
                 "image_dir": self.image_dir,
                 "vision_capture_cmd": self.vision_capture_cmd,
                 "vm_protocol": self.vm_protocol,
+                "mvs_python_path": self.mvs_python_path,
+                "mvs_camera_serial": self.mvs_camera_serial,
+                "mvs_camera_ip": self.mvs_camera_ip,
+                "mvs_capture_timeout_ms": self.mvs_capture_timeout_ms,
             },
             "语音": {
                 "speech_url": self.speech_url,

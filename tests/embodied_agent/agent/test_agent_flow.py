@@ -33,6 +33,7 @@ from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.speech.client.announcer import Announcer
+from embodied_agent.vision.capture import VmFrameSource
 from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm.adapter import VmDetectAdapter
@@ -206,7 +207,7 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
         config=config,
         speech=speech,
         announcer=Announcer(speech),
-        vision=VisionService(vm, backend),
+        vision=VisionService(vm, backend, frame_source=VmFrameSource(vm)),
         robot=robot_service,
         motion=MotionManager(
             MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
@@ -314,7 +315,9 @@ class TestAssemblyTask:
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         no_block_vm = NoBlockVm()
         no_block_vm._image_path = vm._image_path
-        ctx.vision = VisionService(no_block_vm, VmDetectAdapter(no_block_vm, ctx.config))
+        ctx.vision = VisionService(
+            no_block_vm, VmDetectAdapter(no_block_vm, ctx.config), frame_source=VmFrameSource(no_block_vm)
+        )
         robot._vm = no_block_vm  # 区域翻转同步到新 VM（替身私有属性，非生产 `._`，#685 豁免登记）
         runner = AssemblyTaskRunner(ctx, ctx.cancel)
         assert await runner.start() is True
@@ -336,7 +339,9 @@ class TestAssemblyTask:
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         no_tray_vm = NoTrayVm()
         no_tray_vm._image_path = vm._image_path
-        ctx.vision = VisionService(no_tray_vm, VmDetectAdapter(no_tray_vm, ctx.config))
+        ctx.vision = VisionService(
+            no_tray_vm, VmDetectAdapter(no_tray_vm, ctx.config), frame_source=VmFrameSource(no_tray_vm)
+        )
         robot._vm = no_tray_vm  # 替身私有属性，非生产 `._`，#685 豁免登记
         runner = AssemblyTaskRunner(ctx, ctx.cancel)
         assert await runner.start() is True
@@ -383,7 +388,7 @@ class TestAssemblyTask:
         # 替换为宽间距 VM，避免消歧阈值边界问题
         six_vm = SixBlockVm()
         six_vm._image_path = vm._image_path
-        ctx.vision = VisionService(six_vm, VmDetectAdapter(six_vm, ctx.config))
+        ctx.vision = VisionService(six_vm, VmDetectAdapter(six_vm, ctx.config), frame_source=VmFrameSource(six_vm))
         robot._vm = six_vm  # release() 时同步 tray_covered 状态（替身私有属性，非生产 `._`，#685 豁免登记）
 
         runner = AssemblyTaskRunner(ctx, ctx.cancel)
@@ -454,7 +459,9 @@ class TestDisambiguation:
                 )
 
         two_red_vm = TwoRedVm()
-        ctx.vision = VisionService(two_red_vm, VmDetectAdapter(two_red_vm, ctx.config))
+        ctx.vision = VisionService(
+            two_red_vm, VmDetectAdapter(two_red_vm, ctx.config), frame_source=VmFrameSource(two_red_vm)
+        )
         result = await ctx.vision.find_tray_detailed(
             "红", pose, waypoint=WAYPOINT_TARGET_OBS, exclude_near=list(ctx.workspace.placed_exclusions())
         )

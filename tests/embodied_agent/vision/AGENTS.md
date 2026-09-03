@@ -10,6 +10,8 @@
 - `vm/` — VmClient/检测适配器/断线重连/协议策略测试，见 [`vm/AGENTS.md`](vm/AGENTS.md)。
 - `test_backend_color_profile.py` — `OpenCVDetectBackend` 颜色档案接线：按观察位编译 profile 与热更新、find_candidates。
 - `test_backend_protocol.py` — DetectBackend Protocol 骨架：VISION_BACKEND 配置项存在且默认 vm、后端协议运行时可校验。
+- `test_frame_source.py` — `FrameSource` Protocol、VM 适配器生命周期委托、采图注册表与非法 VM 检测/MVS 采图组合。
+- `test_mvs_capture.py` — MVS 选机纯规则与 `MvsFrameSource` L1：线程卸载、原子 JPEG 发布、失败清理、探活/关闭/热更新目录；fake 仅替代厂商 SDK I/O。
 - `test_calibration_api.py` — GUI 多高度标定 API：homography 会话 REST 面、anchor 校验、会话 jog、完整会话流（扫点 → finish → table → 发布，testkit 假检测按投影 oracle 按当帧臂位姿生成像素）、plane 标定 API、tip touch。
 - `test_calibration_dataset.py` — calibration_20260731 真机标定集重放：labels.json 点对重放 calibrate 对齐当时落盘结果（8 点/9 点 N 点泛化真机数据）+ skipped 照片检测负样本回归；数据缺失整体跳过。
 - `test_color_calib_api.py` — 颜色标定 REST API 完整链路（TestClient 进程内）：拍照取候选 → 提交采样 → 查档案 → 删样本。

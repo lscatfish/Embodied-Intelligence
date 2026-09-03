@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""视觉模块：VisionMaster TCP 通信 + 检测结果数据类。
+"""视觉模块：VM/MVS 可插拔采图 + VM/OpenCV 检测。
 
 顶层为门面与契约层（service/backend/models）；VisionMaster 协议族归
 `vm/` 子包（含协议策略层，原顶层 `protocol.py`，#931 归位），OpenCV 检测

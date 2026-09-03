@@ -16,6 +16,7 @@ cv2 = pytest.importorskip("cv2")
 from camera_model_testkit import build_backend, consistent_detection, flange_pose  # noqa: E402
 from color_testkit import EN_RED, ZH_BLUE, ZH_GREEN, ZH_RED  # noqa: E402
 
+from embodied_agent.vision.capture import VmFrameSource  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: E402
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402
 
@@ -54,7 +55,7 @@ class _StubDetectBackend(OpenCVDetectBackend):
 
     def __init__(self, image_dir, vm):
         store, _backend, _archives = build_backend(image_dir)
-        super().__init__(store, stored=store.load(), image_dir=str(image_dir), vm_client=vm)
+        super().__init__(store, stored=store.load(), image_dir=str(image_dir), frame_source=VmFrameSource(vm))
         self.detect_calls: list[tuple[str, str]] = []  # (image_path, color)
         self.multi_sync_calls = 0  # 一次 imread 的多色入口调用计数（旧逐色路径 = 每色 1 次 imread）
         self._det = consistent_detection((0.366, -0.244))

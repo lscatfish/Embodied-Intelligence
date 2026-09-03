@@ -13,6 +13,24 @@
 ### Fixed
 *（待下次发布整理）*
 
+## [1.0.2] - 2026-09-03
+
+### Added
+- MVS SDK 直连采图后端（PR #1326）：新增 `vision/mvs.py` MVS 后端模块与 `vision/capture.py` 统一采图接口，支持海康威视 MVS SDK 原生直连，与 VM 客户端方案并存双备。
+
+### Changed
+- 视觉采图后端配置化（PR #1326）：`runtime_config.toml` 新增 `vision.backend` 配置项，CLI 与 GUI 统一通过配置选择 VM/MVS 后端；`config.py` 新增 `BackendChoice` 配置模型。
+- 视觉服务接口适配（PR #1326）：`VisionService` 统一 `FrameSource` 抽象，`opencv/backend.py` 等存量后端对接 `FrameSource` 契约。
+
+### Fixed
+- MVS 双轴评审问题修复（PR #1326）：`d7bd5484` 补全测试用例覆盖，修复相机模型与采图链集成点。
+
+### Docs
+- VM 与 MVS 双方案设计文档（PR #1326，`6c38fc6d`）：`docs/design/03-vision.md` 记录 VM/MVS 双方案架构选择、配置切换与演进路线。
+
+### Tests
+- MVS 采图新增测试（PR #1326）：`tests/embodied_agent/vision/test_mvs_capture.py` 完整覆盖 MVS 后端协议与采图流程；`test_backend_protocol.py` 统一后端契约测试；`test_frame_source.py` 帧源抽象测试。
+
 ## [1.0.1] - 2026-09-02
 
 ### Added
