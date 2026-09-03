@@ -11,7 +11,7 @@ import pytest
 from embodied_agent.agent.context import AgentContext
 from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
-from embodied_agent.agent.tasks.observation_stations import ObservationStationStore
+from embodied_agent.agent.observation.sites import ObservationSiteStore
 from embodied_agent.ai.client import AIClient
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
@@ -223,7 +223,7 @@ class TestExternalOperationGuard:
             ai=MagicMock(),
             workspace=MagicMock(),
             evidence=MagicMock(),
-            stations=ObservationStationStore(str(tmp_path / "observation_stations.json")),
+            sites=ObservationSiteStore(str(tmp_path / "observation_sites.json")),
             multiview=MagicMock(),
         )
         return AgentOrchestrator(ctx)

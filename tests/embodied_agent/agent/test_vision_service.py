@@ -2,7 +2,8 @@
 """VisionService 消歧逻辑隔离测试（经 OpenCV 检测后端替身，绝对坐标米）。
 
 验证 _disambiguate 在不同场景下的行为：多候选取最近建图位、全部排除返回 None、
-无建图提示取首个、confirm_placed 落槽测量口径、AssemblyWorkspace.reset_game 清空。
+无建图提示取首个、AssemblyWorkspace.reset_game 清空（confirm_placed 已随
+#1333 W3b-B2 退役，落槽测量语义由补偿会话测试覆盖）。
 建图先验与已放置排除集由调用方经 hint_xy/exclude_near 传入（issue #311）。
 VM 检测后端已随 issue #1333 退役——测试装配一律经 OpenCVDetectBackend 子类替身。
 """
@@ -164,88 +165,6 @@ class TestDisambiguateNoHintPicksFirst:
         # 无 hint 时保持原顺序，取第一个（绝对坐标 0.1m）
         assert result is not None
         assert result.x == pytest.approx(0.1)
-
-
-class TestConfirmPlacedBlockVerification:
-    """放置复检（issue #273 口径，VM 旧口径已随 #1333 退役）：验证「块落在预期槽位」。
-
-    - 块在预期槽位容差内 → 成功；
-    - 块出现在别处（误放邻槽/弹出）→ FAILED（位置真相，不重试）；
-    - 块未检出 → 双帧复核皆空才 FAILED（沿用 #193 双帧精神）。
-    """
-
-    class _FakeOpenCVBackend(OpenCVDetectBackend):
-        """只伪造检测 I/O：detect_colors 返回注入的块对象（不重写业务算法）。"""
-
-        def __init__(self, blocks: dict[str, list[VisionObject]]):
-            self._blocks = blocks
-            self.calls = 0
-
-        async def detect_colors(self, colors, waypoint, capture_pose, *, plane=None):
-            self.calls += 1
-            return {
-                # detections 与 objects 一一对齐（issue #673 生产接缝：落槽测量携带最近点像素）
-                color: SimpleNamespace(
-                    objects=list(self._blocks.get(color, [])),
-                    detections=[
-                        ColorCandidate(
-                            color=color, center_px=(0.0, 0.0), corners_px=(), area_px=1.0, angle_deg=None, quality=None
-                        )
-                    ]
-                    * len(self._blocks.get(color, [])),
-                    image_path="/fake/recheck.jpg",
-                )
-                for color in colors
-            }
-
-    def _service(self, blocks):
-        backend = self._FakeOpenCVBackend(blocks)
-        vm = AsyncMock(spec=VmClient)
-        return VisionService(vm=vm, backend=backend, frame_source=VmFrameSource(vm)), backend
-
-    @pytest.mark.asyncio
-    async def test_block_in_expected_slot_confirms(self):
-        block = VisionObject(x=0.472, y=0.401, angle=1.0)
-        service, _ = self._service({"红": [block]})
-
-        ok = await service.confirm_placed(
-            "黄", POSE_ORIGIN, waypoint=WAYPOINT_TARGET_OBS, block_color="红", expected_xy=TRAY_PRIORS["黄"]
-        )
-
-        assert ok is True
-
-    @pytest.mark.asyncio
-    async def test_block_elsewhere_is_misplacement(self):
-        """块检出在 60mm 外（误放邻槽）→ FAILED，且不重试（位置真相）。"""
-        block = VisionObject(x=0.47 + 0.06, y=0.40, angle=1.0)
-        service, backend = self._service({"红": [block]})
-
-        ok = await service.confirm_placed(
-            "黄", POSE_ORIGIN, waypoint=WAYPOINT_TARGET_OBS, block_color="红", expected_xy=TRAY_PRIORS["黄"]
-        )
-
-        assert ok is False
-        assert backend.calls == 1
-
-    @pytest.mark.asyncio
-    async def test_block_missing_double_frame(self):
-        """块两帧皆未检出 → FAILED（单帧漏检不误判，#193 双帧口径沿用）。"""
-        service, backend = self._service({})
-
-        ok = await service.confirm_placed(
-            "黄", POSE_ORIGIN, waypoint=WAYPOINT_TARGET_OBS, block_color="红", expected_xy=TRAY_PRIORS["黄"]
-        )
-
-        assert ok is False
-        assert backend.calls == 2
-
-    @pytest.mark.asyncio
-    async def test_missing_block_color_or_expected_xy_rejected(self):
-        """块色/预期槽位缺失 = 配置错误，显式拒绝（VM 旧口径已删，无回退）。"""
-        service, _ = self._service({})
-
-        with pytest.raises(ValueError, match="复检需要块色"):
-            await service.confirm_placed("黄", POSE_ORIGIN, waypoint=WAYPOINT_TARGET_OBS)
 
 
 class TestWorkspaceResetClearsAll:

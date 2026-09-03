@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""任务测量归中双拍（issue #673 期 5）：CenteredMeasurement 服务对象层测试。
+"""任务测量归中双拍（issue #673 期 5 → #1333 W3b-B2）：CenteredMeasurement 服务对象层测试。
 
-覆盖三处测量入口（找块/找槽/落槽复检/放置确认）的双拍全流程、开关两侧行为锁
-与失败语义：
+覆盖测量入口（找槽/落槽复检；找块与放置确认已随 #1333 W3b-B2 退役）的双拍
+全流程、开关两侧行为锁与失败语义：
 
 - 双拍全流程：移位量闭环（归中位光轴落点 = 粗拍反解目标）、精拍结果被采用、
   task_optical_centering 证据链日志（粗拍位置 → 归中移位量 → 精拍位置）；
@@ -34,13 +34,8 @@ from camera_model_testkit import (  # noqa: E402
     flange_pose,
     synthetic_model,
 )
-from step_testkit import LogRecorder, make_cancel  # noqa: E402
+from step_testkit import LogRecorder  # noqa: E402
 
-from embodied_agent.agent.tasks.assembly.step import (  # noqa: E402
-    AssemblyStepExecutor,
-    PlacementConfirmation,
-)
-from embodied_agent.ai.models import AssemblyTask  # noqa: E402
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot  # noqa: E402
 from embodied_agent.motion.flows.task2 import Task2Motion  # noqa: E402
 from embodied_agent.motion.optical_centering import (  # noqa: E402
@@ -198,12 +193,6 @@ class CenteringVision:
             pixel=det,
         )
 
-    async def confirm_placed(
-        self, tray_color, capture_pose, *, waypoint, block_color=None, expected_xy=None, exclude_near=None
-    ):
-        self.confirm_delegated += 1
-        return True
-
     def base_position(self, obj):
         return (obj.x, obj.y)
 
@@ -304,31 +293,6 @@ class TestFindTrayAndMeasure:
         assert measurement.measured.x == pytest.approx(BLOCK_WORLD[0], abs=1e-3)
         assert any("复检" in message for message in _log_texts(env.recorder))
 
-    @pytest.mark.asyncio
-    async def test_confirm_placed_centered_route(self):
-        """放置确认（OpenCV 语义分支）：双拍可用时走归中落槽测量。"""
-        env = centering_env()
-        ok = await env.service.confirm_placed(
-            "黄", waypoint="obs", block_color="红", expected_xy=BLOCK_WORLD, motion=env.motion
-        )
-        assert ok is True
-        assert env.vision.confirm_delegated == 0  # 未委托旧口径
-        assert len(env.motion.centering_moves) == 1
-
-    @pytest.mark.asyncio
-    async def test_confirm_placed_delegates_when_unavailable(self):
-        """双拍不可用：委托 VisionService.confirm_placed 原路径（VM 后端口径）。"""
-        robot = CenteringRobot(BASE_POSE)
-        vision = CenteringVision()
-        vision.effective_model = lambda: None
-        service = make_service(vision, robot)
-
-        ok = await service.confirm_placed(
-            "黄", waypoint="obs", block_color="红", expected_xy=BLOCK_WORLD, motion=CenteringMotion(robot)
-        )
-        assert ok is True
-        assert vision.confirm_delegated == 1
-
 
 # ─── 装配缺守卫 ───
 
@@ -339,130 +303,6 @@ async def test_motion_wiring_is_required_for_double_shot():
     env = centering_env()
     with pytest.raises(OpticalCenteringError, match="motion flow"):
         await env.service.find_tray("黄", waypoint="obs")
-
-
-# ─── 装配步骤接入（L1：executor 三处测量经 CenteredMeasurement） ───
-
-
-class _ExecutorMotion:
-    """executor.execute 所需的最小 motion fake：观察位/goto + 归中微移 + 抓放。"""
-
-    def __init__(self, robot: CenteringRobot):
-        self._robot = robot
-        self.centering_moves = 0
-
-    async def move_to_target_observation(self):
-        return True
-
-    async def reobserve_target(self):
-        return True
-
-    async def move_to_source_observation(self):
-        return True
-
-    async def move_to_centered_observation(self, pose, *, area):
-        self.centering_moves += 1
-        self._robot.pose = pose
-        return True
-
-    async def pick_block(self, target):
-        return True
-
-    async def place_block(self, target, *, tray_key=None):
-        return True
-
-
-class _ExecutorVision(CenteringVision):
-    """executor 场景视觉：找槽/找块/复检三入口全部投影自洽（颜色路由）。"""
-
-    def __init__(self):
-        super().__init__()
-        self.placed_checked = False
-        self._measure_world = TRAY_WORLD  # 放置后块在槽位：复检测的是槽内块
-
-    async def find_block_detailed(self, color, pose, *, waypoint, hint_xy=None, exclude_near=None):
-        self.calls_kwargs.append({"hint_xy": hint_xy, "exclude_near": exclude_near})
-        self.calls += 1
-        return self._solve(BLOCK_WORLD, pose, TABLE_TOUCH + BLOCK_HEIGHT, color=color, kind="block")
-
-    async def find_tray_detailed(self, color, pose, *, waypoint, hint_xy=None, exclude_near=None):
-        self.calls_kwargs.append({"hint_xy": hint_xy, "exclude_near": exclude_near})
-        self.calls += 1
-        return self._solve(TRAY_WORLD, pose, SLOT_FLOOR, color=color, kind="tray")
-
-
-class TestAssemblyStepIntegration:
-    """单步装配三处测量全部经双拍：块/槽选择与复检确认均为精拍帧。"""
-
-    @staticmethod
-    def _env():
-        from step_testkit import StepEnv
-
-        robot = CenteringRobot(BASE_POSE)
-        vision = _ExecutorVision()
-        env = StepEnv(robot, vision)
-        motion = _ExecutorMotion(robot)
-        measurement = CenteredMeasurement(
-            robot=robot,
-            vision=vision,
-            config=SimpleNamespace(task_optical_centering_enabled=True),
-            log=lambda action, message: env.log("agent", action, message),
-        )
-        executor = AssemblyStepExecutor(
-            robot=robot,
-            vision=vision,
-            workspace=env.workspace,
-            log=env.log,
-            cancel=make_cancel(),
-            measurement=measurement,
-            multiview=env.multiview,
-            stations=env.stations,
-        )
-        return SimpleNamespace(robot=robot, vision=vision, executor=executor, motion=motion, env=env)
-
-    @pytest.mark.asyncio
-    async def test_step_measurements_all_centered(self):
-        scene = self._env()
-        result = await scene.executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=scene.motion
-        )
-
-        assert result.failure is None
-        assert result.confirmation is PlacementConfirmation.CONFIRMED
-        # 槽侧两处双拍（找槽 + 复检）= 4 次检测、2 次归中微移；块测量走多目 fake
-        assert scene.vision.calls == 4
-        assert scene.motion.centering_moves == 2
-        # 块选择 = 多目测量（顶面接触 Z 在场）；槽选择 = 精拍帧（投影自洽零误差）
-        assert result.block_selection.top_contact_z_m is not None
-        assert result.tray_selection.selected.x == pytest.approx(TRAY_WORLD[0], abs=1e-3)
-
-    @pytest.mark.asyncio
-    async def test_step_unwired_measurement_locks_single_shot(self):
-        """未接线（None 边界）= 现状单拍：全流程 3 次检测、零归中微移（行为锁）。"""
-        from step_testkit import StepEnv
-
-        robot = CenteringRobot(BASE_POSE)
-        vision = _ExecutorVision()
-        env = StepEnv(robot, vision)
-        executor = AssemblyStepExecutor(
-            robot=robot,
-            vision=vision,
-            workspace=env.workspace,
-            log=env.log,
-            cancel=make_cancel(),
-            multiview=env.multiview,
-            stations=env.stations,
-        )
-        motion = _ExecutorMotion(robot)
-
-        result = await executor.execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=motion)
-
-        assert result.failure is None
-        # 槽侧单拍（未接线 measurement）：找槽 1 次（复检经 confirm_delegated 单独计数）、
-        # 零归中微移；块测量走多目 fake（不经 vision.calls）
-        assert vision.calls == 1
-        assert vision.confirm_delegated == 1
-        assert motion.centering_moves == 0
 
 
 # ─── motion flow：归中微移走区观察位档位 ───
