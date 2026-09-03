@@ -4,12 +4,19 @@
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from embodied_agent.agent.context import CancellationGuard, TaskCancelledError
 from embodied_agent.agent.height.models import HeightSourceMode
 from embodied_agent.agent.observation.models import RegionStatus
+from embodied_agent.agent.tasks.assembly.entity import (
+    ResolvedTaskEntities,
+    confirmed_support_instance,
+    resolve_task_entities,
+)
 from embodied_agent.agent.tasks.assembly.step import (
     AssemblyStepExecutor,
     PlacementConfirmation,
@@ -17,7 +24,7 @@ from embodied_agent.agent.tasks.assembly.step import (
 from embodied_agent.agent.tasks.base import BaseTask
 from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityKind
 from embodied_agent.agent.workspace import BoardAlignResult
-from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.ai.models import AssemblyResult, AssemblyTask, UnresolvedAssemblyStep
 from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
 from robot_protocol.colors import to_zh
 
@@ -35,6 +42,85 @@ _CONFIRMATION_LOG_TEXT = {
 }
 
 
+@dataclass
+class StepExecutionRecord:
+    """单条装配步骤的执行记录（runner 拥有，供报告/证据）。
+
+    status：completed = 步骤完成；skipped = 运行时跳过（依赖阻断/实体解析失败/
+    executor 失败）；unresolved = 解析层未决步骤（未进入执行）。resolution 为
+    工作区派生的实体解析结果（源解析由 step 观测权威完成，source_instance_id
+    取执行实际实例）。
+    """
+
+    seq: int
+    raw_seq: int | str | None
+    block_color: str
+    target_kind: str
+    target_color: str
+    status: Literal["completed", "skipped", "unresolved"]
+    failure_reason: str | None = None
+    abort_reason: str | None = None
+    dependency: Mapping[str, object] | None = None
+    resolution: ResolvedTaskEntities | None = None
+    source_instance_id: str | None = None
+
+    def as_dict(self) -> dict:
+        """报告投影（原始/规范步骤、依赖、实例解析、每步状态）。"""
+        return {
+            "seq": self.seq,
+            "raw_seq": self.raw_seq,
+            "block_color": self.block_color,
+            "target_kind": self.target_kind,
+            "target_color": self.target_color,
+            "status": self.status,
+            "failure_reason": self.failure_reason,
+            "abort_reason": self.abort_reason,
+            "dependency": dict(self.dependency) if self.dependency else None,
+            "source_ref": (
+                self.resolution.source.as_dict() if self.resolution is not None and self.resolution.source else None
+            ),
+            "target_ref": (
+                self.resolution.target.as_dict() if self.resolution is not None and self.resolution.target else None
+            ),
+            "source_instance_id": self.source_instance_id,
+        }
+
+
+def _build_execution_report(
+    *,
+    result: AssemblyResult,
+    step_results: Sequence[StepExecutionRecord],
+    status: str,
+) -> dict:
+    """任务执行报告纯函数（#1338 §5 报告构造/§9.5，不 I/O）。
+
+    报告包含原始响应（raw_response）、规范步骤（tasks，逐步状态/依赖/实例解析）、
+    unresolved 步骤、解析状态与三态执行结果、card/executable/unresolved 分项
+    计数与 issues。高度模式/来源 revision（height_records）由调用方在返回结果上
+    补充——来源 revision 即各实例高度记录的 measurement_revision（#1340 W6）。
+    """
+    return {
+        "status": status,
+        "parse_success": result.success,
+        "parse_error": result.error,
+        "card_total": result.card_total,
+        "executable_total": result.executable_total,
+        "unresolved_total": result.unresolved_total,
+        "raw_response": result.raw,
+        "issues": list(result.issues),
+        "tasks": [record.as_dict() for record in step_results],
+        "unresolved_steps": [
+            {
+                "array_index": step.array_index,
+                "raw": dict(step.raw) if isinstance(step.raw, Mapping) else step.raw,
+                "reason": step.reason,
+                "raw_seq": step.raw_seq,
+            }
+            for step in result.unresolved_steps
+        ],
+    }
+
+
 class AssemblyTaskRunner(BaseTask):
     """任务卡2：拍照解析指令 → 复述 → 区域探索建基线 → 开局高度建档 → 逐条抓取放置。
 
@@ -45,6 +131,11 @@ class AssemblyTaskRunner(BaseTask):
     height_builder 为高度域必传接线（issue #1340 §7：本局高度会话唯一状态
     拥有者与开局建档/按需补测编排者——Builder 的多目运动端口经
     ``TaskMotionMultiviewAdapter`` 在本 runner 侧适配注入，窄依赖不做全局单例）。
+
+    三态收口（#1338 §九）：所有步骤完成 = COMPLETED（start 返回 True）；至少
+    完成一个但有跳过 = COMPLETED_WITH_SKIPS（流程正常收口但返回 False）；顶层
+    解析失败/托盘基线失败/零完成 = FAILED（返回 False）。单步失败不中止独立步骤，
+    按依赖规则继续。
     """
 
     name = "task2"
@@ -67,6 +158,8 @@ class AssemblyTaskRunner(BaseTask):
         self._height_builder = height_builder
         # 报告用高度终态记录（end_session 前缓存；直调 execute_one 的测试路径不消费）
         self._final_height_records: tuple = ()
+        # 本局逐步执行记录（execute_one 填充，start() 收口报告消费）
+        self._step_records: list[StepExecutionRecord] = []
         self._step_executor = AssemblyStepExecutor(
             robot=ctx.robot,
             vision=ctx.vision,
@@ -88,6 +181,7 @@ class AssemblyTaskRunner(BaseTask):
         self._cancel.checkpoint()
         ctx.workspace.reset_game()  # 新一局：清空工作区（已放置/占用/建图先验）
         session_id = uuid4().hex  # 一局一个探索会话（bootstrap/建档与单步采帧共享）
+        self._step_records = []
 
         # 1. 拍任务卡2 + 大模型解析装配指令
         await motion.move_to_task_card_observation()
@@ -112,8 +206,9 @@ class AssemblyTaskRunner(BaseTask):
         ctx.evidence.save_assembly(result.tasks, ctx.ai.model_name, result.raw)
 
         # 2. 开场总起句（issue #340）：任务书"复述指令内容"由总起句 + 各步步首分句
-        # 合计满足。announce 入队即返，播报与探索/装配运动并行——复述收口已退役，
-        # 播报串行（单槽不变量）收敛为 Announcer 内部机制，业务侧无需任何等待
+        # 合计满足。card_total 含 unresolved（#1338 §四.5/§五.2），不再用
+        # len(result.tasks) 冒充任务卡总数。announce 入队即返，播报与探索/装配
+        # 运动并行（播报串行收敛为 Announcer 内部机制，业务侧无需任何等待）
         recap = TaskActivity(kind=TaskActivityKind.RECAP, total=result.card_total)
         ctx.log("agent", "recap", recap.announcement_text())
         self._emit_activity(recap)
@@ -156,50 +251,67 @@ class AssemblyTaskRunner(BaseTask):
                 self._cancel.checkpoint()
 
             # 5. 逐条执行装配
-            # 总步数显示消费 card_total（issue #1338 §四.5）：含 unresolved 的任务卡
-            # 全量步数；执行迭代只走可执行步骤，unresolved/依赖阻断由 C2 收口
+            # 总步数显示消费 card_total（#1338 §四.5）：含 unresolved 的任务卡
+            # 全量步数；执行迭代只走可执行步骤，unresolved/依赖阻断/实体解析
+            # 失败由 C2 收口（#1338 §5：unresolved 直接 STEP_SKIPPED 不调运动）
             total = result.card_total
-            done = 0
-            skipped = 0
+            # 解析层未决步骤（#1338 §5.4）：按原始序号直接 STEP_SKIPPED，不调用运动
+            for unresolved in result.unresolved_steps:
+                self._cancel.checkpoint()
+                self._skip_unresolved_step(unresolved, total=total)
+            # 轻量依赖索引（#1338 §5.3）：target_kind='block' 的步骤依赖已确认
+            # 承载实例；承载随执行逐步确认，逐条按工作区当前固连状态查询
+            # （单一事实源，不另存副本）
             for task in result.tasks:
                 self._cancel.checkpoint()
-                ok = await self.execute_one(task, total, motion=motion, session_id=session_id)
-                if ok:
-                    done += 1
-                else:
-                    skipped += 1
+                dependency = self._dependency_for(task)
+                await self.execute_one(
+                    task,
+                    total,
+                    motion=motion,
+                    session_id=session_id,
+                    dependency_state=dependency,
+                )
         finally:
             # 终态记录先缓存再收口（end_session 后会话快照不可再查）；异常/取消
             # 时同样收口高度会话（不残留 active step 阻塞下一局）
             self._final_height_records = self._heights.snapshot(session_id=session_id).records
             self._heights.end_session(session_id=session_id)
 
-        # 6. 完成：回报 + 回原点（报告记录每实例最终高度来源与 revision，#1340 W6）
-        ctx.evidence.save_report(
-            "task2",
+        # 6. 三态收口（#1338 §九）：报告记录解析状态、三态执行结果、card/
+        # executable/unresolved 数量、逐步状态、依赖、跳过原因与来源 revision
+        completed = sum(1 for record in self._step_records if record.status == "completed")
+        executable = len(result.tasks)
+        if completed == executable and not result.unresolved_steps:
+            status: str = "completed"
+        elif completed >= 1:
+            status = "completed_with_skips"
+        else:
+            status = "failed"
+        report = _build_execution_report(result=result, step_results=self._step_records, status=status)
+        report.update(
             {
-                "success": True,
+                "success": status == "completed",
                 "duration_s": round(time.monotonic() - started, 2),
                 "total": total,
-                "done": done,
-                "skipped": skipped,
-                "tasks": [
-                    {
-                        "seq": t.seq,
-                        "block_color": t.block_color,
-                        "target_kind": t.target_kind,
-                        "target_color": t.target_color,
-                    }
-                    for t in result.tasks
-                ],
+                "done": completed,
+                "skipped": len(self._step_records) - completed,
                 "height_mode": session.mode.value,
                 "height_records": self._height_report_records(session_id),
-            },
+            }
         )
-        ctx.announcer.announce_file(ctx.asset("task_done.wav"))
-        self._emit_activity(TaskActivity(kind=TaskActivityKind.TASK_COMPLETED, total=total))
+        ctx.evidence.save_report("task2", report)
+        if status == "completed":
+            ctx.announcer.announce_file(ctx.asset("task_done.wav"))
+            self._emit_activity(TaskActivity(kind=TaskActivityKind.TASK_COMPLETED, total=total))
+        else:
+            ctx.log(
+                "agent",
+                "task2_incomplete",
+                f"任务三态收口 {status}（完成 {completed}/{total}，未发 task_done）",
+            )
         await motion.return_home()
-        return True
+        return status == "completed"
 
     def _height_report_records(self, session_id: str) -> list[dict]:
         """任务报告的高度档案投影：每实例最终状态、高度来源与测量 revision。
@@ -223,11 +335,25 @@ class AssemblyTaskRunner(BaseTask):
 
     # ─── 单条装配指令 ───
 
-    async def execute_one(self, task: AssemblyTask, total: int, *, motion, session_id: str) -> bool:
+    async def execute_one(
+        self,
+        task: AssemblyTask,
+        total: int,
+        *,
+        motion,
+        session_id: str,
+        dependency_state: Mapping[str, object] | None = None,
+    ) -> bool:
         """执行一条装配指令（抓 block_color 放到 target_color）。返回是否成功。
 
         session_id 为本局探索会话（start() 生成，一局一个）；生产路径仅 start()
         内部调用，测试/运维直调传入任意会话 id（需先 discover 绑定同一会话）。
+
+        运行时实体解析（#1338 W2）：按 ``task.target_kind`` 分派目标解析
+        （禁止由位置/序号推断），工作区派生（不采帧）——目标槽占用/承载前置
+        缺失直接结构化跳过、不调用运动；源方块唯一匹配由 step 执行时观测权威
+        完成。dependency_state 为 start() 传入的轻量依赖索引条目（承载确认
+        实例），随步骤记录进报告。
 
         步级高度快照（#1340 §五.4/§7）：步首 begin_step 冻结（先应用 pending 模式
         切换），执行中所有高度解析只消费该快照——运动中不切换；步尾 end_step
@@ -249,6 +375,25 @@ class AssemblyTaskRunner(BaseTask):
                 target_color=target_color,
             )
         )
+        # 运行时实体解析（工作区派生，不采帧）：目标占用/承载前置闸
+        resolution = self._resolve_task_entities(task)
+        if resolution.failure is not None:
+            # 依赖阻断/资源不可用：不调用运动，直接跳过（#1338 §七.3：只阻断
+            # 依赖它的步骤，无依赖的其他步骤继续）
+            self._emit_activity(
+                TaskActivity(
+                    kind=TaskActivityKind.STEP_SKIPPED,
+                    step=task.seq,
+                    total=total,
+                    block_color=block_color,
+                    target_kind=task.target_kind,
+                    target_color=target_color,
+                    reason=resolution.failure.value,
+                )
+            )
+            self._record_step(task, status="skipped", failure=resolution.failure.value, dependency=dependency_state)
+            return False
+
         step_heights = self._heights.begin_step(session_id=session_id, step=task.seq)
         try:
             result = await self._step_executor.execute(
@@ -270,6 +415,14 @@ class AssemblyTaskRunner(BaseTask):
                     reason=result.failure.value,
                     abort_reason=result.abort_reason.value if result.abort_reason is not None else None,
                 )
+            )
+            self._record_step(
+                task,
+                status="skipped",
+                failure=result.failure.value,
+                abort_reason=result.abort_reason.value if result.abort_reason is not None else None,
+                dependency=dependency_state,
+                source_instance_id=result.block_selection.instance_id if result.block_selection is not None else None,
             )
             return False
 
@@ -302,9 +455,82 @@ class AssemblyTaskRunner(BaseTask):
             "placed",
             f"{block_color}→{target_color} 完成（{_CONFIRMATION_LOG_TEXT[result.confirmation]}）",
         )
+        self._record_step(
+            task,
+            status="completed",
+            dependency=dependency_state,
+            source_instance_id=result.block_selection.instance_id if result.block_selection is not None else None,
+        )
         return True
 
     # ─── 辅助 ───
+
+    def _resolve_task_entities(self, task: AssemblyTask) -> ResolvedTaskEntities:
+        """运行时目标实体解析（工作区派生，不采帧；#1338 W2）。"""
+        return resolve_task_entities(task, workspace=self.ctx.workspace)
+
+    def _dependency_for(self, task: AssemblyTask) -> Mapping[str, object] | None:
+        """轻量依赖索引条目（#1338 §5.3）：block 步骤依赖已确认承载实例。
+
+        承载随执行逐步确认，逐条按工作区当前固连状态查询（单一事实源）；
+        tray 步骤无依赖。
+        """
+        if task.target_kind != "block":
+            return None
+        support_id = confirmed_support_instance(task.target_color, workspace=self.ctx.workspace)
+        return {"support": task.target_color, "support_instance_id": support_id}
+
+    def _skip_unresolved_step(self, unresolved: UnresolvedAssemblyStep, *, total: int) -> None:
+        """解析层未决步骤：按原始序号直接 STEP_SKIPPED，不调用运动（#1338 §5.4/§八.6）。"""
+        step_number = unresolved.raw_seq if unresolved.raw_seq is not None else unresolved.array_index + 1
+        self._emit_activity(
+            TaskActivity(
+                kind=TaskActivityKind.STEP_SKIPPED,
+                step=step_number,
+                total=total,
+                reason="unresolved_step",
+            )
+        )
+        self._record_step(unresolved, status="unresolved")
+
+    def _record_step(
+        self,
+        step: AssemblyTask | UnresolvedAssemblyStep,
+        *,
+        status: str,
+        failure: str | None = None,
+        abort_reason: str | None = None,
+        dependency: Mapping[str, object] | None = None,
+        source_instance_id: str | None = None,
+    ) -> None:
+        """记录一条执行记录（frozen 语义的组装口，不暴露可变列表内部）。"""
+        if isinstance(step, UnresolvedAssemblyStep):
+            seq = step.raw_seq if step.raw_seq is not None else step.array_index + 1
+            record = StepExecutionRecord(
+                seq=seq,
+                raw_seq=step.raw_seq,
+                block_color="",
+                target_kind="",
+                target_color="",
+                status="unresolved",
+                failure_reason=step.reason,
+            )
+        else:
+            resolution = self._resolve_task_entities(step)
+            record = StepExecutionRecord(
+                seq=step.seq,
+                raw_seq=step.raw_seq,
+                block_color=to_zh(step.block_color),
+                target_kind=step.target_kind,
+                target_color=to_zh(step.target_color),
+                status=status,  # type: ignore[arg-type]
+                failure_reason=failure,
+                abort_reason=abort_reason,
+                dependency=dependency,
+                resolution=resolution,
+                source_instance_id=source_instance_id,
+            )
+        self._step_records.append(record)
 
     def _emit_activity(self, activity: TaskActivity) -> None:
         """TaskActivity 单一发射口（issue #393）：播报文案由事件渲染（逐字锁定），

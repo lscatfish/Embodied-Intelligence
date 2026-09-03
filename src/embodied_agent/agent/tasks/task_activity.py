@@ -128,6 +128,12 @@ class TaskActivity:
         if self.reason == "prerequisite_unavailable":
             # 前置步骤 unresolved/失败/关系异常时只阻断依赖它的步骤（§七.3）
             return f"第{self.step}步前置条件未满足，跳过"
+        if self.reason == "carried_unconfirmed":
+            # 叠放路径携带状态未确认（#1338 §6）：保持抬升不释放，按失败次数恢复
+            return f"{self.block_color}方块携带状态未确认，保持抬升，跳过"
+        if self.reason == "unresolved_step":
+            # 解析层未决步骤（#1338 §5.4/§八.6）：保留原序号播报具体原因在报告
+            return f"第{self.step}步任务指令解析未决，跳过"
         raise ValueError(f"未知跳过原因: {self.reason}")
 
 
