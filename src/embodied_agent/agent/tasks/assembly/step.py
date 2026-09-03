@@ -4,20 +4,28 @@
 正式任务与实验性颜色识别调试都通过此深模块执行一次“定位托盘 → 定位方块 →
 抓取放置 → 复检并更新世界状态”，调用方只负责会话、播报和失败策略。
 
-槽侧链路（issue #1333 W3b v2 + #1357 过渡）：explorer 单步采图（不移动）→
-同色候选择主（先验最近）→ workspace.follow_trigger 三信号判定 → 无触发直用
-观测、有触发交 BoardPoseFollower.resolve_from_classification（已收缩为消费
-「板先拟合」分类的目标槽裁决适配器；tray_locate 帧不跑归类，过渡期把原始槽
-观测原样包装成分类供其消费，TODO(#1358) A4 迁移到 observe_at_current 后删除）
-单口裁决；旧「归中双拍找槽 + 视觉搜索恢复」已退役。归类（classify_scene_candidates）
-在槽侧只服务复检帧的预测槽位比对——三信号触发消费原始槽观测、锚点归 follower
-无容差构建（v2 决议「一致性判定」三信号语义逐字保留，实现消费原始观测），
-tray_locate 帧不跑 classify（产物无消费方）。
+槽侧链路（issue #1333 W3b v2 + #1331 W6/#1358）：``_locate_tray``/``_confirm_placement``
+均改调 ``explorer.observe_at_current`` 走完整观察管线（采帧 → 归类 → 关联 →
+workspace 帧级原子提交 → 发布不可变快照），本模块只消费发布快照，不再自行
+capture_at_current + 归类。槽侧定位：同色候选择主（先验最近）→
+workspace.follow_trigger 三信号判定 → 无触发直用观测、有触发交
+BoardPoseFollower.resolve_from_classification 单口裁决（follower 已收缩为消费
+「板先拟合」分类的目标槽裁决适配器）；无先验且同色候选不唯一 = 无可行托盘裁决
+返回 TRAY_POSE_UNCERTAIN（不再取首个兜底）。复检：单帧板状态检查，不触发方块
+高度双目重测（块测量只发生在抓取前的 _measure_block）。
 
-复检四档（#1333 复检重定义）：采帧归类后与预测槽位比对——档 1 槽位容差内有
-预期色候选 = CONFIRMED；档 2 看不到块色候选（推定遮挡）= INDETERMINATE，不撤销
-关系不播报；档 3 显著偏离 = ANOMALOUS（步仍成功，关系标异常）；档 4 偏离超
-滑出口径 = ANOMALOUS + 滑出排除集写入。
+板跟随裁决须在观测坐标上拟合整板刚体——发布分类的六槽槽观测在超槽匹配容差的
+板动下会以恒等变换把缺测槽传播回基线（assessment 当前整板变换为恒等，issue
+#1331 W4 后续批次接入快照变换字段后改进），丢失观测位置；因此触发裁决消费发布
+快照携带的观测帧（ExplorationSnapshot.observations 末帧）槽观测，观察链已先于
+裁决完成该帧的 workspace 状态提交（见 ``_follower_classification`` docstring）。
+
+复检四档（#1333 复检重定义）：槽位预测 = 发布槽实体，块色候选 = 发布块观测
+（active_blocks）——档 1 槽位容差内有预期色候选 = CONFIRMED；档 2 看不到块色
+候选（推定遮挡）= INDETERMINATE，不撤销关系不播报；档 3 显著偏离 = ANOMALOUS
+（步仍成功，关系标异常）；档 4 偏离超滑出口径 = ANOMALOUS + 滑出排除集写入
+（档 3/4 的 mark_relation_anomalous/record_slideout_exclusion 属动作后显式维护
+接口，issue #1331 §5 保留）。
 
 拍摄路径换序（issue #188）：复检后臂停在 target 侧，新序“先托盘后物块”：
 原地拍托盘（已在观察位则跳过 goto）→ 去物块区拍块 → 原地抓取 → 放置 → 复检。
@@ -32,15 +40,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Literal
 
-from embodied_agent.agent.observation.assessment import (
-    SLOT_MATCH_TOLERANCE_M,
-    candidates_by_color,
-)
-from embodied_agent.agent.observation.assessment import (
-    # TODO(#1357): A4 迁移本文件到 explorer.observe_at_current 后删除旧签名兼容入口
-    classify_scene_candidates_legacy as classify_scene_candidates,
-)
-from embodied_agent.agent.observation.models import SceneClassification
+from embodied_agent.agent.observation.assessment import SLOT_MATCH_TOLERANCE_M
+from embodied_agent.agent.observation.models import ExplorationSnapshot, SceneClassification
 from embodied_agent.agent.observation.sites import AREA_CANDIDATE_ROLES, ObservationSiteStore
 from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
@@ -169,7 +170,7 @@ class AssemblyStepExecutor:
         tray: TrayObject | None = None
         if support_color is not None:
             # 叠放路径：承载块顶面重新多目观测（不沿用旧测量或原放置坐标）
-            support_measurement = await self._measure_block(support_color, motion, area="target")
+            support_measurement = await self._measure_block(support_color, motion, area="target", session_id=session_id)
             self._cancel.checkpoint()
             if support_measurement is None:
                 return AssemblyStepResult(task=task, failure=AssemblyStepFailure.HEIGHT_UNRESOLVED)
@@ -181,7 +182,7 @@ class AssemblyStepExecutor:
             tray = outcome
 
         await self._goto_area_obs("source", motion)
-        block_measurement = await self._measure_block(block_color, motion, area="source")
+        block_measurement = await self._measure_block(block_color, motion, area="source", session_id=session_id)
         self._cancel.checkpoint()
         if block_measurement is None:
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.HEIGHT_UNRESOLVED)
@@ -238,20 +239,34 @@ class AssemblyStepExecutor:
     async def _locate_tray(
         self, target_color: str, *, site, session_id: str, task: AssemblyTask
     ) -> TrayObject | AssemblyStepResult:
-        """槽侧链路（#1333 v2）：单步采帧 → 同色择主 → 触发裁决。
+        """槽侧链路（#1331 W6）：单帧观察 → 同色择主 → 触发裁决。
 
-        返回目标 TrayObject；无可行托盘/裁决中止返回携带失败码的 AssemblyStepResult。
-        归类在槽侧职责收窄到复检帧（v2 决议「一致性判定」三信号语义逐字保留，
-        实现消费原始槽观测；锚点归 follower 无容差构建，B2f），tray_locate 帧
-        不跑 classify——归类产物在本链路无消费方。
+        经 ``explorer.observe_at_current`` 走完整观察管线（采帧 → 归类 → 关联 →
+        workspace 帧级原子提交 → 发布快照），workspace 状态提交只经观察链；本方法
+        只消费发布快照携带的观测证据（``ExplorationSnapshot.observations`` 末帧），
+        不再自行 capture_at_current + 归类。返回目标 TrayObject；无可行托盘/裁决
+        中止返回携带失败码的 AssemblyStepResult。
+
+        无先验且同色候选不唯一 = 目标不唯一、无可行托盘裁决（#1331 §6）：返回
+        TRAY_POSE_UNCERTAIN（abort_reason=NO_PRIOR），不再取首个候选兜底。
         """
-        frame = await self._explorer.capture_at_current(site=site, stage="tray_locate", session_id=session_id)
+        snapshot = await self._explorer.observe_at_current(
+            site=site, stage="tray_locate", session_id=session_id, roles=("tray_area",)
+        )
+        frame = self._observed_frame(snapshot)
         same_color = [slot for slot in frame.tray_slots if slot.color == to_en(target_color)]
         if not same_color:
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TRAY_NOT_FOUND)
         priors = self._workspace.prior_positions(WorkspaceObject.tray(target_color))
         if priors:
             primary = min(same_color, key=lambda slot: math.dist(slot.center_xy_m, priors[0]))
+        elif len(same_color) > 1:
+            # 无先验且同色候选不唯一：无可行托盘裁决（不再取首个兜底，issue #1331 §6）
+            return AssemblyStepResult(
+                task=task,
+                failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
+                abort_reason=BoardAbortReason.NO_PRIOR,
+            )
         else:
             primary = same_color[0]
         trigger = self._workspace.follow_trigger(
@@ -265,18 +280,9 @@ class AssemblyStepExecutor:
         follower = self._follower
         if follower is None:
             raise RuntimeError("板跟随触发但未接线 BoardPoseFollower（生产恒接线）")
-        # TODO(#1358): 迁移到 explorer.observe_at_current 后删除本过渡适配——follower 已
-        # 收缩为消费「板先拟合」分类的目标槽裁决适配器（#1357），tray_locate 帧不跑归类
-        # （产物无消费方），这里把原始槽观测原样包装成分类供其消费；A4 迁移后由 explorer
-        # 发布正式分类（含方块标记/传播锚点），本包装即删除
         adjudication = await follower.resolve_from_classification(
             target_color=target_color,
-            classification=SceneClassification(
-                slots=tuple(frame.tray_slots),
-                blocks=(),
-                status="ok",
-                reason="tray_locate 帧过渡适配（#1358 迁移后删除）",
-            ),
+            classification=self._follower_classification(frame),
         )
         if adjudication.action is BoardFollowAction.ABORT:
             return AssemblyStepResult(
@@ -286,7 +292,7 @@ class AssemblyStepExecutor:
             )
         tray = adjudication.tray
         assert tray is not None  # FOLLOW 裁决必有目标托盘
-        return tray
+        return self._tray_at_floor_z(tray)
 
     async def _confirm_placement(
         self,
@@ -305,35 +311,42 @@ class AssemblyStepExecutor:
         遮挡）→ INDETERMINATE，不撤销关系不播报；档 3/4 显著偏离/滑出 →
         ANOMALOUS（步仍成功，调用方 failure=None），关系标异常，滑出档另写
         排除集。返回 (确认结论, 异常细分)。
+
+        单帧板状态检查（#1331 W6）：经 ``observe_at_current`` 走完整观察管线并只
+        消费发布快照——槽位预测 = 发布槽实体、块色候选 = 发布块观测，不触发方块
+        高度双目重测（块测量只发生在抓取前的 ``_measure_block``，本复检不复测）。
         """
         if block_color == target_color:
             return PlacementConfirmation.INDETERMINATE, None
         await self._goto_area_obs("target", motion, reobserve=True)
-        frame = await self._explorer.capture_at_current(site=site, stage="placement_check", session_id=session_id)
         with image_stage_scope(
             self._vision, TaskImageStage("placement_check", block_color=block_color, target_color=target_color)
         ):
-            classification = self._classify(frame)
-            # classify 输出六槽完整（基线在 bootstrap 已建），slot_key 必有；
-            # 缺失 = 调用序破坏（未 bootstrap 即执行单步），显式报错不兜底
-            predicted = next((slot for slot in classification.slots if slot.slot_id == slot_key), None)
+            snapshot = await self._explorer.observe_at_current(
+                site=site, stage="placement_check", session_id=session_id, roles=("tray_area",)
+            )
+            # 槽位预测 = 发布分类槽实体（六槽完整；缺失 = 调用序破坏，显式报错不兜底）
+            predicted = next((slot for slot in snapshot.entities_for("tray_area") if slot.slot_id == slot_key), None)
             if predicted is None:
                 raise RuntimeError(
                     f"场景归类缺失槽 {slot_key}（应六槽完整；托盘基线未建立或已损坏，"
                     "单步执行前必须完成 explorer bootstrap）"
                 )
-            world_candidates = [slot for slot in frame.tray_slots if slot.color == to_en(block_color)]
+            # 块色候选 = 发布块观测（含槽上方块标记与独立块；中心缺省候选不参与距离判定）
+            block_candidates = [
+                block for block in snapshot.active_blocks(color=to_en(block_color)) if block.center_xy_m is not None
+            ]
             in_tolerance = [
-                slot
-                for slot in world_candidates
-                if math.dist(slot.center_xy_m, predicted.center_xy_m) <= SLOT_MATCH_TOLERANCE_M
+                block
+                for block in block_candidates
+                if math.dist(block.center_xy_m, predicted.center_xy_m) <= SLOT_MATCH_TOLERANCE_M
             ]
             if in_tolerance:
                 return PlacementConfirmation.CONFIRMED, None  # 档 1：槽上有预期色候选
-            if not world_candidates:
+            if not block_candidates:
                 return PlacementConfirmation.INDETERMINATE, None  # 档 2：看不到且推定遮挡
         # 档 3/4：显著偏离 / 滑出（步仍成功）
-        nearest = min(world_candidates, key=lambda slot: math.dist(slot.center_xy_m, predicted.center_xy_m))
+        nearest = min(block_candidates, key=lambda block: math.dist(block.center_xy_m, predicted.center_xy_m))
         distance = math.dist(nearest.center_xy_m, predicted.center_xy_m)
         anomaly_reason: Literal["deviation", "slideout"] = "slideout" if distance > _SLIDEOUT_M else "deviation"
         self._workspace.mark_relation_anomalous(instance_id=instance_id, reason=f"placement_check_{anomaly_reason}")
@@ -343,17 +356,51 @@ class AssemblyStepExecutor:
             "agent",
             "placement_anomaly",
             f"{block_color}方块复检异常（{anomaly_reason}，距{target_color}预测槽位 "
-            f"{distance * 1000.0:.0f}mm），证据帧 {frame.image_path}",
+            f"{distance * 1000.0:.0f}mm），证据帧 {self._observed_frame(snapshot).image_path}",
         )
         return PlacementConfirmation.ANOMALOUS, anomaly_reason
 
-    def _classify(self, frame: ObservationSnapshot):
-        """统一场景归类入参组装（像素候选经 candidates_by_color 按色分组）。"""
-        return classify_scene_candidates(
-            color_candidates=candidates_by_color(frame.color_candidates),
-            tray_slots=frame.tray_slots,
-            workspace=self._workspace,
-            snapshot=frame,
+    def _observed_frame(self, snapshot: ExplorationSnapshot) -> ObservationSnapshot:
+        """发布快照携带的观测帧（观察链已消费并提交后的证据帧，只查询不归类）。
+
+        单帧观察管线每次调用发布一帧；取末帧即本次观察的原始证据。
+        """
+        if not snapshot.observations:
+            raise RuntimeError("探索快照无观测帧（observe_at_current 未发布帧？）")
+        return snapshot.observations[-1]
+
+    def _follower_classification(self, frame: ObservationSnapshot) -> SceneClassification:
+        """板跟随裁决入参分类：以观测帧槽观测构建（见 ``_locate_tray`` docstring）。
+
+        follower 是消费「板先拟合」分类的目标槽裁决适配器，板跟随须在观测坐标上
+        拟合整板刚体；发布分类的六槽槽观测在超槽匹配容差的板动下会把缺测槽以
+        恒等变换传播回基线（assessment 整板变换当前恒等），丢失观测位置。此处以
+        当前观测帧的槽观测（全色候选）作为裁决入参槽集——观察链已在上游完成该帧
+        归类与 workspace 提交，本方法只做裁决入参组装，不重跑归类。
+        """
+        return SceneClassification(
+            slots=tuple(frame.tray_slots),
+            blocks=(),
+            status="ok",
+            reason="板跟随裁决入参（观测帧槽观测，未重跑归类）",
+        )
+
+    def _tray_at_floor_z(self, tray: TrayObject) -> TrayObject:
+        """补全槽底接触高度（#1331 W6/#1358）：板跟随裁决的 TrayObject 候选缺
+        槽底接触高度（z=0，follower 只从槽观测取 x/y/angle），消费发布分类后由
+        本步按 ``_tray_object`` 同口径补全（槽底平面存档）。"""
+        z = self._vision.slot_floor_touch_z()
+        if z is None:
+            raise RuntimeError(
+                "槽底接触高度未存档（槽底平面未标定在采帧时即抛 PlaneNotCalibratedError，此处为不变量守卫）"
+            )
+        return TrayObject(
+            x=tray.x,
+            y=tray.y,
+            z=z,
+            angle=tray.angle,
+            capture_pose=tray.capture_pose,
+            color=tray.color,
         )
 
     def _tray_object(self, slot_obs: TraySlotObservation, frame: ObservationSnapshot, color_zh: str) -> TrayObject:
@@ -373,11 +420,18 @@ class AssemblyStepExecutor:
             color=color_zh,
         )
 
-    async def _measure_block(self, color: str, motion, *, area: Literal["source", "target"]) -> BlockMeasurement | None:
+    async def _measure_block(
+        self, color: str, motion, *, area: Literal["source", "target"], session_id: str
+    ) -> BlockMeasurement | None:
         """多目逐实例高度测量（issue #1332）：候选观察位状态机返回 BlockMeasurement。
 
         质量闸未过/失败次数达上限 → None（调用方按 HEIGHT_UNRESOLVED 失败，
         不退回单目/样例/历史高度）。源区测量带已放置排除集（20mm 消歧同语义）。
+
+        测量身份随 Explorer 当前实例（#1331 W6/#1358）：以观察链已确认/跟踪的同色
+        实例中心作 ``instance_hint``（候选消歧锚定在观察链实例位置）。生产多目仍
+        自行产出 ``instance_id``——完整身份接管（多目直接复用观察链 instance_id）
+        归 #1340 高度档案，本模块不另造身份公式。
         """
         multiview = self._multiview
         if multiview is None:
@@ -390,6 +444,7 @@ class AssemblyStepExecutor:
                 waypoint=station_names[0],
                 stations=station_names,
                 motion=TaskMotionMultiviewAdapter(motion, self._robot, area=area),
+                instance_hint=self._explorer_instance_hint(color, session_id),
                 exclude_near=list(self._workspace.placed_exclusions()) if area == "source" else (),
             )
         if measurement.quality.status != "valid":
@@ -401,6 +456,20 @@ class AssemblyStepExecutor:
             )
             return None
         return measurement
+
+    def _explorer_instance_hint(self, color: str, session_id: str) -> tuple[float, float] | None:
+        """从 Explorer 当前会话实例取该色实例的关联中心（观察链身份的位置证据）。
+
+        只消费发布快照公开查询（``active_blocks``）；无当前会话或该色无已确认
+        实例返回 None（多目侧按无先验消歧，与未接线前行为一致）。
+        """
+        snapshot = self._explorer.snapshot(session_id)
+        if snapshot is None:
+            return None
+        for block in snapshot.active_blocks(color=to_en(color)):
+            if block.center_xy_m is not None:
+                return block.center_xy_m
+        return None
 
     def _station_names(self, area: Literal["source", "target"]) -> list[str]:
         """本区候选观察位序列（主观察位 + 同角色其余观察点，issue #1332 多目换位）。"""
