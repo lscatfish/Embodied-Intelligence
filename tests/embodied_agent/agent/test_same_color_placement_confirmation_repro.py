@@ -113,7 +113,7 @@ async def test_same_color_placement_is_completed_without_claiming_visual_confirm
     assert not any("放置异常" in text for text in ctx.speech.spoken)
     assert any("不可视觉判定" in message for _, _, message in ctx.log_recorder.logs)
     # 同色捷径：复检不采帧（无 placement_check 帧）
-    assert all(stage != "placement_check" for stage, _site, _session in explorer.capture_calls)
+    assert all(stage != "placement_check" for stage, _site, _session, _roles in explorer.observe_calls)
 
 
 @pytest.mark.asyncio

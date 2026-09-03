@@ -24,7 +24,9 @@ issue #682 起，会话级 fake 家族一并收敛至此（行为分叉保留、
 - drive_orchestrator（run() 后台任务 + FakeSpeechClient.emit_* 事件链驱动）。
 
 #1333 W3b-B2 起，观察域替身与工厂收敛至此：
-- FakeExplorer（ObservationExplorer I/O 替身：discover/capture_at_current 脚本回放）；
+- FakeExplorer（ObservationExplorer I/O 替身：discover / observe_at_current /
+  capture_at_current 脚本回放；observe_at_current 返回发布态快照，分类/关联复用
+  生产实现，绑定 workspace 后以真实基线/关系口径发布）；
 - make_sites_store（观察点配置默认文档仓库）；
 - 托盘几何/快照工厂自 observation/assessment_testkit 复用导出（单一事实源）。
 """
@@ -59,6 +61,7 @@ from assessment_testkit import (  # noqa: E402
 from speech_testkit import FakeSpeechClient  # noqa: E402
 from testkit_data import (  # noqa: E402
     AWAY_POSE,
+    FRAME_ANGLE_DEG,
     HOME,
     WAYPOINT_SOURCE_OBS,
     fake_waypoint_world,
@@ -67,10 +70,17 @@ from testkit_data import (  # noqa: E402
 )
 
 from embodied_agent.agent.context import CancellationGuard
+from embodied_agent.agent.observation.assessment import (
+    SceneAssessmentContext,
+    classify_scene_candidates,
+    finalize_scene_classification,
+)
+from embodied_agent.agent.observation.association import associate_block_candidates
 from embodied_agent.agent.observation.explorer import ObservationExplorer
 from embodied_agent.agent.observation.models import (
     ExplorationSnapshot,
     RegionStatus,
+    SceneClassification,
     SemanticRegionBinding,
 )
 from embodied_agent.agent.observation.sites import (
@@ -81,6 +91,7 @@ from embodied_agent.agent.tasks.assembly.step import AssemblyStepExecutor
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyResult, IntentResult, SceneResult
+from embodied_agent.calibration.board.pose import SlotObservation
 from embodied_agent.robot.placement.composition import PlacementCorrectionStack, compose_place_pose
 from embodied_agent.speech.client.announcer import Announcer
 from embodied_agent.vision.models import (
@@ -311,11 +322,14 @@ def recheck_frame(
 
 
 class FakeExplorer(ObservationExplorer):
-    """ObservationExplorer I/O 替身（#1333 W3b v2）：只覆写 discover/capture_at_current。
+    """ObservationExplorer I/O 替身（#1333 W3b v2 + #1331 W6/#1358）：覆写
+    discover / observe_at_current / capture_at_current。
 
     测试替身边界：父类构造的 robot/vision/workspace/sites 传 None 占位——真实
     I/O 编排入口已被本替身全部覆写，不会被触达；归类/裁决/工作区状态全部复用
-    生产实现（帧只提供观测数据，不重演归类数学）。
+    生产实现（帧只提供观测数据，不重演归类数学）。``observe_at_current`` 经
+    ``bind_workspace`` 绑定真实 workspace 后以 ``observation_context()`` 口径
+    发布分类（未绑定则回退测试网格真值），entities = 发布分类槽 + 分类块。
 
     - ``frames``：按 stage 脚本化帧队列（Mapping[stage, list]，先入先出）；
     - ``default``：stage 无脚本（或队列耗尽）时的回放帧工厂，缺省六槽直接观测帧；
@@ -342,18 +356,79 @@ class FakeExplorer(ObservationExplorer):
         }
         self._default = default if default is not None else default_tray_frame
         self._snapshot = snapshot if snapshot is not None else confirmed_tray_snapshot()
+        self._observe_revision = 1
         self.discover_calls: list[tuple[str, str, str]] = []  # (session_id, required_role, stage)
+        self.observe_calls: list[tuple[str, str, str, tuple[str, ...]]] = []  # (stage, site_id, session_id, roles)
         self.capture_calls: list[tuple[str, str, str]] = []  # (stage, site_id, session_id)
 
     async def discover(self, *, session_id: str, required_role: str, stage: str, motion) -> ExplorationSnapshot:
         self.discover_calls.append((session_id, required_role, stage))
         return self._snapshot
 
+    async def observe_at_current(
+        self, *, site, stage: str, session_id: str, roles: tuple[str, ...]
+    ) -> ExplorationSnapshot:
+        """覆写 observe_at_current：脚本帧回放 → 发布态快照（#1331 W6/#1358）。
+
+        只伪造采图 I/O；归类/关联/发布态复用生产实现（``classify_scene_candidates``
+        + 空轨迹关联 + ``finalize_scene_classification``），entities = 发布分类槽 +
+        分类块，与真实 explorer 发布的实体口径一致。不做 workspace 提交（那是
+        test_explorer/test_transition_commit 的职责）。
+        """
+        self.observe_calls.append((stage, site.site_id, session_id, tuple(roles)))
+        queue = self._frames.get(stage)
+        frame = queue.pop(0) if queue else self._default()
+        frame = replace(frame, site_id=site.site_id, stage=stage, session_id=session_id)
+        classification = self._classify_frame(frame)
+        revision = self._observe_revision
+        self._observe_revision += 1
+        return ExplorationSnapshot(
+            session_id=session_id,
+            revision=revision,
+            regions=(),
+            observations=(frame,),
+            entities=classification.slots + classification.blocks,
+            relations=(),
+            failures=(),
+            tracks=(),
+            transitions=classification.transitions,
+        )
+
     async def capture_at_current(self, *, site, stage: str, session_id: str) -> ObservationSnapshot:
         self.capture_calls.append((stage, site.site_id, session_id))
         queue = self._frames.get(stage)
         frame = queue.pop(0) if queue else self._default()
         return replace(frame, site_id=site.site_id, stage=stage, session_id=session_id)
+
+    def bind_workspace(self, workspace) -> None:
+        """绑定真实 AssemblyWorkspace（测试装配缝：#1331 W6 后 observe_at_current
+        发布态快照以 ``workspace.observation_context()`` 为准，基线/关系状态与
+        生产一致；未绑定则回退测试网格真值上下文）。"""
+        self._workspace = workspace
+
+    def _classify_frame(self, frame: ObservationSnapshot) -> SceneClassification:
+        """生产归类 + 空轨迹关联 → 发布态分类（替身只伪造 I/O，复用生产数学）。
+
+        未绑定 workspace 时以测试网格真值（slot_priors）导出不可变评估上下文
+        （runner 直配路径；绑定后走真实 workspace 基线/关系口径）。
+        """
+        if self._workspace is not None:
+            context = self._workspace.observation_context()
+        else:
+            baseline = tuple(
+                (slot_id, SlotObservation(x_m=xy[0], y_m=xy[1], frame_angle_deg=FRAME_ANGLE_DEG))
+                for slot_id, xy in slot_priors().items()
+            )
+            context = SceneAssessmentContext(tray_baseline=baseline, relations=(), instance_colors=())
+        candidate_cls = classify_scene_candidates(snapshot=frame, context=context)
+        association = associate_block_candidates(
+            candidates=candidate_cls.block_candidates,
+            tracks=(),
+            relation_hints=context.relations,
+            board_transform=candidate_cls.board_transform,
+            revision=frame.snapshot_revision,
+        )
+        return finalize_scene_classification(candidate_cls, association)
 
 
 def make_explorer(
@@ -383,7 +458,11 @@ def make_executor(
     explorer 缺省 FakeExplorer()（六槽帧 + 确认快照）；sites 缺省默认文档仓库
     （进程临时目录）；multiview（issue #1332）缺省 FakeMultiview()：装配步块
     测量恒有测量来源，失败场景由用例显式注入 status 非 valid 的 fake。
+    装配时把真实 workspace 绑定给 FakeExplorer（发布态快照以真实基线/关系口径）。
     """
+    explorer = explorer if explorer is not None else FakeExplorer()
+    if isinstance(explorer, FakeExplorer):
+        explorer.bind_workspace(workspace)
     return AssemblyStepExecutor(
         robot=robot,
         vision=vision,
@@ -391,7 +470,7 @@ def make_executor(
         log=log,
         cancel=cancel or make_cancel(),
         sites=sites if sites is not None else make_sites_store(tempfile.mkdtemp(prefix="obs-sites-")),
-        explorer=explorer if explorer is not None else FakeExplorer(),
+        explorer=explorer,
         follower=follower,
         multiview=multiview if multiview is not None else FakeMultiview(),
     )

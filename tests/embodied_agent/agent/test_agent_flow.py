@@ -433,7 +433,7 @@ class TestAssemblyTask:
         assert await runner.start() is True
         assert "GRIP" not in robot.commands
         # 不去源区：复检帧未采（tray_locate 后链路短路）
-        assert all(stage != "placement_check" for stage, _site, _session in explorer.capture_calls)
+        assert all(stage != "placement_check" for stage, _site, _session, _roles in explorer.observe_calls)
         await ctx.announcer.wait_idle()
         assert any("托盘识别失败" in s for s in ctx.speech.spoken)
 

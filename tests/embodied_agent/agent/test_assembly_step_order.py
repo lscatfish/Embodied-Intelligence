@@ -5,8 +5,8 @@
 target↔source 往返。新序：原地拍托盘（已在观察位跳过 goto）→ 去物块区拍块 → 原地抓取 →
 放置 → 复测。失败播报顺序随之变化：TRAY_NOT_FOUND 先于 BLOCK_NOT_FOUND。
 
-#1333 W3b v2：槽侧定位与复检采帧走 explorer（FakeExplorer 脚本帧），顺序断言
-以 explorer.capture_calls 的 stage 序与 robot.calls 的 goto 序为准。
+#1333 W3b v2 + #1331 W6：槽侧定位与复检采帧走 explorer（FakeExplorer 脚本帧），
+# 顺序断言以 explorer.observe_calls 的 stage 序与 robot.calls 的 goto 序为准。
 """
 
 from __future__ import annotations
@@ -118,7 +118,7 @@ class TestStepOrder:
             goto(WAYPOINT_TARGET_OBS),  # 复测
         ]
         # 采帧序：槽侧定位 → 复检（块测量走多目，不经 explorer）
-        assert [call[0] for call in ctx.explorer.capture_calls] == ["tray_locate", "placement_check"]
+        assert [call[0] for call in ctx.explorer.observe_calls] == ["tray_locate", "placement_check"]
         assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == {"黄"}
 
     @pytest.mark.asyncio
@@ -232,7 +232,7 @@ class TestFailureOrder:
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
-        assert [call[0] for call in ctx.explorer.capture_calls] == ["tray_locate"]  # 复检未发生
+        assert [call[0] for call in ctx.explorer.observe_calls] == ["tray_locate"]  # 复检未发生
         assert goto(WAYPOINT_SOURCE_OBS) not in ctx.robot.calls
         assert "pick" not in ctx.robot.calls
 
@@ -256,7 +256,7 @@ class TestFailureOrder:
         )
 
         assert result.failure is AssemblyStepFailure.HEIGHT_UNRESOLVED
-        assert [call[0] for call in ctx.explorer.capture_calls] == ["tray_locate"]
+        assert [call[0] for call in ctx.explorer.observe_calls] == ["tray_locate"]
         assert "pick" not in ctx.robot.calls
 
     @pytest.mark.asyncio
@@ -276,3 +276,53 @@ class TestFailureOrder:
         await ctx.announcer.wait_idle()  # 步首预告与失败句经 Announcer 异步串行播出
         assert any("托盘识别失败" in s for s in ctx.speech.spoken)
         assert not any("方块缺失" in s for s in ctx.speech.spoken)
+
+
+class TestObservationChainConsumption:
+    """#1331 W6/#1358 验收：生产路径不再直调 assessment 归类或 raw follower，
+    槽侧定位/复检走 observe_at_current 且复检不触发方块高度双目重测。"""
+
+    def test_production_path_no_direct_assessment(self):
+        """step.py 不再 import/调用 assessment 归类（classify_scene_candidates/
+        candidates_by_color 入口全删），也不引用旧 raw follower resolve_from_observation。"""
+        import inspect
+
+        from embodied_agent.agent.tasks.assembly import step as step_module
+
+        source = inspect.getsource(step_module)
+        assert "classify_scene_candidates" not in source
+        assert "candidates_by_color" not in source
+        assert "resolve_from_observation" not in source
+
+    def test_production_path_consumes_published_snapshot_only(self):
+        """槽侧定位/复检经 observe_at_current 消费发布快照，不再自行 capture_at_current。"""
+        import inspect
+
+        from embodied_agent.agent.tasks.assembly import step as step_module
+
+        source = inspect.getsource(step_module)
+        assert "observe_at_current" in source
+        assert "capture_at_current(" not in source  # 不再自调用低层采帧入口
+
+    @pytest.mark.asyncio
+    async def test_recheck_is_single_frame_no_height_remeasure(self):
+        """放置前托盘复核（tray_locate + 复检）为单帧板状态检查：多目测量只发生
+        在抓取前的块测量（恰好一次），复检不复测方块高度。"""
+        explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]})
+        ctx = make_ctx(explorer=explorer)
+        executor = make_executor(
+            ctx.robot, ctx.vision, ctx.workspace, ctx.log, explorer=ctx.explorer, multiview=ctx.multiview
+        )
+
+        result = await executor.execute(
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            motion=make_motion(ctx),
+            session_id=_SESSION,
+        )
+
+        assert result.failure is None
+        assert result.confirmation.name == "CONFIRMED"
+        # 单帧板状态检查：tray_locate 与复检各一帧，多目块测量恰好一次（抓取前）
+        assert [call[0] for call in ctx.explorer.observe_calls] == ["tray_locate", "placement_check"]
+        assert [call[0] for call in ctx.explorer.capture_calls] == []
+        assert ctx.multiview.calls == ["红"]
