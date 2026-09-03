@@ -25,7 +25,6 @@ from assessment_testkit import (
     register_instances,
     six_direct_slots,
     slot_obs,
-    snapshot_block,
 )
 
 from embodied_agent.agent.observation import (
@@ -294,21 +293,21 @@ class TestClassifyScene:
         assert block.center_xy_m == FAR_AWAY_XY
         assert any(evidence.startswith("outside_slot:") for evidence in block.evidence_ids)
 
-    def test_independent_block_associated_by_snapshot_entity(self):
-        """无关系实例时，快照既有一致者（snapshot.blocks 同色）优先于帧内 ID。"""
+    def test_independent_block_falls_back_to_frame_id(self):
+        """无关系实例时，未关联候选落稳定帧内 ID（snapshot.blocks 一致者关联
+        已随 ObservationSnapshot.blocks 删除，issue #1331 W1）。"""
         workspace = make_workspace()
         slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
         slots_in.append(slot_obs("ORANGE", TRAY_COLOR_PRIORS["ORANGE"]))
         slots_in.append(slot_obs("ORANGE", FAR_AWAY_XY))
-        snapshot = make_snapshot(tray_slots=slots_in, blocks=(snapshot_block("INST_ORANGE_9", "ORANGE"),))
 
-        result = _classify(workspace, slots_in, snapshot=snapshot)
+        result = _classify(workspace, slots_in)
 
         assert result.status == "ok"
         independents = [block for block in result.blocks if block.center_xy_m == FAR_AWAY_XY]
         assert len(independents) == 1
-        assert independents[0].instance_id == "INST_ORANGE_9"
-        assert any(evidence.startswith("snapshot_entity:") for evidence in independents[0].evidence_ids)
+        assert independents[0].instance_id == "obs_target:ORANGE"
+        assert "未关联" in independents[0].evidence_ids
 
 
 # ─── candidates_by_color：平铺候选按色分组（classify 入参组装单点） ───
@@ -442,11 +441,8 @@ class TestAssessBlockArea:
         assert result.status is RegionStatus.UNRESOLVED
         assert result.status is not RegionStatus.INCONSISTENT
 
-    def test_snapshot_only_at_most_candidate(self):
-        """classification=None：无槽位排除校验，最高 candidate。"""
-        result = assess_block_area(make_snapshot(blocks=(snapshot_block("INST_1", "CYAN"),)))
-        assert result.status is RegionStatus.CANDIDATE
-
+    def test_snapshot_only_unresolved(self):
+        """classification=None：快照不再携带块观测（issue #1331 W1），无实体可评估 → unresolved。"""
         result = assess_block_area(make_snapshot())
         assert result.status is RegionStatus.UNRESOLVED
 

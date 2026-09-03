@@ -166,7 +166,6 @@ class LinkedVisionProxy:
             capture_pose=capture_pose,
             color_candidates=(),
             tray_slots=tuple(slots),
-            blocks=(),
             task_card_precheck=None,
             evidence_ids=(),
         )
