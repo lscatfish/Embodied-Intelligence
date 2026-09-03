@@ -298,7 +298,7 @@ class AssemblyStepExecutor:
         await self._goto_area_obs("target", motion, reobserve=True)
         frame = await self._explorer.capture_at_current(site=site, stage="placement_check", session_id=session_id)
         with image_stage_scope(
-            self._vision, TaskImageStage("placement_check", block_color=block_color, tray_color=target_color)
+            self._vision, TaskImageStage("placement_check", block_color=block_color, target_color=target_color)
         ):
             classification = self._classify(frame)
             # classify 输出六槽完整（基线在 bootstrap 已建），slot_key 必有；
