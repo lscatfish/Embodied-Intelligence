@@ -21,6 +21,7 @@ from embodied_agent.agent.observation.assessment import (
     assess_task_card,
     assess_tray_area,
     board_transform_from_anchors,
+    candidates_by_color,
     classify_scene_candidates,
 )
 from embodied_agent.agent.observation.models import (
@@ -57,6 +58,7 @@ __all__ = [
     "assess_task_card",
     "assess_tray_area",
     "board_transform_from_anchors",
+    "candidates_by_color",
     "classify_scene_candidates",
     "eligible_waypoints",
 ]

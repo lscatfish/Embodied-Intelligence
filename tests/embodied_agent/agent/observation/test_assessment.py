@@ -35,6 +35,7 @@ from embodied_agent.agent.observation import (
     assess_task_card,
     assess_tray_area,
     board_transform_from_anchors,
+    candidates_by_color,
     classify_scene_candidates,
 )
 from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation
@@ -261,6 +262,30 @@ class TestClassifyScene:
         assert any(evidence.startswith("snapshot_entity:") for evidence in independents[0].evidence_ids)
 
 
+# ─── candidates_by_color：平铺候选按色分组（classify 入参组装单点） ───
+
+
+class TestCandidatesByColor:
+    def test_groups_by_color_preserving_order(self):
+        """按英文色名分组且保持插入序（首现色序 + 组内候选序）。"""
+        cands = (
+            pixel_candidate("RED", (10.0, 10.0)),
+            pixel_candidate("CYAN", (20.0, 20.0)),
+            pixel_candidate("RED", (30.0, 30.0)),
+            pixel_candidate("PINK", (40.0, 40.0)),
+        )
+
+        grouped = candidates_by_color(cands)
+
+        assert tuple(grouped) == ("RED", "CYAN", "PINK")
+        assert [c.center_px for c in grouped["RED"]] == [(10.0, 10.0), (30.0, 30.0)]
+        assert [c.center_px for c in grouped["CYAN"]] == [(20.0, 20.0)]
+        assert [c.center_px for c in grouped["PINK"]] == [(40.0, 40.0)]
+
+    def test_empty_input_returns_empty_dict(self):
+        assert candidates_by_color(()) == {}
+
+
 # ─── assess_tray_area：托盘区单帧评估（自适应证据闸） ───
 
 
@@ -327,6 +352,18 @@ class TestAssessTrayArea:
 
         result = assess_tray_area(make_snapshot())
         assert result.status is RegionStatus.UNRESOLVED
+
+    def test_cyan_direct_candidate_not_counted_as_anchor(self):
+        """改动 1 后托盘点帧的 T_CYAN 世界候选（source=direct_color）不是托盘区
+        确认锚点：颜色过滤只数 TRAY_SLOT_COLORS 槽——三槽色 + 一青 → matched=3
+        → candidate（不过滤则会误判 matched=4 → confirmed）。"""
+        slots = direct_slots_for(["RED", "BLUE", "GREEN"])
+        slots.append(slot_obs("CYAN", TRAY_COLOR_PRIORS["RED"]))
+
+        result = assess_tray_area(make_snapshot(tray_slots=slots))
+
+        assert result.status is RegionStatus.CANDIDATE
+        assert result.confidence == pytest.approx(3 / 4)
 
 
 # ─── assess_block_area：物块区单帧评估 ───

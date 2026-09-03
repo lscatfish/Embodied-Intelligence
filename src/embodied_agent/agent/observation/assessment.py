@@ -39,11 +39,13 @@ unresolved / inconsistent 判据（#1333 状态语义共识）：
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 from embodied_agent.agent.observation.models import (
+    BLOCK_ONLY_COLORS,
+    TRAY_SLOT_COLORS,
     RegionStatus,
     RelationState,
     SceneClassification,
@@ -61,7 +63,6 @@ from embodied_agent.vision.models import (
     TraySlotObservation,
 )
 from robot_protocol.block_specs import top_size_mm_for
-from robot_protocol.colors import ZH_TO_EN
 from robot_protocol.workspace_keys import TRAY_KEY_PREFIX, constellation_key
 
 # ─── 判据常量（全部未经实体数据校准，#1333 黑框线评估纪律；生产闸值待 #1351 实测） ───
@@ -80,11 +81,6 @@ TRAY_RMS_GATE_M = 0.01
 # 像素域候选按正方形顶面解释的质量闸（ColorCandidate.quality 由检测器正方形门
 # 裕度派生；未校准，None = 无质量信息不拦）
 SQUARE_QUALITY_GATE = 0.5
-
-# 青/粉/棕只进物块候选（#1333 九色分工：三色 28mm 块不对应任何托盘槽）
-BLOCK_ONLY_COLORS = frozenset({"CYAN", "PINK", "BROWN"})
-# 托盘槽色 = 九色减去纯块色（托盘六槽基线只含这六色）
-TRAY_SLOT_COLORS = frozenset(ZH_TO_EN.values()) - BLOCK_ONLY_COLORS
 
 # 可见构型锚点来源（直接可见槽 + 方块标记，方案 §7「有效构型锚点」；propagated 不算）
 _MATCHED_SLOT_SOURCES = frozenset({"direct_line", "direct_color", "block_marker"})
@@ -110,6 +106,14 @@ def board_transform_from_anchors(
     anchor_map = {f"anchor_{index}": pair[0] for index, pair in enumerate(anchors)}
     observed_map = {f"anchor_{index}": pair[1] for index, pair in enumerate(anchors)}
     return estimate_board_transform(observed=observed_map, anchor=anchor_map)
+
+
+def candidates_by_color(candidates: Iterable[ColorCandidate]) -> dict[str, tuple[ColorCandidate, ...]]:
+    """平铺颜色候选按英文色名分组（保持插入序）；classify_scene_candidates 入参组装单点。"""
+    grouped: dict[str, list[ColorCandidate]] = {}
+    for candidate in candidates:
+        grouped.setdefault(candidate.color, []).append(candidate)
+    return {color: tuple(items) for color, items in grouped.items()}
 
 
 def classify_scene_candidates(
@@ -347,12 +351,14 @@ def assess_tray_area(
 ) -> RegionAssessment:
     """托盘区单帧评估（自适应证据闸，非固定帧数）。
 
-    判据：有效构型锚点（直接观测 + 方块标记）数 ≥ ``TRAY_CONFIRM_MIN_MATCHED_SLOTS``
-    且拟合 RMS ≤ ``TRAY_RMS_GATE_M`` → confirmed；有部分槽证据 → candidate；
-    零锚点 → unresolved（锚点不足，单帧零候选不作负语义结论）；归类结论
-    inconsistent（几何矛盾）→ inconsistent；RMS 超闸只降级 candidate 不判矛盾
-    （拟合已剔除离群，幸存 RMS 是噪声不是互斥证据）。classification 为 None 时
-    直接评估快照槽观测（无基线拟合可用，不校验 RMS）。
+    判据：有效构型锚点（直接观测 + 方块标记，只数 ``TRAY_SLOT_COLORS`` 槽——
+    ``T_CYAN`` 式纯块色世界候选即使 source 是 direct_color 也不算托盘区锚点）
+    数 ≥ ``TRAY_CONFIRM_MIN_MATCHED_SLOTS`` 且拟合 RMS ≤ ``TRAY_RMS_GATE_M``
+    → confirmed；有部分槽证据 → candidate；零锚点 → unresolved（锚点不足，
+    单帧零候选不作负语义结论）；归类结论 inconsistent（几何矛盾）→
+    inconsistent；RMS 超闸只降级 candidate 不判矛盾（拟合已剔除离群，幸存
+    RMS 是噪声不是互斥证据）。classification 为 None 时直接评估快照槽观测
+    （无基线拟合可用，不校验 RMS）。
     """
     site = (snapshot.site_id,)
     if classification is not None and classification.status == "inconsistent":
@@ -373,7 +379,7 @@ def assess_tray_area(
         )
 
     slots = classification.slots if classification is not None else snapshot.tray_slots
-    matched = sum(1 for slot in slots if slot.source in _MATCHED_SLOT_SOURCES)
+    matched = sum(1 for slot in slots if slot.source in _MATCHED_SLOT_SOURCES and slot.color in TRAY_SLOT_COLORS)
     confidence = matched / len(slots) if slots else None
     if matched >= TRAY_CONFIRM_MIN_MATCHED_SLOTS:
         transform = classification.board_transform if classification is not None else None
@@ -558,5 +564,6 @@ __all__ = [
     "assess_task_card",
     "assess_tray_area",
     "board_transform_from_anchors",
+    "candidates_by_color",
     "classify_scene_candidates",
 ]

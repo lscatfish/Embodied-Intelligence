@@ -14,6 +14,12 @@ from typing import Literal
 
 from embodied_agent.calibration.board.pose import BoardTransform
 from embodied_agent.vision.models import BlockObservation, ObservationSnapshot, TraySlotObservation
+from robot_protocol.colors import ZH_TO_EN
+
+# 青/粉/棕只进物块候选（#1333 九色分工：三色 28mm 块不对应任何托盘槽）
+BLOCK_ONLY_COLORS = frozenset({"CYAN", "PINK", "BROWN"})
+# 托盘槽色 = 九色减去纯块色（托盘六槽基线只含这六色）
+TRAY_SLOT_COLORS = frozenset(ZH_TO_EN.values()) - BLOCK_ONLY_COLORS
 
 
 class RelationState(StrEnum):
