@@ -599,10 +599,12 @@ class FakeCompensationMotionManager:
 
 
 class FakeMultiview:
-    """多目测量 fake（issue #1332）：按颜色返回固定有效测量；status 可注入失败态。
+    """多目测量 fake（issue #1332 + #1360 canonical 入口）：按请求实例返回固定
+    有效测量；status 可注入失败态。
 
     只伪造 I/O 边界（不模拟换位/三角化——那在生产 L1 已覆盖）；高度语义
-    （顶面接触 Z/块高）由用例注入，组装公式仍走生产纯函数。
+    （顶面接触 Z/块高）由用例注入，组装公式仍走生产纯函数。入口签名与生产
+    ``measure_instance(instance=...)`` 对齐（#1360 多目只测量不拥有身份）。
     """
 
     def __init__(
@@ -619,17 +621,18 @@ class FakeMultiview:
         self._bound_image_path = bound_image_path
         self.calls: list[str] = []
 
-    async def measure_block(self, color, *, size_mm, waypoint, stations, motion, instance_hint=None, exclude_near=()):
+    async def measure_instance(self, *, instance, waypoint, stations, motion, exclude_near=()):
         from robot_protocol.colors import to_en, to_zh
 
+        color = instance.color
         self.calls.append(to_zh(color))
-        xy = instance_hint if instance_hint is not None else (0.45, -0.15)
+        xy = instance.center_xy_m if instance.center_xy_m is not None else (0.45, -0.15)
         executable = self._status == "valid"
         # 实例 ID 按色派生（生产每实例唯一；固定 ID 会让多步任务的固连关系互相覆盖）
         return BlockMeasurement(
             instance_id=f"MV-fake-{to_en(color)}0001",
             color=to_zh(color),
-            size_mm=size_mm,
+            size_mm=instance.size_mm,
             top_contact_z_m=self._contact_z if executable else None,
             top_world_z_m=None,
             height_m=self._height_m if executable else None,

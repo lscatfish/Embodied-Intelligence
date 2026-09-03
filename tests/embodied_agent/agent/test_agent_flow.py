@@ -205,9 +205,9 @@ class FlowMultiview(FakeMultiview):
         super().__init__()
         self.vm = vm
 
-    async def measure_block(self, color, **kwargs):
-        self.vm.note_block_color(to_en(color))
-        return await super().measure_block(color, **kwargs)
+    async def measure_instance(self, *, instance, **kwargs):
+        self.vm.note_block_color(to_en(instance.color))
+        return await super().measure_instance(instance=instance, **kwargs)
 
 
 # ─── Mock 机械臂客户端（供 RobotService） ───

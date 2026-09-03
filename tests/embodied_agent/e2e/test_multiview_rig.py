@@ -51,6 +51,7 @@ async def test_multiview_recovers_block_top_truth(tmp_path):
         )
         from embodied_agent.motion.configuration import MotionConfigurationRepository
         from embodied_agent.motion.executor import MotionManager
+        from embodied_agent.vision.multiview import CalibrationInstance
         from simulator.world.layout import FLANGE_DOWN_QUATERNION
 
         source_obs = RobotPose(-0.702, -0.018, 0.4, *FLANGE_DOWN_QUATERNION)
@@ -60,9 +61,12 @@ async def test_multiview_recovers_block_top_truth(tmp_path):
         manager = MotionManager(MotionConfigurationRepository.create(tmp_path / "motion.json"), rig.robot_service)
         motion = await manager.start_task2()
 
-        measurement = await multiview.measure_block(
-            "蓝",
-            size_mm=30.0,
+        measurement = await multiview.measure_instance(
+            instance=CalibrationInstance(
+                instance_id="rig-blue-0001",
+                color="BLUE",
+                size_mm=30.0,
+            ),
             waypoint="source_area_obs",
             stations=[SOURCE_AREA_OBS, "source_sub_1"],
             motion=TaskMotionMultiviewAdapter(motion, rig.robot_service, area="source"),
