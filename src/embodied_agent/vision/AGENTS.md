@@ -1,19 +1,18 @@
 # vision/ — 视觉模块
 
-一句话定位：VisionMaster（VM）/MVS SDK 双采图适配器 + VM/OpenCV 双检测后端，统一输出机器人基坐标系绝对坐标（米）的检测服务。
+一句话定位：VisionMaster（VM）/MVS SDK 双采图适配器 + OpenCV 唯一检测后端（VM 颜色检测已随 #1333 退役），统一输出机器人基坐标系绝对坐标（米）的检测服务。
 
 ## 文件地图
 
-`vm/` 子包收 VisionMaster 协议族，消费方直连 `vision.vm.*` 文件路径，零转发层：
+`vm/` 子包收 VisionMaster 协议族（**仅采图链路**——颜色检测适配器 `vm/adapter.py` 与 `VmClient.detect_objects`、`VmProtocol.build_detect/parse_detect` 已随 issue #1333 退役删除），消费方直连 `vision.vm.*` 文件路径，零转发层：
 
-- `vm/client.py` — VmClient：VM TCP 连接层（继承 TcpLineClient，CRLF 一问一答串行），只管收发，不解析协议
-- `vm/adapter.py` — VmDetectAdapter：VM 检测结果（相机系 mm）内联解算为基坐标（米）——拍照位姿 + 偏移(mm→m) + 相机→吸盘平移，Z 取 `work_z`；忽略 waypoint/plane
+- `vm/client.py` — VmClient：VM TCP 连接层（继承 TcpLineClient，CRLF 一问一答串行），只管收发与拍照（CAPTURE + 等新图），不解析协议
 - `vm/task_image.py` — 任务拍照阶段展示的类型与窄观察端口：`TaskImageStage`（业务拍照阶段 kind + label/payload，供 GUI 展示）、`TaskImagePresentationPort`（VisionService 图片阶段上报的窄观察缝）、`image_stage_scope`（阶段上下文）；任务 name 兼作 task_image 会话 kind
 - `vm/protocol.py` — VM 协议策略层：VmProtocol 抽象 + VmProtocolV2（请求构造/响应解析）；`create_protocol(name)` 按配置名查 `_PROTOCOLS` 表实例化；`VmProtocolError` 协议层异常
 - `capture.py` — 采图接缝：`FrameSource` Protocol、`VmFrameSource` 适配器与 `FRAME_SOURCE_FACTORIES` 显式注册表；采图后端只在组合根装配
 - `mvs.py` — `MvsFrameSource`：海康 MVS SDK GigE 相机直连采图；惰性独占打开、断线重连先释放旧会话、软件触发、JPEG 原子落盘、序列号/IP 唯一选机、SDK 阻塞调用线程卸载、探活失败原因落日志（`mvs_probe_failed`）；厂商 Python 封装从外部安装目录加载，不入库；需 MVS SDK ≥ 4.8（4.8.1.2/5.0.0 实测通过；≤3.x 旧封装缺 `MV_CC_GetImageBuffer`/`MV_CC_SaveImageToFileEx2` 且按裸名加载 DLL 在 Python 3.8+ 必失败）
-- `backend.py` — 检测后端接缝：只保留 `DetectBackend` Protocol，由 `VmDetectAdapter` 与 `OpenCVDetectBackend` 两个真实 adapter 实现
-- `service.py` — VisionService（检测路由 + 同色消歧，消歧阈值 20mm 基坐标）；`find_block_detailed`/`find_tray_detailed` 带 `hint_xy`/`exclude_near` 参数，由调用方显式传入建图先验与排除点；抓放目标组装公共方法 `build_pick_target(measurement, *, press_m)` / `build_place_in_slot_target(tray, carried)` / `build_place_on_block_target(support, carried)`（issue #1332 逐实例化：z = 当前实例顶面接触 Z − 下压 / 槽面 + 被放实例自身高度 / 承载实例顶面 + 被放自身高度；press_m 是 config 热更新量故显式传参、服务不持 config；组装数学在模块级纯函数 `assemble_pick_target`/`assemble_place_in_slot_target`/`assemble_place_on_block_target`，测试替身直接复用不复制公式）；同色候选排除/选择算法在模块级纯函数 `select_candidates`（含 20mm 就近排除 + hint 最近选择 + 全排除/多候选分支，测试替身 `FakeCompensationVision` 与生产共用，不复制规则）；OpenCV 特有的证据、多色、就绪检查与台面存档能力封装在实现内部；`confirm_placed` 空检出双帧确认（首帧空则重拍复核，两帧皆空才判成功）；台面模型（已放置/占用/建图先验/板位姿裁决）归 `agent/workspace.py` 的 `AssemblyWorkspace`，VisionService 不持有任务状态
+- `backend.py` — 检测后端接缝：`DetectBackend` Protocol（**测试注入缝**）；唯一生产实现 `OpenCVDetectBackend`，组合根不再有检测后端分支
+- `service.py` — VisionService（检测路由 + 同色消歧，消歧阈值 20mm 基坐标）；`find_block_detailed`/`find_tray_detailed` 带 `hint_xy`/`exclude_near` 参数，由调用方显式传入建图先验与排除点；抓放目标组装公共方法 `build_pick_target(measurement, *, press_m)` / `build_place_in_slot_target(tray, carried)` / `build_place_on_block_target(support, carried)`（issue #1332 逐实例化：z = 当前实例顶面接触 Z − 下压 / 槽面 + 被放实例自身高度 / 承载实例顶面 + 被放自身高度；press_m 是 config 热更新量故显式传参、服务不持 config；组装数学在模块级纯函数 `assemble_pick_target`/`assemble_place_in_slot_target`/`assemble_place_on_block_target`，测试替身直接复用不复制公式）；同色候选排除/选择算法在模块级纯函数 `select_candidates`（含 20mm 就近排除 + hint 最近选择 + 全排除/多候选分支，测试替身 `FakeCompensationVision` 与生产共用，不复制规则）；OpenCV 特有的证据、多色、就绪检查与台面存档能力封装在实现内部；`confirm_placed` 空检出双帧确认（首帧空则重拍复核，两帧皆空才判成功）；台面模型（已放置/占用/建图先验/板位姿裁决）归 `agent/workspace.py` 的 `AssemblyWorkspace`，VisionService 不持有任务状态；**观察采图入口（#1333 方案 §4）**：`capture_observation(site, stage, capture_pose, session_id, snapshot_revision)` 唯一采图入口（移动归探索编排层、capture_pose 由调用方从实测位姿读入）→ FrameSource 采图落盘 → `detect_observation(snapshot, site)` 不再采图地跑 `detect_all`（物块点九色/含 tray_area 先验点六色，档案绑 waypoint）+ 槽线融合（`SLOT_LINE_MATCH_TOLERANCE_PX` 匹配容差内 direct_line、否则 direct_color）+ 槽底/台面平面解算 → 不可变 `ObservationSnapshot`（blocks 空 tuple——槽/块分类归 agent 域 assessment，探索层经 dataclasses.replace 填充）
 - `models.py` — 数据类簇：VisionObject/BlockObject/TrayObject（绝对坐标、capture_pose，可产出 PickTarget；BlockObject 携带物块实例字段 instance_id/size_mm/top_contact_z_m/height_m/quality，issue #1332——单帧检测的 z 是解算平面高度而非块高）+ 多目契约值对象 `BlockObservationFrame`（一帧顶面中心观测证据）/`HeightQuality`（质量闸指标束，四态 status）/`BlockMeasurement`（逐实例测量结果：顶面接触 Z 主真值、height_m 仅台面基准可靠时派生、动作绑定帧与 require_executable 前置检查）/`BlockFrameDetections`（拍照像素候选 `tuple[ColorCandidate, ...]`，不解算，#1333 强类型）
 - `multiview.py` — `MultiViewHeightMeasurement` 多目逐实例高度测量服务（issue #1332 / ADR 0030）：候选观察位状态机（主位粗拍建会话实例 → 参考锚近似归中精拍 = 默认双目 → 基线/残差不足按有效横向基线最大化换站）；联合三角化消费全部有效帧（禁止帧对平均），残差异常帧剔除重算，基线不足窗口收缩到最新一帧（近共线帧不构成有效约束且会放大亚像素差）；静止检查（XY 阈值 + 正方形 90° 规范角 wrap90）超限整组重置并换新实例 ID；失败计数单物块会话累计（默认上限 3，无 wall-clock 超时兜底），相机采集层异常保留轨迹；证据 JSONL 追加写 `data/evidence/multiview/`（帧/位姿/射线/三角化/异常/重置/结论/耗时，不可覆盖）；`TaskMotionMultiviewAdapter` 把任务/补偿 motion flow 适配到多目运动端口（goto_station/move_centered/station_pose）
 - `opencv/backend.py` — OpenCVDetectBackend：组合 `FrameSource` + detector + 全局相机模型 store 不可变快照，像素级检测委托 `DetectionService`；按 plane 语义解算（`None`=逐检测单目估高，`PLANE_SLOT_FLOOR`=槽底存档平面），1° 朝向闸（拍照朝向 vs 标定基准）；槽检测遇平面存档缺省抛 `PlaneNotCalibratedError` 明确业务错误（含空检帧），不静默用错平面；store 一律构造注入（组合根唯一生产实例）；**运行时畸变开关**：构造与 `load_all` 带 `distortion_apply: bool = True`（cli 组合根从 config 捕获注入，仅 .env 重启生效），加载与热更新（reload）经 `effective_camera_model` 走零畸变等效视图（store 层单一实现，见 `../camera/store.py`）；`detect_block_pixels`（issue #1332 多目消费入口：拍照 + 像素候选，不做单目 Z 解算，只执行姿态守卫）；单色 `detect_sync` 与多色 `detect_multi_sync`（一次 imread，issue #1028 复用 detect_all）两个同步检测入口都经 to_thread 跑，不阻塞事件循环；`OpenCVDetectionBatch.detections`/`OpenCVPixelBatch.detections` 与上述同步入口出口均为 `ColorCandidate` 强类型候选（#1333）
@@ -32,15 +31,15 @@
 ## 关键约定
 
 - **采图后端注入**：`config.vision_capture_backend`（`"vm" | "mvs"`，.env 用 `VISION_CAPTURE_BACKEND`）在 `cli.py` 组合根经 `create_frame_source()` 注册表装配，默认 `vm`。`OpenCVDetectBackend` 只依赖 `FrameSource`，不依赖 `VmClient`。不自动降级；失败明确上浮，由操作员改配置并重启切换。
-- **有效组合**：`vm + vm` 为完整 VisionMaster 方案；`opencv + vm` 为既有 VM 采图/OpenCV 检测方案；`opencv + mvs` 为 SDK 直连方案。`vm + mvs` 启动时拒绝，避免两个程序争抢相机。
+- **有效组合**：检测后端唯一 = OpenCV（`vision_backend` 配置已随 #1333 删除，旧 .env 残留行被 BaseSettings 忽略）；采图 `vm`（VM CAPTURE）或 `mvs`（SDK 直连）二选一。VM 采图客户端存在时选 `mvs` 在装配期拒绝（"VM 采图与 MVS SDK 互斥"，避免两个程序争抢相机）。
 - **MVS 设备选择**：优先按 `mvs_camera_serial`，也可按 `mvs_camera_ip`；两者同时配置时必须匹配同一台。均为空时仅接受恰好一台 GigE 相机，多台或零台明确报错。`mvs_python_path` 为空时从 `MVCAM_COMMON_RUNENV/Samples/Python/MvImport` 推导。
-- **后端注入**：`config.vision_backend`（"vm" | "opencv"，定义于 `src/embodied_agent/config.py`，.env 用 `VISION_BACKEND`）在 `src/embodied_agent/cli.py` 组合根处切换——opencv 走 `OpenCVDetectBackend.load_all(store, ...)`（与组合根共享同一 CameraModelStore 实例），vm 走 `VmDetectAdapter(vm_client, config)`（解算算术内联于适配器）。
-- **后端能力封装**：`DetectBackend` 是两个真实 adapter 共用的唯一检测接缝。带证据检测、同帧多色检测、标定就绪检查与放置高度解析只在 VisionService 实现内部经 concrete OpenCV adapter 完成，调用方只使用 VisionService 的高阶接口；当前后端非 OpenCV 时调用带证据接口明确报错。`VisionService.color_calibration_available()` 按当前实际接线判断本地颜色标定能力。
-- **装配位置先验颜色门**：`VisionService.position_prior_colors(required_colors)` 返回可建立装配位置先验的颜色。OpenCV 仅返回已有本地颜色档案的颜色；VM 无法由 PC 检查其内部颜色经验，视 VisionMaster 内部标定有效并保留全部请求颜色。该接口只约束先验采样，正式检测策略不变。
+- **后端注入**：检测后端在 `src/embodied_agent/cli.py` 组合根唯一构造 `OpenCVDetectBackend.load_all(store, ...)`（与组合根共享同一 CameraModelStore 实例）；无检测后端配置项，`DetectBackend` Protocol 只作测试注入缝。
+- **后端能力封装**：`DetectBackend` 是检测接缝（测试注入缝；生产恒 OpenCV）。带证据检测、同帧多色检测、标定就绪检查与放置高度解析只在 VisionService 实现内部经 concrete OpenCV adapter 完成，调用方只使用 VisionService 的高阶接口；注入非 OpenCV 后端缝时调用带证据接口明确报错。`VisionService.color_calibration_available()` 按当前实际接线判断本地颜色标定能力。
+- **装配位置先验颜色门**：`VisionService.position_prior_colors(required_colors)` 返回可建立装配位置先验的颜色——只采纳已有本地颜色档案的颜色（VM 内部经验分支已随 #1333 退役）。该接口只约束先验采样，正式检测策略不变。
 - **OpenCV 检测策略（显式化）**：`DetectionService.SearchPolicy` 定义三条策略，调用方必须显式选择，禁止静默退化。
   - `PROFILE_THEN_DEFAULT`：有档案用档案，无档案回退默认阈值——**工作检测**与**九点标定采集**使用。有档案且档案路径检出为空时，用默认阈值做一次旁路试检；旁路命中则记 warning「颜色档案疑似过期，请重新标定」（action=`color_profile_suspect_stale`），只告警不回退，守住有档案锁死的精度语义。
   - `UNION`：档案 ∪ 默认阈值并集，档案命中优先去重——**颜色标定页找候选**使用（重做标定时旧档案可能失效，单靠旧范围会漏掉要重采的块）。
-  - `DEFAULT_ONLY`：仅默认阈值——**VM 模式九点标定**使用。
+  - `DEFAULT_ONLY`：仅默认阈值——保留为 `DetectionService` 公开策略（VM 模式九点标定消费方已随 #1333 退役，现无生产调用方）。
 - **单例接线**：`cli.py` 组合根创建 `DetectionService` 全局单例，注入 `OpenCVDetectBackend.load_all()` 与 `create_router()`；`ColorProfileStore` 随该单例全局共享，标定页写盘与 OpenCV 后端/GUI 路由检测缓存一致。
 - **VM 协议切换**：`config.vm_protocol`（.env `VM_PROTOCOL`）经 `create_protocol()` 注入 VmClient。
 - **坐标系约定**：统一绝对坐标（基坐标系，米），angle 为世界系逆时针正（= Rz，度）。VM 报"图像顺时针为正"，协议层解析时已取反；OpenCV 侧 transform_angle 直接输出世界系角，且为 mod 90 折叠后的规范角 `[-45°, 45°)`。完整约定见 `docs/design/coordinate-system.md`；VM 报文权威说明见 `docs/VisionMaster_TCP视觉接口协议.md`。
@@ -48,7 +47,7 @@
 - **全局相机模型与平面语义**：
   - 解算内核：固定朝向下 h1/h2 列不变、h3 列对「相机平移 + 目标面接触高度」严格线性（针孔+去畸变下精确非近似）——任意高度/任意站位（同姿态纯 XY 平移）拍照都按「拍照位姿 − 标定基准位姿」精确修正。
   - 检测平面语义（issue #1332）：方块类检测（含 plane=None 缺省）用**台面存档平面**（`PLANE_TABLE`）解算 XY——z 是解算平面高度而非块高（块高一律由多目测量给出）；已放块/落槽复检显式 `PLANE_SLOT_FLOOR`（更接近真实顶面，透视偏移最小）；平面未标定抛 `PlaneNotCalibratedError`；抓取下降以 `grip_press_m` 下压量过当前实例顶面接触 Z（该量为吸盘弹簧安全余量，GUI 设置页可调）。
-  - 链路签名：`DetectBackend.detect(..., plane=None)` 携带平面语义，`VmDetectAdapter` 忽略该参数（VM 无模型概念，Z 取 work_z），`OpenCVDetectBackend.detect_with_evidence(..., plane=None)` 在 VisionService 内部用同一语义。`detect_trays` / `find_tray` / `find_tray_detailed` / `confirm_placed` 走 `PLANE_SLOT_FLOOR`；块检测走逐检测估高。`CalibrationNotReadyError(reason)` 单参。
+  - 链路签名：`DetectBackend.detect(..., plane=None)` 携带平面语义（测试注入缝；生产恒 OpenCV），`OpenCVDetectBackend.detect_with_evidence(..., plane=None)` 在 VisionService 内部用同一语义。`detect_trays` / `find_tray` / `find_tray_detailed` / `confirm_placed` 走 `PLANE_SLOT_FLOOR`；块检测走逐检测估高。`CalibrationNotReadyError(reason)` 单参。
   - 存档缺省语义：模型已发布但平面存档未标定（模块 1 完成、模块 2 未做）的窗口期，`PLANE_SLOT_FLOOR` 槽检测遇 `plane_archives=None` 抛 `PlaneNotCalibratedError`（「平面未标定，请先完成平面标定」，含空检帧，GUI 可见），不静默用错平面；`plane=None` 逐检测估高路径不受影响。GUI 标定页经 `GET /api/calibration/homography/status` 的 `plane_calibrated` 展示平面标定状态。
   - `TrayObject.z` 语义：槽面接触高度（存档平面；槽位印刷与盘面同平面，槽无深度）。抓放目标组装单点（issue #637 → #1332 逐实例化）：`build_pick_target(measurement, *, press_m)` z = 当前实例顶面接触 Z − 下压；`build_place_in_slot_target(tray, carried)` z = 槽面 + 被放实例自身高度；`build_place_on_block_target(support, carried)` z = 承载实例顶面 + 被放自身高度（承载面须当前重新观测）；质量闸未过或高度缺失直接结构化失败（`block_height_m` 全局块高已退役）。`table_plane_touch_z()` / `slot_floor_touch_z()` 提供存档读取。`capture_block_frame` 是多目消费的像素候选入口（OpenCV 后端专用，不做单目 Z 解算）。
   - 守卫：拍照朝向与标定基准差 >1° 拒绝解算（`ObservationPoseMismatchError`）；不设拍照高度上限闸。
@@ -56,8 +55,8 @@
 
 ## 注意事项
 
-- VM 无全局模型/图像证据概念：VmDetectAdapter 的 reload/remove 是无参空实现；VisionService 在 VM 模式保持基础检测与逐色多次检测路径。
+- VM 颜色检测已退役（#1333）：`vm/` 只承载采图（CAPTURE/PING/图片轮询/拍照回执/连接生命周期）；`VmFrameSource` 把该能力适配到 `FrameSource`，检测一律走 OpenCV。
 - **畸变与精度**：多档扫点含畸变自标定（Nelder-Mead 只解 k1,k2,p1,p2，焦距取标称、主点取画面中心），解算先去畸变再进模型；面积口径（掩码像素面积）把方块侧面色带导致的边界偏差降为对面积的二阶小量；抓取链路 `grip_press_m` 下压量即吸盘弹簧安全余量（GUI 设置页可调），以真机验收实测为准。
-- 组合根通过 `DetectBackend` Protocol 注入后端；业务调用方面向 VisionService 高阶接口，不下转到具体后端类；concrete OpenCV adapter 的能力判断只留在 VisionService 实现内部。
+- 组合根直接构造 `OpenCVDetectBackend`（`DetectBackend` Protocol 保留为测试注入缝）；业务调用方面向 VisionService 高阶接口，不下转到具体后端类；concrete OpenCV adapter 的能力判断只留在 VisionService 实现内部。
 - 消歧与占用比较只在基坐标系进行（不同拍照位姿下相机坐标不可比）。
 - capture_pose 由 VisionService 在检测时记录，缺失时 to_pick_target/to_place_target 会抛错。

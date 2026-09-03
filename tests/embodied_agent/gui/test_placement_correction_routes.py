@@ -161,7 +161,7 @@ def _service(tmp_path, robot_type=_RobotBoundary):
         multiview=FakeMultiview(bound_image_path=str(image_path)),
         camera_model_store=_camera_model_store(tmp_path),
         store=store,
-        config=AppConfig(_env_file=None, vision_backend="opencv", release_settle_s=0.0),
+        config=AppConfig(_env_file=None, release_settle_s=0.0),
         motion=motion,
         is_task_busy=lambda: False,
     )

@@ -7,28 +7,33 @@ import pytest
 from camera_model_testkit import build_backend
 from color_testkit import ZH_RED
 
-from embodied_agent.vision.models import VisionObject
-from embodied_agent.vision.opencv.backend import OpenCVDetectBackend  # noqa: F401
+from embodied_agent.vision.models import ColorCandidate, VisionObject
+from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch
 from embodied_agent.vision.service import VisionService
-from embodied_agent.vision.vm.adapter import VmDetectAdapter
+from robot_protocol.colors import to_en
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import TARGET_AREA_OBS
 
 
-class _CandidateBackend:
-    """检测后端边界替身：返回真实业务坐标候选，不替代 VisionService 决策。"""
+class _CandidateBackend(OpenCVDetectBackend):
+    """OpenCV 检测后端边界替身：返回真实业务坐标候选，不替代 VisionService 决策。"""
 
-    async def detect(self, color, waypoint, capture_pose, *, plane=None):
-        return [
+    def __init__(self):
+        pass  # 只伪造检测 I/O，不触碰父类构造（store/模型与本测试无关）
+
+    async def detect_with_evidence(self, color, waypoint, capture_pose, *, plane=None):
+        objects = [
             VisionObject(x=0.40, y=0.20, z=0.0, angle=1.0, capture_pose=capture_pose),
             VisionObject(x=0.52, y=0.21, z=0.0, angle=2.0, capture_pose=capture_pose),
         ]
-
-    def reload(self):
-        pass
-
-    def remove(self):
-        pass
+        detections = [
+            ColorCandidate(
+                color=to_en(ZH_RED), center_px=(0.0, 0.0), corners_px=(), area_px=1.0, angle_deg=None, quality=None
+            )
+        ] * len(objects)
+        return OpenCVDetectionBatch(
+            objects=objects, detections=detections, image_path="/fake/tray.jpg", plane=plane, capture_pose=capture_pose
+        )
 
 
 @pytest.mark.asyncio
@@ -56,12 +61,25 @@ async def test_find_tray_detailed_exposes_same_color_exclusion_and_selected_cand
     assert selected.x == pytest.approx(unfiltered.selected.x)
 
 
+class _PlainSeamBackend:
+    """非 OpenCV 后端缝（DetectBackend Protocol 注入缝）：颜色标定能力不可用。"""
+
+    async def detect(self, color, waypoint, capture_pose, *, plane=None):
+        return []
+
+    def reload(self) -> None:
+        pass
+
+    def remove(self) -> None:
+        pass
+
+
 def test_color_calibration_available_follows_backend_type(tmp_path):
-    """颜色标定可用性判断：OpenCV 后端为 True，VM 后端为 False（issue #240 保留接口）。"""
+    """颜色标定可用性判断：OpenCV 后端为 True，非 OpenCV 注入缝为 False（issue #240 保留接口）。"""
     _model_store, backend, _archives = build_backend(tmp_path)
     opencv_vision = VisionService(object(), backend)
 
     assert opencv_vision.color_calibration_available() is True
 
-    vm_vision = VisionService(object(), VmDetectAdapter(object(), object()))
-    assert vm_vision.color_calibration_available() is False
+    seam_vision = VisionService(object(), _PlainSeamBackend())
+    assert seam_vision.color_calibration_available() is False

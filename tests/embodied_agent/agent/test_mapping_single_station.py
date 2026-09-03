@@ -59,7 +59,6 @@ class FakeMultiColorBackend(OpenCVDetectBackend):
 def _make_opencv_ctx(tmp_path, *, profile_colors=None):
     """make_ctx 基础上换成 OpenCV 测试 adapter（走一图多色路径）。"""
     ctx, vm, robot = make_ctx(tmp_path)
-    ctx.config.vision_backend = "opencv"
     color_profiles = ColorProfileStore(base_dir=tmp_path / "colors")
     sample = ColorSample(ranges=[{"H": (0, 10), "S": (80, 255), "V": (80, 255)}], area=1000)
     for color in profile_colors if profile_colors is not None else set(ZH_TO_EN.values()):

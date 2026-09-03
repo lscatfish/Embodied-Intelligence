@@ -14,7 +14,8 @@ from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
 from embodied_agent.motion.flows.task2 import Task2Motion
 from embodied_agent.vision.capture import VmFrameSource
-from embodied_agent.vision.models import VisionObject
+from embodied_agent.vision.models import ColorCandidate, VisionObject
+from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch
 from embodied_agent.vision.service import VisionService
 from robot_protocol.colors import ZH_TO_EN, to_zh
 from robot_protocol.pose import RobotPose
@@ -25,26 +26,45 @@ from step_testkit import StepEnv, make_cancel  # noqa: E402
 from testkit_data import WAYPOINT_SOURCE_OBS  # noqa: E402
 
 
-class _PlacementBackend:
-    """模拟源区方块、目标托盘和放置后的目标区视觉结果。"""
+class _PlacementBackend(OpenCVDetectBackend):
+    """模拟源区方块、目标托盘和放置后的落槽测量结果（#1333 复检测量口径）。
+
+    target_visible_after_placement=False（旧「托盘色消失」）→ 复检块出现在预期
+    槽位（成功）；True（旧「托盘色仍可见」）→ 复检块出现在别处（误放失败）。
+    """
 
     def __init__(self, *, target_visible_after_placement: bool):
         self._target_visible_after_placement = target_visible_after_placement
-        self._target_detections = 0
 
-    async def detect(self, color, waypoint, capture_pose, *, plane=None):
+    async def detect_with_evidence(self, color, waypoint, capture_pose, *, plane=None):
         if waypoint == WAYPOINT_SOURCE_OBS:
-            return [VisionObject(x=0.1, y=0.2, z=0.0, angle=0.0)]
-        self._target_detections += 1
-        if self._target_detections > 1 and not self._target_visible_after_placement:
-            return []
-        return [VisionObject(x=0.3, y=0.4, z=0.0, angle=0.0)]
+            objects = [VisionObject(x=0.1, y=0.2, z=0.0, angle=0.0)]
+        else:
+            objects = [VisionObject(x=0.3, y=0.4, z=0.0, angle=0.0)]
+        return OpenCVDetectionBatch(
+            objects=objects, detections=[], image_path="/fake/placement.jpg", plane=plane, capture_pose=capture_pose
+        )
 
-    def reload(self):
-        pass
-
-    def remove(self):
-        pass
+    async def detect_colors(self, colors, waypoint, capture_pose, *, plane=None):
+        # 落槽测量（块色）：在/不在预期槽位由替身开关决定
+        if self._target_visible_after_placement:
+            measured = [VisionObject(x=0.36, y=0.4, z=0.0, angle=0.0)]  # 60mm 外（误放）
+        else:
+            measured = [VisionObject(x=0.3, y=0.4, z=0.0, angle=0.0)]  # 预期槽位上
+        return {
+            color: OpenCVDetectionBatch(
+                objects=measured,
+                detections=[
+                    ColorCandidate(
+                        color=color, center_px=(0.0, 0.0), corners_px=(), area_px=1.0, angle_deg=None, quality=None
+                    )
+                ]
+                * len(measured),
+                image_path="/fake/recheck.jpg",
+                plane=plane,
+            )
+            for color in colors
+        }
 
 
 class _Vm:

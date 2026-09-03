@@ -27,7 +27,6 @@ def color_app(tmp_path):
     from embodied_agent.vision.opencv.detection_service import DetectionService
 
     cfg = AppConfig(_env_file=None)
-    cfg.vision_backend = "opencv"
 
     # 测试图：灰底 + 红块（中）+ 蓝块（右下）
     img_dir = tmp_path / "images"

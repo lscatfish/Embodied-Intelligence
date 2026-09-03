@@ -59,7 +59,7 @@ TOUCH = {"action": "touch"}
 
 
 def _config(**overrides) -> AppConfig:
-    values = {"vision_backend": "opencv"}
+    values = {}
     values.update(overrides)
     return AppConfig(**values)
 
