@@ -20,6 +20,7 @@
 - `opencv/detection_service.py` — DetectionService：色块检测统一入口（构造注入 detector + color_profiles），显式 `SearchPolicy` 策略；`find_candidates` 供颜色标定页用；多色 `detect_multi` 一次预处理多色共享（issue #1028：detect_all 生产接线，策略语义逐色保持、档案空检出补旁路告警）
 - `image_selector.py` — 拍照图片目录最新图选择原语 `latest_capture_image`（唯一实现，issue #1029）：glob `00_*.jpeg`/`00_*.jpg` 按文件名倒序取最新，无图返回 None；VmClient（无图 → `""` 轮询中间态）与 OpenCVDetectBackend（无图 → FileNotFoundError 终止态）两处 `_latest_image` 均为其一行语义包装，VM 命名规则变化只改本文件
 - `opencv/detector.py` — ColorDetector：HSV 颜色块检测管线（6 色同逻辑，仅阈值不同，默认阈值 `DEFAULT_THRESHOLDS`）；`detect_all(img, colors, profiles)` 一次预处理多色共享，与逐色 `detect` 逐位等价
+- `opencv/tray_lines.py` — TrayLineDetector：托盘黑框线检测（issue #1333 方案 §5 + grilling 3/7 决议 3），颜色候选邻域内拟合同心黑框（自适应阈值→挖除色块→Hough 线段→正交两组方向聚类→平行线拟合→锚点层配对→两组层中线交点=槽中心），输出 `SlotLineCandidate`（center_px/angle_deg/line_quality/layer_count/spacing_px/occlusion_evidence）辅助证据；纯像素域（无相机模型/无 I/O/无刚体拟合，mm 换算归上层消费 spacing_px），缺口只降质量不否决；所有常量是未校准管线参数（#1333 黑框线评估纪律，生产闸值待 #1351 实测），输出不得单独判定槽位占用
 - `opencv/lighting.py` — 光照自适应预处理：`boost_saturation_if_washed`（洗白场景 S 通道 ×5 增强）与 `BOOSTED_CLOSE_KERNEL`（增强时换大闭运算核）；只作用于默认阈值路径，颜色档案采样/检测仍在原图域
 - `opencv/homography.py` — HomographyModel：纯数学模型，只负责单应性求解、像素 → 世界坐标与角度变换；不持有层身份、工作高度、文件存储或热更新生命周期；角度规范化复用 `robot_protocol.placement_math.canonical_angle_from_corners` 共享原语（2 方向 4θ 合并，`min_resultant=None` 关闭守卫）
 - ~~`opencv/touch_estimate.py`~~ — 已随 issue #1332 单目链退役删除（平面标定改直触基准，块高度走多目）
