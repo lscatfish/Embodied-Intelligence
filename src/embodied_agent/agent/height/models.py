@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: Apache-2.0
+"""高度来源领域模型（issue #1340 H1）：不可变值对象与枚举，唯一定义处。
+
+本模块是高度领域数据契约的唯一定义处（同一功能禁止重复实现），供人工档案
+持久化、模式服务、开局建档与动作链接入共用。来源模式两态（MANUAL/MULTIVIEW）、
+记录状态三态、人工档案、逐实例高度记录、会话/步骤快照、解析结果与模式变更
+事件全部不可变。持久化人工值单位恒为 mm；几何/动作边界值单位恒为 m。
+
+``Mapping`` 字段在构造时复制为不可变只读映射（MappingProxyType 包装的 dict
+拷贝），frozen dataclass 内部不藏可变 dict。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from enum import StrEnum
+from types import MappingProxyType
+from typing import Literal, Mapping
+
+from embodied_agent.vision.models import HeightQuality
+
+
+class HeightSourceMode(StrEnum):
+    """高度来源模式两态：人工档案按颜色取值 / 视觉多目逐实例测量。
+
+    进程默认 MULTIVIEW（裁判可能替换同色方块，旧人工值不一定仍适用）。
+    """
+
+    MANUAL = "manual"
+    MULTIVIEW = "multiview"
+
+
+class HeightRecordState(StrEnum):
+    """逐实例视觉高度记录状态三态。
+
+    VALID=质量闸通过且 height_m 可派生；UNRESOLVED=测量失败/未过质量闸，
+    抓取前须补测；INVALIDATED=身份连续性被破坏（moved/reappeared/ambiguous/
+    实例结束），旧高度不可继续继承。
+    """
+
+    VALID = "valid"
+    UNRESOLVED = "unresolved"
+    INVALIDATED = "invalidated"
+
+
+def _readonly_mapping(mapping: Mapping[str, float]) -> Mapping[str, float]:
+    """构造时复制为只读映射：frozen dataclass 内不得藏可变 dict。"""
+    return MappingProxyType(dict(mapping))
+
+
+def utc_now_iso() -> str:
+    """UTC 当前时间 ISO-8601 字符串（高度包唯一实现处，issue #1359 评审收敛）。"""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@dataclass(frozen=True)
+class ManualHeightProfile:
+    """一次人工高度档案快照（按颜色，单位 mm；heights_mm 只含已填写的颜色）。
+
+    未填写的颜色不产生条目（``None`` 仅存在于磁盘 JSON 的九键全量模板中），
+    消费方用 ``color in heights_mm`` 判断该色是否已填写。
+    """
+
+    revision: int
+    heights_mm: Mapping[str, float]
+    updated_at: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "heights_mm", _readonly_mapping(self.heights_mm))
+
+
+@dataclass(frozen=True)
+class BlockHeightRecord:
+    """一条逐实例视觉多目高度记录（source 恒为 multiview，人工值不走本记录）。
+
+    state 为 VALID 时 height_m/observed_top_contact_z_m 有效；UNRESOLVED 表示
+    测量失败待补测；INVALIDATED 表示身份连续性被破坏，旧高度不可继承。
+    measurement_revision 是测量版本，用于区分同一实例的多次测量。
+    """
+
+    instance_id: str
+    color: str
+    height_m: float | None
+    source: Literal["multiview"]
+    state: HeightRecordState
+    measurement_revision: int
+    observed_top_contact_z_m: float | None
+    quality: HeightQuality
+    evidence_ids: tuple[str, ...]
+    invalidated_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class HeightSessionSnapshot:
+    """会话级高度状态快照（查询/观测面；记录按 instance_id 插入序）。"""
+
+    session_id: str
+    revision: int
+    mode: HeightSourceMode
+    manual_profile_revision: int
+    records: tuple[BlockHeightRecord, ...]
+    pending_mode: HeightSourceMode | None
+
+
+@dataclass(frozen=True)
+class StepHeightSnapshot:
+    """单步冻结的高度快照：begin_step 时生成，步骤执行中所有高度解析只传本快照。
+
+    mode 已应用步骤边界前的 pending 切换；manual_profile 是 start_session 冻结
+    的一次读取结果，执行中配置修改不影响当前步骤。
+    """
+
+    session_id: str
+    step: int
+    session_revision: int
+    mode: HeightSourceMode
+    manual_profile: ManualHeightProfile
+    records: tuple[BlockHeightRecord, ...]
+
+
+@dataclass(frozen=True)
+class ResolvedBlockHeight:
+    """resolve_height 的解析结果：高度（米）与来源、来源版本、证据。"""
+
+    instance_id: str
+    color: str
+    height_m: float
+    source: HeightSourceMode
+    source_revision: int
+    evidence_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class HeightSourceChange:
+    """一次模式变更记录（request_mode 返回值，随任务证据保存）。
+
+    session_id 为本次变更所属会话：有会话（start_session 后）时填入；无会话
+    （进程级空闲切换）时为 None（评审 P3-④，#1340 §五.8 要求每次变更记录
+    session_id）。
+    """
+
+    old_mode: HeightSourceMode
+    requested_mode: HeightSourceMode
+    applied: bool
+    effective_step: int | None
+    request_text: str
+    reason: str
+    occurred_at: str
+    session_id: str | None = None
+
+
+__all__ = [
+    "BlockHeightRecord",
+    "HeightRecordState",
+    "HeightSessionSnapshot",
+    "HeightSourceChange",
+    "HeightSourceMode",
+    "ManualHeightProfile",
+    "ResolvedBlockHeight",
+    "StepHeightSnapshot",
+    "utc_now_iso",
+]
