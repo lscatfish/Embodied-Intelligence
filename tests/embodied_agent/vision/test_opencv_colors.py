@@ -72,8 +72,8 @@ class TestAllSixColors:
 
         assert len(results) >= 1, f"{color} 未检测到目标"
         r = results[0]
-        assert abs(r["center_u"] - 300) < 5, f"{color} center_u 偏差过大"
-        assert abs(r["center_v"] - 200) < 5, f"{color} center_v 偏差过大"
+        assert abs(r.center_px[0] - 300) < 5, f"{color} center_u 偏差过大"
+        assert abs(r.center_px[1] - 200) < 5, f"{color} center_v 偏差过大"
 
 
 class TestMultiTarget:
@@ -105,4 +105,4 @@ class TestNoiseRobustness:
         img = make_color_block_image((0, 0, 220), noise=True)
         results = detector.detect(img, EN_RED)
         assert len(results) >= 1
-        assert abs(results[0]["center_u"] - 320) < 5
+        assert abs(results[0].center_px[0] - 320) < 5

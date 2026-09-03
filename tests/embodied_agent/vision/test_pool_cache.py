@@ -17,8 +17,9 @@ pytest.importorskip("cv2")
 
 # tests/embodied_agent/vision 同目录测试设施（prepend import 模式）
 from color_testkit import EN_BLUE, EN_GREEN, EN_RED  # noqa: E402
-from pool_cache import PoolResultCache  # noqa: E402
+from pool_cache import PoolResultCache, candidate_to_json  # noqa: E402
 
+from embodied_agent.vision.models import ColorCandidate  # noqa: E402
 from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
 
 
@@ -77,7 +78,13 @@ def test_second_call_with_same_key_does_not_recompute(tmp_path: Path, inputs):
     def compute() -> dict:
         nonlocal calls
         calls += 1
-        return {EN_RED: [{"center_u": 1.0, "center_v": 2.0, "angle_deg": 3.0, "area": 4.0, "corners_px": []}]}
+        return {
+            EN_RED: [
+                ColorCandidate(
+                    color=EN_RED, center_px=(1.0, 2.0), corners_px=(), area_px=4.0, angle_deg=3.0, quality=None
+                )
+            ]
+        }
 
     first = cache.load_or_compute(key, compute)
     second = cache.load_or_compute(key, compute)
@@ -90,16 +97,24 @@ def test_write_is_atomic_and_idempotent(tmp_path: Path, inputs):
     photo, profile, sources = inputs
     cache = _make_cache(tmp_path, sources)
     key = cache.key_for(photo, profile)
-    payload = {EN_GREEN: [{"area": 1.5}]}
+    payload = {
+        EN_GREEN: [
+            ColorCandidate(
+                color=EN_GREEN, center_px=(1.0, 2.0), corners_px=(), area_px=1.5, angle_deg=None, quality=None
+            )
+        ]
+    }
     cache.load_or_compute(key, lambda: payload)
     assert cache.path_for(key).exists()
     leftovers = list(cache.path_for(key).parent.glob("*.tmp"))
     assert leftovers == [], f"临时文件残留: {leftovers}"
     again = cache.load_or_compute(key, lambda: payload)  # 命中，不再写
     assert again == payload
-    # 并发场景等价物：另一实例对同 key 覆写同内容，结果不变
+    # 并发场景等价物：另一实例对同 key 覆写同内容，落盘 JSON 形态不变
     cache2 = _make_cache(tmp_path, sources)
-    assert json.loads(cache2.path_for(key).read_text(encoding="utf-8")) == payload
+    assert json.loads(cache2.path_for(key).read_text(encoding="utf-8")) == {
+        EN_GREEN: [candidate_to_json(det) for det in payload[EN_GREEN]]
+    }
 
 
 def test_corrupted_cache_triggers_recompute(tmp_path: Path, inputs):

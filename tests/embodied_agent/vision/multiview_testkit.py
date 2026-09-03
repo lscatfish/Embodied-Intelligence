@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from camera_model_testkit import ANCHOR_TOUCH, CUP_OFFSET, project, synthetic_model  # noqa: E402
 
-from embodied_agent.vision.models import BlockFrameDetections  # noqa: E402
+from embodied_agent.vision.models import BlockFrameDetections, ColorCandidate  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 
 # 合成场景常数（与 testkit 同源）
@@ -45,8 +45,13 @@ class SyntheticBlock:
     angle_deg: float = 0.0
 
 
-def block_detections(block: SyntheticBlock, capture_pose: RobotPose, *, noise_px: float = 0.0) -> dict:
-    """把真值方块渲染为一帧像素检测 dict（oracle 正向投影，含四角）。"""
+def block_detections(
+    block: SyntheticBlock, capture_pose: RobotPose, *, noise_px: float = 0.0, color: str = "RED"
+) -> ColorCandidate:
+    """把真值方块渲染为一帧像素候选 ColorCandidate（oracle 正向投影，含四角）。
+
+    quality 置 None——替身只伪造 I/O 边界，不复刻生产 quality 派生数学。
+    """
     half = block.size_mm / 2000.0
     theta = np.radians(block.angle_deg)
     cos_t, sin_t = np.cos(theta), np.sin(theta)
@@ -63,12 +68,14 @@ def block_detections(block: SyntheticBlock, capture_pose: RobotPose, *, noise_px
     corner_pixels = project(physical, flange)
     # 固定方向偏移（确定性注入：noise_px 即中心像素偏移量，沿 u 轴）
     offset = np.array([noise_px, 0.0]) if noise_px else np.zeros(2)
-    return {
-        "center_u": float(center_pixel[0] + offset[0]),
-        "center_v": float(center_pixel[1] + offset[1]),
-        "corners_px": [(float(px[0]), float(px[1])) for px in corner_pixels],
-        "area": float(block.size_mm**2),
-    }
+    return ColorCandidate(
+        color=color,
+        center_px=(float(center_pixel[0] + offset[0]), float(center_pixel[1] + offset[1])),
+        corners_px=tuple((float(px[0]), float(px[1])) for px in corner_pixels),
+        area_px=float(block.size_mm**2),
+        angle_deg=block.angle_deg,
+        quality=None,
+    )
 
 
 class FakeMultiviewRobot:

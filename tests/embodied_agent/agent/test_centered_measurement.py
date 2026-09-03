@@ -151,7 +151,7 @@ class CenteringVision:
     def _solve(self, world_xy, pose, plane_touch_z, *, color, kind):
         det = consistent_detection(world_xy, plane_touch_z=plane_touch_z, pose=pose)
         x_mm, y_mm = self._model.transform(
-            det["center_u"], det["center_v"], capture_pose=pose, plane_touch_z=plane_touch_z
+            det.center_px[0], det.center_px[1], capture_pose=pose, plane_touch_z=plane_touch_z
         )
         if kind == "block":
             obj = BlockObject(x=x_mm / 1000.0, y=y_mm / 1000.0, z=plane_touch_z, angle=1.0, capture_pose=pose)
@@ -184,7 +184,7 @@ class CenteringVision:
             return PlacementMeasurement(measured=None, distance_m=None, image_path=None, failure="not_detected")
         det = consistent_detection(self._measure_world, plane_touch_z=SLOT_FLOOR, pose=capture_pose)
         x_mm, y_mm = self._model.transform(
-            det["center_u"], det["center_v"], capture_pose=capture_pose, plane_touch_z=SLOT_FLOOR
+            det.center_px[0], det.center_px[1], capture_pose=capture_pose, plane_touch_z=SLOT_FLOOR
         )
         if self._fine_miss and self.calls >= 2:
             return PlacementMeasurement(measured=None, distance_m=None, image_path=None, failure="not_detected")

@@ -56,6 +56,7 @@ from embodied_agent.calibration.homography.locate import auto_grid_steps_mm  # n
 from embodied_agent.calibration.homography.sweep import HomographySessionError, HomographySweepService  # noqa: E402
 from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
+from embodied_agent.vision.models import ColorCandidate  # noqa: E402
 from robot_protocol.colors import ZH_TO_EN  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
@@ -156,30 +157,27 @@ class _CenterProjectionDetection:
         pose = self._robot.pose
         world = np.array([[*BLOCK_XY, ANCHOR_PLANE_PHYS]])
         u, v = project(world, (pose.x, pose.y, pose.z))[0]
-        return (
-            [
-                {
-                    "center_u": float(u),
-                    "center_v": float(v),
-                    "corners_px": [
-                        (float(u - 15), float(v - 15)),
-                        (float(u + 15), float(v - 15)),
-                        (float(u + 15), float(v + 15)),
-                        (float(u - 15), float(v + 15)),
-                    ],
-                    "angle_deg": 0.0,
-                    "area": 900.0,
-                }
-            ],
-            "calibrated",
+        det = ColorCandidate(
+            color=color.upper(),
+            center_px=(float(u), float(v)),
+            corners_px=(
+                (float(u - 15), float(v - 15)),
+                (float(u + 15), float(v - 15)),
+                (float(u + 15), float(v + 15)),
+                (float(u - 15), float(v + 15)),
+            ),
+            area_px=900.0,
+            angle_deg=0.0,
+            quality=None,
         )
+        return ([det], "calibrated")
 
 
 class _ScaledDetection:
     """把投影 oracle 的 1280 基准像素等比缩放到目标分辨率，可叠加逐点交替抖动。
 
     归一化几何不变（同 HFOV），缩放后与目标分辨率内参自洽；面积按 sx·sy
-    平方律缩放（#639 面积口径下估高消费 det["area"]，不随缩放会静默失真）；
+    平方律缩放（#639 面积口径下面积消费 det.area_px，不随缩放会静默失真）；
     交替 ± 抖动制造无法被主点平移吸收的残差，用于把重投影顶进闸区间（issue #644）。
     warmup：前 N 次检测不加抖动（issue #734——locate 归中复检的 4 帧要干净，
     抖动是扫点点对的残差源，不是归中场景的干扰）。
@@ -200,11 +198,12 @@ class _ScaledDetection:
             jitter = self._jitter if self._i >= self._warmup else 0.0
             sign = 1.0 if self._i % 2 == 0 else -1.0
             self._i += 1
-            scaled = dict(det)
-            scaled["center_u"] = det["center_u"] * self._sx + sign * jitter
-            scaled["center_v"] = det["center_v"] * self._sy
-            scaled["corners_px"] = [(u * self._sx + sign * jitter, v * self._sy) for u, v in det["corners_px"]]
-            scaled["area"] = det["area"] * self._sx * self._sy
+            scaled = replace(
+                det,
+                center_px=(det.center_px[0] * self._sx + sign * jitter, det.center_px[1] * self._sy),
+                corners_px=tuple((u * self._sx + sign * jitter, v * self._sy) for u, v in det.corners_px),
+                area_px=det.area_px * self._sx * self._sy,
+            )
             out.append(scaled)
         return (out, status)
 
@@ -441,7 +440,7 @@ async def test_finish_model_recovers_true_world_xy_with_centered_base(tmp_path):
     # transform 须各自恢复真实世界 xy（容差 3mm：四角投影均值口径差 ~1mm 级）
     for pose in (base, SWEEP_OBS):
         det = consistent_detection(BLOCK_XY, plane_touch_z=ANCHOR_TOUCH, pose=pose)
-        x_mm, y_mm = model.transform(det["center_u"], det["center_v"], capture_pose=pose, plane_touch_z=ANCHOR_TOUCH)
+        x_mm, y_mm = model.transform(det.center_px[0], det.center_px[1], capture_pose=pose, plane_touch_z=ANCHOR_TOUCH)
         assert x_mm == pytest.approx(BLOCK_XY[0] * 1000.0, abs=3.0)
         assert y_mm == pytest.approx(BLOCK_XY[1] * 1000.0, abs=3.0)
 
@@ -1119,7 +1118,7 @@ async def test_sweep_corner_fit_persistent_out_of_frame_raises(tmp_path):
                 return detections, status
             out = []
             for det in detections:
-                if 0.3 * WIDTH <= det["center_u"] <= 0.7 * WIDTH and 0.3 * HEIGHT <= det["center_v"] <= 0.7 * HEIGHT:
+                if 0.3 * WIDTH <= det.center_px[0] <= 0.7 * WIDTH and 0.3 * HEIGHT <= det.center_px[1] <= 0.7 * HEIGHT:
                     out.append(det)
             return out, status
 
@@ -1157,9 +1156,7 @@ async def test_locate_recheck_converges_after_corrections(tmp_path):
             bias = self._biases.pop(0) if self.calls > 3 and self._biases else 0.0
             out = []
             for det in detections:
-                biased = dict(det)
-                biased["center_u"] = det["center_u"] + bias
-                out.append(biased)
+                out.append(replace(det, center_px=(det.center_px[0] + bias, det.center_px[1])))
             return (out, status)
 
     robot = FakeRobot(ANCHOR_POSE)
@@ -1187,13 +1184,14 @@ async def test_locate_recheck_rejects_when_not_converging(tmp_path):
             self.calls += 1
             if self.calls <= 3:
                 return self._inner.detect(image, color, waypoint, policy=policy)
-            det = {
-                "center_u": WIDTH / 2 + 200.0,
-                "center_v": HEIGHT / 2,
-                "corners_px": [(0.0, 0.0)] * 4,
-                "angle_deg": 0.0,
-                "area": 900.0,
-            }
+            det = ColorCandidate(
+                color=color.upper(),
+                center_px=(WIDTH / 2 + 200.0, HEIGHT / 2),
+                corners_px=((0.0, 0.0),) * 4,
+                area_px=900.0,
+                angle_deg=0.0,
+                quality=None,
+            )
             return ([det], "calibrated")
 
     robot = FakeRobot(ANCHOR_POSE)

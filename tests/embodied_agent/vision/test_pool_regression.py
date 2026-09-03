@@ -199,13 +199,13 @@ def _export_annotated(name: str, img, results: dict[str, list[dict]]) -> None:
     out = img.copy()
     for color, dets in results.items():
         for d in dets:
-            pts = [[int(x), int(y)] for x, y in d["corners_px"]]
+            pts = [[int(x), int(y)] for x, y in d.corners_px]
             for i in range(4):
                 cv2.line(out, pts[i], pts[(i + 1) % 4], (255, 255, 255), 3)
             cv2.putText(
                 out,
                 color,
-                (int(d["center_u"]) - 40, int(d["center_v"])),
+                (int(d.center_px[0]) - 40, int(d.center_px[1])),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 1.2,
                 (255, 255, 255),
@@ -249,7 +249,7 @@ def test_pool_detection(store, name):
         n = len(results[color])
         assert lo <= n <= hi, (
             f"{name} {color}: 检出 {n} 个，预期 [{lo}, {hi}]；"
-            f"位置={[(round(d['center_u']), round(d['center_v'])) for d in results[color]]}"
+            f"位置={[(round(d.center_px[0]), round(d.center_px[1])) for d in results[color]]}"
         )
 
 

@@ -138,7 +138,7 @@ class TestCalibDetectParams:
         ctx.vision.detect_trays.assert_not_awaited()
 
     def test_opencv_returns_same_capture_pixels_image_and_world(self, config, make_app):
-        from embodied_agent.vision.models import BlockObject
+        from embodied_agent.vision.models import BlockObject, ColorCandidate
 
         c, ctx = self._client_with_vision(config, make_app)
         pose = ctx.robot.get_pose.return_value
@@ -146,11 +146,14 @@ class TestCalibDetectParams:
         batch = SimpleNamespace(
             objects=[obj],
             detections=[
-                {
-                    "center_u": 1983.3,
-                    "center_v": 857.4,
-                    "corners_px": [(1900.0, 800.0), (2050.0, 800.0), (2050.0, 920.0), (1900.0, 920.0)],
-                }
+                ColorCandidate(
+                    color="RED",
+                    center_px=(1983.3, 857.4),
+                    corners_px=((1900.0, 800.0), (2050.0, 800.0), (2050.0, 920.0), (1900.0, 920.0)),
+                    area_px=150.0 * 120.0,
+                    angle_deg=0.0,
+                    quality=None,
+                )
             ],
             image_path="data/images/00_same_capture.jpeg",
         )

@@ -177,8 +177,8 @@ async def test_detection_service_finds_block_in_capture(rig):
     assert status == "default"
     assert len(detections) == 1
     det = detections[0]
-    assert det["center_u"] == pytest.approx(1536.0, abs=5.0)
-    assert det["center_v"] == pytest.approx(1024.0, abs=5.0)
+    assert det.center_px[0] == pytest.approx(1536.0, abs=5.0)
+    assert det.center_px[1] == pytest.approx(1024.0, abs=5.0)
 
 
 @pytest.mark.asyncio

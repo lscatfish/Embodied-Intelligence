@@ -25,6 +25,8 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+from embodied_agent.vision.models import ColorCandidate
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 CACHE_DIR = _REPO_ROOT / ".pytest_cache" / "pool_detection"
@@ -35,6 +37,30 @@ _SOURCE_FILES = (
     _REPO_ROOT / "src/embodied_agent/vision/opencv/color_profile.py",
     _REPO_ROOT / "src/embodied_agent/vision/opencv/lighting.py",
 )
+
+
+def candidate_to_json(det: ColorCandidate) -> dict:
+    """ColorCandidate → JSON 载荷（缓存落盘唯一序列化实现）。"""
+    return {
+        "color": det.color,
+        "center_px": list(det.center_px),
+        "corners_px": [list(point) for point in det.corners_px],
+        "area_px": det.area_px,
+        "angle_deg": det.angle_deg,
+        "quality": det.quality,
+    }
+
+
+def candidate_from_json(data: dict) -> ColorCandidate:
+    """JSON 载荷 → ColorCandidate（缓存读取唯一反序列化实现）。"""
+    return ColorCandidate(
+        color=data["color"],
+        center_px=(float(data["center_px"][0]), float(data["center_px"][1])),
+        corners_px=tuple((float(point[0]), float(point[1])) for point in data["corners_px"]),
+        area_px=float(data["area_px"]),
+        angle_deg=None if data["angle_deg"] is None else float(data["angle_deg"]),
+        quality=None if data["quality"] is None else float(data["quality"]),
+    )
 
 
 class PoolResultCache:
@@ -62,11 +88,16 @@ class PoolResultCache:
         return self._cache_dir / f"{key}.json"
 
     def load_or_compute(self, key: str, compute: Callable[[], dict]) -> dict:
-        """命中返回缓存结果；缺失/损坏则调用 compute 真实计算并原子回填。"""
+        """命中返回缓存结果；缺失/损坏则调用 compute 真实计算并原子回填。
+
+        载荷形态：{颜色: [ColorCandidate JSON 载荷, ...]}——读取时反序列化回
+        强类型候选（断言统一走属性访问，#1333）。
+        """
         path = self.path_for(key)
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            return {color: [candidate_from_json(det) for det in dets] for color, dets in raw.items()}
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
             pass  # 缺失或损坏：按 spec 重算（非兜底，是缓存语义本身）
         result = compute()
         self._atomic_write(path, result)
@@ -75,11 +106,12 @@ class PoolResultCache:
     @staticmethod
     def _atomic_write(path: Path, result: dict) -> None:
         """临时文件 + 原子 rename：并发 worker 重复写同 key 幂等无害（内容相同）。"""
+        payload = {color: [candidate_to_json(det) for det in dets] for color, dets in result.items()}
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(result, f)
+                json.dump(payload, f)
             os.replace(tmp_name, path)
         except BaseException:
             Path(tmp_name).unlink(missing_ok=True)
