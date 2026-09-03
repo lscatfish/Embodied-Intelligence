@@ -1,0 +1,272 @@
+# SPDX-License-Identifier: Apache-2.0
+"""开局高度建档与按需补测编排对象（issue #1340 H4 / #1361）。
+
+``BlockHeightCatalogBuilder`` 是开局扫描与按需补测的唯一 I/O 编排者：任务二
+解析完成后、正式装配前，复用 ``ObservationExplorer.survey()`` 扫描全部
+block_area 观察点并依靠全局关联合并同一物理实例；对每个可见实例调用
+``MultiViewHeightMeasurement.measure_instance()`` 建档，视觉记录写入
+``BlockHeightService``（会话状态唯一拥有者，本模块不持有任何跨会话状态）。
+
+只编排 I/O，不做三角化数学（那是 multiview 的）、不复制关联逻辑（那是
+explorer 的）。单实例失败只进 ``unresolved`` 清单，不连坐；测量出现身份/静止
+失败（``status=inconsistent``）时重观测消费 #1331 轨迹事件（经
+``service.apply_transitions`` 使旧记录失效），新实例重新建档；按需补测
+``ensure_instance`` 供抓取前对缺档/失效实例补测（B4 #1362 步骤接入）。
+
+motion flow 生命周期绑定单局任务，经 ``build``/``ensure_instance`` 调用点注入
+（与 explorer 一致，不进构造期依赖）；multiview 的运动端口由
+``multiview_motion_factory`` 构造期注入（组合根以
+``TaskMotionMultiviewAdapter(motion, robot, area="source")`` 接线，本模块不
+持有 robot、不重复适配逻辑）。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from embodied_agent.agent.context import CancellationGuard
+from embodied_agent.agent.height.models import BlockHeightRecord, HeightRecordState
+from embodied_agent.agent.height.service import BlockHeightService
+from embodied_agent.agent.observation.explorer import ObservationExplorer
+from embodied_agent.agent.observation.models import BlockObservation, ExplorationSnapshot
+from embodied_agent.agent.observation.sites import ObservationSiteStore
+from embodied_agent.vision.models import BlockMeasurement, ObservationSite
+from embodied_agent.vision.multiview import MultiViewHeightMeasurement
+from embodied_agent.vision.service import VisionService
+from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
+from robot_protocol.colors import to_zh
+
+# 开局建档阶段的探索 stage 标记（survey/observe_at_current 共用，证据图展示口径）
+_HEIGHT_CATALOG_STAGE = "height_catalog"
+
+
+@dataclass(frozen=True)
+class HeightBuildReport:
+    """一次开局建档的汇总报告（值对象；服务会话快照才是逐实例状态唯一事实源）。
+
+    attempted：本次进入测量队列的实例；valid：建档为 VALID 视觉记录的实例；
+    unresolved：测量失败待补测的实例（含重观测次数耗尽）；移动被失效的实例
+    只进 attempted（其记录在 service 中为 INVALIDATED）；evidence 为全部有效
+    建档追加的证据 ID。
+    """
+
+    session_id: str
+    attempted_instance_ids: tuple[str, ...]
+    valid_instance_ids: tuple[str, ...]
+    unresolved_instance_ids: tuple[str, ...]
+    evidence_ids: tuple[str, ...]
+
+
+class BlockHeightCatalogBuilder:
+    """开局扫描与按需补测 I/O 编排者（构造窄依赖全部注入，不做全局单例）。
+
+    职责边界（验收硬约束）：只编排 I/O——不做三角化数学（multiview）、不持有
+    跨会话状态（service）、不复制关联逻辑（explorer）。会话状态唯一拥有者是
+    ``BlockHeightService``，本模块经其公开接口读写。
+    """
+
+    def __init__(
+        self,
+        *,
+        explorer: ObservationExplorer,
+        multiview: MultiViewHeightMeasurement,
+        heights: BlockHeightService,
+        vision: VisionService,
+        sites: ObservationSiteStore,
+        cancel: CancellationGuard,
+        log: Callable[[str, str, str], None],
+        multiview_motion_factory: Callable[[object], object],
+        max_reobserve_attempts: int = 3,
+    ) -> None:
+        self._explorer = explorer
+        self._multiview = multiview
+        self._heights = heights
+        self._vision = vision
+        self._sites = sites
+        self._cancel = cancel
+        self._log = log
+        # 任务 motion flow → 多目运动端口适配（组合根用 TaskMotionMultiviewAdapter 接线）
+        self._multiview_motion_factory = multiview_motion_factory
+        self._max_reobserve_attempts = max_reobserve_attempts
+
+    # ─── 开局建档 ───
+
+    async def build(self, *, session_id: str, motion) -> HeightBuildReport:
+        """开局扫描全部 block_area 观察点并逐实例建档（任务二解析后、装配前调用）。
+
+        顺序固定：survey 扫描 → 消费快照轨迹事件（移动/重现/歧义使旧记录失效，
+        重扫场景）→ 对每个可见实例测量建档；单实例失败只进 unresolved 清单，
+        不连坐整局。
+        """
+        self._cancel.checkpoint()
+        self._log("agent", "height_catalog_start", f"session={session_id}")
+        snapshot = await self._explorer.survey(
+            session_id=session_id,
+            required_role="block_area",
+            stage=_HEIGHT_CATALOG_STAGE,
+            motion=motion,
+        )
+        if snapshot.transitions:
+            self._heights.apply_transitions(session_id=session_id, transitions=snapshot.transitions)
+        blocks = snapshot.active_blocks()
+        self._log("agent", "height_catalog_surveyed", f"visible={len(blocks)}")
+
+        attempted: list[str] = []
+        valid: list[str] = []
+        unresolved: list[str] = []
+        evidence: list[str] = []
+        for block in blocks:
+            self._cancel.checkpoint()
+            attempted.append(block.instance_id)
+            record = await self._measure_with_recovery(block, session_id=session_id, motion=motion)
+            if record is None:
+                unresolved.append(block.instance_id)
+                self._log("agent", "height_instance_unresolved", f"{block.color} {block.instance_id}")
+                continue
+            if record.state is not HeightRecordState.VALID:
+                unresolved.append(record.instance_id)
+                self._log("agent", "height_instance_unresolved", f"{record.color} {record.instance_id}")
+                continue
+            valid.append(record.instance_id)
+            evidence.extend(record.evidence_ids)
+            self._log("agent", "height_instance_measured", f"{record.color} {record.instance_id}")
+        return HeightBuildReport(
+            session_id=session_id,
+            attempted_instance_ids=tuple(attempted),
+            valid_instance_ids=tuple(valid),
+            unresolved_instance_ids=tuple(unresolved),
+            evidence_ids=tuple(evidence),
+        )
+
+    # ─── 按需补测 ───
+
+    async def ensure_instance(self, *, session_id: str, instance_id: str, motion) -> BlockHeightRecord:
+        """抓取前按需补测：已有当前有效视觉档案不重复多目，否则定位并重新建档。
+
+        目标实例必须仍存在于观察链会话（canonical instance）。实例缺失时先单帧
+        重观测并消费轨迹事件，再测量；观察链中找不到目标实例抛 ValueError
+        （调用方应先用 #1331 单帧定位到当前唯一实例再补测）。
+        """
+        self._cancel.checkpoint()
+        record = self._valid_record_for(session_id, instance_id)
+        if record is not None:
+            self._log("agent", "height_ensure_skipped", f"{instance_id} 已有有效档案")
+            return record
+        snapshot = self._explorer.snapshot(session_id)
+        instance = snapshot.block_for(instance_id) if snapshot is not None else None
+        if instance is None:
+            obs = await self._explorer.observe_at_current(
+                site=self._main_site(),
+                stage=_HEIGHT_CATALOG_STAGE,
+                session_id=session_id,
+                roles=("block_area",),
+            )
+            if obs.transitions:
+                self._heights.apply_transitions(session_id=session_id, transitions=obs.transitions)
+            instance = obs.block_for(instance_id)
+        if instance is None:
+            raise ValueError(f"观察链中找不到实例 {instance_id} 的当前观测，无法补测（请先经观察链定位当前实例）")
+        rebuilt = await self._measure_with_recovery(instance, session_id=session_id, motion=motion)
+        if rebuilt is None:
+            raise RuntimeError(f"实例 {instance_id} 补测失败（重观测次数耗尽），请稍后重试")
+        return rebuilt
+
+    # ─── 内部编排 ───
+
+    async def _measure_with_recovery(
+        self,
+        instance: BlockObservation,
+        *,
+        session_id: str,
+        motion,
+    ) -> BlockHeightRecord | None:
+        """对单个实例建档：身份/静止失败（inconsistent）时重观测换新实例重测。
+
+        有效结果立即 ``record_multiview``（VALID）；多目失败次数达上限返回
+        UNRESOLVED 记录；重观测次数耗尽或无法唯一匹配新实例返回 None（进
+        unresolved 清单，由抓取前补测兜底）。
+        """
+        current = instance
+        reobserves = 0
+        while True:
+            self._cancel.checkpoint()
+            measurement = await self._measure_once(current, session_id=session_id, motion=motion)
+            if measurement.quality.status == "valid":
+                return self._heights.record_multiview(session_id=session_id, measurement=measurement)
+            if measurement.quality.status != "inconsistent":
+                # 多目失败次数达上限（unresolved 等）：登记 UNRESOLVED 记录，本实例结束不连坐
+                return self._heights.record_multiview(session_id=session_id, measurement=measurement)
+            # 身份/静止失败：重观测消费轨迹事件（旧记录失效），换新实例重新建档
+            if reobserves >= self._max_reobserve_attempts:
+                self._log("agent", "height_instance_reobserve_exhausted", f"{instance.instance_id} 重观测次数耗尽")
+                return None
+            reobserves += 1
+            obs = await self._explorer.observe_at_current(
+                site=self._main_site(),
+                stage=_HEIGHT_CATALOG_STAGE,
+                session_id=session_id,
+                roles=("block_area",),
+            )
+            if obs.transitions:
+                self._heights.apply_transitions(session_id=session_id, transitions=obs.transitions)
+            current = self._replacement_instance(obs, current)
+            if current is None:
+                self._log("agent", "height_instance_identity_lost", f"{instance.instance_id} 重观测后无法唯一匹配")
+                return None
+
+    async def _measure_once(self, instance: BlockObservation, *, session_id: str, motion) -> BlockMeasurement:
+        """对单个 canonical 实例执行一次多目测量（带图片展示阶段标记）。"""
+        stations = self._block_area_stations()
+        with image_stage_scope(self._vision, TaskImageStage("block_locate", color=to_zh(instance.color))):
+            return await self._multiview.measure_instance(
+                instance=instance,
+                waypoint=stations[0],
+                stations=stations,
+                motion=self._multiview_motion_factory(motion),
+                exclude_near=(),
+            )
+
+    def _replacement_instance(
+        self,
+        snapshot: ExplorationSnapshot,
+        previous: BlockObservation,
+    ) -> BlockObservation | None:
+        """重观测后取同色唯一当前实例作为新身份（旧实例已结束时的替换）。
+
+        同色恰一个候选才续测（开局每色一块，移动后旧轨迹结束、新实例同色
+        唯一）；无候选或多候选歧义返回 None（进 unresolved，不猜身份）。
+        """
+        same_color = snapshot.active_blocks(color=previous.color)
+        if len(same_color) != 1:
+            return None
+        return same_color[0]
+
+    def _valid_record_for(self, session_id: str, instance_id: str) -> BlockHeightRecord | None:
+        """服务会话内该实例的当前 VALID 视觉记录（MULTIVIEW 唯一接受口径）。"""
+        snap = self._heights.snapshot(session_id)
+        for record in snap.records:
+            if record.instance_id == instance_id and record.state is HeightRecordState.VALID:
+                return record
+        return None
+
+    def _block_area_sites(self) -> tuple[ObservationSite, ...]:
+        """block_area 可用观察点（enabled 过滤 + priority 升序，站点唯一入口）。"""
+        sites = self._sites.sites_for("block_area")
+        if not sites:
+            raise RuntimeError("block_area 区无可用观察点（生产配置三主位恒存在，显式错误不兜底）")
+        return sites
+
+    def _main_site(self) -> ObservationSite:
+        """block_area 主观察点（重观测/补测定位用）。"""
+        return self._block_area_sites()[0]
+
+    def _block_area_stations(self) -> list[str]:
+        """block_area 候选观察位序列（主位 + 其余去重，多目换位用；Builder 唯一持有）。"""
+        sites = self._block_area_sites()
+        names = [sites[0].waypoint]
+        names.extend(site.waypoint for site in sites[1:] if site.waypoint not in names)
+        return names
+
+
+__all__ = ["BlockHeightCatalogBuilder", "HeightBuildReport"]
