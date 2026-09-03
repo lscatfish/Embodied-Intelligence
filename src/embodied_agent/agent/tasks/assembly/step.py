@@ -33,7 +33,10 @@ from typing import TYPE_CHECKING, Literal
 from embodied_agent.agent.observation.assessment import (
     SLOT_MATCH_TOLERANCE_M,
     candidates_by_color,
-    classify_scene_candidates,
+)
+from embodied_agent.agent.observation.assessment import (
+    # TODO(#1357): A4 迁移本文件到 explorer.observe_at_current 后删除旧签名兼容入口
+    classify_scene_candidates_legacy as classify_scene_candidates,
 )
 from embodied_agent.agent.observation.sites import AREA_CANDIDATE_ROLES, ObservationSiteStore
 from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
