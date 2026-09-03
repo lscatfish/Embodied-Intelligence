@@ -6,10 +6,10 @@
 
 - `static_scene_desc_from_snapshot(snapshot)`：不随帧改变的部分——网格基元
   （单位立方体/单位面片/单位棱柱）+ 材质目录（snapshot 激活表面材质 + 六色/
-  方块侧面/卡纸/工具头固定色）；
+  方块侧面/卡纸/工具头固定色 + 托盘打印纹墨色）；
 - `frame_desc_from_snapshot(snapshot)`：逐帧部分——实例摆位（台面/托盘/槽色
-  块/方块本体+彩色贴面/任务卡/工具头）、相机（CameraFrame eye/u/v/w 直映射）、
-  光照语义映射（见下）。
+  块/槽位同心方环打印纹细条/方块本体+彩色贴面/任务卡/工具头）、相机
+  （CameraFrame eye/u/v/w 直映射）、光照语义映射（见下）。
 
 摆位数学与 WebGL 出图页（web/static/scene/）逐项对齐：同一 pose3d（基系 3D
 位姿）、同一局部系补偿（槽色块 R(−yaw)、贴纸局部 +Z 抬 0.1mm、吸盘轴对齐
@@ -85,6 +85,19 @@ _BLOCK_FACE_SRGB: dict[str, int] = {
 _BLOCK_SIDE_SRGB = 0xF0F0F0
 _FLANGE_SRGB = 0xCCCCCC
 _SUCTION_SRGB = 0x333333
+
+# 托盘槽位同心方环打印纹版式（#1347）：唯一源在 web/static/scene/textures/
+# tray_print.js，本组为镜像（test_params.py 锁两组常量一致，防跨语言漂移）——
+# 任务书「每条线间隔为 1mm」；真机打印件实测 20 条、首线中心距色块外缘 0.5mm、
+# 线宽 ~0.4mm（参照图 tests/embodied_agent/data/pack4_task2/photos/
+# 00_20260801113939064.jpg，标尺 9.57px/mm）
+_RING_COUNT = 20
+_RING_FIRST_OFFSET_M = 0.0005
+_RING_SPACING_M = 0.001
+_RING_LINE_WIDTH_M = 0.0004
+# 墨色等效实心灰：JS 透明油墨 rgba(20,20,20,0.7) 叠在纸面（~0.85 sRGB 白）上的
+# 混合结果 ≈ 0.31 sRGB（native 实例无半透明，取等效实心色）
+_TRAY_PRINT_INK_SRGB = 0x4F4F4F
 
 # 腕部光 emission 标定系数：P0（#914）wrist emission 0.018 量级 ÷ 默认强度 0.8
 _WRIST_EMISSION_SCALE = 0.0225
@@ -327,6 +340,8 @@ def static_scene_desc_from_snapshot(snapshot: RenderSnapshot) -> StaticSceneDesc
         _surface_material(snapshot, "tray_board"),
         *(MaterialDesc(f"block/{color}", _linear_rgb(value)) for color, value in _BLOCK_FACE_SRGB.items()),
         MaterialDesc("block_side", _linear_rgb(_BLOCK_SIDE_SRGB)),
+        # 托盘打印纹墨色（#1347 同心方环细条实例用；Lambertian 退化组同其他固定色）
+        MaterialDesc("tray_print_ink", _linear_rgb(_TRAY_PRINT_INK_SRGB)),
         # 任务卡材质：白 diffuse 与 sRGB 纹理相乘 = 原样卡面；texture_id 与
         # texture_descs_from_snapshot 的纹理 id 同源（card/<slot>）
         *(
@@ -374,6 +389,35 @@ def texture_descs_from_snapshot(snapshot: RenderSnapshot) -> tuple[TextureDesc, 
 
 
 # ---------- 逐帧描述（实例摆位 + 相机 + 光照语义映射） ----------
+
+
+def _tray_print_instances(
+    tray_transform: tuple[float, ...], local_x: float, local_y: float, plate_top_z: float, slot_patch_half: float
+) -> list[InstanceDesc]:
+    """单个槽位的同心方环打印纹实例（#1347）：JS tray_print.js 版式的几何镜像。
+
+    native 无半透明实例/印花纹理通道，环带用细面片几何直接拼：每环 = 方环带拆
+    4 条细面片（上下横条含角部、左右竖条让开角部，并集恰为 [h−w/2, h+w/2] 的
+    方环带——与 canvas strokeRect 斜接角同覆盖域）；环中心半宽 h = 槽半宽 +
+    首线偏移 + k×线间隔。条中心 z = 板顶 + 0.8mm，与 JS decal 平面同高（槽色块
+    +0.5mm 之上，几何上与色块不交叠）。
+    """
+    z = plate_top_z + 0.0008
+    w = _RING_LINE_WIDTH_M
+    instances: list[InstanceDesc] = []
+    for k in range(_RING_COUNT):
+        h = slot_patch_half + _RING_FIRST_OFFSET_M + k * _RING_SPACING_M
+        for (ox, oy), (sx, sy) in (
+            ((0.0, h), (2.0 * h + w, w)),  # 上横条（含两角）
+            ((0.0, -h), (2.0 * h + w, w)),  # 下横条（含两角）
+            ((-h, 0.0), (w, 2.0 * h - w)),  # 左竖条（让开角部，不与横条叠面）
+            ((h, 0.0), (w, 2.0 * h - w)),  # 右竖条
+        ):
+            transform = _compose(
+                tray_transform, _compose(_translate(local_x + ox, local_y + oy, z), _scale(sx, sy, 1.0))
+            )
+            instances.append(InstanceDesc("quad", "tray_print_ink", transform))
+    return instances
 
 
 def _camera_desc(snapshot: RenderSnapshot) -> CameraDesc:
@@ -490,7 +534,8 @@ def frame_desc_from_snapshot(snapshot: RenderSnapshot) -> FrameDesc:
         ),
     ]
 
-    # 托盘板 + 槽色块：pose3d 基系位姿；槽色块局部坐标 = R(−tray.yaw)·(槽位 − 托盘心)
+    # 托盘板 + 槽色块 + 槽位同心方环打印纹（#1347）：pose3d 基系位姿；槽色块与环条
+    # 局部坐标 = R(−tray.yaw)·(槽位 − 托盘心)（JS trayLocalPoint 同变换）
     tray = world.tray
     tray_transform = _pose_transform(tray.pose3d)
     instances.append(
@@ -506,13 +551,17 @@ def frame_desc_from_snapshot(snapshot: RenderSnapshot) -> FrameDesc:
     cos_yaw, sin_yaw = math.cos(tray.yaw), math.sin(tray.yaw)
     for color, slot_x, slot_y in tray.slots:
         dx, dy = slot_x - tray.x, slot_y - tray.y
-        local = _translate(
-            cos_yaw * dx + sin_yaw * dy, -sin_yaw * dx + cos_yaw * dy, geometry.plate_thickness / 2.0 + 0.0005
-        )
+        local_x, local_y = cos_yaw * dx + sin_yaw * dy, -sin_yaw * dx + cos_yaw * dy
+        local = _translate(local_x, local_y, geometry.plate_thickness / 2.0 + 0.0005)
         patch = _compose(
             tray_transform, _compose(local, _scale(2.0 * geometry.slot_patch_half, 2.0 * geometry.slot_patch_half, 1.0))
         )
         instances.append(InstanceDesc("quad", f"block/{color}", patch))
+        instances.extend(
+            _tray_print_instances(
+                tray_transform, local_x, local_y, geometry.plate_thickness / 2.0, geometry.slot_patch_half
+            )
+        )
 
     # 任务卡：基系坐标 + 基系 yaw（卡面高度 z）；每槽引用自己的 card/<slot>
     # 纹理材质（#955——槽位绑定显式在材质 id，不经 instance index 隐式猜）

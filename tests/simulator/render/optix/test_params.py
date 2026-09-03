@@ -25,6 +25,10 @@ from render_testkit import make_render_state  # noqa: E402
 from simulator.render.camera import VirtualCamera  # noqa: E402
 from simulator.render.optix.params import (  # noqa: E402
     _BLOCK_FACE_SRGB,
+    _RING_COUNT,
+    _RING_FIRST_OFFSET_M,
+    _RING_LINE_WIDTH_M,
+    _RING_SPACING_M,
     frame_desc_from_snapshot,
     static_scene_desc_from_snapshot,
     texture_descs_from_snapshot,
@@ -33,6 +37,17 @@ from simulator.world.layout import default_world  # noqa: E402
 
 # entities.js 路径（六色单一源；跨语言一致性锁定用）
 _ENTITIES_JS = Path(__file__).resolve().parents[4] / "src" / "simulator" / "web" / "static" / "scene" / "entities.js"
+# tray_print.js 路径（托盘框线版式单一源；#1347 跨语言一致性锁定用）
+_TRAY_PRINT_JS = (
+    Path(__file__).resolve().parents[4]
+    / "src"
+    / "simulator"
+    / "web"
+    / "static"
+    / "scene"
+    / "textures"
+    / "tray_print.js"
+)
 
 
 @pytest.fixture(scope="module")
@@ -58,6 +73,7 @@ class TestStaticScene:
             "block/blue",
             "block/purple",
             "block_side",
+            "tray_print_ink",
             "card/1",
             "card/2",
             "flange",
@@ -213,11 +229,65 @@ class TestFrameInstances:
     def test_instance_inventory(self, snapshot):
         frame = frame_desc_from_snapshot(snapshot)
         meshes = [instance.mesh for instance in frame.instances]
-        # 台面 1 + 托盘板 1 + 槽色块 6 + 方块（本体+贴纸）12 + 任务卡 2 + 工具头 3
-        assert len(frame.instances) == 25
-        assert meshes.count("quad") == 1 + 6 + 6 + 2  # 台面 + 槽色块 + 贴纸 + 卡
+        # 台面 1 + 托盘板 1 + 槽色块 6 + 打印纹环条 6槽×20环×4条 + 方块（本体+贴纸）
+        # 12 + 任务卡 2 + 工具头 3
+        assert len(frame.instances) == 25 + 6 * _RING_COUNT * 4
+        assert meshes.count("quad") == 1 + 6 + 6 * _RING_COUNT * 4 + 6 + 2  # 台面 + 槽色块 + 环条 + 贴纸 + 卡
         assert meshes.count("cube") == 7  # 托盘板 + 方块本体（相机盒不进 OptiX 场景）
         assert meshes.count("prism") == 3  # 法兰盘 + 吸盘柱 + 吸嘴
+
+    def test_ring_layout_constants_match_tray_print_js(self):
+        """框线版式常量与 JS tray_print.js 单一源一致（#1347，防跨语言漂移）。"""
+        text = _TRAY_PRINT_JS.read_text(encoding="utf-8")
+        js = {name: float(value) for name, value in re.findall(r"export const (RING_\w+) = ([0-9.]+);", text)}
+        assert js["RING_COUNT"] == _RING_COUNT
+        assert js["RING_FIRST_OFFSET"] == pytest.approx(_RING_FIRST_OFFSET_M)
+        assert js["RING_SPACING"] == pytest.approx(_RING_SPACING_M)
+        assert js["RING_LINE_WIDTH"] == pytest.approx(_RING_LINE_WIDTH_M)
+
+    def test_tray_print_ring_strips_geometry(self, snapshot):
+        """打印纹环条（#1347）：每槽 20 环 × 4 条；环带半宽自色块外缘 0.5mm 起 1mm
+        等距（任务书规格）；条中心 z = 板顶 + 0.8mm（JS decal 同高）。"""
+        world = snapshot.world
+        geometry = world.geometry
+        frame = frame_desc_from_snapshot(snapshot)
+        strips = [i for i in frame.instances if i.material == "tray_print_ink"]
+        assert len(strips) == len(world.tray.slots) * _RING_COUNT * 4
+        # default_world 托盘 yaw=0（旋转单位阵），条尺寸/槽心偏移可从对角与平移直读；
+        # 条世界坐标 = 托盘 pose3d 平移 + 托盘局部偏移（局部 = 槽位 − 托盘心）
+        tray = world.tray
+        assert tray.yaw == pytest.approx(0.0)
+        plate_top_z = geometry.plate_thickness / 2.0
+        for slot_index, (_, slot_x, slot_y) in enumerate(world.tray.slots):
+            base_x = tray.pose3d[0] + (slot_x - tray.x)
+            base_y = tray.pose3d[1] + (slot_y - tray.y)
+            own = strips[slot_index * _RING_COUNT * 4 : (slot_index + 1) * _RING_COUNT * 4]
+            for k in range(_RING_COUNT):
+                h = geometry.slot_patch_half + _RING_FIRST_OFFSET_M + k * _RING_SPACING_M
+                w = _RING_LINE_WIDTH_M
+                ring = own[k * 4 : (k + 1) * 4]
+                # 上/下横条：宽 2h+w、厚 w、中心 y = ±h（托盘局部系）
+                for strip, oy in ((ring[0], h), (ring[1], -h)):
+                    assert strip.transform[0] == pytest.approx(2.0 * h + w)
+                    assert strip.transform[5] == pytest.approx(w)
+                    assert strip.transform[3] == pytest.approx(base_x)
+                    assert strip.transform[7] == pytest.approx(base_y + oy)
+                # 左/右竖条：厚 w、长 2h−w、中心 x = ∓h
+                for strip, ox in ((ring[2], -h), (ring[3], h)):
+                    assert strip.transform[0] == pytest.approx(w)
+                    assert strip.transform[5] == pytest.approx(2.0 * h - w)
+                    assert strip.transform[3] == pytest.approx(base_x + ox)
+                    assert strip.transform[7] == pytest.approx(base_y)
+                for strip in ring:
+                    assert strip.mesh == "quad"
+                    # 条中心 z = 托盘面中心 z + 板顶 + 0.8mm
+                    assert strip.transform[11] == pytest.approx(tray.pose3d[2] + plate_top_z + 0.0008)
+        # 规格锚：首环内缘贴色块外缘（0.5mm − 0.2mm 半线宽 = 0.3mm 间隙），
+        # 最外环外缘距色块外缘 19.7mm（≈ 真机 19.5mm 线中心 + 半线宽）
+        inner_edge = _RING_FIRST_OFFSET_M - _RING_LINE_WIDTH_M / 2
+        outer_edge = _RING_FIRST_OFFSET_M + (_RING_COUNT - 1) * _RING_SPACING_M + _RING_LINE_WIDTH_M / 2
+        assert inner_edge == pytest.approx(0.0003)
+        assert outer_edge == pytest.approx(0.0197)
 
     def test_table_transform_places_workbench(self, snapshot):
         frame = frame_desc_from_snapshot(snapshot)

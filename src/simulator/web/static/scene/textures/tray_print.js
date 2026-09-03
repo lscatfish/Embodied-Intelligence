@@ -3,23 +3,28 @@
 //
 // 真机托盘 = A4 打印纸（反伽马参照图 00_20260801114003343 / …114303647）：每个槽位
 // 中心印彩色方块（仿真里由 slotMeshes 槽色块承担，不在本模块），外围一圈同心细方环
-// （套准/对焦十字纹样的方形版，黑色油墨 ~8 层嵌套）。本模块生成「透明底 + 黑环」
-// 的 decal 贴图平面，贴在托盘板顶面上方 0.3mm——
+// （套准/对焦十字纹样的方形版，黑色油墨 20 层嵌套）。本模块生成「透明底 + 黑环」
+// 的 decal 贴图平面，贴在托盘板顶面上方 0.8mm——
 //
 // - 透明底让材质档案切换（#752 PR-3，tray_board 档换纸）后纸面基底仍是档案材质，
 //   打印纹独立于材质存续（印刷内容 ≠ 纸面参数）；
 // - 版式数学（槽位局部坐标提取经 scene/coords.js 唯一实现 + 环矩形清单）是纯函数
 //   trayRingLayout，node 单测覆盖；canvas 栅格化只做描边，零业务逻辑。
 //
-// 环组版式（对照真机照片目测定参）：8 层嵌套方环，自槽色块外缘 1.4× 起到 2.6× 槽
-// 半宽止，线宽 ~0.4mm，等间距；油墨近黑微透明（alpha 0.85，打印墨迹不遮死纸纹）。
+// 环组版式（#1347，任务书「每条线间隔为 1mm」+ 真机打印件实测定参，参照图
+// tests/embodied_agent/data/pack4_task2/photos/00_20260801113939064.jpg，标尺
+// 9.57px/mm）：20 条细线、线中心距色块外缘 0.5mm 起每 1mm 一条（最外线距外缘
+// 19.5mm）、线宽 ~0.4mm、环与色块同为严格正方形；油墨近黑微透明（alpha 0.7，
+// 打印墨迹不遮死纸纹）。OptiX 出图路径的几何镜像在 render/optix/params.py
+// （常量镜像由 test_params.py 锁同步——改本文件参数必须同步改它）。
 
 import { trayLocalPoint } from "../coords.js";
 
-// 版式参数（唯一调参点；相对槽色块半宽 slot_patch_half 的倍数）
-export const RING_COUNT = 10; // 嵌套层数（真机托盘打印件目数 ~10 层）
-export const RING_INNER_RATIO = 1.4; // 最内环半宽 = 槽半宽 × 1.4（让开槽色块）
-export const RING_OUTER_RATIO = 2.6; // 最外环半宽
+// 版式参数（唯一调参点；绝对量纲，米——任务书 1mm 间隔是物理规格，不随槽尺寸缩放）
+export const RING_COUNT = 20; // 嵌套层数（真机打印件实测 20 条）
+export const RING_FIRST_OFFSET = 0.0005; // 首线中心距槽色块外缘（0.5mm）
+export const RING_SPACING = 0.001; // 线间隔 1mm（任务书规格）
+export const RING_LINE_WIDTH = 0.0004; // 油墨线宽（真机实测半峰宽 0.31~0.52mm）
 export const RING_LINE_ALPHA = 0.7; // 油墨不透明度（打印墨迹是灰黑不是死黑）
 
 /**
@@ -34,11 +39,10 @@ export function trayRingLayout(view, geometry) {
   const { tray } = view;
   // 槽位工作台局部系坐标 → 托盘局部系（coords.js 唯一实现，applyView 槽色块同调）
   const slots = tray.slots.map((slot) => trayLocalPoint(tray, slot.x, slot.y));
-  const inner = geometry.slot_patch_half * RING_INNER_RATIO;
-  const outer = geometry.slot_patch_half * RING_OUTER_RATIO;
+  // 环中心半宽清单：槽色块外缘（slot_patch_half）+ 首线偏移 + i×线间隔
   const rings = Array.from(
     { length: RING_COUNT },
-    (_, i) => inner + ((outer - inner) * i) / (RING_COUNT - 1)
+    (_, i) => geometry.slot_patch_half + RING_FIRST_OFFSET + i * RING_SPACING
   );
   return { slots, rings, plateHalfX: geometry.plate_half_x, plateHalfY: geometry.plate_half_y };
 }
@@ -70,7 +74,7 @@ export function buildTrayPrintDecal(THREE, view, geometry, trayGroup) {
   // 局部 y 轴须翻转映射（canvas 行向下 = 局部 y 向下，否则版式上下颠倒）
   const pxPerM = sizeX / (layout.plateHalfX * 2);
   const toCanvas = (x, y) => [(x + layout.plateHalfX) * pxPerM, (layout.plateHalfY - y) * pxPerM];
-  const lineWidthPx = Math.max(2, Math.round(0.0004 * pxPerM)); // 0.4mm 油墨线宽
+  const lineWidthPx = Math.max(2, Math.round(RING_LINE_WIDTH * pxPerM)); // 0.4mm 油墨线宽
 
   ctx.strokeStyle = `rgba(20, 20, 20, ${RING_LINE_ALPHA})`;
   ctx.lineWidth = lineWidthPx;
