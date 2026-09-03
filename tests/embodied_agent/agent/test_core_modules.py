@@ -212,7 +212,9 @@ class TestAIParsing:
         assert AIClient.parse_intent("无法判断") == "unknown"
 
     def test_parse_assembly_valid(self):
-        r = AIClient.parse_assembly_json('{"tasks":[{"seq":1,"block_color":"红","target_color":"黄"}]}')
+        r = AIClient.parse_assembly_json(
+            '{"tasks":[{"seq":1,"block_color":"红","target_kind":"tray","target_color":"黄"}]}'
+        )
         assert r.success
         assert r.total == 1
         assert r.tasks[0].block_color == "红"
@@ -222,16 +224,20 @@ class TestAIParsing:
         assert not r.success
 
     def test_parse_assembly_same_color_allowed(self):
-        r = AIClient.parse_assembly_json('{"tasks":[{"seq":1,"block_color":"红","target_color":"红"}]}')
+        r = AIClient.parse_assembly_json(
+            '{"tasks":[{"seq":1,"block_color":"红","target_kind":"tray","target_color":"红"}]}'
+        )
         assert r.success
         assert r.total == 1
-        assert r.tasks[0] == AssemblyTask(seq=1, block_color="红", target_color="红")
+        assert r.tasks[0] == AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="红", raw_seq=1)
 
     def test_parse_assembly_english_same_color_allowed(self):
-        r = AIClient.parse_assembly_json('{"tasks":[{"seq":1,"block_color":"RED","target_color":"red"}]}')
+        r = AIClient.parse_assembly_json(
+            '{"tasks":[{"seq":1,"block_color":"RED","target_kind":"tray","target_color":"red"}]}'
+        )
         assert r.success
         assert r.total == 1
-        assert r.tasks[0] == AssemblyTask(seq=1, block_color="RED", target_color="red")
+        assert r.tasks[0] == AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="红", raw_seq=1)
 
     def test_parse_assembly_error_field(self):
         r = AIClient.parse_assembly_json('{"tasks":[],"error":"无法识别"}')

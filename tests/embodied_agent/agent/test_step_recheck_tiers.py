@@ -69,7 +69,7 @@ def _env(explorer: FakeExplorer):
 def _execute(ctx, explorer: FakeExplorer, *, block="红", target="黄"):
     executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, explorer=explorer)
     return executor.execute(
-        AssemblyTask(seq=1, block_color=block, target_color=target),
+        AssemblyTask(seq=1, block_color=block, target_kind="tray", target_color=target),  # 临时适配，#1366 迁移
         motion=make_motion(ctx),
         session_id=_SESSION,
     )

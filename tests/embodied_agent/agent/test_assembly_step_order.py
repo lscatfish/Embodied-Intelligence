@@ -102,7 +102,7 @@ class TestStepOrder:
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, explorer=ctx.explorer)
 
         result = await executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"),
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),  # 临时适配，#1366 迁移
             motion=make_motion(ctx),
             session_id=_SESSION,
         )
@@ -129,7 +129,9 @@ class TestStepOrder:
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, explorer=ctx.explorer)
 
         result = await executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx), session_id=_SESSION
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            motion=make_motion(ctx),
+            session_id=_SESSION,
         )
 
         assert result.failure is None
@@ -145,13 +147,17 @@ class TestStepOrder:
         motion = make_motion(ctx)
 
         first = await executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=motion, session_id=_SESSION
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            motion=motion,
+            session_id=_SESSION,
         )
         assert first.failure is None
         ctx.robot.calls.clear()
 
         second = await executor.execute(
-            AssemblyTask(seq=2, block_color="绿", target_color="紫"), motion=motion, session_id=_SESSION
+            AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="紫"),
+            motion=motion,
+            session_id=_SESSION,
         )
 
         assert second.failure is None
@@ -167,7 +173,9 @@ class TestStepOrder:
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, explorer=ctx.explorer)
 
         result = await executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx), session_id=_SESSION
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            motion=make_motion(ctx),
+            session_id=_SESSION,
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
@@ -182,7 +190,9 @@ class TestStepOrder:
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, explorer=ctx.explorer)
 
         result = await executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx), session_id=_SESSION
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            motion=make_motion(ctx),
+            session_id=_SESSION,
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
@@ -197,7 +207,9 @@ class TestStepOrder:
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, explorer=ctx.explorer)
 
         result = await executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx), session_id=_SESSION
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            motion=make_motion(ctx),
+            session_id=_SESSION,
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
@@ -214,7 +226,9 @@ class TestFailureOrder:
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, explorer=ctx.explorer)
 
         result = await executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx), session_id=_SESSION
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            motion=make_motion(ctx),
+            session_id=_SESSION,
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
@@ -236,7 +250,9 @@ class TestFailureOrder:
         )
 
         result = await executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx), session_id=_SESSION
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            motion=make_motion(ctx),
+            session_id=_SESSION,
         )
 
         assert result.failure is AssemblyStepFailure.HEIGHT_UNRESOLVED
@@ -250,7 +266,7 @@ class TestFailureOrder:
         runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=ctx.explorer)
 
         ok = await runner.execute_one(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"),
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
             total=1,
             motion=make_motion(ctx),
             session_id=_SESSION,

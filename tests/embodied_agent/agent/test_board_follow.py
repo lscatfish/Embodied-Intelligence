@@ -144,7 +144,7 @@ def _make_ctx(explorer: FakeExplorer, *, anchor=None):
 def _execute(ctx, explorer):
     executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, explorer=explorer)
     return executor.execute(
-        AssemblyTask(seq=1, block_color="红", target_color="黄"),
+        AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),  # 临时适配，#1366 迁移
         motion=make_motion(ctx),
         session_id=_SESSION,
     )
@@ -389,7 +389,7 @@ class TestAbortSpeech:
         runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer, board_follow=ctx.follower)
 
         ok = await runner.execute_one(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"),
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
             total=1,
             motion=make_motion(ctx),
             session_id=_SESSION,
