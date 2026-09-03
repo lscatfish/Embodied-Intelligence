@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Literal, Mapping
@@ -46,6 +47,11 @@ class HeightRecordState(StrEnum):
 def _readonly_mapping(mapping: Mapping[str, float]) -> Mapping[str, float]:
     """构造时复制为只读映射：frozen dataclass 内不得藏可变 dict。"""
     return MappingProxyType(dict(mapping))
+
+
+def utc_now_iso() -> str:
+    """UTC 当前时间 ISO-8601 字符串（高度包唯一实现处，issue #1359 评审收敛）。"""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 @dataclass(frozen=True)
@@ -147,4 +153,5 @@ __all__ = [
     "ManualHeightProfile",
     "ResolvedBlockHeight",
     "StepHeightSnapshot",
+    "utc_now_iso",
 ]

@@ -24,11 +24,10 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping
 
-from embodied_agent.agent.height.models import ManualHeightProfile
+from embodied_agent.agent.height.models import ManualHeightProfile, utc_now_iso
 from embodied_agent.atomic_io import write_json_verified
 from embodied_agent.runtime_config import RuntimeConfigError, RuntimeConfigItem
 from robot_protocol.colors import ZH_TO_EN
@@ -46,8 +45,18 @@ class ManualHeightRevisionError(ValueError):
     """保存时 revision 与磁盘当前 revision 不一致（并发修改保护，明确报错）。"""
 
 
-def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+def _coerce_positive_mm(value: object, *, color: str) -> float:
+    """「合法毫米值」谓词（唯一实现）：非 bool 数值且有限正数，否则抛 ValueError。
+
+    保存路径直抛 ValueError，读取路径由调用方包装为 RuntimeConfigError——
+    错误类型各归其位，判定规则只维护一处（issue #1359 评审收敛）。
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{color} 高度必须是有限正数（毫米），收到: {value!r}")
+    number = float(value)
+    if not math.isfinite(number) or number <= 0.0:
+        raise ValueError(f"{color} 高度必须是有限正数（毫米），收到: {value!r}")
+    return number
 
 
 def _validated_heights_mm(heights_mm: Mapping[str, float | None]) -> dict[str, float]:
@@ -63,12 +72,7 @@ def _validated_heights_mm(heights_mm: Mapping[str, float | None]) -> dict[str, f
             raise ValueError(f"未知颜色键: {color!r}（只接受九种规范英文色名）")
         if value is None:
             continue  # 未填写
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError(f"{color} 高度必须是有限正数（毫米），收到: {value!r}")
-        number = float(value)
-        if not math.isfinite(number) or number <= 0.0:
-            raise ValueError(f"{color} 高度必须是有限正数（毫米），收到: {value!r}")
-        result[color] = number
+        result[color] = _coerce_positive_mm(value, color=color)
     return result
 
 
@@ -92,7 +96,7 @@ def _create_default(path: Path) -> None:
     payload = {
         "schema_version": MANUAL_HEIGHTS_SCHEMA_VERSION,
         "revision": 1,
-        "updated_at": _utc_now_iso(),
+        "updated_at": utc_now_iso(),
         "heights_mm": {color: None for color in BLOCK_HEIGHT_COLORS},
     }
     write_json_verified(path, payload, error_message=f"人工高度模板落盘校验失败: {path}")
@@ -120,12 +124,10 @@ def _parse_manual_profile(path: Path) -> ManualHeightProfile:
             raise RuntimeConfigError(f"人工高度配置含未知颜色键: {color!r}")
         if value is None:
             continue  # 未填写
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise RuntimeConfigError(f"人工高度 {color} 非法: {value!r}（仅限有限正数或 null）")
-        number = float(value)
-        if not math.isfinite(number) or number <= 0.0:
-            raise RuntimeConfigError(f"人工高度 {color} 非法: {value!r}（仅限有限正数或 null）")
-        heights[color] = number
+        try:
+            heights[color] = _coerce_positive_mm(value, color=color)
+        except ValueError as exc:
+            raise RuntimeConfigError(str(exc)) from exc
     return ManualHeightProfile(revision=revision, heights_mm=heights, updated_at=data["updated_at"])
 
 
@@ -165,10 +167,11 @@ class ManualHeightProfileStore:
         expected_revision: int,
         heights_mm: Mapping[str, float | None],
     ) -> ManualHeightProfile:
-        """校验并保存：revision 与磁盘当前不一致抛 ManualHeightRevisionConflict。
+        """校验并保存：revision 与磁盘当前不一致抛 ManualHeightRevisionError。
 
-        ``heights_mm`` 接受九种规范色名子集（缺失颜色按未填写处理），值必须为
-        null（未填写）或有限正数；落盘为九键全量模板（原子写 + 写后校验）。
+        ``heights_mm`` 接受九种规范色名子集（缺失颜色按未填写处理），值接受
+        null=未填写或有限正数——null 入参是对规格 ``Mapping[str, float]`` 的
+        显式拓宽，缺失键同视为未填写；落盘为九键全量模板（原子写 + 写后校验）。
         """
         current = self.load()
         if current.revision != expected_revision:
@@ -179,7 +182,7 @@ class ManualHeightProfileStore:
         profile = ManualHeightProfile(
             revision=expected_revision + 1,
             heights_mm=validated,
-            updated_at=_utc_now_iso(),
+            updated_at=utc_now_iso(),
         )
         write_json_verified(
             self._path,

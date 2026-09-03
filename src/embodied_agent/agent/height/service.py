@@ -19,7 +19,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Protocol
 
 from embodied_agent.agent.height.models import (
@@ -31,6 +30,7 @@ from embodied_agent.agent.height.models import (
     ManualHeightProfile,
     ResolvedBlockHeight,
     StepHeightSnapshot,
+    utc_now_iso,
 )
 from embodied_agent.agent.height.profile import ManualHeightProfileStore
 from embodied_agent.vision.models import (
@@ -73,10 +73,6 @@ class _SessionState:
     active_step: int | None
 
 
-def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
 def _valid_record_for(records: Sequence[BlockHeightRecord], instance_id: str) -> BlockHeightRecord | None:
     """按 instance_id 找 VALID 记录（MULTIVIEW 唯一接受口径，无静默兜底）。"""
     for record in records:
@@ -113,11 +109,13 @@ class BlockHeightService:
             pending_mode=None,
             active_step=None,
         )
+        self._log.info("高度会话开始 %s（模式=%s，人工档案 revision=%s）", session_id, self._mode, profile.revision)
         return self.snapshot(session_id)
 
     def end_session(self, session_id: str) -> None:
         """结束会话并丢弃全部会话状态（进程模式保留，跨会话沿用）。"""
         self._require_session(session_id)
+        self._log.info("高度会话结束 %s", session_id)
         self._session = None
 
     def snapshot(self, session_id: str) -> HeightSessionSnapshot:
@@ -140,14 +138,22 @@ class BlockHeightService:
         *,
         request_text: str,
     ) -> HeightSourceChange:
-        """请求切换来源模式：空闲立即生效；步骤执行中只写 pending，下一步生效。"""
-        occurred_at = _utc_now_iso()
+        """请求切换来源模式：空闲立即生效；步骤执行中只写 pending，下一步生效。
+
+        空闲时重申当前模式会取消未生效的 pending 切换（用户改口后旧目标不得在
+        下一步意外生效）；请求其他模式则立即切换并清除 pending。
+        """
+        occurred_at = utc_now_iso()
         if self._session is None:
             old = self._mode
             if old == mode:
-                return HeightSourceChange(old, mode, True, None, request_text, "模式未变化", occurred_at)
+                change = HeightSourceChange(old, mode, True, None, request_text, "模式未变化", occurred_at)
+                self._log.info("高度模式请求忽略（无会话，模式未变化）: %s", request_text)
+                return change
             self._mode = mode
-            return HeightSourceChange(old, mode, True, None, request_text, "空闲立即生效", occurred_at)
+            change = HeightSourceChange(old, mode, True, None, request_text, "空闲立即生效", occurred_at)
+            self._log.info("高度模式切换: %s -> %s（%s）", old, mode, change.reason)
+            return change
         session = self._session
         if session.active_step is not None:
             if session.pending_mode == mode:
@@ -155,7 +161,7 @@ class BlockHeightService:
                     session.mode, mode, False, session.active_step + 1, request_text, "已在待生效队列", occurred_at
                 )
             self._session = replace(session, pending_mode=mode)
-            return HeightSourceChange(
+            change = HeightSourceChange(
                 session.mode,
                 mode,
                 False,
@@ -164,12 +170,24 @@ class BlockHeightService:
                 "步骤执行中，切换在下一步前生效",
                 occurred_at,
             )
+            self._log.info(
+                "高度模式切换登记 pending: %s -> %s（步骤 %s 后生效）", session.mode, mode, session.active_step
+            )
+            return change
         old = session.mode
         if old == mode:
+            if session.pending_mode is not None:
+                # 用户改口重申当前模式：取消待生效切换，旧 pending 不得在下一步意外生效
+                self._session = replace(session, pending_mode=None)
+                change = HeightSourceChange(old, mode, True, None, request_text, "已取消待生效切换", occurred_at)
+                self._log.info("高度模式重申当前模式，取消待生效切换: %s（%s）", mode, request_text)
+                return change
             return HeightSourceChange(old, mode, True, None, request_text, "模式未变化", occurred_at)
         self._mode = mode
         self._session = replace(session, mode=mode, pending_mode=None, revision=session.revision + 1)
-        return HeightSourceChange(old, mode, True, None, request_text, "空闲立即生效", occurred_at)
+        change = HeightSourceChange(old, mode, True, None, request_text, "空闲立即生效", occurred_at)
+        self._log.info("高度模式切换: %s -> %s（%s）", old, mode, change.reason)
+        return change
 
     # ─── 步骤边界 ───
 
@@ -246,6 +264,7 @@ class BlockHeightService:
         """
         session = self._require_session(session_id)
         records = dict(session.records)
+        invalidated: list[str] = []
         for transition in transitions:
             if transition.kind not in _INVALIDATING_TRANSITION_KINDS:
                 continue
@@ -257,9 +276,12 @@ class BlockHeightService:
                 state=HeightRecordState.INVALIDATED,
                 invalidated_reason=transition.kind,
             )
+            invalidated.append(transition.instance_id)
         if tuple(records.values()) == tuple(session.records.values()):
             return self.snapshot(session_id)
         self._session = replace(session, records=records, revision=session.revision + 1)
+        if invalidated:
+            self._log.info("高度记录失效: %s", ", ".join(invalidated))
         return self.snapshot(session_id)
 
     # ─── 解析与动作换算 ───
