@@ -4,11 +4,13 @@
 正式任务与实验性颜色识别调试都通过此深模块执行一次“定位托盘 → 定位方块 →
 抓取放置 → 复检并更新世界状态”，调用方只负责会话、播报和失败策略。
 
-槽侧链路（issue #1333 W3b v2）：explorer 单步采图（不移动）→ 同色候选择主
-（先验最近）→ workspace.follow_trigger 三信号判定 → 无触发直用观测、有触发交
-BoardPoseFollower.resolve_from_observation（无容差就近锚点，B2f）单口裁决；旧
-「归中双拍找槽 + 视觉搜索恢复」已退役。归类（classify_scene_candidates）在
-槽侧只服务复检帧的预测槽位比对——三信号触发消费原始槽观测、锚点归 follower
+槽侧链路（issue #1333 W3b v2 + #1357 过渡）：explorer 单步采图（不移动）→
+同色候选择主（先验最近）→ workspace.follow_trigger 三信号判定 → 无触发直用
+观测、有触发交 BoardPoseFollower.resolve_from_classification（已收缩为消费
+「板先拟合」分类的目标槽裁决适配器；tray_locate 帧不跑归类，过渡期把原始槽
+观测原样包装成分类供其消费，TODO(#1358) A4 迁移到 observe_at_current 后删除）
+单口裁决；旧「归中双拍找槽 + 视觉搜索恢复」已退役。归类（classify_scene_candidates）
+在槽侧只服务复检帧的预测槽位比对——三信号触发消费原始槽观测、锚点归 follower
 无容差构建（v2 决议「一致性判定」三信号语义逐字保留，实现消费原始观测），
 tray_locate 帧不跑 classify（产物无消费方）。
 
@@ -38,6 +40,7 @@ from embodied_agent.agent.observation.assessment import (
     # TODO(#1357): A4 迁移本文件到 explorer.observe_at_current 后删除旧签名兼容入口
     classify_scene_candidates_legacy as classify_scene_candidates,
 )
+from embodied_agent.agent.observation.models import SceneClassification
 from embodied_agent.agent.observation.sites import AREA_CANDIDATE_ROLES, ObservationSiteStore
 from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
@@ -262,11 +265,18 @@ class AssemblyStepExecutor:
         follower = self._follower
         if follower is None:
             raise RuntimeError("板跟随触发但未接线 BoardPoseFollower（生产恒接线）")
-        adjudication = await follower.resolve_from_observation(
+        # TODO(#1358): 迁移到 explorer.observe_at_current 后删除本过渡适配——follower 已
+        # 收缩为消费「板先拟合」分类的目标槽裁决适配器（#1357），tray_locate 帧不跑归类
+        # （产物无消费方），这里把原始槽观测原样包装成分类供其消费；A4 迁移后由 explorer
+        # 发布正式分类（含方块标记/传播锚点），本包装即删除
+        adjudication = await follower.resolve_from_classification(
             target_color=target_color,
-            trigger=trigger,
-            frame=frame,
-            candidates=[self._tray_object(slot, frame, target_color) for slot in same_color],
+            classification=SceneClassification(
+                slots=tuple(frame.tray_slots),
+                blocks=(),
+                status="ok",
+                reason="tray_locate 帧过渡适配（#1358 迁移后删除）",
+            ),
         )
         if adjudication.action is BoardFollowAction.ABORT:
             return AssemblyStepResult(
