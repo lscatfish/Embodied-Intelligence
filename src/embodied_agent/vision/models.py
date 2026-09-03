@@ -4,6 +4,10 @@
 多目高度数据契约（issue #1332 / ADR 0029/0030）：BlockObservationFrame 是
 一帧顶面中心观测的不可变证据，HeightQuality 是质量闸指标束，BlockMeasurement
 是逐实例高度测量结果（顶面接触 Z 为主真值，物理块高仅在台面基准可靠时派生）。
+
+观察数据契约（issue #1333）：ColorCandidate/ObservationSite/TaskCardPrecheck/
+TraySlotObservation/BlockObservation 为分类输出值对象，ObservationSnapshot 是
+一次采图的不可变快照（后续检测消费同一原图与拍摄位姿）。
 """
 
 from __future__ import annotations
@@ -180,3 +184,86 @@ class DetectResult:
     not_found: bool = False  # VM 返回零结果（BRANCH;0），与通信错误区分
     image_path: str = ""
     timestamp: str = ""
+
+
+@dataclass(frozen=True)
+class ColorCandidate:
+    """OpenCV 颜色检测统一候选（观察数据契约，issue #1333）；不决定 block/tray_slot 归属。"""
+
+    color: str  # 英文色名大写（RED/ORANGE/...）
+    center_px: tuple[float, float]  # 像素中心
+    corners_px: tuple[tuple[float, float], ...]  # 四角点（顺时针或检测器原生序）
+    area_px: float  # 掩码像素面积
+    angle_deg: float | None  # 检测方向角（度，可缺省）
+    quality: float | None  # 检测质量 [0,1]，派生口径后续批次实现，此处仅字段
+
+
+@dataclass(frozen=True)
+class ObservationSite:
+    """物理观察点先验（观察数据契约，issue #1333）；先验非语义真值。"""
+
+    site_id: str
+    waypoint: str  # 示教点位名
+    priority: int  # 越小越优先
+    enabled: bool
+    candidate_roles: tuple[str, ...]  # 候选角色先验："block_area"/"tray_area"/"task_card_1"/"task_card_2"
+
+
+@dataclass(frozen=True)
+class TaskCardPrecheck:
+    """任务卡大模型预检结构化结果（观察数据契约，issue #1333）。"""
+
+    matches_expected_task: bool
+    visible: bool
+    complete: bool
+    readable: bool
+    parseable: bool
+    issues: tuple[str, ...]
+    reason: str
+
+
+@dataclass(frozen=True)
+class TraySlotObservation:
+    """槽观测（分类输出，观察数据契约，issue #1333）。"""
+
+    slot_id: str  # "T_RED" 式英文缝键
+    color: str  # 英文色名
+    center_xy_m: tuple[float, float]
+    frame_angle_deg: float | None
+    source: Literal["direct_line", "direct_color", "propagated", "block_marker"]
+    visible: bool
+    line_quality: float | None
+    evidence_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class BlockObservation:
+    """方块观测（分类输出，观察数据契约，issue #1333）；顶面规格只是尺寸不是高度。"""
+
+    instance_id: str
+    color: str
+    size_mm: float  # 30/28，来自 robot_protocol.block_specs
+    center_xy_m: tuple[float, float] | None
+    top_contact_z_m: float | None
+    angle_deg: float | None
+    region_roles: tuple[str, ...]
+    evidence_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ObservationSnapshot:
+    """一次采图的不可变快照（观察数据契约，issue #1333）；后续检测消费同一原图与拍摄位姿。"""
+
+    session_id: str
+    snapshot_revision: int
+    site_id: str
+    waypoint: str
+    stage: str
+    image_path: str
+    captured_at: str
+    capture_pose: RobotPose
+    color_candidates: tuple[ColorCandidate, ...]
+    tray_slots: tuple[TraySlotObservation, ...]
+    blocks: tuple[BlockObservation, ...]
+    task_card_precheck: TaskCardPrecheck | None
+    evidence_ids: tuple[str, ...]
