@@ -29,9 +29,11 @@
 轨迹，保证槽上方块候选关联延续固连实例 ID。``_transition_history`` 累计会话内
 事件历史（快照只携带本帧事件元组）。
 
-workspace 提交（issue #1331 §八）：本票在 A3 原子入口（``apply_observation_transitions``，
-#1357）落地前，临时调用现有公开写方法实现等价提交（板移动 → commit_board_follow、
-明确独立移动的已固连方块 → mark_relation_anomalous）；不得新增第二套写路径。
+workspace 提交（issue #1331 §八/#1357）：统一经 ``workspace.apply_observation_transitions``
+以整帧 transition 元组为原子提交单位（先验证全部事件 → board_moved 复用
+commit_board_follow 持久化+基线传播 → 明确独立移动的已固连方块转 ANOMALOUS →
+任一验证或板提交失败不应用其余内存变化）；occluded/reappeared/capture_failed
+不撤销固连。观察链不得绕过原子入口逐项调用现有写方法。
 
 快照 ``relations`` 恒空 tuple：方块-槽位固连关系唯一事实源在 workspace aggregate，
 快照不镜像。六槽色口径直接复用 ``assessment.TRAY_SLOT_COLORS``（其自
@@ -47,7 +49,6 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from embodied_agent.agent.observation.assessment import (
-    MATCHED_SLOT_SOURCES,
     TRAY_SLOT_COLORS,
     assess_block_area,
     assess_task_card,
@@ -68,7 +69,6 @@ from embodied_agent.agent.observation.models import (
     TrackState,
 )
 from embodied_agent.agent.observation.sites import ObservationSiteStore, eligible_waypoints
-from embodied_agent.calibration.board.pose import SlotObservation
 from embodied_agent.robot.service import RobotService
 from embodied_agent.vision.models import (
     ObservationSite,
@@ -416,35 +416,15 @@ class ObservationExplorer:
         )
 
     async def _commit_observations(self, classification) -> None:
-        """workspace 临时提交（issue #1331 §八）。
+        """workspace 帧级原子提交（issue #1331 §八/#1357）。
 
-        A3 原子入口（``apply_observation_transitions``）尚未存在，本票临时调用
-        现有公开写方法实现等价提交：板移动（board_moved）→ commit_board_follow
-        持久化+基线传播；明确独立移动的已固连方块（moved）→ 关系标异常。
-        occluded/reappeared/capture_failed 不撤销固连。不得新增第二套写路径。
-
-        TODO(#1357): 切换到 apply_observation_transitions 原子提交。
+        统一经 ``workspace.apply_observation_transitions`` 以整帧 transition
+        元组为提交单位：先验证全部事件 → board_moved 复用 commit_board_follow
+        （持久化+基线传播）→ 明确独立移动的已固连方块经 mark_relation_anomalous
+        转 ANOMALOUS；occluded/reappeared/capture_failed 不撤销固连。任一验证或
+        板提交失败返回 applied=False，旧基线与关系保持不变（无半更新）。
         """
-        for transition in classification.transitions:
-            if transition.kind == "board_moved" and transition.board_transform is not None:
-                observed = {
-                    slot.slot_id: SlotObservation(
-                        x_m=slot.center_xy_m[0],
-                        y_m=slot.center_xy_m[1],
-                        frame_angle_deg=slot.frame_angle_deg,
-                    )
-                    for slot in classification.slots
-                    if slot.source in MATCHED_SLOT_SOURCES
-                }
-                if observed:
-                    # 持久化失败时 commit_board_follow 返回 False 且内存不动（两边一致停旧世界）
-                    await self._workspace.commit_board_follow(transition.board_transform, observed)
-            elif transition.kind == "moved" and transition.instance_id is not None:
-                relation = self._workspace.relation_for_block(transition.instance_id)
-                if relation is not None and relation.state is RelationState.CONFIRMED:
-                    self._workspace.mark_relation_anomalous(
-                        instance_id=transition.instance_id, reason=f"observe_moved:{transition.reason}"
-                    )
+        await self._workspace.apply_observation_transitions(classification.transitions)
 
     def _ensure_fixed_tracks(self, context) -> None:
         """把 workspace 已确认固连关系实例的种子轨迹补进 ``_tracks``（#1331 W4）。
