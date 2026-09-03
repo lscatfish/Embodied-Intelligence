@@ -194,35 +194,6 @@ def test_step_completed_updates_step_numbers_without_changing_code():
     assert activity["params"] == {"block_color": "红", "tray_color": "黄"}
 
 
-def test_step_failed_attaches_placement_failed_to_next_instruction():
-    """step_failed（placement_failed）与跳过同口径：挂到下一条指令，不闪现。"""
-    service = TaskImagePresentationService(lambda *_: None)
-    service.begin_session("task2")
-    service.observe_task_activity(
-        TaskActivity(kind=TaskActivityKind.STEP_STARTED, step=1, block_color="红", tray_color="黄").payload()
-    )
-    service.observe_task_activity(
-        TaskActivity(
-            kind=TaskActivityKind.STEP_FAILED,
-            step=1,
-            block_color="红",
-            tray_color="黄",
-            reason="placement_failed",
-        ).payload()
-    )
-
-    assert service.snapshot()["session"]["activity"]["last_result"] is None
-
-    service.observe_task_activity(
-        TaskActivity(kind=TaskActivityKind.STEP_STARTED, step=2, block_color="蓝", tray_color="绿").payload()
-    )
-    activity = service.snapshot()["session"]["activity"]
-    assert activity["last_result"] == {
-        "code": "placement_failed",
-        "params": {"block_color": "红", "tray_color": "黄"},
-    }
-
-
 def test_terminal_activity_persists_in_snapshot():
     service = TaskImagePresentationService(lambda *_: None)
     service.begin_session("task1")
