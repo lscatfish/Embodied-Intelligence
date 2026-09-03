@@ -1,0 +1,320 @@
+# SPDX-License-Identifier: Apache-2.0
+"""BlockHeightService 唯一状态拥有者测试（issue #1340 H2）。
+
+覆盖：模式冻结/pending 延迟生效、MANUAL/MULTIVIEW 无静默兜底、moved 失效/
+occluded 不失效、支撑面+块高动作换算、resolve_height 未知实例拒绝、快照不可变。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from embodied_agent.agent.height.models import (
+    HeightRecordState,
+    HeightSourceMode,
+)
+from embodied_agent.agent.height.profile import ManualHeightProfileStore
+
+from .height_testkit import (
+    FakeTransition,
+    make_frame,
+    make_instance,
+    make_measurement,
+    make_service,
+)
+
+
+def _start_manual(tmp_path, heights_mm: dict) -> tuple[ManualHeightProfileStore, object]:
+    """建档案、切 MANUAL、开会话、进入首步（公共前缀）。"""
+    store, service = make_service(tmp_path)
+    store.load()
+    store.save(expected_revision=1, heights_mm=heights_mm)
+    service.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")
+    service.start_session("s1")
+    return store, service
+
+
+# ─── 会话生命周期与模式冻结 ───
+
+
+def test_default_mode_multiview(tmp_path):
+    _, service = make_service(tmp_path)
+    snap = service.start_session("s1")
+    assert snap.mode == HeightSourceMode.MULTIVIEW
+    assert snap.manual_profile_revision == 1
+    assert snap.records == ()
+    assert snap.pending_mode is None
+
+
+def test_start_session_freezes_profile_revision(tmp_path):
+    store, service = make_service(tmp_path)
+    service.start_session("s1")
+    assert service.snapshot("s1").manual_profile_revision == 1
+    # 会话执行中改配置不影响已冻结 revision 与档案
+    store.save(expected_revision=1, heights_mm={"RED": 30.0})
+    assert service.snapshot("s1").manual_profile_revision == 1
+    step = service.begin_step(session_id="s1", step=1)
+    assert step.manual_profile.revision == 1
+    assert step.manual_profile.heights_mm == {}
+
+
+def test_end_session_clears_state(tmp_path):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.end_session("s1")
+    with pytest.raises(RuntimeError, match="不存在"):
+        service.snapshot("s1")
+
+
+def test_start_session_requires_previous_end(tmp_path):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    with pytest.raises(RuntimeError, match="尚未结束"):
+        service.start_session("s2")
+
+
+def test_mode_persists_across_sessions(tmp_path):
+    _, service = make_service(tmp_path)
+    service.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")
+    service.start_session("s1")
+    assert service.snapshot("s1").mode == HeightSourceMode.MANUAL
+    service.end_session("s1")
+    service.start_session("s2")
+    assert service.snapshot("s2").mode == HeightSourceMode.MANUAL
+
+
+# ─── 模式切换：空闲立即生效 / 步骤中 pending 延迟 ───
+
+
+def test_request_mode_idle_applies_immediately(tmp_path):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    change = service.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")
+    assert change.applied is True
+    assert change.effective_step is None
+    assert change.old_mode == HeightSourceMode.MULTIVIEW
+    assert change.reason == "空闲立即生效"
+    snap = service.snapshot("s1")
+    assert snap.mode == HeightSourceMode.MANUAL
+    assert snap.pending_mode is None
+
+
+def test_request_mode_during_step_pending_deferred(tmp_path):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.begin_step(session_id="s1", step=1)
+    change = service.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")
+    assert change.applied is False
+    assert change.effective_step == 2
+    # 当前步骤仍用旧模式，pending 已登记
+    snap = service.snapshot("s1")
+    assert snap.mode == HeightSourceMode.MULTIVIEW
+    assert snap.pending_mode == HeightSourceMode.MANUAL
+    # 下一步 begin 时先应用 pending
+    service.end_step(session_id="s1", step=1)
+    step2 = service.begin_step(session_id="s1", step=2)
+    assert step2.mode == HeightSourceMode.MANUAL
+    assert service.snapshot("s1").pending_mode is None
+
+
+def test_step_snapshot_frozen_during_step(tmp_path):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_multiview(session_id="s1", measurement=make_measurement())
+    step = service.begin_step(session_id="s1", step=1)
+    # 步骤执行中后续失效不影响已冻结快照
+    service.apply_transitions(session_id="s1", transitions=[FakeTransition(kind="moved", instance_id="inst-1")])
+    assert step.records[0].state == HeightRecordState.VALID
+    assert step.mode == HeightSourceMode.MULTIVIEW
+
+
+# ─── 无静默兜底：MULTIVIEW 只接受 VALID 记录 ───
+
+
+def test_multiview_resolve_without_record_raises(tmp_path):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    step = service.begin_step(session_id="s1", step=1)
+    with pytest.raises(ValueError, match="有效高度记录"):
+        service.resolve_height(instance=make_instance(), step_snapshot=step)
+
+
+def test_multiview_resolve_unresolved_record_not_fallback(tmp_path):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.begin_step(session_id="s1", step=1)
+    service.end_step(session_id="s1", step=1)
+    # 质量闸失败（UNRESOLVED）记录不能静默当有效用
+    service.record_multiview(session_id="s1", measurement=make_measurement(quality_status="unresolved"))
+    step = service.begin_step(session_id="s1", step=2)
+    with pytest.raises(ValueError, match="有效高度记录"):
+        service.resolve_height(instance=make_instance(), step_snapshot=step)
+
+
+def test_multiview_resolve_valid_record(tmp_path):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_multiview(session_id="s1", measurement=make_measurement(height_m=0.032))
+    step = service.begin_step(session_id="s1", step=1)
+    resolved = service.resolve_height(instance=make_instance(), step_snapshot=step)
+    assert resolved.height_m == pytest.approx(0.032)
+    assert resolved.source == HeightSourceMode.MULTIVIEW
+    assert resolved.source_revision == 1
+    assert resolved.evidence_ids == ("ev-inst-1-1",)
+
+
+def test_multiview_resolve_mismatched_instance_not_fallback(tmp_path):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_multiview(session_id="s1", measurement=make_measurement(instance_id="inst-1"))
+    step = service.begin_step(session_id="s1", step=1)
+    # 同色不同实例：不能按颜色兜底
+    with pytest.raises(ValueError, match="有效高度记录"):
+        service.resolve_height(instance=make_instance(instance_id="inst-2"), step_snapshot=step)
+
+
+# ─── 无静默兜底：MANUAL 只接受已填人工值且必须先有唯一实例 ───
+
+
+def test_manual_resolve_mm_to_m(tmp_path):
+    _store, service = _start_manual(tmp_path, {"RED": 30.0})
+    step = service.begin_step(session_id="s1", step=1)
+    resolved = service.resolve_height(instance=make_instance(color="RED"), step_snapshot=step)
+    assert resolved.height_m == pytest.approx(0.030)  # mm → m
+    assert resolved.source == HeightSourceMode.MANUAL
+    assert resolved.source_revision == 2
+    assert resolved.evidence_ids == ()
+
+
+def test_manual_resolve_unfilled_color_raises(tmp_path):
+    _store, service = _start_manual(tmp_path, {"RED": 30.0})
+    step = service.begin_step(session_id="s1", step=1)
+    with pytest.raises(ValueError, match="未填写"):
+        service.resolve_height(instance=make_instance(color="GREEN"), step_snapshot=step)
+
+
+def test_manual_resolve_unknown_instance_rejected(tmp_path):
+    _store, service = _start_manual(tmp_path, {"RED": 30.0})
+    step = service.begin_step(session_id="s1", step=1)
+    # MANUAL 也先要当前唯一 instance_id：不能仅凭颜色解析
+    with pytest.raises(ValueError, match="缺少 instance_id"):
+        service.resolve_height(instance=make_instance(instance_id=""), step_snapshot=step)
+
+
+def test_multiview_resolve_unknown_instance_rejected(tmp_path):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_multiview(session_id="s1", measurement=make_measurement())
+    step = service.begin_step(session_id="s1", step=1)
+    with pytest.raises(ValueError, match="缺少 instance_id"):
+        service.resolve_height(instance=make_instance(instance_id=""), step_snapshot=step)
+
+
+# ─── 失效语义：moved 失效 / occluded 不失效 ───
+
+
+def test_moved_invalidates_record(tmp_path):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_multiview(session_id="s1", measurement=make_measurement())
+    snap = service.apply_transitions(session_id="s1", transitions=[FakeTransition(kind="moved", instance_id="inst-1")])
+    record = next(r for r in snap.records if r.instance_id == "inst-1")
+    assert record.state == HeightRecordState.INVALIDATED
+    assert record.invalidated_reason == "moved"
+
+
+@pytest.mark.parametrize("kind", ["ambiguous", "reappeared", "instance_ended"])
+def test_other_invalidating_kinds(tmp_path, kind):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_multiview(session_id="s1", measurement=make_measurement())
+    snap = service.apply_transitions(session_id="s1", transitions=[FakeTransition(kind=kind, instance_id="inst-1")])
+    record = next(r for r in snap.records if r.instance_id == "inst-1")
+    assert record.state == HeightRecordState.INVALIDATED
+    assert record.invalidated_reason == kind
+
+
+@pytest.mark.parametrize("kind", ["occluded", "capture_failed"])
+def test_non_invalidating_kinds_keep_valid(tmp_path, kind):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_multiview(session_id="s1", measurement=make_measurement())
+    snap = service.apply_transitions(session_id="s1", transitions=[FakeTransition(kind=kind, instance_id="inst-1")])
+    record = next(r for r in snap.records if r.instance_id == "inst-1")
+    assert record.state == HeightRecordState.VALID
+    assert record.invalidated_reason is None
+
+
+def test_invalidated_record_cannot_resolve(tmp_path):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_multiview(session_id="s1", measurement=make_measurement())
+    service.apply_transitions(session_id="s1", transitions=[FakeTransition(kind="moved", instance_id="inst-1")])
+    step = service.begin_step(session_id="s1", step=1)
+    with pytest.raises(ValueError, match="有效高度记录"):
+        service.resolve_height(instance=make_instance(), step_snapshot=step)
+
+
+# ─── 动作高度唯一换算：支撑面接触高度 + 块高 ───
+
+
+def test_bind_to_observation_support_plus_height(tmp_path):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_multiview(session_id="s1", measurement=make_measurement(height_m=0.032))
+    step = service.begin_step(session_id="s1", step=1)
+    inst = make_instance()
+    resolved = service.resolve_height(instance=inst, step_snapshot=step)
+    frame = make_frame()
+    measurement = service.bind_to_observation(resolved=resolved, instance=inst, frame=frame, support_touch_z_m=0.050)
+    assert measurement.top_contact_z_m == pytest.approx(0.050 + 0.032)
+    assert measurement.height_m == pytest.approx(0.032)
+    assert measurement.top_world_z_m is None
+    assert measurement.bound_frame_id == "s1:1"
+    assert measurement.quality.status == "valid"
+    assert measurement.evidence_ids == ("ev-inst-1-1", "frame-1")
+    assert measurement.bound_image_path == "img.jpg"
+
+
+def test_bind_to_observation_manual_mode(tmp_path):
+    _store, service = _start_manual(tmp_path, {"RED": 30.0})
+    step = service.begin_step(session_id="s1", step=1)
+    inst = make_instance(color="RED")
+    resolved = service.resolve_height(instance=inst, step_snapshot=step)
+    measurement = service.bind_to_observation(
+        resolved=resolved, instance=inst, frame=make_frame(), support_touch_z_m=0.050
+    )
+    assert measurement.top_contact_z_m == pytest.approx(0.050 + 0.030)
+    assert measurement.height_m == pytest.approx(0.030)
+
+
+def test_bind_to_observation_mismatched_instance_raises(tmp_path):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_multiview(session_id="s1", measurement=make_measurement())
+    step = service.begin_step(session_id="s1", step=1)
+    resolved = service.resolve_height(instance=make_instance(), step_snapshot=step)
+    with pytest.raises(ValueError, match="不一致"):
+        service.bind_to_observation(
+            resolved=resolved,
+            instance=make_instance(instance_id="inst-2"),
+            frame=make_frame(),
+            support_touch_z_m=0.050,
+        )
+
+
+# ─── 快照不可变 ───
+
+
+def test_snapshot_records_immutable_value_copy(tmp_path):
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_multiview(session_id="s1", measurement=make_measurement())
+    snap = service.snapshot("s1")
+    assert isinstance(snap.records, tuple)
+    with pytest.raises(Exception):
+        snap.records[0].height_m = 0.0  # frozen dataclass：任何写入方式都失败
+    # 快照是值拷贝：后续失效不影响已取快照
+    service.apply_transitions(session_id="s1", transitions=[FakeTransition(kind="moved", instance_id="inst-1")])
+    assert snap.records[0].state == HeightRecordState.VALID
+    assert service.snapshot("s1").records[0].state == HeightRecordState.INVALIDATED
