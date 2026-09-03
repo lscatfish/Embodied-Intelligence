@@ -13,7 +13,10 @@
   + ``wrap90`` 角度项 + 质量项），不引入固定毫米位移阈值；
 - 板先拟合：固连方块比较板归一化坐标 ``p_board = R(θ).T @ (p_world − t)``，
   判为异常的固连关系不作板锚点（锚点裁决归评估/工作区，本模块只消费
-  ``board_transform``）；
+  ``board_transform``）；固连轨迹确认匹配后的 ``last_center_xy_m`` 同存板
+  归一化坐标（板动块不动则不变）；板基准不可用（``board_transform=None``）
+  时固连方块的世界系显著位移无法区分板带动与独立移动 → 结构化歧义（不判
+  moved，#1331 §七.6 不猜测）；
 - ``scipy.optimize.linear_sum_assignment`` 整组最小代价全局一对一分配，
   禁止逐个 ``min()`` 贪心；
 - 唯一性 = 最优完整分配 vs 排除已选边后的次优完整分配的无量纲代价差，
@@ -216,6 +219,8 @@ def _process_group(
 
     matched_rows: dict[int, int] = {i: j for i, j in matches}
     matched_cols = {j for i, j in matches}
+    # 板基准不可用歧义涉及的轨迹索引（保留现状，见确认匹配分支）
+    unexplained_track_cols: set[int] = set()
 
     # 候选：歧义 / 唯一确认 / NEW
     for i, candidate in enumerate(candidates):
@@ -257,6 +262,24 @@ def _process_group(
         track = tracks[matched_track_index]
         position_cost = edge_position_cost.get((i, matched_track_index), float("inf"))
         significant = sqrt(position_cost) >= policy.confidence_level
+        fixed = track.relation_slot_id is not None or track.instance_id in fixed_instance_ids
+        if significant and fixed and board_transform is None:
+            # 板基准不可用（板先拟合失败）时，固连方块的世界系显著位移无法区分
+            # 「板带动」与「独立移动」（#1331 §七.6：板锚点不足不能区分板动和块动，
+            # 不猜测）——不判 moved、不复用 ID 推进轨迹，以结构化歧义上报；
+            # 位移不显著（板与块都没动）时照常 stable
+            ambiguities.append(
+                ObservationAmbiguity(
+                    candidate_ids=(candidate.candidate_id,),
+                    possible_instance_ids=(track.instance_id,),
+                    possible_slot_ids=(),
+                    reason="固连方块显著位移但板基准不可用，无法区分板带动与独立移动（不猜测）",
+                    evidence_ids=candidate.evidence_ids,
+                )
+            )
+            transitions.append(_ambiguous_transition(candidate))
+            unexplained_track_cols.add(matched_track_index)
+            continue
         if track.state is TrackState.OCCLUDED:
             kind = "reappeared"
         elif significant:
@@ -265,11 +288,19 @@ def _process_group(
             kind = "stable"
         observations.append(_observation_from_candidate(candidate, track.instance_id))
         transitions.append(_confirmed_transition(kind, track, candidate))
-        next_tracks.append(_update_track(track, candidate, revision))
+        next_tracks.append(
+            _update_track(
+                track,
+                candidate,
+                revision,
+                board_transform=board_transform,
+                fixed_instance_ids=fixed_instance_ids,
+            )
+        )
 
-    # 轨迹：牵涉歧义保留现状；未匹配且未牵涉 → occluded（保留轨迹）
+    # 轨迹：牵涉歧义或板基准不可用保留现状；未匹配且未牵涉 → occluded（保留轨迹）
     for j, track in enumerate(tracks):
-        if j in involved_tracks:
+        if j in involved_tracks or j in unexplained_track_cols:
             next_tracks.append(track)
             continue
         if j in matched_cols:
@@ -403,12 +434,29 @@ def _track_from_candidate(candidate: BlockCandidateObservation, instance_id: str
     )
 
 
-def _update_track(track: BlockTrack, candidate: BlockCandidateObservation, revision: int) -> BlockTrack:
-    """确认匹配后的轨迹推进（state=active，位置/角度/版本/证据更新）。"""
+def _update_track(
+    track: BlockTrack,
+    candidate: BlockCandidateObservation,
+    revision: int,
+    *,
+    board_transform: BoardTransform | None,
+    fixed_instance_ids: set[str],
+) -> BlockTrack:
+    """确认匹配后的轨迹推进（state=active，位置/角度/版本/证据更新）。
+
+    固连轨迹（relation_slot_id 非空或在固连提示中）与 ``_edge_cost`` 的比较基准
+    一致：板基准可用（board_transform 非 None）时 ``last_center_xy_m`` 存板归一化
+    坐标 ``p_board = R(θ).T @ (p_world − t)``（板动块不动则不变，见 ``BlockTrack``
+    字段注释，#1331 §3）；板基准不可用时存世界系坐标（该帧按世界系比较）。
+    """
+    center = candidate.center_xy_m
+    fixed = track.relation_slot_id is not None or track.instance_id in fixed_instance_ids
+    if fixed and board_transform is not None and center is not None:
+        center = _board_normalize(center, board_transform)
     return replace(
         track,
         state=TrackState.ACTIVE,
-        last_center_xy_m=candidate.center_xy_m,
+        last_center_xy_m=center,
         position_sigma_m=candidate.position_sigma_m,
         last_angle_deg=candidate.angle_deg,
         last_seen_revision=revision,

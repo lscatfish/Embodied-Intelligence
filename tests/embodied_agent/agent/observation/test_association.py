@@ -9,6 +9,8 @@ MOVED 置信区间、遮挡重现与板归一化关联。只 import 生产模块
 
 from __future__ import annotations
 
+import pytest
+
 from embodied_agent.agent.observation.association import AssociationPolicy, associate_block_candidates
 from embodied_agent.agent.observation.models import (
     BlockCandidateObservation,
@@ -297,6 +299,76 @@ class TestBoardAndBlockMove:
         )
 
         assert result.transitions[0].kind == "stable"
+
+    def test_fixed_track_update_stores_board_normalized(self):
+        """固连轨迹推进存板归一化坐标（P1-2 回归，#1331 §3）：确认匹配后
+        last_center_xy_m = R(θ).T@(p_world−t)（≈ 基线槽位），不得写世界系坐标。"""
+        first = _associate(
+            [_candidate("c1", xy=(0.35, 0.23))],
+            [self._fixed_track()],
+            board_transform=self.BOARD,
+        )
+
+        assert first.transitions[0].kind == "stable"
+        updated = first.tracks[0]
+        assert updated.last_center_xy_m == pytest.approx((0.30, 0.20), abs=1e-9)  # 板归一化（基线槽位）
+        assert updated.last_center_xy_m != pytest.approx((0.35, 0.23))  # 不是世界系坐标
+
+    def test_fixed_track_survives_consecutive_board_moves(self):
+        """连续两次板动、固连块始终随板走 → 轨迹存板归一化坐标使两帧均 stable
+        （P1-2 回归：修复前首帧写入世界系坐标，第二帧板归一化比较误报 moved）。"""
+        move1 = self.BOARD
+        world1 = rotate_xy_deg(0.30, 0.20, move1.rotation_deg)
+        world1 = (world1[0] + move1.dx_m, world1[1] + move1.dy_m)
+        first = _associate(
+            [_candidate("c1", xy=world1)],
+            [self._fixed_track()],
+            board_transform=move1,
+        )
+
+        # 第二次板动（与第一次差 60mm ≫ 3σ），块继续随板走
+        move2 = BoardTransform(dx_m=0.11, dy_m=0.03, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.001)
+        world2 = rotate_xy_deg(0.30, 0.20, move2.rotation_deg)
+        world2 = (world2[0] + move2.dx_m, world2[1] + move2.dy_m)
+        second = _associate(
+            [_candidate("c2", xy=world2)],
+            list(first.tracks),
+            board_transform=move2,
+        )
+
+        assert second.transitions[0].kind == "stable"  # 板归一化坐标不变 → 不误报 moved
+        assert second.observations[0].instance_id == "B_FIXED"
+
+    def test_fixed_displacement_without_board_baseline_ambiguous(self):
+        """固连方块显著位移但板基准不可用（#1331 §七.6 不猜测）：无法区分板带动
+        与独立移动 → 歧义上报，不判 moved、不推进轨迹（P1-1 大位移板动场景的
+        关联侧防线：moved 会错误触发固连关系转 ANOMALOUS）。"""
+        result = _associate(
+            [_candidate("c1", xy=(0.45, 0.20))],  # 距板归一化存位 (0.30, 0.20) 偏 150mm
+            [self._fixed_track()],
+            board_transform=None,
+        )
+
+        assert result.observations == ()  # 不产出确定观测（不猜身份延续）
+        assert len(result.ambiguities) == 1
+        assert result.ambiguities[0].possible_instance_ids == ("B_FIXED",)
+        assert {t.kind for t in result.transitions} == {"ambiguous"}
+        # 轨迹保留现状（不推进、不判 moved）
+        assert result.tracks[0].instance_id == "B_FIXED"
+        assert result.tracks[0].last_center_xy_m == (0.30, 0.20)
+        assert result.tracks[0].last_seen_revision == 1
+
+    def test_fixed_small_shift_without_board_baseline_still_stable(self):
+        """板基准不可用但位移不显著（块与板都没动）→ 照常 stable（无板动即无需
+        板基准裁决）。"""
+        result = _associate(
+            [_candidate("c1", xy=(0.305, 0.20))],  # 5mm 偏移 < 3σ
+            [self._fixed_track()],
+            board_transform=None,
+        )
+
+        assert result.transitions[0].kind == "stable"
+        assert result.tracks[0].last_center_xy_m == (0.305, 0.20)  # 无板基准存世界系
 
 
 class TestPolicyInjection:
