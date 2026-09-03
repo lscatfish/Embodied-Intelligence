@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""单帧区域评估与统一场景归类（issue #1333 W3a）：L0/L1 纯函数测试。
+"""单帧区域评估与统一场景归类（issue #1333 W3a + #1331 W3）：L0/L1 纯函数测试。
 
-构造值对象 + 真实 AssemblyWorkspace（公开接口），锁方案 §7 九步归类与
-三态（ok/unresolved/inconsistent）判据；拟合数学的 oracle 断言走
-board_transform_from_anchors 对精确刚体对应关系的闭式解（复用数学的精度，
-不复刻公式）。托盘几何真值复用 tests/agent testkit_data（85mm 网格）。
+构造值对象 + 真实 AssemblyWorkspace（公开接口），锁方案 §7 候选类型解释与板先
+拟合、三态（ok/unresolved/inconsistent）判据与 #1331 结构化歧义/板事件；不再断言
+``site_id:color`` 身份公式（身份归 association，issue #1331 W3）。拟合数学的
+oracle 断言走 board_transform_from_anchors 对精确刚体对应关系的闭式解（复用数学
+的精度，不复刻公式）。托盘几何真值复用 tests/agent testkit_data（85mm 网格）。
 """
 
 from __future__ import annotations
@@ -20,7 +21,6 @@ from assessment_testkit import (
     make_snapshot,
     make_workspace,
     occupy_slot,
-    pixel_candidate,
     precheck,
     register_instances,
     six_direct_slots,
@@ -33,21 +33,33 @@ from embodied_agent.agent.observation import (
     assess_block_area,
     assess_task_card,
     assess_tray_area,
+    associate_block_candidates,
     board_transform_from_anchors,
-    candidates_by_color,
     classify_scene_candidates,
+    finalize_scene_classification,
 )
 from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation
 from robot_protocol.block_specs import top_size_mm_for
 
 
-def _classify(workspace, tray_slots, *, color_candidates=None, snapshot=None):
-    return classify_scene_candidates(
-        color_candidates=color_candidates or {},
-        tray_slots=tray_slots,
-        workspace=workspace,
-        snapshot=snapshot if snapshot is not None else make_snapshot(tray_slots=tray_slots),
+def _classify(workspace, tray_slots, *, snapshot=None):
+    """分类层入口：workspace 一次性导出不可变 context 后归类（纯函数）。"""
+    snap = snapshot if snapshot is not None else make_snapshot(tray_slots=tray_slots)
+    return classify_scene_candidates(snapshot=snap, context=workspace.observation_context())
+
+
+def _finalize(workspace, tray_slots, *, snapshot=None, tracks=()):
+    """最终分类入口：归类 + 空/给定历史轨迹关联 + 合并（产 SceneClassification）。"""
+    snap = snapshot if snapshot is not None else make_snapshot(tray_slots=tray_slots)
+    candidate_cls = classify_scene_candidates(snapshot=snap, context=workspace.observation_context())
+    association = associate_block_candidates(
+        candidates=candidate_cls.block_candidates,
+        tracks=tracks,
+        relation_hints=workspace.observation_context().relations,
+        board_transform=candidate_cls.board_transform,
+        revision=snap.snapshot_revision,
     )
+    return finalize_scene_classification(candidate_cls, association)
 
 
 # ─── board_transform_from_anchors：锚点包装复用拟合数学（grilling 3/7 决议 4） ───
@@ -93,12 +105,12 @@ class TestBoardTransformFromAnchors:
             assert propagated.y_m == pytest.approx(observed.y_m, abs=1e-9)
 
 
-# ─── classify_scene_candidates：方案 §7 九步归类 ───
+# ─── classify_scene_candidates：方案 §7 候选类型解释 + 板先拟合（issue #1331 W3） ───
 
 
 class TestClassifyScene:
     def test_six_empty_baseline_all_direct_ok(self):
-        """六槽全空基线 + 六色各 1 候选落容差内 → 六槽 direct、blocks 空、ok。"""
+        """六槽全空基线 + 六色各 1 候选落容差内 → 六槽 direct、块候选空、ok。"""
         workspace = make_workspace()
         slots_in = six_direct_slots()
 
@@ -108,12 +120,14 @@ class TestClassifyScene:
         assert result.reason == ""
         assert tuple(slot.slot_id for slot in result.slots) == SIX_SLOT_IDS
         assert all(slot.source == "direct_color" and slot.visible for slot in result.slots)
-        assert result.blocks == ()
+        assert result.block_candidates == ()
+        assert result.ambiguities == ()
         assert result.board_transform is not None
         assert result.board_transform.rms_residual_m < 1e-6
 
     def test_same_color_slot_and_block_not_deduplicated(self):
-        """同色槽 + 同色方块（ORANGE=2：一落橙槽容差、一在托盘外）→ 槽 + 独立方块，不去重。"""
+        """同色槽 + 同色方块（ORANGE=2：一落橙槽容差、一在托盘外）→ 槽 + 独立
+        方块候选，不去重；候选解释不产生实例身份（身份归关联模块）。"""
         workspace = make_workspace()
         slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
         slots_in.append(slot_obs("ORANGE", TRAY_COLOR_PRIORS["ORANGE"]))
@@ -124,17 +138,17 @@ class TestClassifyScene:
         assert result.status == "ok"
         slot_map = {slot.slot_id: slot for slot in result.slots}
         assert slot_map["T_ORANGE"].source == "direct_color"
-        assert len(result.blocks) == 1
-        block = result.blocks[0]
+        assert len(result.block_candidates) == 1
+        block = result.block_candidates[0]
         assert block.color == "ORANGE"
         assert block.center_xy_m == FAR_AWAY_XY
         assert block.region_roles == ("block_area",)
-        assert block.instance_id == "obs_target:ORANGE"  # 无关联实例 → 稳定帧内 ID
-        assert "未关联" in block.evidence_ids
+        assert block.size_mm == top_size_mm_for("ORANGE")
 
     def test_occupied_slot_marker_and_occluded_slot_propagated(self):
-        """已占用槽（block_on_slot CONFIRMED）+ 槽上候选 → 方块标记进 blocks；
-        被遮挡槽（无候选）→ 构型传播补全 visible=False（照片基线第二张场景）。"""
+        """已占用槽（block_on_slot CONFIRMED）+ 槽上候选 → 方块标记候选进
+        block_candidates（region_roles 含 tray_area）；被遮挡槽（无候选）→ 构型
+        传播补全 visible=False。"""
         workspace = make_workspace()
         register_instances(workspace, {"INST_ORANGE_1": "ORANGE", "INST_GREEN_1": "GREEN"})
         occupy_slot(workspace, "INST_ORANGE_1", "GREEN")  # 橙块 → 绿槽
@@ -155,17 +169,16 @@ class TestClassifyScene:
         assert slot_map["T_YELLOW"].center_xy_m == pytest.approx(
             (TRAY_COLOR_PRIORS["YELLOW"][0], TRAY_COLOR_PRIORS["YELLOW"][1])
         )
-        assert len(result.blocks) == 1
-        marker = result.blocks[0]
-        assert marker.instance_id == "INST_ORANGE_1"
+        assert len(result.block_candidates) == 1
+        marker = result.block_candidates[0]
         assert marker.color == "ORANGE"
         assert "tray_area" in marker.region_roles
         assert any("block_marker" in evidence for evidence in marker.evidence_ids)
 
     def test_anomalous_slot_interpreted_as_bare_slot(self):
-        """anomalous 固连槽不按标记解释（4/7 决议 5）：滑出/偏离位置不可信——
-        该槽同色裸槽候选照常直接解释（source=direct_color），滑出方块的标记色
-        候选不被标记路径占用、退回独立块。"""
+        """anomalous 固连槽不按标记解释（4/7 决议 5 + #1331 §七.3）：滑出/偏离
+        位置不可信——该槽同色裸槽候选照常直接解释（source=direct_color），滑出
+        方块的标记色候选不被标记路径占用、退回独立方块候选。"""
         workspace = make_workspace()
         register_instances(workspace, {"INST_CYAN_1": "CYAN"})
         occupy_slot(workspace, "INST_CYAN_1", "GREEN")
@@ -181,18 +194,14 @@ class TestClassifyScene:
         slot_map = {slot.slot_id: slot for slot in result.slots}
         assert slot_map["T_GREEN"].source == "direct_color"  # 裸槽直接解释，不吃标记
         assert slot_map["T_GREEN"].center_xy_m == TRAY_COLOR_PRIORS["GREEN"]
-        cyan_blocks = [block for block in result.blocks if block.color == "CYAN"]
+        cyan_blocks = [block for block in result.block_candidates if block.color == "CYAN"]
         assert len(cyan_blocks) == 1
         assert cyan_blocks[0].center_xy_m == FAR_AWAY_XY
         assert "block_area" in cyan_blocks[0].region_roles
-        # 滑出青块经固连关系反查关联实例（outside_slot 滑出证据进 evidence）
-        assert cyan_blocks[0].instance_id == "INST_CYAN_1"
-        assert any(evidence.startswith("outside_slot:") for evidence in cyan_blocks[0].evidence_ids)
 
     def test_registered_instance_color_and_slot_color_coexist(self):
         """已登记实例色 + 槽自身色候选并存：绿槽有红块 CONFIRMED 关系，容差内
-        红候选按方块标记解释、绿候选按裸槽直接解释——两者不互吞（生产标记色
-        查询走 workspace.instance_color 单一登记源）。"""
+        红候选按方块标记候选解释、绿候选按裸槽直接解释——两者不互吞。"""
         workspace = make_workspace()
         register_instances(workspace, {"INST_RED_1": "RED"})
         occupy_slot(workspace, "INST_RED_1", "GREEN")
@@ -206,35 +215,57 @@ class TestClassifyScene:
         slot_map = {slot.slot_id: slot for slot in result.slots}
         assert slot_map["T_GREEN"].source == "direct_color"
         assert slot_map["T_GREEN"].center_xy_m == TRAY_COLOR_PRIORS["GREEN"]
-        marker = [block for block in result.blocks if block.color == "RED"]
+        marker = [block for block in result.block_candidates if block.color == "RED"]
         assert len(marker) == 1
-        assert marker[0].instance_id == "INST_RED_1"
         assert "tray_area" in marker[0].region_roles
 
-    def test_block_only_colors_never_become_slots(self):
-        """青/粉/棕（CYAN/PINK/BROWN）只进物块候选；正方形质量门拦低质量候选。"""
+    def test_block_only_colors_world_candidates_become_blocks(self):
+        """青/粉/棕（CYAN/PINK/BROWN）世界系候选只进物块候选（九色统一走
+        detect_observation 世界系候选，#1331 W3 删除像素候选再造块分支）。"""
         workspace = make_workspace()
-        candidates = {
-            "CYAN": (pixel_candidate("CYAN", (120.0, 80.0)), pixel_candidate("CYAN", (300.0, 90.0), quality=0.2)),
-            "PINK": (pixel_candidate("PINK", (150.0, 90.0)),),
-            "BROWN": (pixel_candidate("BROWN", (180.0, 95.0)),),
-        }
+        slots_in = six_direct_slots()
+        far_away = [slot_obs(color, FAR_AWAY_XY) for color in ("CYAN", "PINK", "BROWN")]
 
-        result = _classify(workspace, (), color_candidates=candidates)
+        result = _classify(workspace, slots_in + far_away)
 
         assert result.status == "ok"
         assert all(slot.color in set(SIX_TRAY_COLORS) for slot in result.slots)
-        assert all(slot.source == "propagated" and not slot.visible for slot in result.slots)
-        assert {block.color for block in result.blocks} == {"CYAN", "PINK", "BROWN"}
-        cyan_blocks = [block for block in result.blocks if block.color == "CYAN"]
-        assert len(cyan_blocks) == 1  # 低质量候选被正方形门拦下
-        for block in result.blocks:
+        assert {block.color for block in result.block_candidates} == {"CYAN", "PINK", "BROWN"}
+        for block in result.block_candidates:
             assert block.region_roles == ("block_area",)
-            assert block.center_xy_m is None  # 像素域候选：世界坐标未解算
+            assert block.center_xy_m == FAR_AWAY_XY  # 世界系候选已解算中心
             assert block.size_mm == top_size_mm_for(block.color)
 
+    def test_pixel_candidates_do_not_create_second_entities(self):
+        """像素 color_candidates 不再生成第二实体：快照只有像素候选（无世界系
+        槽观测）时无块候选可解释——像素候选只作原始证据，不产生确定实体。"""
+        from embodied_agent.vision.models import ColorCandidate
+
+        workspace = make_workspace()
+        snapshot = make_snapshot(
+            tray_slots=(),
+            color_candidates=(
+                ColorCandidate(
+                    color="CYAN",
+                    center_px=(100.0, 100.0),
+                    corners_px=(),
+                    area_px=2500.0,
+                    angle_deg=0.0,
+                    quality=0.9,
+                    candidate_id="s:1:0",
+                ),
+            ),
+        )
+
+        result = _classify(workspace, (), snapshot=snapshot)
+
+        assert result.status == "ok"
+        assert result.block_candidates == ()
+        assert all(slot.source == "propagated" for slot in result.slots)
+
     def test_same_color_two_candidates_in_tolerance_unresolved(self):
-        """同色两候选都落槽容差内（真歧义）→ unresolved，歧义候选不猜实体。"""
+        """同色两候选都落槽容差内（真歧义）→ unresolved + 结构化歧义，歧义候选
+        不猜实体、不丢弃（candidate_ids 回链原始像素候选）。"""
         workspace = make_workspace()
         orange = TRAY_COLOR_PRIORS["ORANGE"]
         slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
@@ -245,9 +276,34 @@ class TestClassifyScene:
 
         assert result.status == "unresolved"
         assert "T_ORANGE" in result.reason
+        assert len(result.ambiguities) == 2
+        assert {tuple(amb.possible_slot_ids) for amb in result.ambiguities} == {("T_ORANGE",)}
         slot_map = {slot.slot_id: slot for slot in result.slots}
         assert slot_map["T_ORANGE"].source == "propagated"  # 歧义槽不猜，传播补全
-        assert all(block.color != "ORANGE" for block in result.blocks)  # 歧义候选不进 blocks
+        assert all(block.color != "ORANGE" for block in result.block_candidates)  # 歧义候选不进候选集
+
+    def test_one_candidate_hits_two_slots_ambiguous(self):
+        """一候选同时命中两槽预测容差 → 真歧义（unresolved + 结构化歧义）。
+
+        85mm 标准网格槽距下两槽容差圆（半径 20mm）不相交，构造紧凑基线
+        （30mm 槽距）使歧义几何可达。"""
+        workspace = make_workspace(baseline=False)
+        from testkit_data import tray_baseline_snapshot
+
+        workspace.record_tray_baseline(
+            tray_baseline_snapshot(
+                {"T_RED": (0.30, 0.40), "T_BLUE": (0.30, 0.43)},
+                frame_angle_deg=FRAME_ANGLE_DEG,
+            )
+        )
+        between = (0.30, 0.415)  # 距两槽均 15mm < 容差 20mm
+        slots_in = [slot_obs("RED", between)]
+
+        result = _classify(workspace, slots_in)
+
+        assert result.status == "unresolved"
+        assert len(result.ambiguities) == 1
+        assert set(result.ambiguities[0].possible_slot_ids) >= {"T_RED", "T_BLUE"}
 
     def test_frame_angle_contradiction_inconsistent(self):
         """锚点拟合矛盾（位置精确、框角集体跳 20°>交叉验证 8°）→ inconsistent。
@@ -272,56 +328,123 @@ class TestClassifyScene:
         assert result.status == "unresolved"
         assert "基线" in result.reason
         assert result.slots == ()
-        assert result.blocks == ()
+        assert result.block_candidates == ()
 
-    def test_slid_out_block_associated_by_relation(self):
-        """槽外同色独立候选 → 固连关系反查关联实例（滑出证据进 evidence）。"""
+    def test_board_moved_while_block_independent(self):
+        """板块同时移动（#1331 §七）：板整体平移 8mm（仍落槽匹配容差内）→ 板先
+        拟合恢复 M；远处独立方块候选照常进入块候选。finalize 后产出 board_moved
+        板事件（先于块事件）。"""
         workspace = make_workspace()
-        register_instances(workspace, {"INST_RED_1": "RED"})
-        occupy_slot(workspace, "INST_RED_1", "RED")
-        slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "RED"])
-        slots_in.append(slot_obs("RED", FAR_AWAY_XY))
+        offset = (0.008, -0.006)
+        slots_in = six_direct_slots(offset_xy=offset)
+        slots_in.append(slot_obs("CYAN", FAR_AWAY_XY))
 
         result = _classify(workspace, slots_in)
 
         assert result.status == "ok"
-        slot_map = {slot.slot_id: slot for slot in result.slots}
-        assert slot_map["T_RED"].source == "propagated"  # 红槽有固连但无候选：传播补全
-        assert len(result.blocks) == 1
-        block = result.blocks[0]
-        assert block.instance_id == "INST_RED_1"  # 关系反查：该色已关联实例
-        assert block.center_xy_m == FAR_AWAY_XY
-        assert any(evidence.startswith("outside_slot:") for evidence in block.evidence_ids)
+        assert result.board_transform is not None
+        assert result.board_transform.dx_m == pytest.approx(0.008, abs=1e-9)
+        assert result.board_transform.dy_m == pytest.approx(-0.006, abs=1e-9)
+        assert any(block.color == "CYAN" for block in result.block_candidates)
+        # finalize 合并：板事件 board_moved 先于块事件（new）产出
+        scene = _finalize(workspace, slots_in)
+        kinds = [transition.kind for transition in scene.transitions]
+        assert "board_moved" in kinds
+        assert kinds[0] == "board_moved"
+        assert all(transition.scope == "tray" for transition in scene.transitions if transition.kind == "board_moved")
 
-    def test_independent_block_falls_back_to_frame_id(self):
-        """无关系实例时，未关联候选落稳定帧内 ID（snapshot.blocks 一致者关联
-        已随 ObservationSnapshot.blocks 删除，issue #1331 W1）。"""
+    def test_static_board_no_board_moved_event(self):
+        """板未移动（六槽精确命中）→ 拟合近恒等，不产出 board_moved 板事件。"""
+        workspace = make_workspace()
+
+        scene = _finalize(workspace, six_direct_slots())
+
+        assert scene.status == "ok"
+        assert all(transition.kind != "board_moved" for transition in scene.transitions)
+
+
+# ─── finalize_scene_classification：合并关联结果与板事件（issue #1331 W3） ───
+
+
+class TestFinalizeSceneClassification:
+    def test_blocks_come_from_association_observations(self):
+        """关联确认观测 → 最终 blocks（带实例身份）；歧义候选不产出确定实体。"""
         workspace = make_workspace()
         slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
-        slots_in.append(slot_obs("ORANGE", TRAY_COLOR_PRIORS["ORANGE"]))
         slots_in.append(slot_obs("ORANGE", FAR_AWAY_XY))
 
-        result = _classify(workspace, slots_in)
+        scene = _finalize(workspace, slots_in)
 
-        assert result.status == "ok"
-        independents = [block for block in result.blocks if block.center_xy_m == FAR_AWAY_XY]
-        assert len(independents) == 1
-        assert independents[0].instance_id == "obs_target:ORANGE"
-        assert "未关联" in independents[0].evidence_ids
+        assert scene.status == "ok"
+        assert len(scene.blocks) == 1
+        block = scene.blocks[0]
+        assert block.color == "ORANGE"
+        assert len(block.instance_id) == 32  # uuid4().hex 新实例（无历史轨迹）
+        assert "block_area" in block.region_roles
+        assert scene.ambiguities == ()
+
+    def test_association_ambiguity_degrades_status(self):
+        """关联歧义（候选无法唯一关联）→ finalize 后 status 降级 unresolved。"""
+        from embodied_agent.agent.observation.models import BlockAssociationResult, ObservationAmbiguity
+
+        candidate_cls = _classify(make_workspace(), six_direct_slots())
+        association = associate_block_candidates(
+            candidates=(),
+            tracks=(),
+            relation_hints=(),
+            board_transform=None,
+            revision=1,
+        )
+        scene = finalize_scene_classification(
+            candidate_cls,
+            BlockAssociationResult(
+                observations=association.observations,
+                ambiguities=(
+                    ObservationAmbiguity(
+                        candidate_ids=("c1",),
+                        possible_instance_ids=("T1", "T2"),
+                        possible_slot_ids=(),
+                        reason="关联唯一性不足",
+                        evidence_ids=("c1",),
+                    ),
+                ),
+                transitions=association.transitions,
+                tracks=association.tracks,
+            ),
+        )
+
+        assert scene.status == "unresolved"
+        assert len(scene.ambiguities) == 1
+
+    def test_board_inconsistent_event(self):
+        """几何矛盾（inconsistent）→ finalize 产出 board_inconsistent 板事件。"""
+        workspace = make_workspace()
+        slots_in = six_direct_slots(frame_angle_deg=FRAME_ANGLE_DEG + 20.0)
+
+        scene = _finalize(workspace, slots_in)
+
+        assert scene.status == "inconsistent"
+        kinds = [transition.kind for transition in scene.transitions]
+        assert "board_inconsistent" in kinds
+        assert all(transition.kind != "board_moved" for transition in scene.transitions)
 
 
-# ─── candidates_by_color：平铺候选按色分组（classify 入参组装单点） ───
+# ─── candidates_by_color：平铺候选按色分组（保留给像素候选消费方） ───
 
 
 class TestCandidatesByColor:
     def test_groups_by_color_preserving_order(self):
         """按英文色名分组且保持插入序（首现色序 + 组内候选序）。"""
+        from assessment_testkit import pixel_candidate
+
         cands = (
             pixel_candidate("RED", (10.0, 10.0)),
             pixel_candidate("CYAN", (20.0, 20.0)),
             pixel_candidate("RED", (30.0, 30.0)),
             pixel_candidate("PINK", (40.0, 40.0)),
         )
+
+        from embodied_agent.agent.observation import candidates_by_color
 
         grouped = candidates_by_color(cands)
 
@@ -331,6 +454,8 @@ class TestCandidatesByColor:
         assert [c.center_px for c in grouped["PINK"]] == [(40.0, 40.0)]
 
     def test_empty_input_returns_empty_dict(self):
+        from embodied_agent.agent.observation import candidates_by_color
+
         assert candidates_by_color(()) == {}
 
 
@@ -341,7 +466,7 @@ class TestAssessTrayArea:
     def test_confirmed_with_full_constellation(self):
         workspace = make_workspace()
         slots_in = six_direct_slots()
-        classification = _classify(workspace, slots_in)
+        classification = _finalize(workspace, slots_in)
 
         result = assess_tray_area(make_snapshot(tray_slots=slots_in), classification)
 
@@ -353,7 +478,7 @@ class TestAssessTrayArea:
     def test_candidate_with_partial_evidence(self):
         workspace = make_workspace()
         slots_in = direct_slots_for(["RED", "BLUE"])
-        classification = _classify(workspace, slots_in)
+        classification = _finalize(workspace, slots_in)
 
         result = assess_tray_area(make_snapshot(tray_slots=slots_in), classification)
 
@@ -362,7 +487,7 @@ class TestAssessTrayArea:
 
     def test_unresolved_with_zero_anchors(self):
         workspace = make_workspace()
-        classification = _classify(workspace, ())
+        classification = _finalize(workspace, ())
 
         result = assess_tray_area(make_snapshot(), classification)
 
@@ -372,7 +497,7 @@ class TestAssessTrayArea:
     def test_inconsistent_inherited_from_classification(self):
         workspace = make_workspace()
         slots_in = six_direct_slots(frame_angle_deg=FRAME_ANGLE_DEG + 20.0)
-        classification = _classify(workspace, slots_in)
+        classification = _finalize(workspace, slots_in)
 
         result = assess_tray_area(make_snapshot(tray_slots=slots_in), classification)
 
@@ -423,7 +548,7 @@ class TestAssessBlockArea:
         slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
         slots_in.append(slot_obs("ORANGE", TRAY_COLOR_PRIORS["ORANGE"]))
         slots_in.append(slot_obs("ORANGE", FAR_AWAY_XY))
-        classification = _classify(workspace, slots_in)
+        classification = _finalize(workspace, slots_in)
 
         result = assess_block_area(make_snapshot(tray_slots=slots_in), classification)
 
@@ -434,7 +559,7 @@ class TestAssessBlockArea:
     def test_zero_candidates_unresolved_not_inconsistent(self):
         """单帧零候选不作负语义结论：unresolved，绝不 inconsistent。"""
         workspace = make_workspace()
-        classification = _classify(workspace, ())
+        classification = _finalize(workspace, ())
 
         result = assess_block_area(make_snapshot(), classification)
 

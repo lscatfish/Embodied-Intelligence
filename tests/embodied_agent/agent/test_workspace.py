@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from embodied_agent.agent.observation.assessment import SceneAssessmentContext
 from embodied_agent.agent.observation.models import RelationState
 from embodied_agent.agent.workspace import (
     AssemblyWorkspace,
@@ -425,3 +426,50 @@ class TestAbortNeverCommits:
         assert outcome.action is BoardFollowAction.ABORT
         assert outcome.reason is BoardAbortReason.UNRECONSTRUCTABLE
         assert compensation.follows == []
+
+
+class TestObservationContext:
+    """observation_context：一次性导出不可变评估上下文（issue #1331 W3，评估函数
+    不接收可变 workspace 对象）。"""
+
+    def test_exports_baseline_relations_and_instance_colors(self):
+        ws = _workspace_with_baseline()
+        ws.register_instance_color("INST_RED_1", "RED")
+        ws.record_block_on_slot(instance_id="INST_RED_1", slot_id="T_RED", reason="placement_action")
+
+        ctx = ws.observation_context()
+
+        assert isinstance(ctx, SceneAssessmentContext)
+        baseline = dict(ctx.tray_baseline)
+        assert set(baseline) == {WorkspaceObject.tray(color).constellation_key for color in TRAY_PRIORS}
+        assert all(isinstance(slot, SlotObservation) for slot in baseline.values())
+        assert any(rel.instance_id == "INST_RED_1" and rel.state is RelationState.CONFIRMED for rel in ctx.relations)
+        assert dict(ctx.instance_colors)["INST_RED_1"] == "RED"
+
+    def test_exports_anomalous_relations_untouched(self):
+        """ANOMALOUS 关系也照实导出（评估层按状态裁决：ANOMALOUS 不入板锚点）。"""
+        ws = _workspace_with_baseline()
+        ws.register_instance_color("INST_CYAN_1", "CYAN")
+        ws.record_block_on_slot(instance_id="INST_CYAN_1", slot_id="T_GREEN", reason="placement_action")
+        ws.mark_relation_anomalous(instance_id="INST_CYAN_1", reason="偏离")
+
+        ctx = ws.observation_context()
+
+        anomalous = [rel for rel in ctx.relations if rel.state is RelationState.ANOMALOUS]
+        assert len(anomalous) == 1
+        assert anomalous[0].instance_id == "INST_CYAN_1"
+        assert dict(ctx.instance_colors)["INST_CYAN_1"] == "CYAN"
+
+    def test_snapshot_reflects_latest_state_per_call(self):
+        """一次性导出=快照语义：每次调用反映调用时刻的最新状态，不影响后续写入。"""
+        ws = _workspace_with_baseline()
+
+        before = ws.observation_context()
+        assert before.relations == ()
+
+        ws.register_instance_color("INST_RED_1", "RED")
+        ws.record_block_on_slot(instance_id="INST_RED_1", slot_id="T_RED", reason="placement_action")
+        after = ws.observation_context()
+
+        assert before.relations == ()  # 前一次导出的不可变快照不受后续写入影响
+        assert len(after.relations) == 1

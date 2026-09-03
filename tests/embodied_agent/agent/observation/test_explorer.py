@@ -15,17 +15,19 @@ from types import SimpleNamespace
 
 import pytest
 from assessment_testkit import (
+    FAR_AWAY_XY,
     SIX_TRAY_COLORS,
     direct_slots_for,
     make_snapshot,
     make_workspace,
     six_direct_slots,
+    slot_obs,
 )
 from step_testkit import LogRecorder, RecordingRobot, make_cancel
 from testkit_data import WAYPOINT_TARGET_OBS, fake_waypoint_world
 
 from embodied_agent.agent.observation.explorer import ObservationExplorer
-from embodied_agent.agent.observation.models import RegionStatus
+from embodied_agent.agent.observation.models import RegionStatus, TrackState
 from embodied_agent.agent.observation.sites import (
     OBSERVATION_SITES_SCHEMA_VERSION,
     TARGET_MAIN_SITE_ID,
@@ -46,7 +48,11 @@ def _hit_frame():
 
 
 class FakeVision:
-    """观察采图替身：按脚本顺序回放帧，记录 (site_id, revision) 调用。"""
+    """观察采图替身：按脚本顺序回放帧，记录 (site_id, revision) 调用。
+
+    脚本元素可为异常（采集链路失败模拟）——raise 后由调用方（survey）按真正
+    失败处理，不吞异常。
+    """
 
     def __init__(self, frames):
         self._frames = list(frames)
@@ -55,6 +61,8 @@ class FakeVision:
     async def capture_observation(self, *, site, stage, capture_pose, session_id, snapshot_revision):
         self.calls.append((site.site_id, snapshot_revision))
         script = self._frames.pop(0)
+        if isinstance(script, Exception):
+            raise script
         return dataclasses.replace(
             script,
             session_id=session_id,
@@ -285,3 +293,239 @@ class TestCaptureAtCurrent:
         second = await rig.explorer.capture_at_current(site=site, stage="slot_check", session_id="s1")
         assert len(rig.motion.calls) == motion_calls_before
         assert second.snapshot_revision == first.snapshot_revision + 1
+
+
+def _block_frame(block_color: str, block_xy: tuple[float, float]):
+    """六槽直接观测 + 指定独立方块候选（世界系 tray_slots 帧，issue #1331 W4）。"""
+    slots = list(six_direct_slots())
+    slots.append(slot_obs(block_color, block_xy))
+    return make_snapshot(tray_slots=slots)
+
+
+def _multi_block_frame(*blocks: tuple[str, tuple[float, float]]):
+    """六槽直接观测 + 多个独立方块候选（世界系 tray_slots 帧）。"""
+    slots = list(six_direct_slots())
+    slots.extend(slot_obs(color, xy) for color, xy in blocks)
+    return make_snapshot(tray_slots=slots)
+
+
+async def _observe(rig, *, session_id: str = "s1", roles: tuple[str, ...] = ("block_area",)):
+    """observe_at_current 薄包装：取 tray_area 主观察位采一帧走完整管线。"""
+    site = rig.sites.sites_for("tray_area")[0]
+    return await rig.explorer.observe_at_current(site=site, stage="survey", session_id=session_id, roles=roles)
+
+
+class TestObserveAtCurrent:
+    @pytest.mark.asyncio
+    async def test_track_continues_across_stations(self, tmp_path):
+        """跨观察位延续：同一独立方块两帧观测 → 全局关联合并同一 instance_id
+        （stable 延续），轨迹保留，快照 revision 单调递增。"""
+        rig = make_rig(
+            tmp_path, [_block_frame("ORANGE", FAR_AWAY_XY), _block_frame("ORANGE", FAR_AWAY_XY)], baseline=True
+        )
+
+        first = await _observe(rig)
+        second = await _observe(rig)
+
+        first_block = first.active_blocks(color="ORANGE")
+        assert len(first_block) == 1
+        instance_id = first_block[0].instance_id
+        assert second.block_for(instance_id) is not None
+        assert second.track_for(instance_id).state is TrackState.ACTIVE
+        assert second.revision > first.revision
+        assert {t.kind for t in second.transitions if t.instance_id == instance_id} == {"stable"}
+
+    @pytest.mark.asyncio
+    async def test_block_lifecycle_events(self, tmp_path):
+        """轨迹生命周期：NEW → MOVED → OCCLUDED → REAPPEARED 分事件分别处理，
+        轨迹随事件推进（遮挡保留轨迹待重现、重现唯一关联重建 ID）。"""
+        moved_to = (0.16, -0.20)  # 距 FAR_AWAY 位移 60mm ≫ 3σ（联合 σ≈11mm）
+        rig = make_rig(
+            tmp_path,
+            [
+                _block_frame("ORANGE", FAR_AWAY_XY),  # NEW
+                _block_frame("ORANGE", moved_to),  # MOVED
+                make_snapshot(tray_slots=six_direct_slots()),  # OCCLUDED
+                _block_frame("ORANGE", FAR_AWAY_XY),  # REAPPEARED
+            ],
+            baseline=True,
+        )
+        s1 = await _observe(rig)
+        instance_id = s1.active_blocks(color="ORANGE")[0].instance_id
+        assert {t.kind for t in s1.transitions} == {"new"}
+
+        s2 = await _observe(rig)
+        assert s2.block_for(instance_id) is not None
+        assert {t.kind for t in s2.transitions} == {"moved"}
+        assert s2.track_for(instance_id).last_center_xy_m == moved_to
+
+        s3 = await _observe(rig)
+        assert s3.block_for(instance_id) is None  # 遮挡帧无确认观测
+        assert s3.track_for(instance_id).state is TrackState.OCCLUDED
+        assert {t.kind for t in s3.transitions} == {"occluded"}
+
+        s4 = await _observe(rig)
+        assert s4.block_for(instance_id) is not None
+        assert s4.track_for(instance_id).state is TrackState.ACTIVE
+        assert {t.kind for t in s4.transitions} == {"reappeared"}
+
+    @pytest.mark.asyncio
+    async def test_ambiguous_candidates_do_not_reuse_id(self, tmp_path):
+        """AMBIGUOUS：两候选竞争同一轨迹且唯一性不足 → 歧义（不复用旧 ID、
+        不推进轨迹），快照无确认观测、transitions 含 ambiguous。"""
+        far = FAR_AWAY_XY
+        near = (far[0] + 0.008, far[1])  # 8mm 间距（联合 σ≈11mm 内，多解）
+        rig = make_rig(
+            tmp_path, [_block_frame("RED", far), _multi_block_frame(("RED", far), ("RED", near))], baseline=True
+        )
+
+        s1 = await _observe(rig)
+        instance_id = s1.active_blocks(color="RED")[0].instance_id
+
+        s2 = await _observe(rig)
+        assert s2.active_blocks(color="RED") == ()  # 歧义不产出确定实体
+        assert {t.kind for t in s2.transitions} == {"ambiguous"}
+        assert s2.track_for(instance_id).state is TrackState.ACTIVE  # 轨迹保留现状
+        assert s2.track_for(instance_id).last_center_xy_m == far
+
+    @pytest.mark.asyncio
+    async def test_multiple_events_in_same_frame(self, tmp_path):
+        """多事件共存：同帧 ORANGE moved + CYAN occluded（一帧允许多个 transition）。"""
+        far = FAR_AWAY_XY
+        cyan_xy = (0.12, -0.20)
+        moved_to = (0.16, -0.20)
+        rig = make_rig(
+            tmp_path,
+            [
+                _multi_block_frame(("ORANGE", far), ("CYAN", cyan_xy)),
+                _block_frame("ORANGE", moved_to),
+            ],
+            baseline=True,
+        )
+        s1 = await _observe(rig)
+        orange_id = s1.active_blocks(color="ORANGE")[0].instance_id
+        cyan_id = s1.active_blocks(color="CYAN")[0].instance_id
+
+        s2 = await _observe(rig)
+        kinds = {t.kind for t in s2.transitions}
+        assert kinds == {"moved", "occluded"}
+        by_id = {t.instance_id for t in s2.transitions}
+        assert by_id == {orange_id, cyan_id}
+
+    @pytest.mark.asyncio
+    async def test_invalidate_instances_ends_only_specified(self, tmp_path):
+        """局部实例失效：只结束指定轨迹（ENDED），无关实例轨迹与区域绑定保留。"""
+        far = FAR_AWAY_XY
+        cyan_xy = (0.12, -0.20)
+        rig = make_rig(tmp_path, [_multi_block_frame(("ORANGE", far), ("CYAN", cyan_xy))], baseline=True)
+        s1 = await _observe(rig)
+        tracks = {track.color: track for track in s1.tracks}
+        orange_id = tracks["ORANGE"].instance_id
+        cyan_id = tracks["CYAN"].instance_id
+
+        invalidated = rig.explorer.invalidate_instances(
+            session_id="s1", instance_ids=(orange_id,), reason="世界系局部不可信"
+        )
+
+        assert invalidated.track_for(orange_id).state is TrackState.ENDED
+        assert invalidated.track_for(cyan_id).state is TrackState.ACTIVE
+        assert invalidated.revision > s1.revision
+        assert invalidated.binding_for("block_area") is not None  # 区域绑定不清空
+
+    @pytest.mark.asyncio
+    async def test_new_session_clears_tracks(self, tmp_path):
+        """新会话清空轨迹：survey 新 session 隐式重置，实例身份重新生成。"""
+        rig = make_rig(
+            tmp_path, [_block_frame("ORANGE", FAR_AWAY_XY), _block_frame("ORANGE", FAR_AWAY_XY)], baseline=True
+        )
+        s1 = await _observe(rig)
+        old_id = s1.active_blocks(color="ORANGE")[0].instance_id
+
+        snap_b = await rig.explorer.survey(
+            session_id="s2", required_role="tray_area", stage="assembly", motion=rig.motion
+        )
+        new_id = snap_b.active_blocks(color="ORANGE")[0].instance_id
+
+        assert new_id != old_id
+        assert rig.explorer.snapshot("s1") is None  # 旧会话快照不再可查
+
+
+class TestSurvey:
+    @pytest.mark.asyncio
+    async def test_survey_merges_same_block_across_stations(self, tmp_path):
+        """survey 多站合并：同一独立方块在全部观察位出现 → 全局关联合并同一
+        instance_id（稳定延续），轨迹跨站保留；遍历全部观察位（不止确认即返）。"""
+        block_frame = _block_frame("ORANGE", FAR_AWAY_XY)
+        rig = make_rig(tmp_path, [block_frame, block_frame], with_subs=True, baseline=True)
+        rig.sites.add_sub_site(TARGET_MAIN_SITE_ID)
+
+        snapshot = await rig.explorer.survey(
+            session_id="s1", required_role="tray_area", stage="assembly", motion=rig.motion
+        )
+
+        blocks = snapshot.active_blocks(color="ORANGE")
+        assert len(blocks) == 1  # 两站全局关联合并同一物理实体
+        assert len({track.instance_id for track in snapshot.tracks if track.color == "ORANGE"}) == 1
+        assert len(rig.motion.calls) == 2  # 全部有效观察点都被移动访问
+        assert snapshot.binding_for("tray_area").status is RegionStatus.CONFIRMED
+
+    @pytest.mark.asyncio
+    async def test_survey_capture_failure_counts_failure(self, tmp_path):
+        """survey 采集失败：某站采图抛异常 → 记会话失败（真正失败），继续遍历
+        其余站；正常帧不记失败；终态仍有成功帧快照与轨迹。"""
+        block_frame = _block_frame("ORANGE", FAR_AWAY_XY)
+        rig = make_rig(
+            tmp_path,
+            [block_frame, ValueError("camera link down"), block_frame],
+            with_subs=True,
+            baseline=True,
+        )
+        rig.sites.add_sub_site(TARGET_MAIN_SITE_ID)
+
+        snapshot = await rig.explorer.survey(
+            session_id="s1", required_role="tray_area", stage="assembly", motion=rig.motion
+        )
+
+        assert len(snapshot.failures) == 1
+        assert "采集失败" in snapshot.failures[0].reason
+        assert snapshot.active_blocks(color="ORANGE")  # 成功站轨迹仍在
+        assert snapshot.binding_for("tray_area").status is RegionStatus.CONFIRMED
+
+    @pytest.mark.asyncio
+    async def test_survey_all_stations_failed_unresolved(self, tmp_path):
+        """survey 全部观察点采集失败 → 终态 UNRESOLVED（不作负语义结论）。"""
+        rig = make_rig(
+            tmp_path,
+            [RuntimeError("cam down"), RuntimeError("cam down")],
+            with_subs=True,
+            baseline=True,
+        )
+        rig.sites.add_sub_site(TARGET_MAIN_SITE_ID)
+
+        snapshot = await rig.explorer.survey(
+            session_id="s1", required_role="tray_area", stage="assembly", motion=rig.motion
+        )
+
+        assert snapshot.binding_for("tray_area").status is RegionStatus.UNRESOLVED
+        assert len(snapshot.failures) == 2
+        assert snapshot.tracks == ()
+
+    @pytest.mark.asyncio
+    async def test_survey_does_not_count_occlusion_as_failure(self, tmp_path):
+        """遮挡不算失败：某站无块候选（正常遮挡）→ 仍成功观察（occluded 事件），
+        不上涨失败计数。"""
+        far = FAR_AWAY_XY
+        rig = make_rig(
+            tmp_path,
+            [_block_frame("ORANGE", far), make_snapshot(tray_slots=six_direct_slots())],
+            with_subs=True,
+            baseline=True,
+        )
+        rig.sites.add_sub_site(TARGET_MAIN_SITE_ID)
+
+        snapshot = await rig.explorer.survey(
+            session_id="s1", required_role="tray_area", stage="assembly", motion=rig.motion
+        )
+
+        assert snapshot.failures == ()
+        assert {t.kind for t in snapshot.transitions} == {"occluded"}
