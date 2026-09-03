@@ -135,11 +135,11 @@ def create_agent_router(gui: GuiServer, config: AppConfig) -> APIRouter:
 
     @router.delete("/waypoints/{name}")
     async def delete_waypoint(name: str):
-        # 子点位引用保护：被任务二观测站位配置引用的点位禁止经通用 DELETE 删除
-        if name in gui.stations.sub_station_names():
+        # 子点位引用保护：被任务二观察点配置引用的点位禁止经通用 DELETE 删除
+        if name in gui.sites.sub_waypoints():
             raise HTTPException(
                 status_code=400,
-                detail="该点位是任务二观测站位的补充观察点，请先在观测站位分组中移除",
+                detail="该点位是任务二观察点的补充观察位，请先在观察点分组中移除",
             )
         try:
             gui.waypoints.delete(name)

@@ -140,7 +140,9 @@ class AppConfig(BaseSettings):
 
     # ─── 点位文件 ───
     waypoint_file: str = "./runtime_config/waypoints.json"
+    # 旧观测站位配置（v1，#1333 过渡窗口保留注册，W3b 随旧实现一并退役）
     observation_stations_file: str = "./runtime_config/observation_stations.json"
+    observation_sites_file: str = "./runtime_config/observation_sites.json"
 
     def save(self, path: str | Path = ".env") -> None:
         """将当前配置写回 .env（原子持久化，issue #309）。

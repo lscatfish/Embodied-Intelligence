@@ -83,6 +83,7 @@ _RESTART = (
     "speech_assets_dir",
     "waypoint_file",
     "observation_stations_file",
+    "observation_sites_file",
     "task_timeout_s",
     "block_edge_mm",  # cli 组装 OpenCVDetectBackend 时捕获（单目估高尺寸先验）
     "camera_distortion_apply",  # issue #670：仅 .env 重启生效（backend 构造期捕获），不进 GUI 白名单
