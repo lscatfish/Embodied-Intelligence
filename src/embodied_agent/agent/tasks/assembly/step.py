@@ -371,6 +371,17 @@ class AssemblyStepExecutor:
                 slot_id=slot_key,
                 reason="placement_action",
             )
+            # 放置 = 自身动作产生的已知移动：同步结束该实例旧轨迹（#1331 W4
+            # invalidate_instances 设计用途），使下一帧复检走完整观察链时不把
+            # 「源区→槽内」判为独立 moved——否则 CONFIRMED 关系被原子提交误标
+            # ANOMALOUS，叠放承载前置闸随之失效（联合验收 5+1 场景暴露）。
+            # 当前探索会话尚无发布快照（无轨迹）则无需失效——下一帧即会话首帧
+            if self._explorer.snapshot(session_id) is not None:
+                self._explorer.invalidate_instances(
+                    session_id=session_id,
+                    instance_ids=(block_measurement.instance_id,),
+                    reason="placement_action",
+                )
             confirmation, anomaly_reason = await self._confirm_placement(
                 block_color,
                 target_color,
@@ -462,7 +473,8 @@ class AssemblyStepExecutor:
 
         承载候选不唯一或未确认落槽 = TARGET_UNRESOLVED（目标无法唯一解析，不叠放）。
         """
-        if confirmed_support_instance(support_color, workspace=self._workspace) is None:
+        confirmed_id = confirmed_support_instance(support_color, workspace=self._workspace)
+        if confirmed_id is None:
             self._log("agent", "support_not_placed", f"{support_color} 承载方块未确认落槽，不叠放")
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TARGET_UNRESOLVED)
         snapshot = await self._explorer.observe_at_current(
@@ -480,12 +492,19 @@ class AssemblyStepExecutor:
         )
         if isinstance(resolved, AssemblyStepResult):
             return resolved
-        return self._heights.bind_to_observation(
+        measurement = self._heights.bind_to_observation(
             resolved=resolved,
             instance=support,
             frame=self._observed_frame(snapshot),
             support_touch_z_m=self._slot_floor_touch_z(),
         )
+        # 高度已按观测实例解析（记录/消费 key 与观测身份一致）；承载关系身份
+        # 以 CONFIRMED 关系为事实源：放置动作会使承载块旧轨迹失效、重观测携带
+        # 新观测 ID——同色唯一候选 + 已确认落槽即同一物理块，关系建立统一回
+        # 确认 ID（槽关系/叠放关系一致，同一物理块不得双身份）
+        if measurement.instance_id != confirmed_id:
+            measurement = replace(measurement, instance_id=confirmed_id)
+        return measurement
 
     async def _reobserve_carried_target(
         self,

@@ -380,9 +380,13 @@ class ObservationExplorer:
         self._ensure_fixed_tracks(context)
         # 已确认固连关系作为关联提示（ANOMALOUS 方块不作板归一化基准，#1331 §七.3）
         confirmed_hints = tuple(rel for rel in context.relations if rel.state is RelationState.CONFIRMED)
+        # ENDED 轨迹不参与关联匹配——失效即终结（#1331 W4 invalidate_instances
+        # 语义）：自身动作放置后失效的轨迹若仍参与匹配，复检帧会把「源区→槽内」
+        # 判为独立 moved，CONFIRMED 关系被误标 ANOMALOUS（联合验收 5+1 暴露）
+        ended_tracks = {tid: track for tid, track in self._tracks.items() if track.state is TrackState.ENDED}
         association = associate_block_candidates(
             candidates=candidate_cls.block_candidates,
-            tracks=tuple(self._tracks.values()),
+            tracks=tuple(track for track in self._tracks.values() if track.state is not TrackState.ENDED),
             relation_hints=confirmed_hints,
             board_transform=candidate_cls.board_transform,
             revision=frame.snapshot_revision,
@@ -392,8 +396,10 @@ class ObservationExplorer:
         if not commit.applied:
             self._log("agent", "observe_commit_failed", f"session={self._session_id} reason={commit.reason}")
             raise RuntimeError(f"观察事件帧级提交失败（{commit.reason}），本帧不更新轨迹、不发布快照")
-        # 更新轨迹：关联结果即下一版完整轨迹（含 occluded/歧义保留/NEW 全量）
+        # 更新轨迹：关联结果即下一版完整轨迹（含 occluded/歧义保留/NEW 全量）；
+        # ENDED 轨迹仅在表留存（历史追溯），不参与后续帧的关联匹配
         self._tracks = {track.instance_id: track for track in association.tracks}
+        self._tracks.update(ended_tracks)
         self._transition_history.extend(classification.transitions)
 
         for role in roles:
