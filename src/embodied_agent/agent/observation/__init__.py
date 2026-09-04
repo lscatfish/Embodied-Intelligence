@@ -17,8 +17,9 @@
 - ``assessment.py`` — 单帧区域评估与统一场景归类（纯函数域：classify_scene_candidates
   板先归类产出候选解释 + finalize_scene_classification 合并关联/板事件 +
   assess_* 区域评估 + board_transform_from_anchors 锚点包装 +
-  match_slots_to_profile 候选对静态构型档案两轮法联合匹配（#1339 W2 bootstrap
-  专用，「候选→槽身份全局匹配」唯一实现）；拆开物理类型解释与跨帧身份关联，
+  match_slots_to_profile 候选对静态构型档案两轮法联合匹配 + complete_slots_from_profile
+  六槽补全构造单点（#1339 W2 bootstrap 专用，「候选→槽身份全局匹配」在 bootstrap
+  语境的唯一实现——classify 对动态基线的容差命中匹配是另一语义域）；拆开物理类型解释与跨帧身份关联，
   issue #1331 W3）；
 - ``explorer.py`` — ObservationExplorer 运行时区域探索唯一 I/O 编排者（discover
   遍历至确认 / bootstrap_tray 开局六槽基线多观察点重合锚点合并（#1339 W2，配

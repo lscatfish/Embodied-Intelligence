@@ -14,7 +14,9 @@
 - ``match_slots_to_profile(candidates, profile)``：单帧候选对**静态托盘构型
   档案**（#1339 W1）的联合匹配，两轮法（锚点拟合 → 预测消歧 → 终拟合）产出
   六槽完整槽观测 + local→world 变换（#1339 W2 / issue #1377 bootstrap 专用；
-  这是「候选→槽身份全局匹配」唯一实现，W5 复用不得复制）。
+  这是「候选→槽身份全局匹配」在 **bootstrap 语境**的唯一实现，W5 复用不得
+  复制——``classify_scene_candidates`` 对本局动态基线的预测容差命中匹配是
+  另一语义域（局中观察），不属重复实现）。
 
 整板刚体拟合复用 ``calibration/board/pose.py::estimate_board_transform``
 （grilling 3/7 决议 4：复用不复制——最小二乘/离群剔除/框角交叉验证数学已在
@@ -63,7 +65,7 @@ unresolved / inconsistent 判据（#1333 状态语义共识 + #1331 §六）：
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -110,6 +112,12 @@ TRAY_CONFIRM_MIN_MATCHED_SLOTS = 4
 # 托盘区确认的拟合 RMS 可接受阈值（米，未校准）：超闸不确认（降级 candidate），
 # 但拟合已剔除离群、RMS 只反映幸存锚点噪声，不构成矛盾故不判 inconsistent
 TRAY_RMS_GATE_M = 0.01
+# 基线提交（含传播补全）的最少直接槽锚点数（#1339 W2 评审 Spec-P2-1）：3 点
+# 相似变换唯一解 + 1 冗余——传播槽按定义与拟合自洽，无冗余锚点时「单槽档案
+# 错误」会被 5direct+1propagated 类结构掩盖（评审 Spec item3 构造性弱点收敛）；
+# 直接槽 3 个（= MIN_FIT_ANCHORS 可拟合但不冗余）不提交，换观察点/合并继续。
+# 未校准待 #1351 实测
+TRAY_BASELINE_MIN_DIRECT_SLOTS = 4
 # 板移动事件显著门槛（米/度）：检测噪声数 mm 之上、classify 槽匹配容差
 # （SLOT_MATCH_TOLERANCE_M=0.02）之下——本函数拟合的锚点被容差限定在小到中幅
 # 板动；超过容差的板动由板跟随链路（follow_board 无容差锚点）处理，不在此判定
@@ -192,9 +200,10 @@ def _fit_profile_transform(
     """锚点对 → ``estimate_board_transform``（anchor 直接喂 profile 局部坐标，
     ``SlotObservation`` 形状兼容；local→world 变换由该拟合给出）。
 
-    这是「候选 → 槽身份全局匹配」的拟合唯一实现（与
-    ``board_transform_from_anchors`` 同口径但锚侧为档案局部坐标），W5 复用不得
-    复制。
+    这是「候选 → 槽身份全局匹配」在 bootstrap 语境（静态构型档案）的拟合唯一
+    实现（与 ``board_transform_from_anchors`` 同口径但锚侧为档案局部坐标），
+    W5 复用不得复制；``classify_scene_candidates`` 对本局动态基线的预测容差
+    命中匹配是另一语义域（局中观察），不属重复实现。
     """
     anchor_map = {
         local.slot_id: SlotObservation(x_m=local.x_m, y_m=local.y_m, frame_angle_deg=local.direction_deg)
@@ -229,6 +238,31 @@ def _propagated_slot_observation(local: TraySlotLocal, transform: BoardTransform
     )
 
 
+def complete_slots_from_profile(
+    matched: Mapping[str, TraySlotObservation],
+    *,
+    profile: TrayConstellationProfile,
+    transform: BoardTransform,
+) -> tuple[TraySlotObservation, ...]:
+    """按档案槽键序输出六槽完整槽观测：命中槽透传、未命中槽经变换传播补全。
+
+    传播构造（source="propagated"、visible=False、evidence=
+    ``propagated:<slot_id>``、位置/方向经 ``BoardTransform.apply_slot`` 施加）
+    的唯一实现——``match_slots_to_profile`` 输出与 explorer 合并路径的缺槽补全
+    共用本单点，W5 复用不得复制。
+    """
+    local_by_color = _profile_slots_by_color(profile)
+    slots: list[TraySlotObservation] = []
+    for slot_id in TRAY_PROFILE_SLOT_IDS:
+        direct = matched.get(slot_id)
+        slots.append(
+            direct
+            if direct is not None
+            else _propagated_slot_observation(local_by_color[slot_id.removeprefix(TRAY_KEY_PREFIX)], transform)
+        )
+    return tuple(slots)
+
+
 def match_slots_to_profile(
     *,
     candidates: Sequence[TraySlotObservation],
@@ -254,11 +288,15 @@ def match_slots_to_profile(
        RMS > ``TRAY_RMS_GATE_M`` → unresolved（拟合 RMS 超闸）；
     5. 输出 slots：命中槽透传候选观测（保留 source/line_quality/
        occlusion_evidence/evidence_ids），未命中槽经 T₁ 传播（source=
-       propagated、visible=False）。
+       propagated、visible=False；补全构造单点见 ``complete_slots_from_profile``）。
+       候选不区分来源——direct/direct_line/block_marker 均可作锚点与命中槽
+       （block_marker = 已确认固连方块标记中心，残盘/复检后手场景）。
 
     anchor 直接喂 profile 局部坐标（``SlotObservation`` 形状兼容），local→world
     变换由 ``estimate_board_transform`` 拟合给出——本函数是「候选→槽身份全局
-    匹配」唯一实现，W5 复用不得复制。
+    匹配」在 bootstrap 语境（静态构型档案）的唯一实现，W5 复用不得复制；
+    ``classify_scene_candidates`` 对本局动态基线的预测容差命中匹配是另一语义
+    域（局中观察），不属重复实现。
     """
     by_color = _profile_slots_by_color(profile)
     grouped: dict[str, list[TraySlotObservation]] = {}
@@ -346,18 +384,10 @@ def match_slots_to_profile(
             matched_slot_ids=(),
         )
 
-    # 输出：命中槽透传 + 未命中槽经 T₁ 传播，按档案槽键序六槽完整
+    # 输出：命中槽透传 + 未命中槽经 T₁ 传播（补全构造单点），按档案槽键序六槽完整
     matched_by_id = {by_color[color].slot_id: obs for color, obs in matched.items()}
-    slots_out: list[TraySlotObservation] = []
-    for slot_id in TRAY_PROFILE_SLOT_IDS:
-        direct = matched_by_id.get(slot_id)
-        slots_out.append(
-            direct
-            if direct is not None
-            else _propagated_slot_observation(by_color[slot_id.removeprefix(TRAY_KEY_PREFIX)], final_fit)
-        )
     return ProfileSlotMatch(
-        slots=slots_out,
+        slots=complete_slots_from_profile(matched_by_id, profile=profile, transform=final_fit),
         board_transform=final_fit,
         status="ok",
         reason="",
@@ -974,6 +1004,7 @@ __all__ = [
     "RegionAssessment",
     "SLOT_MATCH_TOLERANCE_M",
     "SceneAssessmentContext",
+    "TRAY_BASELINE_MIN_DIRECT_SLOTS",
     "TRAY_CONFIRM_MIN_MATCHED_SLOTS",
     "TRAY_RMS_GATE_M",
     "TRAY_SLOT_COLORS",
@@ -983,6 +1014,7 @@ __all__ = [
     "board_transform_from_anchors",
     "candidates_by_color",
     "classify_scene_candidates",
+    "complete_slots_from_profile",
     "finalize_scene_classification",
     "match_slots_to_profile",
 ]
