@@ -23,7 +23,7 @@ from embodied_agent.calibration.board.pose import BoardTransform
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from assessment_testkit import TRAY_COLOR_PRIORS, slot_priors  # noqa: E402
 from step_testkit import FailingCompensation, RecordingCompensation  # noqa: E402
-from testkit_data import tray_baseline_snapshot  # noqa: E402
+from testkit_data import tray_baseline_submission  # noqa: E402
 
 
 def _relation_state_probe(workspace):
@@ -35,7 +35,8 @@ def _relation_state_probe(workspace):
 def _workspace(compensation) -> AssemblyWorkspace:
     """六槽基线 + 两条 CONFIRMED 固连关系的工作区（原子提交被测装配）。"""
     ws = AssemblyWorkspace(compensation)
-    ws.record_tray_baseline(tray_baseline_snapshot(slot_priors()))
+    submission, profile = tray_baseline_submission(slot_priors())
+    ws.record_tray_baseline(submission, profile=profile)
     ws.register_instance_color("INST_RED_1", "RED")
     ws.record_block_on_slot(instance_id="INST_RED_1", slot_id="T_GREEN", reason="placement_action")
     ws.register_instance_color("INST_CYAN_1", "CYAN")

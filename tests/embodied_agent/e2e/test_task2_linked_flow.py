@@ -66,6 +66,12 @@ from embodied_agent.agent.observation.explorer import ObservationExplorer
 from embodied_agent.agent.observation.sites import ObservationSiteStore
 from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
+from embodied_agent.agent.tray_profile.models import (
+    TrayConstellationProfile,
+    compute_geometry_digest,
+    localize_world_slots,
+)
+from embodied_agent.agent.tray_profile.store import TrayProfileStore
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import MotionConfigurationRepository
@@ -111,6 +117,11 @@ from step_testkit import FakeCompensation, MockAI, drive_orchestrator  # noqa: E
 
 # 观察悬停高度（基坐标系 z，米）：视野半宽 ≈0.21m（test_assembly_smoke 同款口径）
 _OBSERVE_Z = 0.4
+
+# 自由块（ON_TABLE）可见的源区侧观察阶段（#1339 W2）：height_catalog 开局建档 /
+# block_locate 单帧定位——观察位在源区，取景语义覆盖自由块；其余（托盘区侧）
+# 阶段注入源区同色候选会污染 bootstrap 联合匹配（见 LinkedVisionProxy 注释）
+_SOURCE_SIDE_STAGES = frozenset({"height_catalog", "block_locate"})
 
 
 class LinkedVisionProxy:
@@ -159,12 +170,15 @@ class LinkedVisionProxy:
                         evidence_ids=(),
                     )
                 )
-            elif block.state is BlockState.ON_TABLE:
+            elif block.state is BlockState.ON_TABLE and stage in _SOURCE_SIDE_STAGES:
                 # 自由块（#1362 高度链路）：以世界候选形态进入观察帧——远离槽网格
                 # 的九色候选经生产归类解释为独立方块（开局建档/单帧定位的实体来源）。
                 # 缝键用 block 前缀（B_<COLOR>）：托盘槽色与块色同池（六色各有对应
                 # 槽），复用 T_<COLOR> 会与真槽观测同键同色，污染 bootstrap 槽基线
-                # （同色双候选被当槽解释）
+                # （同色双候选被当槽解释）。#1339 W2 起仅源区侧阶段可见：目标区侧
+                # 阶段（bootstrap/复检）注入同色双候选会击穿 bootstrap 联合匹配的
+                # 唯一锚点门槛（sim 布局源/目标区仅 0.28m，几何过滤不可分，按阶段
+                # 语义裁剪——生产相机在托盘观察位本不覆盖源区取景语义）
                 slots.append(
                     TraySlotObservation(
                         slot_id=constellation_key("block", block.color.name),
@@ -210,6 +224,31 @@ class LinkedVisionProxy:
 
     def __getattr__(self, name):
         return getattr(self._real, name)
+
+
+def linked_tray_profile(world) -> TrayConstellationProfile:
+    """仿真世界托盘的静态构型档案（受控建档替身，#1339 W2）。
+
+    六槽世界观测与 ``LinkedVisionProxy.capture_observation`` 同一公式
+    （``world.tray.slot_centers()`` 经 ``table_to_base`` 换算 + tray yaw 为框角），
+    局部构型经生产 ``localize_world_slots`` 派生——bootstrap_tray 消费的档案与
+    观察帧真值天然自洽（替身只伪造建档 I/O，不复刻构型数学）。
+    """
+    yaw_deg = math.degrees(world.tray.yaw)
+    world_slots = [
+        (constellation_key("tray", color.name), *world.table_to_base(*xy), yaw_deg)
+        for color, xy in world.tray.slot_centers().items()
+    ]
+    local = localize_world_slots(world_slots)
+    return TrayConstellationProfile(
+        profile_id="linked-e2e-tray-profile",
+        revision=1,
+        model_id="SIM_TRAY",
+        slots=local,
+        created_at="2026-09-04T00:00:00+00:00",
+        evidence_ids=(),
+        geometry_digest=compute_geometry_digest(local),
+    )
 
 
 def _down_pose(x: float, y: float) -> RobotPose:
@@ -284,8 +323,12 @@ async def stack(tmp_path):
     speech = FakeSpeechClient()
     # 高度域组合根接线（#1364）：唯一 store/service/builder + 共享 explorer 注入
     # ctx——registry 任务工厂只消费不另建（生产 cli.py 同构，禁止各自读盘缓存）
+    # 静态托盘构型档案（#1339 W2）：受控建档替身（真值局部化）注入 explorer 与
+    # ctx，bootstrap_tray 消费
     workspace = AssemblyWorkspace(FakeCompensation())
     cancel = CancellationGuard()
+    tray_profile_store = TrayProfileStore(tmp_path / "tray_profile")
+    tray_profile_store.save(linked_tray_profile(rig.world))
     height_multiview = MultiViewHeightMeasurement(robot=rig.robot_service, vision=rig.vision)
     height_explorer = ObservationExplorer(
         robot=rig.robot_service,
@@ -294,6 +337,7 @@ async def stack(tmp_path):
         sites=sites,
         log=lambda module, action, data: None,
         cancel=cancel,
+        tray_profile_store=tray_profile_store,
     )
     height_store = ManualHeightProfileStore(tmp_path / "assembly" / "manual_block_heights.json")
     heights = BlockHeightService(height_store)
@@ -328,6 +372,7 @@ async def stack(tmp_path):
         heights=heights,
         height_builder=height_builder,
         explorer=height_explorer,
+        tray_profiles=tray_profile_store,
     )
     try:
         yield SimpleNamespace(

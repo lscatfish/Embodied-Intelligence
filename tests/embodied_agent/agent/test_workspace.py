@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -34,7 +35,7 @@ from testkit_data import (  # noqa: E402
     FRAME_ANGLE_DEG,
     TRAY_PRIORS,
     block_instance_snapshot,
-    tray_baseline_snapshot,
+    tray_baseline_submission,
 )
 
 
@@ -123,7 +124,8 @@ class TestPlacementRecord:
 
     def _place(self, ws: AssemblyWorkspace, *, slot_xy=(0.47, 0.40), confirmed=True) -> None:
         """单次放置的最小装配：建托盘基线 → 登记实例色 → 建关系（FAILED 追加异常标记）。"""
-        ws.record_tray_baseline(tray_baseline_snapshot({"T_YELLOW": slot_xy}))
+        submission, profile = tray_baseline_submission({"T_YELLOW": slot_xy})
+        ws.record_tray_baseline(submission, profile=profile)
         ws.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
         ws.record_block_on_slot(instance_id="B_RED_1", slot_id="T_YELLOW", reason="placement_action")
         if not confirmed:
@@ -166,9 +168,10 @@ class TestPlacementRecord:
 def _workspace_with_baseline() -> AssemblyWorkspace:
     """带六槽基线的工作区（TestBlockOnSlotRelation/TestTraySlotState 共用装配）。"""
     ws = _workspace(RecordingCompensation())
-    ws.record_tray_baseline(
-        tray_baseline_snapshot({WorkspaceObject.tray(color).constellation_key: xy for color, xy in TRAY_PRIORS.items()})
+    submission, profile = tray_baseline_submission(
+        {WorkspaceObject.tray(color).constellation_key: xy for color, xy in TRAY_PRIORS.items()}
     )
+    ws.record_tray_baseline(submission, profile=profile)
     return ws
 
 
@@ -238,15 +241,76 @@ class TestTraySlotState:
 
 
 class TestBaselineAndExploration:
-    """托盘基线与探索快照（issue #1333）：基线即建图先验、实例色登记、快照发布查询。"""
+    """托盘基线与探索快照（issue #1333 → #1339 W2 校验化提交）：基线即建图先验、
+    实例色登记、快照发布查询；完整六槽 + 校验通过才提交，失败无半更新。"""
 
     def test_record_tray_baseline_writes_mapping_priors(self):
+        """完整六槽提交成功：六槽基线/建图先验/框角建档全量写入（档案自洽）。"""
         ws = AssemblyWorkspace(RecordingCompensation())
-        ws.record_tray_baseline(tray_baseline_snapshot({"T_RED": (0.30, 0.40)}))
+        submission, profile = tray_baseline_submission({"T_RED": (0.30, 0.40)})
+        ws.record_tray_baseline(submission, profile=profile)
 
-        assert ws.mapped_count() == 1
+        assert ws.mapped_count() == 6
         assert ws.prior_positions(WorkspaceObject.tray("红")) == ((0.30, 0.40),)
         assert ws.prior_frame_angle(WorkspaceObject.tray("红")) == pytest.approx(FRAME_ANGLE_DEG)
+        assert ws.tray_slot_state("T_RED") is SlotState.EMPTY
+
+    def test_record_tray_baseline_rejects_missing_slot(self):
+        """缺槽（5/6）显式 ValueError，无半更新（基线未建、建图先验不写）。"""
+        ws = AssemblyWorkspace(RecordingCompensation())
+        submission, profile = tray_baseline_submission()
+        slots = tuple(slot for slot in submission.slots if slot.slot_id != "T_RED")
+        partial = replace(submission, slots=slots)
+
+        with pytest.raises(ValueError, match="恰六槽"):
+            ws.record_tray_baseline(partial, profile=profile)
+
+        assert ws.tray_slot_state("T_RED") is SlotState.UNKNOWN
+        assert ws.mapped_count() == 0
+
+    def test_record_tray_baseline_rejects_wrong_color_set(self):
+        """色集合错（T_CYAN 顶替槽色，纯块色永不匹配六槽基线）显式 ValueError。"""
+        ws = AssemblyWorkspace(RecordingCompensation())
+        submission, profile = tray_baseline_submission()
+        slots = tuple(
+            replace(slot, slot_id="T_CYAN", color="CYAN") if slot.slot_id == "T_RED" else slot
+            for slot in submission.slots
+        )
+
+        with pytest.raises(ValueError, match="六色槽键"):
+            ws.record_tray_baseline(replace(submission, slots=slots), profile=profile)
+
+        assert ws.tray_slot_state("T_RED") is SlotState.UNKNOWN
+        assert ws.mapped_count() == 0
+
+    def test_record_tray_baseline_rejects_revision_mismatch(self):
+        """提交包 revision 与当前档案不一致显式 ValueError（版本不匹配）。"""
+        ws = AssemblyWorkspace(RecordingCompensation())
+        submission, profile = tray_baseline_submission(revision=1)
+        newer_profile = tray_baseline_submission(revision=2)[1]
+
+        with pytest.raises(ValueError, match="不一致"):
+            ws.record_tray_baseline(submission, profile=newer_profile)
+
+        assert ws.tray_slot_state("T_RED") is SlotState.UNKNOWN
+        assert ws.mapped_count() == 0
+
+    def test_record_tray_baseline_rejects_profile_mismatch(self):
+        """构型矛盾（半数槽整体移位 50mm，非同一刚体）显式 ValueError，无半更新。"""
+        ws = AssemblyWorkspace(RecordingCompensation())
+        submission, profile = tray_baseline_submission()
+        moved = tuple(
+            replace(slot, center_xy_m=(slot.center_xy_m[0] + 0.05, slot.center_xy_m[1]))
+            if slot.slot_id in ("T_RED", "T_ORANGE", "T_YELLOW")
+            else slot
+            for slot in submission.slots
+        )
+
+        with pytest.raises(ValueError, match="构型不一致"):
+            ws.record_tray_baseline(replace(submission, slots=moved), profile=profile)
+
+        assert ws.tray_slot_state("T_RED") is SlotState.UNKNOWN
+        assert ws.mapped_count() == 0
 
     def test_publish_and_query_exploration(self):
         ws = _workspace(RecordingCompensation())
@@ -259,27 +323,19 @@ class TestBaselineAndExploration:
 
     def test_publish_registers_instance_colors_for_chinese_queries(self):
         ws = _workspace(RecordingCompensation())
-        ws.record_tray_baseline(tray_baseline_snapshot({"T_YELLOW": (0.47, 0.40)}))
+        submission, profile = tray_baseline_submission({"T_YELLOW": (0.47, 0.40)})
+        ws.record_tray_baseline(submission, profile=profile)
         ws.publish_exploration(block_instance_snapshot({"B_CYAN_1": "CYAN"}))
         ws.record_block_on_slot(instance_id="B_CYAN_1", slot_id="T_YELLOW", reason="placement_action")
 
         assert ws.placement_of("青") == "黄"
         assert ws.placed_blocks() == (("青", "黄"),)
 
-    def test_record_tray_baseline_skips_block_only_colors(self):
-        """改动 1 后托盘点帧的 T_CYAN 式纯块色槽观测不写进基线/建图先验。"""
-        ws = AssemblyWorkspace(RecordingCompensation())
-        ws.record_tray_baseline(tray_baseline_snapshot({"T_CYAN": (0.10, 0.42), "T_RED": (0.30, 0.40)}))
-
-        assert ws.mapped_count() == 1
-        assert ws.prior_positions(WorkspaceObject.tray("红")) == ((0.30, 0.40),)
-        assert ws.prior_positions(WorkspaceObject.tray("青")) == ()
-        assert "T_CYAN" not in ws.tray_constellation()
-
     def test_register_instance_color_derives_placement_queries(self):
         """装配步先行登记实例色（多目测量后、固连建立前后）：placement_of/placed_blocks 正确返回。"""
         ws = _workspace(RecordingCompensation())
-        ws.record_tray_baseline(tray_baseline_snapshot({"T_YELLOW": (0.47, 0.40)}))
+        submission, profile = tray_baseline_submission({"T_YELLOW": (0.47, 0.40)})
+        ws.record_tray_baseline(submission, profile=profile)
         ws.register_instance_color("B_CYAN_1", "青")  # 中文色入参归一为英文
         ws.record_block_on_slot(instance_id="B_CYAN_1", slot_id="T_YELLOW", reason="placement_action")
 
@@ -300,7 +356,8 @@ class TestSlideoutExclusion:
 
     def _workspace_with_slideout(self) -> AssemblyWorkspace:
         ws = _workspace(RecordingCompensation())
-        ws.record_tray_baseline(tray_baseline_snapshot({"T_GREEN": TRAY_PRIORS["绿"]}))
+        submission, profile = tray_baseline_submission({"T_GREEN": TRAY_PRIORS["绿"]})
+        ws.record_tray_baseline(submission, profile=profile)
         ws.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
         ws.record_block_on_slot(instance_id="B_RED_1", slot_id="T_GREEN", reason="placement_action")
         ws.record_slideout_exclusion((0.30, 0.42), reason="slideout_detected")
@@ -359,7 +416,8 @@ class TestBoardFollowPropagatesBaseline:
         排除圆心指向新位置（原 _placed_positions 传播语义）。"""
         compensation = RecordingCompensation()
         ws = _workspace(compensation)
-        ws.record_tray_baseline(tray_baseline_snapshot({"T_GREEN": TRAY_PRIORS["绿"]}))
+        submission, profile = tray_baseline_submission({"T_GREEN": TRAY_PRIORS["绿"]})
+        ws.record_tray_baseline(submission, profile=profile)
         ws.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
         ws.record_block_on_slot(instance_id="B_RED_1", slot_id="T_GREEN", reason="placement_action")
 
@@ -479,7 +537,8 @@ class TestObservationTransitionCommit:
     def _atomic_workspace(self, compensation) -> AssemblyWorkspace:
         """六槽/单槽基线 + 一条 CONFIRMED 固连关系（原子提交被测装配）。"""
         ws = AssemblyWorkspace(compensation)
-        ws.record_tray_baseline(tray_baseline_snapshot({"T_GREEN": TRAY_PRIORS["绿"]}))
+        submission, profile = tray_baseline_submission({"T_GREEN": TRAY_PRIORS["绿"]})
+        ws.record_tray_baseline(submission, profile=profile)
         ws.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
         ws.record_block_on_slot(instance_id="B_RED_1", slot_id="T_GREEN", reason="placement_action")
         if isinstance(compensation, RecordingCompensation):

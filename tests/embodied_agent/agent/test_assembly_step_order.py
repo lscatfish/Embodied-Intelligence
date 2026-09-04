@@ -54,7 +54,7 @@ from testkit_data import (  # noqa: E402
     WAYPOINT_SOURCE_OBS,
     WAYPOINT_TARGET_OBS,
     goto,
-    tray_baseline_snapshot,
+    tray_baseline_submission,
 )
 
 
@@ -91,7 +91,8 @@ def make_ctx(
     )
     # bootstrap 先行（生产由 runner.start() 的 explorer.discover 建基线，#1333 v2）：
     # 单步执行前托盘基线必须已建，测试经公开接口等价预置
-    ctx.workspace.record_tray_baseline(tray_baseline_snapshot(slot_priors()))
+    submission, profile = tray_baseline_submission(slot_priors())
+    ctx.workspace.record_tray_baseline(submission, profile=profile)
     return ctx
 
 

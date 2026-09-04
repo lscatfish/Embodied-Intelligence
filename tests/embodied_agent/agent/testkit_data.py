@@ -17,9 +17,19 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from embodied_agent.agent.observation.models import BlockObservation, ExplorationSnapshot
+from embodied_agent.agent.observation.models import (
+    BlockObservation,
+    ExplorationSnapshot,
+    TrayBaselineSubmission,
+)
 from embodied_agent.agent.observation.sites import sub_site_name
+from embodied_agent.agent.tray_profile.models import (
+    TrayConstellationProfile,
+    compute_geometry_digest,
+    localize_world_slots,
+)
 from embodied_agent.vision.models import TraySlotObservation
+from robot_protocol.colors import to_en
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import (
     HOME as HOME_KEY,
@@ -34,6 +44,7 @@ from robot_protocol.waypoint_names import (
 from robot_protocol.waypoint_names import (
     TASK_CARD_OBS as TASK_CARD_OBS_KEY,
 )
+from robot_protocol.workspace_keys import constellation_key
 
 # 生产事实派生：区主观察位点位名（"source_area_obs" / "target_area_obs"）
 SOURCE_OBS: str = SOURCE_AREA_OBS
@@ -126,10 +137,7 @@ def tray_baseline_snapshot(
     *,
     frame_angle_deg: float | None = FRAME_ANGLE_DEG,
 ) -> ExplorationSnapshot:
-    """托盘基线快照：槽键（"T_RED" 式英文缝键）→ 槽心坐标。
-
-    供 ``workspace.record_tray_baseline`` 消费的测试数据工厂（槽位即建图先验）。
-    """
+    """托盘基线实体快照（探索快照 fixtures；实体为槽观测，槽位即建图先验）。"""
     entities = tuple(
         TraySlotObservation(
             slot_id=slot_id,
@@ -152,6 +160,53 @@ def tray_baseline_snapshot(
         relations=(),
         failures=(),
     )
+
+
+# 六槽网格槽键 → 槽心（TRAY_PRIORS 的英文缝键形态，基线提交包工厂的补全基准）
+GRID_SLOT_XY: dict[str, tuple[float, float]] = {
+    constellation_key("tray", to_en(color)): xy for color, xy in TRAY_PRIORS.items()
+}
+
+
+def tray_baseline_submission(
+    slots: Mapping[str, tuple[float, float]] | None = None,
+    *,
+    frame_angle_deg: float | None = FRAME_ANGLE_DEG,
+    revision: int = 1,
+) -> tuple[TrayBaselineSubmission, TrayConstellationProfile]:
+    """六槽基线提交包 + 配套静态构型档案（#1339 W2 record_tray_baseline 测试数据）。
+
+    ``slots`` 可给部分槽（未给出的槽按 85mm 标准网格 ``GRID_SLOT_XY`` 补全）。
+    档案局部构型经生产 ``localize_world_slots`` 从六槽世界坐标派生（提交与档案
+    自洽，天然过 record_tray_baseline 的刚体校验），指纹经 ``compute_geometry_digest``
+    ——测试侧不复制构型数学。
+    """
+    world = dict(GRID_SLOT_XY)
+    world.update(slots or {})
+    local = localize_world_slots([(slot_id, xy[0], xy[1], frame_angle_deg) for slot_id, xy in world.items()])
+    profile = TrayConstellationProfile(
+        profile_id="test-tray-profile",
+        revision=revision,
+        model_id="TEST_TRAY",
+        slots=local,
+        created_at="2026-09-04T00:00:00+00:00",
+        evidence_ids=(),
+        geometry_digest=compute_geometry_digest(local),
+    )
+    submission = TrayBaselineSubmission(
+        slots=tray_baseline_snapshot(world, frame_angle_deg=frame_angle_deg).entities,
+        profile_revision=revision,
+        board_transform=None,
+        anchor_slot_ids=tuple(world),
+        evidence_ids=(),
+    )
+    return submission, profile
+
+
+def grid_baseline_profile(*, revision: int = 1) -> TrayConstellationProfile:
+    """标准网格六槽档案（make_ctx/e2e 预置 store 用，与 ``tray_baseline_submission``
+    同一派生口径）。"""
+    return tray_baseline_submission(revision=revision)[1]
 
 
 def block_instance_snapshot(instances: Mapping[str, str]) -> ExplorationSnapshot:

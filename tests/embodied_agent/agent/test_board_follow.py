@@ -48,7 +48,7 @@ from test_assembly_step_order import make_motion  # noqa: E402
 from testkit_data import (  # noqa: E402
     FRAME_ANGLE_DEG,
     block_instance_snapshot,
-    tray_baseline_snapshot,
+    tray_baseline_submission,
 )
 
 _TRAY_PRIORS = {WorkspaceObject.tray(color).constellation_key: xy for color, xy in TRAY_COLOR_PRIORS.items()}
@@ -132,7 +132,8 @@ def _make_ctx(explorer: FakeExplorer, *, anchor=None):
     ctx.compensation = compensation
     ctx.workspace = AssemblyWorkspace(compensation, log=ctx.log)
     # 建图走托盘基线链路（issue #1333：基线即建图先验，同步写 _mapped/_mapped_frame_angles）
-    ctx.workspace.record_tray_baseline(tray_baseline_snapshot(slot_priors()))
+    submission, profile = tray_baseline_submission(slot_priors())
+    ctx.workspace.record_tray_baseline(submission, profile=profile)
     ctx.follower = make_follower(ctx.workspace)
     return ctx, compensation
 

@@ -34,7 +34,7 @@ from step_testkit import (  # noqa: E402
     same_color_carried_frame,
     slot_priors,
 )
-from testkit_data import tray_baseline_snapshot  # noqa: E402
+from testkit_data import tray_baseline_submission  # noqa: E402
 
 
 class _Vision(VmHeightSeam):
@@ -70,7 +70,8 @@ class _Gui:
 def _env(explorer: FakeExplorer, *, robot=None, gui=None) -> StepEnv:
     ctx = StepEnv(robot or _Robot(), _Vision(), gui=gui, explorer=explorer)
     # 生产调用序：runner.start() 的 explorer.discover bootstrap 建基线（测试等价预置）
-    ctx.workspace.record_tray_baseline(tray_baseline_snapshot(slot_priors()))
+    submission, profile = tray_baseline_submission(slot_priors())
+    ctx.workspace.record_tray_baseline(submission, profile=profile)
     return ctx
 
 

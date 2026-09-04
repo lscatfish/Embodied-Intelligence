@@ -55,6 +55,7 @@ from embodied_agent.agent.observation.explorer import ObservationExplorer
 from embodied_agent.agent.observation.sites import ObservationSiteStore
 from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
+from embodied_agent.agent.tray_profile.store import TrayProfileStore
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyTask, UnresolvedAssemblyStep
 from embodied_agent.motion.configuration import MotionConfigurationRepository
@@ -87,6 +88,7 @@ from test_task2_linked_flow import (  # noqa: E402  LinkedVisionProxy 与观察�
     TARGET_OBS_POSE,
     TASK_CARD_OBS_POSE,
     LinkedVisionProxy,
+    linked_tray_profile,
 )
 
 # 完成条件轮询上限（秒）：单场景全流程含渲染预计 10~25s（#697 风险 3 批准口径）
@@ -171,6 +173,10 @@ async def _build_stack(
     workspace = AssemblyWorkspace(FakeCompensation())
     cancel = CancellationGuard()
     proxy = LinkedVisionProxy(rig.vision, rig.world)
+    # 静态托盘构型档案（#1339 W2）：受控建档替身（真值局部化，与 stack fixture
+    # 同一 linked_tray_profile 单一事实源），bootstrap_tray 消费
+    tray_profile_store = TrayProfileStore(tmp / "tray_profile")
+    tray_profile_store.save(linked_tray_profile(rig.world))
     height_explorer = ObservationExplorer(
         robot=rig.robot_service,
         vision=proxy,
@@ -178,6 +184,7 @@ async def _build_stack(
         sites=sites,
         log=lambda module, action, data: None,
         cancel=cancel,
+        tray_profile_store=tray_profile_store,
     )
     # MANUAL 高度模式（联合验收关键决策，见模块 docstring）：预填档案 + 切模式，
     # 任务二 start_session 得到 MANUAL 模式 → 跳过开局多目建档 → 多块世界可行
@@ -216,6 +223,7 @@ async def _build_stack(
         heights=heights,
         height_builder=height_builder,
         explorer=height_explorer,
+        tray_profiles=tray_profile_store,
     )
     return SimpleNamespace(
         world=rig.world,

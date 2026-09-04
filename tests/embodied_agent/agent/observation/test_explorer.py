@@ -27,7 +27,7 @@ from assessment_testkit import (
     slot_obs,
 )
 from step_testkit import FailingCompensation, LogRecorder, RecordingRobot, make_cancel
-from testkit_data import WAYPOINT_TARGET_OBS, fake_waypoint_world
+from testkit_data import WAYPOINT_TARGET_OBS, fake_waypoint_world, tray_baseline_submission
 
 from embodied_agent.agent.observation.explorer import ObservationExplorer
 from embodied_agent.agent.observation.models import RegionStatus, RelationState, TrackState
@@ -37,6 +37,7 @@ from embodied_agent.agent.observation.sites import (
     ObservationSiteStore,
     sub_site_name,
 )
+from embodied_agent.agent.tray_profile.store import TrayProfileStore
 from embodied_agent.agent.workspace import AssemblyWorkspace, WorkspaceObject
 from embodied_agent.vision.models import TraySlotObservation
 
@@ -106,11 +107,23 @@ def write_sites_document(tmp_path, entries) -> ObservationSiteStore:
     return ObservationSiteStore(path)
 
 
-def make_rig(tmp_path, frames, *, baseline=False, with_subs=False, sites=None, failure_limit=3, compensation=None):
+def make_rig(
+    tmp_path,
+    frames,
+    *,
+    baseline=False,
+    with_subs=False,
+    sites=None,
+    failure_limit=3,
+    compensation=None,
+    tray_profile_store=None,
+):
     """探索装配束：真实 workspace/sites + 记录型 robot/vision/motion 替身。
 
     compensation 非 None 时注入补偿替身（提交失败注入/探针，workspace 侧聚合
-    测试职责），基线照常经公开接口建立。
+    测试职责），基线照常经公开接口建立。tray_profile_store 非 None 时接线
+    explorer（#1339 W2 bootstrap_tray 消费）；store 装配助手见
+    ``make_tray_profile_store``。
     """
     robot = RecordingRobot(waypoints=fake_waypoint_world(with_subs=with_subs))
     vision = FakeVision(frames)
@@ -134,6 +147,7 @@ def make_rig(tmp_path, frames, *, baseline=False, with_subs=False, sites=None, f
         make_cancel(),
         failure_limit=failure_limit,
         recapture_delay_s=0.0,
+        tray_profile_store=tray_profile_store,
     )
     return SimpleNamespace(
         robot=robot,
@@ -144,6 +158,14 @@ def make_rig(tmp_path, frames, *, baseline=False, with_subs=False, sites=None, f
         motion=motion,
         explorer=explorer,
     )
+
+
+def make_tray_profile_store(tmp_path, *, with_profile=True):
+    """bootstrap_tray 测试档案 store：默认预存与测试网格自洽的六槽档案。"""
+    store = TrayProfileStore(tmp_path / "tray_profile")
+    if with_profile:
+        store.save(tray_baseline_submission()[1])
+    return store
 
 
 def _events(recorder: LogRecorder) -> list[str]:
@@ -632,6 +654,188 @@ class TestCommitFailureAtomicity:
 
         # 观察管线错误不是采集失败：无失败记录、无快照发布
         assert rig.explorer.snapshot("s1") is None
+
+
+class TestBootstrapTray:
+    """bootstrap_tray（#1339 W2 / issue #1377）：单帧完整直接建基线 + 多观察点
+    部分槽观测经重合锚点闸合并；档案 NOT_READY 不采帧；不重试、不猜。"""
+
+    @staticmethod
+    def _partial_frame(colors, *, image_path=None, offset_by_color=None):
+        """部分色直接槽观测帧（网格先验，可按色偏移/换证据路径）。"""
+        frame = make_snapshot(tray_slots=direct_slots_for(colors))
+        if offset_by_color:
+            frame = dataclasses.replace(
+                frame,
+                tray_slots=tuple(
+                    slot_obs(
+                        slot.color,
+                        (
+                            slot.center_xy_m[0] + offset_by_color.get(slot.color, (0.0, 0.0))[0],
+                            slot.center_xy_m[1] + offset_by_color.get(slot.color, (0.0, 0.0))[1],
+                        ),
+                    )
+                    for slot in frame.tray_slots
+                ),
+            )
+        if image_path is not None:
+            frame = dataclasses.replace(frame, image_path=image_path)
+        return frame
+
+    @pytest.mark.asyncio
+    async def test_single_frame_six_slots_confirmed(self, tmp_path):
+        """a. 单帧六槽完整 → CONFIRMED + submission 产出 + record 前置数据齐
+        （提交包经 workspace 校验原子写入基线）。"""
+        store = make_tray_profile_store(tmp_path)
+        rig = make_rig(tmp_path, [_hit_frame()], tray_profile_store=store)
+
+        snapshot = await rig.explorer.bootstrap_tray(session_id="s1", stage="assembly_bootstrap", motion=rig.motion)
+
+        assert snapshot.binding_for("tray_area").status is RegionStatus.CONFIRMED
+        assert "单帧六槽完整" in snapshot.binding_for("tray_area").reason
+        submission = rig.explorer.tray_baseline_submission("s1")
+        assert submission is not None
+        assert len(submission.slots) == 6
+        assert len(submission.anchor_slot_ids) == 6
+        assert submission.profile_revision == 1
+        assert set(submission.slots) == set(snapshot.entities)
+        # record 前置数据齐：提交包 + 档案过 workspace 校验（基线从未建到六槽可查）
+        rig.workspace.record_tray_baseline(submission, profile=store.load())
+        assert rig.workspace.prior_positions(WorkspaceObject.tray("红")) == (TRAY_COLOR_PRIORS["RED"],)
+
+    @pytest.mark.asyncio
+    async def test_merge_two_frames_confirmed(self, tmp_path):
+        """b. 帧1 三槽 + 帧2 四槽（共同槽 RED 位置一致）→ 合并成功 submission
+        （验收原文 3→4 场景），证据 = 两帧证据帧并集。"""
+        rig = make_rig(
+            tmp_path,
+            [
+                self._partial_frame(("RED", "ORANGE", "YELLOW"), image_path="data/evidence/f1.jpg"),
+                self._partial_frame(("RED", "GREEN", "BLUE", "PURPLE"), image_path="data/evidence/f2.jpg"),
+            ],
+            with_subs=True,
+            tray_profile_store=make_tray_profile_store(tmp_path),
+        )
+        rig.sites.add_sub_site(TARGET_MAIN_SITE_ID)
+
+        snapshot = await rig.explorer.bootstrap_tray(session_id="s1", stage="assembly_bootstrap", motion=rig.motion)
+
+        binding = snapshot.binding_for("tray_area")
+        assert binding.status is RegionStatus.CONFIRMED
+        assert "合并六槽完整" in binding.reason
+        submission = rig.explorer.tray_baseline_submission("s1")
+        assert submission is not None
+        assert len(submission.anchor_slot_ids) == 6
+        assert submission.evidence_ids == ("data/evidence/f1.jpg", "data/evidence/f2.jpg")
+        assert submission.board_transform is not None
+        assert all(slot.source == "direct_color" for slot in submission.slots)
+
+    @pytest.mark.asyncio
+    async def test_no_common_slots_not_merged(self, tmp_path):
+        """c. 无共同槽键两帧 → 不得拼接（跳过本帧不合并），终态 CANDIDATE 3/6。"""
+        rig = make_rig(
+            tmp_path,
+            [
+                self._partial_frame(("RED", "ORANGE", "YELLOW")),
+                self._partial_frame(("GREEN", "BLUE", "PURPLE")),
+            ],
+            with_subs=True,
+            tray_profile_store=make_tray_profile_store(tmp_path),
+        )
+        rig.sites.add_sub_site(TARGET_MAIN_SITE_ID)
+
+        snapshot = await rig.explorer.bootstrap_tray(session_id="s1", stage="assembly_bootstrap", motion=rig.motion)
+
+        binding = snapshot.binding_for("tray_area")
+        assert binding.status is RegionStatus.CANDIDATE
+        assert "3/6" in binding.reason
+        assert "无共同槽键" in snapshot.failures[-1].reason
+        slot_ids = {entity.slot_id for entity in snapshot.entities}
+        assert slot_ids == {"T_RED", "T_ORANGE", "T_YELLOW"}  # 缓存保持首帧
+        assert rig.explorer.tray_baseline_submission("s1") is None
+
+    @pytest.mark.asyncio
+    async def test_common_slot_shift_resets_cache(self, tmp_path):
+        """d. 共同槽位置差 > 容差（两帧间整板平移 30mm）→ 丢弃全部缓存，以本帧
+        direct 槽重立基准（不许跨板位姿拼接）。
+
+        注：单槽移位场景由拟合离群剔除 + 预测容差消歧消化（槽观测不入锚点，
+        见 test_assessment L0），重合闸防御的是帧间整板位移。
+        """
+        shift = {"RED": (0.03, 0.0), "ORANGE": (0.03, 0.0), "YELLOW": (0.03, 0.0)}
+        rig = make_rig(
+            tmp_path,
+            [
+                self._partial_frame(("RED", "ORANGE", "YELLOW")),
+                self._partial_frame(("RED", "ORANGE", "YELLOW"), offset_by_color=shift),
+            ],
+            with_subs=True,
+            tray_profile_store=make_tray_profile_store(tmp_path),
+        )
+        rig.sites.add_sub_site(TARGET_MAIN_SITE_ID)
+
+        snapshot = await rig.explorer.bootstrap_tray(session_id="s1", stage="assembly_bootstrap", motion=rig.motion)
+
+        assert snapshot.binding_for("tray_area").status is RegionStatus.CANDIDATE
+        assert "tray_bootstrap_cache_reset" in _events(rig.log_recorder)
+        # 缓存重立：实体来自第二帧（RED 在偏移位置），不是首帧缓存
+        red = next(entity for entity in snapshot.entities if entity.slot_id == "T_RED")
+        assert red.center_xy_m[0] == pytest.approx(TRAY_COLOR_PRIORS["RED"][0] + 0.03)
+
+    @pytest.mark.asyncio
+    async def test_profile_not_ready_no_capture(self, tmp_path):
+        """e. 档案 NOT_READY（store 空目录）→ UNRESOLVED 且不采帧不移动。"""
+        rig = make_rig(
+            tmp_path,
+            [_hit_frame()],
+            tray_profile_store=make_tray_profile_store(tmp_path, with_profile=False),
+        )
+
+        snapshot = await rig.explorer.bootstrap_tray(session_id="s1", stage="assembly_bootstrap", motion=rig.motion)
+
+        binding = snapshot.binding_for("tray_area")
+        assert binding.status is RegionStatus.UNRESOLVED
+        assert "NOT_READY" in binding.reason
+        assert rig.vision.calls == []  # 不采帧
+        assert rig.motion.calls == []  # 不移动
+        assert snapshot.entities == ()
+
+    @pytest.mark.asyncio
+    async def test_store_unwired_raises(self, tmp_path):
+        """f. store 未接线 → RuntimeError（组合根必须注入 TrayProfileStore）。"""
+        rig = make_rig(tmp_path, [_hit_frame()])
+
+        with pytest.raises(RuntimeError, match="未接线"):
+            await rig.explorer.bootstrap_tray(session_id="s1", stage="assembly_bootstrap", motion=rig.motion)
+
+    @pytest.mark.asyncio
+    async def test_new_session_clears_merge_cache(self, tmp_path):
+        """g. 会话重置：新 session 隐式清空合并缓存（旧缓存不跨会话泄漏）。"""
+        rig = make_rig(
+            tmp_path,
+            [
+                self._partial_frame(("RED", "ORANGE", "YELLOW")),  # 会话 A 帧1：3 槽缓存
+                self._partial_frame(("RED", "ORANGE", "YELLOW")),  # 会话 A 帧2：无新增（A 终态 CANDIDATE）
+                self._partial_frame(("RED", "ORANGE", "YELLOW")),  # 会话 B 帧1（缓存清空后重建）
+                self._partial_frame(("RED", "GREEN", "BLUE", "PURPLE")),  # 会话 B 帧2 凑齐
+            ],
+            with_subs=True,
+            tray_profile_store=make_tray_profile_store(tmp_path),
+        )
+        rig.sites.add_sub_site(TARGET_MAIN_SITE_ID)
+
+        first = await rig.explorer.bootstrap_tray(session_id="A", stage="assembly_bootstrap", motion=rig.motion)
+        assert first.binding_for("tray_area").status is RegionStatus.CANDIDATE
+        assert rig.explorer.tray_baseline_submission("A") is None
+
+        second = await rig.explorer.bootstrap_tray(session_id="B", stage="assembly_bootstrap", motion=rig.motion)
+
+        # B 需两帧才凑齐（若 A 的缓存泄漏，B 首帧即六槽）→ 两个 site 均被访问
+        assert second.binding_for("tray_area").status is RegionStatus.CONFIRMED
+        assert len(second.binding_for("tray_area").site_ids) == 2
+        assert len(rig.vision.calls) == 4  # A 2 帧 + B 2 帧
+        assert rig.explorer.tray_baseline_submission("B") is not None
+        assert rig.explorer.tray_baseline_submission("A") is None
 
 
 class TestBoardAndFixedBlockSimultaneousMove:

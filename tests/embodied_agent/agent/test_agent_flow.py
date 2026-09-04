@@ -79,9 +79,12 @@ from testkit_data import (  # noqa: E402
     WAYPOINT_SOURCE_OBS,
     WAYPOINT_TARGET_OBS,
     block_instance_snapshot,
+    grid_baseline_profile,
     tray_baseline_snapshot,
+    tray_baseline_submission,
 )
 
+from embodied_agent.agent.tray_profile.store import TrayProfileStore  # noqa: E402
 from robot_protocol.workspace_keys import constellation_key  # noqa: E402
 
 # ─── Mock VM（采图客户端 + 区域感知检测状态机；检测消费归 FakeAssemblyBackend） ───
@@ -376,6 +379,10 @@ def make_ctx(
         log=lambda module, action, data: None,
         multiview_motion_factory=lambda motion: TaskMotionMultiviewAdapter(motion, robot_service, area="source"),
     )
+    # 静态托盘构型档案（#1339 W2）：预存与测试网格自洽的六槽档案——runner 侧
+    # bootstrap 经 ctx.tray_profiles 校验 FakeExplorer 默认提交包（生产 cli 同构）
+    tray_profile_store = TrayProfileStore(tmp_path / "tray_profile")
+    tray_profile_store.save(grid_baseline_profile())
     ctx = AgentContext(
         config=config,
         speech=speech,
@@ -398,6 +405,7 @@ def make_ctx(
         heights=heights,
         height_builder=height_builder,
         explorer=explorer,
+        tray_profiles=tray_profile_store,
     )
     return ctx, vm, robot_client
 
@@ -547,6 +555,18 @@ class TestAssemblyTask:
         # 报告携带解析所消费的规则 profile（#1368 报告字段；MockAI 不设 profile，
         # 生产经 AIClient 填默认「现行赛制」）
         assert report["rule_profile"] == ""
+
+    @pytest.mark.asyncio
+    async def test_bootstrap_tray_profiles_unwired_raises(self, tmp_path):
+        """#1339 W2 组合根纪律：ctx.tray_profiles 未接线（None）→ bootstrap 前
+        显式 RuntimeError（生产恒接线，测试边界显式报错不兜底）。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        ctx.tray_profiles = None
+        runner = make_assembly_runner(ctx, explorer=FakeExplorer())
+
+        with pytest.raises(RuntimeError, match="TrayProfileStore"):
+            await runner.start()
 
     @pytest.mark.asyncio
     async def test_bootstrap_failure_writes_failed_report(self, tmp_path):
@@ -1030,7 +1050,8 @@ class TestDisambiguation:
         placed_tray = TrayObject(x=0.31, y=-0.17, color="yellow", capture_pose=pose)
         # 已放置排除集（issue #1333 固连派生）：基线槽坐标 = 放置时观测位置
         slot_key = constellation_key("tray", placed_tray.color)
-        ctx.workspace.record_tray_baseline(tray_baseline_snapshot({slot_key: ctx.vision.base_position(placed_tray)}))
+        submission, profile = tray_baseline_submission({slot_key: ctx.vision.base_position(placed_tray)})
+        ctx.workspace.record_tray_baseline(submission, profile=profile)
         ctx.workspace.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
         ctx.workspace.record_block_on_slot(instance_id="B_RED_1", slot_id=slot_key, reason="placement_action")
 

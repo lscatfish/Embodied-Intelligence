@@ -18,7 +18,7 @@ from testkit_data import (  # noqa: E402
     FRAME_ANGLE_DEG,
     TARGET_POSE,
     TRAY_PRIORS,
-    tray_baseline_snapshot,
+    tray_baseline_submission,
 )
 
 from embodied_agent.agent.workspace import AssemblyWorkspace
@@ -53,7 +53,8 @@ def make_workspace(*, baseline: bool = True) -> AssemblyWorkspace:
 
 def record_six_slot_baseline(workspace: AssemblyWorkspace) -> None:
     """经公开接口 record_tray_baseline 建立六槽基线（槽位即建图先验）。"""
-    workspace.record_tray_baseline(tray_baseline_snapshot(slot_priors()))
+    submission, profile = tray_baseline_submission(slot_priors())
+    workspace.record_tray_baseline(submission, profile=profile)
 
 
 def register_instances(workspace: AssemblyWorkspace, instances: Mapping[str, str]) -> None:

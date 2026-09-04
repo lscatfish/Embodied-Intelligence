@@ -10,6 +10,9 @@ oracle 断言走 board_transform_from_anchors 对精确刚体对应关系的闭�
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
 from assessment_testkit import (
     FAR_AWAY_XY,
@@ -27,6 +30,10 @@ from assessment_testkit import (
     slot_obs,
 )
 
+# 复用 tray_profile 域测试档案工厂（85mm 2×3 网格局部坐标单一事实源，#1376）
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tray_profile"))
+from tray_profile_testkit import make_profile  # noqa: E402
+
 from embodied_agent.agent.observation import (
     RegionStatus,
     SceneClassification,
@@ -37,9 +44,12 @@ from embodied_agent.agent.observation import (
     board_transform_from_anchors,
     classify_scene_candidates,
     finalize_scene_classification,
+    match_slots_to_profile,
 )
+from embodied_agent.agent.tray_profile import TRAY_PROFILE_SLOT_IDS
 from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation
 from robot_protocol.block_specs import top_size_mm_for
+from robot_protocol.placement_math import wrap_yaw_deviation_deg
 
 
 def _classify(workspace, tray_slots, *, snapshot=None):
@@ -103,6 +113,147 @@ class TestBoardTransformFromAnchors:
             propagated = fitted.apply_slot(base)
             assert propagated.x_m == pytest.approx(observed.x_m, abs=1e-9)
             assert propagated.y_m == pytest.approx(observed.y_m, abs=1e-9)
+
+
+# ─── match_slots_to_profile：候选对静态构型档案联合匹配（#1339 W2，L0 纯函数） ───
+
+
+class TestMatchSlotsToProfile:
+    """两轮法联合匹配：85mm 网格局部档案 + 整体旋转平移合成世界候选（oracle =
+    ``BoardTransform.apply_point``，复用生产数学不复刻公式）。"""
+
+    TRUTH = BoardTransform(dx_m=0.05, dy_m=-0.03, rotation_deg=12.0, inlier_count=6, rms_residual_m=0.0)
+
+    def _world_candidate(self, local, *, offset_xy=(0.0, 0.0)):
+        """档案局部槽经真值刚体变换合成为该槽世界候选（可整体偏移）。"""
+        x, y = self.TRUTH.apply_point(local.x_m, local.y_m)
+        angle = (
+            None
+            if local.direction_deg is None
+            else wrap_yaw_deviation_deg(local.direction_deg + self.TRUTH.rotation_deg)
+        )
+        return slot_obs(
+            local.slot_id.removeprefix("T_"),
+            (x + offset_xy[0], y + offset_xy[1]),
+            frame_angle_deg=angle,
+        )
+
+    def _candidates(self, *, skip_colors=(), offset_by_color=None):
+        """六槽档案世界候选合成（可跳色 / 按色整体偏移）。"""
+        profile = make_profile()
+        extras = []
+        for local in profile.slots:
+            color = local.slot_id.removeprefix("T_")
+            if color in skip_colors:
+                continue
+            offset = (offset_by_color or {}).get(color, (0.0, 0.0))
+            extras.append(self._world_candidate(local, offset_xy=offset))
+        return profile, extras
+
+    def test_six_direct_hits_full_match(self):
+        """a. 六槽全直接命中单帧：ok、matched=6、零传播，local→world 拟合恢复真值。"""
+        profile, candidates = self._candidates()
+
+        result = match_slots_to_profile(candidates=candidates, profile=profile)
+
+        assert result.status == "ok"
+        assert result.reason == ""
+        assert result.matched_slot_ids == TRAY_PROFILE_SLOT_IDS
+        assert all(slot.source == "direct_color" and slot.visible for slot in result.slots)
+        assert result.board_transform is not None
+        assert result.board_transform.dx_m == pytest.approx(self.TRUTH.dx_m, abs=1e-6)
+        assert result.board_transform.dy_m == pytest.approx(self.TRUTH.dy_m, abs=1e-6)
+        assert result.board_transform.rotation_deg == pytest.approx(self.TRUTH.rotation_deg, abs=1e-6)
+        assert result.board_transform.inlier_count == 6
+
+    def test_partial_direct_propagates_missing(self):
+        """b. 3 direct + 3 propagated：传播槽 source/visible/中心=拟合传播位置
+        （mm 级断言）、方向随旋转折叠。"""
+        profile, candidates = self._candidates(skip_colors=("GREEN", "BLUE", "PURPLE"))
+
+        result = match_slots_to_profile(candidates=candidates, profile=profile)
+
+        assert result.status == "ok"
+        assert result.matched_slot_ids == TRAY_PROFILE_SLOT_IDS[:3]
+        propagated = {slot.slot_id: slot for slot in result.slots if slot.source == "propagated"}
+        assert set(propagated) == {"T_GREEN", "T_BLUE", "T_PURPLE"}
+        local_by_id = {slot.slot_id: slot for slot in profile.slots}
+        for slot_id, slot in propagated.items():
+            assert not slot.visible
+            expected_x, expected_y = self.TRUTH.apply_point(local_by_id[slot_id].x_m, local_by_id[slot_id].y_m)
+            assert slot.center_xy_m[0] == pytest.approx(expected_x, abs=1e-3)
+            assert slot.center_xy_m[1] == pytest.approx(expected_y, abs=1e-3)
+            assert slot.evidence_ids == (f"propagated:{slot_id}",)
+        green_direction = local_by_id["T_GREEN"].direction_deg
+        assert propagated["T_GREEN"].frame_angle_deg == pytest.approx(
+            wrap_yaw_deviation_deg(green_direction + self.TRUTH.rotation_deg), abs=1e-6
+        )
+
+    def test_same_color_two_candidates_picks_fitting_one(self):
+        """c. 同色双候选一合一不合：选合者，另一候选不进 slots（独立信息）。"""
+        profile, candidates = self._candidates()
+        orange_local = next(slot for slot in profile.slots if slot.slot_id == "T_ORANGE")
+        far = self._world_candidate(orange_local, offset_xy=(0.10, 0.0))  # 100mm 外
+        candidates = [obs for obs in candidates if obs.color != "ORANGE"]
+        candidates.extend([self._world_candidate(orange_local), far])
+
+        result = match_slots_to_profile(candidates=candidates, profile=profile)
+
+        assert result.status == "ok"
+        assert result.matched_slot_ids == TRAY_PROFILE_SLOT_IDS
+        slot_map = {slot.slot_id: slot for slot in result.slots}
+        fitted = self.TRUTH.apply_point(orange_local.x_m, orange_local.y_m)
+        assert slot_map["T_ORANGE"].center_xy_m == pytest.approx(fitted, abs=1e-6)
+        assert all(slot.center_xy_m != pytest.approx(far.center_xy_m, abs=1e-3) for slot in result.slots)
+
+    def test_same_color_two_close_candidates_unresolved(self):
+        """d. 同色双候选都落预测容差内且距离差 < 容差一半 → unresolved（不猜）。"""
+        profile, candidates = self._candidates()
+        orange_local = next(slot for slot in profile.slots if slot.slot_id == "T_ORANGE")
+        predicted = self.TRUTH.apply_point(orange_local.x_m, orange_local.y_m)
+        near = (predicted[0] - 0.008, predicted[1]), (predicted[0] + 0.008, predicted[1])
+        candidates = [obs for obs in candidates if obs.color != "ORANGE"]
+        candidates.extend(slot_obs("ORANGE", xy, frame_angle_deg=None) for xy in near)
+
+        result = match_slots_to_profile(candidates=candidates, profile=profile)
+
+        assert result.status == "unresolved"
+        assert "无法区分" in result.reason
+        assert result.slots == ()
+        assert result.matched_slot_ids == ()
+
+    def test_insufficient_unique_anchors_unresolved(self):
+        """e. 唯一候选槽 < 3 → unresolved（锚点不足，不判矛盾）。"""
+        profile, candidates = self._candidates(skip_colors=("YELLOW", "GREEN", "BLUE", "PURPLE"))
+
+        result = match_slots_to_profile(candidates=candidates, profile=profile)
+
+        assert result.status == "unresolved"
+        assert "锚点不足" in result.reason
+        assert result.board_transform is None
+
+    def test_contradicting_constellation_inconsistent(self):
+        """f. 候选构型与档案矛盾（半数槽整体移位 50mm，3v3 对半分裂不可由同一
+        刚体解释）→ inconsistent。"""
+        profile, candidates = self._candidates(
+            offset_by_color={"GREEN": (0.05, 0.0), "BLUE": (0.05, 0.0), "PURPLE": (0.05, 0.0)}
+        )
+
+        result = match_slots_to_profile(candidates=candidates, profile=profile)
+
+        assert result.status == "inconsistent"
+        assert "PROFILE_MISMATCH" in result.reason or "刚体" in result.reason
+        assert result.slots == ()
+
+    def test_candidate_order_irrelevant(self):
+        """g. 候选顺序打乱结果不变（确定性输出）。"""
+        profile, candidates = self._candidates()
+        baseline = match_slots_to_profile(candidates=candidates, profile=profile)
+        shuffled = match_slots_to_profile(candidates=list(reversed(candidates)), profile=profile)
+
+        assert shuffled.status == baseline.status == "ok"
+        assert shuffled.matched_slot_ids == baseline.matched_slot_ids
+        assert [slot.center_xy_m for slot in shuffled.slots] == [slot.center_xy_m for slot in baseline.slots]
 
 
 # ─── classify_scene_candidates：方案 §7 候选类型解释 + 板先拟合（issue #1331 W3） ───
@@ -286,17 +437,23 @@ class TestClassifyScene:
         """一候选同时命中两槽预测容差 → 真歧义（unresolved + 结构化歧义）。
 
         85mm 标准网格槽距下两槽容差圆（半径 20mm）不相交，构造紧凑基线
-        （30mm 槽距）使歧义几何可达。"""
+        （30mm 槽距）使歧义几何可达；基线经完整六槽提交包建立（#1339 W2）。"""
         workspace = make_workspace(baseline=False)
-        from testkit_data import tray_baseline_snapshot
+        from testkit_data import tray_baseline_submission
 
-        workspace.record_tray_baseline(
-            tray_baseline_snapshot(
-                {"T_RED": (0.30, 0.40), "T_BLUE": (0.30, 0.43)},
-                frame_angle_deg=FRAME_ANGLE_DEG,
-            )
+        # 紧凑 2×3 网格（30mm 槽距）：T_RED 正上方 30mm 是 T_BLUE，容差圆相交
+        submission, profile = tray_baseline_submission(
+            {
+                "T_RED": (0.30, 0.40),
+                "T_ORANGE": (0.33, 0.40),
+                "T_YELLOW": (0.36, 0.40),
+                "T_BLUE": (0.30, 0.43),
+                "T_GREEN": (0.33, 0.43),
+                "T_PURPLE": (0.36, 0.43),
+            }
         )
-        between = (0.30, 0.415)  # 距两槽均 15mm < 容差 20mm
+        workspace.record_tray_baseline(submission, profile=profile)
+        between = (0.30, 0.415)  # 距 T_RED/T_BLUE 均 15mm < 容差 20mm
         slots_in = [slot_obs("RED", between)]
 
         result = _classify(workspace, slots_in)

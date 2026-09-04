@@ -66,7 +66,8 @@ from testkit_data import (  # noqa: E402
     WAYPOINT_SOURCE_OBS,
     fake_waypoint_world,
     goto,
-    tray_baseline_snapshot,  # noqa: E402
+    tray_baseline_snapshot,
+    tray_baseline_submission,
 )
 
 from embodied_agent.agent.context import CancellationGuard
@@ -86,6 +87,7 @@ from embodied_agent.agent.observation.models import (
     SceneClassification,
     SemanticRegionBinding,
     TrackState,
+    TrayBaselineSubmission,
 )
 from embodied_agent.agent.observation.sites import (  # noqa: E402
     SOURCE_MAIN_SITE_ID,
@@ -465,8 +467,8 @@ def source_block_frame(*colors: str) -> ObservationSnapshot:
 
 
 class FakeExplorer(ObservationExplorer):
-    """ObservationExplorer I/O 替身（#1333 W3b v2 + #1331 W6/#1358 + #1362）：覆写
-    discover / survey / observe_at_current / capture_at_current。
+    """ObservationExplorer I/O 替身（#1333 W3b v2 + #1331 W6/#1358 + #1362 + #1339 W2）：
+    覆写 discover / bootstrap_tray / survey / observe_at_current / capture_at_current。
 
     测试替身边界：父类构造的 robot/vision/workspace/sites 传 None 占位——真实
     I/O 编排入口已被本替身全部覆写，不会被触达；归类/裁决/工作区状态全部复用
@@ -516,10 +518,30 @@ class FakeExplorer(ObservationExplorer):
         self.observe_calls: list[tuple[str, str, str, tuple[str, ...]]] = []  # (stage, site_id, session_id, roles)
         self.capture_calls: list[tuple[str, str, str]] = []  # (stage, site_id, session_id)
         self.invalidate_calls: list[tuple[str, tuple[str, ...], str]] = []  # (session_id, instance_ids, reason)
+        self.bootstrap_calls: list[tuple[str, str]] = []  # (session_id, stage)
+        # #1339 W2：bootstrap 默认提交包与 make_ctx 预存档案（grid_baseline_profile
+        # revision=1）同一网格自洽——runner 经 ctx.tray_profiles 校验提交
+        self._baseline_submission: TrayBaselineSubmission = tray_baseline_submission()[0]
+        self._baseline_session: str | None = None
 
     async def discover(self, *, session_id: str, required_role: str, stage: str, motion) -> ExplorationSnapshot:
         self.discover_calls.append((session_id, required_role, stage))
         return self._snapshot
+
+    async def bootstrap_tray(self, *, session_id: str, stage: str, motion) -> ExplorationSnapshot:
+        """覆写 bootstrap_tray（#1339 W2）：返回脚本快照；快照含 tray_area
+        CONFIRMED 绑定时登记基线提交包（默认测试网格六槽全 direct）。"""
+        self.bootstrap_calls.append((session_id, stage))
+        binding = self._snapshot.binding_for("tray_area")
+        if binding is not None and binding.status is RegionStatus.CONFIRMED:
+            self._baseline_session = session_id
+        return self._snapshot
+
+    def tray_baseline_submission(self, session_id: str) -> TrayBaselineSubmission | None:
+        """本会话 bootstrap 提交包（生产 explorer 同口径查询）。"""
+        if session_id != self._baseline_session:
+            return None
+        return self._baseline_submission
 
     async def survey(self, *, session_id: str, required_role: str, stage: str, motion) -> ExplorationSnapshot:
         """覆写 survey（#1362 高度建档）：单帧回放归类发布（多站合并的替身简化）。
