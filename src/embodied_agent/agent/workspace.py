@@ -4,7 +4,8 @@
 台面模型(见 CONTEXT.md)的唯一 owner,统一拥有运行场景:
 
 1. **开局建图**:record_mapping 写入建图先验(位置 + 可选框角建档);
-   record_tray_baseline 从探索快照建立托盘六槽基线(issue #1333,槽位即建图先验);
+   record_tray_baseline 校验后原子提交托盘六槽基线(#1339 W2:完整六槽提交包
+   + profile revision + 刚体质量校验,失败无半更新;槽位即建图先验);
 2. **开局对齐**:align_at_game_start——建图后与补偿经验的板位姿锚点比对;
 3. **局中单步支撑**:方块-槽位固连关系(record_block_on_slot/mark_relation_anomalous,
    issue #1333)、占用查询、就近排除集、先验查询、新局重置;
@@ -34,7 +35,10 @@ from datetime import datetime, timezone
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Literal
 
-from embodied_agent.agent.observation.assessment import SceneAssessmentContext
+from embodied_agent.agent.observation.assessment import (
+    TRAY_RMS_GATE_M,
+    SceneAssessmentContext,
+)
 from embodied_agent.agent.observation.models import (
     BLOCK_ONLY_COLORS,
     BlockObservation,
@@ -42,13 +46,15 @@ from embodied_agent.agent.observation.models import (
     ExplorationSnapshot,
     ObservationTransition,
     RelationState,
+    TrayBaselineSubmission,
 )
+from embodied_agent.agent.tray_profile.models import TRAY_PROFILE_SLOT_IDS, TrayConstellationProfile
 from embodied_agent.calibration.board.pose import (
     BoardTransform,
     SlotObservation,
     estimate_board_transform,
 )
-from embodied_agent.vision.models import TrayObject, TraySlotObservation
+from embodied_agent.vision.models import TrayObject
 from robot_protocol.colors import to_en, to_zh
 from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.workspace_keys import (
@@ -428,20 +434,68 @@ class AssemblyWorkspace:
 
     # ─── 托盘基线与探索快照 ───
 
-    def record_tray_baseline(self, snapshot: ExplorationSnapshot) -> None:
-        """从探索快照建立托盘六槽基线(issue #1333:槽位即建图先验,同步写入
-        _mapped/_mapped_frame_angles 供既有先验查询链路消费)。
+    def record_tray_baseline(self, submission: TrayBaselineSubmission, *, profile: TrayConstellationProfile) -> None:
+        """校验后原子提交托盘六槽基线（#1339 W2 / issue #1377）。
 
-        跳过 ``color in BLOCK_ONLY_COLORS`` 的槽观测——托盘点复检帧的 ``T_CYAN``
-        式纯块色候选形态合法但永不匹配六槽基线,写入即污染基线/建图先验。
+        完整六槽 + profile revision + 质量校验全部通过才提交；任一校验失败抛
+        ValueError 且**不做部分写入**（旧基线/建图先验保持不变）：
+
+        1. ``submission.slots`` 恰六条、slot_id 集合恰为六色槽键、无重复；
+        2. ``submission.profile_revision == profile.revision``（版本不匹配显式失败）；
+        3. 六槽对 profile 局部构型刚体拟合（``estimate_board_transform``）非 None
+           且 RMS ≤ ``TRAY_RMS_GATE_M``（非刚体构型不一致 = PROFILE_MISMATCH
+           语义显式失败）；
+        4. 每槽 ``center_xy_m`` 有限。
+
+        通过后写入 ``_tray_baseline``/``_tray_baseline_angles``/``_mapped``/
+        ``_mapped_frame_angles``（槽位即建图先验；``BLOCK_ONLY_COLORS`` 过滤
+        防御保留——托盘点帧的 ``T_CYAN`` 式纯块色候选形态合法但永不匹配六槽
+        基线，写入即污染基线/建图先验）。
         """
+        slot_ids = [slot.slot_id for slot in submission.slots]
+        if len(slot_ids) != len(TRAY_PROFILE_SLOT_IDS):
+            raise ValueError(f"托盘基线提交必须恰六槽，收到 {len(slot_ids)} 条")
+        if len(set(slot_ids)) != len(slot_ids):
+            raise ValueError("托盘基线提交 slot_id 重复")
+        if set(slot_ids) != set(TRAY_PROFILE_SLOT_IDS):
+            raise ValueError(f"托盘基线提交 slot_id 集合必须恰为六色槽键，收到 {sorted(set(slot_ids))}")
+        if submission.profile_revision != profile.revision:
+            raise ValueError(
+                f"托盘基线提交依据的档案 revision {submission.profile_revision} 与当前档案 "
+                f"{profile.revision} 不一致（版本不匹配）"
+            )
+        for slot in submission.slots:
+            if not (math.isfinite(slot.center_xy_m[0]) and math.isfinite(slot.center_xy_m[1])):
+                raise ValueError(f"托盘基线提交槽 {slot.slot_id} 中心坐标非有限值: {slot.center_xy_m}")
+        profile_by_id = {slot.slot_id: slot for slot in profile.slots}
+        fitted = estimate_board_transform(
+            observed={
+                slot.slot_id: SlotObservation(
+                    x_m=slot.center_xy_m[0], y_m=slot.center_xy_m[1], frame_angle_deg=slot.frame_angle_deg
+                )
+                for slot in submission.slots
+            },
+            anchor={
+                slot_id: SlotObservation(
+                    x_m=profile_by_id[slot_id].x_m,
+                    y_m=profile_by_id[slot_id].y_m,
+                    frame_angle_deg=profile_by_id[slot_id].direction_deg,
+                )
+                for slot_id in slot_ids
+                if slot_id in profile_by_id
+            },
+        )
+        if fitted is None or fitted.rms_residual_m > TRAY_RMS_GATE_M:
+            rms_text = "不可重建" if fitted is None else f"RMS {fitted.rms_residual_m * 1000.0:.1f}mm 超闸"
+            raise ValueError(f"托盘基线提交与静态档案构型不一致（{rms_text}，PROFILE_MISMATCH），拒绝提交")
+
         baseline: dict[str, tuple[float, float]] = {}
         angles: dict[str, float] = {}
-        for entity in snapshot.entities:
-            if isinstance(entity, TraySlotObservation) and entity.color not in BLOCK_ONLY_COLORS:
-                baseline[entity.slot_id] = entity.center_xy_m
-                if entity.frame_angle_deg is not None:
-                    angles[entity.slot_id] = entity.frame_angle_deg
+        for slot in submission.slots:
+            if slot.color not in BLOCK_ONLY_COLORS:
+                baseline[slot.slot_id] = slot.center_xy_m
+                if slot.frame_angle_deg is not None:
+                    angles[slot.slot_id] = slot.frame_angle_deg
         self._tray_baseline = baseline
         self._tray_baseline_angles = angles
         self._mapped.update(baseline)
