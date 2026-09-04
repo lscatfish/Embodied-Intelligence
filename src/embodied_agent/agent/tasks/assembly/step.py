@@ -70,7 +70,12 @@ from embodied_agent.agent.height.models import (
     StepHeightSnapshot,
 )
 from embodied_agent.agent.observation.assessment import SLOT_MATCH_TOLERANCE_M
-from embodied_agent.agent.observation.models import BlockObservation, ExplorationSnapshot
+from embodied_agent.agent.observation.models import (
+    BlockObservation,
+    ExplorationSnapshot,
+    SceneClassification,
+    SlotBlockConflict,
+)
 from embodied_agent.agent.observation.sites import AREA_CANDIDATE_ROLES, ObservationSiteStore
 from embodied_agent.agent.tasks.assembly.entity import confirmed_support_instance
 from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
@@ -101,6 +106,11 @@ CARRIED_CONFIRM_MAX_TRIES = 3
 # 复检「滑出」判定距离（米）：块色候选距预测槽位超过它判滑出（槽外），否则判
 # 偏离（槽内/近槽错误位置）。未校准，口径 = 槽外/滑出判定距离，#1351 实测后调
 _SLIDEOUT_M = 0.15
+
+# 同色槽/物块高度消歧判别下限（#1339 W4 决议七，米）：候选顶面 − 槽底接触高度
+# ≥ 本值判物块（显著高于槽底 ≈ 块高 28mm）、< 本值判裸槽/槽线（≈ 黑框印刷面
+# 高度 ~0）。取值显著低于块高、显著高于印刷面高度。未校准待 #1351 实测
+_SLOT_BLOCK_HEIGHT_GATE_M = 0.015
 
 
 class PlacementConfirmation(Enum):
@@ -254,7 +264,7 @@ class AssemblyStepExecutor:
                 return support_outcome
             support_measurement = support_outcome
         else:
-            outcome = await self._locate_tray(target_color, site=site, session_id=session_id, task=task)
+            outcome = await self._locate_tray(target_color, site=site, session_id=session_id, task=task, motion=motion)
             self._cancel.checkpoint()
             if isinstance(outcome, AssemblyStepResult):
                 return outcome
@@ -559,6 +569,7 @@ class AssemblyStepExecutor:
             site=site,
             session_id=session_id,
             task=task,
+            motion=motion,
             stage="carried_recheck",
             carried_block_color=task.block_color,
         )
@@ -639,6 +650,7 @@ class AssemblyStepExecutor:
         site,
         session_id: str,
         task: AssemblyTask,
+        motion,
         stage: str = "tray_locate",
         carried_block_color: str | None = None,
     ) -> TrayObject | CarriedRecheck | AssemblyStepResult:
@@ -663,6 +675,12 @@ class AssemblyStepExecutor:
 
         无先验且同色候选不唯一 = 目标不唯一、无可行托盘裁决（#1331 §6）：返回
         TRAY_POSE_UNCERTAIN（abort_reason=NO_PRIOR），不再取首个候选兜底。
+
+        #1339 W4 决议七：发布分类携带目标色 ``SlotBlockConflict``（同色槽/物块
+        单帧无法唯一解释）时，先经多目高度消歧（``_resolve_slot_block_conflict``）
+        定槽观测——择主/触发裁决/携带复核全部在消歧后的槽候选上继续；消歧未决
+        （探测失败或高度同判）= 安全失败 TRAY_POSE_UNCERTAIN（未释放前失败，
+        不释放不消费旧坐标）。
         """
         snapshot = await self._explorer.observe_at_current(
             site=site, stage=stage, session_id=session_id, roles=("tray_area",)
@@ -682,7 +700,25 @@ class AssemblyStepExecutor:
                 failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
                 abort_reason=BoardAbortReason.UNRECONSTRUCTABLE,
             )
-        same_color = [slot for slot in frame.tray_slots if slot.color == to_en(target_color)]
+        # #1339 W4 决议七：目标色同色槽/块候选冲突（单帧无法唯一解释）→ 目标侧、
+        # 未释放前多目顶面探测（抓取前定位与携带复核共用本入口，探测只在冲突
+        # 候选上、只解决当前候选身份）；消歧成功 = 择主取判为裸槽的候选位置
+        target_conflicts = [conflict for conflict in classification.conflicts if conflict.color == to_en(target_color)]
+        if target_conflicts:
+            resolved = await self._resolve_slot_block_conflict(
+                target_conflicts[0],
+                frame=frame,
+                classification=classification,
+                task=task,
+                session_id=session_id,
+                motion=motion,
+            )
+            self._cancel.checkpoint()
+            if isinstance(resolved, AssemblyStepResult):
+                return resolved
+            same_color = [resolved]
+        else:
+            same_color = [slot for slot in frame.tray_slots if slot.color == to_en(target_color)]
         if not same_color:
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TRAY_NOT_FOUND)
         priors = self._workspace.prior_positions(WorkspaceObject.tray(target_color))
@@ -730,6 +766,109 @@ class AssemblyStepExecutor:
                 carried=CarriedState.CONFIRMED if carried_visible else CarriedState.UNCONFIRMED,
             )
         return tray
+
+    async def _resolve_slot_block_conflict(
+        self,
+        conflict: SlotBlockConflict,
+        *,
+        frame: ObservationSnapshot,
+        classification: SceneClassification,
+        task: AssemblyTask,
+        session_id: str,
+        motion,
+    ) -> TraySlotObservation | AssemblyStepResult:
+        """同色槽/物块冲突多目高度消歧（#1339 W4 决议七）：目标侧、未释放前。
+
+        对冲突两候选逐个 ``height_builder.probe_candidate_top`` 顶面探测（一次性
+        判别测量：不写高度服务记录、不建档案、不计补测/重建数——探测结果只影响
+        本步择主，不覆盖稳定高度档案）。判别：顶面 − 槽底接触高度 ≥
+        ``_SLOT_BLOCK_HEIGHT_GATE_M`` → 物块候选，< 下限 → 裸槽候选。恰一物块
+        一裸槽 → 返回裸槽候选作槽观测（另一物块候选照常独立，登记归后续观察链）；
+        探测失败或同判（高度相同/不确定度重叠）→ 消歧未决不强行分类，安全失败
+        TRAY_POSE_UNCERTAIN（abort_reason=MISIDENTIFICATION）——不释放不消费
+        旧坐标。
+        """
+        self._cancel.checkpoint()
+        candidates = self._conflict_candidates(frame, conflict, classification)
+        if len(candidates) != 2:
+            self._log(
+                "agent",
+                "slot_block_disambiguation_failed",
+                f"{conflict.color} 冲突候选在观测帧中无法唯一定位（{len(candidates)} 个）",
+            )
+            return AssemblyStepResult(
+                task=task,
+                failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
+                abort_reason=BoardAbortReason.MISIDENTIFICATION,
+            )
+        slot_floor_z = self._slot_floor_touch_z()
+        interpretations: list[tuple[TraySlotObservation, bool | None]] = []
+        for candidate in candidates:
+            measurement = await self._height_builder.probe_candidate_top(
+                session_id=session_id,
+                color=candidate.color,
+                center_xy_m=candidate.center_xy_m,
+                motion=motion,
+            )
+            self._cancel.checkpoint()
+            if measurement is None:
+                interpretations.append((candidate, None))
+            else:
+                interpretations.append(
+                    (candidate, measurement.top_contact_z_m - slot_floor_z >= _SLOT_BLOCK_HEIGHT_GATE_M)
+                )
+        bare = [candidate for candidate, is_block in interpretations if is_block is False]
+        blocky = [candidate for candidate, is_block in interpretations if is_block is True]
+        if len(bare) == 1 and len(blocky) == 1:
+            self._log(
+                "agent",
+                "slot_block_disambiguated",
+                f"{conflict.color} 槽/块高度消歧完成：槽候选取顶面≈槽底（{len(bare)} 个），"
+                f"块候选顶面显著更高（{len(blocky)} 个）",
+            )
+            return bare[0]
+        self._log(
+            "agent",
+            "slot_block_disambiguation_failed",
+            f"{conflict.color} 槽/块高度消歧未决（探测失败或高度同判，不确定度重叠）",
+        )
+        return AssemblyStepResult(
+            task=task,
+            failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
+            abort_reason=BoardAbortReason.MISIDENTIFICATION,
+        )
+
+    def _conflict_candidates(
+        self,
+        frame: ObservationSnapshot,
+        conflict: SlotBlockConflict,
+        classification: SceneClassification,
+    ) -> tuple[TraySlotObservation, ...]:
+        """冲突候选 → 观测帧世界候选（回链反查；回链不可用时按同色 + 冲突槽预测
+        位容差回退——生产手造帧/像素回链缺失场景）。
+
+        冲突的 candidate_ids 是像素候选回链（``fuse_tray_slots`` 保序，托盘点
+        ``color_candidates`` 与 ``tray_slots`` 索引一一对应）；回链全部命中才用，
+        部分命中/全空走回退：同色候选且落在冲突槽预测位（分类六槽观测）容差内。
+        """
+        by_pixel_id: dict[str, TraySlotObservation] = {}
+        for index, obs in enumerate(frame.tray_slots):
+            if index < len(frame.color_candidates):
+                candidate_id = frame.color_candidates[index].candidate_id
+                if candidate_id is not None:
+                    by_pixel_id[candidate_id] = obs
+        resolved = tuple(by_pixel_id[pid] for pid in conflict.candidate_ids if pid in by_pixel_id)
+        if len(resolved) == len(conflict.candidate_ids) and len(resolved) == 2:
+            return resolved
+        slot_prediction = next((slot for slot in classification.slots if slot.slot_id == conflict.slot_id), None)
+        if slot_prediction is None:
+            return ()
+        return tuple(
+            obs
+            for obs in frame.tray_slots
+            if obs.color == conflict.color
+            and math.dist(obs.center_xy_m, slot_prediction.center_xy_m) <= SLOT_MATCH_TOLERANCE_M
+        )
 
     async def _confirm_placement(
         self,
