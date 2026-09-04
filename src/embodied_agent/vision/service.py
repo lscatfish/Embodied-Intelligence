@@ -504,6 +504,12 @@ class VisionService:
         至多支持一个候选（近者胜）；无槽线支持的候选 source=direct_color、
         line_quality=None。中心世界坐标一律由颜色候选中心解算（颜色携带
         槽的身份）；visible=True（当帧检出即可见，遮挡语义归分类层）。
+
+        线证据透传（issue #1378 语义分层）：匹配上的候选 `evidence_ids` 追加
+        ``tray_line:<line_quality:%.2f>:<occlusion_evidence>`` 标签且
+        `occlusion_evidence` 取槽线三词表证据（closed/partial_line/line_gap）；
+        未匹配候选 `occlusion_evidence=None`。本层只透传、不否决——黑框存在
+        不能单独判定槽空，缺失不能单独判定不是槽（block_occluded 归评估层）。
         """
         unused_lines = list(line_candidates)
         slots: list[TraySlotObservation] = []
@@ -529,7 +535,12 @@ class VisionService:
                     source="direct_color" if matched is None else "direct_line",
                     visible=True,
                     line_quality=None if matched is None else matched.line_quality,
-                    evidence_ids=(),
+                    evidence_ids=(
+                        ()
+                        if matched is None
+                        else (f"tray_line:{matched.line_quality:.2f}:{matched.occlusion_evidence}",)
+                    ),
+                    occlusion_evidence=None if matched is None else matched.occlusion_evidence,
                 )
             )
         return tuple(slots)
