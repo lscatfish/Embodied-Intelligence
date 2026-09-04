@@ -484,6 +484,11 @@ class FakeExplorer(ObservationExplorer):
     - ``source_blocks``：源区独立块色集（英文色名，#1362 高度链路）——block_area
       侧观察（survey/block_locate）的回放帧自动追加源区独立候选，开局建档与
       单步定位共用同一物理方块集合（轨迹经生产关联跨帧延续，实例 ID 稳定）；
+    - ``classify_profile``：classify 档案入参（#1380/#1373）——缺省标准网格档案
+      = 生产「store 已接线」形态，已绑定 workspace 的发布分类走无容差板先拟合
+      路径；显式传 None = 生产「store 未接线」形态，走恒等降级路径（两条路径
+      的行为对照由 assessment 层 test_degraded_path_without_profile_stays_legacy
+      锁定，step 级用例按需显式声明前提）；
     - ``tracks_state``：替身持有的会话轨迹（观察链状态归 explorer，算法归生产
       ``associate_block_candidates``）——跨帧同一物理块延续同一 instance_id，
       与生产 explorer 会话语义一致；ENDED 轨迹不参与关联匹配（对齐生产

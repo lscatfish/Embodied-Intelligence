@@ -1018,6 +1018,41 @@ class TestPublishedClassificationAndProfileCache:
         assert counting.loads == 2
 
 
+class _RaisingProfileStore:
+    """档案 store 抛错替身：load 恒抛（损坏/手改档案「读取即抛」的等价 I/O 注入）。"""
+
+    def __init__(self):
+        self.loads = 0
+
+    def load(self):
+        self.loads += 1
+        raise RuntimeError("档案损坏（测试注入）")
+
+
+class TestProfileLoadFailurePropagates:
+    """档案 load 失败显式上抛（评审 S-P2-1）：损坏档案是配置错误必须暴露——
+    observe 显式失败、不静默降级恒等路径；缓存标记未置位（后续帧重试继续
+    显式失败，不吸收成 None）。"""
+
+    @pytest.mark.asyncio
+    async def test_corrupted_archive_raises_instead_of_degrading(self, tmp_path):
+        store = _RaisingProfileStore()
+        rig = make_rig(
+            tmp_path,
+            [make_snapshot(tray_slots=six_direct_slots()) for _ in range(2)],
+            baseline=True,
+            tray_profile_store=store,
+        )
+
+        with pytest.raises(RuntimeError, match="档案损坏"):
+            await _observe(rig, roles=("tray_area",))
+        assert store.loads == 1  # 首帧 load 抛错即上抛（不捕获成降级）
+
+        with pytest.raises(RuntimeError, match="档案损坏"):
+            await _observe(rig, roles=("tray_area",))
+        assert store.loads == 2  # 缓存标记在 load 成功后才置位：后续帧重试继续显式失败
+
+
 class TestLargeShiftRecoveryWithProfile:
     """30mm 板动 + 档案在场（无容差路径）端到端恢复（#1380/#1373，与
     ``TestBoardAndFixedBlockSimultaneousMove`` 的降级安全锁成对照）：六槽预测

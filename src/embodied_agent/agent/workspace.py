@@ -67,12 +67,14 @@ if TYPE_CHECKING:
     from embodied_agent.calibration.compensation.session import PlacementCompensationService
 
 # 位置偏离触发阈值(米):沿用 #272 warning 阈值——槽位间距约 85mm,25mm 远在
-# 半间距之下、检测噪声之上。**触发门槛而非移动判定**(#1380):它只回答「何时
-# 启动全板拟合裁决」(性能闸,避免每帧全板拟合),「板是否移动」由
-# assessment.board_motion_verdict 统计显著性检验判定(与位移幅值解耦)
+# 半间距之下、检测噪声之上。**触发门槛而非移动判定**(#1380):现役语义 = 候选-
+# 先验偏离/框角跳变/同色多候选时「是否进入目标选择裁决」(兼残留块误识别闸,
+# 把离群候选导向全板裁决而非直接采信);无容差路径下 classify 每帧全板拟合,
+# 本门槛不承担避免拟合。「板是否移动」由 assessment.board_motion_verdict
+# 统计显著性检验判定(与位移幅值解耦,评审 Spec-P2-2 口径裁决)
 _POSITION_TRIGGER_M = 0.025
 # 框角跳变触发阈值(度):检测噪声 ~0.5° 之上、90° 折叠边界之内。与
-# _POSITION_TRIGGER_M 同口径——触发门槛非移动判定(#1380)
+# _POSITION_TRIGGER_M 同口径——目标选择裁决的触发门槛,非移动判定(#1380)
 _FRAME_ANGLE_TRIGGER_DEG = 3.0
 # 裁决候选与预测槽位的匹配容差(米):检测噪声数 mm 之上、半槽间距之下
 _FOLLOW_SELECT_TOLERANCE_M = 0.02
@@ -537,8 +539,9 @@ class AssemblyWorkspace:
         relations = 当前全部固连关系(含 ANOMALOUS，评估层按状态裁决，
         ANOMALOUS 不入板锚点)，instance_colors = 实例色登记(instance_id→英文色)，
         baseline_transform = 基线 local→world 变换(classify 无容差路径的 M 基准；
-        None = 基线未建,降级路径自然成立)。profile 由 explorer 会话注入(本方法
-        不导出——档案不在 workspace 状态内)。
+        None = 基线未建，降级路径自然成立，【删除时限：#1351 联合验收后删除降级
+        路径】)。profile 由 explorer 会话注入(本方法不导出——档案不在 workspace
+        状态内)。
         """
         return SceneAssessmentContext(
             tray_baseline=tuple(self.tray_constellation().items()),

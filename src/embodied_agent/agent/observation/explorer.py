@@ -725,13 +725,20 @@ class ObservationExplorer:
         """会话首次观察前加载静态构型档案一次（#1380/#1373）。
 
         classify 无容差板先拟合的 profile 入参来源；只在会话绑定后首次消费时
-        load（避免每帧读盘），bootstrap_tray 同用本缓存不双读。store 未接线或
-        无档案（NOT_READY）→ 缓存 None = classify 降级恒等路径。
+        load（避免每帧读盘），bootstrap_tray 同用本缓存不双读。store 未接线 →
+        缓存 None = classify 恒等降级路径（【删除时限：#1351 联合验收后删除
+        降级路径，生产恒接线】）；store.load() 抛错（损坏/手改档案读取即抛）直接
+        上抛显式失败——档案损坏是配置错误必须暴露，且缓存标记在 load 成功后才
+        置位，后续帧重试 load 继续显式失败，不静默降级为恒等路径。
         """
         if self._session_profile_loaded:
             return
+        if self._tray_profile_store is None:
+            self._session_profile = None
+            self._session_profile_loaded = True
+            return
+        self._session_profile = self._tray_profile_store.load()
         self._session_profile_loaded = True
-        self._session_profile = self._tray_profile_store.load() if self._tray_profile_store is not None else None
 
     async def _observe_frame(
         self,

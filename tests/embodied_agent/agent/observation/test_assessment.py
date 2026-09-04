@@ -653,17 +653,24 @@ class TestBoardMotionVerdict:
         strong_motion = BoardTransform(dx_m=0.02, dy_m=0.0, rotation_deg=0.0, inlier_count=4, rms_residual_m=0.01)
         assert board_motion_verdict(strong_motion) is True
 
-    def test_rotation_via_scale_degrees(self):
-        """σ_angle = σ_position / 0.08（rot scale）：完美拟合 3σ_angle=0.0375°——
-        0.02° 不显著、0.05° 显著。"""
-        assert (
-            board_motion_verdict(BoardTransform(dx_m=0, dy_m=0, rotation_deg=0.02, inlier_count=6, rms_residual_m=0.0))
-            is False
-        )
-        assert (
-            board_motion_verdict(BoardTransform(dx_m=0, dy_m=0, rotation_deg=0.05, inlier_count=6, rms_residual_m=0.0))
-            is True
-        )
+    def test_rotation_significance_physical_oracle(self):
+        """旋转显著闸的物理 oracle（评审 S-P1-1/Spec-P1-1）：σ_angle(°) =
+        degrees(σ_position / R)。完美拟合（σ=1mm floor、R=80mm）下 3σ≈2.15°——
+        检测噪声级旋转（0.5°，workspace _FRAME_ANGLE_TRIGGER_DEG 注释口径）
+        不显著；明确真实旋转（4°）显著。"""
+        noise_level = BoardTransform(dx_m=0, dy_m=0, rotation_deg=0.5, inlier_count=6, rms_residual_m=0.0)
+        real_rotation = BoardTransform(dx_m=0, dy_m=0, rotation_deg=4.0, inlier_count=6, rms_residual_m=0.0)
+        assert board_motion_verdict(noise_level) is False
+        assert board_motion_verdict(real_rotation) is True
+
+    def test_rotation_boundary_numeric_lock(self):
+        """旋转显著边界数值锁定（修正公式手算值，非复刻生产公式）：rms=1mm、
+        3 inlier 时 σ_position=1mm（floor 生效，1/√3<1）、σ_angle=0.7162°、
+        3σ=2.1486°——2.0° 不显著、2.3° 显著。"""
+        at_2deg = BoardTransform(dx_m=0, dy_m=0, rotation_deg=2.0, inlier_count=3, rms_residual_m=0.001)
+        at_2_3deg = BoardTransform(dx_m=0, dy_m=0, rotation_deg=2.3, inlier_count=3, rms_residual_m=0.001)
+        assert board_motion_verdict(at_2deg) is False
+        assert board_motion_verdict(at_2_3deg) is True
 
     def test_confidence_multiplier_tightens_gate(self):
         """confidence 倍数注入：同一位移（5σ floor）默认 3.0 显著、6.0 不显著。"""
@@ -790,6 +797,35 @@ class TestClassifyNoTolerancePath:
                 xy = (xy[0] + 0.05, xy[1])
             slots.append(slot_obs(color, xy))
         return slots
+
+    def test_full_marker_occlusion_six_slots_recover_board_motion(self):
+        """f. 全槽被已确认方块遮挡（零 direct、纯 marker 六槽，#1380 验收「全槽
+        遮挡」classify 级）：六 CONFIRMED 关系 + 各槽同色方块标记候选、板动
+        50mm——marker 锚点全量参与终拟合，六槽全 block_marker、M=真值、ok。"""
+        workspace, profile = self._workspace_with_profile()
+        relations = {color: f"INST_{color}_1" for color in SIX_TRAY_COLORS}
+        register_instances(workspace, relations)
+        for color, instance_id in relations.items():
+            occupy_slot(workspace, instance_id, color)  # 同色块固连同色槽
+        truth = BoardTransform(dx_m=0.05, dy_m=0.0, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
+        # 方块标记候选：中心在移动后槽位、不带托盘框角（方案 §6）
+        slots_in = [
+            slot_obs(color, truth.apply_point(*TRAY_COLOR_PRIORS[color]), frame_angle_deg=None)
+            for color in SIX_TRAY_COLORS
+        ]
+
+        result = _classify_with_profile(workspace, slots_in, profile=profile)
+
+        assert result.status == "ok"
+        assert all(slot.source == "block_marker" and slot.visible for slot in result.slots)
+        m = result.board_transform
+        assert m is not None
+        assert m.dx_m == pytest.approx(0.05, abs=1e-6)
+        assert m.rotation_deg == pytest.approx(0.0, abs=1e-6)
+        assert m.inlier_count == 6  # 六 marker 锚点全量进入终拟合
+        # 标记候选全部为 tray_area 角色块候选（零 direct、无独立块候选）
+        assert len(result.block_candidates) == 6
+        assert all("tray_area" in block.region_roles for block in result.block_candidates)
 
     def test_degraded_path_without_profile_stays_legacy(self):
         """e. 降级路径对照（#1373 回收路径）：同一 80mm+15° 板动帧在 context 无
