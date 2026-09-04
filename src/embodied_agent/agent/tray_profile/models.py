@@ -24,9 +24,9 @@ import numpy as np
 from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.workspace_keys import constellation_key
 
-# 托盘六槽英文色（红橙黄绿蓝紫）：与 observation.models.TRAY_SLOT_COLORS 集合一致
-# （该集合 = 九色减去块专色；顺序即槽键展示顺序）。键公式单点 =
-# robot_protocol.workspace_keys.constellation_key（issue #678）。
+# 托盘六槽英文色（红橙黄绿蓝紫）有序展示序：本元组只锁定展示顺序。集合唯一
+# 事实源 = observation.models.TRAY_SLOT_COLORS（九色减块专色派生，见该模块注释），
+# 六色集合变化时须同步本元组（test_models 的顺序断言在加色时红，强制人工对齐）。
 _TRAY_COLORS: tuple[str, ...] = ("RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE")
 
 # 六色槽缝键（"T_RED" 式）

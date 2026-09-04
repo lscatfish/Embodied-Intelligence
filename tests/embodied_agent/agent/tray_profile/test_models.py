@@ -23,9 +23,27 @@ from .tray_profile_testkit import digest_slots, grid_world_slots
 
 
 def test_slot_ids_match_observation_tray_colors():
-    """ "T_RED" 式槽键的色集合与观察域 TRAY_SLOT_COLORS 一致（单一事实源锁定）。"""
+    """ "T_RED" 式槽键的色集合与观察域 TRAY_SLOT_COLORS 一致（集合唯一事实源锁定）。"""
     assert len(TRAY_PROFILE_SLOT_IDS) == 6
     assert {slot_id.removeprefix("T_") for slot_id in TRAY_PROFILE_SLOT_IDS} == TRAY_SLOT_COLORS
+
+
+def test_slot_ids_order_locked():
+    """槽键顺序逐项锁定（中文领域色序 = 红橙黄绿蓝紫），防未来加色时静默漂移。
+
+    TRAY_PROFILE_SLOT_IDS 的顺序同时参与长轴方向消歧的槽键序兜底
+    （_disambiguation_slot_id）：顺序漂移会静默改变局部系符号约定——顺序断言
+    是防护网，加色时红并强制人工对齐（展示序唯一来源 = models._TRAY_COLORS，
+    集合唯一事实源 = observation.models.TRAY_SLOT_COLORS）。
+    """
+    assert TRAY_PROFILE_SLOT_IDS == (
+        "T_RED",
+        "T_ORANGE",
+        "T_YELLOW",
+        "T_GREEN",
+        "T_BLUE",
+        "T_PURPLE",
+    )
 
 
 def test_digest_stable_within_noise():
