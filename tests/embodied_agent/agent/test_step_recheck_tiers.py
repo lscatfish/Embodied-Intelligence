@@ -68,7 +68,7 @@ class _Vision(VmHeightSeam):
 def _env(explorer: FakeExplorer, multiview=None):
     robot = RecordingRobot()
     ctx = StepEnv(robot, _Vision(), explorer=explorer, multiview=multiview)
-    # 生产调用序：runner.start() 的 explorer.discover bootstrap 建基线（测试等价预置）
+    # 生产调用序：runner.start() 的 explorer.bootstrap_tray 建基线（测试等价预置）
     submission, profile = tray_baseline_submission(slot_priors())
     ctx.workspace.record_tray_baseline(submission, profile=profile)
     ctx.follower = make_follower(ctx.workspace)

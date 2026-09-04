@@ -330,7 +330,7 @@ class ExplorationSnapshot:
     transitions: tuple[ObservationTransition, ...] = ()
     # 发布场景分类（#1373/#1380 W5）：observe_at_current 完整观察管线的 finalize
     # 产物直消费入口（六槽完整 + 无容差板先拟合的真实板变换与观测位置）；
-    # 其他发布路径（discover/bootstrap 等）不携带（None）
+    # 其他发布路径（bootstrap_tray/survey/invalidate 等非完整管线）不携带（None）
     classification: SceneClassification | None = None
 
     def block_for(self, instance_id: str) -> BlockObservation | None:

@@ -464,7 +464,7 @@ class AssemblyTaskRunner(BaseTask):
         """执行一条装配指令（抓 block_color 放到 target_color）。返回是否成功。
 
         session_id 为本局探索会话（start() 生成，一局一个）；生产路径仅 start()
-        内部调用，测试/运维直调传入任意会话 id（需先 discover 绑定同一会话）。
+        内部调用，测试/运维直调传入任意会话 id（需先 bootstrap_tray 绑定同一会话）。
 
         运行时实体解析（#1338 W2）：按 ``task.target_kind`` 分派目标解析
         （禁止由位置/序号推断），工作区派生（不采帧）——目标槽占用/承载前置

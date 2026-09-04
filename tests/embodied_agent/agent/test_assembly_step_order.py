@@ -89,7 +89,7 @@ def make_ctx(
         explorer=explorer or FakeExplorer(frames=frames, source_blocks=source_blocks),
         multiview=multiview,
     )
-    # bootstrap 先行（生产由 runner.start() 的 explorer.discover 建基线，#1333 v2）：
+    # bootstrap 先行（生产由 runner.start() 的 explorer.bootstrap_tray 建基线，#1339 W2）：
     # 单步执行前托盘基线必须已建，测试经公开接口等价预置
     submission, profile = tray_baseline_submission(slot_priors())
     ctx.workspace.record_tray_baseline(submission, profile=profile)
