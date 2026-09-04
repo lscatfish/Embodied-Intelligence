@@ -66,6 +66,7 @@ from testkit_data import (  # noqa: E402
     WAYPOINT_SOURCE_OBS,
     fake_waypoint_world,
     goto,
+    grid_baseline_profile,
     tray_baseline_snapshot,
     tray_baseline_submission,
 )
@@ -96,6 +97,7 @@ from embodied_agent.agent.observation.sites import (  # noqa: E402
 )
 from embodied_agent.agent.tasks.assembly.step import AssemblyStepExecutor
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
+from embodied_agent.agent.tray_profile.models import TrayConstellationProfile
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyResult, IntentResult, SceneResult
 from embodied_agent.calibration.board.pose import SlotObservation
@@ -495,6 +497,7 @@ class FakeExplorer(ObservationExplorer):
         default: Callable[[], ObservationSnapshot] | None = None,
         snapshot: ExplorationSnapshot | None = None,
         source_blocks: Sequence[str] = (),
+        classify_profile: TrayConstellationProfile | None = None,
     ):
         super().__init__(
             robot=None,
@@ -510,6 +513,9 @@ class FakeExplorer(ObservationExplorer):
         self._default = default if default is not None else default_tray_frame
         self._snapshot = snapshot if snapshot is not None else confirmed_tray_snapshot()
         self._source_blocks = tuple(source_blocks)
+        # 会话静态档案（#1380/#1373）：缺省标准网格档案 = 生产「store 已接线」形态
+        # （classify 走无容差板先拟合）；显式传 None = 降级恒等路径场景
+        self._classify_profile = classify_profile if classify_profile is not None else grid_baseline_profile()
         self._tracks_state: tuple = ()
         self._published: ExplorationSnapshot | None = None
         self._observe_revision = 1
@@ -642,6 +648,7 @@ class FakeExplorer(ObservationExplorer):
             failures=(),
             tracks=self._tracks_state,
             transitions=classification.transitions,
+            classification=classification,
         )
         self._published = published
         return published
@@ -665,6 +672,10 @@ class FakeExplorer(ObservationExplorer):
                 for slot_id, xy in slot_priors().items()
             )
             context = SceneAssessmentContext(tray_baseline=baseline, relations=(), instance_colors=())
+        # 会话档案注入（#1380/#1373，对齐生产 explorer._observe_frame）：profile
+        # 非 None 时 classify 走无容差板先拟合
+        if self._classify_profile is not None:
+            context = replace(context, profile=self._classify_profile)
         candidate_cls = classify_scene_candidates(snapshot=frame, context=context)
         # ENDED 轨迹从关联入参排除（与生产 explorer 同口径），结束后回填保留
         ended_tracks = {track.instance_id: track for track in self._tracks_state if track.state is TrackState.ENDED}

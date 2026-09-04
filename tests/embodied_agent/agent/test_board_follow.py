@@ -134,6 +134,9 @@ def _make_ctx(explorer: FakeExplorer, *, anchor=None):
     # 建图走托盘基线链路（issue #1333：基线即建图先验，同步写 _mapped/_mapped_frame_angles）
     submission, profile = tray_baseline_submission(slot_priors())
     ctx.workspace.record_tray_baseline(submission, profile=profile)
+    # 绑定真实 workspace（runner 直调路径同享生产口径 context：baseline_transform
+    # + 档案注入使 classify 走无容差板先拟合，#1380/#1373）
+    explorer.bind_workspace(ctx.workspace)
     ctx.follower = make_follower(ctx.workspace)
     return ctx, compensation
 
@@ -240,29 +243,41 @@ class TestFrameAngleTrigger:
 
 class TestAbortOutcomes:
     @pytest.mark.asyncio
-    async def test_misidentification_aborts_without_poisoning(self):
-        """残留块冒充（89mm 实锤场景）：真黄槽缺测、候选在 89mm 外——位置偏离
-        触发后五槽锚点拟合出「板未动」，候选不在板几何上 → 中止，不放置不写
-        固连、补偿不跟随。"""
+    async def test_residual_block_with_unmoved_board_places_at_true_slot(self):
+        """残留块场景语义迁移（#1373/#1380）：真黄槽缺测、89mm 外残留黄块、板未动
+        （五直接锚点经档案拟合确认 M≈恒等）→ 触发后裁决信板拟合：发布分类把缺测
+        槽按真实板位姿传播（= 未动基线位置），放置到真槽位；残留黄块被分类解释为
+        独立方块、不进裁决候选集（不再触发误识别中止）；M 不显著不写补偿。"""
+        from step_testkit import carried_tray_frame, recheck_frame
+
         yellow = TRAY_COLOR_PRIORS["YELLOW"]
         frame = board_frame(drop_colors=("YELLOW",), extra_slots=(yellow_at(yellow[0] + 0.089, yellow[1]),))
-        explorer = FakeExplorer(default=lambda: frame)
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                # 携带复核（#1338 §6 tray 路径）：板未动，目标侧照片确认被携带红块可见
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            default=lambda: frame,
+            source_blocks=("RED",),
+        )
         ctx, compensation = _make_ctx(explorer)
 
         result = await _execute(ctx, explorer)
 
-        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
-        assert result.abort_reason.value == "misidentification"
-        assert "pick" not in ctx.robot.calls
-        assert "place" not in ctx.robot.calls
-        assert not any(ctx.workspace.is_tray_occupied(c) for c in ("红", "橙", "黄", "绿", "蓝", "紫"))
-        assert ctx.workspace.placed_exclusions() == ()
+        assert result.failure is None
+        assert result.confirmation.name == "CONFIRMED"
+        # 裁决放置到真槽位（板未动：缺测槽按档案拟合传播回基线位置）
+        assert ctx.robot.places[0].x == pytest.approx(yellow[0], abs=1e-9)
+        assert ctx.robot.places[0].y == pytest.approx(yellow[1], abs=1e-9)
+        # M≈恒等未过显著闸：不写补偿；残留块不毒化裁决（关系正常建立、复检确认）
         assert compensation.follows == []
 
     @pytest.mark.asyncio
     async def test_insufficient_features_aborts(self):
-        """特征不足（帧仅 3 槽观测，其余槽池空；黄候选偏 50mm 成离群锚点）：
-        贪心剔除在最少 inlier 数触底 → 不可重建 → 中止该步，不勉强估计。"""
+        """特征不足（帧仅 3 槽观测，黄候选偏 50mm 成离群锚点）：档案联合匹配贪心
+        剔除在最少 inlier 数触底判矛盾 → 分类 inconsistent → 槽侧定位不消费旧
+        坐标（#1380 三态闸）→ 中止该步，不勉强估计。"""
         yellow = TRAY_COLOR_PRIORS["YELLOW"]
         slots = (
             slot_obs("RED", TRAY_COLOR_PRIORS["RED"]),
@@ -283,10 +298,17 @@ class TestAbortOutcomes:
 class TestAbortSpeech:
     @pytest.mark.asyncio
     async def test_abort_speech_names_reason(self):
-        """中止播报带明确原因（误识别现形），不只笼统「位姿不确定」。"""
+        """中止播报带明确原因（位姿不可重建），不只笼统「位姿不确定」。
+
+        场景迁移（#1373/#1380）：档案联合匹配对三候选（两槽在位 + 黄偏 50mm）判
+        矛盾 → 分类 inconsistent → 槽侧定位安全中止（不消费旧坐标裁决）。"""
         yellow = TRAY_COLOR_PRIORS["YELLOW"]
-        frame = board_frame(drop_colors=("YELLOW",), extra_slots=(yellow_at(yellow[0] + 0.089, yellow[1]),))
-        explorer = FakeExplorer(default=lambda: frame)
+        slots = (
+            slot_obs("RED", TRAY_COLOR_PRIORS["RED"]),
+            slot_obs("ORANGE", TRAY_COLOR_PRIORS["ORANGE"]),
+            yellow_at(yellow[0] + 0.05, yellow[1]),
+        )
+        explorer = FakeExplorer(default=lambda: make_snapshot(tray_slots=slots))
         ctx, _ = _make_ctx(explorer)
         runner = AssemblyTaskRunner(
             ctx,
@@ -307,7 +329,7 @@ class TestAbortSpeech:
 
         assert ok is False
         await ctx.announcer.wait_idle()  # 中止播报经 Announcer 异步串行播出（issue #340）
-        assert any("疑似误识别" in text for text in ctx.speech.spoken)
+        assert any("不可重建" in text for text in ctx.speech.spoken)
 
 
 # ─── 开局锚点对齐（workspace 层，不经 executor） ───

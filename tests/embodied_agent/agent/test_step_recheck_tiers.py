@@ -16,6 +16,7 @@ assessment_testkit（单一事实源）。
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -282,6 +283,24 @@ class TestGuardRails:
         ctx.follower = None  # 未接线
 
         with pytest.raises(RuntimeError, match="BoardPoseFollower"):
+            await _execute(ctx, explorer)
+
+    @pytest.mark.asyncio
+    async def test_snapshot_without_classification_raises(self):
+        """发布快照未携带场景分类（explorer 版本不匹配）→ 不变量守卫显式
+        RuntimeError（#1373：follower 直消费发布分类，缺失即装配错误）。"""
+
+        class _StrippedClassificationExplorer(FakeExplorer):
+            """替身同步观察口：发布快照剥离 classification（模拟旧版 explorer）。"""
+
+            async def observe_at_current(self, *, site, stage, session_id, roles):
+                snapshot = await super().observe_at_current(site=site, stage=stage, session_id=session_id, roles=roles)
+                return replace(snapshot, classification=None)
+
+        explorer = _StrippedClassificationExplorer(source_blocks=("RED",))
+        ctx = _env(explorer)
+
+        with pytest.raises(RuntimeError, match="未携带场景分类"):
             await _execute(ctx, explorer)
 
     @pytest.mark.asyncio
