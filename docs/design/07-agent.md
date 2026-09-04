@@ -21,6 +21,13 @@
 > 深模块（单步执行/板跟随/视觉搜索/建档）构造签名见 `src/embodied_agent/agent/AGENTS.md`。
 > 下文示例中的 `AgentContext` 字段与任务构造调用为演进前形态，仅示意。
 
+> **实现演进说明（2026-09-04，issue #1338/#1367/#1368）**：任务二已按动态任务模型重构——
+> 下方「任务二：智能装配」代码示例为演进前旧形态（`ctx.check_cancel()`/固定 6 步/
+> `capture_positions` 建图/旧报告），实际实现以「任务二动态编排（现行）」一节为准：
+> 扁平四字段动态 `card_total`、unresolved 步骤、运行时实体解析（`EntityRef`）、
+> 高度快照链路、叠放 `BlockOnBlockRelation`、三态收口（COMPLETED /
+> COMPLETED_WITH_SKIPS / FAILED）与完整证据报告。
+
 ## 概述
 
 Agent 是整个系统的指挥中心，但刻意做薄：只负责状态机、事件分发、停止/复位；
@@ -546,7 +553,38 @@ class AssemblyStepExecutor:
 - **失败句 fire-and-forget（含板对齐失败）**：托盘占用、方块缺失、托盘识别失败、板位姿跟随中止、放置异常、板对齐失败共 6 条失败句均 `announce` 入队即返，运动不等播报；Announcer FIFO 保证它们先于下一步预告句播完，不串台不盖播。
 - **跳过已占用托盘**：通过 `AssemblyWorkspace.is_tray_occupied` 避免重复放置。
 - **缺失方块跳过**：源区找不到对应颜色方块时语音说明并继续下一条。
-- **三态放置确认**：异色通过 `vision.confirm_placed` 得到已确认/异常；同色在当前颜色检测信号下记为“不可判定”，机械臂放置命令正常完成后按完成处理且不播报异常。
+- **三态放置确认**：异色通过 `vision.confirm_placed` 得到已确认/异常；同色在当前颜色检测信号下记为”不可判定”，机械臂放置命令正常完成后按完成处理且不播报异常。
+
+### 任务二动态编排（现行，#1338 W2/W3/#1367 C2）
+
+现行任务二由 `AssemblyTaskRunner`（`agent/tasks/assembly/task.py`）+ `AssemblyStepExecutor`
+（`step.py`，单步深模块）+ `EntityRef` 运行时实体解析（`entity.py`）三件内聚完成，
+与 `agent/AGENTS.md` 的「任务二装配域子包」条目保持一致：
+
+- **解析动态任务卡**：大模型按扁平四字段契约（`seq`/`block_color`/`target_kind`/`target_color`）
+  输出 `tasks` 数组（见 `06-ai.md`）；`card_total` 含 unresolved（#1338 §四.5），总起句按
+  `card_total` 播报，不固定步数、不按组合统计补步骤。
+- **unresolved 步骤**：解析层未决步骤（缺字段/颜色未知/`target_kind` 非法/序号无法处理）保留
+  原字段与原因，按数组位置就地 `STEP_SKIPPED` 不调运动；零完整步骤整体 FAILED。
+- **运行时实体解析**（`entity.py`，纯函数不 I/O）：`resolve_task_entities(task, workspace)` 把
+  颜色语义绑定到物理实体——`tray` 目标绑定稳定槽身份 `T_<COLOR>`（位置来自当前动态板基线）；
+  `block` 承载目标只绑定已确认落槽（CONFIRMED）方块实例（`confirmed_support_instance` 叠放前置
+  闸）。槽占用/承载缺失/同色多候选返回结构化 `EntityResolveFailure`，不抛裸异常、不静默取首个。
+- **轻量依赖索引**：`target_kind=”block”` 步骤依赖已确认承载实例，逐条按工作区当前固连状态
+  查询（单一事实源）；前置 unresolved/失败/关系异常只阻断依赖它的步骤，无依赖步骤继续。
+- **高度快照链路**（#1340 §五.4/§7）：步首 `begin_step` 冻结 `StepHeightSnapshot`（先应用
+  pending 模式切换），执行中高度解析只消费快照，运动中不切换；步尾 `end_step` try/finally
+  收口；开局 MULTIVIEW 建档逐实例、缺档步骤抓取前补测过高度来源闸。
+- **叠放关系**（#1338 §六）：`target_kind=”block”` 只允许已确认落槽承载方块，叠放前重观测承载
+  顶面（不沿用旧放置坐标/旧高度）；完成后建立独立 `BlockOnBlockRelation`，不伪装成
+  `BlockOnSlotRelation`，叠放异常只影响叠放关系。
+- **三态收口**（#1338 §九）：所有步骤完成 = `COMPLETED`（`start()` 返回 True）；至少完成一个
+  但有跳过 = `COMPLETED_WITH_SKIPS`（返回 False）；顶层解析失败/托盘基线失败/零完成 = `FAILED`。
+- **报告与证据**：`_build_execution_report` 纯函数报告含原始响应/规范步骤（逐步状态/依赖/实例
+  解析）/unresolved 步骤/解析状态/三态执行结果/card/executable/unresolved 计数/issues/
+  `rule_profile` + 每实例最终高度来源/状态/测量 revision + 人工配置 revision + MANUAL 逐实例
+  消费 + `height_mode`（end_session 时刻最终模式）；`save_assembly` 落归一化任务（含 raw_seq/
+  三计数/issues，#1368 证据完整化），`save_height_catalog` 落高度来源快照。
 
 ## 任务完成与 ALL_DONE
 
@@ -618,16 +656,22 @@ class EvidenceStore:
 
     def save_card_image(self, tag: str, image_path: str) -> str
     def save_ai_raw(self, tag: str, model: str, raw: str) -> str
-    def save_assembly(self, tasks: list, model: str, raw: str) -> str
+    def save_assembly(self, tasks: list, model: str, raw: str, *, result=None) -> str
     def save_report(self, tag: str, report: dict) -> str
+    def save_height_catalog(self, session_id: str, snapshot: HeightSessionSnapshot) -> str
+    def save_height_source_changes(self, session_id: str, changes: Sequence[HeightSourceChange]) -> str
 ```
 
 保存内容（`data/evidence/`）：
 
 - 任务卡原图：`taskcard{1,2}_{ts}.jpeg`
 - 大模型原始响应：`ai_raw_{tag}_{ts}.txt`（含模型名/时间戳）
-- 装配指令 JSON：`assembly_{ts}.json`
-- 任务报告：`report_{tag}_{ts}.json`
+- 装配指令 JSON：`assembly_{ts}.json`（归一化任务；生产路径传入 `AssemblyResult`，
+  逐条含原始序号 `raw_seq` + 三计数 + `issues`，#1368 证据完整化）
+- 任务报告：`report_{tag}_{ts}.json`（任务二为三态报告，含逐步状态/依赖/实例解析/
+  unresolved/`rule_profile`，见「任务二动态编排」节）
+- 高度来源快照：`height_catalog_{session}_{ts}.json`（#1340 §11，随任务证据保存）
+- 高度来源变更记录：`height_source_changes_{session}_{ts}.json`（#1340 §五.8）
 
 每次写入立即落盘，满足任务书"大模型解析过程需要以文本形式保存，要有时间戳"的要求。
 
