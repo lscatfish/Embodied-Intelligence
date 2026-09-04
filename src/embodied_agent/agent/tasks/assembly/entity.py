@@ -3,8 +3,9 @@
 
 任务卡（ai 域）只输出颜色语义，本模块在运行时把颜色引用绑定到当前物理实体
 （实体解析层）：托盘目标绑定稳定槽身份 ``T_<COLOR>``（位置来自当前动态板
-基线）；方块源目标绑定当前唯一可见、身份连续、具有有效高度来源的方块实例；
-方块承载目标只绑定已确认落槽（CONFIRMED）的方块实例。
+基线）；方块承载目标只绑定已确认落槽（CONFIRMED）的方块实例。源方块唯一
+匹配不在此解析（runner 预检不采帧），由 step 执行时观测权威完成
+（``_locate_source_instance``，同色多候选 = SOURCE_UNAVAILABLE）。
 
 解析入口是纯函数（不 I/O）：消费 ``AssemblyWorkspace`` 的公开派生查询（固连
 关系/实例色登记）与发布快照的公开查询（``active_blocks``），不让任务对象
@@ -18,7 +19,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Literal
 
-from embodied_agent.agent.observation.models import ExplorationSnapshot, RelationState
+from embodied_agent.agent.observation.models import RelationState
 from robot_protocol.colors import to_en
 from robot_protocol.workspace_keys import constellation_key
 
@@ -90,11 +91,11 @@ class EntityRef:
 class ResolvedTaskEntities:
     """一条装配指令的运行时实体解析结果（结构化，失败 = failure is not None）。
 
-    - ``source``：源方块引用（``snapshot`` 提供时按发布快照唯一匹配解析，
-      runner 预检阶段不采帧时为 None，源解析交给 step 执行时观测权威完成）；
+    - ``source``：源方块引用（预检阶段不采帧，恒 None——源唯一匹配由 step
+      执行时观测权威完成，报告侧 ``source_instance_id`` 取执行实际实例）；
     - ``target``：目标引用（托盘槽 / 已确认落槽承载方块，工作区派生）；
-    - ``failure``：结构化失败（含同色多候选/槽占用/承载缺失），非 None 时
-      source/target 为 None。
+    - ``failure``：结构化失败（含槽占用/承载缺失），非 None 时 source/target
+      为 None。
     """
 
     task: AssemblyTask
@@ -112,7 +113,6 @@ def resolve_task_entities(
     task: AssemblyTask,
     *,
     workspace: AssemblyWorkspace,
-    snapshot: ExplorationSnapshot | None = None,
 ) -> ResolvedTaskEntities:
     """运行时实体解析唯一公开入口（纯函数，不 I/O）。
 
@@ -121,22 +121,14 @@ def resolve_task_entities(
     - ``block``：目标 = 已确认落槽承载方块（``CONFIRMED`` 固连派生）；承载
       缺失/未确认 → ``PREREQUISITE_UNAVAILABLE``。
 
-    ``snapshot`` 提供时一并解析源方块（发布快照同色候选唯一匹配；零候选 =
-    ``BLOCK_NOT_FOUND``，多候选 = ``SOURCE_UNAVAILABLE``）。不提供快照时源
-    解析留空（runner 预检不采帧，源解析由 step 执行时观测权威完成）。
+    源方块唯一匹配不在此解析：runner 预检不采帧，源解析由 step 执行时观测
+    权威完成（``step._locate_source_instance``，#1331 单帧定位唯一实例），
+    ``source`` 字段恒 None（报告侧 ``source_instance_id`` 取执行实际实例）。
     """
     target = _resolve_target(task, workspace=workspace)
     if target.failure is not None:
         return target
-    source: EntityRef | None = None
-    if snapshot is not None:
-        blocks = snapshot.active_blocks(color=to_en(task.block_color))
-        if not blocks:
-            return ResolvedTaskEntities(task=task, failure=EntityResolveFailure.BLOCK_NOT_FOUND)
-        if len(blocks) > 1:
-            return ResolvedTaskEntities(task=task, failure=EntityResolveFailure.SOURCE_UNAVAILABLE)
-        source = EntityRef.block(task.block_color, blocks[0].instance_id)
-    return ResolvedTaskEntities(task=task, source=source, target=target.target)
+    return ResolvedTaskEntities(task=task, target=target.target)
 
 
 def _resolve_target(task: AssemblyTask, *, workspace: AssemblyWorkspace) -> ResolvedTaskEntities:

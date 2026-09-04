@@ -202,6 +202,7 @@ class AssemblyTaskRunner(BaseTask):
         if not result.success:
             ctx.log("agent", "task2_ai_fail", f"指令解析失败: {result.error}")
             await ctx.announcer.announce_file_and_wait(ctx.asset("card_failed.wav"))
+            self._save_failed_report(result, started=started)
             return False
         ctx.evidence.save_assembly(result.tasks, ctx.ai.model_name, result.raw)
 
@@ -228,6 +229,7 @@ class AssemblyTaskRunner(BaseTask):
             reason = binding.reason if binding is not None else "无区域绑定"
             ctx.log("agent", "bootstrap_failed", f"托盘区探索未确认：{reason}")
             self._emit_activity(TaskActivity(kind=TaskActivityKind.AREA_EXPLORATION_FAILED, reason=reason))
+            self._save_failed_report(result, started=started)
             return False
         ctx.workspace.record_tray_baseline(snapshot)
 
@@ -255,18 +257,25 @@ class AssemblyTaskRunner(BaseTask):
             # 全量步数；执行迭代只走可执行步骤，unresolved/依赖阻断/实体解析
             # 失败由 C2 收口（#1338 §5：unresolved 直接 STEP_SKIPPED 不调运动）
             total = result.card_total
-            # 解析层未决步骤（#1338 §5.4）：按原始序号直接 STEP_SKIPPED，不调用运动
-            for unresolved in result.unresolved_steps:
+            # 解析层未决步骤（#1338 §5.4）：与可执行步骤按任务卡数组位置交错
+            # 处理——可执行步骤的 seq 即归一化数组位置，unresolved 以
+            # array_index+1 归位；STEP_SKIPPED 就地发出（#1367 评审 P2：不再
+            # 先行整批派发），事件顺序还原任务卡原始顺序、报告 tasks 按 seq
+            # 升序
+            entries: list[tuple[int, AssemblyTask | UnresolvedAssemblyStep]] = []
+            entries.extend((unresolved.array_index + 1, unresolved) for unresolved in result.unresolved_steps)
+            entries.extend((task.seq, task) for task in result.tasks)
+            for _position, step in sorted(entries, key=lambda item: item[0]):
                 self._cancel.checkpoint()
-                self._skip_unresolved_step(unresolved, total=total)
-            # 轻量依赖索引（#1338 §5.3）：target_kind='block' 的步骤依赖已确认
-            # 承载实例；承载随执行逐步确认，逐条按工作区当前固连状态查询
-            # （单一事实源，不另存副本）
-            for task in result.tasks:
-                self._cancel.checkpoint()
-                dependency = self._dependency_for(task)
+                if isinstance(step, UnresolvedAssemblyStep):
+                    self._skip_unresolved_step(step, total=total)
+                    continue
+                # 轻量依赖索引（#1338 §5.3）：target_kind='block' 的步骤依赖已
+                # 确认承载实例；承载随执行逐步确认，逐条按工作区当前固连状态
+                # 查询（单一事实源，不另存副本）
+                dependency = self._dependency_for(step)
                 await self.execute_one(
-                    task,
+                    step,
                     total,
                     motion=motion,
                     session_id=session_id,
@@ -333,6 +342,27 @@ class AssemblyTaskRunner(BaseTask):
             for record in records
         ]
 
+    def _save_failed_report(self, result: AssemblyResult, *, started: float) -> None:
+        """FAILED 收口落盘（#1338 §九.4/§九.5）：顶层解析失败 / 托盘基线失败
+        等 early-return 路径也写三态报告（证据侧不缺 FAILED 证据）。
+
+        高度会话此时尚未开启（开启发生在 bootstrap 之后），高度字段缺省留空；
+        未执行任何步骤，done/skipped 恒为 0。
+        """
+        report = _build_execution_report(result=result, step_results=self._step_records, status="failed")
+        report.update(
+            {
+                "success": False,
+                "duration_s": round(time.monotonic() - started, 2),
+                "total": result.card_total,
+                "done": 0,
+                "skipped": 0,
+                "height_mode": None,
+                "height_records": [],
+            }
+        )
+        self.ctx.evidence.save_report("task2", report)
+
     # ─── 单条装配指令 ───
 
     async def execute_one(
@@ -391,7 +421,13 @@ class AssemblyTaskRunner(BaseTask):
                     reason=resolution.failure.value,
                 )
             )
-            self._record_step(task, status="skipped", failure=resolution.failure.value, dependency=dependency_state)
+            self._record_step(
+                task,
+                status="skipped",
+                failure=resolution.failure.value,
+                dependency=dependency_state,
+                resolution=resolution,
+            )
             return False
 
         step_heights = self._heights.begin_step(session_id=session_id, step=task.seq)
@@ -423,6 +459,7 @@ class AssemblyTaskRunner(BaseTask):
                 abort_reason=result.abort_reason.value if result.abort_reason is not None else None,
                 dependency=dependency_state,
                 source_instance_id=result.block_selection.instance_id if result.block_selection is not None else None,
+                resolution=resolution,
             )
             return False
 
@@ -460,6 +497,7 @@ class AssemblyTaskRunner(BaseTask):
             status="completed",
             dependency=dependency_state,
             source_instance_id=result.block_selection.instance_id if result.block_selection is not None else None,
+            resolution=resolution,
         )
         return True
 
@@ -502,8 +540,15 @@ class AssemblyTaskRunner(BaseTask):
         abort_reason: str | None = None,
         dependency: Mapping[str, object] | None = None,
         source_instance_id: str | None = None,
+        resolution: ResolvedTaskEntities | None = None,
     ) -> None:
-        """记录一条执行记录（frozen 语义的组装口，不暴露可变列表内部）。"""
+        """记录一条执行记录（frozen 语义的组装口，不暴露可变列表内部）。
+
+        ``resolution`` 由调用方（``execute_one`` 步首）传入执行时的工作区派生
+        实体解析结果，本方法不再执行后重解析（#1367 评审 P1：执行完成后目标
+        托盘已被本步占据，重解析会命中「槽已占用」导致报告实例解析字段系统性
+        失真——报告须记录执行时的解析结果）。
+        """
         if isinstance(step, UnresolvedAssemblyStep):
             seq = step.raw_seq if step.raw_seq is not None else step.array_index + 1
             record = StepExecutionRecord(
@@ -516,7 +561,6 @@ class AssemblyTaskRunner(BaseTask):
                 failure_reason=step.reason,
             )
         else:
-            resolution = self._resolve_task_entities(step)
             record = StepExecutionRecord(
                 seq=step.seq,
                 raw_seq=step.raw_seq,
