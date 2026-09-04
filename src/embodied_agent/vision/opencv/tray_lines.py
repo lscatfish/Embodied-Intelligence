@@ -3,16 +3,26 @@
 
 每个槽周围有多层同心黑色方框（任务书写明每条线间隔 1mm），方块放入后可能
 遮挡部分内侧线条。本模块在颜色候选邻域内拟合同心框，输出槽中心像素、槽
-方向、line_quality 与遮挡证据——按 #1333 黑框线评估纪律，这些只是**辅助
+方向、line_quality 与线证据——按 #1333 黑框线评估纪律，这些只是**辅助
 证据**（槽中心定位/方向估计/整板位姿/构型匹配的结构证据），调用方不得据
 其单独判定槽位占用，也不得单独阻断或放行动作。
+
+线证据语义分层（三词表，`SlotLineCandidate.occlusion_evidence`）：
+- ``closed``：完整闭合框线（多层同心框齐备）；
+- ``partial_line``：存在悬空边——某边部分缺失/配对不完整（整边擦除或
+  单侧残线），只降质量不否决槽候选；
+- ``line_gap``：无悬空边但边覆盖不足（层间断线缺口），同上只降质量不否决。
+- 这些词只描述**线本身**的可信度；「被方块遮挡」（block_occluded）的语义
+  只能由评估层结合方块候选/固连关系产生——检测层禁用该词，黑框存在不能
+  单独判定槽空、缺失不能单独判定不是槽。
 
 模块边界：
 - 纯像素域：不依赖相机模型与 I/O（构造零依赖，可 L0 测试）；像素间距换算
   毫米的验证由上层消费 spacing_px 完成，不在本模块；
 - 不做刚体拟合（整板位姿归上层 assessment，复用 estimate_board_transform）；
 - 所有常量是管线参数，未经实体数据校准（#1333 黑框线评估纪律），生产闸值
-  待 #1351 实测。
+  待 #1351 实测；`__init__(**overrides)` 提供参数注入缝（白名单仅限本类
+  `str.isupper()` 常量类属性），测试注入参数不改变默认构造行为。
 
 管线（方案 §5 顺序）：颜色候选外扩邻域 ROI → 灰度 → 局部自适应阈值（黑线
 为前景）→ 挖除色块印刷区 → 轻度形态学闭运算 → HoughLinesP 线段提取 →
@@ -35,14 +45,21 @@ from embodied_agent.vision.models import ColorCandidate
 
 @dataclass(frozen=True)
 class SlotLineCandidate:
-    """槽黑框线候选（辅助证据值对象，issue #1333 方案 §5）。"""
+    """槽黑框线候选（辅助证据值对象，issue #1333 方案 §5）。
+
+    occlusion_evidence 是检测层线证据三词表（closed/partial_line/line_gap，
+    语义见模块 docstring）：只描述线本身的可信度，只降质量不否定候选——
+    块遮挡语义（block_occluded）由评估层结合方块候选/固连关系产生，检测层
+    禁用；线证据只作中心/方向/板拟合质量增强与评估融合，不构成槽占用/
+    槽空的单点判定。
+    """
 
     center_px: tuple[float, float]  # 槽中心像素（全图坐标）
     angle_deg: float  # 槽方向（图像系，度，mod 90 规范——方框 90° 对称）
     line_quality: float  # [0,1] 综合质量（层数/闭合度/拟合残差派生）
     layer_count: int  # 拟合到的同心框层数
     spacing_px: tuple[float, ...]  # 相邻同心框间距证据（像素，外→内）
-    occlusion_evidence: str  # 遮挡/缺口描述（"closed"/"left_edge_partial"/…）
+    occlusion_evidence: str  # 线证据三词表（"closed"/"partial_line"/"line_gap"）
     evidence: tuple[str, ...]  # 中间证据标签
 
 
@@ -100,6 +117,23 @@ class TrayLineDetector:
     QUALITY_ORTHO_K = 0.05  # 正交残差衰减率（1/度，形状参数）
     MIN_EDGE_COVERAGE = 0.75  # 边覆盖低于该值判断裂（证据描述，非占用闸）
     DEDUP_RADIUS_RATIO = 1.0  # 同框候选去重半径（× 平均层全宽）
+
+    def __init__(self, **overrides) -> None:
+        """参数注入缝：仅接受本类 `str.isupper()` 常量类属性白名单键的覆盖。
+
+        - 实例属性优先于类属性（算法体内 `self.XXX` 引用直接生效）；
+        - 未知键抛 TypeError（注入键名拼写错误即时暴露，不静默忽略）；
+        - 默认构造（无参）行为与此前完全一致，管线参数仍未经实体校准
+          （#1333 黑框线评估纪律，生产闸值待 #1351 实测）。
+        """
+        allowed = {name for name in vars(TrayLineDetector) if name.isupper()}
+        unknown = set(overrides) - allowed
+        if unknown:
+            raise TypeError(
+                f"TrayLineDetector 参数注入键不在白名单: {sorted(unknown)}（允许的管线参数键：{sorted(allowed)}）"
+            )
+        for key, value in overrides.items():
+            setattr(self, key, value)
 
     def detect_tray_line_candidates(
         self, image: np.ndarray, color_candidates: Sequence[ColorCandidate]
@@ -206,7 +240,7 @@ class TrayLineDetector:
         quality, coverages, metrics = self._derive_quality(
             pairs_a, pairs_b, dangling_a, dangling_b, layer_count, centers, center, theta_a, theta_b, lines_a, lines_b
         )
-        occlusion = self._occlusion_evidence(theta_a, theta_b, dangling_a, dangling_b, center, coverages)
+        occlusion = self._occlusion_evidence(dangling_a, dangling_b, coverages)
         mean_full_width = float(np.mean(widths))
         evidence = (
             f"segments={len(segments)}",
@@ -465,37 +499,25 @@ class TrayLineDetector:
 
     def _occlusion_evidence(
         self,
-        theta_a: float,
-        theta_b: float,
         dangling_a: list[_FitLine],
         dangling_b: list[_FitLine],
-        center: np.ndarray,
         coverages: list[float],
     ) -> str:
-        """遮挡/缺口描述：缺边（悬空边方位）优先，其次断裂（低覆盖），完整为 closed。
+        """检测层线证据归一映射（三词表，语义见模块 docstring）。
 
-        方位名基于图像系（x 右 y 下）："left_edge_partial" 描述配对不完整的
-        悬空边所在侧；允许线不闭合、部分遮挡——缺口只降质量不否决。
+        判定逻辑不变（悬空边优先于缺口）：
+        - 存在悬空边（某边部分缺失/配对不完整）→ ``partial_line``；
+        - 无悬空边但边覆盖不足（层间断线缺口）→ ``line_gap``；
+        - 完整闭合 → ``closed``。
+        归一映射表（旧词 → 新词）：``*_edge_partial``/``*_edge_partial+segment_gap``
+        → ``partial_line``；``edge_segment_gap`` → ``line_gap``；``closed`` → ``closed``。
+        三词只描述线本身，不产生 block_occluded（归评估层，检测层禁用）；
+        缺口只降质量不否决。
         """
-        sides: set[str] = set()
-        for theta, dangling in ((theta_a, dangling_a), (theta_b, dangling_b)):
-            normal = _normal(theta)
-            center_rho = float(normal @ center)
-            for line in dangling:
-                toward = normal if line.rho_px - center_rho >= 0 else -normal
-                sides.add(self._side_name(toward))
+        if dangling_a or dangling_b:
+            return "partial_line"
         weak = any(coverage < self.MIN_EDGE_COVERAGE for coverage in coverages)
-        if sides:
-            name = "_".join(sorted(sides)) + "_edge_partial"
-            return name + "+segment_gap" if weak else name
-        return "edge_segment_gap" if weak else "closed"
-
-    @staticmethod
-    def _side_name(toward: np.ndarray) -> str:
-        """悬空边相对共同中心的方位名（图像系：x 右 y 下）。"""
-        if abs(toward[0]) >= abs(toward[1]):
-            return "right" if toward[0] > 0 else "left"
-        return "bottom" if toward[1] > 0 else "top"
+        return "line_gap" if weak else "closed"
 
     # ---- 输出去重 -------------------------------------------------------
 
