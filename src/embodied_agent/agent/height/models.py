@@ -108,8 +108,29 @@ class ManualHeightConsumption:
 
 
 @dataclass(frozen=True)
+class HeightRemeasureCount:
+    """一次补测/重建计数（#1374 报告口径，任务报告每实例高度档案附带）。
+
+    instance_id 为计数归属实例：补测（remeasure）记在被补测实例名下；重建
+    （rebuild）记在身份连续性失效后替代的新实例名下（新实例是最终档案持有者）。
+    remeasures/rebuilds 为非负累计，与来源/状态互不影响。
+    """
+
+    instance_id: str
+    color: str
+    remeasures: int
+    rebuilds: int
+
+
+@dataclass(frozen=True)
 class HeightSessionSnapshot:
-    """会话级高度状态快照（查询/观测面；记录按 instance_id 插入序）。"""
+    """会话级高度状态快照（查询/观测面；记录按 instance_id 插入序）。
+
+    source_changes：本会话全部模式变更记录（追加序，#1369 HeightSourceChange
+    会话聚合，供任务证据落盘）；remeasure_counts：本会话逐实例补测/重建计数
+    （按 instance_id 插入序，#1374，供任务报告）。两者为报告/证据口径的可缺省
+    字段，无会话进程级切换不聚合进快照。
+    """
 
     session_id: str
     revision: int
@@ -118,6 +139,8 @@ class HeightSessionSnapshot:
     records: tuple[BlockHeightRecord, ...]
     pending_mode: HeightSourceMode | None
     manual_consumptions: tuple[ManualHeightConsumption, ...] = ()
+    source_changes: tuple[HeightSourceChange, ...] = ()
+    remeasure_counts: tuple[HeightRemeasureCount, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -170,6 +193,7 @@ class HeightSourceChange:
 __all__ = [
     "BlockHeightRecord",
     "HeightRecordState",
+    "HeightRemeasureCount",
     "HeightSessionSnapshot",
     "HeightSourceChange",
     "HeightSourceMode",

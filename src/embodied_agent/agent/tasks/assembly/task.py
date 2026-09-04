@@ -162,6 +162,10 @@ class AssemblyTaskRunner(BaseTask):
         self._final_manual_consumptions: tuple = ()
         self._final_manual_profile_revision: int | None = None
         self._final_height_mode: str | None = None
+        # 本局模式变更（#1369，随证据落盘）与补测/重建计数（#1374，报告高度档案）
+        # 同为 end_session 前缓存的终态快照投影
+        self._final_source_changes: tuple = ()
+        self._final_remeasure_counts: tuple = ()
         # 本局逐步执行记录（execute_one 填充，start() 收口报告消费）
         self._step_records: list[StepExecutionRecord] = []
         self._step_executor = AssemblyStepExecutor(
@@ -298,8 +302,13 @@ class AssemblyTaskRunner(BaseTask):
             self._final_manual_consumptions = final_snapshot.manual_consumptions
             self._final_manual_profile_revision = final_snapshot.manual_profile_revision
             self._final_height_mode = final_snapshot.mode.value
+            self._final_source_changes = final_snapshot.source_changes
+            self._final_remeasure_counts = final_snapshot.remeasure_counts
             self._heights.end_session(session_id=session_id)
             ctx.evidence.save_height_catalog(session_id=session_id, snapshot=final_snapshot)
+            # 模式变更证据始终落盘（#1369/#1340 §五.8）：空 changes 也落，证明本局
+            # 无模式切换（final_snapshot 为 end_session 前缓存的不可变值对象）
+            ctx.evidence.save_height_source_changes(session_id=session_id, changes=final_snapshot.source_changes)
 
         # 6. 三态收口（#1338 §九）：报告记录解析状态、三态执行结果、card/
         # executable/unresolved 数量、逐步状态、依赖、跳过原因与来源 revision
@@ -342,9 +351,19 @@ class AssemblyTaskRunner(BaseTask):
 
         视觉记录（MULTIVIEW）与人工消费（MANUAL）统一进同一列表——每条含
         source / source_revision；MULTIVIEW 记录另附 state / measurement_revision
-        / invalidated_reason（人工记录无视觉状态语义，从简）。
+        / invalidated_reason（人工记录无视觉状态语义，从简）。每实例另附
+        remeasure_count / rebuild_count（#1374：从 end_session 前缓存的计数快照按
+        instance_id 查，缺省 0；MANUAL 消费无视觉测量，两键恒 0）。
         数据取 end_session 前缓存的终态（会话结束后快照不可再查）。
         """
+        counts = {entry.instance_id: entry for entry in self._final_remeasure_counts}
+
+        def _counts_for(instance_id: str) -> tuple[int, int]:
+            entry = counts.get(instance_id)
+            if entry is None:
+                return 0, 0
+            return entry.remeasures, entry.rebuilds
+
         records = [
             {
                 "instance_id": record.instance_id,
@@ -355,6 +374,8 @@ class AssemblyTaskRunner(BaseTask):
                 "measurement_revision": record.measurement_revision,
                 "source_revision": record.measurement_revision,
                 "invalidated_reason": record.invalidated_reason,
+                "remeasure_count": _counts_for(record.instance_id)[0],
+                "rebuild_count": _counts_for(record.instance_id)[1],
             }
             for record in self._final_height_records
         ]
@@ -365,6 +386,8 @@ class AssemblyTaskRunner(BaseTask):
                 "height_m": consumption.height_m,
                 "source": "manual",
                 "source_revision": consumption.source_revision,
+                "remeasure_count": 0,
+                "rebuild_count": 0,
             }
             for consumption in self._final_manual_consumptions
         )
