@@ -730,6 +730,7 @@ class TestAssemblyTask:
 
         # 会话已收口：残留会话会令下一局 start_session 抛 RuntimeError（公开接口断言）
         assert heights.start_session("s2").session_id == "s2"
+
     # 五条入槽配对（5+0 / 5+1 复检帧脚本按此出帧）
     _FIVE_TRAY_STEPS = (("红", "黄"), ("绿", "红"), ("蓝", "绿"), ("紫", "蓝"), ("橙", "紫"))
 

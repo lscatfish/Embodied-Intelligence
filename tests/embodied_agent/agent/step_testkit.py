@@ -482,7 +482,8 @@ class FakeExplorer(ObservationExplorer):
       单步定位共用同一物理方块集合（轨迹经生产关联跨帧延续，实例 ID 稳定）；
     - ``tracks_state``：替身持有的会话轨迹（观察链状态归 explorer，算法归生产
       ``associate_block_candidates``）——跨帧同一物理块延续同一 instance_id，
-      与生产 explorer 会话语义一致。
+      与生产 explorer 会话语义一致；ENDED 轨迹不参与关联匹配（对齐生产
+      ``_observe_frame`` 口径）但保留在表中供历史追溯。
     """
 
     def __init__(
@@ -565,7 +566,9 @@ class FakeExplorer(ObservationExplorer):
     ) -> ExplorationSnapshot:
         """覆写 invalidate_instances：指定实例轨迹置 ENDED（与生产语义一致，
         只结束指定轨迹；替身单会话，不做 session 校验）。生产调用方
-        （step 放置后失效）经 snapshot 非 None 守卫，此处必有已发布快照。"""
+        （step 放置后失效）经 snapshot 非 None 守卫，此处必有已发布快照。
+        失效轨迹经 ``_classify_frame`` 的 ENDED 排除不再参与关联匹配（新观测
+        以新 ID 重现），但保留在表中供历史追溯。"""
         ended = set(instance_ids)
         self._tracks_state = tuple(
             replace(track, state=TrackState.ENDED) if track.instance_id in ended else track
@@ -627,6 +630,10 @@ class FakeExplorer(ObservationExplorer):
         未绑定 workspace 时以测试网格真值（slot_priors）导出不可变评估上下文
         （runner 直配路径；绑定后走真实 workspace 基线/关系口径）。关联消费
         ``tracks_state`` 并回写（跨帧轨迹延续 = 生产 explorer 会话语义）。
+
+        ENDED 轨迹不参与关联匹配（对齐生产 ``explorer._observe_frame`` 的
+        ``ended_tracks`` 口径——失效即终结）：指定轨迹置 ENDED 后，重观测不再
+        匹配/复用旧 ID，以新 ID 重现；ENDED 条目仍回填轨迹表供历史追溯。
         """
         if self._workspace is not None:
             context = self._workspace.observation_context()
@@ -637,14 +644,18 @@ class FakeExplorer(ObservationExplorer):
             )
             context = SceneAssessmentContext(tray_baseline=baseline, relations=(), instance_colors=())
         candidate_cls = classify_scene_candidates(snapshot=frame, context=context)
+        # ENDED 轨迹从关联入参排除（与生产 explorer 同口径），结束后回填保留
+        ended_tracks = {track.instance_id: track for track in self._tracks_state if track.state is TrackState.ENDED}
         association = associate_block_candidates(
             candidates=candidate_cls.block_candidates,
-            tracks=self._tracks_state,
+            tracks=tuple(track for track in self._tracks_state if track.state is not TrackState.ENDED),
             relation_hints=context.relations,
             board_transform=candidate_cls.board_transform,
             revision=frame.snapshot_revision,
         )
-        self._tracks_state = association.tracks
+        merged = {track.instance_id: track for track in association.tracks}
+        merged.update(ended_tracks)
+        self._tracks_state = tuple(merged.values())
         return finalize_scene_classification(candidate_cls, association)
 
 

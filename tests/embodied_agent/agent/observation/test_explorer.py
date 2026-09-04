@@ -448,6 +448,49 @@ class TestObserveAtCurrent:
         assert invalidated.binding_for("block_area") is not None  # 区域绑定不清空
 
     @pytest.mark.asyncio
+    async def test_ended_track_excluded_from_association(self, tmp_path):
+        """ENDED 轨迹不参与关联匹配（#1331 W4 失效即终结）：失效实例同位置重观测
+        不再匹配/复用旧 ID（不产 moved——否则复检帧会把「源区→槽内」判为独立
+        moved、CONFIRMED 关系被误标 ANOMALOUS），以新 ID 重生（NEW 事件）。"""
+        far = FAR_AWAY_XY
+        rig = make_rig(tmp_path, [_block_frame("ORANGE", far), _block_frame("ORANGE", far)], baseline=True)
+        s1 = await _observe(rig)
+        instance_id = s1.active_blocks(color="ORANGE")[0].instance_id
+
+        rig.explorer.invalidate_instances(session_id="s1", instance_ids=(instance_id,), reason="placement_action")
+        s2 = await _observe(rig)
+
+        blocks = s2.active_blocks(color="ORANGE")
+        assert len(blocks) == 1
+        assert blocks[0].instance_id != instance_id  # 新观测身份（不继承旧 ID）
+        assert all(t.kind != "moved" for t in s2.transitions)  # 无 moved 误伤
+        assert {t.kind for t in s2.transitions} == {"new"}
+        assert s2.track_for(blocks[0].instance_id).state is TrackState.ACTIVE
+
+    @pytest.mark.asyncio
+    async def test_ended_track_retained_for_history(self, tmp_path):
+        """ENDED 轨迹从关联入参排除但仍在轨迹表留存（历史追溯）：失效后的帧
+        tracks 同时包含 ENDED 旧轨迹与新实例 ACTIVE 轨迹，旧 ID 不再出现在关联
+        与实体中。"""
+        far = FAR_AWAY_XY
+        rig = make_rig(tmp_path, [_block_frame("ORANGE", far), _block_frame("ORANGE", far)], baseline=True)
+        s1 = await _observe(rig)
+        instance_id = s1.active_blocks(color="ORANGE")[0].instance_id
+
+        rig.explorer.invalidate_instances(session_id="s1", instance_ids=(instance_id,), reason="placement_action")
+        s2 = await _observe(rig)
+
+        # 旧轨迹以 ENDED 保留（未被关联结果覆盖、不删除）
+        old_track = s2.track_for(instance_id)
+        assert old_track is not None
+        assert old_track.state is TrackState.ENDED
+        # 新实例的 ACTIVE 轨迹与旧 ENDED 轨迹共存于同一快照
+        new_id = s2.active_blocks(color="ORANGE")[0].instance_id
+        assert new_id != instance_id
+        assert s2.track_for(new_id).state is TrackState.ACTIVE
+        assert len([track for track in s2.tracks if track.color == "ORANGE"]) == 2
+
+    @pytest.mark.asyncio
     async def test_new_session_clears_tracks(self, tmp_path):
         """新会话清空轨迹：survey 新 session 隐式重置，实例身份重新生成。"""
         rig = make_rig(
