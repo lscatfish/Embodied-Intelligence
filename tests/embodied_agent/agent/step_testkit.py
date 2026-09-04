@@ -24,9 +24,9 @@ issue #682 起，会话级 fake 家族一并收敛至此（行为分叉保留、
 - drive_orchestrator（run() 后台任务 + FakeSpeechClient.emit_* 事件链驱动）。
 
 #1333 W3b-B2 起，观察域替身与工厂收敛至此：
-- FakeExplorer（ObservationExplorer I/O 替身：discover / observe_at_current /
-  capture_at_current 脚本回放；observe_at_current 返回发布态快照，分类/关联复用
-  生产实现，绑定 workspace 后以真实基线/关系口径发布）；
+- FakeExplorer（ObservationExplorer I/O 替身：bootstrap_tray / survey /
+  observe_at_current / capture_at_current 脚本回放；observe_at_current 返回
+  发布态快照，分类/关联复用生产实现，绑定 workspace 后以真实基线/关系口径发布）；
 - make_sites_store（观察点配置默认文档仓库）；
 - 托盘几何/快照工厂自 observation/assessment_testkit 复用导出（单一事实源）。
 """
@@ -470,7 +470,7 @@ def source_block_frame(*colors: str) -> ObservationSnapshot:
 
 class FakeExplorer(ObservationExplorer):
     """ObservationExplorer I/O 替身（#1333 W3b v2 + #1331 W6/#1358 + #1362 + #1339 W2）：
-    覆写 discover / bootstrap_tray / survey / observe_at_current / capture_at_current。
+    覆写 bootstrap_tray / survey / observe_at_current / capture_at_current。
 
     测试替身边界：父类构造的 robot/vision/workspace/sites 传 None 占位——真实
     I/O 编排入口已被本替身全部覆写，不会被触达；归类/裁决/工作区状态全部复用
@@ -480,7 +480,7 @@ class FakeExplorer(ObservationExplorer):
 
     - ``frames``：按 stage 脚本化帧队列（Mapping[stage, list]，先入先出）；
     - ``default``：stage 无脚本（或队列耗尽）时的回放帧工厂，缺省六槽直接观测帧；
-    - ``snapshot``：discover 返回的探索快照，缺省 bootstrap 确认快照；
+    - ``snapshot``：survey/bootstrap 返回的探索快照，缺省 bootstrap 确认快照；
     - ``source_blocks``：源区独立块色集（英文色名，#1362 高度链路）——block_area
       侧观察（survey/block_locate）的回放帧自动追加源区独立候选，开局建档与
       单步定位共用同一物理方块集合（轨迹经生产关联跨帧延续，实例 ID 稳定）；
@@ -524,7 +524,6 @@ class FakeExplorer(ObservationExplorer):
         self._tracks_state: tuple = ()
         self._published: ExplorationSnapshot | None = None
         self._observe_revision = 1
-        self.discover_calls: list[tuple[str, str, str]] = []  # (session_id, required_role, stage)
         self.survey_calls: list[tuple[str, str, str]] = []  # (session_id, required_role, stage)
         self.observe_calls: list[tuple[str, str, str, tuple[str, ...]]] = []  # (stage, site_id, session_id, roles)
         self.capture_calls: list[tuple[str, str, str]] = []  # (stage, site_id, session_id)
@@ -534,10 +533,6 @@ class FakeExplorer(ObservationExplorer):
         # revision=1）同一网格自洽——runner 经 ctx.tray_profiles 校验提交
         self._baseline_submission: TrayBaselineSubmission = tray_baseline_submission()[0]
         self._baseline_session: str | None = None
-
-    async def discover(self, *, session_id: str, required_role: str, stage: str, motion) -> ExplorationSnapshot:
-        self.discover_calls.append((session_id, required_role, stage))
-        return self._snapshot
 
     async def bootstrap_tray(self, *, session_id: str, stage: str, motion) -> ExplorationSnapshot:
         """覆写 bootstrap_tray（#1339 W2）：返回脚本快照；快照含 tray_area

@@ -27,8 +27,8 @@
   bootstrap 专用，「候选→槽身份全局匹配」在 bootstrap 语境的唯一实现——classify
   对动态基线的容差命中匹配是另一语义域）；拆开物理类型解释与跨帧身份关联，
   issue #1331 W3）；
-- ``explorer.py`` — ObservationExplorer 运行时区域探索唯一 I/O 编排者（discover
-  遍历至确认 / bootstrap_tray 开局六槽基线多观察点重合锚点合并（#1339 W2，配
+- ``explorer.py`` — ObservationExplorer 运行时区域探索唯一 I/O 编排者
+  （bootstrap_tray 开局六槽基线多观察点重合锚点合并（#1339 W2，配
   tray_baseline_submission 提交包查询）/ survey 遍历全部观察点全局关联合并 /
   observe_at_current 单帧完整观察管线（会话档案缓存注入 classify、发布快照携带
   finalize 场景分类供 #1373 直消费）/ capture_at_current 只采原始帧 /
