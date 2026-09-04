@@ -392,6 +392,98 @@ async def test_ensure_instance_raises_when_instance_not_found(tmp_path):
         await builder.ensure_instance(session_id="s1", instance_id="b2", motion=object())
 
 
+# ─── 补测/重建计数（#1374） ───
+
+
+@pytest.mark.asyncio
+async def test_ensure_instance_missing_record_counts_remeasure(tmp_path):
+    """缺档/失效实例 ensure_instance 发起测量：计 1 次补测。"""
+    explorer = FakeExplorer()
+    explorer.survey_queue.append(make_snapshot(blocks=(make_instance(instance_id="b1", color="RED"),)))
+    multiview = FakeMultiview()
+    multiview.enqueue("valid", 0.030)
+    builder, heights = make_builder(tmp_path, explorer, multiview)
+    heights.start_session("s1")
+    await builder.build(session_id="s1", motion=object())
+    # 模拟裁判移动使旧记录失效（无替代档案）
+    heights.apply_transitions(session_id="s1", transitions=[make_transition("moved", "b1")])
+    explorer.snapshot_result = make_snapshot(blocks=(make_instance(instance_id="b1", color="RED"),))
+    multiview.enqueue("valid", 0.031)
+
+    record = await builder.ensure_instance(session_id="s1", instance_id="b1", motion=object())
+
+    assert record.state == HeightRecordState.VALID
+    snap = heights.snapshot("s1")
+    assert len(snap.remeasure_counts) == 1
+    entry = snap.remeasure_counts[0]
+    assert entry.instance_id == "b1"
+    assert entry.color == "RED"
+    assert entry.remeasures == 1
+    assert entry.rebuilds == 0
+
+
+@pytest.mark.asyncio
+async def test_rebuild_counted_on_replacement_instance(tmp_path):
+    """身份连续性失效换新实例重建：计 1 次重建，记在新实例名下。"""
+    explorer = FakeExplorer()
+    explorer.survey_queue.append(make_snapshot(blocks=(make_instance(instance_id="b1", color="RED"),)))
+    multiview = FakeMultiview()
+    multiview.enqueue("inconsistent", None)  # b1 身份/静止失败
+    explorer.observe_queue.append(
+        make_snapshot(
+            blocks=(make_instance(instance_id="b1b", color="RED"),),
+            transitions=(make_transition("moved", "b1"), make_transition("new", "b1b")),
+        )
+    )
+    multiview.enqueue("valid", 0.030)  # b1b 重新建档
+    builder, heights = make_builder(tmp_path, explorer, multiview)
+    heights.start_session("s1")
+
+    report = await builder.build(session_id="s1", motion=object())
+
+    assert report.valid_instance_ids == ("b1b",)
+    snap = heights.snapshot("s1")
+    by_id = {c.instance_id: c for c in snap.remeasure_counts}
+    assert by_id["b1b"].rebuilds == 1  # 记在替代后的新实例名下
+    assert by_id["b1b"].color == "RED"
+    assert "b1" not in by_id  # 重建不记在旧实例名下
+
+
+@pytest.mark.asyncio
+async def test_ensure_instance_existing_valid_no_count(tmp_path):
+    """已有 VALID 档案的 ensure_instance：不计补测/重建任何数。"""
+    explorer = FakeExplorer()
+    explorer.survey_queue.append(make_snapshot(blocks=(make_instance(instance_id="b1", color="RED"),)))
+    multiview = FakeMultiview()
+    multiview.enqueue("valid", 0.030)
+    builder, heights = make_builder(tmp_path, explorer, multiview)
+    heights.start_session("s1")
+    await builder.build(session_id="s1", motion=object())
+
+    await builder.ensure_instance(session_id="s1", instance_id="b1", motion=object())
+
+    assert heights.snapshot("s1").remeasure_counts == ()
+
+
+@pytest.mark.asyncio
+async def test_ensure_instance_missing_instance_no_count(tmp_path):
+    """ensure_instance 观察链找不到实例（ValueError 路径，未发起测量）：不计补测。"""
+    explorer = FakeExplorer()
+    explorer.survey_queue.append(make_snapshot(blocks=(make_instance(instance_id="b1", color="RED"),)))
+    multiview = FakeMultiview()
+    multiview.enqueue("valid", 0.030)
+    builder, heights = make_builder(tmp_path, explorer, multiview)
+    heights.start_session("s1")
+    await builder.build(session_id="s1", motion=object())
+    explorer.snapshot_result = make_snapshot(blocks=())
+    explorer.observe_queue.append(make_snapshot(blocks=()))
+
+    with pytest.raises(ValueError, match="找不到实例"):
+        await builder.ensure_instance(session_id="s1", instance_id="b2", motion=object())
+
+    assert heights.snapshot("s1").remeasure_counts == ()
+
+
 # ─── 编排接线：运动适配工厂与图像展示阶段 ───
 
 
