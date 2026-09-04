@@ -563,3 +563,14 @@ def test_record_remeasure_requires_session(tmp_path):
     _, service = make_service(tmp_path)
     with pytest.raises(RuntimeError, match="不存在"):
         service.record_remeasure(session_id="s1", instance_id="inst-1", color="RED", kind="remeasure")
+
+
+def test_record_remeasure_rejects_unknown_kind(tmp_path):
+    """非法 kind 入口校验（W4h 评审 ST-04 附注）：显式 ValueError，不静默当作
+    rebuild 累计。"""
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    with pytest.raises(ValueError, match="非法 kind"):
+        service.record_remeasure(session_id="s1", instance_id="inst-1", color="RED", kind="reboot")
+    # 校验失败不产生任何计数（快照不变，无半登记）
+    assert service.snapshot("s1").remeasure_counts == ()

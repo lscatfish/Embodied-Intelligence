@@ -421,8 +421,11 @@ class BlockHeightService:
         身份连续性失效后建立替代 canonical 实例并重新建档计一次（builder 换到新
         实例后调用，记在替代后的新实例名下）。按 instance_id 累加（无条目先建），
         与 ``record_manual_consumption`` 同款 dict 拷贝替换模式；无会话抛
-        RuntimeError（与 ``_require_session`` 一致）。
+        RuntimeError（与 ``_require_session`` 一致）。kind 只接受
+        remeasure/rebuild，非法值入口即抛 ValueError（不静默当作 rebuild）。
         """
+        if kind not in ("remeasure", "rebuild"):
+            raise ValueError(f"record_remeasure 非法 kind: {kind!r}（只接受 remeasure/rebuild）")
         session = self._require_session(session_id)
         counts = dict(session.remeasure_counts)
         entry = counts.get(instance_id)
