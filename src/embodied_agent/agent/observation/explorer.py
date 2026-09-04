@@ -6,6 +6,11 @@
 - ``discover``：按优先级遍历观察点（移动 → 采帧 → 空帧原地复拍一次 → 单帧评估），
   找到一个可确认语义区即返回；按语义角色会话累计失败计数（默认上限
   ``failure_limit``=3，移动耗时不算失败）；
+- ``bootstrap_tray``（#1339 W2 / issue #1377）：开局任务二托盘六槽基线建立——
+  单帧六槽全直接命中直接建基线；视野不全时多观察点部分槽观测经**重合锚点闸**
+  合并（共同槽位移超容差即弃缓存重立基准，无共同槽不拼接），凑齐六槽经终拟合
+  组 ``TrayBaselineSubmission`` 供 ``workspace.record_tray_baseline`` 校验提交；
+  静态档案 NOT_READY 不采帧（先受控建档）；不重试遍历、不猜；
 - ``survey``：遍历该角色**全部**有效观察点并依靠全局关联合并同一物理实体
   （供 #1340 开局扫描全部方块）；失败只统计真正失败（采集链路异常），不把
   正常移动/遮挡/耗时计为失败；
@@ -15,7 +20,9 @@
 - ``capture_at_current``：保留为「只采原始帧」低层入口（不移动、不评估、不发布）；
 - ``invalidate``：区域级失效（只在会话重置/世界系不可信时调用，非单步恢复手段）；
 - ``invalidate_instances``：局部实例失效——只结束指定轨迹，不清空无关区域/实例；
-- ``snapshot``：当前会话最后发布的探索快照查询（session 不符返回 None）。
+- ``snapshot``：当前会话最后发布的探索快照查询（session 不符返回 None）；
+- ``tray_baseline_submission``：本会话 bootstrap 产出的基线提交包查询
+  （session 不符返回 None）。
 
 会话生命周期：一局一个 session_id（任务二 start() 生成）；``discover``/``survey``
 传入**新的** session_id 即隐式重置全部探索状态（含实例轨迹与事件历史）。revision
@@ -46,17 +53,24 @@ commit_board_follow 持久化+基线传播 → 明确独立移动的已固连方
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from embodied_agent.agent.observation.assessment import (
+    MIN_FIT_ANCHORS,
+    SLOT_MATCH_TOLERANCE_M,
+    TRAY_RMS_GATE_M,
     TRAY_SLOT_COLORS,
+    ProfileSlotMatch,
     assess_block_area,
     assess_task_card,
     assess_tray_area,
+    board_transform_from_anchors,
     classify_scene_candidates,
     finalize_scene_classification,
+    match_slots_to_profile,
 )
 from embodied_agent.agent.observation.association import associate_block_candidates
 from embodied_agent.agent.observation.models import (
@@ -69,8 +83,11 @@ from embodied_agent.agent.observation.models import (
     RelationState,
     SemanticRegionBinding,
     TrackState,
+    TrayBaselineSubmission,
 )
 from embodied_agent.agent.observation.sites import ObservationSiteStore, eligible_waypoints
+from embodied_agent.agent.tray_profile.models import TRAY_PROFILE_SLOT_IDS, TrayConstellationProfile
+from embodied_agent.calibration.board.pose import SlotObservation
 from embodied_agent.robot.service import RobotService
 from embodied_agent.vision.models import (
     ObservationSite,
@@ -84,6 +101,7 @@ if TYPE_CHECKING:
     # 协作取消守卫经构造注入（鸭子型 checkpoint）；运行时 import 会经 context →
     # workspace → observation 包形成环，与 step.py 一律 TYPE_CHECKING
     from embodied_agent.agent.context import CancellationGuard
+    from embodied_agent.agent.tray_profile.store import TrayProfileStore
     from embodied_agent.agent.workspace import AssemblyWorkspace, ObservationCommitResult
 
 # bootstrap 实体集只收直接观测（detect 产出的槽观测来源仅有 direct_line/direct_color；
@@ -112,6 +130,7 @@ class ObservationExplorer:
         *,
         failure_limit: int = 3,
         recapture_delay_s: float = 1.0,
+        tray_profile_store: TrayProfileStore | None = None,
     ) -> None:
         self._robot = robot
         self._vision = vision
@@ -121,6 +140,9 @@ class ObservationExplorer:
         self._cancel = cancel
         self._failure_limit = failure_limit
         self._recapture_delay_s = recapture_delay_s
+        # 静态托盘构型档案 store（#1339 W2）：None = 未接线——bootstrap_tray 显式
+        # RuntimeError（组合根纪律，与 step.py follower 未接线同口径）
+        self._tray_profile_store = tray_profile_store
         # 会话内探索状态（session_id 为 None = 尚未绑定会话）
         self._session_id: str | None = None
         self._regions: dict[str, SemanticRegionBinding] = {}
@@ -131,6 +153,12 @@ class ObservationExplorer:
         # 会话实例轨迹与事件历史（issue #1331 W4；新 session 清空）
         self._tracks: dict[str, BlockTrack] = {}
         self._transition_history: list[ObservationTransition] = []
+        # 托盘 bootstrap 合并缓存（#1339 W2；新 session 清空）：跨观察点 direct 槽
+        # 观测按槽键累积，六槽齐经重合锚点闸 + 终拟合组提交包
+        self._tray_merge_cache: dict[str, TraySlotObservation] | None = None
+        self._tray_merge_anchor_frame: str | None = None  # 基准帧证据（image_path）
+        self._tray_baseline_submission: TrayBaselineSubmission | None = None
+        self._tray_merge_reason = ""
 
     async def discover(self, *, session_id: str, required_role: str, stage: str, motion) -> ExplorationSnapshot:
         """对某语义角色做一次区域探索：遍历观察点直到单帧评估确认。
@@ -349,10 +377,264 @@ class ObservationExplorer:
             return None
         return self._published
 
+    async def bootstrap_tray(self, *, session_id: str, stage: str, motion) -> ExplorationSnapshot:
+        """开局任务二托盘基线 bootstrap（#1339 W2 / issue #1377）：多观察点六槽
+        完整逻辑模型建立，产出 ``TrayBaselineSubmission`` 供 workspace 校验提交。
+
+        流程（固定，不重试遍历、不猜）：
+
+        1. 会话绑定/重置；``store.load()`` 无档案（NOT_READY）→ 发布 UNRESOLVED
+           绑定返回（不采帧——先受控建档）；
+        2. 遍历 ``tray_area`` 有效观察点：移动 → 采帧 → 单帧候选对静态档案联合
+           匹配（``match_slots_to_profile``）；
+        3. 单帧六槽全直接命中 → 直接组提交包（reason 注明「单帧六槽完整」）；
+        4. 部分槽 → 合并缓存跨帧累积：首帧 direct 槽 ≥ ``MIN_FIT_ANCHORS`` 立基准；
+           后续帧与缓存做**重合锚点校验**——共同槽键的 direct 槽世界坐标差全部
+           ≤ ``SLOT_MATCH_TOLERANCE_M`` 才并入新增槽（容差未校准待 #1351）；任一
+           重合槽超容差（重合点移动/矛盾）→ 丢弃全部缓存，以本帧 direct 槽重立
+           基准（<3 则缓存清空待下帧）；无共同槽键 → 不得拼接（跳过该帧不合并）；
+        5. 缓存六槽齐 → 用缓存全部槽对档案终拟合（``board_transform_from_anchors``，
+           锚 = 档案局部坐标），RMS ≤ ``TRAY_RMS_GATE_M`` → 组提交包（evidence =
+           各槽证据帧并集去重）；终拟合失败 → 清缓存重立基准；
+        6. 遍历完仍未齐六槽：有部分槽证据 CANDIDATE（合并后 N/6 槽）/ 无锚点
+           UNRESOLVED；调用方按失败处理。
+        """
+        if self._tray_profile_store is None:
+            raise RuntimeError("板构型档案 store 未接线（组合根必须注入 TrayProfileStore）")
+        if session_id != self._session_id:
+            self._reset(session_id)
+        self._log("agent", "tray_bootstrap_start", f"stage={stage}")
+
+        profile = self._tray_profile_store.load()
+        if profile is None:
+            binding = SemanticRegionBinding(
+                role="tray_area",
+                status=RegionStatus.UNRESOLVED,
+                site_ids=(),
+                evidence_ids=(),
+                confidence=None,
+                reason="静态托盘构型档案未建立（NOT_READY），需先受控建档",
+            )
+            self._regions["tray_area"] = binding
+            self._log("agent", "tray_bootstrap_not_ready", "档案 NOT_READY，不采帧")
+            return self._publish(entities=())
+
+        sites = self._eligible_sites("tray_area")
+        if not sites:
+            return self._publish_unavailable("tray_area")
+
+        tried: list[str] = []
+        for site in sites:
+            self._cancel.checkpoint()
+            await self._move_to_site("tray_area", site, motion)
+            frame = await self._capture_with_recapture(
+                site, stage=stage, session_id=session_id, event="tray_bootstrap_recapture"
+            )
+            tried.append(site.site_id)
+
+            match = match_slots_to_profile(candidates=frame.tray_slots, profile=profile)
+            submission = self._absorb_tray_frame(match, profile=profile, frame_path=frame.image_path)
+            if submission is not None:
+                self._tray_baseline_submission = submission
+                binding = SemanticRegionBinding(
+                    role="tray_area",
+                    status=RegionStatus.CONFIRMED,
+                    site_ids=tuple(tried),
+                    evidence_ids=submission.evidence_ids,
+                    confidence=len(submission.anchor_slot_ids) / len(submission.slots),
+                    reason=self._tray_merge_reason,
+                )
+                self._regions["tray_area"] = binding
+                self._log(
+                    "agent",
+                    "tray_bootstrap_confirmed",
+                    f"anchors={len(submission.anchor_slot_ids)} evidence={len(submission.evidence_ids)}",
+                )
+                return self._publish(entities=submission.slots)
+
+            cache_slots = tuple(self._tray_merge_cache.values()) if self._tray_merge_cache else ()
+            self._failures.append(
+                ExplorationFailure(role="tray_area", site_id=site.site_id, reason=self._tray_merge_reason)
+            )
+            self._regions["tray_area"] = SemanticRegionBinding(
+                role="tray_area",
+                status=RegionStatus.CANDIDATE if cache_slots else RegionStatus.UNRESOLVED,
+                site_ids=(site.site_id,),
+                evidence_ids=(frame.image_path,),
+                confidence=len(cache_slots) / len(TRAY_PROFILE_SLOT_IDS) if cache_slots else None,
+                reason=f"合并后 {len(cache_slots)}/{len(TRAY_PROFILE_SLOT_IDS)} 槽（{self._tray_merge_reason}）",
+            )
+            self._publish(entities=cache_slots)
+
+        # 遍历结束仍未齐六槽：不重试、不猜（调用方按失败处理）
+        cache_slots = tuple(self._tray_merge_cache.values()) if self._tray_merge_cache else ()
+        if cache_slots:
+            binding = SemanticRegionBinding(
+                role="tray_area",
+                status=RegionStatus.CANDIDATE,
+                site_ids=tuple(tried),
+                evidence_ids=(),
+                confidence=len(cache_slots) / len(TRAY_PROFILE_SLOT_IDS),
+                reason=f"合并后 {len(cache_slots)}/{len(TRAY_PROFILE_SLOT_IDS)} 槽，未凑齐六槽",
+            )
+        else:
+            binding = SemanticRegionBinding(
+                role="tray_area",
+                status=RegionStatus.UNRESOLVED,
+                site_ids=tuple(tried),
+                evidence_ids=(),
+                confidence=None,
+                reason=self._failures[-1].reason if self._failures else "无可用锚点",
+            )
+        self._regions["tray_area"] = binding
+        self._log(
+            "agent",
+            "tray_bootstrap_exhausted",
+            f"merged={len(cache_slots)}/{len(TRAY_PROFILE_SLOT_IDS)} status={binding.status.value}",
+        )
+        return self._publish(entities=cache_slots)
+
+    def tray_baseline_submission(self, session_id: str) -> TrayBaselineSubmission | None:
+        """本会话 bootstrap 产出的基线提交包；session 不符（含未 bootstrap）返回 None。"""
+        if session_id != self._session_id:
+            return None
+        return self._tray_baseline_submission
+
+    def _absorb_tray_frame(
+        self,
+        match: ProfileSlotMatch,
+        *,
+        profile: TrayConstellationProfile,
+        frame_path: str,
+    ) -> TrayBaselineSubmission | None:
+        """单帧匹配结果并入合并缓存（#1339 W2 合并状态机核心）。
+
+        返回非 None = 六槽凑齐且终拟合过闸（提交包已组好）；None = 本帧未凑齐
+        （缓存状态已按重合锚点闸推进，缓存基准帧证据记入 ``_tray_merge_reason``）。
+        只消费 ``match.status == "ok"`` 帧（非 ok 帧不并入任何状态）。
+        """
+        if match.status != "ok":
+            self._tray_merge_reason = f"本帧匹配 {match.status}：{match.reason}"
+            return None
+        direct: dict[str, TraySlotObservation] = {
+            slot.slot_id: slot
+            for slot in match.slots
+            if slot.slot_id in match.matched_slot_ids and slot.color in TRAY_SLOT_COLORS
+        }
+        if len(direct) == len(TRAY_PROFILE_SLOT_IDS):
+            # 单帧六槽完整：无需合并，直接组包
+            self._tray_merge_reason = "单帧六槽完整"
+            return TrayBaselineSubmission(
+                slots=tuple(direct[slot_id] for slot_id in TRAY_PROFILE_SLOT_IDS),
+                profile_revision=profile.revision,
+                board_transform=match.board_transform,
+                anchor_slot_ids=tuple(TRAY_PROFILE_SLOT_IDS),
+                evidence_ids=(frame_path,),
+            )
+
+        cache = self._tray_merge_cache
+        if cache is None:
+            if len(direct) >= MIN_FIT_ANCHORS:
+                self._tray_merge_cache = {
+                    slot_id: self._with_frame_evidence(slot, frame_path) for slot_id, slot in direct.items()
+                }
+                self._tray_merge_anchor_frame = frame_path
+                self._tray_merge_reason = f"基准帧 {len(direct)} 槽"
+            else:
+                self._tray_merge_reason = f"本帧 direct 槽 {len(direct)} 个 < {MIN_FIT_ANCHORS}，无法立基准"
+            return None
+
+        common = sorted(set(cache) & set(direct))
+        if not common:
+            self._tray_merge_reason = "与缓存无共同槽键，不得拼接（跳过本帧）"
+            return None
+        moved = [
+            slot_id
+            for slot_id in common
+            if math.hypot(
+                cache[slot_id].center_xy_m[0] - direct[slot_id].center_xy_m[0],
+                cache[slot_id].center_xy_m[1] - direct[slot_id].center_xy_m[1],
+            )
+            > SLOT_MATCH_TOLERANCE_M
+        ]
+        if moved:
+            # 重合锚点移动/矛盾：丢弃全部合并缓存，以本帧 direct 槽重立基准
+            self._log(
+                "agent",
+                "tray_bootstrap_cache_reset",
+                f"重合槽 {','.join(moved)} 位移超容差，丢弃缓存重立基准（基准帧 {self._tray_merge_anchor_frame}）",
+            )
+            self._tray_merge_cache = (
+                {slot_id: self._with_frame_evidence(slot, frame_path) for slot_id, slot in direct.items()}
+                if len(direct) >= MIN_FIT_ANCHORS
+                else None
+            )
+            self._tray_merge_anchor_frame = frame_path if self._tray_merge_cache is not None else None
+            self._tray_merge_reason = (
+                f"重合槽位移超容差，重立基准 {len(direct)} 槽"
+                if self._tray_merge_cache is not None
+                else "重合槽位移超容差且本帧 direct 槽不足，缓存清空待下帧"
+            )
+            return None
+
+        for slot_id, slot in direct.items():
+            if slot_id not in cache:
+                cache[slot_id] = self._with_frame_evidence(slot, frame_path)
+        self._tray_merge_reason = f"缓存累计 {len(cache)} 槽"
+
+        if len(cache) < len(TRAY_PROFILE_SLOT_IDS):
+            return None
+        # 六槽齐：用缓存全部槽对档案终拟合（锚 = 档案局部坐标）
+        profile_by_id = {slot.slot_id: slot for slot in profile.slots}
+        fitted = board_transform_from_anchors(
+            [
+                (
+                    SlotObservation(
+                        x_m=profile_by_id[slot_id].x_m,
+                        y_m=profile_by_id[slot_id].y_m,
+                        frame_angle_deg=profile_by_id[slot_id].direction_deg,
+                    ),
+                    SlotObservation(
+                        x_m=cache[slot_id].center_xy_m[0],
+                        y_m=cache[slot_id].center_xy_m[1],
+                        frame_angle_deg=cache[slot_id].frame_angle_deg,
+                    ),
+                )
+                for slot_id in TRAY_PROFILE_SLOT_IDS
+                if slot_id in cache and slot_id in profile_by_id
+            ]
+        )
+        if fitted is None or fitted.rms_residual_m > TRAY_RMS_GATE_M:
+            rms_text = "拟合失败" if fitted is None else f"RMS {fitted.rms_residual_m * 1000.0:.1f}mm 超闸"
+            self._log("agent", "tray_bootstrap_cache_reset", f"终拟合 {rms_text}，丢弃缓存重立基准")
+            self._tray_merge_cache = (
+                {slot_id: self._with_frame_evidence(slot, frame_path) for slot_id, slot in direct.items()}
+                if len(direct) >= MIN_FIT_ANCHORS
+                else None
+            )
+            self._tray_merge_anchor_frame = frame_path if self._tray_merge_cache is not None else None
+            self._tray_merge_reason = f"终拟合 {rms_text}，重立基准"
+            return None
+        evidence = tuple(dict.fromkeys(evidence for slot in cache.values() for evidence in slot.evidence_ids))
+        self._tray_merge_reason = "多观察点合并六槽完整（重合锚点闸通过）"
+        return TrayBaselineSubmission(
+            slots=tuple(cache[slot_id] for slot_id in TRAY_PROFILE_SLOT_IDS if slot_id in cache),
+            profile_revision=profile.revision,
+            board_transform=fitted,
+            anchor_slot_ids=tuple(slot_id for slot_id in TRAY_PROFILE_SLOT_IDS if slot_id in cache),
+            evidence_ids=evidence,
+        )
+
+    @staticmethod
+    def _with_frame_evidence(slot: TraySlotObservation, frame_path: str) -> TraySlotObservation:
+        """缓存槽观测登记来源帧证据（保序去重；保留原 evidence_ids）。"""
+        return replace(slot, evidence_ids=tuple(dict.fromkeys((*slot.evidence_ids, frame_path))))
+
     # ─── 内部编排 ───
 
     def _reset(self, session_id: str) -> None:
-        """绑定新会话并清空全部探索状态（一局一个 session，含实例轨迹与事件历史）。"""
+        """绑定新会话并清空全部探索状态（一局一个 session，含实例轨迹、事件历史
+        与托盘 bootstrap 合并缓存/提交包）。"""
         self._session_id = session_id
         self._regions = {}
         self._failures = []
@@ -361,6 +643,10 @@ class ObservationExplorer:
         self._published = None
         self._tracks = {}
         self._transition_history = []
+        self._tray_merge_cache = None
+        self._tray_merge_anchor_frame = None
+        self._tray_baseline_submission = None
+        self._tray_merge_reason = ""
 
     async def _observe_frame(
         self,
