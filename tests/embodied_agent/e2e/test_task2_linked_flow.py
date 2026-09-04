@@ -57,8 +57,12 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 
-from embodied_agent.agent.context import AgentContext
+from embodied_agent.agent.context import AgentContext, CancellationGuard
 from embodied_agent.agent.evidence import EvidenceStore
+from embodied_agent.agent.height.builder import BlockHeightCatalogBuilder
+from embodied_agent.agent.height.profile import ManualHeightProfileStore
+from embodied_agent.agent.height.service import BlockHeightService
+from embodied_agent.agent.observation.explorer import ObservationExplorer
 from embodied_agent.agent.observation.sites import ObservationSiteStore
 from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
@@ -87,7 +91,7 @@ from linked_rig_testkit import start_linked_rig  # noqa: E402
 from render_testkit import webgl_available  # noqa: E402
 
 from embodied_agent.vision.models import ObservationSnapshot, TraySlotObservation
-from embodied_agent.vision.multiview import MultiViewHeightMeasurement
+from embodied_agent.vision.multiview import MultiViewHeightMeasurement, TaskMotionMultiviewAdapter
 from robot_protocol.workspace_keys import constellation_key
 
 # 联动 e2e 依赖真实 WebGL 出图（#752 渲染统一）：无浏览器/GPU 环境整体跳过
@@ -155,6 +159,40 @@ class LinkedVisionProxy:
                         evidence_ids=(),
                     )
                 )
+            elif block.state is BlockState.ON_TABLE:
+                # 自由块（#1362 高度链路）：以世界候选形态进入观察帧——远离槽网格
+                # 的九色候选经生产归类解释为独立方块（开局建档/单帧定位的实体来源）。
+                # 缝键用 block 前缀（B_<COLOR>）：托盘槽色与块色同池（六色各有对应
+                # 槽），复用 T_<COLOR> 会与真槽观测同键同色，污染 bootstrap 槽基线
+                # （同色双候选被当槽解释）
+                slots.append(
+                    TraySlotObservation(
+                        slot_id=constellation_key("block", block.color.name),
+                        color=block.color.name,
+                        center_xy_m=self._world.table_to_base(block.x, block.y),
+                        frame_angle_deg=None,
+                        source="direct_color",
+                        visible=True,
+                        line_quality=None,
+                        evidence_ids=(),
+                    )
+                )
+            elif block.state is BlockState.GRIPPED:
+                # 被携带块（#1338 §6 tray 路径）：目标侧照片必须确认 CARRIED_CONFIRMED
+                # 才允许释放——被携带块随法兰走到目标侧，同框以世界候选形态可见
+                # （engine 位姿权威，x/y 已随法兰刷新）
+                slots.append(
+                    TraySlotObservation(
+                        slot_id=constellation_key("block", block.color.name),
+                        color=block.color.name,
+                        center_xy_m=self._world.table_to_base(block.x, block.y),
+                        frame_angle_deg=None,
+                        source="direct_color",
+                        visible=True,
+                        line_quality=None,
+                        evidence_ids=(),
+                    )
+                )
         return ObservationSnapshot(
             session_id=session_id,
             snapshot_revision=snapshot_revision,
@@ -166,7 +204,6 @@ class LinkedVisionProxy:
             capture_pose=capture_pose,
             color_candidates=(),
             tray_slots=tuple(slots),
-            blocks=(),
             task_card_precheck=None,
             evidence_ids=(),
         )
@@ -196,7 +233,7 @@ TASK_CARD_OBS_POSE = _down_pose(-0.452 - 0.10, -0.178)
 
 # 装配指令（1 条控时长）：蓝块 → 橙槽（异色走完整落槽复检链，颜色与
 # default_world 布局自洽）
-BLUE_TO_ORANGE = [AssemblyTask(seq=1, block_color="蓝", target_color="橙")]
+BLUE_TO_ORANGE = [AssemblyTask(seq=1, block_color="蓝", target_kind="tray", target_color="橙")]
 
 # 完成条件轮询上限（秒）：单任务全流程含渲染预计 10~20s（#697 风险 3 批准
 # 口径），上限给足渲染抖动与系统负载余量
@@ -217,6 +254,11 @@ async def stack(tmp_path):
     压缩运动墙钟（time_scale=100 之外再加一层）。
     """
     rig = await start_linked_rig(tmp_path)
+    # e2e 世界裁剪为单蓝块源区（#1362 开局建档）：default_world 六块布局含
+    # 机械臂可达范围外的列（红/橙/黄归中位姿 IK_FAIL），非任务块的建档测量
+    # 会以运动异常炸局；本 e2e 锁任务二链路（建档→快照→抓放→复检），多块
+    # 同框消歧归 agent 侧 L1 与 sim 侧世界测试
+    rig.world.blocks[:] = [b for b in rig.world.blocks if b.color is BlockColor.BLUE]
     rig.config.grip_settle_s = 0.0
     rig.config.release_settle_s = 0.0
     rig.config.z_lower_m = 0.0
@@ -240,6 +282,31 @@ async def stack(tmp_path):
     sites.add_sub_site("source_main")
 
     speech = FakeSpeechClient()
+    # 高度域组合根接线（#1364）：唯一 store/service/builder + 共享 explorer 注入
+    # ctx——registry 任务工厂只消费不另建（生产 cli.py 同构，禁止各自读盘缓存）
+    workspace = AssemblyWorkspace(FakeCompensation())
+    cancel = CancellationGuard()
+    height_multiview = MultiViewHeightMeasurement(robot=rig.robot_service, vision=rig.vision)
+    height_explorer = ObservationExplorer(
+        robot=rig.robot_service,
+        vision=LinkedVisionProxy(rig.vision, rig.world),
+        workspace=workspace,
+        sites=sites,
+        log=lambda module, action, data: None,
+        cancel=cancel,
+    )
+    height_store = ManualHeightProfileStore(tmp_path / "assembly" / "manual_block_heights.json")
+    heights = BlockHeightService(height_store)
+    height_builder = BlockHeightCatalogBuilder(
+        explorer=height_explorer,
+        multiview=height_multiview,
+        heights=heights,
+        vision=LinkedVisionProxy(rig.vision, rig.world),
+        sites=sites,
+        cancel=cancel,
+        log=lambda module, action, data: None,
+        multiview_motion_factory=lambda motion: TaskMotionMultiviewAdapter(motion, rig.robot_service, area="source"),
+    )
     ctx = AgentContext(
         config=rig.config,
         speech=speech,
@@ -251,12 +318,16 @@ async def stack(tmp_path):
             rig.robot_service,
         ),
         ai=MockAI(intent="task2", assembly_tasks=BLUE_TO_ORANGE),
-        workspace=AssemblyWorkspace(FakeCompensation()),
+        workspace=workspace,
         evidence=EvidenceStore(str(tmp_path / "evidence")),
         sites=sites,
-        multiview=MultiViewHeightMeasurement(robot=rig.robot_service, vision=rig.vision),
+        multiview=height_multiview,
         gui=None,
         logger=None,
+        cancel=cancel,
+        heights=heights,
+        height_builder=height_builder,
+        explorer=height_explorer,
     )
     try:
         yield SimpleNamespace(
@@ -264,7 +335,7 @@ async def stack(tmp_path):
             image_dir=rig.image_dir,
             speech=speech,
             ctx=ctx,
-            orch=AgentOrchestrator(ctx),
+            orch=AgentOrchestrator(ctx, height_service=heights),
             evidence_dir=tmp_path / "evidence",
             waypoints=rig.waypoints,
         )

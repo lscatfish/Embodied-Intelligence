@@ -14,19 +14,25 @@ tests/embodied_agent/e2e/test_task2_linked_flow.py，引擎真值断言强于命
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 
 import pytest
 
-from embodied_agent.agent.context import AgentContext
+from embodied_agent.agent.context import AgentContext, CancellationGuard
 from embodied_agent.agent.evidence import EvidenceStore
+from embodied_agent.agent.height.builder import BlockHeightCatalogBuilder
+from embodied_agent.agent.height.models import HeightSourceMode
+from embodied_agent.agent.height.profile import ManualHeightProfileStore
+from embodied_agent.agent.height.service import BlockHeightService
+from embodied_agent.agent.observation.explorer import ObservationExplorer
 from embodied_agent.agent.observation.sites import ObservationSiteStore
 from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
-from embodied_agent.agent.tasks import AssemblyTaskRunner, SceneRecognitionTask
+from embodied_agent.agent.tasks import SceneRecognitionTask
 from embodied_agent.agent.workspace import AssemblyWorkspace
-from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.ai.models import AssemblyTask, UnresolvedAssemblyStep
 from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
@@ -36,6 +42,7 @@ from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.speech.client.announcer import Announcer
 from embodied_agent.vision.capture import VmFrameSource
 from embodied_agent.vision.models import ColorCandidate, TrayObject, VisionObject
+from embodied_agent.vision.multiview import TaskMotionMultiviewAdapter
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample
 from embodied_agent.vision.service import VisionService
@@ -54,9 +61,14 @@ from step_testkit import (  # noqa: E402
     FakeExplorer,
     FakeMultiview,
     MockAI,
+    carried_tray_frame,
     drive_orchestrator,
+    make_assembly_runner,
+    make_height_stack,
     make_snapshot,
     recheck_frame,
+    slot_priors,
+    stack_carried_frame,
 )
 from testkit_data import (  # noqa: E402
     HOME,
@@ -73,6 +85,14 @@ from testkit_data import (  # noqa: E402
 from robot_protocol.workspace_keys import constellation_key  # noqa: E402
 
 # ─── Mock VM（采图客户端 + 区域感知检测状态机；检测消费归 FakeAssemblyBackend） ───
+
+
+def latest_report(tmp_path) -> dict:
+    """读取最近一次任务二证据报告（#1338 §九 三态收口断言用）。"""
+    report_files = sorted((tmp_path / "evidence").glob("report_task2_*.json"))
+    assert report_files, "无任务二报告落盘"
+    return json.loads(report_files[-1].read_text("utf-8"))
+
 
 # 托盘色 → 行序号（同色一行：红橙黄绿蓝紫依次 +20mm）
 _TRAY_INDEX = {en: idx for idx, en in enumerate(ZH_TO_EN.values())}
@@ -167,6 +187,10 @@ class FakeAssemblyBackend(OpenCVDetectBackend):
         # 测试边界：槽底平面存档恒在（真机由平面标定链存档；本替身无相机模型）
         return 0.06
 
+    def table_plane_touch_z(self):
+        # 测试边界：台面接触存档恒在（#1362 装配步高度换算消费，测试台面 z=0）
+        return 0.0
+
     async def detect_with_evidence(self, color, waypoint, capture_pose, *, plane=None):
         color_en = to_en(color)
         objects = self.vm.find(color_en, capture_pose)
@@ -202,9 +226,17 @@ class FlowMultiview(FakeMultiview):
         super().__init__()
         self.vm = vm
 
-    async def measure_block(self, color, **kwargs):
-        self.vm.note_block_color(to_en(color))
-        return await super().measure_block(color, **kwargs)
+    async def measure_instance(self, *, instance, **kwargs):
+        self.vm.note_block_color(to_en(instance.color))
+        return await super().measure_instance(instance=instance, **kwargs)
+
+
+class SixBlockVm(MockVm):
+    """托盘间距加大到 50mm（默认 20mm 恰好等于消歧阈值边界，浮点误差会误排除）。
+
+    多步全流程（5+0/6+0/5+1）测试共用（原 test_full_six_block_assembly 局部类提升）。"""
+
+    TRAY_SPACING_M = 0.050
 
 
 # ─── Mock 机械臂客户端（供 RobotService） ───
@@ -280,7 +312,16 @@ class MockRobotClient:
 # ─── 上下文工厂 ───
 
 
-def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0, multiview=None, vm=None):
+def make_ctx(
+    tmp_path,
+    *,
+    intent="task1",
+    assembly_tasks=None,
+    assembly_unresolved=(),
+    move_delay=0.0,
+    multiview=None,
+    vm=None,
+):
     image = tmp_path / "card.jpeg"
     image.write_bytes(b"\xff\xd8\xff")  # 伪 jpeg
 
@@ -308,24 +349,55 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0, m
         backend.color_profiles.add_sample(TARGET_AREA_OBS, color, sample)
     robot_service = RobotService(robot_client, waypoints, config)
     speech = FakeSpeechClient()
+    vision_service = VisionService(vm, backend, frame_source=VmFrameSource(vm))
+    # 高度域组合根接线（#1364）：与生产 cli.py 同构——唯一 store/service/builder +
+    # 共享观察域 explorer 注入 ctx；registry 任务工厂只消费不另建（接线锁文件断言
+    # 同实例）。builder 的多目运动端口用 TaskMotionMultiviewAdapter 生产口径
+    cancel = CancellationGuard()
+    sites = ObservationSiteStore(str(tmp_path / "observation_sites.json"))
+    height_multiview = multiview if multiview is not None else FlowMultiview(vm)
+    explorer = ObservationExplorer(
+        robot=robot_service,
+        vision=vision_service,
+        workspace=workspace,
+        sites=sites,
+        log=lambda module, action, data: None,
+        cancel=cancel,
+    )
+    height_store = ManualHeightProfileStore(tmp_path / "assembly" / "manual_block_heights.json")
+    heights = BlockHeightService(height_store)
+    height_builder = BlockHeightCatalogBuilder(
+        explorer=explorer,
+        multiview=height_multiview,
+        heights=heights,
+        vision=vision_service,
+        sites=sites,
+        cancel=cancel,
+        log=lambda module, action, data: None,
+        multiview_motion_factory=lambda motion: TaskMotionMultiviewAdapter(motion, robot_service, area="source"),
+    )
     ctx = AgentContext(
         config=config,
         speech=speech,
         announcer=Announcer(speech),
-        vision=VisionService(vm, backend, frame_source=VmFrameSource(vm)),
+        vision=vision_service,
         robot=robot_service,
         motion=MotionManager(
             MotionConfigurationRepository.create(tmp_path / "motion_assignments.json"),
             robot_service,
         ),
-        ai=MockAI(intent=intent, assembly_tasks=assembly_tasks),
+        ai=MockAI(intent=intent, assembly_tasks=assembly_tasks, assembly_unresolved=assembly_unresolved),
         workspace=workspace,
         evidence=EvidenceStore(str(tmp_path / "evidence")),
         # 观察点配置 v2（#1333 W3b）：默认文档（三主位）；任务二观察链路经它装配
-        sites=ObservationSiteStore(str(tmp_path / "observation_sites.json")),
-        multiview=multiview if multiview is not None else FlowMultiview(vm),
+        sites=sites,
+        multiview=height_multiview,
         gui=None,
         logger=None,
+        cancel=cancel,
+        heights=heights,
+        height_builder=height_builder,
+        explorer=explorer,
     )
     return ctx, vm, robot_client
 
@@ -372,49 +444,72 @@ _SIX_STEPS = (("红", "黄"), ("绿", "红"), ("蓝", "绿"), ("紫", "蓝"), ("
 class TestAssemblyTask:
     @pytest.mark.asyncio
     async def test_occupied_tray_skipped(self, tmp_path):
-        """目标托盘已被占用（前面指令放过）→ 跳过，该条不发抓取命令。"""
+        """目标托盘已被占用（前面指令放过）→ 跳过，该条不发抓取命令。
+
+        三态（#1338 §九）：1 完成 + 1 跳过 = COMPLETED_WITH_SKIPS，start() 返回
+        False（不伪装完整成功）。"""
         tasks = [
-            AssemblyTask(seq=1, block_color="红", target_color="黄"),
-            AssemblyTask(seq=2, block_color="绿", target_color="黄"),  # 黄托盘已被第一条占用
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="黄"),  # 黄托盘已被第一条占用
         ]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
-        explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]})
-        runner = AssemblyTaskRunner(ctx, ctx.cancel, explorer=explorer)
-        assert await runner.start() is True
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                # 入槽携带复核（#1338 §6 tray 路径）：目标侧照片确认被携带红块可见
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            source_blocks=("RED",),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is False  # COMPLETED_WITH_SKIPS
         # 只有第一条执行了抓放
         assert robot.commands.count("GRIP") == 1
         await ctx.announcer.wait_idle()
         assert any("已占用" in s for s in ctx.speech.spoken)
+        report = latest_report(tmp_path)
+        assert report["status"] == "completed_with_skips"
+        assert [r["status"] for r in report["tasks"]] == ["completed", "skipped"]
 
     @pytest.mark.asyncio
     async def test_block_missing_skipped(self, tmp_path):
-        """托盘定位成功而源区找不到方块 → 播报缺失并跳过（issue #188 换序后先拍托盘）。"""
+        """托盘定位成功而源区找不到方块 → 播报缺失并跳过（issue #188 换序后先拍托盘）。
 
-        class NoBlockVm(MockVm):
-            def find(self, color_en, capture_pose):
-                if self.region == "block":
-                    return []
-                return super().find(color_en, capture_pose)
+        #1362 后源块定位走观察链单帧（不再走多目失败态）：源区无可见块 =
+        BLOCK_NOT_FOUND。三态：0 完成 = FAILED，start() 返回 False。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        runner = make_assembly_runner(ctx, explorer=FakeExplorer())  # 源区无块候选
+        assert await runner.start() is False  # FAILED
+        assert "GRIP" not in robot.commands
+        await ctx.announcer.wait_idle()
+        assert any("方块缺失" in s for s in ctx.speech.spoken)
+        assert latest_report(tmp_path)["status"] == "failed"
 
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
-        # 块测量走多目（issue #1332）：源区空检出的旧语义由多目失败态表达
+    @pytest.mark.asyncio
+    async def test_height_unresolved_skipped(self, tmp_path):
+        """块定位成功而高度补测不过质量闸 → HEIGHT_UNRESOLVED 跳过（#1362：
+        开局建档与抓取前补测都不退回单目/历史高度）。三态：0 完成 = FAILED。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(
             tmp_path,
             intent="task2",
             assembly_tasks=tasks,
             multiview=FakeMultiview(status="unresolved"),
-            vm=NoBlockVm(),
         )
-        runner = AssemblyTaskRunner(ctx, ctx.cancel, explorer=FakeExplorer())
-        assert await runner.start() is True
+        explorer = FakeExplorer(source_blocks=("RED",))
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is False  # FAILED
         assert "GRIP" not in robot.commands
         await ctx.announcer.wait_idle()
-        # 多目失败态播报（issue #1332：高度未确定取代旧「方块缺失」）
         assert any("高度测量未确定" in s for s in ctx.speech.spoken)
+        assert latest_report(tmp_path)["status"] == "failed"
 
     @pytest.mark.asyncio
     async def test_tray_missing_skipped_before_block_visit(self, tmp_path):
-        """目标区找不到托盘 → 播报托盘识别失败并跳过（换序后先于方块缺失判断，issue #188）。"""
+        """目标区找不到托盘 → 播报托盘识别失败并跳过（换序后先于方块缺失判断，issue #188）。
+
+        三态：0 完成 = FAILED，start() 返回 False。"""
 
         class NoTrayVm(MockVm):
             def find(self, color_en, capture_pose):
@@ -422,17 +517,54 @@ class TestAssemblyTask:
                     return []
                 return super().find(color_en, capture_pose)
 
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=NoTrayVm())
         # tray_locate 帧无目标色槽观测（空帧）→ TRAY_NOT_FOUND
         explorer = FakeExplorer(frames={"tray_locate": [make_snapshot()]})
-        runner = AssemblyTaskRunner(ctx, ctx.cancel, explorer=explorer)
-        assert await runner.start() is True
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is False  # FAILED
         assert "GRIP" not in robot.commands
         # 不去源区：复检帧未采（tray_locate 后链路短路）
-        assert all(stage != "placement_check" for stage, _site, _session in explorer.capture_calls)
+        assert all(stage != "placement_check" for stage, _site, _session, _roles in explorer.observe_calls)
         await ctx.announcer.wait_idle()
         assert any("托盘识别失败" in s for s in ctx.speech.spoken)
+
+    @pytest.mark.asyncio
+    async def test_parse_failure_writes_failed_report(self, tmp_path):
+        """顶层解析失败（#1338 §九.4）：AI 无任何可归一化步骤 → FAILED，且证据侧
+        落三态报告（#1367 评审 P2：early-return 不丢 FAILED 证据）。"""
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=None)  # MockAI success=False
+        runner = make_assembly_runner(ctx, explorer=FakeExplorer())
+        assert await runner.start() is False  # FAILED
+        await ctx.announcer.wait_idle()
+        report = latest_report(tmp_path)
+        assert report["status"] == "failed"
+        assert report["parse_success"] is False
+        assert report["success"] is False
+        assert report["card_total"] == 0
+        assert report["done"] == 0
+        assert report["tasks"] == []
+        # 报告携带解析所消费的规则 profile（#1368 报告字段；MockAI 不设 profile，
+        # 生产经 AIClient 填默认「现行赛制」）
+        assert report["rule_profile"] == ""
+
+    @pytest.mark.asyncio
+    async def test_bootstrap_failure_writes_failed_report(self, tmp_path):
+        """托盘基线失败（#1338 §九.4/#1367 评审 P2）：bootstrap 探索未确认 →
+        FAILED，且证据侧落三态报告。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        # snapshot 无 tray_area CONFIRMED 绑定 → 探索未确认（binding_for 返回 None）
+        explorer = FakeExplorer(snapshot=tray_baseline_snapshot(slot_priors()))
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is False  # FAILED
+        assert "GRIP" not in robot.commands
+        await ctx.announcer.wait_idle()
+        report = latest_report(tmp_path)
+        assert report["status"] == "failed"
+        assert report["parse_success"] is True  # 解析正常，托盘基线失败
+        assert report["success"] is False
+        assert report["done"] == 0
 
     @pytest.mark.asyncio
     async def test_full_six_block_assembly(self, tmp_path):
@@ -444,24 +576,26 @@ class TestAssemblyTask:
         - 消歧正确：placed_exclusions 递增，后续 find_block/find_tray 不受干扰
         - 证据文件落盘
         """
-
-        class SixBlockVm(MockVm):
-            """托盘间距加大到 50mm（默认 20mm 恰好等于消歧阈值边界，浮点误差会误排除）。"""
-
-            TRAY_SPACING_M = 0.050
-
         tasks = [
-            AssemblyTask(seq=1, block_color="红", target_color="黄"),
-            AssemblyTask(seq=2, block_color="绿", target_color="红"),
-            AssemblyTask(seq=3, block_color="蓝", target_color="绿"),
-            AssemblyTask(seq=4, block_color="紫", target_color="蓝"),
-            AssemblyTask(seq=5, block_color="橙", target_color="紫"),
-            AssemblyTask(seq=6, block_color="黄", target_color="橙"),
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红"),
+            AssemblyTask(seq=3, block_color="蓝", target_kind="tray", target_color="绿"),
+            AssemblyTask(seq=4, block_color="紫", target_kind="tray", target_color="蓝"),
+            AssemblyTask(seq=5, block_color="橙", target_kind="tray", target_color="紫"),
+            AssemblyTask(seq=6, block_color="黄", target_kind="tray", target_color="橙"),
         ]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=SixBlockVm())
-        # 六步复检帧：每步块色候选落在目标槽（bootstrap 基线 = FakeExplorer 确认快照）
-        explorer = FakeExplorer(frames={"placement_check": [recheck_frame(b, t) for b, t in _SIX_STEPS]})
-        runner = AssemblyTaskRunner(ctx, ctx.cancel, explorer=explorer)
+        # 六步复检帧：每步块色候选落在目标槽（bootstrap 基线 = FakeExplorer 确认快照）；
+        # 入槽携带复核帧（#1338 §6 tray 路径）：每步目标侧照片确认被携带块可见；
+        # source_blocks 六色 = 源区可见块集合（开局建档逐实例一次多目，#1362）
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame(b, t) for b, t in _SIX_STEPS],
+                "carried_recheck": [carried_tray_frame(b, t) for b, t in _SIX_STEPS],
+            },
+            source_blocks=("RED", "GREEN", "BLUE", "PURPLE", "ORANGE", "YELLOW"),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
         assert await runner.start() is True
 
         # 6 轮抓放
@@ -501,6 +635,292 @@ class TestAssemblyTask:
         assert any(f.name.startswith("assembly_") for f in evidence_files)
         assert any(f.name.startswith("report_task2_") for f in evidence_files)
         assert any(f.name.startswith("taskcard2_") for f in evidence_files)
+
+        # 任务报告记录每实例最终高度来源与 revision（#1340 W6/#1362 验收）：
+        # 六实例 MULTIVIEW/valid，测量 revision 单调；建档后步骤零补测
+        report = json.loads(sorted((tmp_path / "evidence").glob("report_task2_*.json"))[-1].read_text("utf-8"))
+        assert report["height_mode"] == "multiview"
+        records = {r["instance_id"]: r for r in report["height_records"]}
+        assert len(records) == 6
+        assert all(r["source"] == "multiview" and r["state"] == "valid" for r in records.values())
+        assert all(r["height_m"] == pytest.approx(0.03) for r in records.values())
+        revisions = [r["measurement_revision"] for r in records.values()]
+        assert revisions == sorted(revisions)
+
+    @pytest.mark.asyncio
+    async def test_manual_mode_report_records_manual_consumption(self, tmp_path):
+        """MANUAL 模式任务报告高度档案（#1362 P2 修复）：每实例最终高度来源
+        =manual + 人工值 + 人工配置 revision，报告附 manual_profile_revision。
+
+        MANUAL 全程无视觉记录：逐实例消费经 step 解析登记到 service（公开接口
+        ``record_manual_consumption``），报告从会话快照投影（不读私有字段）。
+        """
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            source_blocks=("RED",),
+        )
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        # 预填人工档案（红=25mm，revision 1→2），再以同源根组装高度栈并切 MANUAL
+        root = tmp_path / "height"
+        store = ManualHeightProfileStore(root / "assembly" / "manual_block_heights.json")
+        store.save(expected_revision=1, heights_mm={"RED": 25.0})
+        heights, builder = make_height_stack(
+            root,
+            explorer=explorer,
+            multiview=ctx.multiview,
+            vision=ctx.vision,
+            sites=ctx.sites,
+            cancel=ctx.cancel,
+            log=ctx.log,
+            robot=ctx.robot,
+        )
+        heights.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")
+        runner = make_assembly_runner(ctx, explorer=explorer, heights=heights, height_builder=builder)
+        assert await runner.start() is True
+
+        report = json.loads(sorted((tmp_path / "evidence").glob("report_task2_*.json"))[-1].read_text("utf-8"))
+        assert report["height_mode"] == "manual"
+        assert report["manual_profile_revision"] == 2
+        # MANUAL 不建档不补测：无视觉记录，每实例来源=manual + 值 + profile revision
+        assert all(r["source"] != "multiview" for r in report["height_records"])
+        manual_records = [r for r in report["height_records"] if r["source"] == "manual"]
+        assert len(manual_records) == 1
+        record = manual_records[0]
+        assert record["color"] == "RED"
+        assert record["height_m"] == pytest.approx(0.025)  # 25mm → m
+        assert record["source_revision"] == 2
+
+    @pytest.mark.asyncio
+    async def test_evidence_write_failure_still_closes_height_session(self, tmp_path, monkeypatch):
+        """证据写盘失败不得跳过高度会话收口（#1364 Spec-P2）：finally 先
+        end_session 再 save_height_catalog——写盘抛 OSError 时本局会话不残留
+        （残留会令下一局 start_session 直接 RuntimeError），原始异常仍如实传播。
+        """
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            source_blocks=("RED",),
+        )
+        heights, builder = make_height_stack(
+            tmp_path / "height",
+            explorer=explorer,
+            multiview=ctx.multiview,
+            vision=ctx.vision,
+            sites=ctx.sites,
+            cancel=ctx.cancel,
+            log=ctx.log,
+            robot=ctx.robot,
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer, heights=heights, height_builder=builder)
+
+        def _disk_full(session_id, snapshot):
+            raise OSError("磁盘满")
+
+        monkeypatch.setattr(ctx.evidence, "save_height_catalog", _disk_full)
+        with pytest.raises(OSError, match="磁盘满"):
+            await runner.start()
+
+        # 会话已收口：残留会话会令下一局 start_session 抛 RuntimeError（公开接口断言）
+        assert heights.start_session("s2").session_id == "s2"
+
+    # 五条入槽配对（5+0 / 5+1 复检帧脚本按此出帧）
+    _FIVE_TRAY_STEPS = (("红", "黄"), ("绿", "红"), ("蓝", "绿"), ("紫", "蓝"), ("橙", "紫"))
+
+    @pytest.mark.asyncio
+    async def test_five_zero_full_flow(self, tmp_path):
+        """5 条入槽（5+0 合法组合，#1338 §二.2）全流程 → COMPLETED，start() 返回 True。"""
+        tasks = [
+            AssemblyTask(seq=index, block_color=block, target_kind="tray", target_color=tray)
+            for index, (block, tray) in enumerate(self._FIVE_TRAY_STEPS, start=1)
+        ]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=SixBlockVm())
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame(b, t) for b, t in self._FIVE_TRAY_STEPS],
+                # 入槽携带复核（#1338 §6 tray 路径）：每步目标侧照片确认被携带块可见
+                "carried_recheck": [carried_tray_frame(b, t) for b, t in self._FIVE_TRAY_STEPS],
+            },
+            source_blocks=("RED", "GREEN", "BLUE", "PURPLE", "ORANGE"),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is True  # COMPLETED
+        assert robot.commands.count("GRIP") == 5
+        assert robot.commands.count("RELEASE") == 5
+        report = latest_report(tmp_path)
+        assert report["status"] == "completed"
+        assert report["card_total"] == 5
+        assert report["done"] == 5
+        assert report["skipped"] == 0
+        # 报告实例解析字段（#1367 评审 P1）：所有 tray 步 target_ref 非空（执行时
+        # 解析，不因执行后槽被占而失真）
+        assert len(report["tasks"]) == 5
+        assert all(
+            record["target_ref"] is not None and record["target_ref"]["kind"] == "tray" for record in report["tasks"]
+        )
+        assert [record["seq"] for record in report["tasks"]] == [1, 2, 3, 4, 5]
+
+    @pytest.mark.asyncio
+    async def test_five_plus_one_stack_flow(self, tmp_path):
+        """5 条入槽 + 1 条叠放（5+1 合法组合，#1338 §二.2）全流程 → COMPLETED。
+
+        第 6 步黄块叠放到橙块上（橙块第 5 步入紫托盘），叠放步按 target_kind
+        分派、叠放前重观测承载顶面、建立独立 BlockOnBlockRelation 不伪装成槽
+        固连（放置清单不重复派生）。"""
+        tasks = [
+            AssemblyTask(seq=index, block_color=block, target_kind="tray", target_color=tray)
+            for index, (block, tray) in enumerate(self._FIVE_TRAY_STEPS, start=1)
+        ]
+        tasks.append(AssemblyTask(seq=6, block_color="黄", target_kind="block", target_color="橙"))
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=SixBlockVm())
+        explorer = FakeExplorer(
+            frames={
+                # 前 5 条入槽复检帧 + 第 6 步叠放复检（黄块落在承载橙块顶面 = 紫槽位）
+                "placement_check": [recheck_frame(b, t) for b, t in self._FIVE_TRAY_STEPS]
+                + [recheck_frame("黄", "紫")],
+                # 叠放承载：橙块在紫槽位（support_locate 只被叠放步消费）
+                "support_locate": [recheck_frame("橙", "紫")],
+                # 携带复核：前 5 条入槽目标侧照片确认被携带块可见（#1338 §6 tray
+                # 路径），第 6 步叠放帧含承载橙 + 被携带黄
+                "carried_recheck": [carried_tray_frame(b, t) for b, t in self._FIVE_TRAY_STEPS]
+                + [stack_carried_frame("黄", "橙", support_slot_color="紫")],
+            },
+            source_blocks=("RED", "GREEN", "BLUE", "PURPLE", "ORANGE", "YELLOW"),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is True  # COMPLETED
+        assert robot.commands.count("GRIP") == 6
+        assert robot.commands.count("RELEASE") == 6
+
+        # 5 条槽固连 + 1 条叠放：叠放不伪装成槽固连、放置清单不重复派生
+        assert ctx.workspace.placement_of("红") == "黄"
+        assert ctx.workspace.placement_of("绿") == "红"
+        assert ctx.workspace.placement_of("蓝") == "绿"
+        assert ctx.workspace.placement_of("紫") == "蓝"
+        assert ctx.workspace.placement_of("橙") == "紫"
+        assert ctx.workspace.placement_of("黄") is None  # 被叠块不算放入托盘
+        assert len(ctx.workspace.placed_blocks()) == 5  # 放置清单只含槽固连
+        assert sum(1 for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)) == 5
+
+        # 叠放关系：第 6 步报告 source_instance_id → 工作区独立 BlockOnBlockRelation
+        report = latest_report(tmp_path)
+        assert report["status"] == "completed"
+        stack_record = next(record for record in report["tasks"] if record["seq"] == 6)
+        assert stack_record["target_kind"] == "block"
+        assert stack_record["target_ref"]["kind"] == "block"
+        top_id = stack_record["source_instance_id"]
+        assert top_id is not None
+        assert ctx.workspace.block_on_block_relation(top_id) is not None
+        assert ctx.workspace.block_on_block_relation(top_id).established_by == "stacking_action"
+        assert ctx.workspace.relation_for_block(top_id) is None  # 不伪装成槽固连
+
+        # 第 6 步播报为叠放分型（#1338 §八.3）
+        await ctx.announcer.wait_idle()
+        assert any("第6步，把黄方块叠放到橙方块上。" in s for s in ctx.speech.spoken)
+
+    @pytest.mark.asyncio
+    async def test_middle_step_unresolved_keeps_others(self, tmp_path):
+        """中间步骤解析未决（#1338 §三.2/§5.4）：该步直接 STEP_SKIPPED 不调用
+        运动、保留原序号播报，其余完整步骤照常执行 → COMPLETED_WITH_SKIPS。"""
+        unresolved = UnresolvedAssemblyStep(
+            array_index=2,
+            raw={"seq": 3, "block_color": "蓝", "target_kind": "stack", "target_color": "绿"},
+            reason="target_kind 非法",
+            raw_seq=3,
+        )
+        tasks = [
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红"),
+            AssemblyTask(seq=4, block_color="紫", target_kind="tray", target_color="蓝"),
+            AssemblyTask(seq=5, block_color="橙", target_kind="tray", target_color="紫"),
+            AssemblyTask(seq=6, block_color="黄", target_kind="tray", target_color="橙"),
+        ]
+        ctx, vm, robot = make_ctx(
+            tmp_path,
+            intent="task2",
+            assembly_tasks=tasks,
+            assembly_unresolved=(unresolved,),
+            vm=SixBlockVm(),
+        )
+        five_valid = (("红", "黄"), ("绿", "红"), ("紫", "蓝"), ("橙", "紫"), ("黄", "橙"))
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame(b, t) for b, t in five_valid],
+                # 入槽携带复核（#1338 §6 tray 路径）：每步目标侧照片确认被携带块可见
+                "carried_recheck": [carried_tray_frame(b, t) for b, t in five_valid],
+            },
+            source_blocks=("RED", "GREEN", "BLUE", "PURPLE", "ORANGE", "YELLOW"),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is False  # COMPLETED_WITH_SKIPS
+        # 未决步不调用运动；其余 5 步照常执行
+        assert robot.commands.count("GRIP") == 5
+        await ctx.announcer.wait_idle()
+        assert any("第3步任务指令解析未决" in s for s in ctx.speech.spoken)
+        report = latest_report(tmp_path)
+        assert report["status"] == "completed_with_skips"
+        assert report["card_total"] == 6
+        assert report["executable_total"] == 5
+        assert report["unresolved_total"] == 1
+        assert report["unresolved_steps"][0]["raw_seq"] == 3
+        assert report["unresolved_steps"][0]["reason"] == "target_kind 非法"
+        # 事件与报告按任务卡数组顺序（#1367 评审 P2）：unresolved 就地归位 seq 3，
+        # 报告 tasks 不再按「unresolved 先行」错排
+        assert [record["seq"] for record in report["tasks"]] == [1, 2, 3, 4, 5, 6]
+        assert [record["status"] for record in report["tasks"]] == [
+            "completed",
+            "completed",
+            "unresolved",
+            "completed",
+            "completed",
+            "completed",
+        ]
+        # 播报顺序还原任务卡原始顺序：seq 3 跳过句在第 2 步预告之后、第 4 步预告
+        # 之前（不再整批前置），步首预告按任务序排列
+        preview_steps = [int(s[1 : s.index("步")]) for s in ctx.speech.spoken if s.startswith("第") and "放到" in s]
+        assert preview_steps == [1, 2, 4, 5, 6]
+        skip_index = next(i for i, s in enumerate(ctx.speech.spoken) if "第3步任务指令解析未决" in s)
+        step2_index = next(i for i, s in enumerate(ctx.speech.spoken) if s.startswith("第2步，把"))
+        step4_index = next(i for i, s in enumerate(ctx.speech.spoken) if s.startswith("第4步，把"))
+        assert step2_index < skip_index < step4_index
+
+    @pytest.mark.asyncio
+    async def test_dependency_blocked_stack_skipped(self, tmp_path):
+        """叠放前置依赖未满足（承载未落槽）：该步跳过（PREREQUISITE_UNAVAILABLE、
+        不调用运动），无依赖的其他步骤继续执行（#1338 §七.3）→ COMPLETED_WITH_SKIPS。"""
+        tasks = [
+            AssemblyTask(seq=1, block_color="蓝", target_kind="block", target_color="红"),  # 依赖红块已落槽（未满足）
+            AssemblyTask(seq=2, block_color="红", target_kind="tray", target_color="黄"),  # 无依赖，照常执行
+        ]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                # 入槽携带复核（#1338 §6 tray 路径）：第 2 步目标侧照片确认被携带红块可见
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            source_blocks=("RED", "BLUE"),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is False  # COMPLETED_WITH_SKIPS
+        # 只有第 2 步执行了抓放（第 1 步依赖阻断，不调用运动）
+        assert robot.commands.count("GRIP") == 1
+        await ctx.announcer.wait_idle()
+        assert any("前置条件未满足" in s for s in ctx.speech.spoken)
+        report = latest_report(tmp_path)
+        assert report["status"] == "completed_with_skips"
+        assert [record["status"] for record in report["tasks"]] == ["skipped", "completed"]
+        assert report["tasks"][0]["failure_reason"] == "prerequisite_unavailable"
+        # 依赖索引记录到报告（block 步依赖已确认承载实例）
+        assert report["tasks"][0]["dependency"]["support"] == "红"
+        assert report["tasks"][0]["dependency"]["support_instance_id"] is None
 
 
 # ─── 同色消歧（基坐标） ───
@@ -555,7 +975,7 @@ class TestOrchestrator:
     @pytest.mark.asyncio
     async def test_stop_cancels_running_task(self, tmp_path, wait_until):
         """执行中喊停止 → 任务取消 + 机器人复位 + 回 IDLE。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         async with drive_orchestrator(orch):
@@ -591,7 +1011,7 @@ class TestOrchestrator:
     @pytest.mark.asyncio
     async def test_stop_intent_during_execution(self, tmp_path, wait_until):
         """执行中 ASR"停止"走 fuzzy 快速匹配触发停止。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         async with drive_orchestrator(orch):
@@ -679,7 +1099,7 @@ class TestOrchestrator:
     @pytest.mark.asyncio
     async def test_reset_during_execution(self, tmp_path, wait_until):
         """执行中喊"重置"（fuzzy）：取消任务 + 复位回 IDLE。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         async with drive_orchestrator(orch):
@@ -697,7 +1117,7 @@ class TestOrchestrator:
     async def test_text_reset_during_execution(self, tmp_path, wait_until):
         """执行中文字"重置"（issue #1019）：与语音复位同一收尾序列（取消任务 +
         打断播报 + 机器人复位 + 一轮状态清空），差异仅不播报（现行为锁定）。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         orch.mark_task_done("task1")
@@ -785,3 +1205,308 @@ class TestFuzzyStopPriority:
         assert fuzzy_match("重置一下") == "reset"
         assert fuzzy_match("重新开始") == "reset"  # 含"开始"但必须先命中 reset
         assert fuzzy_match("再来一轮") == "reset"
+
+
+# ─── 高度来源命令（issue #1363） ───
+
+
+class _CountingAI(MockAI):
+    """记录 recognize_intent 调用次数：验证本地高度命令不落大模型。"""
+
+    def __init__(self):
+        super().__init__(intent="unknown")
+        self.recognize_calls = 0
+
+    async def recognize_intent(self, text):
+        self.recognize_calls += 1
+        return await super().recognize_intent(text)
+
+
+class TestHeightSourceCommand:
+    """本地高度来源命令：唤醒→命令→反馈完整链路、stop/reset 优先级、执行中 pending、未识别反馈。
+
+    高度服务用真实 BlockHeightService + ManualHeightProfileStore（tmp_path），
+    orchestrator 经构造参数注入（B6 组合根接线前的测试侧接线）；fake 只伪造 I/O。
+    """
+
+    @staticmethod
+    def _make_height_service(tmp_path) -> BlockHeightService:
+        store = ManualHeightProfileStore(tmp_path / "height" / "manual_block_heights.json")
+        return BlockHeightService(store)
+
+    @pytest.mark.asyncio
+    async def test_wakeup_command_feedback_full_chain(self, tmp_path):
+        """唤醒 →「使用人工高度」→ 立即生效 + 成功反馈；本地命令不调大模型、不启动任务。"""
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        ctx.ai = _CountingAI()
+        service = self._make_height_service(tmp_path)
+        service.start_session("s1")
+        orch = AgentOrchestrator(ctx, height_service=service)
+        async with drive_orchestrator(orch):
+            await ctx.speech.emit_wakeup()
+            assert orch.state == AgentState.WAITING
+
+            await ctx.speech.emit_asr("使用人工高度")
+            await ctx.announcer.wait_idle()
+
+            assert orch.state == AgentState.WAITING
+            assert service.snapshot("s1").mode == HeightSourceMode.MANUAL
+            assert "已切换为人工高度。" in ctx.speech.spoken
+            assert ctx.ai.recognize_calls == 0  # 本地命令不走大模型
+            assert orch.current_task is None
+
+    @pytest.mark.asyncio
+    async def test_switch_to_multiview_feedback(self, tmp_path):
+        """切回视觉测量：反馈文案为「已切换为视觉测量高度。」。"""
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        service = self._make_height_service(tmp_path)
+        service.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")
+        service.start_session("s1")
+        orch = AgentOrchestrator(ctx, height_service=service)
+        async with drive_orchestrator(orch):
+            await ctx.speech.emit_wakeup()
+            await ctx.speech.emit_asr("切换到视觉测量")
+            await ctx.announcer.wait_idle()
+
+            assert service.snapshot("s1").mode == HeightSourceMode.MULTIVIEW
+            assert "已切换为视觉测量高度。" in ctx.speech.spoken
+
+    @pytest.mark.asyncio
+    async def test_text_command_uses_same_handler(self, tmp_path):
+        """文字入口与语音共用处理函数：handle_text_command 同样立即生效并播报。"""
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        ctx.ai = _CountingAI()
+        service = self._make_height_service(tmp_path)
+        service.start_session("s1")
+        orch = AgentOrchestrator(ctx, height_service=service)
+        async with drive_orchestrator(orch):
+            assert orch.state == AgentState.IDLE  # 文字入口 IDLE 也接受：先切 WAITING 再走同一流程
+            await orch.handle_text_command("使用人工高度")
+            await ctx.announcer.wait_idle()
+
+            assert orch.state == AgentState.WAITING
+            assert service.snapshot("s1").mode == HeightSourceMode.MANUAL
+            assert "已切换为人工高度。" in ctx.speech.spoken
+            assert ctx.ai.recognize_calls == 0
+
+    @pytest.mark.asyncio
+    async def test_executing_registers_pending_deferred(self, tmp_path):
+        """执行中（步骤进行中）请求：只登记 pending、当前模式不变、播报延迟生效反馈。"""
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        service = self._make_height_service(tmp_path)
+        service.start_session("s1")
+        service.begin_step(session_id="s1", step=1)
+        orch = AgentOrchestrator(ctx, height_service=service)
+        async with drive_orchestrator(orch):
+            orch.state = AgentState.EXECUTING_TASK2
+            await ctx.speech.emit_asr("使用人工高度")
+            await ctx.announcer.wait_idle()
+
+            snap = service.snapshot("s1")
+            assert snap.mode == HeightSourceMode.MULTIVIEW  # 当前步骤仍用旧模式
+            assert snap.pending_mode == HeightSourceMode.MANUAL  # 下一步生效
+            assert "当前步骤正在执行，切换将在下一步前生效" in ctx.speech.spoken
+
+    @pytest.mark.asyncio
+    async def test_text_command_executing_registers_pending(self, tmp_path):
+        """文字入口在执行中同样登记 pending（两入口共用同一处理函数）。"""
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        service = self._make_height_service(tmp_path)
+        service.start_session("s1")
+        service.begin_step(session_id="s1", step=1)
+        orch = AgentOrchestrator(ctx, height_service=service)
+        async with drive_orchestrator(orch):
+            orch.state = AgentState.EXECUTING_TASK2
+            await orch.handle_text_command("切换到人工测量")
+            await ctx.announcer.wait_idle()
+
+            snap = service.snapshot("s1")
+            assert snap.mode == HeightSourceMode.MULTIVIEW
+            assert snap.pending_mode == HeightSourceMode.MANUAL
+
+    @pytest.mark.asyncio
+    async def test_executing_other_commands_still_ignored(self, tmp_path):
+        """执行中非 stop/reset/高度命令仍忽略（不播报、不落大模型）。"""
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        ctx.ai = _CountingAI()
+        service = self._make_height_service(tmp_path)
+        service.start_session("s1")
+        service.begin_step(session_id="s1", step=1)
+        orch = AgentOrchestrator(ctx, height_service=service)
+        async with drive_orchestrator(orch):
+            orch.state = AgentState.EXECUTING_TASK2
+            await ctx.speech.emit_asr("今天天气不错")
+            await ctx.announcer.wait_idle()
+
+            snap = service.snapshot("s1")
+            assert snap.mode == HeightSourceMode.MULTIVIEW
+            assert snap.pending_mode is None
+            assert not ctx.speech.spoken  # 普通指令执行中静默忽略
+            assert ctx.ai.recognize_calls == 0
+
+    @pytest.mark.asyncio
+    async def test_executing_near_synonym_announces_unrecognized(self, tmp_path):
+        """执行中近义高度命令（含高度词但未命中明确短语）：播报未识别、不登记 pending、不落大模型。
+
+        评审 P3-①：执行态疑似高度命令不得静默忽略（#1340 §五.7 来源不明播「未识别…」）。
+        """
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        ctx.ai = _CountingAI()
+        service = self._make_height_service(tmp_path)
+        service.start_session("s1")
+        service.begin_step(session_id="s1", step=1)
+        orch = AgentOrchestrator(ctx, height_service=service)
+        async with drive_orchestrator(orch):
+            orch.state = AgentState.EXECUTING_TASK2
+            await ctx.speech.emit_asr("改用人工高度")
+            await ctx.announcer.wait_idle()
+
+            snap = service.snapshot("s1")
+            assert snap.mode == HeightSourceMode.MULTIVIEW
+            assert snap.pending_mode is None  # 未登记 pending
+            assert "未识别高度来源，当前设置保持不变" in ctx.speech.spoken
+            assert ctx.ai.recognize_calls == 0  # 不落大模型
+
+    @pytest.mark.asyncio
+    async def test_step_gap_switch_announces_next_step(self, tmp_path):
+        """任务执行中、步骤间隙（active_step=None）切换成功：播成功反馈并追加「下一步生效」。
+
+        现有 pending 用例均先 begin_step，本用例专门覆盖执行态无活动步骤的间隙场景
+        （评审 P2，#1340 §五.6「两步之间切换时追加『下一步生效』」）。
+        """
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        ctx.ai = _CountingAI()
+        service = self._make_height_service(tmp_path)
+        service.start_session("s1")  # 会话已开但未 begin_step → active_step=None
+        orch = AgentOrchestrator(ctx, height_service=service)
+        async with drive_orchestrator(orch):
+            orch.state = AgentState.EXECUTING_TASK2
+            await ctx.speech.emit_asr("使用人工高度")
+            await ctx.announcer.wait_idle()
+
+            assert service.snapshot("s1").mode == HeightSourceMode.MANUAL  # 间隙立即生效
+            assert "已切换为人工高度。下一步抓取/放置时生效。" in ctx.speech.spoken
+            assert ctx.ai.recognize_calls == 0
+
+    @pytest.mark.asyncio
+    async def test_reaffirm_current_mode_reports_already(self, tmp_path):
+        """重申当前模式（模式未变化）：如实播报「当前已是…」，不虚报「已切换」（评审 P3-⑤）。"""
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        service = self._make_height_service(tmp_path)
+        service.start_session("s1")
+        orch = AgentOrchestrator(ctx, height_service=service)
+        async with drive_orchestrator(orch):
+            await ctx.speech.emit_wakeup()
+            await ctx.speech.emit_asr("使用人工高度")
+            await ctx.announcer.wait_idle()
+            assert "已切换为人工高度。" in ctx.speech.spoken
+
+            await ctx.speech.emit_asr("使用人工高度")  # 重申当前模式
+            await ctx.announcer.wait_idle()
+
+            assert service.snapshot("s1").mode == HeightSourceMode.MANUAL
+            assert ctx.speech.spoken[-1] == "当前已是人工高度，设置保持不变"
+            assert not any("已切换" in s for s in ctx.speech.spoken[1:])  # 重申后不再称「已切换」
+
+    @pytest.mark.asyncio
+    async def test_waiting_stop_combo_not_intercepted(self, tmp_path):
+        """WAITING 态「取消 + 高度词」组合：stop 优先级最高，不被高度命令闸门截胡（评审 P3-②）。
+
+        不播「未识别高度来源」、高度模式不变、不登记 pending、不落大模型，走停止流程。
+        """
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        ctx.ai = _CountingAI()
+        service = self._make_height_service(tmp_path)
+        service.start_session("s1")
+        orch = AgentOrchestrator(ctx, height_service=service)
+        async with drive_orchestrator(orch):
+            await ctx.speech.emit_wakeup()
+            assert orch.state == AgentState.WAITING
+            await ctx.speech.emit_asr("取消使用人工高度")
+            await ctx.announcer.wait_idle()
+
+            assert orch.state == AgentState.IDLE  # 走停止流程
+            assert service.snapshot("s1").mode == HeightSourceMode.MULTIVIEW
+            assert service.snapshot("s1").pending_mode is None
+            assert "未识别高度来源，当前设置保持不变" not in ctx.speech.spoken
+            assert ctx.ai.recognize_calls == 0
+
+    @pytest.mark.asyncio
+    async def test_stop_priority_not_intercepted(self, tmp_path, wait_until):
+        """stop/reset 优先级不被高度命令截胡：「停止使用人工高度」触发停止而非切换。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
+        service = self._make_height_service(tmp_path)
+        service.start_session("s1")
+        orch = AgentOrchestrator(ctx, height_service=service)
+        async with drive_orchestrator(orch):
+            await ctx.speech.emit_wakeup()
+            await ctx.speech.emit_asr("开始装配")
+            assert orch.state == AgentState.EXECUTING_TASK2
+            await wait_until(lambda: len(robot.commands) >= 1)
+
+            await ctx.speech.emit_asr("停止使用人工高度")
+            assert orch.state == AgentState.IDLE
+            # 高度模式未被切换
+            assert service.snapshot("s1").mode == HeightSourceMode.MULTIVIEW
+            assert service.snapshot("s1").pending_mode is None
+
+    @pytest.mark.asyncio
+    async def test_unrecognized_keeps_old_mode(self, tmp_path):
+        """WAITING 下未命中明确短语的高度命令：播报未识别反馈、模式不变、不落大模型。"""
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        ctx.ai = _CountingAI()
+        service = self._make_height_service(tmp_path)
+        service.start_session("s1")
+        orch = AgentOrchestrator(ctx, height_service=service)
+        async with drive_orchestrator(orch):
+            await ctx.speech.emit_wakeup()
+            await ctx.speech.emit_asr("改用人工高度")
+            await ctx.announcer.wait_idle()
+
+            assert orch.state == AgentState.WAITING
+            assert service.snapshot("s1").mode == HeightSourceMode.MULTIVIEW
+            assert "未识别高度来源，当前设置保持不变" in ctx.speech.spoken
+            assert ctx.ai.recognize_calls == 0  # 不落大模型自由解释
+
+    @pytest.mark.asyncio
+    async def test_no_service_skips_height_handling(self, tmp_path):
+        """未接线 BlockHeightService（B6 组合根前默认）：高度命令走原链路不拦截（落大模型）。"""
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        orch = AgentOrchestrator(ctx)  # 不传 height_service
+        async with drive_orchestrator(orch):
+            await ctx.speech.emit_wakeup()
+            await ctx.speech.emit_asr("使用人工高度")
+            await ctx.announcer.wait_idle()
+
+            assert orch.state == AgentState.IDLE  # 空意图 → not_clear 回 IDLE
+            assert not any("已切换" in s for s in ctx.speech.spoken)
+            assert any("not_clear.wav" in f for f in ctx.speech.files)
+
+    @pytest.mark.asyncio
+    async def test_height_change_record_logged(self, tmp_path):
+        """每次变更产生 HeightSourceChange 记录并经日志通道留档（复用 #1359 models）。"""
+
+        class _FakeLogger:
+            def __init__(self):
+                self.entries = []
+
+            def log(self, module, action, data, level="info"):
+                self.entries.append({"module": module, "action": action, "data": data, "level": level})
+
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="unknown")
+        fake_logger = _FakeLogger()
+        ctx.logger = fake_logger
+        service = self._make_height_service(tmp_path)
+        service.start_session("s1")
+        orch = AgentOrchestrator(ctx, height_service=service)
+        async with drive_orchestrator(orch):
+            await ctx.speech.emit_wakeup()
+            await ctx.speech.emit_asr("使用人工高度")
+            await ctx.announcer.wait_idle()
+
+        entry = next(e for e in fake_logger.entries if e["action"] == "height_mode_change")
+        assert "session=s1" in entry["data"]  # 评审 P3-④：#1340 §五.8 每次变更记录 session_id
+        assert "旧=multiview" in entry["data"]
+        assert "新=manual" in entry["data"]
+        assert "applied=True" in entry["data"]

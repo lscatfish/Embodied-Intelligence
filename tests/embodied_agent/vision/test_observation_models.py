@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """观察数据契约值对象 L0 锁定（issue #1333）：可构造、不可变、快照完整装配。
 
-六个 frozen dataclass（ColorCandidate/ObservationSite/TaskCardPrecheck/
-TraySlotObservation/BlockObservation/ObservationSnapshot）为纯数据契约，
-不承载业务方法；本文件只走公开字段断言，不测私有。
+五个 frozen dataclass（ColorCandidate/ObservationSite/TaskCardPrecheck/
+TraySlotObservation/ObservationSnapshot）为纯数据契约，不承载业务方法；
+物块实体身份 BlockObservation 已迁至 agent observation 域（issue #1331，
+其不可变契约在 agent observation test_models 锁定）。本文件只走公开字段
+断言，不测私有。
 """
 
 from __future__ import annotations
@@ -14,7 +16,6 @@ from typing import Literal
 import pytest
 
 from embodied_agent.vision.models import (
-    BlockObservation,
     ColorCandidate,
     ObservationSite,
     ObservationSnapshot,
@@ -45,6 +46,22 @@ def test_color_candidate_constructible_and_immutable() -> None:
     assert cand.quality == 0.95
     with pytest.raises(FrozenInstanceError):
         cand.color = "BLUE"
+
+
+def test_color_candidate_candidate_id_defaults_none() -> None:
+    """candidate_id 单点生成于 VisionService.detect_observation；其他链路缺省 None。"""
+    cand = _color_candidate()
+    assert cand.candidate_id is None
+    with_candidate_id = ColorCandidate(
+        color="RED",
+        center_px=(320.0, 240.0),
+        corners_px=((300.0, 220.0), (340.0, 220.0), (340.0, 260.0), (300.0, 260.0)),
+        area_px=1600.0,
+        angle_deg=12.5,
+        quality=0.95,
+        candidate_id="sess:1:0",
+    )
+    assert with_candidate_id.candidate_id == "sess:1:0"
 
 
 def test_observation_site_constructible_and_immutable() -> None:
@@ -106,29 +123,6 @@ def test_tray_slot_source_literals_construct() -> None:
         assert slot.visible is True
 
 
-def test_block_observation_constructible_and_immutable() -> None:
-    block = BlockObservation(
-        instance_id="B-0001",
-        color="RED",
-        size_mm=30.0,
-        center_xy_m=(0.31, -0.12),
-        top_contact_z_m=0.055,
-        angle_deg=12.5,
-        region_roles=("block_area",),
-        evidence_ids=("ev-1",),
-    )
-    assert block.instance_id == "B-0001"
-    assert block.color == "RED"
-    assert block.size_mm == 30.0
-    assert block.center_xy_m == (0.31, -0.12)
-    assert block.top_contact_z_m == 0.055
-    assert block.angle_deg == 12.5
-    assert block.region_roles == ("block_area",)
-    assert block.evidence_ids == ("ev-1",)
-    with pytest.raises(FrozenInstanceError):
-        block.size_mm = 28.0
-
-
 def test_observation_snapshot_full_assembly() -> None:
     pose = RobotPose(x=0.5, y=0.2, z=0.4, qw=1.0)
     snap = ObservationSnapshot(
@@ -153,18 +147,6 @@ def test_observation_snapshot_full_assembly() -> None:
                 evidence_ids=("ev-1",),
             ),
         ),
-        blocks=(
-            BlockObservation(
-                instance_id="B-0001",
-                color="RED",
-                size_mm=30.0,
-                center_xy_m=(0.31, -0.12),
-                top_contact_z_m=0.055,
-                angle_deg=None,
-                region_roles=("block_area",),
-                evidence_ids=("ev-1",),
-            ),
-        ),
         task_card_precheck=TaskCardPrecheck(
             matches_expected_task=True,
             visible=True,
@@ -184,7 +166,8 @@ def test_observation_snapshot_full_assembly() -> None:
     assert snap.capture_pose == pose
     assert len(snap.color_candidates) == 1
     assert len(snap.tray_slots) == 1
-    assert len(snap.blocks) == 1
+    # ObservationSnapshot.blocks 已删除（issue #1331 W1）：快照不做实体容器
+    assert not hasattr(snap, "blocks")
     assert snap.task_card_precheck is not None
     assert snap.task_card_precheck.matches_expected_task is True
     assert snap.evidence_ids == ("ev-1", "ev-2")

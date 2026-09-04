@@ -17,9 +17,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from embodied_agent.agent.observation.models import ExplorationSnapshot
+from embodied_agent.agent.observation.models import BlockObservation, ExplorationSnapshot
 from embodied_agent.agent.observation.sites import sub_site_name
-from embodied_agent.vision.models import BlockObservation, TraySlotObservation
+from embodied_agent.vision.models import TraySlotObservation
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import (
     HOME as HOME_KEY,

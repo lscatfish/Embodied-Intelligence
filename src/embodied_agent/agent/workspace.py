@@ -11,7 +11,11 @@
 4. **板跟随裁决**:三信号触发判定(follow_trigger)+ 全板观测裁决(follow_board),
    调用方只消费「继续/中止 + 目标槽位」,不驱动两阶段 interface;
 5. **提交顺序**:commit_board_follow——补偿持久化成功后才发布内存先验;
-   写盘失败两边一致停在旧世界,返回 False 由调用方走中止路径(无半同步)。
+   写盘失败两边一致停在旧世界,返回 False 由调用方走中止路径(无半同步);
+   apply_observation_transitions——帧级原子提交(issue #1331 §五/#1357):
+   一整帧 transition 元组为提交单位,先验证全部事件,board_moved 复用
+   commit_board_follow,再把明确独立移动的已固连方块转 ANOMALOUS,任一验证或
+   板提交失败不应用其余内存变化(无半更新)。
 
 固连关系与槽位状态(issue #1333 grilling 4/7):单一事实源 = BlockOnSlotRelation
 关系对象 + 托盘基线;占用/配对/排除集/已放置清单全部从关系派生,不存第二份;
@@ -30,10 +34,13 @@ from datetime import datetime, timezone
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Literal
 
+from embodied_agent.agent.observation.assessment import SceneAssessmentContext
 from embodied_agent.agent.observation.models import (
     BLOCK_ONLY_COLORS,
+    BlockObservation,
     BlockOnSlotRelation,
     ExplorationSnapshot,
+    ObservationTransition,
     RelationState,
 )
 from embodied_agent.calibration.board.pose import (
@@ -41,7 +48,7 @@ from embodied_agent.calibration.board.pose import (
     SlotObservation,
     estimate_board_transform,
 )
-from embodied_agent.vision.models import BlockObservation, TrayObject, TraySlotObservation
+from embodied_agent.vision.models import TrayObject, TraySlotObservation
 from robot_protocol.colors import to_en, to_zh
 from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.workspace_keys import (
@@ -62,6 +69,23 @@ _FOLLOW_SELECT_TOLERANCE_M = 0.02
 # 跟随显著性门槛:低于它的 M 视为检测噪声,不写补偿/审计(先验已足够准)
 _FOLLOW_SIGNIFICANT_M = 0.025
 _FOLLOW_SIGNIFICANT_DEG = 3.0
+
+
+@dataclass(frozen=True)
+class BlockOnBlockRelation:
+    """方块叠放在方块上的关系（叠放专属，issue #1338 §六.4/§六.5）。
+
+    独立于方块-槽位固连关系（``BlockOnSlotRelation``）：被放方块保留自身
+    instance_id，与承载方块建立独立关系；不伪装成槽关系、不自动改变承载方块的
+    托盘槽固连。``top_instance_id`` = 被叠放（在上的）方块、``support_instance_id``
+    = 承载（在下的）方块。
+    """
+
+    top_instance_id: str
+    support_instance_id: str
+    established_by: str
+    established_at: str
+    evidence_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -148,6 +172,42 @@ class BoardAdjudication:
     reason: BoardAbortReason | None = None
 
 
+@dataclass(frozen=True)
+class ObservationCommitResult:
+    """一帧观察事件元组的工作区原子提交结果（issue #1331 §八 / #1357）。
+
+    - applied=True：全部事件验证通过且板提交成功，明确独立移动（moved）的
+      已固连方块已转 ANOMALOUS；
+    - applied=False：任一验证或板提交失败，旧基线与固连关系保持不变（无半更新），
+      reason 给出失败原因；
+    - board_revision：提交后的板状态版本号（每次成功板基线提交 +1，与
+      ``commit_board_follow`` 共享单点计数）；
+    - changed_instance_ids：本帧被转为 ANOMALOUS 的实例 ID（moved 且已
+      CONFIRMED 固连，按事件序）。
+    """
+
+    applied: bool
+    board_revision: int
+    changed_instance_ids: tuple[str, ...]
+    reason: str
+
+
+# 观察事件合法词表（ObservationTransition.kind 的字面量全集，运行时防御校验用）
+_VALID_TRANSITION_KINDS = frozenset(
+    {
+        "new",
+        "stable",
+        "moved",
+        "occluded",
+        "reappeared",
+        "ambiguous",
+        "board_moved",
+        "board_inconsistent",
+        "capture_failed",
+    }
+)
+
+
 class AssemblyWorkspace:
     """任务二工作区 aggregate。占用检查、消歧排除、固连关系与建图先验的唯一事实来源。"""
 
@@ -161,6 +221,9 @@ class AssemblyWorkspace:
         # 方块-槽位固连关系(instance_id → 关系;frozen 值对象,状态演进 = 整条替换,
         # issue #1333 grilling 4/7)
         self._relations: dict[str, BlockOnSlotRelation] = {}
+        # 方块叠放在方块上的关系(叠放专属独立表,issue #1338 §六.4——被叠方块
+        # instance_id → 关系;不并入 _relations,不伪装成槽固连)
+        self._block_on_block: dict[str, BlockOnBlockRelation] = {}
         # 实例色登记(instance_id → 英文色):探索快照发布时登记,旧中文色查询经此反查
         self._instance_colors: dict[str, str] = {}
         # 托盘六槽基线(槽键 "T_RED" 式 → 基坐标);None = 基线未建(槽状态一律 unknown)
@@ -176,6 +239,9 @@ class AssemblyWorkspace:
         # 复检「滑出」档的额外排除圆心(世界固定点,不随板跟随传播;与基线派生
         # 圆心合流返回,保序去重口径见 placed_exclusions)
         self._slideout_exclusions: list[tuple[float, float]] = []
+        # 板状态版本号:每次 commit_board_follow 成功提交 +1(板基线唯一提交点,
+        # apply_observation_transitions 的结果携带当前版本供调用方判定板是否变动)
+        self._board_revision = 0
 
     # ─── 场景 3:局中单步支撑 ───
 
@@ -183,6 +249,7 @@ class AssemblyWorkspace:
         """清空(新一局装配开始前调用):固连关系、实例色登记、托盘基线、探索快照、
         滑出排除集与既有建图先验全部随新局清空(点位配置持久化不跨局)。"""
         self._relations.clear()
+        self._block_on_block.clear()
         self._instance_colors.clear()
         self._tray_baseline = None
         self._tray_baseline_angles.clear()
@@ -315,6 +382,50 @@ class AssemblyWorkspace:
             return SlotState.OCCUPIED
         return SlotState.EMPTY
 
+    # ─── 叠放关系(BlockOnBlockRelation,issue #1338 §六.4:独立于槽固连单一事实源) ───
+
+    def record_block_on_block(self, *, top_instance_id: str, support_instance_id: str, reason: str) -> None:
+        """建立方块叠放关系（叠放完成后调用；被叠方块保留自身 instance_id）。
+
+        只写独立叠放表，不伪造/改写承载方块的托盘槽固连关系；同一被叠方块
+        再次叠放 = 覆盖（与槽固连 replace 口径一致）。
+        """
+        self._block_on_block[top_instance_id] = BlockOnBlockRelation(
+            top_instance_id=top_instance_id,
+            support_instance_id=support_instance_id,
+            established_by=reason,
+            established_at=datetime.now(timezone.utc).isoformat(),
+            evidence_ids=(),
+        )
+
+    def mark_block_on_block_anomalous(self, *, top_instance_id: str, reason: str) -> None:
+        """叠放关系标记异常（evidence 追加异常证据）。
+
+        叠放异常只影响叠放关系，不自动改变承载方块的托盘槽固连（§六.5）；无叠放
+        关系抛 KeyError。叠放关系无三态（只有已建立），异常以 evidence 留痕。
+        """
+        relation = self._block_on_block.get(top_instance_id)
+        if relation is None:
+            raise KeyError(f"方块 {top_instance_id} 无叠放关系,无法标记异常")
+        self._block_on_block[top_instance_id] = replace(relation, evidence_ids=relation.evidence_ids + (reason,))
+
+    def block_on_block_relation(self, instance_id: str) -> BlockOnBlockRelation | None:
+        """被叠方块实例的叠放关系;未建立返回 None。"""
+        return self._block_on_block.get(instance_id)
+
+    def block_on_block_support(self, instance_id: str) -> str | None:
+        """被叠方块实例的承载方块 instance_id;未建立返回 None。"""
+        relation = self._block_on_block.get(instance_id)
+        return relation.support_instance_id if relation is not None else None
+
+    def block_on_block_supported(self, support_instance_id: str) -> tuple[str, ...]:
+        """直接叠放在承载方块之上的被叠方块实例清单（不递归派生）。"""
+        return tuple(
+            relation.top_instance_id
+            for relation in self._block_on_block.values()
+            if relation.support_instance_id == support_instance_id
+        )
+
     # ─── 托盘基线与探索快照 ───
 
     def record_tray_baseline(self, snapshot: ExplorationSnapshot) -> None:
@@ -346,6 +457,20 @@ class AssemblyWorkspace:
     def current_exploration(self) -> ExplorationSnapshot | None:
         """当前探索快照;未发布返回 None。"""
         return self._exploration
+
+    def observation_context(self) -> SceneAssessmentContext:
+        """一次性导出不可变单帧评估上下文（issue #1331 W3）。
+
+        评估函数不得接收可变 workspace 对象，只消费本方法导出的不可变快照：
+        tray_baseline = 槽键("T_RED" 式)→基线槽观测(含框角建档)，
+        relations = 当前全部固连关系(含 ANOMALOUS，评估层按状态裁决，
+        ANOMALOUS 不入板锚点)，instance_colors = 实例色登记(instance_id→英文色)。
+        """
+        return SceneAssessmentContext(
+            tray_baseline=tuple(self.tray_constellation().items()),
+            relations=tuple(self._relations.values()),
+            instance_colors=tuple(self._instance_colors.items()),
+        )
 
     # ─── 场景 1:开局建图 ───
 
@@ -490,7 +615,104 @@ class AssemblyWorkspace:
             )
             return False
         self._apply_board_transform(transform)
+        self._board_revision += 1
         return True
+
+    async def apply_observation_transitions(
+        self,
+        transitions: Sequence[ObservationTransition],
+    ) -> ObservationCommitResult:
+        """帧级原子提交（issue #1331 §5/§八，#1357 W5）。
+
+        提交单位是一整帧的 transition 元组，顺序与语义固定（§5.1-5.5）：
+        1. 先验证全部事件（非法事件/一帧多个 board_moved/板事件缺变换/基线未建
+           /moved 缺实例 → applied=False 且不应用任何变化）；
+        2. board_moved 复用 ``commit_board_follow()``（补偿持久化成功后才发布
+           基线传播；禁止复制第二套刚体拟合/传播数学）；无板事件则板基线不动；
+        3. 板提交成功后，把明确独立移动（moved）的已固连（CONFIRMED）方块关系
+           转 ANOMALOUS（经 ``mark_relation_anomalous()`` 内部路径）；
+        4. occluded/reappeared/capture_failed 不撤销固连关系；
+        5. 任一验证或板提交失败 → 返 applied=False，旧基线与固连关系保持不变
+           （不得半更新）。
+
+        现有 ``record_block_on_slot()``/``mark_relation_anomalous()`` 保持为动作
+        完成/显式维护接口不变；观察链一律经本入口提交，不得绕过逐项调用。
+        """
+        # ① 先验证全部事件与板状态可用性（不做任何内存变化）
+        board_events = [transition for transition in transitions if transition.kind == "board_moved"]
+        if len(board_events) > 1:
+            return ObservationCommitResult(
+                applied=False,
+                board_revision=self._board_revision,
+                changed_instance_ids=(),
+                reason=f"一帧最多一个 board_moved 事件（实际 {len(board_events)} 个）",
+            )
+        for transition in transitions:
+            if transition.kind not in _VALID_TRANSITION_KINDS:
+                return ObservationCommitResult(
+                    applied=False,
+                    board_revision=self._board_revision,
+                    changed_instance_ids=(),
+                    reason=f"非法观察事件 kind={transition.kind}",
+                )
+        board = board_events[0] if board_events else None
+        if board is not None:
+            if board.board_transform is None:
+                return ObservationCommitResult(
+                    applied=False,
+                    board_revision=self._board_revision,
+                    changed_instance_ids=(),
+                    reason="board_moved 事件缺少 board_transform",
+                )
+            if self._tray_baseline is None:
+                return ObservationCommitResult(
+                    applied=False,
+                    board_revision=self._board_revision,
+                    changed_instance_ids=(),
+                    reason="托盘基线未建，无法提交板移动",
+                )
+        for transition in transitions:
+            if transition.kind == "moved" and transition.instance_id is None:
+                return ObservationCommitResult(
+                    applied=False,
+                    board_revision=self._board_revision,
+                    changed_instance_ids=(),
+                    reason="moved 事件缺少 instance_id",
+                )
+
+        # ② 板先：board_moved 复用 commit_board_follow（持久化成功才发布基线）
+        if board is not None:
+            assert board.board_transform is not None
+            # 观测锚点 = 当前基线槽位经板先拟合变换传播（拟合数学已在评估层完成，
+            # 此处只施加 M；与基线传播同口径，禁止复制第二套刚体拟合）
+            observed = {key: board.board_transform.apply_slot(slot) for key, slot in self.tray_constellation().items()}
+            if not await self.commit_board_follow(board.board_transform, observed):
+                return ObservationCommitResult(
+                    applied=False,
+                    board_revision=self._board_revision,
+                    changed_instance_ids=(),
+                    reason="板位姿跟随持久化失败——旧基线与固连关系保持不变",
+                )
+
+        # ③ 块后：明确独立移动的已固连方块关系转 ANOMALOUS（经 mark_relation_anomalous）
+        changed: list[str] = []
+        for transition in transitions:
+            if transition.kind != "moved" or transition.instance_id is None:
+                continue
+            relation = self._relations.get(transition.instance_id)
+            if relation is None or relation.state is not RelationState.CONFIRMED:
+                continue
+            self.mark_relation_anomalous(
+                instance_id=transition.instance_id,
+                reason=f"observe_moved:{transition.reason}",
+            )
+            changed.append(transition.instance_id)
+        return ObservationCommitResult(
+            applied=True,
+            board_revision=self._board_revision,
+            changed_instance_ids=tuple(changed),
+            reason="ok",
+        )
 
     # ─── 场景 2:开局对齐 ───
 
@@ -563,11 +785,13 @@ class AssemblyWorkspace:
 
 __all__ = [
     "AssemblyWorkspace",
+    "BlockOnBlockRelation",
     "BoardAbortReason",
     "BoardAdjudication",
     "BoardAlignResult",
     "BoardFollowAction",
     "BoardFollowTrigger",
+    "ObservationCommitResult",
     "SlotState",
     "WorkspaceObject",
 ]

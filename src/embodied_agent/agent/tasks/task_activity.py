@@ -8,12 +8,18 @@
 
 本模块刻意零 src 依赖（叶模块）：`agent/protocols.py` 以 TYPE_CHECKING 引用
 `TaskActivity`，运行时不得从此处反向 import agent 其他模块，避免导入环。
+
+目标字段统一（issue #1338 §八）：`tray_color` 双轨字段已删除，改由
+`target_kind + target_color` 表达——``target_kind="tray"`` 为放入托盘槽
+（``target_color`` 为槽色），``target_kind="block"`` 为叠放到承载方块
+（``target_color`` 为承载方块颜色）。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Literal
 
 
 class TaskActivityKind(StrEnum):
@@ -44,16 +50,19 @@ _ABORT_REASON_TEXT = {
 class TaskActivity:
     """一次对外可见的任务活动事件。
 
-    颜色为中文（播报/展示直接可用）；`reason` 为 AssemblyStepFailure 枚举值
-    （与 GUI 现有 last_result code 同名同义），`abort_reason` 为 BoardAbortReason
-    枚举值（tray_pose_uncertain 细分原因）。
+    颜色为中文（播报/展示直接可用）；``target_kind`` 为目标类型（tray 入槽 /
+    block 叠放），``target_color`` 为目标颜色（tray = 槽色、block = 承载方块色）；
+    ``reason`` 为 AssemblyStepFailure 枚举值（与 GUI 现有 last_result code
+    同名同义），``abort_reason`` 为 BoardAbortReason 枚举值
+    （tray_pose_uncertain 细分原因）。
     """
 
     kind: TaskActivityKind
     step: int | None = None
     total: int | None = None
     block_color: str | None = None
-    tray_color: str | None = None
+    target_kind: Literal["tray", "block"] | None = None
+    target_color: str | None = None
     reason: str | None = None
     abort_reason: str | None = None
 
@@ -66,15 +75,19 @@ class TaskActivity:
         if self.kind is TaskActivityKind.RECAP:
             return f"识别完成，我将执行以下装配指令，共 {self.total} 步。"
         if self.kind is TaskActivityKind.STEP_STARTED:
-            return f"第{self.step}步，把{self.block_color}方块放到{self.tray_color}托盘上。"
+            # 叠放/入槽分型（issue #1338 §八.2/3）：block 叠放到承载方块，
+            # 其余（含历史缺省 target_kind=None）按入槽托盘语义播报
+            if self.target_kind == "block":
+                return f"第{self.step}步，把{self.block_color}方块叠放到{self.target_color}方块上。"
+            return f"第{self.step}步，把{self.block_color}方块放到{self.target_color}托盘上。"
         if self.kind is TaskActivityKind.ALIGN_FAILED:
             return "托盘位姿对齐失败，请检查目标区或重新学习补偿"
         if self.kind is TaskActivityKind.AREA_EXPLORATION_FAILED:
             return "托盘区探索失败，本轮装配中止，请检查目标区"
         if self.kind is TaskActivityKind.PLACEMENT_ANOMALOUS:
             if self.reason == "slideout":
-                return f"{self.block_color}方块疑似滑出{self.tray_color}托盘，已标记异常"
-            return f"{self.block_color}方块放置位置偏离{self.tray_color}托盘，已标记异常"
+                return f"{self.block_color}方块疑似滑出{self.target_color}托盘，已标记异常"
+            return f"{self.block_color}方块放置位置偏离{self.target_color}托盘，已标记异常"
         if self.kind is TaskActivityKind.STEP_SKIPPED:
             return self._skipped_text()
         return None
@@ -86,25 +99,41 @@ class TaskActivity:
             "step": self.step,
             "total": self.total,
             "block_color": self.block_color,
-            "tray_color": self.tray_color,
+            "target_kind": self.target_kind,
+            "target_color": self.target_color,
             "reason": self.reason,
             "abort_reason": self.abort_reason,
         }
 
     def _skipped_text(self) -> str:
         if self.reason == "tray_occupied":
-            return f"{self.tray_color}位置已占用，跳过"
+            return f"{self.target_color}位置已占用，跳过"
         if self.reason == "block_not_found":
             return f"{self.block_color}方块缺失，跳过"
         if self.reason == "height_unresolved":
             # 多目高度测量未确定（issue #1332）：不退回单目/历史高度，动作不执行
             return f"{self.block_color}高度测量未确定，跳过"
         if self.reason == "tray_not_found":
-            return f"{self.tray_color}托盘识别失败，跳过"
+            return f"{self.target_color}托盘识别失败，跳过"
         if self.reason == "tray_pose_uncertain":
             # 板位姿跟随裁决中止（issue #273）：不放置不毒化；语音带明确原因，提示人工检查
             # 映射无兜底（issue #390）：未配文案的原因词当场 KeyError，宁停不猜
-            return f"{self.tray_color}{_ABORT_REASON_TEXT[self.abort_reason]}，已跳过，请检查目标区"
+            return f"{self.target_color}{_ABORT_REASON_TEXT[self.abort_reason]}，已跳过，请检查目标区"
+        # 动态任务模型运行时资源解析跳过原因（issue #1338 §七.5/§八.6）：
+        # 源实例不可用 / 目标同色候选无法唯一解析 / 依赖前置未满足
+        if self.reason == "source_unavailable":
+            return f"{self.block_color}方块源不可用，跳过"
+        if self.reason == "target_unresolved":
+            return f"{self.target_color}目标无法唯一解析，跳过"
+        if self.reason == "prerequisite_unavailable":
+            # 前置步骤 unresolved/失败/关系异常时只阻断依赖它的步骤（§七.3）
+            return f"第{self.step}步前置条件未满足，跳过"
+        if self.reason == "carried_unconfirmed":
+            # 叠放路径携带状态未确认（#1338 §6）：保持抬升不释放，按失败次数恢复
+            return f"{self.block_color}方块携带状态未确认，保持抬升，跳过"
+        if self.reason == "unresolved_step":
+            # 解析层未决步骤（#1338 §5.4/§八.6）：保留原序号播报具体原因在报告
+            return f"第{self.step}步任务指令解析未决，跳过"
         raise ValueError(f"未知跳过原因: {self.reason}")
 
 

@@ -1,17 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
-"""多目高度测量服务（issue #1332 / ADR 0030）。
+"""多目高度测量服务（issue #1332 / ADR 0030，#1360 入口改为 canonical instance）。
 
 按候选观察位完成同一物块的默认双目/条件多目观测，输出逐实例高度测量与
 不可覆盖证据。核心规则（全部来自 Issue #1332 已确认决议，不得偏离）：
 
-- 默认两光心双目：粗拍建立实例 → 光心归中精拍，两帧基线、残差与状态
-  检查正常即直接形成可执行高度；基线不足、残差偏大、遮挡/移动风险或
-  结果不一致时追加观察位（条件多目）。
+- 默认两光心双目：粗拍 → 光心归中精拍，两帧基线、残差与状态检查正常即
+  直接形成可执行高度；基线不足、残差偏大、遮挡/移动风险或结果不一致时
+  追加观察位（条件多目）。
 - 每帧绑定曝光时刻附近的实测法兰位姿（运动停止稳定后再拍），不用命令
   目标位姿；顶面中心是主对应点，中心不可靠的帧无效。
 - 同一静止窗口内全部有效中心观测联合求解一个世界系三维点（禁止帧对
-  平均）；静止性超限（X/Y/非等价方向/顶面 Z）清空全部帧并从粗拍重新
-  开始，重置后生成新的会话实例 ID。
+  平均）；静止性超限（X/Y/非等价方向）即整组作废。
+- **只测量，不拥有身份（#1340-H3 / #1360）**：实例身份由调用方以
+  ``measure_instance(instance=...)`` 传入（agent 观察域发布的 canonical
+  instance），本模块内不生成、不更换实例 ID；入参类型是 vision 侧定义的窄
+  ``MeasurableInstance`` 协议（只含测量消费的只读字段，agent 的
+  ``BlockObservation`` 与本模块 ``CalibrationInstance`` 结构均满足）——
+  vision 不反向依赖 agent，维持单向依赖缝；静止检查不通过、身份不确定
+  或物块被移动时立即返回 ``status=inconsistent`` 的结构化结果，由调用方
+  触发观察链重观测并重新取得实例，不在本模块内偷偷换身份继续测量。
 - 失败次数是单物块会话内的累计异常计数（成功帧不清零），达到上限才
   判定该物块失败并转入下一处理对象；耗时只落证据，不作为失败判据，
   无任何 wall-clock 超时兜底。
@@ -27,6 +34,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
+from typing import Protocol
 from uuid import uuid4
 
 import numpy as np
@@ -48,6 +56,22 @@ from embodied_agent.vision.models import (
 )
 from robot_protocol.colors import to_en, to_zh
 from robot_protocol.pose import RobotPose
+
+
+class MeasurableInstance(Protocol):
+    """多目可测量实例的窄协议缝（#1360 入口契约）。
+
+    只声明测量链路实际消费的只读字段：instance_id（测量请求唯一身份与身份容器，
+    本模块不生成不更换）/ color（英文色名）/ size_mm / center_xy_m（位置提示）。
+    agent 观察域发布的 ``BlockObservation`` 与本模块的 ``CalibrationInstance``
+    结构均满足本协议（鸭子兼容，字段子集一致）——vision 侧不反向 import agent
+    具体类型，维持「agent → vision 单向依赖」（agent/AGENTS.md observation 条目）。
+    """
+
+    instance_id: str
+    color: str  # 英文色名（RED/ORANGE/...）
+    size_mm: float
+    center_xy_m: tuple[float, float] | None
 
 
 class MultiViewMeasurementError(RuntimeError):
@@ -84,9 +108,20 @@ class StaticCheckResult:
     reason: str = ""
 
 
-def new_instance_id() -> str:
-    """生成会话实例 ID（一次任务会话的连续可证明观测轨迹内稳定，重置后重新生成）。"""
-    return f"MV-{uuid4().hex[:8]}"
+@dataclass(frozen=True)
+class CalibrationInstance:
+    """临时校准测量请求实例值对象（#1340 §5：非任务调用者显式创建后再测）。
+
+    放置校正/补偿等非任务调用者用它在测量请求里携带身份容器与位置提示
+    （instance_id 由调用方会话级派生，本模块不生成身份）。与 agent 观察域
+    发布的 ``BlockObservation`` 共用同一字段子集（结构满足
+    ``MeasurableInstance`` 协议），可无缝替换为 canonical 实例。
+    """
+
+    instance_id: str
+    color: str  # 英文色名（RED/ORANGE/...）
+    size_mm: float
+    center_xy_m: tuple[float, float] | None = None  # 测量请求位置提示（无先验 None）
 
 
 class MainOnlyStationProvider:
@@ -148,7 +183,11 @@ def _camera_center_mm(model: GlobalCameraModel, pose: RobotPose) -> np.ndarray:
 
 @dataclass
 class _MultiviewWindow:
-    """单物块测量会话的多目静止窗口（重置即整组作废）。"""
+    """单物块测量会话的多目静止窗口（连续性无法证明即整组作废）。
+
+    instance_id 是请求实例身份（canonical instance），窗口生命周期内固定——
+    本模块只测量，不生成/更换身份（#1360）。
+    """
 
     instance_id: str = ""
     frames: list[BlockObservationFrame] = field(default_factory=list)
@@ -157,14 +196,18 @@ class _MultiviewWindow:
     track_point_mm: np.ndarray | None = None
     triangulation: TriangulationResult | None = None
     gate_reason: HeightFailureReason | None = None  # 本轮质量闸主导原因（序列耗尽时计一次）
+    inconsistent_reason: ResetReason | None = None  # 连续性无法证明：整组作废待调用方重观测
 
     def reset(self) -> None:
-        """清空全部观测（连续性中断）；失败计数与剔除计数是会话累计，不清零。"""
-        self.instance_id = ""
+        """清空全部观测（连续性中断）；失败计数与剔除计数是会话累计，不清零。
+
+        instance_id 是请求实例身份，不随窗口重置改变。
+        """
         self.frames = []
         self.track_point_mm = None
         self.triangulation = None
         self.gate_reason = None
+        self.inconsistent_reason = None
 
 
 class _EvidenceSession:
@@ -317,37 +360,42 @@ class MultiViewHeightMeasurement:
 
     # ─── 主入口 ───
 
-    async def measure_block(
+    async def measure_instance(
         self,
-        color: str,
         *,
-        size_mm: float,
+        instance: MeasurableInstance,
         waypoint: str,
         stations: Sequence[str],
         motion,
-        instance_hint: tuple[float, float] | None = None,
         exclude_near: Sequence[tuple[float, float]] = (),
     ) -> BlockMeasurement:
         """按候选观察位完成默认双目/条件多目，返回逐实例测量和证据。
 
-        waypoint 是主观察位；stations 是完整候选序列（含主位），切换按有效
-        横向基线最大化进行。instance_hint/exclude_near 与既有消歧管线同语义
-        （建图先验/已放置排除集由调用方显式传入，视觉不持有任务状态）。
+        ``instance`` 是测量请求唯一身份与初始提示（agent 观察域发布的 canonical
+        实例；instance_id/color/size_mm/center_xy_m 均来自该值对象）。waypoint 是
+        主观察位；stations 是完整候选序列（含主位），切换按有效横向基线最大化
+        进行；exclude_near 与既有消歧管线同语义（建图先验/已放置排除集由调用方
+        显式传入，视觉不持有任务状态）。
+
+        静止检查不通过、身份不确定或物块被移动时立即返回 ``status=inconsistent``
+        的结构化结果（本模块不重置窗口换身份继续），由调用方触发观察链重观测、
+        生成移动事件并重新取得实例；失败次数达上限返回 ``status=unresolved``。
         """
         model = self._vision.effective_model()
         if model is None:
             raise MultiViewMeasurementError("多目高度测量需要已发布的全局相机模型")
-        color_zh = to_zh(color)
-        color_en = to_en(color)
+        color_zh = to_zh(instance.color)
+        color_en = to_en(instance.color)
         station_sequence = [waypoint] + [name for name in stations if name != waypoint]
         tried: list[str] = []
-        window = _MultiviewWindow()
-        evidence = _EvidenceSession(self._evidence_root, color=color_zh, size_mm=size_mm)
+        window = _MultiviewWindow(instance_id=instance.instance_id)
+        evidence = _EvidenceSession(self._evidence_root, color=color_zh, size_mm=instance.size_mm)
+        evidence.instance_started(instance.instance_id)
         started = datetime.now(timezone.utc)
 
         while True:
             if window.failure_count >= self._max_failures:
-                return self._finalize(color_zh, size_mm, window, evidence, started, status="unresolved")
+                return self._finalize(color_zh, instance.size_mm, window, evidence, started, status="unresolved")
             station = self._choose_next_station(window.frames, station_sequence, tried, model, motion)
             if station is None:
                 # 一轮候选位耗尽仍未过质量闸（方案 §5.2）：质量类异常此时统一
@@ -362,56 +410,66 @@ class MultiViewHeightMeasurement:
                 continue
             tried.append(station)
 
-            # ── 粗拍：建立或延续实例（漏检/身份不确定在此处理）──
+            # ── 粗拍：建立或延续轨迹（漏检/身份不确定在此处理）──
             frame = await self._capture_frame(
                 station,
                 color_en=color_en,
                 color_zh=color_zh,
-                size_mm=size_mm,
+                size_mm=instance.size_mm,
                 window=window,
                 motion=motion,
                 model=model,
                 evidence=evidence,
-                instance_hint=instance_hint,
+                instance=instance,
                 exclude_near=exclude_near,
             )
             if frame is None:
-                continue  # 失败处理与重置在 _capture_frame 内完成
+                if window.inconsistent_reason is not None:
+                    # 连续性无法证明（漏检/身份不确定）：返回结构化 inconsistent，
+                    # 由调用方触发 #1331 重观测，不换身份继续
+                    return self._finalize(color_zh, instance.size_mm, window, evidence, started, status="inconsistent")
+                continue  # 失败处理与计数已在 _capture_frame 内完成
 
-            if not window.instance_id:
-                window.instance_id = new_instance_id()
-                evidence.instance_started(window.instance_id)
+            if not window.frames:
+                # ── 首帧：完整光心归中（决议 14：入口即从粗拍执行完整光心归中）──
                 evidence.frame_recorded(frame, ray=self._ray_for(model, frame))
                 window.frames.append(frame)
-                # 完整光心归中（决议 14：入口即从粗拍执行完整光心归中）
                 fine = await self._centered_reobservation(
                     frame,
                     color_en=color_en,
                     color_zh=color_zh,
-                    size_mm=size_mm,
+                    size_mm=instance.size_mm,
                     motion=motion,
                     model=model,
                     window=window,
                     evidence=evidence,
                 )
                 if fine is None:
-                    continue  # 精拍失败已处理（含窗口重置），从粗拍重新开始
+                    if window.inconsistent_reason is not None:
+                        return self._finalize(
+                            color_zh, instance.size_mm, window, evidence, started, status="inconsistent"
+                        )
+                    continue  # 精拍失败已处理（含窗口作废），从粗拍重新开始
                 evidence.frame_recorded(fine, ray=self._ray_for(model, fine))
                 window.frames.append(fine)
                 # 粗拍 + 归中精拍即默认双目，直接落入质量评估
             else:
                 # ── 关联 + 静止检查（窗口已有轨迹）──
-                if not self._associate_instance(window.frames[-1], frame, window.track_point_mm, model):
+                if not self._matches_requested_instance(
+                    instance, window.frames[-1], frame, window.track_point_mm, model
+                ):
                     self._register_failure(window, evidence, HeightFailureReason.IDENTITY_UNCERTAIN, station=station)
-                    self._reset_window(window, evidence, ResetReason.IDENTITY_UNCERTAIN, station=station)
-                    continue
+                    return self._finalize(color_zh, instance.size_mm, window, evidence, started, status="inconsistent")
                 static = self._static_check(window, frame, model)
                 if not static.passed:
                     self._register_failure(
-                        window, evidence, HeightFailureReason.STATIC_CHECK_FAILED, detail=static.reason, station=station
+                        window,
+                        evidence,
+                        HeightFailureReason.STATIC_CHECK_FAILED,
+                        detail=static.reason,
+                        station=station,
                     )
-                    self._reset_window(window, evidence, ResetReason.STATIC_CHECK_FAILED, station=station)
-                    continue
+                    return self._finalize(color_zh, instance.size_mm, window, evidence, started, status="inconsistent")
                 evidence.frame_recorded(frame, ray=self._ray_for(model, frame))
                 window.frames.append(frame)
 
@@ -419,7 +477,7 @@ class MultiViewHeightMeasurement:
             quality_gate = self._evaluate_window(window, model, evidence)
             if quality_gate is not None:
                 return self._finalize(
-                    color_zh, size_mm, window, evidence, started, status="valid", quality=quality_gate
+                    color_zh, instance.size_mm, window, evidence, started, status="valid", quality=quality_gate
                 )
 
     # ─── 单一职责方法（方案 §4.2 签名） ───
@@ -435,13 +493,13 @@ class MultiViewHeightMeasurement:
         motion,
         model: GlobalCameraModel,
         evidence: _EvidenceSession,
-        instance_hint: tuple[float, float] | None,
+        instance: MeasurableInstance,
         exclude_near: Sequence[tuple[float, float]],
     ) -> BlockObservationFrame | None:
         """移动到观察位 → 稳定等待 → 实测位姿 → 拍照 → 像素候选 → 选定/关联。
 
-        返回 None 表示本帧无有效观测（漏检/身份不确定），失败计数与窗口
-        重置已处理；相机采集层异常原样上抛由调用方按「保留轨迹」处理。
+        返回 None 表示本帧无有效观测（漏检/身份不确定），失败计数与不一致
+        标记已处理；相机采集层异常原样上抛由调用方按「保留轨迹」处理。
         """
         await motion.goto_station(station)
         if self._settle_delay_s > 0:
@@ -459,21 +517,23 @@ class MultiViewHeightMeasurement:
             return None
         if not batch.detections:
             if window.frames:
+                # 窗口有轨迹时漏检：无法证明物块未被移动 → 调用方重观测
                 self._register_failure(window, evidence, HeightFailureReason.MISS, station=station)
-                self._reset_window(window, evidence, ResetReason.MISS_WITH_TRACK, station=station)
+                self._mark_inconsistent(window, evidence, ResetReason.MISS_WITH_TRACK, station=station)
             else:
                 self._register_failure(window, evidence, HeightFailureReason.MISS, station=station)
             return None
 
         candidates = list(batch.detections)
-        if not window.instance_id:
-            selected = self._select_first_candidate(candidates, model, capture_pose, instance_hint, exclude_near)
+        if not window.frames:
+            selected = self._select_first_candidate(candidates, model, capture_pose, instance.center_xy_m, exclude_near)
         else:
             selected = self._select_associated_candidate(candidates, model, capture_pose, window)
         if selected is None:
             self._register_failure(window, evidence, HeightFailureReason.IDENTITY_UNCERTAIN, station=station)
             if window.frames:
-                self._reset_window(window, evidence, ResetReason.IDENTITY_UNCERTAIN, station=station)
+                # 窗口有轨迹时关联失败：无法确认仍是请求实例 → 调用方重观测
+                self._mark_inconsistent(window, evidence, ResetReason.IDENTITY_UNCERTAIN, station=station)
             return None
         return self._build_frame(batch, selected, color_zh, size_mm, model, waypoint=station)
 
@@ -482,19 +542,22 @@ class MultiViewHeightMeasurement:
         candidates: list[ColorCandidate],
         model: GlobalCameraModel,
         capture_pose: RobotPose,
-        instance_hint: tuple[float, float] | None,
+        center_xy_m: tuple[float, float] | None,
         exclude_near: Sequence[tuple[float, float]],
     ) -> ColorCandidate | None:
-        """首帧候选选择：世界系排除集过滤 + 唯一性/hint 最近（与既有消歧同语义）。"""
+        """首帧候选选择：世界系排除集过滤 + 唯一性/请求实例位置最近（与既有消歧同语义）。
+
+        center_xy_m 来自请求实例（测量身份的位置提示；None = 无先验）。
+        """
         available = [det for det in candidates if not self._near_any(det, model, capture_pose, exclude_near)]
-        if not available or (len(available) > 1 and instance_hint is None):
+        if not available or (len(available) > 1 and center_xy_m is None):
             return None
         if len(available) == 1:
             return available[0]
         return min(
             available,
             key=lambda det: _xy_distance(
-                self._world_xy_mm(det.center_px, model, capture_pose, model.anchor_touch_z), instance_hint
+                self._world_xy_mm(det.center_px, model, capture_pose, model.anchor_touch_z), center_xy_m
             ),
         )
 
@@ -521,20 +584,23 @@ class MultiViewHeightMeasurement:
             return None
         return within[0]
 
-    def _associate_instance(
+    def _matches_requested_instance(
         self,
+        instance: MeasurableInstance,
         reference: BlockObservationFrame,
         candidate: BlockObservationFrame,
         track_point_mm: np.ndarray | None,
         model: GlobalCameraModel | None = None,
     ) -> bool:
-        """跨帧实例关联的帧级证据校验（方案 §5.3 签名保留）。
+        """验证窗口内各帧是否仍与请求实例一致（颜色/规格/位置，按现有判据）。
 
-        几何邻域条件（轨迹/参考帧重投影的像素邻域可解释 + 唯一性）在
-        ``_select_associated_candidate`` 完成；颜色与规格一致性由检测路由与
-        构造保证（同色查询 + 规格类型表）。本方法校验两帧的中心/角点证据
-        在场——角点缺失 = 中心不可靠的帧无效（决议 10）。
+        颜色/规格一致性由同色查询与请求构造保证（帧 color/size_mm 均派生自请求
+        instance），此处复核候选不张冠李戴；位置一致性由像素邻域关联
+        （``_select_associated_candidate``）与静止检查（``_static_check``）保证。
+        本方法只验证、不命名实体：不一致即由调用方触发重观测（#1360）。
         """
+        if to_en(candidate.color) != instance.color or candidate.size_mm != instance.size_mm:
+            return False
         return bool(reference.corners_px and candidate.corners_px)
 
     def _static_check(
@@ -614,13 +680,16 @@ class MultiViewHeightMeasurement:
         )
         return window.failure_count >= self._max_failures
 
-    def _reset_window(
+    def _mark_inconsistent(
         self, window: _MultiviewWindow, evidence: _EvidenceSession, reason: ResetReason, *, station: str = ""
     ) -> None:
-        """清空当前多目静止窗口：从粗拍重新开始，重置后重新生成实例 ID。"""
+        """窗口连续性无法证明（漏检/身份不确定/移动）：整组作废并标记返回，不换身份继续。
+
+        ``inconsistent_reason`` 由主循环读取并返回结构化 ``status=inconsistent``
+        的结果；实例身份仍是请求的 canonical instance，本模块不生成也不更换。
+        """
+        window.inconsistent_reason = reason
         evidence.reset(reason, station=station)
-        evidence.flush()
-        window.reset()
 
     def _evaluate_window(
         self, window: _MultiviewWindow, model: GlobalCameraModel, evidence: _EvidenceSession
@@ -697,7 +766,7 @@ class MultiViewHeightMeasurement:
         duration_s = (datetime.now(timezone.utc) - started).total_seconds()
         if status != "valid":
             quality = HeightQuality(
-                status="unresolved",
+                status=status,
                 frame_count=len(window.frames),
                 discarded_frame_count=window.discarded_frame_count,
                 failure_count=window.failure_count,
@@ -785,14 +854,14 @@ class MultiViewHeightMeasurement:
             return None
         if not batch.detections:
             self._register_failure(window, evidence, HeightFailureReason.MISS, detail="归中精拍丢目标")
-            self._reset_window(window, evidence, ResetReason.CENTER_UNRELIABLE)
+            self._mark_inconsistent(window, evidence, ResetReason.CENTER_UNRELIABLE)
             return None
         selected = self._select_associated_candidate(list(batch.detections), model, capture_pose, window)
         if selected is None:
             self._register_failure(
                 window, evidence, HeightFailureReason.IDENTITY_UNCERTAIN, detail="归中精拍多候选不唯一"
             )
-            self._reset_window(window, evidence, ResetReason.IDENTITY_UNCERTAIN)
+            self._mark_inconsistent(window, evidence, ResetReason.IDENTITY_UNCERTAIN)
             return None
         return self._build_frame(batch, selected, color_zh, size_mm, model, waypoint=frame.waypoint)
 
@@ -891,6 +960,7 @@ def wrap90(delta_deg: float) -> float:
 
 
 __all__ = [
+    "CalibrationInstance",
     "HeightFailureReason",
     "MainOnlyStationProvider",
     "MultiViewHeightMeasurement",
@@ -898,6 +968,5 @@ __all__ = [
     "ResetReason",
     "StaticCheckResult",
     "TaskMotionMultiviewAdapter",
-    "new_instance_id",
     "wrap90",
 ]

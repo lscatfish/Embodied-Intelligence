@@ -55,6 +55,8 @@ const ASSEMBLY_STEP_CODES = new Set([
   'moving_to_placement_check',
   'checking_placement',
 ])
+// 依 target_kind 分型渲染的步骤 code（i18n 键带 _tray/_block 后缀，issue #1338）
+const TARGET_KIND_STEP_CODES = new Set(['starting_assembly_step', 'placing_block'])
 export default {
   name: 'ImagePreview',
   props: { session: { type: Object, default: null } },
@@ -70,24 +72,30 @@ export default {
       return {
         ...params,
         block_color: this.colorName(params.block_color),
-        tray_color: this.colorName(params.tray_color),
+        target_color: this.colorName(params.target_color),
+        target_kind: params.target_kind || 'tray',
         task: this.taskName,
       }
     },
     taskName() { return this.$t(`imagePreview.activity.tasks.${this.session?.task_kind || 'task'}`) },
     activityText() {
-      const key = `imagePreview.activity.steps.${this.activity.code}`
+      const params = this.activity.params || {}
+      let key = `imagePreview.activity.steps.${this.activity.code}`
+      if (TARGET_KIND_STEP_CODES.has(this.activity.code)) {
+        key = `${key}_${params.target_kind || 'tray'}`
+      }
       return this.$te(key) ? this.$t(key, this.activityParams) : this.$t('imagePreview.activity.steps.working')
     },
     hasAssemblyInstruction() {
       const params = this.activity.params || {}
       return this.session?.task_kind === 'task2'
         && ASSEMBLY_STEP_CODES.has(this.activity.code)
-        && Boolean(params.block_color && params.tray_color)
+        && Boolean(params.block_color && params.target_color)
     },
     activityHeadline() {
       if (!this.hasAssemblyInstruction) return this.activityText
-      return this.$t('imagePreview.activity.currentInstruction', this.activityParams)
+      const kind = this.activity.params?.target_kind || 'tray'
+      return this.$t(`imagePreview.activity.currentInstruction_${kind}`, this.activityParams)
     },
     activitySubstepText() {
       if (!this.hasAssemblyInstruction) return ''
@@ -113,7 +121,7 @@ export default {
       return this.$t(key, {
         ...params,
         block_color: this.colorName(params.block_color),
-        tray_color: this.colorName(params.tray_color),
+        target_color: this.colorName(params.target_color),
       })
     },
   },
@@ -137,7 +145,7 @@ export default {
     },
     detectionColor(item) {
       const stage = this.selected?.stage || {}
-      return item.color || stage.color || stage.block_color || stage.tray_color || this.$t('imagePreview.detectionTarget')
+      return item.color || stage.color || stage.block_color || stage.target_color || this.$t('imagePreview.detectionTarget')
     },
     colorName(value) {
       if (!value) return ''

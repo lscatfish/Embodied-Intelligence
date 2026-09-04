@@ -14,7 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from embodied_agent.agent.observation.models import RelationState
+from embodied_agent.agent.observation.assessment import SceneAssessmentContext
+from embodied_agent.agent.observation.models import ObservationTransition, RelationState
 from embodied_agent.agent.workspace import (
     AssemblyWorkspace,
     BoardAbortReason,
@@ -26,8 +27,9 @@ from embodied_agent.agent.workspace import (
 from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation
 from embodied_agent.vision.models import TrayObject
 
-# 复用 tests/agent 的共享 Mock 群与 testkit 数据(tests/agent 目录入 sys.path)
+# 复用 tests/agent 的共享 Mock 群和 testkit 数据(tests/agent 目录入 sys.path)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from step_testkit import FailingCompensation, RecordingCompensation  # noqa: E402
 from testkit_data import (  # noqa: E402
     FRAME_ANGLE_DEG,
     TRAY_PRIORS,
@@ -36,29 +38,11 @@ from testkit_data import (  # noqa: E402
 )
 
 
-class FailingCompensation:
-    """补偿服务 failure injection:写盘永远失败(磁盘满/文件占用/断电等价物)。"""
-
-    def __init__(self):
-        self.attempts = 0
-
-    async def apply_board_follow(self, transform, observed_anchor):
-        self.attempts += 1
-        raise RuntimeError("disk full")
-
-
-class RecordingCompensation:
-    """补偿服务 fake:记录跟随,并在写盘时刻抓取先验快照(断言提交顺序用)。"""
-
-    def __init__(self):
-        self.follows: list = []
-        self.priors_at_persist: tuple | None = None
-        self.workspace: AssemblyWorkspace | None = None
-
-    async def apply_board_follow(self, transform, observed_anchor):
-        # 提交顺序的关键探针:写盘发生的这一刻,内存先验必须还是旧值
-        self.priors_at_persist = self.workspace.prior_positions(WorkspaceObject.tray("黄"))
-        self.follows.append(transform)
+def _priors_probe(workspace) -> tuple:
+    """提交顺序探针（原本地 RecordingCompensation.priors_at_persist 收敛为共享
+    fake 的 probe 回调，#1331 整线评审 Standards-P2-2）：写盘发生的这一刻，
+    内存先验必须还是旧值。"""
+    return workspace.prior_positions(WorkspaceObject.tray("黄"))
 
 
 def _translation(dx: float) -> BoardTransform:
@@ -106,7 +90,7 @@ class TestCommitOrdering:
     @pytest.mark.asyncio
     async def test_persist_success_publishes_after_persist(self):
         """写盘成功 → 先验发布;写盘时刻先验必须还是旧值(顺序反了即半同步)。"""
-        compensation = RecordingCompensation()
+        compensation = RecordingCompensation(probe=_priors_probe)
         ws = _workspace(compensation)
 
         ok = await ws.commit_board_follow(_translation(0.03), _observed_at(dx=0.03))
@@ -114,7 +98,7 @@ class TestCommitOrdering:
         assert ok is True
         assert len(compensation.follows) == 1
         # 顺序断言:写盘发生的瞬间,内存先验仍是旧世界
-        assert compensation.priors_at_persist == (TRAY_PRIORS["黄"],)
+        assert compensation.probe_results == [(TRAY_PRIORS["黄"],)]
         # 写盘成功后,先验随 M 平移发布
         assert ws.prior_positions(WorkspaceObject.tray("黄"))[0][0] == pytest.approx(0.50, abs=1e-9)
         # 纯平移不改变框角
@@ -424,4 +408,137 @@ class TestAbortNeverCommits:
 
         assert outcome.action is BoardFollowAction.ABORT
         assert outcome.reason is BoardAbortReason.UNRECONSTRUCTABLE
+        assert compensation.follows == []
+
+
+class TestObservationContext:
+    """observation_context：一次性导出不可变评估上下文（issue #1331 W3，评估函数
+    不接收可变 workspace 对象）。"""
+
+    def test_exports_baseline_relations_and_instance_colors(self):
+        ws = _workspace_with_baseline()
+        ws.register_instance_color("INST_RED_1", "RED")
+        ws.record_block_on_slot(instance_id="INST_RED_1", slot_id="T_RED", reason="placement_action")
+
+        ctx = ws.observation_context()
+
+        assert isinstance(ctx, SceneAssessmentContext)
+        baseline = dict(ctx.tray_baseline)
+        assert set(baseline) == {WorkspaceObject.tray(color).constellation_key for color in TRAY_PRIORS}
+        assert all(isinstance(slot, SlotObservation) for slot in baseline.values())
+        assert any(rel.instance_id == "INST_RED_1" and rel.state is RelationState.CONFIRMED for rel in ctx.relations)
+        assert dict(ctx.instance_colors)["INST_RED_1"] == "RED"
+
+    def test_exports_anomalous_relations_untouched(self):
+        """ANOMALOUS 关系也照实导出（评估层按状态裁决：ANOMALOUS 不入板锚点）。"""
+        ws = _workspace_with_baseline()
+        ws.register_instance_color("INST_CYAN_1", "CYAN")
+        ws.record_block_on_slot(instance_id="INST_CYAN_1", slot_id="T_GREEN", reason="placement_action")
+        ws.mark_relation_anomalous(instance_id="INST_CYAN_1", reason="偏离")
+
+        ctx = ws.observation_context()
+
+        anomalous = [rel for rel in ctx.relations if rel.state is RelationState.ANOMALOUS]
+        assert len(anomalous) == 1
+        assert anomalous[0].instance_id == "INST_CYAN_1"
+        assert dict(ctx.instance_colors)["INST_CYAN_1"] == "CYAN"
+
+    def test_snapshot_reflects_latest_state_per_call(self):
+        """一次性导出=快照语义：每次调用反映调用时刻的最新状态，不影响后续写入。"""
+        ws = _workspace_with_baseline()
+
+        before = ws.observation_context()
+        assert before.relations == ()
+
+        ws.register_instance_color("INST_RED_1", "RED")
+        ws.record_block_on_slot(instance_id="INST_RED_1", slot_id="T_RED", reason="placement_action")
+        after = ws.observation_context()
+
+        assert before.relations == ()  # 前一次导出的不可变快照不受后续写入影响
+        assert len(after.relations) == 1
+
+
+def _transition(kind: str, *, instance_id: str | None = None) -> ObservationTransition:
+    """观察事件构造（帧级原子提交测试入参）。"""
+    return ObservationTransition(
+        kind=kind,  # type: ignore[arg-type]
+        scope="tray" if kind == "board_moved" else "block",
+        instance_id=instance_id,
+        previous_xy_m=(0.10, 0.20),
+        current_xy_m=(0.16, 0.20),
+        board_transform=_translation(0.03) if kind == "board_moved" else None,
+        evidence_ids=(),
+        reason=f"test:{kind}",
+    )
+
+
+class TestObservationTransitionCommit:
+    """帧级原子提交入口（issue #1331 §八/#1357，L1）：只经
+    apply_observation_transitions 批量提交断言状态，断言只走公开查询。"""
+
+    def _atomic_workspace(self, compensation) -> AssemblyWorkspace:
+        """六槽/单槽基线 + 一条 CONFIRMED 固连关系（原子提交被测装配）。"""
+        ws = AssemblyWorkspace(compensation)
+        ws.record_tray_baseline(tray_baseline_snapshot({"T_GREEN": TRAY_PRIORS["绿"]}))
+        ws.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
+        ws.record_block_on_slot(instance_id="B_RED_1", slot_id="T_GREEN", reason="placement_action")
+        if isinstance(compensation, RecordingCompensation):
+            compensation.workspace = ws
+        return ws
+
+    @pytest.mark.asyncio
+    async def test_board_moved_commits_baseline_via_atomic_entry(self):
+        """board_moved 经原子入口复用 commit_board_follow：基线随 M 传播（排除
+        圆心指向新位置），board_revision 递增。"""
+        compensation = RecordingCompensation()
+        ws = self._atomic_workspace(compensation)
+
+        result = await ws.apply_observation_transitions([_transition("board_moved")])
+
+        assert result.applied is True
+        assert result.board_revision == 1
+        assert len(compensation.follows) == 1
+        green_x, green_y = TRAY_PRIORS["绿"]
+        assert ws.placed_exclusions() == ((green_x + 0.03, green_y),)
+
+    @pytest.mark.asyncio
+    async def test_illegal_event_rejected_without_changes(self):
+        """非法事件：applied=False，不做任何内存变化（板不提交、关系不动）。"""
+        compensation = RecordingCompensation()
+        ws = self._atomic_workspace(compensation)
+
+        result = await ws.apply_observation_transitions([_transition("bogus")])
+
+        assert result.applied is False
+        assert "非法观察事件" in result.reason
+        assert compensation.follows == []
+        assert ws.relation_for_block("B_RED_1").state is RelationState.CONFIRMED
+
+    @pytest.mark.asyncio
+    async def test_board_persist_failure_no_half_update(self):
+        """板持久化失败：applied=False，基线不动、moved 块关系也不被标异常
+        （原子提交无半更新）。"""
+        compensation = FailingCompensation()
+        ws = self._atomic_workspace(compensation)
+        before = ws.prior_positions(WorkspaceObject.tray("绿"))
+
+        result = await ws.apply_observation_transitions(
+            [_transition("board_moved"), _transition("moved", instance_id="B_RED_1")]
+        )
+
+        assert result.applied is False
+        assert ws.prior_positions(WorkspaceObject.tray("绿")) == before
+        assert ws.relation_for_block("B_RED_1").state is RelationState.CONFIRMED
+
+    @pytest.mark.asyncio
+    async def test_occluded_keeps_confirmed_relation(self):
+        """occluded 不撤销固连：applied=True，关系仍 CONFIRMED，板版本号不动。"""
+        compensation = RecordingCompensation()
+        ws = self._atomic_workspace(compensation)
+
+        result = await ws.apply_observation_transitions([_transition("occluded", instance_id="B_RED_1")])
+
+        assert result.applied is True
+        assert ws.relation_for_block("B_RED_1").state is RelationState.CONFIRMED
+        assert result.board_revision == 0
         assert compensation.follows == []

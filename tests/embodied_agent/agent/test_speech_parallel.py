@@ -21,12 +21,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # speech 目录入 sys.path（speech_testkit 语音替身，issue #682 收敛）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 from speech_testkit import FakeSpeechClient  # noqa: E402
-from step_testkit import FakeExplorer, recheck_frame  # noqa: E402
+from step_testkit import (  # noqa: E402
+    FakeExplorer,
+    carried_tray_frame,
+    make_assembly_runner,
+    recheck_frame,
+)
 from test_agent_flow import drive_orchestrator, make_ctx  # noqa: E402
 
 from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
 from embodied_agent.agent.state import AgentState  # noqa: E402
-from embodied_agent.agent.tasks import AssemblyTaskRunner  # noqa: E402
 from embodied_agent.ai.models import AssemblyTask  # noqa: E402
 from embodied_agent.speech.client.announcer import Announcer  # noqa: E402
 
@@ -66,8 +70,8 @@ class BlockingSpeech(FakeSpeechClient):
 
 
 _TASKS = [
-    AssemblyTask(seq=1, block_color="红", target_color="黄"),
-    AssemblyTask(seq=2, block_color="绿", target_color="红"),
+    AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+    AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红"),
 ]
 
 
@@ -79,8 +83,18 @@ def _wire_blocking_speech(ctx, events: list[str]) -> BlockingSpeech:
 
 
 def _explorer_two_steps() -> FakeExplorer:
-    """两步装配帧脚本：bootstrap 确认快照 + 每步复检帧（块色落槽，无异常播报）。"""
-    return FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄"), recheck_frame("绿", "红")]})
+    """两步装配帧脚本：bootstrap 确认快照 + 每步复检帧（块色落槽，无异常播报）
+    + 入槽携带复核帧（#1338 §6 tray 路径：目标侧照片确认被携带块可见）。
+
+    source_blocks 供两步源块色（#1362：开局建档与单步定位的源区独立块集合）。"""
+    steps = [("红", "黄"), ("绿", "红")]
+    return FakeExplorer(
+        frames={
+            "placement_check": [recheck_frame(b, t) for b, t in steps],
+            "carried_recheck": [carried_tray_frame(b, t) for b, t in steps],
+        },
+        source_blocks=("RED", "GREEN"),
+    )
 
 
 class TestMotionDoesNotWaitForSpeech:
@@ -94,7 +108,7 @@ class TestMotionDoesNotWaitForSpeech:
         events: list[str] = []
         speech = _wire_blocking_speech(ctx, events)
 
-        runner = AssemblyTaskRunner(ctx, ctx.cancel, explorer=_explorer_two_steps())
+        runner = make_assembly_runner(ctx, explorer=_explorer_two_steps())
         run_task = asyncio.create_task(runner.start())
         try:
             # 总起句已在途（Announcer 消费中，播完事件未放行）
@@ -124,13 +138,21 @@ class TestMotionDoesNotWaitForSpeech:
     async def test_first_pick_runs_while_opening_inflight_single_step(self, tmp_path, wait_until):
         """单步任务：总起句未播完时第 1 步抓放照样执行——#189 的"收口先于首次
         抓放"不变量被 #340 正式反转（bootstrap 恒在，旧开关分支退役）。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         events: list[str] = []
         speech = _wire_blocking_speech(ctx, events)
 
-        runner = AssemblyTaskRunner(
-            ctx, ctx.cancel, explorer=FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]})
+        runner = make_assembly_runner(
+            ctx,
+            explorer=FakeExplorer(
+                frames={
+                    "placement_check": [recheck_frame("红", "黄")],
+                    # 入槽携带复核（#1338 §6 tray 路径）：目标侧照片确认被携带红块可见
+                    "carried_recheck": [carried_tray_frame("红", "黄")],
+                },
+                source_blocks=("RED",),
+            ),
         )
         run_task = asyncio.create_task(runner.start())
         try:
@@ -156,13 +178,21 @@ class TestAnnouncerFifo:
     @pytest.mark.asyncio
     async def test_preview_not_sent_until_opening_finished(self, tmp_path, wait_until):
         """总起句在途期间，步首预告已在步首触发但不得发出（FIFO 零重叠）。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         events: list[str] = []
         speech = _wire_blocking_speech(ctx, events)
 
-        runner = AssemblyTaskRunner(
-            ctx, ctx.cancel, explorer=FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]})
+        runner = make_assembly_runner(
+            ctx,
+            explorer=FakeExplorer(
+                frames={
+                    "placement_check": [recheck_frame("红", "黄")],
+                    # 入槽携带复核（#1338 §6 tray 路径）：目标侧照片确认被携带红块可见
+                    "carried_recheck": [carried_tray_frame("红", "黄")],
+                },
+                source_blocks=("RED",),
+            ),
         )
         run_task = asyncio.create_task(runner.start())
         try:

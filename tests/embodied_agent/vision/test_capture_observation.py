@@ -134,7 +134,7 @@ def _make_service(tmp_path, detection: DetectionService):
 class TestCaptureObservation:
     @pytest.mark.asyncio
     async def test_block_site_returns_nine_color_snapshot(self, tmp_path):
-        """物块观察点：九色候选非空、blocks 空、快照字段完整、采图恰好一次。"""
+        """物块观察点：九色候选非空（含 candidate_id）、快照字段完整、采图恰好一次。"""
         worlds = {"RED": (0.42, -0.22), "CYAN": (0.48, -0.18), "PINK": (0.36, -0.26), "BROWN": (0.44, -0.30)}
         service, source = _make_service(tmp_path, FakeDetection(worlds, TABLE_TOUCH))
         _synthetic_image(source.image_path)
@@ -160,8 +160,8 @@ class TestCaptureObservation:
         assert {det.color for det in snapshot.color_candidates} >= {"RED", "CYAN", "PINK", "BROWN"}
         # 托盘点管线不跑：无槽观测
         assert snapshot.tray_slots == ()
-        # 分类归 agent 域 assessment：快照只是检测容器
-        assert snapshot.blocks == ()
+        # 快照只携带原始证据（candidate_id 由 detect_observation 单点生成）
+        assert all(det.candidate_id for det in snapshot.color_candidates)
         assert snapshot.task_card_precheck is None
 
     @pytest.mark.asyncio

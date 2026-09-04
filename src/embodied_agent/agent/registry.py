@@ -18,7 +18,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from embodied_agent.agent.context import AgentContext
-from embodied_agent.agent.observation.explorer import ObservationExplorer
 from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import AssemblyTaskRunner, BaseTask, SceneRecognitionTask
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
@@ -35,6 +34,33 @@ class TaskSpec:
     factory: Callable[[AgentContext], BaseTask]
 
 
+def _make_task2(ctx: AgentContext) -> BaseTask:
+    """task2 生产装配工厂（issue #429 → #1333 W3b v2 → #1340 §7/§10 → #1364 组合根收敛）。
+
+    观察域 explorer（bootstrap 与单步采帧唯一 I/O 编排）+ 板位姿触发裁决 +
+    高度域（``BlockHeightService`` 本局会话唯一状态拥有者 + ``BlockHeightCatalogBuilder``
+    开局建档/按需补测）全部由组合根（cli.py::serve）唯一构造并注入 ``AgentContext``，
+    本工厂只消费不另建——正式任务二、GUI API、Orchestrator 三处共享同一实例，
+    禁止各自读盘缓存（#1364 验收）。未接线 = 组合根漏配，显式报错不兜底。
+    """
+    explorer = ctx.explorer
+    heights = ctx.heights
+    height_builder = ctx.height_builder
+    if explorer is None or heights is None or height_builder is None:
+        raise RuntimeError(
+            "组合根未接线高度域：AgentContext 必须注入 explorer/heights/height_builder"
+            "（唯一组合点在 cli.py::serve，禁止任务工厂自建读盘实例）"
+        )
+    return AssemblyTaskRunner(
+        ctx,
+        ctx.cancel,
+        explorer=explorer,
+        board_follow=BoardPoseFollower(ctx.workspace),
+        heights=heights,
+        height_builder=height_builder,
+    )
+
+
 TASK_SPECS: tuple[TaskSpec, ...] = (
     TaskSpec(
         name="task1",
@@ -48,22 +74,7 @@ TASK_SPECS: tuple[TaskSpec, ...] = (
         executing_state=AgentState.EXECUTING_TASK2,
         fuzzy_keywords=("装配", "组装", "任务二", "任务2", "放置", "抓取", "方块", "开始"),
         start_asset="start_task2.wav",
-        # 生产装配（issue #429 → #1333 W3b v2）：观察域 explorer（bootstrap 与
-        # 单步采帧唯一 I/O 编排）+ 板位姿触发裁决经工厂构造期显式接线；
-        # Runner/executor 深模块窄依赖由 ctx 核心服务装配
-        factory=lambda ctx: AssemblyTaskRunner(
-            ctx,
-            ctx.cancel,
-            explorer=ObservationExplorer(
-                robot=ctx.robot,
-                vision=ctx.vision,
-                workspace=ctx.workspace,
-                sites=ctx.sites,
-                log=ctx.log,
-                cancel=ctx.cancel,
-            ),
-            board_follow=BoardPoseFollower(ctx.workspace),
-        ),
+        factory=_make_task2,
     ),
 )
 

@@ -23,7 +23,6 @@ from testkit_data import (  # noqa: E402
 
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.vision.models import (
-    BlockObservation,
     ColorCandidate,
     ObservationSnapshot,
     TaskCardPrecheck,
@@ -130,20 +129,6 @@ def pixel_candidate(
     )
 
 
-def snapshot_block(instance_id: str, color: str) -> BlockObservation:
-    """快照既有块观测（detect 侧 blocks 字段形态，供实例一致性关联）。"""
-    return BlockObservation(
-        instance_id=instance_id,
-        color=color,
-        size_mm=30.0,
-        center_xy_m=FAR_AWAY_XY,
-        top_contact_z_m=None,
-        angle_deg=None,
-        region_roles=("block_area",),
-        evidence_ids=(),
-    )
-
-
 def precheck(
     matches: bool = True,
     *,
@@ -169,12 +154,15 @@ def precheck(
 def make_snapshot(
     *,
     tray_slots: Sequence[TraySlotObservation] = (),
-    blocks: Sequence[BlockObservation] = (),
     color_candidates: Sequence[ColorCandidate] = (),
     site_id: str = "obs_target",
     task_card_precheck: TaskCardPrecheck | None = None,
 ) -> ObservationSnapshot:
-    """一次采图的不可变快照（拍帧上下文，target 区主观察位）。"""
+    """一次采图的不可变快照（拍帧上下文，target 区主观察位）。
+
+    快照不再携带 blocks（ObservationSnapshot.blocks 已删除，issue #1331 W1）——
+    块实体归关联/评估后置链路。
+    """
     return ObservationSnapshot(
         session_id="test-session",
         snapshot_revision=1,
@@ -186,7 +174,6 @@ def make_snapshot(
         capture_pose=TARGET_POSE,
         color_candidates=tuple(color_candidates),
         tray_slots=tuple(tray_slots),
-        blocks=tuple(blocks),
         task_card_precheck=task_card_precheck,
         evidence_ids=(),
     )

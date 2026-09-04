@@ -1,22 +1,41 @@
 # SPDX-License-Identifier: Apache-2.0
-"""运行时区域探索唯一 I/O 编排者（issue #1333 方案 §2 + 模块级 grilling 6/7 v2 决议）。
+"""运行时区域探索唯一 I/O 编排者（issue #1333 方案 §2 + 模块级 grilling 6/7 v2 决议
++ issue #1331 W4 会话实例轨迹）。
 
-探索状态机四入口：
+探索入口：
 - ``discover``：按优先级遍历观察点（移动 → 采帧 → 空帧原地复拍一次 → 单帧评估），
-  确认即发布快照返回；按语义角色会话累计失败计数（默认上限 ``failure_limit``=3，
-  移动耗时不算失败）；
-- ``capture_at_current``：不移动、不评估、不发布——读当前位姿采一帧并检测，供
-  单步链路（托盘槽侧/复检）复用唯一采图入口（``VisionService.capture_observation``）
-  并统一分配 revision；
-- ``invalidate``：区域级失效（模块 6 v2 决议：只在会话重置/世界系不可信时调用，
-  不是单步恢复手段；生产唯一 discover 调用 = 任务二 bootstrap 的 tray_area）——
-  对每个 role 落 UNRESOLVED 绑定并重新发布快照（实体证据随世界系一并作废）；
+  找到一个可确认语义区即返回；按语义角色会话累计失败计数（默认上限
+  ``failure_limit``=3，移动耗时不算失败）；
+- ``survey``：遍历该角色**全部**有效观察点并依靠全局关联合并同一物理实体
+  （供 #1340 开局扫描全部方块）；失败只统计真正失败（采集链路异常），不把
+  正常移动/遮挡/耗时计为失败；
+- ``observe_at_current``：读当前位姿采一帧并走完整观察管线（采帧 → workspace
+  导出 context → 候选归类（板先）→ 全局关联 → workspace 提交 → 更新轨迹 →
+  发布不可变快照），供单步链路与 survey 复用；
+- ``capture_at_current``：保留为「只采原始帧」低层入口（不移动、不评估、不发布）；
+- ``invalidate``：区域级失效（只在会话重置/世界系不可信时调用，非单步恢复手段）；
+- ``invalidate_instances``：局部实例失效——只结束指定轨迹，不清空无关区域/实例；
 - ``snapshot``：当前会话最后发布的探索快照查询（session 不符返回 None）。
 
-会话生命周期：一局一个 session_id（任务二 start() 生成）；``discover`` 传入**新的**
-session_id 即隐式重置全部探索状态。revision 从 1 起单调递增，每次采图（含空帧
-复拍与 capture_at_current）与每次快照发布（discover 各出口/invalidate）各消耗一个，
+会话生命周期：一局一个 session_id（任务二 start() 生成）；``discover``/``survey``
+传入**新的** session_id 即隐式重置全部探索状态（含实例轨迹与事件历史）。revision
+从 1 起单调递增，每次采图（含空帧复拍与 capture_at_current/observe_at_current）
+与每次快照发布（discover/survey/observe 各出口/invalidate*）各消耗一个，
 帧与快照共享同一递增序列。
+
+实例轨迹（issue #1331 W4）：``_tracks: dict[str, BlockTrack]`` 持有会话内临时
+实例轨迹，每帧经 ``associate_block_candidates`` 全局一对一关联推进；固连实例
+（workspace 已确认 CONFIRMED 关系）在首帧观测前以基线槽位板基准坐标建立种子
+轨迹，保证槽上方块候选关联延续固连实例 ID。``_transition_history`` 累计会话内
+事件历史（快照只携带本帧事件元组）。
+
+workspace 提交（issue #1331 §八/#1357）：统一经 ``workspace.apply_observation_transitions``
+以整帧 transition 元组为原子提交单位（先验证全部事件 → board_moved 复用
+commit_board_follow 持久化+基线传播 → 明确独立移动的已固连方块转 ANOMALOUS →
+任一验证或板提交失败不应用其余内存变化）；occluded/reappeared/capture_failed
+不撤销固连。观察链不得绕过原子入口逐项调用现有写方法；提交失败
+（applied=False）时 explorer 显式抛错——不更新轨迹、不发布该帧，发布快照
+不得声称未提交的状态变化（端到端原子性）。
 
 快照 ``relations`` 恒空 tuple：方块-槽位固连关系唯一事实源在 workspace aggregate，
 快照不镜像。六槽色口径直接复用 ``assessment.TRAY_SLOT_COLORS``（其自
@@ -27,52 +46,58 @@ session_id 即隐式重置全部探索状态。revision 从 1 起单调递增，
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from embodied_agent.agent.observation.assessment import (
     TRAY_SLOT_COLORS,
-    RegionAssessment,
     assess_block_area,
     assess_task_card,
     assess_tray_area,
-    candidates_by_color,
     classify_scene_candidates,
+    finalize_scene_classification,
 )
+from embodied_agent.agent.observation.association import associate_block_candidates
 from embodied_agent.agent.observation.models import (
+    BlockObservation,
+    BlockTrack,
     ExplorationFailure,
     ExplorationSnapshot,
+    ObservationTransition,
     RegionStatus,
+    RelationState,
     SemanticRegionBinding,
+    TrackState,
 )
 from embodied_agent.agent.observation.sites import ObservationSiteStore, eligible_waypoints
 from embodied_agent.robot.service import RobotService
 from embodied_agent.vision.models import (
-    BlockObservation,
     ObservationSite,
     ObservationSnapshot,
     TraySlotObservation,
 )
 from embodied_agent.vision.service import VisionService
+from robot_protocol.block_specs import top_size_mm_for
 
 if TYPE_CHECKING:
     # 协作取消守卫经构造注入（鸭子型 checkpoint）；运行时 import 会经 context →
     # workspace → observation 包形成环，与 step.py 一律 TYPE_CHECKING
     from embodied_agent.agent.context import CancellationGuard
-    from embodied_agent.agent.workspace import AssemblyWorkspace
+    from embodied_agent.agent.workspace import AssemblyWorkspace, ObservationCommitResult
 
 # bootstrap 实体集只收直接观测（detect 产出的槽观测来源仅有 direct_line/direct_color；
-# 口径窄于 assessment._MATCHED_SLOT_SOURCES——bootstrap 帧不经过归类，不会出现
+# 口径窄于 assessment.MATCHED_SLOT_SOURCES——bootstrap 帧不经过归类，不会出现
 # block_marker/propagated 来源）
 _BOOTSTRAP_SLOT_SOURCES = frozenset({"direct_line", "direct_color"})
 
 
 class ObservationExplorer:
-    """运行时区域探索唯一 I/O 编排者（issue #1333 方案 §2）。
+    """运行时区域探索唯一 I/O 编排者（issue #1333 方案 §2 + #1331 W4）。
 
     构造窄依赖全部经注入（robot/vision/workspace/sites/log/cancel）；``motion``
-    经 ``discover`` 调用点注入（签名相对方案 §2 增加此参数：motion flow 生命周期
-    绑定单局任务，与 ``prior.build(motion=...)``、``measure_block(motion=...)``
+    经 ``discover``/``survey`` 调用点注入（签名相对方案 §2 增加此参数：motion flow
+    生命周期绑定单局任务，与 ``prior.build(motion=...)``、``measure_block(motion=...)``
     既有模式一致，不进构造期依赖）。
     """
 
@@ -103,6 +128,9 @@ class ObservationExplorer:
         self._observations: list[ObservationSnapshot] = []
         self._revision = 1
         self._published: ExplorationSnapshot | None = None
+        # 会话实例轨迹与事件历史（issue #1331 W4；新 session 清空）
+        self._tracks: dict[str, BlockTrack] = {}
+        self._transition_history: list[ObservationTransition] = []
 
     async def discover(self, *, session_id: str, required_role: str, stage: str, motion) -> ExplorationSnapshot:
         """对某语义角色做一次区域探索：遍历观察点直到单帧评估确认。
@@ -111,66 +139,58 @@ class ObservationExplorer:
         ``sites_for(role)`` 的 priority 序遍历（经 ``eligible_waypoints`` 过滤未
         示教/重复点位），每轮：移动 → 采帧 → 空帧原地复拍一次 → 评估；CONFIRMED
         即落绑定、发布快照返回。按语义角色会话累计失败计数，达 ``failure_limit``
-        停止遍历（移动耗时不算失败）。
+        停止遍历（移动耗时不算失败）。bootstrap（托盘基线未建）帧不跑归类/关联，
+        直接评估槽观测建立基线。
         """
         if session_id != self._session_id:
             self._reset(session_id)
         self._log("agent", "explore_start", f"role={required_role} stage={stage}")
 
-        candidates = self._sites.sites_for(required_role)
-        eligible_names, _skipped = eligible_waypoints(
-            (site.waypoint for site in candidates),
-            self._robot.waypoint_pose,
-            on_skip=lambda name, reason: self._log("agent", "explore_skip_site", f"waypoint={name} reason={reason}"),
-        )
-        eligible = set(eligible_names)
-        sites = [site for site in candidates if site.waypoint in eligible]
+        sites = self._eligible_sites(required_role)
         if not sites:
-            self._regions[required_role] = SemanticRegionBinding(
-                role=required_role,
-                status=RegionStatus.UNRESOLVED,
-                site_ids=(),
-                evidence_ids=(),
-                confidence=None,
-                reason="无可用观察点（全部未示教、禁用或重复）",
-            )
-            return self._publish(entities=())
+            return self._publish_unavailable(required_role)
 
         tried: list[str] = []
-        last_entities: tuple[TraySlotObservation | BlockObservation, ...] = ()
         last_candidate_reason: str | None = None
         for site in sites:
             self._cancel.checkpoint()
             await self._move_to_site(required_role, site, motion)
-            frame = await self._capture(site, stage=stage, session_id=session_id)
-            if not frame.color_candidates and not frame.tray_slots:
-                # 空帧原地复拍一次（同一次尝试只复拍一回，以第二帧为准）
-                self._log("agent", "explore_empty_recapture", f"site_id={site.site_id}")
-                await asyncio.sleep(self._recapture_delay_s)
-                frame = await self._capture(site, stage=stage, session_id=session_id)
+            frame = await self._capture_with_recapture(
+                site, stage=stage, session_id=session_id, event="explore_empty_recapture"
+            )
 
-            assessment, entities = self._assess_frame(required_role, frame)
-            last_entities = entities
-            if assessment.status is RegionStatus.CONFIRMED:
-                self._regions[required_role] = SemanticRegionBinding(
+            if required_role == "tray_area" and not self._workspace.tray_constellation():
+                # bootstrap：基线未建不跑归类，直接评估槽观测（六槽色口径见模块 docstring）
+                assessment = assess_tray_area(frame, None)
+                entities: tuple[TraySlotObservation | BlockObservation, ...] = tuple(
+                    slot
+                    for slot in frame.tray_slots
+                    if slot.source in _BOOTSTRAP_SLOT_SOURCES and slot.color in TRAY_SLOT_COLORS
+                )
+                binding = SemanticRegionBinding(
                     role=required_role,
-                    status=RegionStatus.CONFIRMED,
-                    site_ids=(site.site_id,),
+                    status=assessment.status,
+                    site_ids=assessment.site_ids,
                     evidence_ids=(frame.image_path,),
                     confidence=assessment.confidence,
                     reason=assessment.reason,
                 )
+                self._regions[required_role] = binding
+                snapshot = self._publish(entities=entities)
+            else:
+                snapshot = await self._observe_frame(frame, site, (required_role,))
+                binding = snapshot.binding_for(required_role)
+
+            if binding.status is RegionStatus.CONFIRMED:
                 self._log("agent", "explore_region_confirmed", f"role={required_role} site_id={site.site_id}")
-                return self._publish(entities=entities)
+                return snapshot
 
             # 未确认：记会话失败（按语义角色累计），达上限停止遍历
-            self._failures.append(
-                ExplorationFailure(role=required_role, site_id=site.site_id, reason=assessment.reason)
-            )
+            self._failures.append(ExplorationFailure(role=required_role, site_id=site.site_id, reason=binding.reason))
             tried.append(site.site_id)
-            self._log("agent", "explore_site_failed", f"site_id={site.site_id} reason={assessment.reason}")
-            if assessment.status is RegionStatus.CANDIDATE:
-                last_candidate_reason = assessment.reason
+            self._log("agent", "explore_site_failed", f"site_id={site.site_id} reason={binding.reason}")
+            if binding.status is RegionStatus.CANDIDATE:
+                last_candidate_reason = binding.reason
             if self._role_failure_count(required_role) >= self._failure_limit:
                 break
 
@@ -199,14 +219,85 @@ class ObservationExplorer:
             "explore_exhausted",
             f"role={required_role} failures={self._role_failure_count(required_role)} status={binding.status.value}",
         )
-        return self._publish(entities=last_entities)
+        return self._publish(entities=())
+
+    async def survey(self, *, session_id: str, required_role: str, stage: str, motion) -> ExplorationSnapshot:
+        """遍历该角色全部有效观察点，依靠全局关联合并同一物理实体（#1331 W4）。
+
+        与 ``discover`` 区分：discover 找到一个可确认语义区即返回；survey 遍历
+        全部有效观察点，每点走完整观察管线（轨迹跨观察位延续），最后发布合并
+        快照。失败次数只统计真正失败（采集链路异常），不把正常移动/遮挡/耗时
+        计为失败；评估未确认只记入绑定状态，不上涨失败计数。
+        """
+        if session_id != self._session_id:
+            self._reset(session_id)
+        self._log("agent", "survey_start", f"role={required_role} stage={stage}")
+
+        sites = self._eligible_sites(required_role)
+        if not sites:
+            return self._publish_unavailable(required_role)
+
+        tried: list[str] = []
+        last_snapshot: ExplorationSnapshot | None = None
+        for site in sites:
+            self._cancel.checkpoint()
+            await self._move_to_site(required_role, site, motion)
+            try:
+                # 只包采集链路（采帧 + 空帧复拍）；归类/关联/workspace 帧级提交等
+                # 观察管线逻辑错误直接上抛（与 discover 口径一致），不当采集失败吞掉
+                frame = await self._capture_with_recapture(
+                    site, stage=stage, session_id=session_id, event="survey_empty_recapture"
+                )
+            except Exception as exc:  # noqa: BLE001 - 采集链路异常即真正失败（不把移动/遮挡/耗时计为失败）
+                self._failures.append(
+                    ExplorationFailure(role=required_role, site_id=site.site_id, reason=f"survey 采集失败: {exc}")
+                )
+                self._log("agent", "survey_site_failed", f"site_id={site.site_id} reason={exc}")
+                continue
+            last_snapshot = await self._observe_frame(frame, site, (required_role,))
+            tried.append(site.site_id)
+
+        if last_snapshot is None:
+            # 全部观察点采集失败：终态 UNRESOLVED（不作负语义结论，供调用方换点/补拍）
+            binding = SemanticRegionBinding(
+                role=required_role,
+                status=RegionStatus.UNRESOLVED,
+                site_ids=tuple(tried),
+                evidence_ids=(),
+                confidence=None,
+                reason=self._failures[-1].reason,
+            )
+            self._regions[required_role] = binding
+            self._log("agent", "survey_exhausted", f"role={required_role} failures={len(self._failures)}")
+            return self._publish(entities=())
+        # 重新发布当前状态：合并遍历末尾才追加的采集失败（last_snapshot 发布时
+        # 尚未计入），轨迹/区域/实体与事件保持最后成功帧口径
+        return self._publish(entities=last_snapshot.entities, transitions=last_snapshot.transitions)
+
+    async def observe_at_current(
+        self,
+        *,
+        site: ObservationSite,
+        stage: str,
+        session_id: str,
+        roles: tuple[str, ...],
+    ) -> ExplorationSnapshot:
+        """读当前位姿采一帧并走完整观察管线（#1331 W4 公开入口）。
+
+        每帧调用顺序固定：采帧 → workspace 导出 context → 候选归类（板先）→
+        全局关联 → workspace 提交 → 更新轨迹 → 发布不可变快照；供单步链路
+        （A4 迁移 step.py）与 survey 复用。session_id 与当前会话不符即隐式绑定
+        新会话（新 session 清空轨迹与区域状态，与 discover/survey 一致）。
+        """
+        if session_id != self._session_id:
+            self._reset(session_id)
+        frame = await self._capture(site, stage=stage, session_id=session_id)
+        return await self._observe_frame(frame, site, roles)
 
     async def capture_at_current(self, *, site: ObservationSite, stage: str, session_id: str) -> ObservationSnapshot:
-        """读当前位姿采一帧并检测：不移动、不评估、不发布。
+        """读当前位姿采一帧并检测：不移动、不评估、不发布（只采原始帧低层入口）。
 
-        供单步链路（托盘槽侧/复检）复用唯一采图入口并统一分配 revision；采得的
-        帧计入会话累计观测。session_id 与当前会话不符抛 ValueError（显式错误，
-        不兜底隐式重置）。
+        session_id 与当前会话不符抛 ValueError（显式错误，不兜底隐式重置）。
         """
         if session_id != self._session_id:
             raise ValueError(f"session_id={session_id} 与当前探索会话不符（当前: {self._session_id}）")
@@ -232,6 +323,26 @@ class ObservationExplorer:
             )
         return self._publish(entities=())
 
+    def invalidate_instances(
+        self,
+        *,
+        session_id: str,
+        instance_ids: tuple[str, ...],
+        reason: str,
+    ) -> ExplorationSnapshot:
+        """局部实例失效（#1331 W4）：只结束指定轨迹（state=ENDED），不清空无关
+        区域/实例；其余轨迹与区域绑定原样保留。无当前会话抛 ValueError。
+        """
+        if session_id != self._session_id:
+            raise ValueError(f"session_id={session_id} 与当前探索会话不符（当前: {self._session_id}）")
+        for instance_id in instance_ids:
+            track = self._tracks.get(instance_id)
+            if track is None:
+                continue
+            self._tracks[instance_id] = replace(track, state=TrackState.ENDED)
+            self._log("agent", "explore_invalidate_instance", f"instance_id={instance_id} reason={reason}")
+        return self._publish(entities=())
+
     def snapshot(self, session_id: str) -> ExplorationSnapshot | None:
         """当前会话最后发布的探索快照；session 不符（含未绑定）返回 None。"""
         if session_id != self._session_id:
@@ -241,13 +352,107 @@ class ObservationExplorer:
     # ─── 内部编排 ───
 
     def _reset(self, session_id: str) -> None:
-        """绑定新会话并清空全部探索状态（一局一个 session）。"""
+        """绑定新会话并清空全部探索状态（一局一个 session，含实例轨迹与事件历史）。"""
         self._session_id = session_id
         self._regions = {}
         self._failures = []
         self._observations = []
         self._revision = 1
         self._published = None
+        self._tracks = {}
+        self._transition_history = []
+
+    async def _observe_frame(
+        self,
+        frame: ObservationSnapshot,
+        site: ObservationSite,
+        roles: tuple[str, ...],
+    ) -> ExplorationSnapshot:
+        """单帧完整观察管线（#1331 W4 固定调用顺序）：
+
+        采帧（调用方完成）→ workspace.observation_context() 导出 → 候选归类
+        （板先）→ 全局一对一关联 → workspace 提交 → 更新轨迹 → 发布不可变快照。
+        提交失败（applied=False）显式抛错：不更新轨迹、不发布该帧——发布快照
+        不得声称未提交的状态变化（端到端原子性，#1357）。
+        """
+        context = self._workspace.observation_context()
+        candidate_cls = classify_scene_candidates(snapshot=frame, context=context)
+        self._ensure_fixed_tracks(context)
+        # 已确认固连关系作为关联提示（ANOMALOUS 方块不作板归一化基准，#1331 §七.3）
+        confirmed_hints = tuple(rel for rel in context.relations if rel.state is RelationState.CONFIRMED)
+        # ENDED 轨迹不参与关联匹配——失效即终结（#1331 W4 invalidate_instances
+        # 语义）：自身动作放置后失效的轨迹若仍参与匹配，复检帧会把「源区→槽内」
+        # 判为独立 moved，CONFIRMED 关系被误标 ANOMALOUS（联合验收 5+1 暴露）
+        ended_tracks = {tid: track for tid, track in self._tracks.items() if track.state is TrackState.ENDED}
+        association = associate_block_candidates(
+            candidates=candidate_cls.block_candidates,
+            tracks=tuple(track for track in self._tracks.values() if track.state is not TrackState.ENDED),
+            relation_hints=confirmed_hints,
+            board_transform=candidate_cls.board_transform,
+            revision=frame.snapshot_revision,
+        )
+        classification = finalize_scene_classification(candidate_cls, association)
+        commit = await self._commit_observations(classification)
+        if not commit.applied:
+            self._log("agent", "observe_commit_failed", f"session={self._session_id} reason={commit.reason}")
+            raise RuntimeError(f"观察事件帧级提交失败（{commit.reason}），本帧不更新轨迹、不发布快照")
+        # 更新轨迹：关联结果即下一版完整轨迹（含 occluded/歧义保留/NEW 全量）；
+        # ENDED 轨迹仅在表留存（历史追溯），不参与后续帧的关联匹配
+        self._tracks = {track.instance_id: track for track in association.tracks}
+        self._tracks.update(ended_tracks)
+        self._transition_history.extend(classification.transitions)
+
+        for role in roles:
+            binding = self._assess_role(role, frame, site, classification)
+            self._regions[role] = binding
+        return self._publish(
+            entities=classification.slots + classification.blocks,
+            transitions=classification.transitions,
+        )
+
+    async def _commit_observations(self, classification) -> ObservationCommitResult:
+        """workspace 帧级原子提交（issue #1331 §八/#1357）。
+
+        统一经 ``workspace.apply_observation_transitions`` 以整帧 transition
+        元组为提交单位：先验证全部事件 → board_moved 复用 commit_board_follow
+        （持久化+基线传播）→ 明确独立移动的已固连方块经 mark_relation_anomalous
+        转 ANOMALOUS；occluded/reappeared/capture_failed 不撤销固连。任一验证或
+        板提交失败返回 applied=False（旧基线与关系保持不变，无半更新），由调用方
+        决定后续处置。
+        """
+        return await self._workspace.apply_observation_transitions(classification.transitions)
+
+    def _ensure_fixed_tracks(self, context) -> None:
+        """把 workspace 已确认固连关系实例的种子轨迹补进 ``_tracks``（#1331 W4）。
+
+        固连关系经 ``record_block_on_slot`` 建立于装配步，探索器新会话/新关系
+        首帧观测前无轨迹；以基线槽位板基准坐标建立种子轨迹（固连轨迹的
+        last_center_xy_m 存板归一化坐标，见 ``BlockTrack`` 字段注释），使槽上方块
+        候选经全局关联延续固连实例 ID。ANOMALOUS/INVALIDATED 关系不建种子。
+        """
+        baseline = dict(context.tray_baseline)
+        instance_colors = dict(context.instance_colors)
+        for relation in context.relations:
+            if relation.state is not RelationState.CONFIRMED:
+                continue
+            if relation.instance_id in self._tracks:
+                continue
+            slot = baseline.get(relation.slot_id)
+            color = instance_colors.get(relation.instance_id)
+            if slot is None or color is None:
+                continue
+            self._tracks[relation.instance_id] = BlockTrack(
+                instance_id=relation.instance_id,
+                color=color,
+                size_mm=top_size_mm_for(color),
+                state=TrackState.ACTIVE,
+                last_center_xy_m=(slot.x_m, slot.y_m),
+                position_sigma_m=None,
+                last_angle_deg=None,
+                last_seen_revision=self._revision,
+                relation_slot_id=relation.slot_id,
+                evidence_ids=(),
+            )
 
     async def _capture(self, site: ObservationSite, *, stage: str, session_id: str) -> ObservationSnapshot:
         """读当前位姿经唯一采图入口采一帧（消耗一个 revision），计入会话累计。"""
@@ -264,6 +469,37 @@ class ObservationExplorer:
         self._observations.append(frame)
         return frame
 
+    async def _capture_with_recapture(
+        self,
+        site: ObservationSite,
+        *,
+        stage: str,
+        session_id: str,
+        event: str,
+    ) -> ObservationSnapshot:
+        """采帧 + 空帧原地复拍一次（discover/survey 共用，仅日志事件名不同）。
+
+        同一次尝试只复拍一回，以第二帧为准。
+        """
+        frame = await self._capture(site, stage=stage, session_id=session_id)
+        if not frame.color_candidates and not frame.tray_slots:
+            self._log("agent", event, f"site_id={site.site_id}")
+            await asyncio.sleep(self._recapture_delay_s)
+            frame = await self._capture(site, stage=stage, session_id=session_id)
+        return frame
+
+    def _publish_unavailable(self, role: str) -> ExplorationSnapshot:
+        """无可用观察点：UNRESOLVED 绑定 + 空实体发布（discover/survey 共用）。"""
+        self._regions[role] = SemanticRegionBinding(
+            role=role,
+            status=RegionStatus.UNRESOLVED,
+            site_ids=(),
+            evidence_ids=(),
+            confidence=None,
+            reason="无可用观察点（全部未示教、禁用或重复）",
+        )
+        return self._publish(entities=())
+
     async def _move_to_site(self, role: str, site: ObservationSite, motion) -> None:
         """role → 运动映射：tray_area→target 先验采样、block_area→source 先验
         采样、任务卡→任务卡观察位；其他 role 抛 ValueError。"""
@@ -276,70 +512,65 @@ class ObservationExplorer:
         else:
             raise ValueError(f"未知观察角色: {role}")
 
-    def _assess_frame(
-        self, role: str, frame: ObservationSnapshot
-    ) -> tuple[RegionAssessment, tuple[TraySlotObservation | BlockObservation, ...]]:
-        """按 role 分发单帧评估，返回 (评估结论, 本帧实体集)。"""
+    def _eligible_sites(self, role: str) -> list[ObservationSite]:
+        """sites_for(role) 经 eligible_waypoints 过滤未示教/重复点位（站位过滤纪律
+        单点，sites.eligible_waypoints 全仓库唯一实现）。"""
+        candidates = self._sites.sites_for(role)
+        eligible_names, _skipped = eligible_waypoints(
+            (site.waypoint for site in candidates),
+            self._robot.waypoint_pose,
+            on_skip=lambda name, reason: self._log("agent", "explore_skip_site", f"waypoint={name} reason={reason}"),
+        )
+        eligible = set(eligible_names)
+        return [site for site in candidates if site.waypoint in eligible]
+
+    def _assess_role(
+        self,
+        role: str,
+        frame: ObservationSnapshot,
+        site: ObservationSite,
+        classification,
+    ) -> SemanticRegionBinding:
+        """按 role 对 finalize 后的场景分类做区域评估并落绑定。"""
         if role == "tray_area":
-            return self._assess_tray_frame(frame)
-        if role == "block_area":
-            return self._assess_block_frame(frame)
-        if role in ("task_card_1", "task_card_2"):
+            assessment = assess_tray_area(frame, classification)
+        elif role == "block_area":
+            assessment = assess_block_area(frame, classification)
+        elif role in ("task_card_1", "task_card_2"):
             # 帧未预检 → unresolved 是预期行为（预检由任务卡链路填充）
-            return assess_task_card(frame, expected_task=role), ()
-        raise ValueError(f"未知观察角色: {role}")
-
-    def _assess_tray_frame(
-        self, frame: ObservationSnapshot
-    ) -> tuple[RegionAssessment, tuple[TraySlotObservation | BlockObservation, ...]]:
-        """托盘区评估：基线未建走 bootstrap 直接评估；基线已建先统一归类。"""
-        if not self._workspace.tray_constellation():
-            assessment = assess_tray_area(frame, None)
-            # bootstrap 实体集 = 帧内六槽色的直接观测（纯块色 T_CYAN 式世界候选
-            # 不进 bootstrap 实体集，防污染基线；六槽色口径复用 TRAY_SLOT_COLORS）
-            entities: tuple[TraySlotObservation | BlockObservation, ...] = tuple(
-                slot
-                for slot in frame.tray_slots
-                if slot.source in _BOOTSTRAP_SLOT_SOURCES and slot.color in TRAY_SLOT_COLORS
-            )
-            return assessment, entities
-        classification = self._classify(frame)
-        return assess_tray_area(frame, classification), classification.slots + classification.blocks
-
-    def _assess_block_frame(
-        self, frame: ObservationSnapshot
-    ) -> tuple[RegionAssessment, tuple[TraySlotObservation | BlockObservation, ...]]:
-        """物块区评估：基线已建先归类（槽位排除校验），否则直接评估。"""
-        if self._workspace.tray_constellation():
-            assessment = assess_block_area(frame, self._classify(frame))
+            assessment = assess_task_card(frame, expected_task=role)
         else:
-            assessment = assess_block_area(frame, None)
-        # 块区世界实体归多目测量，本路径不建实体
-        return assessment, ()
-
-    def _classify(self, frame: ObservationSnapshot):
-        """统一场景归类入参组装（像素候选经 candidates_by_color 按色分组）。"""
-        return classify_scene_candidates(
-            color_candidates=candidates_by_color(frame.color_candidates),
-            tray_slots=frame.tray_slots,
-            workspace=self._workspace,
-            snapshot=frame,
+            raise ValueError(f"未知观察角色: {role}")
+        return SemanticRegionBinding(
+            role=role,
+            status=assessment.status,
+            site_ids=(site.site_id,),
+            evidence_ids=(frame.image_path,),
+            confidence=assessment.confidence,
+            reason=assessment.reason,
         )
 
     def _role_failure_count(self, role: str) -> int:
         """该 role 的会话累计失败次数（跨多次 discover 保留）。"""
         return sum(1 for failure in self._failures if failure.role == role)
 
-    def _publish(self, *, entities: tuple[TraySlotObservation | BlockObservation, ...]) -> ExplorationSnapshot:
+    def _publish(
+        self,
+        *,
+        entities: Sequence[TraySlotObservation | BlockObservation],
+        transitions: tuple[ObservationTransition, ...] = (),
+    ) -> ExplorationSnapshot:
         """组装当前探索快照并发布（消耗一个 revision；固连关系不镜像恒空）。"""
         snapshot = ExplorationSnapshot(
             session_id=self._session_id,
             revision=self._revision,
             regions=tuple(self._regions.values()),
             observations=tuple(self._observations),
-            entities=entities,
+            entities=tuple(entities),
             relations=(),
             failures=tuple(self._failures),
+            tracks=tuple(self._tracks.values()),
+            transitions=transitions,
         )
         self._revision += 1
         self._published = snapshot

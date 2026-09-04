@@ -1,36 +1,55 @@
 # SPDX-License-Identifier: Apache-2.0
-"""单帧区域评估与统一场景归类（issue #1333 方案 §6/§7 + grilling 3/7 决议 4）。
+"""单帧区域评估与统一场景归类（issue #1333 方案 §6/§7 + grilling 3/7 决议 4 + issue #1331 W3）。
 
 纯函数域（#1333 目录结构补充决议）：不 I/O、不移动机器人、不拍照、不写盘——
-只消费值对象与 ``AssemblyWorkspace`` 公开接口，产出候选 → 槽/块实体解释与区域
-评估。整板刚体拟合复用 ``calibration/board/pose.py::estimate_board_transform``
-（grilling 3/7 决议 4：复用不复制——最小二乘/离群剔除/框角交叉验证数学已在
-该 seam 单点实现），锚点来源/证据/RMS/唯一性在 ``SceneClassification`` 上附加。
+只消费值对象与不可变 ``SceneAssessmentContext``，产出候选 → 槽/块物理解释与
+区域评估。**拆开「物理类型解释」与「跨帧身份关联」**（issue #1331 W3）：
 
-场景归类（方案 §7 九步，逐条落实于 ``classify_scene_candidates``）：
-1. 读托盘基线（``workspace.tray_constellation``）与最新整板变换（本批探索快照
-   尚无变换字段，恒等——板跟随唯一提交路径已把基线随 M 传播，基线即最新位姿）；
+- ``classify_scene_candidates(snapshot, context)``：单帧候选 → 槽观测与物块候选
+  的物理解释，输出 ``CandidateClassification``（不含实例身份；跨帧身份归
+  ``association.py`` 全局一对一关联）；
+- ``finalize_scene_classification(candidate_classification, association)``：合并
+  关联结果（确认观测/关联歧义/块事件）与板先拟合出的板事件，产出最终
+  ``SceneClassification``（含 ambiguities/transitions，供消费方按事件裁决）。
+
+整板刚体拟合复用 ``calibration/board/pose.py::estimate_board_transform``
+（grilling 3/7 决议 4：复用不复制——最小二乘/离群剔除/框角交叉验证数学已在
+该 seam 单点实现），锚点来源/证据/RMS/唯一性在 ``CandidateClassification``
+的 ``board_transform`` 上附加。
+
+场景归类（方案 §7 九步 + 板先、块后，逐条落实于 ``classify_scene_candidates``）：
+1. 读托盘基线（``context.tray_baseline``，workspace 一次性导出不可变上下文）；
    基线未建 → unresolved；
-2. 基线槽经当前变换生成六槽预测位置（``BoardTransform.apply_point``）；
+2. 基线槽经当前变换生成六槽预测位置（``BoardTransform.apply_point``；本批探索
+   快照尚无变换字段，恒等——板跟随唯一提交路径已把基线随 M 传播，基线即最新位姿）；
 3. 同色候选中心落在该色槽预测容差内 → 解释为该槽直接观测；
 4. 已确认（CONFIRMED）block_on_slot 关系优先解释已占用槽：容差内方块色候选
-   解释为方块标记（进 blocks，``region_roles`` 含 ``tray_area``，evidence 注明
-   block_marker），不再当裸槽；anomalous 槽不按标记解释，该槽同色裸槽候选照常
-   直接解释（4/7 决议 5——滑出/偏离方块位置不可信）；槽无任何候选 → 由构型
-   拟合传播补全（source=propagated，visible=False）；
+   解释为方块标记（进 block_candidates，``region_roles`` 含 ``tray_area``），
+   不再当裸槽；**ANOMALOUS 槽不按标记解释**（滑出/偏离位置不可信，issue #1331
+   §七.3：被移动/ANOMALOUS 方块不得进入板锚点集合），该槽同色裸槽候选照常直接
+   解释；槽无任何候选 → 由构型拟合传播补全（source=propagated，visible=False）；
 5. 同色多候选不去重：槽 / 独立方块 / 方块标记各自按位置解释；
-6. 不落在任何槽预测容差内的候选 → 独立方块（实例关联三级：固连关系反查 →
-   快照既有一致者 → 稳定帧内 ID，未关联在 evidence 注明）；
+6. 不落在任何槽预测容差内的候选 → 独立方块候选（``region_roles`` 含
+   ``block_area``）；身份由关联模块判定，本层不产 instance_id；
 7. 无法唯一对应（同色两候选都落槽容差内、或一候选同时命中两槽容差）→
-   unresolved；
-8. 青/粉/棕（CYAN/PINK/BROWN）只进物块候选（托盘基线只有六槽色，结构上
-   永不匹配槽）；
-9. 颜色候选数量 0/1/2 只记录观测事实（落进 slots/blocks 结构），不直接代表
-   实体类型。
+   结构化 ``ObservationAmbiguity``（不丢弃候选、不伪造确定实体），整体 unresolved；
+8. 九色统一消费 ``detect_observation()`` 已解算到共同世界系的候选（tray_slots）：
+   青/粉/棕同样进 tray_slots（slot_id="T_CYAN" 式缝键，永不匹配六槽基线），
+   归类层按独立方块候选解释；**不再从像素 ``color_candidates`` 再造 pixel_blocks
+   分支**（issue #1331 W3 删除项）——像素候选只作为原始形状/质量证据，经
+   ``candidate_id`` 回链，不再生成第二个实体；
+9. 颜色候选数量只记录观测事实，不直接代表实体类型。
 
-unresolved / inconsistent 判据（#1333 状态语义共识）：
+板先、块后（issue #1331 §七）：先拟合板（直接槽 + CONFIRMED 方块标记锚点，
+异常锚点剔除后重算），再输出物块候选交给关联模块在板归一化基准下判独立方块
+运动；``finalize_scene_classification`` 据拟合结果生成 ``board_moved`` /
+``board_inconsistent`` 板事件（先于块事件）。
+
+unresolved / inconsistent 判据（#1333 状态语义共识 + #1331 §六）：
 - unresolved = 信息不足：基线未建、真歧义（候选无法唯一对应）、锚点不足
-  （< ``MIN_FIT_ANCHORS``）；
+  （< ``MIN_FIT_ANCHORS``）；板解释失败时未解释的槽色候选无法区分「板位移
+  后的槽/槽上块」与「独立方块」（#1331 §七.6 不猜测）→ 不进独立块候选
+  （防幽灵实体），以结构化歧义证据上报并整帧降级 unresolved；
 - inconsistent = 证据矛盾：锚点数 ≥ ``MIN_FIT_ANCHORS`` 仍拟合失败——
   estimate_board_transform 贪心剔除后 inlier 不足（多数分裂/锚点几何互斥），
   或框角交叉验证不过（位置解与框角解是两个互不相容的板位姿）。锚点不足与
@@ -40,13 +59,18 @@ unresolved / inconsistent 判据（#1333 状态语义共识）：
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from embodied_agent.agent.observation.models import (
     BLOCK_ONLY_COLORS,
     TRAY_SLOT_COLORS,
+    BlockAssociationResult,
+    BlockCandidateObservation,
+    BlockOnSlotRelation,
+    ObservationAmbiguity,
+    ObservationTransition,
     RegionStatus,
     RelationState,
     SceneClassification,
@@ -57,16 +81,12 @@ from embodied_agent.calibration.board.pose import (
     estimate_board_transform,
 )
 from embodied_agent.vision.models import (
-    BlockObservation,
     ColorCandidate,
     ObservationSnapshot,
     TraySlotObservation,
 )
 from robot_protocol.block_specs import top_size_mm_for
-from robot_protocol.workspace_keys import TRAY_KEY_PREFIX, constellation_key
-
-if TYPE_CHECKING:
-    from embodied_agent.agent.workspace import AssemblyWorkspace
+from robot_protocol.workspace_keys import TRAY_KEY_PREFIX
 
 # ─── 判据常量（全部未经实体数据校准，#1333 黑框线评估纪律；生产闸值待 #1351 实测） ───
 
@@ -81,12 +101,51 @@ TRAY_CONFIRM_MIN_MATCHED_SLOTS = 4
 # 托盘区确认的拟合 RMS 可接受阈值（米，未校准）：超闸不确认（降级 candidate），
 # 但拟合已剔除离群、RMS 只反映幸存锚点噪声，不构成矛盾故不判 inconsistent
 TRAY_RMS_GATE_M = 0.01
-# 像素域候选按正方形顶面解释的质量闸（ColorCandidate.quality 由检测器正方形门
-# 裕度派生；未校准，None = 无质量信息不拦）
-SQUARE_QUALITY_GATE = 0.5
+# 板移动事件显著门槛（米/度）：检测噪声数 mm 之上、classify 槽匹配容差
+# （SLOT_MATCH_TOLERANCE_M=0.02）之下——本函数拟合的锚点被容差限定在小到中幅
+# 板动；超过容差的板动由板跟随链路（follow_board 无容差锚点）处理，不在此判定
+# （判据常量待 #1351 实测）
+BOARD_MOVED_SIGNIFICANT_M = 0.005
+BOARD_MOVED_SIGNIFICANT_DEG = 1.0
 
 # 可见构型锚点来源（直接可见槽 + 方块标记，方案 §7「有效构型锚点」；propagated 不算）
-_MATCHED_SLOT_SOURCES = frozenset({"direct_line", "direct_color", "block_marker"})
+MATCHED_SLOT_SOURCES = frozenset({"direct_line", "direct_color", "block_marker"})
+
+
+@dataclass(frozen=True)
+class SceneAssessmentContext:
+    """单帧评估不可变上下文（issue #1331 W3，由 ``AssemblyWorkspace.observation_context()``
+    一次性导出；评估函数不接收可变 workspace 对象）。
+
+    - tray_baseline：槽键（"T_RED" 式）→ 基线槽观测（SlotObservation，含框角建档）；
+    - relations：当前生效的方块-槽位固连关系（含 ANOMALOUS，评估层自行按状态裁决）；
+    - instance_colors：实例色登记（instance_id → 英文色）。
+    """
+
+    tray_baseline: tuple[tuple[str, SlotObservation], ...]
+    relations: tuple[BlockOnSlotRelation, ...]
+    instance_colors: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class CandidateClassification:
+    """单帧候选物理解释（issue #1331 W3；**不含跨帧实例身份**——身份由
+    ``association.associate_block_candidates`` 全局关联产生）。
+
+    - slots：分类+传播补全后的六槽槽观测集（direct/block_marker/propagated 全来源）；
+    - block_candidates：本帧物块候选（独立方块 + 槽上方块标记，region_roles 区分
+      语义角色；中心/质量可缺省，candidate_id 回链原始像素候选证据）；
+    - ambiguities：结构化歧义证据（已检测到候选但无法唯一解释，不丢弃不伪造）；
+    - board_transform：本帧板先拟合出的整板刚体变换（锚点不足或拟合失败为 None）；
+    - status/reason：本帧解释的一致性结论与人类可读原因。
+    """
+
+    slots: tuple[TraySlotObservation, ...]
+    block_candidates: tuple[BlockCandidateObservation, ...]
+    ambiguities: tuple[ObservationAmbiguity, ...]
+    board_transform: BoardTransform | None
+    status: Literal["ok", "unresolved", "inconsistent"]
+    reason: str
 
 
 def board_transform_from_anchors(
@@ -111,8 +170,12 @@ def board_transform_from_anchors(
     return estimate_board_transform(observed=observed_map, anchor=anchor_map)
 
 
-def candidates_by_color(candidates: Iterable[ColorCandidate]) -> dict[str, tuple[ColorCandidate, ...]]:
-    """平铺颜色候选按英文色名分组（保持插入序）；classify_scene_candidates 入参组装单点。"""
+def candidates_by_color(candidates: Sequence[ColorCandidate]) -> dict[str, tuple[ColorCandidate, ...]]:
+    """平铺颜色候选按英文色名分组（保持插入序）。
+
+    九色物理候选统一走世界系（tray_slots）；classify_scene_candidates 已不再消费
+    本分组（issue #1331 W3 删除像素块分支后仅剩外部像素候选消费方使用）。
+    """
     grouped: dict[str, list[ColorCandidate]] = {}
     for candidate in candidates:
         grouped.setdefault(candidate.color, []).append(candidate)
@@ -121,30 +184,39 @@ def candidates_by_color(candidates: Iterable[ColorCandidate]) -> dict[str, tuple
 
 def classify_scene_candidates(
     *,
-    color_candidates: Mapping[str, Sequence[ColorCandidate]],
-    tray_slots: Sequence[TraySlotObservation],
-    workspace: AssemblyWorkspace,
     snapshot: ObservationSnapshot,
-) -> SceneClassification:
-    """单帧候选 → 槽/块实体统一归类（方案 §7 九步；九步落点见模块 docstring）。
+    context: SceneAssessmentContext,
+) -> CandidateClassification:
+    """单帧候选 → 槽/块物理解释统一归类（方案 §7 九步；板先、块后，九步落点见
+    模块 docstring）。
 
-    - color_candidates：像素域候选（按英文色名分组）——只用于纯块色（青/粉/棕）
-      的物块候选与正方形质量门；槽色像素候选由 detect 解算世界坐标后经
-      tray_slots 进入归类（像素计数不直接代表实体类型，§7 步骤 9）。
-    - tray_slots：detect_observation 产出的世界系直接观测（direct_line/direct_color）。
-    - workspace：只消费公开接口（tray_constellation/relations_for_slot/
-      relation_for_block/placement_of/current_exploration）。
-    - snapshot：拍帧上下文（site_id 帧内 ID、blocks 既有实例一致性关联）。
+    - snapshot：detect_observation 产出的原始采图快照（tray_slots 为已解算到共同
+      世界系的九色候选；color_candidates 像素候选仅作质量证据，经 candidate_id
+      回链，不再生成第二个实体）。
+    - context：workspace 一次性导出的不可变评估上下文。
 
-    输出六槽完整槽观测集（direct/block_marker/propagated）+ blocks（独立方块与
-    方块标记）+ 三态结论；托盘整体移动（观测全部偏离预测）不归本函数恢复——
-    那是板跟随链路（BoardPoseFollower → follow_board → commit_board_follow）
-    的职责，本函数把偏离如实记录为未匹配候选与 propagated 槽。
+    输出六槽完整槽观测集 + 物块候选（BlockCandidateObservation，无实例身份）+
+    结构化歧义 + 板先拟合变换 + 三态结论。托盘整体移动不归本函数恢复——那是板
+    跟随链路（BoardPoseFollower → follow_board → commit_board_follow）的职责，
+    本函数把偏离如实记录为未匹配候选与 propagated 槽，并由 finalize 产出
+    board_moved 板事件。
     """
-    baseline = workspace.tray_constellation()
+    baseline = {slot_id: slot for slot_id, slot in context.tray_baseline}
     if not baseline:
         # §7 步骤 1：基线未建，无从生成槽预测，诚实声明而非猜测
-        return SceneClassification(slots=(), blocks=(), status="unresolved", reason="托盘基线未建，无法进行槽/块归类")
+        return CandidateClassification(
+            slots=(),
+            block_candidates=(),
+            ambiguities=(),
+            board_transform=None,
+            status="unresolved",
+            reason="托盘基线未建，无法进行槽/块归类",
+        )
+
+    # 已确认固连关系（ANOMALOUS 不入标记锚点：滑出/偏离位置不可信，#1331 §七.3）
+    confirmed_relations = tuple(rel for rel in context.relations if rel.state is RelationState.CONFIRMED)
+    instance_colors = dict(context.instance_colors)
+    tray_slots = snapshot.tray_slots
 
     # §7 步骤 2：六槽预测位置 = 基线锚点经当前整板变换（本批恒等，见 _current_board_transform）
     current = _current_board_transform()
@@ -167,7 +239,7 @@ def classify_scene_candidates(
             hit_slot[index] = hits[0]
 
     slot_outputs: dict[str, TraySlotObservation] = {}
-    marker_blocks: list[BlockObservation] = []
+    marker_candidates: list[BlockCandidateObservation] = []
     consumed: set[int] = set()
     anchors: list[tuple[SlotObservation, SlotObservation]] = []
 
@@ -178,16 +250,14 @@ def classify_scene_candidates(
             for index, obs in enumerate(tray_slots)
             if index not in ambiguous and hit_slot.get(index) == slot_id
         ]
-        relations = [
-            relation for relation in workspace.relations_for_slot(slot_id) if relation.state is RelationState.CONFIRMED
-        ]
+        relations = [rel for rel in confirmed_relations if rel.slot_id == slot_id]
 
         # §7 步骤 4：已确认 block_on_slot 关系优先解释已占用槽——方块标记先于裸槽解释
-        # （anomalous 槽不按标记解释：滑出/偏离位置不可信，该槽同色裸槽候选照常直接解释）
+        # （anomalous 槽不按标记解释，见 confirmed_relations 过滤：滑出/偏离位置不可信）
         marker_entries: list[tuple[int, TraySlotObservation]] = []
         if relations:
             relation = relations[0]  # 同槽多条生效关系取首条（数据异常场景，不在此裁决）
-            block_color = workspace.instance_color(relation.instance_id)
+            block_color = instance_colors.get(relation.instance_id)
             if block_color is None:
                 # 实例色未登记：槽位关系在场，容差内全部候选按方块标记解释（evidence 注明）
                 marker_entries = in_tol
@@ -204,21 +274,22 @@ def classify_scene_candidates(
             problems.append(
                 f"{slot_id} 容差内出现 {len(marker_entries)} 个方块标记候选 / {len(direct_entries)} 个同色槽候选，无法唯一对应"
             )
-            continue  # 该槽不猜：留待传播补全；歧义候选既不进 slots 也不进 blocks
+            continue  # 该槽不猜：留待传播补全；歧义候选进结构化歧义，不产出确定实体
 
         direct = direct_entries[0] if direct_entries else None
         marker = marker_entries[0] if marker_entries else None
         if marker is not None:
             marker_index, marker_obs = marker
             consumed.add(marker_index)
-            marker_blocks.append(
-                BlockObservation(
-                    instance_id=relations[0].instance_id,
+            marker_candidates.append(
+                BlockCandidateObservation(
+                    candidate_id=_pixel_candidate_id(snapshot, marker_index),
                     color=marker_obs.color,
                     size_mm=top_size_mm_for(marker_obs.color),
                     center_xy_m=marker_obs.center_xy_m,
-                    top_contact_z_m=None,
+                    position_sigma_m=None,
                     angle_deg=marker_obs.frame_angle_deg,
+                    detection_quality=None,
                     region_roles=("tray_area",),
                     evidence_ids=(f"block_marker:{slot_id}",),
                 )
@@ -259,7 +330,7 @@ def classify_scene_candidates(
             )
         # 无任何可见解释的槽：留待拟合后传播补全（下方统一处理）
 
-    # 本帧锚点拟合（§6）：直接槽 + 方块标记的混合锚点；失败判据见模块 docstring
+    # 板先拟合（§6 + #1331 §七.1）：直接槽 + 方块标记的混合锚点；失败判据见模块 docstring
     fitted = board_transform_from_anchors(anchors)
 
     # 传播补全：无直接/标记解释的槽经拟合变换（无拟合时经当前变换=恒等）预测
@@ -278,63 +349,140 @@ def classify_scene_candidates(
             evidence_ids=(f"propagated:{slot_id}",),
         )
 
-    # §7 步骤 5/6：未被槽/标记解释的世界系候选 → 独立方块（不去重，各自解释）
-    independent_blocks: list[BlockObservation] = []
+    # §7 步骤 5/6/8：未被槽/标记解释的世界系候选 → 独立方块候选（九色统一，不去重；
+    # 身份归关联模块；像素候选只经 candidate_id 回链，不造第二实体）
+    independent_candidates: list[BlockCandidateObservation] = []
+    # 板解释失败时的未解释槽色候选（#1331 §七.6：不猜测，保留为歧义证据上报）
+    board_unexplained: list[tuple[int, TraySlotObservation]] = []
     for index, obs in enumerate(tray_slots):
         if index in consumed or index in ambiguous:
             continue
-        instance_id, evidence = _associate_instance(workspace, snapshot, obs.color)
-        independent_blocks.append(
-            BlockObservation(
-                instance_id=instance_id,
+        if fitted is None and obs.color in TRAY_SLOT_COLORS:
+            # 板解释失败（锚点不足或拟合失败）时，槽色候选无法区分「板位移后的
+            # 槽/槽上块」与「独立方块」（#1331 §七.6：板自身锚点不足不能区分板动
+            # 和块动，不猜测）——不进独立块候选（防幽灵方块实体），保留为结构化
+            # 歧义证据；纯块色（青/粉/棕）永不对应基线槽，照常按独立方块解释
+            board_unexplained.append((index, obs))
+            continue
+        independent_candidates.append(
+            BlockCandidateObservation(
+                candidate_id=_pixel_candidate_id(snapshot, index),
                 color=obs.color,
                 size_mm=top_size_mm_for(obs.color),
                 center_xy_m=obs.center_xy_m,
-                top_contact_z_m=None,
+                position_sigma_m=None,
                 angle_deg=obs.frame_angle_deg,
+                detection_quality=None,
                 region_roles=("block_area",),
-                evidence_ids=evidence,
+                evidence_ids=(f"world_candidate:{obs.slot_id}",),
             )
         )
 
-    # §7 步骤 8：纯块色像素候选 → 物块候选（世界坐标未解算，解算归多目/相机模型）
-    pixel_blocks: list[BlockObservation] = []
-    for color, candidates in color_candidates.items():
-        if color not in BLOCK_ONLY_COLORS:
-            continue
-        for candidate in candidates:
-            if candidate.quality is not None and candidate.quality < SQUARE_QUALITY_GATE:
-                continue
-            instance_id, evidence = _associate_instance(workspace, snapshot, color)
-            pixel_blocks.append(
-                BlockObservation(
-                    instance_id=instance_id,
-                    color=color,
-                    size_mm=top_size_mm_for(color),
-                    center_xy_m=None,
-                    top_contact_z_m=None,
-                    angle_deg=candidate.angle_deg,
-                    region_roles=("block_area",),
-                    evidence_ids=evidence
-                    + (f"candidate_px:{candidate.center_px[0]:.0f},{candidate.center_px[1]:.0f}",),
-                )
-            )
+    if board_unexplained:
+        failure = "锚点不足" if len(anchors) < MIN_FIT_ANCHORS else "拟合失败"
+        problems.append(f"板解释失败（{failure}）：{len(board_unexplained)} 个槽色候选无法区分板位移与独立方块，不猜测")
 
+    block_candidates_out = tuple(marker_candidates + independent_candidates)
     slots_out = tuple(slot_outputs[slot_id] for slot_id in baseline)  # 按基线序输出（六槽完整）
-    blocks_out = tuple(marker_blocks + independent_blocks + pixel_blocks)
+    ambiguities_out = _build_ambiguities(snapshot, tray_slots, ambiguous, predicted) + tuple(
+        _board_unexplained_ambiguities(snapshot, board_unexplained)
+    )
 
     # inconsistent 优先于 unresolved 上报：几何矛盾毒化整帧构型（传播不可信），
     # 局部歧义只影响个别槽的解释
     if len(anchors) >= MIN_FIT_ANCHORS and fitted is None:
-        return SceneClassification(
+        return CandidateClassification(
             slots=slots_out,
-            blocks=blocks_out,
+            block_candidates=block_candidates_out,
+            ambiguities=ambiguities_out,
+            board_transform=None,
             status="inconsistent",
             reason=f"锚点 {len(anchors)} 个仍拟合失败：位置/框角互不相容（几何矛盾），整板构型不可信",
         )
     if problems:
-        return SceneClassification(slots=slots_out, blocks=blocks_out, status="unresolved", reason="；".join(problems))
-    return SceneClassification(slots=slots_out, blocks=blocks_out, status="ok", reason="", board_transform=fitted)
+        return CandidateClassification(
+            slots=slots_out,
+            block_candidates=block_candidates_out,
+            ambiguities=ambiguities_out,
+            board_transform=fitted,
+            status="unresolved",
+            reason="；".join(problems),
+        )
+    return CandidateClassification(
+        slots=slots_out,
+        block_candidates=block_candidates_out,
+        ambiguities=ambiguities_out,
+        board_transform=fitted,
+        status="ok",
+        reason="",
+    )
+
+
+def finalize_scene_classification(
+    candidate_classification: CandidateClassification,
+    association: BlockAssociationResult,
+) -> SceneClassification:
+    """合并候选物理解释与跨帧关联结果，产出最终 ``SceneClassification``（issue #1331 W3）。
+
+    - blocks = 关联确认观测（带实例身份）；歧义候选不产出确定实体；
+    - ambiguities = 归类歧义 + 关联歧义合流（全部保留，不丢弃）；
+    - transitions = 板事件（板先拟合产物，board_moved/board_inconsistent）+ 块事件
+      （关联产物），板先、块后同一帧可多事件共存；
+    - status/reason：归类结论为主；关联歧义存在时整帧降级 unresolved（信息不足）。
+    """
+    board_events: list[ObservationTransition] = []
+    transform = candidate_classification.board_transform
+    if transform is not None and (
+        math.hypot(transform.dx_m, transform.dy_m) > BOARD_MOVED_SIGNIFICANT_M
+        or abs(transform.rotation_deg) > BOARD_MOVED_SIGNIFICANT_DEG
+    ):
+        board_events.append(
+            ObservationTransition(
+                kind="board_moved",
+                scope="tray",
+                instance_id=None,
+                previous_xy_m=None,
+                current_xy_m=None,
+                board_transform=transform,
+                evidence_ids=(),
+                reason="板锚点拟合出显著刚体变换（板整体移动），由工作区原子提交基线传播",
+            )
+        )
+    if candidate_classification.status == "inconsistent":
+        board_events.append(
+            ObservationTransition(
+                kind="board_inconsistent",
+                scope="scene",
+                instance_id=None,
+                previous_xy_m=None,
+                current_xy_m=None,
+                board_transform=None,
+                evidence_ids=(),
+                reason=candidate_classification.reason or "锚点无法由一个刚体模型解释，板状态不可信",
+            )
+        )
+
+    ambiguities = candidate_classification.ambiguities + association.ambiguities
+    status = candidate_classification.status
+    reason = candidate_classification.reason
+    if association.ambiguities and status == "ok":
+        status = "unresolved"
+        reasons = [
+            part
+            for part in (reason, f"关联歧义 {len(association.ambiguities)} 项（候选无法唯一关联，不复用旧 ID）")
+            if part
+        ]
+        reason = "；".join(reasons)
+
+    return SceneClassification(
+        slots=candidate_classification.slots,
+        blocks=association.observations,
+        status=status,
+        reason=reason,
+        board_transform=candidate_classification.board_transform,
+        ambiguities=ambiguities,
+        transitions=tuple(board_events) + association.transitions,
+    )
 
 
 @dataclass(frozen=True)
@@ -381,7 +529,7 @@ def assess_tray_area(
         )
 
     slots = classification.slots if classification is not None else snapshot.tray_slots
-    matched = sum(1 for slot in slots if slot.source in _MATCHED_SLOT_SOURCES and slot.color in TRAY_SLOT_COLORS)
+    matched = sum(1 for slot in slots if slot.source in MATCHED_SLOT_SOURCES and slot.color in TRAY_SLOT_COLORS)
     confidence = matched / len(slots) if slots else None
     if matched >= TRAY_CONFIRM_MIN_MATCHED_SLOTS:
         transform = classification.board_transform if classification is not None else None
@@ -426,10 +574,13 @@ def assess_block_area(
     排除关系成立，分类阶段已保证）→ confirmed；有独立候选但归类未决/矛盾 →
     candidate（块解释可信度打折，不作矛盾升级）；无候选 → unresolved（单帧零
     候选不作负语义结论——可能是遮挡/曝光/漏检/暂空，不返回 inconsistent）。
-    classification 为 None 时直接评估快照块观测（无槽位排除校验 → 最高 candidate）。
+    classification 为 None 时快照不再携带块观测（issue #1331 W1），本路径无
+    实体可评估 → unresolved。
     """
     site = (snapshot.site_id,)
-    blocks = classification.blocks if classification is not None else snapshot.blocks
+    # classification 为 None 时快照不再携带块观测（ObservationSnapshot.blocks 已删除，
+    # issue #1331 W1）——无槽位排除校验的块证据归关联/评估后置链路，本路径无实体可评估
+    blocks = classification.blocks if classification is not None else ()
     independents = [block for block in blocks if "block_area" in block.region_roles]
     if not independents:
         return RegionAssessment(
@@ -510,6 +661,81 @@ def assess_task_card(
     )
 
 
+def _pixel_candidate_id(snapshot: ObservationSnapshot, world_index: int) -> str:
+    """世界系候选回链原始像素候选 candidate_id（issue #1331 §2，禁止消费方各自拼 ID）。
+
+    生产路径（``VisionService._fuse_tray_slots``）对每个像素候选融合出一槽（不丢弃、
+    保序），托盘点下 ``tray_slots`` 与 ``color_candidates`` 按索引一一对应；数量
+    不符（如非托盘点/测试手构帧）时回链为空串，不强行拼接。
+    """
+    if world_index < len(snapshot.color_candidates):
+        candidate_id = snapshot.color_candidates[world_index].candidate_id
+        if candidate_id is not None:
+            return candidate_id
+    return ""
+
+
+def _board_unexplained_ambiguities(
+    snapshot: ObservationSnapshot,
+    unexplained: Sequence[tuple[int, TraySlotObservation]],
+) -> tuple[ObservationAmbiguity, ...]:
+    """板解释失败时槽色候选的结构化歧义证据（#1331 §四.4/§七.6）。
+
+    候选已检测到但板锚点不足/拟合失败，无法唯一解释为「板位移后的槽/槽上块」
+    或「独立方块」——不丢弃候选、不伪造确定实体（不进 block_candidates），
+    possible_slot_ids 留空（候选未命中任何槽预测容差，无法对应具体槽）。
+    """
+    ambiguities: list[ObservationAmbiguity] = []
+    for index, obs in unexplained:
+        candidate_id = _pixel_candidate_id(snapshot, index)
+        ambiguities.append(
+            ObservationAmbiguity(
+                candidate_ids=(candidate_id,) if candidate_id else (),
+                possible_instance_ids=(),
+                possible_slot_ids=(),
+                reason=f"{obs.color} 候选未命中任何槽预测容差且板解释失败，无法区分板位移与独立方块（不猜测）",
+                evidence_ids=(candidate_id,) if candidate_id else (f"world:{obs.slot_id}",),
+            )
+        )
+    return tuple(ambiguities)
+
+
+def _build_ambiguities(
+    snapshot: ObservationSnapshot,
+    tray_slots: Sequence[TraySlotObservation],
+    ambiguous: set[int],
+    predicted: dict[str, tuple[float, float]],
+) -> tuple[ObservationAmbiguity, ...]:
+    """为歧义候选生成结构化歧义证据（issue #1331 §四：不丢弃候选、不伪造确定实体）。
+
+    每条歧义候选一条 ``ObservationAmbiguity``：candidate_ids 回链像素候选
+    （可空），possible_slot_ids 记录其命中的槽预测集，reason 给出人类可读原因。
+    """
+    ambiguities: list[ObservationAmbiguity] = []
+    for index in sorted(ambiguous):
+        obs = tray_slots[index]
+        candidate_id = _pixel_candidate_id(snapshot, index)
+        hits = [
+            slot_id
+            for slot_id, center in predicted.items()
+            if math.hypot(obs.center_xy_m[0] - center[0], obs.center_xy_m[1] - center[1]) <= SLOT_MATCH_TOLERANCE_M
+        ]
+        if len(hits) > 1:
+            reason = f"{obs.color} 候选同时命中 {len(hits)} 个槽预测容差，无法唯一对应"
+        else:
+            reason = f"{obs.color} 候选落入 {hits[0]} 槽容差但出现同色多候选，无法唯一对应"
+        ambiguities.append(
+            ObservationAmbiguity(
+                candidate_ids=(candidate_id,) if candidate_id else (),
+                possible_instance_ids=(),
+                possible_slot_ids=tuple(hits),
+                reason=reason,
+                evidence_ids=(candidate_id,) if candidate_id else (f"world:{obs.slot_id}",),
+            )
+        )
+    return tuple(ambiguities)
+
+
 def _current_board_transform() -> BoardTransform:
     """最新整板变换：本批探索快照（ExplorationSnapshot）尚无变换字段，恒等。
 
@@ -520,34 +746,16 @@ def _current_board_transform() -> BoardTransform:
     return BoardTransform(dx_m=0.0, dy_m=0.0, rotation_deg=0.0, inlier_count=0, rms_residual_m=0.0)
 
 
-def _associate_instance(
-    workspace: AssemblyWorkspace, snapshot: ObservationSnapshot, color: str
-) -> tuple[str, tuple[str, ...]]:
-    """独立方块候选的实例关联（§7 步骤 6 三级）：返回 (instance_id, evidence_ids)。
-
-    1. 固连关系反查：该色已关联实例（placement_of → 槽 → 生效关系）——候选在
-       槽预测容差之外出现即其关联实例的滑出证据；
-    2. 快照既有一致者：本帧 detect 侧同色块观测的 instance_id；
-    3. 稳定帧内 ID：f"{site_id}:{color}"，evidence 注明未关联。
-    """
-    tray_color_zh = workspace.placement_of(color)
-    if tray_color_zh is not None:
-        slot_id = constellation_key("tray", tray_color_zh)
-        for relation in workspace.relations_for_slot(slot_id):
-            if relation.state in (RelationState.CONFIRMED, RelationState.ANOMALOUS):
-                return relation.instance_id, (f"relation:{relation.instance_id}", f"outside_slot:{slot_id}")
-    for block in snapshot.blocks:
-        if block.color == color:
-            return block.instance_id, (f"snapshot_entity:{block.instance_id}",)
-    return f"{snapshot.site_id}:{color}", ("未关联",)
-
-
 __all__ = [
     "BLOCK_ONLY_COLORS",
+    "BOARD_MOVED_SIGNIFICANT_DEG",
+    "BOARD_MOVED_SIGNIFICANT_M",
+    "CandidateClassification",
+    "MATCHED_SLOT_SOURCES",
     "MIN_FIT_ANCHORS",
     "RegionAssessment",
     "SLOT_MATCH_TOLERANCE_M",
-    "SQUARE_QUALITY_GATE",
+    "SceneAssessmentContext",
     "TRAY_CONFIRM_MIN_MATCHED_SLOTS",
     "TRAY_RMS_GATE_M",
     "TRAY_SLOT_COLORS",
@@ -557,4 +765,5 @@ __all__ = [
     "board_transform_from_anchors",
     "candidates_by_color",
     "classify_scene_candidates",
+    "finalize_scene_classification",
 ]

@@ -5,9 +5,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from embodied_agent.agent.height.profile import ManualHeightProfileStore
 from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.gui.api.agent import create_agent_router
+from embodied_agent.gui.api.assembly_heights import create_assembly_heights_router
 from embodied_agent.gui.api.calibration import create_calibration_router
 from embodied_agent.gui.api.color_calibration import create_color_calibration_router
 from embodied_agent.gui.api.eai import create_eai_router
@@ -43,6 +45,7 @@ def create_router(
     tool_calibration=None,
     box_health=None,
     ssh=None,
+    height_store: ManualHeightProfileStore | None = None,
 ) -> APIRouter:
     """创建完整 REST 路由；公开 interface 与拆分前保持一致。
 
@@ -117,4 +120,8 @@ def create_router(
         router.include_router(create_verticality_router(verticality))
     if tool_calibration is not None:
         router.include_router(create_tool_router(gui, tool_calibration))
+    # 人工高度档案（#1364 组合根收敛）：store 为组合根唯一实例，与
+    # BlockHeightService 共享——路由层不自建存储、不各自读盘缓存
+    if height_store is not None:
+        router.include_router(create_assembly_heights_router(height_store))
     return router

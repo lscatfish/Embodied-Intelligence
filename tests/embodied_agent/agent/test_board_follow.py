@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""板位姿触发裁决（issue #273，ADR 0011 → #1333 W3b v2 收缩 → B2f 锚点修复）。
+"""板位姿触发裁决（issue #273，ADR 0011 → #1333 W3b v2 收缩 → #1331 §6/#1357 收缩）。
 
-B2f 口径：裁决锚点 = 全场景帧的无容差就近配对（每槽取其解释色离基线先验最近
-的世界候选——板整体平移时全部锚点同步偏移，恢复位置偏离触发的 FOLLOW 能力，
-消解 B2 已知偏离 2）；占用槽经固连关系取方块标记色候选替代（仅中心不带框角，
-v2 决议 §6）。
-覆盖：无容差就近锚点构建单测（板平移 30mm 锚点齐全 / 标记替代锚点）；误识别
-现形与特征不足两种中止（不放置、不毒化）；框角跳变触发跟随；中止播报带原因；
-开局锚点对齐；已放块仅中心进锚点。
+follower 已收缩为目标槽裁决适配器：不再自建原始候选锚点（`_nearest_anchors`
+已删除，锚点构建测试随之退役），入口唯一 `resolve_from_classification` 消费
+已经「板先拟合」的分类（分类槽观测集即板锚点与同色候选集）→ workspace.follow_board
+单口裁决。裁决数学（全板观测估计 M/选中槽身份交叉验证/补偿持久化成功后才发布
+先验）在 test_workspace 锁定，本文件只锁适配器消费路径与 executor 集成行为。
+覆盖：误识别现形与特征不足两种中止（不放置、不毒化）；框角跳变触发跟随；
+中止播报带原因；开局锚点对齐；已放块仅中心进锚点。
 """
 
 from __future__ import annotations
@@ -20,12 +20,8 @@ import pytest
 
 from embodied_agent.agent.tasks.assembly.step import AssemblyStepFailure
 from embodied_agent.agent.tasks.assembly.task import AssemblyTaskRunner
-from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
 from embodied_agent.agent.workspace import (
     AssemblyWorkspace,
-    BoardAdjudication,
-    BoardFollowAction,
-    BoardFollowTrigger,
     WorkspaceObject,
 )
 from embodied_agent.ai.models import AssemblyTask
@@ -40,11 +36,11 @@ from step_testkit import (  # noqa: E402
     RecordingRobot,
     StepEnv,
     VmHeightSeam,
+    carried_tray_frame,
     make_cancel,
     make_executor,
     make_follower,
     make_snapshot,
-    six_direct_slots,
     slot_obs,
     slot_priors,
 )
@@ -141,139 +137,32 @@ def _make_ctx(explorer: FakeExplorer, *, anchor=None):
     return ctx, compensation
 
 
-def _execute(ctx, explorer):
-    executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, explorer=explorer)
-    return executor.execute(
-        AssemblyTask(seq=1, block_color="红", target_color="黄"),
-        motion=make_motion(ctx),
-        session_id=_SESSION,
+async def _execute(ctx, explorer):
+    """生产口径执行一步：begin_step 冻结高度快照 → execute → end_step（#1362）。"""
+    executor = make_executor(
+        ctx.robot,
+        ctx.vision,
+        ctx.workspace,
+        ctx.log,
+        follower=ctx.follower,
+        explorer=explorer,
+        heights=ctx.heights,
+        height_builder=ctx.height_builder,
     )
-
-
-# ─── 无容差就近锚点构建（resolve_from_observation 单测） ───
-
-
-class _RecordingWorkspace(AssemblyWorkspace):
-    """裁决 I/O 替身：记录 follow_board 收到的 observed/候选，返回固定 FOLLOW。
-
-    继承真实 AssemblyWorkspace——锚点构建消费的基线/关系/实例色查询复用生产
-    实现，只覆写裁决边界 follow_board（生产裁决数学在 test_workspace 锁定），
-    不复制生产数学。
-    """
-
-    def __init__(self):
-        super().__init__(None)
-        self.observed: dict | None = None
-        self.candidates: list | None = None
-        self.triggers: list = []
-
-    async def follow_board(self, *, target_color, candidates, observed, trigger):
-        self.observed = observed
-        self.candidates = list(candidates)
-        self.triggers.append(trigger)
-        return BoardAdjudication(action=BoardFollowAction.FOLLOW, tray=candidates[0] if candidates else None)
-
-
-class TestNearestAnchorConstruction:
-    @pytest.mark.asyncio
-    async def test_board_translation_offsets_all_anchors(self):
-        """板整体平移 30mm（>25mm 位置触发阈值、>20mm 槽匹配容差）：无容差
-        就近配对——锚点集六槽齐全且坐标同步偏移（不再全空转 propagated），
-        直接槽框角透传观测值。"""
-        workspace = _RecordingWorkspace()
-        workspace.record_tray_baseline(tray_baseline_snapshot(slot_priors()))
-        follower = BoardPoseFollower(workspace)
-        offset = (0.03, 0.0)
-        frame = make_snapshot(tray_slots=six_direct_slots(offset_xy=offset))
-
-        await follower.resolve_from_observation(
-            "黄",
-            trigger=BoardFollowTrigger.POSITION_DEVIATION,
-            frame=frame,
-            candidates=[],
+    try:
+        ctx.heights.snapshot(_SESSION)
+    except RuntimeError:
+        ctx.heights.start_session(_SESSION)  # 幂等开启（生产一次/局）
+    snapshot = ctx.heights.begin_step(session_id=_SESSION, step=1)
+    try:
+        return await executor.execute(
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            motion=make_motion(ctx),
+            session_id=_SESSION,
+            height_snapshot=snapshot,
         )
-
-        assert set(workspace.observed) == set(slot_priors())
-        for slot_id, prior in slot_priors().items():
-            anchor = workspace.observed[slot_id]
-            assert (anchor.x_m, anchor.y_m) == pytest.approx((prior[0] + offset[0], prior[1] + offset[1]))
-            assert anchor.frame_angle_deg == FRAME_ANGLE_DEG
-        assert workspace.triggers == [BoardFollowTrigger.POSITION_DEVIATION]
-
-    @pytest.mark.asyncio
-    async def test_occupied_slots_anchor_from_block_marker_color(self):
-        """占用槽标记替代：绿/蓝槽有 CONFIRMED 关系（实例色已登记）→ 锚点取
-        块色候选中心（无容差就近）且不带框角；其余直接槽照常透传框角。"""
-        workspace = _RecordingWorkspace()
-        workspace.record_tray_baseline(tray_baseline_snapshot(slot_priors()))
-        workspace.register_instance_color("B_RED_1", "红")  # 中文入参归一英文
-        workspace.register_instance_color("B_CYAN_1", "青")
-        workspace.record_block_on_slot(instance_id="B_RED_1", slot_id="T_GREEN", reason="placement_action")
-        workspace.record_block_on_slot(instance_id="B_CYAN_1", slot_id="T_BLUE", reason="placement_action")
-        follower = BoardPoseFollower(workspace)
-        offset = (0.03, 0.0)
-
-        def _at(color: str) -> tuple[float, float]:
-            x, y = TRAY_COLOR_PRIORS[color]
-            return (x + offset[0], y + offset[1])
-
-        # 直接槽四色（绿/蓝被块遮挡缺测）+ 红/青块标记中心落在平移后的槽位
-        slots = [slot_obs(color, _at(color)) for color in TRAY_COLOR_PRIORS if color not in ("GREEN", "BLUE")]
-        slots.append(slot_obs("RED", _at("GREEN"), frame_angle_deg=None))
-        slots.append(slot_obs("CYAN", _at("BLUE"), frame_angle_deg=None))
-        frame = make_snapshot(tray_slots=slots)
-
-        await follower.resolve_from_observation(
-            "黄",
-            trigger=BoardFollowTrigger.AMBIGUITY,
-            frame=frame,
-            candidates=[],
-        )
-
-        observed = workspace.observed
-        assert set(observed) == set(slot_priors())  # 标记槽不缺锚（六槽齐全）
-        assert observed["T_GREEN"].frame_angle_deg is None  # 方块标记不带托盘框角
-        assert observed["T_BLUE"].frame_angle_deg is None
-        assert (observed["T_GREEN"].x_m, observed["T_GREEN"].y_m) == pytest.approx(_at("GREEN"))
-        assert (observed["T_BLUE"].x_m, observed["T_BLUE"].y_m) == pytest.approx(_at("BLUE"))
-        assert observed["T_RED"].frame_angle_deg == FRAME_ANGLE_DEG
-
-    @pytest.mark.asyncio
-    async def test_anomalous_slot_falls_back_to_bare_slot_anchor(self):
-        """anomalous 固连槽不作构型锚点（4/7 决议 5）：滑出/偏离方块位置不可信——
-        绿槽即使有 anomalous 关系也退回槽色裸槽解释（取绿候选中心并透传框角），
-        不吃已登记青块的标记色（否则污染板刚体变换）。"""
-        workspace = _RecordingWorkspace()
-        workspace.record_tray_baseline(tray_baseline_snapshot(slot_priors()))
-        workspace.register_instance_color("B_CYAN_1", "青")
-        workspace.record_block_on_slot(instance_id="B_CYAN_1", slot_id="T_GREEN", reason="placement_action")
-        workspace.mark_relation_anomalous(instance_id="B_CYAN_1", reason="偏离")
-        follower = BoardPoseFollower(workspace)
-        offset = (0.03, 0.0)
-
-        def _at(color: str) -> tuple[float, float]:
-            x, y = TRAY_COLOR_PRIORS[color]
-            return (x + offset[0], y + offset[1])
-
-        # 绿槽直接观测 + 已标记偏离的青块滑出到槽外远处（标记色候选若被当作锚点
-        # 会把 5 槽全部拉偏；新口径下它只是普通候选，不进任何槽锚点）
-        slots = [slot_obs(color, _at(color)) for color in TRAY_COLOR_PRIORS if color != "GREEN"]
-        slots.append(slot_obs("GREEN", _at("GREEN")))
-        slots.append(slot_obs("CYAN", (_at("GREEN")[0] + 0.05, _at("GREEN")[1] + 0.02), frame_angle_deg=None))
-        frame = make_snapshot(tray_slots=slots)
-
-        await follower.resolve_from_observation(
-            "黄",
-            trigger=BoardFollowTrigger.AMBIGUITY,
-            frame=frame,
-            candidates=[],
-        )
-
-        observed = workspace.observed
-        assert set(observed) == set(slot_priors())  # 六槽齐全
-        # T_GREEN 锚点 = 槽色候选（绿），带框角透传——不吃青块标记
-        assert observed["T_GREEN"].frame_angle_deg == FRAME_ANGLE_DEG
-        assert (observed["T_GREEN"].x_m, observed["T_GREEN"].y_m) == pytest.approx(_at("GREEN"))
+    finally:
+        ctx.heights.end_step(session_id=_SESSION, step=1)
 
 
 # ─── 触发与跟随（executor 集成，板未动/小扰动场景） ───
@@ -288,8 +177,13 @@ class TestAmbiguityTrigger:
         yellow = TRAY_COLOR_PRIORS["YELLOW"]
         frame = board_frame(extra_slots=(yellow_at(yellow[0] + 0.04, yellow[1]),))
         explorer = FakeExplorer(
-            frames={"placement_check": [recheck_frame("红", "黄")]},
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                # 携带复核（#1338 §6 tray 路径）：板未动，目标侧照片确认被携带红块可见
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
             default=lambda: frame,
+            source_blocks=("RED",),
         )
         ctx, _ = _make_ctx(explorer)
 
@@ -316,8 +210,15 @@ class TestFrameAngleTrigger:
                         tray_slots=board_frame(rotation_deg=4.0).tray_slots + (slot_obs("RED", rotated_yellow),)
                     )
                 ],
+                # 携带复核（#1338 §6 tray 路径）：板已转 4°，目标侧照片确认被携带红块可见
+                "carried_recheck": [
+                    make_snapshot(
+                        tray_slots=board_frame(rotation_deg=4.0).tray_slots + (slot_obs("RED", rotated_yellow),)
+                    )
+                ],
             },
             default=lambda: frame,
+            source_blocks=("RED",),
         )
         ctx, compensation = _make_ctx(explorer)
 
@@ -386,10 +287,18 @@ class TestAbortSpeech:
         frame = board_frame(drop_colors=("YELLOW",), extra_slots=(yellow_at(yellow[0] + 0.089, yellow[1]),))
         explorer = FakeExplorer(default=lambda: frame)
         ctx, _ = _make_ctx(explorer)
-        runner = AssemblyTaskRunner(ctx, make_cancel(), explorer=explorer, board_follow=ctx.follower)
+        runner = AssemblyTaskRunner(
+            ctx,
+            make_cancel(),
+            explorer=explorer,
+            board_follow=ctx.follower,
+            heights=ctx.heights,
+            height_builder=ctx.height_builder,
+        )
+        ctx.heights.start_session(_SESSION)
 
         ok = await runner.execute_one(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"),
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
             total=1,
             motion=make_motion(ctx),
             session_id=_SESSION,
@@ -500,8 +409,20 @@ class TestPlacedBlockObservation:
         """排除集随 M 变换（issue #331 bug 修复口径延续）：板转 4° 后已放块
         排除圆心指向旋转后的绿槽位置。"""
         rotated_green = _rotated_xy("T_GREEN", 4.0)
+        rotated_yellow = _rotated_xy("T_YELLOW", 4.0)
         frame = board_frame(rotation_deg=4.0)
-        explorer = FakeExplorer(default=lambda: frame)
+        explorer = FakeExplorer(
+            frames={
+                # 携带复核（#1338 §6 tray 路径）：板已转 4°，目标侧照片确认被携带红块可见
+                "carried_recheck": [
+                    make_snapshot(
+                        tray_slots=board_frame(rotation_deg=4.0).tray_slots + (slot_obs("RED", rotated_yellow),)
+                    )
+                ],
+            },
+            default=lambda: frame,
+            source_blocks=("RED",),
+        )
         ctx, compensation = _make_ctx(explorer)
         ctx.workspace.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
         ctx.workspace.record_block_on_slot(instance_id="B_RED_1", slot_id="T_GREEN", reason="placement_action")

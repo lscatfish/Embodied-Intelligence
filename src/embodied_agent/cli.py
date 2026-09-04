@@ -226,6 +226,7 @@ def runtime_config_items() -> tuple[RuntimeConfigItem, ...]:
     ``prepare_runtime_config`` 只认契约不认领域。测试夹具复用本函数即锁定生产接线
     （register_camera_model_subscribers 同款先例），而非复刻一份。
     """
+    from embodied_agent.agent.height.profile import MANUAL_BLOCK_HEIGHTS_CONFIG_ITEM
     from embodied_agent.agent.observation import OBSERVATION_SITES_CONFIG_ITEM
     from embodied_agent.calibration.placement.correction import PLACEMENT_CORRECTION_CONFIG_ITEM
     from embodied_agent.camera.store import CAMERA_MODEL_CONFIG_ITEM
@@ -242,6 +243,7 @@ def runtime_config_items() -> tuple[RuntimeConfigItem, ...]:
         COLORS_CONFIG_ITEM,
         CAMERA_MODEL_CONFIG_ITEM,
         PLACEMENT_CORRECTION_CONFIG_ITEM,
+        MANUAL_BLOCK_HEIGHTS_CONFIG_ITEM,
     )
 
 
@@ -656,6 +658,49 @@ def serve() -> None:
 
     robot_service.set_placement_correction_stack_provider(_placement_correction_stack)
 
+    # 高度域组合根收敛（#1364 唯一组合点）：唯一 ManualHeightProfileStore /
+    # BlockHeightService / BlockHeightCatalogBuilder + 共享观察域 explorer，正式任务二
+    # （registry 工厂）、GUI API、Orchestrator 三处共享同一实例，禁止各自读盘缓存。
+    # 观察域 explorer 本局一 session 隐式重置（新 session_id 即清空会话状态），
+    # 单实例跨局安全；motion flow 生命周期绑定单局任务，builder 运动端口经
+    # multiview_motion_factory 适配（与 registry 旧工厂同口径，area="source"）
+    from embodied_agent.agent.context import CancellationGuard
+    from embodied_agent.agent.height.builder import BlockHeightCatalogBuilder
+    from embodied_agent.agent.height.profile import (
+        CONFIG_RELATIVE_PATH,
+        ManualHeightProfileStore,
+    )
+    from embodied_agent.agent.height.service import BlockHeightService
+    from embodied_agent.agent.observation.explorer import ObservationExplorer
+    from embodied_agent.vision.multiview import TaskMotionMultiviewAdapter
+
+    cancel = CancellationGuard()
+    height_multiview = MultiViewHeightMeasurement(
+        robot=robot_service,
+        vision=vision_service,
+        log=lambda action, message: gui.logger.log("agent", action, message) if gui.logger else None,
+    )
+    height_explorer = ObservationExplorer(
+        robot=robot_service,
+        vision=vision_service,
+        workspace=workspace,
+        sites=gui.sites,
+        log=gui.logger.log,
+        cancel=cancel,
+    )
+    height_store = ManualHeightProfileStore(runtime_paths.root / CONFIG_RELATIVE_PATH)
+    heights = BlockHeightService(height_store, log=gui.logger.log)
+    height_builder = BlockHeightCatalogBuilder(
+        explorer=height_explorer,
+        multiview=height_multiview,
+        heights=heights,
+        vision=vision_service,
+        sites=gui.sites,
+        cancel=cancel,
+        log=gui.logger.log,
+        multiview_motion_factory=lambda motion: TaskMotionMultiviewAdapter(motion, robot_service, area="source"),
+    )
+
     # 上下文 + 主控（issue #429：板位姿跟随/反应式视觉搜索不再后注入 ctx，
     # 由 registry 任务工厂经 ctx 核心服务显式装配后传入 Runner）
     ctx = AgentContext(
@@ -669,15 +714,15 @@ def serve() -> None:
         workspace=workspace,
         evidence=EvidenceStore(),
         sites=gui.sites,
-        multiview=MultiViewHeightMeasurement(
-            robot=robot_service,
-            vision=vision_service,
-            log=lambda action, message: gui.logger.log("agent", action, message) if gui.logger else None,
-        ),
+        multiview=height_multiview,
         gui=gui,
         logger=gui.logger,
+        cancel=cancel,
+        heights=heights,
+        height_builder=height_builder,
+        explorer=height_explorer,
     )
-    orchestrator = AgentOrchestrator(ctx)
+    orchestrator = AgentOrchestrator(ctx, height_service=heights)
 
     async def _cancel_external_operation() -> None:
         if placement_compensation.is_active():
@@ -720,6 +765,9 @@ def serve() -> None:
             placement_compensation=placement_compensation,
             verticality=verticality,
             tool_calibration=tool_calibration,
+            # 人工高度档案 store：与 BlockHeightService 共享同一组合根实例
+            # （#1364 组合根收敛，GUI API 不各自读盘缓存）
+            height_store=height_store,
             # I/O callable 组合根装配（issue #789）：盒子 /health 探测与远端 SSH
             # 执行显式注入生产默认实现，测试经 create_router 覆写隔离网络
             box_health=_speech_box_health,

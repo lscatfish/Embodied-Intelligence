@@ -94,6 +94,12 @@ export const api = {
   getObservationSites: () => request('GET', '/observation-sites'),
   addSubSite: (siteId) => request('POST', '/observation-sites/sub', { site_id: siteId }),
   removeSubSite: (name) => request('DELETE', `/observation-sites/sub/${name}`),
+  // 人工高度档案（issue #1364 手填入口）：九色 mm 数值读写，PUT 必传完整九色
+  getAssemblyHeights: () => request('GET', '/assembly/heights'),
+  updateAssemblyHeights: (expectedRevision, heightsMm) => request('PUT', '/assembly/heights', {
+    expected_revision: expectedRevision,
+    heights_mm: heightsMm,
+  }),
   placementCorrectionStatus: (options = {}) => request('GET', '/placement-correction', null, options),
   placementCorrectionSession: (options = {}) => request('GET', '/placement-correction/session', null, options),
   placementCorrectionSettings: (approachMarginMm) => request('PUT', '/placement-correction/settings', { approach_margin_mm: approachMarginMm }),
