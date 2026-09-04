@@ -133,8 +133,7 @@
         "target_unresolved": "上一条已跳过：{target_color}目标无法唯一解析",
         "carried_unconfirmed": "上一条已跳过：{block_color}方块携带状态未确认，保持抬升",
         "prerequisite_unavailable": "上一条已跳过：前置条件未满足",
-        "unresolved_step": "上一条已跳过：任务指令解析未决",
-        "placement_failed": "上一条已跳过：{block_color}方块放置复检异常"
+        "unresolved_step": "上一条已跳过：任务指令解析未决"
       }
     }
   },

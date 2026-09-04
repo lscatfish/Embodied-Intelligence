@@ -133,8 +133,7 @@
         "target_unresolved": "Previous instruction skipped: the {target_color} target could not be resolved uniquely",
         "carried_unconfirmed": "Previous instruction skipped: carry state of the {block_color} block is unconfirmed, keeping it raised",
         "prerequisite_unavailable": "Previous instruction skipped: prerequisites not met",
-        "unresolved_step": "Previous instruction skipped: instruction parsing was unresolved",
-        "placement_failed": "Previous instruction skipped: placement check failed for the {block_color} block"
+        "unresolved_step": "Previous instruction skipped: instruction parsing was unresolved"
       }
     }
   },
