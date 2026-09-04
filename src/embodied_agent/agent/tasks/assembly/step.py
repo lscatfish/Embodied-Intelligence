@@ -26,22 +26,28 @@ BoardPoseFollower.resolve_from_classification 单口裁决（follower 已收缩�
 返回 TRAY_POSE_UNCERTAIN（不再取首个兜底）。复检：单帧板状态检查，不触发方块
 高度双目重测（块测量只发生在开局建档与抓取前缺档补测）。
 
-携带中目标重观测（#1340 §六.2/§六.5）：抓取后放置前 ``_reobserve_carried_target``
-在目标侧单帧复核托盘/承载实体位置与携带状态——只判位置不重测高度；目标不可
-解释 = 安全失败不放置（不消费旧坐标）。携带状态目标侧照片确认（#1338 §6 通用
-条款，tray/block 同闸）：可见被携带块 = CARRIED_CONFIRMED 才允许释放；
-CARRIED_UNCONFIRMED 保持抬升不释放、按失败次数进入恢复（上限
-CARRIED_CONFIRM_MAX_TRIES，不以 wall-clock 超时替代）。叠放
+携带中目标重观测（#1340 §六.2/§六.5 + #1380/#1373 W6 三态接入）：抓取后放置前
+``_reobserve_carried_target`` 在目标侧单帧复核托盘/承载实体位置与携带状态——只判
+位置不重测高度；目标不可解释 = 安全失败不放置（不消费旧坐标）。消费发布快照前
+先过 ``_board_recheck_gate`` 板状态三态复核闸（``recheck_board_state`` 单点判定）：
+UNCHANGED 复用目标、MOVED 观察链原子提交后按新基线重算放行、INCONSISTENT 安全
+失败 TRAY_POSE_UNCERTAIN/TARGET_UNRESOLVED（矛盾帧不消费任何坐标，保持抬升不
+释放）。携带状态目标侧照片确认（#1338 §6 通用条款，tray/block 同闸）：可见被携带
+块 = CARRIED_CONFIRMED 才允许释放；CARRIED_UNCONFIRMED 保持抬升不释放、按失败
+次数进入恢复（上限 CARRIED_CONFIRM_MAX_TRIES，不以 wall-clock 超时替代）。叠放
 （``target_kind=block``）：承载方块必须已确认落槽（``_resolve_support_measurement``
 先过落槽闸），顶面 = 槽底接触基准 + 承载块高度；完整叠放编排归 C2（#1367）。
 
-板跟随裁决消费发布分类（#1373/#1380 W5 终态化）：observe_at_current 发布快照
-携带 finalize 场景分类（``ExplorationSnapshot.classification``），其六槽槽观测经
-无容差板先拟合（静态构型档案锚点 + 关系增强终拟合）产出——板动任意大幅都携带
-真实观测位置与相对基线板变换，超容差板动不再把缺测槽恒等传播回基线；触发裁决
+板跟随裁决消费发布分类（#1373/#1380 W5 终态化 + W6 传播槽消费）：observe_at_current
+发布快照携带 finalize 场景分类（``ExplorationSnapshot.classification``），其六槽槽
+观测经无容差板先拟合（静态构型档案锚点 + 关系增强终拟合）产出——板动任意大幅都
+携带真实观测位置与相对基线板变换，超容差板动不再把缺测槽恒等传播回基线；触发裁决
 直消费该分类（无观测帧分类组装），观察链已先于裁决完成该帧的 workspace 提交。
-分类板状态矛盾（inconsistent）时不消费旧坐标裁决——安全失败 TRAY_POSE_UNCERTAIN
-（禁止按不可信板位姿放置，W6 复核闸同口径）。
+槽侧择主优先发布分类槽实体：直接观测（direct_line/direct_color/block_marker）优先、
+传播补全（propagated）次之——目标槽遮挡但有可靠固连锚点时 propagated 槽即放置
+目标（遮挡不等于空槽）；分类缺该色（理论不可达）回退观测帧路径。分类板状态矛盾
+（inconsistent）/无拟合时 ``_board_recheck_gate`` 判定板状态不可信——安全失败
+TRAY_POSE_UNCERTAIN（禁止按不可信板位姿放置，W6 复核闸同口径）。
 
 复检四档（#1333 复检重定义）：槽位预测 = 发布槽实体，块色候选 = 发布块观测
 （active_blocks）——档 1 槽位容差内有预期色候选 = CONFIRMED；档 2 看不到块色
@@ -69,9 +75,10 @@ from embodied_agent.agent.height.models import (
     ResolvedBlockHeight,
     StepHeightSnapshot,
 )
-from embodied_agent.agent.observation.assessment import SLOT_MATCH_TOLERANCE_M
+from embodied_agent.agent.observation.assessment import SLOT_MATCH_TOLERANCE_M, recheck_board_state
 from embodied_agent.agent.observation.models import (
     BlockObservation,
+    BoardMotionVerdict,
     ExplorationSnapshot,
     SceneClassification,
     SlotBlockConflict,
@@ -494,6 +501,12 @@ class AssemblyStepExecutor:
         snapshot = await self._explorer.observe_at_current(
             site=site, stage="support_locate", session_id=session_id, roles=("tray_area",)
         )
+        # 承载定位同样过板状态三态复核闸：板状态不可信时承载位置不可信——不叠放
+        # （TARGET_UNRESOLVED，安全失败不消费旧坐标）
+        gate = self._board_recheck_gate(snapshot, task=task)
+        if isinstance(gate, AssemblyStepResult):
+            self._log("agent", "support_locate_failed", f"{support_color} 承载位置不可信（板状态复核未过），不叠放")
+            return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TARGET_UNRESOLVED)
         candidates = [
             block for block in snapshot.active_blocks(color=to_en(support_color)) if block.center_xy_m is not None
         ]
@@ -548,6 +561,14 @@ class AssemblyStepExecutor:
             snapshot = await self._explorer.observe_at_current(
                 site=site, stage="carried_recheck", session_id=session_id, roles=("tray_area",)
             )
+            # 承载复核同样过板状态三态复核闸：板状态不可信时承载位置不可信——不
+            # 叠放（TARGET_UNRESOLVED，保持抬升不释放、不消费旧坐标）
+            gate = self._board_recheck_gate(snapshot, task=task)
+            if isinstance(gate, AssemblyStepResult):
+                self._log(
+                    "agent", "carried_recheck_failed", f"承载 {target_color} 位置不可信（板状态复核未过），不放置"
+                )
+                return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TARGET_UNRESOLVED)
             candidates = [
                 block for block in snapshot.active_blocks(color=to_en(target_color)) if block.center_xy_m is not None
             ]
@@ -643,6 +664,48 @@ class AssemblyStepExecutor:
 
     # ─── 槽侧链路 ───
 
+    def _board_recheck_gate(self, snapshot: ExplorationSnapshot, *, task: AssemblyTask) -> AssemblyStepResult | None:
+        """发布快照板状态三态复核闸（#1380/#1373，W6 放置前单点判定）。
+
+        消费发布分类（``ExplorationSnapshot.classification``）经
+        ``assessment.recheck_board_state`` 三态复核——与本模块旧 inconsistent 单刀
+        检查合并为单点判定（消除两套闸判断）：
+
+        - INCONSISTENT（证据矛盾/无拟合，板状态不可信）→ 返回
+          TRAY_POSE_UNCERTAIN（abort=UNRECONSTRUCTABLE）：矛盾帧不消费任何坐标，
+          保持抬升不释放（外层 CARRIED_UNCONFIRMED 恢复循环/失败收口处理）；
+          承载路径调用方按 TARGET_UNRESOLVED 收口；
+        - MOVED → 板事件已在观察管线内原子提交（W5 链路），目标经发布槽实体取
+          天然新位置，返回 None 放行；
+        - UNCHANGED → 复用目标，返回 None。
+
+        classification 为 None = explorer 版本不匹配，显式 RuntimeError（W5 已定
+        守卫，同一口径，不兜底）。
+        """
+        classification = snapshot.classification
+        if classification is None:
+            raise RuntimeError("发布快照未携带场景分类（explorer 版本不匹配）")
+        verdict = recheck_board_state(
+            classification,
+            baseline_transform=self._workspace.board_baseline_transform(),
+        )
+        if verdict.verdict is BoardMotionVerdict.INCONSISTENT:
+            self._log(
+                "agent",
+                "board_recheck_inconsistent",
+                f"目标侧板状态复核矛盾（{verdict.reason}），保持不释放",
+            )
+            return AssemblyStepResult(
+                task=task,
+                failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
+                abort_reason=BoardAbortReason.UNRECONSTRUCTABLE,
+            )
+        if verdict.verdict is BoardMotionVerdict.MOVED:
+            self._log("agent", "board_recheck_moved", "板移动已提交，目标按新基线重算")
+            return None
+        self._log("agent", "board_recheck_unchanged", "板相对基线无显著移动，复用目标")
+        return None
+
     async def _locate_tray(
         self,
         target_color: str,
@@ -654,20 +717,22 @@ class AssemblyStepExecutor:
         stage: str = "tray_locate",
         carried_block_color: str | None = None,
     ) -> TrayObject | CarriedRecheck | AssemblyStepResult:
-        """槽侧链路（#1331 W6 + #1373/#1380 W5）：单帧观察 → 同色择主 → 触发裁决。
+        """槽侧链路（#1331 W6 + #1373/#1380 W5）：单帧观察 → 板状态门 → 同色择主 → 触发裁决。
 
         经 ``explorer.observe_at_current`` 走完整观察管线（采帧 → 归类 → 关联 →
         workspace 帧级原子提交 → 发布快照），workspace 状态提交只经观察链；本方法
-        只消费发布快照——同色择主/触发信号用观测帧候选（``ExplorationSnapshot.
-        observations`` 末帧），板跟随裁决直消费发布分类（``ExplorationSnapshot.
-        classification``，六槽完整 + 无容差板先拟合的真实观测位置，不再组装观测
-        帧分类）。返回目标 TrayObject；无可行托盘/裁决中止返回携带失败码的
-        AssemblyStepResult。stage 区分抓取前定位（tray_locate）与携带中复核
-        （carried_recheck，#1340 §六.2）。
+        只消费发布快照——发布分类经 ``_board_recheck_gate`` 三态复核闸（W6 单点
+        判定）后，同色择主/触发信号取发布分类槽实体（``ExplorationSnapshot.
+        classification``，六槽完整 + 无容差板先拟合的真实观测位置：直接观测优先、
+        传播补全次之，不再组装观测帧分类），板跟随裁决直消费发布分类。返回目标
+        TrayObject；无可行托盘/裁决中止返回携带失败码的 AssemblyStepResult。
+        stage 区分抓取前定位（tray_locate）与携带中复核（carried_recheck，
+        #1340 §六.2）。
 
-        分类板状态矛盾（inconsistent）时不消费旧坐标裁决——安全失败
-        TRAY_POSE_UNCERTAIN（aborts UNRECONSTRUCTABLE；恒等传播的旧坐标不可信，
-        与 W6 复核闸同口径，#1380）。
+        板状态三态（``_board_recheck_gate``）：UNCHANGED 复用目标；MOVED 板事件已
+        在观察链原子提交、目标按发布槽新位置重算放行；INCONSISTENT（矛盾/无拟合）
+        安全失败 TRAY_POSE_UNCERTAIN（abort=UNRECONSTRUCTABLE），不消费旧坐标
+        （旧的 inconsistent 单刀检查已合并入该闸，#1380）。
 
         ``carried_block_color`` 提供时（携带复核）在同一目标侧帧上确认携带状态
         （#1338 §6 通用条款：可见被携带块 = CARRIED_CONFIRMED，不可见 =
@@ -686,20 +751,14 @@ class AssemblyStepExecutor:
             site=site, stage=stage, session_id=session_id, roles=("tray_area",)
         )
         frame = self._observed_frame(snapshot)
+        # 板状态三态复核闸（W6 单点判定，消除旧的 inconsistent 单刀检查）：
+        # UNCHANGED/MOVED 放行（MOVED 板事件已在观察链原子提交，目标取发布槽新
+        # 位置）；INCONSISTENT 安全失败不消费旧坐标
+        gate = self._board_recheck_gate(snapshot, task=task)
+        if isinstance(gate, AssemblyStepResult):
+            return gate
         classification = snapshot.classification
-        if classification is None:
-            raise RuntimeError("发布快照未携带场景分类（explorer 版本不匹配）")
-        if classification.status == "inconsistent":
-            self._log(
-                "agent",
-                "tray_locate_failed",
-                f"{target_color} 板状态证据矛盾（{classification.reason}），不消费旧坐标裁决",
-            )
-            return AssemblyStepResult(
-                task=task,
-                failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
-                abort_reason=BoardAbortReason.UNRECONSTRUCTABLE,
-            )
+        assert classification is not None  # gate 已守卫（缺分类显式 RuntimeError）
         # #1339 W4 决议七：目标色同色槽/块候选冲突（单帧无法唯一解释）→ 目标侧、
         # 未释放前多目顶面探测（抓取前定位与携带复核共用本入口，探测只在冲突
         # 候选上、只解决当前候选身份）；消歧成功 = 择主取判为裸槽的候选位置
@@ -718,7 +777,17 @@ class AssemblyStepExecutor:
                 return resolved
             same_color = [resolved]
         else:
-            same_color = [slot for slot in frame.tray_slots if slot.color == to_en(target_color)]
+            # 择主优先发布分类槽实体（W5 无容差板先拟合六槽完整模型）：直接观测
+            # （direct_line/direct_color/block_marker）优先、传播补全（propagated）
+            # 次之——目标槽遮挡但有可靠固连锚点时 propagated 槽即放置目标（遮挡
+            # 不等于空槽）；分类缺该色（理论不可达：六槽完整）回退观测帧路径
+            color_en = to_en(target_color)
+            classified_slots = [slot for slot in classification.slots if slot.color == color_en]
+            if classified_slots:
+                direct_only = [slot for slot in classified_slots if slot.source != "propagated"]
+                same_color = direct_only if direct_only else list(classified_slots)
+            else:
+                same_color = [slot for slot in frame.tray_slots if slot.color == color_en]
         if not same_color:
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TRAY_NOT_FOUND)
         priors = self._workspace.prior_positions(WorkspaceObject.tray(target_color))
