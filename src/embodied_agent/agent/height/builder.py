@@ -198,10 +198,12 @@ class BlockHeightCatalogBuilder:
         unresolved 清单，由抓取前补测兜底）。
 
         计数口径（#1374）：身份连续性失效后 ``_replacement_instance`` 成功换到
-        替代新实例并重新建档计 1 次重建（记在替代后的新实例名下）。开局 ``build()``
-        与补测 ``ensure_instance`` 共用本路径，重建不分开局/补测，一律计数；普通
-        重观测、遮挡、同实例移动后仍有同 id 档案、已有 VALID 档案的 ensure_instance
-        不计数。
+        替代新实例并重新建档计 1 次重建（记在替代后的新实例名下），且只在真正
+        换到不同身份的替代实例（``current.instance_id != 上一实例``）时计——普通
+        重观测/遮挡后轨迹未断、同 id 续测不计。开局 ``build()`` 与补测
+        ``ensure_instance`` 共用本路径，重建不分开局/补测，一律计数；已有 VALID
+        档案的 ensure_instance 不计数。计数挂钩时点为「替代实例建立」（保守口径，
+        换实例后测量是否最终建档成功不计入判定）。
         """
         current = instance
         reobserves = 0
@@ -226,17 +228,21 @@ class BlockHeightCatalogBuilder:
             )
             if obs.transitions:
                 self._heights.apply_transitions(session_id=session_id, transitions=obs.transitions)
-            current = self._replacement_instance(obs, current)
+            previous = current
+            current = self._replacement_instance(obs, previous)
             if current is None:
                 self._log("agent", "height_instance_identity_lost", f"{instance.instance_id} 重观测后无法唯一匹配")
                 return None
-            # 成功换到替代实例并即将重新建档：计一次重建（记在新实例名下，#1374）
-            self._heights.record_remeasure(
-                session_id=session_id,
-                instance_id=current.instance_id,
-                color=current.color,
-                kind="rebuild",
-            )
+            # 只有真正换到不同身份的替代实例（身份连续性失效）才计一次重建——同色
+            # 唯一候选可能是同 id 实例（轨迹未断的普通重观测/短暂遮挡），此时同实例
+            # 续测不计数；计在替代后的新实例名下（#1374）
+            if current.instance_id != previous.instance_id:
+                self._heights.record_remeasure(
+                    session_id=session_id,
+                    instance_id=current.instance_id,
+                    color=current.color,
+                    kind="rebuild",
+                )
 
     async def _measure_once(self, instance: BlockObservation, *, session_id: str, motion) -> BlockMeasurement:
         """对单个 canonical 实例执行一次多目测量（带图片展示阶段标记）。"""

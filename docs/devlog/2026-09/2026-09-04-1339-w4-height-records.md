@@ -53,3 +53,29 @@
 
 - 计数口径与报告字段如需 GUI 展示，归后续 frontend 面板（本单只落证据/报告 JSON）；
 - 无会话进程级切换的证据口径：仍不落任何会话（#1369 docstring 已写明），如需全量变更审计留待后续 issue。
+
+## 追加（#1339-W4 双轴评审打回修复）
+
+### 背景
+
+W4 双轴评审（`.scratch/reviews/1339-w4h-spec.md` / `1339-w4h-standards.md`）：Spec 轴打回（P2×2），Standards 轴通过（P2×1、P3×3 建议随收口处理）。修复清单按主代理指令执行。
+
+### 修复项
+
+- **Spec-P2（SP-01）重建计数同实例越界**：`builder._measure_with_recovery` 计数前先捕获 `previous = current`，仅当 `_replacement_instance` 返回的替代实例 `current.instance_id != previous.instance_id`（真正换身份）才调 `record_remeasure(kind="rebuild")`；同 id 续测不计数（普通重观测/短暂遮挡后轨迹未断场景）。docstring 补判定依据，并明示计数挂钩时点为「替代实例建立」（SP-03 注释项）。
+- **P2（SP-02/ST-01）「已在待生效队列」聚合断言缺口**：`test_service.py` 补 `test_source_changes_counts_already_pending`——步骤中重复请求同一 pending 模式，第二次返回 `applied=False`、reason「已在待生效队列」、`snapshot.source_changes` 含两条（追加序）、pending 不变。
+- **顺手修（ST-02）死状态**：删除 `task.py` 只写不读的 `_final_source_changes` 字段（证据落盘直接消费 `final_snapshot.source_changes`，保持单源）；构造器注释同步。
+- **顺手修（ST-04）模块 docstring**：`service.py` 模块 docstring 补模式变更会话聚合（#1369）与补测/重建计数（#1374）职责一句。
+- **顺手修（ST-03 聚合写法收敛）**：修复 SP-01 在 builder.py，与 service.py 三处内联聚合写法不同区域，按指令**不动、登记**（见遗留）。
+
+### 测试
+
+- builder 补 `test_same_instance_reobserve_no_rebuild_count`（inconsistent 后重观测仍同实例 → rebuild=0）；`test_inconsistent_recovery_exhausted_marks_unresolved` 补 rebuild 计数为 0 断言（同 id 反复重测耗尽场景）。
+- `uv run ruff format/check src/ tests/` 全过；`uv run pytest tests/embodied_agent/agent/ -k "height or task2 or agent_flow" -v`：**176 passed**（含新增 2 用例）。
+
+### 登记遗留（不修）
+
+- SP-03：重建计数挂钩「替代实例建立」而非「建档成功」（保守口径维持，注释已明示）。
+- SP-04：`save_height_catalog` 写盘失败时 `save_height_source_changes` 不落的边界（两处写盘同为不可恢复故障路径，异常整体传播、会话已先收口，不静默）。
+- ST-03：request_mode 五路径聚合写法未收敛为单一辅助（不同区域，登记）。
+- ST-04 附注：`record_remeasure` 非法 kind 无运行时校验（仅类型契约 Literal，未加 ValueError——不属必须修复项）。

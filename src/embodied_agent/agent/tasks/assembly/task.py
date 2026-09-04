@@ -162,9 +162,8 @@ class AssemblyTaskRunner(BaseTask):
         self._final_manual_consumptions: tuple = ()
         self._final_manual_profile_revision: int | None = None
         self._final_height_mode: str | None = None
-        # 本局模式变更（#1369，随证据落盘）与补测/重建计数（#1374，报告高度档案）
-        # 同为 end_session 前缓存的终态快照投影
-        self._final_source_changes: tuple = ()
+        # 补测/重建计数（#1374，报告高度档案）：end_session 前缓存的终态快照投影。
+        # 模式变更证据（#1369）直接消费 final_snapshot.source_changes，不另存副本。
         self._final_remeasure_counts: tuple = ()
         # 本局逐步执行记录（execute_one 填充，start() 收口报告消费）
         self._step_records: list[StepExecutionRecord] = []
@@ -302,7 +301,6 @@ class AssemblyTaskRunner(BaseTask):
             self._final_manual_consumptions = final_snapshot.manual_consumptions
             self._final_manual_profile_revision = final_snapshot.manual_profile_revision
             self._final_height_mode = final_snapshot.mode.value
-            self._final_source_changes = final_snapshot.source_changes
             self._final_remeasure_counts = final_snapshot.remeasure_counts
             self._heights.end_session(session_id=session_id)
             ctx.evidence.save_height_catalog(session_id=session_id, snapshot=final_snapshot)

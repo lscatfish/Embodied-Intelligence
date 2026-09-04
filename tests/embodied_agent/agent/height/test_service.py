@@ -500,6 +500,20 @@ def test_source_changes_includes_pending_and_cancel(tmp_path):
     ]
 
 
+def test_source_changes_counts_already_pending(tmp_path):
+    """步骤中重复请求同一 pending 模式：第二次命中「已在待生效队列」，变更也计入（追加序）。"""
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.begin_step(session_id="s1", step=1)
+    service.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")  # 第一次：登记 pending
+    change = service.request_mode(HeightSourceMode.MANUAL, request_text="再次请求人工高度")  # 第二次：已在待生效队列
+    assert change.applied is False
+    assert change.reason == "已在待生效队列"
+    snap = service.snapshot("s1")
+    assert snap.pending_mode == HeightSourceMode.MANUAL  # pending 不变
+    assert [c.reason for c in snap.source_changes] == ["步骤执行中，切换在下一步前生效", "已在待生效队列"]
+
+
 def test_source_changes_no_session_switch_not_aggregated(tmp_path):
     """无会话（进程级）切换不进任何会话快照；新会话清零聚合通道。"""
     _, service = make_service(tmp_path)

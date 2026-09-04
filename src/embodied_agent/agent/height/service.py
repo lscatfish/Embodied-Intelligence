@@ -4,7 +4,10 @@
 ``BlockHeightService`` 拥有会话内全部高度状态：来源模式（进程级当前模式 +
 会话 pending）、start_session 冻结的人工档案 revision、逐实例视觉记录、
 MANUAL 逐实例消费登记（``record_manual_consumption``，任务报告口径）、
-步骤边界与动作高度唯一换算（``bind_to_observation``）。状态不放进
+模式变更会话聚合（``request_mode`` 有会话时按追加序进 ``snapshot.source_changes``，
+#1369 证据落盘）、补测/重建计数（``record_remeasure``，按 instance_id 累计进
+``snapshot.remeasure_counts``，#1374 报告口径）、步骤边界与动作高度唯一换算
+（``bind_to_observation``）。状态不放进
 VisionService/AssemblyWorkspace/AppConfig 或任务对象私有字典。
 
 来源两态互不静默兜底：MULTIVIEW 只接受同一 ``instance_id`` 的 VALID 视觉记录，

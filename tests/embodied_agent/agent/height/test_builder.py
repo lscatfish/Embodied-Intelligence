@@ -297,6 +297,31 @@ async def test_inconsistent_recovery_exhausted_marks_unresolved(tmp_path):
     assert report.unresolved_instance_ids == ("b1",)
     assert len(explorer.observe_calls) == 3  # 恰重观测 3 次后放弃
     assert len(multiview.calls) == 5  # b1 四连测失败 + b2 建档
+    # 重观测后仍返回同 id b1（轨迹未断，普通重观测/测不稳场景）：身份未改变，
+    # 不构成重建，rebuild 计数为 0（#1374/#1339-W4 评审 SP-01）
+    assert heights.snapshot("s1").remeasure_counts == ()
+
+
+@pytest.mark.asyncio
+async def test_same_instance_reobserve_no_rebuild_count(tmp_path):
+    """inconsistent 后重观测仍同实例（无 moved 事件、轨迹未断）：同实例续测不计数。
+
+    锁定评审 SP-01 口径：``_replacement_instance`` 同色唯一候选可能是同 id 实例
+    （短暂遮挡/静止检查失败后轨迹未断），此时未发生身份连续性失效，rebuild=0。
+    """
+    explorer = FakeExplorer()
+    explorer.survey_queue.append(make_snapshot(blocks=(make_instance(instance_id="b1", color="RED"),)))
+    multiview = FakeMultiview()
+    multiview.enqueue("inconsistent", None)  # b1 第一次测量静止/身份检查失败
+    multiview.enqueue("valid", 0.030)  # 重观测后仍同 id b1，续测成功
+    builder, heights = make_builder(tmp_path, explorer, multiview)
+    heights.start_session("s1")
+
+    report = await builder.build(session_id="s1", motion=object())
+
+    assert report.valid_instance_ids == ("b1",)
+    assert len(explorer.observe_calls) == 1
+    assert heights.snapshot("s1").remeasure_counts == ()  # 同实例续测不计数（普通重观测）
 
 
 # ─── 新会话清空旧高度 ───
