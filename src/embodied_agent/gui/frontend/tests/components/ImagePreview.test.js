@@ -4,7 +4,35 @@ import { describe, expect, it } from 'vitest'
 import { nextTick } from 'vue'
 
 import ImagePreview from '../../src/components/ImagePreview.vue'
+import en from '../../src/locales/en.json'
+import zh from '../../src/locales/zh.json'
 import { makeTaskRecord, makeTaskSession } from '../fixtures/task_image.js'
+
+// 以真实 locale JSON 解析键（测试基建默认 $t/$te 为直通假件，此处按需覆盖）
+function resolveKey(dict, key, params = {}) {
+  const value = key.split('.').reduce((node, part) => (node == null ? node : node[part]), dict)
+  if (typeof value !== 'string') return key
+  return value.replace(/\{(\w+)\}/g, (_, name) => (name in params ? params[name] : `{${name}}`))
+}
+function hasKey(dict, key) {
+  const value = key.split('.').reduce((node, part) => (node == null ? node : node[part]), dict)
+  return typeof value === 'string'
+}
+
+// STEP_SKIPPED 跳过原因值域（AssemblyStepFailure / EntityResolveFailure / unresolved_step，
+// 经 last_result.code 投影进 results.* 键，issue #1338 与 W4 评审 P3 遗留）
+const SKIP_REASON_KEYS = [
+  'tray_occupied',
+  'block_not_found',
+  'source_unavailable',
+  'tray_not_found',
+  'tray_pose_uncertain',
+  'height_unresolved',
+  'target_unresolved',
+  'carried_unconfirmed',
+  'prerequisite_unavailable',
+  'unresolved_step',
+]
 
 describe('ImagePreview', () => {
   it('人工选择历史图片后暂停跟随，并可回到最新图片', async () => {
@@ -75,5 +103,63 @@ describe('ImagePreview', () => {
 
     expect(wrapper.find('.media img').attributes('src')).toContain('/api/images/task-1.jpg?v=1')
     expect(wrapper.text()).toContain('imagePreview.noOverlay')
+  })
+
+  it('跳过原因 i18n 键 zh/en 双语齐全（跳过原因不静默丢弃）', () => {
+    for (const reason of SKIP_REASON_KEYS) {
+      const key = `imagePreview.activity.results.${reason}`
+      expect(hasKey(zh, key), `zh 缺键 ${key}`).toBe(true)
+      expect(hasKey(en, key), `en 缺键 ${key}`).toBe(true)
+    }
+  })
+
+  it('last_result 携带跳过原因时渲染明确文案（不再静默丢弃）', async () => {
+    const wrapper = mount(ImagePreview, {
+      props: {
+        session: makeTaskSession({
+          activity: {
+            code: 'starting_assembly_step',
+            params: { block_color: '红', target_kind: 'tray', target_color: '黄' },
+            step: 1,
+            total: 3,
+            last_result: { code: 'height_unresolved', params: { block_color: '红' } },
+            updated_at: '2026-08-10T10:00:00+08:00',
+          },
+        }),
+      },
+      global: {
+        mocks: {
+          $t: (key, params) => resolveKey(zh, key, params),
+          $te: (key) => hasKey(zh, key),
+        },
+      },
+    })
+    await nextTick()
+    expect(wrapper.text()).toContain('上一条已跳过：红色方块高度测量未确定')
+  })
+
+  it('叠放携带状态未确认的跳过原因同样渲染（carried_unconfirmed）', async () => {
+    const wrapper = mount(ImagePreview, {
+      props: {
+        session: makeTaskSession({
+          activity: {
+            code: 'starting_assembly_step',
+            params: { block_color: '蓝', target_kind: 'block', target_color: '红' },
+            step: 2,
+            total: 3,
+            last_result: { code: 'carried_unconfirmed', params: { block_color: '蓝' } },
+            updated_at: '2026-08-10T10:00:00+08:00',
+          },
+        }),
+      },
+      global: {
+        mocks: {
+          $t: (key, params) => resolveKey(zh, key, params),
+          $te: (key) => hasKey(zh, key),
+        },
+      },
+    })
+    await nextTick()
+    expect(wrapper.text()).toContain('上一条已跳过：蓝色方块携带状态未确认，保持抬升')
   })
 })
