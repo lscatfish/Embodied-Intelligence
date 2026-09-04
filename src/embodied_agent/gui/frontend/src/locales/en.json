@@ -128,10 +128,12 @@
         "block_not_found": "Previous instruction skipped: the {block_color} block was not found",
         "tray_not_found": "Previous instruction skipped: the {target_color} tray was not found",
         "tray_pose_uncertain": "Previous instruction skipped: the {target_color} tray pose is uncertain",
+        "height_unresolved": "Previous instruction skipped: the {block_color} block height measurement is unresolved",
         "source_unavailable": "Previous instruction skipped: the {block_color} block source is unavailable",
         "target_unresolved": "Previous instruction skipped: the {target_color} target could not be resolved uniquely",
+        "carried_unconfirmed": "Previous instruction skipped: carry state of the {block_color} block is unconfirmed, keeping it raised",
         "prerequisite_unavailable": "Previous instruction skipped: prerequisites not met",
-        "placement_failed": "Previous instruction skipped: placement check failed for the {block_color} block"
+        "unresolved_step": "Previous instruction skipped: instruction parsing was unresolved"
       }
     }
   },

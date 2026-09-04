@@ -85,6 +85,14 @@ class TaskActivity:
         if self.kind is TaskActivityKind.AREA_EXPLORATION_FAILED:
             return "托盘区探索失败，本轮装配中止，请检查目标区"
         if self.kind is TaskActivityKind.PLACEMENT_ANOMALOUS:
+            # 复检异常按 target_kind 分型（W4 评审 P3 遗留修复）：block 叠放场景
+            # 不再固定「托盘」措辞——预测位置是承载方块顶面（口径与 step 日志
+            # 「距承载 <色> 顶面」一致），tray（含历史缺省 target_kind=None）
+            # 维持入槽预测槽位语义
+            if self.target_kind == "block":
+                if self.reason == "slideout":
+                    return f"{self.block_color}方块疑似滑出{self.target_color}方块承载顶面，已标记异常"
+                return f"{self.block_color}方块放置位置偏离{self.target_color}方块承载顶面，已标记异常"
             if self.reason == "slideout":
                 return f"{self.block_color}方块疑似滑出{self.target_color}托盘，已标记异常"
             return f"{self.block_color}方块放置位置偏离{self.target_color}托盘，已标记异常"

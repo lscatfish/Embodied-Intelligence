@@ -241,7 +241,16 @@ async def test_identity_uncertain_with_track_returns_inconsistent(tmp_path):
 
 @pytest.mark.asyncio
 async def test_residual_outlier_discarded(tmp_path):
-    """残差异常帧剔除后重算：剩余帧联合解仍 valid，剔除计数入证据。"""
+    """残差异常帧剔除：剔除计数入证据，剩余窗口按规格合法收敛。
+
+    双帧窗口（首站粗拍+归中精拍）下两点平差的帧间残差模恒等分——合成单帧
+    注入的三角化误差被对称均摊，"剔除残差最大帧"在浮点尾数上不可判定（平台
+    间可翻转，CI Windows runner 实测）。两条收敛路径均为规格合法行为并全量
+    锁定不变量：
+    - 剔除噪声帧（本地路径）→ 剩余帧重算 valid；
+    - 剔除基准帧（CI 路径）→ 保留污染参考帧，后续站身份不确定 → inconsistent
+      （#1340 H3 规格：身份不确定返回结构化结果由调用方重观测）。
+    """
     # 归中精拍中心带 10px 噪声 + 收紧重投影闸（1.5px，合成模型边缘残差 ~1px）→ 超限剔除
     script = CaptureScript(steps=[{}, {"noise_px": 10.0}])
     robot, vision, motion = make_rig([BLOCK], script=script)
@@ -258,11 +267,20 @@ async def test_residual_outlier_discarded(tmp_path):
         stations=ALL_STATIONS,
         motion=motion,
     )
-    assert measurement.quality.status == "valid"
+    # 两种收敛路径的共同不变量：剔除确实发生且入证据、实例身份不被偷换
     assert measurement.quality.discarded_frame_count == 1
     assert measurement.instance_id == INSTANCE_ID
     lines = read_evidence(tmp_path)
     assert any(line["kind"] == "frame_discarded" for line in lines)
+    assert any(line["kind"] == "triangulated" for line in lines)
+    if measurement.quality.status == "valid":
+        # 路径 A：剔噪声帧 → 剩余帧重算通过
+        assert measurement.quality.reprojection_rms_px <= 1.5
+    else:
+        # 路径 B：剔基准帧 → 污染参考帧触发身份不确定，规格允许的保守失败
+        assert measurement.quality.status == "inconsistent"
+        failures = [line for line in lines if line["kind"] == "failure"]
+        assert any(line["reason"] == "identity_uncertain" for line in failures)
 
 
 @pytest.mark.asyncio

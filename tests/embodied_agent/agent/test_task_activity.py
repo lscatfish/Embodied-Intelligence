@@ -71,6 +71,28 @@ class TestAnnouncementText:
         )
         assert activity.announcement_text() == "红方块疑似滑出黄托盘，已标记异常"
 
+    def test_placement_anomalous_block_deviation(self):
+        """block 叠放复检偏离：预测位置 = 承载方块顶面，不再固定「托盘」措辞（W4 评审 P3）。"""
+        activity = TaskActivity(
+            kind=TaskActivityKind.PLACEMENT_ANOMALOUS,
+            block_color="蓝",
+            target_kind="block",
+            target_color="红",
+            reason="deviation",
+        )
+        assert activity.announcement_text() == "蓝方块放置位置偏离红方块承载顶面，已标记异常"
+
+    def test_placement_anomalous_block_slideout(self):
+        """block 叠放复检滑出：预测位置 = 承载方块顶面（口径与 step 日志「距承载<色>顶面」一致）。"""
+        activity = TaskActivity(
+            kind=TaskActivityKind.PLACEMENT_ANOMALOUS,
+            block_color="蓝",
+            target_kind="block",
+            target_color="红",
+            reason="slideout",
+        )
+        assert activity.announcement_text() == "蓝方块疑似滑出红方块承载顶面，已标记异常"
+
     @pytest.mark.parametrize(
         ("reason", "fields", "expected"),
         [
@@ -102,6 +124,10 @@ class TestAnnouncementText:
             ("source_unavailable", {"block_color": "红"}, "红方块源不可用，跳过"),
             ("target_unresolved", {"target_color": "黄"}, "黄目标无法唯一解析，跳过"),
             ("prerequisite_unavailable", {"step": 2}, "第2步前置条件未满足，跳过"),
+            # 叠放携带状态未确认（#1338 §6）：保持抬升不释放
+            ("carried_unconfirmed", {"block_color": "红"}, "红方块携带状态未确认，保持抬升，跳过"),
+            # 解析层未决步骤（#1338 §5.4）：保留原序号
+            ("unresolved_step", {"step": 4}, "第4步任务指令解析未决，跳过"),
         ],
     )
     def test_step_skipped(self, reason, fields, expected):
