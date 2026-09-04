@@ -905,6 +905,47 @@ class TestAssemblyTask:
         # 会话已收口（异常上抛也不残留会话）
         assert heights.start_session("s2").session_id == "s2"
 
+    @pytest.mark.asyncio
+    async def test_both_evidence_saves_fail_raise_first_chained_second(self, tmp_path, monkeypatch):
+        """finally 双证据都失败（W4h 评审 P3 第一条）：raise 第一个异常并链式携带
+        第二个（``__cause__``），保序不颠倒；会话已收口不残留。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            source_blocks=("RED",),
+        )
+        heights, builder = make_height_stack(
+            tmp_path / "height",
+            explorer=explorer,
+            multiview=ctx.multiview,
+            vision=ctx.vision,
+            sites=ctx.sites,
+            cancel=ctx.cancel,
+            log=ctx.log,
+            robot=ctx.robot,
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer, heights=heights, height_builder=builder)
+
+        def _catalog_fail(session_id, snapshot):
+            raise OSError("目录写盘失败")
+
+        def _changes_fail(session_id, changes):
+            raise RuntimeError("变更写盘失败")
+
+        monkeypatch.setattr(ctx.evidence, "save_height_catalog", _catalog_fail)
+        monkeypatch.setattr(ctx.evidence, "save_height_source_changes", _changes_fail)
+        with pytest.raises(OSError, match="目录写盘失败") as excinfo:
+            await runner.start()
+        # 第二个异常链式携带（第一个为主异常、第二个为 cause）
+        assert isinstance(excinfo.value.__cause__, RuntimeError)
+        assert str(excinfo.value.__cause__) == "变更写盘失败"
+        # 会话已收口（异常上抛也不残留会话）
+        assert heights.start_session("s2").session_id == "s2"
+
     # 五条入槽配对（5+0 / 5+1 复检帧脚本按此出帧）
     _FIVE_TRAY_STEPS = (("红", "黄"), ("绿", "红"), ("蓝", "绿"), ("紫", "蓝"), ("橙", "紫"))
 

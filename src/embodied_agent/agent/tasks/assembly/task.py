@@ -318,8 +318,9 @@ class AssemblyTaskRunner(BaseTask):
             # 对象，会话收口后仍可序列化——证据写盘失败（如 OSError）不得跳过
             # 会话收口，否则残留会话令下一局 start_session 直接 RuntimeError。
             # 两份证据独立落盘（W4h 评审 SP-04）：save_height_catalog 抛错不得连带
-            # 跳过 save_height_source_changes——各自 try/except 收集异常，结束统一
-            # 抛第一个（保序）；异常仍上抛不残留会话。
+            # 跳过 save_height_source_changes——各自 try/except 收集异常，每份失败
+            # 各打一行日志，结束统一抛第一个（保序）；两个都失败时 raise 第一个
+            # 并链式携带第二个（from save_errors[1]）；异常仍上抛不残留会话。
             final_snapshot = self._heights.snapshot(session_id=session_id)
             self._final_height_records = final_snapshot.records
             self._final_manual_consumptions = final_snapshot.manual_consumptions
@@ -331,14 +332,18 @@ class AssemblyTaskRunner(BaseTask):
             try:
                 ctx.evidence.save_height_catalog(session_id=session_id, snapshot=final_snapshot)
             except Exception as exc:
+                ctx.log("agent", "task2_height_catalog_fail", f"高度目录证据写盘失败: {exc}")
                 save_errors.append(exc)
             # 模式变更证据始终落盘（#1369/#1340 §五.8）：空 changes 也落，证明本局
             # 无模式切换（final_snapshot 为 end_session 前缓存的不可变值对象）
             try:
                 ctx.evidence.save_height_source_changes(session_id=session_id, changes=final_snapshot.source_changes)
             except Exception as exc:
+                ctx.log("agent", "task2_height_source_changes_fail", f"高度来源变更证据写盘失败: {exc}")
                 save_errors.append(exc)
             if save_errors:
+                if len(save_errors) > 1:
+                    raise save_errors[0] from save_errors[1]
                 raise save_errors[0]
 
         # 6. 三态收口（#1338 §九）：报告记录解析状态、三态执行结果、card/
