@@ -251,6 +251,32 @@ class SceneClassification:
     transitions: tuple[ObservationTransition, ...] = ()
 
 
+class BoardMotionVerdict(StrEnum):
+    """板移动三态复核结论（#1380/#1373，W6 放置前复核消费）。
+
+    unchanged = 板相对基线无显著移动；moved = 显著移动（携带相对基线变换）；
+    inconsistent = 证据矛盾或无拟合，板状态不可信。
+    """
+
+    UNCHANGED = "unchanged"
+    MOVED = "moved"
+    INCONSISTENT = "inconsistent"
+
+
+@dataclass(frozen=True)
+class BoardRecheckResult:
+    """单帧板状态复核结果（#1380：值对象归 models，纯函数入口在 assessment）。
+
+    - verdict：三态结论（见 ``BoardMotionVerdict``）；
+    - transform：MOVED 时的相对基线板变换（其余状态 None）；
+    - reason：人类可读原因。
+    """
+
+    verdict: BoardMotionVerdict
+    transform: BoardTransform | None
+    reason: str
+
+
 # binding_for 的状态秩：confirmed > candidate > unresolved/inconsistent > unknown
 _REGION_STATUS_RANK: dict[RegionStatus, int] = {
     RegionStatus.UNKNOWN: 0,
@@ -275,6 +301,10 @@ class ExplorationSnapshot:
     # 会话实例轨迹与观察事件（issue #1331 W1；探索层持有并随快照发布）
     tracks: tuple[BlockTrack, ...] = ()
     transitions: tuple[ObservationTransition, ...] = ()
+    # 发布场景分类（#1373/#1380 W5）：observe_at_current 完整观察管线的 finalize
+    # 产物直消费入口（六槽完整 + 无容差板先拟合的真实板变换与观测位置）；
+    # 其他发布路径（discover/bootstrap 等）不携带（None）
+    classification: SceneClassification | None = None
 
     def block_for(self, instance_id: str) -> BlockObservation | None:
         """按实例 ID 查块观测；无返回 None。"""

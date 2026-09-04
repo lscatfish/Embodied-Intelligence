@@ -601,3 +601,148 @@ class TestObservationTransitionCommit:
         assert ws.relation_for_block("B_RED_1").state is RelationState.CONFIRMED
         assert result.board_revision == 0
         assert compensation.follows == []
+
+    @pytest.mark.asyncio
+    async def test_board_inconsistent_keeps_old_baseline(self):
+        """board_inconsistent 事件不修改旧基线（#1380 三态：INCONSISTENT 保留旧
+        状态，既不传播也不回滚——禁止按旧坐标执行动作由消费方 W6 复核闸承接）。"""
+        compensation = RecordingCompensation()
+        ws = self._atomic_workspace(compensation)
+        before = ws.prior_positions(WorkspaceObject.tray("绿"))
+
+        result = await ws.apply_observation_transitions(
+            [
+                ObservationTransition(
+                    kind="board_inconsistent",
+                    scope="scene",
+                    instance_id=None,
+                    previous_xy_m=None,
+                    current_xy_m=None,
+                    board_transform=None,
+                    evidence_ids=(),
+                    reason="锚点无法由一个刚体模型解释",
+                )
+            ]
+        )
+
+        assert result.applied is True
+        assert result.board_revision == 0
+        assert ws.prior_positions(WorkspaceObject.tray("绿")) == before
+        assert ws.relation_for_block("B_RED_1").state is RelationState.CONFIRMED
+        assert compensation.follows == []
+
+
+class TestBoardBaselineTransform:
+    """基线 local→world 变换导出与复合（#1380/#1373）：record 校验拟合产物、
+    板跟随后随 M 复合（与槽位传播同口径）、reset 清空。"""
+
+    def test_record_exports_validation_fit(self):
+        """record 后 board_baseline_transform() = 校验拟合：施加档案局部槽逐点
+        还原基线槽位（公开施加器 oracle）；未建返回 None。"""
+        ws = AssemblyWorkspace(RecordingCompensation())
+        assert ws.board_baseline_transform() is None
+
+        submission, profile = tray_baseline_submission()
+        ws.record_tray_baseline(submission, profile=profile)
+
+        transform = ws.board_baseline_transform()
+        assert transform is not None
+        local_by_id = {slot.slot_id: slot for slot in profile.slots}
+        for slot in submission.slots:
+            local = local_by_id[slot.slot_id]
+            assert transform.apply_point(local.x_m, local.y_m) == pytest.approx(slot.center_xy_m, abs=1e-9)
+
+    @pytest.mark.asyncio
+    async def test_follow_composes_baseline_transform(self):
+        """板跟随后基线变换随 M 复合（不复合则下次 classify 的 M 以旧基准计算、
+        双重传播）：复合后施加档案局部槽 = 传播后的基线槽位。"""
+        ws = _workspace(RecordingCompensation())
+        submission, profile = tray_baseline_submission()
+        ws.record_tray_baseline(submission, profile=profile)
+
+        ok = await ws.commit_board_follow(_translation(0.03), _observed_at(dx=0.03))
+
+        assert ok is True
+        transform = ws.board_baseline_transform()
+        assert transform is not None
+        local_by_id = {slot.slot_id: slot for slot in profile.slots}
+        for slot in submission.slots:
+            local = local_by_id[slot.slot_id]
+            expected = (slot.center_xy_m[0] + 0.03, slot.center_xy_m[1])
+            assert transform.apply_point(local.x_m, local.y_m) == pytest.approx(expected, abs=1e-9)
+
+    def test_reset_clears_baseline_transform(self):
+        ws = _workspace(RecordingCompensation())
+        submission, profile = tray_baseline_submission()
+        ws.record_tray_baseline(submission, profile=profile)
+        assert ws.board_baseline_transform() is not None
+
+        ws.reset_game()
+
+        assert ws.board_baseline_transform() is None
+
+
+class TestFollowSignificanceVerdict:
+    """跟随显著性判定走 board_motion_verdict（#1380：与位移幅值解耦，无固定
+    25mm/3° 门槛）——亚噪声位移仅裁决不写补偿，显著位移写补偿传播。"""
+
+    @pytest.mark.asyncio
+    async def test_sub_noise_motion_resolves_without_commit(self):
+        """亚噪声位移（2mm < 3σ_floor=3mm，精拟合）：FOLLOW 但不写补偿、先验不动。"""
+        compensation = RecordingCompensation()
+        ws = _workspace(compensation)
+        before = ws.prior_positions(WorkspaceObject.tray("黄"))
+        residual = TrayObject(x=TRAY_PRIORS["黄"][0] + 0.002, y=TRAY_PRIORS["黄"][1], color="黄")
+
+        outcome = await ws.follow_board(
+            target_color="黄",
+            candidates=[residual],
+            observed=_observed_at(dx=0.002),
+            trigger=BoardFollowTrigger.POSITION_DEVIATION,
+        )
+
+        assert outcome.action is BoardFollowAction.FOLLOW
+        assert compensation.follows == []
+        assert ws.prior_positions(WorkspaceObject.tray("黄")) == before
+
+    @pytest.mark.asyncio
+    async def test_weak_evidence_small_motion_not_significant(self):
+        """弱证据（3 锚点带 ±7mm 残差 → σ≈4mm 量级）下 5mm 均值位移不显著——
+        幅值相同、拟合不确定度不同，判定随证据伸缩（旧固定 25mm 门槛则两例同判）。
+        锚点取非共线三槽（红/橙/绿），x 向偏移 +12/−2/+5mm（均值 +5mm）。"""
+        compensation = RecordingCompensation()
+        ws = _workspace(compensation)
+        offsets = {"T_RED": 0.012, "T_ORANGE": -0.002, "T_GREEN": 0.005}
+        observed = {
+            key: replace(slot, x_m=slot.x_m + offsets[key]) for key, slot in _observed_at().items() if key in offsets
+        }
+        residual = TrayObject(x=TRAY_PRIORS["黄"][0] + 0.005, y=TRAY_PRIORS["黄"][1], color="黄")
+
+        outcome = await ws.follow_board(
+            target_color="黄",
+            candidates=[residual],
+            observed=observed,
+            trigger=BoardFollowTrigger.POSITION_DEVIATION,
+        )
+
+        assert outcome.action is BoardFollowAction.FOLLOW
+        assert compensation.follows == []
+
+    @pytest.mark.asyncio
+    async def test_significant_motion_commits(self):
+        """显著位移（30mm ≫ 3σ）：写补偿、先验随 M 传播（board_revision +1）。"""
+        compensation = RecordingCompensation()
+        ws = _workspace(compensation)
+
+        outcome = await ws.follow_board(
+            target_color="黄",
+            candidates=[TrayObject(x=TRAY_PRIORS["黄"][0] + 0.03, y=TRAY_PRIORS["黄"][1], color="黄")],
+            observed=_observed_at(dx=0.03),
+            trigger=BoardFollowTrigger.POSITION_DEVIATION,
+        )
+
+        assert outcome.action is BoardFollowAction.FOLLOW
+        assert len(compensation.follows) == 1
+        assert ws.prior_positions(WorkspaceObject.tray("黄"))[0][0] == pytest.approx(
+            TRAY_PRIORS["黄"][0] + 0.03, abs=1e-9
+        )

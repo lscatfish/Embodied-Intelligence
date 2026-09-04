@@ -26,8 +26,10 @@
 场景归类（方案 §7 九步 + 板先、块后，逐条落实于 ``classify_scene_candidates``）：
 1. 读托盘基线（``context.tray_baseline``，workspace 一次性导出不可变上下文）；
    基线未建 → unresolved；
-2. 基线槽经当前变换生成六槽预测位置（``BoardTransform.apply_point``；本批探索
-   快照尚无变换字段，恒等——板跟随唯一提交路径已把基线随 M 传播，基线即最新位姿）；
+2. 基线槽经当前变换生成六槽预测位置（``BoardTransform.apply_point``）：profile +
+   baseline_transform 接入（#1380/#1373 无容差路径）时预测基准 = ``match_slots_to_profile``
+   对静态构型档案的局部→世界拟合——板动任意大幅预测都正确；缺省降级路径恒等
+   （板跟随唯一提交路径已把基线随 M 传播，基线即最新位姿）；
 3. 同色候选中心落在该色槽预测容差内 → 解释为该槽直接观测；
 4. 已确认（CONFIRMED）block_on_slot 关系优先解释已占用槽：容差内方块色候选
    解释为方块标记（进 block_candidates，``region_roles`` 含 ``tray_area``），
@@ -75,6 +77,8 @@ from embodied_agent.agent.observation.models import (
     BlockAssociationResult,
     BlockCandidateObservation,
     BlockOnSlotRelation,
+    BoardMotionVerdict,
+    BoardRecheckResult,
     ObservationAmbiguity,
     ObservationTransition,
     RegionStatus,
@@ -90,6 +94,7 @@ from embodied_agent.calibration.board.pose import (
     BoardTransform,
     SlotObservation,
     estimate_board_transform,
+    relative_transform,
 )
 from embodied_agent.vision.models import (
     ColorCandidate,
@@ -118,12 +123,13 @@ TRAY_RMS_GATE_M = 0.01
 # 直接槽 3 个（= MIN_FIT_ANCHORS 可拟合但不冗余）不提交，换观察点/合并继续。
 # 未校准待 #1351 实测
 TRAY_BASELINE_MIN_DIRECT_SLOTS = 4
-# 板移动事件显著门槛（米/度）：检测噪声数 mm 之上、classify 槽匹配容差
-# （SLOT_MATCH_TOLERANCE_M=0.02）之下——本函数拟合的锚点被容差限定在小到中幅
-# 板动；超过容差的板动由板跟随链路（follow_board 无容差锚点）处理，不在此判定
-# （判据常量待 #1351 实测）
-BOARD_MOVED_SIGNIFICANT_M = 0.005
-BOARD_MOVED_SIGNIFICANT_DEG = 1.0
+# 板移动统计检验噪声下限（米）：完美拟合（rms=0）时 σ 退化保护；检测噪声物理底
+# ~1mm。噪声模型参数，非位移幅值阈值（#1380：判定与移动幅值解耦）。未校准待 #1351
+_BOARD_SIGMA_FLOOR_M = 0.001
+# 板移动统计检验的角度不确定度退化尺度（米）：σ_angle ≈ σ_position / R 的 R——
+# 锚点构型尺度由 inlier 无法得出，退化为典型托盘半径 85mm×2/3 量级。噪声模型
+# 参数，非角度幅值阈值（#1380）。未校准待 #1351
+_BOARD_ROT_SCALE_M = 0.08
 
 # 可见构型锚点来源（直接可见槽 + 方块标记，方案 §7「有效构型锚点」；propagated 不算）
 MATCHED_SLOT_SOURCES = frozenset({"direct_line", "direct_color", "block_marker"})
@@ -136,12 +142,21 @@ class SceneAssessmentContext:
 
     - tray_baseline：槽键（"T_RED" 式）→ 基线槽观测（SlotObservation，含框角建档）；
     - relations：当前生效的方块-槽位固连关系（含 ANOMALOUS，评估层自行按状态裁决）；
-    - instance_colors：实例色登记（instance_id → 英文色）。
+    - instance_colors：实例色登记（instance_id → 英文色）；
+    - profile：静态构型档案（#1380/#1373，explorer 会话注入；与 baseline_transform
+      同时非 None 时 classify 走无容差板先拟合路径）；
+    - baseline_transform：基线 local→world 变换（workspace record 时产生并导出，
+      板跟随提交时随 M 复合更新）。
+
+    profile/baseline_transform 为 None = 未接线降级路径（恒等预测，基线即最新
+    位姿）。【删除时限：#1351 联合验收后删除降级路径，生产恒非 None】
     """
 
     tray_baseline: tuple[tuple[str, SlotObservation], ...]
     relations: tuple[BlockOnSlotRelation, ...]
     instance_colors: tuple[tuple[str, str], ...]
+    profile: TrayConstellationProfile | None = None
+    baseline_transform: BoardTransform | None = None
 
 
 @dataclass(frozen=True)
@@ -417,6 +432,29 @@ def board_transform_from_anchors(
     return estimate_board_transform(observed=observed_map, anchor=anchor_map)
 
 
+def board_motion_verdict(transform: BoardTransform, *, confidence: float = 3.0) -> bool:
+    """板移动统计显著性检验（#1380）：平移或旋转超出拟合不确定度 confidence 倍。
+
+    σ_position = max(rms_residual_m / sqrt(inlier_count), _BOARD_SIGMA_FLOOR_M)；
+    σ_angle ≈ σ_position / R（R = 锚点构型尺度，由 inlier 无法得出——退化为
+    σ_position / _BOARD_ROT_SCALE_M，典型托盘半径 85mm×2/3 量级）。返回 True =
+    显著移动（BOARD_MOVED）。
+
+    显著性与移动幅值解耦（#1380 验收：无固定 5mm/25mm/1° 位移阈值）——拟合
+    不确定度大（锚点少/残差大）时同样的位移更难判显著，噪声小（多锚点精拟合）
+    时亚毫米位移也可判显著。判据常量未校准待 #1351 实测。
+    """
+    sigma_position = (
+        max(transform.rms_residual_m / math.sqrt(transform.inlier_count), _BOARD_SIGMA_FLOOR_M)
+        if transform.inlier_count > 0
+        else _BOARD_SIGMA_FLOOR_M
+    )
+    sigma_angle_deg = sigma_position / _BOARD_ROT_SCALE_M
+    return math.hypot(transform.dx_m, transform.dy_m) > confidence * sigma_position or (
+        abs(transform.rotation_deg) > confidence * sigma_angle_deg
+    )
+
+
 def candidates_by_color(candidates: Sequence[ColorCandidate]) -> dict[str, tuple[ColorCandidate, ...]]:
     """平铺颜色候选按英文色名分组（保持插入序）。
 
@@ -440,13 +478,22 @@ def classify_scene_candidates(
     - snapshot：detect_observation 产出的原始采图快照（tray_slots 为已解算到共同
       世界系的九色候选；color_candidates 像素候选仅作质量证据，经 candidate_id
       回链，不再生成第二个实体）。
-    - context：workspace 一次性导出的不可变评估上下文。
+    - context：workspace 一次性导出的不可变评估上下文（profile/baseline_transform
+      同时非 None 时走 #1380/#1373 无容差路径，见下）。
+
+    无容差板先拟合（#1380/#1373）：context.profile 与 context.baseline_transform
+    同时在场时，先 ``match_slots_to_profile`` 对静态构型档案拟合局部→世界变换
+    T₀（锚点 = 档案局部坐标，板动任意大幅都能拟合），六槽预测 = T₀ 施加档案局部
+    槽——预测不受槽匹配容差限制；终拟合（直接槽 + 方块标记混合锚点，锚 = 档案
+    局部）得 T_frame，``board_transform`` = ``relative_transform(T_frame,
+    baseline_transform)``（本帧相对基线的板变换）。档案联合匹配失败（锚点不足/
+    矛盾）→ 板解释失败路径（§7.6 语义保留），整帧按 match.status 降级。缺省
+    降级路径（profile/baseline_transform 任一为 None）保持恒等预测行为。
 
     输出六槽完整槽观测集 + 物块候选（BlockCandidateObservation，无实例身份）+
     结构化歧义 + 板先拟合变换 + 三态结论。托盘整体移动不归本函数恢复——那是板
     跟随链路（BoardPoseFollower → follow_board → commit_board_follow）的职责，
-    本函数把偏离如实记录为未匹配候选与 propagated 槽，并由 finalize 产出
-    board_moved 板事件。
+    本函数把拟合结果如实记录并由 finalize 产出 board_moved 板事件。
     """
     baseline = {slot_id: slot for slot_id, slot in context.tray_baseline}
     if not baseline:
@@ -465,9 +512,38 @@ def classify_scene_candidates(
     instance_colors = dict(context.instance_colors)
     tray_slots = snapshot.tray_slots
 
-    # §7 步骤 2：六槽预测位置 = 基线锚点经当前整板变换（本批恒等，见 _current_board_transform）
-    current = _current_board_transform()
-    predicted = {slot_id: current.apply_point(slot.x_m, slot.y_m) for slot_id, slot in baseline.items()}
+    # ── 板模型入路（#1380/#1373）──
+    # profile + baseline_transform 在场 → 无容差板先拟合（锚点 = 档案局部坐标，
+    # 预测不受槽匹配容差限制）；缺省 → 恒等降级（基线=最新提交位姿）。
+    profile_locals: dict[str, TraySlotLocal] | None = None
+    first_frame: BoardTransform | None = None
+    # 档案联合匹配失败的整帧降级结论（status, reason），非 None 时板模型恒视为失败
+    match_failure: tuple[Literal["unresolved", "inconsistent"], str] | None = None
+    if context.profile is not None and context.baseline_transform is not None:
+        match = match_slots_to_profile(candidates=tray_slots, profile=context.profile)
+        if match.status != "ok" or match.board_transform is None:
+            match_failure = (
+                "inconsistent" if match.status == "inconsistent" else "unresolved",
+                f"板解释失败（档案联合匹配 {match.status}）：{match.reason}",
+            )
+        else:
+            profile_locals = {local.slot_id: local for local in context.profile.slots}
+            first_frame = match.board_transform
+
+    if profile_locals is not None and first_frame is not None:
+        # 无容差路径：预测 = T₀ 施加档案局部槽（§7 步骤 2），锚点侧 = 档案局部
+        predicted = {
+            slot_id: first_frame.apply_point(local.x_m, local.y_m) for slot_id, local in profile_locals.items()
+        }
+        anchor_side: dict[str, SlotObservation] = {
+            slot_id: SlotObservation(x_m=local.x_m, y_m=local.y_m, frame_angle_deg=local.direction_deg)
+            for slot_id, local in profile_locals.items()
+        }
+    else:
+        # 降级路径（含档案联合匹配失败）：恒等预测（§7 步骤 2 旧语义），锚点侧 = 基线槽
+        current = _current_board_transform()
+        predicted = {slot_id: current.apply_point(slot.x_m, slot.y_m) for slot_id, slot in baseline.items()}
+        anchor_side = dict(baseline)
 
     # §7 步骤 7（先扫一遍命中情况）：候选落入槽容差的登记；一候选命中两槽容差 = 真歧义
     hit_slot: dict[int, str] = {}
@@ -492,6 +568,8 @@ def classify_scene_candidates(
 
     for slot_id, base_slot in baseline.items():
         slot_color = slot_id.removeprefix(TRAY_KEY_PREFIX)
+        # 锚点侧：无容差路径 = 档案局部槽；降级路径 = 基线槽（拟合基准随路径切换）
+        anchor_slot = anchor_side[slot_id]
         in_tol = [
             (index, obs)
             for index, obs in enumerate(tray_slots)
@@ -548,7 +626,7 @@ def classify_scene_candidates(
             slot_outputs[slot_id] = direct_obs
             anchors.append(
                 (
-                    base_slot,
+                    anchor_slot,
                     SlotObservation(
                         x_m=direct_obs.center_xy_m[0],
                         y_m=direct_obs.center_xy_m[1],
@@ -571,20 +649,34 @@ def classify_scene_candidates(
             )
             anchors.append(
                 (
-                    base_slot,
+                    anchor_slot,
                     SlotObservation(x_m=marker_obs.center_xy_m[0], y_m=marker_obs.center_xy_m[1], frame_angle_deg=None),
                 )
             )
         # 无任何可见解释的槽：留待拟合后传播补全（下方统一处理）
 
-    # 板先拟合（§6 + #1331 §七.1）：直接槽 + 方块标记的混合锚点；失败判据见模块 docstring
-    fitted = board_transform_from_anchors(anchors)
+    # 板先拟合（§6 + #1331 §七.1）：直接槽 + 方块标记的混合锚点；失败判据见模块
+    # docstring。档案联合匹配失败时不再对锚点二次拟合——板模型恒为失败（§7.6）
+    fitted = None if match_failure is not None else board_transform_from_anchors(anchors)
+    # 锚点 ≥ MIN_FIT_ANCHORS 仍拟合失败 = 几何矛盾（区别于锚点不足）
+    fit_contradicted = match_failure is None and fitted is None and len(anchors) >= MIN_FIT_ANCHORS
+    # 无容差路径关系增强终拟合：classify 锚点拟合失败或锚点不足时退回 T₀
+    # （match 已证明该拟合，classify 锚点贫乏不推翻它）
+    if first_frame is not None and not fit_contradicted:
+        frame_fit = fitted if fitted is not None else first_frame
+    else:
+        frame_fit = fitted
 
-    # 传播补全：无直接/标记解释的槽经拟合变换（无拟合时经当前变换=恒等）预测
+    # 传播补全：无直接/标记解释的槽经板模型变换预测；无板模型时退恒等（降级旧语义）
     for slot_id, base_slot in baseline.items():
         if slot_id in slot_outputs:
             continue
-        propagated = (fitted if fitted is not None else current).apply_slot(base_slot)
+        if profile_locals is not None and frame_fit is not None:
+            # 无容差路径：档案局部槽经 T_frame 传播（传播构造单点，见 _propagated_slot_observation）
+            slot_outputs[slot_id] = _propagated_slot_observation(profile_locals[slot_id], frame_fit)
+            continue
+        fallback = frame_fit if frame_fit is not None else _current_board_transform()
+        propagated = fallback.apply_slot(base_slot)
         slot_outputs[slot_id] = TraySlotObservation(
             slot_id=slot_id,
             color=slot_id.removeprefix(TRAY_KEY_PREFIX),
@@ -604,11 +696,11 @@ def classify_scene_candidates(
     for index, obs in enumerate(tray_slots):
         if index in consumed or index in ambiguous:
             continue
-        if fitted is None and obs.color in TRAY_SLOT_COLORS:
-            # 板解释失败（锚点不足或拟合失败）时，槽色候选无法区分「板位移后的
-            # 槽/槽上块」与「独立方块」（#1331 §七.6：板自身锚点不足不能区分板动
-            # 和块动，不猜测）——不进独立块候选（防幽灵方块实体），保留为结构化
-            # 歧义证据；纯块色（青/粉/棕）永不对应基线槽，照常按独立方块解释
+        if (frame_fit is None or fit_contradicted) and obs.color in TRAY_SLOT_COLORS:
+            # 板解释失败（锚点不足/拟合失败/档案联合匹配失败）时，槽色候选无法区分
+            # 「板位移后的槽/槽上块」与「独立方块」（#1331 §七.6：板自身锚点不足不能
+            # 区分板动和块动，不猜测）——不进独立块候选（防幽灵方块实体），保留为
+            # 结构化歧义证据；纯块色（青/粉/棕）永不对应基线槽，照常按独立方块解释
             board_unexplained.append((index, obs))
             continue
         independent_candidates.append(
@@ -626,7 +718,12 @@ def classify_scene_candidates(
         )
 
     if board_unexplained:
-        failure = "锚点不足" if len(anchors) < MIN_FIT_ANCHORS else "拟合失败"
+        if match_failure is not None:
+            failure = "档案联合匹配失败"
+        elif len(anchors) < MIN_FIT_ANCHORS:
+            failure = "锚点不足"
+        else:
+            failure = "拟合失败"
         problems.append(f"板解释失败（{failure}）：{len(board_unexplained)} 个槽色候选无法区分板位移与独立方块，不猜测")
 
     block_candidates_out = tuple(marker_candidates + independent_candidates)
@@ -635,9 +732,16 @@ def classify_scene_candidates(
         _board_unexplained_ambiguities(snapshot, board_unexplained)
     )
 
+    # 输出板变换：无容差路径 = T_frame 相对基线的变换 M（板动事件/关联归一化的
+    # 消费口径）；降级路径 = 基线锚点拟合（天然相对基线）；矛盾/失败 = None
+    if first_frame is not None and frame_fit is not None and not fit_contradicted:
+        board_transform_out: BoardTransform | None = relative_transform(frame_fit, context.baseline_transform)
+    else:
+        board_transform_out = fitted if match_failure is None else None
+
     # inconsistent 优先于 unresolved 上报：几何矛盾毒化整帧构型（传播不可信），
     # 局部歧义只影响个别槽的解释
-    if len(anchors) >= MIN_FIT_ANCHORS and fitted is None:
+    if fit_contradicted:
         return CandidateClassification(
             slots=slots_out,
             block_candidates=block_candidates_out,
@@ -646,12 +750,22 @@ def classify_scene_candidates(
             status="inconsistent",
             reason=f"锚点 {len(anchors)} 个仍拟合失败：位置/框角互不相容（几何矛盾），整板构型不可信",
         )
+    if match_failure is not None:
+        # 档案联合匹配失败：整帧按 match.status 降级（§7.6 语义保留，不猜测）
+        return CandidateClassification(
+            slots=slots_out,
+            block_candidates=block_candidates_out,
+            ambiguities=ambiguities_out,
+            board_transform=None,
+            status=match_failure[0],
+            reason="；".join(part for part in (match_failure[1], *problems) if part),
+        )
     if problems:
         return CandidateClassification(
             slots=slots_out,
             block_candidates=block_candidates_out,
             ambiguities=ambiguities_out,
-            board_transform=fitted,
+            board_transform=board_transform_out,
             status="unresolved",
             reason="；".join(problems),
         )
@@ -659,7 +773,7 @@ def classify_scene_candidates(
         slots=slots_out,
         block_candidates=block_candidates_out,
         ambiguities=ambiguities_out,
-        board_transform=fitted,
+        board_transform=board_transform_out,
         status="ok",
         reason="",
     )
@@ -679,10 +793,7 @@ def finalize_scene_classification(
     """
     board_events: list[ObservationTransition] = []
     transform = candidate_classification.board_transform
-    if transform is not None and (
-        math.hypot(transform.dx_m, transform.dy_m) > BOARD_MOVED_SIGNIFICANT_M
-        or abs(transform.rotation_deg) > BOARD_MOVED_SIGNIFICANT_DEG
-    ):
+    if transform is not None and board_motion_verdict(transform):
         board_events.append(
             ObservationTransition(
                 kind="board_moved",
@@ -692,7 +803,7 @@ def finalize_scene_classification(
                 current_xy_m=None,
                 board_transform=transform,
                 evidence_ids=(),
-                reason="板锚点拟合出显著刚体变换（板整体移动），由工作区原子提交基线传播",
+                reason="板锚点拟合出显著刚体变换（拟合不确定度检验，#1380），由工作区原子提交基线传播",
             )
         )
     if candidate_classification.status == "inconsistent":
@@ -729,6 +840,47 @@ def finalize_scene_classification(
         board_transform=candidate_classification.board_transform,
         ambiguities=ambiguities,
         transitions=tuple(board_events) + association.transitions,
+    )
+
+
+def recheck_board_state(
+    classification: SceneClassification,
+    *,
+    baseline_transform: BoardTransform | None,
+) -> BoardRecheckResult:
+    """单帧板状态三态复核（#1380，W6 放置前复核消费）。
+
+    判定树：classification.status=inconsistent → INCONSISTENT；无拟合
+    （board_transform=None，锚点不足/矛盾不可信）→ INCONSISTENT；有拟合 →
+    ``board_motion_verdict(M)`` 显著 → MOVED（携带相对基线变换 M），否则
+    UNCHANGED。M（classification.board_transform）已是相对基线口径（无容差
+    路径经 ``relative_transform``、降级路径锚点即基线），判定直接检验之；
+    baseline_transform 由调用方从 ``workspace.board_baseline_transform()``
+    取出对齐基线版本（W6 消费面锚点，不参与本判定）。
+    """
+    if classification.status == "inconsistent":
+        return BoardRecheckResult(
+            verdict=BoardMotionVerdict.INCONSISTENT,
+            transform=None,
+            reason=classification.reason or "板锚点无法由一个刚体模型解释，板状态不可信",
+        )
+    transform = classification.board_transform
+    if transform is None:
+        return BoardRecheckResult(
+            verdict=BoardMotionVerdict.INCONSISTENT,
+            transform=None,
+            reason="本帧无板拟合（锚点不足或档案联合匹配失败），板状态不可信",
+        )
+    if board_motion_verdict(transform):
+        return BoardRecheckResult(
+            verdict=BoardMotionVerdict.MOVED,
+            transform=transform,
+            reason="板锚点拟合出相对基线的显著刚体变换（板整体移动）",
+        )
+    return BoardRecheckResult(
+        verdict=BoardMotionVerdict.UNCHANGED,
+        transform=None,
+        reason="板相对基线无显著移动（拟合不确定度检验未过显著闸）",
     )
 
 
@@ -984,19 +1136,18 @@ def _build_ambiguities(
 
 
 def _current_board_transform() -> BoardTransform:
-    """最新整板变换：本批探索快照（ExplorationSnapshot）尚无变换字段，恒等。
+    """降级路径的最新整板变换：恒等（profile/baseline_transform 未接线的过渡路径）。
 
     板跟随唯一提交路径（commit_board_follow）已把托盘基线随 M 传播，恒等即
-    「基线 = 最新提交位姿」；后续批次在快照接入变换字段后改从
-    ``workspace.current_exploration()`` 读取。
+    「基线 = 最新提交位姿」；profile + baseline_transform 接线后 classify 走
+    无容差板先拟合（见 ``classify_scene_candidates``），本恒等仅剩降级路径消费
+    （【删除时限：#1351 联合验收后降级路径整体删除】）。
     """
     return BoardTransform(dx_m=0.0, dy_m=0.0, rotation_deg=0.0, inlier_count=0, rms_residual_m=0.0)
 
 
 __all__ = [
     "BLOCK_ONLY_COLORS",
-    "BOARD_MOVED_SIGNIFICANT_DEG",
-    "BOARD_MOVED_SIGNIFICANT_M",
     "CandidateClassification",
     "MATCHED_SLOT_SOURCES",
     "MIN_FIT_ANCHORS",
@@ -1011,10 +1162,12 @@ __all__ = [
     "assess_block_area",
     "assess_task_card",
     "assess_tray_area",
+    "board_motion_verdict",
     "board_transform_from_anchors",
     "candidates_by_color",
     "classify_scene_candidates",
     "complete_slots_from_profile",
     "finalize_scene_classification",
     "match_slots_to_profile",
+    "recheck_board_state",
 ]

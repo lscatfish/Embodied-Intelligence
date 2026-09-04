@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Literal
 from embodied_agent.agent.observation.assessment import (
     TRAY_RMS_GATE_M,
     SceneAssessmentContext,
+    board_motion_verdict,
 )
 from embodied_agent.agent.observation.models import (
     BLOCK_ONLY_COLORS,
@@ -66,15 +67,15 @@ if TYPE_CHECKING:
     from embodied_agent.calibration.compensation.session import PlacementCompensationService
 
 # 位置偏离触发阈值(米):沿用 #272 warning 阈值——槽位间距约 85mm,25mm 远在
-# 半间距之下、检测噪声之上
+# 半间距之下、检测噪声之上。**触发门槛而非移动判定**(#1380):它只回答「何时
+# 启动全板拟合裁决」(性能闸,避免每帧全板拟合),「板是否移动」由
+# assessment.board_motion_verdict 统计显著性检验判定(与位移幅值解耦)
 _POSITION_TRIGGER_M = 0.025
-# 框角跳变触发阈值(度):检测噪声 ~0.5° 之上、90° 折叠边界之内
+# 框角跳变触发阈值(度):检测噪声 ~0.5° 之上、90° 折叠边界之内。与
+# _POSITION_TRIGGER_M 同口径——触发门槛非移动判定(#1380)
 _FRAME_ANGLE_TRIGGER_DEG = 3.0
 # 裁决候选与预测槽位的匹配容差(米):检测噪声数 mm 之上、半槽间距之下
 _FOLLOW_SELECT_TOLERANCE_M = 0.02
-# 跟随显著性门槛:低于它的 M 视为检测噪声,不写补偿/审计(先验已足够准)
-_FOLLOW_SIGNIFICANT_M = 0.025
-_FOLLOW_SIGNIFICANT_DEG = 3.0
 
 
 @dataclass(frozen=True)
@@ -235,6 +236,10 @@ class AssemblyWorkspace:
         # 托盘六槽基线(槽键 "T_RED" 式 → 基坐标);None = 基线未建(槽状态一律 unknown)
         self._tray_baseline: dict[str, tuple[float, float]] | None = None
         self._tray_baseline_angles: dict[str, float] = {}
+        # 基线 local→world 变换(#1380/#1373):record_tray_baseline 校验拟合产物,
+        # 板跟随提交时随 M 复合更新——classify 无容差路径 M = relative_transform(
+        # T_frame, 本变换) 的基准;经 board_baseline_transform() 公开查询
+        self._tray_baseline_transform: BoardTransform | None = None
         # 当前探索快照(publish_exploration 发布,current_exploration 查询)
         self._exploration: ExplorationSnapshot | None = None
         # 建图先验:英文缝键 "T_RED" 式(WorkspaceObject.constellation_key) -> 平均基坐标
@@ -259,6 +264,7 @@ class AssemblyWorkspace:
         self._instance_colors.clear()
         self._tray_baseline = None
         self._tray_baseline_angles.clear()
+        self._tray_baseline_transform = None
         self._exploration = None
         self._mapped.clear()
         self._mapped_frame_angles.clear()
@@ -498,8 +504,19 @@ class AssemblyWorkspace:
                     angles[slot.slot_id] = slot.frame_angle_deg
         self._tray_baseline = baseline
         self._tray_baseline_angles = angles
+        # 基线 local→world 变换 = 校验拟合产物(#1380/#1373:classify 无容差路径的
+        # M 基准;板跟随时随 M 复合更新)
+        self._tray_baseline_transform = fitted
         self._mapped.update(baseline)
         self._mapped_frame_angles.update(angles)
+
+    def board_baseline_transform(self) -> BoardTransform | None:
+        """托盘基线 local→world 变换(#1380/#1373,W6 板状态复核消费入口)。
+
+        record_tray_baseline 校验拟合产物;板跟随提交时随 M 复合更新(与基线槽位
+        传播同口径);基线未建返回 None。
+        """
+        return self._tray_baseline_transform
 
     def publish_exploration(self, snapshot: ExplorationSnapshot) -> None:
         """发布当前探索快照,并从实体观测登记实例色(instance_id → 英文色)。"""
@@ -513,17 +530,21 @@ class AssemblyWorkspace:
         return self._exploration
 
     def observation_context(self) -> SceneAssessmentContext:
-        """一次性导出不可变单帧评估上下文（issue #1331 W3）。
+        """一次性导出不可变单帧评估上下文（issue #1331 W3 + #1380/#1373）。
 
         评估函数不得接收可变 workspace 对象，只消费本方法导出的不可变快照：
         tray_baseline = 槽键("T_RED" 式)→基线槽观测(含框角建档)，
         relations = 当前全部固连关系(含 ANOMALOUS，评估层按状态裁决，
-        ANOMALOUS 不入板锚点)，instance_colors = 实例色登记(instance_id→英文色)。
+        ANOMALOUS 不入板锚点)，instance_colors = 实例色登记(instance_id→英文色)，
+        baseline_transform = 基线 local→world 变换(classify 无容差路径的 M 基准；
+        None = 基线未建,降级路径自然成立)。profile 由 explorer 会话注入(本方法
+        不导出——档案不在 workspace 状态内)。
         """
         return SceneAssessmentContext(
             tray_baseline=tuple(self.tray_constellation().items()),
             relations=tuple(self._relations.values()),
             instance_colors=tuple(self._instance_colors.items()),
+            baseline_transform=self._tray_baseline_transform,
         )
 
     # ─── 场景 1:开局建图 ───
@@ -593,6 +614,10 @@ class AssemblyWorkspace:
     ) -> BoardAdjudication:
         """触发后裁决:全板观测估计 M → 选中槽身份交叉验证 → 跟随或中止。
 
+        M 显著性 = ``assessment.board_motion_verdict`` 统计检验(平移/旋转超出
+        拟合不确定度 confidence 倍;#1380:与位移幅值解耦,无固定 mm/° 门槛)——
+        不显著的 M 只裁决候选、不写补偿;显著的 M 进入提交顺序。
+
         跟随的提交顺序:补偿持久化成功后才发布内存先验(commit_board_follow);
         持久化失败 → ABORT(persist_failed),先验与经验一致停在旧世界。
         """
@@ -627,7 +652,7 @@ class AssemblyWorkspace:
             )
         selected = min(matches, key=lambda entry: entry[0])[1]
 
-        if self._is_significant(transform):
+        if board_motion_verdict(transform):
             if not await self.commit_board_follow(transform, observed):
                 self._log(
                     "agent",
@@ -649,7 +674,7 @@ class AssemblyWorkspace:
             self._log(
                 "agent",
                 "board_follow_resolve",
-                f"触发 {trigger} 经全板观测裁决:M 低于显著性门槛(平移 "
+                f"触发 {trigger} 经全板观测裁决:M 未过拟合不确定度显著闸(平移 "
                 f"{math.hypot(transform.dx_m, transform.dy_m) * 1000.0:.1f}mm,"
                 f"旋转 {transform.rotation_deg:+.2f}°),仅裁决候选、不写补偿",
             )
@@ -691,6 +716,10 @@ class AssemblyWorkspace:
 
         现有 ``record_block_on_slot()``/``mark_relation_anomalous()`` 保持为动作
         完成/显式维护接口不变；观察链一律经本入口提交，不得绕过逐项调用。
+
+        board_inconsistent 事件不修改旧基线（INCONSISTENT 保留旧状态——证据矛盾
+        时既不传播也不回滚；禁止按旧坐标执行动作由消费方承接，W6 放置前复核闸
+        经 ``assessment.recheck_board_state`` 三态消费，#1380）。
         """
         # ① 先验证全部事件与板状态可用性（不做任何内存变化）
         board_events = [transition for transition in transitions if transition.kind == "board_moved"]
@@ -789,7 +818,7 @@ class AssemblyWorkspace:
                 "板位姿锚点比对不可重建——补偿经验与当前板位姿关系不明,请检查现场后重学或复位经验",
             )
             return BoardAlignResult.FAILED
-        if not self._is_significant(transform):
+        if not board_motion_verdict(transform):
             return BoardAlignResult.NOOP
         await self._compensation.apply_board_follow(transform, observed)
         self._log(
@@ -828,13 +857,19 @@ class AssemblyWorkspace:
                     {key: angle for key, angle in self._tray_baseline_angles.items() if key in self._tray_baseline}
                 )
             )
-
-    @staticmethod
-    def _is_significant(transform: BoardTransform) -> bool:
-        return (
-            math.hypot(transform.dx_m, transform.dy_m) > _FOLLOW_SIGNIFICANT_M
-            or abs(transform.rotation_deg) > _FOLLOW_SIGNIFICANT_DEG
-        )
+        # 基线 local→world 变换随 M 复合更新(与基线槽位传播同口径,#1380):
+        # new = M ∘ old——旋转叠加、平移 = M 施加于旧平移(施加经 BoardTransform
+        # 施加器单点);不变换则后续 classify 的 M 会以旧基准计算造成双重传播
+        if self._tray_baseline_transform is not None:
+            base = self._tray_baseline_transform
+            base_dx, base_dy = transform.apply_point(base.dx_m, base.dy_m)
+            self._tray_baseline_transform = BoardTransform(
+                dx_m=base_dx,
+                dy_m=base_dy,
+                rotation_deg=transform.rotation_deg + base.rotation_deg,
+                inlier_count=base.inlier_count,
+                rms_residual_m=base.rms_residual_m,
+            )
 
 
 __all__ = [

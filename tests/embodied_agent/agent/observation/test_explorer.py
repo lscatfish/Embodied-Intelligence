@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -952,3 +953,108 @@ class TestBoardAndFixedBlockSimultaneousMove:
         # 固连关系不被错标 ANOMALOUS、板基线未动
         assert rig.workspace.relation_for_block("INST_RED_1").state is RelationState.CONFIRMED
         assert rig.workspace.prior_positions(WorkspaceObject.tray("绿")) == (TRAY_COLOR_PRIORS["GREEN"],)
+
+
+class _CountingProfileStore:
+    """档案 store 计数替身：只伪造 load 计数（I/O 观测），load 复用真实 store。"""
+
+    def __init__(self, inner: TrayProfileStore):
+        self._inner = inner
+        self.loads = 0
+
+    def load(self):
+        self.loads += 1
+        return self._inner.load()
+
+
+class TestPublishedClassificationAndProfileCache:
+    """#1380/#1373：完整观察管线发布快照携带 finalize 场景分类；会话档案缓存
+    只在会话绑定后 load 一次（不每帧读盘）。"""
+
+    @pytest.mark.asyncio
+    async def test_observe_publishes_classification(self, tmp_path):
+        """observe_at_current 发布快照携带场景分类（#1373 直消费入口）：六槽完整、
+        板变换非 None（档案在场走无容差板先拟合）、板未动 M≈恒等。"""
+        rig = make_rig(
+            tmp_path,
+            [make_snapshot(tray_slots=six_direct_slots())],
+            baseline=True,
+            tray_profile_store=make_tray_profile_store(tmp_path),
+        )
+
+        snapshot = await _observe(rig, roles=("tray_area",))
+
+        classification = snapshot.classification
+        assert classification is not None
+        assert classification.status == "ok"
+        assert len(classification.slots) == 6
+        transform = classification.board_transform
+        assert transform is not None
+        assert math.hypot(transform.dx_m, transform.dy_m) < 1e-6
+        assert transform.rotation_deg == pytest.approx(0.0, abs=1e-6)
+
+    @pytest.mark.asyncio
+    async def test_non_pipeline_publishes_carry_no_classification(self, tmp_path):
+        """非完整管线发布（invalidate 区域级失效）不携带分类（classification=None）。"""
+        rig = make_rig(tmp_path, [make_snapshot(tray_slots=six_direct_slots())], baseline=True)
+
+        await _observe(rig, roles=("tray_area",))
+        invalidated = rig.explorer.invalidate(session_id="s1", roles=("tray_area",), reason="世界系不可信（测试）")
+
+        assert invalidated.classification is None
+
+    @pytest.mark.asyncio
+    async def test_profile_cache_loads_once_per_session(self, tmp_path):
+        """会话档案缓存：同一会话多帧只 load 一次；换会话重 load（#1380）。"""
+        counting = _CountingProfileStore(make_tray_profile_store(tmp_path))
+        frames = [make_snapshot(tray_slots=six_direct_slots()) for _ in range(3)]
+        rig = make_rig(tmp_path, frames, baseline=True, tray_profile_store=counting)
+
+        await _observe(rig, session_id="s1", roles=("tray_area",))
+        await _observe(rig, session_id="s1", roles=("tray_area",))
+        assert counting.loads == 1
+
+        await _observe(rig, session_id="s2", roles=("tray_area",))
+        assert counting.loads == 2
+
+
+class TestLargeShiftRecoveryWithProfile:
+    """30mm 板动 + 档案在场（无容差路径）端到端恢复（#1380/#1373，与
+    ``TestBoardAndFixedBlockSimultaneousMove`` 的降级安全锁成对照）：六槽预测
+    命中、M 显著 → board_moved 原子提交基线传播，固连块随板走判 stable。"""
+
+    @pytest.mark.asyncio
+    async def test_large_shift_commits_board_moved_and_keeps_fixed_block(self, tmp_path):
+        from step_testkit import RecordingCompensation
+
+        offset = (0.03, 0.0)  # 板整体平移 30mm（>20mm 槽匹配容差）
+        slots = six_direct_slots(offset_xy=offset)
+        green = TRAY_COLOR_PRIORS["GREEN"]
+        # 红块固连在绿槽上、随板走（候选位于偏移后的绿槽位）
+        slots.append(slot_obs("RED", (green[0] + offset[0], green[1])))
+        rig = make_rig(
+            tmp_path,
+            [make_snapshot(tray_slots=slots)],
+            baseline=True,
+            compensation=RecordingCompensation(),
+            tray_profile_store=make_tray_profile_store(tmp_path),
+        )
+        register_instances(rig.workspace, {"INST_RED_1": "RED"})
+        occupy_slot(rig.workspace, "INST_RED_1", "GREEN")
+
+        snapshot = await _observe(rig, roles=("tray_area",))
+
+        # 无容差板先拟合：六槽命中 → ok（不降级 unresolved）
+        classification = snapshot.classification
+        assert classification is not None and classification.status == "ok"
+        transform = classification.board_transform
+        assert transform is not None
+        assert transform.dx_m == pytest.approx(0.03, abs=1e-6)
+        # M 显著 → board_moved 事件经原子提交传播基线（绿槽先验指向新位置）
+        assert any(t.kind == "board_moved" for t in snapshot.transitions)
+        assert rig.workspace.prior_positions(WorkspaceObject.tray("绿"))[0] == pytest.approx(
+            (green[0] + offset[0], green[1]), abs=1e-9
+        )
+        # 固连块随板走：板归一化坐标不变 → stable（不误判 moved、关系保持 CONFIRMED）
+        assert all(t.kind not in ("new", "moved") for t in snapshot.transitions)
+        assert rig.workspace.relation_for_block("INST_RED_1").state is RelationState.CONFIRMED

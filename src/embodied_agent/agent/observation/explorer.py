@@ -85,6 +85,7 @@ from embodied_agent.agent.observation.models import (
     ObservationTransition,
     RegionStatus,
     RelationState,
+    SceneClassification,
     SemanticRegionBinding,
     TrackState,
     TrayBaselineSubmission,
@@ -147,6 +148,11 @@ class ObservationExplorer:
         # 静态托盘构型档案 store（#1339 W2）：None = 未接线——bootstrap_tray 显式
         # RuntimeError（组合根纪律，与 step.py follower 未接线同口径）
         self._tray_profile_store = tray_profile_store
+        # 会话静态档案缓存（#1380/#1373）：会话绑定后 load 一次（避免每帧读盘），
+        # bootstrap_tray 与 _observe_frame 共用；store 未接线/无档案 = None（classify
+        # 降级路径）
+        self._session_profile: TrayConstellationProfile | None = None
+        self._session_profile_loaded = False
         # 会话内探索状态（session_id 为 None = 尚未绑定会话）
         self._session_id: str | None = None
         self._regions: dict[str, SemanticRegionBinding] = {}
@@ -415,7 +421,9 @@ class ObservationExplorer:
             self._reset(session_id)
         self._log("agent", "tray_bootstrap_start", f"stage={stage}")
 
-        profile = self._tray_profile_store.load()
+        # 会话档案缓存单点（#1380/#1373）：bootstrap 与 _observe_frame 共用一次 load
+        self._ensure_session_profile()
+        profile = self._session_profile
         if profile is None:
             binding = SemanticRegionBinding(
                 role="tray_area",
@@ -710,6 +718,20 @@ class ObservationExplorer:
         self._tray_merge_anchor_frame = None
         self._tray_baseline_submission = None
         self._tray_merge_reason = ""
+        self._session_profile = None
+        self._session_profile_loaded = False
+
+    def _ensure_session_profile(self) -> None:
+        """会话首次观察前加载静态构型档案一次（#1380/#1373）。
+
+        classify 无容差板先拟合的 profile 入参来源；只在会话绑定后首次消费时
+        load（避免每帧读盘），bootstrap_tray 同用本缓存不双读。store 未接线或
+        无档案（NOT_READY）→ 缓存 None = classify 降级恒等路径。
+        """
+        if self._session_profile_loaded:
+            return
+        self._session_profile_loaded = True
+        self._session_profile = self._tray_profile_store.load() if self._tray_profile_store is not None else None
 
     async def _observe_frame(
         self,
@@ -725,6 +747,11 @@ class ObservationExplorer:
         不得声称未提交的状态变化（端到端原子性，#1357）。
         """
         context = self._workspace.observation_context()
+        # 会话档案注入（#1380/#1373）：profile 非 None 时 classify 走无容差板先
+        # 拟合；baseline_transform 已由 workspace.observation_context 导出
+        self._ensure_session_profile()
+        if self._session_profile is not None:
+            context = replace(context, profile=self._session_profile)
         candidate_cls = classify_scene_candidates(snapshot=frame, context=context)
         self._ensure_fixed_tracks(context)
         # 已确认固连关系作为关联提示（ANOMALOUS 方块不作板归一化基准，#1331 §七.3）
@@ -757,6 +784,7 @@ class ObservationExplorer:
         return self._publish(
             entities=classification.slots + classification.blocks,
             transitions=classification.transitions,
+            classification=classification,
         )
 
     async def _commit_observations(self, classification) -> ObservationCommitResult:
@@ -908,8 +936,13 @@ class ObservationExplorer:
         *,
         entities: Sequence[TraySlotObservation | BlockObservation],
         transitions: tuple[ObservationTransition, ...] = (),
+        classification: SceneClassification | None = None,
     ) -> ExplorationSnapshot:
-        """组装当前探索快照并发布（消耗一个 revision；固连关系不镜像恒空）。"""
+        """组装当前探索快照并发布（消耗一个 revision；固连关系不镜像恒空）。
+
+        classification 只在完整观察管线出口携带（#1373 直消费入口：六槽完整 +
+        无容差板先拟合的真实板变换与观测位置）；其他发布路径不传 = None。
+        """
         snapshot = ExplorationSnapshot(
             session_id=self._session_id,
             revision=self._revision,
@@ -920,6 +953,7 @@ class ObservationExplorer:
             failures=tuple(self._failures),
             tracks=tuple(self._tracks.values()),
             transitions=transitions,
+            classification=classification,
         )
         self._revision += 1
         self._published = snapshot

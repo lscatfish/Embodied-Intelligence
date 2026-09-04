@@ -10,6 +10,7 @@ oracle 断言走 board_transform_from_anchors 对精确刚体对应关系的闭�
 
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 
@@ -28,23 +29,30 @@ from assessment_testkit import (
     register_instances,
     six_direct_slots,
     slot_obs,
+    slot_priors,
 )
+from testkit_data import tray_baseline_submission
 
 # 复用 tray_profile 域测试档案工厂（85mm 2×3 网格局部坐标单一事实源，#1376）
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tray_profile"))
+from dataclasses import replace
+
 from tray_profile_testkit import make_profile  # noqa: E402
 
 from embodied_agent.agent.observation import (
+    BoardMotionVerdict,
     RegionStatus,
     SceneClassification,
     assess_block_area,
     assess_task_card,
     assess_tray_area,
     associate_block_candidates,
+    board_motion_verdict,
     board_transform_from_anchors,
     classify_scene_candidates,
     finalize_scene_classification,
     match_slots_to_profile,
+    recheck_board_state,
 )
 from embodied_agent.agent.tray_profile import TRAY_PROFILE_SLOT_IDS
 from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation
@@ -56,6 +64,14 @@ def _classify(workspace, tray_slots, *, snapshot=None):
     """分类层入口：workspace 一次性导出不可变 context 后归类（纯函数）。"""
     snap = snapshot if snapshot is not None else make_snapshot(tray_slots=tray_slots)
     return classify_scene_candidates(snapshot=snap, context=workspace.observation_context())
+
+
+def _classify_with_profile(workspace, tray_slots, *, profile, snapshot=None):
+    """无容差路径入口（#1380/#1373）：context 注入档案（对齐生产 explorer 会话
+    注入），baseline_transform 由 workspace.observation_context 导出。"""
+    snap = snapshot if snapshot is not None else make_snapshot(tray_slots=tray_slots)
+    context = replace(workspace.observation_context(), profile=profile)
+    return classify_scene_candidates(snapshot=snap, context=context)
 
 
 def _finalize(workspace, tray_slots, *, snapshot=None, tracks=()):
@@ -610,6 +626,237 @@ class TestClassifyScene:
 
         assert scene.status == "ok"
         assert all(transition.kind != "board_moved" for transition in scene.transitions)
+
+
+# ─── board_motion_verdict：统计显著性检验（#1380，L0 边界） ───
+
+
+class TestBoardMotionVerdict:
+    def test_identity_not_significant(self):
+        """恒等变换（零位移）不显著。"""
+        identity = BoardTransform(dx_m=0.0, dy_m=0.0, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
+        assert board_motion_verdict(identity) is False
+
+    def test_sigma_floor_governs_perfect_fits(self):
+        """σ 下限：完美拟合（rms=0）σ 退化到 floor=1mm——亚毫米（1mm）不显著、
+        3σ 之上（4mm）显著。"""
+        tiny = BoardTransform(dx_m=0.001, dy_m=0.0, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
+        beyond = BoardTransform(dx_m=0.004, dy_m=0.0, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
+        assert board_motion_verdict(tiny) is False
+        assert board_motion_verdict(beyond) is True
+
+    def test_residual_and_inliers_inflate_sigma(self):
+        """拟合证据决定 σ（判定与位移幅值解耦）：rms=10mm/4 inlier → σ≈5mm，
+        同为 5mm 平移在完美拟合下显著（上一用例口径）、在弱证据下不显著。"""
+        weak_evidence = BoardTransform(dx_m=0.005, dy_m=0.0, rotation_deg=0.0, inlier_count=4, rms_residual_m=0.01)
+        assert board_motion_verdict(weak_evidence) is False
+        strong_motion = BoardTransform(dx_m=0.02, dy_m=0.0, rotation_deg=0.0, inlier_count=4, rms_residual_m=0.01)
+        assert board_motion_verdict(strong_motion) is True
+
+    def test_rotation_via_scale_degrees(self):
+        """σ_angle = σ_position / 0.08（rot scale）：完美拟合 3σ_angle=0.0375°——
+        0.02° 不显著、0.05° 显著。"""
+        assert (
+            board_motion_verdict(BoardTransform(dx_m=0, dy_m=0, rotation_deg=0.02, inlier_count=6, rms_residual_m=0.0))
+            is False
+        )
+        assert (
+            board_motion_verdict(BoardTransform(dx_m=0, dy_m=0, rotation_deg=0.05, inlier_count=6, rms_residual_m=0.0))
+            is True
+        )
+
+    def test_confidence_multiplier_tightens_gate(self):
+        """confidence 倍数注入：同一位移（5σ floor）默认 3.0 显著、6.0 不显著。"""
+        motion = BoardTransform(dx_m=0.005, dy_m=0.0, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
+        assert board_motion_verdict(motion) is True
+        assert board_motion_verdict(motion, confidence=6.0) is False
+
+
+# ─── classify 无容差板先拟合路径（#1380/#1373：超容差板动不丢观测位置） ───
+
+
+class TestClassifyNoTolerancePath:
+    """档案联合匹配先行：预测基准 = 档案局部槽经 T₀ 施加——板动任意大幅预测都
+    正确；M = relative_transform(T_frame, baseline_transform) 相对基线。"""
+
+    # 超容差板动真值：80mm 平移 + 15° 旋转（远超槽匹配容差 20mm/触发阈值 25mm）
+    TRUTH = BoardTransform(dx_m=0.08, dy_m=0.0, rotation_deg=15.0, inlier_count=6, rms_residual_m=0.0)
+
+    def _workspace_with_profile(self):
+        """标准网格基线 + 自洽档案（与 record_tray_baseline 校验同源）。"""
+        workspace = make_workspace()
+        submission, profile = tray_baseline_submission(slot_priors())
+        workspace.record_tray_baseline(submission, profile=profile)
+        return workspace, profile
+
+    def _moved_slots(self, *, skip_colors=()):
+        """基线槽经 TRUTH 刚体变换合成观测候选（框角随旋转折叠）。"""
+        return [
+            slot_obs(
+                color,
+                self.TRUTH.apply_point(*TRAY_COLOR_PRIORS[color]),
+                frame_angle_deg=wrap_yaw_deviation_deg(FRAME_ANGLE_DEG + self.TRUTH.rotation_deg),
+            )
+            for color in SIX_TRAY_COLORS
+            if color not in skip_colors
+        ]
+
+    def test_large_board_motion_six_slots_hit_and_m_relative(self):
+        """a. 超容差板动（80mm+15°）后 classify：六槽预测全命中（ok、全 direct）、
+        board_transform=M 且 M=真值（精确对应下 M = truth ∘ base⁻¹ = truth）。"""
+        workspace, profile = self._workspace_with_profile()
+
+        result = _classify_with_profile(workspace, self._moved_slots(), profile=profile)
+
+        assert result.status == "ok"
+        assert result.reason == ""
+        assert all(slot.source == "direct_color" and slot.visible for slot in result.slots)
+        m = result.board_transform
+        assert m is not None
+        assert m.dx_m == pytest.approx(self.TRUTH.dx_m, abs=1e-6)
+        assert m.dy_m == pytest.approx(self.TRUTH.dy_m, abs=1e-6)
+        assert m.rotation_deg == pytest.approx(self.TRUTH.rotation_deg, abs=1e-6)
+
+    def test_large_board_motion_propagates_missing_slots_to_new_pose(self):
+        """b. 缺测槽传播到新位姿（#1373 痛点回收：不再恒等传播回基线）：绿/蓝槽
+        缺席 → propagated 槽位置 = 真值施加后的槽位（≈80mm 之外），非基线位置。"""
+        workspace, profile = self._workspace_with_profile()
+
+        result = _classify_with_profile(workspace, self._moved_slots(skip_colors=("GREEN", "BLUE")), profile=profile)
+
+        assert result.status == "ok"
+        slot_map = {slot.slot_id: slot for slot in result.slots}
+        for color in ("GREEN", "BLUE"):
+            propagated = slot_map[f"T_{color}"]
+            assert propagated.source == "propagated"
+            assert not propagated.visible
+            assert propagated.center_xy_m == pytest.approx(self.TRUTH.apply_point(*TRAY_COLOR_PRIORS[color]), abs=1e-3)
+            # 与基线位置显著分离（证明传播到了新位姿而非恒等回基线）
+            assert math.dist(propagated.center_xy_m, TRAY_COLOR_PRIORS[color]) > 0.05
+
+    def test_marker_anchors_join_final_fit(self):
+        """c. marker 增强锚点：CONFIRMED 关系槽的方块标记候选参与终拟合——
+        红/黄/蓝 3 直接槽（match 首轮自洽）+ 绿槽橙块标记（第 4 锚点），
+        M.inlier_count==4 且缺测紫槽传播到新位姿。"""
+        workspace, profile = self._workspace_with_profile()
+        register_instances(workspace, {"INST_ORANGE_1": "ORANGE"})
+        occupy_slot(workspace, "INST_ORANGE_1", "GREEN")  # 橙块固连绿槽
+        # 板动 40mm（旋转 0，隔离标记锚点变量）：红/黄/蓝直槽 + 橙块标记在移动后绿槽位
+        truth = BoardTransform(dx_m=0.04, dy_m=0.0, rotation_deg=0.0, inlier_count=4, rms_residual_m=0.0)
+        slots_in = [
+            slot_obs("RED", truth.apply_point(*TRAY_COLOR_PRIORS["RED"])),
+            slot_obs("YELLOW", truth.apply_point(*TRAY_COLOR_PRIORS["YELLOW"])),
+            slot_obs("BLUE", truth.apply_point(*TRAY_COLOR_PRIORS["BLUE"])),
+            slot_obs("ORANGE", truth.apply_point(*TRAY_COLOR_PRIORS["GREEN"]), frame_angle_deg=None),
+        ]
+
+        result = _classify_with_profile(workspace, slots_in, profile=profile)
+
+        assert result.status == "ok"
+        slot_map = {slot.slot_id: slot for slot in result.slots}
+        assert slot_map["T_GREEN"].source == "block_marker"
+        assert slot_map["T_GREEN"].center_xy_m == pytest.approx(
+            truth.apply_point(*TRAY_COLOR_PRIORS["GREEN"]), abs=1e-6
+        )
+        m = result.board_transform
+        assert m is not None
+        assert m.dx_m == pytest.approx(0.04, abs=1e-6)
+        assert m.rotation_deg == pytest.approx(0.0, abs=1e-6)
+        assert m.inlier_count == 4  # 3 direct + 1 marker：标记锚点进入终拟合
+        purple = slot_map["T_PURPLE"]
+        assert purple.source == "propagated"
+        assert purple.center_xy_m == pytest.approx(truth.apply_point(*TRAY_COLOR_PRIORS["PURPLE"]), abs=1e-3)
+
+    def test_profile_match_failure_degrades_per_match_status(self):
+        """d. 档案联合匹配失败（半数槽移位 50mm 构型矛盾）→ inconsistent 降级：
+        槽色候选不进独立块（防幽灵实体）、结构化歧义上报、board_transform=None。"""
+        workspace, profile = self._workspace_with_profile()
+        slots_in = self._contradicting_slots()
+
+        result = _classify_with_profile(workspace, slots_in, profile=profile)
+
+        assert result.status == "inconsistent"
+        assert result.board_transform is None
+        assert result.block_candidates == ()
+        assert len(result.ambiguities) == 6
+
+    @staticmethod
+    def _contradicting_slots():
+        """绿/蓝/紫三槽整体再移 50mm（3v3 对半分裂，不可由同一刚体解释）。"""
+        slots = []
+        for color in SIX_TRAY_COLORS:
+            xy = TestClassifyNoTolerancePath.TRUTH.apply_point(*TRAY_COLOR_PRIORS[color])
+            if color in ("GREEN", "BLUE", "PURPLE"):
+                xy = (xy[0] + 0.05, xy[1])
+            slots.append(slot_obs(color, xy))
+        return slots
+
+    def test_degraded_path_without_profile_stays_legacy(self):
+        """e. 降级路径对照（#1373 回收路径）：同一 80mm+15° 板动帧在 context 无
+        profile 时走恒等降级——板解释失败 unresolved（既有 §7.6 语义，不迁移）。"""
+        workspace, profile = self._workspace_with_profile()
+        slots_in = self._moved_slots()
+
+        degraded = _classify(workspace, slots_in)
+        enhanced = _classify_with_profile(workspace, slots_in, profile=profile)
+
+        assert degraded.status == "unresolved"
+        assert "板解释失败" in degraded.reason
+        assert degraded.board_transform is None
+        assert enhanced.status == "ok"
+        assert enhanced.board_transform is not None
+
+
+# ─── recheck_board_state：板移动三态复核（#1380，W6 消费入口） ───
+
+
+class TestRecheckBoardState:
+    def _classification(self, *, status="ok", board_transform=None, reason=""):
+        return SceneClassification(
+            slots=(),
+            blocks=(),
+            status=status,
+            reason=reason,
+            board_transform=board_transform,
+        )
+
+    def test_inconsistent_status_short_circuits(self):
+        """分类 inconsistent → INCONSISTENT（携带 reason，不消费拟合）。"""
+        classification = self._classification(status="inconsistent", reason="锚点矛盾", board_transform=None)
+
+        result = recheck_board_state(classification, baseline_transform=None)
+
+        assert result.verdict is BoardMotionVerdict.INCONSISTENT
+        assert result.transform is None
+        assert "锚点矛盾" in result.reason
+
+    def test_no_fit_is_inconsistent(self):
+        """无拟合（board_transform=None，证据不足不可信）→ INCONSISTENT。"""
+        classification = self._classification(status="unresolved", board_transform=None)
+
+        result = recheck_board_state(classification, baseline_transform=None)
+
+        assert result.verdict is BoardMotionVerdict.INCONSISTENT
+
+    def test_significant_transform_is_moved_with_transform(self):
+        """有拟合且显著（80mm ≫ 3σ）→ MOVED，携带相对基线变换。"""
+        m = BoardTransform(dx_m=0.08, dy_m=0.0, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
+        classification = self._classification(board_transform=m)
+
+        result = recheck_board_state(classification, baseline_transform=None)
+
+        assert result.verdict is BoardMotionVerdict.MOVED
+        assert result.transform is m
+
+    def test_insignificant_transform_is_unchanged(self):
+        """有拟合但不显著（亚毫米噪声）→ UNCHANGED，transform=None。"""
+        m = BoardTransform(dx_m=0.0005, dy_m=0.0, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
+        classification = self._classification(board_transform=m)
+
+        result = recheck_board_state(classification, baseline_transform=None)
+
+        assert result.verdict is BoardMotionVerdict.UNCHANGED
+        assert result.transform is None
 
 
 # ─── finalize_scene_classification：合并关联结果与板事件（issue #1331 W3） ───
