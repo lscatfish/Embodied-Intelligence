@@ -21,13 +21,15 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from robot_protocol.colors import BLOCK_ONLY_COLORS, ZH_TO_EN
 from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.workspace_keys import constellation_key
 
-# 托盘六槽英文色（红橙黄绿蓝紫）有序展示序：本元组只锁定展示顺序。集合唯一
-# 事实源 = observation.models.TRAY_SLOT_COLORS（九色减块专色派生，见该模块注释），
-# 六色集合变化时须同步本元组（test_models 的顺序断言在加色时红，强制人工对齐）。
-_TRAY_COLORS: tuple[str, ...] = ("RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE")
+# 托盘六槽英文色（红橙黄绿蓝紫）有序展示序：派生自 robot_protocol.colors.ZH_TO_EN
+# 规范序（红橙黄绿蓝紫青粉棕）减去块专色 BLOCK_ONLY_COLORS（青粉棕）——与六槽
+# 集合唯一事实源 observation.models.TRAY_SLOT_COLORS 同源（同一机器人色表），
+# 色表增色时本元组自动跟随；元组只锁定展示顺序（test_models 顺序断言防规范序漂移）。
+_TRAY_COLORS: tuple[str, ...] = tuple(c for c in ZH_TO_EN.values() if c not in BLOCK_ONLY_COLORS)
 
 # 六色槽缝键（"T_RED" 式）
 TRAY_PROFILE_SLOT_IDS: tuple[str, ...] = tuple(constellation_key("tray", color) for color in _TRAY_COLORS)

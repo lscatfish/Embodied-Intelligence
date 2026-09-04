@@ -29,6 +29,11 @@ EN_TO_ZH: dict[str, str] = {en: zh for zh, en in ZH_TO_EN.items()}
 
 VALID_COLORS_ZH: set[str] = set(ZH_TO_EN)
 
+# 青/粉/棕只进物块候选（#1333 九色分工）：三色 28mm 块不对应任何托盘槽。本常量是
+# 块专色集合唯一事实源（observation.models.TRAY_SLOT_COLORS 与
+# tray_profile.models._TRAY_COLORS 均经它派生），消费方不得另写字面量。
+BLOCK_ONLY_COLORS: frozenset[str] = frozenset({"CYAN", "PINK", "BROWN"})
+
 
 def _normalize_zh_alias(color: str) -> str:
     """归一化九色中文别名：接受“红”及自然表达“红色”，其他文本保持原样。"""
