@@ -528,7 +528,8 @@ class TestAssemblyTask:
 
         tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=NoTrayVm())
-        # tray_locate 帧无目标色槽观测（空帧）→ TRAY_NOT_FOUND
+        # tray_locate 帧无目标色槽观测（空帧）→ W6 三态闸判「无拟合 = 板状态不可信」
+        # TRAY_POSE_UNCERTAIN（不消费恒等传播的旧坐标；旧 TRAY_NOT_FOUND 并入闸语义）
         explorer = FakeExplorer(frames={"tray_locate": [make_snapshot()]})
         runner = make_assembly_runner(ctx, explorer=explorer)
         assert await runner.start() is False  # FAILED
@@ -536,7 +537,7 @@ class TestAssemblyTask:
         # 不去源区：复检帧未采（tray_locate 后链路短路）
         assert all(stage != "placement_check" for stage, _site, _session, _roles in explorer.observe_calls)
         await ctx.announcer.wait_idle()
-        assert any("托盘识别失败" in s for s in ctx.speech.spoken)
+        assert any("位姿不可重建" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
     async def test_parse_failure_writes_failed_report(self, tmp_path):

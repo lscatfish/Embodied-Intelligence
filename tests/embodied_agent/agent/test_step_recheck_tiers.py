@@ -75,7 +75,7 @@ def _env(explorer: FakeExplorer, multiview=None):
     return ctx
 
 
-async def _execute(ctx, explorer: FakeExplorer, *, block="红", target="黄", step=1):
+async def _execute(ctx, explorer: FakeExplorer, *, block="红", target="黄", step=1, target_kind="tray"):
     """生产口径执行一步：begin_step 冻结高度快照 → execute → end_step（#1362）。"""
     executor = make_executor(
         ctx.robot,
@@ -94,7 +94,7 @@ async def _execute(ctx, explorer: FakeExplorer, *, block="红", target="黄", st
     snapshot = ctx.heights.begin_step(session_id=_SESSION, step=step)
     try:
         return await executor.execute(
-            AssemblyTask(seq=step, block_color=block, target_kind="tray", target_color=target),
+            AssemblyTask(seq=step, block_color=block, target_kind=target_kind, target_color=target),
             motion=make_motion(ctx),
             session_id=_SESSION,
             height_snapshot=snapshot,
@@ -311,16 +311,18 @@ class TestGuardRails:
 
     @pytest.mark.asyncio
     async def test_baseline_missing_fails_safely_before_pick(self):
-        """未 bootstrap（无基线）直接执行单步：归类 unresolved（基线未建），
-        源块单帧定位零实体 → BLOCK_NOT_FOUND 安全失败，不抓不放（调用序破坏
-        在源块定位即暴露——旧链路走到复检才报"六槽完整"，#1362 后前置）。"""
+        """未 bootstrap（无基线）直接执行单步：归类 unresolved（基线未建）→ W6
+        三态闸判「无拟合 = 板状态不可信」安全失败 TRAY_POSE_UNCERTAIN，不抓不放
+        （不消费恒等传播的旧基线坐标；旧链路走到源块定位才暴露，#1362 后前置、
+        W6 后进一步前置到板状态门）。"""
         explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
         ctx = _env(explorer)
         ctx.workspace.reset_game()  # 清掉基线（模拟未 bootstrap）
 
         result = await _execute(ctx, explorer)
 
-        assert result.failure is AssemblyStepFailure.BLOCK_NOT_FOUND
+        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
+        assert result.abort_reason is BoardAbortReason.UNRECONSTRUCTABLE
         assert "pick" not in ctx.robot.calls
         assert "place" not in ctx.robot.calls
 
@@ -494,3 +496,154 @@ def test_slot_block_height_gate_constant():
     """同色槽/块高度判别下限常量锁：15mm（显著低于块高 28mm、高于印刷面 ~0，
     未校准待 #1351 实测）。"""
     assert SLOT_BLOCK_HEIGHT_GATE_M == 0.015
+
+
+# ─── W6 板状态三态复核闸接（#1380/#1373：recheck_board_state 单点判定消费） ───
+
+
+class TestBoardRecheckGate:
+    """W6 三态闸接线（issue #1381 行为句）：携带复核/承载定位消费发布分类前先过
+    ``_board_recheck_gate``——UNCHANGED 复用目标、MOVED 观察链提交后按新基线重算
+    放行、INCONSISTENT 安全失败不消费旧坐标；传播槽（propagated）即全槽遮挡场景
+    的放置目标（遮挡不等于空槽）。
+
+    帧构造只伪造 I/O（FakeExplorer 脚本帧），归类/三态判定/择主全部复用生产
+    实现（板先拟合、board_motion_verdict、recheck_board_state）。
+    """
+
+    _MOVE = (0.010, 0.0)  # 板平移 10mm：显著（>3σ 判据）但低于位置触发阈值 25mm
+
+    @staticmethod
+    def _moved_frame():
+        """六槽直接观测整体平移 10mm（无块候选）→ 发布分类 M 显著（MOVED）。"""
+        return make_snapshot(tray_slots=six_direct_slots(offset_xy=TestBoardRecheckGate._MOVE))
+
+    @staticmethod
+    def _moved_carry_frame(carried: str, tray: str):
+        """移动后携带复核帧：六槽平移 10mm + 被携带块候选落新黄槽位（可见）。"""
+        slots = six_direct_slots(offset_xy=TestBoardRecheckGate._MOVE)
+        base = TRAY_COLOR_PRIORS[to_en(tray)]
+        slots.append(
+            slot_obs(to_en(carried), (base[0] + TestBoardRecheckGate._MOVE[0], base[1] + TestBoardRecheckGate._MOVE[1]))
+        )
+        return make_snapshot(tray_slots=slots)
+
+    @staticmethod
+    def _occluded_frame():
+        """目标色槽全遮挡帧：其余 5 槽直接观测随板平移 10mm、目标色帧内缺席 →
+        发布分类目标色槽 = propagated（板先拟合传播到新位姿，可靠固连锚点在场）。"""
+        return make_snapshot(
+            tray_slots=[
+                slot_obs(color, (xy[0] + TestBoardRecheckGate._MOVE[0], xy[1] + TestBoardRecheckGate._MOVE[1]))
+                for color, xy in TRAY_COLOR_PRIORS.items()
+                if color != "YELLOW"
+            ]
+        )
+
+    @staticmethod
+    def _inconsistent_frame():
+        """半槽移位 50mm（3v3 构型对半分裂，不可由同一刚体解释）→ 发布分类
+        status=inconsistent（PROFILE_MISMATCH 语义，不消费任何坐标）。"""
+        rebuilt = []
+        for slot in six_direct_slots():
+            if slot.color in ("GREEN", "BLUE", "PURPLE"):
+                rebuilt.append(slot_obs(slot.color, (slot.center_xy_m[0] + 0.05, slot.center_xy_m[1])))
+            else:
+                rebuilt.append(slot)
+        return make_snapshot(tray_slots=rebuilt)
+
+    @pytest.mark.asyncio
+    async def test_moved_recheck_places_at_new_baseline(self):
+        """目标板移动（10mm，统计显著但低于位置触发阈值——不触发板跟随裁决）：
+        携带复核帧经三态闸判 MOVED 放行（板事件已提交/发布分类槽天然新位置），
+        放置坐标 = 新基线位置而非旧坐标。"""
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [self._moved_carry_frame("红", "黄")],
+                "carried_recheck": [self._moved_carry_frame("红", "黄")],
+            },
+            default=self._moved_frame,
+            source_blocks=("RED",),
+        )
+        ctx = _env(explorer)
+        result = await _execute(ctx, explorer, block="红", target="黄")
+
+        assert result.failure is None
+        assert result.confirmation is PlacementConfirmation.CONFIRMED
+        # 放置目标 = 发布时间分类槽实体（新基线位置），非抓取前旧坐标
+        base = TRAY_COLOR_PRIORS["YELLOW"]
+        assert ctx.robot.places[0].x == pytest.approx(base[0] + self._MOVE[0], abs=1e-9)
+        assert ctx.robot.places[0].y == pytest.approx(base[1] + self._MOVE[1], abs=1e-9)
+        # 三态闸日志：两次观察（tray_locate + carried_recheck）均判 MOVED 放行
+        moved_logs = [d for _m, action, d in ctx.log_recorder.logs if action == "board_recheck_moved"]
+        assert len(moved_logs) >= 2
+        assert any("板移动已提交" in d for d in moved_logs)
+
+    @pytest.mark.asyncio
+    async def test_inconsistent_keeps_lifted_and_fails(self):
+        """目标板证据矛盾（半槽 50mm 移位）：携带复核帧经三态闸判 INCONSISTENT →
+        TRAY_POSE_UNCERTAIN（UNRECONSTRUCTABLE）：保持抬升不释放（无 place 命令）、
+        不消费旧坐标放置、矛盾帧不进入重试循环（立即失败收口）。"""
+        explorer = FakeExplorer(
+            frames={"carried_recheck": [self._inconsistent_frame()]},
+            source_blocks=("RED",),
+        )
+        ctx = _env(explorer)
+        result = await _execute(ctx, explorer, block="红", target="黄")
+
+        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
+        assert result.abort_reason is BoardAbortReason.UNRECONSTRUCTABLE
+        assert "pick" in ctx.robot.calls  # 已抓取
+        assert "place" not in ctx.robot.calls  # 保持抬升不释放（放置调用未发生）
+        assert any(action == "board_recheck_inconsistent" for _m, action, _d in ctx.log_recorder.logs)
+        # 矛盾帧立即失败：不按携带确认次数重试同一矛盾帧
+        carried_checks = [call for call in explorer.observe_calls if call[0] == "carried_recheck"]
+        assert len(carried_checks) == 1
+        assert "placement_check" not in [call[0] for call in explorer.observe_calls]
+
+    @pytest.mark.asyncio
+    async def test_occluded_slot_selects_propagated_and_places(self):
+        """全槽遮挡但可靠固连锚点在场：目标色槽帧内无任何直接观测（被遮挡），
+        发布分类其槽 = propagated（无容差板先拟合传播到新位姿）→ 择主取
+        propagated 槽放置成功（遮挡不等于空槽）+ 板移动放行。"""
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [self._moved_carry_frame("红", "黄")],
+                "carried_recheck": [self._moved_carry_frame("红", "黄")],
+            },
+            default=self._occluded_frame,
+            source_blocks=("RED",),
+        )
+        ctx = _env(explorer)
+        result = await _execute(ctx, explorer, block="红", target="黄")
+
+        assert result.failure is None
+        assert result.confirmation is PlacementConfirmation.CONFIRMED
+        base = TRAY_COLOR_PRIORS["YELLOW"]
+        # 放置目标 = propagated 槽新位置（其余 5 槽 direct 锚点拟合传播）
+        assert ctx.robot.places[0].x == pytest.approx(base[0] + self._MOVE[0], abs=1e-6)
+        assert ctx.robot.places[0].y == pytest.approx(base[1] + self._MOVE[1], abs=1e-6)
+
+    @pytest.mark.asyncio
+    async def test_support_recheck_inconsistent_fails_target_unresolved(self):
+        """叠放承载定位（support_locate）帧板状态矛盾：承载位置不可信 → 不叠放
+        （TARGET_UNRESOLVED），未抓取未放置（安全失败不消费旧坐标）。"""
+        explorer = FakeExplorer(
+            frames={"support_locate": [self._inconsistent_frame()]},
+            source_blocks=("YELLOW",),
+        )
+        ctx = _env(explorer)
+        # 预置橙块已确认落槽（承载前置闸），经公开接口与生产同构
+        ctx.workspace.register_instance_color("SUPPORT_ORANGE", to_en("橙"))
+        ctx.workspace.record_block_on_slot(
+            instance_id="SUPPORT_ORANGE",
+            slot_id=WorkspaceObject.tray("橙").constellation_key,
+            reason="placement_action",
+        )
+        result = await _execute(ctx, explorer, block="黄", target="橙", target_kind="block")
+
+        assert result.failure is AssemblyStepFailure.TARGET_UNRESOLVED
+        assert "pick" not in ctx.robot.calls
+        assert "place" not in ctx.robot.calls
+        assert any(action == "board_recheck_inconsistent" for _m, action, _d in ctx.log_recorder.logs)
+        assert any("不叠放" in d for _m, action, d in ctx.log_recorder.logs if action == "support_locate_failed")

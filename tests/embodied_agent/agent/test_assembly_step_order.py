@@ -266,7 +266,9 @@ class TestStepOrder:
             AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
         )
 
-        assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
+        # 空帧（零候选）经 W6 三态闸判「无拟合 = 板状态不可信」→ TRAY_POSE_UNCERTAIN
+        # （不消费恒等传播的旧坐标；旧 TRAY_NOT_FOUND 失败码已并入该闸语义）
+        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
         assert ctx.robot.calls == [goto(WAYPOINT_TARGET_OBS)]
         assert ctx.log_recorder.skip_logs() == []
 
@@ -283,7 +285,7 @@ class TestStepOrder:
             AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
         )
 
-        assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
+        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
         assert ctx.robot.calls == []
         assert len(ctx.log_recorder.skip_logs()) == 1
 
@@ -300,16 +302,17 @@ class TestStepOrder:
             AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
         )
 
-        assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
+        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
         assert "go_home" in ctx.robot.calls
 
 
 class TestFailureOrder:
-    """失败播报顺序变化：TRAY_NOT_FOUND 先于 BLOCK_NOT_FOUND（先拍托盘）。"""
+    """失败播报顺序变化：托盘状态不可信先于 BLOCK_NOT_FOUND（先拍托盘）。"""
 
     @pytest.mark.asyncio
     async def test_tray_not_found_short_circuits_before_block_visit(self):
-        """托盘找不到：不去物块区、不定位方块，直接 TRAY_NOT_FOUND。"""
+        """托盘找不到（空帧 = 板状态不可信）：不去物块区、不定位方块，直接
+        TRAY_POSE_UNCERTAIN（W6 三态闸：无拟合恒等传播坐标不可消费）。"""
         ctx = make_ctx(tray_found=False)
         executor = make_step_executor(ctx)
 
@@ -319,7 +322,7 @@ class TestFailureOrder:
             AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
         )
 
-        assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
+        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
         assert [call[0] for call in ctx.explorer.observe_calls] == ["tray_locate"]  # 源块/复检未发生
         assert goto(WAYPOINT_SOURCE_OBS) not in ctx.robot.calls
         assert "pick" not in ctx.robot.calls
@@ -392,7 +395,8 @@ class TestFailureOrder:
 
         assert ok is False
         await ctx.announcer.wait_idle()  # 步首预告与失败句经 Announcer 异步串行播出
-        assert any("托盘识别失败" in s for s in ctx.speech.spoken)
+        # W6 三态闸：空帧 = 板状态不可信 → "托盘位姿不可重建"（先于方块缺失）
+        assert any("位姿不可重建" in s for s in ctx.speech.spoken)
         assert not any("方块缺失" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
