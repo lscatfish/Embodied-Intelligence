@@ -761,7 +761,7 @@ class TestBootstrapTray:
         assert len(propagated) == 1
         assert propagated[0].source == "propagated"
         assert propagated[0].visible is False
-        assert propagated[0].evidence_ids == ("propagated:T_PURPLE",)
+        assert propagated[0].evidence_ids == ("propagated:T_PURPLE:rev1:rms0.0mm",)  # 逐槽记录（Spec-P3 决议五.3）
         assert propagated[0].center_xy_m == pytest.approx(TRAY_COLOR_PRIORS["PURPLE"], abs=1e-3)
         assert all(slot.source == "direct_color" for slot in submission.slots if slot.slot_id != "T_PURPLE")
 

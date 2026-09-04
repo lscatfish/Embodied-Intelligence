@@ -21,6 +21,7 @@ from embodied_agent.agent.height.builder import BlockHeightCatalogBuilder
 from embodied_agent.agent.height.models import HeightRecordState
 from embodied_agent.agent.observation.models import ExplorationSnapshot
 from embodied_agent.agent.observation.sites import ObservationSiteStore
+from robot_protocol.block_specs import top_size_mm_for
 
 from .height_testkit import make_instance, make_measurement, make_service, make_transition
 
@@ -507,6 +508,64 @@ async def test_ensure_instance_missing_instance_no_count(tmp_path):
         await builder.ensure_instance(session_id="s1", instance_id="b2", motion=object())
 
     assert heights.snapshot("s1").remeasure_counts == ()
+
+
+# ─── 消歧探测：probe_candidate_top（#1339 W4 决议七：多目只解决当前候选身份） ───
+
+
+@pytest.mark.asyncio
+async def test_probe_candidate_top_returns_measurement_without_records(tmp_path):
+    """消歧探测成功返回测量：候选旁临时 MeasurableInstance（probe: 前缀、候选
+    位置/颜色/规格）+ 不写高度服务记录、不计补测/重建（一次性判别测量，不覆盖
+    稳定高度档案——决议八）。"""
+    explorer = FakeExplorer()
+    explorer.survey_queue.append(make_snapshot(blocks=(make_instance(instance_id="b1", color="RED"),)))
+    multiview = FakeMultiview()
+    multiview.enqueue("valid", 0.030)
+    builder, heights = make_builder(tmp_path, explorer, multiview)
+    heights.start_session("s1")
+    await builder.build(session_id="s1", motion=object())
+
+    measurement = await builder.probe_candidate_top(
+        session_id="s1", color="RED", center_xy_m=(0.10, 0.20), motion=object()
+    )
+
+    assert measurement is not None
+    assert measurement.quality.status == "valid"
+    assert measurement.instance_id.startswith("probe:")
+    probe_call = multiview.calls[-1]
+    assert probe_call.color == "RED"
+    assert probe_call.center_xy_m == (0.10, 0.20)
+    assert probe_call.size_mm == top_size_mm_for("RED")
+    assert probe_call.instance_id.startswith("probe:")
+    # 不写 service 记录/不计数：快照 records 与 remeasure_counts 不变
+    snap = heights.snapshot("s1")
+    assert [record.instance_id for record in snap.records] == ["b1"]
+    assert snap.remeasure_counts == ()
+
+
+@pytest.mark.asyncio
+async def test_probe_candidate_top_failure_returns_none(tmp_path):
+    """探测失败（多目质量闸不过/失败次数达上限）→ 返回 None：调用方按 unresolved
+    处理，builder 不重试不兜底、不写任何记录。"""
+    explorer = FakeExplorer()
+    explorer.survey_queue.append(make_snapshot(blocks=(make_instance(instance_id="b1", color="RED"),)))
+    multiview = FakeMultiview()
+    multiview.enqueue("valid", 0.030)
+    builder, heights = make_builder(tmp_path, explorer, multiview)
+    heights.start_session("s1")
+    await builder.build(session_id="s1", motion=object())
+
+    multiview.enqueue("unresolved", None)
+    measurement = await builder.probe_candidate_top(
+        session_id="s1", color="RED", center_xy_m=(0.10, 0.20), motion=object()
+    )
+
+    assert measurement is None
+    snap = heights.snapshot("s1")
+    assert [record.instance_id for record in snap.records] == ["b1"]
+    assert snap.records[0].state == HeightRecordState.VALID  # 探测失败不影响既有档案
+    assert snap.remeasure_counts == ()
 
 
 # ─── 编排接线：运动适配工厂与图像展示阶段 ───
