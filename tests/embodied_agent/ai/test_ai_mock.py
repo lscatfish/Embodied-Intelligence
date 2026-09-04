@@ -14,7 +14,14 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from embodied_agent.ai.client import AIClient, AIIncompleteError
-from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult, SceneResult
+from embodied_agent.ai.models import (
+    DEFAULT_ASSEMBLY_RULE_PROFILE,
+    AssemblyResult,
+    AssemblyRuleProfile,
+    AssemblyTask,
+    IntentResult,
+    SceneResult,
+)
 from embodied_agent.ai.prompts import ASSEMBLY_IMAGE_SYSTEM, ASSEMBLY_TEXT_SYSTEM
 
 # ─── 辅助：构造 OpenAI 响应 mock ───
@@ -326,9 +333,12 @@ class TestParseAssembly:
         assert any("为 3" in issue for issue in r.issues)
 
     def test_seq_numeric_string_accepted(self):
-        """数字字符串 seq 直接接受，不改写。"""
+        """数字字符串 seq 直接接受，不改写（5+0 现行赛制组合，issues 无序号与组合告警）。"""
         r = AIClient.parse_assembly_json(
-            _payload({"seq": "1", "block_color": "红", "target_kind": "tray", "target_color": "黄"})
+            _payload(
+                {"seq": "1", "block_color": "红", "target_kind": "tray", "target_color": "黄"},
+                *(_task(i, "红", "tray", "黄") for i in range(2, 6)),
+            )
         )
         assert r.success
         assert r.tasks[0].seq == 1
@@ -488,6 +498,64 @@ class TestParseAssembly:
         assert r.success
         assert r.card_total == 2
         assert len(r.tasks) == 2
+
+    # ── 可配置 AssemblyRuleProfile（#1338 W5/#1368）──
+
+    def test_default_profile_allows_current_competition_combos(self):
+        """默认 profile（现行赛制）：5+0/5+1/6+0 组合校验通过，无组合告警。"""
+        for tray_count, block_count in ((5, 0), (5, 1), (6, 0)):
+            tasks = [_task(i + 1, "红", "tray", "黄") for i in range(tray_count)]
+            tasks.extend(_task(i + 1, "蓝", "block", "红") for i in range(tray_count, tray_count + block_count))
+            r = AIClient.parse_assembly_json(_payload(*tasks))
+            assert r.success, (tray_count, block_count)
+            assert r.rule_profile == "现行赛制"
+            assert not any("组合(" in issue for issue in r.issues)
+
+    def test_default_profile_warns_on_off_competition_combo(self):
+        """默认 profile：7+2 超出现行赛制组合 → 组合告警进 issues，但不拒绝、不改计数。"""
+        tasks = [_task(i + 1, "红", "tray", "黄") for i in range(7)]
+        tasks.extend(_task(i + 1, "蓝", "block", "红") for i in range(7, 9))
+        r = AIClient.parse_assembly_json(_payload(*tasks))
+        assert r.success  # 通用解析器不拒绝任意步数
+        assert r.card_total == 9
+        assert r.executable_total == 9
+        assert any("组合(" in issue and "现行赛制" in issue for issue in r.issues)
+
+    def test_custom_profile_changes_validation(self):
+        """自定义 profile：合法组合集变化，解析行为随配置变化。"""
+        custom = AssemblyRuleProfile(name="测试赛制", allowed_combinations=((2, 0), (1, 1)))
+        # 2+0 在自定义集内 → 无告警
+        two = [_task(i + 1, "红", "tray", "黄") for i in range(2)]
+        r2 = AIClient.parse_assembly_json(_payload(*two), profile=custom)
+        assert r2.success
+        assert r2.rule_profile == "测试赛制"
+        assert not any("组合(" in issue for issue in r2.issues)
+        # 同一 2+0 在默认集内 → 有告警（对比：默认集只含 5+1/5+0/6+0）
+        r2_default = AIClient.parse_assembly_json(_payload(*two))
+        assert any("组合(" in issue for issue in r2_default.issues)
+        # 5+0 在自定义集内告警、在默认集内无告警
+        five = [_task(i + 1, "红", "tray", "黄") for i in range(5)]
+        r5 = AIClient.parse_assembly_json(_payload(*five), profile=custom)
+        assert any("组合(" in issue for issue in r5.issues)
+        r5_default = AIClient.parse_assembly_json(_payload(*five))
+        assert not any("组合(" in issue for issue in r5_default.issues)
+
+    def test_rule_profile_validate_direct(self):
+        """AssemblyRuleProfile.validate 直测：命中返回 None，未命中返回中文提示。"""
+        profile = DEFAULT_ASSEMBLY_RULE_PROFILE
+        assert profile.validate(tray_total=5, block_total=1) is None
+        assert profile.validate(tray_total=5, block_total=0) is None
+        assert profile.validate(tray_total=6, block_total=0) is None
+        message = profile.validate(tray_total=3, block_total=2)
+        assert message is not None
+        assert "tray=3" in message and "block=2" in message
+        assert "现行赛制" in message
+
+    def test_rule_profile_recorded_on_failed_parse(self):
+        """解析失败路径同样记录所消费的 profile（报告字段完整）。"""
+        r = AIClient.parse_assembly_json("不是 JSON")
+        assert not r.success
+        assert r.rule_profile == "现行赛制"
 
     # ── total 兼容别名 ──
 

@@ -544,6 +544,9 @@ class TestAssemblyTask:
         assert report["card_total"] == 0
         assert report["done"] == 0
         assert report["tasks"] == []
+        # 报告携带解析所消费的规则 profile（#1368 报告字段；MockAI 不设 profile，
+        # 生产经 AIClient 填默认「现行赛制」）
+        assert report["rule_profile"] == ""
 
     @pytest.mark.asyncio
     async def test_bootstrap_failure_writes_failed_report(self, tmp_path):

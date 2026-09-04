@@ -103,6 +103,7 @@ def _build_execution_report(
         "status": status,
         "parse_success": result.success,
         "parse_error": result.error,
+        "rule_profile": result.rule_profile,
         "card_total": result.card_total,
         "executable_total": result.executable_total,
         "unresolved_total": result.unresolved_total,
@@ -207,7 +208,7 @@ class AssemblyTaskRunner(BaseTask):
             await ctx.announcer.announce_file_and_wait(ctx.asset("card_failed.wav"))
             self._save_failed_report(result, started=started)
             return False
-        ctx.evidence.save_assembly(result.tasks, ctx.ai.model_name, result.raw)
+        ctx.evidence.save_assembly(result.tasks, ctx.ai.model_name, result.raw, result=result)
 
         # 2. 开场总起句（issue #340）：任务书"复述指令内容"由总起句 + 各步步首分句
         # 合计满足。card_total 含 unresolved（#1338 §四.5/§五.2），不再用

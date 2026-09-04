@@ -12,7 +12,9 @@ from typing import Literal
 from openai import AsyncOpenAI
 
 from embodied_agent.ai.models import (
+    DEFAULT_ASSEMBLY_RULE_PROFILE,
     AssemblyResult,
+    AssemblyRuleProfile,
     AssemblyTask,
     IntentResult,
     SceneResult,
@@ -149,12 +151,20 @@ def _normalize_task_item(item: object, array_index: int) -> tuple[AssemblyTask |
     )
 
 
-def _build_assembly_result(*, payload: object, raw: str) -> AssemblyResult:
+def _build_assembly_result(
+    *,
+    payload: object,
+    raw: str,
+    profile: AssemblyRuleProfile = DEFAULT_ASSEMBLY_RULE_PROFILE,
+) -> AssemblyResult:
     """按 10 步契约把提取出的 JSON 载荷归一化为 AssemblyResult（无 I/O 纯函数）。
 
     - 顶层必须对象且含 ``tasks`` 数组，否则整体失败；
     - 旧结构（tray_tasks/stack_tasks/groups）直接按新契约不匹配整体拒绝；
-    - 至少一个完整 AssemblyTask 才允许部分成功，零完整步骤整体失败。
+    - 至少一个完整 AssemblyTask 才允许部分成功，零完整步骤整体失败；
+    - 规则组合校验（``profile``，#1338 §二/W5）：成功路径按归一化步骤的
+      (入槽,叠放) 计数校验现行赛制组合，未命中只追加 ``issues`` 告警证据，
+      不拒绝、不改计数、不推断目标类型。
     """
     if not isinstance(payload, dict):
         return AssemblyResult(success=False, error="顶层不是 JSON 对象", raw=raw)
@@ -196,7 +206,14 @@ def _build_assembly_result(*, payload: object, raw: str) -> AssemblyResult:
             card_total=card_total,
             executable_total=executable_total,
             unresolved_total=unresolved_total,
+            rule_profile=profile.name,
         )
+    # 规则组合校验（#1338 §二/W5）：只作校验证据进 issues，不拒绝/不改计数
+    tray_total = sum(1 for task in tasks if task.target_kind == "tray")
+    block_total = executable_total - tray_total
+    combo_issue = profile.validate(tray_total=tray_total, block_total=block_total)
+    if combo_issue is not None:
+        issues.append(combo_issue)
     return AssemblyResult(
         tasks=tasks,
         unresolved_steps=tuple(unresolved),
@@ -206,6 +223,7 @@ def _build_assembly_result(*, payload: object, raw: str) -> AssemblyResult:
         unresolved_total=unresolved_total,
         success=True,
         raw=raw,
+        rule_profile=profile.name,
     )
 
 
@@ -441,14 +459,20 @@ class AIClient:
         return "unknown"
 
     @staticmethod
-    def parse_assembly_json(content: str) -> AssemblyResult:
+    def parse_assembly_json(
+        content: str,
+        *,
+        profile: AssemblyRuleProfile = DEFAULT_ASSEMBLY_RULE_PROFILE,
+    ) -> AssemblyResult:
         """解析装配指令 JSON（任务卡2 扁平四字段新契约，issue #1338）。
 
         按规格顺序执行：提取 JSON 对象 → 顶层对象含 tasks 数组 → 逐项归一化 →
         校验四字段 → target_kind 白名单 → 颜色归一化 → 序号修正入 raw_seq/issues
-        → 三计数 → 至少一个完整步骤才部分成功 → 拒绝旧结构。细节见模块级纯函数。
+        → 三计数 → 至少一个完整步骤才部分成功 → 拒绝旧结构 → 按 ``profile``
+        （默认现行赛制）校验 (入槽,叠放) 组合，未命中追加 issues 告警（#1368，
+        不拒绝、只作校验证据）。细节见模块级纯函数。
         """
         payload, extract_error = _extract_assembly_payload(content)
         if extract_error:
-            return AssemblyResult(success=False, error=extract_error, raw=content)
-        return _build_assembly_result(payload=payload, raw=content)
+            return AssemblyResult(success=False, error=extract_error, raw=content, rule_profile=profile.name)
+        return _build_assembly_result(payload=payload, raw=content, profile=profile)

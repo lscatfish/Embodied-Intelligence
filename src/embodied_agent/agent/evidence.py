@@ -17,11 +17,15 @@ import shutil
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from embodied_agent.agent.height.models import (
     HeightSessionSnapshot,
     HeightSourceChange,
 )
+
+if TYPE_CHECKING:
+    from embodied_agent.ai.models import AssemblyResult
 
 
 class EvidenceStore:
@@ -51,15 +55,33 @@ class EvidenceStore:
         dst.write_text(content, encoding="utf-8")
         return str(dst)
 
-    def save_assembly(self, tasks: list, model: str, raw: str) -> str:
-        """保存解析后的装配指令 JSON。"""
+    def save_assembly(
+        self,
+        tasks: list,
+        model: str,
+        raw: str,
+        *,
+        result: AssemblyResult | None = None,
+    ) -> str:
+        """保存解析后的装配指令 JSON（归一化任务证据）。
+
+        提供 ``result``（生产路径传入 ``AssemblyResult``，#1368 证据完整化）时，
+        证据补齐三计数（card/executable/unresolved）与 ``issues``，并逐条携带
+        原始序号 ``raw_seq``（#1338 §四.5「任务报告同时保存原始序号和归一化
+        序号」，装配证据同口径）；不传时保持旧行为（仅归一化任务列表）。
+        """
         dst = self._root / f"assembly_{self._ts()}.json"
         payload = {
             "time": datetime.now().isoformat(timespec="milliseconds"),
             "model": model,
+            "card_total": result.card_total if result is not None else len(tasks),
+            "executable_total": result.executable_total if result is not None else len(tasks),
+            "unresolved_total": result.unresolved_total if result is not None else 0,
+            "issues": list(result.issues) if result is not None else [],
             "tasks": [
                 {
                     "seq": t.seq,
+                    "raw_seq": t.raw_seq,
                     "block_color": t.block_color,
                     "target_kind": t.target_kind,
                     "target_color": t.target_color,

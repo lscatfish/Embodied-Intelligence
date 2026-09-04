@@ -73,6 +73,35 @@ class UnresolvedAssemblyStep:
         object.__setattr__(self, "raw_seq", raw_seq)
 
 
+@dataclass(frozen=True)
+class AssemblyRuleProfile:
+    """比赛任务卡结构约束配置值对象（issue #1338 W5/#1368）。
+
+    只承载「比赛允许的任务数量/组合约束」，通用解析器不写死数量（#1338 §二.1）：
+    任意步数均可归一化，组合校验结果只作为 ``issues`` 证据记录——不补步骤、
+    不删步骤、不推断目标类型（#1338 §二.3~5）。默认值 = 现行赛制（5+1/5+0/6+0）。
+    """
+
+    name: str = "现行赛制"
+    # 合法组合（入槽步数 tray_total, 叠放步数 block_total）
+    allowed_combinations: tuple[tuple[int, int], ...] = ((5, 1), (5, 0), (6, 0))
+
+    def validate(self, *, tray_total: int, block_total: int) -> str | None:
+        """校验 (入槽步数, 叠放步数) 组合。
+
+        命中允许集返回 None；未命中返回中文提示（进 ``issues`` 与任务报告，只作
+        校验证据，不改变解析结果）。
+        """
+        if (tray_total, block_total) in self.allowed_combinations:
+            return None
+        combos = "、".join(f"{tray}+{block}" for tray, block in self.allowed_combinations)
+        return f"组合(tray={tray_total},block={block_total}) 不在允许集（{combos}，profile={self.name}）"
+
+
+# 默认规则 profile = 现行赛制（5+1 / 5+0 / 6+0）；生产解析器默认消费此配置
+DEFAULT_ASSEMBLY_RULE_PROFILE = AssemblyRuleProfile()
+
+
 @dataclass
 class AssemblyResult:
     """装配指令解析结果（任务卡2）。
@@ -80,6 +109,7 @@ class AssemblyResult:
     计数语义（issue #1338 §四）：``card_total`` = 任务卡全部步骤数（含 unresolved）；
     ``executable_total`` = 可执行完整步骤数；``unresolved_total`` = 未决步骤数。
     ``total`` 为兼容旧消费方的只读别名，等价 ``card_total``，不另存重复总数。
+    ``rule_profile`` 为解析时消费的 ``AssemblyRuleProfile.name``（报告/证据回溯用）。
     """
 
     tasks: list[AssemblyTask] = field(default_factory=list)
@@ -91,6 +121,7 @@ class AssemblyResult:
     success: bool = False
     error: str = ""
     raw: str = ""  # 大模型原始响应（证据保存用）
+    rule_profile: str = ""  # 解析所消费的 AssemblyRuleProfile.name（#1368 报告字段）
 
     @property
     def total(self) -> int:

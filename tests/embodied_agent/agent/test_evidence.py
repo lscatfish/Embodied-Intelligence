@@ -18,6 +18,7 @@ from embodied_agent.agent.height.models import (
     HeightSourceChange,
     HeightSourceMode,
 )
+from embodied_agent.ai.models import AssemblyResult, AssemblyTask, UnresolvedAssemblyStep
 from embodied_agent.vision.models import HeightQuality
 
 
@@ -116,3 +117,60 @@ def test_save_height_source_changes_writes_each_change(tmp_path):
     assert payload["changes"][1]["session_id"] is None
     assert payload["changes"][1]["applied"] is False
     assert payload["changes"][1]["effective_step"] == 3
+
+
+def test_save_assembly_records_raw_seq_counts_and_issues(tmp_path):
+    """归一化任务证据（#1368 证据完整化）：逐条原始序号 + 三计数 + issues。
+
+    生产路径传入 ``AssemblyResult``，证据补记 unresolved 计数与序号问题；
+    不传时保持旧行为（仅归一化任务列表，不带计数字段语义由旧字段核对）。
+    """
+    evidence = EvidenceStore(str(tmp_path / "evidence"))
+    result = AssemblyResult(
+        tasks=[AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄", raw_seq="1")],
+        unresolved_steps=(
+            UnresolvedAssemblyStep(array_index=1, raw={"seq": 2, "block_color": "白"}, reason="颜色无效 block_color"),
+        ),
+        issues=("第2项 seq 为 3，与数组顺序不符，改用数组序号 2",),
+        card_total=2,
+        executable_total=1,
+        unresolved_total=1,
+        success=True,
+        raw='{"tasks":[...]}',
+    )
+
+    path = evidence.save_assembly(result.tasks, "test-model", result.raw, result=result)
+
+    payload = json.loads(Path(path).read_text("utf-8"))
+    assert payload["model"] == "test-model"
+    assert payload["card_total"] == 2
+    assert payload["executable_total"] == 1
+    assert payload["unresolved_total"] == 1
+    assert payload["issues"] == list(result.issues)
+    assert payload["tasks"] == [
+        {
+            "seq": 1,
+            "raw_seq": "1",
+            "block_color": "红",
+            "target_kind": "tray",
+            "target_color": "黄",
+        }
+    ]
+    assert payload["raw"] == result.raw
+
+
+def test_save_assembly_without_result_derives_counts_from_tasks(tmp_path):
+    """不传 result 的旧调用形态：计数从 tasks 长度派生（unresolved/issues 缺省空）。"""
+    evidence = EvidenceStore(str(tmp_path / "evidence"))
+    task = AssemblyTask(seq=2, block_color="蓝", target_kind="block", target_color="红", raw_seq=2)
+
+    path = evidence.save_assembly([task], "test-model", "raw")
+
+    payload = json.loads(Path(path).read_text("utf-8"))
+    assert payload["tasks"] == [
+        {"seq": 2, "raw_seq": 2, "block_color": "蓝", "target_kind": "block", "target_color": "红"}
+    ]
+    assert payload["card_total"] == 1
+    assert payload["executable_total"] == 1
+    assert payload["unresolved_total"] == 0
+    assert payload["issues"] == []
