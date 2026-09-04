@@ -472,6 +472,8 @@ class AssemblyStepExecutor:
         步骤快照高度；顶面 = 槽底接触基准 + 承载块高度。
 
         承载候选不唯一或未确认落槽 = TARGET_UNRESOLVED（目标无法唯一解析，不叠放）。
+        承载身份在高度解析前统一回 CONFIRMED 关系 ID（同一物理块不双身份）——
+        解析/建档/消费记录/叠放关系四者 key 一致，详见方法体注释。
         """
         confirmed_id = confirmed_support_instance(support_color, workspace=self._workspace)
         if confirmed_id is None:
@@ -487,24 +489,26 @@ class AssemblyStepExecutor:
             self._log("agent", "support_locate_failed", f"{support_color} 承载候选不唯一（{len(candidates)} 个）")
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TARGET_UNRESOLVED)
         support = candidates[0]
+        # 承载身份统一定位提前到高度解析前（#1331 评论[1] §6「返回身份必须由
+        # Explorer 当前实例传入」）：放置动作使承载块旧轨迹失效，重观测携带新
+        # 观测 ID——同色唯一候选 + 已确认落槽即同一物理块。在 ``_resolve_or_ensure``
+        # 前把观测身份统一回 CONFIRMED 关系 ID，使高度解析/建档/消费记录/关系
+        # 三处 key 全部落在 confirmed_id（生产事实链：开局建档 ID = 放置时观测
+        # ID = CONFIRMED 关系 ID），目录不再因新 ID 重测入槽块而残留双记录、
+        # MANUAL 消费 key 与关系 ID 一致（同一物理块不得双身份）
+        if support.instance_id != confirmed_id:
+            support = replace(support, instance_id=confirmed_id)
         resolved = await self._resolve_or_ensure(
             support, task=task, motion=motion, session_id=session_id, height_snapshot=height_snapshot
         )
         if isinstance(resolved, AssemblyStepResult):
             return resolved
-        measurement = self._heights.bind_to_observation(
+        return self._heights.bind_to_observation(
             resolved=resolved,
             instance=support,
             frame=self._observed_frame(snapshot),
             support_touch_z_m=self._slot_floor_touch_z(),
         )
-        # 高度已按观测实例解析（记录/消费 key 与观测身份一致）；承载关系身份
-        # 以 CONFIRMED 关系为事实源：放置动作会使承载块旧轨迹失效、重观测携带
-        # 新观测 ID——同色唯一候选 + 已确认落槽即同一物理块，关系建立统一回
-        # 确认 ID（槽关系/叠放关系一致，同一物理块不得双身份）
-        if measurement.instance_id != confirmed_id:
-            measurement = replace(measurement, instance_id=confirmed_id)
-        return measurement
 
     async def _reobserve_carried_target(
         self,

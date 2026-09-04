@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from embodied_agent.agent.height.models import HeightRecordState
 from embodied_agent.agent.observation.models import RelationState
 from embodied_agent.agent.tasks.assembly.step import (
     CARRIED_CONFIRM_MAX_TRIES,
@@ -30,6 +31,9 @@ from robot_protocol.workspace_keys import constellation_key
 
 # tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# tests/agent/height 目录入 sys.path（height_testkit.make_measurement 单一事实源）
+sys.path.insert(0, str(Path(__file__).resolve().parent / "height"))
+from height_testkit import make_measurement  # noqa: E402
 from step_testkit import (  # noqa: E402
     TRAY_COLOR_PRIORS,
     FakeCompensation,
@@ -133,11 +137,24 @@ def _env(explorer: FakeExplorer):
 
 def _place_support(ctx, *, support_color: str, support_slot_color: str) -> str:
     """模拟前置步骤把承载方块落进槽（生产经 record_block_on_slot +
-    register_instance_color；关联把该实例身份钉住，观测沿用同一 instance_id）。"""
+    register_instance_color；关联把该实例身份钉住，观测沿用同一 instance_id）。
+
+    高度侧同步预置按该 ID 的视觉记录（对齐生产事实链：开局建档 ID = 放置时
+    观测 ID = CONFIRMED 关系 ID——承载高度解析按 confirmed_id 查记录；S-P2-1
+    修复后这是解析唯一命中的 key，目录不因新观测 ID 重测入槽块残留双记录）。
+    """
     instance_id = f"B_{to_en(support_color)}_TRAY"
     ctx.workspace.register_instance_color(instance_id, to_en(support_color))
     ctx.workspace.record_block_on_slot(
         instance_id=instance_id, slot_id=constellation_key("tray", support_slot_color), reason="placement_action"
+    )
+    try:
+        ctx.heights.snapshot(_SESSION)
+    except RuntimeError:
+        ctx.heights.start_session(_SESSION)  # 幂等开启（与 _execute_stack 同款）
+    ctx.heights.record_multiview(
+        session_id=_SESSION,
+        measurement=make_measurement(instance_id=instance_id, color=to_en(support_color), height_m=0.030),
     )
     return instance_id
 
@@ -307,3 +324,37 @@ class TestStackExecution:
         # 放置清单仍只含承载（槽固连派生），被叠块不进入
         assert {color for color, _tray in ctx.workspace.placed_blocks()} == {"橙"}
         assert ctx.workspace.placed_exclusions() == (tray_prior("紫"),)
+
+    @pytest.mark.asyncio
+    async def test_support_identity_unified_across_catalog_relation(self):
+        """承载身份统一定位（S-P2-1）：叠放步高度解析/建档/关系 key 一致。
+
+        放置失效使承载块重观测携带新观测 ID，但承载高度解析在 ``_resolve_or_ensure``
+        前统一回 CONFIRMED 关系 ID——叠放关系 support_instance_id、高度目录记录
+        key（开局建档 ID = 放置时观测 ID = CONFIRMED 关系 ID）落在同一 ID，
+        目录不存在承载块第二身份记录（同一物理块不双身份）。
+        """
+        explorer = FakeExplorer(
+            frames={
+                "support_locate": [recheck_frame("橙", "紫")],
+                "carried_recheck": [stack_carried_frame("黄", "橙", support_slot_color="紫")],
+                "placement_check": [recheck_frame("黄", "紫")],
+            },
+            source_blocks=("YELLOW",),
+        )
+        ctx = _env(explorer)
+        support_id = _place_support(ctx, support_color="橙", support_slot_color="紫")
+
+        result = await _execute_stack(ctx, explorer)
+
+        assert result.failure is None
+        # 叠放关系承载 ID = CONFIRMED 关系 ID（不是重观测带来的新观测 ID）
+        top_id = result.block_selection.instance_id
+        relation = ctx.workspace.block_on_block_relation(top_id)
+        assert relation is not None
+        assert relation.support_instance_id == support_id
+        # 高度目录：承载块只存在该 ID 的 VALID 记录（无新观测 ID 的第二身份）
+        records = [r for r in ctx.heights.snapshot(_SESSION).records if r.color == "ORANGE"]
+        assert len(records) == 1
+        assert records[0].instance_id == support_id
+        assert records[0].state is HeightRecordState.VALID
