@@ -228,6 +228,7 @@ def runtime_config_items() -> tuple[RuntimeConfigItem, ...]:
     """
     from embodied_agent.agent.height.profile import MANUAL_BLOCK_HEIGHTS_CONFIG_ITEM
     from embodied_agent.agent.observation import OBSERVATION_SITES_CONFIG_ITEM
+    from embodied_agent.agent.tray_profile import TRAY_PROFILE_CONFIG_ITEM
     from embodied_agent.calibration.placement.correction import PLACEMENT_CORRECTION_CONFIG_ITEM
     from embodied_agent.camera.store import CAMERA_MODEL_CONFIG_ITEM
     from embodied_agent.motion.configuration import MOTION_ASSIGNMENTS_CONFIG_ITEM
@@ -235,7 +236,8 @@ def runtime_config_items() -> tuple[RuntimeConfigItem, ...]:
     from embodied_agent.vision.opencv.color_profile import COLORS_CONFIG_ITEM
 
     # observation_sites（v2）为观察点配置唯一注册（v1 observation_stations 已随
-    # #1333 W3b-B3 退役删除，见 sites.py v1→v2 迁移保留项）
+    # #1333 W3b-B3 退役删除，见 sites.py v1→v2 迁移保留项）；tray_profile 缺失
+    # 合法（未建档 = NOT_READY，不补默认）
     return (
         WAYPOINTS_CONFIG_ITEM,
         OBSERVATION_SITES_CONFIG_ITEM,
@@ -244,6 +246,7 @@ def runtime_config_items() -> tuple[RuntimeConfigItem, ...]:
         CAMERA_MODEL_CONFIG_ITEM,
         PLACEMENT_CORRECTION_CONFIG_ITEM,
         MANUAL_BLOCK_HEIGHTS_CONFIG_ITEM,
+        TRAY_PROFILE_CONFIG_ITEM,
     )
 
 
@@ -703,6 +706,11 @@ def serve() -> None:
 
     # 上下文 + 主控（issue #429：板位姿跟随/反应式视觉搜索不再后注入 ctx，
     # 由 registry 任务工厂经 ctx 核心服务显式装配后传入 Runner）
+    # 静态托盘构型档案唯一 store（#1339 W1 / issue #1376）：组合根注入 ctx，
+    # 禁止任务侧自建读盘实例
+    from embodied_agent.agent.tray_profile import TrayProfileStore
+
+    tray_profile_store = TrayProfileStore(runtime_paths.root / "tray_profile")
     ctx = AgentContext(
         config=config,
         speech=speech_client,
@@ -721,6 +729,7 @@ def serve() -> None:
         heights=heights,
         height_builder=height_builder,
         explorer=height_explorer,
+        tray_profiles=tray_profile_store,
     )
     orchestrator = AgentOrchestrator(ctx, height_service=heights)
 
