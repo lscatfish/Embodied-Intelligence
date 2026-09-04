@@ -85,6 +85,7 @@ from embodied_agent.agent.observation.models import (
     RegionStatus,
     SceneClassification,
     SemanticRegionBinding,
+    TrackState,
 )
 from embodied_agent.agent.observation.sites import (  # noqa: E402
     SOURCE_MAIN_SITE_ID,
@@ -513,6 +514,7 @@ class FakeExplorer(ObservationExplorer):
         self.survey_calls: list[tuple[str, str, str]] = []  # (session_id, required_role, stage)
         self.observe_calls: list[tuple[str, str, str, tuple[str, ...]]] = []  # (stage, site_id, session_id, roles)
         self.capture_calls: list[tuple[str, str, str]] = []  # (stage, site_id, session_id)
+        self.invalidate_calls: list[tuple[str, tuple[str, ...], str]] = []  # (session_id, instance_ids, reason)
 
     async def discover(self, *, session_id: str, required_role: str, stage: str, motion) -> ExplorationSnapshot:
         self.discover_calls.append((session_id, required_role, stage))
@@ -556,6 +558,21 @@ class FakeExplorer(ObservationExplorer):
 
     def snapshot(self, session_id: str) -> ExplorationSnapshot | None:
         """覆写 snapshot：返回最近发布快照（替身按单会话使用，#1362 补测链路消费）。"""
+        return self._published
+
+    def invalidate_instances(
+        self, *, session_id: str, instance_ids: tuple[str, ...], reason: str
+    ) -> ExplorationSnapshot:
+        """覆写 invalidate_instances：指定实例轨迹置 ENDED（与生产语义一致，
+        只结束指定轨迹；替身单会话，不做 session 校验）。生产调用方
+        （step 放置后失效）经 snapshot 非 None 守卫，此处必有已发布快照。"""
+        ended = set(instance_ids)
+        self._tracks_state = tuple(
+            replace(track, state=TrackState.ENDED) if track.instance_id in ended else track
+            for track in self._tracks_state
+        )
+        self.invalidate_calls.append((session_id, tuple(instance_ids), reason))
+        assert self._published is not None
         return self._published
 
     def bind_workspace(self, workspace) -> None:
