@@ -135,6 +135,29 @@ class ObservationAmbiguity:
 
 
 @dataclass(frozen=True)
+class SlotBlockConflict:
+    """同色槽/物块候选冲突（#1339 W4，决议七）：单帧证据不能唯一解释，待高度辅助消歧。
+
+    业务先验：一种同色槽与同色物块同时出现是正常场景（不是两个同色独立物块）。
+    单帧已用槽构型/黑框线证据/中心位置/已确认关系仍无法区分时由归类层产出，
+    ``CandidateClassification.conflicts`` 携带——消费方（step 目标确认阶段）据此
+    触发多目顶面探测（决议七消歧顺序：单帧能定则定、再高度、同高保持 unresolved）。
+
+    - color：英文色名（与候选/槽色一致）；
+    - slot_id：冲突槽键（"T_RED" 式）；
+    - candidate_ids：冲突候选回链（像素候选 id，空串不可回链则留空）；
+    - reason：触发原因（人类可读）；
+    - evidence_ids：证据回链（同 candidate_ids 口径）。
+    """
+
+    color: str
+    slot_id: str
+    candidate_ids: tuple[str, ...]
+    reason: str
+    evidence_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class ObservationTransition:
     """观察状态事件（不可变；一个快照可含多个事件共同存在）。
 
@@ -249,6 +272,10 @@ class SceneClassification:
     # 结构化歧义与状态事件（issue #1331 W1）：歧义/事件多项可共存，不丢弃候选
     ambiguities: tuple[ObservationAmbiguity, ...] = ()
     transitions: tuple[ObservationTransition, ...] = ()
+    # 同色槽/物块候选冲突（#1339 W4 决议七）：单帧不能唯一解释、待多目高度消歧；
+    # classify 产出、finalize 透传（与 ambiguities 并行——ambiguity 是已到顶的
+    # 歧义，conflict 是尚可经高度消歧解决的确定性差）
+    conflicts: tuple[SlotBlockConflict, ...] = ()
 
 
 class BoardMotionVerdict(StrEnum):
