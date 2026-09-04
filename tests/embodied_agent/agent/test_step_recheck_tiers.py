@@ -22,9 +22,14 @@ from pathlib import Path
 import pytest
 
 from embodied_agent.agent.observation.models import RelationState
-from embodied_agent.agent.tasks.assembly.step import AssemblyStepFailure, PlacementConfirmation
-from embodied_agent.agent.workspace import WorkspaceObject
+from embodied_agent.agent.tasks.assembly.step import (
+    SLOT_BLOCK_HEIGHT_GATE_M,
+    AssemblyStepFailure,
+    PlacementConfirmation,
+)
+from embodied_agent.agent.workspace import AssemblyWorkspace, BoardAbortReason, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
+from robot_protocol.colors import to_en
 from robot_protocol.workspace_keys import constellation_key
 
 # tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
@@ -32,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from step_testkit import (  # noqa: E402
     TRAY_COLOR_PRIORS,
     FakeExplorer,
+    FakeMultiview,
     RecordingRobot,
     StepEnv,
     VmHeightSeam,
@@ -59,9 +65,9 @@ class _Vision(VmHeightSeam):
         return 0.06
 
 
-def _env(explorer: FakeExplorer):
+def _env(explorer: FakeExplorer, multiview=None):
     robot = RecordingRobot()
-    ctx = StepEnv(robot, _Vision(), explorer=explorer)
+    ctx = StepEnv(robot, _Vision(), explorer=explorer, multiview=multiview)
     # 生产调用序：runner.start() 的 explorer.discover bootstrap 建基线（测试等价预置）
     submission, profile = tray_baseline_submission(slot_priors())
     ctx.workspace.record_tray_baseline(submission, profile=profile)
@@ -330,3 +336,161 @@ def test_slot_key_routing_unchanged():
     """抓放链路不动锁：槽键 = 英文缝键（tray_key 补偿路由口径）。"""
     assert WorkspaceObject.tray("黄").constellation_key == constellation_key("tray", "黄")
     assert AssemblyStepFailure.TRAY_NOT_FOUND.value == "tray_not_found"
+
+
+class DisambigMultiview(FakeMultiview):
+    """#1339 W4 消歧探测替身：按候选位置注入顶面接触高度（物块 = 槽底 + 30mm）。
+
+    只伪造 I/O 边界——顶面高度语义由用例注入，判别数学（顶面 − 槽底 ≥
+    ``SLOT_BLOCK_HEIGHT_GATE_M``）在 step 生产常量；未注入位置（如源块补测）
+    走缺省裸槽高度（0.06 = 槽底基准），status_by_xy 注入失败态的候选按
+    unresolved 回放（探测失败场景）。
+    """
+
+    def __init__(self, *, contact_by_xy=None, status_by_xy=None):
+        super().__init__()
+        self._contact_by_xy = contact_by_xy or {}
+        self._status_by_xy = status_by_xy or {}
+        # 请求实例留痕（calls 只记色名 #1362 口径；探测身份断言需实例级请求）
+        self.requests: list = []
+
+    async def measure_instance(self, *, instance, waypoint, stations, motion, exclude_near=()):
+        self.requests.append(instance)
+        status = self._status_by_xy.get(instance.center_xy_m, "valid")
+        self._status = status
+        if status == "valid" and instance.center_xy_m in self._contact_by_xy:
+            self._contact_z = self._contact_by_xy[instance.center_xy_m]
+        return await super().measure_instance(
+            instance=instance, waypoint=waypoint, stations=stations, motion=motion, exclude_near=exclude_near
+        )
+
+
+def _conflict_frame(color: str):
+    """目标色双候选都落槽容差（不对称 +14/−2mm，无黑框/遮挡）→ 生产归类产
+    SlotBlockConflict。
+
+    距离差 12mm（+14 与 −2 相对槽预测的距离差）≥ 容差一半（10mm）：档案联合
+    匹配（``match_slots_to_profile`` 第二轮）才能选出最近锚点走 ok——classify
+    的容差命中判定才进入「同色双候选都落容差」冲突窗口；对称紧密的双候选（距离
+    差 < 容差一半）在 match 语境整体降级（板解释失败域，#1331 §七.6 不猜测），
+    不属于本票冲突窗口（step 消费只在 conflict 产出时触发多目）。+14mm 侧为
+    物块候选（离槽心更远）、−2mm 侧为真实槽位候选（更近）。
+    """
+    color_en = to_en(color)
+    slots = [slot for slot in six_direct_slots() if slot.color != color_en]
+    base = TRAY_COLOR_PRIORS[color_en]
+    slots.append(slot_obs(color_en, (base[0] + 0.014, base[1])))
+    slots.append(slot_obs(color_en, (base[0] - 0.002, base[1])))
+    return make_snapshot(tray_slots=slots)
+
+
+class TestSlotBlockDisambiguation:
+    """同色槽/物块高度辅助消歧（#1339 W4 决议七）：分类 conflicts → 目标侧双候选
+    顶面探测（未释放前）→ 一物块一裸槽放行择主；探测失败/高度同判 = 安全失败
+    TRAY_POSE_UNCERTAIN 不释放不消费旧坐标。"""
+
+    @pytest.mark.parametrize("target", ["黄", "蓝"])
+    @pytest.mark.asyncio
+    async def test_one_block_one_slot_selects_bare_slot(self, target):
+        """验收「槽+同色物块（高度可分离）」：双候选都触发一次顶面探测（probe:
+        临时实例身份），一判物块（顶面差 30mm）一判裸槽（≈槽底）→ 择主取裸槽
+        候选正常放行。参数化目标色（黄/蓝）——不依赖颜色顺序。"""
+        color_en = to_en(target)
+        base = TRAY_COLOR_PRIORS[color_en]
+        multiview = DisambigMultiview(
+            contact_by_xy={
+                (base[0] + 0.014, base[1]): 0.090,  # 顶面 − 槽底 = 30mm ≥ 闸 → 物块
+                (base[0] - 0.002, base[1]): 0.060,  # ≈ 槽底 → 裸槽
+            }
+        )
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", target)],
+                "carried_recheck": [carried_tray_frame("红", target)],
+            },
+            default=lambda: _conflict_frame(target),
+            source_blocks=("RED",),
+        )
+        ctx = _env(explorer, multiview)
+        result = await _execute(ctx, explorer, block="红", target=target)
+
+        assert result.failure is None
+        assert result.confirmation is PlacementConfirmation.CONFIRMED
+        # 放置目标由携带复核帧（无冲突帧）刷新为正常槽观测位置（#1338 §6 不沿用
+        # 抓取前旧坐标）；消歧放行 = 双探测 + 判别完成日志 + 正常走到放置
+        assert ctx.robot.places[0].x == pytest.approx(base[0], abs=1e-9)
+        assert ctx.robot.places[0].y == pytest.approx(base[1], abs=1e-9)
+        # 双候选各触发一次顶面探测（probe: 临时身份；不登记实例——观察链外）
+        probes = [req for req in multiview.requests if req.instance_id.startswith("probe:")]
+        assert len(probes) == 2
+        assert {req.center_xy_m for req in probes} == {(base[0] + 0.014, base[1]), (base[0] - 0.002, base[1])}
+        assert any(action == "slot_block_disambiguated" for _m, action, _d in ctx.log_recorder.logs)
+
+    @pytest.mark.asyncio
+    async def test_same_verdict_all_blocks_fails_safely(self):
+        """验收「同高（不确定度重叠）」：两候选顶面都显著高于槽底（同判物块）→
+        消歧未决不强行分类：TRAY_POSE_UNCERTAIN（MISIDENTIFICATION）、不抓取
+        不释放（不消费旧坐标）。"""
+        color_en = to_en("黄")
+        base = TRAY_COLOR_PRIORS[color_en]
+        multiview = DisambigMultiview(
+            contact_by_xy={
+                (base[0] + 0.014, base[1]): 0.090,
+                (base[0] - 0.002, base[1]): 0.090,
+            }
+        )
+        explorer = FakeExplorer(
+            default=lambda: _conflict_frame("黄"),
+            source_blocks=("RED",),
+        )
+        ctx = _env(explorer, multiview)
+        result = await _execute(ctx, explorer, block="红", target="黄")
+
+        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
+        assert result.abort_reason is BoardAbortReason.MISIDENTIFICATION
+        assert "pick" not in ctx.robot.calls
+        assert "place" not in ctx.robot.calls
+        assert len([req for req in multiview.requests if req.instance_id.startswith("probe:")]) == 2
+
+    @pytest.mark.asyncio
+    async def test_probe_failure_fails_safely(self):
+        """验收「测量失败」：两候选探测都失败（多目质量闸不过 → None）→ 消歧未决
+        安全失败 TRAY_POSE_UNCERTAIN，不重试不兜底。"""
+        color_en = to_en("蓝")
+        base = TRAY_COLOR_PRIORS[color_en]
+        multiview = DisambigMultiview(
+            status_by_xy={
+                (base[0] + 0.014, base[1]): "unresolved",
+                (base[0] - 0.002, base[1]): "unresolved",
+            }
+        )
+        explorer = FakeExplorer(
+            default=lambda: _conflict_frame("蓝"),
+            source_blocks=("RED",),
+        )
+        ctx = _env(explorer, multiview)
+        result = await _execute(ctx, explorer, block="红", target="蓝")
+
+        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
+        assert result.abort_reason is BoardAbortReason.MISIDENTIFICATION
+        assert "pick" not in ctx.robot.calls
+        assert "place" not in ctx.robot.calls
+
+    def test_no_ai_dependency_structural(self):
+        """结构性断言：消歧链路零 AI 依赖——step 窄依赖（robot/vision/workspace/
+        log/cancel/sites/explorer/heights/height_builder/follower）无 AI 缝，冲突
+        触发与探测是确定性判定（不经大模型，验收「不调用大模型」）。"""
+        executor = make_executor(
+            RecordingRobot(),
+            _Vision(),
+            AssemblyWorkspace(None),
+            lambda *_args: None,
+        )
+        assert not hasattr(executor, "_ai")
+        assert not hasattr(executor, "ai")
+
+
+def test_slot_block_height_gate_constant():
+    """同色槽/块高度判别下限常量锁：15mm（显著低于块高 28mm、高于印刷面 ~0，
+    未校准待 #1351 实测）。"""
+    assert SLOT_BLOCK_HEIGHT_GATE_M == 0.015

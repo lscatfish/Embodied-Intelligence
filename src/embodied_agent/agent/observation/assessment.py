@@ -84,6 +84,7 @@ from embodied_agent.agent.observation.models import (
     RegionStatus,
     RelationState,
     SceneClassification,
+    SlotBlockConflict,
 )
 from embodied_agent.agent.tray_profile.models import (
     TRAY_PROFILE_SLOT_IDS,
@@ -127,9 +128,14 @@ TRAY_BASELINE_MIN_DIRECT_SLOTS = 4
 # ~1mm。噪声模型参数，非位移幅值阈值（#1380：判定与移动幅值解耦）。未校准待 #1351
 _BOARD_SIGMA_FLOOR_M = 0.001
 # 板移动统计检验的角度退化尺度（米）：σ_angle(rad) = σ_position / R 的 R——
-# 锚点构型半径，由 inlier 无法得出，退化为 3×2 网格质心到角槽距离（85mm 槽距
+# 锚点构型尺度，由 inlier 无法得出，退化为 3×2 网格质心到角槽距离（85mm 槽距
 # 下 ≈95mm）的保守取整 80mm。噪声模型参数，非角度幅值阈值（#1380）。未校准待 #1351
 _BOARD_ROT_SCALE_M = 0.08
+# 黑框线证据直接观测质量阈值（[0,1] 综合质量，W3 线证据）：同色槽/块冲突对中
+# 恰一候选带槽线匹配证据（occlusion_evidence 非 None）且 line_quality 达到本阈
+# 值 → 单帧即定为槽直接观测（#1339 W4 决议七第一优先级：构型+黑框单帧已定）。
+# 未校准待 #1351 实测
+SLOT_LINE_DIRECT_QUALITY_GATE = 0.5
 
 # 可见构型锚点来源（直接可见槽 + 方块标记，方案 §7「有效构型锚点」；propagated 不算）
 MATCHED_SLOT_SOURCES = frozenset({"direct_line", "direct_color", "block_marker"})
@@ -178,6 +184,10 @@ class CandidateClassification:
     board_transform: BoardTransform | None
     status: Literal["ok", "unresolved", "inconsistent"]
     reason: str
+    # 同色槽/物块候选冲突（#1339 W4 决议七）：单帧不能唯一解释、待多目高度消歧；
+    # 冲突候选保留为独立块候选（不猜槽/块语义），槽留待传播补全，整帧 unresolved——
+    # 消费方（step 目标确认阶段）据 conflicts 触发多目顶面探测
+    conflicts: tuple[SlotBlockConflict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -235,7 +245,24 @@ def _fit_profile_transform(
     return estimate_board_transform(observed=observed_map, anchor=anchor_map)
 
 
-def _propagated_slot_observation(local: TraySlotLocal, transform: BoardTransform) -> TraySlotObservation:
+def _propagated_evidence_ids(
+    slot_id: str, *, profile_revision: int | None, rms_residual_m: float | None
+) -> tuple[str, ...]:
+    """传播槽证据标签（#1339 W2 评审 Spec-P3 决议五.3 逐槽记录要求）：含档案
+    revision 与终拟合 RMS；profile_revision 或 rms 缺失（降级恒等路径）时保持
+    原标签（``propagated:<slot_id>``），不伪造拟合来源。"""
+    if profile_revision is None or rms_residual_m is None:
+        return (f"propagated:{slot_id}",)
+    return (f"propagated:{slot_id}:rev{profile_revision}:rms{rms_residual_m * 1000.0:.1f}mm",)
+
+
+def _propagated_slot_observation(
+    local: TraySlotLocal,
+    transform: BoardTransform,
+    *,
+    profile_revision: int | None = None,
+    rms_residual_m: float | None = None,
+) -> TraySlotObservation:
     """档案槽经拟合变换传播为未观测槽位（位置施加 + 方向 wrap90 折叠，施加数学
     归 ``BoardTransform.apply_slot`` 单点）。"""
     propagated = transform.apply_slot(
@@ -249,7 +276,9 @@ def _propagated_slot_observation(local: TraySlotLocal, transform: BoardTransform
         source="propagated",
         visible=False,
         line_quality=None,
-        evidence_ids=(f"propagated:{local.slot_id}",),
+        evidence_ids=_propagated_evidence_ids(
+            local.slot_id, profile_revision=profile_revision, rms_residual_m=rms_residual_m
+        ),
     )
 
 
@@ -273,7 +302,12 @@ def complete_slots_from_profile(
         slots.append(
             direct
             if direct is not None
-            else _propagated_slot_observation(local_by_color[slot_id.removeprefix(TRAY_KEY_PREFIX)], transform)
+            else _propagated_slot_observation(
+                local_by_color[slot_id.removeprefix(TRAY_KEY_PREFIX)],
+                transform,
+                profile_revision=profile.revision,
+                rms_residual_m=transform.rms_residual_m,
+            )
         )
     return tuple(slots)
 
@@ -567,6 +601,7 @@ def _interpret_slots(
     confirmed_relations: Sequence[BlockOnSlotRelation],
     instance_colors: Mapping[str, str],
     snapshot: ObservationSnapshot,
+    slot_model_trusted: bool,
 ) -> tuple[
     dict[str, TraySlotObservation],
     list[BlockCandidateObservation],
@@ -574,19 +609,23 @@ def _interpret_slots(
     list[tuple[SlotObservation, SlotObservation]],
     set[int],
     list[str],
+    list[SlotBlockConflict],
 ]:
     """§7 步骤 3/4/5 槽解释与关系标记循环（锚点侧随板模型路径切换）。
 
-    返回 (slot_outputs, marker_candidates, consumed, anchors, ambiguous, problems)：
-    ambiguous 为入参集合的演进（容差内同色多候选歧义并入），problems 为本块新增
-    问题（按槽序）；锚点对 = (锚点侧槽, 直接观测/方块标记中心)，无容差路径锚点
-    侧 = 档案局部槽（marker 增强终拟合的输入）。
+    返回 (slot_outputs, marker_candidates, consumed, anchors, ambiguous, problems,
+    conflicts)：ambiguous 为入参集合的演进（槽模型不可信时的容差内同色多候选
+    歧义并入），problems 为本块新增问题（按槽序），conflicts 为同色槽/块候选
+    冲突（#1339 W4 决议七，槽模型可信时产出，待多目高度消歧）；锚点对 =
+    (锚点侧槽, 直接观测/方块标记中心)，无容差路径锚点侧 = 档案局部槽
+    （marker 增强终拟合的输入）。
     """
     slot_outputs: dict[str, TraySlotObservation] = {}
     marker_candidates: list[BlockCandidateObservation] = []
     consumed: set[int] = set()
     anchors: list[tuple[SlotObservation, SlotObservation]] = []
     problems: list[str] = []
+    conflicts: list[SlotBlockConflict] = []
 
     for slot_id in baseline:
         slot_color = slot_id.removeprefix(TRAY_KEY_PREFIX)
@@ -615,12 +654,64 @@ def _interpret_slots(
             (index, obs) for index, obs in in_tol if index not in marker_indexes and obs.color == slot_color
         ]
 
-        if len(marker_entries) > 1 or len(direct_entries) > 1:
-            ambiguous.update(index for index, _ in marker_entries + direct_entries)
-            problems.append(
-                f"{slot_id} 容差内出现 {len(marker_entries)} 个方块标记候选 / {len(direct_entries)} 个同色槽候选，无法唯一对应"
-            )
+        if len(marker_entries) > 1:
+            # 标记多候选（已确认关系槽上多同色标记）：非本票同色槽/块冲突场景，
+            # 维持结构化歧义（不猜哪个标记是关联块）
+            ambiguous.update(index for index, _ in marker_entries)
+            problems.append(f"{slot_id} 容差内出现 {len(marker_entries)} 个方块标记候选，无法唯一对应")
             continue  # 该槽不猜：留待传播补全；歧义候选进结构化歧义，不产出确定实体
+
+        if len(direct_entries) > 1:
+            if slot_model_trusted:
+                # #1339 W4 决议七：按比赛场景解释为「同色槽 + 同色物块」——先试
+                # 黑框线证据单帧即定（构型+黑框 = 决议七第一优先级），不能即定则
+                # 产出 SlotBlockConflict 待多目高度消歧（高度能分离才完成分类）
+                black_entries = [
+                    entry
+                    for entry in direct_entries
+                    if entry[1].occlusion_evidence is not None
+                    and entry[1].line_quality is not None
+                    and entry[1].line_quality >= SLOT_LINE_DIRECT_QUALITY_GATE
+                ]
+                if len(black_entries) == 1:
+                    # 单帧即定：带黑框候选 = 槽直接观测，另一候选保留为独立块候选
+                    direct_index, direct_obs = black_entries[0]
+                    consumed.add(direct_index)
+                    slot_outputs[slot_id] = direct_obs
+                    anchors.append(
+                        (
+                            anchor_slot,
+                            SlotObservation(
+                                x_m=direct_obs.center_xy_m[0],
+                                y_m=direct_obs.center_xy_m[1],
+                                frame_angle_deg=direct_obs.frame_angle_deg,
+                            ),
+                        )
+                    )
+                    continue
+                # 黑框不足以区分（零候选带证据或多候选带证据）：产冲突证据，
+                # 槽保持 propagated 补全、两候选保留为独立块候选（沿用 #1331
+                # 不猜测语义——不产确定实体），消费方（step）据 conflicts 触发多目
+                candidate_ids = tuple(
+                    pid for pid in (_pixel_candidate_id(snapshot, index) for index, _ in direct_entries) if pid
+                )
+                conflicts.append(
+                    SlotBlockConflict(
+                        color=slot_color,
+                        slot_id=slot_id,
+                        candidate_ids=candidate_ids,
+                        reason=f"同色双候选均在 {slot_id} 预测容差内，单帧无法区分槽/物块",
+                        evidence_ids=candidate_ids,
+                    )
+                )
+                problems.append(
+                    f"{slot_id} 同色 {len(direct_entries)} 候选均在预测容差内（黑框不足以区分），"
+                    "单帧无法区分槽/物块——待多目高度消歧"
+                )
+                continue  # 槽不猜：留待传播补全；冲突候选保留为独立块候选
+            ambiguous.update(index for index, _ in direct_entries)
+            problems.append(f"{slot_id} 容差内出现 {len(direct_entries)} 个同色槽候选，无法唯一对应")
+            continue  # 槽模型不可信（板解释失败）：维持结构化歧义，不产冲突
 
         direct = direct_entries[0] if direct_entries else None
         marker = marker_entries[0] if marker_entries else None
@@ -675,7 +766,7 @@ def _interpret_slots(
                 )
             )
         # 无任何可见解释的槽：留待拟合后传播补全（调用方统一处理）
-    return slot_outputs, marker_candidates, consumed, anchors, ambiguous, problems
+    return slot_outputs, marker_candidates, consumed, anchors, ambiguous, problems, conflicts
 
 
 def _propagate_missing_slots(
@@ -684,6 +775,7 @@ def _propagate_missing_slots(
     slot_outputs: dict[str, TraySlotObservation],
     profile_locals: Mapping[str, TraySlotLocal] | None,
     frame_fit: BoardTransform | None,
+    profile_revision: int | None = None,
 ) -> None:
     """传播补全：无直接/标记解释的槽经板模型变换预测；无板模型时退恒等（降级
     旧语义）。就地补写 ``slot_outputs`` 至六槽完整（无容差路径经传播构造单点
@@ -692,7 +784,12 @@ def _propagate_missing_slots(
         if slot_id in slot_outputs:
             continue
         if profile_locals is not None and frame_fit is not None:
-            slot_outputs[slot_id] = _propagated_slot_observation(profile_locals[slot_id], frame_fit)
+            slot_outputs[slot_id] = _propagated_slot_observation(
+                profile_locals[slot_id],
+                frame_fit,
+                profile_revision=profile_revision,
+                rms_residual_m=frame_fit.rms_residual_m,
+            )
             continue
         fallback = frame_fit if frame_fit is not None else _current_board_transform()
         propagated = fallback.apply_slot(base_slot)
@@ -704,7 +801,7 @@ def _propagate_missing_slots(
             source="propagated",
             visible=False,
             line_quality=None,
-            evidence_ids=(f"propagated:{slot_id}",),
+            evidence_ids=_propagated_evidence_ids(slot_id, profile_revision=None, rms_residual_m=None),
         )
 
 
@@ -798,15 +895,21 @@ def classify_scene_candidates(
 
     # §7 步骤 7 预扫 → 步骤 3/4/5 槽解释与关系标记
     hit_slot, ambiguous, problems = _scan_slot_hits(tray_slots, entry.predicted)
-    slot_outputs, marker_candidates, consumed, anchors, ambiguous, interpret_problems = _interpret_slots(
-        baseline=baseline,
-        anchor_side=entry.anchor_side,
-        tray_slots=tray_slots,
-        hit_slot=hit_slot,
-        ambiguous=ambiguous,
-        confirmed_relations=confirmed_relations,
-        instance_colors=instance_colors,
-        snapshot=snapshot,
+    slot_outputs, marker_candidates, consumed, anchors, ambiguous, interpret_problems, interpret_conflicts = (
+        _interpret_slots(
+            baseline=baseline,
+            anchor_side=entry.anchor_side,
+            tray_slots=tray_slots,
+            hit_slot=hit_slot,
+            ambiguous=ambiguous,
+            confirmed_relations=confirmed_relations,
+            instance_colors=instance_colors,
+            snapshot=snapshot,
+            # 槽模型可信 = 板拟合入路有效（无容差路径档案联合匹配成功、降级路径
+            # 恒等在位）：可信时才产 #1339 W4 冲突（待多目高度消歧）；板解释失败
+            # 时槽预测不可信，维持结构化歧义（§7.6 不猜测）
+            slot_model_trusted=entry.match_failure is None,
+        )
     )
     problems.extend(interpret_problems)
 
@@ -824,7 +927,11 @@ def classify_scene_candidates(
 
     # 传播补全 + 独立块候选与歧义
     _propagate_missing_slots(
-        baseline=baseline, slot_outputs=slot_outputs, profile_locals=entry.profile_locals, frame_fit=frame_fit
+        baseline=baseline,
+        slot_outputs=slot_outputs,
+        profile_locals=entry.profile_locals,
+        frame_fit=frame_fit,
+        profile_revision=context.profile.revision if context.profile is not None else None,
     )
     independent_candidates, board_unexplained = _collect_independent_candidates(
         snapshot=snapshot,
@@ -848,6 +955,7 @@ def classify_scene_candidates(
     ambiguities_out = _build_ambiguities(snapshot, tray_slots, ambiguous, entry.predicted) + tuple(
         _board_unexplained_ambiguities(snapshot, board_unexplained)
     )
+    conflicts_out = tuple(interpret_conflicts)
 
     # 输出板变换：无容差路径 = T_frame 相对基线的变换 M（板动事件/关联归一化的
     # 消费口径）；降级路径 = 基线锚点拟合（天然相对基线）；矛盾/失败 = None
@@ -866,6 +974,7 @@ def classify_scene_candidates(
             board_transform=None,
             status="inconsistent",
             reason=f"锚点 {len(anchors)} 个仍拟合失败：位置/框角互不相容（几何矛盾），整板构型不可信",
+            conflicts=conflicts_out,
         )
     if entry.match_failure is not None:
         # 档案联合匹配失败：整帧按 match.status 降级（§7.6 语义保留，不猜测）
@@ -876,6 +985,7 @@ def classify_scene_candidates(
             board_transform=None,
             status=entry.match_failure[0],
             reason="；".join(part for part in (entry.match_failure[1], *problems) if part),
+            conflicts=conflicts_out,
         )
     if problems:
         return CandidateClassification(
@@ -885,6 +995,7 @@ def classify_scene_candidates(
             board_transform=board_transform_out,
             status="unresolved",
             reason="；".join(problems),
+            conflicts=conflicts_out,
         )
     return CandidateClassification(
         slots=slots_out,
@@ -893,6 +1004,7 @@ def classify_scene_candidates(
         board_transform=board_transform_out,
         status="ok",
         reason="",
+        conflicts=conflicts_out,
     )
 
 
@@ -957,6 +1069,7 @@ def finalize_scene_classification(
         board_transform=candidate_classification.board_transform,
         ambiguities=ambiguities,
         transitions=tuple(board_events) + association.transitions,
+        conflicts=candidate_classification.conflicts,
     )
 
 
@@ -1270,6 +1383,7 @@ __all__ = [
     "MIN_FIT_ANCHORS",
     "ProfileSlotMatch",
     "RegionAssessment",
+    "SLOT_LINE_DIRECT_QUALITY_GATE",
     "SLOT_MATCH_TOLERANCE_M",
     "SceneAssessmentContext",
     "TRAY_BASELINE_MIN_DIRECT_SLOTS",

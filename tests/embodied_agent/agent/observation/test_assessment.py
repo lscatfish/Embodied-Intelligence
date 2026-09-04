@@ -201,7 +201,8 @@ class TestMatchSlotsToProfile:
             expected_x, expected_y = self.TRUTH.apply_point(local_by_id[slot_id].x_m, local_by_id[slot_id].y_m)
             assert slot.center_xy_m[0] == pytest.approx(expected_x, abs=1e-3)
             assert slot.center_xy_m[1] == pytest.approx(expected_y, abs=1e-3)
-            assert slot.evidence_ids == (f"propagated:{slot_id}",)
+            # 传播槽证据标签（Spec-P3 决议五.3 逐槽记录）：含档案 revision 与终拟合 RMS
+            assert slot.evidence_ids == (f"propagated:{slot_id}:rev{profile.revision}:rms0.0mm",)
         green_direction = local_by_id["T_GREEN"].direction_deg
         assert propagated["T_GREEN"].frame_angle_deg == pytest.approx(
             wrap_yaw_deviation_deg(green_direction + self.TRUTH.rotation_deg), abs=1e-6
@@ -468,9 +469,10 @@ class TestClassifyScene:
         assert result.block_candidates == ()
         assert all(slot.source == "propagated" for slot in result.slots)
 
-    def test_same_color_two_candidates_in_tolerance_unresolved(self):
-        """同色两候选都落槽容差内（真歧义）→ unresolved + 结构化歧义，歧义候选
-        不猜实体、不丢弃（candidate_ids 回链原始像素候选）。"""
+    def test_same_color_two_candidates_in_tolerance_conflict(self):
+        """同色两候选都落槽容差内（#1339 W4 决议七：按比赛场景解释为同色槽+同色
+        物块）→ 产 SlotBlockConflict：槽 propagated 补全、两候选保留为独立块候选、
+        整帧 unresolved——不猜哪个是槽/块（高度判别归 step 层多目消歧）。"""
         workspace = make_workspace()
         orange = TRAY_COLOR_PRIORS["ORANGE"]
         slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
@@ -481,11 +483,26 @@ class TestClassifyScene:
 
         assert result.status == "unresolved"
         assert "T_ORANGE" in result.reason
-        assert len(result.ambiguities) == 2
-        assert {tuple(amb.possible_slot_ids) for amb in result.ambiguities} == {("T_ORANGE",)}
+        assert result.ambiguities == ()  # 冲突路径不产 ObservationAmbiguity（消歧尚未到顶）
+        assert len(result.conflicts) == 1
+        conflict = result.conflicts[0]
+        assert conflict.color == "ORANGE"
+        assert conflict.slot_id == "T_ORANGE"
+        assert conflict.candidate_ids == ()  # 手构帧无像素候选回链（回链见专用用例）
+        assert conflict.evidence_ids == ()
+        assert "无法区分槽/物块" in conflict.reason
         slot_map = {slot.slot_id: slot for slot in result.slots}
-        assert slot_map["T_ORANGE"].source == "propagated"  # 歧义槽不猜，传播补全
-        assert all(block.color != "ORANGE" for block in result.block_candidates)  # 歧义候选不进候选集
+        assert slot_map["T_ORANGE"].source == "propagated"  # 冲突槽不猜，传播补全
+        # 降级路径（无档案）传播槽证据标签保持原格式（不伪造拟合来源）
+        assert slot_map["T_ORANGE"].evidence_ids == ("propagated:T_ORANGE",)
+        # 两冲突候选保留为独立块候选（不产确定实体——语义解释待多目）
+        orange_blocks = [block for block in result.block_candidates if block.color == "ORANGE"]
+        assert len(orange_blocks) == 2
+        assert all("block_area" in block.region_roles for block in orange_blocks)
+        assert all(
+            block.center_xy_m in ((orange[0] + 0.008, orange[1]), (orange[0] - 0.008, orange[1]))
+            for block in orange_blocks
+        )
 
     def test_one_candidate_hits_two_slots_ambiguous(self):
         """一候选同时命中两槽预测容差 → 真歧义（unresolved + 结构化歧义）。
@@ -626,6 +643,177 @@ class TestClassifyScene:
 
         assert scene.status == "ok"
         assert all(transition.kind != "board_moved" for transition in scene.transitions)
+
+
+# ─── SlotBlockConflict：同色槽/物块候选冲突（#1339 W4 决议七，L0 纯函数） ───
+
+
+class TestSlotBlockConflict:
+    """验收句：槽单独、物块单独、槽+同色物块、同高、遮挡（黑框缺失）均在单帧
+    归类层表现正确——冲突只产出待消歧证据（SlotBlockConflict），单帧能定则定
+    （黑框），不产确定槽/块语义（高度判别归 step 层多目）。"""
+
+    @staticmethod
+    def _workspace_with_profile():
+        """标准网格基线 + 自洽档案（与 record_tray_baseline 校验同源；供生产
+        无容差路径用例——_classify_with_profile 注入）。"""
+        workspace = make_workspace()
+        submission, profile = tray_baseline_submission(slot_priors())
+        workspace.record_tray_baseline(submission, profile=profile)
+        return workspace, profile
+
+    def _conflict_frame(self, *, orange_line_quality=None, orange_occlusion=None):
+        """六槽其余五色直接 + ORANGE 双候选都落橙槽容差（±8mm）。
+
+        黑框参数决定两候选的槽线证据（默认均无 = 黑框缺失/遮挡场景）。
+        """
+        workspace = make_workspace()
+        orange = TRAY_COLOR_PRIORS["ORANGE"]
+        slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
+        slots_in.append(
+            slot_obs(
+                "ORANGE",
+                (orange[0] + 0.008, orange[1]),
+                line_quality=orange_line_quality,
+                occlusion_evidence=orange_occlusion,
+            )
+        )
+        slots_in.append(slot_obs("ORANGE", (orange[0] - 0.008, orange[1])))
+        return workspace, slots_in
+
+    def test_slot_only_no_conflict(self):
+        """验收「槽单独」：六槽各自唯一候选全落容差 → ok、零冲突、零歧义。"""
+        workspace = make_workspace()
+
+        result = _classify(workspace, six_direct_slots())
+
+        assert result.status == "ok"
+        assert result.conflicts == ()
+        assert result.ambiguities == ()
+
+    def test_block_only_no_conflict(self):
+        """验收「物块单独」：目标色槽无候选（propagated）+ 远处独立候选 → ok、
+        零冲突（物块候选不与槽冲突——单帧已可唯一解释）。"""
+        workspace = make_workspace()
+        slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
+        slots_in.append(slot_obs("ORANGE", FAR_AWAY_XY))
+
+        result = _classify(workspace, slots_in)
+
+        assert result.status == "ok"
+        assert result.conflicts == ()
+        assert [block.color for block in result.block_candidates] == ["ORANGE"]
+        assert result.block_candidates[0].center_xy_m == FAR_AWAY_XY
+        slot_map = {slot.slot_id: slot for slot in result.slots}
+        assert slot_map["T_ORANGE"].source == "propagated"
+
+    def test_black_line_disambiguates_single_frame(self):
+        """验收「槽+同色物块且黑框可分」：冲突对恰一个带槽线匹配证据（closed、
+        line_quality 达标）→ 单帧即定（构型+黑框 = 决议七第一优先级）：带黑框
+        候选 = 槽直接观测、另一候选 = 独立块候选，不产 conflict。"""
+        workspace, slots_in = self._conflict_frame(orange_line_quality=0.9, orange_occlusion="closed")
+        slots_in = [
+            replace(slot, source="direct_line") if slot.occlusion_evidence is not None else slot for slot in slots_in
+        ]
+
+        result = _classify(workspace, slots_in)
+
+        assert result.status == "ok"
+        assert result.conflicts == ()
+        assert result.ambiguities == ()
+        slot_map = {slot.slot_id: slot for slot in result.slots}
+        assert slot_map["T_ORANGE"].source == "direct_line"  # 黑框候选透传线证据来源
+        assert slot_map["T_ORANGE"].occlusion_evidence == "closed"
+        orange_blocks = [block for block in result.block_candidates if block.color == "ORANGE"]
+        assert len(orange_blocks) == 1  # 另一候选保留为独立块候选
+        assert orange_blocks[0].center_xy_m == pytest.approx(
+            (TRAY_COLOR_PRIORS["ORANGE"][0] - 0.008, TRAY_COLOR_PRIORS["ORANGE"][1]), abs=1e-9
+        )
+
+    def test_black_line_quality_below_gate_still_conflict(self):
+        """验收「遮挡（黑框缺失/质量不足）」：唯一黑框候选 line_quality 低于直接
+        观测闸（0.5）→ 黑框不足以单帧即定 → 产 conflict 待多目（黑框不作最终
+        结论，决议七「黑框不单独当最终结论」）。"""
+        workspace, slots_in = self._conflict_frame(orange_line_quality=0.3, orange_occlusion="partial_line")
+
+        result = _classify(workspace, slots_in)
+
+        assert result.status == "unresolved"
+        assert len(result.conflicts) == 1
+        assert result.conflicts[0].slot_id == "T_ORANGE"
+        assert len([block for block in result.block_candidates if block.color == "ORANGE"]) == 2
+
+    def test_both_candidates_with_black_line_still_conflict(self):
+        """两候选都带黑框证据（槽线匹配歧义）→ 无法单帧即定 → 产 conflict
+        （恰一个带证据才单帧即定，两个候选中槽线归属不唯一）。"""
+        workspace = make_workspace()
+        orange = TRAY_COLOR_PRIORS["ORANGE"]
+        slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
+        slots_in.append(
+            slot_obs("ORANGE", (orange[0] + 0.008, orange[1]), line_quality=0.9, occlusion_evidence="closed")
+        )
+        slots_in.append(
+            slot_obs("ORANGE", (orange[0] - 0.008, orange[1]), line_quality=0.9, occlusion_evidence="partial_line")
+        )
+
+        result = _classify(workspace, slots_in)
+
+        assert result.status == "unresolved"
+        assert len(result.conflicts) == 1
+
+    def test_finalize_passes_conflicts_through(self):
+        """finalize 透传 conflicts（发布分类携带，供 step 目标确认阶段消费）。"""
+        workspace, slots_in = self._conflict_frame()
+
+        scene = _finalize(workspace, slots_in)
+
+        assert scene.status == "unresolved"
+        assert len(scene.conflicts) == 1
+        assert scene.conflicts[0].slot_id == "T_ORANGE"
+        slot_map = {slot.slot_id: slot for slot in scene.slots}
+        assert slot_map["T_ORANGE"].source == "propagated"  # 冲突槽不猜
+
+    def test_conflict_candidate_ids_link_pixel_evidence(self):
+        """冲突候选 candidate_ids 回链原始像素候选（生产 fuse_tray_slots 保序
+        一一对应；空串/缺失则留空不强行拼接）。"""
+        from assessment_testkit import pixel_candidate
+
+        workspace = make_workspace()
+        orange = TRAY_COLOR_PRIORS["ORANGE"]
+        slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
+        slots_in.append(slot_obs("ORANGE", (orange[0] + 0.008, orange[1])))
+        slots_in.append(slot_obs("ORANGE", (orange[0] - 0.008, orange[1])))
+        pixels = tuple(
+            pixel_candidate("ORANGE", (float(index), 100.0), candidate_id=f"s:1:{index}")
+            for index in range(len(slots_in))
+        )
+
+        result = _classify(workspace, slots_in, snapshot=make_snapshot(tray_slots=slots_in, color_candidates=pixels))
+
+        assert len(result.conflicts) == 1
+        assert result.conflicts[0].candidate_ids == ("s:1:5", "s:1:6")  # 双候选像素回链
+        assert result.conflicts[0].evidence_ids == ("s:1:5", "s:1:6")
+
+    def test_profile_path_tight_candidates_stay_unexplained(self):
+        """Spec 评审 P3 边界锚：生产无容差路径（profile 在场）下对称紧密双候选
+        （距离差 < 槽匹配容差一半）被 ``match_slots_to_profile`` 提前判板解释
+        失败——零冲突产出、槽候选不产确定实体、结构化歧义上报、整帧 unresolved
+        （#1331 §七.6 不猜测；「同色槽+物块可分离」的冲突窗口要求距离差 ≥ 容差
+        一半，本帧是两者中心近重合的物理等价场景）。"""
+        workspace, profile = self._workspace_with_profile()
+        orange = TRAY_COLOR_PRIORS["ORANGE"]
+        slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
+        slots_in.append(slot_obs("ORANGE", (orange[0] + 0.008, orange[1])))
+        slots_in.append(slot_obs("ORANGE", (orange[0] - 0.008, orange[1])))
+
+        result = _classify_with_profile(workspace, slots_in, profile=profile)
+
+        assert result.status == "unresolved"
+        assert "档案联合匹配" in result.reason
+        assert result.conflicts == ()  # 冲突窗口不达（板解释失败域）
+        assert result.block_candidates == ()  # 槽色候选不产确定实体（防幽灵）
+        assert len(result.ambiguities) == 2  # 双候选结构化歧义证据
+        assert result.board_transform is None
 
 
 # ─── board_motion_verdict：统计显著性检验（#1380，L0 边界） ───

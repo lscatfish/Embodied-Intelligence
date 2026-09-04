@@ -5,6 +5,7 @@
 文件地图：
 - ``models.py`` — 探索状态域与物块实体身份不可变值对象（TrackState/
   BlockCandidateObservation/BlockObservation/BlockTrack/ObservationAmbiguity/
+  SlotBlockConflict（#1339 W4 同色槽/物块候选冲突，待多目高度消歧）/
   ObservationTransition/BlockAssociationResult + RegionStatus/
   SemanticRegionBinding/BlockOnSlotRelation/ExplorationSnapshot/SceneClassification +
   TrayBaselineSubmission 六槽基线提交包（#1339 W2：explorer 产出、workspace
@@ -72,6 +73,7 @@ from embodied_agent.agent.observation.models import (
     RelationState,
     SceneClassification,
     SemanticRegionBinding,
+    SlotBlockConflict,
     TrackState,
     TrayBaselineSubmission,
 )
@@ -111,6 +113,7 @@ __all__ = [
     "SceneAssessmentContext",
     "SceneClassification",
     "SemanticRegionBinding",
+    "SlotBlockConflict",
     "TrackState",
     "TrayBaselineSubmission",
     "assess_block_area",
