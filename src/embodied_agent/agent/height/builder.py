@@ -147,6 +147,10 @@ class BlockHeightCatalogBuilder:
         目标实例必须仍存在于观察链会话（canonical instance）。实例缺失时先单帧
         重观测并消费轨迹事件，再测量；观察链中找不到目标实例抛 ValueError
         （调用方应先用 #1331 单帧定位到当前唯一实例再补测）。
+
+        计数口径（#1374）：实际进入补测测量分支（``_valid_record_for`` 返回 None
+        且发起新测量）计 1 次补测；已有 VALID 档案直接返回、观察链找不到实例抛
+        ValueError（未发起测量）均不计。
         """
         self._cancel.checkpoint()
         record = self._valid_record_for(session_id, instance_id)
@@ -167,6 +171,12 @@ class BlockHeightCatalogBuilder:
             instance = obs.block_for(instance_id)
         if instance is None:
             raise ValueError(f"观察链中找不到实例 {instance_id} 的当前观测，无法补测（请先经观察链定位当前实例）")
+        self._heights.record_remeasure(
+            session_id=session_id,
+            instance_id=instance_id,
+            color=instance.color,
+            kind="remeasure",
+        )
         rebuilt = await self._measure_with_recovery(instance, session_id=session_id, motion=motion)
         if rebuilt is None:
             raise RuntimeError(f"实例 {instance_id} 补测失败（重观测次数耗尽），请稍后重试")
@@ -186,6 +196,12 @@ class BlockHeightCatalogBuilder:
         有效结果立即 ``record_multiview``（VALID）；多目失败次数达上限返回
         UNRESOLVED 记录；重观测次数耗尽或无法唯一匹配新实例返回 None（进
         unresolved 清单，由抓取前补测兜底）。
+
+        计数口径（#1374）：身份连续性失效后 ``_replacement_instance`` 成功换到
+        替代新实例并重新建档计 1 次重建（记在替代后的新实例名下）。开局 ``build()``
+        与补测 ``ensure_instance`` 共用本路径，重建不分开局/补测，一律计数；普通
+        重观测、遮挡、同实例移动后仍有同 id 档案、已有 VALID 档案的 ensure_instance
+        不计数。
         """
         current = instance
         reobserves = 0
@@ -214,6 +230,13 @@ class BlockHeightCatalogBuilder:
             if current is None:
                 self._log("agent", "height_instance_identity_lost", f"{instance.instance_id} 重观测后无法唯一匹配")
                 return None
+            # 成功换到替代实例并即将重新建档：计一次重建（记在新实例名下，#1374）
+            self._heights.record_remeasure(
+                session_id=session_id,
+                instance_id=current.instance_id,
+                color=current.color,
+                kind="rebuild",
+            )
 
     async def _measure_once(self, instance: BlockObservation, *, session_id: str, motion) -> BlockMeasurement:
         """对单个 canonical 实例执行一次多目测量（带图片展示阶段标记）。"""
