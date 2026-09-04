@@ -75,7 +75,11 @@ from embodied_agent.agent.height.models import (
     ResolvedBlockHeight,
     StepHeightSnapshot,
 )
-from embodied_agent.agent.observation.assessment import SLOT_MATCH_TOLERANCE_M, recheck_board_state
+from embodied_agent.agent.observation.assessment import (
+    MATCHED_SLOT_SOURCES,
+    SLOT_MATCH_TOLERANCE_M,
+    recheck_board_state,
+)
 from embodied_agent.agent.observation.models import (
     BlockObservation,
     BoardMotionVerdict,
@@ -502,8 +506,8 @@ class AssemblyStepExecutor:
             site=site, stage="support_locate", session_id=session_id, roles=("tray_area",)
         )
         # 承载定位同样过板状态三态复核闸：板状态不可信时承载位置不可信——不叠放
-        # （TARGET_UNRESOLVED，安全失败不消费旧坐标）
-        gate = self._board_recheck_gate(snapshot, task=task)
+        # （TARGET_UNRESOLVED，安全失败不消费旧坐标；抓取前阶段措辞 = 不执行该步）
+        gate = self._board_recheck_gate(snapshot, task=task, rechecking_carried=False)
         if isinstance(gate, AssemblyStepResult):
             self._log("agent", "support_locate_failed", f"{support_color} 承载位置不可信（板状态复核未过），不叠放")
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TARGET_UNRESOLVED)
@@ -563,7 +567,7 @@ class AssemblyStepExecutor:
             )
             # 承载复核同样过板状态三态复核闸：板状态不可信时承载位置不可信——不
             # 叠放（TARGET_UNRESOLVED，保持抬升不释放、不消费旧坐标）
-            gate = self._board_recheck_gate(snapshot, task=task)
+            gate = self._board_recheck_gate(snapshot, task=task, rechecking_carried=True)
             if isinstance(gate, AssemblyStepResult):
                 self._log(
                     "agent", "carried_recheck_failed", f"承载 {target_color} 位置不可信（板状态复核未过），不放置"
@@ -664,7 +668,13 @@ class AssemblyStepExecutor:
 
     # ─── 槽侧链路 ───
 
-    def _board_recheck_gate(self, snapshot: ExplorationSnapshot, *, task: AssemblyTask) -> AssemblyStepResult | None:
+    def _board_recheck_gate(
+        self,
+        snapshot: ExplorationSnapshot,
+        *,
+        task: AssemblyTask,
+        rechecking_carried: bool,
+    ) -> AssemblyStepResult | None:
         """发布快照板状态三态复核闸（#1380/#1373，W6 放置前单点判定）。
 
         消费发布分类（``ExplorationSnapshot.classification``）经
@@ -672,9 +682,10 @@ class AssemblyStepExecutor:
         检查合并为单点判定（消除两套闸判断）：
 
         - INCONSISTENT（证据矛盾/无拟合，板状态不可信）→ 返回
-          TRAY_POSE_UNCERTAIN（abort=UNRECONSTRUCTABLE）：矛盾帧不消费任何坐标，
-          保持抬升不释放（外层 CARRIED_UNCONFIRMED 恢复循环/失败收口处理）；
-          承载路径调用方按 TARGET_UNRESOLVED 收口；
+          TRAY_POSE_UNCERTAIN（abort=UNRECONSTRUCTABLE）：矛盾帧不消费任何坐标；
+          ``rechecking_carried=True``（携带复核）为保持抬升不释放、不进入携带重试
+          循环，``False``（抓取前预定位/承载定位）为该步不执行；承载路径调用方
+          按 TARGET_UNRESOLVED 收口；
         - MOVED → 板事件已在观察管线内原子提交（W5 链路），目标经发布槽实体取
           天然新位置，返回 None 放行；
         - UNCHANGED → 复用目标，返回 None。
@@ -690,10 +701,11 @@ class AssemblyStepExecutor:
             baseline_transform=self._workspace.board_baseline_transform(),
         )
         if verdict.verdict is BoardMotionVerdict.INCONSISTENT:
+            kept = "保持抬升不释放" if rechecking_carried else "不执行该步"
             self._log(
                 "agent",
                 "board_recheck_inconsistent",
-                f"目标侧板状态复核矛盾（{verdict.reason}），保持不释放",
+                f"目标侧板状态复核矛盾（{verdict.reason}），{kept}",
             )
             return AssemblyStepResult(
                 task=task,
@@ -753,8 +765,13 @@ class AssemblyStepExecutor:
         frame = self._observed_frame(snapshot)
         # 板状态三态复核闸（W6 单点判定，消除旧的 inconsistent 单刀检查）：
         # UNCHANGED/MOVED 放行（MOVED 板事件已在观察链原子提交，目标取发布槽新
-        # 位置）；INCONSISTENT 安全失败不消费旧坐标
-        gate = self._board_recheck_gate(snapshot, task=task)
+        # 位置）；INCONSISTENT 安全失败不消费旧坐标（措辞按阶段：携带复核=保持
+        # 抬升不释放、抓取前预定位=不执行该步）
+        gate = self._board_recheck_gate(
+            snapshot,
+            task=task,
+            rechecking_carried=stage == "carried_recheck",
+        )
         if isinstance(gate, AssemblyStepResult):
             return gate
         classification = snapshot.classification
@@ -784,7 +801,9 @@ class AssemblyStepExecutor:
             color_en = to_en(target_color)
             classified_slots = [slot for slot in classification.slots if slot.color == color_en]
             if classified_slots:
-                direct_only = [slot for slot in classified_slots if slot.source != "propagated"]
+                # 直接观测来源 = assessment 权威集合（MATCHED_SLOT_SOURCES：
+                # direct_line/direct_color/block_marker），不重复字面量语义
+                direct_only = [slot for slot in classified_slots if slot.source in MATCHED_SLOT_SOURCES]
                 same_color = direct_only if direct_only else list(classified_slots)
             else:
                 same_color = [slot for slot in frame.tray_slots if slot.color == color_en]
