@@ -32,6 +32,7 @@ from embodied_agent.vision.models import ColorCandidate, TraySlotObservation  # 
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
 from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
 from embodied_agent.vision.opencv.tray_lines import (  # noqa: E402
+    _OVERRIDABLE_PARAMS,
     OCCLUSION_EVIDENCE_VOCABULARY,
     SlotLineCandidate,
     TrayLineDetector,
@@ -245,6 +246,13 @@ def test_constructor_rejects_unknown_override():
         TrayLineDetector(UNKNOWN_KEY=1.0)
     with pytest.raises(TypeError, match="不在白名单"):
         TrayLineDetector(detect_tray_line_candidates=None)
+
+
+def test_override_whitelist_matches_current_pipeline_constants():
+    """显式白名单防漂移（#1385-1 评审 S-6）：``_OVERRIDABLE_PARAMS`` 恰等于
+    当前类可覆盖大写常量集——新增/删除可调参数未同步登记白名单即红，
+    防未来大写类常量静默扩权。"""
+    assert _OVERRIDABLE_PARAMS == {name for name in vars(TrayLineDetector) if name.isupper()}
 
 
 # ---- 融合层（vision/service.py::fuse_tray_slots，#1378）-----------------

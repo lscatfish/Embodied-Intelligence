@@ -22,8 +22,8 @@
   毫米的验证由上层消费 spacing_px 完成，不在本模块；
 - 不做刚体拟合（整板位姿归上层 assessment，复用 estimate_board_transform）；
 - 所有常量是管线参数，未经实体数据校准（#1333 黑框线评估纪律），生产闸值
-  待 #1351 实测；`__init__(**overrides)` 提供参数注入缝（白名单仅限本类
-  `str.isupper()` 常量类属性），测试注入参数不改变默认构造行为。
+  待 #1351 实测；`__init__(**overrides)` 提供参数注入缝（白名单为显式
+  `_OVERRIDABLE_PARAMS` 常量，见类前定义），测试注入参数不改变默认构造行为。
 
 管线（方案 §5 顺序）：颜色候选外扩邻域 ROI → 灰度 → 局部自适应阈值（黑线
 为前景）→ 挖除色块印刷区 → 轻度形态学闭运算 → HoughLinesP 线段提取 →
@@ -102,6 +102,32 @@ def _normal(theta_deg: float) -> np.ndarray:
     return np.array([-math.sin(t), math.cos(t)])
 
 
+# 显式白名单：新增可调参数须显式登记；防未来大写类常量静默扩权（#1385-1 评审 S-6）。
+# 须与 TrayLineDetector 的可覆盖管线常量一一对应（漂移有测试锁：test_tray_lines
+# 断言 _OVERRIDABLE_PARAMS 恰等于当前类大写常量集）。
+_OVERRIDABLE_PARAMS: frozenset[str] = frozenset(
+    {
+        "ROI_EXPAND_RATIO",
+        "EXCLUDE_INFLATE_PX",
+        "ADAPTIVE_BLOCK_SIZE",
+        "ADAPTIVE_C",
+        "CLOSE_KERNEL",
+        "HOUGH_THRESHOLD",
+        "HOUGH_MIN_LENGTH",
+        "HOUGH_MAX_GAP",
+        "DIR_GROUP_TOL_DEG",
+        "RHO_MERGE_TOL_PX",
+        "MIN_LAYER_HALF_WIDTH_PX",
+        "QUALITY_LAYER_SATURATION",
+        "QUALITY_CONSISTENCY_K",
+        "QUALITY_ANGLE_K",
+        "QUALITY_ORTHO_K",
+        "MIN_EDGE_COVERAGE",
+        "DEDUP_RADIUS_RATIO",
+    }
+)
+
+
 class TrayLineDetector:
     """托盘槽黑框线检测器（纯像素域，输出仅辅助证据）。
 
@@ -129,14 +155,14 @@ class TrayLineDetector:
     DEDUP_RADIUS_RATIO = 1.0  # 同框候选去重半径（× 平均层全宽）
 
     def __init__(self, **overrides) -> None:
-        """参数注入缝：仅接受本类 `str.isupper()` 常量类属性白名单键的覆盖。
+        """参数注入缝：仅接受显式白名单 ``_OVERRIDABLE_PARAMS`` 键的覆盖。
 
         - 实例属性优先于类属性（算法体内 `self.XXX` 引用直接生效）；
         - 未知键抛 TypeError（注入键名拼写错误即时暴露，不静默忽略）；
         - 默认构造（无参）行为与此前完全一致，管线参数仍未经实体校准
           （#1333 黑框线评估纪律，生产闸值待 #1351 实测）。
         """
-        allowed = {name for name in vars(TrayLineDetector) if name.isupper()}
+        allowed = _OVERRIDABLE_PARAMS
         unknown = set(overrides) - allowed
         if unknown:
             raise TypeError(
