@@ -1,18 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """agent/height 测试共享装配（测试数据单一事实源，L1 服务对象测试）。
 
-fake 只伪造数据（ObservationTransition 尚未落地时的入参替身），生产数学
-（支撑面+块高换算、mm→m）由生产模块直接 import 复用，不在测试侧复刻。
+fake 只伪造数据（make_transition 用真实 ``ObservationTransition`` 契约构造
+最小入参，替代早期鸭子桩——测试与生产契约同源），生产数学（支撑面+块高换算、
+mm→m）由生产模块直接 import 复用，不在测试侧复刻。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 
 from embodied_agent.agent.height.profile import ManualHeightProfileStore
 from embodied_agent.agent.height.service import BlockHeightService
-from embodied_agent.agent.observation.models import BlockObservation
+from embodied_agent.agent.observation.models import BlockObservation, ObservationTransition
 from embodied_agent.vision.models import (
     BlockMeasurement,
     HeightQuality,
@@ -21,12 +21,22 @@ from embodied_agent.vision.models import (
 from robot_protocol.pose import RobotPose
 
 
-@dataclass(frozen=True)
-class FakeTransition:
-    """ObservationTransition 测试桩（#1355 落地前的只读入参替身，只伪造数据）。"""
+def make_transition(kind: str, instance_id: str) -> ObservationTransition:
+    """最小观察轨迹事件工厂（#1355 后真实 ObservationTransition 契约）。
 
-    kind: str
-    instance_id: str
+    测试只锁定 kind/instance_id 消费口径；其余字段（scope/位置/板变换/证据）
+    取工厂默认空值（生产消费者只读这两字段）。
+    """
+    return ObservationTransition(
+        kind=kind,
+        scope="block",
+        instance_id=instance_id,
+        previous_xy_m=None,
+        current_xy_m=None,
+        board_transform=None,
+        evidence_ids=(),
+        reason="test",
+    )
 
 
 def make_measurement(

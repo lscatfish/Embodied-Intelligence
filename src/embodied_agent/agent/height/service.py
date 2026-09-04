@@ -43,7 +43,10 @@ from embodied_agent.vision.models import (
     ObservationSnapshot,
 )
 
-_INVALIDATING_TRANSITION_KINDS: frozenset[str] = frozenset({"moved", "ambiguous", "reappeared", "instance_ended"})
+# ObservationTransition.kind 全集（agent/observation/models.py）不含 instance_ended——
+# 实例结束由 explorer.invalidate_instances 以 TrackState.ENDED 表达（不产事件），
+# 故只收敛真实词表可达的失效事件：moved/ambiguous/reappeared
+_INVALIDATING_TRANSITION_KINDS: frozenset[str] = frozenset({"moved", "ambiguous", "reappeared"})
 
 
 def _log_module(module: str, action: str, message: str) -> None:
@@ -282,9 +285,11 @@ class BlockHeightService:
         session_id: str,
         transitions: Sequence[ObservationTransition],
     ) -> HeightSessionSnapshot:
-        """消费轨迹事件：moved/无法证明连续的 reappeared/ambiguous/实例结束置 INVALIDATED。
+        """消费轨迹事件：moved/ambiguous/reappeared 置 INVALIDATED。
 
         occluded、capture_failed 不使物理块高失效（普通遮挡/采集失败不等于移动）。
+        实例结束不产事件（explorer 以 TrackState.ENDED 表达，非 transition），
+        不在此列。
         """
         session = self._require_session(session_id)
         records = dict(session.records)

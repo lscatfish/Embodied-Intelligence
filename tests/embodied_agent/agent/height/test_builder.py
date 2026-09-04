@@ -19,10 +19,10 @@ import pytest
 from embodied_agent.agent.context import CancellationGuard
 from embodied_agent.agent.height.builder import BlockHeightCatalogBuilder
 from embodied_agent.agent.height.models import HeightRecordState
-from embodied_agent.agent.observation.models import ExplorationSnapshot, ObservationTransition
+from embodied_agent.agent.observation.models import ExplorationSnapshot
 from embodied_agent.agent.observation.sites import ObservationSiteStore
 
-from .height_testkit import make_instance, make_measurement, make_service
+from .height_testkit import make_instance, make_measurement, make_service, make_transition
 
 
 class FakeVision:
@@ -97,20 +97,6 @@ def make_snapshot(*, session_id: str = "s1", blocks=(), transitions=()) -> Explo
         failures=(),
         tracks=(),
         transitions=tuple(transitions),
-    )
-
-
-def make_transition(kind: str, instance_id: str) -> ObservationTransition:
-    """最小观察轨迹事件（测试入参，只伪造数据契约字段）。"""
-    return ObservationTransition(
-        kind=kind,
-        scope="block",
-        instance_id=instance_id,
-        previous_xy_m=None,
-        current_xy_m=None,
-        board_transform=None,
-        evidence_ids=(),
-        reason="test",
     )
 
 

@@ -17,11 +17,11 @@ from embodied_agent.agent.height.profile import ManualHeightProfileStore
 from embodied_agent.agent.height.service import BlockHeightService
 
 from .height_testkit import (
-    FakeTransition,
     make_frame,
     make_instance,
     make_measurement,
     make_service,
+    make_transition,
 )
 
 
@@ -207,7 +207,7 @@ def test_step_snapshot_frozen_during_step(tmp_path):
     service.record_multiview(session_id="s1", measurement=make_measurement())
     step = service.begin_step(session_id="s1", step=1)
     # 步骤执行中后续失效不影响已冻结快照
-    service.apply_transitions(session_id="s1", transitions=[FakeTransition(kind="moved", instance_id="inst-1")])
+    service.apply_transitions(session_id="s1", transitions=[make_transition(kind="moved", instance_id="inst-1")])
     assert step.records[0].state == HeightRecordState.VALID
     assert step.mode == HeightSourceMode.MULTIVIEW
 
@@ -344,18 +344,21 @@ def test_moved_invalidates_record(tmp_path):
     _, service = make_service(tmp_path)
     service.start_session("s1")
     service.record_multiview(session_id="s1", measurement=make_measurement())
-    snap = service.apply_transitions(session_id="s1", transitions=[FakeTransition(kind="moved", instance_id="inst-1")])
+    snap = service.apply_transitions(session_id="s1", transitions=[make_transition(kind="moved", instance_id="inst-1")])
     record = next(r for r in snap.records if r.instance_id == "inst-1")
     assert record.state == HeightRecordState.INVALIDATED
     assert record.invalidated_reason == "moved"
 
 
-@pytest.mark.parametrize("kind", ["ambiguous", "reappeared", "instance_ended"])
+@pytest.mark.parametrize("kind", ["ambiguous", "reappeared"])
 def test_other_invalidating_kinds(tmp_path, kind):
+    """ambiguous/reappeared 置 INVALIDATED（ObservationTransition.kind 真实词表
+    可达路径；instance_ended 不在 Literal 全集——实例结束由 TrackState.ENDED 表达
+    不产事件，无此分支可锁）。"""
     _, service = make_service(tmp_path)
     service.start_session("s1")
     service.record_multiview(session_id="s1", measurement=make_measurement())
-    snap = service.apply_transitions(session_id="s1", transitions=[FakeTransition(kind=kind, instance_id="inst-1")])
+    snap = service.apply_transitions(session_id="s1", transitions=[make_transition(kind=kind, instance_id="inst-1")])
     record = next(r for r in snap.records if r.instance_id == "inst-1")
     assert record.state == HeightRecordState.INVALIDATED
     assert record.invalidated_reason == kind
@@ -366,7 +369,7 @@ def test_non_invalidating_kinds_keep_valid(tmp_path, kind):
     _, service = make_service(tmp_path)
     service.start_session("s1")
     service.record_multiview(session_id="s1", measurement=make_measurement())
-    snap = service.apply_transitions(session_id="s1", transitions=[FakeTransition(kind=kind, instance_id="inst-1")])
+    snap = service.apply_transitions(session_id="s1", transitions=[make_transition(kind=kind, instance_id="inst-1")])
     record = next(r for r in snap.records if r.instance_id == "inst-1")
     assert record.state == HeightRecordState.VALID
     assert record.invalidated_reason is None
@@ -376,7 +379,7 @@ def test_invalidated_record_cannot_resolve(tmp_path):
     _, service = make_service(tmp_path)
     service.start_session("s1")
     service.record_multiview(session_id="s1", measurement=make_measurement())
-    service.apply_transitions(session_id="s1", transitions=[FakeTransition(kind="moved", instance_id="inst-1")])
+    service.apply_transitions(session_id="s1", transitions=[make_transition(kind="moved", instance_id="inst-1")])
     step = service.begin_step(session_id="s1", step=1)
     with pytest.raises(ValueError, match="有效高度记录"):
         service.resolve_height(instance=make_instance(), step_snapshot=step)
@@ -442,6 +445,6 @@ def test_snapshot_records_immutable_value_copy(tmp_path):
     with pytest.raises(Exception):
         snap.records[0].height_m = 0.0  # frozen dataclass：任何写入方式都失败
     # 快照是值拷贝：后续失效不影响已取快照
-    service.apply_transitions(session_id="s1", transitions=[FakeTransition(kind="moved", instance_id="inst-1")])
+    service.apply_transitions(session_id="s1", transitions=[make_transition(kind="moved", instance_id="inst-1")])
     assert snap.records[0].state == HeightRecordState.VALID
     assert service.snapshot("s1").records[0].state == HeightRecordState.INVALIDATED
