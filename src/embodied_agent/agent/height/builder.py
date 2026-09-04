@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from uuid import uuid4
 
 from embodied_agent.agent.context import CancellationGuard
 from embodied_agent.agent.height.models import BlockHeightRecord, HeightRecordState
@@ -32,9 +33,10 @@ from embodied_agent.agent.observation.explorer import ObservationExplorer
 from embodied_agent.agent.observation.models import BlockObservation, ExplorationSnapshot
 from embodied_agent.agent.observation.sites import ObservationSiteStore
 from embodied_agent.vision.models import BlockMeasurement, ObservationSite
-from embodied_agent.vision.multiview import MultiViewHeightMeasurement
+from embodied_agent.vision.multiview import CalibrationInstance, MeasurableInstance, MultiViewHeightMeasurement
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
+from robot_protocol.block_specs import top_size_mm_for
 from robot_protocol.colors import to_zh
 
 # 开局建档阶段的探索 stage 标记（survey/observe_at_current 共用，证据图展示口径）
@@ -182,6 +184,39 @@ class BlockHeightCatalogBuilder:
             raise RuntimeError(f"实例 {instance_id} 补测失败（重观测次数耗尽），请稍后重试")
         return rebuilt
 
+    # ─── 消歧探测（#1339 W4 决议七：多目只解决当前候选身份，不覆盖高度档案） ───
+
+    async def probe_candidate_top(
+        self,
+        *,
+        session_id: str,
+        color: str,
+        center_xy_m: tuple[float, float],
+        motion,
+    ) -> BlockMeasurement | None:
+        """消歧专用单候选顶面探测（#1339 W4 决议七）：多目测一次顶面接触高度。
+
+        一次性判别测量：不写 service 记录、不建档案、不计补测/重建数（决议八：
+        只解决当前候选身份，不覆盖稳定高度档案）。候选附近构建临时
+        ``MeasurableInstance``（instance_id=``probe:<uuid4>``，size_mm=
+        ``top_size_mm_for(color)``、center_xy_m=候选位置）——instance_id 是测量
+        请求的身份容器（``measure_instance`` 只测量不生成身份，#1360），探测不
+        产生 canonical 实例、不登记实例色。exclude_near 留空（调用方已定位到
+        候选本身）。测量返回 None = 探测失败（多目失败/质量闸不过——由调用方按
+        unresolved 处理，不重试不兜底）。
+        """
+        self._cancel.checkpoint()
+        instance = CalibrationInstance(
+            instance_id=f"probe:{uuid4().hex}",
+            color=color,
+            size_mm=top_size_mm_for(color),
+            center_xy_m=center_xy_m,
+        )
+        measurement = await self._measure_at_stations(instance, motion=motion)
+        if measurement.quality.status != "valid" or measurement.top_contact_z_m is None:
+            return None
+        return measurement
+
     # ─── 内部编排 ───
 
     async def _measure_with_recovery(
@@ -244,8 +279,13 @@ class BlockHeightCatalogBuilder:
                     kind="rebuild",
                 )
 
-    async def _measure_once(self, instance: BlockObservation, *, session_id: str, motion) -> BlockMeasurement:
-        """对单个 canonical 实例执行一次多目测量（带图片展示阶段标记）。"""
+    async def _measure_once(self, instance: MeasurableInstance, *, session_id: str, motion) -> BlockMeasurement:
+        """对单个实例执行一次多目测量（带图片展示阶段标记）。"""
+        return await self._measure_at_stations(instance, motion=motion)
+
+    async def _measure_at_stations(self, instance: MeasurableInstance, *, motion) -> BlockMeasurement:
+        """候选位序列一次性多目测量（build/ensure/probe 共用；motion 适配经构造
+        注入的 ``multiview_motion_factory``，不复制适配逻辑）。"""
         stations = self._block_area_stations()
         with image_stage_scope(self._vision, TaskImageStage("block_locate", color=to_zh(instance.color))):
             return await self._multiview.measure_instance(
