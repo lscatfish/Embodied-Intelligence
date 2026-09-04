@@ -221,12 +221,14 @@ class AssemblyTaskRunner(BaseTask):
         ctx.log("agent", "recap", recap.announcement_text())
         self._emit_activity(recap)
 
-        # 3. bootstrap（#1333 W3b v2，无条件）：explorer 区域探索建立托盘基线
-        # （旧 capture_positions 建图分支退役）。探索未确认 = 安全失败：不回退
-        # 旧 waypoint、不猜区域、不执行抓放
-        snapshot = await self._explorer.discover(
+        # 3. bootstrap（#1333 W3b v2 → #1339 W2：多观察点六槽完整 bootstrap）：
+        # 静态档案 store 未接线显式报错（组合根纪律，生产恒接线）；探索未确认 =
+        # 安全失败：不回退旧 waypoint、不猜区域、不执行抓放；确认后经提交包 +
+        # 档案校验原子写入基线（record_tray_baseline）
+        if ctx.tray_profiles is None:
+            raise RuntimeError("板构型档案 store 未接线（组合根必须注入 TrayProfileStore）")
+        snapshot = await self._explorer.bootstrap_tray(
             session_id=session_id,
-            required_role="tray_area",
             stage="assembly_bootstrap",
             motion=motion,
         )
@@ -238,7 +240,16 @@ class AssemblyTaskRunner(BaseTask):
             self._emit_activity(TaskActivity(kind=TaskActivityKind.AREA_EXPLORATION_FAILED, reason=reason))
             self._save_failed_report(result, started=started)
             return False
-        ctx.workspace.record_tray_baseline(snapshot)
+        profile = ctx.tray_profiles.load()
+        submission = self._explorer.tray_baseline_submission(session_id)
+        if submission is None or profile is None:
+            # 防御（理论不可达：CONFIRMED 绑定必伴提交包与已读档案）
+            reason = "基线提交包或静态档案缺失（bootstrap 确认态不一致）"
+            ctx.log("agent", "bootstrap_failed", reason)
+            self._emit_activity(TaskActivity(kind=TaskActivityKind.AREA_EXPLORATION_FAILED, reason=reason))
+            self._save_failed_report(result, started=started)
+            return False
+        ctx.workspace.record_tray_baseline(submission, profile=profile)
 
         # 板位姿锚点对齐（issue #273/#311）：板在开局前被重摆时，补偿经验先对齐
         # 再生产；纯比对计算（无运动无拍照），可与总起句播报并行；裁决归任务二

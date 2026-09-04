@@ -675,6 +675,7 @@ def serve() -> None:
     )
     from embodied_agent.agent.height.service import BlockHeightService
     from embodied_agent.agent.observation.explorer import ObservationExplorer
+    from embodied_agent.agent.tray_profile import TrayProfileStore
     from embodied_agent.vision.multiview import TaskMotionMultiviewAdapter
 
     cancel = CancellationGuard()
@@ -683,6 +684,9 @@ def serve() -> None:
         vision=vision_service,
         log=lambda action, message: gui.logger.log("agent", action, message) if gui.logger else None,
     )
+    # 静态托盘构型档案唯一 store（#1339 W1 / issue #1376）：组合根注入 ctx 与
+    # explorer（bootstrap_tray 消费），禁止任务侧自建读盘实例
+    tray_profile_store = TrayProfileStore(runtime_paths.root / "tray_profile")
     height_explorer = ObservationExplorer(
         robot=robot_service,
         vision=vision_service,
@@ -690,6 +694,7 @@ def serve() -> None:
         sites=gui.sites,
         log=gui.logger.log,
         cancel=cancel,
+        tray_profile_store=tray_profile_store,
     )
     height_store = ManualHeightProfileStore(runtime_paths.root / CONFIG_RELATIVE_PATH)
     heights = BlockHeightService(height_store, log=gui.logger.log)
@@ -706,11 +711,6 @@ def serve() -> None:
 
     # 上下文 + 主控（issue #429：板位姿跟随/反应式视觉搜索不再后注入 ctx，
     # 由 registry 任务工厂经 ctx 核心服务显式装配后传入 Runner）
-    # 静态托盘构型档案唯一 store（#1339 W1 / issue #1376）：组合根注入 ctx，
-    # 禁止任务侧自建读盘实例
-    from embodied_agent.agent.tray_profile import TrayProfileStore
-
-    tray_profile_store = TrayProfileStore(runtime_paths.root / "tray_profile")
     ctx = AgentContext(
         config=config,
         speech=speech_client,
