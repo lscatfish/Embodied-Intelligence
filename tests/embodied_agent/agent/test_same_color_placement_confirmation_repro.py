@@ -28,8 +28,10 @@ from step_testkit import (  # noqa: E402
     RecordingRobot,
     StepEnv,
     VmHeightSeam,
+    carried_tray_frame,
     make_cancel,
     recheck_frame,
+    same_color_carried_frame,
     slot_priors,
 )
 from testkit_data import tray_baseline_snapshot  # noqa: E402
@@ -111,7 +113,14 @@ _BLOCK_ONLY_COLORS = ("青", "粉", "棕")
 @pytest.mark.parametrize("block_color,target_color", [(color, color) for color in _SLOT_COLORS] + [("RED", "RED")])
 async def test_same_color_placement_is_completed_without_claiming_visual_confirmation(block_color, target_color):
     """同色六槽色及英文输入：走捷径不采帧，步骤完成但不伪称复测通过（INDETERMINATE）。"""
-    explorer = FakeExplorer(source_blocks=(to_en(block_color),))  # 源区独立块供给（#1362）
+    explorer = FakeExplorer(
+        frames={
+            # 同色携带复核（#1338 §6 tray 路径）：被携带块与目标同色，候选偏移
+            # 目标槽心成独立块（0 偏移会合并进槽观测，无法确认携带）
+            "carried_recheck": [same_color_carried_frame(block_color)],
+        },
+        source_blocks=(to_en(block_color),),  # 源区独立块供给（#1362）
+    )
     ctx = _env(explorer)
     runner = _make_runner(ctx, explorer)
 
@@ -157,7 +166,14 @@ async def test_block_only_color_target_skips_as_tray_not_found(color):
 @pytest.mark.asyncio
 async def test_different_color_block_on_slot_confirms():
     """异色块落槽：复检帧在预期槽位看到块色候选 → CONFIRMED，无异常播报。"""
-    explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
+    explorer = FakeExplorer(
+        frames={
+            "placement_check": [recheck_frame("红", "黄")],
+            # 入槽携带复核（#1338 §6 tray 路径）：目标侧照片确认被携带红块可见
+            "carried_recheck": [carried_tray_frame("红", "黄")],
+        },
+        source_blocks=("RED",),
+    )
     ctx = _env(explorer)
     runner = _make_runner(ctx, explorer)
 
@@ -182,7 +198,12 @@ async def test_different_color_deviation_is_anomalous_but_protected():
     播报偏离 + 关系标异常（占用保护在，不再触碰该目标位）。"""
     gui = _Gui()
     explorer = FakeExplorer(
-        frames={"placement_check": [recheck_frame("红", "黄", offset_xy=(0.04, 0.0))]}, source_blocks=("RED",)
+        frames={
+            "placement_check": [recheck_frame("红", "黄", offset_xy=(0.04, 0.0))],
+            # 入槽携带复核（#1338 §6 tray 路径）：目标侧照片确认被携带红块可见
+            "carried_recheck": [carried_tray_frame("红", "黄")],
+        },
+        source_blocks=("RED",),
     )
     ctx = _env(explorer, gui=gui)
     runner = _make_runner(ctx, explorer)
@@ -211,7 +232,14 @@ async def test_different_color_deviation_is_anomalous_but_protected():
 @pytest.mark.asyncio
 async def test_place_command_failure_does_not_mark_target_occupied():
     """机械臂放置命令失败时异常上浮，且不提前污染占用状态。"""
-    explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
+    explorer = FakeExplorer(
+        frames={
+            "placement_check": [recheck_frame("红", "黄")],
+            # 入槽携带复核（#1338 §6 tray 路径）：目标侧照片确认被携带红块可见
+            "carried_recheck": [carried_tray_frame("红", "黄")],
+        },
+        source_blocks=("RED",),
+    )
     ctx = _env(explorer, robot=_Robot(fail_place=True))
     runner = _make_runner(ctx, explorer)
 

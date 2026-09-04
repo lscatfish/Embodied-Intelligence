@@ -58,11 +58,12 @@ from step_testkit import (  # noqa: E402
     FakeExplorer,
     FakeMultiview,
     MockAI,
+    carried_tray_frame,
     drive_orchestrator,
     make_assembly_runner,
     make_snapshot,
     recheck_frame,
-    six_direct_slots,
+    slot_priors,
     stack_carried_frame,
 )
 from testkit_data import (  # noqa: E402
@@ -417,7 +418,14 @@ class TestAssemblyTask:
             AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="黄"),  # 黄托盘已被第一条占用
         ]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
-        explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                # 入槽携带复核（#1338 §6 tray 路径）：目标侧照片确认被携带红块可见
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            source_blocks=("RED",),
+        )
         runner = make_assembly_runner(ctx, explorer=explorer)
         assert await runner.start() is False  # COMPLETED_WITH_SKIPS
         # 只有第一条执行了抓放
@@ -487,6 +495,40 @@ class TestAssemblyTask:
         assert any("托盘识别失败" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
+    async def test_parse_failure_writes_failed_report(self, tmp_path):
+        """顶层解析失败（#1338 §九.4）：AI 无任何可归一化步骤 → FAILED，且证据侧
+        落三态报告（#1367 评审 P2：early-return 不丢 FAILED 证据）。"""
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=None)  # MockAI success=False
+        runner = make_assembly_runner(ctx, explorer=FakeExplorer())
+        assert await runner.start() is False  # FAILED
+        await ctx.announcer.wait_idle()
+        report = latest_report(tmp_path)
+        assert report["status"] == "failed"
+        assert report["parse_success"] is False
+        assert report["success"] is False
+        assert report["card_total"] == 0
+        assert report["done"] == 0
+        assert report["tasks"] == []
+
+    @pytest.mark.asyncio
+    async def test_bootstrap_failure_writes_failed_report(self, tmp_path):
+        """托盘基线失败（#1338 §九.4/#1367 评审 P2）：bootstrap 探索未确认 →
+        FAILED，且证据侧落三态报告。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        # snapshot 无 tray_area CONFIRMED 绑定 → 探索未确认（binding_for 返回 None）
+        explorer = FakeExplorer(snapshot=tray_baseline_snapshot(slot_priors()))
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is False  # FAILED
+        assert "GRIP" not in robot.commands
+        await ctx.announcer.wait_idle()
+        report = latest_report(tmp_path)
+        assert report["status"] == "failed"
+        assert report["parse_success"] is True  # 解析正常，托盘基线失败
+        assert report["success"] is False
+        assert report["done"] == 0
+
+    @pytest.mark.asyncio
     async def test_full_six_block_assembly(self, tmp_path):
         """6 条装配指令全流程：红→黄, 绿→红, 蓝→绿, 紫→蓝, 橙→紫, 黄→橙。
 
@@ -506,9 +548,13 @@ class TestAssemblyTask:
         ]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=SixBlockVm())
         # 六步复检帧：每步块色候选落在目标槽（bootstrap 基线 = FakeExplorer 确认快照）；
+        # 入槽携带复核帧（#1338 §6 tray 路径）：每步目标侧照片确认被携带块可见；
         # source_blocks 六色 = 源区可见块集合（开局建档逐实例一次多目，#1362）
         explorer = FakeExplorer(
-            frames={"placement_check": [recheck_frame(b, t) for b, t in _SIX_STEPS]},
+            frames={
+                "placement_check": [recheck_frame(b, t) for b, t in _SIX_STEPS],
+                "carried_recheck": [carried_tray_frame(b, t) for b, t in _SIX_STEPS],
+            },
             source_blocks=("RED", "GREEN", "BLUE", "PURPLE", "ORANGE", "YELLOW"),
         )
         runner = make_assembly_runner(ctx, explorer=explorer)
@@ -575,7 +621,11 @@ class TestAssemblyTask:
         ]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=SixBlockVm())
         explorer = FakeExplorer(
-            frames={"placement_check": [recheck_frame(b, t) for b, t in self._FIVE_TRAY_STEPS]},
+            frames={
+                "placement_check": [recheck_frame(b, t) for b, t in self._FIVE_TRAY_STEPS],
+                # 入槽携带复核（#1338 §6 tray 路径）：每步目标侧照片确认被携带块可见
+                "carried_recheck": [carried_tray_frame(b, t) for b, t in self._FIVE_TRAY_STEPS],
+            },
             source_blocks=("RED", "GREEN", "BLUE", "PURPLE", "ORANGE"),
         )
         runner = make_assembly_runner(ctx, explorer=explorer)
@@ -587,6 +637,13 @@ class TestAssemblyTask:
         assert report["card_total"] == 5
         assert report["done"] == 5
         assert report["skipped"] == 0
+        # 报告实例解析字段（#1367 评审 P1）：所有 tray 步 target_ref 非空（执行时
+        # 解析，不因执行后槽被占而失真）
+        assert len(report["tasks"]) == 5
+        assert all(
+            record["target_ref"] is not None and record["target_ref"]["kind"] == "tray" for record in report["tasks"]
+        )
+        assert [record["seq"] for record in report["tasks"]] == [1, 2, 3, 4, 5]
 
     @pytest.mark.asyncio
     async def test_five_plus_one_stack_flow(self, tmp_path):
@@ -608,8 +665,9 @@ class TestAssemblyTask:
                 + [recheck_frame("黄", "紫")],
                 # 叠放承载：橙块在紫槽位（support_locate 只被叠放步消费）
                 "support_locate": [recheck_frame("橙", "紫")],
-                # 携带复核：前 5 条入槽走默认六槽帧，第 6 步叠放帧含承载橙 + 被携带黄
-                "carried_recheck": [make_snapshot(tray_slots=six_direct_slots())] * 5
+                # 携带复核：前 5 条入槽目标侧照片确认被携带块可见（#1338 §6 tray
+                # 路径），第 6 步叠放帧含承载橙 + 被携带黄
+                "carried_recheck": [carried_tray_frame(b, t) for b, t in self._FIVE_TRAY_STEPS]
                 + [stack_carried_frame("黄", "橙", support_slot_color="紫")],
             },
             source_blocks=("RED", "GREEN", "BLUE", "PURPLE", "ORANGE", "YELLOW"),
@@ -671,7 +729,11 @@ class TestAssemblyTask:
         )
         five_valid = (("红", "黄"), ("绿", "红"), ("紫", "蓝"), ("橙", "紫"), ("黄", "橙"))
         explorer = FakeExplorer(
-            frames={"placement_check": [recheck_frame(b, t) for b, t in five_valid]},
+            frames={
+                "placement_check": [recheck_frame(b, t) for b, t in five_valid],
+                # 入槽携带复核（#1338 §6 tray 路径）：每步目标侧照片确认被携带块可见
+                "carried_recheck": [carried_tray_frame(b, t) for b, t in five_valid],
+            },
             source_blocks=("RED", "GREEN", "BLUE", "PURPLE", "ORANGE", "YELLOW"),
         )
         runner = make_assembly_runner(ctx, explorer=explorer)
@@ -687,6 +749,25 @@ class TestAssemblyTask:
         assert report["unresolved_total"] == 1
         assert report["unresolved_steps"][0]["raw_seq"] == 3
         assert report["unresolved_steps"][0]["reason"] == "target_kind 非法"
+        # 事件与报告按任务卡数组顺序（#1367 评审 P2）：unresolved 就地归位 seq 3，
+        # 报告 tasks 不再按「unresolved 先行」错排
+        assert [record["seq"] for record in report["tasks"]] == [1, 2, 3, 4, 5, 6]
+        assert [record["status"] for record in report["tasks"]] == [
+            "completed",
+            "completed",
+            "unresolved",
+            "completed",
+            "completed",
+            "completed",
+        ]
+        # 播报顺序还原任务卡原始顺序：seq 3 跳过句在第 2 步预告之后、第 4 步预告
+        # 之前（不再整批前置），步首预告按任务序排列
+        preview_steps = [int(s[1 : s.index("步")]) for s in ctx.speech.spoken if s.startswith("第") and "放到" in s]
+        assert preview_steps == [1, 2, 4, 5, 6]
+        skip_index = next(i for i, s in enumerate(ctx.speech.spoken) if "第3步任务指令解析未决" in s)
+        step2_index = next(i for i, s in enumerate(ctx.speech.spoken) if s.startswith("第2步，把"))
+        step4_index = next(i for i, s in enumerate(ctx.speech.spoken) if s.startswith("第4步，把"))
+        assert step2_index < skip_index < step4_index
 
     @pytest.mark.asyncio
     async def test_dependency_blocked_stack_skipped(self, tmp_path):
@@ -698,7 +779,11 @@ class TestAssemblyTask:
         ]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         explorer = FakeExplorer(
-            frames={"placement_check": [recheck_frame("红", "黄")]},
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                # 入槽携带复核（#1338 §6 tray 路径）：第 2 步目标侧照片确认被携带红块可见
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
             source_blocks=("RED", "BLUE"),
         )
         runner = make_assembly_runner(ctx, explorer=explorer)

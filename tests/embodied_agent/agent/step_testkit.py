@@ -402,6 +402,42 @@ def stack_carried_frame(
     return make_snapshot(tray_slots=slots)
 
 
+def carried_tray_frame(
+    carried_color: str,
+    tray_color: str,
+    *,
+    carried_offset_xy: tuple[float, float] = (0.0, 0.0),
+) -> ObservationSnapshot:
+    """入槽携带复核帧（#1338 §6 tray 路径）：六槽直接观测 + 目标侧可见的被携带
+    方块（近目标槽位，机械臂抬块悬停形态）。
+
+    块候选走生产归类管线进发布块实体（active_blocks），供携带状态确认消费
+    （CARRIED_CONFIRMED = 目标侧照片可见被携带块）；目标槽择主不受候选颜色
+    干扰（被携带色 ≠ 目标槽色）。与复检帧同构（六槽 + 目标槽位块候选），
+    语义按携带复核命名，构造复用 ``recheck_frame`` 单一实现。
+    """
+    return recheck_frame(carried_color, tray_color, offset_xy=carried_offset_xy)
+
+
+def same_color_carried_frame(
+    color: str,
+    *,
+    carried_offset_xy: tuple[float, float] = (0.022, 0.0),
+) -> ObservationSnapshot:
+    """同色携带复核帧（#1338 §6 tray 路径，block_color == target_color）：目标色
+    直槽缺测（被携带块遮罩），被携带块候选偏移目标槽心。
+
+    同色场景目标侧照片无法把「被携带块」与「同色槽」分开（0 偏移的候选合并进
+    槽观测），块物理上悬停于目标槽上方略偏——偏移量取「> 槽匹配容差 20mm 成
+    独立块候选、< 位置触发 25mm 不触发板跟随」之间，active_blocks 恰一个目标色
+    候选供携带确认，``_locate_tray`` 择主不受干扰（同色候选不叠加计数）。
+    """
+    slots = [s for s in six_direct_slots() if s.color != to_en(color)]
+    base = TRAY_COLOR_PRIORS[to_en(color)]
+    slots.append(slot_obs(to_en(color), (base[0] + carried_offset_xy[0], base[1] + carried_offset_xy[1])))
+    return make_snapshot(tray_slots=slots)
+
+
 # 源区独立块候选排布基点（远离托盘网格 >0.5m，任何槽容差之外）与横向步距
 _SOURCE_BLOCK_BASE_XY = (0.10, -0.20)
 _SOURCE_BLOCK_STEP_M = 0.05
