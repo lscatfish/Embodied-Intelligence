@@ -13,7 +13,10 @@
   平均）；静止性超限（X/Y/非等价方向）即整组作废。
 - **只测量，不拥有身份（#1340-H3 / #1360）**：实例身份由调用方以
   ``measure_instance(instance=...)`` 传入（agent 观察域发布的 canonical
-  instance），本模块内不生成、不更换实例 ID；静止检查不通过、身份不确定
+  instance），本模块内不生成、不更换实例 ID；入参类型是 vision 侧定义的窄
+  ``MeasurableInstance`` 协议（只含测量消费的只读字段，agent 的
+  ``BlockObservation`` 与本模块 ``CalibrationInstance`` 结构均满足）——
+  vision 不反向依赖 agent，维持单向依赖缝；静止检查不通过、身份不确定
   或物块被移动时立即返回 ``status=inconsistent`` 的结构化结果，由调用方
   触发观察链重观测并重新取得实例，不在本模块内偷偷换身份继续测量。
 - 失败次数是单物块会话内的累计异常计数（成功帧不清零），达到上限才
@@ -31,7 +34,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Protocol
 from uuid import uuid4
 
 import numpy as np
@@ -54,8 +57,21 @@ from embodied_agent.vision.models import (
 from robot_protocol.colors import to_en, to_zh
 from robot_protocol.pose import RobotPose
 
-if TYPE_CHECKING:
-    from embodied_agent.agent.observation.models import BlockObservation
+
+class MeasurableInstance(Protocol):
+    """多目可测量实例的窄协议缝（#1360 入口契约）。
+
+    只声明测量链路实际消费的只读字段：instance_id（测量请求唯一身份与身份容器，
+    本模块不生成不更换）/ color（英文色名）/ size_mm / center_xy_m（位置提示）。
+    agent 观察域发布的 ``BlockObservation`` 与本模块的 ``CalibrationInstance``
+    结构均满足本协议（鸭子兼容，字段子集一致）——vision 侧不反向 import agent
+    具体类型，维持「agent → vision 单向依赖」（agent/AGENTS.md observation 条目）。
+    """
+
+    instance_id: str
+    color: str  # 英文色名（RED/ORANGE/...）
+    size_mm: float
+    center_xy_m: tuple[float, float] | None
 
 
 class MultiViewMeasurementError(RuntimeError):
@@ -98,7 +114,8 @@ class CalibrationInstance:
 
     放置校正/补偿等非任务调用者用它在测量请求里携带身份容器与位置提示
     （instance_id 由调用方会话级派生，本模块不生成身份）。与 agent 观察域
-    发布的 ``BlockObservation`` 共用同一字段子集，可无缝替换为 canonical 实例。
+    发布的 ``BlockObservation`` 共用同一字段子集（结构满足
+    ``MeasurableInstance`` 协议），可无缝替换为 canonical 实例。
     """
 
     instance_id: str
@@ -346,7 +363,7 @@ class MultiViewHeightMeasurement:
     async def measure_instance(
         self,
         *,
-        instance: BlockObservation,
+        instance: MeasurableInstance,
         waypoint: str,
         stations: Sequence[str],
         motion,
@@ -476,7 +493,7 @@ class MultiViewHeightMeasurement:
         motion,
         model: GlobalCameraModel,
         evidence: _EvidenceSession,
-        instance: BlockObservation,
+        instance: MeasurableInstance,
         exclude_near: Sequence[tuple[float, float]],
     ) -> BlockObservationFrame | None:
         """移动到观察位 → 稳定等待 → 实测位姿 → 拍照 → 像素候选 → 选定/关联。
@@ -569,7 +586,7 @@ class MultiViewHeightMeasurement:
 
     def _matches_requested_instance(
         self,
-        instance: BlockObservation,
+        instance: MeasurableInstance,
         reference: BlockObservationFrame,
         candidate: BlockObservationFrame,
         track_point_mm: np.ndarray | None,
