@@ -653,6 +653,15 @@ class TestSlotBlockConflict:
     归类层表现正确——冲突只产出待消歧证据（SlotBlockConflict），单帧能定则定
     （黑框），不产确定槽/块语义（高度判别归 step 层多目）。"""
 
+    @staticmethod
+    def _workspace_with_profile():
+        """标准网格基线 + 自洽档案（与 record_tray_baseline 校验同源；供生产
+        无容差路径用例——_classify_with_profile 注入）。"""
+        workspace = make_workspace()
+        submission, profile = tray_baseline_submission(slot_priors())
+        workspace.record_tray_baseline(submission, profile=profile)
+        return workspace, profile
+
     def _conflict_frame(self, *, orange_line_quality=None, orange_occlusion=None):
         """六槽其余五色直接 + ORANGE 双候选都落橙槽容差（±8mm）。
 
@@ -784,6 +793,27 @@ class TestSlotBlockConflict:
         assert len(result.conflicts) == 1
         assert result.conflicts[0].candidate_ids == ("s:1:5", "s:1:6")  # 双候选像素回链
         assert result.conflicts[0].evidence_ids == ("s:1:5", "s:1:6")
+
+    def test_profile_path_tight_candidates_stay_unexplained(self):
+        """Spec 评审 P3 边界锚：生产无容差路径（profile 在场）下对称紧密双候选
+        （距离差 < 槽匹配容差一半）被 ``match_slots_to_profile`` 提前判板解释
+        失败——零冲突产出、槽候选不产确定实体、结构化歧义上报、整帧 unresolved
+        （#1331 §七.6 不猜测；「同色槽+物块可分离」的冲突窗口要求距离差 ≥ 容差
+        一半，本帧是两者中心近重合的物理等价场景）。"""
+        workspace, profile = self._workspace_with_profile()
+        orange = TRAY_COLOR_PRIORS["ORANGE"]
+        slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
+        slots_in.append(slot_obs("ORANGE", (orange[0] + 0.008, orange[1])))
+        slots_in.append(slot_obs("ORANGE", (orange[0] - 0.008, orange[1])))
+
+        result = _classify_with_profile(workspace, slots_in, profile=profile)
+
+        assert result.status == "unresolved"
+        assert "档案联合匹配" in result.reason
+        assert result.conflicts == ()  # 冲突窗口不达（板解释失败域）
+        assert result.block_candidates == ()  # 槽色候选不产确定实体（防幽灵）
+        assert len(result.ambiguities) == 2  # 双候选结构化歧义证据
+        assert result.board_transform is None
 
 
 # ─── board_motion_verdict：统计显著性检验（#1380，L0 边界） ───

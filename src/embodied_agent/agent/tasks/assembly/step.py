@@ -110,7 +110,7 @@ _SLIDEOUT_M = 0.15
 # 同色槽/物块高度消歧判别下限（#1339 W4 决议七，米）：候选顶面 − 槽底接触高度
 # ≥ 本值判物块（显著高于槽底 ≈ 块高 28mm）、< 本值判裸槽/槽线（≈ 黑框印刷面
 # 高度 ~0）。取值显著低于块高、显著高于印刷面高度。未校准待 #1351 实测
-_SLOT_BLOCK_HEIGHT_GATE_M = 0.015
+SLOT_BLOCK_HEIGHT_GATE_M = 0.015
 
 
 class PlacementConfirmation(Enum):
@@ -782,7 +782,7 @@ class AssemblyStepExecutor:
         对冲突两候选逐个 ``height_builder.probe_candidate_top`` 顶面探测（一次性
         判别测量：不写高度服务记录、不建档案、不计补测/重建数——探测结果只影响
         本步择主，不覆盖稳定高度档案）。判别：顶面 − 槽底接触高度 ≥
-        ``_SLOT_BLOCK_HEIGHT_GATE_M`` → 物块候选，< 下限 → 裸槽候选。恰一物块
+        ``SLOT_BLOCK_HEIGHT_GATE_M`` → 物块候选，< 下限 → 裸槽候选。恰一物块
         一裸槽 → 返回裸槽候选作槽观测（另一物块候选照常独立，登记归后续观察链）；
         探测失败或同判（高度相同/不确定度重叠）→ 消歧未决不强行分类，安全失败
         TRAY_POSE_UNCERTAIN（abort_reason=MISIDENTIFICATION）——不释放不消费
@@ -815,7 +815,7 @@ class AssemblyStepExecutor:
                 interpretations.append((candidate, None))
             else:
                 interpretations.append(
-                    (candidate, measurement.top_contact_z_m - slot_floor_z >= _SLOT_BLOCK_HEIGHT_GATE_M)
+                    (candidate, measurement.top_contact_z_m - slot_floor_z >= SLOT_BLOCK_HEIGHT_GATE_M)
                 )
         bare = [candidate for candidate, is_block in interpretations if is_block is False]
         blocky = [candidate for candidate, is_block in interpretations if is_block is True]

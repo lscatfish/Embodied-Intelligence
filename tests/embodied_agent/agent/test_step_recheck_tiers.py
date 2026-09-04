@@ -23,7 +23,7 @@ import pytest
 
 from embodied_agent.agent.observation.models import RelationState
 from embodied_agent.agent.tasks.assembly.step import (
-    _SLOT_BLOCK_HEIGHT_GATE_M,
+    SLOT_BLOCK_HEIGHT_GATE_M,
     AssemblyStepFailure,
     PlacementConfirmation,
 )
@@ -342,7 +342,7 @@ class DisambigMultiview(FakeMultiview):
     """#1339 W4 消歧探测替身：按候选位置注入顶面接触高度（物块 = 槽底 + 30mm）。
 
     只伪造 I/O 边界——顶面高度语义由用例注入，判别数学（顶面 − 槽底 ≥
-    ``_SLOT_BLOCK_HEIGHT_GATE_M``）在 step 生产常量；未注入位置（如源块补测）
+    ``SLOT_BLOCK_HEIGHT_GATE_M``）在 step 生产常量；未注入位置（如源块补测）
     走缺省裸槽高度（0.06 = 槽底基准），status_by_xy 注入失败态的候选按
     unresolved 回放（探测失败场景）。
     """
@@ -369,12 +369,12 @@ def _conflict_frame(color: str):
     """目标色双候选都落槽容差（不对称 +14/−2mm，无黑框/遮挡）→ 生产归类产
     SlotBlockConflict。
 
-    距离差 16mm ≥ 容差一半（10mm）：档案联合匹配（``match_slots_to_profile``
-    第二轮）才能选出最近锚点走 ok——classify 的容差命中判定才进入「同色双候选
-    都落容差」冲突窗口；对称紧密的双候选（距离差 < 容差一半）在 match 语境整体
-    降级（板解释失败域，#1331 §七.6 不猜测），不属于本票冲突窗口（step 消费
-    只在 conflict 产出时触发多目）。+14mm 侧为物块候选（离槽心更远）、−2mm
-    侧为真实槽位候选（更近）。
+    距离差 12mm（+14 与 −2 相对槽预测的距离差）≥ 容差一半（10mm）：档案联合
+    匹配（``match_slots_to_profile`` 第二轮）才能选出最近锚点走 ok——classify
+    的容差命中判定才进入「同色双候选都落容差」冲突窗口；对称紧密的双候选（距离
+    差 < 容差一半）在 match 语境整体降级（板解释失败域，#1331 §七.6 不猜测），
+    不属于本票冲突窗口（step 消费只在 conflict 产出时触发多目）。+14mm 侧为
+    物块候选（离槽心更远）、−2mm 侧为真实槽位候选（更近）。
     """
     color_en = to_en(color)
     slots = [slot for slot in six_direct_slots() if slot.color != color_en]
@@ -493,4 +493,4 @@ class TestSlotBlockDisambiguation:
 def test_slot_block_height_gate_constant():
     """同色槽/块高度判别下限常量锁：15mm（显著低于块高 28mm、高于印刷面 ~0，
     未校准待 #1351 实测）。"""
-    assert _SLOT_BLOCK_HEIGHT_GATE_M == 0.015
+    assert SLOT_BLOCK_HEIGHT_GATE_M == 0.015
