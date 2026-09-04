@@ -704,18 +704,25 @@ class TestBootstrapTray:
         assert rig.workspace.prior_positions(WorkspaceObject.tray("红")) == (TRAY_COLOR_PRIORS["RED"],)
 
     @pytest.mark.asyncio
-    async def test_merge_two_frames_confirmed(self, tmp_path):
-        """b. 帧1 三槽 + 帧2 四槽（共同槽 RED 位置一致）→ 合并成功 submission
-        （验收原文 3→4 场景），证据 = 两帧证据帧并集。"""
+    async def test_merge_accumulates_to_six_direct_confirmed(self, tmp_path):
+        """b. 跨帧合并凑齐六直接槽：帧1 三槽 → 帧2 并入两新槽（共同 RED 一致）→
+        帧3 并入末槽（共同 RED/GREEN 一致）→ 遍历中终拟合过闸组包，证据 = 三帧
+        证据帧并集（验收原文「3槽→4槽且稳定重合锚点合并成功」的合并路径）。
+
+        注：第二帧直接槽 ≥4 时走单帧路径直交（见 test_single_frame_five_direct），
+        故本用例各帧均 <4 直接槽，锁定「跨帧累积凑齐六直接槽」语义。
+        """
         rig = make_rig(
             tmp_path,
             [
                 self._partial_frame(("RED", "ORANGE", "YELLOW"), image_path="data/evidence/f1.jpg"),
-                self._partial_frame(("RED", "GREEN", "BLUE", "PURPLE"), image_path="data/evidence/f2.jpg"),
+                self._partial_frame(("RED", "GREEN", "BLUE"), image_path="data/evidence/f2.jpg"),
+                self._partial_frame(("RED", "GREEN", "PURPLE"), image_path="data/evidence/f3.jpg"),
             ],
             with_subs=True,
             tray_profile_store=make_tray_profile_store(tmp_path),
         )
+        rig.sites.add_sub_site(TARGET_MAIN_SITE_ID)
         rig.sites.add_sub_site(TARGET_MAIN_SITE_ID)
 
         snapshot = await rig.explorer.bootstrap_tray(session_id="s1", stage="assembly_bootstrap", motion=rig.motion)
@@ -726,9 +733,84 @@ class TestBootstrapTray:
         submission = rig.explorer.tray_baseline_submission("s1")
         assert submission is not None
         assert len(submission.anchor_slot_ids) == 6
-        assert submission.evidence_ids == ("data/evidence/f1.jpg", "data/evidence/f2.jpg")
+        assert submission.evidence_ids == ("data/evidence/f1.jpg", "data/evidence/f2.jpg", "data/evidence/f3.jpg")
         assert submission.board_transform is not None
         assert all(slot.source == "direct_color" for slot in submission.slots)
+
+    @pytest.mark.asyncio
+    async def test_single_frame_five_direct_propagates_missing(self, tmp_path):
+        """h. 单帧 5 direct + 1 全帧不可见（部分遮挡）→ 传播补全后 CONFIRMED 提交，
+        提交包六槽完整、传播槽标记正确（#1339 W2 评审 Spec-P2-1）。"""
+        rig = make_rig(
+            tmp_path,
+            [self._partial_frame(("RED", "ORANGE", "YELLOW", "GREEN", "BLUE"))],
+            tray_profile_store=make_tray_profile_store(tmp_path),
+        )
+
+        snapshot = await rig.explorer.bootstrap_tray(session_id="s1", stage="assembly_bootstrap", motion=rig.motion)
+
+        binding = snapshot.binding_for("tray_area")
+        assert binding.status is RegionStatus.CONFIRMED
+        assert "5 直接命中 + 1 槽传播补全" in binding.reason
+        submission = rig.explorer.tray_baseline_submission("s1")
+        assert submission is not None
+        assert len(submission.slots) == 6
+        assert len(submission.anchor_slot_ids) == 5
+        propagated = [slot for slot in submission.slots if slot.slot_id == "T_PURPLE"]
+        assert len(propagated) == 1
+        assert propagated[0].source == "propagated"
+        assert propagated[0].visible is False
+        assert propagated[0].evidence_ids == ("propagated:T_PURPLE",)
+        assert propagated[0].center_xy_m == pytest.approx(TRAY_COLOR_PRIORS["PURPLE"], abs=1e-3)
+        assert all(slot.source == "direct_color" for slot in submission.slots if slot.slot_id != "T_PURPLE")
+
+    @pytest.mark.asyncio
+    async def test_merge_finalizes_with_propagation(self, tmp_path):
+        """i. 合并路径传播补全：帧1 三槽 + 帧2 并入两新槽（共同 RED 一致）→ 遍历
+        结束缓存 5 直接槽 ≥ 闸值 → 终拟合过闸后缺槽传播补全组包 CONFIRMED
+        （Spec-P2-1；某槽在全部观察点都不可见仍能建立完整逻辑基线）。"""
+        rig = make_rig(
+            tmp_path,
+            [
+                self._partial_frame(("RED", "ORANGE", "YELLOW"), image_path="data/evidence/f1.jpg"),
+                self._partial_frame(("RED", "GREEN", "BLUE"), image_path="data/evidence/f2.jpg"),
+            ],
+            with_subs=True,
+            tray_profile_store=make_tray_profile_store(tmp_path),
+        )
+        rig.sites.add_sub_site(TARGET_MAIN_SITE_ID)
+
+        snapshot = await rig.explorer.bootstrap_tray(session_id="s1", stage="assembly_bootstrap", motion=rig.motion)
+
+        binding = snapshot.binding_for("tray_area")
+        assert binding.status is RegionStatus.CONFIRMED
+        assert "5 直接命中 + 1 槽传播补全" in binding.reason
+        submission = rig.explorer.tray_baseline_submission("s1")
+        assert submission is not None
+        assert len(submission.slots) == 6
+        assert len(submission.anchor_slot_ids) == 5
+        assert submission.evidence_ids == ("data/evidence/f1.jpg", "data/evidence/f2.jpg")
+        propagated = {slot.slot_id: slot for slot in submission.slots if slot.source == "propagated"}
+        assert set(propagated) == {"T_PURPLE"}
+        assert propagated["T_PURPLE"].visible is False
+        assert propagated["T_PURPLE"].center_xy_m == pytest.approx(TRAY_COLOR_PRIORS["PURPLE"], abs=1e-3)
+
+    @pytest.mark.asyncio
+    async def test_three_direct_not_submitted(self, tmp_path):
+        """j. 3 direct（= MIN_FIT_ANCHORS 可拟合但无冗余）不提交：不传播补全、
+        换观察点无果后安全失败 CANDIDATE 3/6（提交闸值 4 的下界行为）。"""
+        rig = make_rig(
+            tmp_path,
+            [self._partial_frame(("RED", "ORANGE", "YELLOW"))],
+            tray_profile_store=make_tray_profile_store(tmp_path),
+        )
+
+        snapshot = await rig.explorer.bootstrap_tray(session_id="s1", stage="assembly_bootstrap", motion=rig.motion)
+
+        binding = snapshot.binding_for("tray_area")
+        assert binding.status is RegionStatus.CANDIDATE
+        assert "3/6" in binding.reason
+        assert rig.explorer.tray_baseline_submission("s1") is None
 
     @pytest.mark.asyncio
     async def test_no_common_slots_not_merged(self, tmp_path):
@@ -810,14 +892,15 @@ class TestBootstrapTray:
 
     @pytest.mark.asyncio
     async def test_new_session_clears_merge_cache(self, tmp_path):
-        """g. 会话重置：新 session 隐式清空合并缓存（旧缓存不跨会话泄漏）。"""
+        """g. 会话重置：新 session 隐式清空合并缓存——B 会话的缓存实体是新帧
+        槽色（若 A 缓存泄漏，B 终态实体将是 A 的旧槽色）。"""
         rig = make_rig(
             tmp_path,
             [
-                self._partial_frame(("RED", "ORANGE", "YELLOW")),  # 会话 A 帧1：3 槽缓存
-                self._partial_frame(("RED", "ORANGE", "YELLOW")),  # 会话 A 帧2：无新增（A 终态 CANDIDATE）
-                self._partial_frame(("RED", "ORANGE", "YELLOW")),  # 会话 B 帧1（缓存清空后重建）
-                self._partial_frame(("RED", "GREEN", "BLUE", "PURPLE")),  # 会话 B 帧2 凑齐
+                self._partial_frame(("RED", "ORANGE", "YELLOW")),  # 会话 A 两帧：缓存 {R,O,Y}
+                self._partial_frame(("RED", "ORANGE", "YELLOW")),
+                self._partial_frame(("GREEN", "BLUE", "PURPLE")),  # 会话 B 两帧：与 A 槽色无交集
+                self._partial_frame(("GREEN", "BLUE", "PURPLE")),
             ],
             with_subs=True,
             tray_profile_store=make_tray_profile_store(tmp_path),
@@ -830,12 +913,13 @@ class TestBootstrapTray:
 
         second = await rig.explorer.bootstrap_tray(session_id="B", stage="assembly_bootstrap", motion=rig.motion)
 
-        # B 需两帧才凑齐（若 A 的缓存泄漏，B 首帧即六槽）→ 两个 site 均被访问
-        assert second.binding_for("tray_area").status is RegionStatus.CONFIRMED
-        assert len(second.binding_for("tray_area").site_ids) == 2
+        # B 缓存清空后按自身帧重建（若 A 缓存泄漏：B 帧与 {R,O,Y} 无共同槽键，
+        # 全部跳过，终态实体将是 A 的旧槽色）
+        assert second.binding_for("tray_area").status is RegionStatus.CANDIDATE
+        assert {entity.slot_id for entity in second.entities} == {"T_GREEN", "T_BLUE", "T_PURPLE"}
         assert len(rig.vision.calls) == 4  # A 2 帧 + B 2 帧
-        assert rig.explorer.tray_baseline_submission("B") is not None
-        assert rig.explorer.tray_baseline_submission("A") is None
+        assert rig.explorer.snapshot("A") is None
+        assert rig.explorer.tray_baseline_submission("B") is None
 
 
 class TestBoardAndFixedBlockSimultaneousMove:

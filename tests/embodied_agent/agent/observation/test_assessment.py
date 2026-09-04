@@ -124,8 +124,8 @@ class TestMatchSlotsToProfile:
 
     TRUTH = BoardTransform(dx_m=0.05, dy_m=-0.03, rotation_deg=12.0, inlier_count=6, rms_residual_m=0.0)
 
-    def _world_candidate(self, local, *, offset_xy=(0.0, 0.0)):
-        """档案局部槽经真值刚体变换合成为该槽世界候选（可整体偏移）。"""
+    def _world_candidate(self, local, *, offset_xy=(0.0, 0.0), source="direct_color"):
+        """档案局部槽经真值刚体变换合成为该槽世界候选（可整体偏移/换来源）。"""
         x, y = self.TRUTH.apply_point(local.x_m, local.y_m)
         angle = (
             None
@@ -136,10 +136,11 @@ class TestMatchSlotsToProfile:
             local.slot_id.removeprefix("T_"),
             (x + offset_xy[0], y + offset_xy[1]),
             frame_angle_deg=angle,
+            source=source,
         )
 
-    def _candidates(self, *, skip_colors=(), offset_by_color=None):
-        """六槽档案世界候选合成（可跳色 / 按色整体偏移）。"""
+    def _candidates(self, *, skip_colors=(), offset_by_color=None, source_by_color=None):
+        """六槽档案世界候选合成（可跳色 / 按色整体偏移 / 按色换候选来源）。"""
         profile = make_profile()
         extras = []
         for local in profile.slots:
@@ -147,7 +148,8 @@ class TestMatchSlotsToProfile:
             if color in skip_colors:
                 continue
             offset = (offset_by_color or {}).get(color, (0.0, 0.0))
-            extras.append(self._world_candidate(local, offset_xy=offset))
+            source = (source_by_color or {}).get(color, "direct_color")
+            extras.append(self._world_candidate(local, offset_xy=offset, source=source))
         return profile, extras
 
     def test_six_direct_hits_full_match(self):
@@ -254,6 +256,42 @@ class TestMatchSlotsToProfile:
         assert shuffled.status == baseline.status == "ok"
         assert shuffled.matched_slot_ids == baseline.matched_slot_ids
         assert [slot.center_xy_m for slot in shuffled.slots] == [slot.center_xy_m for slot in baseline.slots]
+
+    def test_block_marker_candidates_are_anchors(self):
+        """h. block_marker 候选可作锚点（验收句「固连方块作锚点」，#1333 决议四.2
+        「有效锚点 = 可见槽 + 确认固连标记」；残盘/复检后手场景——开局无固连
+        关系）：3 direct + 3 block_marker 全命中 → ok、matched=6，来源透传。"""
+        profile, candidates = self._candidates(
+            source_by_color={"GREEN": "block_marker", "BLUE": "block_marker", "PURPLE": "block_marker"}
+        )
+
+        result = match_slots_to_profile(candidates=candidates, profile=profile)
+
+        assert result.status == "ok"
+        assert result.matched_slot_ids == TRAY_PROFILE_SLOT_IDS
+        sources = {slot.slot_id: slot.source for slot in result.slots}
+        assert {sources["T_RED"], sources["T_ORANGE"], sources["T_YELLOW"]} == {"direct_color"}
+        assert {sources["T_GREEN"], sources["T_BLUE"], sources["T_PURPLE"]} == {"block_marker"}
+
+    def test_marker_occlusion_mix_propagates_hidden_slot(self):
+        """i. 「5 命中（direct/block_marker 混合）+ 1 传播」全遮挡组合（验收句
+        「全槽被已确认方块遮挡」的最小近似）：3 direct + 2 block_marker + 1 色全帧
+        缺席 → ok、matched=5、缺席槽传播补全（visible=False）。"""
+        profile, candidates = self._candidates(
+            skip_colors=("PURPLE",),
+            source_by_color={"GREEN": "block_marker", "BLUE": "block_marker"},
+        )
+
+        result = match_slots_to_profile(candidates=candidates, profile=profile)
+
+        assert result.status == "ok"
+        assert len(result.matched_slot_ids) == 5
+        propagated = {slot.slot_id: slot for slot in result.slots if slot.source == "propagated"}
+        assert set(propagated) == {"T_PURPLE"}
+        assert propagated["T_PURPLE"].visible is False
+        local_by_id = {slot.slot_id: slot for slot in profile.slots}
+        expected = self.TRUTH.apply_point(local_by_id["T_PURPLE"].x_m, local_by_id["T_PURPLE"].y_m)
+        assert propagated["T_PURPLE"].center_xy_m == pytest.approx(expected, abs=1e-3)
 
 
 # ─── classify_scene_candidates：方案 §7 候选类型解释 + 板先拟合（issue #1331 W3） ───
