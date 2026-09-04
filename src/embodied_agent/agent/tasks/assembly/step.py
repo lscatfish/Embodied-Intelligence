@@ -696,10 +696,7 @@ class AssemblyStepExecutor:
         classification = snapshot.classification
         if classification is None:
             raise RuntimeError("发布快照未携带场景分类（explorer 版本不匹配）")
-        verdict = recheck_board_state(
-            classification,
-            baseline_transform=self._workspace.board_baseline_transform(),
-        )
+        verdict = recheck_board_state(classification)
         if verdict.verdict is BoardMotionVerdict.INCONSISTENT:
             kept = "保持抬升不释放" if rechecking_carried else "不执行该步"
             self._log(

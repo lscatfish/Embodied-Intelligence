@@ -1048,7 +1048,7 @@ class TestRecheckBoardState:
         """分类 inconsistent → INCONSISTENT（携带 reason，不消费拟合）。"""
         classification = self._classification(status="inconsistent", reason="锚点矛盾", board_transform=None)
 
-        result = recheck_board_state(classification, baseline_transform=None)
+        result = recheck_board_state(classification)
 
         assert result.verdict is BoardMotionVerdict.INCONSISTENT
         assert result.transform is None
@@ -1058,7 +1058,7 @@ class TestRecheckBoardState:
         """无拟合（board_transform=None，证据不足不可信）→ INCONSISTENT。"""
         classification = self._classification(status="unresolved", board_transform=None)
 
-        result = recheck_board_state(classification, baseline_transform=None)
+        result = recheck_board_state(classification)
 
         assert result.verdict is BoardMotionVerdict.INCONSISTENT
 
@@ -1067,7 +1067,7 @@ class TestRecheckBoardState:
         m = BoardTransform(dx_m=0.08, dy_m=0.0, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
         classification = self._classification(board_transform=m)
 
-        result = recheck_board_state(classification, baseline_transform=None)
+        result = recheck_board_state(classification)
 
         assert result.verdict is BoardMotionVerdict.MOVED
         assert result.transform is m
@@ -1077,7 +1077,7 @@ class TestRecheckBoardState:
         m = BoardTransform(dx_m=0.0005, dy_m=0.0, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
         classification = self._classification(board_transform=m)
 
-        result = recheck_board_state(classification, baseline_transform=None)
+        result = recheck_board_state(classification)
 
         assert result.verdict is BoardMotionVerdict.UNCHANGED
         assert result.transform is None

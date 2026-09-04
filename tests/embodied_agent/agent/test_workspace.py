@@ -632,56 +632,6 @@ class TestObservationTransitionCommit:
         assert compensation.follows == []
 
 
-class TestBoardBaselineTransform:
-    """基线 local→world 变换导出与复合（#1380/#1373）：record 校验拟合产物、
-    板跟随后随 M 复合（与槽位传播同口径）、reset 清空。"""
-
-    def test_record_exports_validation_fit(self):
-        """record 后 board_baseline_transform() = 校验拟合：施加档案局部槽逐点
-        还原基线槽位（公开施加器 oracle）；未建返回 None。"""
-        ws = AssemblyWorkspace(RecordingCompensation())
-        assert ws.board_baseline_transform() is None
-
-        submission, profile = tray_baseline_submission()
-        ws.record_tray_baseline(submission, profile=profile)
-
-        transform = ws.board_baseline_transform()
-        assert transform is not None
-        local_by_id = {slot.slot_id: slot for slot in profile.slots}
-        for slot in submission.slots:
-            local = local_by_id[slot.slot_id]
-            assert transform.apply_point(local.x_m, local.y_m) == pytest.approx(slot.center_xy_m, abs=1e-9)
-
-    @pytest.mark.asyncio
-    async def test_follow_composes_baseline_transform(self):
-        """板跟随后基线变换随 M 复合（不复合则下次 classify 的 M 以旧基准计算、
-        双重传播）：复合后施加档案局部槽 = 传播后的基线槽位。"""
-        ws = _workspace(RecordingCompensation())
-        submission, profile = tray_baseline_submission()
-        ws.record_tray_baseline(submission, profile=profile)
-
-        ok = await ws.commit_board_follow(_translation(0.03), _observed_at(dx=0.03))
-
-        assert ok is True
-        transform = ws.board_baseline_transform()
-        assert transform is not None
-        local_by_id = {slot.slot_id: slot for slot in profile.slots}
-        for slot in submission.slots:
-            local = local_by_id[slot.slot_id]
-            expected = (slot.center_xy_m[0] + 0.03, slot.center_xy_m[1])
-            assert transform.apply_point(local.x_m, local.y_m) == pytest.approx(expected, abs=1e-9)
-
-    def test_reset_clears_baseline_transform(self):
-        ws = _workspace(RecordingCompensation())
-        submission, profile = tray_baseline_submission()
-        ws.record_tray_baseline(submission, profile=profile)
-        assert ws.board_baseline_transform() is not None
-
-        ws.reset_game()
-
-        assert ws.board_baseline_transform() is None
-
-
 class TestFollowSignificanceVerdict:
     """跟随显著性判定走 board_motion_verdict（#1380：与位移幅值解耦，无固定
     25mm/3° 门槛）——亚噪声位移仅裁决不写补偿，显著位移写补偿传播。"""

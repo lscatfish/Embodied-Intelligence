@@ -53,6 +53,7 @@ from embodied_agent.agent.tray_profile.models import TRAY_PROFILE_SLOT_IDS, Tray
 from embodied_agent.calibration.board.pose import (
     BoardTransform,
     SlotObservation,
+    compose,
     estimate_board_transform,
 )
 from embodied_agent.vision.models import TrayObject
@@ -240,7 +241,8 @@ class AssemblyWorkspace:
         self._tray_baseline_angles: dict[str, float] = {}
         # 基线 local→world 变换(#1380/#1373):record_tray_baseline 校验拟合产物,
         # 板跟随提交时随 M 复合更新——classify 无容差路径 M = relative_transform(
-        # T_frame, 本变换) 的基准;经 board_baseline_transform() 公开查询
+        # T_frame, 本变换) 的基准;经 observation_context() 的
+        # SceneAssessmentContext.baseline_transform 导出
         self._tray_baseline_transform: BoardTransform | None = None
         # 当前探索快照(publish_exploration 发布,current_exploration 查询)
         self._exploration: ExplorationSnapshot | None = None
@@ -511,14 +513,6 @@ class AssemblyWorkspace:
         self._tray_baseline_transform = fitted
         self._mapped.update(baseline)
         self._mapped_frame_angles.update(angles)
-
-    def board_baseline_transform(self) -> BoardTransform | None:
-        """托盘基线 local→world 变换(#1380/#1373,W6 板状态复核消费入口)。
-
-        record_tray_baseline 校验拟合产物;板跟随提交时随 M 复合更新(与基线槽位
-        传播同口径);基线未建返回 None。
-        """
-        return self._tray_baseline_transform
 
     def publish_exploration(self, snapshot: ExplorationSnapshot) -> None:
         """发布当前探索快照,并从实体观测登记实例色(instance_id → 英文色)。"""
@@ -861,18 +855,11 @@ class AssemblyWorkspace:
                 )
             )
         # 基线 local→world 变换随 M 复合更新(与基线槽位传播同口径,#1380):
-        # new = M ∘ old——旋转叠加、平移 = M 施加于旧平移(施加经 BoardTransform
-        # 施加器单点);不变换则后续 classify 的 M 会以旧基准计算造成双重传播
+        # new = transform ∘ old——正向复合经 calibration.board.pose.compose 单点
+        # (与 relative_transform 同处施加器单点,禁止 agent 侧复制复合数学);
+        # 不变换则后续 classify 的 M 会以旧基准计算造成双重传播
         if self._tray_baseline_transform is not None:
-            base = self._tray_baseline_transform
-            base_dx, base_dy = transform.apply_point(base.dx_m, base.dy_m)
-            self._tray_baseline_transform = BoardTransform(
-                dx_m=base_dx,
-                dy_m=base_dy,
-                rotation_deg=transform.rotation_deg + base.rotation_deg,
-                inlier_count=base.inlier_count,
-                rms_residual_m=base.rms_residual_m,
-            )
+            self._tray_baseline_transform = compose(transform, self._tray_baseline_transform)
 
 
 __all__ = [

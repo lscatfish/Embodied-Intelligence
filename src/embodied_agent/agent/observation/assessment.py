@@ -1073,20 +1073,14 @@ def finalize_scene_classification(
     )
 
 
-def recheck_board_state(
-    classification: SceneClassification,
-    *,
-    baseline_transform: BoardTransform | None,
-) -> BoardRecheckResult:
+def recheck_board_state(classification: SceneClassification) -> BoardRecheckResult:
     """单帧板状态三态复核（#1380，W6 放置前复核消费）。
 
     判定树：classification.status=inconsistent → INCONSISTENT；无拟合
     （board_transform=None，锚点不足/矛盾不可信）→ INCONSISTENT；有拟合 →
     ``board_motion_verdict(M)`` 显著 → MOVED（携带相对基线变换 M），否则
     UNCHANGED。M（classification.board_transform）已是相对基线口径（无容差
-    路径经 ``relative_transform``、降级路径锚点即基线），判定直接检验之；
-    baseline_transform 由调用方从 ``workspace.board_baseline_transform()``
-    取出对齐基线版本（W6 消费面锚点，不参与本判定）。
+    路径经 ``relative_transform``、降级路径锚点即基线），判定直接检验之。
     """
     if classification.status == "inconsistent":
         return BoardRecheckResult(

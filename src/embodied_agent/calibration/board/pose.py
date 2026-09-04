@@ -131,6 +131,27 @@ def relative_transform(current: BoardTransform, base: BoardTransform) -> BoardTr
     )
 
 
+def compose(transform: BoardTransform, base: BoardTransform) -> BoardTransform:
+    """前复合 M_total = transform ∘ base（先施加 base 再施加 transform）。
+
+    M_total 满足 M_total(p) = transform(base(p))：把 base 系点再经 transform
+    变换。解析式由相似变换复合导出——旋转角叠加（rotation_t + rotation_b）
+    归一到 [-180°, 180°)（与 relative_transform 同口径：等价角在边界外会让
+    后续显著性检验/相对变换误读）；平移 = ``transform.apply_point`` 施加于
+    base 平移（旋转复合后平移）。inlier_count/rms_residual_m 取 transform
+    证据（复合不产生新拟合证据）。
+    """
+    rotation_deg = (transform.rotation_deg + base.rotation_deg + 180.0) % 360.0 - 180.0
+    dx_m, dy_m = transform.apply_point(base.dx_m, base.dy_m)
+    return BoardTransform(
+        dx_m=dx_m,
+        dy_m=dy_m,
+        rotation_deg=rotation_deg,
+        inlier_count=transform.inlier_count,
+        rms_residual_m=transform.rms_residual_m,
+    )
+
+
 def estimate_board_transform(
     *,
     observed: Mapping[str, SlotObservation],
@@ -191,4 +212,4 @@ def estimate_board_transform(
     )
 
 
-__all__ = ["BoardTransform", "SlotObservation", "estimate_board_transform", "relative_transform"]
+__all__ = ["BoardTransform", "SlotObservation", "compose", "estimate_board_transform", "relative_transform"]
