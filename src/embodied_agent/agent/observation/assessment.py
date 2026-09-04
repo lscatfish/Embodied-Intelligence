@@ -10,7 +10,11 @@
   ``association.py`` 全局一对一关联）；
 - ``finalize_scene_classification(candidate_classification, association)``：合并
   关联结果（确认观测/关联歧义/块事件）与板先拟合出的板事件，产出最终
-  ``SceneClassification``（含 ambiguities/transitions，供消费方按事件裁决）。
+  ``SceneClassification``（含 ambiguities/transitions，供消费方按事件裁决）；
+- ``match_slots_to_profile(candidates, profile)``：单帧候选对**静态托盘构型
+  档案**（#1339 W1）的联合匹配，两轮法（锚点拟合 → 预测消歧 → 终拟合）产出
+  六槽完整槽观测 + local→world 变换（#1339 W2 / issue #1377 bootstrap 专用；
+  这是「候选→槽身份全局匹配」唯一实现，W5 复用不得复制）。
 
 整板刚体拟合复用 ``calibration/board/pose.py::estimate_board_transform``
 （grilling 3/7 决议 4：复用不复制——最小二乘/离群剔除/框角交叉验证数学已在
@@ -74,6 +78,11 @@ from embodied_agent.agent.observation.models import (
     RegionStatus,
     RelationState,
     SceneClassification,
+)
+from embodied_agent.agent.tray_profile.models import (
+    TRAY_PROFILE_SLOT_IDS,
+    TrayConstellationProfile,
+    TraySlotLocal,
 )
 from embodied_agent.calibration.board.pose import (
     BoardTransform,
@@ -146,6 +155,214 @@ class CandidateClassification:
     board_transform: BoardTransform | None
     status: Literal["ok", "unresolved", "inconsistent"]
     reason: str
+
+
+@dataclass(frozen=True)
+class ProfileSlotMatch:
+    """单帧候选对静态构型的联合匹配结果（#1339 W2 / issue #1377）。
+
+    - slots：六槽完整槽观测集（direct/block_marker 透传 + propagated 补全，
+      按 ``TRAY_PROFILE_SLOT_IDS`` 序输出）；**仅 status="ok" 时承诺**——非 ok
+      即不承诺槽模型（slots/matched_slot_ids 为空、board_transform=None）；
+    - board_transform：局部构型系 → 世界系的整板拟合（local→world）；
+    - status/reason：ok / unresolved（信息不足：锚点不足、同色双候选无法区分、
+      拟合 RMS 超闸）/ inconsistent（锚点 ≥ ``MIN_FIT_ANCHORS`` 仍拟合失败：
+      构型锚点与静态档案不可由同一刚体解释）；
+    - matched_slot_ids：直接观测命中的槽键（direct/block_marker 来源，
+      按 ``TRAY_PROFILE_SLOT_IDS`` 序）。
+    """
+
+    slots: tuple[TraySlotObservation, ...]
+    board_transform: BoardTransform | None
+    status: Literal["ok", "unresolved", "inconsistent"]
+    reason: str
+    matched_slot_ids: tuple[str, ...]
+
+
+def _profile_slots_by_color(
+    profile: TrayConstellationProfile,
+) -> dict[str, TraySlotLocal]:
+    """档案六槽按槽色索引（槽键去前缀即色名；六色档案集合已由 store 校验）。"""
+    return {slot.slot_id.removeprefix(TRAY_KEY_PREFIX): slot for slot in profile.slots}
+
+
+def _fit_profile_transform(
+    observed: Sequence[tuple[TraySlotLocal, TraySlotObservation]],
+) -> BoardTransform | None:
+    """锚点对 → ``estimate_board_transform``（anchor 直接喂 profile 局部坐标，
+    ``SlotObservation`` 形状兼容；local→world 变换由该拟合给出）。
+
+    这是「候选 → 槽身份全局匹配」的拟合唯一实现（与
+    ``board_transform_from_anchors`` 同口径但锚侧为档案局部坐标），W5 复用不得
+    复制。
+    """
+    anchor_map = {
+        local.slot_id: SlotObservation(x_m=local.x_m, y_m=local.y_m, frame_angle_deg=local.direction_deg)
+        for local, _obs in observed
+    }
+    observed_map = {
+        local.slot_id: SlotObservation(
+            x_m=obs.center_xy_m[0],
+            y_m=obs.center_xy_m[1],
+            frame_angle_deg=obs.frame_angle_deg,
+        )
+        for local, obs in observed
+    }
+    return estimate_board_transform(observed=observed_map, anchor=anchor_map)
+
+
+def _propagated_slot_observation(local: TraySlotLocal, transform: BoardTransform) -> TraySlotObservation:
+    """档案槽经拟合变换传播为未观测槽位（位置施加 + 方向 wrap90 折叠，施加数学
+    归 ``BoardTransform.apply_slot`` 单点）。"""
+    propagated = transform.apply_slot(
+        SlotObservation(x_m=local.x_m, y_m=local.y_m, frame_angle_deg=local.direction_deg)
+    )
+    return TraySlotObservation(
+        slot_id=local.slot_id,
+        color=local.slot_id.removeprefix(TRAY_KEY_PREFIX),
+        center_xy_m=(propagated.x_m, propagated.y_m),
+        frame_angle_deg=propagated.frame_angle_deg,
+        source="propagated",
+        visible=False,
+        line_quality=None,
+        evidence_ids=(f"propagated:{local.slot_id}",),
+    )
+
+
+def match_slots_to_profile(
+    *,
+    candidates: Sequence[TraySlotObservation],
+    profile: TrayConstellationProfile,
+) -> ProfileSlotMatch:
+    """单帧候选对静态托盘构型档案的联合匹配（#1339 W2 / issue #1377，纯函数）。
+
+    两轮法（不组合枚举、不复制拟合数学）：
+
+    1. 候选筛选：只取 ``color in TRAY_SLOT_COLORS`` 且中心非 None 的世界候选
+       （九色候选中的六槽色；青/粉/棕不参与），按色分组；
+    2. 第一轮（锚点拟合）：锚点 = 每色恰一个候选的槽；唯一候选槽 <
+       ``MIN_FIT_ANCHORS`` → unresolved（锚点不足）；对档案局部坐标拟合
+       local→world 变换 T₀，拟合失败 → inconsistent（PROFILE_MISMATCH 或
+       观测矛盾）；
+    3. 第二轮（预测消歧）：T₀ 预测六槽世界位置；多候选色在
+       ``SLOT_MATCH_TOLERANCE_M`` 容差内取最近者为该槽观测，两候选都在容差内
+       且距离差 < 容差一半 → 该槽 ambiguous（整体降级 unresolved，不猜）；
+       唯一候选色锚点同样受 T₀ 预测容差约束（容差外 = 离群候选，保留为独立
+       信息不进槽模型，不污染锚点）；容差外候选一律不进 slots——本函数只产
+       槽模型，独立块候选归 ``classify_scene_candidates`` 管线；
+    4. 终拟合：唯一候选槽 + 消歧成功槽重拟合 T₁；拟合失败 → inconsistent；
+       RMS > ``TRAY_RMS_GATE_M`` → unresolved（拟合 RMS 超闸）；
+    5. 输出 slots：命中槽透传候选观测（保留 source/line_quality/
+       occlusion_evidence/evidence_ids），未命中槽经 T₁ 传播（source=
+       propagated、visible=False）。
+
+    anchor 直接喂 profile 局部坐标（``SlotObservation`` 形状兼容），local→world
+    变换由 ``estimate_board_transform`` 拟合给出——本函数是「候选→槽身份全局
+    匹配」唯一实现，W5 复用不得复制。
+    """
+    by_color = _profile_slots_by_color(profile)
+    grouped: dict[str, list[TraySlotObservation]] = {}
+    for obs in candidates:
+        if obs.color in TRAY_SLOT_COLORS and obs.center_xy_m is not None:
+            grouped.setdefault(obs.color, []).append(obs)
+
+    # 第一轮：唯一候选色锚点（按 TRAY_PROFILE_SLOT_IDS 序，拟合输入确定序）
+    unique_anchors: dict[str, TraySlotObservation] = {}
+    for slot_id in TRAY_PROFILE_SLOT_IDS:
+        entries = grouped.get(slot_id.removeprefix(TRAY_KEY_PREFIX), ())
+        if len(entries) == 1:
+            unique_anchors[slot_id.removeprefix(TRAY_KEY_PREFIX)] = entries[0]
+    if len(unique_anchors) < MIN_FIT_ANCHORS:
+        return ProfileSlotMatch(
+            slots=(),
+            board_transform=None,
+            status="unresolved",
+            reason=f"锚点不足：唯一候选槽仅 {len(unique_anchors)} 个（< {MIN_FIT_ANCHORS}）",
+            matched_slot_ids=(),
+        )
+    first_pass = _fit_profile_transform([(by_color[color], obs) for color, obs in unique_anchors.items()])
+    if first_pass is None:
+        return ProfileSlotMatch(
+            slots=(),
+            board_transform=None,
+            status="inconsistent",
+            reason=f"构型锚点与静态档案不可由同一刚体解释（PROFILE_MISMATCH 或观测矛盾；锚点 {len(unique_anchors)} 个）",
+            matched_slot_ids=(),
+        )
+
+    # 第二轮：T₀ 预测消歧。matched[color] = 该色直接命中槽的候选观测；
+    # 唯一候选色锚点同样受预测容差约束（容差外 = 离群候选，不入锚点）
+    matched: dict[str, TraySlotObservation] = {}
+    for slot_id in TRAY_PROFILE_SLOT_IDS:
+        color = slot_id.removeprefix(TRAY_KEY_PREFIX)
+        local = by_color.get(color)
+        entries = grouped.get(color, ())
+        if local is None or not entries:
+            continue
+        predicted = first_pass.apply_point(local.x_m, local.y_m)
+        distances = [
+            math.hypot(obs.center_xy_m[0] - predicted[0], obs.center_xy_m[1] - predicted[1]) for obs in entries
+        ]
+        within = sorted(
+            ((distance, obs) for distance, obs in zip(distances, entries) if distance <= SLOT_MATCH_TOLERANCE_M),
+            key=lambda entry: entry[0],
+        )
+        if not within:
+            continue  # 全员容差外：独立信息，不进槽模型
+        if len(within) > 1 and within[1][0] - within[0][0] < SLOT_MATCH_TOLERANCE_M / 2.0:
+            # 同色双候选都在容差内且距离差 < 容差一半：无法区分，不猜
+            return ProfileSlotMatch(
+                slots=(),
+                board_transform=None,
+                status="unresolved",
+                reason=f"{slot_id} 同色 {len(within)} 候选都在预测容差内且距离差 < 容差一半，无法区分（不猜）",
+                matched_slot_ids=(),
+            )
+        matched[color] = within[0][1]
+
+    if len(matched) < MIN_FIT_ANCHORS:
+        return ProfileSlotMatch(
+            slots=(),
+            board_transform=None,
+            status="unresolved",
+            reason=f"锚点不足：消歧后可用锚点仅 {len(matched)} 个（< {MIN_FIT_ANCHORS}）",
+            matched_slot_ids=(),
+        )
+    final_fit = _fit_profile_transform([(by_color[color], obs) for color, obs in matched.items()])
+    if final_fit is None:
+        return ProfileSlotMatch(
+            slots=(),
+            board_transform=None,
+            status="inconsistent",
+            reason=f"消歧后锚点仍不可由同一刚体解释（PROFILE_MISMATCH 或观测矛盾；锚点 {len(matched)} 个）",
+            matched_slot_ids=(),
+        )
+    if final_fit.rms_residual_m > TRAY_RMS_GATE_M:
+        return ProfileSlotMatch(
+            slots=(),
+            board_transform=None,
+            status="unresolved",
+            reason=f"拟合 RMS {final_fit.rms_residual_m * 1000.0:.1f}mm 超闸（> {TRAY_RMS_GATE_M * 1000.0:.0f}mm）",
+            matched_slot_ids=(),
+        )
+
+    # 输出：命中槽透传 + 未命中槽经 T₁ 传播，按档案槽键序六槽完整
+    matched_by_id = {by_color[color].slot_id: obs for color, obs in matched.items()}
+    slots_out: list[TraySlotObservation] = []
+    for slot_id in TRAY_PROFILE_SLOT_IDS:
+        direct = matched_by_id.get(slot_id)
+        slots_out.append(
+            direct
+            if direct is not None
+            else _propagated_slot_observation(by_color[slot_id.removeprefix(TRAY_KEY_PREFIX)], final_fit)
+        )
+    return ProfileSlotMatch(
+        slots=slots_out,
+        board_transform=final_fit,
+        status="ok",
+        reason="",
+        matched_slot_ids=tuple(slot_id for slot_id in TRAY_PROFILE_SLOT_IDS if slot_id in matched_by_id),
+    )
 
 
 def board_transform_from_anchors(
@@ -753,6 +970,7 @@ __all__ = [
     "CandidateClassification",
     "MATCHED_SLOT_SOURCES",
     "MIN_FIT_ANCHORS",
+    "ProfileSlotMatch",
     "RegionAssessment",
     "SLOT_MATCH_TOLERANCE_M",
     "SceneAssessmentContext",
@@ -766,4 +984,5 @@ __all__ = [
     "candidates_by_color",
     "classify_scene_candidates",
     "finalize_scene_classification",
+    "match_slots_to_profile",
 ]

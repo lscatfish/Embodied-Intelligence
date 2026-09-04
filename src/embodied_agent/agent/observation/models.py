@@ -176,6 +176,30 @@ class BlockAssociationResult:
     tracks: tuple[BlockTrack, ...]
 
 
+@dataclass(frozen=True)
+class TrayBaselineSubmission:
+    """一次完整六槽动态基线提交包（#1339 W2 / issue #1377）。
+
+    explorer 产出（``bootstrap_tray``：单帧六槽完整直接建基线，或多观察点部分
+    槽观测经重合锚点闸合并）、workspace 校验消费（``record_tray_baseline``：
+    完整六槽 + profile revision + 质量校验通过才提交，失败无半更新）。
+
+    - slots：六槽完整槽观测（direct/block_marker/propagated 全来源，slot_id
+      集合 == 六色槽键）；
+    - profile_revision：依据的静态构型档案 revision（与校验侧档案不一致显式失败）；
+    - board_transform：局部→世界拟合证据（终拟合产物；可为 None——单帧全直接
+      命中且未拟合的场景不强制携带）；
+    - anchor_slot_ids：直接锚点槽键（direct/block_marker 来源）；
+    - evidence_ids：证据帧路径等。
+    """
+
+    slots: tuple[TraySlotObservation, ...]
+    profile_revision: int
+    board_transform: BoardTransform | None
+    anchor_slot_ids: tuple[str, ...]
+    evidence_ids: tuple[str, ...]
+
+
 class RegionStatus(StrEnum):
     """语义区域绑定状态（issue #1333 状态语义共识）。"""
 
