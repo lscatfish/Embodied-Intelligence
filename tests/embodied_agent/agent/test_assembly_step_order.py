@@ -16,12 +16,14 @@ target↔source 往返。新序：原地拍托盘（已在观察位跳过 goto�
 from __future__ import annotations
 
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
 from embodied_agent.agent.height.models import HeightSourceMode
 from embodied_agent.agent.tasks.assembly.step import (
+    CARRIED_CONFIRM_MAX_TRIES,
     OBS_SKIP_TOLERANCE_M,
     AssemblyStepFailure,
 )
@@ -39,6 +41,7 @@ from step_testkit import (  # noqa: E402
     RecordingRobot,
     StepEnv,
     VmHeightSeam,
+    carried_tray_frame,
     make_cancel,
     make_executor,
     make_snapshot,
@@ -104,6 +107,15 @@ def make_motion(ctx) -> Task2Motion:
 _SESSION = "order-test"
 
 
+def tray_carried_frames(steps: Sequence[tuple[str, str]]) -> dict:
+    """入槽单步帧脚本（#1338 §6 tray 路径）：每步复检档 1 + 携带复核确认被携带
+    块可见（目标侧照片 CARRIED_CONFIRMED 才允许释放）。"""
+    return {
+        "placement_check": [recheck_frame(b, t) for b, t in steps],
+        "carried_recheck": [carried_tray_frame(b, t) for b, t in steps],
+    }
+
+
 def make_step_executor(ctx, **overrides):
     """统一装配 executor：显式共享 StepEnv 的高度栈（service + builder 与
     explorer 同源，补测消费定位发布的同一快照链路）。"""
@@ -163,7 +175,7 @@ class TestStepOrder:
     async def test_tray_located_before_block(self):
         """新顺序：拍托盘 → 定位源块 → 抓 → 携带复核 → 放 → 复测（远离观察位起始，无跳过）。"""
         # 复检帧：红块已落在黄槽（六槽观测 + 黄槽位置红候选 → 复检档 1 确认）
-        explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
+        explorer = FakeExplorer(frames=tray_carried_frames([("红", "黄")]), source_blocks=("RED",))
         ctx = make_ctx(explorer=explorer)
         executor = make_step_executor(ctx)
 
@@ -195,7 +207,7 @@ class TestStepOrder:
     @pytest.mark.asyncio
     async def test_skip_target_goto_when_already_there(self):
         """臂已在 target 观察位（复测后原地）：下一步托盘拍照跳过 goto。"""
-        explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
+        explorer = FakeExplorer(frames=tray_carried_frames([("红", "黄")]), source_blocks=("RED",))
         ctx = make_ctx(robot_pose=TARGET_POSE, explorer=explorer)
         executor = make_step_executor(ctx)
 
@@ -213,7 +225,7 @@ class TestStepOrder:
     async def test_consecutive_steps_skip_repeat_target_goto(self):
         """连续两步：第一步复测后臂在 target 侧，第二步不再长途往返 target。"""
         explorer = FakeExplorer(
-            frames={"placement_check": [recheck_frame("红", "黄"), recheck_frame("绿", "紫")]},
+            frames=tray_carried_frames([("红", "黄"), ("绿", "紫")]),
             source_blocks=("RED", "GREEN"),
         )
         ctx = make_ctx(explorer=explorer)
@@ -344,6 +356,24 @@ class TestFailureOrder:
         assert "pick" not in ctx.robot.calls
 
     @pytest.mark.asyncio
+    async def test_source_unavailable_when_multiple_candidates(self):
+        """同色多候选（#1338 §五.3：同色候选无法唯一关联不随意选取）：源块单帧
+        定位到两个同色实例 → SOURCE_UNAVAILABLE，不抓不放。"""
+        ctx = make_ctx(source_blocks=("RED", "RED"))  # 源区两个同色红块（横向步距 50mm）
+        executor = make_step_executor(ctx)
+
+        result = await execute_with_step(
+            ctx,
+            executor,
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+        )
+
+        assert result.failure is AssemblyStepFailure.SOURCE_UNAVAILABLE
+        assert [call[0] for call in ctx.explorer.observe_calls] == ["tray_locate", "block_locate"]
+        assert "pick" not in ctx.robot.calls
+        assert "place" not in ctx.robot.calls
+
+    @pytest.mark.asyncio
     async def test_runner_speaks_tray_failure_first(self):
         """任务层播报：两者都缺时先播"托盘识别失败"而非"方块缺失"。"""
         ctx = make_ctx(tray_found=False)
@@ -364,6 +394,30 @@ class TestFailureOrder:
         assert any("托盘识别失败" in s for s in ctx.speech.spoken)
         assert not any("方块缺失" in s for s in ctx.speech.spoken)
 
+    @pytest.mark.asyncio
+    async def test_tray_carried_unconfirmed_keeps_lifted_and_fails_by_count(self):
+        """入槽路径携带确认（#1338 §6 tray 路径）：目标侧照片看不到被携带块 →
+        CARRIED_UNCONFIRMED——保持抬升不释放（无 place 命令），按失败次数（非
+        wall-clock 超时）进入恢复，复核上限后该步明确失败（tray/block 同闸）。"""
+        explorer = FakeExplorer(source_blocks=("RED",))  # 缺省帧无被携带块候选
+        ctx = make_ctx(explorer=explorer)
+        executor = make_step_executor(ctx)
+
+        result = await execute_with_step(
+            ctx,
+            executor,
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+        )
+
+        assert result.failure is AssemblyStepFailure.CARRIED_UNCONFIRMED
+        # 抬升不释放：抓取了但未放置（无 place 命令）
+        assert "pick" in ctx.robot.calls
+        assert "place" not in ctx.robot.calls
+        # 复核恰好 CARRIED_CONFIRM_MAX_TRIES 次（失败次数上限语义，非超时）
+        carried_checks = [call for call in ctx.explorer.observe_calls if call[0] == "carried_recheck"]
+        assert len(carried_checks) == CARRIED_CONFIRM_MAX_TRIES
+        assert any(action == "carried_unconfirmed" for _m, action, _d in ctx.log_recorder.logs)
+
 
 class TestHeightSnapshotChain:
     """#1340 H5/#1362 验收：普通步骤零多目、缺档才补测、快照步级冻结。"""
@@ -371,7 +425,7 @@ class TestHeightSnapshotChain:
     @pytest.mark.asyncio
     async def test_cataloged_step_makes_no_multiview_call(self):
         """普通步骤不调用多目：开局建档命中快照，块定位/高度/放置全程零多目。"""
-        explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
+        explorer = FakeExplorer(frames=tray_carried_frames([("红", "黄")]), source_blocks=("RED",))
         ctx = make_ctx(explorer=explorer)
         executor = make_step_executor(ctx)
         await catalog_blocks(ctx)  # 开局建档恰一次多目（红）
@@ -392,7 +446,7 @@ class TestHeightSnapshotChain:
     async def test_missing_record_ensures_once_and_consumes_as_step_data(self):
         """缺档才补测：恰一次 ensure_instance，补测结果作为本步前置数据消费
         （抓取 z = 台面基准 + 补测高度），不回写快照。"""
-        explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
+        explorer = FakeExplorer(frames=tray_carried_frames([("红", "黄")]), source_blocks=("RED",))
         ctx = make_ctx(explorer=explorer)
         executor = make_step_executor(ctx)
 
@@ -413,7 +467,7 @@ class TestHeightSnapshotChain:
     async def test_step_snapshot_frozen_during_step(self):
         """高度快照步级冻结：步骤执行中登记的模式切换不影响本步（仍走
         MULTIVIEW 补测），下一步边界才应用 MANUAL。"""
-        explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
+        explorer = FakeExplorer(frames=tray_carried_frames([("红", "黄")]), source_blocks=("RED",))
         ctx = make_ctx(explorer=explorer)
         executor = make_step_executor(ctx)
         ctx.heights.start_session(_SESSION)
@@ -447,7 +501,7 @@ class TestHeightSnapshotChain:
     @pytest.mark.asyncio
     async def test_manual_missing_fails_without_multiview_fallback(self):
         """MANUAL 档案未填写该色：明确 HEIGHT_UNRESOLVED，不静默回退多目。"""
-        explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
+        explorer = FakeExplorer(frames=tray_carried_frames([("红", "黄")]), source_blocks=("RED",))
         ctx = make_ctx(explorer=explorer)
         executor = make_step_executor(ctx)
         ctx.heights.start_session(_SESSION)  # 人工档案 = 全 null 模板（未填写）
@@ -511,7 +565,7 @@ class TestObservationChainConsumption:
     async def test_recheck_is_single_frame_no_height_remeasure(self):
         """放置前托盘复核（tray_locate + 携带复核 + 复检）为单帧板状态检查：
         已建档步骤全程零多目，复检不复测方块高度。"""
-        explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
+        explorer = FakeExplorer(frames=tray_carried_frames([("红", "黄")]), source_blocks=("RED",))
         ctx = make_ctx(explorer=explorer)
         executor = make_step_executor(ctx)
         await catalog_blocks(ctx)

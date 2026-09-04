@@ -161,10 +161,26 @@ class LinkedVisionProxy:
                 )
             elif block.state is BlockState.ON_TABLE:
                 # 自由块（#1362 高度链路）：以世界候选形态进入观察帧——远离槽网格
-                # 的九色候选经生产归类解释为独立方块（开局建档/单帧定位的实体来源）；
-                # GRIPPED 块随法兰走不可见。缝键用 block 前缀（B_<COLOR>）：托盘槽色
-                # 与块色同池（六色各有对应槽），复用 T_<COLOR> 会与真槽观测同键同色，
-                # 污染 bootstrap 槽基线（同色双候选被当槽解释）
+                # 的九色候选经生产归类解释为独立方块（开局建档/单帧定位的实体来源）。
+                # 缝键用 block 前缀（B_<COLOR>）：托盘槽色与块色同池（六色各有对应
+                # 槽），复用 T_<COLOR> 会与真槽观测同键同色，污染 bootstrap 槽基线
+                # （同色双候选被当槽解释）
+                slots.append(
+                    TraySlotObservation(
+                        slot_id=constellation_key("block", block.color.name),
+                        color=block.color.name,
+                        center_xy_m=self._world.table_to_base(block.x, block.y),
+                        frame_angle_deg=None,
+                        source="direct_color",
+                        visible=True,
+                        line_quality=None,
+                        evidence_ids=(),
+                    )
+                )
+            elif block.state is BlockState.GRIPPED:
+                # 被携带块（#1338 §6 tray 路径）：目标侧照片必须确认 CARRIED_CONFIRMED
+                # 才允许释放——被携带块随法兰走到目标侧，同框以世界候选形态可见
+                # （engine 位姿权威，x/y 已随法兰刷新）
                 slots.append(
                     TraySlotObservation(
                         slot_id=constellation_key("block", block.color.name),

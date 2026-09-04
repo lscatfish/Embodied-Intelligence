@@ -28,9 +28,12 @@ BoardPoseFollower.resolve_from_classification 单口裁决（follower 已收缩�
 
 携带中目标重观测（#1340 §六.2/§六.5）：抓取后放置前 ``_reobserve_carried_target``
 在目标侧单帧复核托盘/承载实体位置与携带状态——只判位置不重测高度；目标不可
-解释 = 安全失败不放置（不消费旧坐标）。叠放（``target_kind=block``）：承载方块
-必须已确认落槽（``_resolve_support_measurement`` 先过落槽闸），顶面 = 槽底接触
-基准 + 承载块高度；完整叠放编排归 C2（#1367）。
+解释 = 安全失败不放置（不消费旧坐标）。携带状态目标侧照片确认（#1338 §6 通用
+条款，tray/block 同闸）：可见被携带块 = CARRIED_CONFIRMED 才允许释放；
+CARRIED_UNCONFIRMED 保持抬升不释放、按失败次数进入恢复（上限
+CARRIED_CONFIRM_MAX_TRIES，不以 wall-clock 超时替代）。叠放
+（``target_kind=block``）：承载方块必须已确认落槽（``_resolve_support_measurement``
+先过落槽闸），顶面 = 槽底接触基准 + 承载块高度；完整叠放编排归 C2（#1367）。
 
 板跟随裁决须在观测坐标上拟合整板刚体——发布分类的六槽槽观测在超槽匹配容差的
 板动下会以恒等变换把缺测槽传播回基线（assessment 当前整板变换为恒等，issue
@@ -55,7 +58,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.agent.height.models import (
@@ -67,6 +70,7 @@ from embodied_agent.agent.height.models import (
 from embodied_agent.agent.observation.assessment import SLOT_MATCH_TOLERANCE_M
 from embodied_agent.agent.observation.models import BlockObservation, ExplorationSnapshot, SceneClassification
 from embodied_agent.agent.observation.sites import AREA_CANDIDATE_ROLES, ObservationSiteStore
+from embodied_agent.agent.tasks.assembly.entity import confirmed_support_instance
 from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.models import BlockMeasurement, ObservationSnapshot, TrayObject, TraySlotObservation
@@ -88,6 +92,10 @@ if TYPE_CHECKING:
 # 观察位跳过阈值（米）：当前位姿与目标点位距离小于它则已在观察位，跳过 goto
 OBS_SKIP_TOLERANCE_M = 0.02
 
+# 携带状态确认最大尝试次数（#1338 §6）：CARRIED_UNCONFIRMED 时保持抬升不释放，
+# 按失败次数（非 wall-clock 超时）进入恢复——到达上限该步明确失败
+CARRIED_CONFIRM_MAX_TRIES = 3
+
 # 复检「滑出」判定距离（米）：块色候选距预测槽位超过它判滑出（槽外），否则判
 # 偏离（槽内/近槽错误位置）。未校准，口径 = 槽外/滑出判定距离，#1351 实测后调
 _SLIDEOUT_M = 0.15
@@ -107,6 +115,7 @@ class AssemblyStepFailure(Enum):
 
     TRAY_OCCUPIED = "tray_occupied"
     BLOCK_NOT_FOUND = "block_not_found"
+    SOURCE_UNAVAILABLE = "source_unavailable"
     TRAY_NOT_FOUND = "tray_not_found"
     # 板位姿跟随裁决中止（issue #273）：误识别现形 / 位姿不可重建，不放置不毒化
     TRAY_POSE_UNCERTAIN = "tray_pose_uncertain"
@@ -115,6 +124,30 @@ class AssemblyStepFailure(Enum):
     HEIGHT_UNRESOLVED = "height_unresolved"
     # 叠放目标无法唯一解析（#1340 §六.4）：承载方块未确认落槽或单帧定位不唯一
     TARGET_UNRESOLVED = "target_unresolved"
+    # 叠放路径携带状态未确认（#1338 §6）：目标侧照片未确认 CARRIED_CONFIRMED，
+    # 保持抬升不释放，按失败次数进入恢复（不以 wall-clock 超时替代）
+    CARRIED_UNCONFIRMED = "carried_unconfirmed"
+
+
+class CarriedState(StrEnum):
+    """目标侧携带复核的携带状态（#1338 §6：目标侧照片确认后才允许释放）。"""
+
+    CONFIRMED = "confirmed"
+    UNCONFIRMED = "unconfirmed"
+
+
+@dataclass(frozen=True)
+class CarriedRecheck:
+    """目标侧携带复核结果：刷新后的放置目标 + 携带状态（tray/block 同构）。
+
+    只判位置与携带状态，不重测高度（#1340 §六.2）：叠放路径刷新承载顶面测量
+    （高度沿用步骤快照槽底基准 + 承载块高），入槽路径刷新目标托盘；携带状态
+    由目标侧照片是否可见被携带块决定（#1338 §6：可见 = CARRIED_CONFIRMED，
+    不可见 = CARRIED_UNCONFIRMED——保持抬升不释放）。
+    """
+
+    target: TrayObject | BlockMeasurement
+    carried: CarriedState
 
 
 @dataclass
@@ -223,6 +256,7 @@ class AssemblyStepExecutor:
             self._cancel.checkpoint()
             if isinstance(outcome, AssemblyStepResult):
                 return outcome
+            assert isinstance(outcome, TrayObject)  # 抓取前定位不带携带复核
             tray = outcome
 
         # 源块（#1340 §8）：#1331 单帧定位唯一实例 → 步骤快照高度 → bind
@@ -257,23 +291,39 @@ class AssemblyStepExecutor:
         self._cancel.checkpoint()
 
         # 携带中目标重观测（#1340 §六.2/§六.5）：放置前目标侧单帧复核实体位置
-        # 与携带状态，不重测高度；不可解释 = 安全失败不放置
-        carried = await self._reobserve_carried_target(
-            task,
-            target_color=target_color,
-            support_measurement=support_measurement,
-            tray=tray,
-            site=site,
-            session_id=session_id,
-            motion=motion,
-        )
-        self._cancel.checkpoint()
-        if isinstance(carried, AssemblyStepResult):
-            return carried
+        # 与携带状态，不重测高度；不可解释 = 安全失败不放置。目标侧照片必须
+        # 确认 CARRIED_CONFIRMED 才允许释放（#1338 §6 通用条款，tray/block
+        # 同闸）；CARRIED_UNCONFIRMED 时保持抬升、不释放，按失败次数进入恢复
+        # （上限 CARRIED_CONFIRM_MAX_TRIES，不以 wall-clock 超时替代）
+        rechecked: CarriedRecheck | None = None
+        for attempt in range(CARRIED_CONFIRM_MAX_TRIES):
+            carried = await self._reobserve_carried_target(
+                task,
+                target_color=target_color,
+                support_measurement=support_measurement,
+                tray=tray,
+                site=site,
+                session_id=session_id,
+                motion=motion,
+            )
+            self._cancel.checkpoint()
+            if isinstance(carried, AssemblyStepResult):
+                return carried
+            if carried.carried is CarriedState.CONFIRMED:
+                rechecked = carried
+                break
+            self._log(
+                "agent",
+                "carried_unconfirmed",
+                f"{block_color} 携带状态第 {attempt + 1} 次复核未确认，保持抬升不释放",
+            )
+        if rechecked is None:
+            return AssemblyStepResult(task=task, failure=AssemblyStepFailure.CARRIED_UNCONFIRMED)
         if support_measurement is not None:
-            support_measurement = carried
+            support_measurement = rechecked.target
         else:
-            tray = carried
+            assert isinstance(rechecked.target, TrayObject)
+            tray = rechecked.target
 
         if support_measurement is not None:
             place_target = self._vision.build_place_on_block_target(support_measurement, block_measurement)
@@ -286,28 +336,50 @@ class AssemblyStepExecutor:
             await motion.place_block(place_target, tray_key=WorkspaceObject.tray(target_color).constellation_key)
         self._cancel.checkpoint()
 
-        # 固连关系建立（issue #1333 grilling 4/7）：单步落槽即写 block_on_slot；
-        # 复检异常（ANOMALOUS）只标异常不撤销——仍占槽（目标位不再被后续步骤
-        # 触碰），anomalous 不进排除集（位置不可信，写入即毒化「就近已放置排除」）
-        slot_key = WorkspaceObject.tray(target_color).constellation_key
-        self._workspace.record_block_on_slot(
-            instance_id=block_measurement.instance_id,
-            slot_id=slot_key,
-            reason="placement_action",
-        )
         # 实例色登记（placement_of/placed_blocks 派生依赖；探索快照发布之外的
         # 装配路径登记点）
         self._workspace.register_instance_color(block_measurement.instance_id, to_en(block_color))
 
-        confirmation, anomaly_reason = await self._confirm_placement(
-            block_color,
-            target_color,
-            site=site,
-            session_id=session_id,
-            motion=motion,
-            slot_key=slot_key,
-            instance_id=block_measurement.instance_id,
-        )
+        if support_measurement is not None:
+            # 叠放固连（#1338 §六.4）：被叠方块保留自身 instance_id，建立独立
+            # BlockOnBlockRelation；不伪装成 BlockOnSlotRelation，不改变承载方块
+            # 的托盘槽固连；叠放异常只标叠放关系
+            assert support_measurement.instance_id is not None  # 承载 = 已确认落槽实例
+            self._workspace.record_block_on_block(
+                top_instance_id=block_measurement.instance_id,
+                support_instance_id=support_measurement.instance_id,
+                reason="stacking_action",
+            )
+            assert support_measurement.xy_m is not None
+            confirmation, anomaly_reason = await self._confirm_stack_placement(
+                block_color,
+                target_color=target_color,
+                support_xy=support_measurement.xy_m,
+                site=site,
+                session_id=session_id,
+                motion=motion,
+                instance_id=block_measurement.instance_id,
+            )
+        else:
+            # 固连关系建立（issue #1333 grilling 4/7）：单步落槽即写 block_on_slot；
+            # 复检异常（ANOMALOUS）只标异常不撤销——仍占槽（目标位不再被后续步骤
+            # 触碰），anomalous 不进排除集（位置不可信，写入即毒化「就近已放置排除」）
+            assert tray is not None
+            slot_key = WorkspaceObject.tray(target_color).constellation_key
+            self._workspace.record_block_on_slot(
+                instance_id=block_measurement.instance_id,
+                slot_id=slot_key,
+                reason="placement_action",
+            )
+            confirmation, anomaly_reason = await self._confirm_placement(
+                block_color,
+                target_color,
+                site=site,
+                session_id=session_id,
+                motion=motion,
+                slot_key=slot_key,
+                instance_id=block_measurement.instance_id,
+            )
         return AssemblyStepResult(
             task=task,
             block_selection=block_measurement,
@@ -329,17 +401,21 @@ class AssemblyStepExecutor:
         """源方块唯一匹配（#1340 §8/#1331 单帧定位）。
 
         block_area 单帧观察走完整管线，发布快照同色恰一个活动实例才继续
-        （#1340 §三.7 实例身份可证明连续）；零候选或多候选 = 目标不唯一，
-        BLOCK_NOT_FOUND 不猜身份。返回 (实例, 定位帧)。
+        （#1340 §三.7 实例身份可证明连续）；零候选 = BLOCK_NOT_FOUND、多候选 =
+        SOURCE_UNAVAILABLE（#1338 §五.3：同色候选无法唯一关联不随意选取）。
+        返回 (实例, 定位帧)。
         """
         with image_stage_scope(self._vision, TaskImageStage("block_locate", color=block_color)):
             snapshot = await self._explorer.observe_at_current(
                 site=site, stage="block_locate", session_id=session_id, roles=("block_area",)
             )
         blocks = snapshot.active_blocks(color=to_en(block_color))
-        if len(blocks) != 1:
-            self._log("agent", "block_locate_failed", f"{block_color} 块实例不唯一（{len(blocks)} 个候选）")
+        if not blocks:
+            self._log("agent", "block_locate_failed", f"{block_color} 块实例零候选")
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.BLOCK_NOT_FOUND)
+        if len(blocks) > 1:
+            self._log("agent", "block_locate_failed", f"{block_color} 块实例不唯一（{len(blocks)} 个候选）")
+            return AssemblyStepResult(task=task, failure=AssemblyStepFailure.SOURCE_UNAVAILABLE)
         return blocks[0], self._observed_frame(snapshot)
 
     async def _resolve_source_measurement(
@@ -380,13 +456,13 @@ class AssemblyStepExecutor:
         height_snapshot: StepHeightSnapshot,
         site,
     ) -> BlockMeasurement | AssemblyStepResult:
-        """叠放承载高度（#1340 §一/§六.4）：承载方块必须已确认落槽；当前单帧
-        重观测位置 + 步骤快照高度；顶面 = 槽底接触基准 + 承载块高度。
+        """叠放承载高度（#1340 §一/§六.4）：承载方块必须已确认落槽（CONFIRMED，
+        #1338 §六.1——ANOMALOUS 位置不可信不得作承载面）；当前单帧重观测位置 +
+        步骤快照高度；顶面 = 槽底接触基准 + 承载块高度。
 
-        完整叠放编排（承载选择/重试）归 C2（#1367）；本方法只把高度语义接对。
-        承载候选不唯一或未落槽 = TARGET_UNRESOLVED（目标无法唯一解析，不叠放）。
+        承载候选不唯一或未确认落槽 = TARGET_UNRESOLVED（目标无法唯一解析，不叠放）。
         """
-        if self._workspace.placement_of(support_color) is None:
+        if confirmed_support_instance(support_color, workspace=self._workspace) is None:
             self._log("agent", "support_not_placed", f"{support_color} 承载方块未确认落槽，不叠放")
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TARGET_UNRESOLVED)
         snapshot = await self._explorer.observe_at_current(
@@ -421,14 +497,16 @@ class AssemblyStepExecutor:
         site,
         session_id: str,
         motion,
-    ):
+    ) -> CarriedRecheck | AssemblyStepResult:
         """携带中目标重观测（#1340 §六.2/§六.5）：抓取后放置前，目标侧单帧复核
         托盘/承载实体位置与携带状态——只判位置不重测高度。
 
         托盘目标复走槽侧链路（择主 + 触发裁决，stage=carried_recheck）刷新放置
         托盘；叠放承载目标单帧同色唯一匹配刷新承载 xy（高度沿用步骤快照解析
-        结果）。返回刷新后的放置目标（TrayObject / BlockMeasurement）；目标不可
-        解释 = 安全失败，不消费旧坐标放置。
+        结果）。两条路径都据目标侧照片确认携带状态（#1338 §6 通用条款：可见
+        被携带块 = CARRIED_CONFIRMED，不可见 = CARRIED_UNCONFIRMED——保持
+        抬升不释放）。返回刷新后的放置目标（``CarriedRecheck.target``）；目标
+        不可解释 = 安全失败，不消费旧坐标放置。
         """
         await self._goto_area_obs("target", motion)
         if support_measurement is not None:
@@ -445,9 +523,19 @@ class AssemblyStepExecutor:
                 return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TARGET_UNRESOLVED)
             support = candidates[0]
             # 位置刷新、顶面高度沿用（= 槽底基准 + 承载块高，不重测）
-            return replace(support_measurement, xy_m=support.center_xy_m)
+            refreshed = replace(support_measurement, xy_m=support.center_xy_m)
+            # 携带状态：目标侧照片可见被携带块（block_color）→ 确认仍被携带；
+            # 不可见（滑落/遮挡）→ UNCONFIRMED，保持抬升不释放
+            carried_visible = bool(snapshot.active_blocks(color=to_en(task.block_color)))
+            carried = CarriedState.CONFIRMED if carried_visible else CarriedState.UNCONFIRMED
+            return CarriedRecheck(target=refreshed, carried=carried)
         return await self._locate_tray(
-            target_color, site=site, session_id=session_id, task=task, stage="carried_recheck"
+            target_color,
+            site=site,
+            session_id=session_id,
+            task=task,
+            stage="carried_recheck",
+            carried_block_color=task.block_color,
         )
 
     async def _resolve_or_ensure(
@@ -527,7 +615,8 @@ class AssemblyStepExecutor:
         session_id: str,
         task: AssemblyTask,
         stage: str = "tray_locate",
-    ) -> TrayObject | AssemblyStepResult:
+        carried_block_color: str | None = None,
+    ) -> TrayObject | CarriedRecheck | AssemblyStepResult:
         """槽侧链路（#1331 W6）：单帧观察 → 同色择主 → 触发裁决。
 
         经 ``explorer.observe_at_current`` 走完整观察管线（采帧 → 归类 → 关联 →
@@ -536,6 +625,10 @@ class AssemblyStepExecutor:
         不再自行 capture_at_current + 归类。返回目标 TrayObject；无可行托盘/裁决
         中止返回携带失败码的 AssemblyStepResult。stage 区分抓取前定位
         （tray_locate）与携带中复核（carried_recheck，#1340 §六.2）。
+
+        ``carried_block_color`` 提供时（携带复核）在同一目标侧帧上确认携带状态
+        （#1338 §6 通用条款：可见被携带块 = CARRIED_CONFIRMED，不可见 =
+        CARRIED_UNCONFIRMED），返回 ``CarriedRecheck`` 包装刷新后的托盘。
 
         无先验且同色候选不唯一 = 目标不唯一、无可行托盘裁决（#1331 §6）：返回
         TRAY_POSE_UNCERTAIN（abort_reason=NO_PRIOR），不再取首个候选兜底。
@@ -566,23 +659,32 @@ class AssemblyStepExecutor:
             available_count=len(same_color),
         )
         if trigger is None:
-            return self._tray_object(primary, frame, target_color)
-        follower = self._follower
-        if follower is None:
-            raise RuntimeError("板跟随触发但未接线 BoardPoseFollower（生产恒接线）")
-        adjudication = await follower.resolve_from_classification(
-            target_color=target_color,
-            classification=self._follower_classification(frame),
-        )
-        if adjudication.action is BoardFollowAction.ABORT:
-            return AssemblyStepResult(
-                task=task,
-                failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
-                abort_reason=adjudication.reason,
+            tray = self._tray_object(primary, frame, target_color)
+        else:
+            follower = self._follower
+            if follower is None:
+                raise RuntimeError("板跟随触发但未接线 BoardPoseFollower（生产恒接线）")
+            adjudication = await follower.resolve_from_classification(
+                target_color=target_color,
+                classification=self._follower_classification(frame),
             )
-        tray = adjudication.tray
-        assert tray is not None  # FOLLOW 裁决必有目标托盘
-        return self._tray_at_floor_z(tray)
+            if adjudication.action is BoardFollowAction.ABORT:
+                return AssemblyStepResult(
+                    task=task,
+                    failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
+                    abort_reason=adjudication.reason,
+                )
+            assert adjudication.tray is not None  # FOLLOW 裁决必有目标托盘
+            tray = self._tray_at_floor_z(adjudication.tray)
+        if carried_block_color is not None:
+            # 携带状态（#1338 §6）：同一目标侧帧可见被携带块 → 确认仍被携带；
+            # 不可见（滑落/遮挡）→ UNCONFIRMED，保持抬升不释放
+            carried_visible = bool(snapshot.active_blocks(color=to_en(carried_block_color)))
+            return CarriedRecheck(
+                target=tray,
+                carried=CarriedState.CONFIRMED if carried_visible else CarriedState.UNCONFIRMED,
+            )
+        return tray
 
     async def _confirm_placement(
         self,
@@ -605,16 +707,12 @@ class AssemblyStepExecutor:
         单帧板状态检查（#1331 W6）：经 ``observe_at_current`` 走完整观察管线并只
         消费发布快照——槽位预测 = 发布槽实体、块色候选 = 发布块观测，不触发方块
         高度双目重测（块测量只发生在开局建档与抓取前缺档补测，本复检不复测）。
+        判定逻辑与叠放复检共用 ``_recheck_placement``（入/叠放同口径）。
         """
         if block_color == target_color:
             return PlacementConfirmation.INDETERMINATE, None
-        await self._goto_area_obs("target", motion, reobserve=True)
-        with image_stage_scope(
-            self._vision, TaskImageStage("placement_check", block_color=block_color, target_color=target_color)
-        ):
-            snapshot = await self._explorer.observe_at_current(
-                site=site, stage="placement_check", session_id=session_id, roles=("tray_area",)
-            )
+
+        def resolve_slot_predict(snapshot: ExplorationSnapshot) -> tuple[float, float]:
             # 槽位预测 = 发布分类槽实体（六槽完整；缺失 = 调用序破坏，显式报错不兜底）
             predicted = next((slot for slot in snapshot.entities_for("tray_area") if slot.slot_id == slot_key), None)
             if predicted is None:
@@ -622,6 +720,98 @@ class AssemblyStepExecutor:
                     f"场景归类缺失槽 {slot_key}（应六槽完整；托盘基线未建立或已损坏，"
                     "单步执行前必须完成 explorer bootstrap）"
                 )
+            return predicted.center_xy_m
+
+        return await self._recheck_placement(
+            block_color,
+            target_color=target_color,
+            site=site,
+            session_id=session_id,
+            motion=motion,
+            resolve_predict=resolve_slot_predict,
+            mark_anomalous=lambda reason: self._workspace.mark_relation_anomalous(
+                instance_id=instance_id, reason=reason
+            ),
+            write_slideout_exclusion=True,
+            log_action="placement_anomaly",
+            log_verb="复检异常",
+            distance_desc=f"距{target_color}预测槽位",
+        )
+
+    async def _confirm_stack_placement(
+        self,
+        block_color: str,
+        *,
+        target_color: str,
+        support_xy: tuple[float, float],
+        site,
+        session_id: str,
+        motion,
+        instance_id: str,
+    ) -> tuple[PlacementConfirmation, Literal["deviation", "slideout"] | None]:
+        """叠放复检（#1338 §六.4/§六.5）：目标侧单帧确认被叠方块落在承载顶面。
+
+        预测位置 = 携带复核刷新的承载 xy（不沿用原放置坐标）；块色候选在容差内
+        → CONFIRMED，看不到（推定遮挡）→ INDETERMINATE，显著偏离/滑出 →
+        ANOMALOUS（叠放关系标异常，步仍成功）。叠放异常只影响叠放关系，不自动
+        改变承载方块的托盘槽固连（与托盘复检四档同口径，判定逻辑共用
+        ``_recheck_placement``，不触发方块高度双目重测）。
+        """
+        return await self._recheck_placement(
+            block_color,
+            target_color=target_color,
+            site=site,
+            session_id=session_id,
+            motion=motion,
+            resolve_predict=lambda _snapshot: support_xy,
+            mark_anomalous=lambda reason: self._workspace.mark_block_on_block_anomalous(
+                top_instance_id=instance_id, reason=reason
+            ),
+            write_slideout_exclusion=False,
+            log_action="stack_placement_anomaly",
+            log_verb="叠放复检异常",
+            distance_desc=f"距承载 {target_color} 顶面",
+        )
+
+    async def _recheck_placement(
+        self,
+        block_color: str,
+        *,
+        target_color: str,
+        site,
+        session_id: str,
+        motion,
+        resolve_predict: Callable[[ExplorationSnapshot], tuple[float, float]],
+        mark_anomalous: Callable[[str], None],
+        write_slideout_exclusion: bool,
+        log_action: str,
+        log_verb: str,
+        distance_desc: str,
+    ) -> tuple[PlacementConfirmation, Literal["deviation", "slideout"] | None]:
+        """复检四档共享判定（#1333 复检重定义 / #1338 §六.5，入槽/叠放同口径）。
+
+        档 1 预测点容差内有预期色候选 → CONFIRMED；档 2 看不到块色候选（推定
+        遮挡）→ INDETERMINATE，不撤销关系不播报；档 3/4 显著偏离/滑出 →
+        ANOMALOUS（步仍成功，调用方 failure=None），异常标记回调（入槽固连 /
+        叠放关系）标异常；滑出档按 ``write_slideout_exclusion`` 写排除集（仅入槽
+        路径开，且只滑出档写入——偏离档位置不可信，写入即毒化「就近已放置排除」）。
+
+        入参参数化两条路径的分叉点：``resolve_predict``（从发布快照解析预测点：
+        槽实体中心 vs 承载顶面 xy，缺失槽 = 调用序破坏显式报错）、
+        ``mark_anomalous``（``mark_relation_anomalous`` vs
+        ``mark_block_on_block_anomalous``）、滑出排除集开关与日志细分。单帧板
+        状态检查经 ``observe_at_current`` 走完整观察管线并只消费发布快照，不触发
+        方块高度双目重测。
+        """
+        await self._goto_area_obs("target", motion, reobserve=True)
+        with image_stage_scope(
+            self._vision,
+            TaskImageStage("placement_check", block_color=block_color, target_color=target_color),
+        ):
+            snapshot = await self._explorer.observe_at_current(
+                site=site, stage="placement_check", session_id=session_id, roles=("tray_area",)
+            )
+            predict_xy = resolve_predict(snapshot)
             # 块色候选 = 发布块观测（含槽上方块标记与独立块；中心缺省候选不参与距离判定）
             block_candidates = [
                 block for block in snapshot.active_blocks(color=to_en(block_color)) if block.center_xy_m is not None
@@ -629,23 +819,23 @@ class AssemblyStepExecutor:
             in_tolerance = [
                 block
                 for block in block_candidates
-                if math.dist(block.center_xy_m, predicted.center_xy_m) <= SLOT_MATCH_TOLERANCE_M
+                if math.dist(block.center_xy_m, predict_xy) <= SLOT_MATCH_TOLERANCE_M
             ]
             if in_tolerance:
-                return PlacementConfirmation.CONFIRMED, None  # 档 1：槽上有预期色候选
+                return PlacementConfirmation.CONFIRMED, None  # 档 1：预测点上有预期色候选
             if not block_candidates:
                 return PlacementConfirmation.INDETERMINATE, None  # 档 2：看不到且推定遮挡
         # 档 3/4：显著偏离 / 滑出（步仍成功）
-        nearest = min(block_candidates, key=lambda block: math.dist(block.center_xy_m, predicted.center_xy_m))
-        distance = math.dist(nearest.center_xy_m, predicted.center_xy_m)
+        nearest = min(block_candidates, key=lambda block: math.dist(block.center_xy_m, predict_xy))
+        distance = math.dist(nearest.center_xy_m, predict_xy)
         anomaly_reason: Literal["deviation", "slideout"] = "slideout" if distance > _SLIDEOUT_M else "deviation"
-        self._workspace.mark_relation_anomalous(instance_id=instance_id, reason=f"placement_check_{anomaly_reason}")
-        if anomaly_reason == "slideout":
+        mark_anomalous(f"placement_check_{anomaly_reason}")
+        if write_slideout_exclusion and anomaly_reason == "slideout":
             self._workspace.record_slideout_exclusion(nearest.center_xy_m, reason="placement_check_slideout")
         self._log(
             "agent",
-            "placement_anomaly",
-            f"{block_color}方块复检异常（{anomaly_reason}，距{target_color}预测槽位 "
+            log_action,
+            f"{block_color}方块{log_verb}（{anomaly_reason}，{distance_desc} "
             f"{distance * 1000.0:.0f}mm），证据帧 {self._observed_frame(snapshot).image_path}",
         )
         return PlacementConfirmation.ANOMALOUS, anomaly_reason

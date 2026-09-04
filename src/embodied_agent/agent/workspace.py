@@ -72,6 +72,23 @@ _FOLLOW_SIGNIFICANT_DEG = 3.0
 
 
 @dataclass(frozen=True)
+class BlockOnBlockRelation:
+    """方块叠放在方块上的关系（叠放专属，issue #1338 §六.4/§六.5）。
+
+    独立于方块-槽位固连关系（``BlockOnSlotRelation``）：被放方块保留自身
+    instance_id，与承载方块建立独立关系；不伪装成槽关系、不自动改变承载方块的
+    托盘槽固连。``top_instance_id`` = 被叠放（在上的）方块、``support_instance_id``
+    = 承载（在下的）方块。
+    """
+
+    top_instance_id: str
+    support_instance_id: str
+    established_by: str
+    established_at: str
+    evidence_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class WorkspaceObject:
     """台面对象身份:种类 + 颜色(中文领域语言)。取代 "B_红"/"T_黄" 魔法字符串的外部流通。"""
 
@@ -204,6 +221,9 @@ class AssemblyWorkspace:
         # 方块-槽位固连关系(instance_id → 关系;frozen 值对象,状态演进 = 整条替换,
         # issue #1333 grilling 4/7)
         self._relations: dict[str, BlockOnSlotRelation] = {}
+        # 方块叠放在方块上的关系(叠放专属独立表,issue #1338 §六.4——被叠方块
+        # instance_id → 关系;不并入 _relations,不伪装成槽固连)
+        self._block_on_block: dict[str, BlockOnBlockRelation] = {}
         # 实例色登记(instance_id → 英文色):探索快照发布时登记,旧中文色查询经此反查
         self._instance_colors: dict[str, str] = {}
         # 托盘六槽基线(槽键 "T_RED" 式 → 基坐标);None = 基线未建(槽状态一律 unknown)
@@ -229,6 +249,7 @@ class AssemblyWorkspace:
         """清空(新一局装配开始前调用):固连关系、实例色登记、托盘基线、探索快照、
         滑出排除集与既有建图先验全部随新局清空(点位配置持久化不跨局)。"""
         self._relations.clear()
+        self._block_on_block.clear()
         self._instance_colors.clear()
         self._tray_baseline = None
         self._tray_baseline_angles.clear()
@@ -360,6 +381,50 @@ class AssemblyWorkspace:
         ):
             return SlotState.OCCUPIED
         return SlotState.EMPTY
+
+    # ─── 叠放关系(BlockOnBlockRelation,issue #1338 §六.4:独立于槽固连单一事实源) ───
+
+    def record_block_on_block(self, *, top_instance_id: str, support_instance_id: str, reason: str) -> None:
+        """建立方块叠放关系（叠放完成后调用；被叠方块保留自身 instance_id）。
+
+        只写独立叠放表，不伪造/改写承载方块的托盘槽固连关系；同一被叠方块
+        再次叠放 = 覆盖（与槽固连 replace 口径一致）。
+        """
+        self._block_on_block[top_instance_id] = BlockOnBlockRelation(
+            top_instance_id=top_instance_id,
+            support_instance_id=support_instance_id,
+            established_by=reason,
+            established_at=datetime.now(timezone.utc).isoformat(),
+            evidence_ids=(),
+        )
+
+    def mark_block_on_block_anomalous(self, *, top_instance_id: str, reason: str) -> None:
+        """叠放关系标记异常（evidence 追加异常证据）。
+
+        叠放异常只影响叠放关系，不自动改变承载方块的托盘槽固连（§六.5）；无叠放
+        关系抛 KeyError。叠放关系无三态（只有已建立），异常以 evidence 留痕。
+        """
+        relation = self._block_on_block.get(top_instance_id)
+        if relation is None:
+            raise KeyError(f"方块 {top_instance_id} 无叠放关系,无法标记异常")
+        self._block_on_block[top_instance_id] = replace(relation, evidence_ids=relation.evidence_ids + (reason,))
+
+    def block_on_block_relation(self, instance_id: str) -> BlockOnBlockRelation | None:
+        """被叠方块实例的叠放关系;未建立返回 None。"""
+        return self._block_on_block.get(instance_id)
+
+    def block_on_block_support(self, instance_id: str) -> str | None:
+        """被叠方块实例的承载方块 instance_id;未建立返回 None。"""
+        relation = self._block_on_block.get(instance_id)
+        return relation.support_instance_id if relation is not None else None
+
+    def block_on_block_supported(self, support_instance_id: str) -> tuple[str, ...]:
+        """直接叠放在承载方块之上的被叠方块实例清单（不递归派生）。"""
+        return tuple(
+            relation.top_instance_id
+            for relation in self._block_on_block.values()
+            if relation.support_instance_id == support_instance_id
+        )
 
     # ─── 托盘基线与探索快照 ───
 
@@ -720,6 +785,7 @@ class AssemblyWorkspace:
 
 __all__ = [
     "AssemblyWorkspace",
+    "BlockOnBlockRelation",
     "BoardAbortReason",
     "BoardAdjudication",
     "BoardAlignResult",

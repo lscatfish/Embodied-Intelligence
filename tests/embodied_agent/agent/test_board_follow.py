@@ -36,6 +36,7 @@ from step_testkit import (  # noqa: E402
     RecordingRobot,
     StepEnv,
     VmHeightSeam,
+    carried_tray_frame,
     make_cancel,
     make_executor,
     make_follower,
@@ -176,7 +177,11 @@ class TestAmbiguityTrigger:
         yellow = TRAY_COLOR_PRIORS["YELLOW"]
         frame = board_frame(extra_slots=(yellow_at(yellow[0] + 0.04, yellow[1]),))
         explorer = FakeExplorer(
-            frames={"placement_check": [recheck_frame("红", "黄")]},
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                # 携带复核（#1338 §6 tray 路径）：板未动，目标侧照片确认被携带红块可见
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
             default=lambda: frame,
             source_blocks=("RED",),
         )
@@ -201,6 +206,12 @@ class TestFrameAngleTrigger:
             frames={
                 # 复检帧：红块落在旋转后的黄槽（占位与板一致）
                 "placement_check": [
+                    make_snapshot(
+                        tray_slots=board_frame(rotation_deg=4.0).tray_slots + (slot_obs("RED", rotated_yellow),)
+                    )
+                ],
+                # 携带复核（#1338 §6 tray 路径）：板已转 4°，目标侧照片确认被携带红块可见
+                "carried_recheck": [
                     make_snapshot(
                         tray_slots=board_frame(rotation_deg=4.0).tray_slots + (slot_obs("RED", rotated_yellow),)
                     )
@@ -398,8 +409,20 @@ class TestPlacedBlockObservation:
         """排除集随 M 变换（issue #331 bug 修复口径延续）：板转 4° 后已放块
         排除圆心指向旋转后的绿槽位置。"""
         rotated_green = _rotated_xy("T_GREEN", 4.0)
+        rotated_yellow = _rotated_xy("T_YELLOW", 4.0)
         frame = board_frame(rotation_deg=4.0)
-        explorer = FakeExplorer(default=lambda: frame, source_blocks=("RED",))
+        explorer = FakeExplorer(
+            frames={
+                # 携带复核（#1338 §6 tray 路径）：板已转 4°，目标侧照片确认被携带红块可见
+                "carried_recheck": [
+                    make_snapshot(
+                        tray_slots=board_frame(rotation_deg=4.0).tray_slots + (slot_obs("RED", rotated_yellow),)
+                    )
+                ],
+            },
+            default=lambda: frame,
+            source_blocks=("RED",),
+        )
         ctx, compensation = _make_ctx(explorer)
         ctx.workspace.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
         ctx.workspace.record_block_on_slot(instance_id="B_RED_1", slot_id="T_GREEN", reason="placement_action")

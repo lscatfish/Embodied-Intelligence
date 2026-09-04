@@ -34,6 +34,7 @@ from step_testkit import (  # noqa: E402
     RecordingRobot,
     StepEnv,
     VmHeightSeam,
+    carried_tray_frame,
     make_executor,
     make_follower,
     make_snapshot,
@@ -100,7 +101,14 @@ class TestRecheckTiers:
     @pytest.mark.asyncio
     async def test_tier1_block_on_slot_confirms(self):
         """档 1：黄槽位置有红候选（块盖在槽上）→ CONFIRMED，关系 CONFIRMED。"""
-        explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                # 入槽携带复核（#1338 §6 tray 路径）：目标侧照片确认被携带红块可见
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            source_blocks=("RED",),
+        )
         ctx = _env(explorer)
         result = await _execute(ctx, explorer)
 
@@ -114,7 +122,13 @@ class TestRecheckTiers:
     @pytest.mark.asyncio
     async def test_tier2_block_invisible_stays_indeterminate(self):
         """档 2：看不到块色候选（纯块色青块，帧内无青观测）→ INDETERMINATE 且关系仍 CONFIRMED。"""
-        explorer = FakeExplorer(default=lambda: recheck_frame("青", "蓝", block_on_slot=False), source_blocks=("CYAN",))
+        explorer = FakeExplorer(
+            frames={
+                "carried_recheck": [carried_tray_frame("青", "蓝")],  # 携带复核确认被携带青块可见
+            },
+            default=lambda: recheck_frame("青", "蓝", block_on_slot=False),
+            source_blocks=("CYAN",),
+        )
         ctx = _env(explorer)
         result = await _execute(ctx, explorer, block="青", target="蓝")
 
@@ -131,7 +145,12 @@ class TestRecheckTiers:
         """档 3：红候选落在黄槽外 40mm（>容差 <滑出）→ ANOMALOUS/deviation，
         关系标异常、步仍成功（failure=None）、不进排除集。"""
         explorer = FakeExplorer(
-            frames={"placement_check": [recheck_frame("红", "黄", offset_xy=(0.04, 0.0))]}, source_blocks=("RED",)
+            frames={
+                "placement_check": [recheck_frame("红", "黄", offset_xy=(0.04, 0.0))],
+                # 入槽携带复核（#1338 §6 tray 路径）：目标侧照片确认被携带红块可见
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            source_blocks=("RED",),
         )
         ctx = _env(explorer)
         result = await _execute(ctx, explorer)
@@ -150,7 +169,12 @@ class TestRecheckTiers:
         """档 4：青候选距蓝槽 200mm（>滑出口径 150mm，纯块色无槽色同色干扰）→
         ANOMALOUS/slideout，滑出位置写入排除集（世界固定点）。"""
         explorer = FakeExplorer(
-            frames={"placement_check": [recheck_frame("青", "蓝", offset_xy=(0.20, 0.0))]}, source_blocks=("CYAN",)
+            frames={
+                "placement_check": [recheck_frame("青", "蓝", offset_xy=(0.20, 0.0))],
+                # 入槽携带复核（#1338 §6 tray 路径）：目标侧照片确认被携带青块可见
+                "carried_recheck": [carried_tray_frame("青", "蓝")],
+            },
+            source_blocks=("CYAN",),
         )
         ctx = _env(explorer)
         result = await _execute(ctx, explorer, block="青", target="蓝")
@@ -185,7 +209,11 @@ class TestTriggeredAdjudicationPath:
             return make_snapshot(tray_slots=slots)
 
         explorer = FakeExplorer(
-            frames={"placement_check": [recheck_frame("红", "黄")]},
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                # 携带复核（#1338 §6 tray 路径）：目标侧照片确认被携带红块可见
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
             default=tray_locate_frame,
             source_blocks=("RED",),
         )
@@ -215,7 +243,12 @@ class TestTriggeredAdjudicationPath:
             return make_snapshot(tray_slots=slots)
 
         explorer = FakeExplorer(
-            frames={"placement_check": [placement_check_frame()]},
+            frames={
+                "placement_check": [placement_check_frame()],
+                # 携带复核（#1338 §6 tray 路径）：板已随 M 平移，目标侧照片确认
+                # 被携带红块可见（offset 槽位 + 红候选，物理一致）
+                "carried_recheck": [placement_check_frame()],
+            },
             default=tray_locate_frame,
             source_blocks=("RED",),
         )
