@@ -676,6 +676,7 @@ def serve() -> None:
     from embodied_agent.agent.height.service import BlockHeightService
     from embodied_agent.agent.observation.explorer import ObservationExplorer
     from embodied_agent.agent.tray_profile import TrayProfileStore
+    from embodied_agent.agent.tray_profile.store import CONFIG_RELATIVE_DIR
     from embodied_agent.vision.multiview import TaskMotionMultiviewAdapter
 
     cancel = CancellationGuard()
@@ -685,8 +686,9 @@ def serve() -> None:
         log=lambda action, message: gui.logger.log("agent", action, message) if gui.logger else None,
     )
     # 静态托盘构型档案唯一 store（#1339 W1 / issue #1376）：组合根注入 ctx 与
-    # explorer（bootstrap_tray 消费），禁止任务侧自建读盘实例
-    tray_profile_store = TrayProfileStore(runtime_paths.root / "tray_profile")
+    # explorer（bootstrap_tray 消费），禁止任务侧自建读盘实例；目录名 = 配置项
+    # key 同源单点 CONFIG_RELATIVE_DIR（高度 store 接线同款）
+    tray_profile_store = TrayProfileStore(runtime_paths.root / CONFIG_RELATIVE_DIR)
     height_explorer = ObservationExplorer(
         robot=robot_service,
         vision=vision_service,
