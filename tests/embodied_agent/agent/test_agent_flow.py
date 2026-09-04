@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -587,6 +588,35 @@ class TestAssemblyTask:
         assert report["done"] == 0
 
     @pytest.mark.asyncio
+    async def test_baseline_submission_validation_failure_writes_failed_report(self, tmp_path):
+        """托盘基线提交校验失败（#1339 W2 遗留，Spec item7 P3）：snapshot 已 CONFIRMED
+        但提交包非法（缺槽）→ record_tray_baseline 抛 ValueError → 任务优雅失败
+        （FAILED 事件 + 报告落盘 + return False），不向 orchestrator 穿透裸 ValueError。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+
+        class InvalidSubmissionExplorer(FakeExplorer):
+            def tray_baseline_submission(self, session_id):
+                sub = super().tray_baseline_submission(session_id)
+                if sub is None:
+                    return None
+                return replace(sub, slots=sub.slots[:-1])  # 缺一槽 = 非法提交包
+
+        explorer = InvalidSubmissionExplorer()
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is False  # FAILED
+        assert "GRIP" not in robot.commands
+        await ctx.announcer.wait_idle()
+        # 与探索未确认同构安全失败：事件播报（AREA_EXPLORATION_FAILED 文案）+ FAILED 报告
+        assert any("托盘区探索失败" in s for s in ctx.speech.spoken)
+        report = latest_report(tmp_path)
+        assert report["status"] == "failed"
+        assert report["parse_success"] is True
+        assert report["success"] is False
+        assert report["done"] == 0
+        assert report["tasks"] == []
+
+    @pytest.mark.asyncio
     async def test_full_six_block_assembly(self, tmp_path):
         """6 条装配指令全流程：红→黄, 绿→红, 蓝→绿, 紫→蓝, 橙→紫, 黄→橙。
 
@@ -833,6 +863,46 @@ class TestAssemblyTask:
             await runner.start()
 
         # 会话已收口：残留会话会令下一局 start_session 抛 RuntimeError（公开接口断言）
+        assert heights.start_session("s2").session_id == "s2"
+
+    @pytest.mark.asyncio
+    async def test_height_catalog_failure_still_writes_source_changes(self, tmp_path, monkeypatch):
+        """finally 两份证据独立落盘（W4h 评审 SP-04）：save_height_catalog 抛错时
+        save_height_source_changes 仍执行落盘，且原始异常仍上抛、会话已收口不残留。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            source_blocks=("RED",),
+        )
+        heights, builder = make_height_stack(
+            tmp_path / "height",
+            explorer=explorer,
+            multiview=ctx.multiview,
+            vision=ctx.vision,
+            sites=ctx.sites,
+            cancel=ctx.cancel,
+            log=ctx.log,
+            robot=ctx.robot,
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer, heights=heights, height_builder=builder)
+
+        def _disk_full(session_id, snapshot):
+            raise OSError("磁盘满")
+
+        monkeypatch.setattr(ctx.evidence, "save_height_catalog", _disk_full)
+        with pytest.raises(OSError, match="磁盘满"):
+            await runner.start()
+
+        # catalog 失败不吞另一份：#1369 来源变更证据（空数组也落）仍在 catalog 后落盘
+        files = list((tmp_path / "evidence").glob("height_source_changes_*_*.json"))
+        assert len(files) == 1
+        payload = json.loads(files[0].read_text("utf-8"))
+        assert payload["changes"] == []
+        # 会话已收口（异常上抛也不残留会话）
         assert heights.start_session("s2").session_id == "s2"
 
     # 五条入槽配对（5+0 / 5+1 复检帧脚本按此出帧）
