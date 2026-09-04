@@ -448,3 +448,118 @@ def test_snapshot_records_immutable_value_copy(tmp_path):
     service.apply_transitions(session_id="s1", transitions=[make_transition(kind="moved", instance_id="inst-1")])
     assert snap.records[0].state == HeightRecordState.VALID
     assert service.snapshot("s1").records[0].state == HeightRecordState.INVALIDATED
+
+
+# ─── 模式变更会话聚合（#1369）与补测/重建计数（#1374） ───
+
+
+def test_source_changes_aggregated_in_session(tmp_path):
+    """会话内连续 N 次模式切换 → snapshot.source_changes 长度 N 且顺序一致。"""
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    c1 = service.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")
+    c2 = service.request_mode(HeightSourceMode.MULTIVIEW, request_text="使用视觉高度")
+    c3 = service.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")
+    snap = service.snapshot("s1")
+    assert [c.requested_mode for c in snap.source_changes] == [
+        HeightSourceMode.MANUAL,
+        HeightSourceMode.MULTIVIEW,
+        HeightSourceMode.MANUAL,
+    ]
+    # 聚合的就是 request_mode 返回值本身（追加序，无重复构造）
+    assert [c.applied for c in snap.source_changes] == [c1.applied, c2.applied, c3.applied]
+    assert snap.source_changes[0].session_id == "s1"
+
+
+def test_source_changes_counts_mode_unchanged(tmp_path):
+    """「模式未变化」的 request_mode 也计入（它是合法变更记录，#1340 §五.8）。"""
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")
+    service.request_mode(HeightSourceMode.MANUAL, request_text="重申人工高度")
+    snap = service.snapshot("s1")
+    assert len(snap.source_changes) == 2
+    assert snap.source_changes[-1].reason == "模式未变化"
+    assert snap.source_changes[-1].applied is True
+
+
+def test_source_changes_includes_pending_and_cancel(tmp_path):
+    """步骤中 pending、重申取消 pending、模式未变化全部计入（追加序）。"""
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.begin_step(session_id="s1", step=1)
+    service.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")  # pending
+    service.end_step(session_id="s1", step=1)
+    service.request_mode(HeightSourceMode.MULTIVIEW, request_text="重申当前")  # 取消 pending
+    service.request_mode(HeightSourceMode.MULTIVIEW, request_text="再重申")  # 模式未变化
+    snap = service.snapshot("s1")
+    assert [c.reason for c in snap.source_changes] == [
+        "步骤执行中，切换在下一步前生效",
+        "已取消待生效切换",
+        "模式未变化",
+    ]
+
+
+def test_source_changes_counts_already_pending(tmp_path):
+    """步骤中重复请求同一 pending 模式：第二次命中「已在待生效队列」，变更也计入（追加序）。"""
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.begin_step(session_id="s1", step=1)
+    service.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")  # 第一次：登记 pending
+    change = service.request_mode(HeightSourceMode.MANUAL, request_text="再次请求人工高度")  # 第二次：已在待生效队列
+    assert change.applied is False
+    assert change.reason == "已在待生效队列"
+    snap = service.snapshot("s1")
+    assert snap.pending_mode == HeightSourceMode.MANUAL  # pending 不变
+    assert [c.reason for c in snap.source_changes] == ["步骤执行中，切换在下一步前生效", "已在待生效队列"]
+
+
+def test_source_changes_no_session_switch_not_aggregated(tmp_path):
+    """无会话（进程级）切换不进任何会话快照；新会话清零聚合通道。"""
+    _, service = make_service(tmp_path)
+    service.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")  # 进程级，无会话
+    service.start_session("s1")
+    assert service.snapshot("s1").source_changes == ()
+    service.request_mode(HeightSourceMode.MULTIVIEW, request_text="使用视觉高度")
+    assert len(service.snapshot("s1").source_changes) == 1
+    service.end_session("s1")
+    service.start_session("s2")
+    assert service.snapshot("s2").source_changes == ()  # 新会话清零聚合通道
+
+
+def test_record_remeasure_accumulates_both_kinds(tmp_path):
+    """record_remeasure 双键各自累计：同实例多次补测 + 重建。"""
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_remeasure(session_id="s1", instance_id="inst-1", color="RED", kind="remeasure")
+    service.record_remeasure(session_id="s1", instance_id="inst-1", color="RED", kind="remeasure")
+    service.record_remeasure(session_id="s1", instance_id="inst-1", color="RED", kind="rebuild")
+    snap = service.snapshot("s1")
+    assert len(snap.remeasure_counts) == 1
+    entry = snap.remeasure_counts[0]
+    assert entry.instance_id == "inst-1"
+    assert entry.color == "RED"
+    assert entry.remeasures == 2
+    assert entry.rebuilds == 1
+
+
+def test_record_remeasure_insert_order_per_instance(tmp_path):
+    """不同实例计数按 instance_id 插入序，各自累计不串台。"""
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_remeasure(session_id="s1", instance_id="inst-1", color="RED", kind="remeasure")
+    service.record_remeasure(session_id="s1", instance_id="inst-2", color="GREEN", kind="rebuild")
+    service.record_remeasure(session_id="s1", instance_id="inst-2", color="GREEN", kind="remeasure")
+    snap = service.snapshot("s1")
+    assert [c.instance_id for c in snap.remeasure_counts] == ["inst-1", "inst-2"]
+    by_id = {c.instance_id: c for c in snap.remeasure_counts}
+    assert by_id["inst-2"].remeasures == 1
+    assert by_id["inst-2"].rebuilds == 1
+    assert by_id["inst-2"].color == "GREEN"
+
+
+def test_record_remeasure_requires_session(tmp_path):
+    """无会话记录补测/重建计数：抛 RuntimeError（与 _require_session 一致）。"""
+    _, service = make_service(tmp_path)
+    with pytest.raises(RuntimeError, match="不存在"):
+        service.record_remeasure(session_id="s1", instance_id="inst-1", color="RED", kind="remeasure")

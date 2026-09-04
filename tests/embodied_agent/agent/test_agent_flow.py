@@ -695,6 +695,90 @@ class TestAssemblyTask:
         assert record["source_revision"] == 2
 
     @pytest.mark.asyncio
+    async def test_height_report_records_carry_remeasure_counts(self, tmp_path):
+        """任务报告每实例高度记录带 remeasure_count/rebuild_count 键（#1374）。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            source_blocks=("RED",),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is True
+        report = latest_report(tmp_path)
+        records = report["height_records"]
+        assert records
+        for record in records:
+            assert "remeasure_count" in record
+            assert "rebuild_count" in record
+            assert record["remeasure_count"] == 0
+            assert record["rebuild_count"] == 0
+
+    @pytest.mark.asyncio
+    async def test_source_changes_evidence_written_empty(self, tmp_path):
+        """无模式切换会话：finally 仍落 height_source_changes_*.json（changes 空数组，#1369）。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            source_blocks=("RED",),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is True
+        files = list((tmp_path / "evidence").glob("height_source_changes_*_*.json"))
+        assert len(files) == 1
+        payload = json.loads(files[0].read_text("utf-8"))
+        assert "session_id" in payload
+        assert payload["changes"] == []  # 本局无模式切换 → 空数组也落盘
+
+    @pytest.mark.asyncio
+    async def test_source_changes_evidence_includes_in_game_switch(self, tmp_path, monkeypatch):
+        """本局发生模式切换（开局两次语音切换）：finally 落盘证据含本局变更（#1369）。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            source_blocks=("RED",),
+        )
+        heights, builder = make_height_stack(
+            tmp_path / "height",
+            explorer=explorer,
+            multiview=ctx.multiview,
+            vision=ctx.vision,
+            sites=ctx.sites,
+            cancel=ctx.cancel,
+            log=ctx.log,
+            robot=ctx.robot,
+        )
+        # 开局即模拟两次语音切换（切人工 → 切回视觉），经公开 request_mode 聚合进会话
+        orig_start = heights.start_session
+
+        def _start_with_switches(session_id):
+            snap = orig_start(session_id)
+            heights.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")
+            heights.request_mode(HeightSourceMode.MULTIVIEW, request_text="切换到视觉测量")
+            return snap
+
+        monkeypatch.setattr(heights, "start_session", _start_with_switches)
+        runner = make_assembly_runner(ctx, explorer=explorer, heights=heights, height_builder=builder)
+        assert await runner.start() is True
+        files = list((tmp_path / "evidence").glob("height_source_changes_*_*.json"))
+        assert len(files) == 1
+        payload = json.loads(files[0].read_text("utf-8"))
+        assert [c["requested_mode"] for c in payload["changes"]] == ["manual", "multiview"]
+        assert payload["changes"][0]["old_mode"] == "multiview"
+        assert all(c["session_id"] == payload["session_id"] for c in payload["changes"])
+
+    @pytest.mark.asyncio
     async def test_evidence_write_failure_still_closes_height_session(self, tmp_path, monkeypatch):
         """证据写盘失败不得跳过高度会话收口（#1364 Spec-P2）：finally 先
         end_session 再 save_height_catalog——写盘抛 OSError 时本局会话不残留
