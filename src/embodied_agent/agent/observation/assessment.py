@@ -664,7 +664,7 @@ def assess_task_card(
 def _pixel_candidate_id(snapshot: ObservationSnapshot, world_index: int) -> str:
     """世界系候选回链原始像素候选 candidate_id（issue #1331 §2，禁止消费方各自拼 ID）。
 
-    生产路径（``VisionService._fuse_tray_slots``）对每个像素候选融合出一槽（不丢弃、
+    生产路径（``vision.service.fuse_tray_slots``）对每个像素候选融合出一槽（不丢弃、
     保序），托盘点下 ``tray_slots`` 与 ``color_candidates`` 按索引一一对应；数量
     不符（如非托盘点/测试手构帧）时回链为空串，不强行拼接。
     """

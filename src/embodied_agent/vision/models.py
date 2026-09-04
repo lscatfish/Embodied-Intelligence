@@ -222,8 +222,9 @@ class TaskCardPrecheck:
 class TraySlotObservation:
     """槽观测（分类输出，观察数据契约，issue #1333）。
 
-    occlusion_evidence：检测层线证据词表（closed/partial_line/line_gap，语义
-    见 vision/opencv/tray_lines.py 模块 docstring）——匹配上槽线时透传
+    occlusion_evidence：检测层线证据三词表（closed/partial_line/line_gap，
+    词表单点定义 ``OCCLUSION_EVIDENCE_VOCABULARY``，见
+    vision/opencv/tray_lines.py 模块 docstring）——匹配上槽线时透传
     槽线候选的线证据，未匹配为 None；只描述线本身可信度，仅作辅助证据，
     block_occluded（被方块遮挡）语义归 agent 评估层，检测层不产生。
     """

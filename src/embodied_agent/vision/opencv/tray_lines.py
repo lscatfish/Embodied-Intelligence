@@ -7,7 +7,8 @@
 证据**（槽中心定位/方向估计/整板位姿/构型匹配的结构证据），调用方不得据
 其单独判定槽位占用，也不得单独阻断或放行动作。
 
-线证据语义分层（三词表，`SlotLineCandidate.occlusion_evidence`）：
+线证据语义分层（三词表 = 模块级常量 ``OCCLUSION_EVIDENCE_VOCABULARY`` 单点
+定义，`SlotLineCandidate.occlusion_evidence` 产出恒在其内）：
 - ``closed``：完整闭合框线（多层同心框齐备）；
 - ``partial_line``：存在悬空边——某边部分缺失/配对不完整（整边擦除或
   单侧残线），只降质量不否决槽候选；
@@ -42,13 +43,22 @@ import numpy as np
 
 from embodied_agent.vision.models import ColorCandidate
 
+# 检测层线证据三词表（#1378 语义分层单点定义，全系统唯一字面量集合）：
+# closed=完整闭合框线（多层同心框齐备）；partial_line=某边部分缺失/配对不完整
+# （悬空边，如整边擦除）；line_gap=无悬空边但边覆盖不足（层间断线缺口）。
+# 词表只描述线本身可信度、只降质量不否决；「block_occluded」（被方块遮挡）
+# 归评估层（结合方块候选/固连关系），检测层禁用，黑框存在不能单独判定槽空、
+# 缺失不能单独判定不是槽。词表增删只改此处，产出与 docstring 均引用本常量。
+OCCLUSION_EVIDENCE_VOCABULARY: frozenset[str] = frozenset({"closed", "partial_line", "line_gap"})
+
 
 @dataclass(frozen=True)
 class SlotLineCandidate:
     """槽黑框线候选（辅助证据值对象，issue #1333 方案 §5）。
 
-    occlusion_evidence 是检测层线证据三词表（closed/partial_line/line_gap，
-    语义见模块 docstring）：只描述线本身的可信度，只降质量不否定候选——
+    occlusion_evidence 是检测层线证据三词表（词表单点定义
+    ``OCCLUSION_EVIDENCE_VOCABULARY``：closed/partial_line/line_gap，语义
+    见模块 docstring）：只描述线本身的可信度，只降质量不否定候选——
     块遮挡语义（block_occluded）由评估层结合方块候选/固连关系产生，检测层
     禁用；线证据只作中心/方向/板拟合质量增强与评估融合，不构成槽占用/
     槽空的单点判定。
@@ -503,21 +513,27 @@ class TrayLineDetector:
         dangling_b: list[_FitLine],
         coverages: list[float],
     ) -> str:
-        """检测层线证据归一映射（三词表，语义见模块 docstring）。
+        """检测层线证据归一映射（产出恒 ∈ OCCLUSION_EVIDENCE_VOCABULARY 三词表）。
 
         判定逻辑不变（悬空边优先于缺口）：
         - 存在悬空边（某边部分缺失/配对不完整）→ ``partial_line``；
         - 无悬空边但边覆盖不足（层间断线缺口）→ ``line_gap``；
         - 完整闭合 → ``closed``。
-        归一映射表（旧词 → 新词）：``*_edge_partial``/``*_edge_partial+segment_gap``
-        → ``partial_line``；``edge_segment_gap`` → ``line_gap``；``closed`` → ``closed``。
-        三词只描述线本身，不产生 block_occluded（归评估层，检测层禁用）；
-        缺口只降质量不否决。
+        映射自旧词表（``*_edge_partial``/``*_edge_partial+segment_gap`` →
+        ``partial_line``；``edge_segment_gap`` → ``line_gap``；``closed`` →
+        ``closed``）。三词只描述线本身，不产生 block_occluded（归评估层，
+        检测层禁用）；缺口只降质量不否决。产出回填前经词表常量校验，词表
+        漂移（增删词）时立即暴露而非静默产出词表外值。
         """
         if dangling_a or dangling_b:
-            return "partial_line"
-        weak = any(coverage < self.MIN_EDGE_COVERAGE for coverage in coverages)
-        return "line_gap" if weak else "closed"
+            result = "partial_line"
+        elif any(coverage < self.MIN_EDGE_COVERAGE for coverage in coverages):
+            result = "line_gap"
+        else:
+            result = "closed"
+        if result not in OCCLUSION_EVIDENCE_VOCABULARY:
+            raise RuntimeError(f"线证据产出 {result!r} 不在词表 {OCCLUSION_EVIDENCE_VOCABULARY}")
+        return result
 
     # ---- 输出去重 -------------------------------------------------------
 

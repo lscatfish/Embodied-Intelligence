@@ -9,9 +9,9 @@ ColorCandidate，断言中心像素/方向/层数/间距证据与线证据三词
 与宽松下限——黑框线阈值未经实体数据校准（#1333 黑框线评估纪律，生产闸值
 待 #1351 实测），不锁精确数量与数值。
 
-融合层单测：`VisionService._fuse_tray_slots` 直接调用（服务静态方法，
-生产匹配/透传数学唯一实现，测试不复制规则），验证线证据标签透传与
-槽候选不丢弃语义。
+融合层单测：模块级公开纯函数 `fuse_tray_slots`（生产匹配/透传数学唯一
+实现，与 select_candidates 同手法——公开接口直接 import，测试不复制
+规则也不触私有），验证线证据标签透传与槽候选不丢弃语义。
 """
 
 from __future__ import annotations
@@ -31,18 +31,21 @@ from color_testkit import EN_BLUE, EN_GREEN, EN_ORANGE, EN_PURPLE, EN_RED, EN_YE
 from embodied_agent.vision.models import ColorCandidate, TraySlotObservation  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
 from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
-from embodied_agent.vision.opencv.tray_lines import SlotLineCandidate, TrayLineDetector  # noqa: E402
-from embodied_agent.vision.service import VisionService  # noqa: E402
+from embodied_agent.vision.opencv.tray_lines import (  # noqa: E402
+    OCCLUSION_EVIDENCE_VOCABULARY,
+    SlotLineCandidate,
+    TrayLineDetector,
+)
+from embodied_agent.vision.service import fuse_tray_slots  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
 
-# 检测层线证据三词表（#1378 语义分层，语义见 tray_lines.py 模块 docstring）：
-# 只描述线本身可信度；block_occluded（被方块遮挡）归评估层，检测层禁用。
-_EVIDENCE_VOCAB = ("closed", "partial_line", "line_gap")
+# 线证据词表 = 生产单点常量 OCCLUSION_EVIDENCE_VOCABULARY（#1378 语义分层，
+# 语义见 tray_lines.py 模块 docstring；block_occluded 归评估层，检测层禁用）
 
 
 # 融合层最小鸭子类型模型：只实现像素→世界解算 transform
-# （_fuse_tray_slots 只消费该方法，本测试不测解算几何）
+# （fuse_tray_slots 只消费该方法，本测试不测解算几何）
 class _FakeTransformModel:
     def transform(self, x_px: float, y_px: float, *, capture_pose, plane_touch_z: float) -> tuple[float, float]:
         return (x_px, y_px)
@@ -128,8 +131,8 @@ def _detect_synthetic(angle_deg: float, **kwargs) -> list[SlotLineCandidate]:
 
 def _assert_vocab(cand: SlotLineCandidate) -> None:
     """词表合规：线证据只允许三词（block_occluded 归评估层，检测层禁用）。"""
-    assert cand.occlusion_evidence in _EVIDENCE_VOCAB, (
-        f"occlusion_evidence {cand.occlusion_evidence!r} 不在三词表 {_EVIDENCE_VOCAB}"
+    assert cand.occlusion_evidence in OCCLUSION_EVIDENCE_VOCABULARY, (
+        f"occlusion_evidence {cand.occlusion_evidence!r} 不在三词表 {OCCLUSION_EVIDENCE_VOCABULARY}"
     )
 
 
@@ -244,7 +247,7 @@ def test_constructor_rejects_unknown_override():
         TrayLineDetector(detect_tray_line_candidates=None)
 
 
-# ---- 融合层（vision/service.py::_fuse_tray_slots，#1378）-----------------
+# ---- 融合层（vision/service.py::fuse_tray_slots，#1378）-----------------
 
 
 def _color_cand(color: str, center_px: tuple[float, float]) -> ColorCandidate:
@@ -280,7 +283,7 @@ def test_fuse_tray_slots_propagates_line_evidence():
     matched_cand = _color_cand("RED", (320.0, 240.0))
     unmatched_cand = _color_cand("ORANGE", (900.0, 700.0))  # 远离任何槽线 → direct_color
     line = _line_cand((322.0, 242.0), quality=0.78, occlusion="partial_line")
-    slots: tuple[TraySlotObservation, ...] = VisionService._fuse_tray_slots(
+    slots: tuple[TraySlotObservation, ...] = fuse_tray_slots(
         [matched_cand, unmatched_cand], [line], _FUSE_POSE, _FakeTransformModel(), 0.0
     )
     assert len(slots) == 2  # 槽候选不丢弃：数量与颜色候选一致
@@ -302,7 +305,7 @@ def test_fuse_tray_slots_tag_vocab_propagates():
         _line_cand((101.0, 101.0), quality=0.55, occlusion="line_gap"),
         _line_cand((402.0, 102.0), quality=0.90, occlusion="closed"),
     ]
-    slots = VisionService._fuse_tray_slots(cands, lines, _FUSE_POSE, _FakeTransformModel(), 0.0)
+    slots = fuse_tray_slots(cands, lines, _FUSE_POSE, _FakeTransformModel(), 0.0)
     assert [s.evidence_ids for s in slots] == [
         ("tray_line:0.55:line_gap",),
         ("tray_line:0.90:closed",),
@@ -340,7 +343,7 @@ def photo_results() -> dict[str, dict]:
     """四张照片的统计报告（module 级只算一遍）。
 
     每张照片统计：六色候选检出数、槽线候选数、direct_line 匹配数/匹配率
-    （经 `VisionService._fuse_tray_slots` 生产融合数学，测试不复制规则）、
+    （经 `fuse_tray_slots` 生产融合数学，测试不复制规则）、
     平均 line_quality、occlusion_evidence 分布，同时保留槽线候选列表供
     结构断言。匹配率的 model 用最小鸭子类型（transform 恒等，不影响匹配）。
     """
@@ -354,7 +357,7 @@ def photo_results() -> dict[str, dict]:
         raw = detector.detect_all(img, sorted(profiles), profiles)
         color_cands = [d for dets in raw.values() for d in dets]
         lines = TrayLineDetector().detect_tray_line_candidates(img, color_cands)
-        slots = VisionService._fuse_tray_slots(color_cands, list(lines), _FUSE_POSE, _FakeTransformModel(), 0.0)
+        slots = fuse_tray_slots(color_cands, list(lines), _FUSE_POSE, _FakeTransformModel(), 0.0)
         direct_line = sum(1 for slot in slots if slot.source == "direct_line")
         out[name] = {
             "color_count": len(color_cands),
