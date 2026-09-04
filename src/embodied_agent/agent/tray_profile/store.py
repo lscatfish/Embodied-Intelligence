@@ -84,31 +84,66 @@ def _finite_number(value: object, field: str) -> float:
 
 
 def _slot_from_json(entry: object) -> TraySlotLocal:
+    """JSON 槽条目 → TraySlotLocal（只做结构映射，内容校验统一归 _validate_profile）。"""
     if not isinstance(entry, dict):
         raise RuntimeConfigError("托盘构型档案槽条目必须是对象")
-    slot_id = entry.get("slot_id")
-    if not isinstance(slot_id, str) or not slot_id:
-        raise RuntimeConfigError("托盘构型档案槽 slot_id 无效")
-    slot = TraySlotLocal(
-        slot_id=slot_id,
-        x_m=_finite_number(entry.get("x_m"), "x_m"),
-        y_m=_finite_number(entry.get("y_m"), "y_m"),
-        direction_deg=(
-            _finite_number(entry.get("direction_deg"), "direction_deg")
-            if entry.get("direction_deg") is not None
-            else None
-        ),
+    return TraySlotLocal(
+        slot_id=entry.get("slot_id"),
+        x_m=entry.get("x_m"),
+        y_m=entry.get("y_m"),
+        direction_deg=entry.get("direction_deg"),
     )
-    return slot
+
+
+def _validate_profile(profile: TrayConstellationProfile) -> None:
+    """档案级校验（唯一实现）：写读单点对称，save 写前与读取共用。
+
+    校验内容：revision ≥ 1 整数（拒绝 bool）；profile_id/model_id/created_at
+    非空字符串；evidence_ids 全为字符串；恰六槽且 slot_id 无重复、集合恰为
+    六色槽键；每槽 slot_id 非空字符串、x_m/y_m 有限（拒绝 bool/NaN/Infinity/
+    非数值）、direction_deg 为 None 或有限数；geometry_digest 为 12 位字符串；
+    最后重算 ``compute_geometry_digest`` 与档案字段比对（防手改槽几何）。
+
+    任何不合法抛 RuntimeConfigError（ValueError 子类）：save 写前经本函数
+    拒收「永远读不回」的档案（空 model_id/NaN 坐标/非整数 revision 等），
+    profile_from_json 读取后经本函数拒绝损坏档案——写读校验同一口径。
+    """
+    if not isinstance(profile.revision, int) or isinstance(profile.revision, bool) or profile.revision < 1:
+        raise RuntimeConfigError("托盘构型档案 revision 必须为 ≥1 的整数")
+    if not isinstance(profile.profile_id, str) or not profile.profile_id:
+        raise RuntimeConfigError("托盘构型档案 profile_id 无效")
+    if not isinstance(profile.model_id, str) or not profile.model_id:
+        raise RuntimeConfigError("托盘构型档案 model_id 无效")
+    if not isinstance(profile.created_at, str) or not profile.created_at:
+        raise RuntimeConfigError("托盘构型档案 created_at 无效")
+    if not all(isinstance(item, str) for item in profile.evidence_ids):
+        raise RuntimeConfigError("托盘构型档案 evidence_ids 必须是字符串列表")
+    if len(profile.slots) != len(TRAY_PROFILE_SLOT_IDS):
+        raise RuntimeConfigError(f"托盘构型档案 slots 必须恰六条，收到 {len(profile.slots)}")
+    slot_ids = [slot.slot_id for slot in profile.slots]
+    if len(set(slot_ids)) != len(slot_ids):
+        raise RuntimeConfigError("托盘构型档案 slot_id 重复")
+    if set(slot_ids) != set(TRAY_PROFILE_SLOT_IDS):
+        raise RuntimeConfigError("托盘构型档案 slot_id 集合必须恰为六色槽键")
+    for slot in profile.slots:
+        if not isinstance(slot.slot_id, str) or not slot.slot_id:
+            raise RuntimeConfigError("托盘构型档案槽 slot_id 无效")
+        _finite_number(slot.x_m, "x_m")
+        _finite_number(slot.y_m, "y_m")
+        if slot.direction_deg is not None:
+            _finite_number(slot.direction_deg, "direction_deg")
+    if not isinstance(profile.geometry_digest, str) or len(profile.geometry_digest) != 12:
+        raise RuntimeConfigError("托盘构型档案 geometry_digest 无效")
+    if compute_geometry_digest(profile.slots) != profile.geometry_digest:
+        raise RuntimeConfigError("托盘构型档案 geometry_digest 与槽几何不符（疑似手改档案，完整性自校验失败）")
 
 
 def profile_from_json(text: str) -> TrayConstellationProfile:
     """反序列化并校验档案文本；任何不合法抛 RuntimeConfigError（唯一读取口径）。
 
-    字段校验：schema_version=1；revision ≥ 1 整数（拒绝 bool）；恰好六槽；
-    slot_id 集合恰为六色槽键（无重复）；坐标有限（拒绝 NaN/Infinity/bool/
-    字符串数字）；direction_deg 为 None 或有限数；读后重算 geometry_digest 与
-    档案字段比对（防手改档案）。
+    本函数只做 JSON 结构解析（顶层对象/schema_version/列表字段），构造出
+    ``TrayConstellationProfile`` 后统一交 ``_validate_profile`` 做字段校验与
+    digest 重算——与 save 写前校验同一单点，写读对称。
     """
     try:
         data = json.loads(text)
@@ -118,45 +153,22 @@ def profile_from_json(text: str) -> TrayConstellationProfile:
         raise RuntimeConfigError("托盘构型档案顶层必须是对象")
     if data.get("schema_version") != TRAY_PROFILE_SCHEMA_VERSION:
         raise RuntimeConfigError(f"不支持的托盘构型档案 schema_version: {data.get('schema_version')!r}")
-    revision = data.get("revision")
-    if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
-        raise RuntimeConfigError("托盘构型档案 revision 必须为 ≥1 的整数")
-    profile_id = data.get("profile_id")
-    model_id = data.get("model_id")
-    created_at = data.get("created_at")
-    if not isinstance(profile_id, str) or not profile_id:
-        raise RuntimeConfigError("托盘构型档案 profile_id 无效")
-    if not isinstance(model_id, str) or not model_id:
-        raise RuntimeConfigError("托盘构型档案 model_id 无效")
-    if not isinstance(created_at, str) or not created_at:
-        raise RuntimeConfigError("托盘构型档案 created_at 无效")
     evidence_ids = data.get("evidence_ids")
-    if not isinstance(evidence_ids, list) or not all(isinstance(item, str) for item in evidence_ids):
+    if not isinstance(evidence_ids, list):
         raise RuntimeConfigError("托盘构型档案 evidence_ids 必须是字符串列表")
     slots_data = data.get("slots")
-    if not isinstance(slots_data, list) or len(slots_data) != len(TRAY_PROFILE_SLOT_IDS):
-        received = len(slots_data) if isinstance(slots_data, list) else type(slots_data).__name__
-        raise RuntimeConfigError(f"托盘构型档案 slots 必须恰六条，收到 {received}")
-    slots = [_slot_from_json(entry) for entry in slots_data]
-    slot_ids = [slot.slot_id for slot in slots]
-    if len(set(slot_ids)) != len(slot_ids):
-        raise RuntimeConfigError("托盘构型档案 slot_id 重复")
-    if set(slot_ids) != set(TRAY_PROFILE_SLOT_IDS):
-        raise RuntimeConfigError("托盘构型档案 slot_id 集合必须恰为六色槽键")
-    digest = data.get("geometry_digest")
-    if not isinstance(digest, str) or len(digest) != 12:
-        raise RuntimeConfigError("托盘构型档案 geometry_digest 无效")
+    if not isinstance(slots_data, list):
+        raise RuntimeConfigError("托盘构型档案 slots 必须是列表")
     profile = TrayConstellationProfile(
-        profile_id=profile_id,
-        revision=revision,
-        model_id=model_id,
-        slots=tuple(slots),
-        created_at=created_at,
+        profile_id=data.get("profile_id"),
+        revision=data.get("revision"),
+        model_id=data.get("model_id"),
+        slots=tuple(_slot_from_json(entry) for entry in slots_data),
+        created_at=data.get("created_at"),
         evidence_ids=tuple(evidence_ids),
-        geometry_digest=digest,
+        geometry_digest=data.get("geometry_digest"),
     )
-    if compute_geometry_digest(profile.slots) != digest:
-        raise RuntimeConfigError("托盘构型档案 geometry_digest 与槽几何不符（疑似手改档案，完整性自校验失败）")
+    _validate_profile(profile)
     return profile
 
 
@@ -211,9 +223,9 @@ class TrayProfileStore:
 
     ``load()`` 返回不可变 ``TrayConstellationProfile``；目录不存在或无档案 →
     ``None``（构型未就绪 NOT_READY 的唯一来源，不抛错）。``save()`` 只接受
-    revision 严格大于磁盘最新值的档案（拒绝覆盖旧档案）：新档案必是新 revision，
-    写盘前校验档案自洽（geometry_digest 与槽几何一致），原子写
-    ``rev-{n:04d}.json``。
+    revision 严格大于磁盘最新值的档案（拒绝覆盖旧档案），写盘前经
+    ``_validate_profile`` 做与读取同一口径的全量档案校验（空 model_id/NaN
+    坐标/非整数 revision 等拒绝落盘），原子写 ``rev-{n:04d}.json``。
     """
 
     def __init__(self, root: Path) -> None:
@@ -248,11 +260,12 @@ class TrayProfileStore:
         return max(profiles, key=lambda profile: profile.revision)
 
     def save(self, profile: TrayConstellationProfile) -> None:
-        """原子写新 revision 档案；拒绝覆盖旧 revision 与不自洽档案（抛 ValueError）。
+        """原子写新 revision 档案；拒绝覆盖旧 revision 与非法档案（抛 ValueError）。
 
         - ``profile.revision <= latest_revision()``：旧档案不可覆盖，必须新 revision；
-        - ``compute_geometry_digest(profile.slots) != profile.geometry_digest``：
-          档案自洽校验，不自洽拒绝写盘。
+        - ``_validate_profile(profile)``：写读同一单点校验（空 model_id/profile_id/
+          NaN·Infinity 坐标/非整数或 <1 的 revision/bool/非法槽集/digest 不符
+          全部在此拒收，抛 RuntimeConfigError）——不落盘「永远读不回」的档案。
         """
         latest = self.latest_revision()
         if profile.revision <= latest:
@@ -260,8 +273,7 @@ class TrayProfileStore:
                 f"托盘构型档案 revision 必须超过磁盘最新 {latest}（新档案必须新 revision，"
                 f"旧档案不可覆盖），收到 {profile.revision}"
             )
-        if compute_geometry_digest(profile.slots) != profile.geometry_digest:
-            raise ValueError("托盘构型档案 geometry_digest 与槽几何不符（档案不自洽，拒绝写盘）")
+        _validate_profile(profile)
         archive_path = self._root / f"rev-{profile.revision:04d}.json"
         write_text_atomic(archive_path, profile_to_json(profile))
 

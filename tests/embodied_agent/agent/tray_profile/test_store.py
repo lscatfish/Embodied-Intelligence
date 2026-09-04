@@ -21,7 +21,7 @@ from embodied_agent.agent.tray_profile import (
 )
 from embodied_agent.runtime_config import RuntimeConfigError
 
-from .tray_profile_testkit import make_profile
+from .tray_profile_testkit import grid_local_slots, make_profile
 
 
 def _store(tmp_path) -> TrayProfileStore:
@@ -75,6 +75,54 @@ def test_save_rejects_inconsistent_digest(tmp_path):
     with pytest.raises(ValueError, match="geometry_digest"):
         store.save(inconsistent)
     assert store.latest_revision() == 0
+
+
+def test_save_rejects_invalid_fields(tmp_path):
+    """写读同单点校验：save 写前即拒收「永远读不回」的档案（空串/非整数 revision）。"""
+    store = _store(tmp_path)
+    with pytest.raises(RuntimeConfigError, match="model_id 无效"):
+        store.save(make_profile(revision=1, model_id=""))
+    with pytest.raises(RuntimeConfigError, match="profile_id 无效"):
+        store.save(make_profile(revision=1, profile_id=""))
+    with pytest.raises(RuntimeConfigError, match="revision 必须为 ≥1 的整数"):
+        store.save(make_profile(revision=True))
+    with pytest.raises(RuntimeConfigError, match="revision 必须为 ≥1 的整数"):
+        store.save(make_profile(revision=1.5))
+    assert store.latest_revision() == 0
+
+
+def test_save_rejects_non_finite_coordinate(tmp_path):
+    """NaN 坐标写前拒绝（与读取同一 _finite_number 谓词，不落盘）。"""
+    store = _store(tmp_path)
+    profile = make_profile(revision=1)
+    nan_slots = (
+        TraySlotLocal(profile.slots[0].slot_id, float("nan"), profile.slots[0].y_m, profile.slots[0].direction_deg),
+        *profile.slots[1:],
+    )
+    with pytest.raises(RuntimeConfigError, match="有限数字"):
+        store.save(replace(profile, slots=nan_slots))
+    assert store.latest_revision() == 0
+
+
+def test_save_rejects_invalid_slot_set(tmp_path):
+    """非六槽集合（5 槽、digest 按同集合自洽）读路径终将拒绝 → save 写前同样拒。"""
+    store = _store(tmp_path)
+    with pytest.raises(RuntimeConfigError, match="恰六条"):
+        store.save(make_profile(revision=1, slots=grid_local_slots()[:5]))
+    assert store.latest_revision() == 0
+
+
+def test_save_and_load_reject_same_invalid_profile(tmp_path):
+    """写读对称验证：同一非法档案（空 model_id）save 拒，手写盘后 load 同样拒。"""
+    store = _store(tmp_path)
+    bad = make_profile(revision=1, model_id="")
+    with pytest.raises(RuntimeConfigError, match="model_id 无效"):
+        store.save(bad)
+    workspace = tmp_path / "tray_profile"
+    workspace.mkdir()
+    (workspace / "rev-0001.json").write_text(profile_to_json(bad), encoding="utf-8")
+    with pytest.raises(RuntimeConfigError, match="model_id 无效"):
+        store.load()
 
 
 def test_old_revision_kept_after_new_save(tmp_path):

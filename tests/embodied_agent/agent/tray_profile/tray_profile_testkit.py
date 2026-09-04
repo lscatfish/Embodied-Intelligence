@@ -59,13 +59,14 @@ def make_profile(
     ``overrides`` 可覆盖其余字段（如 profile_id/created_at/evidence_ids）。
     """
     resolved_slots = slots if slots is not None else grid_local_slots()
-    return TrayConstellationProfile(
-        profile_id=uuid4().hex,
-        revision=revision,
-        model_id=model_id,
-        slots=resolved_slots,
-        created_at="2026-09-04T00:00:00+00:00",
-        evidence_ids=(),
-        geometry_digest=compute_geometry_digest(resolved_slots),
-        **overrides,
-    )
+    kwargs = {
+        "profile_id": uuid4().hex,
+        "revision": revision,
+        "model_id": model_id,
+        "slots": resolved_slots,
+        "created_at": "2026-09-04T00:00:00+00:00",
+        "evidence_ids": (),
+        "geometry_digest": compute_geometry_digest(resolved_slots),
+    }
+    kwargs.update(overrides)
+    return TrayConstellationProfile(**kwargs)
