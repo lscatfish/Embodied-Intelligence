@@ -1,0 +1,452 @@
+# SPDX-License-Identifier: Apache-2.0
+"""渲染档案存储层测试（issue #1410）：ProfileStore 唯一文件 I/O 层。
+
+save/load 往返（camera/tray_print/materials/blocks 各节完整还原，含 focal/
+exposure/blocks 预留节）；损坏档案（非法 YAML/顶层非映射/未知键/缺必填键/
+非有限数值/未知 surface/bool 伪装数值）→ SimulatorError 带路径；save 与 load
+同源校验（NaN 拒绝写盘）；命名白名单拒绝路径穿越与非法名；active 指针
+读写/清除/缺失/读失败返回 None；load_active 缺失指针自动补 default + 警告、
+指向缺失/损坏档案抛错不静默回退；default_profile 与 config/mount 现行默认一致。
+断言只走公开接口（save/load_data/list_profiles/delete/read_active/...），
+不读 `._` 私有属性。
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+import yaml
+
+from simulator.config.mount import DEFAULT_MATERIALS, DEFAULT_TRAY_LINE_WIDTH_M
+from simulator.store.profile_store import (
+    ACTIVE_FILE,
+    DEFAULT_PROFILE_NAME,
+    PROFILE_DIR_DEFAULT,
+    PROFILE_FILE_SUFFIX,
+    ProfileData,
+    ProfileStore,
+    default_profile,
+)
+from simulator.world.errors import SimulatorError
+
+
+def _sample_profile() -> ProfileData:
+    """一份各节带非默认值的档案（round-trip 用）：畸变非全零、线宽非默认、
+    材质白纸、blocks 预留节带一枚高度。"""
+    base = default_profile()
+    return replace(
+        base,
+        camera={
+            "focal": {},
+            "distortion": {"k1": 0.12, "k2": -0.03, "p1": 0.001, "p2": -0.002, "k3": 0.05},
+            "exposure": {},
+        },
+        tray_print={"ring_line_width": 0.00035},
+        materials={"table": "white_paper", "tray_board": "tray_default"},
+        blocks={"red": {"height": 0.03}},
+    )
+
+
+# ---------- round-trip：完整档案逐字段还原 ----------
+
+
+def test_save_load_roundtrip_preserves_all_sections(tmp_path) -> None:
+    """save → load_data → camera（focal/distortion/exposure）/tray_print/materials/
+    blocks 各节逐字段一致；落盘为 <root>/<名>.yaml 单文件。"""
+    store = ProfileStore(tmp_path)
+    store.save("比赛档", _sample_profile())
+
+    path = tmp_path / f"比赛档{PROFILE_FILE_SUFFIX}"
+    assert path.is_file()
+    # 落盘 YAML 顶层结构契约（version + 四节）
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert raw["version"] == 1
+    assert set(raw) >= {"camera", "tray_print", "materials", "blocks"}
+
+    loaded = store.load_data("比赛档")
+    assert loaded.camera["focal"] == {}
+    assert loaded.camera["exposure"] == {}
+    assert loaded.camera["distortion"] == {
+        "k1": pytest.approx(0.12),
+        "k2": pytest.approx(-0.03),
+        "p1": pytest.approx(0.001),
+        "p2": pytest.approx(-0.002),
+        "k3": pytest.approx(0.05),
+    }
+    assert loaded.tray_print["ring_line_width"] == pytest.approx(0.00035)
+    assert dict(loaded.materials) == {"table": "white_paper", "tray_board": "tray_default"}
+    assert dict(loaded.blocks["red"]) == {"height": 0.03}
+
+
+def test_save_uses_default_default_profile_when_not_specified(tmp_path) -> None:
+    """直接存 default_profile() → 载入回来与默认一致（畸变全零/线宽默认/材质两节/空 blocks）。"""
+    store = ProfileStore(tmp_path)
+    store.save("默认档", default_profile())
+    assert store.load_data("默认档") == default_profile()
+
+
+# ---------- 保存同源校验：能保存就能载入 ----------
+
+
+def test_save_rejects_non_finite_number(tmp_path) -> None:
+    """save 与 load 同源校验：非有限数值（NaN）档案不落盘（写下去就读不回来）。"""
+    store = ProfileStore(tmp_path)
+    base = default_profile()
+    bad = replace(
+        base,
+        camera={
+            "focal": {},
+            "distortion": {"k1": float("nan"), "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0},
+            "exposure": {},
+        },
+    )
+    with pytest.raises(SimulatorError, match="必须是有限数值"):
+        store.save("坏档", bad)
+    assert "坏档" not in store.list_profiles()
+
+
+def test_save_rejects_unknown_surface(tmp_path) -> None:
+    """save 同源校验：未知 surface（不在 MATERIAL_SURFACES 白名单）拒绝写盘。"""
+    store = ProfileStore(tmp_path)
+    bad = replace(default_profile(), materials={"slot": "reflective"})
+    with pytest.raises(SimulatorError, match="未知键"):
+        store.save("坏档", bad)
+
+
+# ---------- 损坏档案：载入报错带路径 ----------
+
+
+def test_load_data_missing_file_reports_path(tmp_path) -> None:
+    store = ProfileStore(tmp_path)
+    with pytest.raises(SimulatorError, match="档案不存在") as exc:
+        store.load_data("nope")
+    assert str(tmp_path / f"nope{PROFILE_FILE_SUFFIX}") in str(exc.value)
+
+
+def test_load_data_truncated_yaml_reports_path(tmp_path) -> None:
+    """截断的 YAML（非法语法）→ SimulatorError 带文件路径。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    path.write_text("version: 1\ncamera: {focal:", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="YAML 解析失败") as exc:
+        store.load_data("A")
+    assert str(path) in str(exc.value)
+
+
+def test_load_data_top_level_not_mapping_reports_path(tmp_path) -> None:
+    """顶层是列表（YAML 合法但非映射）→ SimulatorError 带文件路径。"""
+    store = ProfileStore(tmp_path)
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    path.write_text("- 1\n- 2\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="顶层必须是键值映射") as exc:
+        store.load_data("A")
+    assert str(path) in str(exc.value)
+
+
+def test_load_data_unknown_top_level_key_rejected(tmp_path) -> None:
+    """未知顶层键 → SimulatorError 带文件路径。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    path.write_text(path.read_text(encoding="utf-8") + "bogus: 1\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="未知键"):
+        store.load_data("A")
+
+
+def test_load_data_missing_required_key_rejected(tmp_path) -> None:
+    """YAML 合法但缺顶层必填键（materials）→ SimulatorError 带路径（非 KeyError）。"""
+    store = ProfileStore(tmp_path)
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    path.write_text(
+        "version: 1\ncamera: {focal: {}, distortion: {k1: 0.0, k2: 0.0, p1: 0.0, p2: 0.0, k3: 0.0}, exposure: {}}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(SimulatorError, match="顶层缺少") as exc:
+        store.load_data("A")
+    assert str(path) in str(exc.value)
+
+
+def test_load_data_missing_distortion_key_rejected(tmp_path) -> None:
+    """camera.distortion 缺 k3 键 → SimulatorError（schema 完整性前移，缺键即损坏）。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    del data["camera"]["distortion"]["k3"]
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="缺少 `k3`"):
+        store.load_data("A")
+
+
+def test_load_data_focal_with_keys_rejected(tmp_path) -> None:
+    """reserved 节 focal 出现未知键（#1413 前无合法键）→ SimulatorError。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["camera"]["focal"] = {"f_mm": 12.0}
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="未知键"):
+        store.load_data("A")
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_load_data_non_finite_number_rejected(tmp_path, value) -> None:
+    """非有限数值（YAML `.nan`/`.inf`）→ SimulatorError 带文件路径（#1103 同族）。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["camera"]["distortion"]["k1"] = value
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="必须是有限数值") as exc:
+        store.load_data("A")
+    assert str(path) in str(exc.value)
+
+
+def test_load_data_bool_as_number_rejected(tmp_path) -> None:
+    """bool 不是数（YAML `ring_line_width: true`）→ SimulatorError（显式拒绝）。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["tray_print"]["ring_line_width"] = True
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="必须是数值"):
+        store.load_data("A")
+
+
+def test_load_data_unknown_surface_rejected(tmp_path) -> None:
+    """materials 节未知表面（不在 MATERIAL_SURFACES 白名单）→ SimulatorError。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["materials"] = {"slot": "reflective"}
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="未知键"):
+        store.load_data("A")
+
+
+def test_load_data_non_string_material_name_rejected(tmp_path) -> None:
+    """materials 值非字符串 → SimulatorError。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["materials"]["table"] = 5
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="非空字符串"):
+        store.load_data("A")
+
+
+def test_load_data_blocks_unknown_key_rejected(tmp_path) -> None:
+    """blocks 条目出现未知键（仅 height 合法）→ SimulatorError。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["blocks"] = {"red": {"width": 0.03}}
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="未知键"):
+        store.load_data("A")
+
+
+def test_load_data_unreadable_yaml_raises_simulator_error(tmp_path, monkeypatch) -> None:
+    """档案存在但读不出（锁定/ACL）→ SimulatorError 带路径，OSError 不外泄（#1102 同族）。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+
+    def _blocked(self: Path, *args, **kwargs) -> str:  # noqa: ANN002, ANN003
+        raise PermissionError("模拟文件被占用")
+
+    monkeypatch.setattr(Path, "read_text", _blocked)
+    with pytest.raises(SimulatorError, match="档案读取失败"):
+        store.load_data("A")
+
+
+# ---------- 命名过滤 ----------
+
+
+@pytest.mark.parametrize("bad", ["a/b", "..\\x", "", "a" * 33, "a b"])
+def test_invalid_name_rejected(tmp_path, bad) -> None:
+    """路径分隔符 / 反斜杠 / 空串 / 超长 / 空格 → SimulatorError（save/load/delete 一致）。"""
+    store = ProfileStore(tmp_path)
+    with pytest.raises(SimulatorError, match="档案名"):
+        store.save(bad, default_profile())
+    with pytest.raises(SimulatorError, match="档案名"):
+        store.load_data(bad)
+    with pytest.raises(SimulatorError, match="档案名"):
+        store.delete(bad)
+    with pytest.raises(SimulatorError, match="档案名"):
+        store.write_active(bad)
+
+
+def test_name_whitelist_allows_chinese_ascii_dash_underscore(tmp_path) -> None:
+    """白名单内名（中文/英文/数字/`-`/`_`）全部可用。"""
+    store = ProfileStore(tmp_path)
+    for name in ("比赛档", "profile-1", "alpha_2", "A1"):
+        store.save(name, default_profile())
+    assert store.list_profiles() == ["A1", "alpha_2", "profile-1", "比赛档"]
+
+
+# ---------- 列表与删除 ----------
+
+
+def test_list_profiles_empty_and_ignores_residual_files(tmp_path) -> None:
+    """root 不存在 → []；残渣文件（非 .yaml/active.txt）不列出、不炸。"""
+    store = ProfileStore(tmp_path / "no_such_dir")
+    assert store.list_profiles() == []
+    store = ProfileStore(tmp_path)
+    (tmp_path / "junk.txt").write_text("x", encoding="utf-8")
+    (tmp_path / ACTIVE_FILE).write_text("A", encoding="utf-8")
+    assert store.list_profiles() == []
+    store.save("A", default_profile())
+    assert store.list_profiles() == ["A"]
+
+
+def test_delete_clears_active_pointer(tmp_path) -> None:
+    """删除激活指针指向的档案 → 指针一并清除；未指向的删除不影响指针。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+    store.save("B", default_profile())
+    store.write_active("A")
+    store.delete("A")
+    assert store.read_active() is None
+    assert store.list_profiles() == ["B"]
+    store.write_active("B")
+    store.delete("B")
+    assert store.read_active() is None
+
+
+def test_delete_nonexistent_raises(tmp_path) -> None:
+    store = ProfileStore(tmp_path)
+    with pytest.raises(SimulatorError, match="不存在"):
+        store.delete("nope")
+
+
+# ---------- active 指针 ----------
+
+
+def test_active_pointer_write_read_clear(tmp_path) -> None:
+    """指针整写整读；重复写覆盖；清除后返回 None。"""
+    store = ProfileStore(tmp_path)
+    assert store.read_active() is None
+    store.write_active("档A")
+    assert store.read_active() == "档A"
+    store.write_active("档B")
+    assert store.read_active() == "档B"
+    store.clear_active()
+    assert store.read_active() is None
+    assert not (tmp_path / ACTIVE_FILE).exists()
+
+
+def test_read_active_missing_root_or_empty_returns_none(tmp_path) -> None:
+    """root 不存在/指针为空串/纯空白 → None（视为无指针）。"""
+    store = ProfileStore(tmp_path / "no_such_dir")
+    assert store.read_active() is None
+    (tmp_path / "sim_profiles").mkdir()
+    empty = ProfileStore(tmp_path / "sim_profiles")
+    for content in ("", "   \n"):
+        (tmp_path / "sim_profiles" / ACTIVE_FILE).write_text(content, encoding="utf-8")
+        assert empty.read_active() is None
+
+
+def test_read_active_unreadable_returns_none(tmp_path, monkeypatch) -> None:
+    """active.txt 存在但读不出（权限/占用）→ None（视为失效指针 → 补默认档案）。"""
+    store = ProfileStore(tmp_path)
+    store.write_active("A")
+    assert store.read_active() == "A"
+
+    def _blocked(self: Path, *args, **kwargs) -> str:  # noqa: ANN002, ANN003
+        raise PermissionError("模拟文件被占用")
+
+    monkeypatch.setattr(Path, "read_text", _blocked)
+    assert store.read_active() is None
+
+
+# ---------- 缺失自动补默认（load_active） ----------
+
+
+def test_load_active_missing_pointer_creates_default_and_warns(tmp_path, caplog) -> None:
+    """active.txt 缺失 → 自动创建 default 档案写盘 + 激活指针 + 警告（且后续可再读）。"""
+    store = ProfileStore(tmp_path)
+    with caplog.at_level(logging.WARNING, logger="simulator.store.profile_store"):
+        profile = store.load_active()
+    assert profile == default_profile()
+    assert store.read_active() == DEFAULT_PROFILE_NAME
+    assert (tmp_path / f"{DEFAULT_PROFILE_NAME}{PROFILE_FILE_SUFFIX}").is_file()
+    assert "已自动创建默认档案" in caplog.text
+    # 再调用不重复警告（指针已写入）
+    caplog.clear()
+    assert store.load_active() == default_profile()
+    assert "已自动创建默认档案" not in caplog.text
+
+
+def test_load_active_corrupt_profile_raises_not_fallback(tmp_path) -> None:
+    """指针指向损坏档案 → SimulatorError 原样抛出（不静默回退、不创建 default）。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+    store.write_active("A")
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    path.write_text("version: 1\ncamera: {focal:", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="YAML 解析失败") as exc:
+        store.load_active()
+    assert str(path) in str(exc.value)
+    assert not (tmp_path / f"{DEFAULT_PROFILE_NAME}{PROFILE_FILE_SUFFIX}").exists()
+
+
+def test_load_active_missing_target_profile_raises(tmp_path) -> None:
+    """指针指向不存在的档案 → SimulatorError（缺失不补默认，属损坏族）。"""
+    store = ProfileStore(tmp_path)
+    store.write_active("nope")
+    with pytest.raises(SimulatorError, match="档案不存在"):
+        store.load_active()
+
+
+# ---------- default_profile 与现行默认一致 ----------
+
+
+def test_default_profile_matches_current_defaults() -> None:
+    """默认档案 = 现行默认汇聚：畸变全零、线宽 0.2mm（config/mount.py
+    DEFAULT_TRAY_LINE_WIDTH_M 单源）、材质默认两节（config/mount.py
+    DEFAULT_MATERIALS 单源）、blocks 空。"""
+    profile = default_profile()
+    assert profile.camera["distortion"] == {"k1": 0.0, "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0}
+    assert profile.camera["focal"] == {}
+    assert profile.camera["exposure"] == {}
+    assert profile.tray_print["ring_line_width"] == pytest.approx(0.0002)
+    assert profile.tray_print["ring_line_width"] == pytest.approx(DEFAULT_TRAY_LINE_WIDTH_M)
+    assert dict(profile.materials) == dict(DEFAULT_MATERIALS)
+    assert dict(profile.materials) == {"table": "painted_steel", "tray_board": "tray_default"}
+    assert profile.blocks == {}
+
+
+# ---------- 模块级便捷入口与默认根 ----------
+
+
+def test_module_level_functions_delegate(tmp_path) -> None:
+    """模块级入口（load_profile/save_profile/list_profiles/delete_profile/read_active/
+    write_active/clear_active/load_active）与 ProfileStore 同行为（薄委托单实现）。"""
+    from simulator.store import profile_store as mod
+
+    mod.save_profile("档A", _sample_profile(), tmp_path)
+    loaded = mod.load_profile("档A", tmp_path)
+    assert loaded.tray_print["ring_line_width"] == pytest.approx(0.00035)
+    assert mod.list_profiles(tmp_path) == ["档A"]
+    mod.write_active("档A", tmp_path)
+    assert mod.read_active(tmp_path) == "档A"
+    assert mod.load_active(tmp_path).materials == loaded.materials
+    mod.delete_profile("档A", tmp_path)
+    assert mod.list_profiles(tmp_path) == []
+    mod.clear_active(tmp_path)
+    assert mod.read_active(tmp_path) is None
+
+
+def test_profile_dir_default_anchored_to_repo_root() -> None:
+    """PROFILE_DIR_DEFAULT 锚定仓库根 data/sim_profiles（不随 cwd 漂移）。"""
+    assert PROFILE_DIR_DEFAULT == Path(__file__).resolve().parents[2] / "data" / "sim_profiles"
