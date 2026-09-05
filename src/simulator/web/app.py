@@ -160,8 +160,10 @@ from simulator.config.mount import (  # noqa: F401 — 组合根自身不调用�
     load_lighting_config,  # render_state 缺省自建消费（本模块）
     load_materials,  # render_state 缺省自建消费（本模块）
     load_toolhead_mount,  # routes/mount 经本模块属性访问（测试 monkeypatch 目标）
+    load_tray_print_line_width,  # routes/render 经本模块属性访问 + render_state 缺省自建消费
     save_camera_distortion,  # routes/render 经本模块属性访问（测试 monkeypatch 目标）
     save_toolhead_mount,  # routes/mount 经本模块属性访问（测试 monkeypatch 目标）
+    save_tray_print_line_width,  # routes/render 经本模块属性访问（测试 monkeypatch 目标）
 )
 from simulator.motion.motion_executor import MotionExecutor
 from simulator.render.capture import CaptureService
@@ -318,6 +320,7 @@ def create_panel_app(
             active_lighting=lighting_config.active,
             active_materials=load_materials(),
             distortion=load_camera_distortion(),
+            tray_line_width=load_tray_print_line_width(),
             card_textures=card_textures,
         )
     # OptiX 档位服务缺省自建（#961）：恒 unavailable（无 CAPTURE 选择绑定——

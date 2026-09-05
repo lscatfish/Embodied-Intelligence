@@ -19,6 +19,7 @@ node 内置 test runner（无需 npm），仓库根运行 `node --test "tests/si
 - `scene_math.test.mjs` — scene/camera_math.js 相机矩阵数学（issue #752）：投影矩阵按 fx/fy/cx/cy/近远面组装（针孔公式，JS 不含内参推导）、近远面 NDC z 映射（OpenGL 深度约定）、视锥体边由内参反推、主点方向投图像中心；Python 侧对防线为 render/webgl/test_protocol.py。
 - `surface_texture.test.mjs` — scene/surface_texture.js 表面纹理缓存（#956/#1112）：R8 → RGBA(v,v,v,255) 展开（值复制进 G 通道——roughnessMap 两引擎采样 .g，RedFormat 的 G 恒 0 会致粗糙度归零成镜面；与 OptiX create_texture_resource 打包同构）、RGB8 → RGBA 通道序/alpha/行序预翻转回归锁、同 id 幂等/换指纹替换并 dispose、refs 缓存缺失/指纹不匹配/未知编码/长度不匹配抛错；THREE 经依赖注入 fake。
 - `textures.test.mjs` — scene/textures/ 纯逻辑（拟真渲染）：prng.js（mulberry32 同种子确定性、hash2i 坐标无关确定性、valueNoise/fbm 值域）与 tray_print.js 版式数学 trayRingLayout（槽位局部坐标与 applyView 槽色块同一变换、环矩形清单）；canvas 栅格化外观由人眼把关（#743 口径）。
+- `tray_line_width.test.mjs` — panel_logic.js 托盘框线线宽纯逻辑（#1350）：TRAY_LINE_WIDTH_UI 范围/默认与服务端 config/mount.py 同口径（0.1~0.6mm、默认 0.2mm）、trayLineWidthRequest 毫米→米载荷、flattenTrayLineWidthResponse 米→毫米回显。
 - `three_vendor_loader.mjs` — node ESM resolve 钩子：把 scene 模块的裸导入 "three" 映射到 vendor 相对路径（浏览器侧同一映射由 index.html importmap 完成）；lights/card_texture/post 测试注册后动态 import；不判 vendor 存在性（skip 守卫在各测试文件自带）。
 - `tone_map.test.mjs` — scene/post/tone_map_math.js neutralToneMap 固定向量基准（#908/#923，three r170 NeutralToneMapping 同公式）：暗部直通/黑恒等/强光压缩去饱和/纯白 shoulder 曲线/固定输入输出向量组——改公式必须 GLSL 两处同改并更新本测试；OptiX/CUDA 镜像对拍基准；测试只锁向量不复刻公式。
 

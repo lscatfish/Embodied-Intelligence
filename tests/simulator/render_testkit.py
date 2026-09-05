@@ -37,7 +37,12 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from simulator.config.mount import DEFAULT_LIGHTING, DEFAULT_LIGHTING_ACTIVE, DEFAULT_MATERIALS
+from simulator.config.mount import (
+    DEFAULT_LIGHTING,
+    DEFAULT_LIGHTING_ACTIVE,
+    DEFAULT_MATERIALS,
+    DEFAULT_TRAY_LINE_WIDTH_M,
+)
 from simulator.render.camera import VirtualCamera, validate_distortion
 from simulator.render.capture import CaptureService
 from simulator.render.materials import load_material_catalog
@@ -56,7 +61,7 @@ def make_render_state(**overrides) -> RenderState:
     """默认渲染状态（内置默认光照 + 生产材质目录 + 默认激活档/零畸变）。
 
     overrides 透传 RenderState 构造参数（lighting/active_lighting/active_materials/
-    distortion），供测试定制激活档或畸变初值。
+    distortion/tray_line_width），供测试定制激活档、畸变初值或框线线宽。
     """
     params: dict = {
         "lighting": DEFAULT_LIGHTING,
@@ -64,6 +69,7 @@ def make_render_state(**overrides) -> RenderState:
         "active_lighting": DEFAULT_LIGHTING_ACTIVE,
         "active_materials": dict(DEFAULT_MATERIALS),
         "distortion": NO_DISTORTION,
+        "tray_line_width": DEFAULT_TRAY_LINE_WIDTH_M,
     }
     params.update(overrides)
     return RenderState(**params)

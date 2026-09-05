@@ -23,7 +23,7 @@ import threading
 from dataclasses import replace
 from types import MappingProxyType
 
-from simulator.config.mount import LightingDefinition
+from simulator.config.mount import LightingDefinition, validate_tray_line_width
 from simulator.render.camera import VirtualCamera, validate_distortion
 from simulator.render.card_texture import CardTextureService
 from simulator.render.materials import MaterialCatalog
@@ -47,12 +47,14 @@ class RenderStateView:
         materials: MappingProxyType,
         materials_payload: MappingProxyType,
         distortion: tuple[float, ...],
+        tray_line_width: float,
     ) -> None:
         self._lighting = lighting
         self._definition = definition
         self._materials = materials
         self._materials_payload = materials_payload
         self._distortion = distortion
+        self._tray_line_width = tray_line_width
 
     @property
     def lighting(self) -> str:
@@ -78,6 +80,15 @@ class RenderStateView:
         """畸变五系数 → REST 载荷（键名与 yaml/GLSL 一致）。"""
         k1, k2, p1, p2, k3 = self._distortion
         return {"k1": k1, "k2": k2, "p1": p1, "p2": p2, "k3": k3}
+
+    @property
+    def tray_line_width(self) -> float:
+        """当前托盘框线打印纹线宽（米，#1350 面板可调）。"""
+        return self._tray_line_width
+
+    def tray_line_width_payload(self) -> dict:
+        """托盘框线线宽 → REST 载荷（键名与 simulator.yaml tray_print 节一致）。"""
+        return {"ring_line_width": self._tray_line_width}
 
     def materials_payload(self) -> dict[str, dict]:
         """当前激活材质 → {surface: 完整档案} 载荷（面板视图 materials 字段，JS
@@ -109,6 +120,7 @@ class RenderState:
         active_lighting: str,
         active_materials: dict[str, str],
         distortion: tuple[float, float, float, float, float],
+        tray_line_width: float,
         card_textures: CardTextureService | None = None,
     ) -> None:
         self._lock = threading.RLock()
@@ -126,6 +138,7 @@ class RenderState:
             frozen[surface] = self._catalog.profile(surface, name).name
         self._active_materials: dict[str, str] = frozen
         self._distortion = validate_distortion(distortion)
+        self._tray_line_width = validate_tray_line_width(tray_line_width)
 
     @property
     def card_textures(self) -> CardTextureService:
@@ -153,6 +166,7 @@ class RenderState:
                 materials=materials,
                 materials_payload=materials_payload,
                 distortion=self._distortion,
+                tray_line_width=self._tray_line_width,
             )
 
     def set_lighting(self, preset_id: str) -> None:
@@ -180,6 +194,12 @@ class RenderState:
         """切换镜头畸变五系数（validate_distortion 校验后原子替换）。"""
         with self._lock:
             self._distortion = validate_distortion(coeffs)
+
+    def set_tray_line_width(self, width_m: float) -> None:
+        """切换托盘框线打印纹线宽（#1350；validate_tray_line_width 校验后原子
+        替换，0.1~0.6mm 范围外抛 SimulatorError）。"""
+        with self._lock:
+            self._tray_line_width = validate_tray_line_width(width_m)
 
     def available_materials(self) -> dict[str, list[str]]:
         """可用材质清单（{surface: [档案名]}，委托 MaterialCatalog 唯一扫描）。"""
@@ -218,6 +238,7 @@ class RenderState:
             lighting = self._lighting_def
             active_lighting = self._active_lighting
             distortion = self._distortion
+            tray_line_width = self._tray_line_width
         # ---------- 第二阶段：锁外解码任务卡像素（#960） ----------
         card_textures = tuple(
             self._card_textures.resolve(card.slot_index, card.image_bytes) for card in world_snapshot.task_cards
@@ -258,6 +279,7 @@ class RenderState:
             wrist_light=world_snapshot.toolhead.light_on,
             materials=materials,
             distortion=distortion,
+            tray_line_width=tray_line_width,
             card_textures=tuple(sorted(card_textures, key=lambda texture: texture.slot_index)),
             surface_textures=tuple(surface_textures_by_id.values()),
             surface_texture_bindings=MappingProxyType(surface_bindings),

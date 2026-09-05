@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板渲染路由（issue #868；#923/#961/ADR 0025 改造）：环境光档/
-表面材质/镜头畸变/OptiX 档位（12 端点）。
+表面材质/镜头畸变/OptiX 档位/托盘框线线宽（16 端点）。
 
 光照/材质/畸变端点读写共享 `ctx.render_state`（RenderState 唯一运行态，CAPTURE 与
 面板预览两个出图链路消费同一状态——「双 renderer 手工同步」已删，渲染器零状态）。
@@ -79,6 +79,15 @@ class _OptixProfileRequest(BaseModel):
     profile: str
 
 
+class _TrayLineWidthRequest(BaseModel):
+    """托盘框线线宽调参请求（#1350）：ring_line_width 米，键名与 simulator.yaml
+    tray_print 节一致。缺字段/非数值由 pydantic 422；范围校验（0.1~0.6mm）单一
+    来源 = config.mount.validate_tray_line_width（RenderState.set_tray_line_width
+    内部同源调用，越界 SimulatorError → 本端点 422）。"""
+
+    ring_line_width: float
+
+
 def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
     """注册渲染域 12 端点（环境光档/表面材质/镜头畸变/OptiX 档位）。
 
@@ -96,6 +105,11 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
     同一数学模型）；POST 只改运行态（下次出图经快照载荷全量直传生效）；「保存」
     经 save_camera_distortion 写回 simulator.yaml camera 节（ruamel round-trip
     保留注释/格式）。默认全零 = 无畸变（「好识别默认场景」红线）。
+
+    托盘框线线宽语义（#1350）：当前值权威 = RenderState（WebGL decal 栅格化与
+    OptiX 环条几何两端同消费快照字段）；POST 只改运行态；「保存」经
+    save_tray_print_line_width 写回 simulator.yaml tray_print 节。默认 0.2mm，
+    可调范围 0.1~0.6mm（校验单一来源 config.mount.validate_tray_line_width）。
     """
 
     # ---------- 环境光档（#795 双光源模型；#923 状态收口） ----------
@@ -198,6 +212,43 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
         coeffs = await asyncio.to_thread(_app.load_camera_distortion)
         ctx.render_state.set_distortion(coeffs)
         return ctx.render_state.view().distortion_payload()
+
+    # ---------- 托盘框线线宽（#1350：面板可调 + 显式保存写回 tray_print 节） ----------
+
+    @router.get("/api/tray-print/line-width")
+    async def get_tray_line_width() -> dict:
+        """当前托盘框线打印纹线宽（米；RenderState 运行态，面板数值输入回显源）。"""
+        return ctx.render_state.view().tray_line_width_payload()
+
+    @router.post("/api/tray-print/line-width")
+    async def set_tray_line_width(body: _TrayLineWidthRequest) -> dict:
+        """实时调线宽：写共享 RenderState，下次出图生效（WebGL decal 重建 +
+        OptiX 环条几何同源消费快照字段）。只改运行态，不落盘——持久化走
+        /api/tray-print/line-width/save（同 #469「调参不自动落盘」定案）。
+        越界（0.1~0.6mm 外）→ 422。
+        """
+        try:
+            ctx.render_state.set_tray_line_width(body.ring_line_width)
+        except SimulatorError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return ctx.render_state.view().tray_line_width_payload()
+
+    @router.post("/api/tray-print/line-width/save")
+    async def save_tray_line_width() -> dict:
+        """保存线宽到 simulator.yaml tray_print 节（ruamel round-trip 保留注释/
+        其他节）。只持久化、不改变运行态。写盘在线程池执行（禁事件循环阻塞 I/O）。
+        """
+        width = ctx.render_state.view().tray_line_width
+        await asyncio.to_thread(_app.save_tray_print_line_width, width)
+        return ctx.render_state.view().tray_line_width_payload()
+
+    @router.post("/api/tray-print/line-width/reload")
+    async def reload_tray_line_width() -> dict:
+        """重置为文件值：从 simulator.yaml 重读线宽重置运行态（文件缺失/键缺省
+        → 内置默认 0.2mm；非法值 → SimulatorError 409）。读盘在线程池执行。"""
+        width = await asyncio.to_thread(_app.load_tray_print_line_width)
+        ctx.render_state.set_tray_line_width(width)
+        return ctx.render_state.view().tray_line_width_payload()
 
     # ---------- OptiX 档位（#961 / ADR 0025 决策 8：运行时档位热切） ----------
 

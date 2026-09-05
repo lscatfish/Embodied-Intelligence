@@ -392,6 +392,23 @@ export function flattenDistortionResponse(data) {
   return values;
 }
 
+// ---------- 托盘框线线宽调参纯逻辑（#1350） ----------
+
+// 面板显示单位毫米，协议/yaml 单位米（换算唯一实现在本节，业务代码不各自乘除）。
+// 可调范围与默认值与服务端 config/mount.py（TRAY_LINE_WIDTH_MIN/MAX_M、
+// DEFAULT_TRAY_LINE_WIDTH_M）同口径——服务端校验是权威，本表只作 UI 约束。
+export const TRAY_LINE_WIDTH_UI = { minMm: 0.1, maxMm: 0.6, stepMm: 0.05, defaultMm: 0.2 };
+
+// 调参请求载荷（POST /api/tray-print/line-width 契约）：毫米 → 米。
+export function trayLineWidthRequest(widthMm) {
+  return { ring_line_width: Number(widthMm) / 1000 };
+}
+
+// 回显铺平：GET 响应（米）→ 数值输入显示值（毫米）。
+export function flattenTrayLineWidthResponse(data) {
+  return data.ring_line_width * 1000;
+}
+
 // ---------- 表面材质纯逻辑（issue #742 / #752 PR-3） ----------
 
 // 材质下拉选项映射：档案名 + label 对（[{name, label}]，由调用方从材质档案组装——
