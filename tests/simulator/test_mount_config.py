@@ -812,6 +812,7 @@ async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path) -> None:
             image_dir=tmp_path / "images",
             time_scale=100.0,
             layout_root=tmp_path / "layouts",
+            profile_root=tmp_path / "profiles",  # 测试隔离（issue #1410）：不写真实 data/sim_profiles/
             on_started=started.append,
         )
     )

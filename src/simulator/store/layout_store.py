@@ -71,16 +71,21 @@ def sniff_image_ext(data: bytes) -> str:
     return "bin"
 
 
-def _is_number(value: object) -> bool:
-    """数值类型判定：bool 是 int 子类但语义非法（YAML `x: true` 不是数值），显式拒绝。"""
+def is_number(value: object) -> bool:
+    """数值类型判定：bool 是 int 子类但语义非法（YAML `x: true` 不是数值），显式拒绝。
+
+    store 子包共享校验辅助（LayoutStore/ProfileStore 共用，单一实现）。
+    """
     return isinstance(value, int | float) and not isinstance(value, bool)
 
 
-def _num(value: object, path: Path, key: str) -> float:
+def num(value: object, path: Path, key: str) -> float:
     """数值字段校验转换：非数值或非有限（YAML `.nan`/`.inf`）→ SimulatorError 带路径。
     NaN/Inf 过类型判定后原样放行会直达引擎刚体位姿且无任何报错（#1103），在文件层拦截。
+
+    store 子包共享校验辅助（LayoutStore/ProfileStore 共用，单一实现）。
     """
-    if not _is_number(value):
+    if not is_number(value):
         raise SimulatorError(f"{path}: `{key}` 必须是数值，得到 {value!r}")
     result = float(value)
     if not math.isfinite(result):
@@ -88,7 +93,11 @@ def _num(value: object, path: Path, key: str) -> float:
     return result
 
 
-def _mapping(value: object, path: Path, where: str, allowed: tuple[str, ...]) -> dict:
+def mapping(value: object, path: Path, where: str, allowed: tuple[str, ...]) -> dict:
+    """键值映射校验：非映射或存在未知键（不在 allowed 白名单）→ SimulatorError 带路径。
+
+    store 子包共享校验辅助（LayoutStore/ProfileStore 共用，单一实现）。
+    """
     if not isinstance(value, dict):
         raise SimulatorError(f"{path}: `{where}` 必须是键值映射")
     unknown = sorted(set(value) - set(allowed))
@@ -97,11 +106,15 @@ def _mapping(value: object, path: Path, where: str, allowed: tuple[str, ...]) ->
     return value
 
 
-def _require(raw: dict, path: Path, key: str) -> object:
-    """顶层必填键取值；缺失（None）→ SimulatorError（缺键即损坏，带路径定位）。"""
+def require(raw: dict, path: Path, key: str) -> object:
+    """必填键取值；缺失（None）→ SimulatorError（缺键即损坏，带路径定位）。
+
+    store 子包共享校验辅助（LayoutStore/ProfileStore 共用，单一实现）；
+    raw 为 dict/Mapping，key 缺省或值为 None（YAML `key:`）即抛错。
+    """
     value = raw.get(key)
     if value is None:
-        raise SimulatorError(f"{path}: 顶层缺少 `{key}` 键")
+        raise SimulatorError(f"{path}: 缺少 `{key}` 键")
     return value
 
 
@@ -249,13 +262,13 @@ class LayoutStore:
             raise SimulatorError(f"{path}: 布局存档读取失败：{exc}") from exc
         if not isinstance(raw, dict):
             raise SimulatorError(f"{path}: 顶层必须是键值映射（version/workbench/tray/blocks/cards）")
-        _mapping(raw, path, "顶层", ("version", "workbench", "tray", "blocks", "cards"))
+        mapping(raw, path, "顶层", ("version", "workbench", "tray", "blocks", "cards"))
         if raw.get("version") != 1:
             raise SimulatorError(f"{path}: 不支持的布局存档版本: {raw.get('version')!r}（当前仅支持 version 1）")
-        workbench = _mapping(_require(raw, path, "workbench"), path, "workbench", ("x", "y", "yaw"))
-        tray = _mapping(_require(raw, path, "tray"), path, "tray", ("x", "y", "yaw"))
-        blocks = self._parse_blocks(_require(raw, path, "blocks"), path)
-        cards = self._parse_cards(_require(raw, path, "cards"), path)
+        workbench = mapping(require(raw, path, "workbench"), path, "workbench", ("x", "y", "yaw"))
+        tray = mapping(require(raw, path, "tray"), path, "tray", ("x", "y", "yaw"))
+        blocks = self._parse_blocks(require(raw, path, "blocks"), path)
+        cards = self._parse_cards(require(raw, path, "cards"), path)
         # schema 完整性（评审 F2 前移到校验层）：方块恰为六色各一、任务卡恰为 slot 1/2
         # 各一——缺一/多一/越界 slot 在载入时拒绝（带路径），杜绝 apply_layout 中途抛错
         # 留下半应用世界（workbench/tray/blocks 已写、cards 才抛）
@@ -267,14 +280,14 @@ class LayoutStore:
             raise SimulatorError(f"{path}: 任务卡卡位不完整（应恰为 slot 1/2 各一，得到 {card_slots}）")
         return LayoutData(
             workbench=(
-                _num(workbench.get("x"), path, "workbench.x"),
-                _num(workbench.get("y"), path, "workbench.y"),
-                _num(workbench.get("yaw"), path, "workbench.yaw"),
+                num(workbench.get("x"), path, "workbench.x"),
+                num(workbench.get("y"), path, "workbench.y"),
+                num(workbench.get("yaw"), path, "workbench.yaw"),
             ),
             tray=(
-                _num(tray.get("x"), path, "tray.x"),
-                _num(tray.get("y"), path, "tray.y"),
-                _num(tray.get("yaw"), path, "tray.yaw"),
+                num(tray.get("x"), path, "tray.x"),
+                num(tray.get("y"), path, "tray.y"),
+                num(tray.get("yaw"), path, "tray.yaw"),
             ),
             blocks=blocks,
             cards=cards,
@@ -287,7 +300,7 @@ class LayoutStore:
         blocks: list[LayoutBlock] = []
         seen: set[str] = set()
         for entry in value:
-            block_map = _mapping(entry, path, "blocks 条目", ("color", "pose3d"))
+            block_map = mapping(entry, path, "blocks 条目", ("color", "pose3d"))
             color_name = block_map.get("color")
             try:
                 color = BlockColor(color_name)
@@ -296,18 +309,18 @@ class LayoutStore:
             if color.value in seen:
                 raise SimulatorError(f"{path}: 方块颜色重复: {color.value}")
             seen.add(color.value)
-            pose = _mapping(block_map.get("pose3d"), path, "pose3d", ("x", "y", "z", "qw", "qx", "qy", "qz"))
+            pose = mapping(block_map.get("pose3d"), path, "pose3d", ("x", "y", "z", "qw", "qx", "qy", "qz"))
             blocks.append(
                 LayoutBlock(
                     color=color,
                     pose3d=RobotPose(
-                        x=_num(pose.get("x"), path, "pose3d.x"),
-                        y=_num(pose.get("y"), path, "pose3d.y"),
-                        z=_num(pose.get("z"), path, "pose3d.z"),
-                        qw=_num(pose.get("qw"), path, "pose3d.qw"),
-                        qx=_num(pose.get("qx"), path, "pose3d.qx"),
-                        qy=_num(pose.get("qy"), path, "pose3d.qy"),
-                        qz=_num(pose.get("qz"), path, "pose3d.qz"),
+                        x=num(pose.get("x"), path, "pose3d.x"),
+                        y=num(pose.get("y"), path, "pose3d.y"),
+                        z=num(pose.get("z"), path, "pose3d.z"),
+                        qw=num(pose.get("qw"), path, "pose3d.qw"),
+                        qx=num(pose.get("qx"), path, "pose3d.qx"),
+                        qy=num(pose.get("qy"), path, "pose3d.qy"),
+                        qz=num(pose.get("qz"), path, "pose3d.qz"),
                     ),
                 )
             )
@@ -319,9 +332,9 @@ class LayoutStore:
         cards: list[LayoutCard] = []
         seen: set[int] = set()
         for entry in value:
-            card_map = _mapping(entry, path, "cards 条目", ("slot", "x", "y", "yaw", "image"))
+            card_map = mapping(entry, path, "cards 条目", ("slot", "x", "y", "yaw", "image"))
             slot_raw = card_map.get("slot")
-            if not _is_number(slot_raw) or not float(slot_raw).is_integer():
+            if not is_number(slot_raw) or not float(slot_raw).is_integer():
                 raise SimulatorError(f"{path}: `cards 条目` 缺少整数 slot 字段，得到 {slot_raw!r}")
             slot = int(slot_raw)
             if slot in seen:
@@ -349,9 +362,9 @@ class LayoutStore:
             cards.append(
                 LayoutCard(
                     slot_index=slot,
-                    x=_num(card_map.get("x"), path, "cards.x"),
-                    y=_num(card_map.get("y"), path, "cards.y"),
-                    yaw=_num(card_map.get("yaw"), path, "cards.yaw"),
+                    x=num(card_map.get("x"), path, "cards.x"),
+                    y=num(card_map.get("y"), path, "cards.y"),
+                    yaw=num(card_map.get("yaw"), path, "cards.yaw"),
                     image=image,
                 )
             )
