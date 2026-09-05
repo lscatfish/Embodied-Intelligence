@@ -993,6 +993,10 @@ class FakeMultiview:
             # 身份回传请求实例（#1360/#1362：多目只测量不拥有身份）
             instance_id=instance.instance_id,
             color=to_zh(color),
+            # 证据链（#1402「证据 ID 非空」）：生产测量携带多目帧证据，替身按语
+            # 义保留恒非空标记证据（开局建档/缺档补测的测量证据随 height_catalog
+            # 落盘——height_testkit 已有逐帧证据口径，本替身只补非空证据链）
+            evidence_ids=("ev-multiview",) if executable else (),
             size_mm=instance.size_mm,
             top_contact_z_m=self._contact_z if executable else None,
             top_world_z_m=None,

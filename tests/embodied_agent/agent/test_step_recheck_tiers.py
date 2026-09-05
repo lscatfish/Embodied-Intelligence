@@ -212,7 +212,7 @@ class TestTriggeredAdjudicationPath:
         拟合（板未动）→ 裁决选中板几何上的真黄槽，放置坐标 = 真槽位置。"""
         residual_offset = 0.04
 
-        def tray_locate_frame():
+        def default_frame():
             slots = six_direct_slots()
             slots.append(slot_obs("YELLOW", (_YELLOW[0] + residual_offset, _YELLOW[1])))
             return make_snapshot(tray_slots=slots)
@@ -223,7 +223,7 @@ class TestTriggeredAdjudicationPath:
                 # 携带复核（#1338 §6 tray 路径）：目标侧照片确认被携带红块可见
                 "carried_recheck": [carried_tray_frame("红", "黄")],
             },
-            default=tray_locate_frame,
+            default=default_frame,
             source_blocks=("RED",),
         )
         ctx = _env(explorer)
@@ -242,7 +242,7 @@ class TestTriggeredAdjudicationPath:
         放置坐标 = 偏移后的槽位置；复检在传播后的基线上照常 CONFIRMED。"""
         offset = (0.03, 0.0)
 
-        def tray_locate_frame():
+        def default_frame():
             return make_snapshot(tray_slots=six_direct_slots(offset_xy=offset))
 
         def placement_check_frame():
@@ -258,7 +258,7 @@ class TestTriggeredAdjudicationPath:
                 # 被携带红块可见（offset 槽位 + 红候选，物理一致）
                 "carried_recheck": [placement_check_frame()],
             },
-            default=tray_locate_frame,
+            default=default_frame,
             source_blocks=("RED",),
         )
         ctx = _env(explorer)
