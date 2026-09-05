@@ -9,8 +9,8 @@
 - `resolve_calibration_fingerprints`：基础标定指纹统一解析入口，
   补偿会话与失效链测试仍消费；
 - `PlaceHeightOffsetStore`：放置高度偏移（ADR 0013 保留的独立 Z 通道）的
-  存取。唯一写方曾是一次性折算迁移（已随退役删除），现为只读存量通道——
-  已迁移机器保留现值，新机器恒 0。
+  只读存量。唯一写方曾是一次性折算迁移，其写方法已随退役一并删除——
+  已迁移机器保留现值，新机器恒 0，无任何写入入口。
 
 刚体校正施加数学（`RigidCorrection`/`apply_correction`）唯一实现地在
 `robot_protocol.compensation_math`（issue #679 下沉），本模块不转发。
@@ -22,7 +22,6 @@ import json
 import math
 from pathlib import Path
 
-from embodied_agent.atomic_io import write_json_verified
 from embodied_agent.camera.store import effective_camera_model
 from embodied_agent.runtime_config import RuntimeConfigError, RuntimeConfigItem
 from robot_protocol.compensation_math import RigidCorrection
@@ -42,25 +41,16 @@ def relative_correction(raw: RobotPose, actual: RobotPose) -> RigidCorrection:
 
 
 class PlaceHeightOffsetStore:
-    """放置高度偏移（米，世界系，正 = 抬高）的原子持久化（ADR 0013 独立 Z 通道）。
+    """放置高度偏移（米，世界系，正 = 抬高）的只读存量（ADR 0013 独立 Z 通道）。
 
-    磁盘路径保持 ``runtime_config/calibration/placement_correction/place_height.json``
+    唯一写方（一次性折算迁移）已随 issue #594 退役，本类仅保留读取入口；
+    磁盘路径 ``runtime_config/calibration/placement_correction/place_height.json``
     不变——存量机器已迁移的值继续生效。
     """
 
     def __init__(self, calibration_root: Path | str = DEFAULT_CALIBRATION_ROOT) -> None:
         self.root = Path(calibration_root) / "placement_correction"
         self.place_height_path = self.root / "place_height.json"
-
-    def save_place_height_offset(self, offset_m: float) -> None:
-        """落盘放置高度偏移（写后校验）。"""
-        if not math.isfinite(offset_m):
-            raise ValueError("放置高度偏移必须是有限数")
-        write_json_verified(
-            self.place_height_path,
-            {"schema_version": SCHEMA_VERSION, "height_offset_m": float(offset_m)},
-            error_message="放置高度偏移写后校验失败",
-        )
 
     def load_place_height_offset(self) -> float:
         """读取放置高度偏移；未设置返回 0.0。"""
