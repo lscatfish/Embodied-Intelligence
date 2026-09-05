@@ -252,7 +252,8 @@ GET 权威状态；中文 label 纯逻辑在 panel_logic.js `OPTIX_PROFILE_LABEL
   回显铺平（`flattenDistortionResponse`：GET 响应 → 平铺值，null 透传判定）。
   点选 + 钳制 + 吸盘音部分（issue #503）——拖拽钳制前端镜像（`clampToFence` 与服务端
   `SimWorld.clamp_point_to_fence` 同语义的每轴钳制、`dragHalfSize` 按 kind 读视图
-  geometry 取半尺寸、`clampDragPreview` 基系→局部系钳制→换回基系 + `tableToBase`
+  geometry 取半尺寸（方块半边长经第 3 参 blockEdge 由调用方按被拖块从 view.blocks[].edge
+  传入，#1421 per-block——六色 0.03/青粉棕 0.028）、`clampDragPreview` 基系→局部系钳制→换回基系 + `tableToBase`
   逆变换，工作台不钳制）、点选按钮可用性矩阵（`selectionActions`：方块→扶正+yaw、
   托盘/任务卡→仅 yaw、无选中→仅全部扶正可用、场景锁→全禁）、rotate_yaw 载荷组装（`rotateYawRequest`
   target = block:&lt;color&gt; / tray / card:&lt;slot&gt;）、吸盘工作音播停判定
