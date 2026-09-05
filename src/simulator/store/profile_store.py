@@ -21,16 +21,21 @@ render/camera 安装外参等仍从 simulator.yaml 加载（`config/mount.py` �
 归档旧键的搬迁是 #1412，本票不做。
 
 激活指针：`<root>/active.txt` 记录当前激活档案名（同 layout_store last.txt 模式）；
-`load_active` 指针缺失 → 自动创建 `default` 档案 + 警告（对齐 runtime_config
-「缺失补默认、损坏抛错」口径：active.txt 缺失视为无指针 → 补默认；指针指向的
-档案缺失/损坏 → SimulatorError 原样抛出，不静默回退）。作为唯一 I/O 层，本模块
-把 OS 层读失败（文件被独占/ACL 异常/磁盘错误）收敛为 SimulatorError
-（`read_active` 视为失效指针返回 None），对外不泄漏 OSError。
+`load_active` 指针缺失 → `default` 档案缺失则补建、已存在只补写指针不覆盖（对齐
+runtime_config「缺失补默认、存在即跳过」——用户对 default 档案的定制不被指针丢失
+重置）+ 警告（口径：active.txt 缺失视为无指针 → 补默认；指针指向的档案缺失/损坏
+→ SimulatorError 原样抛出，不静默回退）。作为唯一 I/O 层，本模块把 OS 层读失败
+（文件被独占/ACL 异常/磁盘错误）收敛为 SimulatorError（`read_active` 视为失效指针
+返回 None），对外不泄漏 OSError。
+
+**异步消费方义务**（仓库强制：禁止在事件循环中调用阻塞 I/O）：本模块为同步
+API——异步消费方（#1411 之后的 web 路由）必须经 `asyncio.to_thread` 下放
+（同 layout_store.write_snapshot 分工：磁盘 I/O 不进事件循环）。
 
 **序列化取舍**：用 `yaml.safe_dump` 整写整读（同 layout.yaml 口径）——档案是机器
 整体重写、无用户注释/未知节需保留；与 config/mount.py 的 ruamel round-trip
 （保留 simulator.yaml 人工注释）是两种正当风格，此处取整写整读更简单直接。
-数值/映射校验辅助与 layout_store 共享（`_num`/`_mapping`/`_require` 单一实现）。
+数值/映射校验辅助与 layout_store 共享（`num`/`mapping`/`require` 单一实现）。
 """
 
 from __future__ import annotations
@@ -44,8 +49,13 @@ from types import MappingProxyType
 
 import yaml
 
-from simulator.config.mount import DEFAULT_MATERIALS, DEFAULT_TRAY_LINE_WIDTH_M, MATERIAL_SURFACES
-from simulator.store.layout_store import _mapping, _num, _require
+from simulator.config.mount import (
+    DEFAULT_MATERIALS,
+    DEFAULT_TRAY_LINE_WIDTH_M,
+    MATERIAL_SURFACES,
+    validate_tray_line_width,
+)
+from simulator.store.layout_store import mapping, num, require
 from simulator.world.errors import SimulatorError
 
 # 档案根目录：锚定仓库根（本文件位于 <root>/src/simulator/store/profile_store.py），
@@ -127,8 +137,34 @@ class ProfileStore:
     # ---------- 序列化与校验 ----------
 
     @staticmethod
+    def _validate_data(data: ProfileData, path: Path) -> None:
+        """ProfileData 结构校验（save 前把关，与 load 侧 `_validate` 同口径）：四节
+        均须为键值映射、camera 含 focal/distortion/exposure（distortion 五键齐全）、
+        tray_print 含 ring_line_width、blocks 每个值为映射——畸形 DTO（调用方任意
+        构造的公开 dataclass）一律 SimulatorError 带目标路径，不泄漏裸
+        KeyError/TypeError。"""
+        for key in ("camera", "tray_print", "materials", "blocks"):
+            if not isinstance(getattr(data, key), Mapping):
+                raise SimulatorError(f"{path}: `{key}` 必须是键值映射")
+        camera = data.camera
+        for key in _CAMERA_KEYS:
+            if key not in camera or not isinstance(camera[key], Mapping):
+                raise SimulatorError(f"{path}: `camera.{key}` 必须是键值映射")
+        for key in DISTORTION_KEYS:
+            if key not in camera["distortion"]:
+                raise SimulatorError(f"{path}: `camera.distortion` 缺少 `{key}` 键")
+        if "ring_line_width" not in data.tray_print:
+            raise SimulatorError(f"{path}: `tray_print` 缺少 `ring_line_width` 键")
+        for color, spec in data.blocks.items():
+            if not isinstance(spec, Mapping):
+                raise SimulatorError(f"{path}: `blocks.{color}` 必须是键值映射（每个值含 height 键，#1422 预留）")
+
+    @staticmethod
     def _to_yaml(data: ProfileData) -> dict:
-        """ProfileData → 纯 dict（yaml.safe_dump 可直接序列化；结构契约同 load 白名单）。"""
+        """ProfileData → 纯 dict（yaml.safe_dump 可直接序列化；结构契约同 load 白名单）。
+
+        调用方（save）必须先过 `_validate_data`——本方法按契约以字典键直接取值，
+        不再做异常收敛。"""
         return {
             "version": 1,
             "camera": {key: dict(data.camera[key]) for key in _CAMERA_KEYS},
@@ -144,40 +180,45 @@ class ProfileStore:
         (c) 缺必填键拒绝——损坏一律 SimulatorError 带路径。"""
         if not isinstance(raw, dict):
             raise SimulatorError(f"{path}: 顶层必须是键值映射（{_PROFILE_SECTIONS} 各节）")
-        _mapping(raw, path, "顶层", _PROFILE_SECTIONS)
+        mapping(raw, path, "顶层", _PROFILE_SECTIONS)
         if raw.get("version") != 1:
             raise SimulatorError(f"{path}: 不支持的档案版本: {raw.get('version')!r}（当前仅支持 version 1）")
-        camera = _mapping(_require(raw, path, "camera"), path, "camera", _CAMERA_KEYS)
+        camera = mapping(require(raw, path, "camera"), path, "camera", _CAMERA_KEYS)
         # focal/exposure 为 #1413/#1414 预留节：允许键集为空（未知键拒绝），
         # 后续票扩展白名单时同步本处
-        _mapping(_require(camera, path, "focal"), path, "camera.focal", ())
-        distortion = _mapping(_require(camera, path, "distortion"), path, "camera.distortion", DISTORTION_KEYS)
+        mapping(require(camera, path, "focal"), path, "camera.focal", ())
+        distortion = mapping(require(camera, path, "distortion"), path, "camera.distortion", DISTORTION_KEYS)
         for key in DISTORTION_KEYS:
-            _num(_require(distortion, path, key), path, f"camera.distortion.{key}")
-        _mapping(_require(camera, path, "exposure"), path, "camera.exposure", ())
-        tray_print = _mapping(_require(raw, path, "tray_print"), path, "tray_print", ("ring_line_width",))
-        _num(_require(tray_print, path, "ring_line_width"), path, "tray_print.ring_line_width")
-        materials = _mapping(_require(raw, path, "materials"), path, "materials", MATERIAL_SURFACES)
+            num(require(distortion, path, key), path, f"camera.distortion.{key}")
+        mapping(require(camera, path, "exposure"), path, "camera.exposure", ())
+        tray_print = mapping(require(raw, path, "tray_print"), path, "tray_print", ("ring_line_width",))
+        width = num(require(tray_print, path, "ring_line_width"), path, "tray_print.ring_line_width")
+        # 可调范围 0.1~0.6mm 校验复用 config/mount.validate_tray_line_width 单一实现
+        # （#1350；ST-4：越界值 save 即拒，不落到 RenderState 才补刀）
+        validate_tray_line_width(width, where=f"{path}: tray_print.ring_line_width")
+        materials = mapping(require(raw, path, "materials"), path, "materials", MATERIAL_SURFACES)
         for surface, name in materials.items():
             if not isinstance(name, str) or not name.strip():
                 raise SimulatorError(f"{path}: `materials.{surface}` 必须是非空字符串（材质档案名），得到 {name!r}")
-        blocks = _require(raw, path, "blocks")
+        blocks = require(raw, path, "blocks")
         if not isinstance(blocks, dict):
             raise SimulatorError(f"{path}: `blocks` 必须是键值映射（每个值含 height 键，#1422 预留）")
         for color, spec in blocks.items():
             if not isinstance(color, str) or not color.strip():
                 raise SimulatorError(f"{path}: `blocks` 键必须是颜色名（非空字符串），得到 {color!r}")
-            height_map = _mapping(spec, path, f"blocks.{color}", ("height",))
-            _num(_require(height_map, path, "height"), path, f"blocks.{color}.height")
+            height_map = mapping(spec, path, f"blocks.{color}", ("height",))
+            num(require(height_map, path, "height"), path, f"blocks.{color}.height")
 
     # ---------- 保存 ----------
 
     def save(self, name: str, data: ProfileData) -> None:
-        """保存档案（<root>/<名>.yaml 整写）：命名校验 → 同源校验（与 load 同一
-        白名单/数值规则，杜绝「能写进文件却读不回来」）→ 写盘。父目录缺失自动建。
+        """保存档案（<root>/<名>.yaml 整写）：命名校验 → 结构校验（`_validate_data`，
+        畸形 DTO 收敛为 SimulatorError）→ 同源校验（与 load 同一白名单/数值/范围
+        规则，杜绝「能写进文件却读不回来」）→ 写盘。父目录缺失自动建。
         """
         self._check_name(name)
         path = self.root / f"{name}{PROFILE_FILE_SUFFIX}"
+        self._validate_data(data, path)
         raw = self._to_yaml(data)
         self._validate(raw, path)
         try:
@@ -228,12 +269,17 @@ class ProfileStore:
         )
 
     def list_profiles(self) -> list[str]:
-        """列出 root 下的档案名（<名>.yaml 的 stem，排序）。非 yaml 文件不列出；root 不存在 → []。"""
+        """列出 root 下的档案名（<名>.yaml 的 stem，排序）。非 yaml 文件不列出；
+        root 不存在 → []；root 存在但 OS 层读失败（权限/ACL/独占）→ SimulatorError
+        带路径（本模块 docstring 收敛承诺，ST-5）。"""
         if not self.root.exists():
             return []
-        return sorted(
-            child.stem for child in self.root.iterdir() if child.is_file() and child.suffix == PROFILE_FILE_SUFFIX
-        )
+        try:
+            return sorted(
+                child.stem for child in self.root.iterdir() if child.is_file() and child.suffix == PROFILE_FILE_SUFFIX
+            )
+        except OSError as exc:
+            raise SimulatorError(f"{self.root}: 档案目录读取失败：{exc}") from exc
 
     def delete(self, name: str) -> None:
         """删除档案；若删除的是激活指针指向的档案则指针一并清除。"""
@@ -283,14 +329,25 @@ class ProfileStore:
     # ---------- 激活档案载入（缺失补默认、损坏抛错） ----------
 
     def load_active(self) -> ProfileData:
-        """读激活档案（启动装配便捷入口）：active.txt 缺失 → 用 default_profile()
-        建 `default` 档案写盘 + 警告（对齐 runtime_config「缺失补默认、损坏抛错」
-        口径）；指针指向的档案缺失/损坏 → SimulatorError 原样抛出，不静默回退。
+        """读激活档案（启动装配便捷入口）：active.txt 缺失 → `default` 档案缺失则
+        补建（default_profile()）+ 警告；档案已存在则**只补写指针、不覆盖**（对齐
+        runtime_config「缺失补默认、存在即跳过」：用户经 #1411 对 default 档案的
+        定制不被指针丢失重置，补充写指针后返回磁盘上的既有档案）；指针指向的
+        档案缺失/损坏 → SimulatorError 原样抛出，不静默回退（损坏抛错）。
         """
         name = self.read_active()
         if name is None:
+            default_path = self.root / f"{DEFAULT_PROFILE_NAME}{PROFILE_FILE_SUFFIX}"
+            if default_path.exists():
+                _log.warning(
+                    "sim_profiles 激活指针缺失（%s），已重建指向默认档案 %r（档案保留原有内容）",
+                    self.root / ACTIVE_FILE,
+                    DEFAULT_PROFILE_NAME,
+                )
+                self.write_active(DEFAULT_PROFILE_NAME)
+                return self.load_data(DEFAULT_PROFILE_NAME)
             _log.warning(
-                "sim_profiles 激活指针缺失（%s），已自动创建默认档案 %r", self.root / ACTIVE_FILE, DEFAULT_PROFILE_NAME
+                "sim_profiles 激活指针缺失（%s），已创建默认档案 %r", self.root / ACTIVE_FILE, DEFAULT_PROFILE_NAME
             )
             self.save(DEFAULT_PROFILE_NAME, default_profile())
             self.write_active(DEFAULT_PROFILE_NAME)

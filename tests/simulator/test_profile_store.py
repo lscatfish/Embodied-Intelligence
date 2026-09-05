@@ -24,6 +24,7 @@ from simulator.config.mount import DEFAULT_MATERIALS, DEFAULT_TRAY_LINE_WIDTH_M
 from simulator.store.profile_store import (
     ACTIVE_FILE,
     DEFAULT_PROFILE_NAME,
+    DISTORTION_KEYS,
     PROFILE_DIR_DEFAULT,
     PROFILE_FILE_SUFFIX,
     ProfileData,
@@ -116,6 +117,46 @@ def test_save_rejects_unknown_surface(tmp_path) -> None:
         store.save("坏档", bad)
 
 
+def test_save_rejects_malformed_profile_data(tmp_path) -> None:
+    """ST-3：畸形 ProfileData（任意构造的公开 DTO 缺必填键/错型）→ SimulatorError，
+    不泄漏裸 KeyError/TypeError（save 前 `_validate_data` 把关）。"""
+    store = ProfileStore(tmp_path)
+    with pytest.raises(SimulatorError, match="camera.focal"):
+        store.save("坏档", replace(default_profile(), camera={}))
+    with pytest.raises(SimulatorError, match="缺少 `k3`"):
+        store.save(
+            "坏档",
+            replace(
+                default_profile(),
+                camera={"focal": {}, "distortion": {"k1": 0.0, "k2": 0.0, "p1": 0.0, "p2": 0.0}, "exposure": {}},
+            ),
+        )
+    with pytest.raises(SimulatorError, match="ring_line_width"):
+        store.save("坏档", replace(default_profile(), tray_print={}))
+    with pytest.raises(SimulatorError, match="blocks.red"):
+        store.save("坏档", replace(default_profile(), blocks={"red": 0.03}))
+    assert store.list_profiles() == []
+
+
+@pytest.mark.parametrize("width", [0.00005, 0.0009])
+def test_tray_line_width_out_of_range_rejected(tmp_path, width) -> None:
+    """ST-4/ST-7：ring_line_width 越界（0.1~0.6mm 外）save/load 同源拒绝——范围
+    校验复用 config/mount.validate_tray_line_width 单一实现，超范围档案不落盘
+    （「能保存就能载入」，不落到 RenderState 才补刀）。"""
+    store = ProfileStore(tmp_path)
+    with pytest.raises(SimulatorError, match="超出可调范围"):
+        store.save("坏档", replace(default_profile(), tray_print={"ring_line_width": width}))
+    assert "坏档" not in store.list_profiles()
+    # load 同源：直接篡改文件同样拒绝
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["tray_print"]["ring_line_width"] = width
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="超出可调范围"):
+        store.load_data("A")
+
+
 # ---------- 损坏档案：载入报错带路径 ----------
 
 
@@ -160,12 +201,12 @@ def test_load_data_unknown_top_level_key_rejected(tmp_path) -> None:
 def test_load_data_missing_required_key_rejected(tmp_path) -> None:
     """YAML 合法但缺顶层必填键（materials）→ SimulatorError 带路径（非 KeyError）。"""
     store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
     path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
-    path.write_text(
-        "version: 1\ncamera: {focal: {}, distortion: {k1: 0.0, k2: 0.0, p1: 0.0, p2: 0.0, k3: 0.0}, exposure: {}}\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(SimulatorError, match="顶层缺少") as exc:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    del data["materials"]
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="缺少 `materials`") as exc:
         store.load_data("A")
     assert str(path) in str(exc.value)
 
@@ -267,6 +308,20 @@ def test_load_data_unreadable_yaml_raises_simulator_error(tmp_path, monkeypatch)
     monkeypatch.setattr(Path, "read_text", _blocked)
     with pytest.raises(SimulatorError, match="档案读取失败"):
         store.load_data("A")
+
+
+def test_list_profiles_unreadable_root_raises_simulator_error(tmp_path, monkeypatch) -> None:
+    """ST-5：root 存在但 OS 层读失败（权限/ACL/独占）→ SimulatorError 带路径，
+    OSError 不外泄（docstring 收敛承诺；唯一漏网点已收口）。"""
+    store = ProfileStore(tmp_path)
+    (tmp_path / "A.yaml").write_text("", encoding="utf-8")
+
+    def _blocked(self: Path, *args, **kwargs):  # noqa: ANN002, ANN003
+        raise PermissionError("模拟目录不可读")
+
+    monkeypatch.setattr(Path, "iterdir", _blocked)
+    with pytest.raises(SimulatorError, match="档案目录读取失败"):
+        store.list_profiles()
 
 
 # ---------- 命名过滤 ----------
@@ -380,11 +435,27 @@ def test_load_active_missing_pointer_creates_default_and_warns(tmp_path, caplog)
     assert profile == default_profile()
     assert store.read_active() == DEFAULT_PROFILE_NAME
     assert (tmp_path / f"{DEFAULT_PROFILE_NAME}{PROFILE_FILE_SUFFIX}").is_file()
-    assert "已自动创建默认档案" in caplog.text
+    assert "已创建默认档案" in caplog.text
     # 再调用不重复警告（指针已写入）
     caplog.clear()
     assert store.load_active() == default_profile()
-    assert "已自动创建默认档案" not in caplog.text
+    assert "默认档案" not in caplog.text
+
+
+def test_load_active_missing_pointer_keeps_existing_default(tmp_path, caplog) -> None:
+    """SP-1：指针缺失但 default 档案已存在（用户定制）→ 不覆盖档案（字节不变），
+    仅补写指针并返回既有档案（对齐 runtime_config「缺失补默认、存在即跳过」）。"""
+    store = ProfileStore(tmp_path)
+    custom = replace(default_profile(), tray_print={"ring_line_width": 0.0003})
+    store.save(DEFAULT_PROFILE_NAME, custom)
+    path = tmp_path / f"{DEFAULT_PROFILE_NAME}{PROFILE_FILE_SUFFIX}"
+    before = path.read_text(encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="simulator.store.profile_store"):
+        profile = store.load_active()
+    assert path.read_text(encoding="utf-8") == before  # 定制档案未被重置为内置默认
+    assert store.read_active() == DEFAULT_PROFILE_NAME
+    assert profile.tray_print["ring_line_width"] == pytest.approx(0.0003)
+    assert "默认档案" in caplog.text
 
 
 def test_load_active_corrupt_profile_raises_not_fallback(tmp_path) -> None:
@@ -424,6 +495,24 @@ def test_default_profile_matches_current_defaults() -> None:
     assert dict(profile.materials) == dict(DEFAULT_MATERIALS)
     assert dict(profile.materials) == {"table": "painted_steel", "tray_board": "tray_default"}
     assert profile.blocks == {}
+
+
+# ---------- 键序契约（ST-2）：DISTORTION_KEYS 与畸变写回链一致 ----------
+
+
+def test_distortion_keys_contract_matches_mount_save_order(tmp_path) -> None:
+    """ST-2 键序契约锁定：DISTORTION_KEYS 与 config/mount.save_camera_distortion
+    写回的畸变键序一致（同一 OpenCV 惯例 k1,k2,p1,p2,k3——runner 按本常量组五元组
+    喂 RenderState，mount 按私有 `_CAMERA_LENS_KEYS` zip 写回，两份定义键序漂移会
+    导致畸变静默错位）。行为级契约（公开 API 消费），不读私有；mount.py 公开
+    CAMERA_LENS_KEYS 单源化在 #1411/#1412 落档跟进，届时改单源 import。"""
+    from simulator.config.mount import save_camera_distortion
+
+    cfg = tmp_path / "simulator.yaml"
+    save_camera_distortion((0.1, 0.2, 0.3, 0.4, 0.5), cfg)
+    raw = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    assert list(raw["camera"]) == list(DISTORTION_KEYS)
+    assert DISTORTION_KEYS == ("k1", "k2", "p1", "p2", "k3")
 
 
 # ---------- 模块级便捷入口与默认根 ----------
