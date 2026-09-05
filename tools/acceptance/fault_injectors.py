@@ -33,7 +33,7 @@ from typing import Any
 import httpx
 
 from simulator.world.coords import base_to_table, table_to_base
-from tools.acceptance.scenarios import FaultMode, FaultSpec, LayoutSpec
+from tools.acceptance.scenarios import FaultMode, FaultSpec, LayoutSpec, source_center
 
 # HTTP 单请求超时（秒）：面板是本地服务，慢于该值时按注入失败如实记录
 _PANEL_TIMEOUT_S = 10.0
@@ -125,9 +125,8 @@ def _base_axis(value: float | str | None, view: dict, layout: LayoutSpec, axis: 
     if not isinstance(value, str):
         return float(value)
     if value == "$source_center":
-        xs = [b["base_x"] for b in layout.blocks]
-        ys = [b["base_y"] for b in layout.blocks]
-        return sum(xs) / len(xs) if axis == "x" else sum(ys) / len(ys)
+        cx, cy = source_center(layout)
+        return cx if axis == "x" else cy
     if value.startswith("$slot:"):
         return _slot_base(value.removeprefix("$slot:"), view, layout, axis)
     if value.startswith("$block:"):
@@ -176,13 +175,19 @@ def resolve_base_target(fault: FaultSpec, view: dict, layout: LayoutSpec) -> tup
     """解析故障目标（基系 x/y/yaw）。
 
     - delta 模式：Endpoint 真值 + 数字增量（x/y 为基系增量，yaw 为弧度增量）；
-    - absolute 模式：x/y 均为数字基系坐标或符号引用；yaw 缺省取端点真值。
+    - absolute 模式：x/y 均为数字基系坐标或符号引用；yaw 缺省取端点真值；
+    - ``offset_dx/offset_dy``：仅符号引用（$slot 等）解析后附加的基系偏移（米）——
+      用于「槽心旁 N mm」类歧义落点（#1403 评审偏离 b）。
     """
     if fault.mode is FaultMode.DELTA:
         tx, ty, tyaw = endpoint_truth(fault, view, layout)
         return (tx + float(fault.x or 0.0), ty + float(fault.y or 0.0), tyaw + float(fault.yaw or 0.0))
     tx = _base_axis(fault.x, view, layout, "x")
     ty = _base_axis(fault.y, view, layout, "y")
+    if isinstance(fault.x, str):
+        tx += float(fault.offset_dx or 0.0)
+    if isinstance(fault.y, str):
+        ty += float(fault.offset_dy or 0.0)
     _, _, byaw = endpoint_truth(fault, view, layout)
     return (tx, ty, float(fault.yaw) if fault.yaw is not None else byaw)
 

@@ -189,7 +189,7 @@ async def run_manual_debug_flow(
     except PanelApiError:
         print("警告：场景锁查询失败（不影响继续，注入结果按实记录）。")
 
-    out_dir.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(out_dir.mkdir, parents=True, exist_ok=True)
     started_at = now_iso()
     events: list[EvidenceEvent] = []
     log_watch: list[dict] = []
@@ -310,8 +310,9 @@ async def run_manual_debug_flow(
             "output_dir": str(out_dir),
             "snapshot_count": sampler.count,
         }
-        write_report(report, out_dir)
-        write_run_json(
+        await asyncio.to_thread(write_report, report, out_dir)
+        await asyncio.to_thread(
+            write_run_json,
             {
                 "run_id": run_id,
                 "layout_id": layout.layout_id,
@@ -321,9 +322,9 @@ async def run_manual_debug_flow(
                 "ended_at": ended_at,
                 "git_commit": commit,
                 "panel_url": panel_url,
-                "config_revisions": {
-                    "layout_yaml": layout.yaml_path,
-                    "note": "运行配置未改动（#1341：脚本不改配置/不重抽任务卡）",
+                "config_note": {
+                    "layout_yaml": str(layout.yaml_path),
+                    "note": "运行配置未改动（#1341：脚本不改配置/不重抽任务卡）；布局指纹见 layout_digest",
                 },
             },
             out_dir,

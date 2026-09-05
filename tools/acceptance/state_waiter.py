@@ -272,24 +272,25 @@ def _eval_predicate(view: dict, pred: SimPredicate) -> dict | None:
         holding = view["toolhead"].get("holding")
         return {"holding": None} if holding is None else None
     if pred.kind is SimPredicateKind.BLOCK_NEAR:
+        # 基系语义（与 FLANGE 谓词一致）：取视图 pose3d（基系），参数 x/y 为基系
         color, x, y, tol = args
-        block = _block_view(view, color)
-        near = abs(block["x"] - x) <= tol and abs(block["y"] - y) <= tol
-        return {"block_x": block["x"], "block_y": block["y"], "near": near} if near else None
+        bx, by = _block_base_xy(view, color)
+        near = abs(bx - x) <= tol and abs(by - y) <= tol
+        return {"block_x": bx, "block_y": by, "near": near} if near else None
     if pred.kind is SimPredicateKind.BLOCK_FAR:
         color, x, y, dist = args
-        block = _block_view(view, color)
-        d = ((block["x"] - x) ** 2 + (block["y"] - y) ** 2) ** 0.5
+        bx, by = _block_base_xy(view, color)
+        d = ((bx - x) ** 2 + (by - y) ** 2) ** 0.5
         far = d > dist
-        return {"block_x": block["x"], "block_y": block["y"], "far": far} if far else None
+        return {"block_x": bx, "block_y": by, "far": far} if far else None
     if pred.kind is SimPredicateKind.SCENE_UNLOCKED:
         return {"scene_locked": False} if not view.get("scene_locked") else None
     raise ValueError(f"未知仿真谓词: {pred.kind}")
 
 
-def _block_view(view: dict, color: str) -> dict:
-    """视图 blocks 中按颜色取块（公开字段，缺失抛 KeyError 由顶层定位）。"""
+def _block_base_xy(view: dict, color: str) -> tuple[float, float]:
+    """方块基系坐标（视图 pose3d 公开字段；与 fault_injectors 的引用口径一致）。"""
     for block in view["blocks"]:
         if block["color"] == color:
-            return block
+            return (block["pose3d"]["x"], block["pose3d"]["y"])
     raise KeyError(f"视图内无 {color} 块（布局与场景定义不一致）")

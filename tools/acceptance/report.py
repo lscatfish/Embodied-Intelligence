@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
-from tools.acceptance.scenarios import FaultScenario
+from tools.acceptance.scenarios import TERMINAL_ACTION_PATTERN, FaultScenario
 
 # 退出码（README 同步）
 EXIT_OK = 0
@@ -36,12 +36,10 @@ _ANOMALY_ACTIONS = re.compile(
 )
 # 恢复行动日志
 _RECOVERY_ACTIONS = re.compile(r"^recovery_")
-# 终止日志（观察收口：任务完成/失败/取消/停止——单任务失败即收口）
-_TERMINAL_ACTIONS = re.compile(
-    r"^(task1_done|task1_error|task1_cancelled|task1_capture_fail|task1_ai_fail|"
-    r"task2_done|task2_error|task2_cancelled|task2_capture_fail|task2_ai_fail|"
-    r"bootstrap_failed|stop|reset)$"
-)
+# 观察收口正则（唯一实现在 scenarios.TERMINAL_ACTION_PATTERN，本模块引用：
+# 与生产侧日志逐条核对——任务完成无 JSONL 收口日志，失败/不完整收口 action 见
+# scenarios 处注释；同一功能禁止重复实现，评审 P3-4）
+_TERMINAL_ACTIONS = re.compile(TERMINAL_ACTION_PATTERN)
 # 失败阶段映射（按首个命中日志 action）
 _STAGE_HINTS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"^(task1|task2)_capture_fail$"), "采图失败（任务卡/CAPTURE 回执 FAILED）"),
@@ -146,7 +144,9 @@ def build_debug_report(
             "inferred_failure_stage": _infer_failure_stage(actions),
             "auto_judgement": _auto_judgement(actions),
             "notes": [
-                "观察窗口 = 注入后至终止日志；termination 只反映脚本观察收口，不等价任务成败",
+                "观察窗口 = 注入后至收口日志（失败/不完整/取消/停止）；任务正常完成"
+                "无 JSONL 收口日志（只播 wav + GUI TASK_COMPLETED），完成观察以 placed"
+                "步骤日志或观察超时为准（超时只影响等待，不计业务失败）",
                 "step_skipped/step_completed 等 TaskActivity 事件只进 GUI Socket.IO（task_image.activity），"
                 "不落日志文件——跳过原因需人工对照 GUI 流水（证据采集清单已注明）",
             ],

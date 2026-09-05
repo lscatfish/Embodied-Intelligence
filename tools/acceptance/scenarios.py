@@ -138,8 +138,8 @@ class SimPredicateKind(StrEnum):
     FLANGE_FAR = "flange_far"  # args=(x, y, dist) 法兰基系远离点
     HOLDING = "holding"  # args=(color | None) 吸盘持有指定色/任意
     RELEASED = "released"  # args=() 吸盘未持块
-    BLOCK_NEAR = "block_near"  # args=(color, x, y, tol) 方块局部系接近点
-    BLOCK_FAR = "block_far"  # args=(color, x, y, dist) 方块局部系远离点
+    BLOCK_NEAR = "block_near"  # args=(color, x, y, tol) 方块基系接近点
+    BLOCK_FAR = "block_far"  # args=(color, x, y, dist) 方块基系远离点
     SCENE_UNLOCKED = "scene_unlocked"  # args=() 场景未锁
 
 
@@ -197,6 +197,10 @@ class FaultSpec:
     x: float | str | None = None  # 数字=基系；"$slot:<color>"/"$block:<color>"/"$source_center"
     y: float | str | None = None
     yaw: float = 0.0
+    # 符号引用解析后的基系附加偏移（米）：为「槽心旁 N mm」类歧义落点提供参数，
+    # 仅在 x/y 为符号引用时生效（#1403 评审偏离 b 微调）
+    offset_dx: float = 0.0
+    offset_dy: float = 0.0
     note: str = ""  # 参数说明（位移距离等），随报告记录
 
 
@@ -238,20 +242,39 @@ _HIDE_X = 0.05
 _HIDE_Y = 0.25
 # 源区块离开判据（法兰离源区中心水平距离，米）
 _SOURCE_LEAVE_DIST = 0.15
+# 同色歧义落点偏移（米）：红块放红槽槽心旁 8mm（槽识别容差内，不贴槽线）——
+# 命中 #1339 §三.4 同色双候选消歧（槽候选符合几何 + 偏移方块候选不符合）
+_AMBIGUOUS_OFFSET_M = 0.008
 
 
-def _source_center(layout: LayoutSpec) -> tuple[float, float]:
-    """源区几何中心（基系，六块均值；场景触发谓词与报告共用）。"""
+def source_center(layout: LayoutSpec) -> tuple[float, float]:
+    """源区几何中心（基系，六块均值；场景触发谓词与报告共用，唯一实现）。"""
     xs = [b["base_x"] for b in layout.blocks]
     ys = [b["base_y"] for b in layout.blocks]
     return (sum(xs) / len(xs), sum(ys) / len(ys))
 
 
+# 观察收口正则（唯一实现：scenarios 定义、report 引用——同一功能禁止重复实现）。
+# 与生产侧 Agent 日志逐条核对（#1403 评审 P1-2）：
+# - 任务完成路径**不写 JSONL 收口日志**（task.py 完成分支只播 wav + socket.io
+#   TASK_COMPLETED + save_report；任务一同构），故无 task*_done；
+# - 任务二不完整收口唯一日志 = `task2_incomplete`（task.py:408）；
+# - `task*_error` 仅异常上抛路径（orchestrator `_run_task`）；
+# - `stop`/`reset` 为关机/复位指令（orchestrator.handle_stop/handle_reset）。
+TERMINAL_ACTION_PATTERN = (
+    r"^(task1_ai_fail|task1_capture_fail|task2_ai_fail|task2_capture_fail|"
+    r"task2_incomplete|bootstrap_failed|task1_cancelled|task2_cancelled|"
+    r"task1_error|task2_error|stop|reset)$"
+)
+
+
 def _terminal_log() -> LogPattern:
-    """观察终止事件：任务收口（完成/失败/取消/停止——单任务失败即收口）。"""
-    return LogPattern(
-        action_regex=r"^(task1_done|task1_error|task1_cancelled|task1_capture_fail|task1_ai_fail|task2_done|task2_error|task2_cancelled|task2_capture_fail|task2_ai_fail|bootstrap_failed|stop|reset)$"
-    )
+    """观察终止公开事件：任务收口（失败/不完整/取消/停止；完成路径无 JSONL 收口日志）。
+
+    任务正常完成时观察窗口以 placed 步骤收口或观察超时结束（README 已注明），
+    timeout 只影响等待不构成业务失败门。
+    """
+    return LogPattern(action_regex=TERMINAL_ACTION_PATTERN)
 
 
 # ---------- 九场景定义 ----------
@@ -259,7 +282,7 @@ def _terminal_log() -> LogPattern:
 
 def build_move_tray_during_travel(layout: LayoutSpec) -> FaultScenario:
     """托盘在小车(机器人携带块)行进途中被拖走：托盘板平移+旋转。"""
-    sx, sy = _source_center(layout)
+    sx, sy = source_center(layout)
     return FaultScenario(
         name="move_tray_during_travel",
         summary="机器人携带块离开源区后、放置前，托盘板被整体拖走（平移+旋转）",
@@ -309,7 +332,7 @@ def build_move_block_during_multiview(layout: LayoutSpec) -> FaultScenario:
     """多目建档窗口把源区另一块拖走（报告注：多目窗口无独立日志，绑定 recap 后窗口）。"""
     src_blocks = {b["color"]: (b["base_x"], b["base_y"]) for b in layout.blocks}
     # 触发用源区中心（机械臂在源区 = 多目/建档窗口）
-    sx, sy = _source_center(layout)
+    sx, sy = source_center(layout)
     _ = src_blocks  # 保留映射备用（隐藏点计算）
     return FaultScenario(
         name="move_block_during_multiview",
@@ -354,7 +377,7 @@ def build_move_block_during_multiview(layout: LayoutSpec) -> FaultScenario:
 
 def build_move_tray_and_block(layout: LayoutSpec) -> FaultScenario:
     """托盘与另一块同时被移动：机器人携带块在途时托盘板拖走 + 源区另一块换位。"""
-    sx, sy = _source_center(layout)
+    sx, sy = source_center(layout)
     return FaultScenario(
         name="move_tray_and_block",
         summary="携带在途时托盘板拖走且源区另一块换位（双扰动）",
@@ -411,7 +434,7 @@ def build_move_tray_and_block(layout: LayoutSpec) -> FaultScenario:
 
 def build_hide_block_temporarily(layout: LayoutSpec) -> FaultScenario:
     """源区一块暂时消失：recap 后移出源区，观察 Agent 缺块反应后再回移（恢复）。"""
-    sx, sy = _source_center(layout)
+    sx, sy = source_center(layout)
     src_bx = _hide_source_x(layout)
     src_by = _hide_source_y(layout)
     return FaultScenario(
@@ -477,7 +500,7 @@ def _hide_source_y(layout: LayoutSpec) -> float:
 
 def build_drop_block_during_carry(layout: LayoutSpec) -> FaultScenario:
     """携带途中掉落：携带块离开源区后 release（关泵 = 解焊沉降落定，等价掉块）。"""
-    sx, sy = _source_center(layout)
+    sx, sy = source_center(layout)
     return FaultScenario(
         name="drop_block_during_carry",
         summary="机器人携带块行进途中被释放（关泵），块掉落在中间路径",
@@ -553,10 +576,10 @@ def build_fail_one_capture() -> FaultScenario:
 
 def build_make_same_color_ambiguous(layout: LayoutSpec) -> FaultScenario:
     """同色歧义：把红色块放到红色目标槽上（源区红块消失 + 红槽已被红块占据）。"""
-    sx, sy = _source_center(layout)
+    sx, sy = source_center(layout)
     return FaultScenario(
         name="make_same_color_ambiguous",
-        summary="红色块预置到红色目标槽（源区无红块 + 红槽被同色块占），制造同色目标歧义",
+        summary="红色块预置到红色槽槽心旁 8mm（同色双候选身份消歧：槽候选符合几何 + 红块候选偏移不符），源区同时缺红块",
         task="task2",
         steps=(
             ScenarioStep(
@@ -579,8 +602,13 @@ def build_make_same_color_ambiguous(layout: LayoutSpec) -> FaultScenario:
                         mode=FaultMode.ABSOLUTE,
                         x="$slot:red",
                         y="$slot:red",
+                        offset_dx=_AMBIGUOUS_OFFSET_M,
+                        offset_dy=0.0,
                         yaw=0.0,
-                        note="红色块目标=红色槽槽心（制造同色歧义：源区缺红块 + 红槽已占）",
+                        note=(
+                            f"红块目标=红槽槽心旁 {_AMBIGUOUS_OFFSET_M * 1000:.0f}mm"
+                            "（制造同色双候选：槽线候选符合几何 + 偏移红块候选不符；源区缺红块）"
+                        ),
                     ),
                 ),
             ),
@@ -588,16 +616,20 @@ def build_make_same_color_ambiguous(layout: LayoutSpec) -> FaultScenario:
         observe_until=_terminal_log(),
         observe_timeout_s=300.0,
         expected_observations=(
-            "红色块步骤出现 block_locate_failed / step_skipped（source_unavailable / tray_occupied）",
-            "报告目标彩歧义被识别（不硬放、不错误释放）",
+            "同色双候选消歧路径：槽候选与红块候选同帧出现，#1339 §三.4 第一分支（符合几何的槽候选保留 + 偏移方块候选独立）",
+            "红块放置步骤按槽候选解析/或出现 block_locate_failed（源区缺红块），不硬放、不错误释放",
+            "（与「红块放槽心=终态占位」不同：本场景槽线候选仍在，以未解析/消歧日志为预期；现场以 #1351 验收口径对照）",
         ),
-        params_note="红色块移至红槽槽心（槽位经仿真面板视图 slots 真值换算）；放置时源区红块缺失",
+        params_note=(
+            f"红块目标=红槽槽心 + 基系偏移 ({_AMBIGUOUS_OFFSET_M}m, 0m)"
+            "（槽心旁 8mm，槽线识别容差内；slot 经视图 slots 真值换算）；放置时源区红块缺失"
+        ),
     )
 
 
 def build_occlude_target_slot(layout: LayoutSpec) -> FaultScenario:
     """异色遮槽：蓝色块放到黄色槽（遮挡槽色标记/占据槽位）。"""
-    sx, sy = _source_center(layout)
+    sx, sy = source_center(layout)
     return FaultScenario(
         name="occlude_target_slot",
         summary="异色块（蓝）放到黄色目标槽上：槽色被遮挡 + 槽位被异地色块占据",
@@ -641,7 +673,7 @@ def build_occlude_target_slot(layout: LayoutSpec) -> FaultScenario:
 
 def build_occupy_all_slots(layout: LayoutSpec) -> FaultScenario:
     """全槽占用：源区全部块搬到各自同名色槽（6 槽全占）。"""
-    sx, sy = _source_center(layout)
+    sx, sy = source_center(layout)
     moves = tuple(
         FaultSpec(
             name=f"occupy_{color}",

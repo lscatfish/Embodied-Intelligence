@@ -171,6 +171,19 @@ async def _run_checks() -> list[str]:
         dx, dy, _ = resolve_base_target(fault_delta, view, layout)
         if not _check("delta 解析（真值+增量）", abs(dx - (-0.15)) < 1e-9 and abs(dy - 0.12) < 1e-9):
             failures.append("coord_delta")
+        # 符号引用附加偏移（偏离 b：槽心旁 N mm 同色歧义落点）
+        fault_offset = FaultSpec(
+            name="offset",
+            endpoint="/api/blocks/blue/move",
+            mode=FaultMode.ABSOLUTE,
+            x="$slot:red",
+            y="$slot:red",
+            offset_dx=0.008,
+            yaw=0.0,
+        )
+        ox, oy, _ = resolve_base_target(fault_offset, view, layout)
+        if not _check("$slot 偏移解析（槽心+8mm 基系）", abs(ox - 0.308) < 1e-9 and abs(oy) < 1e-9):
+            failures.append("coord_slot_offset")
 
         # ── 4. inject_fault 全链路（MockTransport）──
         state: dict = {"view": view}
@@ -222,13 +235,15 @@ async def _run_checks() -> list[str]:
         if not _check("AgentLogTail 增量（起点锁定+新行可见）", len(entries) == 1 and entries[0]["action"] == "placed"):
             failures.append("tail_incremental")
         (log_dir / "20260905_125900.log").write_text(
-            json.dumps({"time": "t3", "module": "agent", "action": "task2_done", "data": "收口", "level": "info"})
+            json.dumps(
+                {"time": "t3", "module": "agent", "action": "task2_incomplete", "data": "任务三态收口", "level": "info"}
+            )
             + "\n",
             encoding="utf-8",
         )
         rolled = tail.poll()
         if not _check(
-            "AgentLogTail 轮转跟随（新文件从头读）", len(rolled) == 1 and rolled[0]["action"] == "task2_done"
+            "AgentLogTail 轮转跟随（新文件从头读）", len(rolled) == 1 and rolled[0]["action"] == "task2_incomplete"
         ):
             failures.append("tail_rollover")
         tail.close()
@@ -251,7 +266,7 @@ async def _run_checks() -> list[str]:
                 {"entry": {"action": "placed", "data": "完成"}},
             ),
             EvidenceEvent(
-                "terminal", "observe_end", "2026-09-05T12:00:03.000+00:00", {"entry": {"action": "task2_done"}}
+                "terminal", "observe_end", "2026-09-05T12:00:03.000+00:00", {"entry": {"action": "task2_incomplete"}}
             ),
         ]
         report = build_debug_report(scenario=sc, events=events, truth={"blocks": []})
@@ -263,7 +278,7 @@ async def _run_checks() -> list[str]:
             parsed["scenario"]["name"] == "move_tray_during_travel"
             and parsed["observation"]["auto_judgement"]["anomaly_recognized"] is False
             and len(parsed["timeline"]) == 4
-            and terminal_entry.get("action") == "task2_done"
+            and terminal_entry.get("action") == "task2_incomplete"
             and run_path.exists()
         )
         if not _check("report/run.json 结构与落盘", ok):
@@ -291,6 +306,26 @@ async def _run_checks() -> list[str]:
             len(manifest.items.get("final_view", {}).get("files", [])) == 1,
         ):
             failures.append("evidence_collect")
+        # P1-1 回归：合并副本唯一落点=证据目录 logs/agent.log，源 data/logs 只读不发生产物
+        merged_log = out / "logs" / "agent.log"
+        if not _check(
+            "agent.log 合并副本落证据目录且源目录只读（P1-1）",
+            merged_log.exists() and not (log_dir / "agent.log").exists(),
+        ):
+            failures.append("evidence_agent_log_location")
+        merged_text = merged_log.read_text(encoding="utf-8")
+        if not _check(
+            "agent.log 合并顺序旧→新（P1-1）",
+            merged_text.index("placed") < merged_text.index("task2_incomplete"),
+        ):
+            failures.append("evidence_agent_log_order")
+        if not _check(
+            "agent 原始文件保留且无 speech/eai_box 误入（P2-3，样例无该类源文件）",
+            (out / "logs" / "20260905_123456.log").exists()
+            and not (out / "logs" / "speech").exists()
+            and not (out / "logs" / "eai_box").exists(),
+        ):
+            failures.append("evidence_log_split")
         if not _check(
             "simulator_log 不可得原因如实列出",
             "simulator_log" in manifest.items and "unavailable" in manifest.items["simulator_log"],
