@@ -22,12 +22,12 @@ pytest.importorskip(
 
 from render_testkit import make_render_state  # noqa: E402
 
+from simulator.config.mount import DEFAULT_TRAY_LINE_WIDTH_M  # noqa: E402
 from simulator.render.camera import VirtualCamera  # noqa: E402
 from simulator.render.optix.params import (  # noqa: E402
     _BLOCK_FACE_SRGB,
     _RING_COUNT,
     _RING_FIRST_OFFSET_M,
-    _RING_LINE_WIDTH_M,
     _RING_SPACING_M,
     frame_desc_from_snapshot,
     static_scene_desc_from_snapshot,
@@ -237,19 +237,24 @@ class TestFrameInstances:
         assert meshes.count("prism") == 3  # 法兰盘 + 吸盘柱 + 吸嘴
 
     def test_ring_layout_constants_match_tray_print_js(self):
-        """框线版式常量与 JS tray_print.js 单一源一致（#1347，防跨语言漂移）。"""
+        """框线版式固定常量与 JS tray_print.js 单一源一致（#1347，防跨语言漂移）；
+        可调线宽（#1350）锁「JS 默认常量 = 服务端 mount 默认值」——两端都消费
+        运行值（快照/载荷），默认值同源是漂移防线。"""
         text = _TRAY_PRINT_JS.read_text(encoding="utf-8")
-        js = {name: float(value) for name, value in re.findall(r"export const (RING_\w+) = ([0-9.]+);", text)}
+        js = {name: float(value) for name, value in re.findall(r"export const (\w+) = ([0-9.]+);", text)}
         assert js["RING_COUNT"] == _RING_COUNT
         assert js["RING_FIRST_OFFSET"] == pytest.approx(_RING_FIRST_OFFSET_M)
         assert js["RING_SPACING"] == pytest.approx(_RING_SPACING_M)
-        assert js["RING_LINE_WIDTH"] == pytest.approx(_RING_LINE_WIDTH_M)
+        assert js["DEFAULT_RING_LINE_WIDTH"] == pytest.approx(DEFAULT_TRAY_LINE_WIDTH_M)
 
     def test_tray_print_ring_strips_geometry(self, snapshot):
-        """打印纹环条（#1347）：每槽 20 环 × 4 条；环带半宽自色块外缘 0.5mm 起 1mm
-        等距（任务书规格）；条中心 z = 板顶 + 0.8mm（JS decal 同高）。"""
+        """打印纹环条（#1347/#1350）：每槽 20 环 × 4 条；环带半宽自色块外缘 0.5mm
+        起 1mm 等距（任务书规格）；线宽 = 快照运行值（默认 0.2mm）；条中心 z =
+        板顶 + 0.8mm（JS decal 同高）。"""
         world = snapshot.world
         geometry = world.geometry
+        line_width = snapshot.tray_line_width
+        assert line_width == pytest.approx(DEFAULT_TRAY_LINE_WIDTH_M)  # 默认 0.2mm（#1350）
         frame = frame_desc_from_snapshot(snapshot)
         strips = [i for i in frame.instances if i.material == "tray_print_ink"]
         assert len(strips) == len(world.tray.slots) * _RING_COUNT * 4
@@ -264,7 +269,7 @@ class TestFrameInstances:
             own = strips[slot_index * _RING_COUNT * 4 : (slot_index + 1) * _RING_COUNT * 4]
             for k in range(_RING_COUNT):
                 h = geometry.slot_patch_half + _RING_FIRST_OFFSET_M + k * _RING_SPACING_M
-                w = _RING_LINE_WIDTH_M
+                w = line_width
                 ring = own[k * 4 : (k + 1) * 4]
                 # 上/下横条：宽 2h+w、厚 w、中心 y = ±h（托盘局部系）
                 for strip, oy in ((ring[0], h), (ring[1], -h)):
@@ -282,12 +287,26 @@ class TestFrameInstances:
                     assert strip.mesh == "quad"
                     # 条中心 z = 托盘面中心 z + 板顶 + 0.8mm
                     assert strip.transform[11] == pytest.approx(tray.pose3d[2] + plate_top_z + 0.0008)
-        # 规格锚：首环内缘贴色块外缘（0.5mm − 0.2mm 半线宽 = 0.3mm 间隙），
-        # 最外环外缘距色块外缘 19.7mm（≈ 真机 19.5mm 线中心 + 半线宽）
-        inner_edge = _RING_FIRST_OFFSET_M - _RING_LINE_WIDTH_M / 2
-        outer_edge = _RING_FIRST_OFFSET_M + (_RING_COUNT - 1) * _RING_SPACING_M + _RING_LINE_WIDTH_M / 2
-        assert inner_edge == pytest.approx(0.0003)
-        assert outer_edge == pytest.approx(0.0197)
+        # 规格锚（默认线宽 0.2mm）：首环内缘距色块外缘 0.4mm（0.5mm − 0.1mm 半线宽），
+        # 最外环外缘距色块外缘 19.6mm（0.5mm + 19×1mm + 0.1mm 半线宽）
+        inner_edge = _RING_FIRST_OFFSET_M - line_width / 2
+        outer_edge = _RING_FIRST_OFFSET_M + (_RING_COUNT - 1) * _RING_SPACING_M + line_width / 2
+        assert inner_edge == pytest.approx(0.0004)
+        assert outer_edge == pytest.approx(0.0196)
+
+    def test_tray_print_ring_strips_follow_snapshot_line_width(self):
+        """线宽是快照运行值（#1350 面板可调）：非默认线宽经 RenderState 构造注入后，
+        环条几何跟随变化（不是模块常量）。"""
+        world = default_world(seed=42)
+        custom = 0.0003
+        snapshot = make_render_state(tray_line_width=custom).snapshot(world, VirtualCamera())
+        frame = frame_desc_from_snapshot(snapshot)
+        strips = [i for i in frame.instances if i.material == "tray_print_ink"]
+        # 首槽首环上横条：厚 = 线宽
+        assert strips[0].transform[5] == pytest.approx(custom)
+        # 竖条长 = 2h−w 随线宽缩短（h = 槽半宽 + 首线偏移）
+        h = snapshot.world.geometry.slot_patch_half + _RING_FIRST_OFFSET_M
+        assert strips[2].transform[5] == pytest.approx(2.0 * h - custom)
 
     def test_table_transform_places_workbench(self, snapshot):
         frame = frame_desc_from_snapshot(snapshot)

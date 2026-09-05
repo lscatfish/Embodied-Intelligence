@@ -18,6 +18,7 @@ from simulator.config.mount import (
     DEFAULT_PT_SAMPLES,
     DEFAULT_RENDER_BACKEND,
     DEFAULT_RENDER_ENGINE,
+    DEFAULT_TRAY_LINE_WIDTH_M,
     OPTIX_PROFILES,
     CollisionLimits,
     RenderConfig,
@@ -29,9 +30,11 @@ from simulator.config.mount import (
     load_materials,
     load_render_config,
     load_toolhead_mount,
+    load_tray_print_line_width,
     save_camera_distortion,
     save_render_optix_profile,
     save_toolhead_mount,
+    save_tray_print_line_width,
 )
 from simulator.render.camera import NO_DISTORTION
 from simulator.world.entities import CAMERA_DX_DEFAULT
@@ -288,6 +291,50 @@ def test_save_camera_distortion_rejects_wrong_length(tmp_path) -> None:
     VirtualCamera 构造同口径，不静默截断/补零）。"""
     with pytest.raises(ValueError, match="5"):
         save_camera_distortion((0.1, 0.2), tmp_path / "simulator.yaml")
+
+
+# ---------- 托盘框线线宽（tray_print 节，#1350 面板可调 + 显式保存） ----------
+
+
+def test_tray_line_width_missing_file_returns_default(tmp_path) -> None:
+    """文件缺失/节缺省/键缺省 → 内置默认 0.2mm（DEFAULT_TRAY_LINE_WIDTH_M）。"""
+    assert load_tray_print_line_width(tmp_path / "simulator.yaml") == DEFAULT_TRAY_LINE_WIDTH_M
+    path = tmp_path / "simulator.yaml"
+    path.write_text("camera:\n  dx: 0.08\n", encoding="utf-8")
+    assert load_tray_print_line_width(path) == DEFAULT_TRAY_LINE_WIDTH_M  # 节缺省
+    path.write_text("tray_print:\n", encoding="utf-8")
+    assert load_tray_print_line_width(path) == DEFAULT_TRAY_LINE_WIDTH_M  # 键缺省
+
+
+def test_tray_line_width_roundtrip(tmp_path) -> None:
+    """保存写回 tray_print 节（保留注释/其他节）→ load 读回同值。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("# 顶注释\ncamera:\n  dx: 0.08  # 行内注释\n", encoding="utf-8")
+    save_tray_print_line_width(0.0003, path)
+    text = path.read_text(encoding="utf-8")
+    assert "顶注释" in text and "行内注释" in text
+    assert yaml.safe_load(text)["camera"]["dx"] == pytest.approx(0.08)  # 其他节不动
+    assert load_tray_print_line_width(path) == pytest.approx(0.0003)
+
+
+def test_tray_line_width_out_of_range_rejected(tmp_path) -> None:
+    """越界（0.1~0.6mm 外）/ 非数值：load 与 save 同源校验（validate_tray_line_width）
+    抛 SimulatorError——不出现「能写进文件却读不回来」的值。"""
+    path = tmp_path / "simulator.yaml"
+    for bad in (0.00005, 0.001, "thin"):
+        with pytest.raises(SimulatorError, match="tray_print.ring_line_width"):
+            save_tray_print_line_width(bad, path)
+        path.write_text(yaml.safe_dump({"tray_print": {"ring_line_width": bad}}), encoding="utf-8")
+        with pytest.raises(SimulatorError, match="tray_print.ring_line_width"):
+            load_tray_print_line_width(path)
+
+
+def test_tray_print_unknown_key_rejected(tmp_path) -> None:
+    """tray_print 节未知键 → SimulatorError（节子键白名单，各节 loader 同口径）。"""
+    path = tmp_path / "simulator.yaml"
+    path.write_text("tray_print:\n  ring_line_width: 0.0002\n  ink_color: black\n", encoding="utf-8")
+    with pytest.raises(SimulatorError, match="tray_print"):
+        load_tray_print_line_width(path)
 
 
 # ---------- 光照定义（lighting 节，#923 / ADR 0025） ----------
