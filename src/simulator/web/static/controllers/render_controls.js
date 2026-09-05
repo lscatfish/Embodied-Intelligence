@@ -1,30 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
-// render_controls —— 灯光/材质下拉 change + 镜头畸变调参 + OptiX 档位控制器
-// （issue #872，原 app.js「环境光档」「表面材质」「镜头畸变调参」三分区；#961
-// 增 OptiX 渲染档区）。灯光/材质下拉切换 → POST 写服务端 RenderState 唯一运行态
-// （#923：CAPTURE 与面板预览两个出图链路共享）→ 立即 pollView 拉回完整定义并
-// 应用面板场景（光照/材质的完整定义只在服务端，POST 响应只有档名——视图载荷才
-// 带完整定义）；畸变五数值输入改动即生效 + 保存/重置。载荷组装在 panel_logic
-// 纯逻辑（lightingRequest/materialRequest/DISTORTION_PARAMS/distortionRequest/
-// flattenDistortionResponse/optixProfileOptions/optixProfileRequest/
-// flattenOptixProfileResponse，node 单测覆盖）。下拉构建/同步与 postJson/pollView
-// 在 observers（buildLightingSelect/fetchMaterials/sync* 属「视图 → 面板 UI 更新」
-// 域，本件只负责用户 change 交互）。模块级调参状态（distortionValues/
-// distortionNumbers/optix 状态）留在本件，不进 PanelState。
+// render_controls —— 灯光/材质下拉 change + 镜头畸变调参 + 托盘框线线宽调参 +
+// OptiX 档位控制器（issue #872，原 app.js「环境光档」「表面材质」「镜头畸变调参」
+// 三分区；#961 增 OptiX 渲染档区；#1350 增托盘框线线宽区）。灯光/材质下拉切换 →
+// POST 写服务端 RenderState 唯一运行态（#923：CAPTURE 与面板预览两个出图链路共享）
+// → 立即 pollView 拉回完整定义并应用面板场景（光照/材质的完整定义只在服务端，
+// POST 响应只有档名——视图载荷才带完整定义）；畸变五数值输入与框线线宽（毫米）
+// 改动即生效 + 保存/重置。载荷组装在 panel_logic 纯逻辑（lightingRequest/
+// materialRequest/DISTORTION_PARAMS/distortionRequest/flattenDistortionResponse/
+// TRAY_LINE_WIDTH_UI/trayLineWidthRequest/flattenTrayLineWidthResponse/
+// optixProfileOptions/optixProfileRequest/flattenOptixProfileResponse，node 单测
+// 覆盖）。下拉构建/同步与 postJson/pollView 在 observers（buildLightingSelect/
+// fetchMaterials/sync* 属「视图 → 面板 UI 更新」域，本件只负责用户 change 交互）。
+// 模块级调参状态（distortionValues/distortionNumbers/optix 状态）留在本件，不进
+// PanelState。
 
 import { postJson, pollView, syncLightingSelect, syncMaterialSelect } from "./observers.js";
+import { applyTrayLineWidth } from "../scene/index.js";
 import {
   DISTORTION_PARAMS,
+  TRAY_LINE_WIDTH_UI,
   distortionRequest,
   flattenDistortionResponse,
   flattenOptixProfileResponse,
+  flattenTrayLineWidthResponse,
   lightingRequest,
   materialRequest,
   optixProfileOptions,
   optixProfileRequest,
+  trayLineWidthRequest,
 } from "../panel_logic.js";
 
 let state = null; // PanelState（app.js 创建，init 注入：currentLighting/currentMaterials）
+let scene = null; // createScene 产物（init deps.scene 注入；框线线宽变化重建 decal 用）
 
 // ---------- 环境光档（#795 双光源模型；#923 写 RenderState） ----------
 // 下拉切换 → POST /api/render/lighting（写服务端 RenderState 环境层——只动环境光
@@ -142,6 +149,60 @@ function bindDistortionSaveReload() {
   });
 }
 
+// ---------- 托盘框线线宽（#1350） ----------
+// 单值数值输入（毫米，范围/步进 = panel_logic TRAY_LINE_WIDTH_UI）；改动即 POST
+// 生效（写服务端 RenderState，下次出图经快照载荷下发；面板侧同步推
+// applyTrayLineWidth 懒重建 decal），「保存」显式写回 simulator.yaml tray_print
+// 节、「重置」回读文件值（同 #469 定案：调参不自动落盘）。
+const trayLineWidthInput = () => document.getElementById("trayLineWidthInput");
+
+function trayLineWidthStatus(text) {
+  document.getElementById("trayLineWidthStatus").textContent = text ?? "";
+}
+
+// 回读当前运行态线宽（GET /api/tray-print/line-width）填充数值输入并同步场景
+// decal：初始化与调参失败复位共用（服务端拒绝后回读权威值）。
+async function fetchTrayLineWidth() {
+  const data = await fetch("/api/tray-print/line-width").then((r) => r.json());
+  const widthMm = flattenTrayLineWidthResponse(data);
+  trayLineWidthInput().value = String(widthMm);
+  applyTrayLineWidth(scene, data.ring_line_width);
+}
+
+async function submitTrayLineWidthChange() {
+  try {
+    trayLineWidthStatus("");
+    const data = await postJson("/api/tray-print/line-width", trayLineWidthRequest(trayLineWidthInput().value));
+    applyTrayLineWidth(scene, data.ring_line_width);
+  } catch (error) {
+    trayLineWidthStatus(error.message);
+    await fetchTrayLineWidth(); // 服务端拒绝（越界 422）→ 回读权威值复位
+  }
+}
+
+function bindTrayLineWidthControls() {
+  trayLineWidthInput().addEventListener("change", submitTrayLineWidthChange);
+  document.getElementById("trayLineWidthSaveBtn").addEventListener("click", async () => {
+    try {
+      trayLineWidthStatus("");
+      await postJson("/api/tray-print/line-width/save", {});
+      trayLineWidthStatus("已保存到 simulator.yaml");
+    } catch (error) {
+      trayLineWidthStatus(error.message);
+    }
+  });
+  document.getElementById("trayLineWidthReloadBtn").addEventListener("click", async () => {
+    try {
+      trayLineWidthStatus("");
+      await postJson("/api/tray-print/line-width/reload", {});
+      await fetchTrayLineWidth(); // 数值输入 + 场景 decal 回读文件值
+      trayLineWidthStatus("已重置为文件值");
+    } catch (error) {
+      trayLineWidthStatus(error.message);
+    }
+  });
+}
+
 // ---------- OptiX 渲染档（#961 / ADR 0025 决策 8） ----------
 // 独立按操作回读（不进 10Hz /api/panel/view——低频控制状态不污染世界视图）：
 // 初始化 GET 状态；非 OptiX 后端（available=false）select/按钮禁用；切换期间禁用
@@ -220,11 +281,14 @@ function bindOptixProfileControls() {
 
 export function init(panelState, deps) {
   state = panelState;
+  scene = deps.scene;
   bindLightingChange();
   bindMaterialChange();
   buildDistortionPanel(); // 镜头畸变调参（#795）：先建行，再回读运行态系数
   fetchDistortion().catch((error) => console.error("镜头畸变系数回读失败", error));
   bindDistortionSaveReload();
+  bindTrayLineWidthControls(); // 托盘框线线宽（#1350）：先绑控件，再回读运行态
+  fetchTrayLineWidth().catch((error) => console.error("托盘框线线宽回读失败", error));
   bindOptixProfileControls(); // OptiX 档位（#961）：先绑控件，再回读权威状态
   fetchOptixProfile().catch((error) => console.error("OptiX 档位状态回读失败", error));
 }

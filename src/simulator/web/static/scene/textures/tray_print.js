@@ -14,9 +14,11 @@
 // 环组版式（#1347，任务书「每条线间隔为 1mm」+ 真机打印件实测定参，参照图
 // tests/embodied_agent/data/pack4_task2/photos/00_20260801113939064.jpg，标尺
 // 9.57px/mm）：20 条细线、线中心距色块外缘 0.5mm 起每 1mm 一条（最外线距外缘
-// 19.5mm）、线宽 ~0.4mm、环与色块同为严格正方形；油墨近黑微透明（alpha 0.7，
-// 打印墨迹不遮死纸纹）。OptiX 出图路径的几何镜像在 render/optix/params.py
-// （常量镜像由 test_params.py 锁同步——改本文件参数必须同步改它）。
+// 19.5mm）、环与色块同为严格正方形；油墨近黑微透明（alpha 0.7，打印墨迹不遮死
+// 纸纹）。线宽自 #1350 起为**面板可调运行值**（默认 0.2mm、范围 0.1~0.6mm，
+// 权威值 = 服务端 RenderState，经 CapturePayload / 面板 API 下发），本模块只保留
+// 缺省常量。OptiX 出图路径的几何镜像在 render/optix/params.py（固定版式常量由
+// test_params.py 锁同步——改本文件版式参数必须同步改它）。
 
 import { trayLocalPoint } from "../coords.js";
 
@@ -24,7 +26,10 @@ import { trayLocalPoint } from "../coords.js";
 export const RING_COUNT = 20; // 嵌套层数（真机打印件实测 20 条）
 export const RING_FIRST_OFFSET = 0.0005; // 首线中心距槽色块外缘（0.5mm）
 export const RING_SPACING = 0.001; // 线间隔 1mm（任务书规格）
-export const RING_LINE_WIDTH = 0.0004; // 油墨线宽（真机实测半峰宽 0.31~0.52mm）
+// 默认油墨线宽 0.2mm（#1350 面板可调，owner 裁决 2026-09-05；旧默认 0.4mm 来自
+// 真机实测半峰宽 0.31~0.52mm，实拍清晰度有限口径有误差）。与服务端
+// config/mount.py DEFAULT_TRAY_LINE_WIDTH_M 同源（test_params.py 锁一致）
+export const DEFAULT_RING_LINE_WIDTH = 0.0002;
 export const RING_LINE_ALPHA = 0.7; // 油墨不透明度（打印墨迹是灰黑不是死黑）
 
 /**
@@ -49,19 +54,21 @@ export function trayRingLayout(view, geometry) {
 
 /**
  * 构建打印纹 decal 网格（透明底 canvas + 同心方环描边），挂入托盘组。
- * 线宽按像素密度折算：画布 2048 边对应板宽 2×plateHalfX（297mm ≈ 6.9px/mm，
- * 0.4mm 线宽 ≈ 2.8px）。
+ * 线宽按像素密度折算：画布 4096 边对应板宽 2×plateHalfX（297mm ≈ 13.8px/mm，
+ * 默认 0.2mm 线宽 ≈ 2.8px 正常栅格化；#1350 前画布 2048（6.9px/mm），0.2mm
+ * 折算仅 1.4px 会触发 2px 保底、实际渲染成 ~0.29mm 等效线宽，规格失真）。
  *
  * @param {object} THREE three 命名空间
  * @param {object} view world.panel_view()
  * @param {object} geometry panel_view.geometry
  * @param {THREE.Group} trayGroup 托盘组（decal 挂为其子对象，随托盘位姿）
+ * @param {number} [lineWidthM] 油墨线宽（米；缺省 = DEFAULT_RING_LINE_WIDTH）
  * @returns {THREE.Mesh}
  */
-export function buildTrayPrintDecal(THREE, view, geometry, trayGroup) {
+export function buildTrayPrintDecal(THREE, view, geometry, trayGroup, lineWidthM = DEFAULT_RING_LINE_WIDTH) {
   const layout = trayRingLayout(view, geometry);
   // 画布按板面长宽比开（297×210mm A4），避免方形画布被非方形板面拉伸变形
-  const sizeX = 2048;
+  const sizeX = 4096;
   const sizeY = Math.round((sizeX * layout.plateHalfY) / layout.plateHalfX);
   const canvas = document.createElement("canvas");
   canvas.width = sizeX;
@@ -74,7 +81,7 @@ export function buildTrayPrintDecal(THREE, view, geometry, trayGroup) {
   // 局部 y 轴须翻转映射（canvas 行向下 = 局部 y 向下，否则版式上下颠倒）
   const pxPerM = sizeX / (layout.plateHalfX * 2);
   const toCanvas = (x, y) => [(x + layout.plateHalfX) * pxPerM, (layout.plateHalfY - y) * pxPerM];
-  const lineWidthPx = Math.max(2, Math.round(RING_LINE_WIDTH * pxPerM)); // 0.4mm 油墨线宽
+  const lineWidthPx = Math.max(2, Math.round(lineWidthM * pxPerM)); // 油墨线宽（米 → 像素）
 
   ctx.strokeStyle = `rgba(20, 20, 20, ${RING_LINE_ALPHA})`;
   ctx.lineWidth = lineWidthPx;

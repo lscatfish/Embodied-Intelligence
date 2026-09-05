@@ -28,7 +28,7 @@ import { applyLighting, applyWristLight, attachWristLight, createLights } from "
 import { applyMaterials } from "./materials.js";
 import { createFinishPass } from "./post/finish.js";
 import { createToneMapPass } from "./post/tone_map.js";
-import { buildTrayPrintDecal } from "./textures/tray_print.js";
+import { DEFAULT_RING_LINE_WIDTH, buildTrayPrintDecal } from "./textures/tray_print.js";
 
 /**
  * 创建场景骨架（渲染器 + 场景 + 灯光 + 基系根组 + 交互相机/轨道控制）。
@@ -106,6 +106,38 @@ export function createScene(container, { width, height, interactive }) {
 }
 
 /**
+ * 托盘框线线宽运行值推入（#1350 面板可调）：值变化时置脏标记，下一次 applyView
+ * 重建打印纹 decal（懒重建——applyView 持有重建所需的首帧 view/geometry，本函数
+ * 不复制副本）。面板页 10Hz 轮询即时生效；出图页 renderCapture 在 applyView 前
+ * 调用本函数推入 payload.tray_line_width。
+ *
+ * @param {ReturnType<typeof createScene>} scene
+ * @param {number | undefined} lineWidthM 线宽（米；undefined/缺失 → 默认 0.2mm）
+ */
+export function applyTrayLineWidth(scene, lineWidthM) {
+  const width = lineWidthM ?? DEFAULT_RING_LINE_WIDTH;
+  if (scene.trayLineWidth === width) return;
+  scene.trayLineWidth = width;
+  scene.trayPrintDirty = true;
+}
+
+/** 重建托盘打印纹 decal（线宽变化）：拆旧网格（释放 canvas 纹理/材质/几何）→ 按当前线宽重建。 */
+function rebuildTrayPrintDecal(scene, view) {
+  const old = scene.entities.trayPrintDecal;
+  scene.entities.trayGroup.remove(old);
+  old.material.map.dispose();
+  old.material.dispose();
+  old.geometry.dispose();
+  scene.entities.trayPrintDecal = buildTrayPrintDecal(
+    THREE,
+    view,
+    view.geometry,
+    scene.entities.trayGroup,
+    scene.trayLineWidth ?? DEFAULT_RING_LINE_WIDTH
+  );
+}
+
+/**
  * 视图 → 场景摆位（现 app.js applyView 迁入，issue #752）：实体首帧按
  * view.geometry 构建（几何单一事实源 = 服务端实体/模块常量），此后每帧只摆位。
  * 面板页与出图页共用同一实现，面板 UI（状态栏/泵音/按钮）不在此模块。
@@ -121,8 +153,19 @@ export function applyView(scene, view) {
     // scene.wristLightDef（出图页 = payload.wrist，面板页 = 视图载荷 lighting.wrist）
     attachWristLight(scene.lights, scene.entities.cameraBox, scene.wristLight);
     // 托盘打印纹 decal（拟真渲染）：槽位同心方环，版式由首帧视图的槽位局部坐标
-    // 定格（槽位相对托盘几何固定，世界模型里槽偏不可变）
-    scene.entities.trayPrintDecal = buildTrayPrintDecal(THREE, view, view.geometry, scene.entities.trayGroup);
+    // 定格（槽位相对托盘几何固定，世界模型里槽偏不可变）；线宽取运行值（#1350
+    // applyTrayLineWidth 推入，缺省 = 默认 0.2mm）
+    scene.entities.trayPrintDecal = buildTrayPrintDecal(
+      THREE,
+      view,
+      view.geometry,
+      scene.entities.trayGroup,
+      scene.trayLineWidth ?? DEFAULT_RING_LINE_WIDTH
+    );
+  } else if (scene.trayPrintDirty) {
+    // 线宽运行值变化（#1350）：懒重建 decal（旧网格释放，新版式不变只变线宽）
+    rebuildTrayPrintDecal(scene, view);
+    scene.trayPrintDirty = false;
   }
   const { tableMesh, trayGroup, slotMeshes, blockMeshes, cardMeshes, toolheadGroup, suctionColumn, suctionTip, cameraBox } =
     scene.entities;
@@ -217,8 +260,10 @@ export async function renderCapture(scene, payload) {
   camera.matrixWorldNeedsUpdate = true; // 强制级联重算 matrixWorld / matrixWorldInverse
 
   // 摆位（首次同时按 view.geometry 建实体；腕部光参数定义须先入 scene，首帧
-  // attachWristLight 消费）
+  // attachWristLight 消费）；框线线宽须在 applyView 前推入（首帧建 decal 或
+  // 线宽变化懒重建都消费它，#1350）
   scene.wristLight = payload.wrist;
+  applyTrayLineWidth(scene, payload.tray_line_width);
   applyView(scene, payload.view);
 
   // 任务卡纹理（#960：内容只来自快照纹理链）：纹理增量已由 window.__capture 的
