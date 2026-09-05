@@ -170,9 +170,10 @@ static/
   `POST /api/camera/distortion`（五系数全量，对 CAPTURE 与面板预览两个渲染器同步
   `set_distortion`，下次出图经 CapturePayload.distortion 由 GLSL 后处理生效；缺字段/
   非数值 422；只改运行态不落盘）+ `POST /api/camera/distortion/save`（
-  `save_camera_distortion` 写回 simulator.yaml camera 节，ruamel round-trip；无畸变
-  能力渲染器 409）+ `POST /api/camera/distortion/reload`（从文件重读系数重置运行态，
-  文件缺失/键缺省 → 全零、文件损坏 409）。
+  `_merge_into_active` 把五系数写入**激活渲染档案** distortion 节，其余节保留；
+  无畸变能力渲染器 409）+ `POST /api/camera/distortion/reload`（从激活档案重读
+  系数重置运行态，指针缺失自动补 default、档案损坏 409——写回目标自 simulator.yaml
+  迁移至档案，issue #1412）。
 - `web/routes/` — 路由子包（issue #868）：app.py 单工厂拆出的 7 域路由，每域一个
   `register_xxx_routes(router, ctx)`（ctx = app.py 组合根构造的 `PanelContext`）；
   端点归属：`scene.py`（视图/画面/裁判拖拽/随机重置/任务卡/场景锁，14 端点）、
@@ -197,9 +198,11 @@ static/
   回车即调参生效（相机直写 + 吸盘 rematerialize，即时生效不落盘），「保存到
   simulator.yaml」/「重置为文件值」按钮显式持久化与回读。**镜头畸变调参区（issue
   #795）**：五数值输入（k1/k2/p1/p2/k3，逐参数注释见 panel_logic.js
-  `DISTORTION_PARAMS`，纯数值无硬边界）实时调畸变（POST `/api/camera/distortion`，
-  改动即生效、不落盘），「保存到 simulator.yaml」/「重置为文件值」按钮显式持久化
-  与回读（save/reload 端点）。**OptiX 渲染档区（#961 / ADR 0025 决策 8）**：
+`DISTORTION_PARAMS`，纯数值无硬边界）实时调畸变（POST `/api/camera/distortion`，
+改动即生效、不落盘），「保存到设备档案」/「重置为档案值」按钮显式持久化与回读
+（save/reload 端点，写回激活渲染档案 #1412）。同样「托盘框线」区（#1350）与
+「OptiX 渲染档」区的保存/重置文案同步为档案口径（#1412；OptiX 档位本身仍写回
+simulator.yaml `render.optix.profile`）。**OptiX 渲染档区（#961 / ADR 0025 决策 8）**：
 原生 select 四档下拉 + 【应用】【保存】【重置】三命令（独立按操作回读
 GET/POST `/api/render/optix-profile`，不进 10Hz panel view 轮询）——「应用」只改
 运行态（候选 renderer prepare 就绪后帧边界换入，失败保留旧档），「保存」写
@@ -215,7 +218,8 @@ ok:false + 原因），删除（`/api/profiles/delete`）清档案与激活指�
 `/api/profiles` 返回 `{names, active}`，active 指向的档案标注「当前」。载入后经
 现有同步链路刷新面板（pollView 同步场景/材质 + render_controls 的
 fetchDistortion/fetchTrayLineWidth 回读畸变/线宽输入），下次启动 runner 自动
-恢复激活档案（issue #1410）。**点选 + 姿态人工干预
+恢复激活档案（issue #1410）；渲染域畸变/线宽的 save/reload 端点（#1412）改写
+**激活档案**——与档案区选择器是同一持久层（经 `ctx.profile_store` 读写）。**点选 + 姿态人工干预
   （issue #503）**：3D 观察窗单击方块/托盘板/任务卡（拖拽阈值内视为点选，位移 >
   阈值才走拖拽）选中对象，侧栏"选中对象"面板显示对象名，方块可【扶正】/【全部
   扶正】（【全部扶正】为一键把所有方块原地立正的全局操作，不依赖选中态；持有中

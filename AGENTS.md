@@ -98,7 +98,7 @@ git checkout -- CLAUDE.md .claude/skills
 | `.github/` | CI 工作流（`ci.yml`、`warm-cache.yml`）与 PR 模板，只有main和building分支有pr的ci |
 | `assets/` | 预合成语音素材（`speech/*.wav`） |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案），仅主线无法运行时考虑 |
-| `simulator.yaml` | 仿真器配置：工具头安装参数（`camera:` 偏移/倾角/畸变系数、`suction:` 下垂/倾角/静止长度，ADR 0018）、`collision:` 碰撞钳制阈值、`lighting:` 光照完整定义（预设表/腕部光/阴影/PT 参数唯一真相源，ADR 0025）、`render:` 渲染后端（backend/webgl/optix）、`tray_print:` 托盘框线线宽（#1350 面板可调）；仅仿真器消费，与真机 `.env` 零关系，缺失取内置默认 |
+| `simulator.yaml` | 仿真器配置：工具头安装参数（`camera:` 安装偏移/倾角/转角、`suction:` 下垂/倾角/静止长度，ADR 0018）、`collision:` 碰撞钳制阈值、`lighting:` 光照完整定义（预设表/腕部光/阴影/PT 参数唯一真相源，ADR 0025）、`render:` 渲染后端（backend/webgl/optix）；仅仿真器消费，与真机 `.env` 零关系，缺失取内置默认；畸变五系数与托盘框线线宽（#1350）自 #1412 起面板保存/读回走激活渲染档案（`data/sim_profiles/`），yaml 旧键启动时自动迁移进档案 |
 | `simulator_materials/` | 仿真材质档案（glTF metallic-roughness JSON），JS 经 `/materials/` 静态路由消费（目录即档案唯一数据源） |
 | `deploy/` | 部署到 EAI_BOX 的 Linux 包：`linux/bridge_dist/`（音频桥接）+ `linux/speech_dist/`（盒子端推理）+ `remote_deploy.py`（一键 SSH 部署）；改 `speech/` 必须同步对应部署包 |
 | `docs/` | 文档库：`design/`（领域文档）、`devlog/`（按月归档）、`adr/`、`agents/`、`calibration/`（标定指南）、`research/`（调研与实测记录）、`archive/`（冻结归档）；导航见 [docs/AGENTS.md](docs/AGENTS.md)；`THIRD_PARTY_LICENSES.md` 第三方许可清单（改 LICENSE 或增删依赖须同步） |
