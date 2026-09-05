@@ -225,6 +225,17 @@
         <label>任务卡 2</label>
         <input type="file" id="card2File" accept="image/*" />
       </div>
+      <h2>设备档案</h2>
+      <div class="row">
+        <input type="text" id="profileNameInput" placeholder="档案名" />
+        <button id="profileSaveBtn">保存</button>
+      </div>
+      <div class="row">
+        <select id="profileSelect"></select>
+        <button id="profileLoadBtn">载入</button>
+        <button id="profileDeleteBtn">删除</button>
+      </div>
+      <p class="section-note">保存当前渲染档案（镜头畸变/托盘框线线宽/表面材质）；载入即切换设备渲染参数；下次启动自动恢复激活档案。</p>
       <h2>布局存档</h2>
       <div class="row">
         <input type="text" id="layoutNameInput" placeholder="布局名" />

@@ -108,7 +108,8 @@ function buildDistortionPanel() {
 
 // 回读当前运行态系数（GET /api/camera/distortion）填充数值输入：初始化与调参失败
 // 复位共用（服务端拒绝后回读权威值）。null（渲染器无畸变能力）显示为 0。
-async function fetchDistortion() {
+// 导出供 profile_panel 载入档案后复用同一条回读链路（禁止第二条同步通道，#1411）。
+export async function fetchDistortion() {
   const data = await fetch("/api/camera/distortion").then((r) => r.json());
   for (const [key, value] of Object.entries(flattenDistortionResponse(data))) {
     distortionValues[key] = value ?? 0;
@@ -162,7 +163,8 @@ function trayLineWidthStatus(text) {
 
 // 回读当前运行态线宽（GET /api/tray-print/line-width）填充数值输入并同步场景
 // decal：初始化与调参失败复位共用（服务端拒绝后回读权威值）。
-async function fetchTrayLineWidth() {
+// 导出供 profile_panel 载入档案后复用同一条回读链路（禁止第二条同步通道，#1411）。
+export async function fetchTrayLineWidth() {
   const data = await fetch("/api/tray-print/line-width").then((r) => r.json());
   const widthMm = flattenTrayLineWidthResponse(data);
   trayLineWidthInput().value = String(widthMm);
