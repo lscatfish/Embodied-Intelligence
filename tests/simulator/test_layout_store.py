@@ -217,13 +217,13 @@ def test_load_data_unknown_key_rejected(tmp_path) -> None:
 
 
 def test_load_data_illegal_color_rejected(tmp_path) -> None:
-    """非法颜色名 → SimulatorError 带文件路径。"""
+    """非法颜色名 → SimulatorError 带文件路径（#1421 起 cyan 合法，取枚举外色名）。"""
     store = LayoutStore(tmp_path)
     world = default_world(seed=42)
     store.save(world, "A")
     layout_path = tmp_path / "A" / "layout.yaml"
     text = layout_path.read_text(encoding="utf-8")
-    layout_path.write_text(text.replace("color: red", "color: cyan"), encoding="utf-8")
+    layout_path.write_text(text.replace("color: red", "color: magenta"), encoding="utf-8")
     with pytest.raises(SimulatorError, match="颜色"):
         store.load_data("A")
 
@@ -325,6 +325,63 @@ def test_load_data_missing_block_color_rejected(tmp_path) -> None:
     data["blocks"] = data["blocks"][:5]  # 删掉一个方块 → 缺一色
     layout_path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
     with pytest.raises(SimulatorError, match="方块颜色集合不完整"):
+        store.load_data("A")
+
+
+# ---------- 九块存档（#1421：六色必备各一 + 青/粉/棕可选各至多一） ----------
+
+
+def test_save_apply_roundtrip_nine_blocks(tmp_path) -> None:
+    """九块存档往返（#1421）：九块世界 save → 全新九块世界 apply → 九块逐一还原，
+    三色块 28mm 边长随实体还原、翻倒姿态不丢；三色块无槽位（落点不在槽 →
+    ON_TABLE 几何再推导）。"""
+    store = LayoutStore(tmp_path)
+    world = default_world(nine_blocks=True, seed=42)
+    # 挪一块三色块（验证位置还原）+ 侧翻后沉降（验证翻倒姿态还原）
+    cyan = next(b for b in world.blocks if b.color is BlockColor.CYAN)
+    world.set_block_pose(cyan, -0.05, -0.02, 0.3)
+    world.step(500)
+    tipped = world.block_pose(cyan)  # 存档时的引擎真值（基准）
+    store.save(world, "九块")
+
+    fresh = default_world(nine_blocks=True, seed=42)
+    store.apply(fresh, "九块")
+    assert len(fresh.blocks) == 9
+    assert {b.color for b in fresh.blocks} == set(BlockColor)
+    assert all(b.edge == 0.028 for b in fresh.blocks if b.color in (BlockColor.CYAN, BlockColor.PINK, BlockColor.BROWN))
+    fresh_cyan = next(b for b in fresh.blocks if b.color is BlockColor.CYAN)
+    p = fresh.block_pose(fresh_cyan)
+    for attr in ("x", "y", "z", "qw", "qx", "qy", "qz"):
+        assert getattr(p, attr) == pytest.approx(getattr(tipped, attr), abs=1e-6)
+    # 三色块无槽位：落点不在任何槽 → ON_TABLE（state 由落点几何再推导）
+    assert all(b.state is BlockState.ON_TABLE for b in fresh.blocks)
+
+
+def test_load_data_nine_blocks_missing_base_color_rejected(tmp_path) -> None:
+    """九块存档缺六色之一 → 拒绝（#1421：六色必备各一，青/粉/棕可选补救不了）。"""
+    store = LayoutStore(tmp_path)
+    world = default_world(nine_blocks=True, seed=42)
+    store.save(world, "A")
+    layout_path = tmp_path / "A" / "layout.yaml"
+    data = yaml.safe_load(layout_path.read_text(encoding="utf-8"))
+    # 删掉六色之一（保留全部三色）→ 校验层拒绝
+    data["blocks"] = [b for b in data["blocks"] if b["color"] != "green"]
+    layout_path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="方块颜色集合不完整"):
+        store.load_data("A")
+
+
+def test_load_data_extra_color_duplicate_rejected(tmp_path) -> None:
+    """三色重复（两个 cyan）→ 拒绝（#1421：青/粉/棕可选各至多一，重复即损坏）。"""
+    store = LayoutStore(tmp_path)
+    world = default_world(seed=42)
+    store.save(world, "A")
+    layout_path = tmp_path / "A" / "layout.yaml"
+    data = yaml.safe_load(layout_path.read_text(encoding="utf-8"))
+    template = {"pose3d": data["blocks"][2]["pose3d"], "color": "cyan"}
+    data["blocks"].extend([dict(template), dict(template)])  # 两个 cyan → 重复（六色仍在）
+    layout_path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="方块颜色重复"):
         store.load_data("A")
 
 

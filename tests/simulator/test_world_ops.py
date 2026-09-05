@@ -309,7 +309,7 @@ def test_rotate_yaw_bad_delta_rejected() -> None:
 def test_rotate_yaw_unknown_target_rejected() -> None:
     world = default_world(seed=1)
     with pytest.raises(ValueError):
-        world.rotate_yaw("block:cyan", 5)
+        world.rotate_yaw("block:magenta", 5)
     with pytest.raises(ValueError):
         world.rotate_yaw("car:1", 5)
     with pytest.raises(SimulatorError):

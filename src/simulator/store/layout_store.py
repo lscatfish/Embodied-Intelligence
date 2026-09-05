@@ -39,7 +39,13 @@ from pathlib import Path
 import yaml
 
 from robot_protocol.pose import RobotPose
-from simulator.world.entities import BlockColor, LayoutBlock, LayoutCard, LayoutData
+from simulator.world.entities import (
+    SLOT_COLORS,
+    BlockColor,
+    LayoutBlock,
+    LayoutCard,
+    LayoutData,
+)
 from simulator.world.errors import SimulatorError
 from simulator.world.world import SimWorld
 
@@ -244,8 +250,9 @@ class LayoutStore:
         """读取并严格校验一份布局存档 → LayoutData（纯数据，不碰世界）。
 
         命名校验（防路径穿越）→ 文件缺失/非法 YAML/顶层非映射/未知键/数值类型非法
-        （bool 不是数）或非有限（`.nan`/`.inf`，#1103）/颜色名非法/卡片缺 slot 或重复/
-        方块缺色或越界/slot 越界或缺卡/图片引用非纯文件名 → 一律 SimulatorError 带文件路径。
+        （bool 不是数）或非有限（`.nan`/`.inf`，#1103）/颜色名非法或重复/方块缺六色
+        之一/卡片缺 slot 或重复/slot 越界或缺卡/图片引用非纯文件名 → 一律 SimulatorError
+        带文件路径。#1421 起方块校验放宽为「六色必备各一 + 青/粉/棕可选各至多一」。
         """
         self._check_name(name)
         path = self.root / name / LAYOUT_FILE
@@ -269,12 +276,18 @@ class LayoutStore:
         tray = mapping(require(raw, path, "tray"), path, "tray", ("x", "y", "yaw"))
         blocks = self._parse_blocks(require(raw, path, "blocks"), path)
         cards = self._parse_cards(require(raw, path, "cards"), path)
-        # schema 完整性（评审 F2 前移到校验层）：方块恰为六色各一、任务卡恰为 slot 1/2
-        # 各一——缺一/多一/越界 slot 在载入时拒绝（带路径），杜绝 apply_layout 中途抛错
-        # 留下半应用世界（workbench/tray/blocks 已写、cards 才抛）
-        block_colors = sorted(b.color.value for b in blocks)
-        if block_colors != sorted(c.value for c in BlockColor):
-            raise SimulatorError(f"{path}: 方块颜色集合不完整（应恰为六色各一，得到 {block_colors}）")
+        # schema 完整性（评审 F2 前移到校验层）：六色（托盘槽色 SLOT_COLORS）必备各一、
+        # 青/粉/棕三色可选各至多一（#1421，重复已在 _parse_blocks 拒绝）、任务卡恰为
+        # slot 1/2 各一——缺一/多一/越界 slot 在载入时拒绝（带路径），杜绝 apply_layout
+        # 中途抛错留下半应用世界（workbench/tray/blocks 已写、cards 才抛）
+        required = set(SLOT_COLORS)
+        block_color_set = {b.color for b in blocks}
+        missing = sorted(required - block_color_set, key=lambda c: c.value)
+        if missing:
+            raise SimulatorError(
+                f"{path}: 方块颜色集合不完整（六色必备各一、青/粉/棕三色可选各至多一；"
+                f"缺少 {[c.value for c in missing]}，得到 {sorted(c.value for c in block_color_set)}）"
+            )
         card_slots = sorted(c.slot_index for c in cards)
         if card_slots != [1, 2]:
             raise SimulatorError(f"{path}: 任务卡卡位不完整（应恰为 slot 1/2 各一，得到 {card_slots}）")

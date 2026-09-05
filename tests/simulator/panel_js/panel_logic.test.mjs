@@ -67,7 +67,7 @@ test("多次 pointermove 不累计漂移：始终按按下时偏移摆绝对位�
 // ---------- 拖拽全程 z 保持（#443 回归核心） ----------
 
 test("#443 回归：pointerdown→move×N→up 序列中 z 全程 = 初始 z，永不置 0", () => {
-  const INITIAL_Z = 0.015; // 方块立在台面（BLOCK_EDGE/2），#443 下沉半个边长即 z 被置 0
+  const INITIAL_Z = 0.015; // 方块立在台面（30mm 块半边长），#443 下沉半个边长即 z 被置 0
   // pointerdown：记录抓取偏移 + 按下时的 z
   const session = createDragSession("block", 0.1, 0.2, 0.0, 0.0, INITIAL_Z);
   assert.equal(session.z, INITIAL_Z);
@@ -196,7 +196,6 @@ function mockTrayView(trayLocal, { wbYaw = 0, trayYaw = 0, wb = { x: 0, y: 0 } }
     },
     blocks: [],
     geometry: {
-      block_edge: 0.03,
       plate_half_x: 0.1485,
       plate_half_y: 0.105,
       plate_thickness: 0.006,
@@ -209,7 +208,7 @@ test("骑板判定：板上直立方块算骑板，偏移 = 中心相对托盘�
   view.blocks = [
     // 板上直立方块：中心 z = 板厚 0.006 + 半边长 0.015 = 0.021（③ 满足），
     // 托盘局部 (0.05, 0.03)（② 满足），state on_table（① 满足）
-    { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.021 } },
+    { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.021 }, edge: 0.03 },
   ];
   const riders = trayRiderOffsets(view);
   assert.deepEqual(Object.keys(riders), ["red"]);
@@ -222,7 +221,7 @@ test("骑板判定：板面躺倒方块（中心 z 与直立同高）同样算�
   view.blocks = [
     // 躺倒立方体中心高与直立相同（各向同边长），中心 z 仍 = 0.021 即贴板面；
     // 托盘局部 (-0.06, 0.04)（② 满足）
-    { color: "blue", state: "on_table", pose3d: { x: 0.14, y: 0.14, z: 0.021 } },
+    { color: "blue", state: "on_table", pose3d: { x: 0.14, y: 0.14, z: 0.021 }, edge: 0.03 },
   ];
   const riders = trayRiderOffsets(view);
   assert.deepEqual(Object.keys(riders), ["blue"]);
@@ -235,7 +234,7 @@ test("骑板判定：台面上方块（中心 z 贴台面非贴板面）不算�
   view.blocks = [
     // XY 在板矩形内，但中心 z = 0.015 = 半边长（贴台面，比板面低板厚 0.006），③ 不满足
     // （0.006 离 5e-3 容差上缘仅 1mm，此处即"别误收台面方块"的边界约束）
-    { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.015 } },
+    { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.015 }, edge: 0.03 },
   ];
   assert.deepEqual(trayRiderOffsets(view), {});
 });
@@ -246,8 +245,8 @@ test("骑板判定：z 容差 5e-3 内仍算骑板（镜像后端 TRAY_RIDE_Z_TO
     // restZ = 0.006 + 0.015 = 0.021；yellow 中心 z = 0.025（离板 4mm ∈ (3e-3, 5e-3]：
     // 前后端统一 5e-3 后判骑板，旧 3e-3 会漏判导致松手跳变）；
     // orange 中心 z = 0.027（离板 6mm > 5e-3，不判骑板）
-    { color: "yellow", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.021 + 0.004 } },
-    { color: "orange", state: "on_table", pose3d: { x: 0.2, y: 0.13, z: 0.021 + 0.006 } },
+    { color: "yellow", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.021 + 0.004 }, edge: 0.03 },
+    { color: "orange", state: "on_table", pose3d: { x: 0.2, y: 0.13, z: 0.021 + 0.006 }, edge: 0.03 },
   ];
   const riders = trayRiderOffsets(view);
   assert.deepEqual(Object.keys(riders).sort(), ["yellow"]);
@@ -257,7 +256,7 @@ test("骑板判定：gripped 方块不算骑板（即使位置与高度都满足
   const view = mockTrayView({ x: 0.2, y: 0.1 });
   view.blocks = [
     // 位置/高度满足 ②③，但 state = gripped（① 不满足：被吸着不应跟拖）
-    { color: "red", state: "gripped", pose3d: { x: 0.25, y: 0.13, z: 0.021 } },
+    { color: "red", state: "gripped", pose3d: { x: 0.25, y: 0.13, z: 0.021 }, edge: 0.03 },
   ];
   assert.deepEqual(trayRiderOffsets(view), {});
 });
@@ -266,7 +265,7 @@ test("骑板判定：中心在板矩形外的方块不算骑板（|tx| 超半宽
   const view = mockTrayView({ x: 0.2, y: 0.1 });
   view.blocks = [
     // 托盘局部 (0.16, 0)：0.16 > plate_half_x 0.1485，② 不满足
-    { color: "green", state: "on_table", pose3d: { x: 0.36, y: 0.1, z: 0.021 } },
+    { color: "green", state: "on_table", pose3d: { x: 0.36, y: 0.1, z: 0.021 }, edge: 0.03 },
   ];
   assert.deepEqual(trayRiderOffsets(view), {});
 });
@@ -285,6 +284,7 @@ test("骑板判定：托盘带 yaw 时偏移 = 托盘局部差经 yaw 旋转换�
     {
       color: "purple",
       state: "on_table",
+      edge: 0.03,
       pose3d: {
         x: view.tray.pose3d.x + c * lx - s * ly,
         y: view.tray.pose3d.y + s * lx + c * ly,
