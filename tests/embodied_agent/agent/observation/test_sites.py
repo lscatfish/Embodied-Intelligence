@@ -14,6 +14,10 @@ from embodied_agent.agent.observation.sites import (
     OBSERVATION_SITES_CONFIG_ITEM,
     OBSERVATION_SITES_SCHEMA_VERSION,
     SOURCE_MAIN_SITE_ID,
+    TARGET_CARRY_ALT1_SITE_ID,
+    TARGET_CARRY_ALT2_SITE_ID,
+    TARGET_CARRY_ROLE,
+    TARGET_CARRY_SITE_ID,
     TARGET_MAIN_SITE_ID,
     TASK_CARD_SITE_ID,
     ObservationSiteStore,
@@ -24,7 +28,14 @@ from embodied_agent.agent.observation.sites import (
 from embodied_agent.runtime_config import RuntimeConfigError
 from embodied_agent.vision.models import ObservationSite
 from robot_protocol.pose import RobotPose
-from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS, TASK_CARD_OBS
+from robot_protocol.waypoint_names import (
+    SOURCE_AREA_OBS,
+    TARGET_AREA_OBS,
+    TARGET_CARRY_OBS,
+    TARGET_CARRY_OBS_ALT1,
+    TARGET_CARRY_OBS_ALT2,
+    TASK_CARD_OBS,
+)
 
 
 def _v1_document(*, source_subs=(), target_subs=()) -> dict:
@@ -43,9 +54,14 @@ class TestDefaultDocument:
         path = tmp_path / "observation_sites.json"
         store = ObservationSiteStore(path)
 
+        # 默认文档：#1398 增加目标侧持块观察位（主位 + 候选位），顺序 =
+        # source_main → target_main → target_carry* → task_card
         assert store.sites() == (
             ObservationSite(SOURCE_MAIN_SITE_ID, SOURCE_AREA_OBS, 10, True, ("block_area",)),
             ObservationSite(TARGET_MAIN_SITE_ID, TARGET_AREA_OBS, 10, True, ("tray_area",)),
+            ObservationSite(TARGET_CARRY_SITE_ID, TARGET_CARRY_OBS, 10, True, (TARGET_CARRY_ROLE,)),
+            ObservationSite(TARGET_CARRY_ALT1_SITE_ID, TARGET_CARRY_OBS_ALT1, 20, True, (TARGET_CARRY_ROLE,)),
+            ObservationSite(TARGET_CARRY_ALT2_SITE_ID, TARGET_CARRY_OBS_ALT2, 30, True, (TARGET_CARRY_ROLE,)),
             ObservationSite(TASK_CARD_SITE_ID, TASK_CARD_OBS, 10, True, ("task_card_1", "task_card_2")),
         )
         document = json.loads(path.read_text(encoding="utf-8"))
@@ -238,8 +254,22 @@ class TestSitesForRole:
     def test_multi_role_site_matched_by_each_role(self, tmp_path):
         store = ObservationSiteStore(tmp_path / "observation_sites.json")
 
-        assert store.sites_for("task_card_1") == (store.sites()[2],)
-        assert store.sites_for("task_card_2") == (store.sites()[2],)
+        assert store.sites_for("task_card_1") == (store.sites()[5],)
+        assert store.sites_for("task_card_2") == (store.sites()[5],)
+
+    def test_target_carry_role_returns_priority_ordered_candidates(self, tmp_path):
+        """目标侧持块观察位（#1398）：target_carry 角色按 priority 序返回主位 +
+        候选位（换点顺序即候选顺序）。"""
+        store = ObservationSiteStore(tmp_path / "observation_sites.json")
+
+        carry = store.sites_for(TARGET_CARRY_ROLE)
+        assert [site.site_id for site in carry] == [
+            TARGET_CARRY_SITE_ID,
+            TARGET_CARRY_ALT1_SITE_ID,
+            TARGET_CARRY_ALT2_SITE_ID,
+        ]
+        # 持块观察位不参与 tray_area 主位选择（不默认复用空载观察位语义）
+        assert all(site.site_id != TARGET_CARRY_SITE_ID for site in store.sites_for("tray_area"))
 
 
 class TestSubSiteLifecycle:
