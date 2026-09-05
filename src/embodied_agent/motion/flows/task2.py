@@ -116,8 +116,11 @@ class Task2Motion(MotionFlowBase):
         waypoint=None 取主位 ``TARGET_CARRY_OBS``。档位复用
         ``TASK2_TARGET_REOBSERVATION``（目标区复测观察位动作——同一姿态族的
         目标侧观察语义；assignments.json 键集全等校验，不新增动作目录项，
-        复用关系见 motion/AGENTS.md）。缺航点沿用 go_home fallback；未示教/
-        不可达返回 False（调用方按失败次数换候选持块观察点），不回退空载观察位。
+        复用关系见 motion/AGENTS.md）。
+
+        未示教/缺航点恒返回 False（不触发 go_home 回退）——调用方按失败次数换候选
+        持块观察点，不回退空载观察位；``missing_fallback`` 只作已示教点位在途删除
+        的运行时防御（正常情况下不可达）。
         """
         waypoint = waypoint if waypoint is not None else TARGET_CARRY_OBS
         if not pose_is_taught(self._robot.waypoint_pose(waypoint)):

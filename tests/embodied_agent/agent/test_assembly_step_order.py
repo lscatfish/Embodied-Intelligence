@@ -75,6 +75,21 @@ class RecordingVision(VmHeightSeam):
         return 0.06
 
 
+class _PickFailureRobot(RecordingRobot):
+    """pick_block 机械动作失败注入（#1398 PICK_ACTION_FAILED 三态：返回 False /
+    抛错两态，均不等价携带成功）。"""
+
+    def __init__(self, *, raise_error: bool = False):
+        super().__init__()
+        self._raise_error = raise_error
+
+    async def pick_at(self, target, speeds=None):
+        self.calls.append("pick")
+        if self._raise_error:
+            raise RuntimeError("模拟抓取动作失败")
+        return False
+
+
 def make_ctx(
     *,
     robot_pose=AWAY_POSE,
@@ -82,8 +97,9 @@ def make_ctx(
     explorer=None,
     source_blocks=("RED",),
     multiview=None,
+    robot=None,
 ):
-    robot = RecordingRobot(pose=robot_pose)
+    robot = robot if robot is not None else RecordingRobot(pose=robot_pose)
     vision = RecordingVision()
     # 目标侧携带帧脚本：找不到托盘 = 空帧（无槽观测，板状态不可信）；缺省六槽
     # 直接观测帧；source_blocks：源区独立块色集（block_area 侧观察帧自动追加候选）
@@ -445,6 +461,45 @@ class TestFailureOrder:
         carried_checks = [call for call in ctx.explorer.observe_calls if call[0] == "carried_recheck"]
         assert len(carried_checks) == CARRIED_CONFIRM_MAX_TRIES
         assert any(action == "carried_unconfirmed" for _m, action, _d in ctx.log_recorder.logs)
+
+    @pytest.mark.asyncio
+    async def test_pick_action_failed_stops_before_target_side(self):
+        """pick_block 返回 False（机械动作序列未完成，#1398 PICK_ACTION_FAILED 三态）：
+        不进入目标侧放置链——无持块观察移动、无 place、无目标侧采帧。"""
+        explorer = FakeExplorer(frames=tray_carried_frames([("红", "黄")]), source_blocks=("RED",))
+        ctx = make_ctx(explorer=explorer, robot=_PickFailureRobot())
+        executor = make_step_executor(ctx)
+
+        result = await execute_with_step(
+            ctx,
+            executor,
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+        )
+
+        assert result.failure is AssemblyStepFailure.PICK_ACTION_FAILED
+        assert "pick" in ctx.robot.calls  # 机械动作已发起但返回 False
+        assert goto(WAYPOINT_CARRY_OBS) not in ctx.robot.calls
+        assert goto(WAYPOINT_TARGET_OBS) not in ctx.robot.calls
+        assert "place" not in ctx.robot.calls
+        assert all(stage != "carried_recheck" for stage, _site, _session, _roles in ctx.explorer.observe_calls)
+
+    @pytest.mark.asyncio
+    async def test_pick_raise_propagates_without_target_side(self):
+        """pick_block 抛错（机械动作异常）：异常上浮，不进入目标侧放置链。"""
+        explorer = FakeExplorer(frames=tray_carried_frames([("红", "黄")]), source_blocks=("RED",))
+        ctx = make_ctx(explorer=explorer, robot=_PickFailureRobot(raise_error=True))
+        executor = make_step_executor(ctx)
+
+        with pytest.raises(RuntimeError, match="模拟抓取动作失败"):
+            await execute_with_step(
+                ctx,
+                executor,
+                AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            )
+
+        assert goto(WAYPOINT_CARRY_OBS) not in ctx.robot.calls
+        assert "place" not in ctx.robot.calls
+        assert all(stage != "carried_recheck" for stage, _site, _session, _roles in ctx.explorer.observe_calls)
 
 
 class TestHeightSnapshotChain:

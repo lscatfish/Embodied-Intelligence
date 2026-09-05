@@ -516,23 +516,23 @@ class AssemblyStepExecutor:
         板/承载方块（正常路径不默认双拍）。目标侧图像处理期间机械臂保持安全持块
         姿态，结果完成前禁止下降释放。
 
-        携带未确认（CARRIED_UNCONFIRMED）按失败次数原地复拍（上限
-        ``CARRIED_CONFIRM_MAX_TRIES``，非 wall-clock 超时）；当前点视野不合格
-        （未示教/不可达）按失败次数换候选持块观察点。目标不可解释（板状态矛盾/
-        承载未落槽/候选不唯一）＝安全失败，不消费旧坐标放置。
+        携带未确认（当前点遮挡/质量不足）按失败次数切换到下一候选持块观察点重新
+        单帧复核（#1335 §五.4：换点后从新点重检、失败计数继续累计到本步总次数
+        ``CARRIED_CONFIRM_MAX_TRIES``）；候选点经取模循环——候选不足时自然回落
+        到同点原地复拍（§二.5）。当前点未示教/不可达同样按失败次数换点。目标不可
+        解释（板状态矛盾/承载未落槽/候选不唯一）＝安全失败，不消费旧坐标放置。
         """
         carry_sites = self._sites.sites_for(TARGET_CARRY_ROLE)
         if not carry_sites:
             raise RuntimeError("目标侧持块观察位未配置（生产配置恒存在，显式错误不兜底）")
-        site = carry_sites[0]
+        site_index = 0
         for attempt in range(CARRIED_CONFIRM_MAX_TRIES):
+            site = carry_sites[site_index]
             moved = await self._goto_carry_obs(site, motion)
             self._cancel.checkpoint()
             if not moved:
-                # 当前点视野不合格（未示教/不可达）：按失败次数换候选持块观察点
-                site = self._next_carry_site(carry_sites, site)
-                if site is None:
-                    break
+                # 当前点不可达（未示教/不可达）：按失败次数换下一候选持块观察点
+                site_index = (site_index + 1) % len(carry_sites)
                 continue
             outcome = await self._reobserve_carried_target(
                 task,
@@ -548,38 +548,25 @@ class AssemblyStepExecutor:
                 return outcome
             if outcome.carried is CarriedState.CONFIRMED:
                 return outcome
-            # 携带未确认：保持抬升、不释放，原地复拍（下一次循环 goto 已在当前点
-            # 跳过，同点再采一帧）
+            # 携带未确认（当前点遮挡/质量不足）：保持抬升不释放；按失败次数换下一
+            # 候选持块观察点重新单帧复核（#1335 §五.4），失败计数继续累计
             self._log(
                 "agent",
                 "carried_unconfirmed",
-                f"{to_zh(task.block_color)} 携带状态第 {attempt + 1} 次复核未确认，保持抬升不释放",
+                f"{to_zh(task.block_color)} 携带状态第 {attempt + 1} 次复核未确认，"
+                f"保持抬升不释放，换候选持块观察点 {site.site_id}",
             )
+            site_index = (site_index + 1) % len(carry_sites)
         return AssemblyStepResult(task=task, failure=AssemblyStepFailure.CARRIED_UNCONFIRMED)
 
     async def _goto_carry_obs(self, site: ObservationSite, motion) -> bool:
-        """移动到持块观察点；当前已在该点位（位置容差内）则跳过运动（原地复拍）。
+        """移动到持块观察点；当前已在该点位（位置容差内）则跳过运动（换点/复拍
+        复检时同点再采）。
 
         未示教/不可达返回 False（调用方按失败次数换候选持块观察点）；不回退空载
-        观察位。
+        观察位。站位跳过判定复用 ``_goto_obs`` 单一实现。
         """
-        waypoint = site.waypoint
-        target = self._robot.waypoint_pose(waypoint)
-        if target is not None:
-            pose = await self._robot.get_pose()
-            if math.dist((pose.x, pose.y, pose.z), (target.x, target.y, target.z)) < OBS_SKIP_TOLERANCE_M:
-                self._log("robot", "obs_skip", f"已在持块观察位 {waypoint}，跳过 goto")
-                return True
-        return await motion.move_to_target_carry_observation(waypoint)
-
-    def _next_carry_site(
-        self, carry_sites: tuple[ObservationSite, ...], current: ObservationSite
-    ) -> ObservationSite | None:
-        """当前持块观察点之后的下一候选（换点）；无候选返回 None。"""
-        index = next((i for i, site in enumerate(carry_sites) if site.site_id == current.site_id), None)
-        if index is None or index + 1 >= len(carry_sites):
-            return None
-        return carry_sites[index + 1]
+        return await self._goto_obs(site.waypoint, lambda: motion.move_to_target_carry_observation(site.waypoint))
 
     async def _reobserve_carried_target(
         self,
@@ -617,7 +604,7 @@ class AssemblyStepExecutor:
             )
             # 承载复核同样过板状态三态复核闸：板状态不可信时承载位置不可信——不
             # 叠放（TARGET_UNRESOLVED，保持抬升不释放、不消费旧坐标）
-            gate = self._board_recheck_gate(snapshot, task=task, rechecking_carried=True)
+            gate = self._board_recheck_gate(snapshot, task=task)
             if isinstance(gate, AssemblyStepResult):
                 self._log(
                     "agent", "carried_recheck_failed", f"承载 {support_color} 位置不可信（板状态复核未过），不放置"
@@ -641,6 +628,11 @@ class AssemblyStepExecutor:
             # 三处 key 全部落在 confirmed_id（同一物理块不得双身份）
             if support.instance_id != confirmed_id:
                 support = replace(support, instance_id=confirmed_id)
+            # 边界注记（#1398 评审 P3-3）：``_resolve_or_ensure`` 在 MULTIVIEW 缺档时
+            # 经 Builder ``ensure_instance`` 触发多目运动——此时臂已持块（携带态测高）。
+            # 旧顺序该调用发生在抓取前（空载）；开局建档覆盖全色时生产基本不触发，
+            # #1339 W4 决议七已允许携带态顶面探测；携带态多目运动的机械安全由
+            # #1351 实测确认
             resolved = await self._resolve_or_ensure(
                 support, task=task, motion=motion, session_id=session_id, height_snapshot=height_snapshot
             )
@@ -741,7 +733,6 @@ class AssemblyStepExecutor:
         snapshot: ExplorationSnapshot,
         *,
         task: AssemblyTask,
-        rechecking_carried: bool,
     ) -> AssemblyStepResult | None:
         """发布快照板状态三态复核闸（#1380/#1373，W6 放置前单点判定）。
 
@@ -751,9 +742,8 @@ class AssemblyStepExecutor:
 
         - INCONSISTENT（证据矛盾/无拟合，板状态不可信）→ 返回
           TRAY_POSE_UNCERTAIN（abort=UNRECONSTRUCTABLE）：矛盾帧不消费任何坐标；
-          ``rechecking_carried=True``（携带复核）为保持抬升不释放、不进入携带重试
-          循环，``False``（抓取前预定位/承载定位）为该步不执行；承载路径调用方
-          按 TARGET_UNRESOLVED 收口；
+          唯一消费方 = 目标侧携带帧（#1398 起），保持抬升不释放、不进入携带重试
+          循环；承载路径调用方按 TARGET_UNRESOLVED 收口；
         - MOVED → 板事件已在观察管线内原子提交（W5 链路），目标经发布槽实体取
           天然新位置，返回 None 放行；
         - UNCHANGED → 复用目标，返回 None。
@@ -766,11 +756,10 @@ class AssemblyStepExecutor:
             raise RuntimeError("发布快照未携带场景分类（explorer 版本不匹配）")
         verdict = recheck_board_state(classification)
         if verdict.verdict is BoardMotionVerdict.INCONSISTENT:
-            kept = "保持抬升不释放" if rechecking_carried else "不执行该步"
             self._log(
                 "agent",
                 "board_recheck_inconsistent",
-                f"目标侧板状态复核矛盾（{verdict.reason}），{kept}",
+                f"目标侧板状态复核矛盾（{verdict.reason}），保持抬升不释放",
             )
             return AssemblyStepResult(
                 task=task,
@@ -832,11 +821,7 @@ class AssemblyStepExecutor:
         # 板状态三态复核闸（W6 单点判定，消除旧的 inconsistent 单刀检查）：
         # UNCHANGED/MOVED 放行（MOVED 板事件已在观察链原子提交，目标取发布槽新
         # 位置）；INCONSISTENT 安全失败不消费旧坐标（携带复核 = 保持抬升不释放）
-        gate = self._board_recheck_gate(
-            snapshot,
-            task=task,
-            rechecking_carried=True,
-        )
+        gate = self._board_recheck_gate(snapshot, task=task)
         if isinstance(gate, AssemblyStepResult):
             return gate
         classification = snapshot.classification
@@ -1238,15 +1223,18 @@ class AssemblyStepExecutor:
             )
         await self._goto_obs(waypoint, move)
 
-    async def _goto_obs(self, waypoint: str, move) -> None:
-        """移动到观察位；当前已在该点位（位置容差内）则跳过运动（issue #188）。
+    async def _goto_obs(self, waypoint: str, move) -> bool:
+        """移动到观察位；当前已在该点位（位置容差内）则跳过运动（issue #188），
+        跳过视为移动成功（返回 True）。
 
-        保持正式任务既有兼容语义；严格调试流程会在运动前预检点位。
+        返回运动调用结果（bool）：持块观察位等需要「未示教/不可达」判定的调用方
+        据此换候选点；区观察位调用方忽略返回值。保持正式任务既有兼容语义；严格
+        调试流程会在运动前预检点位。
         """
         target = self._robot.waypoint_pose(waypoint)
         if target is not None:
             pose = await self._robot.get_pose()
             if math.dist((pose.x, pose.y, pose.z), (target.x, target.y, target.z)) < OBS_SKIP_TOLERANCE_M:
                 self._log("robot", "obs_skip", f"已在观察位 {waypoint}，跳过 goto")
-                return
-        await move()
+                return True
+        return bool(await move())

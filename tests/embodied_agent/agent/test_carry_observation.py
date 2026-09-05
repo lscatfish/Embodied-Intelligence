@@ -2,10 +2,11 @@
 """目标侧持块观察（#1398 新状态机 TARGET_CARRY_OBSERVE → CARRY_CONFIRM）。
 
 携带方块在独立 ``target_carry_obs`` 持块观察位单帧复核（不默认复用空载
-target_area_obs、正常路径不双拍）；携带未确认按失败次数原地复拍（上限
-``CARRIED_CONFIRM_MAX_TRIES``，非 wall-clock 超时）；当前点视野不合格（未示教/
-不可达）按失败次数换候选持块观察点。机械臂全程保持安全持块姿态，结果完成前
-禁止下降释放。
+target_area_obs、正常路径不双拍）；携带未确认（当前点遮挡/质量不足）按失败次数
+切换到下一候选持块观察点重新单帧复核（#1335 §五.4，失败计数累计到本步总次数
+``CARRIED_CONFIRM_MAX_TRIES``，非 wall-clock 超时），候选点取模循环——候选不足
+自然回落同点原地复拍（§二.5）；当前点未示教/不可达同样按失败次数换点。机械臂
+全程保持安全持块姿态，结果完成前禁止下降释放。
 
 替身只伪造 I/O（FakeExplorer 脚本帧 / RecordingRobot 点位表），携带确认与
 板/承载复核判定全部复用生产实现。
@@ -13,11 +14,14 @@ target_area_obs、正常路径不双拍）；携带未确认按失败次数原�
 
 from __future__ import annotations
 
+import json
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
+from embodied_agent.agent.observation.sites import ObservationSiteStore
 from embodied_agent.agent.tasks.assembly.step import CARRIED_CONFIRM_MAX_TRIES, AssemblyStepFailure
 from embodied_agent.ai.models import AssemblyTask
 
@@ -39,6 +43,8 @@ from testkit_data import (  # noqa: E402
     WAYPOINT_CARRY_OBS,
     WAYPOINT_CARRY_OBS_ALT1,
     WAYPOINT_CARRY_OBS_ALT2,
+    WAYPOINT_SOURCE_OBS,
+    WAYPOINT_TARGET_OBS,
     fake_waypoint_world,
     goto,
     tray_baseline_submission,
@@ -54,10 +60,48 @@ class _Vision(VmHeightSeam):
         return 0.06
 
 
-async def _execute(explorer, *, waypoints=None):
+def _single_carry_site_store(root) -> ObservationSiteStore:
+    """仅主持块观察位的观察点配置（原地复拍场景：候选不足时循环回落同点）。"""
+    path = Path(root) / "observation_sites.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "sites": [
+                    {
+                        "site_id": "source_main",
+                        "waypoint": WAYPOINT_SOURCE_OBS,
+                        "priority": 10,
+                        "enabled": True,
+                        "candidate_roles": ["block_area"],
+                    },
+                    {
+                        "site_id": "target_main",
+                        "waypoint": WAYPOINT_TARGET_OBS,
+                        "priority": 10,
+                        "enabled": True,
+                        "candidate_roles": ["tray_area"],
+                    },
+                    {
+                        "site_id": "target_carry",
+                        "waypoint": WAYPOINT_CARRY_OBS,
+                        "priority": 10,
+                        "enabled": True,
+                        "candidate_roles": ["target_carry"],
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return ObservationSiteStore(path)
+
+
+async def _execute(explorer, *, waypoints=None, sites=None):
     """生产口径执行一步（begin_step 冻结 → execute → end_step），返回 (ctx, result)。"""
     robot = RecordingRobot(pose=AWAY_POSE, waypoints=waypoints)
-    ctx = StepEnv(robot, _Vision(), explorer=explorer)
+    ctx = StepEnv(robot, _Vision(), explorer=explorer, sites=sites)
     submission, profile = tray_baseline_submission(slot_priors())
     ctx.workspace.record_tray_baseline(submission, profile=profile)
     executor = make_executor(
@@ -66,6 +110,7 @@ async def _execute(explorer, *, waypoints=None):
         ctx.workspace,
         ctx.log,
         explorer=ctx.explorer,
+        sites=ctx.sites,
         heights=ctx.heights,
         height_builder=ctx.height_builder,
     )
@@ -87,7 +132,7 @@ async def _execute(explorer, *, waypoints=None):
 
 
 class TestCarryObservation:
-    """目标侧持块观察单帧复核与失败次数复拍。"""
+    """目标侧持块观察单帧复核与失败次数换点/复拍。"""
 
     @pytest.mark.asyncio
     async def test_confirmed_single_frame_no_double_capture(self):
@@ -106,11 +151,12 @@ class TestCarryObservation:
         assert ctx.robot.calls.index("pick") < ctx.robot.calls.index("place")
 
     @pytest.mark.asyncio
-    async def test_unconfirmed_recaptures_in_place_then_confirms(self):
-        """携带未确认 → 原地复拍（同点再采一帧，goto 跳过）→ 次帧确认后放置。"""
+    async def test_unconfirmed_switches_to_candidate_then_confirms(self):
+        """携带未确认（当前点质量不足）→ 按失败次数换候选持块观察点重新单帧复核
+        （#1335 §五.4）→ 候选点确认后放置；换点后从新点重检、失败计数继续累计。"""
         explorer = FakeExplorer(
             frames={
-                # 第 1 帧无被携带块候选（六槽在、板未动）→ UNCONFIRMED
+                # 第 1 帧（主位）无被携带块候选（六槽在、板未动）→ UNCONFIRMED
                 "carried_recheck": [
                     recheck_frame("红", "黄", block_on_slot=False),
                     carried_tray_frame("红", "黄"),
@@ -123,15 +169,45 @@ class TestCarryObservation:
 
         assert result.failure is None
         carried_checks = [call for call in explorer.observe_calls if call[0] == "carried_recheck"]
-        assert len(carried_checks) == 2  # 复拍一次
-        # 复拍同点：第二次 goto 已在持块观察位被跳过（原地复拍语义）
+        assert len(carried_checks) == 2  # 主位 1 帧 + 候选位 1 帧
+        # 质量不足触发换点：主位只去一次，候选位（alt1）随后被访问
         assert ctx.robot.calls.count(goto(WAYPOINT_CARRY_OBS)) == 1
+        assert goto(WAYPOINT_CARRY_OBS_ALT1) in ctx.robot.calls
+        assert ctx.robot.calls.index(goto(WAYPOINT_CARRY_OBS_ALT1)) > ctx.robot.calls.index("pick")
+        assert "place" in ctx.robot.calls
         assert any(action == "carried_unconfirmed" for _m, action, _d in ctx.log_recorder.logs)
 
     @pytest.mark.asyncio
+    async def test_single_carry_site_recaptures_in_place(self):
+        """仅主位（无候选）：循环回落同点原地复拍（#1335 §二.5）——第 1 帧未确认
+        后同点再采一帧确认，goto 只发生一次（复拍同点跳过）。"""
+        explorer = FakeExplorer(
+            frames={
+                "carried_recheck": [
+                    recheck_frame("红", "黄", block_on_slot=False),
+                    carried_tray_frame("红", "黄"),
+                ],
+            },
+            source_blocks=("RED",),
+        )
+
+        ctx, result = await _execute(
+            explorer, sites=_single_carry_site_store(tempfile.mkdtemp(prefix="carry-one-site-"))
+        )
+
+        assert result.failure is None
+        carried_checks = [call for call in explorer.observe_calls if call[0] == "carried_recheck"]
+        assert len(carried_checks) == 2  # 原地复拍一次
+        # 只有主位：两次都在同一持块观察位，第二次 goto 已被跳过
+        assert ctx.robot.calls.count(goto(WAYPOINT_CARRY_OBS)) == 1
+        assert goto(WAYPOINT_CARRY_OBS_ALT1) not in ctx.robot.calls
+        assert "place" in ctx.robot.calls
+
+    @pytest.mark.asyncio
     async def test_unconfirmed_max_tries_fails_keeps_lifted(self):
-        """携带全程未确认 → CARRIED_UNCONFIRMED：保持抬升不释放（无 place），
-        复核恰好 CARRIED_CONFIRM_MAX_TRIES 次（失败次数上限语义，非超时）。"""
+        """携带全程未确认（各候选点均遮挡/质量不足）→ CARRIED_UNCONFIRMED：保持
+        抬升不释放（无 place），复核恰好 CARRIED_CONFIRM_MAX_TRIES 次（失败次数
+        上限语义，非超时）。"""
         explorer = FakeExplorer(
             default=lambda: recheck_frame("红", "黄", block_on_slot=False),
             source_blocks=("RED",),
@@ -147,7 +223,7 @@ class TestCarryObservation:
 
     @pytest.mark.asyncio
     async def test_switch_to_candidate_site_when_main_untaught(self):
-        """主持块观察位未示教（视野不合格）→ 按失败次数换候选持块观察点
+        """主持块观察位未示教（不可达）→ 按失败次数换候选持块观察点
         （target_carry_obs_alt1）→ 候选位确认后正常放置；不回退空载观察位。"""
         world = fake_waypoint_world()
         del world[WAYPOINT_CARRY_OBS]  # 主位未示教
