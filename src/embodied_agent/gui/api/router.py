@@ -24,6 +24,7 @@ from embodied_agent.gui.api.placement.correction import create_placement_correct
 from embodied_agent.gui.api.speech import box_health as _default_box_health
 from embodied_agent.gui.api.speech import create_speech_router
 from embodied_agent.gui.api.tool import create_tool_router
+from embodied_agent.gui.api.tray_profile import create_tray_profile_router
 from embodied_agent.gui.api.verticality import create_verticality_router
 from embodied_agent.gui.api.zones import create_zone_router
 from embodied_agent.gui.server import GuiServer
@@ -46,6 +47,7 @@ def create_router(
     box_health=None,
     ssh=None,
     height_store: ManualHeightProfileStore | None = None,
+    tray_profile=None,
 ) -> APIRouter:
     """创建完整 REST 路由；公开 interface 与拆分前保持一致。
 
@@ -124,4 +126,8 @@ def create_router(
     # BlockHeightService 共享——路由层不自建存储、不各自读盘缓存
     if height_store is not None:
         router.include_router(create_assembly_heights_router(height_store))
+    # 静态托盘构型档案受控建档（#1401）：服务为组合根唯一实例（builder+store
+    # 注入），仅在组合根装配时注册；只读静态档案消费方 = agent bootstrap_tray
+    if tray_profile is not None:
+        router.include_router(create_tray_profile_router(tray_profile))
     return router
