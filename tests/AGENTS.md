@@ -38,7 +38,7 @@
 | `debug/` | 机械臂调试路由 |
 | `deploy/` | EAI_BOX 环境检测、部署包完整性与部署器（bridge_dist 日志/.env 读写） |
 | `e2e/` | 端到端冒烟与任务主链路 L2 联动：冒烟主链路（真实 TCP 客户端 ↔ 仿真双服务端）+ 任务一/任务二 orchestrator 全栈真实服务对象联动（任务二以注册表全任务 done 的 ALL_DONE 收口）；全栈 rig 装配共享 `linked_rig_testkit.py` |
-| `gui/` | Web 路由、日志查看器/心跳/可见性、预检、服务状态、放置校正/垂直度/航点区域接口、前后端契约 |
+| `gui/` | Web 路由、日志查看器/心跳/可见性、预检、服务状态、垂直度/航点区域接口、前后端契约 |
 | `infra/` | 基础设施：分级日志、lm_studio 锁、env 编辑、运行时关停、wait_until |
 | `net/` | TCP 行协议客户端、HTTP 客户端工厂（共享 SSLContext）、语音服务端点值对象 |
 | `speech/` | 语音全链路：ASR/TTS/VAD/唤醒/会话/协议/eai_bridge/服务管理；模型文件类 skipif 为环境在线性守卫，依赖资源注释登记 |

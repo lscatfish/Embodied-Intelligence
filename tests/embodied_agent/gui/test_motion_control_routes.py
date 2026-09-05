@@ -4,8 +4,8 @@
 HTTP 接缝：真实 GuiServer（真 hub 单例）+ TestClient；motion manager 与
 会话服务用 AsyncMock/MagicMock 替身（只伪造 I/O 边界；会话 jog 的步骤级
 放行守卫等业务行为在 test_tool_session / test_plane_session /
-test_placement_session 锁，此处只锁端点分派与错误翻译）。请求体一律经
-payloads 工厂。
+test_verticality 锁，此处只锁端点分派与错误翻译）。请求体一律经
+payloads 工厂。placement 会话随手动六自由度校正机制退役（issue #594）。
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from embodied_agent.calibration.placement.session import PlacementCorrectionError
 from embodied_agent.calibration.plane.session import PlaneCalibrationError
 from embodied_agent.calibration.tool.session import ToolCalibrationError
 from embodied_agent.calibration.verticality.session import VerticalityCalibrationError
@@ -48,7 +47,7 @@ def motion_client(tmp_path, make_client):
     HTTP 容器装配走 conftest make_client 工厂（issue #683）。
     """
 
-    def _make(*, motion=_UNSET, tool=_UNSET, plane=_UNSET, placement=_UNSET, verticality=_UNSET):
+    def _make(*, motion=_UNSET, tool=_UNSET, plane=_UNSET, verticality=_UNSET):
         config = AppConfig(
             _env_file=None,
             image_dir=str(tmp_path / "images"),
@@ -65,8 +64,6 @@ def motion_client(tmp_path, make_client):
             tool = _make_session_service(result={"ok": True, "stage": "tip"})
         if plane is _UNSET:
             plane = _make_session_service(result={"ok": True, "phase": "slot"})
-        if placement is _UNSET:
-            placement = _make_session_service(result={"ok": True, "stage": "manual"})
         if verticality is _UNSET:
             verticality = _make_session_service(result={"ok": True, "stage": "jogging"})
         # 生产经 api/router.py 组合（外层 prefix="/api"），测试同样补前缀
@@ -76,7 +73,6 @@ def motion_client(tmp_path, make_client):
                 motion=motion,
                 tool_service=tool,
                 plane_service=plane,
-                placement_service=placement,
                 verticality_service=verticality,
             ),
             prefix="/api",
@@ -97,14 +93,8 @@ class TestActiveEndpoint:
 
     def test_step_options_serve_backend_constants(self, motion_client):
         """GET /api/motion/step-options 单源锁（issue #704）：档位表逐值等于生产
-        会话常量（placement TRANSLATION_STEPS_MM / 两会话 ROTATION_STEPS_DEG）——
+        会话常量（verticality ROTATION_STEPS_DEG）——
         前端下拉数据源与后端 jog 精确匹配口径由同一份常量派生，改档只动常量。"""
-        from embodied_agent.calibration.placement.session import (
-            ROTATION_STEPS_DEG as PLACEMENT_ROT,
-        )
-        from embodied_agent.calibration.placement.session import (
-            TRANSLATION_STEPS_MM,
-        )
         from embodied_agent.calibration.verticality.session import (
             ROTATION_STEPS_DEG as VERTICALITY_ROT,
         )
@@ -113,10 +103,6 @@ class TestActiveEndpoint:
         resp = client.get("/api/motion/step-options")
         assert resp.status_code == 200
         assert resp.json() == {
-            "placement": {
-                "translation": list(TRANSLATION_STEPS_MM),
-                "rotation": list(PLACEMENT_ROT),
-            },
             "verticality": {"rotation": list(VERTICALITY_ROT)},
         }
 
@@ -272,7 +258,7 @@ class TestJogSessionDispatch:
 
     hub.require 入口闸 → dispatch 到组合根注入的会话服务公开 jog 方法；步骤级
     放行守卫等业务行为留在服务（test_plane_session / test_tool_session /
-    test_placement_session 锁），端点只锁分派正确性与错误翻译不吞不重写。
+    test_verticality 锁），端点只锁分派正确性与错误翻译不吞不重写。
     homography 无人工点动语义（#735 会话内 jog 随 tip 步退役），不在接入词表。
     """
 
@@ -336,33 +322,20 @@ class TestJogSessionDispatch:
         assert resp.json()["detail"] == "运动会话未建立"
 
     def test_session_service_not_injected_503(self, motion_client):
-        client, gui, _ = motion_client(tool=None, plane=None, placement=None, verticality=None)
+        client, gui, _ = motion_client(tool=None, plane=None, verticality=None)
         gui.motion_hub.activate("tool")
         resp = client.post("/api/motion/jog", json=motion_jog("tool", "z", 1))
         assert resp.status_code == 503
         assert "会话服务未注入" in resp.json()["detail"]
 
 
-class TestJogPlacementVerticalityDispatch:
-    """POST /api/motion/jog 期 4c 接入：placement（双步长）/verticality（仅旋转步长）。
+class TestJogVerticalityDispatch:
+    """POST /api/motion/jog 期 4c 接入：verticality（仅旋转步长）。
 
     各会话服务 jog 签名的步长参数面不同，端点按模块分派传参——此处锁分派
-    正确性（传参面）与错误翻译；30mm/15°（placement）与 45°（verticality）
-    硬边界守卫在 test_placement_session / test_verticality 锁。
+    正确性（传参面）与错误翻译；45°（verticality）硬边界守卫在
+    test_verticality 锁。placement（双步长）随手动六自由度校正机制退役（issue #594）。
     """
-
-    def test_placement_jog_dispatches_with_both_steps(self, motion_client):
-        placement = _make_session_service()
-        client, gui, motion = motion_client(placement=placement)
-        gui.motion_hub.activate("placement")
-        resp = client.post(
-            "/api/motion/jog",
-            json=motion_jog("placement", "roll", -1, translation_step_mm=2, rotation_step_deg=0.5),
-        )
-        assert resp.status_code == 200
-        assert resp.json()["module"] == "placement"
-        placement.jog.assert_awaited_once_with(axis="roll", direction=-1, translation_step_mm=2, rotation_step_deg=0.5)
-        motion.manual.assert_not_awaited()
 
     def test_verticality_jog_dispatches_rotation_only(self, motion_client):
         verticality = _make_session_service()
@@ -377,17 +350,6 @@ class TestJogPlacementVerticalityDispatch:
         # verticality 服务签名只收旋转步长（不平移）：分派不得多传未知参数
         verticality.jog.assert_awaited_once_with(axis="pitch", direction=1, rotation_step_deg=1)
         motion.manual.assert_not_awaited()
-
-    def test_placement_boundary_error_translated_verbatim(self, motion_client):
-        placement = _make_session_service()
-        placement.jog = AsyncMock(
-            side_effect=PlacementCorrectionError("拟执行点动超过 30mm/15° 会话硬边界", status_code=409)
-        )
-        client, gui, _ = motion_client(placement=placement)
-        gui.motion_hub.activate("placement")
-        resp = client.post("/api/motion/jog", json=motion_jog("placement", "x", 1))
-        assert resp.status_code == 409
-        assert resp.json()["detail"] == "拟执行点动超过 30mm/15° 会话硬边界"
 
     def test_verticality_wrong_stage_error_keeps_status_code(self, motion_client):
         verticality = _make_session_service()
