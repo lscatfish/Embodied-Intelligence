@@ -42,6 +42,7 @@ from embodied_agent.agent.observation.models import (
     BlockObservation,
     ObservationTransition,
 )
+from embodied_agent.robot.placement.math import free_top_z
 from embodied_agent.vision.models import (
     BlockMeasurement,
     HeightQuality,
@@ -332,8 +333,13 @@ class BlockHeightService:
         """消费轨迹事件（#1397 失效规则收口）：仅身份无法连续证明时置 INVALIDATED。
 
         失效 kinds 只有 ``ambiguous``（同实例可能不同身份、无法唯一证明连续性，
-        经带 instance_id 的歧义事件触发；观察域当前 ambiguous 事件 instance_id
-        为 None，本服务按其词表语义保守保留失效分支）；moved/reappeared 是
+        经带 instance_id 的歧义事件触发）。注意：现行观察域（association.py 的
+        ``_ambiguous_transition``）产出的 ambiguous 事件 ``instance_id`` 恒为
+        None，本分支在现行链上不可达——保留为契约防御（词表语义完整 + 未知
+        kind 显式抛错），观察侧为歧义事件携带可回溯旧轨迹 ID 后立即生效；当前
+        「身份无法连续证明」的生效路径 = builder 重观测换新实例重建（旧 ID 不再
+        被引用）+ ``record_multiview`` 的 UNRESOLVED 登记（#1397 评审 S-P3-2）。
+        moved/reappeared 是
         同一实例的轨迹连续性事件（association.py 唯一确认匹配复用轨迹 ID），
         物理块高与实例身份不变——保高、不换 instance_id、measurement_revision
         不变；occluded/capture_failed/board_moved/board_inconsistent 同样不使
@@ -477,11 +483,13 @@ class BlockHeightService:
         基准由调用方按 #1340 §二经 vision 侧 ``table_plane_touch_z()`` /
         ``slot_floor_touch_z()`` 取得后传入（本服务不持有相机存档）。人工模式
         不接触方块顶面，也不保存绝对顶面高度，顶面恒由支撑面+块高解算。
+        公式消费 ``robot/placement/math.py::free_top_z`` 单点（#1397 评审
+        S-P2-2：与组装目标同源、有限数值闸一致，禁止本处第二份加法实现）。
         """
         if resolved.instance_id != instance.instance_id:
             raise ValueError(f"解析结果实例 {resolved.instance_id} 与目标实例 {instance.instance_id} 不一致")
         height_m = resolved.height_m
-        top_contact_z_m = support_touch_z_m + height_m
+        top_contact_z_m = free_top_z(support_touch_z_m, height_m)
         return BlockMeasurement(
             instance_id=instance.instance_id,
             color=instance.color,

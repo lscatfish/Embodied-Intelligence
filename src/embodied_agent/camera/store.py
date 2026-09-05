@@ -221,11 +221,7 @@ class CameraModelStore:
         else:
             # revision 单调 +1（#1397）：以当前存档（旧档案无 revision 计 0）为基准，
             # 每次平面保存（publish 携带/update_plane_archives）都推进，调用方不覆写。
-            previous = self.load()
-            previous_revision = (
-                previous.plane_archives.revision if previous is not None and previous.plane_archives is not None else 0
-            )
-            plane_archives = replace(plane_archives, revision=previous_revision + 1)
+            plane_archives = replace(plane_archives, revision=self._next_plane_revision(self.load()))
         pose = model.reference_pose
         quaternion = normalize_quaternion(pose.quaternion)
         normalized = replace(
@@ -273,8 +269,7 @@ class CameraModelStore:
         current = self.load()
         if current is None:
             raise ValueError("相机模型未发布，无法写入平面存档（请先完成相机模型标定）")
-        previous_revision = current.plane_archives.revision if current.plane_archives is not None else 0
-        plane_archives = replace(plane_archives, revision=previous_revision + 1)
+        plane_archives = replace(plane_archives, revision=self._next_plane_revision(current))
         timestamp = calibrated_at or current.calibrated_at
         revision_id = str(uuid4())
         content_sha256 = self._content_sha256(current.model, plane_archives)
@@ -308,6 +303,14 @@ class CameraModelStore:
         self._path.unlink()
         self._notify(ChangeKind.REMOVE)
         return True
+
+    @staticmethod
+    def _next_plane_revision(current: StoredCameraModel | None) -> int:
+        """平面存档下一单调 revision（#1397）：当前存档有平面则 +1，否则（无存档/
+        平面未标定，旧档案无 revision 键加载默认 0）从 1 起算。publish 携带与
+        update_plane_archives 共用（一次性读盘，避免两处重复计算）。"""
+        previous = current.plane_archives.revision if current is not None and current.plane_archives is not None else 0
+        return previous + 1
 
     @staticmethod
     def _content_sha256(

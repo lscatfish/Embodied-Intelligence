@@ -80,8 +80,12 @@ def grip_eccentricity_offset_xy(
 # 顶面接触高度，禁止旧绝对 Z/全局块高/颜色默认高度兜底——缺失或 NaN 直接抛错。
 
 
-def require_finite_height(value: float | None, name: str) -> float:
-    """有限数值闸：None/NaN/±inf 明确抛错（#1397：缺失或 NaN 不静默兜底）。"""
+def require_finite(value: float | None, name: str) -> float:
+    """有限数值闸：None/NaN/±inf 明确抛错（#1397：缺失或 NaN 不静默兜底）。
+
+    用于目标解算链任意数值输入（高度/坐标/角度/余量），命名不限定长度域
+    （评审 T-P3-3 Mysterious Name 修正）。
+    """
     if value is None:
         raise ValueError(f"{name}缺失，无法解算目标高度（不使用旧绝对 Z/全局块高兜底）")
     result = float(value)
@@ -92,19 +96,17 @@ def require_finite_height(value: float | None, name: str) -> float:
 
 def free_top_z(table_touch_z_m: float, block_height_m: float) -> float:
     """自由块顶面接触高度（米）：台面接触高度 + 块自身高度（issue #1397）。"""
-    return require_finite_height(table_touch_z_m, "台面接触高度") + require_finite_height(block_height_m, "块高度")
+    return require_finite(table_touch_z_m, "台面接触高度") + require_finite(block_height_m, "块高度")
 
 
 def slot_top_z(slot_floor_z_m: float, block_height_m: float) -> float:
     """槽内块顶面接触高度（米）：槽底接触高度 + 块自身高度（issue #1397）。"""
-    return require_finite_height(slot_floor_z_m, "槽底接触高度") + require_finite_height(block_height_m, "块高度")
+    return require_finite(slot_floor_z_m, "槽底接触高度") + require_finite(block_height_m, "块高度")
 
 
 def stack_top_z(support_top_z_m: float, carried_height_m: float) -> float:
     """叠放块顶面接触高度（米）：承载块顶面接触高度 + 被放块自身高度（issue #1397）。"""
-    return require_finite_height(support_top_z_m, "承载块顶面接触高度") + require_finite_height(
-        carried_height_m, "被放块高度"
-    )
+    return require_finite(support_top_z_m, "承载块顶面接触高度") + require_finite(carried_height_m, "被放块高度")
 
 
 __all__ = [
@@ -112,7 +114,7 @@ __all__ = [
     "free_top_z",
     "grip_eccentricity_offset_xy",
     "nearest_square_alignment_rad",
-    "require_finite_height",
+    "require_finite",
     "slot_top_z",
     "stack_top_z",
 ]

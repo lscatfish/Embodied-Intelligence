@@ -16,7 +16,7 @@ import pytest
 from embodied_agent.robot.placement.math import (
     PickTarget,
     free_top_z,
-    require_finite_height,
+    require_finite,
     slot_top_z,
     stack_top_z,
 )
@@ -89,12 +89,12 @@ class TestRequireFiniteHeight:
     """有限数值闸原语（顶面函数共用）。"""
 
     def test_passes_finite(self):
-        assert require_finite_height(0.03, "块高度") == 0.03
+        assert require_finite(0.03, "块高度") == 0.03
 
     @pytest.mark.parametrize("bad", [None, math.nan, math.inf, -math.inf])
     def test_rejects(self, bad):
         with pytest.raises(ValueError):
-            require_finite_height(bad, "块高度")
+            require_finite(bad, "块高度")
 
 
 class TestAssembleConsumesTopZ:

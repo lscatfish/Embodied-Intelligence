@@ -24,7 +24,7 @@ from embodied_agent.logging_utils import logged
 from embodied_agent.robot.placement.math import (
     PickTarget,
     free_top_z,
-    require_finite_height,
+    require_finite,
     slot_top_z,
     stack_top_z,
 )
@@ -158,7 +158,7 @@ def assemble_pick_target(
     """
     measurement.require_executable(action="抓取")
     assert measurement.xy_m is not None
-    top_z = free_top_z(table_touch_z_m, measurement.height_m) - require_finite_height(press_m, "下压量")
+    top_z = free_top_z(table_touch_z_m, measurement.height_m) - require_finite(press_m, "下压量")
     return PickTarget(
         x=measurement.xy_m[0],
         y=measurement.xy_m[1],
@@ -887,12 +887,16 @@ class VisionService:
         显式结构化失败）。press_m 由调用方显式传入（grip_press_m 是 config 热更新量，
         本服务不持 config）。expected_plane_revision 非 None 时与当前平面存档
         revision 不一致（平面已重标定）抛 ValueError——调用方须重观测，不静默用旧值。
+        实现顺序（#1397 评论）：先验证 instance_id → 支撑平面 revision → 质量闸 →
+        有限数值 → 顶面 → 构造 PickTarget。
         """
+        if not measurement.instance_id:
+            raise ValueError("物块测量缺少实例身份（instance_id），禁止构造抓取目标")
         archives = self._require_plane_archives(expected=expected_plane_revision)
         return assemble_pick_target(
             measurement,
             press_m=press_m,
-            table_touch_z_m=require_finite_height(archives.table_touch_z, "台面接触高度"),
+            table_touch_z_m=require_finite(archives.table_touch_z, "台面接触高度"),
         )
 
     def build_place_in_slot_target(
@@ -907,7 +911,11 @@ class VisionService:
         tray.z 是检测时槽底存档平面解算值；expected_plane_revision 非 None 且与
         当前存档不一致抛 ValueError（平面已重标定 → tray 坐标整体作废，须重观测）。
         无平面存档抛 PlaneNotCalibratedError。
+        实现顺序（#1397 评论）：先验证 instance_id → 支撑平面 revision → 质量闸 →
+        有限数值 → 顶面 → 构造 PickTarget。
         """
+        if not carried.instance_id:
+            raise ValueError("物块测量缺少实例身份（instance_id），禁止构造入槽目标")
         self._require_plane_archives(expected=expected_plane_revision)
         return assemble_place_in_slot_target(tray, carried)
 
@@ -924,7 +932,13 @@ class VisionService:
         不沿用旧测量或原放置坐标。expected_plane_revision 非 None 时校验当前
         平面存档 revision（承载面测量与台面/槽底基准同局取证，不一致抛 ValueError）；
         None 时叠放组装不强制平面存档（支撑面 = 承载块顶面测量值，非存档平面）。
+        实现顺序（#1397 评论）：先验证 instance_id → 支撑平面 revision → 质量闸 →
+        有限数值 → 顶面 → 构造 PickTarget。
         """
+        if not support.instance_id:
+            raise ValueError("承载测量缺少实例身份（instance_id），禁止构造叠放目标")
+        if not carried.instance_id:
+            raise ValueError("物块测量缺少实例身份（instance_id），禁止构造叠放目标")
         if expected_plane_revision is not None:
             self._require_plane_archives(expected=expected_plane_revision)
         return assemble_place_on_block_target(support, carried)
@@ -948,7 +962,11 @@ class VisionService:
         绝对 Z 兜底。XY/yaw 由调用方传入（不引入 PickOrigin，#1399 的模型）。
         capacity 质量闸经 carry.require_executable；expected_plane_revision 非 None
         时校验当前平面存档 revision（支撑平面与动作目标同局取证）。
+        实现顺序（#1397 评论）：先验证 instance_id → 支撑平面 revision → 质量闸 →
+        有限数值 → 顶面 → 构造 PickTarget。
         """
+        if not carry.instance_id:
+            raise ValueError("物块测量缺少实例身份（instance_id），禁止构造恢复目标")
         carry.require_executable(action="恢复")
         if carry.height_m is None:
             raise ValueError(f"物块 {carry.color} 物理块高未确定（台面基准缺失），禁止构造恢复目标")
@@ -958,12 +976,12 @@ class VisionService:
             top_z = stack_top_z(support_top_z_m, carry.height_m)
         else:
             top_z = free_top_z(table_touch_z_m, carry.height_m)
-        z = top_z + require_finite_height(release_clearance_m, "释放安全余量")
+        z = top_z + require_finite(release_clearance_m, "释放安全余量")
         return PickTarget(
-            x=require_finite_height(x_m, "恢复目标 x"),
-            y=require_finite_height(y_m, "恢复目标 y"),
+            x=require_finite(x_m, "恢复目标 x"),
+            y=require_finite(y_m, "恢复目标 y"),
             z=z,
-            angle_deg=require_finite_height(angle_deg, "恢复目标角度"),
+            angle_deg=require_finite(angle_deg, "恢复目标角度"),
             capture_pose=carry.capture_pose,
         )
 

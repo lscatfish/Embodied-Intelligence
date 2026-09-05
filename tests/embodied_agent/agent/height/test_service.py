@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+from typing import get_args, get_type_hints
+
 import pytest
 
 from embodied_agent.agent.height.models import (
@@ -16,6 +18,7 @@ from embodied_agent.agent.height.models import (
 )
 from embodied_agent.agent.height.profile import ManualHeightProfileStore
 from embodied_agent.agent.height.service import BlockHeightService
+from embodied_agent.agent.observation.models import ObservationTransition
 
 from .height_testkit import (
     make_frame,
@@ -341,18 +344,9 @@ def test_multiview_resolve_unknown_instance_rejected(tmp_path):
 # ─── 失效语义（#1397 收口）：仅身份无法连续证明失效；同实例移动/遮挡重现保高 ───
 
 
-# ObservationTransition.kind 全集（guard：与词表同步维护，未知 kind 生产侧抛错）
-_ALL_TRANSITION_KINDS = (
-    "new",
-    "stable",
-    "moved",
-    "occluded",
-    "reappeared",
-    "ambiguous",
-    "board_moved",
-    "board_inconsistent",
-    "capture_failed",
-)
+# ObservationTransition.kind 全词表由生产模型 Literal 派生（评审 T-P3-2）：
+# 词表增删时本参数表自动跟随、逐 kind 测试自动变红（不再手抄九词）。
+_ALL_TRANSITION_KINDS = get_args(get_type_hints(ObservationTransition)["kind"])
 
 
 @pytest.mark.parametrize("kind", _ALL_TRANSITION_KINDS)

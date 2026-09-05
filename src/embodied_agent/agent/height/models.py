@@ -35,9 +35,10 @@ class HeightRecordState(StrEnum):
     """逐实例视觉高度记录状态三态。
 
     VALID=质量闸通过且 height_m 可派生；UNRESOLVED=测量失败/未过质量闸，
-    抓取前须补测；INVALIDATED=身份无法连续证明（ambiguous 类）或实例结束，
-    旧高度不可继续继承。同一实例移动/遮挡重现不失效（物理块高与身份不变，
-    #1397）。
+    抓取前须补测；INVALIDATED=身份无法连续证明（ambiguous 类），旧高度不可
+    继续继承。同一实例移动/遮挡重现不失效（物理块高与身份不变，#1397）。
+    实例结束（explorer.invalidate_instances 以 TrackState.ENDED 表达）不产
+    轨迹事件、不通知本服务，故不置 INVALIDATED（评审 S-P3-1：措辞精确）。
     """
 
     VALID = "valid"
