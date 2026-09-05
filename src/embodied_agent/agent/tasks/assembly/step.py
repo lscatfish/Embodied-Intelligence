@@ -16,8 +16,9 @@ CARRY_CONFIRM + BOARD_RECHECK/SUPPORT_RECHECK → PLACE → RELATION_COMMIT → 
    失败）或档案缺失/UNRESOLVED 才经 ``_resolve_or_ensure`` 补测，未过质量闸
    不得抓取。
 3. PICK：``_pick`` 组装抓取目标并执行 ``pick_block``——返回值只代表机械动作
-   序列完成，不等价携带成功；携带状态由目标侧持块观察帧确认。抓取原位信息留
-   给 #1399（本票先不建 PickOrigin 模型，保留本方法为扩展接缝）。
+   序列完成，不等价携带成功；携带状态由目标侧持块观察帧确认。抓取动作序列成功
+   后冻结不可变 ``PickOrigin``（#1399：抓取时刻源区 XY/yaw/支撑平面/拍照位姿/
+   证据/各 revision，携带失败恢复链「哪里拿的放哪里」消费）。
 4. TARGET_CARRY_OBSERVE：抓取成功并抬升后，携带方块移动到独立 ``target_carry_obs``
    持块观察位（不默认复用空载 target_area_obs；可配置多候选，当前点视野不合格
    按失败次数换点）。
@@ -25,10 +26,12 @@ CARRY_CONFIRM + BOARD_RECHECK/SUPPORT_RECHECK → PLACE → RELATION_COMMIT → 
    → ``_reobserve_carried_target``），同帧确认携带方块与当前托盘/承载方块——正常
    路径不默认双拍；机械臂保持安全持块姿态，结果完成前禁止下降释放。目标侧图像
    处理期间保持抬升；携带未确认（CARRIED_UNCONFIRMED）按失败次数原地复拍（上限
-   ``CARRIED_CONFIRM_MAX_TRIES``，非 wall-clock 超时）。入槽：当前帧完成
+   ``CARRIED_CONFIRM_MAX_TRIES``，非 wall-clock 超时）；达到上限后接携带失败恢复链
+   （#1399：``_return_or_release_recovery`` 原位优先放回 / 原位不可用则预配置安全
+   释放位 / 明确掉落不释放，详见下方方法）。入槽：当前帧完成
    BOARD_UNCHANGED/BOARD_MOVED/BOARD_INCONSISTENT 裁决（``_board_recheck_gate``
    复用 #1339 板三态基建）；仅前两者质量通过后才计算槽目标，INCONSISTENT 禁止
-   放置（本步失败收口，恢复逻辑属 #1399）。叠放：当前帧重新观测已确认落槽的承载
+   放置（本步失败收口，不进入恢复链）。叠放：当前帧重新观测已确认落槽的承载
    方块顶面（CONFIRMED 落槽闸 + 步骤快照高度，不沿用原放置坐标或旧顶面状态）。
 6. PLACE：入槽/叠放目标组装（``build_place_in_slot_target`` /
    ``build_place_on_block_target`` 单点）→ ``place_block``。
@@ -94,7 +97,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from enum import Enum, StrEnum
+from enum import Enum
 from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.agent.height.models import (
@@ -112,6 +115,7 @@ from embodied_agent.agent.observation.models import (
     BlockObservation,
     BoardMotionVerdict,
     ExplorationSnapshot,
+    RelationState,
     SceneClassification,
     SlotBlockConflict,
 )
@@ -121,6 +125,12 @@ from embodied_agent.agent.observation.sites import (
     ObservationSiteStore,
 )
 from embodied_agent.agent.tasks.assembly.entity import confirmed_support_instance
+from embodied_agent.agent.tasks.assembly.models import (
+    CarriedRecheck,
+    CarriedState,
+    PickOrigin,
+    RecoveryOutcome,
+)
 from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.models import (
@@ -161,6 +171,12 @@ _SLIDEOUT_M = 0.15
 # 高度 ~0）。取值显著低于块高、显著高于印刷面高度。未校准待 #1351 实测
 SLOT_BLOCK_HEIGHT_GATE_M = 0.015
 
+# 恢复位点确认可放/明确掉落的判定距离（#1399，米）：原位/安全释放位容差内出现
+# 未确认实体 = 不可放（原位占用 → 下一档安全位；安全位占用 → 试下一候选）；原位
+# 容差内出现被携带色块 = 明确掉落（块已不在吸盘上，不释放）。取值 = 槽匹配容差
+# + 释放/掉落回弹余量。未校准待 #1351 实测
+RECOVERY_SPOT_TOLERANCE_M = 0.05
+
 
 class PlacementConfirmation(Enum):
     """单条装配的放置确认结果。"""
@@ -193,33 +209,15 @@ class AssemblyStepFailure(Enum):
     CARRIED_UNCONFIRMED = "carried_unconfirmed"
 
 
-class CarriedState(StrEnum):
-    """目标侧携带复核的携带状态（#1338 §6：目标侧照片确认后才允许释放）。"""
-
-    CONFIRMED = "confirmed"
-    UNCONFIRMED = "unconfirmed"
-
-
-@dataclass(frozen=True)
-class CarriedRecheck:
-    """目标侧携带复核结果：刷新后的放置目标 + 携带状态（tray/block 同构）。
-
-    只判位置与携带状态，不重测高度（#1340 §六.2）：叠放路径刷新承载顶面测量
-    （高度沿用步骤快照槽底基准 + 承载块高），入槽路径刷新目标托盘；携带状态
-    由目标侧照片是否可见被携带块决定（#1338 §6：可见 = CARRIED_CONFIRMED，
-    不可见 = CARRIED_UNCONFIRMED——保持抬升不释放）。
-    """
-
-    target: TrayObject | BlockMeasurement
-    carried: CarriedState
-
-
 @dataclass
 class AssemblyStepResult:
     """一次真实装配步骤的完整业务结果（失败判定 = failure is not None）。
 
     复检 ANOMALOUS 时步仍成功（failure=None），anomaly_reason 给出
     deviation（显著偏离）/ slideout（滑出槽外）细分，供任务层播报。
+    ``recovery``（#1399）在携带复核失败收口时携带恢复链结果（原位放回/安全
+    释放/明确掉落/未恢复），failure 保持原失败码（恢复成功步骤仍失败收口，
+    由任务层按 RecoveryOutcome 处理后续自动流程）。
     """
 
     task: AssemblyTask
@@ -229,6 +227,7 @@ class AssemblyStepResult:
     # 板位姿跟随中止原因（issue #273/#311）：BoardAbortReason 枚举成员（issue #390 枚举化）
     abort_reason: BoardAbortReason | None = None
     anomaly_reason: Literal["deviation", "slideout"] | None = None
+    recovery: RecoveryOutcome | None = None
 
 
 class AssemblyStepExecutor:
@@ -329,11 +328,12 @@ class AssemblyStepExecutor:
             return block_measurement
 
         # PICK：组装抓取目标并执行抓取动作序列——pick_block 返回值只代表机械动作
-        # 序列完成，不等价携带成功（携带状态由目标侧持块观察帧确认）；抓取原位信息
-        # 留给 #1399（本票先不建 PickOrigin 模型，_pick 保留为扩展接缝）
-        picked = await self._pick(block_measurement, motion=motion)
+        # 序列完成，不等价携带成功（携带状态由目标侧持块观察帧确认）；_pick 同时
+        # 冻结抓取原位 PickOrigin（#1399：抓取时刻源区 XY/yaw/支撑平面/拍照位姿/
+        # 证据/各 revision，携带失败恢复链消费——哪里拿的放哪里）
+        origin = await self._pick(block_measurement, frame=frame, motion=motion)
         self._cancel.checkpoint()
-        if not picked:
+        if origin is None:
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.PICK_ACTION_FAILED)
 
         # TARGET_CARRY_OBSERVE → CARRY_CONFIRM + BOARD_RECHECK/SUPPORT_RECHECK：
@@ -348,6 +348,21 @@ class AssemblyStepExecutor:
         )
         self._cancel.checkpoint()
         if isinstance(rechecked, AssemblyStepResult):
+            if rechecked.failure is AssemblyStepFailure.CARRIED_UNCONFIRMED:
+                # 携带复核失败达到本步失败次数上限后的恢复链（#1399 决议）：原位
+                # 优先放回 → 原位不可用则预配置安全释放位；明确掉落不释放。恢复
+                # 结果随 AssemblyStepResult 返回（failure 保留 CARRIED_UNCONFIRMED，
+                # 当前步骤失败收口、后续自动流程继续；任务层按 RecoveryOutcome
+                # 处理，本票不建放置关系）。其余目标侧安全失败（TRAY_POSE_UNCERTAIN
+                # 等单次裁决）不进入恢复链，保持抬升按现有失败语义收口
+                recovery = await self._return_or_release_recovery(
+                    origin,
+                    block_measurement,
+                    motion=motion,
+                    session_id=session_id,
+                    height_snapshot=height_snapshot,
+                )
+                return replace(rechecked, recovery=recovery)
             return rechecked
 
         # PLACE：入槽/叠放目标（当前帧解析，不沿用旧坐标）
@@ -487,17 +502,304 @@ class AssemblyStepExecutor:
             support_touch_z_m=self._table_touch_z(),
         )
 
-    async def _pick(self, block_measurement: BlockMeasurement, *, motion) -> bool:
-        """抓取（PICK 阶段）：组装抓取目标并执行抓取动作序列。
+    async def _pick(
+        self, block_measurement: BlockMeasurement, *, frame: ObservationSnapshot, motion
+    ) -> PickOrigin | None:
+        """抓取（PICK 阶段）：组装抓取目标并执行抓取动作序列，冻结抓取原位。
 
         ``pick_block`` 返回值只代表机械动作序列完成，不等价携带成功——携带状态
-        由目标侧持块观察帧确认（#1398 决议）；抓取原位信息留给 #1399（本票先
-        不建 PickOrigin 模型，保留本方法为扩展接缝，返回现有结构即可）。
+        由目标侧持块观察帧确认（#1398 决议）。抓取动作序列成功后把抓取原位冻结
+        为不可变 ``PickOrigin``（#1399：抓取时刻源区最新 XY/yaw/支撑平面/拍照
+        位姿/快照与平面与高度 revision/证据，携带失败恢复链「哪里拿的放哪里」）；
+        机械动作失败返回 None（PICK_ACTION_FAILED，无原位可恢复，不进入目标侧）。
         """
         pick_target = self._vision.build_pick_target(
             block_measurement, press_m=self._config.grip_press_m if self._config is not None else 0.0
         )
-        return bool(await motion.pick_block(pick_target))
+        if not bool(await motion.pick_block(pick_target)):
+            return None
+        return PickOrigin(
+            instance_id=block_measurement.instance_id,
+            xy_m=block_measurement.xy_m,
+            angle_deg=block_measurement.angle_deg if block_measurement.angle_deg is not None else 0.0,
+            support_plane="table",
+            capture_pose=block_measurement.capture_pose or frame.capture_pose,
+            snapshot_revision=frame.snapshot_revision,
+            plane_revision=self._vision.plane_revision(),
+            height_revision=block_measurement.height_revision if block_measurement.height_revision is not None else 0,
+            evidence_ids=block_measurement.evidence_ids + frame.evidence_ids,
+        )
+
+    # ─── 携带失败恢复链（#1399 决议） ───
+
+    async def _return_or_release_recovery(
+        self,
+        origin: PickOrigin,
+        geometry: BlockMeasurement,
+        *,
+        motion,
+        session_id: str,
+        height_snapshot: StepHeightSnapshot,
+    ) -> RecoveryOutcome:
+        """携带失败恢复链（#1399 决议）：原位优先放回 → 原位不可用则安全释放位。
+
+        携带复核失败达到本步失败次数上限（当前 = CARRIED_UNCONFIRMED 上限收口）
+        后由 execute 调用。编排：
+
+        1. 回源区主观察位采恢复观察帧（stage=recovery_check，block_area 角色）；
+        2. 明确掉落判定（三态 DROPPED）：恢复帧在 origin.xy_m 容差
+           （``RECOVERY_SPOT_TOLERANCE_M``）内出现被携带色块 = 块已不在吸盘上
+           （掉落回原位置）→ 不释放，实例轨迹失效（``explorer.invalidate_instances``，
+           身份连续性失效），步骤失败收口；
+        3. 原位放回：origin.xy_m 容差内无任何块实体 = 原位可放 → 经
+           ``build_recovery_target``（承载顶面 None、台面基准 + release_clearance，
+           保留原抓取方向 yaw）组装恢复目标 → ``motion.return_to_pick_origin``
+           释放 → returned_to_origin（保留同一 instance_id 与块高，不建立放置关系）；
+        4. 原位占用 → 预配置安全释放位候选（config 有序逐个尝试）：恢复帧确认该
+           候选可放——空 = 台面基准；有实体则必须是已确认落槽承载块且顶面可从
+           步骤快照解析 = 承载顶面基准；存在任何未确认实体 = 该候选不可用试下一
+           候选 → 首个可用候选释放 → recovery_released（RECOVERY_RELEASED 语义，
+           不调用 record_block_on_slot/record_block_on_block，不建立任何放置关系）；
+        5. 原位占用 + 全部安全位不可用 → not_recovered（failure_code 细分，按现有
+           失败语义收口），绝不在未知位置释放。
+
+        档案一致性前置闸：抓取后平面/高度档案重标定/重测 = 旧坐标/旧高度作废 →
+        not_recovered（不得在未知位置释放）。持有状态口径：明确掉落不释放；其余
+        （CONFIRMED/UNCONFIRMED）保守视为持有走原位放回，释放前仍需确认原位可放。
+        """
+        # 1. 回源区主观察位采恢复观察帧（原位/安全位候选须落在本帧视野内，
+        # 配置候选据此摆放）
+        await self._goto_area_obs("source", motion)
+        self._cancel.checkpoint()
+        with image_stage_scope(self._vision, TaskImageStage("recovery_check", block_color=to_zh(geometry.color))):
+            snapshot = await self._explorer.observe_at_current(
+                site=self._main_site("source"),
+                stage="recovery_check",
+                session_id=session_id,
+                roles=("block_area",),
+            )
+        self._cancel.checkpoint()
+        frame = self._observed_frame(snapshot)
+        # 档案一致性前置闸（抓取后重标定/重测 = 旧坐标/旧高度作废）
+        if origin.plane_revision != self._vision.plane_revision():
+            self._log("agent", "recovery_plane_stale", "平面存档已重标定，旧恢复坐标作废，不释放")
+            return RecoveryOutcome(
+                kind="not_recovered",
+                failure_code="plane_revision_stale",
+                instance_id=origin.instance_id,
+                evidence_ids=frame.evidence_ids,
+            )
+        current_height_rev = self._heights.height_revision(session_id=session_id, instance_id=origin.instance_id)
+        if current_height_rev is None or current_height_rev != origin.height_revision:
+            self._log("agent", "recovery_height_stale", "高度档案已重测/失效，旧高度作废，不释放")
+            return RecoveryOutcome(
+                kind="not_recovered",
+                failure_code="height_revision_stale",
+                instance_id=origin.instance_id,
+                evidence_ids=frame.evidence_ids,
+            )
+        carried_en = to_en(geometry.color)
+        origin_blocks = [
+            block
+            for block in snapshot.active_blocks()
+            if block.center_xy_m is not None and math.dist(block.center_xy_m, origin.xy_m) <= RECOVERY_SPOT_TOLERANCE_M
+        ]
+        # 2. 明确掉落：原位置出现被携带色块 = 块已不在吸盘上，不释放
+        if any(block.color == carried_en for block in origin_blocks):
+            self._log(
+                "agent",
+                "recovery_dropped",
+                f"{to_zh(geometry.color)} 携带块已掉落回原位置（{origin.xy_m}），不释放，实例连续性失效",
+            )
+            if self._explorer.snapshot(session_id) is not None:
+                self._explorer.invalidate_instances(
+                    session_id=session_id,
+                    instance_ids=(origin.instance_id,),
+                    reason="dropped_recovery",
+                )
+            return RecoveryOutcome(kind="dropped", instance_id=origin.instance_id, evidence_ids=frame.evidence_ids)
+        # 3. 原位优先放回（哪里拿的放哪里，保留原抓取方向 yaw）
+        if not origin_blocks:
+            return await self._release_recovery_target(
+                origin,
+                geometry,
+                xy_m=origin.xy_m,
+                angle_deg=origin.angle_deg,
+                support_top_z_m=None,
+                table_touch_z_m=self._table_touch_z(),
+                expected_kind="returned_to_origin",
+                motion=motion,
+                session_id=session_id,
+                frame=frame,
+            )
+        # 4. 原位占用 → 预配置安全释放位候选（有序逐个尝试）
+        self._log("agent", "recovery_origin_occupied", f"原位 {origin.xy_m} 不可放，尝试预配置安全释放位")
+        for candidate in self._safe_release_candidates():
+            candidate_blocks = [
+                block
+                for block in snapshot.active_blocks()
+                if block.center_xy_m is not None
+                and math.dist(block.center_xy_m, candidate) <= RECOVERY_SPOT_TOLERANCE_M
+            ]
+            if candidate_blocks:
+                # 该处若有实体必须是已确认落槽承载块且顶面可从步骤快照解析；
+                # 存在任何未确认实体 = 该候选不可用试下一候选
+                support_top_z_m = self._support_top_for_spot(
+                    candidate_blocks, snapshot=snapshot, height_snapshot=height_snapshot
+                )
+                if support_top_z_m is None:
+                    self._log(
+                        "agent",
+                        "recovery_candidate_unavailable",
+                        f"安全释放位 {candidate} 存在未确认实体（承载顶面不可解析），试下一候选",
+                    )
+                    continue
+            else:
+                support_top_z_m = None  # 该候选当前确认为空 → 台面基准释放
+            outcome = await self._release_recovery_target(
+                origin,
+                geometry,
+                xy_m=candidate,
+                angle_deg=origin.angle_deg,
+                support_top_z_m=support_top_z_m,
+                table_touch_z_m=self._table_touch_z(),
+                expected_kind="recovery_released",
+                motion=motion,
+                session_id=session_id,
+                frame=frame,
+            )
+            if outcome.kind != "not_recovered":
+                return outcome
+        # 5. 全部安全位不可用（或释放运动失败）→ 按现有失败语义收口
+        self._log(
+            "agent",
+            "recovery_not_recovered",
+            f"{to_zh(geometry.color)} 原位与全部安全释放位不可用，保持抬升不释放（不得在未知位置释放）",
+        )
+        return RecoveryOutcome(
+            kind="not_recovered",
+            instance_id=origin.instance_id,
+            failure_code="no_safe_release_spot",
+            evidence_ids=frame.evidence_ids,
+        )
+
+    async def _release_recovery_target(
+        self,
+        origin: PickOrigin,
+        geometry: BlockMeasurement,
+        *,
+        xy_m: tuple[float, float],
+        angle_deg: float,
+        support_top_z_m: float | None,
+        table_touch_z_m: float,
+        expected_kind: Literal["returned_to_origin", "recovery_released"],
+        motion,
+        session_id: str,
+        frame: ObservationSnapshot,
+    ) -> RecoveryOutcome:
+        """组装恢复目标并执行运动释放（#1399）：原位放回与安全释放共用。
+
+        经 ``VisionService.build_recovery_target`` 组装（z = 释放平面 + 块高 +
+        release_clearance，携带平面/高度档案 revision 校验）→
+        ``motion.return_to_pick_origin`` 回源区观察位 + 移动到目标 XY/yaw/Z +
+        place 语义释放。释放成功返回对应 kind 的 RecoveryOutcome（携带目标坐标
+        与证据）；组装/运动失败返回 not_recovered（绝不在未知位置释放）。
+        """
+        try:
+            target = self._vision.build_recovery_target(
+                geometry,
+                x_m=xy_m[0],
+                y_m=xy_m[1],
+                angle_deg=angle_deg,
+                support_top_z_m=support_top_z_m,
+                table_touch_z_m=table_touch_z_m,
+                release_clearance_m=self._release_clearance(),
+                expected_plane_revision=origin.plane_revision,
+                expected_height_revision=origin.height_revision,
+            )
+        except ValueError as exc:
+            self._log("agent", "recovery_target_failed", f"恢复目标组装失败: {exc}")
+            return RecoveryOutcome(
+                kind="not_recovered",
+                failure_code="recovery_target_failed",
+                instance_id=origin.instance_id,
+                evidence_ids=frame.evidence_ids,
+            )
+        released = await motion.return_to_pick_origin(origin, target)
+        self._cancel.checkpoint()
+        if not released:
+            self._log("agent", "recovery_release_failed", f"恢复释放运动失败（{xy_m}）")
+            return RecoveryOutcome(
+                kind="not_recovered",
+                failure_code="release_failed",
+                instance_id=origin.instance_id,
+                evidence_ids=frame.evidence_ids,
+            )
+        self._log(
+            "agent",
+            "recovery_returned" if expected_kind == "returned_to_origin" else "recovery_released",
+            f"{to_zh(geometry.color)} 携带失败恢复："
+            f"{'原位放回' if expected_kind == 'returned_to_origin' else '安全释放'} 于 {xy_m}，"
+            f"z={target.z * 1000.0:.0f}mm",
+        )
+        return RecoveryOutcome(
+            kind=expected_kind,
+            instance_id=origin.instance_id,
+            xy_m=xy_m,
+            z_m=target.z,
+            evidence_ids=frame.evidence_ids,
+        )
+
+    def _support_top_for_spot(
+        self,
+        blocks: list[BlockObservation],
+        *,
+        snapshot: ExplorationSnapshot,
+        height_snapshot: StepHeightSnapshot,
+    ) -> float | None:
+        """安全释放位承载顶面（#1399）：位点有已确认落槽承载块且顶面可从步骤快照
+        解析 → 返回其顶面接触高度（释放平面 = 承载顶面 + release_clearance）；
+        否则 None（存在未确认实体或顶面未知 = 该候选不可用，试下一候选）。
+
+        身份口径与叠放承载同源：观测块先按其 CONFIRMED 槽固连实例判定「已确认
+        放置/落槽」——observed_id 命中直接采用；否则按颜色唯一已确认实例统一定位
+        （与 ``_reobserve_carried_target`` 的 ID 统一定位同手法，同一物理块不得
+        双身份）；存在未确认实体 = 候选不可用。顶面 = 该确认实例从步骤快照解析
+        的高度——只消费快照（``resolve_height``），不触发多目补测（恢复链不引入
+        携带态多目运动，顶面不可解析即保守弃用该候选）。
+        """
+        for block in blocks:
+            relation = self._workspace.relation_for_block(block.instance_id)
+            if relation is not None and relation.state is RelationState.CONFIRMED:
+                identity_id = block.instance_id
+            else:
+                confirmed_id = confirmed_support_instance(to_zh(block.color), workspace=self._workspace)
+                if confirmed_id is None:
+                    return None  # 存在未确认实体 → 候选不可用
+                identity_id = confirmed_id
+            identity = replace(block, instance_id=identity_id)
+            try:
+                resolved = self._heights.resolve_height(instance=identity, step_snapshot=height_snapshot)
+            except ValueError:
+                return None  # 顶面未知 → 候选不可用
+            measurement = self._heights.bind_to_observation(
+                resolved=resolved,
+                instance=identity,
+                frame=self._observed_frame(snapshot),
+                support_touch_z_m=self._table_touch_z(),
+            )
+            return measurement.top_contact_z_m
+        return None
+
+    def _safe_release_candidates(self) -> tuple[tuple[float, float], ...]:
+        """预配置安全释放位候选（#1399，config 有序逐个尝试；不得使用承载方块 XY）。"""
+        if self._config is None:
+            return ()
+        return tuple((float(value[0]), float(value[1])) for value in self._config.recovery_safe_release_xy_m)
+
+    def _release_clearance(self) -> float:
+        """恢复释放安全余量（#1399，config 热读；缺省 0.0 与旧行为一致）。"""
+        return self._config.release_clearance_m if self._config is not None else 0.0
 
     async def _observe_while_carrying(
         self,
