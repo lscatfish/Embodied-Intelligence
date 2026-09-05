@@ -176,7 +176,7 @@ static/
 - `web/routes/` — 路由子包（issue #868）：app.py 单工厂拆出的 7 域路由，每域一个
   `register_xxx_routes(router, ctx)`（ctx = app.py 组合根构造的 `PanelContext`）；
   端点归属：`scene.py`（视图/画面/裁判拖拽/随机重置/任务卡/场景锁，14 端点）、
-  `layouts.py`（布局存档，4 端点）、`render.py`（环境光档/表面材质/镜头畸变/OptiX 档位，12 端点），
+  `layouts.py`（布局存档，4 端点）、`render.py`（环境光档/表面材质/镜头畸变/OptiX 档位，16 端点），
   `panel.py`（吸盘按钮/扶正/yaw 步进，5 端点）、`arm.py`（机械臂点动/直达，2 端点）、
   `mount.py`（工具头安装参数，4 端点）、`profiles.py`（设备档案：列表/保存/载入/
   删除，4 端点，issue #1411）；HTTP 面与拆分前一字不差（既有测试零改动）。

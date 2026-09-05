@@ -81,13 +81,16 @@ def _apply_profile(state: RenderState, data: ProfileData) -> None:
 
     应用顺序固定并在 docstring 说明：set_distortion / set_tray_line_width /
     set_material 各自独立校验（setter 为唯一校验点）且互不依赖，顺序本身不影响
-    结果——固定仅为可预期契约（测试与文档同序）。setter 任一步失败抛
-    SimulatorError（材质名不在 MaterialCatalog 等 store 结构校验覆盖不到的
-    语义错误）→ 正常路径 load_data 已过结构校验不触发；失败时先应用的节已生效
-    （渲染参数三节相互独立，不构造回滚）。
+    结果——固定仅为可预期契约（测试与文档同序）。setter **校验失败**抛
+    SimulatorError（如材质名不在 MaterialCatalog）；构造期异常类型与 setter
+    校验语义解耦：畸变值经 `float(...)` 显式归一——validate_distortion 对长度 ≠ 5
+    抛 ValueError（非 SimulatorError），本处经 load_data 结构校验（五键齐全 +
+    数值有限）保证不可达，归一后构造期错误不可能冒到 handler 的 SimulatorError
+    捕获之外。setter 校验失败时先应用的节已生效（渲染参数三节相互独立，
+    不构造回滚）。
     """
-    state.set_distortion(tuple(data.camera["distortion"].values()))
-    state.set_tray_line_width(data.tray_print["ring_line_width"])  # type: ignore[arg-type]
+    state.set_distortion(tuple(float(v) for v in data.camera["distortion"].values()))
+    state.set_tray_line_width(float(data.tray_print["ring_line_width"]))
     # 按 surface 白名单固定序应用；档案节缺失的表面跳过（视为不覆盖）
     for surface in MATERIAL_SURFACES:
         if surface in data.materials:

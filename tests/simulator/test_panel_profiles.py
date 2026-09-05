@@ -180,6 +180,20 @@ def test_load_delete_unknown_name_404(rig) -> None:
     assert client.post("/api/profiles/delete", json={"name": "nope"}).status_code == 404
 
 
+def test_invalid_name_save_ok_false_load_delete_404(rig) -> None:
+    """非法档案名（白名单之外）：save → ok:false + 原因（不落盘）；load/delete → 404
+    （非法名必然不在 names 列表）。两种非法形态：非法字符（路径穿越防护）与 33 字符超长。"""
+    _state, _store, client = rig
+    for illegal in ("a/b", "a" * 33):
+        response = client.post("/api/profiles/save", json={"name": illegal})
+        assert response.status_code == 200
+        assert response.json()["ok"] is False
+        assert "非法档案名" in response.json()["reason"]
+        assert client.get("/api/profiles").json()["names"] == []  # 无落盘副作用
+        assert client.post("/api/profiles/load", json={"name": illegal}).status_code == 404
+        assert client.post("/api/profiles/delete", json={"name": illegal}).status_code == 404
+
+
 def test_load_corrupt_profile_ok_false_with_reason(rig) -> None:
     """损坏档案 load → ok:false + reason 含文件路径（对齐 layouts 错误语义）。"""
     state, store, client = rig
