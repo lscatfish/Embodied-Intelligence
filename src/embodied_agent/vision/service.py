@@ -198,6 +198,42 @@ def assemble_place_on_block_target(support: BlockMeasurement, carried: BlockMeas
     )
 
 
+def assemble_recovery_target(
+    carry: BlockMeasurement,
+    *,
+    x_m: float,
+    y_m: float,
+    angle_deg: float,
+    support_top_z_m: float | None,
+    table_touch_z_m: float,
+    release_clearance_m: float,
+) -> PickTarget:
+    """恢复目标组装纯函数（#1397/#1399）：z = 释放平面 + 块高 + release_clearance。
+
+    释放平面 = support_top_z_m（承载顶面，已观测）优先，None 时回落
+    table_touch_z_m（台面）；两者都缺失/无效（NaN/±inf）明确抛错，不用旧绝对 Z
+    兜底。XY/yaw 由调用方传入（原位放回用 PickOrigin.xy_m/angle_deg、安全释放用
+    预配置候选 XY）。capacity 质量闸经 carry.require_executable；消费
+    stack_top_z/free_top_z 单点（L0 已锁），测试替身直接复用本纯函数注入数据，
+    不复制公式（同一生产数学只锁一层）。
+    """
+    carry.require_executable(action="恢复")
+    if carry.height_m is None:
+        raise ValueError(f"物块 {carry.color} 物理块高未确定（台面基准缺失），禁止构造恢复目标")
+    if support_top_z_m is not None:
+        top_z = stack_top_z(support_top_z_m, carry.height_m)
+    else:
+        top_z = free_top_z(table_touch_z_m, carry.height_m)
+    z = top_z + require_finite(release_clearance_m, "释放安全余量")
+    return PickTarget(
+        x=require_finite(x_m, "恢复目标 x"),
+        y=require_finite(y_m, "恢复目标 y"),
+        z=z,
+        angle_deg=require_finite(angle_deg, "恢复目标角度"),
+        capture_pose=carry.capture_pose,
+    )
+
+
 @dataclass
 class SelectionCandidate:
     """一次定位中的单个候选及其消歧结论。"""
@@ -878,6 +914,7 @@ class VisionService:
         *,
         press_m: float,
         expected_plane_revision: int | None = None,
+        expected_height_revision: int | None = None,
     ) -> PickTarget:
         """抓取目标组装（方案 §7.2，#1397 收口）：z = 当前台面接触高度 + 块高 − press_m。
 
@@ -887,12 +924,15 @@ class VisionService:
         显式结构化失败）。press_m 由调用方显式传入（grip_press_m 是 config 热更新量，
         本服务不持 config）。expected_plane_revision 非 None 时与当前平面存档
         revision 不一致（平面已重标定）抛 ValueError——调用方须重观测，不静默用旧值。
-        实现顺序（#1397 评论）：先验证 instance_id → 支撑平面 revision → 质量闸 →
-        有限数值 → 顶面 → 构造 PickTarget。
+        expected_height_revision 非 None 时与测量绑定的高度档案 revision 不一致
+        （档案已重测/失效）抛 ValueError（#1399，与平面 revision 同形态）。
+        实现顺序（#1397 评论）：先验证 instance_id → 支撑平面 revision → 高度
+        revision → 质量闸 → 有限数值 → 顶面 → 构造 PickTarget。
         """
         if not measurement.instance_id:
             raise ValueError("物块测量缺少实例身份（instance_id），禁止构造抓取目标")
         archives = self._require_plane_archives(expected=expected_plane_revision)
+        self._require_height_revision(measurement, expected_height_revision=expected_height_revision)
         return assemble_pick_target(
             measurement,
             press_m=press_m,
@@ -905,18 +945,21 @@ class VisionService:
         carried: BlockMeasurement,
         *,
         expected_plane_revision: int | None = None,
+        expected_height_revision: int | None = None,
     ) -> PickTarget:
         """入槽目标组装（方案 §7.2，#1397 收口）：z = 槽底接触高度(tray.z) + 被放实例自身高度。
 
         tray.z 是检测时槽底存档平面解算值；expected_plane_revision 非 None 且与
         当前存档不一致抛 ValueError（平面已重标定 → tray 坐标整体作废，须重观测）。
-        无平面存档抛 PlaneNotCalibratedError。
-        实现顺序（#1397 评论）：先验证 instance_id → 支撑平面 revision → 质量闸 →
-        有限数值 → 顶面 → 构造 PickTarget。
+        无平面存档抛 PlaneNotCalibratedError。expected_height_revision 非 None
+        时校验被放块高度档案 revision（#1399，同平面形态）。
+        实现顺序（#1397 评论）：先验证 instance_id → 支撑平面 revision → 高度
+        revision → 质量闸 → 有限数值 → 顶面 → 构造 PickTarget。
         """
         if not carried.instance_id:
             raise ValueError("物块测量缺少实例身份（instance_id），禁止构造入槽目标")
         self._require_plane_archives(expected=expected_plane_revision)
+        self._require_height_revision(carried, expected_height_revision=expected_height_revision)
         return assemble_place_in_slot_target(tray, carried)
 
     def build_place_on_block_target(
@@ -925,6 +968,7 @@ class VisionService:
         carried: BlockMeasurement,
         *,
         expected_plane_revision: int | None = None,
+        expected_height_revision: int | None = None,
     ) -> PickTarget:
         """叠放目标组装（方案 §7.2，#1397 收口）：z = 承载实例顶面接触高度 + 被放实例自身高度。
 
@@ -932,8 +976,10 @@ class VisionService:
         不沿用旧测量或原放置坐标。expected_plane_revision 非 None 时校验当前
         平面存档 revision（承载面测量与台面/槽底基准同局取证，不一致抛 ValueError）；
         None 时叠放组装不强制平面存档（支撑面 = 承载块顶面测量值，非存档平面）。
-        实现顺序（#1397 评论）：先验证 instance_id → 支撑平面 revision → 质量闸 →
-        有限数值 → 顶面 → 构造 PickTarget。
+        expected_height_revision 非 None 时校验被放块高度档案 revision（#1399，
+        同平面形态）。
+        实现顺序（#1397 评论）：先验证 instance_id → 支撑平面 revision → 高度
+        revision → 质量闸 → 有限数值 → 顶面 → 构造 PickTarget。
         """
         if not support.instance_id:
             raise ValueError("承载测量缺少实例身份（instance_id），禁止构造叠放目标")
@@ -941,6 +987,7 @@ class VisionService:
             raise ValueError("物块测量缺少实例身份（instance_id），禁止构造叠放目标")
         if expected_plane_revision is not None:
             self._require_plane_archives(expected=expected_plane_revision)
+        self._require_height_revision(carried, expected_height_revision=expected_height_revision)
         return assemble_place_on_block_target(support, carried)
 
     def build_recovery_target(
@@ -954,38 +1001,56 @@ class VisionService:
         table_touch_z_m: float,
         release_clearance_m: float,
         expected_plane_revision: int | None = None,
+        expected_height_revision: int | None = None,
     ) -> PickTarget:
         """恢复目标组装（#1397）：z = 释放平面 + 块高 + release_clearance。
 
         释放平面 = support_top_z_m（承载顶面，已观测）优先，None 时回落
         table_touch_z_m（台面）；两者都缺失/无效（NaN/±inf）明确抛错，不用旧
-        绝对 Z 兜底。XY/yaw 由调用方传入（不引入 PickOrigin，#1399 的模型）。
-        capacity 质量闸经 carry.require_executable；expected_plane_revision 非 None
-        时校验当前平面存档 revision（支撑平面与动作目标同局取证）。
-        实现顺序（#1397 评论）：先验证 instance_id → 支撑平面 revision → 质量闸 →
-        有限数值 → 顶面 → 构造 PickTarget。
+        绝对 Z 兜底。XY/yaw 由调用方传入（原位放回用 PickOrigin.xy_m/angle_deg，
+        安全释放用预配置候选 XY）。capacity 质量闸经 carry.require_executable；
+        expected_plane_revision 非 None 时校验当前平面存档 revision（支撑平面与
+        动作目标同局取证）。expected_height_revision 非 None 时校验被携带块高度
+        档案 revision（#1399：恢复 Z 消费被携带块自身高度，档案已重测/失效 = 旧
+        高度作废，禁止在未知高度上释放）。
+        实现顺序（#1397 评论）：先验证 instance_id → 支撑平面 revision → 高度
+        revision → 质量闸 → 有限数值 → 顶面 → 构造 PickTarget。
         """
         if not carry.instance_id:
             raise ValueError("物块测量缺少实例身份（instance_id），禁止构造恢复目标")
-        carry.require_executable(action="恢复")
-        if carry.height_m is None:
-            raise ValueError(f"物块 {carry.color} 物理块高未确定（台面基准缺失），禁止构造恢复目标")
         if expected_plane_revision is not None:
             self._require_plane_archives(expected=expected_plane_revision)
-        if support_top_z_m is not None:
-            top_z = stack_top_z(support_top_z_m, carry.height_m)
-        else:
-            top_z = free_top_z(table_touch_z_m, carry.height_m)
-        z = top_z + require_finite(release_clearance_m, "释放安全余量")
-        return PickTarget(
-            x=require_finite(x_m, "恢复目标 x"),
-            y=require_finite(y_m, "恢复目标 y"),
-            z=z,
-            angle_deg=require_finite(angle_deg, "恢复目标角度"),
-            capture_pose=carry.capture_pose,
+        self._require_height_revision(carry, expected_height_revision=expected_height_revision)
+        return assemble_recovery_target(
+            carry,
+            x_m=x_m,
+            y_m=y_m,
+            angle_deg=angle_deg,
+            support_top_z_m=support_top_z_m,
+            table_touch_z_m=table_touch_z_m,
+            release_clearance_m=release_clearance_m,
         )
 
     # ─── 内部 ───
+
+    @staticmethod
+    def _require_height_revision(measurement: BlockMeasurement, *, expected_height_revision: int | None) -> None:
+        """高度档案 revision 校验（#1399，与 ``expected_plane_revision`` 同形态）。
+
+        ``expected_height_revision`` 非 None 时要求与测量绑定档案 revision
+        （``BlockMeasurement.height_revision``）一致——调用方（step 恢复链）经
+        ``BlockHeightService.height_revision`` 查询当前档案 revision 传入，不一致
+        = 档案已重测/失效，旧高度作废（不静默用旧值）。测量未绑定档案
+        （height_revision=None）且期望非 None = 绑定信息缺失，同样明确拒绝
+        （不得在未知高度上释放）。
+        """
+        if expected_height_revision is None:
+            return
+        if measurement.height_revision != expected_height_revision:
+            raise ValueError(
+                f"高度档案 revision 不一致：调用方期望 {expected_height_revision}，"
+                f"测量绑定 {measurement.height_revision}"
+            )
 
     @staticmethod
     def _wrap(obj: VisionObject, cls, color: str, capture_pose: RobotPose):

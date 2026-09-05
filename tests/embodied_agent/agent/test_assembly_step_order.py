@@ -442,7 +442,8 @@ class TestFailureOrder:
     async def test_tray_carried_unconfirmed_keeps_lifted_and_fails_by_count(self):
         """入槽路径携带确认（#1338 §6 tray 路径）：目标侧照片看不到被携带块 →
         CARRIED_UNCONFIRMED——保持抬升不释放（无 place 命令），按失败次数（非
-        wall-clock 超时）进入恢复，复核上限后该步明确失败（tray/block 同闸）。"""
+        wall-clock 超时）进入恢复（#1399：回源区恢复观察发现块已掉落回原位 =
+        明确掉落 → 不释放），复核上限后该步明确失败（tray/block 同闸）。"""
         explorer = FakeExplorer(source_blocks=("RED",))  # 缺省帧无被携带块候选
         ctx = make_ctx(explorer=explorer)
         executor = make_step_executor(ctx)
@@ -461,6 +462,10 @@ class TestFailureOrder:
         carried_checks = [call for call in ctx.explorer.observe_calls if call[0] == "carried_recheck"]
         assert len(carried_checks) == CARRIED_CONFIRM_MAX_TRIES
         assert any(action == "carried_unconfirmed" for _m, action, _d in ctx.log_recorder.logs)
+        # 恢复链接入（#1399）：回源区恢复观察帧显示红块在原位 → 明确掉落不释放
+        assert result.recovery is not None
+        assert result.recovery.kind == "dropped"
+        assert any(action == "recovery_dropped" for _m, action, _d in ctx.log_recorder.logs)
 
     @pytest.mark.asyncio
     async def test_pick_action_failed_stops_before_target_side(self):

@@ -67,6 +67,14 @@ class AppConfig(BaseSettings):
     # 后偏早停根因已消除，#639；余量保留兜底现场不确定因素，GUI 设置页可调，
     # 行程约 1cm）。仅 OpenCV 链生效。
     grip_press_m: float = 0.004
+    # 携带失败恢复（#1399）：原位放回不可用时的安全释放位候选 XY（米，有序逐个
+    # 尝试，释放前必须当前帧确认为空——该处若有实体必须是已确认放置/落槽的承载
+    # 块且顶面已知，存在未确认实体即弃用该候选；不得使用承载方块 XY）。候选应
+    # 落在源区恢复观察帧视野内（恢复观察在源区主观察位采帧）。
+    recovery_safe_release_xy_m: list[list[float]] = []
+    # 恢复释放 Z 的安全余量（米）：恢复 Z = 释放平面（承载顶面或台面）+ 块高 +
+    # release_clearance（#1399 决议，原位放回与安全释放共用）。
+    release_clearance_m: float = 0.0
     # 吸盘时序（issue #162）：Lua 端 DO 切换后仅 0.5s 盲等且无真空传感器反馈，
     # 残压/真空建立不足时立即 ascend 会把物块带上移、中途掉落。这里在 Python 侧追加 settle。
     release_settle_s: float = 1.5  # release 完成后到 ascend 的等待（秒，叠加 Lua 0.5s 共 2.0s）

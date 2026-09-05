@@ -132,6 +132,33 @@ class Task2Motion(MotionFlowBase):
             missing_fallback=MotionActionId.RECOVERY_MISSING_WAYPOINT_HOME,
         )
 
+    async def return_to_pick_origin(self, origin, target) -> bool:
+        """携带失败恢复（#1399）：回源区观察位 → 移动到 target XY/yaw/Z → place 语义释放。
+
+        只做运动语义：不重新计算高度、不读取工作区——恢复目标（原位放回 / 安全
+        释放位）由 step 恢复链经 ``VisionService.build_recovery_target`` 组装后传入
+        （``origin`` 仅作语义入参，档位复用现有放置档；未来如需按源区语义分档在
+        本方法内扩展）。档位复用：回源区观察位 = ``TASK2_SOURCE_OBSERVATION``
+        （与 ``move_to_source_observation`` 同档）、释放 = 放置三档
+        ``TASK2_PLACE_APPROACH/DESCEND/ASCEND``（与 ``place_block`` 同档，不新增
+        动作目录项，assignments.json 键集全等校验，复用关系见 motion/AGENTS.md）。
+        """
+        await self._goto_waypoint(
+            "return_to_pick_origin",
+            SOURCE_AREA_OBS,
+            MotionActionId.TASK2_SOURCE_OBSERVATION,
+            missing_fallback=MotionActionId.RECOVERY_MISSING_WAYPOINT_HOME,
+        )
+        return await self._place(
+            "return_to_pick_origin",
+            target,
+            (
+                MotionActionId.TASK2_PLACE_APPROACH,
+                MotionActionId.TASK2_PLACE_DESCEND,
+                MotionActionId.TASK2_PLACE_ASCEND,
+            ),
+        )
+
     async def return_home(self) -> bool:
         action_id = MotionActionId.TASK2_RETURN_HOME
         self._log("return_home", action_id)

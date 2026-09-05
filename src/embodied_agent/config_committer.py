@@ -59,6 +59,8 @@ _READ_LIVE = (
     "speech_inference_location",
     "speech_box_ip",
     "task_optical_centering_enabled",  # issue #673：任务测量双拍，找块/找槽/复检入口每次现读
+    "release_clearance_m",  # issue #1399：恢复释放安全余量，step 恢复链每次现读
+    "recovery_safe_release_xy_m",  # issue #1399：安全释放位候选，step 恢复链每次现读
 )
 # 需重启：构造期捕获，无活读取路径，诚实归类（不伪装成热生效）。
 # 注意 log_level / task_timeout_s 目前在 src 中没有任何消费方（完全未接线）——

@@ -251,7 +251,8 @@ class TestStackExecution:
     @pytest.mark.asyncio
     async def test_carried_unconfirmed_keeps_lifted_and_fails_by_count(self):
         """目标侧照片看不到被携带块 → CARRIED_UNCONFIRMED：保持抬升不释放，
-        按失败次数（非 wall-clock 超时）进入恢复——复核上限后该步明确失败。"""
+        按失败次数（非 wall-clock 超时）进入恢复——复核上限后该步明确失败；
+        上限后走恢复链（#1399：恢复帧黄块在原位 = 明确掉落不释放）。"""
 
         def no_carried_frame():
             # 六槽 + 承载橙块在紫槽位（承载可解析），但无被携带黄块
@@ -275,6 +276,9 @@ class TestStackExecution:
         # 失败路径不建立任何叠放关系（result 无测量记录）
         assert result.block_selection is None
         assert any(action == "carried_unconfirmed" for _m, action, _d in ctx.log_recorder.logs)
+        # 恢复链接入（#1399）：恢复帧黄块在原位 → 明确掉落不释放
+        assert result.recovery is not None
+        assert result.recovery.kind == "dropped"
 
     @pytest.mark.asyncio
     async def test_stack_deviation_marks_block_on_block_anomalous(self):
