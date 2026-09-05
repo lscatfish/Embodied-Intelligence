@@ -302,9 +302,15 @@ class TestStepOrder:
         )
 
         # 源区定位正常 goto；携带帧空帧（零候选）经 W6 三态闸判「无拟合 = 板状态
-        # 不可信」→ 已抓取、TRAY_POSE_UNCERTAIN 保持抬升不放置
+        # 不可信」→ 已抓取、TRAY_POSE_UNCERTAIN 保持抬升不放置；收口统一进恢复链
+        # （终审 Spec P2-1，回溯回源区：恢复帧源区红块在原位 = 明确掉落不释放）
         assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
-        assert ctx.robot.calls == [goto(WAYPOINT_SOURCE_OBS), "pick", goto(WAYPOINT_CARRY_OBS)]
+        assert ctx.robot.calls == [
+            goto(WAYPOINT_SOURCE_OBS),
+            "pick",
+            goto(WAYPOINT_CARRY_OBS),
+            goto(WAYPOINT_SOURCE_OBS),
+        ]
         assert ctx.log_recorder.skip_logs() == []
 
     @pytest.mark.asyncio
@@ -321,7 +327,9 @@ class TestStepOrder:
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
-        assert ctx.robot.calls == ["pick", goto(WAYPOINT_CARRY_OBS)]
+        # 源区定位跳过 + 恢复链回源区：携带期间已 goto 到持块观察位（位姿离开
+        # 源区），恢复链回源区不再处于容差内 → 恢复帧明确掉落不释放
+        assert ctx.robot.calls == ["pick", goto(WAYPOINT_CARRY_OBS), goto(WAYPOINT_SOURCE_OBS)]
         assert len(ctx.log_recorder.skip_logs()) == 1  # 源区定位跳过
 
     @pytest.mark.asyncio

@@ -1347,8 +1347,10 @@ class TestAssemblyTask:
     @pytest.mark.asyncio
     async def test_report_projects_failure_stages_across_phases(self, tmp_path):
         """跨阶段失败累计报告投影（#1400）：复拍未确认（CARRY_CONFIRM）+ 目标侧
-        空帧板状态不可信（BOARD_RECHECK 单次安全失败不入恢复链）→ 步失败收口；
-        失败计数跨阶段累计、阶段序列保序、恢复为 None、证据 ID 随记录投影。"""
+        空帧板状态不可信（BOARD_RECHECK 单次安全失败）→ 步失败收口统一进恢复链
+        （终审 Spec P2-1：抓取后一切失败收口都先恢复——恢复帧源区红块在原位 =
+        明确掉落不释放）；失败计数跨阶段累计、阶段序列保序、恢复为 dropped、
+        证据 ID 随记录投影。"""
         tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         # 备选持块观察位示教（生产配置三候选；make_ctx 只预置主位，用例补齐 ALT 位
@@ -1375,7 +1377,10 @@ class TestAssemblyTask:
         assert record["failure_reason"] == "tray_pose_uncertain"
         assert record["step_failure_count"] == 2
         assert record["failure_stages"] == ["carry_confirm", "board_recheck"]
-        assert record["recovery"] is None  # 非携带确认上限收口，无恢复链
+        # 恢复链收口（终审 Spec P2-1）：恢复帧源区红块在原位 → 明确掉落不释放
+        assert record["recovery"] is not None
+        assert record["recovery"]["kind"] == "dropped"
+        assert record["recovery"]["cause"] is None
         assert record["prerequisite_unavailable"] is False
         # 两阶段失败证据 ID 保序去重投影（CARRY_CONFIRM 的 ev-unconfirmed +
         # BOARD_RECHECK 的 ev-board-inconsistent）

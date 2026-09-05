@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """#1399 携带失败原位放回与安全释放（PickOrigin + 恢复链行为矩阵）。
 
-携带复核失败达到本步失败次数上限（CARRIED_UNCONFIRMED 上限收口）后走恢复链：
+**抓取成功（pick 成功）后的一切本步失败收口都进入恢复链**（#1335 §八 /
+9-05 统一排期决议，终审 Spec P2-1）——携带复核上限（CARRIED_UNCONFIRMED）、
+板状态 INCONSISTENT / 目标不可解析（TRAY_POSE_UNCERTAIN 等单次裁决）与放置
+动作未完成（PLACE_ACTION_FAILED）同一入口 ``_with_recovery``。恢复链编排：
 
 1. 原位优先放回：哪里拿的放哪里，保留原抓取方向 yaw；释放前当前帧确认原位可放
    （原位容差内无任何块实体）；
@@ -13,9 +16,9 @@
 
 原位放回/安全释放都不建立任何放置关系（不调 record_block_on_slot/record_block_on_block）、
 保留同一 instance_id 与有效块高，只发布新的位置/轨迹 revision；当前步骤失败收口
-（failure 保留 CARRIED_UNCONFIRMED），恢复结果随 ``AssemblyStepResult.recovery``
-返回。替身只伪造 I/O（FakeExplorer 脚本帧 / RecordingRobot 点位表），恢复目标
-组装、承载顶面解析与位点判定全部复用生产实现。
+（failure 保留原失败码，如 CARRIED_UNCONFIRMED/TRAY_POSE_UNCERTAIN），恢复结果随
+``AssemblyStepResult.recovery`` 返回。替身只伪造 I/O（FakeExplorer 脚本帧 /
+RecordingRobot 点位表），恢复目标组装、承载顶面解析与位点判定全部复用生产实现。
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from embodied_agent.agent.tasks.assembly.step import AssemblyStepFailure
+from embodied_agent.agent.tasks.assembly.step import AssemblyStepFailure, PlacementConfirmation
 from embodied_agent.agent.workspace import StepRecoveryKind
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.config import AppConfig
@@ -40,6 +43,7 @@ from step_testkit import (  # noqa: E402
     FakeExplorer,
     RecordingRobot,
     StepEnv,
+    carried_tray_frame,
     make_executor,
     make_snapshot,
     recheck_frame,
@@ -654,3 +658,142 @@ class TestRecoveryWorkspaceState:
         instance_id = result.recovery.instance_id
         assert ctx.workspace.relation_for_block(instance_id) is None
         assert ctx.workspace.block_on_block_relation(instance_id) is None
+
+
+class TestPostPickFailureRecovery:
+    """抓取成功后一切失败收口进恢复链（终审 Spec P2-1）。
+
+    Board INCONSISTENT / TRAY_POSE_UNCERTAIN / TARGET_UNRESOLVED 等目标侧单次
+    裁决失败不再「保持抬升直接收口、不进恢复链」——统一经 execute 的
+    ``_with_recovery`` 进恢复链（原位优先放回 → 安全释放位；明确掉落不释放），
+    恢复后不建立放置关系，下一独立步骤可正常从源区再抓取。
+    """
+
+    @pytest.mark.asyncio
+    async def test_inconsistent_failure_recovers_to_origin(self):
+        """板状态 INCONSISTENT（空帧无拟合，单次裁决失败 TRAY_POSE_UNCERTAIN）→
+        恢复链被调用：恢复帧原位空 → returned_to_origin（原位放回）；failure 保留
+        原失败码、恢复状态留痕、不建立任何放置关系。"""
+        explorer = FakeExplorer(
+            frames={
+                "block_locate": [source_block_frame("RED")],
+                # 空帧：无拟合 = 板状态不可信（三态闸判 INCONSISTENT，单次裁决收口）
+                "carried_recheck": [make_snapshot()],
+                "recovery_check": [make_snapshot()],  # 恢复帧原位空 → 原位放回
+            },
+            source_blocks=(),
+        )
+        ctx, result = await _execute(explorer, config=_recovery_config())
+
+        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
+        recovery = result.recovery
+        assert recovery is not None
+        assert recovery.kind == "returned_to_origin"
+        assert recovery.xy_m == _ORIGIN_XY
+        assert "place" in ctx.robot.calls  # 恢复释放（原位放回）
+        assert any(action == "recovery_returned" for _m, action, _d in ctx.log_recorder.logs)
+        # 恢复状态进入 workspace 留痕；不建立任何放置关系
+        stats = ctx.workspace.step_stats(1)
+        assert stats.recovery is not None
+        assert stats.recovery.kind is StepRecoveryKind.RETURNED_TO_ORIGIN
+        assert ctx.workspace.relation_for_block(recovery.instance_id) is None
+        assert ctx.workspace.block_on_block_relation(recovery.instance_id) is None
+
+    @pytest.mark.asyncio
+    async def test_place_action_failed_recovers_without_relation(self):
+        """放置动作未完成（place_block 返回 False，终审 Spec P3-1）：与 _pick 同
+        口径检查返回值——不提交关系、累计 PLACE 阶段失败，收口进恢复链（机器人
+        释放恒失败 → not_recovered(release_failed)，绝不在未知位置释放）。"""
+        explorer = FakeExplorer(
+            frames={
+                "block_locate": [source_block_frame("RED")],
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+                "recovery_check": [make_snapshot()],
+            },
+            source_blocks=(),
+        )
+        ctx, result = await _execute(explorer, config=_recovery_config(), robot=_FailPlaceRobot())
+
+        assert result.failure is AssemblyStepFailure.PLACE_ACTION_FAILED
+        recovery = result.recovery
+        assert recovery is not None
+        assert recovery.kind == "not_recovered"
+        assert recovery.failure_code == "release_failed"
+        stats = ctx.workspace.step_stats(1)
+        assert stats.count == 1
+        assert stats.stages == ("place",)
+        assert stats.failures[0].reason == "place_block_failed"
+        instance_id = recovery.instance_id
+        assert ctx.workspace.relation_for_block(instance_id) is None
+        assert ctx.workspace.block_on_block_relation(instance_id) is None
+
+    @pytest.mark.asyncio
+    async def test_post_recovery_next_step_picks_cleanly(self):
+        """持块失败恢复后下一步不被污染：第 1 步 INCONSISTENT 收口进恢复链（原位
+        放回，夹爪释放、块落回源区）→ 第 2 步独立步骤从源区正常再抓取并完成放置
+        （「下一步在持块状态再抓取」的场景不复存在：抓取前恢复链已释放/放回）。"""
+        explorer = FakeExplorer(
+            frames={
+                # 第 1 步：定位 → INCONSISTENT（空帧）→ 恢复帧原位空（原位放回）
+                "block_locate": [source_block_frame("RED"), source_block_frame("RED")],
+                "carried_recheck": [make_snapshot(), carried_tray_frame("红", "黄")],
+                "recovery_check": [make_snapshot()],
+                # 第 2 步复检：目标侧确认（放置复检档 1 → CONFIRMED）
+                "placement_check": [recheck_frame("红", "黄")],
+            },
+            source_blocks=(),
+        )
+        robot = RecordingRobot(pose=AWAY_POSE)
+        ctx = StepEnv(robot, RecordingVision(), explorer=explorer)
+        submission, profile = tray_baseline_submission(slot_priors())
+        ctx.workspace.record_tray_baseline(submission, profile=profile)
+        try:
+            ctx.heights.snapshot(_SESSION)
+        except RuntimeError:
+            ctx.heights.start_session(_SESSION)  # 幂等开启（生产一次/局）
+        executor = make_executor(
+            ctx.robot,
+            ctx.vision,
+            ctx.workspace,
+            ctx.log,
+            explorer=ctx.explorer,
+            sites=ctx.sites,
+            heights=ctx.heights,
+            height_builder=ctx.height_builder,
+            config=_recovery_config(),
+        )
+        # 第 1 步（seq=1）：INCONSISTENT 收口进恢复链
+        snapshot = ctx.heights.begin_step(session_id=_SESSION, step=1)
+        try:
+            result1 = await executor.execute(
+                AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+                motion=make_motion(ctx),
+                session_id=_SESSION,
+                height_snapshot=snapshot,
+            )
+        finally:
+            ctx.heights.end_step(session_id=_SESSION, step=1)
+        assert result1.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
+        assert result1.recovery is not None
+        assert result1.recovery.kind == "returned_to_origin"
+        assert "place" in ctx.robot.calls  # 恢复释放完成（夹爪不再持块）
+
+        # 第 2 步（seq=2，独立步骤）：从源区正常再抓取并完成放置
+        snapshot = ctx.heights.begin_step(session_id=_SESSION, step=2)
+        try:
+            result2 = await executor.execute(
+                AssemblyTask(seq=2, block_color="红", target_kind="tray", target_color="黄"),
+                motion=make_motion(ctx),
+                session_id=_SESSION,
+                height_snapshot=snapshot,
+            )
+        finally:
+            ctx.heights.end_step(session_id=_SESSION, step=2)
+        assert result2.failure is None
+        assert result2.confirmation is PlacementConfirmation.CONFIRMED
+        assert ctx.robot.calls.count("pick") == 2  # 第 2 步从源区真正再抓取
+        # 第 2 步放置关系正常建立（恢复链路零污染）
+        instance_id = result2.block_selection.instance_id
+        assert ctx.workspace.relation_for_block(instance_id) is not None
+        assert ctx.workspace.step_stats(1).count == 1  # 第 1 步失败计数独立
+        assert ctx.workspace.step_stats(2).count == 0  # 第 2 步零失败

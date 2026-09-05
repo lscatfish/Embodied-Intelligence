@@ -324,8 +324,9 @@ class TestCarryObservation:
     @pytest.mark.asyncio
     async def test_failures_accumulate_across_stages_until_step_skipped(self):
         """跨阶段累计与上限跳过：第 1 次复拍未确认（CARRY_CONFIRM）+ 第 2 次空帧
-        板状态不可信（BOARD_RECHECK，单次安全失败不入恢复链）→ 本步失败收口；
-        失败计数跨阶段累计（2 次）、阶段序列保序。"""
+        板状态不可信（BOARD_RECHECK，单次安全失败）→ 本步失败收口统一进恢复链
+        （终审 Spec P2-1：抓取后一切失败收口都先恢复——恢复帧红块在原位 = 明确
+        掉落不释放）；失败计数跨阶段累计（2 次）、阶段序列保序。"""
         explorer = FakeExplorer(
             frames={
                 "carried_recheck": [
@@ -339,8 +340,11 @@ class TestCarryObservation:
         ctx, result = await _execute(explorer)
 
         assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
-        assert "place" not in ctx.robot.calls  # 保持抬升不释放
+        assert "place" not in ctx.robot.calls  # 明确掉落：不释放
         stats = ctx.workspace.step_stats(1)
         assert stats.count == 2
         assert stats.stages == ("carry_confirm", "board_recheck")
-        assert stats.recovery is None  # 非携带确认上限收口，无恢复链
+        # 非携带确认上限收口同样进恢复链（终审 Spec P2-1）：恢复帧显示源区红块
+        # 在原位 → dropped（明确掉落不释放）
+        assert stats.recovery is not None
+        assert stats.recovery.kind is StepRecoveryKind.DROPPED
