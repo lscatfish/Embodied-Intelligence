@@ -469,6 +469,23 @@ class BlockHeightService:
         )
         self._session = replace(session, remeasure_counts=counts, revision=session.revision + 1)
 
+    def height_revision(self, *, session_id: str, instance_id: str) -> int | None:
+        """当前实例高度档案 revision（#1399 验收移交项，公开只读查询）。
+
+        MULTIVIEW 返回该实例当前 VALID 记录的 ``measurement_revision``（缺档/
+        失效 = None）；MANUAL 返回会话冻结人工档案 revision（人工值按颜色维护、
+        无逐实例记录，全部实例共享同一人工 revision）。消费方（step 恢复链）
+        拿它与 ``PickOrigin.height_revision`` 比对——不一致 = 档案已重测/失效，
+        旧高度不得用于恢复释放（不得在未知高度上释放）。
+        """
+        session = self._require_session(session_id)
+        if session.mode is HeightSourceMode.MANUAL:
+            return session.manual_profile_revision
+        record = _valid_record_for(tuple(session.records.values()), instance_id)
+        if record is None:
+            return None
+        return record.measurement_revision
+
     def bind_to_observation(
         self,
         *,
@@ -504,6 +521,10 @@ class BlockHeightService:
             angle_deg=instance.angle_deg,
             capture_pose=frame.capture_pose,
             bound_image_path=frame.image_path,
+            # 高度档案 revision（#1399）：解析结果的来源版本（MULTIVIEW=记录
+            # measurement_revision、MANUAL=人工档案 revision）随测量一起绑定，
+            # 供恢复目标组装校验「当前档案 revision 一致」（旧高度不得跨重测使用）
+            height_revision=resolved.source_revision,
         )
 
     # ─── 内部 ───
