@@ -6,7 +6,6 @@ const api = vi.hoisted(() => ({
   getZones: vi.fn(),
   getWaypoints: vi.fn(),
   getObservationSites: vi.fn(),
-  placementCorrectionStatus: vi.fn(),
   saveZone: vi.fn(),
   getTrayProfile: vi.fn(),
   trayProfileStart: vi.fn(),
@@ -58,7 +57,6 @@ const sites = (taught = { source: false, target: false }) => ({
 })
 
 const mountView = () => shallowMount(CalibrationView, {
-  // 标定页含「放置校正」入口 router-link，测试环境未装路由，显式 stub 避免解析告警
   global: { stubs: { 'router-link': true } },
 })
 
@@ -68,7 +66,6 @@ describe('CalibrationView 保存拍照区点位刷新观察点（issue #1087）'
     api.getZones.mockResolvedValue(zones())
     api.getWaypoints.mockResolvedValue(waypoints())
     api.getObservationSites.mockResolvedValue(sites())
-    api.placementCorrectionStatus.mockResolvedValue({ samples: [], session: {} })
     api.saveZone.mockResolvedValue({ ok: true, warning: null })
     // 托盘建档卡读取挂载（issue #1401）：空态默认值
     api.getTrayProfile.mockResolvedValue({ profile: null, session: { stage: 'idle', collected_slots: [], missing_slots: [], evidence_ids: [], captured_waypoints: [], last_capture_waypoint: null } })

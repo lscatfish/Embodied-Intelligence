@@ -36,7 +36,6 @@ MOTION_MODULE_IDS: tuple[str, ...] = (
     "debug",
     "homography",
     "plane",
-    "placement",
     "verticality",
     "tool",
     "compensation",
@@ -44,11 +43,12 @@ MOTION_MODULE_IDS: tuple[str, ...] = (
 )
 
 # 已接入统一 jog 端点的模块（issue #667）：4a 接 debug、4b 接 homography/plane、
-# 4c 接 placement/verticality；issue #735 接 tool（杯尖双触贴合修正，仅平移）——
-# homography 的会话内 jog 随 tip 步一并退役（#668 语义由 tool 会话继承）。
+# 4c 接 verticality；issue #735 接 tool（杯尖双触贴合修正，仅平移）——
+# homography 的会话内 jog 随 tip 步一并退役（#668 语义由 tool 会话继承）；
+# placement 随手动六自由度校正机制整套退役（issue #594）。
 # compensation 不在其中——其会话内运动是全自动抓放编排，无人工点动语义，
 # 调用 /motion/jog 一律 400。
-MOTION_JOG_READY_MODULES: tuple[str, ...] = ("debug", "plane", "placement", "verticality", "tool")
+MOTION_JOG_READY_MODULES: tuple[str, ...] = ("debug", "plane", "verticality", "tool")
 
 
 class MotionBusyError(RuntimeError):

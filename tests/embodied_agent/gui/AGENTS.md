@@ -22,12 +22,11 @@
 - `test_motion_configuration_routes.py` — 运动配置 REST 契约：真实配置仓库仅替换机器人查询边界；完整目录返回、草稿保存与 revision 冲突 409、超推荐需显式确认、不完整草稿拒存、Lua profiles 透传、前端 API 文件对齐。
 - `test_motion_control_routes.py` — 统一运动控制端点 `/api/motion/*`：真实 GuiServer + mock motion manager/会话服务，锁端点分派、错误翻译与会话 jog 派发（会话业务行为在 calibration 侧锁）。
 - `test_placement_compensation_routes.py` — 放置自动补偿 REST adapter 路由（stub 服务注入）：状态/启动/确认/重置/取消/恢复、经验分层、会话错误 → HTTP 状态码映射。
-- `test_placement_correction_routes.py` — 放置校正 REST 会话接缝：真实服务、真实目录、仅替换硬件边界；完整会话公开契约、异常样本激活、显式 continue/end 收口、approach margin 校验持久化、人工会话互斥。
 - `test_precheck.py` — 预检真实探活：机器人 GETPOSE 往返、视觉非法命令探活、三项并发。
 - `test_route_contract.py` — GUI REST 路由公开 interface 契约：create_router 全量路由集合不缩水、已退役颜色识别路由不复活。
 - `test_routes.py` — GUI 主路由：`/api/status`、`/api/config`、点位 CRUD/观测站位、`/api/text_command`、calib/detect 参数、zones、任务图片预览端点。
 - `test_service_status.py` — 服务状态条聚合：五项服务探活聚合、EAI_BOX 被动心跳、短缓存与防抖、单探活失败隔离、路由层与变更推送。
-- `test_session_motion_frontend_contract.py` — 会话点动前端契约：placement/verticality 内嵌 jog 排退役、ArmMovePanel 会话接管、轴限制词表与后端会话守卫对齐、旧旁路 jog API 删除。
+- `test_session_motion_frontend_contract.py` — 会话点动前端契约：verticality 内嵌 jog 排退役、ArmMovePanel 会话接管、轴限制词表与后端会话守卫对齐、旧旁路 jog API 删除、校正页退役锁定（issue #594）。
 - `test_speech_box_deploy.py` — 盒子端推理部署：模型 manifest 增量同步（fake paramiko）+ speech 盒子端 env 读写 + `SpeechBoxDeployer` 经路由行为。
 - `test_speech_env.py` — 根 .env 唤醒引擎（AUBO_SPEECH_WAKEUP_ENGINE）读写：缺省/非法回退、替换/追加/缺失建文件/拒非法值。
 - `test_speech_location_switch.py` — 推理位置切换事务服务对象单测（脱离 HTTP）：盒子未就绪不动配置、先 commit 后 stop（stop 失败无害）、PC 先 start 后 commit（失败配置不动）、URL 由注入端点单点派生。

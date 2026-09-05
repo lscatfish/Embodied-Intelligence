@@ -55,7 +55,6 @@ class GuiServer:
         self._emit_sink = emit if emit is not None else self._emit
         self.task_images = TaskImagePresentationService(self._emit_sink)
         self._orchestrator = None
-        self._placement_correction = None
         self._config_committer = None
         # 统一运动控制 hub（issue #667 期 4，4c 终态）：运动下发权唯一裁决者，
         # 模块激活注册表 + 僵持/断线自动释放（liveness 回调与 debug 心跳租约）。
@@ -171,10 +170,6 @@ class GuiServer:
         if self._health_monitor is not None:
             await self._health_monitor.start()
 
-    def set_placement_correction(self, service) -> None:
-        """注入后端持有的放置校正会话，用于全局前端连接生命周期。"""
-        self._placement_correction = service
-
     def set_config_committer(self, committer) -> None:
         """注入配置事务管家（issue #309）：所有配置写入口的唯一提交 seam。"""
         self._config_committer = committer
@@ -265,8 +260,6 @@ class GuiServer:
     def _register_events(self) -> None:
         @self.sio.event
         async def connect(sid, environ):
-            if self._placement_correction is not None:
-                self._placement_correction.client_connected(sid)
             await self.sio.emit(
                 "state.update", {"state": self._orchestrator.state.value if self._orchestrator else "idle"}
             )
@@ -277,11 +270,6 @@ class GuiServer:
                     {"items": self._health_monitor.snapshot().legacy_items()},
                     to=sid,
                 )
-
-        @self.sio.event
-        async def disconnect(sid):
-            if self._placement_correction is not None:
-                self._placement_correction.client_disconnected(sid)
 
         @self.sio.event
         async def task_abort(sid):

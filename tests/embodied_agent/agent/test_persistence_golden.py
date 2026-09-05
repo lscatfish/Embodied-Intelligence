@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""持久化 golden 字节级锁定（issue #399）：放置校正样本与补偿会话 samples.json。
+"""持久化 golden 字节级锁定（issue #399）：补偿会话 samples.json。
 
 fixture 由收编前代码生成（tests/agent/fixtures/*.json）；本文件用相同输入经当前公开
 接口重放，断言：读取逐字段相等、重写输出字节相等。任何序列化漂移（含 float repr、
-键出现语义）都会在此变红。
+键出现语义）都会在此变红。放置校正样本 golden 随手动六自由度机制退役删除
+（issue #594）。
 """
 
 from __future__ import annotations
@@ -21,52 +22,9 @@ from embodied_agent.calibration.compensation.models import (
     ToolPushIncrement,
     YawChain,
 )
-from embodied_agent.calibration.placement.correction import PlacementCorrectionStore, PlacementSample
-from robot_protocol.compensation_math import RigidCorrection
-from robot_protocol.pose import RobotPose, normalize_quaternion
+from robot_protocol.pose import RobotPose
 
 FIXTURES = Path(__file__).parent / "fixtures"
-
-
-def _golden_placement_sample() -> PlacementSample:
-    return PlacementSample(
-        id="11111111-2222-4333-8444-555555555555",
-        timestamp="2026-08-01T10:00:00+08:00",
-        block_color="RED",
-        tray_color="BLUE",
-        layer_fingerprints={"source": "aaa", "tray_floor": "bbb", "tray_block_top": "ccc", "verticality": "ddd"},
-        raw_pose=RobotPose(x=0.4, y=-0.1, z=0.2, qw=1.0, qx=0.0, qy=0.0, qz=0.0),
-        approach_pose=RobotPose(x=0.401, y=-0.099, z=0.25, qw=1.0, qx=0.0, qy=0.0, qz=0.0),
-        actual_pose=RobotPose(x=0.4012, y=-0.0988, z=0.2005, qw=0.9999, qx=0.001, qy=-0.001, qz=0.0141),
-        correction=RigidCorrection((0.0012, -0.0008, 0.0005), normalize_quaternion((0.9999, 0.001, -0.001, 0.0141))),
-        abnormal=False,
-        active=True,
-        forced=False,
-        evidence={"block_image": "r01.jpg", "notes": "中文备注"},
-    )
-
-
-class TestPlacementSampleGolden:
-    def test_rewrite_matches_golden_bytes(self, tmp_path):
-        store = PlacementCorrectionStore(tmp_path)
-        sample = _golden_placement_sample()
-
-        store.save_sample(sample)
-
-        written = (tmp_path / "placement_correction" / "samples" / f"{sample.id}.json").read_bytes()
-        assert written == (FIXTURES / "placement_sample_golden.json").read_bytes()
-
-    def test_golden_sample_loads_field_equal(self, tmp_path):
-        store = PlacementCorrectionStore(tmp_path)
-        store.samples_dir.mkdir(parents=True)
-        golden = (FIXTURES / "placement_sample_golden.json").read_bytes()
-        (store.samples_dir / "11111111-2222-4333-8444-555555555555.json").write_bytes(golden)
-
-        loaded = store.load_samples()
-
-        assert loaded == [_golden_placement_sample()]
-        # 读回后重写仍字节相等（拆装往返无漂移）
-        assert json.loads(golden.decode("utf-8")) == loaded[0].to_dict()
 
 
 _POSE_FULL = RobotPose(x=0.4, y=-0.1, z=0.2, qw=0.7071, qx=0.0, qy=0.0, qz=0.7071)

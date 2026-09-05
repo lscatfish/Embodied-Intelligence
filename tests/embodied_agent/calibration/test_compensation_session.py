@@ -1318,7 +1318,6 @@ class TestSessionViewPureFunction:
             fingerprints={"fp": "a"},
             report={"mode": "learn"},
             verdict_history=[{"verdict": {"passed": False}}],
-            mean_correction=SimpleNamespace(translation=(0.001, -0.002, 0.0), angle_deg=0.5),
         )
         assert view["stage"] == "waiting_reset"
         assert view["mode"] == "learn"
@@ -1332,8 +1331,8 @@ class TestSessionViewPureFunction:
         assert view["verify_verdict"] == {"passed": True}
         assert view["report"] == {"mode": "learn"}
         assert view["verdict_history"] == [{"verdict": {"passed": False}}]
-        # ΔT_mean 换算：米 → 毫米逐位保持
-        assert view["delta_t_mean"] == {"translation_mm": [1.0, -2.0, 0.0], "angle_deg": 0.5}
+        # ΔT_mean 调试展示字段已随手动六自由度机制退役（issue #594）
+        assert "delta_t_mean" not in view
         assert view["experience"] == {
             "fingerprints_match": True,
             "xy_active": True,
@@ -1343,7 +1342,7 @@ class TestSessionViewPureFunction:
             "tool_push_mm": {"forward_mm": 0.0, "left_mm": 0.0},
         }
 
-    def test_mean_correction_absent_leaves_delta_null(self):
+    def test_empty_session_view_defaults(self):
         view = build_session_view(
             CompensationSession(),
             state=ExperienceState.empty(),
@@ -1351,7 +1350,6 @@ class TestSessionViewPureFunction:
             report=None,
             verdict_history=[],
         )
-        assert view["delta_t_mean"] is None
         assert view["sample_count"] == 0
         # 空指纹不绑定：失效链判定保持 False
         assert view["experience"]["fingerprints_match"] is False

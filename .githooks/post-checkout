@@ -4,6 +4,10 @@ command -v git-lfs >/dev/null 2>&1 || { printf >&2 "\n%s\n\n" "This repository i
 git lfs post-checkout "$@"
 # END Git LFS
 
+# ── 检出后自动重建符号链接（Windows core.symlinks=false 物化兜底）──
+. "$(git rev-parse --git-path hooks)/symlink-repair.sh"
+repair_symlinks
+
 # ── 新建 worktree 时自动初始化环境（uv 依赖同步）──
 # 触发条件：分支式 checkout（flag=1）且旧 HEAD 为全零（新 worktree）；排除 git clone 与 checkout --orphan
 hook_is_branch_checkout="$3"
