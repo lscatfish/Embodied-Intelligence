@@ -52,9 +52,11 @@ from pathlib import Path
 import uvicorn
 
 from simulator.config.mount import (
+    MOUNT_CONFIG_PATH,
     ToolheadMount,
     load_lighting_config,
     load_render_config,
+    migrate_legacy_knobs,
 )
 from simulator.config.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
 from simulator.motion.motion_executor import MotionExecutor
@@ -171,8 +173,9 @@ async def run_sim(
     # 畸变/托盘框线线宽/材质启动初值来自渲染档案（issue #1410：store/profile_store
     # 读激活档案——active.txt 缺失自动补 default 档案 + 警告、档案损坏抛错不静默
     # 回退，对齐 runtime_config 口径）；默认档案值与 simulator.yaml 各节现行默认
-    # 一致故行为不变，旧键搬迁在 #1412。启动段与 layout_store 恢复/load_render_config
-    # 同风格：同步直接调用（首个 await 之前，不折腾事件循环）。
+    # 一致故行为不变；simulator.yaml 遗留旧键（camera.k1..k3 / tray_print 节）经
+    # 上方 migrate_legacy_knobs 搬迁进档案（issue #1412）。启动段与 layout_store
+    # 恢复/load_render_config 同风格：同步直接调用（首个 await 之前，不折腾事件循环）。
     # 任务卡像素契约服务（#960）单实例同时注入 RenderState（渲染解码）与
     # create_panel_app（上传校验）——两处共享同一缓存，不各建。
     render_config = load_render_config()
@@ -181,6 +184,12 @@ async def run_sim(
     from simulator.render.materials import load_material_catalog
 
     profile_store = ProfileStore(Path(profile_root))
+    # 旧旋钮键搬迁（issue #1412）：simulator.yaml 仍含 camera.k1..k3 /
+    # tray_print.ring_line_width 时，在 load_active 读初值**之前**把旧键值写入激活
+    # 档案并从 yaml 删除旧键（迁移函数幂等：无旧键返回 [] 且零 I/O）；仅记日志
+    migrated = migrate_legacy_knobs(path=MOUNT_CONFIG_PATH, store=profile_store)
+    if migrated:
+        _log.info("已把 simulator.yaml 旧旋钮键迁移到激活渲染档案: %s", "、".join(migrated))
     profile = profile_store.load_active()
     camera_distortion = profile.camera["distortion"]
     card_textures = CardTextureService()

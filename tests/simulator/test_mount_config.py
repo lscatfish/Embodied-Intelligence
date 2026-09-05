@@ -31,12 +31,14 @@ from simulator.config.mount import (
     load_render_config,
     load_toolhead_mount,
     load_tray_print_line_width,
+    migrate_legacy_knobs,
     save_camera_distortion,
     save_render_optix_profile,
     save_toolhead_mount,
     save_tray_print_line_width,
 )
 from simulator.render.camera import NO_DISTORTION
+from simulator.store.profile_store import DEFAULT_PROFILE_NAME, ProfileStore, default_profile
 from simulator.world.entities import CAMERA_DX_DEFAULT
 from simulator.world.errors import SimulatorError
 from simulator.world.spring import SUCTION_REST_LENGTH
@@ -785,7 +787,7 @@ def test_optix_profiles_mirror_native_registry() -> None:
 )  # 真 GPU 出图同组串行（#891 补编组；#926 统一 render_gpu 组）：多 headless 浏览器/OptiX 并发抢独显互相拖超时
 @pytest.mark.webgl_gpu  # GPU 串行组标记（#902）：解锁 `-m "not webgl_gpu"` 快速通道
 @pytest.mark.asyncio
-async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path) -> None:
+async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path, monkeypatch) -> None:
     """面板帧走预览分辨率（issue #642）：run_sim 三件套下 /api/frame.jpeg 为
     768×512（WebGL 预览渲染器），CAPTURE 侧仍为全分辨率 3072×2048（runner 传给
     vision_server 的渲染器不变，分辨率由 WebGLRenderer 语义测试锁定）。
@@ -799,8 +801,12 @@ async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path) -> None:
     import httpx
     import numpy as np
 
+    import simulator.runner as runner_module
     from simulator.runner import SimEndpoints, run_sim
 
+    # 旧旋钮迁移（issue #1412）在 runner 启动段读/写 simulator.yaml——重定向到
+    # tmp 路径（不存在 → 迁移零 I/O），不得触碰真实仓库 simulator.yaml
+    monkeypatch.setattr(runner_module, "MOUNT_CONFIG_PATH", tmp_path / "simulator.yaml")
     started: list[SimEndpoints] = []
     task = asyncio.create_task(
         run_sim(
@@ -830,3 +836,141 @@ async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path) -> None:
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+# ---------- 旧旋钮键搬迁（issue #1412：simulator.yaml → 激活渲染档案） ----------
+#
+# 语义：profile 系统合入后 camera.k1..k3 / tray_print.ring_line_width 的持久化面
+# 迁移到激活渲染档案；migrate_legacy_knobs 把旧键值写入激活档案（指针缺失自动补
+# default）并从 yaml 删除旧键（ruamel round-trip 保留注释/其余键），返回迁移键
+# 清单。冲突优先 = 旧键值覆盖激活档案对应节（用户显式调过）。迁移函数与本节用例
+# 为过渡期临时搬迁：profile 系统合入后第二个版本删除本函数与其测试（少兼容约定）。
+
+
+def test_migrate_legacy_knobs_moves_values_and_cleans_yaml(tmp_path) -> None:
+    """含全套旧键的 yaml → 迁移后激活档案（自动补 default）拿到旧键值、yaml 旧键
+    被删除（安装键/注释/tray_print 空节保留策略 = 整体删除），返回被迁移键清单。"""
+    yaml_path = tmp_path / "simulator.yaml"
+    yaml_path.write_text(
+        "# 顶注释\n"
+        "camera:\n"
+        "  dx: 0.08  # 安装键注释保留\n"
+        "  k1: -0.2\n"
+        "  k2: 0.05\n"
+        "  p1: 0.001\n"
+        "  p2: -0.002\n"
+        "  k3: 0.01\n"
+        "tray_print:\n"
+        "  ring_line_width: 0.00035\n",
+        encoding="utf-8",
+    )
+    store = ProfileStore(tmp_path / "sim_profiles")
+    migrated = migrate_legacy_knobs(yaml_path, store)
+    assert migrated == [
+        "camera.k1",
+        "camera.k2",
+        "camera.p1",
+        "camera.p2",
+        "camera.k3",
+        "tray_print.ring_line_width",
+    ]
+    profile = store.load_data(DEFAULT_PROFILE_NAME)
+    assert profile.camera["distortion"] == {
+        "k1": pytest.approx(-0.2),
+        "k2": pytest.approx(0.05),
+        "p1": pytest.approx(0.001),
+        "p2": pytest.approx(-0.002),
+        "k3": pytest.approx(0.01),
+    }
+    assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
+    assert store.read_active() == DEFAULT_PROFILE_NAME
+    text = yaml_path.read_text(encoding="utf-8")
+    assert "k1" not in text and "ring_line_width" not in text
+    assert "顶注释" in text and "安装键注释保留" in text  # round-trip 保留注释
+    assert "dx: 0.08" in text  # 安装键保留
+    assert "tray_print" not in text  # 剥空节整体删除
+    # 迁移后 yaml 不残留旧键：load 各 loader 正常（缺省回落）
+    assert load_camera_distortion(yaml_path) == (0.0, 0.0, 0.0, 0.0, 0.0)
+    assert load_tray_print_line_width(yaml_path) == DEFAULT_TRAY_LINE_WIDTH_M
+
+
+def test_migrate_legacy_knobs_idempotent_and_noop_without_legacy_keys(tmp_path) -> None:
+    """部分旧键（仅 k1）→ 只迁 yaml 里存在的键（档案补齐五键，缺省键落默认）；
+    二次调用幂等（返回 []、文件字节不变）；无旧键 → 返回 [] 且档案目录不被创建
+    （零 I/O）。"""
+    yaml_path = tmp_path / "simulator.yaml"
+    yaml_path.write_text("camera:\n  dx: 0.08\n  k1: -0.2\n", encoding="utf-8")
+    store = ProfileStore(tmp_path / "sim_profiles")
+    first = migrate_legacy_knobs(yaml_path, store)
+    assert first == ["camera.k1"]  # 只报 yaml 里实际存在的旧键
+    assert store.load_active().camera["distortion"] == {
+        "k1": pytest.approx(-0.2),
+        "k2": 0.0,
+        "p1": 0.0,
+        "p2": 0.0,
+        "k3": 0.0,
+    }
+    before = yaml_path.read_text(encoding="utf-8")
+    assert migrate_legacy_knobs(yaml_path, store) == []
+    assert yaml_path.read_text(encoding="utf-8") == before
+    noop_path = tmp_path / "no_legacy.yaml"
+    noop_path.write_text("camera:\n  dx: 0.08\n", encoding="utf-8")
+    empty_store = ProfileStore(tmp_path / "empty_profiles")
+    assert migrate_legacy_knobs(noop_path, empty_store) == []
+    assert not empty_store.root.exists()
+
+
+def test_migrate_legacy_knobs_overrides_active_profile_sections(tmp_path) -> None:
+    """冲突优先：激活档案已有定制值 → 旧键值覆盖对应节（旧键是用户显式调过的值）；
+    未迁移的节（只迁线宽时畸变节）保留档案原值。"""
+    from dataclasses import replace
+
+    yaml_path = tmp_path / "simulator.yaml"
+    yaml_path.write_text("tray_print:\n  ring_line_width: 0.00035\n", encoding="utf-8")
+    store = ProfileStore(tmp_path / "sim_profiles")
+    custom = replace(
+        default_profile(),
+        camera={
+            "focal": {},
+            "distortion": {"k1": 0.12, "k2": -0.03, "p1": 0.0, "p2": 0.0, "k3": 0.05},
+            "exposure": {},
+        },
+        tray_print={"ring_line_width": 0.0001},
+        materials={"table": "white_paper", "tray_board": "tray_default"},
+    )
+    store.save(DEFAULT_PROFILE_NAME, custom)
+    store.write_active(DEFAULT_PROFILE_NAME)
+    assert migrate_legacy_knobs(yaml_path, store) == ["tray_print.ring_line_width"]
+    profile = store.load_active()
+    assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)  # 旧键覆盖
+    assert profile.camera["distortion"] == dict(custom.camera["distortion"])  # 未迁移节保留
+    assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
+    assert "ring_line_width" not in yaml_path.read_text(encoding="utf-8")
+
+
+def test_migrate_legacy_knobs_writes_active_named_profile(tmp_path) -> None:
+    """激活指针指向非 default 具名档案 → 旧键值写入该档案（default 档案不被动）。"""
+    yaml_path = tmp_path / "simulator.yaml"
+    yaml_path.write_text("camera:\n  k1: -0.2\n  k2: 0.05\n  k3: 0.01\n", encoding="utf-8")
+    store = ProfileStore(tmp_path / "sim_profiles")
+    store.save("比赛档", default_profile())
+    store.write_active("比赛档")
+    assert migrate_legacy_knobs(yaml_path, store) == [
+        "camera.k1",
+        "camera.k2",
+        "camera.k3",
+    ]  # 只报 yaml 里实际存在的旧键（p1/p2 不在文件里）
+    assert store.load_data("比赛档").camera["distortion"]["k1"] == pytest.approx(-0.2)
+    assert store.read_active() == "比赛档"
+    assert "k1" not in yaml_path.read_text(encoding="utf-8")
+
+
+def test_migrate_legacy_knobs_invalid_value_raises(tmp_path) -> None:
+    """旧键值非法（bool 非数值）→ SimulatorError（不搬坏值进档案，yaml 不被改动）。"""
+    yaml_path = tmp_path / "simulator.yaml"
+    yaml_path.write_text("camera:\n  k1: true\n", encoding="utf-8")
+    store = ProfileStore(tmp_path / "sim_profiles")
+    with pytest.raises(SimulatorError, match="k1"):
+        migrate_legacy_knobs(yaml_path, store)
+    assert "k1" in yaml_path.read_text(encoding="utf-8")  # yaml 原样（不半清半留）
+    assert not store.root.exists()
