@@ -23,13 +23,17 @@ class TaskImageStage:
     target_color: str | None = None
 
     def label(self) -> str:
+        # 展示词表与现行状态机阶段对账（#1398/#1402 后）：生产 image_stage_scope
+        # 只消费 task_card/block_locate/recovery_check/placement_check；
+        # carried_recheck（目标侧持块帧）目前无 image_stage_scope、不进 GUI 展示
+        # （见 gui/AGENTS.md 首页任务图片流注记），词表保留备未来展示；
+        # 旧阶段 source_mapping/tray_mapping/tray_locate/board_observation 已随
+        # #1398/#1402 退役删除（无生产调用，label 缺省回退原文 kind）
         labels = {
             "task_card": "任务卡",
-            "source_mapping": "源区建图",
-            "tray_mapping": "托盘区建图",
             "block_locate": "方块定位",
-            "tray_locate": "托盘定位",
-            "board_observation": "整板观测",
+            "carried_recheck": "携带复核",
+            "recovery_check": "恢复复核",
             "placement_check": "放置复检",
         }
         base = labels.get(self.kind, self.kind)
