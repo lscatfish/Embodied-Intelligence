@@ -10,6 +10,10 @@ oracle 断言走 board_transform_from_anchors 对精确刚体对应关系的闭�
 
 from __future__ import annotations
 
+import math
+import sys
+from pathlib import Path
+
 import pytest
 from assessment_testkit import (
     FAR_AWAY_XY,
@@ -25,27 +29,49 @@ from assessment_testkit import (
     register_instances,
     six_direct_slots,
     slot_obs,
+    slot_priors,
 )
+from testkit_data import tray_baseline_submission
+
+# 复用 tray_profile 域测试档案工厂（85mm 2×3 网格局部坐标单一事实源，#1376）
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tray_profile"))
+from dataclasses import replace
+
+from tray_profile_testkit import make_profile  # noqa: E402
 
 from embodied_agent.agent.observation import (
+    BoardMotionVerdict,
     RegionStatus,
     SceneClassification,
     assess_block_area,
     assess_task_card,
     assess_tray_area,
     associate_block_candidates,
+    board_motion_verdict,
     board_transform_from_anchors,
     classify_scene_candidates,
     finalize_scene_classification,
+    match_slots_to_profile,
+    recheck_board_state,
 )
+from embodied_agent.agent.tray_profile import TRAY_PROFILE_SLOT_IDS
 from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation
 from robot_protocol.block_specs import top_size_mm_for
+from robot_protocol.placement_math import wrap_yaw_deviation_deg
 
 
 def _classify(workspace, tray_slots, *, snapshot=None):
     """分类层入口：workspace 一次性导出不可变 context 后归类（纯函数）。"""
     snap = snapshot if snapshot is not None else make_snapshot(tray_slots=tray_slots)
     return classify_scene_candidates(snapshot=snap, context=workspace.observation_context())
+
+
+def _classify_with_profile(workspace, tray_slots, *, profile, snapshot=None):
+    """无容差路径入口（#1380/#1373）：context 注入档案（对齐生产 explorer 会话
+    注入），baseline_transform 由 workspace.observation_context 导出。"""
+    snap = snapshot if snapshot is not None else make_snapshot(tray_slots=tray_slots)
+    context = replace(workspace.observation_context(), profile=profile)
+    return classify_scene_candidates(snapshot=snap, context=context)
 
 
 def _finalize(workspace, tray_slots, *, snapshot=None, tracks=()):
@@ -103,6 +129,186 @@ class TestBoardTransformFromAnchors:
             propagated = fitted.apply_slot(base)
             assert propagated.x_m == pytest.approx(observed.x_m, abs=1e-9)
             assert propagated.y_m == pytest.approx(observed.y_m, abs=1e-9)
+
+
+# ─── match_slots_to_profile：候选对静态构型档案联合匹配（#1339 W2，L0 纯函数） ───
+
+
+class TestMatchSlotsToProfile:
+    """两轮法联合匹配：85mm 网格局部档案 + 整体旋转平移合成世界候选（oracle =
+    ``BoardTransform.apply_point``，复用生产数学不复刻公式）。"""
+
+    TRUTH = BoardTransform(dx_m=0.05, dy_m=-0.03, rotation_deg=12.0, inlier_count=6, rms_residual_m=0.0)
+
+    def _world_candidate(self, local, *, offset_xy=(0.0, 0.0), source="direct_color"):
+        """档案局部槽经真值刚体变换合成为该槽世界候选（可整体偏移/换来源）。"""
+        x, y = self.TRUTH.apply_point(local.x_m, local.y_m)
+        angle = (
+            None
+            if local.direction_deg is None
+            else wrap_yaw_deviation_deg(local.direction_deg + self.TRUTH.rotation_deg)
+        )
+        return slot_obs(
+            local.slot_id.removeprefix("T_"),
+            (x + offset_xy[0], y + offset_xy[1]),
+            frame_angle_deg=angle,
+            source=source,
+        )
+
+    def _candidates(self, *, skip_colors=(), offset_by_color=None, source_by_color=None):
+        """六槽档案世界候选合成（可跳色 / 按色整体偏移 / 按色换候选来源）。"""
+        profile = make_profile()
+        extras = []
+        for local in profile.slots:
+            color = local.slot_id.removeprefix("T_")
+            if color in skip_colors:
+                continue
+            offset = (offset_by_color or {}).get(color, (0.0, 0.0))
+            source = (source_by_color or {}).get(color, "direct_color")
+            extras.append(self._world_candidate(local, offset_xy=offset, source=source))
+        return profile, extras
+
+    def test_six_direct_hits_full_match(self):
+        """a. 六槽全直接命中单帧：ok、matched=6、零传播，local→world 拟合恢复真值。"""
+        profile, candidates = self._candidates()
+
+        result = match_slots_to_profile(candidates=candidates, profile=profile)
+
+        assert result.status == "ok"
+        assert result.reason == ""
+        assert result.matched_slot_ids == TRAY_PROFILE_SLOT_IDS
+        assert all(slot.source == "direct_color" and slot.visible for slot in result.slots)
+        assert result.board_transform is not None
+        assert result.board_transform.dx_m == pytest.approx(self.TRUTH.dx_m, abs=1e-6)
+        assert result.board_transform.dy_m == pytest.approx(self.TRUTH.dy_m, abs=1e-6)
+        assert result.board_transform.rotation_deg == pytest.approx(self.TRUTH.rotation_deg, abs=1e-6)
+        assert result.board_transform.inlier_count == 6
+
+    def test_partial_direct_propagates_missing(self):
+        """b. 3 direct + 3 propagated：传播槽 source/visible/中心=拟合传播位置
+        （mm 级断言）、方向随旋转折叠。"""
+        profile, candidates = self._candidates(skip_colors=("GREEN", "BLUE", "PURPLE"))
+
+        result = match_slots_to_profile(candidates=candidates, profile=profile)
+
+        assert result.status == "ok"
+        assert result.matched_slot_ids == TRAY_PROFILE_SLOT_IDS[:3]
+        propagated = {slot.slot_id: slot for slot in result.slots if slot.source == "propagated"}
+        assert set(propagated) == {"T_GREEN", "T_BLUE", "T_PURPLE"}
+        local_by_id = {slot.slot_id: slot for slot in profile.slots}
+        for slot_id, slot in propagated.items():
+            assert not slot.visible
+            expected_x, expected_y = self.TRUTH.apply_point(local_by_id[slot_id].x_m, local_by_id[slot_id].y_m)
+            assert slot.center_xy_m[0] == pytest.approx(expected_x, abs=1e-3)
+            assert slot.center_xy_m[1] == pytest.approx(expected_y, abs=1e-3)
+            # 传播槽证据标签（Spec-P3 决议五.3 逐槽记录）：含档案 revision 与终拟合 RMS
+            assert slot.evidence_ids == (f"propagated:{slot_id}:rev{profile.revision}:rms0.0mm",)
+        green_direction = local_by_id["T_GREEN"].direction_deg
+        assert propagated["T_GREEN"].frame_angle_deg == pytest.approx(
+            wrap_yaw_deviation_deg(green_direction + self.TRUTH.rotation_deg), abs=1e-6
+        )
+
+    def test_same_color_two_candidates_picks_fitting_one(self):
+        """c. 同色双候选一合一不合：选合者，另一候选不进 slots（独立信息）。"""
+        profile, candidates = self._candidates()
+        orange_local = next(slot for slot in profile.slots if slot.slot_id == "T_ORANGE")
+        far = self._world_candidate(orange_local, offset_xy=(0.10, 0.0))  # 100mm 外
+        candidates = [obs for obs in candidates if obs.color != "ORANGE"]
+        candidates.extend([self._world_candidate(orange_local), far])
+
+        result = match_slots_to_profile(candidates=candidates, profile=profile)
+
+        assert result.status == "ok"
+        assert result.matched_slot_ids == TRAY_PROFILE_SLOT_IDS
+        slot_map = {slot.slot_id: slot for slot in result.slots}
+        fitted = self.TRUTH.apply_point(orange_local.x_m, orange_local.y_m)
+        assert slot_map["T_ORANGE"].center_xy_m == pytest.approx(fitted, abs=1e-6)
+        assert all(slot.center_xy_m != pytest.approx(far.center_xy_m, abs=1e-3) for slot in result.slots)
+
+    def test_same_color_two_close_candidates_unresolved(self):
+        """d. 同色双候选都落预测容差内且距离差 < 容差一半 → unresolved（不猜）。"""
+        profile, candidates = self._candidates()
+        orange_local = next(slot for slot in profile.slots if slot.slot_id == "T_ORANGE")
+        predicted = self.TRUTH.apply_point(orange_local.x_m, orange_local.y_m)
+        near = (predicted[0] - 0.008, predicted[1]), (predicted[0] + 0.008, predicted[1])
+        candidates = [obs for obs in candidates if obs.color != "ORANGE"]
+        candidates.extend(slot_obs("ORANGE", xy, frame_angle_deg=None) for xy in near)
+
+        result = match_slots_to_profile(candidates=candidates, profile=profile)
+
+        assert result.status == "unresolved"
+        assert "无法区分" in result.reason
+        assert result.slots == ()
+        assert result.matched_slot_ids == ()
+
+    def test_insufficient_unique_anchors_unresolved(self):
+        """e. 唯一候选槽 < 3 → unresolved（锚点不足，不判矛盾）。"""
+        profile, candidates = self._candidates(skip_colors=("YELLOW", "GREEN", "BLUE", "PURPLE"))
+
+        result = match_slots_to_profile(candidates=candidates, profile=profile)
+
+        assert result.status == "unresolved"
+        assert "锚点不足" in result.reason
+        assert result.board_transform is None
+
+    def test_contradicting_constellation_inconsistent(self):
+        """f. 候选构型与档案矛盾（半数槽整体移位 50mm，3v3 对半分裂不可由同一
+        刚体解释）→ inconsistent。"""
+        profile, candidates = self._candidates(
+            offset_by_color={"GREEN": (0.05, 0.0), "BLUE": (0.05, 0.0), "PURPLE": (0.05, 0.0)}
+        )
+
+        result = match_slots_to_profile(candidates=candidates, profile=profile)
+
+        assert result.status == "inconsistent"
+        assert "PROFILE_MISMATCH" in result.reason or "刚体" in result.reason
+        assert result.slots == ()
+
+    def test_candidate_order_irrelevant(self):
+        """g. 候选顺序打乱结果不变（确定性输出）。"""
+        profile, candidates = self._candidates()
+        baseline = match_slots_to_profile(candidates=candidates, profile=profile)
+        shuffled = match_slots_to_profile(candidates=list(reversed(candidates)), profile=profile)
+
+        assert shuffled.status == baseline.status == "ok"
+        assert shuffled.matched_slot_ids == baseline.matched_slot_ids
+        assert [slot.center_xy_m for slot in shuffled.slots] == [slot.center_xy_m for slot in baseline.slots]
+
+    def test_block_marker_candidates_are_anchors(self):
+        """h. block_marker 候选可作锚点（验收句「固连方块作锚点」，#1333 决议四.2
+        「有效锚点 = 可见槽 + 确认固连标记」；残盘/复检后手场景——开局无固连
+        关系）：3 direct + 3 block_marker 全命中 → ok、matched=6，来源透传。"""
+        profile, candidates = self._candidates(
+            source_by_color={"GREEN": "block_marker", "BLUE": "block_marker", "PURPLE": "block_marker"}
+        )
+
+        result = match_slots_to_profile(candidates=candidates, profile=profile)
+
+        assert result.status == "ok"
+        assert result.matched_slot_ids == TRAY_PROFILE_SLOT_IDS
+        sources = {slot.slot_id: slot.source for slot in result.slots}
+        assert {sources["T_RED"], sources["T_ORANGE"], sources["T_YELLOW"]} == {"direct_color"}
+        assert {sources["T_GREEN"], sources["T_BLUE"], sources["T_PURPLE"]} == {"block_marker"}
+
+    def test_marker_occlusion_mix_propagates_hidden_slot(self):
+        """i. 「5 命中（direct/block_marker 混合）+ 1 传播」全遮挡组合（验收句
+        「全槽被已确认方块遮挡」的最小近似）：3 direct + 2 block_marker + 1 色全帧
+        缺席 → ok、matched=5、缺席槽传播补全（visible=False）。"""
+        profile, candidates = self._candidates(
+            skip_colors=("PURPLE",),
+            source_by_color={"GREEN": "block_marker", "BLUE": "block_marker"},
+        )
+
+        result = match_slots_to_profile(candidates=candidates, profile=profile)
+
+        assert result.status == "ok"
+        assert len(result.matched_slot_ids) == 5
+        propagated = {slot.slot_id: slot for slot in result.slots if slot.source == "propagated"}
+        assert set(propagated) == {"T_PURPLE"}
+        assert propagated["T_PURPLE"].visible is False
+        local_by_id = {slot.slot_id: slot for slot in profile.slots}
+        expected = self.TRUTH.apply_point(local_by_id["T_PURPLE"].x_m, local_by_id["T_PURPLE"].y_m)
+        assert propagated["T_PURPLE"].center_xy_m == pytest.approx(expected, abs=1e-3)
 
 
 # ─── classify_scene_candidates：方案 §7 候选类型解释 + 板先拟合（issue #1331 W3） ───
@@ -263,9 +469,10 @@ class TestClassifyScene:
         assert result.block_candidates == ()
         assert all(slot.source == "propagated" for slot in result.slots)
 
-    def test_same_color_two_candidates_in_tolerance_unresolved(self):
-        """同色两候选都落槽容差内（真歧义）→ unresolved + 结构化歧义，歧义候选
-        不猜实体、不丢弃（candidate_ids 回链原始像素候选）。"""
+    def test_same_color_two_candidates_in_tolerance_conflict(self):
+        """同色两候选都落槽容差内（#1339 W4 决议七：按比赛场景解释为同色槽+同色
+        物块）→ 产 SlotBlockConflict：槽 propagated 补全、两候选保留为独立块候选、
+        整帧 unresolved——不猜哪个是槽/块（高度判别归 step 层多目消歧）。"""
         workspace = make_workspace()
         orange = TRAY_COLOR_PRIORS["ORANGE"]
         slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
@@ -276,27 +483,48 @@ class TestClassifyScene:
 
         assert result.status == "unresolved"
         assert "T_ORANGE" in result.reason
-        assert len(result.ambiguities) == 2
-        assert {tuple(amb.possible_slot_ids) for amb in result.ambiguities} == {("T_ORANGE",)}
+        assert result.ambiguities == ()  # 冲突路径不产 ObservationAmbiguity（消歧尚未到顶）
+        assert len(result.conflicts) == 1
+        conflict = result.conflicts[0]
+        assert conflict.color == "ORANGE"
+        assert conflict.slot_id == "T_ORANGE"
+        assert conflict.candidate_ids == ()  # 手构帧无像素候选回链（回链见专用用例）
+        assert conflict.evidence_ids == ()
+        assert "无法区分槽/物块" in conflict.reason
         slot_map = {slot.slot_id: slot for slot in result.slots}
-        assert slot_map["T_ORANGE"].source == "propagated"  # 歧义槽不猜，传播补全
-        assert all(block.color != "ORANGE" for block in result.block_candidates)  # 歧义候选不进候选集
+        assert slot_map["T_ORANGE"].source == "propagated"  # 冲突槽不猜，传播补全
+        # 降级路径（无档案）传播槽证据标签保持原格式（不伪造拟合来源）
+        assert slot_map["T_ORANGE"].evidence_ids == ("propagated:T_ORANGE",)
+        # 两冲突候选保留为独立块候选（不产确定实体——语义解释待多目）
+        orange_blocks = [block for block in result.block_candidates if block.color == "ORANGE"]
+        assert len(orange_blocks) == 2
+        assert all("block_area" in block.region_roles for block in orange_blocks)
+        assert all(
+            block.center_xy_m in ((orange[0] + 0.008, orange[1]), (orange[0] - 0.008, orange[1]))
+            for block in orange_blocks
+        )
 
     def test_one_candidate_hits_two_slots_ambiguous(self):
         """一候选同时命中两槽预测容差 → 真歧义（unresolved + 结构化歧义）。
 
         85mm 标准网格槽距下两槽容差圆（半径 20mm）不相交，构造紧凑基线
-        （30mm 槽距）使歧义几何可达。"""
+        （30mm 槽距）使歧义几何可达；基线经完整六槽提交包建立（#1339 W2）。"""
         workspace = make_workspace(baseline=False)
-        from testkit_data import tray_baseline_snapshot
+        from testkit_data import tray_baseline_submission
 
-        workspace.record_tray_baseline(
-            tray_baseline_snapshot(
-                {"T_RED": (0.30, 0.40), "T_BLUE": (0.30, 0.43)},
-                frame_angle_deg=FRAME_ANGLE_DEG,
-            )
+        # 紧凑 2×3 网格（30mm 槽距）：T_RED 正上方 30mm 是 T_BLUE，容差圆相交
+        submission, profile = tray_baseline_submission(
+            {
+                "T_RED": (0.30, 0.40),
+                "T_ORANGE": (0.33, 0.40),
+                "T_YELLOW": (0.36, 0.40),
+                "T_BLUE": (0.30, 0.43),
+                "T_GREEN": (0.33, 0.43),
+                "T_PURPLE": (0.36, 0.43),
+            }
         )
-        between = (0.30, 0.415)  # 距两槽均 15mm < 容差 20mm
+        workspace.record_tray_baseline(submission, profile=profile)
+        between = (0.30, 0.415)  # 距 T_RED/T_BLUE 均 15mm < 容差 20mm
         slots_in = [slot_obs("RED", between)]
 
         result = _classify(workspace, slots_in)
@@ -415,6 +643,444 @@ class TestClassifyScene:
 
         assert scene.status == "ok"
         assert all(transition.kind != "board_moved" for transition in scene.transitions)
+
+
+# ─── SlotBlockConflict：同色槽/物块候选冲突（#1339 W4 决议七，L0 纯函数） ───
+
+
+class TestSlotBlockConflict:
+    """验收句：槽单独、物块单独、槽+同色物块、同高、遮挡（黑框缺失）均在单帧
+    归类层表现正确——冲突只产出待消歧证据（SlotBlockConflict），单帧能定则定
+    （黑框），不产确定槽/块语义（高度判别归 step 层多目）。"""
+
+    @staticmethod
+    def _workspace_with_profile():
+        """标准网格基线 + 自洽档案（与 record_tray_baseline 校验同源；供生产
+        无容差路径用例——_classify_with_profile 注入）。"""
+        workspace = make_workspace()
+        submission, profile = tray_baseline_submission(slot_priors())
+        workspace.record_tray_baseline(submission, profile=profile)
+        return workspace, profile
+
+    def _conflict_frame(self, *, orange_line_quality=None, orange_occlusion=None):
+        """六槽其余五色直接 + ORANGE 双候选都落橙槽容差（±8mm）。
+
+        黑框参数决定两候选的槽线证据（默认均无 = 黑框缺失/遮挡场景）。
+        """
+        workspace = make_workspace()
+        orange = TRAY_COLOR_PRIORS["ORANGE"]
+        slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
+        slots_in.append(
+            slot_obs(
+                "ORANGE",
+                (orange[0] + 0.008, orange[1]),
+                line_quality=orange_line_quality,
+                occlusion_evidence=orange_occlusion,
+            )
+        )
+        slots_in.append(slot_obs("ORANGE", (orange[0] - 0.008, orange[1])))
+        return workspace, slots_in
+
+    def test_slot_only_no_conflict(self):
+        """验收「槽单独」：六槽各自唯一候选全落容差 → ok、零冲突、零歧义。"""
+        workspace = make_workspace()
+
+        result = _classify(workspace, six_direct_slots())
+
+        assert result.status == "ok"
+        assert result.conflicts == ()
+        assert result.ambiguities == ()
+
+    def test_block_only_no_conflict(self):
+        """验收「物块单独」：目标色槽无候选（propagated）+ 远处独立候选 → ok、
+        零冲突（物块候选不与槽冲突——单帧已可唯一解释）。"""
+        workspace = make_workspace()
+        slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
+        slots_in.append(slot_obs("ORANGE", FAR_AWAY_XY))
+
+        result = _classify(workspace, slots_in)
+
+        assert result.status == "ok"
+        assert result.conflicts == ()
+        assert [block.color for block in result.block_candidates] == ["ORANGE"]
+        assert result.block_candidates[0].center_xy_m == FAR_AWAY_XY
+        slot_map = {slot.slot_id: slot for slot in result.slots}
+        assert slot_map["T_ORANGE"].source == "propagated"
+
+    def test_black_line_disambiguates_single_frame(self):
+        """验收「槽+同色物块且黑框可分」：冲突对恰一个带槽线匹配证据（closed、
+        line_quality 达标）→ 单帧即定（构型+黑框 = 决议七第一优先级）：带黑框
+        候选 = 槽直接观测、另一候选 = 独立块候选，不产 conflict。"""
+        workspace, slots_in = self._conflict_frame(orange_line_quality=0.9, orange_occlusion="closed")
+        slots_in = [
+            replace(slot, source="direct_line") if slot.occlusion_evidence is not None else slot for slot in slots_in
+        ]
+
+        result = _classify(workspace, slots_in)
+
+        assert result.status == "ok"
+        assert result.conflicts == ()
+        assert result.ambiguities == ()
+        slot_map = {slot.slot_id: slot for slot in result.slots}
+        assert slot_map["T_ORANGE"].source == "direct_line"  # 黑框候选透传线证据来源
+        assert slot_map["T_ORANGE"].occlusion_evidence == "closed"
+        orange_blocks = [block for block in result.block_candidates if block.color == "ORANGE"]
+        assert len(orange_blocks) == 1  # 另一候选保留为独立块候选
+        assert orange_blocks[0].center_xy_m == pytest.approx(
+            (TRAY_COLOR_PRIORS["ORANGE"][0] - 0.008, TRAY_COLOR_PRIORS["ORANGE"][1]), abs=1e-9
+        )
+
+    def test_black_line_quality_below_gate_still_conflict(self):
+        """验收「遮挡（黑框缺失/质量不足）」：唯一黑框候选 line_quality 低于直接
+        观测闸（0.5）→ 黑框不足以单帧即定 → 产 conflict 待多目（黑框不作最终
+        结论，决议七「黑框不单独当最终结论」）。"""
+        workspace, slots_in = self._conflict_frame(orange_line_quality=0.3, orange_occlusion="partial_line")
+
+        result = _classify(workspace, slots_in)
+
+        assert result.status == "unresolved"
+        assert len(result.conflicts) == 1
+        assert result.conflicts[0].slot_id == "T_ORANGE"
+        assert len([block for block in result.block_candidates if block.color == "ORANGE"]) == 2
+
+    def test_both_candidates_with_black_line_still_conflict(self):
+        """两候选都带黑框证据（槽线匹配歧义）→ 无法单帧即定 → 产 conflict
+        （恰一个带证据才单帧即定，两个候选中槽线归属不唯一）。"""
+        workspace = make_workspace()
+        orange = TRAY_COLOR_PRIORS["ORANGE"]
+        slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
+        slots_in.append(
+            slot_obs("ORANGE", (orange[0] + 0.008, orange[1]), line_quality=0.9, occlusion_evidence="closed")
+        )
+        slots_in.append(
+            slot_obs("ORANGE", (orange[0] - 0.008, orange[1]), line_quality=0.9, occlusion_evidence="partial_line")
+        )
+
+        result = _classify(workspace, slots_in)
+
+        assert result.status == "unresolved"
+        assert len(result.conflicts) == 1
+
+    def test_finalize_passes_conflicts_through(self):
+        """finalize 透传 conflicts（发布分类携带，供 step 目标确认阶段消费）。"""
+        workspace, slots_in = self._conflict_frame()
+
+        scene = _finalize(workspace, slots_in)
+
+        assert scene.status == "unresolved"
+        assert len(scene.conflicts) == 1
+        assert scene.conflicts[0].slot_id == "T_ORANGE"
+        slot_map = {slot.slot_id: slot for slot in scene.slots}
+        assert slot_map["T_ORANGE"].source == "propagated"  # 冲突槽不猜
+
+    def test_conflict_candidate_ids_link_pixel_evidence(self):
+        """冲突候选 candidate_ids 回链原始像素候选（生产 fuse_tray_slots 保序
+        一一对应；空串/缺失则留空不强行拼接）。"""
+        from assessment_testkit import pixel_candidate
+
+        workspace = make_workspace()
+        orange = TRAY_COLOR_PRIORS["ORANGE"]
+        slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
+        slots_in.append(slot_obs("ORANGE", (orange[0] + 0.008, orange[1])))
+        slots_in.append(slot_obs("ORANGE", (orange[0] - 0.008, orange[1])))
+        pixels = tuple(
+            pixel_candidate("ORANGE", (float(index), 100.0), candidate_id=f"s:1:{index}")
+            for index in range(len(slots_in))
+        )
+
+        result = _classify(workspace, slots_in, snapshot=make_snapshot(tray_slots=slots_in, color_candidates=pixels))
+
+        assert len(result.conflicts) == 1
+        assert result.conflicts[0].candidate_ids == ("s:1:5", "s:1:6")  # 双候选像素回链
+        assert result.conflicts[0].evidence_ids == ("s:1:5", "s:1:6")
+
+    def test_profile_path_tight_candidates_stay_unexplained(self):
+        """Spec 评审 P3 边界锚：生产无容差路径（profile 在场）下对称紧密双候选
+        （距离差 < 槽匹配容差一半）被 ``match_slots_to_profile`` 提前判板解释
+        失败——零冲突产出、槽候选不产确定实体、结构化歧义上报、整帧 unresolved
+        （#1331 §七.6 不猜测；「同色槽+物块可分离」的冲突窗口要求距离差 ≥ 容差
+        一半，本帧是两者中心近重合的物理等价场景）。"""
+        workspace, profile = self._workspace_with_profile()
+        orange = TRAY_COLOR_PRIORS["ORANGE"]
+        slots_in = direct_slots_for([color for color in SIX_TRAY_COLORS if color != "ORANGE"])
+        slots_in.append(slot_obs("ORANGE", (orange[0] + 0.008, orange[1])))
+        slots_in.append(slot_obs("ORANGE", (orange[0] - 0.008, orange[1])))
+
+        result = _classify_with_profile(workspace, slots_in, profile=profile)
+
+        assert result.status == "unresolved"
+        assert "档案联合匹配" in result.reason
+        assert result.conflicts == ()  # 冲突窗口不达（板解释失败域）
+        assert result.block_candidates == ()  # 槽色候选不产确定实体（防幽灵）
+        assert len(result.ambiguities) == 2  # 双候选结构化歧义证据
+        assert result.board_transform is None
+
+
+# ─── board_motion_verdict：统计显著性检验（#1380，L0 边界） ───
+
+
+class TestBoardMotionVerdict:
+    def test_identity_not_significant(self):
+        """恒等变换（零位移）不显著。"""
+        identity = BoardTransform(dx_m=0.0, dy_m=0.0, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
+        assert board_motion_verdict(identity) is False
+
+    def test_sigma_floor_governs_perfect_fits(self):
+        """σ 下限：完美拟合（rms=0）σ 退化到 floor=1mm——亚毫米（1mm）不显著、
+        3σ 之上（4mm）显著。"""
+        tiny = BoardTransform(dx_m=0.001, dy_m=0.0, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
+        beyond = BoardTransform(dx_m=0.004, dy_m=0.0, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
+        assert board_motion_verdict(tiny) is False
+        assert board_motion_verdict(beyond) is True
+
+    def test_residual_and_inliers_inflate_sigma(self):
+        """拟合证据决定 σ（判定与位移幅值解耦）：rms=10mm/4 inlier → σ≈5mm，
+        同为 5mm 平移在完美拟合下显著（上一用例口径）、在弱证据下不显著。"""
+        weak_evidence = BoardTransform(dx_m=0.005, dy_m=0.0, rotation_deg=0.0, inlier_count=4, rms_residual_m=0.01)
+        assert board_motion_verdict(weak_evidence) is False
+        strong_motion = BoardTransform(dx_m=0.02, dy_m=0.0, rotation_deg=0.0, inlier_count=4, rms_residual_m=0.01)
+        assert board_motion_verdict(strong_motion) is True
+
+    def test_rotation_significance_physical_oracle(self):
+        """旋转显著闸的物理 oracle（评审 S-P1-1/Spec-P1-1）：σ_angle(°) =
+        degrees(σ_position / R)。完美拟合（σ=1mm floor、R=80mm）下 3σ≈2.15°——
+        检测噪声级旋转（0.5°，workspace _FRAME_ANGLE_TRIGGER_DEG 注释口径）
+        不显著；明确真实旋转（4°）显著。"""
+        noise_level = BoardTransform(dx_m=0, dy_m=0, rotation_deg=0.5, inlier_count=6, rms_residual_m=0.0)
+        real_rotation = BoardTransform(dx_m=0, dy_m=0, rotation_deg=4.0, inlier_count=6, rms_residual_m=0.0)
+        assert board_motion_verdict(noise_level) is False
+        assert board_motion_verdict(real_rotation) is True
+
+    def test_rotation_boundary_numeric_lock(self):
+        """旋转显著边界数值锁定（修正公式手算值，非复刻生产公式）：rms=1mm、
+        3 inlier 时 σ_position=1mm（floor 生效，1/√3<1）、σ_angle=0.7162°、
+        3σ=2.1486°——2.0° 不显著、2.3° 显著。"""
+        at_2deg = BoardTransform(dx_m=0, dy_m=0, rotation_deg=2.0, inlier_count=3, rms_residual_m=0.001)
+        at_2_3deg = BoardTransform(dx_m=0, dy_m=0, rotation_deg=2.3, inlier_count=3, rms_residual_m=0.001)
+        assert board_motion_verdict(at_2deg) is False
+        assert board_motion_verdict(at_2_3deg) is True
+
+    def test_confidence_multiplier_tightens_gate(self):
+        """confidence 倍数注入：同一位移（5σ floor）默认 3.0 显著、6.0 不显著。"""
+        motion = BoardTransform(dx_m=0.005, dy_m=0.0, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
+        assert board_motion_verdict(motion) is True
+        assert board_motion_verdict(motion, confidence=6.0) is False
+
+
+# ─── classify 无容差板先拟合路径（#1380/#1373：超容差板动不丢观测位置） ───
+
+
+class TestClassifyNoTolerancePath:
+    """档案联合匹配先行：预测基准 = 档案局部槽经 T₀ 施加——板动任意大幅预测都
+    正确；M = relative_transform(T_frame, baseline_transform) 相对基线。"""
+
+    # 超容差板动真值：80mm 平移 + 15° 旋转（远超槽匹配容差 20mm/触发阈值 25mm）
+    TRUTH = BoardTransform(dx_m=0.08, dy_m=0.0, rotation_deg=15.0, inlier_count=6, rms_residual_m=0.0)
+
+    def _workspace_with_profile(self):
+        """标准网格基线 + 自洽档案（与 record_tray_baseline 校验同源）。"""
+        workspace = make_workspace()
+        submission, profile = tray_baseline_submission(slot_priors())
+        workspace.record_tray_baseline(submission, profile=profile)
+        return workspace, profile
+
+    def _moved_slots(self, *, skip_colors=()):
+        """基线槽经 TRUTH 刚体变换合成观测候选（框角随旋转折叠）。"""
+        return [
+            slot_obs(
+                color,
+                self.TRUTH.apply_point(*TRAY_COLOR_PRIORS[color]),
+                frame_angle_deg=wrap_yaw_deviation_deg(FRAME_ANGLE_DEG + self.TRUTH.rotation_deg),
+            )
+            for color in SIX_TRAY_COLORS
+            if color not in skip_colors
+        ]
+
+    def test_large_board_motion_six_slots_hit_and_m_relative(self):
+        """a. 超容差板动（80mm+15°）后 classify：六槽预测全命中（ok、全 direct）、
+        board_transform=M 且 M=真值（精确对应下 M = truth ∘ base⁻¹ = truth）。"""
+        workspace, profile = self._workspace_with_profile()
+
+        result = _classify_with_profile(workspace, self._moved_slots(), profile=profile)
+
+        assert result.status == "ok"
+        assert result.reason == ""
+        assert all(slot.source == "direct_color" and slot.visible for slot in result.slots)
+        m = result.board_transform
+        assert m is not None
+        assert m.dx_m == pytest.approx(self.TRUTH.dx_m, abs=1e-6)
+        assert m.dy_m == pytest.approx(self.TRUTH.dy_m, abs=1e-6)
+        assert m.rotation_deg == pytest.approx(self.TRUTH.rotation_deg, abs=1e-6)
+
+    def test_large_board_motion_propagates_missing_slots_to_new_pose(self):
+        """b. 缺测槽传播到新位姿（#1373 痛点回收：不再恒等传播回基线）：绿/蓝槽
+        缺席 → propagated 槽位置 = 真值施加后的槽位（≈80mm 之外），非基线位置。"""
+        workspace, profile = self._workspace_with_profile()
+
+        result = _classify_with_profile(workspace, self._moved_slots(skip_colors=("GREEN", "BLUE")), profile=profile)
+
+        assert result.status == "ok"
+        slot_map = {slot.slot_id: slot for slot in result.slots}
+        for color in ("GREEN", "BLUE"):
+            propagated = slot_map[f"T_{color}"]
+            assert propagated.source == "propagated"
+            assert not propagated.visible
+            assert propagated.center_xy_m == pytest.approx(self.TRUTH.apply_point(*TRAY_COLOR_PRIORS[color]), abs=1e-3)
+            # 与基线位置显著分离（证明传播到了新位姿而非恒等回基线）
+            assert math.dist(propagated.center_xy_m, TRAY_COLOR_PRIORS[color]) > 0.05
+
+    def test_marker_anchors_join_final_fit(self):
+        """c. marker 增强锚点：CONFIRMED 关系槽的方块标记候选参与终拟合——
+        红/黄/蓝 3 直接槽（match 首轮自洽）+ 绿槽橙块标记（第 4 锚点），
+        M.inlier_count==4 且缺测紫槽传播到新位姿。"""
+        workspace, profile = self._workspace_with_profile()
+        register_instances(workspace, {"INST_ORANGE_1": "ORANGE"})
+        occupy_slot(workspace, "INST_ORANGE_1", "GREEN")  # 橙块固连绿槽
+        # 板动 40mm（旋转 0，隔离标记锚点变量）：红/黄/蓝直槽 + 橙块标记在移动后绿槽位
+        truth = BoardTransform(dx_m=0.04, dy_m=0.0, rotation_deg=0.0, inlier_count=4, rms_residual_m=0.0)
+        slots_in = [
+            slot_obs("RED", truth.apply_point(*TRAY_COLOR_PRIORS["RED"])),
+            slot_obs("YELLOW", truth.apply_point(*TRAY_COLOR_PRIORS["YELLOW"])),
+            slot_obs("BLUE", truth.apply_point(*TRAY_COLOR_PRIORS["BLUE"])),
+            slot_obs("ORANGE", truth.apply_point(*TRAY_COLOR_PRIORS["GREEN"]), frame_angle_deg=None),
+        ]
+
+        result = _classify_with_profile(workspace, slots_in, profile=profile)
+
+        assert result.status == "ok"
+        slot_map = {slot.slot_id: slot for slot in result.slots}
+        assert slot_map["T_GREEN"].source == "block_marker"
+        assert slot_map["T_GREEN"].center_xy_m == pytest.approx(
+            truth.apply_point(*TRAY_COLOR_PRIORS["GREEN"]), abs=1e-6
+        )
+        m = result.board_transform
+        assert m is not None
+        assert m.dx_m == pytest.approx(0.04, abs=1e-6)
+        assert m.rotation_deg == pytest.approx(0.0, abs=1e-6)
+        assert m.inlier_count == 4  # 3 direct + 1 marker：标记锚点进入终拟合
+        purple = slot_map["T_PURPLE"]
+        assert purple.source == "propagated"
+        assert purple.center_xy_m == pytest.approx(truth.apply_point(*TRAY_COLOR_PRIORS["PURPLE"]), abs=1e-3)
+
+    def test_profile_match_failure_degrades_per_match_status(self):
+        """d. 档案联合匹配失败（半数槽移位 50mm 构型矛盾）→ inconsistent 降级：
+        槽色候选不进独立块（防幽灵实体）、结构化歧义上报、board_transform=None。"""
+        workspace, profile = self._workspace_with_profile()
+        slots_in = self._contradicting_slots()
+
+        result = _classify_with_profile(workspace, slots_in, profile=profile)
+
+        assert result.status == "inconsistent"
+        assert result.board_transform is None
+        assert result.block_candidates == ()
+        assert len(result.ambiguities) == 6
+
+    @staticmethod
+    def _contradicting_slots():
+        """绿/蓝/紫三槽整体再移 50mm（3v3 对半分裂，不可由同一刚体解释）。"""
+        slots = []
+        for color in SIX_TRAY_COLORS:
+            xy = TestClassifyNoTolerancePath.TRUTH.apply_point(*TRAY_COLOR_PRIORS[color])
+            if color in ("GREEN", "BLUE", "PURPLE"):
+                xy = (xy[0] + 0.05, xy[1])
+            slots.append(slot_obs(color, xy))
+        return slots
+
+    def test_full_marker_occlusion_six_slots_recover_board_motion(self):
+        """f. 全槽被已确认方块遮挡（零 direct、纯 marker 六槽，#1380 验收「全槽
+        遮挡」classify 级）：六 CONFIRMED 关系 + 各槽同色方块标记候选、板动
+        50mm——marker 锚点全量参与终拟合，六槽全 block_marker、M=真值、ok。"""
+        workspace, profile = self._workspace_with_profile()
+        relations = {color: f"INST_{color}_1" for color in SIX_TRAY_COLORS}
+        register_instances(workspace, relations)
+        for color, instance_id in relations.items():
+            occupy_slot(workspace, instance_id, color)  # 同色块固连同色槽
+        truth = BoardTransform(dx_m=0.05, dy_m=0.0, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
+        # 方块标记候选：中心在移动后槽位、不带托盘框角（方案 §6）
+        slots_in = [
+            slot_obs(color, truth.apply_point(*TRAY_COLOR_PRIORS[color]), frame_angle_deg=None)
+            for color in SIX_TRAY_COLORS
+        ]
+
+        result = _classify_with_profile(workspace, slots_in, profile=profile)
+
+        assert result.status == "ok"
+        assert all(slot.source == "block_marker" and slot.visible for slot in result.slots)
+        m = result.board_transform
+        assert m is not None
+        assert m.dx_m == pytest.approx(0.05, abs=1e-6)
+        assert m.rotation_deg == pytest.approx(0.0, abs=1e-6)
+        assert m.inlier_count == 6  # 六 marker 锚点全量进入终拟合
+        # 标记候选全部为 tray_area 角色块候选（零 direct、无独立块候选）
+        assert len(result.block_candidates) == 6
+        assert all("tray_area" in block.region_roles for block in result.block_candidates)
+
+    def test_degraded_path_without_profile_stays_legacy(self):
+        """e. 降级路径对照（#1373 回收路径）：同一 80mm+15° 板动帧在 context 无
+        profile 时走恒等降级——板解释失败 unresolved（既有 §7.6 语义，不迁移）。"""
+        workspace, profile = self._workspace_with_profile()
+        slots_in = self._moved_slots()
+
+        degraded = _classify(workspace, slots_in)
+        enhanced = _classify_with_profile(workspace, slots_in, profile=profile)
+
+        assert degraded.status == "unresolved"
+        assert "板解释失败" in degraded.reason
+        assert degraded.board_transform is None
+        assert enhanced.status == "ok"
+        assert enhanced.board_transform is not None
+
+
+# ─── recheck_board_state：板移动三态复核（#1380，W6 消费入口） ───
+
+
+class TestRecheckBoardState:
+    def _classification(self, *, status="ok", board_transform=None, reason=""):
+        return SceneClassification(
+            slots=(),
+            blocks=(),
+            status=status,
+            reason=reason,
+            board_transform=board_transform,
+        )
+
+    def test_inconsistent_status_short_circuits(self):
+        """分类 inconsistent → INCONSISTENT（携带 reason，不消费拟合）。"""
+        classification = self._classification(status="inconsistent", reason="锚点矛盾", board_transform=None)
+
+        result = recheck_board_state(classification)
+
+        assert result.verdict is BoardMotionVerdict.INCONSISTENT
+        assert result.transform is None
+        assert "锚点矛盾" in result.reason
+
+    def test_no_fit_is_inconsistent(self):
+        """无拟合（board_transform=None，证据不足不可信）→ INCONSISTENT。"""
+        classification = self._classification(status="unresolved", board_transform=None)
+
+        result = recheck_board_state(classification)
+
+        assert result.verdict is BoardMotionVerdict.INCONSISTENT
+
+    def test_significant_transform_is_moved_with_transform(self):
+        """有拟合且显著（80mm ≫ 3σ）→ MOVED，携带相对基线变换。"""
+        m = BoardTransform(dx_m=0.08, dy_m=0.0, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
+        classification = self._classification(board_transform=m)
+
+        result = recheck_board_state(classification)
+
+        assert result.verdict is BoardMotionVerdict.MOVED
+        assert result.transform is m
+
+    def test_insignificant_transform_is_unchanged(self):
+        """有拟合但不显著（亚毫米噪声）→ UNCHANGED，transform=None。"""
+        m = BoardTransform(dx_m=0.0005, dy_m=0.0, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
+        classification = self._classification(board_transform=m)
+
+        result = recheck_board_state(classification)
+
+        assert result.verdict is BoardMotionVerdict.UNCHANGED
+        assert result.transform is None
 
 
 # ─── finalize_scene_classification：合并关联结果与板事件（issue #1331 W3） ───

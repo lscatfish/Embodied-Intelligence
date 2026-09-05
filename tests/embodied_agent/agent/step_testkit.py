@@ -24,9 +24,9 @@ issue #682 起，会话级 fake 家族一并收敛至此（行为分叉保留、
 - drive_orchestrator（run() 后台任务 + FakeSpeechClient.emit_* 事件链驱动）。
 
 #1333 W3b-B2 起，观察域替身与工厂收敛至此：
-- FakeExplorer（ObservationExplorer I/O 替身：discover / observe_at_current /
-  capture_at_current 脚本回放；observe_at_current 返回发布态快照，分类/关联复用
-  生产实现，绑定 workspace 后以真实基线/关系口径发布）；
+- FakeExplorer（ObservationExplorer I/O 替身：bootstrap_tray / survey /
+  observe_at_current / capture_at_current 脚本回放；observe_at_current 返回
+  发布态快照，分类/关联复用生产实现，绑定 workspace 后以真实基线/关系口径发布）；
 - make_sites_store（观察点配置默认文档仓库）；
 - 托盘几何/快照工厂自 observation/assessment_testkit 复用导出（单一事实源）。
 """
@@ -66,7 +66,9 @@ from testkit_data import (  # noqa: E402
     WAYPOINT_SOURCE_OBS,
     fake_waypoint_world,
     goto,
-    tray_baseline_snapshot,  # noqa: E402
+    grid_baseline_profile,
+    tray_baseline_snapshot,
+    tray_baseline_submission,
 )
 
 from embodied_agent.agent.context import CancellationGuard
@@ -86,6 +88,7 @@ from embodied_agent.agent.observation.models import (
     SceneClassification,
     SemanticRegionBinding,
     TrackState,
+    TrayBaselineSubmission,
 )
 from embodied_agent.agent.observation.sites import (  # noqa: E402
     SOURCE_MAIN_SITE_ID,
@@ -94,6 +97,7 @@ from embodied_agent.agent.observation.sites import (  # noqa: E402
 )
 from embodied_agent.agent.tasks.assembly.step import AssemblyStepExecutor
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
+from embodied_agent.agent.tray_profile.models import TrayConstellationProfile
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyResult, IntentResult, SceneResult
 from embodied_agent.calibration.board.pose import SlotObservation
@@ -465,8 +469,8 @@ def source_block_frame(*colors: str) -> ObservationSnapshot:
 
 
 class FakeExplorer(ObservationExplorer):
-    """ObservationExplorer I/O 替身（#1333 W3b v2 + #1331 W6/#1358 + #1362）：覆写
-    discover / survey / observe_at_current / capture_at_current。
+    """ObservationExplorer I/O 替身（#1333 W3b v2 + #1331 W6/#1358 + #1362 + #1339 W2）：
+    覆写 bootstrap_tray / survey / observe_at_current / capture_at_current。
 
     测试替身边界：父类构造的 robot/vision/workspace/sites 传 None 占位——真实
     I/O 编排入口已被本替身全部覆写，不会被触达；归类/裁决/工作区状态全部复用
@@ -476,10 +480,15 @@ class FakeExplorer(ObservationExplorer):
 
     - ``frames``：按 stage 脚本化帧队列（Mapping[stage, list]，先入先出）；
     - ``default``：stage 无脚本（或队列耗尽）时的回放帧工厂，缺省六槽直接观测帧；
-    - ``snapshot``：discover 返回的探索快照，缺省 bootstrap 确认快照；
+    - ``snapshot``：survey/bootstrap 返回的探索快照，缺省 bootstrap 确认快照；
     - ``source_blocks``：源区独立块色集（英文色名，#1362 高度链路）——block_area
       侧观察（survey/block_locate）的回放帧自动追加源区独立候选，开局建档与
       单步定位共用同一物理方块集合（轨迹经生产关联跨帧延续，实例 ID 稳定）；
+    - ``classify_profile``：classify 档案入参（#1380/#1373）——缺省标准网格档案
+      = 生产「store 已接线」形态，已绑定 workspace 的发布分类走无容差板先拟合
+      路径；显式传 None = 生产「store 未接线」形态，走恒等降级路径（两条路径
+      的行为对照由 assessment 层 test_degraded_path_without_profile_stays_legacy
+      锁定，step 级用例按需显式声明前提）；
     - ``tracks_state``：替身持有的会话轨迹（观察链状态归 explorer，算法归生产
       ``associate_block_candidates``）——跨帧同一物理块延续同一 instance_id，
       与生产 explorer 会话语义一致；ENDED 轨迹不参与关联匹配（对齐生产
@@ -493,6 +502,7 @@ class FakeExplorer(ObservationExplorer):
         default: Callable[[], ObservationSnapshot] | None = None,
         snapshot: ExplorationSnapshot | None = None,
         source_blocks: Sequence[str] = (),
+        classify_profile: TrayConstellationProfile | None = None,
     ):
         super().__init__(
             robot=None,
@@ -508,18 +518,36 @@ class FakeExplorer(ObservationExplorer):
         self._default = default if default is not None else default_tray_frame
         self._snapshot = snapshot if snapshot is not None else confirmed_tray_snapshot()
         self._source_blocks = tuple(source_blocks)
+        # 会话静态档案（#1380/#1373）：缺省标准网格档案 = 生产「store 已接线」形态
+        # （classify 走无容差板先拟合）；显式传 None = 降级恒等路径场景
+        self._classify_profile = classify_profile if classify_profile is not None else grid_baseline_profile()
         self._tracks_state: tuple = ()
         self._published: ExplorationSnapshot | None = None
         self._observe_revision = 1
-        self.discover_calls: list[tuple[str, str, str]] = []  # (session_id, required_role, stage)
         self.survey_calls: list[tuple[str, str, str]] = []  # (session_id, required_role, stage)
         self.observe_calls: list[tuple[str, str, str, tuple[str, ...]]] = []  # (stage, site_id, session_id, roles)
         self.capture_calls: list[tuple[str, str, str]] = []  # (stage, site_id, session_id)
         self.invalidate_calls: list[tuple[str, tuple[str, ...], str]] = []  # (session_id, instance_ids, reason)
+        self.bootstrap_calls: list[tuple[str, str]] = []  # (session_id, stage)
+        # #1339 W2：bootstrap 默认提交包与 make_ctx 预存档案（grid_baseline_profile
+        # revision=1）同一网格自洽——runner 经 ctx.tray_profiles 校验提交
+        self._baseline_submission: TrayBaselineSubmission = tray_baseline_submission()[0]
+        self._baseline_session: str | None = None
 
-    async def discover(self, *, session_id: str, required_role: str, stage: str, motion) -> ExplorationSnapshot:
-        self.discover_calls.append((session_id, required_role, stage))
+    async def bootstrap_tray(self, *, session_id: str, stage: str, motion) -> ExplorationSnapshot:
+        """覆写 bootstrap_tray（#1339 W2）：返回脚本快照；快照含 tray_area
+        CONFIRMED 绑定时登记基线提交包（默认测试网格六槽全 direct）。"""
+        self.bootstrap_calls.append((session_id, stage))
+        binding = self._snapshot.binding_for("tray_area")
+        if binding is not None and binding.status is RegionStatus.CONFIRMED:
+            self._baseline_session = session_id
         return self._snapshot
+
+    def tray_baseline_submission(self, session_id: str) -> TrayBaselineSubmission | None:
+        """本会话 bootstrap 提交包（生产 explorer 同口径查询）。"""
+        if session_id != self._baseline_session:
+            return None
+        return self._baseline_submission
 
     async def survey(self, *, session_id: str, required_role: str, stage: str, motion) -> ExplorationSnapshot:
         """覆写 survey（#1362 高度建档）：单帧回放归类发布（多站合并的替身简化）。
@@ -620,6 +648,7 @@ class FakeExplorer(ObservationExplorer):
             failures=(),
             tracks=self._tracks_state,
             transitions=classification.transitions,
+            classification=classification,
         )
         self._published = published
         return published
@@ -643,6 +672,10 @@ class FakeExplorer(ObservationExplorer):
                 for slot_id, xy in slot_priors().items()
             )
             context = SceneAssessmentContext(tray_baseline=baseline, relations=(), instance_colors=())
+        # 会话档案注入（#1380/#1373，对齐生产 explorer._observe_frame）：profile
+        # 非 None 时 classify 走无容差板先拟合
+        if self._classify_profile is not None:
+            context = replace(context, profile=self._classify_profile)
         candidate_cls = classify_scene_candidates(snapshot=frame, context=context)
         # ENDED 轨迹从关联入参排除（与生产 explorer 同口径），结束后回填保留
         ended_tracks = {track.instance_id: track for track in self._tracks_state if track.state is TrackState.ENDED}

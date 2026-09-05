@@ -162,6 +162,9 @@ class AssemblyTaskRunner(BaseTask):
         self._final_manual_consumptions: tuple = ()
         self._final_manual_profile_revision: int | None = None
         self._final_height_mode: str | None = None
+        # 补测/重建计数（#1374，报告高度档案）：end_session 前缓存的终态快照投影。
+        # 模式变更证据（#1369）直接消费 final_snapshot.source_changes，不另存副本。
+        self._final_remeasure_counts: tuple = ()
         # 本局逐步执行记录（execute_one 填充，start() 收口报告消费）
         self._step_records: list[StepExecutionRecord] = []
         self._step_executor = AssemblyStepExecutor(
@@ -218,12 +221,14 @@ class AssemblyTaskRunner(BaseTask):
         ctx.log("agent", "recap", recap.announcement_text())
         self._emit_activity(recap)
 
-        # 3. bootstrap（#1333 W3b v2，无条件）：explorer 区域探索建立托盘基线
-        # （旧 capture_positions 建图分支退役）。探索未确认 = 安全失败：不回退
-        # 旧 waypoint、不猜区域、不执行抓放
-        snapshot = await self._explorer.discover(
+        # 3. bootstrap（#1333 W3b v2 → #1339 W2：多观察点六槽完整 bootstrap）：
+        # 静态档案 store 未接线显式报错（组合根纪律，生产恒接线）；探索未确认 =
+        # 安全失败：不回退旧 waypoint、不猜区域、不执行抓放；确认后经提交包 +
+        # 档案校验原子写入基线（record_tray_baseline）
+        if ctx.tray_profiles is None:
+            raise RuntimeError("板构型档案 store 未接线（组合根必须注入 TrayProfileStore）")
+        snapshot = await self._explorer.bootstrap_tray(
             session_id=session_id,
-            required_role="tray_area",
             stage="assembly_bootstrap",
             motion=motion,
         )
@@ -235,7 +240,26 @@ class AssemblyTaskRunner(BaseTask):
             self._emit_activity(TaskActivity(kind=TaskActivityKind.AREA_EXPLORATION_FAILED, reason=reason))
             self._save_failed_report(result, started=started)
             return False
-        ctx.workspace.record_tray_baseline(snapshot)
+        profile = ctx.tray_profiles.load()
+        submission = self._explorer.tray_baseline_submission(session_id)
+        if submission is None or profile is None:
+            # 防御（理论不可达：CONFIRMED 绑定必伴提交包与已读档案）
+            reason = "基线提交包或静态档案缺失（bootstrap 确认态不一致）"
+            ctx.log("agent", "bootstrap_failed", reason)
+            self._emit_activity(TaskActivity(kind=TaskActivityKind.AREA_EXPLORATION_FAILED, reason=reason))
+            self._save_failed_report(result, started=started)
+            return False
+        try:
+            ctx.workspace.record_tray_baseline(submission, profile=profile)
+        except ValueError as exc:
+            # 基线校验失败（record_tray_baseline 显式契约）：与探索未确认同构安全失败
+            # （W2 评审 Spec item7 P3 遗留）——只捕校验失败，其他异常照旧穿透不兜底
+            ctx.log("agent", "bootstrap_failed", f"托盘基线提交校验失败：{exc}")
+            self._emit_activity(
+                TaskActivity(kind=TaskActivityKind.AREA_EXPLORATION_FAILED, reason=f"托盘基线提交校验失败：{exc}")
+            )
+            self._save_failed_report(result, started=started)
+            return False
 
         # 板位姿锚点对齐（issue #273/#311）：板在开局前被重摆时，补偿经验先对齐
         # 再生产；纯比对计算（无运动无拍照），可与总起句播报并行；裁决归任务二
@@ -292,14 +316,35 @@ class AssemblyTaskRunner(BaseTask):
             # 遗留）：局中语音切换过模式的会话，报告如实反映会话最终状态。
             # 先 end_session 再写证据（#1364 Spec-P2）：final_snapshot 是不可变值
             # 对象，会话收口后仍可序列化——证据写盘失败（如 OSError）不得跳过
-            # 会话收口，否则残留会话令下一局 start_session 直接 RuntimeError
+            # 会话收口，否则残留会话令下一局 start_session 直接 RuntimeError。
+            # 两份证据独立落盘（W4h 评审 SP-04）：save_height_catalog 抛错不得连带
+            # 跳过 save_height_source_changes——各自 try/except 收集异常，每份失败
+            # 各打一行日志，结束统一抛第一个（保序）；两个都失败时 raise 第一个
+            # 并链式携带第二个（from save_errors[1]）；异常仍上抛不残留会话。
             final_snapshot = self._heights.snapshot(session_id=session_id)
             self._final_height_records = final_snapshot.records
             self._final_manual_consumptions = final_snapshot.manual_consumptions
             self._final_manual_profile_revision = final_snapshot.manual_profile_revision
             self._final_height_mode = final_snapshot.mode.value
+            self._final_remeasure_counts = final_snapshot.remeasure_counts
             self._heights.end_session(session_id=session_id)
-            ctx.evidence.save_height_catalog(session_id=session_id, snapshot=final_snapshot)
+            save_errors: list[Exception] = []
+            try:
+                ctx.evidence.save_height_catalog(session_id=session_id, snapshot=final_snapshot)
+            except Exception as exc:
+                ctx.log("agent", "task2_height_catalog_fail", f"高度目录证据写盘失败: {exc}")
+                save_errors.append(exc)
+            # 模式变更证据始终落盘（#1369/#1340 §五.8）：空 changes 也落，证明本局
+            # 无模式切换（final_snapshot 为 end_session 前缓存的不可变值对象）
+            try:
+                ctx.evidence.save_height_source_changes(session_id=session_id, changes=final_snapshot.source_changes)
+            except Exception as exc:
+                ctx.log("agent", "task2_height_source_changes_fail", f"高度来源变更证据写盘失败: {exc}")
+                save_errors.append(exc)
+            if save_errors:
+                if len(save_errors) > 1:
+                    raise save_errors[0] from save_errors[1]
+                raise save_errors[0]
 
         # 6. 三态收口（#1338 §九）：报告记录解析状态、三态执行结果、card/
         # executable/unresolved 数量、逐步状态、依赖、跳过原因与来源 revision
@@ -342,9 +387,19 @@ class AssemblyTaskRunner(BaseTask):
 
         视觉记录（MULTIVIEW）与人工消费（MANUAL）统一进同一列表——每条含
         source / source_revision；MULTIVIEW 记录另附 state / measurement_revision
-        / invalidated_reason（人工记录无视觉状态语义，从简）。
+        / invalidated_reason（人工记录无视觉状态语义，从简）。每实例另附
+        remeasure_count / rebuild_count（#1374：从 end_session 前缓存的计数快照按
+        instance_id 查，缺省 0；MANUAL 消费无视觉测量，两键恒 0）。
         数据取 end_session 前缓存的终态（会话结束后快照不可再查）。
         """
+        counts = {entry.instance_id: entry for entry in self._final_remeasure_counts}
+
+        def _counts_for(instance_id: str) -> tuple[int, int]:
+            entry = counts.get(instance_id)
+            if entry is None:
+                return 0, 0
+            return entry.remeasures, entry.rebuilds
+
         records = [
             {
                 "instance_id": record.instance_id,
@@ -355,6 +410,8 @@ class AssemblyTaskRunner(BaseTask):
                 "measurement_revision": record.measurement_revision,
                 "source_revision": record.measurement_revision,
                 "invalidated_reason": record.invalidated_reason,
+                "remeasure_count": _counts_for(record.instance_id)[0],
+                "rebuild_count": _counts_for(record.instance_id)[1],
             }
             for record in self._final_height_records
         ]
@@ -365,6 +422,8 @@ class AssemblyTaskRunner(BaseTask):
                 "height_m": consumption.height_m,
                 "source": "manual",
                 "source_revision": consumption.source_revision,
+                "remeasure_count": 0,
+                "rebuild_count": 0,
             }
             for consumption in self._final_manual_consumptions
         )
@@ -405,7 +464,7 @@ class AssemblyTaskRunner(BaseTask):
         """执行一条装配指令（抓 block_color 放到 target_color）。返回是否成功。
 
         session_id 为本局探索会话（start() 生成，一局一个）；生产路径仅 start()
-        内部调用，测试/运维直调传入任意会话 id（需先 discover 绑定同一会话）。
+        内部调用，测试/运维直调传入任意会话 id（需先 bootstrap_tray 绑定同一会话）。
 
         运行时实体解析（#1338 W2）：按 ``task.target_kind`` 分派目标解析
         （禁止由位置/序号推断），工作区派生（不采帧）——目标槽占用/承载前置

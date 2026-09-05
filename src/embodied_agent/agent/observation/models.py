@@ -15,11 +15,9 @@ from typing import Literal
 
 from embodied_agent.calibration.board.pose import BoardTransform
 from embodied_agent.vision.models import ObservationSnapshot, TraySlotObservation
-from robot_protocol.colors import ZH_TO_EN
+from robot_protocol.colors import BLOCK_ONLY_COLORS, ZH_TO_EN
 
-# 青/粉/棕只进物块候选（#1333 九色分工：三色 28mm 块不对应任何托盘槽）
-BLOCK_ONLY_COLORS = frozenset({"CYAN", "PINK", "BROWN"})
-# 托盘槽色 = 九色减去纯块色（托盘六槽基线只含这六色）
+# 托盘槽色 = 九色减去纯块色（块专色集合唯一事实源 = robot_protocol.colors.BLOCK_ONLY_COLORS）
 TRAY_SLOT_COLORS = frozenset(ZH_TO_EN.values()) - BLOCK_ONLY_COLORS
 
 
@@ -135,6 +133,29 @@ class ObservationAmbiguity:
 
 
 @dataclass(frozen=True)
+class SlotBlockConflict:
+    """同色槽/物块候选冲突（#1339 W4，决议七）：单帧证据不能唯一解释，待高度辅助消歧。
+
+    业务先验：一种同色槽与同色物块同时出现是正常场景（不是两个同色独立物块）。
+    单帧已用槽构型/黑框线证据/中心位置/已确认关系仍无法区分时由归类层产出，
+    ``CandidateClassification.conflicts`` 携带——消费方（step 目标确认阶段）据此
+    触发多目顶面探测（决议七消歧顺序：单帧能定则定、再高度、同高保持 unresolved）。
+
+    - color：英文色名（与候选/槽色一致）；
+    - slot_id：冲突槽键（"T_RED" 式）；
+    - candidate_ids：冲突候选回链（像素候选 id，空串不可回链则留空）；
+    - reason：触发原因（人类可读）；
+    - evidence_ids：证据回链（同 candidate_ids 口径）。
+    """
+
+    color: str
+    slot_id: str
+    candidate_ids: tuple[str, ...]
+    reason: str
+    evidence_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class ObservationTransition:
     """观察状态事件（不可变；一个快照可含多个事件共同存在）。
 
@@ -174,6 +195,30 @@ class BlockAssociationResult:
     ambiguities: tuple[ObservationAmbiguity, ...]
     transitions: tuple[ObservationTransition, ...]
     tracks: tuple[BlockTrack, ...]
+
+
+@dataclass(frozen=True)
+class TrayBaselineSubmission:
+    """一次完整六槽动态基线提交包（#1339 W2 / issue #1377）。
+
+    explorer 产出（``bootstrap_tray``：单帧六槽完整直接建基线，或多观察点部分
+    槽观测经重合锚点闸合并）、workspace 校验消费（``record_tray_baseline``：
+    完整六槽 + profile revision + 质量校验通过才提交，失败无半更新）。
+
+    - slots：六槽完整槽观测（direct/block_marker/propagated 全来源，slot_id
+      集合 == 六色槽键）；
+    - profile_revision：依据的静态构型档案 revision（与校验侧档案不一致显式失败）；
+    - board_transform：局部→世界拟合证据（终拟合产物；可为 None——单帧全直接
+      命中且未拟合的场景不强制携带）；
+    - anchor_slot_ids：直接锚点槽键（direct/block_marker 来源）；
+    - evidence_ids：证据帧路径等。
+    """
+
+    slots: tuple[TraySlotObservation, ...]
+    profile_revision: int
+    board_transform: BoardTransform | None
+    anchor_slot_ids: tuple[str, ...]
+    evidence_ids: tuple[str, ...]
 
 
 class RegionStatus(StrEnum):
@@ -225,6 +270,36 @@ class SceneClassification:
     # 结构化歧义与状态事件（issue #1331 W1）：歧义/事件多项可共存，不丢弃候选
     ambiguities: tuple[ObservationAmbiguity, ...] = ()
     transitions: tuple[ObservationTransition, ...] = ()
+    # 同色槽/物块候选冲突（#1339 W4 决议七）：单帧不能唯一解释、待多目高度消歧；
+    # classify 产出、finalize 透传（与 ambiguities 并行——ambiguity 是已到顶的
+    # 歧义，conflict 是尚可经高度消歧解决的确定性差）
+    conflicts: tuple[SlotBlockConflict, ...] = ()
+
+
+class BoardMotionVerdict(StrEnum):
+    """板移动三态复核结论（#1380/#1373，W6 放置前复核消费）。
+
+    unchanged = 板相对基线无显著移动；moved = 显著移动（携带相对基线变换）；
+    inconsistent = 证据矛盾或无拟合，板状态不可信。
+    """
+
+    UNCHANGED = "unchanged"
+    MOVED = "moved"
+    INCONSISTENT = "inconsistent"
+
+
+@dataclass(frozen=True)
+class BoardRecheckResult:
+    """单帧板状态复核结果（#1380：值对象归 models，纯函数入口在 assessment）。
+
+    - verdict：三态结论（见 ``BoardMotionVerdict``）；
+    - transform：MOVED 时的相对基线板变换（其余状态 None）；
+    - reason：人类可读原因。
+    """
+
+    verdict: BoardMotionVerdict
+    transform: BoardTransform | None
+    reason: str
 
 
 # binding_for 的状态秩：confirmed > candidate > unresolved/inconsistent > unknown
@@ -251,6 +326,10 @@ class ExplorationSnapshot:
     # 会话实例轨迹与观察事件（issue #1331 W1；探索层持有并随快照发布）
     tracks: tuple[BlockTrack, ...] = ()
     transitions: tuple[ObservationTransition, ...] = ()
+    # 发布场景分类（#1373/#1380 W5）：observe_at_current 完整观察管线的 finalize
+    # 产物直消费入口（六槽完整 + 无容差板先拟合的真实板变换与观测位置）；
+    # 其他发布路径（bootstrap_tray/survey/invalidate 等非完整管线）不携带（None）
+    classification: SceneClassification | None = None
 
     def block_for(self, instance_id: str) -> BlockObservation | None:
         """按实例 ID 查块观测；无返回 None。"""

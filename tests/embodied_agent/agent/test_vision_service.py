@@ -31,7 +31,7 @@ from step_testkit import FakeCompensation  # noqa: E402
 from testkit_data import (  # noqa: E402
     WAYPOINT_SOURCE_OBS,
     block_instance_snapshot,
-    tray_baseline_snapshot,
+    tray_baseline_submission,
 )
 
 
@@ -136,7 +136,8 @@ class TestDisambiguateAllExcludedReturnsNone:
         # 方块绝对坐标 = (0.2, 0.1)
         backend.objects_by_color["RED"] = [_obj(0.2, 0.1)]
         # 已放置位置恰好在 (0.2, 0.1)（阈值 0.02m 内）：基线槽坐标 + CONFIRMED 固连
-        world.record_tray_baseline(tray_baseline_snapshot({"T_YELLOW": (0.2, 0.1)}))
+        submission, profile = tray_baseline_submission({"T_YELLOW": (0.2, 0.1)})
+        world.record_tray_baseline(submission, profile=profile)
         world.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
         world.record_block_on_slot(instance_id="B_RED_1", slot_id="T_YELLOW", reason="placement_action")
 
@@ -168,15 +169,16 @@ class TestWorkspaceResetClearsAll:
     """reset_game() 后 placed/placed_positions/mapped 全部清空。"""
 
     def test_workspace_reset_clears_all(self, world):
-        world.record_tray_baseline(tray_baseline_snapshot({"T_YELLOW": (0.3, 0.2)}))
+        submission, profile = tray_baseline_submission({"T_YELLOW": (0.3, 0.2)})
+        world.record_tray_baseline(submission, profile=profile)
         world.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
         world.record_block_on_slot(instance_id="B_RED_1", slot_id="T_YELLOW", reason="placement_action")
         world.record_mapping(WorkspaceObject.block("红"), (0.1, 0.05), frame_angle_deg=5.0)
 
         assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if world.is_tray_occupied(c)} == {"黄"}
         assert len(world.placed_exclusions()) == 1
-        # 基线槽位（T_YELLOW）+ 块建图（B_RED）：基线即建图先验（issue #1333）
-        assert world.mapped_count() == 2
+        # 基线恒六槽（#1339 W2 完整提交）+ 块建图（B_RED）：基线即建图先验（issue #1333）
+        assert world.mapped_count() == 7
         assert world.prior_frame_angle(WorkspaceObject.block("红")) == pytest.approx(5.0)
 
         world.reset_game()

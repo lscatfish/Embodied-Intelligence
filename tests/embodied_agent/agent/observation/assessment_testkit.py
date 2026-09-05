@@ -18,7 +18,7 @@ from testkit_data import (  # noqa: E402
     FRAME_ANGLE_DEG,
     TARGET_POSE,
     TRAY_PRIORS,
-    tray_baseline_snapshot,
+    tray_baseline_submission,
 )
 
 from embodied_agent.agent.workspace import AssemblyWorkspace
@@ -53,7 +53,8 @@ def make_workspace(*, baseline: bool = True) -> AssemblyWorkspace:
 
 def record_six_slot_baseline(workspace: AssemblyWorkspace) -> None:
     """经公开接口 record_tray_baseline 建立六槽基线（槽位即建图先验）。"""
-    workspace.record_tray_baseline(tray_baseline_snapshot(slot_priors()))
+    submission, profile = tray_baseline_submission(slot_priors())
+    workspace.record_tray_baseline(submission, profile=profile)
 
 
 def register_instances(workspace: AssemblyWorkspace, instances: Mapping[str, str]) -> None:
@@ -86,8 +87,15 @@ def slot_obs(
     source: str = "direct_color",
     frame_angle_deg: float | None = FRAME_ANGLE_DEG,
     visible: bool = True,
+    line_quality: float | None = None,
+    occlusion_evidence: str | None = None,
+    evidence_ids: tuple[str, ...] = (),
 ) -> TraySlotObservation:
-    """世界系直接槽观测（detect_observation 产出形态）。"""
+    """世界系直接槽观测（detect_observation 产出形态）。
+
+    line_quality/occlusion_evidence 供 #1339 W4 黑框线证据单帧消歧用例注入
+    （默认无黑框匹配：两字段 None）。
+    """
     return TraySlotObservation(
         slot_id=constellation_key("tray", color),
         color=color,
@@ -95,8 +103,9 @@ def slot_obs(
         frame_angle_deg=frame_angle_deg,
         source=source,
         visible=visible,
-        line_quality=None,
-        evidence_ids=(),
+        line_quality=line_quality,
+        evidence_ids=evidence_ids,
+        occlusion_evidence=occlusion_evidence,
     )
 
 
@@ -116,7 +125,11 @@ def direct_slots_for(colors: Sequence[str]) -> list[TraySlotObservation]:
 
 
 def pixel_candidate(
-    color: str, center_px: tuple[float, float] = (100.0, 100.0), *, quality: float = 0.9
+    color: str,
+    center_px: tuple[float, float] = (100.0, 100.0),
+    *,
+    quality: float = 0.9,
+    candidate_id: str | None = None,
 ) -> ColorCandidate:
     """像素域颜色候选（detect 侧产出形态；quality 默认过正方形门）。"""
     return ColorCandidate(
@@ -126,6 +139,7 @@ def pixel_candidate(
         area_px=2500.0,
         angle_deg=0.0,
         quality=quality,
+        candidate_id=candidate_id,
     )
 
 

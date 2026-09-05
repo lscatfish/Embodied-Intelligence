@@ -586,6 +586,72 @@ class AssemblyStepExecutor:
   消费 + `height_mode`（end_session 时刻最终模式）；`save_assembly` 落归一化任务（含 raw_seq/
   三计数/issues，#1368 证据完整化），`save_height_catalog` 落高度来源快照。
 
+### 托盘构型与观察域（#1339 总决赛 W1-W6）
+
+#### 开局六槽基线 bootstrap（W2/#1377）
+
+任务二开场无条件执行托盘基线探索（与总起句播报并行，issue #340）：静态
+`TrayConstellationProfile`（W1/#1376，现场入口缺口登记 #1383）是托盘型号固定
+构型——`explorer.bootstrap_tray` 多观察点合并建**每局动态基线**：
+
+- 单帧直接槽 ≥ `TRAY_BASELINE_MIN_DIRECT_SLOTS`(=4) 直接组提交包（六槽完整 =
+  direct + 传播补全；direct==6 最优，3 个可拟合但无冗余不提交——换观察位）；
+- 视野不全时多观察点部分槽观测经**重合锚点闸**合并：共同槽位移超
+  `SLOT_MATCH_TOLERANCE_M` 弃缓存重立基准、无共同槽不拼接；
+- 遍历结束直接槽 ≥4 经终拟合（RMS ≤ `TRAY_RMS_GATE_M`）后缺槽传播补全组六槽
+  完整提交包 `TrayBaselineSubmission`（含板变换/锚点槽/证据帧）；
+- 档案 NOT_READY 不采帧；探索未确认 = 安全失败（`AREA_EXPLORATION_FAILED`），
+  不猜；runner 经 `workspace.record_tray_baseline(submission, *, profile)` 校验
+  原子写入（任一校验失败 ValueError → 优雅失败路径）。
+
+`discover` 整函数已随 W7 退役（其 bootstrap 分支调用方 W2 已迁
+`bootstrap_tray`；无容差基线未建的旧 explore 路径不再存在）。
+
+#### 无容差板先拟合与板移动三态（W5/#1380）
+
+发布分类前，`classify_scene_candidates` 在 `profile`+`baseline_transform` 在场
+时走**无容差板先拟合**：静态档案锚点拟合 T₀（板动任意大幅都能拟合，无固定位移
+阈值）→ 六槽预测 → 关系增强终拟合 → `relative_transform` 产相对基线 M → 缺测槽
+传播到**新位姿**（不再恒等回基线）。板移动判定 = `board_motion_verdict` 统计
+显著性检验（拟合不确定度 confidence 倍 σ，无固定 5mm/25mm/1° 阈值；触发门槛
+`_POSITION_TRIGGER_M`/`_FRAME_ANGLE_TRIGGER_DEG` 是「何时触发裁决」的性能门槛，
+语义不同）。放置前复核经 `recheck_board_state` 三态纯函数：
+
+| 三态 | 语义 | W6 消费 |
+|------|------|---------|
+| UNCHANGED | M 不显著 | 放行复用目标 |
+| MOVED | M 显著（板事件已在观察管线内原子提交基线传播） | 放行（目标取发布槽实体天然新位置） |
+| INCONSISTENT | 矛盾/无拟合 | 安全失败 `TRAY_POSE_UNCERTAIN`（不消费旧坐标、保持抬升不释放） |
+
+`BoardPoseFollower.resolve_from_classification` 直消费发布分类
+（`ExplorationSnapshot.classification`，#1373 终态化——六槽完整 + 无容差板先拟合
+的真实观测位置；分类 inconsistent 时不消费旧坐标、安全失败
+`TRAY_POSE_UNCERTAIN`）。
+
+#### 传播槽消费与同色消歧（W6/#1381 + W4/#1379）
+
+- **传播槽消费**：择主候选优先取发布分类槽实体（direct_line/direct_color/
+  block_marker 直接观测优先、propagated 传播补全次之）——目标槽全遮挡但有可靠
+  固连锚点时，无容差板先拟合的 propagated 槽即放置目标（遮挡不等于空槽）。
+- **同色槽/块冲突**：发布分类携带目标色 `SlotBlockConflict`（同色双候选都在槽
+  预测容差内且黑框不足以区分）时，未释放前对冲突两候选逐个
+  `height_builder.probe_candidate_top` 多目顶面探测——`顶面 − 槽底接触高度 ≥
+  SLOT_BLOCK_HEIGHT_GATE_M`(15mm) 判物块、否则判裸槽；恰一物块一裸槽 → 槽观测
+  取裸槽候选位置继续；探测失败或同判 → `TRAY_POSE_UNCERTAIN`
+  （abort=`MISIDENTIFICATION`，不释放不消费旧坐标）。两个判据常量未校准待 #1351。
+
+#### 高度域聚合与计数（W4h/#1369/#1374）
+
+- **模式变更聚合（#1369）**：`BlockHeightService.request_mode` 在**有会话**时每次
+  构造的 `HeightSourceChange`（全部返回路径，含「模式未变化」）聚合进会话快照
+  `source_changes`；任务二 finally 经 `evidence.save_height_source_changes` 始终
+  落盘（空 changes 也落，证明本局无模式切换）。无会话（进程级切换）不落会话。
+- **补测/重建计数（#1374）**：`record_remeasure(session_id, instance_id, color,
+  kind)` 按 instance_id 累计——`ensure_instance` 缺档发起新测量计 remeasure
+  （内部重试不重复计、实例缺失未发起测量不计）；`_measure_with_recovery`
+  成功换新实例重建计 rebuild（计在替代后新实例名下；同 id 续测不计）；报告
+  height_records 逐条带 `remeasure_count`/`rebuild_count`。
+
 ## 任务完成与 ALL_DONE
 
 ```python

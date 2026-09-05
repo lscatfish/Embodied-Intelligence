@@ -50,7 +50,7 @@ from step_testkit import (  # noqa: E402
     stack_carried_frame,
 )
 from test_assembly_step_order import make_motion  # noqa: E402
-from testkit_data import tray_baseline_snapshot  # noqa: E402
+from testkit_data import tray_baseline_submission  # noqa: E402
 
 _SESSION = "block-on-block-test"
 
@@ -96,7 +96,8 @@ class TestWorkspaceBlockOnBlock:
         """叠放不污染槽固连单一事实源：被叠块无槽关系、放置清单不重复派生、
         承载方块自己的槽固连不受影响。"""
         ws = self._ws()
-        ws.record_tray_baseline(tray_baseline_snapshot(slot_priors()))
+        submission, profile = tray_baseline_submission(slot_priors())
+        ws.record_tray_baseline(submission, profile=profile)
         # 红块先落槽黄托盘（槽固连）
         ws.register_instance_color("B_RED_1", to_en("红"))
         ws.record_block_on_slot(
@@ -131,7 +132,8 @@ class _Vision(VmHeightSeam):
 def _env(explorer: FakeExplorer):
     robot = RecordingRobot()
     ctx = StepEnv(robot, _Vision(), explorer=explorer)
-    ctx.workspace.record_tray_baseline(tray_baseline_snapshot(slot_priors()))
+    submission, profile = tray_baseline_submission(slot_priors())
+    ctx.workspace.record_tray_baseline(submission, profile=profile)
     return ctx
 
 

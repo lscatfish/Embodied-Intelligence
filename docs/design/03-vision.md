@@ -361,6 +361,74 @@ OpenCV 后端（issue #310）：`confirm_placed` 在调用方提供 `block_color
 
 不得在复测前提前写入 `AssemblyWorkspace` 来过滤目标位置候选，否则复测会由预写状态自证成功。
 
+## 托盘构型、槽线证据与同色槽/块消歧（#1339 总决赛 W1-W4）
+
+### 托盘模型两层：静态档案 + 每局动态基线
+
+托盘建模拆两层，视觉/检测层不持有构型身份语义（检测只输出像素候选与槽线证据，
+身份匹配归 agent 评估层）：
+
+| 层 | 位置 | 内容 |
+|------|------|------|
+| **静态档案** | `agent/tray_profile/`（`TrayConstellationProfile`） | 托盘型号固定的六槽颜色身份、局部坐标、方向、构型指纹；revision 单调、旧档案不可变、**运行时禁学**（受控建档只被空托盘完整六槽观测的校准流程调用，见 W1/#1376；现场入口缺口登记 #1383） |
+| **每局动态基线** | `observation/explorer.bootstrap_tray` 建立、`workspace.record_tray_baseline(submission, *, profile)` 校验提交 | 六槽基线提交包 `TrayBaselineSubmission`（槽观测 + 板变换 + 锚点槽 ID + 证据帧），开局任务二建立（W2/#1377） |
+
+六槽色口径：检测层九色统一输出，六槽色集合 `SLOT_PROFILE_COLORS`（六色）为
+BLOCK_PROFILE_COLORS 的基座（`vision/service.py`）；托盘基线六槽色复用
+`robot_protocol.colors` 派生，不另建第二份集合。
+
+### 黑框线证据语义分层（W3/#1378）
+
+检测层线证据词表收敛为三词，`OCCLUSION_EVIDENCE_VOCABULARY`（模块级常量单点，
+`vision/opencv/tray_lines.py`）：`closed` / `partial_line` / `line_gap`。
+
+- 三词只描述**线本身**的可信度（closed = 无悬空边且无覆盖不足；partial_line =
+  存在悬空边，含整边擦除；line_gap = 无悬空边但边覆盖不足，层间断线缺口），
+  只降质量、不否决语义——黑框存在不能单独判定槽空，缺失不能单独判定不是槽。
+- **`block_occluded`（被方块遮挡）检测层禁用**：只能由评估层结合方块候选/固连
+  关系产生（归 `agent/observation/assessment.py`）。
+- 参数注入缝：`TrayLineDetector.__init__(**overrides)`，白名单 = 模块级显式常量
+  `OVERRIDABLE_PARAMS`（17 键，新增可调参数须显式登记），未知键抛 TypeError。
+
+### 槽线融合（公开纯函数 `fuse_tray_slots`）
+
+`vision/service.py` 模块级公开纯函数 `fuse_tray_slots(candidates, line_candidates,
+capture_pose, model, slot_floor_touch_z)`（与 `select_candidates` 同手法，测试经
+公开接口复用）：
+
+- 匹配规则：槽线中心与候选中心距离 ≤ `SLOT_LINE_MATCH_TOLERANCE_PX`(30px) 时该
+  候选取槽线（source=`direct_line`），每条槽线至多支持一个候选（近者胜）；无槽线
+  支持的候选 source=`direct_color`、line_quality=None。中心世界坐标一律由颜色
+  候选中心解算，visible=True（遮挡语义归分类层）。
+- 匹配候选 `evidence_ids` 追加线证据标签 `tray_line:<line_quality:.2f>:<occlusion_evidence>`，
+  `occlusion_evidence` 字段取词表证据；未匹配候选 None。
+- 每个颜色候选产出一槽、保序不丢弃。
+- 未校准纪律：`SLOT_LINE_MATCH_TOLERANCE_PX` 与 `TrayLineDetector` 扫描参数
+  （HOUGH_MAX_GAP/ADAPTIVE_THRESHOLD/MIN_EDGE_COVERAGE 等）待 #1351 实测定闸；
+  pack4 真机照片槽线实测全部 `partial_line`、平均 line_quality 仅 0.22~0.26
+  （W3 实测记录，随 #1351 调参）。
+
+### 同色槽/块冲突与高度辅助消歧（W4/#1379）
+
+同色冲突按比赛场景解释为「同色槽 + 同色物块」同时出现。消歧顺序固定：
+
+1. **单帧即定**（`agent/observation/assessment.py` `_interpret_slots`）：槽模型可信
+   （静态档案联合匹配未失败）时，同色双候选都落同一槽预测容差 → 先试黑框线证据：
+   恰一候选 `occlusion_evidence` 非 None 且 line_quality ≥ `SLOT_LINE_DIRECT_QUALITY_GATE`
+   (0.5，未校准待 #1351) → 该候选为槽直接观测、另一候选留为独立块候选；
+2. **冲突产出**：黑框不足以区分（零候选带证据或多候选带证据）→ 产
+   `SlotBlockConflict`（color/slot_id/candidate_ids 像素回链/reason/evidence_ids）：
+   槽保持 propagated 补全、两候选保留为独立块候选、整帧 unresolved；消费方
+   （`agent/tasks/assembly/step.py` `_locate_tray`）据 conflicts 触发多目高度消歧；
+3. **多目高度辅助**（`agent/height/builder.py` `probe_candidate_top`，公开方法）：
+   目标侧未释放前对冲突两候选逐个临时 `probe:<uuid>` 实例单次顶面探测（不写 service
+   记录、不建档案、不计补测/重建数）——`顶面 − 槽底接触高度 ≥ SLOT_BLOCK_HEIGHT_GATE_M`
+   (0.015，未校准待 #1351) 判物块、否则判裸槽；恰一物块一裸槽 → 槽观测取裸槽候选
+   位置继续正常链路；探测失败或同判（不确定度重叠）→ `TRAY_POSE_UNCERTAIN`
+   （abort=`MISIDENTIFICATION`，不释放、不消费旧坐标）；
+4. 槽模型不可信（板解释失败）或同色一对多维持既有 `ObservationAmbiguity` 结构化歧义
+   语义，不产冲突。
+
 ## 坐标获取完整流程
 
 ```text
@@ -458,6 +526,7 @@ src/embodied_agent/vision/
     ├── detection_service.py # DetectionService：色块检测统一入口 + SearchPolicy
     ├── detector.py         # ColorDetector（HSV 颜色块检测管线）
     ├── homography.py       # HomographyModel（纯数学：单应性求解+像素→世界坐标映射）
+    ├── tray_lines.py       # TrayLineDetector 黑框槽线检测（三词表线证据 + 参数注入缝，#1378）
     └── color_profile.py    # 颜色档案：按观察位采样、持久化、编译
 
 src/embodied_agent/calibration/
@@ -485,6 +554,7 @@ tools/vm_smoke_server/
 | 生产复检 / 补偿会话 | `vision.measure_placement(block_color, pose, waypoint=..., expected_xy=...)` | 块顶层落槽测量（双帧复核 + 最近点 + 容差） |
 | Agent 主控 | `workspace.record_block_on_slot(...)` / `workspace.is_tray_occupied(...)` / `workspace.placement_of(...)` | 固连关系记录与占用检查（占用从关系派生，#1333） |
 | 探索编排层（#1333 W3） | `vision.capture_observation(site, stage, capture_pose, session_id, snapshot_revision)` / `detect_observation(snapshot, site)` | 唯一观察采图入口与同图重检测 |
+| 观察域评估层（#1378） | `vision.service.fuse_tray_slots(...)` / `OCCLUSION_EVIDENCE_VOCABULARY` / `TrayLineDetector` | 槽候选与槽线证据融合、线证据三词表语义分层（block_occluded 归评估层） |
 | 预检 | `vision.probe()` | 真实探活 |
 | Robot 模块 | 提供 `RobotPose`（`GETPOSE`） | 检测时记录 `capture_pose` |
 | Config | 提供采图后端、VM 连接参数、MVS SDK/选机参数与 `image_dir`（检测后端唯一 = OpenCV，无配置项） | 组合根装配及热更新 |

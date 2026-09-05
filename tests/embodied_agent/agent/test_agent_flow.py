@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -79,9 +80,12 @@ from testkit_data import (  # noqa: E402
     WAYPOINT_SOURCE_OBS,
     WAYPOINT_TARGET_OBS,
     block_instance_snapshot,
+    grid_baseline_profile,
     tray_baseline_snapshot,
+    tray_baseline_submission,
 )
 
+from embodied_agent.agent.tray_profile.store import TrayProfileStore  # noqa: E402
 from robot_protocol.workspace_keys import constellation_key  # noqa: E402
 
 # ─── Mock VM（采图客户端 + 区域感知检测状态机；检测消费归 FakeAssemblyBackend） ───
@@ -376,6 +380,10 @@ def make_ctx(
         log=lambda module, action, data: None,
         multiview_motion_factory=lambda motion: TaskMotionMultiviewAdapter(motion, robot_service, area="source"),
     )
+    # 静态托盘构型档案（#1339 W2）：预存与测试网格自洽的六槽档案——runner 侧
+    # bootstrap 经 ctx.tray_profiles 校验 FakeExplorer 默认提交包（生产 cli 同构）
+    tray_profile_store = TrayProfileStore(tmp_path / "tray_profile")
+    tray_profile_store.save(grid_baseline_profile())
     ctx = AgentContext(
         config=config,
         speech=speech,
@@ -398,6 +406,7 @@ def make_ctx(
         heights=heights,
         height_builder=height_builder,
         explorer=explorer,
+        tray_profiles=tray_profile_store,
     )
     return ctx, vm, robot_client
 
@@ -519,7 +528,8 @@ class TestAssemblyTask:
 
         tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=NoTrayVm())
-        # tray_locate 帧无目标色槽观测（空帧）→ TRAY_NOT_FOUND
+        # tray_locate 帧无目标色槽观测（空帧）→ W6 三态闸判「无拟合 = 板状态不可信」
+        # TRAY_POSE_UNCERTAIN（不消费恒等传播的旧坐标；旧 TRAY_NOT_FOUND 并入闸语义）
         explorer = FakeExplorer(frames={"tray_locate": [make_snapshot()]})
         runner = make_assembly_runner(ctx, explorer=explorer)
         assert await runner.start() is False  # FAILED
@@ -527,7 +537,7 @@ class TestAssemblyTask:
         # 不去源区：复检帧未采（tray_locate 后链路短路）
         assert all(stage != "placement_check" for stage, _site, _session, _roles in explorer.observe_calls)
         await ctx.announcer.wait_idle()
-        assert any("托盘识别失败" in s for s in ctx.speech.spoken)
+        assert any("位姿不可重建" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
     async def test_parse_failure_writes_failed_report(self, tmp_path):
@@ -549,6 +559,18 @@ class TestAssemblyTask:
         assert report["rule_profile"] == ""
 
     @pytest.mark.asyncio
+    async def test_bootstrap_tray_profiles_unwired_raises(self, tmp_path):
+        """#1339 W2 组合根纪律：ctx.tray_profiles 未接线（None）→ bootstrap 前
+        显式 RuntimeError（生产恒接线，测试边界显式报错不兜底）。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        ctx.tray_profiles = None
+        runner = make_assembly_runner(ctx, explorer=FakeExplorer())
+
+        with pytest.raises(RuntimeError, match="TrayProfileStore"):
+            await runner.start()
+
+    @pytest.mark.asyncio
     async def test_bootstrap_failure_writes_failed_report(self, tmp_path):
         """托盘基线失败（#1338 §九.4/#1367 评审 P2）：bootstrap 探索未确认 →
         FAILED，且证据侧落三态报告。"""
@@ -565,6 +587,35 @@ class TestAssemblyTask:
         assert report["parse_success"] is True  # 解析正常，托盘基线失败
         assert report["success"] is False
         assert report["done"] == 0
+
+    @pytest.mark.asyncio
+    async def test_baseline_submission_validation_failure_writes_failed_report(self, tmp_path):
+        """托盘基线提交校验失败（#1339 W2 遗留，Spec item7 P3）：snapshot 已 CONFIRMED
+        但提交包非法（缺槽）→ record_tray_baseline 抛 ValueError → 任务优雅失败
+        （FAILED 事件 + 报告落盘 + return False），不向 orchestrator 穿透裸 ValueError。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+
+        class InvalidSubmissionExplorer(FakeExplorer):
+            def tray_baseline_submission(self, session_id):
+                sub = super().tray_baseline_submission(session_id)
+                if sub is None:
+                    return None
+                return replace(sub, slots=sub.slots[:-1])  # 缺一槽 = 非法提交包
+
+        explorer = InvalidSubmissionExplorer()
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is False  # FAILED
+        assert "GRIP" not in robot.commands
+        await ctx.announcer.wait_idle()
+        # 与探索未确认同构安全失败：事件播报（AREA_EXPLORATION_FAILED 文案）+ FAILED 报告
+        assert any("托盘区探索失败" in s for s in ctx.speech.spoken)
+        report = latest_report(tmp_path)
+        assert report["status"] == "failed"
+        assert report["parse_success"] is True
+        assert report["success"] is False
+        assert report["done"] == 0
+        assert report["tasks"] == []
 
     @pytest.mark.asyncio
     async def test_full_six_block_assembly(self, tmp_path):
@@ -695,6 +746,90 @@ class TestAssemblyTask:
         assert record["source_revision"] == 2
 
     @pytest.mark.asyncio
+    async def test_height_report_records_carry_remeasure_counts(self, tmp_path):
+        """任务报告每实例高度记录带 remeasure_count/rebuild_count 键（#1374）。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            source_blocks=("RED",),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is True
+        report = latest_report(tmp_path)
+        records = report["height_records"]
+        assert records
+        for record in records:
+            assert "remeasure_count" in record
+            assert "rebuild_count" in record
+            assert record["remeasure_count"] == 0
+            assert record["rebuild_count"] == 0
+
+    @pytest.mark.asyncio
+    async def test_source_changes_evidence_written_empty(self, tmp_path):
+        """无模式切换会话：finally 仍落 height_source_changes_*.json（changes 空数组，#1369）。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            source_blocks=("RED",),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is True
+        files = list((tmp_path / "evidence").glob("height_source_changes_*_*.json"))
+        assert len(files) == 1
+        payload = json.loads(files[0].read_text("utf-8"))
+        assert "session_id" in payload
+        assert payload["changes"] == []  # 本局无模式切换 → 空数组也落盘
+
+    @pytest.mark.asyncio
+    async def test_source_changes_evidence_includes_in_game_switch(self, tmp_path, monkeypatch):
+        """本局发生模式切换（开局两次语音切换）：finally 落盘证据含本局变更（#1369）。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            source_blocks=("RED",),
+        )
+        heights, builder = make_height_stack(
+            tmp_path / "height",
+            explorer=explorer,
+            multiview=ctx.multiview,
+            vision=ctx.vision,
+            sites=ctx.sites,
+            cancel=ctx.cancel,
+            log=ctx.log,
+            robot=ctx.robot,
+        )
+        # 开局即模拟两次语音切换（切人工 → 切回视觉），经公开 request_mode 聚合进会话
+        orig_start = heights.start_session
+
+        def _start_with_switches(session_id):
+            snap = orig_start(session_id)
+            heights.request_mode(HeightSourceMode.MANUAL, request_text="使用人工高度")
+            heights.request_mode(HeightSourceMode.MULTIVIEW, request_text="切换到视觉测量")
+            return snap
+
+        monkeypatch.setattr(heights, "start_session", _start_with_switches)
+        runner = make_assembly_runner(ctx, explorer=explorer, heights=heights, height_builder=builder)
+        assert await runner.start() is True
+        files = list((tmp_path / "evidence").glob("height_source_changes_*_*.json"))
+        assert len(files) == 1
+        payload = json.loads(files[0].read_text("utf-8"))
+        assert [c["requested_mode"] for c in payload["changes"]] == ["manual", "multiview"]
+        assert payload["changes"][0]["old_mode"] == "multiview"
+        assert all(c["session_id"] == payload["session_id"] for c in payload["changes"])
+
+    @pytest.mark.asyncio
     async def test_evidence_write_failure_still_closes_height_session(self, tmp_path, monkeypatch):
         """证据写盘失败不得跳过高度会话收口（#1364 Spec-P2）：finally 先
         end_session 再 save_height_catalog——写盘抛 OSError 时本局会话不残留
@@ -729,6 +864,87 @@ class TestAssemblyTask:
             await runner.start()
 
         # 会话已收口：残留会话会令下一局 start_session 抛 RuntimeError（公开接口断言）
+        assert heights.start_session("s2").session_id == "s2"
+
+    @pytest.mark.asyncio
+    async def test_height_catalog_failure_still_writes_source_changes(self, tmp_path, monkeypatch):
+        """finally 两份证据独立落盘（W4h 评审 SP-04）：save_height_catalog 抛错时
+        save_height_source_changes 仍执行落盘，且原始异常仍上抛、会话已收口不残留。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            source_blocks=("RED",),
+        )
+        heights, builder = make_height_stack(
+            tmp_path / "height",
+            explorer=explorer,
+            multiview=ctx.multiview,
+            vision=ctx.vision,
+            sites=ctx.sites,
+            cancel=ctx.cancel,
+            log=ctx.log,
+            robot=ctx.robot,
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer, heights=heights, height_builder=builder)
+
+        def _disk_full(session_id, snapshot):
+            raise OSError("磁盘满")
+
+        monkeypatch.setattr(ctx.evidence, "save_height_catalog", _disk_full)
+        with pytest.raises(OSError, match="磁盘满"):
+            await runner.start()
+
+        # catalog 失败不吞另一份：#1369 来源变更证据（空数组也落）仍在 catalog 后落盘
+        files = list((tmp_path / "evidence").glob("height_source_changes_*_*.json"))
+        assert len(files) == 1
+        payload = json.loads(files[0].read_text("utf-8"))
+        assert payload["changes"] == []
+        # 会话已收口（异常上抛也不残留会话）
+        assert heights.start_session("s2").session_id == "s2"
+
+    @pytest.mark.asyncio
+    async def test_both_evidence_saves_fail_raise_first_chained_second(self, tmp_path, monkeypatch):
+        """finally 双证据都失败（W4h 评审 P3 第一条）：raise 第一个异常并链式携带
+        第二个（``__cause__``），保序不颠倒；会话已收口不残留。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, _robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame("红", "黄")],
+                "carried_recheck": [carried_tray_frame("红", "黄")],
+            },
+            source_blocks=("RED",),
+        )
+        heights, builder = make_height_stack(
+            tmp_path / "height",
+            explorer=explorer,
+            multiview=ctx.multiview,
+            vision=ctx.vision,
+            sites=ctx.sites,
+            cancel=ctx.cancel,
+            log=ctx.log,
+            robot=ctx.robot,
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer, heights=heights, height_builder=builder)
+
+        def _catalog_fail(session_id, snapshot):
+            raise OSError("目录写盘失败")
+
+        def _changes_fail(session_id, changes):
+            raise RuntimeError("变更写盘失败")
+
+        monkeypatch.setattr(ctx.evidence, "save_height_catalog", _catalog_fail)
+        monkeypatch.setattr(ctx.evidence, "save_height_source_changes", _changes_fail)
+        with pytest.raises(OSError, match="目录写盘失败") as excinfo:
+            await runner.start()
+        # 第二个异常链式携带（第一个为主异常、第二个为 cause）
+        assert isinstance(excinfo.value.__cause__, RuntimeError)
+        assert str(excinfo.value.__cause__) == "变更写盘失败"
+        # 会话已收口（异常上抛也不残留会话）
         assert heights.start_session("s2").session_id == "s2"
 
     # 五条入槽配对（5+0 / 5+1 复检帧脚本按此出帧）
@@ -946,7 +1162,8 @@ class TestDisambiguation:
         placed_tray = TrayObject(x=0.31, y=-0.17, color="yellow", capture_pose=pose)
         # 已放置排除集（issue #1333 固连派生）：基线槽坐标 = 放置时观测位置
         slot_key = constellation_key("tray", placed_tray.color)
-        ctx.workspace.record_tray_baseline(tray_baseline_snapshot({slot_key: ctx.vision.base_position(placed_tray)}))
+        submission, profile = tray_baseline_submission({slot_key: ctx.vision.base_position(placed_tray)})
+        ctx.workspace.record_tray_baseline(submission, profile=profile)
         ctx.workspace.publish_exploration(block_instance_snapshot({"B_RED_1": "RED"}))
         ctx.workspace.record_block_on_slot(instance_id="B_RED_1", slot_id=slot_key, reason="placement_action")
 

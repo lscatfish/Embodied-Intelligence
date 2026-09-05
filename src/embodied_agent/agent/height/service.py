@@ -4,7 +4,10 @@
 ``BlockHeightService`` 拥有会话内全部高度状态：来源模式（进程级当前模式 +
 会话 pending）、start_session 冻结的人工档案 revision、逐实例视觉记录、
 MANUAL 逐实例消费登记（``record_manual_consumption``，任务报告口径）、
-步骤边界与动作高度唯一换算（``bind_to_observation``）。状态不放进
+模式变更会话聚合（``request_mode`` 有会话时按追加序进 ``snapshot.source_changes``，
+#1369 证据落盘）、补测/重建计数（``record_remeasure``，按 instance_id 累计进
+``snapshot.remeasure_counts``，#1374 报告口径）、步骤边界与动作高度唯一换算
+（``bind_to_observation``）。状态不放进
 VisionService/AssemblyWorkspace/AppConfig 或任务对象私有字典。
 
 来源两态互不静默兜底：MULTIVIEW 只接受同一 ``instance_id`` 的 VALID 视觉记录，
@@ -19,10 +22,12 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from typing import Literal
 
 from embodied_agent.agent.height.models import (
     BlockHeightRecord,
     HeightRecordState,
+    HeightRemeasureCount,
     HeightSessionSnapshot,
     HeightSourceChange,
     HeightSourceMode,
@@ -73,6 +78,8 @@ class _SessionState:
     manual_consumptions: dict[str, ManualHeightConsumption]  # MANUAL 逐实例消费登记（报告口径）
     pending_mode: HeightSourceMode | None
     active_step: int | None
+    source_changes: list[HeightSourceChange]  # 本会话模式变更记录（追加序，#1369）
+    remeasure_counts: dict[str, HeightRemeasureCount]  # 逐实例补测/重建计数（#1374）
 
 
 def _valid_record_for(records: Sequence[BlockHeightRecord], instance_id: str) -> BlockHeightRecord | None:
@@ -99,7 +106,10 @@ class BlockHeightService:
     # ─── 会话生命周期 ───
 
     def start_session(self, session_id: str) -> HeightSessionSnapshot:
-        """开启会话：读取一次人工档案并冻结 revision；配置文件后来修改不影响本局。"""
+        """开启会话：读取一次人工档案并冻结 revision；配置文件后来修改不影响本局。
+
+        新会话清零聚合通道（source_changes/remeasure_counts 从空开始，#1369/#1374）。
+        """
         if self._session is not None:
             raise RuntimeError(f"上一会话 {self._session.session_id} 尚未结束，不能开启新会话")
         profile = self._profile_store.load()
@@ -113,6 +123,8 @@ class BlockHeightService:
             manual_consumptions={},
             pending_mode=None,
             active_step=None,
+            source_changes=[],
+            remeasure_counts={},
         )
         self._log(
             "agent",
@@ -138,6 +150,8 @@ class BlockHeightService:
             records=tuple(session.records.values()),
             pending_mode=session.pending_mode,
             manual_consumptions=tuple(session.manual_consumptions.values()),
+            source_changes=tuple(session.source_changes),
+            remeasure_counts=tuple(session.remeasure_counts.values()),
         )
 
     # ─── 模式切换 ───
@@ -152,6 +166,10 @@ class BlockHeightService:
 
         空闲时重申当前模式会取消未生效的 pending 切换（用户改口后旧目标不得在
         下一步意外生效）；请求其他模式则立即切换并清除 pending。
+
+        有会话时每次构造出的变更（空闲立即生效/步骤中 pending/重申取消 pending/
+        模式未变化）追加进本会话聚合通道（``snapshot.source_changes``，#1369）；
+        无会话（进程级切换）无处聚合，不追加——session_id=None 的变更不落会话。
         """
         occurred_at = utc_now_iso()
         session_id = self._session.session_id if self._session is not None else None
@@ -168,7 +186,7 @@ class BlockHeightService:
         session = self._session
         if session.active_step is not None:
             if session.pending_mode == mode:
-                return HeightSourceChange(
+                change = HeightSourceChange(
                     session.mode,
                     mode,
                     False,
@@ -178,7 +196,8 @@ class BlockHeightService:
                     occurred_at,
                     session_id,
                 )
-            self._session = replace(session, pending_mode=mode)
+                self._append_source_change(session, change)
+                return change
             change = HeightSourceChange(
                 session.mode,
                 mode,
@@ -189,6 +208,7 @@ class BlockHeightService:
                 occurred_at,
                 session_id,
             )
+            self._session = replace(session, pending_mode=mode, source_changes=[*session.source_changes, change])
             self._log(
                 "agent",
                 "height_mode_pending",
@@ -199,20 +219,28 @@ class BlockHeightService:
         if old == mode:
             if session.pending_mode is not None:
                 # 用户改口重申当前模式：取消待生效切换，旧 pending 不得在下一步意外生效
-                self._session = replace(session, pending_mode=None)
                 change = HeightSourceChange(
                     old, mode, True, None, request_text, "已取消待生效切换", occurred_at, session_id
                 )
+                self._session = replace(session, pending_mode=None, source_changes=[*session.source_changes, change])
                 self._log(
                     "agent",
                     "height_mode_pending_cancelled",
                     f"高度模式重申当前模式，取消待生效切换: {mode}（{request_text}）",
                 )
                 return change
-            return HeightSourceChange(old, mode, True, None, request_text, "模式未变化", occurred_at, session_id)
+            change = HeightSourceChange(old, mode, True, None, request_text, "模式未变化", occurred_at, session_id)
+            self._append_source_change(session, change)
+            return change
         self._mode = mode
-        self._session = replace(session, mode=mode, pending_mode=None, revision=session.revision + 1)
         change = HeightSourceChange(old, mode, True, None, request_text, "空闲立即生效", occurred_at, session_id)
+        self._session = replace(
+            session,
+            mode=mode,
+            pending_mode=None,
+            revision=session.revision + 1,
+            source_changes=[*session.source_changes, change],
+        )
         self._log("agent", "height_mode_switch", f"高度模式切换: {old} -> {mode}（{change.reason}）")
         return change
 
@@ -378,6 +406,38 @@ class BlockHeightService:
         self._session = replace(session, manual_consumptions=consumptions, revision=session.revision + 1)
         return self.snapshot(session_id)
 
+    def record_remeasure(
+        self,
+        *,
+        session_id: str,
+        instance_id: str,
+        color: str,
+        kind: Literal["remeasure", "rebuild"],
+    ) -> None:
+        """登记一次补测/重建计数（#1374 报告口径）。
+
+        补测（remeasure）：缺档/失效实例经 ``ensure_instance`` 发起新测量计一次
+        （builder 在真正进入测量分支时调用，未发起测量的路径不计）；重建（rebuild）：
+        身份连续性失效后建立替代 canonical 实例并重新建档计一次（builder 换到新
+        实例后调用，记在替代后的新实例名下）。按 instance_id 累加（无条目先建），
+        与 ``record_manual_consumption`` 同款 dict 拷贝替换模式；无会话抛
+        RuntimeError（与 ``_require_session`` 一致）。kind 只接受
+        remeasure/rebuild，非法值入口即抛 ValueError（不静默当作 rebuild）。
+        """
+        if kind not in ("remeasure", "rebuild"):
+            raise ValueError(f"record_remeasure 非法 kind: {kind!r}（只接受 remeasure/rebuild）")
+        session = self._require_session(session_id)
+        counts = dict(session.remeasure_counts)
+        entry = counts.get(instance_id)
+        if entry is None:
+            entry = HeightRemeasureCount(instance_id=instance_id, color=color, remeasures=0, rebuilds=0)
+        counts[instance_id] = replace(
+            entry,
+            remeasures=entry.remeasures + (1 if kind == "remeasure" else 0),
+            rebuilds=entry.rebuilds + (1 if kind == "rebuild" else 0),
+        )
+        self._session = replace(session, remeasure_counts=counts, revision=session.revision + 1)
+
     def bind_to_observation(
         self,
         *,
@@ -414,6 +474,10 @@ class BlockHeightService:
         )
 
     # ─── 内部 ───
+
+    def _append_source_change(self, session: _SessionState, change: HeightSourceChange) -> None:
+        """把一次模式变更记录追加进会话聚合通道（#1369，只经有会话分支调用）。"""
+        self._session = replace(session, source_changes=[*session.source_changes, change])
 
     def _require_session(self, session_id: str) -> _SessionState:
         if self._session is None:

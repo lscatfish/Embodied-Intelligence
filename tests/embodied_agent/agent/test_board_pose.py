@@ -13,7 +13,9 @@ import pytest
 from embodied_agent.calibration.board.pose import (
     BoardTransform,
     SlotObservation,
+    compose,
     estimate_board_transform,
+    relative_transform,
 )
 from robot_protocol.placement_math import mean_frame_angle_deg, wrap_yaw_deviation_deg
 
@@ -216,3 +218,144 @@ class TestBoardTransformApply:
     def test_apply_slot_frame_angle_folded(self):
         slot = self._M.apply_slot(SlotObservation(x_m=0.30, y_m=0.40, frame_angle_deg=40.0))
         assert slot.frame_angle_deg == pytest.approx(-40.0, abs=1e-9)
+
+
+# ─── relative_transform：M = current ∘ base⁻¹ 单点数学（#1380 板移动事件专用） ───
+
+
+class TestRelativeTransform:
+    """相对变换复合解析式：恒等式 current(p) = M(base(p)) 为独立 oracle（逐点采样
+    锁定，不复刻生产公式）；平移/旋转闭式解分组断言。"""
+
+    def test_current_equals_base_yields_identity(self):
+        """a. current == base → M 恒等（零平移零旋转），证据字段取 current。"""
+        base = BoardTransform(dx_m=0.31, dy_m=-0.12, rotation_deg=37.0, inlier_count=6, rms_residual_m=0.001)
+
+        m = relative_transform(base, base)
+
+        assert m.dx_m == pytest.approx(0.0, abs=1e-12)
+        assert m.dy_m == pytest.approx(0.0, abs=1e-12)
+        assert m.rotation_deg == pytest.approx(0.0, abs=1e-12)
+        assert m.inlier_count == base.inlier_count
+        assert m.rms_residual_m == base.rms_residual_m
+
+    def test_pure_translation_closed_form(self):
+        """b. 纯平移复合：M = current 平移 − base 平移（闭式解），恒等式逐点成立。"""
+        base = BoardTransform(dx_m=0.30, dy_m=0.40, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
+        current = BoardTransform(dx_m=0.38, dy_m=0.37, rotation_deg=0.0, inlier_count=5, rms_residual_m=0.002)
+
+        m = relative_transform(current, base)
+
+        assert m.dx_m == pytest.approx(0.08, abs=1e-12)
+        assert m.dy_m == pytest.approx(-0.03, abs=1e-12)
+        assert m.rotation_deg == pytest.approx(0.0, abs=1e-12)
+        assert m.inlier_count == current.inlier_count
+        for x_m, y_m in ((0.0, 0.0), (0.10, 0.20), (0.45, -0.30)):
+            assert m.apply_point(*base.apply_point(x_m, y_m)) == pytest.approx(current.apply_point(x_m, y_m), abs=1e-12)
+
+    def test_translation_with_rotation_closed_form(self):
+        """c. 含旋转复合：M.rotation = θc − θb（闭式解），平移由恒等式在原点锁定
+        （M(base(0,0)) = current(0,0) ⇔ t_m = t_c − R(θ_m)t_b）。"""
+        base = BoardTransform(dx_m=0.30, dy_m=0.40, rotation_deg=10.0, inlier_count=6, rms_residual_m=0.0)
+        current = BoardTransform(dx_m=0.24, dy_m=0.51, rotation_deg=25.0, inlier_count=6, rms_residual_m=0.0)
+
+        m = relative_transform(current, base)
+
+        assert m.rotation_deg == pytest.approx(15.0, abs=1e-12)
+        for x_m, y_m in ((0.0, 0.0), (0.10, 0.20), (0.45, -0.30), (1.20, 0.90)):
+            assert m.apply_point(*base.apply_point(x_m, y_m)) == pytest.approx(current.apply_point(x_m, y_m), abs=1e-12)
+
+    def test_large_angle_composition_round_trip(self):
+        """d. 大角度复合（θc−θb = 235°，归一化表示 −125°）：采样点阵上恒等式保持。"""
+        base = BoardTransform(dx_m=-0.20, dy_m=0.15, rotation_deg=-140.0, inlier_count=4, rms_residual_m=0.003)
+        current = BoardTransform(dx_m=0.11, dy_m=0.05, rotation_deg=95.0, inlier_count=4, rms_residual_m=0.003)
+
+        m = relative_transform(current, base)
+
+        assert m.rotation_deg == pytest.approx(-125.0, abs=1e-12)
+        for x_m in (0.0, 0.1, 0.3, 0.55):
+            for y_m in (0.0, -0.1, 0.25, 0.4):
+                assert m.apply_point(*base.apply_point(x_m, y_m)) == pytest.approx(
+                    current.apply_point(x_m, y_m), abs=1e-12
+                )
+
+    def test_rotation_difference_normalized_to_half_turn(self):
+        """e. 旋转差归一化到 [-180°, 180°)：θc=175°/θb=−175°（差 350° ≡ −10°）
+        表示为 −10°——防止显著性检验把边界外等价角误读（如 2° 读成 −358°，#1380）。"""
+        base = BoardTransform(dx_m=0.30, dy_m=0.40, rotation_deg=-175.0, inlier_count=6, rms_residual_m=0.0)
+        current = BoardTransform(dx_m=0.31, dy_m=0.41, rotation_deg=175.0, inlier_count=6, rms_residual_m=0.0)
+
+        m = relative_transform(current, base)
+
+        assert m.rotation_deg == pytest.approx(-10.0, abs=1e-9)
+        for x_m, y_m in ((0.10, 0.20), (0.45, -0.30)):
+            assert m.apply_point(*base.apply_point(x_m, y_m)) == pytest.approx(current.apply_point(x_m, y_m), abs=1e-12)
+
+
+# ─── compose：M_total = transform ∘ base 前复合单点数学（#1380 施加器单点） ───
+
+
+class TestComposeTransform:
+    """前复合解析式：恒等式 M_total(p) = transform(base(p)) 为独立 oracle（逐点采样
+    锁定，不复刻生产公式）；平移/旋转闭式解分组断言。"""
+
+    def test_identity_transform_yields_base(self):
+        """a. transform 恒等 → M_total = base（零平移零旋转），证据字段取 transform。"""
+        base = BoardTransform(dx_m=0.31, dy_m=-0.12, rotation_deg=37.0, inlier_count=6, rms_residual_m=0.001)
+        identity = BoardTransform(dx_m=0.0, dy_m=0.0, rotation_deg=0.0, inlier_count=5, rms_residual_m=0.002)
+
+        m = compose(identity, base)
+
+        assert m.dx_m == pytest.approx(base.dx_m, abs=1e-12)
+        assert m.dy_m == pytest.approx(base.dy_m, abs=1e-12)
+        assert m.rotation_deg == pytest.approx(base.rotation_deg, abs=1e-12)
+        assert m.inlier_count == identity.inlier_count
+        assert m.rms_residual_m == identity.rms_residual_m
+        for x_m, y_m in ((0.0, 0.0), (0.10, 0.20), (0.45, -0.30)):
+            assert m.apply_point(x_m, y_m) == pytest.approx(base.apply_point(x_m, y_m), abs=1e-12)
+
+    def test_pure_translation_closed_form(self):
+        """b. 纯平移复合：M_total 平移 = transform 平移 + base 平移（闭式解），逐点成立。"""
+        base = BoardTransform(dx_m=0.30, dy_m=0.40, rotation_deg=0.0, inlier_count=6, rms_residual_m=0.0)
+        transform = BoardTransform(dx_m=0.08, dy_m=-0.03, rotation_deg=0.0, inlier_count=5, rms_residual_m=0.002)
+
+        m = compose(transform, base)
+
+        assert m.dx_m == pytest.approx(0.38, abs=1e-12)
+        assert m.dy_m == pytest.approx(0.37, abs=1e-12)
+        assert m.rotation_deg == pytest.approx(0.0, abs=1e-12)
+        assert m.inlier_count == transform.inlier_count
+        for x_m, y_m in ((0.0, 0.0), (0.10, 0.20), (0.45, -0.30)):
+            assert m.apply_point(x_m, y_m) == pytest.approx(
+                transform.apply_point(*base.apply_point(x_m, y_m)), abs=1e-12
+            )
+
+    def test_translation_with_rotation_closed_form(self):
+        """c. 含旋转复合：M_total.rotation = θt + θb（闭式解），平移由恒等式在原点
+        锁定（M_total(0,0) = transform(base(0,0))）。"""
+        base = BoardTransform(dx_m=0.30, dy_m=0.40, rotation_deg=10.0, inlier_count=6, rms_residual_m=0.0)
+        transform = BoardTransform(dx_m=0.24, dy_m=0.51, rotation_deg=15.0, inlier_count=6, rms_residual_m=0.0)
+
+        m = compose(transform, base)
+
+        assert m.rotation_deg == pytest.approx(25.0, abs=1e-12)
+        assert (m.dx_m, m.dy_m) == pytest.approx(transform.apply_point(base.dx_m, base.dy_m), abs=1e-12)
+        for x_m, y_m in ((0.0, 0.0), (0.10, 0.20), (0.45, -0.30), (1.20, 0.90)):
+            assert m.apply_point(x_m, y_m) == pytest.approx(
+                transform.apply_point(*base.apply_point(x_m, y_m)), abs=1e-12
+            )
+
+    def test_rotation_sum_normalized_to_half_turn(self):
+        """d. 旋转角叠加归一化到 [-180°, 180°)：θt=95°/θb=140°（和 235° ≡ −125°）
+        表示为 −125°——防止等价角边界外表示（与 relative_transform 同口径）。"""
+        base = BoardTransform(dx_m=-0.20, dy_m=0.15, rotation_deg=140.0, inlier_count=4, rms_residual_m=0.003)
+        transform = BoardTransform(dx_m=0.11, dy_m=0.05, rotation_deg=95.0, inlier_count=4, rms_residual_m=0.003)
+
+        m = compose(transform, base)
+
+        assert m.rotation_deg == pytest.approx(-125.0, abs=1e-9)
+        for x_m in (0.0, 0.1, 0.3, 0.55):
+            for y_m in (0.0, -0.1, 0.25, 0.4):
+                assert m.apply_point(x_m, y_m) == pytest.approx(
+                    transform.apply_point(*base.apply_point(x_m, y_m)), abs=1e-12
+                )

@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from embodied_agent.agent.height.service import BlockHeightService
     from embodied_agent.agent.observation.explorer import ObservationExplorer
     from embodied_agent.agent.observation.sites import ObservationSiteStore
+    from embodied_agent.agent.tray_profile.store import TrayProfileStore
     from embodied_agent.vision.multiview import MultiViewHeightMeasurement
 
 
@@ -95,6 +96,9 @@ class AgentContext:
     # 观察域探索编排者：本局一 session 隐式重置（新 session_id 即清空会话状态），
     # 与 height_builder 同源共享（builder 开局建档/补测与 runner 单步采帧同一会话）
     explorer: ObservationExplorer | None = None
+    # W1 #1376：静态托盘构型档案唯一 store，组合根注入；None = 未接线（测试边界）。
+    # 静态档案与每局动态基线分离（动态基线归后续批次），运行时禁止经此学习/覆盖档案
+    tray_profiles: TrayProfileStore | None = None
 
     def log(self, module: str, action: str, data: str, level: str = "info") -> None:
         if self.logger:

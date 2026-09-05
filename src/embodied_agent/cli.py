@@ -228,6 +228,7 @@ def runtime_config_items() -> tuple[RuntimeConfigItem, ...]:
     """
     from embodied_agent.agent.height.profile import MANUAL_BLOCK_HEIGHTS_CONFIG_ITEM
     from embodied_agent.agent.observation import OBSERVATION_SITES_CONFIG_ITEM
+    from embodied_agent.agent.tray_profile import TRAY_PROFILE_CONFIG_ITEM
     from embodied_agent.calibration.placement.correction import PLACEMENT_CORRECTION_CONFIG_ITEM
     from embodied_agent.camera.store import CAMERA_MODEL_CONFIG_ITEM
     from embodied_agent.motion.configuration import MOTION_ASSIGNMENTS_CONFIG_ITEM
@@ -235,7 +236,8 @@ def runtime_config_items() -> tuple[RuntimeConfigItem, ...]:
     from embodied_agent.vision.opencv.color_profile import COLORS_CONFIG_ITEM
 
     # observation_sites（v2）为观察点配置唯一注册（v1 observation_stations 已随
-    # #1333 W3b-B3 退役删除，见 sites.py v1→v2 迁移保留项）
+    # #1333 W3b-B3 退役删除，见 sites.py v1→v2 迁移保留项）；tray_profile 缺失
+    # 合法（未建档 = NOT_READY，不补默认）
     return (
         WAYPOINTS_CONFIG_ITEM,
         OBSERVATION_SITES_CONFIG_ITEM,
@@ -244,6 +246,7 @@ def runtime_config_items() -> tuple[RuntimeConfigItem, ...]:
         CAMERA_MODEL_CONFIG_ITEM,
         PLACEMENT_CORRECTION_CONFIG_ITEM,
         MANUAL_BLOCK_HEIGHTS_CONFIG_ITEM,
+        TRAY_PROFILE_CONFIG_ITEM,
     )
 
 
@@ -672,6 +675,8 @@ def serve() -> None:
     )
     from embodied_agent.agent.height.service import BlockHeightService
     from embodied_agent.agent.observation.explorer import ObservationExplorer
+    from embodied_agent.agent.tray_profile import TrayProfileStore
+    from embodied_agent.agent.tray_profile.store import CONFIG_RELATIVE_DIR
     from embodied_agent.vision.multiview import TaskMotionMultiviewAdapter
 
     cancel = CancellationGuard()
@@ -680,6 +685,10 @@ def serve() -> None:
         vision=vision_service,
         log=lambda action, message: gui.logger.log("agent", action, message) if gui.logger else None,
     )
+    # 静态托盘构型档案唯一 store（#1339 W1 / issue #1376）：组合根注入 ctx 与
+    # explorer（bootstrap_tray 消费），禁止任务侧自建读盘实例；目录名 = 配置项
+    # key 同源单点 CONFIG_RELATIVE_DIR（高度 store 接线同款）
+    tray_profile_store = TrayProfileStore(runtime_paths.root / CONFIG_RELATIVE_DIR)
     height_explorer = ObservationExplorer(
         robot=robot_service,
         vision=vision_service,
@@ -687,6 +696,7 @@ def serve() -> None:
         sites=gui.sites,
         log=gui.logger.log,
         cancel=cancel,
+        tray_profile_store=tray_profile_store,
     )
     height_store = ManualHeightProfileStore(runtime_paths.root / CONFIG_RELATIVE_PATH)
     heights = BlockHeightService(height_store, log=gui.logger.log)
@@ -721,6 +731,7 @@ def serve() -> None:
         heights=heights,
         height_builder=height_builder,
         explorer=height_explorer,
+        tray_profiles=tray_profile_store,
     )
     orchestrator = AgentOrchestrator(ctx, height_service=heights)
 

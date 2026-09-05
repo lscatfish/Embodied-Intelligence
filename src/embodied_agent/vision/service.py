@@ -63,6 +63,66 @@ BLOCK_PROFILE_COLORS: tuple[str, ...] = (*SLOT_PROFILE_COLORS, "CYAN", "PINK", "
 SLOT_LINE_MATCH_TOLERANCE_PX = 30.0
 
 
+def fuse_tray_slots(
+    candidates: list[ColorCandidate],
+    line_candidates: list,
+    capture_pose: RobotPose,
+    model: GlobalCameraModel,
+    slot_floor_touch_z: float,
+) -> tuple[TraySlotObservation, ...]:
+    """颜色候选与槽线候选融合（纯像素域匹配 + 槽底平面解算）。
+
+    模块级公开纯函数（与 select_candidates/assemble_pick_target 同手法）：
+    匹配/透传数学全系统仅此一份，测试与 pack4 统计经公开接口复用，不复制
+    规则。
+
+    匹配规则：槽线中心与候选中心距离 ≤ SLOT_LINE_MATCH_TOLERANCE_PX 时
+    该候选取槽线的 line_quality/angle_deg（source=direct_line），每条槽线
+    至多支持一个候选（近者胜）；无槽线支持的候选 source=direct_color、
+    line_quality=None。中心世界坐标一律由颜色候选中心解算（颜色携带
+    槽的身份）；visible=True（当帧检出即可见，遮挡语义归分类层）。
+
+    线证据透传（issue #1378 语义分层）：匹配上的候选 `evidence_ids` 追加
+    ``tray_line:<line_quality:%.2f>:<occlusion_evidence>`` 标签且
+    `occlusion_evidence` 取槽线三词表证据（词表单点定义
+    ``OCCLUSION_EVIDENCE_VOCABULARY``，见 vision/opencv/tray_lines.py：
+    closed/partial_line/line_gap）；未匹配候选 `occlusion_evidence=None`。
+    本层只透传、不否决——黑框存在不能单独判定槽空，缺失不能单独判定不是
+    槽（block_occluded 归评估层）。
+    """
+    unused_lines = list(line_candidates)
+    slots: list[TraySlotObservation] = []
+    for det in candidates:
+        matched = None
+        if unused_lines:
+            distances = [
+                hypot(line.center_px[0] - det.center_px[0], line.center_px[1] - det.center_px[1])
+                for line in unused_lines
+            ]
+            best = min(range(len(distances)), key=distances.__getitem__)
+            if distances[best] <= SLOT_LINE_MATCH_TOLERANCE_PX:
+                matched = unused_lines.pop(best)
+        x_mm, y_mm = model.transform(
+            det.center_px[0], det.center_px[1], capture_pose=capture_pose, plane_touch_z=slot_floor_touch_z
+        )
+        slots.append(
+            TraySlotObservation(
+                slot_id=constellation_key("tray", det.color),
+                color=det.color,
+                center_xy_m=(x_mm / 1000.0, y_mm / 1000.0),
+                frame_angle_deg=det.angle_deg if matched is None else matched.angle_deg,
+                source="direct_color" if matched is None else "direct_line",
+                visible=True,
+                line_quality=None if matched is None else matched.line_quality,
+                evidence_ids=(
+                    () if matched is None else (f"tray_line:{matched.line_quality:.2f}:{matched.occlusion_evidence}",)
+                ),
+                occlusion_evidence=None if matched is None else matched.occlusion_evidence,
+            )
+        )
+    return tuple(slots)
+
+
 def _utc_now_iso() -> str:
     """UTC 时间戳（观测帧证据用，ISO 8601）。"""
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
@@ -483,56 +543,9 @@ class VisionService:
             if slot_floor is None:
                 raise PlaneNotCalibratedError()
             line_candidates = await asyncio.to_thread(self._tray_lines.detect_tray_line_candidates, image, candidates)
-            tray_slots = self._fuse_tray_slots(
-                candidates, line_candidates, snapshot.capture_pose, stored.model, slot_floor
-            )
+            tray_slots = fuse_tray_slots(candidates, line_candidates, snapshot.capture_pose, stored.model, slot_floor)
 
         return replace(snapshot, color_candidates=tuple(candidates), tray_slots=tray_slots)
-
-    @staticmethod
-    def _fuse_tray_slots(
-        candidates: list[ColorCandidate],
-        line_candidates: list,
-        capture_pose: RobotPose,
-        model: GlobalCameraModel,
-        slot_floor_touch_z: float,
-    ) -> tuple[TraySlotObservation, ...]:
-        """颜色候选与槽线候选融合（纯像素域匹配 + 槽底平面解算）。
-
-        匹配规则：槽线中心与候选中心距离 ≤ SLOT_LINE_MATCH_TOLERANCE_PX 时
-        该候选取槽线的 line_quality/angle_deg（source=direct_line），每条槽线
-        至多支持一个候选（近者胜）；无槽线支持的候选 source=direct_color、
-        line_quality=None。中心世界坐标一律由颜色候选中心解算（颜色携带
-        槽的身份）；visible=True（当帧检出即可见，遮挡语义归分类层）。
-        """
-        unused_lines = list(line_candidates)
-        slots: list[TraySlotObservation] = []
-        for det in candidates:
-            matched = None
-            if unused_lines:
-                distances = [
-                    hypot(line.center_px[0] - det.center_px[0], line.center_px[1] - det.center_px[1])
-                    for line in unused_lines
-                ]
-                best = min(range(len(distances)), key=distances.__getitem__)
-                if distances[best] <= SLOT_LINE_MATCH_TOLERANCE_PX:
-                    matched = unused_lines.pop(best)
-            x_mm, y_mm = model.transform(
-                det.center_px[0], det.center_px[1], capture_pose=capture_pose, plane_touch_z=slot_floor_touch_z
-            )
-            slots.append(
-                TraySlotObservation(
-                    slot_id=constellation_key("tray", det.color),
-                    color=det.color,
-                    center_xy_m=(x_mm / 1000.0, y_mm / 1000.0),
-                    frame_angle_deg=det.angle_deg if matched is None else matched.angle_deg,
-                    source="direct_color" if matched is None else "direct_line",
-                    visible=True,
-                    line_quality=None if matched is None else matched.line_quality,
-                    evidence_ids=(),
-                )
-            )
-        return tuple(slots)
 
     # ─── 检测（原始列表，物体已带绝对坐标与 capture_pose） ───
 

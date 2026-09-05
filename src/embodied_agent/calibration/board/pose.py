@@ -109,6 +109,49 @@ def _residuals(
     return result
 
 
+def relative_transform(current: BoardTransform, base: BoardTransform) -> BoardTransform:
+    """同一锚点系下两个变换的相对变换 M = current ∘ base⁻¹（板移动事件专用单点数学）。
+
+    M 满足 current(p) = M(base(p))：把 base 系点变换到 current 系。解析式由相似
+    变换复合导出——R(θ_m)(R(θ_b)p + t_b) + t_m = R(θ_c)p + t_c 对任意 p 成立 ⇔
+    θ_m = θ_c − θ_b、t_m = t_c − R(θ_m)t_b（旋转复合后平移）。θ_m 归一化到
+    [-180°, 180°)（atan2 表示的变换差可能在边界外表示成 ±360° 等价角，未归一化
+    会让显著性检验把 2° 误读成 358°）。inlier_count/rms_residual_m 取 current 的
+    证据（相对变换自身不产生新拟合证据）。施加器语义归本模块单点，禁止在
+    agent 侧复制（#1380）。
+    """
+    rotation_deg = (current.rotation_deg - base.rotation_deg + 180.0) % 360.0 - 180.0
+    base_rx, base_ry = rotate_xy_deg(base.dx_m, base.dy_m, rotation_deg)
+    return BoardTransform(
+        dx_m=current.dx_m - base_rx,
+        dy_m=current.dy_m - base_ry,
+        rotation_deg=rotation_deg,
+        inlier_count=current.inlier_count,
+        rms_residual_m=current.rms_residual_m,
+    )
+
+
+def compose(transform: BoardTransform, base: BoardTransform) -> BoardTransform:
+    """前复合 M_total = transform ∘ base（先施加 base 再施加 transform）。
+
+    M_total 满足 M_total(p) = transform(base(p))：把 base 系点再经 transform
+    变换。解析式由相似变换复合导出——旋转角叠加（rotation_t + rotation_b）
+    归一到 [-180°, 180°)（与 relative_transform 同口径：等价角在边界外会让
+    后续显著性检验/相对变换误读）；平移 = ``transform.apply_point`` 施加于
+    base 平移（旋转复合后平移）。inlier_count/rms_residual_m 取 transform
+    证据（复合不产生新拟合证据）。
+    """
+    rotation_deg = (transform.rotation_deg + base.rotation_deg + 180.0) % 360.0 - 180.0
+    dx_m, dy_m = transform.apply_point(base.dx_m, base.dy_m)
+    return BoardTransform(
+        dx_m=dx_m,
+        dy_m=dy_m,
+        rotation_deg=rotation_deg,
+        inlier_count=transform.inlier_count,
+        rms_residual_m=transform.rms_residual_m,
+    )
+
+
 def estimate_board_transform(
     *,
     observed: Mapping[str, SlotObservation],
@@ -169,4 +212,4 @@ def estimate_board_transform(
     )
 
 
-__all__ = ["BoardTransform", "SlotObservation", "estimate_board_transform"]
+__all__ = ["BoardTransform", "SlotObservation", "compose", "estimate_board_transform", "relative_transform"]
