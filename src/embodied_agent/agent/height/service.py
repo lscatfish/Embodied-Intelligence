@@ -48,10 +48,26 @@ from embodied_agent.vision.models import (
     ObservationSnapshot,
 )
 
-# ObservationTransition.kind 全集（agent/observation/models.py）不含 instance_ended——
-# 实例结束由 explorer.invalidate_instances 以 TrackState.ENDED 表达（不产事件），
-# 故只收敛真实词表可达的失效事件：moved/ambiguous/reappeared
-_INVALIDATING_TRANSITION_KINDS: frozenset[str] = frozenset({"moved", "ambiguous", "reappeared"})
+# ObservationTransition.kind 全集（agent/observation/models.py，Literal 九词）不含
+# instance_ended——实例结束由 explorer.invalidate_instances 以 TrackState.ENDED 表达
+# （不产事件）。失效判定（#1397）：仅身份无法连续证明（ambiguous 类）或测量质量
+# 不通过（record_multiview 的 UNRESOLVED 登记）使记录失效；同一实例移动/遮挡重现/
+# 采集失败不改变物理块高与实例身份，一律保高（measurement_revision 不变）。
+# 两个显式集合覆盖全集，各自语义见 apply_transitions。
+_INVALIDATING_TRANSITION_KINDS: frozenset[str] = frozenset({"ambiguous"})
+_KEEPING_TRANSITION_KINDS: frozenset[str] = frozenset(
+    {
+        "new",
+        "stable",
+        "moved",
+        "occluded",
+        "reappeared",
+        "board_moved",
+        "board_inconsistent",
+        "capture_failed",
+    }
+)
+_TRANSITION_KIND_SET: frozenset[str] = _INVALIDATING_TRANSITION_KINDS | _KEEPING_TRANSITION_KINDS
 
 
 def _log_module(module: str, action: str, message: str) -> None:
@@ -313,16 +329,25 @@ class BlockHeightService:
         session_id: str,
         transitions: Sequence[ObservationTransition],
     ) -> HeightSessionSnapshot:
-        """消费轨迹事件：moved/ambiguous/reappeared 置 INVALIDATED。
+        """消费轨迹事件（#1397 失效规则收口）：仅身份无法连续证明时置 INVALIDATED。
 
-        occluded、capture_failed 不使物理块高失效（普通遮挡/采集失败不等于移动）。
-        实例结束不产事件（explorer 以 TrackState.ENDED 表达，非 transition），
-        不在此列。
+        失效 kinds 只有 ``ambiguous``（同实例可能不同身份、无法唯一证明连续性，
+        经带 instance_id 的歧义事件触发；观察域当前 ambiguous 事件 instance_id
+        为 None，本服务按其词表语义保守保留失效分支）；moved/reappeared 是
+        同一实例的轨迹连续性事件（association.py 唯一确认匹配复用轨迹 ID），
+        物理块高与实例身份不变——保高、不换 instance_id、measurement_revision
+        不变；occluded/capture_failed/board_moved/board_inconsistent 同样不使
+        块高失效。测量质量不通过（UNRESOLVED 登记）由 ``record_multiview``
+        表达，不在本方法内。kinds 必在失效/保高两集合之并集内，未知词表值
+        明确抛错（不静默）。实例结束不产事件（explorer 以 TrackState.ENDED 表达，
+        非 transition），不在此列。
         """
         session = self._require_session(session_id)
         records = dict(session.records)
         invalidated: list[str] = []
         for transition in transitions:
+            if transition.kind not in _TRANSITION_KIND_SET:
+                raise ValueError(f"未知轨迹事件 kind: {transition.kind!r}（高度服务只认识失效/保高词表）")
             if transition.kind not in _INVALIDATING_TRANSITION_KINDS:
                 continue
             record = records.get(transition.instance_id)
