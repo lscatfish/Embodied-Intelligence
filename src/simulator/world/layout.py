@@ -42,6 +42,15 @@ _DEFAULT_BLOCKS: tuple[tuple[BlockColor, float, float, float], ...] = (
     (BlockColor.PURPLE, -0.10, 0.10, 0.0),
 )
 
+# 追加三色默认散摆（#1421 总决赛九块模式）：28mm 块插在六块网格空隙——
+# 与六块最小中心距 0.05（> 两半边长和 0.029），互不压板/卡（托盘在 +X 侧 0.18、
+# 任务卡 (0.05, ±0.16)），默认布局即 3D 无重叠
+_DEFAULT_EXTRA_BLOCKS: tuple[tuple[BlockColor, float, float, float], ...] = (
+    (BlockColor.CYAN, -0.15, -0.05, 0.15),
+    (BlockColor.PINK, -0.15, 0.05, -0.15),
+    (BlockColor.BROWN, -0.05, 0.00, 0.05),
+)
+
 # 托盘默认位姿（工作台局部 +X 侧）
 TRAY_DEFAULT_X = 0.18
 TRAY_DEFAULT_Y = 0.0
@@ -51,6 +60,7 @@ def default_world(
     seed: int | None = None,
     mount: ToolheadMount | None = None,
     collision_limits: CollisionLimits | None = None,
+    nine_blocks: bool = False,
 ) -> SimWorld:
     """构造默认布局的仿真世界。seed 为世界级微扰随机源（release 落点抖动）。
 
@@ -58,6 +68,9 @@ def default_world(
     相机六参数进 ToolHead，吸盘下垂距离/倾角/静止长度进弹簧模型。
     collision_limits 为运动碰撞钳制超限阈值（issue #444 票 06，缺省取内置默认；
     测试可注入小阈值触发超限事件）。
+    nine_blocks 为总决赛九块模式（#1421）：在六块基础上追加青/粉/棕 28mm 块
+    （EXTRA_BLOCK_COLORS，无托盘槽位、只散摆台面）；块集选择由调用方在构造期
+    定死，reset 跟随当前世界块集（SimWorld 层处理）。
     """
     if mount is None:
         # ToolheadMount 延迟导入：解 config.mount ⟲ world 包环（issue #527）——
@@ -90,7 +103,8 @@ def default_world(
             tilt_sy=mount.suction_tilt_sy,
         ),
     )
-    blocks = [Block(color=color, x=x, y=y, yaw=yaw) for color, x, y, yaw in _DEFAULT_BLOCKS]
+    default_blocks = _DEFAULT_BLOCKS + (_DEFAULT_EXTRA_BLOCKS if nine_blocks else ())
+    blocks = [Block(color=color, x=x, y=y, yaw=yaw) for color, x, y, yaw in default_blocks]
     tray = Tray(x=TRAY_DEFAULT_X, y=TRAY_DEFAULT_Y, yaw=0.0)
     task_cards = [
         TaskCard(slot_index=1, x=0.05, y=0.16, yaw=0.0),

@@ -57,10 +57,10 @@ from simulator.render.snapshot import (
 )
 from simulator.world import coords
 from simulator.world.entities import (
-    BLOCK_EDGE,
     CARD_HALF_X,
     CARD_HALF_Y,
     CARD_Z,
+    EXTRA_BLOCK_COLORS,
     TRAY_SLOT_HALF,
     Block,
     BlockColor,
@@ -217,8 +217,9 @@ def clamp_point_to_fence(
     局部系坐标（拖拽端点 POST 载荷约定），而围栏在局部系里正是轴对齐正方形
     [−extent, extent]²，故钳制 = 每轴独立钳到 [−extent + half, extent − half]
     （对象半尺寸内缩），无需工作台位姿——纯 yaw 刚体变换下「局部系轴对齐正方形 ⇔
-    基系正方形」严格成立。方块用半边长 BLOCK_EDGE/2、托盘板用 Plate.half_x/half_y、
-    任务卡用 CARD_HALF_X/Y（尺寸单一数据源在实体/既有常量，不复制数字）。
+    基系正方形」严格成立。方块用各自半边长 edge/2（按块取，#1421）、托盘板用
+    Plate.half_x/half_y、任务卡用 CARD_HALF_X/Y（尺寸单一数据源在实体/既有常量，
+    不复制数字）。
     前端随后复用同一语义做即时反馈（以前端子代理镜像实现为准、服务端为权威）。
     """
     lo_x, hi_x = half_x - extent, extent - half_x
@@ -227,7 +228,7 @@ def clamp_point_to_fence(
 
 
 class SimWorld:
-    """仿真世界：基座原点 + 工作台 + 工具头 + 方块×6 + 托盘 + 任务卡×2。
+    """仿真世界：基座原点 + 工作台 + 工具头 + 方块（六块或九块，#1421）+ 托盘 + 任务卡×2。
 
     seed：世界级微扰随机源（release 落点抖动），传种子可完全复现；
     randomize_layout 使用独立的 random.Random(seed) 实例，不消费本流。
@@ -284,7 +285,7 @@ class SimWorld:
         """在引擎内建场景：z=0 台面 ground plane + 托盘板刚体 + 每方块一刚体 + 工具头。
 
         工作台台面 = 引擎 z=0 平面（与 TABLE_SURFACE_Z 口径一致）；板尺寸读
-        Plate 实体（单一数据源）；方块半边长 = edge/2（单一数据源 BLOCK_EDGE）。
+        Plate 实体（单一数据源）；方块半边长 = edge/2（按块取，#1421）。
         工具头（票 04，ADR 0019 决策 7）：法兰 = mocap 运动学体（由 move_flange
         外部位姿驱动，不受动力学影响），吸盘 = 其下弹簧滑块子体（沿吸盘轴滑动，
         携带 9mm 唇边圆柱碰撞体，关节带线性弹簧刚度/阻尼与行程限位）。弹簧
@@ -712,7 +713,9 @@ class SimWorld:
         with self._state_lock:
             if mount is None:
                 mount = self.current_mount()
-            fresh = default_world(mount=mount)
+            # 九块模式跟随当前世界块集（#1421）：reset 是「回默认布局」——当前世界是
+            # 九块则回九块默认，六块则回六块默认，不改变方块集合大小
+            fresh = default_world(mount=mount, nine_blocks=self._has_extra_blocks())
             # 泵态/持有的读-改-写收进 _suction_lock（与后台 ticker 并发；锁序
             # _suction_lock → PhysicsWorld 内部锁不变，unweld 为引擎短操作留锁内）：
             # 先解除引擎遗留的 weld 绑定（若持有）并清空持有、泵回关闭——重物化前引擎
@@ -1110,11 +1113,15 @@ class SimWorld:
                 resolved.yaw += delta
 
     def _find_block(self, color: BlockColor) -> Block:
-        """按颜色查方块；不存在抛 SimulatorError（六色恒六块，防御校验）。"""
+        """按颜色查方块；不存在抛 SimulatorError（六色必备各一 + 三色可选，#1421 防御校验）。"""
         for block in self.blocks:
             if block.color is color:
                 return block
         raise SimulatorError(f"未知方块颜色: {color.value}")
+
+    def _has_extra_blocks(self) -> bool:
+        """当前世界是否含追加三色块（九块模式，#1421）：reset 回默认布局时保持块集大小。"""
+        return any(block.color in EXTRA_BLOCK_COLORS for block in self.blocks)
 
     # ---------- [6] 布局 ----------
 
@@ -1129,7 +1136,9 @@ class SimWorld:
         裁判拖入散摆区，若方块生成在板下会穿板，沉降把轻块推上板面/弹出，破坏
         「全部静置台面」布局；几何判定复用 `_rest_z_for_block`，不复制代码），底高
         0 静置，再整体镜像到引擎并沉降 RANDOMIZE_SETTLE_STEPS 步到 3D 静止态——
-        采样已排除任何初始穿透，沉降只消解引擎浮点/软接触噪声。
+        采样已排除任何初始穿透，沉降只消解引擎浮点/软接触噪声。九块模式（#1421）
+        含青/粉/棕 28mm 块：全部块同走散摆（块集 = self.blocks，无六色硬编码），
+        三色块无槽位、只散摆台面——散摆区本就与托盘板不相交，不进槽。
         """
         with self._state_lock:
             rng = random.Random(seed)
@@ -1400,6 +1409,7 @@ class SimWorld:
                     y=block.y,
                     yaw=block.yaw,
                     state=block.state.value,
+                    edge=block.edge,
                     pose3d=(pose.x, pose.y, pose.z, pose.qw, pose.qx, pose.qy, pose.qz),
                 )
             )
@@ -1438,7 +1448,6 @@ class SimWorld:
             ),
             task_cards=cards,
             geometry=GeometrySnapshot(
-                block_edge=BLOCK_EDGE,
                 table_half_extent=TABLE_HALF_EXTENT,
                 plate_half_x=plate.half_x,
                 plate_half_y=plate.half_y,

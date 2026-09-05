@@ -16,9 +16,10 @@ from robot_protocol.pose import RobotPose
 from simulator.world import coords
 from simulator.world.spring import SuctionSpring
 
-# 方块边长（米）：30mm 彩色方块
-BLOCK_EDGE = 0.03
+# 方块边长（米）：六色 30mm、青/粉/棕 28mm（总决赛九色，#1421）。
+# 边长单一数据源 = BLOCK_EDGE_BY_COLOR（Block.edge 按色取，无全局单常量）
 # 托盘槽间距（米）
+TRAY_SLOT_PITCH = 0.085
 TRAY_SLOT_PITCH = 0.085
 # 托盘槽（色块）半宽（米）：槽 = 板上 30mm 色块，与方块同尺寸（issue #441）
 TRAY_SLOT_HALF = 0.015
@@ -41,7 +42,7 @@ CAMERA_DX_DEFAULT = 0.10
 
 
 class BlockColor(Enum):
-    """六色方块。"""
+    """方块颜色：基础六色（托盘槽色）+ 总决赛追加三色（青/粉/棕，28mm 台面散块，#1421）。"""
 
     RED = "red"
     ORANGE = "orange"
@@ -49,6 +50,31 @@ class BlockColor(Enum):
     GREEN = "green"
     BLUE = "blue"
     PURPLE = "purple"
+    CYAN = "cyan"
+    PINK = "pink"
+    BROWN = "brown"
+
+
+# 追加三色（#1421）：青/粉/棕 28mm 方块，无托盘槽位（SLOT_COLORS 六槽不变），属台面散块
+EXTRA_BLOCK_COLORS: tuple[BlockColor, ...] = (
+    BlockColor.CYAN,
+    BlockColor.PINK,
+    BlockColor.BROWN,
+)
+
+# 方块边长（米，按色）：六色 30mm、青/粉/棕 28mm。#1421 起 BLOCK_EDGE 全局单常量
+# 退役——边长随块携带（Block.edge，默认按色取），渲染/物理/钳制全部按块消费。
+BLOCK_EDGE_BY_COLOR: dict[BlockColor, float] = {
+    BlockColor.RED: 0.03,
+    BlockColor.ORANGE: 0.03,
+    BlockColor.YELLOW: 0.03,
+    BlockColor.GREEN: 0.03,
+    BlockColor.BLUE: 0.03,
+    BlockColor.PURPLE: 0.03,
+    BlockColor.CYAN: 0.028,
+    BlockColor.PINK: 0.028,
+    BlockColor.BROWN: 0.028,
+}
 
 
 class BlockState(Enum):
@@ -72,11 +98,12 @@ SLOT_COLORS: tuple[BlockColor, ...] = (
 
 @dataclass
 class Block:
-    """30mm 彩色方块。位姿在工作台局部系（x/y 米，yaw 弧度，逆时针为正）。
+    """彩色方块（六色 30mm、青/粉/棕 28mm，#1421）。位姿在工作台局部系（x/y 米，yaw 弧度，逆时针为正）。
 
     实体是引擎刚体的视图（ADR 0019）：x/y/yaw/z 由引擎 3D 位姿投影得出，
     由 SimWorld 从引擎读回刷新（refresh_block），引擎是位姿的唯一权威。
     z = 底高（方块底面所在水平面高度）：台面 0、板面 Plate.thickness，米。
+    edge = 边长（米，按色默认取 BLOCK_EDGE_BY_COLOR；显式传值 honored）。
     """
 
     color: BlockColor
@@ -85,7 +112,11 @@ class Block:
     z: float = 0.0
     yaw: float = 0.0
     state: BlockState = BlockState.ON_TABLE
-    edge: float = BLOCK_EDGE
+    edge: float | None = None  # None = 按色取（BLOCK_EDGE_BY_COLOR）
+
+    def __post_init__(self) -> None:
+        if self.edge is None:
+            self.edge = BLOCK_EDGE_BY_COLOR[self.color]
 
 
 @dataclass
@@ -200,7 +231,7 @@ class ToolHead:
 class LayoutBlock:
     """布局存档中的方块条目（纯数据 DTO，issue #507）。
 
-    - color：方块颜色（六色恒六块，按颜色标识）；
+    - color：方块颜色（六色必备各一 + 青/粉/棕各至多一，#1421；按颜色标识）；
     - pose3d：基坐标系完整 3D 位姿（引擎权威口径，含真实 z 与翻倒四元数）——
       翻倒姿态忠实保留，不得经 upright 重镜像。
     """
