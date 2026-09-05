@@ -117,6 +117,7 @@ from embodied_agent.vision.service import (
     assemble_pick_target,
     assemble_place_in_slot_target,
     assemble_place_on_block_target,
+    assemble_recovery_target,
     select_candidates,
 )
 from robot_protocol.colors import to_en, to_zh
@@ -791,6 +792,7 @@ def make_executor(
     multiview=None,
     heights=None,
     height_builder=None,
+    config=None,
 ) -> AssemblyStepExecutor:
     """真实 AssemblyStepExecutor 窄构造装配（#1333 W3b v2 + #1362 高度栈）。
 
@@ -832,6 +834,7 @@ def make_executor(
         follower=follower,
         heights=heights,
         height_builder=height_builder,
+        config=config,
     )
 
 
@@ -1017,9 +1020,15 @@ class VmHeightSeam:
 
     # 台面接触高度缺省值（米）：测试网格世界台面 z=0
     table_touch_z: float | None = 0.0
+    # 平面存档 revision（#1399）：VmHeightSeam 形态的替身不持真实存档，固定 1
+    # （step._pick 构造 PickOrigin 与恢复链前置闸查询；生产经相机存档返回真实值）
+    plane_revision_value: int = 1
 
     def table_plane_touch_z(self):
         return self.table_touch_z
+
+    def plane_revision(self):
+        return self.plane_revision_value
 
     def build_pick_target(self, measurement, *, press_m):
         return assemble_pick_target(measurement, press_m=press_m, table_touch_z_m=self.table_touch_z)
@@ -1029,6 +1038,31 @@ class VmHeightSeam:
 
     def build_place_on_block_target(self, support, carried):
         return assemble_place_on_block_target(support, carried)
+
+    def build_recovery_target(
+        self,
+        carry,
+        *,
+        x_m,
+        y_m,
+        angle_deg,
+        support_top_z_m,
+        table_touch_z_m,
+        release_clearance_m,
+        expected_plane_revision=None,
+        expected_height_revision=None,
+    ):
+        # 恢复目标组装复用生产纯函数（#1397/#1399 单点，替身零复制公式）；
+        # revision 校验归生产 VisionService 层（vision 测试锁定），替身不重复实现
+        return assemble_recovery_target(
+            carry,
+            x_m=x_m,
+            y_m=y_m,
+            angle_deg=angle_deg,
+            support_top_z_m=support_top_z_m,
+            table_touch_z_m=table_touch_z_m,
+            release_clearance_m=release_clearance_m,
+        )
 
 
 class FakeCompensationVision:

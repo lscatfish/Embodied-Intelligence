@@ -207,7 +207,8 @@ class TestCarryObservation:
     async def test_unconfirmed_max_tries_fails_keeps_lifted(self):
         """携带全程未确认（各候选点均遮挡/质量不足）→ CARRIED_UNCONFIRMED：保持
         抬升不释放（无 place），复核恰好 CARRIED_CONFIRM_MAX_TRIES 次（失败次数
-        上限语义，非超时）。"""
+        上限语义，非超时）；上限后走恢复链（#1399：恢复帧红块仍在原位 = 明确掉落
+        不释放，实例轨迹失效）。"""
         explorer = FakeExplorer(
             default=lambda: recheck_frame("红", "黄", block_on_slot=False),
             source_blocks=("RED",),
@@ -220,6 +221,9 @@ class TestCarryObservation:
         assert "place" not in ctx.robot.calls
         carried_checks = [call for call in explorer.observe_calls if call[0] == "carried_recheck"]
         assert len(carried_checks) == CARRIED_CONFIRM_MAX_TRIES
+        # 恢复链接入（#1399）：恢复观察帧显示红块在原位 → 明确掉落，不释放
+        assert result.recovery is not None
+        assert result.recovery.kind == "dropped"
 
     @pytest.mark.asyncio
     async def test_switch_to_candidate_site_when_main_untaught(self):
@@ -244,7 +248,8 @@ class TestCarryObservation:
     @pytest.mark.asyncio
     async def test_all_carry_sites_untaught_fails_carried_unconfirmed(self):
         """主位 + 全部候选位均未示教 → 换点耗尽后 CARRIED_UNCONFIRMED 收口
-        （保持抬升不释放，不回退空载观察位猜测）。"""
+        （保持抬升不释放，不回退空载观察位猜测）；上限后走恢复链（#1399：恢复
+        帧红块在原位 = 明确掉落不释放）。"""
         world = fake_waypoint_world()
         for name in (WAYPOINT_CARRY_OBS, WAYPOINT_CARRY_OBS_ALT1, WAYPOINT_CARRY_OBS_ALT2):
             del world[name]
@@ -261,3 +266,5 @@ class TestCarryObservation:
         # 三个点各试一次后收口（换点按失败次数，无回退空载观察位）
         assert goto(WAYPOINT_CARRY_OBS_ALT1) not in ctx.robot.calls
         assert goto(WAYPOINT_CARRY_OBS_ALT2) not in ctx.robot.calls
+        assert result.recovery is not None
+        assert result.recovery.kind == "dropped"
