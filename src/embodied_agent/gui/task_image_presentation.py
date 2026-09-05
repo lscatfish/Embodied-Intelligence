@@ -273,7 +273,7 @@ class TaskImagePresentationService:
             return
         params = self._current_params()
         if stage.color:
-            key = "block_color" if stage.kind in {"block_locate", "source_mapping"} else "target_color"
+            key = "block_color" if stage.kind == "block_locate" else "target_color"
             params[key] = stage.color
         if stage.block_color:
             params["block_color"] = stage.block_color
