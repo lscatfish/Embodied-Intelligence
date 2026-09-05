@@ -23,6 +23,7 @@ import pytest
 
 from embodied_agent.agent.observation.sites import ObservationSiteStore
 from embodied_agent.agent.tasks.assembly.step import CARRIED_CONFIRM_MAX_TRIES, AssemblyStepFailure
+from embodied_agent.agent.workspace import STEP_MAX_FAILURES, StepRecoveryKind
 from embodied_agent.ai.models import AssemblyTask
 
 # tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
@@ -34,6 +35,7 @@ from step_testkit import (  # noqa: E402
     VmHeightSeam,
     carried_tray_frame,
     make_executor,
+    make_snapshot,
     recheck_frame,
     slot_priors,
 )
@@ -268,3 +270,72 @@ class TestCarryObservation:
         assert goto(WAYPOINT_CARRY_OBS_ALT2) not in ctx.robot.calls
         assert result.recovery is not None
         assert result.recovery.kind == "dropped"
+
+    @pytest.mark.asyncio
+    async def test_unconfirmed_then_confirmed_records_failure_count(self):
+        """复拍失败一次后确认：步仍成功，但失败计数如实累计（全阶段共享单一计数，
+        复拍失败不是无限免费重试——成功路径的已完成步骤报告投影如实保留计数）。"""
+        explorer = FakeExplorer(
+            frames={
+                "carried_recheck": [
+                    recheck_frame("红", "黄", block_on_slot=False),
+                    carried_tray_frame("红", "黄"),
+                ],
+            },
+            source_blocks=("RED",),
+        )
+
+        ctx, result = await _execute(explorer)
+
+        assert result.failure is None
+        stats = ctx.workspace.step_stats(1)
+        assert stats.count == 1
+        assert stats.stages == ("carry_confirm",)
+        assert stats.failures[0].reason == "carried_unconfirmed"
+
+    @pytest.mark.asyncio
+    async def test_max_tries_fails_records_count_and_recovery(self):
+        """携带全程未确认达到本步失败次数上限（STEP_MAX_FAILURES，收敛自
+        CARRIED_CONFIRM_MAX_TRIES 口径）：workspace 计数 = 上限（阶段不再获得
+        无限重试额度），恢复结果（dropped）随恢复状态记录，不带任何放置关系。"""
+        explorer = FakeExplorer(
+            default=lambda: recheck_frame("红", "黄", block_on_slot=False),
+            source_blocks=("RED",),
+        )
+
+        ctx, result = await _execute(explorer)
+
+        assert result.failure is AssemblyStepFailure.CARRIED_UNCONFIRMED
+        stats = ctx.workspace.step_stats(1)
+        assert stats.count == STEP_MAX_FAILURES
+        assert stats.stages == ("carry_confirm",) * STEP_MAX_FAILURES
+        # 恢复状态已记录：dropped（明确掉落不释放），不建立任何放置关系
+        assert stats.recovery is not None
+        assert stats.recovery.kind is StepRecoveryKind.DROPPED
+        assert stats.recovery.instance_id == result.recovery.instance_id
+        assert ctx.workspace.relation_for_block(result.recovery.instance_id) is None
+        assert ctx.workspace.block_on_block_relation(result.recovery.instance_id) is None
+
+    @pytest.mark.asyncio
+    async def test_failures_accumulate_across_stages_until_step_skipped(self):
+        """跨阶段累计与上限跳过：第 1 次复拍未确认（CARRY_CONFIRM）+ 第 2 次空帧
+        板状态不可信（BOARD_RECHECK，单次安全失败不入恢复链）→ 本步失败收口；
+        失败计数跨阶段累计（2 次）、阶段序列保序。"""
+        explorer = FakeExplorer(
+            frames={
+                "carried_recheck": [
+                    recheck_frame("红", "黄", block_on_slot=False),  # 携带未确认
+                    make_snapshot(),  # 空帧：无拟合 = 板状态不可信（三态闸判 INCONSISTENT）
+                ],
+            },
+            source_blocks=("RED",),
+        )
+
+        ctx, result = await _execute(explorer)
+
+        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
+        assert "place" not in ctx.robot.calls  # 保持抬升不释放
+        stats = ctx.workspace.step_stats(1)
+        assert stats.count == 2
+        assert stats.stages == ("carry_confirm", "board_recheck")
+        assert stats.recovery is None  # 非携带确认上限收口，无恢复链

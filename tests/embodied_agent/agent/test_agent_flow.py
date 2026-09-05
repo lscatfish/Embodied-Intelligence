@@ -79,6 +79,8 @@ from testkit_data import (  # noqa: E402
     TARGET_POSE,
     TASK_CARD_OBS,
     WAYPOINT_CARRY_OBS,
+    WAYPOINT_CARRY_OBS_ALT1,
+    WAYPOINT_CARRY_OBS_ALT2,
     WAYPOINT_SOURCE_OBS,
     WAYPOINT_TARGET_OBS,
     block_instance_snapshot,
@@ -1146,6 +1148,84 @@ class TestAssemblyTask:
         # 依赖索引记录到报告（block 步依赖已确认承载实例）
         assert report["tasks"][0]["dependency"]["support"] == "红"
         assert report["tasks"][0]["dependency"]["support_instance_id"] is None
+        # #1400 报告投影：显式 prerequisite_unavailable 标记（依赖步骤失败/未满足），
+        # 依赖阻断步骤无失败统计（步未进入状态机）
+        assert report["tasks"][0]["prerequisite_unavailable"] is True
+        assert report["tasks"][0]["step_failure_count"] == 0
+        assert report["tasks"][0]["failure_stages"] == []
+        assert report["tasks"][0]["recovery"] is None
+        assert report["tasks"][0]["evidence_ids"] == []
+        # 无依赖执行的步骤照常投影为空统计（成功路径）
+        assert report["tasks"][1]["prerequisite_unavailable"] is False
+        assert report["tasks"][1]["step_failure_count"] == 0
+
+    @pytest.mark.asyncio
+    async def test_report_projects_failure_stats_and_recovery(self, tmp_path):
+        """失败统计/阶段/恢复结果报告投影（#1400）：携带复核全程未确认达到本步失败
+        次数上限（STEP_MAX_FAILURES，非 wall-clock 超时）→ 恢复链明确掉落；报告
+        逐字段投影 step_failure_count/failure_stages/recovery（kind+cause 全透出，
+        dropped 时 cause 为 None）/证据 ID。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        explorer = FakeExplorer(
+            # 全阶段默认帧：携带复核无被携带块（UNCONFIRMED×上限）；恢复帧源区块在
+            # 原位 = 明确掉落（不释放、实例连续性失效）
+            default=lambda: recheck_frame("红", "黄", block_on_slot=False),
+            source_blocks=("RED",),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is False  # FAILED（0 完成）
+        report = latest_report(tmp_path)
+        assert report["status"] == "failed"
+        record = report["tasks"][0]
+        assert record["status"] == "skipped"
+        assert record["failure_reason"] == "carried_unconfirmed"
+        assert record["step_failure_count"] == 3
+        assert record["failure_stages"] == ["carry_confirm", "carry_confirm", "carry_confirm"]
+        # 恢复结果（kind+cause）随报告投影：dropped 无 cause 细分
+        assert record["recovery"] is not None
+        assert record["recovery"]["kind"] == "dropped"
+        assert record["recovery"]["cause"] is None
+        assert record["recovery"]["instance_id"] is not None
+        assert record["recovery"]["snapshot_revision"] is not None
+        assert record["prerequisite_unavailable"] is False
+        # 失败记录证据 ID：本场景携带失败发生在复拍/换点（无独立证据帧），恢复帧
+        # 证据为空（testkit 帧缺省）——字段恒投影（列表）
+        assert record["evidence_ids"] == []
+
+    @pytest.mark.asyncio
+    async def test_report_projects_failure_stages_across_phases(self, tmp_path):
+        """跨阶段失败累计报告投影（#1400）：复拍未确认（CARRY_CONFIRM）+ 目标侧
+        空帧板状态不可信（BOARD_RECHECK 单次安全失败不入恢复链）→ 步失败收口；
+        失败计数跨阶段累计、阶段序列保序、恢复为 None、证据 ID 随记录投影。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        # 备选持块观察位示教（生产配置三候选；make_ctx 只预置主位，用例补齐 ALT 位
+        # 使换点后第二次复核真正采帧消费空帧——否则换点不可达按失败次数换点自身收口）
+        ctx.robot.waypoints.set(WAYPOINT_CARRY_OBS_ALT1, CARRY_POSE)
+        ctx.robot.waypoints.set(WAYPOINT_CARRY_OBS_ALT2, CARRY_POSE)
+        explorer = FakeExplorer(
+            frames={
+                "carried_recheck": [
+                    recheck_frame("红", "黄", block_on_slot=False),  # 携带未确认
+                    # 空帧（带证据标记）：无拟合 = 板状态不可信（三态闸判 INCONSISTENT）
+                    replace(make_snapshot(), evidence_ids=("ev-board-inconsistent",)),
+                ],
+            },
+            source_blocks=("RED",),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is False  # FAILED（0 完成）
+        await ctx.announcer.wait_idle()
+        report = latest_report(tmp_path)
+        record = report["tasks"][0]
+        assert record["status"] == "skipped"
+        assert record["failure_reason"] == "tray_pose_uncertain"
+        assert record["step_failure_count"] == 2
+        assert record["failure_stages"] == ["carry_confirm", "board_recheck"]
+        assert record["recovery"] is None  # 非携带确认上限收口，无恢复链
+        assert record["prerequisite_unavailable"] is False
+        assert "ev-board-inconsistent" in record["evidence_ids"]  # 阶段失败证据 ID 投影
 
 
 # ─── 同色消歧（基坐标） ───
