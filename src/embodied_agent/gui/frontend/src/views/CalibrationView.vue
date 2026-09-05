@@ -189,8 +189,11 @@
           <select v-model="trayCaptureWaypoint">
             <option v-for="wp in trayWaypoints" :key="wp" :value="wp">{{ wp }}</option>
           </select>
-          <button :disabled="busy" @click="onTrayCapture">{{ $t('trayProfile.capture') }}</button>
+          <button :disabled="busy || !trayCaptureWaypoint || !trayWaypoints.length" @click="onTrayCapture">
+            {{ $t('trayProfile.capture') }}
+          </button>
         </div>
+        <div v-if="!trayWaypoints.length" class="hint warn">{{ $t('trayProfile.waypointMissingHint') }}</div>
         <div class="readout">
           <div class="row">
             <span class="mono">{{ $t('trayProfile.captureProgress', { count: traySession.collected_slots.length }) }}</span>
@@ -225,12 +228,15 @@ import { api } from '../api.js'
 import ArmMovePanel from '../components/ArmMovePanel.vue'
 import { motionBusyMessage } from '../utils/motionErrors.js'
 
+// 六色槽键（与后端 TRAY_PROFILE_SLOT_IDS 一致）：空态视图按后端契约补全缺失槽
+const TRAY_PROFILE_SLOT_IDS = ['T_RED', 'T_ORANGE', 'T_YELLOW', 'T_GREEN', 'T_BLUE', 'T_PURPLE']
+
 // 空建档会话视图（与后端 TrayProfileSessionView 字段一致）
 function emptyTraySession() {
   return {
     stage: 'idle',
     collected_slots: [],
-    missing_slots: [],
+    missing_slots: [...TRAY_PROFILE_SLOT_IDS],
     evidence_ids: [],
     captured_waypoints: [],
     last_capture_waypoint: null,
@@ -303,6 +309,12 @@ export default {
         return wp && (wp.x || wp.y || wp.z)
       })
       return [...names.filter((n) => n === 'target_area_obs'), ...names.filter((n) => n !== 'target_area_obs')]
+    },
+  },
+  watch: {
+    // 无已示教候选（或选中项已不再可采帧）时清空 v-model，避免默认选中未示教点
+    trayWaypoints(candidates) {
+      if (!candidates.includes(this.trayCaptureWaypoint)) this.trayCaptureWaypoint = ''
     },
   },
   async mounted() {
@@ -446,7 +458,11 @@ export default {
     // ─── 静态托盘构型档案建档（issue #1401） ───
     async loadTrayProfile() {
       try { this.trayProfile = await api.getTrayProfile() }
-      catch { this.trayProfile = { profile: null, session: emptyTraySession() } }
+      catch (e) {
+        // 失败回退空态并落控制台线索：面板提示「未建档」需区别于请求失败
+        console.error('加载托盘档案失败', e)
+        this.trayProfile = { profile: null, session: emptyTraySession() }
+      }
     },
     async onTrayStart() {
       if (!window.confirm(this.$t('trayProfile.startConfirm'))) return
@@ -520,6 +536,7 @@ select { padding: 4px 8px; font-size: 13px; }
 .readout { background: #eef2ff; padding: 8px 10px; border-radius: 6px; margin: 8px 0; }
 .notice { padding: 8px 12px; border-radius: 6px; margin: 8px 0; font-size: 13px; }
 .notice.warn { background: #fef3c7; color: #92400e; }
+.hint.warn { color: #92400e; }
 .tray-slot { color: #166534; }
 .toast { position: fixed; bottom: 24px; right: 24px; padding: 10px 18px; border-radius: 6px; background: #dcfce7; color: #166534; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
 .toast.error { background: #fee2e2; color: #b91c1c; }

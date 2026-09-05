@@ -31,6 +31,12 @@ const waypoints = () => ({
   source_area_obs: { note: '物块源拍照区' },
   target_area_obs: { note: '托盘拍照区' },
 })
+// 已示教点位（x/y/z 存在 → trayWaypoints 候选；未示教点不含坐标）
+const taughtWaypoints = () => ({
+  source_area_obs: { note: '物块源拍照区', x: 0.3, y: 0.0, z: 0.1 },
+  target_area_obs: { note: '托盘拍照区', x: 0.3, y: 0.0, z: 0.1 },
+  not_taught_obs: { note: '未示教点', x: 0, y: 0, z: 0 },
+})
 const sites = (taught = { source: false, target: false }) => ({
   sites: [
     {
@@ -135,7 +141,7 @@ describe('CalibrationView 托盘建档卡（issue #1401）', () => {
   beforeEach(() => {
     for (const mock of Object.values(api)) mock.mockReset()
     api.getZones.mockResolvedValue(zones())
-    api.getWaypoints.mockResolvedValue(waypoints())
+    api.getWaypoints.mockResolvedValue(taughtWaypoints())
     api.getObservationSites.mockResolvedValue(sites())
     api.placementCorrectionStatus.mockResolvedValue({ samples: [], session: {} })
     api.getTrayProfile.mockResolvedValue(trayIdle())
@@ -150,6 +156,21 @@ describe('CalibrationView 托盘建档卡（issue #1401）', () => {
     expect(wrapper.vm.trayProfile.profile).toBeNull()
     expect(wrapper.vm.traySession.stage).toBe('idle')
     expect(wrapper.vm.traySession.missing_slots).toHaveLength(6)
+  })
+
+  it('无已示教观察位时清空 v-model、禁用采帧并提示先示教', async () => {
+    api.getWaypoints.mockResolvedValue(waypoints())  // 全部未示教/无坐标
+    const wrapper = mountView()
+    await flushPromises()
+    // 下拉无候选 → 不默认选中未示教点（避免配置默认 target_area_obs 直采）
+    expect(wrapper.vm.trayWaypoints).toHaveLength(0)
+    expect(wrapper.vm.trayCaptureWaypoint).toBe('')
+
+    api.trayProfileStart.mockResolvedValue(trayCollecting())
+    await wrapper.vm.onTrayStart()
+    const captureButton = wrapper.findAll('button').find((btn) => btn.text() === 'trayProfile.capture')
+    expect(captureButton.attributes('disabled')).toBeDefined()
+    expect(wrapper.find('.hint.warn').text()).toBe('trayProfile.waypointMissingHint')
   })
 
   it('开始建档 → 会话 collecting；采帧后已集齐槽位与缺失槽更新', async () => {

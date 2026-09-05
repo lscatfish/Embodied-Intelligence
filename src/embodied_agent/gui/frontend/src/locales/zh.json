@@ -815,6 +815,7 @@
     "start": "开始建档",
     "startConfirm": "确认托盘为空且无遮挡，开始建档？",
     "capture": "前往并采帧",
+    "waypointMissingHint": "当前没有任何已示教观察位：请先在点位与校核页示教托盘观察位（如 target_area_obs）后再采帧",
     "lastCapture": "上一次采帧",
     "evidenceCount": "证据 {count} 张",
     "captureProgress": "已集齐 {count}/6 槽",

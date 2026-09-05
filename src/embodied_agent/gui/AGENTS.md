@@ -68,10 +68,10 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 
 - `GET /api/tray-profile` → `{profile, session}`：`profile` 为最新档案摘要（`revision/profile_id/model_id/created_at/geometry_digest/evidence_ids/slots`（六槽局部坐标 `{slot_id,x_m,y_m,direction_deg}`），无档案 `null` 空态）；`session` 为建档会话视图（`stage` idle/collecting、`collected_slots`（世界系槽观测）、`missing_slots`、`evidence_ids`（图像文件名证据）、`captured_waypoints`、`last_capture_waypoint`）。字段名单一事实来源 = `gui/api/tray_profile.py` Pydantic 模型，前端 `api.js` 照抄。
 - `POST /api/tray-profile/session/start`：开始建档会话；任务运行中 409 `task_busy`、机械臂离线 409 `robot_unavailable`、重复开启 409 `session_active`。
-- `POST /api/tray-profile/session/capture`（body `{waypoint}`）：经统一运动流程 `goto_named` 移动到观察位 → 采帧 → `detect_trays_with_evidence` 逐色累计槽观测（跨多次采帧集齐，同槽以最新为准）；观察位未示教 409 `waypoint_missing`、未 start 409 `session_not_active`、任务运行中 409 `task_busy`、检测未就绪 400（reason 透传）。
+- `POST /api/tray-profile/session/capture`（body `{waypoint}`）：经统一运动流程 `goto_named` 移动到观察位 → 采帧 → `detect_trays_with_evidence` 逐色累计槽观测（跨多次采帧集齐，同槽以最新为准）；观察位未示教（判据 = `pose_is_taught` 四元数范数，全仓库唯一实现，内设占位点同判）409 `waypoint_missing`、未 start 409 `session_not_active`、任务运行中 409 `task_busy`、检测未就绪 400（reason 透传）。
 - `POST /api/tray-profile/session/commit`（body `{model_id}`）：六槽齐 → `TrayProfileBuilder.build_from_observations` 局部化保存新 revision 档案并清会话；缺任一槽 409 `incomplete_slots`（部分槽不接受）、几何非法（共线等）400 `invalid_observations` 且不落盘不改旧档案、旧 revision 保留。
 - `POST /api/tray-profile/session/cancel`：丢弃会话（不产生档案/证据）；无会话 409 `session_not_active`。
-- 模式限制：**仅调试阶段**——任务运行中（正式评审任务执行期）建档一切操作 409 `task_busy`；「任务运行中」判据与 verticality/tool 同款回调（`gui.get_state() != "idle"`），不另设评审模式开关。
+- 模式限制：**仅调试阶段**——任务运行中（正式评审任务执行期）建档操作（start/capture/commit）409 `task_busy`，`cancel` 允许（任务运行中可急停丢弃会话）；「任务运行中」判据与 verticality/tool 同款回调（`gui.get_state() != "idle"`），不另设评审模式开关。
 - 服务由组合根装配：`cli.py::serve` 创建 `TrayProfileBuilder` + `TrayProfileBuildService`（builder+store+robot+vision+motion+waypoints 注入，与 `ObservationExplorer` 共享同一 `TrayProfileStore` 实例），`create_router` 经 `tray_profile=` 注入；运行期只读档案经 `ctx.tray_profiles`（`bootstrap_tray` 消费），GUI 路由不自建 store。
 - 前端：`api.js` 对应 `getTrayProfile()/trayProfileStart()/trayProfileCapture(waypoint)/trayProfileCommit(modelId)/trayProfileCancel()`；`CalibrationView.vue`「静态托盘建档」卡（标定页 ③）：展示当前 revision/六槽状态，会话流程按钮（开始建档→选观察位采帧→已集齐槽→提交/取消），部分槽禁用提交并提示，失败面板展示且有「已有档案未受影响」提示。i18n 键 `trayProfile`。
 

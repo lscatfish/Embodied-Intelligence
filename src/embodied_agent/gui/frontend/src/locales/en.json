@@ -815,6 +815,7 @@
     "start": "Start archiving",
     "startConfirm": "Confirm the tray is empty and unobstructed, and start archiving?",
     "capture": "Go and capture",
+    "waypointMissingHint": "No taught observation waypoint available: teach a tray-area waypoint (e.g. target_area_obs) on the waypoint page before capturing",
     "lastCapture": "Last capture",
     "evidenceCount": "Evidence {count} image(s)",
     "captureProgress": "Collected {count}/6 slots",
