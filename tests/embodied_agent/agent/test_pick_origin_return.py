@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from embodied_agent.agent.tasks.assembly.step import AssemblyStepFailure
+from embodied_agent.agent.workspace import StepRecoveryKind
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.config import AppConfig
 from embodied_agent.vision.models import BlockMeasurement, HeightQuality
@@ -610,3 +611,46 @@ class TestDropped:
             for session, ids, reason in ctx.explorer.invalidate_calls
         )
         assert any(action == "recovery_dropped" for _m, action, _d in ctx.log_recorder.logs)
+
+
+class TestRecoveryWorkspaceState:
+    """恢复结果在 workspace 聚合留痕（#1400：恢复状态/失败统计单一事实源），
+    恢复释放不建立任何放置关系。"""
+
+    @pytest.mark.asyncio
+    async def test_returned_to_origin_records_recovery_state_for_report(self):
+        """原位放回成功：workspace 记录 returned_to_origin 恢复状态（含 cause=None 与
+        轨迹快照 revision），失败计数累计到上限；零放置关系。"""
+        explorer = _carried_unconfirmed_explorer(recovery=[make_snapshot()])
+        ctx, result = await _execute(explorer, config=_recovery_config())
+
+        assert result.recovery is not None
+        stats = ctx.workspace.step_stats(1)
+        assert stats.count == 3  # 三次复拍失败全部累计（全阶段共享单一计数）
+        assert stats.stages == ("carry_confirm",) * 3
+        assert stats.recovery is not None
+        assert stats.recovery.kind is StepRecoveryKind.RETURNED_TO_ORIGIN
+        assert stats.recovery.cause is None
+        assert stats.recovery.xy_m == _ORIGIN_XY
+        assert stats.recovery.snapshot_revision is not None  # 轨迹 revision 语义留痕
+        instance_id = result.recovery.instance_id
+        assert ctx.workspace.relation_for_block(instance_id) is None
+        assert ctx.workspace.block_on_block_relation(instance_id) is None
+
+    @pytest.mark.asyncio
+    async def test_recovery_released_records_state_without_relations(self):
+        """原位占用 → 安全释放位（RECOVERY_RELEASED）：workspace 记录恢复状态、
+        不建立 BlockOnSlot/BlockOnBlock 关系（#1400 决议 5 的 workspace 断面断言）。"""
+        explorer = _carried_unconfirmed_explorer(recovery=[recovery_frame(("BLUE", _ORIGIN_XY))])
+        ctx, result = await _execute(explorer, config=_recovery_config())
+
+        assert result.recovery is not None
+        assert result.recovery.kind == "recovery_released"
+        stats = ctx.workspace.step_stats(1)
+        assert stats.recovery is not None
+        assert stats.recovery.kind is StepRecoveryKind.RECOVERY_RELEASED
+        assert stats.recovery.xy_m == _SAFE_SPOT_1
+        assert stats.recovery.failure_code is None
+        instance_id = result.recovery.instance_id
+        assert ctx.workspace.relation_for_block(instance_id) is None
+        assert ctx.workspace.block_on_block_relation(instance_id) is None

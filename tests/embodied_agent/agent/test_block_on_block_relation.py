@@ -20,11 +20,10 @@ import pytest
 from embodied_agent.agent.height.models import HeightRecordState
 from embodied_agent.agent.observation.models import RelationState
 from embodied_agent.agent.tasks.assembly.step import (
-    CARRIED_CONFIRM_MAX_TRIES,
     AssemblyStepFailure,
     PlacementConfirmation,
 )
-from embodied_agent.agent.workspace import AssemblyWorkspace
+from embodied_agent.agent.workspace import STEP_MAX_FAILURES, AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyTask
 from robot_protocol.colors import to_en
 from robot_protocol.workspace_keys import constellation_key
@@ -270,9 +269,9 @@ class TestStackExecution:
         # 抬升不释放：抓取了但未放置（无 place 命令）
         assert "pick" in ctx.robot.calls
         assert "place" not in ctx.robot.calls
-        # 复核恰好 CARRIED_CONFIRM_MAX_TRIES 次（失败次数上限语义，非超时）
+        # 复核恰好 STEP_MAX_FAILURES 次（失败次数上限语义，非超时）
         carried_checks = [call for call in explorer.observe_calls if call[0] == "carried_recheck"]
-        assert len(carried_checks) == CARRIED_CONFIRM_MAX_TRIES
+        assert len(carried_checks) == STEP_MAX_FAILURES
         # 失败路径不建立任何叠放关系（result 无测量记录）
         assert result.block_selection is None
         assert any(action == "carried_unconfirmed" for _m, action, _d in ctx.log_recorder.logs)

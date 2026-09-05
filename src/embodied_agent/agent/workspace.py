@@ -80,6 +80,107 @@ _FRAME_ANGLE_TRIGGER_DEG = 3.0
 # 裁决候选与预测槽位的匹配容差(米):检测噪声数 mm 之上、半槽间距之下
 _FOLLOW_SELECT_TOLERANCE_M = 0.02
 
+# 单步总失败次数上限(#1400):收敛自 #1398 既有 CARRIED_CONFIRM_MAX_TRIES=3 口径
+# (原携带确认最大尝试次数)——单一上限常量、全阶段共享(不再按阶段分别设上限);
+# 达到上限后当前步骤跳过(携带复核上限后恢复链按 #1399 语义先行)。
+# 失败统计聚合(step_failure_count)归本聚合(workspace 单一事实源),step/task 只上报不自存。
+STEP_MAX_FAILURES = 3
+
+
+class StepFailureStage(StrEnum):
+    """单步失败阶段(#1400,失败阶段列表与 #1335 §七.2 逐字对齐)。
+
+    字面量即报告/日志文本,逐位不动:LOCATE_SOURCE/HEIGHT_RESOLVE/PICK/
+    CARRY_CONFIRM/BOARD_RECHECK/PLACE/VERIFY。(PLACE 当前无失败返回路径、
+    VERIFY 异常按步仍成功收口,两阶段枚举保留作完整阶段全景。)
+    命名注记:状态机文档(step.py 模块头与 AGENTS.md)用 #1398 文风
+    「SOURCE_LOCATE」,与 #1335 §七.2 原文「LOCATE_SOURCE」并存——枚举字面量
+    取 #1335 §七.2 原文(issue #1400 指定),检索对账按两个拼写,勿互相覆盖。
+    """
+
+    LOCATE_SOURCE = "locate_source"
+    HEIGHT_RESOLVE = "height_resolve"
+    PICK = "pick"
+    CARRY_CONFIRM = "carry_confirm"
+    BOARD_RECHECK = "board_recheck"
+    PLACE = "place"
+    VERIFY = "verify"
+
+
+@dataclass(frozen=True)
+class StepFailureRecord:
+    """单步一次阶段失败记录(#1400,workspace 失败统计聚合)。
+
+    失败次数 = 本步记录条数(全阶段共享单一计数);``stage`` 为失败阶段枚举、
+    ``reason`` 为失败细目(调用方上报的 AssemblyStepFailure 字面量/细分说明)、
+    ``evidence_ids`` 为失败相关证据帧、``recorded_at`` 为 UTC ISO 时间戳。
+    """
+
+    stage: StepFailureStage
+    reason: str = ""
+    evidence_ids: tuple[str, ...] = ()
+    recorded_at: str = ""
+
+
+class StepRecoveryKind(StrEnum):
+    """恢复结果种类(#1400,与 #1399 RecoveryOutcome.kind 字面量一一对应)。字面量即报告文本。
+
+    分层缘由:#1399 值对象在 tasks.assembly.models(避免 workspace 反向依赖 tasks
+    子包 double 维护该词汇表)。**增删 kind 必须同步两侧**(models.py
+    ``RecoveryOutcome.kind`` Literal 与本枚举),映射完整性由
+    ``test_workspace.TestStepFailureAndRecovery.test_recovery_kind_vocabularies_locked_1to1``
+    参数化锁定——任一侧漏改该测试即红。
+    """
+
+    RETURNED_TO_ORIGIN = "returned_to_origin"
+    RECOVERY_RELEASED = "recovery_released"
+    DROPPED = "dropped"
+    NOT_RECOVERED = "not_recovered"
+
+
+@dataclass(frozen=True)
+class StepRecoveryRecord:
+    """单步恢复(携带失败恢复链)状态记录(#1400)。
+
+    只记录恢复状态(含 cause/failure_code 细分与证据/轨迹 revision),**不建立
+    BlockOnSlotRelation/BlockOnBlockRelation**——恢复释放与携带来回不在工作区
+    建立任何放置关系(issue #1399 §八.7 / #1400 决议 5);``snapshot_revision``
+    为恢复观察帧快照 revision(与实例轨迹 revision 同序列,#1399 原位放回
+    「只发布新的位置/轨迹 revision」的留痕)。
+    """
+
+    kind: StepRecoveryKind
+    instance_id: str | None = None
+    xy_m: tuple[float, float] | None = None
+    z_m: float | None = None
+    failure_code: str | None = None
+    cause: str | None = None
+    evidence_ids: tuple[str, ...] = ()
+    snapshot_revision: int | None = None
+
+
+@dataclass(frozen=True)
+class StepStats:
+    """单步失败统计与恢复状态只读视图(#1400,报告投影唯一消费口)。
+
+    失败统计缺失 = 本步无失败记录(count=0 / stages=());``recovery`` 为 None
+    表示本步未发生携带失败恢复(或恢复未记录)。字段全部派生自失败记录序列,
+    不另存第二份计数。
+    """
+
+    failures: tuple[StepFailureRecord, ...] = ()
+    recovery: StepRecoveryRecord | None = None
+
+    @property
+    def count(self) -> int:
+        """本步总失败次数(全阶段共享单一计数)。"""
+        return len(self.failures)
+
+    @property
+    def stages(self) -> tuple[str, ...]:
+        """失败阶段序列(按发生顺序,字面量值)。"""
+        return tuple(record.stage.value for record in self.failures)
+
 
 @dataclass(frozen=True)
 class BlockOnBlockRelation:
@@ -257,12 +358,19 @@ class AssemblyWorkspace:
         # 板状态版本号:每次 commit_board_follow 成功提交 +1(板基线唯一提交点,
         # apply_observation_transitions 的结果携带当前版本供调用方判定板是否变动)
         self._board_revision = 0
+        # 单步失败统计(#1400,全阶段共享单一计数):step_seq → 失败记录序列
+        # (frozen 值对象,状态演进 = 整条替换,与 _relations 同口径)
+        self._step_failures: dict[int, tuple[StepFailureRecord, ...]] = {}
+        # 单步恢复状态(#1400):step_seq → 恢复结果记录(同一步恢复以最后一条为准,
+        # 覆盖替换;恢复状态只记录,不建立任何放置关系)
+        self._recoveries: dict[int, StepRecoveryRecord] = {}
 
     # ─── 场景 3:局中单步支撑 ───
 
     def reset_game(self) -> None:
         """清空(新一局装配开始前调用):固连关系、实例色登记、托盘基线、探索快照、
-        滑出排除集与既有建图先验全部随新局清空(点位配置持久化不跨局)。"""
+        滑出排除集、单步失败统计/恢复状态与既有建图先验全部随新局清空(点位配置
+        持久化不跨局)。"""
         self._relations.clear()
         self._block_on_block.clear()
         self._instance_colors.clear()
@@ -273,6 +381,8 @@ class AssemblyWorkspace:
         self._mapped.clear()
         self._mapped_frame_angles.clear()
         self._slideout_exclusions.clear()
+        self._step_failures.clear()
+        self._recoveries.clear()
 
     # ─── 固连关系(单一事实源;占用/配对/排除集全部由此派生) ───
 
@@ -441,6 +551,82 @@ class AssemblyWorkspace:
             for relation in self._block_on_block.values()
             if relation.support_instance_id == support_instance_id
         )
+
+    # ─── 单步失败统计与恢复状态(#1400:workspace 聚合,step/task 只上报不自存) ───
+
+    def update_step_failure(
+        self,
+        *,
+        step_seq: int,
+        stage: StepFailureStage,
+        reason: str = "",
+        evidence_ids: tuple[str, ...] = (),
+    ) -> None:
+        """单步失败记录唯一入口(#1400):失败阶段 + 次数累计。
+
+        全阶段共享单一计数(``step_failure_count`` = 本步记录条数,不按阶段分别
+        设额度);失败阶段在记录时校验合法(先验证后提交,失败不半更新——与
+        ``apply_observation_transitions`` 帧级原子纪律同口径)。每一步的失败
+        序列持续累计到步级上限 ``STEP_MAX_FAILURES``,达到上限后当前步骤跳过
+        (跳过判定归调用方——携带复核上限后恢复链按 #1399 语义先行)。
+        """
+        if not isinstance(stage, StepFailureStage):
+            raise ValueError(f"非法失败阶段: {stage!r}（须为 StepFailureStage 成员）")
+        record = StepFailureRecord(
+            stage=stage,
+            reason=reason,
+            evidence_ids=tuple(evidence_ids),
+            recorded_at=datetime.now(timezone.utc).isoformat(),
+        )
+        # 状态演进 = 整条替换(追加新记录,frozen 值对象)
+        self._step_failures[step_seq] = self._step_failures.get(step_seq, ()) + (record,)
+
+    def record_recovery_release(
+        self,
+        *,
+        step_seq: int,
+        kind: StepRecoveryKind,
+        instance_id: str | None = None,
+        xy_m: tuple[float, float] | None = None,
+        z_m: float | None = None,
+        failure_code: str | None = None,
+        cause: str | None = None,
+        evidence_ids: tuple[str, ...] = (),
+        snapshot_revision: int | None = None,
+    ) -> None:
+        """单步恢复状态记录唯一入口(#1400):原位放回/安全释放/明确掉落/未恢复。
+
+        只记录恢复状态(含 cause/failure_code 细分与证据/轨迹快照 revision),
+        **不调用 record_block_on_slot/record_block_on_block、不建立任何放置关系**
+        (恢复释放与携带失败不是放置动作)。kind 校验后原子写入(同一步重复记录
+        以最后一条覆盖,单字典替换 = 无半更新)。
+        """
+        if not isinstance(kind, StepRecoveryKind):
+            raise ValueError(f"非法恢复结果种类: {kind!r}（须为 StepRecoveryKind 成员）")
+        self._recoveries[step_seq] = StepRecoveryRecord(
+            kind=kind,
+            instance_id=instance_id,
+            xy_m=xy_m,
+            z_m=z_m,
+            failure_code=failure_code,
+            cause=cause,
+            evidence_ids=tuple(evidence_ids),
+            snapshot_revision=snapshot_revision,
+        )
+
+    def step_stats(self, step_seq: int) -> StepStats:
+        """单步失败统计与恢复状态只读视图(#1400,报告投影唯一消费口)。
+
+        无记录返回空统计(``StepStats()``),不抛异常。
+        """
+        return StepStats(
+            failures=self._step_failures.get(step_seq, ()),
+            recovery=self._recoveries.get(step_seq),
+        )
+
+    def step_failure_count(self, step_seq: int) -> int:
+        """本步总失败次数(全阶段共享单一计数;无记录 = 0)。"""
+        return len(self._step_failures.get(step_seq, ()))
 
     # ─── 托盘基线与探索快照 ───
 
@@ -872,5 +1058,11 @@ __all__ = [
     "BoardFollowTrigger",
     "ObservationCommitResult",
     "SlotState",
+    "StepFailureRecord",
+    "StepFailureStage",
+    "StepRecoveryKind",
+    "StepRecoveryRecord",
+    "StepStats",
+    "STEP_MAX_FAILURES",
     "WorkspaceObject",
 ]

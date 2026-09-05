@@ -60,11 +60,13 @@ class CarriedRecheck:
     只判位置与携带状态，不重测高度（#1340 §六.2）：叠放路径刷新承载顶面测量
     （高度沿用步骤快照槽底基准 + 承载块高），入槽路径刷新目标托盘；携带状态
     由目标侧照片是否可见被携带块决定（#1338 §6：可见 = CARRIED_CONFIRMED，
-    不可见 = CARRIED_UNCONFIRMED——保持抬升不释放）。
+    不可见 = CARRIED_UNCONFIRMED——保持抬升不释放）。``evidence_ids`` 为本次
+    复核观察帧证据（#1400：携带未确认/换点失败上报失败统计时透传，证据链闭环）。
     """
 
     target: TrayObject | BlockMeasurement
     carried: CarriedState
+    evidence_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -88,7 +90,10 @@ class RecoveryOutcome:
     报告口径），``cause`` 为收口时保留的最近一次候选释放失败细分（#1399 评审
     P2-2：安全位逐候选循环的全不可用收口不丢根因——failure_code=
     no_safe_release_spot 聚合 + cause=最后候选的 release_failed/
-    recovery_target_failed 等；无候选释放尝试时为 None）。
+    recovery_target_failed 等；无候选释放尝试时为 None）。``snapshot_revision``
+    为恢复观察帧的快照 revision（#1400：workspace 记录恢复状态时留痕，与实例
+    轨迹 revision 同序列——原位放回「只发布新的位置/轨迹 revision」的轨迹侧
+    锚点；恢复链构造处填充，记录恢复前未知为 None）。
     """
 
     kind: Literal["returned_to_origin", "recovery_released", "dropped", "not_recovered"]
@@ -98,6 +103,7 @@ class RecoveryOutcome:
     evidence_ids: tuple[str, ...] = ()
     failure_code: str | None = None
     cause: str | None = None
+    snapshot_revision: int | None = None
 
 
 __all__ = ["CarriedRecheck", "CarriedState", "PickOrigin", "RecoveryOutcome"]
