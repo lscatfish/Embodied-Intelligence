@@ -100,26 +100,6 @@ export const api = {
     expected_revision: expectedRevision,
     heights_mm: heightsMm,
   }),
-  placementCorrectionStatus: (options = {}) => request('GET', '/placement-correction', null, options),
-  placementCorrectionSession: (options = {}) => request('GET', '/placement-correction/session', null, options),
-  placementCorrectionSettings: (approachMarginMm) => request('PUT', '/placement-correction/settings', { approach_margin_mm: approachMarginMm }),
-  placementCorrectionStart: (blockColor, trayColor, sceneConfirmed) => request('POST', '/placement-correction/session/start', {
-    block_color: blockColor,
-    tray_color: trayColor,
-    scene_confirmed: sceneConfirmed,
-  }),
-  // 旧 session/jog 旁路封装已删（issue #667 期 4c）：manual 步点动走统一端点 motionJog
-  // 通用序列步骤端点（issue #672 期 3）：manual 步无载荷 confirm 即落样本完成
-  placementCorrectionStepPrepare: (stepId, payload = {}) =>
-    request('POST', `/placement-correction/session/step/${stepId}/prepare`, payload),
-  placementCorrectionStepConfirm: (stepId, payload = {}) =>
-    request('POST', `/placement-correction/session/step/${stepId}/confirm`, payload),
-  placementCorrectionStepSkip: (stepId) => request('POST', `/placement-correction/session/step/${stepId}/skip`),
-  placementCorrectionCancel: () => request('POST', '/placement-correction/session/cancel'),
-  placementCorrectionContinue: () => request('POST', '/placement-correction/session/continue'),
-  placementCorrectionEnd: (recoveryConfirmed = false) => request('POST', '/placement-correction/session/end', { recovery_confirmed: recoveryConfirmed }),
-  placementCorrectionActivate: (id, active) => request('POST', `/placement-correction/samples/${id}/activation`, { active }),
-  placementCorrectionDelete: (id) => request('DELETE', `/placement-correction/samples/${id}?confirmed=true`),
   // 放置自动补偿校正（issue #265）
   placementCompensationStatus: (options = {}) => request('GET', '/placement-compensation', null, options),
   placementCompensationPrecheck: (options = {}) => request('GET', '/placement-compensation/precheck', null, options),

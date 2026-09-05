@@ -24,6 +24,6 @@
 
 - **§8 五锚点（2026-08-24 通过）**：①契约+登记——消费方（agent ctx、calibration 三会话、debug/arm_routes、gui/api）全部经构造注入拿 RobotService，组合根唯一实例化于 cli.py；AUBO 单实现无多实现需求，§2.1 不强制 Protocol；②多步流程——`pick_at`/`place_at` 保持服务对象高阶方法（见裁决点①）；③反向依赖——只向下（config / logging_utils / net / runtime_config / robot_protocol / 包内），零上层 import；calibration→robot 的 `motion_hub` 3 处引用是规范 §6 明示的目标形态（能力归属方实现、他方经接口消费）；④测试接口断言——test_robot_service.py / test_robot_client.py / test_waypoint.py 无生产对象私有断言；⑤算法开关——无命中 §5 三条判据的未开关化算法。
 - **抓放序列形态（裁决点①：保持服务对象方法，防重复提议）**：`pick_at`/`place_at` 的 movel→descend→grip/release→settle→ascend 是原子业务操作——settle 时序（真空建立/残压泄放的物理等待）与撞机防护（hover 高于物块，issue #125）高度局地，抽成动作序列只是搬复杂度；test_robot_service.py 已用公开 client mock 锁命令顺序与位姿合成。
-- **校正栈 provider 后注入接缝（裁决点②：保留）**：`set_placement_correction_stack_provider`（service.py 默认单位栈 + 组合根 cli.py `_placement_correction_stack` 一次性绑定）是破除「robot↔放置校正服务」构造环的后注入接缝——provider 是事件循环内同步调用，不能每次现读盘，由组合根维护内存快照（`_cup_eccentricity_holder` + 订阅刷新）后整体注入。
+- **校正栈 provider 后注入接缝（裁决点②：保留）**：`set_placement_correction_stack_provider`（service.py 默认单位栈 + 组合根 cli.py `_placement_correction_stack` 一次性绑定）是破除「robot↔标定服务」构造环的后注入接缝——provider 是事件循环内同步调用，不能每次现读盘，由组合根维护内存快照（`_cup_eccentricity_holder` + 订阅刷新）后整体注入。
 - **RobotService 职责宽度（裁决点③：不拆）**：连接管理 + 点位 + 抓放 + 位姿合成围绕同一「机械臂」领域聚合，拆开只是把复杂度搬去消费方组装。
 - **#776 apply_config 归属**：`RobotClient.apply_config` 直写基类 TcpLineClient 私有 `_host/_port` 并直调 `_close()`（VmClient 同款）——修复落点在 net 基类「重配置」钩子，已登记 #776，本模块不改。
