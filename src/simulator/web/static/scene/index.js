@@ -147,7 +147,7 @@ function rebuildTrayPrintDecal(scene, view) {
  */
 export function applyView(scene, view) {
   if (!scene.entities) {
-    scene.entities = buildEntities(view.geometry, scene.baseGroup);
+    scene.entities = buildEntities(view, scene.baseGroup);
     // 腕部光（#795 + #923 参数推入）：挂工具头相机盒（随法兰动、沿光轴朝下）——
     // 相机盒首帧才存在，故挂载在实体构建点；腕部光参数定义由调用方在首帧前写入
     // scene.wristLightDef（出图页 = payload.wrist，面板页 = 视图载荷 lighting.wrist）
