@@ -10,7 +10,8 @@ block_area 观察点并依靠全局关联合并同一物理实例；对每个可
 只编排 I/O，不做三角化数学（那是 multiview 的）、不复制关联逻辑（那是
 explorer 的）。单实例失败只进 ``unresolved`` 清单，不连坐；测量出现身份/静止
 失败（``status=inconsistent``）时重观测消费 #1331 轨迹事件（经
-``service.apply_transitions`` 使旧记录失效），新实例重新建档；按需补测
+``service.apply_transitions``：身份无法连续证明的歧义事件使旧记录失效，
+同实例 moved/reappeared 保高，#1397），新实例重新建档；按需补测
 ``ensure_instance`` 供抓取前对缺档/失效实例补测（B4 #1362 步骤接入）。
 
 motion flow 生命周期绑定单局任务，经 ``build``/``ensure_instance`` 调用点注入
@@ -48,7 +49,7 @@ class HeightBuildReport:
     """一次开局建档的汇总报告（值对象；服务会话快照才是逐实例状态唯一事实源）。
 
     attempted：本次进入测量队列的实例；valid：建档为 VALID 视觉记录的实例；
-    unresolved：测量失败待补测的实例（含重观测次数耗尽）；移动被失效的实例
+    unresolved：测量失败待补测的实例（含重观测次数耗尽）；身份失效的实例
     只进 attempted（其记录在 service 中为 INVALIDATED）；evidence 为全部有效
     建档追加的证据 ID。
     """
@@ -97,9 +98,9 @@ class BlockHeightCatalogBuilder:
     async def build(self, *, session_id: str, motion) -> HeightBuildReport:
         """开局扫描全部 block_area 观察点并逐实例建档（任务二解析后、装配前调用）。
 
-        顺序固定：survey 扫描 → 消费快照轨迹事件（移动/重现/歧义使旧记录失效，
-        重扫场景）→ 对每个可见实例测量建档；单实例失败只进 unresolved 清单，
-        不连坐整局。
+        顺序固定：survey 扫描 → 消费快照轨迹事件（身份无法连续证明的歧义事件
+        使旧记录失效，重扫场景）→ 对每个可见实例测量建档；单实例失败只进
+        unresolved 清单，不连坐整局。
         """
         self._cancel.checkpoint()
         self._log("agent", "height_catalog_start", f"session={session_id}")

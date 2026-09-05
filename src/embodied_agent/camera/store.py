@@ -71,18 +71,25 @@ class PlaneArchives:
     任意块顶不存档——块高只来自当前实例多目测量，不用存档值。
     字段本可空（issue #649）：模块 1 发布相机模型时平面未标定，两字段为 None；
     模块 2 平面标定完成后经 update_plane_archives 写入。
+
+    revision（issue #1397）：每次平面存档保存（publish 携带/update_plane_archives）
+    由 store 单调 +1——动作目标组装方据此校验支持平面未过期；旧档案（无
+    revision 键）加载默认 0，下次保存起算。revision 由 store 覆写，调用方构造
+    时可不传。
     """
 
     slot_floor_touch_z: float | None = None
     table_touch_z: float | None = None
+    revision: int = 0
 
     def to_dict(self) -> dict | None:
-        """两字段皆 None（平面未标定）→ None，落盘为 null；否则输出两值。"""
+        """两字段皆 None（平面未标定）→ None，落盘为 null；否则输出两值与 revision。"""
         if self.slot_floor_touch_z is None and self.table_touch_z is None:
             return None
         return {
             "slot_floor_touch_z": float(self.slot_floor_touch_z),
             "table_touch_z": float(self.table_touch_z),
+            "revision": int(self.revision),
         }
 
 
@@ -161,19 +168,25 @@ class CameraModelStore:
             revision_id = str(data["revision_id"])
             model = GlobalCameraModel.from_dict(data["model"])
             plane_data = data.get("plane_archives")
+            # 旧档案（无 revision 键，issue #1397 前格式）加载默认 revision=0：
+            # 内容 sha 按盘上形态对齐（旧式不含 revision 键，新式含）。
+            include_plane_revision = plane_data is not None and "revision" in plane_data
             plane_archives = (
                 None
                 if plane_data is None
                 else PlaneArchives(
                     slot_floor_touch_z=float(plane_data["slot_floor_touch_z"]),
                     table_touch_z=float(plane_data["table_touch_z"]),
+                    revision=int(plane_data.get("revision", 0)),
                 )
             )
             # 杯尖偏心键仅存于旧文件（issue #735 起停写，拆到独立工具标定 store）：
             # 读兼容仅此一处——按有无该键选择 sha 公式，值忽略不迁移（偏心一次性重测）
             # 少兼容删除时限：现场文件全部重发布（无键）后随 _KEY_ABSENT 哨兵同批删除。
             ecc_raw = data.get("cup_eccentricity_xy", _KEY_ABSENT)
-            content_sha256 = self._content_sha256(model, plane_archives, ecc_raw)
+            content_sha256 = self._content_sha256(
+                model, plane_archives, ecc_raw, include_plane_revision=include_plane_revision
+            )
             fingerprint = self._fingerprint(revision_id, content_sha256)
             if data.get("content_sha256") != content_sha256 or data.get("fingerprint") != fingerprint:
                 return None
@@ -205,6 +218,10 @@ class CameraModelStore:
         archives_none = plane_archives is None
         if plane_archives is None:
             plane_archives = PlaneArchives()
+        else:
+            # revision 单调 +1（#1397）：以当前存档（旧档案无 revision 计 0）为基准，
+            # 每次平面保存（publish 携带/update_plane_archives）都推进，调用方不覆写。
+            plane_archives = replace(plane_archives, revision=self._next_plane_revision(self.load()))
         pose = model.reference_pose
         quaternion = normalize_quaternion(pose.quaternion)
         normalized = replace(
@@ -252,6 +269,7 @@ class CameraModelStore:
         current = self.load()
         if current is None:
             raise ValueError("相机模型未发布，无法写入平面存档（请先完成相机模型标定）")
+        plane_archives = replace(plane_archives, revision=self._next_plane_revision(current))
         timestamp = calibrated_at or current.calibrated_at
         revision_id = str(uuid4())
         content_sha256 = self._content_sha256(current.model, plane_archives)
@@ -287,16 +305,31 @@ class CameraModelStore:
         return True
 
     @staticmethod
+    def _next_plane_revision(current: StoredCameraModel | None) -> int:
+        """平面存档下一单调 revision（#1397）：当前存档有平面则 +1，否则（无存档/
+        平面未标定，旧档案无 revision 键加载默认 0）从 1 起算。publish 携带与
+        update_plane_archives 共用（一次性读盘，避免两处重复计算）。"""
+        previous = current.plane_archives.revision if current is not None and current.plane_archives is not None else 0
+        return previous + 1
+
+    @staticmethod
     def _content_sha256(
         model: GlobalCameraModel,
         plane_archives: PlaneArchives | None,
         cup_eccentricity_xy: tuple[float, float] | None | object = _KEY_ABSENT,
+        *,
+        include_plane_revision: bool = True,
     ) -> str:
         # cup_eccentricity_xy=_KEY_ABSENT（无键文件）按无键公式——issue #735 起新发布
         # 均为无键；含键仅余旧文件读兼容（值不参与模型语义，见文件头哨兵注释删除时限）。
+        # include_plane_revision（issue #1397）：新式平面存档键含 revision；旧文件
+        # （键缺省 0）按旧式内容形态校验，避免升版后旧文件指纹不符被拒载。
+        plain = plane_archives.to_dict() if plane_archives is not None else None
+        if plain is not None and not include_plane_revision:
+            plain = {key: value for key, value in plain.items() if key != "revision"}
         content = {
             "model": model.to_dict(),
-            "plane_archives": plane_archives.to_dict() if plane_archives is not None else None,
+            "plane_archives": plain,
         }
         if cup_eccentricity_xy is not _KEY_ABSENT:
             content["cup_eccentricity_xy"] = (

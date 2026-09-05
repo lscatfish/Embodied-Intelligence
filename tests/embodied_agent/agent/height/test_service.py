@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """BlockHeightService 唯一状态拥有者测试（issue #1340 H2）。
 
-覆盖：模式冻结/pending 延迟生效、MANUAL/MULTIVIEW 无静默兜底、moved 失效/
-occluded 不失效、支撑面+块高动作换算、resolve_height 未知实例拒绝、快照不可变。
+覆盖：模式冻结/pending 延迟生效、MANUAL/MULTIVIEW 无静默兜底、失效规则
+（#1397：仅身份无法连续证明失效，同实例 moved/reappeared/occluded 保高）、
+支撑面+块高动作换算、resolve_height 未知实例拒绝、快照不可变。
 """
 
 from __future__ import annotations
+
+from typing import get_args, get_type_hints
 
 import pytest
 
@@ -15,6 +18,7 @@ from embodied_agent.agent.height.models import (
 )
 from embodied_agent.agent.height.profile import ManualHeightProfileStore
 from embodied_agent.agent.height.service import BlockHeightService
+from embodied_agent.agent.observation.models import ObservationTransition
 
 from .height_testkit import (
     make_frame,
@@ -207,7 +211,7 @@ def test_step_snapshot_frozen_during_step(tmp_path):
     service.record_multiview(session_id="s1", measurement=make_measurement())
     step = service.begin_step(session_id="s1", step=1)
     # 步骤执行中后续失效不影响已冻结快照
-    service.apply_transitions(session_id="s1", transitions=[make_transition(kind="moved", instance_id="inst-1")])
+    service.apply_transitions(session_id="s1", transitions=[make_transition(kind="ambiguous", instance_id="inst-1")])
     assert step.records[0].state == HeightRecordState.VALID
     assert step.mode == HeightSourceMode.MULTIVIEW
 
@@ -337,49 +341,78 @@ def test_multiview_resolve_unknown_instance_rejected(tmp_path):
         service.resolve_height(instance=make_instance(instance_id=""), step_snapshot=step)
 
 
-# ─── 失效语义：moved 失效 / occluded 不失效 ───
+# ─── 失效语义（#1397 收口）：仅身份无法连续证明失效；同实例移动/遮挡重现保高 ───
 
 
-def test_moved_invalidates_record(tmp_path):
-    _, service = make_service(tmp_path)
-    service.start_session("s1")
-    service.record_multiview(session_id="s1", measurement=make_measurement())
-    snap = service.apply_transitions(session_id="s1", transitions=[make_transition(kind="moved", instance_id="inst-1")])
-    record = next(r for r in snap.records if r.instance_id == "inst-1")
-    assert record.state == HeightRecordState.INVALIDATED
-    assert record.invalidated_reason == "moved"
+# ObservationTransition.kind 全词表由生产模型 Literal 派生（评审 T-P3-2）：
+# 词表增删时本参数表自动跟随、逐 kind 测试自动变红（不再手抄九词）。
+_ALL_TRANSITION_KINDS = get_args(get_type_hints(ObservationTransition)["kind"])
 
 
-@pytest.mark.parametrize("kind", ["ambiguous", "reappeared"])
-def test_other_invalidating_kinds(tmp_path, kind):
-    """ambiguous/reappeared 置 INVALIDATED（ObservationTransition.kind 真实词表
-    可达路径；instance_ended 不在 Literal 全集——实例结束由 TrackState.ENDED 表达
-    不产事件，无此分支可锁）。"""
-    _, service = make_service(tmp_path)
-    service.start_session("s1")
-    service.record_multiview(session_id="s1", measurement=make_measurement())
-    snap = service.apply_transitions(session_id="s1", transitions=[make_transition(kind=kind, instance_id="inst-1")])
-    record = next(r for r in snap.records if r.instance_id == "inst-1")
-    assert record.state == HeightRecordState.INVALIDATED
-    assert record.invalidated_reason == kind
+@pytest.mark.parametrize("kind", _ALL_TRANSITION_KINDS)
+def test_transition_kinds_invalidate_or_keep(tmp_path, kind):
+    """逐 kind 锁定失效词表：仅 ambiguous 置 INVALIDATED，其余全部保高（#1397）。
 
-
-@pytest.mark.parametrize("kind", ["occluded", "capture_failed"])
-def test_non_invalidating_kinds_keep_valid(tmp_path, kind):
+    ambiguous = 身份无法连续证明（可能多个轨迹，不能唯一关联）——唯一失效入口；
+    moved/reappeared/occluded 是同一实例的轨迹连续性事件，物理块高与身份不变；
+    capture_failed/board 事件与块高无关。instance 事件词表变更时本参数表即为
+    观察口径（词表完备性显式覆盖，防止新 kind 被静默当成保高）。
+    """
     _, service = make_service(tmp_path)
     service.start_session("s1")
     service.record_multiview(session_id="s1", measurement=make_measurement())
     snap = service.apply_transitions(session_id="s1", transitions=[make_transition(kind=kind, instance_id="inst-1")])
     record = next(r for r in snap.records if r.instance_id == "inst-1")
+    expected = HeightRecordState.INVALIDATED if kind == "ambiguous" else HeightRecordState.VALID
+    assert record.state == expected
+    assert record.invalidated_reason == (kind if kind == "ambiguous" else None)
+    assert record.measurement_revision == 1  # 失效/保高都不产生新测量版本
+
+
+@pytest.mark.parametrize("kind", ["moved", "reappeared", "occluded"])
+def test_same_instance_continuity_keeps_record(tmp_path, kind):
+    """同实例 moved/reappeared/occluded：保高、不换 instance_id、测量版本不变。"""
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_multiview(session_id="s1", measurement=make_measurement())
+    snap = service.apply_transitions(session_id="s1", transitions=[make_transition(kind=kind, instance_id="inst-1")])
+    assert len(snap.records) == 1
+    record = snap.records[0]
+    assert record.instance_id == "inst-1"
     assert record.state == HeightRecordState.VALID
-    assert record.invalidated_reason is None
+    assert record.height_m == pytest.approx(0.030)
+    assert record.measurement_revision == 1
+
+
+def test_unknown_transition_kind_raises(tmp_path):
+    """未知轨迹事件 kind：明确抛错，不静默按保高处理（new 词表须进显式集合）。"""
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_multiview(session_id="s1", measurement=make_measurement())
+    with pytest.raises(ValueError, match="未知轨迹事件 kind"):
+        service.apply_transitions(
+            session_id="s1", transitions=[make_transition(kind="instance_ended", instance_id="inst-1")]
+        )
+
+
+def test_ambiguous_invalidates_record(tmp_path):
+    """身份无法连续证明（ambiguous 类）：置 INVALIDATED 并记录失效原因。"""
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_multiview(session_id="s1", measurement=make_measurement())
+    snap = service.apply_transitions(
+        session_id="s1", transitions=[make_transition(kind="ambiguous", instance_id="inst-1")]
+    )
+    record = next(r for r in snap.records if r.instance_id == "inst-1")
+    assert record.state == HeightRecordState.INVALIDATED
+    assert record.invalidated_reason == "ambiguous"
 
 
 def test_invalidated_record_cannot_resolve(tmp_path):
     _, service = make_service(tmp_path)
     service.start_session("s1")
     service.record_multiview(session_id="s1", measurement=make_measurement())
-    service.apply_transitions(session_id="s1", transitions=[make_transition(kind="moved", instance_id="inst-1")])
+    service.apply_transitions(session_id="s1", transitions=[make_transition(kind="ambiguous", instance_id="inst-1")])
     step = service.begin_step(session_id="s1", step=1)
     with pytest.raises(ValueError, match="有效高度记录"):
         service.resolve_height(instance=make_instance(), step_snapshot=step)
@@ -445,7 +478,7 @@ def test_snapshot_records_immutable_value_copy(tmp_path):
     with pytest.raises(Exception):
         snap.records[0].height_m = 0.0  # frozen dataclass：任何写入方式都失败
     # 快照是值拷贝：后续失效不影响已取快照
-    service.apply_transitions(session_id="s1", transitions=[make_transition(kind="moved", instance_id="inst-1")])
+    service.apply_transitions(session_id="s1", transitions=[make_transition(kind="ambiguous", instance_id="inst-1")])
     assert snap.records[0].state == HeightRecordState.VALID
     assert service.snapshot("s1").records[0].state == HeightRecordState.INVALIDATED
 

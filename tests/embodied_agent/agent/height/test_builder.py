@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """BlockHeightCatalogBuilder 开局建档与按需补测测试（issue #1340 H4 / #1361）。
 
-覆盖验收场景：九色部分可见（只建档可见实例，不虚构）、单块失败不连坐、移动
-轨迹事件使旧记录失效 + 新实例重新建档（survey 快照路径与测量中 inconsistent
-重观测路径）、新会话清空旧高度、ensure_instance 按需补测（已有有效档案不重复
+覆盖验收场景：九色部分可见（只建档可见实例，不虚构）、单块失败不连坐、身份
+无法连续证明（ambiguous）轨迹事件使旧记录失效 + 新实例重新建档（survey 快照
+路径与测量中 inconsistent 重观测路径；同实例 moved/reappeared 保高不失效，
+#1397）、新会话清空旧高度、ensure_instance 按需补测（已有有效档案不重复
 多目/失效重建/找不到实例明确报错）、重观测次数耗尽进 unresolved。
 
 fake 只伪造 I/O 边界（explorer 快照回放、multiview 结果回放、vision 图像阶段
@@ -206,8 +207,9 @@ async def test_single_block_failure_does_not_block_others(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_moved_transition_invalidates_old_and_builds_new(tmp_path):
-    """同会话重扫时 survey 快照携带 moved 事件：旧记录失效，新实例重新建档。"""
+async def test_ambiguous_transition_invalidates_old_and_builds_new(tmp_path):
+    """同会话重扫时 survey 快照携带歧义事件：身份无法连续证明的旧记录失效，
+    新实例重新建档（同实例 moved/reappeared 保高，#1397）。"""
     explorer = FakeExplorer()
     explorer.survey_queue.append(make_snapshot(blocks=(make_instance(instance_id="b1", color="RED"),)))
     multiview = FakeMultiview()
@@ -218,11 +220,11 @@ async def test_moved_transition_invalidates_old_and_builds_new(tmp_path):
     report1 = await builder.build(session_id="s1", motion=object())
     assert report1.valid_instance_ids == ("b1",)
 
-    # 裁判移动后重扫：survey 快照携带 moved(b1) + 同色新实例 b1b
+    # 重扫：b1b 无法与任何轨迹唯一关联（歧义）+ 新实例建档
     explorer.survey_queue.append(
         make_snapshot(
             blocks=(make_instance(instance_id="b1b", color="RED"),),
-            transitions=(make_transition("moved", "b1"), make_transition("new", "b1b")),
+            transitions=(make_transition("ambiguous", "b1"), make_transition("new", "b1b")),
         )
     )
     multiview.enqueue("valid", 0.030)
@@ -231,7 +233,7 @@ async def test_moved_transition_invalidates_old_and_builds_new(tmp_path):
     assert report2.valid_instance_ids == ("b1b",)
     by_id = {record.instance_id: record for record in heights.snapshot("s1").records}
     assert by_id["b1"].state == HeightRecordState.INVALIDATED
-    assert by_id["b1"].invalidated_reason == "moved"
+    assert by_id["b1"].invalidated_reason == "ambiguous"
     assert by_id["b1b"].state == HeightRecordState.VALID
     assert by_id["b1b"].color == "RED"
 
@@ -241,7 +243,8 @@ async def test_moved_transition_invalidates_old_and_builds_new(tmp_path):
 
 @pytest.mark.asyncio
 async def test_inconsistent_measurement_recovers_with_new_instance(tmp_path):
-    """测量中发现移动（inconsistent）：重观测消费 moved 事件，新实例重新建档。"""
+    """测量中发现身份/静止问题（inconsistent）：重观测消费歧义事件，新实例
+    重新建档（同实例 moved 保高由 service 层锁定，此处锁换实例重建路径）。"""
     explorer = FakeExplorer()
     explorer.survey_queue.append(make_snapshot(blocks=(make_instance(instance_id="b1", color="RED"),)))
     multiview = FakeMultiview()
@@ -255,7 +258,7 @@ async def test_inconsistent_measurement_recovers_with_new_instance(tmp_path):
     explorer.observe_queue.append(
         make_snapshot(
             blocks=(make_instance(instance_id="b1b", color="RED"),),
-            transitions=(make_transition("moved", "b1"), make_transition("new", "b1b")),
+            transitions=(make_transition("ambiguous", "b1"), make_transition("new", "b1b")),
         )
     )
     multiview.enqueue("inconsistent", None)
@@ -267,7 +270,7 @@ async def test_inconsistent_measurement_recovers_with_new_instance(tmp_path):
     assert len(explorer.observe_calls) == 1
     by_id = {record.instance_id: record for record in heights.snapshot("s1").records}
     assert by_id["b1"].state == HeightRecordState.INVALIDATED
-    assert by_id["b1"].invalidated_reason == "moved"
+    assert by_id["b1"].invalidated_reason == "ambiguous"
     assert by_id["b1b"].state == HeightRecordState.VALID
 
 
@@ -379,7 +382,7 @@ async def test_ensure_instance_skips_existing_valid_record(tmp_path):
 
 @pytest.mark.asyncio
 async def test_ensure_instance_rebuilds_invalidated_record(tmp_path):
-    """失效记录（裁判移动）在抓取前补测重建为 VALID。"""
+    """失效记录（身份无法连续证明）在抓取前补测重建为 VALID。"""
     explorer = FakeExplorer()
     explorer.survey_queue.append(make_snapshot(blocks=(make_instance(instance_id="b1", color="RED"),)))
     multiview = FakeMultiview()
@@ -387,8 +390,8 @@ async def test_ensure_instance_rebuilds_invalidated_record(tmp_path):
     builder, heights = make_builder(tmp_path, explorer, multiview)
     heights.start_session("s1")
     await builder.build(session_id="s1", motion=object())
-    # 模拟裁判移动：消费 moved 轨迹事件（生产由观察链产出）
-    heights.apply_transitions(session_id="s1", transitions=[make_transition("moved", "b1")])
+    # 模拟身份歧义使旧记录失效：消费 ambiguous 轨迹事件（生产由观察链产出）
+    heights.apply_transitions(session_id="s1", transitions=[make_transition("ambiguous", "b1")])
     assert heights.snapshot("s1").records[0].state == HeightRecordState.INVALIDATED
     # 观察链当前快照仍有 b1（位置已更新），补测重建
     explorer.snapshot_result = make_snapshot(blocks=(make_instance(instance_id="b1", color="RED"),))
@@ -431,8 +434,8 @@ async def test_ensure_instance_missing_record_counts_remeasure(tmp_path):
     builder, heights = make_builder(tmp_path, explorer, multiview)
     heights.start_session("s1")
     await builder.build(session_id="s1", motion=object())
-    # 模拟裁判移动使旧记录失效（无替代档案）
-    heights.apply_transitions(session_id="s1", transitions=[make_transition("moved", "b1")])
+    # 模拟身份歧义使旧记录失效（无替代档案）
+    heights.apply_transitions(session_id="s1", transitions=[make_transition("ambiguous", "b1")])
     explorer.snapshot_result = make_snapshot(blocks=(make_instance(instance_id="b1", color="RED"),))
     multiview.enqueue("valid", 0.031)
 
@@ -458,7 +461,7 @@ async def test_rebuild_counted_on_replacement_instance(tmp_path):
     explorer.observe_queue.append(
         make_snapshot(
             blocks=(make_instance(instance_id="b1b", color="RED"),),
-            transitions=(make_transition("moved", "b1"), make_transition("new", "b1b")),
+            transitions=(make_transition("ambiguous", "b1"), make_transition("new", "b1b")),
         )
     )
     multiview.enqueue("valid", 0.030)  # b1b 重新建档

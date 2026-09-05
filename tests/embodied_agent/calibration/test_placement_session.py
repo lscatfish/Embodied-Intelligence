@@ -76,7 +76,7 @@ class _MultiviewPlacementVision(FakePlacementVision):
     """
 
     def build_pick_target(self, measurement, *, press_m):
-        return assemble_pick_target(measurement, press_m=press_m)
+        return assemble_pick_target(measurement, press_m=press_m, table_touch_z_m=self.table_plane_touch_z())
 
 
 class Harness:

@@ -34,7 +34,7 @@ from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import SceneRecognitionTask
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyTask, UnresolvedAssemblyStep
-from embodied_agent.camera.store import CameraModelStore
+from embodied_agent.camera.store import CameraModelStore, PlaneArchives
 from embodied_agent.config import AppConfig
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
@@ -194,6 +194,11 @@ class FakeAssemblyBackend(OpenCVDetectBackend):
     def table_plane_touch_z(self):
         # 测试边界：台面接触存档恒在（#1362 装配步高度换算消费，测试台面 z=0）
         return 0.0
+
+    def plane_archives(self):
+        """测试边界：平面存档恒在（与 slot/table 接触常数同源，revision 固定 1；
+        #1397 动作目标组装按当前支撑平面 + 块高解算，替身无相机模型故直接给存档）。"""
+        return PlaneArchives(slot_floor_touch_z=0.06, table_touch_z=0.0, revision=1)
 
     async def detect_with_evidence(self, color, waypoint, capture_pose, *, plane=None):
         color_en = to_en(color)
