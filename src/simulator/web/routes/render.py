@@ -10,21 +10,23 @@ OptiX 档位端点（#961）读写 `ctx.optix_profiles`（OptixProfileService）
 循环执行。HTTP 语义：未知档 422（白名单在路由分流）；非 OptiX 后端/切换中/服务
 未就绪 = SimulatorError → 409（全局 handler 之外的显式 409，与端点语义一致）。
 
-`save_camera_distortion`/`load_camera_distortion` 经 `web.app` 模块属性在调用时
-解析（测试 monkeypatch 目标，见 tests/simulator/test_panel_distortion.py）。
+`save_camera_distortion`/`load_camera_distortion` 的写读目标自 #1412 起为激活渲染
+档案（经 `ctx.profile_store`，测试经 create_panel_app 注入 tmp 根目录的
+ProfileStore）；`_merge_into_active` 为畸变/线宽 save 的读-改-写共享实现。
 """
 
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-import simulator.web.app as _app
-from simulator.config.mount import MATERIAL_SURFACES, OPTIX_PROFILES
+from simulator.config.mount import CAMERA_LENS_KEYS, MATERIAL_SURFACES, OPTIX_PROFILES
+from simulator.store.profile_store import ProfileStore
 from simulator.world.errors import SimulatorError
 
 if TYPE_CHECKING:
@@ -80,12 +82,50 @@ class _OptixProfileRequest(BaseModel):
 
 
 class _TrayLineWidthRequest(BaseModel):
-    """托盘框线线宽调参请求（#1350）：ring_line_width 米，键名与 simulator.yaml
-    tray_print 节一致。缺字段/非数值由 pydantic 422；范围校验（0.1~0.6mm）单一
+    """托盘框线线宽调参请求（#1350）：ring_line_width 米，键名与档案 tray_print
+    节一致。缺字段/非数值由 pydantic 422；范围校验（0.1~0.6mm）单一
     来源 = config.mount.validate_tray_line_width（RenderState.set_tray_line_width
     内部同源调用，越界 SimulatorError → 本端点 422）。"""
 
     ring_line_width: float
+
+
+def _merge_into_active(
+    store: ProfileStore,
+    *,
+    distortion: tuple[float, float, float, float, float] | None = None,
+    ring_line_width: float | None = None,
+) -> None:
+    """把给定节的当前运行态值合并写入激活渲染档案（issue #1412 save/reload 共享）。
+
+    读-改-写三步：`store.load_active()` 读激活档案（指针缺失自动补 default，与
+    启动装配同口径）→ 只覆盖给定节（畸变五系数注册表键序 = CAMERA_LENS_KEYS 单一
+    来源 / ring_line_width 单键）→ `store.save` 写回同名激活档案，focal/exposure/
+    blocks/未覆盖节保留原值。「调参不自动落盘、保存显式写回」语义不变（#469），
+    只是写回目标从 simulator.yaml 改为激活档案（面板档案路由 #1411 维护的持久层）。
+    档案损坏/非法 → SimulatorError（全局 handler 转 409），不静默覆盖。
+    """
+    base = store.load_active()
+    name = store.read_active()
+    assert name is not None  # load_active 返回前已保证激活指针就位（缺失补 default + 写指针）
+    camera = base.camera
+    if distortion is not None:
+        camera = MappingProxyType(
+            {
+                "focal": base.camera["focal"],
+                "distortion": MappingProxyType(
+                    {key: value for key, value in zip(CAMERA_LENS_KEYS, distortion, strict=True)}
+                ),
+                "exposure": base.camera["exposure"],
+            }
+        )
+    tray_print = base.tray_print
+    if ring_line_width is not None:
+        tray_print = MappingProxyType({"ring_line_width": ring_line_width})
+    store.save(
+        name,
+        replace(base, camera=camera, tray_print=tray_print),
+    )
 
 
 def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
@@ -103,13 +143,14 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
 
     镜头畸变语义：当前系数权威值 = RenderState（GLSL 后处理与 project_camera
     同一数学模型）；POST 只改运行态（下次出图经快照载荷全量直传生效）；「保存」
-    经 save_camera_distortion 写回 simulator.yaml camera 节（ruamel round-trip
-    保留注释/格式）。默认全零 = 无畸变（「好识别默认场景」红线）。
+    经 `_merge_into_active` 把五系数合并写入激活渲染档案（issue #1412：写回目标
+    自 simulator.yaml 迁移至档案，focal/exposure/其余节保留）。默认全零 = 无畸变
+    （「好识别默认场景」红线）。
 
     托盘框线线宽语义（#1350）：当前值权威 = RenderState（WebGL decal 栅格化与
     OptiX 环条几何两端同消费快照字段）；POST 只改运行态；「保存」经
-    save_tray_print_line_width 写回 simulator.yaml tray_print 节。默认 0.2mm，
-    可调范围 0.1~0.6mm（校验单一来源 config.mount.validate_tray_line_width）。
+    `_merge_into_active` 写入激活档案 tray_print 节（#1412 与畸变同口径迁移）。
+    默认 0.2mm，可调范围 0.1~0.6mm（校验单一来源 config.mount.validate_tray_line_width）。
     """
 
     # ---------- 环境光档（#795 双光源模型；#923 状态收口） ----------
@@ -195,21 +236,20 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
 
     @router.post("/api/camera/distortion/save")
     async def save_distortion() -> dict:
-        """保存畸变系数到 simulator.yaml：把当前运行态五系数写回 camera 节
-        （ruamel round-trip 保留注释/格式/其他节）。只持久化、不改变运行态。
-        写盘在线程池执行（禁事件循环阻塞 I/O）。
-        """
+        """保存畸变系数到激活渲染档案：把当前运行态五系数合并写入激活档案（其余节
+        保留；指针缺失自动补 default）。只持久化、不改变运行态。写盘在线程池执行
+        （禁事件循环阻塞 I/O）。"""
         coeffs = ctx.render_state.view().distortion
-        await asyncio.to_thread(_app.save_camera_distortion, coeffs)
+        await asyncio.to_thread(_merge_into_active, ctx.profile_store, distortion=coeffs)
         return ctx.render_state.view().distortion_payload()
 
     @router.post("/api/camera/distortion/reload")
     async def reload_distortion() -> dict:
-        """重置为文件值：从 simulator.yaml 重读畸变五系数重置运行态。文件缺失/
-        键缺省 → 全零（NO_DISTORTION 内置默认，load_camera_distortion 口径）；
-        文件损坏 → SimulatorError（全局 handler 转 409）。读盘在线程池执行。
-        """
-        coeffs = await asyncio.to_thread(_app.load_camera_distortion)
+        """重置为档案值：从激活渲染档案重读畸变五系数重置运行态（指针缺失自动补
+        default；档案损坏 → SimulatorError，全局 handler 转 409）。读盘在线程池
+        执行。"""
+        profile = await asyncio.to_thread(ctx.profile_store.load_active)
+        coeffs = tuple(float(profile.camera["distortion"][key]) for key in CAMERA_LENS_KEYS)
         ctx.render_state.set_distortion(coeffs)
         return ctx.render_state.view().distortion_payload()
 
@@ -235,18 +275,20 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
 
     @router.post("/api/tray-print/line-width/save")
     async def save_tray_line_width() -> dict:
-        """保存线宽到 simulator.yaml tray_print 节（ruamel round-trip 保留注释/
-        其他节）。只持久化、不改变运行态。写盘在线程池执行（禁事件循环阻塞 I/O）。
+        """保存线宽到激活渲染档案 tray_print 节（合并写入，其余节保留；指针缺失
+        自动补 default）。只持久化、不改变运行态。写盘在线程池执行（禁事件循环
+        阻塞 I/O）。
         """
         width = ctx.render_state.view().tray_line_width
-        await asyncio.to_thread(_app.save_tray_print_line_width, width)
+        await asyncio.to_thread(_merge_into_active, ctx.profile_store, ring_line_width=width)
         return ctx.render_state.view().tray_line_width_payload()
 
     @router.post("/api/tray-print/line-width/reload")
     async def reload_tray_line_width() -> dict:
-        """重置为文件值：从 simulator.yaml 重读线宽重置运行态（文件缺失/键缺省
-        → 内置默认 0.2mm；非法值 → SimulatorError 409）。读盘在线程池执行。"""
-        width = await asyncio.to_thread(_app.load_tray_print_line_width)
+        """重置为档案值：从激活渲染档案重读线宽重置运行态（指针缺失自动补
+        default；非法值 → SimulatorError 409）。读盘在线程池执行。"""
+        profile = await asyncio.to_thread(ctx.profile_store.load_active)
+        width = float(profile.tray_print["ring_line_width"])
         ctx.render_state.set_tray_line_width(width)
         return ctx.render_state.view().tray_line_width_payload()
 

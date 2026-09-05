@@ -87,10 +87,11 @@ handler 实现归属见 `web/routes/` 各域模块）：
 - POST /api/camera/distortion        {k1,k2,p1,p2,k3} 实时调畸变：对 CAPTURE 与面板预览
                                      两个渲染器同步 set_distortion（#795 GLSL 后处理，
                                      下次出图生效）；缺字段/非数值 422；只改运行态不落盘
-- POST /api/camera/distortion/save   把当前运行态畸变系数写回 simulator.yaml camera 节
-                                     （ruamel round-trip）；渲染器无畸变能力 409
-- POST /api/camera/distortion/reload 从 simulator.yaml 重读畸变系数重置运行态（文件
-                                     缺失/键缺省 → 全零；文件损坏 → 409）
+- POST /api/camera/distortion/save   把当前运行态畸变系数写入激活渲染档案（其余节
+                                     保留；issue #1412：写回目标自 simulator.yaml
+                                     迁移至档案，调参不自动落盘语义不变）
+- POST /api/camera/distortion/reload 从激活渲染档案重读畸变系数重置运行态（指针
+                                     缺失自动补 default；档案损坏 → 409）
 - GET  /api/render/optix-profile      OptiX 档位状态 {available, active, saved,
                                      profiles, switching}（#961；saved 每次从
                                      simulator.yaml 重读）
@@ -163,14 +164,9 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from simulator.config.mount import (  # noqa: F401 — 组合根自身不调用，但须保留为模块属性：
-    load_camera_distortion,  # routes/render 经本模块属性访问（测试 monkeypatch 目标）
     load_lighting_config,  # render_state 缺省自建消费（本模块）
-    load_materials,  # render_state 缺省自建消费（本模块）
     load_toolhead_mount,  # routes/mount 经本模块属性访问（测试 monkeypatch 目标）
-    load_tray_print_line_width,  # routes/render 经本模块属性访问 + render_state 缺省自建消费
-    save_camera_distortion,  # routes/render 经本模块属性访问（测试 monkeypatch 目标）
     save_toolhead_mount,  # routes/mount 经本模块属性访问（测试 monkeypatch 目标）
-    save_tray_print_line_width,  # routes/render 经本模块属性访问（测试 monkeypatch 目标）
 )
 from simulator.motion.motion_executor import MotionExecutor
 from simulator.render.capture import CaptureService
@@ -179,7 +175,7 @@ from simulator.render.materials import MATERIALS_DIR, load_material_catalog
 from simulator.render.optix.profile_service import OptixProfileService
 from simulator.render.state import RenderState
 from simulator.store.layout_store import LayoutStore
-from simulator.store.profile_store import ProfileStore
+from simulator.store.profile_store import DISTORTION_KEYS, ProfileStore
 from simulator.web.routes.arm import register_arm_routes
 from simulator.web.routes.layouts import register_layouts_routes
 from simulator.web.routes.mount import register_mount_routes
@@ -306,15 +302,14 @@ def create_panel_app(
     layout_store（issue #507）为布局存档存取服务对象引用注入（缺省自建指向仓库
     `data/sim_layouts/`）；runner 显式传入与启动恢复同一个实例。
 
-    profile_store（issue #1410）为渲染档案存取服务对象引用注入（缺省自建指向仓库
-    `data/sim_profiles/`）；存到 PanelContext 供 #1411 面板档案路由消费。本票只做
-    存储层接线：面板 route 尚未消费，render_state 缺省自建仍走 simulator.yaml
-    （不走档案，见下方 render_state 说明）。
+    profile_store（issue #1410/#1411/#1412）为渲染档案存取服务对象引用注入（缺省
+    自建指向仓库 `data/sim_profiles/`）；存到 PanelContext 供 #1411 面板档案路由与
+    #1412 畸变/线宽 save/reload 端点消费。
 
     render_state（#923/ADR 0025）为共享渲染状态（环境光档/材质/畸变唯一运行态，
     runner 与 CAPTURE 服务传同一实例——两个出图链路消费同一状态）；缺省 None 时
-    自建（simulator.yaml 光照定义 + simulator_materials 目录 + materials 节激活档，
-    与 runner 缺省装配同源）。
+    自建（simulator.yaml 光照定义 + simulator_materials 目录 + 激活渲染档案的
+    畸变/线宽/材质初值，与 runner 缺省装配同源口径，issue #1412）。
 
     card_textures（#960）为任务卡像素契约服务（上传校验 + 渲染解码共用）；缺省
     None 时自建一个实例，且若 render_state 也是缺省自建的，把**同一实例**注入该
@@ -328,16 +323,21 @@ def create_panel_app(
     # 任务卡像素契约服务缺省自建（#960）：render_state 缺省装配时注入同一实例
     if card_textures is None:
         card_textures = CardTextureService()
-    # 渲染状态缺省自建（与 runner 同源装配）：lighting 节 + 材质目录 + materials 激活档
+    store = layout_store if layout_store is not None else LayoutStore()
+    profile_store_obj = profile_store if profile_store is not None else ProfileStore()
+    # 渲染状态缺省自建（与 runner 同源装配）：lighting 节 + 材质目录 + **激活档案**
+    # （issue #1412：畸变/线宽/材质初值从 active profile 取，与 runner 缺省装配
+    # 口径一致——runner 侧 profile 迁移与档案读取在 run_sim 启动段完成）
     if render_state is None:
         lighting_config = load_lighting_config()
+        profile = profile_store_obj.load_active()
         render_state = RenderState(
             lighting=lighting_config.definition,
             materials=load_material_catalog(),
             active_lighting=lighting_config.active,
-            active_materials=load_materials(),
-            distortion=load_camera_distortion(),
-            tray_line_width=load_tray_print_line_width(),
+            active_materials=dict(profile.materials),
+            distortion=tuple(profile.camera["distortion"][key] for key in DISTORTION_KEYS),
+            tray_line_width=profile.tray_print["ring_line_width"],
             card_textures=card_textures,
         )
     # OptiX 档位服务缺省自建（#961）：恒 unavailable（无 CAPTURE 选择绑定——
@@ -352,8 +352,6 @@ def create_panel_app(
     # 须在 "/" 根挂载之前注册——根 StaticFiles 会吞掉一切未匹配路径。
     app.mount("/materials", StaticFiles(directory=MATERIALS_DIR), name="materials-static")
     scene_lock = _SceneLock()
-    store = layout_store if layout_store is not None else LayoutStore()
-    profile_store_obj = profile_store if profile_store is not None else ProfileStore()
     # 旋转步进动画执行器（issue #553/#561）：面板自有观感服务，与 world 共享同一实例
     yaw_animator = YawAnimator(world)
     ctx = PanelContext(
