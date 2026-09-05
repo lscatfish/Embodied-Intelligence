@@ -10,10 +10,12 @@ from sim_world_testkit import GRIP_Z, _descend_to, _down_pose, _grip_block
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
 from simulator.config.mount import ToolheadMount
 from simulator.world.entities import (
-    BLOCK_EDGE,
+    BLOCK_EDGE_BY_COLOR,
     CARD_HALF_X,
     CARD_HALF_Y,
     CARD_Z,
+    EXTRA_BLOCK_COLORS,
+    SLOT_COLORS,
     TRAY_SLOT_HALF,
     BlockColor,
     BlockState,
@@ -517,13 +519,15 @@ def test_randomize_layout_keeps_blocks_on_table() -> None:
 
 
 def test_randomize_layout_blocks_rest_non_overlapping() -> None:
-    """randomize_layout 引擎内 3D 不重叠（ADR 0019）：全部静置台面（z≈0）、两两中心距 ≥ 边长。"""
+    """randomize_layout 引擎内 3D 不重叠（ADR 0019）：全部静置台面（z≈0）、两两中心距 ≥ 各自边长。"""
     world = default_world(seed=1)
     world.randomize_layout(42)
     positions = [(b["x"], b["y"]) for b in world.snapshot()["blocks"]]
+    blocks = world.blocks
     for i, (x, y) in enumerate(positions):
-        for px, py in positions[i + 1 :]:
-            assert math.hypot(x - px, y - py) >= BLOCK_EDGE - 1e-9
+        for j in range(i + 1, len(positions)):
+            px, py = positions[j]
+            assert math.hypot(x - px, y - py) >= max(blocks[i].edge, blocks[j].edge) - 1e-9
     assert all(abs(b.z) <= 1e-3 for b in world.blocks)
 
 
@@ -538,11 +542,13 @@ def test_randomize_layout_tray_in_scatter_area_blocks_stay_on_table() -> None:
     world.randomize_layout(42)
     # 全部静置台面（穿板/叠板/被弹出的方块 z 不会 ≈0）
     assert all(abs(b.z) <= 1e-3 for b in world.blocks)
-    # 两两中心距 ≥ 边长（沿用既有不重叠断言）
+    # 两两中心距 ≥ 各自边长（沿用既有不重叠断言）
     positions = [(b["x"], b["y"]) for b in world.snapshot()["blocks"]]
+    blocks = world.blocks
     for i, (x, y) in enumerate(positions):
-        for px, py in positions[i + 1 :]:
-            assert math.hypot(x - px, y - py) >= BLOCK_EDGE - 1e-9
+        for j in range(i + 1, len(positions)):
+            px, py = positions[j]
+            assert math.hypot(x - px, y - py) >= max(blocks[i].edge, blocks[j].edge) - 1e-9
     # footprint 四角均不在托盘板矩形内（散摆必须绕板；几何判据从公开实体直接计算）
     tray = world.tray
     c, s = math.cos(tray.yaw), math.sin(tray.yaw)
@@ -560,6 +566,50 @@ def test_randomize_layout_tray_in_scatter_area_blocks_stay_on_table() -> None:
             )
     # 托盘位姿保持裁判拖入的位置（randomize 不重摆托盘）
     assert (world.tray.x, world.tray.y, world.tray.yaw) == pytest.approx((-0.1, 0.0, 0.0))
+
+
+# ---------- 九块模式（#1421：青/粉/棕 28mm 台面散块） ----------
+
+
+def test_default_world_nine_blocks_mode() -> None:
+    """default_world(nine_blocks=True) 九块模式（#1421）：六块 + 青/粉/棕 28mm 散块。
+
+    九色各一、三色边长 0.028（六色 0.03）、托盘六槽不变（三色无槽位——槽位表
+    只含六色）、默认散摆两两中心距 ≥ 各自边长（无重叠）。
+    """
+    world = default_world(nine_blocks=True, seed=42)
+    assert len(world.blocks) == 9
+    for block in world.blocks:
+        assert block.edge == BLOCK_EDGE_BY_COLOR[block.color]
+        assert block.state is BlockState.ON_TABLE
+    for color in EXTRA_BLOCK_COLORS:
+        assert BLOCK_EDGE_BY_COLOR[color] == 0.028
+    # 托盘槽位只含六色（SLOT_COLORS 不变，三色无槽位）
+    assert tuple(world.tray.slot_centers()) == SLOT_COLORS
+    # 默认散摆无重叠（中心距 ≥ 各自边长；九块在散摆区互不压板/卡）
+    blocks = world.blocks
+    for i in range(len(blocks)):
+        for j in range(i + 1, len(blocks)):
+            assert math.hypot(blocks[i].x - blocks[j].x, blocks[i].y - blocks[j].y) >= max(
+                blocks[i].edge, blocks[j].edge
+            )
+
+
+def test_randomize_layout_nine_blocks_scatter() -> None:
+    """randomize_layout 九块散摆（#1421）：三色块只散摆台面、不进槽——全部块静置
+    台面（z≈0）、两两中心距 ≥ 各自边长、落点不在任何槽位（几何再推导 ON_TABLE）。
+    """
+    world = default_world(nine_blocks=True, seed=1)
+    world.randomize_layout(42)
+    assert all(b.state is BlockState.ON_TABLE for b in world.blocks)
+    assert all(abs(b.z) <= 1e-3 for b in world.blocks)
+    positions = [(b["x"], b["y"]) for b in world.snapshot()["blocks"]]
+    blocks = world.blocks
+    for i, (x, y) in enumerate(positions):
+        for j in range(i + 1, len(positions)):
+            px, py = positions[j]
+            assert math.hypot(x - px, y - py) >= max(blocks[i].edge, blocks[j].edge) - 1e-9
+        assert world.tray.slot_at(x, y) is None  # 散摆排除板矩形，落点不进槽
 
 
 # ---------- 引擎 3D 位姿与快照协议（issue #444 票 03） ----------
@@ -666,8 +716,9 @@ def test_panel_view_structure_and_engine_truth() -> None:
     assert set(view["toolhead"]) == set(snap["toolhead"]) | {"pump_on"}
     assert len(view["blocks"]) == len(world.blocks) == 6
     for block, item in zip(world.blocks, view["blocks"]):
-        assert set(item) == {"color", "x", "y", "yaw", "state", "pose3d"}
+        assert set(item) == {"color", "x", "y", "yaw", "state", "edge", "pose3d"}
         assert item["color"] == block.color.value
+        assert item["edge"] == block.edge  # 边长 per-block 携带（#1421）
         assert set(item["pose3d"]) == {"x", "y", "z", "qw", "qx", "qy", "qz"}
         # 局部系 x/y/yaw 由引擎投影回缓存（panel_view 内部 refresh_block），与引擎一致
         assert item["x"] == pytest.approx(block.x)
@@ -721,9 +772,10 @@ def test_panel_view_tray_taskcard_geometry() -> None:
         assert item["base_y"] == pytest.approx(cby)
         assert item["base_yaw"] == pytest.approx(world.table_yaw_to_base(card.yaw))
         assert item["z"] == CARD_Z
-    # geometry：单一事实源 = 实体/模块常量（前端不再复制几何常量表）
+    # geometry：单一事实源 = 实体/模块常量（前端不再复制几何常量表）；
+    # 方块边长 per-block（blocks[].edge，#1421），geometry 不再含 block_edge
     geometry = view["geometry"]
-    assert geometry["block_edge"] == BLOCK_EDGE
+    assert "block_edge" not in geometry
     assert geometry["plate_half_x"] == world.tray.plate.half_x
     assert geometry["plate_half_y"] == world.tray.plate.half_y
     assert geometry["plate_thickness"] == world.tray.plate.thickness
@@ -746,8 +798,8 @@ def test_panel_view_pose3d_carries_engine_z() -> None:
     world.set_block_pose(block, sx, sy, 0.0)
     world.step(500)
     item = next(i for i in world.panel_view()["blocks"] if i["color"] == "red")
-    # 落槽块：块心 z = 板面厚度 + 半边长（引擎沉降 ~0.1mm 软接触容差）
-    assert item["pose3d"]["z"] == pytest.approx(world.tray.plate.thickness + BLOCK_EDGE / 2.0, abs=1e-3)
+    # 落槽块：块心 z = 板面厚度 + 半边长（引擎沉降 ~0.1mm 软接触容差；半边长按块取）
+    assert item["pose3d"]["z"] == pytest.approx(world.tray.plate.thickness + block.edge / 2.0, abs=1e-3)
     assert item["state"] == "in_slot"
 
 
@@ -942,11 +994,14 @@ def test_panel_view_serializes_render_snapshot() -> None:
     world = default_world(seed=42)
     world.randomize_layout(seed=7)
     assert world.panel_view() == world.render_snapshot().as_view_dict()
-    # 快照结构齐备（blocks pose3d / tray pose3d / geometry / toolhead pump_on）
+    # 快照结构齐备（blocks pose3d/edge / tray pose3d / geometry / toolhead pump_on）
     snapshot = world.render_snapshot()
     assert len(snapshot.blocks) == 6
     assert all(len(block.pose3d) == 7 for block in snapshot.blocks)
-    assert snapshot.geometry.block_edge == BLOCK_EDGE
+    # 边长 per-block 携带（#1421）：六块默认全 0.03，与实体一致
+    assert {block.color: block.edge for block in snapshot.blocks} == {
+        block.color.value: block.edge for block in world.blocks
+    }
     assert snapshot.toolhead.pump_on is False
 
 

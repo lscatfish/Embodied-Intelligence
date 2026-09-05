@@ -19,10 +19,11 @@ import pytest
 from robot_protocol.pose import RobotPose, quaternion_inverse, quaternion_multiply
 from simulator.physics.ticker import PhysicsTicker
 from simulator.physics.world import ContactReport, PhysicsWorld
+from simulator.world.entities import BLOCK_EDGE_BY_COLOR, BlockColor
 
-# 方块半边长 / 边长（与实体口径 entities.py BLOCK_EDGE=0.03 一致）
-HALF = 0.015
-BLOCK_EDGE = 0.03
+# 方块半边长 / 边长（默认 30mm 块；边长单一数据源 BLOCK_EDGE_BY_COLOR，#1421）
+HALF = BLOCK_EDGE_BY_COLOR[BlockColor.RED] / 2.0
+BLOCK_EDGE = BLOCK_EDGE_BY_COLOR[BlockColor.RED]
 # 默认 500Hz 固定步长下的沉降步数（4 秒仿真，足够自由落体 + 弹跳稳定）
 SETTLE_STEPS = 2000
 # 方块质量（30mm 立方体，密度 1000 kg/m³）与重力

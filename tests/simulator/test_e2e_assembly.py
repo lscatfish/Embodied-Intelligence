@@ -69,7 +69,7 @@ from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.world.entities import (
-    BLOCK_EDGE,
+    BLOCK_EDGE_BY_COLOR,
     PLATE_THICKNESS,
     SLOT_COLORS,
     BlockColor,
@@ -78,6 +78,9 @@ from simulator.world.entities import (
 from simulator.world.layout import default_world
 from simulator.world.spring import SUCTION_REST_LENGTH
 from simulator.world.world import TABLE_SURFACE_Z
+
+# 六块同边长 30mm（默认六块；边长单一数据源 BLOCK_EDGE_BY_COLOR，按色取，#1421）
+BLOCK_EDGE = BLOCK_EDGE_BY_COLOR[BlockColor.RED]
 
 # 本文件是「从合成图真检出方块并抓放入槽」的端到端装配闭环，依赖真实 WebGL 渲染
 # （headless Edge 出图）——无浏览器/GPU 环境（CI、他机）整体跳过（tests/AGENTS.md 登记）

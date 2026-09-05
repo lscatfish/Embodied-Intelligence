@@ -72,6 +72,9 @@ class TestStaticScene:
             "block/green",
             "block/blue",
             "block/purple",
+            "block/cyan",
+            "block/pink",
+            "block/brown",
             "block_side",
             "tray_print_ink",
             "card/1",
@@ -154,7 +157,8 @@ class TestStaticScene:
             assert texture.fingerprint == source.fingerprint
 
     def test_block_face_colors_match_entities_js(self):
-        """六色表与 JS COLOR_RGB 单一源一致（防跨语言漂移，issue #503 语义）。"""
+        """九色表与 JS COLOR_RGB 单一源一致（防跨语言漂移，issue #503 语义；
+        #1421 追加青/粉/棕——正则表驱动自动覆盖新色）。"""
         text = _ENTITIES_JS.read_text(encoding="utf-8")
         js_colors = {name: int(value, 16) for name, value in re.findall(r"(\w+):\s*(0x[0-9a-fA-F]{6}),", text)}
         assert js_colors["red"] == _BLOCK_FACE_SRGB["red"]
@@ -328,7 +332,7 @@ class TestFrameInstances:
         block = snapshot.world.blocks[0]
         x, y, z, qw, qx, qy, qz = block.pose3d
         rotation = quaternion_to_rotation_matrix(qw, qx, qy, qz)
-        local = rotation @ [0.0, 0.0, snapshot.world.geometry.block_edge / 2.0 + 0.0001]
+        local = rotation @ [0.0, 0.0, block.edge / 2.0 + 0.0001]
         frame = frame_desc_from_snapshot(snapshot)
         # 同材质 + quad 的实例有二：方块贴纸与托盘槽色块——按贴近方块中心区分
         candidates = [
@@ -341,6 +345,40 @@ class TestFrameInstances:
         assert sticker.transform[3] == pytest.approx(x + local[0], abs=1e-9)
         assert sticker.transform[7] == pytest.approx(y + local[1], abs=1e-9)
         assert sticker.transform[11] == pytest.approx(z + local[2], abs=1e-9)
+
+    def test_nine_blocks_instance_edge_is_per_block(self):
+        """块实例缩放 per-block（#1421）：六色 0.03、青/粉/棕 28mm 块本体与贴纸
+        面片尺寸都取 0.028——与 WebGL buildEntities 同数据源（blocks[].edge）。"""
+        world = default_world(nine_blocks=True, seed=42)
+        snapshot = make_render_state().snapshot(world, VirtualCamera())
+        frame = frame_desc_from_snapshot(snapshot)
+        blocks = snapshot.world.blocks
+        assert len(blocks) == 9
+        bodies = [i for i in frame.instances if i.mesh == "cube" and i.material == "block_side"]
+        for block in blocks:
+            body = min(
+                bodies, key=lambda i: abs(i.transform[3] - block.pose3d[0]) + abs(i.transform[7] - block.pose3d[1])
+            )
+            # 块姿态含 yaw 旋转（默认散摆 yaw≠0），缩放读旋转列范数（轴对齐缩放 3×4 第一列 = R·(edge,0,0)）
+            assert math.hypot(body.transform[0], body.transform[4], body.transform[8]) == pytest.approx(block.edge)
+            sticker = next(
+                i
+                for i in frame.instances
+                if i.mesh == "quad"
+                and i.material == f"block/{block.color}"
+                and abs(i.transform[3] - block.pose3d[0]) < 1e-9
+            )
+            assert math.hypot(sticker.transform[0], sticker.transform[4], sticker.transform[8]) == pytest.approx(
+                block.edge
+            )
+        # 三色边长锚：青/粉/棕贴纸第一列范数恒 0.028（本体已在循环内逐块断言）
+        for color in ("cyan", "pink", "brown"):
+            assert any(
+                i.material == f"block/{color}"
+                and i.mesh == "quad"
+                and math.hypot(i.transform[0], i.transform[4], i.transform[8]) == pytest.approx(0.028)
+                for i in frame.instances
+            )
 
 
 class TestCameraMapping:

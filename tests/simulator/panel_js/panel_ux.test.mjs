@@ -26,7 +26,7 @@ test("clampToFence：界内不动（各轴原值返回）", () => {
 });
 
 test("clampToFence：界外钳到围栏边 [−extent+half, extent−half]（与服务端一致）", () => {
-  // 方块半边长 0.015（block_edge 0.03/2）、围栏半边长 0.6 → 边界 ±0.585
+  // 方块半边长 0.015（30mm 块；28mm 块为 0.014）、围栏半边长 0.6 → 边界 ±0.585
   assert.deepEqual(clampToFence(0.7, -0.7, 0.015, 0.015, 0.6), { x: 0.585, y: -0.585 });
   assert.deepEqual(clampToFence(-1.0, 0.5, 0.015, 0.015, 0.6), { x: -0.585, y: 0.5 });
 });
@@ -36,15 +36,16 @@ test("clampToFence：half_x ≠ half_y 时各轴独立钳制（托盘板矩形�
   assert.deepEqual(clampToFence(0.9, 0.9, 0.1485, 0.105, 0.6), { x: 0.4515, y: 0.495 });
 });
 
-test("dragHalfSize：四类对象半尺寸（方块/托盘/任务卡取 geometry，工作台不钳制）", () => {
+test("dragHalfSize：四类对象半尺寸（方块按块边长/托盘/任务卡取 geometry，工作台不钳制）", () => {
   const geometry = {
-    block_edge: 0.03,
     plate_half_x: 0.1485,
     plate_half_y: 0.105,
     card_half_x: 0.06,
     card_half_y: 0.045,
   };
-  assert.deepEqual(dragHalfSize("block", geometry), { x: 0.015, y: 0.015 }); // block_edge/2
+  // 方块半边长由调用方按被拖块从 view.blocks[].edge 传入（#1421 per-block）
+  assert.deepEqual(dragHalfSize("block", geometry, 0.03), { x: 0.015, y: 0.015 }); // 30mm 块
+  assert.deepEqual(dragHalfSize("block", geometry, 0.028), { x: 0.014, y: 0.014 }); // 28mm 块（青/粉/棕）
   assert.deepEqual(dragHalfSize("tray", geometry), { x: 0.1485, y: 0.105 });
   assert.deepEqual(dragHalfSize("card", geometry), { x: 0.06, y: 0.045 });
   assert.equal(dragHalfSize("workbench", geometry), null);
