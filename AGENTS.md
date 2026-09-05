@@ -36,6 +36,10 @@ uv run pytest --testmon
 
 # 启用随仓库 git hooks（新环境 clone 后执行一次；LFS 段维护以 .githooks/ 为准，勿再依赖 git lfs install）
 git config core.hooksPath .githooks
+# Windows 检出符号链接前置（Linux/macOS 默认无需）：先开 Windows 开发者模式再执行下面两步；
+# post-checkout/post-merge 钩子会自动重建被物化为指针文件的符号链接，其余 120000 条目由钩子覆盖
+git config core.symlinks true
+git checkout -- CLAUDE.md .claude/skills
 ```
 
 ## 架构
@@ -90,7 +94,7 @@ git config core.hooksPath .githooks
 | `tests/` | 测试树，按 src 三大顶层包分块：`embodied_agent/`（按功能模块分子目录）、`simulator/`、`robot_protocol/`；运行 `uv run pytest tests/ -v`。约定与运行方式见 [tests/AGENTS.md](tests/AGENTS.md) |
 | `tools/` | 独立辅助工具包，见 [tools/AGENTS.md](tools/AGENTS.md) 与 [README](tools/README.md) |
 | `native/` | OptiX/CUDA 生产渲染 sidecar wheel（`simulator_optix/`，#924/ADR 0025；extra `optix` + uv 路径源接入，普通 sync 不构建），见 [native/AGENTS.md](native/AGENTS.md) |
-| `.githooks/` | 随仓库提交的 git hooks：`post-checkout`（LFS 集成 + 新建 worktree 自动同步 uv 环境（全 extras，`--frozen`；native 构建失败自动回退去 optix））、`pre-push`（LFS 集成） |
+| `.githooks/` | 随仓库提交的 git hooks：`post-checkout`（LFS 集成 + 符号链接自动重建 + 新建 worktree 自动同步 uv 环境（全 extras，`--frozen`；native 构建失败自动回退去 optix））、`post-merge`（符号链接自动重建）、`pre-push`（LFS 集成）；符号链接重建逻辑共用 `symlink-repair.sh` |
 | `.github/` | CI 工作流（`ci.yml`、`warm-cache.yml`）与 PR 模板，只有main和building分支有pr的ci |
 | `assets/` | 预合成语音素材（`speech/*.wav`） |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案），仅主线无法运行时考虑 |
