@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""仿真 Web 面板吸盘/姿态人工干预路由（issue #868）：吸盘按钮/扶正/yaw 步进（5 端点）。
+"""仿真 Web 面板吸盘/姿态人工干预路由（issue #868）+ 裁判模式采图失败注入
+（issue #1403）：吸盘按钮/扶正/yaw 步进（5 端点）+ 一次一采图失败注入（2 端点）。
 
 自 `web/app.py` 单工厂纯搬迁（#868）：`world`/`scene_lock`/`yaw_animator` 闭包变量
 → `ctx.` 前缀机械改写，handler 内部逻辑一字不改（HTTP 面零变化）。
@@ -117,3 +118,25 @@ def register_panel_routes(router: APIRouter, ctx: PanelContext) -> None:
         except (ValueError, SimulatorError) as exc:
             return {"ok": False, "reason": str(exc)}
         return {"ok": True, "interrupted": not completed}
+
+    @router.post("/api/panel/fail_next_capture")
+    async def panel_fail_next_capture() -> dict:
+        """裁判模式一次一采图失败注入（issue #1403）：置位后下一次视觉 TCP CAPTURE
+        不写图、回 ``FAILED;0;CAPTURE;`` 并自动解除（消费一次即失效）。
+
+        与 grip/release 同属面板人工干预域（frontend 消费形态一致）：不改变世界
+        状态，故**不受场景锁约束**（锁的是布局冻结，不是裁判注入）；未接线
+        （非 `run_sim` 装配，无视觉 TCP 服务）返回 ok:false + 原因——失败如实
+        报告，不伪装注入成功。
+        """
+        controller = ctx.fail_next_capture() if ctx.fail_next_capture else None
+        if controller is None:
+            return {"ok": False, "reason": "仿真视觉服务未接线，无法注入采图失败"}
+        controller.arm_fail_next_capture()
+        return {"ok": True, "armed": True}
+
+    @router.get("/api/panel/fail_next_capture")
+    async def panel_fail_next_capture_status() -> dict:
+        """查询一次一采图失败注入是否已置位（arm 后等待下一次 CAPTURE 消费）。"""
+        controller = ctx.fail_next_capture() if ctx.fail_next_capture else None
+        return {"armed": controller is not None and controller.fail_next_capture_armed}
