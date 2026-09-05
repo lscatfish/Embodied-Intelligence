@@ -64,6 +64,7 @@ def test_capture_payload_from_snapshot_maps_fields() -> None:
     state = make_render_state()
     state.set_lighting("dim")
     state.set_distortion((-0.2, 0.05, 0.001, -0.002, 0.01))
+    state.set_tray_line_width(0.00035)
     snapshot = state.snapshot(world, VirtualCamera())
     payload = CapturePayload.from_snapshot(snapshot, engine="pathtrace", pt_samples=8)
 
@@ -85,6 +86,8 @@ def test_capture_payload_from_snapshot_maps_fields() -> None:
     assert payload.materials["tray_board"]["surface"] == "tray_board"
     # 畸变（OpenCV 次序 (k1,k2,p1,p2,k3)）与引擎参数原样直传
     assert payload.distortion == (-0.2, 0.05, 0.001, -0.002, 0.01)
+    # 托盘框线线宽（#1350）：快照运行值直传（出图页 decal 栅格化消费）
+    assert payload.tray_line_width == pytest.approx(0.00035)
     assert payload.engine == "pathtrace"
     assert payload.pt_samples == 8
 
@@ -103,6 +106,7 @@ def test_capture_payload_as_evaluate_args_serializes_fields() -> None:
     assert args["wrist_light"] == payload.wrist_light
     assert args["materials"] == payload.materials
     assert args["distortion"] == payload.distortion
+    assert args["tray_line_width"] == payload.tray_line_width
     assert args["engine"] == "raster"
     assert args["pt_samples"] is None
 

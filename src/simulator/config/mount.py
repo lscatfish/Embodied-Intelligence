@@ -29,15 +29,21 @@ glTF metallic-roughness 参数模型的唯一数据源——档案的**完整校
 （table=painted_steel、tray_board=tray_default）；未知 surface / 值非字符串/空串
 抛 SimulatorError。与 `lighting` 同口径：**只作启动初值，面板切换材质不写回 yaml**。
 
+托盘打印纹（#1350）：`tray_print` 节，唯一键 `ring_line_width` = 槽位同心方环
+框线线宽（米，默认 0.0002，可调范围 0.1~0.6mm，校验单一实现
+`validate_tray_line_width`）。面板实时调节 + 显式保存写回（同 #469 定案）；版式
+其余规格（20 线/1mm 间距/首线 0.5mm）是任务书/实测规格，不在本节约谈。
+
 持久化在仓库根 `simulator.yaml`（仿真器专属）——刻意不进根 `.env`（其与真机共读，
 仿真专属参数会污染真机配置面），不走 CLI 选项。**调参 = 面板实时调节 + 显式保存
 写回（issue #469）**：面板滑块调运行态（相机字段直写 + 吸盘 rematerialize，不自动
 落盘），「保存」按钮经 `save_toolhead_mount` 把当前参数写回 YAML（ruamel round-trip
 保留注释/格式）；「重置为文件值」重读。文件缺失时全部取内置默认值；未知键/非法
 YAML 抛 SimulatorError，不兜底。本模块是 `simulator.yaml` 的唯一加载入口：顶层节
-白名单（camera/suction/collision/lighting）在此维护，`load_sim_config` 统一做文件
-读 + YAML 解析 + 顶层校验，各节 loader（load_toolhead_mount / load_collision_limits
-/ load_lighting_preset）只解析自己关心的节；写回只写 camera/suction 两节的合法键。
+白名单（camera/suction/collision/lighting/materials/render/tray_print）在此维护，
+`load_sim_config` 统一做文件读 + YAML 解析 + 顶层校验，各节 loader
+（load_toolhead_mount / load_collision_limits / load_lighting_preset /
+load_tray_print_line_width）只解析自己关心的节；写回只写各 save_* 自己的合法键。
 """
 
 from __future__ import annotations
@@ -80,11 +86,14 @@ _LIGHTING_KEYS = ("active", "presets", "wrist", "shadow", "pathtrace")
 # render 节子键白名单（#923 新 schema：backend/webgl/optix 三键；旧 engine/pt_samples
 # 顶层键不在白名单内，出现即拒绝——v1.0.0 不兼容删除，ADR 0025）
 _RENDER_KEYS = ("backend", "webgl", "optix")
+# tray_print 节子键白名单（#1350：托盘槽位同心方环打印纹线宽，面板可调 + 显式保存）
+_TRAY_PRINT_KEYS = ("ring_line_width",)
 # 顶层节白名单（simulator.yaml 唯一加载入口）：camera/suction 归工具头（ADR 0018），
 # collision 归运动碰撞钳制超限阈值（issue #444 票 06），lighting 归光照定义
 # （#923/ADR 0025），materials 归表面材质激活名（issue #742 / #752 PR-3），
-# render 归渲染后端配置（#923/ADR 0025）；其余节未知即拒绝
-_KNOWN_SECTIONS = ("camera", "suction", "collision", "lighting", "materials", "render")
+# render 归渲染后端配置（#923/ADR 0025），tray_print 归托盘打印纹版式可调参数
+# （#1350）；其余节未知即拒绝
+_KNOWN_SECTIONS = ("camera", "suction", "collision", "lighting", "materials", "render", "tray_print")
 
 # 出图引擎（拟真渲染，2026-08-24 目标「分不清楚真假」）：raster = 光栅直出（~50ms/帧，
 # 面板预览与测试快路径）；pathtrace = 路径追踪（three-gpu-pathtracer：面积光连续软
@@ -121,6 +130,30 @@ DEFAULT_RENDER_BACKEND = "auto"
 # reference 已删除不保留别名——v1.0.0 破坏性 schema 收口期）
 OPTIX_PROFILES = ("performance", "balanced", "quality", "full_resolution")
 DEFAULT_OPTIX_PROFILE = "full_resolution"
+
+# 托盘槽位同心方环打印纹线宽（#1350，面板可调 + 显式保存写回 tray_print 节）：
+# 默认 0.2mm（owner 裁决 2026-09-05；旧 0.4mm 来自真机打印件实测 0.31~0.52mm
+# 半峰宽，但实拍清晰度有限、口径有误差）。可调范围 0.1~0.6mm——低于 0.1mm 在
+# 出图分辨率下无法栅格化，高于 0.6mm 与 1mm 线间隔不成比例。版式其余规格
+# （20 线/1mm 间距/首线 0.5mm）是任务书/实测规格，不可调（#1347）。
+DEFAULT_TRAY_LINE_WIDTH_M = 0.0002
+TRAY_LINE_WIDTH_MIN_M = 0.0001
+TRAY_LINE_WIDTH_MAX_M = 0.0006
+
+
+def validate_tray_line_width(value: object, where: str = "tray_print.ring_line_width") -> float:
+    """托盘框线线宽校验共享实现（load/save/面板 API 同源）：非数值或超出
+    0.1~0.6mm 可调范围抛 SimulatorError（文案单一来源，与 _validated_optix_profile
+    同模式）。"""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise SimulatorError(f"{where} 必须是数值（米），得到 {value!r}")
+    width = float(value)
+    if not (TRAY_LINE_WIDTH_MIN_M <= width <= TRAY_LINE_WIDTH_MAX_M):
+        raise SimulatorError(
+            f"{where} 超出可调范围 [{TRAY_LINE_WIDTH_MIN_M}, {TRAY_LINE_WIDTH_MAX_M}] 米"
+            f"（{TRAY_LINE_WIDTH_MIN_M * 1000}~{TRAY_LINE_WIDTH_MAX_M * 1000}mm），得到 {width}"
+        )
+    return width
 
 
 @dataclass(frozen=True)
@@ -425,6 +458,20 @@ def load_camera_distortion(path: Path = MOUNT_CONFIG_PATH) -> tuple[float, float
         camera.get("p2", 0.0),
         camera.get("k3", 0.0),
     )
+
+
+def load_tray_print_line_width(path: Path = MOUNT_CONFIG_PATH) -> float:
+    """读 tray_print 节框线线宽（米）；文件缺失/节缺省/键缺省返回内置默认 0.2mm。
+
+    值经 validate_tray_line_width 校验（0.1~0.6mm 可调范围），非法值抛
+    SimulatorError（不兜底）。版式其余规格（20 线/1mm 间距/首线 0.5mm）是
+    任务书/实测规格，不在可调范围（#1347）。
+    """
+    data = load_sim_config(path)
+    if data.get("tray_print") is None:  # 空节（tray_print:）= 全键缺省，与 lighting 空节口径一致
+        return DEFAULT_TRAY_LINE_WIDTH_M
+    tray_print = _read_section(data, "tray_print", _TRAY_PRINT_KEYS, path)
+    return validate_tray_line_width(tray_print.get("ring_line_width", DEFAULT_TRAY_LINE_WIDTH_M))
 
 
 def load_collision_limits(path: Path = MOUNT_CONFIG_PATH) -> CollisionLimits:
@@ -810,6 +857,25 @@ def save_camera_distortion(coeffs: tuple[float, float, float, float, float], pat
         data["camera"] = camera
     for key, value in zip(_CAMERA_LENS_KEYS, validate_distortion(coeffs), strict=True):
         camera[key] = value
+    _dump_yaml_roundtrip(yaml_rt, data, path)
+
+
+def save_tray_print_line_width(width_m: float, path: Path = MOUNT_CONFIG_PATH) -> None:
+    """把托盘框线线宽写回 `simulator.yaml` tray_print 节（#1350 面板「保存」）。
+
+    - 先经 validate_tray_line_width 校验（与 load 同源——不出现「能写进文件却读
+      不回来」的值，同 save_render_optix_profile 模式）；
+    - ruamel.yaml round-trip：保留既有注释/格式/其他节，只写
+      `tray_print.ring_line_width` 一个键；
+    - 文件不存在则新建（含父目录缺失），非法 YAML / 顶层非映射抛 SimulatorError。
+    """
+    width = validate_tray_line_width(width_m)
+    yaml_rt, data = _load_yaml_roundtrip(path)
+    tray_print = data.get("tray_print")
+    if not isinstance(tray_print, dict):
+        tray_print = {}
+        data["tray_print"] = tray_print
+    tray_print["ring_line_width"] = width
     _dump_yaml_roundtrip(yaml_rt, data, path)
 
 

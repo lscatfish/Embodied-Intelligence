@@ -30,6 +30,24 @@ def _png_bytes(image: np.ndarray) -> bytes:
     return buffer.tobytes()
 
 
+def test_tray_line_width_runtime_switch_and_validation() -> None:
+    """框线线宽（#1350）：快照携带运行值；set_tray_line_width 原子切换、越界抛
+    SimulatorError 且运行态不变（校验单一来源 = config.mount.validate_tray_line_width）。"""
+    import pytest
+
+    from simulator.world.errors import SimulatorError
+
+    world = default_world(seed=42)
+    state = make_render_state()
+    assert state.snapshot(world, VirtualCamera()).tray_line_width == pytest.approx(0.0002)  # 默认 0.2mm
+    state.set_tray_line_width(0.0005)
+    assert state.view().tray_line_width == pytest.approx(0.0005)
+    assert state.snapshot(world, VirtualCamera()).tray_line_width == pytest.approx(0.0005)
+    with pytest.raises(SimulatorError, match="tray_print.ring_line_width"):
+        state.set_tray_line_width(0.001)  # 越界（> 0.6mm）
+    assert state.view().tray_line_width == pytest.approx(0.0005)  # 拒绝后运行态不变
+
+
 def test_snapshot_exposes_only_normalized_card_textures() -> None:
     """最终 RenderSnapshot：卡片内容只在 card_textures（升序、占位/上传图正确），
     world.task_cards[*].image_bytes 已清为 None（原始字节不构成第二条渲染路径）。"""

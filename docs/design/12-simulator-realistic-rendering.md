@@ -141,7 +141,7 @@ baseColor + metallic + roughness（涂漆面加 clearcoat）。理由：three.js
 
 ### 8.5 程序纹理与打印件（同一真实感来源：材质档案 + 确定性生成）
 
-- **`scene/textures/`**：prng.js（mulberry32/hash2i/valueNoise/fbm 纯逻辑，node 单测）；paper.js（白纸/A4：纤维颗粒 ±2% + 低频斑驳 ±2.5% + 零星浅渍 + 粗糙度扰动图——半哑光 0.7 基准让面积光下出现参照图的成片缎面反光）；steel.js（喷漆钢板：albedo 细斑点 + 橘皮法线图——**橘皮泡径必须 2mm 量级**，波长大了就成锤纹钣金）；grain.js（方块白坯/贴纸细颗粒 ±1.5%）；tray_print.js（托盘槽位同心方环打印纹 decal：透明底独立网格，**20 线、1mm 等距、首线中心距色块外缘 0.5mm、0.4mm 灰黑油墨线**——#1347 按任务书「每条线间隔为 1mm」+ 真机打印件实测定参，版式数学纯函数 node 单测；打印内容独立于材质档案存续，换纸面材质环纹不丢）。OptiX 出图路径的环带以细面片几何镜像同一版式（`render/optix/params.py`，常量镜像由 test_params.py 锁跨语言同步）。
+- **`scene/textures/`**：prng.js（mulberry32/hash2i/valueNoise/fbm 纯逻辑，node 单测）；paper.js（白纸/A4：纤维颗粒 ±2% + 低频斑驳 ±2.5% + 零星浅渍 + 粗糙度扰动图——半哑光 0.7 基准让面积光下出现参照图的成片缎面反光）；steel.js（喷漆钢板：albedo 细斑点 + 橘皮法线图——**橘皮泡径必须 2mm 量级**，波长大了就成锤纹钣金）；grain.js（方块白坯/贴纸细颗粒 ±1.5%）；tray_print.js（托盘槽位同心方环打印纹 decal：透明底独立网格，**20 线、1mm 等距、首线中心距色块外缘 0.5mm、灰黑油墨线默认 0.2mm 面板可调（0.1~0.6mm，#1350——旧默认 0.4mm 来自真机实测半峰宽 0.31~0.52mm，实拍清晰度有限口径有误差，owner 裁决改默认 0.2mm）**——#1347 按任务书「每条线间隔为 1mm」+ 真机打印件实测定参，版式数学纯函数 node 单测；打印内容独立于材质档案存续，换纸面材质环纹不丢；线宽运行值唯一权威 = 服务端 RenderState（simulator.yaml `tray_print:` 节持久化），decal 画布 4096 宽（≈13.8px/mm，0.2mm ≈ 2.8px 正常栅格化）。OptiX 出图路径的环带以细面片几何镜像同一版式、同源消费快照线宽（`render/optix/params.py`，固定版式常量由 test_params.py 锁跨语言同步）。
 - **档案联动**：材质档案可选 `texture` 键声明纹理族（`paper`/`steel`，注册表唯一数据源在 textures/index.js——档案说「我是纸」，程序纹理负责「纸长什么样」）；parseProfile 校验非空字符串，族合法性应用时抛错（与 lighting 同分工）。
 - 全部纹理种子确定性生成（同种子同图），CanvasTexture 懒生成 + 模块级缓存（2048² 逐像素 fbm 秒级一次性成本，切材质复用）。
 - **UV/翻转坑**：PlaneGeometry 局部 +y 对 texture v=1，CanvasTexture flipY 使 canvas 行 0（顶）对 v=1——局部 y 到 canvas 行必须翻转，且非方形板面（A4 297×210）画布要按长宽比开，否则版式上下颠倒/拉伸（tray_print.js 注释即踩坑记录）。
