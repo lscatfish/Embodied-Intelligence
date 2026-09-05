@@ -114,6 +114,8 @@ class CapturePayload:
     materials: dict[str, dict]  # {surface: 完整材质档案 payload}
     # 镜头畸变五系数 (k1,k2,p1,p2,k3)，None/全零 = 无畸变（#795 shader 后处理）
     distortion: tuple[float, float, float, float, float] | None
+    # 托盘框线打印纹线宽（米，#1350 面板可调；出图页 decal 栅格化消费）
+    tray_line_width: float
     # 任务卡纹理引用（slot 升序；只携带身份不携带像素，#960）
     card_texture_refs: list[CardTextureRef] = field(default_factory=list)
     surface_texture_refs: list[SurfaceTextureRef] = field(default_factory=list)
@@ -147,6 +149,7 @@ class CapturePayload:
             wrist_light=snapshot.wrist_light,
             materials={surface: profile.payload() for surface, profile in snapshot.materials.items()},
             distortion=snapshot.distortion,
+            tray_line_width=snapshot.tray_line_width,
             card_texture_refs=[
                 CardTextureRef(
                     slot_index=texture.slot_index,

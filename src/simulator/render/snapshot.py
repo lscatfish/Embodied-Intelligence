@@ -271,6 +271,8 @@ class RenderSnapshot:
     lighting 为完整光照定义（含 wrist 参数）、active_lighting 为当前环境档 id；
     wrist_light 为腕部光开关（真值 = world.toolhead.light_on，DO_00 协议为源）；
     materials 为每个 surface 的完整已校验档案；distortion 为镜头畸变五系数；
+    tray_line_width 为托盘框线打印纹线宽（米，#1350 面板可调——WebGL decal
+    栅格化与 OptiX 环条几何两端同消费本字段）；
     card_textures 为任务卡规范化纹理（按 slot_index 升序、槽位唯一，#960——
     adapter 只从这里读卡片内容，不消费原始编码字节）。
     adapter（WebGL/OptiX）只消费本对象，不持有可变世界引用或各自状态副本。
@@ -283,6 +285,7 @@ class RenderSnapshot:
     wrist_light: bool
     materials: Mapping[str, MaterialProfile]
     distortion: tuple[float, float, float, float, float]
+    tray_line_width: float
     card_textures: tuple[CardTextureSnapshot, ...] = ()
     surface_textures: tuple[TextureMap, ...] = ()
     surface_texture_bindings: Mapping[str, SurfaceTextureBinding] = MappingProxyType({})

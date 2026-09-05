@@ -57,6 +57,7 @@ from simulator.config.mount import (
     load_lighting_config,
     load_materials,
     load_render_config,
+    load_tray_print_line_width,
 )
 from simulator.config.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
 from simulator.motion.motion_executor import MotionExecutor
@@ -172,6 +173,7 @@ async def run_sim(
         active_lighting=lighting_config.active,
         active_materials=load_materials(),
         distortion=load_camera_distortion(),
+        tray_line_width=load_tray_print_line_width(),
         card_textures=card_textures,
     )
 

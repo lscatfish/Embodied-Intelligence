@@ -86,15 +86,16 @@ _BLOCK_SIDE_SRGB = 0xF0F0F0
 _FLANGE_SRGB = 0xCCCCCC
 _SUCTION_SRGB = 0x333333
 
-# 托盘槽位同心方环打印纹版式（#1347）：唯一源在 web/static/scene/textures/
+# 托盘槽位同心方环打印纹版式（#1347）：固定规格唯一源在 web/static/scene/textures/
 # tray_print.js，本组为镜像（test_params.py 锁两组常量一致，防跨语言漂移）——
-# 任务书「每条线间隔为 1mm」；真机打印件实测 20 条、首线中心距色块外缘 0.5mm、
-# 线宽 ~0.4mm（参照图 tests/embodied_agent/data/pack4_task2/photos/
-# 00_20260801113939064.jpg，标尺 9.57px/mm）
+# 任务书「每条线间隔为 1mm」；真机打印件实测 20 条、首线中心距色块外缘 0.5mm
+# （参照图 tests/embodied_agent/data/pack4_task2/photos/
+# 00_20260801113939064.jpg，标尺 9.57px/mm）。线宽自 #1350 起为面板可调运行值
+# （snapshot.tray_line_width，默认见 config/mount.py DEFAULT_TRAY_LINE_WIDTH_M），
+# 不再是模块常量
 _RING_COUNT = 20
 _RING_FIRST_OFFSET_M = 0.0005
 _RING_SPACING_M = 0.001
-_RING_LINE_WIDTH_M = 0.0004
 # 墨色等效实心灰：JS 透明油墨 rgba(20,20,20,0.7) 叠在纸面（~0.85 sRGB 白）上的
 # 混合结果 ≈ 0.31 sRGB（native 实例无半透明，取等效实心色）
 _TRAY_PRINT_INK_SRGB = 0x4F4F4F
@@ -392,7 +393,12 @@ def texture_descs_from_snapshot(snapshot: RenderSnapshot) -> tuple[TextureDesc, 
 
 
 def _tray_print_instances(
-    tray_transform: tuple[float, ...], local_x: float, local_y: float, plate_top_z: float, slot_patch_half: float
+    tray_transform: tuple[float, ...],
+    local_x: float,
+    local_y: float,
+    plate_top_z: float,
+    slot_patch_half: float,
+    line_width_m: float,
 ) -> list[InstanceDesc]:
     """单个槽位的同心方环打印纹实例（#1347）：JS tray_print.js 版式的几何镜像。
 
@@ -400,10 +406,11 @@ def _tray_print_instances(
     4 条细面片（上下横条含角部、左右竖条让开角部，并集恰为 [h−w/2, h+w/2] 的
     方环带——与 canvas strokeRect 斜接角同覆盖域）；环中心半宽 h = 槽半宽 +
     首线偏移 + k×线间隔。条中心 z = 板顶 + 0.8mm，与 JS decal 平面同高（槽色块
-    +0.5mm 之上，几何上与色块不交叠）。
+    +0.5mm 之上，几何上与色块不交叠）。线宽 w = line_width_m（快照运行值，
+    #1350 面板可调）。
     """
     z = plate_top_z + 0.0008
-    w = _RING_LINE_WIDTH_M
+    w = line_width_m
     instances: list[InstanceDesc] = []
     for k in range(_RING_COUNT):
         h = slot_patch_half + _RING_FIRST_OFFSET_M + k * _RING_SPACING_M
@@ -559,7 +566,12 @@ def frame_desc_from_snapshot(snapshot: RenderSnapshot) -> FrameDesc:
         instances.append(InstanceDesc("quad", f"block/{color}", patch))
         instances.extend(
             _tray_print_instances(
-                tray_transform, local_x, local_y, geometry.plate_thickness / 2.0, geometry.slot_patch_half
+                tray_transform,
+                local_x,
+                local_y,
+                geometry.plate_thickness / 2.0,
+                geometry.slot_patch_half,
+                snapshot.tray_line_width,
             )
         )
 
