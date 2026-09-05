@@ -1020,7 +1020,7 @@ class VmHeightSeam:
         return self.table_touch_z
 
     def build_pick_target(self, measurement, *, press_m):
-        return assemble_pick_target(measurement, press_m=press_m)
+        return assemble_pick_target(measurement, press_m=press_m, table_touch_z_m=self.table_touch_z)
 
     def build_place_in_slot_target(self, tray, carried):
         return assemble_place_in_slot_target(tray, carried)
@@ -1064,7 +1064,7 @@ class FakeCompensationVision:
         board_offset=(0.0, 0.0),
         board_rotation_deg=0.0,
         block_positions=None,
-        table_touch_z=None,
+        table_touch_z=0.0,
     ):
         self.placed: list[str] = []
         self.extra_candidates = extra_candidates or {}
@@ -1086,7 +1086,8 @@ class FakeCompensationVision:
         self.board_offset = board_offset
         self.board_rotation_deg = board_rotation_deg
         self.block_positions = block_positions or {}
-        # #590 台面存档 seam：None = VM 后端无存档（抓放 z 语义保持原样）
+        # #1397 台面存档 seam：缺省 0.0（测试网格世界台面 z=0）；显式传 None 模拟
+        # 台面缺失（assemble_pick_target 单点抛错，旧「原 z 直传」兜底已退休）
         self._table_touch_z = table_touch_z
         self.robot = None  # _wire 接线：读取已施加补偿
 
@@ -1197,8 +1198,9 @@ class FakeCompensationVision:
         return self._table_touch_z
 
     def build_pick_target(self, measurement, *, press_m):
-        """高度组装复用生产单点（issue #637 → #1332）：逐实例测量入参，公式在生产纯函数。"""
-        return assemble_pick_target(measurement, press_m=press_m)
+        """高度组装复用生产单点（issue #637 → #1332 逐实例化）：台面接触基准经
+        替身注入 seam，公式在生产纯函数，零复制。"""
+        return assemble_pick_target(measurement, press_m=press_m, table_touch_z_m=self._table_touch_z)
 
     def build_place_in_slot_target(self, tray, carried):
         return assemble_place_in_slot_target(tray, carried)
@@ -1391,14 +1393,14 @@ class FakePlacementVision(VmHeightSeam):
         tray_found=True,
         probe_ok=True,
         image_dir=None,
-        table_touch_z=None,
+        table_touch_z=0.0,
     ):
         self.block_found = block_found
         self.tray_found = tray_found
         self.probe_ok = probe_ok
         self._image_dir = image_dir
-        # #637 高度存档 seam：None = VM 后端无存档（build_pick_target 原 z 不动），
-        # 注入值经生产 assemble_pick_target 单点组装（与 FakeCompensationVision 同款）
+        # #1397 高度组装支撑面：台面接触高度缺省 0.0（测试网格世界台面 z=0）；
+        # 需要"台面缺失抛错"守卫场景的用例显式传 None（assemble_pick_target 单点抛错）
         self._table_touch_z = table_touch_z
 
     async def probe(self):
@@ -1444,8 +1446,8 @@ class FakePlacementVision(VmHeightSeam):
         return self._table_touch_z
 
     def build_pick_target(self, measurement, *, press_m):
-        """高度组装复用生产单点（issue #637 → #1332 逐实例测量入参）。"""
-        return assemble_pick_target(measurement, press_m=press_m)
+        """高度组装复用生产单点（issue #637 → #1332 逐实例测量入参，#1397 支撑平面）。"""
+        return assemble_pick_target(measurement, press_m=press_m, table_touch_z_m=self._table_touch_z)
 
 
 class FakeRobotService:

@@ -19,8 +19,15 @@ from typing import Literal
 import cv2
 
 from embodied_agent.camera.model import GlobalCameraModel
+from embodied_agent.camera.store import PlaneArchives
 from embodied_agent.logging_utils import logged
-from embodied_agent.robot.placement.math import PickTarget
+from embodied_agent.robot.placement.math import (
+    PickTarget,
+    free_top_z,
+    require_finite_height,
+    slot_top_z,
+    stack_top_z,
+)
 from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.capture import FrameSource
 from embodied_agent.vision.models import (
@@ -128,59 +135,64 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
-# ─── 抓放目标高度组装纯函数（公式唯一实现，issue #637 → #1332 逐实例化）───
-# 输入已是逐实例测量（BlockMeasurement 携带顶面接触 Z/块高/绑定帧），
-# 不做任何取数：高度或质量缺失直接结构化失败——不存在全局块高或存档
-# 兜底分支（issue #1332 决议 19）。测试替身直接复用本组纯函数注入数据，
-# 不复制公式（同一生产数学只锁一层）。
+# ─── 抓放目标高度组装纯函数（公式唯一实现，issue #637 → #1332 逐实例化 → #1397 收口）───
+# 输入已是逐实例测量（BlockMeasurement 携带块高/质量闸），顶面由「当前支撑平面 +
+# 块自身高度」解算（free_top_z/slot_top_z/stack_top_z，单点在 robot/placement/math.py），
+# 不做任何取数：高度/支撑面缺失或 NaN 直接结构化失败——不存在全局块高、颜色默认
+# 高度、旧绝对 Z 存档兜底分支（issue #1332 决议 19 / #1397）。测试替身直接复用
+# 本组纯函数注入数据，不复制公式（同一生产数学只锁一层）。
 
 
-def assemble_pick_target(measurement: BlockMeasurement, *, press_m: float) -> PickTarget:
-    """抓取目标组装（方案 §7.2）：z = 当前实例顶面接触高度 − 下压量。
+def assemble_pick_target(
+    measurement: BlockMeasurement,
+    *,
+    press_m: float,
+    table_touch_z_m: float,
+) -> PickTarget:
+    """抓取目标组装（方案 §7.2，#1397 收口）：z = 台面接触高度 + 块高 − 下压量。
 
+    顶面由当前支撑平面（台面接触高度，调用方从平面存档取）与当前实例块高
+    解算（free_top_z），不再消费测量时的绝对顶面 Z（旧绝对 Z 兜底退休）。
     下压量（press_m）是吸盘弹簧安全余量（config 热更新量，调用方显式传入）。
     XY/角度/姿态基准取多目联合结果与动作绑定帧。
     """
     measurement.require_executable(action="抓取")
-    assert measurement.top_contact_z_m is not None and measurement.xy_m is not None
+    assert measurement.xy_m is not None
+    top_z = free_top_z(table_touch_z_m, measurement.height_m) - require_finite_height(press_m, "下压量")
     return PickTarget(
         x=measurement.xy_m[0],
         y=measurement.xy_m[1],
-        z=measurement.top_contact_z_m - press_m,
+        z=top_z,
         angle_deg=measurement.angle_deg if measurement.angle_deg is not None else 0.0,
         capture_pose=measurement.capture_pose,
     )
 
 
 def assemble_place_in_slot_target(tray: TrayObject, carried: BlockMeasurement) -> PickTarget:
-    """入槽目标组装（方案 §7.2）：z = 槽面接触高度(tray.z) + 被放实例自身高度。"""
+    """入槽目标组装（方案 §7.2，#1397 收口）：z = 槽底接触高度 + 被放实例自身高度。"""
     carried.require_executable(action="入槽")
-    if carried.height_m is None:
-        raise ValueError(f"物块 {carried.color} 物理块高未确定（台面基准缺失），禁止入槽")
     assert carried.capture_pose is not None
     return PickTarget(
         x=tray.x,
         y=tray.y,
-        z=tray.z + carried.height_m,
+        z=slot_top_z(tray.z, carried.height_m),
         angle_deg=carried.angle_deg if carried.angle_deg is not None else tray.angle,
         capture_pose=carried.capture_pose,
     )
 
 
 def assemble_place_on_block_target(support: BlockMeasurement, carried: BlockMeasurement) -> PickTarget:
-    """叠放目标组装（方案 §7.2）：z = 承载实例顶面接触高度 + 被放实例自身高度。
+    """叠放目标组装（方案 §7.2，#1397 收口）：z = 承载实例顶面接触高度 + 被放实例自身高度。
 
     承载块顶面必须当前重新观测（不沿用旧测量）；XY 落在承载块顶面中心。
     """
     support.require_executable(action="叠放承载")
     carried.require_executable(action="叠放")
-    if carried.height_m is None:
-        raise ValueError(f"物块 {carried.color} 物理块高未确定（台面基准缺失），禁止叠放")
     assert support.xy_m is not None and carried.capture_pose is not None
     return PickTarget(
         x=support.xy_m[0],
         y=support.xy_m[1],
-        z=support.top_contact_z_m + carried.height_m,
+        z=stack_top_z(support.top_contact_z_m, carried.height_m),
         angle_deg=carried.angle_deg if carried.angle_deg is not None else 0.0,
         capture_pose=carried.capture_pose,
     )
@@ -821,9 +833,32 @@ class VisionService:
         return backend.table_plane_touch_z() if backend is not None else None
 
     def slot_floor_touch_z(self) -> float | None:
-        """槽底接触高度（找槽解算平面/归中双拍平面口径，issue #673）；未存档返回 None。"""
+        """槽底接触高度（找槽解算/归中双拍平面口径，issue #673）；未存档返回 None。"""
         backend = self._opencv_backend
         return backend.slot_floor_touch_z() if backend is not None else None
+
+    def plane_revision(self) -> int:
+        """当前平面存档 revision（#1397）。
+
+        动作目标组装（build_*）据此校验「支持平面未过期」：调用方在观测/冻结
+        时刻记录的 revision 与当前存档不一致 = 平面已重标定，旧坐标作废，必须
+        抛错重算（不静默用旧值）。无平面存档抛 PlaneNotCalibratedError（现有
+        无平面错误路径）。
+        """
+        return self._require_plane_archives(expected=None).revision
+
+    def _require_plane_archives(self, expected: int | None) -> PlaneArchives:
+        """平面存档读取闸：无存档抛 PlaneNotCalibratedError；expected 非 None 且与
+        当前 revision 不一致抛 ValueError（revision 不一致必须抛错，#1397）。"""
+        backend = self._opencv_backend
+        if backend is None:
+            raise RuntimeError("平面存档查询需要 OpenCV 视觉后端")
+        archives = backend.plane_archives()
+        if archives is None:
+            raise PlaneNotCalibratedError()
+        if expected is not None and expected != archives.revision:
+            raise ValueError(f"平面存档 revision 不一致：调用方期望 {expected}，当前 {archives.revision}")
+        return archives
 
     def effective_model(self) -> GlobalCameraModel | None:
         """当前生效全局相机模型（backend 等效视图，含运行时畸变开关语义，#670 期 1）。
@@ -835,28 +870,102 @@ class VisionService:
         stored = backend.stored_model() if backend is not None else None
         return stored.model if stored is not None else None
 
-    # ─── 抓放目标组装（高度语义单点，issue #637 → #1332 逐实例化）───
+    # ─── 抓放目标组装（高度语义单点，issue #637 → #1332 逐实例化 → #1397 收口）───
 
-    def build_pick_target(self, measurement: BlockMeasurement, *, press_m: float) -> PickTarget:
-        """抓取目标组装（方案 §7.2）：z = 当前实例顶面接触 Z − press_m。
+    def build_pick_target(
+        self,
+        measurement: BlockMeasurement,
+        *,
+        press_m: float,
+        expected_plane_revision: int | None = None,
+    ) -> PickTarget:
+        """抓取目标组装（方案 §7.2，#1397 收口）：z = 当前台面接触高度 + 块高 − press_m。
 
-        measurement 来自 MultiViewHeightMeasurement（顶面接触 Z 是当前实例
-        主高度真值）；质量闸未过或高度缺失直接结构化失败，无兜底。press_m
-        由调用方显式传入（grip_press_m 是 config 热更新量，本服务不持 config）。
+        顶面由当前平面存档（台面）与当前实例块高解算，不消费测量时的绝对顶面 Z；
+        台面未标定抛 PlaneNotCalibratedError；height_m 缺失直接失败（无旧绝对 Z
+        兜底）。measurement 来自 MultiViewHeightMeasurement（质量闸未过或高度缺失
+        显式结构化失败）。press_m 由调用方显式传入（grip_press_m 是 config 热更新量，
+        本服务不持 config）。expected_plane_revision 非 None 时与当前平面存档
+        revision 不一致（平面已重标定）抛 ValueError——调用方须重观测，不静默用旧值。
         """
-        return assemble_pick_target(measurement, press_m=press_m)
+        archives = self._require_plane_archives(expected=expected_plane_revision)
+        return assemble_pick_target(
+            measurement,
+            press_m=press_m,
+            table_touch_z_m=require_finite_height(archives.table_touch_z, "台面接触高度"),
+        )
 
-    def build_place_in_slot_target(self, tray: TrayObject, carried: BlockMeasurement) -> PickTarget:
-        """入槽目标组装（方案 §7.2）：z = 槽面接触(tray.z) + 被放实例自身高度。"""
+    def build_place_in_slot_target(
+        self,
+        tray: TrayObject,
+        carried: BlockMeasurement,
+        *,
+        expected_plane_revision: int | None = None,
+    ) -> PickTarget:
+        """入槽目标组装（方案 §7.2，#1397 收口）：z = 槽底接触高度(tray.z) + 被放实例自身高度。
+
+        tray.z 是检测时槽底存档平面解算值；expected_plane_revision 非 None 且与
+        当前存档不一致抛 ValueError（平面已重标定 → tray 坐标整体作废，须重观测）。
+        无平面存档抛 PlaneNotCalibratedError。
+        """
+        self._require_plane_archives(expected=expected_plane_revision)
         return assemble_place_in_slot_target(tray, carried)
 
-    def build_place_on_block_target(self, support: BlockMeasurement, carried: BlockMeasurement) -> PickTarget:
-        """叠放目标组装（方案 §7.2）：z = 承载实例顶面接触 Z + 被放实例自身高度。
+    def build_place_on_block_target(
+        self,
+        support: BlockMeasurement,
+        carried: BlockMeasurement,
+        *,
+        expected_plane_revision: int | None = None,
+    ) -> PickTarget:
+        """叠放目标组装（方案 §7.2，#1397 收口）：z = 承载实例顶面接触高度 + 被放实例自身高度。
 
         承载块顶面必须是当前重新观测的结果（调用方负责先 measure_instance），
-        不沿用旧测量或原放置坐标。
+        不沿用旧测量或原放置坐标。expected_plane_revision 非 None 时校验当前
+        平面存档 revision（承载面测量与台面/槽底基准同局取证，不一致抛 ValueError）；
+        None 时叠放组装不强制平面存档（支撑面 = 承载块顶面测量值，非存档平面）。
         """
+        if expected_plane_revision is not None:
+            self._require_plane_archives(expected=expected_plane_revision)
         return assemble_place_on_block_target(support, carried)
+
+    def build_recovery_target(
+        self,
+        carry: BlockMeasurement,
+        *,
+        x_m: float,
+        y_m: float,
+        angle_deg: float,
+        support_top_z_m: float | None,
+        table_touch_z_m: float,
+        release_clearance_m: float,
+        expected_plane_revision: int | None = None,
+    ) -> PickTarget:
+        """恢复目标组装（#1397）：z = 释放平面 + 块高 + release_clearance。
+
+        释放平面 = support_top_z_m（承载顶面，已观测）优先，None 时回落
+        table_touch_z_m（台面）；两者都缺失/无效（NaN/±inf）明确抛错，不用旧
+        绝对 Z 兜底。XY/yaw 由调用方传入（不引入 PickOrigin，#1399 的模型）。
+        capacity 质量闸经 carry.require_executable；expected_plane_revision 非 None
+        时校验当前平面存档 revision（支撑平面与动作目标同局取证）。
+        """
+        carry.require_executable(action="恢复")
+        if carry.height_m is None:
+            raise ValueError(f"物块 {carry.color} 物理块高未确定（台面基准缺失），禁止构造恢复目标")
+        if expected_plane_revision is not None:
+            self._require_plane_archives(expected=expected_plane_revision)
+        if support_top_z_m is not None:
+            top_z = stack_top_z(support_top_z_m, carry.height_m)
+        else:
+            top_z = free_top_z(table_touch_z_m, carry.height_m)
+        z = top_z + require_finite_height(release_clearance_m, "释放安全余量")
+        return PickTarget(
+            x=require_finite_height(x_m, "恢复目标 x"),
+            y=require_finite_height(y_m, "恢复目标 y"),
+            z=z,
+            angle_deg=require_finite_height(angle_deg, "恢复目标角度"),
+            capture_pose=carry.capture_pose,
+        )
 
     # ─── 内部 ───
 
