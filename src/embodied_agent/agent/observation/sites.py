@@ -29,13 +29,16 @@ from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import (
     SOURCE_AREA_OBS,
     TARGET_AREA_OBS,
+    TARGET_CARRY_OBS,
+    TARGET_CARRY_OBS_ALT1,
+    TARGET_CARRY_OBS_ALT2,
     TASK_CARD_OBS,
 )
 
 OBSERVATION_SITES_SCHEMA_VERSION = 2
 
 # 候选角色全集（先验词汇表，不是语义真值）
-VALID_CANDIDATE_ROLES = frozenset({"block_area", "tray_area", "task_card_1", "task_card_2"})
+VALID_CANDIDATE_ROLES = frozenset({"block_area", "tray_area", "task_card_1", "task_card_2", "target_carry"})
 
 # 区名 → 观察角色先验（组合根校正/补偿适配与装配步共用，全仓库唯一实现）
 AREA_CANDIDATE_ROLES: dict[str, str] = {"source": "block_area", "target": "tray_area"}
@@ -44,7 +47,17 @@ AREA_CANDIDATE_ROLES: dict[str, str] = {"source": "block_area", "target": "tray_
 SOURCE_MAIN_SITE_ID = "source_main"
 TARGET_MAIN_SITE_ID = "target_main"
 TASK_CARD_SITE_ID = "task_card"
-MAIN_SITE_IDS = frozenset({SOURCE_MAIN_SITE_ID, TARGET_MAIN_SITE_ID, TASK_CARD_SITE_ID})
+
+# 目标侧持块观察位（#1398）：携带观察独立角色，不默认复用空载 target_area_obs；
+# 候选位按 priority 序供失败次数换点
+TARGET_CARRY_ROLE = "target_carry"
+TARGET_CARRY_SITE_ID = "target_carry"
+TARGET_CARRY_ALT1_SITE_ID = "target_carry_alt1"
+TARGET_CARRY_ALT2_SITE_ID = "target_carry_alt2"
+CARRY_SITE_IDS = frozenset({TARGET_CARRY_SITE_ID, TARGET_CARRY_ALT1_SITE_ID, TARGET_CARRY_ALT2_SITE_ID})
+# 固定位集合：持块观察位主/候选位并入——GUI 子点删除保护与 sub_waypoints 派生
+# 一并覆盖（固定观察位不可按子点删除）
+MAIN_SITE_IDS = frozenset({SOURCE_MAIN_SITE_ID, TARGET_MAIN_SITE_ID, TASK_CARD_SITE_ID}) | CARRY_SITE_IDS
 
 # v1 旧配置文件名（与本文件同目录；升级后保留不删，见模块 docstring 删除时限）
 _V1_FILENAME = "observation_stations.json"
@@ -53,6 +66,9 @@ _MAIN_SITE_LABELS = {
     SOURCE_MAIN_SITE_ID: "物块区主观察位",
     TARGET_MAIN_SITE_ID: "托盘区主观察位",
     TASK_CARD_SITE_ID: "任务卡观察位",
+    TARGET_CARRY_SITE_ID: "托盘区持块观察位",
+    TARGET_CARRY_ALT1_SITE_ID: "托盘区持块观察候选位1",
+    TARGET_CARRY_ALT2_SITE_ID: "托盘区持块观察候选位2",
 }
 _SUB_NOTES = {"source": "源区补充位{n}", "target": "托盘区补充位{n}"}
 _AREA_LABELS = {"source": "物块区", "target": "托盘区"}
@@ -75,7 +91,8 @@ class ObservationSiteStore:
     """文件 backed 观察点仓库（仿 WaypointManager：init 加载，变更即存）。
 
     配置落 ``observation_sites.json``（schema v2 平铺 sites）；文件缺失时若同目录
-    存在 v1 ``observation_stations.json`` 则自动升级，否则写默认文档（三主 site）。
+    存在 v1 ``observation_stations.json`` 则自动升级，否则写默认文档（三主位 +
+    目标侧持块观察位，含候选，#1398）。
     """
 
     def __init__(self, path: str | Path):
@@ -201,7 +218,7 @@ def _site_from_dict(entry: dict) -> ObservationSite:
 
 
 def _default_document() -> dict:
-    """默认文档（全新安装）：三主 site，全部 enabled。"""
+    """默认文档（全新安装）：三主位 + 目标侧持块观察位（主/候选，全部 enabled）。"""
     return {
         "schema_version": OBSERVATION_SITES_SCHEMA_VERSION,
         "sites": [
@@ -218,6 +235,28 @@ def _default_document() -> dict:
                 "priority": 10,
                 "enabled": True,
                 "candidate_roles": ["tray_area"],
+            },
+            # 目标侧持块观察位（#1398）：主位 + 候选位，priority 序供失败次数换点
+            {
+                "site_id": TARGET_CARRY_SITE_ID,
+                "waypoint": TARGET_CARRY_OBS,
+                "priority": 10,
+                "enabled": True,
+                "candidate_roles": [TARGET_CARRY_ROLE],
+            },
+            {
+                "site_id": TARGET_CARRY_ALT1_SITE_ID,
+                "waypoint": TARGET_CARRY_OBS_ALT1,
+                "priority": 20,
+                "enabled": True,
+                "candidate_roles": [TARGET_CARRY_ROLE],
+            },
+            {
+                "site_id": TARGET_CARRY_ALT2_SITE_ID,
+                "waypoint": TARGET_CARRY_OBS_ALT2,
+                "priority": 30,
+                "enabled": True,
+                "candidate_roles": [TARGET_CARRY_ROLE],
             },
             {
                 "site_id": TASK_CARD_SITE_ID,
@@ -390,12 +429,17 @@ OBSERVATION_SITES_CONFIG_ITEM = RuntimeConfigItem(
 
 __all__ = [
     "AREA_CANDIDATE_ROLES",
+    "CARRY_SITE_IDS",
     "MAIN_SITE_IDS",
     "OBSERVATION_SITES_CONFIG_ITEM",
     "OBSERVATION_SITES_SCHEMA_VERSION",
     "SOURCE_MAIN_SITE_ID",
     "TARGET_MAIN_SITE_ID",
     "TASK_CARD_SITE_ID",
+    "TARGET_CARRY_ALT1_SITE_ID",
+    "TARGET_CARRY_ALT2_SITE_ID",
+    "TARGET_CARRY_ROLE",
+    "TARGET_CARRY_SITE_ID",
     "VALID_CANDIDATE_ROLES",
     "ObservationSiteStore",
     "eligible_waypoints",
