@@ -500,20 +500,74 @@ def test_default_profile_matches_current_defaults() -> None:
 # ---------- 键序契约（ST-2）：DISTORTION_KEYS 与畸变写回链一致 ----------
 
 
-def test_distortion_keys_contract_matches_mount_save_order(tmp_path) -> None:
+def test_distortion_keys_contract_matches_merge_write_order(tmp_path) -> None:
     """ST-2 键序契约锁定（#1412 评审遗留 S-4 单源化）：DISTORTION_KEYS 就是
-    config.mount.CAMERA_LENS_KEYS 同一对象（仓库内畸变五键序唯一定义，mount
-    写回链/档案 schema/runner 装配共用），并与 save_camera_distortion 写回键序
-    一致（同一 OpenCV 惯例 k1,k2,p1,p2,k3——runner 按本键序组五元组喂
-    RenderState 才不会畸变错位）。行为级契约指向单源，不再锁字面量副本。"""
-    from simulator.config.mount import CAMERA_LENS_KEYS, save_camera_distortion
+    config.mount.CAMERA_LENS_KEYS 同一对象（仓库内畸变五键序唯一定义——档案 schema
+    白名单/merge_into_active 落位/runner 装配共用），并与 merge_into_active 写回
+    档案的键序一致（同一 OpenCV 惯例 k1,k2,p1,p2,k3——runner 按本键序组五元组喂
+    RenderState 才不会畸变错位）。注：save_camera_distortion（yaml 写回链）已于
+    #1412 删除——写回目标整体迁移至激活档案，契约直接锁档案落盘键序。"""
+    from simulator.config.mount import CAMERA_LENS_KEYS
 
     assert DISTORTION_KEYS is CAMERA_LENS_KEYS  # 单源化：同一对象，无第二份定义
     assert tuple(DISTORTION_KEYS) == ("k1", "k2", "p1", "p2", "k3")
-    cfg = tmp_path / "simulator.yaml"
-    save_camera_distortion((0.1, 0.2, 0.3, 0.4, 0.5), cfg)
-    raw = yaml.safe_load(cfg.read_text(encoding="utf-8"))
-    assert list(raw["camera"]) == list(DISTORTION_KEYS)
+    store = ProfileStore(tmp_path)
+    store.merge_into_active(distortion=(0.1, 0.2, 0.3, 0.4, 0.5))
+    raw = yaml.safe_load((tmp_path / f"{DEFAULT_PROFILE_NAME}{PROFILE_FILE_SUFFIX}").read_text(encoding="utf-8"))
+    assert list(raw["camera"]["distortion"]) == list(DISTORTION_KEYS)
+
+
+# ---------- merge_into_active（单源读-改-写，#1412 评审 P1-1 收敛） ----------
+
+
+def test_merge_into_active_overrides_only_given_section(tmp_path) -> None:
+    """只覆盖给定节：畸变合并 → focal/exposure/线宽/材质/blocks 原值保留；
+    线宽合并 → 畸变原值保留（不出现半新半旧之外的节被覆写）。"""
+    store = ProfileStore(tmp_path)
+    store.save(DEFAULT_PROFILE_NAME, _sample_profile())  # 各节带非默认值
+    store.write_active(DEFAULT_PROFILE_NAME)
+    store.merge_into_active(distortion=(-0.2, 0.05, 0.001, -0.002, 0.01))
+    profile = store.load_active()
+    assert profile.camera["distortion"] == {
+        "k1": pytest.approx(-0.2),
+        "k2": pytest.approx(0.05),
+        "p1": pytest.approx(0.001),
+        "p2": pytest.approx(-0.002),
+        "k3": pytest.approx(0.01),
+    }
+    assert profile.camera["focal"] == {} and profile.camera["exposure"] == {}
+    assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
+    assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
+    assert dict(profile.blocks["red"]) == {"height": 0.03}
+    # 反向：线宽合并只动线宽节
+    store.merge_into_active(ring_line_width=0.0004)
+    profile = store.load_active()
+    assert profile.tray_print["ring_line_width"] == pytest.approx(0.0004)
+    assert profile.camera["distortion"]["k1"] == pytest.approx(-0.2)
+
+
+def test_merge_into_active_without_pointer_creates_default(tmp_path) -> None:
+    """档案根无指针无档案：merge 自动补 default 档案 + 激活指针（与启动装配
+    load_active 同口径），值正确落位。"""
+    store = ProfileStore(tmp_path)
+    store.merge_into_active(distortion=(0.1, 0.0, 0.0, 0.0, 0.0), ring_line_width=0.0003)
+    assert store.read_active() == DEFAULT_PROFILE_NAME
+    profile = store.load_active()
+    assert profile.camera["distortion"]["k1"] == pytest.approx(0.1)
+    assert profile.tray_print["ring_line_width"] == pytest.approx(0.0003)
+
+
+def test_merge_into_active_writes_named_active_profile(tmp_path) -> None:
+    """激活指针指向具名档案 → 合并写入该档案（default 档案不受影响）。"""
+    store = ProfileStore(tmp_path)
+    store.save(DEFAULT_PROFILE_NAME, default_profile())
+    store.save("档A", default_profile())
+    store.write_active("档A")
+    store.merge_into_active(ring_line_width=0.0004)
+    assert store.load_data("档A").tray_print["ring_line_width"] == pytest.approx(0.0004)
+    assert store.load_data(DEFAULT_PROFILE_NAME).tray_print["ring_line_width"] == pytest.approx(
+        DEFAULT_TRAY_LINE_WIDTH_M
+    )
 
 
 # ---------- 模块级便捷入口与默认根 ----------

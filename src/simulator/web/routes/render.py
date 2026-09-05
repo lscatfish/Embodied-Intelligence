@@ -10,23 +10,22 @@ OptiX 档位端点（#961）读写 `ctx.optix_profiles`（OptixProfileService）
 循环执行。HTTP 语义：未知档 422（白名单在路由分流）；非 OptiX 后端/切换中/服务
 未就绪 = SimulatorError → 409（全局 handler 之外的显式 409，与端点语义一致）。
 
-`save_camera_distortion`/`load_camera_distortion` 的写读目标自 #1412 起为激活渲染
-档案（经 `ctx.profile_store`，测试经 create_panel_app 注入 tmp 根目录的
-ProfileStore）；`_merge_into_active` 为畸变/线宽 save 的读-改-写共享实现。
+畸变/线宽的 save/reload 写读目标自 #1412 起为激活渲染档案（经 `ctx.profile_store`，
+测试经 create_panel_app 注入 tmp 根目录的 ProfileStore）；save 端点的读-改-写落位
+经 `ProfileStore.merge_into_active`（全仓唯一实现；旧 yaml 写回链
+save_camera_distortion/load_camera_distortion 已删）。
 """
 
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict, replace
-from types import MappingProxyType
+from dataclasses import asdict
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from simulator.config.mount import CAMERA_LENS_KEYS, MATERIAL_SURFACES, OPTIX_PROFILES
-from simulator.store.profile_store import ProfileStore
 from simulator.world.errors import SimulatorError
 
 if TYPE_CHECKING:
@@ -59,8 +58,8 @@ class _MaterialActivateRequest(BaseModel):
 class _DistortionRequest(BaseModel):
     """镜头畸变调参请求（#795）：OpenCV 惯例五系数，全量必填。
 
-    k1/k2/k3 径向 + p1/p2 切向（次序与 simulator.yaml camera 节 / project_camera
-    一致）。缺字段/非数值由 pydantic 422 拒绝；系数本身无合法区间（任何实数都有
+    k1/k2/k3 径向 + p1/p2 切向（次序与设备档案 camera.distortion 节 /
+    project_camera 一致）。缺字段/非数值由 pydantic 422 拒绝；系数本身无合法区间（任何实数都有
     数学意义，极端值只是画面难看），不做范围校验。
     """
 
@@ -90,44 +89,6 @@ class _TrayLineWidthRequest(BaseModel):
     ring_line_width: float
 
 
-def _merge_into_active(
-    store: ProfileStore,
-    *,
-    distortion: tuple[float, float, float, float, float] | None = None,
-    ring_line_width: float | None = None,
-) -> None:
-    """把给定节的当前运行态值合并写入激活渲染档案（issue #1412 save/reload 共享）。
-
-    读-改-写三步：`store.load_active()` 读激活档案（指针缺失自动补 default，与
-    启动装配同口径）→ 只覆盖给定节（畸变五系数注册表键序 = CAMERA_LENS_KEYS 单一
-    来源 / ring_line_width 单键）→ `store.save` 写回同名激活档案，focal/exposure/
-    blocks/未覆盖节保留原值。「调参不自动落盘、保存显式写回」语义不变（#469），
-    只是写回目标从 simulator.yaml 改为激活档案（面板档案路由 #1411 维护的持久层）。
-    档案损坏/非法 → SimulatorError（全局 handler 转 409），不静默覆盖。
-    """
-    base = store.load_active()
-    name = store.read_active()
-    assert name is not None  # load_active 返回前已保证激活指针就位（缺失补 default + 写指针）
-    camera = base.camera
-    if distortion is not None:
-        camera = MappingProxyType(
-            {
-                "focal": base.camera["focal"],
-                "distortion": MappingProxyType(
-                    {key: value for key, value in zip(CAMERA_LENS_KEYS, distortion, strict=True)}
-                ),
-                "exposure": base.camera["exposure"],
-            }
-        )
-    tray_print = base.tray_print
-    if ring_line_width is not None:
-        tray_print = MappingProxyType({"ring_line_width": ring_line_width})
-    store.save(
-        name,
-        replace(base, camera=camera, tray_print=tray_print),
-    )
-
-
 def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
     """注册渲染域 12 端点（环境光档/表面材质/镜头畸变/OptiX 档位）。
 
@@ -143,14 +104,15 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
 
     镜头畸变语义：当前系数权威值 = RenderState（GLSL 后处理与 project_camera
     同一数学模型）；POST 只改运行态（下次出图经快照载荷全量直传生效）；「保存」
-    经 `_merge_into_active` 把五系数合并写入激活渲染档案（issue #1412：写回目标
-    自 simulator.yaml 迁移至档案，focal/exposure/其余节保留）。默认全零 = 无畸变
-    （「好识别默认场景」红线）。
+    经 `ctx.profile_store.merge_into_active` 把五系数合并写入激活渲染档案（issue
+    #1412：写回目标自 simulator.yaml 迁移至档案，focal/exposure/其余节保留）。
+    默认全零 = 无畸变（「好识别默认场景」红线）。
 
     托盘框线线宽语义（#1350）：当前值权威 = RenderState（WebGL decal 栅格化与
     OptiX 环条几何两端同消费快照字段）；POST 只改运行态；「保存」经
-    `_merge_into_active` 写入激活档案 tray_print 节（#1412 与畸变同口径迁移）。
-    默认 0.2mm，可调范围 0.1~0.6mm（校验单一来源 config.mount.validate_tray_line_width）。
+    `ctx.profile_store.merge_into_active` 写入激活档案 tray_print 节（#1412 与
+    畸变同口径迁移）。默认 0.2mm，可调范围 0.1~0.6mm（校验单一来源
+    config.mount.validate_tray_line_width）。
     """
 
     # ---------- 环境光档（#795 双光源模型；#923 状态收口） ----------
@@ -240,7 +202,7 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
         保留；指针缺失自动补 default）。只持久化、不改变运行态。写盘在线程池执行
         （禁事件循环阻塞 I/O）。"""
         coeffs = ctx.render_state.view().distortion
-        await asyncio.to_thread(_merge_into_active, ctx.profile_store, distortion=coeffs)
+        await asyncio.to_thread(ctx.profile_store.merge_into_active, distortion=coeffs)
         return ctx.render_state.view().distortion_payload()
 
     @router.post("/api/camera/distortion/reload")
@@ -280,7 +242,7 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
         阻塞 I/O）。
         """
         width = ctx.render_state.view().tray_line_width
-        await asyncio.to_thread(_merge_into_active, ctx.profile_store, ring_line_width=width)
+        await asyncio.to_thread(ctx.profile_store.merge_into_active, ring_line_width=width)
         return ctx.render_state.view().tray_line_width_payload()
 
     @router.post("/api/tray-print/line-width/reload")

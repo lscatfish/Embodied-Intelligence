@@ -4,9 +4,9 @@
 FastAPI TestClient 直测 create_panel_app：GET/POST /api/camera/distortion +
 save/reload——当前系数与切换都读写共享 `RenderState` 唯一运行态（CAPTURE 与
 面板预览两个出图链路消费同一状态，#923；RenderState 恒持有系数值，旧「无畸变
-能力渲染器各键 null/保存 409」分支已删）、保存经 `_merge_into_active` 把五系数
-合并写入**激活渲染档案**（#1412：写回目标自 simulator.yaml 迁移至档案，其余节
-保留）、重置从激活档案重读、非法 body（缺字段/非数值 422）。
+能力渲染器各键 null/保存 409」分支已删）、保存经 `ProfileStore.merge_into_active`
+把五系数合并写入**激活渲染档案**（#1412：写回目标自 simulator.yaml 迁移至档案，
+其余节保留）、重置从激活档案重读、非法 body（缺字段/非数值 422）。
 
 渲染链路用 render_testkit.make_capture_service（生产 CaptureService + 快照数学 +
 FakeJpegRenderer 只伪造浏览器 I/O），无浏览器环境可跑；真实 WebGL 出图的畸变
@@ -111,7 +111,7 @@ def test_save_distortion_writes_active_profile_and_reload_restores(rig, tmp_path
 
 
 def test_save_distortion_preserves_other_profile_sections(rig, tmp_path) -> None:
-    """保存只覆盖畸变节（_merge_into_active 读-改-写）：档案线宽/材质/预留节原值保留。"""
+    """保存只覆盖畸变节（ProfileStore.merge_into_active 读-改-写）：档案线宽/材质/预留节原值保留。"""
     from dataclasses import replace
 
     store = ProfileStore(tmp_path / "sim_profiles")

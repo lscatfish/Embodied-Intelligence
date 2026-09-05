@@ -32,10 +32,8 @@ from simulator.config.mount import (
     load_toolhead_mount,
     load_tray_print_line_width,
     migrate_legacy_knobs,
-    save_camera_distortion,
     save_render_optix_profile,
     save_toolhead_mount,
-    save_tray_print_line_width,
 )
 from simulator.render.camera import NO_DISTORTION
 from simulator.store.profile_store import DEFAULT_PROFILE_NAME, ProfileStore, default_profile
@@ -260,42 +258,7 @@ def test_save_toolhead_mount_roundtrip_preserves_distortion_keys(tmp_path) -> No
     assert saved["camera"]["k3"] == pytest.approx(0.05)
 
 
-# ---------- 畸变系数写回（save_camera_distortion，#795 面板畸变调参「保存」） ----------
-
-
-def test_save_camera_distortion_roundtrip_preserves_comments_and_other_keys(tmp_path) -> None:
-    """畸变保存写回（#795）：五键按 OpenCV 次序落 yaml，注释/安装键/其他节原样保留
-    （ruamel round-trip），写回后 load_camera_distortion 读回同值。"""
-    path = tmp_path / "simulator.yaml"
-    path.write_text(
-        "# 顶注释\ncamera:\n  dx: 0.08  # 安装键行内注释\n  k1: 0.0\nsuction:\n  rest_length: 0.06\n",
-        encoding="utf-8",
-    )
-    save_camera_distortion((-0.2, 0.05, 0.001, -0.002, 0.01), path)
-    text = path.read_text(encoding="utf-8")
-    assert "顶注释" in text and "行内注释" in text
-    saved = yaml.safe_load(text)
-    # 五键全量写回（缺省的 k2/p1/p2/k3 补齐），次序由 load 对拍
-    assert load_camera_distortion(path) == (-0.2, 0.05, 0.001, -0.002, 0.01)
-    assert saved["camera"]["dx"] == pytest.approx(0.08)  # 安装键不动（mount 保存的职责）
-    assert saved["suction"]["rest_length"] == pytest.approx(0.06)  # 其他节不动
-
-
-def test_save_camera_distortion_creates_missing_file(tmp_path) -> None:
-    """文件缺失 → 新建（只含 camera 节五畸变键），读回同值。"""
-    path = tmp_path / "sub" / "simulator.yaml"
-    save_camera_distortion((0.1, 0.0, 0.0, 0.0, 0.0), path)
-    assert load_camera_distortion(path) == (0.1, 0.0, 0.0, 0.0, 0.0)
-
-
-def test_save_camera_distortion_rejects_wrong_length(tmp_path) -> None:
-    """系数非 5 个 → ValueError（校验单一来源 = camera.validate_distortion，与
-    VirtualCamera 构造同口径，不静默截断/补零）。"""
-    with pytest.raises(ValueError, match="5"):
-        save_camera_distortion((0.1, 0.2), tmp_path / "simulator.yaml")
-
-
-# ---------- 托盘框线线宽（tray_print 节，#1350 面板可调 + 显式保存） ----------
+# ---------- 托盘框线线宽（tray_print 节，#1350 加载 + 显式保存迁移至档案） ----------
 
 
 def test_tray_line_width_missing_file_returns_default(tmp_path) -> None:
@@ -306,29 +269,6 @@ def test_tray_line_width_missing_file_returns_default(tmp_path) -> None:
     assert load_tray_print_line_width(path) == DEFAULT_TRAY_LINE_WIDTH_M  # 节缺省
     path.write_text("tray_print:\n", encoding="utf-8")
     assert load_tray_print_line_width(path) == DEFAULT_TRAY_LINE_WIDTH_M  # 键缺省
-
-
-def test_tray_line_width_roundtrip(tmp_path) -> None:
-    """保存写回 tray_print 节（保留注释/其他节）→ load 读回同值。"""
-    path = tmp_path / "simulator.yaml"
-    path.write_text("# 顶注释\ncamera:\n  dx: 0.08  # 行内注释\n", encoding="utf-8")
-    save_tray_print_line_width(0.0003, path)
-    text = path.read_text(encoding="utf-8")
-    assert "顶注释" in text and "行内注释" in text
-    assert yaml.safe_load(text)["camera"]["dx"] == pytest.approx(0.08)  # 其他节不动
-    assert load_tray_print_line_width(path) == pytest.approx(0.0003)
-
-
-def test_tray_line_width_out_of_range_rejected(tmp_path) -> None:
-    """越界（0.1~0.6mm 外）/ 非数值：load 与 save 同源校验（validate_tray_line_width）
-    抛 SimulatorError——不出现「能写进文件却读不回来」的值。"""
-    path = tmp_path / "simulator.yaml"
-    for bad in (0.00005, 0.001, "thin"):
-        with pytest.raises(SimulatorError, match="tray_print.ring_line_width"):
-            save_tray_print_line_width(bad, path)
-        path.write_text(yaml.safe_dump({"tray_print": {"ring_line_width": bad}}), encoding="utf-8")
-        with pytest.raises(SimulatorError, match="tray_print.ring_line_width"):
-            load_tray_print_line_width(path)
 
 
 def test_tray_print_unknown_key_rejected(tmp_path) -> None:
@@ -843,8 +783,12 @@ async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path, monkeypatch
 # 语义：profile 系统合入后 camera.k1..k3 / tray_print.ring_line_width 的持久化面
 # 迁移到激活渲染档案；migrate_legacy_knobs 把旧键值写入激活档案（指针缺失自动补
 # default）并从 yaml 删除旧键（ruamel round-trip 保留注释/其余键），返回迁移键
-# 清单。冲突优先 = 旧键值覆盖激活档案对应节（用户显式调过）。迁移函数与本节用例
-# 为过渡期临时搬迁：profile 系统合入后第二个版本删除本函数与其测试（少兼容约定）。
+# 清单。冲突优先 = 旧键值覆盖激活档案对应节（用户显式调过；落位单源 =
+# ProfileStore.merge_into_active）。迁移函数与本节用例为过渡期临时搬迁：profile
+# 系统合入后第二个版本删除本函数与其测试，以及随之失去全部生产调用方的
+# load_camera_distortion / load_tray_print_line_width / load_materials（含各自
+# 测试；save_camera_distortion / save_tray_print_line_width 已于 #1412 先删），
+# 届时派子代理全仓扫描残留（少兼容约定）。
 
 
 def test_migrate_legacy_knobs_moves_values_and_cleans_yaml(tmp_path) -> None:

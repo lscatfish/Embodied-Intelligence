@@ -341,7 +341,7 @@ export function lightingRequest(presetId) {
 
 // ---------- 镜头畸变调参纯逻辑（#795） ----------
 
-// 五系数定义（OpenCV 惯例，与 simulator.yaml camera 节 / project_camera / GLSL
+// 五系数定义（OpenCV 惯例，与设备档案 camera.distortion 节 / project_camera / GLSL
 // 后处理同序）：每参数含键、展示标签与**逐参数注释**（说明该参数扭的是哪种形变、
 // 正/负值各是什么视觉效果——owner 要求面板注释到每个参数）。纯数值输入，无硬边界
 // （任何实数都有数学意义，极端值只是画面难看；非法输入由 pydantic 422 透出）。

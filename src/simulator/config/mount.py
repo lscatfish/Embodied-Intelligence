@@ -5,7 +5,8 @@
 - 相机：法兰局部系位置偏移 (dx, dy, dz) + 安装姿态角 (rx, ry, rz) 六参数
   （rx/ry 为光轴小倾角；rz 为绕法兰安装轴的物理安装转角，全角度合法，
   issue #533）+ 镜头畸变系数 (k1, k2, p1, p2, k3)（OpenCV 惯例次序，缺省
-  全 0 = 无畸变，issue #504）；
+  全 0 = 无畸变，issue #504；**畸变键自 #1412 起不再落 yaml camera 节**——
+  持久化面迁至激活渲染档案，见下方保存目标说明）；
 - 吸盘：安装点下垂距离 mount_drop（法兰局部 +Z，即工作方向）+ 轴向小倾角
   (tilt_sx, tilt_sy) + 静止长度 rest_length。
 
@@ -56,7 +57,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -64,7 +65,6 @@ from typing import TYPE_CHECKING
 import yaml
 from ruamel.yaml import YAML, YAMLError
 
-from simulator.render.camera import validate_distortion
 from simulator.world.entities import CAMERA_DX_DEFAULT
 from simulator.world.errors import SimulatorError
 from simulator.world.spring import SUCTION_REST_LENGTH
@@ -88,8 +88,8 @@ DEFAULT_MAX_CONTACT_FORCE = 50.0
 
 _CAMERA_MOUNT_KEYS = ("dx", "dy", "dz", "rx", "ry", "rz")  # 安装外参（ToolheadMount 消费）
 # 镜头畸变五键（OpenCV 惯例次序，键序单一来源：load_camera_distortion 消费 /
-# save_camera_distortion 按此 zip 写回 / profile_store 档案 schema 与 runner 装配
-# import 复用，issue #1412 评审遗留 S-4——防止两份键序定义漂移导致畸变静默错位）
+# profile_store 档案 schema（DISTORTION_KEYS）与 runner 装配 import 复用，
+# issue #1412 评审遗留 S-4——防止两份键序定义漂移导致畸变静默错位）
 CAMERA_LENS_KEYS = ("k1", "k2", "p1", "p2", "k3")
 _CAMERA_KEYS = _CAMERA_MOUNT_KEYS + CAMERA_LENS_KEYS  # camera 节白名单全集
 _SUCTION_KEYS = ("mount_drop", "tilt_sx", "tilt_sy", "rest_length")
@@ -827,8 +827,9 @@ def save_toolhead_mount(mount: ToolheadMount, path: Path = MOUNT_CONFIG_PATH) ->
     - 只写 camera/suction 两节的十个合法键（顶层节白名单不变），**不校验文件内容**
       的未知键——那是 load 侧（load_toolhead_mount）的职责；保存前文件要么已被
       load 验证过、要么不存在（新建，只写 camera/suction 两节，collision 取默认）；
-    - 畸变键（k1/k2/p1/p2/k3）不参与本函数写回：畸变调参有独立保存路径
-      （save_camera_distortion，#795）；round-trip 天然保留 yaml 里已有的畸变键；
+    - 畸变键（k1/k2/p1/p2/k3）不参与本函数写回：畸变调参的持久化面自 #1412 起为
+      激活渲染档案（store/profile_store.merge_into_active），不再有 yaml 写回路径；
+      round-trip 天然保留 yaml 里历史遗留的畸变键（待 migrate_legacy_knobs 清理）；
     - 文件不存在则新建（含父目录缺失），非法 YAML / 顶层非映射抛 SimulatorError。
     """
     yaml_rt, data = _load_yaml_roundtrip(path)
@@ -850,45 +851,6 @@ def save_toolhead_mount(mount: ToolheadMount, path: Path = MOUNT_CONFIG_PATH) ->
     suction["tilt_sx"] = mount.suction_tilt_sx
     suction["tilt_sy"] = mount.suction_tilt_sy
     suction["rest_length"] = mount.suction_rest_length
-    _dump_yaml_roundtrip(yaml_rt, data, path)
-
-
-def save_camera_distortion(coeffs: tuple[float, float, float, float, float], path: Path = MOUNT_CONFIG_PATH) -> None:
-    """把镜头畸变五系数写回 `simulator.yaml` camera 节（#795 面板畸变调参「保存」）。
-
-    - ruamel.yaml round-trip：保留既有注释/格式/其他节（与 save_toolhead_mount 共用
-      `_load_yaml_roundtrip`/`_dump_yaml_roundtrip` 骨架）；
-    - 只写 camera 节的 k1/k2/p1/p2/k3 五键（其余相机键不动——安装参数写回是
-      save_toolhead_mount 的职责，两个保存路径各管各的键）；
-    - 系数长度校验单一来源 = render/camera.validate_distortion（ValueError）；
-    - 文件不存在则新建（含父目录缺失），非法 YAML / 顶层非映射抛 SimulatorError。
-    """
-    yaml_rt, data = _load_yaml_roundtrip(path)
-    camera = data.get("camera")
-    if not isinstance(camera, dict):
-        camera = {}
-        data["camera"] = camera
-    for key, value in zip(CAMERA_LENS_KEYS, validate_distortion(coeffs), strict=True):
-        camera[key] = value
-    _dump_yaml_roundtrip(yaml_rt, data, path)
-
-
-def save_tray_print_line_width(width_m: float, path: Path = MOUNT_CONFIG_PATH) -> None:
-    """把托盘框线线宽写回 `simulator.yaml` tray_print 节（#1350 面板「保存」）。
-
-    - 先经 validate_tray_line_width 校验（与 load 同源——不出现「能写进文件却读
-      不回来」的值，同 save_render_optix_profile 模式）；
-    - ruamel.yaml round-trip：保留既有注释/格式/其他节，只写
-      `tray_print.ring_line_width` 一个键；
-    - 文件不存在则新建（含父目录缺失），非法 YAML / 顶层非映射抛 SimulatorError。
-    """
-    width = validate_tray_line_width(width_m)
-    yaml_rt, data = _load_yaml_roundtrip(path)
-    tray_print = data.get("tray_print")
-    if not isinstance(tray_print, dict):
-        tray_print = {}
-        data["tray_print"] = tray_print
-    tray_print["ring_line_width"] = width
     _dump_yaml_roundtrip(yaml_rt, data, path)
 
 
@@ -947,7 +909,10 @@ def migrate_legacy_knobs(path: Path = MOUNT_CONFIG_PATH, store: ProfileStore | N
 
     【删除时限】本函数与专测（tests/simulator/test_mount_config.py 迁移用例）为
     profile 系统合入后的临时搬迁（旧键退役过渡期）：**profile 系统合入后第二个
-    版本删除本函数与其测试**，届时派子代理全仓扫描残留（少兼容约定）。
+    版本删除本函数与其测试，以及随之失去全部生产调用方的 load_camera_distortion /
+    load_tray_print_line_width / load_materials（含各自测试；save_camera_distortion /
+    save_tray_print_line_width 已于 #1412 先删）**，届时派子代理全仓扫描残留
+    （少兼容约定）。
     """
     from simulator.store.profile_store import ProfileStore  # 函数级 import：config 不静态依赖 store
 
@@ -965,30 +930,9 @@ def migrate_legacy_knobs(path: Path = MOUNT_CONFIG_PATH, store: ProfileStore | N
     # 旧键值经既有 loader 校验读出（非法值当场抛错，不「搬坏值进档案」）
     distortion = load_camera_distortion(path) if distortion_keys else None
     line_width = load_tray_print_line_width(path) if line_width_found else None
-    # 写入激活档案（指针缺失补 default）：旧键值覆盖对应节，其余节保留
-    profile = store.load_active()
-    name = store.read_active()
-    assert name is not None  # load_active 返回前已保证激活指针就位（缺失补 default + 写指针）
-    new_camera = profile.camera
-    if distortion is not None:
-        new_camera = MappingProxyType(
-            {
-                "focal": profile.camera["focal"],
-                "distortion": MappingProxyType(
-                    {key: value for key, value in zip(CAMERA_LENS_KEYS, distortion, strict=True)}
-                ),
-                "exposure": profile.camera["exposure"],
-            }
-        )
-    new_tray_print = profile.tray_print
-    if line_width is not None:
-        new_tray_print = MappingProxyType({"ring_line_width": line_width})
-    profile_data = replace(
-        profile,  # ProfileData 组装走 dataclasses.replace（同 profile 域既有用法）
-        camera=new_camera,
-        tray_print=new_tray_print,
-    )
-    store.save(name, profile_data)
+    # 写入激活档案（指针缺失补 default）：旧键值覆盖对应节，其余节保留——落位
+    # 单源实现 = ProfileStore.merge_into_active（与面板 save 端点同一读-改-写）
+    store.merge_into_active(distortion=distortion, ring_line_width=line_width)
     # ruamel round-trip 从 yaml 删除旧键（余键/注释/其他节原样保留）
     yaml_rt, rt_data = _load_yaml_roundtrip(path)
     if distortion_keys:

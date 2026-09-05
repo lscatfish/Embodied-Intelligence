@@ -3,9 +3,9 @@
 
 FastAPI TestClient 直测 create_panel_app：GET/POST /api/tray-print/line-width +
 save/reload——读写共享 `RenderState` 唯一运行态（CAPTURE 与面板预览两个出图链路
-消费同一状态，与畸变同模式，#923），保存经 `_merge_into_active` 把当前线宽合并
-写入**激活渲染档案**（#1412：写回目标自 simulator.yaml 迁移至档案，其余节保留）、
-重置从激活档案重读、越界（0.1~0.6mm 外）/非法 body（缺字段/非数值）422。
+消费同一状态，与畸变同模式，#923），保存经 `ProfileStore.merge_into_active`
+把当前线宽合并写入**激活渲染档案**（#1412：写回目标自 simulator.yaml 迁移至档案，
+其余节保留）、重置从激活档案重读、越界（0.1~0.6mm 外）/非法 body（缺字段/非数值）422。
 
 渲染链路用 render_testkit.make_capture_service（生产 CaptureService + 快照数学 +
 FakeJpegRenderer 只伪造浏览器 I/O），无浏览器环境可跑；双端渲染语义由
@@ -109,7 +109,7 @@ def test_save_line_width_writes_active_profile_and_reload_restores(rig, tmp_path
 
 
 def test_save_line_width_preserves_other_profile_sections(rig, tmp_path) -> None:
-    """保存只覆盖线宽节（_merge_into_active 读-改-写）：档案畸变/材质/预留节原值保留。"""
+    """保存只覆盖线宽节（ProfileStore.merge_into_active 读-改-写）：档案畸变/材质/预留节原值保留。"""
     from dataclasses import replace
 
     store = ProfileStore(tmp_path / "sim_profiles")

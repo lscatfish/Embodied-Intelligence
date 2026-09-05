@@ -16,9 +16,11 @@
   同源（`MATERIAL_SURFACES`）；
 - `blocks` 节：{color: {height}}，#1422 预留消费，当前可为空映射。
 
-**与 simulator.yaml 的关系**：profile 只覆盖畸变/线宽/材质三个渲染面，lighting/
-render/camera 安装外参等仍从 simulator.yaml 加载（`config/mount.py` 零改动）；
-归档旧键的搬迁是 #1412，本票不做。
+**与 simulator.yaml 的关系**：profile 覆盖畸变/线宽/材质三个渲染面，lighting/
+render/camera 安装外参等仍从 simulator.yaml 加载（`config/mount.py`）；simulator.yaml
+里的畸变/线宽旧键经 `config/mount.migrate_legacy_knobs`（#1412）启动搬迁进档案。
+`merge_into_active` 是「读激活档案 → 覆盖给定节 → 写回」的全仓单源实现（#1412
+评审 P1-1），面板 save 端点与旧键搬迁共用。
 
 激活指针：`<root>/active.txt` 记录当前激活档案名（同 layout_store last.txt 模式）；
 `load_active` 指针缺失 → `default` 档案缺失则补建、已存在只补写指针不覆盖（对齐
@@ -43,7 +45,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
 
@@ -72,9 +74,9 @@ _PROFILE_NAME_RE = re.compile(r"^[0-9A-Za-z_\-\u4e00-\u9fff]{1,32}$")
 # camera 节子键白名单（focal/exposure 为 #1413/#1414 预留节，当前仅空映射合法）
 _CAMERA_KEYS = ("focal", "distortion", "exposure")
 # 畸变五系数键序（OpenCV 惯例次序，键序单一来源 = config/mount.CAMERA_LENS_KEYS，
-# issue #1412 评审遗留 S-4：mount 写回链/档案 schema/runner 装配共用同一份定义，
-# 防止两份键序漂移导致畸变静默错位）；名字保留 DISTORTION_KEYS 供档案域消费方
-# （runner 装配、键序契约测试）沿用
+# issue #1412 评审遗留 S-4：load 消费/merge_into_active 落位/档案 schema/runner
+# 装配共用同一份定义，防止两份键序漂移导致畸变静默错位）；名字保留
+# DISTORTION_KEYS 供档案域消费方（runner 装配、键序契约测试）沿用
 DISTORTION_KEYS = CAMERA_LENS_KEYS
 # 顶层节白名单
 _PROFILE_SECTIONS = ("version", "camera", "tray_print", "materials", "blocks")
@@ -356,6 +358,43 @@ class ProfileStore:
             self.write_active(DEFAULT_PROFILE_NAME)
             return default_profile()
         return self.load_data(name)
+
+    # ---------- 激活档案合并写回（单源读-改-写，issue #1412） ----------
+
+    def merge_into_active(
+        self,
+        *,
+        distortion: tuple[float, float, float, float, float] | None = None,
+        ring_line_width: float | None = None,
+    ) -> None:
+        """把给定渲染节的当前值合并写入激活档案（「读-改-写」全仓唯一实现，#1412）。
+
+        三步：`load_active()` 读激活档案（指针缺失自动补 default + 写指针，与启动
+        装配同口径）→ 只覆盖给定节（`distortion` 五系数按 `CAMERA_LENS_KEYS` 键序
+        组装、`ring_line_width` 单键；focal / exposure / materials / blocks 与
+        未覆盖节保留原值）→ `save` 写回同名激活档案。「调参不自动落盘、保存显式
+        写回」（#469 面板 save 端点）与「旧键值覆盖档案对应节」（#1412 迁移冲突
+        优先）是同一落位语义的两个消费方。档案损坏/非法 → SimulatorError（保存
+        端转 409 / 迁移原样抛出），不静默覆盖。
+        """
+        base = self.load_active()
+        name = self.read_active()
+        assert name is not None  # load_active 返回前已保证激活指针就位（缺失补 default + 写指针）
+        camera = base.camera
+        if distortion is not None:
+            camera = MappingProxyType(
+                {
+                    "focal": base.camera["focal"],
+                    "distortion": MappingProxyType(
+                        {key: value for key, value in zip(CAMERA_LENS_KEYS, distortion, strict=True)}
+                    ),
+                    "exposure": base.camera["exposure"],
+                }
+            )
+        tray_print = base.tray_print
+        if ring_line_width is not None:
+            tray_print = MappingProxyType({"ring_line_width": ring_line_width})
+        self.save(name, replace(base, camera=camera, tray_print=tray_print))
 
 
 # ---------- 模块级便捷入口（root 显式传递时自动实例化，仅薄委托） ----------
