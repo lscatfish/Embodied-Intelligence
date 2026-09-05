@@ -26,12 +26,13 @@ CARRY_CONFIRM + BOARD_RECHECK/SUPPORT_RECHECK → PLACE → RELATION_COMMIT → 
    → ``_reobserve_carried_target``），同帧确认携带方块与当前托盘/承载方块——正常
    路径不默认双拍；机械臂保持安全持块姿态，结果完成前禁止下降释放。目标侧图像
    处理期间保持抬升；携带未确认（CARRIED_UNCONFIRMED）按失败次数原地复拍（上限
-   ``STEP_MAX_FAILURES``，非 wall-clock 超时）；达到上限后接携带失败恢复链
-   （#1399：``_return_or_release_recovery`` 原位优先放回 / 原位不可用则预配置安全
-   释放位 / 明确掉落不释放，详见下方方法）。入槽：当前帧完成
-   BOARD_UNCHANGED/BOARD_MOVED/BOARD_INCONSISTENT 裁决（``_board_recheck_gate``
-   复用 #1339 板三态基建）；仅前两者质量通过后才计算槽目标，INCONSISTENT 禁止
-   放置（本步失败收口，不进入恢复链）。叠放：当前帧重新观测已确认落槽的承载
+           ``STEP_MAX_FAILURES``，非 wall-clock 超时）；**抓取成功后的一切本步失败收口
+           都进入携带失败恢复链**（#1335 §八 / 9-05 统一排期决议：``_return_or_release_recovery``
+           原位优先放回 / 原位不可用则预配置安全释放位 / 明确掉落不释放，详见下方方法）。
+           入槽：当前帧完成
+           BOARD_UNCHANGED/BOARD_MOVED/BOARD_INCONSISTENT 裁决（``_board_recheck_gate``
+           复用 #1339 板三态基建）；仅前两者质量通过后才计算槽目标，INCONSISTENT 禁止
+           放置（本步失败收口，进入携带失败恢复链）。叠放：当前帧重新观测已确认落槽的承载
    方块顶面（CONFIRMED 落槽闸 + 步骤快照高度，不沿用原放置坐标或旧顶面状态）。
 6. PLACE：入槽/叠放目标组装（``build_place_in_slot_target`` /
    ``build_place_on_block_target`` 单点）→ ``place_block``。
@@ -66,7 +67,7 @@ Builder 补测（``ensure_instance``），补测结果直接作为本步前置�
 消费发布快照前先过 ``_board_recheck_gate`` 板状态三态复核闸（``recheck_board_state``
 单点判定）：UNCHANGED 复用目标、MOVED 观察链原子提交后按新基线重算放行、
 INCONSISTENT 安全失败 TRAY_POSE_UNCERTAIN/TARGET_UNRESOLVED（矛盾帧不消费任何
-坐标，保持抬升不释放）。携带状态目标侧照片确认（#1338 §6 通用条款，tray/block
+坐标，保持抬升不释放，收口统一进携带失败恢复链）。携带状态目标侧照片确认（#1338 §6 通用条款，tray/block
 同闸）：可见被携带块 = CARRIED_CONFIRMED 才允许释放；CARRIED_UNCONFIRMED 保持
 抬升不释放、按失败次数原地复拍（上限 STEP_MAX_FAILURES，不以 wall-clock
 超时替代）。叠放（``target_kind=block``）：承载方块必须已确认落槽（CONFIRMED
@@ -223,6 +224,10 @@ class AssemblyStepFailure(Enum):
     # 叠放路径携带状态未确认（#1338 §6）：目标侧照片未确认 CARRIED_CONFIRMED，
     # 保持抬升不释放，按失败次数进入恢复（不以 wall-clock 超时替代）
     CARRIED_UNCONFIRMED = "carried_unconfirmed"
+    # 放置机械动作序列失败（终审 Spec P3-1，与 PICK_ACTION_FAILED 同口径）：
+    # place_block 返回值只代表动作完成，未完成时不提交关系，按抓取后失败语义
+    # 收口进携带失败恢复链（块可能仍持在吸盘上，恢复链观察自证）
+    PLACE_ACTION_FAILED = "place_action_failed"
 
 
 @dataclass
@@ -231,9 +236,9 @@ class AssemblyStepResult:
 
     复检 ANOMALOUS 时步仍成功（failure=None），anomaly_reason 给出
     deviation（显著偏离）/ slideout（滑出槽外）细分，供任务层播报。
-    ``recovery``（#1399）在携带复核失败收口时携带恢复链结果（原位放回/安全
-    释放/明确掉落/未恢复），failure 保持原失败码（恢复成功步骤仍失败收口，
-    由任务层按 RecoveryOutcome 处理后续自动流程）。
+    ``recovery``（#1399/#1335 终审 Spec P2-1）在**抓取成功后**的本步失败收口时
+    携带恢复链结果（原位放回/安全释放/明确掉落/未恢复），failure 保持原失败码
+    （恢复成功步骤仍失败收口，由任务层按 RecoveryOutcome 处理后续自动流程）。
     """
 
     task: AssemblyTask
@@ -373,40 +378,57 @@ class AssemblyStepExecutor:
         )
         self._cancel.checkpoint()
         if isinstance(rechecked, AssemblyStepResult):
-            if rechecked.failure is AssemblyStepFailure.CARRIED_UNCONFIRMED:
-                # 携带复核失败达到本步失败次数上限后的恢复链（#1399 决议）：原位
-                # 优先放回 → 原位不可用则预配置安全释放位；明确掉落不释放。恢复
-                # 结果随 AssemblyStepResult 返回（failure 保留 CARRIED_UNCONFIRMED，
-                # 当前步骤失败收口、后续自动流程继续；任务层按 RecoveryOutcome
-                # 处理，本票不建放置关系）。其余目标侧安全失败（TRAY_POSE_UNCERTAIN
-                # 等单次裁决）不进入恢复链，保持抬升按现有失败语义收口
-                recovery = await self._return_or_release_recovery(
-                    origin,
-                    block_measurement,
-                    motion=motion,
-                    session_id=session_id,
-                    height_snapshot=height_snapshot,
-                )
-                # 恢复状态记录（#1400）：只记录恢复结果，**不建立任何放置关系**
-                # （record_block_on_slot/record_block_on_block 一律不调）
-                self._record_recovery(task, recovery)
-                return replace(rechecked, recovery=recovery)
-            return rechecked
+            # 抓取成功后的一切本步失败收口都进入携带失败恢复链（#1335 §八 /
+            # 9-05 统一排期决议，终审 Spec P2-1 恢复）：只要无法证明已掉落就必须
+            # 先进恢复链——原位优先放回 → 原位不可用则预配置安全释放位；明确掉落
+            # 才跳过（恢复链内部自证掉落与否）。恢复结果带 AssemblyStepResult
+            # 返回（failure 保留原失败码，任务层按 RecoveryOutcome 处理后续自动
+            # 流程；本票不建立任何放置关系）
+            return await self._with_recovery(
+                rechecked,
+                origin,
+                block_measurement,
+                motion=motion,
+                session_id=session_id,
+                height_snapshot=height_snapshot,
+            )
 
-        # PLACE：入槽/叠放目标（当前帧解析，不沿用旧坐标）
+        # PLACE：入槽/叠放目标（当前帧解析，不沿用旧坐标）；place_block 返回值
+        # 与 _pick 同口径（终审 Spec P3-1）：只代表机械动作序列完成，False = 释放
+        # 动作未完成——不提交关系，按抓取后失败语义收口进携带失败恢复链（恢复链
+        # 观察自证块是否仍在吸盘上）
         if support_color is not None:
             support_measurement = rechecked.target
             assert isinstance(support_measurement, BlockMeasurement)
             place_target = self._vision.build_place_on_block_target(support_measurement, block_measurement)
             # 叠放无槽位补偿路由（承载面是方块顶面，不是托盘槽）
-            await motion.place_block(place_target)
+            placed = await motion.place_block(place_target)
         else:
             tray = rechecked.target
             assert isinstance(tray, TrayObject)
             place_target = self._vision.build_place_in_slot_target(tray, block_measurement)
             # tray_key 路由自动补偿层 B（issue #265）；缺省行为与无补偿时完全一致
-            await motion.place_block(place_target, tray_key=WorkspaceObject.tray(target_color).constellation_key)
+            placed = await motion.place_block(
+                place_target, tray_key=WorkspaceObject.tray(target_color).constellation_key
+            )
         self._cancel.checkpoint()
+        if not placed:
+            # 放置动作序列未完成（不提交关系）：同抓取后失败语义，含 PLACE 阶段
+            # 失败计数（#1400 每阶段失败都累计）
+            self._record_step_failure(
+                task,
+                StepFailureStage.PLACE,
+                reason="place_block_failed",
+                evidence_ids=rechecked.evidence_ids,
+            )
+            return await self._with_recovery(
+                AssemblyStepResult(task=task, failure=AssemblyStepFailure.PLACE_ACTION_FAILED),
+                origin,
+                block_measurement,
+                motion=motion,
+                session_id=session_id,
+                height_snapshot=height_snapshot,
+            )
 
         # RELATION_COMMIT：实例色登记 + 固连关系（放置释放成功、稳定等待、抬升
         # 无异常后提交；复检异常只标异常不撤销）
@@ -509,6 +531,40 @@ class AssemblyStepExecutor:
             evidence_ids=outcome.evidence_ids,
             snapshot_revision=outcome.snapshot_revision,
         )
+
+    async def _with_recovery(
+        self,
+        failure_result: AssemblyStepResult,
+        origin: PickOrigin,
+        geometry: BlockMeasurement,
+        *,
+        motion,
+        session_id: str,
+        height_snapshot: StepHeightSnapshot,
+    ) -> AssemblyStepResult:
+        """抓取成功后失败收口的统一恢复链入口（#1335 §八 / 9-05 统一排期决议）。
+
+        **抓取成功（pick 成功后）的一切本步失败收口都经本方法回到
+        ``_return_or_release_recovery``**——携带复核上限（CARRIED_UNCONFIRMED）、
+        板复核 INCONSISTENT（TRAY_POSE_UNCERTAIN）、目标不可解析（
+        TRAY_NOT_FOUND/TARGET_UNRESOLVED）、高度未决（HEIGHT_UNRESOLVED）、放置
+        动作未完成（PLACE_ACTION_FAILED）一律先恢复再收口：只要无法证明已掉落
+        就必须进入恢复链（原位优先放回 → 原位不可用则预配置安全释放位；明确
+        掉落才跳过，恢复链内部自证）。恢复结果挂到失败结果上返回（failure 保留
+        原失败码），并记录恢复状态——**不建立任何放置关系**（恢复链语义见
+        ``_return_or_release_recovery``）。
+        """
+        recovery = await self._return_or_release_recovery(
+            origin,
+            geometry,
+            motion=motion,
+            session_id=session_id,
+            height_snapshot=height_snapshot,
+        )
+        # 恢复状态记录（#1400）：只记录恢复结果，**不建立任何放置关系**
+        # （record_block_on_slot/record_block_on_block 一律不调）
+        self._record_recovery(failure_result.task, recovery)
+        return replace(failure_result, recovery=recovery)
 
     # ─── 高度链路（issue #1340 H5/#1362） ───
 
@@ -621,8 +677,10 @@ class AssemblyStepExecutor:
     ) -> RecoveryOutcome:
         """携带失败恢复链（#1399 决议）：原位优先放回 → 原位不可用则安全释放位。
 
-        携带复核失败达到本步失败次数上限（当前 = ``STEP_MAX_FAILURES`` 上限收口，
-        #1400 全阶段共享单一计数）后由 execute 调用。编排：
+        抓取成功后的一切本步失败收口（#1335 §八 / 9-05 统一排期决议，终审 Spec
+        P2-1）由 execute 经 ``_with_recovery`` 调用本方法——携带复核上限
+        （CARRIED_UNCONFIRMED）、板复核/目标不可解析的各类单次裁决失败均同一
+        入口。编排：
 
         1. 回源区主观察位采恢复观察帧（stage=recovery_check，block_area 角色）；
            位点实体判定前先排除持块候选（``_is_held_candidate``，工具相对位置，
@@ -953,7 +1011,8 @@ class AssemblyStepExecutor:
         ``STEP_MAX_FAILURES``，#1400 收敛自 CARRIED_CONFIRM_MAX_TRIES 口径）；候选点
         经取模循环——候选不足时自然回落到同点原地复拍（§二.5）。当前点未示教/
         不可达同样按失败次数换点。目标不可解释（板状态矛盾/承载未落槽/候选不唯一）
-        ＝安全失败，不消费旧坐标放置。
+        ＝安全失败，不消费旧坐标放置——由 execute 收口统一进携带失败恢复链
+        （#1335 §八 / 9-05 统一排期决议）。
         """
         carry_sites = self._sites.sites_for(TARGET_CARRY_ROLE)
         if not carry_sites:
@@ -1205,7 +1264,8 @@ class AssemblyStepExecutor:
         - INCONSISTENT（证据矛盾/无拟合，板状态不可信）→ 返回
           TRAY_POSE_UNCERTAIN（abort=UNRECONSTRUCTABLE）：矛盾帧不消费任何坐标；
           唯一消费方 = 目标侧携带帧（#1398 起），保持抬升不释放、不进入携带重试
-          循环；承载路径调用方按 TARGET_UNRESOLVED 收口；
+          循环（由 execute 收口统一进携带失败恢复链，见 ``_with_recovery``）；
+          承载路径调用方按 TARGET_UNRESOLVED 收口；
         - MOVED → 板事件已在观察管线内原子提交（W5 链路），目标经发布槽实体取
           天然新位置，返回 None 放行；
         - UNCHANGED → 复用目标，返回 None。

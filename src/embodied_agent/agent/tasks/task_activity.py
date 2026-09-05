@@ -139,6 +139,13 @@ class TaskActivity:
         if self.reason == "carried_unconfirmed":
             # 叠放路径携带状态未确认（#1338 §6）：保持抬升不释放，按失败次数恢复
             return f"{self.block_color}方块携带状态未确认，保持抬升，跳过"
+        if self.reason == "pick_action_failed":
+            # 抓取机械动作序列未完成（#1398 三态 PICK_ACTION_FAILED）：无原位可恢复
+            return f"{self.block_color}方块抓取动作未完成，跳过"
+        if self.reason == "place_action_failed":
+            # 放置机械动作序列未完成（#1335 终审 Spec P3-1）：不提交关系，收口进
+            # 携带失败恢复链（块可能仍持在吸盘上，恢复链观察自证）
+            return f"{self.block_color}方块放置动作未完成，跳过"
         if self.reason == "unresolved_step":
             # 解析层未决步骤（#1338 §5.4/§八.6）：保留原序号播报具体原因在报告
             return f"第{self.step}步任务指令解析未决，跳过"

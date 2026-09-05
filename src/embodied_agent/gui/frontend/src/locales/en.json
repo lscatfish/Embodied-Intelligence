@@ -131,6 +131,8 @@
         "source_unavailable": "Previous instruction skipped: the {block_color} block source is unavailable",
         "target_unresolved": "Previous instruction skipped: the {target_color} target could not be resolved uniquely",
         "carried_unconfirmed": "Previous instruction skipped: carry state of the {block_color} block is unconfirmed, keeping it raised",
+        "pick_action_failed": "Previous instruction skipped: the {block_color} block pick action did not complete",
+        "place_action_failed": "Previous instruction skipped: the {block_color} block place action did not complete",
         "prerequisite_unavailable": "Previous instruction skipped: prerequisites not met",
         "unresolved_step": "Previous instruction skipped: instruction parsing was unresolved"
       }

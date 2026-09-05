@@ -91,8 +91,8 @@ class StepFailureStage(StrEnum):
     """单步失败阶段(#1400,失败阶段列表与 #1335 §七.2 逐字对齐)。
 
     字面量即报告/日志文本,逐位不动:LOCATE_SOURCE/HEIGHT_RESOLVE/PICK/
-    CARRY_CONFIRM/BOARD_RECHECK/PLACE/VERIFY。(PLACE 当前无失败返回路径、
-    VERIFY 异常按步仍成功收口,两阶段枚举保留作完整阶段全景。)
+    CARRY_CONFIRM/BOARD_RECHECK/PLACE/VERIFY。(PLACE 失败返回路径经
+    step.execute 检查 place_block 返回值上报;VERIFY 异常按步仍成功收口。
     命名注记:状态机文档(step.py 模块头与 AGENTS.md)用 #1398 文风
     「SOURCE_LOCATE」,与 #1335 §七.2 原文「LOCATE_SOURCE」并存——枚举字面量
     取 #1335 §七.2 原文(issue #1400 指定),检索对账按两个拼写,勿互相覆盖。

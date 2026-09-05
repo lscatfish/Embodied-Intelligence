@@ -71,7 +71,8 @@ class CarriedRecheck:
 
 @dataclass(frozen=True)
 class RecoveryOutcome:
-    """携带失败恢复结果（#1399）：原位放回/安全释放/明确掉落/未恢复。
+    """抓取成功后失败收口的恢复结果（#1399/#1335 终审 Spec P2-1）：原位放回/安全
+    释放/明确掉落/未恢复。
 
     - ``returned_to_origin``：原位放回成功（保留同一 instance_id 与有效块高，
       只发布新的位置/轨迹 revision，不建立任何放置关系）；
