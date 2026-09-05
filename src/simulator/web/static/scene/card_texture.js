@@ -137,22 +137,24 @@ function base64ToBytes(b64) {
 // ---------- 面板 3D 观察窗（观感路径，非渲染真值） ----------
 
 // 占位卡贴图：白底黑框 + TASK n（面板观察窗无图时的显示；渲染真值路径的占位卡
-// 在 Python CardTextureService 生成并随快照下发，与此互不复用）
+// 在 Python CardTextureService 生成并随快照下发，与此互不复用）。
+// 画布取 A5 竖版比例 212×300（与 Python 占位卡同口径，#1423）：卡网格按
+// geometry.card_half_x/y 已是 A5 竖版，横版画布会在网格上拉伸变形。
 export function placeholderCardTexture(slot) {
   const canvas = document.createElement("canvas");
-  canvas.width = 240;
-  canvas.height = 180;
+  canvas.width = 212;
+  canvas.height = 300;
   const ctx = canvas.getContext("2d");
   ctx.fillStyle = "#f5f5f5";
-  ctx.fillRect(0, 0, 240, 180);
+  ctx.fillRect(0, 0, 212, 300);
   ctx.strokeStyle = "#000";
   ctx.lineWidth = 4;
-  ctx.strokeRect(4, 4, 232, 172);
+  ctx.strokeRect(4, 4, 204, 292);
   ctx.fillStyle = "#000";
   ctx.font = "bold 44px sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(`TASK ${slot}`, 120, 90);
+  ctx.fillText(`TASK ${slot}`, 106, 150);
   return new THREE.CanvasTexture(canvas);
 }
 

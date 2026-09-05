@@ -65,8 +65,8 @@ function mockView({ blocks = [], slotColors = ["red", "orange", "yellow", "green
       plate_half_x: 0.1485,
       plate_half_y: 0.105,
       plate_thickness: 0.006,
-      card_half_x: 0.06,
-      card_half_y: 0.045,
+      card_half_x: 0.074, // A5 148×210mm 短边沿 x（#1423）
+      card_half_y: 0.105, // A5 长边沿 y（#1423）
       slot_patch_half: 0.015,
     },
   };
@@ -93,6 +93,16 @@ test("buildEntities：方块按块建网格，边长取 blocks[].edge（九色 p
     assert.equal(sticker.geometry.parameters.height, edge);
   }
   assert.equal(Object.keys(entities.blockMeshes).length, 4, "只建视图内出现的块（无颜色→无网格）");
+});
+
+test("buildEntities：卡网格尺寸取 view.geometry.card_half_x/y（A5 148×210，#1423 尺寸单一源）", { skip: haveVendor ? false : skipReason }, () => {
+  const view = mockView();
+  const entities = entitiesMod.buildEntities(view, new THREE.Group());
+  for (const slot of [1, 2]) {
+    const card = entities.cardMeshes[slot].mesh;
+    assert.equal(card.geometry.parameters.width, view.geometry.card_half_x * 2, `卡 ${slot} 沿 x 全宽（短边 148mm）`);
+    assert.equal(card.geometry.parameters.height, view.geometry.card_half_y * 2, `卡 ${slot} 沿 y 全高（长边 210mm）`);
+  }
 });
 
 test("buildEntities：槽色块只按托盘槽位构建（三色无槽位，不产生多余槽块）", { skip: haveVendor ? false : skipReason }, () => {
