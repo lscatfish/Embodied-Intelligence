@@ -20,7 +20,14 @@ from embodied_agent.agent.tray_profile.build_session import (
 from embodied_agent.agent.tray_profile.models import TRAY_PROFILE_SLOT_IDS
 from embodied_agent.agent.tray_profile.store import profile_from_json
 
-from .tray_profile_session_testkit import FakeMotionManager, FakeRobot, FakeVision, grid_positions
+from .tray_profile_session_testkit import (
+    FakeMotionManager,
+    FakeRobot,
+    FakeVision,
+    collinear_positions,
+    taught_waypoint_pose,
+    untaught_waypoint_pose,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -28,7 +35,8 @@ pytestmark = pytest.mark.asyncio
 def _service(tmp_path, *, robot=None, vision=None, waypoints=None, busy_flag=None, motion=None):
     """服务工厂：真实 builder+store（tmp_path），替身只伪造 robot/vision/motion I/O。
 
-    ``busy_flag = {"value": bool}`` 为任务运行中状态的可变注入（测试中途翻转）。
+    ``busy_flag = {"value": bool}`` 为任务运行中状态的可变注入（测试中途翻转）；
+    默认观察位为已示教位姿（全零占位 = 未示教，另用例覆盖）。
     """
     store = TrayProfileStore(Path(tmp_path) / "tray_profile")
     builder = TrayProfileBuilder(store)
@@ -39,15 +47,10 @@ def _service(tmp_path, *, robot=None, vision=None, waypoints=None, busy_flag=Non
         robot=robot if robot is not None else FakeRobot(),
         vision=vision if vision is not None else FakeVision(),
         motion=motion if motion is not None else FakeMotionManager(),
-        waypoints=waypoints if waypoints is not None else {"target_area_obs": {"name": "target_area_obs"}},
+        waypoints=waypoints if waypoints is not None else {"target_area_obs": taught_waypoint_pose()},
         is_task_busy=lambda: busy["value"],
     )
     return service, store
-
-
-def _collinear_positions() -> dict[str, tuple[float, float, float]]:
-    """共线/退化观测（全部 y=0）：几何不合法，建档应 400 且不落盘。"""
-    return {color: (0.085, 0.0, 0.0) for color in grid_positions()}
 
 
 async def test_start_gates(tmp_path):
@@ -116,14 +119,21 @@ async def test_capture_partial_and_retry_same_waypoint(tmp_path):
 
 
 async def test_capture_gates(tmp_path):
-    """采帧守卫：无会话 409；未示教观察位拒绝；任务运行中拒绝。"""
+    """采帧守卫：无会话 409；未示教观察位拒绝（含「存在但未示教」占位点）；任务运行中拒绝。"""
     service, _store = _service(tmp_path, waypoints={})
     with pytest.raises(TrayProfileBuildError, match="无建档会话") as excinfo:
         await service.capture("target_area_obs")
     assert excinfo.value.reason == "session_not_active"
 
-    # 会话已建立但观察位未示教
+    # 会话已建立但观察位不存在
     service, _store = _service(tmp_path, waypoints={})
+    await service.start()
+    with pytest.raises(TrayProfileBuildError, match="未示教") as excinfo:
+        await service.capture("target_area_obs")
+    assert excinfo.value.reason == "waypoint_missing"
+
+    # 内设占位点（存在但全零四元数 = 未示教）：pose_is_taught 判据拒绝，不许 goto_named 兜底
+    service, _store = _service(tmp_path, waypoints={"target_area_obs": untaught_waypoint_pose()})
     await service.start()
     with pytest.raises(TrayProfileBuildError, match="未示教") as excinfo:
         await service.capture("target_area_obs")
@@ -132,7 +142,7 @@ async def test_capture_gates(tmp_path):
     busy = {"value": False}
     service, _store = _service(tmp_path, busy_flag=busy)
     await service.start()
-    busy["value"] = True  # 任务运行中：会话操作一律拒绝
+    busy["value"] = True  # 任务运行中：建档操作（采帧）一律拒绝
     with pytest.raises(TrayProfileBuildError, match="任务运行中") as excinfo:
         await service.capture("target_area_obs")
     assert excinfo.value.reason == "task_busy"
@@ -179,7 +189,7 @@ async def test_commit_full_creates_revision_1(tmp_path):
 
 async def test_commit_invalid_geometry_keeps_old_archives(tmp_path):
     """几何非法（共线）commit 400：不落盘、不改旧档案、会话保留可重采。"""
-    service, store = _service(tmp_path, vision=FakeVision(positions=_collinear_positions()))
+    service, store = _service(tmp_path, vision=FakeVision(positions=collinear_positions()))
     await service.start()
     await service.capture("target_area_obs")
     with pytest.raises(TrayProfileBuildError, match="共线") as excinfo:

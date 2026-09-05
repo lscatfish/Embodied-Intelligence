@@ -3,6 +3,9 @@
 
 - ``grid_positions``：六色槽的脚本化观测位置（取自 tray_profile_testkit 的
   2×3 网格真值数据——测试侧数据单一事实源，不重写生产数学）；
+- ``collinear_positions``：共线/退化观测（全部 y=0），建档应 400 且不落盘；
+- ``taught_waypoint_pose`` / ``untaught_waypoint_pose``：观察位示教/未示教
+  （全零四元数占位）位姿真值（四元数范数判据见生产 pose_is_taught）；
 - ``FakeRobot`` / ``FakeMotion`` / ``FakeVision``：机械臂/运动/视觉 I/O 替身
   （fake 只伪造 I/O，几何与检测判定一律走生产实现）。
 
@@ -16,6 +19,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from embodied_agent.vision.opencv.backend import CalibrationNotReadyError
+from robot_protocol.pose import RobotPose
 from robot_protocol.workspace_keys import TRAY_KEY_PREFIX
 
 try:
@@ -35,6 +39,24 @@ def grid_positions() -> dict[str, tuple[float, float, float]]:
         slot_id.removeprefix(TRAY_KEY_PREFIX): (x_m, y_m, direction_deg)
         for slot_id, x_m, y_m, direction_deg in grid_world_slots()
     }
+
+
+def collinear_positions() -> dict[str, tuple[float, float, float]]:
+    """共线/退化观测（全部 y=0）：PCA 次轴标准差为 0，建档应 400 且不落盘。
+
+    单点定义（agent/gui 两目录测试共用），禁止各测试文件复制。
+    """
+    return {color: (0.085, 0.0, 0.0) for color in grid_positions()}
+
+
+def taught_waypoint_pose() -> RobotPose:
+    """已示教观察位位姿（单位四元数，范数 1 ≥ TAUGHT_QUAT_NORM_MIN）。"""
+    return RobotPose(x=0.3, y=0.0, z=0.1, qw=1.0, qx=0.0, qy=0.0, qz=0.0)
+
+
+def untaught_waypoint_pose() -> RobotPose:
+    """未示教占位位姿（全零四元数，范数 0 < TAUGHT_QUAT_NORM_MIN——内设占位点形态）。"""
+    return RobotPose(x=0.0, y=0.0, z=0.0, qw=0.0, qx=0.0, qy=0.0, qz=0.0)
 
 
 class FakeRobot:
@@ -111,4 +133,13 @@ class FakeVision:
         return SimpleNamespace(objects=[obj], image_path=image_name)
 
 
-__all__ = ["FakeMotion", "FakeMotionManager", "FakeRobot", "FakeVision", "grid_positions"]
+__all__ = [
+    "FakeMotion",
+    "FakeMotionManager",
+    "FakeRobot",
+    "FakeVision",
+    "collinear_positions",
+    "grid_positions",
+    "taught_waypoint_pose",
+    "untaught_waypoint_pose",
+]

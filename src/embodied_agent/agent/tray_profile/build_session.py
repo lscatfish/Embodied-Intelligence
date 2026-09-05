@@ -10,7 +10,8 @@
 
 模式限制：**只允许调试阶段使用**——服务以「任务运行中」判据（与 verticality /
 tool 标定服务同款 ``is_task_busy`` 回调，正式评审 = 任务执行期）拒绝建档期间的
-一切会话操作；**不接受部分槽**（commit 六槽闸）；**失败不覆盖旧 revision**
+start/capture/commit（409 ``task_busy``；cancel 允许，供任务运行中急停丢弃会话）；
+**不接受部分槽**（commit 六槽闸）；**失败不覆盖旧 revision**
 （builder 受控建档语义 + store 单调 revision 与旧档案不可变）；正式运行只读取
 静态构型档案（``observation/explorer.bootstrap_tray`` 消费 store），不经本服务。
 
@@ -32,6 +33,7 @@ from typing import Any
 from embodied_agent.agent.tray_profile.builder import TrayProfileBuilder
 from embodied_agent.agent.tray_profile.models import TRAY_PROFILE_SLOT_IDS
 from embodied_agent.agent.tray_profile.store import TrayProfileStore
+from embodied_agent.robot.waypoint import pose_is_taught
 from robot_protocol.workspace_keys import TRAY_KEY_PREFIX, constellation_key
 
 # 六色英文检测色（与六色槽键序一致）：constellation_key("tray", color) 的逆运算
@@ -39,9 +41,9 @@ from robot_protocol.workspace_keys import TRAY_KEY_PREFIX, constellation_key
 _TRAY_COLORS_EN: tuple[str, ...] = tuple(slot_id.removeprefix(TRAY_KEY_PREFIX) for slot_id in TRAY_PROFILE_SLOT_IDS)
 
 
-def _log_module(_action: str, message: str) -> None:
-    """缺省日志出口（未注入 log 时走模块 logging.Logger 的 info 级）。"""
-    logging.getLogger(__name__).info(message)
+def _log_module(module: str, action: str, data: str) -> None:
+    """缺省日志出口（未注入 log 时走模块 logging.Logger 的 info 级，arg 名对齐 AgentLogger.log）。"""
+    logging.getLogger(__name__).info(data)
 
 
 class TrayProfileBuildError(RuntimeError):
@@ -73,8 +75,9 @@ class TrayProfileBuildService:
 
     构造注入 builder 与 store（组合根唯一实例，路由层不自建）；robot/vision/
     motion/waypoints 与既有 GUI 标定服务同形态（verticality/tool 先例）。会话
-    状态由本服务对象持有（不持久化）；访问状态经 ``status_view``（同步），
-    会话操作经 ``asyncio.Lock`` 串行化。
+    状态由本服务对象持有（不持久化）；``status_view`` 为同步视图（读盘 + 校验，
+    调用方一律经 ``asyncio.to_thread`` 出线程池，禁在事件循环内同步扫盘，
+    先例 gui/api/verticality.py）；会话操作经 ``asyncio.Lock`` 串行化。
     """
 
     def __init__(
@@ -87,7 +90,7 @@ class TrayProfileBuildService:
         motion: Any,
         waypoints: Any,
         is_task_busy: Callable[[], bool],
-        log: Callable[[str, str], None] | None = None,
+        log: Callable[[str, str, str], None] | None = None,
     ) -> None:
         self._builder = builder
         self._store = store
@@ -190,8 +193,8 @@ class TrayProfileBuildService:
             if not await self._robot.probe():
                 raise TrayProfileBuildError("机械臂不在线", status_code=409, reason="robot_unavailable")
             self._session = TrayProfileBuildSession()
-            self._log("tray_profile_session_start", "静态托盘构型建档会话开始（仅调试阶段）")
-        return self.status_view()
+            self._log("tray_profile", "tray_profile_session_start", "静态托盘构型建档会话开始（仅调试阶段）")
+        return await asyncio.to_thread(self.status_view)
 
     async def capture(self, waypoint: str) -> dict[str, Any]:
         """移动到指定托盘观察位 → 采帧 → 逐色检测得槽观测，累计到会话。
@@ -207,7 +210,9 @@ class TrayProfileBuildService:
             self._require_task_idle()
             if not waypoint:
                 raise TrayProfileBuildError("观察位必填", status_code=400, reason="waypoint_missing")
-            if self._waypoints.get(waypoint) is None:
+            # 未示教判据全仓库单一实现（pose_is_taught，四元数范数）：内设占位点
+            # （全零四元数）存在但未示教同样拒绝，避免 goto_named 在机器侧以 500 兜底
+            if not pose_is_taught(self._waypoints.get(waypoint)):
                 raise TrayProfileBuildError(
                     f"观察位 {waypoint} 未示教，请先在点位与校核页示教", status_code=409, reason="waypoint_missing"
                 )
@@ -234,10 +239,11 @@ class TrayProfileBuildService:
                 session.captured_waypoints.append(waypoint)
             session.last_capture_waypoint = waypoint
             self._log(
+                "tray_profile",
                 "tray_profile_capture",
                 f"托盘观察位 {waypoint} 采帧：已集齐 {len(session.observations)}/6 槽，证据 {len(session.evidence_ids)} 张",
             )
-        return self.status_view()
+        return await asyncio.to_thread(self.status_view)
 
     async def commit(self, model_id: str) -> dict[str, Any]:
         """六槽齐提交：build_from_observations 局部化保存新 revision 档案。
@@ -267,16 +273,16 @@ class TrayProfileBuildService:
             except ValueError as exc:
                 raise TrayProfileBuildError(str(exc), status_code=400, reason="invalid_observations") from exc
             self._session = None
-            self._log("tray_profile_committed", f"静态托盘构型档案已保存：revision {profile.revision}")
-        return self.status_view()
+            self._log("tray_profile", "tray_profile_committed", f"静态托盘构型档案已保存：revision {profile.revision}")
+        return await asyncio.to_thread(self.status_view)
 
     async def cancel(self) -> dict[str, Any]:
-        """丢弃会话（不产生任何档案/证据变更）；无会话 409。"""
+        """丢弃会话（不产生任何档案/证据变更，任务运行中亦允许急停）；无会话 409。"""
         async with self._lock:
             self._require_session()
             self._session = None
-            self._log("tray_profile_cancel", "静态托盘构型建档会话已取消")
-        return self.status_view()
+            self._log("tray_profile", "tray_profile_cancel", "静态托盘构型建档会话已取消")
+        return await asyncio.to_thread(self.status_view)
 
 
 __all__ = ["TrayProfileBuildError", "TrayProfileBuildService", "TrayProfileBuildSession"]

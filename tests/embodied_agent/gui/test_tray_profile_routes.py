@@ -20,7 +20,9 @@ from tray_profile_session_testkit import (  # noqa: E402
     FakeMotionManager,
     FakeRobot,
     FakeVision,
-    grid_positions,
+    collinear_positions,
+    taught_waypoint_pose,
+    untaught_waypoint_pose,
 )
 
 from embodied_agent.agent.tray_profile import TrayProfileBuilder, TrayProfileStore  # noqa: E402
@@ -28,7 +30,7 @@ from embodied_agent.agent.tray_profile.build_session import TrayProfileBuildServ
 from embodied_agent.gui.api.tray_profile import create_tray_profile_router  # noqa: E402
 
 
-def _make_service(tmp_path, *, vision=None, task_busy=False):
+def _make_service(tmp_path, *, vision=None, task_busy=False, waypoints=None):
     """服务工厂：真实 builder+store（tmp_path），替身只伪造 robot/vision I/O。"""
     store = TrayProfileStore(tmp_path / "tray_profile")
     return TrayProfileBuildService(
@@ -37,14 +39,9 @@ def _make_service(tmp_path, *, vision=None, task_busy=False):
         robot=FakeRobot(),
         vision=vision if vision is not None else FakeVision(),
         motion=FakeMotionManager(),
-        waypoints={"target_area_obs": {"name": "target_area_obs"}},
+        waypoints=waypoints if waypoints is not None else {"target_area_obs": taught_waypoint_pose()},
         is_task_busy=lambda: task_busy,
     )
-
-
-def _collinear_positions() -> dict[str, tuple[float, float, float]]:
-    """共线观测：几何非法用例（全部 y=0 即共线，PCA 次轴标准差为 0）。"""
-    return {color: (0.085, 0.0, 0.0) for color in grid_positions()}
 
 
 def _mount(service, make_client):
@@ -114,12 +111,24 @@ def test_capture_requires_started_session(client):
     cancel = client.client.post("/api/tray-profile/session/cancel")
     assert cancel.status_code == 409
     assert cancel.json()["detail"]["reason"] == "session_not_active"
+    commit = client.client.post("/api/tray-profile/session/commit", json={"model_id": "TEST_TRAY"})
+    assert commit.status_code == 409
+    assert commit.json()["detail"]["reason"] == "session_not_active"
 
 
 def test_capture_waypoint_missing(client):
     """观察位未示教 409 waypoint_missing（未示教点不采帧）。"""
     assert client.client.post("/api/tray-profile/session/start").status_code == 200
     response = client.client.post("/api/tray-profile/session/capture", json={"waypoint": "not_taught"})
+    assert response.status_code == 409
+    assert response.json()["detail"]["reason"] == "waypoint_missing"
+
+
+def test_capture_untaught_builtin_waypoint_409(tmp_path, make_client):
+    """内设占位点（存在但全零四元数 = 未示教）：409 waypoint_missing 而非 500。"""
+    client = _mount(_make_service(tmp_path, waypoints={"target_area_obs": untaught_waypoint_pose()}), make_client)
+    assert client.post("/api/tray-profile/session/start").status_code == 200
+    response = client.post("/api/tray-profile/session/capture", json={"waypoint": "target_area_obs"})
     assert response.status_code == 409
     assert response.json()["detail"]["reason"] == "waypoint_missing"
 
@@ -158,7 +167,7 @@ def test_commit_creates_new_revision(client):
 
 def test_commit_invalid_geometry_keeps_archives(tmp_path, make_client):
     """几何非法（共线）commit 400：不产生档案、get 仍空态；revision 不推进。"""
-    client = _mount(_make_service(tmp_path, vision=FakeVision(positions=_collinear_positions())), make_client)
+    client = _mount(_make_service(tmp_path, vision=FakeVision(positions=collinear_positions())), make_client)
     assert client.post("/api/tray-profile/session/start").status_code == 200
     client.post("/api/tray-profile/session/capture", json={"waypoint": "target_area_obs"})
     response = client.post("/api/tray-profile/session/commit", json={"model_id": "TEST_TRAY"})

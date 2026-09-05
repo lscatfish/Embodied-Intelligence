@@ -16,12 +16,14 @@
 - ``POST /api/tray-profile/session/cancel`` → 丢弃会话（无会话 409
   ``session_not_active``）。
 
-模式限制：仅调试阶段使用——任务运行中（正式评审任务执行期）所有操作 409
-``task_busy``。Pydantic 请求/响应模型为字段名单一事实来源，前端 api.js 照抄。
+模式限制：仅调试阶段使用——任务运行中（正式评审任务执行期）建档操作
+（start/capture/commit）409 ``task_busy``，cancel 允许（任务运行中急停丢弃会话）。
+Pydantic 请求/响应模型为字段名单一事实来源，前端 api.js 照抄。
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
@@ -97,9 +99,10 @@ def create_tray_profile_router(service: TrayProfileBuildService) -> APIRouter:
         ) from exc
 
     @router.get("", response_model=TrayProfileView)
-    def tray_profile_status():
+    async def tray_profile_status():
         try:
-            return service.status_view()
+            # status_view 同步扫盘校验（store.load），经线程池出事件循环（先例 verticality）
+            return await asyncio.to_thread(service.status_view)
         except (RuntimeConfigError, OSError) as exc:
             # 档案损坏由组合根启动校验拦截；运行期再损属服务器异常，显式 500 不兜底
             raise HTTPException(status_code=500, detail=str(exc)) from exc

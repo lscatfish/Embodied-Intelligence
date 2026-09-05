@@ -695,7 +695,7 @@ def serve() -> None:
     from embodied_agent.agent.tray_profile.builder import TrayProfileBuilder
 
     tray_profile_builder = TrayProfileBuilder(
-        tray_profile_store, log=lambda _module, action, message: gui.logger.log(action, message)
+        tray_profile_store, log=lambda module, action, data: gui.logger.log(module, action, data)
     )
     tray_profile = TrayProfileBuildService(
         builder=tray_profile_builder,
@@ -705,7 +705,7 @@ def serve() -> None:
         motion=motion_manager,
         waypoints=gui.waypoints,
         is_task_busy=lambda: gui.get_state() != "idle",
-        log=lambda action, message: gui.logger.log(action, message),
+        log=lambda module, action, data: gui.logger.log(module, action, data),
     )
     height_explorer = ObservationExplorer(
         robot=robot_service,
