@@ -187,18 +187,21 @@ def test_distortion_shifts_edge_pixel_inward() -> None:
 
 # ---------- 相机视场角（#1413：帧级 FOV 覆盖，物理变焦语义） ----------
 
+# 40°/80° 端点 fx 硬编码数值锚（独立 oracle：1536/tan(20°)、1536/tan(40°)）——
+# 不复刻生产公式（fx_from_fov 单实现已锁），防「生产与测试同式改错仍绿」lockstep
+FOV_FX_ANCHORS = {40.0: 4220.1253162823, 80.0: 1830.5335182247068}
+
 
 def test_frame_from_world_snapshot_fov_override_scales_fx() -> None:
-    """#1413：frame_from_world_snapshot(fov_deg=...) 按 fx=fy=(W/2)/tan(fov/2)
-    重算本帧内参（40°/80° 端点核算），主点/分辨率保持相机实例构造期值；
+    """#1413：frame_from_world_snapshot(fov_deg=...) 按 fx_from_fov 重算本帧内参
+    （40°/80° 端点硬编码数值锚核算），主点/分辨率保持相机实例构造期值；
     缺省 fov_deg=None 不动构造期内参（60° 既有契约不破）。"""
     camera = VirtualCamera()
     world = default_world(seed=42)
-    for fov_deg in (40.0, 80.0):
+    for fov_deg, expected_fx in FOV_FX_ANCHORS.items():
         frame = camera.frame_from_world_snapshot(world.render_snapshot(), fov_deg=fov_deg)
-        expected = (CAMERA_WIDTH / 2.0) / math.tan(math.radians(fov_deg) / 2.0)
-        assert frame.fx == pytest.approx(expected)
-        assert frame.fy == pytest.approx(expected)
+        assert frame.fx == pytest.approx(expected_fx)
+        assert frame.fy == pytest.approx(expected_fx)
         assert frame.cx == camera.cx and frame.cy == camera.cy
         assert frame.width == CAMERA_WIDTH and frame.height == CAMERA_HEIGHT
     default_frame = camera.frame_from_world_snapshot(world.render_snapshot())
@@ -219,11 +222,11 @@ def test_render_state_camera_fov_flows_into_snapshot() -> None:
     assert default_frame.fx == pytest.approx(EXPECTED_FX)
     state.set_camera_fov(40.0)
     frame40 = state.snapshot(world, camera).camera
-    assert frame40.fx == pytest.approx((CAMERA_WIDTH / 2.0) / math.tan(math.radians(40.0) / 2.0))
+    assert frame40.fx == pytest.approx(FOV_FX_ANCHORS[40.0])
     assert frame40.fy == pytest.approx(frame40.fx)
     state.set_camera_fov(80.0)
     frame80 = state.snapshot(world, camera).camera
-    assert frame80.fx == pytest.approx((CAMERA_WIDTH / 2.0) / math.tan(math.radians(80.0) / 2.0))
+    assert frame80.fx == pytest.approx(FOV_FX_ANCHORS[80.0])
     assert state.view().camera_fov_deg == pytest.approx(80.0)
     assert state.view().camera_fov_payload() == {"horizontal_fov_deg": pytest.approx(80.0)}
     from simulator.world.errors import SimulatorError
