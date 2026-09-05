@@ -1190,20 +1190,30 @@ class SimWorld:
 
         流程：
         1. 持有中拒绝（先放下再载入，避免撕裂 weld 约束；web/runner 层另有 409/警告处理）；
-        2. 写工作台 / 托盘 x/y/yaw 字段（workbench 基系、tray 工作台局部系）；
-        3. `_sync_fence_to_engine` + `_sync_plate_to_engine` 重镜像围栏与托盘板——**不得调
+        2. 块集一致性校验（#1421 评审 P1）：存档块集 ≠ 运行世界块集 → 零写入前拒绝——
+           六块世界载九块存档会在逐块 `_find_block` 中途抛错留下半应用世界（workbench/
+           tray/前若干块已写），九块世界载六块存档会静默部分应用；一致才进入写字段；
+        3. 写工作台 / 托盘 x/y/yaw 字段（workbench 基系、tray 工作台局部系）；
+        4. `_sync_fence_to_engine` + `_sync_plate_to_engine` 重镜像围栏与托盘板——**不得调
            `sync_entities_to_engine`**：它会从实体缓存把方块重镜像成直立位姿（缓存只有
            x/y/yaw/z 投影），毁掉翻倒姿态；翻倒姿态只存在于引擎，须经下方 set_pose 直写；
-        4. 逐方块 `physics.set_pose` 按存档基系 3D 位姿直写引擎（翻倒忠实还原）；
-        5. 卡片字段与图片直写（None → ""，无图即空串）；
-        6. `step(RANDOMIZE_SETTLE_STEPS)` 沉降落定（step 内部已逐块 refresh 从引擎投影）；
-        7. 逐块重判落槽：`tray.slot_at` → IN_SLOT/ON_TABLE（state 不持久化，几何再推导）。
+        5. 逐方块 `physics.set_pose` 按存档基系 3D 位姿直写引擎（翻倒忠实还原）；
+        6. 卡片字段与图片直写（None → ""，无图即空串）；
+        7. `step(RANDOMIZE_SETTLE_STEPS)` 沉降落定（step 内部已逐块 refresh 从引擎投影）；
+        8. 逐块重判落槽：`tray.slot_at` → IN_SLOT/ON_TABLE（state 不持久化，几何再推导）。
 
         不碰会话态：法兰位姿、持有关系、光源、场景锁、workbench.locked 均不写入。
         """
         with self._state_lock:
             if self.toolhead.holding is not None:
                 raise SimulatorError("吸盘持有方块中，先放下再载入布局")
+            archive_colors = {b.color for b in data.blocks}
+            world_colors = {b.color for b in self.blocks}
+            if archive_colors != world_colors:
+                raise SimulatorError(
+                    f"布局存档块集与当前世界块集不一致（存档 {sorted(c.value for c in archive_colors)} / "
+                    f"世界 {sorted(c.value for c in world_colors)}）"
+                )
             self.workbench.x, self.workbench.y, self.workbench.yaw = data.workbench
             self.tray.x, self.tray.y, self.tray.yaw = data.tray
             # 围栏与托盘板随新工作台/托盘位姿重镜像（专用同步路径；方块 3D 位姿由

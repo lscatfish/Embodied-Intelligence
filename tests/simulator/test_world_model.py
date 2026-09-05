@@ -17,10 +17,14 @@ from simulator.world.entities import (
     EXTRA_BLOCK_COLORS,
     SLOT_COLORS,
     TRAY_SLOT_HALF,
+    Block,
     BlockColor,
     BlockState,
+    LayoutBlock,
+    LayoutCard,
+    LayoutData,
 )
-from simulator.world.errors import WorkRadiusExceededError
+from simulator.world.errors import SimulatorError, WorkRadiusExceededError
 from simulator.world.layout import default_world
 from simulator.world.spring import SUCTION_MAX_COMPRESSION, SUCTION_REST_LENGTH
 from simulator.world.world import (
@@ -610,6 +614,46 @@ def test_randomize_layout_nine_blocks_scatter() -> None:
             px, py = positions[j]
             assert math.hypot(x - px, y - py) >= max(blocks[i].edge, blocks[j].edge) - 1e-9
         assert world.tray.slot_at(x, y) is None  # 散摆排除板矩形，落点不进槽
+
+
+def test_block_edge_defaults_by_color_and_explicit_honored() -> None:
+    """Block.edge 契约（#1421 评审 P2-3）：默认按色取（六色 0.03、三色 0.028）；
+    构造显式传 edge 不被按色默认覆盖（__post_init__ 仅 None 时按色取）。"""
+    assert Block(color=BlockColor.RED, x=0.0, y=0.0).edge == 0.03
+    assert Block(color=BlockColor.YELLOW, x=0.0, y=0.0).edge == 0.03
+    assert Block(color=BlockColor.CYAN, x=0.0, y=0.0).edge == 0.028
+    assert Block(color=BlockColor.BROWN, x=0.0, y=0.0).edge == 0.028
+    # 显式传值 honored：与按色默认不同也保留（不是无条件覆盖）
+    assert Block(color=BlockColor.RED, x=0.0, y=0.0, edge=0.025).edge == 0.025
+    assert Block(color=BlockColor.CYAN, x=0.0, y=0.0, edge=0.031).edge == 0.031
+
+
+def _archive_from(world) -> LayoutData:
+    """把当前世界升格为存档快照（LayoutData 纯数据；块集错配双方向测试用）。"""
+    return LayoutData(
+        workbench=(world.workbench.x, world.workbench.y, world.workbench.yaw),
+        tray=(world.tray.x, world.tray.y, world.tray.yaw),
+        blocks=tuple(LayoutBlock(color=b.color, pose3d=world.block_pose(b)) for b in world.blocks),
+        cards=tuple(LayoutCard(slot_index=c.slot_index, x=c.x, y=c.y, yaw=c.yaw) for c in world.task_cards),
+    )
+
+
+def test_apply_layout_block_set_mismatch_rejected_before_writing() -> None:
+    """apply_layout 块集一致性校验（#1421 评审 P1）：六块世界载九块存档 / 九块世界载
+    六块存档，都在写任何字段前抛 SimulatorError——workbench/tray/方块位姿零改动，
+    杜绝「半应用世界」与「静默部分应用」两种形态。"""
+    # 方向一：六块世界 + 九块存档（逐块 _find_block 中途抛错留半应用世界）
+    six = default_world(seed=42)
+    nine = default_world(nine_blocks=True, seed=42)
+    before_six = six.snapshot()
+    with pytest.raises(SimulatorError, match="块集"):
+        six.apply_layout(_archive_from(nine))
+    assert six.snapshot() == before_six
+    # 方向二：九块世界 + 六块存档（静默部分应用——三色块停留在应用前位姿）
+    before_nine = nine.snapshot()
+    with pytest.raises(SimulatorError, match="块集"):
+        nine.apply_layout(_archive_from(six))
+    assert nine.snapshot() == before_nine
 
 
 # ---------- 引擎 3D 位姿与快照协议（issue #444 票 03） ----------
