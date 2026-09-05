@@ -35,6 +35,12 @@
   校验（恰六槽/六色键/无重复/坐标有限）→ PCA 非共线校验（次轴标准差
   < `TRAY_PROFILE_MIN_SPREAD_M`=0.005m 抛 ValueError）→ 局部化 → digest →
   revision=store 最新+1 → save → 返回档案。
+- `build_session.py` — `TrayProfileBuildService` GUI 受控建档会话服务
+  （issue #1401，sub #1383）：start/capture/commit/cancel 四操作 + 状态视图；
+  capture 经 `VisionService.detect_trays_with_evidence` 逐色采帧累计（跨采帧
+  集齐），commit 六槽齐 → builder 保存新 revision；**只允许调试阶段**（任务
+  运行中一切操作 409 task_busy，判据 = 组合根 is_task_busy 回调，与
+  verticality/tool 同款）、不接受部分槽（incomplete_slots）、失败不改旧档案。
 - `__init__.py` — 公共符号导出（消费方按模块路径 import，不做大面积 re-export）。
 
 ## 数据契约要点
