@@ -7,9 +7,6 @@
 
     <section v-if="stage === 'idle'" class="panel">
       <h3>{{ $t('compensation.ready') }}</h3>
-      <p v-if="view.delta_t_mean" class="hint">
-        {{ $t('compensation.deltaTMean') }}：<span class="mono">{{ fmt([...view.delta_t_mean.translation_mm, view.delta_t_mean.angle_deg]) }}</span>
-      </p>
       <ul v-if="precheck.length" class="precheck">
         <li v-for="(item, index) in precheck" :key="index" :class="item.ok ? 'ok' : 'fail'">
           {{ item.kind }}{{ item.scope ? '/' + item.scope : '' }}：{{ item.ok ? '✓' : (item.reason || '✗') }}
@@ -169,7 +166,7 @@ import { SerialPoller } from '../serial_poller.js'
 const { t } = useI18n()
 const view = reactive({
   stage: 'idle', sample_count: 0, round_index: 0, rounds_total: 0, mapping: {},
-  experience: {}, delta_t_mean: null, verify_verdict: null, session_dir: '',
+  experience: {}, verify_verdict: null, session_dir: '',
   report: null, verdict_history: [], last_round: null,
 })
 const precheck = ref([])
@@ -202,11 +199,6 @@ const regressionText = computed(() => {
 function colorName(key) {
   const color = String(key).replace(/^T_/, '')
   return t(`placement.color.${color}`) !== `placement.color.${color}` ? t(`placement.color.${color}`) : color
-}
-
-function fmt(mm) {
-  if (!Array.isArray(mm)) return '—'
-  return `x ${mm[0].toFixed(2)} / y ${mm[1].toFixed(2)} mm, yaw ${mm[2].toFixed(2)}°`
 }
 
 function fmtYaw(yawDeg, sampleCount) {
