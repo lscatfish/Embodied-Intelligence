@@ -29,8 +29,13 @@ EXIT_INJECTION_OR_EVIDENCE_ISSUE = 1
 EXIT_USAGE_ERROR = 2
 
 # 异常感知日志（Agent JSONL action 关键词正则；判定初判用，人工复核为主）
+# 词表对账（终审 Standards P2）：生产单步日志动作 = placement_anomaly（入槽复检，
+# step.py::_confirm_placement）与 stack_placement_anomaly（叠放复检）——旧词
+# placement_anomalous 只存在于 TaskActivityKind（GUI Socket.IO 事件词表，不落
+# JSONL），不得再使用
 _ANOMALY_ACTIONS = re.compile(
-    r"^(board_recheck_moved|placement_anomalous|block_locate_failed|support_not_placed|"
+    r"^(board_recheck_moved|placement_anomaly|stack_placement_anomaly|block_locate_failed|"
+    r"support_not_placed|"
     r"height_unresolved|height_ensure_failed|height_manual_missing|bootstrap_failed|"
     r"(task1|task2)_capture_fail|(task1|task2)_ai_fail|(task1|task2)_error|recovery_.*)"
 )
@@ -49,7 +54,7 @@ _STAGE_HINTS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"^block_locate_failed"), "源区块定位失败（零候选/不唯一）"),
     (re.compile(r"^support_not_placed"), "承载方块未确认，叠放中止"),
     (re.compile(r"^recovery_"), "恢复/回收阶段"),
-    (re.compile(r"^board_recheck_moved|placement_anomalous"), "放置复检异常"),
+    (re.compile(r"^board_recheck_moved|placement_anomaly|stack_placement_anomaly"), "放置复检异常"),
     (re.compile(r"^task2_error|task1_error"), "任务异常复位"),
 ]
 

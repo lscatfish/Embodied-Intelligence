@@ -19,6 +19,11 @@
 计时纪律：等待与超时全部使用 `time.monotonic()`（单调时钟）；timeout 只影响
 等待时长，不构成业务失败门（#1341 纪律 1/4）——等不到触发点时由调用方记录
 「触发未达成」事件并如实反映到退出码。
+
+异步纪律：`AgentLogTail.poll` 是同步文件 I/O（含 open/seek/read/轮转切换，
+与 evidence_collector 同文件服务），事件循环调用方必须经 `asyncio.to_thread`
+下放线程池（wait_for_trigger/collect_until 已按此口径实现；selfcheck 的同步
+直调不经事件循环，保持同步）。
 """
 
 from __future__ import annotations
@@ -186,9 +191,11 @@ class StateWaiter:
         deadline = None if timeout_s is None else time.monotonic() + timeout_s
         self._log_matched.pop(trigger.name, None)
         while True:
-            # 1) 增量刷日志流（先消费，再判定谓词）
+            # 1) 增量刷日志流（先消费，再判定谓词）；同步文件 I/O 经
+            # asyncio.to_thread 下放线程池（与 evidence_collector 口径一致，
+            # 根 AGENTS.md 事件循环不阻塞纪律）
             if trigger.log is not None:
-                for entry in self.tail.poll():
+                for entry in await asyncio.to_thread(self.tail.poll):
                     if trigger.name not in self._log_matched and _match_log(entry, trigger.log):
                         self._log_matched[trigger.name] = entry
             # 2) 仿真谓词每 tick 现读（AND 全真才触发）
@@ -231,7 +238,8 @@ class StateWaiter:
         模式或单调时钟超时（超时返回 None，只影响等待不构成业务失败门）。"""
         deadline = None if timeout_s is None else time.monotonic() + timeout_s
         while True:
-            for entry in self.tail.poll():
+            # 观察窗口日志收集：同步文件 I/O 经 asyncio.to_thread 下放线程池
+            for entry in await asyncio.to_thread(self.tail.poll):
                 collector.append(entry)
                 if _match_log(entry, until):
                     return TriggerEvent(

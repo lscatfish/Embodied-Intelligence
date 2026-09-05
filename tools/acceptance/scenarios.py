@@ -321,7 +321,7 @@ def build_move_tray_during_travel(layout: LayoutSpec) -> FaultScenario:
         observe_until=_terminal_log(),
         observe_timeout_s=300.0,
         expected_observations=(
-            "托盘位姿变化后 Agent 复检/放置行为出现异常感知（board_recheck_* / placement_anomalous 日志）",
+            "托盘位姿变化后 Agent 复检/放置行为出现异常感知（board_recheck_* / placement_anomaly 日志）",
             "机器人不因托盘板消失而硬塞/错误释放；步骤结果如实进入报告",
         ),
         params_note=f"托盘位移 delta=({_TRAY_DX}m, {_TRAY_DY}m, yaw +{_TRAY_DYAW}rad)，触发于携带块离开源区({sx:.3f},{sy:.3f}) 距离>{_SOURCE_LEAVE_DIST}m",
