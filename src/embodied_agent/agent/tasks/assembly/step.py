@@ -26,7 +26,7 @@ CARRY_CONFIRM + BOARD_RECHECK/SUPPORT_RECHECK → PLACE → RELATION_COMMIT → 
    → ``_reobserve_carried_target``），同帧确认携带方块与当前托盘/承载方块——正常
    路径不默认双拍；机械臂保持安全持块姿态，结果完成前禁止下降释放。目标侧图像
    处理期间保持抬升；携带未确认（CARRIED_UNCONFIRMED）按失败次数原地复拍（上限
-   ``CARRIED_CONFIRM_MAX_TRIES``，非 wall-clock 超时）；达到上限后接携带失败恢复链
+   ``STEP_MAX_FAILURES``，非 wall-clock 超时）；达到上限后接携带失败恢复链
    （#1399：``_return_or_release_recovery`` 原位优先放回 / 原位不可用则预配置安全
    释放位 / 明确掉落不释放，详见下方方法）。入槽：当前帧完成
    BOARD_UNCHANGED/BOARD_MOVED/BOARD_INCONSISTENT 裁决（``_board_recheck_gate``
@@ -68,7 +68,7 @@ Builder 补测（``ensure_instance``），补测结果直接作为本步前置�
 INCONSISTENT 安全失败 TRAY_POSE_UNCERTAIN/TARGET_UNRESOLVED（矛盾帧不消费任何
 坐标，保持抬升不释放）。携带状态目标侧照片确认（#1338 §6 通用条款，tray/block
 同闸）：可见被携带块 = CARRIED_CONFIRMED 才允许释放；CARRIED_UNCONFIRMED 保持
-抬升不释放、按失败次数原地复拍（上限 CARRIED_CONFIRM_MAX_TRIES，不以 wall-clock
+抬升不释放、按失败次数原地复拍（上限 STEP_MAX_FAILURES，不以 wall-clock
 超时替代）。叠放（``target_kind=block``）：承载方块必须已确认落槽（CONFIRMED
 落槽闸），顶面 = 槽底接触基准 + 承载块高度，在携带帧内重新观测（不沿用放置前
 旧值）；完整叠放编排归 C2（#1367）。
@@ -165,11 +165,9 @@ if TYPE_CHECKING:
 # 观察位跳过阈值（米）：当前位姿与目标点位距离小于它则已在观察位，跳过 goto
 OBS_SKIP_TOLERANCE_M = 0.02
 
-# 携带状态确认最大尝试次数（#1338 §6）：CARRIED_UNCONFIRMED 时保持抬升不释放，
-# 按失败次数（非 wall-clock 超时）进入恢复——到达上限该步明确失败。
-# #1400 收敛为单一上限 STEP_MAX_FAILURES（全阶段共享；workspace 失败统计聚合
-# 消费）；本别名保留供既有测试引用（不新增消费者）
-CARRIED_CONFIRM_MAX_TRIES = STEP_MAX_FAILURES
+# 携带确认失败次数上限收敛为 STEP_MAX_FAILURES（#1400：单一上限、全阶段共享，
+# 收敛自 #1398 携带确认最大尝试次数 3 次口径；消费方见 _observe_while_carrying
+# 循环闸与 workspace.STEP_MAX_FAILURES 注释）。
 
 # 复检「滑出」判定距离（米）：块色候选距预测槽位超过它判滑出（槽外），否则判
 # 偏离（槽内/近槽错误位置）。未校准，口径 = 槽外/滑出判定距离，#1351 实测后调
@@ -312,7 +310,9 @@ class AssemblyStepExecutor:
         self._log("agent", "pick_place", f"第{task.seq}步: {block_color}→{target_color}")
 
         # 步首派生闸（纯工作区派生不采帧）：槽目标维持占用跳过语义（同槽重复放置
-        # 是误指令，不是叠放）
+        # 是误指令，不是叠放）。**占用闸是误指令跳过、非状态机阶段失败，不累计
+        # 失败计数**（#1400「每阶段失败都累计」只针对状态机阶段：源区定位/高度/
+        # 抓取/携带/板复核等每次不能安全进入下一阶段的失败）
         if task.target_kind != "block" and self._workspace.is_tray_occupied(target_color):
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TRAY_OCCUPIED)
         support_color = target_color if task.target_kind == "block" else None
@@ -352,7 +352,13 @@ class AssemblyStepExecutor:
         origin = await self._pick(block_measurement, frame=frame, motion=motion)
         self._cancel.checkpoint()
         if origin is None:
-            self._record_step_failure(task, StepFailureStage.PICK, reason="pick_action_failed")
+            # 抓取动作序列失败：源区定位帧证据透传（机械动作本身无帧证据）
+            self._record_step_failure(
+                task,
+                StepFailureStage.PICK,
+                reason="pick_action_failed",
+                evidence_ids=frame.evidence_ids,
+            )
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.PICK_ACTION_FAILED)
 
         # TARGET_CARRY_OBSERVE → CARRY_CONFIRM + BOARD_RECHECK/SUPPORT_RECHECK：
@@ -981,7 +987,12 @@ class AssemblyStepExecutor:
                 return outcome
             # 携带未确认（当前点遮挡/质量不足）：保持抬升不释放；按失败次数换下一
             # 候选持块观察点重新单帧复核（#1335 §五.4），失败计数继续累计
-            self._record_step_failure(task, StepFailureStage.CARRY_CONFIRM, reason="carried_unconfirmed")
+            self._record_step_failure(
+                task,
+                StepFailureStage.CARRY_CONFIRM,
+                reason="carried_unconfirmed",
+                evidence_ids=outcome.evidence_ids,
+            )
             self._log(
                 "agent",
                 "carried_unconfirmed",
@@ -1087,7 +1098,11 @@ class AssemblyStepExecutor:
             # 不可见（滑落/遮挡）→ UNCONFIRMED，保持抬升不释放
             carried_visible = bool(snapshot.active_blocks(color=to_en(task.block_color)))
             carried = CarriedState.CONFIRMED if carried_visible else CarriedState.UNCONFIRMED
-            return CarriedRecheck(target=support_measurement, carried=carried)
+            return CarriedRecheck(
+                target=support_measurement,
+                carried=carried,
+                evidence_ids=self._observed_frame(snapshot).evidence_ids,
+            )
         return await self._locate_tray(
             target_color,
             site=site,
@@ -1141,7 +1156,12 @@ class AssemblyStepExecutor:
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.HEIGHT_UNRESOLVED)
         if record.state is not HeightRecordState.VALID or record.height_m is None:
             self._log("agent", "height_unresolved", f"{instance.instance_id} 补测仍未过质量闸（{record.state.value}）")
-            self._record_step_failure(task, StepFailureStage.HEIGHT_RESOLVE, reason=f"remeasure_{record.state.value}")
+            self._record_step_failure(
+                task,
+                StepFailureStage.HEIGHT_RESOLVE,
+                reason=f"remeasure_{record.state.value}",
+                evidence_ids=record.evidence_ids,
+            )
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.HEIGHT_UNRESOLVED)
         return ResolvedBlockHeight(
             instance_id=record.instance_id,
@@ -1368,6 +1388,7 @@ class AssemblyStepExecutor:
             return CarriedRecheck(
                 target=tray,
                 carried=CarriedState.CONFIRMED if carried_visible else CarriedState.UNCONFIRMED,
+                evidence_ids=frame.evidence_ids,
             )
         return tray
 

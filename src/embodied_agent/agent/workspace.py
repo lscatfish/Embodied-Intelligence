@@ -88,11 +88,14 @@ STEP_MAX_FAILURES = 3
 
 
 class StepFailureStage(StrEnum):
-    """单步失败阶段(#1400,与 #1398 状态机阶段对齐)。
+    """单步失败阶段(#1400,失败阶段列表与 #1335 §七.2 逐字对齐)。
 
     字面量即报告/日志文本,逐位不动:LOCATE_SOURCE/HEIGHT_RESOLVE/PICK/
     CARRY_CONFIRM/BOARD_RECHECK/PLACE/VERIFY。(PLACE 当前无失败返回路径、
     VERIFY 异常按步仍成功收口,两阶段枚举保留作完整阶段全景。)
+    命名注记:状态机文档(step.py 模块头与 AGENTS.md)用 #1398 文风
+    「SOURCE_LOCATE」,与 #1335 §七.2 原文「LOCATE_SOURCE」并存——枚举字面量
+    取 #1335 §七.2 原文(issue #1400 指定),检索对账按两个拼写,勿互相覆盖。
     """
 
     LOCATE_SOURCE = "locate_source"
@@ -120,7 +123,14 @@ class StepFailureRecord:
 
 
 class StepRecoveryKind(StrEnum):
-    """恢复结果种类(#1400,与 #1399 RecoveryOutcome.kind 对齐)。字面量即报告文本。"""
+    """恢复结果种类(#1400,与 #1399 RecoveryOutcome.kind 字面量一一对应)。字面量即报告文本。
+
+    分层缘由:#1399 值对象在 tasks.assembly.models(避免 workspace 反向依赖 tasks
+    子包 double 维护该词汇表)。**增删 kind 必须同步两侧**(models.py
+    ``RecoveryOutcome.kind`` Literal 与本枚举),映射完整性由
+    ``test_workspace.TestStepFailureAndRecovery.test_recovery_kind_vocabularies_locked_1to1``
+    参数化锁定——任一侧漏改该测试即红。
+    """
 
     RETURNED_TO_ORIGIN = "returned_to_origin"
     RECOVERY_RELEASED = "recovery_released"

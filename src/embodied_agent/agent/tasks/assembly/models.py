@@ -60,11 +60,13 @@ class CarriedRecheck:
     只判位置与携带状态，不重测高度（#1340 §六.2）：叠放路径刷新承载顶面测量
     （高度沿用步骤快照槽底基准 + 承载块高），入槽路径刷新目标托盘；携带状态
     由目标侧照片是否可见被携带块决定（#1338 §6：可见 = CARRIED_CONFIRMED，
-    不可见 = CARRIED_UNCONFIRMED——保持抬升不释放）。
+    不可见 = CARRIED_UNCONFIRMED——保持抬升不释放）。``evidence_ids`` 为本次
+    复核观察帧证据（#1400：携带未确认/换点失败上报失败统计时透传，证据链闭环）。
     """
 
     target: TrayObject | BlockMeasurement
     carried: CarriedState
+    evidence_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
