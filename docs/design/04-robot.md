@@ -362,22 +362,21 @@ RobotService 保留旧五项配置作为底层兼容默认值：长距离方法�
 
 Agent 在调用前后可插入视觉检查。
 
-### 正式放置校正内存快照
+### 正式放置校正栈
 
 - `compute_raw_place_target()` 使用托盘绝对 XYZ 与目标区 `capture_pose` 的完整 RPY 合成 `T_raw`。
-- `compute_place_target()` 读取注入的 `PlacementCorrectionService.current_correction()`，计算 `T_final = T_raw * ΔT_mean`。
-- `current_correction()` 只返回内存中的不可变 `RigidCorrection` 快照，正式放置热路径不读样本文件、不扫描 Homography 目录。
-- 样本启停/删除以及基础标定变更后由校正服务显式刷新快照；没有有效样本时使用单位校正并记录 warning。
+- `compute_place_target()` 经 `PlacementCorrectionStack` 集中施加校正：`T_final = Rz(共享 yaw) ⊗ (T_raw ⊗ ΔR)` + 工具推压 XY + 放置高度偏移 Z（合成顺序与每层所有权见 `docs/任务二全流程与误差修正体系.md` §6）。
+- 各层校正参数由组合根注入 provider，正式放置热路径不读样本文件。
 - `pick_at()` 的抓取目标不使用放置校正，避免目标区校正污染来源区抓取。
 
 ### 全局机械臂操作租约
 
 `RobotClient` 的锁只保证 TCP 一问一答不串包；`RobotOperationGate` 进一步保证不同业务流程不会交错下发一整段机械臂动作。
 
-- `GuiServer` 持有全局单例 gate；owner 包括 `agent`、`homography`、`placement`，调试路由为每个请求使用独立 `debug:*` owner。
+- `GuiServer` 持有全局单例 gate；owner 包括 `agent`、`homography`、`verticality` 等标定/任务会话，调试路由为每个请求使用独立 `debug:*` owner。
 - 同一 owner 重复 `acquire()` 幂等，允许长会话跨多个 REST 请求持有；其他 owner 获取时抛 `RobotOperationBusyError`，API 转为 409。
-- Agent 任务从启动到任务完成持有租约；Homography 从 `start` 到 `finish` 持有；放置校正从开始到确认/安全结束持有，恢复确认态仍保持占用。
-- 调试请求只在单次请求期间持有。放置校正活动时，普通语音/文字任务被拒绝；停止指令转交校正会话执行安全取消。
+- Agent 任务从启动到任务完成持有租约；Homography 从 `start` 到 `finish` 持有；标定会话（垂直度等）从会话开始到确认/安全结束持有，恢复确认态仍保持占用。
+- 调试请求只在单次请求期间持有。标定会话活动时，普通语音/文字任务被拒绝；停止指令转交会话执行安全取消。
 
 
 ## Lua 脚本设计（AUBO 端）
@@ -472,7 +471,6 @@ src/simulator/net/
 | Agent 任务 | `Task1Motion` / `Task2Motion` | 按任务快照执行移动、抓放与回原点 |
 | `AgentOrchestrator` | `RecoveryMotion` | 停止、复位或异常后恢复 |
 | `HomographySweepService` | `HomographyMotion` + `robot_service.get_pose()` | 按会话快照扫点；位姿读取直接走 RobotService |
-| `PlacementCorrectionService` | `PlacementMotion` + RobotService 非运动接口 | 按会话快照抓放/点动，并维护放置校正内存快照 |
 | 调试路由 | `ManualMotion` / `RecoveryMotion` | 每次请求读取最新配置后执行人工移动或回原点 |
 | `motion/flows/*` | RobotService 运动方法 | 严格运动边界内唯一生产调用方 |
 | GUI / Agent / 标定服务 | `RobotOperationGate` | 跨流程互斥机械臂操作 |
