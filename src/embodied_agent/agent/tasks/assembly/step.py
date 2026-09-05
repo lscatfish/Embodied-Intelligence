@@ -173,9 +173,18 @@ SLOT_BLOCK_HEIGHT_GATE_M = 0.015
 
 # 恢复位点确认可放/明确掉落的判定距离（#1399，米）：原位/安全释放位容差内出现
 # 未确认实体 = 不可放（原位占用 → 下一档安全位；安全位占用 → 试下一候选）；原位
-# 容差内出现被携带色块 = 明确掉落（块已不在吸盘上，不释放）。取值 = 槽匹配容差
-# + 释放/掉落回弹余量。未校准待 #1351 实测
+# 容差内出现被携带色块（非持块） = 明确掉落（块已不在吸盘上，不释放）。取值 =
+# 槽匹配容差 + 释放/掉落回弹余量。注意该值同时承担「掉落回弹余量」与「占用容忍」
+# 两义（#1399 评审 S-P3），实测时分列标定。未校准待 #1351 实测
 RECOVERY_SPOT_TOLERANCE_M = 0.05
+
+# 持块候选工具邻域半径（#1399 评审 P2-1，米）：恢复帧在持块状态拍摄，吸盘上的
+# 持块会被视觉管线计入 active_blocks——按「与工具相对位置」排除：中心距恢复帧
+# 拍照位姿（工具）XY 不超过本值的块判为持块（在工具下方投影），不计入原位/安全
+# 位点实体（避免持块使位点恒定「占用」或误判「明确掉落」）。用工具相对位置而非
+# instance_id：帧内持块通常关联回 origin.instance_id，但掉落回原位时关联也会复用
+# 同一实例，instance_id 无法区分持/落。未校准待 #1351 分列标定
+_HELD_TOOL_VICINITY_M = 0.15
 
 
 class PlacementConfirmation(Enum):
@@ -526,7 +535,7 @@ class AssemblyStepExecutor:
             capture_pose=block_measurement.capture_pose or frame.capture_pose,
             snapshot_revision=frame.snapshot_revision,
             plane_revision=self._vision.plane_revision(),
-            height_revision=block_measurement.height_revision if block_measurement.height_revision is not None else 0,
+            height_revision=block_measurement.height_revision,
             evidence_ids=block_measurement.evidence_ids + frame.evidence_ids,
         )
 
@@ -547,21 +556,26 @@ class AssemblyStepExecutor:
         后由 execute 调用。编排：
 
         1. 回源区主观察位采恢复观察帧（stage=recovery_check，block_area 角色）；
-        2. 明确掉落判定（三态 DROPPED）：恢复帧在 origin.xy_m 容差
-           （``RECOVERY_SPOT_TOLERANCE_M``）内出现被携带色块 = 块已不在吸盘上
-           （掉落回原位置）→ 不释放，实例轨迹失效（``explorer.invalidate_instances``，
-           身份连续性失效），步骤失败收口；
+           位点实体判定前先排除持块候选（``_is_held_candidate``，工具相对位置，
+           #1399 评审 P2-1）——恢复帧在持块状态拍摄，吸盘上的持块会进
+           active_blocks，不排除会恒定误判位点「占用」或「明确掉落」；
+        2. 明确掉落判定：恢复帧在 origin.xy_m 容差
+           （``RECOVERY_SPOT_TOLERANCE_M``）内出现被携带色块（非持块） = 块已
+           不在吸盘上（掉落回原位置）→ 不释放，实例轨迹失效
+           （``explorer.invalidate_instances``，身份连续性失效），步骤失败收口；
         3. 原位放回：origin.xy_m 容差内无任何块实体 = 原位可放 → 经
            ``build_recovery_target``（承载顶面 None、台面基准 + release_clearance，
            保留原抓取方向 yaw）组装恢复目标 → ``motion.return_to_pick_origin``
            释放 → returned_to_origin（保留同一 instance_id 与块高，不建立放置关系）；
         4. 原位占用 → 预配置安全释放位候选（config 有序逐个尝试）：恢复帧确认该
            候选可放——空 = 台面基准；有实体则必须是已确认落槽承载块且顶面可从
-           步骤快照解析 = 承载顶面基准；存在任何未确认实体 = 该候选不可用试下一
-           候选 → 首个可用候选释放 → recovery_released（RECOVERY_RELEASED 语义，
-           不调用 record_block_on_slot/record_block_on_block，不建立任何放置关系）；
-        5. 原位占用 + 全部安全位不可用 → not_recovered（failure_code 细分，按现有
-           失败语义收口），绝不在未知位置释放。
+           步骤快照解析（顶面 = 槽底存档平面 + 块高，与叠放路径同基准）= 承载
+           顶面基准；存在任何未确认实体 = 该候选不可用试下一候选 → 首个可用候选
+           释放 → recovery_released（RECOVERY_RELEASED 语义，不调用
+           record_block_on_slot/record_block_on_block，不建立任何放置关系）；
+        5. 原位占用 + 全部安全位不可用 → not_recovered（failure_code 聚合 +
+           ``cause`` 保留最近一次候选释放失败细分，按现有失败语义收口），绝不在
+           未知位置释放。
 
         档案一致性前置闸：抓取后平面/高度档案重标定/重测 = 旧坐标/旧高度作废 →
         not_recovered（不得在未知位置释放）。持有状态口径：明确掉落不释放；其余
@@ -599,12 +613,18 @@ class AssemblyStepExecutor:
                 evidence_ids=frame.evidence_ids,
             )
         carried_en = to_en(geometry.color)
-        origin_blocks = [
+        # 持块候选排除（#1399 评审 P2-1）：恢复帧在持块状态拍摄，吸盘上的持块会
+        # 被视觉管线计入 active_blocks——先按「与工具相对位置」排除持块候选，再
+        # 判定原位/安全位点实体（避免持块使位点恒定「占用」或误判「明确掉落」）
+        spot_blocks = [
             block
             for block in snapshot.active_blocks()
-            if block.center_xy_m is not None and math.dist(block.center_xy_m, origin.xy_m) <= RECOVERY_SPOT_TOLERANCE_M
+            if block.center_xy_m is not None and not self._is_held_candidate(block, frame=frame)
         ]
-        # 2. 明确掉落：原位置出现被携带色块 = 块已不在吸盘上，不释放
+        origin_blocks = [
+            block for block in spot_blocks if math.dist(block.center_xy_m, origin.xy_m) <= RECOVERY_SPOT_TOLERANCE_M
+        ]
+        # 2. 明确掉落：原位置出现被携带色块（非持块） = 块已不在吸盘上，不释放
         if any(block.color == carried_en for block in origin_blocks):
             self._log(
                 "agent",
@@ -634,12 +654,10 @@ class AssemblyStepExecutor:
             )
         # 4. 原位占用 → 预配置安全释放位候选（有序逐个尝试）
         self._log("agent", "recovery_origin_occupied", f"原位 {origin.xy_m} 不可放，尝试预配置安全释放位")
+        last_cause: str | None = None
         for candidate in self._safe_release_candidates():
             candidate_blocks = [
-                block
-                for block in snapshot.active_blocks()
-                if block.center_xy_m is not None
-                and math.dist(block.center_xy_m, candidate) <= RECOVERY_SPOT_TOLERANCE_M
+                block for block in spot_blocks if math.dist(block.center_xy_m, candidate) <= RECOVERY_SPOT_TOLERANCE_M
             ]
             if candidate_blocks:
                 # 该处若有实体必须是已确认落槽承载块且顶面可从步骤快照解析；
@@ -670,6 +688,9 @@ class AssemblyStepExecutor:
             )
             if outcome.kind != "not_recovered":
                 return outcome
+            # 保留最近一次候选释放失败的细分根因（#1399 评审 P2-2：全不可用收口
+            # 不丢 release_failed/recovery_target_failed 等）
+            last_cause = outcome.failure_code
         # 5. 全部安全位不可用（或释放运动失败）→ 按现有失败语义收口
         self._log(
             "agent",
@@ -680,8 +701,23 @@ class AssemblyStepExecutor:
             kind="not_recovered",
             instance_id=origin.instance_id,
             failure_code="no_safe_release_spot",
+            cause=last_cause,
             evidence_ids=frame.evidence_ids,
         )
+
+    def _is_held_candidate(self, block: BlockObservation, *, frame: ObservationSnapshot) -> bool:
+        """持块候选判定（#1399 评审 P2-1）：恢复帧在持块状态拍摄，吸盘上的持块
+        会被视觉管线计入 active_blocks——按「与工具相对位置」识别：中心距恢复帧
+        拍照位姿（工具）XY 不超过 ``_HELD_TOOL_VICINITY_M`` 判为持块（在工具下方
+        投影），不计入原位/安全位点实体。
+
+        用工具相对位置而非 instance_id：帧内持块通常关联回 origin.instance_id，
+        但掉落回原位时关联也会复用同一实例，instance_id 无法区分持/落——工具相对
+        位置是几何判别信号（持块在工具下方，掉落块在台面上）。残余边界（工具与
+        原位过近、持块投影误差超邻域）留 #1351 实测分列标定。
+        """
+        tool = frame.capture_pose
+        return math.dist(block.center_xy_m, (tool.x, tool.y)) <= _HELD_TOOL_VICINITY_M
 
     async def _release_recovery_target(
         self,
@@ -757,17 +793,20 @@ class AssemblyStepExecutor:
         snapshot: ExplorationSnapshot,
         height_snapshot: StepHeightSnapshot,
     ) -> float | None:
-        """安全释放位承载顶面（#1399）：位点有已确认落槽承载块且顶面可从步骤快照
-        解析 → 返回其顶面接触高度（释放平面 = 承载顶面 + release_clearance）；
-        否则 None（存在未确认实体或顶面未知 = 该候选不可用，试下一候选）。
+        """安全释放位承载顶面（#1399 评审 P1/P2-3）：位点容差内**全部实体逐一校验**
+        ——任一未确认实体 = 该候选不可用（None，试下一候选）；全部确认时按确认实例
+        解析顶面接触高度（释放平面 = 承载顶面 + release_clearance）。
 
         身份口径与叠放承载同源：观测块先按其 CONFIRMED 槽固连实例判定「已确认
         放置/落槽」——observed_id 命中直接采用；否则按颜色唯一已确认实例统一定位
         （与 ``_reobserve_carried_target`` 的 ID 统一定位同手法，同一物理块不得
-        双身份）；存在未确认实体 = 候选不可用。顶面 = 该确认实例从步骤快照解析
-        的高度——只消费快照（``resolve_height``），不触发多目补测（恢复链不引入
-        携带态多目运动，顶面不可解析即保守弃用该候选）。
+        双身份）。多实体身份不一致（同一位点出现不同确认实例）= 位点不可用。
+        顶面 = 该确认实例从步骤快照解析的高度——**支撑基准 = 槽底存档平面**
+        （``_slot_floor_touch_z``，已确认落槽承载块顶面 = 槽底接触高度 + 块高，
+        与叠放路径同基准；不再误用台面基准）；只消费快照（``resolve_height``），
+        不触发多目补测（恢复链不引入携带态多目运动，顶面不可解析即保守弃用）。
         """
+        identities: list[tuple[BlockObservation, str]] = []
         for block in blocks:
             relation = self._workspace.relation_for_block(block.instance_id)
             if relation is not None and relation.state is RelationState.CONFIRMED:
@@ -777,25 +816,36 @@ class AssemblyStepExecutor:
                 if confirmed_id is None:
                     return None  # 存在未确认实体 → 候选不可用
                 identity_id = confirmed_id
-            identity = replace(block, instance_id=identity_id)
-            try:
-                resolved = self._heights.resolve_height(instance=identity, step_snapshot=height_snapshot)
-            except ValueError:
-                return None  # 顶面未知 → 候选不可用
-            measurement = self._heights.bind_to_observation(
-                resolved=resolved,
-                instance=identity,
-                frame=self._observed_frame(snapshot),
-                support_touch_z_m=self._table_touch_z(),
-            )
-            return measurement.top_contact_z_m
-        return None
+            identities.append((block, identity_id))
+        if len({identity_id for _block, identity_id in identities}) != 1:
+            return None  # 多实体身份不一致 → 位点不可用
+        identity = replace(identities[0][0], instance_id=identities[0][1])
+        try:
+            resolved = self._heights.resolve_height(instance=identity, step_snapshot=height_snapshot)
+        except ValueError:
+            return None  # 顶面未知 → 候选不可用
+        measurement = self._heights.bind_to_observation(
+            resolved=resolved,
+            instance=identity,
+            frame=self._observed_frame(snapshot),
+            support_touch_z_m=self._slot_floor_touch_z(),
+        )
+        return measurement.top_contact_z_m
 
     def _safe_release_candidates(self) -> tuple[tuple[float, float], ...]:
-        """预配置安全释放位候选（#1399，config 有序逐个尝试；不得使用承载方块 XY）。"""
+        """预配置安全释放位候选（#1399，config 有序逐个尝试；不得使用承载方块 XY）。
+
+        畸形配置（内层非 [x, y] 二元组）显式拒绝——pydantic 只保证类型不保证长度，
+        不 raw IndexError 兜底（#1399 评审 S-P3）。
+        """
         if self._config is None:
             return ()
-        return tuple((float(value[0]), float(value[1])) for value in self._config.recovery_safe_release_xy_m)
+        candidates: list[tuple[float, float]] = []
+        for value in self._config.recovery_safe_release_xy_m:
+            if not isinstance(value, (list, tuple)) or len(value) < 2:
+                raise ValueError(f"安全释放位候选配置非法（需 [x, y] 二元组）: {value!r}")
+            candidates.append((float(value[0]), float(value[1])))
+        return tuple(candidates)
 
     def _release_clearance(self) -> float:
         """恢复释放安全余量（#1399，config 热读；缺省 0.0 与旧行为一致）。"""

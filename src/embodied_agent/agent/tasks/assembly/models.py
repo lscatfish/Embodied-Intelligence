@@ -41,16 +41,16 @@ class PickOrigin:
 
 
 class CarriedState(StrEnum):
-    """目标侧携带复核的携带状态（#1338 §6 三态：#1399 收敛到三态）。
+    """目标侧携带复核的携带状态（#1338 §6；#1399 收敛定义于本模块）。
 
     CONFIRMED=明确持有（目标侧照片可见被携带块）；UNCONFIRMED=无法确认
-    （遮挡/质量不足，无法证明掉落）——保守视为持有走原位放回；DROPPED=明确
-    掉落（恢复观察确认块已不在吸盘上），不做任何放回/释放动作，实例连续性失效。
+    （遮挡/质量不足，无法证明掉落）——保守视为持有走原位放回。「明确掉落」不在
+    本枚举（#1399 评审 P3-1 移除死成员）：由恢复链源区恢复帧判定给出
+    ``RecoveryOutcome(kind="dropped")``，见 step 恢复链。
     """
 
     CONFIRMED = "confirmed"
     UNCONFIRMED = "unconfirmed"
-    DROPPED = "dropped"
 
 
 @dataclass(frozen=True)
@@ -85,7 +85,10 @@ class RecoveryOutcome:
     None）；``instance_id`` 为恢复涉及的被携带实例（原位放回/安全释放 = 身份
     连续性保留的同一实例；dropped = 身份失效的实例）；``evidence_ids`` 为恢复
     观察帧证据；``failure_code`` 为 not_recovered 时的细分失败码（字面量即日志/
-    报告口径）。
+    报告口径），``cause`` 为收口时保留的最近一次候选释放失败细分（#1399 评审
+    P2-2：安全位逐候选循环的全不可用收口不丢根因——failure_code=
+    no_safe_release_spot 聚合 + cause=最后候选的 release_failed/
+    recovery_target_failed 等；无候选释放尝试时为 None）。
     """
 
     kind: Literal["returned_to_origin", "recovery_released", "dropped", "not_recovered"]
@@ -94,6 +97,7 @@ class RecoveryOutcome:
     z_m: float | None = None
     evidence_ids: tuple[str, ...] = ()
     failure_code: str | None = None
+    cause: str | None = None
 
 
 __all__ = ["CarriedRecheck", "CarriedState", "PickOrigin", "RecoveryOutcome"]
