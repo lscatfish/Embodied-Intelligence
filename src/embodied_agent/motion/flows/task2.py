@@ -7,8 +7,14 @@ from typing import Literal
 
 from embodied_agent.motion.configuration import MotionActionId
 from embodied_agent.motion.flows.base import MotionFlowBase
+from embodied_agent.robot.waypoint import pose_is_taught
 from robot_protocol.pose import RobotPose
-from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS, TASK_CARD_OBS
+from robot_protocol.waypoint_names import (
+    SOURCE_AREA_OBS,
+    TARGET_AREA_OBS,
+    TARGET_CARRY_OBS,
+    TASK_CARD_OBS,
+)
 
 
 class Task2Motion(MotionFlowBase):
@@ -99,6 +105,29 @@ class Task2Motion(MotionFlowBase):
         return await self._goto_waypoint(
             "reobserve_target",
             TARGET_AREA_OBS,
+            MotionActionId.TASK2_TARGET_REOBSERVATION,
+            missing_fallback=MotionActionId.RECOVERY_MISSING_WAYPOINT_HOME,
+        )
+
+    async def move_to_target_carry_observation(self, waypoint: str | None = None) -> bool:
+        """移动到目标侧持块观察位（#1398 携带观察独立位，不默认复用空载
+        target_area_obs）。
+
+        waypoint=None 取主位 ``TARGET_CARRY_OBS``。档位复用
+        ``TASK2_TARGET_REOBSERVATION``（目标区复测观察位动作——同一姿态族的
+        目标侧观察语义；assignments.json 键集全等校验，不新增动作目录项，
+        复用关系见 motion/AGENTS.md）。
+
+        未示教/缺航点恒返回 False（不触发 go_home 回退）——调用方按失败次数换候选
+        持块观察点，不回退空载观察位；``missing_fallback`` 只作已示教点位在途删除
+        的运行时防御（正常情况下不可达）。
+        """
+        waypoint = waypoint if waypoint is not None else TARGET_CARRY_OBS
+        if not pose_is_taught(self._robot.waypoint_pose(waypoint)):
+            return False
+        return await self._goto_waypoint(
+            "move_to_target_carry_observation",
+            waypoint,
             MotionActionId.TASK2_TARGET_REOBSERVATION,
             missing_fallback=MotionActionId.RECOVERY_MISSING_WAYPOINT_HOME,
         )

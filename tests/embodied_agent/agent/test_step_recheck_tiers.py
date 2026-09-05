@@ -29,6 +29,7 @@ from embodied_agent.agent.tasks.assembly.step import (
 )
 from embodied_agent.agent.workspace import AssemblyWorkspace, BoardAbortReason, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.vision.models import ObservationSnapshot
 from robot_protocol.colors import to_en
 from robot_protocol.workspace_keys import constellation_key
 
@@ -310,19 +311,17 @@ class TestGuardRails:
             await _execute(ctx, explorer)
 
     @pytest.mark.asyncio
-    async def test_baseline_missing_fails_safely_before_pick(self):
-        """未 bootstrap（无基线）直接执行单步：归类 unresolved（基线未建）→ W6
-        三态闸判「无拟合 = 板状态不可信」安全失败 TRAY_POSE_UNCERTAIN，不抓不放
-        （不消费恒等传播的旧基线坐标；旧链路走到源块定位才暴露，#1362 后前置、
-        W6 后进一步前置到板状态门）。"""
+    async def test_baseline_missing_fails_safely(self):
+        """未 bootstrap（无基线）直接执行单步：#1398 新顺序下源区定位最先采帧，
+        无基线时整帧解释不可信（归类产不出块实体）→ 源区定位即安全失败
+        BLOCK_NOT_FOUND，不抓不放（不消费恒等传播的旧基线坐标）。"""
         explorer = FakeExplorer(frames={"placement_check": [recheck_frame("红", "黄")]}, source_blocks=("RED",))
         ctx = _env(explorer)
         ctx.workspace.reset_game()  # 清掉基线（模拟未 bootstrap）
 
-        result = await _execute(ctx, explorer)
+        result = await _execute(ctx, explorer, block="红", target="黄")
 
-        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
-        assert result.abort_reason is BoardAbortReason.UNRECONSTRUCTABLE
+        assert result.failure is AssemblyStepFailure.BLOCK_NOT_FOUND
         assert "pick" not in ctx.robot.calls
         assert "place" not in ctx.robot.calls
 
@@ -386,6 +385,14 @@ def _conflict_frame(color: str):
     return make_snapshot(tray_slots=slots)
 
 
+def _conflict_carry_frame(color: str, carried: str = "红") -> ObservationSnapshot:
+    """冲突帧 + 目标侧可见被携带块（#1398 目标侧只采携带单帧）：六槽冲突帧追加
+    携带块世界候选（远离冲突槽预测位，不影响槽解释）。"""
+    base = TRAY_COLOR_PRIORS[to_en(color)]
+    slots = _conflict_frame(color).tray_slots + (slot_obs(to_en(carried), (base[0], base[1] + 0.05)),)
+    return make_snapshot(tray_slots=slots)
+
+
 class TestSlotBlockDisambiguation:
     """同色槽/物块高度辅助消歧（#1339 W4 决议七）：分类 conflicts → 目标侧双候选
     顶面探测（未释放前）→ 一物块一裸槽放行择主；探测失败/高度同判 = 安全失败
@@ -396,7 +403,8 @@ class TestSlotBlockDisambiguation:
     async def test_one_block_one_slot_selects_bare_slot(self, target):
         """验收「槽+同色物块（高度可分离）」：双候选都触发一次顶面探测（probe:
         临时实例身份），一判物块（顶面差 30mm）一判裸槽（≈槽底）→ 择主取裸槽
-        候选正常放行。参数化目标色（黄/蓝）——不依赖颜色顺序。"""
+        候选正常放行。参数化目标色（黄/蓝）——不依赖颜色顺序。#1398 起冲突帧在
+        目标侧携带单帧消费（旧 tray_locate 帧退役）。"""
         color_en = to_en(target)
         base = TRAY_COLOR_PRIORS[color_en]
         multiview = DisambigMultiview(
@@ -408,9 +416,9 @@ class TestSlotBlockDisambiguation:
         explorer = FakeExplorer(
             frames={
                 "placement_check": [recheck_frame("红", target)],
-                "carried_recheck": [carried_tray_frame("红", target)],
+                # 目标侧携带单帧 = 冲突帧 + 被携带块可见
+                "carried_recheck": [_conflict_carry_frame(target)],
             },
-            default=lambda: _conflict_frame(target),
             source_blocks=("RED",),
         )
         ctx = _env(explorer, multiview)
@@ -418,9 +426,9 @@ class TestSlotBlockDisambiguation:
 
         assert result.failure is None
         assert result.confirmation is PlacementConfirmation.CONFIRMED
-        # 放置目标由携带复核帧（无冲突帧）刷新为正常槽观测位置（#1338 §6 不沿用
-        # 抓取前旧坐标）；消歧放行 = 双探测 + 判别完成日志 + 正常走到放置
-        assert ctx.robot.places[0].x == pytest.approx(base[0], abs=1e-9)
+        # 放置目标由携带复核帧消歧后的裸槽候选刷新（#1339 W4：择主取裸槽候选位置，
+        # #1338 §6 不沿用抓取前旧坐标；携带帧即冲突帧，目标 = 裸槽候选 −2mm）
+        assert ctx.robot.places[0].x == pytest.approx(base[0] - 0.002, abs=1e-9)
         assert ctx.robot.places[0].y == pytest.approx(base[1], abs=1e-9)
         # 双候选各触发一次顶面探测（probe: 临时身份；不登记实例——观察链外）
         probes = [req for req in multiview.requests if req.instance_id.startswith("probe:")]
@@ -431,7 +439,7 @@ class TestSlotBlockDisambiguation:
     @pytest.mark.asyncio
     async def test_same_verdict_all_blocks_fails_safely(self):
         """验收「同高（不确定度重叠）」：两候选顶面都显著高于槽底（同判物块）→
-        消歧未决不强行分类：TRAY_POSE_UNCERTAIN（MISIDENTIFICATION）、不抓取
+        消歧未决不强行分类：TRAY_POSE_UNCERTAIN（MISIDENTIFICATION）、已抓取
         不释放（不消费旧坐标）。"""
         color_en = to_en("黄")
         base = TRAY_COLOR_PRIORS[color_en]
@@ -442,7 +450,7 @@ class TestSlotBlockDisambiguation:
             }
         )
         explorer = FakeExplorer(
-            default=lambda: _conflict_frame("黄"),
+            frames={"carried_recheck": [_conflict_carry_frame("黄")]},
             source_blocks=("RED",),
         )
         ctx = _env(explorer, multiview)
@@ -450,7 +458,7 @@ class TestSlotBlockDisambiguation:
 
         assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
         assert result.abort_reason is BoardAbortReason.MISIDENTIFICATION
-        assert "pick" not in ctx.robot.calls
+        assert "pick" in ctx.robot.calls  # 已抓取（源区定位先于目标侧冲突消歧）
         assert "place" not in ctx.robot.calls
         assert len([req for req in multiview.requests if req.instance_id.startswith("probe:")]) == 2
 
@@ -467,7 +475,7 @@ class TestSlotBlockDisambiguation:
             }
         )
         explorer = FakeExplorer(
-            default=lambda: _conflict_frame("蓝"),
+            frames={"carried_recheck": [_conflict_carry_frame("蓝")]},
             source_blocks=("RED",),
         )
         ctx = _env(explorer, multiview)
@@ -475,7 +483,7 @@ class TestSlotBlockDisambiguation:
 
         assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
         assert result.abort_reason is BoardAbortReason.MISIDENTIFICATION
-        assert "pick" not in ctx.robot.calls
+        assert "pick" in ctx.robot.calls
         assert "place" not in ctx.robot.calls
 
     def test_no_ai_dependency_structural(self):
@@ -574,9 +582,9 @@ class TestBoardRecheckGate:
         base = TRAY_COLOR_PRIORS["YELLOW"]
         assert ctx.robot.places[0].x == pytest.approx(base[0] + self._MOVE[0], abs=1e-9)
         assert ctx.robot.places[0].y == pytest.approx(base[1] + self._MOVE[1], abs=1e-9)
-        # 三态闸日志：两次观察（tray_locate + carried_recheck）均判 MOVED 放行
+        # 三态闸日志：目标侧只采携带单帧（旧 tray_locate 帧退役），一次观察判 MOVED
         moved_logs = [d for _m, action, d in ctx.log_recorder.logs if action == "board_recheck_moved"]
-        assert len(moved_logs) >= 2
+        assert len(moved_logs) >= 1
         assert any("板移动已提交" in d for d in moved_logs)
 
     @pytest.mark.asyncio
@@ -605,11 +613,26 @@ class TestBoardRecheckGate:
     async def test_occluded_slot_selects_propagated_and_places(self):
         """全槽遮挡但可靠固连锚点在场：目标色槽帧内无任何直接观测（被遮挡），
         发布分类其槽 = propagated（无容差板先拟合传播到新位姿）→ 择主取
-        propagated 槽放置成功（遮挡不等于空槽）+ 板移动放行。"""
+        propagated 槽放置成功（遮挡不等于空槽）+ 板移动放行。#1398 起该场景在
+        目标侧携带单帧消费。"""
         explorer = FakeExplorer(
             frames={
+                # 携带帧 = 遮挡帧 + 目标侧可见被携带块（落新黄槽位，物理一致）
+                "carried_recheck": [
+                    make_snapshot(
+                        tray_slots=self._occluded_frame().tray_slots
+                        + (
+                            slot_obs(
+                                "RED",
+                                (
+                                    TRAY_COLOR_PRIORS["YELLOW"][0] + self._MOVE[0],
+                                    TRAY_COLOR_PRIORS["YELLOW"][1] + self._MOVE[1],
+                                ),
+                            ),
+                        )
+                    )
+                ],
                 "placement_check": [self._moved_carry_frame("红", "黄")],
-                "carried_recheck": [self._moved_carry_frame("红", "黄")],
             },
             default=self._occluded_frame,
             source_blocks=("RED",),
@@ -626,10 +649,10 @@ class TestBoardRecheckGate:
 
     @pytest.mark.asyncio
     async def test_support_recheck_inconsistent_fails_target_unresolved(self):
-        """叠放承载定位（support_locate）帧板状态矛盾：承载位置不可信 → 不叠放
-        （TARGET_UNRESOLVED），未抓取未放置（安全失败不消费旧坐标）。"""
+        """叠放承载复核（目标侧携带单帧）板状态矛盾：承载位置不可信 → 不叠放
+        （TARGET_UNRESOLVED），已抓取但未放置（保持抬升不释放、不消费旧坐标）。"""
         explorer = FakeExplorer(
-            frames={"support_locate": [self._inconsistent_frame()]},
+            frames={"carried_recheck": [self._inconsistent_frame()]},
             source_blocks=("YELLOW",),
         )
         ctx = _env(explorer)
@@ -643,7 +666,7 @@ class TestBoardRecheckGate:
         result = await _execute(ctx, explorer, block="黄", target="橙", target_kind="block")
 
         assert result.failure is AssemblyStepFailure.TARGET_UNRESOLVED
-        assert "pick" not in ctx.robot.calls
+        assert "pick" in ctx.robot.calls  # 源区定位 + 抓取先完成（#1398 新顺序）
         assert "place" not in ctx.robot.calls
         assert any(action == "board_recheck_inconsistent" for _m, action, _d in ctx.log_recorder.logs)
-        assert any("不叠放" in d for _m, action, d in ctx.log_recorder.logs if action == "support_locate_failed")
+        assert any(action == "carried_recheck_failed" and "不放置" in d for _m, action, d in ctx.log_recorder.logs)

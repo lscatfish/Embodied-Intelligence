@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-"""拍摄路径换序（issue #188）与高度快照链路（issue #1340 H5/#1362）。
+"""#1398 新状态机顺序（issue #1335 决议）与高度快照链路（issue #1340 H5/#1362）。
 
-换序动机：复检后臂停在 target 侧，旧序下一步长途回 source 拍照再去 target，每步多一次
-target↔source 往返。新序：原地拍托盘（已在观察位跳过 goto）→ 去物块区单帧定位源块 →
-原地抓取 → 携带复核（放置前目标侧单帧，#1340 §六.2）→ 放置 → 复测。失败播报顺序随之
-变化：TRAY_NOT_FOUND 先于 BLOCK_NOT_FOUND。
+统一状态机：``SOURCE_LOCATE → HEIGHT_RESOLVE → PICK → TARGET_CARRY_OBSERVE →
+CARRY_CONFIRM + BOARD_RECHECK/SUPPORT_RECHECK → PLACE → RELATION_COMMIT → VERIFY``。
+
+- 源区定位先于抓取（每步抓取前在源区拍一帧，旧「先拍目标托盘 → 再源区抓块 →
+  复用旧目标坐标放置」流程已随 #1398 退役）；
+- 抓取后才到目标侧，且目标侧只去独立 ``target_carry_obs`` 持块观察位（不默认复用
+  空载 target_area_obs）；到位只拍一帧同帧确认携带 + 板/承载，不默认双拍；
+- 目标侧处理完成前机械臂保持安全持块姿态，禁止下降释放（place 只发生在携带确认后）。
 
 #1333 W3b v2 + #1331 W6：槽侧定位与复检采帧走 explorer（FakeExplorer 脚本帧），
 顺序断言以 explorer.observe_calls 的 stage 序与 robot.calls 的 goto 序为准。
@@ -50,7 +54,8 @@ from step_testkit import (  # noqa: E402
 )
 from testkit_data import (  # noqa: E402
     AWAY_POSE,
-    TARGET_POSE,
+    SOURCE_POSE,
+    WAYPOINT_CARRY_OBS,
     WAYPOINT_SOURCE_OBS,
     WAYPOINT_TARGET_OBS,
     goto,
@@ -70,6 +75,21 @@ class RecordingVision(VmHeightSeam):
         return 0.06
 
 
+class _PickFailureRobot(RecordingRobot):
+    """pick_block 机械动作失败注入（#1398 PICK_ACTION_FAILED 三态：返回 False /
+    抛错两态，均不等价携带成功）。"""
+
+    def __init__(self, *, raise_error: bool = False):
+        super().__init__()
+        self._raise_error = raise_error
+
+    async def pick_at(self, target, speeds=None):
+        self.calls.append("pick")
+        if self._raise_error:
+            raise RuntimeError("模拟抓取动作失败")
+        return False
+
+
 def make_ctx(
     *,
     robot_pose=AWAY_POSE,
@@ -77,12 +97,13 @@ def make_ctx(
     explorer=None,
     source_blocks=("RED",),
     multiview=None,
+    robot=None,
 ):
-    robot = RecordingRobot(pose=robot_pose)
+    robot = robot if robot is not None else RecordingRobot(pose=robot_pose)
     vision = RecordingVision()
-    # tray_locate 帧脚本：找不到托盘 = 空帧（无槽观测）；缺省六槽直接观测帧；
-    # source_blocks：源区独立块色集（block_area 侧观察帧自动追加候选，#1362）
-    frames = None if tray_found else {"tray_locate": [make_snapshot()]}
+    # 目标侧携带帧脚本：找不到托盘 = 空帧（无槽观测，板状态不可信）；缺省六槽
+    # 直接观测帧；source_blocks：源区独立块色集（block_area 侧观察帧自动追加候选）
+    frames = None if tray_found else {"carried_recheck": [make_snapshot()]}
     ctx = StepEnv(
         robot,
         vision,
@@ -170,12 +191,12 @@ async def execute_with_step(ctx, executor, task, *, cataloged=False):
 
 
 class TestStepOrder:
-    """换序后的单步业务顺序（issue #188）+ 携带复核（#1340 §六.2）。"""
+    """#1398 新状态机顺序（源区定位先于抓取、抓取后才到目标侧、目标侧单帧后才放置）。"""
 
     @pytest.mark.asyncio
-    async def test_tray_located_before_block(self):
-        """新顺序：拍托盘 → 定位源块 → 抓 → 携带复核 → 放 → 复测（远离观察位起始，无跳过）。"""
-        # 复检帧：红块已落在黄槽（六槽观测 + 黄槽位置红候选 → 复检档 1 确认）
+    async def test_source_located_before_pick_then_carry_observation(self):
+        """全序：源区定位 → 抓取 → 目标侧持块观察（独立 target_carry_obs）→ 放置 →
+        复检；抓取前无任何目标区观察位移动（旧「先拍托盘再抓块」退役）。"""
         explorer = FakeExplorer(frames=tray_carried_frames([("红", "黄")]), source_blocks=("RED",))
         ctx = make_ctx(explorer=explorer)
         executor = make_step_executor(ctx)
@@ -188,17 +209,17 @@ class TestStepOrder:
 
         assert result.failure is None
         assert result.confirmation.name == "CONFIRMED"
-        # goto 点位名锁 Task2Motion 运动流硬编码的航点表名（WAYPOINT_*，无常量可导）
+        # 源区定位先于抓取；目标侧只去独立持块观察位（target_carry_obs），不复用
+        # 空载 target_area_obs 做抓取前预定位；放置后复检回空载目标观察位
         assert ctx.robot.calls == [
-            goto(WAYPOINT_TARGET_OBS),
             goto(WAYPOINT_SOURCE_OBS),
             "pick",
-            goto(WAYPOINT_TARGET_OBS),  # 携带复核（#1340 §六.2：放置前目标侧单帧）
+            goto(WAYPOINT_CARRY_OBS),
             "place",
+            goto(WAYPOINT_TARGET_OBS),
         ]
-        # 采帧序：槽侧定位 → 源块定位 → 携带复核 → 复检（高度走快照/补测，不经 explorer）
+        # 采帧序：源区定位 → 目标侧携带单帧 → 复检（旧 tray_locate 帧已退役）
         assert [call[0] for call in ctx.explorer.observe_calls] == [
-            "tray_locate",
             "block_locate",
             "carried_recheck",
             "placement_check",
@@ -206,10 +227,11 @@ class TestStepOrder:
         assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == {"黄"}
 
     @pytest.mark.asyncio
-    async def test_skip_target_goto_when_already_there(self):
-        """臂已在 target 观察位（复测后原地）：下一步托盘拍照跳过 goto。"""
+    async def test_target_side_visited_only_after_pick(self):
+        """目标侧移动只发生在抓取之后（旧「先拍托盘再抓块」退役）：首个 goto 是
+        源区，目标区相关 goto 全在 pick 之后。"""
         explorer = FakeExplorer(frames=tray_carried_frames([("红", "黄")]), source_blocks=("RED",))
-        ctx = make_ctx(robot_pose=TARGET_POSE, explorer=explorer)
+        ctx = make_ctx(explorer=explorer)
         executor = make_step_executor(ctx)
 
         result = await execute_with_step(
@@ -219,44 +241,57 @@ class TestStepOrder:
         )
 
         assert result.failure is None
-        assert ctx.robot.calls == [goto(WAYPOINT_SOURCE_OBS), "pick", goto(WAYPOINT_TARGET_OBS), "place"]
-        assert len(ctx.log_recorder.skip_logs()) == 2  # 槽侧定位 + 复检均在观察位
+        pick_index = ctx.robot.calls.index("pick")
+        assert ctx.robot.calls.index(goto(WAYPOINT_SOURCE_OBS)) < pick_index
+        for name in (WAYPOINT_CARRY_OBS, WAYPOINT_TARGET_OBS):
+            if goto(name) in ctx.robot.calls:
+                assert ctx.robot.calls.index(goto(name)) > pick_index
 
     @pytest.mark.asyncio
-    async def test_consecutive_steps_skip_repeat_target_goto(self):
-        """连续两步：第一步复测后臂在 target 侧，第二步不再长途往返 target。"""
-        explorer = FakeExplorer(
-            frames=tray_carried_frames([("红", "黄"), ("绿", "紫")]),
-            source_blocks=("RED", "GREEN"),
-        )
+    async def test_carry_observation_single_frame_before_place(self):
+        """目标侧持块观察单帧（正常路径不默认双拍）：carried_recheck 恰一帧，
+        pick 先于 place（携带确认完成前无下降/释放调用）。"""
+        explorer = FakeExplorer(frames=tray_carried_frames([("红", "黄")]), source_blocks=("RED",))
         ctx = make_ctx(explorer=explorer)
         executor = make_step_executor(ctx)
 
-        first = await execute_with_step(
+        result = await execute_with_step(
             ctx,
             executor,
             AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
         )
-        assert first.failure is None
-        ctx.robot.calls.clear()
 
-        second = await execute_with_step(
+        assert result.failure is None
+        carried_checks = [call for call in ctx.explorer.observe_calls if call[0] == "carried_recheck"]
+        assert len(carried_checks) == 1
+        assert ctx.robot.calls.index("pick") < ctx.robot.calls.index("place")
+
+    @pytest.mark.asyncio
+    async def test_skip_source_goto_when_already_at_source(self):
+        """臂已在源区观察位：源区定位跳过 goto（每步抓取前源区单帧定位不变）。"""
+        explorer = FakeExplorer(frames=tray_carried_frames([("红", "黄")]), source_blocks=("RED",))
+        ctx = make_ctx(robot_pose=SOURCE_POSE, explorer=explorer)
+        executor = make_step_executor(ctx)
+
+        result = await execute_with_step(
             ctx,
             executor,
-            AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="紫"),
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
         )
 
-        assert second.failure is None
-        assert ctx.robot.calls == [goto(WAYPOINT_SOURCE_OBS), "pick", goto(WAYPOINT_TARGET_OBS), "place"]
-        # 全程 3 次 skip：第一步复检 + 第二步槽侧定位与复检（携带复核把臂带回
-        # target 观察位后，第二步槽定位与复检均在观察位）
-        assert len(ctx.log_recorder.skip_logs()) == 3
-        assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == {"黄", "紫"}
+        assert result.failure is None
+        assert ctx.robot.calls == [
+            "pick",
+            goto(WAYPOINT_CARRY_OBS),
+            "place",
+            goto(WAYPOINT_TARGET_OBS),
+        ]
+        assert len(ctx.log_recorder.skip_logs()) == 1  # 源区定位跳过
 
     @pytest.mark.asyncio
     async def test_no_skip_when_pose_outside_tolerance(self):
         """在观察位容差外（>2cm）不跳过：正常 goto。"""
-        near = RobotPose(x=TARGET_POSE.x + OBS_SKIP_TOLERANCE_M + 0.01, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
+        near = RobotPose(x=SOURCE_POSE.x + OBS_SKIP_TOLERANCE_M + 0.01, y=SOURCE_POSE.y, z=SOURCE_POSE.z, qw=1.0)
         ctx = make_ctx(robot_pose=near, tray_found=False)
         executor = make_step_executor(ctx)
 
@@ -266,16 +301,16 @@ class TestStepOrder:
             AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
         )
 
-        # 空帧（零候选）经 W6 三态闸判「无拟合 = 板状态不可信」→ TRAY_POSE_UNCERTAIN
-        # （不消费恒等传播的旧坐标；旧 TRAY_NOT_FOUND 失败码已并入该闸语义）
+        # 源区定位正常 goto；携带帧空帧（零候选）经 W6 三态闸判「无拟合 = 板状态
+        # 不可信」→ 已抓取、TRAY_POSE_UNCERTAIN 保持抬升不放置
         assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
-        assert ctx.robot.calls == [goto(WAYPOINT_TARGET_OBS)]
+        assert ctx.robot.calls == [goto(WAYPOINT_SOURCE_OBS), "pick", goto(WAYPOINT_CARRY_OBS)]
         assert ctx.log_recorder.skip_logs() == []
 
     @pytest.mark.asyncio
     async def test_skip_within_tolerance(self):
         """在观察位容差内（<2cm）跳过 goto。"""
-        near = RobotPose(x=TARGET_POSE.x + OBS_SKIP_TOLERANCE_M - 0.01, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
+        near = RobotPose(x=SOURCE_POSE.x + OBS_SKIP_TOLERANCE_M - 0.01, y=SOURCE_POSE.y, z=SOURCE_POSE.z, qw=1.0)
         ctx = make_ctx(robot_pose=near, tray_found=False)
         executor = make_step_executor(ctx)
 
@@ -286,12 +321,13 @@ class TestStepOrder:
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
-        assert ctx.robot.calls == []
-        assert len(ctx.log_recorder.skip_logs()) == 1
+        assert ctx.robot.calls == ["pick", goto(WAYPOINT_CARRY_OBS)]
+        assert len(ctx.log_recorder.skip_logs()) == 1  # 源区定位跳过
 
     @pytest.mark.asyncio
     async def test_missing_waypoint_still_falls_back_go_home(self):
-        """点位未示教：跳过判定不适用，维持既有 go_home 回退。"""
+        """点位未示教：跳过判定不适用，维持既有 go_home 回退；持块观察位未示教
+        按失败次数换候选后仍无可用点 → CARRIED_UNCONFIRMED 收口。"""
         ctx = make_ctx(tray_found=False)
         ctx.robot._waypoints = {}  # 替身私有属性，非生产 `._`，#685 豁免登记（RecordingRobot 无点位）
         executor = make_step_executor(ctx)
@@ -302,18 +338,17 @@ class TestStepOrder:
             AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
         )
 
-        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
-        assert "go_home" in ctx.robot.calls
+        assert result.failure is AssemblyStepFailure.CARRIED_UNCONFIRMED
+        assert "go_home" in ctx.robot.calls  # 源区定位缺航点回退
 
 
 class TestFailureOrder:
-    """失败播报顺序变化：托盘状态不可信先于 BLOCK_NOT_FOUND（先拍托盘）。"""
+    """#1398 失败顺序：源区定位/高度/抓取失败先于目标侧访问（旧「先拍托盘」退役）。"""
 
     @pytest.mark.asyncio
-    async def test_tray_not_found_short_circuits_before_block_visit(self):
-        """托盘找不到（空帧 = 板状态不可信）：不去物块区、不定位方块，直接
-        TRAY_POSE_UNCERTAIN（W6 三态闸：无拟合恒等传播坐标不可消费）。"""
-        ctx = make_ctx(tray_found=False)
+    async def test_block_not_found_short_circuits_before_pick(self):
+        """源区零候选（空帧）：BLOCK_NOT_FOUND，不去目标侧、不抓不放。"""
+        ctx = make_ctx(source_blocks=())
         executor = make_step_executor(ctx)
 
         result = await execute_with_step(
@@ -322,14 +357,16 @@ class TestFailureOrder:
             AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
         )
 
-        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
-        assert [call[0] for call in ctx.explorer.observe_calls] == ["tray_locate"]  # 源块/复检未发生
-        assert goto(WAYPOINT_SOURCE_OBS) not in ctx.robot.calls
+        assert result.failure is AssemblyStepFailure.BLOCK_NOT_FOUND
+        assert [call[0] for call in ctx.explorer.observe_calls] == ["block_locate"]  # 目标侧/复检未发生
+        assert goto(WAYPOINT_CARRY_OBS) not in ctx.robot.calls
         assert "pick" not in ctx.robot.calls
+        assert "place" not in ctx.robot.calls
 
     @pytest.mark.asyncio
-    async def test_height_unresolved_after_tray_located(self):
-        """托盘找到而块高度补测失败：HEIGHT_UNRESOLVED（多目质量闸未过，不兜底）。"""
+    async def test_height_unresolved_after_source_located(self):
+        """源块定位成功而高度补测失败：HEIGHT_UNRESOLVED（多目质量闸未过，不兜底），
+        不抓不放。"""
         ctx = make_ctx(multiview=FakeMultiview(status="unresolved"))
         executor = make_step_executor(ctx)
 
@@ -340,23 +377,7 @@ class TestFailureOrder:
         )
 
         assert result.failure is AssemblyStepFailure.HEIGHT_UNRESOLVED
-        assert [call[0] for call in ctx.explorer.observe_calls] == ["tray_locate", "block_locate"]
-        assert "pick" not in ctx.robot.calls
-
-    @pytest.mark.asyncio
-    async def test_block_not_found_when_source_instance_not_unique(self):
-        """源块单帧定位零候选：BLOCK_NOT_FOUND（#1340 §三.7 实例不唯一不猜身份）。"""
-        ctx = make_ctx(source_blocks=())  # 源区无可见块
-        executor = make_step_executor(ctx)
-
-        result = await execute_with_step(
-            ctx,
-            executor,
-            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
-        )
-
-        assert result.failure is AssemblyStepFailure.BLOCK_NOT_FOUND
-        assert [call[0] for call in ctx.explorer.observe_calls] == ["tray_locate", "block_locate"]
+        assert [call[0] for call in ctx.explorer.observe_calls] == ["block_locate"]
         assert "pick" not in ctx.robot.calls
 
     @pytest.mark.asyncio
@@ -373,14 +394,33 @@ class TestFailureOrder:
         )
 
         assert result.failure is AssemblyStepFailure.SOURCE_UNAVAILABLE
-        assert [call[0] for call in ctx.explorer.observe_calls] == ["tray_locate", "block_locate"]
+        assert [call[0] for call in ctx.explorer.observe_calls] == ["block_locate"]
         assert "pick" not in ctx.robot.calls
         assert "place" not in ctx.robot.calls
 
     @pytest.mark.asyncio
-    async def test_runner_speaks_tray_failure_first(self):
-        """任务层播报：两者都缺时先播"托盘识别失败"而非"方块缺失"。"""
+    async def test_tray_inconsistent_fails_after_pick_keeps_lifted(self):
+        """目标板证据矛盾（携带帧空帧 = 无拟合）：源区定位 + 抓取先完成，目标侧
+        携带帧经 W6 三态闸判板状态不可信 → TRAY_POSE_UNCERTAIN：保持抬升不释放
+        （无 place 命令）、不消费旧坐标放置。"""
         ctx = make_ctx(tray_found=False)
+        executor = make_step_executor(ctx)
+
+        result = await execute_with_step(
+            ctx,
+            executor,
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+        )
+
+        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
+        assert "pick" in ctx.robot.calls  # 已抓取
+        assert "place" not in ctx.robot.calls  # 保持抬升不释放
+        assert any(action == "board_recheck_inconsistent" for _m, action, _d in ctx.log_recorder.logs)
+
+    @pytest.mark.asyncio
+    async def test_runner_speaks_block_missing_first(self):
+        """任务层播报：源区缺块先播"方块缺失"（旧「先拍托盘」先播托盘失败已退役）。"""
+        ctx = make_ctx(tray_found=False, source_blocks=())
         runner = AssemblyTaskRunner(
             ctx, make_cancel(), explorer=ctx.explorer, heights=ctx.heights, height_builder=ctx.height_builder
         )
@@ -395,9 +435,8 @@ class TestFailureOrder:
 
         assert ok is False
         await ctx.announcer.wait_idle()  # 步首预告与失败句经 Announcer 异步串行播出
-        # W6 三态闸：空帧 = 板状态不可信 → "托盘位姿不可重建"（先于方块缺失）
-        assert any("位姿不可重建" in s for s in ctx.speech.spoken)
-        assert not any("方块缺失" in s for s in ctx.speech.spoken)
+        assert any("方块缺失" in s for s in ctx.speech.spoken)
+        assert not any("位姿不可重建" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
     async def test_tray_carried_unconfirmed_keeps_lifted_and_fails_by_count(self):
@@ -422,6 +461,45 @@ class TestFailureOrder:
         carried_checks = [call for call in ctx.explorer.observe_calls if call[0] == "carried_recheck"]
         assert len(carried_checks) == CARRIED_CONFIRM_MAX_TRIES
         assert any(action == "carried_unconfirmed" for _m, action, _d in ctx.log_recorder.logs)
+
+    @pytest.mark.asyncio
+    async def test_pick_action_failed_stops_before_target_side(self):
+        """pick_block 返回 False（机械动作序列未完成，#1398 PICK_ACTION_FAILED 三态）：
+        不进入目标侧放置链——无持块观察移动、无 place、无目标侧采帧。"""
+        explorer = FakeExplorer(frames=tray_carried_frames([("红", "黄")]), source_blocks=("RED",))
+        ctx = make_ctx(explorer=explorer, robot=_PickFailureRobot())
+        executor = make_step_executor(ctx)
+
+        result = await execute_with_step(
+            ctx,
+            executor,
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+        )
+
+        assert result.failure is AssemblyStepFailure.PICK_ACTION_FAILED
+        assert "pick" in ctx.robot.calls  # 机械动作已发起但返回 False
+        assert goto(WAYPOINT_CARRY_OBS) not in ctx.robot.calls
+        assert goto(WAYPOINT_TARGET_OBS) not in ctx.robot.calls
+        assert "place" not in ctx.robot.calls
+        assert all(stage != "carried_recheck" for stage, _site, _session, _roles in ctx.explorer.observe_calls)
+
+    @pytest.mark.asyncio
+    async def test_pick_raise_propagates_without_target_side(self):
+        """pick_block 抛错（机械动作异常）：异常上浮，不进入目标侧放置链。"""
+        explorer = FakeExplorer(frames=tray_carried_frames([("红", "黄")]), source_blocks=("RED",))
+        ctx = make_ctx(explorer=explorer, robot=_PickFailureRobot(raise_error=True))
+        executor = make_step_executor(ctx)
+
+        with pytest.raises(RuntimeError, match="模拟抓取动作失败"):
+            await execute_with_step(
+                ctx,
+                executor,
+                AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            )
+
+        assert goto(WAYPOINT_CARRY_OBS) not in ctx.robot.calls
+        assert "place" not in ctx.robot.calls
+        assert all(stage != "carried_recheck" for stage, _site, _session, _roles in ctx.explorer.observe_calls)
 
 
 class TestHeightSnapshotChain:
@@ -566,10 +644,21 @@ class TestObservationChainConsumption:
         assert not hasattr(executor_cls, "_explorer_instance")
         assert "step-temp" not in inspect.getsource(step_module)
 
+    def test_retired_pre_pick_target_phase(self):
+        """旧「先拍托盘再抓块」流程已退役：#1398 起生产类无 _resolve_support_measurement
+        （叠放承载重观测并入携带帧），不再有 support_locate 观察阶段。"""
+        import inspect
+
+        from embodied_agent.agent.tasks.assembly import step as step_module
+
+        executor_cls = step_module.AssemblyStepExecutor
+        assert not hasattr(executor_cls, "_resolve_support_measurement")
+        assert "support_locate" not in inspect.getsource(step_module)
+
     @pytest.mark.asyncio
     async def test_recheck_is_single_frame_no_height_remeasure(self):
-        """放置前托盘复核（tray_locate + 携带复核 + 复检）为单帧板状态检查：
-        已建档步骤全程零多目，复检不复测方块高度。"""
+        """目标侧携带复核 + 复检为单帧板状态检查：已建档步骤全程零多目，复检不复测
+        方块高度；目标侧只采携带单帧（无 tray_locate 双拍）。"""
         explorer = FakeExplorer(frames=tray_carried_frames([("红", "黄")]), source_blocks=("RED",))
         ctx = make_ctx(explorer=explorer)
         executor = make_step_executor(ctx)
@@ -585,9 +674,9 @@ class TestObservationChainConsumption:
 
         assert result.failure is None
         assert result.confirmation.name == "CONFIRMED"
-        # 单帧板状态检查：槽定位/源块定位/携带复核/复检各一帧；多目零调用
+        # 单帧板状态检查：源区定位/目标侧携带/复检各一帧（旧 tray_locate 帧退役）；
+        # 多目零调用
         assert [call[0] for call in ctx.explorer.observe_calls] == [
-            "tray_locate",
             "block_locate",
             "carried_recheck",
             "placement_check",

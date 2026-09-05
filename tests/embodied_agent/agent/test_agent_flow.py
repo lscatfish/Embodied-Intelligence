@@ -72,11 +72,13 @@ from step_testkit import (  # noqa: E402
     stack_carried_frame,
 )
 from testkit_data import (  # noqa: E402
+    CARRY_POSE,
     HOME,
     SCENE_OBS,
     SOURCE_POSE,
     TARGET_POSE,
     TASK_CARD_OBS,
+    WAYPOINT_CARRY_OBS,
     WAYPOINT_SOURCE_OBS,
     WAYPOINT_TARGET_OBS,
     block_instance_snapshot,
@@ -348,6 +350,8 @@ def make_ctx(
     waypoints.set(TASK_CARD_OBS, SOURCE_POSE)
     waypoints.set(WAYPOINT_SOURCE_OBS, SOURCE_POSE)
     waypoints.set(WAYPOINT_TARGET_OBS, TARGET_POSE)
+    # 目标侧持块观察位（#1398 携带观察独立位）：不默认复用空载 target_area_obs
+    waypoints.set(WAYPOINT_CARRY_OBS, CARRY_POSE)
     # 未示教守卫（issue #1027）：HOME 模板已归零占位，复位/收尾 go_home 前须示教
     waypoints.set(HOME, RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0), note="原点")
 
@@ -520,8 +524,9 @@ class TestAssemblyTask:
         assert latest_report(tmp_path)["status"] == "failed"
 
     @pytest.mark.asyncio
-    async def test_tray_missing_skipped_before_block_visit(self, tmp_path):
-        """目标区找不到托盘 → 播报托盘识别失败并跳过（换序后先于方块缺失判断，issue #188）。
+    async def test_tray_missing_skipped_after_pick_keeps_lifted(self, tmp_path):
+        """目标区找不到托盘 → 播报托盘识别失败并跳过（#1398 新顺序：源区定位 +
+        抓取先完成，目标侧携带单帧经 W6 三态闸判板状态不可信 → TRAY_POSE_UNCERTAIN）。
 
         三态：0 完成 = FAILED，start() 返回 False。"""
 
@@ -533,13 +538,14 @@ class TestAssemblyTask:
 
         tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=NoTrayVm())
-        # tray_locate 帧无目标色槽观测（空帧）→ W6 三态闸判「无拟合 = 板状态不可信」
+        # 目标侧携带单帧无目标色槽观测（空帧）→ W6 三态闸判「无拟合 = 板状态不可信」
         # TRAY_POSE_UNCERTAIN（不消费恒等传播的旧坐标；旧 TRAY_NOT_FOUND 并入闸语义）
-        explorer = FakeExplorer(frames={"tray_locate": [make_snapshot()]})
+        explorer = FakeExplorer(frames={"carried_recheck": [make_snapshot()]}, source_blocks=("RED",))
         runner = make_assembly_runner(ctx, explorer=explorer)
         assert await runner.start() is False  # FAILED
-        assert "GRIP" not in robot.commands
-        # 不去源区：复检帧未采（tray_locate 后链路短路）
+        assert "GRIP" in robot.commands  # 源区定位 + 抓取先完成（#1398 新顺序）
+        assert "RELEASE" not in robot.commands  # 保持抬升不释放
+        # 复检帧未采（携带帧板状态不可信后链路短路）
         assert all(stage != "placement_check" for stage, _site, _session, _roles in explorer.observe_calls)
         await ctx.announcer.wait_idle()
         assert any("位姿不可重建" in s for s in ctx.speech.spoken)
@@ -1006,10 +1012,8 @@ class TestAssemblyTask:
                 # 前 5 条入槽复检帧 + 第 6 步叠放复检（黄块落在承载橙块顶面 = 紫槽位）
                 "placement_check": [recheck_frame(b, t) for b, t in self._FIVE_TRAY_STEPS]
                 + [recheck_frame("黄", "紫")],
-                # 叠放承载：橙块在紫槽位（support_locate 只被叠放步消费）
-                "support_locate": [recheck_frame("橙", "紫")],
                 # 携带复核：前 5 条入槽目标侧照片确认被携带块可见（#1338 §6 tray
-                # 路径），第 6 步叠放帧含承载橙 + 被携带黄
+                # 路径），第 6 步叠放帧含承载橙 + 被携带黄（叠放承载重观测在携带帧内）
                 "carried_recheck": [carried_tray_frame(b, t) for b, t in self._FIVE_TRAY_STEPS]
                 + [stack_carried_frame("黄", "橙", support_slot_color="紫")],
             },

@@ -197,7 +197,6 @@ class TestStackExecution:
         BlockOnBlockRelation，承载槽固连不变、被叠块不落槽。"""
         explorer = FakeExplorer(
             frames={
-                "support_locate": [recheck_frame("橙", "紫")],  # 承载橙块在紫槽位
                 "carried_recheck": [stack_carried_frame("黄", "橙", support_slot_color="紫")],
                 "placement_check": [recheck_frame("黄", "紫")],  # 叠放后黄块在承载顶面
             },
@@ -233,7 +232,7 @@ class TestStackExecution:
         result = await _execute_stack(ctx, explorer)
 
         assert result.failure is AssemblyStepFailure.TARGET_UNRESOLVED
-        assert "pick" not in ctx.robot.calls
+        assert "pick" in ctx.robot.calls  # 源区定位 + 抓取先完成（#1398 新顺序）
         assert "place" not in ctx.robot.calls
 
     @pytest.mark.asyncio
@@ -247,7 +246,7 @@ class TestStackExecution:
         result = await _execute_stack(ctx, explorer)
 
         assert result.failure is AssemblyStepFailure.TARGET_UNRESOLVED
-        assert "pick" not in ctx.robot.calls
+        assert "pick" in ctx.robot.calls  # 源区定位 + 抓取先完成（#1398 新顺序）
 
     @pytest.mark.asyncio
     async def test_carried_unconfirmed_keeps_lifted_and_fails_by_count(self):
@@ -282,7 +281,6 @@ class TestStackExecution:
         """叠放复检显著偏离：步仍成功，叠放关系标异常，承载槽固连不受影响。"""
         explorer = FakeExplorer(
             frames={
-                "support_locate": [recheck_frame("橙", "紫")],
                 "carried_recheck": [stack_carried_frame("黄", "橙", support_slot_color="紫")],
                 "placement_check": [recheck_frame("黄", "紫", offset_xy=(0.04, 0.0))],  # 偏离 40mm
             },
@@ -309,7 +307,6 @@ class TestStackExecution:
         """叠放完成不产生 BlockOnSlotRelation（不伪装成槽固连，放置清单不重复派生）。"""
         explorer = FakeExplorer(
             frames={
-                "support_locate": [recheck_frame("橙", "紫")],
                 "carried_recheck": [stack_carried_frame("黄", "橙", support_slot_color="紫")],
                 "placement_check": [recheck_frame("黄", "紫")],
             },
@@ -338,7 +335,6 @@ class TestStackExecution:
         """
         explorer = FakeExplorer(
             frames={
-                "support_locate": [recheck_frame("橙", "紫")],
                 "carried_recheck": [stack_carried_frame("黄", "橙", support_slot_color="紫")],
                 "placement_check": [recheck_frame("黄", "紫")],
             },

@@ -144,9 +144,10 @@ async def test_same_color_placement_is_completed_without_claiming_visual_confirm
 @pytest.mark.asyncio
 @pytest.mark.parametrize("color", _BLOCK_ONLY_COLORS)
 async def test_block_only_color_target_skips_as_tray_not_found(color):
-    """纯块色目标（青/粉/棕无对应托盘槽，#1333 九色分工）：帧内无同色槽观测 →
-    TRAY_NOT_FOUND 跳过，不抓不放。"""
-    explorer = FakeExplorer()
+    """纯块色目标（青/粉/棕无对应托盘槽，#1333 九色分工）：源区定位 + 抓取先完成
+    （#1398 新顺序），目标侧携带单帧帧内无同色槽观测 → TRAY_NOT_FOUND 跳过，保持
+    抬升不放置。"""
+    explorer = FakeExplorer(source_blocks=(to_en(color),))  # 源区供给该色被携带块
     ctx = _env(explorer)
     runner = _make_runner(ctx, explorer)
 
@@ -159,7 +160,8 @@ async def test_block_only_color_target_skips_as_tray_not_found(color):
 
     assert ok is False
     assert not ctx.workspace.is_tray_occupied(color)
-    assert "pick" not in ctx.robot.calls
+    assert "pick" in ctx.robot.calls  # 源区定位 + 抓取先完成（#1398 新顺序）
+    assert "place" not in ctx.robot.calls
     await ctx.announcer.wait_idle()
     assert any("托盘识别失败" in text for text in ctx.speech.spoken)
 

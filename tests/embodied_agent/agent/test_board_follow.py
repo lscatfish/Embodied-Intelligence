@@ -36,7 +36,6 @@ from step_testkit import (  # noqa: E402
     RecordingRobot,
     StepEnv,
     VmHeightSeam,
-    carried_tray_frame,
     make_cancel,
     make_executor,
     make_follower,
@@ -175,7 +174,10 @@ async def _execute(ctx, explorer):
 class TestAmbiguityTrigger:
     @pytest.mark.asyncio
     async def test_ambiguity_resolved_by_constellation(self):
-        """同色多候选（真槽 + 40mm 外残留块）：歧义触发 → 全板锚点裁决出真槽。"""
+        """同色多候选（真槽 + 40mm 外残留块）：歧义触发 → 全板锚点裁决出真槽。
+
+        #1398 起歧义场景在目标侧携带单帧消费（旧 tray_locate 帧退役）：携带帧 =
+        歧义帧 + 目标侧可见被携带红块。"""
         from step_testkit import recheck_frame
 
         yellow = TRAY_COLOR_PRIORS["YELLOW"]
@@ -183,8 +185,10 @@ class TestAmbiguityTrigger:
         explorer = FakeExplorer(
             frames={
                 "placement_check": [recheck_frame("红", "黄")],
-                # 携带复核（#1338 §6 tray 路径）：板未动，目标侧照片确认被携带红块可见
-                "carried_recheck": [carried_tray_frame("红", "黄")],
+                # 携带单帧 = 歧义帧 + 被携带红块可见（板未动，目标侧照片确认）
+                "carried_recheck": [
+                    make_snapshot(tray_slots=frame.tray_slots + (slot_obs("RED", (yellow[0], yellow[1] + 0.05)),))
+                ],
             },
             default=lambda: frame,
             source_blocks=("RED",),
@@ -247,16 +251,20 @@ class TestAbortOutcomes:
         """残留块场景语义迁移（#1373/#1380）：真黄槽缺测、89mm 外残留黄块、板未动
         （五直接锚点经档案拟合确认 M≈恒等）→ 触发后裁决信板拟合：发布分类把缺测
         槽按真实板位姿传播（= 未动基线位置），放置到真槽位；残留黄块被分类解释为
-        独立方块、不进裁决候选集（不再触发误识别中止）；M 不显著不写补偿。"""
-        from step_testkit import carried_tray_frame, recheck_frame
+        独立方块、不进裁决候选集（不再触发误识别中止）；M 不显著不写补偿。
+
+        #1398 起残留块场景在目标侧携带单帧消费（旧 tray_locate 帧退役）。"""
+        from step_testkit import recheck_frame
 
         yellow = TRAY_COLOR_PRIORS["YELLOW"]
         frame = board_frame(drop_colors=("YELLOW",), extra_slots=(yellow_at(yellow[0] + 0.089, yellow[1]),))
         explorer = FakeExplorer(
             frames={
                 "placement_check": [recheck_frame("红", "黄")],
-                # 携带复核（#1338 §6 tray 路径）：板未动，目标侧照片确认被携带红块可见
-                "carried_recheck": [carried_tray_frame("红", "黄")],
+                # 携带单帧 = 残留块帧 + 被携带红块可见（板未动，目标侧照片确认）
+                "carried_recheck": [
+                    make_snapshot(tray_slots=frame.tray_slots + (slot_obs("RED", (yellow[0], yellow[1] + 0.05)),))
+                ],
             },
             default=lambda: frame,
             source_blocks=("RED",),
@@ -284,7 +292,12 @@ class TestAbortOutcomes:
             slot_obs("ORANGE", TRAY_COLOR_PRIORS["ORANGE"]),
             yellow_at(yellow[0] + 0.05, yellow[1]),  # 黄候选偏 50mm → 位置触发
         )
-        explorer = FakeExplorer(default=lambda: make_snapshot(tray_slots=slots))
+        # #1398 新顺序：源区定位用缺省六槽帧（source_blocks 供给被携带红块），特征
+        # 不足帧在目标侧携带单帧消费（旧 tray_locate 帧退役）
+        explorer = FakeExplorer(
+            frames={"carried_recheck": [make_snapshot(tray_slots=slots)]},
+            source_blocks=("RED",),
+        )
         ctx, compensation = _make_ctx(explorer)
 
         result = await _execute(ctx, explorer)
@@ -308,7 +321,12 @@ class TestAbortSpeech:
             slot_obs("ORANGE", TRAY_COLOR_PRIORS["ORANGE"]),
             yellow_at(yellow[0] + 0.05, yellow[1]),
         )
-        explorer = FakeExplorer(default=lambda: make_snapshot(tray_slots=slots))
+        # #1398 新顺序：源区定位用缺省六槽帧（source_blocks 供给被携带红块），特征
+        # 不足帧在目标侧携带单帧消费（旧 tray_locate 帧退役）
+        explorer = FakeExplorer(
+            frames={"carried_recheck": [make_snapshot(tray_slots=slots)]},
+            source_blocks=("RED",),
+        )
         ctx, _ = _make_ctx(explorer)
         runner = AssemblyTaskRunner(
             ctx,

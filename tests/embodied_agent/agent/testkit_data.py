@@ -42,6 +42,15 @@ from robot_protocol.waypoint_names import (
     TARGET_AREA_OBS,
 )
 from robot_protocol.waypoint_names import (
+    TARGET_CARRY_OBS as TARGET_CARRY_OBS_KEY,
+)
+from robot_protocol.waypoint_names import (
+    TARGET_CARRY_OBS_ALT1 as TARGET_CARRY_OBS_ALT1_KEY,
+)
+from robot_protocol.waypoint_names import (
+    TARGET_CARRY_OBS_ALT2 as TARGET_CARRY_OBS_ALT2_KEY,
+)
+from robot_protocol.waypoint_names import (
     TASK_CARD_OBS as TASK_CARD_OBS_KEY,
 )
 from robot_protocol.workspace_keys import constellation_key
@@ -56,6 +65,10 @@ TASK_CARD_OBS: str = TASK_CARD_OBS_KEY
 HOME: str = HOME_KEY
 WAYPOINT_SOURCE_OBS: str = SOURCE_AREA_OBS
 WAYPOINT_TARGET_OBS: str = TARGET_AREA_OBS
+# 目标侧持块观察位（#1398 携带观察独立位）：主位 + 候选位（生产常量派生）
+WAYPOINT_CARRY_OBS: str = TARGET_CARRY_OBS_KEY
+WAYPOINT_CARRY_OBS_ALT1: str = TARGET_CARRY_OBS_ALT1_KEY
+WAYPOINT_CARRY_OBS_ALT2: str = TARGET_CARRY_OBS_ALT2_KEY
 
 # fake 子点位（经生产公式 sub_site_name 派生，#618：自动命名唯一事实来源，随 v2 sites 收敛）
 # 装配缺省与断言共用这一份，改公式自动跟随
@@ -66,6 +79,12 @@ TARGET_SUBS: tuple[str, ...] = tuple(sub_site_name("target", n) for n in (1, 2))
 SOURCE_POSE = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
 TARGET_POSE = RobotPose(x=0.3, y=0.4, z=0.15, qw=1.0)
 AWAY_POSE = RobotPose(x=0.0, y=0.0, z=0.5, qw=1.0)  # 远离两个观察位（默认初始位姿）
+
+# 持块观察位位姿（#1398 携带观察独立位）：x 横向偏移远离 TARGET_POSE 容差 2cm，
+# 主位与候选位互距 >20mm（sites eligible_waypoints 去重口径外）
+CARRY_POSE = RobotPose(x=TARGET_POSE.x + 0.10, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
+CARRY_ALT1_POSE = RobotPose(x=TARGET_POSE.x - 0.10, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
+CARRY_ALT2_POSE = RobotPose(x=TARGET_POSE.x + 0.20, y=TARGET_POSE.y, z=TARGET_POSE.z, qw=1.0)
 
 # 子位姿 = 所属区主位 x 偏移（1 号 +0.1、2 号 -0.1），y/z/qw 不变；与旧
 # test_visual_search（已随 #1333 W3b-B2 退役）手动展开的四个值完全一致
@@ -117,6 +136,10 @@ def fake_waypoint_world(*, with_subs: bool = False) -> dict[str, RobotPose]:
         TARGET_OBS: TARGET_POSE,
         WAYPOINT_SOURCE_OBS: SOURCE_POSE,
         WAYPOINT_TARGET_OBS: TARGET_POSE,
+        # 目标侧持块观察位（#1398）：主位 + 候选位，缺省全部已示教
+        WAYPOINT_CARRY_OBS: CARRY_POSE,
+        WAYPOINT_CARRY_OBS_ALT1: CARRY_ALT1_POSE,
+        WAYPOINT_CARRY_OBS_ALT2: CARRY_ALT2_POSE,
     }
     if with_subs:
         world.update(zip(SOURCE_SUBS, SOURCE_SUB_POSES))

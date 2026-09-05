@@ -13,7 +13,13 @@ import pytest
 
 from embodied_agent.agent.observation.sites import sub_site_name, sub_site_note
 from embodied_agent.gui.ops import env_file
-from robot_protocol.waypoint_names import HOME, SCENE_OBS, SOURCE_AREA_OBS, TARGET_AREA_OBS
+from robot_protocol.waypoint_names import (
+    HOME,
+    SCENE_OBS,
+    SOURCE_AREA_OBS,
+    TARGET_AREA_OBS,
+    TARGET_CARRY_OBS,
+)
 
 # payloads.py 同目录导入（issue #595，同 tools 测试纪律）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -274,7 +280,15 @@ class TestObservationSites:
         assert resp.status_code == 200
         data = resp.json()
         by_id = {site["site_id"]: site for site in data["sites"]}
-        assert set(by_id) == {"source_main", "target_main", "task_card"}
+        # 默认文档契约：#1398 增加目标侧持块观察位（主位 + 候选位）
+        assert set(by_id) == {
+            "source_main",
+            "target_main",
+            "target_carry",
+            "target_carry_alt1",
+            "target_carry_alt2",
+            "task_card",
+        }
         source = by_id["source_main"]
         assert source["label"] == "物块区主观察位"
         assert source["waypoint"] == SOURCE_AREA_OBS
@@ -285,6 +299,10 @@ class TestObservationSites:
         target = by_id["target_main"]
         assert target["waypoint"] == TARGET_AREA_OBS
         assert target["candidate_roles"] == ["tray_area"]
+        carry = by_id["target_carry"]
+        assert carry["waypoint"] == TARGET_CARRY_OBS
+        assert carry["candidate_roles"] == ["target_carry"]
+        assert carry["base_site_id"] is None
         task_card = by_id["task_card"]
         assert task_card["waypoint"] == "task_card_obs"
         assert task_card["candidate_roles"] == ["task_card_1", "task_card_2"]

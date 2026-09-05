@@ -63,6 +63,7 @@ from testkit_data import (  # noqa: E402
     AWAY_POSE,
     FRAME_ANGLE_DEG,
     HOME,
+    WAYPOINT_CARRY_OBS,
     WAYPOINT_SOURCE_OBS,
     fake_waypoint_world,
     goto,
@@ -314,7 +315,7 @@ class StepEnv:
         self.speech = FakeSpeechClient()  # auto_finish=True：即发即完（原 MockSpeech 行为）
         self.announcer = Announcer(self.speech)  # 播报唯一入口（issue #340）
         self.gui = gui
-        # 观察点配置（#1333 W3b v2）：缺省落进程临时目录写默认文档（三主位 I/O）
+        # 观察点配置（#1333 W3b v2）：缺省落进程临时目录写默认文档（三主位 + 持块观察位 I/O）
         self.sites = sites if sites is not None else make_sites_store(tempfile.mkdtemp(prefix="obs-sites-"))
         # 观察域替身（#1333 W3b v2）：缺省六槽直接观测帧 + 确认快照
         self.explorer = explorer if explorer is not None else FakeExplorer()
@@ -346,7 +347,8 @@ def make_follower(workspace) -> BoardPoseFollower:
 
 
 def make_sites_store(root) -> ObservationSiteStore:
-    """观察点配置仓库（默认文档：三主位全部 enabled；文件 I/O 落 root）。"""
+    """观察点配置仓库（默认文档：三主位 + 目标侧持块观察位全部 enabled；文件
+    I/O 落 root）。"""
     return ObservationSiteStore(Path(root) / "observation_sites.json")
 
 
@@ -1451,10 +1453,21 @@ class FakePlacementVision(VmHeightSeam):
 
 
 class FakeRobotService:
-    """运动动作目录测试的机械臂服务 fake：全方法只留痕调用元组（test_motion_flows 消费）。"""
+    """运动动作目录测试的机械臂服务 fake：全方法只留痕调用元组（test_motion_flows 消费）。
 
-    def __init__(self) -> None:
+    ``waypoint_pose`` 按注入点位表返回（缺省只含目标侧持块观察主位已示教——
+    #1398 ``move_to_target_carry_observation`` 的未示教分支由用例注入空表或
+    排除键触发）；其余运动方法只留痕。
+    """
+
+    def __init__(self, waypoints: dict | None = None) -> None:
         self.calls: list[tuple] = []
+        if waypoints is None:
+            waypoints = {WAYPOINT_CARRY_OBS: RobotPose(x=0.3, y=0.4, z=0.15, qw=1.0)}
+        self._waypoints = dict(waypoints)
+
+    def waypoint_pose(self, name):
+        return self._waypoints.get(name)
 
     async def pick_at(self, target, speeds=None):
         self.calls.append(("pick_at", target, speeds))
