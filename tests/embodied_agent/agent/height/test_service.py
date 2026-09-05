@@ -396,7 +396,9 @@ def test_unknown_transition_kind_raises(tmp_path):
     service.start_session("s1")
     service.record_multiview(session_id="s1", measurement=make_measurement())
     with pytest.raises(ValueError, match="未知轨迹事件 kind"):
-        service.apply_transitions(session_id="s1", transitions=[make_transition(kind="instance_ended", instance_id="inst-1")])
+        service.apply_transitions(
+            session_id="s1", transitions=[make_transition(kind="instance_ended", instance_id="inst-1")]
+        )
 
 
 def test_ambiguous_invalidates_record(tmp_path):
@@ -404,7 +406,9 @@ def test_ambiguous_invalidates_record(tmp_path):
     _, service = make_service(tmp_path)
     service.start_session("s1")
     service.record_multiview(session_id="s1", measurement=make_measurement())
-    snap = service.apply_transitions(session_id="s1", transitions=[make_transition(kind="ambiguous", instance_id="inst-1")])
+    snap = service.apply_transitions(
+        session_id="s1", transitions=[make_transition(kind="ambiguous", instance_id="inst-1")]
+    )
     record = next(r for r in snap.records if r.instance_id == "inst-1")
     assert record.state == HeightRecordState.INVALIDATED
     assert record.invalidated_reason == "ambiguous"
