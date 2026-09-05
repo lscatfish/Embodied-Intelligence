@@ -1,9 +1,42 @@
 # SPDX-License-Identifier: Apache-2.0
 """任务二单步装配业务。
 
-正式任务与实验性颜色识别调试都通过此深模块执行一次“定位目标 → 定位源块 →
-抓取 → 携带复核 → 放置 → 复检并更新世界状态”，调用方只负责会话、播报和失败
-策略。
+正式任务与实验性颜色识别调试都通过此深模块执行一次统一状态机（#1335 决议，
+#1398 施工重排）：
+
+``SOURCE_LOCATE → HEIGHT_RESOLVE → PICK → TARGET_CARRY_OBSERVE →
+CARRY_CONFIRM + BOARD_RECHECK/SUPPORT_RECHECK → PLACE → RELATION_COMMIT → VERIFY``
+
+1. SOURCE_LOCATE：每步抓取前在源区拍一帧（``_locate_source_instance`` 单帧唯一
+   实例定位 + 身份连续性/MOVED 识别），用当前世界系位置和实例关联确认目标方块
+   当前在哪里。
+2. HEIGHT_RESOLVE：身份连续、位置可确认时复用开局高度档案（MANUAL=本局冻结人工
+   块高、MULTIVIEW=当前实例有效多目高度）；源区帧发现 MOVED 时高度档案仍有效
+   （#1397 同实例 moved/reappeared 保高）；只有身份中断（ambiguous=零/多候选
+   失败）或档案缺失/UNRESOLVED 才经 ``_resolve_or_ensure`` 补测，未过质量闸
+   不得抓取。
+3. PICK：``_pick`` 组装抓取目标并执行 ``pick_block``——返回值只代表机械动作
+   序列完成，不等价携带成功；携带状态由目标侧持块观察帧确认。抓取原位信息留
+   给 #1399（本票先不建 PickOrigin 模型，保留本方法为扩展接缝）。
+4. TARGET_CARRY_OBSERVE：抓取成功并抬升后，携带方块移动到独立 ``target_carry_obs``
+   持块观察位（不默认复用空载 target_area_obs；可配置多候选，当前点视野不合格
+   按失败次数换点）。
+5. CARRY_CONFIRM + BOARD_RECHECK/SUPPORT_RECHECK：到位只拍一帧（``_observe_while_carrying``
+   → ``_reobserve_carried_target``），同帧确认携带方块与当前托盘/承载方块——正常
+   路径不默认双拍；机械臂保持安全持块姿态，结果完成前禁止下降释放。目标侧图像
+   处理期间保持抬升；携带未确认（CARRIED_UNCONFIRMED）按失败次数原地复拍（上限
+   ``CARRIED_CONFIRM_MAX_TRIES``，非 wall-clock 超时）。入槽：当前帧完成
+   BOARD_UNCHANGED/BOARD_MOVED/BOARD_INCONSISTENT 裁决（``_board_recheck_gate``
+   复用 #1339 板三态基建）；仅前两者质量通过后才计算槽目标，INCONSISTENT 禁止
+   放置（本步失败收口，恢复逻辑属 #1399）。叠放：当前帧重新观测已确认落槽的承载
+   方块顶面（CONFIRMED 落槽闸 + 步骤快照高度，不沿用原放置坐标或旧顶面状态）。
+6. PLACE：入槽/叠放目标组装（``build_place_in_slot_target`` /
+   ``build_place_on_block_target`` 单点）→ ``place_block``。
+7. RELATION_COMMIT：放置释放成功、稳定等待、抬升无异常后提交关系（入槽
+   ``record_block_on_slot``、叠放 ``record_block_on_block`` 独立表，不伪装成槽
+   固连）；实例色登记与放置动作实例轨迹失效同旧。
+8. VERIFY：``_confirm_placement``/``_confirm_stack_placement`` 复检四档，复检不
+   重复执行放置。
 
 高度链路（issue #1340 H5/#1362）：本模块不再默认多目测高——步骤高度来源由
 调用方经 ``height_snapshot: StepHeightSnapshot`` 步级冻结传入（运动中不切换）；
@@ -13,30 +46,29 @@ Builder 补测（``ensure_instance``），补测结果直接作为本步前置�
 快照；MANUAL 缺档与补测失败 = HEIGHT_UNRESOLVED，两态互不静默兜底。动作换算
 统一经 ``BlockHeightService.bind_to_observation``（顶面 = 支撑面接触高度 + 块
 自身高度）：自由块支撑面 = 台面接触基准、槽内承载块 = 槽底接触基准。多目测量
-与观察点列表只由 Builder 持有（旧逐步默认多目测高路径与观察位序列职责已随
-#1362 退役）。
+与观察点列表只由 Builder 持有。
 
-槽侧链路（issue #1333 W3b v2 + #1331 W6/#1358）：``_locate_tray``/``_confirm_placement``
-均调 ``explorer.observe_at_current`` 走完整观察管线（采帧 → 归类 → 关联 →
-workspace 帧级原子提交 → 发布不可变快照），本模块只消费发布快照，不再自行
-capture_at_current + 归类。槽侧定位：同色候选择主（先验最近）→
-workspace.follow_trigger 三信号判定 → 无触发直用观测、有触发交
-BoardPoseFollower.resolve_from_classification 单口裁决（follower 已收缩为消费
-「板先拟合」分类的目标槽裁决适配器）；无先验且同色候选不唯一 = 无可行托盘裁决
-返回 TRAY_POSE_UNCERTAIN（不再取首个兜底）。复检：单帧板状态检查，不触发方块
-高度双目重测（块测量只发生在开局建档与抓取前缺档补测）。
+槽侧链路（issue #1333 W3b v2 + #1331 W6/#1358 + #1398 收敛到目标侧单帧）：
+``_locate_tray``/``_confirm_placement`` 均调 ``explorer.observe_at_current`` 走
+完整观察管线（采帧 → 归类 → 关联 → workspace 帧级原子提交 → 发布不可变快照），
+本模块只消费发布快照。目标侧定位（入槽）只发生在携带观测帧（stage=carried_recheck）：
+同色候选择主（先验最近）→ workspace.follow_trigger 三信号判定 → 无触发直用观测、
+有触发交 BoardPoseFollower.resolve_from_classification 单口裁决；无先验且同色
+候选不唯一 = 无可行托盘裁决返回 TRAY_POSE_UNCERTAIN（不再取首个兜底）。复检：
+单帧板状态检查，不触发方块高度双目重测（块测量只发生在开局建档与抓取前缺档补测）。
 
 携带中目标重观测（#1340 §六.2/§六.5 + #1380/#1373 W6 三态接入）：抓取后放置前
-``_reobserve_carried_target`` 在目标侧单帧复核托盘/承载实体位置与携带状态——只判
-位置不重测高度；目标不可解释 = 安全失败不放置（不消费旧坐标）。消费发布快照前
-先过 ``_board_recheck_gate`` 板状态三态复核闸（``recheck_board_state`` 单点判定）：
-UNCHANGED 复用目标、MOVED 观察链原子提交后按新基线重算放行、INCONSISTENT 安全
-失败 TRAY_POSE_UNCERTAIN/TARGET_UNRESOLVED（矛盾帧不消费任何坐标，保持抬升不
-释放）。携带状态目标侧照片确认（#1338 §6 通用条款，tray/block 同闸）：可见被携带
-块 = CARRIED_CONFIRMED 才允许释放；CARRIED_UNCONFIRMED 保持抬升不释放、按失败
-次数进入恢复（上限 CARRIED_CONFIRM_MAX_TRIES，不以 wall-clock 超时替代）。叠放
-（``target_kind=block``）：承载方块必须已确认落槽（``_resolve_support_measurement``
-先过落槽闸），顶面 = 槽底接触基准 + 承载块高度；完整叠放编排归 C2（#1367）。
+``_observe_while_carrying`` 在目标侧持块观察位单帧复核托盘/承载实体位置与携带
+状态——只判位置不重测抓取块高度；目标不可解释 = 安全失败不放置（不消费旧坐标）。
+消费发布快照前先过 ``_board_recheck_gate`` 板状态三态复核闸（``recheck_board_state``
+单点判定）：UNCHANGED 复用目标、MOVED 观察链原子提交后按新基线重算放行、
+INCONSISTENT 安全失败 TRAY_POSE_UNCERTAIN/TARGET_UNRESOLVED（矛盾帧不消费任何
+坐标，保持抬升不释放）。携带状态目标侧照片确认（#1338 §6 通用条款，tray/block
+同闸）：可见被携带块 = CARRIED_CONFIRMED 才允许释放；CARRIED_UNCONFIRMED 保持
+抬升不释放、按失败次数原地复拍（上限 CARRIED_CONFIRM_MAX_TRIES，不以 wall-clock
+超时替代）。叠放（``target_kind=block``）：承载方块必须已确认落槽（CONFIRMED
+落槽闸），顶面 = 槽底接触基准 + 承载块高度，在携带帧内重新观测（不沿用放置前
+旧值）；完整叠放编排归 C2（#1367）。
 
 板跟随裁决消费发布分类（#1373/#1380 W5 终态化 + W6 传播槽消费）：observe_at_current
 发布快照携带 finalize 场景分类（``ExplorationSnapshot.classification``），其六槽槽
@@ -55,10 +87,6 @@ TRAY_POSE_UNCERTAIN（禁止按不可信板位姿放置，W6 复核闸同口径�
 （步仍成功，关系标异常）；档 4 偏离超滑出口径 = ANOMALOUS + 滑出排除集写入
 （档 3/4 的 mark_relation_anomalous/record_slideout_exclusion 属动作后显式维护
 接口，issue #1331 §5 保留）。
-
-拍摄路径换序（issue #188）：复检后臂停在 target 侧，新序“先托盘后物块”：
-原地拍托盘（已在观察位则跳过 goto）→ 去物块区单帧定位源块 → 原地抓取 →
-携带复核 → 放置 → 复检。失败顺序随之变化：TRAY_NOT_FOUND 先于 BLOCK_NOT_FOUND。
 """
 
 from __future__ import annotations
@@ -87,11 +115,21 @@ from embodied_agent.agent.observation.models import (
     SceneClassification,
     SlotBlockConflict,
 )
-from embodied_agent.agent.observation.sites import AREA_CANDIDATE_ROLES, ObservationSiteStore
+from embodied_agent.agent.observation.sites import (
+    AREA_CANDIDATE_ROLES,
+    TARGET_CARRY_ROLE,
+    ObservationSiteStore,
+)
 from embodied_agent.agent.tasks.assembly.entity import confirmed_support_instance
 from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
-from embodied_agent.vision.models import BlockMeasurement, ObservationSnapshot, TrayObject, TraySlotObservation
+from embodied_agent.vision.models import (
+    BlockMeasurement,
+    ObservationSite,
+    ObservationSnapshot,
+    TrayObject,
+    TraySlotObservation,
+)
 from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
 from robot_protocol.colors import to_en, to_zh
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
@@ -145,6 +183,9 @@ class AssemblyStepFailure(Enum):
     # 逐实例高度测量未确定（issue #1332）：多目质量闸未过/失败次数达上限或
     # MANUAL 档案未填写，不退回单目或历史高度，动作不执行
     HEIGHT_UNRESOLVED = "height_unresolved"
+    # 抓取机械动作序列失败（#1398 三态携带语义 PICK_ACTION_FAILED）：pick_block
+    # 返回值只代表动作完成，未完成时本步失败收口，不进入目标侧放置链
+    PICK_ACTION_FAILED = "pick_action_failed"
     # 叠放目标无法唯一解析（#1340 §六.4）：承载方块未确认落槽或单帧定位不唯一
     TARGET_UNRESOLVED = "target_unresolved"
     # 叠放路径携带状态未确认（#1338 §6）：目标侧照片未确认 CARRIED_CONFIRMED，
@@ -237,52 +278,30 @@ class AssemblyStepExecutor:
         session_id: str,
         height_snapshot: StepHeightSnapshot,
     ) -> AssemblyStepResult:
-        """执行一条装配指令；不决定播报、继续还是终止。
+        """执行一条装配指令（#1398 新状态机）；不决定播报、继续还是终止。
 
-        session_id 由调用方（任务层）传入，一局一个——单步采帧（槽侧/源块/
-        复检）经 explorer 计入同一探索会话。height_snapshot 是任务层步首冻结的
-        高度快照（#1340 §五.4）：步骤执行中所有高度解析只消费本快照，运动中
-        不切换；缺档补测结果只作为本步前置数据，不回写快照。
+        session_id 由调用方（任务层）传入，一局一个——单步采帧（源块/目标侧
+        持块/复检）经 explorer 计入同一探索会话。height_snapshot 是任务层步首
+        冻结的高度快照（#1340 §五.4）：步骤执行中所有高度解析只消费本快照，
+        运动中不切换；缺档补测结果只作为本步前置数据，不回写快照。
+
+        顺序：SOURCE_LOCATE → HEIGHT_RESOLVE → PICK → TARGET_CARRY_OBSERVE →
+        CARRY_CONFIRM + BOARD_RECHECK/SUPPORT_RECHECK → PLACE →
+        RELATION_COMMIT → VERIFY（旧「先拍目标托盘 → 再源区抓块 → 复用旧目标
+        坐标放置」流程已随 #1398 退役）。
         """
         block_color = to_zh(task.block_color)
         target_color = to_zh(task.target_color)
         self._log("agent", "pick_place", f"第{task.seq}步: {block_color}→{target_color}")
 
-        # 叠放判定（issue #1332 决议 19）：显式 target_kind=block 指令走叠放
-        # （承载面 = 该已放置块顶面，放置前单帧重观测 + 步骤快照高度）；
-        # 槽目标维持占用跳过语义（同槽重复放置是误指令，不是叠放）
+        # 步首派生闸（纯工作区派生不采帧）：槽目标维持占用跳过语义（同槽重复放置
+        # 是误指令，不是叠放）
         if task.target_kind != "block" and self._workspace.is_tray_occupied(target_color):
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TRAY_OCCUPIED)
         support_color = target_color if task.target_kind == "block" else None
 
-        # 先托盘后物块（issue #188）：上一步复检后臂在 target 侧，原地拍托盘
-        site = self._main_site("target")
-        await self._goto_area_obs("target", motion)
-        support_measurement: BlockMeasurement | None = None
-        tray: TrayObject | None = None
-        if support_color is not None:
-            # 叠放路径：承载块顶面当前重新观测 + 步骤快照高度（不沿用旧测量）
-            support_outcome = await self._resolve_support_measurement(
-                support_color,
-                task=task,
-                motion=motion,
-                session_id=session_id,
-                height_snapshot=height_snapshot,
-                site=site,
-            )
-            self._cancel.checkpoint()
-            if isinstance(support_outcome, AssemblyStepResult):
-                return support_outcome
-            support_measurement = support_outcome
-        else:
-            outcome = await self._locate_tray(target_color, site=site, session_id=session_id, task=task, motion=motion)
-            self._cancel.checkpoint()
-            if isinstance(outcome, AssemblyStepResult):
-                return outcome
-            assert isinstance(outcome, TrayObject)  # 抓取前定位不带携带复核
-            tray = outcome
-
-        # 源块（#1340 §8）：#1331 单帧定位唯一实例 → 步骤快照高度 → bind
+        # SOURCE_LOCATE：每步抓取前在源区拍一帧（#1331 单帧定位唯一实例 + 身份
+        # 连续性/MOVED 识别），用当前世界系位置和实例关联确认目标方块当前在哪里
         await self._goto_area_obs("source", motion)
         self._cancel.checkpoint()
         located = await self._locate_source_instance(
@@ -292,6 +311,11 @@ class AssemblyStepExecutor:
         if isinstance(located, AssemblyStepResult):
             return located
         instance, frame = located
+
+        # HEIGHT_RESOLVE：身份连续、位置可确认 → 复用开局高度档案（MANUAL=本局
+        # 冻结人工块高、MULTIVIEW=当前实例有效多目高度；源区帧发现 MOVED 时档案
+        # 仍有效，#1397 同实例 moved/reappeared 保高）；身份中断（ambiguous）或
+        # 档案缺失/UNRESOLVED 才触发补测，未过质量闸不得抓取
         block_measurement = await self._resolve_source_measurement(
             instance,
             frame,
@@ -304,66 +328,47 @@ class AssemblyStepExecutor:
         if isinstance(block_measurement, AssemblyStepResult):
             return block_measurement
 
-        # 抓放高度组装单点收口（issue #637 → #1332/#1340 逐实例化）：抓取 z =
-        # 台面基准 + 本实例高度 − 下压；入槽 z = 槽面 + 本实例高度；叠放 z =
-        # 承载实例顶面 + 本实例高度；下压量由弹簧吸收（安全余量）
-        pick_target = self._vision.build_pick_target(
-            block_measurement, press_m=self._config.grip_press_m if self._config is not None else 0.0
-        )
-        await motion.pick_block(pick_target)
+        # PICK：组装抓取目标并执行抓取动作序列——pick_block 返回值只代表机械动作
+        # 序列完成，不等价携带成功（携带状态由目标侧持块观察帧确认）；抓取原位信息
+        # 留给 #1399（本票先不建 PickOrigin 模型，_pick 保留为扩展接缝）
+        picked = await self._pick(block_measurement, motion=motion)
         self._cancel.checkpoint()
+        if not picked:
+            return AssemblyStepResult(task=task, failure=AssemblyStepFailure.PICK_ACTION_FAILED)
 
-        # 携带中目标重观测（#1340 §六.2/§六.5）：放置前目标侧单帧复核实体位置
-        # 与携带状态，不重测高度；不可解释 = 安全失败不放置。目标侧照片必须
-        # 确认 CARRIED_CONFIRMED 才允许释放（#1338 §6 通用条款，tray/block
-        # 同闸）；CARRIED_UNCONFIRMED 时保持抬升、不释放，按失败次数进入恢复
-        # （上限 CARRIED_CONFIRM_MAX_TRIES，不以 wall-clock 超时替代）
-        rechecked: CarriedRecheck | None = None
-        for attempt in range(CARRIED_CONFIRM_MAX_TRIES):
-            carried = await self._reobserve_carried_target(
-                task,
-                target_color=target_color,
-                support_measurement=support_measurement,
-                tray=tray,
-                site=site,
-                session_id=session_id,
-                motion=motion,
-            )
-            self._cancel.checkpoint()
-            if isinstance(carried, AssemblyStepResult):
-                return carried
-            if carried.carried is CarriedState.CONFIRMED:
-                rechecked = carried
-                break
-            self._log(
-                "agent",
-                "carried_unconfirmed",
-                f"{block_color} 携带状态第 {attempt + 1} 次复核未确认，保持抬升不释放",
-            )
-        if rechecked is None:
-            return AssemblyStepResult(task=task, failure=AssemblyStepFailure.CARRIED_UNCONFIRMED)
-        if support_measurement is not None:
+        # TARGET_CARRY_OBSERVE → CARRY_CONFIRM + BOARD_RECHECK/SUPPORT_RECHECK：
+        # 携带方块移到独立 target_carry_obs 持块观察位，目标侧单帧同帧确认携带 +
+        # 板/承载复核；结果完成前机械臂保持安全持块姿态，禁止下降释放
+        rechecked = await self._observe_while_carrying(
+            task,
+            support_color=support_color,
+            motion=motion,
+            session_id=session_id,
+            height_snapshot=height_snapshot,
+        )
+        self._cancel.checkpoint()
+        if isinstance(rechecked, AssemblyStepResult):
+            return rechecked
+
+        # PLACE：入槽/叠放目标（当前帧解析，不沿用旧坐标）
+        if support_color is not None:
             support_measurement = rechecked.target
-        else:
-            assert isinstance(rechecked.target, TrayObject)
-            tray = rechecked.target
-
-        if support_measurement is not None:
+            assert isinstance(support_measurement, BlockMeasurement)
             place_target = self._vision.build_place_on_block_target(support_measurement, block_measurement)
             # 叠放无槽位补偿路由（承载面是方块顶面，不是托盘槽）
             await motion.place_block(place_target)
         else:
-            assert tray is not None
+            tray = rechecked.target
+            assert isinstance(tray, TrayObject)
             place_target = self._vision.build_place_in_slot_target(tray, block_measurement)
             # tray_key 路由自动补偿层 B（issue #265）；缺省行为与无补偿时完全一致
             await motion.place_block(place_target, tray_key=WorkspaceObject.tray(target_color).constellation_key)
         self._cancel.checkpoint()
 
-        # 实例色登记（placement_of/placed_blocks 派生依赖；探索快照发布之外的
-        # 装配路径登记点）
+        # RELATION_COMMIT：实例色登记 + 固连关系（放置释放成功、稳定等待、抬升
+        # 无异常后提交；复检异常只标异常不撤销）
         self._workspace.register_instance_color(block_measurement.instance_id, to_en(block_color))
-
-        if support_measurement is not None:
+        if support_color is not None:
             # 叠放固连（#1338 §六.4）：被叠方块保留自身 instance_id，建立独立
             # BlockOnBlockRelation；不伪装成 BlockOnSlotRelation，不改变承载方块
             # 的托盘槽固连；叠放异常只标叠放关系
@@ -378,7 +383,7 @@ class AssemblyStepExecutor:
                 block_color,
                 target_color=target_color,
                 support_xy=support_measurement.xy_m,
-                site=site,
+                site=self._main_site("target"),
                 session_id=session_id,
                 motion=motion,
                 instance_id=block_measurement.instance_id,
@@ -387,7 +392,7 @@ class AssemblyStepExecutor:
             # 固连关系建立（issue #1333 grilling 4/7）：单步落槽即写 block_on_slot；
             # 复检异常（ANOMALOUS）只标异常不撤销——仍占槽（目标位不再被后续步骤
             # 触碰），anomalous 不进排除集（位置不可信，写入即毒化「就近已放置排除」）
-            assert tray is not None
+            assert isinstance(tray, TrayObject)
             slot_key = WorkspaceObject.tray(target_color).constellation_key
             self._workspace.record_block_on_slot(
                 instance_id=block_measurement.instance_id,
@@ -408,12 +413,14 @@ class AssemblyStepExecutor:
             confirmation, anomaly_reason = await self._confirm_placement(
                 block_color,
                 target_color,
-                site=site,
+                site=self._main_site("target"),
                 session_id=session_id,
                 motion=motion,
                 slot_key=slot_key,
                 instance_id=block_measurement.instance_id,
             )
+
+        # VERIFY 结论随 AssemblyStepResult 返回（复检不重复执行放置）
         return AssemblyStepResult(
             task=task,
             block_selection=block_measurement,
@@ -480,88 +487,131 @@ class AssemblyStepExecutor:
             support_touch_z_m=self._table_touch_z(),
         )
 
-    async def _resolve_support_measurement(
+    async def _pick(self, block_measurement: BlockMeasurement, *, motion) -> bool:
+        """抓取（PICK 阶段）：组装抓取目标并执行抓取动作序列。
+
+        ``pick_block`` 返回值只代表机械动作序列完成，不等价携带成功——携带状态
+        由目标侧持块观察帧确认（#1398 决议）；抓取原位信息留给 #1399（本票先
+        不建 PickOrigin 模型，保留本方法为扩展接缝，返回现有结构即可）。
+        """
+        pick_target = self._vision.build_pick_target(
+            block_measurement, press_m=self._config.grip_press_m if self._config is not None else 0.0
+        )
+        return bool(await motion.pick_block(pick_target))
+
+    async def _observe_while_carrying(
         self,
-        support_color: str,
-        *,
         task: AssemblyTask,
+        *,
+        support_color: str | None,
         motion,
         session_id: str,
         height_snapshot: StepHeightSnapshot,
-        site,
-    ) -> BlockMeasurement | AssemblyStepResult:
-        """叠放承载高度（#1340 §一/§六.4）：承载方块必须已确认落槽（CONFIRMED，
-        #1338 §六.1——ANOMALOUS 位置不可信不得作承载面）；当前单帧重观测位置 +
-        步骤快照高度；顶面 = 槽底接触基准 + 承载块高度。
+    ) -> CarriedRecheck | AssemblyStepResult:
+        """目标侧持块观察（#1398 新状态机 TARGET_CARRY_OBSERVE → CARRY_CONFIRM +
+        BOARD_RECHECK/SUPPORT_RECHECK）。
 
-        承载候选不唯一或未确认落槽 = TARGET_UNRESOLVED（目标无法唯一解析，不叠放）。
-        承载身份在高度解析前统一回 CONFIRMED 关系 ID（同一物理块不双身份）——
-        解析/建档/消费记录/叠放关系四者 key 一致，详见方法体注释。
+        抓取抬升后把携带方块移到独立 ``target_carry_obs`` 持块观察位（不默认复用
+        空载 target_area_obs；可配置多候选）；到位只拍一帧，同帧确认携带方块与
+        板/承载方块（正常路径不默认双拍）。目标侧图像处理期间机械臂保持安全持块
+        姿态，结果完成前禁止下降释放。
+
+        携带未确认（CARRIED_UNCONFIRMED）按失败次数原地复拍（上限
+        ``CARRIED_CONFIRM_MAX_TRIES``，非 wall-clock 超时）；当前点视野不合格
+        （未示教/不可达）按失败次数换候选持块观察点。目标不可解释（板状态矛盾/
+        承载未落槽/候选不唯一）＝安全失败，不消费旧坐标放置。
         """
-        confirmed_id = confirmed_support_instance(support_color, workspace=self._workspace)
-        if confirmed_id is None:
-            self._log("agent", "support_not_placed", f"{support_color} 承载方块未确认落槽，不叠放")
-            return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TARGET_UNRESOLVED)
-        snapshot = await self._explorer.observe_at_current(
-            site=site, stage="support_locate", session_id=session_id, roles=("tray_area",)
-        )
-        # 承载定位同样过板状态三态复核闸：板状态不可信时承载位置不可信——不叠放
-        # （TARGET_UNRESOLVED，安全失败不消费旧坐标；抓取前阶段措辞 = 不执行该步）
-        gate = self._board_recheck_gate(snapshot, task=task, rechecking_carried=False)
-        if isinstance(gate, AssemblyStepResult):
-            self._log("agent", "support_locate_failed", f"{support_color} 承载位置不可信（板状态复核未过），不叠放")
-            return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TARGET_UNRESOLVED)
-        candidates = [
-            block for block in snapshot.active_blocks(color=to_en(support_color)) if block.center_xy_m is not None
-        ]
-        if len(candidates) != 1:
-            self._log("agent", "support_locate_failed", f"{support_color} 承载候选不唯一（{len(candidates)} 个）")
-            return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TARGET_UNRESOLVED)
-        support = candidates[0]
-        # 承载身份统一定位提前到高度解析前（#1331 评论[1] §6「返回身份必须由
-        # Explorer 当前实例传入」）：放置动作使承载块旧轨迹失效，重观测携带新
-        # 观测 ID——同色唯一候选 + 已确认落槽即同一物理块。在 ``_resolve_or_ensure``
-        # 前把观测身份统一回 CONFIRMED 关系 ID，使高度解析/建档/消费记录/关系
-        # 三处 key 全部落在 confirmed_id（生产事实链：开局建档 ID = 放置时观测
-        # ID = CONFIRMED 关系 ID），目录不再因新 ID 重测入槽块而残留双记录、
-        # MANUAL 消费 key 与关系 ID 一致（同一物理块不得双身份）
-        if support.instance_id != confirmed_id:
-            support = replace(support, instance_id=confirmed_id)
-        resolved = await self._resolve_or_ensure(
-            support, task=task, motion=motion, session_id=session_id, height_snapshot=height_snapshot
-        )
-        if isinstance(resolved, AssemblyStepResult):
-            return resolved
-        return self._heights.bind_to_observation(
-            resolved=resolved,
-            instance=support,
-            frame=self._observed_frame(snapshot),
-            support_touch_z_m=self._slot_floor_touch_z(),
-        )
+        carry_sites = self._sites.sites_for(TARGET_CARRY_ROLE)
+        if not carry_sites:
+            raise RuntimeError("目标侧持块观察位未配置（生产配置恒存在，显式错误不兜底）")
+        site = carry_sites[0]
+        for attempt in range(CARRIED_CONFIRM_MAX_TRIES):
+            moved = await self._goto_carry_obs(site, motion)
+            self._cancel.checkpoint()
+            if not moved:
+                # 当前点视野不合格（未示教/不可达）：按失败次数换候选持块观察点
+                site = self._next_carry_site(carry_sites, site)
+                if site is None:
+                    break
+                continue
+            outcome = await self._reobserve_carried_target(
+                task,
+                target_color=to_zh(task.target_color),
+                support_color=support_color,
+                site=site,
+                session_id=session_id,
+                motion=motion,
+                height_snapshot=height_snapshot,
+            )
+            self._cancel.checkpoint()
+            if isinstance(outcome, AssemblyStepResult):
+                return outcome
+            if outcome.carried is CarriedState.CONFIRMED:
+                return outcome
+            # 携带未确认：保持抬升、不释放，原地复拍（下一次循环 goto 已在当前点
+            # 跳过，同点再采一帧）
+            self._log(
+                "agent",
+                "carried_unconfirmed",
+                f"{to_zh(task.block_color)} 携带状态第 {attempt + 1} 次复核未确认，保持抬升不释放",
+            )
+        return AssemblyStepResult(task=task, failure=AssemblyStepFailure.CARRIED_UNCONFIRMED)
+
+    async def _goto_carry_obs(self, site: ObservationSite, motion) -> bool:
+        """移动到持块观察点；当前已在该点位（位置容差内）则跳过运动（原地复拍）。
+
+        未示教/不可达返回 False（调用方按失败次数换候选持块观察点）；不回退空载
+        观察位。
+        """
+        waypoint = site.waypoint
+        target = self._robot.waypoint_pose(waypoint)
+        if target is not None:
+            pose = await self._robot.get_pose()
+            if math.dist((pose.x, pose.y, pose.z), (target.x, target.y, target.z)) < OBS_SKIP_TOLERANCE_M:
+                self._log("robot", "obs_skip", f"已在持块观察位 {waypoint}，跳过 goto")
+                return True
+        return await motion.move_to_target_carry_observation(waypoint)
+
+    def _next_carry_site(
+        self, carry_sites: tuple[ObservationSite, ...], current: ObservationSite
+    ) -> ObservationSite | None:
+        """当前持块观察点之后的下一候选（换点）；无候选返回 None。"""
+        index = next((i for i, site in enumerate(carry_sites) if site.site_id == current.site_id), None)
+        if index is None or index + 1 >= len(carry_sites):
+            return None
+        return carry_sites[index + 1]
 
     async def _reobserve_carried_target(
         self,
         task: AssemblyTask,
         *,
         target_color: str,
-        support_measurement: BlockMeasurement | None,
-        tray: TrayObject | None,
+        support_color: str | None,
         site,
         session_id: str,
         motion,
+        height_snapshot: StepHeightSnapshot,
     ) -> CarriedRecheck | AssemblyStepResult:
-        """携带中目标重观测（#1340 §六.2/§六.5）：抓取后放置前，目标侧单帧复核
-        托盘/承载实体位置与携带状态——只判位置不重测高度。
+        """携带中目标侧单帧复核（#1398 新状态机 CARRY_CONFIRM + BOARD_RECHECK/
+        SUPPORT_RECHECK）：调用方已把臂带到目标侧持块观察位，本方法在该位置单帧
+        复核托盘/承载实体位置、板状态与携带状态——只判位置，不重测抓取块高度。
 
-        托盘目标复走槽侧链路（择主 + 触发裁决，stage=carried_recheck）刷新放置
-        托盘；叠放承载目标单帧同色唯一匹配刷新承载 xy（高度沿用步骤快照解析
-        结果）。两条路径都据目标侧照片确认携带状态（#1338 §6 通用条款：可见
-        被携带块 = CARRIED_CONFIRMED，不可见 = CARRIED_UNCONFIRMED——保持
-        抬升不释放）。返回刷新后的放置目标（``CarriedRecheck.target``）；目标
-        不可解释 = 安全失败，不消费旧坐标放置。
+        托盘目标复走槽侧链路（择主 + 触发裁决 + 消歧，stage=carried_recheck）
+        刷新放置托盘；叠放承载目标（``support_color`` 非 None）在当前携带帧重新
+        观测已确认落槽的承载方块顶面——CONFIRMED 落槽闸 + 步骤快照高度，顶面 =
+        槽底接触基准 + 承载块高度，不沿用放置前旧值（#1398 决议 8）。两条路径
+        都据目标侧照片确认携带状态（#1338 §6 通用条款：可见被携带块 =
+        CARRIED_CONFIRMED，不可见 = CARRIED_UNCONFIRMED——保持抬升不释放）。
+        返回刷新后的放置目标（``CarriedRecheck.target``）；目标不可解释 = 安全
+        失败，不消费旧坐标放置。
         """
-        await self._goto_area_obs("target", motion)
-        if support_measurement is not None:
+        if support_color is not None:
+            # 叠放承载（#1340 §一/§六.4 逻辑并入携带帧）：承载方块必须已确认落槽
+            # （CONFIRMED，#1338 §六.1——ANOMALOUS 位置不可信不得作承载面）
+            confirmed_id = confirmed_support_instance(support_color, workspace=self._workspace)
+            if confirmed_id is None:
+                self._log("agent", "support_not_placed", f"{support_color} 承载方块未确认落槽，不叠放")
+                return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TARGET_UNRESOLVED)
             snapshot = await self._explorer.observe_at_current(
                 site=site, stage="carried_recheck", session_id=session_id, roles=("tray_area",)
             )
@@ -570,25 +620,43 @@ class AssemblyStepExecutor:
             gate = self._board_recheck_gate(snapshot, task=task, rechecking_carried=True)
             if isinstance(gate, AssemblyStepResult):
                 self._log(
-                    "agent", "carried_recheck_failed", f"承载 {target_color} 位置不可信（板状态复核未过），不放置"
+                    "agent", "carried_recheck_failed", f"承载 {support_color} 位置不可信（板状态复核未过），不放置"
                 )
                 return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TARGET_UNRESOLVED)
             candidates = [
-                block for block in snapshot.active_blocks(color=to_en(target_color)) if block.center_xy_m is not None
+                block for block in snapshot.active_blocks(color=to_en(support_color)) if block.center_xy_m is not None
             ]
             if len(candidates) != 1:
                 self._log(
-                    "agent", "carried_recheck_failed", f"承载 {target_color} 位置不可解释（{len(candidates)} 候选）"
+                    "agent",
+                    "carried_recheck_failed",
+                    f"承载 {support_color} 位置不可解释（{len(candidates)} 候选）",
                 )
                 return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TARGET_UNRESOLVED)
             support = candidates[0]
-            # 位置刷新、顶面高度沿用（= 槽底基准 + 承载块高，不重测）
-            refreshed = replace(support_measurement, xy_m=support.center_xy_m)
+            # 承载身份统一定位提前到高度解析前（#1331 评论[1] §6「返回身份必须由
+            # Explorer 当前实例传入」）：放置动作使承载块旧轨迹失效，重观测携带新
+            # 观测 ID——同色唯一候选 + 已确认落槽即同一物理块。在 ``_resolve_or_ensure``
+            # 前把观测身份统一回 CONFIRMED 关系 ID，使高度解析/建档/消费记录/关系
+            # 三处 key 全部落在 confirmed_id（同一物理块不得双身份）
+            if support.instance_id != confirmed_id:
+                support = replace(support, instance_id=confirmed_id)
+            resolved = await self._resolve_or_ensure(
+                support, task=task, motion=motion, session_id=session_id, height_snapshot=height_snapshot
+            )
+            if isinstance(resolved, AssemblyStepResult):
+                return resolved
+            support_measurement = self._heights.bind_to_observation(
+                resolved=resolved,
+                instance=support,
+                frame=self._observed_frame(snapshot),
+                support_touch_z_m=self._slot_floor_touch_z(),
+            )
             # 携带状态：目标侧照片可见被携带块（block_color）→ 确认仍被携带；
             # 不可见（滑落/遮挡）→ UNCONFIRMED，保持抬升不释放
             carried_visible = bool(snapshot.active_blocks(color=to_en(task.block_color)))
             carried = CarriedState.CONFIRMED if carried_visible else CarriedState.UNCONFIRMED
-            return CarriedRecheck(target=refreshed, carried=carried)
+            return CarriedRecheck(target=support_measurement, carried=carried)
         return await self._locate_tray(
             target_color,
             site=site,
@@ -723,10 +791,11 @@ class AssemblyStepExecutor:
         session_id: str,
         task: AssemblyTask,
         motion,
-        stage: str = "tray_locate",
+        stage: str = "carried_recheck",
         carried_block_color: str | None = None,
     ) -> TrayObject | CarriedRecheck | AssemblyStepResult:
-        """槽侧链路（#1331 W6 + #1373/#1380 W5）：单帧观察 → 板状态门 → 同色择主 → 触发裁决。
+        """槽侧链路（#1331 W6 + #1373/#1380 W5，#1398 起只消费目标侧携带帧）：
+        单帧观察 → 板状态门 → 同色择主 → 触发裁决。
 
         经 ``explorer.observe_at_current`` 走完整观察管线（采帧 → 归类 → 关联 →
         workspace 帧级原子提交 → 发布快照），workspace 状态提交只经观察链；本方法
@@ -735,8 +804,8 @@ class AssemblyStepExecutor:
         classification``，六槽完整 + 无容差板先拟合的真实观测位置：直接观测优先、
         传播补全次之，不再组装观测帧分类），板跟随裁决直消费发布分类。返回目标
         TrayObject；无可行托盘/裁决中止返回携带失败码的 AssemblyStepResult。
-        stage 区分抓取前定位（tray_locate）与携带中复核（carried_recheck，
-        #1340 §六.2）。
+        旧抓取前定位（tray_locate）路径已随 #1398 退役——目标侧只采携带帧单帧
+        （stage=carried_recheck）。
 
         板状态三态（``_board_recheck_gate``）：UNCHANGED 复用目标；MOVED 板事件已
         在观察链原子提交、目标按发布槽新位置重算放行；INCONSISTENT（矛盾/无拟合）
@@ -762,20 +831,19 @@ class AssemblyStepExecutor:
         frame = self._observed_frame(snapshot)
         # 板状态三态复核闸（W6 单点判定，消除旧的 inconsistent 单刀检查）：
         # UNCHANGED/MOVED 放行（MOVED 板事件已在观察链原子提交，目标取发布槽新
-        # 位置）；INCONSISTENT 安全失败不消费旧坐标（措辞按阶段：携带复核=保持
-        # 抬升不释放、抓取前预定位=不执行该步）
+        # 位置）；INCONSISTENT 安全失败不消费旧坐标（携带复核 = 保持抬升不释放）
         gate = self._board_recheck_gate(
             snapshot,
             task=task,
-            rechecking_carried=stage == "carried_recheck",
+            rechecking_carried=True,
         )
         if isinstance(gate, AssemblyStepResult):
             return gate
         classification = snapshot.classification
         assert classification is not None  # gate 已守卫（缺分类显式 RuntimeError）
         # #1339 W4 决议七：目标色同色槽/块候选冲突（单帧无法唯一解释）→ 目标侧、
-        # 未释放前多目顶面探测（抓取前定位与携带复核共用本入口，探测只在冲突
-        # 候选上、只解决当前候选身份）；消歧成功 = 择主取判为裸槽的候选位置
+        # 未释放前多目顶面探测（携带复核入口，探测只在冲突候选上、只解决当前候选
+        # 身份）；消歧成功 = 择主取判为裸槽的候选位置
         target_conflicts = [conflict for conflict in classification.conflicts if conflict.color == to_en(target_color)]
         if target_conflicts:
             resolved = await self._resolve_slot_block_conflict(
