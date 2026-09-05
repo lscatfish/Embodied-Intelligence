@@ -20,7 +20,6 @@ from simulator.world.spring import SuctionSpring
 # 边长单一数据源 = BLOCK_EDGE_BY_COLOR（Block.edge 按色取，无全局单常量）
 # 托盘槽间距（米）
 TRAY_SLOT_PITCH = 0.085
-TRAY_SLOT_PITCH = 0.085
 # 托盘槽（色块）半宽（米）：槽 = 板上 30mm 色块，与方块同尺寸（issue #441）
 TRAY_SLOT_HALF = 0.015
 # 托盘板尺寸（米）：近似 A4 纸（210×297mm），长边沿 x、短边沿 y、厚 6mm。

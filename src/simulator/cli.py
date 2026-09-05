@@ -30,6 +30,11 @@ from simulator.web.app import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT
 @click.option("--image-dir", default=None, metavar="PATH", help="CAPTURE 拍照图保存目录（默认取 .env 的 IMAGE_DIR）")
 @click.option("--time-scale", default=1.0, show_default=True, type=float, help="运动时间加速因子（1.0 = 真机速度）")
 @click.option("--capture-fail", is_flag=True, help="故障注入：CAPTURE 一律回 FAILED 不写图")
+@click.option(
+    "--nine-blocks",
+    is_flag=True,
+    help="九块模式（#1421）：六块基础上追加青/粉/棕 28mm 台面散块；默认关（六块行为不变）",
+)
 def main(
     host: str,
     robot_port: int | None,
@@ -39,6 +44,7 @@ def main(
     image_dir: str | None,
     time_scale: float,
     capture_fail: bool,
+    nine_blocks: bool,
 ) -> None:
     """一键启动全量仿真三件套：仿真机械臂 TCP + 仿真视觉 TCP + Web 面板。
 
@@ -63,6 +69,8 @@ def main(
     click.echo(f"  仿真机械臂 TCP : {probe_host}:{robot_port}（time_scale={time_scale}）")
     click.echo(f"  仿真视觉 TCP   : {probe_host}:{vision_port}（image_dir={image_dir}）")
     click.echo(f"  Web 面板       : http://{probe_host}:{panel_port}")
+    if nine_blocks:
+        click.echo("  方块布局       : 九块模式（六色 30mm + 青/粉/棕 28mm，#1421）")
     click.echo("对接指引：.env 把 ROBOT_HOST / VISION_HOST 改为 127.0.0.1 即完成对接（端口同真机默认）。")
     click.echo(
         f"工具头安装参数：相机偏移 ({mount.camera_dx}, {mount.camera_dy}, {mount.camera_dz})m "
@@ -83,6 +91,7 @@ def main(
             time_scale=time_scale,
             capture_fail=capture_fail,
             mount=mount,
+            nine_blocks=nine_blocks,
         )
     )
     click.echo("仿真三件套已退出。")

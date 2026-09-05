@@ -135,6 +135,25 @@ def test_load_corrupt_archive_ok_false_with_reason(rig) -> None:
     assert "layout.yaml" in response.json()["reason"]
 
 
+def test_load_nine_blocks_archive_on_six_block_world_rejected(rig) -> None:
+    """块集错配防线（#1421 评审 P1）：六块世界载入九块存档 → ok:false + 原因，
+    工作台/方块位姿零改动（apply_layout 写前校验，面板 load 路径兜住不半应用）。"""
+    world, store, _executor, client = rig
+    # 用同一 store 保存一份九块存档（rig 世界恒六块，块集必然错配）
+    nine = default_world(nine_blocks=True, seed=7)
+    store.save(nine, "九块")
+    before = client.get("/api/snapshot").json()
+    last_before = client.get("/api/layouts").json()["last"]
+    response = client.post("/api/layouts/load", json={"name": "九块"})
+    assert response.status_code == 200
+    assert response.json()["ok"] is False
+    assert "块集" in response.json()["reason"]
+    # 零改动：工作台/全部方块位姿与载入前逐位一致；last 指针不被失败的 load 改动
+    # （apply 抛错不 write_last——load 校验通过但应用被拒的语义也保持指针原值）
+    assert client.get("/api/snapshot").json() == before
+    assert client.get("/api/layouts").json()["last"] == last_before
+
+
 def test_load_rejected_when_scene_locked_save_delete_unaffected(rig) -> None:
     """场景锁只锁载入（场景级重摆）；保存/删除不改世界状态不受锁影响。"""
     _world, _store, _executor, client = rig

@@ -119,6 +119,7 @@ async def run_sim(
     time_scale: float = 1.0,
     capture_fail: bool = False,
     mount: ToolheadMount | None = None,
+    nine_blocks: bool = False,
     layout_root: str | Path = LAYOUT_DIR_DEFAULT,
     capture_renderer: SceneRenderer | None = None,
     panel_renderer: SceneRenderer | None = None,
@@ -129,6 +130,10 @@ async def run_sim(
     全部件就绪（渲染预热完成 + TCP 服务监听 + 面板进入服务态）后回调 `on_started`
     （同步函数，常用于打印实际端口或打通测试等待点）；port=0 由系统分配端口，实际
     端口经 SimEndpoints 透出。mount 为工具头安装参数（ADR 0018），默认取内置值。
+    nine_blocks 为总决赛九块模式（#1421）：true 时 default_world 以九块构造
+    （六块 + 青/粉/棕 28mm 台面散块），默认 false 六块行为不变；启动恢复的 last
+    存档块集须与九块/六块一致，不一致按「存档不可恢复 → 警告 + 回默认布局」兜底
+    （apply_layout 写前块集校验，见 world.py）。
 
     layout_root 为布局存档根目录（issue #507）：启动时自动恢复 last 指针指向的布局
     （指针缺失/存档损坏 → 警告日志 + 回默认布局；成功才刷新指针）。缺省取仓库
@@ -143,7 +148,7 @@ async def run_sim(
     tests/simulator/render/ 锁定）。adapter 一律包进 CaptureService——调用方
     （vision_server/panel frame）只碰快照出图深模块（#923）。
     """
-    world = default_world(seed=seed, mount=mount)
+    world = default_world(seed=seed, mount=mount, nine_blocks=nine_blocks)
     # 启动恢复 last 布局（issue #507）：世界构造后、服务拉起前应用——指针有效且存档
     # 完好 → 世界为存档布局；指针缺失/失效/存档损坏 → 警告 + 回默认布局（#507 定案
     # 语义，非兜底）。apply 内部成功才 write_last，损坏不污染指针。
