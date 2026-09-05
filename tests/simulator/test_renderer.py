@@ -4,8 +4,9 @@ RenderState/CaptureService 行为（#923/ADR 0025，快照架构的 L0/L1 锁）
 
 渲染内容语义在 `tests/simulator/render/webgl/`（真实 WebGLRenderer + skipif）；
 本文件锁：投影数学单测（纯 Python、无 I/O，CI 可跑）、`capture_filename` 真机
-命名回归、RenderState 状态切换与快照隔离（世界继续变化不影响旧快照）、
-CaptureService 生命周期只走公开 interface。
+命名回归、相机视场角（#1413：帧级 fov 覆盖重算 fx/fy + RenderState 流动到快照 +
+validate_camera_fov 单一校验点）、RenderState 状态切换与快照隔离（世界继续变化
+不影响旧快照）、CaptureService 生命周期只走公开 interface。
 """
 
 import math
@@ -182,6 +183,67 @@ def test_distortion_shifts_edge_pixel_inward() -> None:
     # 畸变不动光轴点：主点方向 (0,0,z) 投影仍为图像中心
     uc, vc = camera.project_camera(0.0, 0.0, z)
     assert (uc, vc) == pytest.approx((camera.cx, camera.cy), abs=1e-12)
+
+
+# ---------- 相机视场角（#1413：帧级 FOV 覆盖，物理变焦语义） ----------
+
+
+def test_frame_from_world_snapshot_fov_override_scales_fx() -> None:
+    """#1413：frame_from_world_snapshot(fov_deg=...) 按 fx=fy=(W/2)/tan(fov/2)
+    重算本帧内参（40°/80° 端点核算），主点/分辨率保持相机实例构造期值；
+    缺省 fov_deg=None 不动构造期内参（60° 既有契约不破）。"""
+    camera = VirtualCamera()
+    world = default_world(seed=42)
+    for fov_deg in (40.0, 80.0):
+        frame = camera.frame_from_world_snapshot(world.render_snapshot(), fov_deg=fov_deg)
+        expected = (CAMERA_WIDTH / 2.0) / math.tan(math.radians(fov_deg) / 2.0)
+        assert frame.fx == pytest.approx(expected)
+        assert frame.fy == pytest.approx(expected)
+        assert frame.cx == camera.cx and frame.cy == camera.cy
+        assert frame.width == CAMERA_WIDTH and frame.height == CAMERA_HEIGHT
+    default_frame = camera.frame_from_world_snapshot(world.render_snapshot())
+    assert default_frame.fx == pytest.approx(EXPECTED_FX)
+    assert default_frame.fy == pytest.approx(EXPECTED_FX)
+
+
+def test_render_state_camera_fov_flows_into_snapshot() -> None:
+    """#1413：RenderState.set_camera_fov 改运行态，快照 CameraFrame.fx/fy 随
+    40°/80° 端点值重算（双端出图唯一上游，WebGL/OptiX 消费同一快照零改动）；
+    默认 60° 与相机构造期内参一致（既有契约不破）；越界拒绝且运行态不变。"""
+    from render_testkit import make_render_state
+
+    world = default_world(seed=42)
+    state = make_render_state()
+    camera = VirtualCamera()
+    default_frame = state.snapshot(world, camera).camera
+    assert default_frame.fx == pytest.approx(EXPECTED_FX)
+    state.set_camera_fov(40.0)
+    frame40 = state.snapshot(world, camera).camera
+    assert frame40.fx == pytest.approx((CAMERA_WIDTH / 2.0) / math.tan(math.radians(40.0) / 2.0))
+    assert frame40.fy == pytest.approx(frame40.fx)
+    state.set_camera_fov(80.0)
+    frame80 = state.snapshot(world, camera).camera
+    assert frame80.fx == pytest.approx((CAMERA_WIDTH / 2.0) / math.tan(math.radians(80.0) / 2.0))
+    assert state.view().camera_fov_deg == pytest.approx(80.0)
+    assert state.view().camera_fov_payload() == {"horizontal_fov_deg": pytest.approx(80.0)}
+    from simulator.world.errors import SimulatorError
+
+    with pytest.raises(SimulatorError, match="超出可调范围"):
+        state.set_camera_fov(35.0)
+    assert state.view().camera_fov_deg == pytest.approx(80.0)
+
+
+def test_validate_camera_fov_single_validation_point() -> None:
+    """#1413：validate_camera_fov 全仓唯一校验点——边界值（40°/80°）合法、
+    越界/非数值/bool 伪装整数拒绝。"""
+    from simulator.config.mount import validate_camera_fov
+    from simulator.world.errors import SimulatorError
+
+    assert validate_camera_fov(40.0) == 40.0
+    assert validate_camera_fov(80.0) == 80.0
+    for bad in (39.9, 80.1, "wide", True, None):
+        with pytest.raises(SimulatorError):
+            validate_camera_fov(bad)
 
 
 # ---------- RenderState / CaptureService（#923 / ADR 0025） ----------
