@@ -96,11 +96,12 @@ test("buildEntities：方块按块建网格，边长取 blocks[].edge（九色 p
 });
 
 test("buildEntities：卡网格尺寸取 view.geometry.card_half_x/y（A5 148×210，#1423 尺寸单一源）", { skip: haveVendor ? false : skipReason }, () => {
-  const entities = entitiesMod.buildEntities(mockView(), new THREE.Group());
+  const view = mockView();
+  const entities = entitiesMod.buildEntities(view, new THREE.Group());
   for (const slot of [1, 2]) {
     const card = entities.cardMeshes[slot].mesh;
-    assert.equal(card.geometry.parameters.width, 0.074 * 2, `卡 ${slot} 沿 x 全宽（短边 148mm）`);
-    assert.equal(card.geometry.parameters.height, 0.105 * 2, `卡 ${slot} 沿 y 全高（长边 210mm）`);
+    assert.equal(card.geometry.parameters.width, view.geometry.card_half_x * 2, `卡 ${slot} 沿 x 全宽（短边 148mm）`);
+    assert.equal(card.geometry.parameters.height, view.geometry.card_half_y * 2, `卡 ${slot} 沿 y 全高（长边 210mm）`);
   }
 });
 

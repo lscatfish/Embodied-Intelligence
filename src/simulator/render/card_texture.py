@@ -39,7 +39,8 @@ from simulator.world.errors import SimulatorError
 # 缓存上限（槽数固定 2，上限 8 覆盖「上传新图 + 布局来回切换」的工作集）
 _CACHE_LIMIT = 8
 # 占位卡画布（px）：A5 竖版比例（148×210，短边沿 x、长边沿 y，#1423；212×300
-# 保持既有像素密度级别 ~1.4px/mm），观感对齐旧 JS 占位卡（白底黑框 + TASK n）
+# ≈ 1.43px/mm——较旧 240×180/120×90mm 的 2.0px/mm 约降 28%，issue #1423 示例值），
+# 观感对齐旧 JS 占位卡（白底黑框 + TASK n）
 _PLACEHOLDER_WIDTH = 212
 _PLACEHOLDER_HEIGHT = 300
 

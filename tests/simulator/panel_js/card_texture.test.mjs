@@ -159,29 +159,40 @@ test("applyCardTextureUpdates：同槽换图 dispose 旧纹理、缺 ref/错 fin
   );
 });
 
-test("placeholderCardTexture：A5 竖版画布 212×300（与 Python 占位卡同口径，#1423）", { skip: !haveVendor && skipReason }, () => {
+test("placeholderCardTexture：A5 竖版画布 212×300 且边框/文字居中（与 Python 占位卡同口径，#1423）", { skip: !haveVendor && skipReason }, () => {
   // 占位卡只做面板观察窗显示（观感路径）：真值路径占位卡由 Python 生成随快照下发，
-  // 本件锁 JS 侧画布比例——卡网格按 geometry 已是 A5 竖版，横版画布会被拉伸变形
+  // 本件锁 JS 侧画布比例与绘制坐标——卡网格按 geometry 已是 A5 竖版，横版画布会被拉伸变形，
+  // 绘制坐标若残留旧值（fillText 120/90）也即红
+  const calls = [];
+  let canvas = null;
   globalThis.document = {
-    createElement: () => ({
-      width: 0,
-      height: 0,
-      getContext: () => ({
-        fillStyle: "",
-        strokeStyle: "",
-        lineWidth: 0,
-        font: "",
-        textAlign: "",
-        textBaseline: "",
-        fillRect() {},
-        strokeRect() {},
-        fillText() {},
-      }),
-    }),
+    createElement: () => {
+      canvas = {
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          fillStyle: "",
+          strokeStyle: "",
+          lineWidth: 0,
+          font: "",
+          textAlign: "",
+          textBaseline: "",
+          fillRect: (...args) => calls.push(["fillRect", ...args]),
+          strokeRect: (...args) => calls.push(["strokeRect", ...args]),
+          fillText: (...args) => calls.push(["fillText", ...args]),
+        }),
+      };
+      return canvas;
+    },
   };
   const texture = cardTexture.placeholderCardTexture(1);
   assert.equal(texture.image.width, 212);
   assert.equal(texture.image.height, 300);
+  // 内容绘制坐标锚：边框内缩 4px、文字居中于画布中心（坐标派生自画布尺寸，无第二份字面量）
+  const strokeRectArgs = calls.find(([m]) => m === "strokeRect") ?? [];
+  assert.deepEqual(strokeRectArgs.slice(1), [4, 4, canvas.width - 8, canvas.height - 8]);
+  const fillTextArgs = calls.find(([m]) => m === "fillText") ?? [];
+  assert.deepEqual(fillTextArgs.slice(1), ["TASK 1", canvas.width / 2, canvas.height / 2]);
 });
 
 test("applyCachedCardTextures：消费缓存挂网格（幂等零动作），首帧 entities 未建时只更新缓存", { skip: !haveVendor && skipReason }, () => {
