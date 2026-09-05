@@ -65,6 +65,7 @@ from typing import TYPE_CHECKING
 import yaml
 from ruamel.yaml import YAML, YAMLError
 
+from simulator.render.camera import CAMERA_HORIZONTAL_FOV_DEG
 from simulator.world.entities import CAMERA_DX_DEFAULT
 from simulator.world.errors import SimulatorError
 from simulator.world.spring import SUCTION_REST_LENGTH
@@ -152,6 +153,32 @@ DEFAULT_OPTIX_PROFILE = "full_resolution"
 DEFAULT_TRAY_LINE_WIDTH_M = 0.0002
 TRAY_LINE_WIDTH_MIN_M = 0.0001
 TRAY_LINE_WIDTH_MAX_M = 0.0006
+
+# 相机水平视场角（#1413 面板可调，物理变焦语义；真机 HFOV 未实测暂按 60° 假设）：
+# 默认值单源 = render/camera.py 的 CAMERA_HORIZONTAL_FOV_DEG（同一 60° 假设口径，
+# 不允许出现第二份 60° 字面量），可调范围 40~80°（owner 裁决建议量程——低于 40°
+# 视场过窄、高于 80° 枕型畸变显著，超出即拒绝）
+CAMERA_FOV_MIN_DEG = 40.0
+CAMERA_FOV_MAX_DEG = 80.0
+DEFAULT_CAMERA_FOV_DEG = CAMERA_HORIZONTAL_FOV_DEG
+
+
+def validate_camera_fov(value: object, where: str = "camera.horizontal_fov_deg") -> float:
+    """相机水平视场角校验共享实现（RenderState/档案 schema 同源）：非数值
+    （bool 伪装整数显式拒绝）或超出 40~80° 可调范围抛 SimulatorError（文案单一
+    来源，与 _validated_optix_profile / validate_tray_line_width 同模式）。
+
+    本函数是 fov 值的**全仓库唯一校验点**：RenderState 构造/切换与档案
+    save/load 都经它把关——不在 camera.py 的帧级覆盖里重复校验（纯数学）。
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise SimulatorError(f"{where} 必须是数值（度），得到 {value!r}")
+    fov = float(value)
+    if not (CAMERA_FOV_MIN_DEG <= fov <= CAMERA_FOV_MAX_DEG):
+        raise SimulatorError(
+            f"{where} 超出可调范围 [{CAMERA_FOV_MIN_DEG}, {CAMERA_FOV_MAX_DEG}] 度（面板旋钮量程），得到 {fov}"
+        )
+    return fov
 
 
 def validate_tray_line_width(value: object, where: str = "tray_print.ring_line_width") -> float:
