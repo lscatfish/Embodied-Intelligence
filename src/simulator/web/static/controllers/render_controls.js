@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-// render_controls —— 灯光/材质下拉 change + 镜头畸变调参 + 托盘框线线宽调参 +
-// OptiX 档位控制器（issue #872，原 app.js「环境光档」「表面材质」「镜头畸变调参」
-// 三分区；#961 增 OptiX 渲染档区；#1350 增托盘框线线宽区）。灯光/材质下拉切换 →
-// POST 写服务端 RenderState 唯一运行态（#923：CAPTURE 与面板预览两个出图链路共享）
-// → 立即 pollView 拉回完整定义并应用面板场景（光照/材质的完整定义只在服务端，
-// POST 响应只有档名——视图载荷才带完整定义）；畸变五数值输入与框线线宽（毫米）
-// 改动即生效 + 保存/重置。载荷组装在 panel_logic 纯逻辑（lightingRequest/
+// render_controls —— 灯光/材质下拉 change + 镜头畸变调参 + 相机视场角调参 +
+// 托盘框线线宽调参 + OptiX 档位控制器（issue #872，原 app.js「环境光档」「表面
+// 材质」「镜头畸变调参」三分区；#961 增 OptiX 渲染档区；#1350 增托盘框线线宽区；
+// #1413 增相机视场角区）。灯光/材质下拉切换 → POST 写服务端 RenderState 唯一
+// 运行态（#923：CAPTURE 与面板预览两个出图链路共享）→ 立即 pollView 拉回完整
+// 定义并应用面板场景（光照/材质的完整定义只在服务端，POST 响应只有档名——视图
+// 载荷才带完整定义）；畸变五数值输入与框线线宽（毫米）与视场角（度）改动即生效
+// + 保存/重置。载荷组装在 panel_logic 纯逻辑（lightingRequest/
 // materialRequest/DISTORTION_PARAMS/distortionRequest/flattenDistortionResponse/
+// CAMERA_FOV_UI/cameraFovRequest/flattenCameraFovResponse/
 // TRAY_LINE_WIDTH_UI/trayLineWidthRequest/flattenTrayLineWidthResponse/
 // optixProfileOptions/optixProfileRequest/flattenOptixProfileResponse，node 单测
 // 覆盖）。下拉构建/同步与 postJson/pollView 在 observers（buildLightingSelect/
@@ -17,9 +19,12 @@
 import { postJson, pollView, syncLightingSelect, syncMaterialSelect } from "./observers.js";
 import { applyTrayLineWidth } from "../scene/index.js";
 import {
+  CAMERA_FOV_UI,
   DISTORTION_PARAMS,
   TRAY_LINE_WIDTH_UI,
+  cameraFovRequest,
   distortionRequest,
+  flattenCameraFovResponse,
   flattenDistortionResponse,
   flattenOptixProfileResponse,
   flattenTrayLineWidthResponse,
@@ -146,6 +151,63 @@ function bindDistortionSaveReload() {
       distortionStatus("已重置为文件值");
     } catch (error) {
       distortionStatus(error.message);
+    }
+  });
+}
+
+// ---------- 相机视场角（#1413：物理变焦语义） ----------
+// 单值数值输入（度，范围/步进 = panel_logic CAMERA_FOV_UI）；改动即 POST 生效
+// （写服务端 RenderState，下一帧快照 CameraFrame.fx/fy 按新 FOV 重算直传——
+// WebGL/OptiX 双端零改动），「保存」显式写入激活设备档案、「重置」回读档案值
+// （同 #469 定案：调参不自动落盘；焦距不进 simulator.yaml，#1409）。
+const cameraFovInput = () => document.getElementById("cameraFovInput");
+
+function cameraFovStatus(text) {
+  document.getElementById("cameraFovStatus").textContent = text ?? "";
+}
+
+// 回读当前运行态视场角（GET /api/camera/fov）填充数值输入：初始化与调参失败
+// 复位共用（服务端拒绝后回读权威值）。
+export async function fetchCameraFov() {
+  const data = await fetch("/api/camera/fov").then((r) => r.json());
+  cameraFovInput().value = String(flattenCameraFovResponse(data));
+}
+
+async function submitCameraFovChange() {
+  try {
+    cameraFovStatus("");
+    await postJson("/api/camera/fov", cameraFovRequest(cameraFovInput().value));
+  } catch (error) {
+    cameraFovStatus(error.message);
+    await fetchCameraFov(); // 服务端拒绝（越界 422）→ 回读权威值复位
+  }
+}
+
+function bindCameraFovControls() {
+  const input = cameraFovInput();
+  // UI 约束单源 = panel_logic CAMERA_FOV_UI（HTML 不硬编码 min/max/step/value）
+  input.min = String(CAMERA_FOV_UI.minDeg);
+  input.max = String(CAMERA_FOV_UI.maxDeg);
+  input.step = String(CAMERA_FOV_UI.stepDeg);
+  input.value = String(CAMERA_FOV_UI.defaultDeg); // 占位初值，fetchCameraFov 回读权威值覆盖
+  input.addEventListener("change", submitCameraFovChange);
+  document.getElementById("cameraFovSaveBtn").addEventListener("click", async () => {
+    try {
+      cameraFovStatus("");
+      await postJson("/api/camera/fov/save", {});
+      cameraFovStatus("已保存到设备档案");
+    } catch (error) {
+      cameraFovStatus(error.message);
+    }
+  });
+  document.getElementById("cameraFovReloadBtn").addEventListener("click", async () => {
+    try {
+      cameraFovStatus("");
+      await postJson("/api/camera/fov/reload", {});
+      await fetchCameraFov(); // 数值输入回读文件值
+      cameraFovStatus("已重置为文件值");
+    } catch (error) {
+      cameraFovStatus(error.message);
     }
   });
 }
@@ -296,6 +358,8 @@ export function init(panelState, deps) {
   buildDistortionPanel(); // 镜头畸变调参（#795）：先建行，再回读运行态系数
   fetchDistortion().catch((error) => console.error("镜头畸变系数回读失败", error));
   bindDistortionSaveReload();
+  bindCameraFovControls(); // 相机视场角（#1413）：先绑控件，再回读运行态
+  fetchCameraFov().catch((error) => console.error("相机视场角回读失败", error));
   bindTrayLineWidthControls(); // 托盘框线线宽（#1350）：先绑控件，再回读运行态
   fetchTrayLineWidth().catch((error) => console.error("托盘框线线宽回读失败", error));
   bindOptixProfileControls(); // OptiX 档位（#961）：先绑控件，再回读权威状态

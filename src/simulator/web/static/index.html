@@ -109,6 +109,18 @@
         <button id="distortionReloadBtn">重置为档案值</button>
       </div>
       <div id="distortionStatus"></div>
+      <h2>相机视场角</h2>
+      <div class="section-note">水平视场角（度，40~80 可调，默认 60；#1413。物理变焦语义：改动即生效，出图视场随动——面板预览与 CAPTURE 出图同步（下一帧快照 fx/fy 重算直传）；只改运行态，「保存」才写入设备档案。焦距不进 simulator.yaml（#1409）；真机焦距口径见 agent 侧 camera_focal_px（#1408 标定治本）。</div>
+      <div class="row">
+        <label>FOV °
+          <input type="number" id="cameraFovInput" />
+        </label>
+      </div>
+      <div class="row">
+        <button id="cameraFovSaveBtn">保存到设备档案</button>
+        <button id="cameraFovReloadBtn">重置为档案值</button>
+      </div>
+      <div id="cameraFovStatus"></div>
       <h2>托盘框线</h2>
       <div class="section-note">槽位同心方环打印纹线宽（毫米，0.1~0.6 可调，默认 0.2；#1350）。改动即生效（面板预览与 CAPTURE 出图同步重建打印纹）；只改运行态，「保存」才写入设备档案。</div>
       <div class="row">
@@ -235,7 +247,7 @@
         <button id="profileLoadBtn">载入</button>
         <button id="profileDeleteBtn">删除</button>
       </div>
-      <p class="section-note">保存当前渲染档案（镜头畸变/托盘框线线宽/表面材质）；载入即切换设备渲染参数；下次启动自动恢复激活档案。</p>
+      <p class="section-note">保存当前渲染档案（镜头畸变/托盘框线线宽/相机视场角/表面材质）；载入即切换设备渲染参数；下次启动自动恢复激活档案。</p>
       <h2>布局存档</h2>
       <div class="row">
         <input type="text" id="layoutNameInput" placeholder="布局名" />

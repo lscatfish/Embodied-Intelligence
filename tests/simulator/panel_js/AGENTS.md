@@ -4,6 +4,7 @@ node 内置 test runner（无需 npm），仓库根运行 `node --test "tests/si
 
 ## 文件词典
 
+- `camera_fov.test.mjs` — panel_logic.js 相机视场角纯逻辑（#1413）：CAMERA_FOV_UI 范围/步进/默认与服务端 config/mount.py（CAMERA_FOV_MIN/MAX_DEG、DEFAULT_CAMERA_FOV_DEG）同口径（40~80°、默认 60°）、cameraFovRequest 载荷组装（度，键名与档案 camera 节 horizontal_fov_deg 一致）、flattenCameraFovResponse 回显铺平；后端端点行为由 test_panel_camera_fov.py 覆盖。
 - `card_texture.test.mjs` — scene/card_texture.js 任务卡纹理缓存/校验（#960）：applyCardTextureUpdates 的 RGB8→RGBA8 展开（alpha=255、通道序保留、行序预翻转）、纹理挂 mesh（map 引用 + 材质底色让位）、同槽换图 dispose 旧纹理/缺 ref 错 fingerprint 显式抛错、applyCachedCardTextures 幂等/首帧只更新缓存；THREE 经依赖注入 fake（只伪造 DataTexture I/O），像素 fixture 手写小数组（Python 解码数学由 render/test_card_texture.py 锁，不重复断言）。
 - `distortion.test.mjs` — panel_logic.js 畸变纯逻辑（#795）：DISTORTION_PARAMS 五系数键序 = OpenCV 惯例（与 simulator.yaml camera 节 / project_camera / GLSL 后处理同序，每参数带注释）、distortionRequest 全量载荷组装、flattenDistortionResponse 回显铺平。
 - `lighting.test.mjs` — panel_logic.js 环境光档纯逻辑（#795 双光源模型）：LIGHTING_LABELS 三档文案、lightingOptions 选项映射（value = lights.js 预设键、缺 label 回落键名，面板不硬编码第二份预设清单）、lightingRequest 载荷；腕部光无下拉（DO_00 协议独占）不在本模块。

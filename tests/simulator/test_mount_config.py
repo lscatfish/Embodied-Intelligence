@@ -878,6 +878,7 @@ def test_migrate_legacy_knobs_overrides_active_profile_sections(tmp_path) -> Non
             "focal": {},
             "distortion": {"k1": 0.12, "k2": -0.03, "p1": 0.0, "p2": 0.0, "k3": 0.05},
             "exposure": {},
+            "horizontal_fov_deg": 65.0,
         },
         tray_print={"ring_line_width": 0.0001},
         materials={"table": "white_paper", "tray_board": "tray_default"},

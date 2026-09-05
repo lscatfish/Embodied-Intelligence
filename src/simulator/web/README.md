@@ -174,10 +174,19 @@ static/
   节保留；无畸变能力渲染器 409）+ `POST /api/camera/distortion/reload`（从激活档案重读
   系数重置运行态，指针缺失自动补 default、档案损坏 409——写回目标自 simulator.yaml
   迁移至档案，issue #1412）。
+  **相机视场角（#1413）**：`GET /api/camera/fov`（当前视场角
+  `{"horizontal_fov_deg": 度}`，RenderState 运行态）+ `POST /api/camera/fov`
+  （`{horizontal_fov_deg}`，物理变焦语义：只改运行态，下一帧快照 CameraFrame.fx/fy
+  按新 FOV 重算直传——WebGL CapturePayload 与 OptiX CameraDesc 双端零改动消费；
+  缺字段/非数值 422、越界 40~80° 422）+ `POST /api/camera/fov/save`（
+  `ProfileStore.merge_into_active` 写入激活渲染档案 camera 节，其余节保留）+
+  `POST /api/camera/fov/reload`（从激活档案重读重置运行态，指针缺失自动补 default、
+  旧档案缺键按默认 60° 兼容加载）。焦距不进 simulator.yaml（#1409 裁决）；agent 侧
+  `camera_focal_px` 是真机像素解算口径，与仿真视场角的关系见 #1408。
 - `web/routes/` — 路由子包（issue #868）：app.py 单工厂拆出的 7 域路由，每域一个
   `register_xxx_routes(router, ctx)`（ctx = app.py 组合根构造的 `PanelContext`）；
   端点归属：`scene.py`（视图/画面/裁判拖拽/随机重置/任务卡/场景锁，14 端点）、
-  `layouts.py`（布局存档，4 端点）、`render.py`（环境光档/表面材质/镜头畸变/OptiX 档位，16 端点），
+  `layouts.py`（布局存档，4 端点）、`render.py`（环境光档/表面材质/镜头畸变/相机视场角/OptiX 档位/托盘框线线宽，20 端点），
   `panel.py`（吸盘按钮/扶正/yaw 步进，5 端点）、`arm.py`（机械臂点动/直达，2 端点）、
   `mount.py`（工具头安装参数，4 端点）、`profiles.py`（设备档案：列表/保存/载入/
   删除，4 端点，issue #1411）；HTTP 面与拆分前一字不差（既有测试零改动）。
@@ -200,7 +209,11 @@ static/
   #795）**：五数值输入（k1/k2/p1/p2/k3，逐参数注释见 panel_logic.js
 `DISTORTION_PARAMS`，纯数值无硬边界）实时调畸变（POST `/api/camera/distortion`，
 改动即生效、不落盘），「保存到设备档案」/「重置为档案值」按钮显式持久化与回读
-（save/reload 端点，写回激活渲染档案 #1412）。同样「托盘框线」区（#1350）与
+（save/reload 端点，写回激活渲染档案 #1412）。**相机视场角区（#1413）**：单数值
+输入（度，范围/步进/默认见 panel_logic.js `CAMERA_FOV_UI`，40~80°）实时调视场角
+（POST `/api/camera/fov`，改动即生效、不落盘），「保存到设备档案」/「重置为档案
+值」按钮显式持久化与回读（save/reload 端点，写回激活渲染档案 camera 节；出图视场
+随动——物理变焦语义）。同样「托盘框线」区（#1350）与
 「OptiX 渲染档」区的保存/重置文案同步为档案口径（#1412；OptiX 档位本身仍写回
 simulator.yaml `render.optix.profile`）。**OptiX 渲染档区（#961 / ADR 0025 决策 8）**：
 原生 select 四档下拉 + 【应用】【保存】【重置】三命令（独立按操作回读
@@ -211,15 +224,16 @@ simulator.yaml `render.optix.profile`，「重置」读文件值走同一热切�
 GET 权威状态；中文 label 纯逻辑在 panel_logic.js `OPTIX_PROFILE_LABELS` 等
 （full_resolution 固定「全分辨率」，node 单测覆盖）。**设备档案区（issue #1411）**：
 档案名输入 + 保存 + 下拉选择 + 载入/删除（位置在「布局存档」之前）——保存当前
-渲染运行态（镜头畸变/托盘框线线宽/表面材质三节）为命名档案
-（POST `/api/profiles/save`，同名覆盖三节保留其余节、成功写激活指针），载入
-（`/api/profiles/load`）切换 RenderState 三节并写激活指针（未知名 404、损坏
+渲染运行态（镜头畸变/托盘框线线宽/相机视场角/表面材质四节）为命名档案
+（POST `/api/profiles/save`，同名覆盖四节保留其余节、成功写激活指针），载入
+（`/api/profiles/load`）切换 RenderState 四节并写激活指针（未知名 404、损坏
 ok:false + 原因），删除（`/api/profiles/delete`）清档案与激活指针；列表
 `/api/profiles` 返回 `{names, active}`，active 指向的档案标注「当前」。载入后经
 现有同步链路刷新面板（pollView 同步场景/材质 + render_controls 的
-fetchDistortion/fetchTrayLineWidth 回读畸变/线宽输入），下次启动 runner 自动
-恢复激活档案（issue #1410）；渲染域畸变/线宽的 save/reload 端点（#1412）改写
-**激活档案**——与档案区选择器是同一持久层（经 `ctx.profile_store` 读写）。**点选 + 姿态人工干预
+fetchDistortion/fetchCameraFov/fetchTrayLineWidth 回读畸变/视场角/线宽输入），
+下次启动 runner 自动恢复激活档案（issue #1410）；渲染域畸变/线宽/视场角的
+save/reload 端点（#1412/#1413）改写**激活档案**——与档案区选择器是同一持久层
+（经 `ctx.profile_store` 读写）。**点选 + 姿态人工干预
   （issue #503）**：3D 观察窗单击方块/托盘板/任务卡（拖拽阈值内视为点选，位移 >
   阈值才走拖拽）选中对象，侧栏"选中对象"面板显示对象名，方块可【扶正】/【全部
   扶正】（【全部扶正】为一键把所有方块原地立正的全局操作，不依赖选中态；持有中

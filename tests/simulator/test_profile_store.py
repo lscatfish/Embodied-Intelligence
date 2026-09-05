@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """渲染档案存储层测试（issue #1410）：ProfileStore 唯一文件 I/O 层。
 
-save/load 往返（camera/tray_print/materials/blocks 各节完整还原，含 focal/
-exposure/blocks 预留节）；损坏档案（非法 YAML/顶层非映射/未知键/缺必填键/
+save/load 往返（camera/tray_print/materials/blocks 各节完整还原，含 focal/exposure/
+horizontal_fov_deg/blocks 预留键）；损坏档案（非法 YAML/顶层非映射/未知键/缺必填键/
 非有限数值/未知 surface/bool 伪装数值）→ SimulatorError 带路径；save 与 load
 同源校验（NaN 拒绝写盘）；命名白名单拒绝路径穿越与非法名；active 指针
 读写/清除/缺失/读失败返回 None；load_active 缺失指针自动补 default + 警告、
@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from simulator.config.mount import DEFAULT_MATERIALS, DEFAULT_TRAY_LINE_WIDTH_M
+from simulator.config.mount import DEFAULT_CAMERA_FOV_DEG, DEFAULT_MATERIALS, DEFAULT_TRAY_LINE_WIDTH_M
 from simulator.store.profile_store import (
     ACTIVE_FILE,
     DEFAULT_PROFILE_NAME,
@@ -35,8 +35,8 @@ from simulator.world.errors import SimulatorError
 
 
 def _sample_profile() -> ProfileData:
-    """一份各节带非默认值的档案（round-trip 用）：畸变非全零、线宽非默认、
-    材质白纸、blocks 预留节带一枚高度。"""
+    """一份各节带非默认值的档案（round-trip 用）：畸变非全零、视场角非默认、
+    线宽非默认、材质白纸、blocks 预留节带一枚高度。"""
     base = default_profile()
     return replace(
         base,
@@ -44,6 +44,7 @@ def _sample_profile() -> ProfileData:
             "focal": {},
             "distortion": {"k1": 0.12, "k2": -0.03, "p1": 0.001, "p2": -0.002, "k3": 0.05},
             "exposure": {},
+            "horizontal_fov_deg": 65.0,
         },
         tray_print={"ring_line_width": 0.00035},
         materials={"table": "white_paper", "tray_board": "tray_default"},
@@ -77,6 +78,7 @@ def test_save_load_roundtrip_preserves_all_sections(tmp_path) -> None:
         "p2": pytest.approx(-0.002),
         "k3": pytest.approx(0.05),
     }
+    assert loaded.camera["horizontal_fov_deg"] == pytest.approx(65.0)
     assert loaded.tray_print["ring_line_width"] == pytest.approx(0.00035)
     assert dict(loaded.materials) == {"table": "white_paper", "tray_board": "tray_default"}
     assert dict(loaded.blocks["red"]) == {"height": 0.03}
@@ -102,6 +104,7 @@ def test_save_rejects_non_finite_number(tmp_path) -> None:
             "focal": {},
             "distortion": {"k1": float("nan"), "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0},
             "exposure": {},
+            "horizontal_fov_deg": 60.0,
         },
     )
     with pytest.raises(SimulatorError, match="必须是有限数值"):
@@ -484,17 +487,82 @@ def test_load_active_missing_target_profile_raises(tmp_path) -> None:
 
 def test_default_profile_matches_current_defaults() -> None:
     """默认档案 = 现行默认汇聚：畸变全零、线宽 0.2mm（config/mount.py
-    DEFAULT_TRAY_LINE_WIDTH_M 单源）、材质默认两节（config/mount.py
+    DEFAULT_TRAY_LINE_WIDTH_M 单源）、相机视场角 60°（config/mount.py
+    DEFAULT_CAMERA_FOV_DEG 单源）、材质默认两节（config/mount.py
     DEFAULT_MATERIALS 单源）、blocks 空。"""
     profile = default_profile()
     assert profile.camera["distortion"] == {"k1": 0.0, "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0}
     assert profile.camera["focal"] == {}
     assert profile.camera["exposure"] == {}
+    assert profile.camera["horizontal_fov_deg"] == pytest.approx(60.0)
+    assert profile.camera["horizontal_fov_deg"] == pytest.approx(DEFAULT_CAMERA_FOV_DEG)
     assert profile.tray_print["ring_line_width"] == pytest.approx(0.0002)
     assert profile.tray_print["ring_line_width"] == pytest.approx(DEFAULT_TRAY_LINE_WIDTH_M)
     assert dict(profile.materials) == dict(DEFAULT_MATERIALS)
     assert dict(profile.materials) == {"table": "painted_steel", "tray_board": "tray_default"}
     assert profile.blocks == {}
+
+
+# ---------- 相机视场角（#1413：camera 节新键，缺键兼容旧档案） ----------
+
+
+def test_load_data_missing_fov_key_defaults_to_60(tmp_path) -> None:
+    """#1413 缺键兼容（设计选择）：camera 节无 horizontal_fov_deg 键的旧档案
+    （#1413 之前生成）按默认 60° 加载——拒绝会让全部既有档案报废、启动失败，
+    违背「默认行为不变」红线；新写回的档案必含该键（save 侧 DTO 必填）。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    del data["camera"]["horizontal_fov_deg"]
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    profile = store.load_data("A")
+    assert profile.camera["horizontal_fov_deg"] == pytest.approx(60.0)
+    # 旧档案经 merge（读-改-写）后键落盘（指针指向 A 才合并到 A）
+    store.write_active("A")
+    store.merge_into_active(horizontal_fov_deg=55.0)
+    reopened = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert reopened["camera"]["horizontal_fov_deg"] == pytest.approx(55.0)
+
+
+@pytest.mark.parametrize("fov", [39.9, 80.1])
+def test_camera_fov_out_of_range_rejected(tmp_path, fov) -> None:
+    """#1413：horizontal_fov_deg 越界（40~80° 外）save/load 同源拒绝——范围校验
+    复用 config/mount.validate_camera_fov 单一实现，超范围档案不落盘（「能保存
+    就能载入」，不落到 RenderState 才补刀）。"""
+    store = ProfileStore(tmp_path)
+    bad_camera = dict(default_profile().camera)
+    bad_camera["horizontal_fov_deg"] = fov
+    with pytest.raises(SimulatorError, match="超出可调范围"):
+        store.save("坏档", replace(default_profile(), camera=bad_camera))
+    assert "坏档" not in store.list_profiles()
+    # load 同源：直接篡改文件同样拒绝
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["camera"]["horizontal_fov_deg"] = fov
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="超出可调范围"):
+        store.load_data("A")
+
+
+def test_merge_into_active_sets_fov_preserving_other_sections(tmp_path) -> None:
+    """#1413：merge_into_active(horizontal_fov_deg=...) 只覆盖 fov 键——畸变/
+    线宽/材质/预留节原值保留（单源读-改-写不造第二份）。"""
+    store = ProfileStore(tmp_path)
+    store.save(DEFAULT_PROFILE_NAME, _sample_profile())  # 各节带非默认值（fov=65）
+    store.write_active(DEFAULT_PROFILE_NAME)
+    store.merge_into_active(horizontal_fov_deg=72.0)
+    profile = store.load_active()
+    assert profile.camera["horizontal_fov_deg"] == pytest.approx(72.0)
+    assert profile.camera["distortion"]["k1"] == pytest.approx(0.12)
+    assert profile.camera["focal"] == {} and profile.camera["exposure"] == {}
+    assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
+    assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
+    assert dict(profile.blocks["red"]) == {"height": 0.03}
+    # 反向：只合并畸变 → fov 保持 72
+    store.merge_into_active(distortion=(0.1, 0.0, 0.0, 0.0, 0.0))
+    assert store.load_active().camera["horizontal_fov_deg"] == pytest.approx(72.0)
 
 
 # ---------- 键序契约（ST-2）：DISTORTION_KEYS 与畸变写回链一致 ----------

@@ -392,6 +392,24 @@ export function flattenDistortionResponse(data) {
   return values;
 }
 
+// ---------- 相机视场角调参纯逻辑（#1413：物理变焦语义） ----------
+
+// 面板显示单位 = 度，协议/档案单位同构（horizontal_fov_deg 度）。可调范围与
+// 默认值与服务端 config/mount.py（CAMERA_FOV_MIN/MAX_DEG、DEFAULT_CAMERA_FOV_DEG）
+// 同口径——服务端校验是权威，本表只作 UI 约束（40~80°，物理变焦语义：出图视场
+// 随动，fx 由快照侧按 fov 重算）。
+export const CAMERA_FOV_UI = { minDeg: 40, maxDeg: 80, stepDeg: 1, defaultDeg: 60 };
+
+// 调参请求载荷（POST /api/camera/fov 契约）：度，数值化。
+export function cameraFovRequest(fovDeg) {
+  return { horizontal_fov_deg: Number(fovDeg) };
+}
+
+// 回显铺平：GET /api/camera/fov 响应 → 数值输入显示值（度）。
+export function flattenCameraFovResponse(data) {
+  return data.horizontal_fov_deg;
+}
+
 // ---------- 托盘框线线宽调参纯逻辑（#1350） ----------
 
 // 面板显示单位毫米，协议/yaml 单位米（换算唯一实现在本节，业务代码不各自乘除）。

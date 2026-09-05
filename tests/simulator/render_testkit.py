@@ -38,6 +38,7 @@ import cv2
 import numpy as np
 
 from simulator.config.mount import (
+    DEFAULT_CAMERA_FOV_DEG,
     DEFAULT_LIGHTING,
     DEFAULT_LIGHTING_ACTIVE,
     DEFAULT_MATERIALS,
@@ -61,7 +62,8 @@ def make_render_state(**overrides) -> RenderState:
     """默认渲染状态（内置默认光照 + 生产材质目录 + 默认激活档/零畸变）。
 
     overrides 透传 RenderState 构造参数（lighting/active_lighting/active_materials/
-    distortion/tray_line_width），供测试定制激活档、畸变初值或框线线宽。
+    distortion/tray_line_width/camera_fov_deg），供测试定制激活档、畸变初值、
+    框线线宽或相机视场角。
     """
     params: dict = {
         "lighting": DEFAULT_LIGHTING,
@@ -70,6 +72,7 @@ def make_render_state(**overrides) -> RenderState:
         "active_materials": dict(DEFAULT_MATERIALS),
         "distortion": NO_DISTORTION,
         "tray_line_width": DEFAULT_TRAY_LINE_WIDTH_M,
+        "camera_fov_deg": DEFAULT_CAMERA_FOV_DEG,
     }
     params.update(overrides)
     return RenderState(**params)

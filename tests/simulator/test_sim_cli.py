@@ -561,10 +561,10 @@ def test_run_sim_render_state_receives_materials(monkeypatch, tmp_path, wait_unt
 
 
 def test_run_sim_render_state_receives_profile_values(monkeypatch, tmp_path, wait_until):
-    """runner 渲染状态接线（issue #1410）：RenderState 初值来自激活档案——畸变/
-    托盘框线线宽/材质三节都取 data/sim_profiles 激活档案（替换原先直接
-    load_camera_distortion/load_tray_print_line_width/load_materials 的装配），
-    面板三个 GET 端点回显档案值（默认档案值与 simulator.yaml 现行默认一致，
+    """runner 渲染状态接线（issue #1410/#1413）：RenderState 初值来自激活档案——
+    畸变/托盘框线线宽/相机视场角/材质四节都取 data/sim_profiles 激活档案（替换原先
+    直接 load_camera_distortion/load_tray_print_line_width/load_materials 的装配），
+    面板对应 GET 端点回显档案值（默认档案值与 simulator.yaml 现行默认一致，
     其余既有测试均走 fixture 默认档案）。"""
     from dataclasses import replace
 
@@ -585,6 +585,7 @@ def test_run_sim_render_state_receives_profile_values(monkeypatch, tmp_path, wai
                 "focal": {},
                 "distortion": {"k1": 0.1, "k2": -0.02, "p1": 0.0, "p2": 0.0, "k3": 0.03},
                 "exposure": {},
+                "horizontal_fov_deg": 47.0,
             },
             tray_print={"ring_line_width": 0.00035},
             materials={"table": "white_paper", "tray_board": "tray_default"},
@@ -625,6 +626,7 @@ def test_run_sim_render_state_receives_profile_values(monkeypatch, tmp_path, wai
                 assert (await http.get(f"{endpoints.panel_url}/api/tray-print/line-width")).json() == {
                     "ring_line_width": 0.00035
                 }
+                assert (await http.get(f"{endpoints.panel_url}/api/camera/fov")).json() == {"horizontal_fov_deg": 47.0}
                 listed = (await http.get(f"{endpoints.panel_url}/api/materials")).json()
                 assert listed["surfaces"]["table"]["active"] == "white_paper"
         finally:

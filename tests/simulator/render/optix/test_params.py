@@ -411,6 +411,22 @@ class TestCameraMapping:
         # 方向保持：u/v 与源轴同向（非取反）
         assert camera.u[0] == pytest.approx(source.u[0] * tan_h, rel=1e-6)
 
+    def test_camera_desc_tan_half_follows_fov_override(self):
+        """#1413（SP-P2-2）：fov 覆盖重算 fx → native camera 描述 u/v 幅值
+        （tan_half_h=(width/2)/fx、tan_half_v=(height/2)/fy）联动随动——「OptiX
+        侧零改动」从静态核对升级为纯函数测试锁定（无 GPU，仅 desc 值对象）。"""
+        world = default_world(seed=42)
+        state = make_render_state()
+        state.set_camera_fov(40.0)
+        snapshot = state.snapshot(world, VirtualCamera())
+        source = snapshot.camera
+        # 40° 覆盖已生效（≠ 默认 60° 构造期内参），native 描述按重算后的 fx 取 tan 半角
+        tan_h = (source.width / 2.0) / source.fx
+        tan_v = (source.height / 2.0) / source.fy
+        frame = frame_desc_from_snapshot(snapshot)
+        assert math.hypot(*frame.camera.u) == pytest.approx(tan_h)
+        assert math.hypot(*frame.camera.v) == pytest.approx(tan_v)
+
 
 class TestLightingSemantics:
     def test_default_preset_key_light_matches_p0_calibration(self, snapshot):

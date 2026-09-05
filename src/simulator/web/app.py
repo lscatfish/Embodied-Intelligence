@@ -63,8 +63,9 @@ handler 实现归属见 `web/routes/` 各域模块）：
 - POST /api/layouts/load             {name} 载入布局（场景锁/运动中 409；未知名 404；持有中/损坏 ok:false + 原因）
 - POST /api/layouts/delete           {name} 删除布局（未知名 404）
 - GET  /api/profiles                 设备档案列表 {"names": [...], "active": 名|None}（issue #1411）
-- POST /api/profiles/save            {name} 保存当前渲染运行态为档案（畸变/线宽/材质三节；
-                                     同名覆盖三节保留其余节；损坏/非法名 ok:false + 原因；
+- POST /api/profiles/save            {name} 保存当前渲染运行态为档案（畸变/线宽/视场角/
+                                     材质四节，#1413 视场角与畸变/线宽同节语义；
+                                     同名覆盖四节保留其余节；损坏/非法名 ok:false + 原因；
                                      成功后写激活指针）
 - POST /api/profiles/load            {name} 载入档案到渲染运行态（未知名 404；
                                      损坏 ok:false + 原因；成功后写激活指针）
@@ -92,6 +93,17 @@ handler 实现归属见 `web/routes/` 各域模块）：
                                      迁移至档案，调参不自动落盘语义不变）
 - POST /api/camera/distortion/reload 从激活渲染档案重读畸变系数重置运行态（指针
                                      缺失自动补 default；档案损坏 → 409）
+- GET  /api/camera/fov              当前相机水平视场角 {"horizontal_fov_deg": 度}
+                                     （#1413：物理变焦语义，RenderState 运行态）
+- POST /api/camera/fov              {horizontal_fov_deg} 实时调视场角：下一帧快照
+                                     CameraFrame.fx/fy 按新 FOV 重算直传（WebGL
+                                     CapturePayload 与 OptiX CameraDesc 双端零改动）；
+                                     缺字段/非数值 422、越界（40~80° 外）422；
+                                     只改运行态不落盘
+- POST /api/camera/fov/save         把当前运行态视场角写入激活渲染档案 camera 节
+                                     （其余节保留；指针缺失自动补 default）
+- POST /api/camera/fov/reload       从激活渲染档案重读视场角重置运行态（指针缺失
+                                     自动补 default；旧档案缺键按默认 60° 兼容）
 - GET  /api/render/optix-profile      OptiX 档位状态 {available, active, saved,
                                      profiles, switching}（#961；saved 每次从
                                      simulator.yaml 重读）
@@ -326,10 +338,10 @@ def create_panel_app(
     自建指向仓库 `data/sim_profiles/`）；存到 PanelContext 供 #1411 面板档案路由与
     #1412 畸变/线宽 save/reload 端点消费。
 
-    render_state（#923/ADR 0025）为共享渲染状态（环境光档/材质/畸变唯一运行态，
-    runner 与 CAPTURE 服务传同一实例——两个出图链路消费同一状态）；缺省 None 时
-    自建（simulator.yaml 光照定义 + simulator_materials 目录 + 激活渲染档案的
-    畸变/线宽/材质初值，与 runner 缺省装配同源口径，issue #1412）。
+    render_state（#923/ADR 0025）为共享渲染状态（环境光档/材质/畸变/视场角唯一
+    运行态，runner 与 CAPTURE 服务传同一实例——两个出图链路消费同一状态）；缺省
+    None 时自建（simulator.yaml 光照定义 + simulator_materials 目录 + 激活渲染档案
+    的畸变/线宽/材质/视场角初值，与 runner 缺省装配同源口径，issue #1412/#1413）。
 
     card_textures（#960）为任务卡像素契约服务（上传校验 + 渲染解码共用）；缺省
     None 时自建一个实例，且若 render_state 也是缺省自建的，把**同一实例**注入该
@@ -350,8 +362,8 @@ def create_panel_app(
     store = layout_store if layout_store is not None else LayoutStore()
     profile_store_obj = profile_store if profile_store is not None else ProfileStore()
     # 渲染状态缺省自建（与 runner 同源装配）：lighting 节 + 材质目录 + **激活档案**
-    # （issue #1412：畸变/线宽/材质初值从 active profile 取，与 runner 缺省装配
-    # 口径一致——runner 侧 profile 迁移与档案读取在 run_sim 启动段完成）
+    # （issue #1412：畸变/线宽/材质/相机视场角初值从 active profile 取，与 runner
+    # 缺省装配口径一致——runner 侧 profile 迁移与档案读取在 run_sim 启动段完成）
     if render_state is None:
         lighting_config = load_lighting_config()
         profile = profile_store_obj.load_active()
@@ -362,6 +374,7 @@ def create_panel_app(
             active_materials=dict(profile.materials),
             distortion=tuple(profile.camera["distortion"][key] for key in DISTORTION_KEYS),
             tray_line_width=profile.tray_print["ring_line_width"],
+            camera_fov_deg=profile.camera["horizontal_fov_deg"],
             card_textures=card_textures,
         )
     # OptiX 档位服务缺省自建（#961）：恒 unavailable（无 CAPTURE 选择绑定——
