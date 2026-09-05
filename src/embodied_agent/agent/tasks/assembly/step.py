@@ -131,7 +131,14 @@ from embodied_agent.agent.tasks.assembly.models import (
     PickOrigin,
     RecoveryOutcome,
 )
-from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
+from embodied_agent.agent.workspace import (
+    STEP_MAX_FAILURES,
+    BoardAbortReason,
+    BoardFollowAction,
+    StepFailureStage,
+    StepRecoveryKind,
+    WorkspaceObject,
+)
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.models import (
     BlockMeasurement,
@@ -159,8 +166,10 @@ if TYPE_CHECKING:
 OBS_SKIP_TOLERANCE_M = 0.02
 
 # 携带状态确认最大尝试次数（#1338 §6）：CARRIED_UNCONFIRMED 时保持抬升不释放，
-# 按失败次数（非 wall-clock 超时）进入恢复——到达上限该步明确失败
-CARRIED_CONFIRM_MAX_TRIES = 3
+# 按失败次数（非 wall-clock 超时）进入恢复——到达上限该步明确失败。
+# #1400 收敛为单一上限 STEP_MAX_FAILURES（全阶段共享；workspace 失败统计聚合
+# 消费）；本别名保留供既有测试引用（不新增消费者）
+CARRIED_CONFIRM_MAX_TRIES = STEP_MAX_FAILURES
 
 # 复检「滑出」判定距离（米）：块色候选距预测槽位超过它判滑出（槽外），否则判
 # 偏离（槽内/近槽错误位置）。未校准，口径 = 槽外/滑出判定距离，#1351 实测后调
@@ -343,6 +352,7 @@ class AssemblyStepExecutor:
         origin = await self._pick(block_measurement, frame=frame, motion=motion)
         self._cancel.checkpoint()
         if origin is None:
+            self._record_step_failure(task, StepFailureStage.PICK, reason="pick_action_failed")
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.PICK_ACTION_FAILED)
 
         # TARGET_CARRY_OBSERVE → CARRY_CONFIRM + BOARD_RECHECK/SUPPORT_RECHECK：
@@ -371,6 +381,9 @@ class AssemblyStepExecutor:
                     session_id=session_id,
                     height_snapshot=height_snapshot,
                 )
+                # 恢复状态记录（#1400）：只记录恢复结果，**不建立任何放置关系**
+                # （record_block_on_slot/record_block_on_block 一律不调）
+                self._record_recovery(task, recovery)
                 return replace(rechecked, recovery=recovery)
             return rechecked
 
@@ -453,6 +466,44 @@ class AssemblyStepExecutor:
             anomaly_reason=anomaly_reason,
         )
 
+    # ─── 单步失败上报（#1400：workspace 失败统计聚合，只上报不自存） ───
+
+    def _record_step_failure(
+        self,
+        task: AssemblyTask,
+        stage: StepFailureStage,
+        *,
+        reason: str = "",
+        evidence_ids: tuple[str, ...] = (),
+    ) -> None:
+        """阶段失败上报唯一入口（#1400：``update_step_failure`` 原子计数）。
+
+        每次不能安全进入下一阶段（含复拍失败、换点失败、补测失败）都累计
+        本步总失败次数；上限判定（``STEP_MAX_FAILURES``）由本模块消费
+        （达到上限后跳过本步——携带复核上限后恢复链按 #1399 语义先行）。
+        """
+        self._workspace.update_step_failure(
+            step_seq=task.seq,
+            stage=stage,
+            reason=reason,
+            evidence_ids=evidence_ids,
+        )
+
+    def _record_recovery(self, task: AssemblyTask, outcome: RecoveryOutcome) -> None:
+        """恢复状态记录（#1400）：只记录恢复结果（kind/cause/证据/轨迹 revision），
+        **不建立任何放置关系**（不调 record_block_on_slot/record_block_on_block）。"""
+        self._workspace.record_recovery_release(
+            step_seq=task.seq,
+            kind=StepRecoveryKind(outcome.kind),
+            instance_id=outcome.instance_id,
+            xy_m=outcome.xy_m,
+            z_m=outcome.z_m,
+            failure_code=outcome.failure_code,
+            cause=outcome.cause,
+            evidence_ids=outcome.evidence_ids,
+            snapshot_revision=outcome.snapshot_revision,
+        )
+
     # ─── 高度链路（issue #1340 H5/#1362） ───
 
     async def _locate_source_instance(
@@ -477,9 +528,21 @@ class AssemblyStepExecutor:
         blocks = snapshot.active_blocks(color=to_en(block_color))
         if not blocks:
             self._log("agent", "block_locate_failed", f"{block_color} 块实例零候选")
+            self._record_step_failure(
+                task,
+                StepFailureStage.LOCATE_SOURCE,
+                reason="block_not_found",
+                evidence_ids=self._observed_frame(snapshot).evidence_ids,
+            )
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.BLOCK_NOT_FOUND)
         if len(blocks) > 1:
             self._log("agent", "block_locate_failed", f"{block_color} 块实例不唯一（{len(blocks)} 个候选）")
+            self._record_step_failure(
+                task,
+                StepFailureStage.LOCATE_SOURCE,
+                reason="source_unavailable",
+                evidence_ids=self._observed_frame(snapshot).evidence_ids,
+            )
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.SOURCE_UNAVAILABLE)
         return blocks[0], self._observed_frame(snapshot)
 
@@ -552,8 +615,8 @@ class AssemblyStepExecutor:
     ) -> RecoveryOutcome:
         """携带失败恢复链（#1399 决议）：原位优先放回 → 原位不可用则安全释放位。
 
-        携带复核失败达到本步失败次数上限（当前 = CARRIED_UNCONFIRMED 上限收口）
-        后由 execute 调用。编排：
+        携带复核失败达到本步失败次数上限（当前 = ``STEP_MAX_FAILURES`` 上限收口，
+        #1400 全阶段共享单一计数）后由 execute 调用。编排：
 
         1. 回源区主观察位采恢复观察帧（stage=recovery_check，block_area 角色）；
            位点实体判定前先排除持块候选（``_is_held_candidate``，工具相对位置，
@@ -602,6 +665,7 @@ class AssemblyStepExecutor:
                 failure_code="plane_revision_stale",
                 instance_id=origin.instance_id,
                 evidence_ids=frame.evidence_ids,
+                snapshot_revision=frame.snapshot_revision,
             )
         current_height_rev = self._heights.height_revision(session_id=session_id, instance_id=origin.instance_id)
         if current_height_rev is None or current_height_rev != origin.height_revision:
@@ -611,6 +675,7 @@ class AssemblyStepExecutor:
                 failure_code="height_revision_stale",
                 instance_id=origin.instance_id,
                 evidence_ids=frame.evidence_ids,
+                snapshot_revision=frame.snapshot_revision,
             )
         carried_en = to_en(geometry.color)
         # 持块候选排除（#1399 评审 P2-1）：恢复帧在持块状态拍摄，吸盘上的持块会
@@ -637,7 +702,12 @@ class AssemblyStepExecutor:
                     instance_ids=(origin.instance_id,),
                     reason="dropped_recovery",
                 )
-            return RecoveryOutcome(kind="dropped", instance_id=origin.instance_id, evidence_ids=frame.evidence_ids)
+            return RecoveryOutcome(
+                kind="dropped",
+                instance_id=origin.instance_id,
+                evidence_ids=frame.evidence_ids,
+                snapshot_revision=frame.snapshot_revision,
+            )
         # 3. 原位优先放回（哪里拿的放哪里，保留原抓取方向 yaw）
         if not origin_blocks:
             return await self._release_recovery_target(
@@ -703,6 +773,7 @@ class AssemblyStepExecutor:
             failure_code="no_safe_release_spot",
             cause=last_cause,
             evidence_ids=frame.evidence_ids,
+            snapshot_revision=frame.snapshot_revision,
         )
 
     def _is_held_candidate(self, block: BlockObservation, *, frame: ObservationSnapshot) -> bool:
@@ -760,6 +831,7 @@ class AssemblyStepExecutor:
                 failure_code="recovery_target_failed",
                 instance_id=origin.instance_id,
                 evidence_ids=frame.evidence_ids,
+                snapshot_revision=frame.snapshot_revision,
             )
         released = await motion.return_to_pick_origin(origin, target)
         self._cancel.checkpoint()
@@ -770,6 +842,7 @@ class AssemblyStepExecutor:
                 failure_code="release_failed",
                 instance_id=origin.instance_id,
                 evidence_ids=frame.evidence_ids,
+                snapshot_revision=frame.snapshot_revision,
             )
         self._log(
             "agent",
@@ -784,6 +857,7 @@ class AssemblyStepExecutor:
             xy_m=xy_m,
             z_m=target.z,
             evidence_ids=frame.evidence_ids,
+            snapshot_revision=frame.snapshot_revision,
         )
 
     def _support_top_for_spot(
@@ -870,20 +944,25 @@ class AssemblyStepExecutor:
 
         携带未确认（当前点遮挡/质量不足）按失败次数切换到下一候选持块观察点重新
         单帧复核（#1335 §五.4：换点后从新点重检、失败计数继续累计到本步总次数
-        ``CARRIED_CONFIRM_MAX_TRIES``）；候选点经取模循环——候选不足时自然回落
-        到同点原地复拍（§二.5）。当前点未示教/不可达同样按失败次数换点。目标不可
-        解释（板状态矛盾/承载未落槽/候选不唯一）＝安全失败，不消费旧坐标放置。
+        ``STEP_MAX_FAILURES``，#1400 收敛自 CARRIED_CONFIRM_MAX_TRIES 口径）；候选点
+        经取模循环——候选不足时自然回落到同点原地复拍（§二.5）。当前点未示教/
+        不可达同样按失败次数换点。目标不可解释（板状态矛盾/承载未落槽/候选不唯一）
+        ＝安全失败，不消费旧坐标放置。
         """
         carry_sites = self._sites.sites_for(TARGET_CARRY_ROLE)
         if not carry_sites:
             raise RuntimeError("目标侧持块观察位未配置（生产配置恒存在，显式错误不兜底）")
         site_index = 0
-        for attempt in range(CARRIED_CONFIRM_MAX_TRIES):
+        # 失败次数循环闸（#1400）：本步总失败次数 < 上限时继续复拍/换点；每次
+        # 未确认/换点失败都经 update_step_failure 累计（全阶段共享单一计数，
+        # 收敛自 #1398 CARRIED_CONFIRM_MAX_TRIES 口径），到达上限不再重试
+        while self._workspace.step_failure_count(task.seq) < STEP_MAX_FAILURES:
             site = carry_sites[site_index]
             moved = await self._goto_carry_obs(site, motion)
             self._cancel.checkpoint()
             if not moved:
                 # 当前点不可达（未示教/不可达）：按失败次数换下一候选持块观察点
+                self._record_step_failure(task, StepFailureStage.CARRY_CONFIRM, reason="carry_site_unreachable")
                 site_index = (site_index + 1) % len(carry_sites)
                 continue
             outcome = await self._reobserve_carried_target(
@@ -902,10 +981,11 @@ class AssemblyStepExecutor:
                 return outcome
             # 携带未确认（当前点遮挡/质量不足）：保持抬升不释放；按失败次数换下一
             # 候选持块观察点重新单帧复核（#1335 §五.4），失败计数继续累计
+            self._record_step_failure(task, StepFailureStage.CARRY_CONFIRM, reason="carried_unconfirmed")
             self._log(
                 "agent",
                 "carried_unconfirmed",
-                f"{to_zh(task.block_color)} 携带状态第 {attempt + 1} 次复核未确认，"
+                f"{to_zh(task.block_color)} 携带状态第 {self._workspace.step_failure_count(task.seq)} 次复核未确认，"
                 f"保持抬升不释放，换候选持块观察点 {site.site_id}",
             )
             site_index = (site_index + 1) % len(carry_sites)
@@ -950,6 +1030,7 @@ class AssemblyStepExecutor:
             confirmed_id = confirmed_support_instance(support_color, workspace=self._workspace)
             if confirmed_id is None:
                 self._log("agent", "support_not_placed", f"{support_color} 承载方块未确认落槽，不叠放")
+                self._record_step_failure(task, StepFailureStage.BOARD_RECHECK, reason="support_not_placed")
                 return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TARGET_UNRESOLVED)
             snapshot = await self._explorer.observe_at_current(
                 site=site, stage="carried_recheck", session_id=session_id, roles=("tray_area",)
@@ -970,6 +1051,12 @@ class AssemblyStepExecutor:
                     "agent",
                     "carried_recheck_failed",
                     f"承载 {support_color} 位置不可解释（{len(candidates)} 候选）",
+                )
+                self._record_step_failure(
+                    task,
+                    StepFailureStage.BOARD_RECHECK,
+                    reason=f"support_candidates:{len(candidates)}",
+                    evidence_ids=self._observed_frame(snapshot).evidence_ids,
                 )
                 return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TARGET_UNRESOLVED)
             support = candidates[0]
@@ -1042,6 +1129,7 @@ class AssemblyStepExecutor:
             return resolved
         if height_snapshot.mode is HeightSourceMode.MANUAL:
             self._log("agent", "height_manual_missing", f"{instance.color} 人工高度未填写，MANUAL 模式无兜底")
+            self._record_step_failure(task, StepFailureStage.HEIGHT_RESOLVE, reason="manual_height_missing")
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.HEIGHT_UNRESOLVED)
         try:
             record = await self._height_builder.ensure_instance(
@@ -1049,9 +1137,11 @@ class AssemblyStepExecutor:
             )
         except (ValueError, RuntimeError) as exc:
             self._log("agent", "height_ensure_failed", f"{instance.instance_id} 补测失败: {exc}")
+            self._record_step_failure(task, StepFailureStage.HEIGHT_RESOLVE, reason=f"ensure_failed:{exc}")
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.HEIGHT_UNRESOLVED)
         if record.state is not HeightRecordState.VALID or record.height_m is None:
             self._log("agent", "height_unresolved", f"{instance.instance_id} 补测仍未过质量闸（{record.state.value}）")
+            self._record_step_failure(task, StepFailureStage.HEIGHT_RESOLVE, reason=f"remeasure_{record.state.value}")
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.HEIGHT_UNRESOLVED)
         return ResolvedBlockHeight(
             instance_id=record.instance_id,
@@ -1112,6 +1202,12 @@ class AssemblyStepExecutor:
                 "agent",
                 "board_recheck_inconsistent",
                 f"目标侧板状态复核矛盾（{verdict.reason}），保持抬升不释放",
+            )
+            self._record_step_failure(
+                task,
+                StepFailureStage.BOARD_RECHECK,
+                reason=f"board_inconsistent:{verdict.reason}",
+                evidence_ids=self._observed_frame(snapshot).evidence_ids,
             )
             return AssemblyStepResult(
                 task=task,
@@ -1210,12 +1306,24 @@ class AssemblyStepExecutor:
             else:
                 same_color = [slot for slot in frame.tray_slots if slot.color == color_en]
         if not same_color:
+            self._record_step_failure(
+                task,
+                StepFailureStage.BOARD_RECHECK,
+                reason="tray_not_found",
+                evidence_ids=frame.evidence_ids,
+            )
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TRAY_NOT_FOUND)
         priors = self._workspace.prior_positions(WorkspaceObject.tray(target_color))
         if priors:
             primary = min(same_color, key=lambda slot: math.dist(slot.center_xy_m, priors[0]))
         elif len(same_color) > 1:
             # 无先验且同色候选不唯一：无可行托盘裁决（不再取首个兜底，issue #1331 §6）
+            self._record_step_failure(
+                task,
+                StepFailureStage.BOARD_RECHECK,
+                reason="no_prior_ambiguous",
+                evidence_ids=frame.evidence_ids,
+            )
             return AssemblyStepResult(
                 task=task,
                 failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
@@ -1240,6 +1348,12 @@ class AssemblyStepExecutor:
                 classification=classification,
             )
             if adjudication.action is BoardFollowAction.ABORT:
+                self._record_step_failure(
+                    task,
+                    StepFailureStage.BOARD_RECHECK,
+                    reason=f"adjudication_abort:{adjudication.reason.value}",
+                    evidence_ids=frame.evidence_ids,
+                )
                 return AssemblyStepResult(
                     task=task,
                     failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
@@ -1286,6 +1400,12 @@ class AssemblyStepExecutor:
                 "slot_block_disambiguation_failed",
                 f"{conflict.color} 冲突候选在观测帧中无法唯一定位（{len(candidates)} 个）",
             )
+            self._record_step_failure(
+                task,
+                StepFailureStage.BOARD_RECHECK,
+                reason="disambiguation_candidates_unresolved",
+                evidence_ids=frame.evidence_ids,
+            )
             return AssemblyStepResult(
                 task=task,
                 failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
@@ -1321,6 +1441,12 @@ class AssemblyStepExecutor:
             "agent",
             "slot_block_disambiguation_failed",
             f"{conflict.color} 槽/块高度消歧未决（探测失败或高度同判，不确定度重叠）",
+        )
+        self._record_step_failure(
+            task,
+            StepFailureStage.BOARD_RECHECK,
+            reason="disambiguation_unresolved",
+            evidence_ids=frame.evidence_ids,
         )
         return AssemblyStepResult(
             task=task,
