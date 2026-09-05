@@ -172,6 +172,7 @@ from simulator.render.materials import MATERIALS_DIR, load_material_catalog
 from simulator.render.optix.profile_service import OptixProfileService
 from simulator.render.state import RenderState
 from simulator.store.layout_store import LayoutStore
+from simulator.store.profile_store import ProfileStore
 from simulator.web.routes.arm import register_arm_routes
 from simulator.web.routes.layouts import register_layouts_routes
 from simulator.web.routes.mount import register_mount_routes
@@ -215,13 +216,15 @@ class PanelContext:
     字段 = `create_panel_app` 注入件 + web 层会话态（场景锁/旋转动画）。渲染面
     （#923/ADR 0025）：preview_capture 为面板预览出图服务（frame.jpeg 经 CaptureService
     快照出图）；render_state 为共享渲染状态唯一运行态（环境光档/材质/畸变的读写
-    都走它——旧「双 renderer 同步」已删，渲染器零状态）。
+    都走它——旧「双 renderer 同步」已删，渲染器零状态）；profile_store 为渲染档案
+    存储服务对象（issue #1410，#1411 路由消费）。
     """
 
     world: SimWorld
     preview_capture: CaptureService
     executor: MotionExecutor | None
     layout_store: LayoutStore
+    profile_store: ProfileStore  # 渲染档案存储层（issue #1410；#1411 路由消费）
     render_state: RenderState
     card_textures: CardTextureService
     optix_profiles: OptixProfileService  # OptiX 档位运行时切换（#961；非 optix 后端恒 unavailable）
@@ -277,6 +280,7 @@ def create_panel_app(
     preview_capture: CaptureService,
     executor: MotionExecutor | None = None,
     layout_store: LayoutStore | None = None,
+    profile_store: ProfileStore | None = None,
     render_state: RenderState | None = None,
     card_textures: CardTextureService | None = None,
     optix_profiles: OptixProfileService | None = None,
@@ -293,6 +297,11 @@ def create_panel_app(
 
     layout_store（issue #507）为布局存档存取服务对象引用注入（缺省自建指向仓库
     `data/sim_layouts/`）；runner 显式传入与启动恢复同一个实例。
+
+    profile_store（issue #1410）为渲染档案存取服务对象引用注入（缺省自建指向仓库
+    `data/sim_profiles/`）；存到 PanelContext 供 #1411 面板档案路由消费。本票只做
+    存储层接线：面板 route 尚未消费，render_state 缺省自建仍走 simulator.yaml
+    （不走档案，见下方 render_state 说明）。
 
     render_state（#923/ADR 0025）为共享渲染状态（环境光档/材质/畸变唯一运行态，
     runner 与 CAPTURE 服务传同一实例——两个出图链路消费同一状态）；缺省 None 时
@@ -336,6 +345,7 @@ def create_panel_app(
     app.mount("/materials", StaticFiles(directory=MATERIALS_DIR), name="materials-static")
     scene_lock = _SceneLock()
     store = layout_store if layout_store is not None else LayoutStore()
+    profile_store_obj = profile_store if profile_store is not None else ProfileStore()
     # 旋转步进动画执行器（issue #553/#561）：面板自有观感服务，与 world 共享同一实例
     yaw_animator = YawAnimator(world)
     ctx = PanelContext(
@@ -343,6 +353,7 @@ def create_panel_app(
         preview_capture=preview_capture,
         executor=executor,
         layout_store=store,
+        profile_store=profile_store_obj,
         render_state=render_state,
         card_textures=card_textures,
         optix_profiles=optix_profiles,

@@ -38,20 +38,27 @@ from simulator.world.layout import FLANGE_HOME_Z, default_world
 
 
 @pytest.fixture(autouse=True)
-def _no_surface_texture_synthesis(monkeypatch):
-    """编排测试不吃程序纹理首算（#991）。
+def _profile_root_isolated_with_no_texture_synthesis(monkeypatch, tmp_path):
+    """编排测试不写真实 data/sim_profiles 且不吃程序纹理首算（#991 / issue #1410）。
 
-    本文件替身渲染器（FakeJpegRenderer）不消费纹理字节，但 run_sim 首次
-    snapshot 会对带纹理声明的激活材质现算程序纹理（默认 painted_steel+
-    tray_default 在慢机上数秒，超过 5s 就绪窗口）——编排/清理链测试不该
-    依赖这笔纯开销。注入无纹理档案跳过现算（load_materials 注入缝既有
-    模式）；纹理生成数学由 tests/simulator/render/test_textures.py 锁定，
-    材质服务语义由 test_run_sim_render_state_receives_materials 以真实
-    档案覆盖（其自设 monkeypatch 后到优先，不受本 fixture 影响）。
+    run_sim 启动读激活渲染档案（issue #1410）——本文件全是编排测试：默认档案根
+    指向仓库 data/sim_profiles，测试不得写真实 data/；且真实默认材质带纹理声明，
+    首次 snapshot 会对激活材质现算程序纹理（默认 painted_steel + tray_default
+    在慢机上数秒，超过 5s 就绪窗口）。本 fixture 把 runner 的 ProfileStore 重定向
+    到 tmp 档案根并写入无纹理材质档案（reflective 无纹理声明，load_materials 注入
+    缝的档案化形态）——只伪造 I/O 边界（目录重定向），档案读写仍走真实 ProfileStore
+    全路径（名单/校验/指针）。需要自定义档案值的测试再 monkeypatch 覆盖。
     """
-    import simulator.runner as runner_module
+    from dataclasses import replace
 
-    monkeypatch.setattr(runner_module, "load_materials", lambda: {"table": "reflective"})
+    import simulator.runner as runner_module
+    from simulator.store.profile_store import ProfileStore, default_profile
+
+    root = tmp_path / "sim_profiles"
+    store = ProfileStore(root)
+    store.save("default", replace(default_profile(), materials={"table": "reflective"}))
+    store.write_active("default")
+    monkeypatch.setattr(runner_module, "ProfileStore", lambda _root: store)
 
 
 async def _run_sim_with_fake_renderers(**kwargs):
@@ -479,14 +486,23 @@ def test_run_sim_shares_single_card_texture_service(monkeypatch, tmp_path, wait_
 
 
 def test_run_sim_render_state_receives_materials(monkeypatch, tmp_path, wait_until):
-    """runner 渲染状态接线（#923）：RenderState 收 load_materials() 启动初值，面板
-    /api/materials/activate 写共享状态（CAPTURE 与面板预览同一 RenderState，下次
-    出图同步生效）、GET /api/materials 清单来自 MaterialCatalog 目录扫描。"""
+    """runner 渲染状态接线（#923 + issue #1410）：RenderState 收激活档案 materials
+    节的启动初值（原 load_materials 注入缝随档案化迁移为 ProfileStore 注入，本测试
+    覆盖该缝的档案形态），面板 /api/materials/activate 写共享状态（CAPTURE 与面板
+    预览同一 RenderState，下次出图同步生效）、GET /api/materials 清单来自
+    MaterialCatalog 目录扫描。"""
+    from dataclasses import replace
+
     import httpx
 
     import simulator.runner as runner_module
+    from simulator.store.profile_store import ProfileStore, default_profile
 
-    monkeypatch.setattr(runner_module, "load_materials", lambda: {"table": "white_paper", "tray_board": "tray_default"})
+    root = tmp_path / "profiles"
+    store = ProfileStore(root)
+    store.save("default", replace(default_profile(), materials={"table": "white_paper", "tray_board": "tray_default"}))
+    store.write_active("default")
+    monkeypatch.setattr(runner_module, "ProfileStore", lambda _root: store)
     # 真实档案带 paper 纹理声明，run_sim 首次 snapshot 会现算——xdist 满载下
     # 现算挤不进 5s 就绪窗口，先经生产公开 API 预热进程级缓存（#991）
     from simulator.render.textures import generate_surface_texture
@@ -532,6 +548,80 @@ def test_run_sim_render_state_receives_materials(monkeypatch, tmp_path, wait_unt
                     assert (
                         await http.post(f"{endpoints.panel_url}/api/materials/activate", json=bad)
                     ).status_code == 422
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(_run())
+
+
+def test_run_sim_render_state_receives_profile_values(monkeypatch, tmp_path, wait_until):
+    """runner 渲染状态接线（issue #1410）：RenderState 初值来自激活档案——畸变/
+    托盘框线线宽/材质三节都取 data/sim_profiles 激活档案（替换原先直接
+    load_camera_distortion/load_tray_print_line_width/load_materials 的装配），
+    面板三个 GET 端点回显档案值（默认档案值与 simulator.yaml 现行默认一致，
+    其余既有测试均走 fixture 默认档案）。"""
+    from dataclasses import replace
+
+    import httpx
+
+    import simulator.runner as runner_module
+    from simulator.render.textures import generate_surface_texture
+    from simulator.store.profile_store import ProfileStore, default_profile
+
+    root = tmp_path / "profiles"
+    store = ProfileStore(root)
+    base = default_profile()
+    store.save(
+        "比赛档",
+        replace(
+            base,
+            camera={
+                "focal": {},
+                "distortion": {"k1": 0.1, "k2": -0.02, "p1": 0.0, "p2": 0.0, "k3": 0.03},
+                "exposure": {},
+            },
+            tray_print={"ring_line_width": 0.00035},
+            materials={"table": "white_paper", "tray_board": "tray_default"},
+        ),
+    )
+    store.write_active("比赛档")
+    monkeypatch.setattr(runner_module, "ProfileStore", lambda _root: store)
+    generate_surface_texture("paper")  # white_paper 带纹理声明，预热进程级缓存（#991）
+
+    started: list[SimEndpoints] = []
+
+    async def _run() -> None:
+        task = asyncio.create_task(
+            _run_sim_with_fake_renderers(
+                host="127.0.0.1",
+                robot_port=0,
+                vision_port=0,
+                panel_port=0,
+                seed=42,
+                image_dir=tmp_path / "images",
+                time_scale=100.0,
+                layout_root=tmp_path / "layouts",
+                on_started=started.append,
+            )
+        )
+        try:
+            await wait_until(lambda: started, timeout=5.0)
+            assert started, "仿真三件套未在超时内就绪"
+            endpoints = started[0]
+            async with httpx.AsyncClient(trust_env=False) as http:
+                assert (await http.get(f"{endpoints.panel_url}/api/camera/distortion")).json() == {
+                    "k1": 0.1,
+                    "k2": -0.02,
+                    "p1": 0.0,
+                    "p2": 0.0,
+                    "k3": 0.03,
+                }
+                assert (await http.get(f"{endpoints.panel_url}/api/tray-print/line-width")).json() == {
+                    "ring_line_width": 0.00035
+                }
+                listed = (await http.get(f"{endpoints.panel_url}/api/materials")).json()
+                assert listed["surfaces"]["table"]["active"] == "white_paper"
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

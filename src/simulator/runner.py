@@ -53,11 +53,8 @@ import uvicorn
 
 from simulator.config.mount import (
     ToolheadMount,
-    load_camera_distortion,
     load_lighting_config,
-    load_materials,
     load_render_config,
-    load_tray_print_line_width,
 )
 from simulator.config.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
 from simulator.motion.motion_executor import MotionExecutor
@@ -71,6 +68,7 @@ from simulator.render.selection import RendererSelection, select_capture_rendere
 from simulator.render.state import RenderState
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.store.layout_store import LAYOUT_DIR_DEFAULT, LayoutStore
+from simulator.store.profile_store import DISTORTION_KEYS, PROFILE_DIR_DEFAULT, ProfileStore
 from simulator.web.app import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app
 from simulator.world.errors import SimulatorError
 from simulator.world.layout import default_world
@@ -120,6 +118,7 @@ async def run_sim(
     capture_fail: bool = False,
     mount: ToolheadMount | None = None,
     layout_root: str | Path = LAYOUT_DIR_DEFAULT,
+    profile_root: str | Path = PROFILE_DIR_DEFAULT,
     capture_renderer: SceneRenderer | None = None,
     panel_renderer: SceneRenderer | None = None,
     on_started: Callable[[SimEndpoints], None] | None = None,
@@ -133,6 +132,11 @@ async def run_sim(
     layout_root 为布局存档根目录（issue #507）：启动时自动恢复 last 指针指向的布局
     （指针缺失/存档损坏 → 警告日志 + 回默认布局；成功才刷新指针）。缺省取仓库
     `data/sim_layouts/`，测试可注入 tmp 目录。
+
+    profile_root 为渲染档案根目录（issue #1410）：启动时经 profile store 读激活
+    档案，畸变/托盘框线线宽/材质启动初值取自该档案（active.txt 缺失自动补 default
+    档案 + 警告、档案损坏抛错不静默回退）；默认档案值与 simulator.yaml 各节现行
+    默认一致。缺省取仓库 `data/sim_profiles/`，测试可注入 tmp 目录。
 
     capture_renderer / panel_renderer 为渲染 adapter 注入缝（对外签名只增不改）：
     panel_renderer 缺省构造 WebGL raster 预览渲染器；capture_renderer 缺省经
@@ -159,6 +163,11 @@ async def run_sim(
     # 渲染配置与共享渲染状态（#923/#925/ADR 0025）：RenderState 是环境光档/材质/畸变
     # 唯一运行态（CAPTURE 与面板预览两个出图链路共享）；render 节 backend 交给
     # select_capture_renderer 消费（webgl 严格 / optix 显式 / auto 分级降级）。
+    # 畸变/托盘框线线宽/材质启动初值来自渲染档案（issue #1410：store/profile_store
+    # 读激活档案——active.txt 缺失自动补 default 档案 + 警告、档案损坏抛错不静默
+    # 回退，对齐 runtime_config 口径）；默认档案值与 simulator.yaml 各节现行默认
+    # 一致故行为不变，旧键搬迁在 #1412。启动段与 layout_store 恢复/load_render_config
+    # 同风格：同步直接调用（首个 await 之前，不折腾事件循环）。
     # 任务卡像素契约服务（#960）单实例同时注入 RenderState（渲染解码）与
     # create_panel_app（上传校验）——两处共享同一缓存，不各建。
     render_config = load_render_config()
@@ -166,14 +175,17 @@ async def run_sim(
     from simulator.render.card_texture import CardTextureService
     from simulator.render.materials import load_material_catalog
 
+    profile_store = ProfileStore(Path(profile_root))
+    profile = profile_store.load_active()
+    camera_distortion = profile.camera["distortion"]
     card_textures = CardTextureService()
     render_state = RenderState(
         lighting=lighting_config.definition,
         materials=load_material_catalog(),
         active_lighting=lighting_config.active,
-        active_materials=load_materials(),
-        distortion=load_camera_distortion(),
-        tray_line_width=load_tray_print_line_width(),
+        active_materials=dict(profile.materials),
+        distortion=tuple(camera_distortion[key] for key in DISTORTION_KEYS),
+        tray_line_width=profile.tray_print["ring_line_width"],
         card_textures=card_textures,
     )
 
@@ -232,6 +244,7 @@ async def run_sim(
                 preview_service,
                 executor=executor,
                 layout_store=layout_store,
+                profile_store=profile_store,
                 render_state=render_state,
                 card_textures=card_textures,
                 optix_profiles=profile_service,
