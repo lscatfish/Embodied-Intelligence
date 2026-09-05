@@ -72,8 +72,8 @@ function bindMaterialChange() {
 // ---------- 镜头畸变调参（#795） ----------
 // 纯数值输入（无滑块——系数无直观量程）+ 逐参数注释（panel_logic DISTORTION_PARAMS，
 // owner 要求注释到每个参数）；改动即 POST 生效（GLSL 后处理，面板预览与 CAPTURE
-// 同步），「保存」显式写回 simulator.yaml、「重置」回读文件值（同 #469 定案：
-// 调参不自动落盘）。
+// 同步），「保存」显式写入激活设备档案、「重置」回读档案值（同 #469 定案：
+// 调参不自动落盘；写回目标自 simulator.yaml 迁移至档案 #1412）。
 const distortionValues = {}; // 系数名 → 数值（权威值）
 const distortionNumbers = {}; // 系数名 → number 元素
 
@@ -132,7 +132,7 @@ function bindDistortionSaveReload() {
     try {
       distortionStatus("");
       await postJson("/api/camera/distortion/save", {});
-      distortionStatus("已保存到 simulator.yaml");
+      distortionStatus("已保存到设备档案");
     } catch (error) {
       distortionStatus(error.message);
     }
@@ -153,8 +153,9 @@ function bindDistortionSaveReload() {
 // ---------- 托盘框线线宽（#1350） ----------
 // 单值数值输入（毫米，范围/步进 = panel_logic TRAY_LINE_WIDTH_UI）；改动即 POST
 // 生效（写服务端 RenderState，下次出图经快照载荷下发；面板侧同步推
-// applyTrayLineWidth 懒重建 decal），「保存」显式写回 simulator.yaml tray_print
-// 节、「重置」回读文件值（同 #469 定案：调参不自动落盘）。
+// applyTrayLineWidth 懒重建 decal），「保存」显式写入激活设备档案、「重置」回读
+// 档案值（同 #469 定案：调参不自动落盘；写回目标自 simulator.yaml 迁移至档案
+// #1412）。
 const trayLineWidthInput = () => document.getElementById("trayLineWidthInput");
 
 function trayLineWidthStatus(text) {
@@ -194,7 +195,7 @@ function bindTrayLineWidthControls() {
     try {
       trayLineWidthStatus("");
       await postJson("/api/tray-print/line-width/save", {});
-      trayLineWidthStatus("已保存到 simulator.yaml");
+      trayLineWidthStatus("已保存到设备档案");
     } catch (error) {
       trayLineWidthStatus(error.message);
     }
