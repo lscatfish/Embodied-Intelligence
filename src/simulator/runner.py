@@ -170,12 +170,13 @@ async def run_sim(
     # 渲染配置与共享渲染状态（#923/#925/ADR 0025）：RenderState 是环境光档/材质/畸变
     # 唯一运行态（CAPTURE 与面板预览两个出图链路共享）；render 节 backend 交给
     # select_capture_renderer 消费（webgl 严格 / optix 显式 / auto 分级降级）。
-    # 畸变/托盘框线线宽/材质启动初值来自渲染档案（issue #1410：store/profile_store
-    # 读激活档案——active.txt 缺失自动补 default 档案 + 警告、档案损坏抛错不静默
-    # 回退，对齐 runtime_config 口径）；默认档案值与 simulator.yaml 各节现行默认
-    # 一致故行为不变；simulator.yaml 遗留旧键（camera.k1..k3 / tray_print 节）经
-    # 上方 migrate_legacy_knobs 搬迁进档案（issue #1412）。启动段与 layout_store
-    # 恢复/load_render_config 同风格：同步直接调用（首个 await 之前，不折腾事件循环）。
+    # 畸变/托盘框线线宽/材质/相机视场角启动初值来自渲染档案（issue #1410：
+    # store/profile_store 读激活档案——active.txt 缺失自动补 default 档案 + 警告、
+    # 档案损坏抛错不静默回退，对齐 runtime_config 口径）；默认档案值与
+    # simulator.yaml 各节现行默认一致故行为不变；simulator.yaml 遗留旧键
+    # （camera.k1..k3 / tray_print 节）经上方 migrate_legacy_knobs 搬迁进档案
+    # （issue #1412）。启动段与 layout_store 恢复/load_render_config 同风格：
+    # 同步直接调用（首个 await 之前，不折腾事件循环）。
     # 任务卡像素契约服务（#960）单实例同时注入 RenderState（渲染解码）与
     # create_panel_app（上传校验）——两处共享同一缓存，不各建。
     render_config = load_render_config()
@@ -200,6 +201,7 @@ async def run_sim(
         active_materials=dict(profile.materials),
         distortion=tuple(camera_distortion[key] for key in DISTORTION_KEYS),
         tray_line_width=profile.tray_print["ring_line_width"],
+        camera_fov_deg=profile.camera["horizontal_fov_deg"],
         card_textures=card_textures,
     )
 

@@ -4,15 +4,16 @@
 // 保存/载入/删除三操作 + 列表（active 指针指向的档案标注「当前」）。本区无专用状态条，
 // 失败只 console.error（与 layout_panel 一致的安静风格）；操作后统一刷新列表
 // （同名覆盖/删除后下拉选中项可能失效，刷新列表让前端自洽）。
-// 档案覆盖三个渲染节：镜头畸变/托盘框线线宽/表面材质（POST /api/profiles/*，
-// 服务端 RenderState 唯一运行态，见 routes/profiles.py）。
+// 档案覆盖四个渲染节：镜头畸变/托盘框线线宽/相机视场角/表面材质
+// （POST /api/profiles/*，服务端 RenderState 唯一运行态，见 routes/profiles.py）。
 // 载入 = 渲染管线参数切换（不动场景/世界）：成功后走现有同步链路刷新面板——
 // pollView({force:true}) 同步场景与材质（observers.applyView 消费视图载荷
-// materials/lighting）+ render_controls 导出的 fetchDistortion/fetchTrayLineWidth
-// 回读畸变数值输入/框线线宽输入与场景 decal（禁止造第二条同步通道）。
+// materials/lighting）+ render_controls 导出的 fetchDistortion/fetchCameraFov/
+// fetchTrayLineWidth 回读畸变数值输入/视场角数值输入/框线线宽输入与场景 decal
+// （禁止造第二条同步通道）。
 
 import { postJson, pollView } from "./observers.js";
-import { fetchDistortion, fetchTrayLineWidth } from "./render_controls.js";
+import { fetchCameraFov, fetchDistortion, fetchTrayLineWidth } from "./render_controls.js";
 
 async function fetchProfiles() {
   try {
@@ -60,10 +61,11 @@ async function loadProfile() {
       console.error(`档案载入失败: ${resp.reason}`);
     } else {
       // 载入 = 渲染管线参数切换（不动世界）：强制拉最新视图同步场景/材质（视图载荷
-      // materials/lighting），畸变数值输入与框线线宽输入/场景 decal 经
+      // materials/lighting），畸变数值输入/视场角数值输入/框线线宽输入与场景 decal 经
       // render_controls 同一条回读链路刷新（load 后运行态只经服务端回读，无本地权威副本）
       await pollView({ force: true });
       await fetchDistortion();
+      await fetchCameraFov();
       await fetchTrayLineWidth();
     }
   } catch (error) {
