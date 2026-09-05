@@ -1190,8 +1190,12 @@ class TestAssemblyTask:
         # 叠放承载重观测在携带帧内，无额外 tray_locate 支撑帧）
         opening = [s for s in ctx.speech.spoken if "装配指令" in s]
         assert opening == ["识别完成，我将执行以下装配指令，共 6 步。"]
+        # 步首预告逐字锁定（与其余三套同口径）：前 5 条入槽 + 第 6 条叠放分型
         previews = [s for s in ctx.speech.spoken if s.startswith("第") and "放到" in s]
-        assert len(previews) == 6
+        assert previews == [
+            f"第{index}步，把{block}方块放到{tray}托盘上。"
+            for index, (block, tray) in enumerate(self._FIVE_TRAY_STEPS, start=1)
+        ] + ["第6步，把黄方块叠放到橙方块上。"]
         _assert_task_done_announcement(ctx, expected=True)
         _assert_report_evidence_projections(report)
         _assert_height_evidence_ids(tmp_path)
