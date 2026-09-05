@@ -34,7 +34,7 @@ from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import SceneRecognitionTask
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyTask, UnresolvedAssemblyStep
-from embodied_agent.camera.store import CameraModelStore
+from embodied_agent.camera.store import CameraModelStore, PlaneArchives
 from embodied_agent.config import AppConfig
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
@@ -68,15 +68,22 @@ from step_testkit import (  # noqa: E402
     make_height_stack,
     make_snapshot,
     recheck_frame,
+    six_direct_slots,
+    slot_obs,
     slot_priors,
+    source_block_frame,
     stack_carried_frame,
 )
 from testkit_data import (  # noqa: E402
+    CARRY_POSE,
     HOME,
     SCENE_OBS,
     SOURCE_POSE,
     TARGET_POSE,
     TASK_CARD_OBS,
+    WAYPOINT_CARRY_OBS,
+    WAYPOINT_CARRY_OBS_ALT1,
+    WAYPOINT_CARRY_OBS_ALT2,
     WAYPOINT_SOURCE_OBS,
     WAYPOINT_TARGET_OBS,
     block_instance_snapshot,
@@ -194,6 +201,11 @@ class FakeAssemblyBackend(OpenCVDetectBackend):
     def table_plane_touch_z(self):
         # 测试边界：台面接触存档恒在（#1362 装配步高度换算消费，测试台面 z=0）
         return 0.0
+
+    def plane_archives(self):
+        """测试边界：平面存档恒在（与 slot/table 接触常数同源，revision 固定 1；
+        #1397 动作目标组装按当前支撑平面 + 块高解算，替身无相机模型故直接给存档）。"""
+        return PlaneArchives(slot_floor_touch_z=0.06, table_touch_z=0.0, revision=1)
 
     async def detect_with_evidence(self, color, waypoint, capture_pose, *, plane=None):
         color_en = to_en(color)
@@ -343,6 +355,8 @@ def make_ctx(
     waypoints.set(TASK_CARD_OBS, SOURCE_POSE)
     waypoints.set(WAYPOINT_SOURCE_OBS, SOURCE_POSE)
     waypoints.set(WAYPOINT_TARGET_OBS, TARGET_POSE)
+    # 目标侧持块观察位（#1398 携带观察独立位）：不默认复用空载 target_area_obs
+    waypoints.set(WAYPOINT_CARRY_OBS, CARRY_POSE)
     # 未示教守卫（issue #1027）：HOME 模板已归零占位，复位/收尾 go_home 前须示教
     waypoints.set(HOME, RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0), note="原点")
 
@@ -449,6 +463,50 @@ class TestSceneTask:
 # 六步全流程配对（test_full_six_block_assembly 复检帧脚本按此出帧）
 _SIX_STEPS = (("红", "黄"), ("绿", "红"), ("蓝", "绿"), ("紫", "蓝"), ("橙", "紫"), ("黄", "橙"))
 
+# 四步入槽配对（4+0 合法组合，#1338 §二.2：无叠放）
+_FOUR_TRAY_STEPS = (("红", "黄"), ("绿", "红"), ("蓝", "绿"), ("紫", "蓝"))
+
+
+# ─── 整线回归公共断言（#1402：语音/报告/状态机顺序，四套全流程用例共用实现） ───
+
+
+def _assert_state_machine_order(explorer, step_count: int) -> None:
+    """新状态机顺序（#1402）：每步源区定位单帧先于抓取、目标侧携带单帧、复检单帧；
+    旧 tray_locate（先拍目标托盘再抓块）帧零调用（#1398 退役，服务端无默认双拍）。"""
+    stages = [call[0] for call in explorer.observe_calls]
+    assert stages == [
+        stage for _ in range(step_count) for stage in ("block_locate", "carried_recheck", "placement_check")
+    ]
+    assert "tray_locate" not in stages  # 旧「先拍托盘再抓块」定位帧随 #1398 退役
+
+
+def _assert_report_evidence_projections(report) -> None:
+    """#1400 报告投影（成功全流程口径）：每步失败统计/阶段/恢复/prerequisite/证据 ID
+    键齐全；零失败零恢复路径证据 ID 为空列表（非空证据链由失败/恢复用例与
+    height_catalog 证据承担，见 _assert_height_evidence_ids）。"""
+    for record in report["tasks"]:
+        assert record["step_failure_count"] == 0
+        assert record["failure_stages"] == []
+        assert record["recovery"] is None
+        assert record["prerequisite_unavailable"] is False
+        assert "evidence_ids" in record
+        assert record["evidence_ids"] == []
+
+
+def _assert_height_evidence_ids(tmp_path) -> None:
+    """高度证据链（#1402「证据 ID 非空」）：MULTIVIEW 开局建档逐实例测量证据经
+    service 记录并随 height_catalog 证据落盘，每条记录 evidence_ids 非空。"""
+    files = list((tmp_path / "evidence").glob("height_catalog_*.json"))
+    assert len(files) == 1
+    catalog = json.loads(files[0].read_text("utf-8"))
+    assert catalog["records"], "高度目录证据无记录"
+    assert all(record["evidence_ids"] for record in catalog["records"])
+
+
+def _assert_task_done_announcement(ctx, *, expected: bool) -> None:
+    """完成播报（#1402）：COMPLETED 收口播 task_done.wav；非成功收口（skips/failed）不发。"""
+    assert any(f.endswith("task_done.wav") for f in ctx.speech.files) is expected
+
 
 class TestAssemblyTask:
     @pytest.mark.asyncio
@@ -515,8 +573,9 @@ class TestAssemblyTask:
         assert latest_report(tmp_path)["status"] == "failed"
 
     @pytest.mark.asyncio
-    async def test_tray_missing_skipped_before_block_visit(self, tmp_path):
-        """目标区找不到托盘 → 播报托盘识别失败并跳过（换序后先于方块缺失判断，issue #188）。
+    async def test_tray_missing_skipped_after_pick_keeps_lifted(self, tmp_path):
+        """目标区找不到托盘 → 播报托盘识别失败并跳过（#1398 新顺序：源区定位 +
+        抓取先完成，目标侧携带单帧经 W6 三态闸判板状态不可信 → TRAY_POSE_UNCERTAIN）。
 
         三态：0 完成 = FAILED，start() 返回 False。"""
 
@@ -528,13 +587,14 @@ class TestAssemblyTask:
 
         tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=NoTrayVm())
-        # tray_locate 帧无目标色槽观测（空帧）→ W6 三态闸判「无拟合 = 板状态不可信」
+        # 目标侧携带单帧无目标色槽观测（空帧）→ W6 三态闸判「无拟合 = 板状态不可信」
         # TRAY_POSE_UNCERTAIN（不消费恒等传播的旧坐标；旧 TRAY_NOT_FOUND 并入闸语义）
-        explorer = FakeExplorer(frames={"tray_locate": [make_snapshot()]})
+        explorer = FakeExplorer(frames={"carried_recheck": [make_snapshot()]}, source_blocks=("RED",))
         runner = make_assembly_runner(ctx, explorer=explorer)
         assert await runner.start() is False  # FAILED
-        assert "GRIP" not in robot.commands
-        # 不去源区：复检帧未采（tray_locate 后链路短路）
+        assert "GRIP" in robot.commands  # 源区定位 + 抓取先完成（#1398 新顺序）
+        assert "RELEASE" not in robot.commands  # 保持抬升不释放
+        # 复检帧未采（携带帧板状态不可信后链路短路）
         assert all(stage != "placement_check" for stage, _site, _session, _roles in explorer.observe_calls)
         await ctx.announcer.wait_idle()
         assert any("位姿不可重建" in s for s in ctx.speech.spoken)
@@ -697,6 +757,77 @@ class TestAssemblyTask:
         assert all(r["height_m"] == pytest.approx(0.03) for r in records.values())
         revisions = [r["measurement_revision"] for r in records.values()]
         assert revisions == sorted(revisions)
+
+        # #1402 整线回归口径：完成播报（task_done.wav）+ 报告证据（#1400 投影 +
+        # 高度证据 ID 非空）+ 新状态机顺序（源区先于抓取、目标侧单帧、无旧定位帧）
+        _assert_task_done_announcement(ctx, expected=True)
+        _assert_report_evidence_projections(report)
+        _assert_height_evidence_ids(tmp_path)
+        _assert_state_machine_order(explorer, step_count=6)
+
+    @pytest.mark.asyncio
+    async def test_four_zero_full_flow(self, tmp_path):
+        """4 条入槽（4+0 合法组合，#1338 §二.2：四步入槽无叠放）全流程 →
+        COMPLETED，start() 返回 True。
+
+        #1402 整线回归口径：语音反馈（总起句 + 每步步首预告 + 完成播报）、报告
+        证据（#1400 投影字段 + 高度证据 ID 非空落盘）、新状态机顺序（源区先于
+        抓取、目标侧单帧、旧 tray_locate 帧零调用）。
+        """
+        tasks = [
+            AssemblyTask(seq=index, block_color=block, target_kind="tray", target_color=tray)
+            for index, (block, tray) in enumerate(_FOUR_TRAY_STEPS, start=1)
+        ]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, vm=SixBlockVm())
+        explorer = FakeExplorer(
+            frames={
+                "placement_check": [recheck_frame(b, t) for b, t in _FOUR_TRAY_STEPS],
+                # 入槽携带复核（#1338 §6 tray 路径）：目标侧单帧确认被携带块可见
+                "carried_recheck": [carried_tray_frame(b, t) for b, t in _FOUR_TRAY_STEPS],
+            },
+            source_blocks=("RED", "GREEN", "BLUE", "PURPLE"),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is True  # COMPLETED
+
+        # 4 轮抓放：4 槽被占（红→黄、绿→红、蓝→绿、紫→蓝）
+        assert robot.commands.count("GRIP") == 4
+        assert robot.commands.count("RELEASE") == 4
+        assert ctx.workspace.placement_of("红") == "黄"
+        assert ctx.workspace.placement_of("绿") == "红"
+        assert ctx.workspace.placement_of("蓝") == "绿"
+        assert ctx.workspace.placement_of("紫") == "蓝"
+        assert sum(1 for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)) == 4
+
+        # 语音：总起句 + 4 条步首预告 + 完成播报（issue #340 + #1402）
+        await ctx.announcer.wait_idle()
+        opening = [s for s in ctx.speech.spoken if "装配指令" in s]
+        assert opening == ["识别完成，我将执行以下装配指令，共 4 步。"]
+        previews = [s for s in ctx.speech.spoken if s.startswith("第") and "放到" in s]
+        assert previews == [
+            "第1步，把红方块放到黄托盘上。",
+            "第2步，把绿方块放到红托盘上。",
+            "第3步，把蓝方块放到绿托盘上。",
+            "第4步，把紫方块放到蓝托盘上。",
+        ]
+        _assert_task_done_announcement(ctx, expected=True)
+
+        # 报告：三态 COMPLETED + 实例解析 + #1400 投影 + 高度证据链
+        report = latest_report(tmp_path)
+        assert report["status"] == "completed"
+        assert report["card_total"] == 4
+        assert report["done"] == 4
+        assert report["skipped"] == 0
+        assert len(report["tasks"]) == 4
+        assert [record["seq"] for record in report["tasks"]] == [1, 2, 3, 4]
+        assert all(
+            record["target_ref"] is not None and record["target_ref"]["kind"] == "tray" for record in report["tasks"]
+        )
+        _assert_report_evidence_projections(report)
+        _assert_height_evidence_ids(tmp_path)
+
+        # 新状态机顺序（#1402）：源区先于抓取、目标侧携带单帧、复检单帧
+        _assert_state_machine_order(explorer, step_count=4)
 
     @pytest.mark.asyncio
     async def test_manual_mode_report_records_manual_consumption(self, tmp_path):
@@ -983,6 +1114,21 @@ class TestAssemblyTask:
         )
         assert [record["seq"] for record in report["tasks"]] == [1, 2, 3, 4, 5]
 
+        # #1402 整线回归口径：语音（总起句＋5 条步首预告＋完成播报）+ 报告证据
+        # （#1400 投影 + 高度证据 ID 非空）+ 新状态机顺序（源区先于抓取、目标侧单帧）
+        await ctx.announcer.wait_idle()
+        opening = [s for s in ctx.speech.spoken if "装配指令" in s]
+        assert opening == ["识别完成，我将执行以下装配指令，共 5 步。"]
+        previews = [s for s in ctx.speech.spoken if s.startswith("第") and "放到" in s]
+        assert previews == [
+            f"第{index}步，把{block}方块放到{tray}托盘上。"
+            for index, (block, tray) in enumerate(self._FIVE_TRAY_STEPS, start=1)
+        ]
+        _assert_task_done_announcement(ctx, expected=True)
+        _assert_report_evidence_projections(report)
+        _assert_height_evidence_ids(tmp_path)
+        _assert_state_machine_order(explorer, step_count=5)
+
     @pytest.mark.asyncio
     async def test_five_plus_one_stack_flow(self, tmp_path):
         """5 条入槽 + 1 条叠放（5+1 合法组合，#1338 §二.2）全流程 → COMPLETED。
@@ -1001,10 +1147,8 @@ class TestAssemblyTask:
                 # 前 5 条入槽复检帧 + 第 6 步叠放复检（黄块落在承载橙块顶面 = 紫槽位）
                 "placement_check": [recheck_frame(b, t) for b, t in self._FIVE_TRAY_STEPS]
                 + [recheck_frame("黄", "紫")],
-                # 叠放承载：橙块在紫槽位（support_locate 只被叠放步消费）
-                "support_locate": [recheck_frame("橙", "紫")],
                 # 携带复核：前 5 条入槽目标侧照片确认被携带块可见（#1338 §6 tray
-                # 路径），第 6 步叠放帧含承载橙 + 被携带黄
+                # 路径），第 6 步叠放帧含承载橙 + 被携带黄（叠放承载重观测在携带帧内）
                 "carried_recheck": [carried_tray_frame(b, t) for b, t in self._FIVE_TRAY_STEPS]
                 + [stack_carried_frame("黄", "橙", support_slot_color="紫")],
             },
@@ -1040,6 +1184,22 @@ class TestAssemblyTask:
         # 第 6 步播报为叠放分型（#1338 §八.3）
         await ctx.announcer.wait_idle()
         assert any("第6步，把黄方块叠放到橙方块上。" in s for s in ctx.speech.spoken)
+
+        # #1402 整线回归口径：总起句＋6 条步首预告＋完成播报、报告证据（#1400
+        # 投影 + 高度证据 ID 非空）、新状态机顺序（源区先于抓取、目标侧单帧；
+        # 叠放承载重观测在携带帧内，无额外 tray_locate 支撑帧）
+        opening = [s for s in ctx.speech.spoken if "装配指令" in s]
+        assert opening == ["识别完成，我将执行以下装配指令，共 6 步。"]
+        # 步首预告逐字锁定（与其余三套同口径）：前 5 条入槽 + 第 6 条叠放分型
+        previews = [s for s in ctx.speech.spoken if s.startswith("第") and "放到" in s]
+        assert previews == [
+            f"第{index}步，把{block}方块放到{tray}托盘上。"
+            for index, (block, tray) in enumerate(self._FIVE_TRAY_STEPS, start=1)
+        ] + ["第6步，把黄方块叠放到橙方块上。"]
+        _assert_task_done_announcement(ctx, expected=True)
+        _assert_report_evidence_projections(report)
+        _assert_height_evidence_ids(tmp_path)
+        _assert_state_machine_order(explorer, step_count=6)
 
     @pytest.mark.asyncio
     async def test_middle_step_unresolved_keeps_others(self, tmp_path):
@@ -1130,6 +1290,8 @@ class TestAssemblyTask:
         assert robot.commands.count("GRIP") == 1
         await ctx.announcer.wait_idle()
         assert any("前置条件未满足" in s for s in ctx.speech.spoken)
+        # #1402：非 COMPLETED 收口不发完成播报（task_done 只在三态 completed 时播）
+        _assert_task_done_announcement(ctx, expected=False)
         report = latest_report(tmp_path)
         assert report["status"] == "completed_with_skips"
         assert [record["status"] for record in report["tasks"]] == ["skipped", "completed"]
@@ -1137,6 +1299,169 @@ class TestAssemblyTask:
         # 依赖索引记录到报告（block 步依赖已确认承载实例）
         assert report["tasks"][0]["dependency"]["support"] == "红"
         assert report["tasks"][0]["dependency"]["support_instance_id"] is None
+        # #1400 报告投影：显式 prerequisite_unavailable 标记（依赖步骤失败/未满足），
+        # 依赖阻断步骤无失败统计（步未进入状态机）
+        assert report["tasks"][0]["prerequisite_unavailable"] is True
+        assert report["tasks"][0]["step_failure_count"] == 0
+        assert report["tasks"][0]["failure_stages"] == []
+        assert report["tasks"][0]["recovery"] is None
+        assert report["tasks"][0]["evidence_ids"] == []
+        # 无依赖执行的步骤照常投影为空统计（成功路径）
+        assert report["tasks"][1]["prerequisite_unavailable"] is False
+        assert report["tasks"][1]["step_failure_count"] == 0
+
+    @pytest.mark.asyncio
+    async def test_report_projects_failure_stats_and_recovery(self, tmp_path):
+        """失败统计/阶段/恢复结果报告投影（#1400）：携带复核全程未确认达到本步失败
+        次数上限（STEP_MAX_FAILURES，非 wall-clock 超时）→ 恢复链明确掉落；报告
+        逐字段投影 step_failure_count/failure_stages/recovery（kind+cause 全透出，
+        dropped 时 cause 为 None）/证据 ID（复拍失败与恢复帧证据透传，恒空已被
+        评审判定为证据链缺口——见 .scratch/reviews/1400-review.md P2-1）。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        explorer = FakeExplorer(
+            # 全阶段默认帧（带证据标记）：携带复核无被携带块（UNCONFIRMED×上限）；
+            # 恢复帧源区块在原位 = 明确掉落（不释放、实例连续性失效）
+            default=lambda: replace(recheck_frame("红", "黄", block_on_slot=False), evidence_ids=("ev-carry",)),
+            source_blocks=("RED",),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is False  # FAILED（0 完成）
+        report = latest_report(tmp_path)
+        assert report["status"] == "failed"
+        record = report["tasks"][0]
+        assert record["status"] == "skipped"
+        assert record["failure_reason"] == "carried_unconfirmed"
+        assert record["step_failure_count"] == 3
+        assert record["failure_stages"] == ["carry_confirm", "carry_confirm", "carry_confirm"]
+        # 恢复结果（kind+cause）随报告投影：dropped 无 cause 细分
+        assert record["recovery"] is not None
+        assert record["recovery"]["kind"] == "dropped"
+        assert record["recovery"]["cause"] is None
+        assert record["recovery"]["instance_id"] is not None
+        assert record["recovery"]["snapshot_revision"] is not None
+        assert record["prerequisite_unavailable"] is False
+        # 复拍失败证据（观察帧）与恢复帧证据（同帧工厂 "ev-carry"）保序去重投影
+        assert record["evidence_ids"] == ["ev-carry"]
+
+    @pytest.mark.asyncio
+    async def test_report_projects_failure_stages_across_phases(self, tmp_path):
+        """跨阶段失败累计报告投影（#1400）：复拍未确认（CARRY_CONFIRM）+ 目标侧
+        空帧板状态不可信（BOARD_RECHECK 单次安全失败）→ 步失败收口统一进恢复链
+        （终审 Spec P2-1：抓取后一切失败收口都先恢复——恢复帧源区红块在原位 =
+        明确掉落不释放）；失败计数跨阶段累计、阶段序列保序、恢复为 dropped、
+        证据 ID 随记录投影。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        # 备选持块观察位示教（生产配置三候选；make_ctx 只预置主位，用例补齐 ALT 位
+        # 使换点后第二次复核真正采帧消费空帧——否则换点不可达按失败次数换点自身收口）
+        ctx.robot.waypoints.set(WAYPOINT_CARRY_OBS_ALT1, CARRY_POSE)
+        ctx.robot.waypoints.set(WAYPOINT_CARRY_OBS_ALT2, CARRY_POSE)
+        explorer = FakeExplorer(
+            frames={
+                "carried_recheck": [
+                    # 携带未确认（带证据标记）：复拍失败证据随记录透传
+                    replace(recheck_frame("红", "黄", block_on_slot=False), evidence_ids=("ev-unconfirmed",)),
+                    # 空帧（带证据标记）：无拟合 = 板状态不可信（三态闸判 INCONSISTENT）
+                    replace(make_snapshot(), evidence_ids=("ev-board-inconsistent",)),
+                ],
+            },
+            source_blocks=("RED",),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is False  # FAILED（0 完成）
+        await ctx.announcer.wait_idle()
+        report = latest_report(tmp_path)
+        record = report["tasks"][0]
+        assert record["status"] == "skipped"
+        assert record["failure_reason"] == "tray_pose_uncertain"
+        assert record["step_failure_count"] == 2
+        assert record["failure_stages"] == ["carry_confirm", "board_recheck"]
+        # 恢复链收口（终审 Spec P2-1）：恢复帧源区红块在原位 → 明确掉落不释放
+        assert record["recovery"] is not None
+        assert record["recovery"]["kind"] == "dropped"
+        assert record["recovery"]["cause"] is None
+        assert record["prerequisite_unavailable"] is False
+        # 两阶段失败证据 ID 保序去重投影（CARRY_CONFIRM 的 ev-unconfirmed +
+        # BOARD_RECHECK 的 ev-board-inconsistent）
+        assert record["evidence_ids"] == ["ev-unconfirmed", "ev-board-inconsistent"]
+
+    @pytest.mark.asyncio
+    async def test_report_projects_completed_step_with_failures(self, tmp_path):
+        """已完成步骤带失败计数的报告投影（#1400）：复拍一次未确认后换点确认 →
+        步完成，报告如实投影 count=1/failure_stages（成功路径不吞失败事实）；
+        recovery 为 None（未进入恢复链）。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        ctx.robot.waypoints.set(WAYPOINT_CARRY_OBS_ALT1, CARRY_POSE)
+        ctx.robot.waypoints.set(WAYPOINT_CARRY_OBS_ALT2, CARRY_POSE)
+        explorer = FakeExplorer(
+            frames={
+                "carried_recheck": [
+                    replace(recheck_frame("红", "黄", block_on_slot=False), evidence_ids=("ev-unconfirmed",)),
+                    carried_tray_frame("红", "黄"),  # 换点后确认 → 完成
+                ],
+            },
+            source_blocks=("RED",),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is True  # COMPLETED
+        report = latest_report(tmp_path)
+        assert report["status"] == "completed"
+        record = report["tasks"][0]
+        assert record["status"] == "completed"
+        assert record["step_failure_count"] == 1
+        assert record["failure_stages"] == ["carry_confirm"]
+        assert record["recovery"] is None
+        assert record["prerequisite_unavailable"] is False
+        assert record["evidence_ids"] == ["ev-unconfirmed"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("kind", "recovery_frames", "recovery_config"),
+        [
+            # 原位放回：恢复帧原位无实体（块被携带）→ returned_to_origin
+            ("returned_to_origin", [make_snapshot()], None),
+            # 安全释放：原位被 BLUE 占用 + 预配置安全释放位 → recovery_released
+            (
+                "recovery_released",
+                [make_snapshot(tray_slots=[slot_obs("BLUE", (0.10, -0.20))] + list(six_direct_slots()))],
+                [[0.30, -0.30]],
+            ),
+        ],
+    )
+    async def test_report_projects_recovery_kind_and_cause(self, tmp_path, kind, recovery_frames, recovery_config):
+        """恢复结果种类报告投影（#1400 P2 修复）：returned_to_origin 与
+        recovery_released 两种恢复结果（kind+cause 全透出；两 kind 均为成功恢复，
+        cause 为 None）经报告逐字段投影；恢复状态只记录不建立放置关系。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        if recovery_config is not None:
+            ctx.config.recovery_safe_release_xy_m = recovery_config
+        explorer = FakeExplorer(
+            frames={
+                # 源区定位帧（source_blocks 关闭自动追加：恢复帧静态回放同色会误判掉落）
+                "block_locate": [source_block_frame("RED")],
+                "carried_recheck": [
+                    replace(recheck_frame("红", "黄", block_on_slot=False), evidence_ids=("ev-unconfirmed",))
+                    for _ in range(3)
+                ],
+                "recovery_check": recovery_frames,
+            },
+            source_blocks=(),
+        )
+        runner = make_assembly_runner(ctx, explorer=explorer)
+        assert await runner.start() is False  # FAILED（0 完成 1 跳过）
+        report = latest_report(tmp_path)
+        record = report["tasks"][0]
+        assert record["status"] == "skipped"
+        assert record["failure_reason"] == "carried_unconfirmed"
+        assert record["step_failure_count"] == 3
+        assert record["recovery"] is not None
+        assert record["recovery"]["kind"] == kind
+        assert record["recovery"]["cause"] is None  # 成功恢复无 cause 细分
+        assert record["recovery"]["instance_id"] is not None
+        assert record["recovery"]["snapshot_revision"] is not None
 
 
 # ─── 同色消歧（基坐标） ───

@@ -32,7 +32,9 @@ emit_asr 走真实语音事件链（orchestrator.run() 注册回调）。
 - 运动真值：完成后世界法兰 ≈ HOME 航点（引擎真值）。
 
 bootstrap 预期行为（#1333 W3b v2）：explorer 无条件区域探索建立托盘基线；
-观察采图（bootstrap/tray_locate/placement_check）经 LinkedVisionProxy 替身
+当前观察阶段（旧 tray_locate 已随 #1398 退役）：bootstrap（assembly_bootstrap）/
+height_catalog（开局建档与补测）/block_locate（源区定位）/carried_recheck（目标侧
+携带复核）/placement_check（复检），观察采图经 LinkedVisionProxy 替身
 （真采图落盘 + 仿真真值槽观测回放——OpenCV 默认颜色判据对渲染色检出不可靠，
 颜色档案为空）；多目块测量/抓放/复检链路全部真实服务对象。
 
@@ -83,6 +85,7 @@ from robot_protocol.waypoint_names import (
     SCENE_OBS,
     SOURCE_AREA_OBS,
     TARGET_AREA_OBS,
+    TARGET_CARRY_OBS,
     TASK_CARD_OBS,
 )
 from simulator.world.entities import BlockColor, BlockState
@@ -309,11 +312,14 @@ async def stack(tmp_path):
     rig.config.speech_assets_dir = str(tmp_path)
 
     # 航点示教：任务一拍照位 = 仿真拍照基准位姿（期 2 同款）；任务二任务卡/
-    # 源区/目标区观察位 = 实测定值（推导见模块 docstring）；HOME 用默认模板
+    # 源区/目标区观察位 = 实测定值（推导见模块 docstring）；目标侧持块观察位
+    # （#1398 携带观察独立位）沿目标区观察位同姿（仿真真值回放携带块 + 槽观测，
+    # 该位姿可达且光心覆盖托盘）；HOME 用默认模板
     rig.waypoints.set(SCENE_OBS, rig.capture_home)
     rig.waypoints.set(TASK_CARD_OBS, TASK_CARD_OBS_POSE)
     rig.waypoints.set(SOURCE_AREA_OBS, SOURCE_OBS_POSE)
     rig.waypoints.set(TARGET_AREA_OBS, TARGET_OBS_POSE)
+    rig.waypoints.set(TARGET_CARRY_OBS, TARGET_OBS_POSE)
     # 多目换位子站（issue #1332）：源区观察位横向 +150mm（光心仍对块区，视野内
     # 远基线候选位）；观察点序列 = observation_sites.json 配置（现场加站位不动代码）
     rig.waypoints.set("source_sub_1", _down_pose(SOURCE_OBS_POSE.x + 0.15, -0.018), note="源区多目补充位1")

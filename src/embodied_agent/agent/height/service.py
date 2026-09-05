@@ -42,16 +42,33 @@ from embodied_agent.agent.observation.models import (
     BlockObservation,
     ObservationTransition,
 )
+from embodied_agent.robot.placement.math import free_top_z
 from embodied_agent.vision.models import (
     BlockMeasurement,
     HeightQuality,
     ObservationSnapshot,
 )
 
-# ObservationTransition.kind 全集（agent/observation/models.py）不含 instance_ended——
-# 实例结束由 explorer.invalidate_instances 以 TrackState.ENDED 表达（不产事件），
-# 故只收敛真实词表可达的失效事件：moved/ambiguous/reappeared
-_INVALIDATING_TRANSITION_KINDS: frozenset[str] = frozenset({"moved", "ambiguous", "reappeared"})
+# ObservationTransition.kind 全集（agent/observation/models.py，Literal 九词）不含
+# instance_ended——实例结束由 explorer.invalidate_instances 以 TrackState.ENDED 表达
+# （不产事件）。失效判定（#1397）：仅身份无法连续证明（ambiguous 类）或测量质量
+# 不通过（record_multiview 的 UNRESOLVED 登记）使记录失效；同一实例移动/遮挡重现/
+# 采集失败不改变物理块高与实例身份，一律保高（measurement_revision 不变）。
+# 两个显式集合覆盖全集，各自语义见 apply_transitions。
+_INVALIDATING_TRANSITION_KINDS: frozenset[str] = frozenset({"ambiguous"})
+_KEEPING_TRANSITION_KINDS: frozenset[str] = frozenset(
+    {
+        "new",
+        "stable",
+        "moved",
+        "occluded",
+        "reappeared",
+        "board_moved",
+        "board_inconsistent",
+        "capture_failed",
+    }
+)
+_TRANSITION_KIND_SET: frozenset[str] = _INVALIDATING_TRANSITION_KINDS | _KEEPING_TRANSITION_KINDS
 
 
 def _log_module(module: str, action: str, message: str) -> None:
@@ -313,16 +330,30 @@ class BlockHeightService:
         session_id: str,
         transitions: Sequence[ObservationTransition],
     ) -> HeightSessionSnapshot:
-        """消费轨迹事件：moved/ambiguous/reappeared 置 INVALIDATED。
+        """消费轨迹事件（#1397 失效规则收口）：仅身份无法连续证明时置 INVALIDATED。
 
-        occluded、capture_failed 不使物理块高失效（普通遮挡/采集失败不等于移动）。
-        实例结束不产事件（explorer 以 TrackState.ENDED 表达，非 transition），
-        不在此列。
+        失效 kinds 只有 ``ambiguous``（同实例可能不同身份、无法唯一证明连续性，
+        经带 instance_id 的歧义事件触发）。注意：现行观察域（association.py 的
+        ``_ambiguous_transition``）产出的 ambiguous 事件 ``instance_id`` 恒为
+        None，本分支在现行链上不可达——保留为契约防御（词表语义完整 + 未知
+        kind 显式抛错），观察侧为歧义事件携带可回溯旧轨迹 ID 后立即生效；当前
+        「身份无法连续证明」的生效路径 = builder 重观测换新实例重建（旧 ID 不再
+        被引用）+ ``record_multiview`` 的 UNRESOLVED 登记（#1397 评审 S-P3-2）。
+        moved/reappeared 是
+        同一实例的轨迹连续性事件（association.py 唯一确认匹配复用轨迹 ID），
+        物理块高与实例身份不变——保高、不换 instance_id、measurement_revision
+        不变；occluded/capture_failed/board_moved/board_inconsistent 同样不使
+        块高失效。测量质量不通过（UNRESOLVED 登记）由 ``record_multiview``
+        表达，不在本方法内。kinds 必在失效/保高两集合之并集内，未知词表值
+        明确抛错（不静默）。实例结束不产事件（explorer 以 TrackState.ENDED 表达，
+        非 transition），不在此列。
         """
         session = self._require_session(session_id)
         records = dict(session.records)
         invalidated: list[str] = []
         for transition in transitions:
+            if transition.kind not in _TRANSITION_KIND_SET:
+                raise ValueError(f"未知轨迹事件 kind: {transition.kind!r}（高度服务只认识失效/保高词表）")
             if transition.kind not in _INVALIDATING_TRANSITION_KINDS:
                 continue
             record = records.get(transition.instance_id)
@@ -438,6 +469,23 @@ class BlockHeightService:
         )
         self._session = replace(session, remeasure_counts=counts, revision=session.revision + 1)
 
+    def height_revision(self, *, session_id: str, instance_id: str) -> int | None:
+        """当前实例高度档案 revision（#1399 验收移交项，公开只读查询）。
+
+        MULTIVIEW 返回该实例当前 VALID 记录的 ``measurement_revision``（缺档/
+        失效 = None）；MANUAL 返回会话冻结人工档案 revision（人工值按颜色维护、
+        无逐实例记录，全部实例共享同一人工 revision）。消费方（step 恢复链）
+        拿它与 ``PickOrigin.height_revision`` 比对——不一致 = 档案已重测/失效，
+        旧高度不得用于恢复释放（不得在未知高度上释放）。
+        """
+        session = self._require_session(session_id)
+        if session.mode is HeightSourceMode.MANUAL:
+            return session.manual_profile_revision
+        record = _valid_record_for(tuple(session.records.values()), instance_id)
+        if record is None:
+            return None
+        return record.measurement_revision
+
     def bind_to_observation(
         self,
         *,
@@ -452,11 +500,13 @@ class BlockHeightService:
         基准由调用方按 #1340 §二经 vision 侧 ``table_plane_touch_z()`` /
         ``slot_floor_touch_z()`` 取得后传入（本服务不持有相机存档）。人工模式
         不接触方块顶面，也不保存绝对顶面高度，顶面恒由支撑面+块高解算。
+        公式消费 ``robot/placement/math.py::free_top_z`` 单点（#1397 评审
+        S-P2-2：与组装目标同源、有限数值闸一致，禁止本处第二份加法实现）。
         """
         if resolved.instance_id != instance.instance_id:
             raise ValueError(f"解析结果实例 {resolved.instance_id} 与目标实例 {instance.instance_id} 不一致")
         height_m = resolved.height_m
-        top_contact_z_m = support_touch_z_m + height_m
+        top_contact_z_m = free_top_z(support_touch_z_m, height_m)
         return BlockMeasurement(
             instance_id=instance.instance_id,
             color=instance.color,
@@ -471,6 +521,10 @@ class BlockHeightService:
             angle_deg=instance.angle_deg,
             capture_pose=frame.capture_pose,
             bound_image_path=frame.image_path,
+            # 高度档案 revision（#1399）：解析结果的来源版本（MULTIVIEW=记录
+            # measurement_revision、MANUAL=人工档案 revision）随测量一起绑定，
+            # 供恢复目标组装校验「当前档案 revision 一致」（旧高度不得跨重测使用）
+            height_revision=resolved.source_revision,
         )
 
     # ─── 内部 ───

@@ -147,9 +147,10 @@ sim 自有面板内部通道」）；对外 GET /api/snapshot 一字不改（协
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -209,6 +210,20 @@ class _SceneLock:
     locked: bool = False
 
 
+class FailNextCaptureController(Protocol):
+    """一次一采图失败注入控制器（面板裁判模式，issue #1403）。
+
+    实现 = ``net.vision_server.SimVisionTcpServer``：``arm_fail_next_capture()``
+    置位后下一次视觉 TCP CAPTURE 回 ``FAILED;0;CAPTURE;`` 并自动解除。面板层
+    只持协议不持实现，由组合根（runner）注入工厂晚绑定。
+    """
+
+    @property
+    def fail_next_capture_armed(self) -> bool: ...
+
+    def arm_fail_next_capture(self) -> bool: ...
+
+
 @dataclass
 class PanelContext:
     """面板域路由共享上下文（issue #868）：组合根构造后注入各 `register_xxx_routes`。
@@ -230,6 +245,10 @@ class PanelContext:
     optix_profiles: OptixProfileService  # OptiX 档位运行时切换（#961；非 optix 后端恒 unavailable）
     scene_lock: _SceneLock  # 会话态场景锁（web 层）
     yaw_animator: YawAnimator  # 旋转步进动画（web 层）
+    # 一次一采图失败注入控制器工厂（issue #1403）：panel app 构造早于 vision
+    # server 创建（ADR 0025 启动顺序），组合根注入工厂晚绑定；None = 未接线
+    # （测试装配/无视觉 TCP），端点回 ok:false 不兜底
+    fail_next_capture: Callable[[], FailNextCaptureController | None] | None = None
 
     def view(self) -> dict:
         """面板视图载荷 + 会话态场景锁 + 光照/腕部光/材质（app 层附加）。
@@ -284,6 +303,7 @@ def create_panel_app(
     render_state: RenderState | None = None,
     card_textures: CardTextureService | None = None,
     optix_profiles: OptixProfileService | None = None,
+    fail_next_capture: Callable[[], FailNextCaptureController | None] | None = None,
 ) -> FastAPI:
     """创建仿真 Web 面板 FastAPI 应用（组合根，issue #868）。
 
@@ -315,6 +335,10 @@ def create_panel_app(
     optix_profiles（#961）为 OptiX 档位运行时切换服务；缺省 None 时自建恒
     unavailable 的服务（provider 无绑定——CAPTURE 选择结果缺失/非 optix 后端，
     面板档位控件禁用）。runner 注入经 provider 晚读真实选择结果的实例。
+
+    fail_next_capture（issue #1403）为一次一采图失败注入控制器**工厂**：
+    panel app 构造早于 vision server 创建（ADR 0025 启动顺序），组合根注入
+    ``lambda: vision_server`` 晚绑定；缺省 None = 未接线，对应端点回 ok:false。
     """
     app = FastAPI(title="仿真 Web 面板", docs_url=None, redoc_url=None, openapi_url=None)
     # 任务卡像素契约服务缺省自建（#960）：render_state 缺省装配时注入同一实例
@@ -359,6 +383,7 @@ def create_panel_app(
         optix_profiles=optix_profiles,
         scene_lock=scene_lock,
         yaw_animator=yaw_animator,
+        fail_next_capture=fail_next_capture,
     )
 
     # 世界层业务异常（如散摆空间不足）→ 409，错误原样透出，不兜底（组合根注册全局

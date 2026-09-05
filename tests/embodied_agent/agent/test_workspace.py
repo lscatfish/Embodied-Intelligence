@@ -12,17 +12,21 @@ from __future__ import annotations
 import sys
 from dataclasses import replace
 from pathlib import Path
+from typing import get_args, get_type_hints
 
 import pytest
 
 from embodied_agent.agent.observation.assessment import SceneAssessmentContext
 from embodied_agent.agent.observation.models import ObservationTransition, RelationState
+from embodied_agent.agent.tasks.assembly.models import RecoveryOutcome
 from embodied_agent.agent.workspace import (
     AssemblyWorkspace,
     BoardAbortReason,
     BoardFollowAction,
     BoardFollowTrigger,
     SlotState,
+    StepFailureStage,
+    StepRecoveryKind,
     WorkspaceObject,
 )
 from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation
@@ -696,3 +700,122 @@ class TestFollowSignificanceVerdict:
         assert ws.prior_positions(WorkspaceObject.tray("黄"))[0][0] == pytest.approx(
             TRAY_PRIORS["黄"][0] + 0.03, abs=1e-9
         )
+
+
+class TestStepFailureAndRecovery:
+    """单步失败统计与恢复状态（#1400）：workspace 聚合为单一事实源，step/task
+    只上报不自存；恢复释放不建立任何放置关系。"""
+
+    def _workspace(self) -> AssemblyWorkspace:
+        return AssemblyWorkspace(FailingCompensation())
+
+    def test_update_step_failure_accumulates_shared_count(self):
+        """全阶段共享单一计数：跨阶段累计（记录条数 = 失败次数）、失败阶段按发生
+        顺序保留，各步计数互相独立。"""
+        ws = self._workspace()
+
+        ws.update_step_failure(
+            step_seq=3, stage=StepFailureStage.LOCATE_SOURCE, reason="block_not_found", evidence_ids=("ev-a",)
+        )
+        ws.update_step_failure(step_seq=3, stage=StepFailureStage.CARRY_CONFIRM, reason="carried_unconfirmed")
+
+        stats = ws.step_stats(3)
+        assert stats.count == 2
+        assert stats.stages == ("locate_source", "carry_confirm")
+        assert [failure.reason for failure in stats.failures] == ["block_not_found", "carried_unconfirmed"]
+        assert stats.failures[0].evidence_ids == ("ev-a",)
+        assert stats.failures[0].recorded_at  # UTC ISO 时间戳已填充
+        assert stats.recovery is None
+        # 各步独立：未记录步骤为空统计
+        assert ws.step_stats(4).count == 0
+        assert ws.step_failure_count(3) == 2
+        assert ws.step_failure_count(4) == 0
+
+    def test_update_step_failure_rejects_invalid_stage(self):
+        """非法失败阶段在记录时校验拒绝（先验证后提交，与帧级原子纪律同口径）。"""
+        ws = self._workspace()
+
+        with pytest.raises(ValueError):
+            ws.update_step_failure(step_seq=1, stage="bogus_stage")  # type: ignore[arg-type]
+        assert ws.step_stats(1).count == 0  # 失败不半更新
+
+    def test_recovery_release_records_state_without_relations(self):
+        """恢复释放（RECOVERY_RELEASED 语义）只记录恢复状态：不建立
+        BlockOnSlotRelation/BlockOnBlockRelation（#1400 决议 5/#1399 §八.7）。"""
+        ws = self._workspace()
+
+        ws.record_recovery_release(
+            step_seq=1,
+            kind=StepRecoveryKind.RECOVERY_RELEASED,
+            instance_id="instance-x",
+            xy_m=(0.3, -0.3),
+            z_m=0.04,
+            cause=None,
+            evidence_ids=("recovery-ev",),
+            snapshot_revision=7,
+        )
+
+        stats = ws.step_stats(1)
+        assert stats.recovery is not None
+        assert stats.recovery.kind is StepRecoveryKind.RECOVERY_RELEASED
+        assert stats.recovery.instance_id == "instance-x"
+        assert stats.recovery.xy_m == (0.3, -0.3)
+        assert stats.recovery.snapshot_revision == 7
+        # 零放置关系：槽固连与叠放关系均为 None，且与恢复状态查询互不干扰
+        assert ws.relation_for_block("instance-x") is None
+        assert ws.block_on_block_relation("instance-x") is None
+
+    def test_recovery_release_records_returned_to_origin_with_none_cause(self):
+        """原位放回（returned_to_origin，cause 为 None）同样只记录状态、不建关系；
+        恢复记录与关系记录互相独立（后续正常放置仍可建立关系）。"""
+        ws = self._workspace()
+
+        ws.record_recovery_release(
+            step_seq=2,
+            kind=StepRecoveryKind.RETURNED_TO_ORIGIN,
+            instance_id="instance-y",
+            xy_m=(0.1, -0.2),
+            z_m=0.04,
+            evidence_ids=(),
+        )
+        ws.record_block_on_slot(instance_id="instance-y", slot_id="T_RED", reason="placement_action")
+
+        stats = ws.step_stats(2)
+        assert stats.recovery is not None
+        assert stats.recovery.kind is StepRecoveryKind.RETURNED_TO_ORIGIN
+        assert stats.recovery.cause is None
+        # 恢复状态与放置关系为两套独立聚合：后续正常放置仍建立固连关系
+        assert ws.relation_for_block("instance-y").established_by == "placement_action"
+
+    def test_recovery_kind_vocabularies_locked_1to1(self):
+        """恢复结果词汇表 1:1 映射锁定（#1400 双词表：#1399 ``RecoveryOutcome.kind``
+        Literal 与 workspace ``StepRecoveryKind`` 为分层双份定义，转换点
+        ``StepRecoveryKind(outcome.kind)`` 唯一）。任一侧增/删字面量而未同步另一侧
+        （转换即 ValueError、恢复状态静默丢失）本测试即红。"""
+        literals = get_args(get_type_hints(RecoveryOutcome)["kind"])
+        assert len(literals) == len(StepRecoveryKind)  # 一对一
+        for literal in literals:
+            assert StepRecoveryKind(literal).value == literal  # 每一侧字面量在另一侧可构造
+        # 反向：workspace 侧全部值都出现在 #1399 恢复结果合法字面量集合中
+        assert {member.value for member in StepRecoveryKind} == set(literals)
+
+    def test_recovery_release_rejects_invalid_kind(self):
+        """非法恢复结果种类在记录时校验拒绝（无半更新）。"""
+        ws = self._workspace()
+
+        with pytest.raises(ValueError):
+            ws.record_recovery_release(step_seq=1, kind="bogus_kind")  # type: ignore[arg-type]
+        assert ws.step_stats(1).recovery is None
+
+    def test_recovery_release_overwrites_latest_and_reset_clears(self):
+        """同一步反复记录 = 覆盖替换（最后一条为准）；reset_game 清空失败统计与
+        恢复状态（新一局从零计数）。"""
+        ws = self._workspace()
+        ws.update_step_failure(step_seq=1, stage=StepFailureStage.PICK, reason="pick_action_failed")
+        ws.record_recovery_release(step_seq=1, kind=StepRecoveryKind.NOT_RECOVERED, failure_code="release_failed")
+        ws.record_recovery_release(step_seq=1, kind=StepRecoveryKind.NOT_RECOVERED, failure_code="no_safe_release_spot")
+
+        assert ws.step_stats(1).recovery.failure_code == "no_safe_release_spot"  # 覆盖替换，最后一条为准
+        ws.reset_game()
+        assert ws.step_stats(1).count == 0
+        assert ws.step_stats(1).recovery is None
