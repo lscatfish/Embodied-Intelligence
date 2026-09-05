@@ -298,7 +298,6 @@ export default {
       if (!candidates.includes(this.trayCaptureWaypoint)) this.trayCaptureWaypoint = ''
     },
   },
-  },
   async mounted() {
     await Promise.all([
       this.loadZones(), this.loadWaypoints(), this.loadSites(), this.loadTrayProfile(),
