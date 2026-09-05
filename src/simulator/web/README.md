@@ -170,8 +170,8 @@ static/
   `POST /api/camera/distortion`（五系数全量，对 CAPTURE 与面板预览两个渲染器同步
   `set_distortion`，下次出图经 CapturePayload.distortion 由 GLSL 后处理生效；缺字段/
   非数值 422；只改运行态不落盘）+ `POST /api/camera/distortion/save`（
-  `_merge_into_active` 把五系数写入**激活渲染档案** distortion 节，其余节保留；
-  无畸变能力渲染器 409）+ `POST /api/camera/distortion/reload`（从激活档案重读
+  `ProfileStore.merge_into_active` 把五系数写入**激活渲染档案** distortion 节，其余
+  节保留；无畸变能力渲染器 409）+ `POST /api/camera/distortion/reload`（从激活档案重读
   系数重置运行态，指针缺失自动补 default、档案损坏 409——写回目标自 simulator.yaml
   迁移至档案，issue #1412）。
 - `web/routes/` — 路由子包（issue #868）：app.py 单工厂拆出的 7 域路由，每域一个
