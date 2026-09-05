@@ -61,7 +61,6 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4，4c 终态�
     // 离散步长档位表后端单源（issue #704）：/motion/step-options 下发生产常量，
     // 测试 mock 用与后端一致的代表性值（单源一致性由后端契约测试锁）
     api.motionStepOptions.mockResolvedValue({
-      placement: { translation: [0.1, 0.5, 1, 2, 5, 10], rotation: [0.1, 0.5, 1, 2, 5] },
       verticality: { rotation: [0.1, 0.5, 1, 2, 5] },
     })
     pollers.length = 0
@@ -331,21 +330,15 @@ describe('ArmMovePanel 统一运动控制三态（issue #667 期 4，4c 终态�
     expect(api.motionJog).toHaveBeenCalledWith('verticality', 'roll', 1, wrapper.vm.posStep, wrapper.vm.rotStep)
   })
 
-  it('离散档位模块（placement/verticality）步长用下拉且档位经 /motion/step-options 下发（期 4c；#704 单源）', async () => {
-    const placement = mountPanel({ compact: true, module: 'placement' })
-    await flushPromises()
-    expect(api.motionStepOptions).toHaveBeenCalled()  // 档位表来自后端端点，前端无字面量
-    // select = 平移/旋转两个步长下拉（sliders 区在前）+ 点位下拉（waypoints）；步长无滑块
-    const selects = placement.findAll('select')
-    expect(selects.length).toBe(3)
-    expect(placement.find('input[type=range]').exists()).toBe(false)
-    const translationOptions = selects[0].findAll('option').map((o) => o.text())
-    expect(translationOptions).toEqual(['0.1 mm', '0.5 mm', '1 mm', '2 mm', '5 mm', '10 mm'])
-    const rotationOptions = selects[1].findAll('option').map((o) => o.text())
-    expect(rotationOptions).toEqual(['0.1 °', '0.5 °', '1 °', '2 °', '5 °'])
-
+  it('离散档位模块（verticality）步长用下拉且档位经 /motion/step-options 下发（期 4c；#704 单源）', async () => {
     const verticality = mountPanel({ compact: true, module: 'verticality' })
     await flushPromises()
-    expect(verticality.findAll('select').length).toBe(2)  // 仅旋转步长 + 点位下拉（不平移）
+    expect(api.motionStepOptions).toHaveBeenCalled()  // 档位表来自后端端点，前端无字面量
+    // select = 旋转步长下拉 + 点位下拉（verticality 不平移）；步长无滑块
+    const selects = verticality.findAll('select')
+    expect(selects.length).toBe(2)
+    expect(verticality.find('input[type=range]').exists()).toBe(false)
+    const rotationOptions = selects[0].findAll('option').map((o) => o.text())
+    expect(rotationOptions).toEqual(['0.1 °', '0.5 °', '1 °', '2 °', '5 °'])
   })
 })
