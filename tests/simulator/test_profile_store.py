@@ -501,18 +501,19 @@ def test_default_profile_matches_current_defaults() -> None:
 
 
 def test_distortion_keys_contract_matches_mount_save_order(tmp_path) -> None:
-    """ST-2 键序契约锁定：DISTORTION_KEYS 与 config/mount.save_camera_distortion
-    写回的畸变键序一致（同一 OpenCV 惯例 k1,k2,p1,p2,k3——runner 按本常量组五元组
-    喂 RenderState，mount 按私有 `_CAMERA_LENS_KEYS` zip 写回，两份定义键序漂移会
-    导致畸变静默错位）。行为级契约（公开 API 消费），不读私有；mount.py 公开
-    CAMERA_LENS_KEYS 单源化在 #1411/#1412 落档跟进，届时改单源 import。"""
-    from simulator.config.mount import save_camera_distortion
+    """ST-2 键序契约锁定（#1412 评审遗留 S-4 单源化）：DISTORTION_KEYS 就是
+    config.mount.CAMERA_LENS_KEYS 同一对象（仓库内畸变五键序唯一定义，mount
+    写回链/档案 schema/runner 装配共用），并与 save_camera_distortion 写回键序
+    一致（同一 OpenCV 惯例 k1,k2,p1,p2,k3——runner 按本键序组五元组喂
+    RenderState 才不会畸变错位）。行为级契约指向单源，不再锁字面量副本。"""
+    from simulator.config.mount import CAMERA_LENS_KEYS, save_camera_distortion
 
+    assert DISTORTION_KEYS is CAMERA_LENS_KEYS  # 单源化：同一对象，无第二份定义
+    assert tuple(DISTORTION_KEYS) == ("k1", "k2", "p1", "p2", "k3")
     cfg = tmp_path / "simulator.yaml"
     save_camera_distortion((0.1, 0.2, 0.3, 0.4, 0.5), cfg)
     raw = yaml.safe_load(cfg.read_text(encoding="utf-8"))
     assert list(raw["camera"]) == list(DISTORTION_KEYS)
-    assert DISTORTION_KEYS == ("k1", "k2", "p1", "p2", "k3")
 
 
 # ---------- 模块级便捷入口与默认根 ----------

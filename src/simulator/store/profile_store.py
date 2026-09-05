@@ -50,6 +50,7 @@ from types import MappingProxyType
 import yaml
 
 from simulator.config.mount import (
+    CAMERA_LENS_KEYS,
     DEFAULT_MATERIALS,
     DEFAULT_TRAY_LINE_WIDTH_M,
     MATERIAL_SURFACES,
@@ -70,9 +71,11 @@ DEFAULT_PROFILE_NAME = "default"
 _PROFILE_NAME_RE = re.compile(r"^[0-9A-Za-z_\-\u4e00-\u9fff]{1,32}$")
 # camera 节子键白名单（focal/exposure 为 #1413/#1414 预留节，当前仅空映射合法）
 _CAMERA_KEYS = ("focal", "distortion", "exposure")
-# 畸变五系数键序（键序固定 = OpenCV 惯例次序；与 config/mount.py `_CAMERA_LENS_KEYS`
-# 镜像——该常量在 mount.py 为私有，档案 schema 的键序契约在此公开）
-DISTORTION_KEYS = ("k1", "k2", "p1", "p2", "k3")
+# 畸变五系数键序（OpenCV 惯例次序，键序单一来源 = config/mount.CAMERA_LENS_KEYS，
+# issue #1412 评审遗留 S-4：mount 写回链/档案 schema/runner 装配共用同一份定义，
+# 防止两份键序漂移导致畸变静默错位）；名字保留 DISTORTION_KEYS 供档案域消费方
+# （runner 装配、键序契约测试）沿用
+DISTORTION_KEYS = CAMERA_LENS_KEYS
 # 顶层节白名单
 _PROFILE_SECTIONS = ("version", "camera", "tray_print", "materials", "blocks")
 
