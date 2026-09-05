@@ -13,6 +13,7 @@ from embodied_agent.agent.context import CancellationGuard, TaskCancelledError
 from embodied_agent.agent.height.models import HeightSourceMode
 from embodied_agent.agent.observation.models import RegionStatus
 from embodied_agent.agent.tasks.assembly.entity import (
+    EntityResolveFailure,
     ResolvedTaskEntities,
     confirmed_support_instance,
     resolve_task_entities,
@@ -23,7 +24,7 @@ from embodied_agent.agent.tasks.assembly.step import (
 )
 from embodied_agent.agent.tasks.base import BaseTask
 from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityKind
-from embodied_agent.agent.workspace import BoardAlignResult
+from embodied_agent.agent.workspace import BoardAlignResult, StepRecoveryRecord, StepStats
 from embodied_agent.ai.models import AssemblyResult, AssemblyTask, UnresolvedAssemblyStep
 from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
 from robot_protocol.colors import to_zh
@@ -42,6 +43,22 @@ _CONFIRMATION_LOG_TEXT = {
 }
 
 
+def _recovery_dict(record: StepRecoveryRecord | None) -> dict | None:
+    """恢复结果报告投影（#1400）：kind+cause 必投影，其余字段完整透出。"""
+    if record is None:
+        return None
+    return {
+        "kind": record.kind.value,
+        "instance_id": record.instance_id,
+        "xy_m": list(record.xy_m) if record.xy_m is not None else None,
+        "z_m": record.z_m,
+        "failure_code": record.failure_code,
+        "cause": record.cause,
+        "evidence_ids": list(record.evidence_ids),
+        "snapshot_revision": record.snapshot_revision,
+    }
+
+
 @dataclass
 class StepExecutionRecord:
     """单条装配步骤的执行记录（runner 拥有，供报告/证据）。
@@ -49,7 +66,10 @@ class StepExecutionRecord:
     status：completed = 步骤完成；skipped = 运行时跳过（依赖阻断/实体解析失败/
     executor 失败）；unresolved = 解析层未决步骤（未进入执行）。resolution 为
     工作区派生的实体解析结果（源解析由 step 观测权威完成，source_instance_id
-    取执行实际实例）。
+    取执行实际实例）。#1400 新增报告投影：step_failure_count/failure_stages 取
+    workspace 失败统计聚合（单一事实源，只读投影不自存）；recovery 为携带失败
+    恢复结果（kind+cause）；prerequisite_unavailable 为依赖步骤失败后叠放步骤
+    的显式阻断标记；evidence_ids 为失败/恢复证据 ID（保序去重）。
     """
 
     seq: int
@@ -63,9 +83,15 @@ class StepExecutionRecord:
     dependency: Mapping[str, object] | None = None
     resolution: ResolvedTaskEntities | None = None
     source_instance_id: str | None = None
+    # #1400：失败统计/恢复状态/依赖显式标记/证据 ID（报告投影）
+    step_failure_count: int = 0
+    failure_stages: tuple[str, ...] = ()
+    recovery: dict | None = None
+    prerequisite_unavailable: bool = False
+    evidence_ids: tuple[str, ...] = ()
 
     def as_dict(self) -> dict:
-        """报告投影（原始/规范步骤、依赖、实例解析、每步状态）。"""
+        """报告投影（原始/规范步骤、依赖、实例解析、每步状态、失败统计与恢复）。"""
         return {
             "seq": self.seq,
             "raw_seq": self.raw_seq,
@@ -83,6 +109,11 @@ class StepExecutionRecord:
                 self.resolution.target.as_dict() if self.resolution is not None and self.resolution.target else None
             ),
             "source_instance_id": self.source_instance_id,
+            "step_failure_count": self.step_failure_count,
+            "failure_stages": list(self.failure_stages),
+            "recovery": self.recovery,
+            "prerequisite_unavailable": self.prerequisite_unavailable,
+            "evidence_ids": list(self.evidence_ids),
         }
 
 
@@ -514,6 +545,10 @@ class AssemblyTaskRunner(BaseTask):
                 failure=resolution.failure.value,
                 dependency=dependency_state,
                 resolution=resolution,
+                # #1400：依赖步骤失败后的叠放步骤显式阻断标记（报告投影，替代仅
+                # 从 failure_reason 字符串解析的隐式判定）
+                prerequisite_unavailable=resolution.failure is EntityResolveFailure.PREREQUISITE_UNAVAILABLE,
+                step_stats=self.ctx.workspace.step_stats(task.seq),
             )
             return False
 
@@ -547,6 +582,7 @@ class AssemblyTaskRunner(BaseTask):
                 dependency=dependency_state,
                 source_instance_id=result.block_selection.instance_id if result.block_selection is not None else None,
                 resolution=resolution,
+                step_stats=self.ctx.workspace.step_stats(task.seq),
             )
             return False
 
@@ -585,6 +621,8 @@ class AssemblyTaskRunner(BaseTask):
             dependency=dependency_state,
             source_instance_id=result.block_selection.instance_id if result.block_selection is not None else None,
             resolution=resolution,
+            # #1400：步内失败（如复拍一次后确认）也如实投影到完成的步骤记录
+            step_stats=self.ctx.workspace.step_stats(task.seq),
         )
         return True
 
@@ -628,13 +666,18 @@ class AssemblyTaskRunner(BaseTask):
         dependency: Mapping[str, object] | None = None,
         source_instance_id: str | None = None,
         resolution: ResolvedTaskEntities | None = None,
+        step_stats: StepStats | None = None,
+        prerequisite_unavailable: bool = False,
     ) -> None:
         """记录一条执行记录（frozen 语义的组装口，不暴露可变列表内部）。
 
         ``resolution`` 由调用方（``execute_one`` 步首）传入执行时的工作区派生
         实体解析结果，本方法不再执行后重解析（#1367 评审 P1：执行完成后目标
         托盘已被本步占据，重解析会命中「槽已占用」导致报告实例解析字段系统性
-        失真——报告须记录执行时的解析结果）。
+        失真——报告须记录执行时的解析结果）。``step_stats``（#1400）为 workspace
+        失败统计/恢复状态只读视图（报告投影唯一消费口，只读不自存）；
+        ``prerequisite_unavailable`` 为依赖步骤失败后叠放步骤的显式阻断标记
+        （#1400，见 ``execute_one`` 依赖阻断分支）。
         """
         if isinstance(step, UnresolvedAssemblyStep):
             seq = step.raw_seq if step.raw_seq is not None else step.array_index + 1
@@ -661,6 +704,16 @@ class AssemblyTaskRunner(BaseTask):
                 resolution=resolution,
                 source_instance_id=source_instance_id,
             )
+        if step_stats is not None:
+            # #1400 报告投影：失败统计/恢复状态/证据 ID 只读投影（workspace 单一事实源）
+            record.step_failure_count = step_stats.count
+            record.failure_stages = step_stats.stages
+            record.recovery = _recovery_dict(step_stats.recovery)
+            evidence_pool = [evidence for failure in step_stats.failures for evidence in failure.evidence_ids]
+            if step_stats.recovery is not None:
+                evidence_pool.extend(step_stats.recovery.evidence_ids)
+            record.evidence_ids = tuple(dict.fromkeys(evidence_pool))
+        record.prerequisite_unavailable = prerequisite_unavailable
         self._step_records.append(record)
 
     def _emit_activity(self, activity: TaskActivity) -> None:
