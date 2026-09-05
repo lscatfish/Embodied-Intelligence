@@ -21,7 +21,8 @@
 // - controllers/mount_panel.js：工具头安装参数调参；
 // - controllers/render_controls.js：灯光/材质下拉 change + 镜头畸变调参；
 // - controllers/panel_actions.js：吸盘/扶正/yaw 步进 + 面板消息；
-// - controllers/layout_panel.js：布局存档。
+// - controllers/layout_panel.js：布局存档；
+// - controllers/profile_panel.js：设备档案（新建/切换/保存/删除，issue #1411）。
 // panel_logic.js / pump_audio.js / scene/** / index.html 不动（#487 / #871 / #752）。
 //
 // 数据源：sim 内部通道 GET /api/panel/view。本前端是纯渲染 + 事件回传，不再自建
@@ -44,6 +45,7 @@ import { init as initMountPanel } from "./controllers/mount_panel.js";
 import { init as initRenderControls } from "./controllers/render_controls.js";
 import { init as initPanelActions } from "./controllers/panel_actions.js";
 import { init as initLayoutPanel } from "./controllers/layout_panel.js";
+import { init as initProfilePanel } from "./controllers/profile_panel.js";
 import { createPanelState } from "./panel_state.js";
 import { PumpAudio } from "./pump_audio.js";
 
@@ -85,6 +87,7 @@ async function boot() {
   initArmPanel(state, { scene });
   initPanelActions(state, { scene });
   initLayoutPanel(state, { scene });
+  initProfilePanel(state, { scene });
   setInterval(pollView, VIEW_INTERVAL_MS);
   setInterval(refreshCameraFrame, FRAME_INTERVAL_MS);
   refreshCard(1);

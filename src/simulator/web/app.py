@@ -7,8 +7,8 @@
 
 **组合根（issue #868）**：本模块是组装入口，不再持有路由 handler——构造
 `PanelContext`（共享状态：world/renderer/executor/layout_store/capture_renderer/
-scene_lock/yaw_animator + `view()` 视图载荷）后，把 6 个 `web/routes/` 域路由
-（scene/layouts/render/panel/arm/mount）逐个 `register_xxx_routes(router, ctx)`
+scene_lock/yaw_animator + `view()` 视图载荷）后，把 7 个 `web/routes/` 域路由
+（scene/layouts/render/panel/arm/mount/profiles）逐个 `register_xxx_routes(router, ctx)`
 注册进 FastAPI；SimulatorError 全局 handler（→409）、`/materials/` 与 `/` 静态
 挂载留在本层。路由路径/HTTP 方法/请求模型/状态码/返回载荷与拆分前一字不差。
 
@@ -62,6 +62,13 @@ handler 实现归属见 `web/routes/` 各域模块）：
 - POST /api/layouts/save             {name} 保存当前布局快照（持有中 ok:false + 原因；运动中 409）
 - POST /api/layouts/load             {name} 载入布局（场景锁/运动中 409；未知名 404；持有中/损坏 ok:false + 原因）
 - POST /api/layouts/delete           {name} 删除布局（未知名 404）
+- GET  /api/profiles                 设备档案列表 {"names": [...], "active": 名|None}（issue #1411）
+- POST /api/profiles/save            {name} 保存当前渲染运行态为档案（畸变/线宽/材质三节；
+                                     同名覆盖三节保留其余节；损坏/非法名 ok:false + 原因；
+                                     成功后写激活指针）
+- POST /api/profiles/load            {name} 载入档案到渲染运行态（未知名 404；
+                                     损坏 ok:false + 原因；成功后写激活指针）
+- POST /api/profiles/delete          {name} 删除档案（未知名 404；删除激活档案时清指针）
 - GET  /api/render/lighting          当前环境光档预设 {"preset": <id>}（渲染器实例属性）
 - POST /api/render/lighting          {preset} 切换环境光档：对 CAPTURE 与面板预览两个
                                      渲染器 set_lighting（#795 双光源模型，只动环境层——
@@ -177,6 +184,7 @@ from simulator.web.routes.arm import register_arm_routes
 from simulator.web.routes.layouts import register_layouts_routes
 from simulator.web.routes.mount import register_mount_routes
 from simulator.web.routes.panel import register_panel_routes
+from simulator.web.routes.profiles import register_profiles_routes
 from simulator.web.routes.render import register_render_routes
 from simulator.web.routes.scene import register_scene_routes
 from simulator.web.yaw_animator import YawAnimator
@@ -368,7 +376,7 @@ def create_panel_app(
 
     app.add_exception_handler(SimulatorError, _simulator_error_handler)
 
-    # 6 域路由（issue #868）：每域一个 APIRouter，经 register_xxx_routes(router, ctx)
+    # 7 域路由（issue #868）：每域一个 APIRouter，经 register_xxx_routes(router, ctx)
     # 注册（HTTP 面与拆分前单工厂一字不差）
     for register in (
         register_scene_routes,
@@ -377,6 +385,7 @@ def create_panel_app(
         register_panel_routes,
         register_arm_routes,
         register_mount_routes,
+        register_profiles_routes,
     ):
         router = APIRouter()
         register(router, ctx)

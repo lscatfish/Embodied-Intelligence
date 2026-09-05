@@ -93,6 +93,7 @@ static/
     render_controls.js  # 灯光/材质下拉 change + 镜头畸变调参 + OptiX 档位应用/保存/重置（#961）
     panel_actions.js    # 吸盘/扶正/yaw 步进 + 面板消息
     layout_panel.js     # 布局存档
+    profile_panel.js    # 设备档案（新建/切换/保存/删除，issue #1411）
   package.json          # {"type": "module"}：使 node 按 ES module 解析 panel_logic.js
   vendor/               # 已入库（git 跟踪），clone 即有
     three.module.min.js # r185 主件（内部 import ./three.core.min.js）
@@ -114,7 +115,7 @@ static/
 
 - `app.py` — 组合根（issue #868）：`create_panel_app(world, renderer, executor=None,
   layout_store=None, capture_renderer=None)` 构造 `PanelContext` + 注册 `web/routes/`
-  六域路由 + SimulatorError 全局 handler + `/materials/` 与 `/` 静态挂载；REST 端点
+  七域路由 + SimulatorError 全局 handler + `/materials/` 与 `/` 静态挂载；REST 端点
   handler 实现已迁 `web/routes/`（见下条目），本条目的端点协议语义仍为准确参考。
   通信为 REST 轮询（V1 不上
   Socket.IO，理由见 `app.py` 模块 docstring）；**面板内部视图通道**
@@ -172,12 +173,13 @@ static/
   `save_camera_distortion` 写回 simulator.yaml camera 节，ruamel round-trip；无畸变
   能力渲染器 409）+ `POST /api/camera/distortion/reload`（从文件重读系数重置运行态，
   文件缺失/键缺省 → 全零、文件损坏 409）。
-- `web/routes/` — 路由子包（issue #868）：app.py 单工厂拆出的 6 域路由，每域一个
+- `web/routes/` — 路由子包（issue #868）：app.py 单工厂拆出的 7 域路由，每域一个
   `register_xxx_routes(router, ctx)`（ctx = app.py 组合根构造的 `PanelContext`）；
   端点归属：`scene.py`（视图/画面/裁判拖拽/随机重置/任务卡/场景锁，14 端点）、
-  `layouts.py`（布局存档，4 端点）、`render.py`（环境光档/表面材质/镜头畸变/OptiX 档位，12 端点），
+  `layouts.py`（布局存档，4 端点）、`render.py`（环境光档/表面材质/镜头畸变/OptiX 档位，16 端点），
   `panel.py`（吸盘按钮/扶正/yaw 步进，5 端点）、`arm.py`（机械臂点动/直达，2 端点）、
-  `mount.py`（工具头安装参数，4 端点）；HTTP 面与拆分前一字不差（既有测试零改动）。
+  `mount.py`（工具头安装参数，4 端点）、`profiles.py`（设备档案：列表/保存/载入/
+  删除，4 端点，issue #1411）；HTTP 面与拆分前一字不差（既有测试零改动）。
 - `static/index.html` / `static/app.js` — 观察窗（轨道视角）、腕部相机画面
   （img 轮询 `/api/frame.jpeg`）、裁判拖拽（raycast 到桌面平面，pointerup
   时 POST 写世界）、随机/重置/锁定/任务卡上传控件、状态栏（法兰位姿 RPY、
@@ -204,7 +206,16 @@ GET/POST `/api/render/optix-profile`，不进 10Hz panel view 轮询）——「
 simulator.yaml `render.optix.profile`，「重置」读文件值走同一热切路径；非 OptiX
 后端控件禁用（backend 运行期固定），切换期间禁用全部控件并显示状态，失败重新
 GET 权威状态；中文 label 纯逻辑在 panel_logic.js `OPTIX_PROFILE_LABELS` 等
-（full_resolution 固定「全分辨率」，node 单测覆盖）。**点选 + 姿态人工干预
+（full_resolution 固定「全分辨率」，node 单测覆盖）。**设备档案区（issue #1411）**：
+档案名输入 + 保存 + 下拉选择 + 载入/删除（位置在「布局存档」之前）——保存当前
+渲染运行态（镜头畸变/托盘框线线宽/表面材质三节）为命名档案
+（POST `/api/profiles/save`，同名覆盖三节保留其余节、成功写激活指针），载入
+（`/api/profiles/load`）切换 RenderState 三节并写激活指针（未知名 404、损坏
+ok:false + 原因），删除（`/api/profiles/delete`）清档案与激活指针；列表
+`/api/profiles` 返回 `{names, active}`，active 指向的档案标注「当前」。载入后经
+现有同步链路刷新面板（pollView 同步场景/材质 + render_controls 的
+fetchDistortion/fetchTrayLineWidth 回读畸变/线宽输入），下次启动 runner 自动
+恢复激活档案（issue #1410）。**点选 + 姿态人工干预
   （issue #503）**：3D 观察窗单击方块/托盘板/任务卡（拖拽阈值内视为点选，位移 >
   阈值才走拖拽）选中对象，侧栏"选中对象"面板显示对象名，方块可【扶正】/【全部
   扶正】（【全部扶正】为一键把所有方块原地立正的全局操作，不依赖选中态；持有中
@@ -269,7 +280,8 @@ GET 权威状态；中文 label 纯逻辑在 panel_logic.js `OPTIX_PROFILE_LABEL
   拖拽 + 点选 + 选择面板 + 随机/重置/任务卡上传 + 锁定键）、`arm_panel.js`（机械臂点动/
   直达/读位姿）、`mount_panel.js`（工具头安装参数调参）、`render_controls.js`（灯光/材质
   下拉 change + 镜头畸变调参）、`panel_actions.js`（吸盘/扶正/yaw 步进 + 面板消息）、
-  `layout_panel.js`（布局存档）。共享轮询状态 `latestView`/`currentLighting`/
+  `layout_panel.js`（布局存档）、`profile_panel.js`（设备档案：新建/切换/保存/删除，
+  issue #1411）。共享轮询状态 `latestView`/`currentLighting`/
   `currentWristLight`/`currentMaterials` 收敛至 `static/panel_state.js` 的
   `createPanelState()`（各控制器读写同一实例）；拖拽冻结/epoch、点选、调参状态
   （mountValues/distortionValues）等留在各自控制器模块内。
