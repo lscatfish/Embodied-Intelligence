@@ -140,7 +140,6 @@ describe('CalibrationView 托盘建档卡（issue #1401）', () => {
     api.getZones.mockResolvedValue(zones())
     api.getWaypoints.mockResolvedValue(taughtWaypoints())
     api.getObservationSites.mockResolvedValue(sites())
-    api.placementCorrectionStatus.mockResolvedValue({ samples: [], session: {} })
     api.getTrayProfile.mockResolvedValue(trayIdle())
     api.trayProfileCapture.mockResolvedValue(trayCollecting())
     vi.spyOn(window, 'confirm').mockReturnValue(true)
