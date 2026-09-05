@@ -689,6 +689,24 @@ def serve() -> None:
     # explorer（bootstrap_tray 消费），禁止任务侧自建读盘实例；目录名 = 配置项
     # key 同源单点 CONFIG_RELATIVE_DIR（高度 store 接线同款）
     tray_profile_store = TrayProfileStore(runtime_paths.root / CONFIG_RELATIVE_DIR)
+    # GUI 受控建档会话（issue #1401，sub #1383）：builder+store 组合根唯一实例，
+    # 路由层不自建；仅调试阶段（任务运行中拒绝），commit 产生新 revision 不覆盖旧档案
+    from embodied_agent.agent.tray_profile.build_session import TrayProfileBuildService
+    from embodied_agent.agent.tray_profile.builder import TrayProfileBuilder
+
+    tray_profile_builder = TrayProfileBuilder(
+        tray_profile_store, log=lambda module, action, data: gui.logger.log(module, action, data)
+    )
+    tray_profile = TrayProfileBuildService(
+        builder=tray_profile_builder,
+        store=tray_profile_store,
+        robot=robot_service,
+        vision=vision_service,
+        motion=motion_manager,
+        waypoints=gui.waypoints,
+        is_task_busy=lambda: gui.get_state() != "idle",
+        log=lambda module, action, data: gui.logger.log(module, action, data),
+    )
     height_explorer = ObservationExplorer(
         robot=robot_service,
         vision=vision_service,
@@ -779,6 +797,8 @@ def serve() -> None:
             # 人工高度档案 store：与 BlockHeightService 共享同一组合根实例
             # （#1364 组合根收敛，GUI API 不各自读盘缓存）
             height_store=height_store,
+            # 静态托盘构型档案受控建档服务（#1401）：builder+store 组合根唯一实例
+            tray_profile=tray_profile,
             # I/O callable 组合根装配（issue #789）：盒子 /health 探测与远端 SSH
             # 执行显式注入生产默认实现，测试经 create_router 覆写隔离网络
             box_health=_speech_box_health,

@@ -801,5 +801,32 @@
       "PINK": "粉",
       "BROWN": "棕"
     }
+  },
+  "trayProfile": {
+    "title": "静态托盘建档",
+    "hint": "仅调试阶段使用：确认空托盘后开始建档；任务运行中（正式评审）禁用。建档失败不会改变已有档案。",
+    "flowHint": "流程：开始建档 → 选观察位采帧（六槽可跨多次采帧集齐）→ 提交/取消。",
+    "noProfile": "尚未建档（托盘构型未就绪，任务二不建立六槽基线）",
+    "revision": "档案版本",
+    "modelId": "托盘型号",
+    "createdAt": "建档时间",
+    "evidence": "证据图片",
+    "slotsTitle": "六槽局部坐标",
+    "start": "开始建档",
+    "startConfirm": "确认托盘为空且无遮挡，开始建档？",
+    "capture": "前往并采帧",
+    "waypointMissingHint": "当前没有任何已示教观察位：请先在点位与校核页示教托盘观察位（如 target_area_obs）后再采帧",
+    "lastCapture": "上一次采帧",
+    "evidenceCount": "证据 {count} 张",
+    "captureProgress": "已集齐 {count}/6 槽",
+    "missingHint": "缺失槽：{slots}（可继续采帧或变更观察位）",
+    "partialHint": "六槽未集齐，暂不可提交（不接受部分槽建档）",
+    "modelIdPlaceholder": "托盘型号（如 标准托盘-A）",
+    "commit": "提交建档",
+    "commitConfirm": "确认提交？将保存为新 revision 档案，旧档案保留。",
+    "commitSuccess": "已保存 revision {revision}（旧档案保留）",
+    "archiveIntact": "已有档案未受影响",
+    "cancel": "取消建档",
+    "cancelConfirm": "确定取消本次建档？已采帧的槽观测将丢弃。"
   }
 }

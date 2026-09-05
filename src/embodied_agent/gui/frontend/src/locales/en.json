@@ -801,5 +801,32 @@
       "PINK": "Pink",
       "BROWN": "Brown"
     }
+  },
+  "trayProfile": {
+    "title": "Static Tray Profile",
+    "hint": "Debug stage only: confirm an empty tray before archiving; disabled while a task is running (official review). A failed build never changes the existing archive.",
+    "flowHint": "Flow: start session → capture at observation waypoints (six slots may be gathered across captures) → commit/cancel.",
+    "noProfile": "No archive yet (tray constellation not ready; task 2 will not establish a six-slot baseline)",
+    "revision": "Archive revision",
+    "modelId": "Tray model",
+    "createdAt": "Created at",
+    "evidence": "Evidence images",
+    "slotsTitle": "Six-slot local coordinates",
+    "start": "Start archiving",
+    "startConfirm": "Confirm the tray is empty and unobstructed, and start archiving?",
+    "capture": "Go and capture",
+    "waypointMissingHint": "No taught observation waypoint available: teach a tray-area waypoint (e.g. target_area_obs) on the waypoint page before capturing",
+    "lastCapture": "Last capture",
+    "evidenceCount": "Evidence {count} image(s)",
+    "captureProgress": "Collected {count}/6 slots",
+    "missingHint": "Missing slots: {slots} (capture again or change the observation waypoint)",
+    "partialHint": "Not all six slots collected — commit is disabled (partial-slot archives are rejected)",
+    "modelIdPlaceholder": "Tray model (e.g. standard-tray-A)",
+    "commit": "Commit archive",
+    "commitConfirm": "Commit? This saves a new revision archive; the old archive is kept.",
+    "commitSuccess": "Saved revision {revision} (old archive kept)",
+    "archiveIntact": "Existing archive is unaffected",
+    "cancel": "Cancel archiving",
+    "cancelConfirm": "Cancel this archiving session? Collected slot observations will be discarded."
   }
 }

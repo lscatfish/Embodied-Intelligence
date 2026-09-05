@@ -160,6 +160,65 @@
       </div>
     </div>
 
+    <!-- ③ 静态托盘构型档案建档（issue #1401：仅调试阶段，正式评审任务运行中拒绝） -->
+    <div class="panel">
+      <h3>{{ $t('trayProfile.title') }}</h3>
+      <div class="dim hint">{{ $t('trayProfile.hint') }}</div>
+      <div class="dim hint">{{ $t('trayProfile.flowHint') }}</div>
+
+      <div v-if="trayProfile.profile" class="readout mono">
+        <div>{{ $t('trayProfile.revision') }}: {{ trayProfile.profile.revision }}</div>
+        <div>{{ $t('trayProfile.modelId') }}: {{ trayProfile.profile.model_id }}</div>
+        <div>{{ $t('trayProfile.createdAt') }}: {{ trayProfile.profile.created_at }}</div>
+        <div>{{ $t('trayProfile.evidence') }}: {{ trayProfile.profile.evidence_ids.length }}</div>
+        <div>{{ $t('trayProfile.slotsTitle') }}: {{ trayProfile.profile.slots.map(s => s.slot_id).join(' · ') }}</div>
+      </div>
+      <p v-else class="hint">{{ $t('trayProfile.noProfile') }}</p>
+
+      <template v-if="traySession.stage === 'idle'">
+        <div class="row">
+          <button class="primary" :disabled="busy" @click="onTrayStart">{{ $t('trayProfile.start') }}</button>
+        </div>
+      </template>
+      <template v-else>
+        <div class="row">
+          <span>{{ $t('trayProfile.lastCapture') }}: {{ traySession.last_capture_waypoint || '—' }}</span>
+          <span class="mono dim">{{ $t('trayProfile.evidenceCount', { count: traySession.evidence_ids.length }) }}</span>
+        </div>
+        <div class="row">
+          <select v-model="trayCaptureWaypoint">
+            <option v-for="wp in trayWaypoints" :key="wp" :value="wp">{{ wp }}</option>
+          </select>
+          <button :disabled="busy || !trayCaptureWaypoint || !trayWaypoints.length" @click="onTrayCapture">
+            {{ $t('trayProfile.capture') }}
+          </button>
+        </div>
+        <div v-if="!trayWaypoints.length" class="hint warn">{{ $t('trayProfile.waypointMissingHint') }}</div>
+        <div class="readout">
+          <div class="row">
+            <span class="mono">{{ $t('trayProfile.captureProgress', { count: traySession.collected_slots.length }) }}</span>
+          </div>
+          <div class="row">
+            <span v-for="slot in traySession.collected_slots" :key="slot.slot_id" class="mono tray-slot">
+              {{ slot.slot_id }} (x={{ fmt(slot.x_m) }}, y={{ fmt(slot.y_m) }})
+            </span>
+          </div>
+          <div v-if="traySession.missing_slots.length" class="dim">
+            {{ $t('trayProfile.missingHint', { slots: traySession.missing_slots.join('、') }) }}
+          </div>
+        </div>
+        <div class="row">
+          <input v-model="trayModelId" class="note-input" :placeholder="$t('trayProfile.modelIdPlaceholder')" />
+          <button class="primary" :disabled="busy || traySession.missing_slots.length > 0 || !trayModelId" @click="onTrayCommit">
+            {{ $t('trayProfile.commit') }}
+          </button>
+          <button class="danger" :disabled="busy" @click="onTrayCancel">{{ $t('trayProfile.cancel') }}</button>
+        </div>
+        <p v-if="traySession.missing_slots.length > 0" class="hint">{{ $t('trayProfile.partialHint') }}</p>
+      </template>
+      <div v-if="trayFailure" class="notice warn">{{ trayFailure }}（{{ $t('trayProfile.archiveIntact') }}）</div>
+    </div>
+
     <div v-if="message" class="toast" :class="{ error: messageIsError }">{{ message }}</div>
   </div>
 </template>
@@ -168,6 +227,21 @@
 import { api } from '../api.js'
 import ArmMovePanel from '../components/ArmMovePanel.vue'
 import { motionBusyMessage } from '../utils/motionErrors.js'
+
+// 六色槽键（与后端 TRAY_PROFILE_SLOT_IDS 一致）：空态视图按后端契约补全缺失槽
+const TRAY_PROFILE_SLOT_IDS = ['T_RED', 'T_ORANGE', 'T_YELLOW', 'T_GREEN', 'T_BLUE', 'T_PURPLE']
+
+// 空建档会话视图（与后端 TrayProfileSessionView 字段一致）
+function emptyTraySession() {
+  return {
+    stage: 'idle',
+    collected_slots: [],
+    missing_slots: [...TRAY_PROFILE_SLOT_IDS],
+    evidence_ids: [],
+    captured_waypoints: [],
+    last_capture_waypoint: null,
+  }
+}
 
 export default {
   name: 'CalibrationView',
@@ -181,6 +255,11 @@ export default {
       sites: { sites: [] },
       expandedAreas: {},
       placementStatus: null,
+      // 静态托盘构型档案建档（issue #1401）
+      trayProfile: { profile: null, session: emptyTraySession() },
+      trayCaptureWaypoint: 'target_area_obs',
+      trayModelId: '',
+      trayFailure: '',
       editingNote: null,
       editingNoteValue: '',
       newWpName: '',
@@ -220,10 +299,27 @@ export default {
     effectivePlacementSamples() {
       return (this.placementStatus?.samples || []).filter((sample) => sample.effective).length
     },
+    traySession() {
+      return this.trayProfile.session || emptyTraySession()
+    },
+    // 采帧观察位候选：已示教点位（含任务二观察点），target_area_obs（托盘区主观察位）优先
+    trayWaypoints() {
+      const names = Object.keys(this.waypoints || {}).filter((name) => {
+        const wp = this.waypoints[name]
+        return wp && (wp.x || wp.y || wp.z)
+      })
+      return [...names.filter((n) => n === 'target_area_obs'), ...names.filter((n) => n !== 'target_area_obs')]
+    },
+  },
+  watch: {
+    // 无已示教候选（或选中项已不再可采帧）时清空 v-model，避免默认选中未示教点
+    trayWaypoints(candidates) {
+      if (!candidates.includes(this.trayCaptureWaypoint)) this.trayCaptureWaypoint = ''
+    },
   },
   async mounted() {
     await Promise.all([
-      this.loadZones(), this.loadWaypoints(), this.loadSites(), this.loadPlacementStatus(),
+      this.loadZones(), this.loadWaypoints(), this.loadSites(), this.loadPlacementStatus(), this.loadTrayProfile(),
     ])
   },
   methods: {
@@ -358,6 +454,51 @@ export default {
         await this.loadWaypoints()
       })
     },
+
+    // ─── 静态托盘构型档案建档（issue #1401） ───
+    async loadTrayProfile() {
+      try { this.trayProfile = await api.getTrayProfile() }
+      catch (e) {
+        // 失败回退空态并落控制台线索：面板提示「未建档」需区别于请求失败
+        console.error('加载托盘档案失败', e)
+        this.trayProfile = { profile: null, session: emptyTraySession() }
+      }
+    },
+    async onTrayStart() {
+      if (!window.confirm(this.$t('trayProfile.startConfirm'))) return
+      await this.run(async () => {
+        this.trayProfile = await api.trayProfileStart()
+        this.trayFailure = ''
+      })
+    },
+    async onTrayCapture() {
+      await this.run(async () => {
+        this.trayProfile = await api.trayProfileCapture(this.trayCaptureWaypoint)
+        this.trayFailure = ''
+      })
+    },
+    async onTrayCommit() {
+      if (!window.confirm(this.$t('trayProfile.commitConfirm'))) return
+      await this.run(async () => {
+        try {
+          this.trayProfile = await api.trayProfileCommit(this.trayModelId)
+        } catch (e) {
+          // 失败在面板内明确展示（含旧档案未受影响提示），不再叠加 toast
+          this.trayFailure = String(e.message || e)
+          return
+        }
+        this.trayFailure = ''
+        this.trayModelId = ''
+        this.notify(this.$t('trayProfile.commitSuccess', { revision: this.trayProfile.profile.revision }))
+      })
+    },
+    async onTrayCancel() {
+      if (!window.confirm(this.$t('trayProfile.cancelConfirm'))) return
+      await this.run(async () => {
+        this.trayProfile = await api.trayProfileCancel()
+        this.trayFailure = ''
+      })
+    },
   },
 }
 </script>
@@ -392,6 +533,11 @@ select { padding: 4px 8px; font-size: 13px; }
 .pending { display: flex; align-items: center; gap: 12px; margin-top: 8px; padding: 8px; background: #fef9c3; border-radius: 6px; }
 .placement-link { display: inline-block; padding: 6px 12px; border-radius: 4px; background: #2563eb; color: #fff; text-decoration: none; }
 .placement-ok { color: #166534; } .placement-warn { color: #92400e; }
+.readout { background: #eef2ff; padding: 8px 10px; border-radius: 6px; margin: 8px 0; }
+.notice { padding: 8px 12px; border-radius: 6px; margin: 8px 0; font-size: 13px; }
+.notice.warn { background: #fef3c7; color: #92400e; }
+.hint.warn { color: #92400e; }
+.tray-slot { color: #166534; }
 .toast { position: fixed; bottom: 24px; right: 24px; padding: 10px 18px; border-radius: 6px; background: #dcfce7; color: #166534; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
 .toast.error { background: #fee2e2; color: #b91c1c; }
 </style>
