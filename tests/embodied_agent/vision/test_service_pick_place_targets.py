@@ -41,6 +41,8 @@ _HEIGHT_30MM = 0.030
 _HEIGHT_28MM = 0.028
 _XY = (0.31, -0.12)
 _SUPPORT_TOP_Z = 0.065  # 承载块顶面接触高度（当前重观测测量值）
+# 高度档案 revision（#1399）：测量绑定/期望校验的测试常数
+_HEIGHT_REV = 3
 
 
 def _measurement(
@@ -243,6 +245,89 @@ class TestPlaneRevisionValidation:
             _vision_without_planes(tmp_path).build_pick_target(
                 _measurement(), press_m=_PRESS_M, expected_plane_revision=1
             )
+
+
+class TestHeightRevisionValidation:
+    """height revision 闸（#1399 验收移交项，形态对齐 plane revision）：expected 与
+    测量绑定高度档案 revision 不一致必须抛错（档案已重测/失效 = 旧高度作废），
+    一致才组装；测量未绑定档案（None）且期望非 None = 明确拒绝。"""
+
+    _HEIGHT_REV = 3
+
+    def _carry(self, *, height_revision: int | None = _HEIGHT_REV) -> BlockMeasurement:
+        return replace(_measurement(), height_revision=height_revision)
+
+    def test_matching_height_revision_passes(self, vision):
+        """4 个 build_* 在 expected 与测量绑定一致时正常组装（只断行为，不断闭式）。"""
+        carry = self._carry()
+        target = vision.build_pick_target(carry, press_m=_PRESS_M, expected_height_revision=self._HEIGHT_REV)
+        assert math.isfinite(target.z)
+        slot = vision.build_place_in_slot_target(_make_tray(), carry, expected_height_revision=self._HEIGHT_REV)
+        assert math.isfinite(slot.z)
+        stack = vision.build_place_on_block_target(_measurement(), carry, expected_height_revision=self._HEIGHT_REV)
+        assert math.isfinite(stack.z)
+        recovery = vision.build_recovery_target(
+            carry,
+            x_m=0.1,
+            y_m=0.2,
+            angle_deg=0.0,
+            support_top_z_m=_SUPPORT_TOP_Z,
+            table_touch_z_m=_TABLE_TOUCH,
+            release_clearance_m=_RELEASE_CLEARANCE,
+            expected_height_revision=self._HEIGHT_REV,
+        )
+        assert math.isfinite(recovery.z)
+
+    @pytest.mark.parametrize(
+        "build",
+        [
+            lambda vision, expected: vision.build_pick_target(
+                replace(_measurement(), height_revision=_HEIGHT_REV),
+                press_m=_PRESS_M,
+                expected_height_revision=expected,
+            ),
+            lambda vision, expected: vision.build_place_in_slot_target(
+                _make_tray(), replace(_measurement(), height_revision=_HEIGHT_REV), expected_height_revision=expected
+            ),
+            lambda vision, expected: vision.build_place_on_block_target(
+                _measurement(), replace(_measurement(), height_revision=_HEIGHT_REV), expected_height_revision=expected
+            ),
+            lambda vision, expected: vision.build_recovery_target(
+                replace(_measurement(), height_revision=_HEIGHT_REV),
+                x_m=0.1,
+                y_m=0.2,
+                angle_deg=0.0,
+                support_top_z_m=None,
+                table_touch_z_m=_TABLE_TOUCH,
+                release_clearance_m=_RELEASE_CLEARANCE,
+                expected_height_revision=expected,
+            ),
+        ],
+    )
+    def test_height_revision_mismatch_raises(self, vision, build):
+        """4 个 build_* 的 height revision 不一致（期望 99 vs 测量绑定 3）一律抛 ValueError。"""
+        with pytest.raises(ValueError, match="revision 不一致"):
+            build(vision, 99)
+
+    def test_expected_revision_but_measurement_unbound_raises(self, vision):
+        """测量未绑定高度档案（height_revision=None）且调用方期望 revision：明确
+        拒绝（不得在未知高度上释放，不静默跳过校验）。"""
+        with pytest.raises(ValueError, match="revision 不一致"):
+            vision.build_recovery_target(
+                self._carry(height_revision=None),
+                x_m=0.1,
+                y_m=0.2,
+                angle_deg=0.0,
+                support_top_z_m=None,
+                table_touch_z_m=_TABLE_TOUCH,
+                release_clearance_m=_RELEASE_CLEARANCE,
+                expected_height_revision=self._HEIGHT_REV,
+            )
+
+    def test_expected_height_revision_default_none_skips_check(self, vision):
+        """调用方不传 expected_height_revision（None）：不施加校验（旧调用语义）。"""
+        target = vision.build_pick_target(self._carry(height_revision=None), press_m=_PRESS_M)
+        assert math.isfinite(target.z)
 
 
 class TestBuildRecoveryTarget:

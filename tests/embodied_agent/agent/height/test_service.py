@@ -466,6 +466,47 @@ def test_bind_to_observation_mismatched_instance_raises(tmp_path):
         )
 
 
+# ─── 高度档案 revision（#1399 验收移交项：bind 绑定 + 当前查询） ───
+
+
+def test_bind_to_observation_carries_height_revision_multiview(tmp_path):
+    """bind_to_observation 把解析来源 revision（MULTIVIEW=记录 measurement_revision）
+    绑定进测量（恢复目标组装校验用），与当前档案查询一致。"""
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    service.record_multiview(session_id="s1", measurement=make_measurement())
+    step = service.begin_step(session_id="s1", step=1)
+    inst = make_instance()
+    resolved = service.resolve_height(instance=inst, step_snapshot=step)
+    measurement = service.bind_to_observation(
+        resolved=resolved, instance=inst, frame=make_frame(), support_touch_z_m=0.050
+    )
+    assert measurement.height_revision == resolved.source_revision == 1
+    assert service.height_revision(session_id="s1", instance_id="inst-1") == 1
+
+
+def test_height_revision_manual_returns_frozen_profile_revision(tmp_path):
+    """MANUAL 模式无逐实例记录：height_revision 返回会话冻结人工档案 revision
+    （start_session 冻结，配置后来修改不影响本局）。"""
+    _store, service = _start_manual(tmp_path, {"RED": 30.0})
+    step = service.begin_step(session_id="s1", step=1)
+    inst = make_instance(color="RED")
+    resolved = service.resolve_height(instance=inst, step_snapshot=step)
+    measurement = service.bind_to_observation(
+        resolved=resolved, instance=inst, frame=make_frame(), support_touch_z_m=0.050
+    )
+    assert measurement.height_revision == resolved.source_revision == 2  # 保存后 revision
+    assert service.height_revision(session_id="s1", instance_id="inst-1") == 2
+
+
+def test_height_revision_multiview_unknown_instance_none(tmp_path):
+    """MULTIVIEW 缺档实例：height_revision 返回 None（档案不存在，调用方按
+    not_recovered 收口，不得用旧高度释放）。"""
+    _, service = make_service(tmp_path)
+    service.start_session("s1")
+    assert service.height_revision(session_id="s1", instance_id="inst-1") is None
+
+
 # ─── 快照不可变 ───
 
 
