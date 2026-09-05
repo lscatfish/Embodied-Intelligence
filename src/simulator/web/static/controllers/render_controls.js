@@ -181,7 +181,13 @@ async function submitTrayLineWidthChange() {
 }
 
 function bindTrayLineWidthControls() {
-  trayLineWidthInput().addEventListener("change", submitTrayLineWidthChange);
+  const input = trayLineWidthInput();
+  // UI 约束单源 = panel_logic TRAY_LINE_WIDTH_UI（HTML 不硬编码 min/max/step/value）
+  input.min = String(TRAY_LINE_WIDTH_UI.minMm);
+  input.max = String(TRAY_LINE_WIDTH_UI.maxMm);
+  input.step = String(TRAY_LINE_WIDTH_UI.stepMm);
+  input.value = String(TRAY_LINE_WIDTH_UI.defaultMm); // 占位初值，fetchTrayLineWidth 回读权威值覆盖
+  input.addEventListener("change", submitTrayLineWidthChange);
   document.getElementById("trayLineWidthSaveBtn").addEventListener("click", async () => {
     try {
       trayLineWidthStatus("");

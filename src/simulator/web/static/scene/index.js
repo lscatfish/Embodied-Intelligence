@@ -162,6 +162,7 @@ export function applyView(scene, view) {
       scene.entities.trayGroup,
       scene.trayLineWidth ?? DEFAULT_RING_LINE_WIDTH
     );
+    scene.trayPrintDirty = false; // 首建已消费当前线宽（否则次帧会冗余重建一次）
   } else if (scene.trayPrintDirty) {
     // 线宽运行值变化（#1350）：懒重建 decal（旧网格释放，新版式不变只变线宽）
     rebuildTrayPrintDecal(scene, view);
