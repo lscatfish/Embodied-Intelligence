@@ -92,6 +92,10 @@ def test_task2_factory_wires_narrow_dependencies(tmp_path):
     assert executor._follower is follower
     assert executor._explorer is explorer
     assert executor._sites is ctx.sites
+    # #1402：#1399 安全释放配置链（recovery_safe_release_xy_m/release_clearance_m/
+    # grip_press_m）经 ctx.config 直传生产 executor——接线锁住配置实例同一性，
+    # 防后续改回 config=None（失去 #1399 恢复链配置驱动）
+    assert executor._config is ctx.config
     # #1362：逐步多目测高已退役——executor 不接线 multiview，改为高度域接线
     # （service/builder 与 runner 同实例共享，builder 补测的多目来源 = ctx.multiview）
     assert not hasattr(executor, "_multiview")
