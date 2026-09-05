@@ -209,12 +209,13 @@ export function clampToFence(x, y, halfX, halfY, extent) {
   };
 }
 
-// 对象半尺寸（工作台局部系，米，按拖拽/点选 kind 读视图 geometry）：方块 = 半边长
-// block_edge/2、托盘 = 板半宽/半高 plate_half_x/y、任务卡 = 卡半宽/半高 card_half_x/y；
-// 工作台自身无半尺寸（不钳制）返回 null。
-export function dragHalfSize(kind, geometry) {
+// 对象半尺寸（工作台局部系，米，按拖拽/点选 kind 读视图）：方块 = 半边长
+// blockEdge/2（调用方按被拖块从 view.blocks[].edge 取——六色 30mm、青/粉/棕
+// 28mm，#1421）、托盘 = 板半宽/半高 plate_half_x/y、任务卡 = 卡半宽/半高
+// card_half_x/y；工作台自身无半尺寸（不钳制）返回 null。
+export function dragHalfSize(kind, geometry, blockEdge) {
   if (kind === "block") {
-    const half = geometry.block_edge / 2;
+    const half = blockEdge / 2;
     return { x: half, y: half };
   }
   if (kind === "tray") return { x: geometry.plate_half_x, y: geometry.plate_half_y };
@@ -234,7 +235,7 @@ export function clampDragPreview(workbench, basePoint, half, extent) {
   return { x: base.x, y: base.y, ...(basePoint.z !== undefined ? { z: basePoint.z } : {}) };
 }
 
-// ---------- 托盘拖拽"骑板方块"随动预览（issue #549，服务端为权威） ----------
+// 托盘拖拽"骑板方块"随动预览（issue #549，服务端为权威）
 
 // 托盘拖拽期间"骑在托盘板上"的方块：返回 { [color]: { dx, dy } }——每个骑板方块
 // 中心（基系）相对托盘中心（基系）的偏移，pointermove 时按偏移把方块 mesh 随托盘
@@ -243,9 +244,10 @@ export function clampDragPreview(workbench, basePoint, half, extent) {
 // 矩形内——托盘基系朝向 = tray.yaw + workbench.yaw（与后端 table_yaw_to_base 同语义，
 // 视图已给局部 yaw 与工作台 yaw，直接相加不重算旋转数学），换算到托盘局部系后
 // |tx| ≤ plate_half_x、|ty| ≤ plate_half_y；③ 方块中心 z 贴板面：
-// |pose3d.z − (plate_thickness + block_edge/2)| ≤ 5e-3（镜像后端 world.py
+// |pose3d.z − (plate_thickness + block.edge/2)| ≤ 5e-3（镜像后端 world.py
 // TRAY_RIDE_Z_TOL=5e-3，服务端权威；立方体贴面静置时中心高 = 板厚 + 半边长，
-// 直立/躺倒同高）。几何尺寸一律读 view.geometry（单一事实源），不写死常量。
+// 直立/躺倒同高；半边长按块取 blocks[].edge，#1421）。几何尺寸一律读视图
+// （单一事实源），不写死常量。
 export function trayRiderOffsets(view) {
   const tray = view.tray;
   const wb = view.workbench;
@@ -257,13 +259,11 @@ export function trayRiderOffsets(view) {
   const s = Math.sin(yaw);
   const halfX = geometry.plate_half_x;
   const halfY = geometry.plate_half_y;
-  // 骑板静置中心高 = 板厚 + 半边长（直立/躺倒同高）；容差 5e-3 贴面判定
-  // （镜像后端 world.py TRAY_RIDE_Z_TOL=5e-3，服务端权威）
-  const restZ = geometry.plate_thickness + geometry.block_edge / 2;
   const riders = {};
   for (const block of view.blocks) {
     if (block.state === "gripped") continue; // ① 不被吸着
-    // ③ 中心 z 贴板面（不在板面上/被抬起都排除）
+    // ③ 中心 z 贴板面（不在板面上/被抬起都排除）：板厚 + 半边长（按块取）
+    const restZ = geometry.plate_thickness + block.edge / 2;
     if (Math.abs(block.pose3d.z - restZ) > 5e-3) continue;
     const dx = block.pose3d.x - tray.pose3d.x;
     const dy = block.pose3d.y - tray.pose3d.y;

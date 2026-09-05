@@ -63,13 +63,14 @@ class ToolheadSnapshot:
 
 @dataclass(frozen=True)
 class BlockSnapshot:
-    """方块冻结读数：局部系 x/y/yaw + 状态 + 基系 3D 位姿（含翻倒姿态）。"""
+    """方块冻结读数：局部系 x/y/yaw + 状态 + 边长（#1421 per-block）+ 基系 3D 位姿（含翻倒姿态）。"""
 
     color: str
     x: float
     y: float
     yaw: float
     state: str
+    edge: float  # 边长（米，按色；六色 0.03、青/粉/棕 0.028）
     pose3d: tuple[float, float, float, float, float, float, float]  # x,y,z,qw,qx,qy,qz（基系）
 
 
@@ -108,9 +109,12 @@ class CardSnapshot:
 
 @dataclass(frozen=True)
 class GeometrySnapshot:
-    """几何尺寸单一事实源（实体/模块常量的冻结快照，前端不再复制常量表）。"""
+    """几何尺寸单一事实源（实体/模块常量的冻结快照，前端不再复制常量表）。
 
-    block_edge: float
+    方块边长不再在此（#1421 起 per-block：BlockSnapshot.edge 携带按色边长，
+    六色 30mm / 青粉棕 28mm，前端按块取用）。
+    """
+
     table_half_extent: float
     plate_half_x: float
     plate_half_y: float
@@ -185,6 +189,7 @@ class WorldRenderSnapshot:
                     "y": block.y,
                     "yaw": block.yaw,
                     "state": block.state,
+                    "edge": block.edge,
                     "pose3d": {
                         "x": block.pose3d[0],
                         "y": block.pose3d[1],
@@ -229,7 +234,6 @@ class WorldRenderSnapshot:
                 for card in self.task_cards
             ],
             "geometry": {
-                "block_edge": self.geometry.block_edge,
                 "table_half_extent": self.geometry.table_half_extent,
                 "plate_half_x": self.geometry.plate_half_x,
                 "plate_half_y": self.geometry.plate_half_y,
