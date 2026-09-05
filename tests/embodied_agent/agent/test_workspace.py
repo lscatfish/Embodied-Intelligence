@@ -12,11 +12,13 @@ from __future__ import annotations
 import sys
 from dataclasses import replace
 from pathlib import Path
+from typing import get_args, get_type_hints
 
 import pytest
 
 from embodied_agent.agent.observation.assessment import SceneAssessmentContext
 from embodied_agent.agent.observation.models import ObservationTransition, RelationState
+from embodied_agent.agent.tasks.assembly.models import RecoveryOutcome
 from embodied_agent.agent.workspace import (
     AssemblyWorkspace,
     BoardAbortReason,
@@ -784,6 +786,18 @@ class TestStepFailureAndRecovery:
         assert stats.recovery.cause is None
         # 恢复状态与放置关系为两套独立聚合：后续正常放置仍建立固连关系
         assert ws.relation_for_block("instance-y").established_by == "placement_action"
+
+    def test_recovery_kind_vocabularies_locked_1to1(self):
+        """恢复结果词汇表 1:1 映射锁定（#1400 双词表：#1399 ``RecoveryOutcome.kind``
+        Literal 与 workspace ``StepRecoveryKind`` 为分层双份定义，转换点
+        ``StepRecoveryKind(outcome.kind)`` 唯一）。任一侧增/删字面量而未同步另一侧
+        （转换即 ValueError、恢复状态静默丢失）本测试即红。"""
+        literals = get_args(get_type_hints(RecoveryOutcome)["kind"])
+        assert len(literals) == len(StepRecoveryKind)  # 一对一
+        for literal in literals:
+            assert StepRecoveryKind(literal).value == literal  # 每一侧字面量在另一侧可构造
+        # 反向：workspace 侧全部值都出现在 #1399 恢复结果合法字面量集合中
+        assert {member.value for member in StepRecoveryKind} == set(literals)
 
     def test_recovery_release_rejects_invalid_kind(self):
         """非法恢复结果种类在记录时校验拒绝（无半更新）。"""

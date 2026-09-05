@@ -4,7 +4,7 @@
 携带方块在独立 ``target_carry_obs`` 持块观察位单帧复核（不默认复用空载
 target_area_obs、正常路径不双拍）；携带未确认（当前点遮挡/质量不足）按失败次数
 切换到下一候选持块观察点重新单帧复核（#1335 §五.4，失败计数累计到本步总次数
-``CARRIED_CONFIRM_MAX_TRIES``，非 wall-clock 超时），候选点取模循环——候选不足
+``STEP_MAX_FAILURES``，非 wall-clock 超时），候选点取模循环——候选不足
 自然回落同点原地复拍（§二.5）；当前点未示教/不可达同样按失败次数换点。机械臂
 全程保持安全持块姿态，结果完成前禁止下降释放。
 
@@ -17,12 +17,13 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from embodied_agent.agent.observation.sites import ObservationSiteStore
-from embodied_agent.agent.tasks.assembly.step import CARRIED_CONFIRM_MAX_TRIES, AssemblyStepFailure
+from embodied_agent.agent.tasks.assembly.step import AssemblyStepFailure
 from embodied_agent.agent.workspace import STEP_MAX_FAILURES, StepRecoveryKind
 from embodied_agent.ai.models import AssemblyTask
 
@@ -208,7 +209,7 @@ class TestCarryObservation:
     @pytest.mark.asyncio
     async def test_unconfirmed_max_tries_fails_keeps_lifted(self):
         """携带全程未确认（各候选点均遮挡/质量不足）→ CARRIED_UNCONFIRMED：保持
-        抬升不释放（无 place），复核恰好 CARRIED_CONFIRM_MAX_TRIES 次（失败次数
+        抬升不释放（无 place），复核恰好 STEP_MAX_FAILURES 次（失败次数
         上限语义，非超时）；上限后走恢复链（#1399：恢复帧红块仍在原位 = 明确掉落
         不释放，实例轨迹失效）。"""
         explorer = FakeExplorer(
@@ -222,7 +223,7 @@ class TestCarryObservation:
         assert "pick" in ctx.robot.calls
         assert "place" not in ctx.robot.calls
         carried_checks = [call for call in explorer.observe_calls if call[0] == "carried_recheck"]
-        assert len(carried_checks) == CARRIED_CONFIRM_MAX_TRIES
+        assert len(carried_checks) == STEP_MAX_FAILURES
         # 恢复链接入（#1399）：恢复观察帧显示红块在原位 → 明确掉落，不释放
         assert result.recovery is not None
         assert result.recovery.kind == "dropped"
@@ -274,11 +275,12 @@ class TestCarryObservation:
     @pytest.mark.asyncio
     async def test_unconfirmed_then_confirmed_records_failure_count(self):
         """复拍失败一次后确认：步仍成功，但失败计数如实累计（全阶段共享单一计数，
-        复拍失败不是无限免费重试——成功路径的已完成步骤报告投影如实保留计数）。"""
+        复拍失败不是无限免费重试——成功路径的已完成步骤报告投影如实保留计数）；
+        复拍失败证据（观察帧 evidence_ids）随失败记录透传（证据链闭环）。"""
         explorer = FakeExplorer(
             frames={
                 "carried_recheck": [
-                    recheck_frame("红", "黄", block_on_slot=False),
+                    replace(recheck_frame("红", "黄", block_on_slot=False), evidence_ids=("ev-unconfirmed",)),
                     carried_tray_frame("红", "黄"),
                 ],
             },
@@ -292,14 +294,16 @@ class TestCarryObservation:
         assert stats.count == 1
         assert stats.stages == ("carry_confirm",)
         assert stats.failures[0].reason == "carried_unconfirmed"
+        assert stats.failures[0].evidence_ids == ("ev-unconfirmed",)
 
     @pytest.mark.asyncio
     async def test_max_tries_fails_records_count_and_recovery(self):
         """携带全程未确认达到本步失败次数上限（STEP_MAX_FAILURES，收敛自
-        CARRIED_CONFIRM_MAX_TRIES 口径）：workspace 计数 = 上限（阶段不再获得
-        无限重试额度），恢复结果（dropped）随恢复状态记录，不带任何放置关系。"""
+        STEP_MAX_FAILURES 口径）：workspace 计数 = 上限（阶段不再获得
+        无限重试额度），恢复结果（dropped）随恢复状态记录，不带任何放置关系；
+        复拍失败证据随记录透传。"""
         explorer = FakeExplorer(
-            default=lambda: recheck_frame("红", "黄", block_on_slot=False),
+            default=lambda: replace(recheck_frame("红", "黄", block_on_slot=False), evidence_ids=("ev-carry",)),
             source_blocks=("RED",),
         )
 
@@ -309,6 +313,7 @@ class TestCarryObservation:
         stats = ctx.workspace.step_stats(1)
         assert stats.count == STEP_MAX_FAILURES
         assert stats.stages == ("carry_confirm",) * STEP_MAX_FAILURES
+        assert all(failure.evidence_ids == ("ev-carry",) for failure in stats.failures)
         # 恢复状态已记录：dropped（明确掉落不释放），不建立任何放置关系
         assert stats.recovery is not None
         assert stats.recovery.kind is StepRecoveryKind.DROPPED

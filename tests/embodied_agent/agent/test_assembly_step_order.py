@@ -27,11 +27,11 @@ import pytest
 
 from embodied_agent.agent.height.models import HeightSourceMode
 from embodied_agent.agent.tasks.assembly.step import (
-    CARRIED_CONFIRM_MAX_TRIES,
     OBS_SKIP_TOLERANCE_M,
     AssemblyStepFailure,
 )
 from embodied_agent.agent.tasks.assembly.task import AssemblyTaskRunner
+from embodied_agent.agent.workspace import STEP_MAX_FAILURES
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
 from embodied_agent.motion.flows.task2 import Task2Motion
@@ -458,9 +458,9 @@ class TestFailureOrder:
         # 抬升不释放：抓取了但未放置（无 place 命令）
         assert "pick" in ctx.robot.calls
         assert "place" not in ctx.robot.calls
-        # 复核恰好 CARRIED_CONFIRM_MAX_TRIES 次（失败次数上限语义，非超时）
+        # 复核恰好 STEP_MAX_FAILURES 次（失败次数上限语义，非超时）
         carried_checks = [call for call in ctx.explorer.observe_calls if call[0] == "carried_recheck"]
-        assert len(carried_checks) == CARRIED_CONFIRM_MAX_TRIES
+        assert len(carried_checks) == STEP_MAX_FAILURES
         assert any(action == "carried_unconfirmed" for _m, action, _d in ctx.log_recorder.logs)
         # 恢复链接入（#1399）：回源区恢复观察帧显示红块在原位 → 明确掉落不释放
         assert result.recovery is not None
