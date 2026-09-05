@@ -47,22 +47,15 @@ def build_session_view(
     fingerprints: dict[str, str],
     report: dict[str, Any] | None,
     verdict_history: list[dict[str, Any]],
-    mean_correction: Any | None = None,
 ) -> dict[str, Any]:
     """补偿会话页面视图组装纯函数（issue #423）：输入会话状态 + 经验/指纹/页内留存
     快照，输出展示 dict；字段契约与换算行为逐位不变（PlacementCompensationView.vue
     消费清单与 gui 契约测试锁定），服务方法只读状态委托。
 
-    mean_correction 为 None 时不输出 ΔT_mean（调试/兜底工具口径，ADR 0013）。
+    ΔT_mean 调试展示字段（delta_t_mean）已随手动六自由度机制整套退役（issue #594）。
     """
     estimator = state.estimator
     tool_push = state.tool_push_estimator.correction
-    delta_t_mean = None
-    if mean_correction is not None:
-        delta_t_mean = {
-            "translation_mm": [value * 1000.0 for value in mean_correction.translation],
-            "angle_deg": mean_correction.angle_deg,
-        }
     return {
         "stage": session.stage.value,
         "mode": session.mode,
@@ -75,7 +68,6 @@ def build_session_view(
         "error": session.error,
         "session_dir": session.session_dir,
         "sample_count": len(session.samples),
-        "delta_t_mean": delta_t_mean,
         "verify_verdict": session.last_verdict,
         "report": report,
         "verdict_history": list(verdict_history),

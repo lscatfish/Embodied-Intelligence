@@ -23,8 +23,8 @@
 - `opencv/homography.py` — HomographyModel：纯数学模型，只负责单应性求解、像素 → 世界坐标与角度变换；不持有层身份、工作高度、文件存储或热更新生命周期；角度规范化复用 `robot_protocol.placement_math.canonical_angle_from_corners` 共享原语（2 方向 4θ 合并，`min_resultant=None` 关闭守卫）
 - `opencv/touch_estimate.py` — `estimate_touch_zs`：逐检测面积口径估平面接触 z（掩码像素面积 + 质心二分反解；估高越界返回 None 跳过该检测不中止整帧），`GlobalCameraModel.estimate_plane_touch_z` 的逐检测批处理包装；OpenCV 后端解算与平面标定会话（calibration→vision 单向合法）共用此单点实现
 - `../camera/model.py` — GlobalCameraModel 全局相机模型：固定朝向下单应结构列（h3 = h3_ref + t·w − Δx·h1 − Δy·h2，对相机平移与目标面接触高度严格线性，针孔+去畸变下精确）；多档扫点结构化 DLT（12 未知量跨档共享）+ Nelder-Mead 畸变自标定（k1,k2,p1,p2；焦距标称、主点画面中心）；`transform`/`transform_points`/`world_to_pixel`/`transform_angle` 与单目估高 `estimate_plane_touch_z(area_px, center_px, *, capture_pose, size_mm)`（面积口径）；`calibrate` 是唯一求解入口。vision 与 calibration 双向消费的公共下游，详见 [`camera/AGENTS.md`](../camera/AGENTS.md)
-- `../camera/store.py` — CameraModelStore：全局相机模型单文件持久化（`runtime_config/calibration/camera_model.json` = 模型 + 平面存档 PlaneArchives(槽底/台面接触高度) + revision 指纹），「写入即通知」订阅广播（单订阅者异常不阻断），订阅者（vision 热更新/placement_correction 刷新/placement_compensation 刷新/杯偏心刷新）全部在 cli 组合根注册，详见 [`camera/AGENTS.md`](../camera/AGENTS.md)
-- `../calibration/placement/correction.py` — 放置校正持久化：默认根 `runtime_config/calibration/`，样本、会话标记（session.json）和证据（evidence/）位于 `placement_correction/`
+- `../camera/store.py` — CameraModelStore：全局相机模型单文件持久化（`runtime_config/calibration/camera_model.json` = 模型 + 平面存档 PlaneArchives(槽底/台面接触高度) + revision 指纹），「写入即通知」订阅广播（单订阅者异常不阻断），订阅者（vision 热更新/placement_compensation 刷新/杯偏心刷新）全部在 cli 组合根注册，详见 [`camera/AGENTS.md`](../camera/AGENTS.md)
+- `../calibration/placement/correction.py` — 放置高度偏移持久化（`runtime_config/calibration/placement_correction/place_height.json`）与标定指纹解析（手动六自由度样本机制已退役，issue #594）
 - `opencv/color_profile.py` — 颜色档案：标定时采样 HSV 分布，检测时编译为过滤档案；存 `runtime_config/calibration/colors/{waypoint}.json`；`COLORS_CONFIG_ITEM` 现场配置项描述符（colors 目录补建/校验归属本模块，组合根 `cli.runtime_config_items()` 装配）
 
 ## 关键约定
