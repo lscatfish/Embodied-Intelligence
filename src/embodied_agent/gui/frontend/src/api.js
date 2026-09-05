@@ -100,6 +100,13 @@ export const api = {
     expected_revision: expectedRevision,
     heights_mm: heightsMm,
   }),
+  // 静态托盘构型档案受控建档（issue #1401）：仅调试阶段，commit 产生新 revision
+  // 不覆盖旧档案；字段名以后端 api/tray_profile.py Pydantic 模型为准
+  getTrayProfile: (options = {}) => request('GET', '/tray-profile', null, options),
+  trayProfileStart: () => request('POST', '/tray-profile/session/start'),
+  trayProfileCapture: (waypoint) => request('POST', '/tray-profile/session/capture', { waypoint }),
+  trayProfileCommit: (modelId) => request('POST', '/tray-profile/session/commit', { model_id: modelId }),
+  trayProfileCancel: () => request('POST', '/tray-profile/session/cancel'),
   placementCorrectionStatus: (options = {}) => request('GET', '/placement-correction', null, options),
   placementCorrectionSession: (options = {}) => request('GET', '/placement-correction/session', null, options),
   placementCorrectionSettings: (approachMarginMm) => request('PUT', '/placement-correction/settings', { approach_margin_mm: approachMarginMm }),
