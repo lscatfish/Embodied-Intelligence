@@ -40,14 +40,14 @@ test("dragHalfSize：四类对象半尺寸（方块按块边长/托盘/任务卡
   const geometry = {
     plate_half_x: 0.1485,
     plate_half_y: 0.105,
-    card_half_x: 0.06,
-    card_half_y: 0.045,
+    card_half_x: 0.074, // A5 148×210mm 短边沿 x（#1423）
+    card_half_y: 0.105, // A5 长边沿 y（#1423）
   };
   // 方块半边长由调用方按被拖块从 view.blocks[].edge 传入（#1421 per-block）
   assert.deepEqual(dragHalfSize("block", geometry, 0.03), { x: 0.015, y: 0.015 }); // 30mm 块
   assert.deepEqual(dragHalfSize("block", geometry, 0.028), { x: 0.014, y: 0.014 }); // 28mm 块（青/粉/棕）
   assert.deepEqual(dragHalfSize("tray", geometry), { x: 0.1485, y: 0.105 });
-  assert.deepEqual(dragHalfSize("card", geometry), { x: 0.06, y: 0.045 });
+  assert.deepEqual(dragHalfSize("card", geometry), { x: 0.074, y: 0.105 });
   assert.equal(dragHalfSize("workbench", geometry), null);
 });
 

@@ -56,10 +56,10 @@ def test_snapshot_exposes_only_normalized_card_textures() -> None:
     world.set_card_image(2, _png_bytes(np.full((8, 6, 3), (10, 20, 30), dtype=np.uint8)))
     snapshot = state.snapshot(world, VirtualCamera())
 
-    # card_textures：槽 1 无图 → 占位（240×180）；槽 2 上传图（宽 6 高 8、BGR→RGB）
+    # card_textures：槽 1 无图 → 占位（212×300 A5 竖版）；槽 2 上传图（宽 6 高 8、BGR→RGB）
     assert [texture.slot_index for texture in snapshot.card_textures] == [1, 2]
     slot1, slot2 = snapshot.card_textures
-    assert (slot1.width, slot1.height) == (240, 180)
+    assert (slot1.width, slot1.height) == (212, 300)
     assert (slot2.width, slot2.height) == (6, 8)
     assert slot2.rgb8[:3] == bytes([30, 20, 10])
     # 原始编码字节已清空
@@ -90,7 +90,7 @@ def test_state_and_world_snapshots_agree_while_locked() -> None:
     world = default_world(seed=3)
     state = make_render_state()
     empty = state.snapshot(world, VirtualCamera())
-    assert all(texture.width == 240 for texture in empty.card_textures)  # 占位
+    assert all(texture.width == 212 for texture in empty.card_textures)  # 占位
 
     payload = _png_bytes(np.full((2, 2, 3), (0, 0, 255), dtype=np.uint8))
     world.set_card_image(1, payload)

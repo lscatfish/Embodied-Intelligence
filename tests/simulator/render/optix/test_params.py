@@ -134,6 +134,22 @@ class TestStaticScene:
             assert own[0].transform[3] == pytest.approx(card.base_x)
             assert own[0].transform[7] == pytest.approx(card.base_y)
 
+    def test_card_instance_scale_matches_a5_geometry(self, snapshot):
+        """卡实例 scale = 2×geometry.card_half_x/y（#1423 A5：尺寸单一数据源在实体
+        CARD_HALF_X/Y，经 geometry snapshot 直达 native 描述——与 JS entities.js
+        卡网格双端同值，无第二处尺寸字面量）。"""
+        frame = frame_desc_from_snapshot(snapshot)
+        geom = snapshot.world.geometry
+        for card in snapshot.world.task_cards:
+            own = next(
+                instance
+                for instance in frame.instances
+                if instance.material == f"card/{card.slot_index}" and instance.mesh == "quad"
+            )
+            # 默认卡片 yaw=0（Rz(0)·diag(sx,sy,1)）：行主序 3×4 的 R00/R11 即缩放值
+            assert own.transform[0] == pytest.approx(2.0 * geom.card_half_x)
+            assert own.transform[5] == pytest.approx(2.0 * geom.card_half_y)
+
     def test_texture_descs_map_from_snapshot_textures(self, snapshot):
         """texture_descs_from_snapshot 唯一映射（#955）：只消费 snapshot.card_textures，
         id=card/<slot>，像素/指纹逐字段同源；不读 TaskCard.image（原始字节已清空）。"""

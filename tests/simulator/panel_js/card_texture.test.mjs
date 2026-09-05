@@ -159,6 +159,31 @@ test("applyCardTextureUpdates：同槽换图 dispose 旧纹理、缺 ref/错 fin
   );
 });
 
+test("placeholderCardTexture：A5 竖版画布 212×300（与 Python 占位卡同口径，#1423）", { skip: !haveVendor && skipReason }, () => {
+  // 占位卡只做面板观察窗显示（观感路径）：真值路径占位卡由 Python 生成随快照下发，
+  // 本件锁 JS 侧画布比例——卡网格按 geometry 已是 A5 竖版，横版画布会被拉伸变形
+  globalThis.document = {
+    createElement: () => ({
+      width: 0,
+      height: 0,
+      getContext: () => ({
+        fillStyle: "",
+        strokeStyle: "",
+        lineWidth: 0,
+        font: "",
+        textAlign: "",
+        textBaseline: "",
+        fillRect() {},
+        strokeRect() {},
+        fillText() {},
+      }),
+    }),
+  };
+  const texture = cardTexture.placeholderCardTexture(1);
+  assert.equal(texture.image.width, 212);
+  assert.equal(texture.image.height, 300);
+});
+
 test("applyCachedCardTextures：消费缓存挂网格（幂等零动作），首帧 entities 未建时只更新缓存", { skip: !haveVendor && skipReason }, () => {
   const { THREE, created } = fakeThree();
   // 首帧：cardMeshes 为 null（实体未建）——只更新缓存 + 校验 refs，不抛错

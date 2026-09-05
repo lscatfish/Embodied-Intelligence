@@ -130,7 +130,7 @@ def test_capture_payload_card_texture_refs_serialize_with_slot_order() -> None:
     ref1, ref2 = payload.card_texture_refs
     texture2 = next(t for t in snapshot.card_textures if t.slot_index == 2)
     assert (ref2.width, ref2.height, ref2.fingerprint) == (texture2.width, texture2.height, texture2.fingerprint)
-    assert ref1.width == 240  # 槽 1 无图 → Python 占位卡
+    assert (ref1.width, ref1.height) == (212, 300)  # 槽 1 无图 → Python 占位卡（A5 竖版，#1423）
 
     # 序列化键名稳定、不携带像素本体
     serialized = payload.as_evaluate_args()["card_texture_refs"]
