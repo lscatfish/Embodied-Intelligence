@@ -58,7 +58,7 @@ def test_publish_load_roundtrip(tmp_path) -> None:
     assert loaded.fingerprint == stored.fingerprint
     assert loaded.revision_id == stored.revision_id
     assert loaded.model.to_dict() == stored.model.to_dict()
-    assert loaded.plane_archives == PlaneArchives(slot_floor_touch_z=0.3299, table_touch_z=0.1204)
+    assert loaded.plane_archives == PlaneArchives(slot_floor_touch_z=0.3299, table_touch_z=0.1204, revision=1)
 
 
 def test_republish_yields_new_fingerprint(tmp_path) -> None:
@@ -154,7 +154,67 @@ def test_update_plane_archives_changes_fingerprint_and_notifies(tmp_path) -> Non
     loaded = store.load()
     assert loaded is not None
     assert loaded.fingerprint == updated.fingerprint
-    assert loaded.plane_archives == PlaneArchives(slot_floor_touch_z=0.3299, table_touch_z=0.1204)
+    assert loaded.plane_archives == PlaneArchives(slot_floor_touch_z=0.3299, table_touch_z=0.1204, revision=1)
+
+
+def test_plane_revision_monotonic_during_publish_and_update(tmp_path) -> None:
+    """plane revision 每次保存单调 +1（#1397）：publish 携带与 update_plane_archives 各自递增。"""
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    first = store.publish(_make_model(), plane_archives=PlaneArchives(slot_floor_touch_z=0.33, table_touch_z=0.12))
+    assert first.plane_archives.revision == 1
+    second = store.publish(_make_model(), plane_archives=PlaneArchives(slot_floor_touch_z=0.33, table_touch_z=0.12))
+    assert second.plane_archives.revision == 2
+    updated = store.update_plane_archives(PlaneArchives(slot_floor_touch_z=0.3299, table_touch_z=0.1204))
+    assert updated.plane_archives.revision == 3
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.plane_archives.revision == 3
+
+
+def test_publish_without_archives_keeps_revision_count_on_first_update(tmp_path) -> None:
+    """模块 1 发布（平面为空）→ 第一次 update_plane_archives 从 0 起算 revision=1。"""
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    store.publish(_make_model(), plane_archives=None)
+    updated = store.update_plane_archives(PlaneArchives(slot_floor_touch_z=0.33, table_touch_z=0.12))
+    assert updated.plane_archives.revision == 1
+
+
+def test_legacy_plane_archives_without_revision_loads(tmp_path) -> None:
+    """旧档案（plane_archives 无 revision 键，#1397 前格式）读兼容：revision 默认 0，
+    内容 sha 按旧式形态校验通过，下次保存起算（单调测试锁定）。"""
+    import hashlib
+
+    model = _make_model()
+    legacy_planes = {"slot_floor_touch_z": 0.3299, "table_touch_z": 0.1204}
+    payload = {
+        "schema_version": 1,
+        "model": model.to_dict(),
+        "plane_archives": legacy_planes,
+        "calibrated_at": "2026-01-01T00:00:00",
+        "revision_id": "legacy-plane",
+    }
+    content = {"model": payload["model"], "plane_archives": legacy_planes}
+    content_sha256 = hashlib.sha256(
+        json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
+    payload["content_sha256"] = content_sha256
+    payload["fingerprint"] = hashlib.sha256(
+        json.dumps(
+            {"revision_id": "legacy-plane", "content_sha256": content_sha256},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    path = tmp_path / "camera_model.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    loaded = CameraModelStore(path).load()
+    assert loaded is not None
+    assert loaded.plane_archives is not None
+    assert loaded.plane_archives.slot_floor_touch_z == pytest.approx(0.3299)
+    assert loaded.plane_archives.table_touch_z == pytest.approx(0.1204)
+    assert loaded.plane_archives.revision == 0
 
 
 def test_update_plane_archives_requires_model(tmp_path) -> None:

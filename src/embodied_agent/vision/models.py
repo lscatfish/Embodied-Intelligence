@@ -167,6 +167,12 @@ class BlockMeasurement:
     angle_deg: float | None = None
     capture_pose: RobotPose | None = None
     bound_image_path: str | None = None  # 动作绑定帧的原图（证据图来源）
+    # 高度档案 revision（#1399 验收移交项）：本测量绑定时刻的实例高度来源版本
+    # （ResolvedBlockHeight.source_revision，bind_to_observation 填充）——恢复目标
+    # 组装经 build_* 的 expected_height_revision 校验「当前档案 revision 与绑定
+    # revision 一致」，不一致 = 档案已重测/失效，旧高度作废（与 expected_plane_revision
+    # 同一形态；缺省 None = 未绑定档案的测试/旧构造，不施加校验）
+    height_revision: int | None = None
 
     def require_executable(self, *, action: str) -> None:
         """执行前置检查：未过质量闸或高度缺失时显式拒绝（不静默降级）。"""

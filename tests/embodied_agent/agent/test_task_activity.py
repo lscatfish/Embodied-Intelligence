@@ -126,6 +126,9 @@ class TestAnnouncementText:
             ("prerequisite_unavailable", {"step": 2}, "第2步前置条件未满足，跳过"),
             # 叠放携带状态未确认（#1338 §6）：保持抬升不释放
             ("carried_unconfirmed", {"block_color": "红"}, "红方块携带状态未确认，保持抬升，跳过"),
+            # 抓取/放置机械动作序列未完成（#1335 终审 Spec P3-1 补满跳过原因映射集）
+            ("pick_action_failed", {"block_color": "红"}, "红方块抓取动作未完成，跳过"),
+            ("place_action_failed", {"block_color": "红"}, "红方块放置动作未完成，跳过"),
             # 解析层未决步骤（#1338 §5.4）：保留原序号
             ("unresolved_step", {"step": 4}, "第4步任务指令解析未决，跳过"),
         ],

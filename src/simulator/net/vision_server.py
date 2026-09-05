@@ -16,7 +16,9 @@ CRLF 变体）：每条请求一行以 CRLF 结尾，响应一行以 CRLF 结尾
   OpenCV 链路（本地检测像素），不实现 VM BRANCH 颜色协议（地图共识）。
 
 故障注入：构造参数 ``capture_fail=True`` 时 CAPTURE 不写图、回
-``FAILED;0;CAPTURE;``（对齐 tools/vm_smoke_server 的同名能力）。
+``FAILED;0;CAPTURE;``（对齐 tools/vm_smoke_server 的同名能力，启动期常开）；
+``arm_fail_next_capture()`` 置位**一次性**运行时注入：下一次 CAPTURE 回
+``FAILED;0;CAPTURE;`` 并自动解除（issue #1403，面板裁判模式端点消费）。
 
 并发模型：多客户端各自一问一答（连接与生命周期骨架继承
 `net/tcp_line_server.TcpLineServer`，与 robot_server 共用，issue #1101）；
@@ -79,7 +81,23 @@ class SimVisionTcpServer(TcpLineServer):
         self._capture_service = capture
         self._image_dir = Path(image_dir)
         self._capture_fail = capture_fail
+        # 一次性采图失败注入（issue #1403，面板裁判模式通用能力）：arm 后下一次
+        # CAPTURE 回 FAILED 并自动解除，与启动期静态 capture_fail 正交并存
+        self._fail_next_armed = False
         self._max_images = max_images
+
+    @property
+    def fail_next_capture_armed(self) -> bool:
+        """一次性采图失败注入是否已置位（arm 后等待下一次 CAPTURE 消费）。"""
+        return self._fail_next_armed
+
+    def arm_fail_next_capture(self) -> bool:
+        """置位一次性采图失败注入：下一次 CAPTURE 不写图、回 ``FAILED;0;CAPTURE;``
+        并自动解除。幂等（已置位时保持置位）。供面板裁判模式端点调用
+        （issue #1403），与启动期 ``capture_fail=True`` 的常开注入正交并存。
+        """
+        self._fail_next_armed = True
+        return self._fail_next_armed
 
     # ---------- 骨架钩子（TcpLineServer） ----------
 
@@ -112,6 +130,12 @@ class SimVisionTcpServer(TcpLineServer):
         API——事件循环线程直接调用会阻塞面板响应而超时；存图（mkdir/写盘/glob/unlink）
         是全分辨率 JPEG 的阻塞磁盘 I/O，同样不能占用事件循环线程。协议/回执语义不变。
         """
+        # 一次性注入优先消费（issue #1403）：检查-置假之间无 await 点，单事件循环
+        # 内原子（arm 与消费分属面板/TCP 两个任务的调度窗口，不在同一回调内交错）
+        if self._fail_next_armed:
+            self._fail_next_armed = False
+            logger.warning("一次性采图失败注入命中：本次 CAPTURE 回 FAILED（已自动解除）")
+            return "FAILED;0;CAPTURE;\r\n"
         if self._capture_fail:
             return "FAILED;0;CAPTURE;\r\n"
         try:

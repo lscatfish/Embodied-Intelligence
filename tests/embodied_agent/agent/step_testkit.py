@@ -63,6 +63,7 @@ from testkit_data import (  # noqa: E402
     AWAY_POSE,
     FRAME_ANGLE_DEG,
     HOME,
+    WAYPOINT_CARRY_OBS,
     WAYPOINT_SOURCE_OBS,
     fake_waypoint_world,
     goto,
@@ -116,6 +117,7 @@ from embodied_agent.vision.service import (
     assemble_pick_target,
     assemble_place_in_slot_target,
     assemble_place_on_block_target,
+    assemble_recovery_target,
     select_candidates,
 )
 from robot_protocol.colors import to_en, to_zh
@@ -314,7 +316,7 @@ class StepEnv:
         self.speech = FakeSpeechClient()  # auto_finish=True：即发即完（原 MockSpeech 行为）
         self.announcer = Announcer(self.speech)  # 播报唯一入口（issue #340）
         self.gui = gui
-        # 观察点配置（#1333 W3b v2）：缺省落进程临时目录写默认文档（三主位 I/O）
+        # 观察点配置（#1333 W3b v2）：缺省落进程临时目录写默认文档（三主位 + 持块观察位 I/O）
         self.sites = sites if sites is not None else make_sites_store(tempfile.mkdtemp(prefix="obs-sites-"))
         # 观察域替身（#1333 W3b v2）：缺省六槽直接观测帧 + 确认快照
         self.explorer = explorer if explorer is not None else FakeExplorer()
@@ -346,7 +348,8 @@ def make_follower(workspace) -> BoardPoseFollower:
 
 
 def make_sites_store(root) -> ObservationSiteStore:
-    """观察点配置仓库（默认文档：三主位全部 enabled；文件 I/O 落 root）。"""
+    """观察点配置仓库（默认文档：三主位 + 目标侧持块观察位全部 enabled；文件
+    I/O 落 root）。"""
     return ObservationSiteStore(Path(root) / "observation_sites.json")
 
 
@@ -789,6 +792,7 @@ def make_executor(
     multiview=None,
     heights=None,
     height_builder=None,
+    config=None,
 ) -> AssemblyStepExecutor:
     """真实 AssemblyStepExecutor 窄构造装配（#1333 W3b v2 + #1362 高度栈）。
 
@@ -830,6 +834,7 @@ def make_executor(
         follower=follower,
         heights=heights,
         height_builder=height_builder,
+        config=config,
     )
 
 
@@ -988,6 +993,10 @@ class FakeMultiview:
             # 身份回传请求实例（#1360/#1362：多目只测量不拥有身份）
             instance_id=instance.instance_id,
             color=to_zh(color),
+            # 证据链（#1402「证据 ID 非空」）：生产测量携带多目帧证据，替身按语
+            # 义保留恒非空标记证据（开局建档/缺档补测的测量证据随 height_catalog
+            # 落盘——height_testkit 已有逐帧证据口径，本替身只补非空证据链）
+            evidence_ids=("ev-multiview",) if executable else (),
             size_mm=instance.size_mm,
             top_contact_z_m=self._contact_z if executable else None,
             top_world_z_m=None,
@@ -1015,18 +1024,49 @@ class VmHeightSeam:
 
     # 台面接触高度缺省值（米）：测试网格世界台面 z=0
     table_touch_z: float | None = 0.0
+    # 平面存档 revision（#1399）：VmHeightSeam 形态的替身不持真实存档，固定 1
+    # （step._pick 构造 PickOrigin 与恢复链前置闸查询；生产经相机存档返回真实值）
+    plane_revision_value: int = 1
 
     def table_plane_touch_z(self):
         return self.table_touch_z
 
+    def plane_revision(self):
+        return self.plane_revision_value
+
     def build_pick_target(self, measurement, *, press_m):
-        return assemble_pick_target(measurement, press_m=press_m)
+        return assemble_pick_target(measurement, press_m=press_m, table_touch_z_m=self.table_touch_z)
 
     def build_place_in_slot_target(self, tray, carried):
         return assemble_place_in_slot_target(tray, carried)
 
     def build_place_on_block_target(self, support, carried):
         return assemble_place_on_block_target(support, carried)
+
+    def build_recovery_target(
+        self,
+        carry,
+        *,
+        x_m,
+        y_m,
+        angle_deg,
+        support_top_z_m,
+        table_touch_z_m,
+        release_clearance_m,
+        expected_plane_revision=None,
+        expected_height_revision=None,
+    ):
+        # 恢复目标组装复用生产纯函数（#1397/#1399 单点，替身零复制公式）；
+        # revision 校验归生产 VisionService 层（vision 测试锁定），替身不重复实现
+        return assemble_recovery_target(
+            carry,
+            x_m=x_m,
+            y_m=y_m,
+            angle_deg=angle_deg,
+            support_top_z_m=support_top_z_m,
+            table_touch_z_m=table_touch_z_m,
+            release_clearance_m=release_clearance_m,
+        )
 
 
 class FakeCompensationVision:
@@ -1064,7 +1104,7 @@ class FakeCompensationVision:
         board_offset=(0.0, 0.0),
         board_rotation_deg=0.0,
         block_positions=None,
-        table_touch_z=None,
+        table_touch_z=0.0,
     ):
         self.placed: list[str] = []
         self.extra_candidates = extra_candidates or {}
@@ -1086,7 +1126,8 @@ class FakeCompensationVision:
         self.board_offset = board_offset
         self.board_rotation_deg = board_rotation_deg
         self.block_positions = block_positions or {}
-        # #590 台面存档 seam：None = VM 后端无存档（抓放 z 语义保持原样）
+        # #1397 台面存档 seam：缺省 0.0（测试网格世界台面 z=0）；显式传 None 模拟
+        # 台面缺失（assemble_pick_target 单点抛错，旧「原 z 直传」兜底已退休）
         self._table_touch_z = table_touch_z
         self.robot = None  # _wire 接线：读取已施加补偿
 
@@ -1197,8 +1238,9 @@ class FakeCompensationVision:
         return self._table_touch_z
 
     def build_pick_target(self, measurement, *, press_m):
-        """高度组装复用生产单点（issue #637 → #1332）：逐实例测量入参，公式在生产纯函数。"""
-        return assemble_pick_target(measurement, press_m=press_m)
+        """高度组装复用生产单点（issue #637 → #1332 逐实例化）：台面接触基准经
+        替身注入 seam，公式在生产纯函数，零复制。"""
+        return assemble_pick_target(measurement, press_m=press_m, table_touch_z_m=self._table_touch_z)
 
     def build_place_in_slot_target(self, tray, carried):
         return assemble_place_in_slot_target(tray, carried)
@@ -1391,14 +1433,14 @@ class FakePlacementVision(VmHeightSeam):
         tray_found=True,
         probe_ok=True,
         image_dir=None,
-        table_touch_z=None,
+        table_touch_z=0.0,
     ):
         self.block_found = block_found
         self.tray_found = tray_found
         self.probe_ok = probe_ok
         self._image_dir = image_dir
-        # #637 高度存档 seam：None = VM 后端无存档（build_pick_target 原 z 不动），
-        # 注入值经生产 assemble_pick_target 单点组装（与 FakeCompensationVision 同款）
+        # #1397 高度组装支撑面：台面接触高度缺省 0.0（测试网格世界台面 z=0）；
+        # 需要"台面缺失抛错"守卫场景的用例显式传 None（assemble_pick_target 单点抛错）
         self._table_touch_z = table_touch_z
 
     async def probe(self):
@@ -1444,15 +1486,26 @@ class FakePlacementVision(VmHeightSeam):
         return self._table_touch_z
 
     def build_pick_target(self, measurement, *, press_m):
-        """高度组装复用生产单点（issue #637 → #1332 逐实例测量入参）。"""
-        return assemble_pick_target(measurement, press_m=press_m)
+        """高度组装复用生产单点（issue #637 → #1332 逐实例测量入参，#1397 支撑平面）。"""
+        return assemble_pick_target(measurement, press_m=press_m, table_touch_z_m=self._table_touch_z)
 
 
 class FakeRobotService:
-    """运动动作目录测试的机械臂服务 fake：全方法只留痕调用元组（test_motion_flows 消费）。"""
+    """运动动作目录测试的机械臂服务 fake：全方法只留痕调用元组（test_motion_flows 消费）。
 
-    def __init__(self) -> None:
+    ``waypoint_pose`` 按注入点位表返回（缺省只含目标侧持块观察主位已示教——
+    #1398 ``move_to_target_carry_observation`` 的未示教分支由用例注入空表或
+    排除键触发）；其余运动方法只留痕。
+    """
+
+    def __init__(self, waypoints: dict | None = None) -> None:
         self.calls: list[tuple] = []
+        if waypoints is None:
+            waypoints = {WAYPOINT_CARRY_OBS: RobotPose(x=0.3, y=0.4, z=0.15, qw=1.0)}
+        self._waypoints = dict(waypoints)
+
+    def waypoint_pose(self, name):
+        return self._waypoints.get(name)
 
     async def pick_at(self, target, speeds=None):
         self.calls.append(("pick_at", target, speeds))

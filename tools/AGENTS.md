@@ -13,6 +13,7 @@
 | `vm_tcp_test/` | VisionMaster TCP 协议全面测试（六色/边界/连续/恢复） |
 | `speech_assets/` | 批量生成预合成 TTS 语音文件 |
 | `optix_probe/` | OptiX 生产 wheel 正式测量 harness（`benchmark.py`：六色 + mean≤200ms/P95≤220ms 红线，直驱生产 RenderSnapshot fixture；import `simulator_optix`，native 实现在 `native/simulator_optix/`；输出 `results_pr_d/`，样图不入库） |
+| `acceptance/` | #1351 bj1-1 人工异常注入与 Debug 证据采集（`final_debug_flow.py` 人工确认入口；九场景只注入一次、不进 pytest/CI；运行保护：缺确认参数/非交互环境直接拒绝；本机现场验收用） |
 | `benchmarks/` | 一次性基准脚本（如 `tts_cpu_vs_gpu.py`），非独立包、无 README |
 
 ## 铁律（根 AGENTS.md 的重申与具体化）

@@ -194,16 +194,18 @@ class TestLearnSession:
         assert [t.z for t, _key in harness.motion.places] == [pytest.approx(0.06 + 0.03)] * 2
 
     @pytest.mark.asyncio
-    async def test_pick_place_height_kept_without_table_archive(self, tmp_path, config):
-        """多目测量注入零块高（height_m=0.0）：放置 Z 保持槽面接触 Z 直传（issue #636
-        旧「无存档直传」语义的数值等价）。"""
-        # 新链高度唯一来源为多目测量：contact_z − press_m = 0.054 − 0.004 = 0.05（pick）、
-        # 槽面 0.06 + 块高 0.0 = 0.06（place）——断言数值与旧检测值直传口径一致
-        harness = _make_service(tmp_path, config, multiview=FakeMultiview(contact_z=0.054, height_m=0.0))
-        await harness.service.start(**_start_kwargs(rounds=1))
-
-        assert [t.z for t in harness.motion.picks] == [pytest.approx(0.05)] * 2
-        assert [t.z for t, _key in harness.motion.places] == [pytest.approx(0.06)] * 2
+    async def test_pick_place_raises_without_table_archive(self, tmp_path, config):
+        """台面基准缺失（table_touch_z=None）时组装显式抛错（#1397：停止生产消费
+        旧绝对 Z 直传兜底，缺失直接抛错——旧「无存档直传」语义的数值等价走退役）。"""
+        vision = FakeCompensationVision(table_touch_z=None)
+        harness = _make_service(
+            tmp_path,
+            config,
+            vision=vision,
+            multiview=FakeMultiview(contact_z=0.054, height_m=0.0),
+        )
+        with pytest.raises(CompensationSessionError, match="台面接触高度"):
+            await harness.service.start(**_start_kwargs(rounds=1))
 
     @pytest.mark.asyncio
     async def test_learning_heading_uses_executed_not_commanded_pose(self, tmp_path, config):

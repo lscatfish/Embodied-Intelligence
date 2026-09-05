@@ -129,8 +129,8 @@ class CenteringVision:
         return TABLE_TOUCH
 
     def build_pick_target(self, measurement, *, press_m):
-        """高度组装复用生产纯函数（issue #637 → #1332 逐实例测量入参）。"""
-        return assemble_pick_target(measurement, press_m=press_m)
+        """高度组装复用生产纯函数（issue #637 → #1332 逐实例测量入参，#1397 支撑平面）。"""
+        return assemble_pick_target(measurement, press_m=press_m, table_touch_z_m=self.table_plane_touch_z())
 
     def build_place_in_slot_target(self, tray, carried):
         return assemble_place_in_slot_target(tray, carried)

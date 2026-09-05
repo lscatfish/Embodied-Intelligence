@@ -24,13 +24,14 @@ _MOTION_ACTIVITY = {
     "return_home": "returning_home",
 }
 
+# 图片阶段 → 首页活动 code（#1398/#1402 后与生产 image_stage_scope 词表对账：
+# task_card/block_locate/recovery_check/placement_check；recovery_check 只入图片
+# 记录（label 见 task_image 词表），不投影活动 code——前端活动词表无对应键，
+# 不接半接线 code；旧 source_mapping/tray_mapping/tray_locate/board_observation
+# 已退役删除；carried_recheck 目标侧持块帧不经 image_stage_scope、不进展示）
 _IMAGE_ACTIVITY = {
     "task_card": "reading_task_card",
-    "source_mapping": "mapping_source_positions",
-    "tray_mapping": "mapping_target_positions",
     "block_locate": "locating_block",
-    "tray_locate": "locating_tray",
-    "board_observation": "observing_board",
     "placement_check": "checking_placement",
 }
 
@@ -272,7 +273,7 @@ class TaskImagePresentationService:
             return
         params = self._current_params()
         if stage.color:
-            key = "block_color" if stage.kind in {"block_locate", "source_mapping"} else "target_color"
+            key = "block_color" if stage.kind == "block_locate" else "target_color"
             params[key] = stage.color
         if stage.block_color:
             params["block_color"] = stage.block_color

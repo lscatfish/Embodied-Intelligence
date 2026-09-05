@@ -134,7 +134,16 @@ class TestObservationSitesConfig:
         assert snapshot.assignments == {action.id: action.default_profile for action in ACTION_CATALOG}
         data = json.loads(paths.observation_sites.read_text(encoding="utf-8"))
         assert data["schema_version"] == 2
-        assert [site["site_id"] for site in data["sites"]] == ["source_main", "target_main", "task_card"]
+        # 默认文档契约：#1398 增加目标侧持块观察位（主位 + 候选位），顺序 =
+        # source_main → target_main → target_carry* → task_card
+        assert [site["site_id"] for site in data["sites"]] == [
+            "source_main",
+            "target_main",
+            "target_carry",
+            "target_carry_alt1",
+            "target_carry_alt2",
+            "task_card",
+        ]
 
 
 def test_runtime_config_has_no_domain_imports() -> None:

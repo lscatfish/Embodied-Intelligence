@@ -243,7 +243,8 @@ async def run_sim(
             # 同一 CardTextureService 实例注入（#960：上传校验与渲染解码共享缓存，
             # 不能各建）；OptiX 档位服务（#961：provider 晚读 CAPTURE 选择结果，
             # backend 非 optix 时面板恒 unavailable）；预览专用低分辨率出图服务
-            # （issue #642），CAPTURE 服务不进面板
+            # （issue #642），CAPTURE 服务不进面板；一次一采图失败注入控制器
+            # （issue #1403）经工厂晚绑定——panel app 构造早于 vision server 创建
             create_panel_app(
                 world,
                 preview_service,
@@ -253,6 +254,7 @@ async def run_sim(
                 render_state=render_state,
                 card_textures=card_textures,
                 optix_profiles=profile_service,
+                fail_next_capture=lambda: vision_server,
             ),
             host=host,
             port=panel_port,

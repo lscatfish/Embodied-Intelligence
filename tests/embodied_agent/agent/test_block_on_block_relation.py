@@ -20,11 +20,10 @@ import pytest
 from embodied_agent.agent.height.models import HeightRecordState
 from embodied_agent.agent.observation.models import RelationState
 from embodied_agent.agent.tasks.assembly.step import (
-    CARRIED_CONFIRM_MAX_TRIES,
     AssemblyStepFailure,
     PlacementConfirmation,
 )
-from embodied_agent.agent.workspace import AssemblyWorkspace
+from embodied_agent.agent.workspace import STEP_MAX_FAILURES, AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyTask
 from robot_protocol.colors import to_en
 from robot_protocol.workspace_keys import constellation_key
@@ -197,7 +196,6 @@ class TestStackExecution:
         BlockOnBlockRelation，承载槽固连不变、被叠块不落槽。"""
         explorer = FakeExplorer(
             frames={
-                "support_locate": [recheck_frame("橙", "紫")],  # 承载橙块在紫槽位
                 "carried_recheck": [stack_carried_frame("黄", "橙", support_slot_color="紫")],
                 "placement_check": [recheck_frame("黄", "紫")],  # 叠放后黄块在承载顶面
             },
@@ -233,7 +231,7 @@ class TestStackExecution:
         result = await _execute_stack(ctx, explorer)
 
         assert result.failure is AssemblyStepFailure.TARGET_UNRESOLVED
-        assert "pick" not in ctx.robot.calls
+        assert "pick" in ctx.robot.calls  # 源区定位 + 抓取先完成（#1398 新顺序）
         assert "place" not in ctx.robot.calls
 
     @pytest.mark.asyncio
@@ -247,12 +245,13 @@ class TestStackExecution:
         result = await _execute_stack(ctx, explorer)
 
         assert result.failure is AssemblyStepFailure.TARGET_UNRESOLVED
-        assert "pick" not in ctx.robot.calls
+        assert "pick" in ctx.robot.calls  # 源区定位 + 抓取先完成（#1398 新顺序）
 
     @pytest.mark.asyncio
     async def test_carried_unconfirmed_keeps_lifted_and_fails_by_count(self):
         """目标侧照片看不到被携带块 → CARRIED_UNCONFIRMED：保持抬升不释放，
-        按失败次数（非 wall-clock 超时）进入恢复——复核上限后该步明确失败。"""
+        按失败次数（非 wall-clock 超时）进入恢复——复核上限后该步明确失败；
+        上限后走恢复链（#1399：恢复帧黄块在原位 = 明确掉落不释放）。"""
 
         def no_carried_frame():
             # 六槽 + 承载橙块在紫槽位（承载可解析），但无被携带黄块
@@ -270,19 +269,21 @@ class TestStackExecution:
         # 抬升不释放：抓取了但未放置（无 place 命令）
         assert "pick" in ctx.robot.calls
         assert "place" not in ctx.robot.calls
-        # 复核恰好 CARRIED_CONFIRM_MAX_TRIES 次（失败次数上限语义，非超时）
+        # 复核恰好 STEP_MAX_FAILURES 次（失败次数上限语义，非超时）
         carried_checks = [call for call in explorer.observe_calls if call[0] == "carried_recheck"]
-        assert len(carried_checks) == CARRIED_CONFIRM_MAX_TRIES
+        assert len(carried_checks) == STEP_MAX_FAILURES
         # 失败路径不建立任何叠放关系（result 无测量记录）
         assert result.block_selection is None
         assert any(action == "carried_unconfirmed" for _m, action, _d in ctx.log_recorder.logs)
+        # 恢复链接入（#1399）：恢复帧黄块在原位 → 明确掉落不释放
+        assert result.recovery is not None
+        assert result.recovery.kind == "dropped"
 
     @pytest.mark.asyncio
     async def test_stack_deviation_marks_block_on_block_anomalous(self):
         """叠放复检显著偏离：步仍成功，叠放关系标异常，承载槽固连不受影响。"""
         explorer = FakeExplorer(
             frames={
-                "support_locate": [recheck_frame("橙", "紫")],
                 "carried_recheck": [stack_carried_frame("黄", "橙", support_slot_color="紫")],
                 "placement_check": [recheck_frame("黄", "紫", offset_xy=(0.04, 0.0))],  # 偏离 40mm
             },
@@ -309,7 +310,6 @@ class TestStackExecution:
         """叠放完成不产生 BlockOnSlotRelation（不伪装成槽固连，放置清单不重复派生）。"""
         explorer = FakeExplorer(
             frames={
-                "support_locate": [recheck_frame("橙", "紫")],
                 "carried_recheck": [stack_carried_frame("黄", "橙", support_slot_color="紫")],
                 "placement_check": [recheck_frame("黄", "紫")],
             },
@@ -338,7 +338,6 @@ class TestStackExecution:
         """
         explorer = FakeExplorer(
             frames={
-                "support_locate": [recheck_frame("橙", "紫")],
                 "carried_recheck": [stack_carried_frame("黄", "橙", support_slot_color="紫")],
                 "placement_check": [recheck_frame("黄", "紫")],
             },

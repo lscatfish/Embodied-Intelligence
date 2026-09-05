@@ -200,6 +200,28 @@ async def test_capture_fail_injection(tmp_path):
     assert not list(image_dir.glob("00_*.jpeg"))
 
 
+@pytest.mark.asyncio
+async def test_fail_next_capture_one_shot(tmp_path):
+    """一次性采图失败注入（#1403）：arm 后下一次 CAPTURE 回 FAILED 并自动解除。"""
+    world = default_world(seed=42)
+    image_dir = tmp_path / "images"
+    async with create_vision_server(make_capture_service(world), image_dir, "127.0.0.1", 0) as server:
+        assert server.fail_next_capture_armed is False
+        assert server.arm_fail_next_capture() is True
+        assert server.fail_next_capture_armed is True
+        # 命中：回 FAILED 且不写图
+        assert await _raw_command(server.port, "CAPTURE") == "FAILED;0;CAPTURE;"
+        assert server.fail_next_capture_armed is False
+        # 自动解除后恢复 SUCCESS 并写图（图片 JSON 体可解码）
+        assert await _raw_command(server.port, "CAPTURE") == "SUCCESS;0;CAPTURE;"
+        assert server.fail_next_capture_armed is False
+        assert list(image_dir.glob("00_*.jpeg"))
+        # arm-消费之间的查询状态不因查询而解除（查询只读）
+        assert server.arm_fail_next_capture() is True
+        assert server.fail_next_capture_armed is True
+        assert server.fail_next_capture_armed is True
+
+
 class _ExplodingRenderer(SceneRenderer):
     """渲染后端故障替身（issue #1104）：render 恒抛错（伪造渲染 I/O 边界故障）。
 

@@ -30,6 +30,8 @@ const SKIP_REASON_KEYS = [
   'height_unresolved',
   'target_unresolved',
   'carried_unconfirmed',
+  'pick_action_failed',
+  'place_action_failed',
   'prerequisite_unavailable',
   'unresolved_step',
 ]

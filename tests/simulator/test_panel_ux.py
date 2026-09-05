@@ -374,3 +374,52 @@ def test_workbench_move_not_clamped(rig) -> None:
     response = client.post("/api/workbench/move", json={"x": 1.5, "y": 0.0, "yaw": 0.0})
     assert response.status_code == 200
     assert world.workbench.x == pytest.approx(1.5)
+
+
+# ---------- 一次一采图失败注入（#1403，裁判模式故障注入） ----------
+
+
+class _FakeFailNextCapture:
+    """一次一采图失败注入控制器替身：只记录 arm/armed 状态，不伪造 TCP 行为。"""
+
+    def __init__(self) -> None:
+        self.armed = False
+        self.arm_calls = 0
+
+    @property
+    def fail_next_capture_armed(self) -> bool:
+        return self.armed
+
+    def arm_fail_next_capture(self) -> bool:
+        self.armed = True
+        self.arm_calls += 1
+        return self.armed
+
+
+def test_fail_next_capture_injected_and_query(rig) -> None:
+    """注入路径：POST 置位 + GET 查询；未接线时 POST ok:false + 原因（不伪装成功）。"""
+    world, client = rig  # 未注入控制器路径
+    response = client.get("/api/panel/fail_next_capture")
+    assert response.status_code == 200
+    assert response.json() == {"armed": False}
+    response = client.post("/api/panel/fail_next_capture")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["ok"] is False
+    assert "未接线" in data["reason"]
+
+
+def test_fail_next_capture_controller_roundtrip() -> None:
+    """接线路径：控制器工厂被调用、arm 生效、查询反映置位（消费由 vision server 侧测试锁定）。"""
+    world = default_world(seed=42)
+    controller = _FakeFailNextCapture()
+    app = create_panel_app(world, make_capture_service(world), fail_next_capture=lambda: controller)
+    client = TestClient(app)
+    assert client.get("/api/panel/fail_next_capture").json() == {"armed": False}
+    assert controller.arm_calls == 0
+    response = client.post("/api/panel/fail_next_capture")
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "armed": True}
+    assert controller.armed is True
+    assert controller.arm_calls == 1
+    assert client.get("/api/panel/fail_next_capture").json() == {"armed": True}
