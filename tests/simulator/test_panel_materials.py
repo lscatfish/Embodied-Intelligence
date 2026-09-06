@@ -173,7 +173,7 @@ def test_panel_view_carries_materials_and_follows_switch(rig) -> None:
 
 def test_foam_board_passes_catalog_validation() -> None:
     """#1415 foam_board 档案通过 MaterialCatalog 完整校验：归组 tray_board，
-    参数为定稿值（近白 baseColor / clearcoat 0.4~0.6 / roughness ~0.55 /
+    参数为定稿值（近白 baseColor / clearcoat 终稿 0.6 / roughness ~0.55 /
     foam v1 纹理声明）。"""
     from simulator.render.materials import load_material_catalog
 
@@ -182,7 +182,9 @@ def test_foam_board_passes_catalog_validation() -> None:
     assert profile.base_color == 0xF5F5F2
     assert profile.metalness == 0.0
     assert profile.roughness == pytest.approx(0.55)
-    assert 0.4 <= profile.clearcoat <= 0.6
+    # clearcoat 锚定终稿 0.6（主代理裁决：票面区间 0.4~0.6 上限——量测 0.5 档
+    # 「差距显眼」不达标；调值需同步 devlog 参数终稿表与裁决记录）
+    assert profile.clearcoat == pytest.approx(0.6)
     assert profile.clearcoat_roughness == pytest.approx(0.1)
     assert profile.texture == "foam"
     assert profile.texture_spec_version == "v1"

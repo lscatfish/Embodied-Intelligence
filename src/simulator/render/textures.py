@@ -255,10 +255,10 @@ def _foam(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
 
     对标真机实拍定稿（#1415 同机位对比迭代）：近白膜面细砂颗粒（中高频 fbm
     小幅值）+ 膜面涂布不匀形成的宽幅明暗斑（低频 fbm）；roughness map 均值
-    0.90±0.35——档案 scalar 0.55 与之相乘后有效粗糙度 ≈0.39~0.55，与 clearcoat
-    低粗糙度（0.6/0.1）共同形成实拍中的光泽带渐变（均值档不出现 cm 级花斑，
-    经 5 变体诊断矩阵选型）。全段确定性种子（与 paper/steel 种子集不重叠），
-    双端共享同一字节。
+    0.90±0.35（实测全域 189~255/255）——档案 scalar 0.55 与之相乘后有效粗糙度
+    ≈0.55×(0.74~1.0)=0.41~0.55，与 clearcoat 低粗糙度（0.6/0.1）共同形成
+    实拍中的光泽带渐变（均值档不出现 cm 级花斑，经 5 变体诊断矩阵选型）。
+    全段确定性种子（与 paper/steel 种子集不重叠），双端共享同一字节。
     """
     albedo_size, roughness_size = spec.maps[0][1], spec.maps[1][1]
     yy, xx = np.mgrid[0:albedo_size, 0:albedo_size]
