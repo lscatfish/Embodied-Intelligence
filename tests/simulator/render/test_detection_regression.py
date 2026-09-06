@@ -13,16 +13,33 @@
    `OCCLUSION_EVIDENCE_VOCABULARY` 三词表（closed/partial_line/line_gap）；
 3. 槽融合：`fuse_tray_slots`（公开纯函数，生产匹配/透传数学唯一实现）产出
    六槽候选齐全、全部 direct_line、`occlusion_evidence` 与 evidence_ids 标签
-   尾词在三词表内、槽中心经生产相机模型解算后与仿真世界真值一致（±5mm）。
+   尾词在三词表内且同源一致、槽中心经生产相机模型解算后与仿真世界真值一致
+   （±1mm）。
 
-**分层定位（tests/AGENTS.md 核心纪律）**：本文件是 L2/L3 链路回归，**不重复
-锁 L0/L1 数学**——检出数学（HSV 阈值/正方形门/线证据映射）由
+**分层定位（tests/AGENTS.md 核心纪律）**：本文件是 L2/L3 链路回归。数值数学
+不在本文件重复锁——检出数学（HSV 阈值/正方形门/线证据映射）由
 tests/embodied_agent/vision/ 既有测试锁定；像素→世界解算数学由
-tests/embodied_agent/vision/test_homography_calibration.py 等锁定；渲染六色
-契约（投影落点对齐/无副作用/材质档）由 render/contract.py 单点锁定。本文件
-与 contract.py 的分工：contract 只罩六方块条带（托盘不在画面），本文件新增
-**托盘帧（六槽印刷色 + 同心框线 decal）**与 **JPEG 字节解码 → DetectionService
-公开入口 → 槽线 → 融合** 全链路，并锁槽线在真实性栈下的可检出性。
+tests/embodied_agent/vision/test_homography_calibration.py 等锁定；投影精度
+（检出中心对投影落点 ≤60px）由 render/contract.py（WebGL/OptiX 单点业务契约）
+锁定。与 contract.py 的差分关系（**两条不同的回归入口，各自保留的理由**）：
+
+- 入口不同：contract 以 `capture.render()` 原始 buffer +
+  `ColorDetector.detect_all` 锁渲染契约（每色恰 1、60px 投影对齐、双光源/
+  材质/畸变正交）；本文件以 `capture.render_jpeg()` JPEG 字节解码 +
+  `DetectionService.detect`（公开业务入口，DEFAULT_ONLY 默认阈值链）锁检出
+  回归——JPEG 压缩伪影与公开入口的阈值链装配正是 #1420 的关注面，contract
+  未覆盖该入口，故双入口并存（评审确认非重复实现）；
+- 容差分档：120px 只判「检出就近归属自己的方块」（六框/六块相邻间距 >400px，
+  归属语义明确），60px 投影精度由 contract 锁——本文件不重复断投影精度数值；
+- 场景分工：contract 只罩六方块条带（托盘不在画面），本文件新增**托盘帧
+  （六槽印刷色 + 同心框线 decal）**与 **JPEG 解码 → DetectionService → 槽线 →
+  融合** 全链路，并锁槽线在真实性栈下的可检出性。
+
+**测试装配口径**：`_down_pose`（法兰朝下位姿工厂）为 sim_world_testkit 既有
+私有符号（单点实验口径），全仓 8+ 文件（test_e2e_assembly/test_motion_executor/
+test_robot_server/test_vision_webgl 等）同构导入先例——属 testkit 内部共享件、
+非生产对象内部结构，不触发「断言只走公开接口」红线（评审 P2-2 登记豁免）；
+本文件不提升公开名（动 testkit 公共面涉及 8+ 文件迁移，单独立项）。
 
 **色彩阈值消费**：检测经 `DetectionService()` 默认构造 → 生产
 `ColorDetector` → `DEFAULT_THRESHOLDS`（`vision/opencv/detector.py` 模块级单点
@@ -30,18 +47,22 @@ tests/embodied_agent/vision/test_homography_calibration.py 等锁定；渲染六
 `vision/opencv/color_thresholds.json` 是历史遗留文件（无生产加载入口、数值
 落后于 `DEFAULT_THRESHOLDS` 的 #141 修正），不得直接读取。
 
-**与 #1351 口径协调**：#1351 已定闸口径为「仿真侧默认线宽 0.2mm（#1350）起
-线证据阈值实测定闸」；本基线即按默认 0.2mm 锁定六槽线候选 6/6 齐全——线证据
-质量值（line_quality）属未校准管线参数（#1333 黑框线评估纪律），本文件**不
-锁精确质量数值**，只锁结构性事实（六槽各有线候选、证据在词表内）。若 #1351
-定闸实验改为 0.2/0.4 双档口径，本基线按新默认口径同步。
+**与 #1351 口径协调**：#1351 定闸口径 = 默认线宽 0.2mm（#1350/PR #1425）起、
+**线证据质量（line_quality/词表分布）实测定闸**；本基线按默认 0.2mm 单档锁定
+六槽线候选 6/6 齐全——线证据质量值属未校准管线参数（#1333 黑框线评估纪律），
+本文件**不锁质量数值**，只锁结构性事实（六槽各有线候选、证据在词表内）。
+#1351 若改 0.2/0.4 双档口径，本基线按新默认口径同步。槽心解算容差（1mm）是
+另一维度——本文件对槽心 XY 平面通断的自设闸（实测 ≤0.2mm 的 5 倍余量），
+与 #1351 的线证据定闸维度不同，不属 #1351 口径范围。
 
 **基线变更流程**（真实性票 #1415~#1418 后续再改渲染分布、本测试红时）：
 先判「检出语义是否真回归」——是则修渲染参数（检出链不能破）；确认是渲染分布
 漂移而非检出语义回归的，按 tests/AGENTS.md 纪律更新本基线（放宽/调整断言须在
 PR 说明中给出检出口径变化与实测证据）——不得直接删断言或把断言放宽到恒真。
 
-skipif/串行：出图依赖 playwright + 系统 Edge + GPU（`webgl_available()` 守卫，
+skipif/串行：出图依赖 playwright + 系统 Edge（Windows 标配，`webgl_available()`
+守卫只探测「playwright 可 import + 系统 Edge 存在」——**GPU 为实际运行所需但
+未纳入守卫**，无 GPU 环境本测试会跑到失败而非 skip，与 webgl 四件同口径，
 tests/AGENTS.md「skipif 登记」节登记；CI/他机跳过，本地全量是唯一验收口径）；
 真 GPU 出图测试与 WebGL/OptiX 各件同 `xdist_group("render_gpu")` 串行组 +
 `webgl_gpu` 标记（#926/#1180 登记见 tests/AGENTS.md）。
@@ -61,7 +82,9 @@ from render_testkit import (
     stop_panel_server_thread,
     webgl_available,
 )
-from sim_world_testkit import _down_pose
+from sim_world_testkit import (
+    _down_pose,
+)  # 先例豁免（评审 P2-2 登记）：testkit 内部私有符号（单点实验口径），全仓 8+ 文件同构导入（test_e2e_assembly/test_motion_executor/test_robot_server/test_vision_webgl 等）；非生产对象内部结构，不属「断言只走公开接口」红线；不提升公开（动 testkit 公共面涉及 8+ 文件迁移，单独立项）
 
 from embodied_agent.vision.models import ColorCandidate
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
@@ -102,10 +125,12 @@ _TRAY_FRAME_FLANGE_Z = 0.40
 # 以 60px 锁投影对齐，L0 相机数学另有专测）。
 _POSITION_MATCH_TOLERANCE_PX = 120.0
 # 融合解算容差（米）：合成相机模型（生产 calibrate 求解，测试共享
-# camera_ground_truth_testkit 单点实现）在针孔零畸变下复现误差 ≤0.2mm
-# （探验实测），±5mm 与放置联动 e2e 同口径（#1332），容忍 JPEG/检出中心
-# 亚像素抖动，仍能抓住真回归（语义错配漂移为 cm 级）。
-_SLOT_CENTER_TOLERANCE_M = 0.005
+# camera_ground_truth_testkit 单点实现）在针孔零畸变下**探验实测**复现误差
+# ≤0.2mm（实测参考值，非本测试断点）；1mm 留 5 倍余量仍容 JPEG/检出中心
+# 亚像素抖动（testkit 自身 round-trip 自检容差 0.5mm），语义错配漂移为 cm 级
+# 必红。本闸是槽心 XY 平面通断的自设口径，与 #1351 线证据定闸及 #1332
+# 放置高度 ±5mm 维度均不同，不援引为同口径。
+_SLOT_CENTER_TOLERANCE_M = 0.001
 # 槽底平面真值：槽即托盘板印刷面，板面高 = 台面（z=0）+ 板厚
 _SLOT_FLOOR_PLANE_Z = PLATE_THICKNESS
 # 锚定平面接触高度 = 杯尖触槽底时的法兰 Z（默认 mount_drop=0 无倾角口径，
@@ -229,9 +254,10 @@ def test_six_color_detection_over_blocks_frame(render_regression_rig) -> None:
             offset = math.hypot(det.center_px[0] - u, det.center_px[1] - v)
             if offset < best_offset:
                 best, best_offset = other, offset
+        assert best is not None, f"{color} 检出无投影邻居（projected 恒 6 元素，不可达）"
         assert best == color, (
             f"{color} 检出中心 ({det.center_px[0]:.0f}, {det.center_px[1]:.0f}) 就近归属 "
-            f"{best if best else '?'}（期望 {color}：串色/检出落点偏移）"
+            f"{best.value}（期望 {color.value}：串色/检出落点偏移）"
         )
         assert best_offset <= _POSITION_MATCH_TOLERANCE_PX, (
             f"{color} 检出中心距投影落点 {best_offset:.0f}px（> {_POSITION_MATCH_TOLERANCE_PX:.0f}px）——"
@@ -241,7 +267,7 @@ def test_six_color_detection_over_blocks_frame(render_regression_rig) -> None:
 
 def test_tray_slot_lines_and_fusion(render_regression_rig) -> None:
     """托盘帧全链回归：六槽候选齐全 → 槽线候选 6/6（0.2mm 默认线宽）→
-    融合（fuse_tray_slots：六槽齐全、线证据三词表内、槽心与真值 ±5mm）。"""
+    融合（fuse_tray_slots：六槽齐全、线证据三词表内且同源一致、槽心与真值 ±1mm）。"""
     world, capture = render_regression_rig
     tray_pose = _tray_frame_pose(world)
     world.move_flange(tray_pose)
@@ -284,7 +310,13 @@ def test_tray_slot_lines_and_fusion(render_regression_rig) -> None:
             f"{color} 槽线证据 {slot.occlusion_evidence!r} 不在三词表 "
             f"{sorted(OCCLUSION_EVIDENCE_VOCABULARY)}（词表漂移，产出应恒在词表内）"
         )
-        assert len(slot.evidence_ids) == 1 and slot.evidence_ids[0].split(":")[-1] in OCCLUSION_EVIDENCE_VOCABULARY, (
+        assert len(slot.evidence_ids) == 1, f"{color} 槽 evidence_ids={slot.evidence_ids}（期望恰 1 条 tray_line 标签）"
+        suffix = slot.evidence_ids[0].split(":")[-1]
+        assert suffix == slot.occlusion_evidence, (
+            f"{color} 槽标签尾词 {suffix!r} 与 occlusion_evidence {slot.occlusion_evidence!r} "
+            f"不一致（同源漂移：标签与槽证据应取同一 tray_line 词表值）"
+        )
+        assert suffix in OCCLUSION_EVIDENCE_VOCABULARY, (
             f"{color} 槽 evidence_ids={slot.evidence_ids}（tray_line:<quality>:<证据> 标签尾词须在词表内）"
         )
         truth_x, truth_y = truths[color]
