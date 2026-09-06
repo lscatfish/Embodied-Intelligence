@@ -343,6 +343,31 @@ def _steel(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
     )
 
 
+def _print_mottle(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
+    """打印斑驳调制图（issue #1417：槽色块/方块贴纸的打印质感）。
+
+    实拍基准（tests/embodied_agent/data/pack4_task2/photos/00_20260801113939064.jpg）
+    槽位色块是打印色：轻微斑驳 + 纸纹、饱和度偏低（饱和度基准不动——本纹理只做
+    乘性调制，色相/饱和度数学不变：sRGB 等比缩放时 HSV 色相与饱和度不变式成立，
+    六色检出契约兜底）。双尺度合成：
+
+    - 打印斑驳（cm 级）：fbm 4 周期/tile（30mm 贴片 ≈7.5mm 斑块，种子 163、
+      3 octave），乘性 ±2%；
+    - 纸纹细颗粒：fbm 36 周期/tile（≈0.8mm，种子 161、2 octave），乘性 ±1%；
+
+    总幅 ≤±3%（±1% + ±2%，票面红线；两 fbm 独立，典型合成幅值 ≈±1.5%），灰度
+    中值 1.0 附近（值域 [247, 255] = 255×(1±0.03) 取整后截断）。种子 161/163
+    与既有族（paper 7/38/8/84/140/141/142、steel 21/22、foam 9/10/12）不重叠；
+    全段确定性，双端共享同一份字节（ADR 0027）。
+    """
+    size = spec.maps[0][1]
+    yy, xx = np.mgrid[0:size, 0:size]
+    fine = _fbm(xx / (size / 36.0), yy / (size / 36.0), 161, 2) - 0.5
+    mottle = _fbm(xx / (size / 4.0), yy / (size / 4.0), 163, 3) - 0.5
+    value = np.clip(np.rint(255.0 * (1.0 + fine * 0.02 + mottle * 0.04)), 0, 255).astype(np.uint8)
+    return (_resource(spec, "albedo", value[:, :, None].repeat(3, axis=2), "srgb", "RGB8"),)
+
+
 def _foam(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
     """泡沫板膜面（issue #1415：细颗粒 + 低频光泽斑驳）。
 
@@ -396,13 +421,28 @@ _SPECS: dict[tuple[str, str], TextureFamilySpec] = {
         TEXTURE_TILE_SIZE_M,
         (("albedo", 2048, 2048, "RGB8", "srgb", 3), ("roughness", 1024, 1024, "R8", "linear", 1)),
     ),
+    ("print_mottle", "v1"): TextureFamilySpec(
+        "print_mottle",
+        "v1",
+        TEXTURE_TILE_SIZE_M,
+        (("albedo", 512, 512, "RGB8", "srgb", 3),),
+    ),
 }
 _GENERATORS: dict[tuple[str, str], Generator] = {
     ("paper", "v1"): _paper,
     ("paper", "v2"): _paper,
     ("steel", "v1"): _steel,
     ("foam", "v1"): _foam,
+    ("print_mottle", "v1"): _print_mottle,
 }
+
+# 方块贴纸/槽色块打印斑驳纹理（issue #1417）：固定场景资源（非 surface 档案
+# 纹理——无档案可声明版本，版本冻结点即本常量；ADR 0027 旧版本保留、未知版本
+# 拒绝的不变式对本族退化为「只注册 v1」）。经 RenderState.snapshot 无条件注入
+# surface_textures 通道下发，双端（WebGL surface_texture 缓存 / OptiX
+# texture_descs）按同一 id 消费，与表面档案纹理共享同一份字节。
+BLOCK_PRINT_MOTTLE = ("print_mottle", "v1")
+BLOCK_PRINT_MOTTLE_TEXTURE_ID = f"surface/{BLOCK_PRINT_MOTTLE[0]}/{BLOCK_PRINT_MOTTLE[1]}/albedo"
 
 
 class TextureRegistry:

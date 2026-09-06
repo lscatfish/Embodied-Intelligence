@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from simulator.render.textures import (
+    BLOCK_PRINT_MOTTLE,
     DEFAULT_TEXTURE_REGISTRY,
     TEXTURE_TILE_SIZE_M,
     TextureFamilySpec,
@@ -137,6 +138,37 @@ def test_paper_v2_contract_and_determinism() -> None:
     roughness_pixels = np.frombuffer(roughness.bytes, dtype=np.uint8).reshape(roughness.height, roughness.width)
     assert roughness_pixels.min() < 145 and roughness_pixels.max() > 212  # 低频不均扩出 v1 量程
     assert 170 < roughness_pixels.mean() < 190  # 均值档不变（零均值低频叠加）
+
+
+@pytest.mark.xdist_group("texture_generation")  # 生成类测试串行：#926 render_gpu 同模式，防并发内存带宽争抢拖慢单测
+def test_print_mottle_v1_contract_and_determinism() -> None:
+    """#1417 打印斑驳纹理族（槽色块/方块贴纸打印质感）：低幅乘性 albedo 调制图。
+
+    灰度中值 1.0 附近（值域 [249, 255] = 255×(1±3%) 内——红线 ≤±3% 不破；
+    正端截断于 255 → 分布呈暗尾偏斜 = 底色保持 + 斑驳暗斑的期望形态；乘性等比
+    缩放是色域不变式——HSV 色相/饱和度在等比缩放下数学不变，六色检出契约兜底）。
+    golden 指纹锚 + 确定性缓存（同参数重复生成同字节）。
+    """
+    resources = generate_surface_texture(*BLOCK_PRINT_MOTTLE)
+    assert [resource.map_type for resource in resources] == ["albedo"]
+    (albedo,) = resources
+    assert (albedo.width, albedo.height, albedo.encoding, albedo.color_space, albedo.channels) == (
+        512,
+        512,
+        "RGB8",
+        "srgb",
+        3,
+    )
+    assert albedo.tile_size_m == TEXTURE_TILE_SIZE_M
+    assert albedo.fingerprint == "b11ea7afe2c6b80e595ae1568a378b2af1e124e75edae8ec3373bf59dd7c46bf"
+    # 确定性：同参数重复生成同字节（进程级缓存命中同一资源对象）
+    assert generate_surface_texture(*BLOCK_PRINT_MOTTLE) is resources
+    albedo_pixels = np.frombuffer(albedo.bytes, dtype=np.uint8).reshape(albedo.height, albedo.width, 3)[:, :, 0]
+    # 幅度红线（≤±3% 乘性）：255×(1−0.03)=247.35 取整后 247 为理论下限，本种子实测 249
+    assert albedo_pixels.min() >= 247
+    assert albedo_pixels.max() == 255
+    assert albedo_pixels.min() < 252  # 确有斑驳暗斑（非平整平板）
+    assert albedo_pixels.mean() < 254.5  # 全域存在调制（非全 255 饱和）
 
 
 def test_unknown_version_is_explicit_error() -> None:
