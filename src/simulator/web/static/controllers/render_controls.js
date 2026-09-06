@@ -2,7 +2,8 @@
 // render_controls —— 灯光/材质下拉 change + 镜头畸变调参 + 相机视场角调参 +
 // 通光量调参 + 托盘框线线宽调参 + OptiX 档位控制器（issue #872，原 app.js
 // 「环境光档」「表面材质」「镜头畸变调参」三分区；#961 增 OptiX 渲染档区；
-// #1350 增托盘框线线宽区；#1413 增相机视场角区；#1414 增通光量区）。灯光/材质
+// #1350 增托盘框线线宽区；#1413 增相机视场角区；#1414 增通光量区；#1415 材质
+// 下拉 surface 泛化双下拉（桌面 + 托盘板））。灯光/材质
 // 下拉切换 → POST 写服务端 RenderState 唯一运行态（#923：CAPTURE 与面板预览两个
 // 出图链路共享）→ 立即 pollView 拉回完整定义并应用面板场景（光照/材质的完整定义
 // 只在服务端，POST 响应只有档名——视图载荷才带完整定义）；畸变五数值输入与框线
@@ -18,6 +19,7 @@
 // PanelState。
 
 import { postJson, pollView, syncLightingSelect, syncMaterialSelect } from "./observers.js";
+import { SURFACES } from "../scene/materials.js";
 import { applyTrayLineWidth } from "../scene/index.js";
 import {
   CAMERA_FOV_UI,
@@ -34,6 +36,7 @@ import {
   flattenTrayLineWidthResponse,
   lightingRequest,
   materialRequest,
+  materialSelectEl,
   optixProfileOptions,
   optixProfileRequest,
   trayLineWidthRequest,
@@ -63,17 +66,26 @@ function bindLightingChange() {
 // ---------- 表面材质（#752 PR-3；#923 写 RenderState） ----------
 // 下拉切换 → POST /api/materials/activate（写服务端 RenderState，档案完整校验在
 // 服务端 MaterialCatalog）→ pollView 拉回完整档案并由 observers.applyView 应用
-// （applyMaterials 消费完整档案，无运行时 fetch）。托盘板暂单档不出下拉。
+// （applyMaterials 消费完整档案，无运行时 fetch）。#1415 起按 surface 循环建
+// 下拉（table/tray_board 同一链路）；surface 集单一来源 = scene/materials.js
+// 的 SURFACES（前端白名单），下拉 id = materialSelect-<surface> 与 observers
+// 构建/同步严格对应（不硬编码第二份清单）。
 function bindMaterialChange() {
-  document.getElementById("materialSelect").addEventListener("change", async (event) => {
+  for (const surface of SURFACES) {
+    bindSurfaceMaterialChange(surface);
+  }
+}
+
+function bindSurfaceMaterialChange(surface) {
+  materialSelectEl(surface).addEventListener("change", async (event) => {
     const material = event.target.value;
-    if (!material || (state.currentMaterials && state.currentMaterials.table === material)) return;
+    if (!material || (state.currentMaterials && state.currentMaterials[surface] === material)) return;
     try {
-      await postJson("/api/materials/activate", materialRequest("table", material));
+      await postJson("/api/materials/activate", materialRequest(surface, material));
       await pollView(); // 拉回完整档案并应用（observers.applyView）
     } catch (error) {
       console.error(error);
-      syncMaterialSelect(state.currentMaterials?.table ?? null); // 失败回读当前档（下拉复位）
+      syncMaterialSelect(surface, state.currentMaterials?.[surface] ?? null); // 失败回读当前档（下拉复位）
     }
   });
 }

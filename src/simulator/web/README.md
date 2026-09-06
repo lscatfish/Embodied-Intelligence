@@ -88,12 +88,15 @@ static/
   pump_audio.js         # 吸盘工作音独立件（issue #871）：PumpAudio（WebAudio 三节点 +
                         # 首次手势解锁）+ applyPumpSound（判定走 panel_logic 单一实现）
   controllers/          # 面板交互控制器（issue #872）：app.js 启动装配逐件 init(state, deps)
-    observers.js        # 轮询 + 视图→面板 UI 更新（applyView：灯光/材质同步 + 状态栏 +
+    observers.js        # 轮询 + 视图→面板 UI 更新（applyView：灯光/材质同步——#1415 起
+                        # 材质按 surface 循环同步双下拉 + 状态栏 +
                         # 场景锁回写 + 泵音 + gripBtn 变色）+ postJson/postView 共享件
     drag_select.js      # 裁判拖拽 + 点选 + 选择面板 + 随机/重置/任务卡上传 + 锁定键
     arm_panel.js        # 机械臂点动/直达/读位姿
     mount_panel.js      # 工具头安装参数调参
-    render_controls.js  # 灯光/材质下拉 change + 镜头畸变调参 + 相机视场角调参（#1413）
+    render_controls.js  # 灯光/材质下拉 change（材质下拉按 surface 双下拉：桌面 +
+                        # 托盘板，surface 集单一来源 scene/materials.js SURFACES，#1415）
+                        # + 镜头畸变调参 + 相机视场角调参（#1413）
                         # + 通光量调参（#1414）+ 托盘框线线宽调参（#1350）+ OptiX 档位
                         # 应用/保存/重置（#961）
     panel_actions.js    # 吸盘/扶正/yaw 步进 + 面板消息

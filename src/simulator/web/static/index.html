@@ -97,10 +97,15 @@
       <h2>表面材质</h2>
       <div class="row">
         <label>桌面材质
-          <select id="materialSelect"></select>
+          <select id="materialSelect-table"></select>
         </label>
       </div>
-      <div class="section-note">切换即生效（面板预览与 CAPTURE 出图同步）；档案来自 simulator_materials/，只改运行态，不写回 simulator.yaml。托盘板暂单档（托盘默认），不出下拉。</div>
+      <div class="row">
+        <label>托盘板材质
+          <select id="materialSelect-tray_board"></select>
+        </label>
+      </div>
+      <div class="section-note">切换即生效（面板预览与 CAPTURE 出图同步）；档案来自 simulator_materials/，只改运行态，不写回 simulator.yaml。</div>
       <h2>镜头畸变</h2>
       <div class="section-note">OpenCV 五系数（GLSL 后处理，改动即生效：面板预览与 CAPTURE 出图同步）；只改运行态，「保存」才写入设备档案（激活渲染档案）。默认全 0 = 无畸变（对齐真机默认等效零畸变口径）。</div>
       <div id="distortionPanel"></div>

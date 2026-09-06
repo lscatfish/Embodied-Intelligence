@@ -460,6 +460,24 @@ export function materialRequest(surface, materialName) {
   return { surface, material: materialName };
 }
 
+// 材质下拉 DOM id（#1415）：id 命名契约 `materialSelect-<surface>` 的唯一实现——
+// index.html 的 `<select id>`、observers 构建/同步、render_controls 绑 change 共
+// 用本函数，禁止第二处手写拼接（同一功能禁止重复实现；命名是前后端契约一部分）。
+export function materialSelectId(surface) {
+  return `materialSelect-${surface}`;
+}
+
+// 材质下拉元素获取（存在性显式错误）：双源残余（服务端 data.surfaces 键与
+// materials.js SURFACES 由两侧各自维护）一侧扩充而 index.html 未同步时，缺失
+// 元素抛带 surface 名的显式 Error（不裸 TypeError——init 失败可定位，不静默）。
+export function materialSelectEl(surface) {
+  const element = document.getElementById(materialSelectId(surface));
+  if (!element) {
+    throw new Error(`材质下拉不存在: surface=${surface}（index.html 缺少 <select id="${materialSelectId(surface)}">）`);
+  }
+  return element;
+}
+
 // ---------- OptiX 渲染档纯逻辑（#961 / ADR 0025 决策 8） ----------
 
 // 档位展示文案覆盖（与 LIGHTING_LABELS 同模式）：**选项集合不由本表决定**——由
