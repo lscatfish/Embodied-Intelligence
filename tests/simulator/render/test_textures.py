@@ -12,6 +12,13 @@ from simulator.render.textures import (
 )
 from simulator.world.errors import SimulatorError
 
+# paper v1 golden 锚（test_paper_v1_contract_and_cache 锁定值与本文档常量单一来源）：
+# v2 用例的语义断言（v2 ≠ v1、白度下限）直接引用这些常量，不再重复生成 v1——
+# v1 全尺寸生成约 2.4s，压 v2 用例单测时长回退 <5s（评审 P2-3：实测 6.03s）
+_PAPER_V1_ALBEDO_FINGERPRINT = "9ed97cf738dc4afa979c38c68d0dad3a760a29595f115d7605f403e023a4cdb8"
+_PAPER_V1_ROUGHNESS_FINGERPRINT = "3d103ac9644fa517ef2e98546a351aa83361fa3be5b80f2037de9de3947f346a"
+_PAPER_V1_ALBEDO_MIN = 246
+
 
 def test_paper_v1_contract_and_cache() -> None:
     resources = generate_surface_texture("paper", "v1")
@@ -33,8 +40,8 @@ def test_paper_v1_contract_and_cache() -> None:
     )
     assert albedo.tile_size_m == roughness.tile_size_m == TEXTURE_TILE_SIZE_M
     assert generate_surface_texture("paper", "v1") is resources
-    assert albedo.fingerprint == "9ed97cf738dc4afa979c38c68d0dad3a760a29595f115d7605f403e023a4cdb8"
-    assert roughness.fingerprint == "3d103ac9644fa517ef2e98546a351aa83361fa3be5b80f2037de9de3947f346a"
+    assert albedo.fingerprint == _PAPER_V1_ALBEDO_FINGERPRINT
+    assert roughness.fingerprint == _PAPER_V1_ROUGHNESS_FINGERPRINT
     assert list(roughness.bytes[:1]) == [152]
     center = roughness.height // 2 * roughness.width + roughness.width // 2
     assert list(roughness.bytes[center : center + 1]) == [154]
@@ -87,8 +94,11 @@ def test_foam_v1_contract_and_determinism() -> None:
 
 def test_paper_v2_contract_and_determinism() -> None:
     """#1416 paper v2：v1 基底 + 细划痕/脏污点/roughness 低频不均（golden 指纹锚
-    + 确定性缓存；幅度上限以六色检出契约为闸——近白保持 + 幅值有界断言）。"""
-    v1_albedo, _ = generate_surface_texture("paper", "v1")
+    + 确定性缓存；幅度上限以六色检出契约为闸——近白保持 + 幅值有界断言）。
+
+    只生成 v2 一份（v1 基线经模块级 golden 常量比对，不重复生成——评审 P2-3
+    实测 6.03s 的根因是 v1+v2 两次全尺寸生成，压回 <5s 目标）。
+    """
     resources = generate_surface_texture("paper", "v2")
     assert [resource.map_type for resource in resources] == ["albedo", "roughness"]
     albedo, roughness = resources
@@ -111,15 +121,16 @@ def test_paper_v2_contract_and_determinism() -> None:
     assert generate_surface_texture("paper", "v2") is resources
     assert albedo.fingerprint == "d1a81466dfaa71910b140430c187926d37b3582257d374cee9dc6b88b06a65ad"
     assert roughness.fingerprint == "2c24fbb1578218bec1d929169e8e6f445502fc63e4c80abaddd75bfb740b9ce9"
-    # 语义：v2 在 v1 基底上加瑕疵层（字节不同）+ 幅度有界（脏污最暗 8% → 全域
-    # 白度下限 234，仍处灰白区不近色域；roughness 低频 ±0.08 扩出 v1 的
-    # 150~207 量程到 138~218，均值基本不动 = 低频零均值叠加）
-    assert albedo.bytes != v1_albedo.bytes
+    # 语义：v2 与 v1 基底不同（两种地图指纹均变 = 瑕疵层确实生效）+ 幅度有界
+    # （脏污最暗 8% → 全域白度下限 234 仍处灰白区不近色域；roughness 低频 ±0.08
+    # 扩出 v1 的 150~207 量程到 138~218，均值基本不动 = 低频零均值叠加）
+    assert albedo.fingerprint != _PAPER_V1_ALBEDO_FINGERPRINT
+    assert roughness.fingerprint != _PAPER_V1_ROUGHNESS_FINGERPRINT
     albedo_min = np.frombuffer(albedo.bytes, dtype=np.uint8).reshape(albedo.height, albedo.width, 3)[:, :, 0].min()
-    v1_min = np.frombuffer(v1_albedo.bytes, dtype=np.uint8).reshape(v1_albedo.height, v1_albedo.width, 3)[:, :, 0].min()
+    # 下限 230 = 脏污 8% 暗度单层落白底（≈235）− 余量；划痕×脏污同点叠加最深理论
+    # ~227 本种子未出现（golden 锁死该组合，调种子/参数需同步此口径）
+    assert 230 <= albedo_min < _PAPER_V1_ALBEDO_MIN  # 瑕疵层确实生效（最低点被拉深），且不越 8% 余量
     roughness_pixels = np.frombuffer(roughness.bytes, dtype=np.uint8).reshape(roughness.height, roughness.width)
-    assert v1_min == 246  # #1416 基底锚：v1 全域白度下限（246）不被 v2 破坏
-    assert 230 <= albedo_min < v1_min  # 瑕疵层确实生效（最低点由划痕/脏污拉低），且不越 8% 下限
     assert roughness_pixels.min() < 145 and roughness_pixels.max() > 212  # 低频不均扩出 v1 量程
     assert 170 < roughness_pixels.mean() < 190  # 均值档不变（零均值低频叠加）
 
