@@ -171,6 +171,22 @@ def test_panel_view_carries_materials_and_follows_switch(rig) -> None:
 # ---------- 档案目录校验（foam_board 过校验 / 非法档案拒绝，materials.py 唯一校验源） ----------
 
 
+def test_paper_archives_switch_to_v2() -> None:
+    """#1416 white_paper/tray_default 档案切 paper v2（ADR 0027 版本升级流程）：
+    两档案过 MaterialCatalog 校验且携带 v2 声明；v2 注册于默认注册表可直接生成
+    （生成成功 = 版本对后端链路可用）。"""
+    from simulator.render.materials import load_material_catalog
+    from simulator.render.textures import generate_surface_texture
+
+    catalog = load_material_catalog()
+    for surface, name in (("table", "white_paper"), ("tray_board", "tray_default")):
+        profile = catalog.profile(surface, name)
+        assert profile.texture == "paper"
+        assert profile.texture_spec_version == "v2"
+    resources = generate_surface_texture("paper", "v2")
+    assert [resource.map_type for resource in resources] == ["albedo", "roughness"]
+
+
 def test_foam_board_passes_catalog_validation() -> None:
     """#1415 foam_board 档案通过 MaterialCatalog 完整校验：归组 tray_board，
     参数为定稿值（近白 baseColor / clearcoat 终稿 0.6 / roughness ~0.55 /
