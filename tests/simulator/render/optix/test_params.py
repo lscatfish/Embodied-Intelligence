@@ -480,23 +480,28 @@ class TestCameraMapping:
 
 
 class TestLightingSemantics:
-    def test_default_preset_key_light_matches_p0_calibration(self, snapshot):
-        """default 档白光 ×1.0 强度 ×6.5 换算 = P0 标定 emission (6.5, 6.5, 6.5)。"""
+    def test_default_preset_key_light_emission_anchor(self, snapshot):
+        """default 档主光 emission 绝对锚：#1418 光照氛围对齐后 = 白光 ×1.55 强度
+        ×6.5 换算 = 10.075（旧 P0 标定值 6.5 = ×1.0×6.5；#990 换算常数 6.5 锚未动，
+        强度上调经预设 sun.intensity 表达）。面积光边长 = key_light_size（0.65，
+        旧 0.5，#1418 半影加宽对齐实拍软阴影）。"""
         frame = frame_desc_from_snapshot(snapshot)
         key = frame.key_light
-        assert key.emission == pytest.approx((6.5, 6.5, 6.5), rel=1e-3)
-        # 面积光边长 = key_light_size（0.5），法线单位且朝 target
-        assert math.hypot(*key.edge_u) == pytest.approx(0.5)
-        assert math.hypot(*key.edge_v) == pytest.approx(0.5)
+        assert key.emission == pytest.approx((10.075, 10.075, 10.075), rel=1e-3)
+        assert math.hypot(*key.edge_u) == pytest.approx(0.65)
+        assert math.hypot(*key.edge_v) == pytest.approx(0.65)
         assert math.hypot(*key.normal) == pytest.approx(1.0)
         sun = snapshot.lighting.presets["default"].sun
         direction = [sun.target[i] - sun.position[i] for i in range(3)]
         assert sum(key.normal[i] * direction[i] for i in range(3)) > 0  # 法线朝照射方向（#990：曾反向致主光恒灭）
 
     def test_environment_gradient_from_ambient(self, snapshot):
-        """环境光渐变：顶部 = ambient×PT 换算，底部减半（对齐 WebGL PT bottomColor×0.5，#990）。"""
+        """环境光渐变：顶部 = ambient×PT 换算，底部减半（对齐 WebGL PT bottomColor×0.5，#990）。
+
+        #1418：0.6×0.65 → 0.95×0.80 = 0.76（环境光提亮 + PT 环境换算 0.65→0.80）。
+        """
         frame = frame_desc_from_snapshot(snapshot)
-        expected = 0.6 * 0.65  # 白环境光 0.6 强度 × 0.65 PT 换算
+        expected = 0.95 * 0.80  # 白环境光 0.95 强度 × 0.80 PT 换算
         assert frame.environment_top == pytest.approx((expected, expected, expected), abs=1e-6)
         assert frame.environment_bottom == pytest.approx(tuple(c * 0.5 for c in frame.environment_top), abs=1e-6)
 

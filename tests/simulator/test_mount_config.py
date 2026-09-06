@@ -437,18 +437,18 @@ def test_lighting_definition_payload_shape() -> None:
     assert payload["presets"]["default"]["sun"]["cast_shadow"] is True
     assert payload["wrist"]["shadow"]["map_size"] == 1024
     assert payload["shadow"]["bound"] == pytest.approx(0.9)
-    assert payload["pathtrace"]["env_intensity_scale"] == pytest.approx(0.65)
+    assert payload["pathtrace"]["env_intensity_scale"] == pytest.approx(0.80)
 
 
 def test_repo_lighting_config_tuned_values_anchor() -> None:
     """仓库根 simulator.yaml `lighting` 节现行值锚（#1418 光照氛围对齐实拍定稿）。
 
     生产运行态（runner/面板）经 `load_lighting_config()` 缺省路径读仓库根
-    simulator.yaml，本锚锁该节现行值——防后续调参/回退漂移；上文的
-    DEFAULT_LIGHTING 锚锁的是 mount.py 内置回退表（yaml 缺失时使用），两者
-    自 #1418 起有意分叉（内置表保持历史值，改值须同 commit 同步本锚并在
-    devlog 登记）。重点锁 #1418 的三处语义：阳光 azimuth 翻转（实拍阴影在
-    方块左下 → position.y = +0.9，三档同步）、环境光提亮、主光尺寸软化阴影。
+    simulator.yaml，本锚锁该节现行值——防后续调参/回退漂移；内置
+    DEFAULT_LIGHTING（mount.py 回退表）自 #1418 起与本节逐键同值（同一套
+    对齐后的光照），变更须两处同改并同步本锚与 test_params.py 锚。重点锁
+    #1418 的三处语义：阳光 azimuth 翻转（实拍阴影在方块左下 → position.y =
+    +0.9，三档同步）、环境光提亮、主光尺寸软化阴影。
     """
     config = load_lighting_config()  # 缺省路径 = 仓库根 simulator.yaml
     default = config.definition.presets["default"]
