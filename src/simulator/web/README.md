@@ -242,7 +242,7 @@ GET `/api/blocks/height` 的世界块序动态建，不硬编码颜色清单）�
 （POST `/api/blocks/height` `{color, height}`，改动即生效、不落盘——世界写端点：
 物理碰撞体与双端渲染随高度重建引擎场景，运动中/持有中 409、未知颜色 404、越界
 422），「保存到设备档案」/「重置为档案值」按钮显式持久化与回读（save/reload
-端点，写回激活渲染档案 blocks 节 `{color: {height}}`；缺节/缺色 = 默认布局差异化
+端点，写回激活渲染档案 blocks 节 `{color: {height}}`；缺键/缺色 = 默认布局差异化
 高度）。**OptiX 渲染档区（#961 / ADR 0025 决策 8）**：
 原生 select 四档下拉 + 【应用】【保存】【重置】三命令（独立按操作回读
 GET/POST `/api/render/optix-profile`，不进 10Hz panel view 轮询）——「应用」只改
@@ -252,14 +252,18 @@ simulator.yaml `render.optix.profile`，「重置」读文件值走同一热切�
 GET 权威状态；中文 label 纯逻辑在 panel_logic.js `OPTIX_PROFILE_LABELS` 等
 （full_resolution 固定「全分辨率」，node 单测覆盖）。**设备档案区（issue #1411）**：
 档案名输入 + 保存 + 下拉选择 + 载入/删除（位置在「布局存档」之前）——保存当前
-渲染运行态（镜头畸变/托盘框线线宽/相机视场角/通光量/表面材质五节）为命名档案
-（POST `/api/profiles/save`，同名覆盖五节保留其余节、成功写激活指针），载入
-（`/api/profiles/load`）切换 RenderState 五节并写激活指针（未知名 404、损坏
+运行态（镜头畸变/托盘框线线宽/相机视场角/通光量/表面材质 + **方块高度 blocks 节
+（#1422，从世界当前值读）**六节）为命名档案
+（POST `/api/profiles/save`，同名覆盖六节保留其余节、成功写激活指针），载入
+（`/api/profiles/load`）切换 RenderState 五节 + **尾部把 blocks 节应用到世界
+（世界写——运动中 409、持有拒绝 ok:false，与 /api/blocks/height 同款前置）**并写
+激活指针（未知名 404、损坏
 ok:false + 原因），删除（`/api/profiles/delete`）清档案与激活指针；列表
 `/api/profiles` 返回 `{names, active}`，active 指向的档案标注「当前」。载入后经
 现有同步链路刷新面板（pollView 同步场景/材质 + render_controls 的
-fetchDistortion/fetchCameraFov/fetchExposure/fetchTrayLineWidth 回读畸变/视场角/
-通光量/线宽输入），下次启动 runner 自动恢复激活档案（issue #1410）；渲染域畸变/
+fetchDistortion/fetchCameraFov/fetchExposure/fetchTrayLineWidth/fetchBlockHeights
+回读畸变/视场角/通光量/线宽/逐块高度输入），下次启动 runner 自动恢复激活档案
+（issue #1410）；渲染域畸变/
 线宽/视场角/通光量的 save/reload 端点（#1412/#1413/#1414）改写**激活档案**——与
 档案区选择器是同一持久层（经 `ctx.profile_store` 读写）。**点选 + 姿态人工干预
   （issue #503）**：3D 观察窗单击方块/托盘板/任务卡（拖拽阈值内视为点选，位移 >
