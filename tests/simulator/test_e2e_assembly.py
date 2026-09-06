@@ -47,7 +47,7 @@ import numpy as np
 import pytest
 import pytest_asyncio
 from camera_ground_truth_testkit import synthesize_ground_truth_model
-from render_testkit import make_capture_service, start_panel_server, stop_panel_server, webgl_available
+from render_testkit import hover_over_card, make_capture_service, start_panel_server, stop_panel_server, webgl_available
 from sim_testkit_data import SOURCE_AREA_OBS, TARGET_AREA_OBS
 from sim_world_testkit import _down_pose
 
@@ -349,6 +349,13 @@ async def test_task_card_capture_non_empty(tmp_path):
         await asyncio.to_thread(capture.prepare)
         async with create_vision_server(capture, image_dir, "127.0.0.1", 0) as server:
             client = VmClient("127.0.0.1", server.port, timeout=5.0, image_dir=str(image_dir))
+            # 悬停机位到卡位 1 正上方再拍（#1424：#1423 改 A5 后默认卡位与默认机位
+            # 几何解耦——A5 卡默认机位下不完全入框；本用例测的是「任务卡拍摄链路
+            # 工作」（上传 → 渲染 → 画面变化），与默认机位无关，悬停后卡全幅入框，
+            # 断言阈值不变、灵敏度不降；z=0.50 高于 helper 默认（yaml mount
+            # camera_dx=0.0 与 helper 的 −CAMERA_DX_DEFAULT 预偏不同轴，0.40m 下
+            # 卡上缘刚出框，0.50m 实测四角全在框内）
+            hover_over_card(world, 1, z=0.50)
             # 占位卡基线
             base = cv2.imread(await client.capture_task_card())
 

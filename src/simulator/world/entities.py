@@ -280,11 +280,13 @@ class LayoutBlock:
 
 @dataclass(frozen=True)
 class LayoutCard:
-    """布局存档中的任务卡条目（纯数据 DTO，issue #507）。
+    """布局存档中的任务卡条目（纯数据 DTO，issue #507；schema v2 语义，#1424）。
 
     - slot_index：卡位 1/2；
     - x/y/yaw：工作台局部系位姿（米/弧度，逆时针为正）；
-    - image：卡片图片字节，无图为 None（载入时写入卡片即无图）。
+    - image：卡片图片**内嵌字节**（v2 主通道，与图片引用通道并存——引用由
+      `_parse_cards` 读盘升字节后落进本字段）；无图为 None（载入时写入卡片即无图）。
+      「任务卡选图/展示哪几张照片」归顶层 profile 侧管理是方向，本票不拆内嵌通道。
     """
 
     slot_index: int

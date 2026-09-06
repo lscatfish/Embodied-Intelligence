@@ -6,6 +6,10 @@ LayoutStore（唯一文件 I/O 层）在 tmp_path 注入 root 下：save → 全
 round-trip、last 指针）；同名覆盖；命名过滤；持有中保存拒绝；损坏存档（截断 YAML/
 缺图片文件/未知键/颜色非法/bool 数值）→ 载入报错带路径、列表容错；删除清 last 指针。
 SimWorld.apply_layout 的持有拒绝（世界层）一并覆盖。
+
+schema v2 与 v1 自动迁移（issue #1424）：save 恒写 version 2；version 缺省/1 载入
+经 `_migrate_v1` 内存升级（块尺寸/高度旧字段剥除、卡位按 A5 钳制界收敛、九色校验
+口径不变），语义用「未出界值不受影响 / 迁移后 save 落 v2 / 反复载入幂等」锁定。
 """
 
 from __future__ import annotations
@@ -17,8 +21,8 @@ import yaml
 from sim_world_testkit import _tip_block_side
 
 from robot_protocol.pose import rotate_vector
-from simulator.store.layout_store import LAST_FILE, LayoutStore
-from simulator.world.entities import BlockColor, BlockState
+from simulator.store.layout_store import LAST_FILE, LAYOUT_FILE, LayoutStore
+from simulator.world.entities import SLOT_COLORS, BlockColor, BlockState
 from simulator.world.errors import SimulatorError
 from simulator.world.layout import default_world
 
@@ -394,6 +398,206 @@ def test_list_layouts_ignores_residual_dirs(tmp_path) -> None:
     world = default_world(seed=42)
     store.save(world, "A")
     assert store.list_layouts() == ["A"]
+
+
+# ---------- v1 → v2 自动迁移（issue #1424） ----------
+
+
+def _v1_fixture(name: str, store: LayoutStore, *, version: int | None = 1) -> Path:
+    """手写 v1 存档 fixture（旧版真实结构：blocks 仅 color+pose3d、cards 引用图片文件）。
+
+    卡位故意超出 A5 钳制界（y=0.55 > 0.495、x=-0.7 < -0.526），验证迁移钳制生效；
+    blocks 首条目附带 size/edge/height 旧版手工字段，验证迁移剥除。
+    """
+    data = {
+        "version": version,
+        "workbench": {"x": -0.502, "y": -0.018, "yaw": 0.0},
+        "tray": {"x": 0.18, "y": 0.0, "yaw": 0.0},
+        "blocks": [
+            {
+                "color": c,
+                "pose3d": {
+                    "x": -0.2 + i * 0.01,
+                    "y": -0.1,
+                    "z": 0.015,
+                    "qw": 1.0,
+                    "qx": 0.0,
+                    "qy": 0.0,
+                    "qz": 0.0,
+                },
+                **({"size": {"x": 0.03, "y": 0.03, "z": 0.03}, "edge": 0.03, "height": 0.03} if i == 0 else {}),
+            }
+            for i, c in enumerate(
+                ("red", "orange", "yellow", "green", "blue", "purple"),
+            )
+        ],
+        "cards": [
+            {"slot": 1, "x": 0.05, "y": 0.55, "yaw": 0.0, "image": None},
+            {"slot": 2, "x": -0.7, "y": -0.28, "yaw": 0.0, "image": None},
+        ],
+    }
+    target = store.root / name / LAYOUT_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    return target
+
+
+def test_load_data_v1_migrates_strips_block_size_and_clamps_cards(tmp_path) -> None:
+    """v1 存档载入自动迁移（#1424）：blocks 的 size/edge/height 旧字段被剥除（v2 纯摆位），
+    cards 卡位钳制到 A5 合法中心界（y=0.55→0.495、x=-0.7→-0.526，= 0.6 − 卡半尺寸）。"""
+    store = LayoutStore(tmp_path)
+    _v1_fixture("旧档", store)
+    data = store.load_data("旧档")
+    # 六色必备各一（迁移后校验口径不变）
+    assert len(data.blocks) == 6
+    assert {b.color for b in data.blocks} == set(SLOT_COLORS)
+    # 卡位 A5 钳制生效：y 界 = 0.6 − CARD_HALF_Y(0.105) = 0.495、x 界 = 0.6 − CARD_HALF_X(0.074) = 0.526
+    assert data.cards[0].y == pytest.approx(0.495)
+    assert data.cards[1].x == pytest.approx(-0.526)
+    # 未出界的字段不受钳制影响（幂等的另一面）
+    assert data.cards[1].y == pytest.approx(-0.28)
+
+
+@pytest.mark.parametrize("drop_version", [False, True], ids=["null-value", "key-absent"])
+def test_load_data_missing_version_treated_as_v1(tmp_path, drop_version: bool) -> None:
+    """version 缺省 → 按 v1 自动迁移（#1424：缺键 / YAML 空值 `version: null` / 显式 1 同口径）。
+
+    评审 P3-3：字面「version 键完全缺失」与「显式空值」两个场景都建用例锁定
+    `raw.get("version")` → None 的分派路径；迁移钳制随版本分派生效。
+    """
+    store = LayoutStore(tmp_path)
+    _v1_fixture("旧档", store, version=None)  # safe_dump 落 `version: null`（显式空值档）
+    path = store.root / "旧档" / LAYOUT_FILE
+    if drop_version:
+        lines = [line for line in path.read_text(encoding="utf-8").splitlines() if not line.startswith("version:")]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    data = store.load_data("旧档")
+    assert len(data.blocks) == 6
+    assert data.cards[0].y == pytest.approx(0.495)  # 迁移钳制正常
+
+
+def test_load_data_v1_then_save_writes_version_2(tmp_path) -> None:
+    """v1 载入 → save 恒写 v2（#1424）：迁移只在载入路径存在，落盘永远是 v2。"""
+    store = LayoutStore(tmp_path)
+    _v1_fixture("旧档", store)
+    world = default_world(seed=42)
+    store.apply(world, "旧档")
+    store.save(world, "旧档")
+    raw = yaml.safe_load((store.root / "旧档" / LAYOUT_FILE).read_text(encoding="utf-8"))
+    assert raw["version"] == 2
+    # v2 文件再载入：值与 v1 迁移载入一致（迁移幂等：v2 解析与 v1 迁移后的数据同源）
+    data = store.load_data("旧档")
+    assert data.cards[0].y == pytest.approx(0.495)
+
+
+def test_load_data_v1_migrate_idempotent_reload_matches(tmp_path) -> None:
+    """迁移幂等（#1424）：同一 v1 文件反复载入结果逐位一致。"""
+    store = LayoutStore(tmp_path)
+    _v1_fixture("旧档", store)
+    first = store.load_data("旧档")
+    second = store.load_data("旧档")
+    assert first == second
+    assert first.workbench == second.workbench
+    assert [b.pose3d for b in first.blocks] == [b.pose3d for b in second.blocks]
+    assert [(c.slot_index, c.x, c.y) for c in first.cards] == [(c.slot_index, c.x, c.y) for c in second.cards]
+
+
+def test_load_data_v2_unknown_block_key_rejected(tmp_path) -> None:
+    """v2 纯度（#1424）：blocks 只认 color + pose3d——version 2 文件带 size 键 → 拒绝
+    （剥除只发生在 v1 迁移路径，v2 不静默改写）。"""
+    store = LayoutStore(tmp_path)
+    path = _v1_fixture("新档", store, version=2)
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["blocks"][0]["size"] = {"x": 0.03, "y": 0.03, "z": 0.03}
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="未知键"):
+        store.load_data("新档")
+
+
+def test_load_data_v1_unknown_block_key_rejected(tmp_path) -> None:
+    """v1 迁移只剥除 size/edge/height（#1424）：其他未知键（volume）迁移后仍被 v2
+    校验层拒绝——迁移不做无差别清洗。"""
+    store = LayoutStore(tmp_path)
+    path = _v1_fixture("旧档", store)
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["blocks"][0]["volume"] = 0.9
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="未知键"):
+        store.load_data("旧档")
+
+
+def test_load_data_unknown_layout_version_rejected(tmp_path) -> None:
+    """version 3 → 拒绝（#1424：仅支持 1/2，报错带路径）；报文标注迁移语义。"""
+    store = LayoutStore(tmp_path)
+    path = _v1_fixture("新档", store, version=3)
+    with pytest.raises(SimulatorError) as exc:
+        store.load_data("新档")
+    assert "不支持的布局存档版本" in str(exc.value)
+    assert str(path) in str(exc.value)
+
+
+def test_load_data_v1_nine_blocks_roundtrip(tmp_path) -> None:
+    """v1 九块存档迁移（#1424 + #1421 回归）：九色（六色必备 + 三色可选各一）经
+    迁移校验口径不变。"""
+    store = LayoutStore(tmp_path)
+    path = _v1_fixture("九块旧档", store)
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["blocks"] += [
+        {
+            "color": c,
+            "pose3d": {"x": -0.05 + i * 0.012, "y": 0.1, "z": 0.014, "qw": 1.0, "qx": 0.0, "qy": 0.0, "qz": 0.0},
+        }
+        for i, c in enumerate(("cyan", "pink", "brown"))
+    ]
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    loaded = store.load_data("九块旧档")
+    assert len(loaded.blocks) == 9
+    assert {b.color for b in loaded.blocks} == set(BlockColor)
+
+
+def test_load_data_v1_missing_base_color_still_rejected(tmp_path) -> None:
+    """v1 迁移后校验不变（#1424 回归）：缺六色之一 → 拒绝（六色必备各一）。"""
+    store = LayoutStore(tmp_path)
+    path = _v1_fixture("旧档", store)
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["blocks"] = [b for b in data["blocks"] if b["color"] != "green"]
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="方块颜色集合不完整"):
+        store.load_data("旧档")
+
+
+def test_save_writes_version_2_by_default(tmp_path) -> None:
+    """save 恒写 v2（#1424）：全新存档直接落盘 version 2，不需要经 v1 迁移。"""
+    store = LayoutStore(tmp_path)
+    world = default_world(seed=42)
+    store.save(world, "A")
+    raw = yaml.safe_load((store.root / "A" / LAYOUT_FILE).read_text(encoding="utf-8"))
+    assert raw["version"] == 2
+
+
+def test_v2_layout_orthogonal_to_nondefault_block_heights(tmp_path) -> None:
+    """v2 布局 × 非默认 profile 正交组合（#1424 验收句，双轴评审 P3-1 专项锚）：
+
+    世界先经 profile 装配（`apply_block_heights` 非默认高度，模拟 runner 装配期
+    档案 blocks 节覆盖）→ 存档（v2）→ 另一世界同 profile 装配后载入该存档：
+    摆位按存档（工作台挪动生效）、各块 height 保持 profile 值不变——v2 纯摆位
+    （无尺寸/高度键），布局不触碰 profile 已应用的逐块高度（正交可自由组合）。
+    """
+    store = LayoutStore(tmp_path)
+    world = default_world(seed=42)
+    profile_heights = {block.color: block.height + 0.01 for block in world.blocks}
+    world.apply_block_heights(profile_heights)  # 模拟 profile 装配（全块 +10mm，量程内）
+    world.workbench.x = 0.11  # 挪个工作台（摆位进存档）
+    world.sync_entities_to_engine()
+    store.save(world, "A")
+    # 全新世界（默认摆位）经同一 profile 装配 → 载入 v2 存档
+    fresh = default_world(seed=42)
+    fresh.apply_block_heights({block.color: block.height + 0.01 for block in fresh.blocks})
+    store.apply(fresh, "A")
+    # 摆位按存档；高度不被布局触碰（v2 无尺寸/高度键）
+    assert fresh.workbench.x == pytest.approx(0.11)
+    for block in fresh.blocks:
+        assert block.height == pytest.approx(profile_heights[block.color])
 
 
 # ---------- 删除与 last 指针 ----------
