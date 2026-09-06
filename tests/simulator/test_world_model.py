@@ -9,6 +9,7 @@ from sim_world_testkit import GRIP_Z, _descend_to, _down_pose, _grip_block
 
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
 from simulator.config.mount import ToolheadMount
+from simulator.world import coords
 from simulator.world.entities import (
     BLOCK_EDGE_BY_COLOR,
     BLOCK_HEIGHT_MAX,
@@ -603,6 +604,52 @@ def test_default_world_nine_blocks_mode() -> None:
             assert math.hypot(blocks[i].x - blocks[j].x, blocks[i].y - blocks[j].y) >= max(
                 blocks[i].edge, blocks[j].edge
             )
+
+
+@pytest.mark.parametrize("nine_blocks", [False, True])
+def test_default_layout_cards_clear_of_plate_blocks_and_fence(nine_blocks: bool) -> None:
+    """默认布局 3D 无重叠（#1423 评审 S-2 修复锚）：A5 任务卡默认 (0.05, ±0.28) 与
+    托盘板矩形、方块散摆区、另一张卡两两不相交，卡整体留在围栏/台面（±0.6）内。
+    六块/九块模式同锚（卡片位姿与块集无关）。"""
+    world = default_world(nine_blocks=nine_blocks, seed=1)
+    cards = sorted(world.task_cards, key=lambda c: c.slot_index)
+    assert len(cards) == 2
+    # 默认卡 yaw=0（轴对齐 → 区间判据成立）
+    assert all(c.yaw == pytest.approx(0.0) for c in cards)
+
+    def card_rect(card) -> tuple[float, float, float, float]:
+        """任务卡 footprint（轴对齐）：(x_min, x_max, y_min, y_max)。"""
+        return (card.x - CARD_HALF_X, card.x + CARD_HALF_X, card.y - CARD_HALF_Y, card.y + CARD_HALF_Y)
+
+    def disjoint(a, b) -> bool:
+        """轴对齐矩形不相交 ⇔ 至少一轴无交集。"""
+        return a[1] <= b[0] or b[1] <= a[0] or a[3] <= b[2] or b[3] <= a[2]
+
+    plate = world.tray.plate
+    assert world.tray.yaw == pytest.approx(0.0)
+    plate_rect = (
+        world.tray.x - plate.half_x,
+        world.tray.x + plate.half_x,
+        world.tray.y - plate.half_y,
+        world.tray.y + plate.half_y,
+    )
+    for card in cards:
+        # 与托盘板不相交（#1423 S-2：A5 卡曾探入板角 92.5mm×50mm）
+        assert disjoint(card_rect(card), plate_rect)
+        # 与方块散摆区不相交：卡 x 下缘 ≥ 各块旋转 footprint 的 x 上缘（角点经
+        # coords 旋转投影，默认方块 x ≤ −0.05 而卡 x 下缘 = 0.05 − 0.074 = −0.024）
+        for block in world.blocks:
+            max_corner_x = max(
+                coords.table_to_base(block.x, block.y, block.yaw, sx * block.edge / 2, sy * block.edge / 2)[0]
+                for sx, sy in ((1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0))
+            )
+            assert card_rect(card)[0] >= max_corner_x
+    # 两卡互不重叠
+    assert disjoint(card_rect(cards[0]), card_rect(cards[1]))
+    # 围栏/台面内（卡外缘不出 ±TABLE_HALF_EXTENT）
+    for card in cards:
+        assert abs(card.x) + CARD_HALF_X <= TABLE_HALF_EXTENT
+        assert abs(card.y) + CARD_HALF_Y <= TABLE_HALF_EXTENT
 
 
 def test_randomize_layout_nine_blocks_scatter() -> None:
