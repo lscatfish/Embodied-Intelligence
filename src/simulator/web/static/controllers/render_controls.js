@@ -36,6 +36,7 @@ import {
   flattenTrayLineWidthResponse,
   lightingRequest,
   materialRequest,
+  materialSelectEl,
   optixProfileOptions,
   optixProfileRequest,
   trayLineWidthRequest,
@@ -76,7 +77,7 @@ function bindMaterialChange() {
 }
 
 function bindSurfaceMaterialChange(surface) {
-  document.getElementById(`materialSelect-${surface}`).addEventListener("change", async (event) => {
+  materialSelectEl(surface).addEventListener("change", async (event) => {
     const material = event.target.value;
     if (!material || (state.currentMaterials && state.currentMaterials[surface] === material)) return;
     try {

@@ -16,7 +16,7 @@ import * as THREE from "three";
 import { applyView as applySceneView } from "../scene/index.js";
 import { applyLighting, applyWristLight } from "../scene/lights.js";
 import { applyMaterials } from "../scene/materials.js";
-import { lightingOptions, materialOptions, shouldApplyPoll } from "../panel_logic.js";
+import { lightingOptions, materialOptions, materialSelectEl, shouldApplyPoll } from "../panel_logic.js";
 import { applyPumpSound } from "../pump_audio.js";
 
 let state = null; // PanelState（app.js createPanelState 产物，init 注入）
@@ -46,7 +46,7 @@ export function syncLightingSelect(preset) {
 // 下拉选中值同步（不触发 change）：surface → 下拉 id（materialSelect-<surface>）一一对应，
 // 回写当前激活的材质档（table/tray_board 同一条同步链路，issue #1415：双下拉单源泛化）
 export function syncMaterialSelect(surface, name) {
-  const select = document.getElementById(`materialSelect-${surface}`);
+  const select = materialSelectEl(surface);
   if (name && select.value !== name) select.value = name;
 }
 
@@ -71,7 +71,7 @@ async function fetchMaterials() {
   const data = await fetch("/api/materials").then((r) => r.json());
   for (const [surface, info] of Object.entries(data.surfaces ?? {})) {
     const profiles = Object.values(data.profiles?.[surface] ?? {});
-    const select = document.getElementById(`materialSelect-${surface}`);
+    const select = materialSelectEl(surface);
     for (const opt of materialOptions(profiles)) {
       const option = document.createElement("option");
       option.value = opt.value;
