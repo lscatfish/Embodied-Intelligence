@@ -20,7 +20,12 @@ from pathlib import Path
 import pytest
 import yaml
 
-from simulator.config.mount import DEFAULT_CAMERA_FOV_DEG, DEFAULT_MATERIALS, DEFAULT_TRAY_LINE_WIDTH_M
+from simulator.config.mount import (
+    DEFAULT_CAMERA_FOV_DEG,
+    DEFAULT_EXPOSURE,
+    DEFAULT_MATERIALS,
+    DEFAULT_TRAY_LINE_WIDTH_M,
+)
 from simulator.store.profile_store import (
     ACTIVE_FILE,
     DEFAULT_PROFILE_NAME,
@@ -36,14 +41,14 @@ from simulator.world.errors import SimulatorError
 
 def _sample_profile() -> ProfileData:
     """一份各节带非默认值的档案（round-trip 用）：畸变非全零、视场角非默认、
-    线宽非默认、材质白纸、blocks 预留节带一枚高度。"""
+    通光量非默认（1.5，#1414）、线宽非默认、材质白纸、blocks 预留节带一枚高度。"""
     base = default_profile()
     return replace(
         base,
         camera={
             "focal": {},
             "distortion": {"k1": 0.12, "k2": -0.03, "p1": 0.001, "p2": -0.002, "k3": 0.05},
-            "exposure": {},
+            "exposure": 1.5,
             "horizontal_fov_deg": 65.0,
         },
         tray_print={"ring_line_width": 0.00035},
@@ -70,7 +75,7 @@ def test_save_load_roundtrip_preserves_all_sections(tmp_path) -> None:
 
     loaded = store.load_data("比赛档")
     assert loaded.camera["focal"] == {}
-    assert loaded.camera["exposure"] == {}
+    assert loaded.camera["exposure"] == pytest.approx(1.5)
     assert loaded.camera["distortion"] == {
         "k1": pytest.approx(0.12),
         "k2": pytest.approx(-0.03),
@@ -103,7 +108,7 @@ def test_save_rejects_non_finite_number(tmp_path) -> None:
         camera={
             "focal": {},
             "distortion": {"k1": float("nan"), "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0},
-            "exposure": {},
+            "exposure": 1.0,
             "horizontal_fov_deg": 60.0,
         },
     )
@@ -131,7 +136,7 @@ def test_save_rejects_malformed_profile_data(tmp_path) -> None:
             "坏档",
             replace(
                 default_profile(),
-                camera={"focal": {}, "distortion": {"k1": 0.0, "k2": 0.0, "p1": 0.0, "p2": 0.0}, "exposure": {}},
+                camera={"focal": {}, "distortion": {"k1": 0.0, "k2": 0.0, "p1": 0.0, "p2": 0.0}, "exposure": 1.0},
             ),
         )
     with pytest.raises(SimulatorError, match="ring_line_width"):
@@ -493,7 +498,7 @@ def test_default_profile_matches_current_defaults() -> None:
     profile = default_profile()
     assert profile.camera["distortion"] == {"k1": 0.0, "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0}
     assert profile.camera["focal"] == {}
-    assert profile.camera["exposure"] == {}
+    assert profile.camera["exposure"] == pytest.approx(DEFAULT_EXPOSURE)
     assert profile.camera["horizontal_fov_deg"] == pytest.approx(60.0)
     assert profile.camera["horizontal_fov_deg"] == pytest.approx(DEFAULT_CAMERA_FOV_DEG)
     assert profile.tray_print["ring_line_width"] == pytest.approx(0.0002)
@@ -556,13 +561,96 @@ def test_merge_into_active_sets_fov_preserving_other_sections(tmp_path) -> None:
     profile = store.load_active()
     assert profile.camera["horizontal_fov_deg"] == pytest.approx(72.0)
     assert profile.camera["distortion"]["k1"] == pytest.approx(0.12)
-    assert profile.camera["focal"] == {} and profile.camera["exposure"] == {}
+    assert profile.camera["focal"] == {} and profile.camera["exposure"] == pytest.approx(1.5)
     assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
     assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
     assert dict(profile.blocks["red"]) == {"height": 0.03}
     # 反向：只合并畸变 → fov 保持 72
     store.merge_into_active(distortion=(0.1, 0.0, 0.0, 0.0, 0.0))
     assert store.load_active().camera["horizontal_fov_deg"] == pytest.approx(72.0)
+
+
+# ---------- 通光量（#1414：camera 节数值键，空映射占位/缺键兼容旧档案） ----------
+
+
+def test_load_data_legacy_exposure_empty_mapping_defaults_to_1(tmp_path) -> None:
+    """#1414 旧占位兼容：camera.exposure = {}（#1414 之前生成的档案，预留节占位）
+    按默认 1.0 加载不判损坏（与 #1413 fov 缺键同一红线：拒绝会让全部既有档案
+    启动失败）；新写回的档案必含数值键（save 侧 DTO 必填）。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert data["camera"]["exposure"] == 1.0  # 新档落盘即为数值
+    data["camera"]["exposure"] = {}
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    profile = store.load_data("A")
+    assert profile.camera["exposure"] == pytest.approx(1.0)
+
+
+def test_load_data_missing_exposure_key_defaults_to_1(tmp_path) -> None:
+    """#1414 缺键兼容：camera 节无 exposure 键 → 按默认 1.0 加载。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    del data["camera"]["exposure"]
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    profile = store.load_data("A")
+    assert profile.camera["exposure"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("exposure", [0.24, 4.1])
+def test_exposure_out_of_range_rejected(tmp_path, exposure) -> None:
+    """#1414：exposure 越界（0.25~4.0 外）save/load 同源拒绝——范围校验复用
+    config/mount.validate_exposure 单一实现，超范围档案不落盘。"""
+    store = ProfileStore(tmp_path)
+    bad_camera = dict(default_profile().camera)
+    bad_camera["exposure"] = exposure
+    with pytest.raises(SimulatorError, match="超出可调范围"):
+        store.save("坏档", replace(default_profile(), camera=bad_camera))
+    assert "坏档" not in store.list_profiles()
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["camera"]["exposure"] = exposure
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="超出可调范围"):
+        store.load_data("A")
+
+
+def test_save_rejects_missing_exposure_key(tmp_path) -> None:
+    """#1414 save 侧 DTO 必含 exposure 数值键（缺键拒绝——与 fov 同口径）。"""
+    store = ProfileStore(tmp_path)
+    bad_camera = dict(default_profile().camera)
+    del bad_camera["exposure"]
+    with pytest.raises(SimulatorError, match="缺少 `exposure`"):
+        store.save("坏档", replace(default_profile(), camera=bad_camera))
+    # 旧空映射占位 DTO 同样拒绝（save 侧只能写数值）
+    bad_camera = dict(default_profile().camera)
+    bad_camera["exposure"] = {}
+    with pytest.raises(SimulatorError, match="exposure 必须是数值"):
+        store.save("坏档2", replace(default_profile(), camera=bad_camera))
+
+
+def test_merge_into_active_sets_exposure_preserving_other_sections(tmp_path) -> None:
+    """#1414：merge_into_active(exposure=...) 只覆盖 exposure 键——畸变/fov/线宽/
+    材质/预留节原值保留（单源读-改-写不造第二份）。"""
+    store = ProfileStore(tmp_path)
+    store.save(DEFAULT_PROFILE_NAME, _sample_profile())  # 各节带非默认值（exposure=1.5）
+    store.write_active(DEFAULT_PROFILE_NAME)
+    store.merge_into_active(exposure=2.5)
+    profile = store.load_active()
+    assert profile.camera["exposure"] == pytest.approx(2.5)
+    assert profile.camera["horizontal_fov_deg"] == pytest.approx(65.0)
+    assert profile.camera["distortion"]["k1"] == pytest.approx(0.12)
+    assert profile.camera["focal"] == {}
+    assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
+    assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
+    assert dict(profile.blocks["red"]) == {"height": 0.03}
+    # 反向：只合并畸变 → exposure 保持 2.5
+    store.merge_into_active(distortion=(0.1, 0.0, 0.0, 0.0, 0.0))
+    assert store.load_active().camera["exposure"] == pytest.approx(2.5)
 
 
 # ---------- 键序契约（ST-2）：DISTORTION_KEYS 与畸变写回链一致 ----------
@@ -603,7 +691,7 @@ def test_merge_into_active_overrides_only_given_section(tmp_path) -> None:
         "p2": pytest.approx(-0.002),
         "k3": pytest.approx(0.01),
     }
-    assert profile.camera["focal"] == {} and profile.camera["exposure"] == {}
+    assert profile.camera["focal"] == {} and profile.camera["exposure"] == pytest.approx(1.5)
     assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
     assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
     assert dict(profile.blocks["red"]) == {"height": 0.03}

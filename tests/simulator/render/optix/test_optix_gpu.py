@@ -149,6 +149,46 @@ def test_optix_key_light_actually_lights_scene() -> None:
     )
 
 
+# 曝光增益语义锚（#1414）：接线语义断言——exposure 提升 ⇒ 全图均值亮度显著提升
+# （下界 1.25，暴露「exposure 未进入后处理链」的断线）；上界 2.2 仅作「非失控」
+# 卫生检查（线性域 ×2 经 Neutral 曲线压缩后均值提升显著低于 2 倍），**无曲线
+# 前/后鉴别力**（错误的曲线后乘实现也在该窗口内）——「乘在 Neutral 曲线前」的
+# 唯一鉴别点是 JS 纯函数固定向量变体（tone_map.test.mjs 0.36 vs 0.32），CUDA 侧
+# 由公式同构 + ×1.0f 构造恒等保证。跨引擎不做像素 diff——两引擎着色模型不同，
+# 基线本非逐位一致（主代理裁决）。
+_EXPOSURE_MEAN_MIN_RATIO = 1.25
+_EXPOSURE_MEAN_MAX_RATIO = 2.2
+
+
+def test_optix_exposure_gain_brightens_scene() -> None:
+    """通光量（#1414）进入 OptiX 后处理的接线语义断言：exposure 2.0 vs 1.0 全图
+    均值显著提升（上界仅卫生检查，无曲线前后鉴别力——前置语义唯一鉴别点在 JS
+    纯函数固定向量变体 tone_map.test.mjs）。exposure=1.0 是默认恒等档——内核以
+    ×1.0f 直通（fminf(c·1,10) == fminf(c,10)），与现状逐位一致由构造保证（JS
+    纯函数 1.0 恒等由 tone_map.test.mjs 固定向量锁定）。
+    """
+    world, state = make_contract_rig()
+    camera = VirtualCamera()
+    capture = CaptureService(world, state, camera, OptixRenderer("quality"))
+    capture.prepare()
+    try:
+        state.set_exposure(1.0)
+        mean_one = float(capture.render().mean())
+        state.set_exposure(2.0)
+        mean_two = float(capture.render().mean())
+    finally:
+        capture.close()
+    ratio = mean_two / mean_one
+    assert ratio > _EXPOSURE_MEAN_MIN_RATIO, (
+        f"exposure 2.0 均值 {mean_two:.1f} 未显著亮于 1.0 的 {mean_one:.1f}"
+        f"（ratio {ratio:.2f} ≤ {_EXPOSURE_MEAN_MIN_RATIO}）——曝光增益未进入后处理链"
+    )
+    assert ratio < _EXPOSURE_MEAN_MAX_RATIO, (
+        f"exposure 2.0 均值提升异常过高：ratio {ratio:.2f} ≥ {_EXPOSURE_MEAN_MAX_RATIO}"
+        f"（线性域 ×2 经 Neutral 曲线压缩后全图均值提升应显著低于 2 倍）"
+    )
+
+
 def _jitter_pose(world: SimWorld, step: int) -> RobotPose:
     """法兰微移 ±1mm（x/y/z 交替）：每帧实例变换不同，触发逐帧 IAS 更新。"""
     flange = world.toolhead.flange

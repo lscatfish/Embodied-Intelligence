@@ -427,6 +427,19 @@ class TestCameraMapping:
         assert math.hypot(*frame.camera.u) == pytest.approx(tan_h)
         assert math.hypot(*frame.camera.v) == pytest.approx(tan_v)
 
+    def test_frame_exposure_maps_from_snapshot(self):
+        """#1414：FrameDesc.exposure 直映射 snapshot.exposure（native 后处理在
+        Neutral 曲线前乘）——默认快照 1.0、set_exposure 后随动（纯函数测试锁定，
+        无 GPU；内核接线由 optix_gpu 曝光语义测试覆盖）。"""
+        world = default_world(seed=42)
+        state = make_render_state()
+        assert frame_desc_from_snapshot(state.snapshot(world, VirtualCamera())).exposure == pytest.approx(1.0)
+        state.set_exposure(1.5)
+        snapshot = state.snapshot(world, VirtualCamera())
+        frame = frame_desc_from_snapshot(snapshot)
+        assert frame.exposure == pytest.approx(1.5)
+        assert frame.native_payload(static_scene_desc_from_snapshot(snapshot))["exposure"] == pytest.approx(1.5)
+
 
 class TestLightingSemantics:
     def test_default_preset_key_light_matches_p0_calibration(self, snapshot):

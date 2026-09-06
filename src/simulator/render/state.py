@@ -26,8 +26,10 @@ from types import MappingProxyType
 
 from simulator.config.mount import (
     DEFAULT_CAMERA_FOV_DEG,
+    DEFAULT_EXPOSURE,
     LightingDefinition,
     validate_camera_fov,
+    validate_exposure,
     validate_tray_line_width,
 )
 from simulator.render.camera import VirtualCamera, validate_distortion
@@ -55,6 +57,7 @@ class RenderStateView:
         distortion: tuple[float, ...],
         tray_line_width: float,
         camera_fov_deg: float,
+        exposure: float,
     ) -> None:
         self._lighting = lighting
         self._definition = definition
@@ -63,6 +66,7 @@ class RenderStateView:
         self._distortion = distortion
         self._tray_line_width = tray_line_width
         self._camera_fov_deg = camera_fov_deg
+        self._exposure = exposure
 
     @property
     def lighting(self) -> str:
@@ -107,6 +111,15 @@ class RenderStateView:
         """相机水平视场角 → REST 载荷（键名与渲染档案 camera 节一致）。"""
         return {"horizontal_fov_deg": self._camera_fov_deg}
 
+    @property
+    def exposure(self) -> float:
+        """当前通光量（线性域曝光增益，#1414 面板可调）。"""
+        return self._exposure
+
+    def exposure_payload(self) -> dict:
+        """通光量 → REST 载荷（键名与渲染档案 camera 节一致）。"""
+        return {"exposure": self._exposure}
+
     def materials_payload(self) -> dict[str, dict]:
         """当前激活材质 → {surface: 完整档案} 载荷（面板视图 materials 字段，JS
         applyMaterials 直接消费完整档案，不再运行时 fetch）。"""
@@ -142,6 +155,7 @@ class RenderState:
         distortion: tuple[float, float, float, float, float],
         tray_line_width: float,
         camera_fov_deg: float = DEFAULT_CAMERA_FOV_DEG,
+        exposure: float = DEFAULT_EXPOSURE,
         card_textures: CardTextureService | None = None,
     ) -> None:
         self._lock = threading.RLock()
@@ -161,6 +175,7 @@ class RenderState:
         self._distortion = validate_distortion(distortion)
         self._tray_line_width = validate_tray_line_width(tray_line_width)
         self._camera_fov_deg = validate_camera_fov(camera_fov_deg)
+        self._exposure = validate_exposure(exposure)
 
     @property
     def card_textures(self) -> CardTextureService:
@@ -190,6 +205,7 @@ class RenderState:
                 distortion=self._distortion,
                 tray_line_width=self._tray_line_width,
                 camera_fov_deg=self._camera_fov_deg,
+                exposure=self._exposure,
             )
 
     def set_lighting(self, preset_id: str) -> None:
@@ -231,6 +247,13 @@ class RenderState:
         with self._lock:
             self._camera_fov_deg = validate_camera_fov(fov_deg)
 
+    def set_exposure(self, exposure: float) -> None:
+        """切换通光量（#1414；validate_exposure 校验后原子替换，0.25~4.0 范围
+        外抛 SimulatorError）。只影响下一帧——下一帧快照的 exposure 字段直传
+        WebGL tone map uniform 与 OptiX 后处理内核（Neutral 曲线前乘曝光）。"""
+        with self._lock:
+            self._exposure = validate_exposure(exposure)
+
     def available_materials(self) -> dict[str, list[str]]:
         """可用材质清单（{surface: [档案名]}，委托 MaterialCatalog 唯一扫描）。"""
         return self._catalog.available()
@@ -269,6 +292,7 @@ class RenderState:
             active_lighting = self._active_lighting
             distortion = self._distortion
             tray_line_width = self._tray_line_width
+            exposure = self._exposure
         # ---------- 第二阶段：锁外解码任务卡像素（#960） ----------
         card_textures = tuple(
             self._card_textures.resolve(card.slot_index, card.image_bytes) for card in world_snapshot.task_cards
@@ -310,6 +334,7 @@ class RenderState:
             materials=materials,
             distortion=distortion,
             tray_line_width=tray_line_width,
+            exposure=exposure,
             card_textures=tuple(sorted(card_textures, key=lambda texture: texture.slot_index)),
             surface_textures=tuple(surface_textures_by_id.values()),
             surface_texture_bindings=MappingProxyType(surface_bindings),

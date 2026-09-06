@@ -6,7 +6,8 @@
   （材质可声明 texture_id 绑定，像素不烘焙进场景，#955）；
 - `TextureDesc`：纹理像素描述（update_textures 输入，sRGB RGB8 + 指纹，#955）；
 - `FrameDesc`：render_frame 输入——实例（网格/材质 id + 3x4 transform）、
-  相机（eye/u/v/w 基向量，与 PR-A CameraFrame 约定一致）、解析光、环境天空。
+  相机（eye/u/v/w 基向量，与 PR-A CameraFrame 约定一致）、解析光、环境天空、
+  通光量（#1414 曝光增益，tone mapping 前乘）。
   不携带纹理像素（避免每帧复制；纹理经 `NativeRenderer.update_textures` 独立
   资源同步，调用顺序由 adapter 在同一 render 流程内保证）。
 
@@ -296,7 +297,13 @@ class AreaLightDesc:
 
 @dataclass(frozen=True, slots=True)
 class FrameDesc:
-    """render_frame 输入：实例表 + 相机 + 主面光 + 腕部光 + 环境天空渐变。"""
+    """render_frame 输入：实例表 + 相机 + 主面光 + 腕部光 + 环境天空渐变 + 通光量。
+
+    exposure（#1414）：线性域曝光增益，native 后处理在 Neutral tone mapping 曲线
+    前乘（与 WebGL/JS tone_map_math 的 exposure 参数同语义）；默认 1.0 = 恒等
+    直通。本字段只做结构校验（有限正数），面板量程政策 [0.25, 4.0] 归 src 侧
+    config.mount.validate_exposure 单一实现（跨包不复制第二份量程）。
+    """
 
     instances: tuple[InstanceDesc, ...]
     camera: CameraDesc
@@ -306,12 +313,17 @@ class FrameDesc:
     wrist_on: bool
     environment_bottom: Vec3
     environment_top: Vec3
+    exposure: float = 1.0
 
     def __post_init__(self) -> None:
         if not self.instances:
             raise ValueError("逐帧描述至少包含一个实例")
         if not isinstance(self.wrist_on, bool):
             raise ValueError(f"wrist_on 必须是布尔值，得到 {self.wrist_on!r}")
+        if isinstance(self.exposure, bool) or not isinstance(self.exposure, int | float):
+            raise ValueError(f"exposure 必须是数值（线性增益倍数），得到 {self.exposure!r}")
+        if not math.isfinite(float(self.exposure)) or float(self.exposure) <= 0.0:
+            raise ValueError(f"exposure 必须是有限正数，得到 {self.exposure!r}")
         _validate_vec3(self.wrist_position, "腕部光 wrist_position")
         _validate_vec3(self.wrist_emission, "腕部光 wrist_emission")
         _validate_vec3(self.environment_bottom, "环境天空 environment_bottom")
@@ -349,4 +361,5 @@ class FrameDesc:
             "wrist_on": self.wrist_on,
             "environment_bottom": self.environment_bottom,
             "environment_top": self.environment_top,
+            "exposure": float(self.exposure),
         }

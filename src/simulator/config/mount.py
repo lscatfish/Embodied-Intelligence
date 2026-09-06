@@ -181,6 +181,32 @@ def validate_camera_fov(value: object, where: str = "camera.horizontal_fov_deg")
     return fov
 
 
+# 通光量（曝光增益，#1414）：线性域曝光增益 multiplier（相机光圈语义），默认
+# 1.0（与现状非曝光前置的链路逐位一致——回归红线），可调范围 0.25~4.0（owner
+# 裁决 2026-09-05：低于 0.25 画面过暗失去层次、高于 4.0 高光区细节压不出）。
+# 不做自动曝光模拟（design/12 §5 修订口径：提供手动旋钮，非线性 tone mapping 不变）
+EXPOSURE_MIN = 0.25
+EXPOSURE_MAX = 4.0
+DEFAULT_EXPOSURE = 1.0
+
+
+def validate_exposure(value: object, where: str = "camera.exposure") -> float:
+    """通光量（曝光增益）校验共享实现（RenderState/档案 schema 同源）：非数值
+    （bool 伪装整数显式拒绝）或超出 0.25~4.0 可调范围抛 SimulatorError（文案单一
+    来源，与 validate_camera_fov / validate_tray_line_width 同模式）。
+
+    本函数是 exposure 值的**全仓库唯一校验点**：RenderState 构造/切换与档案
+    save/load 都经它把关——native FrameDesc 只做结构校验（有限正数），不参与
+    面板量程政策（跨包不复制第二份范围）。
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise SimulatorError(f"{where} 必须是数值（线性增益倍数），得到 {value!r}")
+    exposure = float(value)
+    if not (EXPOSURE_MIN <= exposure <= EXPOSURE_MAX):
+        raise SimulatorError(f"{where} 超出可调范围 [{EXPOSURE_MIN}, {EXPOSURE_MAX}]（面板量程），得到 {exposure}")
+    return exposure
+
+
 def validate_tray_line_width(value: object, where: str = "tray_print.ring_line_width") -> float:
     """托盘框线线宽校验共享实现（load/save/面板 API 同源）：非数值或超出
     0.1~0.6mm 可调范围抛 SimulatorError（文案单一来源，与 _validated_optix_profile

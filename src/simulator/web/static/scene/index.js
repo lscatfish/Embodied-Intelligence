@@ -317,7 +317,7 @@ export async function renderCapture(scene, payload) {
     renderer.render(scene.scene, camera);
     renderer.setRenderTarget(null);
     const toneTarget = scene.toneMapPass.ensureTarget(payload.width, payload.height);
-    scene.toneMapPass.render(renderer, finishTarget.texture, toneTarget);
+    scene.toneMapPass.render(renderer, finishTarget.texture, toneTarget, payload.exposure ?? 1.0);
     if (!isZeroDistortion(payload.distortion)) {
       // 畸变路径：收尾 → 畸变 pass 离屏目标（保持线性）→ warp 上屏
       if (!scene.distortionPass) scene.distortionPass = createDistortionPass();

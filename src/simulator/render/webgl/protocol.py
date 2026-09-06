@@ -95,7 +95,8 @@ class CapturePayload:
     PT 参数（snake_case 键与 simulator.yaml lighting 节一致）；wrist 为腕部光
     参数定义、wrist_light 为开关（DO_00 协议为源）；materials 为 {surface:
     完整材质档案}（JS 不再运行时 fetch）；distortion 为镜头畸变五系数（None/全零
-    = 无畸变，出图页跳过畸变后处理 pass）。card_texture_refs 为任务卡纹理引用
+    = 无畸变，出图页跳过畸变后处理 pass）。exposure 为通光量（线性域曝光增益，
+    tone map pass 在 Neutral 曲线前乘，#1414）。card_texture_refs 为任务卡纹理引用
     （按 slot 升序；像素本体经 texture_updates 增量通道下发，#960）。
     engine/pt_samples 为 WebGL 引擎模式与路径追踪采样数。
     """
@@ -116,6 +117,9 @@ class CapturePayload:
     distortion: tuple[float, float, float, float, float] | None
     # 托盘框线打印纹线宽（米，#1350 面板可调；出图页 decal 栅格化消费）
     tray_line_width: float
+    # 通光量（线性域曝光增益，#1414 面板可调；tone map pass 在 Neutral 曲线前乘，
+    # 默认 1.0 与现状逐位一致）
+    exposure: float = 1.0
     # 任务卡纹理引用（slot 升序；只携带身份不携带像素，#960）
     card_texture_refs: list[CardTextureRef] = field(default_factory=list)
     surface_texture_refs: list[SurfaceTextureRef] = field(default_factory=list)
@@ -150,6 +154,7 @@ class CapturePayload:
             materials={surface: profile.payload() for surface, profile in snapshot.materials.items()},
             distortion=snapshot.distortion,
             tray_line_width=snapshot.tray_line_width,
+            exposure=snapshot.exposure,
             card_texture_refs=[
                 CardTextureRef(
                     slot_index=texture.slot_index,

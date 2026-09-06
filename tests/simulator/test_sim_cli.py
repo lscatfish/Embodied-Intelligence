@@ -584,7 +584,7 @@ def test_run_sim_render_state_receives_profile_values(monkeypatch, tmp_path, wai
             camera={
                 "focal": {},
                 "distortion": {"k1": 0.1, "k2": -0.02, "p1": 0.0, "p2": 0.0, "k3": 0.03},
-                "exposure": {},
+                "exposure": 1.0,
                 "horizontal_fov_deg": 47.0,
             },
             tray_print={"ring_line_width": 0.00035},

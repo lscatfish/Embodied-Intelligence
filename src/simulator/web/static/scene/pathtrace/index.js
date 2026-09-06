@@ -137,7 +137,7 @@ export function createPathTraceEngine(sceneCtx) {
     const finishTarget = finishPass.ensureTarget(payload.width, payload.height, THREE.HalfFloatType);
     denoise.render(renderer, pt.target.texture, finishTarget);
     const toneTarget = toneMapPass.ensureTarget(payload.width, payload.height);
-    toneMapPass.render(renderer, finishTarget.texture, toneTarget);
+    toneMapPass.render(renderer, finishTarget.texture, toneTarget, payload.exposure ?? 1.0);
     if (!isZeroDistortion(payload.distortion)) {
       finishPass.render(renderer, toneTarget.texture, distortionPass.ensureTarget(payload.width, payload.height), payload.width, payload.height);
       distortionPass.warpToCanvas(renderer, payload);

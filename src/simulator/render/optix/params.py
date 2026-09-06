@@ -634,4 +634,5 @@ def frame_desc_from_snapshot(snapshot: RenderSnapshot) -> FrameDesc:
         wrist_on=snapshot.wrist_light,
         environment_bottom=environment_bottom,  # type: ignore[arg-type]
         environment_top=environment_top,  # type: ignore[arg-type]
+        exposure=snapshot.exposure,  # #1414 通光量：native 后处理 Neutral 曲线前乘
     )

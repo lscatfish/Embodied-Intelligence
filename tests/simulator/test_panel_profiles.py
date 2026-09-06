@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""仿真 Web 面板设备档案端点测试（issue #1411；#1413 扩展四节语义）。
+"""仿真 Web 面板设备档案端点测试（issue #1411；#1413/#1414 扩展五节语义）。
 
 FastAPI TestClient + tmp_path 注入 ProfileStore（绝不碰仓库根 data/sim_profiles）：
-GET 列表（names + active）、save（当前运行态四节组装——畸变/线宽/相机视场角/材质
-+ 同名覆盖保留其余节 + 写激活指针）、load（档案各节 → RenderState 批量应用 + 写
-激活指针）、delete（未知名 404 + 删除激活档案清指针）、损坏档案 ok:false + 原因、
-未知名 404、操作流程闭环（新建 → 调参 → 保存 → 切换 → 切回参数还原）、事件循环
-红线（store 磁盘 I/O to_thread 下放、RenderState 读写留在事件循环，#1105）。
+GET 列表（names + active）、save（当前运行态五节组装——畸变/线宽/相机视场角/
+通光量/材质 + 同名覆盖保留其余节 + 写激活指针）、load（档案各节 → RenderState
+批量应用 + 写激活指针）、delete（未知名 404 + 删除激活档案清指针）、损坏档案
+ok:false + 原因、未知名 404、操作流程闭环（新建 → 调参 → 保存 → 切换 → 切回参数
+还原）、事件循环红线（store 磁盘 I/O to_thread 下放、RenderState 读写留在事件
+循环，#1105）。
 
 渲染链路用 render_testkit.make_capture_service + make_render_state（生产
 CaptureService/RenderState + FakeJpegRenderer 只伪造浏览器 I/O），与
@@ -73,12 +74,13 @@ def test_save_multiple_profiles_listed_sorted(rig) -> None:
 
 
 def test_save_embeds_current_render_sections(rig) -> None:
-    """保存 = 当前运行态四节入库：畸变/线宽/相机视场角/材质
-    （camera.focal/exposure/blocks 为空；#1413 视场角与畸变/线宽同节语义）。"""
+    """保存 = 当前运行态五节入库：畸变/线宽/相机视场角/通光量/材质
+    （camera.focal/blocks 为预留；#1413 视场角、#1414 通光量与畸变/线宽同节语义）。"""
     _state, store, client = rig
     client.post("/api/camera/distortion", json=_distortion(0.02))
     client.post("/api/tray-print/line-width", json={"ring_line_width": 0.0003})
     client.post("/api/camera/fov", json={"horizontal_fov_deg": 52.0})
+    client.post("/api/camera/exposure", json={"exposure": 1.5})
     client.post("/api/materials/activate", json={"surface": "table", "material": "white_paper"})
     response = client.post("/api/profiles/save", json={"name": "A"})
     assert response.status_code == 200
@@ -86,7 +88,7 @@ def test_save_embeds_current_render_sections(rig) -> None:
     profile = store.load_data("A")
     assert dict(profile.camera["distortion"]) == {"k1": 0.02, "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0}
     assert profile.camera["focal"] == {}
-    assert profile.camera["exposure"] == {}
+    assert profile.camera["exposure"] == pytest.approx(1.5)
     assert profile.camera["horizontal_fov_deg"] == pytest.approx(52.0)
     assert profile.tray_print["ring_line_width"] == pytest.approx(0.0003)
     assert profile.materials == {"table": "white_paper", "tray_board": "tray_default"}
@@ -94,13 +96,14 @@ def test_save_embeds_current_render_sections(rig) -> None:
 
 
 def test_save_preserves_other_sections_when_existing(rig) -> None:
-    """同名保存只覆盖四节（畸变/线宽/视场角/材质）：blocks 等非本域节保留档案
-    原值（#1422 预留节）；focal/exposure 当前白名单仅空映射合法（后续票落入后
-    同走 base 透传）。"""
+    """同名保存只覆盖五节（畸变/线宽/视场角/通光量/材质）：blocks 等非本域节保留
+    档案原值（#1422 预留节）；focal 当前白名单仅空映射合法（后续票落入后同走
+    base 透传）。"""
     _state, store, client = rig
-    # 手工预置一份带 blocks 内容与视场角 70° 的档案（store.save 走同源校验）
+    # 手工预置一份带 blocks 内容与视场角 70°、通光量 2.0 的档案（store.save 走同源校验）
     custom_camera = dict(default_profile().camera)
     custom_camera["horizontal_fov_deg"] = 70.0
+    custom_camera["exposure"] = 2.0
     store.save(
         "A",
         replace(
@@ -115,7 +118,7 @@ def test_save_preserves_other_sections_when_existing(rig) -> None:
     assert response.json()["ok"] is True
     profile = store.load_data("A")
     assert profile.camera["focal"] == {}  # 保留（空映射仍是当前唯一合法值）
-    assert profile.camera["exposure"] == {}  # 保留
+    assert profile.camera["exposure"] == pytest.approx(1.0)  # 覆盖为当前运行态（默认 1.0）
     assert profile.camera["horizontal_fov_deg"] == pytest.approx(60.0)  # 覆盖为当前运行态
     assert profile.blocks == {"red": {"height": 0.03}}  # 保留
     assert profile.camera["distortion"]["k1"] == pytest.approx(0.01)  # 覆盖
@@ -137,7 +140,8 @@ def test_save_corrupt_existing_ok_false(rig) -> None:
 
 
 def test_load_applies_render_state(rig) -> None:
-    """载入档案 → RenderState 四节批量生效（畸变/线宽/视场角/材质），成功写激活指针。"""
+    """载入档案 → RenderState 五节批量生效（畸变/线宽/视场角/通光量/材质），成功写
+    激活指针。"""
     state, store, client = rig
     client.post("/api/profiles/save", json={"name": "A"})  # 默认值档案
     assert store.read_active() == "A"
@@ -145,6 +149,7 @@ def test_load_applies_render_state(rig) -> None:
     client.post("/api/camera/distortion", json=_distortion(0.05))
     client.post("/api/tray-print/line-width", json={"ring_line_width": 0.0004})
     client.post("/api/camera/fov", json={"horizontal_fov_deg": 50.0})
+    client.post("/api/camera/exposure", json={"exposure": 2.0})
     client.post("/api/materials/activate", json={"surface": "table", "material": "white_paper"})
     response = client.post("/api/profiles/load", json={"name": "A"})
     assert response.status_code == 200
@@ -153,6 +158,7 @@ def test_load_applies_render_state(rig) -> None:
     assert view.distortion == pytest.approx((0.0, 0.0, 0.0, 0.0, 0.0))  # 回到档案值
     assert view.tray_line_width == pytest.approx(DEFAULT_TRAY_LINE_WIDTH_M)
     assert view.camera_fov_deg == pytest.approx(60.0)  # 回到档案值（默认 60°）
+    assert view.exposure == pytest.approx(1.0)  # 回到档案值（默认 1.0）
     assert view.materials == {"table": "painted_steel", "tray_board": "tray_default"}
     assert store.read_active() == "A"  # 载入后指针刷新（对齐布局 load 刷 last）
 
@@ -161,10 +167,11 @@ def test_profile_lifecycle_roundtrip(rig) -> None:
     """闭环：新建默认档案 → 调参 → 另存新档案 → 切回还原 → 切到调参档案还原调参值。"""
     state, _store, client = rig
     client.post("/api/profiles/save", json={"name": "基线"})  # 默认运行态 → 基线档案
-    # 调参（畸变/线宽/视场角/材质一一改掉）
+    # 调参（畸变/线宽/视场角/通光量/材质一一改掉）
     client.post("/api/camera/distortion", json=_distortion(0.1))
     client.post("/api/tray-print/line-width", json={"ring_line_width": 0.00035})
     client.post("/api/camera/fov", json={"horizontal_fov_deg": 48.0})
+    client.post("/api/camera/exposure", json={"exposure": 2.5})
     client.post("/api/materials/activate", json={"surface": "table", "material": "white_paper"})
     client.post("/api/profiles/save", json={"name": "调参后"})  # 调参后运行态 → 调参档案
     # 切回基线：参数还原
@@ -173,6 +180,7 @@ def test_profile_lifecycle_roundtrip(rig) -> None:
     assert view.distortion == pytest.approx((0.0, 0.0, 0.0, 0.0, 0.0))
     assert view.tray_line_width == pytest.approx(DEFAULT_TRAY_LINE_WIDTH_M)
     assert view.camera_fov_deg == pytest.approx(60.0)
+    assert view.exposure == pytest.approx(1.0)
     assert view.materials == {"table": "painted_steel", "tray_board": "tray_default"}
     # 切到调参后档案：调参值还原
     assert client.post("/api/profiles/load", json={"name": "调参后"}).json()["ok"] is True
@@ -180,6 +188,7 @@ def test_profile_lifecycle_roundtrip(rig) -> None:
     assert view.distortion == pytest.approx((0.1, 0.0, 0.0, 0.0, 0.0))
     assert view.tray_line_width == pytest.approx(0.00035)
     assert view.camera_fov_deg == pytest.approx(48.0)
+    assert view.exposure == pytest.approx(2.5)
     assert view.materials == {"table": "white_paper", "tray_board": "tray_default"}
     assert client.get("/api/profiles").json()["active"] == "调参后"
 

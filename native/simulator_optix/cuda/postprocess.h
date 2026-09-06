@@ -2,7 +2,7 @@
 
 #include <cuda_runtime.h>
 
-void launch_neutral_tone_map(const float4* input, float4* output, unsigned int width, unsigned int height, cudaStream_t stream);
+void launch_neutral_tone_map(const float4* input, float4* output, unsigned int width, unsigned int height, cudaStream_t stream, float exposure);
 void launch_nis_scaler(
     const float4* input,
     uchar3* output,

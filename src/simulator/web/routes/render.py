@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板渲染路由（issue #868；#923/#961/ADR 0025 改造）：环境光档/
-表面材质/镜头畸变/OptiX 档位/托盘框线线宽/相机视场角（20 端点）。
+表面材质/镜头畸变/OptiX 档位/托盘框线线宽/相机视场角/通光量（24 端点）。
 
 光照/材质/畸变端点读写共享 `ctx.render_state`（RenderState 唯一运行态，CAPTURE 与
 面板预览两个出图链路消费同一状态——「双 renderer 手工同步」已删，渲染器零状态）。
@@ -100,9 +100,21 @@ class _CameraFovRequest(BaseModel):
     horizontal_fov_deg: float
 
 
+class _ExposureRequest(BaseModel):
+    """通光量调参请求（#1414：线性域曝光增益）：exposure 倍数，键名与档案 camera
+    节一致。缺字段/非数值由 pydantic 422；范围校验（0.25~4.0）单一来源 =
+    config.mount.validate_exposure（RenderState.set_exposure 内部同源调用，越界
+    SimulatorError → 本端点 422）。bool 经 pydantic v2 强转为 1.0（与 fov 端点
+    同行为，端点层接受）——bool 的显式拒绝由 validate_exposure 在
+    mount/RenderState/profile 层把关（档案/YAML/内部路径不受 pydantic 强转影响）。
+    """
+
+    exposure: float
+
+
 def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
-    """注册渲染域 20 端点（环境光档/表面材质/镜头畸变/OptiX 档位/托盘框线线宽/
-    相机视场角）。
+    """注册渲染域 24 端点（环境光档/表面材质/镜头畸变/OptiX 档位/托盘框线线宽/
+    相机视场角/通光量）。
 
     环境光档语义：光照定义唯一真相源在 simulator.yaml `lighting` 节（经
     RenderState 持有）；POST 只改运行态环境层（set_lighting → RenderState，实际
@@ -133,6 +145,14 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
     可调范围 40~80°（校验单一来源 config.mount.validate_camera_fov）。焦距不进
     simulator.yaml（#1409 裁决）；agent 侧 camera_focal_px 为真机解算口径，与
     仿真视场角的关系见 #1408。
+
+    通光量语义（#1414）：当前值权威 = RenderState（线性域曝光增益——POST 只改
+    运行态，下一帧快照的 exposure 字段直传 WebGL tone map uniform 与 OptiX 后处理
+    内核，两链都在 Neutral 曲线前乘、同一 uniform 语义）；「保存」经
+    `ctx.profile_store.merge_into_active` 写入激活档案 camera 节（与畸变/线宽/
+    视场角同链路）；默认 1.0（= 与未接曝光链路逐位一致），可调范围 0.25~4.0
+    （校验单一来源 config.mount.validate_exposure）。不做自动曝光模拟（design/12
+    §5 修订口径）。
     """
 
     # ---------- 环境光档（#795 双光源模型；#923 状态收口） ----------
@@ -311,6 +331,44 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
         profile = await asyncio.to_thread(ctx.profile_store.load_active)
         ctx.render_state.set_camera_fov(float(profile.camera["horizontal_fov_deg"]))
         return ctx.render_state.view().camera_fov_payload()
+
+    # ---------- 通光量（#1414：线性域曝光增益，面板调参 + 显式保存写回） ----------
+
+    @router.get("/api/camera/exposure")
+    async def get_exposure() -> dict:
+        """当前通光量（线性曝光增益倍数；RenderState 运行态，面板数值输入回显源）。"""
+        return ctx.render_state.view().exposure_payload()
+
+    @router.post("/api/camera/exposure")
+    async def set_exposure(body: _ExposureRequest) -> dict:
+        """实时调通光量：写共享 RenderState，下一帧快照的 exposure 字段直传
+        WebGL tone map uniform 与 OptiX 后处理内核（Neutral 曲线前乘，两链同一
+        uniform 语义）。只改运行态，不落盘——持久化走 /api/camera/exposure/save
+        （同 #469「调参不自动落盘」定案）。越界（0.25~4.0 外）→ 422。
+        """
+        try:
+            ctx.render_state.set_exposure(body.exposure)
+        except SimulatorError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return ctx.render_state.view().exposure_payload()
+
+    @router.post("/api/camera/exposure/save")
+    async def save_exposure() -> dict:
+        """保存通光量到激活渲染档案 camera 节（合并写入，其余节保留；指针缺失
+        自动补 default）。只持久化、不改变运行态。写盘在线程池执行（禁事件循环
+        阻塞 I/O）。"""
+        exposure = ctx.render_state.view().exposure
+        await asyncio.to_thread(ctx.profile_store.merge_into_active, exposure=exposure)
+        return ctx.render_state.view().exposure_payload()
+
+    @router.post("/api/camera/exposure/reload")
+    async def reload_exposure() -> dict:
+        """重置为档案值：从激活渲染档案重读通光量重置运行态（指针缺失自动补
+        default；非法值 → SimulatorError 409；旧档案缺键/空映射按默认 1.0 兼容
+        加载）。读盘在线程池执行。"""
+        profile = await asyncio.to_thread(ctx.profile_store.load_active)
+        ctx.render_state.set_exposure(float(profile.camera["exposure"]))
+        return ctx.render_state.view().exposure_payload()
 
     # ---------- OptiX 档位（#961 / ADR 0025 决策 8：运行时档位热切） ----------
 

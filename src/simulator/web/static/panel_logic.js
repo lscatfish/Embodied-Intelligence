@@ -410,6 +410,23 @@ export function flattenCameraFovResponse(data) {
   return data.horizontal_fov_deg;
 }
 
+// ---------- 通光量调参纯逻辑（#1414：线性域曝光增益） ----------
+
+// 面板显示单位 = 协议/档案单位（线性增益倍数，无量纲）。可调范围与默认值与
+// 服务端 config/mount.py（EXPOSURE_MIN/MAX、DEFAULT_EXPOSURE）同口径——服务端
+// 校验是权威，本表只作 UI 约束（0.25~4.0 通光量量程；不做自动曝光模拟）。
+export const EXPOSURE_UI = { min: 0.25, max: 4, step: 0.05, default: 1 };
+
+// 调参请求载荷（POST /api/camera/exposure 契约）：倍数，数值化。
+export function exposureRequest(exposure) {
+  return { exposure: Number(exposure) };
+}
+
+// 回显铺平：GET /api/camera/exposure 响应 → 数值输入显示值（倍数）。
+export function flattenExposureResponse(data) {
+  return data.exposure;
+}
+
 // ---------- 托盘框线线宽调参纯逻辑（#1350） ----------
 
 // 面板显示单位毫米，协议/yaml 单位米（换算唯一实现在本节，业务代码不各自乘除）。
