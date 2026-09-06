@@ -60,11 +60,11 @@ lighting:
   # （每档预设须完整定义），空/缺失取内置默认表
   presets:
     default:
-      ambient: { color: "0xffffff", intensity: 0.6 }
+      ambient: { color: "0xffffff", intensity: 0.95 }
       sun:
         color: "0xffffff"
-        intensity: 1.0
-        position: [0.9, -0.9, 1.5]
+        intensity: 1.55
+        position: [0.9, 0.9, 1.5]
         target: [-0.2, 0.0, 0.0]
         cast_shadow: true
     dim:
@@ -72,7 +72,7 @@ lighting:
       sun:
         color: "0xffeedd"
         intensity: 0.45
-        position: [0.9, -0.9, 1.5]
+        position: [0.9, 0.9, 1.5]
         target: [-0.2, 0.0, 0.0]
         cast_shadow: true
     ambient_only:
@@ -80,7 +80,7 @@ lighting:
       sun:
         color: "0xffffff"
         intensity: 0.0
-        position: [0.9, -0.9, 1.5]
+        position: [0.9, 0.9, 1.5]
         target: [-0.2, 0.0, 0.0]
         cast_shadow: false
   # 腕部光参数（相机旁 LED，真机实训台唯一受机器控制的光源；物理光强 candela）。
@@ -101,7 +101,7 @@ lighting:
   shadow: { map_size: 2048, bound: 0.9, near: 0.2, far: 3.5, bias: -0.0003, normal_bias: 0.005 }
   # 路径追踪光配装换算（光栅 → PT 物理映射）：面积光尺寸决定阴影半影宽度；
   # 强度换算对照真机原始出图主会话目测定稿（环境偏弱 + 主光偏强）
-  pathtrace: { key_light_size: 0.5, env_intensity_scale: 0.65, key_intensity_scale: 6.5 }
+  pathtrace: { key_light_size: 0.65, env_intensity_scale: 0.80, key_intensity_scale: 6.5 }
 
 render:
   # CAPTURE 渲染后端（#923/#925 / ADR 0025）：webgl = 严格 WebGL（engine 指定
