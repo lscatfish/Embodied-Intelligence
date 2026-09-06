@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - building
+      - final
       - main
   workflow_dispatch:
 
