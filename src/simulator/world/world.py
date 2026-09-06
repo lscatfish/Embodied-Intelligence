@@ -129,7 +129,9 @@ FENCE_WALL_BODIES: dict[str, tuple[float, float]] = {
 RELEASE_SETTLE_STEPS = 500
 # rematerialize 重建后写回位姿再沉降的引擎步数（500 步 = 1s 仿真，与 release/randomize
 # 沉降同量级）：重建前若世界处于静止态，写回即稳定，沉降是消解微小初始不一致的余量；
-# reset 复用重物化路径时传 0（恢复精确默认布局，与 default_world() 构造态逐位一致）
+# reset 复用重物化路径时传 0（恢复精确默认布局——对外 snapshot 字段口径与
+# default_world() 构造态逐位一致；**方块高度保持当前值不还原**，#1422，与 edge/mount
+# 同语义，默认可经面板「重置为档案值」恢复）
 REMATERIALIZE_SETTLE_STEPS = 500
 # yaw 步进档位（度，issue #503）：±5 / ±45 两档，前端按钮档位、服务端单一校验源
 YAW_STEP_STOPS = frozenset({5.0, -5.0, 45.0, -45.0})
@@ -816,8 +818,9 @@ class SimWorld:
                 card.image = source.image
             # 把默认布局整体镜像到旧引擎（引擎 = 位姿权威），再重物化：rematerialize 从
             # 引擎读回默认布局 3D 位姿并重建场景。法兰回默认悬停位、吸盘压缩量归零（fresh
-            # 初始态）；settle_steps=0 使重建后与 default_world(mount) 构造态逐位一致
-            # （既有 reset 精确等值测试依赖此语义）。
+            # 初始态）；settle_steps=0 使重建后与 default_world(mount) 构造态在对外
+            # snapshot 字段口径逐位一致（既有 reset 精确等值测试依赖此语义）——**方块
+            # 高度与 edge 保持当前值不还原**（#1422，几何参数同 mount 语义）。
             self.sync_entities_to_engine()
             self.physics.set_mocap(FLANGE_BODY, self.toolhead.flange)
             self.physics.set_spring_compression(SUCTION_BODY, 0.0)

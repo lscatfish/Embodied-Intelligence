@@ -80,7 +80,7 @@ BLOCK_EDGE_BY_COLOR: dict[BlockColor, float] = {
 
 # 方块高度量程（米，#1422 逐块高度可调）：10~60mm 保守区间——任务书口径为「正方体、
 # 高度未知」（#1330：28mm 块的允许高度范围尚未取得实测数据），无硬性来源；取保守
-# 区间覆盖默认布局差异化高度（24~33mm）与常见未知高度，校验单一实现
+# 区间覆盖默认布局差异化高度（24~32mm）与常见未知高度，校验单一实现
 # `validate_block_height`（profile schema / SimWorld.apply_block_heights / 面板端点
 # 共用一个校验点），越界 SimulatorError 拒绝（不静默钳制）。
 BLOCK_HEIGHT_MIN = 0.010

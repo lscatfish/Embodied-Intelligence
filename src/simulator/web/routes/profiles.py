@@ -3,21 +3,22 @@
 
 档案语义（存储层见 `store/profile_store.py`，issue #1410）：一份命名档案在
 `data/sim_profiles/<名>.yaml` 保存 camera.distortion / camera.horizontal_fov_deg /
-camera.exposure / tray_print.ring_line_width / materials 五个渲染节（focal/blocks
-为预留节；camera.horizontal_fov_deg 为 #1413 相机视场角、camera.exposure 为
-#1414 通光量——profile = 一整套设备渲染参数，切换档案 = 整组参数原子生效，
-#1409 定案，与畸变/线宽同节语义）。
-本域端点把面板当前渲染运行态（RenderState 唯一运行态，#923）与具名档案互相
-搬运，不写 simulator.yaml（同 render.py 口径：档案与 simulator.yaml 是两套
-持久层，前者经本域端点维护、后者仍是启动/显式保存的底）。
+camera.exposure / tray_print.ring_line_width / materials 五个渲染节 + blocks 节
+（#1422 逐块高度，原预留节转活跃——focal 仍为预留节；camera.horizontal_fov_deg 为
+#1413 相机视场角、camera.exposure 为 #1414 通光量）——profile = 一整套设备参数，
+切换档案 = 整组参数原子生效（#1409 定案，与畸变/线宽同节语义）。
+本域端点把面板当前运行态（RenderState 唯一运行态，#923 + 世界逐块高度 #1422）
+与具名档案互相搬运，不写 simulator.yaml（同 render.py 口径：档案与 simulator.yaml
+是两套持久层，前者经本域端点维护、后者仍是启动/显式保存的底）。
 
-**渲染面（不碰世界）**：本域四端点全部只读写 RenderState 与档案文件——材质/畸变/
-框线线宽/相机视场角只影响渲染管线（下次出图经快照载荷生效），不改引擎场景，因此
-**不占 `scene_write_window`、不查场景锁/运动中**（与 render.py 既有端点的前置条件
-一致）。
+**渲染面（不碰世界）**：材质/畸变/框线线宽/相机视场角只影响渲染管线（下次出图
+经快照载荷生效），不改引擎场景；**blocks 节（#1422 逐块高度）例外——载入时要写
+世界块并重建引擎场景**（与 /api/blocks/height 端点同链路：scene_write_window +
+运动中 409 前置 + 持有中拒绝），因此本域 load 端点占用场景写入窗口、受运动中
+约束；save 端点只读世界高度落档、不写世界。
 
 错误语义（对齐 layouts.py）：保存/载入被拒（档案损坏/非法名）返回 ok:false + 原因
-（HTTP 200，结构化载荷让前端统一处理反馈）；未知名 404（客户端错误）。
+（HTTP 200，结构化载荷让前端统一处理反馈）；未知名 404（客户端错误）；
 handler 内磁盘 I/O（列表/读写/删/指针）一律 `asyncio.to_thread` 下放线程池
 （事件循环禁阻塞 I/O，store 模块 docstring「异步消费方义务」）。
 """
@@ -35,9 +36,11 @@ from simulator.config.mount import MATERIAL_SURFACES
 from simulator.render.state import RenderState, RenderStateView
 from simulator.store.profile_store import ProfileData, default_profile
 from simulator.world.errors import SimulatorError
+from simulator.world.layout import resolved_block_heights
 
 if TYPE_CHECKING:
     from simulator.web.app import PanelContext
+    from simulator.world.world import SimWorld
 
 
 class _ProfileActionRequest(BaseModel):
@@ -46,14 +49,16 @@ class _ProfileActionRequest(BaseModel):
     name: str
 
 
-def _current_sections(state: RenderStateView) -> dict:
-    """当前渲染运行态 → 档案覆盖节（键序与 profile_store yaml 契约一致）。
+def _current_sections(state: RenderStateView, world: SimWorld) -> dict:
+    """当前运行态 → 档案覆盖节（键序与 profile_store yaml 契约一致）。
 
     - `distortion`：{k1..k3}（RenderState 畸变 payload，键名与 yaml/GLSL 一致）；
     - `tray_line_width`：float（框线线宽，米）；
     - `camera_fov_deg`：float（相机视场角，度，#1413）；
     - `exposure`：float（通光量，线性曝光增益，#1414）；
-    - `materials`：{surface: 档案名}。
+    - `materials`：{surface: 档案名}；
+    - `blocks`：{color: 米}（#1422 逐块高度——从世界读当前值，「保存 = 运行态
+      显式写回」语义，与 RenderState 各节同构）。
     """
     return {
         "distortion": state.distortion_payload(),
@@ -61,6 +66,7 @@ def _current_sections(state: RenderStateView) -> dict:
         "camera_fov_deg": state.camera_fov_deg,
         "exposure": state.exposure,
         "materials": dict(state.materials),
+        "blocks": {block.color.value: block.height for block in world.blocks},
     }
 
 
@@ -69,8 +75,9 @@ def _merged_profile(base: ProfileData, sections: dict) -> ProfileData:
 
     camera 节四键齐备：#1413 起 horizontal_fov_deg 为运行态覆盖节（视场角是设备
     渲染参数，切档案须整组生效——#1409 定案），#1414 起 exposure 同为覆盖节
-    （通光量是设备渲染参数，与视场角同节语义）；focal/blocks 等非本域节保留
-    base 原值（#1422 后续票落入后经同一 base 透传，本模块零改动扩展）。
+    （通光量是设备渲染参数，与视场角同节语义）；blocks 节自 #1422 起为覆盖节
+    （逐块高度从世界读，切档案整组生效——与原预留节透传保留语义不同，本域
+    save 端点负责供应）；focal 仍为预留节，保留 base 原值。
     """
     return ProfileData(
         camera=MappingProxyType(
@@ -83,13 +90,15 @@ def _merged_profile(base: ProfileData, sections: dict) -> ProfileData:
         ),
         tray_print=MappingProxyType({"ring_line_width": sections["tray_line_width"]}),
         materials=MappingProxyType(dict(sections["materials"])),
-        blocks=base.blocks,
+        blocks=MappingProxyType(
+            {color: MappingProxyType({"height": float(height)}) for color, height in sections["blocks"].items()}
+        ),
     )
 
 
 def _apply_profile(state: RenderState, data: ProfileData) -> None:
     """档案各节 → RenderState 各 setter 批量应用（固定顺序：畸变 → 线宽 → 视场角 →
-    通光量 → 逐 surface 材质）。
+    通光量 → 逐 surface 材质；**blocks 节不在此——世界写在 load 端点尾部单独处理**）。
 
     应用顺序固定并在 docstring 说明：set_distortion / set_tray_line_width /
     set_camera_fov / set_exposure / set_material 各自独立校验（setter 为唯一校验点）
@@ -126,15 +135,17 @@ def register_profiles_routes(router: APIRouter, ctx: PanelContext) -> None:
 
     @router.post("/api/profiles/save")
     async def save_profile(body: _ProfileActionRequest) -> dict:
-        """保存当前渲染运行态为具名档案（同名覆盖五节；成功后写激活指针）。
+        """保存当前运行态为具名档案（同名覆盖六节；成功后写激活指针）。
 
-        保存语义（issue #1411 定案；#1413/#1414 扩展）：从 RenderState.view() 各
-        payload 组装 camera.distortion / camera.horizontal_fov_deg / camera.exposure /
-        tray_print.ring_line_width / materials 五节；目标档案已存在 → 先 load_data
-        取出作底、只覆盖这五节（focal/blocks 等后续票节保留原值）；不存在
-        → 以 default_profile() 为底覆盖五节。档案损坏或非法名 → ok:false + 原因
-        （不静默覆盖损坏档案——损坏即「先取出」失败）。保存后写 active 指针（对齐
-        布局 save 刷新 last 语义）。不改世界状态，不受场景锁/运动中约束。
+        保存语义（issue #1411 定案；#1413/#1414/#1422 扩展）：从 RenderState.view()
+        各 payload 组装 camera.distortion / camera.horizontal_fov_deg / camera.exposure /
+        tray_print.ring_line_width / materials 五节，**blocks 节（逐块高度，#1422）从
+        世界当前各块 height 读**——「保存 = 运行态显式写回」，与其余五节同构（高度
+        只经 /api/blocks/height 或本端点落档）；目标档案已存在 → 先 load_data 取出
+        作底、只覆盖这六节（focal 预留节保留原值）；不存在 → 以 default_profile()
+        为底覆盖六节。档案损坏或非法名 → ok:false + 原因（不静默覆盖损坏档案——
+        损坏即「先取出」失败）。保存后写 active 指针（对齐布局 save 刷新 last 语义）。
+        不改世界状态，不受场景锁/运动中约束。
         """
         names = await asyncio.to_thread(ctx.profile_store.list_profiles)
         if body.name not in names:
@@ -144,7 +155,7 @@ def register_profiles_routes(router: APIRouter, ctx: PanelContext) -> None:
                 base = await asyncio.to_thread(ctx.profile_store.load_data, body.name)
             except SimulatorError as exc:
                 return {"ok": False, "reason": str(exc)}
-        data = _merged_profile(base, _current_sections(ctx.render_state.view()))
+        data = _merged_profile(base, _current_sections(ctx.render_state.view(), ctx.world))
         try:
             await asyncio.to_thread(ctx.profile_store.save, body.name, data)
             await asyncio.to_thread(ctx.profile_store.write_active, body.name)
@@ -154,20 +165,33 @@ def register_profiles_routes(router: APIRouter, ctx: PanelContext) -> None:
 
     @router.post("/api/profiles/load")
     async def load_profile(body: _ProfileActionRequest) -> dict:
-        """载入档案到渲染运行态（未知名 404；损坏 ok:false + 原因；成功后写激活指针）。
+        """载入档案到运行态（未知名 404；损坏 ok:false + 原因；成功后写激活指针）。
 
-        应用顺序固定（docstring `_apply_profile`）：畸变 → 线宽 → 视场角 → 通光量 →
-        逐 surface 材质，各 setter 自带校验；档案已经 store 层结构校验。只改
-        RenderState（渲染管线参数），不占 scene_write_window、不查场景锁/运动中
-        （与 render.py 口径一致）。成功后写 active 指针（对齐布局 load 刷新 last
-        语义）。
+        应用顺序固定（`_apply_profile`）：畸变 → 线宽 → 视场角 → 通光量 → 逐 surface
+        材质，各 setter 自带校验；档案已经 store 层结构校验。**尾部应用 blocks 节
+        （#1422 逐块高度）：经 resolved_block_heights 解析出当前世界逐块高度（缺节/
+        缺色 = 默认布局差异化高度）→ `world.apply_block_heights` 重建引擎场景——
+        世界写，前置条件与 /api/blocks/height 端点同款：运动中 409（先于任何应用，
+        避免渲染节已生效再失败）+ `scene_write_window` 独占 + 持有拦截（SimulatorError
+        → ok:false + 原因）；渲染节部分已应用不构造回滚（与 _apply_profile 各 setter
+        独立失败语义一致）。成功后写 active 指针（对齐布局 load 刷新 last 语义）。
         """
         names = await asyncio.to_thread(ctx.profile_store.list_profiles)
         if body.name not in names:
             raise HTTPException(status_code=404, detail=f"档案不存在: {body.name}")
         try:
             data = await asyncio.to_thread(ctx.profile_store.load_data, body.name)
+        except SimulatorError as exc:
+            return {"ok": False, "reason": str(exc)}
+        if ctx.executor is not None and ctx.executor.busy:
+            raise HTTPException(
+                status_code=409, detail="运动中拒绝载入：请等待当前运动结束后再切换档案（方块高度需重建引擎场景）"
+            )
+        try:
             _apply_profile(ctx.render_state, data)
+            heights = resolved_block_heights(data.blocks, (block.color for block in ctx.world.blocks))
+            async with ctx.scene_write_window():
+                ctx.world.apply_block_heights(heights)
             await asyncio.to_thread(ctx.profile_store.write_active, body.name)
         except SimulatorError as exc:
             return {"ok": False, "reason": str(exc)}

@@ -449,9 +449,9 @@ export function flattenTrayLineWidthResponse(data) {
 // 面板显示单位毫米，协议/档案单位米（换算唯一实现在本节，业务代码不各自乘除，
 // 与 TRAY_LINE_WIDTH_UI 同模式）。可调范围与默认值与服务端 world/entities.py
 // （BLOCK_HEIGHT_MIN/MAX = 10~60mm，taskbook 无硬口径取保守区间）同口径——
-// 服务端校验是权威，本表只作 UI 约束（步进 1mm；defaultMm 只是 buildEntities
-// 前的占位初值，fetchBlockHeights 回读世界真值覆盖）。
-export const BLOCK_HEIGHT_UI = { minMm: 10, maxMm: 60, stepMm: 1, defaultMm: 30 };
+// 服务端校验是权威，本表只作 UI 约束（步进 1mm；数值真值一律从
+// GET /api/blocks/height 回读世界，无常量初值）。
+export const BLOCK_HEIGHT_UI = { minMm: 10, maxMm: 60, stepMm: 1 };
 
 // 调参请求载荷（POST /api/blocks/height 契约）：毫米 → 米（height 米 = 档案
 // blocks 节单位）。

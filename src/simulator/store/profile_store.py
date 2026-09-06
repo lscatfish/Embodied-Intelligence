@@ -22,9 +22,10 @@
   同源（`MATERIAL_SURFACES`）；
 - `blocks` 节：{color: {height}}，逐块高度（米，#1422）——颜色名限定九色
   （BlockColor 值，未知颜色拒绝）、height 经 `world/entities.validate_block_height`
-  单源校验（有限正数、10~60mm 量程）；空映射 = 未覆盖（世界块取默认布局高度），
-  缺节兼容旧档案（#1422 之前生成）按空映射加载不判损坏——save 侧 DTO 必含该键
-  （与 fov/exposure 缺键兼容同一口径）。
+  单源校验（有限正数、10~60mm 量程）；空映射 = 未覆盖（世界块取默认布局高度）；
+  **缺 blocks 键兼容旧档案**（#1409/#1422 之间生成的档案节内为空映射占位，
+  缺键按空映射加载不判损坏，与 camera 节 fov/exposure 缺键兼容同一口径；
+  新写出的档案始终含该键——save 侧 DTO 必含）。
 
 **与 simulator.yaml 的关系**：profile 覆盖畸变/线宽/材质三个渲染面，lighting/
 render/camera 安装外参等仍从 simulator.yaml 加载（`config/mount.py`）；simulator.yaml
@@ -279,7 +280,7 @@ class ProfileStore:
         for surface, name in materials.items():
             if not isinstance(name, str) or not name.strip():
                 raise SimulatorError(f"{path}: `materials.{surface}` 必须是非空字符串（材质档案名），得到 {name!r}")
-        blocks = require(raw, path, "blocks")
+        blocks = raw.get("blocks", {})  # #1422 缺键兼容旧档案：缺 blocks 键按空映射（未覆盖）加载
         if not isinstance(blocks, dict):
             raise SimulatorError(f"{path}: `blocks` 必须是键值映射（每个值含 height 键，#1422）")
         for color, spec in blocks.items():
@@ -330,7 +331,7 @@ class ProfileStore:
         distortion = camera["distortion"]
         tray_print = raw["tray_print"]
         materials = raw["materials"]
-        blocks = raw["blocks"]
+        blocks = raw.get("blocks", {})  # #1422 缺键兼容旧档案（_validate 已按空映射通过）
         return ProfileData(
             camera=MappingProxyType(
                 {
