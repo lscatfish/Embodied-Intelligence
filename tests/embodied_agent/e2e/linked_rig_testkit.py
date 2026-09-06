@@ -44,10 +44,14 @@ from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera
 from simulator.render.capture import CaptureService
 from simulator.render.webgl.renderer import WebGLRenderer
-from simulator.world.entities import BLOCK_EDGE, PLATE_THICKNESS
+from simulator.world.entities import BLOCK_EDGE_BY_COLOR, PLATE_THICKNESS, BlockColor
 from simulator.world.layout import default_world
 from simulator.world.spring import SUCTION_REST_LENGTH
 from simulator.world.world import TABLE_SURFACE_Z, SimWorld
+
+# 六个默认块边长 30mm（默认六块；边长单一数据源 BLOCK_EDGE_BY_COLOR，按色取，#1421
+# 起无全局单常量——与 tests/simulator/test_e2e_assembly.py 同口径派生）
+BLOCK_EDGE = BLOCK_EDGE_BY_COLOR[BlockColor.RED]
 
 # 联动共享 testkit 跨目录复用（同 calibration/vision testkit 互引先例）
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simulator"))
@@ -62,7 +66,12 @@ TIME_SCALE = 100.0
 # ~5ms 定时器开销、墙钟被步数放大；降为 2 不影响最终到位位姿（同 test_e2e_assembly 先例）
 STEP_HZ = 2.0
 
-# 方块顶面平面（基坐标系 z，米）：台面 0 + 方块边长 0.03（散摆块共用）
+# 方块顶面平面（基坐标系 z，米）：合成标定的锚定平面 = 30mm 名义块顶参考面。
+# #1422 起默认布局逐块高度互异（24~32mm，DEFAULT_BLOCK_HEIGHT_BY_COLOR），
+# 「块顶 = 边长」不再全成立——本平面是虚拟标靶平面（plane_z 与 anchor_touch_z
+# 配对即数学自洽，round-trip 自检兜底，不假定任何真实块顶）；BLUE 默认高恰为
+# 30mm（微差 0），故 BLOCK_TOP_TOUCH_Z 同时是 BLUE 顶面接触真值
+# （test_multiview_rig 对照口径，±5mm 容差）。
 BLOCK_TOP_Z = TABLE_SURFACE_Z + BLOCK_EDGE
 # 托盘槽色块平面（基坐标系 z，米）：槽色块画在托盘板上方 0.0005 处
 TRAY_FLOOR_Z = PLATE_THICKNESS + 0.0005
