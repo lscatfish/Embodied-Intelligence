@@ -161,8 +161,8 @@ class TestStaticScene:
             "card/2",
             "surface/steel/v1/albedo",
             "surface/steel/v1/normal",
-            "surface/paper/v1/albedo",
-            "surface/paper/v1/roughness",
+            "surface/paper/v2/albedo",
+            "surface/paper/v2/roughness",
         ]
         assert all(card.image_bytes is None for card in snapshot.world.task_cards)  # 原始字节不进 adapter
         assert isinstance(snapshot, RenderSnapshot)
