@@ -250,6 +250,34 @@ def _steel(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
     )
 
 
+def _foam(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
+    """泡沫板膜面（issue #1415：细颗粒 + 低频光泽斑驳）。
+
+    对标真机实拍定稿（#1415 同机位对比迭代）：近白膜面细砂颗粒（中高频 fbm
+    小幅值）+ 膜面涂布不匀形成的宽幅明暗斑（低频 fbm）；roughness map 均值
+    0.90±0.35——档案 scalar 0.55 与之相乘后有效粗糙度 ≈0.39~0.55，与 clearcoat
+    低粗糙度（0.6/0.1）共同形成实拍中的光泽带渐变（均值档不出现 cm 级花斑，
+    经 5 变体诊断矩阵选型）。全段确定性种子（与 paper/steel 种子集不重叠），
+    双端共享同一字节。
+    """
+    albedo_size, roughness_size = spec.maps[0][1], spec.maps[1][1]
+    yy, xx = np.mgrid[0:albedo_size, 0:albedo_size]
+    grain = _fbm(xx / (albedo_size / 48.0), yy / (albedo_size / 48.0), 9, 2) - 0.5
+    mottle = _fbm(xx / (albedo_size / 20.0), yy / (albedo_size / 20.0), 10, 2) - 0.5
+    value = np.clip(np.rint(255.0 * (1.0 + grain * 0.04 + mottle * 0.04)), 0, 255).astype(np.uint8)
+    yy, xx = np.mgrid[0:roughness_size, 0:roughness_size]
+    scale = roughness_size / 10.0
+    roughness = np.clip(
+        np.rint(np.clip(0.9 + (_fbm(xx / scale, yy / scale, 12, 2) - 0.5) * 0.35, 0.0, 1.0) * 255.0),
+        0,
+        255,
+    ).astype(np.uint8)
+    return (
+        _resource(spec, "albedo", value[:, :, None].repeat(3, axis=2), "srgb", "RGB8"),
+        _resource(spec, "roughness", roughness, "linear", "R8"),
+    )
+
+
 _SPECS: dict[tuple[str, str], TextureFamilySpec] = {
     ("paper", "v1"): TextureFamilySpec(
         "paper",
@@ -263,8 +291,18 @@ _SPECS: dict[tuple[str, str], TextureFamilySpec] = {
         TEXTURE_TILE_SIZE_M,
         (("albedo", 1024, 1024, "RGB8", "srgb", 3), ("normal", 1024, 1024, "RGB8", "linear", 3)),
     ),
+    ("foam", "v1"): TextureFamilySpec(
+        "foam",
+        "v1",
+        TEXTURE_TILE_SIZE_M,
+        (("albedo", 2048, 2048, "RGB8", "srgb", 3), ("roughness", 1024, 1024, "R8", "linear", 1)),
+    ),
 }
-_GENERATORS: dict[tuple[str, str], Generator] = {("paper", "v1"): _paper, ("steel", "v1"): _steel}
+_GENERATORS: dict[tuple[str, str], Generator] = {
+    ("paper", "v1"): _paper,
+    ("steel", "v1"): _steel,
+    ("foam", "v1"): _foam,
+}
 
 
 class TextureRegistry:
