@@ -461,10 +461,10 @@ def test_materials_missing_file_returns_defaults(tmp_path) -> None:
 
 
 def test_materials_loaded(tmp_path) -> None:
-    """合法 materials 节 → 原样返回（surface → 档案名）。"""
+    """合法 materials 节 → 原样返回（surface → 档案名；#1415 托盘可切 foam_board）。"""
     path = tmp_path / "simulator.yaml"
-    path.write_text("materials:\n  table: white_paper\n  tray_board: tray_default\n", encoding="utf-8")
-    assert load_materials(path) == {"table": "white_paper", "tray_board": "tray_default"}
+    path.write_text("materials:\n  table: white_paper\n  tray_board: foam_board\n", encoding="utf-8")
+    assert load_materials(path) == {"table": "white_paper", "tray_board": "foam_board"}
 
 
 def test_materials_partial_falls_back_to_default_per_surface(tmp_path) -> None:

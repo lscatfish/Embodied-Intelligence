@@ -193,6 +193,25 @@ def test_profile_lifecycle_roundtrip(rig) -> None:
     assert client.get("/api/profiles").json()["active"] == "调参后"
 
 
+def test_profile_load_carries_both_surface_materials(rig) -> None:
+    """#1415 双下拉回读链路：档案载入把两 surface 材质整组生效，面板视图载荷
+    materials 逐 surface 跟随（{table, tray_board} 均带完整档案——前端
+    observers.applyView 按 entries 循环同步两个下拉，服务端数据源在此锁定）。"""
+    state, store, client = rig
+    client.post("/api/profiles/save", json={"name": "A"})
+    client.post("/api/materials/activate", json={"surface": "table", "material": "white_paper"})
+    client.post("/api/materials/activate", json={"surface": "tray_board", "material": "foam_board"})
+    client.post("/api/profiles/save", json={"name": "B"})
+    assert client.post("/api/profiles/load", json={"name": "B"}).json()["ok"] is True
+    assert store.read_active() == "B"
+    view = state.view()
+    assert view.materials == {"table": "white_paper", "tray_board": "foam_board"}
+    payload = client.get("/api/panel/view").json()["materials"]
+    assert payload["table"]["name"] == "white_paper"
+    assert payload["tray_board"]["name"] == "foam_board"
+    assert payload["tray_board"]["label"] == "泡沫板"
+
+
 # ---------- 未知名 / 损坏 / 删除 ----------
 
 
