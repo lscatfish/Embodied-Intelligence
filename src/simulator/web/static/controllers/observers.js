@@ -43,9 +43,10 @@ export function syncLightingSelect(preset) {
   if (select.value !== preset) select.value = preset;
 }
 
-// 下拉选中值同步（不触发 change）：回写当前激活的桌面材质档
-export function syncMaterialSelect(name) {
-  const select = document.getElementById("materialSelect");
+// 下拉选中值同步（不触发 change）：surface → 下拉 id（materialSelect-<surface>）一一对应，
+// 回写当前激活的材质档（table/tray_board 同一条同步链路，issue #1415：双下拉单源泛化）
+export function syncMaterialSelect(surface, name) {
+  const select = document.getElementById(`materialSelect-${surface}`);
   if (name && select.value !== name) select.value = name;
 }
 
@@ -63,22 +64,23 @@ function activeNames(viewMaterials) {
 }
 
 // 初始化：GET /api/materials 取清单 + 完整档案（#923：profiles 字段随响应携带，
-// 无运行时 fetch）→ 填充下拉并选中激活档。前端不硬编码第二份档案清单——清单与
-// label 都来自服务端（MaterialCatalog 唯一扫描源）。
+// 无运行时 fetch）→ 按 surface 循环填充下拉并选中激活档（#1415：托盘板同一条
+// 链路，surface 集以服务端响应为源，下拉 id = materialSelect-<surface> 一一对应）。
+// 前端不硬编码第二份档案清单——清单与 label 都来自服务端（MaterialCatalog 唯一扫描源）。
 async function fetchMaterials() {
   const data = await fetch("/api/materials").then((r) => r.json());
-  const table = data.surfaces?.table;
-  if (!table) return;
-  const profiles = Object.values(data.profiles?.table ?? {});
-  const select = document.getElementById("materialSelect");
-  for (const opt of materialOptions(profiles)) {
-    const option = document.createElement("option");
-    option.value = opt.value;
-    option.textContent = opt.label;
-    select.appendChild(option);
+  for (const [surface, info] of Object.entries(data.surfaces ?? {})) {
+    const profiles = Object.values(data.profiles?.[surface] ?? {});
+    const select = document.getElementById(`materialSelect-${surface}`);
+    for (const opt of materialOptions(profiles)) {
+      const option = document.createElement("option");
+      option.value = opt.value;
+      option.textContent = opt.label;
+      select.appendChild(option);
+    }
+    // 选中服务端当前激活档（视图载荷轮询早已置 currentMaterials，此处最终对齐）
+    syncMaterialSelect(surface, info.active ?? state.currentMaterials?.[surface] ?? null);
   }
-  // 选中服务端当前激活档（视图载荷轮询早已置 currentMaterials，此处最终对齐）
-  syncMaterialSelect(table.active ?? state.currentMaterials?.table ?? null);
 }
 
 // RPY 显示：复用 three.js 四元数→欧拉角（'ZYX' 序 = 标准 RPY 语义，与旧手写公式
@@ -130,7 +132,9 @@ export function applyView(view) {
     applyMaterials(scene.entities, target, THREE)
       .then(() => {
         state.currentMaterials = activeNames(target);
-        syncMaterialSelect(target.table?.name ?? null);
+        for (const [surface, profile] of Object.entries(target)) {
+          syncMaterialSelect(surface, profile?.name ?? null);
+        }
       })
       .catch((error) => console.error(error));
   }
