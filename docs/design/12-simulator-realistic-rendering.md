@@ -86,11 +86,13 @@ baseColor + metallic + roughness（涂漆面加 clearcoat）。理由：three.js
 
 ## 5. 色彩空间口径（#743；2026-08-24 拟真目标下演进）
 
-用户裁决（#743）：渲染**线性直出**、不做任何相机后处理仿真（曝光/白平衡/噪声建模全部砍掉）。实现口径：three.js 默认输出（sRGB）即"正常渲染、看到什么是什么"，不额外加显示变换；真机照片侧经反伽马还原后作为调参基准。验收对比时若肉眼比选，两侧做相同显示变换。此口径如与后续真机对照发现系统性偏差（整体偏亮/偏暗），**只允许在材质/光照参数侧修正，不引入后处理链**。
+用户裁决（#743）：渲染**线性直出**、不做任何相机后处理仿真（曝光/白平衡/噪声建模全部砍掉；曝光项 2026-09-05 由 #1414 修订——见下）。实现口径：three.js 默认输出（sRGB）即"正常渲染、看到什么是什么"，不额外加显示变换；真机照片侧经反伽马还原后作为调参基准。验收对比时若肉眼比选，两侧做相同显示变换。此口径如与后续真机对照发现系统性偏差（整体偏亮/偏暗），**只允许在材质/光照参数侧修正，不引入后处理链**（显示变换与手动通光量旋钮是既定的两项例外，见下）。
 
-**2026-08-24 演进（用户「分不清楚真假」目标，明示可不计代码代价）**：#743 的「不引入后处理链」裁决收窄为「**不做曝光/白平衡/风格化调色**」；相机恒有物理特征（镜头暗角、传感器固定模式噪声颗粒）不再视为"后处理链"，由两引擎共用的镜头收尾 pass（`scene/post/finish.js`）在线性域应用（暗角 = 辐照度乘性衰减的物理效应、颗粒 = 逐像素坐标哈希的确定性固定模式噪声，强度克制：角部衰减 12%、颗粒 ±0.3% 线性——六色检测色域不受影响量级，webgl 语义测试锁定）。畸变 warp 仍在最后（镜头光学在传感器之前：场景 → 收尾 → 畸变 → 画布）。**同显示变换对比口径澄清**：仿真出图 = 线性→sRGB，真机原始出图 = 线性→gamma 提亮 ≈ sRGB——肉眼比选应对照**原始照片**（tests/embodied_agent/data/pack4_task2/photos/），反伽马还原版（data/benchmark_photos/degamma/）只做线性域参数分析用。
+**2026-08-24 演进（用户「分不清楚真假」目标，明示可不计代码代价）**：#743 的「不引入后处理链」裁决收窄为「**不做曝光/白平衡/风格化调色**」（曝光项 2026-09-05 由 #1414 修订——见下）；相机恒有物理特征（镜头暗角、传感器固定模式噪声颗粒）不再视为"后处理链"，由两引擎共用的镜头收尾 pass（`scene/post/finish.js`）在线性域应用（暗角 = 辐照度乘性衰减的物理效应、颗粒 = 逐像素坐标哈希的确定性固定模式噪声，强度克制：角部衰减 12%、颗粒 ±0.3% 线性——六色检测色域不受影响量级，webgl 语义测试锁定）。畸变 warp 仍在最后（镜头光学在传感器之前：场景 → 收尾 → 畸变 → 画布）。**同显示变换对比口径澄清**：仿真出图 = 线性→sRGB，真机原始出图 = 线性→gamma 提亮 ≈ sRGB——肉眼比选应对照**原始照片**（tests/embodied_agent/data/pack4_task2/photos/），反伽马还原版（data/benchmark_photos/degamma/）只做线性域参数分析用。
 
-**tone mapping 口径（#908/#923 入 PT 链，#1348 扩到光栅与面板）**：显示变换（Neutral tone mapping，亮部压缩 + 高光去饱和）不算「曝光/白平衡/调色」——它是真机相机恒有的高光响应曲线，缺了它 HDR 辐照在 8 位目标上硬削顶（橙块 R 先削顶漂黄，#908/#948/#1348 一串事故的同一机制）。适用面：PT 链与光栅出图链各经显式 tone map pass（`scene/post/tone_map.js`）应用一次；面板页直渲画布由 `renderer.toneMapping=Neutral` 在材质内应用（three 仅对上屏渲染生效，离屏中间目标不受影响）；`finish.js` 材质 `toneMapped=false` 防二次应用。
+**2026-09-05 修订（#1414 通光量）**：曝光项口径从「不做曝光仿真」修订为「不做**自动**曝光模拟；提供**手动通光量增益旋钮**」。实现口径：通光量 = 线性域曝光增益 multiplier（默认 1.0，面板可调 0.25~4.0，持久化于渲染档案 camera 节），乘在 tone mapping 的 Neutral 曲线**之前**（等同把相机通光量加进辐照度，Neutral 曲线本身不动——tone mapping 不变）；WebGL 侧经 `scene/post/tone_map.js` 的 exposure uniform 应用（光栅与 PT 两条链共用同一 pass），OptiX 侧经 `native/simulator_optix/cuda/postprocess.cu` 的 `neutral_tone_map` 内核 exposure 参数应用（同一语义）；**exposure=1.0 时与现状逐位一致是回归红线**（纯函数固定向量 + 双端同参数出图语义对拍锁定）。仍在范围外：自动曝光（画质分析驱动）、白平衡、风格化调色、物理光圈-景深联动——那些继续按「材质/光照侧修正」口径不做。
+
+**tone mapping 口径（#908/#923 入 PT 链，#1348 扩到光栅与面板；#1414 加通光量）**：显示变换（Neutral tone mapping，亮部压缩 + 高光去饱和）不算「曝光/白平衡/调色」——它是真机相机恒有的高光响应曲线，缺了它 HDR 辐照在 8 位目标上硬削顶（橙块 R 先削顶漂黄，#908/#948/#1348 一串事故的同一机制）。适用面：PT 链与光栅出图链各经显式 tone map pass（`scene/post/tone_map.js`）应用一次（#1414 起 exposure uniform 在曲线前乘）；面板页直渲画布由 `renderer.toneMapping=Neutral` 在材质内应用（three 仅对上屏渲染生效，离屏中间目标不受影响）；`finish.js` 材质 `toneMapped=false` 防二次应用。
 
 ## 6. 测试策略
 
@@ -150,4 +152,5 @@ baseColor + metallic + roughness（涂漆面加 clearcoat）。理由：three.js
 
 - 方块拆组后：拖拽语义挂组（`userData.drag` 在组上，app.js 射线递归 + 命中向上归一）；setHighlight 改 traverse + 通用 emissive（顺手修复 PR-2 材质迁移 Lambert→Standard 后选中高亮静默失效、且拆组后 Group 无 material 会抛错的两处隐患）。
 - 新增锁定：`tests/simulator/render/webgl/test_pathtrace_renderer.py`（PT 语义五连：形状/dtype、世界状态不变、六色色域命中（3×3 中位滤波抗低采样噪点）、双光源两层亮度语义 PT 镜像）；`tests/simulator/panel_js/textures.test.mjs`（prng 确定性/值域、trayRingLayout 版式与 applyView 同变换）；runner 引擎接线断言（test_sim_cli：CAPTURE 吃 render 节、面板预览恒 raster）；`load_render_config` 白名单/校验单测（test_mount_config）。
+- 通光量（#1414）对拍：层内锚定——`tone_map.test.mjs` 纯函数固定向量（exposure=1 逐位恒等 + 非 1 变体锁「乘在 Neutral 前」）；GPU 侧两引擎（WebGL PT / OptiX）各自「exposure=2 vs 1 亮度语义」断言 + 既有契约回归（跨引擎两着色模型不同，不做逐像素 diff，#1414 主代理裁决）。
 - 面板 3D 观察窗同样受益（打印纹/颗粒/纸钢纹理经共用 scene/ 模块进面板页），但面板不做路径追踪（交互帧率优先）。
