@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板渲染路由（issue #868；#923/#961/ADR 0025 改造）：环境光档/
-表面材质/镜头畸变/OptiX 档位/托盘框线线宽/相机视场角/通光量（24 端点）。
+表面材质/镜头畸变/OptiX 档位/托盘框线线宽/相机视场角/通光量/方块高度（28 端点）。
 
 光照/材质/畸变端点读写共享 `ctx.render_state`（RenderState 唯一运行态，CAPTURE 与
 面板预览两个出图链路消费同一状态——「双 renderer 手工同步」已删，渲染器零状态）。
@@ -28,7 +28,9 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from simulator.config.mount import CAMERA_LENS_KEYS, MATERIAL_SURFACES, OPTIX_PROFILES
+from simulator.world.entities import BlockColor, BlockState, validate_block_height
 from simulator.world.errors import SimulatorError
+from simulator.world.layout import resolved_block_heights
 
 if TYPE_CHECKING:
     from simulator.web.app import PanelContext
@@ -112,9 +114,27 @@ class _ExposureRequest(BaseModel):
     exposure: float
 
 
+class _BlockHeightRequest(BaseModel):
+    """方块高度调节请求（#1422）：color = 九色键名、height = 米（协议/档案单位与
+    blocks 节 {color: {height}} 同构）。缺字段/非数值由 pydantic 422；范围校验
+    （10~60mm 量程）单一来源 = world/entities.validate_block_height（零重复规则）；
+    bool 经 pydantic v2 强转为 1.0——bool 的显式拒绝由 validate_block_height 在
+    世界写入/profile/内部路径把关。
+    """
+
+    color: str
+    height: float
+
+
+def _block_heights_payload(world) -> dict:
+    """当前世界逐块高度载荷（米；颜色行序 = 世界块序——六色 + 青/粉/棕，前端按
+    此顺序建行，单一构造：GET 回显与 POST/save/reload 返回共用）。"""
+    return {"heights": {block.color.value: block.height for block in world.blocks}}
+
+
 def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
-    """注册渲染域 24 端点（环境光档/表面材质/镜头畸变/OptiX 档位/托盘框线线宽/
-    相机视场角/通光量）。
+    """注册渲染域 28 端点（环境光档/表面材质/镜头畸变/OptiX 档位/托盘框线线宽/
+    相机视场角/通光量/方块高度）。
 
     环境光档语义：光照定义唯一真相源在 simulator.yaml `lighting` 节（经
     RenderState 持有）；POST 只改运行态环境层（set_lighting → RenderState，实际
@@ -153,6 +173,15 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
     视场角同链路）；默认 1.0（= 与未接曝光链路逐位一致），可调范围 0.25~4.0
     （校验单一来源 config.mount.validate_exposure）。不做自动曝光模拟（design/12
     §5 修订口径）。
+
+    方块高度语义（#1422）：当前值权威 = 世界块（Block.height——引擎盒体半尺寸
+    与双端渲染都消费它，不是渲染运行态参数；POST 只改世界值 + 重建引擎场景，
+    下次出图经快照 blocks[].height 生效），「保存」经 `ctx.profile_store.
+    merge_into_active` 写入激活档案 blocks 节（{color: {height}}）、「重置」
+    经 resolved_block_heights 解析档案值（缺节/缺色 = 默认布局差异化高度）并
+    重建引擎；默认 = 该色边长、量程 10~60mm（校验单一来源
+    world/entities.validate_block_height）。世界写入前置照 mount.py：运动中 409、
+    场景写入独占窗口（scene_write_window）、被吸盘持有 409。
     """
 
     # ---------- 环境光档（#795 双光源模型；#923 状态收口） ----------
@@ -369,6 +398,67 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
         profile = await asyncio.to_thread(ctx.profile_store.load_active)
         ctx.render_state.set_exposure(float(profile.camera["exposure"]))
         return ctx.render_state.view().exposure_payload()
+
+    # ---------- 方块高度（#1422：逐块高度可调；随畸变/fov 旋钮链路
+    #           GET 回显 / POST 调参 / save / reload 写读 profile blocks 节） ----------
+
+    @router.get("/api/blocks/height")
+    async def get_block_heights() -> dict:
+        """当前世界逐块高度（米，键序 = 世界块序）：面板逐块数值输入回显源。"""
+        return _block_heights_payload(ctx.world)
+
+    @router.post("/api/blocks/height")
+    async def set_block_height(body: _BlockHeightRequest) -> dict:
+        """实时调单块高度：写世界块 height 并重建引擎场景（盒体半尺寸构造期烘焙进
+        引擎）——即时生效（物理碰撞体与双端渲染随高度），世界渲染快照经
+        blocks[].height 携带（panel_view/出图页同源）。
+
+        世界级写入前置（mount.py 同款）：运动中 409（重建会抽掉插值循环脚下状态）
+        + 场景写入独占窗口（issue #1098 占运动通道 + 在途旋转动画让位）；未知颜色
+        404、越界（10~60mm 外）422、被吸盘持有 409。只改运行态不落盘——持久化走
+        /api/blocks/height/save（同 #469「调参不自动落盘」定案）。
+        """
+        try:
+            color = BlockColor(body.color)
+        except ValueError:
+            raise HTTPException(status_code=404, detail=f"未知方块颜色: {body.color}") from None
+        block = next((b for b in ctx.world.blocks if b.color is color), None)
+        if block is None:
+            raise HTTPException(status_code=404, detail=f"方块颜色不存在于当前世界: {body.color}")
+        if block.state is BlockState.GRIPPED:
+            raise HTTPException(status_code=409, detail=f"方块 {body.color} 被吸盘持有中，先放下再调高度")
+        try:
+            validate_block_height(body.height, where=f"方块 {body.color} 高度")
+        except SimulatorError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if ctx.executor is not None and ctx.executor.busy:
+            raise HTTPException(status_code=409, detail="运动中拒调：请等待当前运动结束后再调节方块高度")
+        async with ctx.scene_write_window():
+            ctx.world.apply_block_heights({color: body.height})
+        return _block_heights_payload(ctx.world)
+
+    @router.post("/api/blocks/height/save")
+    async def save_block_heights() -> dict:
+        """保存当前世界逐块高度到激活档案 blocks 节（merge_into_active 合并写入
+        {color: {height}}——未覆盖颜色与其余节保留；指针缺失自动补 default）。
+        只持久化、不改变运行态。写盘在线程池执行（禁事件循环阻塞 I/O）。"""
+        heights = {block.color.value: block.height for block in ctx.world.blocks}
+        await asyncio.to_thread(ctx.profile_store.merge_into_active, block_heights=heights)
+        return _block_heights_payload(ctx.world)
+
+    @router.post("/api/blocks/height/reload")
+    async def reload_block_heights() -> dict:
+        """重置为档案值：从激活渲染档案重读 blocks 节，经 resolved_block_heights
+        解析出当前世界逐块高度（缺节/缺色 = 默认布局差异化高度）并重建引擎场景
+        （同一重物化路径）。运动中 409；读盘在线程池执行（禁事件循环阻塞 I/O）；
+        档案损坏 → 全局 handler 转 409。"""
+        if ctx.executor is not None and ctx.executor.busy:
+            raise HTTPException(status_code=409, detail="运动中拒调：请等待当前运动结束后再重置方块高度")
+        profile = await asyncio.to_thread(ctx.profile_store.load_active)
+        heights = resolved_block_heights(profile.blocks, (block.color for block in ctx.world.blocks))
+        async with ctx.scene_write_window():
+            ctx.world.apply_block_heights(heights)
+        return _block_heights_payload(ctx.world)
 
     # ---------- OptiX 档位（#961 / ADR 0025 决策 8：运行时档位热切） ----------
 
