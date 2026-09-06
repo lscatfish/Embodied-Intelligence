@@ -52,6 +52,8 @@ collision:
 # （原 JS 常量表 lights.js/pathtrace 已退役，参数全部搬进本节）。面板切换环境档/
 # 材质只改运行态（RenderState），不写回本文件。腕部光「开关」无 yaml 入口——
 # DO_00 协议（LIGHT_ON/LIGHT_OFF）独占；本节只有腕部光参数定义。
+# 内置回退表（src/simulator/config/mount.py DEFAULT_LIGHTING，文件缺失时使用）
+# 与本节逐键同值（#1418）；改值两处同改并同步测试锚。
 lighting:
   # 启动时激活的环境光档预设 id（必须在 presets 表内）
   active: default
