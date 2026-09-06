@@ -86,21 +86,24 @@ def test_fence_follows_workbench_rotation() -> None:
 
 
 def test_right_block_makes_tipped_block_upright_keeping_xy() -> None:
-    """侧躺方块扶正后直立（彩色面朝上），XY 与中心 z 不变。"""
+    """侧躺方块扶正后直立（彩色面朝上），XY 与**底高**不变（#1422：高度≠边长时
+    翻倒/直立中心高不同——翻倒侧躺中心 z = 半边长，直立中心 z = 底高 + 半高；
+    保持底面贴接触面是正确语义，既有「中心 z 不变」只对立方体成立）。"""
     world = default_world(seed=1)
     block = world.blocks[0]
     _tip_block_side(world, block)
     up = rotate_vector(world.block_pose(block).quaternion, (0.0, 0.0, 1.0))
     assert abs(up[2]) < 0.5, "前置：方块应已侧躺"
     xy_before = (block.x, block.y)
-    z_before = world.block_pose(block).z
+    z_bottom_before = block.z  # 底面接触高度（侧躺仍贴台面 0）
     world.right_block(block.color)
     pose2 = world.block_pose(block)
     up2 = rotate_vector(pose2.quaternion, (0.0, 0.0, 1.0))
     assert up2[2] > 0.99, "扶正后方块应直立（彩色面朝上）"
     assert block.x == pytest.approx(xy_before[0], abs=1e-3)
     assert block.y == pytest.approx(xy_before[1], abs=1e-3)
-    assert pose2.z == pytest.approx(z_before, abs=1e-3)  # 中心 z 不变（30mm 立方体翻倒/直立同高）
+    assert block.z == pytest.approx(z_bottom_before, abs=1e-3)  # 底高保持（回贴接触面）
+    assert pose2.z == pytest.approx(block.z + block.height / 2.0, abs=1e-3)  # 直立质心 = 底高 + 半高
     assert block.z == pytest.approx(TABLE_SURFACE_Z, abs=1e-3)  # 底高回到台面
 
 

@@ -379,14 +379,15 @@ class TestFrameInstances:
         assert table.transform[5] == pytest.approx(2.0 * half)
 
     def test_block_sticker_sits_on_local_plus_z_face(self, snapshot):
-        """方块贴纸面片中心 = 方块中心 + R·(0, 0, edge/2 + 0.1mm)（局部 +Z 彩色面，
-        issue #503；期望值经公共四元数原语计算，不复刻 params 的组合链）。"""
+        """方块贴纸面片中心 = 方块中心 + R·(0, 0, height/2 + 0.1mm)（局部 +Z 彩色面，
+        issue #503；#1422 高度 per-block——贴纸抬到半高而非半边长；期望值经公共
+        四元数原语计算，不复刻 params 的组合链）。"""
         from robot_protocol.pose import quaternion_to_rotation_matrix
 
         block = snapshot.world.blocks[0]
         x, y, z, qw, qx, qy, qz = block.pose3d
         rotation = quaternion_to_rotation_matrix(qw, qx, qy, qz)
-        local = rotation @ [0.0, 0.0, block.edge / 2.0 + 0.0001]
+        local = rotation @ [0.0, 0.0, block.height / 2.0 + 0.0001]
         frame = frame_desc_from_snapshot(snapshot)
         # 同材质 + quad 的实例有二：方块贴纸与托盘槽色块——按贴近方块中心区分
         candidates = [
@@ -400,9 +401,11 @@ class TestFrameInstances:
         assert sticker.transform[7] == pytest.approx(y + local[1], abs=1e-9)
         assert sticker.transform[11] == pytest.approx(z + local[2], abs=1e-9)
 
-    def test_nine_blocks_instance_edge_is_per_block(self):
-        """块实例缩放 per-block（#1421）：六色 0.03、青/粉/棕 28mm 块本体与贴纸
-        面片尺寸都取 0.028——与 WebGL buildEntities 同数据源（blocks[].edge）。"""
+    def test_nine_blocks_instance_edge_and_height_are_per_block(self):
+        """块实例缩放 per-block（#1421/#1422）：六色 0.03、青/粉/棕 28mm 块本体与贴纸
+        面片尺寸取 block.edge；本体 z 轴缩放与贴纸抬高取 block.height（默认差异化
+        高度 = 该色边长 + 确定性微差）——与 WebGL buildEntities 同数据源
+        （blocks[].edge/height）。"""
         world = default_world(nine_blocks=True, seed=42)
         snapshot = make_render_state().snapshot(world, VirtualCamera())
         frame = frame_desc_from_snapshot(snapshot)
@@ -413,8 +416,10 @@ class TestFrameInstances:
             body = min(
                 bodies, key=lambda i: abs(i.transform[3] - block.pose3d[0]) + abs(i.transform[7] - block.pose3d[1])
             )
-            # 块姿态含 yaw 旋转（默认散摆 yaw≠0），缩放读旋转列范数（轴对齐缩放 3×4 第一列 = R·(edge,0,0)）
+            # 块姿态含 yaw 旋转（默认散摆 yaw≠0），缩放读旋转列范数（轴对齐缩放 3×4 第一列 = R·(edge,0,0)）；
+            # 第三列 = R·(0,0,height)（#1422 高度 z 轴缩放）
             assert math.hypot(body.transform[0], body.transform[4], body.transform[8]) == pytest.approx(block.edge)
+            assert math.hypot(body.transform[2], body.transform[6], body.transform[10]) == pytest.approx(block.height)
             sticker = next(
                 i
                 for i in frame.instances
@@ -425,7 +430,8 @@ class TestFrameInstances:
             assert math.hypot(sticker.transform[0], sticker.transform[4], sticker.transform[8]) == pytest.approx(
                 block.edge
             )
-        # 三色边长锚：青/粉/棕贴纸第一列范数恒 0.028（本体已在循环内逐块断言）
+        # 三色边长锚：青/粉/棕贴纸第一列范数恒 0.028（本体已在循环内逐块断言）；
+        # 默认九块高度两两互不相同（#1422 owner 裁决「各块高度不能完全相同」）
         for color in ("cyan", "pink", "brown"):
             assert any(
                 i.material == f"block/{color}"
@@ -433,6 +439,8 @@ class TestFrameInstances:
                 and math.hypot(i.transform[0], i.transform[4], i.transform[8]) == pytest.approx(0.028)
                 for i in frame.instances
             )
+        heights = {block.color: block.height for block in blocks}
+        assert len(set(heights.values())) == len(heights) == 9
 
 
 class TestCameraMapping:

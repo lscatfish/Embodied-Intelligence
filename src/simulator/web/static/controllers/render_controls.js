@@ -1,34 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
 // render_controls —— 灯光/材质下拉 change + 镜头畸变调参 + 相机视场角调参 +
-// 通光量调参 + 托盘框线线宽调参 + OptiX 档位控制器（issue #872，原 app.js
-// 「环境光档」「表面材质」「镜头畸变调参」三分区；#961 增 OptiX 渲染档区；
+// 通光量调参 + 托盘框线线宽调参 + 方块高度调参 + OptiX 档位控制器（issue #872，
+// 原 app.js 「环境光档」「表面材质」「镜头畸变调参」三分区；#961 增 OptiX 渲染档区；
 // #1350 增托盘框线线宽区；#1413 增相机视场角区；#1414 增通光量区；#1415 材质
-// 下拉 surface 泛化双下拉（桌面 + 托盘板））。灯光/材质
+// 下拉 surface 泛化双下拉（桌面 + 托盘板）；#1422 增方块高度区）。灯光/材质
 // 下拉切换 → POST 写服务端 RenderState 唯一运行态（#923：CAPTURE 与面板预览两个
 // 出图链路共享）→ 立即 pollView 拉回完整定义并应用面板场景（光照/材质的完整定义
 // 只在服务端，POST 响应只有档名——视图载荷才带完整定义）；畸变五数值输入与框线
-// 线宽（毫米）与视场角（度）与通光量（倍数）改动即生效 + 保存/重置。载荷组装在
+// 线宽（毫米）与视场角（度）与通光量（倍数）改变动即生效 + 保存/重置。载荷组装在
 // panel_logic 纯逻辑（lightingRequest/materialRequest/DISTORTION_PARAMS/
 // distortionRequest/flattenDistortionResponse/CAMERA_FOV_UI/cameraFovRequest/
 // flattenCameraFovResponse/EXPOSURE_UI/exposureRequest/flattenExposureResponse/
 // TRAY_LINE_WIDTH_UI/trayLineWidthRequest/flattenTrayLineWidthResponse/
+// BLOCK_HEIGHT_UI/blockHeightRequest/flattenBlockHeightsResponse/
 // optixProfileOptions/optixProfileRequest/flattenOptixProfileResponse，node 单测
 // 覆盖）。下拉构建/同步与 postJson/pollView 在 observers（buildLightingSelect/
 // fetchMaterials/sync* 属「视图 → 面板 UI 更新」域，本件只负责用户 change 交互）。
-// 模块级调参状态（distortionValues/distortionNumbers/optix 状态）留在本件，不进
-// PanelState。
+// 模块级调参状态（distortionValues/distortionNumbers/blockHeightNumbers/optix 状态）
+// 留在本件，不进 PanelState。
 
 import { postJson, pollView, syncLightingSelect, syncMaterialSelect } from "./observers.js";
 import { SURFACES } from "../scene/materials.js";
 import { applyTrayLineWidth } from "../scene/index.js";
 import {
+  BLOCK_HEIGHT_UI,
   CAMERA_FOV_UI,
   DISTORTION_PARAMS,
   EXPOSURE_UI,
   TRAY_LINE_WIDTH_UI,
+  blockHeightRequest,
   cameraFovRequest,
   distortionRequest,
   exposureRequest,
+  flattenBlockHeightsResponse,
   flattenCameraFovResponse,
   flattenDistortionResponse,
   flattenExposureResponse,
@@ -348,6 +352,87 @@ function bindTrayLineWidthControls() {
   });
 }
 
+// ---------- 方块高度（#1422：逐块高度可调） ----------
+// 逐块数值输入（毫米，范围/步进 = panel_logic BLOCK_HEIGHT_UI）；改动即 POST 生效
+// （写世界块高度并重建引擎场景——物理碰撞体与双端渲染即时随动：出图/面板观察窗
+// 经快照 blocks[].height 应用，前端 body scale.z 免重建），「保存」显式写入激活
+// 设备档案 blocks 节、「重置」回读档案值（同 #469 定案：调参不自动落盘）。输入行
+// 按 GET /api/blocks/height 的世界块序建（不硬编码第二份颜色清单）。
+const blockHeightNumbers = {}; // color → number 元素（模块级调参状态，不进 PanelState）
+
+function blockHeightStatus(text) {
+  document.getElementById("blockHeightStatus").textContent = text ?? "";
+}
+
+function buildBlockHeightPanel(heightsMm) {
+  const panel = document.getElementById("blockHeightPanel");
+  for (const [color, heightMm] of Object.entries(heightsMm)) {
+    const row = document.createElement("div");
+    row.className = "block-height-row";
+    const label = document.createElement("span");
+    label.className = "block-height-label";
+    label.textContent = color;
+    const number = document.createElement("input");
+    number.type = "number";
+    number.id = `blockHeightInput-${color}`;
+    // UI 约束单源 = panel_logic BLOCK_HEIGHT_UI（HTML 不硬编码 min/max/step/value）
+    number.min = String(BLOCK_HEIGHT_UI.minMm);
+    number.max = String(BLOCK_HEIGHT_UI.maxMm);
+    number.step = String(BLOCK_HEIGHT_UI.stepMm);
+    number.value = String(heightMm);
+    blockHeightNumbers[color] = number;
+    number.addEventListener("change", () => submitBlockHeightChange(color, Number(number.value)));
+    row.append(label, number);
+    panel.appendChild(row);
+  }
+}
+
+// 回读当前世界逐块高度（GET /api/blocks/height）填充数值输入：初始化（首次建行）
+// 与调参失败复位共用（服务端拒绝后回读权威值）。
+export async function fetchBlockHeights() {
+  const data = await fetch("/api/blocks/height").then((r) => r.json());
+  const heightsMm = flattenBlockHeightsResponse(data);
+  if (Object.keys(blockHeightNumbers).length === 0) {
+    buildBlockHeightPanel(heightsMm);
+  }
+  for (const [color, heightMm] of Object.entries(heightsMm)) {
+    const input = blockHeightNumbers[color];
+    if (input) input.value = String(heightMm);
+  }
+}
+
+async function submitBlockHeightChange(color, heightMm) {
+  try {
+    blockHeightStatus("");
+    await postJson("/api/blocks/height", blockHeightRequest(color, heightMm));
+  } catch (error) {
+    blockHeightStatus(error.message);
+    await fetchBlockHeights(); // 服务端拒绝（越界 422/持有中 409）→ 回读权威值复位
+  }
+}
+
+function bindBlockHeightSaveReload() {
+  document.getElementById("blockHeightSaveBtn").addEventListener("click", async () => {
+    try {
+      blockHeightStatus("");
+      await postJson("/api/blocks/height/save", {});
+      blockHeightStatus("已保存到设备档案");
+    } catch (error) {
+      blockHeightStatus(error.message);
+    }
+  });
+  document.getElementById("blockHeightReloadBtn").addEventListener("click", async () => {
+    try {
+      blockHeightStatus("");
+      await postJson("/api/blocks/height/reload", {});
+      await fetchBlockHeights(); // 数值输入回读档案值
+      blockHeightStatus("已重置为档案值");
+    } catch (error) {
+      blockHeightStatus(error.message);
+    }
+  });
+}
+
 // ---------- OptiX 渲染档（#961 / ADR 0025 决策 8） ----------
 // 独立按操作回读（不进 10Hz /api/panel/view——低频控制状态不污染世界视图）：
 // 初始化 GET 状态；非 OptiX 后端（available=false）select/按钮禁用；切换期间禁用
@@ -438,6 +523,8 @@ export function init(panelState, deps) {
   fetchExposure().catch((error) => console.error("通光量回读失败", error));
   bindTrayLineWidthControls(); // 托盘框线线宽（#1350）：先绑控件，再回读运行态
   fetchTrayLineWidth().catch((error) => console.error("托盘框线线宽回读失败", error));
+  bindBlockHeightSaveReload(); // 方块高度（#1422）：先绑保存/重置，再回读世界（首次建行）
+  fetchBlockHeights().catch((error) => console.error("方块高度回读失败", error));
   bindOptixProfileControls(); // OptiX 档位（#961）：先绑控件，再回读权威状态
   fetchOptixProfile().catch((error) => console.error("OptiX 档位状态回读失败", error));
 }

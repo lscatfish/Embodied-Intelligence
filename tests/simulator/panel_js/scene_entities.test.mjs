@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-// scene/entities.js 实体构建契约单测（#1421/#1417）：node 内置 test runner。
+// scene/entities.js 实体构建契约单测（#1421/#1417/#1422）：node 内置 test runner。
 //
 // 锁的是**尺寸单一数据源与九色分档**：buildEntities 由 view 构建——槽色块只按
 // view.tray.slots（托盘六槽不变）、块网格按 view.blocks 逐个构建边长
 // blocks[].edge（六色 0.03、青/粉/棕 0.028，与 OptiX 实例缩放同源同值——跨语言
-// 尺寸一侧由 optix test_params 锁、本件锁 JS 侧几何参数，双端以 per-block edge
-// 为唯一真相）。#1417 追加板块材质挂接契约：贴纸/槽色块共享打印斑驳调制图
+// 尺寸一侧由 optix test_params 锁、本件锁 JS 侧几何参数，双端以 per-block edge/
+// height 为唯一真相）。#1417 追加板块材质挂接契约：贴纸/槽色块共享打印斑驳调制图
 // （surface_texture 缓存预置后建实体断言 map 引用同一纹理）、白坯本体保留 grain。
-// 几何参数经 three BoxGeometry/PlaneGeometry 公开 parameters 读
-// （不改生产实现细节构造入口）。
+// 高度按 blocks[].height（#1422）：本体 BoxGeometry
+// (edge, edge, 1) 经 scale.z = height 免重建缩放、贴纸位置 z = height/2 + 0.1mm——
+// 与 OptiX 实例 _scale(edge, edge, height) + 贴纸半高同源同值。几何参数经 three
+// BoxGeometry/PlaneGeometry 公开 parameters 读（不改生产实现细节构造入口）。
 //
 // 模块静态 import three——与 post.test.mjs 同款：注册 three_vendor_loader
 // resolve 钩子映射 vendor 后动态 import，vendor 缺失整体 skip（登记见
@@ -78,25 +80,32 @@ function mockView({ blocks = [], slotColors = ["red", "orange", "yellow", "green
   };
 }
 
-test("buildEntities：方块按块建网格，边长取 blocks[].edge（九色 per-block，#1421）", { skip: haveVendor ? false : skipReason }, () => {
+test("buildEntities：方块按块建网格，边长取 blocks[].edge、高度取 blocks[].height（#1421/#1422）", { skip: haveVendor ? false : skipReason }, () => {
   const view = mockView({
     blocks: [
-      { color: "red", edge: 0.03 },
-      { color: "cyan", edge: 0.028 },
-      { color: "pink", edge: 0.028 },
-      { color: "brown", edge: 0.028 },
+      { color: "red", edge: 0.03, height: 0.026 },
+      { color: "cyan", edge: 0.028, height: 0.024 },
+      { color: "pink", edge: 0.028, height: 0.025 },
+      { color: "brown", edge: 0.028, height: 0.032 },
     ],
   });
   const entities = entitiesMod.buildEntities(view, new THREE.Group());
-  for (const [color, edge] of [["red", 0.03], ["cyan", 0.028], ["pink", 0.028], ["brown", 0.028]]) {
+  for (const [color, edge, height] of [["red", 0.03, 0.026], ["cyan", 0.028, 0.024], ["pink", 0.028, 0.025], ["brown", 0.028, 0.032]]) {
     const group = entities.blockMeshes[color];
     assert.ok(group, `块组缺失: ${color}`);
     const body = group.children[0];
+    assert.equal(group.userData.blockBody, body, "本体引用挂组 userData（applyView 每帧推高用）");
+    // 本体几何 = BoxGeometry(edge, edge, 1)（#1422 免重建缩放）：x/y 边长为 edge，
+    // 高度经 scale.z = height（非均匀缩放只拉 z 轴）
     assert.equal(body.geometry.parameters.width, edge, `${color} 本体尺寸`);
     assert.equal(body.geometry.parameters.height, edge);
+    assert.equal(body.geometry.parameters.depth, 1, `${color} 本体 z 单位深度（scale.z 推高度）`);
+    assert.ok(Math.abs(body.scale.z - height) < 1e-12, `${color} 本体 scale.z = ${height}`);
     const sticker = group.children[1];
+    assert.equal(group.userData.blockSticker, sticker, "贴纸引用挂组 userData（applyView 每帧推高用）");
     assert.equal(sticker.geometry.parameters.width, edge, `${color} 贴纸尺寸`);
     assert.equal(sticker.geometry.parameters.height, edge);
+    assert.ok(Math.abs(sticker.position.z - (height / 2 + 0.0001)) < 1e-12, `${color} 贴纸 z = 半高 + 0.1mm`);
   }
   assert.equal(Object.keys(entities.blockMeshes).length, 4, "只建视图内出现的块（无颜色→无网格）");
 });

@@ -244,10 +244,10 @@ export function clampDragPreview(workbench, basePoint, half, extent) {
 // 矩形内——托盘基系朝向 = tray.yaw + workbench.yaw（与后端 table_yaw_to_base 同语义，
 // 视图已给局部 yaw 与工作台 yaw，直接相加不重算旋转数学），换算到托盘局部系后
 // |tx| ≤ plate_half_x、|ty| ≤ plate_half_y；③ 方块中心 z 贴板面：
-// |pose3d.z − (plate_thickness + block.edge/2)| ≤ 5e-3（镜像后端 world.py
-// TRAY_RIDE_Z_TOL=5e-3，服务端权威；立方体贴面静置时中心高 = 板厚 + 半边长，
-// 直立/躺倒同高；半边长按块取 blocks[].edge，#1421）。几何尺寸一律读视图
-// （单一事实源），不写死常量。
+// |pose3d.z − (plate_thickness + block.height/2)| ≤ 5e-3（镜像后端 world.py
+// TRAY_RIDE_Z_TOL=5e-3，服务端权威；直立方块静置时中心高 = 板厚 + 半高——#1422
+// 高度 per-block，半高按块取 blocks[].height；翻倒方块为预览近似，服务端权威）。
+// 几何尺寸一律读视图（单一事实源），不写死常量。
 export function trayRiderOffsets(view) {
   const tray = view.tray;
   const wb = view.workbench;
@@ -262,8 +262,8 @@ export function trayRiderOffsets(view) {
   const riders = {};
   for (const block of view.blocks) {
     if (block.state === "gripped") continue; // ① 不被吸着
-    // ③ 中心 z 贴板面（不在板面上/被抬起都排除）：板厚 + 半边长（按块取）
-    const restZ = geometry.plate_thickness + block.edge / 2;
+    // ③ 中心 z 贴板面（不在板面上/被抬起都排除）：板厚 + 半高（#1422 按块取）
+    const restZ = geometry.plate_thickness + block.height / 2;
     if (Math.abs(block.pose3d.z - restZ) > 5e-3) continue;
     const dx = block.pose3d.x - tray.pose3d.x;
     const dy = block.pose3d.y - tray.pose3d.y;
@@ -442,6 +442,31 @@ export function trayLineWidthRequest(widthMm) {
 // 回显铺平：GET 响应（米）→ 数值输入显示值（毫米）。
 export function flattenTrayLineWidthResponse(data) {
   return data.ring_line_width * 1000;
+}
+
+// ---------- 方块高度调参纯逻辑（#1422：逐块高度可调） ----------
+
+// 面板显示单位毫米，协议/档案单位米（换算唯一实现在本节，业务代码不各自乘除，
+// 与 TRAY_LINE_WIDTH_UI 同模式）。可调范围与默认值与服务端 world/entities.py
+// （BLOCK_HEIGHT_MIN/MAX = 10~60mm，taskbook 无硬口径取保守区间）同口径——
+// 服务端校验是权威，本表只作 UI 约束（步进 1mm；数值真值一律从
+// GET /api/blocks/height 回读世界，无常量初值）。
+export const BLOCK_HEIGHT_UI = { minMm: 10, maxMm: 60, stepMm: 1 };
+
+// 调参请求载荷（POST /api/blocks/height 契约）：毫米 → 米（height 米 = 档案
+// blocks 节单位）。
+export function blockHeightRequest(color, heightMm) {
+  return { color, height: Number(heightMm) / 1000 };
+}
+
+// 回显铺平：GET /api/blocks/height 响应（米）→ {color: 毫米}（键序 = 世界块序，
+// 前端按该序建逐块输入行，不硬编码第二份颜色清单）。
+export function flattenBlockHeightsResponse(data) {
+  const heights = {};
+  for (const [color, heightM] of Object.entries(data.heights)) {
+    heights[color] = heightM * 1000;
+  }
+  return heights;
 }
 
 // ---------- 表面材质纯逻辑（issue #742 / #752 PR-3） ----------

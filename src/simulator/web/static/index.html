@@ -64,6 +64,11 @@
     #distortionPanel input[type="number"] { width: 90px; flex: none; }
     #distortionPanel .dist-note { font-size: 11px; color: #888; line-height: 1.3; }
     #distortionStatus { font-size: 11px; color: #f48771; min-height: 14px; margin: 4px 0; white-space: pre-wrap; }
+    /* 方块高度调参区（#1422）：逐色一行（标签 + 毫米输入），行内布局 */
+    #blockHeightPanel .block-height-row { display: flex; gap: 6px; align-items: center; margin: 3px 0; font-size: 12px; }
+    #blockHeightPanel .block-height-label { width: 64px; flex: none; color: #9cdcfe; font-family: Consolas, monospace; }
+    #blockHeightPanel input[type="number"] { width: 70px; }
+    #blockHeightStatus { font-size: 11px; color: #f48771; min-height: 14px; margin: 4px 0; white-space: pre-wrap; }
   </style>
   <script type="importmap">
     {
@@ -150,6 +155,14 @@
         <button id="trayLineWidthReloadBtn">重置为档案值</button>
       </div>
       <div id="trayLineWidthStatus"></div>
+      <h2>方块高度</h2>
+      <div class="section-note">逐块高度（毫米，10~60 可调；#1422）。改动即生效（物理碰撞体与面板预览/CAPTURE 出图同步重建引擎场景）；只改运行态，「保存」才写入设备档案物块参数节（blocks）。默认 = 边长（六色 30mm、青/粉/棕 28mm）按色确定性微差（默认布局各块高度互不相同）；重置回档案值（缺节/缺色 = 默认布局高度）。</div>
+      <div id="blockHeightPanel"></div>
+      <div class="row">
+        <button id="blockHeightSaveBtn">保存到设备档案</button>
+        <button id="blockHeightReloadBtn">重置为档案值</button>
+      </div>
+      <div id="blockHeightStatus"></div>
       <h2>OptiX 渲染档</h2>
       <div class="row">
         <label>档位

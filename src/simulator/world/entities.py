@@ -9,11 +9,13 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from enum import Enum
 
 from robot_protocol.pose import RobotPose
 from simulator.world import coords
+from simulator.world.errors import SimulatorError
 from simulator.world.spring import SuctionSpring
 
 # 方块边长（米）：六色 30mm、青/粉/棕 28mm（总决赛九色，#1421）。
@@ -76,6 +78,31 @@ BLOCK_EDGE_BY_COLOR: dict[BlockColor, float] = {
     BlockColor.BROWN: 0.028,
 }
 
+# 方块高度量程（米，#1422 逐块高度可调）：10~60mm 保守区间——任务书口径为「正方体、
+# 高度未知」（#1330：28mm 块的允许高度范围尚未取得实测数据），无硬性来源；取保守
+# 区间覆盖默认布局差异化高度（24~32mm）与常见未知高度，校验单一实现
+# `validate_block_height`（profile schema / SimWorld.apply_block_heights / 面板端点
+# 共用一个校验点），越界 SimulatorError 拒绝（不静默钳制）。
+BLOCK_HEIGHT_MIN = 0.010
+BLOCK_HEIGHT_MAX = 0.060
+
+
+def validate_block_height(value: object, *, where: str) -> float:
+    """方块高度校验（单一实现，#1422）：数值有限、正数且落在 10~60mm 量程内。
+
+    与 config/mount validate_camera_fov 同模式：一次调用同时完成类型归一与量程
+    校验（bool 不是数），profile schema / 世界写入 / 端点三层复用同一规则。
+    """
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise SimulatorError(f"{where}: 方块高度必须是数值，得到 {value!r}")
+    height = float(value)
+    if not math.isfinite(height) or not BLOCK_HEIGHT_MIN <= height <= BLOCK_HEIGHT_MAX:
+        raise SimulatorError(
+            f"{where}: 方块高度必须在 {BLOCK_HEIGHT_MIN * 1000:.0f}~{BLOCK_HEIGHT_MAX * 1000:.0f}mm 范围内，"
+            f"得到 {height}"
+        )
+    return height
+
 
 class BlockState(Enum):
     """方块状态。"""
@@ -104,6 +131,14 @@ class Block:
     由 SimWorld 从引擎读回刷新（refresh_block），引擎是位姿的唯一权威。
     z = 底高（方块底面所在水平面高度）：台面 0、板面 Plate.thickness，米。
     edge = 边长（米，按色默认取 BLOCK_EDGE_BY_COLOR；显式传值 honored）。
+    height = 高度（米，默认 = 该色边长——「默认 = 边长」语义在 __post_init__
+    按 edge 解析后取；显式传值 honored）。高度是**逐块**几何参数（#1422）：
+    顶面 = z + height，物理高度与渲染高度同一数据源（引擎 add_box 半尺寸
+    (edge/2, edge/2, height/2)，双端渲染按块消费）。高度不进布局存档（布局只存
+    摆位），由设备档案 profile 物块参数节携带（{color: {height}}，缺节 = 默认
+    布局高度）；与 #1340 / ADR 0030 对齐：仿真侧可设任意高度供 agent 逐物块
+    估高链路验证——总决赛规则中 30mm/28mm 为边长、高度未知且各块不同
+    （issue #1330 项目适配要求）。
     """
 
     color: BlockColor
@@ -113,10 +148,13 @@ class Block:
     yaw: float = 0.0
     state: BlockState = BlockState.ON_TABLE
     edge: float | None = None  # None = 按色取（BLOCK_EDGE_BY_COLOR）
+    height: float | None = None  # None = 按该块 edge 取（默认 = 边长，#1422）
 
     def __post_init__(self) -> None:
         if self.edge is None:
             self.edge = BLOCK_EDGE_BY_COLOR[self.color]
+        if self.height is None:
+            self.height = self.edge
 
 
 @dataclass

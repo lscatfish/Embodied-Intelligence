@@ -63,7 +63,8 @@ class ToolheadSnapshot:
 
 @dataclass(frozen=True)
 class BlockSnapshot:
-    """方块冻结读数：局部系 x/y/yaw + 状态 + 边长（#1421 per-block）+ 基系 3D 位姿（含翻倒姿态）。"""
+    """方块冻结读数：局部系 x/y/yaw + 状态 + 边长（#1421 per-block）+ 高度（#1422
+    per-block，默认 = 该色边长）+ 基系 3D 位姿（含翻倒姿态）。"""
 
     color: str
     x: float
@@ -71,6 +72,7 @@ class BlockSnapshot:
     yaw: float
     state: str
     edge: float  # 边长（米，按色；六色 0.03、青/粉/棕 0.028）
+    height: float  # 高度（米，#1422：默认 = 该块 edge；双端渲染与数值展示按块消费）
     pose3d: tuple[float, float, float, float, float, float, float]  # x,y,z,qw,qx,qy,qz（基系）
 
 
@@ -111,8 +113,8 @@ class CardSnapshot:
 class GeometrySnapshot:
     """几何尺寸单一事实源（实体/模块常量的冻结快照，前端不再复制常量表）。
 
-    方块边长不再在此（#1421 起 per-block：BlockSnapshot.edge 携带按色边长，
-    六色 30mm / 青粉棕 28mm，前端按块取用）。
+    方块尺寸不再在此（#1421 per-block edge / #1422 per-block height：
+    BlockSnapshot.edge / BlockSnapshot.height 携带，前端按块取用）。
     """
 
     table_half_extent: float
@@ -190,6 +192,7 @@ class WorldRenderSnapshot:
                     "yaw": block.yaw,
                     "state": block.state,
                     "edge": block.edge,
+                    "height": block.height,  # 高度 per-block 携带（#1422）
                     "pose3d": {
                         "x": block.pose3d[0],
                         "y": block.pose3d[1],

@@ -73,7 +73,7 @@ from simulator.store.layout_store import LAYOUT_DIR_DEFAULT, LayoutStore
 from simulator.store.profile_store import DISTORTION_KEYS, PROFILE_DIR_DEFAULT, ProfileStore
 from simulator.web.app import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app
 from simulator.world.errors import SimulatorError
-from simulator.world.layout import default_world
+from simulator.world.layout import default_world, resolved_block_heights
 
 _log = logging.getLogger("simulator")
 
@@ -193,6 +193,12 @@ async def run_sim(
         _log.info("已把 simulator.yaml 旧旋钮键迁移到激活渲染档案: %s", "、".join(migrated))
     profile = profile_store.load_active()
     camera_distortion = profile.camera["distortion"]
+    # 逐块高度（issue #1422）：profile 物块参数节（{color: {height}}）覆盖世界块
+    # 默认布局差异化高度（缺节/缺色 = 默认值，经 resolved_block_heights 单源解析）
+    # ——高度是设备参数、经 SimWorld.apply_block_heights（实体 + 引擎重建）进入
+    # 世界；这里在布局恢复之后应用（两者都会沉降落定，顺序无关：布局先回位、
+    # 高度重建再按新几何沉降）。
+    world.apply_block_heights(resolved_block_heights(profile.blocks, (block.color for block in world.blocks)))
     card_textures = CardTextureService()
     render_state = RenderState(
         lighting=lighting_config.definition,

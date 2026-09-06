@@ -54,17 +54,23 @@ export const CAMERA_BOX_COLOR = 0x2266aa;
 /**
  * 构建场景实体并挂到基系根组。几何尺寸取 view.geometry（单一事实源在服务端
  * 实体/模块常量，前端不复制几何常量表）；方块按 view.blocks 逐块构建（边长取
- * blocks[].edge——六色 30mm、青/粉/棕 28mm，#1421），槽色块按 view.tray.slots
+ * blocks[].edge——六色 30mm、青/粉/棕 28mm，#1421；高度取 blocks[].height——
+ * #1422 逐块可调，默认 = 边长；本体几何统一 BoxGeometry(edge, edge, 1) 经
+ * scale.z = height 缩放免重建——高度运行时变化由 applyView 每帧推入，贴纸位置
+ * z = height/2 + 0.1mm 同步），槽色块按 view.tray.slots
  * 构建（托盘六槽不变，青/粉/棕无槽位）。
  *
  * @param {object} view panel_view 视图载荷（geometry/tray/blocks）
  * @param {THREE.Group} baseGroup 基系根组（createScene 创建）
  * @returns {{
  *   tableMesh: THREE.Mesh, trayGroup: THREE.Group, trayBoard: THREE.Mesh,
- *   slotMeshes: Record<string, THREE.Mesh>, blockMeshes: Record<string, THREE.Mesh>,
+ *   slotMeshes: Record<string, THREE.Mesh>, blockMeshes: Record<string, THREE.Group>,
  *   cardMeshes: Record<number, { mesh: THREE.Mesh, texture: THREE.Texture | null }>,
  *   toolheadGroup: THREE.Group,
  * }}
+ *
+ * blockMeshes 每项为方块组（拖拽/点选移动组）；组 userData 挂 blockBody /
+ * blockSticker 引用供 applyView 每帧推入高度（scale.z 与贴纸 z，免重建几何）。
  */
 export function buildEntities(view, baseGroup) {
   const { geometry, blocks } = view;
@@ -136,6 +142,11 @@ export function buildEntities(view, baseGroup) {
     // 彩色面绑定物理面——贴纸挂在本体局部 +Z，方块翻倒后彩色面随体转向、朝上为
     // 白色本体，「翻了 = 检测不到」语义不变；位姿写在组上，applyView 摆组）。
     //
+    // 高度（#1422）：本体几何 BoxGeometry(edge, edge, 1)，经 scale.z = height
+    // 免重建缩放——高度变化不重建几何（PT 引擎 setScene 逐帧烘焙 matrixWorld，
+    // 非均匀 scale 与光栅同语义）；贴纸/本体引用挂组 userData 供 applyView 每帧
+    // 推入（scale.z 与贴纸 z = height/2 + 0.1mm）。
+    //
     // 为什么不用 BoxGeometry 六材质数组：路径追踪引擎（scene/pathtrace/）的场景
     // 合并把多材质网格压成单一材质索引（mergeGeometries 每网格一组 × getMaterials
     // 摊平材质数组），多材质网格会让全场材质索引错位——拆成单材质网格是渲染两
@@ -144,9 +155,10 @@ export function buildEntities(view, baseGroup) {
     group.name = `block_${color}`;
     group.userData.drag = { kind: "block", color }; // 拖拽语义挂组（面板射线命中子网格后向上归一到组）
     const body = new THREE.Mesh(
-      new THREE.BoxGeometry(edge, edge, edge),
+      new THREE.BoxGeometry(edge, edge, 1),
       new THREE.MeshStandardMaterial({ color: BLOCK_SIDE_COLOR, roughness: 0.7, metalness: 0.0, map: grain.map })
     );
+    body.scale.z = block.height; // 高度按块取（#1422；首帧值，applyView 每帧推入）
     body.castShadow = true;
     body.receiveShadow = true;
     group.add(body);
@@ -159,9 +171,11 @@ export function buildEntities(view, baseGroup) {
       new THREE.PlaneGeometry(edge, edge),
       new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.55, metalness: 0.0, map: printMottle })
     );
-    sticker.position.z = edge / 2 + 0.0001; // PlaneGeometry 原生面朝 +Z
+    sticker.position.z = block.height / 2 + 0.0001; // PlaneGeometry 原生面朝 +Z；顶面 = 半高
     sticker.receiveShadow = true;
     group.add(sticker);
+    group.userData.blockBody = body;
+    group.userData.blockSticker = sticker;
     baseGroup.add(group);
     blockMeshes[color] = group;
   }
