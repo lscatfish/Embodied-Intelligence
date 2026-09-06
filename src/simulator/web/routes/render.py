@@ -104,7 +104,10 @@ class _ExposureRequest(BaseModel):
     """通光量调参请求（#1414：线性域曝光增益）：exposure 倍数，键名与档案 camera
     节一致。缺字段/非数值由 pydantic 422；范围校验（0.25~4.0）单一来源 =
     config.mount.validate_exposure（RenderState.set_exposure 内部同源调用，越界
-    SimulatorError → 本端点 422）。"""
+    SimulatorError → 本端点 422）。bool 经 pydantic v2 强转为 1.0（与 fov 端点
+    同行为，端点层接受）——bool 的显式拒绝由 validate_exposure 在
+    mount/RenderState/profile 层把关（档案/YAML/内部路径不受 pydantic 强转影响）。
+    """
 
     exposure: float
 

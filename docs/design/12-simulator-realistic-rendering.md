@@ -153,4 +153,5 @@ baseColor + metallic + roughness（涂漆面加 clearcoat）。理由：three.js
 - 方块拆组后：拖拽语义挂组（`userData.drag` 在组上，app.js 射线递归 + 命中向上归一）；setHighlight 改 traverse + 通用 emissive（顺手修复 PR-2 材质迁移 Lambert→Standard 后选中高亮静默失效、且拆组后 Group 无 material 会抛错的两处隐患）。
 - 新增锁定：`tests/simulator/render/webgl/test_pathtrace_renderer.py`（PT 语义五连：形状/dtype、世界状态不变、六色色域命中（3×3 中位滤波抗低采样噪点）、双光源两层亮度语义 PT 镜像）；`tests/simulator/panel_js/textures.test.mjs`（prng 确定性/值域、trayRingLayout 版式与 applyView 同变换）；runner 引擎接线断言（test_sim_cli：CAPTURE 吃 render 节、面板预览恒 raster）；`load_render_config` 白名单/校验单测（test_mount_config）。
 - 通光量（#1414）对拍：层内锚定——`tone_map.test.mjs` 纯函数固定向量（exposure=1 逐位恒等 + 非 1 变体锁「乘在 Neutral 前」）；GPU 侧两引擎（WebGL PT / OptiX）各自「exposure=2 vs 1 亮度语义」断言 + 既有契约回归（跨引擎两着色模型不同，不做逐像素 diff，#1414 主代理裁决）。
+  - 既有事实（#1414 记档，不修公式）：CUDA 与 JS 的 Neutral 公式在暗部分支存在微小差异——CUDA offset 取 peak=max 且有 10.0 钳制、JS/GLSL 取 min——exposure=1.0 基线逐位一致仅在各引擎内部成立，跨引擎基线非逐位一致（正是「不做跨引擎逐像素 diff」裁决的前提依据）。
 - 面板 3D 观察窗同样受益（打印纹/颗粒/纸钢纹理经共用 scene/ 模块进面板页），但面板不做路径追踪（交互帧率优先）。
