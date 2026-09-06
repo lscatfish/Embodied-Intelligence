@@ -608,9 +608,10 @@ def test_default_world_nine_blocks_mode() -> None:
 
 @pytest.mark.parametrize("nine_blocks", [False, True])
 def test_default_layout_cards_clear_of_plate_blocks_and_fence(nine_blocks: bool) -> None:
-    """默认布局 3D 无重叠（#1423 评审 S-2 修复锚）：A5 任务卡默认 (0.05, ±0.28) 与
+    """默认布局 3D 无重叠（#1423 评审 S-2 修复锚）：A5 任务卡默认 (0.05, ±0.22) 与
     托盘板矩形、方块散摆区、另一张卡两两不相交，卡整体留在围栏/台面（±0.6）内。
-    六块/九块模式同锚（卡片位姿与块集无关）。"""
+    六块/九块模式同锚（卡片位姿与块集无关）。注：(0.05, ±0.28) 是曾被实证推翻的
+    候选值（见 layout.py DEFAULT_CARD_Y 注释），非本锚定格值。"""
     world = default_world(nine_blocks=nine_blocks, seed=1)
     cards = sorted(world.task_cards, key=lambda c: c.slot_index)
     assert len(cards) == 2

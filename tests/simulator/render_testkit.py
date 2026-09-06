@@ -308,8 +308,8 @@ def hover_over_card(world: SimWorld, slot_index: int, z: float = 0.40) -> None:
     """把法兰悬停到任务卡正上方（x 预偏 −CAMERA_DX_DEFAULT，光心对准卡心）。
 
     方向/换图 GPU 测试的共享摆位（raster 与 pathtrace 同一装配，评审 M6 收敛）：
-    契约 fixture 的相机在六方块条带上方，任务卡（局部 ±0.16 y）不在其视野内——
-    先把工具头挪过去（move_flange 同步沉降，卡为非物理实体不受影响）。
+    契约 fixture 的相机在六方块条带上方，任务卡（默认 ±0.22 y，#1424）不在其
+    视野内——先把工具头挪过去（move_flange 同步沉降，卡为非物理实体不受影响）。
     """
     from robot_protocol.pose import RobotPose
     from simulator.world.entities import CAMERA_DX_DEFAULT

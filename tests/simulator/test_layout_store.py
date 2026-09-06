@@ -458,10 +458,19 @@ def test_load_data_v1_migrates_strips_block_size_and_clamps_cards(tmp_path) -> N
     assert data.cards[1].y == pytest.approx(-0.28)
 
 
-def test_load_data_missing_version_treated_as_v1(tmp_path) -> None:
-    """version 缺省（YAML `version:` 空值 = 无版本声明）→ 按 v1 自动迁移（#1424：缺省/1 同口径）。"""
+@pytest.mark.parametrize("drop_version", [False, True], ids=["null-value", "key-absent"])
+def test_load_data_missing_version_treated_as_v1(tmp_path, drop_version: bool) -> None:
+    """version 缺省 → 按 v1 自动迁移（#1424：缺键 / YAML 空值 `version: null` / 显式 1 同口径）。
+
+    评审 P3-3：字面「version 键完全缺失」与「显式空值」两个场景都建用例锁定
+    `raw.get("version")` → None 的分派路径；迁移钳制随版本分派生效。
+    """
     store = LayoutStore(tmp_path)
-    _v1_fixture("旧档", store, version=None)  # safe_dump 落 `version: null`，载入层与缺键同口径
+    _v1_fixture("旧档", store, version=None)  # safe_dump 落 `version: null`（显式空值档）
+    path = store.root / "旧档" / LAYOUT_FILE
+    if drop_version:
+        lines = [line for line in path.read_text(encoding="utf-8").splitlines() if not line.startswith("version:")]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     data = store.load_data("旧档")
     assert len(data.blocks) == 6
     assert data.cards[0].y == pytest.approx(0.495)  # 迁移钳制正常
@@ -564,6 +573,31 @@ def test_save_writes_version_2_by_default(tmp_path) -> None:
     store.save(world, "A")
     raw = yaml.safe_load((store.root / "A" / LAYOUT_FILE).read_text(encoding="utf-8"))
     assert raw["version"] == 2
+
+
+def test_v2_layout_orthogonal_to_nondefault_block_heights(tmp_path) -> None:
+    """v2 布局 × 非默认 profile 正交组合（#1424 验收句，双轴评审 P3-1 专项锚）：
+
+    世界先经 profile 装配（`apply_block_heights` 非默认高度，模拟 runner 装配期
+    档案 blocks 节覆盖）→ 存档（v2）→ 另一世界同 profile 装配后载入该存档：
+    摆位按存档（工作台挪动生效）、各块 height 保持 profile 值不变——v2 纯摆位
+    （无尺寸/高度键），布局不触碰 profile 已应用的逐块高度（正交可自由组合）。
+    """
+    store = LayoutStore(tmp_path)
+    world = default_world(seed=42)
+    profile_heights = {block.color: block.height + 0.01 for block in world.blocks}
+    world.apply_block_heights(profile_heights)  # 模拟 profile 装配（全块 +10mm，量程内）
+    world.workbench.x = 0.11  # 挪个工作台（摆位进存档）
+    world.sync_entities_to_engine()
+    store.save(world, "A")
+    # 全新世界（默认摆位）经同一 profile 装配 → 载入 v2 存档
+    fresh = default_world(seed=42)
+    fresh.apply_block_heights({block.color: block.height + 0.01 for block in fresh.blocks})
+    store.apply(fresh, "A")
+    # 摆位按存档；高度不被布局触碰（v2 无尺寸/高度键）
+    assert fresh.workbench.x == pytest.approx(0.11)
+    for block in fresh.blocks:
+        assert block.height == pytest.approx(profile_heights[block.color])
 
 
 # ---------- 删除与 last 指针 ----------
