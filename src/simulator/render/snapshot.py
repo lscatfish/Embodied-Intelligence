@@ -282,6 +282,9 @@ class RenderSnapshot:
     栅格化与 OptiX 环条几何两端同消费本字段）；
     exposure 为通光量（线性域曝光增益，#1414 面板可调，默认 1.0 与现状逐位
     一致——WebGL tone map uniform 与 OptiX 后处理内核在 Neutral 曲线前乘）；
+    grain 为出图颗粒幅度（线性域均匀亮度噪声 ±，#1419 面板可调，默认 0.012
+    对齐真机实测——WebGL finish pass 与 OptiX 后处理内核在 tone map 后线性域
+    同点加噪，0 = 关闭颗粒像素级直通）；
     card_textures 为任务卡规范化纹理（按 slot_index 升序、槽位唯一，#960——
     adapter 只从这里读卡片内容，不消费原始编码字节）。
     adapter（WebGL/OptiX）只消费本对象，不持有可变世界引用或各自状态副本。
@@ -298,6 +301,9 @@ class RenderSnapshot:
     exposure: float = (
         1.0  # 通光量（线性域曝光增益，#1414：WebGL tone map uniform 与 OptiX 后处理内核在 Neutral 曲线前乘）
     )
+    # 出图颗粒幅度（线性域均匀亮度噪声 ±，#1419 面板可调，默认 0.012 对齐真机实测
+    # ——WebGL finish pass uniform 与 OptiX 后处理内核在 tone map 后线性域同点加噪）
+    grain: float = 0.012
     card_textures: tuple[CardTextureSnapshot, ...] = ()
     surface_textures: tuple[TextureMap, ...] = ()
     surface_texture_bindings: Mapping[str, SurfaceTextureBinding] = MappingProxyType({})

@@ -59,7 +59,8 @@ def test_capture_payload_from_snapshot_maps_fields() -> None:
       wrist_light = 开关（世界真值）；
     - materials = {surface: 完整档案}（Python 已校验，JS 零 fetch）；
     - distortion 五系数全量直传（None/全零 = 无畸变）；tray_line_width 运行值
-      （#1350）与 exposure 运行值（#1414）直传；engine/pt_samples 原样。
+      （#1350）与 exposure 运行值（#1414）与 grain 运行值（#1419）直传；
+      engine/pt_samples 原样。
     """
     world = default_world()
     state = make_render_state()
@@ -67,6 +68,7 @@ def test_capture_payload_from_snapshot_maps_fields() -> None:
     state.set_distortion((-0.2, 0.05, 0.001, -0.002, 0.01))
     state.set_tray_line_width(0.00035)
     state.set_exposure(1.5)
+    state.set_grain(0.02)
     snapshot = state.snapshot(world, VirtualCamera())
     payload = CapturePayload.from_snapshot(snapshot, engine="pathtrace", pt_samples=8)
 
@@ -92,6 +94,8 @@ def test_capture_payload_from_snapshot_maps_fields() -> None:
     assert payload.tray_line_width == pytest.approx(0.00035)
     # 通光量（#1414）：快照运行值直传（tone map pass 在 Neutral 曲线前乘）
     assert payload.exposure == pytest.approx(1.5)
+    # 出图颗粒（#1419）：快照运行值直传（finish pass 在 tone map 后线性域加噪）
+    assert payload.grain == pytest.approx(0.02)
     assert payload.engine == "pathtrace"
     assert payload.pt_samples == 8
 

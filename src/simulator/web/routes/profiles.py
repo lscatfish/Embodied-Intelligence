@@ -3,9 +3,10 @@
 
 档案语义（存储层见 `store/profile_store.py`，issue #1410）：一份命名档案在
 `data/sim_profiles/<名>.yaml` 保存 camera.distortion / camera.horizontal_fov_deg /
-camera.exposure / tray_print.ring_line_width / materials 五个渲染节 + blocks 节
-（#1422 逐块高度，原预留节转活跃——focal 仍为预留节；camera.horizontal_fov_deg 为
-#1413 相机视场角、camera.exposure 为 #1414 通光量）——profile = 一整套设备参数，
+camera.exposure / camera.grain / tray_print.ring_line_width / materials 六个渲染节 +
+blocks 节（#1422 逐块高度，原预留节转活跃——focal 仍为预留节；
+camera.horizontal_fov_deg 为 #1413 相机视场角、camera.exposure 为 #1414 通光量、
+camera.grain 为 #1419 出图颗粒幅度）——profile = 一整套设备参数，
 切换档案 = 整组参数原子生效（#1409 定案，与畸变/线宽同节语义）。
 本域端点把面板当前运行态（RenderState 唯一运行态，#923 + 世界逐块高度 #1422）
 与具名档案互相搬运，不写 simulator.yaml（同 render.py 口径：档案与 simulator.yaml
@@ -56,6 +57,7 @@ def _current_sections(state: RenderStateView, world: SimWorld) -> dict:
     - `tray_line_width`：float（框线线宽，米）；
     - `camera_fov_deg`：float（相机视场角，度，#1413）；
     - `exposure`：float（通光量，线性曝光增益，#1414）；
+    - `grain`：float（出图颗粒幅度，线性域 ±，#1419）；
     - `materials`：{surface: 档案名}；
     - `blocks`：{color: 米}（#1422 逐块高度——从世界读当前值，「保存 = 运行态
       显式写回」语义，与 RenderState 各节同构）。
@@ -65,6 +67,7 @@ def _current_sections(state: RenderStateView, world: SimWorld) -> dict:
         "tray_line_width": state.tray_line_width_payload()["ring_line_width"],
         "camera_fov_deg": state.camera_fov_deg,
         "exposure": state.exposure,
+        "grain": state.grain,
         "materials": dict(state.materials),
         "blocks": {block.color.value: block.height for block in world.blocks},
     }
@@ -73,9 +76,9 @@ def _current_sections(state: RenderStateView, world: SimWorld) -> dict:
 def _merged_profile(base: ProfileData, sections: dict) -> ProfileData:
     """基础档案 + 运行态覆盖节 → 新 ProfileData（save 前组装）。
 
-    camera 节四键齐备：#1413 起 horizontal_fov_deg 为运行态覆盖节（视场角是设备
-    渲染参数，切档案须整组生效——#1409 定案），#1414 起 exposure 同为覆盖节
-    （通光量是设备渲染参数，与视场角同节语义）；blocks 节自 #1422 起为覆盖节
+    camera 节五键齐备：#1413 起 horizontal_fov_deg 为运行态覆盖节（视场角是设备
+    渲染参数，切档案须整组生效——#1409 定案），#1414 起 exposure、#1419 起 grain
+    同为覆盖节（通光量/颗粒幅度是设备渲染参数，与视场角同节语义）；blocks 节自 #1422 起为覆盖节
     （逐块高度从世界读，切档案整组生效——与原预留节透传保留语义不同，本域
     save 端点负责供应）；focal 仍为预留节，保留 base 原值。
     """
@@ -85,6 +88,7 @@ def _merged_profile(base: ProfileData, sections: dict) -> ProfileData:
                 "focal": base.camera["focal"],
                 "distortion": MappingProxyType(dict(sections["distortion"])),
                 "exposure": sections["exposure"],
+                "grain": sections["grain"],
                 "horizontal_fov_deg": sections["camera_fov_deg"],
             }
         ),
@@ -98,10 +102,10 @@ def _merged_profile(base: ProfileData, sections: dict) -> ProfileData:
 
 def _apply_profile(state: RenderState, data: ProfileData) -> None:
     """档案各节 → RenderState 各 setter 批量应用（固定顺序：畸变 → 线宽 → 视场角 →
-    通光量 → 逐 surface 材质；**blocks 节不在此——世界写在 load 端点尾部单独处理**）。
+    通光量 → 颗粒 → 逐 surface 材质；**blocks 节不在此——世界写在 load 端点尾部单独处理**）。
 
     应用顺序固定并在 docstring 说明：set_distortion / set_tray_line_width /
-    set_camera_fov / set_exposure / set_material 各自独立校验（setter 为唯一校验点）
+    set_camera_fov / set_exposure / set_grain / set_material 各自独立校验（setter 为唯一校验点）
     且互不依赖，顺序本身不影响结果——固定仅为可预期契约（测试与文档同序）。setter
     **校验失败**抛 SimulatorError（如材质名不在 MaterialCatalog）；构造期异常类型与
     setter 校验语义解耦：畸变值经 `float(...)` 显式归一——validate_distortion 对
@@ -114,6 +118,7 @@ def _apply_profile(state: RenderState, data: ProfileData) -> None:
     state.set_tray_line_width(float(data.tray_print["ring_line_width"]))
     state.set_camera_fov(float(data.camera["horizontal_fov_deg"]))
     state.set_exposure(float(data.camera["exposure"]))
+    state.set_grain(float(data.camera["grain"]))
     # 按 surface 白名单固定序应用；档案节缺失的表面跳过（视为不覆盖）
     for surface in MATERIAL_SURFACES:
         if surface in data.materials:
@@ -139,7 +144,7 @@ def register_profiles_routes(router: APIRouter, ctx: PanelContext) -> None:
 
         保存语义（issue #1411 定案；#1413/#1414/#1422 扩展）：从 RenderState.view()
         各 payload 组装 camera.distortion / camera.horizontal_fov_deg / camera.exposure /
-        tray_print.ring_line_width / materials 五节，**blocks 节（逐块高度，#1422）从
+        camera.grain / tray_print.ring_line_width / materials 六节，**blocks 节（逐块高度，#1422）从
         世界当前各块 height 读**——「保存 = 运行态显式写回」，与其余五节同构（高度
         只经 /api/blocks/height 或本端点落档）；目标档案已存在 → 先 load_data 取出
         作底、只覆盖这六节（focal 预留节保留原值）；不存在 → 以 default_profile()
@@ -167,8 +172,8 @@ def register_profiles_routes(router: APIRouter, ctx: PanelContext) -> None:
     async def load_profile(body: _ProfileActionRequest) -> dict:
         """载入档案到运行态（未知名 404；损坏 ok:false + 原因；成功后写激活指针）。
 
-        应用顺序固定（`_apply_profile`）：畸变 → 线宽 → 视场角 → 通光量 → 逐 surface
-        材质，各 setter 自带校验；档案已经 store 层结构校验。**尾部应用 blocks 节
+        应用顺序固定（`_apply_profile`）：畸变 → 线宽 → 视场角 → 通光量 → 颗粒 →
+        逐 surface 材质，各 setter 自带校验；档案已经 store 层结构校验。**尾部应用 blocks 节
         （#1422 逐块高度）：经 resolved_block_heights 解析出当前世界逐块高度（缺节/
         缺色 = 默认布局差异化高度）→ `world.apply_block_heights` 重建引擎场景——
         世界写，前置条件与 /api/blocks/height 端点同款：运动中 409（先于任何应用，

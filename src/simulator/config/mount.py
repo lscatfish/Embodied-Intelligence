@@ -190,6 +190,34 @@ EXPOSURE_MAX = 4.0
 DEFAULT_EXPOSURE = 1.0
 
 
+# 出图颗粒（传感器固定模式噪声，#1419）：finish pass 在线性域加均匀亮度噪声
+# Δ∈[-grain,+grain]（逐像素坐标哈希、帧间不闪）。默认值对齐真机实测（白纸平场
+# σ_luma≈1.0 DN @ luma≈205 DN，换算 oetf'(L)≈0.586 → grain≈0.012，实测记录
+# docs/research/2026-09-06-真机传感器噪声实测.md；原 0.003 为拍脑袋值）。可调范围
+# 0.0~0.05：0 = 关闭颗粒（像素级直通红线），高于 0.05（线性 ±5%）已远超真机噪声
+# 量级、只剩破坏检出的负面作用。
+GRAIN_MIN = 0.0
+GRAIN_MAX = 0.05
+DEFAULT_GRAIN = 0.012
+
+
+def validate_grain(value: object, where: str = "camera.grain") -> float:
+    """出图颗粒幅度校验共享实现（RenderState/档案 schema 同源）：非数值
+    （bool 伪装整数显式拒绝）或超出 0.0~0.05 可调范围抛 SimulatorError（文案单一
+    来源，与 validate_exposure 同模式）。
+
+    本函数是 grain 值的**全仓库唯一校验点**：RenderState 构造/切换与档案
+    save/load 都经它把关——native FrameDesc 只做结构校验（有限非负），不参与
+    面板量程政策（跨包不复制第二份范围）。
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise SimulatorError(f"{where} 必须是数值（线性域幅度），得到 {value!r}")
+    grain = float(value)
+    if not (GRAIN_MIN <= grain <= GRAIN_MAX):
+        raise SimulatorError(f"{where} 超出可调范围 [{GRAIN_MIN}, {GRAIN_MAX}]（面板量程），得到 {grain}")
+    return grain
+
+
 def validate_exposure(value: object, where: str = "camera.exposure") -> float:
     """通光量（曝光增益）校验共享实现（RenderState/档案 schema 同源）：非数值
     （bool 伪装整数显式拒绝）或超出 0.25~4.0 可调范围抛 SimulatorError（文案单一

@@ -67,6 +67,27 @@ def test_exposure_runtime_switch_and_validation() -> None:
     assert state.view().exposure == pytest.approx(1.5)  # 拒绝后运行态不变
 
 
+def test_grain_runtime_switch_and_validation() -> None:
+    """出图颗粒（#1419）：快照携带运行值（默认 0.012 对齐真机实测）；
+    set_grain 原子切换（0 = 关闭颗粒）、越界抛 SimulatorError 且运行态不变
+    （校验单一来源 = config.mount.validate_grain）。"""
+    import pytest
+
+    from simulator.world.errors import SimulatorError
+
+    world = default_world(seed=42)
+    state = make_render_state()
+    assert state.snapshot(world, VirtualCamera()).grain == pytest.approx(0.012)  # 默认 0.012（实测对齐）
+    state.set_grain(0.0)  # 关闭颗粒（像素级直通）
+    assert state.view().grain == pytest.approx(0.0)
+    assert state.snapshot(world, VirtualCamera()).grain == pytest.approx(0.0)
+    state.set_grain(0.02)
+    assert state.view().grain == pytest.approx(0.02)
+    with pytest.raises(SimulatorError, match="camera.grain"):
+        state.set_grain(0.051)  # 越界（> 0.05）
+    assert state.view().grain == pytest.approx(0.02)  # 拒绝后运行态不变
+
+
 def test_snapshot_exposes_only_normalized_card_textures() -> None:
     """最终 RenderSnapshot：卡片内容只在 card_textures（升序、占位/上传图正确），
     world.task_cards[*].image_bytes 已清为 None（原始字节不构成第二条渲染路径）。"""

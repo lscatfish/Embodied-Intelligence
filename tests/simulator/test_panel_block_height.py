@@ -197,6 +197,7 @@ def test_save_block_heights_preserves_other_profile_sections(rig, tmp_path) -> N
             "focal": {},
             "distortion": {"k1": 0.12, "k2": -0.03, "p1": 0.0, "p2": 0.0, "k3": 0.05},
             "exposure": 1.0,
+            "grain": 0.012,
             "horizontal_fov_deg": 55.0,
         },
         tray_print={"ring_line_width": 0.00035},
