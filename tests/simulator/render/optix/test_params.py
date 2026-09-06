@@ -486,6 +486,19 @@ class TestCameraMapping:
         assert frame.exposure == pytest.approx(1.5)
         assert frame.native_payload(static_scene_desc_from_snapshot(snapshot))["exposure"] == pytest.approx(1.5)
 
+    def test_frame_grain_maps_from_snapshot(self):
+        """#1419：FrameDesc.grain 直映射 snapshot.grain（native 最终内核 tone map
+        后线性域加噪）——默认快照 0.012（真机实测对齐值）、set_grain 后随动（纯
+        函数测试锁定，无 GPU；内核接线由 optix_gpu 颗粒语义测试覆盖）。"""
+        world = default_world(seed=42)
+        state = make_render_state()
+        assert frame_desc_from_snapshot(state.snapshot(world, VirtualCamera())).grain == pytest.approx(0.012)
+        state.set_grain(0.02)
+        snapshot = state.snapshot(world, VirtualCamera())
+        frame = frame_desc_from_snapshot(snapshot)
+        assert frame.grain == pytest.approx(0.02)
+        assert frame.native_payload(static_scene_desc_from_snapshot(snapshot))["grain"] == pytest.approx(0.02)
+
 
 class TestLightingSemantics:
     def test_default_preset_key_light_emission_anchor(self, snapshot):

@@ -1,7 +1,9 @@
 // 后处理设备代码（#924：#914 P0 迁移）。
 // 固定链路：Neutral tone mapping（#908，与 WebGL/JS tone_map_math 同一曲线；
 // #1414：通光量曝光增益乘在 Neutral 曲线前，与 JS 同语义）
-// -> NIS 超分或直出；输出统一 BGR uchar（Python 侧零换通道复制）。
+// -> NIS 超分或直出（#1419：出图颗粒在两个最终内核内、输出分辨率、量化前
+// 应用——与 WebGL finish.js 同语义：tone map 后线性域加性亮度噪声，逐像素
+// 坐标哈希固定模式）；输出统一 BGR uchar（Python 侧零换通道复制）。
 
 #include "postprocess.h"
 
@@ -35,6 +37,36 @@ __device__ float luminance(float4 color) {
 __device__ float srgb_oetf(float value) {
     value = fmaxf(0.0f, value);
     return value <= 0.0031308f ? 12.92f * value : 1.055f * powf(value, 1.0f / 2.4f) - 0.055f;
+}
+
+__device__ float srgb_oetf_inv(float value) {
+    value = fmaxf(0.0f, value);
+    return value <= 0.04045f ? value / 12.92f : powf((value + 0.055f) / 1.055f, 2.4f);
+}
+
+// 出图颗粒（#1419）：逐像素确定性哈希——与 WebGL finish.js 同一公式
+// （fract(sin(dot(fragCoord, (12.9898, 78.233))) · 43758.5453)，fragCoord 惯例
+// 像素中心 +0.5），固定模式噪声：同坐标同值、帧间不闪，同世界状态重复出图
+// 结果确定。两端浮点求值不逐位一致（GLSL/CUDA sin 实现差异），语义对齐口径 =
+// 同分布同幅度（块方差统计对拍，非逐像素 diff）。
+__device__ float grain_hash(unsigned int x, unsigned int y) {
+    const float dot = fmaf(static_cast<float>(x) + 0.5f, 12.9898f, (static_cast<float>(y) + 0.5f) * 78.233f);
+    const float value = sinf(dot) * 43758.5453f;
+    return value - floorf(value);
+}
+
+// tone map 后线性域加性亮度噪声（与 WebGL finish.js 同语义同点）：sRGB 解码 →
+// 线性域 += (hash-0.5)·2·grain（RGB 同量 = 亮度噪声，色度不动——传感器亮度噪声
+// 为主，色彩颗粒观感脏）→ 重新编码。输入链上已是 sRGB 编码值（tone_map_kernel
+// 的 srgb_oetf 在渲染分辨率应用），此处解码-加噪-编码即「线性域加噪」等价实现。
+// grain == 0 时调用方整段跳过：oetf_inv∘oetf 浮点往返非逐位恒等，跳过才保
+// 「grain=0 像素级不变」红线。
+__device__ float3 apply_grain(float3 color, unsigned int x, unsigned int y, float grain) {
+    const float noise = (grain_hash(x, y) - 0.5f) * 2.0f * grain;
+    color.x = srgb_oetf(srgb_oetf_inv(color.x) + noise);
+    color.y = srgb_oetf(srgb_oetf_inv(color.y) + noise);
+    color.z = srgb_oetf(srgb_oetf_inv(color.z) + noise);
+    return color;
 }
 
 __device__ float3 neutral_tone_map(float3 color, float exposure) {
@@ -241,7 +273,8 @@ __global__ void nis_kernel(
     unsigned int input_width,
     unsigned int input_height,
     unsigned int output_width,
-    unsigned int output_height
+    unsigned int output_height,
+    float grain
 ) {
     const unsigned int x = blockIdx.x * blockDim.x + threadIdx.x;
     const unsigned int y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -277,6 +310,13 @@ __global__ void nis_kernel(
     color.x = saturate(color.x + correction);
     color.y = saturate(color.y + correction);
     color.z = saturate(color.z + correction);
+    // 出图颗粒（#1419）：输出分辨率、量化前加噪（grain=0 整段跳过保像素级不变红线）
+    if (grain > 0.0f) {
+        const float3 grained = apply_grain(make_float3(color.x, color.y, color.z), x, y, grain);
+        color.x = grained.x;
+        color.y = grained.y;
+        color.z = grained.z;
+    }
     // BGR 内存序（uchar3 x/y/z = 字节 0/1/2）
     output[y * output_width + x] = make_uchar3(
         static_cast<unsigned char>(color.z * 255.0f + 0.5f),
@@ -285,16 +325,21 @@ __global__ void nis_kernel(
     );
 }
 
-__global__ void bgr_kernel(const float4* input, uchar3* output, unsigned int width, unsigned int height) {
+__global__ void bgr_kernel(const float4* input, uchar3* output, unsigned int width, unsigned int height, float grain) {
     const unsigned int x = blockIdx.x * blockDim.x + threadIdx.x;
     const unsigned int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= width || y >= height) return;
     const float4 color = input[y * width + x];
+    float3 encoded = make_float3(saturate(color.x), saturate(color.y), saturate(color.z));
+    // 出图颗粒（#1419）：输出分辨率、量化前加噪（grain=0 整段跳过保像素级不变红线）
+    if (grain > 0.0f) {
+        encoded = apply_grain(encoded, x, y, grain);
+    }
     // BGR 内存序（uchar3 x/y/z = 字节 0/1/2）
     output[y * width + x] = make_uchar3(
-        static_cast<unsigned char>(saturate(color.z) * 255.0f + 0.5f),
-        static_cast<unsigned char>(saturate(color.y) * 255.0f + 0.5f),
-        static_cast<unsigned char>(saturate(color.x) * 255.0f + 0.5f)
+        static_cast<unsigned char>(encoded.z * 255.0f + 0.5f),
+        static_cast<unsigned char>(encoded.y * 255.0f + 0.5f),
+        static_cast<unsigned char>(encoded.x * 255.0f + 0.5f)
     );
 }
 
@@ -320,7 +365,8 @@ void launch_nis_scaler(
     unsigned int input_height,
     unsigned int output_width,
     unsigned int output_height,
-    cudaStream_t stream
+    cudaStream_t stream,
+    float grain
 ) {
     NISConfig config{};
     if (!NVScalerUpdateConfig(config, 0.0f, 0, 0, input_width, input_height, input_width, input_height,
@@ -340,13 +386,13 @@ void launch_nis_scaler(
     check_cuda(cudaMemcpyToSymbolAsync(g_usm_coefficients, usm_coefficients, sizeof(usm_coefficients), 0, cudaMemcpyHostToDevice, stream), "upload NIS USM coefficients");
     const dim3 threads(16, 16);
     const dim3 blocks((output_width + 15) / 16, (output_height + 15) / 16);
-    nis_kernel<<<blocks, threads, 0, stream>>>(input, output, input_width, input_height, output_width, output_height);
+    nis_kernel<<<blocks, threads, 0, stream>>>(input, output, input_width, input_height, output_width, output_height, grain);
     check_cuda(cudaGetLastError(), "launch NIS scaler");
 }
 
-void launch_bgr_output(const float4* input, uchar3* output, unsigned int width, unsigned int height, cudaStream_t stream) {
+void launch_bgr_output(const float4* input, uchar3* output, unsigned int width, unsigned int height, cudaStream_t stream, float grain) {
     const dim3 threads(16, 16);
     const dim3 blocks((width + 15) / 16, (height + 15) / 16);
-    bgr_kernel<<<blocks, threads, 0, stream>>>(input, output, width, height);
+    bgr_kernel<<<blocks, threads, 0, stream>>>(input, output, width, height, grain);
     check_cuda(cudaGetLastError(), "launch BGR output");
 }

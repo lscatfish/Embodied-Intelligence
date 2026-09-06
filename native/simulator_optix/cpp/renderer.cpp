@@ -951,6 +951,11 @@ public:
         if (!(std::isfinite(frame.exposure) && frame.exposure > 0.0f)) {
             throw std::invalid_argument("逐帧描述的曝光增益必须是非有限值以外的正数");
         }
+        // 出图颗粒（#1419）：结构校验（有限非负）——范围政策 [0.0,0.05] 由 src 侧
+        // config.mount.validate_grain 单一实现，native 不复制第二份量程
+        if (!(std::isfinite(frame.grain) && frame.grain >= 0.0f)) {
+            throw std::invalid_argument("逐帧描述的颗粒幅度必须是有限非负数");
+        }
     }
 
     // 固定顺序：launch -> denoise -> Neutral tone mapping -> NIS/直出 BGR -> 回读
@@ -1015,10 +1020,10 @@ public:
 
         timer.start(stream);
         if (width == output_width && height == output_height) {
-            launch_bgr_output(reinterpret_cast<float4*>(d_tone_mapped), reinterpret_cast<uchar3*>(d_bgr), width, height, stream);
+            launch_bgr_output(reinterpret_cast<float4*>(d_tone_mapped), reinterpret_cast<uchar3*>(d_bgr), width, height, stream, frame.grain);
         } else {
             launch_nis_scaler(reinterpret_cast<float4*>(d_tone_mapped), reinterpret_cast<uchar3*>(d_bgr),
-                              width, height, output_width, output_height, stream);
+                              width, height, output_width, output_height, stream, frame.grain);
         }
         result.timings_ms["scale_or_bgr"] = timer.stop(stream);
 

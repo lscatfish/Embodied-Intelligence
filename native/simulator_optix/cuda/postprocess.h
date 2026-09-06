@@ -10,6 +10,7 @@ void launch_nis_scaler(
     unsigned int input_height,
     unsigned int output_width,
     unsigned int output_height,
-    cudaStream_t stream
+    cudaStream_t stream,
+    float grain
 );
-void launch_bgr_output(const float4* input, uchar3* output, unsigned int width, unsigned int height, cudaStream_t stream);
+void launch_bgr_output(const float4* input, uchar3* output, unsigned int width, unsigned int height, cudaStream_t stream, float grain);
