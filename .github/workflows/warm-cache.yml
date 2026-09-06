@@ -19,6 +19,7 @@ on:
   push:
     branches:
       - building
+      - final
       - main
     paths:
       - uv.lock

@@ -45,7 +45,7 @@ git config core.hooksPath .githooks
 
 > **【强制】模块文档先行**：进入任何模块目录改代码前，必须先读该目录的 `AGENTS.md`——各模块/包的定位、文件地图与关键约定均以各自目录下的 `AGENTS.md` 为准。
 
-源码三大顶层包：`src/embodied_agent/`（Agent 主控）、`src/simulator/`（仿真世界）、`src/robot_protocol/`（中立协议底座）。hatchling 构建，CLI 入口 `embodied_agent:cli`（`embodied-agent`，Click）与 `simulator.cli:main`（`embodied-sim`）。Agent 与 simulator 的最新稳定代码统一在 building 分支；**sim 分支自 2026-09-02 起停用冻结**（历史保留、不再开发），所有开发（含仿真）一律基于 building 开新分支。
+源码三大顶层包：`src/embodied_agent/`（Agent 主控）、`src/simulator/`（仿真世界）、`src/robot_protocol/`（中立协议底座）。hatchling 构建，CLI 入口 `embodied_agent:cli`（`embodied-agent`，Click）与 `simulator.cli:main`（`embodied-sim`）。Agent 与 simulator 的最新稳定代码统一在 final 分支；**building 分支自 2026-09-06 起紧急冻结**（历史保留、停止新开发，存量变更按需摘取到 final）；**sim 分支自 2026-09-02 起停用冻结**（历史保留、不再开发），所有开发（含仿真）一律基于 final 开新分支。
 
 模块/包文档索引：`src/` 三大顶层包见 [`src/AGENTS.md`](src/AGENTS.md)；Agent 子模块（agent/ai/robot/vision/camera/calibration/motion/speech/gui/debug/net）索引见 [`src/embodied_agent/AGENTS.md`](src/embodied_agent/AGENTS.md)。
 
@@ -58,7 +58,7 @@ git config core.hooksPath .githooks
 - **修改不得破坏已有业务逻辑**：改动优先新增方法/类；必须改已有方法时对外签名与语义不变，既有测试全部通过；已测试通过的模块非必要不重构
 - **禁止在事件循环中调用阻塞 I/O**：socket/HTTP/子进程必须 `await`；同步 CPU 密集（如 TTS 合成）放 `run_in_executor`
 - **网络服务对标交换机**：与硬件通信优先有线网卡 IP；自动获取本机 IP 时选择顺序：有线（以太网/eth*）→ 无线（WLAN/wlan*），过滤虚拟/VPN/回环；用户可手动覆盖
-- **更改提交**：禁止一次提交大量变更；所有功能统一基于 building 开新分支，PR 合入 building；向`building`开启pr时，立即关联 issue 全部链接，为关联 issue 加 `completed`；issue 关闭不强制，合入 `main` 必须关闭
+- **更改提交**：禁止一次提交大量变更；所有功能统一基于 final 开新分支，PR 合入 final；向`final`开启pr时，立即关联 issue 全部链接，为关联 issue 加 `completed`；issue 关闭不强制，合入 `main` 必须关闭
 - **测试纪律**：分层模型（L0~L3，同一生产数学只锁一层）、断言只走公开接口（禁 `._` 私有）、测试与数据同生共死（数据集退役即删测试不留 skip）、共享替身收敛 testkit（fake 只伪造 I/O）；细则见 [tests/AGENTS.md](tests/AGENTS.md)「核心纪律」与 [常开指导 #689](https://github.com/lscatfish/Embodied-Intelligence/issues/689)。单测试目标 <5s（硬上限 220s，pyproject `timeout = 220`）；asyncio 服务端模拟避免无界 `reader.read()` + `wait_closed()`；脆弱测试可修但不得降低断言敏感度
 
 ## 安全规则（严格执行）
@@ -91,7 +91,7 @@ git config core.hooksPath .githooks
 | `tools/` | 独立辅助工具包，见 [tools/AGENTS.md](tools/AGENTS.md) 与 [README](tools/README.md) |
 | `native/` | OptiX/CUDA 生产渲染 sidecar wheel（`simulator_optix/`，#924/ADR 0025；extra `optix` + uv 路径源接入，普通 sync 不构建），见 [native/AGENTS.md](native/AGENTS.md) |
 | `.githooks/` | 随仓库提交的 git hooks：`post-checkout`（LFS 集成 + 新建 worktree 自动同步 uv 环境（全 extras，`--frozen`；native 构建失败自动回退去 optix））、`pre-push`（LFS 集成） |
-| `.github/` | CI 工作流（`ci.yml`、`warm-cache.yml`）与 PR 模板，只有main和building分支有pr的ci |
+| `.github/` | CI 工作流（`ci.yml`、`warm-cache.yml`）与 PR 模板，只有main、building和final分支有pr的ci |
 | `assets/` | 预合成语音素材（`speech/*.wav`） |
 | `backup_plans/` | 未启用的备选实现（"盒子本地推理"旧方案），仅主线无法运行时考虑 |
 | `simulator.yaml` | 仿真器配置：工具头安装参数（`camera:` 偏移/倾角/畸变系数、`suction:` 下垂/倾角/静止长度，ADR 0018）、`collision:` 碰撞钳制阈值、`lighting:` 光照完整定义（预设表/腕部光/阴影/PT 参数唯一真相源，ADR 0025）、`render:` 渲染后端（backend/webgl/optix）；仅仿真器消费，与真机 `.env` 零关系，缺失取内置默认 |
