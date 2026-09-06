@@ -20,6 +20,7 @@ _PAPER_V1_ROUGHNESS_FINGERPRINT = "3d103ac9644fa517ef2e98546a351aa83361fa3be5b80
 _PAPER_V1_ALBEDO_MIN = 246
 
 
+@pytest.mark.xdist_group("texture_generation")  # 生成类测试串行：#926 render_gpu 同模式，防并发内存带宽争抢拖慢单测
 def test_paper_v1_contract_and_cache() -> None:
     resources = generate_surface_texture("paper", "v1")
     assert [resource.map_type for resource in resources] == ["albedo", "roughness"]
@@ -47,6 +48,7 @@ def test_paper_v1_contract_and_cache() -> None:
     assert list(roughness.bytes[center : center + 1]) == [154]
 
 
+@pytest.mark.xdist_group("texture_generation")  # 生成类测试串行：#926 render_gpu 同模式，防并发内存带宽争抢拖慢单测
 def test_steel_v1_contract() -> None:
     resources = generate_surface_texture("steel", "v1")
     assert [resource.map_type for resource in resources] == ["albedo", "normal"]
@@ -58,6 +60,7 @@ def test_steel_v1_contract() -> None:
     assert list(resources[1].bytes[:3]) == [131, 121, 255]
 
 
+@pytest.mark.xdist_group("texture_generation")  # 生成类测试串行：#926 render_gpu 同模式，防并发内存带宽争抢拖慢单测
 def test_foam_v1_contract_and_determinism() -> None:
     """#1415 泡沫板纹理族：albedo 细颗粒 + roughness 低频光泽斑（golden 指纹锚 +
     确定性缓存；近白小幅值，参数取值经同机位对比图迭代定稿）。"""
@@ -92,6 +95,7 @@ def test_foam_v1_contract_and_determinism() -> None:
     assert roughness_pixels.mean() < 254.0  # 全图非饱和（非单一 255 平板）
 
 
+@pytest.mark.xdist_group("texture_generation")  # 生成类测试串行：#926 render_gpu 同模式，防并发内存带宽争抢拖慢单测
 def test_paper_v2_contract_and_determinism() -> None:
     """#1416 paper v2：v1 基底 + 细划痕/脏污点/roughness 低频不均（golden 指纹锚
     + 确定性缓存；幅度上限以六色检出契约为闸——近白保持 + 幅值有界断言）。
