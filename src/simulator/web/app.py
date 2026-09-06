@@ -116,6 +116,17 @@ handler 实现归属见 `web/routes/` 各域模块）：
 - POST /api/camera/exposure/reload  从激活渲染档案重读通光量重置运行态（指针缺失
                                      自动补 default；旧档案缺键/空映射按默认 1.0
                                      兼容）
+- GET  /api/camera/grain            当前出图颗粒幅度 {"grain": 线性域 ±}（#1419：
+                                     均匀亮度噪声，RenderState 运行态）
+- POST /api/camera/grain            {grain} 实时调颗粒：下一帧快照 grain 字段直传
+                                     WebGL finish pass uniform 与 OptiX 后处理内核
+                                     （tone map 后线性域加噪，两链同语义）；
+                                     缺字段/非数值 422、越界（0.0~0.05 外）422；
+                                     只改运行态不落盘
+- POST /api/camera/grain/save       把当前运行态颗粒幅度写入激活渲染档案 camera 节
+                                     （其余节保留；指针缺失自动补 default）
+- POST /api/camera/grain/reload     从激活渲染档案重读颗粒幅度重置运行态（指针缺失
+                                     自动补 default；旧档案缺键按默认 0.012 兼容）
 - GET  /api/render/optix-profile      OptiX 档位状态 {available, active, saved,
                                      profiles, switching}（#961；saved 每次从
                                      simulator.yaml 重读）
@@ -388,6 +399,7 @@ def create_panel_app(
             tray_line_width=profile.tray_print["ring_line_width"],
             camera_fov_deg=profile.camera["horizontal_fov_deg"],
             exposure=profile.camera["exposure"],
+            grain=profile.camera["grain"],
             card_textures=card_textures,
         )
     # OptiX 档位服务缺省自建（#961）：恒 unavailable（无 CAPTURE 选择绑定——

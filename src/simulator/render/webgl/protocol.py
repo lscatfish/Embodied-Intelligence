@@ -96,7 +96,9 @@ class CapturePayload:
     参数定义、wrist_light 为开关（DO_00 协议为源）；materials 为 {surface:
     完整材质档案}（JS 不再运行时 fetch）；distortion 为镜头畸变五系数（None/全零
     = 无畸变，出图页跳过畸变后处理 pass）。exposure 为通光量（线性域曝光增益，
-    tone map pass 在 Neutral 曲线前乘，#1414）。card_texture_refs 为任务卡纹理引用
+    tone map pass 在 Neutral 曲线前乘，#1414）。grain 为出图颗粒幅度（线性域
+    均匀亮度噪声 ±，finish pass 在 tone map 后加噪，#1419）。card_texture_refs
+    为任务卡纹理引用
     （按 slot 升序；像素本体经 texture_updates 增量通道下发，#960）。
     engine/pt_samples 为 WebGL 引擎模式与路径追踪采样数。
     """
@@ -120,6 +122,9 @@ class CapturePayload:
     # 通光量（线性域曝光增益，#1414 面板可调；tone map pass 在 Neutral 曲线前乘，
     # 默认 1.0 与现状逐位一致）
     exposure: float = 1.0
+    # 出图颗粒幅度（线性域均匀亮度噪声 ±，#1419 面板可调；finish pass 在 tone map
+    # 后线性域加噪，0 = 关闭颗粒像素级直通，默认对齐真机实测 0.012）
+    grain: float = 0.012
     # 任务卡纹理引用（slot 升序；只携带身份不携带像素，#960）
     card_texture_refs: list[CardTextureRef] = field(default_factory=list)
     surface_texture_refs: list[SurfaceTextureRef] = field(default_factory=list)
@@ -155,6 +160,7 @@ class CapturePayload:
             distortion=snapshot.distortion,
             tray_line_width=snapshot.tray_line_width,
             exposure=snapshot.exposure,
+            grain=snapshot.grain,
             card_texture_refs=[
                 CardTextureRef(
                     slot_index=texture.slot_index,

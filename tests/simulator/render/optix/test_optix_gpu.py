@@ -33,10 +33,21 @@ import time
 import numpy as np
 import pytest
 from render.contract import RendererContract, assert_renderer_contract, make_contract_rig
-from render_testkit import asymmetric_card_png, make_render_state, uniform_card_png
+from render_testkit import (
+    GRAIN_ANCHOR_VALUE,
+    GRAIN_DELTA_VAR_RATIO_MAX,
+    GRAIN_DELTA_VAR_RATIO_MIN,
+    GRAIN_PATTERN_CORR_MIN,
+    asymmetric_card_png,
+    grain_anchor_metrics,
+    make_render_state,
+    uniform_card_png,
+)
 
 from robot_protocol.pose import RobotPose
 from simulator.config.mount import (
+    DEFAULT_EXPOSURE,
+    DEFAULT_GRAIN,
     DEFAULT_LIGHTING,
     LightingDefinition,
     LightingPresetSpec,
@@ -324,3 +335,38 @@ def test_full_resolution_texture_ab_swap() -> None:
         )
     finally:
         renderer.close()
+
+
+# 出图颗粒语义锚（#1419，与 WebGL PT 侧同实现同阈值）：接线语义断言——grain
+# 0.02 vs 0 最平块 Δ方差落入实测推导带（块方差统计口径，非逐像素 diff）；两帧
+# 同参数差图相关锁固定模式（同坐标同值、帧间不闪）。加噪点选型（issue 裁决落
+# #1419 评论）：最终内核（NIS/BGR）输出分辨率、量化前——NIS 档渲染分辨率低于
+# 输出分辨率，tone_map 内核加噪会被 NIS 滤波平滑；内核内 sRGB→oetf_inv→线性域
+# 加噪→oetf 与 WebGL finish.js 同语义同点；grain=0 分支整段跳过保像素级不变
+# （构造保证 + 既有契约回归锁定）。
+def test_optix_grain_block_variance_anchor(optix_capture) -> None:
+    """出图颗粒（#1419）进入 OptiX 后处理的接线语义断言：Δ块方差与亮度自适应
+    期望比值在带宽内（未进链 ⇒ ≈0；失控 ⇒ 超上界）+ 固定模式相关显著为正。"""
+    _world, state, capture = optix_capture
+    # 模块级 fixture 状态归位（同文件曝光锚等用例不恢复运行态——exposure 残留
+    # 会改变块亮度/饱和钳位进而带偏方差期望，本锚自带归位与恢复）
+    state.set_exposure(1.0)
+    state.set_grain(0.0)
+    img_off = capture.render()
+    state.set_grain(GRAIN_ANCHOR_VALUE)
+    try:
+        img_on_a = capture.render()
+        img_on_b = capture.render()
+    finally:
+        state.set_exposure(DEFAULT_EXPOSURE)
+        state.set_grain(DEFAULT_GRAIN)  # 恢复默认，模块级 fixture 不污染后续用例
+    delta_var, expected_var, pattern_corr = grain_anchor_metrics(img_off, img_on_a, img_on_b)
+    ratio = delta_var / expected_var
+    assert GRAIN_DELTA_VAR_RATIO_MIN < ratio < GRAIN_DELTA_VAR_RATIO_MAX, (
+        f"grain {GRAIN_ANCHOR_VALUE} vs 0 Δ块方差 {delta_var:.2f} DN² 与亮度自适应期望 "
+        f"{expected_var:.2f} DN² 比值 {ratio:.2f} 超出带 ({GRAIN_DELTA_VAR_RATIO_MIN}, "
+        f"{GRAIN_DELTA_VAR_RATIO_MAX})——颗粒未进入后处理链或幅度失控"
+    )
+    assert pattern_corr > GRAIN_PATTERN_CORR_MIN, (
+        f"两帧差图相关 {pattern_corr:.2f} ≤ {GRAIN_PATTERN_CORR_MIN}——颗粒非固定模式（逐帧随机）"
+    )

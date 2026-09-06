@@ -654,4 +654,5 @@ def frame_desc_from_snapshot(snapshot: RenderSnapshot) -> FrameDesc:
         environment_bottom=environment_bottom,  # type: ignore[arg-type]
         environment_top=environment_top,  # type: ignore[arg-type]
         exposure=snapshot.exposure,  # #1414 通光量：native 后处理 Neutral 曲线前乘
+        grain=snapshot.grain,  # #1419 出图颗粒：native 最终内核 tone map 后线性域加噪（与 WebGL finish 同语义）
     )

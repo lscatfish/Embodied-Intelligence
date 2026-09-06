@@ -41,7 +41,8 @@ from simulator.world.errors import SimulatorError
 
 def _sample_profile() -> ProfileData:
     """一份各节带非默认值的档案（round-trip 用）：畸变非全零、视场角非默认、
-    通光量非默认（1.5，#1414）、线宽非默认、材质白纸、blocks 预留节带一枚高度。"""
+    通光量非默认（1.5，#1414）、颗粒非默认（0.02，#1419）、线宽非默认、材质白纸、
+    blocks 预留节带一枚高度。"""
     base = default_profile()
     return replace(
         base,
@@ -49,6 +50,7 @@ def _sample_profile() -> ProfileData:
             "focal": {},
             "distortion": {"k1": 0.12, "k2": -0.03, "p1": 0.001, "p2": -0.002, "k3": 0.05},
             "exposure": 1.5,
+            "grain": 0.02,
             "horizontal_fov_deg": 65.0,
         },
         tray_print={"ring_line_width": 0.00035},
@@ -76,6 +78,7 @@ def test_save_load_roundtrip_preserves_all_sections(tmp_path) -> None:
     loaded = store.load_data("比赛档")
     assert loaded.camera["focal"] == {}
     assert loaded.camera["exposure"] == pytest.approx(1.5)
+    assert loaded.camera["grain"] == pytest.approx(0.02)
     assert loaded.camera["distortion"] == {
         "k1": pytest.approx(0.12),
         "k2": pytest.approx(-0.03),
@@ -109,6 +112,7 @@ def test_save_rejects_non_finite_number(tmp_path) -> None:
             "focal": {},
             "distortion": {"k1": float("nan"), "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0},
             "exposure": 1.0,
+            "grain": 0.012,
             "horizontal_fov_deg": 60.0,
         },
     )
@@ -562,6 +566,7 @@ def test_merge_into_active_sets_fov_preserving_other_sections(tmp_path) -> None:
     assert profile.camera["horizontal_fov_deg"] == pytest.approx(72.0)
     assert profile.camera["distortion"]["k1"] == pytest.approx(0.12)
     assert profile.camera["focal"] == {} and profile.camera["exposure"] == pytest.approx(1.5)
+    assert profile.camera["grain"] == pytest.approx(0.02)
     assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
     assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
     assert dict(profile.blocks["red"]) == {"height": 0.03}
@@ -644,6 +649,7 @@ def test_merge_into_active_sets_exposure_preserving_other_sections(tmp_path) -> 
     assert profile.camera["exposure"] == pytest.approx(2.5)
     assert profile.camera["horizontal_fov_deg"] == pytest.approx(65.0)
     assert profile.camera["distortion"]["k1"] == pytest.approx(0.12)
+    assert profile.camera["grain"] == pytest.approx(0.02)
     assert profile.camera["focal"] == {}
     assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
     assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
@@ -651,6 +657,74 @@ def test_merge_into_active_sets_exposure_preserving_other_sections(tmp_path) -> 
     # 反向：只合并畸变 → exposure 保持 2.5
     store.merge_into_active(distortion=(0.1, 0.0, 0.0, 0.0, 0.0))
     assert store.load_active().camera["exposure"] == pytest.approx(2.5)
+
+
+# ---------- 出图颗粒（#1419：camera 节数值键，缺键兼容旧档案） ----------
+
+
+def test_load_data_missing_grain_key_defaults_to_measured(tmp_path) -> None:
+    """#1419 缺键兼容：camera 节无 grain 键（#1419 之前生成的档案）→ 按默认
+    0.012（真机实测对齐值）加载不判损坏（与 #1413 fov / #1414 exposure 缺键
+    兼容同一红线：拒绝会让全部既有档案启动失败）；新写回的档案必含数值键
+    （save 侧 DTO 必填）。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert data["camera"]["grain"] == pytest.approx(0.012)  # 新档落盘即为数值
+    del data["camera"]["grain"]
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    profile = store.load_data("A")
+    assert profile.camera["grain"] == pytest.approx(0.012)
+
+
+@pytest.mark.parametrize("grain", [-0.001, 0.051])
+def test_grain_out_of_range_rejected(tmp_path, grain) -> None:
+    """#1419：grain 越界（0.0~0.05 外）save/load 同源拒绝——范围校验复用
+    config/mount.validate_grain 单一实现，超范围档案不落盘。"""
+    store = ProfileStore(tmp_path)
+    bad_camera = dict(default_profile().camera)
+    bad_camera["grain"] = grain
+    with pytest.raises(SimulatorError, match="超出可调范围"):
+        store.save("坏档", replace(default_profile(), camera=bad_camera))
+    assert "坏档" not in store.list_profiles()
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["camera"]["grain"] = grain
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="超出可调范围"):
+        store.load_data("A")
+
+
+def test_save_rejects_missing_grain_key(tmp_path) -> None:
+    """#1419 save 侧 DTO 必含 grain 数值键（缺键拒绝——与 fov/exposure 同口径）。"""
+    store = ProfileStore(tmp_path)
+    bad_camera = dict(default_profile().camera)
+    del bad_camera["grain"]
+    with pytest.raises(SimulatorError, match="缺少 `grain`"):
+        store.save("坏档", replace(default_profile(), camera=bad_camera))
+
+
+def test_merge_into_active_sets_grain_preserving_other_sections(tmp_path) -> None:
+    """#1419：merge_into_active(grain=...) 只覆盖 grain 键——畸变/fov/通光量/
+    线宽/材质/预留节原值保留（单源读-改-写不造第二份）。"""
+    store = ProfileStore(tmp_path)
+    store.save(DEFAULT_PROFILE_NAME, _sample_profile())  # 各节带非默认值（grain=0.02）
+    store.write_active(DEFAULT_PROFILE_NAME)
+    store.merge_into_active(grain=0.005)
+    profile = store.load_active()
+    assert profile.camera["grain"] == pytest.approx(0.005)
+    assert profile.camera["exposure"] == pytest.approx(1.5)
+    assert profile.camera["horizontal_fov_deg"] == pytest.approx(65.0)
+    assert profile.camera["distortion"]["k1"] == pytest.approx(0.12)
+    assert profile.camera["focal"] == {}
+    assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
+    assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
+    assert dict(profile.blocks["red"]) == {"height": 0.03}
+    # 反向：只合并畸变 → grain 保持 0.005
+    store.merge_into_active(distortion=(0.1, 0.0, 0.0, 0.0, 0.0))
+    assert store.load_active().camera["grain"] == pytest.approx(0.005)
 
 
 # ---------- 键序契约（ST-2）：DISTORTION_KEYS 与畸变写回链一致 ----------
@@ -742,6 +816,7 @@ def test_merge_into_active_sets_block_heights_preserving_other_sections(tmp_path
                 "focal": {},
                 "distortion": {"k1": 0.12, "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0},
                 "exposure": 1.5,
+                "grain": 0.02,
                 "horizontal_fov_deg": 55.0,
             },
             tray_print={"ring_line_width": 0.00035},
@@ -757,6 +832,7 @@ def test_merge_into_active_sets_block_heights_preserving_other_sections(tmp_path
     assert dict(profile.blocks["cyan"]) == {"height": 0.024}  # 未覆盖保留
     assert profile.camera["distortion"]["k1"] == pytest.approx(0.12)
     assert profile.camera["exposure"] == pytest.approx(1.5)
+    assert profile.camera["grain"] == pytest.approx(0.02)
     assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
     assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
     # 反向收敛：只合并 fov → blocks 保持

@@ -209,6 +209,7 @@ async def run_sim(
         tray_line_width=profile.tray_print["ring_line_width"],
         camera_fov_deg=profile.camera["horizontal_fov_deg"],
         exposure=profile.camera["exposure"],
+        grain=profile.camera["grain"],
         card_textures=card_textures,
     )
 

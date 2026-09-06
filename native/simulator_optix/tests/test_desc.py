@@ -338,6 +338,48 @@ class TestFrameDesc:
                 exposure=math.inf,  # 非有限
             )
 
+    def test_grain_defaults_to_off_and_validates_non_negative_finite(self):
+        """#1419：grain 尾部默认字段（0.0 = 关闭颗粒，像素级直通红线）+ 结构校验
+        （有限非负）——面板量程政策 [0.0,0.05] 归 src 侧 mount.validate_grain，
+        本处不复制。"""
+        frame = _frame()
+        assert frame.grain == 0.0  # 默认关闭（与未接颗粒链路逐位一致）
+        assert FrameDesc(
+            instances=frame.instances,
+            camera=frame.camera,
+            key_light=frame.key_light,
+            wrist_position=frame.wrist_position,
+            wrist_emission=frame.wrist_emission,
+            wrist_on=True,
+            environment_bottom=frame.environment_bottom,
+            environment_top=frame.environment_top,
+            grain=0.012,
+        ).grain == 0.012
+        with pytest.raises(ValueError, match="grain"):
+            FrameDesc(
+                instances=frame.instances,
+                camera=frame.camera,
+                key_light=frame.key_light,
+                wrist_position=frame.wrist_position,
+                wrist_emission=frame.wrist_emission,
+                wrist_on=True,
+                environment_bottom=frame.environment_bottom,
+                environment_top=frame.environment_top,
+                grain=-0.001,  # 负数
+            )
+        with pytest.raises(ValueError, match="grain"):
+            FrameDesc(
+                instances=frame.instances,
+                camera=frame.camera,
+                key_light=frame.key_light,
+                wrist_position=frame.wrist_position,
+                wrist_emission=frame.wrist_emission,
+                wrist_on=True,
+                environment_bottom=frame.environment_bottom,
+                environment_top=frame.environment_top,
+                grain=math.inf,  # 非有限
+            )
+
 
 class TestNativePayload:
     def test_resolves_ids_to_indices(self):
@@ -379,8 +421,10 @@ class TestNativePayload:
             "environment_bottom",
             "environment_top",
             "exposure",  # #1414 通光量（native 后处理 Neutral 曲线前乘）
+            "grain",  # #1419 出图颗粒（native 最终内核 tone map 后线性域加噪）
         }
         assert payload["exposure"] == 1.0
+        assert payload["grain"] == 0.0
 
     def test_unknown_mesh_id_fails_before_native(self):
         frame = _frame()

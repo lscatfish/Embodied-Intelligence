@@ -19,13 +19,19 @@ from __future__ import annotations
 import pytest
 from render.contract import RendererContract, assert_renderer_contract, make_contract_rig
 from render_testkit import (
+    GRAIN_ANCHOR_VALUE,
+    GRAIN_DELTA_VAR_RATIO_MAX,
+    GRAIN_DELTA_VAR_RATIO_MIN,
+    GRAIN_PATTERN_CORR_MIN,
     assert_card_quadrant_orientation,
     asymmetric_card_png,
+    grain_anchor_metrics,
     hover_over_card,
     start_panel_server,
     webgl_available,
 )
 
+from simulator.config.mount import DEFAULT_EXPOSURE, DEFAULT_GRAIN
 from simulator.render.camera import VirtualCamera
 from simulator.render.capture import CaptureService
 from simulator.render.webgl.renderer import WebGLRenderer
@@ -146,4 +152,42 @@ async def test_pt_exposure_gain_brightens_scene(pt_renderer) -> None:
     assert ratio < _EXPOSURE_MEAN_MAX_RATIO, (
         f"exposure 2.0 均值提升异常过高：ratio {ratio:.2f} ≥ {_EXPOSURE_MEAN_MAX_RATIO}"
         f"（线性域 ×2 经 Neutral 曲线压缩后全图均值提升应显著低于 2 倍）"
+    )
+
+
+# 出图颗粒语义锚（#1419，与 OptiX 侧同实现同阈值——render_testkit 单一实现）：
+# 接线语义断言——grain 0.02 vs 0 最平块 Δ方差落入实测推导带（块方差统计口径，
+# 非逐像素 diff）；两帧同参数差图相关锁固定模式。WebGL 侧加噪点 = finish pass
+# （tone map 后线性域，畸变 warp 前），payload.grain 逐帧 uniform 下发
+# （post.test.mjs 参数化锁定）；grain=0 直通由 GLSL +=0 恒等（均匀噪声幅零）与
+# 既有契约回归锁定。
+@pytest.mark.asyncio
+async def test_pt_grain_block_variance_anchor(pt_renderer) -> None:
+    """出图颗粒（#1419）进入路径追踪 finish pass 的接线语义断言：Δ块方差与
+    亮度自适应期望比值在带宽内（未进链 ⇒ ≈0；失控 ⇒ 超上界）+ 固定模式相关
+    显著为正。"""
+    import asyncio
+
+    _world, state, capture = pt_renderer
+    # 模块级 fixture 状态归位（同文件曝光锚等用例不恢复运行态——exposure 残留
+    # 会改变块亮度/饱和钳位进而带偏方差期望，本锚自带归位与恢复）
+    state.set_exposure(1.0)
+    state.set_grain(0.0)
+    img_off = await asyncio.to_thread(capture.render)
+    state.set_grain(GRAIN_ANCHOR_VALUE)
+    try:
+        img_on_a = await asyncio.to_thread(capture.render)
+        img_on_b = await asyncio.to_thread(capture.render)
+    finally:
+        state.set_exposure(DEFAULT_EXPOSURE)
+        state.set_grain(DEFAULT_GRAIN)  # 恢复默认，模块级 fixture 不污染后续用例
+    delta_var, expected_var, pattern_corr = grain_anchor_metrics(img_off, img_on_a, img_on_b)
+    ratio = delta_var / expected_var
+    assert GRAIN_DELTA_VAR_RATIO_MIN < ratio < GRAIN_DELTA_VAR_RATIO_MAX, (
+        f"grain {GRAIN_ANCHOR_VALUE} vs 0 Δ块方差 {delta_var:.2f} DN² 与亮度自适应期望 "
+        f"{expected_var:.2f} DN² 比值 {ratio:.2f} 超出带 ({GRAIN_DELTA_VAR_RATIO_MIN}, "
+        f"{GRAIN_DELTA_VAR_RATIO_MAX})——颗粒未进入 finish pass 或幅度失控"
+    )
+    assert pattern_corr > GRAIN_PATTERN_CORR_MIN, (
+        f"两帧差图相关 {pattern_corr:.2f} ≤ {GRAIN_PATTERN_CORR_MIN}——颗粒非固定模式（逐帧随机）"
     )

@@ -64,3 +64,37 @@ test("toneTarget：恒 HalfFloatType（tone map 域是 HDR 输入，量化会毁
   const pass = toneMapMod.createToneMapPass();
   assert.equal(pass.ensureTarget(8, 8).texture.type, THREE.HalfFloatType);
 });
+
+// ---------- 颗粒参数化（#1419：grain 从常量改 uniform，payload 逐帧下发） ----------
+// 锁的是 uniform 接线而非着色器噪声外观（GLSL 外观由人眼把关，docs/design/12 §5）：
+// FINISH_DEFAULTS.grain = 0.012 对齐真机实测（docs/research/2026-09-06-真机传感器
+// 噪声实测.md）；构造参数定 uniform 初值；render(..., grain) 逐帧覆盖（两条链以
+// payload.grain 为权威，缺省回退构造期初值——与 tone_map.js 的 exposure 同形态）。
+// 观测口 = render 传入的 quadScene 材质（spy renderer 只伪造 three 渲染调用，
+// uniform 写入无需 GL 上下文）。
+
+test("FINISH_DEFAULTS.grain：0.012（#1419 真机实测对齐值，原 0.003 拍脑袋值作废）", { skip: haveVendor ? false : skipReason }, () => {
+  assert.equal(finishMod.FINISH_DEFAULTS.grain, 0.012);
+  assert.equal(finishMod.FINISH_DEFAULTS.vignette, 0.12); // 暗角默认值不动
+});
+
+test("finish grain：构造参数定 uniform 初值（缺省 = FINISH_DEFAULTS.grain）", { skip: haveVendor ? false : skipReason }, () => {
+  let uniforms;
+  const spy = { setRenderTarget() {}, render(scene) { uniforms = scene.children[0].material.uniforms; } };
+  finishMod.createFinishPass({ grain: 0.02 }).render(spy, null, null, 8, 8);
+  assert.equal(uniforms.grain.value, 0.02);
+  finishMod.createFinishPass().render(spy, null, null, 8, 8);
+  assert.equal(uniforms.grain.value, finishMod.FINISH_DEFAULTS.grain);
+});
+
+test("finish grain：render(..., grain) 逐帧覆盖构造期初值（payload 权威，#1419）", { skip: haveVendor ? false : skipReason }, () => {
+  const pass = finishMod.createFinishPass({ grain: 0.02 });
+  let uniforms;
+  const spy = { setRenderTarget() {}, render(scene) { uniforms = scene.children[0].material.uniforms; } };
+  pass.render(spy, null, null, 8, 8, 0.0); // 面板关颗粒（像素级直通）
+  assert.equal(uniforms.grain.value, 0.0);
+  pass.render(spy, null, null, 8, 8, 0.05); // 量程上限
+  assert.equal(uniforms.grain.value, 0.05);
+  pass.render(spy, null, null, 8, 8); // 缺省回退构造期初值
+  assert.equal(uniforms.grain.value, 0.02);
+});

@@ -8,15 +8,18 @@
 
 档案字段口径与分工：
 
-- `camera` 节：`focal` / `distortion` / `exposure` / `horizontal_fov_deg` 四键。
+- `camera` 节：`focal` / `distortion` / `exposure` / `grain` /
+  `horizontal_fov_deg` 五键。
   `distortion` 实测值（k1/k2/p1/p2/k3，OpenCV 惯例次序，键序固定），喂
   `RenderState` 畸变初值；`horizontal_fov_deg` 为相机水平视场角（度，
   #1413 与焦距同一语义：物理变焦，喂 RenderState 视场角初值，默认 60°、
   校验单一实现 `config/mount.validate_camera_fov`）；`exposure` 为通光量
   （线性域曝光增益，#1414，喂 RenderState 曝光初值，默认 1.0、范围 0.25~4.0、
   校验单一实现 `config/mount.validate_exposure`——旧档案的 exposure 空映射
-  占位（{}）按默认 1.0 兼容加载，不判损坏）；`focal` 为预留节，当前占位为
-  空映射；
+  占位（{}）按默认 1.0 兼容加载，不判损坏）；`grain` 为出图颗粒幅度
+  （线性域均匀亮度噪声 ±，#1419，喂 RenderState 颗粒初值，默认 0.012 对齐
+  真机实测、范围 0.0~0.05、校验单一实现 `config/mount.validate_grain`——
+  缺键按默认兼容加载，不判损坏）；`focal` 为预留节，当前占位为空映射；
 - `tray_print` 节：`ring_line_width`（托盘框线线宽，米，默认 0.2mm，#1350）；
 - `materials` 节：{surface: 材质档案名}，surface 白名单与 config/mount.py
   同源（`MATERIAL_SURFACES`）；
@@ -66,11 +69,13 @@ from simulator.config.mount import (
     CAMERA_LENS_KEYS,
     DEFAULT_CAMERA_FOV_DEG,
     DEFAULT_EXPOSURE,
+    DEFAULT_GRAIN,
     DEFAULT_MATERIALS,
     DEFAULT_TRAY_LINE_WIDTH_M,
     MATERIAL_SURFACES,
     validate_camera_fov,
     validate_exposure,
+    validate_grain,
     validate_tray_line_width,
 )
 from simulator.store.layout_store import mapping, num, require
@@ -88,9 +93,10 @@ DEFAULT_PROFILE_NAME = "default"
 # 档案名白名单：中英文字母/数字/下划线/连字符，长度 1-32（文件系统安全过滤）
 _PROFILE_NAME_RE = re.compile(r"^[0-9A-Za-z_\-\u4e00-\u9fff]{1,32}$")
 # camera 节子键白名单（focal 为预留节，当前仅空映射合法；exposure 为 #1414
-# 通光量数值键（线性域曝光增益）；horizontal_fov_deg 为 #1413 相机水平视场角，度）
-_CAMERA_KEYS = ("focal", "distortion", "exposure", "horizontal_fov_deg")
-# camera 节内的映射子键（exposure/horizontal_fov_deg 是数值键，不从 _CAMERA_KEYS 泛化）
+# 通光量数值键（线性域曝光增益）；grain 为 #1419 出图颗粒幅度数值键（线性域 ±）；
+# horizontal_fov_deg 为 #1413 相机水平视场角，度）
+_CAMERA_KEYS = ("focal", "distortion", "exposure", "grain", "horizontal_fov_deg")
+# camera 节内的映射子键（exposure/grain/horizontal_fov_deg 是数值键，不从 _CAMERA_KEYS 泛化）
 _CAMERA_MAPPING_KEYS = ("focal", "distortion")
 # 畸变五系数键序（OpenCV 惯例次序，键序单一来源 = config/mount.CAMERA_LENS_KEYS，
 # issue #1412 评审遗留 S-4：load 消费/merge_into_active 落位/档案 schema/runner
@@ -108,7 +114,7 @@ class ProfileData:
     """一份已校验的渲染档案纯数据（不碰 I/O 的 DTO）。
 
     - `camera`：{focal: {}, distortion: {k1..k3: float}, exposure: float,
-      horizontal_fov_deg: float}；
+      grain: float, horizontal_fov_deg: float}；
     - `tray_print`：{ring_line_width: float}；
     - `materials`：{surface: 材质档案名}；
     - `blocks`：{color: {height: float}}，逐块高度（米，#1422——颜色名=九色
@@ -126,14 +132,15 @@ class ProfileData:
 
 def default_profile() -> ProfileData:
     """内置默认档案：畸变全零、线宽默认 0.2mm、相机视场角 60°、通光量 1.0、
-    材质默认两节（与 simulator.yaml 各节现行默认一致，config/mount.py 单一
-    来源——改默认只动 mount.py）。"""
+    颗粒 0.012、材质默认两节（与 simulator.yaml 各节现行默认一致，config/mount.py
+    单一来源——改默认只动 mount.py）。"""
     return ProfileData(
         camera=MappingProxyType(
             {
                 "focal": MappingProxyType({}),  # 预留
                 "distortion": MappingProxyType({key: 0.0 for key in DISTORTION_KEYS}),
                 "exposure": DEFAULT_EXPOSURE,  # #1414 通光量（线性域曝光增益）
+                "grain": DEFAULT_GRAIN,  # #1419 出图颗粒幅度（线性域 ±，对齐真机实测）
                 "horizontal_fov_deg": DEFAULT_CAMERA_FOV_DEG,  # #1413
             }
         ),
@@ -152,6 +159,17 @@ def _effective_exposure(raw: object, path: Path) -> float:
     if raw is None or raw == {}:
         return DEFAULT_EXPOSURE
     return validate_exposure(raw, where=f"{path}: camera.exposure")
+
+
+def _effective_grain(raw: object, path: Path) -> float:
+    """camera.grain 兼容解析（#1419）：**缺键兼容旧档案**——#1419 之前生成的
+    档案无此键，按默认 0.012 加载不判损坏（与 #1413 fov / #1414 exposure 缺键
+    兼容同一口径；拒绝会令全部既有档案启动失败）；值非法（非数值/越界）经
+    validate_grain 单一实现抛 SimulatorError。
+    """
+    if raw is None:
+        return DEFAULT_GRAIN
+    return validate_grain(raw, where=f"{path}: camera.grain")
 
 
 def _validate_block_spec(color: object, spec: object, path: Path) -> None:
@@ -220,6 +238,9 @@ class ProfileStore:
         if "exposure" not in camera:
             raise SimulatorError(f"{path}: `camera` 缺少 `exposure` 键")
         validate_exposure(camera["exposure"], where=f"{path}: camera.exposure")
+        if "grain" not in camera:
+            raise SimulatorError(f"{path}: `camera` 缺少 `grain` 键")
+        validate_grain(camera["grain"], where=f"{path}: camera.grain")
         if "ring_line_width" not in data.tray_print:
             raise SimulatorError(f"{path}: `tray_print` 缺少 `ring_line_width` 键")
         for color, spec in data.blocks.items():
@@ -236,6 +257,7 @@ class ProfileStore:
             "camera": {
                 **{key: dict(data.camera[key]) for key in _CAMERA_MAPPING_KEYS},
                 "exposure": data.camera["exposure"],
+                "grain": data.camera["grain"],
                 "horizontal_fov_deg": data.camera["horizontal_fov_deg"],
             },
             "tray_print": {"ring_line_width": data.tray_print["ring_line_width"]},
@@ -265,6 +287,10 @@ class ProfileStore:
         # （拒绝会让全部既有档案启动失败，与 #1413 fov 缺键兼容同一红线）；
         # 值非法（非数值/越界）仍 SimulatorError。
         _effective_exposure(camera.get("exposure"), path)
+        # camera.grain（#1419）：**缺键兼容旧档案**按默认 0.012 加载不判损坏
+        # （与 fov/exposure 缺键兼容同一红线）；值非法（非数值/越界）仍
+        # SimulatorError。save 侧要求 DTO 必含该键（_validate_data）。
+        _effective_grain(camera.get("grain"), path)
         # camera.horizontal_fov_deg（#1413）：**缺键兼容旧档案**——#1413 之前生成的
         # 档案无此键，按默认 60° 加载不判损坏（拒绝会让全部既有档案启动失败，违背
         # 「默认行为不变」红线）；值非法（越界/非数值）仍 SimulatorError。save 侧面
@@ -339,6 +365,8 @@ class ProfileStore:
                     "distortion": MappingProxyType({key: float(distortion[key]) for key in DISTORTION_KEYS}),
                     # _validate 已按缺键/空映射默认 1.0 兼容旧档案：此处取值恒为浮点
                     "exposure": _effective_exposure(camera.get("exposure"), path),
+                    # _validate 已按缺键默认 0.012 兼容旧档案：此处取值恒为浮点
+                    "grain": _effective_grain(camera.get("grain"), path),
                     # _validate 已按缺键默认 60° 兼容旧档案：此处取值恒为浮点
                     "horizontal_fov_deg": float(camera.get("horizontal_fov_deg", DEFAULT_CAMERA_FOV_DEG)),
                 }
@@ -443,6 +471,7 @@ class ProfileStore:
         ring_line_width: float | None = None,
         horizontal_fov_deg: float | None = None,
         exposure: float | None = None,
+        grain: float | None = None,
         block_heights: Mapping[str, float] | None = None,
     ) -> None:
         """把给定渲染节的当前值合并写入激活档案（「读-改-写」全仓唯一实现，#1412）。
@@ -450,7 +479,7 @@ class ProfileStore:
         三步：`load_active()` 读激活档案（指针缺失自动补 default + 写指针，与启动
         装配同口径）→ 只覆盖给定节（`distortion` 五系数按 `CAMERA_LENS_KEYS` 键序
         组装、`ring_line_width` 单键、`horizontal_fov_deg` 单键、`exposure` 单键
-        （#1414）、`block_heights` 逐色 {color: height}（#1422——只覆盖给定颜色，
+        （#1414）、`grain` 单键（#1419）、`block_heights` 逐色 {color: height}（#1422——只覆盖给定颜色，
         其余颜色与未覆盖节保留原值；颜色名/量程校验在下游 save 侧同源把关）；
         focal / materials 与未覆盖节保留原值）→ `save` 写回同名激活档案。
         「调参不自动落盘、保存显式写回」（#469 面板 save 端点）与「旧键值覆盖档案
@@ -463,7 +492,7 @@ class ProfileStore:
         name = self.read_active()
         assert name is not None  # load_active 返回前已保证激活指针就位（缺失补 default + 写指针）
         camera = base.camera
-        if distortion is not None or horizontal_fov_deg is not None or exposure is not None:
+        if distortion is not None or horizontal_fov_deg is not None or exposure is not None or grain is not None:
             camera = MappingProxyType(
                 {
                     "focal": base.camera["focal"],
@@ -473,6 +502,7 @@ class ProfileStore:
                     if distortion is not None
                     else base.camera["distortion"],
                     "exposure": base.camera["exposure"] if exposure is None else float(exposure),
+                    "grain": base.camera["grain"] if grain is None else float(grain),
                     "horizontal_fov_deg": (
                         base.camera["horizontal_fov_deg"] if horizontal_fov_deg is None else float(horizontal_fov_deg)
                     ),

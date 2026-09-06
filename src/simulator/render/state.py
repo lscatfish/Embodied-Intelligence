@@ -27,9 +27,11 @@ from types import MappingProxyType
 from simulator.config.mount import (
     DEFAULT_CAMERA_FOV_DEG,
     DEFAULT_EXPOSURE,
+    DEFAULT_GRAIN,
     LightingDefinition,
     validate_camera_fov,
     validate_exposure,
+    validate_grain,
     validate_tray_line_width,
 )
 from simulator.render.camera import VirtualCamera, validate_distortion
@@ -62,6 +64,7 @@ class RenderStateView:
         tray_line_width: float,
         camera_fov_deg: float,
         exposure: float,
+        grain: float,
     ) -> None:
         self._lighting = lighting
         self._definition = definition
@@ -71,6 +74,7 @@ class RenderStateView:
         self._tray_line_width = tray_line_width
         self._camera_fov_deg = camera_fov_deg
         self._exposure = exposure
+        self._grain = grain
 
     @property
     def lighting(self) -> str:
@@ -124,6 +128,15 @@ class RenderStateView:
         """通光量 → REST 载荷（键名与渲染档案 camera 节一致）。"""
         return {"exposure": self._exposure}
 
+    @property
+    def grain(self) -> float:
+        """当前出图颗粒幅度（线性域 ±，#1419 面板可调）。"""
+        return self._grain
+
+    def grain_payload(self) -> dict:
+        """出图颗粒幅度 → REST 载荷（键名与渲染档案 camera 节一致）。"""
+        return {"grain": self._grain}
+
     def materials_payload(self) -> dict[str, dict]:
         """当前激活材质 → {surface: 完整档案} 载荷（面板视图 materials 字段，JS
         applyMaterials 直接消费完整档案，不再运行时 fetch）。"""
@@ -160,6 +173,7 @@ class RenderState:
         tray_line_width: float,
         camera_fov_deg: float = DEFAULT_CAMERA_FOV_DEG,
         exposure: float = DEFAULT_EXPOSURE,
+        grain: float = DEFAULT_GRAIN,
         card_textures: CardTextureService | None = None,
     ) -> None:
         self._lock = threading.RLock()
@@ -180,6 +194,7 @@ class RenderState:
         self._tray_line_width = validate_tray_line_width(tray_line_width)
         self._camera_fov_deg = validate_camera_fov(camera_fov_deg)
         self._exposure = validate_exposure(exposure)
+        self._grain = validate_grain(grain)
 
     @property
     def card_textures(self) -> CardTextureService:
@@ -210,6 +225,7 @@ class RenderState:
                 tray_line_width=self._tray_line_width,
                 camera_fov_deg=self._camera_fov_deg,
                 exposure=self._exposure,
+                grain=self._grain,
             )
 
     def set_lighting(self, preset_id: str) -> None:
@@ -258,6 +274,14 @@ class RenderState:
         with self._lock:
             self._exposure = validate_exposure(exposure)
 
+    def set_grain(self, grain: float) -> None:
+        """切换出图颗粒幅度（#1419；validate_grain 校验后原子替换，0.0~0.05
+        范围外抛 SimulatorError，0 = 关闭颗粒）。只影响下一帧——下一帧快照的
+        grain 字段直传 WebGL finish pass uniform 与 OptiX 后处理内核
+        （tone map 后线性域加性亮度噪声，两链同一语义）。"""
+        with self._lock:
+            self._grain = validate_grain(grain)
+
     def available_materials(self) -> dict[str, list[str]]:
         """可用材质清单（{surface: [档案名]}，委托 MaterialCatalog 唯一扫描）。"""
         return self._catalog.available()
@@ -297,6 +321,7 @@ class RenderState:
             distortion = self._distortion
             tray_line_width = self._tray_line_width
             exposure = self._exposure
+            grain = self._grain
         # ---------- 第二阶段：锁外解码任务卡像素（#960） ----------
         card_textures = tuple(
             self._card_textures.resolve(card.slot_index, card.image_bytes) for card in world_snapshot.task_cards
@@ -344,6 +369,7 @@ class RenderState:
             distortion=distortion,
             tray_line_width=tray_line_width,
             exposure=exposure,
+            grain=grain,
             card_textures=tuple(sorted(card_textures, key=lambda texture: texture.slot_index)),
             surface_textures=tuple(surface_textures_by_id.values()),
             surface_texture_bindings=MappingProxyType(surface_bindings),

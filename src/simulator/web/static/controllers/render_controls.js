@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // render_controls —— 灯光/材质下拉 change + 镜头畸变调参 + 相机视场角调参 +
-// 通光量调参 + 托盘框线线宽调参 + 方块高度调参 + OptiX 档位控制器（issue #872，
+// 通光量调参 + 出图颗粒调参 + 托盘框线线宽调参 + 方块高度调参 + OptiX 档位控制器（issue #872，
 // 原 app.js 「环境光档」「表面材质」「镜头畸变调参」三分区；#961 增 OptiX 渲染档区；
 // #1350 增托盘框线线宽区；#1413 增相机视场角区；#1414 增通光量区；#1415 材质
-// 下拉 surface 泛化双下拉（桌面 + 托盘板）；#1422 增方块高度区）。灯光/材质
+// 下拉 surface 泛化双下拉（桌面 + 托盘板）；#1419 增出图颗粒区；#1422 增方块高度区）。灯光/材质
 // 下拉切换 → POST 写服务端 RenderState 唯一运行态（#923：CAPTURE 与面板预览两个
 // 出图链路共享）→ 立即 pollView 拉回完整定义并应用面板场景（光照/材质的完整定义
 // 只在服务端，POST 响应只有档名——视图载荷才带完整定义）；畸变五数值输入与框线
-// 线宽（毫米）与视场角（度）与通光量（倍数）改变动即生效 + 保存/重置。载荷组装在
+// 线宽（毫米）与视场角（度）与通光量（倍数）与颗粒（线性域 ±）改变动即生效 + 保存/重置。载荷组装在
 // panel_logic 纯逻辑（lightingRequest/materialRequest/DISTORTION_PARAMS/
 // distortionRequest/flattenDistortionResponse/CAMERA_FOV_UI/cameraFovRequest/
 // flattenCameraFovResponse/EXPOSURE_UI/exposureRequest/flattenExposureResponse/
+// GRAIN_UI/grainRequest/flattenGrainResponse/
 // TRAY_LINE_WIDTH_UI/trayLineWidthRequest/flattenTrayLineWidthResponse/
 // BLOCK_HEIGHT_UI/blockHeightRequest/flattenBlockHeightsResponse/
 // optixProfileOptions/optixProfileRequest/flattenOptixProfileResponse，node 单测
@@ -27,15 +28,18 @@ import {
   CAMERA_FOV_UI,
   DISTORTION_PARAMS,
   EXPOSURE_UI,
+  GRAIN_UI,
   TRAY_LINE_WIDTH_UI,
   blockHeightRequest,
   cameraFovRequest,
   distortionRequest,
   exposureRequest,
+  grainRequest,
   flattenBlockHeightsResponse,
   flattenCameraFovResponse,
   flattenDistortionResponse,
   flattenExposureResponse,
+  flattenGrainResponse,
   flattenOptixProfileResponse,
   flattenTrayLineWidthResponse,
   lightingRequest,
@@ -290,6 +294,65 @@ function bindExposureControls() {
   });
 }
 
+// ---------- 出图颗粒（#1419：线性域均匀亮度噪声 ±） ----------
+// 单值数值输入（线性域幅度，范围/步进 = panel_logic GRAIN_UI）；改动即 POST 生效
+// （写服务端 RenderState，下一帧快照 grain 字段直传 WebGL finish pass uniform 与
+// OptiX 后处理内核——两链都在 tone map 后线性域同点加噪，同一语义），「保存」显式
+// 写入激活设备档案、「重置」回读档案值（同 #469 定案：调参不自动落盘；0 = 关闭
+// 颗粒像素级直通）。
+const grainInput = () => document.getElementById("grainInput");
+
+function grainStatus(text) {
+  document.getElementById("grainStatus").textContent = text ?? "";
+}
+
+// 回读当前运行态颗粒幅度（GET /api/camera/grain）填充数值输入：初始化与调参失败
+// 复位共用（服务端拒绝后回读权威值）。
+// 导出供 profile_panel 载入档案后复用同一条回读链路（禁止第二条同步通道，#1411）。
+export async function fetchGrain() {
+  const data = await fetch("/api/camera/grain").then((r) => r.json());
+  grainInput().value = String(flattenGrainResponse(data));
+}
+
+async function submitGrainChange() {
+  try {
+    grainStatus("");
+    await postJson("/api/camera/grain", grainRequest(grainInput().value));
+  } catch (error) {
+    grainStatus(error.message);
+    await fetchGrain(); // 服务端拒绝（越界 422）→ 回读权威值复位
+  }
+}
+
+function bindGrainControls() {
+  const input = grainInput();
+  // UI 约束单源 = panel_logic GRAIN_UI（HTML 不硬编码 min/max/step/value）
+  input.min = String(GRAIN_UI.min);
+  input.max = String(GRAIN_UI.max);
+  input.step = String(GRAIN_UI.step);
+  input.value = String(GRAIN_UI.default); // 占位初值，fetchGrain 回读权威值覆盖
+  input.addEventListener("change", submitGrainChange);
+  document.getElementById("grainSaveBtn").addEventListener("click", async () => {
+    try {
+      grainStatus("");
+      await postJson("/api/camera/grain/save", {});
+      grainStatus("已保存到设备档案");
+    } catch (error) {
+      grainStatus(error.message);
+    }
+  });
+  document.getElementById("grainReloadBtn").addEventListener("click", async () => {
+    try {
+      grainStatus("");
+      await postJson("/api/camera/grain/reload", {});
+      await fetchGrain(); // 数值输入回读文件值
+      grainStatus("已重置为文件值");
+    } catch (error) {
+      grainStatus(error.message);
+    }
+  });
+}
+
 // ---------- 托盘框线线宽（#1350） ----------
 // 单值数值输入（毫米，范围/步进 = panel_logic TRAY_LINE_WIDTH_UI）；改动即 POST
 // 生效（写服务端 RenderState，下次出图经快照载荷下发；面板侧同步推
@@ -521,6 +584,8 @@ export function init(panelState, deps) {
   fetchCameraFov().catch((error) => console.error("相机视场角回读失败", error));
   bindExposureControls(); // 通光量（#1414）：先绑控件，再回读运行态
   fetchExposure().catch((error) => console.error("通光量回读失败", error));
+  bindGrainControls(); // 出图颗粒（#1419）：先绑控件，再回读运行态
+  fetchGrain().catch((error) => console.error("出图颗粒回读失败", error));
   bindTrayLineWidthControls(); // 托盘框线线宽（#1350）：先绑控件，再回读运行态
   fetchTrayLineWidth().catch((error) => console.error("托盘框线线宽回读失败", error));
   bindBlockHeightSaveReload(); // 方块高度（#1422）：先绑保存/重置，再回读世界（首次建行）
