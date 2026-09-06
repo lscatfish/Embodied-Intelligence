@@ -1,5 +1,6 @@
 // 后处理设备代码（#924：#914 P0 迁移）。
-// 固定链路：Neutral tone mapping（#908，与 WebGL/JS tone_map_math 同一曲线）
+// 固定链路：Neutral tone mapping（#908，与 WebGL/JS tone_map_math 同一曲线；
+// #1414：通光量曝光增益乘在 Neutral 曲线前，与 JS 同语义）
 // -> NIS 超分或直出；输出统一 BGR uchar（Python 侧零换通道复制）。
 
 #include "postprocess.h"
@@ -36,10 +37,13 @@ __device__ float srgb_oetf(float value) {
     return value <= 0.0031308f ? 12.92f * value : 1.055f * powf(value, 1.0f / 2.4f) - 0.055f;
 }
 
-__device__ float3 neutral_tone_map(float3 color) {
-    color.x = fminf(color.x, 10.0f);
-    color.y = fminf(color.y, 10.0f);
-    color.z = fminf(color.z, 10.0f);
+__device__ float3 neutral_tone_map(float3 color, float exposure) {
+    // 通光量（#1414）：线性域曝光增益乘在 Neutral 曲线前（与 WebGL/JS
+    // tone_map_math 的 exposure 参数同语义；exposure=1.0 → ×1.0f 恒等直通，
+    // 与现状逐位一致——回归红线）
+    color.x = fminf(color.x * exposure, 10.0f);
+    color.y = fminf(color.y * exposure, 10.0f);
+    color.z = fminf(color.z * exposure, 10.0f);
     const float peak = fmaxf(color.x, fmaxf(color.y, color.z));
     const float offset = peak < 0.08f ? peak - 6.25f * peak * peak : 0.04f;
     color.x -= offset;
@@ -61,7 +65,7 @@ __device__ float3 neutral_tone_map(float3 color) {
     return make_float3(saturate(color.x), saturate(color.y), saturate(color.z));
 }
 
-__global__ void tone_map_kernel(const float4* input, float4* output, unsigned int width, unsigned int height) {
+__global__ void tone_map_kernel(const float4* input, float4* output, unsigned int width, unsigned int height, float exposure) {
     const unsigned int x = blockIdx.x * blockDim.x + threadIdx.x;
     const unsigned int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= width || y >= height) {
@@ -69,7 +73,7 @@ __global__ void tone_map_kernel(const float4* input, float4* output, unsigned in
     }
     const unsigned int index = y * width + x;
     const float4 source = input[index];
-    const float3 mapped = neutral_tone_map(make_float3(source.x, source.y, source.z));
+    const float3 mapped = neutral_tone_map(make_float3(source.x, source.y, source.z), exposure);
     output[index] = make_float4(srgb_oetf(mapped.x), srgb_oetf(mapped.y), srgb_oetf(mapped.z), 1.0f);
 }
 
@@ -302,10 +306,10 @@ void check_cuda(cudaError_t result, const char* operation) {
 
 }  // 命名空间
 
-void launch_neutral_tone_map(const float4* input, float4* output, unsigned int width, unsigned int height, cudaStream_t stream) {
+void launch_neutral_tone_map(const float4* input, float4* output, unsigned int width, unsigned int height, cudaStream_t stream, float exposure) {
     const dim3 threads(16, 16);
     const dim3 blocks((width + 15) / 16, (height + 15) / 16);
-    tone_map_kernel<<<blocks, threads, 0, stream>>>(input, output, width, height);
+    tone_map_kernel<<<blocks, threads, 0, stream>>>(input, output, width, height, exposure);
     check_cuda(cudaGetLastError(), "启动 Neutral tone mapping");
 }
 

@@ -13,6 +13,14 @@ layout.yaml + 卡片图片文件（save/load/list/delete + last 指针）；SimW
 持有状态、光源、场景锁、workbench.locked。载入后 IN_SLOT/ON_TABLE 由落点几何再
 推导（tray.slot_at），不持久化 state 字段（单一事实源）。
 
+**schema v2（issue #1424）**：布局 = 纯摆位/朝向子参数，与设备档案 profile 正交
+组合——blocks 只存 color + pose3d（方块尺寸/高度归 profile：边长随 #1421 按色、
+逐块高度归 #1422）；cards 的 x/y/yaw + image 内嵌字节仍为主通道（「任务卡选图归
+profile 侧管理」是方向，本票不拆内嵌通道）。`version: 2`；`save` 恒写 v2。
+**v1 自动迁移**：`load_data` 识别 `version` 缺省/1 → `_migrate_v1` 内存升级
+（块尺寸字段剥除 + 卡位按 A5 钳制），不写盘；迁移代码声明删除时限（见
+`_migrate_v1` docstring）。
+
 last 指针：`<root>/last.txt` 记录最后一次保存或载入的布局名；run_sim 启动时读取并
 恢复（指针缺失/失效/存档损坏 → 警告 + 回默认布局）。保存与载入刷新指针；删除所
 指向的布局时指针一并清除。作为唯一 I/O 层，本模块把 OS 层读失败（文件被独占/
@@ -39,9 +47,17 @@ from pathlib import Path
 import yaml
 
 from robot_protocol.pose import RobotPose
-from simulator.world.entities import BlockColor, LayoutBlock, LayoutCard, LayoutData
+from simulator.world.entities import (
+    CARD_HALF_X,
+    CARD_HALF_Y,
+    SLOT_COLORS,
+    BlockColor,
+    LayoutBlock,
+    LayoutCard,
+    LayoutData,
+)
 from simulator.world.errors import SimulatorError
-from simulator.world.world import SimWorld
+from simulator.world.world import SimWorld, clamp_point_to_fence
 
 # 布局存档根目录：锚定仓库根（本文件位于 <root>/src/simulator/store/layout_store.py），
 # 不随启动工作目录漂移（同 MOUNT_CONFIG_PATH 手法）。data/ 已整体 gitignore，
@@ -200,13 +216,14 @@ class LayoutStore:
 
     @staticmethod
     def _to_yaml(data: LayoutData) -> dict:
-        """LayoutData → 纯 dict（yaml.safe_dump 可直接序列化）。
+        """LayoutData → 纯 dict（yaml.safe_dump 可直接序列化）；**恒写 schema v2**
+        （issue #1424：blocks 纯摆位 color + pose3d，尺寸/高度归 profile 正交组合）。
 
         cards 的 image 键：有图 → 图片文件名（card<slot>.<ext>，由 save 侧已算好），
         无图 → None（不写图片文件）。
         """
         return {
-            "version": 1,
+            "version": 2,
             "workbench": {"x": data.workbench[0], "y": data.workbench[1], "yaw": data.workbench[2]},
             "tray": {"x": data.tray[0], "y": data.tray[1], "yaw": data.tray[2]},
             "blocks": [
@@ -244,8 +261,14 @@ class LayoutStore:
         """读取并严格校验一份布局存档 → LayoutData（纯数据，不碰世界）。
 
         命名校验（防路径穿越）→ 文件缺失/非法 YAML/顶层非映射/未知键/数值类型非法
-        （bool 不是数）或非有限（`.nan`/`.inf`，#1103）/颜色名非法/卡片缺 slot 或重复/
-        方块缺色或越界/slot 越界或缺卡/图片引用非纯文件名 → 一律 SimulatorError 带文件路径。
+        （bool 不是数）或非有限（`.nan`/`.inf`，#1103）/颜色名非法或重复/方块缺六色
+        之一/卡片缺 slot 或重复/slot 越界或缺卡/图片引用非纯文件名 → 一律 SimulatorError
+        带文件路径。#1421 起方块校验放宽为「六色必备各一 + 青/粉/棕可选各至多一」。
+
+        **schema v2（issue #1424）**：`version` 缺省/1 → 先经 `_migrate_v1` 内存升级
+        （块尺寸字段剥除、卡位按 A5 钳制），再走 v2 校验；`version: 2` 直接校验；
+        其余版本拒绝。迁移只发生在载入路径（内存），保存恒写 v2——`_migrate_v1` 声明
+        删除时限（见其 docstring）。
         """
         self._check_name(name)
         path = self.root / name / LAYOUT_FILE
@@ -263,18 +286,30 @@ class LayoutStore:
         if not isinstance(raw, dict):
             raise SimulatorError(f"{path}: 顶层必须是键值映射（version/workbench/tray/blocks/cards）")
         mapping(raw, path, "顶层", ("version", "workbench", "tray", "blocks", "cards"))
-        if raw.get("version") != 1:
-            raise SimulatorError(f"{path}: 不支持的布局存档版本: {raw.get('version')!r}（当前仅支持 version 1）")
+        version = raw.get("version")
+        if version not in (None, 1, 2):
+            raise SimulatorError(
+                f"{path}: 不支持的布局存档版本: {version!r}"
+                "（支持 version 1/2；version 1 载入自动迁移到 v2，保存恒写 v2）"
+            )
+        if version != 2:
+            raw = self._migrate_v1(raw)
         workbench = mapping(require(raw, path, "workbench"), path, "workbench", ("x", "y", "yaw"))
         tray = mapping(require(raw, path, "tray"), path, "tray", ("x", "y", "yaw"))
         blocks = self._parse_blocks(require(raw, path, "blocks"), path)
         cards = self._parse_cards(require(raw, path, "cards"), path)
-        # schema 完整性（评审 F2 前移到校验层）：方块恰为六色各一、任务卡恰为 slot 1/2
-        # 各一——缺一/多一/越界 slot 在载入时拒绝（带路径），杜绝 apply_layout 中途抛错
-        # 留下半应用世界（workbench/tray/blocks 已写、cards 才抛）
-        block_colors = sorted(b.color.value for b in blocks)
-        if block_colors != sorted(c.value for c in BlockColor):
-            raise SimulatorError(f"{path}: 方块颜色集合不完整（应恰为六色各一，得到 {block_colors}）")
+        # schema 完整性（评审 F2 前移到校验层）：六色（托盘槽色 SLOT_COLORS）必备各一、
+        # 青/粉/棕三色可选各至多一（#1421，重复已在 _parse_blocks 拒绝）、任务卡恰为
+        # slot 1/2 各一——缺一/多一/越界 slot 在载入时拒绝（带路径），杜绝 apply_layout
+        # 中途抛错留下半应用世界（workbench/tray/blocks 已写、cards 才抛）
+        required = set(SLOT_COLORS)
+        block_color_set = {b.color for b in blocks}
+        missing = sorted(required - block_color_set, key=lambda c: c.value)
+        if missing:
+            raise SimulatorError(
+                f"{path}: 方块颜色集合不完整（六色必备各一、青/粉/棕三色可选各至多一；"
+                f"缺少 {[c.value for c in missing]}，得到 {sorted(c.value for c in block_color_set)}）"
+            )
         card_slots = sorted(c.slot_index for c in cards)
         if card_slots != [1, 2]:
             raise SimulatorError(f"{path}: 任务卡卡位不完整（应恰为 slot 1/2 各一，得到 {card_slots}）")
@@ -292,6 +327,41 @@ class LayoutStore:
             blocks=blocks,
             cards=cards,
         )
+
+    @staticmethod
+    def _migrate_v1(data: dict) -> dict:
+        """v1 存档 → v2 内存升级（issue #1424；只发生在载入路径，不写盘）。
+
+        **删除时限**：布局 v2 合入后第二个版本删除本方法与迁移测试，届时派子代理
+        全仓扫描残留（少兼容纪律：兼容/迁移必须声明删除时限，到期兼容代码与其测试
+        一起删除）。
+
+        v2 = 纯摆位/朝向，blocks 只存 color + pose3d（尺寸/高度归 profile 正交组合，
+        #1422）——v1 规范本无尺寸/高度键，此处防御性剥除旧版手工并入的
+        size/edge/height（如有），v2 解析层只认 color + pose3d 两种键；
+        cards 的 x/y 按 A5 钳制到合法中心范围（复用 `clamp_point_to_fence` 单一实现：
+        #1423 联动遗留——旧档卡位以 A4 时代的钳制边界（y ±0.555）拖拽落盘，A5 后
+        合法中心界收敛为 x ±0.526 / y ±0.495，出界旧档载入即钳制，与面板拖拽同一
+        语义）；version 升 2。非映射/缺失键原样透传，由 v2 校验层报带路径错误。
+        """
+        blocks = data.get("blocks")
+        if isinstance(blocks, list):
+            blocks = [
+                {key: value for key, value in entry.items() if key not in ("size", "edge", "height")}
+                if isinstance(entry, dict)
+                else entry
+                for entry in blocks
+            ]
+        cards = data.get("cards")
+        if isinstance(cards, list):
+            clamped: list[object] = []
+            for entry in cards:
+                if isinstance(entry, dict) and is_number(entry.get("x")) and is_number(entry.get("y")):
+                    x, y = clamp_point_to_fence(float(entry["x"]), float(entry["y"]), CARD_HALF_X, CARD_HALF_Y)
+                    entry = {**entry, "x": x, "y": y}
+                clamped.append(entry)
+            cards = clamped
+        return {**data, "version": 2, "blocks": blocks, "cards": cards}
 
     @staticmethod
     def _parse_blocks(value: object, path: Path) -> tuple[LayoutBlock, ...]:

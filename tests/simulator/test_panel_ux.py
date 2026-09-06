@@ -156,7 +156,7 @@ def test_right_block_endpoint(rig) -> None:
 
 def test_right_block_endpoint_unknown_color_not_ok(rig) -> None:
     _world, client = rig
-    response = client.post("/api/panel/right_block", json={"color": "cyan"})
+    response = client.post("/api/panel/right_block", json={"color": "magenta"})
     assert response.status_code == 200
     assert response.json()["ok"] is False
 
@@ -269,7 +269,7 @@ def test_rejected_requests_do_not_interrupt_in_flight_animation(wait_until) -> N
             bad_rotate = await ac.post("/api/panel/rotate_yaw", json={"target": "tray", "delta_deg": 10})
             assert bad_rotate.json()["ok"] is False
             assert "档位" in bad_rotate.json()["reason"]
-            bad_right = await ac.post("/api/panel/right_block", json={"color": "cyan"})
+            bad_right = await ac.post("/api/panel/right_block", json={"color": "magenta"})
             assert bad_right.json()["ok"] is False
             response = await rotate_task
             assert response.json() == {"ok": True, "interrupted": False}

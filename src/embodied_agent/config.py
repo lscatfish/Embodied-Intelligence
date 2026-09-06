@@ -94,7 +94,7 @@ class AppConfig(BaseSettings):
     sweep_min_confirmed_ratio: float = 0.67  # finish 质量门：confirmed 点占比低于该值时警告复核（不阻断）
 
     # ─── 全局相机模型（issue #590）───
-    camera_focal_px: float = 2660.4  # 标称焦距（px；3072×2048@60°HFOV，与 simulator/render/camera.py 内参成对，改一处必须同改另一处——issue #640；真机 HFOV 实测后两处同步；自标定只解畸变，换相机/镜头时改这里）
+    camera_focal_px: float = 2660.4  # 标称焦距（px；3072×2048@60°HFOV，真机像素→世界解算先验——真机口径，issue #640/#590）。自 #1413 起仿真侧焦距改由面板视场角旋钮可调（40~80°，profile camera.horizontal_fov_deg 持久化，物理变焦语义），仿真出图 fx 不再与本值成对（仿真与真机各走各的焦距管理）；真机 HFOV 实测治本见 #1408（真机焦距先验标定，与仿真视场角口径区分开）；换相机/镜头时改这里
     # 标定求解是否解畸变（issue #670 期 1）：False = 跳过畸变优化（Nelder-Mead）、
     # 直接零畸变结构求解。finish 时活读 config（与 camera_focal_px 同款），加入
     # config_committer 热生效组（live）。

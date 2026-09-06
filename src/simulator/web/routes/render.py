@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """仿真 Web 面板渲染路由（issue #868；#923/#961/ADR 0025 改造）：环境光档/
-表面材质/镜头畸变/OptiX 档位/托盘框线线宽（16 端点）。
+表面材质/镜头畸变/OptiX 档位/托盘框线线宽/相机视场角/通光量/方块高度（28 端点）。
 
 光照/材质/畸变端点读写共享 `ctx.render_state`（RenderState 唯一运行态，CAPTURE 与
 面板预览两个出图链路消费同一状态——「双 renderer 手工同步」已删，渲染器零状态）。
@@ -10,8 +10,12 @@ OptiX 档位端点（#961）读写 `ctx.optix_profiles`（OptixProfileService）
 循环执行。HTTP 语义：未知档 422（白名单在路由分流）；非 OptiX 后端/切换中/服务
 未就绪 = SimulatorError → 409（全局 handler 之外的显式 409，与端点语义一致）。
 
-`save_camera_distortion`/`load_camera_distortion` 经 `web.app` 模块属性在调用时
-解析（测试 monkeypatch 目标，见 tests/simulator/test_panel_distortion.py）。
+畸变/线宽/视场角的 save/reload 写读目标自 #1412 起为激活渲染档案（经
+`ctx.profile_store`，测试经 create_panel_app 注入 tmp 根目录的 ProfileStore）；
+save 端点的读-改-写落位经 `ProfileStore.merge_into_active`（全仓唯一实现；旧 yaml
+写回链 save_camera_distortion/load_camera_distortion 已删）。相机视场角（#1413：
+物理变焦语义，下次出图经快照 CameraFrame.fx/fy 重算直传——WebGL/OptiX 双端零
+改动）与畸变/线宽同链路；焦距不进 simulator.yaml（#1409 裁决）。
 """
 
 from __future__ import annotations
@@ -23,9 +27,10 @@ from typing import TYPE_CHECKING
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-import simulator.web.app as _app
-from simulator.config.mount import MATERIAL_SURFACES, OPTIX_PROFILES
+from simulator.config.mount import CAMERA_LENS_KEYS, MATERIAL_SURFACES, OPTIX_PROFILES
+from simulator.world.entities import BlockColor, BlockState, validate_block_height
 from simulator.world.errors import SimulatorError
+from simulator.world.layout import resolved_block_heights
 
 if TYPE_CHECKING:
     from simulator.web.app import PanelContext
@@ -57,8 +62,8 @@ class _MaterialActivateRequest(BaseModel):
 class _DistortionRequest(BaseModel):
     """镜头畸变调参请求（#795）：OpenCV 惯例五系数，全量必填。
 
-    k1/k2/k3 径向 + p1/p2 切向（次序与 simulator.yaml camera 节 / project_camera
-    一致）。缺字段/非数值由 pydantic 422 拒绝；系数本身无合法区间（任何实数都有
+    k1/k2/k3 径向 + p1/p2 切向（次序与设备档案 camera.distortion 节 /
+    project_camera 一致）。缺字段/非数值由 pydantic 422 拒绝；系数本身无合法区间（任何实数都有
     数学意义，极端值只是画面难看），不做范围校验。
     """
 
@@ -80,16 +85,56 @@ class _OptixProfileRequest(BaseModel):
 
 
 class _TrayLineWidthRequest(BaseModel):
-    """托盘框线线宽调参请求（#1350）：ring_line_width 米，键名与 simulator.yaml
-    tray_print 节一致。缺字段/非数值由 pydantic 422；范围校验（0.1~0.6mm）单一
+    """托盘框线线宽调参请求（#1350）：ring_line_width 米，键名与档案 tray_print
+    节一致。缺字段/非数值由 pydantic 422；范围校验（0.1~0.6mm）单一
     来源 = config.mount.validate_tray_line_width（RenderState.set_tray_line_width
     内部同源调用，越界 SimulatorError → 本端点 422）。"""
 
     ring_line_width: float
 
 
+class _CameraFovRequest(BaseModel):
+    """相机视场角调参请求（#1413：物理变焦语义）：horizontal_fov_deg 度，键名与
+    档案 camera 节一致。缺字段/非数值由 pydantic 422；范围校验（40~80°）单一
+    来源 = config.mount.validate_camera_fov（RenderState.set_camera_fov 内部同源
+    调用，越界 SimulatorError → 本端点 422）。"""
+
+    horizontal_fov_deg: float
+
+
+class _ExposureRequest(BaseModel):
+    """通光量调参请求（#1414：线性域曝光增益）：exposure 倍数，键名与档案 camera
+    节一致。缺字段/非数值由 pydantic 422；范围校验（0.25~4.0）单一来源 =
+    config.mount.validate_exposure（RenderState.set_exposure 内部同源调用，越界
+    SimulatorError → 本端点 422）。bool 经 pydantic v2 强转为 1.0（与 fov 端点
+    同行为，端点层接受）——bool 的显式拒绝由 validate_exposure 在
+    mount/RenderState/profile 层把关（档案/YAML/内部路径不受 pydantic 强转影响）。
+    """
+
+    exposure: float
+
+
+class _BlockHeightRequest(BaseModel):
+    """方块高度调节请求（#1422）：color = 九色键名、height = 米（协议/档案单位与
+    blocks 节 {color: {height}} 同构）。缺字段/非数值由 pydantic 422；范围校验
+    （10~60mm 量程）单一来源 = world/entities.validate_block_height（零重复规则）；
+    bool 经 pydantic v2 强转为 1.0——bool 的显式拒绝由 validate_block_height 在
+    世界写入/profile/内部路径把关。
+    """
+
+    color: str
+    height: float
+
+
+def _block_heights_payload(world) -> dict:
+    """当前世界逐块高度载荷（米；颜色行序 = 世界块序——六色 + 青/粉/棕，前端按
+    此顺序建行，单一构造：GET 回显与 POST/save/reload 返回共用）。"""
+    return {"heights": {block.color.value: block.height for block in world.blocks}}
+
+
 def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
-    """注册渲染域 12 端点（环境光档/表面材质/镜头畸变/OptiX 档位）。
+    """注册渲染域 28 端点（环境光档/表面材质/镜头畸变/OptiX 档位/托盘框线线宽/
+    相机视场角/通光量/方块高度）。
 
     环境光档语义：光照定义唯一真相源在 simulator.yaml `lighting` 节（经
     RenderState 持有）；POST 只改运行态环境层（set_lighting → RenderState，实际
@@ -103,13 +148,40 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
 
     镜头畸变语义：当前系数权威值 = RenderState（GLSL 后处理与 project_camera
     同一数学模型）；POST 只改运行态（下次出图经快照载荷全量直传生效）；「保存」
-    经 save_camera_distortion 写回 simulator.yaml camera 节（ruamel round-trip
-    保留注释/格式）。默认全零 = 无畸变（「好识别默认场景」红线）。
+    经 `ctx.profile_store.merge_into_active` 把五系数合并写入激活渲染档案（issue
+    #1412：写回目标自 simulator.yaml 迁移至档案，focal/exposure/其余节保留）。
+    默认全零 = 无畸变（「好识别默认场景」红线）。
 
     托盘框线线宽语义（#1350）：当前值权威 = RenderState（WebGL decal 栅格化与
     OptiX 环条几何两端同消费快照字段）；POST 只改运行态；「保存」经
-    save_tray_print_line_width 写回 simulator.yaml tray_print 节。默认 0.2mm，
-    可调范围 0.1~0.6mm（校验单一来源 config.mount.validate_tray_line_width）。
+    `ctx.profile_store.merge_into_active` 写入激活档案 tray_print 节（#1412 与
+    畸变同口径迁移）。默认 0.2mm，可调范围 0.1~0.6mm（校验单一来源
+    config.mount.validate_tray_line_width）。
+
+    相机视场角语义（#1413）：当前值权威 = RenderState（物理变焦语义——POST 只改
+    运行态，下一帧快照的 CameraFrame.fx/fy 按 fov 重算直传，WebGL CapturePayload
+    与 OptiX CameraDesc 双端零改动消费）；「保存」经 `ctx.profile_store.
+    merge_into_active` 写入激活档案 camera 节（与畸变/线宽同链路）；默认 60°，
+    可调范围 40~80°（校验单一来源 config.mount.validate_camera_fov）。焦距不进
+    simulator.yaml（#1409 裁决）；agent 侧 camera_focal_px 为真机解算口径，与
+    仿真视场角的关系见 #1408。
+
+    通光量语义（#1414）：当前值权威 = RenderState（线性域曝光增益——POST 只改
+    运行态，下一帧快照的 exposure 字段直传 WebGL tone map uniform 与 OptiX 后处理
+    内核，两链都在 Neutral 曲线前乘、同一 uniform 语义）；「保存」经
+    `ctx.profile_store.merge_into_active` 写入激活档案 camera 节（与畸变/线宽/
+    视场角同链路）；默认 1.0（= 与未接曝光链路逐位一致），可调范围 0.25~4.0
+    （校验单一来源 config.mount.validate_exposure）。不做自动曝光模拟（design/12
+    §5 修订口径）。
+
+    方块高度语义（#1422）：当前值权威 = 世界块（Block.height——引擎盒体半尺寸
+    与双端渲染都消费它，不是渲染运行态参数；POST 只改世界值 + 重建引擎场景，
+    下次出图经快照 blocks[].height 生效），「保存」经 `ctx.profile_store.
+    merge_into_active` 写入激活档案 blocks 节（{color: {height}}）、「重置」
+    经 resolved_block_heights 解析档案值（缺节/缺色 = 默认布局差异化高度）并
+    重建引擎；默认 = 该色边长、量程 10~60mm（校验单一来源
+    world/entities.validate_block_height）。世界写入前置照 mount.py：运动中 409、
+    场景写入独占窗口（scene_write_window）、被吸盘持有 409。
     """
 
     # ---------- 环境光档（#795 双光源模型；#923 状态收口） ----------
@@ -195,21 +267,20 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
 
     @router.post("/api/camera/distortion/save")
     async def save_distortion() -> dict:
-        """保存畸变系数到 simulator.yaml：把当前运行态五系数写回 camera 节
-        （ruamel round-trip 保留注释/格式/其他节）。只持久化、不改变运行态。
-        写盘在线程池执行（禁事件循环阻塞 I/O）。
-        """
+        """保存畸变系数到激活渲染档案：把当前运行态五系数合并写入激活档案（其余节
+        保留；指针缺失自动补 default）。只持久化、不改变运行态。写盘在线程池执行
+        （禁事件循环阻塞 I/O）。"""
         coeffs = ctx.render_state.view().distortion
-        await asyncio.to_thread(_app.save_camera_distortion, coeffs)
+        await asyncio.to_thread(ctx.profile_store.merge_into_active, distortion=coeffs)
         return ctx.render_state.view().distortion_payload()
 
     @router.post("/api/camera/distortion/reload")
     async def reload_distortion() -> dict:
-        """重置为文件值：从 simulator.yaml 重读畸变五系数重置运行态。文件缺失/
-        键缺省 → 全零（NO_DISTORTION 内置默认，load_camera_distortion 口径）；
-        文件损坏 → SimulatorError（全局 handler 转 409）。读盘在线程池执行。
-        """
-        coeffs = await asyncio.to_thread(_app.load_camera_distortion)
+        """重置为档案值：从激活渲染档案重读畸变五系数重置运行态（指针缺失自动补
+        default；档案损坏 → SimulatorError，全局 handler 转 409）。读盘在线程池
+        执行。"""
+        profile = await asyncio.to_thread(ctx.profile_store.load_active)
+        coeffs = tuple(float(profile.camera["distortion"][key]) for key in CAMERA_LENS_KEYS)
         ctx.render_state.set_distortion(coeffs)
         return ctx.render_state.view().distortion_payload()
 
@@ -235,20 +306,159 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
 
     @router.post("/api/tray-print/line-width/save")
     async def save_tray_line_width() -> dict:
-        """保存线宽到 simulator.yaml tray_print 节（ruamel round-trip 保留注释/
-        其他节）。只持久化、不改变运行态。写盘在线程池执行（禁事件循环阻塞 I/O）。
+        """保存线宽到激活渲染档案 tray_print 节（合并写入，其余节保留；指针缺失
+        自动补 default）。只持久化、不改变运行态。写盘在线程池执行（禁事件循环
+        阻塞 I/O）。
         """
         width = ctx.render_state.view().tray_line_width
-        await asyncio.to_thread(_app.save_tray_print_line_width, width)
+        await asyncio.to_thread(ctx.profile_store.merge_into_active, ring_line_width=width)
         return ctx.render_state.view().tray_line_width_payload()
 
     @router.post("/api/tray-print/line-width/reload")
     async def reload_tray_line_width() -> dict:
-        """重置为文件值：从 simulator.yaml 重读线宽重置运行态（文件缺失/键缺省
-        → 内置默认 0.2mm；非法值 → SimulatorError 409）。读盘在线程池执行。"""
-        width = await asyncio.to_thread(_app.load_tray_print_line_width)
+        """重置为档案值：从激活渲染档案重读线宽重置运行态（指针缺失自动补
+        default；非法值 → SimulatorError 409）。读盘在线程池执行。"""
+        profile = await asyncio.to_thread(ctx.profile_store.load_active)
+        width = float(profile.tray_print["ring_line_width"])
         ctx.render_state.set_tray_line_width(width)
         return ctx.render_state.view().tray_line_width_payload()
+
+    # ---------- 相机视场角（#1413：物理变焦语义，面板调参 + 显式保存写回） ----------
+
+    @router.get("/api/camera/fov")
+    async def get_camera_fov() -> dict:
+        """当前相机水平视场角（度；RenderState 运行态，面板数值输入回显源）。"""
+        return ctx.render_state.view().camera_fov_payload()
+
+    @router.post("/api/camera/fov")
+    async def set_camera_fov(body: _CameraFovRequest) -> dict:
+        """实时调视场角：写共享 RenderState，下一帧快照的 CameraFrame.fx/fy 按新
+        FOV 重算直传（WebGL CapturePayload 与 OptiX CameraDesc 双端零改动消费）。
+        只改运行态，不落盘——持久化走 /api/camera/fov/save（同 #469「调参不自动
+        落盘」定案）。越界（40~80° 外）→ 422。
+        """
+        try:
+            ctx.render_state.set_camera_fov(body.horizontal_fov_deg)
+        except SimulatorError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return ctx.render_state.view().camera_fov_payload()
+
+    @router.post("/api/camera/fov/save")
+    async def save_camera_fov() -> dict:
+        """保存视场角到激活渲染档案 camera 节（合并写入，其余节保留；指针缺失
+        自动补 default）。只持久化、不改变运行态。写盘在线程池执行（禁事件循环
+        阻塞 I/O）。"""
+        fov_deg = ctx.render_state.view().camera_fov_deg
+        await asyncio.to_thread(ctx.profile_store.merge_into_active, horizontal_fov_deg=fov_deg)
+        return ctx.render_state.view().camera_fov_payload()
+
+    @router.post("/api/camera/fov/reload")
+    async def reload_camera_fov() -> dict:
+        """重置为档案值：从激活渲染档案重读视场角重置运行态（指针缺失自动补
+        default；非法值 → SimulatorError 409；旧档案缺键按默认 60° 兼容加载）。
+        读盘在线程池执行。"""
+        profile = await asyncio.to_thread(ctx.profile_store.load_active)
+        ctx.render_state.set_camera_fov(float(profile.camera["horizontal_fov_deg"]))
+        return ctx.render_state.view().camera_fov_payload()
+
+    # ---------- 通光量（#1414：线性域曝光增益，面板调参 + 显式保存写回） ----------
+
+    @router.get("/api/camera/exposure")
+    async def get_exposure() -> dict:
+        """当前通光量（线性曝光增益倍数；RenderState 运行态，面板数值输入回显源）。"""
+        return ctx.render_state.view().exposure_payload()
+
+    @router.post("/api/camera/exposure")
+    async def set_exposure(body: _ExposureRequest) -> dict:
+        """实时调通光量：写共享 RenderState，下一帧快照的 exposure 字段直传
+        WebGL tone map uniform 与 OptiX 后处理内核（Neutral 曲线前乘，两链同一
+        uniform 语义）。只改运行态，不落盘——持久化走 /api/camera/exposure/save
+        （同 #469「调参不自动落盘」定案）。越界（0.25~4.0 外）→ 422。
+        """
+        try:
+            ctx.render_state.set_exposure(body.exposure)
+        except SimulatorError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return ctx.render_state.view().exposure_payload()
+
+    @router.post("/api/camera/exposure/save")
+    async def save_exposure() -> dict:
+        """保存通光量到激活渲染档案 camera 节（合并写入，其余节保留；指针缺失
+        自动补 default）。只持久化、不改变运行态。写盘在线程池执行（禁事件循环
+        阻塞 I/O）。"""
+        exposure = ctx.render_state.view().exposure
+        await asyncio.to_thread(ctx.profile_store.merge_into_active, exposure=exposure)
+        return ctx.render_state.view().exposure_payload()
+
+    @router.post("/api/camera/exposure/reload")
+    async def reload_exposure() -> dict:
+        """重置为档案值：从激活渲染档案重读通光量重置运行态（指针缺失自动补
+        default；非法值 → SimulatorError 409；旧档案缺键/空映射按默认 1.0 兼容
+        加载）。读盘在线程池执行。"""
+        profile = await asyncio.to_thread(ctx.profile_store.load_active)
+        ctx.render_state.set_exposure(float(profile.camera["exposure"]))
+        return ctx.render_state.view().exposure_payload()
+
+    # ---------- 方块高度（#1422：逐块高度可调；随畸变/fov 旋钮链路
+    #           GET 回显 / POST 调参 / save / reload 写读 profile blocks 节） ----------
+
+    @router.get("/api/blocks/height")
+    async def get_block_heights() -> dict:
+        """当前世界逐块高度（米，键序 = 世界块序）：面板逐块数值输入回显源。"""
+        return _block_heights_payload(ctx.world)
+
+    @router.post("/api/blocks/height")
+    async def set_block_height(body: _BlockHeightRequest) -> dict:
+        """实时调单块高度：写世界块 height 并重建引擎场景（盒体半尺寸构造期烘焙进
+        引擎）——即时生效（物理碰撞体与双端渲染随高度），世界渲染快照经
+        blocks[].height 携带（panel_view/出图页同源）。
+
+        世界级写入前置（mount.py 同款）：运动中 409（重建会抽掉插值循环脚下状态）
+        + 场景写入独占窗口（issue #1098 占运动通道 + 在途旋转动画让位）；未知颜色
+        404、越界（10~60mm 外）422、被吸盘持有 409。只改运行态不落盘——持久化走
+        /api/blocks/height/save（同 #469「调参不自动落盘」定案）。
+        """
+        try:
+            color = BlockColor(body.color)
+        except ValueError:
+            raise HTTPException(status_code=404, detail=f"未知方块颜色: {body.color}") from None
+        block = next((b for b in ctx.world.blocks if b.color is color), None)
+        if block is None:
+            raise HTTPException(status_code=404, detail=f"方块颜色不存在于当前世界: {body.color}")
+        if block.state is BlockState.GRIPPED:
+            raise HTTPException(status_code=409, detail=f"方块 {body.color} 被吸盘持有中，先放下再调高度")
+        try:
+            validate_block_height(body.height, where=f"方块 {body.color} 高度")
+        except SimulatorError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if ctx.executor is not None and ctx.executor.busy:
+            raise HTTPException(status_code=409, detail="运动中拒调：请等待当前运动结束后再调节方块高度")
+        async with ctx.scene_write_window():
+            ctx.world.apply_block_heights({color: body.height})
+        return _block_heights_payload(ctx.world)
+
+    @router.post("/api/blocks/height/save")
+    async def save_block_heights() -> dict:
+        """保存当前世界逐块高度到激活档案 blocks 节（merge_into_active 合并写入
+        {color: {height}}——未覆盖颜色与其余节保留；指针缺失自动补 default）。
+        只持久化、不改变运行态。写盘在线程池执行（禁事件循环阻塞 I/O）。"""
+        heights = {block.color.value: block.height for block in ctx.world.blocks}
+        await asyncio.to_thread(ctx.profile_store.merge_into_active, block_heights=heights)
+        return _block_heights_payload(ctx.world)
+
+    @router.post("/api/blocks/height/reload")
+    async def reload_block_heights() -> dict:
+        """重置为档案值：从激活渲染档案重读 blocks 节，经 resolved_block_heights
+        解析出当前世界逐块高度（缺节/缺色 = 默认布局差异化高度）并重建引擎场景
+        （同一重物化路径）。运动中 409；读盘在线程池执行（禁事件循环阻塞 I/O）；
+        档案损坏 → 全局 handler 转 409。"""
+        if ctx.executor is not None and ctx.executor.busy:
+            raise HTTPException(status_code=409, detail="运动中拒调：请等待当前运动结束后再重置方块高度")
+        profile = await asyncio.to_thread(ctx.profile_store.load_active)
+        heights = resolved_block_heights(profile.blocks, (block.color for block in ctx.world.blocks))
+        async with ctx.scene_write_window():
+            ctx.world.apply_block_heights(heights)
+        return _block_heights_payload(ctx.world)
 
     # ---------- OptiX 档位（#961 / ADR 0025 决策 8：运行时档位热切） ----------
 

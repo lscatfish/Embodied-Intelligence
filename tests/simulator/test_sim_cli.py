@@ -48,6 +48,10 @@ def _profile_root_isolated_with_no_texture_synthesis(monkeypatch, tmp_path):
     到 tmp 档案根并写入无纹理材质档案（reflective 无纹理声明，load_materials 注入
     缝的档案化形态）——只伪造 I/O 边界（目录重定向），档案读写仍走真实 ProfileStore
     全路径（名单/校验/指针）。需要自定义档案值的测试再 monkeypatch 覆盖。
+
+    #1412 旧旋钮迁移同样重定向：runner 启动段会读/写 MOUNT_CONFIG_PATH 指向的
+    yaml（迁移会删除旧键）——tmp 空路径（不存在 → 迁移零 I/O），不得触碰真实
+    仓库 simulator.yaml。
     """
     from dataclasses import replace
 
@@ -59,6 +63,7 @@ def _profile_root_isolated_with_no_texture_synthesis(monkeypatch, tmp_path):
     store.save("default", replace(default_profile(), materials={"table": "reflective"}))
     store.write_active("default")
     monkeypatch.setattr(runner_module, "ProfileStore", lambda _root: store)
+    monkeypatch.setattr(runner_module, "MOUNT_CONFIG_PATH", tmp_path / "simulator.yaml")
 
 
 async def _run_sim_with_fake_renderers(**kwargs):
@@ -556,10 +561,10 @@ def test_run_sim_render_state_receives_materials(monkeypatch, tmp_path, wait_unt
 
 
 def test_run_sim_render_state_receives_profile_values(monkeypatch, tmp_path, wait_until):
-    """runner 渲染状态接线（issue #1410）：RenderState 初值来自激活档案——畸变/
-    托盘框线线宽/材质三节都取 data/sim_profiles 激活档案（替换原先直接
-    load_camera_distortion/load_tray_print_line_width/load_materials 的装配），
-    面板三个 GET 端点回显档案值（默认档案值与 simulator.yaml 现行默认一致，
+    """runner 渲染状态接线（issue #1410/#1413）：RenderState 初值来自激活档案——
+    畸变/托盘框线线宽/相机视场角/材质四节都取 data/sim_profiles 激活档案（替换原先
+    直接 load_camera_distortion/load_tray_print_line_width/load_materials 的装配），
+    面板对应 GET 端点回显档案值（默认档案值与 simulator.yaml 现行默认一致，
     其余既有测试均走 fixture 默认档案）。"""
     from dataclasses import replace
 
@@ -579,7 +584,8 @@ def test_run_sim_render_state_receives_profile_values(monkeypatch, tmp_path, wai
             camera={
                 "focal": {},
                 "distortion": {"k1": 0.1, "k2": -0.02, "p1": 0.0, "p2": 0.0, "k3": 0.03},
-                "exposure": {},
+                "exposure": 1.0,
+                "horizontal_fov_deg": 47.0,
             },
             tray_print={"ring_line_width": 0.00035},
             materials={"table": "white_paper", "tray_board": "tray_default"},
@@ -620,6 +626,7 @@ def test_run_sim_render_state_receives_profile_values(monkeypatch, tmp_path, wai
                 assert (await http.get(f"{endpoints.panel_url}/api/tray-print/line-width")).json() == {
                     "ring_line_width": 0.00035
                 }
+                assert (await http.get(f"{endpoints.panel_url}/api/camera/fov")).json() == {"horizontal_fov_deg": 47.0}
                 listed = (await http.get(f"{endpoints.panel_url}/api/materials")).json()
                 assert listed["surfaces"]["table"]["active"] == "white_paper"
         finally:
@@ -629,7 +636,125 @@ def test_run_sim_render_state_receives_profile_values(monkeypatch, tmp_path, wai
     asyncio.run(_run())
 
 
-# ---------- DO_00 腕部光（#795 双光源模型；#923 渲染零状态演进） ----------
+def test_run_sim_applies_profile_block_heights(monkeypatch, tmp_path, wait_until):
+    """runner 接线（issue #1422）：启动装配把激活档案 blocks 节（经 resolved_block_heights
+    ——缺色 = 默认布局差异化高度）应用到世界块；面板 GET /api/blocks/height 回显生效值。"""
+    from dataclasses import replace
+
+    import httpx
+
+    import simulator.runner as runner_module
+    from simulator.store.profile_store import ProfileStore, default_profile
+
+    root = tmp_path / "profiles"
+    store = ProfileStore(root)
+    store.save("比赛档", replace(default_profile(), blocks={"red": {"height": 0.045}}))
+    store.write_active("比赛档")
+    monkeypatch.setattr(runner_module, "ProfileStore", lambda _root: store)
+
+    started: list[SimEndpoints] = []
+
+    async def _run() -> None:
+        task = asyncio.create_task(
+            _run_sim_with_fake_renderers(
+                host="127.0.0.1",
+                robot_port=0,
+                vision_port=0,
+                panel_port=0,
+                seed=42,
+                image_dir=tmp_path / "images",
+                time_scale=100.0,
+                layout_root=tmp_path / "layouts",
+                on_started=started.append,
+            )
+        )
+        try:
+            await wait_until(lambda: started, timeout=5.0)
+            assert started, "仿真三件套未在超时内就绪"
+            endpoints = started[0]
+            async with httpx.AsyncClient(trust_env=False) as http:
+                data = (await http.get(f"{endpoints.panel_url}/api/blocks/height")).json()
+                assert data["heights"]["red"] == pytest.approx(0.045)  # 档案覆盖生效
+                assert data["heights"]["blue"] == pytest.approx(0.03)  # 未覆盖 = 默认布局高度
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(_run())
+
+
+def test_run_sim_migrates_legacy_knobs_before_profile_load(monkeypatch, tmp_path, wait_until):
+    """runner 启动早期接线（issue #1412）：migrate_legacy_knobs 在 load_active 读
+    初值**之前**执行——simulator.yaml 含旧键 → 启动完成后激活档案携带旧键值
+    （面板两个回显端点回显的是迁移后的档案值，且 yaml 旧键被清除、安装键保留）。
+
+    迁移顺序是本测试的断言对象：若迁移放在 load_active 之后，RenderState 初值
+    会取迁移前的默认档案（全零），面板 GET 即回显零 —— 测序失败。
+    """
+    from dataclasses import replace
+
+    import httpx
+
+    import simulator.runner as runner_module
+    from simulator.store.profile_store import ProfileStore, default_profile
+
+    yaml_path = tmp_path / "simulator.yaml"
+    yaml_path.write_text(
+        "camera:\n  dx: 0.08\n  k1: -0.2\n  k2: 0.05\n  p1: 0.001\n  p2: -0.002\n  k3: 0.01\n"
+        "tray_print:\n  ring_line_width: 0.00035\n",
+        encoding="utf-8",
+    )
+    store = ProfileStore(tmp_path / "profiles")
+    store.save("default", replace(default_profile(), materials={"table": "reflective"}))
+    store.write_active("default")
+    monkeypatch.setattr(runner_module, "ProfileStore", lambda _root: store)
+    monkeypatch.setattr(runner_module, "MOUNT_CONFIG_PATH", yaml_path)
+
+    started: list[SimEndpoints] = []
+
+    async def _run() -> None:
+        task = asyncio.create_task(
+            _run_sim_with_fake_renderers(
+                host="127.0.0.1",
+                robot_port=0,
+                vision_port=0,
+                panel_port=0,
+                seed=42,
+                image_dir=tmp_path / "images",
+                time_scale=100.0,
+                layout_root=tmp_path / "layouts",
+                on_started=started.append,
+            )
+        )
+        try:
+            await wait_until(lambda: started, timeout=5.0)
+            assert started, "仿真三件套未在超时内就绪"
+            endpoints = started[0]
+            # 迁移后的激活档案 = 旧键值；面板回显端点消费同一 RenderState 初值
+            profile = store.load_active()
+            assert profile.camera["distortion"]["k1"] == pytest.approx(-0.2)
+            assert profile.camera["distortion"]["k3"] == pytest.approx(0.01)
+            assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
+            async with httpx.AsyncClient(trust_env=False) as http:
+                assert (await http.get(f"{endpoints.panel_url}/api/camera/distortion")).json() == {
+                    "k1": -0.2,
+                    "k2": 0.05,
+                    "p1": 0.001,
+                    "p2": -0.002,
+                    "k3": 0.01,
+                }
+                assert (await http.get(f"{endpoints.panel_url}/api/tray-print/line-width")).json() == {
+                    "ring_line_width": 0.00035
+                }
+            # yaml 旧键被清除（安装键 dx 保留）
+            text = yaml_path.read_text(encoding="utf-8")
+            assert "k1" not in text and "ring_line_width" not in text
+            assert "dx: 0.08" in text
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(_run())
 
 
 def test_default_world_light_on_initial_state():
@@ -768,6 +893,93 @@ async def test_run_sim_empty_layout_root_default_layout(tmp_path, wait_until):
     await asyncio.gather(task, return_exceptions=True)
 
 
+def _make_nine_archive(root: Path, name: str) -> None:
+    """用 LayoutStore 对 default_world(nine_blocks=True) 存档一份九块布局（last 随 save 刷新）。"""
+    LayoutStore(root).save(default_world(nine_blocks=True, seed=42), name)
+
+
+@pytest.mark.asyncio
+async def test_run_sim_nine_blocks_enables_nine_block_layout(tmp_path, wait_until):
+    """run_sim 九块接线（#1421 评审 Spec P1）：nine_blocks=True → 世界九块（六色 +
+    青/粉/棕三色全在）；默认 False 六块行为不变（既有用例覆盖）。"""
+    root = tmp_path / "layouts"
+    root.mkdir()  # 无 last 指针 → 默认九块布局
+    started: list[SimEndpoints] = []
+
+    task = asyncio.create_task(
+        _run_sim_with_fake_renderers(
+            host="127.0.0.1",
+            robot_port=0,
+            vision_port=0,
+            panel_port=0,
+            seed=7,
+            image_dir=tmp_path / "images",
+            time_scale=100.0,
+            layout_root=root,
+            nine_blocks=True,
+            on_started=started.append,
+        )
+    )
+    await wait_until(lambda: started, timeout=5.0)  # 最多等 5s 面板进入服务态
+    assert started, "仿真三件套未在超时内就绪"
+    endpoints = started[0]
+    async with httpx.AsyncClient(trust_env=False) as http:
+        response = await http.get(f"{endpoints.panel_url}/api/snapshot")
+    assert response.status_code == 200
+    blocks = response.json()["blocks"]
+    assert len(blocks) == 9
+    assert {b["color"] for b in blocks} == {
+        "red",
+        "orange",
+        "yellow",
+        "green",
+        "blue",
+        "purple",
+        "cyan",
+        "pink",
+        "brown",
+    }
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_run_sim_nine_blocks_archive_on_six_block_world_falls_back(tmp_path, wait_until):
+    """块集错配启动恢复兜底（#1421 评审 P1）：last 指向九块存档、六块启动（默认）→
+    apply_layout 写前块集校验拒绝 → 既有「存档不可恢复 → 警告 + 回默认布局」兜住，
+    起来为六块默认布局（红块默认位——拒绝非静默部分应用/半应用）。"""
+    root = tmp_path / "layouts"
+    _make_nine_archive(root, "九块")
+    started: list[SimEndpoints] = []
+
+    task = asyncio.create_task(
+        _run_sim_with_fake_renderers(
+            host="127.0.0.1",
+            robot_port=0,
+            vision_port=0,
+            panel_port=0,
+            seed=7,
+            image_dir=tmp_path / "images",
+            time_scale=100.0,
+            layout_root=root,
+            on_started=started.append,
+        )
+    )
+    await wait_until(lambda: started, timeout=5.0)  # 最多等 5s 面板进入服务态
+    assert started, "仿真三件套未在超时内就绪"
+    endpoints = started[0]
+    async with httpx.AsyncClient(trust_env=False) as http:
+        response = await http.get(f"{endpoints.panel_url}/api/snapshot")
+    assert response.status_code == 200
+    blocks = response.json()["blocks"]
+    assert len(blocks) == 6  # 回退默认六块（九块存档未被部分应用）
+    red = next(b for b in blocks if b["color"] == "red")
+    assert red["x"] == pytest.approx(-0.20, abs=1e-3)
+    assert red["y"] == pytest.approx(-0.10, abs=1e-3)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
 @pytest.mark.asyncio
 async def test_run_sim_corrupt_last_layout_falls_back_to_default(tmp_path, wait_until):
     """last 指针指向损坏存档（截断 yaml）→ 启动不阻塞，警告 + 回默认布局（用户故事 11）。"""
@@ -882,6 +1094,7 @@ def test_sim_help_lists_all_options():
         "--image-dir",
         "--time-scale",
         "--capture-fail",
+        "--nine-blocks",
     ):
         assert option in result.output
 
@@ -918,11 +1131,20 @@ def test_sim_forwards_options(monkeypatch, tmp_path):
         "image_dir": str(tmp_path / "imgs"),
         "time_scale": 5.0,
         "capture_fail": True,
+        "nine_blocks": False,
         # 工具头安装参数（ADR 0018）：CLI 启动时从 simulator.yaml 加载（同 CWD 口径）
         "mount": load_toolhead_mount(),
     }
     assert "127.0.0.1:18888" in result.output
     assert "ROBOT_HOST" in result.output and "VISION_HOST" in result.output
+
+
+def test_sim_nine_blocks_flag(monkeypatch):
+    """--nine-blocks 开关转发给 run_sim（#1421 运行态启用入口）；不传默认 False。"""
+    result, captured = _invoke_sim(monkeypatch, ["--nine-blocks"])
+    assert result.exit_code == 0
+    assert captured["nine_blocks"] is True
+    assert "九块模式" in result.output  # 启动横幅标注九块（六块默认不标注）
 
 
 def test_sim_defaults_from_env(monkeypatch, tmp_path):

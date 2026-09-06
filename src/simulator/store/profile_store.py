@@ -8,17 +8,30 @@
 
 档案字段口径与分工：
 
-- `camera` 节：`focal` / `distortion` / `exposure` 三键。`distortion` 实测值
-  （k1/k2/p1/p2/k3，OpenCV 惯例次序，键序固定），喂 `RenderState` 畸变初值；
-  `focal` / `exposure` 为 #1413/#1414 预留节，当前占位为空映射；
+- `camera` 节：`focal` / `distortion` / `exposure` / `horizontal_fov_deg` 四键。
+  `distortion` 实测值（k1/k2/p1/p2/k3，OpenCV 惯例次序，键序固定），喂
+  `RenderState` 畸变初值；`horizontal_fov_deg` 为相机水平视场角（度，
+  #1413 与焦距同一语义：物理变焦，喂 RenderState 视场角初值，默认 60°、
+  校验单一实现 `config/mount.validate_camera_fov`）；`exposure` 为通光量
+  （线性域曝光增益，#1414，喂 RenderState 曝光初值，默认 1.0、范围 0.25~4.0、
+  校验单一实现 `config/mount.validate_exposure`——旧档案的 exposure 空映射
+  占位（{}）按默认 1.0 兼容加载，不判损坏）；`focal` 为预留节，当前占位为
+  空映射；
 - `tray_print` 节：`ring_line_width`（托盘框线线宽，米，默认 0.2mm，#1350）；
 - `materials` 节：{surface: 材质档案名}，surface 白名单与 config/mount.py
   同源（`MATERIAL_SURFACES`）；
-- `blocks` 节：{color: {height}}，#1422 预留消费，当前可为空映射。
+- `blocks` 节：{color: {height}}，逐块高度（米，#1422）——颜色名限定九色
+  （BlockColor 值，未知颜色拒绝）、height 经 `world/entities.validate_block_height`
+  单源校验（有限正数、10~60mm 量程）；空映射 = 未覆盖（世界块取默认布局高度）；
+  **缺 blocks 键兼容旧档案**（#1409/#1422 之间生成的档案节内为空映射占位，
+  缺键按空映射加载不判损坏，与 camera 节 fov/exposure 缺键兼容同一口径；
+  新写出的档案始终含该键——save 侧 DTO 必含）。
 
-**与 simulator.yaml 的关系**：profile 只覆盖畸变/线宽/材质三个渲染面，lighting/
-render/camera 安装外参等仍从 simulator.yaml 加载（`config/mount.py` 零改动）；
-归档旧键的搬迁是 #1412，本票不做。
+**与 simulator.yaml 的关系**：profile 覆盖畸变/线宽/材质三个渲染面，lighting/
+render/camera 安装外参等仍从 simulator.yaml 加载（`config/mount.py`）；simulator.yaml
+里的畸变/线宽旧键经 `config/mount.migrate_legacy_knobs`（#1412）启动搬迁进档案。
+`merge_into_active` 是「读激活档案 → 覆盖给定节 → 写回」的全仓单源实现（#1412
+评审 P1-1），面板 save 端点与旧键搬迁共用。
 
 激活指针：`<root>/active.txt` 记录当前激活档案名（同 layout_store last.txt 模式）；
 `load_active` 指针缺失 → `default` 档案缺失则补建、已存在只补写指针不覆盖（对齐
@@ -43,19 +56,25 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
 
 import yaml
 
 from simulator.config.mount import (
+    CAMERA_LENS_KEYS,
+    DEFAULT_CAMERA_FOV_DEG,
+    DEFAULT_EXPOSURE,
     DEFAULT_MATERIALS,
     DEFAULT_TRAY_LINE_WIDTH_M,
     MATERIAL_SURFACES,
+    validate_camera_fov,
+    validate_exposure,
     validate_tray_line_width,
 )
 from simulator.store.layout_store import mapping, num, require
+from simulator.world.entities import BlockColor, validate_block_height
 from simulator.world.errors import SimulatorError
 
 # 档案根目录：锚定仓库根（本文件位于 <root>/src/simulator/store/profile_store.py），
@@ -68,11 +87,16 @@ ACTIVE_FILE = "active.txt"
 DEFAULT_PROFILE_NAME = "default"
 # 档案名白名单：中英文字母/数字/下划线/连字符，长度 1-32（文件系统安全过滤）
 _PROFILE_NAME_RE = re.compile(r"^[0-9A-Za-z_\-\u4e00-\u9fff]{1,32}$")
-# camera 节子键白名单（focal/exposure 为 #1413/#1414 预留节，当前仅空映射合法）
-_CAMERA_KEYS = ("focal", "distortion", "exposure")
-# 畸变五系数键序（键序固定 = OpenCV 惯例次序；与 config/mount.py `_CAMERA_LENS_KEYS`
-# 镜像——该常量在 mount.py 为私有，档案 schema 的键序契约在此公开）
-DISTORTION_KEYS = ("k1", "k2", "p1", "p2", "k3")
+# camera 节子键白名单（focal 为预留节，当前仅空映射合法；exposure 为 #1414
+# 通光量数值键（线性域曝光增益）；horizontal_fov_deg 为 #1413 相机水平视场角，度）
+_CAMERA_KEYS = ("focal", "distortion", "exposure", "horizontal_fov_deg")
+# camera 节内的映射子键（exposure/horizontal_fov_deg 是数值键，不从 _CAMERA_KEYS 泛化）
+_CAMERA_MAPPING_KEYS = ("focal", "distortion")
+# 畸变五系数键序（OpenCV 惯例次序，键序单一来源 = config/mount.CAMERA_LENS_KEYS，
+# issue #1412 评审遗留 S-4：load 消费/merge_into_active 落位/档案 schema/runner
+# 装配共用同一份定义，防止两份键序漂移导致畸变静默错位）；名字保留
+# DISTORTION_KEYS 供档案域消费方（runner 装配、键序契约测试）沿用
+DISTORTION_KEYS = CAMERA_LENS_KEYS
 # 顶层节白名单
 _PROFILE_SECTIONS = ("version", "camera", "tray_print", "materials", "blocks")
 
@@ -83,10 +107,12 @@ _log = logging.getLogger(__name__)
 class ProfileData:
     """一份已校验的渲染档案纯数据（不碰 I/O 的 DTO）。
 
-    - `camera`：{focal: {}, distortion: {k1..k3: float}, exposure: {}}；
+    - `camera`：{focal: {}, distortion: {k1..k3: float}, exposure: float,
+      horizontal_fov_deg: float}；
     - `tray_print`：{ring_line_width: float}；
     - `materials`：{surface: 材质档案名}；
-    - `blocks`：{color: {height: float}}，#1422 预留。
+    - `blocks`：{color: {height: float}}，逐块高度（米，#1422——颜色名=九色
+      BlockColor 值、height 经 validate_block_height 校验；空映射 = 未覆盖）。
 
     值全部经 `load_data`/`save` 校验（MappingProxyType 冻结）；默认档案由
     `default_profile()` 构造（现行各默认值汇聚）。
@@ -99,20 +125,54 @@ class ProfileData:
 
 
 def default_profile() -> ProfileData:
-    """内置默认档案：畸变全零、线宽默认 0.2mm、材质默认两节（与 simulator.yaml
-    各节现行默认一致，config/mount.py 单一来源——改默认只动 mount.py）。"""
+    """内置默认档案：畸变全零、线宽默认 0.2mm、相机视场角 60°、通光量 1.0、
+    材质默认两节（与 simulator.yaml 各节现行默认一致，config/mount.py 单一
+    来源——改默认只动 mount.py）。"""
     return ProfileData(
         camera=MappingProxyType(
             {
-                "focal": MappingProxyType({}),  # #1413 预留
+                "focal": MappingProxyType({}),  # 预留
                 "distortion": MappingProxyType({key: 0.0 for key in DISTORTION_KEYS}),
-                "exposure": MappingProxyType({}),  # #1414 预留
+                "exposure": DEFAULT_EXPOSURE,  # #1414 通光量（线性域曝光增益）
+                "horizontal_fov_deg": DEFAULT_CAMERA_FOV_DEG,  # #1413
             }
         ),
         tray_print=MappingProxyType({"ring_line_width": DEFAULT_TRAY_LINE_WIDTH_M}),
         materials=MappingProxyType(dict(DEFAULT_MATERIALS)),
-        blocks=MappingProxyType({}),  # #1422 预留
+        blocks=MappingProxyType({}),  # #1422 空映射 = 未覆盖（世界块取默认布局高度）
     )
+
+
+def _effective_exposure(raw: object, path: Path) -> float:
+    """camera.exposure 兼容解析（#1414）：键自旧 schema 的**空映射占位**（{}）
+    迁移为数值——缺键/空映射按默认 1.0 加载不判损坏（与 #1413
+    horizontal_fov_deg 缺键兼容同一口径；拒绝会令全部既有档案启动失败）；
+    其余（非数值/越界/非空映射）经 validate_exposure 单一实现抛 SimulatorError。
+    """
+    if raw is None or raw == {}:
+        return DEFAULT_EXPOSURE
+    return validate_exposure(raw, where=f"{path}: camera.exposure")
+
+
+def _validate_block_spec(color: object, spec: object, path: Path) -> None:
+    """blocks 节单条校验（load/save 同源，#1422）：颜色名合法（九色 BlockColor 值，
+    未知颜色拒绝）+ 值必须是恰好含 height 键的映射 + height 经
+    `world/entities.validate_block_height` 单源校验（有限正数、10~60mm 量程，
+    越界/非数值 SimulatorError 带路径）。"""
+    if not isinstance(color, str) or not color.strip():
+        raise SimulatorError(f"{path}: `blocks` 键必须是颜色名（非空字符串），得到 {color!r}")
+    try:
+        BlockColor(color)
+    except ValueError:
+        valid = ", ".join(c.value for c in BlockColor)
+        raise SimulatorError(f"{path}: `blocks.{color}` 颜色名非法（合法颜色：{valid}）") from None
+    if not isinstance(spec, Mapping):
+        raise SimulatorError(f"{path}: `blocks.{color}` 必须是键值映射（含 height 键，#1422）")
+    # 共享 mapping() 校验辅助只认 dict（防未知键白名单查找）：DTO 侧的
+    # MappingProxyType 先 dict() 归一（yaml 原始 dict 同路径无副作用）
+    height_map = mapping(dict(spec), path, f"blocks.{color}", ("height",))
+    height = num(require(height_map, path, "height"), path, f"blocks.{color}.height")
+    validate_block_height(height, where=f"{path}: blocks.{color}.height")
 
 
 class ProfileStore:
@@ -139,25 +199,31 @@ class ProfileStore:
     @staticmethod
     def _validate_data(data: ProfileData, path: Path) -> None:
         """ProfileData 结构校验（save 前把关，与 load 侧 `_validate` 同口径）：四节
-        均须为键值映射、camera 含 focal/distortion/exposure（distortion 五键齐全）、
-        tray_print 含 ring_line_width、blocks 每个值为映射——畸形 DTO（调用方任意
-        构造的公开 dataclass）一律 SimulatorError 带目标路径，不泄漏裸
-        KeyError/TypeError。"""
+        均须为键值映射、camera 含 focal/distortion（distortion 五键齐全）、exposure
+        与 horizontal_fov_deg（0.25~4.0 / 40~80° 范围，validate_exposure /
+        validate_camera_fov 单一实现）、tray_print 含 ring_line_width、blocks 每个
+        值为映射——畸形 DTO（调用方任意构造的公开 dataclass）一律 SimulatorError
+        带目标路径，不泄漏裸 KeyError/TypeError。"""
         for key in ("camera", "tray_print", "materials", "blocks"):
             if not isinstance(getattr(data, key), Mapping):
                 raise SimulatorError(f"{path}: `{key}` 必须是键值映射")
         camera = data.camera
-        for key in _CAMERA_KEYS:
+        for key in _CAMERA_MAPPING_KEYS:
             if key not in camera or not isinstance(camera[key], Mapping):
                 raise SimulatorError(f"{path}: `camera.{key}` 必须是键值映射")
         for key in DISTORTION_KEYS:
             if key not in camera["distortion"]:
                 raise SimulatorError(f"{path}: `camera.distortion` 缺少 `{key}` 键")
+        if "horizontal_fov_deg" not in camera:
+            raise SimulatorError(f"{path}: `camera` 缺少 `horizontal_fov_deg` 键")
+        validate_camera_fov(camera["horizontal_fov_deg"], where=f"{path}: camera.horizontal_fov_deg")
+        if "exposure" not in camera:
+            raise SimulatorError(f"{path}: `camera` 缺少 `exposure` 键")
+        validate_exposure(camera["exposure"], where=f"{path}: camera.exposure")
         if "ring_line_width" not in data.tray_print:
             raise SimulatorError(f"{path}: `tray_print` 缺少 `ring_line_width` 键")
         for color, spec in data.blocks.items():
-            if not isinstance(spec, Mapping):
-                raise SimulatorError(f"{path}: `blocks.{color}` 必须是键值映射（每个值含 height 键，#1422 预留）")
+            _validate_block_spec(color, spec, path)
 
     @staticmethod
     def _to_yaml(data: ProfileData) -> dict:
@@ -167,7 +233,11 @@ class ProfileStore:
         不再做异常收敛。"""
         return {
             "version": 1,
-            "camera": {key: dict(data.camera[key]) for key in _CAMERA_KEYS},
+            "camera": {
+                **{key: dict(data.camera[key]) for key in _CAMERA_MAPPING_KEYS},
+                "exposure": data.camera["exposure"],
+                "horizontal_fov_deg": data.camera["horizontal_fov_deg"],
+            },
             "tray_print": {"ring_line_width": data.tray_print["ring_line_width"]},
             "materials": dict(data.materials),
             "blocks": {color: dict(spec) for color, spec in data.blocks.items()},
@@ -184,13 +254,23 @@ class ProfileStore:
         if raw.get("version") != 1:
             raise SimulatorError(f"{path}: 不支持的档案版本: {raw.get('version')!r}（当前仅支持 version 1）")
         camera = mapping(require(raw, path, "camera"), path, "camera", _CAMERA_KEYS)
-        # focal/exposure 为 #1413/#1414 预留节：允许键集为空（未知键拒绝），
-        # 后续票扩展白名单时同步本处
+        # focal 为预留节：允许键集为空（未知键拒绝），后续票扩展白名单时
+        # 同步本处
         mapping(require(camera, path, "focal"), path, "camera.focal", ())
         distortion = mapping(require(camera, path, "distortion"), path, "camera.distortion", DISTORTION_KEYS)
         for key in DISTORTION_KEYS:
             num(require(distortion, path, key), path, f"camera.distortion.{key}")
-        mapping(require(camera, path, "exposure"), path, "camera.exposure", ())
+        # camera.exposure（#1414）：**缺键/旧空映射占位（{}）兼容旧档案**——
+        # #1414 之前生成的档案 exposure 为预留空映射，按默认 1.0 加载不判损坏
+        # （拒绝会让全部既有档案启动失败，与 #1413 fov 缺键兼容同一红线）；
+        # 值非法（非数值/越界）仍 SimulatorError。
+        _effective_exposure(camera.get("exposure"), path)
+        # camera.horizontal_fov_deg（#1413）：**缺键兼容旧档案**——#1413 之前生成的
+        # 档案无此键，按默认 60° 加载不判损坏（拒绝会让全部既有档案启动失败，违背
+        # 「默认行为不变」红线）；值非法（越界/非数值）仍 SimulatorError。save 侧面
+        # 要求 DTO 必含该键（_validate_data）——新写出的档案永远完整。
+        fov_raw = camera.get("horizontal_fov_deg", DEFAULT_CAMERA_FOV_DEG)
+        validate_camera_fov(fov_raw, where=f"{path}: camera.horizontal_fov_deg")
         tray_print = mapping(require(raw, path, "tray_print"), path, "tray_print", ("ring_line_width",))
         width = num(require(tray_print, path, "ring_line_width"), path, "tray_print.ring_line_width")
         # 可调范围 0.1~0.6mm 校验复用 config/mount.validate_tray_line_width 单一实现
@@ -200,14 +280,11 @@ class ProfileStore:
         for surface, name in materials.items():
             if not isinstance(name, str) or not name.strip():
                 raise SimulatorError(f"{path}: `materials.{surface}` 必须是非空字符串（材质档案名），得到 {name!r}")
-        blocks = require(raw, path, "blocks")
+        blocks = raw.get("blocks", {})  # #1422 缺键兼容旧档案：缺 blocks 键按空映射（未覆盖）加载
         if not isinstance(blocks, dict):
-            raise SimulatorError(f"{path}: `blocks` 必须是键值映射（每个值含 height 键，#1422 预留）")
+            raise SimulatorError(f"{path}: `blocks` 必须是键值映射（每个值含 height 键，#1422）")
         for color, spec in blocks.items():
-            if not isinstance(color, str) or not color.strip():
-                raise SimulatorError(f"{path}: `blocks` 键必须是颜色名（非空字符串），得到 {color!r}")
-            height_map = mapping(spec, path, f"blocks.{color}", ("height",))
-            num(require(height_map, path, "height"), path, f"blocks.{color}.height")
+            _validate_block_spec(color, spec, path)
 
     # ---------- 保存 ----------
 
@@ -254,13 +331,16 @@ class ProfileStore:
         distortion = camera["distortion"]
         tray_print = raw["tray_print"]
         materials = raw["materials"]
-        blocks = raw["blocks"]
+        blocks = raw.get("blocks", {})  # #1422 缺键兼容旧档案（_validate 已按空映射通过）
         return ProfileData(
             camera=MappingProxyType(
                 {
                     "focal": MappingProxyType(dict(camera["focal"])),
                     "distortion": MappingProxyType({key: float(distortion[key]) for key in DISTORTION_KEYS}),
-                    "exposure": MappingProxyType(dict(camera["exposure"])),
+                    # _validate 已按缺键/空映射默认 1.0 兼容旧档案：此处取值恒为浮点
+                    "exposure": _effective_exposure(camera.get("exposure"), path),
+                    # _validate 已按缺键默认 60° 兼容旧档案：此处取值恒为浮点
+                    "horizontal_fov_deg": float(camera.get("horizontal_fov_deg", DEFAULT_CAMERA_FOV_DEG)),
                 }
             ),
             tray_print=MappingProxyType({"ring_line_width": float(tray_print["ring_line_width"])}),
@@ -353,6 +433,63 @@ class ProfileStore:
             self.write_active(DEFAULT_PROFILE_NAME)
             return default_profile()
         return self.load_data(name)
+
+    # ---------- 激活档案合并写回（单源读-改-写，issue #1412） ----------
+
+    def merge_into_active(
+        self,
+        *,
+        distortion: tuple[float, float, float, float, float] | None = None,
+        ring_line_width: float | None = None,
+        horizontal_fov_deg: float | None = None,
+        exposure: float | None = None,
+        block_heights: Mapping[str, float] | None = None,
+    ) -> None:
+        """把给定渲染节的当前值合并写入激活档案（「读-改-写」全仓唯一实现，#1412）。
+
+        三步：`load_active()` 读激活档案（指针缺失自动补 default + 写指针，与启动
+        装配同口径）→ 只覆盖给定节（`distortion` 五系数按 `CAMERA_LENS_KEYS` 键序
+        组装、`ring_line_width` 单键、`horizontal_fov_deg` 单键、`exposure` 单键
+        （#1414）、`block_heights` 逐色 {color: height}（#1422——只覆盖给定颜色，
+        其余颜色与未覆盖节保留原值；颜色名/量程校验在下游 save 侧同源把关）；
+        focal / materials 与未覆盖节保留原值）→ `save` 写回同名激活档案。
+        「调参不自动落盘、保存显式写回」（#469 面板 save 端点）与「旧键值覆盖档案
+        对应节」（#1412 迁移冲突优先）是同一落位语义的两个消费方。档案损坏/非法 →
+        SimulatorError（保存端转 409 / 迁移原样抛出），不静默覆盖；fov/exposure
+        越界在 save 侧校验（validate_camera_fov / validate_exposure 单一实现），
+        不提前重复校验。
+        """
+        base = self.load_active()
+        name = self.read_active()
+        assert name is not None  # load_active 返回前已保证激活指针就位（缺失补 default + 写指针）
+        camera = base.camera
+        if distortion is not None or horizontal_fov_deg is not None or exposure is not None:
+            camera = MappingProxyType(
+                {
+                    "focal": base.camera["focal"],
+                    "distortion": MappingProxyType(
+                        {key: value for key, value in zip(CAMERA_LENS_KEYS, distortion, strict=True)}
+                    )
+                    if distortion is not None
+                    else base.camera["distortion"],
+                    "exposure": base.camera["exposure"] if exposure is None else float(exposure),
+                    "horizontal_fov_deg": (
+                        base.camera["horizontal_fov_deg"] if horizontal_fov_deg is None else float(horizontal_fov_deg)
+                    ),
+                }
+            )
+        tray_print = base.tray_print
+        if ring_line_width is not None:
+            tray_print = MappingProxyType({"ring_line_width": ring_line_width})
+        blocks = base.blocks
+        if block_heights is not None:
+            blocks = MappingProxyType(
+                {
+                    **{color: MappingProxyType(dict(spec)) for color, spec in base.blocks.items()},
+                    **{color: MappingProxyType({"height": float(height)}) for color, height in block_heights.items()},
+                }
+            )
+        self.save(name, replace(base, camera=camera, tray_print=tray_print, blocks=blocks))
 
 
 # ---------- 模块级便捷入口（root 显式传递时自动实例化，仅薄委托） ----------

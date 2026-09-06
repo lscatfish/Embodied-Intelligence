@@ -17,8 +17,11 @@ import pytest
 
 from robot_protocol.pose import quaternion_to_rotation_matrix
 from simulator.world import coords
-from simulator.world.entities import BLOCK_EDGE
+from simulator.world.entities import BLOCK_EDGE_BY_COLOR, BlockColor
 from simulator.world.spring import SUCTION_TIP_RADIUS
+
+# 方块 30mm（默认六块边长单一数据源 BLOCK_EDGE_BY_COLOR，#1421）
+BLOCK_EDGE = BLOCK_EDGE_BY_COLOR[BlockColor.RED]
 
 # ---------- table_to_base / base_to_table 正变换/逆变换（x/y 一组） ----------
 

@@ -81,7 +81,7 @@ def test_move_block_updates_world_and_snapshot(rig) -> None:
 
 def test_move_block_unknown_color_404(rig) -> None:
     _world, client = rig
-    assert client.post("/api/blocks/cyan/move", json={"x": 0.0, "y": 0.0, "yaw": 0.0}).status_code == 404
+    assert client.post("/api/blocks/magenta/move", json={"x": 0.0, "y": 0.0, "yaw": 0.0}).status_code == 404
 
 
 def test_move_gripped_block_rejected(rig) -> None:

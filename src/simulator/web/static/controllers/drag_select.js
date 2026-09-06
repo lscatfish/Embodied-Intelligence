@@ -49,6 +49,12 @@ function sceneEntities() {
   return scene.entities;
 }
 
+// 被拖/点选方块的边长（米，按块；非方块对象返回 undefined——拖拽钳制只需方块
+// 半尺寸，其余 kind 走 geometry 其他半尺寸/#1421 per-block edge 唯一来源）
+function blockEdgeFor(color) {
+  return state.latestView?.blocks.find((b) => b.color === color)?.edge;
+}
+
 // pollView 读取拖拽冻结/epoch 判定快照（observers 经 deps 注入读取，两读数时间点
 // 分别对应「请求发出时捕获」与「响应到达时读取」，语义见 observers.pollView）
 export function getDragPollState() {
@@ -174,7 +180,7 @@ function bindPointerEvents() {
     const center = clampDragPreview(
       state.latestView.workbench,
       dragMove(dragging, base.bx, base.by),
-      dragHalfSize(dragging.kind, state.latestView.geometry),
+      dragHalfSize(dragging.kind, state.latestView.geometry, blockEdgeFor(dragging.color)),
       state.latestView.geometry.table_half_extent
     );
     if (dragging.kind === "workbench") {
@@ -248,7 +254,7 @@ function bindPointerEvents() {
     const center = clampDragPreview(
       wb,
       dragPreviewCenter(base.bx, base.by, target.offset),
-      dragHalfSize(target.kind, state.latestView.geometry),
+      dragHalfSize(target.kind, state.latestView.geometry, blockEdgeFor(target.color)),
       state.latestView.geometry.table_half_extent
     );
     // 提交起点 epoch（issue #1107）：提交 await 期间若用户再次 pointerdown 建新拖拽

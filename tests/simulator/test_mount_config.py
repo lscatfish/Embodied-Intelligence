@@ -31,12 +31,12 @@ from simulator.config.mount import (
     load_render_config,
     load_toolhead_mount,
     load_tray_print_line_width,
-    save_camera_distortion,
+    migrate_legacy_knobs,
     save_render_optix_profile,
     save_toolhead_mount,
-    save_tray_print_line_width,
 )
 from simulator.render.camera import NO_DISTORTION
+from simulator.store.profile_store import DEFAULT_PROFILE_NAME, ProfileStore, default_profile
 from simulator.world.entities import CAMERA_DX_DEFAULT
 from simulator.world.errors import SimulatorError
 from simulator.world.spring import SUCTION_REST_LENGTH
@@ -258,42 +258,7 @@ def test_save_toolhead_mount_roundtrip_preserves_distortion_keys(tmp_path) -> No
     assert saved["camera"]["k3"] == pytest.approx(0.05)
 
 
-# ---------- 畸变系数写回（save_camera_distortion，#795 面板畸变调参「保存」） ----------
-
-
-def test_save_camera_distortion_roundtrip_preserves_comments_and_other_keys(tmp_path) -> None:
-    """畸变保存写回（#795）：五键按 OpenCV 次序落 yaml，注释/安装键/其他节原样保留
-    （ruamel round-trip），写回后 load_camera_distortion 读回同值。"""
-    path = tmp_path / "simulator.yaml"
-    path.write_text(
-        "# 顶注释\ncamera:\n  dx: 0.08  # 安装键行内注释\n  k1: 0.0\nsuction:\n  rest_length: 0.06\n",
-        encoding="utf-8",
-    )
-    save_camera_distortion((-0.2, 0.05, 0.001, -0.002, 0.01), path)
-    text = path.read_text(encoding="utf-8")
-    assert "顶注释" in text and "行内注释" in text
-    saved = yaml.safe_load(text)
-    # 五键全量写回（缺省的 k2/p1/p2/k3 补齐），次序由 load 对拍
-    assert load_camera_distortion(path) == (-0.2, 0.05, 0.001, -0.002, 0.01)
-    assert saved["camera"]["dx"] == pytest.approx(0.08)  # 安装键不动（mount 保存的职责）
-    assert saved["suction"]["rest_length"] == pytest.approx(0.06)  # 其他节不动
-
-
-def test_save_camera_distortion_creates_missing_file(tmp_path) -> None:
-    """文件缺失 → 新建（只含 camera 节五畸变键），读回同值。"""
-    path = tmp_path / "sub" / "simulator.yaml"
-    save_camera_distortion((0.1, 0.0, 0.0, 0.0, 0.0), path)
-    assert load_camera_distortion(path) == (0.1, 0.0, 0.0, 0.0, 0.0)
-
-
-def test_save_camera_distortion_rejects_wrong_length(tmp_path) -> None:
-    """系数非 5 个 → ValueError（校验单一来源 = camera.validate_distortion，与
-    VirtualCamera 构造同口径，不静默截断/补零）。"""
-    with pytest.raises(ValueError, match="5"):
-        save_camera_distortion((0.1, 0.2), tmp_path / "simulator.yaml")
-
-
-# ---------- 托盘框线线宽（tray_print 节，#1350 面板可调 + 显式保存） ----------
+# ---------- 托盘框线线宽（tray_print 节，#1350 加载 + 显式保存迁移至档案） ----------
 
 
 def test_tray_line_width_missing_file_returns_default(tmp_path) -> None:
@@ -304,29 +269,6 @@ def test_tray_line_width_missing_file_returns_default(tmp_path) -> None:
     assert load_tray_print_line_width(path) == DEFAULT_TRAY_LINE_WIDTH_M  # 节缺省
     path.write_text("tray_print:\n", encoding="utf-8")
     assert load_tray_print_line_width(path) == DEFAULT_TRAY_LINE_WIDTH_M  # 键缺省
-
-
-def test_tray_line_width_roundtrip(tmp_path) -> None:
-    """保存写回 tray_print 节（保留注释/其他节）→ load 读回同值。"""
-    path = tmp_path / "simulator.yaml"
-    path.write_text("# 顶注释\ncamera:\n  dx: 0.08  # 行内注释\n", encoding="utf-8")
-    save_tray_print_line_width(0.0003, path)
-    text = path.read_text(encoding="utf-8")
-    assert "顶注释" in text and "行内注释" in text
-    assert yaml.safe_load(text)["camera"]["dx"] == pytest.approx(0.08)  # 其他节不动
-    assert load_tray_print_line_width(path) == pytest.approx(0.0003)
-
-
-def test_tray_line_width_out_of_range_rejected(tmp_path) -> None:
-    """越界（0.1~0.6mm 外）/ 非数值：load 与 save 同源校验（validate_tray_line_width）
-    抛 SimulatorError——不出现「能写进文件却读不回来」的值。"""
-    path = tmp_path / "simulator.yaml"
-    for bad in (0.00005, 0.001, "thin"):
-        with pytest.raises(SimulatorError, match="tray_print.ring_line_width"):
-            save_tray_print_line_width(bad, path)
-        path.write_text(yaml.safe_dump({"tray_print": {"ring_line_width": bad}}), encoding="utf-8")
-        with pytest.raises(SimulatorError, match="tray_print.ring_line_width"):
-            load_tray_print_line_width(path)
 
 
 def test_tray_print_unknown_key_rejected(tmp_path) -> None:
@@ -495,7 +437,42 @@ def test_lighting_definition_payload_shape() -> None:
     assert payload["presets"]["default"]["sun"]["cast_shadow"] is True
     assert payload["wrist"]["shadow"]["map_size"] == 1024
     assert payload["shadow"]["bound"] == pytest.approx(0.9)
-    assert payload["pathtrace"]["env_intensity_scale"] == pytest.approx(0.65)
+    assert payload["pathtrace"]["env_intensity_scale"] == pytest.approx(0.80)
+
+
+def test_repo_lighting_config_tuned_values_anchor() -> None:
+    """仓库根 simulator.yaml `lighting` 节现行值锚（#1418 光照氛围对齐实拍定稿）。
+
+    生产运行态（runner/面板）经 `load_lighting_config()` 缺省路径读仓库根
+    simulator.yaml，本锚锁该节现行值——防后续调参/回退漂移；内置
+    DEFAULT_LIGHTING（mount.py 回退表）自 #1418 起与本节逐键同值（同一套
+    对齐后的光照），变更须两处同改并同步本锚与 test_params.py 锚。重点锁
+    #1418 的三处语义：阳光 azimuth 翻转（实拍阴影在方块左下 → position.y =
+    +0.9，三档同步）、环境光提亮、主光尺寸软化阴影。
+    """
+    config = load_lighting_config()  # 缺省路径 = 仓库根 simulator.yaml
+    default = config.definition.presets["default"]
+    assert default.ambient.color == "0xffffff"
+    assert default.ambient.intensity == pytest.approx(0.95)
+    assert default.sun.color == "0xffffff"
+    assert default.sun.intensity == pytest.approx(1.55)
+    assert list(default.sun.position) == pytest.approx([0.9, 0.9, 1.5])
+    assert config.definition.pathtrace.key_light_size == pytest.approx(0.65)
+    assert config.definition.pathtrace.env_intensity_scale == pytest.approx(0.80)
+    assert config.definition.pathtrace.key_intensity_scale == pytest.approx(6.5)
+    # 三档 position 同步翻转（同一现场顶灯、同一灯位；dim/ambient_only 只改强度语义）
+    for pid in ("default", "dim", "ambient_only"):
+        assert list(config.definition.presets[pid].sun.position) == pytest.approx([0.9, 0.9, 1.5])
+
+
+def test_lighting_definition_single_source_value_consistency() -> None:
+    """yaml lighting 节现行值与内置回退表逐键同值（#1418 单源约定）——改一侧不变更另一侧即红。
+
+    两侧绝对值锚（yaml 锚 / test_params.py 派生锚）是乘积型或单侧型，可能两锚齐绿而
+    双源已分叉；本条直接比对 payload 全量（公开 API：load_lighting_config 与
+    LightingDefinition.payload，不碰私有），防「同一状态多处拆装」漂移。
+    """
+    assert load_lighting_config().definition.payload() == DEFAULT_LIGHTING.payload()
 
 
 # ---------- 表面材质激活名（materials 节，issue #742 / #752 PR-3） ----------
@@ -519,10 +496,10 @@ def test_materials_missing_file_returns_defaults(tmp_path) -> None:
 
 
 def test_materials_loaded(tmp_path) -> None:
-    """合法 materials 节 → 原样返回（surface → 档案名）。"""
+    """合法 materials 节 → 原样返回（surface → 档案名；#1415 托盘可切 foam_board）。"""
     path = tmp_path / "simulator.yaml"
-    path.write_text("materials:\n  table: white_paper\n  tray_board: tray_default\n", encoding="utf-8")
-    assert load_materials(path) == {"table": "white_paper", "tray_board": "tray_default"}
+    path.write_text("materials:\n  table: white_paper\n  tray_board: foam_board\n", encoding="utf-8")
+    assert load_materials(path) == {"table": "white_paper", "tray_board": "foam_board"}
 
 
 def test_materials_partial_falls_back_to_default_per_surface(tmp_path) -> None:
@@ -785,7 +762,7 @@ def test_optix_profiles_mirror_native_registry() -> None:
 )  # 真 GPU 出图同组串行（#891 补编组；#926 统一 render_gpu 组）：多 headless 浏览器/OptiX 并发抢独显互相拖超时
 @pytest.mark.webgl_gpu  # GPU 串行组标记（#902）：解锁 `-m "not webgl_gpu"` 快速通道
 @pytest.mark.asyncio
-async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path) -> None:
+async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path, monkeypatch) -> None:
     """面板帧走预览分辨率（issue #642）：run_sim 三件套下 /api/frame.jpeg 为
     768×512（WebGL 预览渲染器），CAPTURE 侧仍为全分辨率 3072×2048（runner 传给
     vision_server 的渲染器不变，分辨率由 WebGLRenderer 语义测试锁定）。
@@ -799,8 +776,12 @@ async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path) -> None:
     import httpx
     import numpy as np
 
+    import simulator.runner as runner_module
     from simulator.runner import SimEndpoints, run_sim
 
+    # 旧旋钮迁移（issue #1412）在 runner 启动段读/写 simulator.yaml——重定向到
+    # tmp 路径（不存在 → 迁移零 I/O），不得触碰真实仓库 simulator.yaml
+    monkeypatch.setattr(runner_module, "MOUNT_CONFIG_PATH", tmp_path / "simulator.yaml")
     started: list[SimEndpoints] = []
     task = asyncio.create_task(
         run_sim(
@@ -830,3 +811,146 @@ async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path) -> None:
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+# ---------- 旧旋钮键搬迁（issue #1412：simulator.yaml → 激活渲染档案） ----------
+#
+# 语义：profile 系统合入后 camera.k1..k3 / tray_print.ring_line_width 的持久化面
+# 迁移到激活渲染档案；migrate_legacy_knobs 把旧键值写入激活档案（指针缺失自动补
+# default）并从 yaml 删除旧键（ruamel round-trip 保留注释/其余键），返回迁移键
+# 清单。冲突优先 = 旧键值覆盖激活档案对应节（用户显式调过；落位单源 =
+# ProfileStore.merge_into_active）。迁移函数与本节用例为过渡期临时搬迁：profile
+# 系统合入后第二个版本删除本函数与其测试，以及随之失去全部生产调用方的
+# load_camera_distortion / load_tray_print_line_width / load_materials（含各自
+# 测试；save_camera_distortion / save_tray_print_line_width 已于 #1412 先删），
+# 届时派子代理全仓扫描残留（少兼容约定）。
+
+
+def test_migrate_legacy_knobs_moves_values_and_cleans_yaml(tmp_path) -> None:
+    """含全套旧键的 yaml → 迁移后激活档案（自动补 default）拿到旧键值、yaml 旧键
+    被删除（安装键/注释/tray_print 空节保留策略 = 整体删除），返回被迁移键清单。"""
+    yaml_path = tmp_path / "simulator.yaml"
+    yaml_path.write_text(
+        "# 顶注释\n"
+        "camera:\n"
+        "  dx: 0.08  # 安装键注释保留\n"
+        "  k1: -0.2\n"
+        "  k2: 0.05\n"
+        "  p1: 0.001\n"
+        "  p2: -0.002\n"
+        "  k3: 0.01\n"
+        "tray_print:\n"
+        "  ring_line_width: 0.00035\n",
+        encoding="utf-8",
+    )
+    store = ProfileStore(tmp_path / "sim_profiles")
+    migrated = migrate_legacy_knobs(yaml_path, store)
+    assert migrated == [
+        "camera.k1",
+        "camera.k2",
+        "camera.p1",
+        "camera.p2",
+        "camera.k3",
+        "tray_print.ring_line_width",
+    ]
+    profile = store.load_data(DEFAULT_PROFILE_NAME)
+    assert profile.camera["distortion"] == {
+        "k1": pytest.approx(-0.2),
+        "k2": pytest.approx(0.05),
+        "p1": pytest.approx(0.001),
+        "p2": pytest.approx(-0.002),
+        "k3": pytest.approx(0.01),
+    }
+    assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
+    assert store.read_active() == DEFAULT_PROFILE_NAME
+    text = yaml_path.read_text(encoding="utf-8")
+    assert "k1" not in text and "ring_line_width" not in text
+    assert "顶注释" in text and "安装键注释保留" in text  # round-trip 保留注释
+    assert "dx: 0.08" in text  # 安装键保留
+    assert "tray_print" not in text  # 剥空节整体删除
+    # 迁移后 yaml 不残留旧键：load 各 loader 正常（缺省回落）
+    assert load_camera_distortion(yaml_path) == (0.0, 0.0, 0.0, 0.0, 0.0)
+    assert load_tray_print_line_width(yaml_path) == DEFAULT_TRAY_LINE_WIDTH_M
+
+
+def test_migrate_legacy_knobs_idempotent_and_noop_without_legacy_keys(tmp_path) -> None:
+    """部分旧键（仅 k1）→ 只迁 yaml 里存在的键（档案补齐五键，缺省键落默认）；
+    二次调用幂等（返回 []、文件字节不变）；无旧键 → 返回 [] 且档案目录不被创建
+    （零 I/O）。"""
+    yaml_path = tmp_path / "simulator.yaml"
+    yaml_path.write_text("camera:\n  dx: 0.08\n  k1: -0.2\n", encoding="utf-8")
+    store = ProfileStore(tmp_path / "sim_profiles")
+    first = migrate_legacy_knobs(yaml_path, store)
+    assert first == ["camera.k1"]  # 只报 yaml 里实际存在的旧键
+    assert store.load_active().camera["distortion"] == {
+        "k1": pytest.approx(-0.2),
+        "k2": 0.0,
+        "p1": 0.0,
+        "p2": 0.0,
+        "k3": 0.0,
+    }
+    before = yaml_path.read_text(encoding="utf-8")
+    assert migrate_legacy_knobs(yaml_path, store) == []
+    assert yaml_path.read_text(encoding="utf-8") == before
+    noop_path = tmp_path / "no_legacy.yaml"
+    noop_path.write_text("camera:\n  dx: 0.08\n", encoding="utf-8")
+    empty_store = ProfileStore(tmp_path / "empty_profiles")
+    assert migrate_legacy_knobs(noop_path, empty_store) == []
+    assert not empty_store.root.exists()
+
+
+def test_migrate_legacy_knobs_overrides_active_profile_sections(tmp_path) -> None:
+    """冲突优先：激活档案已有定制值 → 旧键值覆盖对应节（旧键是用户显式调过的值）；
+    未迁移的节（只迁线宽时畸变节）保留档案原值。"""
+    from dataclasses import replace
+
+    yaml_path = tmp_path / "simulator.yaml"
+    yaml_path.write_text("tray_print:\n  ring_line_width: 0.00035\n", encoding="utf-8")
+    store = ProfileStore(tmp_path / "sim_profiles")
+    custom = replace(
+        default_profile(),
+        camera={
+            "focal": {},
+            "distortion": {"k1": 0.12, "k2": -0.03, "p1": 0.0, "p2": 0.0, "k3": 0.05},
+            "exposure": 1.0,
+            "horizontal_fov_deg": 65.0,
+        },
+        tray_print={"ring_line_width": 0.0001},
+        materials={"table": "white_paper", "tray_board": "tray_default"},
+    )
+    store.save(DEFAULT_PROFILE_NAME, custom)
+    store.write_active(DEFAULT_PROFILE_NAME)
+    assert migrate_legacy_knobs(yaml_path, store) == ["tray_print.ring_line_width"]
+    profile = store.load_active()
+    assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)  # 旧键覆盖
+    assert profile.camera["distortion"] == dict(custom.camera["distortion"])  # 未迁移节保留
+    assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
+    assert "ring_line_width" not in yaml_path.read_text(encoding="utf-8")
+
+
+def test_migrate_legacy_knobs_writes_active_named_profile(tmp_path) -> None:
+    """激活指针指向非 default 具名档案 → 旧键值写入该档案（default 档案不被动）。"""
+    yaml_path = tmp_path / "simulator.yaml"
+    yaml_path.write_text("camera:\n  k1: -0.2\n  k2: 0.05\n  k3: 0.01\n", encoding="utf-8")
+    store = ProfileStore(tmp_path / "sim_profiles")
+    store.save("比赛档", default_profile())
+    store.write_active("比赛档")
+    assert migrate_legacy_knobs(yaml_path, store) == [
+        "camera.k1",
+        "camera.k2",
+        "camera.k3",
+    ]  # 只报 yaml 里实际存在的旧键（p1/p2 不在文件里）
+    assert store.load_data("比赛档").camera["distortion"]["k1"] == pytest.approx(-0.2)
+    assert store.read_active() == "比赛档"
+    assert "k1" not in yaml_path.read_text(encoding="utf-8")
+
+
+def test_migrate_legacy_knobs_invalid_value_raises(tmp_path) -> None:
+    """旧键值非法（bool 非数值）→ SimulatorError（不搬坏值进档案，yaml 不被改动）。"""
+    yaml_path = tmp_path / "simulator.yaml"
+    yaml_path.write_text("camera:\n  k1: true\n", encoding="utf-8")
+    store = ProfileStore(tmp_path / "sim_profiles")
+    with pytest.raises(SimulatorError, match="k1"):
+        migrate_legacy_knobs(yaml_path, store)
+    assert "k1" in yaml_path.read_text(encoding="utf-8")  # yaml 原样（不半清半留）
+    assert not store.root.exists()
