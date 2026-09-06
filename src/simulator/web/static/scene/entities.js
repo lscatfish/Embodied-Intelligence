@@ -14,6 +14,7 @@
 
 import * as THREE from "three";
 import { blockGrainMaps } from "./textures/index.js";
+import { surfaceTexture } from "./surface_texture.js";
 
 // 方块九色/槽色块 RGB 纯色（原 PinholeRenderer BLOCK_FACE_BGR 各值 BGR→hex；
 // 六色 HSV 落在检测管线各色域中段，必检出——webgl 语义测试锁定；青/粉/棕为
@@ -31,6 +32,11 @@ export const COLOR_RGB = {
 };
 // 台面：中性低饱和灰（TABLE_BGR (128,128,128) → hex，S=0 不入检测色域）
 export const TABLE_COLOR = 0x808080;
+// 打印斑驳调制图（issue #1417 槽色块/方块贴纸打印质感）：规范资源 id 与 Python
+// render/textures.py BLOCK_PRINT_MOTTLE_TEXTURE_ID 逐一对应（test_params.py 跨
+// 语言锁一致）——纹理字节经快照 surface_textures 通道下发（ADR 0027），贴纸/
+// 槽色块共用同一调制图（material.map 单一调制通道，替换原 grain 在贴纸上的角色）
+export const PRINT_MOTTLE_TEXTURE_ID = "surface/print_mottle/v1/albedo";
 // 托盘板：暖灰（TRAY_BOARD_BGR (100,110,120) → hex，S≈42 低于全部色域 S 下限）
 export const TRAY_BOARD_COLOR = 0x786e64;
 // 方块侧面色（issue #742 / #752 PR-3）：按真机改白/浅灰哑光（旧中灰 0x646464 与
@@ -94,6 +100,13 @@ export function buildEntities(view, baseGroup) {
   trayGroup.add(trayBoard);
   baseGroup.add(trayGroup);
 
+  // 打印斑驳（issue #1417）：贴纸/槽色块共用一份调制图（实拍基准槽位色块是
+  // 打印色——轻微斑驳 + 纸纹；乘性低幅 ≤±3%，色相/饱和度数学不变）。纹理字节
+  // 来自 Python 规范资源（快照 surface_textures 通道下发，出图页缓存先于实体
+  // 构建就绪）；面板观察窗无 Python 纹理链 → null 平涂（与 table/托盘板同
+  // 口径，#990）；白坯本体保留 grain（塑料颗粒，不在本票范围）
+  const printMottle = surfaceTexture(PRINT_MOTTLE_TEXTURE_ID);
+
   const slotMeshes = {};
   for (const slot of view.tray.slots) {
     const color = slot.color;
@@ -102,7 +115,7 @@ export function buildEntities(view, baseGroup) {
       new THREE.PlaneGeometry(slot_patch_half * 2, slot_patch_half * 2),
       // 受光材质（PR-2 前为 MeshBasicMaterial 恒亮）：光影模式下槽色块随光照变化
       // 才真实；高粗糙度保持色感接近原恒亮观感（六色可检由 webgl 语义测试锁定）
-      new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.9, metalness: 0.0 })
+      new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.9, metalness: 0.0, map: printMottle })
     );
     patch.receiveShadow = true;
     patch.position.z = plate_thickness / 2 + 0.0005; // 略高于板面
@@ -111,8 +124,9 @@ export function buildEntities(view, baseGroup) {
   }
 
   const blockMeshes = {};
-  // 方块细颗粒（拟真渲染）：白坯/贴纸共用一份近白噪声贴图（块与块同纹不同位——
-  // UV 各自独立平铺，同图不显眼；确定性种子生成）。扰动 ±1.5%，不动检测色域
+  // 方块细颗粒（拟真渲染）：白坯本体专用近白噪声贴图（块与块同纹不同位——
+  // UV 各自独立平铺，同图不显眼；确定性种子生成）。扰动 ±1.5%，不动检测色域；
+  // 自 #1417 起贴纸侧改用打印斑驳调制图（printMottle），本 grain 只留本体
   const grain = blockGrainMaps(THREE);
   for (const block of blocks) {
     const color = block.color;
@@ -138,10 +152,12 @@ export function buildEntities(view, baseGroup) {
     group.add(body);
     // 贴纸面片：与本体贴面同尺寸、抬 0.1mm 防 z-fighting（真机方块即白坯 + 顶面
     // 彩色贴面形态）；哑光贴纸略带光泽（roughness 0.55 同旧彩色面口径）。
+    // 贴纸 = 打印件：map 挂打印斑驳调制图（#1417，替换旧 grain——同一调制通道
+    // 不叠加第二条），面板观察窗无纹理链时 map=null 平涂、COLOR_RGB 基准不动。
     // 不投影（贴面薄板投影只会给本体阴影添痤疮），接收阴影保持落影正确
     const sticker = new THREE.Mesh(
       new THREE.PlaneGeometry(edge, edge),
-      new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.55, metalness: 0.0, map: grain.map })
+      new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.55, metalness: 0.0, map: printMottle })
     );
     sticker.position.z = edge / 2 + 0.0001; // PlaneGeometry 原生面朝 +Z
     sticker.receiveShadow = true;

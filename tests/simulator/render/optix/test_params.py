@@ -24,6 +24,12 @@ from render_testkit import make_render_state  # noqa: E402
 
 from simulator.config.mount import DEFAULT_TRAY_LINE_WIDTH_M  # noqa: E402
 from simulator.render.camera import VirtualCamera  # noqa: E402
+
+# 接线锁豁免注释（tests/AGENTS.md 核心纪律 2「断言只走公开接口，禁 ._ 私有」）：
+# _BLOCK_FACE_SRGB 是跨语言颜色单一源接线锁——JS entities.js COLOR_RGB 与 Python
+# 表互锁（test_block_face_colors_match_entities_js 逐色比对），锁的是「两表恒一致」
+# 的装配关系而非参数值，属既有豁免模式；#1417 新断言（打印色分类/绑定锚）沿用
+# 同一表作期望集，理由相同（改 JS 颜色必须双端同步，正是本锁的意义所在）
 from simulator.render.optix.params import (  # noqa: E402
     _BLOCK_FACE_SRGB,
     _RING_COUNT,
@@ -33,6 +39,7 @@ from simulator.render.optix.params import (  # noqa: E402
     static_scene_desc_from_snapshot,
     texture_descs_from_snapshot,
 )
+from simulator.render.textures import BLOCK_PRINT_MOTTLE_TEXTURE_ID  # noqa: E402
 from simulator.world.layout import default_world  # noqa: E402
 
 # entities.js 路径（六色单一源；跨语言一致性锁定用）
@@ -119,6 +126,7 @@ class TestStaticScene:
         assert {material.id for material in others if material.texture_id is not None} == {
             "table/painted_steel",
             "tray_board/tray_default",
+            *{f"block/{color}" for color in _BLOCK_FACE_SRGB},
         }
 
     def test_card_instances_reference_own_slot_material(self, snapshot):
@@ -152,7 +160,9 @@ class TestStaticScene:
 
     def test_texture_descs_map_from_snapshot_textures(self, snapshot):
         """texture_descs_from_snapshot 唯一映射（#955）：只消费 snapshot.card_textures，
-        id=card/<slot>，像素/指纹逐字段同源；不读 TaskCard.image（原始字节已清空）。"""
+        id=card/<slot>，像素/指纹逐字段同源；不读 TaskCard.image（原始字节已清空）。
+        #1417 起方块贴纸/槽色块的 print_mottle 固定资源与表面档案纹理同一通道
+        下发（固定场景属性，无绑定 surface）。"""
         from simulator.render.snapshot import RenderSnapshot
 
         textures = texture_descs_from_snapshot(snapshot)
@@ -163,6 +173,7 @@ class TestStaticScene:
             "surface/steel/v1/normal",
             "surface/paper/v2/albedo",
             "surface/paper/v2/roughness",
+            "surface/print_mottle/v1/albedo",
         ]
         assert all(card.image_bytes is None for card in snapshot.world.task_cards)  # 原始字节不进 adapter
         assert isinstance(snapshot, RenderSnapshot)
@@ -211,19 +222,46 @@ class TestStaticScene:
         assert tray.repeat_u == pytest.approx(0.297 / 0.9)
         assert tray.repeat_v == pytest.approx(0.21 / 0.9)
 
-    def test_fixed_materials_use_lambertian_degenerate_params(self, snapshot):
-        """六色/固定色/卡材质全部走 Lambertian 精确退化组（m=0/r=1/cc=0，#948 防线）。"""
+    def test_printed_and_fixed_materials_use_lambertian_degenerate_params(self, snapshot):
+        """全部非 surface 材质走 Lambertian 精确退化组（m=0/r=1/cc=0，#948 防线）。
+
+        材质分类（issue #1417）：「打印色」= block/*（九色贴纸/槽色块，diffuse ×
+        print_mottle 调制纹理）+ card/*（任务卡，白 diffuse × 卡纹理）——纹理只
+        退 diffuse 调制、不改变退化组；「固定色」= block_side/tray_print_ink/
+        flange/suction（纯 diffuse）。"""
         scene = static_scene_desc_from_snapshot(snapshot)
         surfaces = {"table/painted_steel", "tray_board/tray_default"}
-        fixed = [material for material in scene.materials if material.id not in surfaces]
-        assert fixed, "固定色材质清单为空（场景结构变化，本测试需同步）"
-        for material in fixed:
+        others = [material for material in scene.materials if material.id not in surfaces]
+        assert others, "非 surface 材质清单为空（场景结构变化，本测试需同步）"
+        for material in others:
             assert (material.metalness, material.roughness, material.clearcoat, material.clearcoat_roughness) == (
                 0.0,
                 1.0,
                 0.0,
                 0.0,
             ), f"{material.id} 未取 Lambertian 退化组"
+        printed = {material.id for material in others if material.texture_id is not None}
+        assert printed == {f"block/{color}" for color in _BLOCK_FACE_SRGB} | {"card/1", "card/2"}
+        fixed = {material.id for material in others if material.texture_id is None}
+        assert fixed == {"block_side", "tray_print_ink", "flange", "suction"}
+
+    def test_block_materials_bind_print_mottle_texture(self, snapshot):
+        """槽色块/贴纸共享打印斑驳纹理（issue #1417）：block/* 材质 texture_id =
+        print_mottle albedo（RGB8/sRGB 待 device 侧 srgb_to_linear 后与 diffuse
+        相乘），repeat 恒 1.0（一瓦盖满 30mm 贴片，斑驳物理尺度由纹理参数决定）。"""
+        scene = static_scene_desc_from_snapshot(snapshot)
+        for color in _BLOCK_FACE_SRGB:
+            material = next(m for m in scene.materials if m.id == f"block/{color}")
+            assert material.texture_id == BLOCK_PRINT_MOTTLE_TEXTURE_ID
+            assert (material.repeat_u, material.repeat_v) == (1.0, 1.0)
+
+    def test_block_print_mottle_texture_id_matches_entities_js(self):
+        """打印斑驳纹理 id（#1417）：JS entities.js PRINT_MOTTLE_TEXTURE_ID 与
+        Python textures.BLOCK_PRINT_MOTTLE_TEXTURE_ID 单一源一致（防跨语言漂移）。"""
+        text = _ENTITIES_JS.read_text(encoding="utf-8")
+        match = re.search(r'PRINT_MOTTLE_TEXTURE_ID = "([^"]+)"', text)
+        assert match is not None, "entities.js 缺少打印斑驳纹理 id 常量"
+        assert match.group(1) == BLOCK_PRINT_MOTTLE_TEXTURE_ID
 
     def test_material_switch_changes_params_and_rejects_patch(self):
         """切 white_paper：参数与 id 变化，且纹理绑定 steel→paper 变化 →

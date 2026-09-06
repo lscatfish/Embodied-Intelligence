@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-// scene/entities.js 实体构建契约单测（#1421）：node 内置 test runner。
+// scene/entities.js 实体构建契约单测（#1421/#1417）：node 内置 test runner。
 //
 // 锁的是**尺寸单一数据源与九色分档**：buildEntities 由 view 构建——槽色块只按
 // view.tray.slots（托盘六槽不变）、块网格按 view.blocks 逐个构建边长
 // blocks[].edge（六色 0.03、青/粉/棕 0.028，与 OptiX 实例缩放同源同值——跨语言
 // 尺寸一侧由 optix test_params 锁、本件锁 JS 侧几何参数，双端以 per-block edge
-// 为唯一真相）。几何参数经 three BoxGeometry/PlaneGeometry 公开 parameters 读
+// 为唯一真相）。#1417 追加板块材质挂接契约：贴纸/槽色块共享打印斑驳调制图
+// （surface_texture 缓存预置后建实体断言 map 引用同一纹理）、白坯本体保留 grain。
+// 几何参数经 three BoxGeometry/PlaneGeometry 公开 parameters 读
 // （不改生产实现细节构造入口）。
 //
 // 模块静态 import three——与 post.test.mjs 同款：注册 three_vendor_loader
@@ -18,6 +20,10 @@ import { existsSync } from "node:fs";
 import { register } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  applySurfaceTextureUpdates,
+  surfaceTexture,
+} from "../../../src/simulator/web/static/scene/surface_texture.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const staticDir = path.resolve(here, "../../../src/simulator/web/static");
@@ -120,4 +126,65 @@ test("buildEntities：九色 COLOR_RGB 为组合键完整（渲染/检测双端�
     Object.keys(entitiesMod.COLOR_RGB).sort(),
     ["blue", "brown", "cyan", "green", "orange", "pink", "purple", "red", "yellow"]
   );
+});
+
+test("buildEntities：贴纸/槽色块共享打印斑驳调制图、白坯本体保留 grain（#1417）", { skip: haveVendor ? false : skipReason }, () => {
+  // 出图页时序：applySurfaceTextureUpdates（页面纹理缓存）先于实体构建——
+  // 这里用最小 THREE 替身把 print_mottle 规范资源预置进缓存（只伪造
+  // DataTexture I/O；像素展开数学由 surface_texture.test.mjs 锁，不重复断言）
+  const created = [];
+  const THREE_FAKE = {
+    DataTexture: class {
+      constructor(data, width, height, format, type) {
+        this.data = data;
+        this.width = width;
+        this.height = height;
+        this.format = format;
+        this.type = type;
+        created.push(this);
+      }
+      dispose() {}
+    },
+    RGBAFormat: "RGBAFormat",
+    UnsignedByteType: "UnsignedByteType",
+    SRGBColorSpace: "srgb",
+    NoColorSpace: "no-color-space",
+    LinearFilter: "LinearFilter",
+    RepeatWrapping: "RepeatWrapping",
+  };
+  applySurfaceTextureUpdates(
+    [
+      {
+        id: entitiesMod.PRINT_MOTTLE_TEXTURE_ID,
+        width: 2,
+        height: 1,
+        channels: 3,
+        encoding: "RGB8",
+        color_space: "srgb",
+        fingerprint: "f-1417",
+        bytes_b64: Buffer.from([10, 11, 12, 13, 14, 15]).toString("base64"),
+      },
+    ],
+    [{ id: entitiesMod.PRINT_MOTTLE_TEXTURE_ID, fingerprint: "f-1417" }],
+    THREE_FAKE
+  );
+  const mottle = surfaceTexture(entitiesMod.PRINT_MOTTLE_TEXTURE_ID);
+  assert.equal(mottle, created[0], "缓存经规范资源链路填充");
+  const view = mockView({
+    blocks: [
+      { color: "red", edge: 0.03 },
+      { color: "blue", edge: 0.03 },
+    ],
+  });
+  const entities = entitiesMod.buildEntities(view, new THREE.Group());
+  // 槽色块与贴纸共用同一调制图（单一调制通道，map 恒一）
+  for (const color of view.tray.slots.map((s) => s.color)) {
+    assert.equal(entities.slotMeshes[color].material.map, mottle, `${color} 槽色块缺打印斑驳调制图`);
+  }
+  for (const block of view.blocks) {
+    const group = entities.blockMeshes[block.color];
+    assert.equal(group.children[1].material.map, mottle, `${block.color} 贴纸缺打印斑驳调制图`);
+    assert.ok(group.children[0].material.map, `${block.color} 白坯本体应保留 grain`);
+    assert.notEqual(group.children[0].material.map, mottle, `${block.color} 本体 grain 不得被 mottle 替代`);
+  }
 });
