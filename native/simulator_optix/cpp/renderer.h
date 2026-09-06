@@ -88,6 +88,8 @@ struct FrameInput {
     bool wrist_on;
     std::array<float, 3> environment_bottom;
     std::array<float, 3> environment_top;
+    // 通光量（线性域曝光增益，#1414）：tone mapping 前乘；1.0f = 恒等直通
+    float exposure = 1.0f;
 };
 
 // 模块级能力探测：不创建隐藏全局 renderer，不抛预期环境缺失（结构化返回）
