@@ -97,7 +97,8 @@ static/
     render_controls.js  # 灯光/材质下拉 change（材质下拉按 surface 双下拉：桌面 +
                         # 托盘板，surface 集单一来源 scene/materials.js SURFACES，#1415）
                         # + 镜头畸变调参 + 相机视场角调参（#1413）
-                        # + 通光量调参（#1414）+ 托盘框线线宽调参（#1350）+ OptiX 档位
+                        # + 通光量调参（#1414）+ 托盘框线线宽调参（#1350）
+                        # + 方块高度调参（#1422）+ OptiX 档位
                         # 应用/保存/重置（#961）
     panel_actions.js    # 吸盘/扶正/yaw 步进 + 面板消息
     layout_panel.js     # 布局存档
@@ -202,7 +203,7 @@ static/
 - `web/routes/` — 路由子包（issue #868）：app.py 单工厂拆出的 7 域路由，每域一个
   `register_xxx_routes(router, ctx)`（ctx = app.py 组合根构造的 `PanelContext`）；
   端点归属：`scene.py`（视图/画面/裁判拖拽/随机重置/任务卡/场景锁，14 端点）、
-  `layouts.py`（布局存档，4 端点）、`render.py`（环境光档/表面材质/镜头畸变/相机视场角/通光量/OptiX 档位/托盘框线线宽，24 端点），
+  `layouts.py`（布局存档，4 端点）、`render.py`（环境光档/表面材质/镜头畸变/相机视场角/通光量/OptiX 档位/托盘框线线宽/方块高度，28 端点），
   `panel.py`（吸盘按钮/扶正/yaw 步进，5 端点）、`arm.py`（机械臂点动/直达，2 端点）、
   `mount.py`（工具头安装参数，4 端点）、`profiles.py`（设备档案：列表/保存/载入/
   删除，4 端点，issue #1411）；HTTP 面与拆分前一字不差（既有测试零改动）。
@@ -235,7 +236,14 @@ panel_logic.js `EXPOSURE_UI`，0.25~4.0）实时调通光量（POST `/api/camera
 （save/reload 端点，写回激活渲染档案 camera 节；tone mapping 曲线前乘、双端同一
 语义）。同样「托盘框线」区（#1350）与
 「OptiX 渲染档」区的保存/重置文案同步为档案口径（#1412；OptiX 档位本身仍写回
-simulator.yaml `render.optix.profile`）。**OptiX 渲染档区（#961 / ADR 0025 决策 8）**：
+simulator.yaml `render.optix.profile`）。**方块高度区（#1422）**：逐块数值输入
+（毫米，范围/步进/默认见 panel_logic.js `BLOCK_HEIGHT_UI`，10~60mm；输入行按
+GET `/api/blocks/height` 的世界块序动态建，不硬编码颜色清单）实时调单块高度
+（POST `/api/blocks/height` `{color, height}`，改动即生效、不落盘——世界写端点：
+物理碰撞体与双端渲染随高度重建引擎场景，运动中/持有中 409、未知颜色 404、越界
+422），「保存到设备档案」/「重置为档案值」按钮显式持久化与回读（save/reload
+端点，写回激活渲染档案 blocks 节 `{color: {height}}`；缺节/缺色 = 默认布局差异化
+高度）。**OptiX 渲染档区（#961 / ADR 0025 决策 8）**：
 原生 select 四档下拉 + 【应用】【保存】【重置】三命令（独立按操作回读
 GET/POST `/api/render/optix-profile`，不进 10Hz panel view 轮询）——「应用」只改
 运行态（候选 renderer prepare 就绪后帧边界换入，失败保留旧档），「保存」写
