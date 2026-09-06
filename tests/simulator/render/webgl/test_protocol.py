@@ -78,7 +78,7 @@ def test_capture_payload_from_snapshot_maps_fields() -> None:
     assert payload.lighting["preset"]["ambient"]["intensity"] == 0.28  # dim 档
     assert payload.lighting["preset"]["sun"]["cast_shadow"] is True
     assert payload.lighting["shadow"]["map_size"] == 2048
-    assert payload.lighting["pathtrace"]["key_light_size"] == 0.5
+    assert payload.lighting["pathtrace"]["key_light_size"] == 0.65  # #1418：0.5→0.65 阴影半影加宽
     # 腕部光：参数定义 + 开关（世界真值 = toolhead.light_on，默认开）
     assert payload.wrist["intensity"] == 0.8
     assert payload.wrist_light is True

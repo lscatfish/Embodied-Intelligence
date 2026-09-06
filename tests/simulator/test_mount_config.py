@@ -437,7 +437,42 @@ def test_lighting_definition_payload_shape() -> None:
     assert payload["presets"]["default"]["sun"]["cast_shadow"] is True
     assert payload["wrist"]["shadow"]["map_size"] == 1024
     assert payload["shadow"]["bound"] == pytest.approx(0.9)
-    assert payload["pathtrace"]["env_intensity_scale"] == pytest.approx(0.65)
+    assert payload["pathtrace"]["env_intensity_scale"] == pytest.approx(0.80)
+
+
+def test_repo_lighting_config_tuned_values_anchor() -> None:
+    """仓库根 simulator.yaml `lighting` 节现行值锚（#1418 光照氛围对齐实拍定稿）。
+
+    生产运行态（runner/面板）经 `load_lighting_config()` 缺省路径读仓库根
+    simulator.yaml，本锚锁该节现行值——防后续调参/回退漂移；内置
+    DEFAULT_LIGHTING（mount.py 回退表）自 #1418 起与本节逐键同值（同一套
+    对齐后的光照），变更须两处同改并同步本锚与 test_params.py 锚。重点锁
+    #1418 的三处语义：阳光 azimuth 翻转（实拍阴影在方块左下 → position.y =
+    +0.9，三档同步）、环境光提亮、主光尺寸软化阴影。
+    """
+    config = load_lighting_config()  # 缺省路径 = 仓库根 simulator.yaml
+    default = config.definition.presets["default"]
+    assert default.ambient.color == "0xffffff"
+    assert default.ambient.intensity == pytest.approx(0.95)
+    assert default.sun.color == "0xffffff"
+    assert default.sun.intensity == pytest.approx(1.55)
+    assert list(default.sun.position) == pytest.approx([0.9, 0.9, 1.5])
+    assert config.definition.pathtrace.key_light_size == pytest.approx(0.65)
+    assert config.definition.pathtrace.env_intensity_scale == pytest.approx(0.80)
+    assert config.definition.pathtrace.key_intensity_scale == pytest.approx(6.5)
+    # 三档 position 同步翻转（同一现场顶灯、同一灯位；dim/ambient_only 只改强度语义）
+    for pid in ("default", "dim", "ambient_only"):
+        assert list(config.definition.presets[pid].sun.position) == pytest.approx([0.9, 0.9, 1.5])
+
+
+def test_lighting_definition_single_source_value_consistency() -> None:
+    """yaml lighting 节现行值与内置回退表逐键同值（#1418 单源约定）——改一侧不变更另一侧即红。
+
+    两侧绝对值锚（yaml 锚 / test_params.py 派生锚）是乘积型或单侧型，可能两锚齐绿而
+    双源已分叉；本条直接比对 payload 全量（公开 API：load_lighting_config 与
+    LightingDefinition.payload，不碰私有），防「同一状态多处拆装」漂移。
+    """
+    assert load_lighting_config().definition.payload() == DEFAULT_LIGHTING.payload()
 
 
 # ---------- 表面材质激活名（materials 节，issue #742 / #752 PR-3） ----------

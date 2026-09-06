@@ -366,16 +366,18 @@ def _shadow_payload(shadow: SunShadowSpec) -> dict:
 
 
 # 内置默认光照定义 = 原 JS 常量表（lights.js / pathtrace/lights.js）原值搬迁，
-# 调参基准 = 反伽马还原的真机参照照片（#743 验收口径：人眼并排对比）
+# 调参基准 = 反伽马还原的真机参照照片（#743 验收口径：人眼并排对比）。
+# #1418 光照氛围对齐实拍后与 simulator.yaml lighting 节现行值逐键一致（回退表
+# 与 yaml 单源同值，防分叉；改值两处同改并同步测试锚）
 DEFAULT_LIGHTING = LightingDefinition(
     presets=MappingProxyType(
         {
             "default": LightingPresetSpec(
-                ambient=AmbientLightSpec(color="0xffffff", intensity=0.6),
+                ambient=AmbientLightSpec(color="0xffffff", intensity=0.95),
                 sun=SunLightSpec(
                     color="0xffffff",
-                    intensity=1.0,
-                    position=(0.9, -0.9, 1.5),
+                    intensity=1.55,
+                    position=(0.9, 0.9, 1.5),
                     target=(-0.2, 0.0, 0.0),
                     cast_shadow=True,
                 ),
@@ -385,7 +387,7 @@ DEFAULT_LIGHTING = LightingDefinition(
                 sun=SunLightSpec(
                     color="0xffeedd",
                     intensity=0.45,
-                    position=(0.9, -0.9, 1.5),
+                    position=(0.9, 0.9, 1.5),
                     target=(-0.2, 0.0, 0.0),
                     cast_shadow=True,
                 ),
@@ -395,7 +397,7 @@ DEFAULT_LIGHTING = LightingDefinition(
                 sun=SunLightSpec(
                     color="0xffffff",
                     intensity=0.0,
-                    position=(0.9, -0.9, 1.5),
+                    position=(0.9, 0.9, 1.5),
                     target=(-0.2, 0.0, 0.0),
                     cast_shadow=False,
                 ),
@@ -415,7 +417,7 @@ DEFAULT_LIGHTING = LightingDefinition(
         shadow=WristShadowSpec(map_size=1024, near=0.05, far=2.0, bias=-0.0003, normal_bias=0.005),
     ),
     shadow=SunShadowSpec(map_size=2048, bound=0.9, near=0.2, far=3.5, bias=-0.0003, normal_bias=0.005),
-    pathtrace=PathtraceLightSpec(key_light_size=0.5, env_intensity_scale=0.65, key_intensity_scale=6.5),
+    pathtrace=PathtraceLightSpec(key_light_size=0.65, env_intensity_scale=0.80, key_intensity_scale=6.5),
 )
 # 环境光档默认激活 id（标准顶光；须在 DEFAULT_LIGHTING.presets 表内）
 DEFAULT_LIGHTING_ACTIVE = "default"
