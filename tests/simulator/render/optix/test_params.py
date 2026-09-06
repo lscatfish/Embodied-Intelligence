@@ -24,6 +24,12 @@ from render_testkit import make_render_state  # noqa: E402
 
 from simulator.config.mount import DEFAULT_TRAY_LINE_WIDTH_M  # noqa: E402
 from simulator.render.camera import VirtualCamera  # noqa: E402
+
+# 接线锁豁免注释（tests/AGENTS.md 核心纪律 2「断言只走公开接口，禁 ._ 私有」）：
+# _BLOCK_FACE_SRGB 是跨语言颜色单一源接线锁——JS entities.js COLOR_RGB 与 Python
+# 表互锁（test_block_face_colors_match_entities_js 逐色比对），锁的是「两表恒一致」
+# 的装配关系而非参数值，属既有豁免模式；#1417 新断言（打印色分类/绑定锚）沿用
+# 同一表作期望集，理由相同（改 JS 颜色必须双端同步，正是本锁的意义所在）
 from simulator.render.optix.params import (  # noqa: E402
     _BLOCK_FACE_SRGB,
     _RING_COUNT,

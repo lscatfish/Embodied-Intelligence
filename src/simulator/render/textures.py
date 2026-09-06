@@ -359,6 +359,11 @@ def _print_mottle(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
     中值 1.0 附近（值域 [247, 255] = 255×(1±0.03) 取整后截断）。种子 161/163
     与既有族（paper 7/38/8/84/140/141/142、steel 21/22、foam 9/10/12）不重叠；
     全段确定性，双端共享同一份字节（ADR 0027）。
+
+    注意（S-P2-1）：本族 tile_size_m=0.9 为**登记名义值**——无 surface binding，
+    实际空间尺度 = 贴片/槽块边长 × repeat 恒 1.0（30mm 贴片一瓦盖满 → 斑驳
+    ≈7.5mm/斑块），与 0.9m 登记值无换算关系；禁止按表面族口径由 tile_size_m 推
+    repeat（0.03/0.9≈0.033 会把斑块尺度静默放大 30 倍、双端不一致）。
     """
     size = spec.maps[0][1]
     yy, xx = np.mgrid[0:size, 0:size]
@@ -422,6 +427,8 @@ _SPECS: dict[tuple[str, str], TextureFamilySpec] = {
         (("albedo", 2048, 2048, "RGB8", "srgb", 3), ("roughness", 1024, 1024, "R8", "linear", 1)),
     ),
     ("print_mottle", "v1"): TextureFamilySpec(
+        # 名义 tile_size_m=0.9（S-P2-1 语义陷阱声明）：本族无表面 binding，实际
+        # 空间尺度 = 贴片/槽块边长 × repeat 恒 1.0——禁止按表面族口径推 repeat
         "print_mottle",
         "v1",
         TEXTURE_TILE_SIZE_M,

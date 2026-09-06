@@ -353,6 +353,12 @@ def static_scene_desc_from_snapshot(snapshot: RenderSnapshot) -> StaticSceneDesc
                 f"block/{color}",
                 _linear_rgb(value),
                 texture_id=BLOCK_PRINT_MOTTLE_TEXTURE_ID,
+                # 贴片 UV 0..1 一瓦盖满：repeat 恒 1.0（30mm 贴片 = 斑驳 4 周期
+                # ≈7.5mm 斑块），与 JS material.map 默认 repeat(1,1) 同值——显式
+                # 传参而非吃 MaterialDesc 默认，跨端「恒 1.0」意图单侧可见；
+                # 本族 tile_size_m 是名义登记值，禁止按表面族口径推 repeat（S-P2-1）
+                repeat_u=1.0,
+                repeat_v=1.0,
             )
             for color, value in _BLOCK_FACE_SRGB.items()
         ),
