@@ -9,10 +9,12 @@ X=-0.502, Y=-0.018, Z=0.588、法兰朝下）反推的自洽摆位：工作台�
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING
 
 from robot_protocol.pose import RobotPose
 from simulator.world.entities import (
+    BLOCK_EDGE_BY_COLOR,
     Block,
     BlockColor,
     TaskCard,
@@ -51,6 +53,58 @@ _DEFAULT_EXTRA_BLOCKS: tuple[tuple[BlockColor, float, float, float], ...] = (
     (BlockColor.BROWN, -0.05, 0.00, 0.05),
 )
 
+# 默认逐块高度微差（米，#1422 owner 裁决「各块高度不能完全相同」）：在按色边长
+# （六色 0.03 / 三色 0.028）基础上给确定性微差（按色索引梯度，可复现），九块默认
+# 高度恰好 24~32mm 连续互异：
+#
+# - 六色族微差 = (−4, −3, −2, −1, 0, +1)mm → 26/27/28/29/30/31mm（完美梯度）；
+# - 三色族微差 = (−4, −3, +4)mm → 24/25/32mm。
+#
+# **为什么不是 ±1~3mm**（防后人改回踩坑）：30mm 族六块在 ±3mm 内互异已强制占
+# {27..32} 六值，28mm 族三块在 ±3mm 内只剩 25/26 两值可选（28±d ∈ {25,26,27,28,
+# 29,30,31}，27~31 全部与 30mm 族碰撞）——±1~3mm 数学上无法让九块全互异；
+# 微差须至少延伸到 ±4mm 才存在解，本表即最小偏离解法（24~32mm 连续无重复）。
+_DEFAULT_HEIGHT_OFFSETS_BY_COLOR: dict[BlockColor, float] = {
+    BlockColor.RED: -0.004,
+    BlockColor.ORANGE: -0.003,
+    BlockColor.YELLOW: -0.002,
+    BlockColor.GREEN: -0.001,
+    BlockColor.BLUE: 0.0,
+    BlockColor.PURPLE: 0.001,
+    BlockColor.CYAN: -0.004,
+    BlockColor.PINK: -0.003,
+    BlockColor.BROWN: 0.004,
+}
+
+# 默认高度唯一数据源（米）：默认布局各块的高度 = BLOCK_EDGE_BY_COLOR + 上表微差
+# （构造期落进 Block.height；profile 物块参数节缺节时世界块取本值）
+DEFAULT_BLOCK_HEIGHT_BY_COLOR: dict[BlockColor, float] = {
+    color: BLOCK_EDGE_BY_COLOR[color] + offset for color, offset in _DEFAULT_HEIGHT_OFFSETS_BY_COLOR.items()
+}
+
+
+def resolved_block_heights(
+    profile_blocks: Mapping[str, Mapping[str, object]], world_colors: Iterable[BlockColor]
+) -> dict[BlockColor, float]:
+    """profile 物块参数节 → 当前世界逐块高度（#1422 单源解析，runner 启动装配与
+    面板「重置为档案值」共用——同一功能禁止重复实现）。
+
+    默认布局高度（DEFAULT_BLOCK_HEIGHT_BY_COLOR）打底，档案 blocks 节
+    （{color: {height}}）覆盖给定颜色；档案中不存在于当前世界块集的颜色跳过
+    （六块世界载九块档案只应用子集，不把启动/重载打成损坏错误）。
+    """
+    present = set(world_colors)
+    heights = {color: DEFAULT_BLOCK_HEIGHT_BY_COLOR[color] for color in present}
+    for color_name, spec in profile_blocks.items():
+        try:
+            color = BlockColor(color_name)
+        except ValueError:
+            continue  # profile 存储层 schema 已拒非法颜色；此处防御性跳过
+        if color in present:
+            heights[color] = float(spec["height"])
+    return heights
+
+
 # 托盘默认位姿（工作台局部 +X 侧）
 TRAY_DEFAULT_X = 0.18
 TRAY_DEFAULT_Y = 0.0
@@ -71,6 +125,8 @@ def default_world(
     nine_blocks 为总决赛九块模式（#1421）：在六块基础上追加青/粉/棕 28mm 块
     （EXTRA_BLOCK_COLORS，无托盘槽位、只散摆台面）；块集选择由调用方在构造期
     定死，reset 跟随当前世界块集（SimWorld 层处理）。
+    #1422 默认逐块高度互不相同（DEFAULT_BLOCK_HEIGHT_BY_COLOR，owner 裁决）；
+    profile 物块参数节覆盖于装配期经 apply_block_heights 应用到世界块。
     """
     if mount is None:
         # ToolheadMount 延迟导入：解 config.mount ⟲ world 包环（issue #527）——
@@ -104,7 +160,13 @@ def default_world(
         ),
     )
     default_blocks = _DEFAULT_BLOCKS + (_DEFAULT_EXTRA_BLOCKS if nine_blocks else ())
-    blocks = [Block(color=color, x=x, y=y, yaw=yaw) for color, x, y, yaw in default_blocks]
+    # 逐块高度（#1422）：默认布局各块高度互不相同（DEFAULT_BLOCK_HEIGHT_BY_COLOR，
+    # 确定性微差生成），构造期落进实体；profile 物块参数节覆盖时经
+    # SimWorld.apply_block_heights 在装配期替换。
+    blocks = [
+        Block(color=color, x=x, y=y, yaw=yaw, height=DEFAULT_BLOCK_HEIGHT_BY_COLOR[color])
+        for color, x, y, yaw in default_blocks
+    ]
     tray = Tray(x=TRAY_DEFAULT_X, y=TRAY_DEFAULT_Y, yaw=0.0)
     task_cards = [
         TaskCard(slot_index=1, x=0.05, y=0.16, yaw=0.0),
