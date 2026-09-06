@@ -812,6 +812,21 @@ def test_block_height_bool_rejected(tmp_path) -> None:
         store.load_data("A")
 
 
+def test_load_data_missing_blocks_key_defaults_to_empty(tmp_path) -> None:
+    """#1422 缺键兼容（裁决）：档案缺 `blocks` 键按空映射加载不判损坏——与 camera
+    节 fov/exposure 缺键兼容同一口径（#1409/#1422 之间生成的档案若未含该键也
+    可载入，视为未覆盖任何颜色）；新写回的档案必含该键（save 侧 DTO 必填）。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    del data["blocks"]
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    profile = store.load_data("A")
+    assert profile.blocks == {}
+    assert profile.camera["exposure"] == pytest.approx(1.0)  # 其余节不受影响
+
+
 # ---------- 模块级便捷入口与默认根 ----------
 
 

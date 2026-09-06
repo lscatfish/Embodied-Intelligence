@@ -118,6 +118,46 @@ def test_post_block_height_held_block_409(rig) -> None:
     assert block.height != 0.045  # 世界未变
 
 
+def test_post_and_reload_rejected_while_motion_busy(tmp_path, wait_until) -> None:
+    """运动中拒调（S2-7 覆盖缺口）：真实在途运动时 /api/blocks/height 调参与
+    reload（引擎重建会抽掉插值循环脚下状态）返 409——与 mount.py 调参端点同款
+    前置；profiles 载入同样 409（重建前置先于任何应用）。"""
+    import asyncio
+
+    from robot_protocol.pose import RobotPose
+    from simulator.motion.motion_executor import MotionExecutor
+    from simulator.store.profile_store import ProfileStore, default_profile
+
+    world = default_world(seed=42)
+    executor = MotionExecutor(world, time_scale=1.0)
+    capture = make_capture_service(world, state=make_render_state(), width=768, height=512)
+    store = ProfileStore(tmp_path / "sim_profiles")
+    store.save(DEFAULT_PROFILE_NAME, default_profile())
+    store.write_active(DEFAULT_PROFILE_NAME)
+    app = create_panel_app(world, capture, render_state=make_render_state(), profile_store=store, executor=executor)
+    client = TestClient(app)
+
+    async def _run() -> None:
+        # 真实在途运动：VERY_SLOW 远目标持锁秒级，期间 busy = True
+        target = RobotPose(x=0.5, y=0.3, z=0.2, qw=0.0, qx=1.0, qy=0.0, qz=0.0)
+        move_task = asyncio.create_task(executor.move_to(target, "VERY_SLOW"))
+        await wait_until(lambda: executor.busy)
+        try:
+            assert executor.busy is True
+            assert client.post("/api/blocks/height", json={"color": "red", "height": 0.045}).status_code == 409
+            assert client.post("/api/blocks/height/reload", json={}).status_code == 409
+            assert client.post("/api/profiles/load", json={"name": DEFAULT_PROFILE_NAME}).status_code == 409
+        finally:
+            executor.stop()
+        outcome = await asyncio.wait_for(move_task, timeout=5.0)
+        assert outcome.status == "stopped"
+        assert executor.busy is False
+        # 运动结束后恢复可调
+        assert client.post("/api/blocks/height", json={"color": "red", "height": 0.045}).status_code == 200
+
+    asyncio.run(_run())
+
+
 # ---------- 保存写回激活档案 / 重置（tmp 档案根） ----------
 
 

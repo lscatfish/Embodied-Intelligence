@@ -636,6 +636,53 @@ def test_run_sim_render_state_receives_profile_values(monkeypatch, tmp_path, wai
     asyncio.run(_run())
 
 
+def test_run_sim_applies_profile_block_heights(monkeypatch, tmp_path, wait_until):
+    """runner 接线（issue #1422）：启动装配把激活档案 blocks 节（经 resolved_block_heights
+    ——缺色 = 默认布局差异化高度）应用到世界块；面板 GET /api/blocks/height 回显生效值。"""
+    from dataclasses import replace
+
+    import httpx
+
+    import simulator.runner as runner_module
+    from simulator.store.profile_store import ProfileStore, default_profile
+
+    root = tmp_path / "profiles"
+    store = ProfileStore(root)
+    store.save("比赛档", replace(default_profile(), blocks={"red": {"height": 0.045}}))
+    store.write_active("比赛档")
+    monkeypatch.setattr(runner_module, "ProfileStore", lambda _root: store)
+
+    started: list[SimEndpoints] = []
+
+    async def _run() -> None:
+        task = asyncio.create_task(
+            _run_sim_with_fake_renderers(
+                host="127.0.0.1",
+                robot_port=0,
+                vision_port=0,
+                panel_port=0,
+                seed=42,
+                image_dir=tmp_path / "images",
+                time_scale=100.0,
+                layout_root=tmp_path / "layouts",
+                on_started=started.append,
+            )
+        )
+        try:
+            await wait_until(lambda: started, timeout=5.0)
+            assert started, "仿真三件套未在超时内就绪"
+            endpoints = started[0]
+            async with httpx.AsyncClient(trust_env=False) as http:
+                data = (await http.get(f"{endpoints.panel_url}/api/blocks/height")).json()
+                assert data["heights"]["red"] == pytest.approx(0.045)  # 档案覆盖生效
+                assert data["heights"]["blue"] == pytest.approx(0.03)  # 未覆盖 = 默认布局高度
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(_run())
+
+
 def test_run_sim_migrates_legacy_knobs_before_profile_load(monkeypatch, tmp_path, wait_until):
     """runner 启动早期接线（issue #1412）：migrate_legacy_knobs 在 load_active 读
     初值**之前**执行——simulator.yaml 含旧键 → 启动完成后激活档案携带旧键值
