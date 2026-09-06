@@ -334,7 +334,7 @@ def static_scene_desc_from_snapshot(snapshot: RenderSnapshot) -> StaticSceneDesc
 
     网格固定为三个单位基元（立方体/面片/棱柱），实体几何尺寸全部经实例变换
     缩放实现（与 JS buildEntities 同构——尺寸单一源 = snapshot 实体读数，方块
-    边长按块取 block.edge，#1421）。
+    边长与高度按块取 block.edge / block.height，#1421/#1422）。
     材质目录 = 激活表面材质（table/tray_board 两 surface：档案 baseColor 走
     sRGB→线性 + PBR 四参数，#959）+ 九色贴纸 + 固定色（方块侧面/工具头三件，
     全部取 Lambertian 精确退化组 m=0/r=1/cc=0——#948 防线：直照路径与 PBR 前
@@ -593,20 +593,22 @@ def frame_desc_from_snapshot(snapshot: RenderSnapshot) -> FrameDesc:
         instances.append(InstanceDesc("quad", f"card/{card.slot_index}", transform))
 
     # 方块 = 白坯本体（立方体）+ 局部 +Z 彩色贴纸面片（issue #503 彩色面绑物理面；
-    # 尺寸按块取 block.edge——六色 30mm、青/粉/棕 28mm，#1421）
+    # 尺寸按块取 block.edge（#1421）与 block.height（#1422——高度≠边长时本体 z 轴
+    # 缩放随 height、贴纸抬到 height/2，顶面 = 块底 + height，与 WebGL 侧
+    # buildEntities 的 scale.z 同源同值）
     for block in world.blocks:
         pose = _pose_transform(block.pose3d)
         instances.append(
             InstanceDesc(
                 "cube",
                 "block_side",
-                _compose(pose, _scale(block.edge, block.edge, block.edge)),
+                _compose(pose, _scale(block.edge, block.edge, block.height)),
             )
         )
         sticker = _compose(
             pose,
             _compose(
-                _translate(0.0, 0.0, block.edge / 2.0 + 0.0001),
+                _translate(0.0, 0.0, block.height / 2.0 + 0.0001),
                 _scale(block.edge, block.edge, 1.0),
             ),
         )

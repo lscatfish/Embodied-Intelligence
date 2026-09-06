@@ -193,11 +193,15 @@ export function applyView(scene, view) {
     entry.mesh.rotation.z = card.base_yaw;
   }
 
-  // 方块：基系 3D 位姿（含真实 z 与翻倒姿态，四元数直接可用，three.js 序 x/y/z/w）
+  // 方块：基系 3D 位姿（含真实 z 与翻倒姿态，四元数直接可用，three.js 序 x/y/z/w）；
+  // 高度（#1422）随视图每帧推入本体 scale.z 与贴纸 z（几何免重建——首帧 buildEntities
+  // 已建 BoxGeometry(edge, edge, 1)，此后只摆位/缩放，面板调高即时生效）
   for (const block of view.blocks) {
     const mesh = blockMeshes[block.color];
     mesh.position.set(block.pose3d.x, block.pose3d.y, block.pose3d.z);
     mesh.quaternion.set(block.pose3d.qx, block.pose3d.qy, block.pose3d.qz, block.pose3d.qw);
+    mesh.userData.blockBody.scale.z = block.height;
+    mesh.userData.blockSticker.position.z = block.height / 2 + 0.0001;
   }
 
   // 工具头位姿
