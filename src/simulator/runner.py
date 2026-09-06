@@ -202,6 +202,7 @@ async def run_sim(
         distortion=tuple(camera_distortion[key] for key in DISTORTION_KEYS),
         tray_line_width=profile.tray_print["ring_line_width"],
         camera_fov_deg=profile.camera["horizontal_fov_deg"],
+        exposure=profile.camera["exposure"],
         card_textures=card_textures,
     )
 

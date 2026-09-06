@@ -104,6 +104,18 @@ handler 实现归属见 `web/routes/` 各域模块）：
                                      （其余节保留；指针缺失自动补 default）
 - POST /api/camera/fov/reload       从激活渲染档案重读视场角重置运行态（指针缺失
                                      自动补 default；旧档案缺键按默认 60° 兼容）
+- GET  /api/camera/exposure         当前通光量 {"exposure": 倍数}（#1414：线性域
+                                     曝光增益，RenderState 运行态）
+- POST /api/camera/exposure         {exposure} 实时调通光量：下一帧快照 exposure
+                                     字段直传 WebGL tone map uniform 与 OptiX
+                                     后处理内核（Neutral 曲线前乘，两链同语义）；
+                                     缺字段/非数值 422、越界（0.25~4.0 外）422；
+                                     只改运行态不落盘
+- POST /api/camera/exposure/save    把当前运行态通光量写入激活渲染档案 camera 节
+                                     （其余节保留；指针缺失自动补 default）
+- POST /api/camera/exposure/reload  从激活渲染档案重读通光量重置运行态（指针缺失
+                                     自动补 default；旧档案缺键/空映射按默认 1.0
+                                     兼容）
 - GET  /api/render/optix-profile      OptiX 档位状态 {available, active, saved,
                                      profiles, switching}（#961；saved 每次从
                                      simulator.yaml 重读）
@@ -375,6 +387,7 @@ def create_panel_app(
             distortion=tuple(profile.camera["distortion"][key] for key in DISTORTION_KEYS),
             tray_line_width=profile.tray_print["ring_line_width"],
             camera_fov_deg=profile.camera["horizontal_fov_deg"],
+            exposure=profile.camera["exposure"],
             card_textures=card_textures,
         )
     # OptiX 档位服务缺省自建（#961）：恒 unavailable（无 CAPTURE 选择绑定——
