@@ -44,7 +44,7 @@ from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera
 from simulator.render.capture import CaptureService
 from simulator.render.webgl.renderer import WebGLRenderer
-from simulator.world.entities import BLOCK_EDGE, PLATE_THICKNESS
+from simulator.world.entities import BLOCK_EDGE_BY_COLOR, PLATE_THICKNESS, BlockColor
 from simulator.world.layout import default_world
 from simulator.world.spring import SUCTION_REST_LENGTH
 from simulator.world.world import TABLE_SURFACE_Z, SimWorld
@@ -62,8 +62,9 @@ TIME_SCALE = 100.0
 # ~5ms 定时器开销、墙钟被步数放大；降为 2 不影响最终到位位姿（同 test_e2e_assembly 先例）
 STEP_HZ = 2.0
 
-# 方块顶面平面（基坐标系 z，米）：台面 0 + 方块边长 0.03（散摆块共用）
-BLOCK_TOP_Z = TABLE_SURFACE_Z + BLOCK_EDGE
+# 方块顶面平面（基坐标系 z，米）：台面 0 + 方块边长（散摆块标准 0.03，取红块
+# 边长；#1421 起 BLOCK_EDGE 全局常量退役为逐块 Block.edge/BLOCK_EDGE_BY_COLOR）
+BLOCK_TOP_Z = TABLE_SURFACE_Z + BLOCK_EDGE_BY_COLOR[BlockColor.RED]
 # 托盘槽色块平面（基坐标系 z，米）：槽色块画在托盘板上方 0.0005 处
 TRAY_FLOOR_Z = PLATE_THICKNESS + 0.0005
 
