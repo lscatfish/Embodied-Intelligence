@@ -5,7 +5,8 @@
 - 相机：法兰局部系位置偏移 (dx, dy, dz) + 安装姿态角 (rx, ry, rz) 六参数
   （rx/ry 为光轴小倾角；rz 为绕法兰安装轴的物理安装转角，全角度合法，
   issue #533）+ 镜头畸变系数 (k1, k2, p1, p2, k3)（OpenCV 惯例次序，缺省
-  全 0 = 无畸变，issue #504）；
+  全 0 = 无畸变，issue #504；**畸变键自 #1412 起不再落 yaml camera 节**——
+  持久化面迁至激活渲染档案，见下方保存目标说明）；
 - 吸盘：安装点下垂距离 mount_drop（法兰局部 +Z，即工作方向）+ 轴向小倾角
   (tilt_sx, tilt_sy) + 静止长度 rest_length。
 
@@ -29,15 +30,27 @@ glTF metallic-roughness 参数模型的唯一数据源——档案的**完整校
 （table=painted_steel、tray_board=tray_default）；未知 surface / 值非字符串/空串
 抛 SimulatorError。与 `lighting` 同口径：**只作启动初值，面板切换材质不写回 yaml**。
 
+托盘打印纹（#1350）：`tray_print` 节，唯一键 `ring_line_width` = 槽位同心方环
+框线线宽（米，默认 0.0002，可调范围 0.1~0.6mm，校验单一实现
+`validate_tray_line_width`）。面板实时调节 + 显式保存写回（同 #469 定案），
+**写回目标自 #1412 起为激活渲染档案**（`data/sim_profiles/`，面板档案路由维护）；
+本节旧键经 `migrate_legacy_knobs` 启动迁移进档案并从 yaml 删除（删除时限见该
+函数 docstring）。版式其余规格（20 线/1mm 间距/首线 0.5mm）是任务书/实测规格，
+不在本节约谈。
+
 持久化在仓库根 `simulator.yaml`（仿真器专属）——刻意不进根 `.env`（其与真机共读，
 仿真专属参数会污染真机配置面），不走 CLI 选项。**调参 = 面板实时调节 + 显式保存
 写回（issue #469）**：面板滑块调运行态（相机字段直写 + 吸盘 rematerialize，不自动
 落盘），「保存」按钮经 `save_toolhead_mount` 把当前参数写回 YAML（ruamel round-trip
-保留注释/格式）；「重置为文件值」重读。文件缺失时全部取内置默认值；未知键/非法
-YAML 抛 SimulatorError，不兜底。本模块是 `simulator.yaml` 的唯一加载入口：顶层节
-白名单（camera/suction/collision/lighting）在此维护，`load_sim_config` 统一做文件
-读 + YAML 解析 + 顶层校验，各节 loader（load_toolhead_mount / load_collision_limits
-/ load_lighting_preset）只解析自己关心的节；写回只写 camera/suction 两节的合法键。
+保留注释/格式）；「重置为文件值」重读。**畸变五键（camera.k1..k3）与
+`tray_print.ring_line_width` 两个旋钮的保存目标 2026-09（#1412）起改为激活渲染
+档案**（面板 save/reload 端点走 `store/profile_store.py`）；simulator.yaml 里的
+旧键在启动早期经 `migrate_legacy_knobs` 迁移进档案后删除。文件缺失时全部取内置
+默认值；未知键/非法 YAML 抛 SimulatorError，不兜底。本模块是 `simulator.yaml`
+的唯一加载入口：顶层节白名单（camera/suction/collision/lighting/materials/render/
+tray_print）在此维护，`load_sim_config` 统一做文件读 + YAML 解析 + 顶层校验，各节
+loader（load_toolhead_mount / load_collision_limits / load_lighting_preset /
+load_tray_print_line_width）只解析自己关心的节；写回只写各 save_* 自己的合法键。
 """
 
 from __future__ import annotations
@@ -47,14 +60,18 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 import yaml
 from ruamel.yaml import YAML, YAMLError
 
-from simulator.render.camera import validate_distortion
+from simulator.render.camera import CAMERA_HORIZONTAL_FOV_DEG
 from simulator.world.entities import CAMERA_DX_DEFAULT
 from simulator.world.errors import SimulatorError
 from simulator.world.spring import SUCTION_REST_LENGTH
+
+if TYPE_CHECKING:
+    from simulator.store.profile_store import ProfileStore
 
 # 默认配置文件路径：锚定仓库根（本文件位于 <root>/src/simulator/config/mount.py），
 # 不随启动工作目录漂移（ADR 0018：面板实时调节 + 显式保存写回）
@@ -71,8 +88,11 @@ DEFAULT_MAX_PENETRATION = 0.005
 DEFAULT_MAX_CONTACT_FORCE = 50.0
 
 _CAMERA_MOUNT_KEYS = ("dx", "dy", "dz", "rx", "ry", "rz")  # 安装外参（ToolheadMount 消费）
-_CAMERA_LENS_KEYS = ("k1", "k2", "p1", "p2", "k3")  # 镜头畸变（load_camera_distortion 消费）
-_CAMERA_KEYS = _CAMERA_MOUNT_KEYS + _CAMERA_LENS_KEYS  # camera 节白名单全集
+# 镜头畸变五键（OpenCV 惯例次序，键序单一来源：load_camera_distortion 消费 /
+# profile_store 档案 schema（DISTORTION_KEYS）与 runner 装配 import 复用，
+# issue #1412 评审遗留 S-4——防止两份键序定义漂移导致畸变静默错位）
+CAMERA_LENS_KEYS = ("k1", "k2", "p1", "p2", "k3")
+_CAMERA_KEYS = _CAMERA_MOUNT_KEYS + CAMERA_LENS_KEYS  # camera 节白名单全集
 _SUCTION_KEYS = ("mount_drop", "tilt_sx", "tilt_sy", "rest_length")
 _COLLISION_KEYS = ("max_penetration", "max_contact_force")
 # lighting 节子键白名单（#923：预设表/腕部光/阴影/PT 光参数唯一真相源搬进 yaml）
@@ -80,11 +100,14 @@ _LIGHTING_KEYS = ("active", "presets", "wrist", "shadow", "pathtrace")
 # render 节子键白名单（#923 新 schema：backend/webgl/optix 三键；旧 engine/pt_samples
 # 顶层键不在白名单内，出现即拒绝——v1.0.0 不兼容删除，ADR 0025）
 _RENDER_KEYS = ("backend", "webgl", "optix")
+# tray_print 节子键白名单（#1350：托盘槽位同心方环打印纹线宽，面板可调 + 显式保存）
+_TRAY_PRINT_KEYS = ("ring_line_width",)
 # 顶层节白名单（simulator.yaml 唯一加载入口）：camera/suction 归工具头（ADR 0018），
 # collision 归运动碰撞钳制超限阈值（issue #444 票 06），lighting 归光照定义
 # （#923/ADR 0025），materials 归表面材质激活名（issue #742 / #752 PR-3），
-# render 归渲染后端配置（#923/ADR 0025）；其余节未知即拒绝
-_KNOWN_SECTIONS = ("camera", "suction", "collision", "lighting", "materials", "render")
+# render 归渲染后端配置（#923/ADR 0025），tray_print 归托盘打印纹版式可调参数
+# （#1350）；其余节未知即拒绝
+_KNOWN_SECTIONS = ("camera", "suction", "collision", "lighting", "materials", "render", "tray_print")
 
 # 出图引擎（拟真渲染，2026-08-24 目标「分不清楚真假」）：raster = 光栅直出（~50ms/帧，
 # 面板预览与测试快路径）；pathtrace = 路径追踪（three-gpu-pathtracer：面积光连续软
@@ -121,6 +144,110 @@ DEFAULT_RENDER_BACKEND = "auto"
 # reference 已删除不保留别名——v1.0.0 破坏性 schema 收口期）
 OPTIX_PROFILES = ("performance", "balanced", "quality", "full_resolution")
 DEFAULT_OPTIX_PROFILE = "full_resolution"
+
+# 托盘槽位同心方环打印纹线宽（#1350，面板可调 + 显式保存写回 tray_print 节）：
+# 默认 0.2mm（owner 裁决 2026-09-05；旧 0.4mm 来自真机打印件实测 0.31~0.52mm
+# 半峰宽，但实拍清晰度有限、口径有误差）。可调范围 0.1~0.6mm——低于 0.1mm 在
+# 出图分辨率下无法栅格化，高于 0.6mm 与 1mm 线间隔不成比例。版式其余规格
+# （20 线/1mm 间距/首线 0.5mm）是任务书/实测规格，不可调（#1347）。
+DEFAULT_TRAY_LINE_WIDTH_M = 0.0002
+TRAY_LINE_WIDTH_MIN_M = 0.0001
+TRAY_LINE_WIDTH_MAX_M = 0.0006
+
+# 相机水平视场角（#1413 面板可调，物理变焦语义；真机 HFOV 未实测暂按 60° 假设）：
+# 默认值单源 = render/camera.py 的 CAMERA_HORIZONTAL_FOV_DEG（同一 60° 假设口径，
+# 不允许出现第二份 60° 字面量），可调范围 40~80°（owner 裁决建议量程——低于 40°
+# 视场过窄、高于 80° 枕型畸变显著，超出即拒绝）
+CAMERA_FOV_MIN_DEG = 40.0
+CAMERA_FOV_MAX_DEG = 80.0
+DEFAULT_CAMERA_FOV_DEG = CAMERA_HORIZONTAL_FOV_DEG
+
+
+def validate_camera_fov(value: object, where: str = "camera.horizontal_fov_deg") -> float:
+    """相机水平视场角校验共享实现（RenderState/档案 schema 同源）：非数值
+    （bool 伪装整数显式拒绝）或超出 40~80° 可调范围抛 SimulatorError（文案单一
+    来源，与 _validated_optix_profile / validate_tray_line_width 同模式）。
+
+    本函数是 fov 值的**全仓库唯一校验点**：RenderState 构造/切换与档案
+    save/load 都经它把关——不在 camera.py 的帧级覆盖里重复校验（纯数学）。
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise SimulatorError(f"{where} 必须是数值（度），得到 {value!r}")
+    fov = float(value)
+    if not (CAMERA_FOV_MIN_DEG <= fov <= CAMERA_FOV_MAX_DEG):
+        raise SimulatorError(
+            f"{where} 超出可调范围 [{CAMERA_FOV_MIN_DEG}, {CAMERA_FOV_MAX_DEG}] 度（面板旋钮量程），得到 {fov}"
+        )
+    return fov
+
+
+# 通光量（曝光增益，#1414）：线性域曝光增益 multiplier（相机光圈语义），默认
+# 1.0（与现状非曝光前置的链路逐位一致——回归红线），可调范围 0.25~4.0（owner
+# 裁决 2026-09-05：低于 0.25 画面过暗失去层次、高于 4.0 高光区细节压不出）。
+# 不做自动曝光模拟（design/12 §5 修订口径：提供手动旋钮，非线性 tone mapping 不变）
+EXPOSURE_MIN = 0.25
+EXPOSURE_MAX = 4.0
+DEFAULT_EXPOSURE = 1.0
+
+
+# 出图颗粒（传感器固定模式噪声，#1419）：finish pass 在线性域加均匀亮度噪声
+# Δ∈[-grain,+grain]（逐像素坐标哈希、帧间不闪）。默认值对齐真机实测（白纸平场
+# σ_luma≈1.0 DN @ luma≈205 DN，换算 oetf'(L)≈0.586 → grain≈0.012，实测记录
+# docs/research/2026-09-06-真机传感器噪声实测.md；原 0.003 为拍脑袋值）。可调范围
+# 0.0~0.05：0 = 关闭颗粒（像素级直通红线），高于 0.05（线性 ±5%）已远超真机噪声
+# 量级、只剩破坏检出的负面作用。
+GRAIN_MIN = 0.0
+GRAIN_MAX = 0.05
+DEFAULT_GRAIN = 0.012
+
+
+def validate_grain(value: object, where: str = "camera.grain") -> float:
+    """出图颗粒幅度校验共享实现（RenderState/档案 schema 同源）：非数值
+    （bool 伪装整数显式拒绝）或超出 0.0~0.05 可调范围抛 SimulatorError（文案单一
+    来源，与 validate_exposure 同模式）。
+
+    本函数是 grain 值的**全仓库唯一校验点**：RenderState 构造/切换与档案
+    save/load 都经它把关——native FrameDesc 只做结构校验（有限非负），不参与
+    面板量程政策（跨包不复制第二份范围）。
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise SimulatorError(f"{where} 必须是数值（线性域幅度），得到 {value!r}")
+    grain = float(value)
+    if not (GRAIN_MIN <= grain <= GRAIN_MAX):
+        raise SimulatorError(f"{where} 超出可调范围 [{GRAIN_MIN}, {GRAIN_MAX}]（面板量程），得到 {grain}")
+    return grain
+
+
+def validate_exposure(value: object, where: str = "camera.exposure") -> float:
+    """通光量（曝光增益）校验共享实现（RenderState/档案 schema 同源）：非数值
+    （bool 伪装整数显式拒绝）或超出 0.25~4.0 可调范围抛 SimulatorError（文案单一
+    来源，与 validate_camera_fov / validate_tray_line_width 同模式）。
+
+    本函数是 exposure 值的**全仓库唯一校验点**：RenderState 构造/切换与档案
+    save/load 都经它把关——native FrameDesc 只做结构校验（有限正数），不参与
+    面板量程政策（跨包不复制第二份范围）。
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise SimulatorError(f"{where} 必须是数值（线性增益倍数），得到 {value!r}")
+    exposure = float(value)
+    if not (EXPOSURE_MIN <= exposure <= EXPOSURE_MAX):
+        raise SimulatorError(f"{where} 超出可调范围 [{EXPOSURE_MIN}, {EXPOSURE_MAX}]（面板量程），得到 {exposure}")
+    return exposure
+
+
+def validate_tray_line_width(value: object, where: str = "tray_print.ring_line_width") -> float:
+    """托盘框线线宽校验共享实现（load/save/面板 API 同源）：非数值或超出
+    0.1~0.6mm 可调范围抛 SimulatorError（文案单一来源，与 _validated_optix_profile
+    同模式）。"""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise SimulatorError(f"{where} 必须是数值（米），得到 {value!r}")
+    width = float(value)
+    if not (TRAY_LINE_WIDTH_MIN_M <= width <= TRAY_LINE_WIDTH_MAX_M):
+        raise SimulatorError(
+            f"{where} 超出可调范围 [{TRAY_LINE_WIDTH_MIN_M}, {TRAY_LINE_WIDTH_MAX_M}] 米"
+            f"（{TRAY_LINE_WIDTH_MIN_M * 1000}~{TRAY_LINE_WIDTH_MAX_M * 1000}mm），得到 {width}"
+        )
+    return width
 
 
 @dataclass(frozen=True)
@@ -267,16 +394,18 @@ def _shadow_payload(shadow: SunShadowSpec) -> dict:
 
 
 # 内置默认光照定义 = 原 JS 常量表（lights.js / pathtrace/lights.js）原值搬迁，
-# 调参基准 = 反伽马还原的真机参照照片（#743 验收口径：人眼并排对比）
+# 调参基准 = 反伽马还原的真机参照照片（#743 验收口径：人眼并排对比）。
+# #1418 光照氛围对齐实拍后与 simulator.yaml lighting 节现行值逐键一致（回退表
+# 与 yaml 单源同值，防分叉；改值两处同改并同步测试锚）
 DEFAULT_LIGHTING = LightingDefinition(
     presets=MappingProxyType(
         {
             "default": LightingPresetSpec(
-                ambient=AmbientLightSpec(color="0xffffff", intensity=0.6),
+                ambient=AmbientLightSpec(color="0xffffff", intensity=0.95),
                 sun=SunLightSpec(
                     color="0xffffff",
-                    intensity=1.0,
-                    position=(0.9, -0.9, 1.5),
+                    intensity=1.55,
+                    position=(0.9, 0.9, 1.5),
                     target=(-0.2, 0.0, 0.0),
                     cast_shadow=True,
                 ),
@@ -286,7 +415,7 @@ DEFAULT_LIGHTING = LightingDefinition(
                 sun=SunLightSpec(
                     color="0xffeedd",
                     intensity=0.45,
-                    position=(0.9, -0.9, 1.5),
+                    position=(0.9, 0.9, 1.5),
                     target=(-0.2, 0.0, 0.0),
                     cast_shadow=True,
                 ),
@@ -296,7 +425,7 @@ DEFAULT_LIGHTING = LightingDefinition(
                 sun=SunLightSpec(
                     color="0xffffff",
                     intensity=0.0,
-                    position=(0.9, -0.9, 1.5),
+                    position=(0.9, 0.9, 1.5),
                     target=(-0.2, 0.0, 0.0),
                     cast_shadow=False,
                 ),
@@ -309,12 +438,14 @@ DEFAULT_LIGHTING = LightingDefinition(
         angle=0.6,
         penumbra=0.4,
         distance=0.0,
-        decay=2.0,
+        # decay=1.0（#1348）：近场扩展源衰减，反平方（2.0）在 0.25m 近距观察位
+        # 照度虚高 ~4 倍致色块洗白串色；simulator.yaml wrist 节注释同口径
+        decay=1.0,
         cast_shadow=True,
         shadow=WristShadowSpec(map_size=1024, near=0.05, far=2.0, bias=-0.0003, normal_bias=0.005),
     ),
     shadow=SunShadowSpec(map_size=2048, bound=0.9, near=0.2, far=3.5, bias=-0.0003, normal_bias=0.005),
-    pathtrace=PathtraceLightSpec(key_light_size=0.5, env_intensity_scale=0.65, key_intensity_scale=6.5),
+    pathtrace=PathtraceLightSpec(key_light_size=0.65, env_intensity_scale=0.80, key_intensity_scale=6.5),
 )
 # 环境光档默认激活 id（标准顶光；须在 DEFAULT_LIGHTING.presets 表内）
 DEFAULT_LIGHTING_ACTIVE = "default"
@@ -423,6 +554,20 @@ def load_camera_distortion(path: Path = MOUNT_CONFIG_PATH) -> tuple[float, float
         camera.get("p2", 0.0),
         camera.get("k3", 0.0),
     )
+
+
+def load_tray_print_line_width(path: Path = MOUNT_CONFIG_PATH) -> float:
+    """读 tray_print 节框线线宽（米）；文件缺失/节缺省/键缺省返回内置默认 0.2mm。
+
+    值经 validate_tray_line_width 校验（0.1~0.6mm 可调范围），非法值抛
+    SimulatorError（不兜底）。版式其余规格（20 线/1mm 间距/首线 0.5mm）是
+    任务书/实测规格，不在可调范围（#1347）。
+    """
+    data = load_sim_config(path)
+    if data.get("tray_print") is None:  # 空节（tray_print:）= 全键缺省，与 lighting 空节口径一致
+        return DEFAULT_TRAY_LINE_WIDTH_M
+    tray_print = _read_section(data, "tray_print", _TRAY_PRINT_KEYS, path)
+    return validate_tray_line_width(tray_print.get("ring_line_width", DEFAULT_TRAY_LINE_WIDTH_M))
 
 
 def load_collision_limits(path: Path = MOUNT_CONFIG_PATH) -> CollisionLimits:
@@ -765,8 +910,9 @@ def save_toolhead_mount(mount: ToolheadMount, path: Path = MOUNT_CONFIG_PATH) ->
     - 只写 camera/suction 两节的十个合法键（顶层节白名单不变），**不校验文件内容**
       的未知键——那是 load 侧（load_toolhead_mount）的职责；保存前文件要么已被
       load 验证过、要么不存在（新建，只写 camera/suction 两节，collision 取默认）；
-    - 畸变键（k1/k2/p1/p2/k3）不参与本函数写回：畸变调参有独立保存路径
-      （save_camera_distortion，#795）；round-trip 天然保留 yaml 里已有的畸变键；
+    - 畸变键（k1/k2/p1/p2/k3）不参与本函数写回：畸变调参的持久化面自 #1412 起为
+      激活渲染档案（store/profile_store.merge_into_active），不再有 yaml 写回路径；
+      round-trip 天然保留 yaml 里历史遗留的畸变键（待 migrate_legacy_knobs 清理）；
     - 文件不存在则新建（含父目录缺失），非法 YAML / 顶层非映射抛 SimulatorError。
     """
     yaml_rt, data = _load_yaml_roundtrip(path)
@@ -788,26 +934,6 @@ def save_toolhead_mount(mount: ToolheadMount, path: Path = MOUNT_CONFIG_PATH) ->
     suction["tilt_sx"] = mount.suction_tilt_sx
     suction["tilt_sy"] = mount.suction_tilt_sy
     suction["rest_length"] = mount.suction_rest_length
-    _dump_yaml_roundtrip(yaml_rt, data, path)
-
-
-def save_camera_distortion(coeffs: tuple[float, float, float, float, float], path: Path = MOUNT_CONFIG_PATH) -> None:
-    """把镜头畸变五系数写回 `simulator.yaml` camera 节（#795 面板畸变调参「保存」）。
-
-    - ruamel.yaml round-trip：保留既有注释/格式/其他节（与 save_toolhead_mount 共用
-      `_load_yaml_roundtrip`/`_dump_yaml_roundtrip` 骨架）；
-    - 只写 camera 节的 k1/k2/p1/p2/k3 五键（其余相机键不动——安装参数写回是
-      save_toolhead_mount 的职责，两个保存路径各管各的键）；
-    - 系数长度校验单一来源 = render/camera.validate_distortion（ValueError）；
-    - 文件不存在则新建（含父目录缺失），非法 YAML / 顶层非映射抛 SimulatorError。
-    """
-    yaml_rt, data = _load_yaml_roundtrip(path)
-    camera = data.get("camera")
-    if not isinstance(camera, dict):
-        camera = {}
-        data["camera"] = camera
-    for key, value in zip(_CAMERA_LENS_KEYS, validate_distortion(coeffs), strict=True):
-        camera[key] = value
     _dump_yaml_roundtrip(yaml_rt, data, path)
 
 
@@ -841,3 +967,67 @@ def save_render_optix_profile(profile: str, path: Path = MOUNT_CONFIG_PATH) -> N
         render["optix"] = optix
     optix["profile"] = profile
     _dump_yaml_roundtrip(yaml_rt, data, path)
+
+
+# ---------- 旧旋钮键搬迁（issue #1412：simulator.yaml → 激活渲染档案） ----------
+
+
+def migrate_legacy_knobs(path: Path = MOUNT_CONFIG_PATH, store: ProfileStore | None = None) -> list[str]:
+    """把 simulator.yaml 里遗留的畸变/托盘线宽旧键搬到激活渲染档案（issue #1412）。
+
+    现状：`camera.k1..k3`（#504/#795）与 `tray_print.ring_line_width`（#1350）
+    两个面板旋钮在 profile 系统（#1410）落地前持久化在 simulator.yaml；profile
+    合入后这两个旋钮的持久化面改为渲染档案（`data/sim_profiles/<名>.yaml` 激活档，
+    #1411 面板档案路由维护）。本函数把旧键值一次性写入激活档案（指针缺失自动补
+    default，语义与启动装配 load_active 同口径）并从 yaml 删除旧键（ruamel
+    round-trip：保留注释/格式/其余键节），返回被迁移的键清单（非空时成为日志）。
+
+    冲突优先：**旧键值覆盖激活档案对应节**——旧键是用户在 yaml 时代显式调过的值，
+    比档案里可能存在的默认/历史值更贴近用户配置意图（与「重置为文件值」语义
+    对齐：迁移即把旧文件值落位为档案值）。
+
+    幂等：yaml 无旧键 → 返回 []（不读档案、不写任何文件）；迁移成功后旧键已删，
+    二次启动必然无迁移。非法 yaml/非法旧键值抛 SimulatorError（不兜底，与
+    load_* 各节口径一致）。
+
+    【删除时限】本函数与专测（tests/simulator/test_mount_config.py 迁移用例）为
+    profile 系统合入后的临时搬迁（旧键退役过渡期）：**profile 系统合入后第二个
+    版本删除本函数与其测试，以及随之失去全部生产调用方的 load_camera_distortion /
+    load_tray_print_line_width / load_materials（含各自测试；save_camera_distortion /
+    save_tray_print_line_width 已于 #1412 先删）**，届时派子代理全仓扫描残留
+    （少兼容约定）。
+    """
+    from simulator.store.profile_store import ProfileStore  # 函数级 import：config 不静态依赖 store
+
+    store = store if store is not None else ProfileStore()
+    data = load_sim_config(path)
+    camera = data.get("camera")
+    distortion_keys = [key for key in CAMERA_LENS_KEYS if key in camera] if isinstance(camera, dict) else []
+    tray_print = data.get("tray_print")
+    line_width_found = isinstance(tray_print, dict) and "ring_line_width" in tray_print
+    if not distortion_keys and not line_width_found:
+        return []
+    migrated = [f"camera.{key}" for key in distortion_keys]
+    if line_width_found:
+        migrated.append("tray_print.ring_line_width")
+    # 旧键值经既有 loader 校验读出（非法值当场抛错，不「搬坏值进档案」）
+    distortion = load_camera_distortion(path) if distortion_keys else None
+    line_width = load_tray_print_line_width(path) if line_width_found else None
+    # 写入激活档案（指针缺失补 default）：旧键值覆盖对应节，其余节保留——落位
+    # 单源实现 = ProfileStore.merge_into_active（与面板 save 端点同一读-改-写）
+    store.merge_into_active(distortion=distortion, ring_line_width=line_width)
+    # ruamel round-trip 从 yaml 删除旧键（余键/注释/其他节原样保留）
+    yaml_rt, rt_data = _load_yaml_roundtrip(path)
+    if distortion_keys:
+        camera_rt = rt_data.get("camera")
+        if isinstance(camera_rt, dict):
+            for key in distortion_keys:
+                camera_rt.pop(key, None)
+    if line_width_found:
+        tray_rt = rt_data.get("tray_print")
+        if isinstance(tray_rt, dict):
+            tray_rt.pop("ring_line_width", None)
+            if not tray_rt:
+                rt_data.pop("tray_print", None)
+    _dump_yaml_roundtrip(yaml_rt, rt_data, path)
+    return migrated

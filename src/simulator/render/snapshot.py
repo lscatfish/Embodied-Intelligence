@@ -63,13 +63,16 @@ class ToolheadSnapshot:
 
 @dataclass(frozen=True)
 class BlockSnapshot:
-    """方块冻结读数：局部系 x/y/yaw + 状态 + 基系 3D 位姿（含翻倒姿态）。"""
+    """方块冻结读数：局部系 x/y/yaw + 状态 + 边长（#1421 per-block）+ 高度（#1422
+    per-block，默认 = 该色边长）+ 基系 3D 位姿（含翻倒姿态）。"""
 
     color: str
     x: float
     y: float
     yaw: float
     state: str
+    edge: float  # 边长（米，按色；六色 0.03、青/粉/棕 0.028）
+    height: float  # 高度（米，#1422：默认 = 该块 edge；双端渲染与数值展示按块消费）
     pose3d: tuple[float, float, float, float, float, float, float]  # x,y,z,qw,qx,qy,qz（基系）
 
 
@@ -108,9 +111,12 @@ class CardSnapshot:
 
 @dataclass(frozen=True)
 class GeometrySnapshot:
-    """几何尺寸单一事实源（实体/模块常量的冻结快照，前端不再复制常量表）。"""
+    """几何尺寸单一事实源（实体/模块常量的冻结快照，前端不再复制常量表）。
 
-    block_edge: float
+    方块尺寸不再在此（#1421 per-block edge / #1422 per-block height：
+    BlockSnapshot.edge / BlockSnapshot.height 携带，前端按块取用）。
+    """
+
     table_half_extent: float
     plate_half_x: float
     plate_half_y: float
@@ -185,6 +191,8 @@ class WorldRenderSnapshot:
                     "y": block.y,
                     "yaw": block.yaw,
                     "state": block.state,
+                    "edge": block.edge,
+                    "height": block.height,  # 高度 per-block 携带（#1422）
                     "pose3d": {
                         "x": block.pose3d[0],
                         "y": block.pose3d[1],
@@ -229,7 +237,6 @@ class WorldRenderSnapshot:
                 for card in self.task_cards
             ],
             "geometry": {
-                "block_edge": self.geometry.block_edge,
                 "table_half_extent": self.geometry.table_half_extent,
                 "plate_half_x": self.geometry.plate_half_x,
                 "plate_half_y": self.geometry.plate_half_y,
@@ -271,6 +278,13 @@ class RenderSnapshot:
     lighting 为完整光照定义（含 wrist 参数）、active_lighting 为当前环境档 id；
     wrist_light 为腕部光开关（真值 = world.toolhead.light_on，DO_00 协议为源）；
     materials 为每个 surface 的完整已校验档案；distortion 为镜头畸变五系数；
+    tray_line_width 为托盘框线打印纹线宽（米，#1350 面板可调——WebGL decal
+    栅格化与 OptiX 环条几何两端同消费本字段）；
+    exposure 为通光量（线性域曝光增益，#1414 面板可调，默认 1.0 与现状逐位
+    一致——WebGL tone map uniform 与 OptiX 后处理内核在 Neutral 曲线前乘）；
+    grain 为出图颗粒幅度（线性域均匀亮度噪声 ±，#1419 面板可调，默认 0.012
+    对齐真机实测——WebGL finish pass 与 OptiX 后处理内核在 tone map 后线性域
+    同点加噪，0 = 关闭颗粒像素级直通）；
     card_textures 为任务卡规范化纹理（按 slot_index 升序、槽位唯一，#960——
     adapter 只从这里读卡片内容，不消费原始编码字节）。
     adapter（WebGL/OptiX）只消费本对象，不持有可变世界引用或各自状态副本。
@@ -283,6 +297,13 @@ class RenderSnapshot:
     wrist_light: bool
     materials: Mapping[str, MaterialProfile]
     distortion: tuple[float, float, float, float, float]
+    tray_line_width: float
+    exposure: float = (
+        1.0  # 通光量（线性域曝光增益，#1414：WebGL tone map uniform 与 OptiX 后处理内核在 Neutral 曲线前乘）
+    )
+    # 出图颗粒幅度（线性域均匀亮度噪声 ±，#1419 面板可调，默认 0.012 对齐真机实测
+    # ——WebGL finish pass uniform 与 OptiX 后处理内核在 tone map 后线性域同点加噪）
+    grain: float = 0.012
     card_textures: tuple[CardTextureSnapshot, ...] = ()
     surface_textures: tuple[TextureMap, ...] = ()
     surface_texture_bindings: Mapping[str, SurfaceTextureBinding] = MappingProxyType({})

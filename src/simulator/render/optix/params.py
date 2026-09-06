@@ -5,11 +5,11 @@
 （renderer 与测试都只调它们，禁止复制位姿/材质组装）：
 
 - `static_scene_desc_from_snapshot(snapshot)`：不随帧改变的部分——网格基元
-  （单位立方体/单位面片/单位棱柱）+ 材质目录（snapshot 激活表面材质 + 六色/
-  方块侧面/卡纸/工具头固定色）；
+  （单位立方体/单位面片/单位棱柱）+ 材质目录（snapshot 激活表面材质 + 九色/
+  方块侧面/卡纸/工具头固定色 + 托盘打印纹墨色）；
 - `frame_desc_from_snapshot(snapshot)`：逐帧部分——实例摆位（台面/托盘/槽色
-  块/方块本体+彩色贴面/任务卡/工具头）、相机（CameraFrame eye/u/v/w 直映射）、
-  光照语义映射（见下）。
+  块/槽位同心方环打印纹细条/方块本体+彩色贴面/任务卡/工具头）、相机
+  （CameraFrame eye/u/v/w 直映射）、光照语义映射（见下）。
 
 摆位数学与 WebGL 出图页（web/static/scene/）逐项对齐：同一 pose3d（基系 3D
 位姿）、同一局部系补偿（槽色块 R(−yaw)、贴纸局部 +Z 抬 0.1mm、吸盘轴对齐
@@ -33,14 +33,15 @@ snapshot.lighting.pathtrace——与 WebGL PT 引擎同一套物理映射系数�
   对应，忽略，精确对拍归 PR-D）。
 
 色彩空间：材质/光色十六进制一律按 sRGB 解析转线性（three.js THREE.Color 同
-口径；native 消费线性值）。方块六色表与 JS `scene/entities.js` 的 COLOR_RGB
+口径；native 消费线性值）。方块九色表与 JS `scene/entities.js` 的 COLOR_RGB
 单一源对齐（tests/simulator/render/optix/test_params.py 锁两表一致，防跨语言
 漂移）。OptiX native 着色 = glTF metallic-roughness PBR（#959：table/tray_board
 两 surface 的 metalness/roughness/clearcoat/clearcoat_roughness 经
-`_surface_material` 标量直传 native，其余固定色/六色材质走 Lambertian 精确
+`_surface_material` 标量直传 native，其余固定色/打印色材质走 Lambertian 精确
 退化组）× 可选 UV 纹理采样（#955 任务卡 sRGB 纹理与 #956 表面程序纹理族
-steel/paper 均经 `texture_descs_from_snapshot` 增量同步，device 侧唯一
-srgb_to_linear 转线性后与 diffuse 相乘）；
+steel/paper、#1417 方块贴纸/槽色块 print_mottle 调制纹理均经
+`texture_descs_from_snapshot` 增量同步，device 侧唯一 srgb_to_linear 转线性后
+与 diffuse 相乘）；
 RenderSnapshot.distortion 不进 native 光线生成（针孔模型），由
 optix/renderer.py 在 adapter 侧按 OpenCV 惯例逆变换后处理（#926）。
 """
@@ -63,6 +64,7 @@ from simulator_optix.desc import (
 )
 
 from robot_protocol.pose import quaternion_to_rotation_matrix
+from simulator.render.textures import BLOCK_PRINT_MOTTLE_TEXTURE_ID
 from simulator.world.spring import SUCTION_TIP_RADIUS
 
 if TYPE_CHECKING:
@@ -70,8 +72,9 @@ if TYPE_CHECKING:
 
 # ---------- 色彩（sRGB 十六进制 → 线性 RGB；与 three.js THREE.Color 同口径） ----------
 
-# 方块六色（顶面贴纸）：值与 web/static/scene/entities.js COLOR_RGB 逐项一致
-# （单一源在 JS，Python 表由 test_params.py 锁定同步，防跨语言漂移）
+# 方块九色（顶面贴纸）：值与 web/static/scene/entities.js COLOR_RGB 逐项一致
+# （单一源在 JS，Python 表由 test_params.py 锁定同步，防跨语言漂移）。
+# 青/粉/棕为常见 sRGB 近似值，暂无 detector 色域支持，待实测校准（#1330）
 _BLOCK_FACE_SRGB: dict[str, int] = {
     "red": 0xFF2A00,
     "orange": 0xFF9000,
@@ -79,12 +82,29 @@ _BLOCK_FACE_SRGB: dict[str, int] = {
     "green": 0x00FF00,
     "blue": 0x0055FF,
     "purple": 0xFF00FF,
+    "cyan": 0x00FFFF,
+    "pink": 0xFF69B4,
+    "brown": 0xA52A2A,
 }
 # 固定色（entities.js 常量同源）：方块白坯侧面 / 法兰盘 / 吸盘（卡面全量走
 # 纹理，#955 起 card 固定色退役——无图卡也是 CardTextureService 占位纹理）
 _BLOCK_SIDE_SRGB = 0xF0F0F0
 _FLANGE_SRGB = 0xCCCCCC
 _SUCTION_SRGB = 0x333333
+
+# 托盘槽位同心方环打印纹版式（#1347）：固定规格唯一源在 web/static/scene/textures/
+# tray_print.js，本组为镜像（test_params.py 锁两组常量一致，防跨语言漂移）——
+# 任务书「每条线间隔为 1mm」；真机打印件实测 20 条、首线中心距色块外缘 0.5mm
+# （参照图 tests/embodied_agent/data/pack4_task2/photos/
+# 00_20260801113939064.jpg，标尺 9.57px/mm）。线宽自 #1350 起为面板可调运行值
+# （snapshot.tray_line_width，默认见 config/mount.py DEFAULT_TRAY_LINE_WIDTH_M），
+# 不再是模块常量
+_RING_COUNT = 20
+_RING_FIRST_OFFSET_M = 0.0005
+_RING_SPACING_M = 0.001
+# 墨色等效实心灰：JS 透明油墨 rgba(20,20,20,0.7) 叠在纸面（~0.85 sRGB 白）上的
+# 混合结果 ≈ 0.31 sRGB（native 实例无半透明，取等效实心色）
+_TRAY_PRINT_INK_SRGB = 0x4F4F4F
 
 # 腕部光 emission 标定系数：P0（#914）wrist emission 0.018 量级 ÷ 默认强度 0.8
 _WRIST_EMISSION_SCALE = 0.0225
@@ -315,18 +335,36 @@ def static_scene_desc_from_snapshot(snapshot: RenderSnapshot) -> StaticSceneDesc
     """快照 → 静态场景描述（网格基元 + 材质目录；prepare 消费，可重复调用）。
 
     网格固定为三个单位基元（立方体/面片/棱柱），实体几何尺寸全部经实例变换
-    缩放实现（与 JS buildEntities 同构——尺寸单一源 = snapshot.geometry）。
+    缩放实现（与 JS buildEntities 同构——尺寸单一源 = snapshot 实体读数，方块
+    边长与高度按块取 block.edge / block.height，#1421/#1422）。
     材质目录 = 激活表面材质（table/tray_board 两 surface：档案 baseColor 走
-    sRGB→线性 + PBR 四参数，#959）+ 六色贴纸 + 固定色（方块侧面/工具头三件，
-    全部取 Lambertian 精确退化组 m=0/r=1/cc=0——#948 防线：直照路径与 PBR 前
-    逐值一致）；任务卡按实际槽位拆为 card/<slot> 独立材质（白 diffuse × 纹理，
-    #955——卡面内容全量走 CardTextureSnapshot 纹理，无图卡也是占位纹理）。
+    sRGB→线性 + PBR 四参数，#959）+ 九色贴纸（打印色：#1417 起 diffuse ×
+    print_mottle 调制纹理，仍取 Lambertian 精确退化组 m=0/r=1/cc=0——与
+    card/<slot> 同型，#948 防线不变）+ 固定色（方块侧面/工具头三件/托盘打印
+    纹墨色，全部取 Lambertian 精确退化组——#948 防线：直照路径与 PBR 前逐值
+    一致）；任务卡按实际槽位拆为 card/<slot> 独立材质（白 diffuse × 纹理，#955
+    ——卡面内容全量走 CardTextureSnapshot 纹理，无图卡也是占位纹理）。
     """
     materials = [
         _surface_material(snapshot, "table"),
         _surface_material(snapshot, "tray_board"),
-        *(MaterialDesc(f"block/{color}", _linear_rgb(value)) for color, value in _BLOCK_FACE_SRGB.items()),
+        *(
+            MaterialDesc(
+                f"block/{color}",
+                _linear_rgb(value),
+                texture_id=BLOCK_PRINT_MOTTLE_TEXTURE_ID,
+                # 贴片 UV 0..1 一瓦盖满：repeat 恒 1.0（30mm 贴片 = 斑驳 4 周期
+                # ≈7.5mm 斑块），与 JS material.map 默认 repeat(1,1) 同值——显式
+                # 传参而非吃 MaterialDesc 默认，跨端「恒 1.0」意图单侧可见；
+                # 本族 tile_size_m 是名义登记值，禁止按表面族口径推 repeat（S-P2-1）
+                repeat_u=1.0,
+                repeat_v=1.0,
+            )
+            for color, value in _BLOCK_FACE_SRGB.items()
+        ),
         MaterialDesc("block_side", _linear_rgb(_BLOCK_SIDE_SRGB)),
+        # 托盘打印纹墨色（#1347 同心方环细条实例用；Lambertian 退化组同其他固定色）
+        MaterialDesc("tray_print_ink", _linear_rgb(_TRAY_PRINT_INK_SRGB)),
         # 任务卡材质：白 diffuse 与 sRGB 纹理相乘 = 原样卡面；texture_id 与
         # texture_descs_from_snapshot 的纹理 id 同源（card/<slot>）
         *(
@@ -374,6 +412,41 @@ def texture_descs_from_snapshot(snapshot: RenderSnapshot) -> tuple[TextureDesc, 
 
 
 # ---------- 逐帧描述（实例摆位 + 相机 + 光照语义映射） ----------
+
+
+def _tray_print_instances(
+    tray_transform: tuple[float, ...],
+    local_x: float,
+    local_y: float,
+    plate_top_z: float,
+    slot_patch_half: float,
+    line_width_m: float,
+) -> list[InstanceDesc]:
+    """单个槽位的同心方环打印纹实例（#1347）：JS tray_print.js 版式的几何镜像。
+
+    native 无半透明实例/印花纹理通道，环带用细面片几何直接拼：每环 = 方环带拆
+    4 条细面片（上下横条含角部、左右竖条让开角部，并集恰为 [h−w/2, h+w/2] 的
+    方环带——与 canvas strokeRect 斜接角同覆盖域）；环中心半宽 h = 槽半宽 +
+    首线偏移 + k×线间隔。条中心 z = 板顶 + 0.8mm，与 JS decal 平面同高（槽色块
+    +0.5mm 之上，几何上与色块不交叠）。线宽 w = line_width_m（快照运行值，
+    #1350 面板可调）。
+    """
+    z = plate_top_z + 0.0008
+    w = line_width_m
+    instances: list[InstanceDesc] = []
+    for k in range(_RING_COUNT):
+        h = slot_patch_half + _RING_FIRST_OFFSET_M + k * _RING_SPACING_M
+        for (ox, oy), (sx, sy) in (
+            ((0.0, h), (2.0 * h + w, w)),  # 上横条（含两角）
+            ((0.0, -h), (2.0 * h + w, w)),  # 下横条（含两角）
+            ((-h, 0.0), (w, 2.0 * h - w)),  # 左竖条（让开角部，不与横条叠面）
+            ((h, 0.0), (w, 2.0 * h - w)),  # 右竖条
+        ):
+            transform = _compose(
+                tray_transform, _compose(_translate(local_x + ox, local_y + oy, z), _scale(sx, sy, 1.0))
+            )
+            instances.append(InstanceDesc("quad", "tray_print_ink", transform))
+    return instances
 
 
 def _camera_desc(snapshot: RenderSnapshot) -> CameraDesc:
@@ -490,7 +563,8 @@ def frame_desc_from_snapshot(snapshot: RenderSnapshot) -> FrameDesc:
         ),
     ]
 
-    # 托盘板 + 槽色块：pose3d 基系位姿；槽色块局部坐标 = R(−tray.yaw)·(槽位 − 托盘心)
+    # 托盘板 + 槽色块 + 槽位同心方环打印纹（#1347）：pose3d 基系位姿；槽色块与环条
+    # 局部坐标 = R(−tray.yaw)·(槽位 − 托盘心)（JS trayLocalPoint 同变换）
     tray = world.tray
     tray_transform = _pose_transform(tray.pose3d)
     instances.append(
@@ -506,13 +580,22 @@ def frame_desc_from_snapshot(snapshot: RenderSnapshot) -> FrameDesc:
     cos_yaw, sin_yaw = math.cos(tray.yaw), math.sin(tray.yaw)
     for color, slot_x, slot_y in tray.slots:
         dx, dy = slot_x - tray.x, slot_y - tray.y
-        local = _translate(
-            cos_yaw * dx + sin_yaw * dy, -sin_yaw * dx + cos_yaw * dy, geometry.plate_thickness / 2.0 + 0.0005
-        )
+        local_x, local_y = cos_yaw * dx + sin_yaw * dy, -sin_yaw * dx + cos_yaw * dy
+        local = _translate(local_x, local_y, geometry.plate_thickness / 2.0 + 0.0005)
         patch = _compose(
             tray_transform, _compose(local, _scale(2.0 * geometry.slot_patch_half, 2.0 * geometry.slot_patch_half, 1.0))
         )
         instances.append(InstanceDesc("quad", f"block/{color}", patch))
+        instances.extend(
+            _tray_print_instances(
+                tray_transform,
+                local_x,
+                local_y,
+                geometry.plate_thickness / 2.0,
+                geometry.slot_patch_half,
+                snapshot.tray_line_width,
+            )
+        )
 
     # 任务卡：基系坐标 + 基系 yaw（卡面高度 z）；每槽引用自己的 card/<slot>
     # 纹理材质（#955——槽位绑定显式在材质 id，不经 instance index 隐式猜）
@@ -526,21 +609,24 @@ def frame_desc_from_snapshot(snapshot: RenderSnapshot) -> FrameDesc:
         )
         instances.append(InstanceDesc("quad", f"card/{card.slot_index}", transform))
 
-    # 方块 = 白坯本体（立方体）+ 局部 +Z 彩色贴纸面片（issue #503 彩色面绑物理面）
+    # 方块 = 白坯本体（立方体）+ 局部 +Z 彩色贴纸面片（issue #503 彩色面绑物理面；
+    # 尺寸按块取 block.edge（#1421）与 block.height（#1422——高度≠边长时本体 z 轴
+    # 缩放随 height、贴纸抬到 height/2，顶面 = 块底 + height，与 WebGL 侧
+    # buildEntities 的 scale.z 同源同值）
     for block in world.blocks:
         pose = _pose_transform(block.pose3d)
         instances.append(
             InstanceDesc(
                 "cube",
                 "block_side",
-                _compose(pose, _scale(geometry.block_edge, geometry.block_edge, geometry.block_edge)),
+                _compose(pose, _scale(block.edge, block.edge, block.height)),
             )
         )
         sticker = _compose(
             pose,
             _compose(
-                _translate(0.0, 0.0, geometry.block_edge / 2.0 + 0.0001),
-                _scale(geometry.block_edge, geometry.block_edge, 1.0),
+                _translate(0.0, 0.0, block.height / 2.0 + 0.0001),
+                _scale(block.edge, block.edge, 1.0),
             ),
         )
         instances.append(InstanceDesc("quad", f"block/{block.color}", sticker))
@@ -567,4 +653,6 @@ def frame_desc_from_snapshot(snapshot: RenderSnapshot) -> FrameDesc:
         wrist_on=snapshot.wrist_light,
         environment_bottom=environment_bottom,  # type: ignore[arg-type]
         environment_top=environment_top,  # type: ignore[arg-type]
+        exposure=snapshot.exposure,  # #1414 通光量：native 后处理 Neutral 曲线前乘
+        grain=snapshot.grain,  # #1419 出图颗粒：native 最终内核 tone map 后线性域加噪（与 WebGL finish 同语义）
     )

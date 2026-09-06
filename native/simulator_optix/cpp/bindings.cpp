@@ -140,7 +140,9 @@ PYBIND11_MODULE(_native, module) {
                const std::array<float, 3>& wrist_emission,
                bool wrist_on,
                const std::array<float, 3>& environment_bottom,
-               const std::array<float, 3>& environment_top) {
+               const std::array<float, 3>& environment_top,
+               float exposure,
+               float grain) {
                 FrameInput frame;
                 frame.instances.reserve(instances.size());
                 for (const auto& [mesh, material, transform] : instances) {
@@ -153,6 +155,8 @@ PYBIND11_MODULE(_native, module) {
                 frame.wrist_on = wrist_on;
                 frame.environment_bottom = environment_bottom;
                 frame.environment_top = environment_top;
+                frame.exposure = exposure;
+                frame.grain = grain;
 
                 RenderResult result;
                 {
@@ -180,7 +184,9 @@ PYBIND11_MODULE(_native, module) {
             py::arg("wrist_on"),
             py::arg("environment_bottom"),
             py::arg("environment_top"),
-            "渲染一帧：实例 IAS 变化检测 + launch + 降噪 + tone mapping + NIS/直出 BGR"
+            py::arg("exposure") = 1.0f,
+            py::arg("grain") = 0.0f,
+            "渲染一帧：实例 IAS 变化检测 + launch + 降噪 + tone mapping（含曝光增益，Neutral 曲线前乘） + NIS/直出 BGR（含出图颗粒，tone map 后线性域加噪）"
         )
         .def(
             "close",

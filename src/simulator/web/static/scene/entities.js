@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// scene/entities.js —— 场景实体构建（由 panel_view geometry 建网格，现 app.js
-// buildScene 逻辑迁入，issue #752）。面板页与出图页共用同一实体构建；六色 RGB
-// 常量在此为 JS 场景侧**单一颜色源**——原 renderer.py 六色 BGR 常量随 PinholeRenderer
+// scene/entities.js —— 场景实体构建（由 panel_view 视图建网格，现 app.js
+// buildScene 逻辑迁入，issue #752）。面板页与出图页共用同一实体构建；方块九色
+// RGB 常量在此为 JS 场景侧**单一颜色源**——原 renderer.py 六色 BGR 常量随 PinholeRenderer
 // 删除后迁移至此（对齐 vision/opencv/detector.py DEFAULT_THRESHOLDS 各色域中段，
-// 面板与出图从此共用，消灭「两份常量注释转 hex 对齐」）。
+// 面板与出图从此共用，消灭「两份常量注释转 hex 对齐」）；青/粉/棕为总决赛追加
+// 三色（#1421），暂无 detector 色域支持，取常见 sRGB 近似值待实测校准（#1330）。
 //
 // 坐标系：全部实体挂在基系根组（createScene 里 rotation.x = -π/2 把基系 (x,y,z)
 // 映射为 three 世界 (x, z, -y)），组内坐标直接用基系数值，不另做换算。
@@ -13,9 +14,11 @@
 
 import * as THREE from "three";
 import { blockGrainMaps } from "./textures/index.js";
+import { surfaceTexture } from "./surface_texture.js";
 
-// 六色方块/槽色块 RGB 纯色（原 PinholeRenderer BLOCK_FACE_BGR 各值 BGR→hex；
-// HSV 落在检测管线各色域中段，六色必检出——webgl 语义测试锁定）
+// 方块九色/槽色块 RGB 纯色（原 PinholeRenderer BLOCK_FACE_BGR 各值 BGR→hex；
+// 六色 HSV 落在检测管线各色域中段，必检出——webgl 语义测试锁定；青/粉/棕为
+// 常见 sRGB 近似值，#1330 待实测校准）
 export const COLOR_RGB = {
   red: 0xff2a00, // BGR (0,42,255) → H=5
   orange: 0xff9000, // BGR (0,144,255) → H=17
@@ -23,9 +26,17 @@ export const COLOR_RGB = {
   green: 0x00ff00, // BGR (0,255,0) → H=60
   blue: 0x0055ff, // BGR (255,85,0) → H=110
   purple: 0xff00ff, // BGR (255,0,255) → H=150
+  cyan: 0x00ffff, // 青（#1421，待实测 #1330）
+  pink: 0xff69b4, // 粉 hot pink（#1421，待实测 #1330）
+  brown: 0xa52a2a, // 棕 CSS brown（#1421，待实测 #1330）
 };
 // 台面：中性低饱和灰（TABLE_BGR (128,128,128) → hex，S=0 不入检测色域）
 export const TABLE_COLOR = 0x808080;
+// 打印斑驳调制图（issue #1417 槽色块/方块贴纸打印质感）：规范资源 id 与 Python
+// render/textures.py BLOCK_PRINT_MOTTLE_TEXTURE_ID 逐一对应（test_params.py 跨
+// 语言锁一致）——纹理字节经快照 surface_textures 通道下发（ADR 0027），贴纸/
+// 槽色块共用同一调制图（material.map 单一调制通道，替换原 grain 在贴纸上的角色）
+export const PRINT_MOTTLE_TEXTURE_ID = "surface/print_mottle/v1/albedo";
 // 托盘板：暖灰（TRAY_BOARD_BGR (100,110,120) → hex，S≈42 低于全部色域 S 下限）
 export const TRAY_BOARD_COLOR = 0x786e64;
 // 方块侧面色（issue #742 / #752 PR-3）：按真机改白/浅灰哑光（旧中灰 0x646464 与
@@ -41,21 +52,29 @@ export const SUCTION_COLOR = 0x333333;
 export const CAMERA_BOX_COLOR = 0x2266aa;
 
 /**
- * 构建场景实体并挂到基系根组。geometry 取 panel_view.geometry（单一事实源在服务端
- * 实体/模块常量，前端不复制几何常量表）。
+ * 构建场景实体并挂到基系根组。几何尺寸取 view.geometry（单一事实源在服务端
+ * 实体/模块常量，前端不复制几何常量表）；方块按 view.blocks 逐块构建（边长取
+ * blocks[].edge——六色 30mm、青/粉/棕 28mm，#1421；高度取 blocks[].height——
+ * #1422 逐块可调，默认 = 边长；本体几何统一 BoxGeometry(edge, edge, 1) 经
+ * scale.z = height 缩放免重建——高度运行时变化由 applyView 每帧推入，贴纸位置
+ * z = height/2 + 0.1mm 同步），槽色块按 view.tray.slots
+ * 构建（托盘六槽不变，青/粉/棕无槽位）。
  *
- * @param {object} geometry panel_view.geometry
+ * @param {object} view panel_view 视图载荷（geometry/tray/blocks）
  * @param {THREE.Group} baseGroup 基系根组（createScene 创建）
  * @returns {{
  *   tableMesh: THREE.Mesh, trayGroup: THREE.Group, trayBoard: THREE.Mesh,
- *   slotMeshes: Record<string, THREE.Mesh>, blockMeshes: Record<string, THREE.Mesh>,
+ *   slotMeshes: Record<string, THREE.Mesh>, blockMeshes: Record<string, THREE.Group>,
  *   cardMeshes: Record<number, { mesh: THREE.Mesh, texture: THREE.Texture | null }>,
  *   toolheadGroup: THREE.Group,
  * }}
+ *
+ * blockMeshes 每项为方块组（拖拽/点选移动组）；组 userData 挂 blockBody /
+ * blockSticker 引用供 applyView 每帧推入高度（scale.z 与贴纸 z，免重建几何）。
  */
-export function buildEntities(geometry, baseGroup) {
+export function buildEntities(view, baseGroup) {
+  const { geometry, blocks } = view;
   const {
-    block_edge,
     table_half_extent,
     plate_half_x,
     plate_half_y,
@@ -87,13 +106,22 @@ export function buildEntities(geometry, baseGroup) {
   trayGroup.add(trayBoard);
   baseGroup.add(trayGroup);
 
+  // 打印斑驳（issue #1417）：贴纸/槽色块共用一份调制图（实拍基准槽位色块是
+  // 打印色——轻微斑驳 + 纸纹；乘性低幅 ≤±3%，色相/饱和度数学不变）。纹理字节
+  // 来自 Python 规范资源（快照 surface_textures 通道下发，出图页缓存先于实体
+  // 构建就绪）；面板观察窗无 Python 纹理链 → null 平涂（与 table/托盘板同
+  // 口径，#990）；白坯本体保留 grain（塑料颗粒，不在本票范围）
+  const printMottle = surfaceTexture(PRINT_MOTTLE_TEXTURE_ID);
+
   const slotMeshes = {};
-  for (const [color, rgb] of Object.entries(COLOR_RGB)) {
+  for (const slot of view.tray.slots) {
+    const color = slot.color;
+    const rgb = COLOR_RGB[color];
     const patch = new THREE.Mesh(
       new THREE.PlaneGeometry(slot_patch_half * 2, slot_patch_half * 2),
       // 受光材质（PR-2 前为 MeshBasicMaterial 恒亮）：光影模式下槽色块随光照变化
       // 才真实；高粗糙度保持色感接近原恒亮观感（六色可检由 webgl 语义测试锁定）
-      new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.9, metalness: 0.0 })
+      new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.9, metalness: 0.0, map: printMottle })
     );
     patch.receiveShadow = true;
     patch.position.z = plate_thickness / 2 + 0.0005; // 略高于板面
@@ -102,13 +130,22 @@ export function buildEntities(geometry, baseGroup) {
   }
 
   const blockMeshes = {};
-  // 方块细颗粒（拟真渲染）：白坯/贴纸共用一份近白噪声贴图（块与块同纹不同位——
-  // UV 各自独立平铺，同图不显眼；确定性种子生成）。扰动 ±1.5%，不动检测色域
+  // 方块细颗粒（拟真渲染）：白坯本体专用近白噪声贴图（块与块同纹不同位——
+  // UV 各自独立平铺，同图不显眼；确定性种子生成）。扰动 ±1.5%，不动检测色域；
+  // 自 #1417 起贴纸侧改用打印斑驳调制图（printMottle），本 grain 只留本体
   const grain = blockGrainMaps(THREE);
-  for (const [color, rgb] of Object.entries(COLOR_RGB)) {
+  for (const block of blocks) {
+    const color = block.color;
+    const rgb = COLOR_RGB[color];
+    const edge = block.edge; // 边长按块取（六色 0.03、青/粉/棕 0.028，#1421）
     // 方块 = 组：白色哑光本体（Box 六面同色）+ 局部 +Z 彩色贴纸面片（issue #503
     // 彩色面绑定物理面——贴纸挂在本体局部 +Z，方块翻倒后彩色面随体转向、朝上为
     // 白色本体，「翻了 = 检测不到」语义不变；位姿写在组上，applyView 摆组）。
+    //
+    // 高度（#1422）：本体几何 BoxGeometry(edge, edge, 1)，经 scale.z = height
+    // 免重建缩放——高度变化不重建几何（PT 引擎 setScene 逐帧烘焙 matrixWorld，
+    // 非均匀 scale 与光栅同语义）；贴纸/本体引用挂组 userData 供 applyView 每帧
+    // 推入（scale.z 与贴纸 z = height/2 + 0.1mm）。
     //
     // 为什么不用 BoxGeometry 六材质数组：路径追踪引擎（scene/pathtrace/）的场景
     // 合并把多材质网格压成单一材质索引（mergeGeometries 每网格一组 × getMaterials
@@ -118,22 +155,27 @@ export function buildEntities(geometry, baseGroup) {
     group.name = `block_${color}`;
     group.userData.drag = { kind: "block", color }; // 拖拽语义挂组（面板射线命中子网格后向上归一到组）
     const body = new THREE.Mesh(
-      new THREE.BoxGeometry(block_edge, block_edge, block_edge),
+      new THREE.BoxGeometry(edge, edge, 1),
       new THREE.MeshStandardMaterial({ color: BLOCK_SIDE_COLOR, roughness: 0.7, metalness: 0.0, map: grain.map })
     );
+    body.scale.z = block.height; // 高度按块取（#1422；首帧值，applyView 每帧推入）
     body.castShadow = true;
     body.receiveShadow = true;
     group.add(body);
     // 贴纸面片：与本体贴面同尺寸、抬 0.1mm 防 z-fighting（真机方块即白坯 + 顶面
     // 彩色贴面形态）；哑光贴纸略带光泽（roughness 0.55 同旧彩色面口径）。
+    // 贴纸 = 打印件：map 挂打印斑驳调制图（#1417，替换旧 grain——同一调制通道
+    // 不叠加第二条），面板观察窗无纹理链时 map=null 平涂、COLOR_RGB 基准不动。
     // 不投影（贴面薄板投影只会给本体阴影添痤疮），接收阴影保持落影正确
     const sticker = new THREE.Mesh(
-      new THREE.PlaneGeometry(block_edge, block_edge),
-      new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.55, metalness: 0.0, map: grain.map })
+      new THREE.PlaneGeometry(edge, edge),
+      new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.55, metalness: 0.0, map: printMottle })
     );
-    sticker.position.z = block_edge / 2 + 0.0001; // PlaneGeometry 原生面朝 +Z
+    sticker.position.z = block.height / 2 + 0.0001; // PlaneGeometry 原生面朝 +Z；顶面 = 半高
     sticker.receiveShadow = true;
     group.add(sticker);
+    group.userData.blockBody = body;
+    group.userData.blockSticker = sticker;
     baseGroup.add(group);
     blockMeshes[color] = group;
   }

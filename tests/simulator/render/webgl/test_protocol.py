@@ -58,12 +58,17 @@ def test_capture_payload_from_snapshot_maps_fields() -> None:
     - lighting = active 预设完整定义 + 阴影/PT 参数；wrist = 腕部光参数定义、
       wrist_light = 开关（世界真值）；
     - materials = {surface: 完整档案}（Python 已校验，JS 零 fetch）；
-    - distortion 五系数全量直传（None/全零 = 无畸变）；engine/pt_samples 原样。
+    - distortion 五系数全量直传（None/全零 = 无畸变）；tray_line_width 运行值
+      （#1350）与 exposure 运行值（#1414）与 grain 运行值（#1419）直传；
+      engine/pt_samples 原样。
     """
     world = default_world()
     state = make_render_state()
     state.set_lighting("dim")
     state.set_distortion((-0.2, 0.05, 0.001, -0.002, 0.01))
+    state.set_tray_line_width(0.00035)
+    state.set_exposure(1.5)
+    state.set_grain(0.02)
     snapshot = state.snapshot(world, VirtualCamera())
     payload = CapturePayload.from_snapshot(snapshot, engine="pathtrace", pt_samples=8)
 
@@ -75,7 +80,7 @@ def test_capture_payload_from_snapshot_maps_fields() -> None:
     assert payload.lighting["preset"]["ambient"]["intensity"] == 0.28  # dim 档
     assert payload.lighting["preset"]["sun"]["cast_shadow"] is True
     assert payload.lighting["shadow"]["map_size"] == 2048
-    assert payload.lighting["pathtrace"]["key_light_size"] == 0.5
+    assert payload.lighting["pathtrace"]["key_light_size"] == 0.65  # #1418：0.5→0.65 阴影半影加宽
     # 腕部光：参数定义 + 开关（世界真值 = toolhead.light_on，默认开）
     assert payload.wrist["intensity"] == 0.8
     assert payload.wrist_light is True
@@ -85,8 +90,34 @@ def test_capture_payload_from_snapshot_maps_fields() -> None:
     assert payload.materials["tray_board"]["surface"] == "tray_board"
     # 畸变（OpenCV 次序 (k1,k2,p1,p2,k3)）与引擎参数原样直传
     assert payload.distortion == (-0.2, 0.05, 0.001, -0.002, 0.01)
+    # 托盘框线线宽（#1350）：快照运行值直传（出图页 decal 栅格化消费）
+    assert payload.tray_line_width == pytest.approx(0.00035)
+    # 通光量（#1414）：快照运行值直传（tone map pass 在 Neutral 曲线前乘）
+    assert payload.exposure == pytest.approx(1.5)
+    # 出图颗粒（#1419）：快照运行值直传（finish pass 在 tone map 后线性域加噪）
+    assert payload.grain == pytest.approx(0.02)
     assert payload.engine == "pathtrace"
     assert payload.pt_samples == 8
+
+
+def test_capture_payload_fx_follows_fov_override() -> None:
+    """#1413（SP-P2-1）：CameraFrame.fx/fy 随 fov 覆盖变化 → CapturePayload.fx/fy
+    一致直传（from_snapshot 纯映射契约，无 skipif）——默认 60° 与构造期内参一致、
+    45° 覆盖传导到 payload 且确实改变（防未来有人「等价优化」掉 fx 直传静默断链）。"""
+    world = default_world()
+    state = make_render_state()
+    camera = VirtualCamera()
+    payload_default = CapturePayload.from_snapshot(state.snapshot(world, camera), engine=None, pt_samples=None)
+    assert payload_default.fx == pytest.approx(camera.fx)  # 60° 缺省 = 构造期内参
+    assert payload_default.fy == pytest.approx(camera.fx)
+    state.set_camera_fov(45.0)
+    snapshot45 = state.snapshot(world, camera)
+    payload45 = CapturePayload.from_snapshot(snapshot45, engine=None, pt_samples=None)
+    # 映射契约：fx/fy 直传（payload 字段 = 快照相机内参，零变换）
+    assert payload45.fx == snapshot45.camera.fx
+    assert payload45.fy == snapshot45.camera.fy
+    # 视场变化真的传导到出图载荷（45° ≠ 60° 构造期内参）
+    assert payload45.fx != pytest.approx(payload_default.fx)
 
 
 def test_capture_payload_as_evaluate_args_serializes_fields() -> None:
@@ -103,6 +134,7 @@ def test_capture_payload_as_evaluate_args_serializes_fields() -> None:
     assert args["wrist_light"] == payload.wrist_light
     assert args["materials"] == payload.materials
     assert args["distortion"] == payload.distortion
+    assert args["tray_line_width"] == payload.tray_line_width
     assert args["engine"] == "raster"
     assert args["pt_samples"] is None
 
@@ -126,7 +158,7 @@ def test_capture_payload_card_texture_refs_serialize_with_slot_order() -> None:
     ref1, ref2 = payload.card_texture_refs
     texture2 = next(t for t in snapshot.card_textures if t.slot_index == 2)
     assert (ref2.width, ref2.height, ref2.fingerprint) == (texture2.width, texture2.height, texture2.fingerprint)
-    assert ref1.width == 240  # 槽 1 无图 → Python 占位卡
+    assert (ref1.width, ref1.height) == (212, 300)  # 槽 1 无图 → Python 占位卡（A5 竖版，#1423）
 
     # 序列化键名稳定、不携带像素本体
     serialized = payload.as_evaluate_args()["card_texture_refs"]

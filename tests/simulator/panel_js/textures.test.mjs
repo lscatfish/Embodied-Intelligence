@@ -11,8 +11,8 @@ import assert from "node:assert/strict";
 import { fbm, hash2i, mulberry32, valueNoise } from "../../../src/simulator/web/static/scene/textures/prng.js";
 import {
   RING_COUNT,
-  RING_INNER_RATIO,
-  RING_OUTER_RATIO,
+  RING_FIRST_OFFSET,
+  RING_SPACING,
   trayRingLayout,
 } from "../../../src/simulator/web/static/scene/textures/tray_print.js";
 
@@ -80,10 +80,13 @@ test("trayRingLayout：yaw=90° 时槽位局部坐标逆旋转回原网格", () 
   }
 });
 
-test("trayRingLayout：环半宽清单 = RING_COUNT 层、内 1.4×槽半宽、外 2.6×、等距单调", () => {
+test("trayRingLayout：环半宽清单 = RING_COUNT 层、首线槽半宽+0.5mm、1mm 等距（任务书 1mm 间隔规格，#1347）", () => {
   const layout = trayRingLayout(makeView(0), GEOMETRY);
   assert.equal(layout.rings.length, RING_COUNT);
-  assert.ok(Math.abs(layout.rings[0] - GEOMETRY.slot_patch_half * RING_INNER_RATIO) < 1e-12);
-  assert.ok(Math.abs(layout.rings[RING_COUNT - 1] - GEOMETRY.slot_patch_half * RING_OUTER_RATIO) < 1e-12);
-  for (let i = 1; i < layout.rings.length; i++) assert.ok(layout.rings[i] > layout.rings[i - 1]);
+  assert.ok(Math.abs(layout.rings[0] - (GEOMETRY.slot_patch_half + RING_FIRST_OFFSET)) < 1e-12);
+  const lastExpected = GEOMETRY.slot_patch_half + RING_FIRST_OFFSET + (RING_COUNT - 1) * RING_SPACING;
+  assert.ok(Math.abs(layout.rings[RING_COUNT - 1] - lastExpected) < 1e-12);
+  for (let i = 1; i < layout.rings.length; i++) {
+    assert.ok(Math.abs(layout.rings[i] - layout.rings[i - 1] - RING_SPACING) < 1e-12, `环 ${i} 间距 ≠ 1mm`);
+  }
 });
