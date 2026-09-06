@@ -9,7 +9,7 @@ WebGL 与 OptiX 两渲染后端的业务断言收敛为本目录 contract.py 单
 - `test_card_texture.py` — 任务卡像素契约 L0（render/card_texture.py，#960）：CardTextureService 是任务卡解码/占位/指纹全仓唯一实现——灰度/BGR/BGRA 白底合成规范化、坏图抛错、无图占位确定性、像素指纹语义（同像素不同编码同指纹、跨槽不同）、缓存并发值语义；上传端点行为由 tests/simulator/test_panel_app.py 覆盖，JS 侧 RGB→RGBA 展开由 panel_js/card_texture.test.mjs 锁。
 - `test_selection.py` — select_capture_renderer 选择矩阵（#925/#961/ADR 0025）：表驱动覆盖全部配置/能力组合、严格模式、only-unavailable 降级、prepare 故障不降级、清理与冻结结果 RendererSelection 身份断言（auto 降级后的真后端 + OptiX 档名）；probes/factories 全部注入替身，不触碰真实探测，全环境可跑。
 - `test_state.py` — RenderState 两阶段快照（render/state.py L1，#960）：snapshot 第一阶段锁内冻结世界读数、第二阶段锁外解码出规范化 card_textures 并清空 image_bytes——最终快照只暴露规范纹理（原始字节不构成第二条渲染路径）、返回后换卡不改变旧快照；解码数学由 test_card_texture.py（L0）锁，此处只断行为。
-- `test_textures.py` — Python 程序纹理规范资源（#956）：paper/steel v1 契约（map 类型/尺寸/encoding/color_space/指纹逐位锁定）与生成缓存复用、未知版本显式报错、registry 可插拔与生成器输出校验。
+- `test_textures.py` — Python 程序纹理规范资源（#956/#1416）：paper v1/v2（#1416 升版：v1 golden 原值保留 + v2 瑕疵层 golden/白度下限/量程扩张）、steel v1、foam v1 契约与生成缓存复用、未知版本显式报错、registry 可插拔与生成器输出校验。
 
 ## 子目录
 
