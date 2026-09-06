@@ -37,11 +37,12 @@ const ptLightUtils = haveVendor
     )
   : null;
 
-// Python 推入的光照定义（结构与 simulator.yaml lighting 节 / 视图载荷一致，snake_case）
+// Python 推入的光照定义（结构与 simulator.yaml lighting 节 / 视图载荷一致，snake_case；
+// position 取现行默认 [0.9, 0.9, 1.5]（#1418 三档方位翻转后），测试只锁透传与正交语义）
 const AMBIENT_ONLY_DEF = {
   preset: {
     ambient: { color: "0xe8ecf4", intensity: 0.15 },
-    sun: { color: "0xffffff", intensity: 0.0, position: [0.9, -0.9, 1.5], target: [-0.2, 0.0, 0.0], cast_shadow: false },
+    sun: { color: "0xffffff", intensity: 0.0, position: [0.9, 0.9, 1.5], target: [-0.2, 0.0, 0.0], cast_shadow: false },
   },
   shadow: { map_size: 2048, bound: 0.9, near: 0.2, far: 3.5, bias: -0.0003, normal_bias: 0.005 },
 };

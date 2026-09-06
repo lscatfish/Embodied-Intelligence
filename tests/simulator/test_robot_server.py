@@ -260,10 +260,13 @@ async def test_descend_onto_block_top_is_exempt_and_grip_ok(rig):
     垂直下降吸嘴尖压方块顶面，压缩量 ≈0.02（< 行程限位 0.08）由弹簧物理吸收，
     check_motion_collision 豁免——法兰精确到位（move 回 OK 未被提前截停）、
     吸嘴尖停在方块顶面，随后 GRIP 密封成功。
+
+    用 BLUE 块（默认高度 = 边长 30mm、微差 0——差异化默认高度下唯一 30mm 块）：
+    压缩量 0.02 以 30mm 顶面为口径校准。
     """
     world, _, client = rig
-    red = next(b for b in world.blocks if b.color is BlockColor.RED)
-    bx, by = world.table_to_base(red.x, red.y)
+    blue = next(b for b in world.blocks if b.color is BlockColor.BLUE)
+    bx, by = world.table_to_base(blue.x, blue.y)
     assert await client.movel(_down_pose(bx, by, HOVER_Z))
     assert await client.descend(HOVER_Z - GRIP_Z)  # 0.12 → 0.07
     # 未提前截停：法兰精确到位（钳制若误伤会回退到 hover 高度）
@@ -275,7 +278,7 @@ async def test_descend_onto_block_top_is_exempt_and_grip_ok(rig):
     assert compression == pytest.approx(0.02, abs=3e-3)
     assert compression < SUCTION_MAX_COMPRESSION
     assert await client.grip()
-    assert world.toolhead.holding is red
+    assert world.toolhead.holding is blue
 
 
 @pytest.mark.asyncio
@@ -337,7 +340,9 @@ async def test_carry_into_plate_clamps_then_release_rests_on_plate(rig):
     assert await client.release()
     assert world.toolhead.holding is None
     world.refresh_block(red)
-    assert world.block_pose(red).z - red.edge / 2 == pytest.approx(world.tray.plate.thickness, abs=1e-3)
+    # 底高 = 质心 − 半高（#1422 高度 per-block：红块默认 26mm，半高 13mm——
+    # 「− 半边长」只对立方体成立）
+    assert world.block_pose(red).z - red.height / 2 == pytest.approx(world.tray.plate.thickness, abs=1e-3)
 
 
 @pytest.mark.asyncio

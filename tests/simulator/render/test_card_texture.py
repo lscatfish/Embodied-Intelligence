@@ -70,11 +70,11 @@ def test_corrupt_image_raises_and_empty_is_placeholder() -> None:
         service.validate_upload(1, b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
     with pytest.raises(SimulatorError, match="空"):
         service.validate_upload(1, b"")
-    # 空/None → 占位卡（240×180），不抛错
+    # 空/None → 占位卡（212×300 A5 竖版），不抛错
     for empty in (None, b""):
         placeholder = service.resolve(1, empty)
-        assert (placeholder.width, placeholder.height) == (240, 180)
-        assert len(placeholder.rgb8) == 240 * 180 * 3
+        assert (placeholder.width, placeholder.height) == (212, 300)
+        assert len(placeholder.rgb8) == 212 * 300 * 3
 
 
 def test_placeholder_deterministic_per_slot() -> None:

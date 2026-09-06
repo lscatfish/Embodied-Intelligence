@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import struct
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -18,10 +19,12 @@ import numpy as np
 
 from simulator.world.errors import SimulatorError
 
-TEXTURE_SPEC_VERSION = "v1"
+# 默认生成版本 = 当前最新（issue #1416 后 paper v2）；材质档案必须显式声明版本
+# （ADR 0027：版本冻结到档案），本常量只服务无版本参数的便捷调用与测试预热。
+TEXTURE_SPEC_VERSION = "v2"
 TEXTURE_TILE_SIZE_M = 0.9
-# 纸纹浅渍的截断半径（归一化距离 d）：d 超过该值时 stain·0.53 < 2⁻⁵⁴，对
-# float64 乘法恒等（1.0 - s 舍入为 1.0）——窗口化更新的位级安全边界
+# 纸纹浅渍/脏污微点的截断半径（归一化距离 d）：d 超过该值时 stain·0.53 < 2⁻⁵⁴，
+# 对 float64 乘法恒等（1.0 - s 舍入为 1.0）——窗口化更新的位级安全边界
 _STAIN_CUTOFF_D = 4.5
 
 
@@ -178,7 +181,77 @@ def _mulberry32(seed: int) -> Callable[[], float]:
     return random
 
 
+def _paper_scratches(value: np.ndarray, seed: int) -> None:
+    """划痕层（issue #1416）：每瓦少量随机走向暗线，宽 1~3px（0.4~1.3mm）、
+    乘性暗度 1~3%（上限按票面 ≤3%）。
+
+    普通纸面上的细划痕（实拍基准：0.9m 视场内 1~2 条明显长痕 + 若干短痕；
+    #1416 主代理裁决 A1：6 条/瓦 + 长上限 0.75 tile——「克制」的语义是幅度
+    克制（暗度上限不破）而非稀疏不可见）——中心随机、方向均匀、长 0.15~0.75
+    tile。同一条划痕内同一像素只乘一次（逐 lane 取整后 np.unique 去重再整体
+    应用，避免 lane 交界像素被乘两次越过 3% 上限）；两条划痕交叉处允许叠加。
+    边邻 tile 不环绕（与浅渍同语义，瓦内贴边截止）。原地修改 uint8 数组。
+    """
+    size = value.shape[0]
+    rand = _mulberry32(seed)
+    for _ in range(round(size / 341)):
+        x0, y0 = rand() * size, rand() * size
+        angle = rand() * math.tau
+        length = (0.15 + 0.60 * rand()) * size
+        width = 1 + round(rand() * 2)
+        depth = 0.01 + 0.02 * rand()
+        ux, uy = math.cos(angle), math.sin(angle)
+        perp_dx, perp_dy = -uy, ux
+        half = (width - 1) / 2.0
+        offsets = np.linspace(-half, half, width) if width > 1 else np.zeros(1)
+        xs = x0 + ux * np.arange(max(1, int(length)), dtype=np.float64)
+        ys = y0 + uy * np.arange(max(1, int(length)), dtype=np.float64)
+        lanes = [
+            np.clip(np.round(ys + perp_dy * off).astype(np.int64), 0, size - 1) * size
+            + np.clip(np.round(xs + perp_dx * off).astype(np.int64), 0, size - 1)
+            for off in offsets
+        ]
+        linear = np.unique(np.concatenate(lanes))
+        vy, vx = np.divmod(linear, size)
+        value[vy, vx] = np.clip(np.rint(value[vy, vx].astype(np.float64) * (1.0 - depth)), 0, 255).astype(np.uint8)
+
+
+def _paper_dirt(value: np.ndarray, seed: int) -> None:
+    """脏污点层（issue #1416）：低密度深色微斑——每瓦 ~80 点（≈1 点/25px，0.9m
+    瓦），半径 0.5~1.5px（0.2~0.7mm），乘性暗度 3~8%。
+
+    软边高斯衰减 + 紧支撑窗口与浅渍同一模式（_STAIN_CUTOFF_D 边界外
+    float64 乘法恒等，窗口化更新位级安全）。最暗点 255×(1−0.08)≈235 仍在灰白区
+    （HSV 低饱和，六色检出安全域）；检出闸吃紧时降暗度不降密度（点数决定
+    「使用痕迹」观感）。原地修改 uint8 数组。
+    """
+    size = value.shape[0]
+    rand = _mulberry32(seed)
+    for _ in range(size // 25):
+        cx, cy = rand() * size, rand() * size
+        rx = 0.5 + rand() * 1.0
+        ry = rx * (0.7 + rand() * 0.6)
+        depth = 0.03 + rand() * 0.05
+        sx, sy = max(rx, 1.0), max(ry, 1.0)
+        j0 = max(int(cx - _STAIN_CUTOFF_D * sx), 0)
+        j1 = min(int(cx + _STAIN_CUTOFF_D * sx) + 1, size)
+        i0 = max(int(cy - _STAIN_CUTOFF_D * sy), 0)
+        i1 = min(int(cy + _STAIN_CUTOFF_D * sy) + 1, size)
+        window_yy, window_xx = np.mgrid[i0:i1, j0:j1]
+        distance = ((window_xx - cx) / sx) ** 2 + ((window_yy - cy) / sy) ** 2
+        spot = np.exp(-distance * 2.0) * depth
+        value[i0:i1, j0:j1] = np.clip(np.rint(value[i0:i1, j0:j1].astype(np.float64) * (1.0 - spot)), 0, 255).astype(
+            np.uint8
+        )
+
+
 def _paper(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
+    """paper 族生成器：v2（issue #1416）= v1 基底（纤维颗粒 ±2% + 低频斑驳 ±2.5%
+    + 径向浅渍，参数/种子逐位不变）+ 三层层瑕疵——细划痕（≤3%）、脏污点
+    （低密度微斑）、roughness 低频不均（±0.08@8/瓦）；v1 分支函数体与注册 v2 前
+    逐位一致（v1 golden 锁定）。瑕疵种子 140/141/142，与 paper 基底 7/38/8/84、
+    steel 21/22、foam 9/10/12 不重叠。
+    """
     albedo_size, roughness_size = spec.maps[0][1], spec.maps[1][1]
     yy, xx = np.mgrid[0:albedo_size, 0:albedo_size]
     grain = _fbm(xx / (albedo_size / 3.0), yy / (albedo_size / 3.0), 7, 2) - 0.5
@@ -206,6 +279,10 @@ def _paper(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
             np.rint(value[i0:i1, j0:j1].astype(np.float64) * (1.0 - stain * 0.53)), 0, 255
         ).astype(np.uint8)
 
+    if spec.spec_version == "v2":
+        _paper_scratches(value, 140)
+        _paper_dirt(value, 141)
+
     yy, xx = np.mgrid[0:roughness_size, 0:roughness_size]
     scale = roughness_size / 64.0
     roughness = np.clip(
@@ -213,6 +290,22 @@ def _paper(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
         0,
         255,
     ).astype(np.uint8)
+    if spec.spec_version == "v2":
+        # 低频光泽不均（±0.08 @ 8 周期/瓦 ≈11cm 尺度，种子 142）：v1 粗糙度
+        # 之上叠加，效值域 [0.5, 0.9]，不触 clip 死区
+        low_scale = roughness_size / 8.0
+        roughness = np.clip(
+            np.rint(
+                np.clip(
+                    roughness.astype(np.float64) / 255.0 + (_fbm(xx / low_scale, yy / low_scale, 142, 2) - 0.5) * 0.16,
+                    0.0,
+                    1.0,
+                )
+                * 255.0
+            ),
+            0,
+            255,
+        ).astype(np.uint8)
     return (
         _resource(spec, "albedo", value[:, :, None].repeat(3, axis=2), "srgb", "RGB8"),
         _resource(spec, "roughness", roughness, "linear", "R8"),
@@ -250,10 +343,74 @@ def _steel(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
     )
 
 
+def _print_mottle(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
+    """打印斑驳调制图（issue #1417：槽色块/方块贴纸的打印质感）。
+
+    实拍基准（tests/embodied_agent/data/pack4_task2/photos/00_20260801113939064.jpg）
+    槽位色块是打印色：轻微斑驳 + 纸纹、饱和度偏低（饱和度基准不动——本纹理只做
+    乘性调制，色相/饱和度数学不变：sRGB 等比缩放时 HSV 色相与饱和度不变式成立，
+    六色检出契约兜底）。双尺度合成：
+
+    - 打印斑驳（cm 级）：fbm 4 周期/tile（30mm 贴片 ≈7.5mm 斑块，种子 163、
+      3 octave），乘性 ±2%；
+    - 纸纹细颗粒：fbm 36 周期/tile（≈0.8mm，种子 161、2 octave），乘性 ±1%；
+
+    总幅 ≤±3%（±1% + ±2%，票面红线；两 fbm 独立，典型合成幅值 ≈±1.5%），灰度
+    中值 1.0 附近（值域 [247, 255] = 255×(1±0.03) 取整后截断）。种子 161/163
+    与既有族（paper 7/38/8/84/140/141/142、steel 21/22、foam 9/10/12）不重叠；
+    全段确定性，双端共享同一份字节（ADR 0027）。
+
+    注意（S-P2-1）：本族 tile_size_m=0.9 为**登记名义值**——无 surface binding，
+    实际空间尺度 = 贴片/槽块边长 × repeat 恒 1.0（30mm 贴片一瓦盖满 → 斑驳
+    ≈7.5mm/斑块），与 0.9m 登记值无换算关系；禁止按表面族口径由 tile_size_m 推
+    repeat（0.03/0.9≈0.033 会把斑块尺度静默放大 30 倍、双端不一致）。
+    """
+    size = spec.maps[0][1]
+    yy, xx = np.mgrid[0:size, 0:size]
+    fine = _fbm(xx / (size / 36.0), yy / (size / 36.0), 161, 2) - 0.5
+    mottle = _fbm(xx / (size / 4.0), yy / (size / 4.0), 163, 3) - 0.5
+    value = np.clip(np.rint(255.0 * (1.0 + fine * 0.02 + mottle * 0.04)), 0, 255).astype(np.uint8)
+    return (_resource(spec, "albedo", value[:, :, None].repeat(3, axis=2), "srgb", "RGB8"),)
+
+
+def _foam(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
+    """泡沫板膜面（issue #1415：细颗粒 + 低频光泽斑驳）。
+
+    对标真机实拍定稿（#1415 同机位对比迭代）：近白膜面细砂颗粒（中高频 fbm
+    小幅值）+ 膜面涂布不匀形成的宽幅明暗斑（低频 fbm）；roughness map 均值
+    0.90±0.35（实测全域 189~255/255）——档案 scalar 0.55 与之相乘后有效粗糙度
+    ≈0.55×(0.74~1.0)=0.41~0.55，与 clearcoat 低粗糙度（0.6/0.1）共同形成
+    实拍中的光泽带渐变（均值档不出现 cm 级花斑，经 5 变体诊断矩阵选型）。
+    全段确定性种子（与 paper/steel 种子集不重叠），双端共享同一字节。
+    """
+    albedo_size, roughness_size = spec.maps[0][1], spec.maps[1][1]
+    yy, xx = np.mgrid[0:albedo_size, 0:albedo_size]
+    grain = _fbm(xx / (albedo_size / 48.0), yy / (albedo_size / 48.0), 9, 2) - 0.5
+    mottle = _fbm(xx / (albedo_size / 20.0), yy / (albedo_size / 20.0), 10, 2) - 0.5
+    value = np.clip(np.rint(255.0 * (1.0 + grain * 0.04 + mottle * 0.04)), 0, 255).astype(np.uint8)
+    yy, xx = np.mgrid[0:roughness_size, 0:roughness_size]
+    scale = roughness_size / 10.0
+    roughness = np.clip(
+        np.rint(np.clip(0.9 + (_fbm(xx / scale, yy / scale, 12, 2) - 0.5) * 0.35, 0.0, 1.0) * 255.0),
+        0,
+        255,
+    ).astype(np.uint8)
+    return (
+        _resource(spec, "albedo", value[:, :, None].repeat(3, axis=2), "srgb", "RGB8"),
+        _resource(spec, "roughness", roughness, "linear", "R8"),
+    )
+
+
 _SPECS: dict[tuple[str, str], TextureFamilySpec] = {
     ("paper", "v1"): TextureFamilySpec(
         "paper",
         "v1",
+        TEXTURE_TILE_SIZE_M,
+        (("albedo", 2048, 2048, "RGB8", "srgb", 3), ("roughness", 1024, 1024, "R8", "linear", 1)),
+    ),
+    ("paper", "v2"): TextureFamilySpec(
+        "paper",
+        "v2",
         TEXTURE_TILE_SIZE_M,
         (("albedo", 2048, 2048, "RGB8", "srgb", 3), ("roughness", 1024, 1024, "R8", "linear", 1)),
     ),
@@ -263,8 +420,36 @@ _SPECS: dict[tuple[str, str], TextureFamilySpec] = {
         TEXTURE_TILE_SIZE_M,
         (("albedo", 1024, 1024, "RGB8", "srgb", 3), ("normal", 1024, 1024, "RGB8", "linear", 3)),
     ),
+    ("foam", "v1"): TextureFamilySpec(
+        "foam",
+        "v1",
+        TEXTURE_TILE_SIZE_M,
+        (("albedo", 2048, 2048, "RGB8", "srgb", 3), ("roughness", 1024, 1024, "R8", "linear", 1)),
+    ),
+    ("print_mottle", "v1"): TextureFamilySpec(
+        # 名义 tile_size_m=0.9（S-P2-1 语义陷阱声明）：本族无表面 binding，实际
+        # 空间尺度 = 贴片/槽块边长 × repeat 恒 1.0——禁止按表面族口径推 repeat
+        "print_mottle",
+        "v1",
+        TEXTURE_TILE_SIZE_M,
+        (("albedo", 512, 512, "RGB8", "srgb", 3),),
+    ),
 }
-_GENERATORS: dict[tuple[str, str], Generator] = {("paper", "v1"): _paper, ("steel", "v1"): _steel}
+_GENERATORS: dict[tuple[str, str], Generator] = {
+    ("paper", "v1"): _paper,
+    ("paper", "v2"): _paper,
+    ("steel", "v1"): _steel,
+    ("foam", "v1"): _foam,
+    ("print_mottle", "v1"): _print_mottle,
+}
+
+# 方块贴纸/槽色块打印斑驳纹理（issue #1417）：固定场景资源（非 surface 档案
+# 纹理——无档案可声明版本，版本冻结点即本常量；ADR 0027 旧版本保留、未知版本
+# 拒绝的不变式对本族退化为「只注册 v1」）。经 RenderState.snapshot 无条件注入
+# surface_textures 通道下发，双端（WebGL surface_texture 缓存 / OptiX
+# texture_descs）按同一 id 消费，与表面档案纹理共享同一份字节。
+BLOCK_PRINT_MOTTLE = ("print_mottle", "v1")
+BLOCK_PRINT_MOTTLE_TEXTURE_ID = f"surface/{BLOCK_PRINT_MOTTLE[0]}/{BLOCK_PRINT_MOTTLE[1]}/albedo"
 
 
 class TextureRegistry:

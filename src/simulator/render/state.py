@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""渲染状态（#923 / ADR 0025：环境光档、材质档与镜头畸变的唯一运行态）。
+"""渲染状态（#923 / ADR 0025：环境光档、材质档、镜头畸变、相机视场角与托盘框线
+线宽的唯一运行态）。
 
 Python 侧以单一 `RenderState` 持有渲染参数运行态（腕部光**开关**例外：真值 =
 `SimWorld.toolhead.light_on`，DO_00 协议唯一写入源，本模块不复制开关状态）；每帧
@@ -23,12 +24,25 @@ import threading
 from dataclasses import replace
 from types import MappingProxyType
 
-from simulator.config.mount import LightingDefinition
+from simulator.config.mount import (
+    DEFAULT_CAMERA_FOV_DEG,
+    DEFAULT_EXPOSURE,
+    DEFAULT_GRAIN,
+    LightingDefinition,
+    validate_camera_fov,
+    validate_exposure,
+    validate_grain,
+    validate_tray_line_width,
+)
 from simulator.render.camera import VirtualCamera, validate_distortion
 from simulator.render.card_texture import CardTextureService
 from simulator.render.materials import MaterialCatalog
 from simulator.render.snapshot import RenderSnapshot, SurfaceTextureBinding
-from simulator.render.textures import TextureMap, generate_surface_texture
+from simulator.render.textures import (
+    BLOCK_PRINT_MOTTLE,
+    TextureMap,
+    generate_surface_texture,
+)
 from simulator.world.errors import SimulatorError
 from simulator.world.world import SimWorld
 
@@ -47,12 +61,20 @@ class RenderStateView:
         materials: MappingProxyType,
         materials_payload: MappingProxyType,
         distortion: tuple[float, ...],
+        tray_line_width: float,
+        camera_fov_deg: float,
+        exposure: float,
+        grain: float,
     ) -> None:
         self._lighting = lighting
         self._definition = definition
         self._materials = materials
         self._materials_payload = materials_payload
         self._distortion = distortion
+        self._tray_line_width = tray_line_width
+        self._camera_fov_deg = camera_fov_deg
+        self._exposure = exposure
+        self._grain = grain
 
     @property
     def lighting(self) -> str:
@@ -79,6 +101,42 @@ class RenderStateView:
         k1, k2, p1, p2, k3 = self._distortion
         return {"k1": k1, "k2": k2, "p1": p1, "p2": p2, "k3": k3}
 
+    @property
+    def tray_line_width(self) -> float:
+        """当前托盘框线打印纹线宽（米，#1350 面板可调）。"""
+        return self._tray_line_width
+
+    def tray_line_width_payload(self) -> dict:
+        """托盘框线线宽 → REST 载荷（键名与 simulator.yaml tray_print 节一致）。"""
+        return {"ring_line_width": self._tray_line_width}
+
+    @property
+    def camera_fov_deg(self) -> float:
+        """当前相机水平视场角（度，#1413 面板可调）。"""
+        return self._camera_fov_deg
+
+    def camera_fov_payload(self) -> dict:
+        """相机水平视场角 → REST 载荷（键名与渲染档案 camera 节一致）。"""
+        return {"horizontal_fov_deg": self._camera_fov_deg}
+
+    @property
+    def exposure(self) -> float:
+        """当前通光量（线性域曝光增益，#1414 面板可调）。"""
+        return self._exposure
+
+    def exposure_payload(self) -> dict:
+        """通光量 → REST 载荷（键名与渲染档案 camera 节一致）。"""
+        return {"exposure": self._exposure}
+
+    @property
+    def grain(self) -> float:
+        """当前出图颗粒幅度（线性域 ±，#1419 面板可调）。"""
+        return self._grain
+
+    def grain_payload(self) -> dict:
+        """出图颗粒幅度 → REST 载荷（键名与渲染档案 camera 节一致）。"""
+        return {"grain": self._grain}
+
     def materials_payload(self) -> dict[str, dict]:
         """当前激活材质 → {surface: 完整档案} 载荷（面板视图 materials 字段，JS
         applyMaterials 直接消费完整档案，不再运行时 fetch）。"""
@@ -95,11 +153,14 @@ class RenderStateView:
 
 
 class RenderState:
-    """环境光档 / 材质档 / 镜头畸变的唯一运行态（deep module，#923）。
+    """环境光档 / 材质档 / 镜头畸变 / 相机视场角 / 托盘框线线宽的唯一运行态
+    （deep module，#923）。
 
     构造注入完整光照定义（yaml 真相源加载结果）与材质档案目录；激活档 id / 激活
-    档案名 / 畸变系数为运行态（启动初值由构造参数给出，面板 API 经 set_* 原子
-    切换）。切换只影响下一帧（下一次 snapshot），在途快照不受影响。
+    档案名 / 畸变系数 / 视场角 / 线宽为运行态（启动初值由构造参数给出，面板 API
+    经 set_* 原子切换）。切换只影响下一帧（下一次 snapshot），在途快照不受影响。
+    相机视场角（#1413）经 `camera.frame_from_world_snapshot(fov_deg=...)` 帧级
+    覆盖进入快照 CameraFrame（fx/fy 随 FOV 重算，WebGL 与 OptiX 双端零改动消费）。
     """
 
     def __init__(
@@ -109,6 +170,10 @@ class RenderState:
         active_lighting: str,
         active_materials: dict[str, str],
         distortion: tuple[float, float, float, float, float],
+        tray_line_width: float,
+        camera_fov_deg: float = DEFAULT_CAMERA_FOV_DEG,
+        exposure: float = DEFAULT_EXPOSURE,
+        grain: float = DEFAULT_GRAIN,
         card_textures: CardTextureService | None = None,
     ) -> None:
         self._lock = threading.RLock()
@@ -126,6 +191,10 @@ class RenderState:
             frozen[surface] = self._catalog.profile(surface, name).name
         self._active_materials: dict[str, str] = frozen
         self._distortion = validate_distortion(distortion)
+        self._tray_line_width = validate_tray_line_width(tray_line_width)
+        self._camera_fov_deg = validate_camera_fov(camera_fov_deg)
+        self._exposure = validate_exposure(exposure)
+        self._grain = validate_grain(grain)
 
     @property
     def card_textures(self) -> CardTextureService:
@@ -153,6 +222,10 @@ class RenderState:
                 materials=materials,
                 materials_payload=materials_payload,
                 distortion=self._distortion,
+                tray_line_width=self._tray_line_width,
+                camera_fov_deg=self._camera_fov_deg,
+                exposure=self._exposure,
+                grain=self._grain,
             )
 
     def set_lighting(self, preset_id: str) -> None:
@@ -180,6 +253,34 @@ class RenderState:
         """切换镜头畸变五系数（validate_distortion 校验后原子替换）。"""
         with self._lock:
             self._distortion = validate_distortion(coeffs)
+
+    def set_tray_line_width(self, width_m: float) -> None:
+        """切换托盘框线打印纹线宽（#1350；validate_tray_line_width 校验后原子
+        替换，0.1~0.6mm 范围外抛 SimulatorError）。"""
+        with self._lock:
+            self._tray_line_width = validate_tray_line_width(width_m)
+
+    def set_camera_fov(self, fov_deg: float) -> None:
+        """切换相机水平视场角（#1413；validate_camera_fov 校验后原子替换，
+        40~80° 范围外抛 SimulatorError）。只影响下一帧——下一帧快照的
+        CameraFrame.fx/fy 按新 FOV 重算，WebGL/OptiX 双端随快照生效。"""
+        with self._lock:
+            self._camera_fov_deg = validate_camera_fov(fov_deg)
+
+    def set_exposure(self, exposure: float) -> None:
+        """切换通光量（#1414；validate_exposure 校验后原子替换，0.25~4.0 范围
+        外抛 SimulatorError）。只影响下一帧——下一帧快照的 exposure 字段直传
+        WebGL tone map uniform 与 OptiX 后处理内核（Neutral 曲线前乘曝光）。"""
+        with self._lock:
+            self._exposure = validate_exposure(exposure)
+
+    def set_grain(self, grain: float) -> None:
+        """切换出图颗粒幅度（#1419；validate_grain 校验后原子替换，0.0~0.05
+        范围外抛 SimulatorError，0 = 关闭颗粒）。只影响下一帧——下一帧快照的
+        grain 字段直传 WebGL finish pass uniform 与 OptiX 后处理内核
+        （tone map 后线性域加性亮度噪声，两链同一语义）。"""
+        with self._lock:
+            self._grain = validate_grain(grain)
 
     def available_materials(self) -> dict[str, list[str]]:
         """可用材质清单（{surface: [档案名]}，委托 MaterialCatalog 唯一扫描）。"""
@@ -211,13 +312,16 @@ class RenderState:
         # ---------- 第一阶段：锁内冻结（state → world，锁序不变） ----------
         with self._lock:
             world_snapshot = world.render_snapshot()
-            frame = camera.frame_from_world_snapshot(world_snapshot)
+            frame = camera.frame_from_world_snapshot(world_snapshot, fov_deg=self._camera_fov_deg)
             materials = MappingProxyType(
                 {surface: self._catalog.profile(surface, name) for surface, name in self._active_materials.items()}
             )
             lighting = self._lighting_def
             active_lighting = self._active_lighting
             distortion = self._distortion
+            tray_line_width = self._tray_line_width
+            exposure = self._exposure
+            grain = self._grain
         # ---------- 第二阶段：锁外解码任务卡像素（#960） ----------
         card_textures = tuple(
             self._card_textures.resolve(card.slot_index, card.image_bytes) for card in world_snapshot.task_cards
@@ -246,6 +350,11 @@ class RenderState:
                 repeat_u=(2.0 * half_u) / tile_size,
                 repeat_v=(2.0 * half_v) / tile_size,
             )
+        # 方块贴纸/槽色块打印斑驳（issue #1417）：固定场景资源（无材质档案版本
+        # 声明——版本冻结点在 textures.BLOCK_PRINT_MOTTLE），无条件注入并随既有
+        # surface_textures 通道下发——WebGL 与 OptiX 消费同一份字节（ADR 0027）
+        for resource in generate_surface_texture(*BLOCK_PRINT_MOTTLE):
+            surface_textures_by_id[resource.id] = resource
         cleared_world = replace(
             world_snapshot,
             task_cards=tuple(replace(card, image_bytes=None) for card in world_snapshot.task_cards),
@@ -258,6 +367,9 @@ class RenderState:
             wrist_light=world_snapshot.toolhead.light_on,
             materials=materials,
             distortion=distortion,
+            tray_line_width=tray_line_width,
+            exposure=exposure,
+            grain=grain,
             card_textures=tuple(sorted(card_textures, key=lambda texture: texture.slot_index)),
             surface_textures=tuple(surface_textures_by_id.values()),
             surface_texture_bindings=MappingProxyType(surface_bindings),

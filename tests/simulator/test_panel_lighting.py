@@ -131,7 +131,7 @@ def test_panel_view_carries_lighting_and_follows_switch(rig) -> None:
     _state, client = rig
     payload = client.get("/api/panel/view").json()["lighting"]
     assert payload["active"] == "default"
-    assert payload["preset"]["ambient"]["intensity"] == 0.6  # active 预设完整定义
+    assert payload["preset"]["ambient"]["intensity"] == 0.95  # active 预设完整定义 0.6→0.95（#1418 光照调优）
     assert set(payload["presets"]) == {"default", "dim", "ambient_only"}
     client.post("/api/render/lighting", json={"preset": "dim"})
     payload = client.get("/api/panel/view").json()["lighting"]

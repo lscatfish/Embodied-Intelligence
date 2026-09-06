@@ -4,7 +4,11 @@
 - 内参：分辨率 3072×2048（对齐真机 VM 出图，issue #640）、水平视场角 60°
   （真机 HFOV 未实测、暂按 60° 假设，实测后两处同改），换算焦距
   fx=fy≈2660.4px（正方形像素），主点取图像中心；全部为命名常量可配。
-  焦距与 agent 侧 AppConfig.camera_focal_px 默认值成对——改一处必须同步另一处。
+  `frame_from_world_snapshot` 自 #1413 起支持帧级 `fov_deg` 覆盖（面板视场角
+  旋钮，40~80° 校验在 config/mount.validate_camera_fov），覆盖时经
+  `fx_from_fov`（全仓库唯一 fx 换算实现，构造期同源）重算本帧内参；缺省 60°
+  与构造期内参一致。焦距与 agent 侧 AppConfig.camera_focal_px 默认值成对
+  （#1408 真机标定治本前）。
 - 外参：相机刚性绑定法兰肩部（不吃弹簧压缩）。光心 = 法兰位置 +
   R_flange·(dx, dy, dz)——位置偏移不含安装姿态角（安装点是法兰刚体上的点）；
   相机姿态 = 法兰姿态 ∘ 安装姿态角 R(rx, ry, rz)（RPY Z-Y-X 序；rx/ry 为光轴
@@ -69,6 +73,17 @@ def validate_distortion(coeffs: tuple[float, ...] | list[float]) -> tuple[float,
     return (k1, k2, p1, p2, k3)
 
 
+def fx_from_fov(width: float, fov_deg: float) -> float:
+    """水平视场角 → 焦距 fx 换算**唯一实现**（正方形像素：fx = (W/2) / tan(fov/2)）。
+
+    构造期（`VirtualCamera.__init__`）与帧级覆盖
+    （`frame_from_world_snapshot(fov_deg=...)`，#1413）共用本函数——保证「默认
+    60° 时快照 fx 恒等于构造期内参」的位级一致不会因公式演进而静默漂移；值域
+    校验不在此（唯一校验点 = config/mount.validate_camera_fov）。
+    """
+    return (width / 2.0) / math.tan(math.radians(fov_deg) / 2.0)
+
+
 @dataclass(frozen=True)
 class CameraView:
     """一帧的相机外参快照（基坐标系）。"""
@@ -130,7 +145,9 @@ class VirtualCamera:
     ) -> None:
         self.width = width
         self.height = height
-        self.fx = (width / 2.0) / math.tan(math.radians(horizontal_fov_deg) / 2.0)
+        # 构造期 FOV 与 fx 都经 fx_from_fov 唯一实现（帧级覆盖同源，禁止第二处公式）
+        self._horizontal_fov_deg = horizontal_fov_deg
+        self.fx = fx_from_fov(width, horizontal_fov_deg)
         self.fy = self.fx
         self.cx = width / 2.0
         self.cy = height / 2.0
@@ -152,13 +169,19 @@ class VirtualCamera:
             (toolhead.camera_rx, toolhead.camera_ry, toolhead.camera_rz),
         )
 
-    def frame_from_world_snapshot(self, snapshot: WorldRenderSnapshot) -> CameraFrame:
+    def frame_from_world_snapshot(self, snapshot: WorldRenderSnapshot, fov_deg: float | None = None) -> CameraFrame:
         """从世界渲染快照的冻结工具头值生成一帧相机参数（#923/ADR 0025）。
 
         外参 = `view_from_toolhead` 同一数学（_view_from_parts 唯一实现）；输出
         CameraFrame（内参直传 + view_matrix（view_matrix_from_camera_view 组装，
         全仓库唯一矩阵实现）+ eye/u/v/w 基向量——OptiX native 光线生成所需，
-        WebGL 只消费 view_matrix）。分辨率/内参为相机实例构造期确定值。
+        WebGL 只消费 view_matrix）。分辨率/主点为相机实例构造期确定值。
+
+        `fov_deg` 为 #1413 的帧级视场角覆盖（面板可调，物理变焦语义）：None 用
+        构造期 FOV（60° 默认）；传入时按 `fx_from_fov(width, fov_deg)` 重算本帧
+        fx/fy（主点仍图像中心），WebGL/OptiX 双端消费同一 CameraFrame 零改动。
+        本方法是纯数学，不重复校验值域——校验唯一实现在
+        `config/mount.validate_camera_fov`（RenderState 构造/切换时把关）。
         """
         toolhead = snapshot.toolhead
         view = _view_from_parts(toolhead.flange, toolhead.camera[:3], toolhead.camera[3:])
@@ -168,11 +191,15 @@ class VirtualCamera:
         u = (float(view.rotation[0, 0]), float(view.rotation[1, 0]), float(view.rotation[2, 0]))
         v = (float(view.rotation[0, 1]), float(view.rotation[1, 1]), float(view.rotation[2, 1]))
         w = (float(view.rotation[0, 2]), float(view.rotation[1, 2]), float(view.rotation[2, 2]))
+        if fov_deg is None:
+            fov_deg = self._horizontal_fov_deg
+        fx = fx_from_fov(self.width, fov_deg)
+        fy = fx
         return CameraFrame(
             width=self.width,
             height=self.height,
-            fx=self.fx,
-            fy=self.fy,
+            fx=fx,
+            fy=fy,
             cx=self.cx,
             cy=self.cy,
             view_matrix=tuple(view_matrix_from_camera_view(view)),

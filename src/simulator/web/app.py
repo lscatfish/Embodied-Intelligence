@@ -7,8 +7,8 @@
 
 **组合根（issue #868）**：本模块是组装入口，不再持有路由 handler——构造
 `PanelContext`（共享状态：world/renderer/executor/layout_store/capture_renderer/
-scene_lock/yaw_animator + `view()` 视图载荷）后，把 6 个 `web/routes/` 域路由
-（scene/layouts/render/panel/arm/mount）逐个 `register_xxx_routes(router, ctx)`
+scene_lock/yaw_animator + `view()` 视图载荷）后，把 7 个 `web/routes/` 域路由
+（scene/layouts/render/panel/arm/mount/profiles）逐个 `register_xxx_routes(router, ctx)`
 注册进 FastAPI；SimulatorError 全局 handler（→409）、`/materials/` 与 `/` 静态
 挂载留在本层。路由路径/HTTP 方法/请求模型/状态码/返回载荷与拆分前一字不差。
 
@@ -62,6 +62,14 @@ handler 实现归属见 `web/routes/` 各域模块）：
 - POST /api/layouts/save             {name} 保存当前布局快照（持有中 ok:false + 原因；运动中 409）
 - POST /api/layouts/load             {name} 载入布局（场景锁/运动中 409；未知名 404；持有中/损坏 ok:false + 原因）
 - POST /api/layouts/delete           {name} 删除布局（未知名 404）
+- GET  /api/profiles                 设备档案列表 {"names": [...], "active": 名|None}（issue #1411）
+- POST /api/profiles/save            {name} 保存当前渲染运行态为档案（畸变/线宽/视场角/
+                                     材质四节，#1413 视场角与畸变/线宽同节语义；
+                                     同名覆盖四节保留其余节；损坏/非法名 ok:false + 原因；
+                                     成功后写激活指针）
+- POST /api/profiles/load            {name} 载入档案到渲染运行态（未知名 404；
+                                     损坏 ok:false + 原因；成功后写激活指针）
+- POST /api/profiles/delete          {name} 删除档案（未知名 404；删除激活档案时清指针）
 - GET  /api/render/lighting          当前环境光档预设 {"preset": <id>}（渲染器实例属性）
 - POST /api/render/lighting          {preset} 切换环境光档：对 CAPTURE 与面板预览两个
                                      渲染器 set_lighting（#795 双光源模型，只动环境层——
@@ -80,10 +88,45 @@ handler 实现归属见 `web/routes/` 各域模块）：
 - POST /api/camera/distortion        {k1,k2,p1,p2,k3} 实时调畸变：对 CAPTURE 与面板预览
                                      两个渲染器同步 set_distortion（#795 GLSL 后处理，
                                      下次出图生效）；缺字段/非数值 422；只改运行态不落盘
-- POST /api/camera/distortion/save   把当前运行态畸变系数写回 simulator.yaml camera 节
-                                     （ruamel round-trip）；渲染器无畸变能力 409
-- POST /api/camera/distortion/reload 从 simulator.yaml 重读畸变系数重置运行态（文件
-                                     缺失/键缺省 → 全零；文件损坏 → 409）
+- POST /api/camera/distortion/save   把当前运行态畸变系数写入激活渲染档案（其余节
+                                     保留；issue #1412：写回目标自 simulator.yaml
+                                     迁移至档案，调参不自动落盘语义不变）
+- POST /api/camera/distortion/reload 从激活渲染档案重读畸变系数重置运行态（指针
+                                     缺失自动补 default；档案损坏 → 409）
+- GET  /api/camera/fov              当前相机水平视场角 {"horizontal_fov_deg": 度}
+                                     （#1413：物理变焦语义，RenderState 运行态）
+- POST /api/camera/fov              {horizontal_fov_deg} 实时调视场角：下一帧快照
+                                     CameraFrame.fx/fy 按新 FOV 重算直传（WebGL
+                                     CapturePayload 与 OptiX CameraDesc 双端零改动）；
+                                     缺字段/非数值 422、越界（40~80° 外）422；
+                                     只改运行态不落盘
+- POST /api/camera/fov/save         把当前运行态视场角写入激活渲染档案 camera 节
+                                     （其余节保留；指针缺失自动补 default）
+- POST /api/camera/fov/reload       从激活渲染档案重读视场角重置运行态（指针缺失
+                                     自动补 default；旧档案缺键按默认 60° 兼容）
+- GET  /api/camera/exposure         当前通光量 {"exposure": 倍数}（#1414：线性域
+                                     曝光增益，RenderState 运行态）
+- POST /api/camera/exposure         {exposure} 实时调通光量：下一帧快照 exposure
+                                     字段直传 WebGL tone map uniform 与 OptiX
+                                     后处理内核（Neutral 曲线前乘，两链同语义）；
+                                     缺字段/非数值 422、越界（0.25~4.0 外）422；
+                                     只改运行态不落盘
+- POST /api/camera/exposure/save    把当前运行态通光量写入激活渲染档案 camera 节
+                                     （其余节保留；指针缺失自动补 default）
+- POST /api/camera/exposure/reload  从激活渲染档案重读通光量重置运行态（指针缺失
+                                     自动补 default；旧档案缺键/空映射按默认 1.0
+                                     兼容）
+- GET  /api/camera/grain            当前出图颗粒幅度 {"grain": 线性域 ±}（#1419：
+                                     均匀亮度噪声，RenderState 运行态）
+- POST /api/camera/grain            {grain} 实时调颗粒：下一帧快照 grain 字段直传
+                                     WebGL finish pass uniform 与 OptiX 后处理内核
+                                     （tone map 后线性域加噪，两链同语义）；
+                                     缺字段/非数值 422、越界（0.0~0.05 外）422；
+                                     只改运行态不落盘
+- POST /api/camera/grain/save       把当前运行态颗粒幅度写入激活渲染档案 camera 节
+                                     （其余节保留；指针缺失自动补 default）
+- POST /api/camera/grain/reload     从激活渲染档案重读颗粒幅度重置运行态（指针缺失
+                                     自动补 default；旧档案缺键按默认 0.012 兼容）
 - GET  /api/render/optix-profile      OptiX 档位状态 {available, active, saved,
                                      profiles, switching}（#961；saved 每次从
                                      simulator.yaml 重读）
@@ -147,20 +190,18 @@ sim 自有面板内部通道」）；对外 GET /api/snapshot 一字不改（协
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from simulator.config.mount import (  # noqa: F401 — 组合根自身不调用，但须保留为模块属性：
-    load_camera_distortion,  # routes/render 经本模块属性访问（测试 monkeypatch 目标）
     load_lighting_config,  # render_state 缺省自建消费（本模块）
-    load_materials,  # render_state 缺省自建消费（本模块）
     load_toolhead_mount,  # routes/mount 经本模块属性访问（测试 monkeypatch 目标）
-    save_camera_distortion,  # routes/render 经本模块属性访问（测试 monkeypatch 目标）
     save_toolhead_mount,  # routes/mount 经本模块属性访问（测试 monkeypatch 目标）
 )
 from simulator.motion.motion_executor import MotionExecutor
@@ -170,10 +211,12 @@ from simulator.render.materials import MATERIALS_DIR, load_material_catalog
 from simulator.render.optix.profile_service import OptixProfileService
 from simulator.render.state import RenderState
 from simulator.store.layout_store import LayoutStore
+from simulator.store.profile_store import DISTORTION_KEYS, ProfileStore
 from simulator.web.routes.arm import register_arm_routes
 from simulator.web.routes.layouts import register_layouts_routes
 from simulator.web.routes.mount import register_mount_routes
 from simulator.web.routes.panel import register_panel_routes
+from simulator.web.routes.profiles import register_profiles_routes
 from simulator.web.routes.render import register_render_routes
 from simulator.web.routes.scene import register_scene_routes
 from simulator.web.yaw_animator import YawAnimator
@@ -206,6 +249,20 @@ class _SceneLock:
     locked: bool = False
 
 
+class FailNextCaptureController(Protocol):
+    """一次一采图失败注入控制器（面板裁判模式，issue #1403）。
+
+    实现 = ``net.vision_server.SimVisionTcpServer``：``arm_fail_next_capture()``
+    置位后下一次视觉 TCP CAPTURE 回 ``FAILED;0;CAPTURE;`` 并自动解除。面板层
+    只持协议不持实现，由组合根（runner）注入工厂晚绑定。
+    """
+
+    @property
+    def fail_next_capture_armed(self) -> bool: ...
+
+    def arm_fail_next_capture(self) -> bool: ...
+
+
 @dataclass
 class PanelContext:
     """面板域路由共享上下文（issue #868）：组合根构造后注入各 `register_xxx_routes`。
@@ -213,18 +270,24 @@ class PanelContext:
     字段 = `create_panel_app` 注入件 + web 层会话态（场景锁/旋转动画）。渲染面
     （#923/ADR 0025）：preview_capture 为面板预览出图服务（frame.jpeg 经 CaptureService
     快照出图）；render_state 为共享渲染状态唯一运行态（环境光档/材质/畸变的读写
-    都走它——旧「双 renderer 同步」已删，渲染器零状态）。
+    都走它——旧「双 renderer 同步」已删，渲染器零状态）；profile_store 为渲染档案
+    存储服务对象（issue #1410，#1411 路由消费）。
     """
 
     world: SimWorld
     preview_capture: CaptureService
     executor: MotionExecutor | None
     layout_store: LayoutStore
+    profile_store: ProfileStore  # 渲染档案存储层（issue #1410；#1411 路由消费）
     render_state: RenderState
     card_textures: CardTextureService
     optix_profiles: OptixProfileService  # OptiX 档位运行时切换（#961；非 optix 后端恒 unavailable）
     scene_lock: _SceneLock  # 会话态场景锁（web 层）
     yaw_animator: YawAnimator  # 旋转步进动画（web 层）
+    # 一次一采图失败注入控制器工厂（issue #1403）：panel app 构造早于 vision
+    # server 创建（ADR 0025 启动顺序），组合根注入工厂晚绑定；None = 未接线
+    # （测试装配/无视觉 TCP），端点回 ok:false 不兜底
+    fail_next_capture: Callable[[], FailNextCaptureController | None] | None = None
 
     def view(self) -> dict:
         """面板视图载荷 + 会话态场景锁 + 光照/腕部光/材质（app 层附加）。
@@ -275,9 +338,11 @@ def create_panel_app(
     preview_capture: CaptureService,
     executor: MotionExecutor | None = None,
     layout_store: LayoutStore | None = None,
+    profile_store: ProfileStore | None = None,
     render_state: RenderState | None = None,
     card_textures: CardTextureService | None = None,
     optix_profiles: OptixProfileService | None = None,
+    fail_next_capture: Callable[[], FailNextCaptureController | None] | None = None,
 ) -> FastAPI:
     """创建仿真 Web 面板 FastAPI 应用（组合根，issue #868）。
 
@@ -292,10 +357,14 @@ def create_panel_app(
     layout_store（issue #507）为布局存档存取服务对象引用注入（缺省自建指向仓库
     `data/sim_layouts/`）；runner 显式传入与启动恢复同一个实例。
 
-    render_state（#923/ADR 0025）为共享渲染状态（环境光档/材质/畸变唯一运行态，
-    runner 与 CAPTURE 服务传同一实例——两个出图链路消费同一状态）；缺省 None 时
-    自建（simulator.yaml 光照定义 + simulator_materials 目录 + materials 节激活档，
-    与 runner 缺省装配同源）。
+    profile_store（issue #1410/#1411/#1412）为渲染档案存取服务对象引用注入（缺省
+    自建指向仓库 `data/sim_profiles/`）；存到 PanelContext 供 #1411 面板档案路由与
+    #1412 畸变/线宽 save/reload 端点消费。
+
+    render_state（#923/ADR 0025）为共享渲染状态（环境光档/材质/畸变/视场角唯一
+    运行态，runner 与 CAPTURE 服务传同一实例——两个出图链路消费同一状态）；缺省
+    None 时自建（simulator.yaml 光照定义 + simulator_materials 目录 + 激活渲染档案
+    的畸变/线宽/材质/视场角初值，与 runner 缺省装配同源口径，issue #1412/#1413）。
 
     card_textures（#960）为任务卡像素契约服务（上传校验 + 渲染解码共用）；缺省
     None 时自建一个实例，且若 render_state 也是缺省自建的，把**同一实例**注入该
@@ -304,20 +373,33 @@ def create_panel_app(
     optix_profiles（#961）为 OptiX 档位运行时切换服务；缺省 None 时自建恒
     unavailable 的服务（provider 无绑定——CAPTURE 选择结果缺失/非 optix 后端，
     面板档位控件禁用）。runner 注入经 provider 晚读真实选择结果的实例。
+
+    fail_next_capture（issue #1403）为一次一采图失败注入控制器**工厂**：
+    panel app 构造早于 vision server 创建（ADR 0025 启动顺序），组合根注入
+    ``lambda: vision_server`` 晚绑定；缺省 None = 未接线，对应端点回 ok:false。
     """
     app = FastAPI(title="仿真 Web 面板", docs_url=None, redoc_url=None, openapi_url=None)
     # 任务卡像素契约服务缺省自建（#960）：render_state 缺省装配时注入同一实例
     if card_textures is None:
         card_textures = CardTextureService()
-    # 渲染状态缺省自建（与 runner 同源装配）：lighting 节 + 材质目录 + materials 激活档
+    store = layout_store if layout_store is not None else LayoutStore()
+    profile_store_obj = profile_store if profile_store is not None else ProfileStore()
+    # 渲染状态缺省自建（与 runner 同源装配）：lighting 节 + 材质目录 + **激活档案**
+    # （issue #1412：畸变/线宽/材质/相机视场角初值从 active profile 取，与 runner
+    # 缺省装配口径一致——runner 侧 profile 迁移与档案读取在 run_sim 启动段完成）
     if render_state is None:
         lighting_config = load_lighting_config()
+        profile = profile_store_obj.load_active()
         render_state = RenderState(
             lighting=lighting_config.definition,
             materials=load_material_catalog(),
             active_lighting=lighting_config.active,
-            active_materials=load_materials(),
-            distortion=load_camera_distortion(),
+            active_materials=dict(profile.materials),
+            distortion=tuple(profile.camera["distortion"][key] for key in DISTORTION_KEYS),
+            tray_line_width=profile.tray_print["ring_line_width"],
+            camera_fov_deg=profile.camera["horizontal_fov_deg"],
+            exposure=profile.camera["exposure"],
+            grain=profile.camera["grain"],
             card_textures=card_textures,
         )
     # OptiX 档位服务缺省自建（#961）：恒 unavailable（无 CAPTURE 选择绑定——
@@ -332,7 +414,6 @@ def create_panel_app(
     # 须在 "/" 根挂载之前注册——根 StaticFiles 会吞掉一切未匹配路径。
     app.mount("/materials", StaticFiles(directory=MATERIALS_DIR), name="materials-static")
     scene_lock = _SceneLock()
-    store = layout_store if layout_store is not None else LayoutStore()
     # 旋转步进动画执行器（issue #553/#561）：面板自有观感服务，与 world 共享同一实例
     yaw_animator = YawAnimator(world)
     ctx = PanelContext(
@@ -340,11 +421,13 @@ def create_panel_app(
         preview_capture=preview_capture,
         executor=executor,
         layout_store=store,
+        profile_store=profile_store_obj,
         render_state=render_state,
         card_textures=card_textures,
         optix_profiles=optix_profiles,
         scene_lock=scene_lock,
         yaw_animator=yaw_animator,
+        fail_next_capture=fail_next_capture,
     )
 
     # 世界层业务异常（如散摆空间不足）→ 409，错误原样透出，不兜底（组合根注册全局
@@ -354,7 +437,7 @@ def create_panel_app(
 
     app.add_exception_handler(SimulatorError, _simulator_error_handler)
 
-    # 6 域路由（issue #868）：每域一个 APIRouter，经 register_xxx_routes(router, ctx)
+    # 7 域路由（issue #868）：每域一个 APIRouter，经 register_xxx_routes(router, ctx)
     # 注册（HTTP 面与拆分前单工厂一字不差）
     for register in (
         register_scene_routes,
@@ -363,6 +446,7 @@ def create_panel_app(
         register_panel_routes,
         register_arm_routes,
         register_mount_routes,
+        register_profiles_routes,
     ):
         router = APIRouter()
         register(router, ctx)

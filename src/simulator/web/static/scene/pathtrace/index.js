@@ -21,7 +21,7 @@
 import * as THREE from "three";
 import { WebGLPathTracer } from "three-gpu-pathtracer";
 import { createDistortionPass, isZeroDistortion } from "../distortion.js";
-import { createFinishPass } from "../post/finish.js";
+import { createFinishPass, FINISH_DEFAULTS } from "../post/finish.js";
 import { createToneMapPass } from "../post/tone_map.js";
 import { applyPTLighting, createPTLightRig } from "./lights.js";
 import { createDenoiseQuad } from "./post.js";
@@ -137,12 +137,12 @@ export function createPathTraceEngine(sceneCtx) {
     const finishTarget = finishPass.ensureTarget(payload.width, payload.height, THREE.HalfFloatType);
     denoise.render(renderer, pt.target.texture, finishTarget);
     const toneTarget = toneMapPass.ensureTarget(payload.width, payload.height);
-    toneMapPass.render(renderer, finishTarget.texture, toneTarget);
+    toneMapPass.render(renderer, finishTarget.texture, toneTarget, payload.exposure ?? 1.0);
     if (!isZeroDistortion(payload.distortion)) {
-      finishPass.render(renderer, toneTarget.texture, distortionPass.ensureTarget(payload.width, payload.height), payload.width, payload.height);
+      finishPass.render(renderer, toneTarget.texture, distortionPass.ensureTarget(payload.width, payload.height), payload.width, payload.height, payload.grain ?? FINISH_DEFAULTS.grain);
       distortionPass.warpToCanvas(renderer, payload);
     } else {
-      finishPass.render(renderer, toneTarget.texture, null, payload.width, payload.height);
+      finishPass.render(renderer, toneTarget.texture, null, payload.width, payload.height, payload.grain ?? FINISH_DEFAULTS.grain);
     }
   }
 

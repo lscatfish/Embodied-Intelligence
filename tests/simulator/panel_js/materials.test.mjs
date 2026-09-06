@@ -12,7 +12,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { applyMaterials, materialFromProfile, SURFACES, surfaceMesh } from "../../../src/simulator/web/static/scene/materials.js";
-import { materialOptions, materialRequest } from "../../../src/simulator/web/static/panel_logic.js";
+import { materialOptions, materialRequest, materialSelectEl, materialSelectId } from "../../../src/simulator/web/static/panel_logic.js";
 
 // 基准档案（Python MaterialProfile.payload 的键结构：baseColor 已是 int——#923
 // 与 simulator_materials/*.json 的 schema 对应、格式转换在 Python 完成）
@@ -164,4 +164,38 @@ test("materialOptions：空清单 → 空选项", () => {
 
 test("materialRequest：{surface, material} 激活载荷（POST /api/materials/activate 契约）", () => {
   assert.deepEqual(materialRequest("table", "white_paper"), { surface: "table", material: "white_paper" });
+});
+
+// ---------- 材质下拉 id / 元素（#1415：命名契约与存在性显式错误的唯一实现） ----------
+
+test("materialSelectId：id 命名契约 `materialSelect-<surface>`（前后端严格对应，单一实现）", () => {
+  assert.equal(materialSelectId("table"), "materialSelect-table");
+  assert.equal(materialSelectId("tray_board"), "materialSelect-tray_board");
+});
+
+test("materialSelectEl：元素存在 → 返回该元素（document 直取 id）", () => {
+  const target = { value: "" };
+  const original = globalThis.document;
+  globalThis.document = { getElementById: (id) => (id === "materialSelect-table" ? target : null) };
+  try {
+    assert.equal(materialSelectEl("table"), target);
+  } finally {
+    globalThis.document = original ?? undefined;
+  }
+});
+
+test("materialSelectEl：元素缺失（双源一侧扩充而 DOM 未同步）→ 显式 Error 带 surface 名，不裸 TypeError", () => {
+  const original = globalThis.document;
+  globalThis.document = { getElementById: () => null };
+  try {
+    for (const surface of ["table", "tray_board"]) {
+      assert.throws(
+        () => materialSelectEl(surface),
+        new RegExp(`材质下拉不存在.*${surface}`),
+        `缺 ${surface} 下拉应抛带 surface 名的显式错误`
+      );
+    }
+  } finally {
+    globalThis.document = original ?? undefined;
+  }
 });

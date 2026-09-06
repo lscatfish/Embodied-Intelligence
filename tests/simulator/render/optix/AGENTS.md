@@ -1,6 +1,6 @@
 # tests/simulator/render/optix/ — OptiX 渲染后端测试（能力探测/adapter/参数转换/真 GPU 契约）
 
-环境分层由弱到强：`test_optix_available` 全环境可跑（fake 注入，CI 安全）；`test_params`/`test_optix_renderer` 需 optix extra（`uv sync --extra optix`，收集期守卫，纯 Python 无 GPU）；`test_optix_gpu` 需真 wheel + sm_120 GPU（`optix_available()` skipif + `xdist_group("render_gpu")` 与 WebGL GPU 测试同组串行，两 adapter 不并发抢独显）；wheel 已装但损坏时 optix_available 抛 SimulatorError → 收集错误显式失败（ADR 0025 决策 2）。skipif 登记见 tests/AGENTS.md。
+环境分层由弱到强：`test_optix_available` 全环境可跑（fake 注入，CI 安全）；`test_params`/`test_optix_renderer` 需 optix extra（#1417：test_params 含打印斑驳材质分类锚——打印色 diffuse×print_mottle/固定色纯 diffuse 两分 + texture desc 清单）（`uv sync --extra optix`，收集期守卫，纯 Python 无 GPU）；`test_optix_gpu` 需真 wheel + sm_120 GPU（`optix_available()` skipif + `xdist_group("render_gpu")` 与 WebGL GPU 测试同组串行，两 adapter 不并发抢独显）；wheel 已装但损坏时 optix_available 抛 SimulatorError → 收集错误显式失败（ADR 0025 决策 2）。skipif 登记见 tests/AGENTS.md。
 
 ## 文件词典
 

@@ -14,6 +14,11 @@ SCENE_OBS = "scene_obs"
 TASK_CARD_OBS = "task_card_obs"
 SOURCE_AREA_OBS = "source_area_obs"
 TARGET_AREA_OBS = "target_area_obs"
+# 目标侧持块观察位（#1398 抓取携带观察）：携带方块独立观察位，不默认复用空载
+# target_area_obs；主位 + 候选位（遮挡/视野不合格按失败次数换候选）
+TARGET_CARRY_OBS = "target_carry_obs"
+TARGET_CARRY_OBS_ALT1 = "target_carry_obs_alt1"
+TARGET_CARRY_OBS_ALT2 = "target_carry_obs_alt2"
 HOME = "home"
 SPARE_1 = "spare_1"
 SPARE_2 = "spare_2"

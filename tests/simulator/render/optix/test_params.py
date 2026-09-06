@@ -22,17 +22,39 @@ pytest.importorskip(
 
 from render_testkit import make_render_state  # noqa: E402
 
+from simulator.config.mount import DEFAULT_TRAY_LINE_WIDTH_M  # noqa: E402
 from simulator.render.camera import VirtualCamera  # noqa: E402
+
+# 接线锁豁免注释（tests/AGENTS.md 核心纪律 2「断言只走公开接口，禁 ._ 私有」）：
+# _BLOCK_FACE_SRGB 是跨语言颜色单一源接线锁——JS entities.js COLOR_RGB 与 Python
+# 表互锁（test_block_face_colors_match_entities_js 逐色比对），锁的是「两表恒一致」
+# 的装配关系而非参数值，属既有豁免模式；#1417 新断言（打印色分类/绑定锚）沿用
+# 同一表作期望集，理由相同（改 JS 颜色必须双端同步，正是本锁的意义所在）
 from simulator.render.optix.params import (  # noqa: E402
     _BLOCK_FACE_SRGB,
+    _RING_COUNT,
+    _RING_FIRST_OFFSET_M,
+    _RING_SPACING_M,
     frame_desc_from_snapshot,
     static_scene_desc_from_snapshot,
     texture_descs_from_snapshot,
 )
+from simulator.render.textures import BLOCK_PRINT_MOTTLE_TEXTURE_ID  # noqa: E402
 from simulator.world.layout import default_world  # noqa: E402
 
 # entities.js 路径（六色单一源；跨语言一致性锁定用）
 _ENTITIES_JS = Path(__file__).resolve().parents[4] / "src" / "simulator" / "web" / "static" / "scene" / "entities.js"
+# tray_print.js 路径（托盘框线版式单一源；#1347 跨语言一致性锁定用）
+_TRAY_PRINT_JS = (
+    Path(__file__).resolve().parents[4]
+    / "src"
+    / "simulator"
+    / "web"
+    / "static"
+    / "scene"
+    / "textures"
+    / "tray_print.js"
+)
 
 
 @pytest.fixture(scope="module")
@@ -57,7 +79,11 @@ class TestStaticScene:
             "block/green",
             "block/blue",
             "block/purple",
+            "block/cyan",
+            "block/pink",
+            "block/brown",
             "block_side",
+            "tray_print_ink",
             "card/1",
             "card/2",
             "flange",
@@ -100,6 +126,7 @@ class TestStaticScene:
         assert {material.id for material in others if material.texture_id is not None} == {
             "table/painted_steel",
             "tray_board/tray_default",
+            *{f"block/{color}" for color in _BLOCK_FACE_SRGB},
         }
 
     def test_card_instances_reference_own_slot_material(self, snapshot):
@@ -115,9 +142,27 @@ class TestStaticScene:
             assert own[0].transform[3] == pytest.approx(card.base_x)
             assert own[0].transform[7] == pytest.approx(card.base_y)
 
+    def test_card_instance_scale_matches_a5_geometry(self, snapshot):
+        """卡实例 scale = 2×geometry.card_half_x/y（#1423 A5：尺寸单一数据源在实体
+        CARD_HALF_X/Y，经 geometry snapshot 直达 native 描述——与 JS entities.js
+        卡网格双端同值，无第二处尺寸字面量）。"""
+        frame = frame_desc_from_snapshot(snapshot)
+        geom = snapshot.world.geometry
+        for card in snapshot.world.task_cards:
+            own = next(
+                instance
+                for instance in frame.instances
+                if instance.material == f"card/{card.slot_index}" and instance.mesh == "quad"
+            )
+            # 默认卡片 yaw=0（Rz(0)·diag(sx,sy,1)）：行主序 3×4 的 R00/R11 即缩放值
+            assert own.transform[0] == pytest.approx(2.0 * geom.card_half_x)
+            assert own.transform[5] == pytest.approx(2.0 * geom.card_half_y)
+
     def test_texture_descs_map_from_snapshot_textures(self, snapshot):
         """texture_descs_from_snapshot 唯一映射（#955）：只消费 snapshot.card_textures，
-        id=card/<slot>，像素/指纹逐字段同源；不读 TaskCard.image（原始字节已清空）。"""
+        id=card/<slot>，像素/指纹逐字段同源；不读 TaskCard.image（原始字节已清空）。
+        #1417 起方块贴纸/槽色块的 print_mottle 固定资源与表面档案纹理同一通道
+        下发（固定场景属性，无绑定 surface）。"""
         from simulator.render.snapshot import RenderSnapshot
 
         textures = texture_descs_from_snapshot(snapshot)
@@ -126,8 +171,9 @@ class TestStaticScene:
             "card/2",
             "surface/steel/v1/albedo",
             "surface/steel/v1/normal",
-            "surface/paper/v1/albedo",
-            "surface/paper/v1/roughness",
+            "surface/paper/v2/albedo",
+            "surface/paper/v2/roughness",
+            "surface/print_mottle/v1/albedo",
         ]
         assert all(card.image_bytes is None for card in snapshot.world.task_cards)  # 原始字节不进 adapter
         assert isinstance(snapshot, RenderSnapshot)
@@ -138,7 +184,8 @@ class TestStaticScene:
             assert texture.fingerprint == source.fingerprint
 
     def test_block_face_colors_match_entities_js(self):
-        """六色表与 JS COLOR_RGB 单一源一致（防跨语言漂移，issue #503 语义）。"""
+        """九色表与 JS COLOR_RGB 单一源一致（防跨语言漂移，issue #503 语义；
+        #1421 追加青/粉/棕——正则表驱动自动覆盖新色）。"""
         text = _ENTITIES_JS.read_text(encoding="utf-8")
         js_colors = {name: int(value, 16) for name, value in re.findall(r"(\w+):\s*(0x[0-9a-fA-F]{6}),", text)}
         assert js_colors["red"] == _BLOCK_FACE_SRGB["red"]
@@ -175,19 +222,46 @@ class TestStaticScene:
         assert tray.repeat_u == pytest.approx(0.297 / 0.9)
         assert tray.repeat_v == pytest.approx(0.21 / 0.9)
 
-    def test_fixed_materials_use_lambertian_degenerate_params(self, snapshot):
-        """六色/固定色/卡材质全部走 Lambertian 精确退化组（m=0/r=1/cc=0，#948 防线）。"""
+    def test_printed_and_fixed_materials_use_lambertian_degenerate_params(self, snapshot):
+        """全部非 surface 材质走 Lambertian 精确退化组（m=0/r=1/cc=0，#948 防线）。
+
+        材质分类（issue #1417）：「打印色」= block/*（九色贴纸/槽色块，diffuse ×
+        print_mottle 调制纹理）+ card/*（任务卡，白 diffuse × 卡纹理）——纹理只
+        退 diffuse 调制、不改变退化组；「固定色」= block_side/tray_print_ink/
+        flange/suction（纯 diffuse）。"""
         scene = static_scene_desc_from_snapshot(snapshot)
         surfaces = {"table/painted_steel", "tray_board/tray_default"}
-        fixed = [material for material in scene.materials if material.id not in surfaces]
-        assert fixed, "固定色材质清单为空（场景结构变化，本测试需同步）"
-        for material in fixed:
+        others = [material for material in scene.materials if material.id not in surfaces]
+        assert others, "非 surface 材质清单为空（场景结构变化，本测试需同步）"
+        for material in others:
             assert (material.metalness, material.roughness, material.clearcoat, material.clearcoat_roughness) == (
                 0.0,
                 1.0,
                 0.0,
                 0.0,
             ), f"{material.id} 未取 Lambertian 退化组"
+        printed = {material.id for material in others if material.texture_id is not None}
+        assert printed == {f"block/{color}" for color in _BLOCK_FACE_SRGB} | {"card/1", "card/2"}
+        fixed = {material.id for material in others if material.texture_id is None}
+        assert fixed == {"block_side", "tray_print_ink", "flange", "suction"}
+
+    def test_block_materials_bind_print_mottle_texture(self, snapshot):
+        """槽色块/贴纸共享打印斑驳纹理（issue #1417）：block/* 材质 texture_id =
+        print_mottle albedo（RGB8/sRGB 待 device 侧 srgb_to_linear 后与 diffuse
+        相乘），repeat 恒 1.0（一瓦盖满 30mm 贴片，斑驳物理尺度由纹理参数决定）。"""
+        scene = static_scene_desc_from_snapshot(snapshot)
+        for color in _BLOCK_FACE_SRGB:
+            material = next(m for m in scene.materials if m.id == f"block/{color}")
+            assert material.texture_id == BLOCK_PRINT_MOTTLE_TEXTURE_ID
+            assert (material.repeat_u, material.repeat_v) == (1.0, 1.0)
+
+    def test_block_print_mottle_texture_id_matches_entities_js(self):
+        """打印斑驳纹理 id（#1417）：JS entities.js PRINT_MOTTLE_TEXTURE_ID 与
+        Python textures.BLOCK_PRINT_MOTTLE_TEXTURE_ID 单一源一致（防跨语言漂移）。"""
+        text = _ENTITIES_JS.read_text(encoding="utf-8")
+        match = re.search(r'PRINT_MOTTLE_TEXTURE_ID = "([^"]+)"', text)
+        assert match is not None, "entities.js 缺少打印斑驳纹理 id 常量"
+        assert match.group(1) == BLOCK_PRINT_MOTTLE_TEXTURE_ID
 
     def test_material_switch_changes_params_and_rejects_patch(self):
         """切 white_paper：参数与 id 变化，且纹理绑定 steel→paper 变化 →
@@ -213,11 +287,84 @@ class TestFrameInstances:
     def test_instance_inventory(self, snapshot):
         frame = frame_desc_from_snapshot(snapshot)
         meshes = [instance.mesh for instance in frame.instances]
-        # 台面 1 + 托盘板 1 + 槽色块 6 + 方块（本体+贴纸）12 + 任务卡 2 + 工具头 3
-        assert len(frame.instances) == 25
-        assert meshes.count("quad") == 1 + 6 + 6 + 2  # 台面 + 槽色块 + 贴纸 + 卡
+        # 台面 1 + 托盘板 1 + 槽色块 6 + 打印纹环条 6槽×20环×4条 + 方块（本体+贴纸）
+        # 12 + 任务卡 2 + 工具头 3
+        assert len(frame.instances) == 25 + 6 * _RING_COUNT * 4
+        assert meshes.count("quad") == 1 + 6 + 6 * _RING_COUNT * 4 + 6 + 2  # 台面 + 槽色块 + 环条 + 贴纸 + 卡
         assert meshes.count("cube") == 7  # 托盘板 + 方块本体（相机盒不进 OptiX 场景）
         assert meshes.count("prism") == 3  # 法兰盘 + 吸盘柱 + 吸嘴
+
+    def test_ring_layout_constants_match_tray_print_js(self):
+        """框线版式固定常量与 JS tray_print.js 单一源一致（#1347，防跨语言漂移）；
+        可调线宽（#1350）锁「JS 默认常量 = 服务端 mount 默认值」——两端都消费
+        运行值（快照/载荷），默认值同源是漂移防线。"""
+        text = _TRAY_PRINT_JS.read_text(encoding="utf-8")
+        js = {name: float(value) for name, value in re.findall(r"export const (\w+) = ([0-9.]+);", text)}
+        assert js["RING_COUNT"] == _RING_COUNT
+        assert js["RING_FIRST_OFFSET"] == pytest.approx(_RING_FIRST_OFFSET_M)
+        assert js["RING_SPACING"] == pytest.approx(_RING_SPACING_M)
+        assert js["DEFAULT_RING_LINE_WIDTH"] == pytest.approx(DEFAULT_TRAY_LINE_WIDTH_M)
+
+    def test_tray_print_ring_strips_geometry(self, snapshot):
+        """打印纹环条（#1347/#1350）：每槽 20 环 × 4 条；环带半宽自色块外缘 0.5mm
+        起 1mm 等距（任务书规格）；线宽 = 快照运行值（默认 0.2mm）；条中心 z =
+        板顶 + 0.8mm（JS decal 同高）。"""
+        world = snapshot.world
+        geometry = world.geometry
+        line_width = snapshot.tray_line_width
+        assert line_width == pytest.approx(DEFAULT_TRAY_LINE_WIDTH_M)  # 默认 0.2mm（#1350）
+        frame = frame_desc_from_snapshot(snapshot)
+        strips = [i for i in frame.instances if i.material == "tray_print_ink"]
+        assert len(strips) == len(world.tray.slots) * _RING_COUNT * 4
+        # default_world 托盘 yaw=0（旋转单位阵），条尺寸/槽心偏移可从对角与平移直读；
+        # 条世界坐标 = 托盘 pose3d 平移 + 托盘局部偏移（局部 = 槽位 − 托盘心）
+        tray = world.tray
+        assert tray.yaw == pytest.approx(0.0)
+        plate_top_z = geometry.plate_thickness / 2.0
+        for slot_index, (_, slot_x, slot_y) in enumerate(world.tray.slots):
+            base_x = tray.pose3d[0] + (slot_x - tray.x)
+            base_y = tray.pose3d[1] + (slot_y - tray.y)
+            own = strips[slot_index * _RING_COUNT * 4 : (slot_index + 1) * _RING_COUNT * 4]
+            for k in range(_RING_COUNT):
+                h = geometry.slot_patch_half + _RING_FIRST_OFFSET_M + k * _RING_SPACING_M
+                w = line_width
+                ring = own[k * 4 : (k + 1) * 4]
+                # 上/下横条：宽 2h+w、厚 w、中心 y = ±h（托盘局部系）
+                for strip, oy in ((ring[0], h), (ring[1], -h)):
+                    assert strip.transform[0] == pytest.approx(2.0 * h + w)
+                    assert strip.transform[5] == pytest.approx(w)
+                    assert strip.transform[3] == pytest.approx(base_x)
+                    assert strip.transform[7] == pytest.approx(base_y + oy)
+                # 左/右竖条：厚 w、长 2h−w、中心 x = ∓h
+                for strip, ox in ((ring[2], -h), (ring[3], h)):
+                    assert strip.transform[0] == pytest.approx(w)
+                    assert strip.transform[5] == pytest.approx(2.0 * h - w)
+                    assert strip.transform[3] == pytest.approx(base_x + ox)
+                    assert strip.transform[7] == pytest.approx(base_y)
+                for strip in ring:
+                    assert strip.mesh == "quad"
+                    # 条中心 z = 托盘面中心 z + 板顶 + 0.8mm
+                    assert strip.transform[11] == pytest.approx(tray.pose3d[2] + plate_top_z + 0.0008)
+        # 规格锚（默认线宽 0.2mm）：首环内缘距色块外缘 0.4mm（0.5mm − 0.1mm 半线宽），
+        # 最外环外缘距色块外缘 19.6mm（0.5mm + 19×1mm + 0.1mm 半线宽）
+        inner_edge = _RING_FIRST_OFFSET_M - line_width / 2
+        outer_edge = _RING_FIRST_OFFSET_M + (_RING_COUNT - 1) * _RING_SPACING_M + line_width / 2
+        assert inner_edge == pytest.approx(0.0004)
+        assert outer_edge == pytest.approx(0.0196)
+
+    def test_tray_print_ring_strips_follow_snapshot_line_width(self):
+        """线宽是快照运行值（#1350 面板可调）：非默认线宽经 RenderState 构造注入后，
+        环条几何跟随变化（不是模块常量）。"""
+        world = default_world(seed=42)
+        custom = 0.0003
+        snapshot = make_render_state(tray_line_width=custom).snapshot(world, VirtualCamera())
+        frame = frame_desc_from_snapshot(snapshot)
+        strips = [i for i in frame.instances if i.material == "tray_print_ink"]
+        # 首槽首环上横条：厚 = 线宽
+        assert strips[0].transform[5] == pytest.approx(custom)
+        # 竖条长 = 2h−w 随线宽缩短（h = 槽半宽 + 首线偏移）
+        h = snapshot.world.geometry.slot_patch_half + _RING_FIRST_OFFSET_M
+        assert strips[2].transform[5] == pytest.approx(2.0 * h - custom)
 
     def test_table_transform_places_workbench(self, snapshot):
         frame = frame_desc_from_snapshot(snapshot)
@@ -232,14 +379,15 @@ class TestFrameInstances:
         assert table.transform[5] == pytest.approx(2.0 * half)
 
     def test_block_sticker_sits_on_local_plus_z_face(self, snapshot):
-        """方块贴纸面片中心 = 方块中心 + R·(0, 0, edge/2 + 0.1mm)（局部 +Z 彩色面，
-        issue #503；期望值经公共四元数原语计算，不复刻 params 的组合链）。"""
+        """方块贴纸面片中心 = 方块中心 + R·(0, 0, height/2 + 0.1mm)（局部 +Z 彩色面，
+        issue #503；#1422 高度 per-block——贴纸抬到半高而非半边长；期望值经公共
+        四元数原语计算，不复刻 params 的组合链）。"""
         from robot_protocol.pose import quaternion_to_rotation_matrix
 
         block = snapshot.world.blocks[0]
         x, y, z, qw, qx, qy, qz = block.pose3d
         rotation = quaternion_to_rotation_matrix(qw, qx, qy, qz)
-        local = rotation @ [0.0, 0.0, snapshot.world.geometry.block_edge / 2.0 + 0.0001]
+        local = rotation @ [0.0, 0.0, block.height / 2.0 + 0.0001]
         frame = frame_desc_from_snapshot(snapshot)
         # 同材质 + quad 的实例有二：方块贴纸与托盘槽色块——按贴近方块中心区分
         candidates = [
@@ -252,6 +400,47 @@ class TestFrameInstances:
         assert sticker.transform[3] == pytest.approx(x + local[0], abs=1e-9)
         assert sticker.transform[7] == pytest.approx(y + local[1], abs=1e-9)
         assert sticker.transform[11] == pytest.approx(z + local[2], abs=1e-9)
+
+    def test_nine_blocks_instance_edge_and_height_are_per_block(self):
+        """块实例缩放 per-block（#1421/#1422）：六色 0.03、青/粉/棕 28mm 块本体与贴纸
+        面片尺寸取 block.edge；本体 z 轴缩放与贴纸抬高取 block.height（默认差异化
+        高度 = 该色边长 + 确定性微差）——与 WebGL buildEntities 同数据源
+        （blocks[].edge/height）。"""
+        world = default_world(nine_blocks=True, seed=42)
+        snapshot = make_render_state().snapshot(world, VirtualCamera())
+        frame = frame_desc_from_snapshot(snapshot)
+        blocks = snapshot.world.blocks
+        assert len(blocks) == 9
+        bodies = [i for i in frame.instances if i.mesh == "cube" and i.material == "block_side"]
+        for block in blocks:
+            body = min(
+                bodies, key=lambda i: abs(i.transform[3] - block.pose3d[0]) + abs(i.transform[7] - block.pose3d[1])
+            )
+            # 块姿态含 yaw 旋转（默认散摆 yaw≠0），缩放读旋转列范数（轴对齐缩放 3×4 第一列 = R·(edge,0,0)）；
+            # 第三列 = R·(0,0,height)（#1422 高度 z 轴缩放）
+            assert math.hypot(body.transform[0], body.transform[4], body.transform[8]) == pytest.approx(block.edge)
+            assert math.hypot(body.transform[2], body.transform[6], body.transform[10]) == pytest.approx(block.height)
+            sticker = next(
+                i
+                for i in frame.instances
+                if i.mesh == "quad"
+                and i.material == f"block/{block.color}"
+                and abs(i.transform[3] - block.pose3d[0]) < 1e-9
+            )
+            assert math.hypot(sticker.transform[0], sticker.transform[4], sticker.transform[8]) == pytest.approx(
+                block.edge
+            )
+        # 三色边长锚：青/粉/棕贴纸第一列范数恒 0.028（本体已在循环内逐块断言）；
+        # 默认九块高度两两互不相同（#1422 owner 裁决「各块高度不能完全相同」）
+        for color in ("cyan", "pink", "brown"):
+            assert any(
+                i.material == f"block/{color}"
+                and i.mesh == "quad"
+                and math.hypot(i.transform[0], i.transform[4], i.transform[8]) == pytest.approx(0.028)
+                for i in frame.instances
+            )
+        heights = {block.color: block.height for block in blocks}
+        assert len(set(heights.values())) == len(heights) == 9
 
 
 class TestCameraMapping:
@@ -268,25 +457,72 @@ class TestCameraMapping:
         # 方向保持：u/v 与源轴同向（非取反）
         assert camera.u[0] == pytest.approx(source.u[0] * tan_h, rel=1e-6)
 
+    def test_camera_desc_tan_half_follows_fov_override(self):
+        """#1413（SP-P2-2）：fov 覆盖重算 fx → native camera 描述 u/v 幅值
+        （tan_half_h=(width/2)/fx、tan_half_v=(height/2)/fy）联动随动——「OptiX
+        侧零改动」从静态核对升级为纯函数测试锁定（无 GPU，仅 desc 值对象）。"""
+        world = default_world(seed=42)
+        state = make_render_state()
+        state.set_camera_fov(40.0)
+        snapshot = state.snapshot(world, VirtualCamera())
+        source = snapshot.camera
+        # 40° 覆盖已生效（≠ 默认 60° 构造期内参），native 描述按重算后的 fx 取 tan 半角
+        tan_h = (source.width / 2.0) / source.fx
+        tan_v = (source.height / 2.0) / source.fy
+        frame = frame_desc_from_snapshot(snapshot)
+        assert math.hypot(*frame.camera.u) == pytest.approx(tan_h)
+        assert math.hypot(*frame.camera.v) == pytest.approx(tan_v)
+
+    def test_frame_exposure_maps_from_snapshot(self):
+        """#1414：FrameDesc.exposure 直映射 snapshot.exposure（native 后处理在
+        Neutral 曲线前乘）——默认快照 1.0、set_exposure 后随动（纯函数测试锁定，
+        无 GPU；内核接线由 optix_gpu 曝光语义测试覆盖）。"""
+        world = default_world(seed=42)
+        state = make_render_state()
+        assert frame_desc_from_snapshot(state.snapshot(world, VirtualCamera())).exposure == pytest.approx(1.0)
+        state.set_exposure(1.5)
+        snapshot = state.snapshot(world, VirtualCamera())
+        frame = frame_desc_from_snapshot(snapshot)
+        assert frame.exposure == pytest.approx(1.5)
+        assert frame.native_payload(static_scene_desc_from_snapshot(snapshot))["exposure"] == pytest.approx(1.5)
+
+    def test_frame_grain_maps_from_snapshot(self):
+        """#1419：FrameDesc.grain 直映射 snapshot.grain（native 最终内核 tone map
+        后线性域加噪）——默认快照 0.012（真机实测对齐值）、set_grain 后随动（纯
+        函数测试锁定，无 GPU；内核接线由 optix_gpu 颗粒语义测试覆盖）。"""
+        world = default_world(seed=42)
+        state = make_render_state()
+        assert frame_desc_from_snapshot(state.snapshot(world, VirtualCamera())).grain == pytest.approx(0.012)
+        state.set_grain(0.02)
+        snapshot = state.snapshot(world, VirtualCamera())
+        frame = frame_desc_from_snapshot(snapshot)
+        assert frame.grain == pytest.approx(0.02)
+        assert frame.native_payload(static_scene_desc_from_snapshot(snapshot))["grain"] == pytest.approx(0.02)
+
 
 class TestLightingSemantics:
-    def test_default_preset_key_light_matches_p0_calibration(self, snapshot):
-        """default 档白光 ×1.0 强度 ×6.5 换算 = P0 标定 emission (6.5, 6.5, 6.5)。"""
+    def test_default_preset_key_light_emission_anchor(self, snapshot):
+        """default 档主光 emission 绝对锚：#1418 光照氛围对齐后 = 白光 ×1.55 强度
+        ×6.5 换算 = 10.075（旧 P0 标定值 6.5 = ×1.0×6.5；#990 换算常数 6.5 锚未动，
+        强度上调经预设 sun.intensity 表达）。面积光边长 = key_light_size（0.65，
+        旧 0.5，#1418 半影加宽对齐实拍软阴影）。"""
         frame = frame_desc_from_snapshot(snapshot)
         key = frame.key_light
-        assert key.emission == pytest.approx((6.5, 6.5, 6.5), rel=1e-3)
-        # 面积光边长 = key_light_size（0.5），法线单位且朝 target
-        assert math.hypot(*key.edge_u) == pytest.approx(0.5)
-        assert math.hypot(*key.edge_v) == pytest.approx(0.5)
+        assert key.emission == pytest.approx((10.075, 10.075, 10.075), rel=1e-3)
+        assert math.hypot(*key.edge_u) == pytest.approx(0.65)
+        assert math.hypot(*key.edge_v) == pytest.approx(0.65)
         assert math.hypot(*key.normal) == pytest.approx(1.0)
         sun = snapshot.lighting.presets["default"].sun
         direction = [sun.target[i] - sun.position[i] for i in range(3)]
         assert sum(key.normal[i] * direction[i] for i in range(3)) > 0  # 法线朝照射方向（#990：曾反向致主光恒灭）
 
     def test_environment_gradient_from_ambient(self, snapshot):
-        """环境光渐变：顶部 = ambient×PT 换算，底部减半（对齐 WebGL PT bottomColor×0.5，#990）。"""
+        """环境光渐变：顶部 = ambient×PT 换算，底部减半（对齐 WebGL PT bottomColor×0.5，#990）。
+
+        #1418：0.6×0.65 → 0.95×0.80 = 0.76（环境光提亮 + PT 环境换算 0.65→0.80）。
+        """
         frame = frame_desc_from_snapshot(snapshot)
-        expected = 0.6 * 0.65  # 白环境光 0.6 强度 × 0.65 PT 换算
+        expected = 0.95 * 0.80  # 白环境光 0.95 强度 × 0.80 PT 换算
         assert frame.environment_top == pytest.approx((expected, expected, expected), abs=1e-6)
         assert frame.environment_bottom == pytest.approx(tuple(c * 0.5 for c in frame.environment_top), abs=1e-6)
 
