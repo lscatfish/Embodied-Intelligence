@@ -32,11 +32,6 @@ from embodied_agent.gui.api.eai import EaiBoxEnvUpdateRequest, EaiBoxRequest
 from embodied_agent.gui.api.motion import MotionConfigurationRequest
 from embodied_agent.gui.api.motion_control import MotionJogRequest, MotionModuleRequest
 from embodied_agent.gui.api.observation_stations import AddSubStationRequest
-from embodied_agent.gui.api.placement.correction import (
-    PlacementSettingsRequest,
-    PlacementStartRequest,
-    SampleActivationRequest,
-)
 from embodied_agent.gui.api.step_payload import StepPayload
 from embodied_agent.gui.api.zones import ZoneGotoRequest
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS
@@ -119,28 +114,6 @@ def eai_box_request(
     package/force_models 走生产模型默认；ip/user/password 用测试假值。
     """
     return {**EaiBoxRequest(ip=ip, user=user, password=password).model_dump(), **overrides}
-
-
-def placement_start(block_color: str, tray_color: str, scene_confirmed: bool, **overrides: object) -> dict:
-    """POST /api/placement-correction/session/start 请求体。"""
-    return {
-        **PlacementStartRequest(
-            block_color=block_color,
-            tray_color=tray_color,
-            scene_confirmed=scene_confirmed,
-        ).model_dump(),
-        **overrides,
-    }
-
-
-def sample_activation(active: bool, **overrides: object) -> dict:
-    """POST /api/placement-correction/samples/{id}/activation 请求体。"""
-    return {**SampleActivationRequest(active=active).model_dump(), **overrides}
-
-
-def placement_settings(approach_margin_mm: float, **overrides: object) -> dict:
-    """PUT /api/placement-correction/settings 请求体。"""
-    return {**PlacementSettingsRequest(approach_margin_mm=approach_margin_mm).model_dump(), **overrides}
 
 
 def motion_configuration(

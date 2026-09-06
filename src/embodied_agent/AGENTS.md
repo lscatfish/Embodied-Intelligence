@@ -31,7 +31,7 @@
 | `robot/` | 机械臂 async TCP 客户端与抓放服务、位姿合成 | [`robot/AGENTS.md`](robot/AGENTS.md) |
 | `vision/` | VM/MVS 双采图适配器 + VM/OpenCV 双检测后端（基坐标输出） | [`vision/AGENTS.md`](vision/AGENTS.md) |
 | `camera/` | 全局相机模型：多高度标定/畸变自标定/任意位姿解算 + 单文件持久化/指纹/热更新，vision 与 calibration 共同下游 | [`camera/AGENTS.md`](camera/AGENTS.md) |
-| `calibration/` | 标定数学与会话编排（放置校正/补偿/板位姿/垂直度/单应） | [`calibration/AGENTS.md`](calibration/AGENTS.md) |
+| `calibration/` | 标定数学与会话编排（补偿/板位姿/垂直度/单应） | [`calibration/AGENTS.md`](calibration/AGENTS.md) |
 | `motion/` | 运动动作目录、配置快照与流程语义（flows） | [`motion/AGENTS.md`](motion/AGENTS.md) |
 | `speech/` | 语音双模式全链路（PC 端/盒子端推理；ADR 0008） | [`speech/AGENTS.md`](speech/AGENTS.md) |
 | `gui/` | Web GUI：FastAPI + Socket.IO + Vue 3 前端 | [`gui/AGENTS.md`](gui/AGENTS.md) |

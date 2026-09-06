@@ -8,7 +8,7 @@
 ## 文件词典
 
 - `__init__.py` — 包标记
-- `fixtures/` — 持久化 golden JSON 两枚：`compensation_samples_golden.json`（补偿会话样本）、`placement_sample_golden.json`（放置校正样本），由 `test_persistence_golden.py` 以相同输入重放，锁字节级序列化
+- `fixtures/` — 持久化 golden JSON：`compensation_samples_golden.json`（补偿会话样本），由 `test_persistence_golden.py` 以相同输入重放，锁字节级序列化（放置校正样本 golden 随 issue #594 机制退役一并删除）
 - `step_testkit.py` — step 级共享替身与装配单点：窄构造工厂（`make_follower`/`make_searcher`/`make_executor`/`make_prior_builder`/`make_station_provider`）、记录型替身（`RecordingRobot`/`LogRecorder`）、`MockAI` + `drive_orchestrator`（orchestrator 级 AI fake 与事件链驱动）、补偿会话 `FakeCompensation*` 四件套、放置会话 `FakePlacement*` 四件套、`FakeRobotService`、`StepEnv`/`VmHeightSeam`；本目录各测试 + calibration/ 会话测试跨目录复用
 - `test_agent_flow.py` — orchestrator + 任务对象 + 服务对象全 mock 流程测试：取消/异常/停止/复位快速失败路径与 mock 栈专属边界（托盘占用/块缺失/托盘缺失/六块消歧累计）；真 AgentContext 工厂 `make_ctx` 被 `test_agent_wiring.py` 复用
 - `test_agent_wiring.py` — 装配接线锁（issue #429）：任务工厂构造期显式窄依赖装配、共享同一 CancellationGuard（刻意读写私有字段的接线锁，纪律 2 豁免在案）

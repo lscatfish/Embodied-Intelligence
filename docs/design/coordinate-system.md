@@ -191,8 +191,7 @@ T_final = T3 + 放置高度偏移                # 世界系 Z 标量（最后�
 
 - `T0` 的 XY 由存档槽底平面（`PLANE_SLOT_FLOOR`）解算，Z 为槽底接触高度（`plane_archives.slot_floor_touch_z`），姿态取拍照姿态（完整 rx/ry/rz）。
 - 合成顺序与每层所有权同 `docs/任务二全流程与误差修正体系.md` §6，生产实现收敛于 `robot/placement/composition.py::compose_place_pose`：垂直度 ΔR 为法兰局部刚体校正（右乘，`compose_raw_place_pose` 内联施加）；板安全 yaw 与学习 yaw 同绕世界 Z 左乘、合并一次施加；工具推压 XY 在 yaw 确定后按最终工具朝向生成（`to_world_xy`，保证 wrap90 等价分支与真实推压方向一致，issue #328）；放置高度偏移为世界系 Z 标量、与姿态解耦，最后直接加（ADR 0013）。
-- **历史注（ΔT_mean，ADR 0013 已退役）**：ΔT_mean 是最早的端到端法兰局部六自由度校正（三轴平移算术平均 + Markley 四元数等权平均），能吸一切误差也因此什么误差都吸、没有独占物理量，自 ADR 0013 起退出生产热路——存量样本经 `calibration/placement/migration.py` 启动时一次性幂等折算迁移（roll/pitch 并入 ΔR、局部 yaw 共轭换算并入共享学习 yaw、局部 XY 投影进工具推压向量、Z 单独提为「放置高度偏移」标量，唯一保留的独立通道），详见 `docs/任务二全流程与误差修正体系.md` §6.1。
-- 手动校正会话（`calibration/placement/session.py` 的 `PlacementCorrectionService` + GUI 校正页面）仍保留为调试/兜底工具，样本均值仅作为调试信息被补偿会话报告（`compensation/session.py`），不进生产放置链。
+- **历史注（ΔT_mean，已整套退役）**：ΔT_mean 是最早的端到端法兰局部六自由度校正（三轴平移算术平均 + Markley 四元数等权平均），能吸一切误差也因此什么误差都吸、没有独占物理量；ADR 0013 先令其退出生产热路（存量样本一次性折算进 ΔR/共享 yaw/工具推压/高度偏移四 owner），issue #594 将手动校正会话、样本持久化与 GUI 校正页面整套删除，仅剩「放置高度偏移」标量经 `PlaceHeightOffsetStore` 作只读存量通道。详见 `docs/任务二全流程与误差修正体系.md` §6.1。
 
 ---
 

@@ -158,13 +158,12 @@ def calibration_app(tmp_path):
     robot.move_rel = AsyncMock(side_effect=fake_move_rel)
     gui._robot_state = robot_state  # 测试经此改当前位姿（anchor 校验场景，issue #190）
 
-    # 生产组合根本身（issue #401）：复用生产注册函数，vision 热更新/校正/补偿
+    # 生产组合根本身（issue #401）：复用生产注册函数，vision 热更新/补偿
     # 刷新接线不被复刻漂移；全局相机模型 store 唯一实例注入路由。
     camera_model_store = CameraModelStore(tmp_path / "camera_model.json")
     register_camera_model_subscribers(
         camera_model_store,
         vision=ctx.vision,
-        placement_correction=MagicMock(),
         placement_compensation=MagicMock(),
     )
     gui._camera_model_store = camera_model_store

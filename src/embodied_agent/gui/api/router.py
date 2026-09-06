@@ -18,7 +18,6 @@ from embodied_agent.gui.api.motion import create_motion_router
 from embodied_agent.gui.api.motion_control import create_motion_control_router
 from embodied_agent.gui.api.observation_stations import create_observation_stations_router
 from embodied_agent.gui.api.placement.compensation import create_placement_compensation_router
-from embodied_agent.gui.api.placement.correction import create_placement_correction_router
 from embodied_agent.gui.api.speech import box_health as _default_box_health
 from embodied_agent.gui.api.speech import create_speech_router
 from embodied_agent.gui.api.tool import create_tool_router
@@ -37,7 +36,6 @@ def create_router(
     image_dir: str | None = None,
     detection=None,
     motion=None,
-    placement_correction=None,
     placement_compensation=None,
     verticality=None,
     tool_calibration=None,
@@ -86,7 +84,6 @@ def create_router(
             gui,
             motion=motion,
             plane_service=plane_service,
-            placement_service=placement_correction,
             verticality_service=verticality,
             tool_service=tool_calibration,
         )
@@ -109,8 +106,6 @@ def create_router(
         )
     )
     router.include_router(create_color_calibration_router(gui, detection, image_dir))
-    if placement_correction is not None:
-        router.include_router(create_placement_correction_router(placement_correction))
     if placement_compensation is not None:
         router.include_router(create_placement_compensation_router(placement_compensation))
     if verticality is not None:

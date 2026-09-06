@@ -1,6 +1,6 @@
 # calibration/ — 标定模块
 
-一句话定位：所有标定数学与会话编排——放置校正、放置补偿经验、板位姿估计、吸盘垂直度、吸盘工具标定（杯尖偏心双触）、Homography 层目录与扫点、扫点网格形状、标定动作序列引擎。纯数学与会话服务分层：纯函数模块不碰 I/O，会话服务负责编排与持久化入口。
+一句话定位：所有标定数学与会话编排——放置补偿经验、板位姿估计、吸盘垂直度、吸盘工具标定（杯尖偏心双触）、Homography 层目录与扫点、扫点网格形状、标定动作序列引擎。纯数学与会话服务分层：纯函数模块不碰 I/O，会话服务负责编排与持久化入口。
 
 ## 文件地图
 
@@ -44,7 +44,7 @@ calibration/
 - `homography/capture_utils.py` — 标定会话共享拍照/检测原语（homography/sweep 与 plane/collector 共用）：`capture_task_card`（统一 CAPTURE + 空图报错，`CaptureError`）、`detect_frame`（OpenCV 仅档案 / VM 纯默认阈值策略分派）；单点实现防跨模块复制。逐检测估高原语 `estimate_touch_zs` 在 `vision/opencv/touch_estimate.py`（随解算消费方归属 vision，平面采样协作者 plane/collector 经合法单向 calibration→vision 引用）
 ### tool/ — 吸盘工具标定域
 
-- `tool/math.py` — 杯尖水平偏心双触测量纯数学 + 持久化（issue #658，ADR 0023；#735 从 homography 拆出）：`solve_cup_eccentricity`（两次触摸位姿（观察位 rz ±45°，ΔR 校正姿态族）解 `(Rz(rz_a)−Rz(rz_b))·w = F_b−F_a` 2×2 精确解 w（无需最小二乘）；守卫拒收抛 `CupEccentricityError`（yaw 间隔 90°±15° / 姿态倾斜一致 ≤2° / 两触 z 一致 ≤2mm / |w|≤20mm 物理上限））；`ToolCalibrationStore` 持久化（`runtime_config/calibration/tool/cup_eccentricity.json`；w 值 None 也是有效测量（置零缺省的显式发布），文件不存在 = 从未测量；`fingerprint()` 即时计算 sha256（verticality 先例，不落盘指纹字段），未测量返回 None（指纹键缺省，旧样本不受影响）——重测/置零/删除变化即指纹变化，经失效链第三键 `cup_eccentricity` 触发下游放置校正样本与补偿经验作废）
+- `tool/math.py` — 杯尖水平偏心双触测量纯数学 + 持久化（issue #658，ADR 0023；#735 从 homography 拆出）：`solve_cup_eccentricity`（两次触摸位姿（观察位 rz ±45°，ΔR 校正姿态族）解 `(Rz(rz_a)−Rz(rz_b))·w = F_b−F_a` 2×2 精确解 w（无需最小二乘）；守卫拒收抛 `CupEccentricityError`（yaw 间隔 90°±15° / 姿态倾斜一致 ≤2° / 两触 z 一致 ≤2mm / |w|≤20mm 物理上限））；`ToolCalibrationStore` 持久化（`runtime_config/calibration/tool/cup_eccentricity.json`；w 值 None 也是有效测量（置零缺省的显式发布），文件不存在 = 从未测量；`fingerprint()` 即时计算 sha256（verticality 先例，不落盘指纹字段），未测量返回 None（指纹键缺省，旧样本不受影响）——重测/置零/删除变化即指纹变化，经失效链第三键 `cup_eccentricity` 触发下游补偿经验作废）
 - `tool/session.py` — `ToolCalibrationService` 吸盘工具标定会话（序列引擎形态，与 verticality 同级的工具标定域）：流程 = 显式动作序列 `TOOL_SEQUENCE`（单步 `CupTipDualTouchStep`，id `"tip"`，可选可跳过）；start 旁路记录 anchor（复用 `calibration/anchor.py` 公共原语，GETPOSE 不移动机器人，z 校验不过拒绝开始）；tip 步 prepare 带 `{"side": "pos"|"neg"}`——抬 50mm 转观察位 rz±45° 的 ΔR 校正姿态后自动下降回 anchor 接触高度，confirm 记录一侧触摸、双触齐即解算 w 落盘发布（守卫拒收清空重触），skip = 显式发布 w=None（置零缺省回退）；会话内 jog 仅 tip 步放行、仅平移（z 向贴合修正），唯一入口统一端点 `POST /api/motion/jog {module: "tool"}`（`calibration/jog.is_valid_jog_step_mm` 步长校验）；持久化入口集中在服务（confirm/skip/删除统一落盘 + 刷缓存 + 锁外触发 `on_change` 失效链回调）；`ToolCalibrationError` 会话错误；无 marker 恢复态（重启丢会话，同 homography 语义）；`start` 就位运动走 `HomographyMotion.move_sweep`、点动走 `PlacementMotion.jog_translation`，两会话运动在 start 一并建立、cancel/完成发布释放
 
 ### plane/ — 平面标定域
@@ -58,11 +58,14 @@ calibration/
 - `verticality/session.py` — `VerticalityCalibrationService`：吸盘垂直度标定会话（仅 ΔR 阶段：start → jog（旁路，仅旋转，45° 会话硬边界）→ confirm 解算落盘；零自动运动；已落盘校正删除 `delete_stored_correction` 保留，issue #268/#254/#647/#648）；流程 = 显式动作序列 `VERTICALITY_SEQUENCE`（单步 `JogMeasureStep`，id="jogging"，必需单点步——jog 旁路点动就位、confirm 单次解算落盘即 done）；`VerticalityStepDeps` 依赖束注入 robot/waypoints/store，correction 产出写 ctx 显式字段；marker 断线恢复语义——start 写 `{stage:"jogging",held:true}`、重启命中进 RECOVERY_REQUIRED 并抢占 hub 激活（构造注入 `motion_hub`）、`resolve_recovery`/`cancel` 释放清 marker；恢复态是服务级阶段包裹在序列之外（引擎游标不持久化）
 - `verticality/math.py` — 吸盘垂直度标定：带载倾斜的法兰系常量校正（ΔR = R_nom(rz_确认)⁻¹·R_jog，完整旋转不剥离扭转）+ VerticalityStore 持久化（`correction.json`）；`fingerprint()` 仅覆盖 ΔR（issue #268/#254/#648），内容组装唯一来源 `fingerprint_for(quaternion, reference)`（#1047：迁移 journal 落盘前预测终态指纹用，与落盘后指纹严格同源）
 
-### placement/ — 放置校正域
+### placement/ — 放置域公共件
 
-- `placement/session.py` — `PlacementCorrectionService`：自动抓放→贴近托盘→键盘六轴点动→确认样本的会话编排（#672 期 3 序列引擎形态）：流程 = 显式动作序列 `PLACEMENT_SEQUENCE`（`AutomaticStep` 自动抓放步 → `ManualConfirmStep` 人工微调确认步，两步均必需、id automatic/manual，对外 `stage` 字段由游标派生保持前端语义连续；`PlacementStepDeps` 依赖束注入服务回调）；`AutomaticStep.confirm` 即模块级协作者 `run_automatic_flow`（由 start() 锁外驱动、非用户逐次确认），自动抓放的抓取高度组装经 `VisionService.build_pick_target` 生产单点（含 grip_press_m 下压，教学轮与生产/补偿学习同源；放置贴近位保持人工兜底 margin 语义）；`ManualConfirmStep.confirm` 承载指纹漂移防护与样本落盘（`check_motion_boundary`/`save_evidence`/`observation_evidence` 模块级单点，jog 旁路与步骤共用）；断线恢复语义——marker 写入/清除时机（自动编排检查点 stage=automatic、进入 manual、持物取消 stage=recovery_required、confirm 清除）、RECOVERY_REQUIRED 进入条件、hub activate/deactivate（构造注入 `motion_hub`）、`end_session(recovery_confirmed=True)` 恢复出口全部原样，恢复态是服务级阶段包裹在序列之外（恢复后新会话从序列头开始）；ADR 0013 后 ΔT_mean 不进入生产热路径，页面定位为调试/兜底工具
-- `placement/correction.py` — 放置专用六自由度刚体校正数学（`relative_correction`/`mean_correction`）、样本模型与持久化仓库（启用样本平均、标定指纹绑定）；另承载放置高度偏移标量与迁移审计（含已迁移代际读取 `load_migration_generation`，#1046）的持久化（ADR 0013）；施加数学 `RigidCorrection`/`apply_correction`/`IDENTITY_QUATERNION` 唯一实现在 `robot_protocol.compensation_math`（issue #679 下沉，本模块仅内部消费 import）；四元数/向量旋转原语在 `robot_protocol.pose`（ADR 0017），位姿 dict 拆装走 `RobotPose.to_dict`/`from_dict`、会话恢复标记走 `atomic_io` 三件套（issue #399），本模块只 import 复用；`PLACEMENT_CORRECTION_CONFIG_ITEM` 现场配置项描述符（#813，placement_correction 目录补建/校验归属本模块，组合根 `cli.runtime_config_items()` 装配）
-- `placement/migration.py` — ΔT_mean 折算迁移（issue #331，ADR 0013）：swing/twist 分解，roll/pitch 并入垂直度 ΔR、局部 XY 投影为工具推压 forward/left 增量、twist 共轭为世界 yaw 并入共享学习 yaw、Z 提为独立放置高度偏移标量；编排收敛 `PlacementMigrationService`（`run_placement_migration` 为其薄委托，cli 启动消费）：迁移意图 journal 先行落盘（`placement_correction/migration_journal.json`，终态折算目标 + 步骤位图，`write_json_verified`）→ 三步依次执行、每步后置位图 → 审计 + 清 journal——任一步崩溃后重启按 journal 终态补完（覆盖写不重算叠加，恢复审计带 `completed_from_journal`），完整性由 journal 显式保证（#1047：原「指纹链保证崩溃安全」只保证不错施、不保证不丢值——步骤 1 落盘后崩溃会因 ΔT_mean 恒等短路永久丢失未落盘迁移值）；错误方向安全仍由指纹链兜底（指纹不匹配 = 不生效）；**一次性代际边界（#1046）**：触发判据对「迁移前存量」与「迁移后新采调试样本」不可区分，迁移完成时把迁移后完整指纹作为已迁移代际随审计落盘（journal 携带终态指纹，补完路径同样生效；读取经 `PlacementCorrectionStore.load_migration_generation`），启动时当前指纹与代际一致 → 当前世界已是迁移后世界直接跳过，指纹变化（重测垂直度/相机模型/杯尖）→ 走既有判据（旧代际样本已按失效链自动作废，跨代际迁移等价存量重建）
+> 手动六自由度校正（ΔT_mean）机制已整套退役（issue #594，ADR 0013 收官）：校正会话
+> （`PlacementCorrectionService`）、样本机制与一次性折算迁移（`migration.py`）全部删除，
+> 生产放置链只走 ΔR + 共享 yaw + 工具推压 + 高度偏移四件套。本目录只剩三类仍被生产
+> 消费的公共件。
+
+- `placement/correction.py` — `relative_correction`（ΔT = T_raw⁻¹·T_actual 相对位姿求解，verticality/math.py 消费）、`resolve_calibration_fingerprints`（基础标定指纹统一解析入口，compensation/session.py 与失效链测试消费）、`PlaceHeightOffsetStore`（放置高度偏移标量持久化，ADR 0013 独立 Z 通道；磁盘路径 `runtime_config/calibration/placement_correction/place_height.json` 不变，唯一写方迁移已删 → 只读存量通道，cli 启动一次读盘进校正栈）；施加数学 `RigidCorrection`/`apply_correction` 唯一实现在 `robot_protocol.compensation_math`（issue #679 下沉，本模块仅内部消费 import）；四元数/向量旋转原语在 `robot_protocol.pose`（ADR 0017）；`PLACEMENT_CORRECTION_CONFIG_ITEM` 现场配置项描述符（#813，placement_correction 目录补建/校验归属本模块，组合根 `cli.runtime_config_items()` 装配；退役后目录唯一内容是 place_height.json，遗留样本/证据文件不读取、可人工清理）
 
 ### compensation/ — 放置补偿域
 
@@ -92,10 +95,10 @@ calibration/
 
 ## 关键约定
 
-- **修正链概念总览**：六层修正机制（Homography/垂直度/抓取就近对正+杯尖偏心回退/放置校正/补偿经验/板位姿）的分工、施加顺序与失效链见 `docs/calibration/correction-chain.md`；本文件只讲代码文件地图。**失效链指纹键**：`resolve_calibration_fingerprints`（placement/correction.py 统一解析入口）产出 `{camera_model, verticality?, cup_eccentricity?}`——第三键 `cup_eccentricity` 源自 `ToolCalibrationStore.fingerprint()`（issue #735：重测/置零/删除变化即触发，粒度从相机模型整枚指纹细化到 w 自身；相机模型重标不再连带作废 w）。
+- **修正链概念总览**：修正机制（Homography/垂直度/抓取就近对正+杯尖偏心回退/补偿经验/板位姿）的分工、施加顺序与失效链见 `docs/calibration/correction-chain.md`；本文件只讲代码文件地图。**失效链指纹键**：`resolve_calibration_fingerprints`（placement/correction.py 统一解析入口）产出 `{camera_model, verticality?, cup_eccentricity?}`——第三键 `cup_eccentricity` 源自 `ToolCalibrationStore.fingerprint()`（issue #735：重测/置零/删除变化即触发，粒度从相机模型整枚指纹细化到 w 自身；相机模型重标不再连带作废 w）。
 - **补偿经验唯一入口**：补偿经验状态的读写一律经 `CompensationExperience` 具名窗口，任何会话/页面不得绕过管家直接拆 `ExperienceState` 字段（issue #308）。
 - **板位姿裁决归属**：本模块提供整板位姿估计纯函数（board/pose.py）、M 施加器与全板观测编排（board/observation.py）单点；任务二的触发/裁决/提交顺序归 `agent/workspace.py` 的 `AssemblyWorkspace` 与 `agent/tasks/board_follow.py`（issue #311 / ADR 0011）；锚点更新语义（观测优先、缺测传播决策、累计真实转角不折叠）归 `compensation/store.py` 的 `ExperienceState.with_board_follow`。
 - **视觉消费口径**：复检/落槽测量统一走 `VisionService.measure_placement`（双帧复核 + 最近点 + 槽位容差），会话不自行解算（issue #310）。
 - **持久化位置**：样本、经验、校正文件统一落 `runtime_config/calibration/`。
-- **持久化拆装单点（issue #399）**：位姿 dict 序列化/解析唯一走 `robot_protocol.pose` 的 `RobotPose.to_dict`/`from_dict`（float() 包装是格式的一部分，相机模型/校正内容指纹对其取 SHA-256）；会话恢复标记三件套唯一走 `atomic_io`（版本不匹配语义参数化：放置校正/垂直度抛 ValueError、补偿作废删文件）；字节级兼容由 golden 测试锁定（tests/embodied_agent/camera/test_camera_model_store.py、tests/embodied_agent/agent/test_persistence_golden.py）。`status_view` 生效校正读 `refresh_current_correction` 维护的内存快照，不绕过缓存现算。
-- **页面视图组装纯函数（issue #423）**：两侧会话视图的字段拼装是模块级纯函数——placement/session 的 `build_session_view`/`build_status_view`、compensation/session 的 `build_session_view`；输入会话状态 + 缓存/经验/页内留存快照（I/O 由服务方法完成后注入），输出展示 dict，前后端字段契约与领域换算逐位不变；服务方法（`session_view`/`status_view`）只读状态委托，不得再堆展示字段拼装。
+- **持久化拆装单点（issue #399）**：位姿 dict 序列化/解析唯一走 `robot_protocol.pose` 的 `RobotPose.to_dict`/`from_dict`（float() 包装是格式的一部分，相机模型/校正内容指纹对其取 SHA-256）；会话恢复标记三件套唯一走 `atomic_io`（版本不匹配语义参数化：垂直度抛 ValueError、补偿作废删文件）；字节级兼容由 golden 测试锁定（tests/embodied_agent/camera/test_camera_model_store.py、tests/embodied_agent/agent/test_persistence_golden.py）。
+- **页面视图组装纯函数（issue #423）**：会话视图的字段拼装是模块级纯函数——compensation/session 的 `build_session_view`；输入会话状态 + 缓存/经验/页内留存快照（I/O 由服务方法完成后注入），输出展示 dict，前后端字段契约与领域换算逐位不变；服务方法（`session_view`/`status_view`）只读状态委托，不得再堆展示字段拼装。

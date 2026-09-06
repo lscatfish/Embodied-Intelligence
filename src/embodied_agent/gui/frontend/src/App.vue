@@ -15,7 +15,6 @@
         <router-link to="/color-calibration" class="nav-link" active-class="active">{{ $t('app.nav.colorCalib') }}</router-link>
         <router-link to="/verticality" class="nav-link" active-class="active">{{ $t('app.nav.verticality') }}</router-link>
         <router-link to="/tool-calibration" class="nav-link" active-class="active">{{ $t('app.nav.toolCalib') }}</router-link>
-        <router-link to="/placement-correction" class="nav-link" active-class="active">{{ $t('app.nav.placementCorrection') }}</router-link>
         <router-link to="/placement-compensation" class="nav-link" active-class="active">{{ $t('app.nav.placementCompensation') }}</router-link>
         <router-link to="/motion" class="nav-link" active-class="active">{{ $t('app.nav.motionConfig') }}</router-link>
         <router-link to="/debug" class="nav-link" active-class="active">{{ $t('app.nav.debug') }}</router-link>
