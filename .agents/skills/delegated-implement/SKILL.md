@@ -65,3 +65,5 @@ disable-model-invocation: true
 ### 7. 收口
 
 push到远程、按仓库分支规则开 PR 并链接 issue。开发日志已在第 4 步随代码提交，此处不再单独安排。评审落档文件在 `.scratch/` 下，不进版本库、无需清理。
+
+遗留问题请全部开issue详细说明！
