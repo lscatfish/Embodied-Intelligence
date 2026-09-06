@@ -726,6 +726,92 @@ def test_merge_into_active_writes_named_active_profile(tmp_path) -> None:
     )
 
 
+# ---------- 逐块高度（#1422：blocks 节 {color: {height}} schema 与 merge） ----------
+
+
+def test_merge_into_active_sets_block_heights_preserving_other_sections(tmp_path) -> None:
+    """#1422：merge_into_active(block_heights=...) 只覆盖给定颜色的 height 键——
+    其余颜色、畸变/fov/exposure/线宽/材质原值保留；未覆盖颜色条目也原样保留
+    （单源读-改-写不造第二份）。"""
+    store = ProfileStore(tmp_path)
+    store.save(
+        DEFAULT_PROFILE_NAME,
+        replace(
+            default_profile(),
+            camera={
+                "focal": {},
+                "distortion": {"k1": 0.12, "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0},
+                "exposure": 1.5,
+                "horizontal_fov_deg": 55.0,
+            },
+            tray_print={"ring_line_width": 0.00035},
+            materials={"table": "white_paper", "tray_board": "tray_default"},
+            blocks={"red": {"height": 0.03}, "cyan": {"height": 0.024}},
+        ),
+    )
+    store.write_active(DEFAULT_PROFILE_NAME)
+    store.merge_into_active(block_heights={"red": 0.045, "blue": 0.03})
+    profile = store.load_active()
+    assert dict(profile.blocks["red"]) == {"height": 0.045}  # 覆盖
+    assert dict(profile.blocks["blue"]) == {"height": 0.03}  # 新增
+    assert dict(profile.blocks["cyan"]) == {"height": 0.024}  # 未覆盖保留
+    assert profile.camera["distortion"]["k1"] == pytest.approx(0.12)
+    assert profile.camera["exposure"] == pytest.approx(1.5)
+    assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
+    assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
+    # 反向收敛：只合并 fov → blocks 保持
+    store.merge_into_active(horizontal_fov_deg=60.0)
+    assert dict(store.load_active().blocks["red"]) == {"height": 0.045}
+
+
+@pytest.mark.parametrize("height", [0.005, 0.065])
+def test_block_height_out_of_range_rejected(tmp_path, height) -> None:
+    """#1422：blocks 节 height 越界（10~60mm 外）save/load 同源拒绝——范围校验复用
+    world/entities.validate_block_height 单一实现，超范围档案不落盘。"""
+    store = ProfileStore(tmp_path)
+    with pytest.raises(SimulatorError, match="10~60mm"):
+        store.save("坏档", replace(default_profile(), blocks={"red": {"height": height}}))
+    assert "坏档" not in store.list_profiles()
+    # load 同源：直接篡改文件同样拒绝
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["blocks"] = {"red": {"height": height}}
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="10~60mm"):
+        store.load_data("A")
+
+
+def test_block_height_invalid_color_rejected(tmp_path) -> None:
+    """#1422：blocks 节颜色名必须是九色 BlockColor 值——未知颜色 save/load 同源拒绝。"""
+    store = ProfileStore(tmp_path)
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["blocks"] = {"black": {"height": 0.03}}
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="颜色名非法"):
+        store.load_data("A")
+    with pytest.raises(SimulatorError, match="颜色名非法"):
+        store.save("坏档", replace(default_profile(), blocks={"black": {"height": 0.03}}))
+
+
+def test_block_height_bool_rejected(tmp_path) -> None:
+    """#1422：bool 不是数（height: true）save/load 同源拒绝（store 共享 num/is_number
+    与 validate_block_height 双重防线，错误消息统一「必须是数值」族）。"""
+    store = ProfileStore(tmp_path)
+    with pytest.raises(SimulatorError, match="必须是数值"):
+        store.save("坏档", replace(default_profile(), blocks={"red": {"height": True}}))
+    assert "坏档" not in store.list_profiles()
+    store.save("A", default_profile())
+    path = tmp_path / f"A{PROFILE_FILE_SUFFIX}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["blocks"] = {"red": {"height": True}}
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    with pytest.raises(SimulatorError, match="必须是数值"):
+        store.load_data("A")
+
+
 # ---------- 模块级便捷入口与默认根 ----------
 
 

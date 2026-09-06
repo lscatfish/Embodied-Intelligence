@@ -12,10 +12,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  BLOCK_HEIGHT_UI,
+  blockHeightRequest,
   computeGrabOffset,
   createDragSession,
   dragMove,
   dragPreviewCenter,
+  flattenBlockHeightsResponse,
   shouldApplyPoll,
   shouldFinalizeDrag,
   submitLocal,
@@ -208,7 +211,7 @@ test("骑板判定：板上直立方块算骑板，偏移 = 中心相对托盘�
   view.blocks = [
     // 板上直立方块：中心 z = 板厚 0.006 + 半边长 0.015 = 0.021（③ 满足），
     // 托盘局部 (0.05, 0.03)（② 满足），state on_table（① 满足）
-    { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.021 }, edge: 0.03 },
+    { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.021 }, edge: 0.03, height: 0.03 },
   ];
   const riders = trayRiderOffsets(view);
   assert.deepEqual(Object.keys(riders), ["red"]);
@@ -221,7 +224,7 @@ test("骑板判定：板面躺倒方块（中心 z 与直立同高）同样算�
   view.blocks = [
     // 躺倒立方体中心高与直立相同（各向同边长），中心 z 仍 = 0.021 即贴板面；
     // 托盘局部 (-0.06, 0.04)（② 满足）
-    { color: "blue", state: "on_table", pose3d: { x: 0.14, y: 0.14, z: 0.021 }, edge: 0.03 },
+    { color: "blue", state: "on_table", pose3d: { x: 0.14, y: 0.14, z: 0.021 }, edge: 0.03, height: 0.03 },
   ];
   const riders = trayRiderOffsets(view);
   assert.deepEqual(Object.keys(riders), ["blue"]);
@@ -234,7 +237,7 @@ test("骑板判定：台面上方块（中心 z 贴台面非贴板面）不算�
   view.blocks = [
     // XY 在板矩形内，但中心 z = 0.015 = 半边长（贴台面，比板面低板厚 0.006），③ 不满足
     // （0.006 离 5e-3 容差上缘仅 1mm，此处即"别误收台面方块"的边界约束）
-    { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.015 }, edge: 0.03 },
+    { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.015 }, edge: 0.03, height: 0.03 },
   ];
   assert.deepEqual(trayRiderOffsets(view), {});
 });
@@ -245,8 +248,8 @@ test("骑板判定：z 容差 5e-3 内仍算骑板（镜像后端 TRAY_RIDE_Z_TO
     // restZ = 0.006 + 0.015 = 0.021；yellow 中心 z = 0.025（离板 4mm ∈ (3e-3, 5e-3]：
     // 前后端统一 5e-3 后判骑板，旧 3e-3 会漏判导致松手跳变）；
     // orange 中心 z = 0.027（离板 6mm > 5e-3，不判骑板）
-    { color: "yellow", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.021 + 0.004 }, edge: 0.03 },
-    { color: "orange", state: "on_table", pose3d: { x: 0.2, y: 0.13, z: 0.021 + 0.006 }, edge: 0.03 },
+    { color: "yellow", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.021 + 0.004 }, edge: 0.03, height: 0.03 },
+    { color: "orange", state: "on_table", pose3d: { x: 0.2, y: 0.13, z: 0.021 + 0.006 }, edge: 0.03, height: 0.03 },
   ];
   const riders = trayRiderOffsets(view);
   assert.deepEqual(Object.keys(riders).sort(), ["yellow"]);
@@ -256,7 +259,7 @@ test("骑板判定：gripped 方块不算骑板（即使位置与高度都满足
   const view = mockTrayView({ x: 0.2, y: 0.1 });
   view.blocks = [
     // 位置/高度满足 ②③，但 state = gripped（① 不满足：被吸着不应跟拖）
-    { color: "red", state: "gripped", pose3d: { x: 0.25, y: 0.13, z: 0.021 }, edge: 0.03 },
+    { color: "red", state: "gripped", pose3d: { x: 0.25, y: 0.13, z: 0.021 }, edge: 0.03, height: 0.03 },
   ];
   assert.deepEqual(trayRiderOffsets(view), {});
 });
@@ -265,7 +268,7 @@ test("骑板判定：中心在板矩形外的方块不算骑板（|tx| 超半宽
   const view = mockTrayView({ x: 0.2, y: 0.1 });
   view.blocks = [
     // 托盘局部 (0.16, 0)：0.16 > plate_half_x 0.1485，② 不满足
-    { color: "green", state: "on_table", pose3d: { x: 0.36, y: 0.1, z: 0.021 }, edge: 0.03 },
+    { color: "green", state: "on_table", pose3d: { x: 0.36, y: 0.1, z: 0.021 }, edge: 0.03, height: 0.03 },
   ];
   assert.deepEqual(trayRiderOffsets(view), {});
 });
@@ -285,6 +288,7 @@ test("骑板判定：托盘带 yaw 时偏移 = 托盘局部差经 yaw 旋转换�
       color: "purple",
       state: "on_table",
       edge: 0.03,
+      height: 0.03,
       pose3d: {
         x: view.tray.pose3d.x + c * lx - s * ly,
         y: view.tray.pose3d.y + s * lx + c * ly,
@@ -297,4 +301,36 @@ test("骑板判定：托盘带 yaw 时偏移 = 托盘局部差经 yaw 旋转换�
   // 期望偏移 = R(yawBase)·(lx, ly)（由托盘局部差经 yaw 旋转得到基系偏移）
   assertApprox(riders.purple.dx, c * lx - s * ly, 1e-9);
   assertApprox(riders.purple.dy, s * lx + c * ly, 1e-9);
+});
+
+// ---------- 方块高度调参纯逻辑（#1422：逐块高度可调） ----------
+
+test("高度调参载荷：毫米 → 米（契约 POST /api/blocks/height）", () => {
+  assert.deepEqual(blockHeightRequest("red", 45), { color: "red", height: 0.045 });
+  assert.deepEqual(blockHeightRequest("cyan", 24.5), { color: "cyan", height: 0.0245 });
+});
+
+test("高度回显铺平：响应（米）→ 每色毫米（键序 = 世界块序原样透传）", () => {
+  const flat = flattenBlockHeightsResponse({
+    heights: { red: 0.026, orange: 0.027, cyan: 0.024, brown: 0.032 },
+  });
+  assert.deepEqual(flat, { red: 26, orange: 27, cyan: 24, brown: 32 });
+});
+
+test("高度 UI 约束与服务端量程同口径（10~60mm，步进 1mm）", () => {
+  assert.equal(BLOCK_HEIGHT_UI.minMm, 10);
+  assert.equal(BLOCK_HEIGHT_UI.maxMm, 60);
+  assert.equal(BLOCK_HEIGHT_UI.stepMm, 1);
+});
+
+test("骑板判定：自定义高度块 restZ = 板厚 + 半高（#1422），直立时按 height 判", () => {
+  const view = mockTrayView({ x: 0.2, y: 0.1 });
+  view.blocks = [
+    // 自定义高度 0.04 的板上直立方块：中心 z = 板厚 0.006 + 半高 0.02 = 0.026（③ 满足）
+    { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.026 }, edge: 0.03, height: 0.04 },
+  ];
+  const riders = trayRiderOffsets(view);
+  assert.deepEqual(Object.keys(riders), ["red"]);
+  assertApprox(riders.red.dx, 0.05);
+  assertApprox(riders.red.dy, 0.03);
 });

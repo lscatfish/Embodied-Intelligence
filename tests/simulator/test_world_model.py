@@ -11,6 +11,8 @@ from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
 from simulator.config.mount import ToolheadMount
 from simulator.world.entities import (
     BLOCK_EDGE_BY_COLOR,
+    BLOCK_HEIGHT_MAX,
+    BLOCK_HEIGHT_MIN,
     CARD_HALF_X,
     CARD_HALF_Y,
     CARD_Z,
@@ -99,9 +101,12 @@ def test_spring_no_contact_when_flange_high() -> None:
 def test_spring_max_compression_boundary() -> None:
     """压缩超限（>0.08 语义）：压缩量达到最大压缩量 0.08（引擎关节行程限位）后有
     定义良好行为——不再抛旧解析 SpringOverCompressionError；继续下压压缩量被限位
-    钳住（轻微软性过冲），吸嘴尖停在方块顶面、方块不穿透台面。"""
+    钳住（轻微软性过冲），吸嘴尖停在方块顶面、方块不穿透台面。
+
+    用 BLUE 块（默认高度 = 边长 30mm，微差 0——差异化默认高度下是唯一 30mm 块）：
+    断言数值以 30mm 顶面为口径校准（其他块顶面高度不同，压缩量对不上）。"""
     world = default_world(seed=1)
-    block = world.blocks[0]
+    block = next(b for b in world.blocks if b.color is BlockColor.BLUE)
     bx, by = _block_base_xy(world, block)
     # 压缩量 0.08 对应法兰 z = 块顶 0.03 + rest_length 0.06 − 0.08 = 0.01
     _descend_to(world, bx, by, 0.03 + SUCTION_REST_LENGTH - SUCTION_MAX_COMPRESSION)
@@ -320,14 +325,15 @@ def test_grip_twice_idempotent() -> None:
 
 def test_release_into_matching_slot() -> None:
     world = default_world(seed=1)
-    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    block = next(b for b in world.blocks if b.color is BlockColor.BLUE)  # 30mm 块（默认微差 0）
     _grip_block(world, block)
-    cx, cy = world.tray.slot_center(BlockColor.RED)
+    yaw_before = block.yaw  # weld 保持默认散摆 yaw（BLUE 默认 -0.2），落槽后同值
+    cx, cy = world.tray.slot_center(BlockColor.BLUE)
     bx, by = world.table_to_base(cx, cy)
     world.move_flange(_down_pose(bx, by, 0.2))
     result = world.release()
-    assert result.block_color is BlockColor.RED
-    assert result.slot_color is BlockColor.RED
+    assert result.block_color is BlockColor.BLUE
+    assert result.slot_color is BlockColor.BLUE
     assert result.color_matched is True
     assert block.state is BlockState.IN_SLOT
     assert world.toolhead.holding is None
@@ -335,7 +341,7 @@ def test_release_into_matching_slot() -> None:
     # 不再有旧人工落点微扰（引擎沉降是唯一差异源，见 devlog 票 05）
     assert result.x == pytest.approx(cx, abs=1e-4)
     assert result.y == pytest.approx(cy, abs=1e-4)
-    assert result.yaw == pytest.approx(0.0, abs=1e-3)
+    assert result.yaw == pytest.approx(yaw_before, abs=1e-3)  # 姿态保持（垂直下落不旋转）
     assert block.z == pytest.approx(world.tray.plate.thickness, abs=1e-3)
 
 
@@ -628,6 +634,109 @@ def test_block_edge_defaults_by_color_and_explicit_honored() -> None:
     assert Block(color=BlockColor.CYAN, x=0.0, y=0.0, edge=0.031).edge == 0.031
 
 
+# ---------- 逐块高度（#1422：height per-block，默认 = 该色边长） ----------
+
+
+def test_block_height_defaults_to_edge_and_explicit_honored() -> None:
+    """Block.height 契约（#1422）：默认 = 该块解析后的 edge（默认 = 边长）；显式
+    传 edge 时 height 跟随 edge（先按色/显式解析 edge，再取 height）；
+    显式传 height 不被覆盖。"""
+    assert Block(color=BlockColor.RED, x=0.0, y=0.0).height == 0.03
+    assert Block(color=BlockColor.BROWN, x=0.0, y=0.0).height == 0.028
+    # 显式 edge honored → height 跟随（默认 = 该块边长语义）
+    assert Block(color=BlockColor.RED, x=0.0, y=0.0, edge=0.025).height == 0.025
+    # 显式 height honored（不与按色默认互斥，默认布局高度经此进入实体）
+    assert Block(color=BlockColor.RED, x=0.0, y=0.0, height=0.045).height == 0.045
+    assert Block(color=BlockColor.RED, x=0.0, y=0.0, edge=0.025, height=0.04).height == 0.04
+
+
+def test_default_world_heights_distinct() -> None:
+    """默认布局差异化高度（#1422 owner 裁决「各块高度不能完全相同」）：
+    六块 26~31mm 完美梯度、九块 24~32mm 连续互异——九块全集两两不同，且全部落在
+    10~60mm 校验量程内；同种子构造逐位可复现。"""
+    six = default_world(seed=42)
+    six_heights = [block.height for block in six.blocks]
+    assert len(set(six_heights)) == 6
+    assert sorted(round(h * 1000.0) for h in six_heights) == [26, 27, 28, 29, 30, 31]
+    nine = default_world(nine_blocks=True, seed=42)
+    nine_heights = [block.height for block in nine.blocks]
+    assert len(set(nine_heights)) == 9
+    assert sorted(round(h * 1000.0) for h in nine_heights) == list(range(24, 33))
+    for height in nine_heights:
+        assert BLOCK_HEIGHT_MIN <= height <= BLOCK_HEIGHT_MAX
+    # 可复现：同种子默认布局逐位一致
+    assert default_world(seed=7).panel_view() == default_world(seed=7).panel_view()
+
+
+def test_apply_block_heights_engine_mirror() -> None:
+    """引擎侧高度生效（#1422）：apply_block_heights 更新块高度并重建引擎——
+    立台面块底高 z ≈ 0、质心 z ≈ height/2、顶面 = z + height；world 块 height 与
+    引擎盒体半尺寸一致（get_pose 中心 + step 沉降后由引擎解算）。"""
+    world = default_world(seed=42)
+    red = next(b for b in world.blocks if b.color is BlockColor.RED)
+    world.apply_block_heights({BlockColor.RED: 0.045})
+    assert red.height == 0.045
+    world.step(50)
+    assert red.z == pytest.approx(0.0, abs=1e-3)  # 底面贴台面
+    pose = world.block_pose(red)
+    assert pose.z == pytest.approx(red.z + red.height / 2.0, abs=1e-3)  # 质心 = 底 + 半高
+    # 顶面 = z + height：渲染快照 blocks[].height 与引擎几何一致（出图消费同一读数）
+    assert world.render_snapshot().as_view_dict()["blocks"] == world.panel_view()["blocks"]
+
+
+def test_apply_block_heights_validation() -> None:
+    """validate_block_height 与 apply_block_heights 前置（#1422）：未知颜色/越界
+    （10~60mm 外）/非数值一律 SimulatorError；失败零写入（世界快照不变）。"""
+    world = default_world(seed=42)
+    before = world.panel_view()
+    with pytest.raises(SimulatorError, match="未知方块颜色"):
+        world.apply_block_heights({BlockColor.CYAN: 0.03})  # 六块世界无青块
+    with pytest.raises(SimulatorError, match="10~60mm"):
+        world.apply_block_heights({BlockColor.RED: 0.005})
+    with pytest.raises(SimulatorError, match="10~60mm"):
+        world.apply_block_heights({BlockColor.RED: 0.09})
+    with pytest.raises(SimulatorError, match="方块高度必须是数值"):
+        world.apply_block_heights({BlockColor.RED: True})  # type: ignore[dict-item]
+    assert world.panel_view() == before  # 全部失败路径零写入
+
+
+def test_apply_block_heights_rejects_held_block() -> None:
+    """被吸盘持有的方块拒调高度（#1422）：weld 相对位姿与新盒体几何冲突，先放下再调。"""
+    world = default_world(seed=1)
+    block = world.blocks[0]
+    _grip_block(world, block)  # 抓取（默认高度下 GRIP_Z 链路）
+    assert world.toolhead.holding is block
+    with pytest.raises(SimulatorError, match="持有中"):
+        world.apply_block_heights({block.color: 0.045})
+    assert block.height != 0.045
+
+
+def test_apply_block_heights_same_value_noop() -> None:
+    """无实际变化零操作（#1422）：以当前值重设高度不重建引擎——位姿逐位不变
+    （启动装配读默认档案与默认布局一致时不多付一次重建沉降）。"""
+    world = default_world(seed=42)
+    before = world.panel_view()
+    world.apply_block_heights({b.color: b.height for b in world.blocks})
+    assert world.panel_view() == before
+
+
+def test_resolved_block_heights_defaults_and_overrides() -> None:
+    """resolved_block_heights 单源解析（#1422，runner 与面板重置共用）：默认布局
+    高度打底 + 档案 blocks 节覆盖；档案中不存在于当前世界块集的颜色跳过（六块
+    世界载九块档案只应用子集）。"""
+    from simulator.world.layout import DEFAULT_BLOCK_HEIGHT_BY_COLOR, resolved_block_heights
+
+    world = default_world(seed=42)  # 六块
+    colors = [b.color for b in world.blocks]
+    # 空档案节 → 全默认
+    assert resolved_block_heights({}, colors) == {c: DEFAULT_BLOCK_HEIGHT_BY_COLOR[c] for c in colors}
+    # 覆盖 + 未覆盖回默认 + 不存在颜色跳过
+    resolved = resolved_block_heights({"red": {"height": 0.045}, "cyan": {"height": 0.024}}, colors)
+    assert resolved[BlockColor.RED] == 0.045
+    assert resolved[BlockColor.BLUE] == DEFAULT_BLOCK_HEIGHT_BY_COLOR[BlockColor.BLUE]
+    assert BlockColor.CYAN not in resolved
+
+
 def _archive_from(world) -> LayoutData:
     """把当前世界升格为存档快照（LayoutData 纯数据；块集错配双方向测试用）。"""
     return LayoutData(
@@ -760,9 +869,10 @@ def test_panel_view_structure_and_engine_truth() -> None:
     assert set(view["toolhead"]) == set(snap["toolhead"]) | {"pump_on"}
     assert len(view["blocks"]) == len(world.blocks) == 6
     for block, item in zip(world.blocks, view["blocks"]):
-        assert set(item) == {"color", "x", "y", "yaw", "state", "edge", "pose3d"}
+        assert set(item) == {"color", "x", "y", "yaw", "state", "edge", "height", "pose3d"}
         assert item["color"] == block.color.value
         assert item["edge"] == block.edge  # 边长 per-block 携带（#1421）
+        assert item["height"] == block.height  # 高度 per-block 携带（#1422）
         assert set(item["pose3d"]) == {"x", "y", "z", "qw", "qx", "qy", "qz"}
         # 局部系 x/y/yaw 由引擎投影回缓存（panel_view 内部 refresh_block），与引擎一致
         assert item["x"] == pytest.approx(block.x)
@@ -842,8 +952,9 @@ def test_panel_view_pose3d_carries_engine_z() -> None:
     world.set_block_pose(block, sx, sy, 0.0)
     world.step(500)
     item = next(i for i in world.panel_view()["blocks"] if i["color"] == "red")
-    # 落槽块：块心 z = 板面厚度 + 半边长（引擎沉降 ~0.1mm 软接触容差；半边长按块取）
-    assert item["pose3d"]["z"] == pytest.approx(world.tray.plate.thickness + block.edge / 2.0, abs=1e-3)
+    # 落槽块：块心 z = 板面厚度 + 半高（引擎沉降 ~0.1mm 软接触容差；#1422 高度
+    # per-block——红块默认高度 26mm，半高 13mm，不再是半边长 15mm）
+    assert item["pose3d"]["z"] == pytest.approx(world.tray.plate.thickness + block.height / 2.0, abs=1e-3)
     assert item["state"] == "in_slot"
 
 

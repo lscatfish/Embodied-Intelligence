@@ -148,13 +148,17 @@ def _highlight_contrast(image: np.ndarray) -> float:
 
 
 def _block_marker_points(world: SimWorld) -> list[tuple[str, tuple[float, float, float], tuple[float, float]]]:
-    """六方块固定标志点：颜色 + 顶面中心世界坐标 + 针孔投影像素（公开 oracle）。"""
+    """六方块固定标志点：颜色 + **顶面中心**世界坐标 + 针孔投影像素（公开 oracle）。
+
+    顶面 = 块心上方半高（贴纸在块局部 +Z height/2 + 0.1mm；#1422 高度 per-block
+    与边长同源——默认 = 边长，契约默认布局全部一致，故与既有行为相同）。
+    """
     camera = VirtualCamera()
     view = camera.view_from_toolhead(world.toolhead)
     markers = []
     for block in world.blocks:
         pose = world.block_pose(block)
-        point = (pose.x, pose.y, pose.z + block.edge / 2.0)
+        point = (pose.x, pose.y, pose.z + block.height / 2.0)
         uv = camera.project(view, point)
         assert uv is not None, f"{block.color} 投影在近裁剪面后（契约摆位失效）"
         u, v = uv
