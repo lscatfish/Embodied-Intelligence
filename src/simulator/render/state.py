@@ -36,7 +36,11 @@ from simulator.render.camera import VirtualCamera, validate_distortion
 from simulator.render.card_texture import CardTextureService
 from simulator.render.materials import MaterialCatalog
 from simulator.render.snapshot import RenderSnapshot, SurfaceTextureBinding
-from simulator.render.textures import TextureMap, generate_surface_texture
+from simulator.render.textures import (
+    BLOCK_PRINT_MOTTLE,
+    TextureMap,
+    generate_surface_texture,
+)
 from simulator.world.errors import SimulatorError
 from simulator.world.world import SimWorld
 
@@ -321,6 +325,11 @@ class RenderState:
                 repeat_u=(2.0 * half_u) / tile_size,
                 repeat_v=(2.0 * half_v) / tile_size,
             )
+        # 方块贴纸/槽色块打印斑驳（issue #1417）：固定场景资源（无材质档案版本
+        # 声明——版本冻结点在 textures.BLOCK_PRINT_MOTTLE），无条件注入并随既有
+        # surface_textures 通道下发——WebGL 与 OptiX 消费同一份字节（ADR 0027）
+        for resource in generate_surface_texture(*BLOCK_PRINT_MOTTLE):
+            surface_textures_by_id[resource.id] = resource
         cleared_world = replace(
             world_snapshot,
             task_cards=tuple(replace(card, image_bytes=None) for card in world_snapshot.task_cards),

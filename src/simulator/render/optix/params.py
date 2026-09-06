@@ -37,10 +37,11 @@ snapshot.lighting.pathtrace——与 WebGL PT 引擎同一套物理映射系数�
 单一源对齐（tests/simulator/render/optix/test_params.py 锁两表一致，防跨语言
 漂移）。OptiX native 着色 = glTF metallic-roughness PBR（#959：table/tray_board
 两 surface 的 metalness/roughness/clearcoat/clearcoat_roughness 经
-`_surface_material` 标量直传 native，其余固定色/九色材质走 Lambertian 精确
+`_surface_material` 标量直传 native，其余固定色/打印色材质走 Lambertian 精确
 退化组）× 可选 UV 纹理采样（#955 任务卡 sRGB 纹理与 #956 表面程序纹理族
-steel/paper 均经 `texture_descs_from_snapshot` 增量同步，device 侧唯一
-srgb_to_linear 转线性后与 diffuse 相乘）；
+steel/paper、#1417 方块贴纸/槽色块 print_mottle 调制纹理均经
+`texture_descs_from_snapshot` 增量同步，device 侧唯一 srgb_to_linear 转线性后
+与 diffuse 相乘）；
 RenderSnapshot.distortion 不进 native 光线生成（针孔模型），由
 optix/renderer.py 在 adapter 侧按 OpenCV 惯例逆变换后处理（#926）。
 """
@@ -63,6 +64,7 @@ from simulator_optix.desc import (
 )
 
 from robot_protocol.pose import quaternion_to_rotation_matrix
+from simulator.render.textures import BLOCK_PRINT_MOTTLE_TEXTURE_ID
 from simulator.world.spring import SUCTION_TIP_RADIUS
 
 if TYPE_CHECKING:
@@ -336,15 +338,24 @@ def static_scene_desc_from_snapshot(snapshot: RenderSnapshot) -> StaticSceneDesc
     缩放实现（与 JS buildEntities 同构——尺寸单一源 = snapshot 实体读数，方块
     边长按块取 block.edge，#1421）。
     材质目录 = 激活表面材质（table/tray_board 两 surface：档案 baseColor 走
-    sRGB→线性 + PBR 四参数，#959）+ 九色贴纸 + 固定色（方块侧面/工具头三件，
-    全部取 Lambertian 精确退化组 m=0/r=1/cc=0——#948 防线：直照路径与 PBR 前
-    逐值一致）；任务卡按实际槽位拆为 card/<slot> 独立材质（白 diffuse × 纹理，
-    #955——卡面内容全量走 CardTextureSnapshot 纹理，无图卡也是占位纹理）。
+    sRGB→线性 + PBR 四参数，#959）+ 九色贴纸（打印色：#1417 起 diffuse ×
+    print_mottle 调制纹理，仍取 Lambertian 精确退化组 m=0/r=1/cc=0——与
+    card/<slot> 同型，#948 防线不变）+ 固定色（方块侧面/工具头三件/托盘打印
+    纹墨色，全部取 Lambertian 精确退化组——#948 防线：直照路径与 PBR 前逐值
+    一致）；任务卡按实际槽位拆为 card/<slot> 独立材质（白 diffuse × 纹理，#955
+    ——卡面内容全量走 CardTextureSnapshot 纹理，无图卡也是占位纹理）。
     """
     materials = [
         _surface_material(snapshot, "table"),
         _surface_material(snapshot, "tray_board"),
-        *(MaterialDesc(f"block/{color}", _linear_rgb(value)) for color, value in _BLOCK_FACE_SRGB.items()),
+        *(
+            MaterialDesc(
+                f"block/{color}",
+                _linear_rgb(value),
+                texture_id=BLOCK_PRINT_MOTTLE_TEXTURE_ID,
+            )
+            for color, value in _BLOCK_FACE_SRGB.items()
+        ),
         MaterialDesc("block_side", _linear_rgb(_BLOCK_SIDE_SRGB)),
         # 托盘打印纹墨色（#1347 同心方环细条实例用；Lambertian 退化组同其他固定色）
         MaterialDesc("tray_print_ink", _linear_rgb(_TRAY_PRINT_INK_SRGB)),
