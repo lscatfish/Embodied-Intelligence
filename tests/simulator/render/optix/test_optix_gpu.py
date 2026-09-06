@@ -149,6 +149,42 @@ def test_optix_key_light_actually_lights_scene() -> None:
     )
 
 
+# 曝光增益语义下界/上界（#1414）：线性域 ×2 经 Neutral 曲线后全图均值应显著
+# 提升（下界）且被高光压缩压扁（上界 < ×2——若乘在曲线之后成直通线性放大，
+# 均值会比 ≤1 的 tone mapped 输出按 2× 抬升，二者可区分；层内锚定，不做跨
+# 引擎像素 diff——两引擎着色模型不同，基线本非逐位一致，主代理裁决）
+_EXPOSURE_MEAN_MIN_RATIO = 1.25
+_EXPOSURE_MEAN_MAX_RATIO = 2.2
+
+
+def test_optix_exposure_gain_brightens_scene() -> None:
+    """通光量（#1414）进入 OptiX 后处理：exposure 2.0 vs 1.0 全图均值显著提升且
+    被 Neutral 曲线压缩（< 2× 直通线性放大）。exposure=1.0 是默认恒等档——内核
+    以 ×1.0f 直通（fminf(c·1,10) == fminf(c,10)），与现状逐位一致由构造保证
+    （JS 纯函数 1.0 恒等由 tone_map.test.mjs 固定向量锁定）。
+    """
+    world, state = make_contract_rig()
+    camera = VirtualCamera()
+    capture = CaptureService(world, state, camera, OptixRenderer("quality"))
+    capture.prepare()
+    try:
+        state.set_exposure(1.0)
+        mean_one = float(capture.render().mean())
+        state.set_exposure(2.0)
+        mean_two = float(capture.render().mean())
+    finally:
+        capture.close()
+    ratio = mean_two / mean_one
+    assert ratio > _EXPOSURE_MEAN_MIN_RATIO, (
+        f"exposure 2.0 均值 {mean_two:.1f} 未显著亮于 1.0 的 {mean_one:.1f}"
+        f"（ratio {ratio:.2f} ≤ {_EXPOSURE_MEAN_MIN_RATIO}）——曝光增益未进入后处理链"
+    )
+    assert ratio < _EXPOSURE_MEAN_MAX_RATIO, (
+        f"exposure 2.0 均值提升 ratio {ratio:.2f} ≥ {_EXPOSURE_MEAN_MAX_RATIO}——"
+        f"疑为 tone map 后直通线性放大（增益应与 WebGL JS 同语义乘在 Neutral 曲线前）"
+    )
+
+
 def _jitter_pose(world: SimWorld, step: int) -> RobotPose:
     """法兰微移 ±1mm（x/y/z 交替）：每帧实例变换不同，触发逐帧 IAS 更新。"""
     flange = world.toolhead.flange

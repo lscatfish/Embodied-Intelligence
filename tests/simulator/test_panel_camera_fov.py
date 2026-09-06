@@ -120,7 +120,7 @@ def test_save_camera_fov_preserves_other_profile_sections(rig, tmp_path) -> None
         camera={
             "focal": {},
             "distortion": {"k1": 0.12, "k2": -0.03, "p1": 0.0, "p2": 0.0, "k3": 0.05},
-            "exposure": {},
+            "exposure": 1.0,
             "horizontal_fov_deg": 55.0,
         },
         tray_print={"ring_line_width": 0.00035},
@@ -133,7 +133,7 @@ def test_save_camera_fov_preserves_other_profile_sections(rig, tmp_path) -> None
     profile = store.load_data(DEFAULT_PROFILE_NAME)
     assert profile.camera["horizontal_fov_deg"] == pytest.approx(65.0)
     assert profile.camera["distortion"]["k1"] == pytest.approx(0.12)
-    assert profile.camera["focal"] == {} and profile.camera["exposure"] == {}
+    assert profile.camera["focal"] == {} and profile.camera["exposure"] == pytest.approx(1.0)
     assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
     assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
     assert dict(profile.blocks["red"]) == {"height": 0.03}

@@ -113,3 +113,34 @@ async def test_pt_card_texture_orientation(pt_renderer) -> None:
         assert_card_quadrant_orientation(image, world, slot_index=1, label="webgl/pathtrace/card")
     finally:
         world.move_flange(original_pose)
+
+
+# 曝光增益语义下界/上界（#1414，与 OptiX 侧同阈值口径——层内锚定，两引擎各证
+# 各的「exposure 进入 tone map」；跨引擎不做像素 diff，两引擎着色模型不同、基线
+# 本非逐位一致，主代理裁决）
+_EXPOSURE_MEAN_MIN_RATIO = 1.25
+_EXPOSURE_MEAN_MAX_RATIO = 2.2
+
+
+@pytest.mark.asyncio
+async def test_pt_exposure_gain_brightens_scene(pt_renderer) -> None:
+    """通光量（#1414）进入路径追踪 tone map pass：exposure 2.0 vs 1.0 全图均值
+    显著提升且被 Neutral 曲线压缩（< 2× 直通线性放大）。两条链（光栅/PT）共用
+    createToneMapPass，PT 分支经 payload.exposure 逐帧传入 uniform；exposure=1.0
+    恒等由 tone_map.test.mjs 固定向量锁定（纯函数层）。"""
+    import asyncio
+
+    _world, state, capture = pt_renderer
+    state.set_exposure(1.0)
+    mean_one = float((await asyncio.to_thread(capture.render)).mean())
+    state.set_exposure(2.0)
+    mean_two = float((await asyncio.to_thread(capture.render)).mean())
+    ratio = mean_two / mean_one
+    assert ratio > _EXPOSURE_MEAN_MIN_RATIO, (
+        f"exposure 2.0 均值 {mean_two:.1f} 未显著亮于 1.0 的 {mean_one:.1f}"
+        f"（ratio {ratio:.2f} ≤ {_EXPOSURE_MEAN_MIN_RATIO}）——曝光增益未进入 tone map pass"
+    )
+    assert ratio < _EXPOSURE_MEAN_MAX_RATIO, (
+        f"exposure 2.0 均值提升 ratio {ratio:.2f} ≥ {_EXPOSURE_MEAN_MAX_RATIO}——"
+        f"疑为 tone map 后直通线性放大（应与 OptiX 同语义乘在 Neutral 曲线前）"
+    )

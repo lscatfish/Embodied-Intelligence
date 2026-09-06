@@ -48,6 +48,25 @@ def test_tray_line_width_runtime_switch_and_validation() -> None:
     assert state.view().tray_line_width == pytest.approx(0.0005)  # 拒绝后运行态不变
 
 
+def test_exposure_runtime_switch_and_validation() -> None:
+    """通光量（#1414）：快照携带运行值（默认 1.0 恒等）；set_exposure 原子切换、
+    越界抛 SimulatorError 且运行态不变（校验单一来源 =
+    config.mount.validate_exposure）。"""
+    import pytest
+
+    from simulator.world.errors import SimulatorError
+
+    world = default_world(seed=42)
+    state = make_render_state()
+    assert state.snapshot(world, VirtualCamera()).exposure == pytest.approx(1.0)  # 默认 1.0（恒等）
+    state.set_exposure(1.5)
+    assert state.view().exposure == pytest.approx(1.5)
+    assert state.snapshot(world, VirtualCamera()).exposure == pytest.approx(1.5)
+    with pytest.raises(SimulatorError, match="camera.exposure"):
+        state.set_exposure(4.1)  # 越界（> 4.0）
+    assert state.view().exposure == pytest.approx(1.5)  # 拒绝后运行态不变
+
+
 def test_snapshot_exposes_only_normalized_card_textures() -> None:
     """最终 RenderSnapshot：卡片内容只在 card_textures（升序、占位/上传图正确），
     world.task_cards[*].image_bytes 已清为 None（原始字节不构成第二条渲染路径）。"""
