@@ -4,7 +4,10 @@
 参考真实拍照位（docs/design/coordinate-system.md §1：法兰位于基坐标系
 X=-0.502, Y=-0.018, Z=0.588、法兰朝下）反推的自洽摆位：工作台中心就放在
 拍照位正下方的负 X 区域，方块散摆在相机视野覆盖的台面来源区，托盘在
-工作台局部 +X 侧。randomize_layout 在此基础上做种子化扰动。
+工作台局部 +X 侧，两张任务卡在托盘两侧（工作台局部 ±Y，A5 时代外推到
+y=±0.22、避开托盘板角部——默认机位下「完整可见 + 不重叠」无解、取可见性
+上界的推导见 DEFAULT_CARD_Y 注释处）。randomize_layout 在此基础上做
+种子化扰动。
 """
 
 from __future__ import annotations
@@ -46,7 +49,8 @@ _DEFAULT_BLOCKS: tuple[tuple[BlockColor, float, float, float], ...] = (
 
 # 追加三色默认散摆（#1421 总决赛九块模式）：28mm 块插在六块网格空隙——
 # 与六块最小中心距 0.05（> 两半边长和 0.029），互不压板/卡（托盘在 +X 侧 0.18、
-# 任务卡 (0.05, ±0.16)），默认布局即 3D 无重叠
+# 任务卡 (0.05, ±0.22)），默认布局即 3D 无重叠（任务卡与托盘板几何验算见
+# DEFAULT_CARD_Y 注释）
 _DEFAULT_EXTRA_BLOCKS: tuple[tuple[BlockColor, float, float, float], ...] = (
     (BlockColor.CYAN, -0.15, -0.05, 0.15),
     (BlockColor.PINK, -0.15, 0.05, -0.15),
@@ -111,6 +115,32 @@ def resolved_block_heights(
 TRAY_DEFAULT_X = 0.18
 TRAY_DEFAULT_Y = 0.0
 
+# 任务卡默认摆位（工作台局部系，yaw=0；A5 卡半尺寸 CARD_HALF_X=0.074 /
+# CARD_HALF_Y=0.105，#1423）。历史值 (0.05, ±0.16) 在 A4 时代（半尺寸 0.06×0.045，
+# 卡 y 下缘 0.115 对板 y 上缘 0.105 净空 10mm）与托盘板不相交；#1423 改 A5 后卡
+# 前缘探入托盘板角部（横 92.5mm × 纵 50mm 重叠，评审 S-2）。今值 (0.05, ±0.22)
+# 的几何验算（工作台局部系，长度单位 mm；托盘板矩形 = 托盘中心 (0.18, 0) ±
+# Plate 半宽 (148.5, 105)，即 x∈[31.5, 328.5]、y∈[-105, 105]）：
+# - 卡 x∈[-24, 124] 与板 x∈[31.5, 328.5] 有交集，但卡 y∈[115, 325] 与板 y 无
+#   交集 → 矩形不相交，垂直间隙 10mm（矩形不相交 ⇔ 至少一轴无交集）；
+# - 方块散摆区（默认摆位：x ≤ −0.05；九块模式 brown (−0.05, 0, yaw=0.05) 的旋转
+#   角点最大 x ≈ −35.3，六块模式最大角点 x ≈ −82.3）：卡 x 下缘 −24 > 块 x 上缘
+#   −35.3 → x 向分离，间隙 ≈11mm（y 向块上缘 ≈ +116.4（黄块 yaw 微转角角点投影）
+#   距卡 y 下缘 115 仅 1.4mm，故以 x 分离为准）；
+# - 两卡互不重叠：y 区间 [115, 325] 与 [-325, -115] 间距 110mm；
+# - 围栏/台面（±600）：卡外缘 x=124、y=325 均在界内，中心落在面板拖拽钳制界
+#   （x ±526 / y ±495，clamp_point_to_fence 同口径）内；
+# - 默认腕部相机（工具头悬停工作台中心正上方；默认安装参数 dy=0.056 使台面可见
+#   四边形为 x∈[-339, 339]、y∈[-282, +170] 的不对称视野，中心偏 −y）：
+#   **「完整可见 + 不与板/方块重叠」在默认机位下无解**——视野 y 半高仅 ±170~282，
+#   而板（y ±105）/方块散摆区（y ±116）占住视野中央，卡须 |y| ≥ 210 才离板，
+#   已越过完整可见界（|y| ≤ 121）——A4 旧值 (0.05, ±0.16) 也只是 ~55% 部分可见
+#   （从来不是完整可见）。本值在对称约束下取可见性上界：y+ 卡可见占比 ≈29%、
+#   y− 卡 ≈79%（视野不对称）；候选 (0.05, ±0.28) 实测卡完全出框（默认机位 0 像素，
+#   e2e 拍照链路测试改悬停机位后与默认卡位解耦）。
+DEFAULT_CARD_X = 0.05
+DEFAULT_CARD_Y = 0.22
+
 
 def default_world(
     seed: int | None = None,
@@ -171,8 +201,8 @@ def default_world(
     ]
     tray = Tray(x=TRAY_DEFAULT_X, y=TRAY_DEFAULT_Y, yaw=0.0)
     task_cards = [
-        TaskCard(slot_index=1, x=0.05, y=0.16, yaw=0.0),
-        TaskCard(slot_index=2, x=0.05, y=-0.16, yaw=0.0),
+        TaskCard(slot_index=1, x=DEFAULT_CARD_X, y=DEFAULT_CARD_Y, yaw=0.0),
+        TaskCard(slot_index=2, x=DEFAULT_CARD_X, y=-DEFAULT_CARD_Y, yaw=0.0),
     ]
     return SimWorld(
         workbench=workbench,
