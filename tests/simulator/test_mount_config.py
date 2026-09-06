@@ -465,6 +465,16 @@ def test_repo_lighting_config_tuned_values_anchor() -> None:
         assert list(config.definition.presets[pid].sun.position) == pytest.approx([0.9, 0.9, 1.5])
 
 
+def test_lighting_definition_single_source_value_consistency() -> None:
+    """yaml lighting 节现行值与内置回退表逐键同值（#1418 单源约定）——改一侧不变更另一侧即红。
+
+    两侧绝对值锚（yaml 锚 / test_params.py 派生锚）是乘积型或单侧型，可能两锚齐绿而
+    双源已分叉；本条直接比对 payload 全量（公开 API：load_lighting_config 与
+    LightingDefinition.payload，不碰私有），防「同一状态多处拆装」漂移。
+    """
+    assert load_lighting_config().definition.payload() == DEFAULT_LIGHTING.payload()
+
+
 # ---------- 表面材质激活名（materials 节，issue #742 / #752 PR-3） ----------
 #
 # 语义：档案参数唯一数据源在仓库根 simulator_materials/*.json，Python 只存
