@@ -440,6 +440,31 @@ def test_lighting_definition_payload_shape() -> None:
     assert payload["pathtrace"]["env_intensity_scale"] == pytest.approx(0.65)
 
 
+def test_repo_lighting_config_tuned_values_anchor() -> None:
+    """仓库根 simulator.yaml `lighting` 节现行值锚（#1418 光照氛围对齐实拍定稿）。
+
+    生产运行态（runner/面板）经 `load_lighting_config()` 缺省路径读仓库根
+    simulator.yaml，本锚锁该节现行值——防后续调参/回退漂移；上文的
+    DEFAULT_LIGHTING 锚锁的是 mount.py 内置回退表（yaml 缺失时使用），两者
+    自 #1418 起有意分叉（内置表保持历史值，改值须同 commit 同步本锚并在
+    devlog 登记）。重点锁 #1418 的三处语义：阳光 azimuth 翻转（实拍阴影在
+    方块左下 → position.y = +0.9，三档同步）、环境光提亮、主光尺寸软化阴影。
+    """
+    config = load_lighting_config()  # 缺省路径 = 仓库根 simulator.yaml
+    default = config.definition.presets["default"]
+    assert default.ambient.color == "0xffffff"
+    assert default.ambient.intensity == pytest.approx(0.95)
+    assert default.sun.color == "0xffffff"
+    assert default.sun.intensity == pytest.approx(1.55)
+    assert list(default.sun.position) == pytest.approx([0.9, 0.9, 1.5])
+    assert config.definition.pathtrace.key_light_size == pytest.approx(0.65)
+    assert config.definition.pathtrace.env_intensity_scale == pytest.approx(0.80)
+    assert config.definition.pathtrace.key_intensity_scale == pytest.approx(6.5)
+    # 三档 position 同步翻转（同一现场顶灯、同一灯位；dim/ambient_only 只改强度语义）
+    for pid in ("default", "dim", "ambient_only"):
+        assert list(config.definition.presets[pid].sun.position) == pytest.approx([0.9, 0.9, 1.5])
+
+
 # ---------- 表面材质激活名（materials 节，issue #742 / #752 PR-3） ----------
 #
 # 语义：档案参数唯一数据源在仓库根 simulator_materials/*.json，Python 只存
