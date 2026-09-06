@@ -26,7 +26,7 @@ import { trayLocalPoint } from "./coords.js";
 import { createDistortionPass, isZeroDistortion } from "./distortion.js";
 import { applyLighting, applyWristLight, attachWristLight, createLights } from "./lights.js";
 import { applyMaterials } from "./materials.js";
-import { createFinishPass } from "./post/finish.js";
+import { createFinishPass, FINISH_DEFAULTS } from "./post/finish.js";
 import { createToneMapPass } from "./post/tone_map.js";
 import { DEFAULT_RING_LINE_WIDTH, buildTrayPrintDecal } from "./textures/tray_print.js";
 
@@ -325,10 +325,10 @@ export async function renderCapture(scene, payload) {
     if (!isZeroDistortion(payload.distortion)) {
       // 畸变路径：收尾 → 畸变 pass 离屏目标（保持线性）→ warp 上屏
       if (!scene.distortionPass) scene.distortionPass = createDistortionPass();
-      scene.finishPass.render(renderer, toneTarget.texture, scene.distortionPass.ensureTarget(payload.width, payload.height), payload.width, payload.height);
+      scene.finishPass.render(renderer, toneTarget.texture, scene.distortionPass.ensureTarget(payload.width, payload.height), payload.width, payload.height, payload.grain ?? FINISH_DEFAULTS.grain);
       scene.distortionPass.warpToCanvas(renderer, payload);
     } else {
-      scene.finishPass.render(renderer, toneTarget.texture, null, payload.width, payload.height);
+      scene.finishPass.render(renderer, toneTarget.texture, null, payload.width, payload.height, payload.grain ?? FINISH_DEFAULTS.grain);
     }
   }
   return new Promise((resolve) => renderer.domElement.toBlob(resolve, "image/jpeg", 0.95));

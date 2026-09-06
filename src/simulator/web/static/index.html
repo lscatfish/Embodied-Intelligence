@@ -143,6 +143,18 @@
         <button id="exposureReloadBtn">重置为档案值</button>
       </div>
       <div id="exposureStatus"></div>
+      <h2>出图颗粒</h2>
+      <div class="section-note">传感器固定模式噪声幅度（线性域 ±，0~0.05 可调，默认 0.012 对齐真机实测；#1419）。改动即生效（面板预览与 CAPTURE 出图同步：tone map 后线性域加性亮度噪声，两渲染链同一语义）；只改运行态，「保存」才写入设备档案。0 = 关闭颗粒。</div>
+      <div class="row">
+        <label>颗粒 ±
+          <input type="number" id="grainInput" />
+        </label>
+      </div>
+      <div class="row">
+        <button id="grainSaveBtn">保存到设备档案</button>
+        <button id="grainReloadBtn">重置为档案值</button>
+      </div>
+      <div id="grainStatus"></div>
       <h2>托盘框线</h2>
       <div class="section-note">槽位同心方环打印纹线宽（毫米，0.1~0.6 可调，默认 0.2；#1350）。改动即生效（面板预览与 CAPTURE 出图同步重建打印纹）；只改运行态，「保存」才写入设备档案。</div>
       <div class="row">

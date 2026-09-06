@@ -427,6 +427,24 @@ export function flattenExposureResponse(data) {
   return data.exposure;
 }
 
+// ---------- 出图颗粒调参纯逻辑（#1419：线性域均匀亮度噪声 ±） ----------
+
+// 面板显示单位 = 协议/档案单位（线性域幅度，无量纲）。可调范围与默认值与
+// 服务端 config/mount.py（GRAIN_MIN/MAX、DEFAULT_GRAIN）同口径——服务端校验
+// 是权威，本表只作 UI 约束（0.0~0.05 颗粒量程，0 = 关闭；默认 0.012 对齐
+// 真机实测）。
+export const GRAIN_UI = { min: 0, max: 0.05, step: 0.001, default: 0.012 };
+
+// 调参请求载荷（POST /api/camera/grain 契约）：线性域幅度，数值化。
+export function grainRequest(grain) {
+  return { grain: Number(grain) };
+}
+
+// 回显铺平：GET /api/camera/grain 响应 → 数值输入显示值（线性域幅度）。
+export function flattenGrainResponse(data) {
+  return data.grain;
+}
+
 // ---------- 托盘框线线宽调参纯逻辑（#1350） ----------
 
 // 面板显示单位毫米，协议/yaml 单位米（换算唯一实现在本节，业务代码不各自乘除）。

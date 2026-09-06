@@ -14,8 +14,9 @@
 // 不做输出变换；上屏时经 colorspace_fragment 转 sRGB）。
 //
 // 强度纪律（验收口径 docs/design/12 §1）：默认场景保持「好识别」——暗角/颗粒
-// 刻意克制（角部衰减 ~12%、颗粒 ±0.3% 线性），六色检测色域不受影响的量级
-// （webgl 语义测试锁定）。本模块承接 #743「线性直出」裁决在拟真目标下的演进：
+// 克制（角部衰减 ~12%、颗粒 ±1.2% 线性 ≈ 真机传感器 σ_luma 1.0 DN 同量级，
+// #1419 实测定参），六色检测色域不受影响的量级（#1420 检出回归 + webgl 语义
+// 测试锁定）。本模块承接 #743「线性直出」裁决在拟真目标下的演进：
 // 不做曝光/白平衡/风格化调色，只补相机恒有物理特征。
 //
 // 纯 GLSL/three，无 DOM 依赖（node 不可测的部分只有着色器外观，由人眼把关）。
@@ -56,15 +57,20 @@ const FRAG = /* glsl */ `
   }
 `;
 
-// 强度参数（唯一调参点）：角部衰减与颗粒幅度，对照反伽马参照图目测定参
-export const FINISH_DEFAULTS = { vignette: 0.12, grain: 0.003 };
+// 强度参数（唯一调参点）：角部衰减与颗粒幅度。颗粒默认 0.012 对齐真机实测
+// （#1419：白纸平场 σ_luma≈1.0 DN @ luma≈205 DN 换算，实测记录
+// docs/research/2026-09-06-真机传感器噪声实测.md；原 0.003 为拍脑袋值），
+// 面板可调 0.0~0.05 经 payload 逐帧下发（0 = 关闭颗粒像素级直通）
+export const FINISH_DEFAULTS = { vignette: 0.12, grain: 0.012 };
 
 /**
  * 创建镜头收尾 pass。
  *
+ * @param {{vignette?: number, grain?: number}} [opts] uniform 初值；grain 逐帧
+ *   由 render(..., grain) 覆盖（两条链以 payload.grain 为权威，#1419）
  * @returns {{
  *   ensureTarget(w: number, h: number, type?: number): THREE.WebGLRenderTarget,  // 线性中间目标（type 默认 UnsignedByteType，PT 链传 HalfFloatType，#1110）
- *   render(renderer, srcTexture, target): void,  // srcTexture 经暗角+颗粒到 target（null = 画布）
+ *   render(renderer, srcTexture, target, w, h, grain?): void,  // srcTexture 经暗角+颗粒到 target（null = 画布）
  * }}
  */
 export function createFinishPass({ vignette = FINISH_DEFAULTS.vignette, grain = FINISH_DEFAULTS.grain } = {}) {
@@ -104,11 +110,13 @@ export function createFinishPass({ vignette = FINISH_DEFAULTS.vignette, grain = 
 
   /**
    * 暗角 + 颗粒：srcTexture → target（null = 画布，输出色彩变换由 three 按目标
-   * 自动取舍：上屏 sRGB、离屏保持线性）。
+   * 自动取舍：上屏 sRGB、离屏保持线性）。grain 缺省用构造期初值（#1419：逐帧
+   * 以 payload.grain 为权威传入）。
    */
-  function render(renderer, srcTexture, dst, w, h) {
+  function render(renderer, srcTexture, dst, w, h, grain_ = grain) {
     material.uniforms.tDiffuse.value = srcTexture;
     material.uniforms.resolution.value.set(w, h);
+    material.uniforms.grain.value = grain_;
     renderer.setRenderTarget(dst);
     renderer.render(quadScene, quadCamera);
     renderer.setRenderTarget(null);

@@ -17,6 +17,7 @@ import {
   fetchCameraFov,
   fetchDistortion,
   fetchExposure,
+  fetchGrain,
   fetchTrayLineWidth,
 } from "./render_controls.js";
 
@@ -66,13 +67,14 @@ async function loadProfile() {
       console.error(`档案载入失败: ${resp.reason}`);
     } else {
       // 载入 = 渲染管线参数切换（不动世界）：强制拉最新视图同步场景/材质（视图载荷
-      // materials/lighting），畸变数值输入/视场角数值输入/通光量数值输入/框线线宽
-      // 输入与场景 decal 经 render_controls 同一条回读链路刷新（load 后运行态只经
-      // 服务端回读，无本地权威副本）
+      // materials/lighting），畸变数值输入/视场角数值输入/通光量数值输入/颗粒数值
+      // 输入/框线线宽输入与场景 decal 经 render_controls 同一条回读链路刷新（load 后
+      // 运行态只经服务端回读，无本地权威副本）
       await pollView({ force: true });
       await fetchDistortion();
       await fetchCameraFov();
       await fetchExposure();
+      await fetchGrain();
       await fetchTrayLineWidth();
     }
   } catch (error) {
