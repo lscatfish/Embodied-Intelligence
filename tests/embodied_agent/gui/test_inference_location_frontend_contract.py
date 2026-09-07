@@ -3,7 +3,13 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+
+# frontend_text_testkit.py 同目录导入（同 payloads 纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from frontend_text_testkit import contains_normalized  # noqa: E402
 
 _FRONTEND_ROOT = Path(__file__).resolve().parents[3] / "src" / "embodied_agent" / "gui" / "frontend" / "src"
 
@@ -23,7 +29,8 @@ def test_app_owns_single_inference_location_draft_across_routes() -> None:
     assert '@select-inference-location="selectInferenceLocation"' in home
     assert '@location-applied="applyInferenceLocation"' in home
     assert '@location-reverted="revertInferenceLocation"' in home
-    assert "this.speechBoxIp = this.savedSpeechBoxIp" in home
+    # revert 回填盒子 IP（赋值表达式锁归一化空白匹配，#1841：折行/重排不误红）
+    assert contains_normalized(home, "this.speechBoxIp = this.savedSpeechBoxIp")
 
 
 def test_eai_panel_exposes_both_runtime_service_states() -> None:
@@ -50,6 +57,7 @@ def test_all_location_selects_use_parent_draft_and_only_apply_calls_api() -> Non
     assert "location-applied" in speech
     assert "location-reverted" in speech
     assert "locationDirty" in speech
-    assert "boxIp: res.box_ip" in speech
+    # 后端字段名 res.box_ip → 前端 boxIp 的对应（字段级合法契约，归一化空白，#1841）
+    assert contains_normalized(speech, "boxIp: res.box_ip")
     assert "api.updateInferenceLocation" not in deploy
     assert "api.updateInferenceLocation" not in env

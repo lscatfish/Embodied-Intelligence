@@ -1,7 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """首页任务图片预览的前端布局契约测试。"""
 
+from __future__ import annotations
+
+import sys
 from pathlib import Path
+
+# frontend_text_testkit.py 同目录导入（同 payloads 纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from frontend_text_testkit import contains_normalized  # noqa: E402
 
 _IMAGE_PREVIEW = (
     Path(__file__).parents[3]
@@ -18,9 +26,12 @@ _IMAGE_PREVIEW = (
 def test_desktop_history_scrolls_inside_bounded_workspace() -> None:
     source = _IMAGE_PREVIEW.read_text(encoding="utf-8")
 
-    assert "--workspace-height: clamp(430px, 62vh, 584px)" in source
-    assert "height: var(--workspace-height)" in source
-    assert ".history { min-height: 0; overflow-y: auto;" in source
+    # 布局常数（430px/62vh/584px）为前端布局唯一事实源（无后端对应物），锁值存在；
+    # CSS 经格式化重排（缩进/折行）属零行为变化——归一化空白后匹配（#1841）
+    assert contains_normalized(source, "--workspace-height: clamp(430px, 62vh, 584px)")
+    assert contains_normalized(source, "height: var(--workspace-height)")
+    # 滚动边界二件套（min-height: 0 + overflow-y: auto）必须同在 .history 规则内
+    assert contains_normalized(source, ".history { min-height: 0; overflow-y: auto;")
 
 
 def test_activity_bar_spans_image_and_history_without_a_second_progress_card() -> None:
@@ -37,11 +48,14 @@ def test_activity_bar_spans_image_and_history_without_a_second_progress_card() -
 def test_mobile_history_keeps_independent_height_limit() -> None:
     source = _IMAGE_PREVIEW.read_text(encoding="utf-8")
 
-    assert (
-        ".image-workspace { grid-template-columns: 1fr; grid-template-rows: auto auto auto; height: auto; min-height: 430px; }"
-        in source
+    # 移动端规则整条锁（声明顺序即布局语义，430px 为前端布局唯一事实源）；
+    # 归一化空白后匹配（#1841：CSS 格式化重排不误红）
+    assert contains_normalized(
+        source,
+        ".image-workspace { grid-template-columns: 1fr; grid-template-rows: auto auto auto;"
+        " height: auto; min-height: 430px; }",
     )
-    assert "max-height: 280px" in source
+    assert contains_normalized(source, "max-height: 280px")
 
 
 def test_successful_image_load_clears_stale_error_state() -> None:
@@ -50,7 +64,9 @@ def test_successful_image_load_clears_stale_error_state() -> None:
     assert '@load="onImageLoad"' in source
     assert "onImageLoad()" in source
     assert "this.imageError = false" in source
-    assert "imageUrl() { this.imageError = false }" in source
+    # imageUrl 侧副作用清错误态（单行 computed 写法不锁死——#1841 归一化空白 +
+    # 去收尾花括号：等价改写为多行方法体不误红，清错误态语义仍在）
+    assert contains_normalized(source, "imageUrl() { this.imageError = false")
 
 
 def test_detection_marks_reuse_shared_high_contrast_canvas_helpers() -> None:

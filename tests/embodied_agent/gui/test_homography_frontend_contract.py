@@ -3,7 +3,15 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+
+from embodied_agent.calibration.jog import JOG_TRANSLATION_STEPS_MM
+
+# frontend_text_testkit.py 同目录导入（同 payloads 纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from frontend_text_testkit import contains_normalized, normalized  # noqa: E402
 
 _FRONTEND_ROOT = Path(__file__).resolve().parents[3] / "src" / "embodied_agent" / "gui" / "frontend" / "src"
 
@@ -72,7 +80,14 @@ def test_homography_session_jog_frontend_contract():
     assert "TRANSLATION_ONLY_MODULES = ['plane', 'tool']" in panel
     assert 'v-if="!translationOnly"' in panel
     assert "if (this.translationOnly && !['x', 'y', 'z'].includes(m[0])) return" in panel
-    assert "stepMaxMm() {\n      return this.translationOnly ? 10 : 50" in panel
+    # 步长滑块上限对齐后端闭区间（#667 期 4b 评审 major-2）：仅平移模块上限取后端
+    # JOG_TRANSLATION_STEPS_MM 最大档（后端超限硬拒绝，UI 不提供必然失败的值，后端
+    # 改表即红）；debug 档保持既有 50（纯前端既有值，无后端对应物）。归一化空白后
+    # 匹配：对换行/缩进/折行零敏感（#1841），token 序列仍逐字
+    assert contains_normalized(
+        panel,
+        f"stepMaxMm() {{ return this.translationOnly ? {JOG_TRANSLATION_STEPS_MM[-1]:g} : 50",
+    )
     # 旧内嵌 jog 排与封装已删（少兼容：前后端同切）
     for removed in ("onHomoJog", "homoJogAxis", "homographyJog:", "homographyJogSteps:"):
         assert removed not in view
@@ -157,11 +172,14 @@ def test_homography_wide_sweep_frontend_contract():
     assert "startShapeName()" in view or "startShapeName" in view
     assert "`grid${cols}x${rows}`" in view
     # issue #734：步长可空 null = 自动（locate 反算铺满视野）——autoStep 开关下 X/Y 步长都置 null
-    assert "gridStepYm: this.autoStep ? null : (this.gridStepYMm === '' ? null : this.gridStepYMm)" in view
-    assert "gridStepMm: this.autoStep ? null : this.gridStepMm" in view
+    # （三元表达式锁归一化空白匹配，#1841：prettier 折行/重排不误红）
+    assert contains_normalized(
+        view, "gridStepYm: this.autoStep ? null : (this.gridStepYMm === '' ? null : this.gridStepYMm)"
+    )
+    assert contains_normalized(view, "gridStepMm: this.autoStep ? null : this.gridStepMm")
     # 会话恢复：参数化形状名还原为自定义行列模式、Y 步长回填
-    assert r"const parametric = /^grid(\d+)x(\d+)$/.exec(this.gridShape)" in view
-    assert "this.gridStepYMm = s.grid_step_y_mm != null ? s.grid_step_y_mm : ''" in view
+    assert contains_normalized(view, r"const parametric = /^grid(\d+)x(\d+)$/.exec(this.gridShape)")
+    assert contains_normalized(view, "this.gridStepYMm = s.grid_step_y_mm != null ? s.grid_step_y_mm : ''")
     # hint 引导铺满视野
     assert "wideSweepHint" in view
 
@@ -180,9 +198,12 @@ def test_homography_top_debug_panel_removed():
 def test_homography_overlay_cleared_when_no_detection():
     """叠加层清理（issue #669）：drawOverlay 先清空画布再判检测——新图加载/会话
     切换后无检测（平面标定拍照置 currentDetection=null）时不残留上一阶段定位框。"""
+    # 先后序锁在归一化空白源上做（#1841）：锚点语句对折行/缩进零敏感，
+    # 「清空先于判空」的顺序约束本身不变
     view = (_FRONTEND_ROOT / "views" / "HomographyView.vue").read_text(encoding="utf-8")
-    marker = view.index("drawOverlay()")
-    body = view[marker:]
+    source = normalized(view)
+    marker = source.index("drawOverlay() {")
+    body = source[marker:]
     clear_pos = body.index("ctx.clearRect(0, 0, canvas.width, canvas.height)")
     guard_pos = body.index("if (!this.currentDetection) return")
     assert clear_pos < guard_pos, "清空必须先于检测判空（#669：新图不留旧框）"
