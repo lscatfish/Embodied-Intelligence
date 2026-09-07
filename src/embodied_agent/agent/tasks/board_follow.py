@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from embodied_agent.calibration.board.pose import SlotObservation
     from embodied_agent.robot.service import RobotService
     from embodied_agent.vision.service import VisionSelectionResult, VisionService
+    from embodied_agent.vision.surface_geometry import TaskGeometry
 
 # 主观察位站位(resolve 的默认观测站位;与建图主站位同一定义,单一事实来源)
 _DEFAULT_TARGET_STATION = DEFAULT_TRAY_MAPPING_STATION
@@ -81,13 +82,19 @@ class BoardPoseFollower:
 
     # ─── 观测 I/O ───
 
-    async def observe_board_at(self, station: MappingStation) -> BoardObservation:
+    async def observe_board_at(
+        self, station: MappingStation, *, geometry: TaskGeometry | None = None
+    ) -> BoardObservation:
         """指定站位一帧六色全检,每色取离既有先验最近的候选(先验缺失取首个)。
 
         编排本体在 calibration/board/observation.py(issue #388 单点化);任务侧差异面
         在此注入:固定全六色检测、waypoint 取站位标定属主、先验查询走工作区建图先验、
         已确认放置块仅中心进观测(ADR 0013)、证据 stage 包装(board_observation)。
         检测类别由站位写死(块/槽两套判据分离)。
+
+        geometry(issue #1813 工包 C):任务几何在场时已放块按 SUPPORT_BLOCK 表面
+        解算(S+H 锚点高度,层判别过滤叠放上层);缺省 None 走旧逐检测估高——
+        接线归工包 E,本包先落锚点高度语义。
         """
         return await observe_board(
             robot=self._robot,
@@ -98,6 +105,7 @@ class BoardPoseFollower:
             slot_prior=lambda slot_key: _mapped_prior(self._workspace, slot_key),
             placed=list(self._workspace.placed_blocks()),
             evidence_scope=image_stage_scope(self._vision, TaskImageStage("board_observation")),
+            geometry=geometry,
         )
 
 
