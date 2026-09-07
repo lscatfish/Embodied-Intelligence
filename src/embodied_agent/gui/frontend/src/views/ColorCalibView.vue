@@ -30,12 +30,14 @@
         <span>{{ selectionLabel }} → {{ $t('colorCalib.assignColorHint') }}</span>
         <button
           v-for="c in colors" :key="c.en"
-          class="color-btn" :style="{ background: c.hex }"
+          class="color-btn" :style="{ background: c.display_hex }"
           :disabled="busy"
           @click="onAssignColor(c.en)"
         >{{ c.zh }}</button>
         <button :disabled="busy" @click="clearSelection">✕</button>
       </div>
+      <div v-if="catalogError" class="row catalog-error">{{ $t('colorCalib.catalogError') }}</div>
+      <div v-else-if="catalogLoading" class="row dim">{{ $t('colorCalib.catalogLoading') }}</div>
     </div>
 
     <!-- 图像区 -->
@@ -64,7 +66,7 @@
         <tbody>
           <template v-for="c in colors" :key="c.en">
             <tr v-for="(s, i) in samplesOf(c.en)" :key="c.en + i" :class="{ 'flag-row': s.flags && s.flags.length }">
-              <td><span class="color-dot" :style="{ background: c.hex }"></span>{{ c.zh }}</td>
+              <td><span class="color-dot" :style="{ background: c.display_hex }"></span>{{ c.zh }}</td>
               <td class="mono">{{ i + 1 }}</td>
               <td class="mono">{{ s.area.toFixed(0) }}px²</td>
               <td class="mono dim">
@@ -87,23 +89,14 @@
 import { api } from '../api.js'
 import ArmMovePanel from '../components/ArmMovePanel.vue'
 import { drawDetectionPolygon, drawOutlinedLabel } from '../utils/canvasOverlay.js'
-
-const COLORS = [
-  { zh: '红', en: 'RED', hex: '#ef4444' },
-  { zh: '橙', en: 'ORANGE', hex: '#f97316' },
-  { zh: '黄', en: 'YELLOW', hex: '#eab308' },
-  { zh: '绿', en: 'GREEN', hex: '#22c55e' },
-  { zh: '蓝', en: 'BLUE', hex: '#3b82f6' },
-  { zh: '紫', en: 'PURPLE', hex: '#a855f7' },
-]
-const COLOR_HEX = Object.fromEntries(COLORS.map((c) => [c.en, c.hex]))
+import { colorCatalogState, displayHexByEn, loadColorCatalog } from '../stores/colorCatalog.js'
 
 export default {
   name: 'ColorCalibView',
   components: { ArmMovePanel },
   data() {
     return {
-      colors: COLORS,
+      colors: [], // 九色目录（#1812）：来自 catalog store，不复制业务色表
       zones: [],
       waypoint: 'source_area_obs',
       busy: false,
@@ -122,6 +115,15 @@ export default {
     }
   },
   computed: {
+    catalogState() {
+      return colorCatalogState()
+    },
+    catalogLoading() {
+      return this.catalogState.loading
+    },
+    catalogError() {
+      return this.catalogState.error !== null
+    },
     imageUrl() {
       return this.imageFilename ? `/api/images/${this.imageFilename}` : ''
     },
@@ -138,9 +140,13 @@ export default {
     },
   },
   async mounted() {
-    await Promise.all([this.loadZones(), this.loadProfile()])
+    await Promise.all([this.loadZones(), this.loadProfile(), this.loadCatalog()])
   },
   methods: {
+    async loadCatalog() {
+      const state = await loadColorCatalog()
+      this.colors = state.colors
+    },
     notify(text, kind = 'info') {
       this.message = text
       this.messageKind = kind
@@ -367,9 +373,10 @@ export default {
       const { sx, sy } = this._scale()
 
       // 候选框
+      const colorHex = displayHexByEn()
       this.candidates.forEach((cand, i) => {
         const selected = this.selection && this.selection.kind === 'candidate' && this.selection.index === i
-        const color = COLOR_HEX[cand.guessed_color] || '#ffffff'
+        const color = colorHex[cand.guessed_color] || '#ffffff'
         drawDetectionPolygon(ctx, cand.corners_px, {
           scaleX: sx,
           scaleY: sy,
@@ -416,6 +423,7 @@ export default {
 h3 { font-size: 14px; margin-bottom: 10px; }
 .row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
 .dim { color: #6b7280; font-size: 13px; }
+.catalog-error { color: #991b1b; font-size: 13px; }
 .hint { font-size: 12px; }
 .mono { font-family: monospace; }
 .badge { font-size: 12px; padding: 2px 10px; border-radius: 999px; }

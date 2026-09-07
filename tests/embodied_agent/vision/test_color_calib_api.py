@@ -29,13 +29,15 @@ def color_app(tmp_path):
     cfg = AppConfig(_env_file=None)
     cfg.vision_backend = "opencv"
 
-    # 测试图：灰底 + 红块（中）+ 蓝块（右下）
+    # 测试图：灰底 + 红块（中）+ 蓝块（右下）+ 青块（左下）+ 棕块（右上，#1812 新色）
     img_dir = tmp_path / "images"
     img_dir.mkdir()
     img = np.zeros((480, 640, 3), dtype=np.uint8)
     img[:] = (40, 40, 40)
     cv2.rectangle(img, (290, 210), (350, 270), (0, 0, 220), -1)  # 红
     cv2.rectangle(img, (490, 360), (550, 420), (220, 100, 0), -1)  # 蓝
+    cv2.rectangle(img, (60, 400), (120, 460), (255, 255, 0), -1)  # 青 BGR(255,255,0)→H90
+    cv2.rectangle(img, (140, 60), (200, 120), (42, 42, 165), -1)  # 棕 BGR(42,42,165)→H0/S190/V165
     cv2.imwrite(str(img_dir / "00_test.jpeg"), img)
 
     gui = MagicMock()
@@ -164,8 +166,8 @@ class TestColorSampleFlow:
     def test_sample_rejects_bad_input(self, color_app):
         client, _ = color_app
         base = {"waypoint": SOURCE_AREA_OBS, "image_filename": "00_test.jpeg"}
-        # 非法颜色
-        resp = client.post("/api/calibration/color/sample", json={**base, "color": "PINK", "corners_px": [[1, 2]] * 4})
+        # 非法颜色（#1812：PINK 已是合法九色，未知色用 BLACK）
+        resp = client.post("/api/calibration/color/sample", json={**base, "color": "BLACK", "corners_px": [[1, 2]] * 4})
         assert resp.status_code == 400
         # corners 与 rect 都不给
         resp = client.post("/api/calibration/color/sample", json={**base, "color": EN_RED})
@@ -243,3 +245,113 @@ class TestColorSampleFlow:
         assert samples[1]["flags"] == ["low_saturation"]
         assert samples[2]["flags"] == []
         assert samples[3]["flags"] == ["low_saturation"]
+
+
+class TestColorCatalog:
+    """GET /api/calibration/color/catalog（#1812）：九色有序目录，前端唯一消费源。"""
+
+    def test_catalog_returns_nine_ordered_colors(self, color_app):
+        client, _ = color_app
+        resp = client.get("/api/calibration/color/catalog")
+        assert resp.status_code == 200
+        colors = resp.json()["colors"]
+        assert [c["en"] for c in colors] == [
+            "RED",
+            "ORANGE",
+            "YELLOW",
+            "GREEN",
+            "BLUE",
+            "PURPLE",
+            "CYAN",
+            "PINK",
+            "BROWN",
+        ]
+        assert [c["zh"] for c in colors] == ["红", "橙", "黄", "绿", "蓝", "紫", "青", "粉", "棕"]
+
+    def test_catalog_hex_edge_and_tray_allowed(self, color_app):
+        """裁决 display_hex 定稿；规格派生自 block_specs；青/粉/棕 tray_allowed=false。"""
+        client, _ = color_app
+        by_en = {c["en"]: c for c in client.get("/api/calibration/color/catalog").json()["colors"]}
+        assert by_en["RED"]["display_hex"] == "#ef4444"
+        assert by_en["CYAN"]["display_hex"] == "#06b6d4"
+        assert by_en["PINK"]["display_hex"] == "#ec4899"
+        assert by_en["BROWN"]["display_hex"] == "#92400e"
+        assert by_en["RED"]["block_edge_mm"] == 30.0
+        assert by_en["CYAN"]["block_edge_mm"] == 28.0
+        assert by_en["BROWN"]["block_edge_mm"] == 28.0
+        for en in ("RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE"):
+            assert by_en[en]["tray_allowed"] is True
+        for en in ("CYAN", "PINK", "BROWN"):
+            assert by_en[en]["tray_allowed"] is False
+
+
+class TestNineColorSampling:
+    """#1812：青/粉/棕可建档；profile 对九色分别返回 count/samples；不影响他色样本。"""
+
+    def test_sample_cyan_and_profile_lists_nine(self, color_app):
+        client, tmp_path = color_app
+        # 先给 RED 建一个样本，验证新增色采样不破坏他色
+        red = next(
+            c
+            for c in client.post("/api/calibration/color/capture", json={"waypoint": SOURCE_AREA_OBS}).json()[
+                "candidates"
+            ]
+            if c["guessed_color"] == EN_RED
+        )
+        client.post(
+            "/api/calibration/color/sample",
+            json={
+                "waypoint": SOURCE_AREA_OBS,
+                "color": EN_RED,
+                "image_filename": "00_test.jpeg",
+                "corners_px": red["corners_px"],
+            },
+        )
+
+        # 手动矩形采样青色块（矩形位置来自 fixture 图，不经默认 detector 先找）
+        resp = client.post(
+            "/api/calibration/color/sample",
+            json={
+                "waypoint": SOURCE_AREA_OBS,
+                "color": "青",
+                "image_filename": "00_test.jpeg",
+                "rect": [60, 400, 68, 68],
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["count"] == 1
+
+        # 剖面返回九色：RED/CYAN 各 1，PINK 0（未建档视为无样本，不加迁移 shim）
+        profile = client.get(f"/api/calibration/color/profile/{SOURCE_AREA_OBS}").json()
+        assert profile["color_profile"] == "calibrated"
+        assert sorted(profile["colors"]) == sorted(
+            ["RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE", "CYAN", "PINK", "BROWN"]
+        )
+        assert profile["colors"]["RED"]["count"] == 1
+        assert profile["colors"]["CYAN"]["count"] == 1
+        assert profile["colors"]["PINK"]["count"] == 0
+
+        # 中文别名「粉色」入参归一化后仍可采样；删除后该色回到 0
+        resp = client.post(
+            "/api/calibration/color/sample",
+            json={
+                "waypoint": SOURCE_AREA_OBS,
+                "color": "粉色",
+                "image_filename": "00_test.jpeg",
+                "rect": [140, 60, 68, 68],
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["color"] == "PINK"
+        assert (
+            client.request(
+                "DELETE",
+                "/api/calibration/color/sample",
+                json={"waypoint": SOURCE_AREA_OBS, "color": "PINK", "index": 0},
+            ).status_code
+            == 200
+        )
+        profile = client.get(f"/api/calibration/color/profile/{SOURCE_AREA_OBS}").json()
+        assert profile["colors"]["PINK"]["count"] == 0
+        assert profile["colors"]["CYAN"]["count"] == 1  # 删粉色不动青色
+        assert profile["colors"]["RED"]["count"] == 1  # 不动既有色样本

@@ -52,6 +52,7 @@
   "imagePreview": {
     "waitingForCapture": "等待任务拍照",
     "imageUnavailable": "图片已不可用",
+    "catalogError": "颜色目录加载失败，检测框颜色可能不准确",
     "historyTitle": "任务图片",
     "backToLatest": "回到最新",
     "newPhotos": "有 {count} 张新照片",
@@ -87,7 +88,10 @@
         "yellow": "黄色",
         "green": "绿色",
         "blue": "蓝色",
-        "purple": "紫色"
+        "purple": "紫色",
+        "cyan": "青色",
+        "pink": "粉色",
+        "brown": "棕色"
       },
       "steps": {
         "waiting": "等待任务",
@@ -605,7 +609,9 @@
     "imageTitle": "相机图像",
     "noImage": "尚未拍照",
     "guessedColor": "猜测",
-    "area": "面积"
+    "area": "面积",
+    "catalogError": "颜色目录加载失败，无法显示颜色图例",
+    "catalogLoading": "颜色目录加载中…"
   },
   "compensation": {
     "title": "放置自动补偿校正",
