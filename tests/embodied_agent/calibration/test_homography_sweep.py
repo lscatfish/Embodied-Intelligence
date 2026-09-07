@@ -324,22 +324,24 @@ async def test_start_validations(tmp_path):
     bad_service, _, _ = _make_service(tmp_path, config=_config(camera_tier_raises_m="0.05,0.10"))
     with pytest.raises(HomographySessionError, match="标准高度"):
         await bad_service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    # 低点数形状 start 即拒（issue #1042）：每档 <6 点低于工程鲁棒性阈值，整场扫完也
-    # 无法可靠 finish——闸前移到会话开始，0 成本报错引导换形状（plane 流程不受影响）
-    with pytest.raises(HomographySessionError, match="每档 5 点"):
+    # 每档 <8 点的形状不再提供（issue #1820）：cross5（5 点）已删出注册表、参数化
+    # grid2x2（4 点）低于标定选项下限——start 即拒（resolve_shape → LookupError），
+    # 0 成本报错引导换形状，不会建会话
+    with pytest.raises(HomographySessionError, match="未知网格形状"):
         await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0, shape_name="cross5")
-    with pytest.raises(HomographySessionError, match="每档 4 点"):
+    with pytest.raises(HomographySessionError, match="低于标定选项下限"):
         await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0, shape_name="grid2x2")
     assert service.session_view() == {"active": False}  # 拒绝发生在建会话之前
 
 
 @pytest.mark.asyncio
 async def test_start_rejects_shape_without_diagonal_corners(tmp_path, monkeypatch):
-    """对角点契约闸（issue #1295）：≥6 点但无对角点的形状（十字族）start 即拒绝。
+    """对角点契约闸（issue #1295）：有对角点以外的形状（十字族）start 即拒绝。
 
     全局相机模型标定的角点实拍验证（scanner._fit_steps_to_frame）依赖对角点取各轴
-    最坏位移；无对角点形状静默跳过验证是兜底网漏洞。点数闸（#1042）只拦低点数
-    （cross5 先被拦），本闸兜未来「≥6 点无对角点」形状——0 成本报错引导扩展契约。
+    最坏位移；无对角点形状静默跳过验证是兜底网漏洞。注册形状（grid3x3/ring8/
+    grid4x4/参数化矩形）全有对角点，本闸兜未来「无对角点」形状——0 成本报错引导
+    扩展契约。
     """
     from embodied_agent.calibration.homography.grid_shapes import GRID_SHAPES, GridShape
 
