@@ -153,7 +153,8 @@ async def test_grip_carry_release_into_slot(rig):
     # 引擎 weld 跟随 + 亚毫米级沉降噪声：1e-4 容差（旧解析模型 1e-9 已不适用）
     assert (red.x, red.y) == pytest.approx((sx, sy), abs=1e-4)
 
-    # 放置：下降 → 释放 → 抬升；落槽判定正确（含 ±0.0005m 微扰仍在槽口半宽 0.02 内）
+    # 放置：下降 → 释放 → 抬升；落槽判定正确（释放后无人工微扰 #508，
+    # 引擎沉降噪声在 1mm 容差内、远小于槽口半宽 0.02）
     assert await client.descend(HOVER_Z - GRIP_Z)
     assert await client.release()
     assert world.toolhead.holding is None
@@ -340,8 +341,8 @@ async def test_carry_into_plate_clamps_then_release_rests_on_plate(rig):
     assert await client.release()
     assert world.toolhead.holding is None
     world.refresh_block(red)
-    # 底高 = 质心 − 半高（#1422 高度 per-block：红块默认 26mm，半高 13mm——
-    # 「− 半边长」只对立方体成立）
+    # 底高 = 质心 − 半高（#1422 高度 per-block、#1816 起默认等高 30mm——
+    # 半高从 height 动态取值，「− 半边长」只对立方体成立）
     assert world.block_pose(red).z - red.height / 2 == pytest.approx(world.tray.plate.thickness, abs=1e-3)
 
 

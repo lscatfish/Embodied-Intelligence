@@ -181,7 +181,7 @@ MOTION_COLLISION_AXIAL_COS = 0.7
 
 @dataclass(frozen=True)
 class ReleaseResult:
-    """放下方块的结果。落点为含微扰后的工作台局部系坐标。"""
+    """放下方块的结果。落点为引擎自由沉降后的工作台局部系坐标（无人工微扰，#508）。"""
 
     block_color: BlockColor
     x: float
