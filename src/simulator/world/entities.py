@@ -13,6 +13,7 @@ import math
 from dataclasses import dataclass, field
 from enum import Enum
 
+from robot_protocol.block_specs import block_edge_m
 from robot_protocol.pose import RobotPose
 from simulator.world import coords
 from simulator.world.errors import SimulatorError
@@ -66,17 +67,10 @@ EXTRA_BLOCK_COLORS: tuple[BlockColor, ...] = (
 
 # 方块边长（米，按色）：六色 30mm、青/粉/棕 28mm。#1421 起 BLOCK_EDGE 全局单常量
 # 退役——边长随块携带（Block.edge，默认按色取），渲染/物理/钳制全部按块消费。
-BLOCK_EDGE_BY_COLOR: dict[BlockColor, float] = {
-    BlockColor.RED: 0.03,
-    BlockColor.ORANGE: 0.03,
-    BlockColor.YELLOW: 0.03,
-    BlockColor.GREEN: 0.03,
-    BlockColor.BLUE: 0.03,
-    BlockColor.PURPLE: 0.03,
-    BlockColor.CYAN: 0.028,
-    BlockColor.PINK: 0.028,
-    BlockColor.BROWN: 0.028,
-}
+# 数值派生自中立 `robot_protocol.block_specs.block_edge_m`（#1812：simulator 不
+# import embodied_agent，block_specs 在 robot_protocol，无依赖方向问题），
+# 本模块不复制数值表；未知颜色在导入期即抛错（fail-fast）。
+BLOCK_EDGE_BY_COLOR: dict[BlockColor, float] = {color: block_edge_m(color.value) for color in BlockColor}
 
 # 方块高度量程（米，#1422 逐块高度可调）：10~60mm 保守区间——任务书口径为「正方体、
 # 高度未知」（#1330：28mm 块的允许高度范围尚未取得实测数据），无硬性来源；取保守

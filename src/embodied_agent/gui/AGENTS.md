@@ -83,6 +83,11 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 - `POST /api/observation-stations/sub` 请求 `{area}`（`source`/`target`，否则 400）：自动命名 `{area}_sub_{n}` 建点位，返回 `{"ok", "name", "note"}`。`DELETE /api/observation-stations/sub/{name}`：移除子点位配置及点位，不存在 404，成功 `{"ok": true}`。
 - 前端 `api.js` 对应 `getObservationStations()`/`addSubStation(area)`/`removeSubStation(name)`/`clearWaypoint(name)`；`CalibrationView.vue` 在「拍照区」与「其他点位」之间渲染「任务二观测站位」分组（每区可展开/收起），主观察位仅状态展示，子点位复用前往/示教保存/改名/删除；内设点位与拍照区只显示「清除示教」，子点位名从「其他点位」组排除。拍照区无 per-zone 标定状态列（标定状态只在多高度标定页）；`/api/zones` 的 `needs_calibration` 保留，供颜色标定页筛选用。
 
+### 颜色标定 REST 契约（#1812 九色分域）
+
+- `GET /api/calibration/color/catalog` → `{"colors": [{"en","zh","display_hex","block_edge_mm","tray_allowed"}]}`（九行有序，方块九色）：颜色/顶面规格派生自中立词表（`robot_protocol.colors`/`block_specs`），`display_hex` 仅前端展示用、非算法输入；`tray_allowed=false` 即青/粉/棕（无托盘槽位）。**前端唯一颜色消费源**：`ColorCalibView.vue`/`ImagePreview.vue` 共同消费 `frontend/src/stores/colorCatalog.js`（读取缓存，接口故障显示错误/加载态，不回退手写色表）。
+- `POST /api/calibration/color/capture|sample`、`DELETE /api/calibration/color/sample`、`GET /api/calibration/color/profile/{waypoint}`：接受九色（青/粉/棕同样可建档，中文别名「青色」式入参归一化）；profile 对九色分别返回 count/samples，未建档新色视为无样本（不加迁移 shim）。
+
 ## 构建 / 运行
 
 - 后端：仓库根 `embodied-agent serve`（`cli.py::serve`）：组装 FastAPI + Socket.IO（`socketio.ASGIApp`），挂 `frontend/dist/` 为静态站，监听 `config.web_port`（默认 8080）；同时启动 `LogIngestServer`（`log_ingest_port` 默认 8081）与 speech 日志 `FileLogTail`。

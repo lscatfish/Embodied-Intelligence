@@ -23,7 +23,7 @@ from embodied_agent.agent.workspace import BoardAdjudication, BoardFollowTrigger
 from embodied_agent.calibration.board.observation import BoardObservation, observe_board
 from embodied_agent.vision.models import TrayObject
 from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
-from robot_protocol.colors import ZH_TO_EN
+from robot_protocol.colors import TRAY_COLORS_ZH
 from robot_protocol.workspace_keys import tray_color_zh_from_key
 
 if TYPE_CHECKING:
@@ -92,7 +92,8 @@ class BoardPoseFollower:
         return await observe_board(
             robot=self._robot,
             vision=self._vision,
-            colors=list(ZH_TO_EN),
+            # 全板观测锁定托盘六色（#1812：TRAY_COLORS_ZH，青/粉/棕无槽位，不入槽检测）
+            colors=list(TRAY_COLORS_ZH),
             waypoint=station.calibration_owner,
             slot_prior=lambda slot_key: _mapped_prior(self._workspace, slot_key),
             placed=list(self._workspace.placed_blocks()),

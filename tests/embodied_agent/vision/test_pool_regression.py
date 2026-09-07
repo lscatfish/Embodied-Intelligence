@@ -21,11 +21,12 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 
 # tests/embodied_agent/vision 同目录测试设施（prepend import 模式）
-from color_testkit import COLORS_EN, EN_BLUE, EN_GREEN, EN_ORANGE, EN_PURPLE, EN_RED, EN_YELLOW  # noqa: E402
+from color_testkit import EN_BLUE, EN_GREEN, EN_ORANGE, EN_PURPLE, EN_RED, EN_YELLOW  # noqa: E402
 from pool_cache import PoolResultCache  # noqa: E402
 
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
 from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
+from robot_protocol.colors import TRAY_COLORS_EN  # noqa: E402
 from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -43,7 +44,8 @@ pytestmark = pytest.mark.skipif(
     reason="pack4 测试数据缺失",
 )
 
-_COLORS = list(COLORS_EN)
+# 托盘区（六槽）检测回归锁定托盘六色（#1812：青/粉/棕无槽位，不入槽检测）
+_COLORS = list(TRAY_COLORS_EN)
 
 # 预期区间：{照片文件名: {颜色: (最小, 最大)}}
 EXPECTED = {

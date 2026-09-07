@@ -210,6 +210,8 @@ export const api = {
   // （issue #667 期 4b：jog 走统一端点 motionJog；后端旁路端点保留至 4c 删除）
   planeCancel: () => request('POST', '/calibration/plane/cancel'),
   // 颜色标定（按观察位 HSV 档案）
+  // 九色目录（#1812）：前端唯一颜色消费源，ColorCalibView/ImagePreview 共用
+  colorCalibCatalog: () => request('GET', '/calibration/color/catalog'),
   colorCalibCapture: (waypoint) => request('POST', '/calibration/color/capture', { waypoint }),
   colorCalibSample: (data) => request('POST', '/calibration/color/sample', data),
   colorCalibProfile: (waypoint) => request('GET', `/calibration/color/profile/${encodeURIComponent(waypoint)}`),

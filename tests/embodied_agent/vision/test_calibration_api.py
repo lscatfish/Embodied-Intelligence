@@ -37,7 +37,7 @@ from color_testkit import EN_RED  # noqa: E402
 from fastapi import FastAPI  # noqa: E402  # cv2 importorskip 之后的延迟导入
 from fastapi.testclient import TestClient  # noqa: E402
 
-from robot_protocol.colors import ZH_TO_EN  # noqa: E402
+from robot_protocol.colors import TRAY_COLORS_EN, ZH_TO_EN  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 from robot_protocol.waypoint_names import (  # noqa: E402
     SCENE_OBS,
@@ -764,7 +764,8 @@ class TestPlaneCalibrationAPI:
         data = resp.json()
         assert data["phase"] == "slot"
         assert data["done"] is False
-        assert all(data["slot_counts"].get(c, 0) == 1 for c in ZH_TO_EN.values())
+        # 槽色严格六色（#1812：TRAY_COLORS_EN，青/粉/棕无槽位不入槽检测）
+        assert all(data["slot_counts"].get(c, 0) == 1 for c in TRAY_COLORS_EN)
 
         # slot 步：盘面触摸（存档来源）
         robot.pose = RobotPose(0.45, -0.2, _SLOT_FLOOR_TOUCH, *flange_pose().quaternion)

@@ -87,7 +87,10 @@
         "yellow": "yellow",
         "green": "green",
         "blue": "blue",
-        "purple": "purple"
+        "purple": "purple",
+        "cyan": "cyan",
+        "pink": "pink",
+        "brown": "brown"
       },
       "steps": {
         "waiting": "Waiting for a task",
@@ -125,7 +128,8 @@
         "tray_pose_uncertain": "Previous instruction skipped: the {tray_color} tray pose is uncertain",
         "placement_failed": "Previous instruction skipped: placement check failed for the {block_color} block"
       }
-    }
+    },
+    "catalogError": "Color catalog failed to load; detection colors may be inaccurate"
   },
   "configPanel": {
     "title": "Configuration",
@@ -612,7 +616,9 @@
     "imageTitle": "Camera Image",
     "noImage": "No capture yet",
     "guessedColor": "Guess",
-    "area": "Area"
+    "area": "Area",
+    "catalogError": "Color catalog failed to load; color legend unavailable",
+    "catalogLoading": "Loading color catalog…"
   },
   "compensation": {
     "title": "Placement Auto-Compensation",

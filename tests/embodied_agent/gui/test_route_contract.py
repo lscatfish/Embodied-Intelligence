@@ -83,6 +83,8 @@ _ROUTE_CONTRACT = {
     ("POST", "/api/calibration/color/sample"),
     ("GET", "/api/calibration/color/profile/{waypoint}"),
     ("DELETE", "/api/calibration/color/sample"),
+    # 九色目录（#1812）：前端唯一颜色消费源
+    ("GET", "/api/calibration/color/catalog"),
     # verticality 域（条件注册，issue #1132：注入前两侧同缺恒等盲区）
     ("GET", "/api/verticality"),
     ("GET", "/api/verticality/session"),
