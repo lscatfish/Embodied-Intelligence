@@ -13,7 +13,7 @@ import pytest
 # ——文件内 build_backend 等函数经 sys.path 引 camera_model_testkit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 
-from embodied_agent.camera.model import CameraModelQuality, GlobalCameraModel
+from embodied_agent.camera.model import CameraModelQuality, GlobalCameraModel, IntrinsicsDiagnostics
 from embodied_agent.camera.store import (
     CAMERA_MODEL_CONFIG_ITEM,
     CameraModelChange,
@@ -434,3 +434,87 @@ def test_single_sided_null_plane_archives_rejected(tmp_path) -> None:
     assert CameraModelStore(path).load() is None
     with pytest.raises(RuntimeConfigError, match="全局相机模型文件无效"):
         CAMERA_MODEL_CONFIG_ITEM.validate(path)
+
+
+# ─── 有效焦距估计诊断存档（issue #1811）───
+
+
+def _make_diagnostics() -> IntrinsicsDiagnostics:
+    return IntrinsicsDiagnostics(
+        status="estimated",
+        normalization_focal_px=2660.4,
+        estimated_focal_px=2655.1,
+        fx_px=2655.6,
+        fy_px=2654.6,
+        principal_u_px=1536.2,
+        principal_v_px=1023.8,
+        skew_px=0.4,
+        tier_span_m=0.10,
+        point_count=27,
+        subset_focal_spread=0.008,
+        heldout_rms_px=0.35,
+    )
+
+
+def test_publish_with_intrinsics_estimate_roundtrip(tmp_path) -> None:
+    """带诊断发布：盘上落 intrinsics_estimate 键，load 往返一致，内容 sha 覆盖诊断
+    （篡改诊断字段 → 指纹不符拒载——诊断与模型同一失效链）。"""
+    path = tmp_path / "camera_model.json"
+    store = CameraModelStore(path)
+    stored = store.publish(_make_model(), plane_archives=None, intrinsics_estimate=_make_diagnostics())
+    assert stored.intrinsics_estimate == _make_diagnostics()
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.intrinsics_estimate is not None
+    assert loaded.intrinsics_estimate.to_dict() == _make_diagnostics().to_dict()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["intrinsics_estimate"]["status"] == "estimated"
+    # 篡改诊断 → 指纹失配拒载
+    data["intrinsics_estimate"]["estimated_focal_px"] = 9999.0
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    assert CameraModelStore(path).load() is None
+
+
+def test_publish_without_intrinsics_estimate_keeps_legacy_schema(tmp_path) -> None:
+    """不带诊断发布（测试合成/历史路径）：盘上不落 intrinsics_estimate 键——键出现
+    语义即格式；内容 sha 与旧公式一致（旧 golden 可校验），load 诊断为 None。"""
+    path = tmp_path / "camera_model.json"
+    store = CameraModelStore(path)
+    stored = store.publish(_make_model(), plane_archives=None)
+    assert stored.intrinsics_estimate is None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert "intrinsics_estimate" not in data
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.intrinsics_estimate is None
+    assert loaded.fingerprint == stored.fingerprint
+
+
+def test_legacy_file_without_estimate_key_keeps_none(tmp_path) -> None:
+    """旧存档（无 intrinsics_estimate 键）读兼容：正常加载、诊断为 None（历史事实，
+    对外展示层推断为 not_estimated），旧 golden 哈希公式不受影响。"""
+    legacy = _no_ecc_payload()
+    assert "intrinsics_estimate" not in legacy
+    path = tmp_path / "camera_model.json"
+    path.write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+    loaded = CameraModelStore(path).load()
+    assert loaded is not None
+    assert loaded.intrinsics_estimate is None
+
+
+def test_update_plane_archives_preserves_intrinsics_estimate(tmp_path) -> None:
+    """平面存档重写：模型与诊断原样透传（update_plane_archives 不因平面更新丢
+    诊断），指纹随平面变化、诊断内容仍参与新指纹校验。"""
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    store.publish(
+        _make_model(),
+        plane_archives=None,
+        intrinsics_estimate=_make_diagnostics(),
+    )
+    updated = store.update_plane_archives(PlaneArchives(slot_floor_touch_z=0.3299, table_touch_z=0.1204))
+    assert updated.intrinsics_estimate is not None
+    assert updated.intrinsics_estimate.to_dict() == _make_diagnostics().to_dict()
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.intrinsics_estimate is not None
+    assert loaded.intrinsics_estimate.status == "estimated"

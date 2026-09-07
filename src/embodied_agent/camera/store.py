@@ -27,7 +27,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from embodied_agent.atomic_io import write_json
-from embodied_agent.camera.model import GlobalCameraModel
+from embodied_agent.camera.model import GlobalCameraModel, IntrinsicsDiagnostics
 from embodied_agent.runtime_config import RuntimeConfigError, RuntimeConfigItem
 from robot_protocol.pose import normalize_quaternion
 
@@ -87,7 +87,13 @@ class PlaneArchives:
 
 @dataclass(frozen=True)
 class StoredCameraModel:
-    """已持久化的全局相机模型 + 平面存档（平面未标定时为 None）。"""
+    """已持久化的全局相机模型 + 平面存档（平面未标定时为 None）。
+
+    intrinsics_estimate（issue #1811）是有效焦距估计诊断的可选存档字段：
+    与模型一次写入（publish 同参）、随模型读取；旧存档无该字段时为 None——
+    对外展示推断为 not_estimated（历史事实的正式表达，非兼容层）。平面存档
+    重写（update_plane_archives）时原样透传，模型与诊断不因平面更新而变。
+    """
 
     model: GlobalCameraModel
     plane_archives: PlaneArchives | None
@@ -95,6 +101,7 @@ class StoredCameraModel:
     revision_id: str
     content_sha256: str
     fingerprint: str
+    intrinsics_estimate: IntrinsicsDiagnostics | None = None
 
 
 def effective_camera_model(stored: StoredCameraModel | None, *, distortion_apply: bool) -> StoredCameraModel | None:
@@ -172,7 +179,13 @@ class CameraModelStore:
             # 读兼容仅此一处——按有无该键选择 sha 公式，值忽略不迁移（偏心一次性重测）
             # 少兼容删除时限：现场文件全部重发布（无键）后随 _KEY_ABSENT 哨兵同批删除。
             ecc_raw = data.get("cup_eccentricity_xy", _KEY_ABSENT)
-            content_sha256 = self._content_sha256(model, plane_archives, ecc_raw)
+            intrinsics_raw = data.get("intrinsics_estimate")
+            content_sha256 = self._content_sha256(
+                model,
+                plane_archives,
+                ecc_raw,
+                intrinsics_estimate=None if intrinsics_raw is None else IntrinsicsDiagnostics.from_dict(intrinsics_raw),
+            )
             fingerprint = self._fingerprint(revision_id, content_sha256)
             if data.get("content_sha256") != content_sha256 or data.get("fingerprint") != fingerprint:
                 return None
@@ -183,6 +196,7 @@ class CameraModelStore:
                 revision_id=revision_id,
                 content_sha256=content_sha256,
                 fingerprint=fingerprint,
+                intrinsics_estimate=None if intrinsics_raw is None else IntrinsicsDiagnostics.from_dict(intrinsics_raw),
             )
         except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError, IndexError):
             return None
@@ -193,13 +207,17 @@ class CameraModelStore:
         *,
         plane_archives: PlaneArchives | None = None,
         calibrated_at: str | None = None,
+        intrinsics_estimate: IntrinsicsDiagnostics | None = None,
     ) -> StoredCameraModel:
-        """原子写入模型 + 平面存档，写完广播订阅者（热更新）。
+        """原子写入模型 + 平面存档 + 焦距估计诊断，写完广播订阅者（热更新）。
 
         plane_archives 缺省（None）时平面存档落空值（模块 1 只发布相机模型、
         平面未标定；模块 2 完成后经 update_plane_archives 写入）。
-        杯尖偏心（issue #735）不再随模型发布——领域上属工具标定，独立落
-        calibration/tool/ 的 store（失效链经指纹第三键 cup_eccentricity 触发）。
+        intrinsics_estimate（issue #1811）与模型同一事务一次写入（盘上仅非 None
+        时落键——键出现语义即格式）；不带诊断的发布（如测试合成模型）与旧
+        公式逐字节兼容。杯尖偏心（issue #735）不再随模型发布——领域上属工具
+        标定，独立落 calibration/tool/ 的 store（失效链经指纹第三键
+        cup_eccentricity 触发）。
         """
         archives_none = plane_archives is None
         if plane_archives is None:
@@ -212,7 +230,7 @@ class CameraModelStore:
         )
         timestamp = calibrated_at or datetime.now().isoformat()
         revision_id = str(uuid4())
-        content_sha256 = self._content_sha256(normalized, plane_archives)
+        content_sha256 = self._content_sha256(normalized, plane_archives, intrinsics_estimate=intrinsics_estimate)
         fingerprint = self._fingerprint(revision_id, content_sha256)
         stored = StoredCameraModel(
             model=normalized,
@@ -221,6 +239,7 @@ class CameraModelStore:
             revision_id=revision_id,
             content_sha256=content_sha256,
             fingerprint=fingerprint,
+            intrinsics_estimate=intrinsics_estimate,
         )
         payload = {
             "schema_version": CAMERA_MODEL_SCHEMA_VERSION,
@@ -231,6 +250,8 @@ class CameraModelStore:
             "content_sha256": content_sha256,
             "fingerprint": fingerprint,
         }
+        if intrinsics_estimate is not None:
+            payload["intrinsics_estimate"] = intrinsics_estimate.to_dict()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         write_json(self._path, payload)
         self._notify(ChangeKind.RELOAD)
@@ -253,7 +274,9 @@ class CameraModelStore:
             raise ValueError("相机模型未发布，无法写入平面存档（请先完成相机模型标定）")
         timestamp = calibrated_at or current.calibrated_at
         revision_id = str(uuid4())
-        content_sha256 = self._content_sha256(current.model, plane_archives)
+        content_sha256 = self._content_sha256(
+            current.model, plane_archives, intrinsics_estimate=current.intrinsics_estimate
+        )
         fingerprint = self._fingerprint(revision_id, content_sha256)
         stored = StoredCameraModel(
             model=current.model,
@@ -262,6 +285,7 @@ class CameraModelStore:
             revision_id=revision_id,
             content_sha256=content_sha256,
             fingerprint=fingerprint,
+            intrinsics_estimate=current.intrinsics_estimate,
         )
         payload = {
             "schema_version": CAMERA_MODEL_SCHEMA_VERSION,
@@ -272,6 +296,8 @@ class CameraModelStore:
             "content_sha256": content_sha256,
             "fingerprint": fingerprint,
         }
+        if current.intrinsics_estimate is not None:
+            payload["intrinsics_estimate"] = current.intrinsics_estimate.to_dict()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         write_json(self._path, payload)
         self._notify(ChangeKind.RELOAD)
@@ -290,13 +316,18 @@ class CameraModelStore:
         model: GlobalCameraModel,
         plane_archives: PlaneArchives | None,
         cup_eccentricity_xy: tuple[float, float] | None | object = _KEY_ABSENT,
+        intrinsics_estimate: IntrinsicsDiagnostics | None = None,
     ) -> str:
         # cup_eccentricity_xy=_KEY_ABSENT（无键文件）按无键公式——issue #735 起新发布
         # 均为无键；含键仅余旧文件读兼容（值不参与模型语义，见文件头哨兵注释删除时限）。
+        # intrinsics_estimate（issue #1811）仅在非 None 时参与内容哈希：无诊断的
+        # 发布/旧文件与旧公式逐字节一致（golden 可校验），带诊断的发布哈希覆盖诊断。
         content = {
             "model": model.to_dict(),
             "plane_archives": plane_archives.to_dict() if plane_archives is not None else None,
         }
+        if intrinsics_estimate is not None:
+            content["intrinsics_estimate"] = intrinsics_estimate.to_dict()
         if cup_eccentricity_xy is not _KEY_ABSENT:
             content["cup_eccentricity_xy"] = (
                 None if cup_eccentricity_xy is None else [float(cup_eccentricity_xy[0]), float(cup_eccentricity_xy[1])]  # type: ignore[index]
