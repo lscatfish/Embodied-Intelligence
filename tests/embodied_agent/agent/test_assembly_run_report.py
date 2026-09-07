@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -90,8 +91,12 @@ class TestBlockTargetUnsupportedShortCircuit:
 
     @staticmethod
     def _env() -> StepEnv:
-        """step 级装配束：block 短路在触碰视觉前返回，vision 只留占位。"""
-        ctx = StepEnv(robot=RecordingRobot(pose=AWAY_POSE), vision=None)  # type: ignore[arg-type]
+        """step 级装配束：block 短路在触碰视觉前返回，vision 用占位对象。
+
+        评审修复 S-07：不传 None（消除对短路顺序的隐式依赖）——若未来短路顺序
+        调整导致触碰视觉，将因缺方法显式失败，而非崩在 None 上。
+        """
+        ctx = StepEnv(robot=RecordingRobot(pose=AWAY_POSE), vision=SimpleNamespace())
         ctx.robot = RecordingRobot(pose=AWAY_POSE)
         return ctx
 

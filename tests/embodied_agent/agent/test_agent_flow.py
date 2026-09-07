@@ -607,9 +607,11 @@ class TestTaskRunReport:
             await runner.start()
 
         report = self._read_report(tmp_path)
-        # 已执行 1 步 completed；未执行尾部 2/3 补记 blocked（任务中止）
-        assert [step["status"] for step in report["steps"]] == ["completed", "blocked", "blocked"]
-        assert report["steps"][1]["reason"] == "任务中止，未执行"
+        # 已执行 1 步 completed；中断步（第 2 步，执行中途被打断）标 failed 注明中断，
+        # 其后未执行尾部（第 3 步）blocked（评审修复 S-02）
+        assert [step["status"] for step in report["steps"]] == ["completed", "failed", "blocked"]
+        assert report["steps"][1]["reason"] == "任务中止，执行中断"
+        assert report["steps"][2]["reason"] == "任务中止，未执行"
         assert report["success"] is False
         assert report["status"] == "completed_with_skips"
 

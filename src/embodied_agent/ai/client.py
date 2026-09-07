@@ -52,6 +52,11 @@ def _extract_assembly_payload(content: str) -> tuple[object | None, str]:
 
     只用 json.loads（整体 / 完整 Markdown 围栏内 / 现有可解释外包文字经标准解码器
     raw_decode 定位），不手写 JSON 字符串切割器；提取失败返回 (None, 错误信息)。
+
+    可解释外包文字边界（评审修复，S-01/SP-01）：raw_decode 拿到对象与精确 ``end``
+    偏移后允许任意尾随文字——前言 / 尾注 / 前言+围栏外壳 均为真实模型常见输出形态
+    （如「好的，以下是解析结果：\\n```json\\n{...}\\n```\\n」），定位由标准解码器
+    完成，接受尾随文字不构成手写切割器。
     """
     text = content.strip()
     if not text:
@@ -66,17 +71,16 @@ def _extract_assembly_payload(content: str) -> tuple[object | None, str]:
             return json.loads(fence.group(2)), ""
         except json.JSONDecodeError as exc:
             return None, f"JSON 解析失败: {exc}"
-    # 现有可解释外包文字：定位首个 `{` 起，经标准解码器 raw_decode 解析整段
-    # （嵌套/字符串内花括号由解码器正确处理），余下仅空白才接受
+    # 现有可解释外包文字：定位首个 `{` 起，经标准解码器 raw_decode 解析对象
+    # （嵌套/字符串内花括号由解码器正确处理）；拿到精确 end 后允许任意尾随文字
+    # （前言/尾注/围栏外壳均属可解释外包文字）
     start = text.find("{")
     if start >= 0:
         try:
-            obj, end = json.JSONDecoder().raw_decode(text[start:])
+            obj, _end = json.JSONDecoder().raw_decode(text[start:])
         except json.JSONDecodeError:
             return None, "JSON 解析失败: 内容不是有效 JSON"
-        if text[start + end :].strip() == "":
-            return obj, ""
-        return None, "JSON 解析失败: JSON 对象后存在多余内容"
+        return obj, ""
     return None, "无有效 JSON"
 
 
@@ -86,6 +90,9 @@ def _normalize_seq(value: object, array_index: int) -> tuple[int | None, int | s
     返回 (规范序号, 原始序号, 问题)。序号缺失/重复/跳号时规范序号取数组顺序，原值
     写入 ``raw_seq`` 并记录问题到 ``issues``；序号本身非法（非整数或非数字字符串）
     时规范序号为 None，该步进入 unresolved。
+
+    缺失与「seq 与数组一致」的 raw_seq 均为默认 None（缺失无原值可记），二者区分
+    靠 ``issues``（缺失项必有一条 issue），评审修复 S-05。
     """
     expected = array_index + 1
     if value is None:

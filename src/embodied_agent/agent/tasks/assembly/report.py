@@ -18,6 +18,8 @@ StepStatus = Literal["completed", "skipped", "failed", "blocked", "unresolved"]
 
 # 未执行尾部步骤的原因（任务异常/取消中止后补记）
 ABORTED_UNEXECUTED_REASON = "任务中止，未执行"
+# 中断步的原因（任务异常/取消发生在该步执行中途，已开始未完成；评审修复 S-02）
+ABORTED_INTERRUPTED_REASON = "任务中止，执行中断"
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,8 @@ class StepOutcome:
     - ``reason``：失败/跳过/未决原因（失败用 `AssemblyStepFailure` 值，
       unresolved 用解析未决原因，blocked 用阻断原因）。
     - ``dependency_seq``：block 目标引用的承载方块所属步骤序号（tray 目标为 None）。
+      当前仅建模 block→tray 入槽承载（承载 = 该色方块入槽那一步）；block-on-block
+      叠放链的依赖扩展归 E 票（评审修复 SP-03，本票不整线移植）。
     - ``recovery``：本步是否经历恢复（如视觉搜索），None = 未恢复。
     - ``geometry_fingerprint``：任务几何指纹（等高任务几何，E 接线后填充）。
     - ``image_evidence``：本步图像证据路径（定位/复检帧）。
@@ -98,6 +102,7 @@ def summarize_steps(card_total: int, steps: Sequence[StepOutcome]) -> TaskRunRep
 
 
 __all__ = [
+    "ABORTED_INTERRUPTED_REASON",
     "ABORTED_UNEXECUTED_REASON",
     "StepOutcome",
     "StepStatus",

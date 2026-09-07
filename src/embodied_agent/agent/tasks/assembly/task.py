@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from embodied_agent.agent.context import CancellationGuard, TaskCancelledError
 from embodied_agent.agent.tasks.assembly.prior import AssemblyPositionPriorBuilder
 from embodied_agent.agent.tasks.assembly.report import (
+    ABORTED_INTERRUPTED_REASON,
     ABORTED_UNEXECUTED_REASON,
     StepOutcome,
     TaskRunStatus,
@@ -239,21 +240,28 @@ class AssemblyTaskRunner(BaseTask):
             outcomes_by_seq[seq] = outcome
 
     def _fill_unexecuted_tail(self, steps: list[StepOutcome], result: AssemblyResult, card_total: int) -> None:
-        """异常/取消中止后补记未执行尾部步骤（blocked，issue #1809）。"""
+        """异常/取消中止后补记缺失步骤（issue #1809；评审修复 S-02）。
+
+        ``steps`` 按序连续（1..len(steps) 前缀），故中断步 = len(steps)+1（该步已开始
+        未完成，标 ``failed`` + 中断原因），其后未执行尾部标 ``blocked``（任务中止未
+        执行），与「依赖阻断 blocked」语义分开表达。
+        """
         existing = {step.seq for step in steps}
+        interrupted_seq = len(steps) + 1
         for seq in range(1, card_total + 1):
             if seq in existing:
                 continue
             task = next((t for t in result.tasks if t.seq == seq), None)
+            interrupted = seq == interrupted_seq
             steps.append(
                 StepOutcome(
-                    status="blocked",
+                    status="failed" if interrupted else "blocked",
                     seq=seq,
                     source_kind="block",
                     source_color=to_zh(task.block_color) if task is not None else "",
                     target_kind=task.target_kind if task is not None else "",
                     target_color=to_zh(task.target_color) if task is not None else "",
-                    reason=ABORTED_UNEXECUTED_REASON,
+                    reason=ABORTED_INTERRUPTED_REASON if interrupted else ABORTED_UNEXECUTED_REASON,
                 )
             )
         steps.sort(key=lambda step: step.seq)

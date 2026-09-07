@@ -40,11 +40,16 @@ class EvidenceStore:
     async def save_card_image(self, tag: str, image_path: str) -> str:
         """复制任务卡原图到证据目录。tag: taskcard1 / taskcard2。"""
         src = Path(image_path)
-        if not src.exists():
-            raise FileNotFoundError(f"任务卡图片不存在: {image_path}")
         dst = self._root / f"{tag}_{self._ts()}.jpeg"
-        await asyncio.to_thread(shutil.copy2, src, dst)
-        return str(dst)
+
+        def _copy() -> str:
+            # exists 与 copy2 都是阻塞 I/O，一并放工作线程（评审修复 S-03）
+            if not src.exists():
+                raise FileNotFoundError(f"任务卡图片不存在: {image_path}")
+            shutil.copy2(src, dst)
+            return str(dst)
+
+        return await asyncio.to_thread(_copy)
 
     async def save_ai_raw(self, tag: str, model: str, raw: str) -> str:
         """保存大模型原始响应（带时间戳与模型名）。tag: scene / assembly / intent。"""

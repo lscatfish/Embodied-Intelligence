@@ -150,6 +150,8 @@ class AssemblyStepExecutor:
                         tray_selection=tray_selection,
                         failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
                         abort_reason=recovery.reason,
+                        # 恢复流程（reobserve 搜索）已发生，痕迹保留（评审修复 S-04）
+                        recovered=True,
                     )
                 tray = recovery.tray
                 tray_recovered = True
@@ -190,6 +192,8 @@ class AssemblyStepExecutor:
                 block_selection=block_selection,
                 tray_selection=tray_selection,
                 failure=AssemblyStepFailure.BLOCK_NOT_FOUND,
+                # 槽侧已恢复的痕迹不因块缺失丢失（评审修复 S-04）
+                recovered=tray_recovered or block_recovered,
             )
 
         # 抓放高度组装单点收口（issue #637，原 185-195 行内联公式已下沉
