@@ -8,7 +8,10 @@
 
 本模块同时承载单步结果三类型（``PlacementConfirmation`` / ``AssemblyStepFailure``
 / ``AssemblyStepResult``，工包 E 自 step.py 迁入——结果类型也是模型，序列与
-执行器共同消费；step.py re-export 保持既有 import 路径不变）。
+执行器共同消费；step.py re-export 保持既有 import 路径不变）与恢复域类型
+（``RecoveryDisposition`` / ``RecoveryOutcome``，工包 F issue #1815——恢复
+协调的处置结论，任务层据此派生 ``automatic_recovery_allowed`` /
+``requires_reset``）。
 本模块零 I/O：只承载状态结构与从 C 工包基准类型的派生读取。
 """
 
@@ -25,7 +28,7 @@ if TYPE_CHECKING:
     from embodied_agent.ai.models import AssemblyTask
     from embodied_agent.robot.placement.math import CarriedOrientation
     from embodied_agent.vision.service import VisionSelectionResult
-    from embodied_agent.vision.surface_geometry import TaskGeometry
+    from embodied_agent.vision.surface_geometry import SurfaceMeasurement, TaskGeometry
 
 
 class AssemblyPhase(StrEnum):
@@ -50,6 +53,29 @@ class PlacementConfirmation(Enum):
     CONFIRMED = "confirmed"
     FAILED = "failed"
     INDETERMINATE = "indeterminate"
+
+
+class RecoveryDisposition(StrEnum):
+    """单步异常后的物理处置结论（工包 F，issue #1815）。
+
+    「物体已脱离工具」与「装配合格」是不同事实，不合并：released_at_target
+    可以同时是装配 failed（偏位）——保守占用目标并继续独立步骤，不因精度
+    不合格要求持块复位。
+    """
+
+    RETURNED = "returned"  # 已归还原位（归还后 SOURCE_BLOCK 表面复检通过）
+    NOT_PICKED = "not_picked"  # 原位原块仍在：未拾取（或已落回），无持块
+    RELEASED_AT_TARGET = "released_at_target"  # 已证明脱离工具且落点有证据（可能偏位）
+    HALTED = "halted"  # 停止：保留吸盘状态，等待人工确认/显式复位
+
+
+@dataclass(frozen=True)
+class RecoveryOutcome:
+    """一次恢复协调的结论（工包 F，issue #1815）：处置 + 原因 + 图像证据。"""
+
+    kind: RecoveryDisposition
+    reason: str
+    image_paths: tuple[str, ...] = ()
 
 
 class AssemblyStepFailure(Enum):
@@ -90,6 +116,8 @@ class AssemblyStepResult:
     # 复检/承载再测证据帧路径（工包 E 评审修复 SP-3，有序去重前的原始序）：
     # S+H / S+2H 复检帧与持块承载再测帧——GUI/报告排查叠放失败时可见落盘帧
     recheck_image_paths: tuple[str, ...] = ()
+    # 执行状态回填（工包 F）：释放后复检失败的深查取 phase/origin/recheck 证据
+    state: "AssemblyStepState | None" = None
 
 
 @dataclass(frozen=True)
@@ -129,7 +157,11 @@ class AssemblyStepState:
     - ``origin``：抓取前源区原位基准（pick 前写入）；
     - ``carried_orientation``：持块姿态（pick 完成 + GETPOSE 成功后写入）；
     - ``phase``：命令执行阶段（异常留痕，工包 F 消费）；
-    - ``outcome``：单步业务结果（序列收口时写入；异常时保持 None）。
+    - ``outcome``：单步业务结果（序列收口时写入；异常时保持 None）；
+    - ``recheck_measurement``：放置后复检测量留痕（工包 F）——释放后深查的
+      落点证据帧（failure 类别区分「检出但位置不合格」与「未检出/层不明」）；
+    - ``recovery``：恢复协调结论（工包 F）——深查/归还处置留痕，
+      ``automatic_recovery_allowed``/``requires_reset`` 据此派生。
     """
 
     task: AssemblyTask
@@ -141,6 +173,8 @@ class AssemblyStepState:
     carried_orientation: CarriedOrientation | None = None
     phase: AssemblyPhase = AssemblyPhase.BEFORE_PICK
     outcome: AssemblyStepResult | None = None
+    recheck_measurement: "SurfaceMeasurement | None" = None
+    recovery: "RecoveryOutcome | None" = None
 
 
 __all__ = [
@@ -150,4 +184,6 @@ __all__ = [
     "AssemblyStepState",
     "PickOrigin",
     "PlacementConfirmation",
+    "RecoveryDisposition",
+    "RecoveryOutcome",
 ]

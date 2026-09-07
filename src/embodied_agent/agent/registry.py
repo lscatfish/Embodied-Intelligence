@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from embodied_agent.agent.context import AgentContext
 from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import AssemblyTaskRunner, BaseTask, SceneRecognitionTask
+from embodied_agent.agent.tasks.assembly.recovery import AssemblyRecovery
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
 from embodied_agent.agent.tasks.visual_search import VisualSearcher
 from embodied_agent.motion.optical_centering import CenteredMeasurement
@@ -52,7 +53,8 @@ TASK_SPECS: tuple[TaskSpec, ...] = (
         # 生产装配（issue #429）：板位姿跟随 + 反应式视觉搜索经工厂构造期显式接线，
         # 取代旧 cli 对 ctx 的构造后注入；Runner 深模块窄依赖由 ctx 核心服务装配。
         # 归中双拍（issue #673）：三处测量经 CenteredMeasurement 统一入口，
-        # 开关 task_optical_centering_enabled 由其内部热读
+        # 开关 task_optical_centering_enabled 由其内部热读；
+        # 恢复协调（工包 F，issue #1815）：持块异常原位归还/深查恒接线
         factory=lambda ctx: AssemblyTaskRunner(
             ctx,
             ctx.cancel,
@@ -70,6 +72,13 @@ TASK_SPECS: tuple[TaskSpec, ...] = (
                 vision=ctx.vision,
                 config=ctx.config,
                 log=lambda action, message: ctx.log("agent", action, message),
+            ),
+            recovery=AssemblyRecovery(
+                robot=ctx.robot,
+                vision=ctx.vision,
+                log=ctx.log,
+                cancel=ctx.cancel,
+                stations=ctx.stations,
             ),
         ),
     ),

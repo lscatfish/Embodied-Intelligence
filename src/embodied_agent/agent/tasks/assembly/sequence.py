@@ -191,6 +191,7 @@ class AssemblySequence:
                 target_color=target_color,
             ),
         )
+        state.recheck_measurement = recheck  # 深查落点证据帧（工包 F）
         state.phase = AssemblyPhase.RECHECKED
         if recheck.failure is not None:
             # 复检失败：attempted 占用保留、不写位置（写入即毒化排除集，issue #273）
@@ -294,6 +295,7 @@ class AssemblySequence:
             ),
             support=footprint,
         )
+        state.recheck_measurement = recheck  # 深查落点证据帧（工包 F）
         state.phase = AssemblyPhase.RECHECKED
         if recheck.failure is not None:
             # 已释放但视觉失败：不得再次触碰调整；attempted 占用与失败记录保留

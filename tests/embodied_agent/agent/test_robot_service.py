@@ -886,3 +886,86 @@ class TestSuctionSettle:
         """默认 settle：release 1.5s（残压泄放，叠加 Lua 端 0.5s 盲等共 2.0s）、grip 0.5s。"""
         assert config.release_settle_s == 1.5
         assert config.grip_settle_s == 0.5
+
+
+class TestResetChecked:
+    """严格复位（工包 F，issue #1815）：回执校验链，任一环节失败不清闩。"""
+
+    @staticmethod
+    def _teach_home(waypoints, pose=None):
+        from testkit_data import HOME as HOME_NAME
+
+        waypoints.set(HOME_NAME, pose if pose is not None else RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
+
+    @pytest.mark.asyncio
+    async def test_all_commands_completed(self, service, mock_client, waypoints):
+        """连接在场 + HOME 已示教 + 全部命令成功 + 位姿在容差内 → True 回执。"""
+        self._teach_home(waypoints)
+        mock_client.get_pose.return_value = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
+
+        receipt = await service.reset_checked()
+
+        assert receipt.commands_completed is True
+        assert receipt.reason is None
+        assert receipt.home_pose == RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
+        mock_client.release.assert_awaited()
+        mock_client.movej.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_disconnected_returns_false_without_commands(self, service, mock_client, waypoints):
+        """未连接：False 回执、不下发任何命令（严格入口不静默跳过）。"""
+        self._teach_home(waypoints)
+        mock_client.is_connected = False
+
+        receipt = await service.reset_checked()
+
+        assert receipt.commands_completed is False
+        assert receipt.reason is not None and "未连接" in receipt.reason
+        mock_client.release.assert_not_awaited()
+        mock_client.movej.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_home_untaught_returns_false(self, service, mock_client, waypoints):
+        """HOME 未示教（全零占位）：False 回执，不把占位坐标发往机械臂（issue #1027）。"""
+        receipt = await service.reset_checked()
+
+        assert receipt.commands_completed is False
+        assert receipt.reason is not None and "未示教" in receipt.reason
+        mock_client.release.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_release_failure_returns_false(self, service, mock_client, waypoints):
+        """RELEASE 指令失败：False 回执，不发起回 HOME。"""
+        from embodied_agent.robot.client import RobotCommandError
+
+        self._teach_home(waypoints)
+        mock_client.release.side_effect = RobotCommandError("AUBO 执行失败: RELEASE")
+
+        receipt = await service.reset_checked()
+
+        assert receipt.commands_completed is False
+        assert receipt.reason is not None and "复位命令失败" in receipt.reason
+        mock_client.movej.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_home_motion_false_returns_false(self, service, mock_client, waypoints):
+        """回 HOME 返回 False（运动未完成）：False 回执。"""
+        self._teach_home(waypoints)
+        mock_client.movej.return_value = False
+
+        receipt = await service.reset_checked()
+
+        assert receipt.commands_completed is False
+        assert receipt.reason is not None and "回 HOME 未完成" in receipt.reason
+
+    @pytest.mark.asyncio
+    async def test_pose_off_home_returns_false_with_pose(self, service, mock_client, waypoints):
+        """最终 GETPOSE 偏离 HOME 超容差：False 回执且携带实测位姿（命令 OK ≠ 在位）。"""
+        self._teach_home(waypoints)
+        mock_client.get_pose.return_value = RobotPose(x=0.5, y=-0.2, z=0.15, qw=1.0)
+
+        receipt = await service.reset_checked()
+
+        assert receipt.commands_completed is False
+        assert receipt.reason is not None and "偏离 HOME" in receipt.reason
+        assert receipt.home_pose == RobotPose(x=0.5, y=-0.2, z=0.15, qw=1.0)

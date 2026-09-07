@@ -1,0 +1,419 @@
+# SPDX-License-Identifier: Apache-2.0
+"""AssemblyRecovery 恢复协调测试（工包 F，issue #1815）。
+
+L1 服务对象测试：真实 AssemblyRecovery 编排 + 只伪造 I/O 的替身（vision
+检查/测量结果预设、motion 调用留痕与成败旋钮）。替身真实区分「运动指令
+回执」与「视觉 carry 证据」：return_to_source 返回 True 不等于归还成功，
+归还成功只由复检证据决定（不把方法返回 True 等同物理成功）。
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from embodied_agent.agent.context import CancellationGuard
+from embodied_agent.agent.tasks.assembly.models import (
+    AssemblyPhase,
+    AssemblyStepState,
+    PickOrigin,
+    RecoveryDisposition,
+)
+from embodied_agent.agent.tasks.assembly.recovery import AssemblyRecovery
+from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.robot.placement.math import CarriedOrientation
+from embodied_agent.vision.opencv.origin_inspection import CarriedInspection, OriginInspection
+from embodied_agent.vision.surface_geometry import OriginReference, SurfaceMeasurement
+
+# tests/agent 目录入 sys.path（孤立运行自足）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from step_testkit import LogRecorder, make_station_provider  # noqa: E402
+from testkit_data import SOURCE_SUBS  # noqa: E402
+
+from robot_protocol.pose import RobotPose  # noqa: E402
+
+# 场景常量（本文件专用；位姿仅作帧记录用，不参与生产数学断言）
+_OBS_POSE = RobotPose(x=0.30, y=-0.10, z=0.25, qw=1.0)
+_GRASP_POSE = RobotPose(x=0.31, y=-0.10, z=0.10, qw=1.0)
+_ORIGIN_XY = (0.32, -0.12)
+_ORIGIN_ANGLE = 7.0
+_TABLE_TOUCH_Z = 0.05
+_BLOCK_HEIGHT = 0.03
+
+
+def _make_state(phase: AssemblyPhase = AssemblyPhase.CARRIED) -> AssemblyStepState:
+    """持块步状态（等高路径形态：geometry/origin/carried_orientation 齐）。"""
+    geometry = SimpleNamespace(
+        fingerprint="fp-test",
+        contact_z=lambda surface: _TABLE_TOUCH_Z + _BLOCK_HEIGHT,  # 恢复只消费源顶 T+H
+    )
+    reference = OriginReference(
+        image_path="origin.jpg",
+        capture_pose=_OBS_POSE,
+        color="红",
+        center_xy_m=_ORIGIN_XY,
+        angle_deg=_ORIGIN_ANGLE,
+        corners_px=((1.0, 1.0), (30.0, 1.0), (30.0, 30.0), (1.0, 30.0)),
+        geometry_fingerprint="fp-test",
+    )
+    state = AssemblyStepState(task=AssemblyTask(seq=2, block_color="红", target_kind="block", target_color="黄"))
+    state.geometry = geometry
+    state.origin = PickOrigin(reference)
+    state.carried_orientation = CarriedOrientation(source_angle_deg=_ORIGIN_ANGLE, grasp_pose=_GRASP_POSE)
+    state.phase = phase
+    return state
+
+
+class RecoveryVision:
+    """恢复链视觉 I/O 替身：检查/测量结果按预设序列返回，采图恒成功。
+
+    判定算法（empty/original_present 区分、携带基线比较）归生产 C 实现，
+    本替身只预设其结论，不复刻任何比较逻辑。
+    """
+
+    def __init__(
+        self,
+        *,
+        origin_states: list[str] | None = None,
+        carried_state: str = "carried",
+        return_recheck_failure: str | None = None,
+    ):
+        self._origin_states = list(origin_states) if origin_states is not None else ["empty"]
+        self._carried_state = carried_state
+        self._return_recheck_failure = return_recheck_failure
+        self.captured = 0
+        self.carried_calls: list[tuple[str, ...]] = []
+
+    async def capture_task_card(self) -> str:
+        self.captured += 1
+        return f"frame_{self.captured}.jpg"
+
+    async def inspect_source_origin(self, reference, capture_pose, *, waypoint, geometry):
+        state = self._origin_states.pop(0) if self._origin_states else "unknown"
+        return OriginInspection(
+            state=state,
+            image_path=f"origin_check_{waypoint}.jpg",
+            capture_pose=capture_pose,
+            geometry_fingerprint=geometry.fingerprint,
+            reason="",
+        )
+
+    async def inspect_carried_block(self, color, captures, *, geometry):
+        self.carried_calls.append(tuple(frame.waypoint for frame in captures))
+        return CarriedInspection(
+            state=self._carried_state,
+            image_paths=tuple(frame.image_path for frame in captures),
+            reason="",
+        )
+
+    async def measure_block_on_surface(
+        self, color, capture_pose, *, waypoint, geometry, surface, expected_xy, support=None
+    ):
+        return SurfaceMeasurement(
+            surface=surface,
+            selected=None if self._return_recheck_failure == "not_detected" else SimpleNamespace(),
+            pixel=None,
+            image_path="return_recheck.jpg",
+            distance_m=None,
+            assessment=None,
+            failure=self._return_recheck_failure,
+        )
+
+
+class RecoveryMotion:
+    """恢复链运动 I/O 替身：调用留痕 + 成败旋钮（指令回执 ≠ 物理成功）。"""
+
+    def __init__(self, *, return_ok: bool = True):
+        self.return_ok = return_ok
+        self.calls: list[tuple] = []
+        self.return_targets: list = []
+
+    async def move_to_source_observation(self):
+        self.calls.append(("goto", "source_main"))
+        return True
+
+    async def move_to_target_observation(self):
+        self.calls.append(("goto", "target_main"))
+        return True
+
+    async def sample_source_prior(self, waypoint):
+        self.calls.append(("goto", waypoint))
+        return True
+
+    async def sample_target_prior(self, waypoint):
+        self.calls.append(("goto", waypoint))
+        return True
+
+    async def return_to_source(self, target, carried):
+        self.calls.append(("return_to_source", target, carried))
+        self.return_targets.append(target)
+        return self.return_ok
+
+
+class RecoveryRobot:
+    """恢复链机械臂 I/O 替身：连接旋钮 + 固定位姿读取。"""
+
+    def __init__(self, *, connected: bool = True):
+        self.is_connected = connected
+
+    async def get_pose(self):
+        return _OBS_POSE
+
+
+def _make_recovery(vision, robot=None, *, stations=None) -> AssemblyRecovery:
+    return AssemblyRecovery(
+        robot=robot or RecoveryRobot(),
+        vision=vision,
+        log=LogRecorder().log,
+        cancel=CancellationGuard(),
+        stations=stations if stations is not None else make_station_provider(),
+    )
+
+
+class TestReturnCarried:
+    """流程 B：原位检查 → 携带证据 → 归还 → 复检。"""
+
+    @pytest.mark.asyncio
+    async def test_empty_and_carried_returns_block_with_source_top_target(self):
+        """原位 empty + carry carried → 归还；目标 = 源顶 T+H、原始源角、origin 原始 xy。"""
+        vision = RecoveryVision(origin_states=["empty"], carried_state="carried")
+        motion = RecoveryMotion()
+
+        outcome = await _make_recovery(vision).recover(_make_state(), motion=motion)
+
+        assert outcome.kind is RecoveryDisposition.RETURNED
+        target = motion.return_targets[0]
+        assert target.x == _ORIGIN_XY[0]
+        assert target.y == _ORIGIN_XY[1]
+        assert target.z == pytest.approx(_TABLE_TOUCH_Z + _BLOCK_HEIGHT)  # 源顶 T+H，不减 press
+        assert target.angle_deg == _ORIGIN_ANGLE
+        assert "return_recheck.jpg" in outcome.image_paths
+
+    @pytest.mark.asyncio
+    async def test_original_present_means_not_picked_no_motion_no_release(self):
+        """原位原块仍在 → not_picked：不释放、不归还、不发起任何放置运动。"""
+        vision = RecoveryVision(origin_states=["original_present"])
+        motion = RecoveryMotion()
+
+        outcome = await _make_recovery(vision).recover(_make_state(), motion=motion)
+
+        assert outcome.kind is RecoveryDisposition.NOT_PICKED
+        assert motion.return_targets == []
+        assert all(call[0] != "return_to_source" for call in motion.calls)
+
+    @pytest.mark.asyncio
+    async def test_origin_blocked_halted_no_release_no_home(self):
+        """原位被占用 → halted：无归还运动、无 RELEASE/HOME（吸盘状态保留）。"""
+        vision = RecoveryVision(origin_states=["blocked"])
+        motion = RecoveryMotion()
+
+        outcome = await _make_recovery(vision).recover(_make_state(), motion=motion)
+
+        assert outcome.kind is RecoveryDisposition.HALTED
+        assert motion.return_targets == []
+
+    @pytest.mark.asyncio
+    async def test_origin_unknown_exhausts_sub_stations_then_halts(self):
+        """原位 unknown → 遍历子观察点重查；全部耗尽即 halted（不要求人工移动）。"""
+        vision = RecoveryVision(origin_states=["unknown"] * (1 + len(SOURCE_SUBS)))
+        motion = RecoveryMotion()
+
+        outcome = await _make_recovery(vision).recover(_make_state(), motion=motion)
+
+        assert outcome.kind is RecoveryDisposition.HALTED
+        gotos = [call for call in motion.calls if call[0] == "goto"]
+        assert len(gotos) == 1 + len(SOURCE_SUBS)  # 主位 + 全部子点各查一次
+
+    @pytest.mark.asyncio
+    async def test_carried_unknown_halted_no_blind_release(self):
+        """原位 empty 但携带证据 unknown → halted：视觉不知道不猜，不盲目释放。"""
+        vision = RecoveryVision(origin_states=["empty"], carried_state="unknown")
+        motion = RecoveryMotion()
+
+        outcome = await _make_recovery(vision).recover(_make_state(), motion=motion)
+
+        assert outcome.kind is RecoveryDisposition.HALTED
+        assert motion.return_targets == []
+
+    @pytest.mark.asyncio
+    async def test_carried_not_carried_halted_block_whereabouts_unknown(self):
+        """原位 empty + 携带 not_carried → 块不在工具也不在原位，去向不明 halted。"""
+        vision = RecoveryVision(origin_states=["empty"], carried_state="not_carried")
+
+        outcome = await _make_recovery(vision).recover(_make_state(), motion=RecoveryMotion())
+
+        assert outcome.kind is RecoveryDisposition.HALTED
+
+    @pytest.mark.asyncio
+    async def test_return_motion_failure_halted(self):
+        """归还运动未完成（指令 False）→ halted 进 ERROR 停留。"""
+        vision = RecoveryVision(origin_states=["empty"], carried_state="carried")
+        motion = RecoveryMotion(return_ok=False)
+
+        outcome = await _make_recovery(vision).recover(_make_state(), motion=motion)
+
+        assert outcome.kind is RecoveryDisposition.HALTED
+        assert outcome.reason is not None and "运动未完成" in outcome.reason
+
+    @pytest.mark.asyncio
+    async def test_return_recheck_failure_halted_no_second_touch(self):
+        """归还指令成功但复检失败 → halted（不触碰修正已放块）。"""
+        vision = RecoveryVision(
+            origin_states=["empty"], carried_state="carried", return_recheck_failure="out_of_tolerance"
+        )
+        motion = RecoveryMotion(return_ok=True)
+
+        outcome = await _make_recovery(vision).recover(_make_state(), motion=motion)
+
+        assert outcome.kind is RecoveryDisposition.HALTED
+        assert motion.return_targets != []  # 归还运动确实发生（指令层成功）
+        assert "不触碰修正" in outcome.reason
+
+    @pytest.mark.asyncio
+    async def test_hard_failure_disconnected_halted_without_motion(self):
+        """硬故障（未连接）：不移动放回，直接 halted。"""
+        vision = RecoveryVision()
+        motion = RecoveryMotion()
+
+        outcome = await _make_recovery(vision, RecoveryRobot(connected=False)).recover(_make_state(), motion=motion)
+
+        assert outcome.kind is RecoveryDisposition.HALTED
+        assert motion.calls == []
+
+    @pytest.mark.asyncio
+    async def test_pick_in_progress_halted_orientation_missing(self):
+        """pick 在途（未取得持块姿态）→ 去向不明 halted，不进入原位检查。"""
+        state = _make_state(phase=AssemblyPhase.PICK_IN_PROGRESS)
+        state.carried_orientation = None
+        vision = RecoveryVision()
+        motion = RecoveryMotion()
+
+        outcome = await _make_recovery(vision).recover(state, motion=motion)
+
+        assert outcome.kind is RecoveryDisposition.HALTED
+        assert motion.calls == []
+
+    @pytest.mark.asyncio
+    async def test_missing_origin_halted(self):
+        """无原位基准（VM 兼容路径持块异常形态）→ 不能自动归还，halted。"""
+        state = _make_state()
+        state.origin = None
+        outcome = await _make_recovery(RecoveryVision()).recover(state, motion=RecoveryMotion())
+        assert outcome.kind is RecoveryDisposition.HALTED
+
+    @pytest.mark.asyncio
+    async def test_stop_interrupts_recovery_no_release(self):
+        """用户 stop 优先打断恢复：取消原样上抛，不再派任何运动。"""
+        cancel = CancellationGuard()
+        cancel.request_cancel()
+        recovery = AssemblyRecovery(
+            robot=RecoveryRobot(),
+            vision=RecoveryVision(),
+            log=LogRecorder().log,
+            cancel=cancel,
+        )
+        motion = RecoveryMotion()
+
+        with pytest.raises(Exception) as exc_info:
+            await recovery.recover(_make_state(), motion=motion)
+
+        from embodied_agent.agent.context import TaskCancelledError
+
+        assert isinstance(exc_info.value, TaskCancelledError)
+        assert motion.calls == []
+
+
+class TestVerifyReleased:
+    """流程 A：release 后复检失败深查（携带证据区分三态）。"""
+
+    @staticmethod
+    def _released_state(recheck_failure: str | None) -> AssemblyStepState:
+        state = _make_state(phase=AssemblyPhase.RECHECKED)
+        state.recheck_measurement = SurfaceMeasurement(
+            surface=None,
+            selected=None if recheck_failure == "not_detected" else SimpleNamespace(),
+            pixel=None,
+            image_path="recheck.jpg",
+            distance_m=None,
+            assessment=None,
+            failure=recheck_failure,
+        )
+        return state
+
+    @pytest.mark.asyncio
+    async def test_still_carried_routes_to_return_flow(self):
+        """深查证明仍持有 → 转原位归还流程（empty+carried → returned）。"""
+        vision = RecoveryVision(origin_states=["empty"], carried_state="carried")
+        motion = RecoveryMotion()
+
+        outcome = await _make_recovery(vision).recover(self._released_state("out_of_tolerance"), motion=motion)
+
+        assert outcome.kind is RecoveryDisposition.RETURNED
+        assert motion.return_targets != []
+
+    @pytest.mark.asyncio
+    async def test_detached_with_landing_evidence_released_at_target(self):
+        """已脱离 + 复检检出但位置不合格 → released_at_target：不二次触碰、保持占用。"""
+        vision = RecoveryVision(carried_state="not_carried")
+        motion = RecoveryMotion()
+
+        outcome = await _make_recovery(vision).recover(self._released_state("out_of_tolerance"), motion=motion)
+
+        assert outcome.kind is RecoveryDisposition.RELEASED_AT_TARGET
+        assert motion.return_targets == []
+
+    @pytest.mark.asyncio
+    async def test_detached_without_landing_evidence_halted(self):
+        """已脱离但复检未检出（落点无证据）→ 去向不明 halted。"""
+        vision = RecoveryVision(carried_state="not_carried")
+
+        outcome = await _make_recovery(vision).recover(self._released_state("not_detected"), motion=RecoveryMotion())
+
+        assert outcome.kind is RecoveryDisposition.HALTED
+        assert "落点无证据" in outcome.reason
+
+    @pytest.mark.asyncio
+    async def test_carried_unknown_halted(self):
+        """深查携带状态无法确认 → halted（不以空托盘或原位 empty 单独证明 carry）。"""
+        vision = RecoveryVision(carried_state="unknown")
+
+        outcome = await _make_recovery(vision).recover(
+            self._released_state("out_of_tolerance"), motion=RecoveryMotion()
+        )
+
+        assert outcome.kind is RecoveryDisposition.HALTED
+
+
+class TestCarriedBaseline:
+    """携带两帧基线：帧 A 复用原位检查帧、帧 B 换观察点（横向基线）。"""
+
+    @pytest.mark.asyncio
+    async def test_second_frame_uses_alternative_station(self):
+        """携带检查两帧来自不同观察点（基线条件），且第一帧复用原位检查帧。"""
+        vision = RecoveryVision(origin_states=["empty"], carried_state="carried")
+        await _make_recovery(vision).recover(_make_state(), motion=RecoveryMotion())
+
+        assert len(vision.carried_calls) == 1
+        frames = vision.carried_calls[0]
+        assert len(frames) == 2
+        assert frames[0] != frames[1]  # 不同观察点（第一帧为复用帧 waypoint=""）
+
+    @pytest.mark.asyncio
+    async def test_no_second_station_halted_no_blind_release(self):
+        """无子观察点可用（stations 未接线）→ 携带双帧不可得 → halted 不释放。"""
+        vision = RecoveryVision(origin_states=["empty"], carried_state="carried")
+        recovery = AssemblyRecovery(
+            robot=RecoveryRobot(),
+            vision=vision,
+            log=LogRecorder().log,
+            cancel=CancellationGuard(),
+            stations=None,
+        )
+
+        outcome = await recovery.recover(_make_state(), motion=RecoveryMotion())
+
+        assert outcome.kind is RecoveryDisposition.HALTED
+        assert "携带证据不可得" in outcome.reason
