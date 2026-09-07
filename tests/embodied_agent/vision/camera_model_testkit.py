@@ -131,13 +131,20 @@ def publish_synthetic_model(
 
 
 def build_backend(
-    tmp_path, *, image_dir=None, slot_floor_touch_z=ANCHOR_TOUCH - 0.03, table_touch_z=0.09, color_profiles=None
+    tmp_path,
+    *,
+    image_dir=None,
+    slot_floor_touch_z=ANCHOR_TOUCH - 0.03,
+    table_touch_z=0.09,
+    color_profiles=None,
+    frame_source=None,
 ):
     """组装带合成模型的 store + OpenCV 后端（视觉/校核测试共用）。
 
     返回 (store, backend, archives)。color_profiles 未注入时用默认
     ColorProfileStore（生产目录，可能命中真实颜色档案）——走真实检测链路
     的测试必须显式注入隔离的 ColorProfileStore(base_dir=tmp_path)。
+    frame_source 透传构造注入（脚本采图 fake，issue #1813 表面检测测试）。
     """
     from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 
@@ -147,6 +154,7 @@ def build_backend(
         store,
         image_dir=image_dir or "./data/images",
         color_profiles=color_profiles,
+        frame_source=frame_source,
     )
     return store, backend, archives
 
