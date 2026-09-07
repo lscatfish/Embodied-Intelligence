@@ -417,16 +417,21 @@ def test_panel_view_endpoint_and_frontend_consumes_view(rig) -> None:
     drag_select_source = (STATIC_DIR / "controllers" / "drag_select.js").read_text(encoding="utf-8")
     assert 'from "../scene/card_texture.js"' in drag_select_source
     # 工具头绘制方向约定保留在 scene 模块（issue #456 回归防护，ADR 0018）：吸盘
-    # 几何由视图 suction 段（安装点 + 轴向量 × 长度）驱动，相机盒按视图 camera 偏移。
-    # scene/ 分层（issue #752）：几何构建在 entities.js（方向约定注释随构建处），
-    # 摆位在 index.js（addScaledVector/cameraBox 摆放），断言覆盖两文件拼接源
+    # 几何由视图 suction 段（安装点 + 轴向量 × 长度）驱动，相机盒按视图 camera 偏移
+    # 摆放——曾把吸盘画到局部 -Z（基系上方）、相机盒硬编码法兰原点致不可见。方向
+    # 约定的文字说明随构建处保留在 scene/entities.js（注释文本本身不断言——#1841：
+    # 注释措辞无契约价值，改措辞属零行为变化不应误红；回归防护由下列视图驱动接线
+    # 锁承担）。scene/ 分层（issue #752）：几何构建在 entities.js、摆位在 index.js，
+    # 断言覆盖两文件拼接源
     scene_source = "\n".join(
         (STATIC_DIR / "scene" / name).read_text(encoding="utf-8") for name in ("index.js", "entities.js")
     )
-    assert "局部 +Z = 基系下方" in scene_source
     assert "view.toolhead.suction" in scene_source
     assert "addScaledVector(axis, suction.rest_length" in scene_source
-    assert "cameraBox.position.set(cam.dx, cam.dy, cam.dz)" in scene_source
+    # 相机盒位置消费视图 camera 偏移（#456）：锁「视图驱动」接线，不锁局部变量名
+    # 与逐字实参（#1841：cameraBox.position.set(cam.dx, cam.dy, cam.dz) 逐字断言降级）
+    assert "view.toolhead.camera" in scene_source
+    assert "cameraBox.position.set(" in scene_source
     # 纯逻辑分层（issue #487）：纯逻辑模块存在且被 controllers/ 相对路径 import 消费
     assert (STATIC_DIR / "panel_logic.js").is_file()
     controllers_source = "\n".join(
