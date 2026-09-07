@@ -26,7 +26,11 @@ from pathlib import Path  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 
 from calibration_session_testkit import (  # noqa: E402
+    BLOCK_HEIGHT,
+    SLOT_CENTERS,
+    SLOT_FLOOR_TOUCH,
     SOURCE_OBS,
+    TABLE_TOUCH,
     FakeContext,
     FakeMotionManager,
     FakeRobot,
@@ -54,14 +58,10 @@ from robot_protocol.colors import TRAY_COLORS_EN, ZH_TO_EN, to_en  # noqa: E402
 from robot_protocol.pose import RobotPose, rpy_to_quaternion  # noqa: E402
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 
-# 场景几何（与 test_homography_sweep.py 同源口径）：
-# 锚定块顶面接触 = ANCHOR_TOUCH；槽底 = 块顶 − 30mm；台面 = 0.09；块高 = 0.03
-SLOT_FLOOR_TOUCH = ANCHOR_TOUCH - 0.03
-TABLE_TOUCH = 0.09
-BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_FLOOR_TOUCH  # = 0.03
+# 场景几何（接触高度/六槽位置与 test_homography_sweep.py 同源口径，经
+# calibration_session_testkit 单点导入）：锚定块顶面接触 = ANCHOR_TOUCH；
+# 槽底 = 块顶 − 30mm；台面 = 0.09；块高 = 0.03
 BLOCK_XY = (0.466, -0.244)  # 源区台面上标定块中心
-# 六槽印刷世界位置（85mm 间距，与 homography 会话同源）
-SLOT_CENTERS = {en: (0.42 + 0.085 * i, -0.24) for i, en in enumerate(ZH_TO_EN.values())}
 
 # 子动作载荷（#672 期 3 多点步 confirm 形态）
 TOUCH = {"action": "touch"}
