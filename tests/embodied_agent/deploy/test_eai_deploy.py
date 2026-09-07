@@ -68,6 +68,10 @@ def _root_linger_ssh(linger_out: bytes, linger_status: int, verify_out: bytes) -
         if "id -u" in cmd:
             stdout.read.return_value = b"0"
             status = 0
+        elif "SSH_CONNECTION" in cmd:
+            # _prepare_pc_proxy 经 SSH 读盒子视角的 PC IP，fake 走 ssh_client= 公开注入缝应答
+            stdout.read.return_value = b"10.0.0.2\n"
+            status = 0
         elif "enable-linger" in cmd:
             stdout.read.return_value = linger_out
             status = linger_status
@@ -87,14 +91,18 @@ def _root_linger_ssh(linger_out: bytes, linger_status: int, verify_out: bytes) -
 
 
 def _deploy_with_root_linger(monkeypatch, tmp_path, linger_out: bytes, linger_status: int, verify_out: bytes) -> dict:
-    """空包目录 + 打桩 PC 代理后跑完整 deploy，linger 由 fake SSH 控制。"""
+    """空包目录 + PC 代理公开缝打桩后跑完整 deploy，linger 由 fake SSH 控制。
 
-    def fake_prepare(self):
-        self._pc_ip = "10.0.0.2"
-        return True
+    PC 代理打桩走模块级公开函数 `ensure_pc_proxy`（I/O 边界），不替换部署器私有
+    方法（tests/AGENTS.md 核心纪律 2）；`_prepare_pc_proxy` 真实逻辑经 ssh_client=
+    注入缝的 fake SSH 应答驱动（SSH_CONNECTION 分支回 PC IP）。
+    """
+
+    def fake_ensure_pc_proxy():
+        return None, True, "已运行（测试桩）"
 
     monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy.LOCAL_DIST", tmp_path)
-    monkeypatch.setattr(EaiBoxDeployer, "_prepare_pc_proxy", fake_prepare)
+    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy.ensure_pc_proxy", fake_ensure_pc_proxy)
     client = _root_linger_ssh(linger_out, linger_status, verify_out)
     return EaiBoxDeployer("10.0.0.1", "root", "p", ssh_client=client).deploy()
 
@@ -106,9 +114,8 @@ def _linger_step(result: dict) -> dict:
 def _deploy_with_sudo_linger(monkeypatch, tmp_path, commands: list[str], stdin_writes: list) -> dict:
     """普通账号（id -u=1000）假 SSH：记录命令串与 stdin 写入，linger 验证恒 yes。"""
 
-    def fake_prepare(self):
-        self._pc_ip = "10.0.0.2"
-        return True
+    def fake_ensure_pc_proxy():
+        return None, True, "已运行（测试桩）"
 
     def exec_command(cmd, timeout=None):
         commands.append(cmd)
@@ -116,6 +123,9 @@ def _deploy_with_sudo_linger(monkeypatch, tmp_path, commands: list[str], stdin_w
         stderr.read.return_value = b""
         if "id -u" in cmd:
             stdout.read.return_value = b"1000"
+        elif "SSH_CONNECTION" in cmd:
+            # _prepare_pc_proxy 经 SSH 读盒子视角的 PC IP，fake 走 ssh_client= 公开注入缝应答
+            stdout.read.return_value = b"10.0.0.2\n"
         elif "show-user" in cmd:
             stdout.read.return_value = b"yes"
         else:
@@ -126,7 +136,7 @@ def _deploy_with_sudo_linger(monkeypatch, tmp_path, commands: list[str], stdin_w
         return stdin, stdout, stderr
 
     monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy.LOCAL_DIST", tmp_path)
-    monkeypatch.setattr(EaiBoxDeployer, "_prepare_pc_proxy", fake_prepare)
+    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy.ensure_pc_proxy", fake_ensure_pc_proxy)
     client = MagicMock()
     client.exec_command = exec_command
     client.open_sftp.return_value = MagicMock()
@@ -171,12 +181,14 @@ def test_deploy_root_linger_success_output_yes(monkeypatch, tmp_path):
 
 def test_deploy_full_flow_step_sequence(monkeypatch, tmp_path):
     """issue #1074 骨架收敛回归：bridge 步骤序列与完成文案逐位锁死，
-    基类可选钩子（模型同步/健康验证）不得给 bridge 流程加步骤。"""
+    基类可选钩子（模型同步/健康验证）不得给 bridge 流程加步骤；
+    首位「PC 代理」是骨架固定步骤（#1842 起真实 _prepare_pc_proxy 进入本锁）。"""
     result = _deploy_with_root_linger(monkeypatch, tmp_path, b"", 0, b"yes")
     assert result["ok"] is True
     assert result["msg"] == "部署完成，服务已启动"
     names = [s["name"] for s in result["steps"]]
     assert names == [
+        "PC 代理(:18080)",
         "创建目录",
         "传输文件",
         "安装依赖(setup.sh)",

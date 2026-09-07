@@ -11,6 +11,7 @@ from embodied_agent.gui.ops.speech.box_deploy import (
     UNIT_TEMPLATE,
     SpeechBoxDeployer,
 )
+from embodied_agent.speech.client.health_probe import SpeechHealth
 
 
 def _fake_ssh_client(commands: list[str]) -> MagicMock:
@@ -57,6 +58,10 @@ def test_deploy_root_linger_failure_keeps_real_error(monkeypatch):
         if "id -u" in cmd:
             stdout.read.return_value = b"0"
             status = 0
+        elif "SSH_CONNECTION" in cmd:
+            # _prepare_pc_proxy 经 SSH 读盒子视角的 PC IP，fake 走 ssh_client= 公开注入缝应答
+            stdout.read.return_value = b"10.0.0.2\n"
+            status = 0
         elif "enable-linger" in cmd:
             stdout.read.return_value = b"Failed to enable linger: ...\n"
             status = 1
@@ -69,13 +74,17 @@ def test_deploy_root_linger_failure_keeps_real_error(monkeypatch):
         stdout.channel.recv_exit_status.return_value = status
         return MagicMock(), stdout, stderr
 
-    def fake_prepare(self):
-        self._pc_ip = "10.0.0.2"
-        return True
+    def fake_ensure_pc_proxy():
+        return None, True, "已运行（测试桩）"
 
-    monkeypatch.setattr(SpeechBoxDeployer, "_prepare_pc_proxy", fake_prepare)
+    # PC 代理/健康验证打桩走模块级公开函数（I/O 边界），不替换部署器私有方法
+    # （tests/AGENTS.md 核心纪律 2）；_prepare_pc_proxy/_verify_health 真实逻辑进覆盖
+    monkeypatch.setattr("embodied_agent.gui.ops.eai_deploy.ensure_pc_proxy", fake_ensure_pc_proxy)
     # 健康验证需真实 HTTP 轮询盒子，本测试焦点在 linger 输出，不在就绪断言
-    monkeypatch.setattr(SpeechBoxDeployer, "_verify_health", lambda self: None)
+    monkeypatch.setattr(
+        "embodied_agent.gui.ops.speech.box_deploy.probe_speech_health_sync",
+        lambda *args, **kwargs: SpeechHealth(reachable=True, ready=True, msg="就绪（测试桩）"),
+    )
     monkeypatch.setattr("embodied_agent.gui.ops.speech.box_deploy.build_model_sources", lambda: [])
 
     client = MagicMock()
