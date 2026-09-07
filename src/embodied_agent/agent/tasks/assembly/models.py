@@ -87,6 +87,9 @@ class AssemblyStepResult:
     abort_reason: BoardAbortReason | None = None
     # 本步是否经历视觉搜索恢复（issue #1809 报告逐步状态用；tray 侧 reobserve / block 侧 find_missing_block）
     recovered: bool = False
+    # 复检/承载再测证据帧路径（工包 E 评审修复 SP-3，有序去重前的原始序）：
+    # S+H / S+2H 复检帧与持块承载再测帧——GUI/报告排查叠放失败时可见落盘帧
+    recheck_image_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
