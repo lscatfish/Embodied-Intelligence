@@ -341,12 +341,8 @@ class TestApplyWorldCompensation:
 
 
 def _approach_axis(pose: RobotPose) -> tuple[float, float, float]:
-    qw, qx, qy, qz = pose.quaternion
-    return (
-        2 * (qx * qz + qy * qw),
-        2 * (qy * qz - qx * qw),
-        1 - 2 * (qx * qx + qy * qy),
-    )
+    """姿态 z 轴（吸盘趋近轴）：复用生产 rotate_vector 原语，不手写旋转公式。"""
+    return rotate_vector(pose.quaternion, (0.0, 0.0, 1.0))
 
 
 class TestSharedYawEstimator:
