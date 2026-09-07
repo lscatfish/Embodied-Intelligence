@@ -141,9 +141,14 @@ async def test_pt_exposure_gain_brightens_scene(pt_renderer) -> None:
 
     _world, state, capture = pt_renderer
     state.set_exposure(1.0)
-    mean_one = float((await asyncio.to_thread(capture.render)).mean())
-    state.set_exposure(2.0)
-    mean_two = float((await asyncio.to_thread(capture.render)).mean())
+    try:
+        mean_one = float((await asyncio.to_thread(capture.render)).mean())
+        state.set_exposure(2.0)
+        mean_two = float((await asyncio.to_thread(capture.render)).mean())
+    finally:
+        # 模块级 fixture 状态归位（同 grain 锚先例）：contract._reset_baseline 不覆盖
+        # exposure，残留 2.0 会让「顺序无关」契约在用例重排/-k 子集下失真
+        state.set_exposure(DEFAULT_EXPOSURE)
     ratio = mean_two / mean_one
     assert ratio > _EXPOSURE_MEAN_MIN_RATIO, (
         f"exposure 2.0 均值 {mean_two:.1f} 未显著亮于 1.0 的 {mean_one:.1f}"
@@ -169,8 +174,8 @@ async def test_pt_grain_block_variance_anchor(pt_renderer) -> None:
     import asyncio
 
     _world, state, capture = pt_renderer
-    # 模块级 fixture 状态归位（同文件曝光锚等用例不恢复运行态——exposure 残留
-    # 会改变块亮度/饱和钳位进而带偏方差期望，本锚自带归位与恢复）
+    # 模块级 fixture 状态归位（防御性重设——exposure 残留会改变块亮度/饱和钳位
+    # 进而带偏方差期望，本锚自带归位与恢复）
     state.set_exposure(1.0)
     state.set_grain(0.0)
     img_off = await asyncio.to_thread(capture.render)
