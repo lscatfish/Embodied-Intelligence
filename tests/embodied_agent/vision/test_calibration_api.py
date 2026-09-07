@@ -490,13 +490,18 @@ def session_app(tmp_path):
     return TestClient(app), gui, detection, camera_model_store
 
 
-def _start_anchor_sweep_all(client, total: int = 27) -> None:
+def _start_anchor_sweep_all(client, total: int = 27, shape: str = "grid3x3", grid_step_mm: float = 150.0) -> None:
     """完整会话推进到 review：start（前置记录 anchor，issue #734；#735 序列无 tip）→
     locate 归中定位逐子阶段（4 次检测调用）→ 按游标扫完全部点。"""
     assert (
         client.post(
             "/api/calibration/homography/start",
-            json={"waypoint": TARGET_AREA_OBS, "color": EN_RED, "grid_step_mm": 150.0},
+            json={
+                "waypoint": TARGET_AREA_OBS,
+                "color": EN_RED,
+                "grid_step_mm": grid_step_mm,
+                "shape": shape,
+            },
         ).status_code
         == 200
     )
@@ -551,28 +556,33 @@ class TestFullSessionFlow:
         assert store.load() is None
 
     def test_finish_warns_when_confirmed_ratio_low(self, session_app):
-        """质量门：3 档每档只确认 6 点（18/27 < 67%）→ 覆盖率偏低警告（不阻断）。
+        """质量门：confirmed 占比低（< 67%）→ 覆盖率偏低警告（不阻断）。
 
         用公开 exclude 端点（review 复核剔除，全局点序号 = 档 × 每档点数 + 档内序号）
-        构造"9 点不参与确认"——旧实现按检测调用序号硬编码掉检（locate/probe 帧数
+        构造部分点不参与确认——旧实现按检测调用序号硬编码掉检（locate/probe 帧数
         恒等式，issue #734/#773），定位/探针策略一变即静默错位（issue #1127）；
         改走业务游标后锁的是质量门本身，与生产内部调用序解耦。
+        issue #1811 起形状改 grid4x4（16 点/档）：低占比须与「每档 ≥8 点（分层留出
+        验证下限）」共存——旧 grid3x3 剔 3 点/档剩 6 点的构造会被焦距估计闸
+        unobservable 拒收，无法再锁「警告不阻断」语义。每档剔 6 点（剩 10）→
+        30/48 = 62.5% 触发警告且估计可过，finish 仍发布。
         """
         client, _, _, _ = session_app
-        _start_anchor_sweep_all(client)
-        # 复核阶段人工剔除各档点 6..8（全局序号 6..8/15..17/24..26）→ 每档剩 6 点
-        for index in (6, 7, 8, 15, 16, 17, 24, 25, 26):
+        # 4×4 网格外角点达 1.5×步长：100mm 保持与 3×3@150mm 相同的可达边界
+        _start_anchor_sweep_all(client, total=48, shape="grid4x4", grid_step_mm=100.0)
+        # 复核阶段人工剔除各档点 10..15（全局序号 10..15/26..31/42..47）→ 每档剩 10 点
+        for index in (10, 11, 12, 13, 14, 15, 26, 27, 28, 29, 30, 31, 42, 43, 44, 45, 46, 47):
             assert client.post("/api/calibration/homography/exclude", json={"index": index}).status_code == 200
 
         view = client.get("/api/calibration/homography/session").json()
         assert view["phase"] == "review"
         confirmed = sum(1 for r in view["records"] if r["status"] == "confirmed")
-        assert confirmed == 18
+        assert confirmed == 30
 
         resp = client.post("/api/calibration/homography/step/review/confirm")
         assert resp.status_code == 200
         data = resp.json()
-        assert data["point_count"] == 18
+        assert data["point_count"] == 30
         assert any("覆盖率偏低" in w for w in data["warnings"])
 
     def test_cancel_before_publish_discards_session(self, session_app):

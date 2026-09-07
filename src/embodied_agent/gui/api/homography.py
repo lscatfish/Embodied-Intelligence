@@ -129,7 +129,9 @@ def create_homography_router(
         """全局模型状态：是否已标定、质量指标与平面存档（分区视角：标定全场共享）。
 
         distortion_active（issue #670 期 1）= config.camera_distortion_apply 且存档
-        畸变非全零；distortion 字段保留存档原值。
+        畸变非全零；distortion 字段保留存档原值。intrinsics_estimate（issue #1811）
+        为存档的有效焦距估计诊断；旧存档无诊断字段时展示 not_estimated（历史
+        事实的正式表达——该模型发布时焦距估计机制尚未上线）。
         """
         stored = await asyncio.to_thread(camera_model_store.load)
         calibrated = stored is not None
@@ -137,6 +139,14 @@ def create_homography_router(
         distortion_apply = bool(getattr(config, "camera_distortion_apply", True))
         stored_distortion = stored.model.distortion if calibrated else None
         distortion_active = calibrated and distortion_apply and any(value != 0.0 for value in stored_distortion)
+        if calibrated:
+            intrinsics = (
+                stored.intrinsics_estimate.to_dict()
+                if stored.intrinsics_estimate is not None
+                else {"status": "not_estimated"}
+            )
+        else:
+            intrinsics = None
         payload = {
             "calibrated": calibrated,
             "plane_calibrated": plane_calibrated,
@@ -148,6 +158,7 @@ def create_homography_router(
             "calibrated_at": stored.calibrated_at if calibrated else None,
             "fingerprint": stored.fingerprint if calibrated else None,
             "plane_archives": stored.plane_archives.to_dict() if plane_calibrated else None,
+            "intrinsics_estimate": intrinsics,
         }
         # 兼容前端分区布局：两区共享同一模型状态
         return {"model": payload, "zones": {key: dict(payload) for key in ZONE_KEYS if key in CALIB_ZONE_KEYS}}

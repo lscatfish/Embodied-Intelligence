@@ -53,7 +53,7 @@ _READ_LIVE = (
     "speed_gear_calibration",
     "anchor_min_drop_m",
     "sweep_min_confirmed_ratio",
-    "camera_focal_px",
+    "camera_focal_px",  # issue #1811：求解归一化初值（非镜头标称），finish 活读、只影响下一次求解
     "camera_distortion_solve",  # issue #670：finish 时活读（标定是否解畸变），与 focal 同组
     "camera_tier_raises_m",
     "camera_tier_step_scale",

@@ -359,9 +359,11 @@ class TestShapeApi:
         assert "每档 4 点" in resp.json()["detail"]
 
     def test_grid2x3_full_flow_finishes(self, shape_app):
-        """每档恰 6 点（工程鲁棒性阈值边界，issue #1042）：grid2x3 全程可用——start →
-        3 档 × 6 点扫完 → review finish 求解发布成功（从形状定义推导的最小合法
-        每档点数，锁定阈值边界不放行 5/4 点、不误伤 6 点）。"""
+        """每档恰 6 点（工程鲁棒性阈值边界，issue #1042）：grid2x3 会话全程可用——
+        start → 3 档 × 6 点扫完 → review 可驱动（锁定阈值边界不放行 5/4 点、不误伤
+        6 点的扫点流程）。finish 在 issue #1811 起被有效焦距估计闸拒收：每档 6 点
+        不足以分层留出验证（训练保 6 + 留出 ≥2 需每档 ≥8 点）→ unobservable、
+        模型不发布——低点数形状能采集但无法完成发布属规格行为（不自造采集步骤）。"""
         client, *_ = shape_app
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "grid2x3"})
         assert resp.status_code == 200
@@ -371,8 +373,9 @@ class TestShapeApi:
 
         assert last["phase"] == "review"
         finish = client.post("/api/calibration/homography/step/review/confirm")
-        assert finish.status_code == 200
-        assert finish.json()["published"] is True
+        assert finish.status_code == 400
+        assert "有效焦距估计未通过" in str(finish.json()["detail"])
+        assert "不足以分层留出" in str(finish.json()["detail"])
 
     def test_ring8_cursor_and_bounds(self, shape_app):
         """游标/越界/收尾按形状的 per-tier 点数泛化（3 档 × 8 点，原 cross5 用例随

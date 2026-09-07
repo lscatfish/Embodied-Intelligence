@@ -86,8 +86,14 @@ class AppConfig(BaseSettings):
     anchor_min_drop_m: float = 0.05  # anchor 校验：anchor 位姿 z 须比观察位 z 至少低该值（米），防观察位直接 anchor
     sweep_min_confirmed_ratio: float = 0.67  # finish 质量门：confirmed 点占比低于该值时警告复核（不阻断）
 
-    # ─── 全局相机模型（issue #590）───
-    camera_focal_px: float = 2660.4  # 标称焦距（px；3072×2048@60°HFOV，与 simulator/render/camera.py 内参成对，改一处必须同改另一处——issue #640；真机 HFOV 实测后两处同步；自标定只解畸变，换相机/镜头时改这里）
+    # ─── 全局相机模型（issue #590；焦距自动估计 issue #1811）───
+    # 求解归一化初值（px）：结构化 DLT 去畸变的归一化尺度（主点取画面中心），
+    # 不代表镜头真实焦距——finish 时由多档扫点自动估计有效像素焦距（估计通过后
+    # 模型发布估计值并随档诊断；估计不稳定/不可辨识不发布、不回填本值伪装成功）。
+    # 零畸变候选下本值只决定去畸变迭代域，几何与估计焦距逐点不变。换相机/镜头时
+    # 无需测量填写；仅 .env 可改（不在 GUI 设置表单展示，issue #1811 裁决），提交后
+    # 只影响下一次求解，已发布模型与指纹不变。
+    camera_focal_px: float = 2660.4  # 缺省与 simulator/render/camera.py 内参成对（issue #640，仅作归一化初值）
     # 标定求解是否解畸变（issue #670 期 1）：False = 跳过畸变优化（Nelder-Mead）、
     # 直接零畸变结构求解。finish 时活读 config（与 camera_focal_px 同款），加入
     # config_committer 热生效组（live）。
@@ -218,7 +224,8 @@ class AppConfig(BaseSettings):
             "标定": {
                 "anchor_min_drop_m": self.anchor_min_drop_m,
                 "sweep_min_confirmed_ratio": self.sweep_min_confirmed_ratio,
-                "camera_focal_px": self.camera_focal_px,
+                # camera_focal_px 不进设置表单（issue #1811）：求解归一化初值由扫点
+                # 自动估计有效焦距取代，用户无需测量填写；仅 .env 可改
                 "camera_distortion_solve": self.camera_distortion_solve,  # issue #670：标定求解是否解畸变（finish 活读）
                 "block_edge_mm": self.block_edge_mm,
                 "camera_tier_raises_m": self.camera_tier_raises_m,
