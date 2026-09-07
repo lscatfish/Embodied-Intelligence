@@ -27,6 +27,44 @@ const makeConflictError = () => {
   return err
 }
 
+describe('HomographyView onHomoStart 自定义网格 ≥8 点校验（issue #1820）', () => {
+  beforeEach(() => {
+    for (const mock of Object.values(api)) mock.mockReset()
+    api.homographyStatus.mockResolvedValue({ model: { calibrated: false, plane_calibrated: false } })
+    api.homographyShapes.mockResolvedValue({ shapes: [] })
+    api.homographySession.mockResolvedValue({ active: false })
+    api.planeSession.mockResolvedValue({ active: false })
+  })
+
+  it('自定义 2×3（6 点 < 8）直接拦下：notify 报错、不发 start 请求、不进入会话态', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.vm.gridShape = 'custom'
+    wrapper.vm.gridCols = 2
+    wrapper.vm.gridRows = 3
+    await wrapper.vm.onHomoStart()
+
+    expect(api.homographyStart).not.toHaveBeenCalled()
+    expect(wrapper.vm.messageIsError).toBe(true)
+    expect(wrapper.vm.homoActive).toBe(false)
+  })
+
+  it('自定义 3×3（9 点 ≥ 8）放行：正常发 start（拼 grid3x3）', async () => {
+    api.homographyStart.mockResolvedValue({ phase: 'locate', anchor: { x: 0.1, y: 0.2, z: 0.3 } })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.vm.gridShape = 'custom'
+    wrapper.vm.gridCols = 3
+    wrapper.vm.gridRows = 3
+    await wrapper.vm.onHomoStart()
+
+    expect(api.homographyStart).toHaveBeenCalledTimes(1)
+    expect(api.homographyStart).toHaveBeenCalledWith(expect.objectContaining({ shape: 'grid3x3' }))
+    expect(wrapper.vm.homoActive).toBe(true)
+  })
+})
+
 describe('HomographyView onHomoStart 409 冲突重试（issue #1076）', () => {
   beforeEach(() => {
     for (const mock of Object.values(api)) mock.mockReset()

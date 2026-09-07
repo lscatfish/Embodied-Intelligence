@@ -435,6 +435,7 @@
   "gridRows": "Rows",
   "gridStepYMm": "Y step (mm)",
   "gridStepYSame": "same as X",
+  "gridMinPoints": "Calibration options keep only grids with ≥8 points per tier: {cols}×{rows} has only {points} points. Adjust rows/cols so the product is ≥ 8 (e.g. 2×4 / 3×3).",
   "wideSweepHint": "Step size is automatic by default: after centering it is computed from the camera frame so the grid fills the whole photo (corners included) — distortion and far-field homography get real constraints (finish warns on low coverage, issue #670/#734). Uncheck Auto step to override manually (advanced).",
   "startHint": "Flow: place a calibration block in a tray slot → press the suction tip onto the block top center with the teach pendant → Start (anchor recorded in place, arm stays) → automatic optical centering (rough locate → center → photo recheck) → automatic multi-tier sweep (standard/+5cm/+10cm, wider steps on raised tiers) → review → solve and publish the camera model. The cup-tip dual-touch eccentricity is now a separate Tool Calibration page (optional). Slot floor / table are calibrated in the Plane Calibration card below. Done once per site.",
   "progress": "Progress",
