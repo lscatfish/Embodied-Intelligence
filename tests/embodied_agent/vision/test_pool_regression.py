@@ -255,10 +255,16 @@ def test_pool_detection(store, name):
 
 
 def test_pool_summary_table(store):
-    """汇总表（-p -s 可看）：每图每色检出数一览，便于标定后人工扫一眼。"""
+    """汇总表（-p -s 可看）：每图每色检出数一览，便于标定后人工扫一眼。
+
+    检出数语义归 test_pool_detection 断言；此处只锁结构契约：EXPECTED
+    每图与每图检测结果均须托盘六色键齐全，防契约/检测键漂移静默漏色。
+    """
     lines = [f"{'image':<30}" + "".join(f"{c[:3]:>6}" for c in _COLORS)]
     for name in sorted(EXPECTED.keys()):
+        assert set(EXPECTED[name]) == set(_COLORS), f"{name} 预期契约键缺失/多出"
         results = _detect_photo(store, name)
+        assert set(results) == set(_COLORS), f"{name} 检测结果键缺失/多出"
         row = [str(len(results[c])) for c in _COLORS]
         lines.append(f"{name:<30}" + "".join(f"{v:>6}" for v in row))
     print("\n" + "\n".join(lines))
