@@ -12,7 +12,7 @@ import pytest
 
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.placement.composition import PlacementCorrectionStack
-from embodied_agent.robot.placement.math import PickTarget
+from embodied_agent.robot.placement.math import CarriedOrientation, PickTarget
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
 from robot_protocol.compensation_math import RigidCorrection, ToolPushCorrection, apply_world_compensation
@@ -454,6 +454,62 @@ class TestCompensationComposition:
         await service.place_at(_target(x=0.4, y=0.2, z=0.05))
         hover_pose = mock_client.movel.call_args.args[0]
         assert hover_pose.y == pytest.approx(0.2)
+
+
+class TestPlaceOrientedAt:
+    """叠放定向放置（工包 E，issue #1814）：与 place_at 同一三段动作、定向位姿合成。"""
+
+    @staticmethod
+    def _carried() -> CarriedOrientation:
+        quaternion = rpy_to_quaternion(0.0, 0.0, 0.0)
+        grasp = RobotPose(x=0.0, y=0.0, z=0.3, qw=quaternion[0], qx=quaternion[1], qy=quaternion[2], qz=quaternion[3])
+        return CarriedOrientation(source_angle_deg=10.0, grasp_pose=grasp)
+
+    @pytest.mark.asyncio
+    async def test_command_sequence_matches_place_at(self, service, mock_client):
+        """与 place_at 同构：movel(悬停) → descend → release → ascend（共用三段单点）。"""
+        result = await service.place_oriented_at(_target(angle_deg=30.0), self._carried())
+
+        assert result is True
+        calls = mock_client.method_calls
+        assert [call[0] for call in calls] == ["movel", "descend", "release", "ascend"]
+
+    @pytest.mark.asyncio
+    async def test_pose_from_oriented_composition(self, service, mock_client):
+        """悬停位姿 = compute_oriented_place_target（wrap90 角差绕世界 Z 施加）+ hover 间隙。"""
+        target = _target(x=0.4, y=0.2, z=0.06, angle_deg=30.0)
+        carried = self._carried()
+
+        await service.place_oriented_at(target, carried)
+
+        hover_pose: RobotPose = mock_client.movel.call_args.args[0]
+        expected = service.compute_oriented_place_target(target, carried)
+        assert hover_pose.x == pytest.approx(expected.x)
+        assert hover_pose.y == pytest.approx(expected.y)
+        assert hover_pose.quaternion == pytest.approx(expected.quaternion, abs=1e-12)
+
+    def test_compute_oriented_target_ignores_slot_experience_layers(self, service):
+        """栈只取杯尖偏心/高度偏移进纯函数：槽位推压经验不改变定向位姿。"""
+        target = _target(x=0.4, y=0.2, z=0.06, angle_deg=30.0)
+        carried = self._carried()
+        plain = service.compute_oriented_place_target(target, carried)
+
+        _bind_stack(service, tool_push_correction=ToolPushCorrection(forward_m=0.003), learned_yaw_deg=2.0)
+        stacked = service.compute_oriented_place_target(target, carried)
+
+        assert (stacked.x, stacked.y) == pytest.approx((plain.x, plain.y), abs=1e-12)
+        assert stacked.quaternion == pytest.approx(plain.quaternion, abs=1e-12)
+
+    def test_compute_oriented_target_applies_eccentricity(self, service):
+        """栈注入杯尖偏心经纯函数生效（高度偏移同栈验证于 L0 纯函数测试）。"""
+        _bind_stack(service, grip_eccentricity_xy=(0.01, 0.0))
+        target = _target(x=0.4, y=0.2, z=0.06, angle_deg=30.0)
+        carried = self._carried()  # ΔRz = wrap90(30 − 10) = 20°，曝光参考 rz = 0
+        pose = service.compute_oriented_place_target(target, carried)
+
+        expected_dx = 0.01 * (1.0 - math.cos(math.radians(20.0)))
+        expected_dy = 0.01 * (0.0 - math.sin(math.radians(20.0)))
+        assert (pose.x, pose.y) == pytest.approx((0.4 + expected_dx, 0.2 + expected_dy), abs=1e-12)
 
 
 class TestGotoWaypoint:

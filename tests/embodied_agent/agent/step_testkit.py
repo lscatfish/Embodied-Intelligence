@@ -884,6 +884,10 @@ class FakeRobotService:
         self.calls.append(("place_at", target, speeds))
         return True
 
+    async def place_oriented_at(self, target, carried, speeds=None):
+        self.calls.append(("place_oriented_at", target, carried, speeds))
+        return True
+
     async def goto_waypoint(self, name, speed_gear=None):
         self.calls.append(("goto_waypoint", name, speed_gear))
         return True

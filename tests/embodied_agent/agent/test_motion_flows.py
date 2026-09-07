@@ -17,6 +17,8 @@ from testkit_data import SCENE_OBS  # noqa: E402
 
 from embodied_agent.motion.configuration import MotionActionId, MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
+from embodied_agent.robot.placement.math import CarriedOrientation
+from robot_protocol.pose import RobotPose
 
 
 @pytest.mark.asyncio
@@ -76,6 +78,29 @@ async def test_flow_semantics_select_profiles_for_each_business_group(tmp_path: 
     assert robot.calls[3] == ("move_rel", 0.001, 0.0, 0.0, "VERY_SLOW")
     assert robot.calls[4] == ("move_line_to", "manual-pose", "SLOW")
     assert robot.calls[5] == ("reset", "SLOW")
+
+
+@pytest.mark.asyncio
+async def test_task2_oriented_place_reuses_place_profiles(tmp_path: Path) -> None:
+    """叠放定向放置/持块归位（工包 E）：复用放置三键档位，经 place_oriented_at 下发。"""
+    repository = MotionConfigurationRepository.create(tmp_path / "assignments.json")
+    robot = FakeRobotService()
+    manager = MotionManager(repository, robot)
+    flow = await manager.start_task2()
+    carried = CarriedOrientation(source_angle_deg=10.0, grasp_pose=RobotPose())
+
+    await flow.place_on_block("stack-target", carried)
+    await flow.return_to_source("origin-target", carried)
+
+    assert robot.calls[0][0] == "place_oriented_at"
+    assert robot.calls[0][1] == "stack-target"
+    assert robot.calls[0][2] is carried
+    speeds = robot.calls[0][3]
+    # 目录默认：place_approach=MEDIUM / place_descend=SLOW / place_ascend=SLOW（与 place_block 同档）
+    assert (speeds.hover, speeds.descend, speeds.ascend) == ("MEDIUM", "SLOW", "SLOW")
+    assert robot.calls[1][0] == "place_oriented_at"
+    assert robot.calls[1][1] == "origin-target"
+    assert robot.calls[1][3] == speeds
 
 
 @pytest.mark.asyncio
