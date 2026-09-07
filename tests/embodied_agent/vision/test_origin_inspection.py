@@ -129,7 +129,7 @@ def make_reference(tmp_path, *, pose=BASE_POSE) -> OriginReference:
     path = tmp_path / "00_reference.jpeg"
     cv2.imwrite(str(path), scene_image(blocks=[(ORIGIN_WORLD, 30.0, RED_BGR)], pose=pose))
     detected = DETECTION.find_candidates(cv2.imread(str(path)), "")
-    origin_candidates = [c for c in detected if c["guessed_color"] == "RED"]
+    origin_candidates = [c for c in detected if c["guessed_color"] == EN_RED]
     assert origin_candidates, "基准帧未检出原位红块（场景生成异常）"
     corners = origin_candidates[0]["corners_px"]
     return OriginReference(
