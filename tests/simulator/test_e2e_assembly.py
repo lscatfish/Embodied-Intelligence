@@ -305,10 +305,9 @@ async def test_assembly_six_blocks_into_matching_slots(assembly_rig):
         #    解算平面而非块顶；生产链路 = 多目逐实例测量，公式由 vision L1 锁定，
         #    多目真值对照见 e2e/test_multiview_rig.py）。
         #    tray_key 路由自动补偿层 B，缺省行为与无补偿一致。
-        block_top_touch = _BLOCK_TOP_Z + SUCTION_REST_LENGTH  # 块顶接触真值（六块同边长 BLOCK_EDGE）
-        pick_target = replace(block.to_pick_target(), z=block_top_touch - assembly_rig.config.grip_press_m)
+        pick_target = replace(block.to_pick_target(), z=_BLOCK_TOP_TOUCH_Z - assembly_rig.config.grip_press_m)
         assert await robot.pick_at(pick_target)
-        place_target = replace(tray.to_place_target(), z=tray.z + (block_top_touch - table_touch))
+        place_target = replace(tray.to_place_target(), z=tray.z + (_BLOCK_TOP_TOUCH_Z - table_touch))
         assert await robot.place_at(place_target, tray_key=f"T_{block_color.value}")
 
         # 5) 复测：移到该槽正上方（避侧面色带），验证块落预期槽位（OpenCV 后端走落槽测量；
