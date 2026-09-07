@@ -17,7 +17,7 @@ from robot_protocol.pose import RobotPose
 cv2 = pytest.importorskip("cv2")
 
 from camera_model_testkit import ANCHOR_TOUCH, consistent_detection, flange_pose  # noqa: E402
-from color_testkit import EN_RED  # noqa: E402
+from color_testkit import EN_CYAN, EN_RED  # noqa: E402
 
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402
 
@@ -188,6 +188,42 @@ class TestDetectReturnsPlaneZ:
         results = await backend.detect(EN_RED, "obs", flange_pose())
         assert len(results) == 1
         # 30mm 块逐检测估高：z ≈ 该平面接触高度（oracle 角点，亚毫米级）
+        assert results[0].z == pytest.approx(ANCHOR_TOUCH, abs=1e-3)
+
+
+class TestDetectPerColorEdge:
+    """总评审修复（#1812）：面积估高按色取顶面边长——青/粉/棕 28mm 不用 30mm 口径。
+
+    旧路径用配置单值 30mm 估高，28mm 源块系统性偏高约 7%；本测试喂 oracle 角点
+    （28mm 青块投影），锁定按色取值后 z 仍恢复该平面接触高度。
+    """
+
+    @pytest.mark.asyncio
+    async def test_cyan_28mm_block_estimated_with_28mm(self, tmp_path):
+        from camera_model_testkit import build_backend
+
+        from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
+        from embodied_agent.vision.opencv.color_profile import ColorProfileStore
+
+        # 28mm 青块在 plane_touch_z=ANCHOR_TOUCH 处的 oracle 检测（面积 = 28mm 投影）
+        det = consistent_detection((0.42, -0.28), plane_touch_z=ANCHOR_TOUCH, pose=flange_pose(), size_mm=28.0)
+        cv2.imwrite(str(tmp_path / "00_test.jpeg"), np.zeros((960, 1280, 3), dtype=np.uint8))
+
+        store, _b, _archives = build_backend(
+            tmp_path,
+            image_dir=str(tmp_path),
+            color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"),
+        )
+
+        class _StubDetectBackend(OpenCVDetectBackend):
+            def detect_sync(self, path, color, waypoint=None):
+                return [det]
+
+        backend = _StubDetectBackend(store, stored=store.load(), image_dir=str(tmp_path))
+
+        results = await backend.detect(EN_CYAN, "obs", flange_pose())
+        assert len(results) == 1
+        # 按色 28mm 估高：z ≈ 该平面接触高度（若误用 30mm 口径会偏高约 7%，远超 1mm 容差）
         assert results[0].z == pytest.approx(ANCHOR_TOUCH, abs=1e-3)
 
 

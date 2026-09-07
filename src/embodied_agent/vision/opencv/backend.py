@@ -30,6 +30,7 @@ from embodied_agent.vision.opencv.detection_service import DetectionService, Sea
 from embodied_agent.vision.opencv.detector import ColorDetector
 from embodied_agent.vision.opencv.touch_estimate import estimate_touch_zs
 from embodied_agent.vision.surface_geometry import GeometryChangedError, ObservationSurface, TaskGeometry
+from robot_protocol.block_specs import block_edge_m
 from robot_protocol.colors import to_en
 from robot_protocol.pose import RobotPose, quaternion_angle_deg
 
@@ -107,6 +108,8 @@ class OpenCVDetectBackend:
         # 未注入时按 detector/color_profiles 参数现场组合（测试与独立用法保持兼容）。
         self._detection = detection or DetectionService(detector=detector, color_profiles=color_profiles)
         self._capture_observer = capture_observer
+        # 面积估高按色取 block_specs.block_edge_m（总评审修复）；本字段降级为
+        # 九色词汇外未知颜色的兜底初值（旧路径配置单值语义保留）
         self._block_edge_mm = float(block_edge_mm)
         # 运行时畸变开关（issue #670 期 1）：构造期捕获，仅 .env 重启生效；
         # 关闭时加载的模型为 effective_camera_model 零畸变等效视图
@@ -287,7 +290,15 @@ class OpenCVDetectBackend:
         if plane == PLANE_SLOT_FLOOR:
             plane_touch_zs: list[float | None] = [archives.slot_floor_touch_z] * len(detections)
         else:
-            plane_touch_zs = await estimate_touch_zs(model, detections, capture_pose, self._block_edge_mm)
+            # 面积估高按色取顶面边长（总评审修复：block_edge_m 九色单点的第四消费方）——
+            # 青/粉/棕 28mm 源块若沿用 30mm 口径估高会系统性偏高约 7%，抓取 z 随之偏移。
+            # 九色词汇外的未知颜色回退构造期 block_edge_mm 兜底初值，保持旧降级路径语义
+            # （VM 后端/未标定的校准交叉校验仍是面积口径估算，正式任务走 C 表面解算）。
+            try:
+                size_mm = block_edge_m(to_en(color)) * 1000.0
+            except ValueError:
+                size_mm = self._block_edge_mm
+            plane_touch_zs = await estimate_touch_zs(model, detections, capture_pose, size_mm)
         return self._solve_batch(model, path, color, waypoint, capture_pose, plane, plane_touch_zs, detections)
 
     def _solve_batch(
