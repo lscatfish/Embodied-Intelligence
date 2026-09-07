@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.agent.context import TaskCancelledError
@@ -487,29 +487,19 @@ class AssemblySequence:
             confirmation=confirmation,
         )
 
-    # ─── 观察位辅助（旧 VM 兼容路径委托同一实现） ───
+    # ─── 观察位辅助（旧 VM 兼容路径委托同一实现；公共函数见模块级） ───
 
     def obs_station(self, area: Literal["source", "target"]) -> tuple[str, str]:
         """本区观察位（示教点位, 标定属主）：首选观察位（issue #341）优先，缺省回落主观察位。"""
-        return self._workspace.preferred_station(area) or _DEFAULT_STATIONS[area]
+        return resolve_obs_station(self._workspace, area)
 
     async def goto_area_obs(
         self, area: Literal["source", "target"], motion: Task2Motion, *, reobserve: bool = False
     ) -> None:
         """移动到本区观察位（首选位优先）；非主观察位的 goto 走采样动作（为任意站位设计）。"""
         waypoint, _owner = self.obs_station(area)
-        if waypoint == _DEFAULT_STATIONS[area][0]:
-            if area == "source":
-                move = motion.move_to_source_observation
-            else:
-                move = motion.reobserve_target if reobserve else motion.move_to_target_observation
-        else:
-            move = (
-                (lambda: motion.sample_source_prior(waypoint))
-                if area == "source"
-                else (lambda: motion.sample_target_prior(waypoint))
-            )
-        await self._goto_obs(waypoint, move)
+        move = obs_move_for(waypoint, area, motion, reobserve=reobserve)
+        await goto_observation(self._robot, self._log, waypoint, move)
 
     def prior_hint_for_tray(self, color: str) -> tuple[float, float] | None:
         """槽色（中文）的建图先验作消歧 hint（旧 VM 路径委托同一实现）。"""
@@ -521,14 +511,8 @@ class AssemblySequence:
         return priors[0] if priors else None
 
     async def _goto_obs(self, waypoint: str, move) -> None:
-        """移动到观察位；当前已在该点位（位置容差内）则跳过运动（issue #188）。"""
-        target = self._robot.waypoint_pose(waypoint)
-        if target is not None:
-            pose = await self._robot.get_pose()
-            if math.dist((pose.x, pose.y, pose.z), (target.x, target.y, target.z)) < OBS_SKIP_TOLERANCE_M:
-                self._log("robot", "obs_skip", f"已在观察位 {waypoint}，跳过 goto")
-                return
-        await move()
+        """移动到观察位（跳过判定单点在模块级 goto_observation，issue #188）。"""
+        await goto_observation(self._robot, self._log, waypoint, move)
 
     # ─── 内部 ───
 
@@ -541,6 +525,50 @@ class AssemblySequence:
         if self._measurement is None:
             raise RuntimeError("等高序列需要归中测量接线（CenteredMeasurement）")
         return self._measurement
+
+
+def resolve_obs_station(workspace: "AssemblyWorkspace | None", area: Literal["source", "target"]) -> tuple[str, str]:
+    """本区观察位（示教点位, 标定属主）：首选观察位（issue #341）优先，缺省回落主观察位。
+
+    序列与恢复协调（工包 F，issue #1815）共用的单一事实源；``workspace`` 为 None
+    = 无首选位（直接回落缺省主观察位，测试边界）。
+    """
+    preferred = workspace.preferred_station(area) if workspace is not None else None
+    return preferred or _DEFAULT_STATIONS[area]
+
+
+def obs_move_for(
+    waypoint: str, area: Literal["source", "target"], motion: "Task2Motion", *, reobserve: bool = False
+) -> "Callable[[], Awaitable[bool]]":
+    """观察位 → 移动动作：缺省主观察位走所在区语义动作，其余任意站位（首选位/子点）
+    走采样动作（为任意站位设计）。序列与恢复共用（工包 F 单一事实源）。"""
+    if waypoint == _DEFAULT_STATIONS[area][0]:
+        if area == "source":
+            return motion.move_to_source_observation
+        return motion.reobserve_target if reobserve else motion.move_to_target_observation
+    if area == "source":
+        return lambda: motion.sample_source_prior(waypoint)
+    return lambda: motion.sample_target_prior(waypoint)
+
+
+async def goto_observation(
+    robot: "RobotService",
+    log: "Callable[[str, str, str], None]",
+    waypoint: str,
+    move: "Callable[[], Awaitable[bool]]",
+) -> bool:
+    """移动到观察位；当前已在该点位（位置容差内）则跳过运动（issue #188）。
+
+    序列与恢复（工包 F）共用的跳过判定单点，不各自复制容差语义；返回移动
+    动作结果（已在位跳过返回 True，恢复链据此判「未完成」硬故障）。
+    """
+    target = robot.waypoint_pose(waypoint)
+    if target is not None:
+        pose = await robot.get_pose()
+        if math.dist((pose.x, pose.y, pose.z), (target.x, target.y, target.z)) < OBS_SKIP_TOLERANCE_M:
+            log("robot", "obs_skip", f"已在观察位 {waypoint}，跳过 goto")
+            return True
+    return bool(await move())
 
 
 def _selection_to_surface_measurement(result: VisionSelectionResult, surface: ObservationSurface) -> SurfaceMeasurement:
@@ -573,4 +601,7 @@ __all__ = [
     "AssemblySequence",
     "AssemblySequenceError",
     "OBS_SKIP_TOLERANCE_M",
+    "goto_observation",
+    "obs_move_for",
+    "resolve_obs_station",
 ]

@@ -111,6 +111,19 @@ class AgentOrchestrator:
                 self._log("agent", "asr_ignored", "放置校正会话占用机械臂，忽略普通任务指令")
             return
 
+        # ERROR 停留（工包 F，issue #1815）：语音通道与文字/GUI 同开复位——复位是
+        # ERROR 的主要出路（播报正提示「请检查后执行复位」，说了复位被忽略会困惑）；
+        # stop 受理但保持停留（重复 stop 不清闩），其余指令提示先行复位
+        if self.state is AgentState.ERROR:
+            fuzzy = fuzzy_match(text)
+            if fuzzy == "reset":
+                await self.handle_reset()
+            elif fuzzy == "stop":
+                await self.handle_stop()
+            else:
+                self._log("agent", "asr_ignored", "任务异常停止中，须先执行复位", level="error")
+            return
+
         # 任务执行中：只响应"停止/复位"（fuzzy 快速匹配，不走大模型）
         if self.state in _EXECUTING_STATES:
             fuzzy = fuzzy_match(text)
@@ -281,22 +294,14 @@ class AgentOrchestrator:
             # （吸盘可能仍持有物块/去向不明）——不自动复位、不播"已复位"、
             # 不标记任务完成；捕获顺序在通用 Exception 之前
             self._log("agent", f"{task.name}_halted", f"第{exc.step}步 phase={exc.phase}: {exc}", level="error")
-            try:
-                await self.ctx.announcer.announce_and_wait("任务执行出错，机械臂状态待确认，请检查后执行复位")
-            except Exception as speak_exc:  # noqa: BLE001 - 播报失败不得阻塞 ERROR 停留
-                self._log("agent", f"{task.name}_halt_speak_failed", str(speak_exc))
-            await self._halt_to_error(task, str(exc))
+            await self._announce_and_halt(task, str(exc))
             return
         except Exception as exc:  # noqa: BLE001 - 未预期错误 → 复位回 IDLE
             self._log("agent", f"{task.name}_error", str(exc))
             if not task.automatic_recovery_allowed:
                 # 持块/在途异常（工包 F）：自动释放/回原点会在未知位置松开吸盘，
                 # 与 HaltRequired 同通道 ERROR 停留
-                try:
-                    await self.ctx.announcer.announce_and_wait("任务执行出错，机械臂状态待确认，请检查后执行复位")
-                except Exception as speak_exc:  # noqa: BLE001 - 播报失败不得阻塞 ERROR 停留
-                    self._log("agent", f"{task.name}_halt_speak_failed", str(speak_exc))
-                await self._halt_to_error(task, f"任务执行异常: {exc}")
+                await self._announce_and_halt(task, f"任务执行异常: {exc}")
                 return
             # 异常路径必须有语音反馈（issue #206）：否则用户视角是"灵异卡死"
             try:
@@ -426,6 +431,18 @@ class AgentOrchestrator:
         hub = self.ctx.gui.motion_hub if self.ctx.gui is not None else None
         if hub is not None:
             hub.latch("agent", reason=reason)
+
+    async def _announce_and_halt(self, task: BaseTask, reason: str) -> None:
+        """ERROR 停留播报 + 停留（工包 F 两分支共用，评审修复 S2）。
+
+        播报失败不得阻塞停留（吞异常留日志）；播报文案只指向「检查后复位」，
+        不宣称已复位。
+        """
+        try:
+            await self.ctx.announcer.announce_and_wait("任务执行出错，机械臂状态待确认，请检查后执行复位")
+        except Exception as speak_exc:  # noqa: BLE001 - 播报失败不得阻塞 ERROR 停留
+            self._log("agent", f"{task.name}_halt_speak_failed", str(speak_exc))
+        await self._halt_to_error(task, reason)
 
     async def _recover_to_idle(self, task: BaseTask) -> None:
         """异常/失败后恢复到 IDLE。"""

@@ -343,3 +343,29 @@ class TestStopInFlight:
 
             await orch.handle_text_command("复位")
             assert orch.state is AgentState.IDLE
+
+
+class TestErrorVoiceReset:
+    """ERROR 态语音复位入口（评审修复 SP2）：与文字/GUI 通道同开复位。"""
+
+    @pytest.mark.asyncio
+    async def test_voice_reset_clears_error_and_latch(self, tmp_path, monkeypatch, wait_until):
+        """ERROR 停留时语音「复位」→ 严格复位成功 → 解闩回 IDLE（与文字通道同语义）。"""
+        orch, ctx, gui, _client = await TestErrorResetFlow._halted_orch(tmp_path, monkeypatch, wait_until)
+        assert orch.state is AgentState.ERROR
+
+        await ctx.speech.emit_asr("复位")
+
+        assert orch.state is AgentState.IDLE
+        assert gui.motion_hub.latched is None
+        assert any("已复位" in s for s in ctx.speech.spoken)  # 语音路径 announce=True
+
+    @pytest.mark.asyncio
+    async def test_voice_other_commands_rejected_in_error(self, tmp_path, monkeypatch, wait_until):
+        """ERROR 态非复位/停止语音被拒绝（提示先行复位），停留保持。"""
+        orch, _ctx, gui, _client = await TestErrorResetFlow._halted_orch(tmp_path, monkeypatch, wait_until)
+
+        await orch.ctx.speech.emit_asr("开始装配")
+
+        assert orch.state is AgentState.ERROR
+        assert gui.motion_hub.latched == "agent"

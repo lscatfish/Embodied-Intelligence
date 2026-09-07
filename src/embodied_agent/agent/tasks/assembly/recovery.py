@@ -13,13 +13,15 @@ measurement/cancel（+站位提供接缝 ``stations``），不复制几何/运�
    几何指纹变化（GeometryChangedError）——不尝试移动放回，halted 停止；
 2. **可恢复感知故障**（已完成 pick 及 GETPOSE、通信正常）才进入原位检查；
    动作经 Task2Motion；过程中任何异常回步骤 1，不二次恢复自身；
-3. 源观察位真实 GETPOSE + 原位基准（C 的 inspect_source_origin）：
+3. 本步冻结的源观察站位（首选观察位与序列同源，issue #341）真实 GETPOSE +
+   原位基准（C 的 inspect_source_origin）：
    ``original_present`` → not_picked（不释放、不再抓、不执行失败指令，
    继续独立步骤）；
 4. **原位 empty 才允许归还**，且需携带证据（inspect_carried_block 两帧基线）
    确认块随工具；视觉不知道时返 unknown 不猜；
-5. 原位 blocked/unknown：halted 保留吸盘，不猜安全释放点；unknown 可试本区
-   已配置子观察点，全部耗尽即停止，不要求现场人工移动；
+5. 原位 blocked/unknown：可试本区已配置子观察点复核（当前视角可能无法同时
+   看到原位与携带块），全部耗尽即 halted 保留吸盘，不猜安全释放点，不要求
+   现场人工移动；
 6. 归还目标 = 源顶 T+H（**不减抓取 press_m**）、角取原始源角、xy 用 origin
    记录的原始地点（不跟随别的移动块）；
 7. 归还抬升后按 SOURCE_BLOCK 表面复检，成功才 returned；失败 halted，不触碰
@@ -44,6 +46,11 @@ from embodied_agent.agent.tasks.assembly.models import (
     RecoveryDisposition,
     RecoveryOutcome,
 )
+from embodied_agent.agent.tasks.assembly.sequence import (
+    goto_observation,
+    obs_move_for,
+    resolve_obs_station,
+)
 from embodied_agent.robot.client import RobotCommandError
 from embodied_agent.robot.placement.math import PickTarget
 from embodied_agent.vision.surface_geometry import (
@@ -52,13 +59,13 @@ from embodied_agent.vision.surface_geometry import (
     ObservationSurface,
 )
 from robot_protocol.colors import to_zh
-from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 if TYPE_CHECKING:
     from embodied_agent.agent.context import CancellationGuard
     from embodied_agent.agent.tasks.assembly.models import AssemblyStepState, PickOrigin
     from embodied_agent.agent.tasks.assembly.prior import MappingStation
     from embodied_agent.agent.tasks.observation_stations import StationProvider
+    from embodied_agent.agent.workspace import AssemblyWorkspace
     from embodied_agent.motion.flows.task2 import Task2Motion
     from embodied_agent.motion.optical_centering import CenteredMeasurement
     from embodied_agent.robot.service import RobotService
@@ -71,17 +78,35 @@ if TYPE_CHECKING:
 # （not_detected/layer_unresolved = 无落点证据，块去向不明）
 _LANDING_EVIDENCE_FAILURES = frozenset({"out_of_tolerance", "out_of_footprint"})
 
-# 区主观察位（恢复检查的基准视角；与 sequence._DEFAULT_STATIONS 同一定义）
-_MAIN_WAYPOINTS: dict[str, str] = {"source": SOURCE_AREA_OBS, "target": TARGET_AREA_OBS}
+# 硬故障异常类型（工包 F 流程第 1 条）：运动/通信/几何失效——不尝试移动放回
+HARD_FAULT_EXCEPTIONS = (RobotCommandError, ConnectionError, GeometryChangedError)
+
+
+def is_hard_fault(exc: BaseException) -> bool:
+    """沿异常链识别硬故障（运动/通信/几何，工包 F issue #1815 流程第 1 条）。
+
+    序列异常以 ``AssemblySequenceError`` 包装上抛（``from exc`` 保因），恢复
+    分派前用它判定：硬故障不进入原位检查/归还（在途运动位置未知，不存在
+    可证明安全的自动放回）。链深 3 层覆盖序列驱动的单层包装与直传两种形态。
+    """
+    node: BaseException | None = exc.__cause__
+    for _ in range(3):
+        if node is None:
+            return False
+        if isinstance(node, HARD_FAULT_EXCEPTIONS):
+            return True
+        node = node.__cause__
+    return False
 
 
 class AssemblyRecovery:
     """恢复协调服务（工包 F，issue #1815）：编排 C 的判定算法与 E 的归还运动。
 
-    构造窄依赖与 ``AssemblyStepExecutor`` 同款；``stations`` 提供源/目标区
-    观察站位序（主位 + 子点，恢复检查的子点遍历用），``measurement`` 为归中
-    复检同形入口（None = 单拍 ``measure_block_on_surface`` 直连）。均为可选
-    接线：缺省 None 时子点不可用（携带双帧不可得即 halted，不猜）。
+    构造窄依赖与 ``AssemblyStepExecutor`` 同款（``workspace`` 用于与序列同源的
+    首选观察位解析，issue #341）；``stations`` 提供源/目标区观察站位序（主位 +
+    子点，恢复检查的子点遍历用），``measurement`` 为归中复检同形入口（None =
+    单拍 ``measure_block_on_surface`` 直连）。可选接线缺省 None 时子点不可用
+    （携带双帧不可得即 halted，不猜）、观察位回落缺省主观察位（测试边界）。
     """
 
     def __init__(
@@ -91,6 +116,7 @@ class AssemblyRecovery:
         log: Callable[[str, str, str], None],
         cancel: CancellationGuard,
         *,
+        workspace: AssemblyWorkspace | None = None,
         measurement: CenteredMeasurement | None = None,
         stations: StationProvider | None = None,
     ):
@@ -98,6 +124,7 @@ class AssemblyRecovery:
         self._vision = vision
         self._log = log
         self._cancel = cancel
+        self._workspace = workspace
         self._measurement = measurement
         self._stations = stations
 
@@ -164,23 +191,30 @@ class AssemblyRecovery:
         origin = state.origin
         carried_orientation = state.carried_orientation
         geometry = state.geometry
-        # 前置：已完成 pick 及 GETPOSE（carried_orientation 在场）+ 原位基准 + 任务几何
-        if state.phase is AssemblyPhase.PICK_IN_PROGRESS or carried_orientation is None:
-            return self._halted("抓取在途/未取得持块姿态，去向不明，停止")
+        # 前置：已完成 pick 及 GETPOSE（carried_orientation 在场）+ 原位基准 + 任务几何。
+        # 抓取/放置在途（工包 F 评审修复 SP1）：place 运动中途故障时臂在下降/接近途中
+        # 位置未知，不存在可证明安全的自动放回——直接 halted 不移动
+        if (
+            state.phase in (AssemblyPhase.PICK_IN_PROGRESS, AssemblyPhase.PLACE_IN_PROGRESS)
+            or carried_orientation is None
+        ):
+            return self._halted("抓取/放置在途或未取得持块姿态，去向不明，停止")
         if origin is None or geometry is None:
             return self._halted("缺少原位基准或任务几何，不能自动归还")
         if not self._robot.is_connected:
             return self._halted("机械臂未连接，停止恢复")
 
-        # 原位检查：源主观察位 → unknown 时子点重试；blocked 是明确占用结论不换视角猜
-        inspection = await self._inspect_origin(SOURCE_AREA_OBS, origin.reference, geometry, motion=motion)
-        used_waypoints = {SOURCE_AREA_OBS}
-        if inspection.state == "unknown":
+        # 原位检查：本步冻结的源观察站位起（preferred/缺省主位，与序列同源）；
+        # blocked/unknown 可试本区已配置子观察点复核（规格第 5 条），全部耗尽即停止
+        start_waypoint = self._obs_waypoint("source")
+        inspection = await self._inspect_origin(start_waypoint, origin.reference, geometry, motion=motion)
+        used_waypoints = {start_waypoint}
+        if inspection.state in ("blocked", "unknown"):
             for station in self._sub_stations("source"):
                 self._cancel.checkpoint()
                 inspection = await self._inspect_origin(station.waypoint, origin.reference, geometry, motion=motion)
                 used_waypoints.add(station.waypoint)
-                if inspection.state != "unknown":
+                if inspection.state not in ("blocked", "unknown"):
                     break
 
         if inspection.state == "original_present":
@@ -278,7 +312,7 @@ class AssemblyRecovery:
         self, area: Literal["source", "target"], motion: Task2Motion, *, waypoint: str | None = None
     ) -> CarriedObservationFrame | None:
         """在指定观察点拍一帧（帧 = 已拍好的图 + 真实 GETPOSE + 点位名）。"""
-        point = waypoint or _MAIN_WAYPOINTS[area]
+        point = waypoint or self._obs_waypoint(area)
         await self._goto_obs(point, area, motion)
         self._cancel.checkpoint()
         pose = await self._robot.get_pose()
@@ -288,9 +322,9 @@ class AssemblyRecovery:
         return CarriedObservationFrame(image_path=image_path, capture_pose=pose, waypoint=point)
 
     def _alternative_waypoints(self, area: Literal["source", "target"], used: set[str]) -> list[str]:
-        """携带检查第二帧候选点：本区子观察点（配置顺序）优先，再回落主观察位。"""
+        """携带检查第二帧候选点：本区子观察点（配置顺序）优先，再回落本步观察站位。"""
         candidates = [station.waypoint for station in self._sub_stations(area) if station.waypoint not in used]
-        main = _MAIN_WAYPOINTS[area]
+        main = self._obs_waypoint(area)
         if main not in used:
             candidates.append(main)
         return candidates
@@ -308,14 +342,15 @@ class AssemblyRecovery:
     async def _measure_returned(
         self, state: AssemblyStepState, origin: PickOrigin, geometry: TaskGeometry, *, motion: Task2Motion
     ) -> SurfaceMeasurement:
-        """归还后复检：回源主观察位，SOURCE_BLOCK 表面口径、期望点 = origin 原始位置。"""
-        await self._goto_obs(SOURCE_AREA_OBS, "source", motion)
+        """归还后复检：回本步源观察站位，SOURCE_BLOCK 表面口径、期望点 = origin 原始位置。"""
+        waypoint = self._obs_waypoint("source")
+        await self._goto_obs(waypoint, "source", motion)
         self._cancel.checkpoint()
         color = to_zh(state.task.block_color)
         if self._measurement is not None:
             return await self._measurement.measure_on_surface(
                 color,
-                waypoint=SOURCE_AREA_OBS,
+                waypoint=waypoint,
                 geometry=geometry,
                 surface=ObservationSurface.SOURCE_BLOCK,
                 expected_xy=origin.position,
@@ -325,28 +360,29 @@ class AssemblyRecovery:
         return await self._vision.measure_block_on_surface(
             color,
             pose,
-            waypoint=SOURCE_AREA_OBS,
+            waypoint=waypoint,
             geometry=geometry,
             surface=ObservationSurface.SOURCE_BLOCK,
             expected_xy=origin.position,
         )
 
     async def _goto_obs(self, waypoint: str, area: Literal["source", "target"], motion: Task2Motion) -> None:
-        """移动到观察点：主观察位走所在区语义动作，子点走采样动作（与序列同款）。"""
-        if waypoint == _MAIN_WAYPOINTS[area]:
-            move = motion.move_to_source_observation if area == "source" else motion.move_to_target_observation
-            ok = await move()
-        else:
-            sample = motion.sample_source_prior if area == "source" else motion.sample_target_prior
-            ok = await sample(waypoint)
+        """移动到观察点（动作选择与跳过判定复用 sequence 公共单点）；未完成即硬故障。"""
+        move = obs_move_for(waypoint, area, motion, reobserve=area == "target")
+        ok = await goto_observation(self._robot, self._log, waypoint, move)
         if not ok:
             raise RobotCommandError(f"移动到观察点 {waypoint} 未完成，停止恢复")
 
+    def _obs_waypoint(self, area: Literal["source", "target"]) -> str:
+        """本步观察站位（示教点位名）：首选观察位（issue #341）优先，与序列同源。"""
+        return resolve_obs_station(self._workspace, area)[0]
+
     def _sub_stations(self, area: Literal["source", "target"]) -> list[MappingStation]:
-        """本区子观察点（主位之外，配置顺序）；未接线 stations 返回空。"""
+        """本区子观察点（本步观察站位之外，配置顺序）；未接线 stations 返回空。"""
         if self._stations is None:
             return []
-        return [station for station in self._stations.stations(area) if station.waypoint != _MAIN_WAYPOINTS[area]]
+        main = self._obs_waypoint(area)
+        return [station for station in self._stations.stations(area) if station.waypoint != main]
 
     def _require_geometry(self, state: AssemblyStepState) -> TaskGeometry:
         if state.geometry is None:
@@ -372,4 +408,4 @@ def _images(*paths: str | None) -> tuple[str, ...]:
     return tuple(dict.fromkeys(path for path in paths if path))
 
 
-__all__ = ["AssemblyRecovery"]
+__all__ = ["AssemblyRecovery", "HARD_FAULT_EXCEPTIONS", "is_hard_fault"]

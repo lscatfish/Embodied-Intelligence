@@ -78,6 +78,7 @@ TASK_SPECS: tuple[TaskSpec, ...] = (
                 vision=ctx.vision,
                 log=ctx.log,
                 cancel=ctx.cancel,
+                workspace=ctx.workspace,
                 stations=ctx.stations,
             ),
         ),
