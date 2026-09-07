@@ -33,7 +33,9 @@ from embodied_agent.vision.opencv.backend import (  # noqa: E402
 )
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample  # noqa: E402
 from embodied_agent.vision.service import VisionService  # noqa: E402
-from robot_protocol.colors import ZH_TO_EN  # noqa: E402
+
+# 建档/观测锁定托盘六色（#1812：TRAY_COLORS_*，青/粉/棕无槽位不入槽检测）
+from robot_protocol.colors import TRAY_COLORS_EN, TRAY_COLORS_ZH  # noqa: E402
 
 
 class FakeMultiColorBackend(OpenCVDetectBackend):
@@ -62,7 +64,7 @@ def _make_opencv_ctx(tmp_path, *, profile_colors=None):
     ctx.config.vision_backend = "opencv"
     color_profiles = ColorProfileStore(base_dir=tmp_path / "colors")
     sample = ColorSample(ranges=[{"H": (0, 10), "S": (80, 255), "V": (80, 255)}], area=1000)
-    for color in profile_colors if profile_colors is not None else set(ZH_TO_EN.values()):
+    for color in profile_colors if profile_colors is not None else set(TRAY_COLORS_EN):
         color_profiles.add_sample(WAYPOINT_TARGET_OBS, color, sample)
     backend = FakeMultiColorBackend(color_profiles, tmp_path)
     ctx.vision = VisionService(vm, backend, frame_source=VmFrameSource(vm))
@@ -82,7 +84,7 @@ class TestSingleStationMappingOpenCV:
         )
 
         assert robot.commands.count("MOVEJ") == 1
-        assert backend.multi_calls == [(WAYPOINT_TARGET_OBS, tuple(ZH_TO_EN), PLANE_SLOT_FLOOR)]
+        assert backend.multi_calls == [(WAYPOINT_TARGET_OBS, tuple(TRAY_COLORS_ZH), PLANE_SLOT_FLOOR)]
         assert ctx.workspace.mapped_count() == 6
 
     @pytest.mark.asyncio

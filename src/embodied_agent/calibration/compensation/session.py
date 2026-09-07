@@ -69,7 +69,7 @@ from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
 from embodied_agent.motion.optical_centering import CenteredMeasurement
 from embodied_agent.robot.motion_hub import MotionBusyError, MotionControlHub
-from robot_protocol.colors import to_en
+from robot_protocol.colors import TRAY_COLORS_EN, to_en
 from robot_protocol.compensation_math import PlaceHeadingFrame, ToolPushCorrection
 from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.pose import RobotPose
@@ -79,7 +79,9 @@ from robot_protocol.workspace_keys import constellation_key
 SOURCE_WAYPOINT = SOURCE_AREA_OBS
 TARGET_WAYPOINT = TARGET_AREA_OBS
 DEFAULT_ROUNDS = 3
-DEFAULT_COLORS = ("RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE")
+# 缺省补偿双射取托盘六色（#1812 裁决：托盘补偿域 = TRAY_COLORS_EN 派生，
+# 不随九色词表扩成九块双射；正式装配只放六槽色）
+DEFAULT_COLORS = tuple(TRAY_COLORS_EN)
 VERIFY_PER_BLOCK_LIMIT_MM = 0.4
 VERIFY_MEAN_LIMIT_MM = 0.3
 MIN_ACCEPTED_SAMPLES = 4
