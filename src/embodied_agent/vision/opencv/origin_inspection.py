@@ -5,8 +5,11 @@
 四态裁决 empty / original_present / blocked / unknown——
 
 ① 原位区域还原：基准帧块顶轮廓先按 SOURCE_BLOCK 还原世界 XY（消去顶面透视），
-   再视为台面 T 平面足迹，用当前真实位姿重投影到当前帧 ROI 与外侧环带
-   （不能直接拿原始像素轮廓当台面 footprint）；所有顶点及环带完整在图内，
+   再视为台面 T 平面足迹分投两帧——当前位姿重投影得当前帧 ROI 与外侧环带
+   （不拿原始像素轮廓当台面 footprint）；基准帧环带内界让开块体剪影像——
+   同一世界足迹四角在台面 T 与块顶 SOURCE_BLOCK 两高度各重投影一次取八点
+   凸包（竖直棱柱的针孔投影恰为顶/底面投影凸包，任意相机倾角下精确，不靠
+   环带缓冲吸收视差），外界为足迹外扩；所有顶点及环带完整在图内，
    否则不可判定。
 ② 基准帧环带须干净：环带内不得有任何九色候选足迹/明显边界/曝光饱和，
    有效背景样本不足亦不可判定；背景外观用环带 Lab 稳健中位数与 MAD 表达。
@@ -33,6 +36,7 @@ from typing import Literal
 import cv2
 import numpy as np
 
+from embodied_agent.camera.model import GlobalCameraModel
 from embodied_agent.vision.opencv.detection_service import DetectionService
 from embodied_agent.vision.surface_geometry import (
     CarriedObservationFrame,
@@ -189,6 +193,200 @@ def _mean_edge_m(world_mm: list[tuple[float, float]]) -> float:
     return sum(edge_lengths_m(world_mm)) / 4.0
 
 
+@dataclass(frozen=True)
+class _Verdict:
+    """四态判定子函数的结构化结论（主入口统一装配 OriginInspection）。"""
+
+    state: str
+    reason: str
+    image_path: str = ""  # 空 = 当前帧；基准帧证据问题填基准帧路径
+
+
+@dataclass(frozen=True)
+class _OriginRegion:
+    """原位区域还原结果：同一台面世界足迹在两帧上的 ROI/环带像素。"""
+
+    roi_px: list[tuple[float, float]]  # 当前帧 ROI（台面足迹重投影）
+    band_inner_px: list[tuple[float, float]]  # 当前帧环带内界
+    outer_px: list[tuple[float, float]]  # 当前帧环带外界
+    ref_inner_band_px: list[tuple[float, float]]  # 基准帧环带内界（块体剪影凸包 + 内缩缓冲）
+    ref_outer_px: list[tuple[float, float]]  # 基准帧环带外界
+    ref_edge_m: float  # 基准轮廓解算边长（规格比较基准）
+    top_z: float  # SOURCE_BLOCK 接触高度
+
+
+def _block_silhouette_px(
+    model: GlobalCameraModel,
+    world_corners_mm: list[tuple[float, float]],
+    *,
+    capture_pose: RobotPose,
+    table_z: float,
+    top_z: float,
+) -> list[tuple[float, float]]:
+    """块体剪影像（凸序顶点）：世界足迹四角分别在台面 T 与块顶 SOURCE_BLOCK 两高度
+    重投影，取八点凸包——竖直棱柱的针孔投影恰为顶/底面投影的凸包，任意相机倾角
+    下精确（斜装时顶面像相对足迹像的视差溢出被剪影天然覆盖，不靠缓冲吸收）。
+    """
+    points = [model.world_to_pixel(x, y, capture_pose=capture_pose, plane_touch_z=table_z) for x, y in world_corners_mm]
+    points += [model.world_to_pixel(x, y, capture_pose=capture_pose, plane_touch_z=top_z) for x, y in world_corners_mm]
+    hull = cv2.convexHull(np.array(points, dtype=np.float32)).reshape(-1, 2)
+    return [(float(u), float(v)) for u, v in hull]
+
+
+def _restore_origin_region(
+    *, reference: OriginReference, capture_pose: RobotPose, geometry: TaskGeometry, policy: OriginInspectionPolicy
+) -> _OriginRegion:
+    """① 原位区域还原：基准帧块顶轮廓按 SOURCE_BLOCK 还原世界 XY（消去顶面透视），
+    视为台面 T 平面足迹后分投两帧——当前位姿重投影得当前帧 ROI/环带（台面 T
+    高度）；基准帧环带内界取块体剪影像（凸包，让开斜装视差溢出），外界为足迹
+    外扩。不拿原始像素轮廓当台面 footprint。
+    """
+    model = geometry.model
+    top_z = geometry.contact_z(ObservationSurface.SOURCE_BLOCK)
+    world_corners_mm = model.transform_points(
+        list(reference.corners_px), capture_pose=reference.capture_pose, plane_touch_z=top_z
+    )
+    table_z = geometry.table_touch_z_m
+    edge_m = block_edge_m(reference.color)
+    inner_ratio = (edge_m + 2.0 * _BAND_INNER_GAP_M) / edge_m
+    outer_ratio = (edge_m + 2.0 * (_BAND_INNER_GAP_M + policy.ring_width_m)) / edge_m
+    roi_px = [model.world_to_pixel(x, y, capture_pose=capture_pose, plane_touch_z=table_z) for x, y in world_corners_mm]
+    ref_silhouette_px = _block_silhouette_px(
+        model, world_corners_mm, capture_pose=reference.capture_pose, table_z=table_z, top_z=top_z
+    )
+    ref_outer_base_px = [
+        model.world_to_pixel(x, y, capture_pose=reference.capture_pose, plane_touch_z=table_z)
+        for x, y in world_corners_mm
+    ]
+    return _OriginRegion(
+        roi_px=roi_px,
+        band_inner_px=_scaled_polygon(roi_px, inner_ratio),
+        outer_px=_scaled_polygon(roi_px, outer_ratio),
+        ref_inner_band_px=_scaled_polygon(ref_silhouette_px, inner_ratio),
+        ref_outer_px=_scaled_polygon(ref_outer_base_px, outer_ratio),
+        ref_edge_m=_mean_edge_m(world_corners_mm),
+        top_z=top_z,
+    )
+
+
+def _reference_band_background(
+    *,
+    reference: OriginReference,
+    region: _OriginRegion,
+    waypoint: str,
+    detection: DetectionService,
+    policy: OriginInspectionPolicy,
+) -> tuple[np.ndarray, np.ndarray] | _Verdict:
+    """② 基准帧环带检查：环带干净（无候选覆盖/强边界/曝光饱和）且背景证据充分。
+
+    通过返回 (Lab 中位数, MAD)；不可判定返回 _Verdict（unknown，路径指基准帧）。
+    """
+    reference_img = cv2.imread(reference.image_path)
+    if reference_img is None:
+        return _Verdict("unknown", "原始基准图像不可读", reference.image_path)
+    if not _polygon_vertices_in_image(region.ref_outer_px, *reference_img.shape[:2][::-1]):
+        return _Verdict("unknown", "原始基准帧环带越界", reference.image_path)
+    ref_band_mask = _band_mask(reference_img.shape, region.ref_outer_px, region.ref_inner_band_px)
+    for candidate in detection.find_candidates(reference_img, waypoint):
+        cand_center = (float(candidate["center_u"]), float(candidate["center_v"]))
+        cand_corners = [(float(px[0]), float(px[1])) for px in candidate["corners_px"]]
+        if _point_in_band(cand_center, region.ref_outer_px, region.ref_inner_band_px) or any(
+            _point_in_band(corner, region.ref_outer_px, region.ref_inner_band_px) for corner in cand_corners
+        ):
+            return _Verdict("unknown", f"基准帧环带被 {candidate['guessed_color']} 候选覆盖", reference.image_path)
+    _ref_lab, ref_med, ref_mad, ref_failure = _band_stats(reference_img, ref_band_mask, policy=policy)
+    if ref_failure is not None:
+        return _Verdict("unknown", f"基准帧{ref_failure}", reference.image_path)
+    return ref_med, ref_mad
+
+
+def _judge_candidate_occupation(
+    *,
+    reference: OriginReference,
+    region: _OriginRegion,
+    current_img: np.ndarray,
+    capture_pose: RobotPose,
+    geometry: TaskGeometry,
+    waypoint: str,
+    detection: DetectionService,
+    policy: OriginInspectionPolicy,
+) -> _Verdict | None:
+    """③a 当前帧候选占用裁决：覆盖原位区域的九色候选按原色/原位/原规格/原姿态
+    判 original_present，否则 blocked；无覆盖候选返回 None（转背景比较）。
+    """
+    model = geometry.model
+    for candidate in detection.find_candidates(current_img, waypoint):
+        cand_center = (float(candidate["center_u"]), float(candidate["center_v"]))
+        cand_corners = [(float(px[0]), float(px[1])) for px in candidate["corners_px"]]
+        occupies = point_in_convex_polygon(cand_center, tuple(region.outer_px)) or any(
+            point_in_convex_polygon(corner, tuple(region.roi_px)) for corner in cand_corners
+        )
+        if not occupies:
+            continue
+        if candidate["guessed_color"] != to_en(reference.color):
+            return _Verdict("blocked", f"原位被 {candidate['guessed_color']} 候选占用")
+        center_wx, center_wy = model.transform(*cand_center, capture_pose=capture_pose, plane_touch_z=region.top_z)
+        center_offset_m = hypot(
+            center_wx / 1000.0 - reference.center_xy_m[0], center_wy / 1000.0 - reference.center_xy_m[1]
+        )
+        # 规格校验与基准轮廓解算边长对比（同源系统偏差自吸收）：检测角点相对名义
+        # 边长有 ~1-3mm 系统外扩（形态学闭运算 + JPEG 边界羽化），与名义 30/28mm
+        # 硬比会把原块判成异规格；两侧轮廓走同一检测/解算链路，差值只反映真实
+        # 尺寸差与检测抖动（±0.3mm），1mm 门可辨 30/28（差 2mm）且过滤碎片。
+        world_c = model.transform_points(cand_corners, capture_pose=capture_pose, plane_touch_z=region.top_z)
+        cand_edge_m = _mean_edge_m(world_c)
+        # 姿态校验（issue #1813 勘误：original_present 须原块"原样"在位）：候选
+        # 规范角与基准角 mod 90 折叠差超门（默认 2°，与复检角差门同口径）即非
+        # 原样——原位同色块被旋转时不判 original_present。
+        angle_delta_deg = stack_angle_delta_deg(canonical_angle_from_corners(world_c), reference.angle_deg)
+        if (
+            center_offset_m <= policy.origin_center_tolerance_m
+            and abs(cand_edge_m - region.ref_edge_m) <= policy.max_edge_error_m
+            and abs(angle_delta_deg) <= policy.angle_tolerance_deg
+        ):
+            return _Verdict("original_present", "原色原规格原位原姿态块仍在原位")
+        return _Verdict("blocked", "原位被同色块以异位/异规格/异姿态形态占用")
+    return None
+
+
+def _judge_background(
+    *,
+    region: _OriginRegion,
+    current_img: np.ndarray,
+    ref_med: np.ndarray,
+    ref_mad: np.ndarray,
+    policy: OriginInspectionPolicy,
+) -> _Verdict:
+    """③b 背景比较裁决（终局）：环带光照归一化后比较足迹内区域与参考背景——
+    匹配充分 → empty；连续非背景连通域超门 → blocked；其余证据不足 → unknown。
+    """
+    cur_band_mask = _band_mask(current_img.shape, region.outer_px, region.band_inner_px)
+    _cur_lab, cur_med, _cur_mad, cur_failure = _band_stats(current_img, cur_band_mask, policy=policy)
+    if cur_failure is not None:
+        return _Verdict("unknown", f"当前帧{cur_failure}")
+    shift = cur_med - ref_med
+    if np.any(np.abs(shift) > policy.lighting_shift_gate):
+        return _Verdict("unknown", "光照大变，背景证据不可比")
+
+    roi_mask = _polygon_mask(current_img.shape, region.roi_px)
+    roi_pixels = current_img[roi_mask > 0]
+    roi_lab = cv2.cvtColor(roi_pixels.reshape(-1, 1, 3), cv2.COLOR_BGR2LAB).astype(np.float32).reshape(-1, 3)
+    gates = np.maximum(policy.lab_gate_base, policy.lab_gate_mad_scale * ref_mad)
+    normalized = roi_lab - shift  # 光照归一化：先按环带中位差平移再比较
+    matched = np.all(np.abs(normalized - ref_med) <= gates, axis=1)
+    if float(np.mean(matched)) >= policy.min_background_match_ratio:
+        return _Verdict("empty", "正面背景证据充分：原位为台面背景（最终 empty 请结合携带检查裁决）")
+    # 连续非背景区域（最大连通域占足迹比例）→ blocked；散点噪声 → unknown
+    non_bg_2d = np.zeros(current_img.shape[:2], dtype=np.uint8)
+    non_bg_2d[np.nonzero(roi_mask > 0)] = (~matched).astype(np.uint8)
+    connectivity, _labels, stats, _centroids = cv2.connectedComponentsWithStats(non_bg_2d, connectivity=8)
+    largest = max((stats[i, cv2.CC_STAT_AREA] for i in range(1, connectivity)), default=0)
+    roi_area = int(np.count_nonzero(roi_mask))
+    if roi_area > 0 and largest / roi_area > policy.blocked_area_ratio:
+        return _Verdict("blocked", "足迹内存在连续非背景区域")
+    return _Verdict("unknown", "背景匹配不足且无连续前景，证据不充分")
+
+
 def inspect_source_origin(
     *,
     reference: OriginReference,
@@ -201,119 +399,53 @@ def inspect_source_origin(
 ) -> OriginInspection:
     """源区原位检查（issue #1813）：CPU 密集纯图像解析，调用方经 to_thread 卸载。
 
+    编排四态判定子函数：① _restore_origin_region 还原两帧 ROI/环带 →
+    ② _reference_band_background 基准帧环带背景证据 → ③ _judge_candidate_occupation
+    候选占用裁决，无占用转 _judge_background 背景比较终局裁决。
     几何失败只返结构化理由（unknown/blocked + reason）；图像不可读属 I/O 故障
     抛 FileNotFoundError（当前帧由本任务刚拍出，读不到即通信/落盘异常）。
     """
     policy = policy or OriginInspectionPolicy()
-    model = geometry.model
 
-    def result(state: str, reason: str, image_path: str = "") -> OriginInspection:
+    def result(verdict: _Verdict) -> OriginInspection:
         return OriginInspection(
-            state=state,  # type: ignore[arg-type]
-            image_path=image_path or current_image_path,
+            state=verdict.state,  # type: ignore[arg-type]
+            image_path=verdict.image_path or current_image_path,
             capture_pose=capture_pose,
             geometry_fingerprint=geometry.fingerprint,
-            reason=reason,
+            reason=verdict.reason,
         )
 
-    # ── ① 原位区域还原：块顶轮廓 → 世界 XY → 台面 T 足迹 → 当前帧 ROI/环带 ──
-    top_z = geometry.contact_z(ObservationSurface.SOURCE_BLOCK)
-    world_corners_mm = model.transform_points(
-        list(reference.corners_px), capture_pose=reference.capture_pose, plane_touch_z=top_z
-    )
-    ref_edge_m = _mean_edge_m(world_corners_mm)  # 基准轮廓解算边长（规格比较基准）
-    table_z = geometry.table_touch_z_m
-    roi_px = [model.world_to_pixel(x, y, capture_pose=capture_pose, plane_touch_z=table_z) for x, y in world_corners_mm]
-    edge_m = block_edge_m(reference.color)
-    band_inner_px = _scaled_polygon(roi_px, (edge_m + 2.0 * _BAND_INNER_GAP_M) / edge_m)
-    outer_px = _scaled_polygon(roi_px, (edge_m + 2.0 * (_BAND_INNER_GAP_M + policy.ring_width_m)) / edge_m)
+    region = _restore_origin_region(reference=reference, capture_pose=capture_pose, geometry=geometry, policy=policy)
 
     current_img = cv2.imread(current_image_path)
     if current_img is None:
         raise FileNotFoundError(f"当前帧图像不可读: {current_image_path}")
-    height, width = current_img.shape[:2]
-    if not _polygon_vertices_in_image(outer_px, width, height):
-        return result("unknown", "原位区域越出当前帧视野")
+    if not _polygon_vertices_in_image(region.outer_px, *current_img.shape[:2][::-1]):
+        return result(_Verdict("unknown", "原位区域越出当前帧视野"))
 
-    # ── ② 基准帧环带检查：干净环带 + 稳健背景证据 ──
-    reference_img = cv2.imread(reference.image_path)
-    if reference_img is None:
-        return result("unknown", "原始基准图像不可读", image_path=reference.image_path)
-    ref_inner_px = [(float(u), float(v)) for u, v in reference.corners_px]
-    ref_inner_band_px = _scaled_polygon(ref_inner_px, (edge_m + 2.0 * _BAND_INNER_GAP_M) / edge_m)
-    ref_outer_px = _scaled_polygon(ref_inner_px, (edge_m + 2.0 * (_BAND_INNER_GAP_M + policy.ring_width_m)) / edge_m)
-    if not _polygon_vertices_in_image(ref_outer_px, *reference_img.shape[:2][::-1]):
-        return result("unknown", "原始基准帧环带越界", image_path=reference.image_path)
-    ref_band_mask = _band_mask(reference_img.shape, ref_outer_px, ref_inner_band_px)
-    for candidate in detection.find_candidates(reference_img, waypoint):
-        cand_center = (float(candidate["center_u"]), float(candidate["center_v"]))
-        cand_corners = [(float(px[0]), float(px[1])) for px in candidate["corners_px"]]
-        if _point_in_band(cand_center, ref_outer_px, ref_inner_band_px) or any(
-            _point_in_band(corner, ref_outer_px, ref_inner_band_px) for corner in cand_corners
-        ):
-            return result("unknown", f"基准帧环带被 {candidate['guessed_color']} 候选覆盖", reference.image_path)
-    ref_lab, ref_med, ref_mad, ref_failure = _band_stats(reference_img, ref_band_mask, policy=policy)
-    if ref_failure is not None:
-        return result("unknown", f"基准帧{ref_failure}", reference.image_path)
+    ref_background = _reference_band_background(
+        reference=reference, region=region, waypoint=waypoint, detection=detection, policy=policy
+    )
+    if isinstance(ref_background, _Verdict):
+        return result(ref_background)
+    ref_med, ref_mad = ref_background
 
-    # ── ③ 当前帧：候选覆盖 / 原块在位 / 背景比较 ──
-    for candidate in detection.find_candidates(current_img, waypoint):
-        cand_center = (float(candidate["center_u"]), float(candidate["center_v"]))
-        cand_corners = [(float(px[0]), float(px[1])) for px in candidate["corners_px"]]
-        occupies = point_in_convex_polygon(cand_center, tuple(outer_px)) or any(
-            point_in_convex_polygon(corner, tuple(roi_px)) for corner in cand_corners
-        )
-        if not occupies:
-            continue
-        if candidate["guessed_color"] != to_en(reference.color):
-            return result("blocked", f"原位被 {candidate['guessed_color']} 候选占用")
-        center_wx, center_wy = model.transform(*cand_center, capture_pose=capture_pose, plane_touch_z=top_z)
-        center_offset_m = hypot(
-            center_wx / 1000.0 - reference.center_xy_m[0], center_wy / 1000.0 - reference.center_xy_m[1]
-        )
-        # 规格校验与基准轮廓解算边长对比（同源系统偏差自吸收）：检测角点相对名义
-        # 边长有 ~1-3mm 系统外扩（形态学闭运算 + JPEG 边界羽化），与名义 30/28mm
-        # 硬比会把原块判成异规格；两侧轮廓走同一检测/解算链路，差值只反映真实
-        # 尺寸差与检测抖动（±0.3mm），1mm 门可辨 30/28（差 2mm）且过滤碎片。
-        world_c = model.transform_points(cand_corners, capture_pose=capture_pose, plane_touch_z=top_z)
-        cand_edge_m = _mean_edge_m(world_c)
-        # 姿态校验（issue #1813 勘误：original_present 须原块"原样"在位）：候选
-        # 规范角与基准角 mod 90 折叠差超门（默认 2°，与复检角差门同口径）即非
-        # 原样——原位同色块被旋转时不判 original_present。
-        angle_delta_deg = stack_angle_delta_deg(canonical_angle_from_corners(world_c), reference.angle_deg)
-        if (
-            center_offset_m <= policy.origin_center_tolerance_m
-            and abs(cand_edge_m - ref_edge_m) <= policy.max_edge_error_m
-            and abs(angle_delta_deg) <= policy.angle_tolerance_deg
-        ):
-            return result("original_present", "原色原规格原位原姿态块仍在原位")
-        return result("blocked", "原位被同色块以异位/异规格/异姿态形态占用")
-
-    cur_band_mask = _band_mask(current_img.shape, outer_px, band_inner_px)
-    cur_lab, cur_med, _cur_mad, cur_failure = _band_stats(current_img, cur_band_mask, policy=policy)
-    if cur_failure is not None:
-        return result("unknown", f"当前帧{cur_failure}")
-    shift = cur_med - ref_med
-    if np.any(np.abs(shift) > policy.lighting_shift_gate):
-        return result("unknown", "光照大变，背景证据不可比")
-
-    roi_mask = _polygon_mask(current_img.shape, roi_px)
-    roi_pixels = current_img[roi_mask > 0]
-    roi_lab = cv2.cvtColor(roi_pixels.reshape(-1, 1, 3), cv2.COLOR_BGR2LAB).astype(np.float32).reshape(-1, 3)
-    gates = np.maximum(policy.lab_gate_base, policy.lab_gate_mad_scale * ref_mad)
-    normalized = roi_lab - shift  # 光照归一化：先按环带中位差平移再比较
-    matched = np.all(np.abs(normalized - ref_med) <= gates, axis=1)
-    if float(np.mean(matched)) >= policy.min_background_match_ratio:
-        return result("empty", "正面背景证据充分：原位为台面背景（最终 empty 请结合携带检查裁决）")
-    # 连续非背景区域（最大连通域占足迹比例）→ blocked；散点噪声 → unknown
-    non_bg_2d = np.zeros(current_img.shape[:2], dtype=np.uint8)
-    non_bg_2d[np.nonzero(roi_mask > 0)] = (~matched).astype(np.uint8)
-    connectivity, _labels, stats, _centroids = cv2.connectedComponentsWithStats(non_bg_2d, connectivity=8)
-    largest = max((stats[i, cv2.CC_STAT_AREA] for i in range(1, connectivity)), default=0)
-    roi_area = int(np.count_nonzero(roi_mask))
-    if roi_area > 0 and largest / roi_area > policy.blocked_area_ratio:
-        return result("blocked", "足迹内存在连续非背景区域")
-    return result("unknown", "背景匹配不足且无连续前景，证据不充分")
+    occupation = _judge_candidate_occupation(
+        reference=reference,
+        region=region,
+        current_img=current_img,
+        capture_pose=capture_pose,
+        geometry=geometry,
+        waypoint=waypoint,
+        detection=detection,
+        policy=policy,
+    )
+    if occupation is not None:
+        return result(occupation)
+    return result(
+        _judge_background(region=region, current_img=current_img, ref_med=ref_med, ref_mad=ref_mad, policy=policy)
+    )
 
 
 def inspect_carried_block(
