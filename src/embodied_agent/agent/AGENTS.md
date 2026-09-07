@@ -42,7 +42,8 @@
 
 ### 任务二工作区 aggregate（issue #311）
 
-- 台面模型统一由 `workspace.py` 的 `AssemblyWorkspace` 拥有：`record_placement` / `is_tray_occupied` / `placement_of` / `placed_exclusions` / `placed_blocks` / `record_mapping` / `prior_positions` / `align_at_game_start` / `follow_trigger` / `follow_board` / `commit_board_follow` / `set_preferred_station` / `preferred_station`；板跟随时排除圆心随 M 变换，已确认放置块以仅中心进全板观测（ADR 0013）；`set_preferred_station` / `preferred_station` 为首选观察位（视觉搜索成功后记录、本局内存、新局 reset 清空，issue #341）
+- 台面模型统一由 `workspace.py` 的 `AssemblyWorkspace` 拥有：`record_placement` / `is_tray_occupied` / `placement_of` / `placed_exclusions` / `placed_blocks` / `record_stack` / `confirm_support` / `support_for_color` / `is_support_occupied` / `is_block_consumed` / `support_hint` / `record_mapping` / `prior_positions` / `align_at_game_start` / `follow_trigger` / `follow_board` / `commit_board_follow` / `set_preferred_station` / `preferred_station`；板跟随时排除圆心随 M 变换，已确认放置块以仅中心进全板观测（ADR 0013）；`set_preferred_station` / `preferred_station` 为首选观察位（视觉搜索成功后记录、本局内存、新局 reset 清空，issue #341）
+- 本局放置表两级确认语义（工包 E，#1814）：单表 `PlacementRecord`（源块色索引）——`xy_m` 非 None = 位置可信（排除集/板锚点派生，`placed_blocks` 排除被上层占用的底层）；`verified` 仅经 `confirm_support`（S+H 表面证据）升级、`support_for_color` 只认这一级（同色入槽旧 INDETERMINATE 不冒充承载）；`attempted` 即占用（释放尝试不当空位重放，`is_support_occupied`/`is_block_consumed` 消费）；板跟随时记录 `xy_m` 随 M 变换（承载 hint 同表同源）
 - `VisionService` 只观测、不持有任务状态；调用方显式传入 `hint_xy`（建图先验）与 `exclude_near`（已放置排除集）
 - `BoardPoseFollower.resolve(...)` 是板位姿跟随的唯一入口：无触发返回 `None`，触发后返回 `BoardAdjudication`（`FOLLOW`/`ABORT` + 目标托盘对象 + `BoardAbortReason` 原因词）；裁决与提交顺序归 `AssemblyWorkspace`
 

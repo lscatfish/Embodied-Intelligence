@@ -90,6 +90,18 @@ class TestAnnouncementText:
         )
         assert activity.announcement_text() == "第2步叠放指令暂不支持，跳过"
 
+    def test_step_failed_surface_backend_unavailable(self):
+        """等高接线不可用（工包 E）：专属文案点明标定未就绪，不落「吸盘未释放」误导。"""
+        activity = TaskActivity(
+            kind=TaskActivityKind.STEP_FAILED,
+            step=2,
+            block_color="蓝",
+            target_kind="block",
+            target_color="红",
+            reason="surface_backend_unavailable",
+        )
+        assert activity.announcement_text() == "第2步叠放指令暂不支持（等高标定未就绪），跳过"
+
     def test_unknown_abort_reason_raises_without_fallback(self):
         """映射无兜底（issue #390）：未配文案的 abort 原因词当场 KeyError，宁停不猜。"""
         activity = TaskActivity(

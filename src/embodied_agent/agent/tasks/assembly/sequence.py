@@ -115,15 +115,17 @@ class AssemblySequence:
     async def run(self, state: AssemblyStepState, *, motion: Task2Motion) -> AssemblyStepResult:
         """驱动本步动作序列：可预期失败写 state.outcome 正常返回；异常结构化上抛。
 
-        取消不是异常路径（原样上抛）；通信/运动/几何失效不转 skip，包装为携带
-        phase 留痕的结构化异常（HaltRequired 类归工包 F，本包不建）。
+        取消不是异常路径（原样上抛）；序列内部已结构化的 AssemblySequenceError
+        原样上浮（不二次包装——恢复编排按类型/消息分类，嵌套即加重负担）；
+        通信/运动/几何失效不转 skip，包装为携带 phase 留痕的结构化异常
+        （HaltRequired 类归工包 F，本包不建）。
         """
         try:
             if state.task.target_kind == "tray":
                 outcome = await self.run_tray(state, motion=motion)
             else:
                 outcome = await self.run_stack(state, motion=motion)
-        except (TaskCancelledError, asyncio.CancelledError):
+        except (TaskCancelledError, asyncio.CancelledError, AssemblySequenceError):
             raise
         except Exception as exc:  # noqa: BLE001 - 统一转为带 phase 留痕的结构化异常上抛
             raise AssemblySequenceError(
@@ -196,13 +198,16 @@ class AssemblySequence:
                 state,
                 AssemblyStepFailure.PLACEMENT_FAILED,
                 confirmation=PlacementConfirmation.FAILED,
+                recheck_image_paths=_evidence_frames(recheck),
             )
 
         # 动作 8：提交槽关系（位置可信 + S+H 表面证据升级承载资格）
         measured_xy = _measurement_xy(recheck)
         self._workspace.record_placement(block_color, target_color, measured_xy, confirmed=True)
         self._workspace.confirm_support(block_color, measured_xy)
-        return self._success(state, confirmation=PlacementConfirmation.CONFIRMED)
+        return self._success(
+            state, confirmation=PlacementConfirmation.CONFIRMED, recheck_image_paths=_evidence_frames(recheck)
+        )
 
     # ─── stack 序列：资源预检 → 抓取前承载定位/归中确认 → 源定位/归中 → ───
     # ─── 记 origin → pick → 持块返回目标区再测承载 → 定向 place → ───
@@ -296,11 +301,16 @@ class AssemblySequence:
                 state,
                 AssemblyStepFailure.PLACEMENT_FAILED,
                 confirmation=PlacementConfirmation.FAILED,
+                recheck_image_paths=_evidence_frames(remeasure, recheck),
             )
 
         # 动作 9：提交叠放关系
         self._workspace.record_stack(block_color, support_color, _measurement_xy(recheck), confirmed=True)
-        return self._success(state, confirmation=PlacementConfirmation.CONFIRMED)
+        return self._success(
+            state,
+            confirmation=PlacementConfirmation.CONFIRMED,
+            recheck_image_paths=_evidence_frames(remeasure, recheck),
+        )
 
     # ─── 共享动作 ───
 
@@ -467,6 +477,7 @@ class AssemblySequence:
         *,
         confirmation: PlacementConfirmation | None = None,
         abort_reason: BoardAbortReason | None = None,
+        recheck_image_paths: tuple[str, ...] = (),
     ) -> AssemblyStepResult:
         return AssemblyStepResult(
             task=state.task,
@@ -475,14 +486,22 @@ class AssemblySequence:
             confirmation=confirmation,
             failure=failure,
             abort_reason=abort_reason,
+            recheck_image_paths=recheck_image_paths,
         )
 
-    def _success(self, state: AssemblyStepState, *, confirmation: PlacementConfirmation) -> AssemblyStepResult:
+    def _success(
+        self,
+        state: AssemblyStepState,
+        *,
+        confirmation: PlacementConfirmation,
+        recheck_image_paths: tuple[str, ...] = (),
+    ) -> AssemblyStepResult:
         return AssemblyStepResult(
             task=state.task,
             block_selection=state.source_selection,
             tray_selection=state.target_selection,
             confirmation=confirmation,
+            recheck_image_paths=recheck_image_paths,
         )
 
     # ─── 观察位辅助（旧 VM 兼容路径委托同一实现） ───
@@ -565,6 +584,11 @@ def _selection_to_surface_measurement(result: VisionSelectionResult, surface: Ob
 
 def _measurement_xy(measurement: SurfaceMeasurement) -> tuple[float, float]:
     return (measurement.selected.x, measurement.selected.y)
+
+
+def _evidence_frames(*measurements: SurfaceMeasurement) -> tuple[str, ...]:
+    """复检/承载再测测量 → 证据帧路径（保序去空，SP-3：落盘帧关联到本步结果）。"""
+    return tuple(dict.fromkeys(path for measurement in measurements if (path := measurement.image_path)))
 
 
 __all__ = [

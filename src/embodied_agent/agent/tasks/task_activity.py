@@ -85,6 +85,10 @@ class TaskActivity:
         if self.kind is TaskActivityKind.STEP_FAILED:
             if self.reason == "unsupported_until_stack_workpackage":
                 return f"第{self.step}步叠放指令暂不支持，跳过"
+            if self.reason == "surface_backend_unavailable":
+                # 工包 E（#1814 评审修复 S-3）：等高接线不可用（VM 后端/未标定）——
+                # 没抓起任何块，不得落入「吸盘可能未释放」兜底文案误导现场
+                return f"第{self.step}步叠放指令暂不支持（等高标定未就绪），跳过"
             # 文案点明吸盘（issue #207）：复测异常的最常见物理原因是吸盘未释放
             # （方块被带走、拍到空托盘），不区分原因现场无从排查
             return f"{self.block_color}方块放置异常，吸盘可能未释放，请检查"

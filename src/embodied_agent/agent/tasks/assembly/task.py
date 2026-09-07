@@ -445,12 +445,17 @@ class AssemblyTaskRunner(BaseTask):
 
     @staticmethod
     def _image_evidence(result) -> list[str]:
-        """本步图像证据路径（定位/复检帧，去空去重）。"""
+        """本步图像证据路径（定位帧 + 复检/承载再测帧，去空去重）。
+
+        工包 E 评审修复 SP-3：叠放步的 S+2H 复检帧与持块承载再测帧经
+        ``recheck_image_paths`` 关联进本步证据（否则 GUI/报告只见 1 张源帧）。
+        """
         paths = [
             selection.image_path
             for selection in (result.block_selection, result.tray_selection)
             if selection is not None and selection.image_path
         ]
+        paths.extend(path for path in result.recheck_image_paths if path)
         return list(dict.fromkeys(paths))
 
     # ─── 辅助 ───

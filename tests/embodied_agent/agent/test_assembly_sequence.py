@@ -166,7 +166,7 @@ class SurfaceSequenceVision:
                 surface=surface,
                 selected=None,
                 pixel=None,
-                image_path="/fake/measure-failed.jpg",
+                image_path=f"/fake/measure-{surface.value}-failed.jpg",
                 distance_m=None,
                 assessment=None,
                 failure=failure,
@@ -183,7 +183,7 @@ class SurfaceSequenceVision:
             surface=surface,
             selected=obj,
             pixel={"corners_px": _corners_px(expected_xy)},
-            image_path="/fake/measure.jpg",
+            image_path=f"/fake/measure-{surface.value}.jpg",
             distance_m=0.0,
             assessment=None,
             failure=None,
@@ -272,6 +272,8 @@ class TestTraySequence:
         support = scene.env.workspace.support_for_color("红")
         assert support is not None and support.xy_m == TRAY_XY
         assert scene.env.workspace.placed_exclusions() == (TRAY_XY,)
+        # SP-3：S+H 复检帧关联进本步结果（落盘帧不丢关联）
+        assert result.recheck_image_paths == ("/fake/measure-support_block.jpg",)
 
     @pytest.mark.asyncio
     async def test_recheck_failure_keeps_attempted_occupation(self):
@@ -285,6 +287,45 @@ class TestTraySequence:
         assert ws.is_tray_occupied("黄")
         assert ws.placed_exclusions() == ()
         assert ws.support_for_color("红") is None
+
+    @pytest.mark.asyncio
+    async def test_same_color_tray_recheck_confirms_via_layer_evidence(self):
+        """等高同色入槽（块色=槽色）确认路：同色块顶与槽面印刷由 C 层判别区分。
+
+        依赖假设：assess_block_surface 在 SUPPORT_BLOCK 假设（同色块顶 S+H、本色
+        30/28 边长）与 SLOT 替代层（六色槽面 30mm）间有区分度——区分成立即
+        S+H 证据在手，同色亦 confirm_support（可直接承载，规格"同色承载须
+        重新通过 S+H 层证据"的序列侧体现）。
+        """
+        scene = _make_env(SurfaceSequenceVision())
+
+        result = await scene.executor.execute(
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="红"),
+            motion=scene.motion,
+        )
+
+        assert result.failure is None
+        assert result.confirmation is not None and result.confirmation.value == "confirmed"
+        # 复检测同色块色（SUPPORT_BLOCK 表面，无 INDETERMINATE 旧特判）
+        assert scene.vision.measure_calls[-1][0] == "红"
+        assert scene.env.workspace.support_for_color("红") is not None  # S+H 证据 → 同色亦可承载
+
+    @pytest.mark.asyncio
+    async def test_same_color_tray_recheck_unresolved_fails_honestly(self):
+        """等高同色入槽不可判定路：层判别区分不足（layer_unresolved）→ 复检诚实
+        失败，不 confirm_support、不冒充成功（占用保护保留）。"""
+        scene = _make_env(SurfaceSequenceVision(measure_failures={"support_block": "layer_unresolved"}))
+
+        result = await scene.executor.execute(
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="红"),
+            motion=scene.motion,
+        )
+
+        assert result.failure is AssemblyStepFailure.PLACEMENT_FAILED
+        ws = scene.env.workspace
+        assert ws.is_tray_occupied("红")  # attempted 占用保留
+        assert ws.support_for_color("红") is None  # 层证据未过，承载资格不提交
+        assert "/fake/measure-support_block-failed.jpg" in result.recheck_image_paths
 
     @pytest.mark.asyncio
     async def test_repeat_source_block_rejected(self):
@@ -329,6 +370,11 @@ class TestStackSequence:
             ObservationSurface.SUPPORT_BLOCK,
             ObservationSurface.STACK_TOP,
         ]
+        # SP-3：承载再测帧 + S+2H 复检帧按发生序关联进本步结果
+        assert result.recheck_image_paths == (
+            "/fake/measure-support_block.jpg",
+            "/fake/measure-stack_top.jpg",
+        )
 
     @pytest.mark.asyncio
     async def test_support_resolved_from_tray_block_observation(self):
@@ -389,6 +435,8 @@ class TestStackSequence:
         with pytest.raises(AssemblySequenceError, match="不可再确认") as exc_info:
             await scene.executor.execute(_STACK_TASK, motion=scene.motion)
 
+        # 已结构化的异常原样上浮（run 不二次包装——消息不嵌「序列异常」外层）
+        assert exc_info.value.args[0].startswith("持块后承载")
         state = exc_info.value.state
         assert state.phase is AssemblyPhase.CARRIED
         assert state.carried_orientation is not None
@@ -435,3 +483,9 @@ class TestTaskLayerN2:
         assert [outcome.status for outcome in outcomes] == ["completed", "completed", "blocked"]
         assert outcomes[2].reason == "support_occupied"
         assert outcomes[0].geometry_fingerprint == "fp-sequence-l2"
+        # SP-3：复检帧进逐步 image_evidence（定位帧 fake 未提供 image_path，仅复检帧）
+        assert outcomes[0].image_evidence == ["/fake/measure-support_block.jpg"]
+        assert outcomes[1].image_evidence == [
+            "/fake/measure-support_block.jpg",
+            "/fake/measure-stack_top.jpg",
+        ]
