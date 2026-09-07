@@ -46,8 +46,13 @@ def test_factory_passthrough_kwargs() -> None:
     sync_client.close()
 
 
-def test_factory_respects_explicit_verify() -> None:
-    """调用方显式传 verify= 时工厂不覆盖（如自签证书场景）。"""
+def test_factory_accepts_explicit_verify_false() -> None:
+    """显式 verify=False 构造不抛（自签证书/禁验证场景的透传入口可用）。
+
+    局限说明：httpx 0.28 只在真实 TLS 握手时消费 verify（公开面无构造期
+    判别点，非法值也延迟到连接期才炸），故本用例锁不了「工厂不覆盖显式
+    verify=」的 setdefault 语义——该语义由生产 http.py 单行 setdefault
+    承担，无独立测试锁。
+    """
     client = new_client(verify=False)
-    assert client is not None
     client.close()
