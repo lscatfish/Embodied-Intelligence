@@ -52,7 +52,7 @@
 
 | 会话 | 页面/服务 | 说明 |
 |------|-----------|------|
-| Homography N 点 | `/homography`（HomographyView） | 形状 grid3x3/ring8/cross5/grid4x4，anchor+sweep 自动扫点，流程见九点指南 |
+| Homography N 点 | `/homography`（HomographyView） | 形状 grid3x3/ring8/grid4x4 + 自定义（每档 ≥8 点，issue #1820），anchor+sweep 自动扫点，流程见九点指南 |
 | 垂直度 | VerticalityCalibrationService | 仅 ΔR 阶段（尖点 t̄ 阶段已随 #648 下线）；零自动运动，全人工点动 |
 | 工具标定（杯尖偏心） | `/tool-calibration`（ToolCalibView） | 双触测量 w（issue #735，ADR 0028），独立落 `calibration/tool/` store |
 | 放置补偿 | PlacementCompensationService | 学习模式（每块复检出账经验）/验证模式（冻结经验出报告） |

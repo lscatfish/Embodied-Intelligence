@@ -3,6 +3,9 @@
 
 多高度会话（#590）下形状语义泛化为「每档点数 × 档数」：游标/越界/收尾全部
 按形状的 per-tier 点数推进，扫完 3 档全部点才进入 review。形状端点仍保留。
+
+issue #1820：标定选项只保留每档 ≥8 点形状——cross5（5 点）删出注册表，参数化
+网格 cols×rows < 8（grid2x2/2x3/3x2）在 resolve_shape 即拒。
 """
 
 from __future__ import annotations
@@ -47,14 +50,6 @@ class TestGridShapes:
         assert (0.0, 0.0) not in offsets
         assert (-0.04, -0.04) in offsets  # 其余 3×3 点位保留
 
-    def test_cross5_is_center_plus_edge_midpoints(self):
-        shape = resolve_shape("cross5")
-        offsets = shape.offsets(0.04, 0.04)
-        assert shape.total_points == 5
-        assert (0.0, 0.0) in offsets
-        assert (-0.04, -0.04) not in offsets  # 四角不在十字内
-        assert (0.04, 0.0) in offsets and (0.0, 0.04) in offsets
-
     def test_grid4x4_half_integer_offsets(self):
         shape = resolve_shape("grid4x4")
         offsets = shape.offsets(0.04, 0.04)
@@ -77,21 +72,20 @@ class TestGridShapes:
 
     def test_shapes_info_lists_all(self):
         info = {s["name"]: s for s in shapes_info()}
-        assert set(info) == {"grid3x3", "ring8", "cross5", "grid4x4"}
+        assert set(info) == {"grid3x3", "ring8", "grid4x4"}
         assert info["ring8"]["total_points"] == 8
         assert all(s["label"] for s in info.values())
 
     def test_has_diagonal_corners_registered_shapes(self):
         """对角点契约（issue #1295）：矩形网格族注册形状（grid3x3/ring8/grid4x4）均有
         对角点——homography 角点实拍验证依赖「|dx|、|dy| 同时到各轴极值」的对角点取
-        各轴最坏位移；cross5（十字）无对角点（plane 流程合法消费者，不消费此谓词）。"""
+        各轴最坏位移；注册表已无十字形状（issue #1820 只保留 ≥8 点矩形网格）。"""
         for name in ("grid3x3", "ring8", "grid4x4"):
             assert GRID_SHAPES[name].has_diagonal_corners(), f"{name} 应声明有对角点"
-        assert not GRID_SHAPES["cross5"].has_diagonal_corners()  # 十字无对角点
 
     def test_has_diagonal_corners_parametric_grids(self):
-        """参数化矩形网格（代表性边界 grid2x3 / grid6x6）：均有对角点。"""
-        assert resolve_shape("grid2x3").has_diagonal_corners()
+        """参数化矩形网格（代表性边界 grid2x4 / grid6x6）：均有对角点。"""
+        assert resolve_shape("grid2x4").has_diagonal_corners()
         assert resolve_shape("grid6x6").has_diagonal_corners()
 
     def test_has_diagonal_corners_false_for_cross_family(self):
@@ -142,6 +136,14 @@ class TestParametricGrid:
             resolve_shape("grid7x3")
         with pytest.raises(LookupError, match="2~6"):
             resolve_shape("grid3x1")
+
+    def test_low_point_parametric_grids_rejected(self):
+        """issue #1820：每档 <8 点的参数化网格（grid2x2=4 / grid2x3=6 / grid3x2=6）
+        在 resolve_shape 即拒——标定选项只保留 8 点及以上，避免用户走完整流程才被
+        finish 有效焦距估计闸拒收。"""
+        for name in ("grid2x2", "grid2x3", "grid3x2"):
+            with pytest.raises(LookupError, match="低于标定选项下限 8"):
+                resolve_shape(name)
 
     def test_named_shapes_still_resolve(self):
         """既有具名形状保留为等价特化（旧名回归）。"""
@@ -271,12 +273,12 @@ def _start_sweep_all(client, total):
 class TestShapeApi:
     """start shape 参数 + shapes 端点 + 多档形状全流程。"""
 
-    def test_shapes_endpoint_lists_four(self, shape_app):
+    def test_shapes_endpoint_lists_three(self, shape_app):
         client, *_ = shape_app
         resp = client.get("/api/calibration/homography/shapes")
         assert resp.status_code == 200
         by_name = {s["name"]: s for s in resp.json()["shapes"]}
-        assert set(by_name) == {"grid3x3", "ring8", "cross5", "grid4x4"}
+        assert set(by_name) == {"grid3x3", "ring8", "grid4x4"}
         assert by_name["grid4x4"]["total_points"] == 16
 
     def test_start_unknown_shape_400(self, shape_app):
@@ -337,49 +339,8 @@ class TestShapeApi:
         assert len(view["records"]) == 24
         assert all(r["status"] == "confirmed" for r in view["records"])
 
-    def test_cross5_start_rejected(self, shape_app):
-        """cross5（每档 5 点 < 工程鲁棒性阈值 6）：homography start 即拒绝（issue #1042）。
-
-        #590 全局相机模型标定每档需 ≥6 点（工程阈值：4 点/档即唯一可解但含噪泛化敏感），
-        低点数形状整场扫完也无法可靠 finish（records 上限封死、无追加点语义）——闸
-        前移到 start 在 0 成本报错引导换形状；plane 流程共用注册表不受影响，cross5 仍可用。"""
-        client, *_ = shape_app
-        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "cross5"})
-        assert resp.status_code == 400
-        assert "每档 5 点" in resp.json()["detail"]
-        assert "每档 6 点" in resp.json()["detail"]
-        # 未建会话（拒绝发生在 anchor 记录之前）
-        assert client.get("/api/calibration/homography/session").json()["active"] is False
-
-    def test_grid2x2_start_rejected(self, shape_app):
-        """参数化 grid2x2（每档 4 点，前端「自定义 2×2」拼名可达）同样被 start 拒绝。"""
-        client, *_ = shape_app
-        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "grid2x2"})
-        assert resp.status_code == 400
-        assert "每档 4 点" in resp.json()["detail"]
-
-    def test_grid2x3_full_flow_finishes(self, shape_app):
-        """每档恰 6 点（工程鲁棒性阈值边界，issue #1042）：grid2x3 会话全程可用——
-        start → 3 档 × 6 点扫完 → review 可驱动（锁定阈值边界不放行 5/4 点、不误伤
-        6 点的扫点流程）。finish 在 issue #1811 起被有效焦距估计闸拒收：每档 6 点
-        不足以分层留出验证（训练保 6 + 留出 ≥2 需每档 ≥8 点）→ unobservable、
-        模型不发布——低点数形状能采集但无法完成发布属规格行为（不自造采集步骤）。"""
-        client, *_ = shape_app
-        resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "grid2x3"})
-        assert resp.status_code == 200
-        assert resp.json()["total_points"] == 18  # 3 档 × 6 点
-
-        last = _start_sweep_all(client, 18)
-
-        assert last["phase"] == "review"
-        finish = client.post("/api/calibration/homography/step/review/confirm")
-        assert finish.status_code == 400
-        assert "有效焦距估计未通过" in str(finish.json()["detail"])
-        assert "不足以分层留出" in str(finish.json()["detail"])
-
     def test_ring8_cursor_and_bounds(self, shape_app):
-        """游标/越界/收尾按形状的 per-tier 点数泛化（3 档 × 8 点，原 cross5 用例随
-        cross5 退出 homography 流程迁移至 ring8，语义不变，issue #1042）。"""
+        """游标/越界/收尾按形状的 per-tier 点数泛化（3 档 × 8 点）。"""
         client, _, _ = shape_app
         resp = client.post("/api/calibration/homography/start", json={"waypoint": "obs", "shape": "ring8"})
         assert resp.json()["total_points"] == 24

@@ -492,11 +492,17 @@ export default {
       const s = this.shapes.find((x) => x.name === this.gridShape)
       return s ? s.label : this.gridShape
     },
+    // 自定义行列钳制到合法范围（issue #670 期 2：2~6）——startShapeName 与点数校验共用
+    customGridDims() {
+      return {
+        cols: Math.min(6, Math.max(2, Math.round(this.gridCols || 3))),
+        rows: Math.min(6, Math.max(2, Math.round(this.gridRows || 3))),
+      }
+    },
     // start 提交的形状名（issue #670 期 2）：custom 拼参数化 grid{cols}x{rows}
     startShapeName() {
       if (this.gridShape !== 'custom') return this.gridShape
-      const cols = Math.min(6, Math.max(2, Math.round(this.gridCols || 3)))
-      const rows = Math.min(6, Math.max(2, Math.round(this.gridRows || 3)))
+      const { cols, rows } = this.customGridDims
       return `grid${cols}x${rows}`
     },
     // 序列步骤（issue #672 期 3）：当前步 / 卡片按钮语义
@@ -640,6 +646,15 @@ export default {
     async onHomoStart() {
       // 开始前用户已用示教器把吸盘贴到标定块顶面中心；点开始即记录该位置为 anchor
       // （issue #734：不再有 start 后的 anchor 确认步，后端 z 校验不过会直接拒绝）
+      // issue #1820：标定选项只保留每档 ≥8 点——自定义行列乘积 <8 前端即拦
+      // （后端 resolve_shape 亦拒，双端一致）
+      if (this.gridShape === 'custom') {
+        const { cols, rows } = this.customGridDims
+        if (cols * rows < 8) {
+          this.notify(this.$t('homography.gridMinPoints', { cols, rows, points: cols * rows }), true)
+          return
+        }
+      }
       if (!window.confirm(this.$t('homography.anchorPreconfirm'))) return
       this.cancelRequested = false
       let startRes = null

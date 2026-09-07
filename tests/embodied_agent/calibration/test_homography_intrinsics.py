@@ -98,13 +98,18 @@ async def test_finish_prior_change_keeps_published_model_untouched(tmp_path):
 
 @pytest.mark.asyncio
 async def test_finish_unobservable_keeps_existing_model_and_session(tmp_path):
-    """估计不可辨识（每档 6 点 grid2x3，不足以留出验证）：finish 显式拒绝发布、
+    """估计不可辨识（每档 6 点 confirmed，不足以留出验证）：finish 显式拒绝发布、
     保留现有已发布模型（指纹不变）与会话（review 相位保留重扫入口）；不把先验
-    伪装成估计值发布。"""
+    伪装成估计值发布。issue #1820 起不再提供 <8 点形状，用 ring8 会话每档剔除 2 点
+    构造（exclude 旁路，同 test_finish_tier_point_insufficiency 手法）——扫点失败/
+    人工剔除仍可让某档 confirmed 掉到 6~7 点，finish 闸必须继续兜住。"""
     service, _robot, store = _make_service(tmp_path)
     old = store.publish(synthetic_model())
-    total = await _run_to_review_with_shape(service, shape_name="grid2x3")
-    assert total == 18  # 3 档 × 6 点（start 闸 ≥6 恰好放行，可整场扫完）
+    total = await _run_to_review_with_shape(service, shape_name="ring8")
+    assert total == 24  # 3 档 × 8 点
+    # 每档剔除 2 点 → 每档 6 点 confirmed（≥ _collect_tiers 的 6 点下限，但 < 留出下限 8）
+    for idx in (0, 1, 8, 9, 16, 17):
+        service.exclude(idx)
     with pytest.raises(HomographySessionError, match="有效焦距估计未通过") as exc_info:
         await service.confirm_step("review")
     assert "不足以分层留出" in str(exc_info.value)
