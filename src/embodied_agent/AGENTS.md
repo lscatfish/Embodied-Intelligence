@@ -16,8 +16,8 @@
 - `net/connection_lifecycle.py` — `ConnectionLifecycle` 连接生命周期值对象（纯状态无 I/O，issue #776）：冷却/单飞/在途建连任务/连接代次/终止关闭/连续通信失败计数/显式状态机的唯一存放处；迁移经命名方法（`begin_connect`/`connect_failed`/`invalidate_connection` 等），快速失败判定 `blocked_reason` 与探活捷径 `probe_shortcut` 为纯谓词
 - `net/http.py` — HTTP 客户端工厂：`shared_ssl_context()`（lru_cache 共享一份 certifi 验证 SSLContext）+ `new_async_client()`/`new_client()`；所有 httpx/openai SDK client 构造点一律走工厂（issue #355）
 - `net/speech_endpoints.py` — `SpeechEndpoints` 值对象（issue #410/#815）：HTTP 语音服务端点唯一权威定义（`port`/`pc_url`/`box_url(ip)`/`url_for_location`）；端口数字唯一字面来源 `SPEECH_HTTP_PORT`（8765），PC 主机单源 `PC_SPEECH_HOST`；9000 WS 事件端口、8081 日志 ingest 端口是不同概念，不在此
-- `ai/client.py` — `AIClient`（AsyncOpenAI，意图/场景/装配解析）
-- `ai/models.py` — `IntentResult`/`SceneResult`/`AssemblyTask`/`AssemblyResult` 数据类
+- `ai/client.py` — `AIClient`（AsyncOpenAI，意图/场景/装配解析）；`parse_assembly_json` 为装配解析唯一公开入口（issue #1809 扁平四字段契约，解析拆模块级纯函数）
+- `ai/models.py` — `IntentResult`/`SceneResult`/`AssemblyTask`（frozen 四字段+raw_seq）/`UnresolvedAssemblyStep`/`AssemblyResult`（card_total + 派生 executable/unresolved_total）数据类
 - `ai/prompts.py` — Prompt 模板集中管理
 - `debug/` — 模块级调试 REST API（`/api/debug/*`，机械臂手动调试，独立于业务路由）；`router.py::create_debug_router` 由组合根（`cli.py`）窄参数注入 motion_hub/waypoints/commit_config/context_provider，不 import gui、不穿透私有成员（issue #679）
 

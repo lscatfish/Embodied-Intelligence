@@ -80,24 +80,30 @@ export default {
       return {
         ...params,
         block_color: this.colorName(params.block_color),
-        tray_color: this.colorName(params.tray_color),
+        target_color: this.colorName(params.target_color),
         task: this.taskName,
       }
     },
     taskName() { return this.$t(`imagePreview.activity.tasks.${this.session?.task_kind || 'task'}`) },
     activityText() {
-      const key = `imagePreview.activity.steps.${this.activity.code}`
+      const base = `imagePreview.activity.steps.${this.activity.code}`
+      const blockKey = `${base}_block`
+      const key = this.activity.params.target_kind === 'block' && this.$te(blockKey) ? blockKey : base
       return this.$te(key) ? this.$t(key, this.activityParams) : this.$t('imagePreview.activity.steps.working')
     },
     hasAssemblyInstruction() {
       const params = this.activity.params || {}
       return this.session?.task_kind === 'task2'
         && ASSEMBLY_STEP_CODES.has(this.activity.code)
-        && Boolean(params.block_color && params.tray_color)
+        && Boolean(params.block_color && params.target_color)
     },
     activityHeadline() {
       if (!this.hasAssemblyInstruction) return this.activityText
-      return this.$t('imagePreview.activity.currentInstruction', this.activityParams)
+      const isBlock = this.activity.params.target_kind === 'block'
+      const key = isBlock
+        ? 'imagePreview.activity.currentBlockInstruction'
+        : 'imagePreview.activity.currentInstruction'
+      return this.$t(key, this.activityParams)
     },
     activitySubstepText() {
       if (!this.hasAssemblyInstruction) return ''
@@ -123,7 +129,7 @@ export default {
       return this.$t(key, {
         ...params,
         block_color: this.colorName(params.block_color),
-        tray_color: this.colorName(params.tray_color),
+        target_color: this.colorName(params.target_color),
       })
     },
   },
@@ -147,7 +153,7 @@ export default {
     },
     detectionColor(item) {
       const stage = this.selected?.stage || {}
-      return item.color || stage.color || stage.block_color || stage.tray_color || this.$t('imagePreview.detectionTarget')
+      return item.color || stage.color || stage.block_color || stage.target_color || this.$t('imagePreview.detectionTarget')
     },
     colorName(value) {
       if (!value) return ''
