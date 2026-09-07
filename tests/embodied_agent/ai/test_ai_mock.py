@@ -359,6 +359,26 @@ class TestParseAssembly:
         assert result.success is True
         assert result.card_total == 1
 
+    @pytest.mark.parametrize(
+        "content",
+        [
+            # 前言 + 围栏 + 尾注（真实模型高频输出形态，评审修复 S-01/SP-01）
+            lambda ai_json: f"好的，以下是解析结果：\n```json\n{ai_json}\n```\n请查收。",
+            # 裸 JSON + 尾注
+            lambda ai_json: f"{ai_json}\n请确认。",
+            # 前言 + 裸 JSON + 尾注
+            lambda ai_json: f"解析结果如下：\n{ai_json}\n已列出全部指令。",
+        ],
+    )
+    def test_assembly_interpretable_wrapping_text_accepted(self, content):
+        """现有可解释外包文字允许任意尾随（标准解码器定位，不手写切割器）。"""
+        ai_json = json.dumps({"tasks": [self._task()]})
+        result = AIClient.parse_assembly_json(content(ai_json))
+
+        assert result.success is True
+        assert result.card_total == 1
+        assert result.executable_total == 1
+
     def test_assembly_single_step_illegal_keeps_others(self):
         """单步非法（如 target_kind 非法）不连坐整卡：非法步 unresolved，其余可执行。"""
         content = json.dumps(
