@@ -20,7 +20,8 @@ import numpy as np
 from embodied_agent.logging_utils import get_logger
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detector import ColorDetector
-from robot_protocol.colors import to_en
+from robot_protocol.block_specs import block_edge_m
+from robot_protocol.colors import TRAY_COLORS_EN, to_en
 
 _logger = get_logger("vision")
 
@@ -49,6 +50,17 @@ _FRAGMENT_IMG_RATIO = 0.0005
 _UNIFORM_AREA_MIN_FACTOR = 0.75
 _UNIFORM_AREA_MAX_FACTOR = 1.25
 _UNIFORM_AREA_MIN_COUNT = 3
+
+
+def _normalized_area(color: str, area: float) -> float:
+    """面积归一化（#1812）：像素面积 / 该色顶面边长²。
+
+    六色 30mm 与青/粉/棕 28mm 块顶面像素面积天然差约 0.871 倍，直接按原始
+    面积做「同面积」中位过滤会把小块错排；归一化后同一观察平面的 30/28mm
+    块面积口径一致。第二层块距相机更近、面积更大（约 +13%），仍在 ±25%
+    带内不会被排除；块顶面规格唯一实现在 block_specs.block_edge_m。
+    """
+    return area / block_edge_m(color) ** 2
 
 
 class DetectionService:
@@ -160,16 +172,23 @@ class DetectionService:
         return kept
 
     def find_candidates(self, image: np.ndarray, waypoint: str | None = None) -> list[dict]:
-        """颜色标定页用：全 6 色扫描汇总候选色块，标注猜测色。
+        """颜色标定页用：全 9 色扫描汇总候选色块，标注猜测色。
 
         候选来源取并集：该观察位有颜色档案时档案检测（框准、色对）+ 默认阈值检测
         （召回兜底——重做标定的场景正是旧档案已失效，单靠旧范围会把要重采的块漏掉）；
         同一色块两路都检出时按中心距去重，档案命中优先（猜测色以档案为准）。
-        最后按画面面积比例下限过滤碎片；候选不少于 3 个时，再按中位面积 ±25%
-        过滤局部或异常框，保证同一观察平面的综合色块面积近似一致。
+        最后按画面面积比例下限过滤碎片；候选不少于 3 个时，再按**归一化面积**
+        （面积/该色顶面边长²，#1812）中位 ±25% 过滤局部或异常框——30mm 与
+        28mm 块在同一观察平面面积口径一致，第二层块（距相机更近）仍在带内。
         """
         raw: list[tuple[str, dict, bool]] = []  # (颜色, 检出, 是否档案命中)
-        for color in sorted(self._detector.colors()):
+        # #1812：六色（托盘色）优先于青/粉/棕——默认粗检下新色与相邻六色同族
+        # （青↔绿、粉↔紫、棕↔红），同像素可能被两色命中；六色先入去重集，
+        # 既有色猜测不被新色抢占（六色相对顺序与九色分域前逐位一致）。
+        # 有档案时档案命中仍全局优先（下方 sort 排前），标定后猜测色以档案为准。
+        tray_en = set(TRAY_COLORS_EN)
+        scan_order = sorted(self._detector.colors(), key=lambda c: (c not in tray_en, c))
+        for color in scan_order:
             profile = self._color_profiles.profile_for(waypoint, color) if waypoint else None
             if profile is not None:
                 for det in self._detector.detect(image, color, profile=profile):
@@ -202,11 +221,13 @@ class DetectionService:
         floor = img_area * _FRAGMENT_IMG_RATIO
         area_candidates = [(color, det) for color, det in contained_free if det["area"] >= floor]
         if len(area_candidates) >= _UNIFORM_AREA_MIN_COUNT:
-            reference_area = median(det["area"] for _, det in area_candidates)
+            reference_norm = median(_normalized_area(color, det["area"]) for color, det in area_candidates)
             area_candidates = [
                 (color, det)
                 for color, det in area_candidates
-                if reference_area * _UNIFORM_AREA_MIN_FACTOR <= det["area"] <= reference_area * _UNIFORM_AREA_MAX_FACTOR
+                if reference_norm * _UNIFORM_AREA_MIN_FACTOR
+                <= _normalized_area(color, det["area"])
+                <= reference_norm * _UNIFORM_AREA_MAX_FACTOR
             ]
 
         candidates = []

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""ticket-03: 全 6 色检测。"""
+"""ticket-03: 全 9 色检测（#1812：六色 + 青/粉/棕）。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,18 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 
 
-from color_testkit import COLORS_EN, EN_BLUE, EN_GREEN, EN_ORANGE, EN_PURPLE, EN_RED, EN_YELLOW  # noqa: E402
+from color_testkit import (  # noqa: E402
+    COLORS_EN,
+    EN_BLUE,
+    EN_BROWN,
+    EN_CYAN,
+    EN_GREEN,
+    EN_ORANGE,
+    EN_PINK,
+    EN_PURPLE,
+    EN_RED,
+    EN_YELLOW,
+)
 
 
 def make_color_block_image(
@@ -34,7 +45,8 @@ def make_color_block_image(
     return img
 
 
-# 6 色 BGR 值（高饱和度）
+# 九色 BGR 值（高饱和度；青/粉/棕取仿真渲染 RGB → BGR，#1812，对齐
+# simulator/web/static/scene/entities.js COLOR_RGB）
 COLORS_BGR = {
     EN_RED: (0, 0, 220),
     EN_ORANGE: (0, 130, 255),
@@ -42,11 +54,14 @@ COLORS_BGR = {
     EN_GREEN: (0, 200, 0),
     EN_BLUE: (220, 100, 0),
     EN_PURPLE: (200, 0, 150),
+    EN_CYAN: (255, 255, 0),  # rgb(0,255,255) → BGR
+    EN_PINK: (180, 105, 255),  # rgb(255,105,180) → BGR（hot pink）
+    EN_BROWN: (42, 42, 165),  # rgb(165,42,42) → BGR（CSS brown）
 }
 
 
-class TestAllSixColors:
-    """6 种颜色各至少一个检测用例。"""
+class TestAllNineColors:
+    """9 种颜色各至少一个检测用例（#1812 追加三色：默认阈值工程初值可检出）。"""
 
     @pytest.mark.parametrize("color", list(COLORS_EN))
     def test_detect_color_center(self, color):
