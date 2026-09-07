@@ -8,9 +8,11 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 from fastapi.testclient import TestClient
@@ -18,6 +20,11 @@ from fastapi.testclient import TestClient
 from embodied_agent.config_committer import ConfigApplyError
 from embodied_agent.gui.ops.speech import box_env
 from embodied_agent.speech.client.health_probe import SpeechHealth
+
+# payloads.py 同目录导入（issue #595，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from payloads import eai_box_request, inference_location  # noqa: E402
 
 # config / gui / app / client 共享 fixture 见 conftest.py（issue #683 装配单点）
 # box_health / ssh 经 make_app 构造注入（issue #789），不再 patch 模块级函数
@@ -44,7 +51,7 @@ class TestInferenceLocationSwitch:
         client = _client_with(gui, config, make_app, box_health=mock_health)
         gui.speech_service.stop = MagicMock()
 
-        resp = client.post("/api/speech/inference-location", json={"location": "box", "box_ip": "10.0.0.5"})
+        resp = client.post("/api/speech/inference-location", json=inference_location("box", box_ip="10.0.0.5"))
 
         data = resp.json()
         assert resp.status_code == 200
@@ -58,7 +65,7 @@ class TestInferenceLocationSwitch:
         client = _client_with(gui, config, make_app, box_health=mock_health)
         gui.speech_service.stop = MagicMock(return_value={"ok": True})
 
-        resp = client.post("/api/speech/inference-location", json={"location": "box", "box_ip": "10.0.0.5"})
+        resp = client.post("/api/speech/inference-location", json=inference_location("box", box_ip="10.0.0.5"))
 
         data = resp.json()
         assert resp.status_code == 200
@@ -76,7 +83,7 @@ class TestInferenceLocationSwitch:
         client = _client_with(gui, config, make_app, box_health=mock_health)
         gui.speech_service.stop = MagicMock(return_value={"ok": False, "msg": "端口仍被占用"})
 
-        resp = client.post("/api/speech/inference-location", json={"location": "box", "box_ip": "10.0.0.5"})
+        resp = client.post("/api/speech/inference-location", json=inference_location("box", box_ip="10.0.0.5"))
 
         data = resp.json()
         assert resp.status_code == 200
@@ -90,7 +97,7 @@ class TestInferenceLocationSwitch:
         gui.config.speech_box_ip = "10.0.0.5"
         gui.config.speech_url = "http://10.0.0.5:8765"
 
-        resp = client.post("/api/speech/inference-location", json={"location": "pc", "box_ip": ""})
+        resp = client.post("/api/speech/inference-location", json=inference_location("pc"))
 
         data = resp.json()
         assert resp.status_code == 200
@@ -107,7 +114,7 @@ class TestInferenceLocationSwitch:
         gui.config.speech_box_ip = "10.0.0.5"
         gui.config.speech_url = "http://10.0.0.5:8765"
 
-        resp = client.post("/api/speech/inference-location", json={"location": "pc", "box_ip": ""})
+        resp = client.post("/api/speech/inference-location", json=inference_location("pc"))
 
         assert resp.status_code == 500
         assert gui.config.speech_inference_location == "box"
@@ -122,7 +129,7 @@ class TestInferenceLocationSwitch:
         gui.config.speech_box_ip = "10.0.0.5"
         gui.config.speech_url = "http://10.0.0.5:8765"
 
-        resp = client.post("/api/speech/inference-location", json={"location": "pc", "box_ip": ""})
+        resp = client.post("/api/speech/inference-location", json=inference_location("pc"))
 
         assert resp.status_code == 502
         assert gui.config.speech_inference_location == "box"
@@ -130,10 +137,12 @@ class TestInferenceLocationSwitch:
         gui.speech_service.stop.assert_called_once()
 
     def test_switch_to_box_requires_ip(self, client):
-        resp = client.post("/api/speech/inference-location", json={"location": "box", "box_ip": "  "})
+        resp = client.post("/api/speech/inference-location", json=inference_location("box", box_ip="  "))
         assert resp.status_code == 400
 
     def test_switch_invalid_location_422(self, client):
+        # 模型拒绝型探针：请求体本身越出 InferenceLocationRequest 的 Literal 约束，
+        # 工厂（实例化生产模型）无法产出，保留手写体。
         resp = client.post("/api/speech/inference-location", json={"location": "remote"})
         assert resp.status_code == 422
 
@@ -170,9 +179,7 @@ class TestEaiBoxStartMutex:
             )
         )
         client = _client_with(gui, config, make_app, ssh=mock_ssh)
-        resp = client.post(
-            "/api/eai_box/start", json={"ip": "1.2.3.4", "user": "u", "password": "p", "package": "speech"}
-        )
+        resp = client.post("/api/eai_box/start", json=eai_box_request(package="speech"))
         assert resp.status_code == 200
         command = mock_ssh.call_args[0][3]
         assert "disable --now eai-bridge.service" in command
@@ -193,9 +200,7 @@ class TestEaiBoxStartMutex:
             )
         )
         client = _client_with(gui, config, make_app, ssh=mock_ssh)
-        resp = client.post(
-            "/api/eai_box/start", json={"ip": "1.2.3.4", "user": "u", "password": "p", "package": "bridge"}
-        )
+        resp = client.post("/api/eai_box/start", json=eai_box_request(package="bridge"))
         assert resp.status_code == 200
         command = mock_ssh.call_args[0][3]
         assert "disable --now eai-speech.service" in command
@@ -234,10 +239,7 @@ class TestEaiBoxDeployDispatch:
             MagicMock(return_value=bridge_deployer),
         )
 
-        resp = client.post(
-            "/api/eai_box/deploy",
-            json={"ip": "1.2.3.4", "user": "u", "password": "p", "package": "speech", "force_models": True},
-        )
+        resp = client.post("/api/eai_box/deploy", json=eai_box_request(package="speech", force_models=True))
 
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
@@ -248,6 +250,8 @@ class TestEaiBoxDeployDispatch:
         bridge_deployer.deploy.assert_not_called()
 
     def test_deploy_rejects_invalid_package(self, client):
+        # 模型拒绝型探针：package 越出 EaiBoxRequest 的 Literal 约束，
+        # 工厂（实例化生产模型）无法产出，保留手写体。
         resp = client.post(
             "/api/eai_box/deploy",
             json={"ip": "1.2.3.4", "user": "u", "password": "p", "package": "brigde"},
@@ -274,7 +278,7 @@ class TestEaiBoxDeployDispatch:
 
         monkeypatch.setattr("embodied_agent.gui.api.eai.EaiBoxDeployer", SlowDeployer)
 
-        resp = client.post("/api/eai_box/deploy", json={"ip": "1.2.3.4", "user": "u", "password": "p"})
+        resp = client.post("/api/eai_box/deploy", json=eai_box_request())
         assert resp.json()["started"] is True
 
         # 部署仍在进行时，已完成的步骤即可见（不是结束后一次性返回）
@@ -290,7 +294,7 @@ class TestEaiBoxDeployDispatch:
         assert st["result"] is None
 
         # 进行中的部署拒绝第二个任务
-        resp2 = client.post("/api/eai_box/deploy", json={"ip": "1.2.3.4", "user": "u", "password": "p"})
+        resp2 = client.post("/api/eai_box/deploy", json=eai_box_request())
         assert resp2.status_code == 409
 
         step_barrier.set()
