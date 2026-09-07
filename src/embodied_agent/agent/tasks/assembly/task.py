@@ -8,6 +8,10 @@ import time
 from typing import TYPE_CHECKING
 
 from embodied_agent.agent.context import CancellationGuard, TaskCancelledError
+from embodied_agent.agent.tasks.assembly.models import (
+    AssemblyStepFailure,
+    PlacementConfirmation,
+)
 from embodied_agent.agent.tasks.assembly.prior import AssemblyPositionPriorBuilder
 from embodied_agent.agent.tasks.assembly.report import (
     ABORTED_UNEXECUTED_REASON,
@@ -15,11 +19,8 @@ from embodied_agent.agent.tasks.assembly.report import (
     TaskRunStatus,
     summarize_steps,
 )
-from embodied_agent.agent.tasks.assembly.step import (
-    AssemblyStepExecutor,
-    AssemblyStepFailure,
-    PlacementConfirmation,
-)
+from embodied_agent.agent.tasks.assembly.sequence import AssemblySequenceError
+from embodied_agent.agent.tasks.assembly.step import AssemblyStepExecutor
 from embodied_agent.agent.tasks.base import BaseTask
 from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityKind
 from embodied_agent.agent.workspace import BoardAlignResult
@@ -31,7 +32,9 @@ if TYPE_CHECKING:
     from embodied_agent.agent.context import AgentContext
     from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
     from embodied_agent.agent.tasks.visual_search import VisualSearcher
+    from embodied_agent.motion.flows.task2 import Task2Motion
     from embodied_agent.motion.optical_centering import CenteredMeasurement
+    from embodied_agent.vision.surface_geometry import TaskGeometry
 
 _CONFIRMATION_LOG_TEXT = {
     PlacementConfirmation.CONFIRMED: "复测通过",
@@ -39,8 +42,26 @@ _CONFIRMATION_LOG_TEXT = {
     PlacementConfirmation.INDETERMINATE: "同色不可视觉判定",
 }
 
-# 叠放目标未接线契约标记（issue #1809）：动作票 E 接线后移除
-_BLOCK_TARGET_UNSUPPORTED_REASON = "unsupported_until_stack_workpackage"
+# 资源/前置条件不满足（工包 E）：不发起运动，归 blocked（静默，与依赖阻断同通道，
+# 报告 reason 留痕；不进 STEP_SKIPPED 播报——其文案映射无这些原因词，宁停不猜）
+_BLOCKED_FAILURES = frozenset(
+    {
+        AssemblyStepFailure.BLOCK_CONSUMED,
+        AssemblyStepFailure.SUPPORT_UNCONFIRMED,
+        AssemblyStepFailure.SUPPORT_OCCUPIED,
+        AssemblyStepFailure.SUPPORT_NOT_FOUND,
+    }
+)
+
+# 严重失败（已动机械臂或不可恢复的执行态）：failed 通道，播报检查提示。
+# 持块中承载失守不走 result：上层仍被持有，经 AssemblySequenceError（phase=carried）
+# 中止整卡交工包 F 恢复（序列 run_stack 内裁决）
+_FAILED_FAILURES = frozenset(
+    {
+        AssemblyStepFailure.PLACEMENT_FAILED,
+        AssemblyStepFailure.SURFACE_BACKEND_UNAVAILABLE,
+    }
+)
 
 
 class AssemblyTaskRunner(BaseTask):
@@ -52,8 +73,10 @@ class AssemblyTaskRunner(BaseTask):
 
     结果语义（issue #1809）：每步产出 ``StepOutcome``（completed/skipped/failed/
     blocked/unresolved），整卡由唯一纯函数 ``summarize_steps`` 汇总；``start()``
-    仅整卡全成功返回 True。block 目标在动作票 E 接线前显式 failed（reason =
-    ``unsupported_until_stack_workpackage``），不发起运动、不冒充成功。
+    仅整卡全成功返回 True。block 目标在工包 E（issue #1814）起走真实叠放序列
+    （等高接线齐备时）；接线不可用显式 failed（surface_backend_unavailable），
+    不发起运动、不冒充成功。序列异常（AssemblySequenceError，携带 phase）原样
+    上抛，恢复编排归工包 F。
     """
 
     name = "task2"
@@ -71,6 +94,7 @@ class AssemblyTaskRunner(BaseTask):
         self._cancel = cancel
         self._board_follow = board_follow
         self._visual_search = visual_search
+        self._geometry: TaskGeometry | None = None
         self._position_prior = AssemblyPositionPriorBuilder(
             robot=ctx.robot,
             vision=ctx.vision,
@@ -96,6 +120,9 @@ class AssemblyTaskRunner(BaseTask):
         started = time.monotonic()
         self._cancel.checkpoint()
         ctx.workspace.reset_game()  # 新一局：清空工作区（已放置/占用/建图先验）
+        # 本局任务几何冻结一次（工包 E，issue #1814）：等高接线齐备（OpenCV 后端 +
+        # 平面存档）时逐步共享同一快照；不可用时保持 None（VM 兼容路径/叠放不可执行）
+        self._geometry = self._freeze_geometry()
 
         # 1. 拍任务卡2 + 大模型解析装配指令
         await motion.move_to_task_card_observation()
@@ -301,11 +328,15 @@ class AssemblyTaskRunner(BaseTask):
 
     # ─── 单条装配指令 ───
 
-    async def execute_one(self, task: AssemblyTask, total: int, *, motion) -> StepOutcome:
+    async def execute_one(self, task: AssemblyTask, total: int, *, motion: Task2Motion) -> StepOutcome:
         """执行一条装配指令（抓 block_color 放到 target）。返回逐步结果（issue #1809）。"""
         ctx = self.ctx
         block_color = to_zh(task.block_color)
         target_color = to_zh(task.target_color)
+        # 任务几何惰性冻结（工包 E）：start() 已冻结则零开销；execute_one 直调
+        # （issue #803 公开入口，测试/运维路径）时补冻结一次
+        if self._geometry is None:
+            self._geometry = self._freeze_geometry()
         # 步首预告（issue #340）：触发点唯一、每步恰好一次；重拍/双帧复核/视觉搜索
         # 等内部机制不产生播报。入队即返，整步运动与播报并行；Announcer FIFO 保证
         # 上一条（含上一步失败句）播完才播本条，零重叠零重复
@@ -319,15 +350,27 @@ class AssemblyTaskRunner(BaseTask):
                 target_color=target_color,
             )
         )
-        result = await self._step_executor.execute(task, motion=motion)
+        try:
+            result = await self._step_executor.execute(task, motion=motion, geometry=self._geometry)
+        except AssemblySequenceError:
+            # 序列异常（通信/运动/几何失效）已带 phase 留痕：原样上抛交上层中止整卡
+            # （恢复编排归工包 F），本层不转 skip/failed（不得吞掉真实异常态）
+            raise
         if result.failure is not None:
-            # 可预期失败（issue #273 中止不放置不毒化）：事件带 reason/abort_reason
-            # 细分，播报文案由事件渲染（逐字锁定）；block 目标未接线属 failed，
-            # 其余可预期失败归 skipped
-            failed = result.failure in (
-                AssemblyStepFailure.PLACEMENT_FAILED,
-                AssemblyStepFailure.BLOCK_TARGET_UNSUPPORTED,
-            )
+            if result.failure in _BLOCKED_FAILURES:
+                # 资源/前置不满足（工包 E）：blocked 静默留痕（同依赖阻断通道，不播报）
+                return StepOutcome(
+                    status="blocked",
+                    seq=task.seq,
+                    source_kind="block",
+                    source_color=block_color,
+                    target_kind=task.target_kind,
+                    target_color=target_color,
+                    reason=result.failure.value,
+                    geometry_fingerprint=self._geometry_fingerprint(),
+                )
+            # failed 通道（工包 E）：复检失败 / 持块中承载失守 / 叠放接线不可用
+            failed = result.failure in _FAILED_FAILURES
             if result.failure is AssemblyStepFailure.PLACEMENT_FAILED:
                 ctx.log(
                     "agent",
@@ -355,6 +398,7 @@ class AssemblyTaskRunner(BaseTask):
                 target_color=target_color,
                 reason=result.failure.value,
                 recovery="visual_search" if result.recovered else None,
+                geometry_fingerprint=self._geometry_fingerprint(),
                 image_evidence=self._image_evidence(result),
             )
 
@@ -382,8 +426,22 @@ class AssemblyTaskRunner(BaseTask):
             target_kind=task.target_kind,
             target_color=target_color,
             recovery="visual_search" if result.recovered else None,
+            geometry_fingerprint=self._geometry_fingerprint(),
             image_evidence=self._image_evidence(result),
         )
+
+    def _freeze_geometry(self) -> TaskGeometry | None:
+        """本局任务几何冻结（工包 E）：等高接线齐备时一次冻结；不可用返回 None。
+
+        surface_tasks_available 已隐含模型/平面存档检查；快照构造失败（数据
+        非有限/块高非正等）属标定数据异常，如实上抛不降级。
+        """
+        if not self.ctx.vision.surface_tasks_available():
+            return None
+        return self.ctx.vision.geometry_snapshot()
+
+    def _geometry_fingerprint(self) -> str | None:
+        return self._geometry.fingerprint if self._geometry is not None else None
 
     @staticmethod
     def _image_evidence(result) -> list[str]:

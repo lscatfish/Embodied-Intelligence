@@ -528,7 +528,8 @@ class TestTaskRunReport:
 
     @pytest.mark.asyncio
     async def test_block_target_unsupported_fails_without_motion(self, tmp_path):
-        """block 目标（承载已入槽）：E 接线前该步 failed（unsupported_until_stack_workpackage），
+        """block 目标（承载已入槽）：VM 栈等高接线不可用，该步 failed
+        （surface_backend_unavailable，工包 E 替换旧 unsupported 标记），
         不发起任何运动、不冒充成功。"""
         tasks = [
             AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
@@ -537,11 +538,11 @@ class TestTaskRunReport:
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         runner = AssemblyTaskRunner(ctx, ctx.cancel)
 
-        assert await runner.start() is False  # 1 完成 + 1 unsupported-failed = 部分完成
+        assert await runner.start() is False  # 1 完成 + 1 接线不可用-failed = 部分完成
 
         report = self._read_report(tmp_path)
         assert [step["status"] for step in report["steps"]] == ["completed", "failed"]
-        assert report["steps"][1]["reason"] == "unsupported_until_stack_workpackage"
+        assert report["steps"][1]["reason"] == "surface_backend_unavailable"
         assert robot.commands.count("GRIP") == 1  # 只有 tray 步发起运动
 
     @pytest.mark.asyncio

@@ -49,16 +49,26 @@ class BoardPoseFollower:
         self._workspace = workspace
 
     async def resolve(
-        self, target_color: str, tray: TrayObject, selection: VisionSelectionResult
+        self,
+        target_color: str,
+        tray: TrayObject,
+        selection: VisionSelectionResult,
+        *,
+        geometry: TaskGeometry | None = None,
     ) -> BoardAdjudication | None:
-        """单口裁决:无触发信号返回 None(零观测开销);触发则全板观测后交 aggregate 裁决。"""
+        """单口裁决:无触发信号返回 None(零观测开销);触发则全板观测后交 aggregate 裁决。
+
+        geometry（工包 E 接线，issue #1814）：任务几何在场时全板观测的已放块锚点
+        按 SUPPORT_BLOCK 表面解算（C 的锚点高度语义），叠放上层/错误层不混入；
+        缺省 None 走旧逐检测估高（等高路径不可用的兼容边界）。
+        """
         available = [candidate for candidate in selection.candidates if not candidate.excluded]
         trigger = self._workspace.follow_trigger(
             target_color, self._vision.base_position(tray), tray.angle, available_count=len(available)
         )
         if trigger is None:
             return None
-        observed = await self.observe_board_at(_DEFAULT_TARGET_STATION)
+        observed = await self.observe_board_at(_DEFAULT_TARGET_STATION, geometry=geometry)
         pool = [candidate.obj for candidate in available] or [tray]
         return await self._workspace.follow_board(
             target_color=target_color,
