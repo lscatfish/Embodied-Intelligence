@@ -475,7 +475,7 @@ class TestPlaceOrientedAt:
         assert [call[0] for call in calls] == ["movel", "descend", "release", "ascend"]
 
     @pytest.mark.asyncio
-    async def test_pose_from_oriented_composition(self, service, mock_client):
+    async def test_pose_from_oriented_composition(self, service, mock_client, config):
         """悬停位姿 = compute_oriented_place_target（wrap90 角差绕世界 Z 施加）+ hover 间隙。"""
         target = _target(x=0.4, y=0.2, z=0.06, angle_deg=30.0)
         carried = self._carried()
@@ -486,6 +486,7 @@ class TestPlaceOrientedAt:
         expected = service.compute_oriented_place_target(target, carried)
         assert hover_pose.x == pytest.approx(expected.x)
         assert hover_pose.y == pytest.approx(expected.y)
+        assert hover_pose.z == pytest.approx(expected.z + config.hover_clearance)
         assert hover_pose.quaternion == pytest.approx(expected.quaternion, abs=1e-12)
 
     def test_compute_oriented_target_ignores_slot_experience_layers(self, service):
