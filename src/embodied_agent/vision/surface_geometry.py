@@ -141,6 +141,19 @@ class SurfaceAssessment:
     reason: str = ""
 
 
+def edge_lengths_m(world_mm: list[tuple[float, float]]) -> tuple[float, float, float, float]:
+    """世界四角（顺序连成四边形）的四条边长（米）——边长原语全仓唯一实现。
+
+    层判别 RMS 评分（本模块 _polygon_edge_error_m）与原位检查平均边长比较
+    （opencv/origin_inspection）共用本函数，不各自复制四边循环。
+    """
+    return tuple(  # type: ignore[return-value]
+        hypot(world_mm[(index + 1) % 4][0] - world_mm[index][0], world_mm[(index + 1) % 4][1] - world_mm[index][1])
+        / 1000.0
+        for index in range(4)
+    )
+
+
 def _polygon_edge_error_m(
     corners_px: list[tuple[float, float]],
     *,
@@ -151,11 +164,7 @@ def _polygon_edge_error_m(
 ) -> float:
     """像素四角投到指定平面后，四条边长与期望边长的偏差 RMS（米）。"""
     world_mm = model.transform_points(corners_px, capture_pose=capture_pose, plane_touch_z=plane_touch_z)
-    errors = []
-    for index in range(4):
-        x1, y1 = world_mm[index]
-        x2, y2 = world_mm[(index + 1) % 4]
-        errors.append(hypot(x2 - x1, y2 - y1) / 1000.0 - expected_edge_m)
+    errors = [length - expected_edge_m for length in edge_lengths_m(world_mm)]
     return sqrt(sum(error * error for error in errors) / len(errors))
 
 
@@ -430,6 +439,7 @@ __all__ = [
     "assess_block_surface",
     "build_origin_reference",
     "build_task_geometry",
+    "edge_lengths_m",
     "point_in_convex_polygon",
     "project_footprint",
     "stack_angle_delta_deg",

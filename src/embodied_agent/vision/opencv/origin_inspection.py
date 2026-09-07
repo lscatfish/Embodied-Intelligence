@@ -39,10 +39,13 @@ from embodied_agent.vision.surface_geometry import (
     ObservationSurface,
     OriginReference,
     TaskGeometry,
+    edge_lengths_m,
     point_in_convex_polygon,
+    stack_angle_delta_deg,
 )
 from robot_protocol.block_specs import block_edge_m
 from robot_protocol.colors import to_en
+from robot_protocol.placement_math import canonical_angle_from_corners
 from robot_protocol.pose import RobotPose
 
 # 环带内强边缘梯度阈值（Sobel 幅值，工程初值）：高于它的像素视为"边界/纹理"
@@ -68,6 +71,10 @@ class OriginInspectionPolicy:
     max_saturated_ratio: float = 0.10  # 环带内曝光饱和像素比例上限
     origin_center_tolerance_m: float = 0.003  # original_present 的原位中心门
     max_edge_error_m: float = 0.001  # original_present 的平均边长差门（与基准轮廓解算边长比较，系统偏差自吸收）
+    # original_present 的角差门（mod 90 折叠语义）：与层判别复检门
+    # SurfaceMeasurePolicy.angle_tolerance_deg 同口径（2°），正方形姿态偏离超门
+    # 即非"原块原样在位"
+    angle_tolerance_deg: float = 2.0
     lighting_shift_gate: float = 25.0  # 环带 Lab 中位差超此值（任一通道）判光照大变
 
 
@@ -166,11 +173,8 @@ def _band_stats(
 
 
 def _mean_edge_m(world_mm: list[tuple[float, float]]) -> float:
-    """世界四角（顺序连成四边形）的平均边长（米）。"""
-    edges = [
-        hypot(world_mm[(i + 1) % 4][0] - world_mm[i][0], world_mm[(i + 1) % 4][1] - world_mm[i][1]) for i in range(4)
-    ]
-    return sum(edges) / 4.0 / 1000.0
+    """世界四角平均边长（米）——边长原语复用 surface_geometry.edge_lengths_m（全仓单点）。"""
+    return sum(edge_lengths_m(world_mm)) / 4.0
 
 
 def inspect_source_origin(
@@ -261,12 +265,17 @@ def inspect_source_origin(
         # 尺寸差与检测抖动（±0.3mm），1mm 门可辨 30/28（差 2mm）且过滤碎片。
         world_c = model.transform_points(cand_corners, capture_pose=capture_pose, plane_touch_z=top_z)
         cand_edge_m = _mean_edge_m(world_c)
+        # 姿态校验（issue #1813 勘误：original_present 须原块"原样"在位）：候选
+        # 规范角与基准角 mod 90 折叠差超门（默认 2°，与复检角差门同口径）即非
+        # 原样——原位同色块被旋转时不判 original_present。
+        angle_delta_deg = stack_angle_delta_deg(canonical_angle_from_corners(world_c), reference.angle_deg)
         if (
             center_offset_m <= policy.origin_center_tolerance_m
             and abs(cand_edge_m - ref_edge_m) <= policy.max_edge_error_m
+            and abs(angle_delta_deg) <= policy.angle_tolerance_deg
         ):
-            return result("original_present", "原色原规格原位块仍在原位")
-        return result("blocked", "原位被同色块以异位/异规格形态占用")
+            return result("original_present", "原色原规格原位原姿态块仍在原位")
+        return result("blocked", "原位被同色块以异位/异规格/异姿态形态占用")
 
     cur_band_mask = _band_mask(current_img.shape, outer_px, band_inner_px)
     cur_lab, cur_med, _cur_mad, cur_failure = _band_stats(current_img, cur_band_mask, policy=policy)

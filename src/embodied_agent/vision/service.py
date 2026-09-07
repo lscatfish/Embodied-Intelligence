@@ -45,6 +45,7 @@ from embodied_agent.vision.surface_geometry import (
     ObservationSurface,
     OriginReference,
     SupportFootprint,
+    SurfaceEvidencePolicy,
     SurfaceMeasurement,
     SurfaceMeasurePolicy,
     TaskGeometry,
@@ -250,6 +251,7 @@ class VisionService:
         image_presentation: TaskImagePresentationPort | None = None,
         frame_source: FrameSource | None = None,
         surface_measure_policy: SurfaceMeasurePolicy | None = None,
+        surface_evidence_policy: SurfaceEvidencePolicy | None = None,
     ):
         self._vm = vm  # VM 检测/调试连接；MVS + OpenCV 组合中为 None
         # 采图后端只在组合根经 create_frame_source 装配后注入（插拔规范 §3.2），
@@ -261,8 +263,11 @@ class VisionService:
         self._image_stage: TaskImageStage | None = None
         self._image_stage_paths: list[str] = []
         self._logger = logger  # AgentLogger | None
-        # 表面测量复检门（issue #1813）：组合根注入，缺省取工程初值
+        # 表面测量复检门与层判别证据门（issue #1813）：组合根注入，缺省取工程初值；
+        # 层判别门是检测角点系统偏差（实测 1~3.5mm，随背景/档案质量变化）的
+        # 现场校准通道——真实渲染/现场验收后经此注入调整，不改代码
         self._surface_measure_policy = surface_measure_policy or SurfaceMeasurePolicy()
+        self._surface_evidence_policy = surface_evidence_policy or SurfaceEvidencePolicy()
 
     @contextmanager
     def image_stage(self, stage: TaskImageStage):
@@ -827,7 +832,12 @@ class VisionService:
             distance = hypot(nearest.x - expected_xy[0], nearest.y - expected_xy[1])
             corners_px = [(float(px[0]), float(px[1])) for px in pixel["corners_px"]]
             assessment = assess_block_surface(
-                corners_px, color=color, capture_pose=capture_pose, geometry=geometry, surface=surface
+                corners_px,
+                color=color,
+                capture_pose=capture_pose,
+                geometry=geometry,
+                surface=surface,
+                policy=self._surface_evidence_policy,
             )
             failure = None
             if assessment.status != "confirmed":

@@ -78,14 +78,16 @@ GEOMETRY = _geometry()
 DETECTION = DetectionService()
 
 
-def block_pixels(world_xy, *, pose=BASE_POSE, size_mm=30.0, plane_touch_z=SOURCE_TOP):
-    """世界方块四角像素（投影 oracle，场景真值）。"""
-    return consistent_detection(world_xy, plane_touch_z=plane_touch_z, pose=pose, size_mm=size_mm)["corners_px"]
+def block_pixels(world_xy, *, pose=BASE_POSE, size_mm=30.0, plane_touch_z=SOURCE_TOP, angle_deg=0.0):
+    """世界方块四角像素（投影 oracle，场景真值；angle_deg 为世界系旋转）。"""
+    return consistent_detection(world_xy, plane_touch_z=plane_touch_z, pose=pose, size_mm=size_mm, angle_deg=angle_deg)[
+        "corners_px"
+    ]
 
 
 def scene_image(
     *,
-    blocks=(),  # [(world_xy, size_mm, bgr)]
+    blocks=(),  # [(world_xy, size_mm, bgr)] 或 [(world_xy, size_mm, bgr, angle_deg)]
     pose=BASE_POSE,
     background=GRAY_BACKGROUND,
     light=1.0,
@@ -96,11 +98,15 @@ def scene_image(
     img = np.full((HEIGHT, WIDTH, 3), background, dtype=np.uint8)
     geometry = GEOMETRY
     table_z = geometry.table_touch_z_m
-    for world_xy, size_mm, bgr in blocks:
+    for block_spec in blocks:
+        world_xy, size_mm, bgr = block_spec[:3]
+        angle_deg = block_spec[3] if len(block_spec) > 3 else 0.0
         box = np.array(
             [
                 (round(p[0]), round(p[1]))
-                for p in block_pixels(world_xy, pose=pose, size_mm=size_mm, plane_touch_z=plane_touch_z)
+                for p in block_pixels(
+                    world_xy, pose=pose, size_mm=size_mm, plane_touch_z=plane_touch_z, angle_deg=angle_deg
+                )
             ],
             dtype=np.int32,
         )
@@ -311,3 +317,36 @@ class TestCarriedInspectionScenarios:
         )
         with pytest.raises(FileNotFoundError):
             self._inspect(tmp_path, frames)
+
+
+class TestReviewFixesOrigin:
+    """评审修复（issue #1813 工包C）：original_present 姿态校验与携带块遮挡场景。"""
+
+    def test_rotated_same_color_block_not_original_present(self, tmp_path):
+        """原位同色块被旋转 30°（规格/中心不变）：姿态超门 → 非 original_present。
+
+        勘误规格要求 original_present 须原块"原样"（位置/规格/角度）在位——
+        仅中心与边长通过而姿态偏离时判占用（blocked）。
+        """
+        current = write_current(tmp_path, scene_image(blocks=[(ORIGIN_WORLD, 30.0, RED_BGR, 30.0)]))
+        inspection = inspect(tmp_path, current)
+        assert inspection.state != "original_present"
+        assert inspection.state == "blocked"
+        assert "异姿态" in inspection.reason
+
+    def test_rotated_within_gate_still_original_present(self, tmp_path):
+        """姿态门内的小旋转（1°）仍是原块在位（门注入初值 2° 的正向锁定）。"""
+        current = write_current(tmp_path, scene_image(blocks=[(ORIGIN_WORLD, 30.0, RED_BGR, 1.0)]))
+        inspection = inspect(tmp_path, current)
+        assert inspection.state == "original_present"
+
+    def test_carried_block_over_origin_is_not_empty(self, tmp_path):
+        """携带块遮挡原位 ROI：同色块悬空（随工具、块顶之上 6cm）盖住原位 →
+        非 empty（候选占用裁决；悬空块按块顶面解算边长显著偏大 → 异规格占用）。"""
+        carried_plane = SOURCE_TOP + 0.06
+        current = write_current(
+            tmp_path, scene_image(blocks=[(ORIGIN_WORLD, 30.0, RED_BGR)], plane_touch_z=carried_plane)
+        )
+        inspection = inspect(tmp_path, current)
+        assert inspection.state in ("blocked", "unknown")
+        assert inspection.state != "empty"
