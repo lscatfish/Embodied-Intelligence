@@ -19,8 +19,10 @@ from simulator.render.camera import CAMERA_HEIGHT, CAMERA_WIDTH, VirtualCamera
 from simulator.render.renderer import capture_filename
 from simulator.world.layout import default_world
 
-# 手算焦距：fx = (W/2) / tan(fov/2)
-EXPECTED_FX = (CAMERA_WIDTH / 2.0) / math.tan(math.radians(60.0) / 2.0)
+# 60° 默认档 fx 硬编码数值锚（独立 oracle：1536/tan(30°) = 1536·√3 = 2660.4300404257956，
+# 双精度位级手算值，与 FOV_FX_ANCHORS 同口径）——不复刻生产公式（fx_from_fov 单实现
+# 已锁），防「生产与测试同式改错仍绿」lockstep
+EXPECTED_FX = 2660.4300404257956
 
 
 # ---------- 针孔投影解析验证（camera.py 投影数学单一来源） ----------
