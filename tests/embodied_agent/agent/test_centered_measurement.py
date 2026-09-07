@@ -41,6 +41,7 @@ from embodied_agent.agent.tasks.assembly.step import (  # noqa: E402
     PlacementConfirmation,
 )
 from embodied_agent.ai.models import AssemblyTask  # noqa: E402
+from embodied_agent.camera.store import PlaneArchives, StoredCameraModel  # noqa: E402
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot  # noqa: E402
 from embodied_agent.motion.flows.task2 import Task2Motion  # noqa: E402
 from embodied_agent.motion.optical_centering import (  # noqa: E402
@@ -54,6 +55,11 @@ from embodied_agent.vision.service import (  # noqa: E402
     assemble_block_top_touch_z,
     assemble_pick_target,
     assemble_place_target,
+)
+from embodied_agent.vision.surface_geometry import (  # noqa: E402
+    ObservationSurface,
+    SurfaceMeasurement,
+    build_task_geometry,
 )
 
 MODEL = synthetic_model()
@@ -113,13 +119,26 @@ class CenteringVision:
         find_mode="block",
         fine_miss=False,
         measure_missing=False,
+        surface_first_miss=False,
     ):
         self._model = model
         self._coarse_error = coarse_error_m
         self._find_mode = find_mode
         self._fine_miss = fine_miss
         self._measure_missing = measure_missing
+        self._surface_first_miss = surface_first_miss  # 表面入口：首拍空（原位重拍场景）
         self._measure_world = BLOCK_WORLD  # 复检测量的世界落点（executor 场景改指槽位）
+        # 任务几何快照（issue #1813 表面入口）：与 fake 存档常数同源
+        self._geometry = build_task_geometry(
+            StoredCameraModel(
+                model=model,
+                plane_archives=PlaneArchives(slot_floor_touch_z=SLOT_FLOOR, table_touch_z=TABLE_TOUCH),
+                calibrated_at="",
+                revision_id="r",
+                content_sha256="c",
+                fingerprint="fp-surface-centered",
+            )
+        )
         self.calls = 0
         self.calls_kwargs: list[dict] = []
         self.confirm_delegated = 0
@@ -129,6 +148,10 @@ class CenteringVision:
 
     def slot_floor_touch_z(self):
         return SLOT_FLOOR
+
+    def surface_tasks_available(self) -> bool:
+        """等高接线齐备（模型 + 平面存档，工包 E）：executor 走显式序列。"""
+        return True
 
     def table_plane_touch_z(self):
         return TABLE_TOUCH
@@ -208,6 +231,57 @@ class CenteringVision:
         self.confirm_delegated += 1
         return True
 
+    # ─── 等高任务几何表面入口（issue #1813）：投影自洽 fake，表面解算同产线数学 ───
+
+    def geometry_snapshot(self):
+        return self._geometry
+
+    async def find_block_on_surface(self, color, pose, *, waypoint, geometry, surface, hint_xy=None, exclude_near=None):
+        self.calls += 1
+        self.calls_kwargs.append({"hint_xy": hint_xy, "exclude_near": exclude_near})
+        if (
+            self._find_mode == "none"
+            or (self._fine_miss and self.calls >= 2)
+            or (self._surface_first_miss and self.calls == 1)
+        ):
+            return VisionSelectionResult(selected=None, candidates=[], selection_reason="not_found")
+        plane = geometry.contact_z(surface)
+        return self._solve(self._world_xy(self.calls - 1, BLOCK_WORLD), pose, plane, color=color, kind="block")
+
+    async def measure_block_on_surface(
+        self, color, capture_pose, *, waypoint, geometry, surface, expected_xy, support=None
+    ):
+        self.calls += 1
+        plane = geometry.contact_z(surface)
+        if self._measure_missing or (self._fine_miss and self.calls >= 2):
+            return SurfaceMeasurement(
+                surface=surface,
+                selected=None,
+                pixel=None,
+                image_path=None,
+                distance_m=None,
+                assessment=None,
+                failure="not_detected",
+            )
+        # 检测点 = _measure_world（默认源块位；executor 场景改指槽位——__init__ 注释本意，
+        # 工包 E 显式序列的 S+H 复检经本入口测槽内块）
+        det = consistent_detection(self._measure_world, plane_touch_z=plane, pose=capture_pose)
+        x_mm, y_mm = self._model.transform(
+            det["center_u"], det["center_v"], capture_pose=capture_pose, plane_touch_z=plane
+        )
+        measured = BlockObject(x=x_mm / 1000.0, y=y_mm / 1000.0, z=plane, angle=1.0, capture_pose=capture_pose)
+        measured.color = color
+        distance = ((measured.x - expected_xy[0]) ** 2 + (measured.y - expected_xy[1]) ** 2) ** 0.5
+        return SurfaceMeasurement(
+            surface=surface,
+            selected=measured,
+            pixel=det,
+            image_path="/fake/surface.jpg",
+            distance_m=distance,
+            assessment=None,
+            failure=None if distance <= 0.001 else "out_of_tolerance",
+        )
+
     def base_position(self, obj):
         return (obj.x, obj.y)
 
@@ -219,10 +293,22 @@ def make_service(vision, robot, *, switch=True, recorder: LogRecorder | None = N
     return CenteredMeasurement(robot=robot, vision=vision, config=config, log=log)
 
 
-def centering_env(*, switch=True, coarse_error_m=(0.0, 0.0), fine_miss=False, find_mode="block", measure_missing=False):
+def centering_env(
+    *,
+    switch=True,
+    coarse_error_m=(0.0, 0.0),
+    fine_miss=False,
+    find_mode="block",
+    measure_missing=False,
+    surface_first_miss=False,
+):
     robot = CenteringRobot(BASE_POSE)
     vision = CenteringVision(
-        coarse_error_m=coarse_error_m, fine_miss=fine_miss, find_mode=find_mode, measure_missing=measure_missing
+        coarse_error_m=coarse_error_m,
+        fine_miss=fine_miss,
+        find_mode=find_mode,
+        measure_missing=measure_missing,
+        surface_first_miss=surface_first_miss,
     )
     recorder = LogRecorder()
     motion = CenteringMotion(robot)
@@ -508,7 +594,7 @@ class TestAssemblyStepIntegration:
     async def test_step_measurements_all_centered(self):
         scene = self._env()
         result = await scene.executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=scene.motion
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=scene.motion
         )
 
         assert result.failure is None
@@ -533,7 +619,9 @@ class TestAssemblyStepIntegration:
         )
         motion = _ExecutorMotion(robot)
 
-        result = await executor.execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=motion)
+        result = await executor.execute(
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=motion
+        )
 
         assert result.failure is None
         # 三处测量各单拍：找槽 + 找块各 1 次 + 复检委托 confirm_placed 1 次、零归中微移
@@ -567,3 +655,141 @@ class TestTask2MotionCenteringMove:
         # 档位与所在区观察位动作一致（目录默认：观察位 transit = MEDIUM）
         assert robot.calls[0][2] == robot.calls[1][2] == "MEDIUM"
         assert robot.calls[0][1] is BASE_POSE
+
+
+# ─── 表面入口（issue #1813 工包 C）：粗拍 → 归中 → 精拍，等高任务几何表面解算 ───
+
+
+class TestSurfaceCentering:
+    """CenteredMeasurement.find_on_surface / measure_on_surface 双拍行为锁。"""
+
+    @pytest.mark.asyncio
+    async def test_find_on_surface_double_shot(self):
+        """表面找块双拍：粗拍误差被归中吸收、精拍结果采用、z = 表面接触高度。"""
+        env = centering_env(coarse_error_m=(0.012, 0.008))
+        geometry = env.vision.geometry_snapshot()
+
+        result = await env.service.find_on_surface(
+            "红",
+            waypoint="obs",
+            geometry=geometry,
+            surface=ObservationSurface.SOURCE_BLOCK,
+            motion=env.motion,
+        )
+
+        assert env.vision.calls == 2  # 粗拍 + 精拍
+        assert len(env.motion.centering_moves) == 1
+        assert env.motion.centering_moves[0][2] == "source"
+        assert result.selected.x == pytest.approx(BLOCK_WORLD[0], abs=1e-3)
+        assert result.selected.z == pytest.approx(geometry.contact_z(ObservationSurface.SOURCE_BLOCK))
+
+    @pytest.mark.asyncio
+    async def test_find_on_surface_stack_surface_uses_target_area(self):
+        """二层表面（STACK_TOP）归中区域 = 目标区（motion 档位语义）。"""
+        env = centering_env()
+        geometry = env.vision.geometry_snapshot()
+
+        await env.service.find_on_surface(
+            "红",
+            waypoint="obs",
+            geometry=geometry,
+            surface=ObservationSurface.STACK_TOP,
+            motion=env.motion,
+        )
+
+        assert env.motion.centering_moves[0][2] == "target"
+
+    @pytest.mark.asyncio
+    async def test_find_on_surface_coarse_empty_retries_once_in_place(self):
+        """粗拍空帧：原位最多重拍一次；重拍命中则继续归中（3 次检测、1 次移位）。"""
+        env = centering_env(surface_first_miss=True)
+        geometry = env.vision.geometry_snapshot()
+
+        result = await env.service.find_on_surface(
+            "红",
+            waypoint="obs",
+            geometry=geometry,
+            surface=ObservationSurface.SOURCE_BLOCK,
+            motion=env.motion,
+        )
+
+        assert env.vision.calls == 3  # 粗拍空 + 原位重拍 + 精拍
+        assert len(env.motion.centering_moves) == 1
+        assert result.selected is not None
+        assert result.selected.x == pytest.approx(BLOCK_WORLD[0], abs=1e-3)
+
+    @pytest.mark.asyncio
+    async def test_find_on_surface_coarse_both_empty_passes_through(self):
+        """粗拍两帧皆空：透传该帧失败结果（现有失败路径接管），不抛不兜底。"""
+        env = centering_env(find_mode="none")
+        geometry = env.vision.geometry_snapshot()
+
+        result = await env.service.find_on_surface(
+            "红",
+            waypoint="obs",
+            geometry=geometry,
+            surface=ObservationSurface.SOURCE_BLOCK,
+            motion=env.motion,
+        )
+
+        assert result.selected is None
+        assert result.selection_reason == "not_found"
+        assert env.vision.calls == 2  # 粗拍 + 原位重拍一次后停止
+        assert env.motion.centering_moves == []
+
+    @pytest.mark.asyncio
+    async def test_find_on_surface_fine_loss_raises_explicitly(self):
+        """精拍丢目标：显式报错（绝不静默回退粗拍结果）。"""
+        env = centering_env(fine_miss=True)
+        geometry = env.vision.geometry_snapshot()
+
+        with pytest.raises(OpticalCenteringError, match="精拍未检测到目标") as exc_info:
+            await env.service.find_on_surface(
+                "红",
+                waypoint="obs",
+                geometry=geometry,
+                surface=ObservationSurface.SOURCE_BLOCK,
+                motion=env.motion,
+            )
+        assert exc_info.value.stage == "精拍"
+
+    @pytest.mark.asyncio
+    async def test_measure_on_surface_double_shot(self):
+        """表面复检双拍：粗拍像素驱动归中、精拍 measurement 被采用（1mm 门内成功）。"""
+        env = centering_env()
+        geometry = env.vision.geometry_snapshot()
+
+        measurement = await env.service.measure_on_surface(
+            "红",
+            waypoint="obs",
+            geometry=geometry,
+            surface=ObservationSurface.STACK_TOP,
+            expected_xy=BLOCK_WORLD,
+            motion=env.motion,
+        )
+
+        assert env.vision.calls == 2
+        assert len(env.motion.centering_moves) == 1
+        assert measurement.failure is None
+        assert measurement.selected.x == pytest.approx(BLOCK_WORLD[0], abs=1e-3)
+        assert measurement.selected.z == pytest.approx(geometry.contact_z(ObservationSurface.STACK_TOP))
+        assert any("表面复检" in message for message in _log_texts(env.recorder))
+
+    @pytest.mark.asyncio
+    async def test_measure_on_surface_switch_off_single_shot(self):
+        """开关关 = 单拍（行为锁）：一次测量、零移位。"""
+        env = centering_env(switch=False)
+        geometry = env.vision.geometry_snapshot()
+
+        measurement = await env.service.measure_on_surface(
+            "红",
+            waypoint="obs",
+            geometry=geometry,
+            surface=ObservationSurface.SOURCE_BLOCK,
+            expected_xy=BLOCK_WORLD,
+            motion=env.motion,
+        )
+
+        assert env.vision.calls == 1
+        assert env.motion.centering_moves == []
+        assert measurement.failure is None

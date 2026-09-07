@@ -116,13 +116,13 @@ async def test_same_color_placement_is_completed_without_claiming_visual_confirm
     ctx = _env(_PlacementBackend(target_visible_after_placement=target_visible_after_placement))
     runner = AssemblyTaskRunner(ctx, make_cancel())
 
-    ok = await runner.execute_one(
-        AssemblyTask(seq=1, block_color=block_color, target_color=target_color),
+    outcome = await runner.execute_one(
+        AssemblyTask(seq=1, block_color=block_color, target_kind="tray", target_color=target_color),
         total=1,
         motion=_motion(ctx),
     )
 
-    assert ok is True
+    assert outcome.status == "completed"
     assert ctx.workspace.is_tray_occupied(to_zh(target_color))
     await ctx.announcer.wait_idle()  # 步首预告经 Announcer 异步播出
     assert not any("放置异常" in text for text in ctx.speech.spoken)
@@ -135,11 +135,11 @@ async def test_different_color_placement_keeps_visual_success_flow():
     ctx = _env(_PlacementBackend(target_visible_after_placement=False))
     runner = AssemblyTaskRunner(ctx, make_cancel())
 
-    ok = await runner.execute_one(
-        AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx)
+    outcome = await runner.execute_one(
+        AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), total=1, motion=_motion(ctx)
     )
 
-    assert ok is True
+    assert outcome.status == "completed"
     assert ctx.workspace.is_tray_occupied("黄")
     await ctx.announcer.wait_idle()
     assert not any("放置异常" in text for text in ctx.speech.spoken)
@@ -153,11 +153,11 @@ async def test_different_color_visible_tray_is_failed_and_protected():
     ctx = _env(_PlacementBackend(target_visible_after_placement=True), gui=gui)
     runner = AssemblyTaskRunner(ctx, make_cancel())
 
-    ok = await runner.execute_one(
-        AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx)
+    outcome = await runner.execute_one(
+        AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), total=1, motion=_motion(ctx)
     )
 
-    assert ok is False
+    assert outcome.status == "failed"
     assert ctx.workspace.is_tray_occupied("黄")
     # 失败步只发 step_failed，不发 step_completed（旧 push_progress 语义收编，issue #393）
     assert [a.kind for a in gui.activities] == [TaskActivityKind.STEP_STARTED, TaskActivityKind.STEP_FAILED]
@@ -168,8 +168,13 @@ async def test_different_color_visible_tray_is_failed_and_protected():
 
 
 @pytest.mark.asyncio
-async def test_place_command_failure_does_not_mark_target_occupied():
-    """机械臂放置命令失败时异常上浮，且不提前污染占用状态。"""
+async def test_place_command_failure_keeps_attempted_occupation():
+    """机械臂放置命令失败时异常上浮；attempted 预记保留（释放尝试即占用）。
+
+    工包 E（issue #1814）语义：place 前预记保守目标占用意图，命令失败不得
+    当空位重放（半执行期间目标不可被另一任务触碰）；位置仍不可信（复检未过，
+    不进排除集）。旧断言「不标记占用」被本规格取代。
+    """
     ctx = _env(
         _PlacementBackend(target_visible_after_placement=False),
         robot=_Robot(fail_place=True),
@@ -177,6 +182,9 @@ async def test_place_command_failure_does_not_mark_target_occupied():
     runner = AssemblyTaskRunner(ctx, make_cancel())
 
     with pytest.raises(RuntimeError, match="模拟放置失败"):
-        await runner.execute_one(AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=_motion(ctx))
+        await runner.execute_one(
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), total=1, motion=_motion(ctx)
+        )
 
-    assert not ctx.workspace.is_tray_occupied("黄")
+    assert ctx.workspace.is_tray_occupied("黄")
+    assert ctx.workspace.placed_exclusions() == ()  # 位置未知，不进排除集（issue #273 口径保留）

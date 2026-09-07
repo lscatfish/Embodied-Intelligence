@@ -175,7 +175,7 @@ def register_profiles_routes(router: APIRouter, ctx: PanelContext) -> None:
         应用顺序固定（`_apply_profile`）：畸变 → 线宽 → 视场角 → 通光量 → 颗粒 →
         逐 surface 材质，各 setter 自带校验；档案已经 store 层结构校验。**尾部应用 blocks 节
         （#1422 逐块高度）：经 resolved_block_heights 解析出当前世界逐块高度（缺节/
-        缺色 = 默认布局差异化高度）→ `world.apply_block_heights` 重建引擎场景——
+        缺色 = 默认等高 30mm）→ `world.apply_block_heights` 重建引擎场景——
         世界写，前置条件与 /api/blocks/height 端点同款：运动中 409（先于任何应用，
         避免渲染节已生效再失败）+ `scene_write_window` 独占 + 持有拦截（SimulatorError
         → ok:false + 原因）；渲染节部分已应用不构造回滚（与 _apply_profile 各 setter

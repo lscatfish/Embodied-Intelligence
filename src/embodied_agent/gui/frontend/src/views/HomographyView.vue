@@ -24,6 +24,23 @@
           <span class="mono">k1={{ model.distortion[0].toFixed(4) }}, k2={{ model.distortion[1].toFixed(4) }}, p1={{ model.distortion[2].toFixed(5) }}, p2={{ model.distortion[3].toFixed(5) }}</span>
           <span v-if="model.distortion_active === false" class="warn">{{ $t('homography.distortionDisabled') }}</span>
         </div>
+        <!-- 有效焦距估计诊断（issue #1811）：旧模型无存档诊断时显示 not_estimated -->
+        <div v-if="model.intrinsics_estimate" class="row">
+          <span class="dim">{{ $t('homography.intrinsicsEstimate') }}:</span>
+          <span class="mono">{{ $t('homography.intrinsicsStatus_' + model.intrinsics_estimate.status) }}</span>
+          <template v-if="model.intrinsics_estimate.estimated_focal_px != null">
+            <span class="dim">{{ $t('homography.estimatedFocal') }}:</span>
+            <span class="mono">{{ model.intrinsics_estimate.estimated_focal_px.toFixed(1) }}px</span>
+          </template>
+          <template v-if="model.intrinsics_estimate.subset_focal_spread != null">
+            <span class="dim">{{ $t('homography.focalSpread') }}:</span>
+            <span class="mono">{{ (model.intrinsics_estimate.subset_focal_spread * 100).toFixed(1) }}%</span>
+          </template>
+          <template v-if="model.intrinsics_estimate.heldout_rms_px != null">
+            <span class="dim">{{ $t('homography.heldoutError') }}:</span>
+            <span class="mono">{{ model.intrinsics_estimate.heldout_rms_px.toFixed(3) }}px</span>
+          </template>
+        </div>
         <div class="row">
           <span class="dim">{{ $t('homography.planeStatus') }}:</span>
           <span v-if="model.plane_calibrated" class="ok-tag">✓ {{ $t('homography.planeCalibrated') }}</span>
@@ -334,6 +351,18 @@
         <span>{{ $t('homography.avgError') }}:</span>
         <span class="mono">{{ finishResult.reprojection_error_px.toFixed(3) }}px</span>
         <span class="dim">({{ finishResult.point_count }} {{ $t('homography.points') }})</span>
+      </div>
+      <!-- 有效焦距估计（issue #1811）：finish 成功路径必为 estimated，估计不稳/
+           不可辨识的失败原因经会话错误提示（模型不发布，本面板不出现） -->
+      <div v-if="finishResult.intrinsics_estimate" class="row">
+        <span class="dim">{{ $t('homography.intrinsicsEstimate') }}:</span>
+        <span class="mono">{{ $t('homography.intrinsicsStatus_' + finishResult.intrinsics_estimate.status) }}</span>
+        <span v-if="finishResult.intrinsics_estimate.estimated_focal_px != null" class="dim">{{ $t('homography.estimatedFocal') }}:</span>
+        <span v-if="finishResult.intrinsics_estimate.estimated_focal_px != null" class="mono">{{ finishResult.intrinsics_estimate.estimated_focal_px.toFixed(1) }}px</span>
+        <span v-if="finishResult.intrinsics_estimate.subset_focal_spread != null" class="dim">{{ $t('homography.focalSpread') }}:</span>
+        <span v-if="finishResult.intrinsics_estimate.subset_focal_spread != null" class="mono">{{ (finishResult.intrinsics_estimate.subset_focal_spread * 100).toFixed(1) }}%</span>
+        <span v-if="finishResult.intrinsics_estimate.heldout_rms_px != null" class="dim">{{ $t('homography.heldoutError') }}:</span>
+        <span v-if="finishResult.intrinsics_estimate.heldout_rms_px != null" class="mono">{{ finishResult.intrinsics_estimate.heldout_rms_px.toFixed(3) }}px</span>
       </div>
       <div v-if="finishResult.warnings && finishResult.warnings.length" class="error-alert">
         <div v-for="(w, i) in finishResult.warnings" :key="i">⚠️ {{ w }}</div>

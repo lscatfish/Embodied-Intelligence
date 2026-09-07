@@ -5,7 +5,9 @@
 
 1. **开局建图**:record_mapping 写入建图先验(位置 + 可选框角建档);
 2. **开局对齐**:align_at_game_start——建图后与补偿经验的板位姿锚点比对;
-3. **局中单步支撑**:占用查询、就近排除集、先验查询、记录放置结果(成功/只占位)、新局重置;
+3. **局中单步支撑**:占用查询、就近排除集、先验查询、记录放置结果(成功/只占位)、
+   承载资格与叠放关系（工包 E，issue #1814：本局唯一放置表 PlacementRecord，
+   取代 _placed/_placed_confirmed/_placed_positions 三份重复状态）、新局重置;
 4. **板跟随裁决**:三信号触发判定(follow_trigger)+ 全板观测裁决(follow_board),
    调用方只消费「继续/中止 + 目标槽位」,不驱动两阶段 interface;
 5. **提交顺序**:commit_board_follow——补偿持久化成功后才发布内存先验;
@@ -116,6 +118,33 @@ class BoardAdjudication:
     reason: BoardAbortReason | None = None
 
 
+@dataclass(frozen=True)
+class PlacementRecord:
+    """一次放置的关系记录（工包 E，issue #1814；颜色中文、坐标米）。
+
+    本局唯一放置表（按源块色索引）的行类型：
+
+    - ``target_kind="tray"``：源块入槽（``target_color`` = 槽色）；
+    - ``target_kind="block"``：源块叠放到承载块（``target_color`` = 承载块色，
+      ``base_tray_color`` = 承载块所在槽色）。
+
+    两级确认语义（同色入槽旧 INDETERMINATE 不能冒充承载验证的落点）：
+
+    - ``xy_m`` 非 None = 位置可信（写入就近排除集/板观测锚点）；
+    - ``verified`` = 承载级验证（S+H 表面证据经 confirm_support 提交，
+      support_for_color 只认这一级）；
+    - ``attempted`` = 释放尝试即占用（复检失败不得当空位重放）。
+    """
+
+    block_color: str
+    target_kind: Literal["tray", "block"]
+    target_color: str
+    base_tray_color: str
+    xy_m: tuple[float, float] | None
+    verified: bool
+    attempted: bool
+
+
 class AssemblyWorkspace:
     """任务二工作区 aggregate。占用检查、消歧排除与建图先验的唯一事实来源。"""
 
@@ -126,13 +155,11 @@ class AssemblyWorkspace:
     ) -> None:
         self._compensation = compensation
         self._log = log or (lambda domain, event, message: None)
-        # 已放置:方块色(中文) -> 托盘色(中文)
-        self._placed: dict[str, str] = {}
-        # 已放置方块的基坐标 (x, y)(就近排除集的圆心们)
-        self._placed_positions: list[tuple[float, float]] = []
-        # 已确认放置的 方块色 -> 托盘色（全板观测的仅中心观测点来源，ADR 0013）；
-        # 复检 FAILED 的不记录（放置位置未知）
-        self._placed_confirmed: dict[str, str] = {}
+        # 本局唯一放置表（工包 E，issue #1814）：源块色（中文）→ PlacementRecord。
+        # 取代旧 _placed/_placed_confirmed/_placed_positions 三份重复状态——
+        # 占用/排除/锚点/承载资格全部从本表派生；attempted 即占用（释放尝试
+        # 不得当空位重放），verified 只由 confirm_support（S+H 表面证据）升级
+        self._records: dict[str, PlacementRecord] = {}
         # 建图先验:英文缝键 "T_RED" 式(WorkspaceObject.constellation_key) -> 平均基坐标
         self._mapped: dict[str, tuple[float, float]] = {}
         # 建图框角建档(issue #273):仅 T_ 槽位(刚性整板)记录,纯旋转移动的触发信号;
@@ -146,9 +173,7 @@ class AssemblyWorkspace:
 
     def reset_game(self) -> None:
         """清空(新一局装配开始前调用)。"""
-        self._placed.clear()
-        self._placed_positions.clear()
-        self._placed_confirmed.clear()
+        self._records.clear()
         self._mapped.clear()
         self._mapped_frame_angles.clear()
         self._preferred_stations.clear()
@@ -164,31 +189,116 @@ class AssemblyWorkspace:
     def record_placement(
         self, block_color: str, tray_color: str, tray_base: tuple[float, float], *, confirmed: bool
     ) -> None:
-        """记录放置结果。confirmed=True 记位置;False 只记占用保护——
+        """记录入槽放置结果（公开语义保留，内部写本局放置表）。confirmed=True 记位置;False 只记占用保护——
 
         复检 FAILED 的保护语义:目标位不再被后续步骤触碰,但不写入排除集
         (放置位置未知,写入即毒化「就近已放置排除」,2026-08-07 连锁失败实锤,issue #273)。
         """
-        self._placed[block_color] = tray_color
-        if confirmed:
-            self._placed_positions.append(tray_base)
-            self._placed_confirmed[block_color] = tray_color
+        self._records[block_color] = PlacementRecord(
+            block_color=block_color,
+            target_kind="tray",
+            target_color=tray_color,
+            base_tray_color=tray_color,
+            xy_m=tray_base if confirmed else None,
+            verified=False,
+            attempted=True,
+        )
+
+    def record_stack(
+        self, block_color: str, support_color: str, position: tuple[float, float], *, confirmed: bool
+    ) -> None:
+        """记录叠放关系（工包 E，issue #1814）：attempted 即占用承载，confirmed 才记位置。
+
+        base_tray_color 从承载块的入槽记录派生（承载必须先有已验证槽关系，
+        序列预检保证；查不到即数据链断裂，显式报错不静默编造）。
+        """
+        support = self._records.get(support_color)
+        if support is None or support.target_kind != "tray":
+            raise ValueError(f"承载块 {support_color} 无入槽记录，无法登记叠放关系")
+        self._records[block_color] = PlacementRecord(
+            block_color=block_color,
+            target_kind="block",
+            target_color=support_color,
+            base_tray_color=support.target_color,
+            xy_m=position if confirmed else None,
+            verified=False,
+            attempted=True,
+        )
+
+    def confirm_support(self, color: str, position: tuple[float, float]) -> None:
+        """提交承载资格（工包 E，issue #1814）：S+H 表面证据通过后升级槽关系。
+
+        同色入槽旧 INDETERMINATE 不能冒充验证——support_for_color 只认本入口
+        升级过的记录；position 为承载现拍位置（比建图槽位新，随表刷新）。
+        """
+        record = self._records.get(color)
+        if record is None or record.target_kind != "tray":
+            raise ValueError(f"{color} 无入槽记录，无法确认承载资格")
+        self._records[color] = PlacementRecord(
+            block_color=color,
+            target_kind="tray",
+            target_color=record.target_color,
+            base_tray_color=record.base_tray_color,
+            xy_m=position,
+            verified=True,
+            attempted=True,
+        )
+
+    def support_for_color(self, color: str) -> PlacementRecord | None:
+        """承载资格查询（工包 E）：仅返回已验证（confirm_support 过）的 tray 关系。"""
+        record = self._records.get(color)
+        if record is not None and record.target_kind == "tray" and record.verified:
+            return record
+        return None
+
+    def is_support_occupied(self, color: str) -> bool:
+        """承载块顶是否已被叠放占用（attempted 即占用，复检失败不得当空位重放）。"""
+        return any(record.target_kind == "block" and record.target_color == color for record in self._records.values())
+
+    def is_block_consumed(self, color: str) -> bool:
+        """源块是否已在本局实际使用（放置记录在场即消耗，与步骤结果共同判定）。"""
+        return color in self._records
+
+    def support_hint(self, color: str) -> tuple[float, float] | None:
+        """承载块的当前已知位置（入槽记录位置，随板跟随更新）；未知返回 None。"""
+        record = self._records.get(color)
+        if record is not None and record.target_kind == "tray":
+            return record.xy_m
+        return None
 
     def is_tray_occupied(self, tray_color: str) -> bool:
         """目标托盘是否已被(自己)放置的方块占用。"""
-        return tray_color in self._placed.values()
+        return any(
+            record.target_kind == "tray" and record.target_color == tray_color for record in self._records.values()
+        )
 
     def placement_of(self, block_color: str) -> str | None:
-        """某方块放进了哪个托盘(中文色);未放置返回 None。"""
-        return self._placed.get(block_color)
+        """某方块放进了哪个托盘(中文色);未放置/叠放到块上返回 None。"""
+        record = self._records.get(block_color)
+        if record is not None and record.target_kind == "tray":
+            return record.target_color
+        return None
 
     def placed_exclusions(self) -> tuple[tuple[float, float], ...]:
-        """就近排除集:已放置方块的基坐标(传给视觉做同色误检排除,issue #310 口径)。"""
-        return tuple(self._placed_positions)
+        """就近排除集:已放置方块的基坐标(传给视觉做同色误检排除,issue #310 口径)。
+
+        只含位置可信（xy_m 非 None）的记录——复检 FAILED 的不记位置(毒化教训,issue #273)。
+        """
+        return tuple(record.xy_m for record in self._records.values() if record.xy_m is not None)
 
     def placed_blocks(self) -> tuple[tuple[str, str], ...]:
-        """已确认放置的 (方块色, 托盘色) 清单(中文)——全板观测的仅中心观测点来源(ADR 0013)。"""
-        return tuple(self._placed_confirmed.items())
+        """已确认放置的 (方块色, 托盘色) 清单(中文)——全板观测的仅中心观测点来源(ADR 0013)。
+
+        工包 E：排除已被上层占用的底层（顶面被遮挡，SUPPORT_BLOCK 层判别不可见，
+        不得再当板锚点）。
+        """
+        return tuple(
+            (record.block_color, record.target_color)
+            for record in self._records.values()
+            if record.target_kind == "tray"
+            and record.xy_m is not None
+            and not self.is_support_occupied(record.block_color)
+        )
 
     # ─── 场景 1:开局建图 ───
 
@@ -384,7 +494,20 @@ class AssemblyWorkspace:
                 {key: self._mapped_frame_angles[key] for key in tray_keys if key in self._mapped_frame_angles}
             )
         )
-        self._placed_positions = transform.apply_point_list(self._placed_positions)
+        # 已放块位置随 M 变换（issue #331，ADR 0013；工包 E 起含承载现拍位置——
+        # 记录与 support_hint 同表同源，板跟随后承载解析 hint 自动跟随）
+        positioned = {color: record.xy_m for color, record in self._records.items() if record.xy_m is not None}
+        for color, xy in zip(positioned, transform.apply_point_list(list(positioned.values())), strict=True):
+            record = self._records[color]
+            self._records[color] = PlacementRecord(
+                block_color=record.block_color,
+                target_kind=record.target_kind,
+                target_color=record.target_color,
+                base_tray_color=record.base_tray_color,
+                xy_m=xy,
+                verified=record.verified,
+                attempted=record.attempted,
+            )
 
     @staticmethod
     def _is_significant(transform: BoardTransform) -> bool:
@@ -401,5 +524,6 @@ __all__ = [
     "BoardAlignResult",
     "BoardFollowAction",
     "BoardFollowTrigger",
+    "PlacementRecord",
     "WorkspaceObject",
 ]

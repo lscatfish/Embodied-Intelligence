@@ -80,4 +80,4 @@ class TestAIClientLive:
         if not result.success:
             assert result.error
         else:
-            assert result.total == len(result.tasks)
+            assert result.card_total == result.executable_total + result.unresolved_total

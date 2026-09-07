@@ -12,7 +12,7 @@ import pytest
 
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.placement.composition import PlacementCorrectionStack
-from embodied_agent.robot.placement.math import PickTarget
+from embodied_agent.robot.placement.math import CarriedOrientation, PickTarget
 from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
 from robot_protocol.compensation_math import RigidCorrection, ToolPushCorrection, apply_world_compensation
@@ -456,6 +456,62 @@ class TestCompensationComposition:
         assert hover_pose.y == pytest.approx(0.2)
 
 
+class TestPlaceOrientedAt:
+    """叠放定向放置（工包 E，issue #1814）：与 place_at 同一三段动作、定向位姿合成。"""
+
+    @staticmethod
+    def _carried() -> CarriedOrientation:
+        quaternion = rpy_to_quaternion(0.0, 0.0, 0.0)
+        grasp = RobotPose(x=0.0, y=0.0, z=0.3, qw=quaternion[0], qx=quaternion[1], qy=quaternion[2], qz=quaternion[3])
+        return CarriedOrientation(source_angle_deg=10.0, grasp_pose=grasp)
+
+    @pytest.mark.asyncio
+    async def test_command_sequence_matches_place_at(self, service, mock_client):
+        """与 place_at 同构：movel(悬停) → descend → release → ascend（共用三段单点）。"""
+        result = await service.place_oriented_at(_target(angle_deg=30.0), self._carried())
+
+        assert result is True
+        calls = mock_client.method_calls
+        assert [call[0] for call in calls] == ["movel", "descend", "release", "ascend"]
+
+    @pytest.mark.asyncio
+    async def test_pose_from_oriented_composition(self, service, mock_client):
+        """悬停位姿 = compute_oriented_place_target（wrap90 角差绕世界 Z 施加）+ hover 间隙。"""
+        target = _target(x=0.4, y=0.2, z=0.06, angle_deg=30.0)
+        carried = self._carried()
+
+        await service.place_oriented_at(target, carried)
+
+        hover_pose: RobotPose = mock_client.movel.call_args.args[0]
+        expected = service.compute_oriented_place_target(target, carried)
+        assert hover_pose.x == pytest.approx(expected.x)
+        assert hover_pose.y == pytest.approx(expected.y)
+        assert hover_pose.quaternion == pytest.approx(expected.quaternion, abs=1e-12)
+
+    def test_compute_oriented_target_ignores_slot_experience_layers(self, service):
+        """栈只取杯尖偏心/高度偏移进纯函数：槽位推压经验不改变定向位姿。"""
+        target = _target(x=0.4, y=0.2, z=0.06, angle_deg=30.0)
+        carried = self._carried()
+        plain = service.compute_oriented_place_target(target, carried)
+
+        _bind_stack(service, tool_push_correction=ToolPushCorrection(forward_m=0.003), learned_yaw_deg=2.0)
+        stacked = service.compute_oriented_place_target(target, carried)
+
+        assert (stacked.x, stacked.y) == pytest.approx((plain.x, plain.y), abs=1e-12)
+        assert stacked.quaternion == pytest.approx(plain.quaternion, abs=1e-12)
+
+    def test_compute_oriented_target_applies_eccentricity(self, service):
+        """栈注入杯尖偏心经纯函数生效（高度偏移同栈验证于 L0 纯函数测试）。"""
+        _bind_stack(service, grip_eccentricity_xy=(0.01, 0.0))
+        target = _target(x=0.4, y=0.2, z=0.06, angle_deg=30.0)
+        carried = self._carried()  # ΔRz = wrap90(30 − 10) = 20°，曝光参考 rz = 0
+        pose = service.compute_oriented_place_target(target, carried)
+
+        expected_dx = 0.01 * (1.0 - math.cos(math.radians(20.0)))
+        expected_dy = 0.01 * (0.0 - math.sin(math.radians(20.0)))
+        assert (pose.x, pose.y) == pytest.approx((0.4 + expected_dx, 0.2 + expected_dy), abs=1e-12)
+
+
 class TestGotoWaypoint:
     """goto_waypoint 点位查询与异常。"""
 
@@ -830,3 +886,86 @@ class TestSuctionSettle:
         """默认 settle：release 1.5s（残压泄放，叠加 Lua 端 0.5s 盲等共 2.0s）、grip 0.5s。"""
         assert config.release_settle_s == 1.5
         assert config.grip_settle_s == 0.5
+
+
+class TestResetChecked:
+    """严格复位（工包 F，issue #1815）：回执校验链，任一环节失败不清闩。"""
+
+    @staticmethod
+    def _teach_home(waypoints, pose=None):
+        from testkit_data import HOME as HOME_NAME
+
+        waypoints.set(HOME_NAME, pose if pose is not None else RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0))
+
+    @pytest.mark.asyncio
+    async def test_all_commands_completed(self, service, mock_client, waypoints):
+        """连接在场 + HOME 已示教 + 全部命令成功 + 位姿在容差内 → True 回执。"""
+        self._teach_home(waypoints)
+        mock_client.get_pose.return_value = RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
+
+        receipt = await service.reset_checked()
+
+        assert receipt.commands_completed is True
+        assert receipt.reason is None
+        assert receipt.home_pose == RobotPose(x=0.3, y=-0.2, z=0.15, qw=1.0)
+        mock_client.release.assert_awaited()
+        mock_client.movej.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_disconnected_returns_false_without_commands(self, service, mock_client, waypoints):
+        """未连接：False 回执、不下发任何命令（严格入口不静默跳过）。"""
+        self._teach_home(waypoints)
+        mock_client.is_connected = False
+
+        receipt = await service.reset_checked()
+
+        assert receipt.commands_completed is False
+        assert receipt.reason is not None and "未连接" in receipt.reason
+        mock_client.release.assert_not_awaited()
+        mock_client.movej.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_home_untaught_returns_false(self, service, mock_client, waypoints):
+        """HOME 未示教（全零占位）：False 回执，不把占位坐标发往机械臂（issue #1027）。"""
+        receipt = await service.reset_checked()
+
+        assert receipt.commands_completed is False
+        assert receipt.reason is not None and "未示教" in receipt.reason
+        mock_client.release.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_release_failure_returns_false(self, service, mock_client, waypoints):
+        """RELEASE 指令失败：False 回执，不发起回 HOME。"""
+        from embodied_agent.robot.client import RobotCommandError
+
+        self._teach_home(waypoints)
+        mock_client.release.side_effect = RobotCommandError("AUBO 执行失败: RELEASE")
+
+        receipt = await service.reset_checked()
+
+        assert receipt.commands_completed is False
+        assert receipt.reason is not None and "复位命令失败" in receipt.reason
+        mock_client.movej.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_home_motion_false_returns_false(self, service, mock_client, waypoints):
+        """回 HOME 返回 False（运动未完成）：False 回执。"""
+        self._teach_home(waypoints)
+        mock_client.movej.return_value = False
+
+        receipt = await service.reset_checked()
+
+        assert receipt.commands_completed is False
+        assert receipt.reason is not None and "回 HOME 未完成" in receipt.reason
+
+    @pytest.mark.asyncio
+    async def test_pose_off_home_returns_false_with_pose(self, service, mock_client, waypoints):
+        """最终 GETPOSE 偏离 HOME 超容差：False 回执且携带实测位姿（命令 OK ≠ 在位）。"""
+        self._teach_home(waypoints)
+        mock_client.get_pose.return_value = RobotPose(x=0.5, y=-0.2, z=0.15, qw=1.0)
+
+        receipt = await service.reset_checked()
+
+        assert receipt.commands_completed is False
+        assert receipt.reason is not None and "偏离 HOME" in receipt.reason
+        assert receipt.home_pose == RobotPose(x=0.5, y=-0.2, z=0.15, qw=1.0)

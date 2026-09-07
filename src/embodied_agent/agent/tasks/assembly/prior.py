@@ -21,7 +21,7 @@ from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.robot.waypoint import pose_is_taught
 from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
-from robot_protocol.colors import ZH_TO_EN, to_zh
+from robot_protocol.colors import TRAY_COLORS_ZH, to_zh
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import TARGET_AREA_OBS
 
@@ -129,7 +129,11 @@ class AssemblyPositionPriorBuilder:
         DEFAULT_TRAY_MAPPING_STATION(测试可注入其他示教站位)。没有可靠观测的
         颜色不写入,不阻断后续正式检测。
         """
-        tray_colors = {to_zh(task.target_color) for task in tasks} if tasks else set(ZH_TO_EN)
+        # 托盘六槽建档锁定 TRAY_COLORS_ZH（#1812：青/粉/棕无槽位，不得随九色词表污染槽集合）；
+        # 仅 target_kind=tray 的目标进槽建图（工包 E：block 目标叠放在承载块顶，无槽位）
+        tray_colors = (
+            {to_zh(task.target_color) for task in tasks if task.target_kind == "tray"} if tasks else set(TRAY_COLORS_ZH)
+        )
         if stations is None:
             station: MappingStation | None = DEFAULT_TRAY_MAPPING_STATION
         else:
@@ -149,13 +153,13 @@ class AssemblyPositionPriorBuilder:
             return
         owner = station.calibration_owner
         eligible_colors = self._vision.position_prior_colors({owner: tray_colors})[owner]
-        for color in [candidate for candidate in ZH_TO_EN if candidate in tray_colors - eligible_colors]:
+        for color in [candidate for candidate in TRAY_COLORS_ZH if candidate in tray_colors - eligible_colors]:
             self._log(
                 "agent",
                 "mapping_skip_uncalibrated_color",
                 f"观察位 {owner} 的 {color} 缺少颜色标定经验,跳过位置建档",
             )
-        colors = [color for color in ZH_TO_EN if color in eligible_colors]
+        colors = [color for color in TRAY_COLORS_ZH if color in eligible_colors]
         if not colors:
             return
         self._log("agent", "mapping_start", f"开始槽位建档(站位 {station.waypoint})")

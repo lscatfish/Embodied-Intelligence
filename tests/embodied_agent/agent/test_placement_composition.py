@@ -4,17 +4,19 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import pytest
 
 from embodied_agent.robot.placement.composition import (
     PlacementCorrectionStack,
+    compose_oriented_place_pose,
     compose_place_pose,
     compose_raw_place_pose,
 )
-from embodied_agent.robot.placement.math import PickTarget
+from embodied_agent.robot.placement.math import CarriedOrientation, PickTarget
 from robot_protocol.compensation_math import RigidCorrection, ToolPushCorrection, apply_world_compensation
-from robot_protocol.pose import RobotPose, quaternion_angle_deg, rpy_to_quaternion
+from robot_protocol.pose import RobotPose, quaternion_angle_deg, rotate_vector, rpy_to_quaternion
 
 
 def _target(*, capture_pose: RobotPose | None = None) -> PickTarget:
@@ -134,3 +136,106 @@ def test_without_compensation_keeps_verticality_and_height() -> None:
     assert reduced.tool_push_correction == ToolPushCorrection()
     assert pose.z == pytest.approx(0.051)
     assert quaternion_angle_deg(pose.quaternion, tilt.quaternion) == pytest.approx(0.0, abs=1e-9)
+
+
+# ─── 叠放定向放置纯合成（工包 E，issue #1814）───
+
+
+def _rz_pose(rz_deg: float) -> RobotPose:
+    """rz 指定的位姿（四元数构造，rz 经派生属性读回）。"""
+    quaternion = rpy_to_quaternion(0.0, 0.0, math.radians(rz_deg))
+    return RobotPose(qw=quaternion[0], qx=quaternion[1], qy=quaternion[2], qz=quaternion[3])
+
+
+def _grasp_pose(rz_deg: float) -> RobotPose:
+    """拾取后实测法兰位姿替身：工具 x 轴世界朝向 = rz（模 90 即源块角）。
+
+    rx=π（绕工具 x 翻转，法兰 z 朝下）与生产吸附姿态同构且保持「工具 x 朝向 =
+    rz 输入」；ry=π 会使工具 x 轴差 180°，不作替身。
+    """
+    quaternion = rpy_to_quaternion(math.pi, 0.0, math.radians(rz_deg))
+    return RobotPose(x=0.0, y=0.0, z=0.3, qw=quaternion[0], qx=quaternion[1], qy=quaternion[2], qz=quaternion[3])
+
+
+def _tool_heading_deg(pose: RobotPose) -> float:
+    """法兰工具 x 轴在世界 XY 平面的朝向（度）——持块边方向的观测口径。"""
+    axis = rotate_vector(pose.quaternion, (1.0, 0.0, 0.0))
+    return math.degrees(math.atan2(axis[1], axis[0]))
+
+
+def test_oriented_pose_equivalent_under_90_degree_grasp() -> None:
+    """90° 等价例（issue #1814 示例）：源 10° 抓取等价 100°，承载 30° → 法兰 120°。
+
+    物块随法兰刚体跟随：法兰转 20°（=wrap90(30−10)），工具 x 轴朝向 120°、
+    物块角 120 mod 90 = 30°，与承载块对齐；位置平移到目标 xy/z。
+    """
+    carried = CarriedOrientation(source_angle_deg=10.0, grasp_pose=_grasp_pose(100.0))
+    target = PickTarget(x=0.4, y=0.2, z=0.12, angle_deg=30.0, capture_pose=_rz_pose(100.0))
+
+    pose = compose_oriented_place_pose(target, carried, PlacementCorrectionStack())
+
+    assert _tool_heading_deg(pose) == pytest.approx(120.0, abs=1e-6)
+    assert (pose.x, pose.y, pose.z) == pytest.approx((0.4, 0.2, 0.12), abs=1e-12)
+
+
+def test_oriented_pose_folds_negative_corner_difference() -> None:
+    """角差折叠例：源 44° 承载 −44° → 转动 2°（wrap90(−88) = +2，就近消角）。"""
+    carried = CarriedOrientation(source_angle_deg=44.0, grasp_pose=_grasp_pose(44.0))
+    target = PickTarget(x=0.4, y=0.2, z=0.12, angle_deg=-44.0, capture_pose=_rz_pose(44.0))
+
+    pose = compose_oriented_place_pose(target, carried, PlacementCorrectionStack())
+
+    assert _tool_heading_deg(pose) == pytest.approx(46.0, abs=1e-6)
+
+
+def test_oriented_pose_verticality_applied_only_via_grasp_pose() -> None:
+    """垂直度只施加一次：实测 grasp_pose 姿态整块沿用，栈中 ΔR 不再消费。
+
+    姿态 oracle = Rz(ΔRz) ⊗ grasp_q（世界系左乘）；stack.verticality_correction
+    设非单位旋量，输出与未设时逐位相同（纯函数不读该层）。
+    """
+    carried = CarriedOrientation(source_angle_deg=10.0, grasp_pose=_grasp_pose(100.0))
+    target = PickTarget(x=0.4, y=0.2, z=0.12, angle_deg=30.0, capture_pose=_rz_pose(100.0))
+    tilt = RigidCorrection(quaternion=rpy_to_quaternion(math.radians(1.0), 0.0, 0.0))
+    stacked = compose_oriented_place_pose(target, carried, PlacementCorrectionStack(verticality_correction=tilt))
+
+    plain = compose_oriented_place_pose(target, carried, PlacementCorrectionStack())
+    expected = apply_world_compensation(
+        replace(carried.grasp_pose, x=0.4, y=0.2, z=0.12), dx_m=0.0, dy_m=0.0, yaw_deg=20.0
+    )
+    assert stacked.quaternion == pytest.approx(plain.quaternion, abs=1e-15)
+    assert stacked.quaternion == pytest.approx(expected.quaternion, abs=1e-12)
+
+
+def test_oriented_pose_eccentricity_applied_once() -> None:
+    """杯尖偏心只回退一次：[Rz(曝光参考) − Rz(最终法兰)]·w，闭式解作 oracle。"""
+    carried = CarriedOrientation(source_angle_deg=0.0, grasp_pose=_grasp_pose(0.0))
+    # 承载 30°（Δ=30°）分离旋转与偏心两项：曝光参考 0°、最终法兰 30°
+    target = PickTarget(x=0.4, y=0.2, z=0.12, angle_deg=30.0, capture_pose=_rz_pose(0.0))
+    stack = PlacementCorrectionStack(grip_eccentricity_xy=(0.01, 0.0))
+
+    pose = compose_oriented_place_pose(target, carried, stack)
+
+    # 手工 oracle：工具朝向 30°；offset = (cos0 − cos30, sin0 − sin30)·(0.01, 0)
+    expected_dx = 0.01 * (1.0 - math.cos(math.radians(30.0)))
+    expected_dy = 0.01 * (0.0 - math.sin(math.radians(30.0)))
+    assert (pose.x, pose.y) == pytest.approx((0.4 + expected_dx, 0.2 + expected_dy), abs=1e-12)
+
+
+def test_oriented_pose_height_offset_and_no_extra_yaw_layers() -> None:
+    """高度偏移施加；板 yaw/学习 yaw/工具推压经验层全部不消费。"""
+    carried = CarriedOrientation(source_angle_deg=10.0, grasp_pose=_grasp_pose(100.0))
+    target = PickTarget(x=0.4, y=0.2, z=0.12, angle_deg=30.0, capture_pose=_rz_pose(100.0))
+    stack = PlacementCorrectionStack(
+        place_height_offset_m=0.001,
+        learned_yaw_deg=5.0,
+        board_yaw_deg=-3.0,
+        tool_push_correction=ToolPushCorrection(forward_m=0.002),
+    )
+
+    pose = compose_oriented_place_pose(target, carried, stack)
+
+    # 位置：高度偏移仅此一处，xy 不被推压/偏心（偏心为零向量）挪动
+    assert (pose.x, pose.y, pose.z) == pytest.approx((0.4, 0.2, 0.121), abs=1e-12)
+    # 姿态：ΔRz = 20°，学习/板 yaw（合计 2°）不进入
+    assert _tool_heading_deg(pose) == pytest.approx(120.0, abs=1e-6)

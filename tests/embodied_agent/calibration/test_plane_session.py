@@ -50,7 +50,7 @@ from embodied_agent.calibration.plane.session import (  # noqa: E402
 )
 from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
-from robot_protocol.colors import ZH_TO_EN, to_en  # noqa: E402
+from robot_protocol.colors import TRAY_COLORS_EN, ZH_TO_EN, to_en  # noqa: E402
 from robot_protocol.pose import RobotPose, rpy_to_quaternion  # noqa: E402
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 
@@ -345,7 +345,8 @@ async def test_grid_sweep_moves_and_accounts_all_slots(tmp_path):
     assert res["grid_done"] is True
     view = service.session_view()
     assert view["grid_done"] is True
-    assert all(view["slot_counts"].get(c, 0) == 9 for c in ZH_TO_EN.values())
+    # 槽色严格六色（#1812：TRAY_COLORS_EN——青/粉/棕无槽位，不随 ZH_TO_EN 扩九色）
+    assert all(view["slot_counts"].get(c, 0) == 9 for c in TRAY_COLORS_EN)
 
 
 @pytest.mark.asyncio

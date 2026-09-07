@@ -271,7 +271,7 @@ class TestExecutorRecovery:
 
         result = await make_executor(
             ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, searcher=ctx.searcher
-        ).execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx))
+        ).execute(AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx))
 
         assert result.failure is None
         assert "pick" in robot.calls and "place" in robot.calls
@@ -291,7 +291,7 @@ class TestExecutorRecovery:
 
         result = await make_executor(
             ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, searcher=ctx.searcher
-        ).execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx))
+        ).execute(AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx))
 
         assert result.failure is None
         assert "pick" in robot.calls and "place" in robot.calls
@@ -311,7 +311,7 @@ class TestExecutorRecovery:
 
         result = await make_executor(
             ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, searcher=ctx.searcher
-        ).execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx))
+        ).execute(AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx))
 
         assert result.failure is not None
         assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
@@ -326,7 +326,7 @@ class TestExecutorRecovery:
 
         result = await make_executor(
             ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, searcher=ctx.searcher
-        ).execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx))
+        ).execute(AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx))
 
         assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
         assert robot.calls == [goto(TARGET_OBS)]
@@ -346,7 +346,7 @@ class TestPreferredStation:
 
         result = await make_executor(
             ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, searcher=ctx.searcher
-        ).execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx))
+        ).execute(AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx))
 
         assert result.failure is None
         assert goto(SOURCE_SUBS[0]) in robot.calls

@@ -27,11 +27,20 @@ import math
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from embodied_agent.calibration.board.pose import SlotObservation
 from embodied_agent.vision.models import TrayObject
+from embodied_agent.vision.surface_geometry import (
+    ObservationSurface,
+    SurfaceEvidencePolicy,
+    TaskGeometry,
+    assess_block_surface,
+)
 from robot_protocol.workspace_keys import constellation_key
+
+if TYPE_CHECKING:
+    from robot_protocol.pose import RobotPose
 
 
 @dataclass(frozen=True)
@@ -55,26 +64,32 @@ async def observe_board(
     slot_prior: Callable[[str], tuple[float, float] | None],
     placed: Sequence[tuple[str, str]] = (),
     evidence_scope: AbstractContextManager[Any] | None = None,
+    geometry: TaskGeometry | None = None,
+    surface_policy: SurfaceEvidencePolicy | None = None,
 ) -> BoardObservation:
     """一帧多色全板观测：取位姿 → 槽/块同帧多检 → 按先验选槽。
 
     robot 需提供 ``get_pose()``；vision 需提供 ``detect_trays_multi`` /
     ``detect_blocks_multi``（颜色口径与 colors/placed 入参一致，透传不解释）。
     已放块以**仅中心**进观测（frame_angle=None）；槽观测优先（带框角）。
+
+    geometry（issue #1813 工包 C）：任务几何在场且 placed 非空时，块观测改走
+    SUPPORT_BLOCK 表面解算（锚点高度语义 = 底层块顶 S+H，替代旧逐检测估高），
+    并按层判别过滤候选——叠放上层/错误层不混入槽锚点；已被上层遮挡的底层
+    检不出、天然不进观测（placed 排除由工包 E 接线时传入）。缺省 None 保持
+    旧逐检测估高路径（补偿会话等既有调用方行为不变）。
     """
     pose = await robot.get_pose()
     scope = evidence_scope if evidence_scope is not None else nullcontext()
     with scope:
         found = await vision.detect_trays_multi(list(colors), pose, waypoint=waypoint)
-        blocks = (
-            await vision.detect_blocks_multi(
-                [block_color for block_color, _tray_color in placed],
-                pose,
-                waypoint=waypoint,
-            )
-            if placed
-            else {}
-        )
+        placed_colors = [block_color for block_color, _tray_color in placed]
+        if placed and geometry is not None:
+            blocks = await _observe_placed_on_surface(vision, pose, waypoint, placed_colors, geometry, surface_policy)
+        elif placed:
+            blocks = await vision.detect_blocks_multi(placed_colors, pose, waypoint=waypoint)
+        else:
+            blocks = {}
     pool: dict[str, SlotObservation] = {}
     trays: dict[str, TrayObject] = {}
     for color in colors:
@@ -95,6 +110,49 @@ async def observe_board(
         chosen = _nearest_to_prior(objects, slot_prior(key))
         pool[key] = SlotObservation(x_m=chosen.x, y_m=chosen.y, frame_angle_deg=None)
     return BoardObservation(pool=pool, trays=trays)
+
+
+async def _observe_placed_on_surface(
+    vision,
+    pose: RobotPose,
+    waypoint: str,
+    placed_colors: Sequence[str],
+    geometry: TaskGeometry,
+    surface_policy: SurfaceEvidencePolicy | None,
+) -> dict[str, list]:
+    """已放块的底层表面观测（issue #1813）：一次拍照多色 + SUPPORT_BLOCK 解算 + 层判别过滤。
+
+    已确认底层块作为板锚点用 S+H 接触高度解算 XY（替代旧逐检测估高）；候选
+    必须通过 SUPPORT_BLOCK 层判别（证据不足 = 叠放上层/错误层，不混入槽锚点，
+    不伪造置信度）。检测失败（GeometryChangedError 等）原样上浮，不回退旧路径。
+    """
+    batches = await vision.detect_blocks_on_surface(
+        list(placed_colors),
+        pose,
+        waypoint=waypoint,
+        geometry=geometry,
+        surface=ObservationSurface.SUPPORT_BLOCK,
+    )
+    blocks: dict[str, list] = {}
+    for block_color in placed_colors:
+        batch = batches.get(block_color)
+        kept = []
+        if batch is not None:
+            for obj, detection in zip(batch.objects, batch.detections):
+                corners = [(float(px[0]), float(px[1])) for px in detection["corners_px"]]
+                assessment = assess_block_surface(
+                    corners,
+                    color=block_color,
+                    capture_pose=pose,
+                    geometry=geometry,
+                    surface=ObservationSurface.SUPPORT_BLOCK,
+                    policy=surface_policy,
+                )
+                if assessment.status != "confirmed":
+                    continue
+                kept.append(obj)
+        blocks[block_color] = kept
+    return blocks
 
 
 def _nearest_to_prior(objects, prior: tuple[float, float] | None):

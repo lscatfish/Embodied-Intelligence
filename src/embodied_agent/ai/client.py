@@ -6,11 +6,19 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 from pathlib import Path
+from typing import Literal
 
 from openai import AsyncOpenAI
 
-from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult, SceneResult
+from embodied_agent.ai.models import (
+    AssemblyResult,
+    AssemblyTask,
+    IntentResult,
+    SceneResult,
+    UnresolvedAssemblyStep,
+)
 from embodied_agent.ai.prompts import (
     ASSEMBLY_IMAGE_SYSTEM,
     ASSEMBLY_TEXT_SYSTEM,
@@ -19,7 +27,214 @@ from embodied_agent.ai.prompts import (
 )
 from embodied_agent.logging_utils import logged
 from embodied_agent.net.http import new_async_client, new_client
-from robot_protocol.colors import VALID_COLORS_ZH, to_zh
+from robot_protocol.colors import BLOCK_COLORS_ZH, TRAY_COLORS_ZH, to_zh
+
+# target_kind 等价词：tray/block 及 Prompt 明确规定的中英文等价表达（issue #1809）
+_TARGET_KIND_EQUIV: dict[str, str] = {
+    "tray": "tray",
+    "托盘": "tray",
+    "托盘槽": "tray",
+    "入槽": "tray",
+    "block": "block",
+    "方块": "block",
+    "叠放": "block",
+    "承载方块": "block",
+}
+# 单步必填字段（缺失即进 UnresolvedAssemblyStep，不补缺省值）
+_REQUIRED_TASK_FIELDS = ("block_color", "target_kind", "target_color")
+
+# 完整 Markdown 围栏（``` 或 ~~~，可带语言标记）：只剥这种整体合法围栏
+_MARKDOWN_FENCE_RE = re.compile(r"^\s*(```|~~~)[a-zA-Z0-9_+-]*\s*\n(.*?)\n\s*\1\s*$", re.DOTALL)
+
+
+def _extract_assembly_payload(content: str) -> tuple[object | None, str]:
+    """从模型响应中提取一个 JSON 对象（无 I/O 纯函数，issue #1809）。
+
+    只用 json.loads（整体 / 完整 Markdown 围栏内 / 现有可解释外包文字经标准解码器
+    raw_decode 定位），不手写 JSON 字符串切割器；提取失败返回 (None, 错误信息)。
+
+    可解释外包文字边界（评审修复，S-01/SP-01）：raw_decode 拿到对象与精确 ``end``
+    偏移后允许任意尾随文字——前言 / 尾注 / 前言+围栏外壳 均为真实模型常见输出形态
+    （如「好的，以下是解析结果：\\n```json\\n{...}\\n```\\n」），定位由标准解码器
+    完成，接受尾随文字不构成手写切割器。
+    """
+    text = content.strip()
+    if not text:
+        return None, "无有效 JSON"
+    try:
+        return json.loads(text), ""
+    except json.JSONDecodeError:
+        pass
+    fence = _MARKDOWN_FENCE_RE.match(text)
+    if fence is not None:
+        try:
+            return json.loads(fence.group(2)), ""
+        except json.JSONDecodeError as exc:
+            return None, f"JSON 解析失败: {exc}"
+    # 现有可解释外包文字：定位首个 `{` 起，经标准解码器 raw_decode 解析对象
+    # （嵌套/字符串内花括号由解码器正确处理）；拿到精确 end 后允许任意尾随文字
+    # （前言/尾注/围栏外壳均属可解释外包文字）
+    start = text.find("{")
+    if start >= 0:
+        try:
+            obj, _end = json.JSONDecoder().raw_decode(text[start:])
+        except json.JSONDecodeError:
+            return None, "JSON 解析失败: 内容不是有效 JSON"
+        return obj, ""
+    return None, "无有效 JSON"
+
+
+def _normalize_seq(value: object, array_index: int) -> tuple[int | None, int | str | None, str | None]:
+    """归一化单步序号（无 I/O 纯函数）。
+
+    返回 (规范序号, 原始序号, 问题)。序号缺失/重复/跳号时规范序号取数组顺序，原值
+    写入 ``raw_seq`` 并记录问题到 ``issues``；序号本身非法（非整数或非数字字符串）
+    时规范序号为 None，该步进入 unresolved。
+
+    缺失与「seq 与数组一致」的 raw_seq 均为默认 None（缺失无原值可记），二者区分
+    靠 ``issues``（缺失项必有一条 issue），评审修复 S-05。
+    """
+    expected = array_index + 1
+    if value is None:
+        return expected, None, f"第{expected}项缺失 seq，改用数组序号 {expected}"
+    if isinstance(value, bool):
+        return None, value, f"第{expected}项 seq 非法（{value!r}），无法处理"
+    if isinstance(value, int):
+        raw = value
+    elif isinstance(value, str):
+        text = value.strip()
+        if text and text.isdecimal():
+            raw = int(text)
+        else:
+            return None, value, f"第{expected}项 seq 非法（{value!r}），无法处理"
+    else:
+        return None, value, f"第{expected}项 seq 非法（{value!r}），无法处理"
+    if raw != expected:
+        return expected, value, f"第{expected}项 seq 为 {raw}，与数组顺序不符，改用数组序号 {expected}"
+    # 序号与数组顺序一致：无修复，raw_seq 不记录（保持默认 None）
+    return raw, None, None
+
+
+def _normalize_target_kind(value: object) -> Literal["tray", "block"] | None:
+    """归一化 ``target_kind``：只接受 tray/block 及 Prompt 规定等价词，不做缺省推断。"""
+    if not isinstance(value, str):
+        return None
+    return _TARGET_KIND_EQUIV.get(value.strip().lower())
+
+
+def _normalize_color(value: object) -> str | None:
+    """归一化颜色（source 域）：复用 ``robot_protocol.colors.to_zh`` 转中文标准色；
+    未知颜色不猜近似。"""
+    if not isinstance(value, str):
+        return None
+    color = to_zh(value.strip())
+    return color if color in BLOCK_COLORS_ZH else None
+
+
+def _normalize_target_color(value: object) -> str | None:
+    """归一化目标颜色（tray/block 目标域，issue #1809）：只允许托盘六色；
+    青/粉/棕无槽位属不支持语义。"""
+    if not isinstance(value, str):
+        return None
+    color = to_zh(value.strip())
+    return color if color in TRAY_COLORS_ZH else None
+
+
+def _normalize_task_item(item: object, array_index: int) -> tuple[AssemblyTask | UnresolvedAssemblyStep, str | None]:
+    """归一化单条任务项（无 I/O 纯函数），返回 (步骤, 序号问题)。
+
+    缺字段/颜色未知或不支持/``target_kind`` 非法/序号无法处理 → UnresolvedAssemblyStep
+    （保留原始字段与原因）；序号缺失/重复/跳号等可修复问题 → AssemblyTask，序号问题
+    交回调用方并入 ``issues``。旧 3 键输出（缺 ``target_kind``）不做兼容转换，直接
+    进 unresolved——整卡全缺时整体不可执行。
+    """
+    if not isinstance(item, dict):
+        return UnresolvedAssemblyStep(seq=array_index + 1, raw=item, reason="任务项不是 JSON 对象"), None
+
+    seq, raw_seq, seq_issue = _normalize_seq(item.get("seq"), array_index)
+    if seq is None:
+        return UnresolvedAssemblyStep(seq=array_index + 1, raw=item, reason=seq_issue), None
+
+    block_color = _normalize_color(item.get("block_color"))
+    target_kind = _normalize_target_kind(item.get("target_kind"))
+    target_color = _normalize_target_color(item.get("target_color"))
+
+    problems: list[str] = []
+    missing = [name for name in _REQUIRED_TASK_FIELDS if name not in item]
+    if missing:
+        problems.append(f"缺字段 {'、'.join(missing)}")
+    if "block_color" in item and block_color is None:
+        problems.append(f"颜色无效 block_color={item.get('block_color')!r}")
+    if "target_color" in item and target_color is None:
+        problems.append(f"目标颜色无效 target_color={item.get('target_color')!r}（目标只能六色托盘/底层块）")
+    if "target_kind" in item and target_kind is None:
+        problems.append(f"target_kind 非法 {item.get('target_kind')!r}")
+    if problems:
+        return (
+            UnresolvedAssemblyStep(seq=array_index + 1, raw=item, reason="；".join(problems)),
+            seq_issue,
+        )
+    return (
+        AssemblyTask(
+            seq=seq,
+            block_color=block_color,
+            target_kind=target_kind,
+            target_color=target_color,
+            raw_seq=raw_seq,
+        ),
+        seq_issue,
+    )
+
+
+def _build_assembly_result(*, payload: object, raw: str) -> AssemblyResult:
+    """把提取出的 JSON 载荷归一化为 AssemblyResult（无 I/O 纯函数，issue #1809）。
+
+    - 顶层必须对象且含 ``tasks`` 数组，否则整体失败；
+    - 逐项归一化：可修复问题进 ``issues``，无法归一化步骤进 ``unresolved_steps``；
+    - ``card_total`` = 数组步数（unresolved 也占步骤位），成功 = 至少一个完整步骤；
+    - 旧 3 键输出（全缺 target_kind）自然全部 unresolved → 整体拒绝，证据保留。
+    """
+    if not isinstance(payload, dict):
+        return AssemblyResult(success=False, error="顶层不是 JSON 对象", raw=raw)
+    model_error = payload.get("error")
+    if isinstance(model_error, str) and model_error.strip():
+        return AssemblyResult(success=False, error=model_error, raw=raw)
+    tasks_raw = payload.get("tasks")
+    if not isinstance(tasks_raw, list):
+        return AssemblyResult(success=False, error="缺少 tasks 数组", raw=raw)
+
+    tasks: list[AssemblyTask] = []
+    unresolved: list[UnresolvedAssemblyStep] = []
+    issues: list[str] = []
+    for index, item in enumerate(tasks_raw):
+        step, seq_issue = _normalize_task_item(item, index)
+        if seq_issue:
+            issues.append(seq_issue)
+        if isinstance(step, UnresolvedAssemblyStep):
+            unresolved.append(step)
+        else:
+            tasks.append(step)
+
+    card_total = len(tasks_raw)
+    executable_total = len(tasks)
+    unresolved_total = len(unresolved)
+    if executable_total == 0:
+        return AssemblyResult(
+            success=False,
+            error=f"无任何可执行步骤（未解析 {unresolved_total} 步）" if unresolved_total else "无任何可执行步骤",
+            raw=raw,
+            unresolved_steps=unresolved,
+            issues=issues,
+            card_total=card_total,
+        )
+    return AssemblyResult(
+        tasks=tasks,
+        unresolved_steps=unresolved,
+        issues=issues,
+        card_total=card_total,
+        success=True,
+        raw=raw,
+    )
 
 
 class AIIncompleteError(RuntimeError):
@@ -255,27 +470,14 @@ class AIClient:
 
     @staticmethod
     def parse_assembly_json(content: str) -> AssemblyResult:
-        """解析装配指令 JSON。"""
-        content = content.strip()
-        start = content.find("{")
-        end = content.rfind("}") + 1
-        if start < 0 or end <= start:
-            return AssemblyResult(success=False, error="无有效 JSON")
-        try:
-            data = json.loads(content[start:end])
-        except json.JSONDecodeError as exc:
-            return AssemblyResult(success=False, error=f"JSON 解析失败: {exc}")
-        if data.get("error"):
-            return AssemblyResult(success=False, error=data["error"])
-        tasks = [
-            AssemblyTask(
-                seq=t.get("seq", i + 1),
-                block_color=t.get("block_color", ""),
-                target_color=t.get("target_color", ""),
-            )
-            for i, t in enumerate(data.get("tasks", []))
-        ]
-        tasks = [
-            t for t in tasks if to_zh(t.block_color) in VALID_COLORS_ZH and to_zh(t.target_color) in VALID_COLORS_ZH
-        ]
-        return AssemblyResult(tasks=tasks, total=len(tasks), success=len(tasks) > 0, raw=content)
+        """解析装配指令 JSON（任务卡2 扁平四字段契约，issue #1809）。
+
+        按规格顺序执行：提取 JSON 对象 → 顶层对象含 tasks 数组 → 逐项归一化 →
+        校验四字段 → target_kind 白名单 → 颜色分域归一化 → 序号修正入 raw_seq/issues
+        → card_total 计数 → 至少一个完整步骤才部分成功 → 旧 3 键输出整体拒绝。
+        细节见模块级纯函数；``raw`` 恒保留未经剥离的原输出。
+        """
+        payload, extract_error = _extract_assembly_payload(content)
+        if extract_error:
+            return AssemblyResult(success=False, error=extract_error, raw=content)
+        return _build_assembly_result(payload=payload, raw=content)

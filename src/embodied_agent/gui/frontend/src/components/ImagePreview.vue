@@ -10,6 +10,7 @@
         <span v-if="activitySubstepText" class="activity-substep">{{ activitySubstepText }}</span>
         <span v-if="lastResultText" class="activity-result">{{ lastResultText }}</span>
       </div>
+      <span v-if="catalogError" class="catalog-error-badge" :title="catalogErrorMsg">{{ $t('imagePreview.catalogError') }}</span>
       <div v-if="activityProgress !== null" class="activity-progress" aria-hidden="true">
         <span :style="{ width: activityProgress + '%' }"></span>
       </div>
@@ -39,9 +40,8 @@
 
 <script>
 import { drawDetectionPolygon, drawOutlinedLabel } from '../utils/canvasOverlay.js'
+import { colorCatalogState, loadColorCatalog } from '../stores/colorCatalog.js'
 
-const COLORS = { 红: '#ef4444', 橙: '#f97316', 黄: '#eab308', 绿: '#22c55e', 蓝: '#3b82f6', 紫: '#a855f7' }
-const COLOR_KEYS = { 红: 'red', 橙: 'orange', 黄: 'yellow', 绿: 'green', 蓝: 'blue', 紫: 'purple' }
 const TERMINAL_TONES = { completed: 'success', failed: 'error', stopped: 'warning' }
 const ASSEMBLY_STEP_CODES = new Set([
   'starting_assembly_step',
@@ -65,29 +65,45 @@ export default {
     imageUrl() { return this.selected ? `${this.selected.image_url}?v=${this.selected.revision}` : '' },
     activity() { return this.session?.activity || { code: 'waiting', params: {}, step: null, total: null, last_result: null } },
     activityTone() { return TERMINAL_TONES[this.activity.code] || 'active' },
+    catalogError() { return colorCatalogState().error !== null },
+    catalogErrorMsg() { const err = colorCatalogState().error; return err ? String(err.message || err) : '' },
+    // 中文色名 → 展示纯色（#1812：消费统一 catalog，不复制第二套业务色表）
+    colorByZh() {
+      return Object.fromEntries(colorCatalogState().colors.map((c) => [c.zh, c.display_hex]))
+    },
+    // 中文色名 → locale 键（en 小写；catalog 未加载时为空，colorName 回退原值）
+    colorKeyByZh() {
+      return Object.fromEntries(colorCatalogState().colors.map((c) => [c.zh, c.en.toLowerCase()]))
+    },
     activityParams() {
       const params = this.activity.params || {}
       return {
         ...params,
         block_color: this.colorName(params.block_color),
-        tray_color: this.colorName(params.tray_color),
+        target_color: this.colorName(params.target_color),
         task: this.taskName,
       }
     },
     taskName() { return this.$t(`imagePreview.activity.tasks.${this.session?.task_kind || 'task'}`) },
     activityText() {
-      const key = `imagePreview.activity.steps.${this.activity.code}`
+      const base = `imagePreview.activity.steps.${this.activity.code}`
+      const blockKey = `${base}_block`
+      const key = this.activity.params.target_kind === 'block' && this.$te(blockKey) ? blockKey : base
       return this.$te(key) ? this.$t(key, this.activityParams) : this.$t('imagePreview.activity.steps.working')
     },
     hasAssemblyInstruction() {
       const params = this.activity.params || {}
       return this.session?.task_kind === 'task2'
         && ASSEMBLY_STEP_CODES.has(this.activity.code)
-        && Boolean(params.block_color && params.tray_color)
+        && Boolean(params.block_color && params.target_color)
     },
     activityHeadline() {
       if (!this.hasAssemblyInstruction) return this.activityText
-      return this.$t('imagePreview.activity.currentInstruction', this.activityParams)
+      const isBlock = this.activity.params.target_kind === 'block'
+      const key = isBlock
+        ? 'imagePreview.activity.currentBlockInstruction'
+        : 'imagePreview.activity.currentInstruction'
+      return this.$t(key, this.activityParams)
     },
     activitySubstepText() {
       if (!this.hasAssemblyInstruction) return ''
@@ -113,7 +129,7 @@ export default {
       return this.$t(key, {
         ...params,
         block_color: this.colorName(params.block_color),
-        tray_color: this.colorName(params.tray_color),
+        target_color: this.colorName(params.target_color),
       })
     },
   },
@@ -121,7 +137,7 @@ export default {
     imageUrl() { this.imageError = false },
     records: { deep: true, handler(records, previous) { const latest = records.at(-1); if (!latest) return; if (this.followLatest || !this.selectedId) this.selectedId = latest.record_id; else if (!previous || latest.record_id !== previous.at(-1)?.record_id) this.newCount += 1; this.$nextTick(this.draw) } },
   },
-  mounted() { window.addEventListener('resize', this.draw) },
+  mounted() { window.addEventListener('resize', this.draw); loadColorCatalog() },
   beforeUnmount() { window.removeEventListener('resize', this.draw) },
   methods: {
     select(id) { this.selectedId = id; this.followLatest = false; this.newCount = 0; this.imageError = false },
@@ -137,11 +153,11 @@ export default {
     },
     detectionColor(item) {
       const stage = this.selected?.stage || {}
-      return item.color || stage.color || stage.block_color || stage.tray_color || this.$t('imagePreview.detectionTarget')
+      return item.color || stage.color || stage.block_color || stage.target_color || this.$t('imagePreview.detectionTarget')
     },
     colorName(value) {
       if (!value) return ''
-      const key = COLOR_KEYS[value]
+      const key = this.colorKeyByZh[value]
       return key ? this.$t(`imagePreview.activity.colors.${key}`) : value
     },
     onImageLoad() { this.imageError = false; this.draw() },
@@ -158,7 +174,8 @@ export default {
         const selected = item.selection === 'selected'
         const excluded = item.selection === 'excluded'
         const displayColor = this.detectionColor(item)
-        const color = excluded ? '#6b7280' : (COLORS[displayColor] || '#ef4444')
+        // 目录未加载/未知色回退中性灰（#1812：不回退手写九色表）
+        const color = excluded ? '#6b7280' : (this.colorByZh[displayColor] || '#64748b')
         drawDetectionPolygon(ctx, corners, {
           scaleX: sx,
           scaleY: sy,
@@ -183,6 +200,6 @@ export default {
 
 <style scoped>
 .image-workspace { --workspace-height: clamp(430px, 62vh, 584px); display: grid; grid-template-columns: minmax(0, 7fr) minmax(260px, 3fr); grid-template-rows: auto minmax(0, 1fr); height: var(--workspace-height); background: #fff; border: 1px solid #e5e7eb; border-radius: 6px; overflow: hidden; }
-.activity-bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 70px; padding: 11px 16px; border-bottom: 1px solid #e5e7eb; background: #fff; }.activity-mark { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; background: #2563eb; }.activity-copy { display: flex; flex: 1; min-width: 0; align-items: baseline; gap: 8px; flex-wrap: wrap; }.activity-label { flex-basis: 100%; color: #64748b; font-size: 12px; }.activity-copy strong { min-width: 0; font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; }.activity-meta { color: #475569; font-size: 12px; }.activity-substep { flex-basis: 100%; color: #334155; font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }.activity-result { flex-basis: 100%; color: #92400e; font-size: 12px; line-height: 1.35; }.activity-progress { flex: 0 0 160px; height: 6px; overflow: hidden; border-radius: 3px; background: #e5e7eb; }.activity-progress span { display: block; height: 100%; background: #2563eb; transition: width .3s; }.activity-bar.success .activity-mark, .activity-bar.success .activity-progress span { background: #16a34a; }.activity-bar.warning .activity-mark, .activity-bar.warning .activity-progress span { background: #d97706; }.activity-bar.error .activity-mark, .activity-bar.error .activity-progress span { background: #dc2626; }.activity-bar.error .activity-copy strong { color: #991b1b; }.workspace-empty { grid-column: 1 / -1; }.viewer { display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; overflow: hidden; padding: 12px; background: #f8fafc; }.media { position: relative; max-width: 100%; cursor: zoom-in; }.media img { display: block; max-width: 100%; max-height: calc(var(--workspace-height) - 106px); object-fit: contain; }.media canvas { position: absolute; inset: 0; pointer-events: none; }.history { min-height: 0; overflow-y: auto; border-left: 1px solid #e5e7eb; padding: 12px; }.history-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }.history h3 { font-size: 14px; }.history button { border: 1px solid #d1d5db; background: #fff; border-radius: 4px; padding: 4px 8px; cursor: pointer; }.record { display: flex; width: 100%; text-align: left; flex-direction: column; gap: 3px; margin-bottom: 6px; font-size: 12px; }.record.active { border-color: #2563eb; background: #eff6ff; }.record span, .details span { color: #64748b; }.details { display: flex; flex-direction: column; gap: 5px; margin-top: 12px; padding-top: 10px; border-top: 1px solid #e5e7eb; font-size: 12px; }.new-notice { color: #1d4ed8; font-size: 12px; padding: 6px 0; }.empty { display: flex; min-height: 240px; align-items: center; justify-content: center; color: #94a3b8; }.image-error { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #991b1b; background: #fee2e2cc; }.zoom { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 24px; background: #000b; }.zoom-media { position: relative; max-width: 100%; max-height: 100%; }.zoom img { display: block; max-width: calc(100vw - 48px); max-height: calc(100vh - 48px); }.zoom canvas { position: absolute; inset: 0; pointer-events: none; }
+.activity-bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 70px; padding: 11px 16px; border-bottom: 1px solid #e5e7eb; background: #fff; }.activity-mark { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; background: #2563eb; }.activity-copy { display: flex; flex: 1; min-width: 0; align-items: baseline; gap: 8px; flex-wrap: wrap; }.activity-label { flex-basis: 100%; color: #64748b; font-size: 12px; }.activity-copy strong { min-width: 0; font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; }.activity-meta { color: #475569; font-size: 12px; }.catalog-error-badge { flex: 0 0 auto; font-size: 11px; color: #991b1b; background: #fee2e2; border-radius: 4px; padding: 2px 8px; }.activity-substep { flex-basis: 100%; color: #334155; font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }.activity-result { flex-basis: 100%; color: #92400e; font-size: 12px; line-height: 1.35; }.activity-progress { flex: 0 0 160px; height: 6px; overflow: hidden; border-radius: 3px; background: #e5e7eb; }.activity-progress span { display: block; height: 100%; background: #2563eb; transition: width .3s; }.activity-bar.success .activity-mark, .activity-bar.success .activity-progress span { background: #16a34a; }.activity-bar.warning .activity-mark, .activity-bar.warning .activity-progress span { background: #d97706; }.activity-bar.error .activity-mark, .activity-bar.error .activity-progress span { background: #dc2626; }.activity-bar.error .activity-copy strong { color: #991b1b; }.workspace-empty { grid-column: 1 / -1; }.viewer { display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; overflow: hidden; padding: 12px; background: #f8fafc; }.media { position: relative; max-width: 100%; cursor: zoom-in; }.media img { display: block; max-width: 100%; max-height: calc(var(--workspace-height) - 106px); object-fit: contain; }.media canvas { position: absolute; inset: 0; pointer-events: none; }.history { min-height: 0; overflow-y: auto; border-left: 1px solid #e5e7eb; padding: 12px; }.history-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }.history h3 { font-size: 14px; }.history button { border: 1px solid #d1d5db; background: #fff; border-radius: 4px; padding: 4px 8px; cursor: pointer; }.record { display: flex; width: 100%; text-align: left; flex-direction: column; gap: 3px; margin-bottom: 6px; font-size: 12px; }.record.active { border-color: #2563eb; background: #eff6ff; }.record span, .details span { color: #64748b; }.details { display: flex; flex-direction: column; gap: 5px; margin-top: 12px; padding-top: 10px; border-top: 1px solid #e5e7eb; font-size: 12px; }.new-notice { color: #1d4ed8; font-size: 12px; padding: 6px 0; }.empty { display: flex; min-height: 240px; align-items: center; justify-content: center; color: #94a3b8; }.image-error { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #991b1b; background: #fee2e2cc; }.zoom { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 24px; background: #000b; }.zoom-media { position: relative; max-width: 100%; max-height: 100%; }.zoom img { display: block; max-width: calc(100vw - 48px); max-height: calc(100vh - 48px); }.zoom canvas { position: absolute; inset: 0; pointer-events: none; }
 @media (max-width: 768px) { .image-workspace { grid-template-columns: 1fr; grid-template-rows: auto auto auto; height: auto; min-height: 430px; }.activity-bar { align-items: flex-start; flex-wrap: wrap; }.activity-progress { flex-basis: 100%; }.history { border-left: 0; border-top: 1px solid #e5e7eb; max-height: 280px; }.media img { max-height: 360px; } }
 </style>

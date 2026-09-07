@@ -193,8 +193,8 @@ async def run_sim(
         _log.info("已把 simulator.yaml 旧旋钮键迁移到激活渲染档案: %s", "、".join(migrated))
     profile = profile_store.load_active()
     camera_distortion = profile.camera["distortion"]
-    # 逐块高度（issue #1422）：profile 物块参数节（{color: {height}}）覆盖世界块
-    # 默认布局差异化高度（缺节/缺色 = 默认值，经 resolved_block_heights 单源解析）
+    # 逐块高度（issue #1422/#1816）：profile 物块参数节（{color: {height}}）覆盖世界块
+    # 默认等高高度（缺节/缺色 = 默认 30mm，经 resolved_block_heights 单源解析）
     # ——高度是设备参数、经 SimWorld.apply_block_heights（实体 + 引擎重建）进入
     # 世界；这里在布局恢复之后应用（两者都会沉降落定，顺序无关：布局先回位、
     # 高度重建再按新几何沉降）。

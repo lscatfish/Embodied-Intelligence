@@ -29,6 +29,8 @@ from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 from embodied_agent.vision.opencv.detector import ColorDetector
 from embodied_agent.vision.opencv.touch_estimate import estimate_touch_zs
+from embodied_agent.vision.surface_geometry import GeometryChangedError, ObservationSurface, TaskGeometry
+from robot_protocol.block_specs import block_edge_m
 from robot_protocol.colors import to_en
 from robot_protocol.pose import RobotPose, quaternion_angle_deg
 
@@ -106,6 +108,8 @@ class OpenCVDetectBackend:
         # 未注入时按 detector/color_profiles 参数现场组合（测试与独立用法保持兼容）。
         self._detection = detection or DetectionService(detector=detector, color_profiles=color_profiles)
         self._capture_observer = capture_observer
+        # 面积估高按色取 block_specs.block_edge_m（总评审修复）；本字段降级为
+        # 九色词汇外未知颜色的兜底初值（旧路径配置单值语义保留）
         self._block_edge_mm = float(block_edge_mm)
         # 运行时畸变开关（issue #670 期 1）：构造期捕获，仅 .env 重启生效；
         # 关闭时加载的模型为 effective_camera_model 零畸变等效视图
@@ -119,6 +123,11 @@ class OpenCVDetectBackend:
     def color_profiles(self) -> ColorProfileStore:
         """颜色档案存储（检测服务持有的共享实例，标定页写盘与本后端检测缓存天然一致）。"""
         return self._detection.color_profiles
+
+    @property
+    def detection(self) -> DetectionService:
+        """像素检测服务（原位检查等图像分析共用同一实例与颜色档案，issue #1813）。"""
+        return self._detection
 
     @property
     def has_model(self) -> bool:
@@ -271,9 +280,6 @@ class OpenCVDetectBackend:
         detections 已由检测阶段产出（单色 detect_sync 或一次 imread 的多色
         detect_multi_sync），本链只做与颜色相关的解算，不重复解码/预处理。
         """
-        color_en = to_en(color)
-        profile = self.color_profiles.profile_for(waypoint, color_en)
-
         # 存档缺省（模块 1 已发布、模块 2 未标定的窗口期）：槽检测明确业务错误，
         # 不静默用错平面——空检帧同样拒绝（不能只按「有检出才拦」）
         if plane == PLANE_SLOT_FLOOR and archives is None:
@@ -284,7 +290,35 @@ class OpenCVDetectBackend:
         if plane == PLANE_SLOT_FLOOR:
             plane_touch_zs: list[float | None] = [archives.slot_floor_touch_z] * len(detections)
         else:
-            plane_touch_zs = await estimate_touch_zs(model, detections, capture_pose, self._block_edge_mm)
+            # 面积估高按色取顶面边长（总评审修复：block_edge_m 九色单点的第四消费方）——
+            # 青/粉/棕 28mm 源块若沿用 30mm 口径估高会系统性偏高约 7%，抓取 z 随之偏移。
+            # 九色词汇外的未知颜色回退构造期 block_edge_mm 兜底初值，保持旧降级路径语义
+            # （VM 后端/未标定的校准交叉校验仍是面积口径估算，正式任务走 C 表面解算）。
+            try:
+                size_mm = block_edge_m(to_en(color)) * 1000.0
+            except ValueError:
+                size_mm = self._block_edge_mm
+            plane_touch_zs = await estimate_touch_zs(model, detections, capture_pose, size_mm)
+        return self._solve_batch(model, path, color, waypoint, capture_pose, plane, plane_touch_zs, detections)
+
+    def _solve_batch(
+        self,
+        model: GlobalCameraModel,
+        path: str,
+        color: str,
+        waypoint: str,
+        capture_pose: RobotPose,
+        plane: str | None,
+        plane_touch_zs: list[float | None],
+        detections: list[dict],
+    ) -> OpenCVDetectionBatch:
+        """像素检测 → 世界对象解算循环（一切解算路径的唯一实现，issue #1813 抽取）。
+
+        plane_touch_zs 与 detections 一一对应（None 跳过该检测）；接触高度来源
+        语义（估高 / 存档平面 / 任务几何表面）由调用方决定，本循环只负责
+        「逐检测按给定接触高度投影中心与角点 + 组装证据批次」。
+        """
+        profile = self.color_profiles.profile_for(waypoint, to_en(color))
 
         results = []
         # 像素检测与解算对象一一对齐（issue #673）：估高越界被跳过的检测不同时
@@ -320,6 +354,86 @@ class OpenCVDetectBackend:
             capture_pose=capture_pose,
             displacement_xy_m=(capture_pose.x - reference_pose.x, capture_pose.y - reference_pose.y),
         )
+
+    async def detect_on_surface(
+        self,
+        color: str,
+        waypoint: str,
+        capture_pose: RobotPose,
+        *,
+        geometry: TaskGeometry,
+        surface: ObservationSurface,
+    ) -> OpenCVDetectionBatch:
+        """等高任务几何表面检测（issue #1813 工包 C）：按冻结快照解算，替代逐检测估高。
+
+        接触高度 = geometry.contact_z(surface)（已知支撑面定位，正式任务不再走
+        30mm 面积估高）；像素投影用 geometry.model——与 _solve_detections 现行
+        取用链同源（均取自 stored 快照的等效视图），同 geometry 内自洽。
+
+        指纹闸两道：入口比对当前快照指纹，曝光（CAPTURE 返回）后复核——中途
+        标定换版（重标/平面重写触发热更新）即弃帧抛 GeometryChangedError，
+        绝不发布跨模型版本混合解算的有效定位。实际 capture_pose 与 image_path
+        随结果保留。
+        """
+        self._guard_geometry(geometry)
+        validate_observation_pose(geometry.model, capture_pose)
+        path = await self._capture_once()
+        self._guard_geometry(geometry)
+        detections = await asyncio.to_thread(self.detect_sync, path, color, waypoint)
+        contact_z = geometry.contact_z(surface)
+        return self._solve_batch(
+            geometry.model,
+            path,
+            color,
+            waypoint,
+            capture_pose,
+            surface.value,
+            [contact_z] * len(detections),
+            detections,
+        )
+
+    async def detect_colors_on_surface(
+        self,
+        colors: list[str],
+        waypoint: str,
+        capture_pose: RobotPose,
+        *,
+        geometry: TaskGeometry,
+        surface: ObservationSurface,
+    ) -> dict[str, OpenCVDetectionBatch]:
+        """一次拍照、同帧多色、按任务几何固定接触高度解算（板观测块锚点用，issue #1813）。
+
+        与 detect_on_surface 同指纹闸与解算平面；多色共享一次 imread/预处理
+        （detect_multi_sync），各色结果与逐色表面检测等价（场景静态）。
+        """
+        self._guard_geometry(geometry)
+        validate_observation_pose(geometry.model, capture_pose)
+        path = await self._capture_once()
+        self._guard_geometry(geometry)
+        detections_by_color = await asyncio.to_thread(self.detect_multi_sync, path, colors, waypoint)
+        contact_z = geometry.contact_z(surface)
+        return {
+            color: self._solve_batch(
+                geometry.model,
+                path,
+                color,
+                waypoint,
+                capture_pose,
+                surface.value,
+                [contact_z] * len(detections_by_color[color][0]),
+                detections_by_color[color][0],
+            )
+            for color in colors
+        }
+
+    def _guard_geometry(self, geometry: TaskGeometry) -> None:
+        """任务几何指纹闸（issue #1813）：当前快照指纹与冻结几何不符（或模型已移除）即失效。"""
+        stored = self._stored
+        current = None if stored is None else stored.fingerprint
+        if current is None or current != geometry.fingerprint:
+            raise GeometryChangedError(
+                "任务几何快照已失效（相机模型或平面存档已换版），请重新 geometry_snapshot() 冻结"
+            )
 
     # ─── 平面存档与指纹（放置链/指纹绑定消费） ───
 

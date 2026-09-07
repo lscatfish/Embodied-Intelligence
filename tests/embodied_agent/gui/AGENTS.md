@@ -11,6 +11,7 @@
 - `test_env_file_store.py` — `EnvFileStore` 白名单式 .env 读写服务单测（read 解析/validate 校验/update 保留式编辑/模板补建）；两现场实例的行为锁在 deploy 与本目录 test_speech_box_deploy，此处不重复。
 - `test_health_monitor.py` — `SystemHealthMonitor` 公开接口：描述符表装配探活、失败防抖与首发恢复、并发共享一轮探活、EAI_BOX 被动心跳、看门狗启停幂等、状态迁移只在确认后记日志、观察者失败不破坏刷新。
 - `test_homography_frontend_contract.py` — 相机模型标定前端契约：取消键终止会话、通用序列步骤端点、jog、plane 标定、宽扫、调试面板退役、无检出清 overlay。
+- `test_homography_intrinsics_routes.py` — 有效焦距估计 REST 接缝（issue #1811）：GET status 诊断三态（estimated / not_estimated 旧档 / null 未标定）、{model, zones} 包装含诊断、前端消费契约（HomographyView 渲染 intrinsics_estimate、设置表单移除 camera_focal_px）。
 - `test_image_etag.py` — 图片端点 ETag 条件请求：缓存正确性走 HTTP 语义（304/变更失效），不依赖文件名唯一性。
 - `test_image_preview_frontend_contract.py` — 首页任务图片预览前端布局契约：桌面/移动历史滚动边界、活动条跨度、错误态清除、检测框共享画布助手。
 - `test_inference_location.py` — 推理位置切换与盒子端部署 REST：GET/POST `/speech/inference-location`（前置校验/生命周期跟随/热更新）、盒子模式 `/speech/status`、`/eai_box/deploy` 按 package 分派、启动互斥。

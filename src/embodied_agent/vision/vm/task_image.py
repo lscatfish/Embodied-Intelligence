@@ -10,12 +10,17 @@ from typing import Protocol
 
 @dataclass(frozen=True)
 class TaskImageStage:
-    """一次任务拍照的业务阶段，仅供 GUI 展示使用。"""
+    """一次任务拍照的业务阶段，仅供 GUI 展示使用。
+
+    目标经 ``target_kind``/``target_color`` 表达（issue #1809 迁移自 tray_color）；
+    ``color`` 为单色检测阶段保留（block_locate/tray_locate 等）。
+    """
 
     kind: str
     color: str | None = None
     block_color: str | None = None
-    tray_color: str | None = None
+    target_kind: str | None = None
+    target_color: str | None = None
 
     def label(self) -> str:
         labels = {
@@ -28,8 +33,8 @@ class TaskImageStage:
             "placement_check": "放置复检",
         }
         base = labels.get(self.kind, self.kind)
-        if self.kind == "placement_check" and self.block_color and self.tray_color:
-            return f"{base}·{self.block_color}→{self.tray_color}"
+        if self.kind == "placement_check" and self.block_color and self.target_color:
+            return f"{base}·{self.block_color}→{self.target_color}"
         if self.color:
             return f"{base}·{self.color}"
         return base
@@ -39,7 +44,8 @@ class TaskImageStage:
             "kind": self.kind,
             "color": self.color,
             "block_color": self.block_color,
-            "tray_color": self.tray_color,
+            "target_kind": self.target_kind,
+            "target_color": self.target_color,
             "label": self.label(),
         }
 

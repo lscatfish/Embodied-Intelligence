@@ -45,7 +45,7 @@ from simulator.render.camera import VirtualCamera
 from simulator.render.capture import CaptureService
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.world.entities import BLOCK_EDGE_BY_COLOR, PLATE_THICKNESS, BlockColor
-from simulator.world.layout import default_world
+from simulator.world.layout import DEFAULT_BLOCK_HEIGHT, default_world
 from simulator.world.spring import SUCTION_REST_LENGTH
 from simulator.world.world import TABLE_SURFACE_Z, SimWorld
 
@@ -73,6 +73,15 @@ TRAY_FLOOR_Z = PLATE_THICKNESS + 0.0005
 BLOCK_TOP_TOUCH_Z = BLOCK_TOP_Z + SUCTION_REST_LENGTH
 TRAY_FLOOR_TOUCH_Z = TRAY_FLOOR_Z + SUCTION_REST_LENGTH
 TABLE_TOUCH_Z = TABLE_SURFACE_Z + SUCTION_REST_LENGTH
+
+# 相机模型真值锚定面 = 托盘盘面上的块顶（生产语义：模块 1 anchor 块置于托盘盘面
+# 上触摸，build_task_geometry 按「anchor_touch − 槽底 touch」推块高——旧口径锚定
+# 台面散块顶（0.03）会推出块高 0.09−0.0665=0.0235（≠0.03），S+2H 叠放复检平面
+# 误差随层数翻倍（12.5mm）→ 叠放中心偏移超门（issue #1816 工包G 实测定位，测试
+# 侧锚定修正，生产算法零改动）。等高 30mm 下板上块顶 = 槽底平面 + 默认块高。
+# BLOCK_TOP_Z/BLOCK_TOP_TOUCH_Z 仍作世界真值口径（台面散块顶面）供断言消费。
+ANCHOR_PLANE_Z = TRAY_FLOOR_Z + DEFAULT_BLOCK_HEIGHT  # 0.0065 + 0.03 = 0.0365
+ANCHOR_TOUCH_Z = ANCHOR_PLANE_Z + SUCTION_REST_LENGTH
 
 
 @dataclass
@@ -105,17 +114,23 @@ class LinkedRig:
         await stop_panel_server(self.panel_task, self.panel_server)
 
 
-async def start_linked_rig(tmp_path: Path) -> LinkedRig:
+async def start_linked_rig(tmp_path: Path, *, nine_blocks: bool = False) -> LinkedRig:
     """起仿真双服务端并装配真实客户端与服务对象。
 
     客户端保持惰性连接（不 establish）：探活接缝测试依赖「未连接起步」语义
     （test_assembly_smoke.TestProbeReusesBusinessConnection），业务首命令自动建连。
+
+    nine_blocks 为总决赛九块模式（#1421/#1816）：缺省 False = 六块（既有行为
+    不变）；True 时 default_world 追加青/粉/棕 28mm 台面散块（默认等高 30mm），
+    供总决赛 N+M 叠放场景（test_finals_assembly 消费）。相机模型真值锚定面
+    = 托盘盘面上的块顶（ANCHOR_PLANE_Z，生产「块高 = anchor − 槽底」口径，
+    等高 30mm 下与默认布局一致）。
     """
     image_dir = tmp_path / "images"
     image_dir.mkdir()
     colors_dir = tmp_path / "colors"
 
-    world = default_world(seed=SEED)
+    world = default_world(seed=SEED, nine_blocks=nine_blocks)
     # WebGL 渲染统一（#752/#923）：出图页由面板静态托管（与生产同构），renderer.page_url
     # 指向它；相机/渲染状态经 CaptureService 进快照（#923 后 renderer 零渲染参数状态，
     # vision_server 吃 CaptureService 而非裸 renderer——本行随 #923 签名迁移补齐）
@@ -132,9 +147,11 @@ async def start_linked_rig(tmp_path: Path) -> LinkedRig:
     await asyncio.to_thread(capture.prepare)
 
     # 相机模型真值 fixture：default_world 法兰初始位姿（真机拍照位反推）为标定
-    # 基准，锚定面 = 方块顶面；合成内部带 round-trip 自检并复位法兰到基准位姿
+    # 基准，锚定面 = 托盘盘面上的块顶（ANCHOR_PLANE_Z，生产「块高=anchor−槽底」
+    # 口径，等高 30mm 下与默认布局一致）；合成内部带 round-trip 自检并复位法兰到
+    # 基准位姿
     capture_home = world.toolhead.flange
-    model = synthesize_ground_truth_model(world, capture_home, plane_z=BLOCK_TOP_Z, anchor_touch_z=BLOCK_TOP_TOUCH_Z)
+    model = synthesize_ground_truth_model(world, capture_home, plane_z=ANCHOR_PLANE_Z, anchor_touch_z=ANCHOR_TOUCH_Z)
     store = CameraModelStore(tmp_path / "camera_model.json")
     store.publish(
         model,

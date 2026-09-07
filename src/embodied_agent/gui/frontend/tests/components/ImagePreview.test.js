@@ -76,4 +76,38 @@ describe('ImagePreview', () => {
     expect(wrapper.find('.media img').attributes('src')).toContain('/api/images/task-1.jpg?v=1')
     expect(wrapper.text()).toContain('imagePreview.noOverlay')
   })
+
+  it('block 目标指令走叠放文案分支，tray 目标沿用托盘文案（issue #1809 字段迁移）', () => {
+    const block = mount(ImagePreview, {
+      props: {
+        session: makeTaskSession({
+          activity: {
+            code: 'starting_assembly_step',
+            params: { block_color: '蓝', target_kind: 'block', target_color: '红' },
+            step: 1,
+            total: 2,
+            last_result: null,
+          },
+        }),
+      },
+    })
+    expect(block.vm.activityHeadline).toBe('imagePreview.activity.currentBlockInstruction')
+    expect(block.vm.hasAssemblyInstruction).toBe(true)
+
+    const tray = mount(ImagePreview, {
+      props: {
+        session: makeTaskSession({
+          activity: {
+            code: 'starting_assembly_step',
+            params: { block_color: '蓝', target_kind: 'tray', target_color: '黄' },
+            step: 1,
+            total: 2,
+            last_result: null,
+          },
+        }),
+      },
+    })
+    expect(tray.vm.activityHeadline).toBe('imagePreview.activity.currentInstruction')
+    expect(tray.vm.hasAssemblyInstruction).toBe(true)
+  })
 })

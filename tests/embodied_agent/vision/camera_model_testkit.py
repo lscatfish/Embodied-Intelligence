@@ -77,8 +77,12 @@ def flange_pose(x: float = OBS_XY[0], y: float = OBS_XY[1], z: float = OBS_Z) ->
     return RobotPose(x, y, z, *FLANGE_QUAT)
 
 
-def synthetic_tiers(raises=(0.0, 0.05, 0.10), base_step: float = 0.15) -> list[SweepTier]:
-    """合成多档扫点观测（锚定块位于画面中心附近，步距按距离比例放大）。"""
+def synthetic_tiers(raises=(0.0, 0.05, 0.10), base_step: float = 0.15, distortion=None) -> list[SweepTier]:
+    """合成多档扫点观测（锚定块位于画面中心附近，步距按距离比例放大）。
+
+    distortion 透传给投影 oracle（缺省 = 强畸变真值；零向量生成无畸变观测，
+    供 solve_distortion=False 的零畸变模型标定/解算链路测试用）。
+    """
     block_xy = (OBS_XY[0] + 0.166, OBS_XY[1] + 0.006)  # 光轴落点附近
     block_world = np.array([[*block_xy, ANCHOR_PLANE_PHYS]])
     tiers = []
@@ -90,7 +94,7 @@ def synthetic_tiers(raises=(0.0, 0.05, 0.10), base_step: float = 0.15) -> list[S
         for i in (-1, 0, 1):
             for j in (-1, 0, 1):
                 flange = np.array([OBS_XY[0] + i * step, OBS_XY[1] + j * step, tier_z])
-                pixel = project(block_world, flange)[0]
+                pixel = project(block_world, flange, distortion=distortion)[0]
                 world_mm = (
                     (block_xy[0] + OBS_XY[0] - flange[0]) * 1000.0,
                     (block_xy[1] + OBS_XY[1] - flange[1]) * 1000.0,
@@ -127,13 +131,20 @@ def publish_synthetic_model(
 
 
 def build_backend(
-    tmp_path, *, image_dir=None, slot_floor_touch_z=ANCHOR_TOUCH - 0.03, table_touch_z=0.09, color_profiles=None
+    tmp_path,
+    *,
+    image_dir=None,
+    slot_floor_touch_z=ANCHOR_TOUCH - 0.03,
+    table_touch_z=0.09,
+    color_profiles=None,
+    frame_source=None,
 ):
     """组装带合成模型的 store + OpenCV 后端（视觉/校核测试共用）。
 
     返回 (store, backend, archives)。color_profiles 未注入时用默认
     ColorProfileStore（生产目录，可能命中真实颜色档案）——走真实检测链路
     的测试必须显式注入隔离的 ColorProfileStore(base_dir=tmp_path)。
+    frame_source 透传构造注入（脚本采图 fake，issue #1813 表面检测测试）。
     """
     from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 
@@ -143,6 +154,7 @@ def build_backend(
         store,
         image_dir=image_dir or "./data/images",
         color_profiles=color_profiles,
+        frame_source=frame_source,
     )
     return store, backend, archives
 

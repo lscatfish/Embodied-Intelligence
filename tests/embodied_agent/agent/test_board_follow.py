@@ -154,7 +154,7 @@ class TestPositionDeviationTrigger:
         ctx, compensation = _make_ctx(tray=tray, board=_board_at(dx=0.03))
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is None
@@ -171,7 +171,7 @@ class TestPositionDeviationTrigger:
         ctx, compensation = _make_ctx(tray=tray, board=_board_at())
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is None
@@ -188,7 +188,7 @@ class TestAbortOutcomes:
         ctx, compensation = _make_ctx(tray=residual, board=_board_at())  # 全板观测：板未动
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
@@ -207,7 +207,7 @@ class TestAbortOutcomes:
         ctx, compensation = _make_ctx(tray=tray, board=partial)
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
@@ -228,7 +228,7 @@ class TestAmbiguityTrigger:
         )
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is None
@@ -245,7 +245,7 @@ class TestFrameAngleTrigger:
         ctx, compensation = _make_ctx(tray=tray, board=_board_rotated(4.0))
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is None
@@ -265,11 +265,13 @@ class TestAbortSpeech:
         ctx, _ = _make_ctx(tray=residual, board=_board_at())
         runner = AssemblyTaskRunner(ctx, make_cancel(), board_follow=ctx.follower)
 
-        ok = await runner.execute_one(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=make_motion(ctx)
+        outcome = await runner.execute_one(
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            total=1,
+            motion=make_motion(ctx),
         )
 
-        assert ok is False
+        assert outcome.status == "skipped"  # 板位姿中止 → skipped（issue #1809 逐步状态）
         await ctx.announcer.wait_idle()  # 中止播报经 Announcer 异步串行播出（issue #340）
         assert any("疑似误识别" in text for text in ctx.speech.spoken)
 
@@ -348,7 +350,7 @@ class TestMarkPlacedFix:
         ctx, _ = _make_ctx(tray=tray, board=_board_at(), placed_ok=False)
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is AssemblyStepFailure.PLACEMENT_FAILED
@@ -372,7 +374,7 @@ class TestPlacedBlockObservation:
         ctx.workspace.record_placement("红", "绿", (green_x + 0.03, green_y), confirmed=True)
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=2, block_color="蓝", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=2, block_color="蓝", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is None
@@ -388,10 +390,159 @@ class TestPlacedBlockObservation:
         ctx.workspace.record_placement("红", "绿", (green_x, green_y), confirmed=True)
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=2, block_color="蓝", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=2, block_color="蓝", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is None
         assert len(compensation.follows) == 1
         # 首条排除点（红块→绿槽）随 M 平移到新位置；末条是本步新放的块（未随板）
         assert ctx.workspace.placed_exclusions()[0] == pytest.approx((green_x + 0.03, green_y), abs=0.005)
+
+
+# ─── 等高任务几何板锚点（issue #1813 工包 C）：SUPPORT_BLOCK 表面解算 + 层判别 ───
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
+from camera_model_testkit import (  # noqa: E402
+    ANCHOR_TOUCH,
+    FOCAL,
+    HEIGHT,
+    WIDTH,
+    consistent_detection,
+    flange_pose,
+    synthetic_tiers,
+)
+
+from embodied_agent.calibration.board.observation import observe_board  # noqa: E402
+from embodied_agent.camera.model import GlobalCameraModel  # noqa: E402
+from embodied_agent.camera.store import PlaneArchives, StoredCameraModel  # noqa: E402
+from embodied_agent.vision.opencv.backend import OpenCVDetectionBatch  # noqa: E402
+from embodied_agent.vision.surface_geometry import (  # noqa: E402
+    ObservationSurface,
+    TaskGeometry,
+    build_task_geometry,
+)
+
+_SLOT_TOUCH = ANCHOR_TOUCH - 0.03
+_BLOCK_HEIGHT = ANCHOR_TOUCH - _SLOT_TOUCH
+_OBS_POSE = flange_pose()
+
+
+def _board_geometry() -> TaskGeometry:
+    return build_task_geometry(
+        StoredCameraModel(
+            model=GlobalCameraModel.calibrate(
+                synthetic_tiers(),
+                reference_pose=_OBS_POSE,
+                anchor_touch_z=ANCHOR_TOUCH,
+                focal_px=FOCAL,
+                image_size=(WIDTH, HEIGHT),
+            ),
+            plane_archives=PlaneArchives(slot_floor_touch_z=_SLOT_TOUCH, table_touch_z=0.09),
+            calibrated_at="",
+            revision_id="r",
+            content_sha256="c",
+            fingerprint="fp-board-surface",
+        )
+    )
+
+
+class SurfaceBoardVision:
+    """板观测 fake：槽检出空（触发块顶替）、块检出注入表面批次（角点经投影 oracle）。"""
+
+    def __init__(self, blocks_by_color: dict[str, OpenCVDetectionBatch]):
+        self._blocks = blocks_by_color
+        self.surface_calls: list[str] = []
+        self.legacy_calls = 0
+
+    async def detect_trays_multi(self, colors, pose, *, waypoint):
+        return {color: [] for color in colors}
+
+    async def detect_blocks_multi(self, colors, pose, *, waypoint, purpose=None):
+        self.legacy_calls += 1
+        return {color: [] for color in colors}
+
+    async def detect_blocks_on_surface(self, colors, pose, *, waypoint, geometry, surface):
+        self.surface_calls.append(surface.value)
+        return {
+            color: self._blocks.get(color, OpenCVDetectionBatch(objects=[], detections=[], image_path=""))
+            for color in colors
+        }
+
+
+def _surface_batch(world_xy, geometry, *, surface=ObservationSurface.SUPPORT_BLOCK, color="红"):
+    """真层候选批次：角点经投影 oracle 落像素，objects 为同源业务对象。"""
+    contact = geometry.contact_z(surface)
+    det = consistent_detection(world_xy, plane_touch_z=contact, pose=_OBS_POSE)
+    block = BlockObject(x=world_xy[0], y=world_xy[1], z=contact, angle=0.0, color=color, capture_pose=_OBS_POSE)
+    return OpenCVDetectionBatch(objects=[block], detections=[det], image_path="/fake/board.jpg", plane=surface.value)
+
+
+class _PoseRobot:
+    async def get_pose(self):
+        return _OBS_POSE
+
+
+class TestObserveBoardSurfaceAnchors:
+    """geometry 在场：已放块锚点走 SUPPORT_BLOCK 表面解算，叠放上层不混入槽锚点。"""
+
+    @pytest.mark.asyncio
+    async def test_geometry_route_anchors_on_support_surface(self):
+        """底层块顶替缺测槽（仅中心）；表面路径被调、旧逐检测估高路径不被调。"""
+        geometry = _board_geometry()
+        block_xy = (0.42, -0.20)
+        vision = SurfaceBoardVision({"红": _surface_batch(block_xy, geometry)})
+        observation = await observe_board(
+            robot=_PoseRobot(),
+            vision=vision,
+            colors=["红", "橙", "黄", "绿", "蓝", "紫"],
+            waypoint="obs",
+            slot_prior=lambda _key: None,
+            placed=[("红", "黄")],
+            geometry=geometry,
+        )
+        assert vision.surface_calls == ["support_block"]
+        assert vision.legacy_calls == 0
+        anchored = observation.pool["T_YELLOW"]
+        assert (anchored.x_m, anchored.y_m) == pytest.approx(block_xy, abs=0.001)
+        assert anchored.frame_angle_deg is None  # 块观测仅中心（ADR 0013）
+
+    @pytest.mark.asyncio
+    async def test_stacked_upper_candidate_not_mixed_into_slot_anchor(self):
+        """同色两候选（底层真层 + 叠放上层错层）：层判别只留底层，锚点不被上层顶替。"""
+        geometry = _board_geometry()
+        bottom_xy = (0.42, -0.20)
+        stacked_xy = (0.426, -0.204)
+        bottom = _surface_batch(bottom_xy, geometry, surface=ObservationSurface.SUPPORT_BLOCK)
+        stacked = _surface_batch(stacked_xy, geometry, surface=ObservationSurface.STACK_TOP)
+        merged = OpenCVDetectionBatch(
+            objects=[*stacked.objects, *bottom.objects],
+            detections=[*stacked.detections, *bottom.detections],
+            image_path="/fake/board.jpg",
+        )
+        vision = SurfaceBoardVision({"红": merged})
+        observation = await observe_board(
+            robot=_PoseRobot(),
+            vision=vision,
+            colors=["黄"],
+            waypoint="obs",
+            slot_prior=lambda _key: None,
+            placed=[("红", "黄")],
+            geometry=geometry,
+        )
+        anchored = observation.pool["T_YELLOW"]
+        assert (anchored.x_m, anchored.y_m) == pytest.approx(bottom_xy, abs=0.001)  # 上层被层判别过滤
+
+    @pytest.mark.asyncio
+    async def test_geometry_absent_keeps_legacy_estimation_route(self):
+        """geometry 缺省：旧逐检测估高路径行为不变（补偿会话等既有调用方）。"""
+        vision = SurfaceBoardVision({})
+        await observe_board(
+            robot=_PoseRobot(),
+            vision=vision,
+            colors=["黄"],
+            waypoint="obs",
+            slot_prior=lambda _key: None,
+            placed=[("红", "黄")],
+        )
+        assert vision.legacy_calls == 1
+        assert vision.surface_calls == []

@@ -20,6 +20,7 @@ L0 纯数学与 L1 会话服务对象分层明确；跨域集成（gui 标定路
 - `test_cup_eccentricity.py` — 杯尖双触解算（issue #658）纯数学：已知偏心合成两触位姿精确恢复、四类守卫（yaw 间隔/姿态一致/z 一致/幅值上限）逐一拒收（L0）
 - `test_homography_cancel.py` — Homography 标定会话安全取消（issue #276）：cancel 等在途拍照原子操作完成后再清会话，不打断机械臂命令
 - `test_homography_sweep.py` — HomographySweepService 序列会话直测（issue #590/#672）：anchor → tip 杯尖双触 → locate → sweep → review 全游标守卫、质量门、发布链
+- `test_homography_intrinsics.py` — finish 有效焦距估计编排（issue #1811）：错先验恢复并发布估计焦距（模型 focal=估计值）、先验换内存不影响已发布模型、每档 6 点 unobservable 拒发布留旧模型、零畸变 gated 候选估计照常；装配/检测替身复用 test_homography_sweep
 - `test_plane_session.py` — PlaneCalibrationService 平面标定序列会话（issue #649）：slot 盘面/table 台面多点步（touch/capture/grid_sweep）、缺省 confirm 中位口径、存档指纹与警告不阻断
 - `test_sweep_reachability.py` — homography 可达性纯函数（issue #632）：AUBO-i5 工作半径、档位步长、不可达点定位与报错文案；红线场景为 2026-08-21 现场 IK_FAIL 事故的逐位复刻
 - `test_tool_session.py` — ToolCalibrationService 杯尖偏心双触会话直测（issue #735，从 homography 序列拆出）：start（旁路记录 anchor）→ prepare/confirm(tip 双触)/skip(tip) → 落盘发布 + 失效链回调 → end 收口的游标/z 窗口/解算守卫（拒收清空重触）、会话内 jog（仅 tip 放行、仅平移）、已落盘删除；触摸位姿由已知偏心真值按生产同口径合成，解算数学守卫边界锁在 test_cup_eccentricity

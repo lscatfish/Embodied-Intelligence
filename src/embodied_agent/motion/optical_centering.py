@@ -22,6 +22,12 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.camera.model import GlobalCameraModel
+from embodied_agent.vision.surface_geometry import (
+    ObservationSurface,
+    SupportFootprint,
+    SurfaceMeasurement,
+    TaskGeometry,
+)
 from robot_protocol.pose import RobotPose
 
 if TYPE_CHECKING:
@@ -343,6 +349,167 @@ class CenteredMeasurement:
             exclude_near=exclude_near,
         )
 
+    # ─── 等高任务几何表面入口（issue #1813 工包 C）：粗拍 → 归中 → 精拍，表面解算 ───
+
+    async def find_on_surface(
+        self,
+        color: str,
+        *,
+        waypoint: str,
+        geometry: TaskGeometry,
+        surface: ObservationSurface,
+        hint_xy: tuple[float, float] | None = None,
+        exclude_near: list[tuple[float, float]] | None = None,
+        motion=None,
+    ):
+        """表面定位（粗拍 → 归中 → 精拍，issue #1813）：xy/angle 来自精拍帧表面解算。
+
+        归中平面口径 = geometry.contact_z(surface)（检测与归中共用同一表面，比
+        旧「台面+块高」估高口径更一致）；每帧实际 get_pose（不把归中命令目标
+        位姿当曝光真值）；粗拍空帧原位最多重拍一次；精拍丢目标显式报错；
+        geometry 指纹中途变化由 backend 指纹闸上浮（不兜底）。开关关 = 单拍。
+        """
+        if self._double_shot_ready(True):
+            return await self._find_surface_centered(
+                color,
+                waypoint=waypoint,
+                geometry=geometry,
+                surface=surface,
+                hint_xy=hint_xy,
+                exclude_near=exclude_near,
+                motion=motion,
+            )
+        pose = await self._robot.get_pose()
+        return await self._vision.find_block_on_surface(
+            color,
+            pose,
+            waypoint=waypoint,
+            geometry=geometry,
+            surface=surface,
+            hint_xy=hint_xy,
+            exclude_near=exclude_near,
+        )
+
+    async def measure_on_surface(
+        self,
+        color: str,
+        *,
+        waypoint: str,
+        geometry: TaskGeometry,
+        surface: ObservationSurface,
+        expected_xy: tuple[float, float],
+        support: SupportFootprint | None = None,
+        motion=None,
+    ) -> SurfaceMeasurement:
+        """表面复检（与 measure_block_on_surface 同形，issue #1813）。
+
+        归中目标 = 期望点附近的最近块；粗拍失败原样透传（measure 内部已有
+        双帧复核）；精拍丢目标 OpticalCenteringError 显式上浮。
+        """
+        if not self._double_shot_ready(True):
+            pose = await self._robot.get_pose()
+            return await self._vision.measure_block_on_surface(
+                color,
+                pose,
+                waypoint=waypoint,
+                geometry=geometry,
+                surface=surface,
+                expected_xy=expected_xy,
+                support=support,
+            )
+        state: dict = {}
+        shots: list = []
+
+        async def detect(wp: str) -> list[dict]:
+            pose = await self._robot.get_pose()
+            measurement = await self._vision.measure_block_on_surface(
+                color,
+                pose,
+                waypoint=wp,
+                geometry=geometry,
+                surface=surface,
+                expected_xy=expected_xy,
+                support=support,
+            )
+            shots.append(measurement)
+            state["latest"] = measurement
+            if measurement.selected is None or measurement.pixel is None:
+                return []
+            return [measurement.pixel]
+
+        try:
+            outcome = await self._reobserve(
+                detect,
+                waypoint=waypoint,
+                plane_touch_z_m=geometry.contact_z(surface),
+                area=_surface_area(surface),
+                motion=motion,
+            )
+        except OpticalCenteringError as exc:
+            if exc.stage == "粗拍":
+                return state["latest"]  # 粗拍双帧皆空：原样透传现有失败路径
+            raise
+        self._log_centering("表面复检", _xy_of(shots[0].selected), outcome, _xy_of(shots[-1].selected))
+        return state["latest"]
+
+    async def _find_surface_centered(
+        self,
+        color: str,
+        *,
+        waypoint: str,
+        geometry: TaskGeometry,
+        surface: ObservationSurface,
+        hint_xy: tuple[float, float] | None,
+        exclude_near: list[tuple[float, float]] | None,
+        motion,
+    ):
+        """表面找块双拍：detect = 表面定位管线 + 选中候选像素；粗拍空帧原位重拍一次。"""
+        shots: list = []
+        state: dict = {}
+
+        async def find_at(pose) -> None:
+            result = await self._vision.find_block_on_surface(
+                color,
+                pose,
+                waypoint=waypoint,
+                geometry=geometry,
+                surface=surface,
+                hint_xy=hint_xy,
+                exclude_near=exclude_near,
+            )
+            shots.append(result)
+            state["latest"] = result
+
+        async def detect(wp: str) -> list[dict]:
+            await find_at(await self._robot.get_pose())
+            selected = _selected_candidate(state["latest"])
+            if selected is not None and selected.pixel is not None:
+                return [selected.pixel]
+            if len(shots) == 1:
+                # 粗拍空帧：原位最多重拍一次（新帧重新 get_pose，不用命令目标位姿）
+                await find_at(await self._robot.get_pose())
+                selected = _selected_candidate(state["latest"])
+                if selected is not None and selected.pixel is not None:
+                    return [selected.pixel]
+            return []
+
+        try:
+            outcome = await self._reobserve(
+                detect,
+                waypoint=waypoint,
+                plane_touch_z_m=geometry.contact_z(surface),
+                area=_surface_area(surface),
+                motion=motion,
+            )
+        except OpticalCenteringError as exc:
+            if exc.stage == "粗拍":
+                return state["latest"]  # 粗拍两帧皆空：该帧结果原样透传现有失败路径
+            raise
+        self._log_centering(
+            "表面找块", _xy_of(_selected_candidate(shots[0])), outcome, _xy_of(_selected_candidate(shots[-1]))
+        )
+        return state["latest"]
+
     # ─── 内部 ───
 
     def _switch_on(self) -> bool:
@@ -443,6 +610,11 @@ class CenteredMeasurement:
 def _selected_candidate(result):
     """选择结果中 selected=True 的候选（无则 None）。"""
     return next((candidate for candidate in result.candidates if candidate.selected), None)
+
+
+def _surface_area(surface: ObservationSurface) -> Literal["source", "target"]:
+    """观察表面 → 归中微移区域（源区/目标区，motion flow 的 area 语义）。"""
+    return "source" if surface is ObservationSurface.SOURCE_BLOCK else "target"
 
 
 def _xy_of(selected_or_obj) -> tuple[float, float] | None:

@@ -161,6 +161,107 @@ class TestPlacementRecord:
         assert ws.mapped_count() == 0
 
 
+# ─── 工包 E（issue #1814）：本局单表派生 / 承载资格 / 叠放关系 ───
+
+
+def _confirmed_tray(ws: AssemblyWorkspace, block: str = "红", tray: str = "黄") -> None:
+    """一条位置可信的入槽记录（等高序列复检通过后的形态）。"""
+    ws.record_placement(block, tray, (0.47, 0.40), confirmed=True)
+
+
+class TestPlacementTableDerivation:
+    """单表派生：占用/排除/锚点清单全部从同一张 PlacementRecord 表导出。"""
+
+    def test_placed_blocks_exclude_supports_with_upper_layer(self):
+        """已被上层占用的底层不再进板观测锚点清单（顶面遮挡，S+H 层判别不可见）。"""
+        ws = _workspace(RecordingCompensation())
+        _confirmed_tray(ws)
+        _confirmed_tray(ws, block="蓝", tray="紫")
+        ws.confirm_support("红", (0.47, 0.40))
+        ws.record_stack("青", "红", (0.47, 0.40), confirmed=False)  # attempted 即占用
+
+        assert ws.placed_blocks() == (("蓝", "紫"),)
+
+    def test_attempted_stack_keeps_exclusion_source_records(self):
+        """叠放 attempted 不写位置（复检未过），也不进排除集；承载入槽位置保留。"""
+        ws = _workspace(RecordingCompensation())
+        _confirmed_tray(ws)
+        ws.confirm_support("红", (0.47, 0.40))
+        ws.record_stack("青", "红", (0.47, 0.40), confirmed=False)
+
+        assert ws.placed_exclusions() == ((0.47, 0.40),)
+        assert ws.is_block_consumed("青")
+        assert ws.placement_of("青") is None  # 叠放不算入槽配对
+
+    def test_repeat_source_block_is_consumed(self):
+        """重复源拒绝：同色块二次执行在同一局被表拒绝（记录在场即消耗）。"""
+        ws = _workspace(RecordingCompensation())
+        _confirmed_tray(ws)
+
+        assert ws.is_block_consumed("红")
+        assert not ws.is_block_consumed("蓝")
+
+
+class TestSupportQualification:
+    """承载资格两级确认：位置可信 ≠ 承载可用，confirm_support 才升级。"""
+
+    def test_confirmed_placement_alone_is_not_verified_support(self):
+        """同色入槽旧口径（位置可信）不能冒充承载验证。"""
+        ws = _workspace(RecordingCompensation())
+        _confirmed_tray(ws)
+
+        assert ws.support_for_color("红") is None
+        assert ws.support_hint("红") == (0.47, 0.40)  # 位置仍可作 hint
+
+    def test_confirm_support_upgrades_and_refreshes_position(self):
+        """S+H 表面证据补确认后：承载资格可用、hint 刷新为现拍位置。"""
+        ws = _workspace(RecordingCompensation())
+        _confirmed_tray(ws)
+        ws.confirm_support("红", (0.471, 0.402))
+
+        record = ws.support_for_color("红")
+        assert record is not None and record.target_color == "黄"
+        assert ws.support_hint("红") == (0.471, 0.402)
+        assert ws.placed_exclusions() == ((0.471, 0.402),)  # 位置随确认刷新
+
+    def test_confirm_support_requires_tray_record(self):
+        ws = _workspace(RecordingCompensation())
+        with pytest.raises(ValueError, match="无入槽记录"):
+            ws.confirm_support("红", (0.47, 0.40))
+
+    def test_support_occupation_rejects_second_stack(self):
+        """承载占用拒绝：attempted 即占用，复检失败也不得当空位重放。"""
+        ws = _workspace(RecordingCompensation())
+        _confirmed_tray(ws)
+        ws.confirm_support("红", (0.47, 0.40))
+        ws.record_stack("青", "红", (0.47, 0.40), confirmed=False)
+
+        assert ws.is_support_occupied("红")
+        assert not ws.is_support_occupied("蓝")
+
+    def test_record_stack_requires_support_tray_record(self):
+        ws = _workspace(RecordingCompensation())
+        with pytest.raises(ValueError, match="无入槽记录"):
+            ws.record_stack("青", "红", (0.47, 0.40), confirmed=True)
+
+    def test_stack_record_keeps_support_tray_record_intact(self):
+        """叠放登记不覆盖承载块自己的入槽记录（两记录分属两键，可并存）。"""
+        ws = _workspace(RecordingCompensation())
+        _confirmed_tray(ws)
+        ws.confirm_support("红", (0.47, 0.40))
+        ws.record_stack("青", "红", (0.47, 0.40), confirmed=True)
+
+        record = ws.support_for_color("红")
+        assert record is not None and record.xy_m == (0.47, 0.40)
+        assert ws.placement_of("红") == "黄"
+        assert ws.is_tray_occupied("黄")
+
+        ws.reset_game()
+        assert ws.support_for_color("红") is None
+        assert not ws.is_support_occupied("红")
+        assert not ws.is_block_consumed("青")
+
+
 class TestAbortNeverCommits:
     """裁决中止路径行为不变:误识别现形 → 不提交、先验不动、补偿不跟随。"""
 
