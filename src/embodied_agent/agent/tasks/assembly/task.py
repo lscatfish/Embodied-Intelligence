@@ -9,10 +9,13 @@ from typing import TYPE_CHECKING
 
 from embodied_agent.agent.context import CancellationGuard, TaskCancelledError
 from embodied_agent.agent.tasks.assembly.models import (
+    AssemblyPhase,
     AssemblyStepFailure,
     PlacementConfirmation,
+    RecoveryDisposition,
 )
 from embodied_agent.agent.tasks.assembly.prior import AssemblyPositionPriorBuilder
+from embodied_agent.agent.tasks.assembly.recovery import AssemblyRecovery
 from embodied_agent.agent.tasks.assembly.report import (
     ABORTED_INTERRUPTED_REASON,
     ABORTED_UNEXECUTED_REASON,
@@ -22,7 +25,7 @@ from embodied_agent.agent.tasks.assembly.report import (
 )
 from embodied_agent.agent.tasks.assembly.sequence import AssemblySequenceError
 from embodied_agent.agent.tasks.assembly.step import AssemblyStepExecutor
-from embodied_agent.agent.tasks.base import BaseTask
+from embodied_agent.agent.tasks.base import BaseTask, HaltRequired
 from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityKind
 from embodied_agent.agent.workspace import BoardAlignResult
 from embodied_agent.ai.models import AssemblyResult, AssemblyTask
@@ -31,6 +34,7 @@ from robot_protocol.colors import to_zh
 
 if TYPE_CHECKING:
     from embodied_agent.agent.context import AgentContext
+    from embodied_agent.agent.tasks.assembly.models import AssemblyStepState, RecoveryOutcome
     from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
     from embodied_agent.agent.tasks.visual_search import VisualSearcher
     from embodied_agent.motion.flows.task2 import Task2Motion
@@ -64,6 +68,18 @@ _FAILED_FAILURES = frozenset(
     }
 )
 
+# 持块/在途阶段（工包 F，issue #1815）：物理状态不允许无持块自动收尾，
+# 停止/异常必须 ERROR 停留等待显式复位（RELEASED 含在内——release 回执 ≠
+# 物理释放，issue #207，复检完成前去向不明）
+_IN_FLIGHT_PHASES = frozenset(
+    {
+        AssemblyPhase.PICK_IN_PROGRESS,
+        AssemblyPhase.CARRIED,
+        AssemblyPhase.PLACE_IN_PROGRESS,
+        AssemblyPhase.RELEASED,
+    }
+)
+
 
 class AssemblyTaskRunner(BaseTask):
     """任务卡2：拍照解析指令 → 复述 → 逐条抓取放置 → 整卡报告。
@@ -90,11 +106,16 @@ class AssemblyTaskRunner(BaseTask):
         board_follow: BoardPoseFollower | None = None,
         visual_search: VisualSearcher | None = None,
         measurement: CenteredMeasurement | None = None,
+        recovery: AssemblyRecovery | None = None,
     ):
         super().__init__(ctx)
         self._cancel = cancel
         self._board_follow = board_follow
         self._visual_search = visual_search
+        self._recovery = recovery
+        # 最近执行步的显式状态（工包 F）：automatic_recovery_allowed /
+        # requires_reset 的唯一派生源（不散落多个 booleans）
+        self._current_state: AssemblyStepState | None = None
         self._geometry: TaskGeometry | None = None
         self._position_prior = AssemblyPositionPriorBuilder(
             robot=ctx.robot,
@@ -114,6 +135,33 @@ class AssemblyTaskRunner(BaseTask):
             searcher=visual_search,
             measurement=measurement,
         )
+
+    # ─── 物理处置派生（工包 F，issue #1815）───
+
+    @property
+    def automatic_recovery_allowed(self) -> bool:
+        """是否允许无持块自动收尾：只按最近执行步的物理处置派生。
+
+        恢复结论在场以其为准（returned/not_picked/released_at_target 允许，
+        halted 不允许）；否则按 phase：before_pick/rechecked（已复检）允许，
+        持块/在途/去向不明不允许。
+        """
+        state = self._current_state
+        if state is None:
+            return True
+        if state.recovery is not None:
+            return state.recovery.kind is not RecoveryDisposition.HALTED
+        return state.phase not in _IN_FLIGHT_PHASES
+
+    @property
+    def requires_reset(self) -> bool:
+        """是否须显式复位才可继续：halted 处置或持块/在途阶段派生。"""
+        state = self._current_state
+        if state is None:
+            return False
+        if state.recovery is not None:
+            return state.recovery.kind is RecoveryDisposition.HALTED
+        return state.phase in _IN_FLIGHT_PHASES
 
     async def start(self) -> bool:
         ctx = self.ctx
@@ -345,6 +393,7 @@ class AssemblyTaskRunner(BaseTask):
         # （issue #803 公开入口，测试/运维路径）时补冻结一次
         if self._geometry is None:
             self._geometry = self._freeze_geometry()
+        self._current_state = None  # 每步重置（工包 F）：派生只看最近执行步
         # 步首预告（issue #340）：触发点唯一、每步恰好一次；重拍/双帧复核/视觉搜索
         # 等内部机制不产生播报。入队即返，整步运动与播报并行；Announcer FIFO 保证
         # 上一条（含上一步失败句）播完才播本条，零重叠零重复
@@ -360,10 +409,49 @@ class AssemblyTaskRunner(BaseTask):
         )
         try:
             result = await self._step_executor.execute(task, motion=motion, geometry=self._geometry)
-        except AssemblySequenceError:
-            # 序列异常（通信/运动/几何失效）已带 phase 留痕：原样上抛交上层中止整卡
-            # （恢复编排归工包 F），本层不转 skip/failed（不得吞掉真实异常态）
-            raise
+        except AssemblySequenceError as exc:
+            # 序列异常（通信/运动/几何失效）已带 phase 留痕（工包 E）；
+            # 工包 F：持块/在途异常交恢复协调一次（不无限重试），处置留痕后
+            # halted 抛 HaltRequired 进 ERROR 停留
+            state = exc.state
+            self._current_state = state
+            if self._recovery is None or state.phase is AssemblyPhase.BEFORE_PICK:
+                # 未接线恢复（测试边界）或无持块异常（未抓取，自动复位安全）：
+                # 维持既有上抛语义（中止整卡，本层不吞真实异常态）
+                raise
+            outcome = await self._run_recovery(task, total, state, motion=motion)
+            if outcome.kind is RecoveryDisposition.HALTED:
+                raise HaltRequired(outcome, step=task.seq, phase=state.phase.value, block_color=block_color) from exc
+            # returned / not_picked：不执行该失败指令，本步 failed 留痕、
+            # 独立步骤继续（依赖本步产物的步骤由既有依赖阻断逻辑跳过）
+            return StepOutcome(
+                status="failed",
+                seq=task.seq,
+                source_kind="block",
+                source_color=block_color,
+                target_kind=task.target_kind,
+                target_color=target_color,
+                reason=f"sequence_error_{outcome.kind.value}",
+                recovery=outcome.kind.value,
+                geometry_fingerprint=self._geometry_fingerprint(),
+                image_evidence=list(outcome.image_paths),
+            )
+        self._current_state = result.state
+        # 释放后复检失败深查（工包 F）：等高路径接线齐备才深查——携带证据区分
+        # 「仍持有→归还」「已脱离且落点有证据→released_at_target（failed 继续，
+        # 占用保留不二次触碰）」「无法确认→halted」；VM 兼容路径无几何/复检帧
+        # 契约，维持既有 failed 通道（旧行为边界）
+        deep_check_note: str | None = None
+        if (
+            result.failure is AssemblyStepFailure.PLACEMENT_FAILED
+            and self._recovery is not None
+            and result.state is not None
+            and result.state.geometry is not None
+        ):
+            outcome = await self._run_recovery(task, total, result.state, motion=motion)
+            if outcome.kind is RecoveryDisposition.HALTED:
+                raise HaltRequired(outcome, step=task.seq, phase=result.state.phase.value, block_color=block_color)
+            deep_check_note = outcome.kind.value
         if result.failure is not None:
             if result.failure in _BLOCKED_FAILURES:
                 # 资源/前置不满足（工包 E）：blocked 静默留痕（同依赖阻断通道，不播报）
@@ -405,7 +493,9 @@ class AssemblyTaskRunner(BaseTask):
                 target_kind=task.target_kind,
                 target_color=target_color,
                 reason=result.failure.value,
-                recovery="visual_search" if result.recovered else None,
+                recovery=deep_check_note
+                if deep_check_note is not None
+                else ("visual_search" if result.recovered else None),
                 geometry_fingerprint=self._geometry_fingerprint(),
                 image_evidence=self._image_evidence(result),
             )
@@ -437,6 +527,45 @@ class AssemblyTaskRunner(BaseTask):
             geometry_fingerprint=self._geometry_fingerprint(),
             image_evidence=self._image_evidence(result),
         )
+
+    async def _run_recovery(
+        self, task: AssemblyTask, total: int, state: AssemblyStepState, *, motion: Task2Motion
+    ) -> "RecoveryOutcome":
+        """恢复协调单次入口（工包 F）：发 recovery 事件 → recover 一次 → 留痕 + 收口事件。
+
+        消费 D 预留的 recovery_started/completed/halted 活动词表（推送 GUI，
+        无播报文案——异常路径的语音提示由 orchestrator 的 ERROR 播报承担）。
+        """
+        block_color = to_zh(task.block_color)
+        target_color = to_zh(task.target_color)
+        self._emit_activity(
+            TaskActivity(
+                kind=TaskActivityKind.RECOVERY_STARTED,
+                step=task.seq,
+                total=total,
+                block_color=block_color,
+                target_kind=task.target_kind,
+                target_color=target_color,
+            )
+        )
+        outcome = await self._recovery.recover(state, motion=motion)
+        state.recovery = outcome
+        self._emit_activity(
+            TaskActivity(
+                kind=(
+                    TaskActivityKind.RECOVERY_COMPLETED
+                    if outcome.kind is not RecoveryDisposition.HALTED
+                    else TaskActivityKind.RECOVERY_HALTED
+                ),
+                step=task.seq,
+                total=total,
+                block_color=block_color,
+                target_kind=task.target_kind,
+                target_color=target_color,
+                reason=outcome.kind.value,
+            )
+        )
+        return outcome
 
     def _freeze_geometry(self) -> TaskGeometry | None:
         """本局任务几何冻结（工包 E）：等高接线齐备时一次冻结；不可用返回 None。

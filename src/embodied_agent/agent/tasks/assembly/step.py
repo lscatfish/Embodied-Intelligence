@@ -129,12 +129,16 @@ class AssemblyStepExecutor:
         state = AssemblyStepState(task=task)
         if self._surface_sequence_ready():
             state.geometry = geometry if geometry is not None else self._vision.geometry_snapshot()
-            return await self._sequence.run(state, motion=motion)
+            result = await self._sequence.run(state, motion=motion)
+            result.state = state  # 执行状态回填（工包 F：深查取 phase/origin/recheck）
+            return result
         if task.target_kind == "block":
             # 等高任务几何不可用（VM 后端/未标定）：叠放目标不可执行，
             # 不发起任何运动、不冒充成功（替代 issue #1809 的接线前短路标记）
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.SURFACE_BACKEND_UNAVAILABLE)
-        return await self._execute_tray_legacy(state, motion=motion)
+        result = await self._execute_tray_legacy(state, motion=motion)
+        result.state = state  # 执行状态回填（工包 F，与等高路径同口径）
+        return result
 
     # ─── VM 六色 N+0 兼容路径（等高不可用；行为与既往一致） ───
 
