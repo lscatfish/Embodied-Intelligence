@@ -217,3 +217,75 @@ class TestSessionLivenessAutoRelease:
         hub.register_liveness("homography", lambda: True)
         clock.advance(3600.0)  # 远超 debug 租约时长
         assert hub.reconcile() is None
+
+
+class TestLatch:
+    """闩锁（工包 F，issue #1815）：ERROR 停留的占用保持，仅 unlatch 解除。"""
+
+    def test_latch_holds_agent_and_cannot_be_deactivated(self):
+        """闩住 agent 后常规 deactivate 无效（收尾回调不得绕闩释放）。"""
+        hub = MotionControlHub()
+        hub.activate("agent")
+        hub.latch("agent", reason="持块异常")
+
+        hub.deactivate("agent")
+
+        assert hub.active == "agent"
+        assert hub.latched == "agent"
+
+    def test_latch_blocks_activate_even_with_force(self):
+        """force 强制接管不可绕闩：debug/新任务在闩在场均被拒。"""
+        hub = MotionControlHub()
+        hub.activate("agent")
+        hub.latch("agent", reason="持块异常")
+
+        with pytest.raises(MotionBusyError) as exc_info:
+            hub.activate("debug", force=True)
+
+        assert exc_info.value.active_id == "agent"
+        assert "闩锁" in str(exc_info.value)
+        assert hub.active == "agent"
+
+    def test_latch_survives_dead_liveness_reconcile(self):
+        """闩锁占用不判死：liveness 报死 + 宽限过尽也不自动释放。"""
+        clock = FakeClock()
+        hub = _hub(grace=30.0, clock=clock)
+        hub.activate("agent")
+        hub.register_liveness("agent", lambda: False)
+        hub.latch("agent", reason="持块异常")
+
+        clock.advance(60.0)  # 远超宽限
+        assert hub.reconcile() is None
+        assert hub.active == "agent"
+
+    def test_unlatch_releases_and_unblocks(self):
+        """unlatch（显式复位成功）释放占用，后续模块可正常激活。"""
+        hub = MotionControlHub()
+        hub.activate("agent")
+        hub.latch("agent", reason="持块异常")
+
+        hub.unlatch("agent")
+
+        assert hub.active is None
+        assert hub.latched is None
+        hub.activate("debug")  # 不再拒绝
+
+    def test_unlatch_by_other_module_is_noop(self):
+        """非闩模块的 unlatch 不影响闩（解锁权属显式复位链路）。"""
+        hub = MotionControlHub()
+        hub.activate("agent")
+        hub.latch("agent", reason="持块异常")
+
+        hub.unlatch("debug")
+
+        assert hub.latched == "agent"
+        assert hub.active == "agent"
+
+    def test_latch_is_idempotent_and_renews_reason(self):
+        """重复 latch 幂等（刷新原因），闩状态不丢。"""
+        hub = MotionControlHub()
+        hub.activate("agent")
+        hub.latch("agent", reason="第一次")
+        hub.latch("agent", reason="第二次")
+
+        assert hub.latched == "agent"
