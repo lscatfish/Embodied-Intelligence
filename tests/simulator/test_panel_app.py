@@ -324,9 +324,9 @@ def test_reset_waits_for_in_flight_motion(wait_until) -> None:
             move_task = asyncio.create_task(executor.move_to(target, "VERY_SLOW"))
             await wait_until(lambda: executor.busy)
             reset_task = asyncio.create_task(ac.post("/api/reset"))
-            # 等 2 个以上步进周期（VERY_SLOW step_wall=0.05s）：法兰离开默认位姿，
-            # 「尚未重置」的断言才有区分度
-            await asyncio.sleep(0.12)
+            # 等法兰实际离开默认位姿（VERY_SLOW 步进推进，显式条件等待）：法兰已动，
+            # 「尚未重置」的断言才有区分度（慢机不因固定窗口余量不足而假红）
+            await wait_until(lambda: world.toolhead.flange != flange_default)
             assert not reset_task.done(), "运动在途：reset 应排队等运动结束，不得立即重建"
             assert world.toolhead.flange != flange_default, "运动在途：法兰已离开默认位姿（reset 未生效）"
             executor.stop()  # 公开打断，运动让出锁
