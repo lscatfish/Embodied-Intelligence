@@ -562,3 +562,39 @@ class TestInspectSourceOriginService:
         with pytest.raises(GeometryChangedError):
             await service.inspect_source_origin(reference, flange_pose(), waypoint="", geometry=geometry)
         assert frame.captures == 1
+
+
+class TestSurfaceEvidencePolicyInjection:
+    """评审修复 SP2/S1（issue #1813）：层判别证据门经 VisionService 构造注入。"""
+
+    @pytest.mark.asyncio
+    async def test_injected_evidence_policy_changes_layer_verdict(self):
+        """同一干净观测：默认门 confirmed；注入 1e-6 严格门 → layer_unresolved。
+
+        检测角点系统偏差（1~3.5mm）的现场校准通道即此——主测量链路（复检/
+        原位基准/恢复）真实消费注入的 policy，不是只有 observe_board 可调。
+        """
+        from embodied_agent.vision.surface_geometry import SurfaceEvidencePolicy
+
+        async def measure(evidence_policy):
+            backend = ScriptedSurfaceBackend([])
+            inner = VisionService(None, backend, surface_evidence_policy=evidence_policy)
+            geometry = inner.geometry_snapshot()
+            obj, det = _detection_at((0.45, 0.15), ObservationSurface.STACK_TOP, geometry)
+            backend._frames = [([obj], [det])]
+            return await inner.measure_block_on_surface(
+                EN_RED,
+                flange_pose(),
+                waypoint=SOURCE_AREA_OBS,
+                geometry=geometry,
+                surface=ObservationSurface.STACK_TOP,
+                expected_xy=(0.45, 0.15),
+            )
+
+        default_result = await measure(None)
+        assert default_result.failure is None  # 缺省 = SurfaceEvidencePolicy() 行为不变
+        assert default_result.assessment.status == "confirmed"
+
+        strict_result = await measure(SurfaceEvidencePolicy(max_edge_error_m=1e-6))
+        assert strict_result.failure == "layer_unresolved"
+        assert strict_result.assessment.status == "layer_unresolved"
