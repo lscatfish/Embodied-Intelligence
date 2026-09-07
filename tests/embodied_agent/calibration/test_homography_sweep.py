@@ -146,16 +146,18 @@ class _CenterProjectionDetection:
     与中心点真投影在远离主点处有 ~0.1~3px 系统差——归中场景网格围绕块、块随
     扫点跨越主点到远端，该口径差随分辨率等比放大。质量闸换算测试要的是
     「jitter 误差主导」，用中心投影口径排除这一干扰（project 是 testkit
-    独立 oracle，非生产数学复刻）。
+    独立 oracle，非生产数学复刻）。distortion 透传投影 oracle（issue #1811：
+    零畸变观测配合可辨识性闸收缩，消除子集拟合的畸变过拟合干扰）。
     """
 
-    def __init__(self, robot: FakeRobot):
+    def __init__(self, robot: FakeRobot, *, distortion=None):
         self._robot = robot
+        self._distortion = distortion
 
     def detect(self, image, color, waypoint, *, policy=None):
         pose = self._robot.pose
         world = np.array([[*BLOCK_XY, ANCHOR_PLANE_PHYS]])
-        u, v = project(world, (pose.x, pose.y, pose.z))[0]
+        u, v = project(world, (pose.x, pose.y, pose.z), distortion=self._distortion)[0]
         return (
             [
                 {
@@ -176,21 +178,26 @@ class _CenterProjectionDetection:
 
 
 class _ScaledDetection:
-    """把投影 oracle 的 1280 基准像素等比缩放到目标分辨率，可叠加逐点交替抖动。
+    """把投影 oracle 的 1280 基准像素等比缩放到目标分辨率，可叠加逐点随机抖动。
 
     归一化几何不变（同 HFOV），缩放后与目标分辨率内参自洽；面积按 sx·sy
     平方律缩放（#639 面积口径下估高消费 det["area"]，不随缩放会静默失真）；
-    交替 ± 抖动制造无法被主点平移吸收的残差，用于把重投影顶进闸区间（issue #644）。
+    u 向随机抖动制造无法被主点平移吸收的残差，用于把重投影顶进闸区间（issue
+    #644）。抖动符号为固定种子随机（issue #1811：旧「检测计数奇偶交替」与焦距
+    估计的分层留出 fold（点序号 mod 3）系统性耦合——交替符号在 fold 内失衡，
+    6 点/档子集的畸变拟合把符号偏差放大成 30px+ 留出误差；真实检测噪声与扫点
+    序号无关，随机化后才既保「不可被主点吸收」又不与 fold 耦合）。
     warmup：前 N 次检测不加抖动（issue #734——locate 归中复检的 4 帧要干净，
     抖动是扫点点对的残差源，不是归中场景的干扰）。
     """
 
-    def __init__(self, base, *, sx: float, sy: float, jitter_px: float = 0.0, warmup: int = 0):
+    def __init__(self, base, *, sx: float, sy: float, jitter_px: float = 0.0, warmup: int = 0, seed: int = 1811):
         self._base = base
         self._sx = sx
         self._sy = sy
         self._jitter = jitter_px
         self._warmup = warmup
+        self._rng = np.random.default_rng(seed)
         self._i = 0
 
     def detect(self, image, color, waypoint, *, policy=None):
@@ -198,7 +205,7 @@ class _ScaledDetection:
         out = []
         for det in detections:
             jitter = self._jitter if self._i >= self._warmup else 0.0
-            sign = 1.0 if self._i % 2 == 0 else -1.0
+            sign = 1.0 if self._rng.random() < 0.5 else -1.0
             self._i += 1
             scaled = dict(det)
             scaled["center_u"] = det["center_u"] * self._sx + sign * jitter
@@ -206,6 +213,38 @@ class _ScaledDetection:
             scaled["corners_px"] = [(u * self._sx + sign * jitter, v * self._sy) for u, v in det["corners_px"]]
             scaled["area"] = det["area"] * self._sx * self._sy
             out.append(scaled)
+        return (out, status)
+
+
+class _TierBiasedDetection:
+    """中间档（档 1 高度带）检测 u 加恒定偏移：确定性跨档不一致源。
+
+    模拟单档系统检测偏差/方块微动——跨档共享结构列无法吸收单档恒差，重投影
+    与跨档一致性同步抬升且随幅度严格线性。issue #1811 定标：替代随机抖动构造
+    质量闸换算场景（随机抖动下 6 点/档留出子集的畸变拟合把噪声非线性放大到
+    30px+，在估计闸与质量闸之间无稳定窗口；恒偏下子集带同样偏差，留出误差
+    ≈ 全量水平、焦距离散度小且确定）。偏移加在缩放后像素（绝对 px），包在
+    _ScaledDetection 之外。
+    """
+
+    def __init__(self, inner, robot: FakeRobot, base_z: float, bias_px: float):
+        self._inner = inner
+        self._robot = robot
+        self._base_z = base_z
+        self._bias_px = bias_px
+
+    def detect(self, image, color, waypoint, *, policy=None):
+        detections, status = self._inner.detect(image, color, waypoint, policy=policy)
+        # 档 1 判定：法兰 z 落在 base + 0.025~0.075（档距 5cm 配置）；locate 复检
+        # （base 高度）与档首探针差分测量均不受偏移影响
+        in_tier1 = self._base_z + 0.025 < self._robot.pose.z < self._base_z + 0.075
+        out = []
+        for det in detections:
+            biased = dict(det)
+            if in_tier1:
+                biased["center_u"] = det["center_u"] + self._bias_px
+                biased["corners_px"] = [(u + self._bias_px, v) for u, v in det["corners_px"]]
+            out.append(biased)
         return (out, status)
 
 
@@ -449,23 +488,40 @@ async def test_finish_model_recovers_true_world_xy_with_centered_base(tmp_path):
 @pytest.mark.asyncio
 async def test_quality_gate_scales_with_image_width(tmp_path):
     """质量闸阈值按图宽换算（issue #644）且基准大幅放宽（#639 复审：10.0px@1280
-    名义保留只拦灾难性数据）：同一 ±8px 交替抖动数据，等比 2× 宽度（2560，
-    闸 20.0px）finish 通过且误差落在（10.0, 20.0]；基准 1280（闸 10.0px）被拦。
-    用 4:3 等比分辨率验证换算机制——3:2 非等比缩放破坏方形象素假设，不在此测。
+    名义保留只拦灾难性数据）：2560（闸 20.0px）finish 通过且误差落在（4.0, 20.0]；
+    1280（闸 10.0px）对超阈数据被拦。用 4:3 等比分辨率验证换算机制——3:2 非等比
+    缩放破坏方形象素假设，不在此测。
 
-    抖动取 ±14px（issue #734 locate 步入网后重定标；issue #773 再定标——抬高档改按
-    档首实测比例放大后网格像素铺开更宽、同一抖动下重投影误差下降，±10px 实现值
-    已落入 1280 闸内 ~7px，不再覆盖「基准宽度被拦」语义）：±14px 下 2560 误差
-    10.0px（恰过 20.0 闸下半区）、1280 误差 21.6px（被 10.0 闸拦），两宽度
-    distortion_gated 均 False（改善量高于噪声，期 1 闸不介入，纯质量闸换算语义）。"""
+    残差源定标史（issue #1811）：原构造「同绝对像素随机抖动」在焦距估计上线后
+    两分支均无稳定窗口——6 点/档留出子集的畸变拟合把随机噪声非线性放大（留出
+    RMS 30px+ 且随幅度跳变），边缘数据永远先倒在估计闸。现拆为两分支独立构造：
+    - 放行分支（2560）：强畸变观测 + 6.5px 随机抖动（warmup 保护 locate 复检帧），
+      全量重投影 ~5px 落在（4,20]，留出验证同步通过（spread ~1.2%、held-out ~17px）；
+    - 拦截分支（1280）：零畸变观测 + 档 1 恒偏 26px（_TierBiasedDetection 灾难级
+      跨档不一致），全量 ~13px 触质量闸（换算闸值 10.0px），先于估计闸。
+    两分支各自确定（固定种子/恒偏），不再依赖边缘数据的运气。"""
 
-    def build(width, height, focal):
+    def build(width, height, focal, *, bias_mode: bool, solve_distortion: bool = True):
         robot = FakeRobot(ANCHOR_POSE)
-        # 中心投影口径（_CenterProjectionDetection）：排除四角均值口径差随分辨率
-        # 放大的干扰，让 ±14px 抖动主导误差区间（闸换算语义，issue #644/#734）
-        detection = _ScaledDetection(
-            _CenterProjectionDetection(robot), sx=width / WIDTH, sy=height / HEIGHT, jitter_px=14.0, warmup=4
-        )
+        if bias_mode:
+            detection = _TierBiasedDetection(
+                _ScaledDetection(
+                    _CenterProjectionDetection(robot, distortion=np.zeros(4)),
+                    sx=width / WIDTH,
+                    sy=height / HEIGHT,
+                ),
+                robot,
+                SWEEP_OBS.z,
+                bias_px=26.0,
+            )
+        else:
+            detection = _ScaledDetection(
+                FakeDetection(robot),
+                sx=width / WIDTH,
+                sy=height / HEIGHT,
+                jitter_px=6.5,
+                warmup=4,
+            )
         # 每个 build 独立子目录（issue #734：locate 会消费盘中已发布模型——第一组
         # 会话发布的模型若留在原路径，第二组的 locate 会误走模型归中路径）
         isolated = tmp_path / str(width)
@@ -474,18 +530,25 @@ async def test_quality_gate_scales_with_image_width(tmp_path):
             isolated,
             robot=robot,
             detection=detection,
-            config=_config(image_dir=str(isolated), camera_focal_px=focal),
+            config=_config(
+                image_dir=str(isolated),
+                camera_focal_px=focal,
+                camera_distortion_solve=solve_distortion,
+            ),
             image_size=(width, height),
         )
         return service
 
-    service = build(2560, 1920, FOCAL * 2.0)
+    # 放行：2560 闸 20.0px，~5px 随机抖动数据全链通过（质量闸 + 焦距估计闸）
+    service = build(2560, 1920, FOCAL * 2.0, bias_mode=False)
     await _run_to_review(service)
     finish = await service.confirm_step("review")
     assert finish["published"] is True
     assert 4.0 < finish["reprojection_error_px"] <= 20.0  # 抖动未被主点吸收、未超换算闸
+    assert finish["intrinsics_estimate"]["status"] == "estimated"
 
-    service = build(1280, 960, FOCAL)
+    # 拦截：1280 闸 10.0px，档 1 恒偏 26px 的灾难数据被质量闸拦下（先于估计闸）
+    service = build(1280, 960, FOCAL, bias_mode=True, solve_distortion=False)
     await _run_to_review(service)
     with pytest.raises(HomographySessionError, match="超阈值（10.0px）"):
         await service.confirm_step("review")

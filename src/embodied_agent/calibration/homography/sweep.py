@@ -20,8 +20,10 @@ prepare / confirm / skip / view，无 run）；anchor 锚定前置到 start 旁�
    同样以 sweep_base_pose 为基准（issue #784——若以示教观察点 obs 求解，
    归中后 base ≠ obs 会使模型世界系整体平移 (base − obs)，抓放带恒定系统偏差）；
 3. review（必需）：复核——confirm 载荷带 ``{"index"}`` 为单点重扫、缺省即 finish
-   求解模型（含畸变自标定，结构化 DLT + Nelder-Mead）→ 质量闸 → 直接发布相机模型
-   （平面存档缺省，模块 2 plane/session 另行标定）。
+   求解模型（含畸变自标定，结构化 DLT + Nelder-Mead）→ 质量闸 → 有效焦距自动估计
+   闸（issue #1811：估计通过才发布，模型换算到估计焦距并随档诊断；估计不稳定/
+   不可辨识保留现有模型不发布）→ 直接发布相机模型（平面存档缺省，模块 2
+   plane/session 另行标定）。
 
 步骤间传递中间结果的唯一通道是会话状态对象（``CameraCalibrationSession``）上的
 显式字段（规范 §2.2 硬条款）；序列游标由 ``SequenceRunner`` 随会话持有（引擎不
@@ -58,7 +60,14 @@ from embodied_agent.calibration.homography.reachability import (
 )
 from embodied_agent.calibration.homography.scanner import SweepPointScanner
 from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
-from embodied_agent.camera.model import MIN_POINTS_PER_TIER, GlobalCameraModel, SweepTier
+from embodied_agent.camera.model import (
+    MIN_POINTS_PER_TIER,
+    GlobalCameraModel,
+    IntrinsicsQualityPolicy,
+    SweepTier,
+    estimate_calibrated_intrinsics,
+    renormalize_focal,
+)
 from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.vision.opencv.detection_service import DetectionService
@@ -399,7 +408,9 @@ class ReviewFinishStep(HomographyStep):
         # 抓放坐标带恒定系统偏差。序列守卫保证此处 sweep_base_pose 必设。
         reference_pose = replace(session.sweep_base_pose)
         image_size = await self._probe_image_size(session)
-        focal = float(getattr(deps.config, "camera_focal_px", 1108.5))
+        # 归一化初值（issue #1811）：强类型配置字段必有值，直读不兜底；只影响本轮
+        # 求解的去畸变归一化域，估计通过后模型发布估计焦距
+        focal = float(deps.config.camera_focal_px)
         # 标定求解是否解畸变（issue #670 期 1）：finish 活读 config（与 focal 同款）
         solve_distortion = bool(getattr(deps.config, "camera_distortion_solve", True))
         try:
@@ -465,6 +476,26 @@ class ReviewFinishStep(HomographyStep):
                 f"跨档一致性 {model.quality.tier_consistency_px:.2f}px 超阈值（{gate_px:.1f}px）"
                 "（第三列不共线/前两列不重合），疑似扫点期间方块被碰或朝向漂移，不带病入库——请重扫"
             )
+        # 有效焦距自动估计（issue #1811）：消费已过质量闸的最终候选模型，3 组确定性
+        # 分层留出验证估计质量。只有 estimated 才发布——估计不稳定/不可辨识时保留
+        # 现有已发布模型（无旧模型则保持未标定），不把归一化初值伪装成测量值；
+        # 会话保留在 review，可复核/重扫后重试。子集拟合的畸变状态取最终候选实际
+        # 状态（已被可辨识性闸收缩为零畸变的模型不得在子集重新解畸变）。
+        intrinsics = await asyncio.to_thread(
+            estimate_calibrated_intrinsics,
+            model,
+            list(tiers),
+            image_size=image_size,
+            solve_distortion=solve_distortion and not distortion_gated,
+            policy=IntrinsicsQualityPolicy(heldout_gate_px=gate_px),
+        )
+        if intrinsics.status != "estimated":
+            raise HomographySessionError(
+                f"有效焦距估计未通过（status={intrinsics.status}），模型未发布、已保留现有模型，"
+                f"可复核扫点后重试: {intrinsics.failure_reason}"
+            )
+        # 估计通过：模型换算到估计焦距（等价重参数化，几何逐点不变；issue #1811）
+        model = renormalize_focal(model, float(intrinsics.estimated_focal_px))
         # 覆盖度自检（issue #670 期 2，与期 1 闸互补——闸保不犯错，警告引导铺满）：
         # 入账户对像素到主点的最大半径低于 COVERAGE_WARN_RATIO × 图宽 → 远场
         # 单应/畸变外推无约束。只警告不阻断（数据本身可能仍合格）。
@@ -478,10 +509,12 @@ class ReviewFinishStep(HomographyStep):
             )
             warnings.append(coverage_warning)
             deps.log("camera_model_coverage_warn", coverage_warning)
-        stored = await asyncio.to_thread(deps.store.publish, model, plane_archives=None)
+        stored = await asyncio.to_thread(deps.store.publish, model, plane_archives=None, intrinsics_estimate=intrinsics)
         deps.log(
             "camera_model_finish",
             f"模型求解完成并发布: {confirmed_count} 点，重投影 {model.quality.reprojection_error_px:.3f}px，"
+            f"有效焦距估计 {model.focal_px:.1f}px（留出离散度 {intrinsics.subset_focal_spread:.2%}，"
+            f"留出误差 {intrinsics.heldout_rms_px:.3f}px），"
             f"畸变 {np.round(model.distortion, 5).tolist()}（平面存档缺省，待平面标定模块写入）",
         )
         for warning in warnings:
@@ -498,6 +531,7 @@ class ReviewFinishStep(HomographyStep):
             "point_count": confirmed_count,
             "warnings": warnings,
             "distortion_gated": distortion_gated,
+            "intrinsics_estimate": intrinsics.to_dict(),
         }
 
     def _collect_tiers(self, session: CameraCalibrationSession) -> list[SweepTier]:
