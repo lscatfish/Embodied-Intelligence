@@ -243,3 +243,80 @@ class TestUncalibratedSurface:
         _store, backend = self._isolated(tmp_path)
         with pytest.raises(CalibrationNotReadyError):
             await backend.detect(EN_RED, SOURCE_AREA_OBS, flange_pose())
+
+
+class TestRealDetectorLayerAssessment:
+    """L2 真实检测链路层判别（合成 HSV+投影图 + JPEG 传播，issue #1813）。
+
+    实测（本环境，深灰背景）：检测角点系统偏差使期望层 edge_err ≈1mm
+    （形态学开闭 + JPEG 边界羽化，随背景对比度方向幅度变化——浅灰背景
+    下可至 ~3.5mm，规格默认门 1mm 是否可达取决于场景/档案质量，policy
+    构造注入是现场校准通道）；slot/support 替代假设分数 3.2/5.5mm 稳定
+    可辨，层间相对判别不受系统偏差影响。
+    """
+
+    POLICY = dict(max_edge_error_m=0.002, min_layer_margin_m=0.001)
+
+    def _assess(self, tmp_path, real_surface, assess_surface, *, world=(0.42, -0.28)):
+        import asyncio
+
+        from camera_model_testkit import ANCHOR_TOUCH
+
+        from embodied_agent.vision.surface_geometry import SurfaceEvidencePolicy, assess_block_surface
+
+        slot = ANCHOR_TOUCH - 0.03
+        height = ANCHOR_TOUCH - slot
+        contact = {
+            ObservationSurface.SOURCE_BLOCK: 0.09 + height,
+            ObservationSurface.SUPPORT_BLOCK: slot + height,
+            ObservationSurface.STACK_TOP: slot + 2 * height,
+            ObservationSurface.SLOT: slot,
+        }[real_surface]
+        det = consistent_detection(world, plane_touch_z=contact)
+        image = draw_block_image(det["corners_px"], background=(40, 40, 40))
+        _store, backend, geometry, _src = make_surface_fixture(tmp_path, [image])
+
+        async def run():
+            return await backend.detect_on_surface(
+                EN_RED, SOURCE_AREA_OBS, flange_pose(), geometry=geometry, surface=assess_surface
+            )
+
+        batch = asyncio.run(run())
+        assert len(batch.detections) == 1
+        corners = [(float(p[0]), float(p[1])) for p in batch.detections[0]["corners_px"]]
+        assessment = assess_block_surface(
+            corners,
+            color=EN_RED,
+            capture_pose=flange_pose(),
+            geometry=geometry,
+            surface=assess_surface,
+            policy=SurfaceEvidencePolicy(**self.POLICY),
+        )
+        return assessment, (batch.objects[0].x, batch.objects[0].y)
+
+    def test_support_block_candidate_discriminates_slot(self, tmp_path):
+        """底层块候选：slot 替代假设明显更差 → confirmed（防槽面印刷误认）。"""
+        surface = ObservationSurface.SUPPORT_BLOCK
+        assessment, xy = self._assess(tmp_path, surface, surface)
+        assert assessment.status == "confirmed"
+        assert xy == pytest.approx((0.42, -0.28), abs=0.001)
+        assert assessment.alternative_edge_errors_m["slot"] - assessment.edge_error_m > 0.001
+
+    def test_stack_top_candidate_discriminates_lower_layers(self, tmp_path):
+        """二层块候选：slot/support 替代均明显更差 → confirmed（层间透视差可辨）。"""
+        surface = ObservationSurface.STACK_TOP
+        assessment, xy = self._assess(tmp_path, surface, surface)
+        assert assessment.status == "confirmed"
+        assert xy == pytest.approx((0.42, -0.28), abs=0.001)
+        assert min(assessment.alternative_edge_errors_m.values()) - assessment.edge_error_m > 0.001
+
+    def test_slot_entity_assessed_as_block_is_unresolved(self, tmp_path):
+        """槽面实体按底层块评估：slot 替代假设分数更优（margin 拒绝）→ layer_unresolved。
+
+        深灰背景下系统偏差使错层绝对边长差仅 ~1.1mm（不超 2mm 门）——绝对门
+        分不出，层判别由 margin 语义正确拒绝（替代假设更合理即不确认），
+        不升级成实测高度、不伪造置信度。
+        """
+        assessment, _xy = self._assess(tmp_path, ObservationSurface.SLOT, ObservationSurface.SUPPORT_BLOCK)
+        assert assessment.status == "layer_unresolved"
+        assert assessment.alternative_edge_errors_m["slot"] < assessment.edge_error_m

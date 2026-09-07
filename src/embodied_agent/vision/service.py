@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from math import hypot
@@ -24,10 +25,25 @@ from embodied_agent.vision.opencv.backend import (
     CalibrationNotReadyError,
     OpenCVDetectBackend,
     OpenCVDetectionBatch,
+    validate_observation_pose,
+)
+from embodied_agent.vision.opencv.origin_inspection import (
+    CarriedInspection,
+    CarriedInspectionPolicy,
+    OriginInspection,
+    OriginInspectionPolicy,
+)
+from embodied_agent.vision.opencv.origin_inspection import (
+    inspect_carried_block as inspect_carried_block_sync,
+)
+from embodied_agent.vision.opencv.origin_inspection import (
+    inspect_source_origin as inspect_source_origin_sync,
 )
 from embodied_agent.vision.surface_geometry import (
+    CarriedObservationFrame,
     GeometryChangedError,
     ObservationSurface,
+    OriginReference,
     SupportFootprint,
     SurfaceMeasurement,
     SurfaceMeasurePolicy,
@@ -850,6 +866,72 @@ class VisionService:
             distance_m=None,
             assessment=None,
             failure="not_detected",
+        )
+
+    # ─── 原位/携带检查（issue #1813 工包 C：算法在 opencv/origin_inspection）───
+
+    # 不加 @logged：logging_utils 的 PickTarget 启发式（angle_deg+capture_pose）
+    # 与 OriginReference 规格字段撞车（其无 x/y/z，摘要格式化会崩）——已记交付报告
+    async def inspect_source_origin(
+        self,
+        reference: OriginReference,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        geometry: TaskGeometry,
+        policy: OriginInspectionPolicy | None = None,
+    ) -> OriginInspection:
+        """源区原位检查（issue #1813）：采一帧与基准帧比对，四态裁决。
+
+        算法在 opencv/origin_inspection（CPU 密集，to_thread 卸载）；基准与
+        当前几何必须同版（reference 指纹前置校验）；采图后复核指纹——中途
+        换版即弃帧报 GeometryChangedError。
+        """
+        backend = self._require_surface_backend()
+        if reference.geometry_fingerprint != geometry.fingerprint:
+            raise GeometryChangedError("原位基准与当前任务几何不同版，无法比对（请重新冻结基准）")
+        self.validate_geometry(geometry)
+        validate_observation_pose(geometry.model, capture_pose)
+        image_path = await self.capture_task_card()
+        if not image_path:
+            return OriginInspection(
+                state="unknown",
+                image_path="",
+                capture_pose=capture_pose,
+                geometry_fingerprint=geometry.fingerprint,
+                reason="拍照未取得图像",
+            )
+        self.validate_geometry(geometry)
+        return await asyncio.to_thread(
+            inspect_source_origin_sync,
+            reference=reference,
+            current_image_path=image_path,
+            capture_pose=capture_pose,
+            waypoint=waypoint,
+            geometry=geometry,
+            detection=backend.detection,
+            policy=policy,
+        )
+
+    @logged("vision")
+    async def inspect_carried_block(
+        self,
+        color: str,
+        captures: tuple[CarriedObservationFrame, CarriedObservationFrame],
+        *,
+        geometry: TaskGeometry,
+        policy: CarriedInspectionPolicy | None = None,
+    ) -> CarriedInspection:
+        """携带块检查（issue #1813）：两观察帧纯图像解析（帧已拍好，不采图）。"""
+        backend = self._require_surface_backend()
+        self.validate_geometry(geometry)
+        return await asyncio.to_thread(
+            inspect_carried_block_sync,
+            color=color,
+            captures=captures,
+            geometry=geometry,
+            detection=backend.detection,
+            policy=policy,
         )
 
     # ─── 标定热更新（多高度标定完成/删除后由 store 订阅调用） ───

@@ -26,10 +26,12 @@ from embodied_agent.camera.model import GlobalCameraModel  # noqa: E402
 from embodied_agent.camera.store import PlaneArchives, StoredCameraModel  # noqa: E402
 from embodied_agent.vision.models import VisionObject  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch  # noqa: E402
+from embodied_agent.vision.opencv.detection_service import DetectionService  # noqa: E402
 from embodied_agent.vision.service import VisionService  # noqa: E402
 from embodied_agent.vision.surface_geometry import (  # noqa: E402
     GeometryChangedError,
     ObservationSurface,
+    OriginReference,
     SupportFootprint,
     SurfaceMeasurement,
     project_footprint,
@@ -63,9 +65,12 @@ def _stored(archives: PlaneArchives | None = PlaneArchives(slot_floor_touch_z=SL
 class ScriptedSurfaceBackend(OpenCVDetectBackend):
     """脚本表面检测 fake：逐帧返回预设 (objects, detections)；伪造指纹与模型快照。"""
 
+    detection = None  # 类属性遮蔽父类 property：实例可直接赋值（原位检查共用真实检测服务）
+
     def __init__(self, frames: list[tuple[list, list]], stored: StoredCameraModel | None = None):
         self._frames = list(frames)
         self._stored = stored if stored is not None else _stored()
+        self.detection = DetectionService()
         self.calls = 0
         self.surfaces: list[str] = []
 
@@ -74,6 +79,17 @@ class ScriptedSurfaceBackend(OpenCVDetectBackend):
 
     def fingerprint(self):
         return self._stored.fingerprint if self._stored is not None else None
+
+    def swap_fingerprint(self, fingerprint: str) -> None:
+        """测试旋钮：模拟热更新换版（新 revision 指纹）。"""
+        self._stored = StoredCameraModel(
+            model=self._stored.model,
+            plane_archives=self._stored.plane_archives,
+            calibrated_at="",
+            revision_id="r2",
+            content_sha256="c2",
+            fingerprint=fingerprint,
+        )
 
     async def detect_on_surface(self, color, waypoint, capture_pose, *, geometry, surface):
         self.calls += 1
@@ -436,3 +452,113 @@ class TestVmBackendSurfaceRejection:
                 geometry=None,
                 surface=ObservationSurface.SLOT,
             )
+
+
+class MiniFrameSource:
+    """单帧采图 fake（inspect 编排测试用）：写一张图返回路径，on_capture 可换版。"""
+
+    backend_name = "mini"
+
+    def __init__(self, image, tmp_path, on_capture=None):
+        self._image = image
+        self._dir = tmp_path
+        self._on_capture = on_capture
+        self.captures = 0
+
+    @property
+    def is_connected(self) -> bool:
+        return True
+
+    async def capture(self) -> str:
+        self.captures += 1
+        if self._on_capture is not None:
+            self._on_capture()
+        path = self._dir / "00_inspect.jpeg"
+        cv2.imwrite(str(path), self._image)
+        return str(path)
+
+    async def probe(self) -> bool:
+        return True
+
+    def set_image_dir(self, image_dir: str) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
+
+class TestInspectSourceOriginService:
+    """原位检查服务编排：采图 → 指纹闸 → 算法卸载；场景语义由 test_origin_inspection 锁。"""
+
+    def _service(self, tmp_path, image, *, on_capture=None, stored=None):
+
+        backend = ScriptedSurfaceBackend([], stored=stored or _stored())
+        frame = MiniFrameSource(image, tmp_path, on_capture=on_capture)
+        service = VisionService(None, backend, frame_source=frame)
+        return service, backend, frame
+
+    @pytest.mark.asyncio
+    async def test_empty_origin_via_service(self, tmp_path):
+        """采图 → 算法 → empty（与 test_origin_inspection 场景同真值）。"""
+        from test_origin_inspection import make_reference, scene_image
+
+        service, backend, frame = self._service(tmp_path, scene_image())
+        geometry = service.geometry_snapshot()
+        reference = make_reference(tmp_path)
+        reference = OriginReference(
+            image_path=reference.image_path,
+            capture_pose=reference.capture_pose,
+            color=reference.color,
+            center_xy_m=reference.center_xy_m,
+            angle_deg=reference.angle_deg,
+            corners_px=reference.corners_px,
+            geometry_fingerprint=geometry.fingerprint,
+        )
+        inspection = await service.inspect_source_origin(reference, flange_pose(), waypoint="", geometry=geometry)
+        assert inspection.state == "empty"
+        assert frame.captures == 1
+
+    @pytest.mark.asyncio
+    async def test_reference_from_other_geometry_rejected(self, tmp_path):
+        from test_origin_inspection import make_reference, scene_image
+
+        service, _backend, _frame = self._service(tmp_path, scene_image())
+        geometry = service.geometry_snapshot()
+        reference = make_reference(tmp_path)  # 基准指纹来自另一几何
+        with pytest.raises(GeometryChangedError, match="不同版"):
+            await service.inspect_source_origin(reference, flange_pose(), waypoint="", geometry=geometry)
+
+    @pytest.mark.asyncio
+    async def test_geometry_swap_during_capture_discards(self, tmp_path):
+        """采图中途换版：弃帧报 GeometryChangedError，不发布比对结论。"""
+        from test_origin_inspection import make_reference, scene_image
+
+        service, backend, frame = self._service(
+            tmp_path,
+            scene_image(),
+            on_capture=lambda: backend.__setattr__(
+                "_stored",
+                StoredCameraModel(
+                    model=backend.stored_model().model,
+                    plane_archives=backend.stored_model().plane_archives,
+                    calibrated_at="",
+                    revision_id="r2",
+                    content_sha256="c2",
+                    fingerprint="fp-swapped",
+                ),
+            ),
+        )
+        geometry = service.geometry_snapshot()
+        reference = make_reference(tmp_path)
+        reference = OriginReference(
+            image_path=reference.image_path,
+            capture_pose=reference.capture_pose,
+            color=reference.color,
+            center_xy_m=reference.center_xy_m,
+            angle_deg=reference.angle_deg,
+            corners_px=reference.corners_px,
+            geometry_fingerprint=geometry.fingerprint,
+        )
+        with pytest.raises(GeometryChangedError):
+            await service.inspect_source_origin(reference, flange_pose(), waypoint="", geometry=geometry)
+        assert frame.captures == 1
