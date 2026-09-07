@@ -18,6 +18,7 @@ import pytest
 from sim_world_testkit import _grip_block
 
 from simulator.web.yaw_animator import YawAnimator
+from simulator.world import coords
 from simulator.world.entities import BlockColor, BlockState
 from simulator.world.layout import default_world
 
@@ -41,10 +42,12 @@ def _setup_plate_riders(world):
 
 
 def _rider_offset_in_tray_frame(world, block) -> tuple[float, float, float]:
-    """骑板方块相对托盘的刚体关系：平移向量旋进托盘系 + 相对 yaw（随动不变量）。"""
-    c, s = math.cos(world.tray.yaw), math.sin(world.tray.yaw)
-    dx, dy = block.x - world.tray.x, block.y - world.tray.y
-    return (c * dx + s * dy, -s * dx + c * dy, block.yaw - world.tray.yaw)
+    """骑板方块相对托盘的刚体关系：平移向量旋进托盘系 + 相对 yaw（随动不变量）。
+
+    托盘↔工作台系同属「父子系 2D 刚体变换」，复用 coords 单一实现，不手写展开。
+    """
+    x, y = coords.base_to_table(world.tray.x, world.tray.y, world.tray.yaw, block.x, block.y)
+    return (x, y, coords.base_yaw_to_table(world.tray.yaw, block.yaw))
 
 
 # ---------- 构造参数校验 ----------
