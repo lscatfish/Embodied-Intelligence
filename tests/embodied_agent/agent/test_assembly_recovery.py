@@ -9,6 +9,7 @@ L1 服务对象测试：真实 AssemblyRecovery 编排 + 只伪造 I/O 的替身
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -584,7 +585,7 @@ class TestExecuteOneIntegration:
         behavior = {"raise": True}
         normal_reached = []
 
-        async def fake_execute(self, task, *, motion, geometry=None):
+        async def fake_execute(self, task, *, motion, geometry=None, state=None):
             if behavior["raise"]:
                 state = _make_state()
                 state.task = task
@@ -619,7 +620,7 @@ class TestExecuteOneIntegration:
         vision = _RunnerVision()
         runner, _gui = _make_runner(tmp_path, vision)
 
-        async def fake_execute(self, task, *, motion, geometry=None):
+        async def fake_execute(self, task, *, motion, geometry=None, state=None):
             state = _make_state()
             state.task = task
             error = AssemblySequenceError("持块中运动失败", state=state)
@@ -645,7 +646,7 @@ class TestExecuteOneIntegration:
         vision = _RunnerVision(carried_state="not_carried")
         runner, _gui = _make_runner(tmp_path, vision)
 
-        async def fake_execute(self, task, *, motion, geometry=None):
+        async def fake_execute(self, task, *, motion, geometry=None, state=None):
             state = _make_state(phase=AssemblyPhase.RECHECKED)
             state.task = task
             state.recheck_measurement = SurfaceMeasurement(
@@ -669,3 +670,62 @@ class TestExecuteOneIntegration:
             await runner.execute_one(_TASK, 1, motion=RecoveryMotion())
 
         assert runner.requires_reset is True
+
+    @pytest.mark.asyncio
+    async def test_cancel_midstep_keeps_inflight_phase_for_requires_reset(self, tmp_path, monkeypatch):
+        """取消发生在序列在途（总评审 F1）：phase 留痕 → requires_reset True（不自动收尾）。"""
+        vision = _RunnerVision()
+        runner, _gui = _make_runner(tmp_path, vision)
+
+        async def fake_execute(self, task, *, motion, geometry=None, state=None):
+            assert state is not None  # task 层构造传入（取消留痕的载体）
+            state.phase = AssemblyPhase.PLACE_IN_PROGRESS  # 序列在途推进
+            raise asyncio.CancelledError()
+
+        import embodied_agent.agent.tasks.assembly.step as step_module
+
+        monkeypatch.setattr(step_module.AssemblyStepExecutor, "execute", fake_execute)
+
+        with pytest.raises(asyncio.CancelledError):
+            await runner.execute_one(_TASK, 1, motion=RecoveryMotion())
+
+        assert runner.requires_reset is True
+        assert runner.automatic_recovery_allowed is False
+
+    @pytest.mark.asyncio
+    async def test_placement_failed_released_at_target_announces_released_reason(self, tmp_path, monkeypatch):
+        """深查已证脱离且落点有证据（总评审 F3）：failed 留痕 + 播报 reason 分化。"""
+        vision = _RunnerVision(carried_state="not_carried")
+        runner, gui = _make_runner(tmp_path, vision)
+
+        async def fake_execute(self, task, *, motion, geometry=None, state=None):
+            state = _make_state(phase=AssemblyPhase.RECHECKED)
+            state.task = task
+            state.recheck_measurement = SurfaceMeasurement(
+                surface=None,
+                selected=SimpleNamespace(),
+                pixel=None,
+                image_path="recheck.jpg",
+                distance_m=None,
+                assessment=None,
+                failure="out_of_tolerance",
+            )
+            result = AssemblyStepResult(
+                task=task,
+                failure=AssemblyStepFailure.PLACEMENT_FAILED,
+                confirmation=PlacementConfirmation.FAILED,
+            )
+            result.state = state
+            return result
+
+        import embodied_agent.agent.tasks.assembly.step as step_module
+
+        monkeypatch.setattr(step_module.AssemblyStepExecutor, "execute", fake_execute)
+
+        step = await runner.execute_one(_TASK, 1, motion=RecoveryMotion())
+
+        assert step.status == "failed"
+        assert step.recovery == "released_at_target"
+        failed_events = [a for a in gui.activities if a.kind is TaskActivityKind.STEP_FAILED]
+        assert failed_events and failed_events[-1].reason == "placement_failed_released"
+        assert failed_events[-1].announcement_text() == "红方块放置位置不合格，已脱离吸盘，请检查"

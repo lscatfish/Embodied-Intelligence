@@ -95,8 +95,7 @@ class AssemblyStepFailure(Enum):
     SUPPORT_OCCUPIED = "support_occupied"
     # 抓取前承载现拍不可见（工包 E）
     SUPPORT_NOT_FOUND = "support_not_found"
-    # 叠放/等高路径需要任务几何，当前接线不支持（VM 后端或未标定，工包 E）：
-    # 替代 issue #1809 的 unsupported_until_stack_workpackage 短路标记
+    # 叠放/等高路径需要任务几何，当前接线不支持（VM 后端或未标定，工包 E）
     SURFACE_BACKEND_UNAVAILABLE = "surface_backend_unavailable"
 
 

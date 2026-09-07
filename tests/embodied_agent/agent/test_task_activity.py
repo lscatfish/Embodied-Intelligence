@@ -78,17 +78,14 @@ class TestAnnouncementText:
         activity = TaskActivity(kind=TaskActivityKind.STEP_FAILED, reason="placement_failed", block_color="红")
         assert activity.announcement_text() == "红方块放置异常，吸盘可能未释放，请检查"
 
-    def test_step_failed_block_target_unsupported(self):
-        """block 目标未接线：叠放指令显式不支持文案，不冒充成功。"""
+    def test_step_failed_released_at_target(self):
+        """深查已证脱离（总评审 F3）：文案点明位置不合格且已脱离吸盘，不误导排查方向。"""
         activity = TaskActivity(
             kind=TaskActivityKind.STEP_FAILED,
-            step=2,
-            block_color="蓝",
-            target_kind="block",
-            target_color="红",
-            reason="unsupported_until_stack_workpackage",
+            reason="placement_failed_released",
+            block_color="红",
         )
-        assert activity.announcement_text() == "第2步叠放指令暂不支持，跳过"
+        assert activity.announcement_text() == "红方块放置位置不合格，已脱离吸盘，请检查"
 
     def test_step_failed_surface_backend_unavailable(self):
         """等高接线不可用（工包 E）：专属文案点明标定未就绪，不落「吸盘未释放」误导。"""

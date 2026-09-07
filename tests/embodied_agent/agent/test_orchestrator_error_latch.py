@@ -25,6 +25,7 @@ from embodied_agent.agent.tasks.assembly.models import RecoveryDisposition, Reco
 from embodied_agent.agent.tasks.base import BaseTask, HaltRequired
 from embodied_agent.agent.tasks.observation_stations import ObservationStationStore
 from embodied_agent.agent.workspace import AssemblyWorkspace
+from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.config import AppConfig
 from embodied_agent.motion.configuration import MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
@@ -369,3 +370,40 @@ class TestErrorVoiceReset:
 
         assert orch.state is AgentState.ERROR
         assert gui.motion_hub.latched == "agent"
+
+
+class TestRealRunnerInflightStop:
+    """真实 AssemblyTaskRunner（registry 工厂装配）的在途 stop（总评审 F1）。
+
+    锁定完整链路：序列在途 phase 推进 → 取消路径留痕 _current_state →
+    requires_reset 派生 → orchestrator 转 ERROR 停留 + 闩 + 不自动释放
+    （此前 _current_state 只在步完成/序列异常时写入，在途取消丢失 phase，
+    stop 误走自动 RELEASE+HOME——ScriptedTask 恒真 requires_reset 掩盖了缺口）。
+    """
+
+    @pytest.mark.asyncio
+    async def test_stop_between_pick_and_place_error_latch_no_release(self, tmp_path, monkeypatch, wait_until):
+        """pick 抬升后、place 前停止（phase 在 pick_in_progress/carried）：ERROR + 闩 + 无 RELEASE。"""
+        from test_agent_flow import make_ctx
+
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, _vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
+        gui = FakeGui()
+        ctx.gui = gui
+        # 真实 task2 经 registry 工厂全接线（板跟随/视觉搜索/归中测量/恢复协调）；
+        # orchestrator 启动时自行 factory 创建实例——断言走 orchestrator 公开行为
+        released_before = robot.commands.count("RELEASE")
+        orch = AgentOrchestrator(ctx)
+        async with drive_orchestrator(orch):
+            await orch.handle_text_command("开始装配")
+            await wait_until(lambda: orch.state is AgentState.EXECUTING_TASK2, timeout=5)
+            # pick 抬升命令出现 = 抓取序列已在途（grip 已发），place 尚未开始
+            await wait_until(lambda: "ASCEND" in robot.commands, timeout=10)
+
+            await orch.handle_stop()
+
+            # 进 ERROR 分支即证明 stop 时真实 task 的 requires_reset 为 True
+            # （否则走旧自动复位路径回 IDLE）；闩与无 RELEASE 锁定不自动释放红线
+            assert orch.state is AgentState.ERROR
+            assert gui.motion_hub.latched == "agent"
+            assert robot.commands.count("RELEASE") == released_before  # 无自动释放

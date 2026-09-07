@@ -180,7 +180,11 @@ class TestStopCancelsSpeech:
 
     @pytest.mark.asyncio
     async def test_stop_clears_queue_and_interrupts_inflight(self, tmp_path, wait_until):
-        """总起句在途 + 预告排队时喊停止：任务取消 + cancel_speak + 未播预告被丢弃 + stopped.wav 照播。"""
+        """总起句在途 + 预告排队时喊停止：任务取消 + cancel_speak + 未播预告被丢弃 + stopped.wav 照播。
+
+        GRIP 已发（pick 在途）时停止：取消路径 phase 留痕（总评审 F1）→
+        requires_reset → ERROR 停留，不自动释放/回原点；播报打断语义不变。
+        """
         # move_delay 拖慢运动：新流程无收口阻塞点，零延迟任务会在停止前跑完
         ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=_TASKS, move_delay=0.3)
         events: list[str] = []
@@ -197,7 +201,9 @@ class TestStopCancelsSpeech:
 
             await orch.handle_stop()
 
-            assert orch.state == AgentState.IDLE
+            # pick 在途停止（总评审 F1）：机械臂状态待人工确认，ERROR 停留不自动复位
+            assert orch.state == AgentState.ERROR
+            assert "RELEASE" not in robot.commands  # 不在未知位置松开吸盘
             assert speech.cancelled == 1  # 停止路径必须掐断在途播报
             # 排队中的步首预告被清空丢弃：绝不补播
             assert not any(s.startswith("第") for s in speech.spoken)

@@ -11,6 +11,7 @@ from embodied_agent.agent.context import CancellationGuard, TaskCancelledError
 from embodied_agent.agent.tasks.assembly.models import (
     AssemblyPhase,
     AssemblyStepFailure,
+    AssemblyStepState,
     PlacementConfirmation,
     RecoveryDisposition,
     RecoveryOutcome,
@@ -35,7 +36,6 @@ from robot_protocol.colors import to_zh
 
 if TYPE_CHECKING:
     from embodied_agent.agent.context import AgentContext
-    from embodied_agent.agent.tasks.assembly.models import AssemblyStepState, RecoveryOutcome
     from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
     from embodied_agent.agent.tasks.visual_search import VisualSearcher
     from embodied_agent.motion.flows.task2 import Task2Motion
@@ -408,8 +408,19 @@ class AssemblyTaskRunner(BaseTask):
                 target_color=target_color,
             )
         )
+        # 本步状态由 task 层构造传入执行器（总评审 F1）：取消发生在序列任意阶段时
+        # phase 已推进在本实例上，取消路径据此留痕——持块/在途 stop 的
+        # requires_reset 派生不再丢失（此前只捕 AssemblySequenceError，取消时
+        # 在途 phase 随局部 state 一起丢失，stop 会误走自动 RELEASE+HOME）
+        state = AssemblyStepState(task=task)
         try:
-            result = await self._step_executor.execute(task, motion=motion, geometry=self._geometry)
+            result = await self._step_executor.execute(task, motion=motion, geometry=self._geometry, state=state)
+        except (TaskCancelledError, asyncio.CancelledError):
+            # 取消不是异常路径（原样上抛，恢复归 orchestrator 停止链路），但当前步
+            # 在途 phase 必须留痕：requires_reset 由此派生，orchestrator 据其转
+            # ERROR 停留而非自动释放/回原点（程序取消不等价机械急停）
+            self._current_state = state
+            raise
         except AssemblySequenceError as exc:
             # 序列异常（通信/运动/几何失效）已带 phase 留痕（工包 E）；
             # 工包 F：持块/在途异常交恢复协调一次（不无限重试），处置留痕后
@@ -481,6 +492,11 @@ class AssemblyTaskRunner(BaseTask):
                     "place_failed",
                     f"{block_color}→{target_color} 异常（{_CONFIRMATION_LOG_TEXT[result.confirmation]}）",
                 )
+            # 深查已证脱离（总评审 F3）：播报不再指向「吸盘可能未释放」——块已脱离
+            # 工具且落点有证据，只是位置不合格，把排查引向吸盘故障是误导
+            announce_reason = (
+                "placement_failed_released" if deep_check_note == "released_at_target" else result.failure.value
+            )
             self._emit_activity(
                 TaskActivity(
                     kind=(TaskActivityKind.STEP_FAILED if failed else TaskActivityKind.STEP_SKIPPED),
@@ -489,7 +505,7 @@ class AssemblyTaskRunner(BaseTask):
                     block_color=block_color,
                     target_kind=task.target_kind,
                     target_color=target_color,
-                    reason=result.failure.value,
+                    reason=announce_reason,
                     abort_reason=result.abort_reason.value if result.abort_reason is not None else None,
                 )
             )

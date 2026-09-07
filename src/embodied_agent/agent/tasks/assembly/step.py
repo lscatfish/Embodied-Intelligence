@@ -115,18 +115,22 @@ class AssemblyStepExecutor:
         *,
         motion: Task2Motion,
         geometry: TaskGeometry | None = None,
+        state: AssemblyStepState | None = None,
     ) -> AssemblyStepResult:
         """执行一条装配指令；不决定播报、继续还是终止。
 
         ``geometry`` 为本局冻结的任务几何（task 层冻结一次传入）；缺省时本方法
         现冻结（测试直调便利路径）。等高不可用：tray 目标走 VM 兼容路径，
-        block 目标显式失败。
+        block 目标显式失败。``state`` 缺省内部构造；task 层传入自有实例后，
+        取消（TaskCancelledError/CancelledError）发生在序列任意阶段时 phase
+        留痕在调用方实例上（总评审 F1：在途 stop 的 requires_reset 派生源）。
         """
         block_color = to_zh(task.block_color)
         target_color = to_zh(task.target_color)
         self._log("agent", "pick_place", f"第{task.seq}步: {block_color}→{target_color}")
 
-        state = AssemblyStepState(task=task)
+        if state is None:
+            state = AssemblyStepState(task=task)
         if self._surface_sequence_ready():
             state.geometry = geometry if geometry is not None else self._vision.geometry_snapshot()
             result = await self._sequence.run(state, motion=motion)
@@ -203,7 +207,7 @@ class AssemblyStepExecutor:
         block = block_selection.selected
         block_recovered = False
         if block is None and self._searcher is not None:
-            # 块出视野恢复（issue #341，ADR 2014）：遍历源区站位再找，找到即用
+            # 块出视野恢复（issue #341，ADR 0014）：遍历源区站位再找，找到即用
             block = await self._searcher.find_missing_block(block_color, motion=motion)
             self._cancel.checkpoint()
             block_recovered = block is not None
