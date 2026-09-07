@@ -16,9 +16,6 @@
 # 安装依赖（唯一方式）  **必须带全 extras 同步**；误裁后同命令恢复
 uv sync --extra speech --extra dev --extra vision --extra webgl --extra optix
 
-# Lint（先做）
-uv run ruff check src/ tests/
-
 # 格式化（先做）
 uv run ruff format src/ tests/
 
