@@ -639,7 +639,7 @@ def test_run_sim_render_state_receives_profile_values(monkeypatch, tmp_path, wai
 
 def test_run_sim_applies_profile_block_heights(monkeypatch, tmp_path, wait_until):
     """runner 接线（issue #1422）：启动装配把激活档案 blocks 节（经 resolved_block_heights
-    ——缺色 = 默认布局差异化高度）应用到世界块；面板 GET /api/blocks/height 回显生效值。"""
+    ——缺色 = 默认等高 30mm）应用到世界块；面板 GET /api/blocks/height 回显生效值。"""
     from dataclasses import replace
 
     import httpx

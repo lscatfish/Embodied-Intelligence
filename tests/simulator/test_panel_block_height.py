@@ -6,7 +6,7 @@ FastAPI TestClient 直测 create_panel_app：GET/POST /api/blocks/height + save/
 持有中 409、未知颜色 404、越界 10~60mm 外 422），保存经
 `ProfileStore.merge_into_active` 把当前世界逐块高度合并写入激活档案 blocks 节
 （{color: {height}}，其余节保留）、重置经 resolved_block_heights 解析档案值
-（缺节/缺色 = 默认布局差异化高度）并重建引擎。
+（缺节/缺色 = 默认等高 30mm）并重建引擎。
 
 渲染链路用 render_testkit.make_capture_service（生产 CaptureService + 快照数学 +
 FakeJpegRenderer 只伪造 I/O），无浏览器环境可跑；快照 blocks[].height 携带的契约
@@ -35,7 +35,7 @@ from simulator.world.world import TABLE_SURFACE_Z
 
 @pytest.fixture
 def rig(tmp_path):
-    """面板 + 六块默认世界（差异化默认高度）+ tmp 激活档案根。返回 (world, TestClient)。"""
+    """面板 + 六块默认世界（默认等高 30mm）+ tmp 激活档案根。返回 (world, TestClient)。"""
     world = default_world(seed=42)
     capture = make_capture_service(world, state=make_render_state(), width=768, height=512)
     store = ProfileStore(tmp_path / "sim_profiles")
@@ -53,13 +53,13 @@ def _heights(world) -> dict:
 
 
 def test_get_block_heights_returns_defaults(rig) -> None:
-    """GET /api/blocks/height 返回世界当前逐块高度（米；默认 = 差异化默认布局高度，
-    六块两两互不相同）。"""
+    """GET /api/blocks/height 返回世界当前逐块高度（米；默认 = 等高布局高度，
+    六块统一 30mm，#1816）。"""
     world, client = rig
     data = client.get("/api/blocks/height").json()
     assert data["heights"] == _heights(world)
     heights_mm = [round(h * 1000.0) for h in data["heights"].values()]
-    assert len(set(heights_mm)) == 6  # 各块高度不能完全相同（#1422 owner 裁决）
+    assert heights_mm == [30] * 6  # 默认等高（#1816 取代 #1422 差异化高度）
 
 
 # ---------- POST 实时调参（世界写 + 引擎重建） ----------
@@ -208,7 +208,7 @@ def test_save_block_heights_preserves_other_profile_sections(rig, tmp_path) -> N
     assert client.post("/api/blocks/height/save").status_code == 200
     profile = store.load_data(DEFAULT_PROFILE_NAME)
     assert dict(profile.blocks["cyan"]) == {"height": 0.024}  # 世界无青块 → 保留未覆盖
-    assert profile.blocks["red"]["height"] == pytest.approx(0.026)  # 世界红块 26mm 落档
+    assert profile.blocks["red"]["height"] == pytest.approx(0.03)  # 世界红块 30mm 落档（等高）
     assert profile.camera["distortion"]["k1"] == pytest.approx(0.12)
     assert profile.camera["horizontal_fov_deg"] == pytest.approx(55.0)
     assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
