@@ -3,7 +3,8 @@
 
 协议原语（`RobotPose`、四元数/RPY 数学原语）已迁入中立底座包
 `robot_protocol.pose`（ADR 0017），本模块承载非协议原语的任务域内容：
-`PickTarget`（视觉→机器人的数据契约）、就近对正与杯尖偏心数学
+`PickTarget`（视觉→机器人的数据契约）、`CarriedOrientation`（持块姿态记录，
+工包 E issue #1814）、就近对正与杯尖偏心数学
 （`nearest_square_alignment_rad` / `grip_eccentricity_offset_xy`）。
 方块/框角域角度数学（`wrap_yaw_deviation_deg` / `mean_frame_angle_deg` /
 `canonical_angle_from_corners`）唯一实现地在 `robot_protocol.placement_math`
@@ -25,7 +26,7 @@ class PickTarget:
     """抓取/放置的绝对坐标目标（视觉 → 机器人的数据契约，按值传递）。
 
     视觉只输出"物体在绝对空间的哪里"，机器人服务负责合成完整运动位姿。
-    本数据类避免 robot 服务对象反向依赖 vision 模型。
+    本数据类避免 robot 服务对象反向依赖 vision 模块。
     """
 
     x: float  # 绝对坐标（机器人基坐标系，米）
@@ -35,6 +36,22 @@ class PickTarget:
     capture_pose: (
         RobotPose  # 拍照位姿：提供 Rx/Ry 姿态基准；放置 Rz 锁取其 rz，抓取 Rz 取其 rz 作就近对正参照系（issue #658）
     )
+
+
+@dataclass(frozen=True)
+class CarriedOrientation:
+    """持块姿态记录（工包 E，issue #1814）：抓取前精拍角 + pick 后实测法兰位姿。
+
+    - ``source_angle_deg``：抓取前源区精拍的正方形规范角（世界系逆时针正，度）；
+    - ``grasp_pose``：pick 完成后抬升保持抓取姿态时的 GETPOSE 实测值（已含
+      就近对正与垂直度 ΔR，定向放置据此换算「绕世界 Z 的剩余旋转量」，
+      不再施加第二次垂直度）。
+
+    无法获取 GETPOSE 属异常路径（恢复归工包 F），构造方须在持块确认后写入。
+    """
+
+    source_angle_deg: float
+    grasp_pose: RobotPose
 
 
 def nearest_square_alignment_rad(angle_rad: float, reference_rad: float) -> float:
