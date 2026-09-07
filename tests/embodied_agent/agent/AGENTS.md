@@ -14,6 +14,7 @@
 - `test_agent_wiring.py` — 装配接线锁（issue #429）：任务工厂构造期显式窄依赖装配、共享同一 CancellationGuard（刻意读写私有字段的接线锁，纪律 2 豁免在案）
 - `test_assembly_position_prior.py` — 槽位建档与站位过滤（issue #341/ADR 0014）：主观察位一帧六槽同帧全检建档、`eligible_stations` 未示教跳过/重复去重
 - `test_assembly_step_order.py` — 拍摄路径换序（issue #188）：单步「先托盘后物块」、已在观察位跳过 goto、失败播报顺序 TRAY_NOT_FOUND 先于 BLOCK_NOT_FOUND
+- `test_assembly_sequence.py` — 显式动作序列 L2（工包 E，#1814）：N+0 入槽/N+1 叠放成功与关系提交、红块黄槽承载解析（SUPPORT_BLOCK 现拍 + 入槽记录 hint）、N+2 第三步承载占用 blocked、持块中承载失守 phase=carried 结构化异常、复检失败 attempted 占用保留、重复源/承载未验证/占用拒绝；fake 只注入世界观测与失败旋钮，选择/组装/足迹投影复用生产纯函数
 - `test_board_follow.py` — 板位姿跟随（issue #273/ADR 0011）：位置偏离/框角跳变/同色歧义三触发器、跟随与中止语义、失败不毒化 WorldState
 - `test_board_pose.py` — 托盘整板位姿估计：观测 constellation + 锚点 → 刚体变换 M；特征不足/几何矛盾诚实返回 None（L0）
 - `test_centered_measurement.py` — 测量归中双拍服务对象（issue #673 期 5）：找块/找槽/落槽复检/放置确认各入口双拍全流程、开关两侧行为锁、粗拍失败透传与精拍丢目标显式报错
@@ -34,7 +35,7 @@
 - `test_robot_service.py` — RobotService 命令编排与位姿合成（mock client）：抓/放序列、速度挡位、软限位、吸附静止、垂直度与补偿叠加、最近对齐抓取
 - `test_robot_tcp_server_script.py` — AUBO lua 脚本 `robot_tcp_server.aubo` 源码级契约：到位确认后 OK、吸附稳定延时、五档运动档案参数化、可选 gear 字段
 - `test_runtime_config.py` — `runtime_config_items` 缺省补全与校验：缺字段恢复默认值、非法 manifest/相机模型/颜色档案/证据哈希拒绝、配置层无域 import 锁
-- `test_same_color_placement_confirmation_repro.py` — 同色块压同色托盘放置确认回归：不宣称视觉确认成功、异色可见托盘失败保护、place 命令失败不标记目标占用
+- `test_same_color_placement_confirmation_repro.py` — 同色块压同色托盘放置确认回归：不宣称视觉确认成功、异色可见托盘失败保护、place 命令失败保留 attempted 占用（工包 E #1814：释放尝试即占用、失败不当空位重放）
 - `test_speech_parallel.py` — 播报与运动并行 + Announcer 串行（issue #340）：运动不等播报、单槽 FIFO 零重叠、停止 cancel 清队并掐断在途播报
 - `test_task_activity.py` — TaskActivity 结构化事件契约（issue #393）：announcement_text 与历史播报文案逐字一致、payload 为 GUI 投影消费契约
 - `test_vision_service.py` — VisionService 消歧隔离（经 VmDetectAdapter）：多候选取最近建图位、全部排除返回 None、无提示取首个、confirm_placed 依赖 find_tray、reset_game 清空

@@ -129,8 +129,11 @@ class AssemblyPositionPriorBuilder:
         DEFAULT_TRAY_MAPPING_STATION(测试可注入其他示教站位)。没有可靠观测的
         颜色不写入,不阻断后续正式检测。
         """
-        # 托盘六槽建档锁定 TRAY_COLORS_ZH（#1812：青/粉/棕无槽位，不得随九色词表污染槽集合）
-        tray_colors = {to_zh(task.target_color) for task in tasks} if tasks else set(TRAY_COLORS_ZH)
+        # 托盘六槽建档锁定 TRAY_COLORS_ZH（#1812：青/粉/棕无槽位，不得随九色词表污染槽集合）；
+        # 仅 target_kind=tray 的目标进槽建图（工包 E：block 目标叠放在承载块顶，无槽位）
+        tray_colors = (
+            {to_zh(task.target_color) for task in tasks if task.target_kind == "tray"} if tasks else set(TRAY_COLORS_ZH)
+        )
         if stations is None:
             station: MappingStation | None = DEFAULT_TRAY_MAPPING_STATION
         else:

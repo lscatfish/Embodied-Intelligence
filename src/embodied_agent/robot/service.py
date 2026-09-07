@@ -15,10 +15,16 @@ from embodied_agent.logging_utils import logged
 from embodied_agent.robot.client import MotionProfileParameters, RobotClient
 from embodied_agent.robot.placement.composition import (
     PlacementCorrectionStack,
+    compose_oriented_place_pose,
     compose_place_pose,
     compose_raw_place_pose,
 )
-from embodied_agent.robot.placement.math import PickTarget, grip_eccentricity_offset_xy, nearest_square_alignment_rad
+from embodied_agent.robot.placement.math import (
+    CarriedOrientation,
+    PickTarget,
+    grip_eccentricity_offset_xy,
+    nearest_square_alignment_rad,
+)
 from embodied_agent.robot.waypoint import WaypointManager, pose_is_taught
 from robot_protocol.compensation_math import apply_correction
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
@@ -224,6 +230,25 @@ class RobotService:
         """
         speeds = (speeds or self._default_pick_place_speeds()).normalized()
         pose = self.compute_place_target_for_tray(target, tray_key)
+        await self._place_sequence(pose, speeds)
+        return True
+
+    @logged("robot")
+    async def place_oriented_at(
+        self, target: PickTarget, carried: CarriedOrientation, speeds: PickPlaceSpeeds | None = None
+    ) -> bool:
+        """叠放定向放置（工包 E，issue #1814）：按持块姿态对齐承载块当前观测角放置。
+
+        与 place_at 同一三段动作实现（hover → 下降 → 释放 → 抬升）；位姿合成走
+        compose_oriented_place_pose（无 tray_key——叠放目标无槽位补偿语义）。
+        """
+        speeds = (speeds or self._default_pick_place_speeds()).normalized()
+        pose = self.compute_oriented_place_target(target, carried)
+        await self._place_sequence(pose, speeds)
+        return True
+
+    async def _place_sequence(self, pose: RobotPose, speeds: PickPlaceSpeeds) -> None:
+        """放置三段动作单点（place_at / place_oriented_at 共用，不得各自复制顺序）。"""
         hover_z, touch_z = self._grip_heights(pose.z)
         hover = RobotPose(x=pose.x, y=pose.y, z=hover_z, qw=pose.qw, qx=pose.qx, qy=pose.qy, qz=pose.qz)
         await self._client.movel(hover, speeds.hover)
@@ -233,7 +258,6 @@ class RobotService:
         if self._config.release_settle_s > 0:
             await asyncio.sleep(self._config.release_settle_s)
         await self._client.ascend(hover_z - touch_z, speeds.ascend)
-        return True
 
     # ─── 位姿合成（绝对坐标 → 完整运动位姿） ───
 
@@ -284,6 +308,15 @@ class RobotService:
         if tray_key is None:
             stack = stack.without_compensation()
         return compose_place_pose(target, stack)
+
+    def compute_oriented_place_target(self, target: PickTarget, carried: CarriedOrientation) -> RobotPose:
+        """叠放定向放置位姿合成（工包 E，issue #1814）：数学单点在 compose_oriented_place_pose。
+
+        栈整体传入、纯函数只消费杯尖偏心与几何高度偏移（叠放语义不消费槽位
+        学习 yaw/板 yaw/工具推压，也不施加第二次垂直度——实测 grasp_pose 已含）。
+        """
+        stack = self._placement_correction_stack_provider(None)
+        return compose_oriented_place_pose(target, carried, stack)
 
     def set_placement_correction_stack_provider(
         self, provider: Callable[[str | None], PlacementCorrectionStack]

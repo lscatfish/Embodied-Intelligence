@@ -149,6 +149,10 @@ class CenteringVision:
     def slot_floor_touch_z(self):
         return SLOT_FLOOR
 
+    def surface_tasks_available(self) -> bool:
+        """等高接线齐备（模型 + 平面存档，工包 E）：executor 走显式序列。"""
+        return True
+
     def table_plane_touch_z(self):
         return TABLE_TOUCH
 
@@ -259,7 +263,9 @@ class CenteringVision:
                 assessment=None,
                 failure="not_detected",
             )
-        det = consistent_detection(BLOCK_WORLD, plane_touch_z=plane, pose=capture_pose)
+        # 检测点 = _measure_world（默认源块位；executor 场景改指槽位——__init__ 注释本意，
+        # 工包 E 显式序列的 S+H 复检经本入口测槽内块）
+        det = consistent_detection(self._measure_world, plane_touch_z=plane, pose=capture_pose)
         x_mm, y_mm = self._model.transform(
             det["center_u"], det["center_v"], capture_pose=capture_pose, plane_touch_z=plane
         )

@@ -86,12 +86,17 @@ class TestSummarizeSteps:
             summarize_steps(3, [_outcome("completed", 1), _outcome("completed", 2)])
 
 
-class TestBlockTargetUnsupportedShortCircuit:
-    """block 目标在动作票 E 接线前：执行入口显式 failed，不发起任何运动（issue #1809）。"""
+class TestBlockTargetWithoutSurfaceBackend:
+    """block 目标在等高接线不可用时：执行入口显式 failed，不发起任何运动。
+
+    工包 E（issue #1814）替换 issue #1809 的接线前短路：真实叠放序列需要
+    OpenCV 后端 + 平面存档 + 归中测量接线；VM 形态（无等高能力）下 block
+    目标仍不可执行，reason 换为 surface_backend_unavailable。
+    """
 
     @staticmethod
     def _env() -> StepEnv:
-        """step 级装配束：block 短路在触碰视觉前返回，vision 用占位对象。
+        """step 级装配束：等高不可用短路在触碰视觉前返回，vision 用占位对象。
 
         评审修复 S-07：不传 None（消除对短路顺序的隐式依赖）——若未来短路顺序
         调整导致触碰视觉，将因缺方法显式失败，而非崩在 None 上。
@@ -111,13 +116,13 @@ class TestBlockTargetUnsupportedShortCircuit:
         )
 
         assert isinstance(result, AssemblyStepResult)
-        assert result.failure is AssemblyStepFailure.BLOCK_TARGET_UNSUPPORTED
+        assert result.failure is AssemblyStepFailure.SURFACE_BACKEND_UNAVAILABLE
         assert ctx.robot.calls == []  # 不发起任何运动
         assert not {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)}
 
     @pytest.mark.asyncio
     async def test_block_target_failure_value_is_contract_marker(self):
-        """failure 枚举值即 E 票检索/替换的契约标记。"""
+        """failure 枚举值即等高接线不可用的原因词（报告/播报契约）。"""
         ctx = self._env()
         executor: AssemblyStepExecutor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log)
 
@@ -126,7 +131,7 @@ class TestBlockTargetUnsupportedShortCircuit:
             motion=make_motion(ctx),
         )
 
-        assert result.failure.value == "unsupported_until_stack_workpackage"
+        assert result.failure.value == "surface_backend_unavailable"
 
 
 def make_motion(ctx) -> Task2Motion:

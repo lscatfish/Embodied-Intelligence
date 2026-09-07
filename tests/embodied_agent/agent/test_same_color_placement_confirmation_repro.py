@@ -168,8 +168,13 @@ async def test_different_color_visible_tray_is_failed_and_protected():
 
 
 @pytest.mark.asyncio
-async def test_place_command_failure_does_not_mark_target_occupied():
-    """机械臂放置命令失败时异常上浮，且不提前污染占用状态。"""
+async def test_place_command_failure_keeps_attempted_occupation():
+    """机械臂放置命令失败时异常上浮；attempted 预记保留（释放尝试即占用）。
+
+    工包 E（issue #1814）语义：place 前预记保守目标占用意图，命令失败不得
+    当空位重放（半执行期间目标不可被另一任务触碰）；位置仍不可信（复检未过，
+    不进排除集）。旧断言「不标记占用」被本规格取代。
+    """
     ctx = _env(
         _PlacementBackend(target_visible_after_placement=False),
         robot=_Robot(fail_place=True),
@@ -181,4 +186,5 @@ async def test_place_command_failure_does_not_mark_target_occupied():
             AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), total=1, motion=_motion(ctx)
         )
 
-    assert not ctx.workspace.is_tray_occupied("黄")
+    assert ctx.workspace.is_tray_occupied("黄")
+    assert ctx.workspace.placed_exclusions() == ()  # 位置未知，不进排除集（issue #273 口径保留）
