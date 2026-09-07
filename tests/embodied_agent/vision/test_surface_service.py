@@ -1,0 +1,438 @@
+# SPDX-License-Identifier: Apache-2.0
+"""等高任务几何 L1：VisionService 表面接口（issue #1813 工包 C）。
+
+fake 只伪造表面检测 I/O（脚本逐帧返回预设批次）；层判别/足迹/复检门走生产
+数学真实计算，像素观测经 camera_model_testkit 投影 oracle 生成。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+cv2 = pytest.importorskip("cv2")
+
+from camera_model_testkit import (  # noqa: E402
+    ANCHOR_TOUCH,
+    FOCAL,
+    HEIGHT,
+    WIDTH,
+    consistent_detection,
+    flange_pose,
+    synthetic_tiers,
+)
+from color_testkit import EN_RED  # noqa: E402
+
+from embodied_agent.camera.model import GlobalCameraModel  # noqa: E402
+from embodied_agent.camera.store import PlaneArchives, StoredCameraModel  # noqa: E402
+from embodied_agent.vision.models import VisionObject  # noqa: E402
+from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch  # noqa: E402
+from embodied_agent.vision.service import VisionService  # noqa: E402
+from embodied_agent.vision.surface_geometry import (  # noqa: E402
+    GeometryChangedError,
+    ObservationSurface,
+    SupportFootprint,
+    SurfaceMeasurement,
+    project_footprint,
+    stack_target,
+)
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402
+
+SLOT_TOUCH = ANCHOR_TOUCH - 0.03
+BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_TOUCH
+
+_FINGERPRINT = "fp-surface-service-l0"
+
+
+def _stored(archives: PlaneArchives | None = PlaneArchives(slot_floor_touch_z=SLOT_TOUCH, table_touch_z=0.09)):
+    return StoredCameraModel(
+        model=GlobalCameraModel.calibrate(
+            synthetic_tiers(),
+            reference_pose=flange_pose(),
+            anchor_touch_z=ANCHOR_TOUCH,
+            focal_px=FOCAL,
+            image_size=(WIDTH, HEIGHT),
+        ),
+        plane_archives=archives,
+        calibrated_at="",
+        revision_id="r",
+        content_sha256="c",
+        fingerprint=_FINGERPRINT,
+    )
+
+
+class ScriptedSurfaceBackend(OpenCVDetectBackend):
+    """脚本表面检测 fake：逐帧返回预设 (objects, detections)；伪造指纹与模型快照。"""
+
+    def __init__(self, frames: list[tuple[list, list]], stored: StoredCameraModel | None = None):
+        self._frames = list(frames)
+        self._stored = stored if stored is not None else _stored()
+        self.calls = 0
+        self.surfaces: list[str] = []
+
+    def stored_model(self):
+        return self._stored
+
+    def fingerprint(self):
+        return self._stored.fingerprint if self._stored is not None else None
+
+    async def detect_on_surface(self, color, waypoint, capture_pose, *, geometry, surface):
+        self.calls += 1
+        self.surfaces.append(surface.value)
+        objects, detections = self._frames.pop(0) if self._frames else ([], [])
+        return OpenCVDetectionBatch(
+            objects=list(objects),
+            detections=list(detections),
+            image_path=f"/fake/surface{self.calls}.jpg",
+            plane=surface.value,
+        )
+
+
+def _service(backend) -> VisionService:
+    return VisionService(None, backend)
+
+
+def _detection_at(world_xy, surface: ObservationSurface, geometry, *, size_mm=30.0):
+    """与 geometry 自洽的像素检测（投影 oracle）+ 同源 VisionObject。"""
+    det = consistent_detection(world_xy, plane_touch_z=geometry.contact_z(surface), size_mm=size_mm)
+    obj = VisionObject(
+        x=world_xy[0],
+        y=world_xy[1],
+        z=geometry.contact_z(surface),
+        angle=0.0,
+        capture_pose=flange_pose(),
+    )
+    return obj, det
+
+
+class TestGeometrySnapshot:
+    """快照冻结与校验。"""
+
+    def test_snapshot_builds_task_geometry(self):
+        backend = ScriptedSurfaceBackend([])
+        geometry = _service(backend).geometry_snapshot()
+        assert geometry.fingerprint == _FINGERPRINT
+        assert geometry.contact_z(ObservationSurface.SUPPORT_BLOCK) == pytest.approx(ANCHOR_TOUCH)
+
+    def test_snapshot_rejects_missing_archives(self):
+        backend = ScriptedSurfaceBackend([], stored=_stored(archives=None))
+        with pytest.raises(ValueError, match="平面存档缺失"):
+            _service(backend).geometry_snapshot()
+
+    def test_validate_geometry_detects_version_change(self):
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        service.validate_geometry(geometry)  # 一致：通过
+        backend._stored = _stored()  # 换版（新对象同指纹）——指纹一致仍通过
+        service.validate_geometry(geometry)
+        backend._stored = StoredCameraModel(  # 新指纹
+            model=backend._stored.model,
+            plane_archives=backend._stored.plane_archives,
+            calibrated_at="",
+            revision_id="r2",
+            content_sha256="c2",
+            fingerprint="fp-changed",
+        )
+        with pytest.raises(GeometryChangedError):
+            service.validate_geometry(geometry)
+
+    def test_surface_tasks_available(self):
+        assert _service(ScriptedSurfaceBackend([])).surface_tasks_available() is True
+        assert _service(ScriptedSurfaceBackend([], stored=_stored(archives=None))).surface_tasks_available() is False
+
+
+class TestFindBlockOnSurface:
+    """表面定位：消歧、ambiguous、SLOT 拒绝。"""
+
+    def test_slot_surface_rejected(self):
+        backend = ScriptedSurfaceBackend([])
+        with pytest.raises(ValueError, match="SLOT"):
+            svc = _service(backend)
+            import asyncio
+
+            asyncio.run(
+                svc.find_block_on_surface(
+                    EN_RED,
+                    flange_pose(),
+                    waypoint=SOURCE_AREA_OBS,
+                    geometry=svc.geometry_snapshot(),
+                    surface=ObservationSurface.SLOT,
+                )
+            )
+
+    @pytest.mark.asyncio
+    async def test_single_candidate_selected(self):
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        obj, det = _detection_at((0.42, -0.28), ObservationSurface.SOURCE_BLOCK, geometry)
+        backend._frames = [([obj], [det])]
+
+        result = await service.find_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.SOURCE_BLOCK,
+        )
+        assert result.selected is not None
+        assert result.selected.x == pytest.approx(0.42)
+        assert result.selected.color == "红"  # 包装为业务对象
+        assert result.selection_reason == "first_available"
+        assert result.plane == "source_block"
+        assert result.image_path == "/fake/surface1.jpg"
+
+    @pytest.mark.asyncio
+    async def test_multiple_candidates_without_hint_ambiguous(self):
+        """多候选且无 hint：不用任意第一项，返回 ambiguous。"""
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        obj_a, det_a = _detection_at((0.42, -0.28), ObservationSurface.SOURCE_BLOCK, geometry)
+        obj_b, det_b = _detection_at((0.38, -0.22), ObservationSurface.SOURCE_BLOCK, geometry)
+        backend._frames = [([obj_a, obj_b], [det_a, det_b])]
+
+        result = await service.find_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.SOURCE_BLOCK,
+        )
+        assert result.selected is None
+        assert result.selection_reason == "ambiguous"
+        assert all(candidate.reason == "ambiguous" for candidate in result.candidates)
+
+    @pytest.mark.asyncio
+    async def test_multiple_candidates_with_hint_pick_nearest(self):
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        obj_a, det_a = _detection_at((0.42, -0.28), ObservationSurface.SOURCE_BLOCK, geometry)
+        obj_b, det_b = _detection_at((0.38, -0.22), ObservationSurface.SOURCE_BLOCK, geometry)
+        backend._frames = [([obj_a, obj_b], [det_a, det_b])]
+
+        result = await service.find_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.SOURCE_BLOCK,
+            hint_xy=(0.39, -0.23),
+        )
+        assert result.selected is not None
+        assert (result.selected.x, result.selected.y) == pytest.approx((0.38, -0.22), abs=0.001)
+
+
+class TestMeasureBlockOnSurface:
+    """表面测量：最近点、双帧复核、层判别、复检门。"""
+
+    @pytest.mark.asyncio
+    async def test_within_gates_returns_success(self):
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        obj, det = _detection_at((0.45, 0.15), ObservationSurface.STACK_TOP, geometry)
+        support_det = consistent_detection(
+            (0.45, 0.15), plane_touch_z=geometry.contact_z(ObservationSurface.SUPPORT_BLOCK)
+        )
+        support = SupportFootprint(
+            corners_xy_m=project_footprint(
+                support_det["corners_px"],
+                capture_pose=flange_pose(),
+                geometry=geometry,
+                surface=ObservationSurface.SUPPORT_BLOCK,
+            ),
+            angle_deg=0.0,
+        )
+        backend._frames = [([obj], [det])]
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.STACK_TOP,
+            expected_xy=(0.45, 0.15),
+            support=support,
+        )
+        assert isinstance(measurement, SurfaceMeasurement)
+        assert measurement.failure is None
+        assert measurement.assessment.status == "confirmed"
+        assert measurement.distance_m == pytest.approx(0.0, abs=0.001)
+        assert measurement.angle_delta_deg == pytest.approx(0.0, abs=1.0)
+
+    @pytest.mark.asyncio
+    async def test_wrong_layer_candidate_is_layer_unresolved(self):
+        """候选实际在槽面层（错层）：层判别证据不足，不升级成实测高度。"""
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        slot_det = consistent_detection((0.45, 0.15), plane_touch_z=SLOT_TOUCH)  # 槽面实体
+        obj = VisionObject(x=0.45, y=0.15, z=geometry.contact_z(ObservationSurface.SUPPORT_BLOCK), angle=0.0)
+        backend._frames = [([obj], [slot_det])]
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.SUPPORT_BLOCK,
+            expected_xy=(0.45, 0.15),
+        )
+        assert measurement.failure == "layer_unresolved"
+        assert measurement.selected is not None  # 观测保留（结构化理由在 assessment）
+        assert measurement.assessment.status == "layer_unresolved"
+
+    @pytest.mark.asyncio
+    async def test_center_error_over_gate_fails(self):
+        """中心误差 3mm > 初始门 1mm：必须报失败，不放宽到旧 20mm。"""
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        obj, det = _detection_at((0.453, 0.15), ObservationSurface.STACK_TOP, geometry)
+        backend._frames = [([obj], [det])]
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.STACK_TOP,
+            expected_xy=(0.45, 0.15),
+        )
+        assert measurement.failure == "out_of_tolerance"
+        assert measurement.distance_m == pytest.approx(0.003, abs=0.001)
+
+    @pytest.mark.asyncio
+    async def test_support_angle_delta_over_gate_fails(self):
+        """上层块角与承载角差 10° > 2°：复检失败。"""
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        obj, det = _detection_at((0.45, 0.15), ObservationSurface.STACK_TOP, geometry)
+        obj.angle = 10.0
+        support_det = consistent_detection(
+            (0.45, 0.15), plane_touch_z=geometry.contact_z(ObservationSurface.SUPPORT_BLOCK)
+        )
+        support = SupportFootprint(
+            corners_xy_m=project_footprint(
+                support_det["corners_px"],
+                capture_pose=flange_pose(),
+                geometry=geometry,
+                surface=ObservationSurface.SUPPORT_BLOCK,
+            ),
+            angle_deg=0.0,
+        )
+        backend._frames = [([obj], [det])]
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.STACK_TOP,
+            expected_xy=(0.45, 0.15),
+            support=support,
+        )
+        assert measurement.failure == "out_of_tolerance"
+        assert measurement.angle_delta_deg == pytest.approx(10.0, abs=1.0)
+
+    @pytest.mark.asyncio
+    async def test_out_of_support_footprint_fails(self):
+        """上层块四角越出承载足迹（>1mm 容差）：越界失败（中心仍对齐）。"""
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        obj, det = _detection_at((0.45, 0.15), ObservationSurface.STACK_TOP, geometry)
+        # 承载足迹注入数据取小方形（10mm）：30mm 上层块四角必然越界、中心仍对齐
+        support = SupportFootprint(
+            corners_xy_m=(
+                (0.445, 0.145),
+                (0.455, 0.145),
+                (0.455, 0.155),
+                (0.445, 0.155),
+            ),
+            angle_deg=0.0,
+        )
+        backend._frames = [([obj], [det])]
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.STACK_TOP,
+            expected_xy=(0.45, 0.15),
+            support=support,
+        )
+        assert measurement.failure == "out_of_footprint"
+
+    @pytest.mark.asyncio
+    async def test_both_frames_empty_is_not_detected(self):
+        backend = ScriptedSurfaceBackend([([], []), ([], [])])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.SOURCE_BLOCK,
+            expected_xy=(0.42, -0.28),
+        )
+        assert measurement.failure == "not_detected"
+        assert measurement.selected is None
+        assert backend.calls == 2
+
+
+class TestBuildStackTarget:
+    """服务层叠放目标组装（委托纯层单点）。"""
+
+    def test_build_stack_target_via_service(self):
+        from embodied_agent.vision.models import BlockObject
+
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        support = BlockObject(
+            x=0.45,
+            y=0.15,
+            z=geometry.contact_z(ObservationSurface.SUPPORT_BLOCK),
+            angle=0.0,
+            color="红",
+            capture_pose=flange_pose(),
+        )
+        target = service.build_stack_target(support, geometry=geometry)
+        assert target.z == pytest.approx(geometry.contact_z(ObservationSurface.STACK_TOP))
+        assert target == stack_target(support, geometry)
+
+
+class TestVmBackendSurfaceRejection:
+    """VM 后端（非 OpenCV）：表面接口明确报错，不做能力伪装。"""
+
+    @pytest.mark.asyncio
+    async def test_vm_backend_rejected(self):
+        class VmLikeBackend:
+            async def detect(self, color, waypoint, capture_pose, *, plane=None):
+                return []
+
+            def reload(self):
+                pass
+
+            def remove(self):
+                pass
+
+        service = VisionService(None, VmLikeBackend())
+        assert service.surface_tasks_available() is False
+        with pytest.raises(RuntimeError, match="OpenCV"):
+            service.geometry_snapshot()
+        with pytest.raises(ValueError, match="SLOT"):
+            await service.find_block_on_surface(
+                "红",
+                flange_pose(),
+                waypoint=SOURCE_AREA_OBS,
+                geometry=None,
+                surface=ObservationSurface.SLOT,
+            )
