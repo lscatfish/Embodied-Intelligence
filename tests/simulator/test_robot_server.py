@@ -380,7 +380,7 @@ async def test_collision_over_limit_logged(caplog):
 
 
 @pytest.mark.asyncio
-async def test_stop_interrupts_in_flight_motion():
+async def test_stop_interrupts_in_flight_motion(wait_until):
     """STOP 取消在途运动：在途 movej 回 ERROR,STOPPED，STOP 回 OK，法兰停在中途。"""
     world = default_world(seed=42)
     async with create_robot_server(world, "127.0.0.1", 0, time_scale=1.0) as server:
@@ -393,7 +393,18 @@ async def test_stop_interrupts_in_flight_motion():
             # VERY_SLOW 末端速度 0.025 m/s：约 1.12m 路程需 ~45s，不会被自然跑完
             target = _down_pose(0.5, 0.3, 0.2)
             move_task = asyncio.create_task(mover.movej(target, SpeedGear.VERY_SLOW))
-            await asyncio.sleep(0.5)
+            # 等法兰实际离开起点（VERY_SLOW 0.025 m/s，推进 1e-3m 约需 40ms），
+            # 不再固定睡 0.5s 白等
+            await wait_until(
+                lambda: (
+                    math.dist(
+                        (world.toolhead.flange.x, world.toolhead.flange.y, world.toolhead.flange.z),
+                        (start.x, start.y, start.z),
+                    )
+                    > 1e-3
+                ),
+                timeout=5.0,
+            )
 
             # 运动中 GETPOSE 返回当前插值位姿：已离开起点、远未到终点
             mid = await observer.get_pose()
