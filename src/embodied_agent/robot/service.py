@@ -9,10 +9,11 @@ from __future__ import annotations
 import asyncio
 import math
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from embodied_agent.config import AppConfig
 from embodied_agent.logging_utils import logged
-from embodied_agent.robot.client import MotionProfileParameters, RobotClient
+from embodied_agent.robot.client import MotionProfileParameters, RobotClient, RobotCommandError
 from embodied_agent.robot.placement.composition import (
     PlacementCorrectionStack,
     compose_oriented_place_pose,
@@ -30,6 +31,26 @@ from robot_protocol.compensation_math import apply_correction
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 from robot_protocol.speed import PickPlaceSpeeds, SpeedGear
 from robot_protocol.waypoint_names import HOME
+
+# 严格复位后的 HOME 确认容差（米，工包 F issue #1815）：与序列观察位跳过阈值
+# （agent 层 OBS_SKIP_TOLERANCE_M）同口径 20mm——Lua 运动命令到位确认后才回 OK
+# （robot_tcp_server.aubo 契约），GETPOSE 复核只防"命令 OK 但位姿异常"的病态，不开新容差。
+_RESET_HOME_TOLERANCE_M = 0.02
+
+
+@dataclass(frozen=True)
+class ResetReceipt:
+    """严格复位回执（工包 F，issue #1815）。
+
+    ``commands_completed`` 只证明命令链完成（RELEASE 回执 + 回 HOME 返回 +
+    最终 GETPOSE 在容差内），不冒充真空释放测量——GRIP/RELEASE 回执仅是
+    指令响应（issue #207），无真空传感器。任何一项不满足即为 False 且
+    ``reason`` 说明原因；``home_pose`` 为复位后的实测位姿（GETPOSE 失败为 None）。
+    """
+
+    commands_completed: bool
+    home_pose: RobotPose | None
+    reason: str | None
 
 
 class RobotService:
@@ -349,3 +370,31 @@ class RobotService:
             return
         await self._client.release()
         await self.go_home(speed_gear if speed_gear is not None else self._config.speed_gear_travel)
+
+    @logged("robot")
+    async def reset_checked(self, speeds: SpeedGear | str | None = None) -> ResetReceipt:
+        """严格复位（工包 F，issue #1815）：ERROR 停留闩的唯一定时解除依据。
+
+        释放/回原点复用既有动作核心（client.release / go_home，不复制实现），
+        但每个环节都有回执校验：连接在场 + HOME 已示教 + RELEASE 回执 + 回 HOME
+        返回 True + 最终 GETPOSE 在容差内，全部通过才 ``commands_completed=True``。
+        未连接、返回 False、HOME 未示教、命令异常、位姿偏离都不清闩（False 回执
+        + 原因）；取消（CancelledError）原样上抛，由调用方保持闩。回执只是命令
+        完成证明，不是真空释放测量。
+        """
+        if not self._client.is_connected:
+            return ResetReceipt(False, None, "机械臂未连接")
+        home = self._waypoints.get(HOME)
+        if home is None or not pose_is_taught(home):
+            return ResetReceipt(False, None, "HOME 点位未示教，无法确认复位终点")
+        try:
+            await self._client.release()
+            homed = await self.go_home(speeds if speeds is not None else self._config.speed_gear_travel)
+            if not homed:
+                return ResetReceipt(False, None, "回 HOME 未完成")
+            pose = await self.get_pose()
+        except (RobotCommandError, ConnectionError) as exc:
+            return ResetReceipt(False, None, f"复位命令失败: {exc}")
+        if math.dist((pose.x, pose.y, pose.z), (home.x, home.y, home.z)) > _RESET_HOME_TOLERANCE_M:
+            return ResetReceipt(False, pose, "复位后位姿偏离 HOME（超出容差）")
+        return ResetReceipt(True, pose, None)
