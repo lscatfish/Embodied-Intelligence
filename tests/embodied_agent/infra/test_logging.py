@@ -231,3 +231,57 @@ class TestLogFormatting:
         await _Svc().find_block(BlockObject(x=0.3, y=0.1, z=0.05, angle=18.14, color="RED"))
         data = default_sink.records[0][2]
         assert "18.1" in data
+
+    @pytest.mark.asyncio
+    async def test_origin_reference_summary_stable(self, default_sink):
+        """摘要协议（issue #1822）：OriginReference 曾命中 PickTarget 启发式而崩溃。
+
+        OriginReference 与 PickTarget 同有 angle_deg+capture_pose 但无 x/y/z，
+        启发式格式化抛 AttributeError——协议化后各类型自实现摘要，不再撞车。
+        """
+        from embodied_agent.vision.surface_geometry import OriginReference
+        from robot_protocol.pose import RobotPose
+
+        class _Svc:
+            _logger = None
+
+            @logged("vision")
+            async def inspect_source_origin(self, reference):
+                return True
+
+        ref = OriginReference(
+            image_path="evidence.png",
+            capture_pose=RobotPose(),
+            color="RED",
+            center_xy_m=(0.12, -0.34),
+            angle_deg=15.0,
+            corners_px=((1.0, 2.0), (3.0, 4.0), (5.0, 6.0), (7.0, 8.0)),
+            geometry_fingerprint="fp-abc",
+        )
+        await _Svc().inspect_source_origin(ref)
+        data = default_sink.records[0][2]
+        assert "0.1200" in data and "-0.3400" in data
+        assert "15.0" in data  # 角度完整（issue #268）
+
+    @pytest.mark.asyncio
+    async def test_origin_inspection_result_summary(self, default_sink):
+        """摘要协议（issue #1822）：恢复 @logged 后返回值也有稳定摘要。"""
+        from embodied_agent.vision.opencv.origin_inspection import OriginInspection
+        from robot_protocol.pose import RobotPose
+
+        class _Svc:
+            _logger = None
+
+            @logged("vision")
+            async def inspect_source_origin(self):
+                return OriginInspection(
+                    state="original_present",
+                    image_path="current.png",
+                    capture_pose=RobotPose(),
+                    geometry_fingerprint="fp-abc",
+                    reason="ok",
+                )
+
+        await _Svc().inspect_source_origin()
+        data = default_sink.records[1][2]
+        assert "original_present" in data
