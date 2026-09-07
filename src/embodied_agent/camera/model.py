@@ -27,7 +27,7 @@ H = [h1, h2, h3] 满足——前两列不随相机平移与目标面高度变化
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from math import isfinite, sqrt
+from math import hypot, isfinite, sqrt
 
 import numpy as np
 
@@ -637,14 +637,16 @@ def renormalize_focal(model: GlobalCameraModel, focal_px: float) -> GlobalCamera
 class IntrinsicsQualityPolicy:
     """焦距估计质量闸（工程初值，issue #1811；现场经验积累后校准）。
 
-    held-out RMS 闸与标定质量门（calibration/homography/sweep.QUALITY_GATE_PX）
-    同源，编排层按实际图宽换算后注入。
+    heldout_gate_px 必填：与标定质量门同源——生产由编排层传
+    ``QUALITY_GATE_PX × 图宽 / GATE_REFERENCE_WIDTH_PX`` 换算值（常量唯一声明在
+    calibration/homography/sweep，本模块按依赖方向不引用上游；必填消除两处
+    独立魔法数的漂移可能）。
     """
 
+    heldout_gate_px: float  # 留出点重投影 RMS 闸（= 标定质量门按图宽换算）
     max_subset_focal_spread: float = 0.05  # 各留出子集 focal 相对全量估计的最大偏差
     max_fx_fy_relative_gap: float = 0.05  # fx/fy 相对差上界
     max_skew_over_focal: float = 0.02  # |skew|/f 上界
-    heldout_gate_px: float = 10.0  # 留出点重投影 RMS 闸（= QUALITY_GATE_PX 名义基准）
 
 
 # 诊断状态词表：estimated=估计通过；unstable=估计可得但验证失败（离散度/fx-fy/
@@ -655,7 +657,11 @@ INTRINSICS_STATUSES = ("estimated", "unstable", "unobservable")
 
 @dataclass(frozen=True)
 class IntrinsicsDiagnostics:
-    """一次标定会话的有效焦距估计诊断（与模型一次写入存档，issue #1811）。"""
+    """一次标定会话的有效焦距估计诊断（与模型一次写入存档，issue #1811）。
+
+    status 受 INTRINSICS_STATUSES 词表约束（构造期校验，拼错即报错——词表
+    同时被存档/API/前端 i18n 键消费）。
+    """
 
     status: str  # estimated | unstable | unobservable
     normalization_focal_px: float  # 本轮求解的归一化初值（config.camera_focal_px）
@@ -665,11 +671,16 @@ class IntrinsicsDiagnostics:
     principal_u_px: float | None = None
     principal_v_px: float | None = None
     skew_px: float | None = None
+    condition: float | None = None  # 全量结构投影块条件数（退化程度诊断，不作闸）
     tier_span_m: float = 0.0  # 实际档高跨度（各档法兰 Z 极差）
     point_count: int = 0
     subset_focal_spread: float | None = None  # 留出子集 focal 相对全量的最大相对偏差
     heldout_rms_px: float | None = None  # 留出点重投影 RMS（px）
     failure_reason: str | None = None  # unstable/unobservable 的原因
+
+    def __post_init__(self) -> None:
+        if self.status not in INTRINSICS_STATUSES:
+            raise ValueError(f"未知焦距估计状态 {self.status!r}（词表 {INTRINSICS_STATUSES}）")
 
     def to_dict(self) -> dict:
         return {
@@ -681,6 +692,7 @@ class IntrinsicsDiagnostics:
             "principal_u_px": self.principal_u_px,
             "principal_v_px": self.principal_v_px,
             "skew_px": self.skew_px,
+            "condition": self.condition,
             "tier_span_m": self.tier_span_m,
             "point_count": self.point_count,
             "subset_focal_spread": self.subset_focal_spread,
@@ -702,6 +714,7 @@ class IntrinsicsDiagnostics:
                     "principal_u_px",
                     "principal_v_px",
                     "skew_px",
+                    "condition",
                     "tier_span_m",
                     "subset_focal_spread",
                     "heldout_rms_px",
@@ -740,16 +753,50 @@ def _heldout_split(tiers: list[SweepTier], fold: int) -> tuple[list[SweepTier], 
 
 
 def _tier_projection_errors_px(model: GlobalCameraModel, tier: SweepTier) -> list[float]:
-    """模型对一档点对的正向重投影误差（px）：像素先按模型去畸变，与结构列正向
-    投影比较（calibrate 残差同口径）。列组装取「参考位姿 XY/姿态、当档法兰 Z、
-    目标面 = 锚定面」——t = 当档抬升，与求解时 t_mm 逐点一致。"""
-    matrix = model.columns_for(replace(model.reference_pose, z=tier.flange_z), model.anchor_touch_z)
+    """模型对一档点对的正向重投影误差（px）：像素先按模型去畸变，与世界→像素
+    公开投影（world_to_pixel）比较——投影公式单点复用，不内联齐次除法。拍照
+    位姿取「参考位姿 XY/姿态、当档法兰 Z」，目标面 = 锚定面（t = 当档抬升，
+    与求解时 t_mm 逐点一致）。"""
+    capture_pose = replace(model.reference_pose, z=tier.flange_z)
     rectified = model.rectify_pixels([pair[0] for pair in tier.point_pairs])
     errors = []
     for (x_mm, y_mm), (ru, rv) in zip((pair[1] for pair in tier.point_pairs), rectified):
-        homog = matrix @ np.array([x_mm, y_mm, 1.0])
-        errors.append(float(np.hypot(homog[0] / homog[2] - ru, homog[1] / homog[2] - rv)))
+        pu, pv = model.world_to_pixel(x_mm, y_mm, capture_pose=capture_pose, plane_touch_z=model.anchor_touch_z)
+        errors.append(hypot(pu - ru, pv - rv))
     return errors
+
+
+def _diagnostics(
+    status: str,
+    base: dict,
+    full: MetricIntrinsicsEstimate | None,
+    *,
+    failure_reason: str | None = None,
+    subset_focal_spread: float | None = None,
+    heldout_rms_px: float | None = None,
+) -> IntrinsicsDiagnostics:
+    """诊断组装单点：统一填充「会话统计（base）+ 全量结构量（full）」公共前缀，
+    各判定分支只传差异字段（failure_reason / 留出指标）——增删诊断字段只改此处。"""
+    return IntrinsicsDiagnostics(
+        status=status,
+        failure_reason=failure_reason,
+        subset_focal_spread=subset_focal_spread,
+        heldout_rms_px=heldout_rms_px,
+        **base,
+        **(
+            {}
+            if full is None
+            else {
+                "estimated_focal_px": full.focal_px,
+                "fx_px": full.fx_px,
+                "fy_px": full.fy_px,
+                "principal_u_px": full.principal_u_px,
+                "principal_v_px": full.principal_v_px,
+                "skew_px": full.skew_px,
+                "condition": full.condition,
+            }
+        ),
+    )
 
 
 def estimate_calibrated_intrinsics(
@@ -778,38 +825,29 @@ def estimate_calibrated_intrinsics(
     try:
         full = estimate_metric_intrinsics(model)
     except ValueError as exc:
-        return IntrinsicsDiagnostics(
-            status="unobservable",
+        return _diagnostics(
+            "unobservable",
+            base,
+            None,
             failure_reason=f"全量结构估计退化（档高跨度 {tier_span * 1000.0:.0f}mm）: {exc}",
-            **base,
         )
     # 结构诊断闸（全量估计自带）：fx/fy 相对差与 skew/f 超阈 → 结构不自洽于
     # 单一焦距针孔模型，估计不可信
     fx_fy_gap = abs(full.fx_px - full.fy_px) / full.focal_px
     skew_ratio = abs(full.skew_px) / full.focal_px
     if fx_fy_gap > policy.max_fx_fy_relative_gap:
-        return IntrinsicsDiagnostics(
-            status="unstable",
-            estimated_focal_px=full.focal_px,
-            fx_px=full.fx_px,
-            fy_px=full.fy_px,
-            principal_u_px=full.principal_u_px,
-            principal_v_px=full.principal_v_px,
-            skew_px=full.skew_px,
+        return _diagnostics(
+            "unstable",
+            base,
+            full,
             failure_reason=f"fx/fy 相对差 {fx_fy_gap:.1%} 超过 {policy.max_fx_fy_relative_gap:.0%}（结构不自洽）",
-            **base,
         )
     if skew_ratio > policy.max_skew_over_focal:
-        return IntrinsicsDiagnostics(
-            status="unstable",
-            estimated_focal_px=full.focal_px,
-            fx_px=full.fx_px,
-            fy_px=full.fy_px,
-            principal_u_px=full.principal_u_px,
-            principal_v_px=full.principal_v_px,
-            skew_px=full.skew_px,
+        return _diagnostics(
+            "unstable",
+            base,
+            full,
             failure_reason=f"|skew|/f = {skew_ratio:.1%} 超过 {policy.max_skew_over_focal:.0%}（轴不正交）",
-            **base,
         )
     # 留出验证可用性：每档 n 点须满足 n − n//3 ≥ MIN_POINTS_PER_TIER 且 n//3 ≥ 1
     thin = [
@@ -818,19 +856,14 @@ def estimate_calibrated_intrinsics(
         if len(tier.point_pairs) - len(tier.point_pairs) // 3 < MIN_POINTS_PER_TIER or len(tier.point_pairs) // 3 < 1
     ]
     if thin:
-        return IntrinsicsDiagnostics(
-            status="unobservable",
-            estimated_focal_px=full.focal_px,
-            fx_px=full.fx_px,
-            fy_px=full.fy_px,
-            principal_u_px=full.principal_u_px,
-            principal_v_px=full.principal_v_px,
-            skew_px=full.skew_px,
+        return _diagnostics(
+            "unobservable",
+            base,
+            full,
             failure_reason=(
                 f"每档点数 {min(thin)} 不足以分层留出验证"
                 f"（需每档 ≥ {MIN_POINTS_PER_TIER + 2} 点：训练保 {MIN_POINTS_PER_TIER} + 留出 ≥2）"
             ),
-            **base,
         )
     # 3 组确定性分层留出：训练子集拟合 → 子集焦距离散度 + 留出点像素误差
     subset_focals: list[float] = []
@@ -848,60 +881,40 @@ def estimate_calibrated_intrinsics(
             )
             subset_focals.append(estimate_metric_intrinsics(sub_model).focal_px)
         except ValueError as exc:
-            return IntrinsicsDiagnostics(
-                status="unstable",
-                estimated_focal_px=full.focal_px,
-                fx_px=full.fx_px,
-                fy_px=full.fy_px,
-                principal_u_px=full.principal_u_px,
-                principal_v_px=full.principal_v_px,
-                skew_px=full.skew_px,
+            return _diagnostics(
+                "unstable",
+                base,
+                full,
                 failure_reason=f"留出子集（fold {fold}）拟合退化: {exc}",
-                **base,
             )
         for tier in holdout:
             heldout_errors.extend(_tier_projection_errors_px(sub_model, tier))
     spread = max(abs(f - full.focal_px) for f in subset_focals) / full.focal_px
     heldout_rms = sqrt(sum(e * e for e in heldout_errors) / len(heldout_errors))
     if spread > policy.max_subset_focal_spread:
-        return IntrinsicsDiagnostics(
-            status="unstable",
-            estimated_focal_px=full.focal_px,
-            fx_px=full.fx_px,
-            fy_px=full.fy_px,
-            principal_u_px=full.principal_u_px,
-            principal_v_px=full.principal_v_px,
-            skew_px=full.skew_px,
+        return _diagnostics(
+            "unstable",
+            base,
+            full,
             subset_focal_spread=spread,
             heldout_rms_px=heldout_rms,
             failure_reason=f"留出子集焦距最大偏差 {spread:.1%} 超过 {policy.max_subset_focal_spread:.0%}",
-            **base,
         )
     if heldout_rms > policy.heldout_gate_px:
-        return IntrinsicsDiagnostics(
-            status="unstable",
-            estimated_focal_px=full.focal_px,
-            fx_px=full.fx_px,
-            fy_px=full.fy_px,
-            principal_u_px=full.principal_u_px,
-            principal_v_px=full.principal_v_px,
-            skew_px=full.skew_px,
+        return _diagnostics(
+            "unstable",
+            base,
+            full,
             subset_focal_spread=spread,
             heldout_rms_px=heldout_rms,
             failure_reason=f"留出点重投影 RMS {heldout_rms:.2f}px 超过质量门 {policy.heldout_gate_px:.1f}px",
-            **base,
         )
-    return IntrinsicsDiagnostics(
-        status="estimated",
-        estimated_focal_px=full.focal_px,
-        fx_px=full.fx_px,
-        fy_px=full.fy_px,
-        principal_u_px=full.principal_u_px,
-        principal_v_px=full.principal_v_px,
-        skew_px=full.skew_px,
+    return _diagnostics(
+        "estimated",
+        base,
+        full,
         subset_focal_spread=spread,
         heldout_rms_px=heldout_rms,
-        **base,
     )
 
 

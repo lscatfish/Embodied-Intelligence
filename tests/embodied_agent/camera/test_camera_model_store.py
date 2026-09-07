@@ -449,6 +449,7 @@ def _make_diagnostics() -> IntrinsicsDiagnostics:
         principal_u_px=1536.2,
         principal_v_px=1023.8,
         skew_px=0.4,
+        condition=1685.9,
         tier_span_m=0.10,
         point_count=27,
         subset_focal_spread=0.008,

@@ -481,14 +481,19 @@ class ReviewFinishStep(HomographyStep):
         # 现有已发布模型（无旧模型则保持未标定），不把归一化初值伪装成测量值；
         # 会话保留在 review，可复核/重扫后重试。子集拟合的畸变状态取最终候选实际
         # 状态（已被可辨识性闸收缩为零畸变的模型不得在子集重新解畸变）。
-        intrinsics = await asyncio.to_thread(
-            estimate_calibrated_intrinsics,
-            model,
-            list(tiers),
-            image_size=image_size,
-            solve_distortion=solve_distortion and not distortion_gated,
-            policy=IntrinsicsQualityPolicy(heldout_gate_px=gate_px),
-        )
+        try:
+            intrinsics = await asyncio.to_thread(
+                estimate_calibrated_intrinsics,
+                model,
+                list(tiers),
+                image_size=image_size,
+                solve_distortion=solve_distortion and not distortion_gated,
+                policy=IntrinsicsQualityPolicy(heldout_gate_px=gate_px),
+            )
+        except Exception as exc:
+            # 与上方 calibrate 同款包装：数据退化已在协调入口内转为诊断状态，这里
+            # 兜住的是编程/环境异常（如 cv2 缺失），统一会话错误口径不裸抛 500
+            raise HomographySessionError(f"有效焦距估计异常: {exc}") from exc
         if intrinsics.status != "estimated":
             raise HomographySessionError(
                 f"有效焦距估计未通过（status={intrinsics.status}），模型未发布、已保留现有模型，"

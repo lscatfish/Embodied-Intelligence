@@ -34,8 +34,10 @@ from camera_model_testkit import (  # noqa: E402
 )
 
 from embodied_agent.camera.model import (  # noqa: E402
+    INTRINSICS_STATUSES,
     CameraModelQuality,
     GlobalCameraModel,
+    IntrinsicsDiagnostics,
     IntrinsicsQualityPolicy,
     SweepTier,
     estimate_calibrated_intrinsics,
@@ -240,9 +242,18 @@ def test_renormalize_focal_rejects_nonpositive():
 # ─── 估计协调：留出验证与诚实拒绝（验收 3）───
 
 
+def test_diagnostics_status_vocabulary_enforced():
+    """status 受 INTRINSICS_STATUSES 词表约束（构造期校验）：拼错即报错，不静默
+    进存档/API（前端 i18n 键取不到文案的故障模式被构造期拦截）。"""
+    with pytest.raises(ValueError, match="未知焦距估计状态"):
+        IntrinsicsDiagnostics(status="estiamted", normalization_focal_px=FOCAL)
+    for status in INTRINSICS_STATUSES:
+        IntrinsicsDiagnostics(status=status, normalization_focal_px=FOCAL)
+
+
 def test_coordination_estimated_on_clean_data_with_diagnostics():
     """干净数据（100mm 档距、9 点/档）：estimated + 诊断字段齐全（留出离散度/
-    held-out 误差/档高跨度/点数/结构量），估计值恢复真值。"""
+    held-out 误差/档高跨度/点数/结构量/条件数），估计值恢复真值。"""
     tiers = synthetic_tiers_at(focal=FOCAL, width=WIDTH, height=HEIGHT, distortion=DIST_TRUE)
     model = _calibrate(tiers, prior=FOCAL * 0.7, width=WIDTH, height=HEIGHT)  # 错先验也能恢复
     diagnostics = estimate_calibrated_intrinsics(
@@ -254,6 +265,7 @@ def test_coordination_estimated_on_clean_data_with_diagnostics():
     assert diagnostics.normalization_focal_px == pytest.approx(FOCAL * 0.7)
     assert diagnostics.tier_span_m == pytest.approx(0.10)
     assert diagnostics.point_count == 27
+    assert diagnostics.condition is not None and diagnostics.condition > 1.0  # 条件数透出诊断
     assert diagnostics.subset_focal_spread is not None and diagnostics.subset_focal_spread < 0.01
     assert diagnostics.heldout_rms_px is not None and diagnostics.heldout_rms_px < 0.5
 
