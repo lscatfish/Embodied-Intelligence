@@ -379,24 +379,11 @@ import { api } from '../api.js'
 import ArmMovePanel from '../components/ArmMovePanel.vue'
 import CalibrationStepBar from '../components/CalibrationStepBar.vue'
 import CalibrationStepCard from '../components/CalibrationStepCard.vue'
+import { colorCatalogState, displayHexByEn, loadColorCatalog } from '../stores/colorCatalog.js'
 
-const COLORS = [
-  { zh: '红', en: 'RED', hex: '#ef4444' },
-  { zh: '橙', en: 'ORANGE', hex: '#f97316' },
-  { zh: '黄', en: 'YELLOW', hex: '#eab308' },
-  { zh: '绿', en: 'GREEN', hex: '#22c55e' },
-  { zh: '蓝', en: 'BLUE', hex: '#3b82f6' },
-  { zh: '紫', en: 'PURPLE', hex: '#a855f7' },
-]
-
-const COLOR_HEX = {
-  RED: '#ef4444',
-  ORANGE: '#f97316',
-  YELLOW: '#eab308',
-  GREEN: '#22c55e',
-  BLUE: '#3b82f6',
-  PURPLE: '#a855f7',
-}
+// 标定块选色六色子集（#1812 规格豁免）：本页只保留子集口径，en/zh/hex 均取自
+// 颜色目录 store（/calibration/color/catalog），不自持第二套 hex 表（#1824）
+const HOMOGRAPHY_COLORS_EN = new Set(['RED', 'ORANGE', 'YELLOW', 'GREEN', 'BLUE', 'PURPLE'])
 
 function emptyRecords(n) {
   return Array.from({ length: n }, () => ({
@@ -415,7 +402,6 @@ export default {
   components: { ArmMovePanel, CalibrationStepBar, CalibrationStepCard },
   data() {
     return {
-      colors: COLORS,
       model: { calibrated: false, plane_calibrated: false },
       // 相机模型标定表单（模块 1：#590 全场一份模型）
       homoColor: 'RED',
@@ -480,6 +466,11 @@ export default {
     }
   },
   computed: {
+    // 六色子集（目录九色按 en 过滤，保持服务端有序）：选色下拉与槽位计数表共用；
+    // 目录未加载/加载失败时为空数组（store 契约：不回退手写色表）
+    colors() {
+      return colorCatalogState().colors.filter((c) => HOMOGRAPHY_COLORS_EN.has(c.en))
+    },
     imageUrl() {
       if (!this.currentImageFilename) return ''
       return `/api/images/${this.currentImageFilename}?t=${this.imageTimestamp}`
@@ -526,7 +517,7 @@ export default {
     },
   },
   async mounted() {
-    await Promise.all([this.loadStatus(), this.loadShapes()])
+    await Promise.all([this.loadStatus(), this.loadShapes(), loadColorCatalog()])
     await this.restoreSession()
   },
   methods: {
@@ -1034,7 +1025,7 @@ export default {
       const scaleX = rect.width / img.naturalWidth
       const scaleY = rect.height / img.naturalHeight
       const det = this.currentDetection
-      const color = COLOR_HEX[det.color] || '#ff0000'
+      const color = displayHexByEn()[det.color] || '#ff0000'
 
       const corners = det.corners_px
       if (corners && corners.length === 4) {
