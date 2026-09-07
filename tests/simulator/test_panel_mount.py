@@ -182,8 +182,9 @@ def test_adjust_and_reload_rejected_while_motion_busy(wait_until) -> None:
     asyncio.run(_run())
 
 
-def test_busy_property_readonly_and_safe(rig) -> None:
-    """busy 是只读属性：无在途运动时 False，运动结束后恢复 False（只增不改）。"""
+def test_busy_defaults_false(rig) -> None:
+    """busy 无在途运动时默认 False；「运动中 True → 结束后恢复 False」由
+    test_adjust_and_reload_rejected_while_motion_busy 真实覆盖。"""
     _world, executor, _client = rig
     assert executor.busy is False
 
