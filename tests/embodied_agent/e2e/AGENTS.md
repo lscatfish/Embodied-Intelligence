@@ -11,10 +11,11 @@ L2 集成层：真实 RobotClient/VmClient/RobotService/VisionService/WaypointMa
 ## 文件词典
 
 - `__init__.py` — 测试包标记。
-- `linked_rig_testkit.py` — 联动 e2e 全栈装配单一事实源：仿真双服务端（共享 SimWorld，运动墙钟 time_scale 压缩）+ WebGL 预热（见上「预热与预算口径」）+ 相机模型真值（`camera_ground_truth_testkit` 合成，含 round-trip 自检）发布进 tmp CameraModelStore + 真实客户端/服务对象一体化搭建；e2e 目录内测试装配一律复用，不各自复制；任务级编排（AgentContext/MotionManager/fake AI 语音）由各测试文件自行装配。
+- `linked_rig_testkit.py` — 联动 e2e 全栈装配单一事实源：仿真双服务端（共享 SimWorld，运动墙钟 time_scale 压缩）+ WebGL 预热（见上「预热与预算口径」）+ 相机模型真值（`camera_ground_truth_testkit` 合成，含 round-trip 自检）发布进 tmp CameraModelStore + 真实客户端/服务对象一体化搭建；`start_linked_rig(..., nine_blocks=)` 支持总决赛九块模式（#1421/#1816，默认六块行为不变）；**相机模型锚定面 = 托盘盘面上的块顶**（生产「块高 = anchor − 槽底」口径，等高 30mm；旧口径锚定台面散块顶会推出块高 0.0235≠0.03，S+2H 叠放复检平面误差翻倍——工包 G 实测定位并修正）；e2e 目录内测试装配一律复用，不各自复制；任务级编排（AgentContext/MotionManager/fake AI 语音）由各测试文件自行装配。
 - `test_assembly_smoke.py` — 全栈冒烟主链路：探活复用业务连接（单客户端语义不假离线）、视觉检测链路（CAPTURE → 渲染当前世界 → OpenCV 检测 + 相机模型解算）对引擎方块真值断言绝对坐标、机器人 GETPOSE/MOVEJ 命令链路。
 - `test_task1_linked_flow.py` — 任务一主链路 L2：FakeSpeechClient.emit_wakeup/emit_asr 驱动真实语音事件链，「唤醒 → 意图 → 场景识别 → 播报 → 完成回 IDLE」；断言事件迁移、CAPTURE 落盘新渲染图、证据三件套（taskcard/ai_raw_scene/report）、播报行为与 HOME 运动真值。
 - `test_task2_linked_flow.py` — 任务二主链路 L2：建档/逐条抓放全真实对象（板位姿跟随/视觉搜索/归中双拍零 mock）；断言引擎真值（BlockState.IN_SLOT + 托盘槽位色配 + workspace）、播报逐字锁、证据四件套；含注册表全任务同轮 done 的 ALL_DONE 收口。
+- `test_finals_assembly.py` — 总决赛九块模式核心场景（#1816 工包G）：4+0 动态总步数全成功（四步入槽 + 整卡 report/引擎/播报/四字段 JSON 断言）。单叠放 N+1（block 目标）曾组装到「青叠蓝」放置成功（引擎真值精确承载），但 S+2H 表面复检在真实 WebGL 渲染链下出层判别门失败（C 包 devlog 登记缺口，另开 issue），未落地为用例。
 
 ---
 写/改测试前先读 [`tests/AGENTS.md`](../../AGENTS.md) 核心纪律（分层模型/公开接口断言/testkit 复用）。

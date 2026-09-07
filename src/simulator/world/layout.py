@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING
 
 from robot_protocol.pose import RobotPose
 from simulator.world.entities import (
-    BLOCK_EDGE_BY_COLOR,
     Block,
     BlockColor,
     TaskCard,
@@ -57,36 +56,16 @@ _DEFAULT_EXTRA_BLOCKS: tuple[tuple[BlockColor, float, float, float], ...] = (
     (BlockColor.BROWN, -0.05, 0.00, 0.05),
 )
 
-# 默认逐块高度微差（米，#1422 owner 裁决「各块高度不能完全相同」）：在按色边长
-# （六色 0.03 / 三色 0.028）基础上给确定性微差（按色索引梯度，可复现），九块默认
-# 高度恰好 24~32mm 连续互异：
-#
-# - 六色族微差 = (−4, −3, −2, −1, 0, +1)mm → 26/27/28/29/30/31mm（完美梯度）；
-# - 三色族微差 = (−4, −3, +4)mm → 24/25/32mm。
-#
-# **为什么取 ±4mm 而非更小**（防后人改回踩坑，此结论已穷举验证）：±1/±2mm **无解**
-# （30mm 族 ±2 内仅 5 值 {28..32}、28mm 族 ±2 内仅 5 值 {26..30}，并集 7 值容不下
-# 九块互异）；±3mm **有解**（反例：六色 27/28/29/30/32/33 + 三色 25/26/31）但需
-# 两族错位取整、梯度不再连续。本表取 ±4mm 的理由：使六色族保持连续梯度 26~31mm、
-# 九块 24~32mm 连续无重复、全部落在 10~60mm 校验量程内——表值不是「最小偏离」解
-# （±3mm 也可解），取连续梯度为可读性/复现性优先。
-_DEFAULT_HEIGHT_OFFSETS_BY_COLOR: dict[BlockColor, float] = {
-    BlockColor.RED: -0.004,
-    BlockColor.ORANGE: -0.003,
-    BlockColor.YELLOW: -0.002,
-    BlockColor.GREEN: -0.001,
-    BlockColor.BLUE: 0.0,
-    BlockColor.PURPLE: 0.001,
-    BlockColor.CYAN: -0.004,
-    BlockColor.PINK: -0.003,
-    BlockColor.BROWN: 0.004,
-}
-
-# 默认高度唯一数据源（米）：默认布局各块的高度 = BLOCK_EDGE_BY_COLOR + 上表微差
-# （构造期落进 Block.height；profile 物块参数节缺节时世界块取本值）
-DEFAULT_BLOCK_HEIGHT_BY_COLOR: dict[BlockColor, float] = {
-    color: BLOCK_EDGE_BY_COLOR[color] + offset for color, offset in _DEFAULT_HEIGHT_OFFSETS_BY_COLOR.items()
-}
+# 默认块高度（米，#1816 默认等高）：缺 profile 物块参数覆盖时，九块默认统一 30mm
+# 高度——前六色顶面边长 30mm、青/粉/棕 28mm 只表示顶面尺寸、不表示高度（#1330
+# 口径：顶面规格不能推导成高度）；等高 = 「共用同一触摸标定高度」。旧 #1422 按色
+# 确定性微差（九块 24~32mm 互异）已退役。逐块调参能力保留：profile blocks 节
+# （{color: {height}}）经 resolved_block_heights 覆盖任意颜色高度（10~60mm 量程，
+# validate_block_height 单源校验）。
+DEFAULT_BLOCK_HEIGHT = 0.030
+# 默认高度唯一数据源（米）：默认布局各块的高度统一等高（构造期落进 Block.height；
+# profile 物块参数节缺节/缺色时世界块取本值）
+DEFAULT_BLOCK_HEIGHT_BY_COLOR: dict[BlockColor, float] = {color: DEFAULT_BLOCK_HEIGHT for color in BlockColor}
 
 
 def resolved_block_heights(
@@ -161,8 +140,8 @@ def default_world(
     nine_blocks 为总决赛九块模式（#1421）：在六块基础上追加青/粉/棕 28mm 块
     （EXTRA_BLOCK_COLORS，无托盘槽位、只散摆台面）；块集选择由调用方在构造期
     定死，reset 跟随当前世界块集（SimWorld 层处理）。
-    #1422 默认逐块高度互不相同（DEFAULT_BLOCK_HEIGHT_BY_COLOR，owner 裁决）；
-    profile 物块参数节覆盖于装配期经 apply_block_heights 应用到世界块。
+    #1422 起默认逐块高度可调（DEFAULT_BLOCK_HEIGHT_BY_COLOR；#1816 默认等高 30mm）；
+    # profile 物块参数节覆盖于装配期经 apply_block_heights 应用到世界块。
     """
     if mount is None:
         # ToolheadMount 延迟导入：解 config.mount ⟲ world 包环（issue #527）——
@@ -196,8 +175,8 @@ def default_world(
         ),
     )
     default_blocks = _DEFAULT_BLOCKS + (_DEFAULT_EXTRA_BLOCKS if nine_blocks else ())
-    # 逐块高度（#1422）：默认布局各块高度互不相同（DEFAULT_BLOCK_HEIGHT_BY_COLOR，
-    # 确定性微差生成），构造期落进实体；profile 物块参数节覆盖时经
+    # 逐块高度（#1422/#1816）：默认布局各块高度统一等高 30mm
+    # （DEFAULT_BLOCK_HEIGHT_BY_COLOR），构造期落进实体；profile 物块参数节覆盖时经
     # SimWorld.apply_block_heights 在装配期替换。
     blocks = [
         Block(color=color, x=x, y=y, yaw=yaw, height=DEFAULT_BLOCK_HEIGHT_BY_COLOR[color])

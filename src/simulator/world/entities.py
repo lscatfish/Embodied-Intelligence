@@ -74,7 +74,7 @@ BLOCK_EDGE_BY_COLOR: dict[BlockColor, float] = {color: block_edge_m(color.value)
 
 # 方块高度量程（米，#1422 逐块高度可调）：10~60mm 保守区间——任务书口径为「正方体、
 # 高度未知」（#1330：28mm 块的允许高度范围尚未取得实测数据），无硬性来源；取保守
-# 区间覆盖默认布局差异化高度（24~32mm）与常见未知高度，校验单一实现
+# 区间覆盖默认等高（30mm，#1816）与常见未知高度，校验单一实现
 # `validate_block_height`（profile schema / SimWorld.apply_block_heights / 面板端点
 # 共用一个校验点），越界 SimulatorError 拒绝（不静默钳制）。
 BLOCK_HEIGHT_MIN = 0.010
@@ -131,8 +131,8 @@ class Block:
     (edge/2, edge/2, height/2)，双端渲染按块消费）。高度不进布局存档（布局只存
     摆位），由设备档案 profile 物块参数节携带（{color: {height}}，缺节 = 默认
     布局高度）；与 #1340 / ADR 0030 对齐：仿真侧可设任意高度供 agent 逐物块
-    估高链路验证——总决赛规则中 30mm/28mm 为边长、高度未知且各块不同
-    （issue #1330 项目适配要求）。
+    估高链路验证——总决赛规则中 30mm/28mm 为顶面边长、高度统一（等高，#1816，
+    共用同一触摸标定高度），顶面尺寸不表示高度（issue #1330 项目适配要求）。
     """
 
     color: BlockColor

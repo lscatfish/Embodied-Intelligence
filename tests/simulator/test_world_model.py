@@ -28,7 +28,7 @@ from simulator.world.entities import (
     LayoutData,
 )
 from simulator.world.errors import SimulatorError, WorkRadiusExceededError
-from simulator.world.layout import default_world
+from simulator.world.layout import DEFAULT_BLOCK_HEIGHT_BY_COLOR, default_world
 from simulator.world.spring import SUCTION_MAX_COMPRESSION, SUCTION_REST_LENGTH
 from simulator.world.world import (
     PLATE_BODY,
@@ -104,8 +104,8 @@ def test_spring_max_compression_boundary() -> None:
     定义良好行为——不再抛旧解析 SpringOverCompressionError；继续下压压缩量被限位
     钳住（轻微软性过冲），吸嘴尖停在方块顶面、方块不穿透台面。
 
-    用 BLUE 块（默认高度 = 边长 30mm，微差 0——差异化默认高度下是唯一 30mm 块）：
-    断言数值以 30mm 顶面为口径校准（其他块顶面高度不同，压缩量对不上）。"""
+    用 BLUE 块（默认等高 30mm，#1816——#1422 曾差异化高度时蓝块是唯一 30mm 块）：
+    断言数值以 30mm 顶面为口径校准（等高后任意块顶面同高，压缩量口径一致）。"""
     world = default_world(seed=1)
     block = next(b for b in world.blocks if b.color is BlockColor.BLUE)
     bx, by = _block_base_xy(world, block)
@@ -698,18 +698,19 @@ def test_block_height_defaults_to_edge_and_explicit_honored() -> None:
     assert Block(color=BlockColor.RED, x=0.0, y=0.0, edge=0.025, height=0.04).height == 0.04
 
 
-def test_default_world_heights_distinct() -> None:
-    """默认布局差异化高度（#1422 owner 裁决「各块高度不能完全相同」）：
-    六块 26~31mm 完美梯度、九块 24~32mm 连续互异——九块全集两两不同，且全部落在
-    10~60mm 校验量程内；同种子构造逐位可复现。"""
+def test_default_world_heights_equal() -> None:
+    """默认布局等高（#1816：缺 profile 高度统一 30mm——六块/九块全部等高 30mm，
+    顶面边长仍六色 30mm、三色 28mm，等高不表示边长；全部落在 10~60mm 校验量程
+    内；同种子构造逐位可复现）。逐块调参能力（apply_block_heights/profile blocks
+    节覆盖）单独在下方 test_apply_block_heights_* 验证。"""
     six = default_world(seed=42)
     six_heights = [block.height for block in six.blocks]
-    assert len(set(six_heights)) == 6
-    assert sorted(round(h * 1000.0) for h in six_heights) == [26, 27, 28, 29, 30, 31]
+    assert six_heights == [DEFAULT_BLOCK_HEIGHT_BY_COLOR[b.color] for b in six.blocks]
+    assert all(round(h * 1000.0) == 30 for h in six_heights)
     nine = default_world(nine_blocks=True, seed=42)
     nine_heights = [block.height for block in nine.blocks]
-    assert len(set(nine_heights)) == 9
-    assert sorted(round(h * 1000.0) for h in nine_heights) == list(range(24, 33))
+    assert len(nine_heights) == 9
+    assert all(round(h * 1000.0) == 30 for h in nine_heights)
     for height in nine_heights:
         assert BLOCK_HEIGHT_MIN <= height <= BLOCK_HEIGHT_MAX
     # 可复现：同种子默认布局逐位一致

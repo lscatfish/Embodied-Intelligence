@@ -198,7 +198,7 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
     与双端渲染都消费它，不是渲染运行态参数；POST 只改世界值 + 重建引擎场景，
     下次出图经快照 blocks[].height 生效），「保存」经 `ctx.profile_store.
     merge_into_active` 写入激活档案 blocks 节（{color: {height}}）、「重置」
-    经 resolved_block_heights 解析档案值（缺节/缺色 = 默认布局差异化高度）并
+    经 resolved_block_heights 解析档案值（缺节/缺色 = 默认等高 30mm）并
     重建引擎；默认 = 该色边长、量程 10~60mm（校验单一来源
     world/entities.validate_block_height）。世界写入前置照 mount.py：运动中 409、
     场景写入独占窗口（scene_write_window）、被吸盘持有 409。
@@ -507,7 +507,7 @@ def register_render_routes(router: APIRouter, ctx: PanelContext) -> None:
     @router.post("/api/blocks/height/reload")
     async def reload_block_heights() -> dict:
         """重置为档案值：从激活渲染档案重读 blocks 节，经 resolved_block_heights
-        解析出当前世界逐块高度（缺节/缺色 = 默认布局差异化高度）并重建引擎场景
+        解析出当前世界逐块高度（缺节/缺色 = 默认等高 30mm）并重建引擎场景
         （同一重物化路径）。运动中 409；读盘在线程池执行（禁事件循环阻塞 I/O）；
         档案损坏 → 全局 handler 转 409。"""
         if ctx.executor is not None and ctx.executor.busy:
