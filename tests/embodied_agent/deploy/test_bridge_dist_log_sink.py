@@ -9,6 +9,11 @@ sender 任务持引用可停止、stop 后资源释放（started 复位、幂等
 直接 sys.path.insert + import 会把裸名注册进全局 sys.modules，与同 worker 的
 speech_dist 测试（test_box_speech_pipeline 等）冲突。故用 importlib 按文件路径加载
 bridge_dist 模块，并在 finally 中恢复 sys.modules/sys.path，杜绝跨测试污染。
+
+私有面豁免登记（tests/AGENTS.md 核心纪律 2）：deploy/linux/bridge_dist 是盒端独立
+部署脚本（非 src/ 包），`_WsLogPushSink` 是其日志推送 sink 的唯一实现，无公开工厂/
+出口可走；本文件锁的是 #800 挂起语义等行为而非装配接线，经私有类进入属唯一可测
+入口，故豁免「断言只走公开接口」；脚本内类改名时本文件随改（红为预期信号）。
 """
 
 from __future__ import annotations
