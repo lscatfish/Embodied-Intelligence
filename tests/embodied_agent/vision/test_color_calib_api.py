@@ -37,7 +37,9 @@ def color_app(tmp_path):
     cv2.rectangle(img, (290, 210), (350, 270), (0, 0, 220), -1)  # 红
     cv2.rectangle(img, (490, 360), (550, 420), (220, 100, 0), -1)  # 蓝
     cv2.rectangle(img, (60, 400), (120, 460), (255, 255, 0), -1)  # 青 BGR(255,255,0)→H90
-    cv2.rectangle(img, (140, 60), (200, 120), (42, 42, 165), -1)  # 棕 BGR(42,42,165)→H0/S190/V165
+    # 棕 48×48px（BGR(42,42,165)→H0/S190/V165）：色相与 RED 同族会同时命中 RED/BROWN
+    # 阈值、被标为 RED 猜测——尺寸改小模拟 28mm 尺寸差，让面积断言可区分真红块与棕块
+    cv2.rectangle(img, (140, 66), (188, 114), (42, 42, 165), -1)
     cv2.imwrite(str(img_dir / "00_test.jpeg"), img)
 
     gui = MagicMock()
@@ -108,7 +110,13 @@ class TestColorSampleFlow:
         # 1. 拍照取候选
         resp = client.post("/api/calibration/color/capture", json={"waypoint": SOURCE_AREA_OBS})
         candidates = resp.json()["candidates"]
-        red = next(c for c in candidates if c["guessed_color"] == EN_RED)
+        # 棕块与 RED 同族会被六色先入标为 RED 猜测（fixture 内两个 RED 候选），
+        # 按中心坐标定位画面中央的真红块（#1812 评审修复，防静默采错棕块）
+        red = next(
+            c
+            for c in candidates
+            if c["guessed_color"] == EN_RED and abs(c["center_u"] - 320) < 60 and abs(c["center_v"] - 240) < 60
+        )
 
         # 2. 用候选框提交采样（中文色名也要支持）
         resp = client.post(
@@ -125,6 +133,8 @@ class TestColorSampleFlow:
         assert data["ok"] is True
         assert data["count"] == 1
         assert data["sample"]["area"] == pytest.approx(3600, rel=0.15)
+        # 评审加固：样本中位 HSV 属红色系（H≈0），排除把棕块像素静默存成 RED 档案
+        assert data["sample"]["median_hsv"][0] < 12
 
         # 3. 查档案：RED 1 个样本，其余 0
         resp = client.get(f"/api/calibration/color/profile/{SOURCE_AREA_OBS}")
@@ -290,13 +300,15 @@ class TestNineColorSampling:
 
     def test_sample_cyan_and_profile_lists_nine(self, color_app):
         client, tmp_path = color_app
-        # 先给 RED 建一个样本，验证新增色采样不破坏他色
+        # 先给 RED 建一个样本，验证新增色采样不破坏他色；棕块与 RED 同族会被六色
+        # 先入标为 RED 猜测，按中心坐标定位画面中央的真红块（#1812 评审修复）
+        candidates = client.post("/api/calibration/color/capture", json={"waypoint": SOURCE_AREA_OBS}).json()[
+            "candidates"
+        ]
         red = next(
             c
-            for c in client.post("/api/calibration/color/capture", json={"waypoint": SOURCE_AREA_OBS}).json()[
-                "candidates"
-            ]
-            if c["guessed_color"] == EN_RED
+            for c in candidates
+            if c["guessed_color"] == EN_RED and abs(c["center_u"] - 320) < 60 and abs(c["center_v"] - 240) < 60
         )
         client.post(
             "/api/calibration/color/sample",
