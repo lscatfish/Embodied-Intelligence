@@ -31,12 +31,13 @@ from calibration_session_testkit import (  # noqa: E402
     SWEEP_ANCHOR_POSE,
     SWEEP_BLOCK_XY,
     SWEEP_OBS,
-    SWEEP_WAYPOINTS,
-    FakeContext,
+    FakeDetection,
     FakeMotionManager,
     FakeRobot,
-    FakeVision,
-    FakeWaypoints,
+    _config,
+    _make_service,
+    _run_locate,
+    _run_to_review,
 )
 from camera_model_testkit import (  # noqa: E402
     ANCHOR_PLANE_PHYS,
@@ -53,90 +54,13 @@ from camera_model_testkit import (  # noqa: E402
 from color_testkit import EN_RED  # noqa: E402
 
 from embodied_agent.calibration.homography.locate import auto_grid_steps_mm  # noqa: E402
-from embodied_agent.calibration.homography.sweep import HomographySessionError, HomographySweepService  # noqa: E402
-from embodied_agent.camera.store import CameraModelStore  # noqa: E402
-from embodied_agent.config import AppConfig  # noqa: E402
-from robot_protocol.colors import ZH_TO_EN  # noqa: E402
+from embodied_agent.calibration.homography.sweep import HomographySessionError  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
-from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
+from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
 
-# 场景几何随 testkit 单一定义（#672 期 3 收敛）；保留短名供断言引用
+# 场景几何/会话装配随 testkit 单一定义（#672 期 3 / #1821 收敛）；保留短名供断言引用
 BLOCK_XY = SWEEP_BLOCK_XY
 ANCHOR_POSE = SWEEP_ANCHOR_POSE
-# 平面真值（接触高度）：槽底 = 锚定块顶 − 30mm；台面 = 0.09
-SLOT_FLOOR_TOUCH = ANCHOR_TOUCH - 0.03
-TABLE_TOUCH = 0.09
-BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_FLOOR_TOUCH  # = 0.03
-
-
-class FakeDetection:
-    """检测 fake：按当帧臂位姿经投影 oracle 生成与生产数学自洽的像素。
-
-    - 标定色（RED）：投影锚定块（固定世界位置，任意臂位姿）；
-    - 槽色（非 RED）：在槽底平面铺六个 30mm 方块（固定世界位置）；
-    - 掉检控制：fail_calls 集合内的调用序号返回空检。
-    """
-
-    def __init__(
-        self, robot: FakeRobot, *, block_color: str = EN_RED, distortion=None, roll_deg: float = 0.0, cam_offset=None
-    ):
-        self._robot = robot
-        self._block_color = ZH_TO_EN.get(block_color, block_color)
-        self._distortion = distortion  # 可辨识性闸测试：None = 强畸变真值；零向量 = 无畸变观测（issue #670）
-        self._roll_deg = roll_deg  # 相机绕光轴安装转角（issue #771 旋转安装场景）
-        self._cam_offset = cam_offset  # 光心相对法兰偏移覆盖（issue #773 档间尺度场景）
-        self.fail_calls: set[int] = set()
-        self.calls = 0
-        slot_centers = [
-            (0.42 + 0.085 * i, -0.24)
-            for i in range(6)  # 85mm 间距六槽
-        ]
-        self._slot_squares = {
-            en: (center, SLOT_FLOOR_TOUCH)
-            for en, center in zip(ZH_TO_EN.values(), slot_centers)
-            if en != self._block_color
-        }
-
-    def detect(self, image, color, waypoint, *, policy=None):
-        index = self.calls
-        self.calls += 1
-        color_en = ZH_TO_EN.get(color, color)
-        pose = self._robot.pose
-        if index in self.fail_calls:
-            return ([], "calibrated")
-        if color_en == self._block_color:
-            # table 阶段以台面观察位调检测：块已挪到源区台面（顶 = 台面 + 块高）
-            if waypoint == SOURCE_AREA_OBS:
-                det = consistent_detection(
-                    BLOCK_XY,
-                    plane_touch_z=TABLE_TOUCH + BLOCK_HEIGHT,
-                    pose=pose,
-                    distortion=self._distortion,
-                    roll_deg=self._roll_deg,
-                    cam_offset=self._cam_offset,
-                )
-            else:
-                det = consistent_detection(
-                    BLOCK_XY,
-                    plane_touch_z=ANCHOR_TOUCH,
-                    pose=pose,
-                    distortion=self._distortion,
-                    roll_deg=self._roll_deg,
-                    cam_offset=self._cam_offset,
-                )
-        elif color_en in self._slot_squares:
-            center, plane = self._slot_squares[color_en]
-            det = consistent_detection(
-                center,
-                plane_touch_z=plane,
-                pose=pose,
-                distortion=self._distortion,
-                roll_deg=self._roll_deg,
-                cam_offset=self._cam_offset,
-            )
-        else:
-            return ([], "calibrated")
-        return ([det], "calibrated")
 
 
 class _CenterProjectionDetection:
@@ -248,25 +172,6 @@ class _TierBiasedDetection:
         return (out, status)
 
 
-def _config(**overrides) -> AppConfig:
-    values = {
-        "vision_backend": "opencv",
-        "camera_focal_px": FOCAL,
-        "camera_tier_raises_m": "0.0,0.05,0.10",
-        "anchor_min_drop_m": 0.05,
-        "image_dir": "./data/images",
-    }
-    values.update(overrides)
-    return AppConfig(**values)
-
-
-def _image_file(tmp_path, width: int = 1280, height: int = 960) -> str:
-    """真实灰度 jpeg：finish 探相机分辨率读它（默认 1280×960）。"""
-    path = tmp_path / "00_sweep.jpeg"
-    cv2.imwrite(str(path), np.zeros((height, width), dtype=np.uint8))
-    return str(path)
-
-
 class FakeLogger:
     """日志 fake：收集 (action, message) 供归中/覆盖警告断言。"""
 
@@ -275,45 +180,6 @@ class FakeLogger:
 
     def log(self, scope: str, action: str, message: str) -> None:
         self.entries.append((action, message))
-
-
-def _make_service(
-    tmp_path, *, robot=None, detection=None, config=None, image_size=(1280, 960), logger=None, motion=None
-):
-    # 缺省臂位 = ANCHOR_POSE（sweep 场景语义：start 时吸盘已对准标定块顶）
-    robot = robot or FakeRobot(ANCHOR_POSE)
-    image_path = _image_file(tmp_path, *image_size)
-    store = CameraModelStore(tmp_path / "camera_model.json")
-    service = HomographySweepService(
-        robot=robot,
-        waypoints=FakeWaypoints(SWEEP_WAYPOINTS),
-        get_context=lambda: FakeContext(FakeVision(image_path)),
-        detection=detection or FakeDetection(robot),
-        config=config or _config(image_dir=str(tmp_path)),
-        motion=motion or FakeMotionManager(robot),
-        logger=logger,
-        camera_model_store=store,
-    )
-    return service, robot, store
-
-
-async def _run_locate(service, max_rounds: int = 10) -> dict:
-    """推进 locate 步到 done（逐子阶段 confirm，模拟前端自动循环）。"""
-    for _ in range(max_rounds):
-        result = await service.confirm_step("locate")
-        if result.get("done"):
-            return result
-    raise AssertionError("locate 未在预期轮数内完成")
-
-
-async def _run_to_review(service, grid_step_mm: float | None = 150.0) -> None:
-    """经序列接口推进到 review：start（前置 anchor）→ locate → 逐点扫完（issue #735 序列无 tip）。"""
-    start = await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=grid_step_mm)
-    await _run_locate(service)
-    for _ in range(start["total_points"]):
-        result = await service.confirm_step("sweep")
-        if result["phase"] == "review":
-            break
 
 
 @pytest.mark.asyncio
