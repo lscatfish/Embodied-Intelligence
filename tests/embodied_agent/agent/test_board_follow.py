@@ -154,7 +154,7 @@ class TestPositionDeviationTrigger:
         ctx, compensation = _make_ctx(tray=tray, board=_board_at(dx=0.03))
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is None
@@ -171,7 +171,7 @@ class TestPositionDeviationTrigger:
         ctx, compensation = _make_ctx(tray=tray, board=_board_at())
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is None
@@ -188,7 +188,7 @@ class TestAbortOutcomes:
         ctx, compensation = _make_ctx(tray=residual, board=_board_at())  # 全板观测：板未动
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
@@ -207,7 +207,7 @@ class TestAbortOutcomes:
         ctx, compensation = _make_ctx(tray=tray, board=partial)
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
@@ -228,7 +228,7 @@ class TestAmbiguityTrigger:
         )
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is None
@@ -245,7 +245,7 @@ class TestFrameAngleTrigger:
         ctx, compensation = _make_ctx(tray=tray, board=_board_rotated(4.0))
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is None
@@ -265,11 +265,13 @@ class TestAbortSpeech:
         ctx, _ = _make_ctx(tray=residual, board=_board_at())
         runner = AssemblyTaskRunner(ctx, make_cancel(), board_follow=ctx.follower)
 
-        ok = await runner.execute_one(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), total=1, motion=make_motion(ctx)
+        outcome = await runner.execute_one(
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            total=1,
+            motion=make_motion(ctx),
         )
 
-        assert ok is False
+        assert outcome.status == "skipped"  # 板位姿中止 → skipped（issue #1809 逐步状态）
         await ctx.announcer.wait_idle()  # 中止播报经 Announcer 异步串行播出（issue #340）
         assert any("疑似误识别" in text for text in ctx.speech.spoken)
 
@@ -348,7 +350,7 @@ class TestMarkPlacedFix:
         ctx, _ = _make_ctx(tray=tray, board=_board_at(), placed_ok=False)
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is AssemblyStepFailure.PLACEMENT_FAILED
@@ -372,7 +374,7 @@ class TestPlacedBlockObservation:
         ctx.workspace.record_placement("红", "绿", (green_x + 0.03, green_y), confirmed=True)
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=2, block_color="蓝", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=2, block_color="蓝", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is None
@@ -388,7 +390,7 @@ class TestPlacedBlockObservation:
         ctx.workspace.record_placement("红", "绿", (green_x, green_y), confirmed=True)
 
         result = await make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower).execute(
-            AssemblyTask(seq=2, block_color="蓝", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=2, block_color="蓝", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is None

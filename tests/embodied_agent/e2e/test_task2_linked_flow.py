@@ -26,7 +26,7 @@ emit_asr 走真实语音事件链（orchestrator.run() 注册回调）。
 - 播报行为锁：总起句/步首预告（口径同 test_agent_flow，逐字锁定）+ 启动/
   完成预合成音；
 - 证据四件套：taskcard2_* / ai_raw_assembly_* / assembly_*.json /
-  report_task2_*（report success/done/skipped 与指令单一致）；
+  report_task2_*（report success/status/completed/uncompleted 与指令单一致）；
 - CAPTURE 真到达仿真：image_dir 落盘新渲染图；
 - 运动真值：完成后世界法兰 ≈ HOME 航点（引擎真值）。
 
@@ -122,7 +122,7 @@ TASK_CARD_OBS_POSE = _down_pose(-0.452 - 0.10, -0.178)
 
 # 装配指令（1 条控时长）：蓝块 → 橙槽（异色走完整落槽复检链，颜色与
 # default_world 布局自洽）
-BLUE_TO_ORANGE = [AssemblyTask(seq=1, block_color="蓝", target_color="橙")]
+BLUE_TO_ORANGE = [AssemblyTask(seq=1, block_color="蓝", target_kind="tray", target_color="橙")]
 
 # 完成条件轮询上限（秒）：单任务全流程含渲染预计 10~20s（#697 风险 3 批准
 # 口径），上限给足渲染抖动与系统负载余量
@@ -241,8 +241,8 @@ class TestTask2VoiceChain:
         assert len(reports) == 1
         report = json.loads(reports[0].read_text(encoding="utf-8"))
         assert report["success"] is True
-        assert report["done"] == 1
-        assert report["skipped"] == 0
+        assert report["completed"] == 1
+        assert report["uncompleted"] == 0
 
         # 运动真值：完成后世界法兰回到 HOME 航点（引擎真值）
         home = stack.waypoints.get(HOME)

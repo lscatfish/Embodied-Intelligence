@@ -102,7 +102,8 @@ def test_existing_events_project_current_task_activity_without_task_callbacks():
             step=1,
             total=2,
             block_color="红",
-            tray_color="黄",
+            target_kind="tray",
+            target_color="黄",
         ).payload()
     )
     service.observe_log(
@@ -117,7 +118,7 @@ def test_existing_events_project_current_task_activity_without_task_callbacks():
     assert activity["code"] == "picking_block"
     assert activity["step"] == 1
     assert activity["total"] == 2
-    assert activity["params"] == {"block_color": "红", "tray_color": "黄"}
+    assert activity["params"] == {"block_color": "红", "target_kind": "tray", "target_color": "黄"}
     assert events[-1][0] == "task_image.activity"
 
 
@@ -135,7 +136,8 @@ def test_opening_recap_sets_total_from_step_count():
             step=1,
             total=6,
             block_color="红",
-            tray_color="黄",
+            target_kind="tray",
+            target_color="黄",
         ).payload()
     )
     activity = service.snapshot()["session"]["activity"]
@@ -147,14 +149,17 @@ def test_skip_result_is_attached_to_next_instruction_instead_of_flashing():
     service = TaskImagePresentationService(lambda *_: None)
     service.begin_session("task2")
     service.observe_task_activity(
-        TaskActivity(kind=TaskActivityKind.STEP_STARTED, step=1, block_color="红", tray_color="黄").payload()
+        TaskActivity(
+            kind=TaskActivityKind.STEP_STARTED, step=1, block_color="红", target_kind="tray", target_color="黄"
+        ).payload()
     )
     service.observe_task_activity(
         TaskActivity(
             kind=TaskActivityKind.STEP_SKIPPED,
             step=1,
             block_color="红",
-            tray_color="黄",
+            target_kind="tray",
+            target_color="黄",
             reason="block_not_found",
         ).payload()
     )
@@ -162,13 +167,15 @@ def test_skip_result_is_attached_to_next_instruction_instead_of_flashing():
     assert service.snapshot()["session"]["activity"]["last_result"] is None
 
     service.observe_task_activity(
-        TaskActivity(kind=TaskActivityKind.STEP_STARTED, step=2, block_color="蓝", tray_color="绿").payload()
+        TaskActivity(
+            kind=TaskActivityKind.STEP_STARTED, step=2, block_color="蓝", target_kind="tray", target_color="绿"
+        ).payload()
     )
     activity = service.snapshot()["session"]["activity"]
     assert activity["step"] == 2
     assert activity["last_result"] == {
         "code": "block_not_found",
-        "params": {"block_color": "红", "tray_color": "黄"},
+        "params": {"block_color": "红", "target_kind": "tray", "target_color": "黄"},
     }
 
 
@@ -182,7 +189,8 @@ def test_step_completed_updates_step_numbers_without_changing_code():
             step=1,
             total=2,
             block_color="红",
-            tray_color="黄",
+            target_kind="tray",
+            target_color="黄",
         ).payload()
     )
     service.observe_task_activity(TaskActivity(kind=TaskActivityKind.STEP_COMPLETED, step=1, total=2).payload())
@@ -191,7 +199,7 @@ def test_step_completed_updates_step_numbers_without_changing_code():
     assert activity["code"] == "starting_assembly_step"
     assert activity["step"] == 1
     assert activity["total"] == 2
-    assert activity["params"] == {"block_color": "红", "tray_color": "黄"}
+    assert activity["params"] == {"block_color": "红", "target_kind": "tray", "target_color": "黄"}
 
 
 def test_step_failed_attaches_placement_failed_to_next_instruction():
@@ -199,14 +207,17 @@ def test_step_failed_attaches_placement_failed_to_next_instruction():
     service = TaskImagePresentationService(lambda *_: None)
     service.begin_session("task2")
     service.observe_task_activity(
-        TaskActivity(kind=TaskActivityKind.STEP_STARTED, step=1, block_color="红", tray_color="黄").payload()
+        TaskActivity(
+            kind=TaskActivityKind.STEP_STARTED, step=1, block_color="红", target_kind="tray", target_color="黄"
+        ).payload()
     )
     service.observe_task_activity(
         TaskActivity(
             kind=TaskActivityKind.STEP_FAILED,
             step=1,
             block_color="红",
-            tray_color="黄",
+            target_kind="tray",
+            target_color="黄",
             reason="placement_failed",
         ).payload()
     )
@@ -214,12 +225,14 @@ def test_step_failed_attaches_placement_failed_to_next_instruction():
     assert service.snapshot()["session"]["activity"]["last_result"] is None
 
     service.observe_task_activity(
-        TaskActivity(kind=TaskActivityKind.STEP_STARTED, step=2, block_color="蓝", tray_color="绿").payload()
+        TaskActivity(
+            kind=TaskActivityKind.STEP_STARTED, step=2, block_color="蓝", target_kind="tray", target_color="绿"
+        ).payload()
     )
     activity = service.snapshot()["session"]["activity"]
     assert activity["last_result"] == {
         "code": "placement_failed",
-        "params": {"block_color": "红", "tray_color": "黄"},
+        "params": {"block_color": "红", "target_kind": "tray", "target_color": "黄"},
     }
 
 

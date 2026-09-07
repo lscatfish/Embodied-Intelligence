@@ -588,7 +588,7 @@ class TestAssemblyStepIntegration:
     async def test_step_measurements_all_centered(self):
         scene = self._env()
         result = await scene.executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=scene.motion
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=scene.motion
         )
 
         assert result.failure is None
@@ -613,7 +613,9 @@ class TestAssemblyStepIntegration:
         )
         motion = _ExecutorMotion(robot)
 
-        result = await executor.execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=motion)
+        result = await executor.execute(
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=motion
+        )
 
         assert result.failure is None
         # 三处测量各单拍：找槽 + 找块各 1 次 + 复检委托 confirm_placed 1 次、零归中微移

@@ -36,11 +36,11 @@ class SceneRecognitionTask(BaseTask):
             ctx.log("agent", "task1_capture_fail", "任务卡拍照失败")
             await ctx.announcer.announce_file_and_wait(ctx.asset("card_failed.wav"))
             return False
-        ctx.evidence.save_card_image("taskcard1", image_path)
+        await ctx.evidence.save_card_image("taskcard1", image_path)
 
         # 2. 大模型场景识别
         result = await ctx.ai.analyze_scene(image_path)
-        ctx.evidence.save_ai_raw("scene", ctx.ai.model_name, result.raw)
+        await ctx.evidence.save_ai_raw("scene", ctx.ai.model_name, result.raw)
         self._cancel.checkpoint()
 
         if not result.success:
@@ -54,7 +54,7 @@ class SceneRecognitionTask(BaseTask):
         self._cancel.checkpoint()
 
         # 4. 完成：回报 + 回原点
-        ctx.evidence.save_report(
+        await ctx.evidence.save_report(
             "task1",
             {
                 "success": True,

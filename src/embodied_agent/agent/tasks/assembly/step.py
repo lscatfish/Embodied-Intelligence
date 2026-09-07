@@ -65,6 +65,9 @@ class AssemblyStepFailure(Enum):
     PLACEMENT_FAILED = "placement_failed"
     # 板位姿跟随裁决中止（issue #273）：误识别现形 / 位姿不可重建，不放置不毒化
     TRAY_POSE_UNCERTAIN = "tray_pose_uncertain"
+    # 叠放目标未接线（issue #1809）：动作票 E 接线前 block 目标显式不支持，
+    # 不发起任何运动、不冒充成功；值即 E 检索/替换的契约标记
+    BLOCK_TARGET_UNSUPPORTED = "unsupported_until_stack_workpackage"
 
 
 @dataclass
@@ -78,6 +81,8 @@ class AssemblyStepResult:
     failure: AssemblyStepFailure | None = None
     # 板位姿跟随中止原因（issue #273/#311）：BoardAbortReason 枚举成员（issue #390 枚举化）
     abort_reason: BoardAbortReason | None = None
+    # 本步是否经历视觉搜索恢复（issue #1809 报告逐步状态用；tray 侧 reobserve / block 侧 find_missing_block）
+    recovered: bool = False
 
 
 class AssemblyStepExecutor:
@@ -118,6 +123,11 @@ class AssemblyStepExecutor:
         block_color = to_zh(task.block_color)
         target_color = to_zh(task.target_color)
         self._log("agent", "pick_place", f"第{task.seq}步: {block_color}→{target_color}")
+
+        # 叠放目标未接线短路（issue #1809）：动作票 E 接线前 block 目标显式失败，
+        # 不发起任何运动、不触碰工作区、不冒充成功
+        if task.target_kind == "block":
+            return AssemblyStepResult(task=task, failure=AssemblyStepFailure.BLOCK_TARGET_UNSUPPORTED)
 
         if self._workspace.is_tray_occupied(target_color):
             return AssemblyStepResult(task=task, failure=AssemblyStepFailure.TRAY_OCCUPIED)
@@ -168,10 +178,12 @@ class AssemblyStepExecutor:
         block_selection = await self._locate_block(block_color, motion)
         self._cancel.checkpoint()
         block = block_selection.selected
+        block_recovered = False
         if block is None and self._searcher is not None:
             # 块出视野恢复（issue #341，ADR 0014）：遍历源区站位再找，找到即用
             block = await self._searcher.find_missing_block(block_color, motion=motion)
             self._cancel.checkpoint()
+            block_recovered = block is not None
         if block is None:
             return AssemblyStepResult(
                 task=task,
@@ -203,7 +215,13 @@ class AssemblyStepExecutor:
             # 复检升级（issue #273）：验证块落预期槽位；旧「托盘消失即成功」在残留/
             # 遮挡场景静默误判成功（2026-08-07 实锤）
             with image_stage_scope(
-                self._vision, TaskImageStage("placement_check", block_color=block_color, tray_color=target_color)
+                self._vision,
+                TaskImageStage(
+                    "placement_check",
+                    block_color=block_color,
+                    target_kind=task.target_kind,
+                    target_color=target_color,
+                ),
             ):
                 measurement = self._measurement
                 if measurement is not None:
@@ -241,6 +259,7 @@ class AssemblyStepExecutor:
             tray_selection=tray_selection,
             confirmation=confirmation,
             failure=AssemblyStepFailure.PLACEMENT_FAILED if confirmation is PlacementConfirmation.FAILED else None,
+            recovered=tray_recovered or block_recovered,
         )
 
     async def _locate_block(self, color: str, motion) -> VisionSelectionResult:

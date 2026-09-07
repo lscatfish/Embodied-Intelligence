@@ -71,7 +71,7 @@ class TestSingleStationMapping:
         from embodied_agent.ai.models import AssemblyTask
 
         await make_prior_builder(ctx.robot, ctx.vision, ctx.workspace, ctx.log, cancel=ctx.cancel).build(
-            [AssemblyTask(seq=1, block_color="红", target_color="绿")],
+            [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="绿")],
             motion=await ctx.motion.start_task2(),
         )
 

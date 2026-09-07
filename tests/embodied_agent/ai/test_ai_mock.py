@@ -142,26 +142,59 @@ class TestRecognizeIntent:
 
 
 class TestParseAssembly:
-    """parse_assembly：AI 输出 JSON → AssemblyResult。"""
+    """parse_assembly：AI 输出 JSON → AssemblyResult（issue #1809 四字段契约）。"""
 
-    def test_assembly_accepts_chinese_color_suffixes(self):
-        """模型输出“橙色/绿色”等自然表达时仍保留有效任务。"""
+    def _task(self, seq=1, block_color="红", target_kind="tray", target_color="黄", **extra):
+        payload = {
+            "seq": seq,
+            "block_color": block_color,
+            "target_kind": target_kind,
+            "target_color": target_color,
+        }
+        payload.update(extra)
+        return payload
+
+    def test_assembly_n0_mixed_tray_and_block(self):
+        """N+0 全可执行：tray 与 block 目标混排，颜色分域归一化。"""
         content = json.dumps(
             {
                 "tasks": [
-                    {"seq": 1, "block_color": "橙色", "target_color": "绿色"},
-                    {"seq": 2, "block_color": "红色", "target_color": "紫色"},
+                    self._task(1, "红", "tray", "黄"),
+                    self._task(2, "蓝", "block", "红"),
+                    self._task(3, "青", "block", "红"),  # source 支持九色（青）
                 ]
             }
         )
-
         result = AIClient.parse_assembly_json(content)
 
         assert result.success is True
-        assert result.total == 2
+        assert result.card_total == 3
+        assert result.executable_total == 3
+        assert result.unresolved_total == 0
         assert result.tasks == [
-            AssemblyTask(seq=1, block_color="橙色", target_color="绿色"),
-            AssemblyTask(seq=2, block_color="红色", target_color="紫色"),
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            AssemblyTask(seq=2, block_color="蓝", target_kind="block", target_color="红"),
+            AssemblyTask(seq=3, block_color="青", target_kind="block", target_color="红"),
+        ]
+        assert result.raw == content  # raw 保留未经剥离的原输出
+
+    def test_assembly_accepts_chinese_color_suffixes_and_kind_words(self):
+        """模型输出"橙色/绿色"等自然表达、target_kind 中文等价词时归一化保留。"""
+        content = json.dumps(
+            {
+                "tasks": [
+                    {"seq": 1, "block_color": "橙色", "target_kind": "托盘", "target_color": "绿色"},
+                    {"seq": 2, "block_color": "红色", "target_kind": "叠放", "target_color": "紫色"},
+                ]
+            }
+        )
+        result = AIClient.parse_assembly_json(content)
+
+        assert result.success is True
+        assert result.card_total == 2
+        assert result.tasks == [
+            AssemblyTask(seq=1, block_color="橙", target_kind="tray", target_color="绿"),
+            AssemblyTask(seq=2, block_color="红", target_kind="block", target_color="紫"),
         ]
 
     @pytest.mark.asyncio
@@ -174,9 +207,9 @@ class TestParseAssembly:
         ai_json = json.dumps(
             {
                 "tasks": [
-                    {"seq": 1, "block_color": "红", "target_color": "黄"},
-                    {"seq": 2, "block_color": "绿", "target_color": "红"},
-                    {"seq": 3, "block_color": "蓝", "target_color": "绿"},
+                    self._task(1, "红", "tray", "黄"),
+                    self._task(2, "绿", "tray", "红"),
+                    self._task(3, "蓝", "tray", "绿"),
                 ]
             }
         )
@@ -186,24 +219,23 @@ class TestParseAssembly:
         result = await client.parse_assembly(str(img))
         assert isinstance(result, AssemblyResult)
         assert result.success is True
-        assert result.total == 3
+        assert result.card_total == 3
         assert len(result.tasks) == 3
-        assert result.tasks[0] == AssemblyTask(seq=1, block_color="红", target_color="黄")
-        assert result.tasks[1] == AssemblyTask(seq=2, block_color="绿", target_color="红")
-        assert result.tasks[2] == AssemblyTask(seq=3, block_color="蓝", target_color="绿")
+        assert result.tasks[0] == AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")
+        assert result.tasks[1] == AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红")
+        assert result.tasks[2] == AssemblyTask(seq=3, block_color="蓝", target_kind="tray", target_color="绿")
 
     @pytest.mark.asyncio
-    async def test_assembly_filters_invalid_colors_and_keeps_same_color(self, tmp_path):
-        """无效颜色被过滤，同色合法指令原样保留。"""
+    async def test_assembly_unknown_color_goes_unresolved(self, tmp_path):
+        """未知颜色单步进 unresolved，不静默过滤、不连坐整卡（raw 不丢）。"""
         img = tmp_path / "task2.jpeg"
         img.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
 
         ai_json = json.dumps(
             {
                 "tasks": [
-                    {"seq": 1, "block_color": "红", "target_color": "黄"},  # 有效
-                    {"seq": 2, "block_color": "白", "target_color": "红"},  # 白色无效
-                    {"seq": 3, "block_color": "蓝", "target_color": "蓝"},  # 同色有效
+                    self._task(1, "白", "tray", "黄"),  # 白色无效
+                    self._task(2, "蓝", "tray", "蓝"),  # 同色有效
                 ]
             }
         )
@@ -212,67 +244,149 @@ class TestParseAssembly:
 
         result = await client.parse_assembly(str(img))
         assert result.success is True
-        assert result.total == 2
-        assert result.tasks == [
-            AssemblyTask(seq=1, block_color="红", target_color="黄"),
-            AssemblyTask(seq=3, block_color="蓝", target_color="蓝"),
-        ]
+        assert result.card_total == 2
+        assert result.executable_total == 1
+        assert result.unresolved_total == 1
+        assert result.tasks == [AssemblyTask(seq=2, block_color="蓝", target_kind="tray", target_color="蓝")]
+        assert "颜色无效" in result.unresolved_steps[0].reason
+        assert result.raw == ai_json
 
-    @pytest.mark.asyncio
-    async def test_assembly_malformed_json(self, tmp_path):
-        """AI 返回非法 JSON → 结构化错误，不崩溃。"""
-        img = tmp_path / "task2.jpeg"
-        img.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
+    def test_assembly_unsupported_slot_color_goes_unresolved(self):
+        """青/粉/棕放槽（tray 或 block 目标）属不支持语义 → unresolved。"""
+        content = json.dumps(
+            {
+                "tasks": [
+                    self._task(1, "青", "tray", "青"),
+                    self._task(2, "红", "tray", "粉"),
+                    self._task(3, "蓝", "block", "棕"),
+                ]
+            }
+        )
+        result = AIClient.parse_assembly_json(content)
 
-        client, mock_create = _make_client()
-        mock_create.return_value = _make_response("这是一段没有JSON的废话 {invalid json!!!")
+        assert result.success is False  # 全部放槽不支持 → 零可执行
+        assert result.card_total == 3
+        assert result.unresolved_total == 3
+        assert all("目标颜色无效" in step.reason for step in result.unresolved_steps)
 
-        result = await client.parse_assembly(str(img))
-        assert isinstance(result, AssemblyResult)
+    def test_assembly_missing_target_kind_rejected_wholesale(self):
+        """旧 3 键输出（无 target_kind）整体拒绝并留证据，不建兼容转换。"""
+        content = json.dumps(
+            {
+                "tasks": [
+                    {"seq": 1, "block_color": "红", "target_color": "黄"},
+                    {"seq": 2, "block_color": "绿", "target_color": "红"},
+                ]
+            }
+        )
+        result = AIClient.parse_assembly_json(content)
+
+        assert result.success is False
+        assert result.executable_total == 0
+        assert result.unresolved_total == 2
+        assert result.card_total == 2
+        assert all(step.reason == "缺字段 target_kind" for step in result.unresolved_steps)
+        assert result.raw == content  # 原文留证据
+
+    def test_assembly_seq_abnormal_fixed_to_array_order(self):
+        """seq 缺失/重复/跳号修为数组顺序，原值进 raw_seq 与 issues。"""
+        content = json.dumps(
+            {
+                "tasks": [
+                    self._task(5, "红", "tray", "黄"),  # 跳号
+                    self._task(None, "绿", "tray", "红"),  # 缺失
+                    self._task("3", "蓝", "tray", "绿"),  # 数字字符串与数组序一致
+                ]
+            }
+        )
+        result = AIClient.parse_assembly_json(content)
+
+        assert result.success is True
+        assert [task.seq for task in result.tasks] == [1, 2, 3]
+        # 仅修复项记录 raw_seq：跳号记 5，缺失无原值、一致项不记录
+        assert [task.raw_seq for task in result.tasks] == [5, None, None]
+        assert len(result.issues) == 2
+        assert result.raw == content
+
+    def test_assembly_malformed_json(self):
+        """AI 返回非法 JSON → 结构化错误，不崩溃，原文保留。"""
+        content = "这是一段没有JSON的废话 {invalid json!!!"
+        result = AIClient.parse_assembly_json(content)
+
         assert result.success is False
         assert result.error != ""
         assert result.tasks == []
+        assert result.raw == content
 
-    @pytest.mark.asyncio
-    async def test_assembly_no_json_braces(self, tmp_path):
-        """AI 回复完全不含花括号 → 无有效 JSON 错误。"""
-        img = tmp_path / "task2.jpeg"
-        img.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
+    def test_assembly_no_json_braces(self):
+        """AI 回复完全不含花括号 → 无有效 JSON 错误，原文保留。"""
+        content = "抱歉，我无法识别图片内容。"
+        result = AIClient.parse_assembly_json(content)
 
-        client, mock_create = _make_client()
-        mock_create.return_value = _make_response("抱歉，我无法识别图片内容。")
-
-        result = await client.parse_assembly(str(img))
         assert result.success is False
         assert "无有效 JSON" in result.error
+        assert result.raw == content
 
-    @pytest.mark.asyncio
-    async def test_assembly_error_field_in_json(self, tmp_path):
+    def test_assembly_top_level_not_object(self):
+        """顶层不是 JSON 对象 → 整体失败（不丢原文）。"""
+        result = AIClient.parse_assembly_json("[1, 2, 3]")
+        assert result.success is False
+        assert result.error == "顶层不是 JSON 对象"
+
+    def test_assembly_error_field_in_json(self):
         """AI 返回的 JSON 含 error 字段 → 透传错误。"""
-        img = tmp_path / "task2.jpeg"
-        img.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
-
         ai_json = json.dumps({"error": "图片模糊无法识别"})
-        client, mock_create = _make_client()
-        mock_create.return_value = _make_response(ai_json)
+        result = AIClient.parse_assembly_json(ai_json)
 
-        result = await client.parse_assembly(str(img))
         assert result.success is False
         assert "图片模糊无法识别" in result.error
+        assert result.raw == ai_json
 
-    @pytest.mark.asyncio
-    async def test_assembly_empty_tasks_list(self, tmp_path):
-        """AI 返回空 tasks 列表 → success=False。"""
-        img = tmp_path / "task2.jpeg"
-        img.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
-
+    def test_assembly_empty_tasks_list(self):
+        """AI 返回空 tasks 列表 → success=False，card_total=0。"""
         ai_json = json.dumps({"tasks": []})
-        client, mock_create = _make_client()
-        mock_create.return_value = _make_response(ai_json)
+        result = AIClient.parse_assembly_json(ai_json)
 
-        result = await client.parse_assembly(str(img))
         assert result.success is False
-        assert result.total == 0
+        assert result.card_total == 0
+
+    def test_assembly_markdown_fence_stripped(self):
+        """完整 Markdown 围栏被剥离后整体解析。"""
+        ai_json = json.dumps({"tasks": [self._task()]})
+        content = f"```json\n{ai_json}\n```"
+        result = AIClient.parse_assembly_json(content)
+
+        assert result.success is True
+        assert result.card_total == 1
+
+    def test_assembly_single_step_illegal_keeps_others(self):
+        """单步非法（如 target_kind 非法）不连坐整卡：非法步 unresolved，其余可执行。"""
+        content = json.dumps(
+            {
+                "tasks": [
+                    self._task(1, "红", "tray", "黄"),
+                    {"seq": 2, "block_color": "绿", "target_kind": "xyz", "target_color": "红"},
+                    self._task(3, "蓝", "block", "红"),
+                ]
+            }
+        )
+        result = AIClient.parse_assembly_json(content)
+
+        assert result.success is True
+        assert result.card_total == 3
+        assert result.executable_total == 2
+        assert result.unresolved_total == 1
+        assert result.unresolved_steps[0].seq == 2
+        assert "target_kind 非法" in result.unresolved_steps[0].reason
+
+    def test_assembly_over_nine_steps_not_truncated(self):
+        """超过九步/重复资源不删除：全部保留（运行前资源校验另拦截）。"""
+        content = json.dumps({"tasks": [self._task(i) for i in range(1, 11)]})
+        result = AIClient.parse_assembly_json(content)
+
+        assert result.success is True
+        assert result.card_total == 10
+        assert result.executable_total == 10
 
     @pytest.mark.asyncio
     async def test_assembly_empty_content_raises(self, tmp_path):
