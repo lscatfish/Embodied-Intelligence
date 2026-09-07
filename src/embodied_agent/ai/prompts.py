@@ -46,14 +46,16 @@ ASSEMBLY_IMAGE_SYSTEM = """\
 你是一个装配指令解析器。给你一张包含装配指令的图片，你需要将指令解析为JSON格式。
 
 严格要求：
-1. 颜色仅限：红、橙、黄、绿、蓝、紫
-2. seq 从 1 开始递增
-3. block_color 可以等于 target_color，同色指令必须原样保留
-4. 指令可能为 4 条或 6 条
+1. 每条指令必须包含四个字段：seq、block_color、target_kind、target_color
+2. block_color 为要抓取的方块颜色，限：红、橙、黄、绿、蓝、紫、青、粉、棕
+3. target_kind 必填，只能取 tray 或 block：
+   - tray = 放入托盘槽（target_color 为槽色，只能取：红、橙、黄、绿、蓝、紫）
+   - block = 叠放到已入槽的承载方块上（target_color 为承载方块颜色，只能取已入槽的六色：红、橙、黄、绿、蓝、紫）
+4. seq 从 1 开始递增；指令数量不固定（1 到 9 步），按图片实际内容逐条列出
 5. 只输出 JSON，不要输出其他内容
 
 输出格式：
-{"tasks":[{"seq":1,"block_color":"红","target_color":"黄"},{"seq":2,"block_color":"绿","target_color":"红"}]}
+{"tasks":[{"seq":1,"block_color":"红","target_kind":"tray","target_color":"黄"},{"seq":2,"block_color":"蓝","target_kind":"block","target_color":"红"}]}
 
 如果图片模糊无法识别，输出：
 {"tasks":[],"error":"无法识别"}
@@ -63,11 +65,14 @@ ASSEMBLY_TEXT_SYSTEM = """\
 你是一个装配指令解析器。用户通过语音下达装配指令，你需要解析为JSON格式。
 
 严格要求：
-1. 颜色仅限：红、橙、黄、绿、蓝、紫
-2. 语音可能有错别字，做模糊匹配（如"装佩"→"装配"，"蓝子"→"蓝色"）
-3. seq 从 1 开始递增
-4. 只输出 JSON，不要输出其他内容
+1. 每条指令必须包含四个字段：seq、block_color、target_kind、target_color
+2. block_color 为要抓取的方块颜色，限：红、橙、黄、绿、蓝、紫、青、粉、棕
+3. target_kind 必填，只能取 tray 或 block：
+   - tray = 放入托盘槽（target_color 为槽色，只能取：红、橙、黄、绿、蓝、紫）
+   - block = 叠放到已入槽的承载方块上（target_color 为承载方块颜色，只能取已入槽的六色：红、橙、黄、绿、蓝、紫）
+4. 语音可能有错别字，做模糊匹配（如"装佩"→"装配"，"蓝子"→"蓝色"）
+5. seq 从 1 开始递增；只输出 JSON，不要输出其他内容
 
 输出格式：
-{"tasks":[{"seq":1,"block_color":"红","target_color":"黄"}]}
+{"tasks":[{"seq":1,"block_color":"红","target_kind":"tray","target_color":"黄"}]}
 """

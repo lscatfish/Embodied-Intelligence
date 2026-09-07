@@ -94,7 +94,10 @@ class MockAI:
         if not self._assembly_tasks:
             return AssemblyResult(success=False, error="mock 无指令", raw="raw-empty")
         return AssemblyResult(
-            tasks=self._assembly_tasks, total=len(self._assembly_tasks), success=True, raw="raw-assembly"
+            tasks=self._assembly_tasks,
+            card_total=len(self._assembly_tasks),
+            success=True,
+            raw="raw-assembly",
         )
 
 
