@@ -25,6 +25,7 @@ from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import AssemblyTaskRunner, SceneRecognitionTask
 from embodied_agent.agent.tasks.assembly.step import AssemblyStepExecutor
 from embodied_agent.agent.tasks.observation_stations import ObservationStationStore
+from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityKind
 from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.config import AppConfig
@@ -271,7 +272,7 @@ async def test_shared_step_executor_returns_the_exact_visual_selections(tmp_path
     )
 
     result = await executor.execute(
-        AssemblyTask(seq=1, block_color="红", target_color="黄"),
+        AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
         motion=await ctx.motion.start_task2(),
     )
 
@@ -288,18 +289,19 @@ async def test_shared_step_executor_returns_the_exact_visual_selections(tmp_path
 class TestAssemblyTask:
     @pytest.mark.asyncio
     async def test_occupied_tray_skipped(self, tmp_path):
-        """目标托盘已被占用（前面指令放过）→ 跳过，该条不发抓取命令。"""
+        """目标托盘已被占用（前面指令放过）→ 跳过，该条不发抓取命令；整卡部分完成。"""
         tasks = [
-            AssemblyTask(seq=1, block_color="红", target_color="黄"),
-            AssemblyTask(seq=2, block_color="绿", target_color="黄"),  # 黄托盘已被第一条占用
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="黄"),  # 黄托盘已被第一条占用
         ]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         runner = AssemblyTaskRunner(ctx, ctx.cancel)
-        assert await runner.start() is True
+        assert await runner.start() is False  # 部分完成：仅全成功返回 True（issue #1809）
         # 只有第一条执行了抓放
         assert robot.commands.count("GRIP") == 1
         await ctx.announcer.wait_idle()
         assert any("已占用" in s for s in ctx.speech.spoken)
+        assert any("部分完成" in s and "成功1步" in s and "未完成1步" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
     async def test_block_missing_skipped(self, tmp_path):
@@ -311,7 +313,7 @@ class TestAssemblyTask:
                     return DetectResult(command=to_en(color), objects=[], not_found=True)
                 return await super().detect_objects(color)
 
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         no_block_vm = NoBlockVm()
         no_block_vm._image_path = vm._image_path
@@ -320,10 +322,11 @@ class TestAssemblyTask:
         )
         robot._vm = no_block_vm  # 区域翻转同步到新 VM（替身私有属性，非生产 `._`，#685 豁免登记）
         runner = AssemblyTaskRunner(ctx, ctx.cancel)
-        assert await runner.start() is True
+        assert await runner.start() is False  # 零成功：仅全成功返回 True（issue #1809）
         assert "GRIP" not in robot.commands
         await ctx.announcer.wait_idle()
         assert any("缺失" in s for s in ctx.speech.spoken)
+        assert any("装配失败" in s and "成功0步" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
     async def test_tray_missing_skipped_before_block_visit(self, tmp_path):
@@ -335,7 +338,7 @@ class TestAssemblyTask:
                     return DetectResult(command=to_en(color), objects=[], not_found=True)
                 return await super().detect_objects(color)
 
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         no_tray_vm = NoTrayVm()
         no_tray_vm._image_path = vm._image_path
@@ -344,7 +347,7 @@ class TestAssemblyTask:
         )
         robot._vm = no_tray_vm  # 替身私有属性，非生产 `._`，#685 豁免登记
         runner = AssemblyTaskRunner(ctx, ctx.cancel)
-        assert await runner.start() is True
+        assert await runner.start() is False  # 零成功：仅全成功返回 True（issue #1809）
         assert "GRIP" not in robot.commands
         await ctx.announcer.wait_idle()
         assert any("托盘识别失败" in s for s in ctx.speech.spoken)
@@ -377,12 +380,12 @@ class TestAssemblyTask:
                 )
 
         tasks = [
-            AssemblyTask(seq=1, block_color="红", target_color="黄"),
-            AssemblyTask(seq=2, block_color="绿", target_color="红"),
-            AssemblyTask(seq=3, block_color="蓝", target_color="绿"),
-            AssemblyTask(seq=4, block_color="紫", target_color="蓝"),
-            AssemblyTask(seq=5, block_color="橙", target_color="紫"),
-            AssemblyTask(seq=6, block_color="黄", target_color="橙"),
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红"),
+            AssemblyTask(seq=3, block_color="蓝", target_kind="tray", target_color="绿"),
+            AssemblyTask(seq=4, block_color="紫", target_kind="tray", target_color="蓝"),
+            AssemblyTask(seq=5, block_color="橙", target_kind="tray", target_color="紫"),
+            AssemblyTask(seq=6, block_color="黄", target_kind="tray", target_color="橙"),
         ]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         # 替换为宽间距 VM，避免消歧阈值边界问题
@@ -430,6 +433,223 @@ class TestAssemblyTask:
         assert any(f.name.startswith("assembly_") for f in evidence_files)
         assert any(f.name.startswith("report_task2_") for f in evidence_files)
         assert any(f.name.startswith("taskcard2_") for f in evidence_files)
+
+
+class TestTaskRunReport:
+    """任务二整卡三态与逐步状态（issue #1809）：全部/部分/零成功、依赖阻断、
+    block 未接线、异常尾部与 orchestrator 完成登记。"""
+
+    @staticmethod
+    def _read_report(tmp_path) -> dict:
+        import json
+
+        reports = sorted((tmp_path / "evidence").glob("report_task2_*.json"))
+        assert reports, "报告未落盘"
+        return json.loads(reports[-1].read_text(encoding="utf-8"))
+
+    @pytest.mark.asyncio
+    async def test_full_success_report_and_completed_event(self, tmp_path):
+        """全成功：start() 返回 True，报告 status=completed，TASK_COMPLETED 事件。"""
+        tasks = [
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红"),
+        ]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        gui = _RecordingGui()
+        ctx.gui = gui
+        runner = AssemblyTaskRunner(ctx, ctx.cancel)
+
+        assert await runner.start() is True
+
+        report = self._read_report(tmp_path)
+        assert report["success"] is True
+        assert report["status"] == "completed"
+        assert report["card_total"] == 2
+        assert report["completed"] == 2
+        assert [step["status"] for step in report["steps"]] == ["completed", "completed"]
+        assert any(a.kind is TaskActivityKind.TASK_COMPLETED for a in gui.activities)
+        await ctx.announcer.wait_idle()
+        assert any(f.endswith("task_done.wav") for f in ctx.speech.files)
+
+    @pytest.mark.asyncio
+    async def test_partial_report_returns_false_and_announces(self, tmp_path):
+        """部分成功：start() 返回 False，TASK_PARTIAL，播报"成功X步未完成Y步"。"""
+        tasks = [
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="黄"),  # 被占用跳过
+        ]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        gui = _RecordingGui()
+        ctx.gui = gui
+        runner = AssemblyTaskRunner(ctx, ctx.cancel)
+
+        assert await runner.start() is False
+
+        report = self._read_report(tmp_path)
+        assert report["success"] is False
+        assert report["status"] == "completed_with_skips"
+        assert report["completed"] == 1
+        assert report["uncompleted"] == 1
+        assert any(a.kind is TaskActivityKind.TASK_PARTIAL for a in gui.activities)
+        await ctx.announcer.wait_idle()
+        assert any("部分完成" in s and "成功1步" in s and "未完成1步" in s for s in ctx.speech.spoken)
+
+    @pytest.mark.asyncio
+    async def test_zero_success_report_returns_false(self, tmp_path):
+        """零成功：start() 返回 False，TASK_FAILED，播报"成功0步"。"""
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+
+        class NoBlockVm(MockVm):
+            async def detect_objects(self, color):
+                if self.region == "block":
+                    return DetectResult(command=to_en(color), objects=[], not_found=True)
+                return await super().detect_objects(color)
+
+        no_block_vm = NoBlockVm()
+        no_block_vm._image_path = vm._image_path
+        ctx.vision = VisionService(
+            no_block_vm, VmDetectAdapter(no_block_vm, ctx.config), frame_source=VmFrameSource(no_block_vm)
+        )
+        robot._vm = no_block_vm  # 替身私有属性，非生产 `._`，#685 豁免登记
+        gui = _RecordingGui()
+        ctx.gui = gui
+        runner = AssemblyTaskRunner(ctx, ctx.cancel)
+
+        assert await runner.start() is False
+
+        report = self._read_report(tmp_path)
+        assert report["success"] is False
+        assert report["status"] == "failed"
+        assert report["completed"] == 0
+        assert any(a.kind is TaskActivityKind.TASK_FAILED for a in gui.activities)
+        await ctx.announcer.wait_idle()
+        assert any("装配失败" in s and "成功0步" in s for s in ctx.speech.spoken)
+
+    @pytest.mark.asyncio
+    async def test_block_target_unsupported_fails_without_motion(self, tmp_path):
+        """block 目标（承载已入槽）：E 接线前该步 failed（unsupported_until_stack_workpackage），
+        不发起任何运动、不冒充成功。"""
+        tasks = [
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            AssemblyTask(seq=2, block_color="蓝", target_kind="block", target_color="红"),
+        ]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        runner = AssemblyTaskRunner(ctx, ctx.cancel)
+
+        assert await runner.start() is False  # 1 完成 + 1 unsupported-failed = 部分完成
+
+        report = self._read_report(tmp_path)
+        assert [step["status"] for step in report["steps"]] == ["completed", "failed"]
+        assert report["steps"][1]["reason"] == "unsupported_until_stack_workpackage"
+        assert robot.commands.count("GRIP") == 1  # 只有 tray 步发起运动
+
+    @pytest.mark.asyncio
+    async def test_block_target_blocked_when_carrier_failed(self, tmp_path):
+        """同一失败源步骤对应的后续承载必 blocked：承载步未完成 → 本步 blocked 不执行。"""
+        tasks = [
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            AssemblyTask(seq=2, block_color="蓝", target_kind="block", target_color="红"),
+        ]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+
+        class NoBlockVm(MockVm):
+            async def detect_objects(self, color):
+                if self.region == "block":
+                    return DetectResult(command=to_en(color), objects=[], not_found=True)
+                return await super().detect_objects(color)
+
+        no_block_vm = NoBlockVm()
+        no_block_vm._image_path = vm._image_path
+        ctx.vision = VisionService(
+            no_block_vm, VmDetectAdapter(no_block_vm, ctx.config), frame_source=VmFrameSource(no_block_vm)
+        )
+        robot._vm = no_block_vm  # 替身私有属性，非生产 `._`，#685 豁免登记
+        runner = AssemblyTaskRunner(ctx, ctx.cancel)
+
+        assert await runner.start() is False
+
+        report = self._read_report(tmp_path)
+        assert [step["status"] for step in report["steps"]] == ["skipped", "blocked"]
+        assert report["steps"][1]["dependency_seq"] == 1
+        assert "承载方块未放置" in report["steps"][1]["reason"]
+        assert robot.commands.count("GRIP") == 0  # 被阻断步不发起任何运动
+
+    @pytest.mark.asyncio
+    async def test_exception_mid_run_writes_partial_report_and_raises(self, tmp_path):
+        """中途异常：写已有 step 记录及未执行尾部（blocked），异常原样上抛。"""
+
+        class BoomOnSecondBlock(MockVm):
+            def __init__(self):
+                super().__init__()
+                self.block_detects = 0
+
+            async def detect_objects(self, color):
+                if self.region == "block":
+                    self.block_detects += 1
+                    if self.block_detects >= 2:
+                        raise RuntimeError("模拟第二次找块故障")
+                return await super().detect_objects(color)
+
+        tasks = [
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红"),
+            AssemblyTask(seq=3, block_color="蓝", target_kind="tray", target_color="绿"),
+        ]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
+        boom = BoomOnSecondBlock()
+        boom._image_path = vm._image_path
+        ctx.vision = VisionService(boom, VmDetectAdapter(boom, ctx.config), frame_source=VmFrameSource(boom))
+        robot._vm = boom  # 替身私有属性，非生产 `._`，#685 豁免登记
+        runner = AssemblyTaskRunner(ctx, ctx.cancel)
+
+        with pytest.raises(RuntimeError, match="模拟第二次找块故障"):
+            await runner.start()
+
+        report = self._read_report(tmp_path)
+        # 已执行 1 步 completed；未执行尾部 2/3 补记 blocked（任务中止）
+        assert [step["status"] for step in report["steps"]] == ["completed", "blocked", "blocked"]
+        assert report["steps"][1]["reason"] == "任务中止，未执行"
+        assert report["success"] is False
+        assert report["status"] == "completed_with_skips"
+
+    @pytest.mark.asyncio
+    async def test_orchestrator_only_marks_done_on_full_success(self, tmp_path, wait_until):
+        """orchestrator 只对全成功登记 task2 完成（issue #1809）：零成功不登记。"""
+        zero_ok = [AssemblyTask(seq=1, block_color="蓝", target_kind="block", target_color="红")]
+        all_ok = [
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+            AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红"),
+        ]
+        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=zero_ok)
+        orch = AgentOrchestrator(ctx)
+        async with drive_orchestrator(orch):
+            # 第一轮：零成功（block 无承载 → blocked）→ 不登记 task2
+            await ctx.speech.emit_wakeup()
+            await ctx.speech.emit_asr("开始装配")
+            await wait_until(lambda: orch.state is AgentState.IDLE, timeout=15.0)
+            assert "task2" not in orch.completed_tasks
+
+            # 第二轮（同一 orchestrator）：全成功 → 登记 task2（新一局清空工作区，
+            # 并复位 MockVm 的托盘遮挡替身语义——恢复复位 release 会误遮全色）
+            ctx.workspace.reset_game()
+            robot._vm.tray_covered = False  # 替身私有属性，非生产 `._`，#685 豁免登记
+            robot._vm._covered_color = None  # 替身私有属性，非生产 `._`，#685 豁免登记
+            ctx.ai = MockAI(intent="task2", assembly_tasks=all_ok)
+            await ctx.speech.emit_wakeup()
+            await ctx.speech.emit_asr("开始装配")
+            await wait_until(lambda: "task2" in orch.completed_tasks, timeout=15.0)
+            assert "task2" in orch.completed_tasks
+
+
+class _RecordingGui:
+    """GUI 事件留痕替身（push_activity 只留痕，不投影）。"""
+
+    def __init__(self):
+        self.activities: list[TaskActivity] = []
+
+    def push_activity(self, activity: TaskActivity) -> None:
+        self.activities.append(activity)
 
 
 # ─── 同色消歧（基坐标） ───
@@ -498,7 +718,7 @@ class TestOrchestrator:
     @pytest.mark.asyncio
     async def test_stop_cancels_running_task(self, tmp_path, wait_until):
         """执行中喊停止 → 任务取消 + 机器人复位 + 回 IDLE。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         async with drive_orchestrator(orch):
@@ -534,7 +754,7 @@ class TestOrchestrator:
     @pytest.mark.asyncio
     async def test_stop_intent_during_execution(self, tmp_path, wait_until):
         """执行中 ASR"停止"走 fuzzy 快速匹配触发停止。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         async with drive_orchestrator(orch):
@@ -622,7 +842,7 @@ class TestOrchestrator:
     @pytest.mark.asyncio
     async def test_reset_during_execution(self, tmp_path, wait_until):
         """执行中喊"重置"（fuzzy）：取消任务 + 复位回 IDLE。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         async with drive_orchestrator(orch):
@@ -640,7 +860,7 @@ class TestOrchestrator:
     async def test_text_reset_during_execution(self, tmp_path, wait_until):
         """执行中文字"重置"（issue #1019）：与语音复位同一收尾序列（取消任务 +
         打断播报 + 机器人复位 + 一轮状态清空），差异仅不播报（现行为锁定）。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks, move_delay=0.3)
         orch = AgentOrchestrator(ctx)
         orch.mark_task_done("task1")

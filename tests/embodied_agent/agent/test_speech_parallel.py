@@ -65,8 +65,8 @@ class BlockingSpeech(FakeSpeechClient):
 
 
 _TASKS = [
-    AssemblyTask(seq=1, block_color="红", target_color="黄"),
-    AssemblyTask(seq=2, block_color="绿", target_color="红"),
+    AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+    AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红"),
 ]
 
 
@@ -118,7 +118,7 @@ class TestMotionDoesNotWaitForSpeech:
     async def test_capture_positions_1_first_pick_runs_while_opening_inflight(self, tmp_path, wait_until):
         """capture_positions=1（无建图）：总起句未播完时第 1 步抓放照样执行——
         #189 的"收口先于首次抓放"不变量被 #340 正式反转。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         assert ctx.config.capture_positions == 1  # make_ctx 默认单点路径
         events: list[str] = []
@@ -148,7 +148,7 @@ class TestAnnouncerFifo:
     @pytest.mark.asyncio
     async def test_preview_not_sent_until_opening_finished(self, tmp_path, wait_until):
         """总起句在途期间，步首预告已在步首触发但不得发出（FIFO 零重叠）。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         events: list[str] = []
         speech = _wire_blocking_speech(ctx, events)
