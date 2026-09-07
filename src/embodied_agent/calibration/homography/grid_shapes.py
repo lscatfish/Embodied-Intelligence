@@ -8,6 +8,11 @@ issue #670 期 2：offsets 接受 X/Y 双步长（可变长宽比铺满视野）
 支持参数化名 ``grid{cols}x{rows}``（2≤cols,rows≤6）——前端「自定义行×列」直接
 拼名传入，无需逐个注册。
 
+issue #1820：标定选项只保留每档 ≥8 点的形状（8 = 全局相机模型流程每档训练保
+MIN_POINTS_PER_TIER + 分层留出 ≥2，见 camera/model.py 留出性校验）——cross5（5 点）
+删出注册表，参数化网格 cols×rows < 8 在 resolve_shape 即拒，避免用户选低点数
+网格走完整流程才被 finish 拒收。
+
 对角点契约（issue #1295）：homography 流程要求形状有对角点（`diagonal_corners`/
 `has_diagonal_corners`——角点推导唯一声明地，角点实拍验证依赖对角点取各轴最坏
 位移，start 闸拦截）；plane 流程不要求。
@@ -18,11 +23,14 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 
-# 参数化网格名的合法范围（2/6 是命名语法边界；grid6x6 上限防超时。全局相机模型
-# 流程另有每档 ≥6 点工程鲁棒性阈值——grid2x2（4 点）在该流程被 homography start
-# 拒绝，见 sweep.py 会话闸与 camera/model.MIN_POINTS_PER_TIER，issue #1042）
+# 参数化网格名的合法范围（2/6 是命名语法边界；grid6x6 上限防超时）。参数化网格
+# 另行要求 cols×rows ≥ MIN_SHAPE_POINTS（issue #1820 标定选项只保留 ≥8 点形状）。
 PARAMETRIC_MIN = 2
 PARAMETRIC_MAX = 6
+# 标定选项点数下限（issue #1820）：8 = 全局相机模型流程每档训练保
+# MIN_POINTS_PER_TIER(6) + 分层留出 ≥2（camera/model.py 留出性校验，每档 <8 点
+# 整场扫完也无法通过 finish 有效焦距估计闸）。
+MIN_SHAPE_POINTS = 8
 _PARAMETRIC_RE = re.compile(r"^grid(\d+)x(\d+)$")
 
 
@@ -96,23 +104,6 @@ class Ring8(GridShape):
         return [(c * step_x_m, r * step_y_m) for r in (-1, 0, 1) for c in (-1, 0, 1) if (r, c) != (0, 0)]
 
 
-class Cross5(GridShape):
-    """十字（5 点）：中心 + 四边中点。plane 网格扫点流程可用；homography 全局相机
-    模型流程每档需 ≥6 点（#590 定的工程鲁棒性阈值），5 点低于该阈值，start 即拒绝
-    （issue #1042）。旧 docstring「finish 最低 4 点」是 #590 前单档单应求解时代的
-    语义，已随求解器重写失效。"""
-
-    name = "cross5"
-    label = "十字五点"
-
-    @property
-    def total_points(self) -> int:
-        return 5
-
-    def offsets(self, step_x_m: float, step_y_m: float) -> list[tuple[float, float]]:
-        return [(c * step_x_m, r * step_y_m) for r in (-1, 0, 1) for c in (-1, 0, 1) if r == 0 or c == 0]
-
-
 class Grid4x4(GridShape):
     """4×4（16 点）。相邻点间距 = step（与 3×3 同语义），视野大/要更高拟合密度时用。"""
 
@@ -157,14 +148,14 @@ class ParametricGrid(GridShape):
         return [(c * step_x_m, r * step_y_m) for r in rows for c in cols]
 
 
-GRID_SHAPES: dict[str, GridShape] = {shape.name: shape for shape in (Grid3x3(), Ring8(), Cross5(), Grid4x4())}
+GRID_SHAPES: dict[str, GridShape] = {shape.name: shape for shape in (Grid3x3(), Ring8(), Grid4x4())}
 DEFAULT_SHAPE = Grid3x3.name
 
 
 def resolve_shape(name: str) -> GridShape:
     """按名解析形状对象（具名注册表 → 参数化 ``grid{cols}x{rows}`` 动态生成）。
 
-    未知名/参数越界抛 LookupError（路由/服务层转 400）。
+    未知名/参数越界/每档点数低于 MIN_SHAPE_POINTS 抛 LookupError（路由/服务层转 400）。
     """
     shape = GRID_SHAPES.get(name)
     if shape is not None:
@@ -173,7 +164,12 @@ def resolve_shape(name: str) -> GridShape:
     if match:
         cols, rows = int(match.group(1)), int(match.group(2))
         if PARAMETRIC_MIN <= cols <= PARAMETRIC_MAX and PARAMETRIC_MIN <= rows <= PARAMETRIC_MAX:
-            return ParametricGrid(cols, rows)
+            if cols * rows >= MIN_SHAPE_POINTS:
+                return ParametricGrid(cols, rows)
+            raise LookupError(
+                f"参数化网格每档 {cols * rows} 点，低于标定选项下限 {MIN_SHAPE_POINTS} 点"
+                f"（issue #1820 只保留每档 ≥{MIN_SHAPE_POINTS} 点的形状）: {name}"
+            )
         raise LookupError(f"参数化网格形状行列须在 {PARAMETRIC_MIN}~{PARAMETRIC_MAX} 内: {name}（issue #670 期 2）")
     raise LookupError(f"未知网格形状: {name}（可选: {', '.join(sorted(GRID_SHAPES))} 或 grid{{列}}x{{行}}）")
 

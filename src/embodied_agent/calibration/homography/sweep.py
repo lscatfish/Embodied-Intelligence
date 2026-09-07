@@ -760,26 +760,15 @@ class HomographySweepService:
             shape = resolve_shape(shape_name)
         except LookupError as exc:
             raise HomographySessionError(str(exc)) from exc
-        # 每档点数闸（issue #1042）：全局相机模型标定每档需 ≥MIN_POINTS_PER_TIER 点
-        # （工程鲁棒性阈值——4 点/档即唯一可解，但 4/5 点对噪声敏感，6 点是噪声均化 +
-        # 畸变可辨识 + 一致性冗余所需的保守点数，非求解数学下限），低点数形状
-        # （cross5=5 / grid2x2=4）records 上限封死、整场扫完也无法可靠 finish
-        # （会话不可挽救，只能 cancel 重开）——闸前移到 start 在 0 成本报错引导换形状。
-        # 每档 ≥6 是「本求解流程的属性」而非「形状的属性」：形状注册表与 plane 网格
-        # 扫点流程共用（只扫点不解算），低点数形状在 plane 流程仍合法，故不删形状、
-        # 不把阈值写进注册表。
-        if shape.total_points < MIN_POINTS_PER_TIER:
-            raise HomographySessionError(
-                f"形状 {shape.name} 每档 {shape.total_points} 点，低于全局相机模型标定的"
-                f"工程鲁棒性阈值（每档 {MIN_POINTS_PER_TIER} 点），扫完也难以保证可靠的"
-                f"求解质量——请改选每档不少于 {MIN_POINTS_PER_TIER} 点的网格"
-                f"（如 2×3 / 3×2 起步、九点、十六点）"
-            )
+        # 每档点数下限由形状注册表统一把关（issue #1820）：标定选项只保留每档 ≥8 点
+        # 形状——cross5（5 点）删出注册表、参数化网格 cols×rows<8 在 resolve_shape 即拒
+        # （LookupError → 0 成本报错引导换形状），低点数网格不再有建会话的可能
+        # （旧 start 点数闸 #1042 随 #1820 收敛为注册表规则，见 grid_shapes.MIN_SHAPE_POINTS）。
         # 对角点闸（issue #1295）：全局相机模型标定的角点实拍验证（scanner.
-        # _fit_steps_to_frame）依赖对角点取各轴最坏位移；无对角点形状若通过点数闸
-        # 静默进入验证会零次执行直接放行——兜底网漏洞。与点数闸同语义：「本求解
-        # 流程的属性」而非「形状的属性」，不写进注册表。正常顺序下 cross5 先被
-        # 点数闸拦截，本闸只为未来「≥6 点无对角点」形状服务。
+        # _fit_steps_to_frame）依赖对角点取各轴最坏位移；无对角点形状若进入验证
+        # 会零次执行直接放行——兜底网漏洞。「本求解流程的属性」而非「形状的属性」，
+        # 不写进注册表。当前注册形状（grid3x3/ring8/grid4x4/参数化矩形）全有对角点，
+        # 本闸只为未来无对角点形状（十字族）服务。
         if not shape.has_diagonal_corners():
             raise HomographySessionError(
                 f"形状 {shape.name} 无对角点，全局相机模型标定的角点实拍验证依赖对角点"
