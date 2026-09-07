@@ -97,6 +97,13 @@ class OriginInspection:
     geometry_fingerprint: str
     reason: str = ""
 
+    def __log_summary__(self) -> str:
+        """日志摘要：四态裁决 + 证据帧与指纹前缀（issue #1822 恢复结构化日志）。"""
+        return (
+            f"{type(self).__name__}(state={self.state} 帧={self.image_path or '-'} "
+            f"指纹={self.geometry_fingerprint[:8]} reason={self.reason!r})"
+        )
+
 
 @dataclass(frozen=True)
 class CarriedInspection:
@@ -105,6 +112,11 @@ class CarriedInspection:
     state: Literal["carried", "not_carried", "unknown"]
     image_paths: tuple[str, str]
     reason: str = ""
+
+    def __log_summary__(self) -> str:
+        """日志摘要：携带判定 + 两观察帧（issue #1822 与 OriginInspection 同口径）。"""
+        frames = ", ".join(path or "-" for path in self.image_paths)
+        return f"{type(self).__name__}(state={self.state} 帧={frames} reason={self.reason!r})"
 
 
 # ─── 图像区域工具（像素 mask 单点实现）───

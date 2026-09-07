@@ -387,6 +387,14 @@ class OriginReference:
     corners_px: tuple[tuple[float, float], ...]
     geometry_fingerprint: str
 
+    def __log_summary__(self) -> str:
+        """日志摘要：颜色/原位中心/规范角完整 + 基准帧与指纹前缀（证据可追溯，issue #1822）。"""
+        cx, cy = self.center_xy_m
+        return (
+            f"{type(self).__name__}({self.color} center=({cx:.4f},{cy:.4f}) "
+            f"@{self.angle_deg:+.2f}° 帧={self.image_path or '-'} 指纹={self.geometry_fingerprint[:8]})"
+        )
+
 
 def build_origin_reference(source: SurfaceMeasurement, *, geometry: TaskGeometry) -> OriginReference:
     """源区成功测量 → 原位基准（issue #1813 勘误定稿）。
