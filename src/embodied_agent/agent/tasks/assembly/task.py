@@ -13,9 +13,10 @@ from embodied_agent.agent.tasks.assembly.models import (
     AssemblyStepFailure,
     PlacementConfirmation,
     RecoveryDisposition,
+    RecoveryOutcome,
 )
 from embodied_agent.agent.tasks.assembly.prior import AssemblyPositionPriorBuilder
-from embodied_agent.agent.tasks.assembly.recovery import AssemblyRecovery
+from embodied_agent.agent.tasks.assembly.recovery import AssemblyRecovery, is_hard_fault
 from embodied_agent.agent.tasks.assembly.report import (
     ABORTED_INTERRUPTED_REASON,
     ABORTED_UNEXECUTED_REASON,
@@ -419,6 +420,13 @@ class AssemblyTaskRunner(BaseTask):
                 # 未接线恢复（测试边界）或无持块异常（未抓取，自动复位安全）：
                 # 维持既有上抛语义（中止整卡，本层不吞真实异常态）
                 raise
+            if is_hard_fault(exc):
+                # 硬故障（运动/通信/几何，评审修复 SP1）：原始异常为 RobotCommandError/
+                # ConnectionError/GeometryChangedError 时臂可能在途位置未知——不存在
+                # 可证明安全的自动放回，不进入恢复运动，直接 halted 进 ERROR 停留
+                outcome = RecoveryOutcome(kind=RecoveryDisposition.HALTED, reason=f"序列硬故障，不尝试移动放回: {exc}")
+                state.recovery = outcome
+                raise HaltRequired(outcome, step=task.seq, phase=state.phase.value, block_color=block_color) from exc
             outcome = await self._run_recovery(task, total, state, motion=motion)
             if outcome.kind is RecoveryDisposition.HALTED:
                 raise HaltRequired(outcome, step=task.seq, phase=state.phase.value, block_color=block_color) from exc

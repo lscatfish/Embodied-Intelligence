@@ -11,10 +11,10 @@
 - `fixtures/` — 持久化 golden JSON：`compensation_samples_golden.json`（补偿会话样本），由 `test_persistence_golden.py` 以相同输入重放，锁字节级序列化（放置校正样本 golden 随 issue #594 机制退役一并删除）
 - `step_testkit.py` — step 级共享替身与装配单点：窄构造工厂（`make_follower`/`make_searcher`/`make_executor`/`make_prior_builder`/`make_station_provider`）、记录型替身（`RecordingRobot`/`LogRecorder`）、`MockAI` + `drive_orchestrator`（orchestrator 级 AI fake 与事件链驱动）、补偿会话 `FakeCompensation*` 四件套、放置会话 `FakePlacement*` 四件套、`FakeRobotService`、`StepEnv`/`VmHeightSeam`；本目录各测试 + calibration/ 会话测试跨目录复用
 - `test_agent_flow.py` — orchestrator + 任务对象 + 服务对象全 mock 流程测试：取消/异常/停止/复位快速失败路径与 mock 栈专属边界（托盘占用/块缺失/托盘缺失/六块消歧累计）；真 AgentContext 工厂 `make_ctx` 被 `test_agent_wiring.py` 复用
-- `test_orchestrator_error_latch.py` — ERROR 停留与闩接线（工包 F，#1815）：HaltRequired/持块态异常与 False→ERROR+闩（无自动复位不标记完成）、force 不可绕闩、断线复位保持 ERROR 重连不自动继续、显式复位成功才清闩回 IDLE、重复 stop 不清闩、持块停止转 ERROR、无持块异常维持旧自动复位回归
+- `test_orchestrator_error_latch.py` — ERROR 停留与闩接线（工包 F，#1815）：HaltRequired/持块态异常与 False→ERROR+闩（无自动复位不标记完成）、force 不可绕闩、断线复位保持 ERROR 重连不自动继续、显式复位成功才清闩回 IDLE、重复 stop 不清闩、持块停止转 ERROR、无持块异常维持旧自动复位回归、语音复位解闩（评审修复 SP2）
 - `test_agent_wiring.py` — 装配接线锁（issue #429）：任务工厂构造期显式窄依赖装配、共享同一 CancellationGuard（刻意读写私有字段的接线锁，纪律 2 豁免在案）
 - `test_assembly_position_prior.py` — 槽位建档与站位过滤（issue #341/ADR 0014）：主观察位一帧六槽同帧全检建档、`eligible_stations` 未示教跳过/重复去重
-- `test_assembly_recovery.py` — 恢复协调 L1（工包 F，#1815）：原位 empty+carry→归还→复检 returned、original_present→not_picked 无释放无归位、blocked/unknown 子点耗尽 halted 保留吸盘、归还运动失败/复检失败 halted、硬故障不动、pick 在途 halted、stop 打断原样上抛；深查三态（仍持有转归还/落点有证据 released_at_target/无证据 halted）；替身真实区分指令回执与视觉 carry 证据（return True ≠ 归还成功）
+- `test_assembly_recovery.py` — 恢复协调 L1（工包 F，#1815）：原位 empty+carry→归还→复检 returned、original_present→not_picked 无释放无归位、blocked/unknown 子点耗尽 halted 保留吸盘、归还运动失败/复检失败 halted、硬故障不动、pick 在途 halted、stop 打断原样上抛；深查三态（仍持有转归还/落点有证据 released_at_target/无证据 halted）；替身真实区分指令回执与视觉 carry 证据（return True ≠ 归还成功）；硬故障 cause 路由不派恢复运动、blocked 子点复核、is_hard_fault 纯函数；runner 级闭环（execute_one→恢复→独立步继续，评审修复 SP1/SP4/SP5）
 - `test_assembly_step_order.py` — 拍摄路径换序（issue #188）：单步「先托盘后物块」、已在观察位跳过 goto、失败播报顺序 TRAY_NOT_FOUND 先于 BLOCK_NOT_FOUND
 - `test_assembly_sequence.py` — 显式动作序列 L2（工包 E，#1814）：N+0 入槽/N+1 叠放成功与关系提交、红块黄槽承载解析（SUPPORT_BLOCK 现拍 + 入槽记录 hint）、N+2 第三步承载占用 blocked、持块中承载失守 phase=carried 结构化异常、复检失败 attempted 占用保留、重复源/承载未验证/占用拒绝；fake 只注入世界观测与失败旋钮，选择/组装/足迹投影复用生产纯函数
 - `test_board_follow.py` — 板位姿跟随（issue #273/ADR 0011）：位置偏离/框角跳变/同色歧义三触发器、跟随与中止语义、失败不毒化 WorldState

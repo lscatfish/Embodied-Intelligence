@@ -15,22 +15,41 @@ from types import SimpleNamespace
 
 import pytest
 
-from embodied_agent.agent.context import CancellationGuard
+from embodied_agent.agent.context import AgentContext, CancellationGuard
+from embodied_agent.agent.evidence import EvidenceStore
 from embodied_agent.agent.tasks.assembly.models import (
     AssemblyPhase,
+    AssemblyStepFailure,
+    AssemblyStepResult,
     AssemblyStepState,
     PickOrigin,
+    PlacementConfirmation,
     RecoveryDisposition,
 )
 from embodied_agent.agent.tasks.assembly.recovery import AssemblyRecovery
+from embodied_agent.agent.tasks.assembly.sequence import AssemblySequenceError
+from embodied_agent.agent.tasks.assembly.task import AssemblyTaskRunner
+from embodied_agent.agent.tasks.base import HaltRequired
+from embodied_agent.agent.tasks.observation_stations import ObservationStationStore
+from embodied_agent.agent.tasks.task_activity import TaskActivityKind
+from embodied_agent.agent.workspace import AssemblyWorkspace
 from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.config import AppConfig
 from embodied_agent.robot.placement.math import CarriedOrientation
+from embodied_agent.speech.client.announcer import Announcer
 from embodied_agent.vision.opencv.origin_inspection import CarriedInspection, OriginInspection
 from embodied_agent.vision.surface_geometry import OriginReference, SurfaceMeasurement
 
-# tests/agent 目录入 sys.path（孤立运行自足）
+# tests/agent 与 speech 目录入 sys.path（孤立运行自足）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from step_testkit import LogRecorder, make_station_provider  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
+from speech_testkit import FakeSpeechClient  # noqa: E402
+from step_testkit import (  # noqa: E402
+    FakeCompensation,
+    LogRecorder,
+    MockAI,
+    make_station_provider,
+)
 from testkit_data import SOURCE_SUBS  # noqa: E402
 
 from robot_protocol.pose import RobotPose  # noqa: E402
@@ -85,6 +104,7 @@ class RecoveryVision:
         self._carried_state = carried_state
         self._return_recheck_failure = return_recheck_failure
         self.captured = 0
+        self.origin_calls = 0
         self.carried_calls: list[tuple[str, ...]] = []
 
     async def capture_task_card(self) -> str:
@@ -92,6 +112,7 @@ class RecoveryVision:
         return f"frame_{self.captured}.jpg"
 
     async def inspect_source_origin(self, reference, capture_pose, *, waypoint, geometry):
+        self.origin_calls += 1
         state = self._origin_states.pop(0) if self._origin_states else "unknown"
         return OriginInspection(
             state=state,
@@ -139,6 +160,10 @@ class RecoveryMotion:
         self.calls.append(("goto", "target_main"))
         return True
 
+    async def reobserve_target(self):
+        self.calls.append(("goto", "target_reobs"))
+        return True
+
     async def sample_source_prior(self, waypoint):
         self.calls.append(("goto", waypoint))
         return True
@@ -154,10 +179,13 @@ class RecoveryMotion:
 
 
 class RecoveryRobot:
-    """恢复链机械臂 I/O 替身：连接旋钮 + 固定位姿读取。"""
+    """恢复链机械臂 I/O 替身：连接旋钮 + 固定位姿读取 + 无点位表（跳过判定恒不命中）。"""
 
     def __init__(self, *, connected: bool = True):
         self.is_connected = connected
+
+    def waypoint_pose(self, name):
+        return None
 
     async def get_pose(self):
         return _OBS_POSE
@@ -417,3 +445,227 @@ class TestCarriedBaseline:
 
         assert outcome.kind is RecoveryDisposition.HALTED
         assert "携带证据不可得" in outcome.reason
+
+
+class TestHardFaultRouting:
+    """硬故障路由（评审修复 SP1）：运动/通信/几何失效不派恢复运动。"""
+
+    @pytest.mark.asyncio
+    async def test_place_in_progress_halted_no_motion(self):
+        """放置在途（place 运动中途故障形态）：臂位置未知，halted 且零运动。"""
+        state = _make_state(phase=AssemblyPhase.PLACE_IN_PROGRESS)
+        vision = RecoveryVision()
+        motion = RecoveryMotion()
+
+        outcome = await _make_recovery(vision).recover(state, motion=motion)
+
+        assert outcome.kind is RecoveryDisposition.HALTED
+        assert "在途" in outcome.reason
+        assert motion.calls == []
+        assert vision.origin_calls == 0  # 未进入原位检查
+
+    def test_is_hard_fault_recognizes_cause_chain(self):
+        """is_hard_fault：沿 __cause__ 链识别运动/通信/几何硬故障（L0 纯函数）。"""
+        from embodied_agent.agent.tasks.assembly.recovery import is_hard_fault
+        from embodied_agent.robot.client import RobotCommandError
+        from embodied_agent.vision.surface_geometry import GeometryChangedError
+
+        soft = AssemblySequenceError("持块后承载不可再确认", state=_make_state())
+        assert is_hard_fault(soft) is False  # 感知失败（无 cause）：可恢复
+
+        motion_fault = AssemblySequenceError("place 失败", state=_make_state())
+        motion_fault.__cause__ = RobotCommandError("AUBO 执行失败")
+        assert is_hard_fault(motion_fault) is True
+
+        link_fault = AssemblySequenceError("外层", state=_make_state())
+        link_fault.__cause__ = AssemblySequenceError("内层", state=_make_state())
+        link_fault.__cause__.__cause__ = ConnectionError("断连")
+        assert is_hard_fault(link_fault) is True
+
+        geo_fault = AssemblySequenceError("几何失效", state=_make_state())
+        geo_fault.__cause__ = GeometryChangedError("指纹不符")
+        assert is_hard_fault(geo_fault) is True
+
+        assert is_hard_fault(RuntimeError("无 cause")) is False
+
+
+class TestBlockedSubStationRetry:
+    """原位 blocked 也试子观察点（评审修复 SP5，规格第 5 条）。"""
+
+    @pytest.mark.asyncio
+    async def test_origin_blocked_retries_sub_stations_then_halts(self):
+        """主位 blocked → 遍历子点复核；全部 blocked/unknown 才 halted（无归还运动）。"""
+        vision = RecoveryVision(origin_states=["blocked"] * (1 + len(SOURCE_SUBS)))
+        motion = RecoveryMotion()
+
+        outcome = await _make_recovery(vision).recover(_make_state(), motion=motion)
+
+        assert outcome.kind is RecoveryDisposition.HALTED
+        assert vision.origin_calls == 1 + len(SOURCE_SUBS)  # 主位 + 全部子点各查一次
+        assert motion.return_targets == []
+
+    @pytest.mark.asyncio
+    async def test_origin_blocked_then_sub_station_empty_returns(self):
+        """主位 blocked（视角受限）→ 子点复核 empty → 正常进入归还 → returned。"""
+        vision = RecoveryVision(origin_states=["blocked", "empty"], carried_state="carried")
+        motion = RecoveryMotion()
+
+        outcome = await _make_recovery(vision).recover(_make_state(), motion=motion)
+
+        assert outcome.kind is RecoveryDisposition.RETURNED
+        assert motion.return_targets != []
+
+
+class _ActivityGui:
+    """runner 集成用 GUI 替身：只留痕 TaskActivity 推送。"""
+
+    def __init__(self):
+        self.activities = []
+
+    def push_state(self, state):
+        pass
+
+    def push_activity(self, activity):
+        self.activities.append(activity)
+
+    def begin_task_image_session(self, kind):
+        pass
+
+
+class _RunnerVision(RecoveryVision):
+    """runner 集成视觉替身：等高能力关闭（geometry 冻结 None，execute 不触达），恢复检查可预设。"""
+
+    def surface_tasks_available(self):
+        return False
+
+
+def _make_runner(tmp_path, vision, *, stations=None):
+    """真 AssemblyTaskRunner + 真 AssemblyRecovery，视觉/机械臂为 I/O 替身。"""
+    config = AppConfig(_env_file=None)
+    config.speech_assets_dir = str(tmp_path)
+    speech = FakeSpeechClient()
+    gui = _ActivityGui()
+    ctx = AgentContext(
+        config=config,
+        speech=speech,
+        announcer=Announcer(speech),
+        vision=vision,
+        robot=RecoveryRobot(),
+        motion=SimpleNamespace(),  # execute_one 不触达（start 才需要）
+        ai=MockAI(),
+        workspace=AssemblyWorkspace(FakeCompensation()),
+        evidence=EvidenceStore(str(tmp_path / "evidence")),
+        stations=ObservationStationStore(str(tmp_path / "stations.json")),
+        gui=gui,
+        logger=None,
+    )
+    cancel = CancellationGuard()
+    recovery = AssemblyRecovery(
+        robot=ctx.robot,
+        vision=vision,
+        log=LogRecorder().log,
+        cancel=cancel,
+        stations=stations if stations is not None else make_station_provider(),
+    )
+    return AssemblyTaskRunner(ctx, cancel, recovery=recovery), gui
+
+
+_TASK = AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")
+
+
+class TestExecuteOneIntegration:
+    """runner 级接线闭环（评审修复 SP4）：execute_one → AssemblyRecovery → 派生。"""
+
+    @pytest.mark.asyncio
+    async def test_carried_permanent_failure_recovers_to_failed_and_continues(self, tmp_path, monkeypatch):
+        """持块感知失败（无硬故障 cause）→ 归还 returned → 本步 failed 留痕、独立步继续。"""
+        vision = _RunnerVision(origin_states=["empty"], carried_state="carried")
+        runner, gui = _make_runner(tmp_path, vision)
+        behavior = {"raise": True}
+        normal_reached = []
+
+        async def fake_execute(self, task, *, motion, geometry=None):
+            if behavior["raise"]:
+                state = _make_state()
+                state.task = task
+                raise AssemblySequenceError("持块后承载不可再确认", state=state)
+            normal_reached.append(task.seq)
+            return AssemblyStepResult(task=task, confirmation=PlacementConfirmation.CONFIRMED)
+
+        import embodied_agent.agent.tasks.assembly.step as step_module
+
+        monkeypatch.setattr(step_module.AssemblyStepExecutor, "execute", fake_execute)
+
+        step = await runner.execute_one(_TASK, 2, motion=RecoveryMotion())
+
+        assert step.status == "failed"
+        assert step.recovery == "returned"
+        assert step.reason == "sequence_error_returned"
+        assert runner.automatic_recovery_allowed is True  # 已归还：无持块收尾允许
+        assert runner.requires_reset is False
+        kinds = [activity.kind for activity in gui.activities]
+        assert TaskActivityKind.RECOVERY_STARTED in kinds
+        assert TaskActivityKind.RECOVERY_COMPLETED in kinds
+
+        # 独立步骤继续：第二步正常执行不再触发恢复
+        behavior["raise"] = False
+        step2 = await runner.execute_one(_TASK, 2, motion=RecoveryMotion())
+        assert step2.status == "completed"
+        assert normal_reached == [_TASK.seq]
+
+    @pytest.mark.asyncio
+    async def test_hard_fault_cause_halts_without_recovery_motion(self, tmp_path, monkeypatch):
+        """硬故障 cause（连接断开，phase=carried）：不进入恢复运动，HaltRequired 直抛。"""
+        vision = _RunnerVision()
+        runner, _gui = _make_runner(tmp_path, vision)
+
+        async def fake_execute(self, task, *, motion, geometry=None):
+            state = _make_state()
+            state.task = task
+            error = AssemblySequenceError("持块中运动失败", state=state)
+            error.__cause__ = ConnectionError("机械臂断连")
+            raise error
+
+        import embodied_agent.agent.tasks.assembly.step as step_module
+
+        monkeypatch.setattr(step_module.AssemblyStepExecutor, "execute", fake_execute)
+
+        with pytest.raises(HaltRequired) as exc_info:
+            await runner.execute_one(_TASK, 1, motion=RecoveryMotion())
+
+        assert exc_info.value.outcome.kind is RecoveryDisposition.HALTED
+        assert vision.origin_calls == 0  # 未进入原位检查（不派任何恢复运动）
+        assert vision.captured == 0
+        assert runner.requires_reset is True
+        assert runner.automatic_recovery_allowed is False
+
+    @pytest.mark.asyncio
+    async def test_placement_failed_deep_check_unknown_raises_halt(self, tmp_path, monkeypatch):
+        """PLACEMENT_FAILED 深查：已脱离但落点无证据 → halted → HaltRequired 上抛。"""
+        vision = _RunnerVision(carried_state="not_carried")
+        runner, _gui = _make_runner(tmp_path, vision)
+
+        async def fake_execute(self, task, *, motion, geometry=None):
+            state = _make_state(phase=AssemblyPhase.RECHECKED)
+            state.task = task
+            state.recheck_measurement = SurfaceMeasurement(
+                surface=None,
+                selected=None,
+                pixel=None,
+                image_path="recheck.jpg",
+                distance_m=None,
+                assessment=None,
+                failure="not_detected",
+            )
+            result = AssemblyStepResult(task=task, failure=AssemblyStepFailure.PLACEMENT_FAILED)
+            result.state = state  # 深查分派条件：state 在场且 geometry 非 None（等高形态）
+            return result
+
+        import embodied_agent.agent.tasks.assembly.step as step_module
+
+        monkeypatch.setattr(step_module.AssemblyStepExecutor, "execute", fake_execute)
+
+        with pytest.raises(HaltRequired):
+            await runner.execute_one(_TASK, 1, motion=RecoveryMotion())
+
+        assert runner.requires_reset is True
