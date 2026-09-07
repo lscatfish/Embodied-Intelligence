@@ -7,6 +7,10 @@
 - `camera_model_testkit.py` — camera 域测试的场景常数与投影 oracle 单一定义处：合成观测经 cv2.projectPoints 独立 oracle 生成（不复制生产投影），另提供相机模型发布与后端组装工厂；vision/vm 及 gui/simulator 等跨目录经 sys.path 复用。
 - `color_testkit.py` — vision 测试颜色名单一事实源：中文色名锚点（`ZH_RED` 等，测试侧唯一定义处）+ 英文色名自生产 `robot_protocol.colors.ZH_TO_EN` 派生（`EN_RED` 等）+ 英文六色全集 `COLORS_EN`；数据集真值契约（检出数/像素/容差/照片名）留各测试文件。
 - `pool_cache.py` — Pool 回归检测结果文件缓存（测试设施，不进 src）：内容寻址 key（照片字节 + 档案 + 检测源码 + 库版本）落盘 `.pytest_cache/pool_detection/`，xdist 下每张照片全进程只算一次，输入任一变化自动全量失效。
+- `test_surface_geometry.py` — 等高任务几何纯层 L0（issue #1813 工包 C）：四表面闭式高度（T+H/S/S+H/S+2H）、构造校验（缺档/块高非正）、层判别（投影 oracle 生成期望/错层候选，六色 SLOT 假设 vs 青/粉/棕无假设）、stack_target/足迹投影/凸多边形包含/原位基准字段契约、表面解算稳定性（同 XY 跨表面高度/跨相机平移/零畸变模型）。
+- `test_surface_detection.py` — backend 表面检测 L1 + 真实检测链路层判别 L2（issue #1813）：源区/二层世界坐标恢复（接触高度语义 + plane 字段）、多色单拍、指纹闸（入口换版/曝光中途换版弃帧）、模型移除后快照失效；L2 用合成 HSV+投影图（含 JPEG 传播）锁 slot/support 替代假设可辨与「证据不足不升级」。
+- `test_surface_service.py` — VisionService 表面接口 L1（issue #1813）：几何快照/校验/能力查询、find_block_on_surface 消歧矩阵（多候选无 hint → ambiguous）、measure_block_on_surface 复检门（1mm 中心/2° 角差/足迹越界/错层/双帧空）、build_stack_target、VM 后端拒绝；inspect 编排（采图 → 指纹闸 → to_thread）。
+- `test_origin_inspection.py` — 原位/携带检查 L2（issue #1813）：合成场景图生成器（块/卡片世界位置经投影 oracle 落像素，expected 来自独立场景真值）——空原位/原块在（含相机平移）/异色占用/灰遮挡/任务卡/光照中变归一化与大变 unknown/ROI 越界/图像缺失；携带检查 carried/not_carried/基线不足/候选出视野。真实渲染图归 G 包验收。
 - `vm/` — VmClient/检测适配器/断线重连/协议策略测试，见 [`vm/AGENTS.md`](vm/AGENTS.md)。
 - `test_backend_color_profile.py` — `OpenCVDetectBackend` 颜色档案接线：按观察位编译 profile 与热更新、find_candidates。
 - `test_backend_protocol.py` — DetectBackend Protocol 骨架：VISION_BACKEND 配置项存在且默认 vm、后端协议运行时可校验。
