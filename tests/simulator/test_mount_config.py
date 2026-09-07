@@ -762,7 +762,7 @@ def test_optix_profiles_mirror_native_registry() -> None:
 )  # 真 GPU 出图同组串行（#891 补编组；#926 统一 render_gpu 组）：多 headless 浏览器/OptiX 并发抢独显互相拖超时
 @pytest.mark.webgl_gpu  # GPU 串行组标记（#902）：解锁 `-m "not webgl_gpu"` 快速通道
 @pytest.mark.asyncio
-async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path, monkeypatch) -> None:
+async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path, monkeypatch, wait_until) -> None:
     """面板帧走预览分辨率（issue #642）：run_sim 三件套下 /api/frame.jpeg 为
     768×512（WebGL 预览渲染器），CAPTURE 侧仍为全分辨率 3072×2048（runner 传给
     vision_server 的渲染器不变，分辨率由 WebGLRenderer 语义测试锁定）。
@@ -798,10 +798,9 @@ async def test_run_sim_panel_frame_uses_preview_resolution(tmp_path, monkeypatch
         )
     )
     try:
-        for _ in range(9000):  # ADR 0025 prepare（pathtrace 首帧着色器编译）可达分钟级
-            if started:
-                break
-            await asyncio.sleep(0.02)
+        # ADR 0025 prepare（pathtrace 首帧着色器编译）可达分钟级：timeout=180 为
+        # 兜底上限而非预期耗时（逼近单测试 220s 硬限的刻意取值）
+        await wait_until(lambda: started, timeout=180.0)
         assert started, "仿真三件套未在超时内就绪"
         endpoints = started[0]
         async with httpx.AsyncClient(trust_env=False) as http:
