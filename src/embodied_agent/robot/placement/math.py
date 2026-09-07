@@ -37,6 +37,10 @@ class PickTarget:
         RobotPose  # 拍照位姿：提供 Rx/Ry 姿态基准；放置 Rz 锁取其 rz，抓取 Rz 取其 rz 作就近对正参照系（issue #658）
     )
 
+    def __log_summary__(self) -> str:
+        """日志摘要：坐标+角度完整（issue #268 角度不得被 repr 截断吃掉）。"""
+        return f"{type(self).__name__}({self.x:.4f},{self.y:.4f},{self.z:.4f} @{self.angle_deg:+.2f}°)"
+
 
 @dataclass(frozen=True)
 class CarriedOrientation:

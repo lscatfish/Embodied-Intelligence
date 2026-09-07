@@ -880,8 +880,7 @@ class VisionService:
 
     # ─── 原位/携带检查（issue #1813 工包 C：算法在 opencv/origin_inspection）───
 
-    # 不加 @logged：logging_utils 的 PickTarget 启发式（angle_deg+capture_pose）
-    # 与 OriginReference 规格字段撞车（其无 x/y/z，摘要格式化会崩）——已记交付报告
+    @logged("vision")
     async def inspect_source_origin(
         self,
         reference: OriginReference,
