@@ -80,8 +80,20 @@ class TestSolveCupEccentricity:
             solve_cup_eccentricity(touch_a, touch_b)
 
     def test_magnitude_guard(self):
-        w_big = (MAX_ECCENTRICITY_M, 0.0)  # 恰好在上限的偏心（物理不可能）
+        w_big = (MAX_ECCENTRICITY_M * (1 + 1e-6), 0.0)  # 确定超上限（生产语义 |w| ≤ 上限合法，严格大于才拒收）
         touch_a = _touch_pose(math.radians(-45.0), w_big)
         touch_b = _touch_pose(math.radians(45.0), w_big)
         with pytest.raises(CupEccentricityError, match="超物理上限"):
             solve_cup_eccentricity(touch_a, touch_b)
+
+    def test_magnitude_just_below_limit_passes(self):
+        """贴上限合法：生产守卫严格 magnitude > MAX 才拒收（issue #1838）。
+
+        恰等于 MAX 的真值经合成-解算链有 ulp 级（~1e-16 相对）舍入漂移、方向随
+        运算次序不定，不可经该链稳定构造「恰等上限」；以漂移带远外的
+        MAX*(1-1e-9) 锁「贴上限不拒收并精确恢复」的正路径契约。
+        """
+        w_edge = (MAX_ECCENTRICITY_M * (1 - 1e-9), 0.0)
+        touch_a = _touch_pose(math.radians(-45.0), w_edge)
+        touch_b = _touch_pose(math.radians(45.0), w_edge)
+        assert solve_cup_eccentricity(touch_a, touch_b) == pytest.approx(w_edge, abs=1e-12)
