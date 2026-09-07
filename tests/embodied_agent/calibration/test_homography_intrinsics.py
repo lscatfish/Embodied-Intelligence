@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """有效焦距自动估计编排测试（issue #1811）：finish 估计闸 + renormalize 发布 +
-失败留旧。会话装配/检测替身复用 test_homography_sweep（同目录共享），估计数学
+失败留旧。会话装配/检测替身收敛 calibration_session_testkit（#1821），估计数学
 与等价重参数化在 tests/embodied_agent/camera/test_camera_intrinsics.py L0 锁定。
 """
 
@@ -15,19 +15,19 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 
 # tests/vision 目录入 sys.path（camera_model_testkit / color_testkit 共享符号）
-# + 同目录 sweep 装配复用（FakeDetection / _make_service / _run_to_review）
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 
-from camera_model_testkit import FOCAL, synthetic_model  # noqa: E402
-from color_testkit import EN_RED  # noqa: E402
-from test_homography_sweep import (  # noqa: E402
+from calibration_session_testkit import (  # noqa: E402
     SWEEP_ANCHOR_POSE,
     FakeDetection,
     FakeRobot,
     _config,
     _make_service,
+    _run_locate,
     _run_to_review,
 )
+from camera_model_testkit import FOCAL, synthetic_model  # noqa: E402
+from color_testkit import EN_RED  # noqa: E402
 
 from embodied_agent.calibration.homography.sweep import HomographySessionError  # noqa: E402
 from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
@@ -38,12 +38,7 @@ async def _run_to_review_with_shape(service, *, shape_name: str, grid_step_mm: f
     start = await service.start(
         waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=grid_step_mm, shape_name=shape_name
     )
-    for _ in range(10):
-        result = await service.confirm_step("locate")
-        if result.get("done"):
-            break
-    else:
-        raise AssertionError("locate 未在预期轮数内完成")
+    await _run_locate(service)
     for _ in range(start["total_points"]):
         result = await service.confirm_step("sweep")
         if result["phase"] == "review":

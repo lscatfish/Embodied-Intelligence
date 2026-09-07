@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 
-import numpy as np
 import pytest
 
 cv2 = pytest.importorskip("cv2")  # 无 OpenCV 环境跳过（与同目录测试同族）
@@ -28,6 +27,7 @@ from calibration_session_testkit import (  # noqa: E402
     FakeMotionManager,
     FakeRobot,
     FakeWaypoints,
+    _image_file,
 )
 from color_testkit import EN_RED  # noqa: E402
 
@@ -63,12 +63,6 @@ class _EmptyDetection:
 
     def detect(self, image, color, waypoint, *, policy=None):
         return ([], "default")
-
-
-def _image_file(tmp_path) -> str:
-    path = tmp_path / "00_sweep.jpeg"
-    cv2.imwrite(str(path), np.zeros((960, 1280), dtype=np.uint8))
-    return str(path)
 
 
 @pytest.mark.asyncio
