@@ -7,7 +7,7 @@ tray / stack 两类显式动作列表与薄驱动：
   源定位/归中 → 记 origin → pick → 原入槽 place → S+H 复检 → 提交槽关系；
 - **stack 序列**（叠放步）：资源预检 → 抓取前承载定位/归中确认（承载位置/角度
   现拍）→ 源定位/归中 → 记 origin → pick → 持块返回目标区再测承载（现拍确认
-  未被移动）→ 定向 place → S+2H 复检 → 提交叠放关系。
+  未被移动）→ 定向 place → 回目标区观察位 → S+2H 复检 → 提交叠放关系。
 
 共享源定位 / 抓取 / 复检动作；动作间不靠隐式实例变量互相取数——业务数据全部
 显式挂 ``AssemblyStepState`` 传递。异常（通信/运动/几何失效）不转 skip：
@@ -280,7 +280,11 @@ class AssemblySequence:
         state.phase = AssemblyPhase.RELEASED
         self._cancel.checkpoint()
 
-        # 动作 8：S+2H 复检（STACK_TOP 表面 + 中心/方向/足迹门，C 的 measure 单点）
+        # 动作 8：S+2H 复检（STACK_TOP 表面 + 中心/方向/足迹门，C 的 measure 单点）。
+        # 先回目标区观察位再拍：放置收尾姿态相机贴近块顶（近距 FOV 收窄 + 相机与
+        # 法兰有安装偏移），直接复检会把块拍出视野（issue #1819 实测 not_detected）
+        # 或压在 FOV 边缘（中心偏差/层判别畸变）——与 run_tray 动作 7 同口径
+        await self.goto_area_obs("target", motion, reobserve=True)
         recheck = await self._measure_placed(
             motion,
             color=block_color,
