@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """标定会话通用步骤端点的载荷模型与校验（issue #704 子项 2）。
 
-四会话（homography/plane/verticality/placement）的 ``step/{step_id}/prepare|confirm``
+四会话（homography/plane/verticality/tool）的 ``step/{step_id}/prepare|confirm``
 共用同一载荷面：步骤语义字段（``side`` 双触侧 / ``action`` 子动作 / ``index`` 点序号）
 全部可选（载荷按步骤语义取用，见各会话路由 docstring），类型与词表在类型层拦截。
 
@@ -27,7 +27,7 @@ class StepPayload(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    side: Literal["pos", "neg"] | None = None  # homography tip 双触侧
+    side: Literal["pos", "neg"] | None = None  # tool tip 双触侧（#735 起归 tool 会话）
     action: Literal["touch", "capture", "grid_sweep"] | None = None  # plane 多点步子动作
     index: StrictInt | None = None  # 扫点/复核点序号（homography sweep/review、plane grid_sweep）
 

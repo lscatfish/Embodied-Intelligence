@@ -1002,7 +1002,7 @@ def test_panel_view_pose3d_carries_engine_z() -> None:
     world.step(500)
     item = next(i for i in world.panel_view()["blocks"] if i["color"] == "red")
     # 落槽块：块心 z = 板面厚度 + 半高（引擎沉降 ~0.1mm 软接触容差；#1422 高度
-    # per-block——红块默认高度 26mm，半高 13mm，不再是半边长 15mm）
+    # per-block、#1816 起默认等高 30mm，半高 = height / 2 动态取值）
     assert item["pose3d"]["z"] == pytest.approx(world.tray.plate.thickness + block.height / 2.0, abs=1e-3)
     assert item["state"] == "in_slot"
 

@@ -177,9 +177,10 @@ async def test_detection_service_finds_block_in_capture(rig):
     assert status == "default"
     assert len(detections) == 1
     det = detections[0]
-    # final 检测出口为 dict（center_u/center_v，issue #357）；#1333 后为 ColorCandidate（.center_px）
-    det_u = det["center_u"] if isinstance(det, dict) else det.center_px[0]
-    det_v = det["center_v"] if isinstance(det, dict) else det.center_px[1]
+    # final 检测出口为 dict（center_u/center_v，issue #357）；ColorCandidate 强类型
+    # 只存在于 building 的 #1333 链路，未进入 final
+    det_u = det["center_u"]
+    det_v = det["center_v"]
     assert det_u == pytest.approx(1536.0, abs=5.0)
     assert det_v == pytest.approx(1024.0, abs=5.0)
 

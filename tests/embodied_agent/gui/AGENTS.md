@@ -6,6 +6,7 @@
 
 - `__init__.py` — 测试包标记。
 - `conftest.py` — app/TestClient 共享装配单点：`config`/`gui`/`app`/`client` fixture（FastAPI + GuiServer + ConfigCommitter(mock) 全栈，与生产 cli 装配同构）+ `make_app`（create_router 全量装配工厂）/`make_client`（单子路由模板工厂）。
+- `frontend_text_testkit.py` — 前端契约测试源码文本匹配助手（issue #1841，单一实现）：`normalized`/`contains_normalized` 把源码与锚点归一化空白（连续空白折叠单空格）后再子串匹配，跨行/缩进敏感的源码文本断言一律经此，防 prettier 重排误红。
 - `payloads.py` — gui 测试请求体单一事实源：每端点族一个工厂函数（核心语义参数 + `**overrides`），实例化生产 Pydantic 请求模型并 `model_dump()`，字段名与默认值由生产模型单点拥有；路由测试 HTTP 请求体一律经此产出，不手写 dict。
 - `test_camera_snapshot.py` — 预览拍照 endpoint 与 `VisionService.capture_preview`：纯预览不触发标定流程、固定文件名覆盖写、删 VM 原文件防堆积。
 - `test_env_file_store.py` — `EnvFileStore` 白名单式 .env 读写服务单测（read 解析/validate 校验/update 保留式编辑/模板补建）；两现场实例的行为锁在 deploy 与本目录 test_speech_box_deploy，此处不重复。

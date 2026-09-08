@@ -89,7 +89,7 @@ class TestVisionServiceOpenCVIntegration:
         from robot_protocol.pose import RobotPose
 
         obj = VisionObject(x=0.2, y=0.3, z=0.0, angle=0.0)
-        backend = FakeOpenCVBackend({f"YELLOW:{TARGET_AREA_OBS}": [obj]})
+        backend = FakeOpenCVBackend({f"{EN_YELLOW}:{TARGET_AREA_OBS}": [obj]})
         svc = self._make_service(backend)
 
         pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)

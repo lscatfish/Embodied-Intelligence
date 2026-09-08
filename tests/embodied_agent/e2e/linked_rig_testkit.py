@@ -46,7 +46,7 @@ from simulator.render.capture import CaptureService
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.world.entities import BLOCK_EDGE_BY_COLOR, PLATE_THICKNESS, BlockColor
 from simulator.world.layout import DEFAULT_BLOCK_HEIGHT, default_world
-from simulator.world.spring import SUCTION_REST_LENGTH
+from simulator.world.spring import FLANGE_DOWN_QUATERNION, SUCTION_REST_LENGTH
 from simulator.world.world import TABLE_SURFACE_Z, SimWorld
 
 # 联动共享 testkit 跨目录复用（同 calibration/vision testkit 互引先例）
@@ -82,6 +82,32 @@ TABLE_TOUCH_Z = TABLE_SURFACE_Z + SUCTION_REST_LENGTH
 # BLOCK_TOP_Z/BLOCK_TOP_TOUCH_Z 仍作世界真值口径（台面散块顶面）供断言消费。
 ANCHOR_PLANE_Z = TRAY_FLOOR_Z + DEFAULT_BLOCK_HEIGHT  # 0.0065 + 0.03 = 0.0365
 ANCHOR_TOUCH_Z = ANCHOR_PLANE_Z + SUCTION_REST_LENGTH
+
+# ─── 任务二观察位（rig 场景数据，test_task2_linked_flow / test_finals_assembly 共用） ───
+
+# 观察悬停高度（基坐标系 z，米）：视野半宽 ≈0.21m（test_assembly_smoke 同款口径）
+OBSERVE_Z = 0.4
+
+
+def down_pose(x: float, y: float) -> RobotPose:
+    """观察位（法兰朝下工作姿态，docs/design/coordinate-system.md §1）。"""
+    return RobotPose(
+        x=x,
+        y=y,
+        z=OBSERVE_Z,
+        qw=FLANGE_DOWN_QUATERNION[0],
+        qx=FLANGE_DOWN_QUATERNION[1],
+        qy=FLANGE_DOWN_QUATERNION[2],
+        qz=FLANGE_DOWN_QUATERNION[3],
+    )
+
+
+# 任务二观察位定值（法兰坐标 = 目标区基系坐标 − CAMERA_DX_DEFAULT=0.10，推导见
+# test_task2_linked_flow 模块 docstring；九块模式沿用——追加三色散摆全部落在源区
+# FOV 内）：源区正对蓝块、目标区正对托盘中心、任务卡位正对任务卡2
+SOURCE_OBS_POSE = down_pose(-0.602 - 0.10, -0.018)
+TARGET_OBS_POSE = down_pose(-0.322 - 0.10, -0.018)
+TASK_CARD_OBS_POSE = down_pose(-0.452 - 0.10, -0.178)
 
 
 @dataclass

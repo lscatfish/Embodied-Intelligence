@@ -51,7 +51,6 @@ from embodied_agent.vision.surface_geometry import (
     SurfaceMeasurement,
     support_footprint,
 )
-from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import (
     SCENE_OBS,
     SOURCE_AREA_OBS,
@@ -60,14 +59,18 @@ from robot_protocol.waypoint_names import (
 )
 from simulator.world.entities import BlockColor, BlockState
 from simulator.world.layout import DEFAULT_BLOCK_HEIGHT
-from simulator.world.spring import FLANGE_DOWN_QUATERNION
 
 # 本目录 / agent / speech 入 sys.path（rig testkit 与 step_testkit、speech_testkit 符号，
 # 同 test_task2_linked_flow 跨目录复用先例）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
-from linked_rig_testkit import start_linked_rig  # noqa: E402
+from linked_rig_testkit import (  # noqa: E402
+    SOURCE_OBS_POSE,
+    TARGET_OBS_POSE,
+    TASK_CARD_OBS_POSE,
+    start_linked_rig,
+)
 from render_testkit import webgl_available  # noqa: E402
 
 # 联动 e2e 依赖真实 WebGL 出图（#752 渲染统一）：无浏览器/GPU 环境整体跳过
@@ -82,29 +85,8 @@ pytestmark = [
 from speech_testkit import FakeSpeechClient  # noqa: E402
 from step_testkit import FakeCompensation, MockAI, drive_orchestrator  # noqa: E402
 
-# 观察悬停高度（基坐标系 z，米）：视野半宽 ≈0.21m（test_assembly_smoke 同款口径）
-_OBSERVE_Z = 0.4
-
-
-def _down_pose(x: float, y: float) -> RobotPose:
-    """观察位（法兰朝下工作姿态，docs/design/coordinate-system.md §1）。"""
-    return RobotPose(
-        x=x,
-        y=y,
-        z=_OBSERVE_Z,
-        qw=FLANGE_DOWN_QUATERNION[0],
-        qx=FLANGE_DOWN_QUATERNION[1],
-        qy=FLANGE_DOWN_QUATERNION[2],
-        qz=FLANGE_DOWN_QUATERNION[3],
-    )
-
-
-# 任务二观察位定值（法兰坐标 = 目标区基系坐标 − CAMERA_DX_DEFAULT，推导见
-# test_task2_linked_flow 模块 docstring；九块模式沿用——追加三色散摆全部落在
-# 源区 FOV 内）
-SOURCE_OBS_POSE = _down_pose(-0.602 - 0.10, -0.018)
-TARGET_OBS_POSE = _down_pose(-0.322 - 0.10, -0.018)
-TASK_CARD_OBS_POSE = _down_pose(-0.452 - 0.10, -0.178)
+# 任务二观察位定值（SOURCE_OBS_POSE/TARGET_OBS_POSE/TASK_CARD_OBS_POSE）经
+# linked_rig_testkit 单点导入（九块模式沿用六块推导——追加三色散摆全部落在源区 FOV 内）
 
 # 4+0 动态总步数指令（四步入槽，异色走完整落槽复检链；颜色与 default_world
 # 布局自洽：四源块（蓝/绿/紫/青）都落在源区观察位 FOV 且归中在工作半径内——

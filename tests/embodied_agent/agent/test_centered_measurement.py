@@ -109,6 +109,10 @@ class CenteringVision:
     - find_mode：粗拍/精拍均选不中目标（selected=None 场景）；
     - measure_missing：复检粗拍双帧皆空（failure=not_detected 场景）；
     - fine_miss：第二次调用起检测丢失目标（精拍丢目标场景）。
+
+    容差判定归生产 measure_placement / measure_block_on_surface（FakeCompensationVision
+    同口径，tests/vision/test_measure_placement.py 覆盖）：fake 不复制阈值规则——检出即
+    failure=None；本文件所有断言场景均为投影自洽零误差检出。
     """
 
     def __init__(
@@ -221,7 +225,7 @@ class CenteringVision:
             measured=measured,
             distance_m=distance,
             image_path="/fake/recheck.jpg",
-            failure=None if distance <= 0.02 else "out_of_tolerance",
+            failure=None,  # 容差判定归生产，fake 不复制阈值（见类 docstring）
             pixel=det,
         )
 
@@ -279,7 +283,7 @@ class CenteringVision:
             image_path="/fake/surface.jpg",
             distance_m=distance,
             assessment=None,
-            failure=None if distance <= 0.001 else "out_of_tolerance",
+            failure=None,  # 容差判定归生产，fake 不复制阈值（见类 docstring）
         )
 
     def base_position(self, obj):

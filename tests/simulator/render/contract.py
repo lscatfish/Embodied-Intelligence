@@ -182,9 +182,9 @@ def _assert_color_gate(image: np.ndarray, world: SimWorld, context: str) -> None
             f"多检 = 跨色串色/噪点伪检出，少检 = {color} 块未被生产管线识别）"
         )
         center = found[0]
-        # 兼容 #1333 前后两种检测出口：#1333 后为 ColorCandidate（.center_px），
-        # final 旧检测链为 dict（center_u/center_v，issue #357）
-        cu, cv = center.center_px if hasattr(center, "center_px") else (center["center_u"], center["center_v"])
+        # 检测出口为 dict（center_u/center_v，issue #357）；ColorCandidate 强类型
+        # 只存在于 building 的 #1333 链路，未进入 final
+        cu, cv = center["center_u"], center["center_v"]
         offset = math.hypot(cu - u, cv - v)
         assert offset <= _CENTER_TOLERANCE_PX, (
             f"[{context}] {color} 检出中心 ({cu:.0f}, {cv:.0f}) "

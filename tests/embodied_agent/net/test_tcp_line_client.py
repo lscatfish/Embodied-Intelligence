@@ -422,7 +422,8 @@ class TestProbeTemplate:
         """探活收发失败 → 断开业务连接（is_connected 反映真实状态，下次命令惰性重连）。"""
         server, held = await start_hold_conn_server()
         client = _EchoLineClient("127.0.0.1", server.port, timeout=0.5)
-        assert await client.open() is None or client.is_connected
+        await client.open()
+        assert client.is_connected is True
 
         assert held.writer is not None
         held.writer.close()  # 对端死亡

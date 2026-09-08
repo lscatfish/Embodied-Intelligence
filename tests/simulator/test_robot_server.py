@@ -153,7 +153,8 @@ async def test_grip_carry_release_into_slot(rig):
     # 引擎 weld 跟随 + 亚毫米级沉降噪声：1e-4 容差（旧解析模型 1e-9 已不适用）
     assert (red.x, red.y) == pytest.approx((sx, sy), abs=1e-4)
 
-    # 放置：下降 → 释放 → 抬升；落槽判定正确（含 ±0.0005m 微扰仍在槽口半宽 0.02 内）
+    # 放置：下降 → 释放 → 抬升；落槽判定正确（释放后无人工微扰 #508，
+    # 引擎沉降噪声在 1mm 容差内、远小于槽口半宽 0.02）
     assert await client.descend(HOVER_Z - GRIP_Z)
     assert await client.release()
     assert world.toolhead.holding is None
@@ -340,8 +341,8 @@ async def test_carry_into_plate_clamps_then_release_rests_on_plate(rig):
     assert await client.release()
     assert world.toolhead.holding is None
     world.refresh_block(red)
-    # 底高 = 质心 − 半高（#1422 高度 per-block：红块默认 26mm，半高 13mm——
-    # 「− 半边长」只对立方体成立）
+    # 底高 = 质心 − 半高（#1422 高度 per-block、#1816 起默认等高 30mm——
+    # 半高从 height 动态取值，「− 半边长」只对立方体成立）
     assert world.block_pose(red).z - red.height / 2 == pytest.approx(world.tray.plate.thickness, abs=1e-3)
 
 
@@ -380,7 +381,7 @@ async def test_collision_over_limit_logged(caplog):
 
 
 @pytest.mark.asyncio
-async def test_stop_interrupts_in_flight_motion():
+async def test_stop_interrupts_in_flight_motion(wait_until):
     """STOP 取消在途运动：在途 movej 回 ERROR,STOPPED，STOP 回 OK，法兰停在中途。"""
     world = default_world(seed=42)
     async with create_robot_server(world, "127.0.0.1", 0, time_scale=1.0) as server:
@@ -393,7 +394,18 @@ async def test_stop_interrupts_in_flight_motion():
             # VERY_SLOW 末端速度 0.025 m/s：约 1.12m 路程需 ~45s，不会被自然跑完
             target = _down_pose(0.5, 0.3, 0.2)
             move_task = asyncio.create_task(mover.movej(target, SpeedGear.VERY_SLOW))
-            await asyncio.sleep(0.5)
+            # 等法兰实际离开起点（VERY_SLOW 0.025 m/s，推进 1e-3m 约需 40ms），
+            # 不再固定睡 0.5s 白等
+            await wait_until(
+                lambda: (
+                    math.dist(
+                        (world.toolhead.flange.x, world.toolhead.flange.y, world.toolhead.flange.z),
+                        (start.x, start.y, start.z),
+                    )
+                    > 1e-3
+                ),
+                timeout=5.0,
+            )
 
             # 运动中 GETPOSE 返回当前插值位姿：已离开起点、远未到终点
             mid = await observer.get_pose()

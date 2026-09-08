@@ -37,11 +37,14 @@ from simulator.world.world import TABLE_SURFACE_Z
 def rig(tmp_path):
     """面板 + 六块默认世界（默认等高 30mm）+ tmp 激活档案根。返回 (world, TestClient)。"""
     world = default_world(seed=42)
-    capture = make_capture_service(world, state=make_render_state(), width=768, height=512)
+    # 共享同一 RenderState 实例（生产 app.py 契约：CAPTURE 与面板两个出图链路
+    # 消费同一运行态；同 test_panel_profiles 装配）
+    state = make_render_state()
+    capture = make_capture_service(world, state=state, width=768, height=512)
     store = ProfileStore(tmp_path / "sim_profiles")
     store.save(DEFAULT_PROFILE_NAME, default_profile())
     store.write_active(DEFAULT_PROFILE_NAME)
-    app = create_panel_app(world, capture, render_state=make_render_state(), profile_store=store)
+    app = create_panel_app(world, capture, render_state=state, profile_store=store)
     return world, TestClient(app)
 
 
@@ -130,11 +133,13 @@ def test_post_and_reload_rejected_while_motion_busy(tmp_path, wait_until) -> Non
 
     world = default_world(seed=42)
     executor = MotionExecutor(world, time_scale=1.0)
-    capture = make_capture_service(world, state=make_render_state(), width=768, height=512)
+    # 共享同一 RenderState 实例（生产 app.py 契约，同 rig 装配）
+    state = make_render_state()
+    capture = make_capture_service(world, state=state, width=768, height=512)
     store = ProfileStore(tmp_path / "sim_profiles")
     store.save(DEFAULT_PROFILE_NAME, default_profile())
     store.write_active(DEFAULT_PROFILE_NAME)
-    app = create_panel_app(world, capture, render_state=make_render_state(), profile_store=store, executor=executor)
+    app = create_panel_app(world, capture, render_state=state, profile_store=store, executor=executor)
     client = TestClient(app)
 
     async def _run() -> None:

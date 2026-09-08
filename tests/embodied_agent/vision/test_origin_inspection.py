@@ -18,11 +18,13 @@ pytest.importorskip("cv2")
 
 from camera_model_testkit import (  # noqa: E402
     ANCHOR_TOUCH,
+    CUP_OFFSET,
     FOCAL,
     HEIGHT,
     WIDTH,
     consistent_detection,
     flange_pose,
+    project,
     synthetic_tiers,
 )
 from color_testkit import EN_RED  # noqa: E402
@@ -113,10 +115,14 @@ def scene_image(
         cv2.fillPoly(img, [box], bgr)
     for center_xy, width_m, height_m, bgr in cards:
         corners = []
+        # 卡片与 blocks 分支同走 testkit 投影 oracle（cv2 独立实现，DIST_TRUE 畸变域
+        # = 检测真实消费域，不依赖被测生产模型）；世界米坐标，台面物理 z = 接触高度
+        # − 杯尖偏移（CUP_OFFSET 语义同 consistent_detection 的 plane_touch_z 换算）
+        card_z = table_z - CUP_OFFSET
         for du, dv in ((-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)):
-            world_mm = ((center_xy[0] + du * width_m) * 1000.0, (center_xy[1] + dv * height_m) * 1000.0)
-            u, v = geometry.model.world_to_pixel(*world_mm, capture_pose=pose, plane_touch_z=table_z)
-            corners.append((round(u), round(v)))
+            world_m = np.array([[center_xy[0] + du * width_m, center_xy[1] + dv * height_m, card_z]])
+            u, v = project(world_m, (pose.x, pose.y, pose.z))[0]
+            corners.append((round(float(u)), round(float(v))))
         cv2.fillPoly(img, [np.array(corners, dtype=np.int32)], bgr)
     if light != 1.0:
         img = np.clip(img.astype(np.float32) * light, 0, 255).astype(np.uint8)
@@ -129,7 +135,7 @@ def make_reference(tmp_path, *, pose=BASE_POSE) -> OriginReference:
     path = tmp_path / "00_reference.jpeg"
     cv2.imwrite(str(path), scene_image(blocks=[(ORIGIN_WORLD, 30.0, RED_BGR)], pose=pose))
     detected = DETECTION.find_candidates(cv2.imread(str(path)), "")
-    origin_candidates = [c for c in detected if c["guessed_color"] == "RED"]
+    origin_candidates = [c for c in detected if c["guessed_color"] == EN_RED]
     assert origin_candidates, "基准帧未检出原位红块（场景生成异常）"
     corners = origin_candidates[0]["corners_px"]
     return OriginReference(

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -48,6 +49,31 @@ def _publish(store: CameraModelStore) -> StoredCameraModel:
         _make_model(),
         plane_archives=PlaneArchives(slot_floor_touch_z=0.3299, table_touch_z=0.1204),
     )
+
+
+def _stamp_legacy_fingerprint(payload: dict, content: dict) -> dict:
+    """按 #658（含 cup_eccentricity_xy 键）/ #735（无键）legacy 存档公式为 payload
+    补齐 content_sha256 与 fingerprint——与生产 store._content_sha256/_fingerprint
+    同构（含键性由 content 是否带 cup_eccentricity_xy 决定）。
+
+    刻意不 import 生产函数：本 helper 锁的是「旧文件读兼容公式」这一历史事实，
+    跟随生产当前实现会使 legacy 加载测试退化为循环验证；生产若改序列化参数
+    （separators/sort_keys/allow_nan）或哈希结构，须评估旧文件兼容性并同步本单点。
+    本文件全部 legacy 存档构造共用此处，不再各自内联公式。
+    """
+    content_sha256 = hashlib.sha256(
+        json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
+    payload["content_sha256"] = content_sha256
+    payload["fingerprint"] = hashlib.sha256(
+        json.dumps(
+            {"revision_id": payload["revision_id"], "content_sha256": content_sha256},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    return payload
 
 
 def test_publish_load_roundtrip(tmp_path) -> None:
@@ -167,8 +193,6 @@ def test_update_plane_archives_requires_model(tmp_path) -> None:
 def test_legacy_file_with_eccentricity_key_loads(tmp_path) -> None:
     """v1 旧文件（含 cup_eccentricity_xy 键，issue #658）读兼容：按含键 sha 公式
     校验通过，偏心值被忽略（不迁移到工具标定 store，一次性重测），模型其余字段完好。"""
-    import hashlib
-
     model = _make_model()
     payload = {
         "schema_version": 1,
@@ -179,19 +203,14 @@ def test_legacy_file_with_eccentricity_key_loads(tmp_path) -> None:
         "cup_eccentricity_xy": [0.004, 0.0],
     }
     # 含键公式：sha 内容 = 模型 + 存档 + 偏心键（值被忽略，仅参与校验）
-    content = {
-        "model": payload["model"],
-        "plane_archives": payload["plane_archives"],
-        "cup_eccentricity_xy": [float(0.004), float(0.0)],
-    }
-    content_sha256 = hashlib.sha256(
-        json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    ).hexdigest()
-    identity = {"revision_id": payload["revision_id"], "content_sha256": content_sha256}
-    payload["content_sha256"] = content_sha256
-    payload["fingerprint"] = hashlib.sha256(
-        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+    _stamp_legacy_fingerprint(
+        payload,
+        {
+            "model": payload["model"],
+            "plane_archives": payload["plane_archives"],
+            "cup_eccentricity_xy": [float(0.004), float(0.0)],
+        },
+    )
     path = tmp_path / "camera_model.json"
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
@@ -204,8 +223,6 @@ def test_legacy_file_with_eccentricity_key_loads(tmp_path) -> None:
 
 def test_legacy_file_without_eccentricity_key_loads(tmp_path) -> None:
     """无键新文件（issue #735 起 publish 停写偏心键）读兼容：按无键 sha 公式校验通过。"""
-    import hashlib
-
     model = _make_model()
     payload = {
         "schema_version": 1,
@@ -214,15 +231,7 @@ def test_legacy_file_without_eccentricity_key_loads(tmp_path) -> None:
         "calibrated_at": "2026-01-01T00:00:00",
         "revision_id": "no-ecc",
     }
-    content = {"model": payload["model"], "plane_archives": payload["plane_archives"]}
-    content_sha256 = hashlib.sha256(
-        json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    ).hexdigest()
-    identity = {"revision_id": payload["revision_id"], "content_sha256": content_sha256}
-    payload["content_sha256"] = content_sha256
-    payload["fingerprint"] = hashlib.sha256(
-        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+    _stamp_legacy_fingerprint(payload, {"model": payload["model"], "plane_archives": payload["plane_archives"]})
     path = tmp_path / "camera_model.json"
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
@@ -335,8 +344,6 @@ def test_resolve_fingerprints_distortion_apply_false_changes_camera_fingerprint(
 
 def _no_ecc_payload() -> dict:
     """无键（issue #735 后 publish 形态）且 sha/fingerprint 正确的基准 payload。"""
-    import hashlib
-
     model = _make_model()
     payload = {
         "schema_version": 1,
@@ -345,19 +352,7 @@ def _no_ecc_payload() -> dict:
         "calibrated_at": "2026-01-01T00:00:00",
         "revision_id": "base",
     }
-    content = {"model": payload["model"], "plane_archives": payload["plane_archives"]}
-    content_sha256 = hashlib.sha256(
-        json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    ).hexdigest()
-    payload["content_sha256"] = content_sha256
-    payload["fingerprint"] = hashlib.sha256(
-        json.dumps(
-            {"revision_id": "base", "content_sha256": content_sha256},
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-    ).hexdigest()
+    _stamp_legacy_fingerprint(payload, {"model": payload["model"], "plane_archives": payload["plane_archives"]})
     return payload
 
 
@@ -365,31 +360,18 @@ def _legacy_payload_with_ecc(ecc: list) -> dict:
     """含 cup_eccentricity_xy 键的旧文件形态（#658/#735 读兼容）；长度 ≥2 时按
     含键 sha 公式补齐可校验的指纹（ecc 长度 0/1 时写入方 sha 公式本身无法求值，
     畸形路径在 sha 校验前即应被拒，指纹取占位值即可）。"""
-    import hashlib
-
     payload = _no_ecc_payload()
     payload["revision_id"] = "ecc-malformed"
     payload["cup_eccentricity_xy"] = ecc
     if len(ecc) >= 2:
-        content = {
-            "model": payload["model"],
-            "plane_archives": payload["plane_archives"],
-            "cup_eccentricity_xy": [float(ecc[0]), float(ecc[1])],
-        }
-        content_sha256 = hashlib.sha256(
-            json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
-                "utf-8"
-            )
-        ).hexdigest()
-        payload["content_sha256"] = content_sha256
-        payload["fingerprint"] = hashlib.sha256(
-            json.dumps(
-                {"revision_id": "ecc-malformed", "content_sha256": content_sha256},
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode("utf-8")
-        ).hexdigest()
+        _stamp_legacy_fingerprint(
+            payload,
+            {
+                "model": payload["model"],
+                "plane_archives": payload["plane_archives"],
+                "cup_eccentricity_xy": [float(ecc[0]), float(ecc[1])],
+            },
+        )
     return payload
 
 

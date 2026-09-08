@@ -17,6 +17,7 @@
 uv sync --extra speech --extra dev --extra vision --extra webgl --extra optix
 
 # 格式化（先做）
+uv run ruff check src/ tests/ --fix
 uv run ruff format src/ tests/
 
 # 运行 Agent CLI

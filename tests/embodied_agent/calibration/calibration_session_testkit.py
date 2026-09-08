@@ -192,6 +192,10 @@ SLOT_FLOOR_TOUCH = ANCHOR_TOUCH - 0.03
 TABLE_TOUCH = 0.09
 BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_FLOOR_TOUCH  # = 0.03
 
+# 六槽印刷世界位置（85mm 间距，起点 x=0.42、y=−0.24；与 homography 会话同源口径）：
+# 英文色 → 槽心，FakeDetection 与 test_plane_session 共同消费，槽距/起点只在此改一次
+SLOT_CENTERS: dict[str, tuple[float, float]] = {en: (0.42 + 0.085 * i, -0.24) for i, en in enumerate(ZH_TO_EN.values())}
+
 
 class FakeDetection:
     """检测 fake：按当帧臂位姿经投影 oracle 生成与生产数学自洽的像素。
@@ -211,14 +215,8 @@ class FakeDetection:
         self._cam_offset = cam_offset  # 光心相对法兰偏移覆盖（issue #773 档间尺度场景）
         self.fail_calls: set[int] = set()
         self.calls = 0
-        slot_centers = [
-            (0.42 + 0.085 * i, -0.24)
-            for i in range(6)  # 85mm 间距六槽
-        ]
         self._slot_squares = {
-            en: (center, SLOT_FLOOR_TOUCH)
-            for en, center in zip(ZH_TO_EN.values(), slot_centers)
-            if en != self._block_color
+            en: (center, SLOT_FLOOR_TOUCH) for en, center in SLOT_CENTERS.items() if en != self._block_color
         }
 
     def detect(self, image, color, waypoint, *, policy=None):
@@ -330,6 +328,7 @@ __all__ = [
     "FakeRobot",
     "FakeVision",
     "FakeWaypoints",
+    "SLOT_CENTERS",
     "SLOT_FLOOR_TOUCH",
     "SOURCE_OBS",
     "SWEEP_ANCHOR_POSE",

@@ -65,7 +65,7 @@ def test_delete_correction_returns_public_contract(client):
 def test_session_view_excludes_global_correction_fields(client):
     """/session 与根 GET /verticality 分工（issue #704）：会话视图不含全局已落盘
     校正状态（calibrated/correction_angle_deg/reference/measured_at——根端点专属），
-    但保留序列聚合与会话字段——与 placement /session 契约形状对齐。"""
+    但保留序列聚合与会话字段——遵循 #704 通用序列端点契约形状（四会话一致）。"""
     assert client.client.post("/api/verticality/session/start", json={"scene_confirmed": True}).status_code == 200
 
     session = client.client.get("/api/verticality/session").json()

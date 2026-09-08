@@ -51,7 +51,7 @@ from embodied_agent.vision.surface_geometry import (
 # tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from step_testkit import RecordingRobot, StepEnv, make_cancel  # noqa: E402
-from testkit_data import SOURCE_POSE, goto  # noqa: E402
+from testkit_data import SOURCE_OBS, SOURCE_POSE, TARGET_OBS, goto  # noqa: E402
 
 # ─── 场景常量（等高世界：台面/槽底/块高，米） ───
 
@@ -262,8 +262,8 @@ class TestTraySequence:
         assert result.confirmation is not None and result.confirmation.value == "confirmed"
         # 动作顺序：托盘定位（goto target）→ 源定位（goto source）→ pick → place → 复检（reobserve）
         assert scene.robot.calls[:4] == [
-            goto("target_area_obs"),
-            goto("source_area_obs"),
+            goto(TARGET_OBS),
+            goto(SOURCE_OBS),
             "pick",
             "place",
         ]

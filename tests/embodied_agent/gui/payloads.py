@@ -25,6 +25,7 @@ from embodied_agent.gui.api.agent import (
     WaypointClearRequest,
     WaypointCreateRequest,
     WaypointGotoRequest,
+    WaypointNoteRequest,
     WaypointPinRequest,
 )
 from embodied_agent.gui.api.calibration import CalibDetectRequest
@@ -32,6 +33,11 @@ from embodied_agent.gui.api.eai import EaiBoxEnvUpdateRequest, EaiBoxRequest
 from embodied_agent.gui.api.motion import MotionConfigurationRequest
 from embodied_agent.gui.api.motion_control import MotionJogRequest, MotionModuleRequest
 from embodied_agent.gui.api.observation_stations import AddSubStationRequest
+from embodied_agent.gui.api.placement.compensation import (
+    CompensationLayersRequest,
+    CompensationStartRequest,
+)
+from embodied_agent.gui.api.speech import InferenceLocationRequest, SpeechEnvUpdateRequest
 from embodied_agent.gui.api.step_payload import StepPayload
 from embodied_agent.gui.api.zones import ZoneGotoRequest
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS
@@ -71,6 +77,11 @@ def waypoint_clear(name: str, **overrides: object) -> dict:
 def waypoint_goto(name: str, **overrides: object) -> dict:
     """POST /api/waypoints/goto 请求体。"""
     return {**WaypointGotoRequest(name=name).model_dump(), **overrides}
+
+
+def waypoint_note(name: str, note: str, **overrides: object) -> dict:
+    """POST /api/waypoints/note 请求体。"""
+    return {**WaypointNoteRequest(name=name, note=note).model_dump(), **overrides}
 
 
 def text_command(text: str, **overrides: object) -> dict:
@@ -116,6 +127,16 @@ def eai_box_request(
     return {**EaiBoxRequest(ip=ip, user=user, password=password).model_dump(), **overrides}
 
 
+def inference_location(location: str, box_ip: str = "", **overrides: object) -> dict:
+    """POST /api/speech/inference-location 请求体（box_ip 缺省派生模型默认 ""）。"""
+    return {**InferenceLocationRequest(location=location, box_ip=box_ip).model_dump(), **overrides}
+
+
+def speech_env_update(wakeup_engine: str, **overrides: object) -> dict:
+    """POST /api/speech/env 请求体。"""
+    return {**SpeechEnvUpdateRequest(wakeup_engine=wakeup_engine).model_dump(), **overrides}
+
+
 def motion_configuration(
     expected_revision: int,
     assignments: dict[str, str],
@@ -137,6 +158,16 @@ def motion_module(module: str, force: bool = False, **overrides: object) -> dict
 def motion_jog(module: str, axis: str, direction: int, **overrides: object) -> dict:
     """POST /api/motion/jog 请求体（步长派生模型默认：平移 10mm / 旋转 5°）。"""
     return {**MotionJogRequest(module=module, axis=axis, direction=direction).model_dump(), **overrides}
+
+
+def compensation_start(mode: str = "learn", **overrides: object) -> dict:
+    """POST /placement-compensation/session/start 请求体（rounds/颜色缺省派生模型默认）。"""
+    return {**CompensationStartRequest(mode=mode).model_dump(), **overrides}
+
+
+def compensation_layers(**overrides: object) -> dict:
+    """PUT /placement-compensation/layers 请求体（通道级启停，未启用的通道派生模型默认 None）。"""
+    return {**CompensationLayersRequest().model_dump(), **overrides}
 
 
 def step_payload(**fields: object) -> dict:

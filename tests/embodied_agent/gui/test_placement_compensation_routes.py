@@ -3,11 +3,19 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
 
 from embodied_agent.calibration.compensation.session import CompensationSessionError
 from embodied_agent.calibration.compensation.store import ExperienceState
 from embodied_agent.gui.api.placement.compensation import create_placement_compensation_router
+
+# payloads.py 同目录导入（issue #595，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from payloads import compensation_layers, compensation_start  # noqa: E402
 
 
 class StubService:
@@ -67,7 +75,7 @@ def test_start_forwards_fields(client):
     http, service = client
     response = http.post(
         "/placement-compensation/session/start",
-        json={"mode": "verify", "rounds": 2, "block_colors": ["红", "黄"], "tray_colors": ["蓝", "绿"]},
+        json=compensation_start("verify", rounds=2, block_colors=["红", "黄"], tray_colors=["蓝", "绿"]),
     )
     assert response.status_code == 200
     assert service.calls[-1] == ("start", "verify", 2, ("红", "黄"), ("蓝", "绿"))
@@ -75,7 +83,7 @@ def test_start_forwards_fields(client):
 
 def test_start_default_rounds(client):
     http, service = client
-    http.post("/placement-compensation/session/start", json={"mode": "learn"})
+    http.post("/placement-compensation/session/start", json=compensation_start())
     assert service.calls[-1] == ("start", "learn", 3, (), ())
 
 
@@ -96,10 +104,10 @@ def test_dismiss_route(client):
 def test_layers_and_experience_reset(client):
     http, service = client
     # 通道级启停（issue #272；v6 起仅 xy/yaw 两通道，ADR 0013）：字段透传
-    response = http.put("/placement-compensation/layers", json={"xy_active": False})
+    response = http.put("/placement-compensation/layers", json=compensation_layers(xy_active=False))
     assert response.status_code == 200
     assert ("set_layers", False, None) in service.calls
-    response = http.put("/placement-compensation/layers", json={"yaw_active": False})
+    response = http.put("/placement-compensation/layers", json=compensation_layers(yaw_active=False))
     assert response.status_code == 200
     assert ("set_layers", None, False) in service.calls
     assert http.post("/placement-compensation/experience/reset").status_code == 200
@@ -113,6 +121,6 @@ def test_session_error_maps_to_http_exception(client):
         raise CompensationSessionError("请先继续或结束当前补偿会话", status_code=409, reason="session_not_idle")
 
     service.start = failing_start
-    response = http.post("/placement-compensation/session/start", json={"mode": "learn"})
+    response = http.post("/placement-compensation/session/start", json=compensation_start())
     assert response.status_code == 409
     assert response.json()["detail"]["reason"] == "session_not_idle"

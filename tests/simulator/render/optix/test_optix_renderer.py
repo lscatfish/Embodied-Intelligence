@@ -126,6 +126,10 @@ class TestLifecycle:
         assert len(native.render_calls) == 1  # 同一 snapshot 预热一帧（丢弃）
 
     def test_render_maps_frame_kwargs_from_snapshot(self, fake_native):
+        # 接线锁豁免注释（tests/AGENTS.md 核心纪律 2「断言只走公开接口，禁 ._ 私有」）：
+        # _RING_COUNT 是打印纹环条实例清单的环数常量单一源，此处仅取值派生
+        # 「25 基础 + 6 槽 × 环数 × 4 条」的装配一致性期望（与 test_params.py 同一
+        # 豁免模式），锁的是 params 常量与渲染实例清单恒一致，非参数值本身。
         from simulator.render.optix.params import _RING_COUNT
         from simulator.render.optix.renderer import OptixRenderer
 
