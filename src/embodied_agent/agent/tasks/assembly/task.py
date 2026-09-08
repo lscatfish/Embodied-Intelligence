@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from embodied_agent.agent.context import CancellationGuard, TaskCancelledError
@@ -312,6 +313,10 @@ class AssemblyTaskRunner(BaseTask):
                     outcomes_by_seq[seq] = outcome
                     continue
             outcome = await self.execute_one(task, card_total, motion=motion)
+            if dep_seq:
+                # 成功/失败步同样携带承载步骤序号（#1844）：block 目标步报告语义统一，
+                # 读报告可直查叠放引用第几步承载；tray 目标（dep_seq=None）不带
+                outcome = replace(outcome, dependency_seq=dep_seq)
             steps.append(outcome)
             outcomes_by_seq[seq] = outcome
 
