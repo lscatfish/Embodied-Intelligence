@@ -51,7 +51,6 @@ from embodied_agent.vision.surface_geometry import (
     SurfaceMeasurement,
     support_footprint,
 )
-from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import (
     SCENE_OBS,
     SOURCE_AREA_OBS,
@@ -60,7 +59,6 @@ from robot_protocol.waypoint_names import (
 )
 from simulator.world.entities import BlockColor, BlockState
 from simulator.world.layout import DEFAULT_BLOCK_HEIGHT
-from simulator.world.spring import FLANGE_DOWN_QUATERNION
 
 # 本目录 / agent / speech 入 sys.path（rig testkit 与 step_testkit、speech_testkit 符号，
 # 同 test_task2_linked_flow 跨目录复用先例）
