@@ -31,12 +31,13 @@ from calibration_session_testkit import (  # noqa: E402
     SWEEP_ANCHOR_POSE,
     SWEEP_BLOCK_XY,
     SWEEP_OBS,
-    SWEEP_WAYPOINTS,
-    FakeContext,
+    FakeDetection,
     FakeMotionManager,
     FakeRobot,
-    FakeVision,
-    FakeWaypoints,
+    _config,
+    _make_service,
+    _run_locate,
+    _run_to_review,
 )
 from camera_model_testkit import (  # noqa: E402
     ANCHOR_PLANE_PHYS,
@@ -53,90 +54,13 @@ from camera_model_testkit import (  # noqa: E402
 from color_testkit import EN_RED  # noqa: E402
 
 from embodied_agent.calibration.homography.locate import auto_grid_steps_mm  # noqa: E402
-from embodied_agent.calibration.homography.sweep import HomographySessionError, HomographySweepService  # noqa: E402
-from embodied_agent.camera.store import CameraModelStore  # noqa: E402
-from embodied_agent.config import AppConfig  # noqa: E402
-from robot_protocol.colors import ZH_TO_EN  # noqa: E402
+from embodied_agent.calibration.homography.sweep import HomographySessionError  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
-from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
+from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
 
-# 场景几何随 testkit 单一定义（#672 期 3 收敛）；保留短名供断言引用
+# 场景几何/会话装配随 testkit 单一定义（#672 期 3 / #1821 收敛）；保留短名供断言引用
 BLOCK_XY = SWEEP_BLOCK_XY
 ANCHOR_POSE = SWEEP_ANCHOR_POSE
-# 平面真值（接触高度）：槽底 = 锚定块顶 − 30mm；台面 = 0.09
-SLOT_FLOOR_TOUCH = ANCHOR_TOUCH - 0.03
-TABLE_TOUCH = 0.09
-BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_FLOOR_TOUCH  # = 0.03
-
-
-class FakeDetection:
-    """检测 fake：按当帧臂位姿经投影 oracle 生成与生产数学自洽的像素。
-
-    - 标定色（RED）：投影锚定块（固定世界位置，任意臂位姿）；
-    - 槽色（非 RED）：在槽底平面铺六个 30mm 方块（固定世界位置）；
-    - 掉检控制：fail_calls 集合内的调用序号返回空检。
-    """
-
-    def __init__(
-        self, robot: FakeRobot, *, block_color: str = EN_RED, distortion=None, roll_deg: float = 0.0, cam_offset=None
-    ):
-        self._robot = robot
-        self._block_color = ZH_TO_EN.get(block_color, block_color)
-        self._distortion = distortion  # 可辨识性闸测试：None = 强畸变真值；零向量 = 无畸变观测（issue #670）
-        self._roll_deg = roll_deg  # 相机绕光轴安装转角（issue #771 旋转安装场景）
-        self._cam_offset = cam_offset  # 光心相对法兰偏移覆盖（issue #773 档间尺度场景）
-        self.fail_calls: set[int] = set()
-        self.calls = 0
-        slot_centers = [
-            (0.42 + 0.085 * i, -0.24)
-            for i in range(6)  # 85mm 间距六槽
-        ]
-        self._slot_squares = {
-            en: (center, SLOT_FLOOR_TOUCH)
-            for en, center in zip(ZH_TO_EN.values(), slot_centers)
-            if en != self._block_color
-        }
-
-    def detect(self, image, color, waypoint, *, policy=None):
-        index = self.calls
-        self.calls += 1
-        color_en = ZH_TO_EN.get(color, color)
-        pose = self._robot.pose
-        if index in self.fail_calls:
-            return ([], "calibrated")
-        if color_en == self._block_color:
-            # table 阶段以台面观察位调检测：块已挪到源区台面（顶 = 台面 + 块高）
-            if waypoint == SOURCE_AREA_OBS:
-                det = consistent_detection(
-                    BLOCK_XY,
-                    plane_touch_z=TABLE_TOUCH + BLOCK_HEIGHT,
-                    pose=pose,
-                    distortion=self._distortion,
-                    roll_deg=self._roll_deg,
-                    cam_offset=self._cam_offset,
-                )
-            else:
-                det = consistent_detection(
-                    BLOCK_XY,
-                    plane_touch_z=ANCHOR_TOUCH,
-                    pose=pose,
-                    distortion=self._distortion,
-                    roll_deg=self._roll_deg,
-                    cam_offset=self._cam_offset,
-                )
-        elif color_en in self._slot_squares:
-            center, plane = self._slot_squares[color_en]
-            det = consistent_detection(
-                center,
-                plane_touch_z=plane,
-                pose=pose,
-                distortion=self._distortion,
-                roll_deg=self._roll_deg,
-                cam_offset=self._cam_offset,
-            )
-        else:
-            return ([], "calibrated")
-        return ([det], "calibrated")
 
 
 class _CenterProjectionDetection:
@@ -146,16 +70,18 @@ class _CenterProjectionDetection:
     与中心点真投影在远离主点处有 ~0.1~3px 系统差——归中场景网格围绕块、块随
     扫点跨越主点到远端，该口径差随分辨率等比放大。质量闸换算测试要的是
     「jitter 误差主导」，用中心投影口径排除这一干扰（project 是 testkit
-    独立 oracle，非生产数学复刻）。
+    独立 oracle，非生产数学复刻）。distortion 透传投影 oracle（issue #1811：
+    零畸变观测配合可辨识性闸收缩，消除子集拟合的畸变过拟合干扰）。
     """
 
-    def __init__(self, robot: FakeRobot):
+    def __init__(self, robot: FakeRobot, *, distortion=None):
         self._robot = robot
+        self._distortion = distortion
 
     def detect(self, image, color, waypoint, *, policy=None):
         pose = self._robot.pose
         world = np.array([[*BLOCK_XY, ANCHOR_PLANE_PHYS]])
-        u, v = project(world, (pose.x, pose.y, pose.z))[0]
+        u, v = project(world, (pose.x, pose.y, pose.z), distortion=self._distortion)[0]
         return (
             [
                 {
@@ -176,21 +102,26 @@ class _CenterProjectionDetection:
 
 
 class _ScaledDetection:
-    """把投影 oracle 的 1280 基准像素等比缩放到目标分辨率，可叠加逐点交替抖动。
+    """把投影 oracle 的 1280 基准像素等比缩放到目标分辨率，可叠加逐点随机抖动。
 
     归一化几何不变（同 HFOV），缩放后与目标分辨率内参自洽；面积按 sx·sy
     平方律缩放（#639 面积口径下估高消费 det["area"]，不随缩放会静默失真）；
-    交替 ± 抖动制造无法被主点平移吸收的残差，用于把重投影顶进闸区间（issue #644）。
+    u 向随机抖动制造无法被主点平移吸收的残差，用于把重投影顶进闸区间（issue
+    #644）。抖动符号为固定种子随机（issue #1811：旧「检测计数奇偶交替」与焦距
+    估计的分层留出 fold（点序号 mod 3）系统性耦合——交替符号在 fold 内失衡，
+    6 点/档子集的畸变拟合把符号偏差放大成 30px+ 留出误差；真实检测噪声与扫点
+    序号无关，随机化后才既保「不可被主点吸收」又不与 fold 耦合）。
     warmup：前 N 次检测不加抖动（issue #734——locate 归中复检的 4 帧要干净，
     抖动是扫点点对的残差源，不是归中场景的干扰）。
     """
 
-    def __init__(self, base, *, sx: float, sy: float, jitter_px: float = 0.0, warmup: int = 0):
+    def __init__(self, base, *, sx: float, sy: float, jitter_px: float = 0.0, warmup: int = 0, seed: int = 1811):
         self._base = base
         self._sx = sx
         self._sy = sy
         self._jitter = jitter_px
         self._warmup = warmup
+        self._rng = np.random.default_rng(seed)
         self._i = 0
 
     def detect(self, image, color, waypoint, *, policy=None):
@@ -198,7 +129,7 @@ class _ScaledDetection:
         out = []
         for det in detections:
             jitter = self._jitter if self._i >= self._warmup else 0.0
-            sign = 1.0 if self._i % 2 == 0 else -1.0
+            sign = 1.0 if self._rng.random() < 0.5 else -1.0
             self._i += 1
             scaled = dict(det)
             scaled["center_u"] = det["center_u"] * self._sx + sign * jitter
@@ -209,23 +140,36 @@ class _ScaledDetection:
         return (out, status)
 
 
-def _config(**overrides) -> AppConfig:
-    values = {
-        "vision_backend": "opencv",
-        "camera_focal_px": FOCAL,
-        "camera_tier_raises_m": "0.0,0.05,0.10",
-        "anchor_min_drop_m": 0.05,
-        "image_dir": "./data/images",
-    }
-    values.update(overrides)
-    return AppConfig(**values)
+class _TierBiasedDetection:
+    """中间档（档 1 高度带）检测 u 加恒定偏移：确定性跨档不一致源。
 
+    模拟单档系统检测偏差/方块微动——跨档共享结构列无法吸收单档恒差，重投影
+    与跨档一致性同步抬升且随幅度严格线性。issue #1811 定标：替代随机抖动构造
+    质量闸换算场景（随机抖动下 6 点/档留出子集的畸变拟合把噪声非线性放大到
+    30px+，在估计闸与质量闸之间无稳定窗口；恒偏下子集带同样偏差，留出误差
+    ≈ 全量水平、焦距离散度小且确定）。偏移加在缩放后像素（绝对 px），包在
+    _ScaledDetection 之外。
+    """
 
-def _image_file(tmp_path, width: int = 1280, height: int = 960) -> str:
-    """真实灰度 jpeg：finish 探相机分辨率读它（默认 1280×960）。"""
-    path = tmp_path / "00_sweep.jpeg"
-    cv2.imwrite(str(path), np.zeros((height, width), dtype=np.uint8))
-    return str(path)
+    def __init__(self, inner, robot: FakeRobot, base_z: float, bias_px: float):
+        self._inner = inner
+        self._robot = robot
+        self._base_z = base_z
+        self._bias_px = bias_px
+
+    def detect(self, image, color, waypoint, *, policy=None):
+        detections, status = self._inner.detect(image, color, waypoint, policy=policy)
+        # 档 1 判定：法兰 z 落在 base + 0.025~0.075（档距 5cm 配置）；locate 复检
+        # （base 高度）与档首探针差分测量均不受偏移影响
+        in_tier1 = self._base_z + 0.025 < self._robot.pose.z < self._base_z + 0.075
+        out = []
+        for det in detections:
+            biased = dict(det)
+            if in_tier1:
+                biased["center_u"] = det["center_u"] + self._bias_px
+                biased["corners_px"] = [(u + self._bias_px, v) for u, v in det["corners_px"]]
+            out.append(biased)
+        return (out, status)
 
 
 class FakeLogger:
@@ -238,45 +182,6 @@ class FakeLogger:
         self.entries.append((action, message))
 
 
-def _make_service(
-    tmp_path, *, robot=None, detection=None, config=None, image_size=(1280, 960), logger=None, motion=None
-):
-    # 缺省臂位 = ANCHOR_POSE（sweep 场景语义：start 时吸盘已对准标定块顶）
-    robot = robot or FakeRobot(ANCHOR_POSE)
-    image_path = _image_file(tmp_path, *image_size)
-    store = CameraModelStore(tmp_path / "camera_model.json")
-    service = HomographySweepService(
-        robot=robot,
-        waypoints=FakeWaypoints(SWEEP_WAYPOINTS),
-        get_context=lambda: FakeContext(FakeVision(image_path)),
-        detection=detection or FakeDetection(robot),
-        config=config or _config(image_dir=str(tmp_path)),
-        motion=motion or FakeMotionManager(robot),
-        logger=logger,
-        camera_model_store=store,
-    )
-    return service, robot, store
-
-
-async def _run_locate(service, max_rounds: int = 10) -> dict:
-    """推进 locate 步到 done（逐子阶段 confirm，模拟前端自动循环）。"""
-    for _ in range(max_rounds):
-        result = await service.confirm_step("locate")
-        if result.get("done"):
-            return result
-    raise AssertionError("locate 未在预期轮数内完成")
-
-
-async def _run_to_review(service, grid_step_mm: float | None = 150.0) -> None:
-    """经序列接口推进到 review：start（前置 anchor）→ locate → 逐点扫完（issue #735 序列无 tip）。"""
-    start = await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=grid_step_mm)
-    await _run_locate(service)
-    for _ in range(start["total_points"]):
-        result = await service.confirm_step("sweep")
-        if result["phase"] == "review":
-            break
-
-
 @pytest.mark.asyncio
 async def test_start_validations(tmp_path):
     service, _robot, _store = _make_service(tmp_path)
@@ -285,22 +190,24 @@ async def test_start_validations(tmp_path):
     bad_service, _, _ = _make_service(tmp_path, config=_config(camera_tier_raises_m="0.05,0.10"))
     with pytest.raises(HomographySessionError, match="标准高度"):
         await bad_service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
-    # 低点数形状 start 即拒（issue #1042）：每档 <6 点低于工程鲁棒性阈值，整场扫完也
-    # 无法可靠 finish——闸前移到会话开始，0 成本报错引导换形状（plane 流程不受影响）
-    with pytest.raises(HomographySessionError, match="每档 5 点"):
+    # 每档 <8 点的形状不再提供（issue #1820）：cross5（5 点）已删出注册表、参数化
+    # grid2x2（4 点）低于标定选项下限——start 即拒（resolve_shape → LookupError），
+    # 0 成本报错引导换形状，不会建会话
+    with pytest.raises(HomographySessionError, match="未知网格形状"):
         await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0, shape_name="cross5")
-    with pytest.raises(HomographySessionError, match="每档 4 点"):
+    with pytest.raises(HomographySessionError, match="低于标定选项下限"):
         await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0, shape_name="grid2x2")
     assert service.session_view() == {"active": False}  # 拒绝发生在建会话之前
 
 
 @pytest.mark.asyncio
 async def test_start_rejects_shape_without_diagonal_corners(tmp_path, monkeypatch):
-    """对角点契约闸（issue #1295）：≥6 点但无对角点的形状（十字族）start 即拒绝。
+    """对角点契约闸（issue #1295）：有对角点以外的形状（十字族）start 即拒绝。
 
     全局相机模型标定的角点实拍验证（scanner._fit_steps_to_frame）依赖对角点取各轴
-    最坏位移；无对角点形状静默跳过验证是兜底网漏洞。点数闸（#1042）只拦低点数
-    （cross5 先被拦），本闸兜未来「≥6 点无对角点」形状——0 成本报错引导扩展契约。
+    最坏位移；无对角点形状静默跳过验证是兜底网漏洞。注册形状（grid3x3/ring8/
+    grid4x4/参数化矩形）全有对角点，本闸兜未来「无对角点」形状——0 成本报错引导
+    扩展契约。
     """
     from embodied_agent.calibration.homography.grid_shapes import GRID_SHAPES, GridShape
 
@@ -449,23 +356,40 @@ async def test_finish_model_recovers_true_world_xy_with_centered_base(tmp_path):
 @pytest.mark.asyncio
 async def test_quality_gate_scales_with_image_width(tmp_path):
     """质量闸阈值按图宽换算（issue #644）且基准大幅放宽（#639 复审：10.0px@1280
-    名义保留只拦灾难性数据）：同一 ±8px 交替抖动数据，等比 2× 宽度（2560，
-    闸 20.0px）finish 通过且误差落在（10.0, 20.0]；基准 1280（闸 10.0px）被拦。
-    用 4:3 等比分辨率验证换算机制——3:2 非等比缩放破坏方形象素假设，不在此测。
+    名义保留只拦灾难性数据）：2560（闸 20.0px）finish 通过且误差落在（4.0, 20.0]；
+    1280（闸 10.0px）对超阈数据被拦。用 4:3 等比分辨率验证换算机制——3:2 非等比
+    缩放破坏方形象素假设，不在此测。
 
-    抖动取 ±14px（issue #734 locate 步入网后重定标；issue #773 再定标——抬高档改按
-    档首实测比例放大后网格像素铺开更宽、同一抖动下重投影误差下降，±10px 实现值
-    已落入 1280 闸内 ~7px，不再覆盖「基准宽度被拦」语义）：±14px 下 2560 误差
-    10.0px（恰过 20.0 闸下半区）、1280 误差 21.6px（被 10.0 闸拦），两宽度
-    distortion_gated 均 False（改善量高于噪声，期 1 闸不介入，纯质量闸换算语义）。"""
+    残差源定标史（issue #1811）：原构造「同绝对像素随机抖动」在焦距估计上线后
+    两分支均无稳定窗口——6 点/档留出子集的畸变拟合把随机噪声非线性放大（留出
+    RMS 30px+ 且随幅度跳变），边缘数据永远先倒在估计闸。现拆为两分支独立构造：
+    - 放行分支（2560）：强畸变观测 + 6.5px 随机抖动（warmup 保护 locate 复检帧），
+      全量重投影 ~5px 落在（4,20]，留出验证同步通过（spread ~1.2%、held-out ~17px）；
+    - 拦截分支（1280）：零畸变观测 + 档 1 恒偏 26px（_TierBiasedDetection 灾难级
+      跨档不一致），全量 ~13px 触质量闸（换算闸值 10.0px），先于估计闸。
+    两分支各自确定（固定种子/恒偏），不再依赖边缘数据的运气。"""
 
-    def build(width, height, focal):
+    def build(width, height, focal, *, bias_mode: bool, solve_distortion: bool = True):
         robot = FakeRobot(ANCHOR_POSE)
-        # 中心投影口径（_CenterProjectionDetection）：排除四角均值口径差随分辨率
-        # 放大的干扰，让 ±14px 抖动主导误差区间（闸换算语义，issue #644/#734）
-        detection = _ScaledDetection(
-            _CenterProjectionDetection(robot), sx=width / WIDTH, sy=height / HEIGHT, jitter_px=14.0, warmup=4
-        )
+        if bias_mode:
+            detection = _TierBiasedDetection(
+                _ScaledDetection(
+                    _CenterProjectionDetection(robot, distortion=np.zeros(4)),
+                    sx=width / WIDTH,
+                    sy=height / HEIGHT,
+                ),
+                robot,
+                SWEEP_OBS.z,
+                bias_px=26.0,
+            )
+        else:
+            detection = _ScaledDetection(
+                FakeDetection(robot),
+                sx=width / WIDTH,
+                sy=height / HEIGHT,
+                jitter_px=6.5,
+                warmup=4,
+            )
         # 每个 build 独立子目录（issue #734：locate 会消费盘中已发布模型——第一组
         # 会话发布的模型若留在原路径，第二组的 locate 会误走模型归中路径）
         isolated = tmp_path / str(width)
@@ -474,18 +398,25 @@ async def test_quality_gate_scales_with_image_width(tmp_path):
             isolated,
             robot=robot,
             detection=detection,
-            config=_config(image_dir=str(isolated), camera_focal_px=focal),
+            config=_config(
+                image_dir=str(isolated),
+                camera_focal_px=focal,
+                camera_distortion_solve=solve_distortion,
+            ),
             image_size=(width, height),
         )
         return service
 
-    service = build(2560, 1920, FOCAL * 2.0)
+    # 放行：2560 闸 20.0px，~5px 随机抖动数据全链通过（质量闸 + 焦距估计闸）
+    service = build(2560, 1920, FOCAL * 2.0, bias_mode=False)
     await _run_to_review(service)
     finish = await service.confirm_step("review")
     assert finish["published"] is True
     assert 4.0 < finish["reprojection_error_px"] <= 20.0  # 抖动未被主点吸收、未超换算闸
+    assert finish["intrinsics_estimate"]["status"] == "estimated"
 
-    service = build(1280, 960, FOCAL)
+    # 拦截：1280 闸 10.0px，档 1 恒偏 26px 的灾难数据被质量闸拦下（先于估计闸）
+    service = build(1280, 960, FOCAL, bias_mode=True, solve_distortion=False)
     await _run_to_review(service)
     with pytest.raises(HomographySessionError, match="超阈值（10.0px）"):
         await service.confirm_step("review")

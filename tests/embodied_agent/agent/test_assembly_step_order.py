@@ -102,7 +102,7 @@ class TestStepOrder:
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log)
 
         result = await executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is None
@@ -124,7 +124,7 @@ class TestStepOrder:
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log)
 
         result = await executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is None
@@ -138,11 +138,15 @@ class TestStepOrder:
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log)
         motion = make_motion(ctx)
 
-        first = await executor.execute(AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=motion)
+        first = await executor.execute(
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=motion
+        )
         assert first.failure is None
         ctx.robot.calls.clear()
 
-        second = await executor.execute(AssemblyTask(seq=2, block_color="绿", target_color="紫"), motion=motion)
+        second = await executor.execute(
+            AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="紫"), motion=motion
+        )
 
         assert second.failure is None
         assert ctx.robot.calls == [goto(WAYPOINT_SOURCE_OBS), "pick", "place", goto(WAYPOINT_TARGET_OBS)]
@@ -157,7 +161,7 @@ class TestStepOrder:
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log)
 
         result = await executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
@@ -172,7 +176,7 @@ class TestStepOrder:
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log)
 
         result = await executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
@@ -187,7 +191,7 @@ class TestStepOrder:
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log)
 
         result = await executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
@@ -204,7 +208,7 @@ class TestFailureOrder:
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log)
 
         result = await executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is AssemblyStepFailure.TRAY_NOT_FOUND
@@ -219,7 +223,7 @@ class TestFailureOrder:
         executor = make_executor(ctx.robot, ctx.vision, ctx.workspace, ctx.log)
 
         result = await executor.execute(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"), motion=make_motion(ctx)
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx)
         )
 
         assert result.failure is AssemblyStepFailure.BLOCK_NOT_FOUND
@@ -234,13 +238,13 @@ class TestFailureOrder:
         ctx = make_ctx(tray_found=False, block_found=False)
         runner = AssemblyTaskRunner(ctx, make_cancel())
 
-        ok = await runner.execute_one(
-            AssemblyTask(seq=1, block_color="红", target_color="黄"),
+        outcome = await runner.execute_one(
+            AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
             total=1,
             motion=make_motion(ctx),
         )
 
-        assert ok is False
+        assert outcome.status == "skipped"
         await ctx.announcer.wait_idle()  # 步首预告与失败句经 Announcer 异步串行播出
         assert any("托盘识别失败" in s for s in ctx.speech.spoken)
         assert not any("方块缺失" in s for s in ctx.speech.spoken)

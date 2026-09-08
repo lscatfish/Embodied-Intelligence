@@ -52,11 +52,11 @@ from pathlib import Path
 import uvicorn
 
 from simulator.config.mount import (
+    MOUNT_CONFIG_PATH,
     ToolheadMount,
-    load_camera_distortion,
     load_lighting_config,
-    load_materials,
     load_render_config,
+    migrate_legacy_knobs,
 )
 from simulator.config.settings import IMAGE_DIR_DEFAULT, ROBOT_PORT_DEFAULT, VISION_PORT_DEFAULT
 from simulator.motion.motion_executor import MotionExecutor
@@ -70,9 +70,10 @@ from simulator.render.selection import RendererSelection, select_capture_rendere
 from simulator.render.state import RenderState
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.store.layout_store import LAYOUT_DIR_DEFAULT, LayoutStore
+from simulator.store.profile_store import DISTORTION_KEYS, PROFILE_DIR_DEFAULT, ProfileStore
 from simulator.web.app import PANEL_DEFAULT_HOST, PANEL_DEFAULT_PORT, create_panel_app
 from simulator.world.errors import SimulatorError
-from simulator.world.layout import default_world
+from simulator.world.layout import default_world, resolved_block_heights
 
 _log = logging.getLogger("simulator")
 
@@ -118,7 +119,9 @@ async def run_sim(
     time_scale: float = 1.0,
     capture_fail: bool = False,
     mount: ToolheadMount | None = None,
+    nine_blocks: bool = False,
     layout_root: str | Path = LAYOUT_DIR_DEFAULT,
+    profile_root: str | Path = PROFILE_DIR_DEFAULT,
     capture_renderer: SceneRenderer | None = None,
     panel_renderer: SceneRenderer | None = None,
     on_started: Callable[[SimEndpoints], None] | None = None,
@@ -128,10 +131,19 @@ async def run_sim(
     全部件就绪（渲染预热完成 + TCP 服务监听 + 面板进入服务态）后回调 `on_started`
     （同步函数，常用于打印实际端口或打通测试等待点）；port=0 由系统分配端口，实际
     端口经 SimEndpoints 透出。mount 为工具头安装参数（ADR 0018），默认取内置值。
+    nine_blocks 为总决赛九块模式（#1421）：true 时 default_world 以九块构造
+    （六块 + 青/粉/棕 28mm 台面散块），默认 false 六块行为不变；启动恢复的 last
+    存档块集须与九块/六块一致，不一致按「存档不可恢复 → 警告 + 回默认布局」兜底
+    （apply_layout 写前块集校验，见 world.py）。
 
     layout_root 为布局存档根目录（issue #507）：启动时自动恢复 last 指针指向的布局
     （指针缺失/存档损坏 → 警告日志 + 回默认布局；成功才刷新指针）。缺省取仓库
     `data/sim_layouts/`，测试可注入 tmp 目录。
+
+    profile_root 为渲染档案根目录（issue #1410）：启动时经 profile store 读激活
+    档案，畸变/托盘框线线宽/材质启动初值取自该档案（active.txt 缺失自动补 default
+    档案 + 警告、档案损坏抛错不静默回退）；默认档案值与 simulator.yaml 各节现行
+    默认一致。缺省取仓库 `data/sim_profiles/`，测试可注入 tmp 目录。
 
     capture_renderer / panel_renderer 为渲染 adapter 注入缝（对外签名只增不改）：
     panel_renderer 缺省构造 WebGL raster 预览渲染器；capture_renderer 缺省经
@@ -142,7 +154,7 @@ async def run_sim(
     tests/simulator/render/ 锁定）。adapter 一律包进 CaptureService——调用方
     （vision_server/panel frame）只碰快照出图深模块（#923）。
     """
-    world = default_world(seed=seed, mount=mount)
+    world = default_world(seed=seed, mount=mount, nine_blocks=nine_blocks)
     # 启动恢复 last 布局（issue #507）：世界构造后、服务拉起前应用——指针有效且存档
     # 完好 → 世界为存档布局；指针缺失/失效/存档损坏 → 警告 + 回默认布局（#507 定案
     # 语义，非兜底）。apply 内部成功才 write_last，损坏不污染指针。
@@ -158,6 +170,13 @@ async def run_sim(
     # 渲染配置与共享渲染状态（#923/#925/ADR 0025）：RenderState 是环境光档/材质/畸变
     # 唯一运行态（CAPTURE 与面板预览两个出图链路共享）；render 节 backend 交给
     # select_capture_renderer 消费（webgl 严格 / optix 显式 / auto 分级降级）。
+    # 畸变/托盘框线线宽/材质/相机视场角启动初值来自渲染档案（issue #1410：
+    # store/profile_store 读激活档案——active.txt 缺失自动补 default 档案 + 警告、
+    # 档案损坏抛错不静默回退，对齐 runtime_config 口径）；默认档案值与
+    # simulator.yaml 各节现行默认一致故行为不变；simulator.yaml 遗留旧键
+    # （camera.k1..k3 / tray_print 节）经上方 migrate_legacy_knobs 搬迁进档案
+    # （issue #1412）。启动段与 layout_store 恢复/load_render_config 同风格：
+    # 同步直接调用（首个 await 之前，不折腾事件循环）。
     # 任务卡像素契约服务（#960）单实例同时注入 RenderState（渲染解码）与
     # create_panel_app（上传校验）——两处共享同一缓存，不各建。
     render_config = load_render_config()
@@ -165,13 +184,32 @@ async def run_sim(
     from simulator.render.card_texture import CardTextureService
     from simulator.render.materials import load_material_catalog
 
+    profile_store = ProfileStore(Path(profile_root))
+    # 旧旋钮键搬迁（issue #1412）：simulator.yaml 仍含 camera.k1..k3 /
+    # tray_print.ring_line_width 时，在 load_active 读初值**之前**把旧键值写入激活
+    # 档案并从 yaml 删除旧键（迁移函数幂等：无旧键返回 [] 且零 I/O）；仅记日志
+    migrated = migrate_legacy_knobs(path=MOUNT_CONFIG_PATH, store=profile_store)
+    if migrated:
+        _log.info("已把 simulator.yaml 旧旋钮键迁移到激活渲染档案: %s", "、".join(migrated))
+    profile = profile_store.load_active()
+    camera_distortion = profile.camera["distortion"]
+    # 逐块高度（issue #1422/#1816）：profile 物块参数节（{color: {height}}）覆盖世界块
+    # 默认等高高度（缺节/缺色 = 默认 30mm，经 resolved_block_heights 单源解析）
+    # ——高度是设备参数、经 SimWorld.apply_block_heights（实体 + 引擎重建）进入
+    # 世界；这里在布局恢复之后应用（两者都会沉降落定，顺序无关：布局先回位、
+    # 高度重建再按新几何沉降）。
+    world.apply_block_heights(resolved_block_heights(profile.blocks, (block.color for block in world.blocks)))
     card_textures = CardTextureService()
     render_state = RenderState(
         lighting=lighting_config.definition,
         materials=load_material_catalog(),
         active_lighting=lighting_config.active,
-        active_materials=load_materials(),
-        distortion=load_camera_distortion(),
+        active_materials=dict(profile.materials),
+        distortion=tuple(camera_distortion[key] for key in DISTORTION_KEYS),
+        tray_line_width=profile.tray_print["ring_line_width"],
+        camera_fov_deg=profile.camera["horizontal_fov_deg"],
+        exposure=profile.camera["exposure"],
+        grain=profile.camera["grain"],
         card_textures=card_textures,
     )
 
@@ -224,15 +262,18 @@ async def run_sim(
             # 同一 CardTextureService 实例注入（#960：上传校验与渲染解码共享缓存，
             # 不能各建）；OptiX 档位服务（#961：provider 晚读 CAPTURE 选择结果，
             # backend 非 optix 时面板恒 unavailable）；预览专用低分辨率出图服务
-            # （issue #642），CAPTURE 服务不进面板
+            # （issue #642），CAPTURE 服务不进面板；一次一采图失败注入控制器
+            # （issue #1403）经工厂晚绑定——panel app 构造早于 vision server 创建
             create_panel_app(
                 world,
                 preview_service,
                 executor=executor,
                 layout_store=layout_store,
+                profile_store=profile_store,
                 render_state=render_state,
                 card_textures=card_textures,
                 optix_profiles=profile_service,
+                fail_next_capture=lambda: vision_server,
             ),
             host=host,
             port=panel_port,

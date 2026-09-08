@@ -182,8 +182,9 @@ def test_adjust_and_reload_rejected_while_motion_busy(wait_until) -> None:
     asyncio.run(_run())
 
 
-def test_busy_property_readonly_and_safe(rig) -> None:
-    """busy 是只读属性：无在途运动时 False，运动结束后恢复 False（只增不改）。"""
+def test_busy_defaults_false(rig) -> None:
+    """busy 无在途运动时默认 False；「运动中 True → 结束后恢复 False」由
+    test_adjust_and_reload_rejected_while_motion_busy 真实覆盖。"""
     _world, executor, _client = rig
     assert executor.busy is False
 
@@ -208,12 +209,19 @@ def test_adjust_mount_rebuild_exclusive_with_animation_and_motion() -> None:
     async def _run() -> None:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
-            # ① 动画在途（45° → 0.5s；调参端点的 stop_and_wait 将真实让位）
+            # ① 动画在途（45° → 0.5s；调参端点的 stop_and_wait 将真实让位）。
+            #    前置用轮询而非固定 sleep：CI 慢机上 POST 处理与动画首步等待
+            #    （step_wall≈33ms）合计可能超过 0.1s，固定 sleep 会把「请求尚未
+            #    生效」误判为「动画未推进」；轮询到 yaw 真实推进才继续，此刻
+            #    动画必然在途（45° 总时长 0.5s 远未走完）
             rotate_task = asyncio.create_task(
                 ac.post("/api/panel/rotate_yaw", json={"target": "tray", "delta_deg": 45})
             )
-            await asyncio.sleep(0.1)
-            assert world.tray.yaw > yaw0, "前置：动画确实在途"
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 2.0
+            while world.tray.yaw <= yaw0:
+                assert loop.time() < deadline, "前置：rotate_yaw 动画 2s 内未起步（请求未生效）"
+                await asyncio.sleep(0.01)
             # ② 调参（busy=False 通过快照检查 → 进独占窗口 → 挂起等动画让位）
             adjust_task = asyncio.create_task(
                 ac.post("/api/toolhead/mount", json={"suction": {"rest_length": rest0 + 0.01}})

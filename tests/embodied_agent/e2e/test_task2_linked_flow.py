@@ -26,7 +26,7 @@ emit_asr 走真实语音事件链（orchestrator.run() 注册回调）。
 - 播报行为锁：总起句/步首预告（口径同 test_agent_flow，逐字锁定）+ 启动/
   完成预合成音；
 - 证据四件套：taskcard2_* / ai_raw_assembly_* / assembly_*.json /
-  report_task2_*（report success/done/skipped 与指令单一致）；
+  report_task2_*（report success/status/completed/uncompleted 与指令单一致）；
 - CAPTURE 真到达仿真：image_dir 落盘新渲染图；
 - 运动真值：完成后世界法兰 ≈ HOME 航点（引擎真值）。
 
@@ -63,7 +63,6 @@ from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.configuration import MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.speech.client.announcer import Announcer
-from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import (
     HOME,
     SCENE_OBS,
@@ -72,14 +71,18 @@ from robot_protocol.waypoint_names import (
     TASK_CARD_OBS,
 )
 from simulator.world.entities import BlockColor, BlockState
-from simulator.world.spring import FLANGE_DOWN_QUATERNION
 
 # 本目录 / agent / speech 入 sys.path（rig testkit 与 step_testkit、speech_testkit
 # 符号，同 test_task1_linked_flow 跨目录复用先例；本目录插入是自足关键）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
-from linked_rig_testkit import start_linked_rig  # noqa: E402
+from linked_rig_testkit import (  # noqa: E402
+    SOURCE_OBS_POSE,
+    TARGET_OBS_POSE,
+    TASK_CARD_OBS_POSE,
+    start_linked_rig,
+)
 from render_testkit import webgl_available  # noqa: E402
 
 # 联动 e2e 依赖真实 WebGL 出图（#752 渲染统一）：无浏览器/GPU 环境整体跳过
@@ -97,32 +100,13 @@ pytestmark = [
 from speech_testkit import FakeSpeechClient  # noqa: E402
 from step_testkit import FakeCompensation, MockAI, drive_orchestrator  # noqa: E402
 
-# 观察悬停高度（基坐标系 z，米）：视野半宽 ≈0.21m（test_assembly_smoke 同款口径）
-_OBSERVE_Z = 0.4
-
-
-def _down_pose(x: float, y: float) -> RobotPose:
-    """观察位（法兰朝下工作姿态，docs/design/coordinate-system.md §1）。"""
-    return RobotPose(
-        x=x,
-        y=y,
-        z=_OBSERVE_Z,
-        qw=FLANGE_DOWN_QUATERNION[0],
-        qx=FLANGE_DOWN_QUATERNION[1],
-        qy=FLANGE_DOWN_QUATERNION[2],
-        qz=FLANGE_DOWN_QUATERNION[3],
-    )
-
-
-# 任务二观察位定值（法兰坐标 = 目标区基系坐标 − CAMERA_DX_DEFAULT，推导见模块
-# docstring）：源区正对蓝块、目标区正对托盘中心、任务卡位正对任务卡2
-SOURCE_OBS_POSE = _down_pose(-0.602 - 0.10, -0.018)
-TARGET_OBS_POSE = _down_pose(-0.322 - 0.10, -0.018)
-TASK_CARD_OBS_POSE = _down_pose(-0.452 - 0.10, -0.178)
+# 任务二观察位定值（SOURCE_OBS_POSE/TARGET_OBS_POSE/TASK_CARD_OBS_POSE）经
+# linked_rig_testkit 单点导入；法兰坐标 = 目标区基系坐标 − CAMERA_DX_DEFAULT，
+# 推导见本文件模块 docstring（观察位实测定值一节）
 
 # 装配指令（1 条控时长）：蓝块 → 橙槽（异色走完整落槽复检链，颜色与
 # default_world 布局自洽）
-BLUE_TO_ORANGE = [AssemblyTask(seq=1, block_color="蓝", target_color="橙")]
+BLUE_TO_ORANGE = [AssemblyTask(seq=1, block_color="蓝", target_kind="tray", target_color="橙")]
 
 # 完成条件轮询上限（秒）：单任务全流程含渲染预计 10~20s（#697 风险 3 批准
 # 口径），上限给足渲染抖动与系统负载余量
@@ -241,8 +225,8 @@ class TestTask2VoiceChain:
         assert len(reports) == 1
         report = json.loads(reports[0].read_text(encoding="utf-8"))
         assert report["success"] is True
-        assert report["done"] == 1
-        assert report["skipped"] == 0
+        assert report["completed"] == 1
+        assert report["uncompleted"] == 0
 
         # 运动真值：完成后世界法兰回到 HOME 航点（引擎真值）
         home = stack.waypoints.get(HOME)

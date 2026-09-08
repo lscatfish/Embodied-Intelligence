@@ -3,6 +3,8 @@
 
 announcement_text 的产出与历史播报文案逐字一致——这是本票的行为锁
 （与回放 e2e 的 spoken 精确断言同口径）；payload 形状是 GUI 投影的消费契约。
+issue #1809：目标字段迁移 tray_color → target_kind/target_color，叠放目标文案
+"叠放到X方块上"（颜色动态）；新增 task_partial/task_failed/recovery_* 词表。
 """
 
 from __future__ import annotations
@@ -19,9 +21,22 @@ class TestAnnouncementText:
         activity = TaskActivity(kind=TaskActivityKind.RECAP, total=6)
         assert activity.announcement_text() == "识别完成，我将执行以下装配指令，共 6 步。"
 
-    def test_step_started(self):
-        activity = TaskActivity(kind=TaskActivityKind.STEP_STARTED, step=3, total=6, block_color="红", tray_color="黄")
+    def test_step_started_tray(self):
+        activity = TaskActivity(
+            kind=TaskActivityKind.STEP_STARTED, step=3, total=6, block_color="红", target_kind="tray", target_color="黄"
+        )
         assert activity.announcement_text() == "第3步，把红方块放到黄托盘上。"
+
+    def test_step_started_block(self):
+        activity = TaskActivity(
+            kind=TaskActivityKind.STEP_STARTED,
+            step=4,
+            total=6,
+            block_color="蓝",
+            target_kind="block",
+            target_color="红",
+        )
+        assert activity.announcement_text() == "第4步，把蓝方块叠放到红方块上。"
 
     def test_align_failed(self):
         activity = TaskActivity(kind=TaskActivityKind.ALIGN_FAILED)
@@ -30,27 +45,27 @@ class TestAnnouncementText:
     @pytest.mark.parametrize(
         ("reason", "fields", "expected"),
         [
-            ("tray_occupied", {"tray_color": "黄"}, "黄位置已占用，跳过"),
+            ("tray_occupied", {"target_color": "黄"}, "黄位置已占用，跳过"),
             ("block_not_found", {"block_color": "红"}, "红方块缺失，跳过"),
-            ("tray_not_found", {"tray_color": "黄"}, "黄托盘识别失败，跳过"),
+            ("tray_not_found", {"target_color": "黄"}, "黄托盘识别失败，跳过"),
             (
                 "tray_pose_uncertain",
-                {"tray_color": "黄", "abort_reason": "misidentification"},
+                {"target_color": "黄", "abort_reason": "misidentification"},
                 "黄托盘候选疑似误识别，已跳过，请检查目标区",
             ),
             (
                 "tray_pose_uncertain",
-                {"tray_color": "黄", "abort_reason": "unreconstructable"},
+                {"target_color": "黄", "abort_reason": "unreconstructable"},
                 "黄托盘位姿不可重建，已跳过，请检查目标区",
             ),
             (
                 "tray_pose_uncertain",
-                {"tray_color": "黄", "abort_reason": "no_prior"},
+                {"target_color": "黄", "abort_reason": "no_prior"},
                 "黄托盘缺少建图先验，已跳过，请检查目标区",
             ),
             (
                 "tray_pose_uncertain",
-                {"tray_color": "黄", "abort_reason": "persist_failed"},
+                {"target_color": "黄", "abort_reason": "persist_failed"},
                 "黄托盘位姿同步失败，已跳过，请检查目标区",
             ),
         ],
@@ -63,20 +78,53 @@ class TestAnnouncementText:
         activity = TaskActivity(kind=TaskActivityKind.STEP_FAILED, reason="placement_failed", block_color="红")
         assert activity.announcement_text() == "红方块放置异常，吸盘可能未释放，请检查"
 
+    def test_step_failed_released_at_target(self):
+        """深查已证脱离（总评审 F3）：文案点明位置不合格且已脱离吸盘，不误导排查方向。"""
+        activity = TaskActivity(
+            kind=TaskActivityKind.STEP_FAILED,
+            reason="placement_failed_released",
+            block_color="红",
+        )
+        assert activity.announcement_text() == "红方块放置位置不合格，已脱离吸盘，请检查"
+
+    def test_step_failed_surface_backend_unavailable(self):
+        """等高接线不可用（工包 E）：专属文案点明标定未就绪，不落「吸盘未释放」误导。"""
+        activity = TaskActivity(
+            kind=TaskActivityKind.STEP_FAILED,
+            step=2,
+            block_color="蓝",
+            target_kind="block",
+            target_color="红",
+            reason="surface_backend_unavailable",
+        )
+        assert activity.announcement_text() == "第2步叠放指令暂不支持（等高标定未就绪），跳过"
+
     def test_unknown_abort_reason_raises_without_fallback(self):
         """映射无兜底（issue #390）：未配文案的 abort 原因词当场 KeyError，宁停不猜。"""
         activity = TaskActivity(
             kind=TaskActivityKind.STEP_SKIPPED,
             reason="tray_pose_uncertain",
-            tray_color="黄",
+            target_color="黄",
             abort_reason="unknown_reason",
         )
         with pytest.raises(KeyError):
             activity.announcement_text()
 
-    @pytest.mark.parametrize("kind", [TaskActivityKind.STEP_COMPLETED, TaskActivityKind.TASK_COMPLETED])
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            TaskActivityKind.STEP_COMPLETED,
+            TaskActivityKind.TASK_COMPLETED,
+            TaskActivityKind.TASK_PARTIAL,
+            TaskActivityKind.TASK_FAILED,
+            TaskActivityKind.RECOVERY_STARTED,
+            TaskActivityKind.RECOVERY_COMPLETED,
+            TaskActivityKind.RECOVERY_HALTED,
+        ],
+    )
     def test_no_announcement(self, kind):
-        """step_completed 无播报；task_completed 走预合成音频，不由文本渲染。"""
+        """step_completed 无播报；task_completed 走预合成音频；task_partial/task_failed
+        文案由任务层按报告统计直发；recovery_* 词表留 F 票消费。"""
         assert TaskActivity(kind=kind, step=1, total=6).announcement_text() is None
 
 
@@ -87,7 +135,8 @@ class TestPayload:
             step=2,
             total=6,
             block_color="蓝",
-            tray_color="绿",
+            target_kind="tray",
+            target_color="绿",
             reason="tray_pose_uncertain",
             abort_reason="no_prior",
         )
@@ -96,7 +145,41 @@ class TestPayload:
             "step": 2,
             "total": 6,
             "block_color": "蓝",
-            "tray_color": "绿",
+            "target_kind": "tray",
+            "target_color": "绿",
             "reason": "tray_pose_uncertain",
             "abort_reason": "no_prior",
         }
+
+    def test_payload_block_target(self):
+        activity = TaskActivity(
+            kind=TaskActivityKind.STEP_STARTED,
+            step=4,
+            total=6,
+            block_color="蓝",
+            target_kind="block",
+            target_color="红",
+        )
+        assert activity.payload() == {
+            "kind": "step_started",
+            "step": 4,
+            "total": 6,
+            "block_color": "蓝",
+            "target_kind": "block",
+            "target_color": "红",
+            "reason": None,
+            "abort_reason": None,
+        }
+
+
+class TestTaskActivityKind:
+    def test_kind_word_set(self):
+        """kind 词表覆盖 issue #1809 恢复事件完整词表（F 票消费，本票不消费）。"""
+        values = {kind.value for kind in TaskActivityKind}
+        assert {
+            "recovery_started",
+            "recovery_completed",
+            "recovery_halted",
+            "task_partial",
+            "task_failed",
+        } <= values

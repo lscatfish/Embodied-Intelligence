@@ -24,6 +24,23 @@
           <span class="mono">k1={{ model.distortion[0].toFixed(4) }}, k2={{ model.distortion[1].toFixed(4) }}, p1={{ model.distortion[2].toFixed(5) }}, p2={{ model.distortion[3].toFixed(5) }}</span>
           <span v-if="model.distortion_active === false" class="warn">{{ $t('homography.distortionDisabled') }}</span>
         </div>
+        <!-- 有效焦距估计诊断（issue #1811）：旧模型无存档诊断时显示 not_estimated -->
+        <div v-if="model.intrinsics_estimate" class="row">
+          <span class="dim">{{ $t('homography.intrinsicsEstimate') }}:</span>
+          <span class="mono">{{ $t('homography.intrinsicsStatus_' + model.intrinsics_estimate.status) }}</span>
+          <template v-if="model.intrinsics_estimate.estimated_focal_px != null">
+            <span class="dim">{{ $t('homography.estimatedFocal') }}:</span>
+            <span class="mono">{{ model.intrinsics_estimate.estimated_focal_px.toFixed(1) }}px</span>
+          </template>
+          <template v-if="model.intrinsics_estimate.subset_focal_spread != null">
+            <span class="dim">{{ $t('homography.focalSpread') }}:</span>
+            <span class="mono">{{ (model.intrinsics_estimate.subset_focal_spread * 100).toFixed(1) }}%</span>
+          </template>
+          <template v-if="model.intrinsics_estimate.heldout_rms_px != null">
+            <span class="dim">{{ $t('homography.heldoutError') }}:</span>
+            <span class="mono">{{ model.intrinsics_estimate.heldout_rms_px.toFixed(3) }}px</span>
+          </template>
+        </div>
         <div class="row">
           <span class="dim">{{ $t('homography.planeStatus') }}:</span>
           <span v-if="model.plane_calibrated" class="ok-tag">✓ {{ $t('homography.planeCalibrated') }}</span>
@@ -335,6 +352,18 @@
         <span class="mono">{{ finishResult.reprojection_error_px.toFixed(3) }}px</span>
         <span class="dim">({{ finishResult.point_count }} {{ $t('homography.points') }})</span>
       </div>
+      <!-- 有效焦距估计（issue #1811）：finish 成功路径必为 estimated，估计不稳/
+           不可辨识的失败原因经会话错误提示（模型不发布，本面板不出现） -->
+      <div v-if="finishResult.intrinsics_estimate" class="row">
+        <span class="dim">{{ $t('homography.intrinsicsEstimate') }}:</span>
+        <span class="mono">{{ $t('homography.intrinsicsStatus_' + finishResult.intrinsics_estimate.status) }}</span>
+        <span v-if="finishResult.intrinsics_estimate.estimated_focal_px != null" class="dim">{{ $t('homography.estimatedFocal') }}:</span>
+        <span v-if="finishResult.intrinsics_estimate.estimated_focal_px != null" class="mono">{{ finishResult.intrinsics_estimate.estimated_focal_px.toFixed(1) }}px</span>
+        <span v-if="finishResult.intrinsics_estimate.subset_focal_spread != null" class="dim">{{ $t('homography.focalSpread') }}:</span>
+        <span v-if="finishResult.intrinsics_estimate.subset_focal_spread != null" class="mono">{{ (finishResult.intrinsics_estimate.subset_focal_spread * 100).toFixed(1) }}%</span>
+        <span v-if="finishResult.intrinsics_estimate.heldout_rms_px != null" class="dim">{{ $t('homography.heldoutError') }}:</span>
+        <span v-if="finishResult.intrinsics_estimate.heldout_rms_px != null" class="mono">{{ finishResult.intrinsics_estimate.heldout_rms_px.toFixed(3) }}px</span>
+      </div>
       <div v-if="finishResult.warnings && finishResult.warnings.length" class="error-alert">
         <div v-for="(w, i) in finishResult.warnings" :key="i">⚠️ {{ w }}</div>
       </div>
@@ -350,24 +379,11 @@ import { api } from '../api.js'
 import ArmMovePanel from '../components/ArmMovePanel.vue'
 import CalibrationStepBar from '../components/CalibrationStepBar.vue'
 import CalibrationStepCard from '../components/CalibrationStepCard.vue'
+import { colorCatalogState, displayHexByEn, loadColorCatalog } from '../stores/colorCatalog.js'
 
-const COLORS = [
-  { zh: '红', en: 'RED', hex: '#ef4444' },
-  { zh: '橙', en: 'ORANGE', hex: '#f97316' },
-  { zh: '黄', en: 'YELLOW', hex: '#eab308' },
-  { zh: '绿', en: 'GREEN', hex: '#22c55e' },
-  { zh: '蓝', en: 'BLUE', hex: '#3b82f6' },
-  { zh: '紫', en: 'PURPLE', hex: '#a855f7' },
-]
-
-const COLOR_HEX = {
-  RED: '#ef4444',
-  ORANGE: '#f97316',
-  YELLOW: '#eab308',
-  GREEN: '#22c55e',
-  BLUE: '#3b82f6',
-  PURPLE: '#a855f7',
-}
+// 标定块选色六色子集（#1812 规格豁免）：本页只保留子集口径，en/zh/hex 均取自
+// 颜色目录 store（/calibration/color/catalog），不自持第二套 hex 表（#1824）
+const HOMOGRAPHY_COLORS_EN = new Set(['RED', 'ORANGE', 'YELLOW', 'GREEN', 'BLUE', 'PURPLE'])
 
 function emptyRecords(n) {
   return Array.from({ length: n }, () => ({
@@ -386,7 +402,6 @@ export default {
   components: { ArmMovePanel, CalibrationStepBar, CalibrationStepCard },
   data() {
     return {
-      colors: COLORS,
       model: { calibrated: false, plane_calibrated: false },
       // 相机模型标定表单（模块 1：#590 全场一份模型）
       homoColor: 'RED',
@@ -451,6 +466,11 @@ export default {
     }
   },
   computed: {
+    // 六色子集（目录九色按 en 过滤，保持服务端有序）：选色下拉与槽位计数表共用；
+    // 目录未加载/加载失败时为空数组（store 契约：不回退手写色表）
+    colors() {
+      return colorCatalogState().colors.filter((c) => HOMOGRAPHY_COLORS_EN.has(c.en))
+    },
     imageUrl() {
       if (!this.currentImageFilename) return ''
       return `/api/images/${this.currentImageFilename}?t=${this.imageTimestamp}`
@@ -463,11 +483,17 @@ export default {
       const s = this.shapes.find((x) => x.name === this.gridShape)
       return s ? s.label : this.gridShape
     },
+    // 自定义行列钳制到合法范围（issue #670 期 2：2~6）——startShapeName 与点数校验共用
+    customGridDims() {
+      return {
+        cols: Math.min(6, Math.max(2, Math.round(this.gridCols || 3))),
+        rows: Math.min(6, Math.max(2, Math.round(this.gridRows || 3))),
+      }
+    },
     // start 提交的形状名（issue #670 期 2）：custom 拼参数化 grid{cols}x{rows}
     startShapeName() {
       if (this.gridShape !== 'custom') return this.gridShape
-      const cols = Math.min(6, Math.max(2, Math.round(this.gridCols || 3)))
-      const rows = Math.min(6, Math.max(2, Math.round(this.gridRows || 3)))
+      const { cols, rows } = this.customGridDims
       return `grid${cols}x${rows}`
     },
     // 序列步骤（issue #672 期 3）：当前步 / 卡片按钮语义
@@ -491,7 +517,7 @@ export default {
     },
   },
   async mounted() {
-    await Promise.all([this.loadStatus(), this.loadShapes()])
+    await Promise.all([this.loadStatus(), this.loadShapes(), loadColorCatalog()])
     await this.restoreSession()
   },
   methods: {
@@ -611,6 +637,15 @@ export default {
     async onHomoStart() {
       // 开始前用户已用示教器把吸盘贴到标定块顶面中心；点开始即记录该位置为 anchor
       // （issue #734：不再有 start 后的 anchor 确认步，后端 z 校验不过会直接拒绝）
+      // issue #1820：标定选项只保留每档 ≥8 点——自定义行列乘积 <8 前端即拦
+      // （后端 resolve_shape 亦拒，双端一致）
+      if (this.gridShape === 'custom') {
+        const { cols, rows } = this.customGridDims
+        if (cols * rows < 8) {
+          this.notify(this.$t('homography.gridMinPoints', { cols, rows, points: cols * rows }), true)
+          return
+        }
+      }
       if (!window.confirm(this.$t('homography.anchorPreconfirm'))) return
       this.cancelRequested = false
       let startRes = null
@@ -990,7 +1025,7 @@ export default {
       const scaleX = rect.width / img.naturalWidth
       const scaleY = rect.height / img.naturalHeight
       const det = this.currentDetection
-      const color = COLOR_HEX[det.color] || '#ff0000'
+      const color = displayHexByEn()[det.color] || '#ff0000'
 
       const corners = det.corners_px
       if (corners && corners.length === 4) {

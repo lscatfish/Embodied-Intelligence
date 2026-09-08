@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import inspect
-from typing import runtime_checkable
 
 
 class TestVisionBackendConfig:
@@ -52,21 +51,13 @@ class TestVisionCaptureBackendConfig:
 class TestDetectBackendProtocol:
     """DetectBackend Protocol 定义正确。"""
 
-    def test_protocol_importable(self):
-        from embodied_agent.vision.backend import DetectBackend
-
-        assert DetectBackend is not None
-
-    def test_protocol_is_runtime_checkable(self):
-        from embodied_agent.vision.backend import DetectBackend
-
-        assert runtime_checkable(DetectBackend) is DetectBackend
-
     def test_protocol_requires_detect_method(self):
         """FakeBackend 是可读规格/示例实现：isinstance 锁方法存在，签名镜像锁 #590 契约。
 
-        runtime_checkable 的 isinstance 只查方法名存在、不校验签名，故补签名全等断言，
-        使 plane 语义（#590 由 layer/purpose 改名）或无参 reload/remove 的回归立即变红。
+        runtime_checkable 标记由 isinstance 行为隐式锁定（未标记时对 Protocol
+        实例化检查直接抛 TypeError）；isinstance 只查方法名存在、不校验签名，
+        故补签名全等断言，使 plane 语义（#590 由 layer/purpose 改名）或无参
+        reload/remove 的回归立即变红。
         """
         from embodied_agent.vision.backend import DetectBackend
         from embodied_agent.vision.models import VisionObject

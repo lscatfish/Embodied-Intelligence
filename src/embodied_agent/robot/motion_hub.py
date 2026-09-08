@@ -24,6 +24,9 @@ gate 类与兼容面一并删除（少兼容收官，全仓扫残留见交付报
   宽限（默认 30s）不影响可用性。
 - **校正时机**（惰性，无后台任务）：`activate` 冲突路径与 `require` 入口
   先 `reconcile`——下一个来抢/来用的人触发过期检查，事件循环零常驻负担。
+- **闩锁**（工包 F，issue #1815）：`latch`/`unlatch`——Agent ERROR 停留
+  （持块/在途异常）期间 `agent` 模块被闩：force 接管不可绕过、判死不自动
+  释放、deactivate 无效；仅显式复位（reset_checked 回执成功）解除。
 """
 
 from __future__ import annotations
@@ -36,7 +39,6 @@ MOTION_MODULE_IDS: tuple[str, ...] = (
     "debug",
     "homography",
     "plane",
-    "placement",
     "verticality",
     "tool",
     "compensation",
@@ -44,11 +46,12 @@ MOTION_MODULE_IDS: tuple[str, ...] = (
 )
 
 # 已接入统一 jog 端点的模块（issue #667）：4a 接 debug、4b 接 homography/plane、
-# 4c 接 placement/verticality；issue #735 接 tool（杯尖双触贴合修正，仅平移）——
-# homography 的会话内 jog 随 tip 步一并退役（#668 语义由 tool 会话继承）。
+# 4c 接 verticality；issue #735 接 tool（杯尖双触贴合修正，仅平移）——
+# homography 的会话内 jog 随 tip 步一并退役（#668 语义由 tool 会话继承）；
+# placement 随手动六自由度校正机制整套退役（issue #594）。
 # compensation 不在其中——其会话内运动是全自动抓放编排，无人工点动语义，
 # 调用 /motion/jog 一律 400。
-MOTION_JOG_READY_MODULES: tuple[str, ...] = ("debug", "plane", "placement", "verticality", "tool")
+MOTION_JOG_READY_MODULES: tuple[str, ...] = ("debug", "plane", "verticality", "tool")
 
 
 class MotionBusyError(RuntimeError):
@@ -78,7 +81,7 @@ class MotionControlHub:
         stale_grace_seconds: float = 30.0,
         debug_lease_seconds: float = 10.0,
         now: Callable[[], float] = time.monotonic,
-    ) -> None:
+    ):
         self._active: str | None = None
         self._activated_at: float = 0.0
         self._liveness: dict[str, Callable[[], bool]] = {}
@@ -86,11 +89,19 @@ class MotionControlHub:
         self._stale_grace_seconds = stale_grace_seconds
         self._debug_lease_seconds = debug_lease_seconds
         self._now = now
+        # 闩锁（工包 F，issue #1815）：ERROR 停留期间占用不可被 force 接管、
+        # 不判死自动释放、deactivate 无效——只有 unlatch（显式复位成功）解除
+        self._latch: tuple[str, str] | None = None
 
     @property
     def active(self) -> str | None:
         """当前激活模块 ID；None = 空闲。"""
         return self._active
+
+    @property
+    def latched(self) -> str | None:
+        """闩锁占用的模块 ID（工包 F）；None = 无闩。"""
+        return self._latch[0] if self._latch is not None else None
 
     # ─── 活性注册与租约（僵持/断线自动释放判据，4c）───
 
@@ -117,8 +128,11 @@ class MotionControlHub:
         （= 服务活跃状态），活跃期间 probe 恒 True；「activate → 会话进入活跃态」
         的启动窗口由宽限覆盖。debug 无启动窗口（激活即首拍心跳、页面即持有人），
         租约超时即判死，不受会话宽限约束——断线后 lease_seconds 即释放。
+        闩锁占用（工包 F）不参与判死：ERROR 停留是明确的人工处置状态，不是僵持。
         """
         if self._active is None:
+            return None
+        if self._latch is not None and self._latch[0] == self._active:
             return None
         if self._active != "debug" and self._now() - self._activated_at < self._stale_grace_seconds:
             return None  # 会话模块宽限期内：覆盖启动窗口
@@ -140,11 +154,15 @@ class MotionControlHub:
 
         他人占用时抛 `MotionBusyError(active_id)`；force=True 为强制接管
         （debug 页"强制接管"按钮语义：现场判断会话僵死时人为夺取调试权，
-        审计日志由调用方落盘）。
+        审计日志由调用方落盘）。闩锁占用（工包 F）例外：ERROR 停留是待人工
+        复位的危险状态，force 也不可绕过——防止新任务/debug 在持块未处置前
+        抢占运动权。
         """
         if module_id not in MOTION_MODULE_IDS:
             raise ValueError(f"未注册的运动模块: {module_id}")
-        self.reconcile()  # 冲突路径先校正：僵死持有者不阻塞新激活
+        self.reconcile()  # 冲突路径先校正：僵死持有者不阻塞新激活（闩锁除外）
+        if self._latch is not None and self._latch[0] != module_id:
+            raise MotionBusyError(self._latch[0], f"运动控制已被 {self._latch[0]} 闩锁（异常停止，须显式复位解锁）")
         if self._active is not None and self._active != module_id and not force:
             raise MotionBusyError(self._active)
         if self._active != module_id:
@@ -154,11 +172,38 @@ class MotionControlHub:
         self._active = module_id
 
     def deactivate(self, module_id: str) -> None:
-        """释放激活；仅持有者生效（非持有者调用为 no-op）。"""
+        """释放激活；仅持有者生效（非持有者调用为 no-op）。
+
+        闩锁模块的 deactivate 为 no-op（工包 F）：防止任务协程收尾回调等常规
+        释放路径绕过闩——占用只能经 unlatch（显式复位成功）释放。
+        """
         if module_id not in MOTION_MODULE_IDS:
             raise ValueError(f"未注册的运动模块: {module_id}")
+        if self._latch is not None and self._latch[0] == module_id:
+            return
         if self._active == module_id:
             self._active = None
+
+    def latch(self, module_id: str, *, reason: str = "") -> None:
+        """闩锁模块占用（工包 F，issue #1815）：ERROR 停留的占用保持。
+
+        语义：模块持有运动权且不可被夺取（activate 含 force 拒绝）、不可被
+        判死自动释放（reconcile 跳过）、不可被常规 deactivate 释放；仅
+        ``unlatch``（显式复位 reset_checked 回执成功后由 orchestrator 调用）
+        解除。重复 latch 幂等（刷新原因）。
+        """
+        if module_id not in MOTION_MODULE_IDS:
+            raise ValueError(f"未注册的运动模块: {module_id}")
+        self._active = module_id
+        self._activated_at = self._now()
+        self._latch = (module_id, reason)
+
+    def unlatch(self, module_id: str) -> None:
+        """解除闩锁并释放占用（显式复位成功后的唯一解锁入口，工包 F）。"""
+        if self._latch is not None and self._latch[0] == module_id:
+            self._latch = None
+            if self._active == module_id:
+                self._active = None
 
     def require(self, module_id: str) -> None:
         """运动端点入口闸：module_id 未激活（空闲或被他人占用）时抛 `MotionBusyError`。"""

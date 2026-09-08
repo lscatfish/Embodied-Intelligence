@@ -19,6 +19,7 @@ from embodied_agent.agent.intent import fuzzy_match, judge_intent
 from embodied_agent.agent.registry import TASK_SPECS, TASK_SPECS_BY_NAME
 from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import BaseTask
+from embodied_agent.agent.tasks.base import HaltRequired
 from embodied_agent.robot.motion_hub import MotionBusyError
 
 # 执行中状态集由任务注册表派生（issue #398）：加任务不再动这里
@@ -110,6 +111,19 @@ class AgentOrchestrator:
                 self._log("agent", "asr_ignored", "放置校正会话占用机械臂，忽略普通任务指令")
             return
 
+        # ERROR 停留（工包 F，issue #1815）：语音通道与文字/GUI 同开复位——复位是
+        # ERROR 的主要出路（播报正提示「请检查后执行复位」，说了复位被忽略会困惑）；
+        # stop 受理但保持停留（重复 stop 不清闩），其余指令提示先行复位
+        if self.state is AgentState.ERROR:
+            fuzzy = fuzzy_match(text)
+            if fuzzy == "reset":
+                await self.handle_reset()
+            elif fuzzy == "stop":
+                await self.handle_stop()
+            else:
+                self._log("agent", "asr_ignored", "任务异常停止中，须先执行复位", level="error")
+            return
+
         # 任务执行中：只响应"停止/复位"（fuzzy 快速匹配，不走大模型）
         if self.state in _EXECUTING_STATES:
             fuzzy = fuzzy_match(text)
@@ -195,6 +209,15 @@ class AgentOrchestrator:
                 else:
                     self._log("agent", "text_ignored", "任务执行中，忽略非停止/复位文字指令")
                 return
+            if self.state is AgentState.ERROR:
+                # ERROR 停留（工包 F）：文字通道是手动复位入口；任务/其他指令一律
+                # 拒绝（重连或重复停止都不自动继续旧步骤），提示先行复位
+                fuzzy = fuzzy_match(text)
+                if fuzzy == "reset":
+                    await self._handle_reset_locked(announce=False)
+                else:
+                    self._log("agent", "text_ignored", "任务异常停止中，须先执行复位才可继续", level="error")
+                return
             if self.state == AgentState.ALL_DONE:
                 self._reset_round()  # 与唤醒一致：完成后开新一轮
             if self.state == AgentState.IDLE:
@@ -244,17 +267,42 @@ class AgentOrchestrator:
         self._active_task = task
         self._current_task = asyncio.create_task(self._run_task(task))
         if hub is not None:
-            self._current_task.add_done_callback(lambda _task: hub.deactivate("agent"))
+            self._current_task.add_done_callback(self._on_task_done)
+
+    def _on_task_done(self, _task: asyncio.Task) -> None:
+        """任务协程收尾：释放 agent 的运动枢纽占用（工包 F）。
+
+        ERROR 停留例外：Agent 须保持持有 hub（闩锁），其他运动模块不得在
+        机械臂状态待人工处置时自动抢占。
+        """
+        hub = self.ctx.gui.motion_hub if self.ctx.gui is not None else None
+        if hub is None:
+            return
+        if self.state is AgentState.ERROR:
+            return
+        hub.deactivate("agent")
 
     async def _run_task(self, task: BaseTask) -> None:
-        """任务执行包装：成功标记完成；取消静默；异常复位。"""
+        """任务执行包装：成功标记完成；取消静默；异常复位；halt 进 ERROR 停留。"""
         try:
             success = await task.start()
         except (TaskCancelledError, asyncio.CancelledError):
             self._log("agent", f"{task.name}_cancelled", "任务被停止")
             return  # handle_stop 负责复位与状态
+        except HaltRequired as exc:
+            # ERROR 停留（工包 F，issue #1815）：物理状态不允许无持块自动收尾
+            # （吸盘可能仍持有物块/去向不明）——不自动复位、不播"已复位"、
+            # 不标记任务完成；捕获顺序在通用 Exception 之前
+            self._log("agent", f"{task.name}_halted", f"第{exc.step}步 phase={exc.phase}: {exc}", level="error")
+            await self._announce_and_halt(task, str(exc))
+            return
         except Exception as exc:  # noqa: BLE001 - 未预期错误 → 复位回 IDLE
             self._log("agent", f"{task.name}_error", str(exc))
+            if not task.automatic_recovery_allowed:
+                # 持块/在途异常（工包 F）：自动释放/回原点会在未知位置松开吸盘，
+                # 与 HaltRequired 同通道 ERROR 停留
+                await self._announce_and_halt(task, f"任务执行异常: {exc}")
+                return
             # 异常路径必须有语音反馈（issue #206）：否则用户视角是"灵异卡死"
             try:
                 await self.ctx.announcer.announce_and_wait("任务执行出错，已复位")
@@ -266,8 +314,13 @@ class AgentOrchestrator:
         if success:
             self.mark_task_done(task.name)
             await self._finish_task()
-        else:
+        elif task.automatic_recovery_allowed:
+            # 无持块的部分完成（工包 F）：已安全落回/未抓取，按原逻辑复位到 IDLE，
+            # 不重复播完整成功
             await self._recover_to_idle(task)
+        else:
+            # 持块/在途中失败返回（工包 F）：ERROR 停留等待显式复位
+            await self._halt_to_error(task, "任务中止，机械臂状态待确认")
 
     async def _cancel_current_task(self) -> None:
         """取消当前任务（cooperative flag + preemptive task.cancel）并结束取消域（需在 _event_lock 内调用）。"""
@@ -282,13 +335,23 @@ class AgentOrchestrator:
         self.ctx.cancel.end_task()
 
     async def _handle_stop_locked(self) -> None:
-        """停止所有工作，机器人复位（需在 _event_lock 内调用）。"""
+        """停止所有工作，机器人复位（需在 _event_lock 内调用）。
+
+        持块/在途停止（工包 F，issue #1815）：task.requires_reset 为真时不自动
+        复位——程序取消不等价机械急停，在途运动异常不派恢复运动，也不在未知
+        位置松开吸盘；转 ERROR 停留（闩保持，重复 stop 不清闩），复位语义归
+        显式复位指令。
+        """
         self._log("agent", "stop", "收到停止指令")
         task = self._active_task
         await self._cancel_current_task()
         # 打断播报（issue #340）：Announcer 清空未播队列（步首预告/失败句全部丢弃）
         # 并掐断在途播报，否则任务取消后队列残留播报会继续发声、与 stopped.wav 叠播
         await self.ctx.announcer.cancel()
+        if task is not None and task.requires_reset:
+            await self._halt_to_error(task, "任务被停止时机械臂处于持块/在途状态，须显式复位")
+            await self._speak_asset("stopped.wav")
+            return
         await self._reset_after_agent_event(task)  # 未连接时自动跳过
         self._active_task = None
         await self._speak_asset("stopped.wav")
@@ -299,20 +362,87 @@ class AgentOrchestrator:
         """复位收尾：取消当前任务 + 机器人复位 + 一轮状态清空（需在 _event_lock 内调用）。
 
         语音与文字两条复位入口共用（issue #1019）；announce=True 播报"已复位"
-        （仅语音路径，现行为），差异经参数显式表达。
+        （仅语音路径，现行为），差异经参数显式表达。ERROR 停留（工包 F）走
+        严格复位：reset_checked 回执 commands_completed=True 才清闩回 IDLE。
         """
         self._log("agent", "reset", "收到复位指令")
         task = self._active_task
+        halted = task is not None and task.requires_reset
         await self._cancel_current_task()
-        # 打断播报（issue #340）：清未播队列 + 掐在途，"已复位"不得排在预告/失败句之后
+        # 打断播报（issue #340）：清未播队列 + 掐断在途，"已复位"不得排在预告/失败句之后
         await self.ctx.announcer.cancel()
-        await self._reset_after_agent_event(task)  # 未连接时自动跳过
+        if halted or self.state is AgentState.ERROR:
+            await self._reset_halted_locked(task, announce=announce)
+            return
         self._active_task = None
+        await self._reset_after_agent_event(task)  # 未连接时自动跳过
         self._reset_round()
         if announce:
             await self.ctx.announcer.announce_and_wait("已复位，可以重新开始")
         self.state = AgentState.IDLE
         self._push_state()
+
+    async def _reset_halted_locked(self, task: BaseTask | None, *, announce: bool) -> None:
+        """ERROR 停留后的显式复位（工包 F，issue #1815）：只消费严格复位回执。
+
+        reset_checked 回执 commands_completed=True 才释放运动枢纽闩、清
+        active_task 与一轮状态、回 IDLE；未连接/命令失败/位姿偏离一律保持
+        ERROR 与闩（重连不自动继续旧步骤，再次显式复位才重试）。
+        """
+        recovery = task.recovery_motion if task is not None else None
+        if recovery is None:
+            recovery = await self.ctx.motion.recovery()
+        try:
+            receipt = await recovery.reset_halted_task()
+        except (TaskCancelledError, asyncio.CancelledError):
+            raise  # 复位被取消：保持 ERROR 与闩，交上层
+        except Exception as exc:  # noqa: BLE001 - 复位异常不清闩，如实报告
+            self._log("agent", "reset_failed", f"复位执行异常: {exc}", level="error")
+            if announce:
+                await self.ctx.announcer.announce_and_wait("复位未完成，请检查机械臂后重试")
+            return
+        if not receipt.commands_completed:
+            self._log("agent", "reset_incomplete", f"复位未完成（{receipt.reason}），保持停止状态", level="error")
+            if announce:
+                await self.ctx.announcer.announce_and_wait("复位未完成，请检查机械臂后重试")
+            return
+        self._active_task = None
+        hub = self.ctx.gui.motion_hub if self.ctx.gui is not None else None
+        if hub is not None:
+            hub.unlatch("agent")
+        self._reset_round()
+        self.state = AgentState.IDLE
+        self._push_state()
+        if announce:
+            await self.ctx.announcer.announce_and_wait("已复位，可以重新开始")
+
+    async def _halt_to_error(self, task: BaseTask, reason: str) -> None:
+        """ERROR 停留（工包 F，issue #1815）：不自动复位，保留恢复信息并闩运动枢纽。
+
+        首次真正接线 AgentState.ERROR：active_task 保留（requires_reset 判据）、
+        运动枢纽闩 agent（force 接管不可绕过）；用户显式复位成功才解除。
+        """
+        self._current_task = None
+        self.ctx.cancel.end_task()
+        self._active_task = task
+        self.state = AgentState.ERROR
+        self._push_state()
+        self._log("agent", "task_halted", reason, level="error")
+        hub = self.ctx.gui.motion_hub if self.ctx.gui is not None else None
+        if hub is not None:
+            hub.latch("agent", reason=reason)
+
+    async def _announce_and_halt(self, task: BaseTask, reason: str) -> None:
+        """ERROR 停留播报 + 停留（工包 F 两分支共用，评审修复 S2）。
+
+        播报失败不得阻塞停留（吞异常留日志）；播报文案只指向「检查后复位」，
+        不宣称已复位。
+        """
+        try:
+            await self.ctx.announcer.announce_and_wait("任务执行出错，机械臂状态待确认，请检查后执行复位")
+        except Exception as speak_exc:  # noqa: BLE001 - 播报失败不得阻塞 ERROR 停留
+            self._log("agent", f"{task.name}_halt_speak_failed", str(speak_exc))
+        await self._halt_to_error(task, reason)
 
     async def _recover_to_idle(self, task: BaseTask) -> None:
         """异常/失败后恢复到 IDLE。"""

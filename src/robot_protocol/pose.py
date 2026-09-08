@@ -44,6 +44,10 @@ class RobotPose:
         """转为命令参数字符串：x,y,z,qw,qx,qy,qz"""
         return f"{self.x},{self.y},{self.z},{self.qw},{self.qx},{self.qy},{self.qz}"
 
+    def __log_summary__(self) -> str:
+        """日志摘要：坐标+四元数完整（issue #268 位姿角度信息的唯一无歧义载体，不得截断）。"""
+        return f"({self.x:.4f},{self.y:.4f},{self.z:.4f} q={self.qw:.4f},{self.qx:.4f},{self.qy:.4f},{self.qz:.4f})"
+
     @property
     def rx(self) -> float:
         """从四元数提取 Roll (rad)。"""

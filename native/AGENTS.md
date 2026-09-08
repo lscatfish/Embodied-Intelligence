@@ -8,7 +8,7 @@ OptiX/CUDA 生产渲染 sidecar wheel 集合（ADR 0025）：独立于主 Hatch 
 
 | 包 | 作用 |
 | --- | --- |
-| `simulator_optix/` | `embodied-simulator-optix` 发行版（import `simulator_optix`，扩展 `simulator_optix._native`）：OptiX sm_120 渲染内核——路径追踪（4 反弹；glTF metallic-roughness PBR + 面积光 NEE×BSDF MIS + depth≥2 RR）→ OptiXDenoiser → Neutral tone mapping（与 WebGL/JS tone_map_math 同一曲线）→ NIS/直出 BGR；Python 门面 `NativeRenderer`（`prepare`/`update_textures`/`update_materials`/`render_frame`）+ `probe_runtime()`/`get_profile()`/`materials_patchable()` + desc 值对象（`StaticSceneDesc`/`FrameDesc`/`TextureDesc`/`MaterialDesc`；PBR 四参数 metalness/roughness/clearcoat/clearcoat_roughness，缺省 (0,1,0,0) = Lambertian 精确退化组）；`update_textures` 只传变化槽（RGB8→uchar4 CUDA array→texture object→SBT patch，不重建 GAS/IAS）；`update_materials` 逐 record patch SBT 数值字段、失败回滚，结构不兼容抛错由调用方重新 prepare；已接入 simulator 组合根（`src/simulator/render/optix/`：OptixRenderer adapter + params 快照转换 + `optix_available` 探测，经 `render/selection.py` 启动期选择） |
+| `simulator_optix/` | `embodied-simulator-optix` 发行版（import `simulator_optix`，扩展 `simulator_optix._native`）：OptiX sm_120 渲染内核——路径追踪（4 反弹；glTF metallic-roughness PBR + 面积光 NEE×BSDF MIS + depth≥2 RR）→ OptiXDenoiser → Neutral tone mapping（与 WebGL/JS tone_map_math 同一曲线；#1414 曝光增益 exposure 参数在 Neutral 曲线前乘，与 JS 同语义，1.0 恒等）→ NIS/直出 BGR（#1419 出图颗粒 grain 参数在两个最终内核内、输出分辨率、量化前应用——sRGB 解码回线性域加噪再编码，与 WebGL finish.js 同语义同点，0.0 = 关闭像素级直通）；Python 门面 `NativeRenderer`（`prepare`/`update_textures`/`update_materials`/`render_frame`）+ `probe_runtime()`/`get_profile()`/`materials_patchable()` + desc 值对象（`StaticSceneDesc`/`FrameDesc`/`TextureDesc`/`MaterialDesc`；PBR 四参数 metalness/roughness/clearcoat/clearcoat_roughness，缺省 (0,1,0,0) = Lambertian 精确退化组；FrameDesc.exposure/grain 默认 1.0/0.0 只做结构校验（有限正数/有限非负），量程政策归 src 侧 `mount.validate_exposure`/`mount.validate_grain`）；`update_textures` 只传变化槽（RGB8→uchar4 CUDA array→texture object→SBT patch，不重建 GAS/IAS）；`update_materials` 逐 record patch SBT 数值字段、失败回滚，结构不兼容抛错由调用方重新 prepare；已接入 simulator 组合根（`src/simulator/render/optix/`：OptixRenderer adapter + params 快照转换 + `optix_available` 探测，经 `render/selection.py` 启动期选择） |
 
 ## 铁律
 
@@ -58,7 +58,7 @@ native/simulator_optix/
   cpp/bindings.cpp        # pybind 边界（GIL 释放、纯 Python 数据进、BGR ndarray 出）
   cpp/renderer.{h,cpp}    # NativeRenderer + probe_runtime（GAS/IAS/SBT/pipeline/降噪）
   cuda/device_programs.cu # 路径追踪设备程序（FrameParams 逐帧参数）
-  cuda/postprocess.{cu,h} # Neutral tone mapping + NIS + BGR 输出
+  cuda/postprocess.{cu,h} # Neutral tone mapping（#1414 exposure 参数：Neutral 曲线前乘，1.0 恒等）+ NIS + BGR 输出（#1419 grain 参数：最终内核输出分辨率 tone map 后线性域加噪，0.0 直通）
   include/shared.h        # 主机/设备共享契约
   python/simulator_optix/ # 门面：__init__（NativeRenderer/probe_runtime）+ profiles + desc
   third_party/nis/        # NVIDIA Image Scaling v1.0.3（MIT，许可见 docs/THIRD_PARTY_LICENSES.md）

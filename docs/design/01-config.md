@@ -360,9 +360,9 @@ async def apply_config(self, *, host: str, port: int) -> bool:
     return True
 ```
 
-### 放置校正（独立于 `AppConfig`）
+### 放置高度偏移（独立于 `AppConfig`）
 
-六自由度放置校正不是 `.env` 配置，也不经过 `ConfigCommitter`。样本、启用状态、证据和微调起始余量由 `PlacementCorrectionService` / `PlacementCorrectionStore` 管理，默认存于 `runtime_config/calibration/placement_correction/`；正式放置仅读取服务维护的内存快照。
+手动六自由度放置校正已整套退役（issue #594），`runtime_config/calibration/placement_correction/` 下仅保留 `place_height.json`（放置高度偏移标量）作为只读存量通道，由 `PlaceHeightOffsetStore` 存取；不属 `.env` 配置，也不经过 `ConfigCommitter`。
 
 
 ## 哪些参数改后必须重启

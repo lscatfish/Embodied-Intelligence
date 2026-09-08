@@ -7,6 +7,8 @@
 - get_logger(module)：返回绑定 module 名的 BoundLogger，模块级取用即可，无需往构造函数塞 logger。
 - @logged：方法级调用/结果/耗时/异常日志。self._logger 为 None 时回退默认 sink（不再静默漏日志）；
   未配置默认 sink 时才 no-op（CLI/测试等无日志场景）。
+- LogSummary：对象摘要协议——类型实现 `__log_summary__()` 即得专属稳定摘要（位姿给坐标+四元数、
+  目标/视觉物体给坐标+角度），未实现的类型回退 repr 截断。各业务类型自行实现，本模块零领域 import。
 
 分级策略只在 @logged 一处：业务方法 info（Web 可见）、wire 收发 debug（只进 .log）、
 异常自动 `{method}_error`（error，Web 必上浮）。仅支持 async 方法。
@@ -102,20 +104,26 @@ def _resolve_logger(obj, module: str):
 # ─── 摘要格式化 ───
 
 
+@runtime_checkable
+class LogSummary(Protocol):
+    """对象摘要协议：实现 ``__log_summary__()`` 的类型在 @logged 日志输出稳定摘要。
+
+    由各业务类型自行实现（类自描述，logging_utils 保持零依赖叶子，不做鸭子类型猜测——
+    issue #1822：PickTarget 启发式曾命中 OriginReference 规格字段（angle_deg+capture_pose），
+    其无 x/y/z，摘要格式化抛 AttributeError）；冻结 dataclass 实现方法即可，无任何限制。
+    """
+
+    def __log_summary__(self) -> str: ...
+
+
 def _fmt_value(v) -> str:
-    """单个值的摘要：位姿给坐标+四元数，目标/视觉物体给坐标+角度，其余 repr 截断。
+    """单个值的摘要：实现 ``__log_summary__`` 的类型输出稳定摘要，其余 repr 截断。
 
     角度字段必须完整（issue #268：旧格式只打 xyz 或在角度前截断，
     整个补偿会话没有一条 yaw 指令落日志，排查全靠 runtime_config 反推）。
     """
-    if hasattr(v, "to_command_args"):  # RobotPose
-        return f"({v.x:.4f},{v.y:.4f},{v.z:.4f} q={v.qw:.4f},{v.qx:.4f},{v.qy:.4f},{v.qz:.4f})"
-    if hasattr(v, "angle_deg") and hasattr(v, "capture_pose"):  # PickTarget
-        return f"{type(v).__name__}({v.x:.4f},{v.y:.4f},{v.z:.4f} @{v.angle_deg:+.2f}°)"
-    if hasattr(v, "camera_x") or (hasattr(v, "x") and hasattr(v, "color")):  # VisionObject
-        color = getattr(v, "color", "")
-        angle = getattr(v, "angle", 0.0)
-        return f"{type(v).__name__}({color} {v.x:.4f},{v.y:.4f} @{angle:+.2f}°)"
+    if isinstance(v, LogSummary):
+        return v.__log_summary__()
     r = repr(v)
     return r if len(r) <= 60 else r[:57] + "..."
 

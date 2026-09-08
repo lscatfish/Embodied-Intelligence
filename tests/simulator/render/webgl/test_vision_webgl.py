@@ -177,8 +177,12 @@ async def test_detection_service_finds_block_in_capture(rig):
     assert status == "default"
     assert len(detections) == 1
     det = detections[0]
-    assert det["center_u"] == pytest.approx(1536.0, abs=5.0)
-    assert det["center_v"] == pytest.approx(1024.0, abs=5.0)
+    # final 检测出口为 dict（center_u/center_v，issue #357）；ColorCandidate 强类型
+    # 只存在于 building 的 #1333 链路，未进入 final
+    det_u = det["center_u"]
+    det_v = det["center_v"]
+    assert det_u == pytest.approx(1536.0, abs=5.0)
+    assert det_v == pytest.approx(1024.0, abs=5.0)
 
 
 @pytest.mark.asyncio
@@ -229,10 +233,10 @@ async def test_vision_service_detect_blocks_full_chain(rig, tmp_path):
     assert block.color == "红"
     assert block.x == pytest.approx(bx, abs=0.005)
     assert block.y == pytest.approx(by, abs=0.005)
-    # z 为该检测当帧单目估出的方块顶面接触高度。HSV 掩码含方块侧面色带 →
-    # 尺寸被高估 → 估计主要往「偏早停」方向偏（被 8mm 上界住）；下界放宽 1mm
-    # 吸收渲染定义迁移（#923 光照/材质参数经 Python 载荷直传）后的亚像素级
-    # 检测位移（实测确定性漂移 ~0.04mm，非随机噪声）。
-    assert _ANCHOR_Z - 0.001 <= block.z <= _ANCHOR_Z + 0.008
+    # z = 单目面积口径估平面接触高度（final 旧检测链无 #1332 台面平面存档语义，
+    # 估计值落在标定锚面 _ANCHOR_Z 附近；渲染真实性增强对检出面积有 ±mm 级
+    # 影响，下界放 5mm 吸收漂移）。块在光心正下方（r≈0），高度差引起的透视
+    # XY 偏移可忽略，上方 XY 断言不受影响。
+    assert _ANCHOR_Z - 0.005 <= block.z <= _ANCHOR_Z + 0.008
     # 红块 yaw=0、工作台 yaw=0：世界系规范角 ≈ 0（正方形折叠到 [-45,45)）
     assert math.isclose(block.angle, 0.0, abs_tol=2.0)

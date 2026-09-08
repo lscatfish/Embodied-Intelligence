@@ -130,7 +130,7 @@ class TaskImagePresentationService:
             record = self._find(image_path)
         if record is None:
             return
-        fallback_color = stage.color or stage.block_color or stage.tray_color or "目标"
+        fallback_color = stage.color or stage.block_color or stage.target_color or "目标"
         public_detections = [
             {**detection, "color": detection.get("color") or fallback_color} for detection in detections
         ]
@@ -256,7 +256,11 @@ class TaskImagePresentationService:
     @staticmethod
     def _event_params(activity: dict) -> dict:
         """TaskActivity 事件颜色字段 → activity params（缺省字段不进 params）。"""
-        return {key: activity[key] for key in ("block_color", "tray_color") if activity.get(key) is not None}
+        return {
+            key: activity[key]
+            for key in ("block_color", "target_kind", "target_color")
+            if activity.get(key) is not None
+        }
 
     def _set_stage_activity(self, stage: TaskImageStage) -> None:
         code = _IMAGE_ACTIVITY.get(stage.kind)
@@ -264,12 +268,14 @@ class TaskImagePresentationService:
             return
         params = self._current_params()
         if stage.color:
-            key = "block_color" if stage.kind in {"block_locate", "source_mapping"} else "tray_color"
+            key = "block_color" if stage.kind in {"block_locate", "source_mapping"} else "target_color"
             params[key] = stage.color
         if stage.block_color:
             params["block_color"] = stage.block_color
-        if stage.tray_color:
-            params["tray_color"] = stage.tray_color
+        if stage.target_kind:
+            params["target_kind"] = stage.target_kind
+        if stage.target_color:
+            params["target_color"] = stage.target_color
         self._set_activity(code, params=params)
 
     def _set_activity(

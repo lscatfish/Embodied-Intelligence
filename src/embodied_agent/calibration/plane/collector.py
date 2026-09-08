@@ -23,7 +23,7 @@ from embodied_agent.calibration.homography.capture_utils import capture_for_sess
 from embodied_agent.calibration.plane.errors import PlaneCalibrationError
 from embodied_agent.vision.opencv.backend import ObservationPoseMismatchError, validate_observation_pose
 from embodied_agent.vision.opencv.touch_estimate import estimate_touch_zs
-from robot_protocol.colors import ZH_TO_EN, to_zh
+from robot_protocol.colors import TRAY_COLORS_EN, to_zh
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS
 
 if TYPE_CHECKING:
@@ -32,8 +32,9 @@ if TYPE_CHECKING:
     from embodied_agent.vision.opencv.detection_service import DetectionService
     from robot_protocol.pose import RobotPose
 
-# 阶段 A 每帧检测全部六色槽印刷（无排除）
-SLOT_COLORS: tuple[str, ...] = tuple(ZH_TO_EN.values())
+# 阶段 A 每帧检测全部六色槽印刷（无排除；#1812：槽色严格六色，用 TRAY_COLORS_EN
+# 而非随 ZH_TO_EN 扩成九色，防青/粉/棕污染槽集合）
+SLOT_COLORS: tuple[str, ...] = tuple(TRAY_COLORS_EN)
 
 
 class PlaneSampleCollector:

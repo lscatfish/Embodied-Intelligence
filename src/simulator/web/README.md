@@ -78,6 +78,9 @@ static/
                         # steel.js 喷漆钢板 / grain.js 方块颗粒 / tray_print.js 托盘打印纹
                         # decal + index.js 纹理族注册表
     post/               # post/finish.js 镜头收尾 pass（暗角 + 固定颗粒，两引擎共用）
+                        # + post/tone_map.js/tone_map_math.js Neutral tone mapping
+                        # 双实现（#908/#923：#1414 起 exposure uniform 在 Neutral
+                        # 曲线前乘，光栅与 PT 两条链共用同一 pass）
   panel_logic.js        # 拖拽纯逻辑模块（issue #487，node 单测覆盖，见下）
   panel_state.js        # PanelState 共享状态容器（issue #872）：createPanelState() 产出
                         # latestView/currentLighting/currentWristLight/currentMaterials，
@@ -85,14 +88,21 @@ static/
   pump_audio.js         # 吸盘工作音独立件（issue #871）：PumpAudio（WebAudio 三节点 +
                         # 首次手势解锁）+ applyPumpSound（判定走 panel_logic 单一实现）
   controllers/          # 面板交互控制器（issue #872）：app.js 启动装配逐件 init(state, deps)
-    observers.js        # 轮询 + 视图→面板 UI 更新（applyView：灯光/材质同步 + 状态栏 +
+    observers.js        # 轮询 + 视图→面板 UI 更新（applyView：灯光/材质同步——#1415 起
+                        # 材质按 surface 循环同步双下拉 + 状态栏 +
                         # 场景锁回写 + 泵音 + gripBtn 变色）+ postJson/postView 共享件
     drag_select.js      # 裁判拖拽 + 点选 + 选择面板 + 随机/重置/任务卡上传 + 锁定键
     arm_panel.js        # 机械臂点动/直达/读位姿
     mount_panel.js      # 工具头安装参数调参
-    render_controls.js  # 灯光/材质下拉 change + 镜头畸变调参 + OptiX 档位应用/保存/重置（#961）
+    render_controls.js  # 灯光/材质下拉 change（材质下拉按 surface 双下拉：桌面 +
+                        # 托盘板，surface 集单一来源 scene/materials.js SURFACES，#1415）
+                        # + 镜头畸变调参 + 相机视场角调参（#1413）
+                        # + 通光量调参（#1414）+ 托盘框线线宽调参（#1350）
+                        # + 方块高度调参（#1422）+ OptiX 档位
+                        # 应用/保存/重置（#961）
     panel_actions.js    # 吸盘/扶正/yaw 步进 + 面板消息
     layout_panel.js     # 布局存档
+    profile_panel.js    # 设备档案（新建/切换/保存/删除，issue #1411）
   package.json          # {"type": "module"}：使 node 按 ES module 解析 panel_logic.js
   vendor/               # 已入库（git 跟踪），clone 即有
     three.module.min.js # r185 主件（内部 import ./three.core.min.js）
@@ -114,7 +124,7 @@ static/
 
 - `app.py` — 组合根（issue #868）：`create_panel_app(world, renderer, executor=None,
   layout_store=None, capture_renderer=None)` 构造 `PanelContext` + 注册 `web/routes/`
-  六域路由 + SimulatorError 全局 handler + `/materials/` 与 `/` 静态挂载；REST 端点
+  七域路由 + SimulatorError 全局 handler + `/materials/` 与 `/` 静态挂载；REST 端点
   handler 实现已迁 `web/routes/`（见下条目），本条目的端点协议语义仍为准确参考。
   通信为 REST 轮询（V1 不上
   Socket.IO，理由见 `app.py` 模块 docstring）；**面板内部视图通道**
@@ -169,15 +179,34 @@ static/
   `POST /api/camera/distortion`（五系数全量，对 CAPTURE 与面板预览两个渲染器同步
   `set_distortion`，下次出图经 CapturePayload.distortion 由 GLSL 后处理生效；缺字段/
   非数值 422；只改运行态不落盘）+ `POST /api/camera/distortion/save`（
-  `save_camera_distortion` 写回 simulator.yaml camera 节，ruamel round-trip；无畸变
-  能力渲染器 409）+ `POST /api/camera/distortion/reload`（从文件重读系数重置运行态，
-  文件缺失/键缺省 → 全零、文件损坏 409）。
-- `web/routes/` — 路由子包（issue #868）：app.py 单工厂拆出的 6 域路由，每域一个
+  `ProfileStore.merge_into_active` 把五系数写入**激活渲染档案** distortion 节，其余
+  节保留；无畸变能力渲染器 409）+ `POST /api/camera/distortion/reload`（从激活档案重读
+  系数重置运行态，指针缺失自动补 default、档案损坏 409——写回目标自 simulator.yaml
+  迁移至档案，issue #1412）。
+  **相机视场角（#1413）**：`GET /api/camera/fov`（当前视场角
+  `{"horizontal_fov_deg": 度}`，RenderState 运行态）+ `POST /api/camera/fov`
+  （`{horizontal_fov_deg}`，物理变焦语义：只改运行态，下一帧快照 CameraFrame.fx/fy
+  按新 FOV 重算直传——WebGL CapturePayload 与 OptiX CameraDesc 双端零改动消费；
+  缺字段/非数值 422、越界 40~80° 422）+ `POST /api/camera/fov/save`（
+  `ProfileStore.merge_into_active` 写入激活渲染档案 camera 节，其余节保留）+
+  `POST /api/camera/fov/reload`（从激活档案重读重置运行态，指针缺失自动补 default、
+  旧档案缺键按默认 60° 兼容加载）。焦距不进 simulator.yaml（#1409 裁决）；agent 侧
+  `camera_focal_px` 是真机像素解算口径，与仿真视场角的关系见 #1408。
+  **通光量（#1414）**：`GET /api/camera/exposure`（当前通光量 `{"exposure": 倍数}`，
+  RenderState 运行态）+ `POST /api/camera/exposure`（`{exposure}`，线性域曝光增益：
+  只改运行态，下一帧快照 exposure 字段直传 WebGL tone map uniform 与 OptiX
+  后处理内核——Neutral 曲线前乘、两链同一语义；缺字段/非数值 422、越界 0.25~4.0
+  422）+ `POST /api/camera/exposure/save`（`ProfileStore.merge_into_active` 写入
+  激活渲染档案 camera 节，其余节保留）+ `POST /api/camera/exposure/reload`（从激活
+  档案重读重置运行态，指针缺失自动补 default、旧档案缺键/空映射按默认 1.0 兼容
+  加载）。不做自动曝光模拟（design/12 §5 修订口径）。
+- `web/routes/` — 路由子包（issue #868）：app.py 单工厂拆出的 7 域路由，每域一个
   `register_xxx_routes(router, ctx)`（ctx = app.py 组合根构造的 `PanelContext`）；
   端点归属：`scene.py`（视图/画面/裁判拖拽/随机重置/任务卡/场景锁，14 端点）、
-  `layouts.py`（布局存档，4 端点）、`render.py`（环境光档/表面材质/镜头畸变/OptiX 档位，12 端点），
+  `layouts.py`（布局存档，4 端点）、`render.py`（环境光档/表面材质/镜头畸变/相机视场角/通光量/OptiX 档位/托盘框线线宽/方块高度，28 端点），
   `panel.py`（吸盘按钮/扶正/yaw 步进，5 端点）、`arm.py`（机械臂点动/直达，2 端点）、
-  `mount.py`（工具头安装参数，4 端点）；HTTP 面与拆分前一字不差（既有测试零改动）。
+  `mount.py`（工具头安装参数，4 端点）、`profiles.py`（设备档案：列表/保存/载入/
+  删除，4 端点，issue #1411）；HTTP 面与拆分前一字不差（既有测试零改动）。
 - `static/index.html` / `static/app.js` — 观察窗（轨道视角）、腕部相机画面
   （img 轮询 `/api/frame.jpeg`）、裁判拖拽（raycast 到桌面平面，pointerup
   时 POST 写世界）、随机/重置/锁定/任务卡上传控件、状态栏（法兰位姿 RPY、
@@ -195,16 +224,48 @@ static/
   回车即调参生效（相机直写 + 吸盘 rematerialize，即时生效不落盘），「保存到
   simulator.yaml」/「重置为文件值」按钮显式持久化与回读。**镜头畸变调参区（issue
   #795）**：五数值输入（k1/k2/p1/p2/k3，逐参数注释见 panel_logic.js
-  `DISTORTION_PARAMS`，纯数值无硬边界）实时调畸变（POST `/api/camera/distortion`，
-  改动即生效、不落盘），「保存到 simulator.yaml」/「重置为文件值」按钮显式持久化
-  与回读（save/reload 端点）。**OptiX 渲染档区（#961 / ADR 0025 决策 8）**：
+`DISTORTION_PARAMS`，纯数值无硬边界）实时调畸变（POST `/api/camera/distortion`，
+改动即生效、不落盘），「保存到设备档案」/「重置为档案值」按钮显式持久化与回读
+（save/reload 端点，写回激活渲染档案 #1412）。**相机视场角区（#1413）**：单数值
+输入（度，范围/步进/默认见 panel_logic.js `CAMERA_FOV_UI`，40~80°）实时调视场角
+（POST `/api/camera/fov`，改动即生效、不落盘），「保存到设备档案」/「重置为档案
+值」按钮显式持久化与回读（save/reload 端点，写回激活渲染档案 camera 节；出图视场
+随动——物理变焦语义）。**通光量区（#1414）**：单数值输入（倍数，范围/步进/默认见
+panel_logic.js `EXPOSURE_UI`，0.25~4.0）实时调通光量（POST `/api/camera/exposure`，
+改动即生效、不落盘），「保存到设备档案」/「重置为档案值」按钮显式持久化与回读
+（save/reload 端点，写回激活渲染档案 camera 节；tone mapping 曲线前乘、双端同一
+语义）。同样「托盘框线」区（#1350）与
+「OptiX 渲染档」区的保存/重置文案同步为档案口径（#1412；OptiX 档位本身仍写回
+simulator.yaml `render.optix.profile`）。**方块高度区（#1422）**：逐块数值输入
+（毫米，范围/步进/默认见 panel_logic.js `BLOCK_HEIGHT_UI`，10~60mm；输入行按
+GET `/api/blocks/height` 的世界块序动态建，不硬编码颜色清单）实时调单块高度
+（POST `/api/blocks/height` `{color, height}`，改动即生效、不落盘——世界写端点：
+物理碰撞体与双端渲染随高度重建引擎场景，运动中/持有中 409、未知颜色 404、越界
+422），「保存到设备档案」/「重置为档案值」按钮显式持久化与回读（save/reload
+端点，写回激活渲染档案 blocks 节 `{color: {height}}`；缺键/缺色 = 默认布局差异化
+高度）。**OptiX 渲染档区（#961 / ADR 0025 决策 8）**：
 原生 select 四档下拉 + 【应用】【保存】【重置】三命令（独立按操作回读
 GET/POST `/api/render/optix-profile`，不进 10Hz panel view 轮询）——「应用」只改
 运行态（候选 renderer prepare 就绪后帧边界换入，失败保留旧档），「保存」写
 simulator.yaml `render.optix.profile`，「重置」读文件值走同一热切路径；非 OptiX
 后端控件禁用（backend 运行期固定），切换期间禁用全部控件并显示状态，失败重新
 GET 权威状态；中文 label 纯逻辑在 panel_logic.js `OPTIX_PROFILE_LABELS` 等
-（full_resolution 固定「全分辨率」，node 单测覆盖）。**点选 + 姿态人工干预
+（full_resolution 固定「全分辨率」，node 单测覆盖）。**设备档案区（issue #1411）**：
+档案名输入 + 保存 + 下拉选择 + 载入/删除（位置在「布局存档」之前）——保存当前
+运行态（镜头畸变/托盘框线线宽/相机视场角/通光量/表面材质 + **方块高度 blocks 节
+（#1422，从世界当前值读）**六节）为命名档案
+（POST `/api/profiles/save`，同名覆盖六节保留其余节、成功写激活指针），载入
+（`/api/profiles/load`）切换 RenderState 五节 + **尾部把 blocks 节应用到世界
+（世界写——运动中 409、持有拒绝 ok:false，与 /api/blocks/height 同款前置）**并写
+激活指针（未知名 404、损坏
+ok:false + 原因），删除（`/api/profiles/delete`）清档案与激活指针；列表
+`/api/profiles` 返回 `{names, active}`，active 指向的档案标注「当前」。载入后经
+现有同步链路刷新面板（pollView 同步场景/材质 + render_controls 的
+fetchDistortion/fetchCameraFov/fetchExposure/fetchTrayLineWidth/fetchBlockHeights
+回读畸变/视场角/通光量/线宽/逐块高度输入），下次启动 runner 自动恢复激活档案
+（issue #1410）；渲染域畸变/
+线宽/视场角/通光量的 save/reload 端点（#1412/#1413/#1414）改写**激活档案**——与
+档案区选择器是同一持久层（经 `ctx.profile_store` 读写）。**点选 + 姿态人工干预
   （issue #503）**：3D 观察窗单击方块/托盘板/任务卡（拖拽阈值内视为点选，位移 >
   阈值才走拖拽）选中对象，侧栏"选中对象"面板显示对象名，方块可【扶正】/【全部
   扶正】（【全部扶正】为一键把所有方块原地立正的全局操作，不依赖选中态；持有中
@@ -252,7 +313,8 @@ GET 权威状态；中文 label 纯逻辑在 panel_logic.js `OPTIX_PROFILE_LABEL
   回显铺平（`flattenDistortionResponse`：GET 响应 → 平铺值，null 透传判定）。
   点选 + 钳制 + 吸盘音部分（issue #503）——拖拽钳制前端镜像（`clampToFence` 与服务端
   `SimWorld.clamp_point_to_fence` 同语义的每轴钳制、`dragHalfSize` 按 kind 读视图
-  geometry 取半尺寸、`clampDragPreview` 基系→局部系钳制→换回基系 + `tableToBase`
+  geometry 取半尺寸（方块半边长经第 3 参 blockEdge 由调用方按被拖块从 view.blocks[].edge
+  传入，#1421 per-block——六色 0.03/青粉棕 0.028）、`clampDragPreview` 基系→局部系钳制→换回基系 + `tableToBase`
   逆变换，工作台不钳制）、点选按钮可用性矩阵（`selectionActions`：方块→扶正+yaw、
   托盘/任务卡→仅 yaw、无选中→仅全部扶正可用、场景锁→全禁）、rotate_yaw 载荷组装（`rotateYawRequest`
   target = block:&lt;color&gt; / tray / card:&lt;slot&gt;）、吸盘工作音播停判定
@@ -268,7 +330,8 @@ GET 权威状态；中文 label 纯逻辑在 panel_logic.js `OPTIX_PROFILE_LABEL
   拖拽 + 点选 + 选择面板 + 随机/重置/任务卡上传 + 锁定键）、`arm_panel.js`（机械臂点动/
   直达/读位姿）、`mount_panel.js`（工具头安装参数调参）、`render_controls.js`（灯光/材质
   下拉 change + 镜头畸变调参）、`panel_actions.js`（吸盘/扶正/yaw 步进 + 面板消息）、
-  `layout_panel.js`（布局存档）。共享轮询状态 `latestView`/`currentLighting`/
+  `layout_panel.js`（布局存档）、`profile_panel.js`（设备档案：新建/切换/保存/删除，
+  issue #1411）。共享轮询状态 `latestView`/`currentLighting`/
   `currentWristLight`/`currentMaterials` 收敛至 `static/panel_state.js` 的
   `createPanelState()`（各控制器读写同一实例）；拖拽冻结/epoch、点选、调参状态
   （mountValues/distortionValues）等留在各自控制器模块内。

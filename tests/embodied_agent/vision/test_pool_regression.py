@@ -21,11 +21,12 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 
 # tests/embodied_agent/vision 同目录测试设施（prepend import 模式）
-from color_testkit import COLORS_EN, EN_BLUE, EN_GREEN, EN_ORANGE, EN_PURPLE, EN_RED, EN_YELLOW  # noqa: E402
+from color_testkit import EN_BLUE, EN_GREEN, EN_ORANGE, EN_PURPLE, EN_RED, EN_YELLOW  # noqa: E402
 from pool_cache import PoolResultCache  # noqa: E402
 
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore  # noqa: E402
 from embodied_agent.vision.opencv.detector import ColorDetector  # noqa: E402
+from robot_protocol.colors import TRAY_COLORS_EN  # noqa: E402
 from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -43,7 +44,8 @@ pytestmark = pytest.mark.skipif(
     reason="pack4 测试数据缺失",
 )
 
-_COLORS = list(COLORS_EN)
+# 托盘区（六槽）检测回归锁定托盘六色（#1812：青/粉/棕无槽位，不入槽检测）
+_COLORS = list(TRAY_COLORS_EN)
 
 # 预期区间：{照片文件名: {颜色: (最小, 最大)}}
 EXPECTED = {
@@ -253,10 +255,16 @@ def test_pool_detection(store, name):
 
 
 def test_pool_summary_table(store):
-    """汇总表（-p -s 可看）：每图每色检出数一览，便于标定后人工扫一眼。"""
+    """汇总表（-p -s 可看）：每图每色检出数一览，便于标定后人工扫一眼。
+
+    检出数语义归 test_pool_detection 断言；此处只锁结构契约：EXPECTED
+    每图与每图检测结果均须托盘六色键齐全，防契约/检测键漂移静默漏色。
+    """
     lines = [f"{'image':<30}" + "".join(f"{c[:3]:>6}" for c in _COLORS)]
     for name in sorted(EXPECTED.keys()):
+        assert set(EXPECTED[name]) == set(_COLORS), f"{name} 预期契约键缺失/多出"
         results = _detect_photo(store, name)
+        assert set(results) == set(_COLORS), f"{name} 检测结果键缺失/多出"
         row = [str(len(results[c])) for c in _COLORS]
         lines.append(f"{name:<30}" + "".join(f"{v:>6}" for v in row))
     print("\n" + "\n".join(lines))

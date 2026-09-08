@@ -148,13 +148,18 @@ def _highlight_contrast(image: np.ndarray) -> float:
 
 
 def _block_marker_points(world: SimWorld) -> list[tuple[str, tuple[float, float, float], tuple[float, float]]]:
-    """六方块固定标志点：颜色 + 顶面中心世界坐标 + 针孔投影像素（公开 oracle）。"""
+    """六方块固定标志点：颜色 + **顶面中心**世界坐标 + 针孔投影像素（公开 oracle）。
+
+    顶面 = 块心上方半高（贴纸在块局部 +Z height/2 + 0.1mm；#1422 高度 per-block）。
+    #1816 起默认等高 30mm（#1422 曾差异化 26~31mm），标记点按各块 `height` 取——
+    与 #1422 前「全部 30mm、标记点不动」行为一致。
+    """
     camera = VirtualCamera()
     view = camera.view_from_toolhead(world.toolhead)
     markers = []
     for block in world.blocks:
         pose = world.block_pose(block)
-        point = (pose.x, pose.y, pose.z + block.edge / 2.0)
+        point = (pose.x, pose.y, pose.z + block.height / 2.0)
         uv = camera.project(view, point)
         assert uv is not None, f"{block.color} 投影在近裁剪面后（契约摆位失效）"
         u, v = uv
@@ -177,9 +182,12 @@ def _assert_color_gate(image: np.ndarray, world: SimWorld, context: str) -> None
             f"多检 = 跨色串色/噪点伪检出，少检 = {color} 块未被生产管线识别）"
         )
         center = found[0]
-        offset = math.hypot(center["center_u"] - u, center["center_v"] - v)
+        # 检测出口为 dict（center_u/center_v，issue #357）；ColorCandidate 强类型
+        # 只存在于 building 的 #1333 链路，未进入 final
+        cu, cv = center["center_u"], center["center_v"]
+        offset = math.hypot(cu - u, cv - v)
         assert offset <= _CENTER_TOLERANCE_PX, (
-            f"[{context}] {color} 检出中心 ({center['center_u']:.0f}, {center['center_v']:.0f}) "
+            f"[{context}] {color} 检出中心 ({cu:.0f}, {cv:.0f}) "
             f"偏离投影落点 ({u:.0f}, {v:.0f}) 达 {offset:.0f}px（> {_CENTER_TOLERANCE_PX}px，"
             f"投影/摆位/检出位置语义不一致）"
         )

@@ -11,7 +11,8 @@ from pydantic import BaseModel
 
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.vision.opencv.color_profile import sample_color_region
-from robot_protocol.colors import ZH_TO_EN, to_en
+from robot_protocol.block_specs import block_edge_m
+from robot_protocol.colors import BLOCK_COLORS_EN, BLOCK_COLORS_ZH, TRAY_COLORS_EN, ZH_TO_EN, to_en
 
 
 class ColorCaptureRequest(BaseModel):
@@ -32,14 +33,48 @@ class ColorSampleDeleteRequest(BaseModel):
     index: int
 
 
-_SIX_COLORS = set(ZH_TO_EN.values())
+_BLOCK_COLORS = set(BLOCK_COLORS_EN)
 _MIN_SAMPLE_SATURATION = 20
 _LOW_SAT_FLAG_THRESHOLD = 10
+# 展示用纯色（#1812 裁决定稿，tailwind 风格）；仅前端图例/画框提示用，
+# 不作 HSV 算法输入（算法输入只有颜色档案/默认阈值）。
+_DISPLAY_HEX = {
+    "RED": "#ef4444",
+    "ORANGE": "#f97316",
+    "YELLOW": "#eab308",
+    "GREEN": "#22c55e",
+    "BLUE": "#3b82f6",
+    "PURPLE": "#a855f7",
+    "CYAN": "#06b6d4",
+    "PINK": "#ec4899",
+    "BROWN": "#92400e",
+}
 
 
 def create_color_calibration_router(gui: GuiServer, detection, image_dir: str | None) -> APIRouter:
     """创建颜色档案采样与管理路由。"""
     router = APIRouter()
+
+    @router.get("/calibration/color/catalog")
+    async def color_catalog():
+        """九色目录（#1812）：有序数组，颜色/规格派生自中立词表，前端唯一消费源。
+
+        每行 = 方块色：en/zh（词表）、display_hex（展示用，非算法输入）、
+        block_edge_mm（顶面边长规格，block_specs 单点）、tray_allowed（是否
+        有托盘槽位——青/粉/棕 false）。前端据此渲染图例，不复制第二套业务色表。
+        """
+        tray_en = set(TRAY_COLORS_EN)
+        colors = [
+            {
+                "en": ZH_TO_EN[zh],
+                "zh": zh,
+                "display_hex": _DISPLAY_HEX[ZH_TO_EN[zh]],
+                "block_edge_mm": block_edge_m(zh) * 1000.0,
+                "tray_allowed": ZH_TO_EN[zh] in tray_en,
+            }
+            for zh in BLOCK_COLORS_ZH
+        ]
+        return {"colors": colors}
 
     def _check_color_waypoint(waypoint: str) -> None:
         if gui.waypoints.get(waypoint) is None:
@@ -86,8 +121,8 @@ def create_color_calibration_router(gui: GuiServer, detection, image_dir: str | 
     async def color_sample(req: ColorSampleRequest):
         _check_color_waypoint(req.waypoint)
         color_en = to_en(req.color)
-        if color_en not in _SIX_COLORS:
-            raise HTTPException(status_code=400, detail=f"未知颜色: {req.color}（六色之一）")
+        if color_en not in _BLOCK_COLORS:
+            raise HTTPException(status_code=400, detail=f"未知颜色: {req.color}（九色之一）")
         image, _ = await _read_calib_image(req.image_filename)
 
         import numpy as np
@@ -124,7 +159,9 @@ def create_color_calibration_router(gui: GuiServer, detection, image_dir: str | 
     async def color_profile_get(waypoint: str):
         store = detection.color_profiles
         colors = {}
-        for color in sorted(_SIX_COLORS):
+        # 九色分别返回 count/samples（#1812）：未出现的新色视为无样本（正常增量
+        # 数据，不加迁移 shim，不为历史档案自动填伪样本）
+        for color in sorted(_BLOCK_COLORS):
             samples = store.list_samples(waypoint, color)
             items = []
             for sample in samples:

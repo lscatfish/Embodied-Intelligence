@@ -106,6 +106,51 @@ class TestFindCandidates:
         assert abs(candidates[0]["area"] - 3600) < 500
 
 
+def _hsv_bgr(h, s, v):
+    """合成色块 BGR：OpenCV HSV → BGR（检测逻辑合成图自洽）。"""
+    return tuple(int(v) for v in cv2.cvtColor(np.uint8([[(h, s, v)]]), cv2.COLOR_HSV2BGR)[0, 0])
+
+
+def _fill_square(img, cx, cy, side, bgr):
+    rect = ((cx, cy), (side, side), 0)
+    box = cv2.boxPoints(rect).astype(np.int32)
+    cv2.fillPoly(img, [box], bgr)
+
+
+class TestFindCandidatesMixedEdge:
+    """#1812：均匀面积过滤按**归一化面积**（面积/顶面边长²）比较——
+    30mm 与 28mm 块同面面积口径一致，第二层块（距相机更近）不被面积变化排除。"""
+
+    def _service(self, tmp_path):
+        return _service(tmp_path, with_profile=False)
+
+    def test_28mm_block_not_excluded_by_uniform_area(self, tmp_path):
+        """同面 30mm(60px) + 28mm(56px，面积≈0.871×) + 第二层 30mm(64px，面积+14%)：
+        归一化后三块面积口径一致，28mm 小块与二层块都保留（按中心断言——
+        默认粗检下 28mm 青块可能被相邻绿族猜测，中心仍在候选里）。"""
+        img = np.zeros((480, 640, 3), dtype=np.uint8)
+        img[:] = (40, 40, 40)
+        _fill_square(img, 140, 140, 60, _hsv_bgr(0, 200, 220))  # RED 30mm 远面
+        _fill_square(img, 260, 140, 56, _hsv_bgr(90, 255, 255))  # CYAN 28mm 远面
+        _fill_square(img, 380, 140, 64, _hsv_bgr(110, 180, 255))  # BLUE 30mm 第二层（+14%）
+        candidates = self._service(tmp_path).find_candidates(img)
+        centers = {(round(c["center_u"]), round(c["center_v"])) for c in candidates}
+        assert centers == {(140, 140), (260, 140), (380, 140)}
+        cyan = next(c for c in candidates if round(c["center_u"]) == 260)
+        assert abs(cyan["area"] - 3136) < 600  # 28mm 小块面积口径保留，非碎片
+
+    def test_second_layer_block_not_excluded_by_area(self, tmp_path):
+        """第二层块距相机更近、面积约 +13%（30mm 叠放）仍在 ±25% 带内，不被排除。"""
+        img = np.zeros((480, 640, 3), dtype=np.uint8)
+        img[:] = (40, 40, 40)
+        _fill_square(img, 140, 140, 60, _hsv_bgr(0, 200, 220))  # RED 30mm 第一层
+        _fill_square(img, 260, 140, 60, _hsv_bgr(110, 180, 255))  # BLUE 30mm 第一层
+        _fill_square(img, 380, 140, 64, _hsv_bgr(60, 180, 200))  # GREEN 30mm 第二层（+14%）
+        candidates = self._service(tmp_path).find_candidates(img)
+        centers = {(round(c["center_u"]), round(c["center_v"])) for c in candidates}
+        assert centers == {(140, 140), (260, 140), (380, 140)}
+
+
 class TestDetectMulti:
     """多色入口（issue #1028）：一次预处理多色共享，逐色等价 + 档案状态 + 旁路告警语义保持。"""
 

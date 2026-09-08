@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from math import hypot
@@ -19,7 +20,42 @@ from embodied_agent.robot.placement.math import PickTarget
 from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.capture import FrameSource
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
-from embodied_agent.vision.opencv.backend import PLANE_SLOT_FLOOR, OpenCVDetectBackend
+from embodied_agent.vision.opencv.backend import (
+    PLANE_SLOT_FLOOR,
+    CalibrationNotReadyError,
+    OpenCVDetectBackend,
+    OpenCVDetectionBatch,
+    validate_observation_pose,
+)
+from embodied_agent.vision.opencv.origin_inspection import (
+    CarriedInspection,
+    CarriedInspectionPolicy,
+    OriginInspection,
+    OriginInspectionPolicy,
+)
+from embodied_agent.vision.opencv.origin_inspection import (
+    inspect_carried_block as inspect_carried_block_sync,
+)
+from embodied_agent.vision.opencv.origin_inspection import (
+    inspect_source_origin as inspect_source_origin_sync,
+)
+from embodied_agent.vision.surface_geometry import (
+    CarriedObservationFrame,
+    GeometryChangedError,
+    ObservationSurface,
+    OriginReference,
+    SupportFootprint,
+    SurfaceEvidencePolicy,
+    SurfaceMeasurement,
+    SurfaceMeasurePolicy,
+    TaskGeometry,
+    assess_block_surface,
+    build_task_geometry,
+    point_in_convex_polygon,
+    project_footprint,
+    stack_angle_delta_deg,
+    stack_target,
+)
 from embodied_agent.vision.vm.client import VmClient
 from embodied_agent.vision.vm.task_image import TaskImagePresentationPort, TaskImageStage
 from robot_protocol.colors import to_en, to_zh
@@ -179,6 +215,31 @@ class PlacementMeasurement:
     pixel: dict | None = None
 
 
+def select_unique_candidate(
+    objects: list[VisionObject],
+    *,
+    hint_xy: tuple[float, float] | None = None,
+    pixels: list[dict] | None = None,
+    exclude_near: list[tuple[float, float]] | None = None,
+) -> VisionSelectionResult:
+    """表面定位候选选择（issue #1813）：复用 select_candidates 全部排除/选择规则。
+
+    附加语义：多候选可用且无 hint 时不用任意第一项——返回 selection_reason=
+    "ambiguous"、selected=None，由调用方显式处理（抓取前颜色候选不唯一即停）。
+    旧 find_block/find_tray 的 first_available 语义不变（增量接口，不改既有行为）。
+    """
+    result = select_candidates(objects, hint_xy=hint_xy, pixels=pixels, exclude_near=exclude_near)
+    if result.selection_reason != "first_available":
+        return result
+    available = [candidate for candidate in result.candidates if not candidate.excluded]
+    if len(available) <= 1:
+        return result
+    for candidate in available:
+        candidate.selected = False
+        candidate.reason = "ambiguous"
+    return VisionSelectionResult(selected=None, candidates=result.candidates, selection_reason="ambiguous")
+
+
 class VisionService:
     """视觉服务。任务对象只调这里的方法，不关心后端与消歧细节。"""
 
@@ -189,6 +250,8 @@ class VisionService:
         logger=None,
         image_presentation: TaskImagePresentationPort | None = None,
         frame_source: FrameSource | None = None,
+        surface_measure_policy: SurfaceMeasurePolicy | None = None,
+        surface_evidence_policy: SurfaceEvidencePolicy | None = None,
     ):
         self._vm = vm  # VM 检测/调试连接；MVS + OpenCV 组合中为 None
         # 采图后端只在组合根经 create_frame_source 装配后注入（插拔规范 §3.2），
@@ -200,6 +263,11 @@ class VisionService:
         self._image_stage: TaskImageStage | None = None
         self._image_stage_paths: list[str] = []
         self._logger = logger  # AgentLogger | None
+        # 表面测量复检门与层判别证据门（issue #1813）：组合根注入，缺省取工程初值；
+        # 层判别门是检测角点系统偏差（实测 1~3.5mm，随背景/档案质量变化）的
+        # 现场校准通道——真实渲染/现场验收后经此注入调整，不改代码
+        self._surface_measure_policy = surface_measure_policy or SurfaceMeasurePolicy()
+        self._surface_evidence_policy = surface_evidence_policy or SurfaceEvidencePolicy()
 
     @contextmanager
     def image_stage(self, stage: TaskImageStage):
@@ -601,6 +669,280 @@ class VisionService:
             )
         return PlacementMeasurement(measured=None, distance_m=None, image_path=last_image_path, failure="not_detected")
 
+    # ─── 等高任务几何（issue #1813 工包 C）：快照冻结 / 表面定位 / 表面测量 ───
+
+    def geometry_snapshot(self) -> TaskGeometry:
+        """冻结当前任务几何（模型 + 平面存档 + 指纹）；任务开始调用一次。
+
+        模型未发布报 CalibrationNotReadyError；平面存档缺项/块高非正由纯层
+        build_task_geometry 显式报错。恢复/继续任务前必须 validate_geometry
+        校验，跨版本混用解算被指纹闸禁止。
+        """
+        backend = self._require_surface_backend()
+        stored = backend.stored_model()
+        if stored is None:
+            raise CalibrationNotReadyError("uncalibrated")
+        return build_task_geometry(stored)
+
+    def validate_geometry(self, geometry: TaskGeometry) -> None:
+        """校验几何快照仍与当前模型一致；指纹不符抛 GeometryChangedError。"""
+        backend = self._opencv_backend
+        current = backend.fingerprint() if backend is not None else None
+        if current is None or current != geometry.fingerprint:
+            raise GeometryChangedError(
+                "任务几何快照已失效（相机模型或平面存档已换版），请重新 geometry_snapshot() 冻结"
+            )
+
+    def surface_tasks_available(self) -> bool:
+        """当前接线是否支持等高任务几何（OpenCV 后端 + 模型 + 平面存档齐备）。
+
+        任务预检层面可查询能力（VM 后端 False）；VM 仍可作 CAPTURE 来源，
+        其六色 N+0 旧路径保留——新增色或 block 目标报 unsupported_backend 的
+        任务侧裁决归编排层（D/E 接线）。
+        """
+        backend = self._opencv_backend
+        if backend is None:
+            return False
+        stored = backend.stored_model()
+        if stored is None or stored.plane_archives is None:
+            return False
+        archives = stored.plane_archives
+        return archives.slot_floor_touch_z is not None and archives.table_touch_z is not None
+
+    def _require_surface_backend(self) -> OpenCVDetectBackend:
+        """表面几何路径需要 OpenCV 后端（VM 无全局相机模型概念，明确报错）。"""
+        if self._opencv_backend is None:
+            raise RuntimeError("等高任务几何需要 OpenCV 检测后端（VM 后端无全局相机模型）")
+        return self._opencv_backend
+
+    @logged("vision")
+    async def find_block_on_surface(
+        self,
+        color: str,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        geometry: TaskGeometry,
+        surface: ObservationSurface,
+        hint_xy: tuple[float, float] | None = None,
+        exclude_near: list[tuple[float, float]] | None = None,
+    ) -> VisionSelectionResult:
+        """按任务几何在指定表面定位方块（issue #1813；SLOT 表面属托盘域，抛 ValueError）。
+
+        接触高度 = geometry.contact_z(surface)（已知支撑面定位，替代逐检测估高）；
+        候选选择走 select_unique_candidate——多候选且无 hint 时 ambiguous，
+        不用任意第一项。
+        """
+        if surface is ObservationSurface.SLOT:
+            raise ValueError("find_block_on_surface 不接受 SLOT 表面（托盘槽面检测走 find_tray 既有路径）")
+        backend = self._require_surface_backend()
+        self.validate_geometry(geometry)
+        try:
+            batch = await backend.detect_on_surface(color, waypoint, capture_pose, geometry=geometry, surface=surface)
+        except Exception:
+            self._publish_detection_failure()
+            raise
+        objects = [self._wrap(obj, BlockObject, color, capture_pose) for obj in batch.objects]
+        result = select_unique_candidate(objects, hint_xy=hint_xy, pixels=batch.detections, exclude_near=exclude_near)
+        result.image_path = batch.image_path
+        result.plane = batch.plane
+        result.color_profile = batch.color_profile
+        result.calibration_pose = batch.calibration_pose
+        result.capture_pose = batch.capture_pose
+        result.displacement_xy_m = tuple(batch.displacement_xy_m)
+        self._publish_selection(result)
+        return result
+
+    @logged("vision")
+    async def detect_blocks_on_surface(
+        self,
+        colors: list[str],
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        geometry: TaskGeometry,
+        surface: ObservationSurface,
+    ) -> dict[str, OpenCVDetectionBatch]:
+        """一次拍照、同帧多色、按任务几何固定接触高度检测方块（板观测块锚点用）。
+
+        返回各色检测批次（objects 已包装 BlockObject、detections 携带像素角点），
+        层判别由调用方（observe_board）按 SurfaceEvidencePolicy 裁决——本方法
+        只做检测与解算，不持板锚点语义。
+        """
+        if surface is ObservationSurface.SLOT:
+            raise ValueError("detect_blocks_on_surface 不接受 SLOT 表面（方块不在槽面印刷层）")
+        backend = self._require_surface_backend()
+        self.validate_geometry(geometry)
+        try:
+            batches = await backend.detect_colors_on_surface(
+                colors, waypoint, capture_pose, geometry=geometry, surface=surface
+            )
+        except Exception:
+            self._publish_detection_failure()
+            raise
+        for color, batch in batches.items():
+            batch.objects = [self._wrap(obj, BlockObject, color, capture_pose) for obj in batch.objects]
+        self._publish_batches(batches)
+        return batches
+
+    @logged("vision")
+    async def measure_block_on_surface(
+        self,
+        color: str,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        geometry: TaskGeometry,
+        surface: ObservationSurface,
+        expected_xy: tuple[float, float],
+        support: SupportFootprint | None = None,
+    ) -> SurfaceMeasurement:
+        """表面测量（issue #1813）：检测 → 双帧复核 → 最近点 → 层判别 → 复检门。
+
+        复检门（SurfaceMeasurePolicy 构造注入，初始门 1mm/2°/1mm 越界容差）：
+        中心误差 ≤1mm；承载足迹在场时上层块角差 ≤2°（mod 90 语义）且四角
+        全部落在承载足迹内——真实渲染/现场不达标必须报失败，不放宽到旧 20mm。
+        层判别证据不足返回 layer_unresolved，不升级成实测高度。
+        """
+        if surface is ObservationSurface.SLOT:
+            raise ValueError("measure_block_on_surface 不接受 SLOT 表面（槽面印刷层无块可测）")
+        backend = self._require_surface_backend()
+        self.validate_geometry(geometry)
+        policy = self._surface_measure_policy
+        last_image_path: str | None = None
+        for _ in range(2):
+            try:
+                batch = await backend.detect_on_surface(
+                    color, waypoint, capture_pose, geometry=geometry, surface=surface
+                )
+            except Exception:
+                self._publish_detection_failure()
+                raise
+            self._publish_batches({color: batch})
+            last_image_path = batch.image_path
+            objects = batch.objects
+            if not objects:
+                continue  # 空检出：重拍一帧复核（单帧漏检不误判，issue #193）
+            nearest_index = min(
+                range(len(objects)), key=lambda i: hypot(objects[i].x - expected_xy[0], objects[i].y - expected_xy[1])
+            )
+            nearest = objects[nearest_index]
+            pixel = batch.detections[nearest_index]
+            wrapped = self._wrap(nearest, BlockObject, color, capture_pose)
+            distance = hypot(nearest.x - expected_xy[0], nearest.y - expected_xy[1])
+            corners_px = [(float(px[0]), float(px[1])) for px in pixel["corners_px"]]
+            assessment = assess_block_surface(
+                corners_px,
+                color=color,
+                capture_pose=capture_pose,
+                geometry=geometry,
+                surface=surface,
+                policy=self._surface_evidence_policy,
+            )
+            failure = None
+            if assessment.status != "confirmed":
+                failure = "layer_unresolved"
+            elif distance > policy.center_tolerance_m:
+                failure = "out_of_tolerance"
+            angle_delta: float | None = None
+            if failure is None and support is not None:
+                angle_delta = stack_angle_delta_deg(wrapped.angle, support.angle_deg)
+                if abs(angle_delta) > policy.angle_tolerance_deg:
+                    failure = "out_of_tolerance"
+                else:
+                    corners_xy = project_footprint(
+                        corners_px, capture_pose=capture_pose, geometry=geometry, surface=surface
+                    )
+                    if not all(
+                        point_in_convex_polygon(corner, support.corners_xy_m, margin_m=policy.footprint_margin_m)
+                        for corner in corners_xy
+                    ):
+                        failure = "out_of_footprint"
+            return SurfaceMeasurement(
+                surface=surface,
+                selected=wrapped,
+                pixel=pixel,
+                image_path=batch.image_path,
+                distance_m=distance,
+                assessment=assessment,
+                failure=failure,
+                angle_delta_deg=angle_delta,
+            )
+        return SurfaceMeasurement(
+            surface=surface,
+            selected=None,
+            pixel=None,
+            image_path=last_image_path,
+            distance_m=None,
+            assessment=None,
+            failure="not_detected",
+        )
+
+    # ─── 原位/携带检查（issue #1813 工包 C：算法在 opencv/origin_inspection）───
+
+    @logged("vision")
+    async def inspect_source_origin(
+        self,
+        reference: OriginReference,
+        capture_pose: RobotPose,
+        *,
+        waypoint: str,
+        geometry: TaskGeometry,
+        policy: OriginInspectionPolicy | None = None,
+    ) -> OriginInspection:
+        """源区原位检查（issue #1813）：采一帧与基准帧比对，四态裁决。
+
+        算法在 opencv/origin_inspection（CPU 密集，to_thread 卸载）；基准与
+        当前几何必须同版（reference 指纹前置校验）；采图后复核指纹——中途
+        换版即弃帧报 GeometryChangedError。
+        """
+        backend = self._require_surface_backend()
+        if reference.geometry_fingerprint != geometry.fingerprint:
+            raise GeometryChangedError("原位基准与当前任务几何不同版，无法比对（请重新冻结基准）")
+        self.validate_geometry(geometry)
+        validate_observation_pose(geometry.model, capture_pose)
+        image_path = await self.capture_task_card()
+        if not image_path:
+            return OriginInspection(
+                state="unknown",
+                image_path="",
+                capture_pose=capture_pose,
+                geometry_fingerprint=geometry.fingerprint,
+                reason="拍照未取得图像",
+            )
+        self.validate_geometry(geometry)
+        return await asyncio.to_thread(
+            inspect_source_origin_sync,
+            reference=reference,
+            current_image_path=image_path,
+            capture_pose=capture_pose,
+            waypoint=waypoint,
+            geometry=geometry,
+            detection=backend.detection,
+            policy=policy,
+        )
+
+    @logged("vision")
+    async def inspect_carried_block(
+        self,
+        color: str,
+        captures: tuple[CarriedObservationFrame, CarriedObservationFrame],
+        *,
+        geometry: TaskGeometry,
+        policy: CarriedInspectionPolicy | None = None,
+    ) -> CarriedInspection:
+        """携带块检查（issue #1813）：两观察帧纯图像解析（帧已拍好，不采图）。"""
+        backend = self._require_surface_backend()
+        self.validate_geometry(geometry)
+        return await asyncio.to_thread(
+            inspect_carried_block_sync,
+            color=color,
+            captures=captures,
+            geometry=geometry,
+            detection=backend.detection,
+            policy=policy,
+        )
+
     # ─── 标定热更新（多高度标定完成/删除后由 store 订阅调用） ───
 
     def reload_camera_model(self) -> None:
@@ -656,6 +998,13 @@ class VisionService:
     def build_place_target(self, tray: TrayObject) -> PickTarget:
         """放置目标组装：z = 槽底(tray.z) + 块高；块高缺失（VM/未标定）→ 原 z 不动。"""
         return assemble_place_target(tray, block_height_m=self.block_height_m())
+
+    def build_stack_target(self, support: BlockObject, *, geometry: TaskGeometry) -> PickTarget:
+        """叠放目标组装（issue #1813）：z = 承载块顶接触高度 + 块高（放下时新块底贴
+        承载顶、杯尖在新块顶）。数学单点在 surface_geometry.stack_target（纯层）；
+        承载观测必须由同一 geometry 的 SUPPORT_BLOCK 表面解算产出（1e-9 字段契约）。
+        """
+        return stack_target(support, geometry)
 
     def block_top_touch_z(self) -> float | None:
         """块顶接触高度 = 台面触摸 + 块高（issue #673 归中双拍平面口径）；任一缺失返回 None。"""

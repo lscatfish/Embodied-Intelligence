@@ -9,17 +9,26 @@ from sim_world_testkit import GRIP_Z, _descend_to, _down_pose, _grip_block
 
 from robot_protocol.pose import RobotPose, rotate_vector, rpy_to_quaternion
 from simulator.config.mount import ToolheadMount
+from simulator.world import coords
 from simulator.world.entities import (
-    BLOCK_EDGE,
+    BLOCK_EDGE_BY_COLOR,
+    BLOCK_HEIGHT_MAX,
+    BLOCK_HEIGHT_MIN,
     CARD_HALF_X,
     CARD_HALF_Y,
     CARD_Z,
+    EXTRA_BLOCK_COLORS,
+    SLOT_COLORS,
     TRAY_SLOT_HALF,
+    Block,
     BlockColor,
     BlockState,
+    LayoutBlock,
+    LayoutCard,
+    LayoutData,
 )
-from simulator.world.errors import WorkRadiusExceededError
-from simulator.world.layout import default_world
+from simulator.world.errors import SimulatorError, WorkRadiusExceededError
+from simulator.world.layout import DEFAULT_BLOCK_HEIGHT_BY_COLOR, default_world
 from simulator.world.spring import SUCTION_MAX_COMPRESSION, SUCTION_REST_LENGTH
 from simulator.world.world import (
     PLATE_BODY,
@@ -93,9 +102,12 @@ def test_spring_no_contact_when_flange_high() -> None:
 def test_spring_max_compression_boundary() -> None:
     """压缩超限（>0.08 语义）：压缩量达到最大压缩量 0.08（引擎关节行程限位）后有
     定义良好行为——不再抛旧解析 SpringOverCompressionError；继续下压压缩量被限位
-    钳住（轻微软性过冲），吸嘴尖停在方块顶面、方块不穿透台面。"""
+    钳住（轻微软性过冲），吸嘴尖停在方块顶面、方块不穿透台面。
+
+    用 BLUE 块（默认等高 30mm，#1816——#1422 曾差异化高度时蓝块是唯一 30mm 块）：
+    断言数值以 30mm 顶面为口径校准（等高后任意块顶面同高，压缩量口径一致）。"""
     world = default_world(seed=1)
-    block = world.blocks[0]
+    block = next(b for b in world.blocks if b.color is BlockColor.BLUE)
     bx, by = _block_base_xy(world, block)
     # 压缩量 0.08 对应法兰 z = 块顶 0.03 + rest_length 0.06 − 0.08 = 0.01
     _descend_to(world, bx, by, 0.03 + SUCTION_REST_LENGTH - SUCTION_MAX_COMPRESSION)
@@ -314,14 +326,15 @@ def test_grip_twice_idempotent() -> None:
 
 def test_release_into_matching_slot() -> None:
     world = default_world(seed=1)
-    block = next(b for b in world.blocks if b.color is BlockColor.RED)
+    block = next(b for b in world.blocks if b.color is BlockColor.BLUE)  # 30mm 块（默认微差 0）
     _grip_block(world, block)
-    cx, cy = world.tray.slot_center(BlockColor.RED)
+    yaw_before = block.yaw  # weld 保持默认散摆 yaw（BLUE 默认 -0.2），落槽后同值
+    cx, cy = world.tray.slot_center(BlockColor.BLUE)
     bx, by = world.table_to_base(cx, cy)
     world.move_flange(_down_pose(bx, by, 0.2))
     result = world.release()
-    assert result.block_color is BlockColor.RED
-    assert result.slot_color is BlockColor.RED
+    assert result.block_color is BlockColor.BLUE
+    assert result.slot_color is BlockColor.BLUE
     assert result.color_matched is True
     assert block.state is BlockState.IN_SLOT
     assert world.toolhead.holding is None
@@ -329,7 +342,7 @@ def test_release_into_matching_slot() -> None:
     # 不再有旧人工落点微扰（引擎沉降是唯一差异源，见 devlog 票 05）
     assert result.x == pytest.approx(cx, abs=1e-4)
     assert result.y == pytest.approx(cy, abs=1e-4)
-    assert result.yaw == pytest.approx(0.0, abs=1e-3)
+    assert result.yaw == pytest.approx(yaw_before, abs=1e-3)  # 姿态保持（垂直下落不旋转）
     assert block.z == pytest.approx(world.tray.plate.thickness, abs=1e-3)
 
 
@@ -517,13 +530,15 @@ def test_randomize_layout_keeps_blocks_on_table() -> None:
 
 
 def test_randomize_layout_blocks_rest_non_overlapping() -> None:
-    """randomize_layout 引擎内 3D 不重叠（ADR 0019）：全部静置台面（z≈0）、两两中心距 ≥ 边长。"""
+    """randomize_layout 引擎内 3D 不重叠（ADR 0019）：全部静置台面（z≈0）、两两中心距 ≥ 各自边长。"""
     world = default_world(seed=1)
     world.randomize_layout(42)
     positions = [(b["x"], b["y"]) for b in world.snapshot()["blocks"]]
+    blocks = world.blocks
     for i, (x, y) in enumerate(positions):
-        for px, py in positions[i + 1 :]:
-            assert math.hypot(x - px, y - py) >= BLOCK_EDGE - 1e-9
+        for j in range(i + 1, len(positions)):
+            px, py = positions[j]
+            assert math.hypot(x - px, y - py) >= max(blocks[i].edge, blocks[j].edge) - 1e-9
     assert all(abs(b.z) <= 1e-3 for b in world.blocks)
 
 
@@ -538,11 +553,13 @@ def test_randomize_layout_tray_in_scatter_area_blocks_stay_on_table() -> None:
     world.randomize_layout(42)
     # 全部静置台面（穿板/叠板/被弹出的方块 z 不会 ≈0）
     assert all(abs(b.z) <= 1e-3 for b in world.blocks)
-    # 两两中心距 ≥ 边长（沿用既有不重叠断言）
+    # 两两中心距 ≥ 各自边长（沿用既有不重叠断言）
     positions = [(b["x"], b["y"]) for b in world.snapshot()["blocks"]]
+    blocks = world.blocks
     for i, (x, y) in enumerate(positions):
-        for px, py in positions[i + 1 :]:
-            assert math.hypot(x - px, y - py) >= BLOCK_EDGE - 1e-9
+        for j in range(i + 1, len(positions)):
+            px, py = positions[j]
+            assert math.hypot(x - px, y - py) >= max(blocks[i].edge, blocks[j].edge) - 1e-9
     # footprint 四角均不在托盘板矩形内（散摆必须绕板；几何判据从公开实体直接计算）
     tray = world.tray
     c, s = math.cos(tray.yaw), math.sin(tray.yaw)
@@ -560,6 +577,241 @@ def test_randomize_layout_tray_in_scatter_area_blocks_stay_on_table() -> None:
             )
     # 托盘位姿保持裁判拖入的位置（randomize 不重摆托盘）
     assert (world.tray.x, world.tray.y, world.tray.yaw) == pytest.approx((-0.1, 0.0, 0.0))
+
+
+# ---------- 九块模式（#1421：青/粉/棕 28mm 台面散块） ----------
+
+
+def test_default_world_nine_blocks_mode() -> None:
+    """default_world(nine_blocks=True) 九块模式（#1421）：六块 + 青/粉/棕 28mm 散块。
+
+    九色各一、三色边长 0.028（六色 0.03）、托盘六槽不变（三色无槽位——槽位表
+    只含六色）、默认散摆两两中心距 ≥ 各自边长（无重叠）。
+    """
+    world = default_world(nine_blocks=True, seed=42)
+    assert len(world.blocks) == 9
+    for block in world.blocks:
+        assert block.edge == BLOCK_EDGE_BY_COLOR[block.color]
+        assert block.state is BlockState.ON_TABLE
+    for color in EXTRA_BLOCK_COLORS:
+        assert BLOCK_EDGE_BY_COLOR[color] == 0.028
+    # 托盘槽位只含六色（SLOT_COLORS 不变，三色无槽位）
+    assert tuple(world.tray.slot_centers()) == SLOT_COLORS
+    # 默认散摆无重叠（中心距 ≥ 各自边长；九块在散摆区互不压板/卡）
+    blocks = world.blocks
+    for i in range(len(blocks)):
+        for j in range(i + 1, len(blocks)):
+            assert math.hypot(blocks[i].x - blocks[j].x, blocks[i].y - blocks[j].y) >= max(
+                blocks[i].edge, blocks[j].edge
+            )
+
+
+@pytest.mark.parametrize("nine_blocks", [False, True])
+def test_default_layout_cards_clear_of_plate_blocks_and_fence(nine_blocks: bool) -> None:
+    """默认布局 3D 无重叠（#1423 评审 S-2 修复锚）：A5 任务卡默认 (0.05, ±0.22) 与
+    托盘板矩形、方块散摆区、另一张卡两两不相交，卡整体留在围栏/台面（±0.6）内。
+    六块/九块模式同锚（卡片位姿与块集无关）。注：(0.05, ±0.28) 是曾被实证推翻的
+    候选值（见 layout.py DEFAULT_CARD_Y 注释），非本锚定格值。"""
+    world = default_world(nine_blocks=nine_blocks, seed=1)
+    cards = sorted(world.task_cards, key=lambda c: c.slot_index)
+    assert len(cards) == 2
+    # 默认卡 yaw=0（轴对齐 → 区间判据成立）
+    assert all(c.yaw == pytest.approx(0.0) for c in cards)
+
+    def card_rect(card) -> tuple[float, float, float, float]:
+        """任务卡 footprint（轴对齐）：(x_min, x_max, y_min, y_max)。"""
+        return (card.x - CARD_HALF_X, card.x + CARD_HALF_X, card.y - CARD_HALF_Y, card.y + CARD_HALF_Y)
+
+    def disjoint(a, b) -> bool:
+        """轴对齐矩形不相交 ⇔ 至少一轴无交集。"""
+        return a[1] <= b[0] or b[1] <= a[0] or a[3] <= b[2] or b[3] <= a[2]
+
+    plate = world.tray.plate
+    assert world.tray.yaw == pytest.approx(0.0)
+    plate_rect = (
+        world.tray.x - plate.half_x,
+        world.tray.x + plate.half_x,
+        world.tray.y - plate.half_y,
+        world.tray.y + plate.half_y,
+    )
+    for card in cards:
+        # 与托盘板不相交（#1423 S-2：A5 卡曾探入板角 92.5mm×50mm）
+        assert disjoint(card_rect(card), plate_rect)
+        # 与方块散摆区不相交：卡 x 下缘 ≥ 各块旋转 footprint 的 x 上缘（角点经
+        # coords 旋转投影，默认方块 x ≤ −0.05 而卡 x 下缘 = 0.05 − 0.074 = −0.024）
+        for block in world.blocks:
+            max_corner_x = max(
+                coords.table_to_base(block.x, block.y, block.yaw, sx * block.edge / 2, sy * block.edge / 2)[0]
+                for sx, sy in ((1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0))
+            )
+            assert card_rect(card)[0] >= max_corner_x
+    # 两卡互不重叠
+    assert disjoint(card_rect(cards[0]), card_rect(cards[1]))
+    # 围栏/台面内（卡外缘不出 ±TABLE_HALF_EXTENT）
+    for card in cards:
+        assert abs(card.x) + CARD_HALF_X <= TABLE_HALF_EXTENT
+        assert abs(card.y) + CARD_HALF_Y <= TABLE_HALF_EXTENT
+
+
+def test_randomize_layout_nine_blocks_scatter() -> None:
+    """randomize_layout 九块散摆（#1421）：三色块只散摆台面、不进槽——全部块静置
+    台面（z≈0）、两两中心距 ≥ 各自边长、落点不在任何槽位（几何再推导 ON_TABLE）。
+    """
+    world = default_world(nine_blocks=True, seed=1)
+    world.randomize_layout(42)
+    assert all(b.state is BlockState.ON_TABLE for b in world.blocks)
+    assert all(abs(b.z) <= 1e-3 for b in world.blocks)
+    positions = [(b["x"], b["y"]) for b in world.snapshot()["blocks"]]
+    blocks = world.blocks
+    for i, (x, y) in enumerate(positions):
+        for j in range(i + 1, len(positions)):
+            px, py = positions[j]
+            assert math.hypot(x - px, y - py) >= max(blocks[i].edge, blocks[j].edge) - 1e-9
+        assert world.tray.slot_at(x, y) is None  # 散摆排除板矩形，落点不进槽
+
+
+def test_block_edge_defaults_by_color_and_explicit_honored() -> None:
+    """Block.edge 契约（#1421 评审 P2-3）：默认按色取（六色 0.03、三色 0.028）；
+    构造显式传 edge 不被按色默认覆盖（__post_init__ 仅 None 时按色取）。"""
+    assert Block(color=BlockColor.RED, x=0.0, y=0.0).edge == 0.03
+    assert Block(color=BlockColor.YELLOW, x=0.0, y=0.0).edge == 0.03
+    assert Block(color=BlockColor.CYAN, x=0.0, y=0.0).edge == 0.028
+    assert Block(color=BlockColor.BROWN, x=0.0, y=0.0).edge == 0.028
+    # 显式传值 honored：与按色默认不同也保留（不是无条件覆盖）
+    assert Block(color=BlockColor.RED, x=0.0, y=0.0, edge=0.025).edge == 0.025
+    assert Block(color=BlockColor.CYAN, x=0.0, y=0.0, edge=0.031).edge == 0.031
+
+
+# ---------- 逐块高度（#1422：height per-block，默认 = 该色边长） ----------
+
+
+def test_block_height_defaults_to_edge_and_explicit_honored() -> None:
+    """Block.height 契约（#1422）：默认 = 该块解析后的 edge（默认 = 边长）；显式
+    传 edge 时 height 跟随 edge（先按色/显式解析 edge，再取 height）；
+    显式传 height 不被覆盖。"""
+    assert Block(color=BlockColor.RED, x=0.0, y=0.0).height == 0.03
+    assert Block(color=BlockColor.BROWN, x=0.0, y=0.0).height == 0.028
+    # 显式 edge honored → height 跟随（默认 = 该块边长语义）
+    assert Block(color=BlockColor.RED, x=0.0, y=0.0, edge=0.025).height == 0.025
+    # 显式 height honored（不与按色默认互斥，默认布局高度经此进入实体）
+    assert Block(color=BlockColor.RED, x=0.0, y=0.0, height=0.045).height == 0.045
+    assert Block(color=BlockColor.RED, x=0.0, y=0.0, edge=0.025, height=0.04).height == 0.04
+
+
+def test_default_world_heights_equal() -> None:
+    """默认布局等高（#1816：缺 profile 高度统一 30mm——六块/九块全部等高 30mm，
+    顶面边长仍六色 30mm、三色 28mm，等高不表示边长；全部落在 10~60mm 校验量程
+    内；同种子构造逐位可复现）。逐块调参能力（apply_block_heights/profile blocks
+    节覆盖）单独在下方 test_apply_block_heights_* 验证。"""
+    six = default_world(seed=42)
+    six_heights = [block.height for block in six.blocks]
+    assert six_heights == [DEFAULT_BLOCK_HEIGHT_BY_COLOR[b.color] for b in six.blocks]
+    assert all(round(h * 1000.0) == 30 for h in six_heights)
+    nine = default_world(nine_blocks=True, seed=42)
+    nine_heights = [block.height for block in nine.blocks]
+    assert len(nine_heights) == 9
+    assert all(round(h * 1000.0) == 30 for h in nine_heights)
+    for height in nine_heights:
+        assert BLOCK_HEIGHT_MIN <= height <= BLOCK_HEIGHT_MAX
+    # 可复现：同种子默认布局逐位一致
+    assert default_world(seed=7).panel_view() == default_world(seed=7).panel_view()
+
+
+def test_apply_block_heights_engine_mirror() -> None:
+    """引擎侧高度生效（#1422）：apply_block_heights 更新块高度并重建引擎——
+    立台面块底高 z ≈ 0、质心 z ≈ height/2、顶面 = z + height；world 块 height 与
+    引擎盒体半尺寸一致（get_pose 中心 + step 沉降后由引擎解算）。"""
+    world = default_world(seed=42)
+    red = next(b for b in world.blocks if b.color is BlockColor.RED)
+    world.apply_block_heights({BlockColor.RED: 0.045})
+    assert red.height == 0.045
+    world.step(50)
+    assert red.z == pytest.approx(0.0, abs=1e-3)  # 底面贴台面
+    pose = world.block_pose(red)
+    assert pose.z == pytest.approx(red.z + red.height / 2.0, abs=1e-3)  # 质心 = 底 + 半高
+    # 顶面 = z + height：渲染快照 blocks[].height 与引擎几何一致（出图消费同一读数）
+    assert world.render_snapshot().as_view_dict()["blocks"] == world.panel_view()["blocks"]
+
+
+def test_apply_block_heights_validation() -> None:
+    """validate_block_height 与 apply_block_heights 前置（#1422）：未知颜色/越界
+    （10~60mm 外）/非数值一律 SimulatorError；失败零写入（世界快照不变）。"""
+    world = default_world(seed=42)
+    before = world.panel_view()
+    with pytest.raises(SimulatorError, match="未知方块颜色"):
+        world.apply_block_heights({BlockColor.CYAN: 0.03})  # 六块世界无青块
+    with pytest.raises(SimulatorError, match="10~60mm"):
+        world.apply_block_heights({BlockColor.RED: 0.005})
+    with pytest.raises(SimulatorError, match="10~60mm"):
+        world.apply_block_heights({BlockColor.RED: 0.09})
+    with pytest.raises(SimulatorError, match="方块高度必须是数值"):
+        world.apply_block_heights({BlockColor.RED: True})  # type: ignore[dict-item]
+    assert world.panel_view() == before  # 全部失败路径零写入
+
+
+def test_apply_block_heights_rejects_held_block() -> None:
+    """被吸盘持有的方块拒调高度（#1422）：weld 相对位姿与新盒体几何冲突，先放下再调。"""
+    world = default_world(seed=1)
+    block = world.blocks[0]
+    _grip_block(world, block)  # 抓取（默认高度下 GRIP_Z 链路）
+    assert world.toolhead.holding is block
+    with pytest.raises(SimulatorError, match="持有中"):
+        world.apply_block_heights({block.color: 0.045})
+    assert block.height != 0.045
+
+
+def test_apply_block_heights_same_value_noop() -> None:
+    """无实际变化零操作（#1422）：以当前值重设高度不重建引擎——位姿逐位不变
+    （启动装配读默认档案与默认布局一致时不多付一次重建沉降）。"""
+    world = default_world(seed=42)
+    before = world.panel_view()
+    world.apply_block_heights({b.color: b.height for b in world.blocks})
+    assert world.panel_view() == before
+
+
+def test_resolved_block_heights_defaults_and_overrides() -> None:
+    """resolved_block_heights 单源解析（#1422，runner 与面板重置共用）：默认布局
+    高度打底 + 档案 blocks 节覆盖；档案中不存在于当前世界块集的颜色跳过（六块
+    世界载九块档案只应用子集）。"""
+    from simulator.world.layout import DEFAULT_BLOCK_HEIGHT_BY_COLOR, resolved_block_heights
+
+    world = default_world(seed=42)  # 六块
+    colors = [b.color for b in world.blocks]
+    # 空档案节 → 全默认
+    assert resolved_block_heights({}, colors) == {c: DEFAULT_BLOCK_HEIGHT_BY_COLOR[c] for c in colors}
+    # 覆盖 + 未覆盖回默认 + 不存在颜色跳过
+    resolved = resolved_block_heights({"red": {"height": 0.045}, "cyan": {"height": 0.024}}, colors)
+    assert resolved[BlockColor.RED] == 0.045
+    assert resolved[BlockColor.BLUE] == DEFAULT_BLOCK_HEIGHT_BY_COLOR[BlockColor.BLUE]
+    assert BlockColor.CYAN not in resolved
+
+
+def _archive_from(world) -> LayoutData:
+    """把当前世界升格为存档快照（LayoutData 纯数据；块集错配双方向测试用）。"""
+    return LayoutData(
+        workbench=(world.workbench.x, world.workbench.y, world.workbench.yaw),
+        tray=(world.tray.x, world.tray.y, world.tray.yaw),
+        blocks=tuple(LayoutBlock(color=b.color, pose3d=world.block_pose(b)) for b in world.blocks),
+        cards=tuple(LayoutCard(slot_index=c.slot_index, x=c.x, y=c.y, yaw=c.yaw) for c in world.task_cards),
+    )
+
+
+def test_apply_layout_block_set_mismatch_rejected_before_writing() -> None:
+    """apply_layout 块集一致性校验（#1421 评审 P1）：六块世界载九块存档 / 九块世界载
+    六块存档，都在写任何字段前抛 SimulatorError——workbench/tray/方块位姿零改动，
+    杜绝「半应用世界」与「静默部分应用」两种形态。"""
+    # 方向一：六块世界 + 九块存档（逐块 _find_block 中途抛错留半应用世界）
+    six = default_world(seed=42)
+    nine = default_world(nine_blocks=True, seed=42)
+    before_six = six.snapshot()
+    with pytest.raises(SimulatorError, match="块集"):
+        six.apply_layout(_archive_from(nine))
+    assert six.snapshot() == before_six
+    # 方向二：九块世界 + 六块存档（静默部分应用——三色块停留在应用前位姿）
+    before_nine = nine.snapshot()
+    with pytest.raises(SimulatorError, match="块集"):
+        nine.apply_layout(_archive_from(six))
+    assert nine.snapshot() == before_nine
 
 
 # ---------- 引擎 3D 位姿与快照协议（issue #444 票 03） ----------
@@ -666,8 +918,10 @@ def test_panel_view_structure_and_engine_truth() -> None:
     assert set(view["toolhead"]) == set(snap["toolhead"]) | {"pump_on"}
     assert len(view["blocks"]) == len(world.blocks) == 6
     for block, item in zip(world.blocks, view["blocks"]):
-        assert set(item) == {"color", "x", "y", "yaw", "state", "pose3d"}
+        assert set(item) == {"color", "x", "y", "yaw", "state", "edge", "height", "pose3d"}
         assert item["color"] == block.color.value
+        assert item["edge"] == block.edge  # 边长 per-block 携带（#1421）
+        assert item["height"] == block.height  # 高度 per-block 携带（#1422）
         assert set(item["pose3d"]) == {"x", "y", "z", "qw", "qx", "qy", "qz"}
         # 局部系 x/y/yaw 由引擎投影回缓存（panel_view 内部 refresh_block），与引擎一致
         assert item["x"] == pytest.approx(block.x)
@@ -721,9 +975,10 @@ def test_panel_view_tray_taskcard_geometry() -> None:
         assert item["base_y"] == pytest.approx(cby)
         assert item["base_yaw"] == pytest.approx(world.table_yaw_to_base(card.yaw))
         assert item["z"] == CARD_Z
-    # geometry：单一事实源 = 实体/模块常量（前端不再复制几何常量表）
+    # geometry：单一事实源 = 实体/模块常量（前端不再复制几何常量表）；
+    # 方块边长 per-block（blocks[].edge，#1421），geometry 不再含 block_edge
     geometry = view["geometry"]
-    assert geometry["block_edge"] == BLOCK_EDGE
+    assert "block_edge" not in geometry
     assert geometry["plate_half_x"] == world.tray.plate.half_x
     assert geometry["plate_half_y"] == world.tray.plate.half_y
     assert geometry["plate_thickness"] == world.tray.plate.thickness
@@ -746,8 +1001,9 @@ def test_panel_view_pose3d_carries_engine_z() -> None:
     world.set_block_pose(block, sx, sy, 0.0)
     world.step(500)
     item = next(i for i in world.panel_view()["blocks"] if i["color"] == "red")
-    # 落槽块：块心 z = 板面厚度 + 半边长（引擎沉降 ~0.1mm 软接触容差）
-    assert item["pose3d"]["z"] == pytest.approx(world.tray.plate.thickness + BLOCK_EDGE / 2.0, abs=1e-3)
+    # 落槽块：块心 z = 板面厚度 + 半高（引擎沉降 ~0.1mm 软接触容差；#1422 高度
+    # per-block、#1816 起默认等高 30mm，半高 = height / 2 动态取值）
+    assert item["pose3d"]["z"] == pytest.approx(world.tray.plate.thickness + block.height / 2.0, abs=1e-3)
     assert item["state"] == "in_slot"
 
 
@@ -942,11 +1198,14 @@ def test_panel_view_serializes_render_snapshot() -> None:
     world = default_world(seed=42)
     world.randomize_layout(seed=7)
     assert world.panel_view() == world.render_snapshot().as_view_dict()
-    # 快照结构齐备（blocks pose3d / tray pose3d / geometry / toolhead pump_on）
+    # 快照结构齐备（blocks pose3d/edge / tray pose3d / geometry / toolhead pump_on）
     snapshot = world.render_snapshot()
     assert len(snapshot.blocks) == 6
     assert all(len(block.pose3d) == 7 for block in snapshot.blocks)
-    assert snapshot.geometry.block_edge == BLOCK_EDGE
+    # 边长 per-block 携带（#1421）：六块默认全 0.03，与实体一致
+    assert {block.color: block.edge for block in snapshot.blocks} == {
+        block.color.value: block.edge for block in world.blocks
+    }
     assert snapshot.toolhead.pump_on is False
 
 

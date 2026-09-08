@@ -6,10 +6,8 @@
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -23,36 +21,14 @@ from embodied_agent.vision.vm.protocol import VmProtocolError
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "net"))
 from tcp_line_testkit import start_hold_conn_server  # noqa: E402
 
-_spec = importlib.util.spec_from_file_location(
-    "vm_smoke_main", Path(__file__).resolve().parents[4] / "tools" / "vm_smoke_server" / "main.py"
-)
-smoke = importlib.util.module_from_spec(_spec)
-sys.modules[_spec.name] = smoke  # dataclass 处理需要在 sys.modules 中可查找
-_spec.loader.exec_module(smoke)
-
-
-class _ServerHandle:
-    def __init__(self, server, thread):
-        self.server = server
-        self.thread = thread
-        self.address = server.server_address
-
-    def stop(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=2)
-
-
-def _start_server(region="block", **kwargs):
-    server = smoke.VmSmokeServer(("127.0.0.1", 0), smoke.Scene({}), region, **kwargs)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return _ServerHandle(server, thread)
+# 冒烟服务端装配经同目录 smoke_testkit 单点（#1836 收敛，sys.modules 单次注入）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from smoke_testkit import smoke, start_smoke_server  # noqa: E402
 
 
 @pytest_asyncio.fixture()
 async def vm_pair(tmp_path):
-    handle = _start_server("block", image_dir=str(tmp_path))
+    handle = start_smoke_server("block", image_dir=str(tmp_path))
     client = VmClient("127.0.0.1", handle.address[1], timeout=2.0, image_dir=str(tmp_path))
     assert await client.connect()
     yield client, tmp_path
@@ -80,7 +56,7 @@ class TestDetect:
     @pytest.mark.asyncio
     async def test_detect_not_found_is_not_error(self, vm_pair):
         """零结果与通信错误区分：not_found=True，不抛异常。"""
-        handle = _start_server("block")
+        handle = start_smoke_server("block")
         # 移走 RED 方块后查询应得零结果
         handle.server.scene = smoke.Scene({"RED": "YELLOW"})
         client = VmClient("127.0.0.1", handle.address[1], timeout=2.0)
@@ -124,7 +100,7 @@ class TestCapture:
 
     @pytest.mark.asyncio
     async def test_capture_failed_raises(self, tmp_path):
-        handle = _start_server("block", image_dir=str(tmp_path), capture_fail=True)
+        handle = start_smoke_server("block", image_dir=str(tmp_path), capture_fail=True)
         client = VmClient("127.0.0.1", handle.address[1], timeout=2.0, image_dir=str(tmp_path))
         assert await client.connect()
         with pytest.raises(VmProtocolError):
@@ -140,7 +116,7 @@ class TestCapture:
         ≠ 文件已落盘；超时未等到新图返回 ""，与上层"未等到新图 = 失败"契约
         （任务对象播报失败 / CaptureError / REST 502）天然对接。
         """
-        handle = _start_server("block", image_dir=str(tmp_path), capture_no_save=True)
+        handle = start_smoke_server("block", image_dir=str(tmp_path), capture_no_save=True)
         client = VmClient("127.0.0.1", handle.address[1], timeout=2.0, image_dir=str(tmp_path))
         assert await client.connect()
         # 目录已有旧图：超时不得回退返回该旧图（非空字符串会绕过失败感知链）
@@ -164,7 +140,7 @@ class TestProbe:
 
         单客户端服务端（VM）下独立连接拿不到响应会假离线，故探活必须复用业务连接。
         """
-        handle = _start_server("block", image_dir=str(tmp_path))
+        handle = start_smoke_server("block", image_dir=str(tmp_path))
         client = VmClient("127.0.0.1", handle.address[1], timeout=2.0, image_dir=str(tmp_path))
         assert await client.connect()
         assert await client.probe() is True

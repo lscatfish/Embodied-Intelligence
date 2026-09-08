@@ -26,8 +26,9 @@ import { trayLocalPoint } from "./coords.js";
 import { createDistortionPass, isZeroDistortion } from "./distortion.js";
 import { applyLighting, applyWristLight, attachWristLight, createLights } from "./lights.js";
 import { applyMaterials } from "./materials.js";
-import { createFinishPass } from "./post/finish.js";
-import { buildTrayPrintDecal } from "./textures/tray_print.js";
+import { createFinishPass, FINISH_DEFAULTS } from "./post/finish.js";
+import { createToneMapPass } from "./post/tone_map.js";
+import { DEFAULT_RING_LINE_WIDTH, buildTrayPrintDecal } from "./textures/tray_print.js";
 
 /**
  * 创建场景骨架（渲染器 + 场景 + 灯光 + 基系根组 + 交互相机/轨道控制）。
@@ -66,6 +67,10 @@ export function createScene(container, { width, height, interactive }) {
   // 阴影（#752 PR-2）：软阴影贴图常驻启用，是否投影随光影模式预设（lights.js）
   glRenderer.shadowMap.enabled = true;
   glRenderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  // #1348：Neutral tone mapping 防近距腕部光下高光硬削顶（橙块 R 先削顶漂黄）。
+  // 只对面板页直渲画布生效——three 仅在渲染目标为画布时应用材质级 tone mapping；
+  // 出图页场景渲进 HDR 中间目标，tone map 由显式 pass（post/tone_map.js）承担
+  glRenderer.toneMapping = THREE.NeutralToneMapping;
 
   let controls = null;
   if (interactive) {
@@ -101,6 +106,38 @@ export function createScene(container, { width, height, interactive }) {
 }
 
 /**
+ * 托盘框线线宽运行值推入（#1350 面板可调）：值变化时置脏标记，下一次 applyView
+ * 重建打印纹 decal（懒重建——applyView 持有重建所需的首帧 view/geometry，本函数
+ * 不复制副本）。面板页 10Hz 轮询即时生效；出图页 renderCapture 在 applyView 前
+ * 调用本函数推入 payload.tray_line_width。
+ *
+ * @param {ReturnType<typeof createScene>} scene
+ * @param {number | undefined} lineWidthM 线宽（米；undefined/缺失 → 默认 0.2mm）
+ */
+export function applyTrayLineWidth(scene, lineWidthM) {
+  const width = lineWidthM ?? DEFAULT_RING_LINE_WIDTH;
+  if (scene.trayLineWidth === width) return;
+  scene.trayLineWidth = width;
+  scene.trayPrintDirty = true;
+}
+
+/** 重建托盘打印纹 decal（线宽变化）：拆旧网格（释放 canvas 纹理/材质/几何）→ 按当前线宽重建。 */
+function rebuildTrayPrintDecal(scene, view) {
+  const old = scene.entities.trayPrintDecal;
+  scene.entities.trayGroup.remove(old);
+  old.material.map.dispose();
+  old.material.dispose();
+  old.geometry.dispose();
+  scene.entities.trayPrintDecal = buildTrayPrintDecal(
+    THREE,
+    view,
+    view.geometry,
+    scene.entities.trayGroup,
+    scene.trayLineWidth ?? DEFAULT_RING_LINE_WIDTH
+  );
+}
+
+/**
  * 视图 → 场景摆位（现 app.js applyView 迁入，issue #752）：实体首帧按
  * view.geometry 构建（几何单一事实源 = 服务端实体/模块常量），此后每帧只摆位。
  * 面板页与出图页共用同一实现，面板 UI（状态栏/泵音/按钮）不在此模块。
@@ -110,14 +147,26 @@ export function createScene(container, { width, height, interactive }) {
  */
 export function applyView(scene, view) {
   if (!scene.entities) {
-    scene.entities = buildEntities(view.geometry, scene.baseGroup);
+    scene.entities = buildEntities(view, scene.baseGroup);
     // 腕部光（#795 + #923 参数推入）：挂工具头相机盒（随法兰动、沿光轴朝下）——
     // 相机盒首帧才存在，故挂载在实体构建点；腕部光参数定义由调用方在首帧前写入
     // scene.wristLightDef（出图页 = payload.wrist，面板页 = 视图载荷 lighting.wrist）
     attachWristLight(scene.lights, scene.entities.cameraBox, scene.wristLight);
     // 托盘打印纹 decal（拟真渲染）：槽位同心方环，版式由首帧视图的槽位局部坐标
-    // 定格（槽位相对托盘几何固定，世界模型里槽偏不可变）
-    scene.entities.trayPrintDecal = buildTrayPrintDecal(THREE, view, view.geometry, scene.entities.trayGroup);
+    // 定格（槽位相对托盘几何固定，世界模型里槽偏不可变）；线宽取运行值（#1350
+    // applyTrayLineWidth 推入，缺省 = 默认 0.2mm）
+    scene.entities.trayPrintDecal = buildTrayPrintDecal(
+      THREE,
+      view,
+      view.geometry,
+      scene.entities.trayGroup,
+      scene.trayLineWidth ?? DEFAULT_RING_LINE_WIDTH
+    );
+    scene.trayPrintDirty = false; // 首建已消费当前线宽（否则次帧会冗余重建一次）
+  } else if (scene.trayPrintDirty) {
+    // 线宽运行值变化（#1350）：懒重建 decal（旧网格释放，新版式不变只变线宽）
+    rebuildTrayPrintDecal(scene, view);
+    scene.trayPrintDirty = false;
   }
   const { tableMesh, trayGroup, slotMeshes, blockMeshes, cardMeshes, toolheadGroup, suctionColumn, suctionTip, cameraBox } =
     scene.entities;
@@ -144,11 +193,15 @@ export function applyView(scene, view) {
     entry.mesh.rotation.z = card.base_yaw;
   }
 
-  // 方块：基系 3D 位姿（含真实 z 与翻倒姿态，四元数直接可用，three.js 序 x/y/z/w）
+  // 方块：基系 3D 位姿（含真实 z 与翻倒姿态，四元数直接可用，three.js 序 x/y/z/w）；
+  // 高度（#1422）随视图每帧推入本体 scale.z 与贴纸 z（几何免重建——首帧 buildEntities
+  // 已建 BoxGeometry(edge, edge, 1)，此后只摆位/缩放，面板调高即时生效）
   for (const block of view.blocks) {
     const mesh = blockMeshes[block.color];
     mesh.position.set(block.pose3d.x, block.pose3d.y, block.pose3d.z);
     mesh.quaternion.set(block.pose3d.qx, block.pose3d.qy, block.pose3d.qz, block.pose3d.qw);
+    mesh.userData.blockBody.scale.z = block.height;
+    mesh.userData.blockSticker.position.z = block.height / 2 + 0.0001;
   }
 
   // 工具头位姿
@@ -212,8 +265,10 @@ export async function renderCapture(scene, payload) {
   camera.matrixWorldNeedsUpdate = true; // 强制级联重算 matrixWorld / matrixWorldInverse
 
   // 摆位（首次同时按 view.geometry 建实体；腕部光参数定义须先入 scene，首帧
-  // attachWristLight 消费）
+  // attachWristLight 消费）；框线线宽须在 applyView 前推入（首帧建 decal 或
+  // 线宽变化懒重建都消费它，#1350）
   scene.wristLight = payload.wrist;
+  applyTrayLineWidth(scene, payload.tray_line_width);
   applyView(scene, payload.view);
 
   // 任务卡纹理（#960：内容只来自快照纹理链）：纹理增量已由 window.__capture 的
@@ -240,10 +295,11 @@ export async function renderCapture(scene, payload) {
       payload.surface_texture_refs
     );
 
-  // 统一出图链（拟真渲染）：场景 → 镜头收尾（暗角+颗粒，post/finish.js）→
-  // （非零畸变时）GLSL 全屏 warp（scene/distortion.js，与 project_camera 同一
-  // 数学模型）→ 画布。光栅零畸变原本直渲画布——为接入收尾 pass 改经离屏目标
-  // （MSAA 4× 对齐抗锯齿口径，多一次全屏 pass 开销可忽略）
+  // 统一出图链（拟真渲染）：场景 →（光栅链先经 HDR 中间目标 + Neutral tone map，
+  // #1348）→ 镜头收尾（暗角+颗粒，post/finish.js）→（非零畸变时）GLSL 全屏
+  // warp（scene/distortion.js，与 project_camera 同一数学模型）→ 画布。
+  // 光栅零畸变原本直渲画布——为接入收尾 pass 改经离屏目标（MSAA 4× 对齐抗锯齿
+  // 口径，多一次全屏 pass 开销可忽略）
   if (payload.engine === "pathtrace") {
     // 路径追踪出图引擎（scene/pathtrace/）：懒建（首次 PT 载荷才加载库模块——
     // 动态 import 让光栅单引擎页面不背负路径追踪依赖链）；引擎内部完成累积、
@@ -254,18 +310,25 @@ export async function renderCapture(scene, payload) {
     }
     await scene.ptEngine.render(payload);
   } else {
+    // 光栅出图链（#1348）：场景 → HDR 中间目标（HalfFloat——近距腕部光下辐照
+    // 可 > 1，UnsignedByte 会硬裁，橙块 R 先削顶漂黄）→ Neutral tone map（显式
+    // pass，与 PT 链同一模块；渲染目标非画布时 three 不做材质级 tone mapping）
+    // → 镜头收尾 →（畸变 warp）→ 画布
     if (!scene.finishPass) scene.finishPass = createFinishPass();
-    const finishTarget = scene.finishPass.ensureTarget(payload.width, payload.height);
+    if (!scene.toneMapPass) scene.toneMapPass = createToneMapPass();
+    const finishTarget = scene.finishPass.ensureTarget(payload.width, payload.height, THREE.HalfFloatType);
     renderer.setRenderTarget(finishTarget);
     renderer.render(scene.scene, camera);
     renderer.setRenderTarget(null);
+    const toneTarget = scene.toneMapPass.ensureTarget(payload.width, payload.height);
+    scene.toneMapPass.render(renderer, finishTarget.texture, toneTarget, payload.exposure ?? 1.0);
     if (!isZeroDistortion(payload.distortion)) {
       // 畸变路径：收尾 → 畸变 pass 离屏目标（保持线性）→ warp 上屏
       if (!scene.distortionPass) scene.distortionPass = createDistortionPass();
-      scene.finishPass.render(renderer, finishTarget.texture, scene.distortionPass.ensureTarget(payload.width, payload.height), payload.width, payload.height);
+      scene.finishPass.render(renderer, toneTarget.texture, scene.distortionPass.ensureTarget(payload.width, payload.height), payload.width, payload.height, payload.grain ?? FINISH_DEFAULTS.grain);
       scene.distortionPass.warpToCanvas(renderer, payload);
     } else {
-      scene.finishPass.render(renderer, finishTarget.texture, null, payload.width, payload.height);
+      scene.finishPass.render(renderer, toneTarget.texture, null, payload.width, payload.height, payload.grain ?? FINISH_DEFAULTS.grain);
     }
   }
   return new Promise((resolve) => renderer.domElement.toBlob(resolve, "image/jpeg", 0.95));

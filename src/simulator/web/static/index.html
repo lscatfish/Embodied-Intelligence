@@ -64,6 +64,11 @@
     #distortionPanel input[type="number"] { width: 90px; flex: none; }
     #distortionPanel .dist-note { font-size: 11px; color: #888; line-height: 1.3; }
     #distortionStatus { font-size: 11px; color: #f48771; min-height: 14px; margin: 4px 0; white-space: pre-wrap; }
+    /* 方块高度调参区（#1422）：逐色一行（标签 + 毫米输入），行内布局 */
+    #blockHeightPanel .block-height-row { display: flex; gap: 6px; align-items: center; margin: 3px 0; font-size: 12px; }
+    #blockHeightPanel .block-height-label { width: 64px; flex: none; color: #9cdcfe; font-family: Consolas, monospace; }
+    #blockHeightPanel input[type="number"] { width: 70px; }
+    #blockHeightStatus { font-size: 11px; color: #f48771; min-height: 14px; margin: 4px 0; white-space: pre-wrap; }
   </style>
   <script type="importmap">
     {
@@ -97,18 +102,79 @@
       <h2>表面材质</h2>
       <div class="row">
         <label>桌面材质
-          <select id="materialSelect"></select>
+          <select id="materialSelect-table"></select>
         </label>
       </div>
-      <div class="section-note">切换即生效（面板预览与 CAPTURE 出图同步）；档案来自 simulator_materials/，只改运行态，不写回 simulator.yaml。托盘板暂单档（托盘默认），不出下拉。</div>
+      <div class="row">
+        <label>托盘板材质
+          <select id="materialSelect-tray_board"></select>
+        </label>
+      </div>
+      <div class="section-note">切换即生效（面板预览与 CAPTURE 出图同步）；档案来自 simulator_materials/，只改运行态，不写回 simulator.yaml。</div>
       <h2>镜头畸变</h2>
-      <div class="section-note">OpenCV 五系数（GLSL 后处理，改动即生效：面板预览与 CAPTURE 出图同步）；只改运行态，「保存」才写回 simulator.yaml。默认全 0 = 无畸变（对齐真机默认等效零畸变口径）。</div>
+      <div class="section-note">OpenCV 五系数（GLSL 后处理，改动即生效：面板预览与 CAPTURE 出图同步）；只改运行态，「保存」才写入设备档案（激活渲染档案）。默认全 0 = 无畸变（对齐真机默认等效零畸变口径）。</div>
       <div id="distortionPanel"></div>
       <div class="row">
-        <button id="distortionSaveBtn">保存到 simulator.yaml</button>
-        <button id="distortionReloadBtn">重置为文件值</button>
+        <button id="distortionSaveBtn">保存到设备档案</button>
+        <button id="distortionReloadBtn">重置为档案值</button>
       </div>
       <div id="distortionStatus"></div>
+      <h2>相机视场角</h2>
+      <div class="section-note">水平视场角（度，40~80 可调，默认 60；#1413。物理变焦语义：改动即生效，出图视场随动——面板预览与 CAPTURE 出图同步（下一帧快照 fx/fy 重算直传）；只改运行态，「保存」才写入设备档案。焦距不进 simulator.yaml（#1409）；真机焦距口径见 agent 侧 camera_focal_px（#1408 标定治本）。</div>
+      <div class="row">
+        <label>FOV °
+          <input type="number" id="cameraFovInput" />
+        </label>
+      </div>
+      <div class="row">
+        <button id="cameraFovSaveBtn">保存到设备档案</button>
+        <button id="cameraFovReloadBtn">重置为档案值</button>
+      </div>
+      <div id="cameraFovStatus"></div>
+      <h2>通光量</h2>
+      <div class="section-note">线性域曝光增益（倍数，0.25~4 可调，默认 1；#1414 相机光圈语义）。改动即生效（面板预览与 CAPTURE 出图同步：tone mapping 曲线前乘，两渲染链同一语义）；只改运行态，「保存」才写入设备档案。不做自动曝光模拟。</div>
+      <div class="row">
+        <label>通光量 ×
+          <input type="number" id="exposureInput" />
+        </label>
+      </div>
+      <div class="row">
+        <button id="exposureSaveBtn">保存到设备档案</button>
+        <button id="exposureReloadBtn">重置为档案值</button>
+      </div>
+      <div id="exposureStatus"></div>
+      <h2>出图颗粒</h2>
+      <div class="section-note">传感器固定模式噪声幅度（线性域 ±，0~0.05 可调，默认 0.012 对齐真机实测；#1419）。改动即生效（面板预览与 CAPTURE 出图同步：tone map 后线性域加性亮度噪声，两渲染链同一语义）；只改运行态，「保存」才写入设备档案。0 = 关闭颗粒。</div>
+      <div class="row">
+        <label>颗粒 ±
+          <input type="number" id="grainInput" />
+        </label>
+      </div>
+      <div class="row">
+        <button id="grainSaveBtn">保存到设备档案</button>
+        <button id="grainReloadBtn">重置为档案值</button>
+      </div>
+      <div id="grainStatus"></div>
+      <h2>托盘框线</h2>
+      <div class="section-note">槽位同心方环打印纹线宽（毫米，0.1~0.6 可调，默认 0.2；#1350）。改动即生效（面板预览与 CAPTURE 出图同步重建打印纹）；只改运行态，「保存」才写入设备档案。</div>
+      <div class="row">
+        <label>线宽 mm
+          <input type="number" id="trayLineWidthInput" />
+        </label>
+      </div>
+      <div class="row">
+        <button id="trayLineWidthSaveBtn">保存到设备档案</button>
+        <button id="trayLineWidthReloadBtn">重置为档案值</button>
+      </div>
+      <div id="trayLineWidthStatus"></div>
+      <h2>方块高度</h2>
+      <div class="section-note">逐块高度（毫米，10~60 可调；#1422）。改动即生效（物理碰撞体与面板预览/CAPTURE 出图同步重建引擎场景）；只改运行态，「保存」才写入设备档案物块参数节（blocks）。默认 = 边长（六色 30mm、青/粉/棕 28mm）按色确定性微差（默认布局各块高度互不相同）；重置回档案值（缺节/缺色 = 默认布局高度）。</div>
+      <div id="blockHeightPanel"></div>
+      <div class="row">
+        <button id="blockHeightSaveBtn">保存到设备档案</button>
+        <button id="blockHeightReloadBtn">重置为档案值</button>
+      </div>
+      <div id="blockHeightStatus"></div>
       <h2>OptiX 渲染档</h2>
       <div class="row">
         <label>档位
@@ -213,6 +279,17 @@
         <label>任务卡 2</label>
         <input type="file" id="card2File" accept="image/*" />
       </div>
+      <h2>设备档案</h2>
+      <div class="row">
+        <input type="text" id="profileNameInput" placeholder="档案名" />
+        <button id="profileSaveBtn">保存</button>
+      </div>
+      <div class="row">
+        <select id="profileSelect"></select>
+        <button id="profileLoadBtn">载入</button>
+        <button id="profileDeleteBtn">删除</button>
+      </div>
+      <p class="section-note">保存当前渲染档案（镜头畸变/托盘框线线宽/相机视场角/通光量/表面材质）；载入即切换设备渲染参数；下次启动自动恢复激活档案。</p>
       <h2>布局存档</h2>
       <div class="row">
         <input type="text" id="layoutNameInput" placeholder="布局名" />

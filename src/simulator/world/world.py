@@ -40,6 +40,7 @@ from __future__ import annotations
 import math
 import random
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -57,10 +58,10 @@ from simulator.render.snapshot import (
 )
 from simulator.world import coords
 from simulator.world.entities import (
-    BLOCK_EDGE,
     CARD_HALF_X,
     CARD_HALF_Y,
     CARD_Z,
+    EXTRA_BLOCK_COLORS,
     TRAY_SLOT_HALF,
     Block,
     BlockColor,
@@ -70,6 +71,7 @@ from simulator.world.entities import (
     ToolHead,
     Tray,
     Workbench,
+    validate_block_height,
 )
 from simulator.world.errors import SimulatorError, WorkRadiusExceededError
 from simulator.world.spring import (
@@ -86,7 +88,8 @@ if TYPE_CHECKING:
 # ---------- 分区一览（SimWorld 类内 7 个注释分区；区号即各分区注释行前缀，
 #              「行范围」含两端、随代码移动同步更新） ----------
 # [1] 物理引擎场景（ADR 0019：实体 = 引擎刚体的视图）                      L257-505
-# [2] 重物化（issue #485：工具头安装参数运行时重建引擎场景）                 L506-634
+# [2] 重建（issue #485：#485 工具头安装参数；#1422 方块高度——构造期烘焙参数
+#     变化同经清空重建路径）                                                 L506-660
 # [3] 坐标换算（工作台局部系 ↔ 基坐标系，纯 yaw 平面刚体变换，委托 coords）    L635-660
 # [4] 运动与抓放                                                     L661-850
 # [5] 姿态人工干预（issue #503：扶正 + 对象 yaw 步进）                     L851-979
@@ -126,7 +129,9 @@ FENCE_WALL_BODIES: dict[str, tuple[float, float]] = {
 RELEASE_SETTLE_STEPS = 500
 # rematerialize 重建后写回位姿再沉降的引擎步数（500 步 = 1s 仿真，与 release/randomize
 # 沉降同量级）：重建前若世界处于静止态，写回即稳定，沉降是消解微小初始不一致的余量；
-# reset 复用重物化路径时传 0（恢复精确默认布局，与 default_world() 构造态逐位一致）
+# reset 复用重物化路径时传 0（恢复精确默认布局——对外 snapshot 字段口径与
+# default_world() 构造态逐位一致；**方块高度保持当前值不还原**，#1422，与 edge/mount
+# 同语义，默认可经面板「重置为档案值」恢复）
 REMATERIALIZE_SETTLE_STEPS = 500
 # yaw 步进档位（度，issue #503）：±5 / ±45 两档，前端按钮档位、服务端单一校验源
 YAW_STEP_STOPS = frozenset({5.0, -5.0, 45.0, -45.0})
@@ -176,7 +181,7 @@ MOTION_COLLISION_AXIAL_COS = 0.7
 
 @dataclass(frozen=True)
 class ReleaseResult:
-    """放下方块的结果。落点为含微扰后的工作台局部系坐标。"""
+    """放下方块的结果。落点为引擎自由沉降后的工作台局部系坐标（无人工微扰，#508）。"""
 
     block_color: BlockColor
     x: float
@@ -217,8 +222,9 @@ def clamp_point_to_fence(
     局部系坐标（拖拽端点 POST 载荷约定），而围栏在局部系里正是轴对齐正方形
     [−extent, extent]²，故钳制 = 每轴独立钳到 [−extent + half, extent − half]
     （对象半尺寸内缩），无需工作台位姿——纯 yaw 刚体变换下「局部系轴对齐正方形 ⇔
-    基系正方形」严格成立。方块用半边长 BLOCK_EDGE/2、托盘板用 Plate.half_x/half_y、
-    任务卡用 CARD_HALF_X/Y（尺寸单一数据源在实体/既有常量，不复制数字）。
+    基系正方形」严格成立。方块用各自半边长 edge/2（按块取，#1421）、托盘板用
+    Plate.half_x/half_y、任务卡用 CARD_HALF_X/Y（尺寸单一数据源在实体/既有常量，
+    不复制数字）。
     前端随后复用同一语义做即时反馈（以前端子代理镜像实现为准、服务端为权威）。
     """
     lo_x, hi_x = half_x - extent, extent - half_x
@@ -227,7 +233,7 @@ def clamp_point_to_fence(
 
 
 class SimWorld:
-    """仿真世界：基座原点 + 工作台 + 工具头 + 方块×6 + 托盘 + 任务卡×2。
+    """仿真世界：基座原点 + 工作台 + 工具头 + 方块（六块或九块，#1421）+ 托盘 + 任务卡×2。
 
     seed：世界级微扰随机源（release 落点抖动），传种子可完全复现；
     randomize_layout 使用独立的 random.Random(seed) 实例，不消费本流。
@@ -284,7 +290,9 @@ class SimWorld:
         """在引擎内建场景：z=0 台面 ground plane + 托盘板刚体 + 每方块一刚体 + 工具头。
 
         工作台台面 = 引擎 z=0 平面（与 TABLE_SURFACE_Z 口径一致）；板尺寸读
-        Plate 实体（单一数据源）；方块半边长 = edge/2（单一数据源 BLOCK_EDGE）。
+        Plate 实体（单一数据源）；方块半尺寸 = (edge/2, edge/2, height/2)（按块取：
+        边长 #1421、高度 #1422——盒体尺寸构造期烘焙，高度变化经
+        `apply_block_heights` 重建场景生效）。
         工具头（票 04，ADR 0019 决策 7）：法兰 = mocap 运动学体（由 move_flange
         外部位姿驱动，不受动力学影响），吸盘 = 其下弹簧滑块子体（沿吸盘轴滑动，
         携带 9mm 唇边圆柱碰撞体，关节带线性弹簧刚度/阻尼与行程限位）。弹簧
@@ -297,8 +305,11 @@ class SimWorld:
         plate = self.tray.plate
         self.physics.add_box(PLATE_BODY, size=(plate.half_x, plate.half_y, plate.thickness / 2.0), conaffinity=3)
         for block in self.blocks:
-            half = block.edge / 2.0
-            self.physics.add_box(self.block_body(block), size=(half, half, half), conaffinity=3)
+            self.physics.add_box(
+                self.block_body(block),
+                size=(block.edge / 2.0, block.edge / 2.0, block.height / 2.0),
+                conaffinity=3,
+            )
         self._build_toolhead()
         self._build_fence()
 
@@ -403,13 +414,17 @@ class SimWorld:
         )
 
     def _sync_block_to_engine(self, block: Block) -> None:
-        """方块刚体镜像到引擎：由缓存 x/y/yaw/z（工作台局部系）转基系直立位姿。"""
+        """方块刚体镜像到引擎：由缓存 x/y/yaw/z（工作台局部系）转基系直立位姿。
+
+        z = 底高，直立质心 z = 底高 + **半高**（#1422：高度≠边长时质心偏移随
+        height 走，顶面 = z + height）。
+        """
         bx, by = self.table_to_base(block.x, block.y)
         yaw = self.table_yaw_to_base(block.yaw)
         qw, qx, qy, qz = rpy_to_quaternion(0.0, 0.0, yaw)
         self.physics.set_pose(
             self.block_body(block),
-            RobotPose(x=bx, y=by, z=block.z + block.edge / 2.0, qw=qw, qx=qx, qy=qy, qz=qz),
+            RobotPose(x=bx, y=by, z=block.z + block.height / 2.0, qw=qw, qx=qx, qy=qy, qz=qz),
         )
 
     def refresh_block(self, block: Block) -> None:
@@ -418,17 +433,24 @@ class SimWorld:
         lx, ly = self.base_to_table(pose.x, pose.y)
         block.x, block.y = lx, ly
         block.yaw = self.base_yaw_to_table(pose.rz)
-        block.z = self._box_min_corner_z(pose, block.edge / 2.0)
+        block.z = self._box_min_corner_z(pose, block.edge / 2.0, block.edge / 2.0, block.height / 2.0)
 
     @staticmethod
-    def _box_min_corner_z(pose: RobotPose, half: float) -> float:
-        """直立/翻倒盒体的最低角点 z（底面接触面高度）：c_z − half·Σ|R 第三行|。
+    def _half_extent_z(pose: RobotPose, half_x: float, half_y: float, half_z: float) -> float:
+        """任意姿态盒体的质心到最低角点的 z 距离：Σ|R 第三行|·半尺寸（#1422 非立方体支撑）。
 
         R 第三行经 quaternion_to_rotation_matrix（robot_protocol/pose.py 公共实现）取。
-        直立（R=I）时退化为 c_z − half，即静置台面/板面的底面高度。
+        直立（R=I）时退化为 half_z；立方体退化 = half·Σ|R 第三行|（既有半边长口径）；
+        高度≠边长的盒体翻倒时按各轴投影加权（层叠物体落面高度的通用解算）。
         """
         rot = quaternion_to_rotation_matrix(pose.qw, pose.qx, pose.qy, pose.qz)
-        return float(pose.z - half * (abs(rot[2, 0]) + abs(rot[2, 1]) + abs(rot[2, 2])))
+        return float(abs(rot[2, 0]) * half_x + abs(rot[2, 1]) * half_y + abs(rot[2, 2]) * half_z)
+
+    @staticmethod
+    def _box_min_corner_z(pose: RobotPose, half_x: float, half_y: float, half_z: float) -> float:
+        """直立/翻倒盒体的最低角点 z（底面接触面高度）：c_z − Σ|R 第三行|·半尺寸（委托
+        `_half_extent_z`，单一投影和实现）。静置台面/板面的底面高度由此反推。"""
+        return float(pose.z - SimWorld._half_extent_z(pose, half_x, half_y, half_z))
 
     def _points_on_plate(self, points: tuple[tuple[float, float], ...]) -> bool:
         """工作台局部系点集中是否存在点落在托盘板矩形内（含托盘 yaw 的旋转判定）。
@@ -522,12 +544,14 @@ class SimWorld:
                 self._sync_block_to_engine(block)
             else:
                 # 翻倒保持：姿态四元数保引擎值、只平移 XY（禁止扶正）；底高已按
-                # footprint 重算，中心 z = 底高 + 半边长（立方体任意落面同成立）
+                # footprint 重算，中心 z = 底高 + 半尺寸 z 投影（#1422 非立方体：
+                # 各轴半尺寸按 |R 第三行| 加权，不再是「底高 + 半边长」）
                 bx, by = self.table_to_base(block.x, block.y)
                 q = pose.quaternion
+                center_z = block.z + self._half_extent_z(pose, block.edge / 2.0, block.edge / 2.0, block.height / 2.0)
                 self.physics.set_pose(
                     self.block_body(block),
-                    RobotPose(x=bx, y=by, z=block.z + block.edge / 2.0, qw=q[0], qx=q[1], qy=q[2], qz=q[3]),
+                    RobotPose(x=bx, y=by, z=center_z, qw=q[0], qx=q[1], qy=q[2], qz=q[3]),
                 )
             slot_color = self.tray.slot_at(x, y)
             block.state = BlockState.IN_SLOT if slot_color is not None else BlockState.ON_TABLE
@@ -597,7 +621,8 @@ class SimWorld:
                 self._sync_block_to_engine(block)
             self._sync_fence_to_engine()
 
-    # ---------- [2] 工具头安装参数运行时操作（issue #485：重物化；#1165：运行态读取） ----------
+    # ---------- [2] 运行时重建（issue #485 工具头安装参数重物化 + #1165 运行态读取；
+    #                #1422 方块高度——构造期烘焙几何容器运行时变化经清空重建） ----------
 
     def current_mount(self) -> ToolheadMount:
         """当前运行态工具头安装参数（ToolHead 相机六参数 + SuctionSpring 吸盘四参数
@@ -694,6 +719,43 @@ class SimWorld:
             if settle_steps > 0:
                 self.step(settle_steps)
 
+    def apply_block_heights(self, heights: Mapping[BlockColor, float]) -> None:
+        """逐块高度覆盖（#1422）：更新实体 height 并重建引擎场景使新几何生效。
+
+        add_box 的盒体半尺寸在场景构建时编译进引擎（mjGEOM_BOX size 构造期固定），
+        高度变化必须清空重建——复用 rematerialize 的「读全 3D 位姿 → 重建（新盒体
+        尺寸）→ 写回 → 沉降」路径：重建后位姿写回中心 z（旧几何中心），新盒体若
+        穿透/悬空由沉降步消解到正确静止态（底高回贴接触面：台面 0 / 板面
+        Plate.thickness），顶面 = z + height。
+
+        校验（失败零写入）：未知颜色 SimulatorError；高度经 `validate_block_height`
+        单源校验（10~60mm 量程，越界拒绝不静默钳制）；被吸盘持有的方块拒绝
+        （weld 相对位姿与新几何冲突，先放下再调高）。
+
+        与布局存档的关系（#1422 定案）：高度不进布局（布局只存摆位），本方法是
+        高度进入世界块（实体 + 引擎）的唯一通道——runner 启动装配与面板调参/
+        重置共用；reset_to_default **不**还原高度（与 edge/mount 同语义：几何参数
+        保持当前值，恢复档案值经面板「重置为档案值」链路）。
+        """
+        with self._state_lock:
+            # 全部校验通过才统一写入（部分非法时世界零变化）
+            resolved = {
+                color: validate_block_height(value, where=f"方块 {color.value} 高度")
+                for color, value in heights.items()
+            }
+            for color in resolved:
+                block = self._find_block(color)
+                if block.state is BlockState.GRIPPED:
+                    raise SimulatorError(f"方块 {color.value} 被吸盘持有中，先放下再调高度")
+            # 无实际变化 → 零操作（启动装配读默认档案/重置回现值时不多付一次重建沉降）
+            pending = {color: height for color, height in resolved.items() if self._find_block(color).height != height}
+            if not pending:
+                return
+            for color, height in pending.items():
+                self._find_block(color).height = height
+            # 盒体尺寸构造期烘焙：rematerialize（同参重建）拾起新 height 并沉降落定
+            self.rematerialize()
+
     def reset_to_default(self, mount: ToolheadMount | None = None) -> None:
         """就地重置为默认布局（裁判 reset，issue #485 吞并 D）：从 fresh default_world()
         状态重物化——把默认布局应用到现有实体，再整体重建引擎场景。
@@ -712,7 +774,9 @@ class SimWorld:
         with self._state_lock:
             if mount is None:
                 mount = self.current_mount()
-            fresh = default_world(mount=mount)
+            # 九块模式跟随当前世界块集（#1421）：reset 是「回默认布局」——当前世界是
+            # 九块则回九块默认，六块则回六块默认，不改变方块集合大小
+            fresh = default_world(mount=mount, nine_blocks=self._has_extra_blocks())
             # 泵态/持有的读-改-写收进 _suction_lock（与后台 ticker 并发；锁序
             # _suction_lock → PhysicsWorld 内部锁不变，unweld 为引擎短操作留锁内）：
             # 先解除引擎遗留的 weld 绑定（若持有）并清空持有、泵回关闭——重物化前引擎
@@ -754,8 +818,9 @@ class SimWorld:
                 card.image = source.image
             # 把默认布局整体镜像到旧引擎（引擎 = 位姿权威），再重物化：rematerialize 从
             # 引擎读回默认布局 3D 位姿并重建场景。法兰回默认悬停位、吸盘压缩量归零（fresh
-            # 初始态）；settle_steps=0 使重建后与 default_world(mount) 构造态逐位一致
-            # （既有 reset 精确等值测试依赖此语义）。
+            # 初始态）；settle_steps=0 使重建后与 default_world(mount) 构造态在对外
+            # snapshot 字段口径逐位一致（既有 reset 精确等值测试依赖此语义）——**方块
+            # 高度与 edge 保持当前值不还原**（#1422，几何参数同 mount 语义）。
             self.sync_entities_to_engine()
             self.physics.set_mocap(FLANGE_BODY, self.toolhead.flange)
             self.physics.set_spring_compression(SUCTION_BODY, 0.0)
@@ -883,6 +948,11 @@ class SimWorld:
         ② 几何包含：吸嘴尖（引擎解算位姿）投影圆（半径 SUCTION_TIP_RADIUS）完全
         落入该方块顶面（方块局部系、含方块 yaw，`coords.xy_within_square`）。
 
+        高度与判定的关系（#1422 逐块高度可调）：顶面 = edge×edge 的矩形面，
+        **水平包含判定与高度无关**（吸附判定只用 XY 投影圆，不使用 z）；高度只改
+        变顶面的 z 位置——吸嘴尖须落在顶面上且与方块刚体接触（① 由引擎接触解算
+        保证：顶面更高时吸盘在更高位置接触，几何包含的 XY 条件不变，语义正确）。
+
         候选方块仍限 ON_TABLE 状态；多块命中取距吸嘴尖最近者（沿用既有语义）。
         命中 → 在吸盘弹簧滑块体 ↔ 方块刚体间建 weld 约束（随动由引擎承担）并置
         `holding`/GRIPPED；无命中返回 None（正常业务结果，不报错）。泵关或已持有
@@ -985,18 +1055,21 @@ class SimWorld:
     # ---------- [5] 姿态人工干预（issue #503：扶正 + 对象 yaw 步进） ----------
 
     def _upright_block(self, block: Block) -> None:
-        """写方块姿态为直立（保持基系 XY 与中心 z，彩色面朝上、局部 yaw=0）。
+        """写方块姿态为直立（保持基系 XY 与**底面高度**，彩色面朝上、局部 yaw=0）。
 
         直立四元数 = 工作台系直立四元数（`_table_upright_quaternion`，与围栏墙体
-        朝向同源）；30mm 立方体翻倒静止时中心高与直立相同（半边长），保持中心 z
-        不变即可。只写位姿不沉降——沉降由调用方（right_block/right_all_blocks）
-        统一驱动，避免逐块沉降重复步进。
+        朝向同源）。底高保持：先读当前姿态盒体的最低角点 z（接触面），直立后中心
+        z = 底高 + 半高——#1422 高度≠边长时翻倒/直立中心高不同（翻倒中心 z =
+        底高 + 半边长），不能再保持中心 z 不变；立方体（height=edge）下两值相同、
+        行为与既有语义逐位一致。只写位姿不沉降——沉降由调用方
+        （right_block/right_all_blocks）统一驱动，避免逐块沉降重复步进。
         """
         pose = self.block_pose(block)
+        bottom = self._box_min_corner_z(pose, block.edge / 2.0, block.edge / 2.0, block.height / 2.0)
         qw, qx, qy, qz = self._table_upright_quaternion()
         self.physics.set_pose(
             self.block_body(block),
-            RobotPose(x=pose.x, y=pose.y, z=pose.z, qw=qw, qx=qx, qy=qy, qz=qz),
+            RobotPose(x=pose.x, y=pose.y, z=bottom + block.height / 2.0, qw=qw, qx=qx, qy=qy, qz=qz),
         )
 
     def right_block(self, color: BlockColor) -> None:
@@ -1110,11 +1183,15 @@ class SimWorld:
                 resolved.yaw += delta
 
     def _find_block(self, color: BlockColor) -> Block:
-        """按颜色查方块；不存在抛 SimulatorError（六色恒六块，防御校验）。"""
+        """按颜色查方块；不存在抛 SimulatorError（六色必备各一 + 三色可选，#1421 防御校验）。"""
         for block in self.blocks:
             if block.color is color:
                 return block
         raise SimulatorError(f"未知方块颜色: {color.value}")
+
+    def _has_extra_blocks(self) -> bool:
+        """当前世界是否含追加三色块（九块模式，#1421）：reset 回默认布局时保持块集大小。"""
+        return any(block.color in EXTRA_BLOCK_COLORS for block in self.blocks)
 
     # ---------- [6] 布局 ----------
 
@@ -1129,7 +1206,9 @@ class SimWorld:
         裁判拖入散摆区，若方块生成在板下会穿板，沉降把轻块推上板面/弹出，破坏
         「全部静置台面」布局；几何判定复用 `_rest_z_for_block`，不复制代码），底高
         0 静置，再整体镜像到引擎并沉降 RANDOMIZE_SETTLE_STEPS 步到 3D 静止态——
-        采样已排除任何初始穿透，沉降只消解引擎浮点/软接触噪声。
+        采样已排除任何初始穿透，沉降只消解引擎浮点/软接触噪声。九块模式（#1421）
+        含青/粉/棕 28mm 块：全部块同走散摆（块集 = self.blocks，无六色硬编码），
+        三色块无槽位、只散摆台面——散摆区本就与托盘板不相交，不进槽。
         """
         with self._state_lock:
             rng = random.Random(seed)
@@ -1181,20 +1260,30 @@ class SimWorld:
 
         流程：
         1. 持有中拒绝（先放下再载入，避免撕裂 weld 约束；web/runner 层另有 409/警告处理）；
-        2. 写工作台 / 托盘 x/y/yaw 字段（workbench 基系、tray 工作台局部系）；
-        3. `_sync_fence_to_engine` + `_sync_plate_to_engine` 重镜像围栏与托盘板——**不得调
+        2. 块集一致性校验（#1421 评审 P1）：存档块集 ≠ 运行世界块集 → 零写入前拒绝——
+           六块世界载九块存档会在逐块 `_find_block` 中途抛错留下半应用世界（workbench/
+           tray/前若干块已写），九块世界载六块存档会静默部分应用；一致才进入写字段；
+        3. 写工作台 / 托盘 x/y/yaw 字段（workbench 基系、tray 工作台局部系）；
+        4. `_sync_fence_to_engine` + `_sync_plate_to_engine` 重镜像围栏与托盘板——**不得调
            `sync_entities_to_engine`**：它会从实体缓存把方块重镜像成直立位姿（缓存只有
            x/y/yaw/z 投影），毁掉翻倒姿态；翻倒姿态只存在于引擎，须经下方 set_pose 直写；
-        4. 逐方块 `physics.set_pose` 按存档基系 3D 位姿直写引擎（翻倒忠实还原）；
-        5. 卡片字段与图片直写（None → ""，无图即空串）；
-        6. `step(RANDOMIZE_SETTLE_STEPS)` 沉降落定（step 内部已逐块 refresh 从引擎投影）；
-        7. 逐块重判落槽：`tray.slot_at` → IN_SLOT/ON_TABLE（state 不持久化，几何再推导）。
+        5. 逐方块 `physics.set_pose` 按存档基系 3D 位姿直写引擎（翻倒忠实还原）；
+        6. 卡片字段与图片直写（None → ""，无图即空串）；
+        7. `step(RANDOMIZE_SETTLE_STEPS)` 沉降落定（step 内部已逐块 refresh 从引擎投影）；
+        8. 逐块重判落槽：`tray.slot_at` → IN_SLOT/ON_TABLE（state 不持久化，几何再推导）。
 
         不碰会话态：法兰位姿、持有关系、光源、场景锁、workbench.locked 均不写入。
         """
         with self._state_lock:
             if self.toolhead.holding is not None:
                 raise SimulatorError("吸盘持有方块中，先放下再载入布局")
+            archive_colors = {b.color for b in data.blocks}
+            world_colors = {b.color for b in self.blocks}
+            if archive_colors != world_colors:
+                raise SimulatorError(
+                    f"布局存档块集与当前世界块集不一致（存档 {sorted(c.value for c in archive_colors)} / "
+                    f"世界 {sorted(c.value for c in world_colors)}）"
+                )
             self.workbench.x, self.workbench.y, self.workbench.yaw = data.workbench
             self.tray.x, self.tray.y, self.tray.yaw = data.tray
             # 围栏与托盘板随新工作台/托盘位姿重镜像（专用同步路径；方块 3D 位姿由
@@ -1400,6 +1489,8 @@ class SimWorld:
                     y=block.y,
                     yaw=block.yaw,
                     state=block.state.value,
+                    edge=block.edge,
+                    height=block.height,
                     pose3d=(pose.x, pose.y, pose.z, pose.qw, pose.qx, pose.qy, pose.qz),
                 )
             )
@@ -1438,7 +1529,6 @@ class SimWorld:
             ),
             task_cards=cards,
             geometry=GeometrySnapshot(
-                block_edge=BLOCK_EDGE,
                 table_half_extent=TABLE_HALF_EXTENT,
                 plate_half_x=plate.half_x,
                 plate_half_y=plate.half_y,

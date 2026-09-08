@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -13,7 +14,7 @@ import pytest
 # ——文件内 build_backend 等函数经 sys.path 引 camera_model_testkit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 
-from embodied_agent.camera.model import CameraModelQuality, GlobalCameraModel
+from embodied_agent.camera.model import CameraModelQuality, GlobalCameraModel, IntrinsicsDiagnostics
 from embodied_agent.camera.store import (
     CAMERA_MODEL_CONFIG_ITEM,
     CameraModelChange,
@@ -48,6 +49,31 @@ def _publish(store: CameraModelStore) -> StoredCameraModel:
         _make_model(),
         plane_archives=PlaneArchives(slot_floor_touch_z=0.3299, table_touch_z=0.1204),
     )
+
+
+def _stamp_legacy_fingerprint(payload: dict, content: dict) -> dict:
+    """按 #658（含 cup_eccentricity_xy 键）/ #735（无键）legacy 存档公式为 payload
+    补齐 content_sha256 与 fingerprint——与生产 store._content_sha256/_fingerprint
+    同构（含键性由 content 是否带 cup_eccentricity_xy 决定）。
+
+    刻意不 import 生产函数：本 helper 锁的是「旧文件读兼容公式」这一历史事实，
+    跟随生产当前实现会使 legacy 加载测试退化为循环验证；生产若改序列化参数
+    （separators/sort_keys/allow_nan）或哈希结构，须评估旧文件兼容性并同步本单点。
+    本文件全部 legacy 存档构造共用此处，不再各自内联公式。
+    """
+    content_sha256 = hashlib.sha256(
+        json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
+    payload["content_sha256"] = content_sha256
+    payload["fingerprint"] = hashlib.sha256(
+        json.dumps(
+            {"revision_id": payload["revision_id"], "content_sha256": content_sha256},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    return payload
 
 
 def test_publish_load_roundtrip(tmp_path) -> None:
@@ -167,8 +193,6 @@ def test_update_plane_archives_requires_model(tmp_path) -> None:
 def test_legacy_file_with_eccentricity_key_loads(tmp_path) -> None:
     """v1 旧文件（含 cup_eccentricity_xy 键，issue #658）读兼容：按含键 sha 公式
     校验通过，偏心值被忽略（不迁移到工具标定 store，一次性重测），模型其余字段完好。"""
-    import hashlib
-
     model = _make_model()
     payload = {
         "schema_version": 1,
@@ -179,19 +203,14 @@ def test_legacy_file_with_eccentricity_key_loads(tmp_path) -> None:
         "cup_eccentricity_xy": [0.004, 0.0],
     }
     # 含键公式：sha 内容 = 模型 + 存档 + 偏心键（值被忽略，仅参与校验）
-    content = {
-        "model": payload["model"],
-        "plane_archives": payload["plane_archives"],
-        "cup_eccentricity_xy": [float(0.004), float(0.0)],
-    }
-    content_sha256 = hashlib.sha256(
-        json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    ).hexdigest()
-    identity = {"revision_id": payload["revision_id"], "content_sha256": content_sha256}
-    payload["content_sha256"] = content_sha256
-    payload["fingerprint"] = hashlib.sha256(
-        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+    _stamp_legacy_fingerprint(
+        payload,
+        {
+            "model": payload["model"],
+            "plane_archives": payload["plane_archives"],
+            "cup_eccentricity_xy": [float(0.004), float(0.0)],
+        },
+    )
     path = tmp_path / "camera_model.json"
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
@@ -204,8 +223,6 @@ def test_legacy_file_with_eccentricity_key_loads(tmp_path) -> None:
 
 def test_legacy_file_without_eccentricity_key_loads(tmp_path) -> None:
     """无键新文件（issue #735 起 publish 停写偏心键）读兼容：按无键 sha 公式校验通过。"""
-    import hashlib
-
     model = _make_model()
     payload = {
         "schema_version": 1,
@@ -214,15 +231,7 @@ def test_legacy_file_without_eccentricity_key_loads(tmp_path) -> None:
         "calibrated_at": "2026-01-01T00:00:00",
         "revision_id": "no-ecc",
     }
-    content = {"model": payload["model"], "plane_archives": payload["plane_archives"]}
-    content_sha256 = hashlib.sha256(
-        json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    ).hexdigest()
-    identity = {"revision_id": payload["revision_id"], "content_sha256": content_sha256}
-    payload["content_sha256"] = content_sha256
-    payload["fingerprint"] = hashlib.sha256(
-        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+    _stamp_legacy_fingerprint(payload, {"model": payload["model"], "plane_archives": payload["plane_archives"]})
     path = tmp_path / "camera_model.json"
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
@@ -335,8 +344,6 @@ def test_resolve_fingerprints_distortion_apply_false_changes_camera_fingerprint(
 
 def _no_ecc_payload() -> dict:
     """无键（issue #735 后 publish 形态）且 sha/fingerprint 正确的基准 payload。"""
-    import hashlib
-
     model = _make_model()
     payload = {
         "schema_version": 1,
@@ -345,19 +352,7 @@ def _no_ecc_payload() -> dict:
         "calibrated_at": "2026-01-01T00:00:00",
         "revision_id": "base",
     }
-    content = {"model": payload["model"], "plane_archives": payload["plane_archives"]}
-    content_sha256 = hashlib.sha256(
-        json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    ).hexdigest()
-    payload["content_sha256"] = content_sha256
-    payload["fingerprint"] = hashlib.sha256(
-        json.dumps(
-            {"revision_id": "base", "content_sha256": content_sha256},
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-    ).hexdigest()
+    _stamp_legacy_fingerprint(payload, {"model": payload["model"], "plane_archives": payload["plane_archives"]})
     return payload
 
 
@@ -365,31 +360,18 @@ def _legacy_payload_with_ecc(ecc: list) -> dict:
     """含 cup_eccentricity_xy 键的旧文件形态（#658/#735 读兼容）；长度 ≥2 时按
     含键 sha 公式补齐可校验的指纹（ecc 长度 0/1 时写入方 sha 公式本身无法求值，
     畸形路径在 sha 校验前即应被拒，指纹取占位值即可）。"""
-    import hashlib
-
     payload = _no_ecc_payload()
     payload["revision_id"] = "ecc-malformed"
     payload["cup_eccentricity_xy"] = ecc
     if len(ecc) >= 2:
-        content = {
-            "model": payload["model"],
-            "plane_archives": payload["plane_archives"],
-            "cup_eccentricity_xy": [float(ecc[0]), float(ecc[1])],
-        }
-        content_sha256 = hashlib.sha256(
-            json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
-                "utf-8"
-            )
-        ).hexdigest()
-        payload["content_sha256"] = content_sha256
-        payload["fingerprint"] = hashlib.sha256(
-            json.dumps(
-                {"revision_id": "ecc-malformed", "content_sha256": content_sha256},
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode("utf-8")
-        ).hexdigest()
+        _stamp_legacy_fingerprint(
+            payload,
+            {
+                "model": payload["model"],
+                "plane_archives": payload["plane_archives"],
+                "cup_eccentricity_xy": [float(ecc[0]), float(ecc[1])],
+            },
+        )
     return payload
 
 
@@ -434,3 +416,88 @@ def test_single_sided_null_plane_archives_rejected(tmp_path) -> None:
     assert CameraModelStore(path).load() is None
     with pytest.raises(RuntimeConfigError, match="全局相机模型文件无效"):
         CAMERA_MODEL_CONFIG_ITEM.validate(path)
+
+
+# ─── 有效焦距估计诊断存档（issue #1811）───
+
+
+def _make_diagnostics() -> IntrinsicsDiagnostics:
+    return IntrinsicsDiagnostics(
+        status="estimated",
+        normalization_focal_px=2660.4,
+        estimated_focal_px=2655.1,
+        fx_px=2655.6,
+        fy_px=2654.6,
+        principal_u_px=1536.2,
+        principal_v_px=1023.8,
+        skew_px=0.4,
+        condition=1685.9,
+        tier_span_m=0.10,
+        point_count=27,
+        subset_focal_spread=0.008,
+        heldout_rms_px=0.35,
+    )
+
+
+def test_publish_with_intrinsics_estimate_roundtrip(tmp_path) -> None:
+    """带诊断发布：盘上落 intrinsics_estimate 键，load 往返一致，内容 sha 覆盖诊断
+    （篡改诊断字段 → 指纹不符拒载——诊断与模型同一失效链）。"""
+    path = tmp_path / "camera_model.json"
+    store = CameraModelStore(path)
+    stored = store.publish(_make_model(), plane_archives=None, intrinsics_estimate=_make_diagnostics())
+    assert stored.intrinsics_estimate == _make_diagnostics()
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.intrinsics_estimate is not None
+    assert loaded.intrinsics_estimate.to_dict() == _make_diagnostics().to_dict()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["intrinsics_estimate"]["status"] == "estimated"
+    # 篡改诊断 → 指纹失配拒载
+    data["intrinsics_estimate"]["estimated_focal_px"] = 9999.0
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    assert CameraModelStore(path).load() is None
+
+
+def test_publish_without_intrinsics_estimate_keeps_legacy_schema(tmp_path) -> None:
+    """不带诊断发布（测试合成/历史路径）：盘上不落 intrinsics_estimate 键——键出现
+    语义即格式；内容 sha 与旧公式一致（旧 golden 可校验），load 诊断为 None。"""
+    path = tmp_path / "camera_model.json"
+    store = CameraModelStore(path)
+    stored = store.publish(_make_model(), plane_archives=None)
+    assert stored.intrinsics_estimate is None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert "intrinsics_estimate" not in data
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.intrinsics_estimate is None
+    assert loaded.fingerprint == stored.fingerprint
+
+
+def test_legacy_file_without_estimate_key_keeps_none(tmp_path) -> None:
+    """旧存档（无 intrinsics_estimate 键）读兼容：正常加载、诊断为 None（历史事实，
+    对外展示层推断为 not_estimated），旧 golden 哈希公式不受影响。"""
+    legacy = _no_ecc_payload()
+    assert "intrinsics_estimate" not in legacy
+    path = tmp_path / "camera_model.json"
+    path.write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+    loaded = CameraModelStore(path).load()
+    assert loaded is not None
+    assert loaded.intrinsics_estimate is None
+
+
+def test_update_plane_archives_preserves_intrinsics_estimate(tmp_path) -> None:
+    """平面存档重写：模型与诊断原样透传（update_plane_archives 不因平面更新丢
+    诊断），指纹随平面变化、诊断内容仍参与新指纹校验。"""
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    store.publish(
+        _make_model(),
+        plane_archives=None,
+        intrinsics_estimate=_make_diagnostics(),
+    )
+    updated = store.update_plane_archives(PlaneArchives(slot_floor_touch_z=0.3299, table_touch_z=0.1204))
+    assert updated.intrinsics_estimate is not None
+    assert updated.intrinsics_estimate.to_dict() == _make_diagnostics().to_dict()
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.intrinsics_estimate is not None
+    assert loaded.intrinsics_estimate.status == "estimated"

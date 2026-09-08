@@ -26,7 +26,11 @@ from pathlib import Path  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 
 from calibration_session_testkit import (  # noqa: E402
+    BLOCK_HEIGHT,
+    SLOT_CENTERS,
+    SLOT_FLOOR_TOUCH,
     SOURCE_OBS,
+    TABLE_TOUCH,
     FakeContext,
     FakeMotionManager,
     FakeRobot,
@@ -50,18 +54,14 @@ from embodied_agent.calibration.plane.session import (  # noqa: E402
 )
 from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
-from robot_protocol.colors import ZH_TO_EN, to_en  # noqa: E402
+from robot_protocol.colors import TRAY_COLORS_EN, ZH_TO_EN, to_en  # noqa: E402
 from robot_protocol.pose import RobotPose, rpy_to_quaternion  # noqa: E402
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 
-# 场景几何（与 test_homography_sweep.py 同源口径）：
-# 锚定块顶面接触 = ANCHOR_TOUCH；槽底 = 块顶 − 30mm；台面 = 0.09；块高 = 0.03
-SLOT_FLOOR_TOUCH = ANCHOR_TOUCH - 0.03
-TABLE_TOUCH = 0.09
-BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_FLOOR_TOUCH  # = 0.03
+# 场景几何（接触高度/六槽位置与 test_homography_sweep.py 同源口径，经
+# calibration_session_testkit 单点导入）：锚定块顶面接触 = ANCHOR_TOUCH；
+# 槽底 = 块顶 − 30mm；台面 = 0.09；块高 = 0.03
 BLOCK_XY = (0.466, -0.244)  # 源区台面上标定块中心
-# 六槽印刷世界位置（85mm 间距，与 homography 会话同源）
-SLOT_CENTERS = {en: (0.42 + 0.085 * i, -0.24) for i, en in enumerate(ZH_TO_EN.values())}
 
 # 子动作载荷（#672 期 3 多点步 confirm 形态）
 TOUCH = {"action": "touch"}
@@ -345,23 +345,8 @@ async def test_grid_sweep_moves_and_accounts_all_slots(tmp_path):
     assert res["grid_done"] is True
     view = service.session_view()
     assert view["grid_done"] is True
-    assert all(view["slot_counts"].get(c, 0) == 9 for c in ZH_TO_EN.values())
-
-
-@pytest.mark.asyncio
-async def test_cross5_shape_usable_in_plane_flow(tmp_path):
-    """plane 流程 cross5 仍可用（issue #1042 回归）：plane 共用形状注册表只扫点不解算，
-    不触 MIN_POINTS_PER_TIER 闸——建会话、网格扫 5 点全部放行并 grid_done。"""
-    service, robot, _store = _make_service(tmp_path)
-    res = await service.start(color=EN_RED, shape_name="cross5")
-    assert res["ok"] is True
-    assert res["shape"] == "cross5"
-    assert service.session_view()["grid_total"] == 5  # 网格扫按形状点数推进
-    for _ in range(4):
-        await service.confirm_step("slot", GRID_SWEEP)
-    res = await service.confirm_step("slot", GRID_SWEEP)
-    assert res["grid_done"] is True
-    assert service.session_view()["grid_done"] is True
+    # 槽色严格六色（#1812：TRAY_COLORS_EN——青/粉/棕无槽位，不随 ZH_TO_EN 扩九色）
+    assert all(view["slot_counts"].get(c, 0) == 9 for c in TRAY_COLORS_EN)
 
 
 @pytest.mark.asyncio

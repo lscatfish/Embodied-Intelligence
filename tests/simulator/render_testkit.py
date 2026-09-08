@@ -37,7 +37,13 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from simulator.config.mount import DEFAULT_LIGHTING, DEFAULT_LIGHTING_ACTIVE, DEFAULT_MATERIALS
+from simulator.config.mount import (
+    DEFAULT_CAMERA_FOV_DEG,
+    DEFAULT_LIGHTING,
+    DEFAULT_LIGHTING_ACTIVE,
+    DEFAULT_MATERIALS,
+    DEFAULT_TRAY_LINE_WIDTH_M,
+)
 from simulator.render.camera import VirtualCamera, validate_distortion
 from simulator.render.capture import CaptureService
 from simulator.render.materials import load_material_catalog
@@ -56,7 +62,8 @@ def make_render_state(**overrides) -> RenderState:
     """默认渲染状态（内置默认光照 + 生产材质目录 + 默认激活档/零畸变）。
 
     overrides 透传 RenderState 构造参数（lighting/active_lighting/active_materials/
-    distortion），供测试定制激活档或畸变初值。
+    distortion/tray_line_width/camera_fov_deg），供测试定制激活档、畸变初值、
+    框线线宽或相机视场角。
     """
     params: dict = {
         "lighting": DEFAULT_LIGHTING,
@@ -64,6 +71,8 @@ def make_render_state(**overrides) -> RenderState:
         "active_lighting": DEFAULT_LIGHTING_ACTIVE,
         "active_materials": dict(DEFAULT_MATERIALS),
         "distortion": NO_DISTORTION,
+        "tray_line_width": DEFAULT_TRAY_LINE_WIDTH_M,
+        "camera_fov_deg": DEFAULT_CAMERA_FOV_DEG,
     }
     params.update(overrides)
     return RenderState(**params)
@@ -299,8 +308,8 @@ def hover_over_card(world: SimWorld, slot_index: int, z: float = 0.40) -> None:
     """把法兰悬停到任务卡正上方（x 预偏 −CAMERA_DX_DEFAULT，光心对准卡心）。
 
     方向/换图 GPU 测试的共享摆位（raster 与 pathtrace 同一装配，评审 M6 收敛）：
-    契约 fixture 的相机在六方块条带上方，任务卡（局部 ±0.16 y）不在其视野内——
-    先把工具头挪过去（move_flange 同步沉降，卡为非物理实体不受影响）。
+    契约 fixture 的相机在六方块条带上方，任务卡（默认 ±0.22 y，#1424）不在其
+    视野内——先把工具头挪过去（move_flange 同步沉降，卡为非物理实体不受影响）。
     """
     from robot_protocol.pose import RobotPose
     from simulator.world.entities import CAMERA_DX_DEFAULT
@@ -383,3 +392,83 @@ def assert_card_quadrant_orientation(image: np.ndarray, world: SimWorld, slot_in
             assert red > blue + margin and green > blue + margin, (
                 f"[{label}] {spot} 采样 RGB=({red:.0f},{green:.0f},{blue:.0f}) 非黄（任务卡纹理上下倒置或左右镜像）"
             )
+
+
+# ---------- 出图颗粒语义锚（#1419：块方差统计口径，双端同实现同阈值） ----------
+#
+# 锚值推导（grain=0.02，亮度自适应）：σ_linear = 0.02/√3 ≈ 0.0115；观测域
+# σ_srgb = σ_linear × oetf'(L) × 255（L = 块平均 sRGB 解码回的线性值）——oetf'
+# 随亮度变化显著（亮纸 ~0.56、中灰 ~1.2+），固定方差带会被块亮度选择带偏，
+# 故期望方差按块自身亮度经 sRGB OETF 解析推出（独立解析 oracle，非生产数学
+# 复刻——生产侧是 hash/均匀噪声，曲线是 sRGB 标准），实测/期望比值带宽
+# [0.4, 2.5]：颗粒未进链 ⇒ Δvar ≈ 0 ⇒ 比值 ≈ 0 暴露断线；失控 ⇒ 超上界。
+# 跨引擎不做逐像素 diff（#1414 裁决同口径：两引擎着色模型不同，层内锚定 +
+# 同阈值）。
+GRAIN_ANCHOR_VALUE = 0.02
+GRAIN_DELTA_VAR_RATIO_MIN = 0.4
+GRAIN_DELTA_VAR_RATIO_MAX = 2.5
+# 固定模式噪声锚：两帧 grain-on 与 grain-off 的差图共享同一逐像素哈希模式
+# （同坐标同值、帧间不闪）→ 块内像素相关显著为正；逐帧随机噪声 ⇒ 相关 ≈ 0
+GRAIN_PATTERN_CORR_MIN = 0.5
+GRAIN_ANCHOR_BLOCK = 128
+
+
+def grain_anchor_metrics(img_off: np.ndarray, img_on_a: np.ndarray, img_on_b: np.ndarray) -> tuple[float, float, float]:
+    """颗粒语义锚度量（#1419，WebGL/OptiX 双端共用单一实现）：
+
+    以 grain-off 图选全图低饱和（中性表面）最平 128×128 luma 块（避开彩块
+    贴纸/框线纹理——彩色平块受物理沉降微移污染，见函数内注释），返回
+    (Δ块方差, 期望块方差, 固定模式相关)：
+    - Δ块方差 = MAD 稳健口径：高通（σ=8 高斯）剥离场景微动低频漂移后的
+      (grain-on 两帧均值 − grain-off) 差图 MAD 方差，再扣 PT 蒙特卡洛残余
+      （两帧 grain-on 差/2——固定颗粒模式在差中相消）——普通 var 会被微动
+      边缘翻像素离群拉爆（实测复现见 #1419 devlog）；
+    - 期望块方差 = (grain/√3 × oetf'(L) × 255)²，L 由块平均 sRGB 亮度经标准
+      OETF 反函数解出（亮度自适应解析期望）；
+    - 固定模式相关 = corr(grain-on 两帧各自减 grain-off 的差图)——同一逐像素
+      哈希模式 ⇒ 显著正相关；逐帧随机噪声 ⇒ ≈ 0。
+    输入为 BGR uint8 出图（WebGL JPEG 解码 / OptiX 原生 BGR 均可）。
+    """
+
+    def luma(img: np.ndarray) -> np.ndarray:
+        return 0.114 * img[..., 0].astype(np.float32) + 0.587 * img[..., 1] + 0.299 * img[..., 2].astype(np.float32)
+
+    off, on_a, on_b = luma(img_off), luma(img_on_a), luma(img_on_b)
+    # 饱和度（逐像素 max-min 通道差）：低饱和约束把选块限在中性表面（桌面/白纸/
+    # 白卡）——彩块贴纸面又平又亮曾是首选块，但方块物理沉降微移会让贴纸边界
+    # 在差图里单边翻色（实测：黄贴纸 B 通道单边 +39 DN 拉爆方差，#1419 devlog
+    # 复现记录），中性表面无此污染源
+    saturation = img_off.astype(np.float32).max(axis=2).astype(np.float32) - img_off.astype(np.float32).min(
+        axis=2
+    ).astype(np.float32)
+    size = GRAIN_ANCHOR_BLOCK
+    h, w = off.shape
+    best_var, best_y, best_x = None, 0, 0
+    for y in range(int(h * 0.1), h - int(h * 0.1) - size, 64):
+        for x in range(int(w * 0.1), w - int(w * 0.1) - size, 64):
+            if float(saturation[y : y + size, x : x + size].mean()) > 12.0:
+                continue
+            var = float(off[y : y + size, x : x + size].var())
+            if best_var is None or var < best_var:
+                best_var, best_y, best_x = var, y, x
+    sl = (slice(best_y, best_y + size), slice(best_x, best_x + size))
+    on_mean = (on_a + on_b) * 0.5
+    # 抗场景微动（仿真世界弹簧沉降/阴影漂移会让三次渲染内容微变——运动污染
+    # 低频（整块阴影位移）与局部高频（边缘翻像素）两种形态）：先高斯高通剥离
+    # 低频漂移（白噪声颗粒全功率通过，σ=8 核损失 <1%），再 MAD 稳健方差拒掉
+    # 边缘翻像素离群（普通 var 会被单边 +39 DN 的离群拉爆——实测复现记录见
+    # #1419 devlog）；PT 蒙特卡洛残余（两帧差/2，固定颗粒模式在差中相消）扣除
+    hf_a = (on_a - off) - cv2.GaussianBlur(on_a - off, (0, 0), 8.0)
+    hf_b = (on_b - off) - cv2.GaussianBlur(on_b - off, (0, 0), 8.0)
+    hf_mean = (hf_a + hf_b) * 0.5
+    block_hf = hf_mean[sl]
+    mad_std = float(np.median(np.abs(block_hf - np.median(block_hf))) / 0.6745)
+    pt_residual_var = float(((on_a - on_b)[sl].var()) / 2.0)
+    delta_var = mad_std**2 - pt_residual_var
+    # 块平均 sRGB 亮度 → 线性 L（标准 OETF 反函数）→ oetf'(L) 解析斜率
+    srgb = float(on_mean[sl].mean()) / 255.0
+    linear = srgb / 12.92 if srgb <= 0.04045 else ((srgb + 0.055) / 1.055) ** 2.4
+    slope = 12.92 if linear <= 0.0031308 else (1.055 / 2.4) * linear ** (1.0 / 2.4 - 1.0)
+    expected_var = (GRAIN_ANCHOR_VALUE / 3**0.5 * slope * 255.0) ** 2
+    pattern_corr = float(np.corrcoef(hf_a[sl].ravel(), hf_b[sl].ravel())[0, 1])
+    return delta_var, expected_var, pattern_corr

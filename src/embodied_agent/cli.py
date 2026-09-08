@@ -90,14 +90,12 @@ def register_camera_model_subscribers(
     store,
     *,
     vision,
-    placement_correction,
     placement_compensation,
 ) -> None:
     """全局相机模型 store「写入即通知」的生产订阅注册（issue #401/#590）：组合根唯一注册点。
 
     - vision 热更新：REMOVE → remove_camera_model、其余 → reload_camera_model
       （VM 后端为空实现）
-    - placement_correction 刷新（生效样本重派生）
     - placement_compensation 刷新（refresh_state 重解析指纹链 + 经验重读——漏刷修复：
       此前标定变更不刷新补偿，重标后补偿经验静默失效，ADR 0013 失效链补齐）
 
@@ -112,7 +110,6 @@ def register_camera_model_subscribers(
             vision.reload_camera_model()
 
     store.add_subscriber(_reload_vision_on_model_change)
-    store.add_subscriber(lambda _change: placement_correction.refresh_current_correction())
     store.add_subscriber(lambda _change: placement_compensation.refresh_state())
 
 
@@ -506,32 +503,19 @@ def serve() -> None:
         logger=gui.logger,
     )
 
-    # 放置专用六自由度校正：全局结果始终由当前基础标定下的生效样本派生。
-    from embodied_agent.calibration.placement.correction import PlacementCorrectionStore
-    from embodied_agent.calibration.placement.session import PlacementCorrectionService
+    # 放置高度偏移（ADR 0013 独立 Z 通道）：手动六自由度机制退役（issue #594）后
+    # 为只读存量通道——启动时一次性读盘，迁移写方已删，无运行时刷新事件。
+    from embodied_agent.calibration.placement.correction import PlaceHeightOffsetStore
     from embodied_agent.calibration.tool.math import ToolCalibrationStore
     from embodied_agent.calibration.verticality.math import VerticalityStore
 
     # 垂直度校正存储先于各服务创建：指纹并入两层指纹链（issue #268 失效链）
     verticality_store = VerticalityStore()
     # 杯尖偏心工具标定存储（issue #735）：失效链第三键 cup_eccentricity，
-    # 同样先于各服务创建（放置校正/补偿/迁移的指纹解析都要消费它）
+    # 同样先于各服务创建（补偿的指纹解析要消费它）
     tool_calibration_store = ToolCalibrationStore()
 
-    placement_store = PlacementCorrectionStore()
-    placement_correction = PlacementCorrectionService(
-        robot=robot_service,
-        vision=vision_service,
-        camera_model_store=camera_model_store,
-        store=placement_store,
-        config=config,
-        motion=motion_manager,
-        is_task_busy=lambda: gui.get_state() != "idle",
-        motion_hub=gui.motion_hub,
-        verticality_store=verticality_store,
-        tool_calibration_store=tool_calibration_store,
-        logger=gui.logger,
-    )
+    place_height_offset_m = PlaceHeightOffsetStore().load_place_height_offset()
 
     # 放置自动补偿校正：独立 yaw 与共享工具推压经验只读注入放置热路径（issue #265/#328）。
     from embodied_agent.calibration.compensation.session import PlacementCompensationService
@@ -548,7 +532,6 @@ def serve() -> None:
         is_task_busy=lambda: gui.get_state() != "idle",
         vision=vision_service,
         motion_hub=gui.motion_hub,
-        mean_correction_reader=placement_correction.current_correction,
         verticality_store=verticality_store,
         tool_calibration_store=tool_calibration_store,
         logger=gui.logger,
@@ -566,30 +549,8 @@ def serve() -> None:
     register_camera_model_subscribers(
         camera_model_store,
         vision=vision_service,
-        placement_correction=placement_correction,
         placement_compensation=placement_compensation,
     )
-
-    # ΔT_mean 折算迁移（issue #331 切片 1，ADR 0013）：启动时一次性把存量人工六自由度
-    # 折算进垂直度/共享 yaw/工具推压/高度偏移四个 owner。必须在垂直度服务构建之前
-    # （其构造函数缓存 ΔR），迁移后刷新两个校正服务的快照。
-    from embodied_agent.calibration.placement.migration import run_placement_migration
-
-    migration_audit = run_placement_migration(
-        placement_store=placement_store,
-        verticality_store=verticality_store,
-        compensation_store=compensation_store,
-        camera_model_store=camera_model_store,
-        tool_calibration_store=tool_calibration_store,
-    )
-    if migration_audit is not None:
-        gui.logger.log(
-            "placement_migration",
-            "migration_applied",
-            f"ΔT_mean 已折算迁移（ADR 0013）：{migration_audit['plan']}",
-        )
-        placement_correction.refresh_current_correction()
-        placement_compensation.refresh_state()
 
     # 任务二工作区 aggregate(issue #311):台面模型的唯一 owner——建图先验、占用/已放、
     # 候选排除、板跟随裁决与「补偿持久化成功后才发布新先验」的提交顺序
@@ -597,11 +558,10 @@ def serve() -> None:
 
     workspace = AssemblyWorkspace(placement_compensation, log=gui.logger.log)
 
-    # 吸盘垂直度标定（issue #268/#254）：确认后触发失效链——ΔT_mean 与补偿经验作废
+    # 吸盘垂直度标定（issue #268/#254）：确认后触发失效链——补偿经验作废
     from embodied_agent.calibration.verticality.session import VerticalityCalibrationService
 
     def _on_verticality_change() -> None:
-        placement_correction.refresh_current_correction()
         placement_compensation.refresh_state()
 
     verticality = VerticalityCalibrationService(
@@ -617,7 +577,7 @@ def serve() -> None:
     )
 
     # 杯尖偏心工具标定（issue #735，从相机标定序列拆出的独立工具标定会话）：
-    # 确认/置零/删除后触发失效链——放置校正样本与补偿经验按指纹第三键作废；
+    # 确认/置零/删除后触发失效链——补偿经验按指纹第三键作废；
     # w 的内存快照同闭包刷新（校正栈提供者是事件循环内同步调用，不能现读盘）
     from embodied_agent.calibration.tool.session import ToolCalibrationService
 
@@ -625,7 +585,6 @@ def serve() -> None:
 
     def _on_tool_change() -> None:
         _cup_eccentricity_holder["value"] = tool_calibration_store.load()
-        placement_correction.refresh_current_correction()
         placement_compensation.refresh_state()
 
     tool_calibration = ToolCalibrationService(
@@ -648,7 +607,7 @@ def serve() -> None:
         snapshot = placement_compensation.correction_snapshot(tray_key)
         return PlacementCorrectionStack(
             verticality_correction=verticality.current_correction() or RigidCorrection(),
-            place_height_offset_m=placement_correction.place_height_offset(),
+            place_height_offset_m=place_height_offset_m,
             learned_yaw_deg=snapshot.learned_yaw_deg,
             board_yaw_deg=snapshot.board_yaw_deg,
             tool_push_correction=snapshot.tool_push_correction,
@@ -682,20 +641,12 @@ def serve() -> None:
             await verticality.cancel()
         elif tool_calibration.is_active():
             await tool_calibration.cancel()
-        else:
-            await placement_correction.cancel()
 
     orchestrator.set_external_operation_guard(
-        is_busy=lambda: (
-            placement_correction.is_active()
-            or placement_compensation.is_active()
-            or verticality.is_active()
-            or tool_calibration.is_active()
-        ),
+        is_busy=lambda: placement_compensation.is_active() or verticality.is_active() or tool_calibration.is_active(),
         cancel=_cancel_external_operation,
     )
     gui.set_orchestrator(orchestrator)
-    gui.set_placement_correction(placement_correction)
     # agent 模块僵持自动释放判据（issue #667 期 4c）：任务级持有期间编排器状态
     # 非 idle（任务收尾先回 IDLE 再经 done_callback 释放，短暂 probe=False 窗口
     # 由 hub 宽限覆盖，不会误放）
@@ -712,7 +663,6 @@ def serve() -> None:
             motion=motion_manager,
             image_dir=config.image_dir,
             detection=detection,
-            placement_correction=placement_correction,
             placement_compensation=placement_compensation,
             verticality=verticality,
             tool_calibration=tool_calibration,

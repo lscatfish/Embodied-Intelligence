@@ -156,9 +156,9 @@ class TestMeanFrameAngle:
     """mod 90 折叠角的圆均值（4θ 映射）：跨 ±45° 折叠边界的样本不发散。"""
 
     def test_fold_boundary_straddle(self):
-        assert mean_frame_angle_deg([44.0, -44.0]) == pytest.approx(45.0, abs=0.5) or mean_frame_angle_deg(
-            [44.0, -44.0]
-        ) == pytest.approx(-45.0, abs=0.5)
+        # ±45° 边界吸附方向由 wrap_yaw_deviation_deg 锁定为 -45°（issue #386），
+        # 44/-44 跨界样本的圆均值经吸附确定落在 -45°，不做二选一弱断言（issue #1838）
+        assert mean_frame_angle_deg([44.0, -44.0]) == pytest.approx(-45.0, abs=0.5)
 
     def test_clustered_samples(self):
         assert mean_frame_angle_deg([5.0, 5.4, 4.6]) == pytest.approx(5.0, abs=0.5)

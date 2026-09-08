@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -13,6 +15,11 @@ from fastapi.testclient import TestClient
 
 from embodied_agent.gui.server import GuiServer
 from robot_protocol.waypoint_names import SCENE_OBS, SOURCE_AREA_OBS, SPARE_1, TARGET_AREA_OBS, TASK_CARD_OBS
+
+# payloads.py 同目录导入（issue #595，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from payloads import calib_detect, waypoint_note, waypoint_pin  # noqa: E402
 
 # config / gui / client 共享 fixture 见 conftest.py（issue #683 装配单点）
 
@@ -46,12 +53,12 @@ class TestWaypointNoteUpdate:
     """点位改名接口。"""
 
     def test_update_note(self, client, gui):
-        resp = client.post("/api/waypoints/note", json={"name": SPARE_1, "note": "备用抓取位"})
+        resp = client.post("/api/waypoints/note", json=waypoint_note(SPARE_1, "备用抓取位"))
         assert resp.status_code == 200
         assert gui.waypoints.list_all()[SPARE_1]["note"] == "备用抓取位"
 
     def test_update_note_missing_waypoint_404(self, client):
-        resp = client.post("/api/waypoints/note", json={"name": "ghost", "note": "x"})
+        resp = client.post("/api/waypoints/note", json=waypoint_note("ghost", "x"))
         assert resp.status_code == 404
 
 
@@ -59,10 +66,10 @@ class TestWaypointPinUpdate:
     """点位置顶状态持久化并返回结构化结果。"""
 
     def test_pin_and_unpin(self, client, gui):
-        resp = client.post("/api/waypoints/pin", json={"name": SPARE_1, "pinned": True})
+        resp = client.post("/api/waypoints/pin", json=waypoint_pin(SPARE_1, True))
         assert resp.status_code == 200
         assert gui.waypoints.list_all()[SPARE_1]["pinned"] is True
-        resp = client.post("/api/waypoints/pin", json={"name": SPARE_1, "pinned": False})
+        resp = client.post("/api/waypoints/pin", json=waypoint_pin(SPARE_1, False))
         assert resp.status_code == 200
         assert gui.waypoints.list_all()[SPARE_1]["pinned"] is False
 
@@ -88,28 +95,29 @@ class TestCalibDetectParams:
 
     def test_waypoint_param_passes_through(self, config, make_app):
         c, ctx = self._client_with_vision(config, make_app)
-        resp = c.post("/api/calibration/detect", json={"waypoint": SCENE_OBS, "color": "RED"})
+        resp = c.post("/api/calibration/detect", json=calib_detect("RED", waypoint=SCENE_OBS))
         assert resp.status_code == 200
         _, kwargs = ctx.vision.detect_blocks.await_args
         assert kwargs["waypoint"] == SCENE_OBS
 
     def test_target_zone_uses_detect_trays(self, config, make_app):
         c, ctx = self._client_with_vision(config, make_app)
-        resp = c.post("/api/calibration/detect", json={"waypoint": TARGET_AREA_OBS, "color": "RED"})
+        resp = c.post("/api/calibration/detect", json=calib_detect("RED", waypoint=TARGET_AREA_OBS))
         assert resp.status_code == 200
         ctx.vision.detect_trays.assert_awaited_once()
 
     def test_legacy_zone_param_still_works(self, config, make_app):
         """旧入参 zone: source|target 兼容一个版本周期。"""
         c, ctx = self._client_with_vision(config, make_app)
-        resp = c.post("/api/calibration/detect", json={"zone": "source", "color": "RED"})
+        resp = c.post("/api/calibration/detect", json=calib_detect("RED", zone="source"))
         assert resp.status_code == 200
         _, kwargs = ctx.vision.detect_blocks.await_args
         assert kwargs["waypoint"] == SOURCE_AREA_OBS
 
     def test_missing_waypoint_and_zone_400(self, config, make_app):
         c, _ = self._client_with_vision(config, make_app)
-        resp = c.post("/api/calibration/detect", json={"color": "RED"})
+        # 未传 waypoint/zone 以模型默认 None 落体（payloads.calib_detect），路由同样判 400
+        resp = c.post("/api/calibration/detect", json=calib_detect("RED"))
         assert resp.status_code == 400
 
     def test_uncalibrated_error_structured_detail(self, config, make_app):
@@ -121,7 +129,7 @@ class TestCalibDetectParams:
             make_app,
             detect_side_effect=CalibrationNotReadyError("uncalibrated"),
         )
-        resp = c.post("/api/calibration/detect", json={"waypoint": SOURCE_AREA_OBS, "color": "RED"})
+        resp = c.post("/api/calibration/detect", json=calib_detect("RED", waypoint=SOURCE_AREA_OBS))
         assert resp.status_code == 400
         detail = resp.json()["detail"]
         assert detail["reason"] == "uncalibrated"
@@ -130,7 +138,7 @@ class TestCalibDetectParams:
         c, ctx = self._client_with_vision(config, make_app)
         ctx.robot.get_pose.side_effect = ConnectionError("AUBO 未连接")
 
-        resp = c.post("/api/calibration/detect", json={"waypoint": SOURCE_AREA_OBS, "color": "RED"})
+        resp = c.post("/api/calibration/detect", json=calib_detect("RED", waypoint=SOURCE_AREA_OBS))
 
         assert resp.status_code == 503
         assert resp.json()["detail"]["reason"] == "robot_unavailable"
@@ -160,7 +168,7 @@ class TestCalibDetectParams:
 
         resp = c.post(
             "/api/calibration/detect",
-            json={"waypoint": SOURCE_AREA_OBS, "color": "RED"},
+            json=calib_detect("RED", waypoint=SOURCE_AREA_OBS),
         )
 
         assert resp.status_code == 200

@@ -23,7 +23,7 @@ from embodied_agent.agent.workspace import BoardAdjudication, BoardFollowTrigger
 from embodied_agent.calibration.board.observation import BoardObservation, observe_board
 from embodied_agent.vision.models import TrayObject
 from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
-from robot_protocol.colors import ZH_TO_EN
+from robot_protocol.colors import TRAY_COLORS_ZH
 from robot_protocol.workspace_keys import tray_color_zh_from_key
 
 if TYPE_CHECKING:
@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from embodied_agent.calibration.board.pose import SlotObservation
     from embodied_agent.robot.service import RobotService
     from embodied_agent.vision.service import VisionSelectionResult, VisionService
+    from embodied_agent.vision.surface_geometry import TaskGeometry
 
 # 主观察位站位(resolve 的默认观测站位;与建图主站位同一定义,单一事实来源)
 _DEFAULT_TARGET_STATION = DEFAULT_TRAY_MAPPING_STATION
@@ -48,16 +49,26 @@ class BoardPoseFollower:
         self._workspace = workspace
 
     async def resolve(
-        self, target_color: str, tray: TrayObject, selection: VisionSelectionResult
+        self,
+        target_color: str,
+        tray: TrayObject,
+        selection: VisionSelectionResult,
+        *,
+        geometry: TaskGeometry | None = None,
     ) -> BoardAdjudication | None:
-        """单口裁决:无触发信号返回 None(零观测开销);触发则全板观测后交 aggregate 裁决。"""
+        """单口裁决:无触发信号返回 None(零观测开销);触发则全板观测后交 aggregate 裁决。
+
+        geometry（工包 E 接线，issue #1814）：任务几何在场时全板观测的已放块锚点
+        按 SUPPORT_BLOCK 表面解算（C 的锚点高度语义），叠放上层/错误层不混入；
+        缺省 None 走旧逐检测估高（等高路径不可用的兼容边界）。
+        """
         available = [candidate for candidate in selection.candidates if not candidate.excluded]
         trigger = self._workspace.follow_trigger(
             target_color, self._vision.base_position(tray), tray.angle, available_count=len(available)
         )
         if trigger is None:
             return None
-        observed = await self.observe_board_at(_DEFAULT_TARGET_STATION)
+        observed = await self.observe_board_at(_DEFAULT_TARGET_STATION, geometry=geometry)
         pool = [candidate.obj for candidate in available] or [tray]
         return await self._workspace.follow_board(
             target_color=target_color,
@@ -81,22 +92,30 @@ class BoardPoseFollower:
 
     # ─── 观测 I/O ───
 
-    async def observe_board_at(self, station: MappingStation) -> BoardObservation:
+    async def observe_board_at(
+        self, station: MappingStation, *, geometry: TaskGeometry | None = None
+    ) -> BoardObservation:
         """指定站位一帧六色全检,每色取离既有先验最近的候选(先验缺失取首个)。
 
         编排本体在 calibration/board/observation.py(issue #388 单点化);任务侧差异面
         在此注入:固定全六色检测、waypoint 取站位标定属主、先验查询走工作区建图先验、
         已确认放置块仅中心进观测(ADR 0013)、证据 stage 包装(board_observation)。
         检测类别由站位写死(块/槽两套判据分离)。
+
+        geometry(issue #1813 工包 C):任务几何在场时已放块按 SUPPORT_BLOCK 表面
+        解算(S+H 锚点高度,层判别过滤叠放上层);缺省 None 走旧逐检测估高——
+        接线归工包 E,本包先落锚点高度语义。
         """
         return await observe_board(
             robot=self._robot,
             vision=self._vision,
-            colors=list(ZH_TO_EN),
+            # 全板观测锁定托盘六色（#1812：TRAY_COLORS_ZH，青/粉/棕无槽位，不入槽检测）
+            colors=list(TRAY_COLORS_ZH),
             waypoint=station.calibration_owner,
             slot_prior=lambda slot_key: _mapped_prior(self._workspace, slot_key),
             placed=list(self._workspace.placed_blocks()),
             evidence_scope=image_stage_scope(self._vision, TaskImageStage("board_observation")),
+            geometry=geometry,
         )
 
 

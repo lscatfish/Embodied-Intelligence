@@ -57,18 +57,6 @@ _ROUTE_CONTRACT = {
     ("POST", "/api/observation-stations/sub"),
     ("DELETE", "/api/observation-stations/sub/{name}"),
     ("POST", "/api/calibration/detect"),
-    ("GET", "/api/placement-correction"),
-    ("PUT", "/api/placement-correction/settings"),
-    ("POST", "/api/placement-correction/session/start"),
-    ("GET", "/api/placement-correction/session"),
-    ("POST", "/api/placement-correction/session/step/{step_id}/prepare"),
-    ("POST", "/api/placement-correction/session/step/{step_id}/confirm"),
-    ("POST", "/api/placement-correction/session/step/{step_id}/skip"),
-    ("POST", "/api/placement-correction/session/cancel"),
-    ("POST", "/api/placement-correction/session/continue"),
-    ("POST", "/api/placement-correction/session/end"),
-    ("POST", "/api/placement-correction/samples/{sample_id}/activation"),
-    ("DELETE", "/api/placement-correction/samples/{sample_id}"),
     ("POST", "/api/eai_box/test"),
     ("POST", "/api/eai_box/deploy"),
     ("GET", "/api/eai_box/deploy-status"),
@@ -95,6 +83,8 @@ _ROUTE_CONTRACT = {
     ("POST", "/api/calibration/color/sample"),
     ("GET", "/api/calibration/color/profile/{waypoint}"),
     ("DELETE", "/api/calibration/color/sample"),
+    # 九色目录（#1812）：前端唯一颜色消费源
+    ("GET", "/api/calibration/color/catalog"),
     # verticality 域（条件注册，issue #1132：注入前两侧同缺恒等盲区）
     ("GET", "/api/verticality"),
     ("GET", "/api/verticality/session"),
@@ -134,6 +124,7 @@ def _full_app(gui, config, tmp_path, make_app):
 
     openapi 生成只读路由注册不执行 handler 体，三域服务以 MagicMock 注入即可；
     补齐后契约「全量」名副其实（issue #1132：注入前两侧同缺、恒等盲区）。
+    placement-correction 域随手动六自由度校正机制退役（issue #594）。
     """
     return make_app(
         gui,
@@ -142,7 +133,6 @@ def _full_app(gui, config, tmp_path, make_app):
         image_dir=str(tmp_path / "images"),
         motion=MagicMock(),
         robot=MagicMock(),
-        placement_correction=MagicMock(),
         placement_compensation=MagicMock(),
         verticality=MagicMock(),
         tool_calibration=MagicMock(),

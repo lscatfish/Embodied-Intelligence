@@ -1,0 +1,5 @@
+#!/bin/sh
+# 合并完成后自动重建符号链接（与 post-checkout 共用 repair_symlinks 逻辑）。
+# 触发场景：git merge / git pull（非快进）落地了 120000 条目，Windows core.symlinks=false 时需兜底重建。
+. "$(git rev-parse --git-path hooks)/symlink-repair.sh"
+repair_symlinks

@@ -31,7 +31,7 @@
         </div>
 
         <!-- 步长选择（速度已改五挡机制，在设置页"运动参数"组按动作段配置，issue #138）：
-             离散档位模块（placement/verticality，档位表非等距、服务端精确匹配）用下拉；
+             离散档位模块（verticality，档位表非等距、服务端精确匹配）用下拉；
              闭区间校验模块（plane/tool 0.5~10mm）与 debug 保持滑块 -->
         <div class="sliders">
           <template v-if="stepOptions">
@@ -196,10 +196,11 @@ const JOG_INTERVAL_MS = 200
 const TRANSLATION_ONLY_MODULES = ['plane', 'tool']
 const ROTATION_ONLY_MODULES = ['verticality']
 
-// 离散步长档位（issue #667 期 4c；#704 单源化）：placement/verticality 服务端对
+// 离散步长档位（issue #667 期 4c；#704 单源化）：verticality 服务端对
 // 步长精确匹配离散档位表（非等距，滑块无法表达），档位表后端 *_STEPS_* 常量
 // 唯一拥有、经 GET /motion/step-options 获取（mounted 时拉取，见 loadStepOptions）；
 // plane/tool（闭区间校验，tool 与 homography 同口径）与 debug 保持滑块
+// （placement 随手动六自由度校正机制退役，issue #594）
 // 焦点在可输入元素上时不响应键盘 jog（否则输入框打字 W/A/S/D 会误触机械臂）
 function isEditableTarget(t) {
   if (!t || !t.tagName) return false

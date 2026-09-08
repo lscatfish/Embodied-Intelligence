@@ -5,7 +5,7 @@
 RobotService + VisionService(OpenCV 后端) + 全局相机模型（CameraModelStore），
 对仿真机械臂 TCP 服务端与仿真视觉 TCP 服务端（共享同一 SimWorld）跑通
 「6 方块按颜色入对槽」的完整装配闭环。测试侧只做编排（find_tray → find_block →
-pick_at → place_at → confirm_placed），不做任何检测/位姿合成算法——检测数学、
+pick_at → place_at → 落槽测量复测），不做任何检测/位姿合成算法——检测数学、
 全局相机模型解算、抓放位姿合成全部走生产实现。
 
 测试基建要点：
@@ -47,7 +47,7 @@ import numpy as np
 import pytest
 import pytest_asyncio
 from camera_ground_truth_testkit import synthesize_ground_truth_model
-from render_testkit import make_capture_service, start_panel_server, stop_panel_server, webgl_available
+from render_testkit import hover_over_card, make_capture_service, start_panel_server, stop_panel_server, webgl_available
 from sim_testkit_data import SOURCE_AREA_OBS, TARGET_AREA_OBS
 from sim_world_testkit import _down_pose
 
@@ -69,7 +69,7 @@ from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.world.entities import (
-    BLOCK_EDGE,
+    BLOCK_EDGE_BY_COLOR,
     PLATE_THICKNESS,
     SLOT_COLORS,
     BlockColor,
@@ -78,6 +78,9 @@ from simulator.world.entities import (
 from simulator.world.layout import default_world
 from simulator.world.spring import SUCTION_REST_LENGTH
 from simulator.world.world import TABLE_SURFACE_Z
+
+# 六块同边长 30mm（默认六块；边长单一数据源 BLOCK_EDGE_BY_COLOR，按色取，#1421）
+BLOCK_EDGE = BLOCK_EDGE_BY_COLOR[BlockColor.RED]
 
 # 本文件是「从合成图真检出方块并抓放入槽」的端到端装配闭环，依赖真实 WebGL 渲染
 # （headless Edge 出图）——无浏览器/GPU 环境（CI、他机）整体跳过（tests/AGENTS.md 登记）
@@ -297,25 +300,26 @@ async def test_assembly_six_blocks_into_matching_slots(assembly_rig):
         assert block.x == pytest.approx(block_x, abs=_POS_TOLERANCE_M)
         assert block.y == pytest.approx(block_y, abs=_POS_TOLERANCE_M)
 
-        # 3) 抓取（下压量吃回估高早停偏差） → 4) 放置（深度 = 槽底 + 检测块高）
-        #    抓放高度直接用逐帧检测 Z 合成，是仿真夹具的简化口径，非生产组装公式
-        #    （生产用标定块高 anchor_touch_z − slot_floor_touch_z；公式由 vision L1 锁定）。
+        # 3) 抓取（下压量吃回） → 4) 放置（深度 = 槽底 + 块高）
+        #    块高用仿真世界真值（issue #1332：单目检测 z 已退役，检测 z 是台面
+        #    解算平面而非块顶；生产链路 = 多目逐实例测量，公式由 vision L1 锁定，
+        #    多目真值对照见 e2e/test_multiview_rig.py）。
         #    tray_key 路由自动补偿层 B，缺省行为与无补偿一致。
-        pick_target = replace(block.to_pick_target(), z=block.z - assembly_rig.config.grip_press_m)
+        pick_target = replace(block.to_pick_target(), z=_BLOCK_TOP_TOUCH_Z - assembly_rig.config.grip_press_m)
         assert await robot.pick_at(pick_target)
-        place_target = replace(tray.to_place_target(), z=tray.z + (block.z - table_touch))
+        place_target = replace(tray.to_place_target(), z=tray.z + (_BLOCK_TOP_TOUCH_Z - table_touch))
         assert await robot.place_at(place_target, tray_key=f"T_{block_color.value}")
 
-        # 5) 复测：移到该槽正上方（避侧面色带），验证块落预期槽位（OpenCV 后端走落槽测量）
+        # 5) 复测：移到该槽正上方（避侧面色带），验证块落预期槽位（OpenCV 后端走落槽测量；
+        #    confirm_placed bool 包装已随 #1333 W3b-B2 退役，此处直接消费测量结果）
         confirm_pose = await _move_and_observe(robot, world, tray.x, tray.y)
-        placed = await vision.confirm_placed(
+        measurement = await vision.measure_placement(
             color_zh,
             confirm_pose,
             waypoint=TARGET_AREA_OBS,
-            block_color=color_zh,
             expected_xy=vision.base_position(tray),
         )
-        assert placed, f"{color_zh} 放置复测失败"
+        assert measurement.failure is None, f"{color_zh} 放置复测失败"
 
     # 最终世界态：6 方块全部入槽且槽颜色匹配（color_matched=True 的等价不变量）
     assert all(block.state is BlockState.IN_SLOT for block in world.blocks)
@@ -344,6 +348,13 @@ async def test_task_card_capture_non_empty(tmp_path):
         await asyncio.to_thread(capture.prepare)
         async with create_vision_server(capture, image_dir, "127.0.0.1", 0) as server:
             client = VmClient("127.0.0.1", server.port, timeout=5.0, image_dir=str(image_dir))
+            # 悬停机位到卡位 1 正上方再拍（#1424：#1423 改 A5 后默认卡位与默认机位
+            # 几何解耦——A5 卡默认机位下不完全入框；本用例测的是「任务卡拍摄链路
+            # 工作」（上传 → 渲染 → 画面变化），与默认机位无关，悬停后卡全幅入框，
+            # 断言阈值不变、灵敏度不降；z=0.50 高于 helper 默认（yaml mount
+            # camera_dx=0.0 与 helper 的 −CAMERA_DX_DEFAULT 预偏不同轴，0.40m 下
+            # 卡上缘刚出框，0.50m 实测四角全在框内）
+            hover_over_card(world, 1, z=0.50)
             # 占位卡基线
             base = cv2.imread(await client.capture_task_card())
 

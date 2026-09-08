@@ -1,20 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
-"""仿真 Web 面板镜头畸变端点测试（#795；#923 状态收口改造）。
+"""仿真 Web 面板镜头畸变端点测试（#795；#923 状态收口改造；#1412 写回目标迁移）。
 
 FastAPI TestClient 直测 create_panel_app：GET/POST /api/camera/distortion +
 save/reload——当前系数与切换都读写共享 `RenderState` 唯一运行态（CAPTURE 与
 面板预览两个出图链路消费同一状态，#923；RenderState 恒持有系数值，旧「无畸变
-能力渲染器各键 null/保存 409」分支已删）、保存经 save_camera_distortion 写回
-simulator.yaml camera 节（ruamel round-trip 保留注释/其他键）、重置从文件重读、
-非法 body（缺字段/非数值 422）。
+能力渲染器各键 null/保存 409」分支已删）、保存经 `ProfileStore.merge_into_active`
+把五系数合并写入**激活渲染档案**（#1412：写回目标自 simulator.yaml 迁移至档案，
+其余节保留）、重置从激活档案重读、非法 body（缺字段/非数值 422）。
 
 渲染链路用 render_testkit.make_capture_service（生产 CaptureService + 快照数学 +
 FakeJpegRenderer 只伪造浏览器 I/O），无浏览器环境可跑；真实 WebGL 出图的畸变
 warp 语义（GLSL 与 project_camera 对拍）由 tests/simulator/render/webgl/ 锁定
 （skipif）。
 
-yaml 写回测试经 tmp_path 注入路径（monkeypatch save_camera_distortion 的默认路径
-不可行——端点直接引用函数；改为 monkeypatch web.app 模块内符号指向 tmp 文件）。
+档案根经 create_panel_app 的 profile_store 参数注入 tmp_path（测试不写真实
+data/sim_profiles/，端点直接消费 ctx.profile_store）。
 """
 
 from __future__ import annotations
@@ -23,21 +23,24 @@ import pytest
 from fastapi.testclient import TestClient
 from render_testkit import make_capture_service, make_render_state
 
-import simulator.web.app as app_module
+from simulator.store.profile_store import DEFAULT_PROFILE_NAME, ProfileStore, default_profile
 from simulator.web.app import create_panel_app
 from simulator.world.layout import default_world
 
 
 @pytest.fixture
-def rig():
-    """面板 + 共享渲染状态（默认全零系数）+ 生产出图服务。
+def rig(tmp_path):
+    """面板 + 共享渲染状态（默认全零系数）+ 生产出图服务 + tmp 激活档案根。
 
     返回 (render_state, TestClient)。
     """
     world = default_world(seed=42)
     state = make_render_state()
     capture = make_capture_service(world, state=state, width=768, height=512)
-    app = create_panel_app(world, capture, render_state=state)
+    store = ProfileStore(tmp_path / "sim_profiles")
+    store.save(DEFAULT_PROFILE_NAME, default_profile())
+    store.write_active(DEFAULT_PROFILE_NAME)
+    app = create_panel_app(world, capture, render_state=state, profile_store=store)
     return state, TestClient(app)
 
 
@@ -83,45 +86,75 @@ def test_post_distortion_non_numeric_422(rig) -> None:
     assert client.post("/api/camera/distortion", json=body).status_code == 422
 
 
-# ---------- 保存写回 / 重置（tmp yaml） ----------
+# ---------- 保存写回激活档案 / 重置（tmp 档案根） ----------
 
 
-def test_save_distortion_writes_yaml_and_reload_restores(rig, tmp_path, monkeypatch) -> None:
-    """保存：当前运行态系数写回 yaml camera 节（保留既有注释与其他键）；
-    重置：从文件重读重置运行态（改运行态 → 保存 → 再改 → 重置 → 回到保存值）。"""
-    yaml_path = tmp_path / "simulator.yaml"
-    yaml_path.write_text(
-        "# 顶注释保留\ncamera:\n  dx: 0.08  # 行内注释保留\n  k1: 0.0\n  k2: 0.0\n  p1: 0.0\n  p2: 0.0\n  k3: 0.0\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(app_module, "save_camera_distortion", lambda coeffs: _save_to(coeffs, yaml_path))
-    monkeypatch.setattr(app_module, "load_camera_distortion", lambda: _load_from(yaml_path))
-
+def test_save_distortion_writes_active_profile_and_reload_restores(rig, tmp_path) -> None:
+    """保存：当前运行态系数写入激活档案（畸变节覆盖）；重置：从激活档案重读重置
+    运行态（改运行态 → 保存 → 再改 → 重置 → 回到保存值）。写回目标不再是
+    simulator.yaml（#1412）：tmp 根不产出 yaml 文件。"""
+    store = ProfileStore(tmp_path / "sim_profiles")
     state, client = rig
     body = {"k1": -0.15, "k2": 0.03, "p1": 0.0, "p2": 0.0, "k3": 0.0}
     client.post("/api/camera/distortion", json=body)
-    # 保存前文件不变（调参不自动落盘，#469 定案）
-    assert "k1: -0.15" not in yaml_path.read_text(encoding="utf-8")
+    # 保存前档案不变（调参不自动落盘，#469 定案）
+    assert store.load_data(DEFAULT_PROFILE_NAME).camera["distortion"]["k1"] == 0.0
     assert client.post("/api/camera/distortion/save").status_code == 200
-    text = yaml_path.read_text(encoding="utf-8")
-    assert "k1: -0.15" in text
-    assert "顶注释保留" in text and "行内注释保留" in text  # round-trip 保留注释
-    assert "dx: 0.08" in text  # 其余相机键不动（安装参数是 mount 保存的职责）
+    profile = store.load_data(DEFAULT_PROFILE_NAME)
+    assert profile.camera["distortion"] == {"k1": -0.15, "k2": 0.03, "p1": 0.0, "p2": 0.0, "k3": 0.0}
+    assert store.read_active() == DEFAULT_PROFILE_NAME
+    assert not (tmp_path / "simulator.yaml").exists()  # 写回目标不再是 yaml
     # 改运行态 → 重置 → 回保存值
     client.post("/api/camera/distortion", json={"k1": 0.5, "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0})
     assert client.post("/api/camera/distortion/reload").status_code == 200
     assert state.view().distortion == (-0.15, 0.03, 0.0, 0.0, 0.0)
 
 
-# 保存/重置的文件读写委托给 mount 模块真实现（写 tmp 文件）——端点行为与 mount
-# 函数的双重锁定：本文件锁端点接线，test_mount_config 锁 mount 函数本身。
-def _save_to(coeffs, path) -> None:
-    from simulator.config.mount import save_camera_distortion
+def test_save_distortion_preserves_other_profile_sections(rig, tmp_path) -> None:
+    """保存只覆盖畸变节（ProfileStore.merge_into_active 读-改-写）：档案线宽/材质/预留节原值保留。"""
+    from dataclasses import replace
 
-    save_camera_distortion(coeffs, path)
+    store = ProfileStore(tmp_path / "sim_profiles")
+    state, client = rig
+    custom = replace(
+        default_profile(),
+        tray_print={"ring_line_width": 0.00035},
+        materials={"table": "white_paper", "tray_board": "tray_default"},
+        blocks={"red": {"height": 0.03}},
+    )
+    store.save(DEFAULT_PROFILE_NAME, custom)
+    client.post("/api/camera/distortion", json={"k1": 0.1, "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0})
+    assert client.post("/api/camera/distortion/save").status_code == 200
+    profile = store.load_data(DEFAULT_PROFILE_NAME)
+    assert profile.camera["distortion"]["k1"] == pytest.approx(0.1)
+    assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
+    assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
+    assert dict(profile.blocks["red"]) == {"height": 0.03}
 
 
-def _load_from(path):
-    from simulator.config.mount import load_camera_distortion
+def test_save_distortion_without_active_pointer_creates_default(rig, tmp_path) -> None:
+    """档案根无指针无档案：保存自动补 default（激活指针就位），载入后指针指向 default。"""
+    world = default_world(seed=42)
+    state = make_render_state()
+    capture = make_capture_service(world, state=state, width=768, height=512)
+    store = ProfileStore(tmp_path / "sim_profiles")
+    app = create_panel_app(world, capture, render_state=state, profile_store=store)
+    client = TestClient(app)
+    client.post("/api/camera/distortion", json={"k1": 0.2, "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0})
+    assert client.post("/api/camera/distortion/save").status_code == 200
+    assert store.read_active() == DEFAULT_PROFILE_NAME
+    assert store.load_data(DEFAULT_PROFILE_NAME).camera["distortion"]["k1"] == pytest.approx(0.2)
 
-    return load_camera_distortion(path)
+
+def test_reload_defaults_to_zero_profile(tmp_path) -> None:
+    """重置：激活档案（默认档）全零 → 运行态回到全零。"""
+    world = default_world(seed=42)
+    state = make_render_state(distortion=(0.1, 0.0, 0.0, 0.0, 0.0))
+    capture = make_capture_service(world, state=state, width=768, height=512)
+    store = ProfileStore(tmp_path / "sim_profiles")
+    store.save(DEFAULT_PROFILE_NAME, default_profile())
+    store.write_active(DEFAULT_PROFILE_NAME)
+    app = create_panel_app(world, capture, render_state=state, profile_store=store)
+    client = TestClient(app)
+    assert client.post("/api/camera/distortion/reload").status_code == 200
+    assert state.view().distortion == (0.0, 0.0, 0.0, 0.0, 0.0)

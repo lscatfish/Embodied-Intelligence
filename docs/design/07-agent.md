@@ -605,7 +605,7 @@ def _log(self, module: str, action: str, data: str) -> None:
 
 Agent 侧配置热更新已收口到 `ConfigCommitter`（验证 → diff → 按字段分类热应用 → 原子写 `.env`），`AgentContext.apply_config` 已删除。字段分类、`restart_required` 判定与各服务对象的 `apply_config` 语义见 `01-config.md`「Web 保存流程」与「各模块热更新语义」。
 
-六自由度放置校正不属于 `AppConfig` 热更新：它由 `PlacementCorrectionService` 管理样本和相机模型指纹（#590 起绑定全局相机模型，非按观察位的 Homography 层），并向 `RobotService` 提供正式放置内存快照。抓放终点使用标定工作高度本身，不存在旧 `pick_press_offset` 配置。
+手动六自由度放置校正已整套退役（issue #594），放置链不再有人工样本层；抓放终点使用标定工作高度本身，不存在旧 `pick_press_offset` 配置。
 
 ## 证据落盘
 

@@ -2,21 +2,16 @@
 from __future__ import annotations
 
 import ast
-import hashlib
 import json
 import logging
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from embodied_agent.calibration.placement.correction import PlacementCorrectionStore, PlacementSample
 from embodied_agent.cli import runtime_config_items
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationRepository
 from embodied_agent.robot.waypoint import DEFAULT_WAYPOINTS
 from embodied_agent.runtime_config import RuntimeConfigError, RuntimeConfigPaths, prepare_runtime_config
-from robot_protocol.compensation_math import RigidCorrection
-from robot_protocol.pose import RobotPose
 
 
 def _prepare_runtime_config(root: Path | str) -> RuntimeConfigPaths:
@@ -25,38 +20,6 @@ def _prepare_runtime_config(root: Path | str) -> RuntimeConfigPaths:
     测试不复刻描述符表，复用组合根同一函数——改接线测试即红。
     """
     return prepare_runtime_config(root=root, items=runtime_config_items())
-
-
-def _pose() -> RobotPose:
-    return RobotPose(x=0.3, y=-0.2, z=0.1)
-
-
-def _write_valid_placement_sample(calibration_root: Path) -> PlacementSample:
-    store = PlacementCorrectionStore(calibration_root)
-    sample = PlacementSample.create(
-        block_color="RED",
-        tray_color="BLUE",
-        layer_fingerprints={"camera_model": "a", "verticality": "b"},
-        raw_pose=_pose(),
-        approach_pose=_pose(),
-        actual_pose=_pose(),
-        correction=RigidCorrection(),
-        abnormal=False,
-        active=True,
-        evidence={},
-    )
-    evidence = {}
-    store.evidence_dir.mkdir(parents=True)
-    for kind in ("block", "tray"):
-        path = store.evidence_dir / f"{sample.id}_{kind}.jpeg"
-        path.write_bytes(f"{kind}-evidence".encode())
-        evidence[kind] = {
-            "path": path.relative_to(store.root).as_posix(),
-            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-        }
-    sample = replace(sample, evidence=evidence)
-    store.save_sample(sample)
-    return sample
 
 
 def test_partial_root_restores_missing_defaults(tmp_path: Path) -> None:
@@ -144,23 +107,14 @@ def test_invalid_color_profile_fails(tmp_path: Path) -> None:
         _prepare_runtime_config(root=paths.root)
 
 
-def test_placement_evidence_hash_mismatch_fails(tmp_path: Path) -> None:
+def test_invalid_place_height_offset_fails(tmp_path: Path) -> None:
+    """place_height.json 存在但损坏/格式无效 → 校验失败（退役后目录唯一内容，issue #594）。"""
     paths = _prepare_runtime_config(root=tmp_path / "runtime_config")
-    sample = _write_valid_placement_sample(paths.calibration)
-    evidence_path = paths.placement_correction / sample.evidence["block"]["path"]
-    evidence_path.write_bytes(b"damaged")
+    (paths.placement_correction / "place_height.json").write_text(
+        '{"schema_version":1,"height_offset_m":"not-a-number"}', encoding="utf-8"
+    )
 
-    with pytest.raises(RuntimeConfigError, match="放置校正证据"):
-        _prepare_runtime_config(root=paths.root)
-
-
-def test_invalid_placement_sample_fails(tmp_path: Path) -> None:
-    paths = _prepare_runtime_config(root=tmp_path / "runtime_config")
-    samples = paths.placement_correction / "samples"
-    samples.mkdir(parents=True)
-    (samples / "broken.json").write_text("{}", encoding="utf-8")
-
-    with pytest.raises(RuntimeConfigError, match="放置校正数据"):
+    with pytest.raises(RuntimeConfigError, match="放置高度偏移"):
         _prepare_runtime_config(root=paths.root)
 
 

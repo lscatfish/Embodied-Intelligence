@@ -14,8 +14,8 @@ WebGL、OptiX 不得各写一份解码逻辑。
   4 字节 big-endian，避免拼接歧义）——同一像素不同压缩编码得到同一资源身份，
   WebGL 增量纹理同步以它判「内容是否变化」；
 - 无上传图（encoded=None/空）是合法状态：生成本模块唯一的确定性占位卡
-  （240×180 白底黑框 `TASK <slot>`，cv2.putText——观感近似旧 JS 占位卡，关键
-  是确定性：同槽同指纹、跨槽不同）。
+  （212×300 白底黑框 `TASK <slot>`，A5 竖版比例，cv2.putText——观感近似旧 JS
+  占位卡，关键是确定性：同槽同指纹、跨槽不同）。
 
 原始上传字节仍是 GET API 与布局存档的无损真值——本模块不保存、不重编码原始
 字节；`source_digest = sha256(encoded)` 只用作缓存键避免重复解码。缓存为实例内
@@ -38,9 +38,11 @@ from simulator.world.errors import SimulatorError
 
 # 缓存上限（槽数固定 2，上限 8 覆盖「上传新图 + 布局来回切换」的工作集）
 _CACHE_LIMIT = 8
-# 占位卡画布（px）：观感对齐旧 JS 占位卡（240×180 白底黑框 + TASK n）
-_PLACEHOLDER_WIDTH = 240
-_PLACEHOLDER_HEIGHT = 180
+# 占位卡画布（px）：A5 竖版比例（148×210，短边沿 x、长边沿 y，#1423；212×300
+# ≈ 1.43px/mm——较旧 240×180/120×90mm 的 2.0px/mm 约降 28%，issue #1423 示例值），
+# 观感对齐旧 JS 占位卡（白底黑框 + TASK n）
+_PLACEHOLDER_WIDTH = 212
+_PLACEHOLDER_HEIGHT = 300
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,7 +161,7 @@ class CardTextureService:
         return snapshot
 
     def _placeholder(self, slot_index: int) -> CardTextureSnapshot:
-        """确定性占位卡：240×180 白底黑框 + TASK <slot>（同槽 fingerprint 稳定）。
+        """确定性占位卡：212×300 白底黑框 + TASK <slot>（同槽 fingerprint 稳定）。
 
         占位不进缓存（生成便宜且确定），跨槽因 slot_index 入画布与指纹都不同。
         """

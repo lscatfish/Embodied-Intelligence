@@ -38,7 +38,7 @@
 | `debug/` | 机械臂调试路由 |
 | `deploy/` | EAI_BOX 环境检测、部署包完整性与部署器（bridge_dist 日志/.env 读写） |
 | `e2e/` | 端到端冒烟与任务主链路 L2 联动：冒烟主链路（真实 TCP 客户端 ↔ 仿真双服务端）+ 任务一/任务二 orchestrator 全栈真实服务对象联动（任务二以注册表全任务 done 的 ALL_DONE 收口）；全栈 rig 装配共享 `linked_rig_testkit.py` |
-| `gui/` | Web 路由、日志查看器/心跳/可见性、预检、服务状态、放置校正/垂直度/航点区域接口、前后端契约 |
+| `gui/` | Web 路由、日志查看器/心跳/可见性、预检、服务状态、垂直度/航点区域接口、前后端契约 |
 | `infra/` | 基础设施：分级日志、lm_studio 锁、env 编辑、运行时关停、wait_until |
 | `net/` | TCP 行协议客户端、HTTP 客户端工厂（共享 SSLContext）、语音服务端点值对象 |
 | `speech/` | 语音全链路：ASR/TTS/VAD/唤醒/会话/协议/eai_bridge/服务管理；模型文件类 skipif 为环境在线性守卫，依赖资源注释登记 |
@@ -63,12 +63,13 @@
 - `embodied_agent/agent/testkit_data.py`：agent 测试数据单一事实源——点位名/位姿/fake 子点位只在此定义一次，step_testkit 装配与测试断言共用同一份符号。生产拥有的名字从生产常量 import 派生不重写（区主观察位经 `AREA_MAIN_STATIONS`，航点名经 `robot_protocol.waypoint_names`，fake 子点位名经生产公式 `sub_station_name` 派生，公式由 `agent/test_observation_stations.py` 锁定——改名实验时该文件红为合法红）。测试引用点位名/位姿一律经此模块符号，不手打字面量。
 - `embodied_agent/e2e/linked_rig_testkit.py`：联动 e2e 全栈装配单一事实源——仿真机械臂/视觉双服务端（共享 SimWorld）+ 相机模型真值发布 + 真实 RobotService/VisionService/WaypointManager 一体化搭建；e2e 目录内测试装配一律复用，不各自复制装配代码；相机模型合成经 `simulator/camera_ground_truth_testkit.py` 跨目录复用。
 - `embodied_agent/gui/payloads.py`：gui 测试请求体单一事实源——每端点族一个工厂函数（核心语义参数 + `**overrides`），实例化生产 Pydantic 请求模型并 `model_dump()`，字段名与默认值由生产模型单点拥有；gui 路由测试 HTTP 请求体一律经 payloads 工厂产出，不手写 dict。
-- `embodied_agent/vision/color_testkit.py`：vision 测试颜色名单一事实源——中文色名锚点（`ZH_RED` 等，测试侧唯一定义处）+ 英文色名自生产 `robot_protocol.colors.ZH_TO_EN` 派生（`EN_RED` 等，生产改名自动跟随）+ 英文六色全集 `COLORS_EN`；测试引用颜色名一律经此符号；数据集真值契约（检出数/像素/容差/照片名）留各测试文件。
+- `embodied_agent/vision/color_testkit.py`：vision 测试颜色名单一事实源——中文色名锚点（`ZH_RED` 等，测试侧唯一定义处）+ 英文色名自生产 `robot_protocol.colors.ZH_TO_EN` 派生（`EN_RED` 等，生产改名自动跟随）+ 英文全集 `COLORS_EN`（#1812 扩为九色；托盘域测试请用 `TRAY_COLORS_EN` 锁定六色）；测试引用颜色名一律经此符号；数据集真值契约（检出数/像素/容差/照片名）留各测试文件。
+- `embodied_agent/vision/vm/smoke_testkit.py`：vm 冒烟服务端测试装配单一事实源（#1836）——importlib 加载 tools vm_smoke_server 为模块级 `smoke`（全进程单次）+ `start_smoke_server`/`SmokeServerHandle` 起停收口；vm/ 目录测试消费 vm_smoke_server 一律经此模块，不各自加载。
 - `embodied_agent/vision/camera_model_testkit.py`：camera/ 域测试的场景常数与投影 oracle（project/flange_pose）单一定义处。
 - `embodied_agent/calibration/` 三个会话 testkit：`calibration_session_testkit.py`（homography/sweep 与 plane/session 会话共用的 Fake 替身与缺省点位映射，sweep 场景观察位由测试侧显式注入）、`testkit_verticality.py`（垂直度会话替身，gui 侧 `test_verticality_routes.py` 经 sys.path.insert 复用）、`compensation_testkit.py`（补偿会话共享装配）；同目录 `conftest.py` 提供 VISION_BACKEND=opencv 的 AppConfig fixture。会话测试装配一律经对应 testkit。
 - `embodied_agent/speech/speech_testkit.py`：语音客户端替身单一事实源——`FakeSpeechClient`（auto_finish 可控节奏、emit_wakeup/emit_asr 驱动事件链、calls/spoken/files 留痕），供 announcer 单测、agent 流程/step 装配、e2e 联动复用，可子类化覆盖时序；语音客户端 mock 一律复用此类，不各自复刻。
 - `embodied_agent/net/tcp_line_testkit.py`：假 TCP 行协议服务端单一事实源（issue #1297）——`FakeLineServer` 句柄（生命周期/端口/close 取消挂起 handler）+ 行回显（HOLD 挂起/首连即断）、延迟断开、读一行后挂起、持连接探活、拒连端口；net/agent/vision 测试树经 sys.path.insert 跨目录复用，假 TCP 服务端一律经此模块，不各自手写 `asyncio.start_server` 循环。
-- `simulator/sim_testkit_data.py`：simulator 测试数据单一事实源——航点透传标签 `SOURCE_AREA_OBS`/`TARGET_AREA_OBS` 只在此定义一次；名字为 building 侧生产航点常量的仿真镜像，受依赖方向约束（simulator 不依赖 embodied_agent）不做 import，改名需人工对齐；`sim_` 前缀避免与 agent 侧同名遮蔽。
+- `simulator/sim_testkit_data.py`：simulator 测试数据单一事实源——航点透传标签 `SOURCE_AREA_OBS`/`TARGET_AREA_OBS` 只在此定义一次；名字为 final 侧生产航点常量的仿真镜像，受依赖方向约束（simulator 不依赖 embodied_agent）不做 import，改名需人工对齐；`sim_` 前缀避免与 agent 侧同名遮蔽。
 - `simulator/sim_world_testkit.py`：simulator 世界操作测试共享助手（issue #1143，单一实现）——抓取几何常量与流程助手（`GRIP_Z`/`HOVER_Z`/`_down_pose`/`_descend_to`/`_grip_block`/`_tip_block_side`），曾在 tests/simulator 九处逐字复制；测试引用一律经此模块符号，改抓取/放倒口径只动本文件。
 - `simulator/render_testkit.py`：渲染测试共享替身——`FakeJpegRenderer`、`webgl_available()` 守卫、`start_panel_server`；`simulator/camera_ground_truth_testkit.py`：相机模型合成真值（含 round-trip 自检）。
 

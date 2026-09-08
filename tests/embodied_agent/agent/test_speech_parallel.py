@@ -65,8 +65,8 @@ class BlockingSpeech(FakeSpeechClient):
 
 
 _TASKS = [
-    AssemblyTask(seq=1, block_color="红", target_color="黄"),
-    AssemblyTask(seq=2, block_color="绿", target_color="红"),
+    AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+    AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红"),
 ]
 
 
@@ -118,7 +118,7 @@ class TestMotionDoesNotWaitForSpeech:
     async def test_capture_positions_1_first_pick_runs_while_opening_inflight(self, tmp_path, wait_until):
         """capture_positions=1（无建图）：总起句未播完时第 1 步抓放照样执行——
         #189 的"收口先于首次抓放"不变量被 #340 正式反转。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         assert ctx.config.capture_positions == 1  # make_ctx 默认单点路径
         events: list[str] = []
@@ -148,7 +148,7 @@ class TestAnnouncerFifo:
     @pytest.mark.asyncio
     async def test_preview_not_sent_until_opening_finished(self, tmp_path, wait_until):
         """总起句在途期间，步首预告已在步首触发但不得发出（FIFO 零重叠）。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_color="黄")]
+        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
         ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
         events: list[str] = []
         speech = _wire_blocking_speech(ctx, events)
@@ -180,7 +180,11 @@ class TestStopCancelsSpeech:
 
     @pytest.mark.asyncio
     async def test_stop_clears_queue_and_interrupts_inflight(self, tmp_path, wait_until):
-        """总起句在途 + 预告排队时喊停止：任务取消 + cancel_speak + 未播预告被丢弃 + stopped.wav 照播。"""
+        """总起句在途 + 预告排队时喊停止：任务取消 + cancel_speak + 未播预告被丢弃 + stopped.wav 照播。
+
+        GRIP 已发（pick 在途）时停止：取消路径 phase 留痕（总评审 F1）→
+        requires_reset → ERROR 停留，不自动释放/回原点；播报打断语义不变。
+        """
         # move_delay 拖慢运动：新流程无收口阻塞点，零延迟任务会在停止前跑完
         ctx, _, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=_TASKS, move_delay=0.3)
         events: list[str] = []
@@ -197,7 +201,9 @@ class TestStopCancelsSpeech:
 
             await orch.handle_stop()
 
-            assert orch.state == AgentState.IDLE
+            # pick 在途停止（总评审 F1）：机械臂状态待人工确认，ERROR 停留不自动复位
+            assert orch.state == AgentState.ERROR
+            assert "RELEASE" not in robot.commands  # 不在未知位置松开吸盘
             assert speech.cancelled == 1  # 停止路径必须掐断在途播报
             # 排队中的步首预告被清空丢弃：绝不补播
             assert not any(s.startswith("第") for s in speech.spoken)

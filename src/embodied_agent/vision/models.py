@@ -35,6 +35,11 @@ class VisionObject:
         if self.capture_pose is None:
             raise ValueError("capture_pose 未记录，无法合成抓取/放置位姿（应通过 VisionService 检测获取）")
 
+    def __log_summary__(self) -> str:
+        """日志摘要：颜色（子类）+坐标+角度完整（issue #268 角度不得被截断）。"""
+        color = getattr(self, "color", "")
+        return f"{type(self).__name__}({color} {self.x:.4f},{self.y:.4f} @{self.angle:+.2f}°)"
+
 
 @dataclass
 class BlockObject(VisionObject):

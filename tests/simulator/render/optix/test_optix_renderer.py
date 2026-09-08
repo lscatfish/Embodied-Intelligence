@@ -126,6 +126,11 @@ class TestLifecycle:
         assert len(native.render_calls) == 1  # 同一 snapshot 预热一帧（丢弃）
 
     def test_render_maps_frame_kwargs_from_snapshot(self, fake_native):
+        # 接线锁豁免注释（tests/AGENTS.md 核心纪律 2「断言只走公开接口，禁 ._ 私有」）：
+        # _RING_COUNT 是打印纹环条实例清单的环数常量单一源，此处仅取值派生
+        # 「25 基础 + 6 槽 × 环数 × 4 条」的装配一致性期望（与 test_params.py 同一
+        # 豁免模式），锁的是 params 常量与渲染实例清单恒一致，非参数值本身。
+        from simulator.render.optix.params import _RING_COUNT
         from simulator.render.optix.renderer import OptixRenderer
 
         snapshot = _snapshot()
@@ -135,7 +140,8 @@ class TestLifecycle:
         assert image is _FAKE_IMAGE  # native BGR 直传，无通道交换/拷贝
         kwargs = fake_native.last.render_calls[-1]
         assert kwargs["camera_eye"] == snapshot.camera.eye
-        assert len(kwargs["instances"]) == 25  # params 实例清单（见 test_params）
+        # params 实例清单（见 test_params）：25 基础 + 打印纹环条 6 槽 × 环数 × 4 条（#1347）
+        assert len(kwargs["instances"]) == 25 + 6 * _RING_COUNT * 4
         assert kwargs["wrist_on"] is snapshot.wrist_light
 
     def test_render_before_prepare_raises(self, fake_native):

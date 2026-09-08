@@ -94,7 +94,10 @@ class MockAI:
         if not self._assembly_tasks:
             return AssemblyResult(success=False, error="mock 无指令", raw="raw-empty")
         return AssemblyResult(
-            tasks=self._assembly_tasks, total=len(self._assembly_tasks), success=True, raw="raw-assembly"
+            tasks=self._assembly_tasks,
+            card_total=len(self._assembly_tasks),
+            success=True,
+            raw="raw-assembly",
         )
 
 
@@ -153,6 +156,11 @@ class RecordingRobot:
 
     async def place_at(self, target, speeds=None, *, tray_key=None):
         self.calls.append("place")
+        return True
+
+    async def place_oriented_at(self, target, carried, speeds=None):
+        """定向放置留痕（工包 E）：携带目标与持块姿态供序列测试断言。"""
+        self.calls.append(("place_oriented", target, carried))
         return True
 
 
@@ -415,8 +423,14 @@ class VmHeightSeam:
 
     VM 形态的 vision fake 混入本类获得 table_plane_touch_z / block_height_m /
     build_pick_target / build_place_target 四个高度接口；组装委托生产纯函数
-    （公式单点在 embodied_agent.vision.service，本类零复制）。
+    （公式单点在 embodied_agent.vision.service，本类零复制）。工包 E（#1814）
+    再加 surface_tasks_available：VM 后端无全局相机模型/平面存档，等高显式序列
+    不可用（executor 据此回落旧路径）。
     """
+
+    def surface_tasks_available(self) -> bool:
+        # VM 后端无全局相机模型概念（issue #1813）：等高任务几何不可用
+        return False
 
     def table_plane_touch_z(self):
         # VM 后端无台面存档（#590）：返回 None，放置深度不做本块高度抬升，保持旧语义
@@ -879,6 +893,10 @@ class FakeRobotService:
 
     async def place_at(self, target, speeds=None, *, tray_key=None):
         self.calls.append(("place_at", target, speeds))
+        return True
+
+    async def place_oriented_at(self, target, carried, speeds=None):
+        self.calls.append(("place_oriented_at", target, carried, speeds))
         return True
 
     async def goto_waypoint(self, name, speed_gear=None):

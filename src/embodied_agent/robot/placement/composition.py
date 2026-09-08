@@ -3,15 +3,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
-from embodied_agent.robot.placement.math import PickTarget
+from embodied_agent.robot.placement.math import CarriedOrientation, PickTarget, grip_eccentricity_offset_xy
 from robot_protocol.compensation_math import (
     RigidCorrection,
     ToolPushCorrection,
     apply_correction,
     apply_world_compensation,
 )
+from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 
 
@@ -86,3 +87,30 @@ def compose_place_pose(target: PickTarget, stack: PlacementCorrectionStack) -> R
             qz=pose.qz,
         )
     return pose
+
+
+def compose_oriented_place_pose(
+    target: PickTarget, carried: CarriedOrientation, stack: PlacementCorrectionStack
+) -> RobotPose:
+    """叠放定向放置位姿纯合成（工包 E，issue #1814）。
+
+    施加内容（按序）：
+
+    1. ``ΔRz = wrap90(target.angle − source.angle)``：物块随法兰刚体跟随，
+       绕世界 Z 的剩余旋转（模 90 就近，恒 ≤45°）把块边对齐承载块当前观测角——
+       旋转绕世界 Z，杯轴垂直性不被破坏；
+    2. base = ``carried.grasp_pose`` 平移到目标 xy/z：姿态整块沿用 pick 后实测
+       抓取姿态（已含就近对正与垂直度 ΔR），**不施加第二次垂直度**；
+    3. 杯尖偏心回退一次：``[Rz(目标曝光参考) − Rz(最终法兰)]·w``（与抓取侧
+       ``compute_pick_target`` 同一公式，基准取目标观测的拍照 rz）；
+    4. ``place_height_offset_m``：几何高度偏移，世界系标量最后直接加。
+
+    刻意不施加（叠放语义下无意义或有害）：板安全 yaw 与槽位学习 yaw（槽位
+    经验对自由承载块无效）、工具推压经验（叠放无槽壁推压场景）、第二次垂直度。
+    target.z 为接触口径米（build_stack_target 的 S+2H），不再叠加工具长度。
+    """
+    delta = wrap_yaw_deviation_deg(target.angle_deg - carried.source_angle_deg)
+    base = replace(carried.grasp_pose, x=target.x, y=target.y, z=target.z)
+    pose = apply_world_compensation(base, dx_m=0.0, dy_m=0.0, yaw_deg=delta)
+    dx, dy = grip_eccentricity_offset_xy(stack.grip_eccentricity_xy, target.capture_pose.rz, pose.rz)
+    return replace(pose, x=pose.x + dx, y=pose.y + dy, z=pose.z + stack.place_height_offset_m)

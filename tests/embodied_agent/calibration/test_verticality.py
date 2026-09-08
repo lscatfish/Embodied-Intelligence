@@ -36,16 +36,18 @@ from embodied_agent.calibration.verticality.session import (  # noqa: E402
     VerticalityCalibrationService,
 )
 from robot_protocol.compensation_math import RigidCorrection, apply_correction  # noqa: E402
-from robot_protocol.pose import RobotPose, quaternion_angle_deg, rotate_vector, rpy_to_quaternion  # noqa: E402
+from robot_protocol.pose import (  # noqa: E402
+    RobotPose,
+    quaternion_angle_deg,
+    quaternion_multiply,
+    rotate_vector,
+    rpy_to_quaternion,
+)
 
 
 def _approach_axis(pose: RobotPose) -> tuple[float, float, float]:
-    qw, qx, qy, qz = pose.quaternion
-    return (
-        2 * (qx * qz + qy * qw),
-        2 * (qy * qz - qx * qw),
-        1 - 2 * (qx * qx + qy * qy),
-    )
+    """姿态 z 轴（吸盘趋近轴）：复用生产 rotate_vector 原语，不手写旋转公式。"""
+    return rotate_vector(pose.quaternion, (0.0, 0.0, 1.0))
 
 
 class TestMeasureTiltCorrection:
@@ -75,7 +77,7 @@ class TestMeasureTiltCorrection:
         # 操作工把杯轴点动到世界正下方：R_jog·d = -ẑ（取最小调整，世界系预旋转）
         current_axis = rotate_vector(nominal_q, cup_axis)
         align = _minimal_rotation_quat(current_axis, (0.0, 0.0, -1.0))
-        jogged_q = _quat_mul(align, nominal_q)
+        jogged_q = quaternion_multiply(align, nominal_q)
         correction = measure_tilt_correction(reference_quaternion=nominal_q, jogged_quaternion=jogged_q)
         for rz_deg in (-130.0, -89.0, -20.0, 30.0, 44.0):
             synth_q = rpy_to_quaternion(NOMINAL_RX, NOMINAL_RY, math.radians(rz_deg))
@@ -109,17 +111,6 @@ def _minimal_rotation_quat(source, target):
     half = math.atan2(norm, dot) / 2.0
     axis = axis / norm * math.sin(half)
     return (math.cos(half), float(axis[0]), float(axis[1]), float(axis[2]))
-
-
-def _quat_mul(first, second):
-    aw, ax, ay, az = first
-    bw, bx, by, bz = second
-    return (
-        aw * bw - ax * bx - ay * by - az * bz,
-        aw * bx + ax * bw + ay * bz - az * by,
-        aw * by - ax * bz + ay * bw + az * bx,
-        aw * bz + ax * by - ay * bx + az * bw,
-    )
 
 
 class TestVerticalityStore:

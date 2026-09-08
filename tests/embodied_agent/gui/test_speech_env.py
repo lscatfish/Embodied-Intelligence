@@ -3,12 +3,19 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from embodied_agent.gui.ops.speech import box_env as speech_box_env
 from embodied_agent.gui.ops.speech import env as speech_env
+
+# payloads.py 同目录导入（issue #595，同 tools 测试纪律）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from payloads import speech_env_update  # noqa: E402
 
 # 路由集成测试的 client 共享 fixture 见 conftest.py（issue #683 装配单点）
 
@@ -92,7 +99,7 @@ def test_api_get_speech_env(client):
 
 
 def test_api_update_speech_env(client):
-    res = client.post("/api/speech/env", json={"wakeup_engine": "kws"})
+    res = client.post("/api/speech/env", json=speech_env_update("kws"))
     assert res.status_code == 200
     assert res.json()["box_env_synced"] is True
     assert "AUBO_SPEECH_WAKEUP_ENGINE=kws" in speech_env.ENV_PATH.read_text(encoding="utf-8")
@@ -102,7 +109,8 @@ def test_api_update_speech_env(client):
 
 
 def test_api_update_speech_env_rejects_invalid(client):
-    res = client.post("/api/speech/env", json={"wakeup_engine": "bogus"})
+    # 非法值探针走工厂：SpeechEnvUpdateRequest 只约束 str，非法引擎由路由 400 拒绝
+    res = client.post("/api/speech/env", json=speech_env_update("bogus"))
     assert res.status_code == 400
     assert not speech_env.ENV_PATH.exists()
     assert not speech_box_env.SPEECH_BOX_ENV.env_path.exists()

@@ -52,6 +52,8 @@ collision:
 # （原 JS 常量表 lights.js/pathtrace 已退役，参数全部搬进本节）。面板切换环境档/
 # 材质只改运行态（RenderState），不写回本文件。腕部光「开关」无 yaml 入口——
 # DO_00 协议（LIGHT_ON/LIGHT_OFF）独占；本节只有腕部光参数定义。
+# 内置回退表（src/simulator/config/mount.py DEFAULT_LIGHTING，文件缺失时使用）
+# 与本节逐键同值（#1418）；改值两处同改并同步测试锚。
 lighting:
   # 启动时激活的环境光档预设 id（必须在 presets 表内）
   active: default
@@ -60,11 +62,11 @@ lighting:
   # （每档预设须完整定义），空/缺失取内置默认表
   presets:
     default:
-      ambient: { color: "0xffffff", intensity: 0.6 }
+      ambient: { color: "0xffffff", intensity: 0.95 }
       sun:
         color: "0xffffff"
-        intensity: 1.0
-        position: [0.9, -0.9, 1.5]
+        intensity: 1.55
+        position: [0.9, 0.9, 1.5]
         target: [-0.2, 0.0, 0.0]
         cast_shadow: true
     dim:
@@ -72,7 +74,7 @@ lighting:
       sun:
         color: "0xffeedd"
         intensity: 0.45
-        position: [0.9, -0.9, 1.5]
+        position: [0.9, 0.9, 1.5]
         target: [-0.2, 0.0, 0.0]
         cast_shadow: true
     ambient_only:
@@ -80,25 +82,28 @@ lighting:
       sun:
         color: "0xffffff"
         intensity: 0.0
-        position: [0.9, -0.9, 1.5]
+        position: [0.9, 0.9, 1.5]
         target: [-0.2, 0.0, 0.0]
         cast_shadow: false
-  # 腕部光参数（相机旁 LED，真机实训台唯一受机器控制的光源；物理光强 candela，
-  # decay=2 反平方衰减下 0.55m 工作距离处照度 ≈ intensity / 0.55²）
+  # 腕部光参数（相机旁 LED，真机实训台唯一受机器控制的光源；物理光强 candela）。
+  # decay=1.0（#1348）：实测工作距离 0.25~0.6m 内真机出图曝光稳定（腕部 LED 带
+  # 扩散罩属近场扩展源，衰减慢于点源反平方）——decay=2 在 0.25m 近距观察位照度
+  # 虚高 ~4 倍，色块洗白/串色。decay 只影响 WebGL 两引擎（OptiX 无对应语义，见
+  # render/optix/params.py docstring）；intensity 不动（OptiX 换算锚 #1149 锁定）
   wrist:
     color: "0xfff2e0" # 暖白 LED
     intensity: 0.8
     angle: 0.6 # 半锥角 rad：0.55m 工作距离覆盖半径 ~0.38m（罩住台面工作区）
     penumbra: 0.4 # 锥边软化
-    distance: 0.0 # 0 = 无距离截断（衰减全由 decay 反平方表达）
-    decay: 2.0
+    distance: 0.0 # 0 = 无距离截断（衰减全由 decay 幂律表达）
+    decay: 1.0
     cast_shadow: true # 腕部光独立投影（关灯档下只亮腕部光时方块阴影仍真实）
     shadow: { map_size: 1024, near: 0.05, far: 2.0, bias: -0.0003, normal_bias: 0.005 }
   # 环境光主光阴影贴图参数（各档共用，仅开关随预设）：正交阴影相机罩住工作台全域
   shadow: { map_size: 2048, bound: 0.9, near: 0.2, far: 3.5, bias: -0.0003, normal_bias: 0.005 }
   # 路径追踪光配装换算（光栅 → PT 物理映射）：面积光尺寸决定阴影半影宽度；
   # 强度换算对照真机原始出图主会话目测定稿（环境偏弱 + 主光偏强）
-  pathtrace: { key_light_size: 0.5, env_intensity_scale: 0.65, key_intensity_scale: 6.5 }
+  pathtrace: { key_light_size: 0.65, env_intensity_scale: 0.80, key_intensity_scale: 6.5 }
 
 render:
   # CAPTURE 渲染后端（#923/#925 / ADR 0025）：webgl = 严格 WebGL（engine 指定
@@ -127,3 +132,10 @@ render:
   # 只改运行态，「保存」写回本键
   optix:
     profile: full_resolution
+
+# 托盘打印纹（#1350）：槽位同心方环框线线宽（米）。面板「托盘框线」区实时调节 +
+# 显式保存写回本节（同 #469 定案：调参不自动落盘）；缺省取内置默认 0.0002
+# （0.2mm），可调范围 0.0001~0.0006（0.1~0.6mm），越界拒绝。版式其余规格
+# （20 线/1mm 间距/首线 0.5mm）是任务书/真机实测规格（#1347），不可调
+tray_print:
+  ring_line_width: 0.0002

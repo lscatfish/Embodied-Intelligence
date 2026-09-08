@@ -11,13 +11,13 @@
 - `atomic_io.py` — 共享原子写：`write_json`/`write_text_atomic`/`write_json_verified`（临时文件+fsync+原子替换+可选写后校验）；会话恢复 marker 三件套（`write_session_marker`/`read_session_marker`/`clear_session_marker`，带 schema_version，版本不匹配按 `discard_stale` 二语义：删文件或抛错）；跨模块原子写与 marker 一律复用它，不得各抄一份
 - `env_edit.py` — `.env` 保留式编辑共享函数 `update_env`（大小写不敏感、替换保留原行写法、缺失键追加、尾换行保证）；`config.py::AppConfig.save` 与 `gui/ops/env_file.py`、`gui/ops/speech/env.py` 一律调用它，不得各抄一份编辑算法
 - `health.py` — `SystemHealthMonitor`：robot/vision/speech/eai_box/ai 健康快照、single-flight 探活与连续失败阈值防抖、`health.transition` 状态变化日志；探活入口经描述符注入（issue #398/#814）：`ProbeDescriptor`（evidence_source + 探活 callable + 可选 close 钩子），组合根注入 robot/vision/speech/ai 四项描述符，eai_box 走被动心跳；**新增服务 = `SERVICE_ORDER` 一行 + 组合根登记一个描述符**；`SERVICE_ORDER`/`SERVICE_LABELS` 是服务名单唯一来源，看门狗启停归组合根（issue #322）；speech 两段式探活整体在 `speech/client/health_probe.py::make_speech_probe` 适配器
-- `logging_utils.py` — `@logged` 装饰器（仅 async 方法）：方法级调用/结果/耗时/异常日志；业务方法默认 `info`（Web 可见），wire 级收发用 `level="debug"`（只进 `.log` 文件，Web 默认隐藏），异常自动 `{method}_error`（error，Web 必上浮）；`self._logger` 为 None 时回退进程默认 sink（组合根 `set_default_sink` 注入），未配置默认 sink 时 no-op。motion/flows 执行日志例外，见 [`motion/AGENTS.md`](motion/AGENTS.md)
+- `logging_utils.py` — `@logged` 装饰器（仅 async 方法）：方法级调用/结果/耗时/异常日志；业务方法默认 `info`（Web 可见），wire 级收发用 `level="debug"`（只进 `.log` 文件，Web 默认隐藏），异常自动 `{method}_error`（error，Web 必上浮）；`self._logger` 为 None 时回退进程默认 sink（组合根 `set_default_sink` 注入），未配置默认 sink 时 no-op。**对象摘要 = `__log_summary__` 显式协议（issue #1822）**：类型自行实现 `__log_summary__()` 即得专属稳定日志摘要（位姿坐标+四元数、目标/视觉物体坐标+角度），未实现回退 repr 截断；不得靠属性名猜类型（曾与 OriginReference 字段撞车）。motion/flows 执行日志例外，见 [`motion/AGENTS.md`](motion/AGENTS.md)
 - `net/tcp_line_client.py` — `TcpLineClient` 行分隔 TCP 基类（RobotClient（`robot/client.py`，LF）/VmClient（`vision/vm/client.py`，CRLF）共用）：锁内惰性重连+探活+连接/事务失败冷却+终止型 close；deadline 覆盖排队/建连/写/读全链路；显式状态机 COOLDOWN→（过期后首连）HALF_OPEN→READY，冷却期内快速失败。**公开契约**：`open`/`send_command`/`reset_cooldown`/`connect_blocked_reason`/`probe`/`disconnect`/`close` + 只读属性 `state`/`is_connected`/`command_busy`/`consecutive_comm_failures`/`host`/`port`/`timeout`；子类覆盖 `DELIMITER`/`probe_command`/`probe_ok`/`parse_response`；调参经构造注入；测试只锁公开面，不读写私有状态（issue #774）
 - `net/connection_lifecycle.py` — `ConnectionLifecycle` 连接生命周期值对象（纯状态无 I/O，issue #776）：冷却/单飞/在途建连任务/连接代次/终止关闭/连续通信失败计数/显式状态机的唯一存放处；迁移经命名方法（`begin_connect`/`connect_failed`/`invalidate_connection` 等），快速失败判定 `blocked_reason` 与探活捷径 `probe_shortcut` 为纯谓词
 - `net/http.py` — HTTP 客户端工厂：`shared_ssl_context()`（lru_cache 共享一份 certifi 验证 SSLContext）+ `new_async_client()`/`new_client()`；所有 httpx/openai SDK client 构造点一律走工厂（issue #355）
 - `net/speech_endpoints.py` — `SpeechEndpoints` 值对象（issue #410/#815）：HTTP 语音服务端点唯一权威定义（`port`/`pc_url`/`box_url(ip)`/`url_for_location`）；端口数字唯一字面来源 `SPEECH_HTTP_PORT`（8765），PC 主机单源 `PC_SPEECH_HOST`；9000 WS 事件端口、8081 日志 ingest 端口是不同概念，不在此
-- `ai/client.py` — `AIClient`（AsyncOpenAI，意图/场景/装配解析）
-- `ai/models.py` — `IntentResult`/`SceneResult`/`AssemblyTask`/`AssemblyResult` 数据类
+- `ai/client.py` — `AIClient`（AsyncOpenAI，意图/场景/装配解析）；`parse_assembly_json` 为装配解析唯一公开入口（issue #1809 扁平四字段契约，解析拆模块级纯函数）
+- `ai/models.py` — `IntentResult`/`SceneResult`/`AssemblyTask`（frozen 四字段+raw_seq）/`UnresolvedAssemblyStep`/`AssemblyResult`（card_total + 派生 executable/unresolved_total）数据类
 - `ai/prompts.py` — Prompt 模板集中管理
 - `debug/` — 模块级调试 REST API（`/api/debug/*`，机械臂手动调试，独立于业务路由）；`router.py::create_debug_router` 由组合根（`cli.py`）窄参数注入 motion_hub/waypoints/commit_config/context_provider，不 import gui、不穿透私有成员（issue #679）
 
@@ -31,7 +31,7 @@
 | `robot/` | 机械臂 async TCP 客户端与抓放服务、位姿合成 | [`robot/AGENTS.md`](robot/AGENTS.md) |
 | `vision/` | VM/MVS 双采图适配器 + VM/OpenCV 双检测后端（基坐标输出） | [`vision/AGENTS.md`](vision/AGENTS.md) |
 | `camera/` | 全局相机模型：多高度标定/畸变自标定/任意位姿解算 + 单文件持久化/指纹/热更新，vision 与 calibration 共同下游 | [`camera/AGENTS.md`](camera/AGENTS.md) |
-| `calibration/` | 标定数学与会话编排（放置校正/补偿/板位姿/垂直度/单应） | [`calibration/AGENTS.md`](calibration/AGENTS.md) |
+| `calibration/` | 标定数学与会话编排（补偿/板位姿/垂直度/单应） | [`calibration/AGENTS.md`](calibration/AGENTS.md) |
 | `motion/` | 运动动作目录、配置快照与流程语义（flows） | [`motion/AGENTS.md`](motion/AGENTS.md) |
 | `speech/` | 语音双模式全链路（PC 端/盒子端推理；ADR 0008） | [`speech/AGENTS.md`](speech/AGENTS.md) |
 | `gui/` | Web GUI：FastAPI + Socket.IO + Vue 3 前端 | [`gui/AGENTS.md`](gui/AGENTS.md) |

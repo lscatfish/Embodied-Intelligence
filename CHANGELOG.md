@@ -13,6 +13,48 @@
 ### Fixed
 *（待下次发布整理）*
 
+## [1.1.0-rc.1] - 2026-09-08
+
+> 实验性预发布版本。开发基自 v1.0.2 后由 building 切换至 final（building 紧急冻结，issue #1798），本版为 final 侧首次集成发布；主要承载 2026 总决赛等高九块适配（issue #1806/#1810 决策地图与总施工）。
+
+### Added
+- 总决赛等高九块与动态任务适配（工包 A-G，PR #1826）：等高 30mm 九色方块仿真建模、动态 N 次入槽 + M 次两层叠放、局部失败继续与准确完成报告、持块异常原位归还与恢复、现有多档扫点自动估计有效焦距。
+  - 有效焦距自动估计（issue #1811，工包 A）：结构列 Gram 分解估计内参、3 组分层留出质量闸、`estimated` 才发布（f/k 成对重参数化）、诊断随模型存档、GUI 三态展示。
+  - 九色分域颜色档案（issue #1812，工包 B）：九色词表（BLOCK/TRAY/BLOCK_ONLY）、`block_specs` 顶面规格单源、托盘消费点锁定六色、三色 HSV 仿真初值、catalog API 与前端唯一色表。
+  - 等高任务几何（issue #1813，工包 C）：`TaskGeometry` 四表面接触高度（T+H/S/S+H/S+2H）、表面检测双指纹闸、层判别、S+2H 复检门、原位四态检查、双帧携带判别、板锚点 S+H。
+  - 任务结果契约（issue #1809，工包 D）：AI 四字段（target_kind/target_color）分域解析、`summarize_steps` 三态唯一统计、仅全成功返 True、unresolved 占位。
+  - 两层叠放（issue #1814，工包 E）：`compose_oriented_place_pose` 定向放置（wrap90 一次施加/偏心一次回退）、`Workspace` PlacementRecord 单表、AssemblyStepState/phase、承载现拍 + 持块再测。
+  - 持块原位归还（issue #1815，工包 F）：`reset_checked` 严格复位回执、`AssemblyRecovery` 八步确定流程、`AgentState.ERROR` 首次接线 + MotionHub 闩（force 不可绕）、语音复位入口。
+- 仿真渲染真实性增强与总决赛仿真场景化移植（issue #1426 排期 12 票，PR #1803）：光照氛围对齐真机实拍（顶灯 IBL/主光/阴影软化）、色块打印质感斑驳、表面瑕疵程序纹理、托板泡沫板材质、通光量（曝光增益）面板可调、仿真相机焦距面板可调（FOV/fx 旋钮）、出图颗粒/噪声水平对齐真机实测（issue #1419）、逐块高度可调、九色方块建模（可选启用）、任务卡 A5 尺寸（148×210mm）、布局 schema v2（纯化摆位 + 与 profile 正交组合 + v1 自动迁移）、托盘框线线宽面板可调 + 4096 画布。
+- profile 设备档案系统（issue #1409）：存储层与 schema（`data/sim_profiles/` + 校验 + 激活指针）、面板 profile 选择器（新建/切换/保存）、既有旋钮收纳迁移（畸变 + 框线线宽 → profile）。
+- 单叠放 1+1 e2e 用例（PR #1845）：叠放步 S+2H 复检前回目标区观察位。
+
+### Changed
+- 开发基 building → final 迁移（issue #1798，PR #1799）：building 自 2026-09-06 紧急冻结，Agent 叙述与 CI 触发迁移至 final；同步移植技能变更（PR #1800，top-level-design 新增 / delegated-implement 收口补遗 / serial-issues 删除）与 Windows 符号链接基建（PR #1802，CLAUDE/.claude/skills 符号链接 + 检出自动重建）。
+- 标定形状收敛（issue #1820，PR #1827）：只保留每档 ≥8 点选项，与焦距估计留出下限一致。
+- 前端构建产物 dist 退出版本库（PR #1828，摘取 building 06164ff2，反转 #631）。
+- 对象摘要启发式改 `__log_summary__` 显式协议 + 恢复 `inspect_source_origin` 结构化日志（issue #1822，PR #1830）。
+- `origin_inspection` 基准帧环带块体剪影口径统一 + 四态子函数拆分（issue #1823，PR #1832）。
+- HomographyView 色值表统一消费颜色目录 store（issue #1824，PR #1833）。
+
+### Fixed
+- 报告 `dependency_seq` 完成/失败步补齐（issue #1844，PR #1847）：成功/失败步同样携带 dependency_seq 承载序号。
+- 共享色表还原为 final 六色（PR #1804）：修复 #1803 移植引入的九色污染。
+
+### Removed
+- 手动六自由度放置校正机制整套退役（issue #594，PR #1801/#1805）：校准模块退役、`PlaceHeightOffsetStore` 残留写接口删除（store 成真正只读）。
+- 焦距估计 1108.5 兜底常量删除（工包 A，issue #1811）。
+
+### Docs
+- final 总决赛适配规划与施工交接（issue #1806/#1817，#1817）。
+- 总决赛任务书移入与文档收口、场景覆盖对照表（issue #1816，工包 G）。
+- 施工交接细化要求文档（PR #1404）。
+
+### Tests
+- 测试质量全量扫描十票顺手修复（issues #1834~#1843，PR #1846）：恒真/零敏感断言、复刻生产数学、裸 sleep、源码文本级断言、退役残留、gui payloads 工厂缺口等收敛。
+- 测试卫生：跨文件私有装配 import 收敛 testkit（issue #1821，PR #1829）。
+- 总决赛 4+0 e2e 与场景覆盖对照表落地（issue #1816，工包 G）。
+
 ## [1.0.2] - 2026-09-03
 
 ### Added

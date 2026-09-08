@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""HSV 颜色块检测管线。对 6 种颜色使用完全相同的逻辑，仅阈值不同。"""
+"""HSV 颜色块检测管线。对所有颜色使用完全相同的逻辑，仅阈值不同。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,14 @@ from embodied_agent.vision.opencv.lighting import BOOSTED_CLOSE_KERNEL, boost_sa
 # 默认 HSV 阈值（H: 0-179, S/V: 0-255）。红色跨越 H=0/179 边界，用两组。
 # 橙/黄边界定在 24/25：gamma 洗白相机的黄色物块实测 H=25（issue #141），
 # 旧边界 25/26 会把黄块漏进橙色、黄色自身永远漏检。
+# 青/粉/棕为 #1812 追加三色：以仿真渲染 RGB（simulator/web/static/scene/entities.js
+# COLOR_RGB）中心转 HSV 各留裕量的工程初值——现场以观察位颜色档案采样为准，
+# 本表不宣称现场标定；新增三色允许人工矩形框采样，不依赖默认阈值先找到。
+# CYAN rgb(0,255,255)→H90/S255/V255；PINK rgb(255,105,180)→H165/S150/V255；
+# BROWN rgb(165,42,42)→H0/S190/V165。色相上与相邻六色同族（青↔绿、粉↔紫、
+# 棕↔红），默认粗检可能互相命中：同像素多色命中时，find_candidates 用「六色
+# 先入去重集」+「档案命中优先」消解（见 detection_service），真实区分靠观察位
+# 颜色档案，本表只作仿真/初始粗检参考。
 DEFAULT_THRESHOLDS: dict[str, list[dict[str, tuple[int, int]]]] = {
     "RED": [
         {"H": (0, 10), "S": (100, 255), "V": (100, 255)},
@@ -21,6 +29,9 @@ DEFAULT_THRESHOLDS: dict[str, list[dict[str, tuple[int, int]]]] = {
     "GREEN": [{"H": (41, 90), "S": (80, 255), "V": (80, 255)}],
     "BLUE": [{"H": (91, 130), "S": (100, 255), "V": (100, 255)}],
     "PURPLE": [{"H": (131, 169), "S": (80, 255), "V": (80, 255)}],
+    "CYAN": [{"H": (70, 110), "S": (140, 255), "V": (100, 255)}],
+    "PINK": [{"H": (150, 179), "S": (110, 255), "V": (100, 255)}],
+    "BROWN": [{"H": (0, 15), "S": (150, 255), "V": (90, 255)}],
 }
 
 _MIN_AREA_PX = 100

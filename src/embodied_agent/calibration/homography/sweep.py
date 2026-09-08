@@ -20,8 +20,10 @@ prepare / confirm / skip / view，无 run）；anchor 锚定前置到 start 旁�
    同样以 sweep_base_pose 为基准（issue #784——若以示教观察点 obs 求解，
    归中后 base ≠ obs 会使模型世界系整体平移 (base − obs)，抓放带恒定系统偏差）；
 3. review（必需）：复核——confirm 载荷带 ``{"index"}`` 为单点重扫、缺省即 finish
-   求解模型（含畸变自标定，结构化 DLT + Nelder-Mead）→ 质量闸 → 直接发布相机模型
-   （平面存档缺省，模块 2 plane/session 另行标定）。
+   求解模型（含畸变自标定，结构化 DLT + Nelder-Mead）→ 质量闸 → 有效焦距自动估计
+   闸（issue #1811：估计通过才发布，模型换算到估计焦距并随档诊断；估计不稳定/
+   不可辨识保留现有模型不发布）→ 直接发布相机模型（平面存档缺省，模块 2
+   plane/session 另行标定）。
 
 步骤间传递中间结果的唯一通道是会话状态对象（``CameraCalibrationSession``）上的
 显式字段（规范 §2.2 硬条款）；序列游标由 ``SequenceRunner`` 随会话持有（引擎不
@@ -58,7 +60,14 @@ from embodied_agent.calibration.homography.reachability import (
 )
 from embodied_agent.calibration.homography.scanner import SweepPointScanner
 from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
-from embodied_agent.camera.model import MIN_POINTS_PER_TIER, GlobalCameraModel, SweepTier
+from embodied_agent.camera.model import (
+    MIN_POINTS_PER_TIER,
+    GlobalCameraModel,
+    IntrinsicsQualityPolicy,
+    SweepTier,
+    estimate_calibrated_intrinsics,
+    renormalize_focal,
+)
 from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.vision.opencv.detection_service import DetectionService
@@ -399,7 +408,9 @@ class ReviewFinishStep(HomographyStep):
         # 抓放坐标带恒定系统偏差。序列守卫保证此处 sweep_base_pose 必设。
         reference_pose = replace(session.sweep_base_pose)
         image_size = await self._probe_image_size(session)
-        focal = float(getattr(deps.config, "camera_focal_px", 1108.5))
+        # 归一化初值（issue #1811）：强类型配置字段必有值，直读不兜底；只影响本轮
+        # 求解的去畸变归一化域，估计通过后模型发布估计焦距
+        focal = float(deps.config.camera_focal_px)
         # 标定求解是否解畸变（issue #670 期 1）：finish 活读 config（与 focal 同款）
         solve_distortion = bool(getattr(deps.config, "camera_distortion_solve", True))
         try:
@@ -465,6 +476,31 @@ class ReviewFinishStep(HomographyStep):
                 f"跨档一致性 {model.quality.tier_consistency_px:.2f}px 超阈值（{gate_px:.1f}px）"
                 "（第三列不共线/前两列不重合），疑似扫点期间方块被碰或朝向漂移，不带病入库——请重扫"
             )
+        # 有效焦距自动估计（issue #1811）：消费已过质量闸的最终候选模型，3 组确定性
+        # 分层留出验证估计质量。只有 estimated 才发布——估计不稳定/不可辨识时保留
+        # 现有已发布模型（无旧模型则保持未标定），不把归一化初值伪装成测量值；
+        # 会话保留在 review，可复核/重扫后重试。子集拟合的畸变状态取最终候选实际
+        # 状态（已被可辨识性闸收缩为零畸变的模型不得在子集重新解畸变）。
+        try:
+            intrinsics = await asyncio.to_thread(
+                estimate_calibrated_intrinsics,
+                model,
+                list(tiers),
+                image_size=image_size,
+                solve_distortion=solve_distortion and not distortion_gated,
+                policy=IntrinsicsQualityPolicy(heldout_gate_px=gate_px),
+            )
+        except Exception as exc:
+            # 与上方 calibrate 同款包装：数据退化已在协调入口内转为诊断状态，这里
+            # 兜住的是编程/环境异常（如 cv2 缺失），统一会话错误口径不裸抛 500
+            raise HomographySessionError(f"有效焦距估计异常: {exc}") from exc
+        if intrinsics.status != "estimated":
+            raise HomographySessionError(
+                f"有效焦距估计未通过（status={intrinsics.status}），模型未发布、已保留现有模型，"
+                f"可复核扫点后重试: {intrinsics.failure_reason}"
+            )
+        # 估计通过：模型换算到估计焦距（等价重参数化，几何逐点不变；issue #1811）
+        model = renormalize_focal(model, float(intrinsics.estimated_focal_px))
         # 覆盖度自检（issue #670 期 2，与期 1 闸互补——闸保不犯错，警告引导铺满）：
         # 入账户对像素到主点的最大半径低于 COVERAGE_WARN_RATIO × 图宽 → 远场
         # 单应/畸变外推无约束。只警告不阻断（数据本身可能仍合格）。
@@ -478,10 +514,12 @@ class ReviewFinishStep(HomographyStep):
             )
             warnings.append(coverage_warning)
             deps.log("camera_model_coverage_warn", coverage_warning)
-        stored = await asyncio.to_thread(deps.store.publish, model, plane_archives=None)
+        stored = await asyncio.to_thread(deps.store.publish, model, plane_archives=None, intrinsics_estimate=intrinsics)
         deps.log(
             "camera_model_finish",
             f"模型求解完成并发布: {confirmed_count} 点，重投影 {model.quality.reprojection_error_px:.3f}px，"
+            f"有效焦距估计 {model.focal_px:.1f}px（留出离散度 {intrinsics.subset_focal_spread:.2%}，"
+            f"留出误差 {intrinsics.heldout_rms_px:.3f}px），"
             f"畸变 {np.round(model.distortion, 5).tolist()}（平面存档缺省，待平面标定模块写入）",
         )
         for warning in warnings:
@@ -498,6 +536,7 @@ class ReviewFinishStep(HomographyStep):
             "point_count": confirmed_count,
             "warnings": warnings,
             "distortion_gated": distortion_gated,
+            "intrinsics_estimate": intrinsics.to_dict(),
         }
 
     def _collect_tiers(self, session: CameraCalibrationSession) -> list[SweepTier]:
@@ -721,26 +760,15 @@ class HomographySweepService:
             shape = resolve_shape(shape_name)
         except LookupError as exc:
             raise HomographySessionError(str(exc)) from exc
-        # 每档点数闸（issue #1042）：全局相机模型标定每档需 ≥MIN_POINTS_PER_TIER 点
-        # （工程鲁棒性阈值——4 点/档即唯一可解，但 4/5 点对噪声敏感，6 点是噪声均化 +
-        # 畸变可辨识 + 一致性冗余所需的保守点数，非求解数学下限），低点数形状
-        # （cross5=5 / grid2x2=4）records 上限封死、整场扫完也无法可靠 finish
-        # （会话不可挽救，只能 cancel 重开）——闸前移到 start 在 0 成本报错引导换形状。
-        # 每档 ≥6 是「本求解流程的属性」而非「形状的属性」：形状注册表与 plane 网格
-        # 扫点流程共用（只扫点不解算），低点数形状在 plane 流程仍合法，故不删形状、
-        # 不把阈值写进注册表。
-        if shape.total_points < MIN_POINTS_PER_TIER:
-            raise HomographySessionError(
-                f"形状 {shape.name} 每档 {shape.total_points} 点，低于全局相机模型标定的"
-                f"工程鲁棒性阈值（每档 {MIN_POINTS_PER_TIER} 点），扫完也难以保证可靠的"
-                f"求解质量——请改选每档不少于 {MIN_POINTS_PER_TIER} 点的网格"
-                f"（如 2×3 / 3×2 起步、九点、十六点）"
-            )
+        # 每档点数下限由形状注册表统一把关（issue #1820）：标定选项只保留每档 ≥8 点
+        # 形状——cross5（5 点）删出注册表、参数化网格 cols×rows<8 在 resolve_shape 即拒
+        # （LookupError → 0 成本报错引导换形状），低点数网格不再有建会话的可能
+        # （旧 start 点数闸 #1042 随 #1820 收敛为注册表规则，见 grid_shapes.MIN_SHAPE_POINTS）。
         # 对角点闸（issue #1295）：全局相机模型标定的角点实拍验证（scanner.
-        # _fit_steps_to_frame）依赖对角点取各轴最坏位移；无对角点形状若通过点数闸
-        # 静默进入验证会零次执行直接放行——兜底网漏洞。与点数闸同语义：「本求解
-        # 流程的属性」而非「形状的属性」，不写进注册表。正常顺序下 cross5 先被
-        # 点数闸拦截，本闸只为未来「≥6 点无对角点」形状服务。
+        # _fit_steps_to_frame）依赖对角点取各轴最坏位移；无对角点形状若进入验证
+        # 会零次执行直接放行——兜底网漏洞。「本求解流程的属性」而非「形状的属性」，
+        # 不写进注册表。当前注册形状（grid3x3/ring8/grid4x4/参数化矩形）全有对角点，
+        # 本闸只为未来无对角点形状（十字族）服务。
         if not shape.has_diagonal_corners():
             raise HomographySessionError(
                 f"形状 {shape.name} 无对角点，全局相机模型标定的角点实拍验证依赖对角点"

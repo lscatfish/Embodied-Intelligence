@@ -95,6 +95,34 @@ class Task2Motion(MotionFlowBase):
             tray_key=tray_key,
         )
 
+    async def place_on_block(self, target, carried) -> bool:
+        """叠放定向放置（工包 E，issue #1814）：按持块姿态对齐承载块当前观测角。
+
+        档位复用放置三键（approach/descend/ascend），无新目录项；不收 tray_key
+        （叠放目标无槽位补偿语义）。
+        """
+        action_ids = (
+            MotionActionId.TASK2_PLACE_APPROACH,
+            MotionActionId.TASK2_PLACE_DESCEND,
+            MotionActionId.TASK2_PLACE_ASCEND,
+        )
+        self._log("place_on_block", *action_ids)
+        return await self._robot.place_oriented_at(target, carried, self._pick_place_speeds(action_ids))
+
+    async def return_to_source(self, target, carried) -> bool:
+        """持块定向归还原位（工包 E，issue #1814）：恢复链积木，工包 F 消费。
+
+        保持抓取姿态回到源位释放（不走槽位补偿）；正常序列不调用——成功归还不
+        写放置关系、原步骤仍失败，处置归恢复票。
+        """
+        action_ids = (
+            MotionActionId.TASK2_PLACE_APPROACH,
+            MotionActionId.TASK2_PLACE_DESCEND,
+            MotionActionId.TASK2_PLACE_ASCEND,
+        )
+        self._log("return_to_source", *action_ids)
+        return await self._robot.place_oriented_at(target, carried, self._pick_place_speeds(action_ids))
+
     async def reobserve_target(self) -> bool:
         return await self._goto_waypoint(
             "reobserve_target",

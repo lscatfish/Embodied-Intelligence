@@ -4,11 +4,15 @@
 参考真实拍照位（docs/design/coordinate-system.md §1：法兰位于基坐标系
 X=-0.502, Y=-0.018, Z=0.588、法兰朝下）反推的自洽摆位：工作台中心就放在
 拍照位正下方的负 X 区域，方块散摆在相机视野覆盖的台面来源区，托盘在
-工作台局部 +X 侧。randomize_layout 在此基础上做种子化扰动。
+工作台局部 +X 侧，两张任务卡在托盘两侧（工作台局部 ±Y，A5 时代外推到
+y=±0.22、避开托盘板角部——默认机位下「完整可见 + 不重叠」无解、取可见性
+上界的推导见 DEFAULT_CARD_Y 注释处）。randomize_layout 在此基础上做
+种子化扰动。
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING
 
 from robot_protocol.pose import RobotPose
@@ -42,15 +46,90 @@ _DEFAULT_BLOCKS: tuple[tuple[BlockColor, float, float, float], ...] = (
     (BlockColor.PURPLE, -0.10, 0.10, 0.0),
 )
 
+# 追加三色默认散摆（#1421 总决赛九块模式）：28mm 块插在六块网格空隙——
+# 与六块最小中心距 0.05（> 两半边长和 0.029），互不压板/卡（托盘在 +X 侧 0.18、
+# 任务卡 (0.05, ±0.22)），默认布局即 3D 无重叠（任务卡与托盘板几何验算见
+# DEFAULT_CARD_Y 注释）
+_DEFAULT_EXTRA_BLOCKS: tuple[tuple[BlockColor, float, float, float], ...] = (
+    (BlockColor.CYAN, -0.15, -0.05, 0.15),
+    (BlockColor.PINK, -0.15, 0.05, -0.15),
+    (BlockColor.BROWN, -0.05, 0.00, 0.05),
+)
+
+# 默认块高度（米，#1816 默认等高）：缺 profile 物块参数覆盖时，九块默认统一 30mm
+# 高度——前六色顶面边长 30mm、青/粉/棕 28mm 只表示顶面尺寸、不表示高度（#1330
+# 口径：顶面规格不能推导成高度）；等高 = 「共用同一触摸标定高度」。旧 #1422 按色
+# 确定性微差（九块 24~32mm 互异）已退役。逐块调参能力保留：profile blocks 节
+# （{color: {height}}）经 resolved_block_heights 覆盖任意颜色高度（10~60mm 量程，
+# validate_block_height 单源校验）。
+DEFAULT_BLOCK_HEIGHT = 0.030
+# 默认高度唯一数据源（米）：默认布局各块的高度统一等高（构造期落进 Block.height；
+# profile 物块参数节缺节/缺色时世界块取本值）
+DEFAULT_BLOCK_HEIGHT_BY_COLOR: dict[BlockColor, float] = {color: DEFAULT_BLOCK_HEIGHT for color in BlockColor}
+
+
+def resolved_block_heights(
+    profile_blocks: Mapping[str, Mapping[str, object]], world_colors: Iterable[BlockColor]
+) -> dict[BlockColor, float]:
+    """profile 物块参数节 → 当前世界逐块高度（#1422 单源解析，runner 启动装配与
+    面板「重置为档案值」共用——同一功能禁止重复实现）。
+
+    默认布局高度（DEFAULT_BLOCK_HEIGHT_BY_COLOR）打底，档案 blocks 节
+    （{color: {height}}）覆盖给定颜色；档案中不存在于当前世界块集的颜色跳过
+    （六块世界载九块档案只应用子集，不把启动/重载打成损坏错误）。
+    """
+    present = set(world_colors)
+    heights = {color: DEFAULT_BLOCK_HEIGHT_BY_COLOR[color] for color in present}
+    for color_name, spec in profile_blocks.items():
+        try:
+            color = BlockColor(color_name)
+        except ValueError:
+            continue  # profile 存储层 schema 已拒非法颜色；此处防御性跳过
+        if color in present:
+            heights[color] = float(spec["height"])
+    return heights
+
+
 # 托盘默认位姿（工作台局部 +X 侧）
 TRAY_DEFAULT_X = 0.18
 TRAY_DEFAULT_Y = 0.0
+
+# 任务卡默认摆位（工作台局部系，yaw=0；A5 卡半尺寸 CARD_HALF_X=0.074 /
+# CARD_HALF_Y=0.105，#1423）。历史值 (0.05, ±0.16) 在 A4 时代（半尺寸 0.06×0.045，
+# 卡 y 下缘 0.115 对板 y 上缘 0.105 净空 10mm）与托盘板不相交；#1423 改 A5 后卡
+# 前缘探入托盘板角部（横 92.5mm × 纵 50mm 重叠，评审 S-2）。今值 (0.05, ±0.22)
+# 的几何验算（工作台局部系，长度单位 mm；托盘板矩形 = 托盘中心 (0.18, 0) ±
+# Plate 半宽 (148.5, 105)，即 x∈[31.5, 328.5]、y∈[-105, 105]）：
+# - 卡 x∈[-24, 124] 与板 x∈[31.5, 328.5] 有交集，但卡 y∈[115, 325] 与板 y 无
+#   交集 → 矩形不相交，垂直间隙 10mm（矩形不相交 ⇔ 至少一轴无交集）；
+# - 方块散摆区（默认摆位：x ≤ −0.05；九块模式 brown (−0.05, 0, yaw=0.05) 的旋转
+#   角点最大 x ≈ −35.3，六块模式最大角点 x ≈ −82.3）：卡 x 下缘 −24 > 块 x 上缘
+#   −35.3 → x 向分离，间隙 ≈11mm（y 向块上缘 ≈ +116.4（黄块 yaw 微转角角点投影）
+#   距卡 y 下缘 115 仅 1.4mm，故以 x 分离为准）；
+# - 两卡互不重叠：y 区间 [115, 325] 与 [-325, -115] 间距 110mm；
+# - 围栏/台面（±600）：卡外缘 x=124、y=325 均在界内，中心落在面板拖拽钳制界
+#   （x ±526 / y ±495，clamp_point_to_fence 同口径）内；
+# - 默认腕部相机（工具头悬停工作台中心正上方；默认安装参数 dy=0.056 使台面可见
+#   四边形为 x∈[-339, 339]、y∈[-282, +170] 的不对称视野，中心偏 −y）：
+#   **「完整可见 + 不与板/方块重叠」在默认机位下无解**——视野 y 上缘 +170/下缘
+#   −282（不对称），而板（y ±105）/方块散摆区（y ±116）占住视野中央，卡须
+#   |y| ≥ 210 才离板；完整可见界则因视野不对称分卡而有差：y+ 卡需 y ≤
+#   170 − 105 = 65、y− 卡需 |y| ≤ 282 − 105 = 177，均小于离板必需 |y| ≥ 210
+#   → 无解（不取两界均值——65/177 是两张卡各自的真实界）。A4 旧值
+#   (0.05, ±0.16) 也只是 ~55% 部分可见（从来不是完整可见）。本值在对称约束下
+#   取可见性上界：y+ 卡可见占比 ≈26%（实测 41×61 网格采样）、y− 卡 ≈79%
+#   （视野不对称）；候选 (0.05, ±0.28) 实测 slot 1（y+）卡完全出框（四角
+#   v∈[−975, −23]，0 像素），y− 卡在该位仍约 51% 可见（四角 v∈[1563, 2515]）
+#   ——e2e 拍照链路测试改悬停机位后与默认卡位几何解耦。
+DEFAULT_CARD_X = 0.05
+DEFAULT_CARD_Y = 0.22
 
 
 def default_world(
     seed: int | None = None,
     mount: ToolheadMount | None = None,
     collision_limits: CollisionLimits | None = None,
+    nine_blocks: bool = False,
 ) -> SimWorld:
     """构造默认布局的仿真世界。seed 为世界级微扰随机源（release 落点抖动）。
 
@@ -58,6 +137,11 @@ def default_world(
     相机六参数进 ToolHead，吸盘下垂距离/倾角/静止长度进弹簧模型。
     collision_limits 为运动碰撞钳制超限阈值（issue #444 票 06，缺省取内置默认；
     测试可注入小阈值触发超限事件）。
+    nine_blocks 为总决赛九块模式（#1421）：在六块基础上追加青/粉/棕 28mm 块
+    （EXTRA_BLOCK_COLORS，无托盘槽位、只散摆台面）；块集选择由调用方在构造期
+    定死，reset 跟随当前世界块集（SimWorld 层处理）。
+    #1422 起默认逐块高度可调（DEFAULT_BLOCK_HEIGHT_BY_COLOR；#1816 默认等高 30mm）；
+    # profile 物块参数节覆盖于装配期经 apply_block_heights 应用到世界块。
     """
     if mount is None:
         # ToolheadMount 延迟导入：解 config.mount ⟲ world 包环（issue #527）——
@@ -90,11 +174,18 @@ def default_world(
             tilt_sy=mount.suction_tilt_sy,
         ),
     )
-    blocks = [Block(color=color, x=x, y=y, yaw=yaw) for color, x, y, yaw in _DEFAULT_BLOCKS]
+    default_blocks = _DEFAULT_BLOCKS + (_DEFAULT_EXTRA_BLOCKS if nine_blocks else ())
+    # 逐块高度（#1422/#1816）：默认布局各块高度统一等高 30mm
+    # （DEFAULT_BLOCK_HEIGHT_BY_COLOR），构造期落进实体；profile 物块参数节覆盖时经
+    # SimWorld.apply_block_heights 在装配期替换。
+    blocks = [
+        Block(color=color, x=x, y=y, yaw=yaw, height=DEFAULT_BLOCK_HEIGHT_BY_COLOR[color])
+        for color, x, y, yaw in default_blocks
+    ]
     tray = Tray(x=TRAY_DEFAULT_X, y=TRAY_DEFAULT_Y, yaw=0.0)
     task_cards = [
-        TaskCard(slot_index=1, x=0.05, y=0.16, yaw=0.0),
-        TaskCard(slot_index=2, x=0.05, y=-0.16, yaw=0.0),
+        TaskCard(slot_index=1, x=DEFAULT_CARD_X, y=DEFAULT_CARD_Y, yaw=0.0),
+        TaskCard(slot_index=2, x=DEFAULT_CARD_X, y=-DEFAULT_CARD_Y, yaw=0.0),
     ]
     return SimWorld(
         workbench=workbench,
