@@ -543,6 +543,8 @@ class TestTaskRunReport:
         report = self._read_report(tmp_path)
         assert [step["status"] for step in report["steps"]] == ["completed", "failed"]
         assert report["steps"][1]["reason"] == "surface_backend_unavailable"
+        # #1844：block 目标 failed 步同样携带承载步骤序号（红入黄槽 = 第 1 步）
+        assert report["steps"][1]["dependency_seq"] == 1
         assert robot.commands.count("GRIP") == 1  # 只有 tray 步发起运动
 
     @pytest.mark.asyncio

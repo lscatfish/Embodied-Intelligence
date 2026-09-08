@@ -429,8 +429,8 @@ class TestFinalsSingleStack:
         stack_step = report["steps"][1]
         assert stack_step["target_kind"] == "block"
         assert stack_step["target_color"] == "蓝"
-        # dependency_seq 现行契约仅在 blocked 路径填充（task.py 依赖阻断分支），
-        # 完成步为 None——成功路径不锁该字段
+        # dependency_seq 契约（#1844）：block 目标步（含成功）携带承载步骤序号
+        assert stack_step["dependency_seq"] == 1
         # 解析 JSON：四字段契约 + 叠放步 target_kind=block
         parsed = _load_assembly_json(stack.evidence_dir)
         assert parsed["card_total"] == 2
