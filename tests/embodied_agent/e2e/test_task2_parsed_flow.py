@@ -20,29 +20,34 @@ grip_press=0.010——照抄 test_task2_linked_flow/test_finals 抓放先例；�
 链路 VisualSearcher 视觉搜索应消化首拍失败；若实测仍失败按主代理口径「如实
 失败不改数据表」，失败详情（步/门/日志/检测证据）写进交付报告裁决开 issue。
 
-目标区补充站位（#1851 复验裁决，依据 #1854 评论
-https://github.com/lscatfish/Embodied-Intelligence/issues/1854#issuecomment-5725878505）：
-target_area_obs 单站位对托盘 row1 三槽（蓝/紫/绿）FOV 覆盖不足（实测贴帧底缘
-裁切/出帧）——观测站位 schema 本就支持 sub_stations（ADR 0014「现场加站位不动
-代码」），E2E 侧补「正对板心高位机位」= 假设现场配置正确（与 settle/速度覆盖
-同性质），真机 row1 可见性归 #1854/#1825。站位经生产公开通道接入
-（ObservationStationStore.add_sub_station 自动命名 target_sub_1——自动命名公式
-是生产单一事实来源，不手写站位名/不直改 JSON）；位姿定值见 TARGET_WIDE_POSE
-（VirtualCamera 生产投影验证六槽印刷四角完整落帧，投影断言在
-test_calibration_replayed_and_published）。同性质部署参数一并补齐：开局建图
-（run_parsed_tasks 显式步——直驱跳过 start() 须补，站位注入 wide；缺省主位
-只建 row0 3/6 槽，row1 色搜索恢复恒 NO_PRIOR）与颜色档案（fixture 从 wide
-站位真实帧经生产采样链 sample_color_region 生成，owner=target_area_obs——
-建图只采纳有档案的颜色）；AssemblyWorkspace 接 log（生产装配同款，board_follow
-裁决日志可诊断）。
+主观察位重示教 + 双观察点深查配置（#1851 本轮定稿，#1854 修复路径）：
 
-**当前状态（wide/建图/档案接线后仍 3 failed，如实留档待裁决）**：seq=1/4/5
-completed、row1 三槽（蓝/紫/绿）搜索闭环实证；剩余三个独立问题——①seq=2
-row0 目标槽 + 同色块已放置场景：首拍消歧失败进搜索，搜索首站 target_area_obs
-命中即早停（池 ≥3 即停），row0 三槽共线不可重建板位姿 → tray_pose_uncertain
-（生产恢复链与部分可见首站的组合缺陷，src 层，测试侧无注入点）；②seq=3
-#1854 source 侧橙源块裁切正式触发（源区单站位搜索 exhausted）；③seq=6 紫块
-抓取序列异常深查「携带状态无法确认」halted。详见 #1851 交付报告。
+- **覆盖示教**（修前轮问题①②）：runtime 示教 target_area_obs/source_area_obs
+  两主位对工作面 FOV 覆盖不足（target row1 三槽裁切、source 橙块贴帧缘）——
+  fixture 内把两主位**重示教**到全可见机位（TARGET_WIDE_POSE/SOURCE_WIDE_POSE，
+  生产 VirtualCamera 投影验证：目标区六槽印刷四角+中心全落帧、源区九块顶面
+  四角+中心最小余量 505px），模拟「现场把主观察位重示教到全可见」（#1854
+  真机修复路径，与 settle/速度覆盖同性质的部署参数假设）。
+- **深查双观察点**（修前轮问题③的配置维度）：recovery 深查携带两帧检查需要
+  同姿态、横向基线 ≥2cm 的第二观察点（CarriedInspectionPolicy），单站位配置
+  下深查必「不猜去向」halted（真机现场同缺口）。原 runtime 示教位姿先落
+  子观察点点位（生产公开通道 ObservationStationStore.add_sub_station 自动命名
+  target_sub_1/source_sub_1，不手写名/不直改 JSON）再覆盖主位——现场正确
+  配置语义 = 主位全可见 + 备位（原示教位姿）供深查双帧横向基线
+  （target 基线 0.119m / source 0.059m，同示教族姿态）。
+- **颜色档案（双机位采样）**（沿用前轮部署参数 + 本轮补归中机位）：远机位
+  样本从重示教后的目标区主位真实帧采（owner=target_area_obs，与主位同标定
+  属主）；归中机位样本逐块正对块顶采样——复检归中后块顶在工具头阴影 + 近距
+  腕灯下 S/V 漂移（实测紫 S 223→159），单远景样本的 strict/relax 级联够不到
+  → 前轮 seq=6「精拍未检测到目标」根因；多采样是生产标定页既定用法
+  （merge_samples 远景/近景混采按样本独立开窗）。建图走缺省
+  DEFAULT_TRAY_MAPPING_STATION（主位已全可见）。AssemblyWorkspace 接 log
+  （生产装配同款，board_follow 裁决日志可诊断）。
+
+**当前状态（本轮修复后待实测复核）**：前轮三问题（①row0 目标槽同色歧义
+恢复在部分可见首站早停 3 共线槽不可重建、②#1854 source 侧橙源块裁切
+搜索 exhausted、③紫块抓取后深查 halted）经主位重示教 + 双观察点接线修复；
+seq=2 复检 failure 值提取与根因裁决见交付报告。
 
 预算口径：每测试独立 @pytest.mark.timeout(220)（硬顶即 pyproject）；单步抓放
 ~15~30s（test_finals 基线），6~7 步场景 90~210s，实测墙钟分段见 devlog。
@@ -64,9 +69,9 @@ import numpy as np
 import pytest
 import pytest_asyncio
 
-from robot_protocol.colors import TRAY_COLORS_ZH, to_en
+from robot_protocol.colors import TRAY_COLORS_ZH, to_en, to_zh
 from robot_protocol.pose import RobotPose, quaternion_angle_deg
-from robot_protocol.waypoint_names import TARGET_AREA_OBS
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
 from simulator.render.camera import VirtualCamera
 from simulator.world.entities import BlockState
 from simulator.world.layout import DEFAULT_BLOCK_HEIGHT
@@ -89,10 +94,7 @@ from trace_recorder import TraceRecorder  # noqa: E402
 from embodied_agent.agent.context import AgentContext  # noqa: E402
 from embodied_agent.agent.evidence import EvidenceStore  # noqa: E402
 from embodied_agent.agent.registry import task2_factory  # noqa: E402
-from embodied_agent.agent.tasks.assembly.prior import (  # noqa: E402
-    AssemblyPositionPriorBuilder,
-    MappingStation,
-)
+from embodied_agent.agent.tasks.assembly.prior import AssemblyPositionPriorBuilder  # noqa: E402
 from embodied_agent.agent.tasks.assembly.report import summarize_steps  # noqa: E402
 from embodied_agent.agent.tasks.observation_stations import ObservationStationStore  # noqa: E402
 from embodied_agent.agent.workspace import AssemblyWorkspace  # noqa: E402
@@ -105,14 +107,28 @@ from embodied_agent.vision.opencv.color_profile import sample_color_region  # no
 # 布局 fixture 根（与 linked_rig_testkit 同目录推导；受版本控制数据，#1850）
 _LAYOUT_FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "sim_layouts"
 
-# 目标区补充站位（#1851 复验裁决）：正对板心高位机位——光心 = 板心基系
-# (−0.207, −0.174)（托盘局部 (0.2954, −0.1563) 经工作台反算），示教族姿态下
-# 相机偏移 R 第一列 = 基 −Y → 法兰 y = 板心 + 0.10；z=0.35（60° HFOV 下 v 半宽
-# 0.135/u 半宽 0.202，六槽印刷 footprint 含余量完整落帧，生产投影验算见
-# test_calibration_replayed_and_published；姿态四元数 = runtime 示教族同值）
+# 主观察位重示教目标值（#1851 本轮定稿 / #1854 修复路径）：正对板心高位机位——
+# 光心 = 板心基系 (−0.207, −0.174)（托盘局部 (0.2954, −0.1563) 经工作台反算），
+# 示教族姿态下相机偏移 R 第一列 = 基 −Y → 法兰 y = 板心 + 0.10；z=0.35（60° HFOV
+# 下 v 半宽 0.135/u 半宽 0.202，六槽印刷 footprint 含余量完整落帧，生产投影
+# 验算见 test_calibration_replayed_and_published；姿态四元数 = runtime 示教族同值）
 TARGET_WIDE_POSE = RobotPose(
     x=-0.207,
     y=-0.174 + 0.10,
+    z=0.35,
+    qw=0.0006080000746982858,
+    qx=0.7069490868550632,
+    qy=-0.7072640868937637,
+    qz=-0.00036100004435210716,
+)
+
+# 源区主位重示教目标值（同 #1854 修复路径，对称方案）：光心 = 源区九块簇中心
+# 基系 (−0.20, 0.07)（簇 y 展布 [−0.01, 0.15]）→ 法兰 y = 中心 + 0.10；z=0.35
+# 下九块顶面四角+中心最小帧缘余量 505px（orange），生产投影验算在
+# test_calibration_replayed_and_published；托盘（最近槽 y≈−0.086）出帧
+SOURCE_WIDE_POSE = RobotPose(
+    x=-0.20,
+    y=0.17,
     z=0.35,
     qw=0.0006080000746982858,
     qx=0.7069490868550632,
@@ -151,17 +167,16 @@ def _reset_world_to_bj1_3(rig) -> None:
     rig.world.apply_block_heights({block.color: DEFAULT_BLOCK_HEIGHT for block in rig.world.blocks})
 
 
-async def run_parsed_tasks(runner, tasks, *, motion, workspace, prior_builder, mapping_stations=None) -> tuple:
+async def run_parsed_tasks(runner, tasks, *, motion, workspace, prior_builder) -> tuple:
     """测试侧驱动（不进生产）：清局 → 开局建图 → 逐条 execute_one，收集 StepOutcome。
 
     建图步对齐 start() 生产前置（task.py 在拍照解析后调 ``_position_prior.build``；
     直驱跳过 start() 则须显式补——否则 tray_constellation 空，搜索恢复的
-    resolve_recovery 恒 NO_PRIOR 中止）。mapping_stations 注入 wide 站位
-    （#1851 复验裁决：建图须在能看全板的站位做；缺省 DEFAULT_TRAY_MAPPING_STATION
-    = target_area_obs，row1 三槽不可见只能建 3/6 槽）。
+    resolve_recovery 恒 NO_PRIOR 中止）。建图走缺省 DEFAULT_TRAY_MAPPING_STATION
+    （target_area_obs 主位——fixture 已重示教到全可见机位，六槽可全建）。
     """
     workspace.reset_game()
-    await prior_builder.build(list(tasks), motion=motion, stations=mapping_stations)
+    await prior_builder.build(list(tasks), motion=motion)
     outcomes = []
     total = len(tasks)
     for task in tasks:
@@ -187,12 +202,6 @@ def _prior_builder(ns):
         log=lambda action, message, level="info": ns.ctx.log("agent", action, message, level),
         cancel=ns.ctx.cancel,
     )
-
-
-def _wide_mapping_station(ns):
-    """建图站位 = 目标区补充站位（#1851 复验裁决）：wide 一帧看全六槽（缺省
-    target_area_obs 只能建 row0 3/6 槽，row1 色搜索恢复恒 NO_PRIOR）。"""
-    return (MappingStation(ns.wide_station, TARGET_AREA_OBS, "tray"),)
 
 
 def _prepare_scene(ns, scene: str) -> Path:
@@ -342,23 +351,76 @@ async def parsed_rig(calibrated, tmp_path_factory, runtime_config_root: Path):
         gui=None,
         logger=recorder,
     )
-    # 目标区补充站位接线（#1851 复验裁决，见模块 docstring）：生产公开通道——
-    # add_sub_station 自动命名（单一事实来源）+ waypoints 示教；场景重摆不动它
-    wide_name, wide_note = ctx.stations.add_sub_station("target", occupied_names=rig.waypoints.list_all())
-    rig.waypoints.set(wide_name, TARGET_WIDE_POSE, note=wide_note)
-    # 颜色档案部署参数补齐（#1851 复验裁决，与补站位同性质）：开局建图只采纳
-    # 有颜色档案的颜色（position_prior_colors），现场经颜色标定页按观察位采样——
-    # 测试侧同生产链从 wide 站位真实帧采样（sample_color_region 采样原语），档案
+    # ── 主观察位重示教 + 深查双观察点接线（#1851 本轮定稿，见模块 docstring） ──
+    # 生产公开通道：先取 runtime 原示教位姿落两区子观察点（add_sub_station 自动
+    # 命名是单一事实来源；备位供 recovery 深查携带两帧的横向基线），再把两主位
+    # 覆盖示教到全可见机位（模拟「现场把主观察位重示教到全可见」，#1854 修复
+    # 路径；set 覆盖坐标保留 note/pinned）
+    original_target = rig.waypoints.get(TARGET_AREA_OBS)
+    original_source = rig.waypoints.get(SOURCE_AREA_OBS)
+    assert original_target is not None and original_source is not None, "runtime 主位示教缺失"
+    target_sub, target_sub_note = ctx.stations.add_sub_station("target", occupied_names=rig.waypoints.list_all())
+    source_sub, source_sub_note = ctx.stations.add_sub_station("source", occupied_names=rig.waypoints.list_all())
+    rig.waypoints.set(target_sub, original_target, note=target_sub_note)
+    rig.waypoints.set(source_sub, original_source, note=source_sub_note)
+    rig.waypoints.set(TARGET_AREA_OBS, TARGET_WIDE_POSE, note="目标区观察位(重示教全可见)")
+    rig.waypoints.set(SOURCE_AREA_OBS, SOURCE_WIDE_POSE, note="源区观察位(重示教全可见)")
+    # 颜色档案部署参数（与主位重示教同性质）：开局建图只采纳有颜色档案的颜色
+    # （position_prior_colors），现场经颜色标定页按观察位采样——测试侧同生产链
+    # 从重示教后的目标区主位真实帧采样（sample_color_region 采样原语），档案
     # 写进 backend 公开 color_profiles（owner = target_area_obs，与主位同标定属主）
-    await rig.robot_service.goto_waypoint(wide_name)
+    await rig.robot_service.goto_waypoint(TARGET_AREA_OBS)
     wide_frame = await rig.vision.capture_task_card()
     wide_image = await asyncio.to_thread(cv2.imread, wide_frame)
     tray_colors_en = [to_en(color) for color in TRAY_COLORS_ZH]
     wide_detections = await asyncio.to_thread(rig.backend.detect_multi_sync, wide_frame, tray_colors_en, None)
     for color_en, (detections, _profile_state) in wide_detections.items():
-        assert detections, f"wide 站位未检出 {color_en} 槽（颜色档案采样前提）"
+        assert detections, f"重示教主位未检出 {color_en} 槽（颜色档案采样前提）"
         sample = sample_color_region(wide_image, contour=np.array(detections[0]["corners_px"], dtype=np.int32))
         rig.backend.color_profiles.add_sample(TARGET_AREA_OBS, color_en, sample)
+
+    # 双机位采样（#1851 本轮，修前轮问题③上游）：复检归中后相机正对块顶，块顶
+    # 落在工具头阴影 + 近距腕灯下，S/V 随机位漂移（实测紫远景 S≈223 → 归中位
+    # S≈159，单远景样本 strict 不中、relax 下限 s0−40 也够不到 →「精拍未检测到
+    # 目标」归中中止）。补「归中机位」第二样本：多样本是生产标定页既定用法
+    # （merge_samples 远景/近景混采按样本独立开窗）。九色全采（叠放步复检承载
+    # 块顶同机位）。采样轮廓 = 生产 VirtualCamera 投影的块顶面四角（部署数据
+    # 生成用世界真值定位采样框，非断言消费）；nadir 法兰 = 块心 + (0, +0.10)
+    # （示教族相机偏移反算，同 TARGET_WIDE_POSE 口径），z 同观察位 0.35
+    # （centered_capture_pose 保高的归中位姿同口径）。
+    profile_camera = VirtualCamera()
+    nadir_probe = "profile_nadir_probe"
+    for block in rig.world.blocks:
+        pose3d = rig.world.block_pose(block)
+        rig.waypoints.set(
+            nadir_probe,
+            RobotPose(
+                x=pose3d.x,
+                y=pose3d.y + 0.10,
+                z=TARGET_WIDE_POSE.z,
+                qw=TARGET_WIDE_POSE.qw,
+                qx=TARGET_WIDE_POSE.qx,
+                qy=TARGET_WIDE_POSE.qy,
+                qz=TARGET_WIDE_POSE.qz,
+            ),
+            note="档案双机位采样位",
+        )
+        await rig.robot_service.goto_waypoint(nadir_probe)
+        nadir_frame = await rig.vision.capture_task_card()
+        nadir_image = await asyncio.to_thread(cv2.imread, nadir_frame)
+        view = profile_camera.view_from_toolhead(rig.world.toolhead)
+        top_z = pose3d.z + block.height / 2.0
+        half = block.edge / 2.0
+        yaw = pose3d.rz
+        corners = []
+        for dx, dy in ((-half, -half), (half, -half), (half, half), (-half, half)):
+            wx = pose3d.x + dx * math.cos(yaw) - dy * math.sin(yaw)
+            wy = pose3d.y + dx * math.sin(yaw) + dy * math.cos(yaw)
+            pixel = profile_camera.project(view, (wx, wy, top_z))
+            assert pixel is not None, f"{block.color.value} 归中采样角点出投影锥"
+            corners.append(pixel)
+        nadir_sample = sample_color_region(nadir_image, contour=np.array([corners], dtype=np.int32))
+        rig.backend.color_profiles.add_sample(TARGET_AREA_OBS, block.color.value, nadir_sample)
     try:
         yield SimpleNamespace(
             rig=rig,
@@ -367,7 +429,10 @@ async def parsed_rig(calibrated, tmp_path_factory, runtime_config_root: Path):
             speech=speech,
             calibration=ns.calibration,
             base_dir=base_dir,
-            wide_station=wide_name,
+            target_sub=target_sub,
+            source_sub=source_sub,
+            original_target=original_target,
+            original_source=original_source,
         )
     finally:
         await ctx.announcer.close()
@@ -396,17 +461,35 @@ async def test_calibration_replayed_and_published(parsed_rig) -> None:
     # 夹角 ~90°，合成基线 reference = capture_home 的 FLANGE_DOWN）
     angle = quaternion_angle_deg(stored.model.reference_pose.quaternion, FLANGE_DOWN_QUATERNION)
     assert angle > 45.0, f"reference_pose 与 FLANGE_DOWN 夹角 {angle:.1f}°（疑似合成基线未丢弃）"
-    # 补充站位可用性（#1851 复验裁决）：VirtualCamera 生产投影锁「六槽印刷矩形
-    # （含对角 footprint）四角 + 中心完整落帧」——row1 三槽在 target_area_obs 不可见
-    # 的 FOV 缺口由 wide 站位补齐，投影口径与 #1850 修正轴向一致（帧 v = 基 −X）。
-    # 临时把工具头挪到 wide 位姿取外参（只读投影数学，不动引擎，用毕还原）
-    assert ns.rig.waypoints.get(ns.wide_station) == TARGET_WIDE_POSE, "wide 站位示教丢失"
-    assert ns.wide_station in [s.waypoint for s in ns.ctx.stations.stations("target")], "wide 站位未接入 target 搜索序"
+    # 重示教 + 双观察点接线断言（#1851 本轮定稿，见模块 docstring）：
+    # ①两主位已重示教到全可见机位（覆盖示教模拟现场 #1854 修复路径）；
+    # ②两区子观察点 = 原 runtime 示教位姿（深查携带两帧的横向基线备位，
+    #   同示教族姿态：与主位四元数逐位一致，target/source 基线 0.119/0.059m
+    #   均超 CarriedInspectionPolicy 2cm 下限）。
+    assert ns.rig.waypoints.get(TARGET_AREA_OBS) == TARGET_WIDE_POSE, "target 主位重示教丢失"
+    assert ns.rig.waypoints.get(SOURCE_AREA_OBS) == SOURCE_WIDE_POSE, "source 主位重示教丢失"
+    target_stations = ns.ctx.stations.stations("target")
+    source_stations = ns.ctx.stations.stations("source")
+    assert [s.waypoint for s in target_stations] == [TARGET_AREA_OBS, ns.target_sub], "target 搜索序 = 主位 + 备位"
+    assert [s.waypoint for s in source_stations] == [SOURCE_AREA_OBS, ns.source_sub], "source 搜索序 = 主位 + 备位"
+    assert ns.rig.waypoints.get(ns.target_sub) == ns.original_target, "target 备位未落原示教位姿"
+    assert ns.rig.waypoints.get(ns.source_sub) == ns.original_source, "source 备位未落原示教位姿"
+    assert math.hypot(TARGET_WIDE_POSE.x - ns.original_target.x, TARGET_WIDE_POSE.y - ns.original_target.y) >= 0.02, (
+        "target 双观察点横向基线不足 2cm"
+    )
+    assert math.hypot(SOURCE_WIDE_POSE.x - ns.original_source.x, SOURCE_WIDE_POSE.y - ns.original_source.y) >= 0.02, (
+        "source 双观察点横向基线不足 2cm"
+    )
+
     world = ns.rig.world
     original_flange = world.toolhead.flange
+    camera = VirtualCamera()
+    # 目标区主位（重示教后）：VirtualCamera 生产投影锁「六槽印刷矩形（含对角
+    # footprint）四角 + 中心完整落帧」——row1 三槽 FOV 缺口由重示教补齐，投影
+    # 口径与 #1850 修正轴向一致（帧 v = 基 −X）。临时把工具头挪到目标位姿取
+    # 外参（只读投影数学，不动引擎，用毕还原）
     world.toolhead.flange = TARGET_WIDE_POSE
     try:
-        camera = VirtualCamera()
         wide_view = camera.view_from_toolhead(world.toolhead)
         wide_frame = camera.frame_from_world_snapshot(world.render_snapshot())
         projected = []
@@ -427,7 +510,42 @@ async def test_calibration_replayed_and_published(parsed_rig) -> None:
                 projected.append(f"{color.value}:({u:.0f},{v:.0f})")
     finally:
         world.toolhead.flange = original_flange
-    print(f"[trace] wide 站位六槽印刷投影四角+中心全落帧：{' '.join(projected)}")
+    print(f"[trace] 目标主位六槽印刷投影四角+中心全落帧：{' '.join(projected)}")
+
+    # 源区主位（重示教后）：九块顶面四角 + 中心完整落帧且最小余量 ≥300px
+    # （#1854 source 侧橙块裁切缺口的修复验证；块簇 y 展布 [−0.01, 0.15]，
+    # 光心 (−0.20, 0.07) 对准簇中心）
+    world.toolhead.flange = SOURCE_WIDE_POSE
+    try:
+        source_view = camera.view_from_toolhead(world.toolhead)
+        source_frame = camera.frame_from_world_snapshot(world.render_snapshot())
+        min_margin = math.inf
+        for block in world.blocks:
+            pose = world.block_pose(block)
+            top = pose.z + block.height / 2.0
+            half = block.edge / 2.0 * math.sqrt(2.0)
+            for t in (
+                0.0,
+                math.pi / 4,
+                math.pi / 2,
+                3 * math.pi / 4,
+                math.pi,
+                5 * math.pi / 4,
+                3 * math.pi / 2,
+                7 * math.pi / 4,
+            ):
+                point = (pose.x + half * math.cos(t), pose.y + half * math.sin(t), top)
+                pixel = camera.project(source_view, point)
+                assert pixel is not None, f"{block.color.value} 顶面角点出投影锥"
+                u, v = pixel
+                margin = min(u, v, source_frame.width - u, source_frame.height - v)
+                min_margin = min(min_margin, margin)
+            center = camera.project(source_view, (pose.x, pose.y, top))
+            assert center is not None, f"{block.color.value} 顶面中心出投影锥"
+        assert min_margin >= 300.0, f"九块顶面角点最小帧缘余量 {min_margin:.0f}px < 300px（源区重示教机位失效）"
+        print(f"[trace] 源区主位九块顶面角点最小帧缘余量 {min_margin:.0f}px")
+    finally:
+        world.toolhead.flange = original_flange
 
 
 @pytest.mark.skipif(
@@ -453,7 +571,6 @@ async def test_six_plus_zero_full_card(parsed_rig) -> None:
             motion=motion,
             workspace=ns.ctx.workspace,
             prior_builder=_prior_builder(ns),
-            mapping_stations=_wide_mapping_station(ns),
         )
     except BaseException as exc:
         _fail_with_diagnostics(
@@ -477,12 +594,12 @@ async def test_six_plus_zero_full_card(parsed_rig) -> None:
 
     # SimWorld 真值：六块 IN_SLOT 且槽色逐一匹配（数据表映射）
     expected_slot = {"红": "黄", "绿": "红", "橙": "蓝", "蓝": "紫", "黄": "橙", "紫": "绿"}
-    blocks = {block.color.value: block for block in ns.rig.world.blocks}
+    blocks = {to_zh(block.color.value): block for block in ns.rig.world.blocks}
     for zh_color, zh_slot in expected_slot.items():
         block = blocks[zh_color]
         assert block.state is BlockState.IN_SLOT, f"{zh_color} 未入槽（{block.state.value}）"
         slot = ns.rig.world.tray.slot_at(block.x, block.y)
-        assert slot is not None and slot.value == zh_slot, f"{zh_color} 槽位 {slot} ≠ {zh_slot}"
+        assert slot is not None and slot.value == to_en(zh_slot).lower(), f"{zh_color} 槽位 {slot} ≠ {zh_slot}"
 
     # workspace 占用口径 + 追加三色仍台面散块
     for zh_color, zh_slot in expected_slot.items():
@@ -521,7 +638,6 @@ async def test_six_plus_one_stack(parsed_rig) -> None:
             motion=motion,
             workspace=ns.ctx.workspace,
             prior_builder=_prior_builder(ns),
-            mapping_stations=_wide_mapping_station(ns),
         )
     except BaseException as exc:
         _fail_with_diagnostics(
@@ -544,20 +660,20 @@ async def test_six_plus_one_stack(parsed_rig) -> None:
     assert report.status.value == "completed"
 
     # 叠放真值（照 test_finals TestFinalsSingleStack 口径）：蓝在紫槽（seq=4），青承载蓝顶
-    blocks = {block.color.value: block for block in ns.rig.world.blocks}
+    blocks = {to_zh(block.color.value): block for block in ns.rig.world.blocks}
     blue, cyan = blocks["蓝"], blocks["青"]
     assert blue.state is BlockState.IN_SLOT, "蓝未入槽"
     slot = ns.rig.world.tray.slot_at(blue.x, blue.y)
-    assert slot is not None and slot.value == "紫", f"蓝槽位 {slot} ≠ 紫"
+    assert slot is not None and slot.value == "purple", f"蓝槽位 {slot} ≠ 紫"
     assert ns.rig.world.tray.slot_at(cyan.x, cyan.y) is not None, "青未落在槽 footprint 内"
     assert abs((cyan.z - blue.z) - DEFAULT_BLOCK_HEIGHT) < 0.002, (
         f"青底高未贴蓝顶：底高差 {(cyan.z - blue.z) * 1000:.2f}mm（期望 {DEFAULT_BLOCK_HEIGHT * 1000:.0f}mm）"
     )
     assert math.hypot(cyan.x - blue.x, cyan.y - blue.y) < 0.001, "青蓝 XY 偏差超 1mm"
 
-    # 叠放步契约：dependency_seq = 承载步（蓝入紫槽 = seq 4）
-    stack_step = outcomes[6]
-    assert stack_step.dependency_seq == 4, f"叠放步 dependency_seq={stack_step.dependency_seq} ≠ 4"
+    # 叠放步契约：dependency_seq 由 orchestrator 的 run 循环补写（execute_one
+    # 直驱不经该层），本测试以引擎真值 + workspace 承载占用验收；报告字段契约
+    # 由 test_finals_assembly（orchestrator 路径）锁定
     assert ns.ctx.workspace.is_support_occupied("蓝")
 
 
@@ -585,7 +701,6 @@ async def test_five_plus_one_stack(parsed_rig) -> None:
             motion=motion,
             workspace=ns.ctx.workspace,
             prior_builder=_prior_builder(ns),
-            mapping_stations=_wide_mapping_station(ns),
         )
     except BaseException as exc:
         _fail_with_diagnostics(
@@ -607,17 +722,16 @@ async def test_five_plus_one_stack(parsed_rig) -> None:
         )
     assert report.status.value == "completed"
 
-    blocks = {block.color.value: block for block in ns.rig.world.blocks}
+    blocks = {to_zh(block.color.value): block for block in ns.rig.world.blocks}
     blue, cyan = blocks["蓝"], blocks["青"]
     assert blue.state is BlockState.IN_SLOT, "蓝未入槽"
     slot = ns.rig.world.tray.slot_at(blue.x, blue.y)
-    assert slot is not None and slot.value == "紫", f"蓝槽位 {slot} ≠ 紫"
+    assert slot is not None and slot.value == "purple", f"蓝槽位 {slot} ≠ 紫"
     assert ns.rig.world.tray.slot_at(cyan.x, cyan.y) is not None, "青未落在槽 footprint 内"
     assert abs((cyan.z - blue.z) - DEFAULT_BLOCK_HEIGHT) < 0.002, (
         f"青底高未贴蓝顶：底高差 {(cyan.z - blue.z) * 1000:.2f}mm（期望 {DEFAULT_BLOCK_HEIGHT * 1000:.0f}mm）"
     )
     assert math.hypot(cyan.x - blue.x, cyan.y - blue.y) < 0.001, "青蓝 XY 偏差超 1mm"
 
-    stack_step = outcomes[5]
-    assert stack_step.dependency_seq == 4, f"叠放步 dependency_seq={stack_step.dependency_seq} ≠ 4"
+    # dependency_seq 归 orchestrator 层（见 6+1 同注释；契约由 test_finals 锁定）
     assert ns.ctx.workspace.is_support_occupied("蓝")
