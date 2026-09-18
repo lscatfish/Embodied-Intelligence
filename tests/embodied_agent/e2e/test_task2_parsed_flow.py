@@ -60,6 +60,7 @@ import json
 import math
 import shutil
 import sys
+import traceback
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
@@ -88,7 +89,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simulator"))
 from calibration_replay import replay_bj1_calibration  # noqa: E402
 from e2e_trace import E2ETraceWriter, image_fingerprint  # noqa: E402
 from judge_actions import JudgeAction, apply_judge_action  # noqa: E402
-from linked_rig_testkit import load_layout_fixture, start_linked_rig  # noqa: E402
+from linked_rig_testkit import BJ1_LAYOUT_FIXTURE_ROOT, load_layout_fixture, start_linked_rig  # noqa: E402
 from render_testkit import webgl_available  # noqa: E402
 from speech_testkit import FakeSpeechClient  # noqa: E402
 from step_testkit import FakeCompensation, MockAI  # noqa: E402
@@ -107,9 +108,6 @@ from embodied_agent.motion.configuration import MotionConfigurationRepository  #
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.speech.client.announcer import Announcer  # noqa: E402
 from embodied_agent.vision.opencv.color_profile import sample_color_region  # noqa: E402
-
-# 布局 fixture 根（与 linked_rig_testkit 同目录推导；受版本控制数据，#1850）
-_LAYOUT_FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "sim_layouts"
 
 # 主观察位重示教目标值（#1851 本轮定稿 / #1854 修复路径）：正对板心高位机位——
 # 光心 = 板心基系 (−0.207, −0.174)（托盘局部 (0.2954, −0.1563) 经工作台反算），
@@ -167,7 +165,7 @@ def _reset_world_to_bj1_3(rig) -> None:
     apply_layout 持有中拒绝（场景收尾无持块 ✓）；apply 后块 height 回退 edge
     （青/粉/棕 0.028），apply_block_heights 恢复等高 30mm（#1850 同口径）。
     """
-    rig.world.apply_layout(load_layout_fixture("bj1-3", layout_root=_LAYOUT_FIXTURE_ROOT, nine_blocks=True))
+    rig.world.apply_layout(load_layout_fixture("bj1-3", layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=True))
     rig.world.apply_block_heights({block.color: DEFAULT_BLOCK_HEIGHT for block in rig.world.blocks})
 
 
@@ -280,9 +278,11 @@ def _prepare_scene(ns, scene: str) -> Path:
     return scene_dir
 
 
-def _dump_outcome_summary(scene_dir: Path, outcomes: tuple, report, world) -> Path:
-    """四件套序列化落盘（StepOutcome 序列 + 汇总 + 世界真值；#1852 trace 与人查消费）。"""
-    scene_dir.mkdir(parents=True, exist_ok=True)
+async def _dump_outcome_summary(scene_dir: Path, outcomes: tuple, report, world) -> Path:
+    """四件套序列化落盘（StepOutcome 序列 + 汇总 + 世界真值；#1852 trace 与人查消费）。
+
+    文件写入经 to_thread（Standards 评审 P2-3：async 测试内同步盘 I/O 纪律）。
+    """
     payload = {
         "status": report.status.value,
         "card_total": report.card_total,
@@ -295,14 +295,33 @@ def _dump_outcome_summary(scene_dir: Path, outcomes: tuple, report, world) -> Pa
                 "y": block.y,
                 "z": block.z,
                 "state": block.state.value,
-                "slot": (world.tray.slot_at(block.x, block.y).value if world.tray.slot_at(block.x, block.y) else None),
+                "slot": (slot.value if (slot := world.tray.slot_at(block.x, block.y)) is not None else None),
             }
             for block in world.blocks
         },
     }
     path = scene_dir / "outcome_summary.json"
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    await asyncio.to_thread(path.write_text, json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
+
+
+def _assert_stack_truth(world, workspace) -> None:
+    """叠放引擎真值断言（6+1/5+1 共用，Standards 评审 P2-2 收敛单一实现）：
+
+    蓝在紫槽、青落槽 footprint 且贴蓝顶（底高差 = 块高 ±2mm、XY < 1mm）、
+    workspace 承载占用（口径照 test_finals TestFinalsSingleStack）。
+    """
+    blocks = {to_zh(block.color.value): block for block in world.blocks}
+    blue, cyan = blocks["蓝"], blocks["青"]
+    assert blue.state is BlockState.IN_SLOT, "蓝未入槽"
+    slot = world.tray.slot_at(blue.x, blue.y)
+    assert slot is not None and slot.value == "purple", f"蓝槽位 {slot} ≠ 紫"
+    assert world.tray.slot_at(cyan.x, cyan.y) is not None, "青未落在槽 footprint 内"
+    assert abs((cyan.z - blue.z) - DEFAULT_BLOCK_HEIGHT) < 0.002, (
+        f"青底高未贴蓝顶：底高差 {(cyan.z - blue.z) * 1000:.2f}mm（期望 {DEFAULT_BLOCK_HEIGHT * 1000:.0f}mm）"
+    )
+    assert math.hypot(cyan.x - blue.x, cyan.y - blue.y) < 0.001, "青蓝 XY 偏差超 1mm"
+    assert workspace.is_support_occupied("蓝")
 
 
 def _fail_with_diagnostics(ns, outcomes: tuple, world, headline: str) -> None:
@@ -631,8 +650,6 @@ async def test_six_plus_zero_full_card(parsed_rig) -> None:
     scene_dir = _prepare_scene(ns, "scene_6plus0")
     runner = task2_factory(ns.ctx)
     motion = await ns.ctx.motion.start_task2()
-    import traceback
-
     try:
         outcomes = await run_parsed_tasks(
             runner,
@@ -649,7 +666,7 @@ async def test_six_plus_zero_full_card(parsed_rig) -> None:
             f"驱动异常中止：{exc!r}\n{traceback.format_exc()}",
         )
     report = summarize_steps(6, outcomes)
-    summary_path = _dump_outcome_summary(scene_dir, outcomes, report, ns.rig.world)
+    summary_path = await _dump_outcome_summary(scene_dir, outcomes, report, ns.rig.world)
 
     failed = [o for o in outcomes if o.status != "completed"]
     if failed:
@@ -698,8 +715,6 @@ async def test_six_plus_one_stack(parsed_rig) -> None:
     _reset_world_to_bj1_3(ns.rig)
     runner = task2_factory(ns.ctx)
     motion = await ns.ctx.motion.start_task2()
-    import traceback
-
     try:
         outcomes = await run_parsed_tasks(
             runner,
@@ -716,7 +731,7 @@ async def test_six_plus_one_stack(parsed_rig) -> None:
             f"驱动异常中止：{exc!r}\n{traceback.format_exc()}",
         )
     report = summarize_steps(7, outcomes)
-    summary_path = _dump_outcome_summary(scene_dir, outcomes, report, ns.rig.world)
+    summary_path = await _dump_outcome_summary(scene_dir, outcomes, report, ns.rig.world)
 
     failed = [o for o in outcomes if o.status != "completed"]
     if failed:
@@ -728,22 +743,8 @@ async def test_six_plus_one_stack(parsed_rig) -> None:
         )
     assert report.status.value == "completed"
 
-    # 叠放真值（照 test_finals TestFinalsSingleStack 口径）：蓝在紫槽（seq=4），青承载蓝顶
-    blocks = {to_zh(block.color.value): block for block in ns.rig.world.blocks}
-    blue, cyan = blocks["蓝"], blocks["青"]
-    assert blue.state is BlockState.IN_SLOT, "蓝未入槽"
-    slot = ns.rig.world.tray.slot_at(blue.x, blue.y)
-    assert slot is not None and slot.value == "purple", f"蓝槽位 {slot} ≠ 紫"
-    assert ns.rig.world.tray.slot_at(cyan.x, cyan.y) is not None, "青未落在槽 footprint 内"
-    assert abs((cyan.z - blue.z) - DEFAULT_BLOCK_HEIGHT) < 0.002, (
-        f"青底高未贴蓝顶：底高差 {(cyan.z - blue.z) * 1000:.2f}mm（期望 {DEFAULT_BLOCK_HEIGHT * 1000:.0f}mm）"
-    )
-    assert math.hypot(cyan.x - blue.x, cyan.y - blue.y) < 0.001, "青蓝 XY 偏差超 1mm"
-
-    # 叠放步契约：dependency_seq 由 orchestrator 的 run 循环补写（execute_one
-    # 直驱不经该层），本测试以引擎真值 + workspace 承载占用验收；报告字段契约
-    # 由 test_finals_assembly（orchestrator 路径）锁定
-    assert ns.ctx.workspace.is_support_occupied("蓝")
+    # 叠放真值 + 承载占用（dependency_seq 契约归 orchestrator 层，由 test_finals 锁定）
+    _assert_stack_truth(ns.rig.world, ns.ctx.workspace)
 
 
 @pytest.mark.skipif(
@@ -761,8 +762,6 @@ async def test_five_plus_one_stack(parsed_rig) -> None:
     _reset_world_to_bj1_3(ns.rig)
     runner = task2_factory(ns.ctx)
     motion = await ns.ctx.motion.start_task2()
-    import traceback
-
     try:
         outcomes = await run_parsed_tasks(
             runner,
@@ -779,7 +778,7 @@ async def test_five_plus_one_stack(parsed_rig) -> None:
             f"驱动异常中止：{exc!r}\n{traceback.format_exc()}",
         )
     report = summarize_steps(6, outcomes)
-    summary_path = _dump_outcome_summary(scene_dir, outcomes, report, ns.rig.world)
+    summary_path = await _dump_outcome_summary(scene_dir, outcomes, report, ns.rig.world)
 
     failed = [o for o in outcomes if o.status != "completed"]
     if failed:
@@ -791,19 +790,7 @@ async def test_five_plus_one_stack(parsed_rig) -> None:
         )
     assert report.status.value == "completed"
 
-    blocks = {to_zh(block.color.value): block for block in ns.rig.world.blocks}
-    blue, cyan = blocks["蓝"], blocks["青"]
-    assert blue.state is BlockState.IN_SLOT, "蓝未入槽"
-    slot = ns.rig.world.tray.slot_at(blue.x, blue.y)
-    assert slot is not None and slot.value == "purple", f"蓝槽位 {slot} ≠ 紫"
-    assert ns.rig.world.tray.slot_at(cyan.x, cyan.y) is not None, "青未落在槽 footprint 内"
-    assert abs((cyan.z - blue.z) - DEFAULT_BLOCK_HEIGHT) < 0.002, (
-        f"青底高未贴蓝顶：底高差 {(cyan.z - blue.z) * 1000:.2f}mm（期望 {DEFAULT_BLOCK_HEIGHT * 1000:.0f}mm）"
-    )
-    assert math.hypot(cyan.x - blue.x, cyan.y - blue.y) < 0.001, "青蓝 XY 偏差超 1mm"
-
-    # dependency_seq 归 orchestrator 层（见 6+1 同注释；契约由 test_finals 锁定）
-    assert ns.ctx.workspace.is_support_occupied("蓝")
+    _assert_stack_truth(ns.rig.world, ns.ctx.workspace)
 
 
 # ─── #1852 裁判移动 + JSONL 追踪（judge_actions/e2e_trace 契约场景） ───
@@ -868,8 +855,6 @@ async def test_judge_moves_and_trace(parsed_rig) -> None:
             JudgeAction("before_source_observation", "block", "blue", *_JUDGE_BLUE_NEW_LOCAL),
         ),
     }
-    import traceback
-
     try:
         outcomes = await run_parsed_tasks(
             runner,

@@ -38,7 +38,12 @@ if TYPE_CHECKING:
 
 # locate 归中推进防御上限（子阶段 obs/offset_x/offset_y/recheck + 复检最多 2 轮，
 # 正常路径 2~4 次 confirm；超限 = 复检不收敛等异常，不该静默循环）
+# locate 归中推进轮数上限（超限 raise，失败信号早于墙钟超时）
 _LOCATE_MAX_ROUNDS = 20
+# sweep 扫点推进上限（Standards 评审 P2-7：与 locate 对称的防御——生产侧 27 点
+# 有限序列 + 票面 27 点断言之外，done 语义回归时给清晰 AssertionError 而非只
+# 靠 pytest timeout 兜底；×2 余量容纳重试型推进）
+_SWEEP_MAX_ROUNDS = 27 * 2
 
 # 前置守卫：绿块（标定块）须在托盘板上（#1850 修正数据口径：板上底高 ≈0.006 板厚）
 _PLATE_BOTTOM_RANGE = (0.004, 0.008)
@@ -172,7 +177,7 @@ async def replay_bj1_calibration(rig: LinkedRig, *, tmp_path: Path, recorder: Tr
 
         # 三档扫点（grid3x3 × 3 = 27 点；第 27 点 done=True 推进 review）
         sweep_results: list[dict] = []
-        while True:
+        for _ in range(_SWEEP_MAX_ROUNDS):
             scanned = await sweep.confirm_step("sweep")
             sweep_results.append(scanned)
             _record(
@@ -183,6 +188,11 @@ async def replay_bj1_calibration(rig: LinkedRig, *, tmp_path: Path, recorder: Tr
             )
             if scanned["done"]:
                 break
+        else:
+            raise AssertionError(
+                f"sweep 推进超限（{_SWEEP_MAX_ROUNDS} 轮未到 done）: 已收 {len(sweep_results)} 点，"
+                f"最后 index={sweep_results[-1]['index']} status={sweep_results[-1]['status']}"
+            )
         _record(
             recorder,
             "sweep_summary",

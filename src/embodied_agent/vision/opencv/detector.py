@@ -24,9 +24,10 @@ from embodied_agent.vision.opencv.lighting import BOOSTED_CLOSE_KERNEL, boost_sa
 #   V≈116~151、粉 V≈247，色卡标准把粉紫从旧值同为 V255 的不可分改为 V 可分）；
 #   GREEN H 上限 90→85 排除青（青实测 H≈89；真机洗白绿托盘实测 H 到 81，
 #   上限不能低于 85——界定在实测绿上沿与青之间）。
-# 残留：GREEN(41,85) 与 CYAN(70,110) 色相段 70~85 重叠——实测绿 H≈55~81、
-# 青 H≈89；重叠段仅亮绿（S≥140）会双命中，由 find_candidates 六色先入去重归
-# GREEN。本表不宣称现场标定——现场以观察位颜色档案采样为准；新增三色允许
+# 残留色相重叠（同由 find_candidates 六色先入去重归六色消化）：GREEN(41,85)
+# 与 CYAN(70,110) 色相段 70~85 重叠——实测绿 H≈55~81、青 H≈89，重叠段仅亮绿
+# （S≥140）会双命中；RED H(0,10) 与 BROWN H(10,20) 在闭区间端点 H=10（S≥150、
+# V∈[100,165]）同样双命中——实测红 H≈0~5、棕 H≈13 均远离端点。本表不宣称现场标定——现场以观察位颜色档案采样为准；新增三色允许
 # 人工矩形框采样，不依赖默认阈值先找到。
 DEFAULT_THRESHOLDS: dict[str, list[dict[str, tuple[int, int]]]] = {
     "RED": [

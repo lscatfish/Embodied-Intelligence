@@ -130,7 +130,9 @@ TASK_CARD_OBS_POSE = down_pose(-0.452 - 0.10, -0.178)
 
 # 受版本控制布局 fixture 根目录（真机存档数据从主仓库 gitignored 的
 # data/sim_layouts/ 复制受版本控制化；bj1-3 的青/粉/棕三块为本票构造）
-_BJ1_LAYOUT_FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "sim_layouts"
+# 布局 fixture 根公开常量（Standards 评审 P1-2 单一定义处）：testkit 与消费测试
+# （test_bj1_layout_rig / test_task2_parsed_flow）共用，不各自推导
+BJ1_LAYOUT_FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "sim_layouts"
 
 # runtime waypoints.json 中 BJ1 链路消费的三点位（真机示教，缺一不可）
 _BJ1_RUNTIME_WAYPOINT_NAMES = ("bj1-obj-up", "bj1-tg", "bj1-tg-down-up")
@@ -182,7 +184,7 @@ def load_layout_fixture(name: str, *, layout_root: Path, nine_blocks: bool) -> L
     return data
 
 
-def _build_waypoints(tmp_path: Path, runtime_root: Path | None) -> WaypointManager:
+async def _build_waypoints(tmp_path: Path, runtime_root: Path | None) -> WaypointManager:
     """装配航点表（start_linked_rig 内部装配步骤，无世界）。
 
     runtime_root 为 None：现行路径，tmp 空档起步（缺文件写 HOME 模板）。
@@ -197,7 +199,9 @@ def _build_waypoints(tmp_path: Path, runtime_root: Path | None) -> WaypointManag
     if not source.is_file():
         raise FileNotFoundError(f"runtime 航点文件不存在: {source}")
     runtime_copy = tmp_path / "runtime_waypoints.json"
-    shutil.copyfile(source, runtime_copy)
+    # 文件复制阻塞盘 I/O → to_thread（Standards 评审 P2-3；_build_waypoints 由
+    # async start_linked_rig 同步调用，本函数因此改 async）
+    await asyncio.to_thread(shutil.copyfile, source, runtime_copy)
     return WaypointManager(file_path=str(runtime_copy))
 
 
@@ -276,8 +280,9 @@ async def start_linked_rig(
             raise ValueError("layout_name 非 default 时块集由 fixture 决定，nine_blocks 参数无效（语义冲突）")
         # fixture 根复制到 tmp 再消费（#1852 顺手修）：LayoutStore.apply 会把
         # last 指针写进 store 根——直用受版本控制 fixture 目录会留下未跟踪
-        # last.txt 残留（#1850 起既有副作用）；load_data 纯读不受影响
-        writable_root = shutil.copytree(_BJ1_LAYOUT_FIXTURE_ROOT, tmp_path / "sim_layouts")
+        # last.txt 残留（#1850 起既有副作用）；load_data 纯读不受影响。
+        # 含真机卡图 MB 级 → to_thread（Standards 评审 P2-3）
+        writable_root = await asyncio.to_thread(shutil.copytree, BJ1_LAYOUT_FIXTURE_ROOT, tmp_path / "sim_layouts")
         if layout_name == "bj1":
             world = default_world(seed=SEED, nine_blocks=False)
             LayoutStore(writable_root).apply(world, "bj1")
@@ -332,7 +337,7 @@ async def start_linked_rig(
         frame_source=frame_source,
         color_profiles=ColorProfileStore(base_dir=str(colors_dir)),
     )
-    waypoints = _build_waypoints(tmp_path, runtime_root)
+    waypoints = await _build_waypoints(tmp_path, runtime_root)
     # 未示教守卫（issue #1027）：HOME 模板已归零占位，e2e 复位/收尾 go_home 前须示教
     # （runtime_root 给定时 HOME 也被覆盖——rig 语义 HOME = capture_home 不变，
     # runtime waypoints.json 的 home 键不是仿真拍照基准）

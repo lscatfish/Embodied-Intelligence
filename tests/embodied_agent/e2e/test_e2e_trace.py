@@ -8,6 +8,7 @@ close 后 emit 抛错、图像 fingerprint 形态。GPU 场景消费（裁判移
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -103,6 +104,4 @@ async def test_append_mode_and_image_fingerprint(tmp_path: Path, trace_path: Pat
     await second.close()
     records = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
     assert [r["run_id"] for r in records] == ["r1", "r2"], "追加写被覆盖"
-    import hashlib
-
     assert records[1]["payload"]["images"][0]["fingerprint"] == hashlib.sha256(b"fake-jpeg-bytes").hexdigest()[:16]

@@ -45,7 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simulator"))
 
 import linked_rig_testkit as rig_kit  # noqa: E402
 from linked_rig_testkit import (  # noqa: E402
-    _BJ1_LAYOUT_FIXTURE_ROOT,
+    BJ1_LAYOUT_FIXTURE_ROOT,
     load_layout_fixture,
     load_runtime_bj1_waypoints,
     start_linked_rig,
@@ -77,6 +77,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 # ─── 源区观察位（runtime 真机示教 source_area_obs 值固化，可见性守卫基准） ───
+# 注意：本常量是 runtime 示教值的**同源快照**（A 层不得依赖 gitignored 本地资产），
+# 真机重示教（#1854 路径）后不会自动跟随、也不会失败——重示教落改时须人工同步
+# 本快照，否则九块 FOV 守门断言静默失去意义（Spec 评审 P2-4）
 # 示教姿态相对 FLANGE_DOWN 绕工具轴 ≈−90° 方位差 → 渲染帧 u 对应基 −Y、v 对应
 # 基 −X；相机安装偏移 dx=0.10 使光心 ≈ (−0.149, 0.042)。v 向（基 X）视场半宽
 # = z·tan30°×(2048/3072) ≈ 0.107——新三块可见性断言直接走 VirtualCamera 生产投影
@@ -113,16 +116,16 @@ def test_load_layout_fixture_block_sets() -> None:
     nine_blocks 参数与 fixture 块集的错配覆盖；JSON 层缺档/坏档路径归
     LayoutStore 既有测试（tests/simulator），此处不重复锁。
     """
-    bj1 = load_layout_fixture("bj1", layout_root=_BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=False)
+    bj1 = load_layout_fixture("bj1", layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=False)
     assert {block.color for block in bj1.blocks} == set(SLOT_COLORS)
 
-    bj1_3 = load_layout_fixture("bj1-3", layout_root=_BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=True)
+    bj1_3 = load_layout_fixture("bj1-3", layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=True)
     assert {block.color for block in bj1_3.blocks} == set(SLOT_COLORS) | set(EXTRA_BLOCK_COLORS)
 
     with pytest.raises(ValueError, match="九块期望"):
-        load_layout_fixture("bj1", layout_root=_BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=True)
+        load_layout_fixture("bj1", layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=True)
     with pytest.raises(ValueError, match="六块期望"):
-        load_layout_fixture("bj1-3", layout_root=_BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=False)
+        load_layout_fixture("bj1-3", layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=False)
 
 
 def test_load_runtime_bj1_waypoints(tmp_path: Path) -> None:
@@ -172,7 +175,7 @@ def test_fixture_applies_to_default_world(layout_name: str, nine_blocks: bool) -
     """fixture 应用装配链（照抄 runner 启动顺序 default_world → apply_layout →
     apply_block_heights）：应用成功且全部等高 30mm（apply 后块 height 回退 edge，
     青/粉/棕 0.028 由 apply_block_heights 修回——高度进入世界的唯一通道）。"""
-    data = load_layout_fixture(layout_name, layout_root=_BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=nine_blocks)
+    data = load_layout_fixture(layout_name, layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=nine_blocks)
     world = default_world(seed=rig_kit.SEED, nine_blocks=nine_blocks)
     world.apply_layout(data)
     world.apply_block_heights({block.color: DEFAULT_BLOCK_HEIGHT for block in world.blocks})
@@ -194,7 +197,7 @@ def test_bj1_3_extra_blocks_geometry() -> None:
       交付报告记录，留给生产序列视觉搜索消化）；
     - 全部块工作台局部坐标在台面界限（±TABLE_HALF_EXTENT）内。
     """
-    data = load_layout_fixture("bj1-3", layout_root=_BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=True)
+    data = load_layout_fixture("bj1-3", layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=True)
     half_edge = _HALF_EDGE_BY_KIND
     workbench_x, workbench_y, _ = data.workbench
 
@@ -385,7 +388,8 @@ async def test_bj1_3_rig_nine_blocks(tmp_path: Path, runtime_config_root: Path) 
     - **绿/橙不抽验**：两块中心在帧内但块体被帧缘裁切（帧 v 向 = 基 −X，视场半宽
       仅 ~0.107），四角拟合失败检出 0——runtime 示教位对 bj1 六块的 FOV 缺口
       （#1850 实测真实发现，留给生产序列视觉搜索消化，交付报告记录）；
-    - **粉/紫不抽验**：已知 PINK/PURPLE HSV 串色风险（#1458）；
+    - **粉/紫不抽验**：2026-09-18 色卡标准后粉/紫已 V 互斥可检，本测试保守
+      未扩抽验（场景行为锁定，见 e2e/AGENTS.md 词条同口径）；
     - 解算链路（绝对坐标 + 姿态守卫）归 #1853 真实标定回放批次。
     """
     rig = await start_linked_rig(tmp_path, layout_name="bj1-3", runtime_root=runtime_config_root)

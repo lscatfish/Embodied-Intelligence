@@ -25,7 +25,6 @@ import sys
 from pathlib import Path
 
 import cv2
-import numpy as np
 import pytest
 
 pytest.importorskip("cv2")
@@ -36,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simulator"))
 
 from linked_rig_testkit import start_linked_rig  # noqa: E402
+from render.contract import sample_hsv  # noqa: E402
 from render_testkit import webgl_available  # noqa: E402
 
 from embodied_agent.vision.opencv.detector import DEFAULT_THRESHOLDS  # noqa: E402
@@ -91,15 +91,6 @@ def _in_ranges(hsv: tuple[int, int, int], ranges: list[dict[str, tuple[int, int]
     return any(
         r["H"][0] <= h <= r["H"][1] and r["S"][0] <= s <= r["S"][1] and r["V"][0] <= v <= r["V"][1] for r in ranges
     )
-
-
-def _sample_hsv(image, u: float, v: float) -> tuple[int, int, int]:
-    """(u, v) → 3×3 邻域中位采样 HSV（render/contract.py 同口径）。"""
-    ui, vi = round(u), round(v)
-    patch = image[vi - 1 : vi + 2, ui - 1 : ui + 2]
-    bgr = tuple(int(c) for c in np.median(patch.reshape(-1, 3), axis=0))
-    hsv = cv2.cvtColor(np.array([[bgr]], dtype=np.uint8), cv2.COLOR_BGR2HSV)[0, 0]
-    return (int(hsv[0]), int(hsv[1]), int(hsv[2]))
 
 
 @pytest.mark.asyncio
@@ -158,7 +149,7 @@ async def test_nine_color_render_standard(tmp_path: Path) -> None:
                 f"偏离投影落点 ({pu:.0f}, {pv:.0f}) 达 {offset:.0f}px"
             )
 
-            hsv = _sample_hsv(image, det["center_u"], det["center_v"])
+            hsv = sample_hsv(image, det["center_u"], det["center_v"])
             ranges_by_color = {c.upper(): r for c, r in DEFAULT_THRESHOLDS.items()}
             assert _in_ranges(hsv, ranges_by_color[color.upper()]), (
                 f"{color} 实测 HSV {hsv} 不在本色域（色值与阈值域脱钩，帧: {frame}）"

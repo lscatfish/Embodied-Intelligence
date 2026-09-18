@@ -123,8 +123,11 @@ def _state_signature(state: RenderState) -> tuple:
     return (view.lighting, dict(view.materials), view.distortion)
 
 
-def _sample_hsv(image: np.ndarray, u: float, v: float) -> tuple[int, int, int]:
-    """(u, v) → 3×3 邻域中位采样的 HSV（抑制低采样数路径追踪噪点，锁色域归属）。"""
+def sample_hsv(image: np.ndarray, u: float, v: float) -> tuple[int, int, int]:
+    """(u, v) → 3×3 邻域中位采样的 HSV（抑制低采样数路径追踪噪点，锁色域归属）。
+
+    像素采样 HSV 的共享原语（渲染契约 + e2e 九色锁色测试单一事实源，Standards
+    评审 P1-1 收敛公开）。"""
     ui, vi = round(u), round(v)
     patch = image[vi - 1 : vi + 2, ui - 1 : ui + 2]
     bgr = tuple(int(c) for c in np.median(patch.reshape(-1, 3), axis=0))
@@ -274,7 +277,7 @@ def assert_renderer_contract(capture: CaptureService, expected: RendererContract
     for color, point, _ in _block_marker_points(world):
         uv_dis = distorted.project(view, point)
         assert uv_dis is not None, f"[{label}] {color} 畸变投影在近裁剪面后"
-        assert _hsv_in_color_range(_sample_hsv(image, uv_dis[0], uv_dis[1]), color), (
+        assert _hsv_in_color_range(sample_hsv(image, uv_dis[0], uv_dis[1]), color), (
             f"[{label}] {color} 畸变预测像素 {uv_dis} 未命中色域（warp 与 project_camera 不一致）"
         )
         uv_pin = pinhole.project(view, point)
@@ -282,7 +285,7 @@ def assert_renderer_contract(capture: CaptureService, expected: RendererContract
         if shift > max_shift:
             max_shift, max_pin, max_color = shift, uv_pin, color
     assert max_shift > 50.0, f"[{label}] warp 最大位移 {max_shift:.1f}px 不足，无法区分畸变/直通路径"
-    assert not _hsv_in_color_range(_sample_hsv(image, max_pin[0], max_pin[1]), max_color), (
+    assert not _hsv_in_color_range(sample_hsv(image, max_pin[0], max_pin[1]), max_color), (
         f"[{label}] 针孔预测像素 {max_pin} 仍命中 {max_color} 色域——内容未被 warp，疑为直通路径"
     )
 

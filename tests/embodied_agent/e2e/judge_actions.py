@@ -30,6 +30,8 @@ from typing import TYPE_CHECKING, Literal
 
 from e2e_trace import E2ETraceWriter
 
+from simulator.world.entities import BlockState
+
 if TYPE_CHECKING:
     from simulator.world.world import SimWorld
 
@@ -139,9 +141,9 @@ def _reject_reason(action: JudgeAction, world: "SimWorld") -> str | None:
         block = _block_of(action, world)
         if block is None:
             return f"目标色块不存在: {action.color}"
-        if block.state.value == "gripped":
+        if block.state is BlockState.GRIPPED:
             return f"块 {action.color} 持有中（gripped），拒绝搬运"
-        if block.state.value == "in_slot":
+        if block.state is BlockState.IN_SLOT:
             return f"块 {action.color} 已入槽（in_slot），拒绝搬运"
         return None
     if world.toolhead.holding is not None:
