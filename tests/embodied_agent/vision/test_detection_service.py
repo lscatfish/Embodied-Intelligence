@@ -8,7 +8,7 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
-from color_testkit import EN_BLUE, EN_RED  # noqa: E402
+from color_testkit import EN_BLUE, EN_BROWN, EN_PURPLE, EN_RED  # noqa: E402
 
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample  # noqa: E402
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy  # noqa: E402
@@ -319,3 +319,72 @@ class TestCrossColorConflicts:
             median_hsv=(5, 200, 200),
         )
         assert self._service(tmp_path).conflicting_colors("RED", sample) == []
+
+
+class TestProfileRelaxedVCeiling:
+    """档案放宽档保留色间 V 分界（#1864 残留放大器）：紫档案不得吃粉块、棕档案不得吃橙块。
+
+    机制：紫/粉、橙/棕在默认表里只靠 V 互斥（PURPLE/BROWN 上限 165 对 PINK/ORANGE
+    下限 180），而 `_relax_sv` 放宽档曾把 V 上限一并取消，粉块（H≈154/S≈201/V≈244）
+    严格档被 S 下限挡掉、放宽档却命中紫档案。现场紫样本形态按实测值复刻（源区/目标区各一）。
+    """
+
+    # (样本范围, 面积)：现场源区/目标区紫档案样本（H/S 同族，靠 V 上限 146/154 隔粉块）
+    _PURPLE_SAMPLES = (
+        ({"H": (148, 155), "S": (209, 255), "V": (100, 146)}, 106276.0),
+        ({"H": (148, 155), "S": (208, 255), "V": (108, 154)}, 140881.0),
+    )
+    _PURPLE_XY = (100, 200)
+    _PINK_XY = (600, 200)
+    _BLOCK_PX = 300
+
+    def _service(self, tmp_path) -> DetectionService:
+        store = ColorProfileStore(base_dir=tmp_path / "colors")
+        for ranges, area in self._PURPLE_SAMPLES:
+            store.add_sample("wp1", EN_PURPLE, ColorSample(ranges=[ranges], area=area))
+        return DetectionService(color_profiles=store)
+
+    def _image(self, *blocks: tuple[tuple[int, int], tuple[int, int, int]]) -> np.ndarray:
+        """灰底 + 指定 HSV 的 300px 色块（面积 9 万 px，落两样本面积窗 [56352, 265690] 内）。"""
+        img = np.zeros((700, 1000, 3), dtype=np.uint8)
+        img[:] = (40, 40, 40)
+        for (x, y), hsv in blocks:
+            bgr = tuple(int(v) for v in cv2.cvtColor(np.uint8([[list(hsv)]]), cv2.COLOR_HSV2BGR)[0, 0])
+            cv2.rectangle(img, (x, y), (x + self._BLOCK_PX, y + self._BLOCK_PX), bgr, -1)
+        return img
+
+    def test_pink_block_yields_no_purple_detection(self, tmp_path):
+        """孤立粉块（H=154/S=201/V=244）：严格档挡在 S 下限，放宽档必须挡在 V 上限 → 零检出。"""
+        dets, status = self._service(tmp_path).detect(self._image((self._PINK_XY, (154, 201, 244))), EN_PURPLE, "wp1")
+
+        assert status == "calibrated"
+        assert dets == []
+
+    def test_true_purple_kept_pink_rejected(self, tmp_path):
+        """真紫（H=151/S=239/V=126）照常检出；同帧粉块不混入 → 仅一个检出且中心在紫块。"""
+        image = self._image((self._PURPLE_XY, (151, 239, 126)), (self._PINK_XY, (154, 201, 244)))
+
+        dets, _ = self._service(tmp_path).detect(image, EN_PURPLE, "wp1")
+
+        assert len(dets) == 1
+        assert abs(dets[0]["center_u"] - 250) < 20 and abs(dets[0]["center_v"] - 350) < 20
+
+    def test_relaxed_path_still_recovers_low_saturation_true_purple(self, tmp_path):
+        """放宽档补召回仍成立：低饱和真紫（S=180 低于严格档下限 208）检出，未越 V 上限。"""
+        dets, _ = self._service(tmp_path).detect(self._image((self._PURPLE_XY, (151, 180, 126))), EN_PURPLE, "wp1")
+
+        assert len(dets) == 1
+        assert abs(dets[0]["center_u"] - 250) < 20
+
+    def test_orange_block_not_detected_through_brown_profile(self, tmp_path):
+        """橙/棕同靠 V 互斥：棕档案放宽档不得把亮橙块（H=17/S=200/V=196 > 165）当棕块。"""
+        store = ColorProfileStore(base_dir=tmp_path / "colors")
+        store.add_sample(
+            "wp1", EN_BROWN, ColorSample(ranges=[{"H": (13, 19), "S": (180, 255), "V": (120, 165)}], area=90000)
+        )
+        service = DetectionService(color_profiles=store)
+
+        dets, status = service.detect(self._image(((250, 200), (17, 200, 196))), EN_BROWN, "wp1")
+
+        assert status == "calibrated"
+        assert dets == []
