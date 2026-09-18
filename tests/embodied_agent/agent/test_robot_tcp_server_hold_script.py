@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """robot_tcp_server_hold.aubo 契约测试：真空保持阀 T_DI/O_00 与主路 T_DI/O_01 并行驱动。"""
+
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
