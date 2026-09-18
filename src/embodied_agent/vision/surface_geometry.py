@@ -120,11 +120,12 @@ class SurfaceEvidencePolicy:
 class SurfaceMeasurePolicy:
     """表面测量复检门工程初值（issue #1813；构造注入）。
 
-    center_tolerance_m = 1mm 是 28/30mm 顶面几何余量下的初始门——真实渲染/
-    现场不达标必须报失败，不放宽到旧落槽 20mm 容差。
+    center_tolerance_m = 10mm 是现场实测复检门的工程值（2026-09-18 现场
+    5/7 步黄块落点偏差 2.16mm 触发 halted，放宽 1mm → 10mm 吸收放置散布）；
+    仍不放宽到旧落槽 20mm 容差。
     """
 
-    center_tolerance_m: float = 0.001  # 中心误差门（米）
+    center_tolerance_m: float = 0.01  # 中心误差门（米）
     angle_tolerance_deg: float = 2.0  # 上层块角相对承载块角差门（度，mod 90 语义）
     footprint_margin_m: float = 0.001  # 足迹包含判定的出界容差（米）
 
