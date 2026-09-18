@@ -86,6 +86,11 @@ _SOURCE_OBS_FLANGE = RobotPose(
 # 台面散块中心距余量（米）：≥ 各自半边长和 + 2mm（#1850 硬约束）
 _BLOCK_CLEARANCE = 0.002
 
+# 绿/紫板上块底高语义（bj1 存档：绿/紫在托盘板上，底高 = 板厚 0.006；apply_layout
+# 沉降有自然微差，断言容差 ±0.003）
+_PLATE_BOTTOM_Z = 0.006
+_BOTTOM_Z_TOLERANCE = 0.003
+
 # 六色 30mm / 青/粉/棕 28mm 块半边长（米）
 _HALF_EDGE_BY_KIND = {**{color: 0.015 for color in SLOT_COLORS}, **{color: 0.014 for color in EXTRA_BLOCK_COLORS}}
 
@@ -320,11 +325,10 @@ async def test_bj1_rig_loads_layout_and_waypoints(tmp_path: Path, runtime_config
     """bj1 rig：fixture 布局 + runtime 航点全量示教装配断言。
 
     runtime 点位与 bj1 布局几何自洽（已核对口径，注释留痕）：bj1-tg z≈0.0663
-    = 托盘板厚 0.006 + SUCTION_REST_LENGTH 0.06 的盘面触摸位；bj1-obj-up z≈0.0903
-    = 台面块顶 0.030 + 0.06。存档绿/紫 pose3d.z≈0.021（= 板厚+半高）、其余四块
-    z≈0.015——但绿/紫 xy 不在托盘板矩形上（距板中心 ~0.33m > 板对角半径 0.18m，
-    #1850 实测发现：主代理「绿/紫在板上」推断只验了 z 未验 xy），apply 沉降后
-    六块全部落台面（底高 ≈0）。
+    = 托盘板厚 0.006 + SUCTION_REST_LENGTH 0.06 的盘面触摸位；bj1-tg-down-up
+    z≈0.0958 = 托盘上绿块顶（0.006+0.030）+ 0.06；bj1-obj-up z≈0.0903 = 台面
+    块顶 0.030 + 0.06。存档绿/紫 pose3d.z≈0.021（= 板厚+半高，xy 在托盘板
+    矩形上——**#1853 标定回放 anchor 语义的根基**）、其余四块 z≈0.015（台面）。
     """
     rig = await start_linked_rig(tmp_path, layout_name="bj1", runtime_root=runtime_config_root)
     try:
@@ -334,10 +338,14 @@ async def test_bj1_rig_loads_layout_and_waypoints(tmp_path: Path, runtime_config
             assert rig.waypoints.get(name) == pose, name
 
         blocks = {block.color: block for block in rig.world.blocks}
-        # 底高：六块全部 ≈0（台面；存档 z 痕迹 0.021 的绿/紫沉降回落，见 docstring）；
-        # 沉降微差 ±0.003
+        # 底高：绿/紫在托盘板上（≈0.006 板厚），其余四块台面（≈0）；沉降微差 ±0.003
+        for color in (BlockColor.GREEN, BlockColor.PURPLE):
+            assert abs(blocks[color].z - _PLATE_BOTTOM_Z) <= _BOTTOM_Z_TOLERANCE, (
+                f"{color.value} 板上底高 {blocks[color].z:.4f}"
+            )
         for color in SLOT_COLORS:
-            assert abs(blocks[color].z) <= 0.003, f"{color.value} 台面底高 {blocks[color].z:.4f}"
+            if color not in (BlockColor.GREEN, BlockColor.PURPLE):
+                assert abs(blocks[color].z) <= _BOTTOM_Z_TOLERANCE, f"{color.value} 台面底高 {blocks[color].z:.4f}"
         for block in rig.world.blocks:
             assert abs(block.height - DEFAULT_BLOCK_HEIGHT) < 1e-9
 

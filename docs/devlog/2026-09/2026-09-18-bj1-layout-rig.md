@@ -55,3 +55,20 @@
   绿/紫板上推断）；是否开 issue 跟踪 runtime 示教位 FOV 缺口（green/orange 裁切、
   target_area_obs 板心偏差）由主代理裁决。
 - #1853 真实标定回放批次将覆盖解算链路（相机模型发布/姿态守卫口径）。
+
+## 复验更正（主代理打回，同日第二笔提交）
+
+- **缺陷**：`fixtures/sim_layouts/bj1/layout.yaml` 的 blocks 六条全部误抄自
+  bj1-3 档（两份存档并行读取后组装时张冠李戴；比复验最初指出的 green/purple
+  两块更广，六块全错）。上文「实测发现 2：绿/紫 xy 不在托盘板上、沉降后全部
+  落台面」是在错误数据下得出的错误结论，特此更正——真 bj1 数据下绿/紫 xy 在
+  托盘板矩形上（绿块局部 (0.336, −0.156) 距板心 Δx≈0.041 < 板半宽），底高
+  ≈0.006（板厚），绿块落橙槽（IN_SLOT）。
+- **修复**：blocks 六条逐条照主仓库 `data/sim_layouts/bj1/layout.yaml` 原样
+  誊写（脚本逐块 diff 确认与源档零差异，唯一有意差异 = version 1→2）；bj1 慢测
+  断言改回「绿/紫板上底高 ≈0.006 ±0.003、其余四块 ≈0 ±0.003」，docstring 撤销
+  错误留痕并写明 #1853 anchor 语义根基（bj1-tg-down-up z=0.0958 = 托盘上绿块
+  顶 0.006+0.030+0.06）。
+- **验证**：`uv run pytest tests/embodied_agent/e2e/test_bj1_layout_rig.py -v`
+  7 passed（bj1 慢测在正确数据下实测绿/紫底高 0.00599 ≈0.006）；无渲染预检
+  apply 后绿/紫 state=in_slot（绿块 slot_at=ORANGE，trace 留痕）。
