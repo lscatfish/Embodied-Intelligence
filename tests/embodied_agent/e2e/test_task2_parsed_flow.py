@@ -60,6 +60,7 @@ import json
 import math
 import shutil
 import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -76,6 +77,7 @@ from simulator.render.camera import VirtualCamera
 from simulator.world.entities import BlockState
 from simulator.world.layout import DEFAULT_BLOCK_HEIGHT
 from simulator.world.spring import FLANGE_DOWN_QUATERNION
+from simulator.world.world import SimWorld
 
 # 本目录 / agent / speech / tests/simulator 入 sys.path（rig/step/speech testkit 符号）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -84,6 +86,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simulator"))
 
 from calibration_replay import replay_bj1_calibration  # noqa: E402
+from e2e_trace import E2ETraceWriter, image_fingerprint  # noqa: E402
+from judge_actions import JudgeAction, apply_judge_action  # noqa: E402
 from linked_rig_testkit import load_layout_fixture, start_linked_rig  # noqa: E402
 from render_testkit import webgl_available  # noqa: E402
 from speech_testkit import FakeSpeechClient  # noqa: E402
@@ -167,22 +171,57 @@ def _reset_world_to_bj1_3(rig) -> None:
     rig.world.apply_block_heights({block.color: DEFAULT_BLOCK_HEIGHT for block in rig.world.blocks})
 
 
-async def run_parsed_tasks(runner, tasks, *, motion, workspace, prior_builder) -> tuple:
+async def run_parsed_tasks(
+    runner,
+    tasks,
+    *,
+    motion,
+    workspace,
+    prior_builder,
+    world: SimWorld | None = None,
+    trace: E2ETraceWriter | None = None,
+    judge: Mapping[int, Sequence[JudgeAction]] | None = None,
+) -> tuple:
     """测试侧驱动（不进生产）：清局 → 开局建图 → 逐条 execute_one，收集 StepOutcome。
 
     建图步对齐 start() 生产前置（task.py 在拍照解析后调 ``_position_prior.build``；
     直驱跳过 start() 则须显式补——否则 tray_constellation 空，搜索恢复的
     resolve_recovery 恒 NO_PRIOR 中止）。建图走缺省 DEFAULT_TRAY_MAPPING_STATION
     （target_area_obs 主位——fixture 已重示教到全可见机位，六槽可全建）。
+
+    trace（#1852）：给定时发射 JSONL 事件——收敛口径：只在 ``execute_one`` 步
+    边界发射（内部不侵入），事件集 run_started/step_started/judge_move/
+    step_finished/error/run_finished（内部相位事件 source_observed/pick/... 归
+    后续细粒度接入，词表全集见 e2e_trace.EVENTS）；图像证据以路径 + sha256
+    前 16 位随 step_finished 落盘。
+    judge（#1852）：裁判动作按步序号映射 ``{seq: [action, ...]}``——该步
+    execute_one 前按序执行（等价最小签名：扁平 Sequence 无法表达「步间」
+    交错注入；两 trigger 值在直驱边界同点触发，枚举语义见 JudgeAction
+    docstring；须同时传 world）。
     """
     workspace.reset_game()
+    if trace is not None:
+        await trace.emit("run_started", source="harness", payload={"steps": len(tasks)})
     await prior_builder.build(list(tasks), motion=motion)
     outcomes = []
     total = len(tasks)
     for task in tasks:
+        if trace is not None:
+            await trace.emit(
+                "step_started",
+                source=task.block_color,
+                seq=task.seq,
+                payload={"target_kind": task.target_kind, "target_color": task.target_color},
+            )
+        for action in (judge or {}).get(task.seq, ()):
+            assert world is not None, "judge 动作须传 world（裁判写入世界公开接口）"
+            assert trace is not None, "judge 动作须传 trace（裁判留痕是 #1852 契约）"
+            await apply_judge_action(action, world=world, trace=trace)
         try:
             outcomes.append(await runner.execute_one(task, total, motion=motion))
-        except BaseException:
+        except BaseException as exc:
+            if trace is not None:
+                await trace.emit("error", source="harness", seq=task.seq, payload={"error": repr(exc)})
             # 诊断留痕（HaltRequired 等中止整卡的异常路径：outcome 未产出，
             # dump 已完成步后原样重抛；世界真值/全量日志由测试层失败诊断补）
             finished = "\n".join(
@@ -190,6 +229,36 @@ async def run_parsed_tasks(runner, tasks, *, motion, workspace, prior_builder) -
             )
             print(f"[halt-diag] 中止于 seq={task.seq}\n=== 已完成步 ===\n{finished}")
             raise
+        if trace is not None:
+            outcome = outcomes[-1]
+            images = [
+                {"path": path, "fingerprint": await asyncio.to_thread(image_fingerprint, path)}
+                for path in outcome.image_evidence
+            ]
+            await trace.emit(
+                "step_finished",
+                source=outcome.source_color,
+                seq=outcome.seq,
+                payload={
+                    "status": outcome.status,
+                    "reason": outcome.reason,
+                    "target_kind": outcome.target_kind,
+                    "target_color": outcome.target_color,
+                    "recovery": outcome.recovery,
+                    "images": images,
+                },
+            )
+    if trace is not None:
+        report = summarize_steps(total, tuple(outcomes))
+        await trace.emit(
+            "run_finished",
+            source="harness",
+            payload={
+                "status": report.status.value,
+                "completed": report.completed,
+                "uncompleted": report.uncompleted,
+            },
+        )
     return tuple(outcomes)
 
 
@@ -735,3 +804,138 @@ async def test_five_plus_one_stack(parsed_rig) -> None:
 
     # dependency_seq 归 orchestrator 层（见 6+1 同注释；契约由 test_finals 锁定）
     assert ns.ctx.workspace.is_support_occupied("蓝")
+
+
+# ─── #1852 裁判移动 + JSONL 追踪（judge_actions/e2e_trace 契约场景） ───
+
+# 2 步小场景（与 bj1-3 重摆后世界自洽：两源块台面、两目标槽空置）
+JUDGE_SCENARIO = (
+    AssemblyTask(seq=1, block_color="蓝", target_kind="tray", target_color="黄"),
+    AssemblyTask(seq=2, block_color="青", target_kind="tray", target_color="橙"),
+)
+
+# 裁判动作位姿（工作台局部系，与 set_block_pose/set_tray_pose 同口径）：
+# - 蓝（seq=1 源块）搬至源区 wide FOV 内空位：局部 (0.272, 0.118) → 基系
+#   (−0.230, 0.100)，与邻块中心距 ≥ 半边长和 + 2mm。位姿经归中机位探针实测
+#   「蓝域唯一检出」定稿——近距机位下工具头相机盒（0x2266aa 蓝色系）的镜面
+#   高光在部分视角入蓝域成第二候选（源定位无 hint，select_unique_candidate
+#   判 ambiguous → 精拍未检测到目标）；相邻候选 (0.33,0)/(0.252,0.018)/
+#   (0.262,−0.03) 均踩中、本位姿干净；
+# - 托盘小位移 (−5mm, −4mm)（yaw 不动，避免已入槽块的随动旋转耦合）；
+# - 蓝 IN_SLOT 后再搬 → 应被安全校验拒绝
+_JUDGE_BLUE_NEW_LOCAL = (0.272, 0.118, 0.4)
+_JUDGE_TRAY_NEW_LOCAL = (0.29, -0.16, 4.799655442984405)
+
+_TRACE_FIELDS = (
+    "schema_version",
+    "run_id",
+    "wall_time",
+    "mono_ms",
+    "event",
+    "source",
+    "seq",
+    "phase",
+    "layout",
+    "payload",
+)
+
+
+def _load_trace_lines(path: Path) -> list[dict]:
+    """读 JSONL 逐行解析（每行恰一 JSON 对象——解析失败即断言炸出）。"""
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+@pytest.mark.skipif(
+    not webgl_available(),
+    reason="联动 e2e 需 playwright + 系统 Edge + GPU（无浏览器/GPU 环境跳过，见 tests/AGENTS.md 登记）",
+)
+@pytest.mark.xdist_group("render_gpu")
+@pytest.mark.webgl_gpu
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.timeout(220)
+async def test_judge_moves_and_trace(parsed_rig) -> None:
+    """#1852：步间裁判移动（源块搬运/托盘小位移/IN_SLOT 拒绝）+ JSONL 追踪断言。"""
+    ns = parsed_rig
+    scene_dir = _prepare_scene(ns, "scene_judge")
+    _reset_world_to_bj1_3(ns.rig)
+    runner = task2_factory(ns.ctx)
+    motion = await ns.ctx.motion.start_task2()
+    trace = E2ETraceWriter(scene_dir / "trace.jsonl", run_id="judge-scenario", layout="bj1-3")
+    judge_map = {
+        1: (JudgeAction("before_source_observation", "block", "blue", *_JUDGE_BLUE_NEW_LOCAL),),
+        2: (
+            JudgeAction("before_target_observation", "tray", None, *_JUDGE_TRAY_NEW_LOCAL),
+            JudgeAction("before_source_observation", "block", "blue", *_JUDGE_BLUE_NEW_LOCAL),
+        ),
+    }
+    import traceback
+
+    try:
+        outcomes = await run_parsed_tasks(
+            runner,
+            JUDGE_SCENARIO,
+            motion=motion,
+            workspace=ns.ctx.workspace,
+            prior_builder=_prior_builder(ns),
+            world=ns.rig.world,
+            trace=trace,
+            judge=judge_map,
+        )
+    except BaseException as exc:
+        _fail_with_diagnostics(
+            ns,
+            (),
+            ns.rig.world,
+            f"驱动异常中止：{exc!r}\n{traceback.format_exc()}",
+        )
+    finally:
+        await trace.close()
+
+    # 两步全 completed + 引擎真值：源区观测消费新位置（搬运后蓝在新位姿被抓起，
+    # 最终 IN_SLOT 黄槽）；托盘小位移后目标观测/放置仍成功（青 IN_SLOT 橙槽）
+    failed = [o for o in outcomes if o.status != "completed"]
+    assert not failed, f"裁判场景存在未完成步 {[(o.seq, o.status, o.reason) for o in failed]}"
+    blocks = {to_zh(block.color.value): block for block in ns.rig.world.blocks}
+    blue, cyan = blocks["蓝"], blocks["青"]
+    assert blue.state is BlockState.IN_SLOT, "蓝未入槽"
+    assert ns.rig.world.tray.slot_at(blue.x, blue.y).value == "yellow", "蓝不在黄槽"
+    assert cyan.state is BlockState.IN_SLOT, "青未入槽"
+    assert ns.rig.world.tray.slot_at(cyan.x, cyan.y).value == "orange", "青不在橙槽"
+    assert abs(ns.rig.world.tray.x - _JUDGE_TRAY_NEW_LOCAL[0]) < 1e-9, "托盘未在小位移后位姿"
+
+    # JSONL 契约：固定字段齐 / 事件序 / judge_move 可辨（无裁判运行无此事件）
+    lines = _load_trace_lines(scene_dir / "trace.jsonl")
+    assert lines, "JSONL 为空"
+    for record in lines:
+        assert set(_TRACE_FIELDS) <= set(record), f"固定字段缺失: {sorted(set(_TRACE_FIELDS) - set(record))}"
+        assert record["schema_version"] == "1" and record["run_id"] == "judge-scenario" and record["layout"] == "bj1-3"
+    events = [record["event"] for record in lines]
+    assert events[0] == "run_started" and events[-1] == "run_finished", f"首尾事件异常: {events[0]}/{events[-1]}"
+    assert events.count("step_started") == 2 and events.count("step_finished") == 2
+    # 事件序：run_started → (step_started → judge_move* → step_finished)×2 → run_finished
+    step_seqs = [record["seq"] for record in lines if record["event"] == "step_started"]
+    assert step_seqs == [1, 2], f"step_started seq 非单调: {step_seqs}"
+    assert lines[-1]["payload"]["status"] == "completed", "run_finished 未记 completed"
+    # mono_ms 单调不减
+    monos = [record["mono_ms"] for record in lines]
+    assert all(a <= b for a, b in zip(monos, monos[1:])), "mono_ms 非单调"
+
+    # judge_move 三动作：2 接受（truth_after）+ 1 拒绝（rejected 含原因）
+    judge_moves = [record for record in lines if record["event"] == "judge_move"]
+    assert len(judge_moves) == 6, f"judge_move 期望 6 行（3 动作 × 前/后），得到 {len(judge_moves)}"
+    accepted = [r for r in judge_moves if "truth_after" in r["payload"]]
+    rejected = [r for r in judge_moves if "rejected" in r["payload"]]
+    assert len(accepted) == 2 and len(rejected) == 1, f"接受 {len(accepted)} / 拒绝 {len(rejected)} 异常"
+    blue_move = next(r for r in accepted if r["payload"]["kind"] == "block")
+    blue_after = next(b for b in blue_move["payload"]["truth_after"]["blocks"] if b["color"] == "blue")
+    assert abs(blue_after["x"] - _JUDGE_BLUE_NEW_LOCAL[0]) < 1e-6, "蓝 truth_after 未落新位姿"
+    tray_move = next(r for r in accepted if r["payload"]["kind"] == "tray")
+    assert abs(tray_move["payload"]["truth_after"]["tray"]["x"] - _JUDGE_TRAY_NEW_LOCAL[0]) < 1e-6
+    assert "in_slot" in rejected[0]["payload"]["rejected"], f"拒绝原因非 IN_SLOT: {rejected[0]['payload']['rejected']}"
+
+    # 图像证据：路径 + sha256 前 16 位（二进制不入 JSONL）
+    for record in lines:
+        if record["event"] == "step_finished":
+            assert record["payload"]["images"], f"seq={record['seq']} 无图像证据"
+            for image in record["payload"]["images"]:
+                assert len(image["fingerprint"]) == 16 and Path(image["path"]).is_file()
