@@ -21,7 +21,8 @@ L2 集成层：真实 RobotClient/VmClient/RobotService/VisionService/WaypointMa
 - `test_task1_linked_flow.py` — 任务一主链路 L2：FakeSpeechClient.emit_wakeup/emit_asr 驱动真实语音事件链，「唤醒 → 意图 → 场景识别 → 播报 → 完成回 IDLE」；断言事件迁移、CAPTURE 落盘新渲染图、证据三件套（taskcard/ai_raw_scene/report）、播报行为与 HOME 运动真值。
 - `test_task2_linked_flow.py` — 任务二主链路 L2：建档/逐条抓放全真实对象（板位姿跟随/视觉搜索/归中双拍零 mock）；断言引擎真值（BlockState.IN_SLOT + 托盘槽位色配 + workspace）、播报逐字锁、证据四件套；含注册表全任务同轮 done 的 ALL_DONE 收口。
 - `test_finals_assembly.py` — 总决赛九块模式核心场景（#1816 工包G + #1819）：4+0 动态总步数全成功（四步入槽 + 整卡 report/引擎/播报/四字段 JSON 断言）；单叠放 1+1（蓝入黄槽 + 青叠蓝，target_kind=block）全成功（叠放步报告契约 + 引擎承载真值 + 失败自检探针）。#1819 根因登记：stack 序列定向 place 后未回目标区观察位就复检（收尾姿态相机近距贴块、块出 FOV），修复后生产默认门余量充足。
-- `test_bj1_layout_rig.py` — BJ1/BJ1-3 真机布局与 runtime 航点回放（#1850）：A 层无渲染快测（fixture 块集校验/三点位解析/装配链等高/九块几何守门——互距、板卡不压、新三块顶面四角经 VirtualCamera 生产投影完整落帧、台面界）；B 层 webgl_gpu 慢测（rig 消费 fixture + runtime 全量示教、九块观察位渲染帧 + yellow/blue/cyan 检出抽验；绿/橙被示教位 FOV 裁切、粉/紫 #1458 串色故不抽验）。runtime 配置缺失时 B 层整组 skip（本地资产环境在线性守卫，tests/AGENTS.md 登记）。
+- `test_sim_color_standard.py` — 仿真九色渲染标准锁色（用户 2026-09-18 实测色卡，替换 #1330 工程近似值）：bj1-3 rig 真出图源区帧（探位光心 (−0.20,+0.10)/z0.45，九块全入帧且托盘出帧）+ 生产检测面 `detect_multi_sync` 默认阈值路径，逐色断言恰 1 检出、中心对齐生产投影、采样 HSV 落本色域且不落其余八色域（互斥串色矩阵）、定稿判别段（粉紫/橙棕 V 界、绿/紫 V 下限放宽段）中段非贴边；判别段期望表与 detector.py 头注同源，改色值/光照/阈值须两处同步。webgl_gpu 组（~21s）。
+- `test_bj1_layout_rig.py` — BJ1/BJ1-3 真机布局与 runtime 航点回放（#1850）：A 层无渲染快测（fixture 块集校验/三点位解析/装配链等高/九块几何守门——互距、板卡不压、新三块顶面四角经 VirtualCamera 生产投影完整落帧、台面界）；B 层 webgl_gpu 慢测（rig 消费 fixture + runtime 全量示教、九块观察位渲染帧 + yellow/blue/cyan 检出抽验；绿/橙被示教位 FOV 裁切故不抽验，粉/紫 2026-09-18 色卡标准后已 V 互斥可检、本测试保守未扩抽验）。runtime 配置缺失时 B 层整组 skip（本地资产环境在线性守卫，tests/AGENTS.md 登记）。
 
 ---
 写/改测试前先读 [`tests/AGENTS.md`](../../AGENTS.md) 核心纪律（分层模型/公开接口断言/testkit 复用）。

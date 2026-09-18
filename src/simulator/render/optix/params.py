@@ -74,17 +74,17 @@ if TYPE_CHECKING:
 
 # 方块九色（顶面贴纸）：值与 web/static/scene/entities.js COLOR_RGB 逐项一致
 # （单一源在 JS，Python 表由 test_params.py 锁定同步，防跨语言漂移）。
-# 青/粉/棕为常见 sRGB 近似值，暂无 detector 色域支持，待实测校准（#1330）
+# 色值统一为用户 2026-09-18 实测色卡标准（替换 #1330 工程近似值）
 _BLOCK_FACE_SRGB: dict[str, int] = {
-    "red": 0xFF2A00,
-    "orange": 0xFF9000,
+    "red": 0xFF0000,
+    "orange": 0xFFA500,
     "yellow": 0xFFFF00,
-    "green": 0x00FF00,
-    "blue": 0x0055FF,
-    "purple": 0xFF00FF,
-    "cyan": 0x00FFFF,
-    "pink": 0xFF69B4,
-    "brown": 0xA52A2A,
+    "green": 0x008000,
+    "blue": 0x0000FF,
+    "purple": 0x800080,
+    "cyan": 0x00FEFE,
+    "pink": 0xFF39EC,
+    "brown": 0x7A3D00,
 }
 # 固定色（entities.js 常量同源）：方块白坯侧面 / 法兰盘 / 吸盘（卡面全量走
 # 纹理，#955 起 card 固定色退役——无图卡也是 CardTextureService 占位纹理）
