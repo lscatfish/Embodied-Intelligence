@@ -45,3 +45,29 @@
 
 - 三场景红 = 真机示教位 FOV 覆盖问题（非测试/生产代码缺陷），等主代理裁决
   （issue + 修示教或加搜索站位）；修教后三场景预期转绿（断言完整未降）。
+
+## 复验裁决落地（同日第二笔提交，#1851 打回补齐）
+
+- **裁决**（依据 #1854 评论
+  https://github.com/lscatfish/Embodied-Intelligence/issues/1854#issuecomment-5725878505）：
+  测试侧补目标区观测站位 = 现场部署参数补齐（非修几何），真机 row1 可见性归
+  #1854/#1825。
+- **落地**：①wide 站位 target_sub_1（`add_sub_station` 生产公开通道自动命名；
+  法兰 (−0.207, −0.074, 0.35) 示教族姿态，光心正对板心；六槽印刷投影验算
+  u∈[688,2386]/v∈[467,1567]，余量 686/467px，首测试投影断言锁死 + 实拍帧像素
+  验证六槽 54k~66k px 完整可见）；②开局建图步（run_parsed_tasks 显式补
+  start() 前置——直驱跳过导致 tray_constellation 空，row1 色搜索恢复恒
+  NO_PRIOR；站位注入 wide）；③颜色档案（建图只采纳有档案的颜色——fixture 从
+  wide 真实帧经生产 sample_color_region 采样，owner=target_area_obs）；
+  ④AssemblyWorkspace 接 log（board_follow 裁决日志可诊断）；⑤halt 异常诊断段。
+- **效果**：seq=1/4/5 completed、row1 三槽（蓝/紫/绿）视觉搜索闭环实证
+  （search_found target_sub_1 + board_follow_resolve 裁决通过）。
+- **仍 3 failed（三个独立问题，如实留档待裁决，断言未降）**：
+  ①seq=2 row0 目标槽 + 同色块已放置：首拍消歧失败进搜索，搜索首站
+  target_area_obs 命中即早停（visual_search `_POOL_READY_COUNT=3`），row0 三槽
+  共线 → estimate_board_transform 不可重建 → tray_pose_uncertain——生产恢复链
+  与部分可见首站的组合缺陷（src 层，测试侧无注入点；真机全板可见首站不触发，
+  #1854 修教后自动缓解）；②seq=3 #1854 source 侧橙源块裁切正式触发（源区
+  单站位 search_exhausted——主代理预警的 source 侧风险坐实）；③seq=6 紫块
+  抓取序列异常深查「携带状态无法确认」halted（独立问题，需复检帧进一步诊断）。
+- 测试结果：1 passed, 3 failed（~75s 总墙钟）。
