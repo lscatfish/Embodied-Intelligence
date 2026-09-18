@@ -67,6 +67,15 @@ from simulator.world.entities import (  # noqa: E402
 from simulator.world.layout import DEFAULT_BLOCK_HEIGHT, default_world  # noqa: E402
 from simulator.world.world import TABLE_HALF_EXTENT  # noqa: E402
 
+# 用户裁决 2026-09-18：#1849 链新增 e2e 包整体不进 CI——A 层 4 快测虽无渲染，
+# 与 B 层同门控（复用 webgl_available() 同源判定）；本地全量唯一验收口径
+# （tests/AGENTS.md「skipif 登记」）。B 层测试自带的函数级三件套保持不动
+# （xdist_group/webgl_gpu 组标记仍需逐函数挂）。
+pytestmark = pytest.mark.skipif(
+    not webgl_available(),
+    reason="用户裁决 2026-09-18：本 e2e 包（含纯逻辑快测）整体不进 CI，本地全量唯一验收口径",
+)
+
 # ─── 源区观察位（runtime 真机示教 source_area_obs 值固化，可见性守卫基准） ───
 # 示教姿态相对 FLANGE_DOWN 绕工具轴 ≈−90° 方位差 → 渲染帧 u 对应基 −Y、v 对应
 # 基 −X；相机安装偏移 dx=0.10 使光心 ≈ (−0.149, 0.042)。v 向（基 X）视场半宽
