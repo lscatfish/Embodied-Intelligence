@@ -14,8 +14,9 @@ OpenCV 后端 + 相机模型真值；fake 仅 AI/语音；断言只走公开接�
 局部 (-0.15,±0.05)/(-0.05,0)，基系 (-0.652,±0.05)/(-0.552,-0.018)，全部落在源区
 观察位 FOV（±0.21m）内；左列红/橙/黄（基系 x≈-0.702）作源块时归中法兰
 x≈-0.802 超 AUBO 工作半径（0.8865m），不可作源块——故源块一律取右列
-（绿/蓝/紫/青/粉/棕）。粉与紫存在 OpenCV PINK 色域互相串色（仿真紫=纯品红
-H150 落入 PINK H150~179，#1421 待实测缺口）。
+（绿/蓝/紫/青/粉/棕）。粉紫旧值曾 HSV 串色（#1458/#1421 缺口）；2026-09-18
+实测色卡标准后粉/紫靠 V 互斥（detector.py DEFAULT_THRESHOLDS），缺口已消，
+源块选择保守维持原样（场景行为锁定，不随色域放宽翻新）。
 
 **单叠放 1+1（block 目标）**：蓝入黄槽 + 青叠蓝全成功（issue #1819）。该场景
 此前组装到「放置成功」即停——根因非渲染噪声超门，而是 stack 序列定向 place
@@ -72,6 +73,7 @@ from linked_rig_testkit import (  # noqa: E402
     start_linked_rig,
 )
 from render_testkit import webgl_available  # noqa: E402
+from trace_recorder import TraceRecorder  # noqa: E402
 
 # 联动 e2e 依赖真实 WebGL 出图（#752 渲染统一）：无浏览器/GPU 环境整体跳过
 pytestmark = [
@@ -102,7 +104,8 @@ ASSEMBLY_4_0 = [
 
 # 单叠放 1+1 指令（issue #1819）：蓝入黄槽 + 青叠蓝。叠放步 target_color 是承载
 # 方块色（蓝，已入槽底层块）；依赖解析要求承载步先行（seq=1 是 seq=2 的承载）。
-# 青作叠放源块：粉↔紫 HSV 串色（#1458）下粉不可作叠放源块；青 28mm 顶面走本色
+# 青作叠放源块：旧粉↔紫串色（#1458）下粉不可作叠放源块（新标准 V 互斥后缺口
+# 已消，场景选择保守不变）；青 28mm 顶面走本色
 # 规格层判别。蓝入黄槽与 4+0 同口径（黄为内侧槽，检测可靠）。
 ASSEMBLY_1_1 = [
     AssemblyTask(seq=1, block_color="蓝", target_kind="tray", target_color="黄"),
@@ -112,17 +115,6 @@ ASSEMBLY_1_1 = [
 # 完成条件轮询上限（秒）：四步全流程含渲染预计 60~120s（单步 ~15s × 4 + 建档），
 # 上限给足渲染抖动与系统负载余量（硬顶 220s，pyproject timeout）
 _COMPLETION_TIMEOUT_S = 200.0
-
-
-class _RecordingLogger:
-    """记录型 logger（AgentContext.logger 注入，诊断任务异常路径——orchestrator
-    捕获异常后经 ctx.log 留痕，缺省 logger=None 静默丢弃）。"""
-
-    def __init__(self) -> None:
-        self.entries: list[tuple[str, str, str]] = []
-
-    def log(self, module: str, action: str, data: str, level: str = "info") -> None:
-        self.entries.append((module, action, data))
 
 
 async def _make_stack(tmp_path: Path, nine_blocks: bool) -> SimpleNamespace:
@@ -148,7 +140,7 @@ async def _make_stack(tmp_path: Path, nine_blocks: bool) -> SimpleNamespace:
     rig.waypoints.set(TARGET_AREA_OBS, TARGET_OBS_POSE)
 
     speech = FakeSpeechClient()
-    logger = _RecordingLogger()
+    logger = TraceRecorder()  # 记录型 logger（#1853 自本文件私有类提升为 e2e 共享件）
     ctx = AgentContext(
         config=rig.config,
         speech=speech,
@@ -300,7 +292,8 @@ async def _probe_stack_recheck(stack) -> list[str]:
     """叠放复检失败分解：公开接口直测承载 S+H 与顶层 S+2H（单拍，不归中）。
 
     只读世界现状（复检失败后青已释放于蓝顶、不再触碰）；输出各门绝对数值，
-    供对照生产默认门（1mm/2°/1mm、边 RMS 1mm）定位失败门。注意：复检失败后
+    供对照生产默认门（中心 10mm/2° 角差/足迹 1mm、边 RMS 1mm——#1859 起中心门
+    自 1mm 放宽到 10mm 吸收现场放置散布）定位失败门。注意：复检失败后
     承载蓝顶面多被青遮挡，承载直测可能命中槽面印刷（层判别呈 slot 即为此情形）。
     """
     blue_xy = stack.ctx.workspace.support_hint("蓝")

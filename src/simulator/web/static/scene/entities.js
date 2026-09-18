@@ -3,8 +3,10 @@
 // buildScene 逻辑迁入，issue #752）。面板页与出图页共用同一实体构建；方块九色
 // RGB 常量在此为 JS 场景侧**单一颜色源**——原 renderer.py 六色 BGR 常量随 PinholeRenderer
 // 删除后迁移至此（对齐 vision/opencv/detector.py DEFAULT_THRESHOLDS 各色域中段，
-// 面板与出图从此共用，消灭「两份常量注释转 hex 对齐」）；青/粉/棕为总决赛追加
-// 三色（#1421），暂无 detector 色域支持，取常见 sRGB 近似值待实测校准（#1330）。
+// 面板与出图从此共用，消灭「两份常量注释转 hex 对齐」）。九色色值统一为用户
+// 2026-09-18 实测色卡标准（QQ 取色器逐色实测，替换 #1330 工程近似值/#1421 常见
+// sRGB 近似值）；渲染帧实测 HSV 落检测色域中段由 e2e 九色锁色测试验证
+// （tests/embodied_agent/e2e/test_sim_color_standard.py）。
 //
 // 坐标系：全部实体挂在基系根组（createScene 里 rotation.x = -π/2 把基系 (x,y,z)
 // 映射为 three 世界 (x, z, -y)），组内坐标直接用基系数值，不另做换算。
@@ -16,19 +18,19 @@ import * as THREE from "three";
 import { blockGrainMaps } from "./textures/index.js";
 import { surfaceTexture } from "./surface_texture.js";
 
-// 方块九色/槽色块 RGB 纯色（原 PinholeRenderer BLOCK_FACE_BGR 各值 BGR→hex；
-// 六色 HSV 落在检测管线各色域中段，必检出——webgl 语义测试锁定；青/粉/棕为
-// 常见 sRGB 近似值，#1330 待实测校准）
+// 方块九色/槽色块 RGB 纯色（用户 2026-09-18 实测色卡标准；行尾 HSV 为该 RGB
+// 的 OpenCV 口径标称值（H 0-179），渲染帧实测 HSV 落在检测管线各色域中段、
+// 必检出——webgl 语义测试与 e2e 九色锁色测试双锁）
 export const COLOR_RGB = {
-  red: 0xff2a00, // BGR (0,42,255) → H=5
-  orange: 0xff9000, // BGR (0,144,255) → H=17
-  yellow: 0xffff00, // BGR (0,255,255) → H=30
-  green: 0x00ff00, // BGR (0,255,0) → H=60
-  blue: 0x0055ff, // BGR (255,85,0) → H=110
-  purple: 0xff00ff, // BGR (255,0,255) → H=150
-  cyan: 0x00ffff, // 青（#1421，待实测 #1330）
-  pink: 0xff69b4, // 粉 hot pink（#1421，待实测 #1330）
-  brown: 0xa52a2a, // 棕 CSS brown（#1421，待实测 #1330）
+  red: 0xff0000, // (255,0,0) → H0/S255/V255
+  orange: 0xffa500, // (255,165,0) → H19/S255/V255
+  yellow: 0xffff00, // (255,255,0) → H30/S255/V255
+  green: 0x008000, // (0,128,0) → H60/S255/V128
+  blue: 0x0000ff, // (0,0,255) → H120/S255/V255
+  purple: 0x800080, // (128,0,128) → H150/S255/V128
+  cyan: 0x00fefe, // (0,254,254) → H90/S255/V254
+  pink: 0xff39ec, // (255,57,236) → H153/S198/V255
+  brown: 0x7a3d00, // (122,61,0) → H15/S255/V122
 };
 // 台面：中性低饱和灰（TABLE_BGR (128,128,128) → hex，S=0 不入检测色域）
 export const TABLE_COLOR = 0x808080;

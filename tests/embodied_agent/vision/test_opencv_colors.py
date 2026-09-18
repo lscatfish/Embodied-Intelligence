@@ -45,18 +45,19 @@ def make_color_block_image(
     return img
 
 
-# 九色 BGR 值（高饱和度；青/粉/棕取仿真渲染 RGB → BGR，#1812，对齐
-# simulator/web/static/scene/entities.js COLOR_RGB）
+# 九色 BGR 值（六色为通用高饱和度值，其中紫取色卡标准值——通用值 V=200 高于
+# 新紫域上限 165；青/粉/棕取仿真渲染标准色 RGB → BGR，对齐
+# simulator/web/static/scene/entities.js COLOR_RGB——用户 2026-09-18 实测色卡标准）
 COLORS_BGR = {
     EN_RED: (0, 0, 220),
     EN_ORANGE: (0, 130, 255),
     EN_YELLOW: (0, 255, 255),
     EN_GREEN: (0, 200, 0),
     EN_BLUE: (220, 100, 0),
-    EN_PURPLE: (200, 0, 150),
-    EN_CYAN: (255, 255, 0),  # rgb(0,255,255) → BGR
-    EN_PINK: (180, 105, 255),  # rgb(255,105,180) → BGR（hot pink）
-    EN_BROWN: (42, 42, 165),  # rgb(165,42,42) → BGR（CSS brown）
+    EN_PURPLE: (128, 0, 128),  # rgb(128,0,128) → BGR（色卡标准紫）
+    EN_CYAN: (254, 254, 0),  # rgb(0,254,254) → BGR
+    EN_PINK: (236, 57, 255),  # rgb(255,57,236) → BGR
+    EN_BROWN: (0, 61, 122),  # rgb(122,61,0) → BGR
 }
 
 

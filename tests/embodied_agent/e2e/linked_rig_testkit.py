@@ -13,6 +13,13 @@ CameraModelStore + 真实 RobotClient/VmClient + OpenCVDetectBackend/VisionServi
 RobotService/WaypointManager。任务级编排（AgentContext/MotionManager/fake AI 语音）
 由各测试文件自行装配，不进本 testkit。
 
+#1850 起支持真机布局回放：``start_linked_rig(layout_name=...)`` 消费受版本控制
+布局 fixture（``fixtures/sim_layouts/{bj1,bj1-3}``，真机存档受版本控制化 +
+bj1-3 追加青/粉/棕三块）；``runtime_root=`` 消费真机 runtime waypoints.json
+（主仓库 gitignored 本地资产，复制进 tmp 全量示教）。数据入口：
+``load_layout_fixture``（纯数据 + 块集校验）与 ``load_runtime_bj1_waypoints``
+（BJ1 三点位）。
+
 运动墙钟经 time_scale 压缩、插值步频降为 step_hz（Windows 每步 wait_for ~5ms
 定时器开销，同 test_e2e_assembly 先例）；WebGL 出图（#752 渲染统一，headless Edge
 常驻实例）稳态毫秒级，不再是墙钟大头——但冷启动（浏览器拉起 + 出图页就绪 +
@@ -23,6 +30,8 @@ RobotService/WaypointManager。任务级编排（AgentContext/MotionManager/fake
 from __future__ import annotations
 
 import asyncio
+import json
+import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,7 +53,15 @@ from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera
 from simulator.render.capture import CaptureService
 from simulator.render.webgl.renderer import WebGLRenderer
-from simulator.world.entities import BLOCK_EDGE_BY_COLOR, PLATE_THICKNESS, BlockColor
+from simulator.store.layout_store import LayoutStore
+from simulator.world.entities import (
+    BLOCK_EDGE_BY_COLOR,
+    EXTRA_BLOCK_COLORS,
+    PLATE_THICKNESS,
+    SLOT_COLORS,
+    BlockColor,
+    LayoutData,
+)
 from simulator.world.layout import DEFAULT_BLOCK_HEIGHT, default_world
 from simulator.world.spring import FLANGE_DOWN_QUATERNION, SUCTION_REST_LENGTH
 from simulator.world.world import TABLE_SURFACE_Z, SimWorld
@@ -109,6 +126,84 @@ SOURCE_OBS_POSE = down_pose(-0.602 - 0.10, -0.018)
 TARGET_OBS_POSE = down_pose(-0.322 - 0.10, -0.018)
 TASK_CARD_OBS_POSE = down_pose(-0.452 - 0.10, -0.178)
 
+# ─── BJ1/BJ1-3 真机布局 fixture（#1850） ───
+
+# 受版本控制布局 fixture 根目录（真机存档数据从主仓库 gitignored 的
+# data/sim_layouts/ 复制受版本控制化；bj1-3 的青/粉/棕三块为本票构造）
+# 布局 fixture 根公开常量（Standards 评审 P1-2 单一定义处）：testkit 与消费测试
+# （test_bj1_layout_rig / test_task2_parsed_flow）共用，不各自推导
+BJ1_LAYOUT_FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "sim_layouts"
+
+# runtime waypoints.json 中 BJ1 链路消费的三点位（真机示教，缺一不可）
+_BJ1_RUNTIME_WAYPOINT_NAMES = ("bj1-obj-up", "bj1-tg", "bj1-tg-down-up")
+
+
+def load_runtime_bj1_waypoints(path: Path) -> dict[str, RobotPose]:
+    """读 runtime waypoints.json，返回 BJ1 三点位（bj1-obj-up/bj1-tg/bj1-tg-down-up）。
+
+    文件格式与 WaypointManager 的 JSON 持久化完全同构（{name: {x,y,z,qw,qx,qy,qz,
+    note,pinned}}）。缺任一点位抛 ValueError 并列缺名；文件不存在/非法 JSON 抛原异常
+    （错误该抛就抛）。文件来自主仓库 runtime_config/（gitignored 本地资产），由调用方
+    解析路径（见 test_bj1_layout_rig.default_runtime_config_root）。
+    """
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    missing = [name for name in _BJ1_RUNTIME_WAYPOINT_NAMES if name not in data]
+    if missing:
+        raise ValueError(f"runtime 航点文件缺少 BJ1 点位 {missing}: {path}")
+    return {
+        name: RobotPose(
+            x=float(data[name]["x"]),
+            y=float(data[name]["y"]),
+            z=float(data[name]["z"]),
+            qw=float(data[name]["qw"]),
+            qx=float(data[name]["qx"]),
+            qy=float(data[name]["qy"]),
+            qz=float(data[name]["qz"]),
+        )
+        for name in _BJ1_RUNTIME_WAYPOINT_NAMES
+    }
+
+
+def load_layout_fixture(name: str, *, layout_root: Path, nine_blocks: bool) -> LayoutData:
+    """读受版本控制布局 fixture 并做块集数量校验（不碰世界，供纯数据断言）。
+
+    LayoutStore.load_data 已做 schema 严格校验（六色必备各一 + 青/粉/棕可选各至多
+    一）；本函数再锁「块集与期望一致」：nine_blocks=True 须 9 块且含青/粉/棕全部，
+    False 须恰 6 块，不符抛 ValueError。
+    """
+    data = LayoutStore(Path(layout_root)).load_data(name)
+    colors = {block.color for block in data.blocks}
+    if nine_blocks:
+        extra = set(EXTRA_BLOCK_COLORS)
+        if len(colors) != len(SLOT_COLORS) + len(extra) or not extra <= colors:
+            raise ValueError(
+                f"布局 fixture {name!r} 块集不符九块期望（须六色 + 青/粉/棕，得到 {sorted(c.value for c in colors)}）"
+            )
+    elif len(colors) != len(SLOT_COLORS):
+        raise ValueError(f"布局 fixture {name!r} 块集不符六块期望（须恰六色，得到 {sorted(c.value for c in colors)}）")
+    return data
+
+
+async def _build_waypoints(tmp_path: Path, runtime_root: Path | None) -> WaypointManager:
+    """装配航点表（start_linked_rig 内部装配步骤，无世界）。
+
+    runtime_root 为 None：现行路径，tmp 空档起步（缺文件写 HOME 模板）。
+    runtime_root 给定：把 runtime_root/waypoints.json 复制到 tmp 下再构造（JSON
+    格式与 WaypointManager 持久化完全同构 = 构造即全量示教 runtime 全部点位），
+    随后由调用方覆盖 HOME。缺文件抛 FileNotFoundError（本地资产缺失该抛就抛，
+    不静默回空档）。
+    """
+    if runtime_root is None:
+        return WaypointManager(file_path=str(tmp_path / "waypoints.json"))
+    source = Path(runtime_root) / "waypoints.json"
+    if not source.is_file():
+        raise FileNotFoundError(f"runtime 航点文件不存在: {source}")
+    runtime_copy = tmp_path / "runtime_waypoints.json"
+    # 文件复制阻塞盘 I/O → to_thread（Standards 评审 P2-3；_build_waypoints 由
+    # async start_linked_rig 同步调用，本函数因此改 async）
+    await asyncio.to_thread(shutil.copyfile, source, runtime_copy)
+    return WaypointManager(file_path=str(runtime_copy))
+
 
 @dataclass
 class LinkedRig:
@@ -140,23 +235,66 @@ class LinkedRig:
         await stop_panel_server(self.panel_task, self.panel_server)
 
 
-async def start_linked_rig(tmp_path: Path, *, nine_blocks: bool = False) -> LinkedRig:
+async def start_linked_rig(
+    tmp_path: Path,
+    *,
+    layout_name: str = "default",
+    nine_blocks: bool = False,
+    runtime_root: Path | None = None,
+) -> LinkedRig:
     """起仿真双服务端并装配真实客户端与服务对象。
 
     客户端保持惰性连接（不 establish）：探活接缝测试依赖「未连接起步」语义
     （test_assembly_smoke.TestProbeReusesBusinessConnection），业务首命令自动建连。
 
-    nine_blocks 为总决赛九块模式（#1421/#1816）：缺省 False = 六块（既有行为
-    不变）；True 时 default_world 追加青/粉/棕 28mm 台面散块（默认等高 30mm），
-    供总决赛 N+M 叠放场景（test_finals_assembly 消费）。相机模型真值锚定面
-    = 托盘盘面上的块顶（ANCHOR_PLANE_Z，生产「块高 = anchor − 槽底」口径，
-    等高 30mm 下与默认布局一致）。
+    layout_name 选择世界布局（#1850，缺省 "default" 行为不变）：
+
+    - ``"default"``：default_world(seed=SEED, nine_blocks=nine_blocks) 现行路径
+      一字不动；nine_blocks 为总决赛九块模式（#1421/#1816）；
+    - ``"bj1"``：六块世界 + 受版本控制真机存档 fixture（六块照抄真机 bj1 存档，
+      绿/紫在托盘板上）；
+    - ``"bj1-3"``：九块世界 + fixture（六块真机存档 + 本票构造的青/粉/棕台面
+      散块），apply 后块 height 回退 edge（青/粉/棕 28mm），再 apply_block_heights
+      全部等高 30mm——与 runner 启动装配（default_world → apply_layout →
+      apply_block_heights）同口径的显式等高声明；
+    - 其他名字 ValueError；非 default 布局传 nine_blocks=True 抛 ValueError
+      （参数语义冲突：块集由 fixture 决定）。
+
+    runtime_root 给定时消费真机 runtime 配置（#1850）：把 runtime_root/waypoints.json
+    复制到 tmp 下再经 WaypointManager 构造（格式同构 = 全量示教 runtime 全部点位），
+    随后照现行 waypoints.set(HOME, capture_home, note="原点") 覆盖 HOME——rig 语义
+    HOME = capture_home 不变。缺文件抛 FileNotFoundError。
+
+    相机模型真值锚定面 = 托盘盘面上的块顶（ANCHOR_PLANE_Z，生产「块高 = anchor −
+    槽底」口径，等高 30mm 下与默认布局一致）；相机模型合成段保持不变（rig 启动
+    基线；#1853 真实标定回放后续批次覆盖发布）。
     """
     image_dir = tmp_path / "images"
     image_dir.mkdir()
     colors_dir = tmp_path / "colors"
 
-    world = default_world(seed=SEED, nine_blocks=nine_blocks)
+    if layout_name == "default":
+        world = default_world(seed=SEED, nine_blocks=nine_blocks)
+    else:
+        if nine_blocks:
+            raise ValueError("layout_name 非 default 时块集由 fixture 决定，nine_blocks 参数无效（语义冲突）")
+        # fixture 根复制到 tmp 再消费（#1852 顺手修）：LayoutStore.apply 会把
+        # last 指针写进 store 根——直用受版本控制 fixture 目录会留下未跟踪
+        # last.txt 残留（#1850 起既有副作用）；load_data 纯读不受影响。
+        # 含真机卡图 MB 级 → to_thread（Standards 评审 P2-3）
+        writable_root = await asyncio.to_thread(shutil.copytree, BJ1_LAYOUT_FIXTURE_ROOT, tmp_path / "sim_layouts")
+        if layout_name == "bj1":
+            world = default_world(seed=SEED, nine_blocks=False)
+            LayoutStore(writable_root).apply(world, "bj1")
+        elif layout_name == "bj1-3":
+            world = default_world(seed=SEED, nine_blocks=True)
+            LayoutStore(writable_root).apply(world, "bj1-3")
+            # apply 后块 height 回退 edge（青/粉/棕 0.028）；高度进入世界的唯一通道是
+            # apply_block_heights——与 runner 启动装配同口径全部等高 30mm（runner 经
+            # resolved_block_heights 默认档案值，此处显式声明同一结果）
+            world.apply_block_heights({block.color: DEFAULT_BLOCK_HEIGHT for block in world.blocks})
+        else:
+            raise ValueError(f"未知布局名 {layout_name!r}（合法：default / bj1 / bj1-3）")
     # WebGL 渲染统一（#752/#923）：出图页由面板静态托管（与生产同构），renderer.page_url
     # 指向它；相机/渲染状态经 CaptureService 进快照（#923 后 renderer 零渲染参数状态，
     # vision_server 吃 CaptureService 而非裸 renderer——本行随 #923 签名迁移补齐）
@@ -199,8 +337,10 @@ async def start_linked_rig(tmp_path: Path, *, nine_blocks: bool = False) -> Link
         frame_source=frame_source,
         color_profiles=ColorProfileStore(base_dir=str(colors_dir)),
     )
-    waypoints = WaypointManager(file_path=str(tmp_path / "waypoints.json"))
+    waypoints = await _build_waypoints(tmp_path, runtime_root)
     # 未示教守卫（issue #1027）：HOME 模板已归零占位，e2e 复位/收尾 go_home 前须示教
+    # （runtime_root 给定时 HOME 也被覆盖——rig 语义 HOME = capture_home 不变，
+    # runtime waypoints.json 的 home 键不是仿真拍照基准）
     waypoints.set(HOME, capture_home, note="原点")
 
     return LinkedRig(
