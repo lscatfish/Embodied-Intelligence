@@ -72,6 +72,7 @@ from linked_rig_testkit import (  # noqa: E402
     start_linked_rig,
 )
 from render_testkit import webgl_available  # noqa: E402
+from trace_recorder import TraceRecorder  # noqa: E402
 
 # 联动 e2e 依赖真实 WebGL 出图（#752 渲染统一）：无浏览器/GPU 环境整体跳过
 pytestmark = [
@@ -114,17 +115,6 @@ ASSEMBLY_1_1 = [
 _COMPLETION_TIMEOUT_S = 200.0
 
 
-class _RecordingLogger:
-    """记录型 logger（AgentContext.logger 注入，诊断任务异常路径——orchestrator
-    捕获异常后经 ctx.log 留痕，缺省 logger=None 静默丢弃）。"""
-
-    def __init__(self) -> None:
-        self.entries: list[tuple[str, str, str]] = []
-
-    def log(self, module: str, action: str, data: str, level: str = "info") -> None:
-        self.entries.append((module, action, data))
-
-
 async def _make_stack(tmp_path: Path, nine_blocks: bool) -> SimpleNamespace:
     """全栈联动 rig + AgentContext/orchestrator（fake 仅 AI/语音）。
 
@@ -148,7 +138,7 @@ async def _make_stack(tmp_path: Path, nine_blocks: bool) -> SimpleNamespace:
     rig.waypoints.set(TARGET_AREA_OBS, TARGET_OBS_POSE)
 
     speech = FakeSpeechClient()
-    logger = _RecordingLogger()
+    logger = TraceRecorder()  # 记录型 logger（#1853 自本文件私有类提升为 e2e 共享件）
     ctx = AgentContext(
         config=rig.config,
         speech=speech,
