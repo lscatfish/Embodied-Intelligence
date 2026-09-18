@@ -23,11 +23,12 @@ from embodied_agent.agent.tasks.assembly.prior import (
     eligible_stations,
 )
 from embodied_agent.agent.workspace import WorkspaceObject
+from embodied_agent.vision.models import TrayObject
 from robot_protocol.pose import RobotPose
 
 # tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from step_testkit import make_prior_builder  # noqa: E402
+from step_testkit import LogRecorder, make_prior_builder  # noqa: E402
 from test_agent_flow import make_ctx  # noqa: E402
 from testkit_data import SOURCE_OBS, TARGET_OBS, TARGET_SUBS  # noqa: E402
 
@@ -113,6 +114,79 @@ class TestSingleStationMapping:
         assert DEFAULT_TRAY_MAPPING_STATION.waypoint == "target_area_obs"
         assert DEFAULT_TRAY_MAPPING_STATION.calibration_owner == "target_area_obs"
         assert DEFAULT_TRAY_MAPPING_STATION.detects == "tray"
+
+
+class TestMappingUniquenessGuard:
+    """同色多候选守卫（issue #1864）：有先验取最近，无先验不记且其余槽照常（诚实不猜）。
+
+    现场教训：空蓝托盘的阴影误检面积 > 真紫盘，objects[0]（面积降序第一）把紫先验
+    记到蓝托盘位，第 4 步 85mm position_deviation 中止整卡。
+    """
+
+    @staticmethod
+    def _fake_detect(candidates: dict[str, list[tuple[float, float]]]):
+        """检测边界替身：按色返回预设基坐标候选（几何用真实 TrayObject，不复制生产数学）。"""
+
+        async def detect(colors, pose, *, waypoint):
+            return {
+                color: [
+                    TrayObject(x=x, y=y, z=0.23, angle=0.0, capture_pose=pose) for x, y in candidates.get(color, [])
+                ]
+                for color in colors
+            }
+
+        return detect
+
+    async def _build(self, ctx, recorder: LogRecorder) -> None:
+        await make_prior_builder(ctx.robot, ctx.vision, ctx.workspace, recorder.log, cancel=ctx.cancel).build(
+            motion=await ctx.motion.start_task2()
+        )
+
+    @pytest.mark.asyncio
+    async def test_single_candidate_recorded_as_before(self, tmp_path, monkeypatch):
+        """单候选槽：照常记录该候选，无歧义告警。"""
+        ctx, _, _ = make_ctx(tmp_path)
+        monkeypatch.setattr(ctx.vision, "detect_trays_multi", self._fake_detect({"红": [(0.45, 0.30)]}))
+        recorder = LogRecorder()
+
+        await self._build(ctx, recorder)
+
+        assert ctx.workspace.prior_positions(WorkspaceObject.tray("红")) == ((0.45, 0.30),)
+        assert not any(action == "mapping_ambiguous_slot" for _module, action, _msg in recorder.logs)
+
+    @pytest.mark.asyncio
+    async def test_multi_candidate_picks_nearest_to_existing_prior(self, tmp_path, monkeypatch):
+        """多候选 + 既有先验：取距先验最近者，不按面积/列表序取第一个。"""
+        ctx, _, _ = make_ctx(tmp_path)
+        ctx.workspace.record_mapping(WorkspaceObject.tray("红"), (0.10, 0.10))
+        # 第一个是远点（模拟面积最大的阴影误检），最近点在列表末位
+        monkeypatch.setattr(ctx.vision, "detect_trays_multi", self._fake_detect({"红": [(0.60, 0.40), (0.12, 0.11)]}))
+        recorder = LogRecorder()
+
+        await self._build(ctx, recorder)
+
+        assert ctx.workspace.prior_positions(WorkspaceObject.tray("红")) == ((0.12, 0.11),)
+        assert not any(action == "mapping_ambiguous_slot" for _module, action, _msg in recorder.logs)
+
+    @pytest.mark.asyncio
+    async def test_multi_candidate_without_prior_skips_slot_only(self, tmp_path, monkeypatch):
+        """多候选且无先验：该槽不记录（不猜）并记 warning，其余槽不受影响。"""
+        ctx, _, _ = make_ctx(tmp_path)
+        monkeypatch.setattr(
+            ctx.vision,
+            "detect_trays_multi",
+            self._fake_detect({"红": [(0.60, 0.40), (0.12, 0.11)], "绿": [(0.55, 0.35)]}),
+        )
+        recorder = LogRecorder()
+
+        await self._build(ctx, recorder)
+
+        assert ctx.workspace.prior_positions(WorkspaceObject.tray("红")) == ()
+        assert ctx.workspace.prior_positions(WorkspaceObject.tray("绿")) == ((0.55, 0.35),)
+        assert ctx.workspace.mapped_count() == 1
+        ambiguous = [msg for _module, action, msg in recorder.logs if action == "mapping_ambiguous_slot"]
+        assert len(ambiguous) == 1
+        assert "红" in ambiguous[0] and "2" in ambiguous[0]
 
 
 class TestEligibleStations:
