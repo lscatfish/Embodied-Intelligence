@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 from calibration_session_testkit import (  # noqa: E402
     SWEEP_ANCHOR_POSE,
     SWEEP_BLOCK_XY,
+    SWEEP_OBS,
     CarriedBlockRobot,
     FakeDetection,
     FakeRobot,
@@ -151,13 +152,81 @@ async def test_selfcheck_blocked_residual_blocks_publish(tmp_path):
 @pytest.mark.asyncio
 async def test_selfcheck_pre_rotate_insufficient_lever_raises(tmp_path):
     """预旋后杠杆仍不足：普通 FakeRobot 无携带块物理（预旋后 θ 不变，检测恒报 0°）
-    → 预旋一次仍 |β−α|≈2.4° → 显式报错阻断（e 不可观测，不猜），会话停在 selfcheck。"""
+    → 预旋一次仍 |β−α|≈2.4° → 显式报错阻断（e 不可观测，不猜），会话停在 selfcheck。
+
+    issue #1863 实操验证：标准标定布局的标定块在托盘槽内，仿真按任务规则不可吸附
+    （GRIP 回 OK 但不持有）→ 块角不变 → 杠杆仍不足——文案须点破吸附/槽位原因与移位建议。"""
     robot = FakeRobot(SWEEP_ANCHOR_POSE)
     service, _robot, _store = _make_service(tmp_path, robot=robot, detection=FakeDetection(robot))
     await _run_to_selfcheck(service)
-    with pytest.raises(HomographySessionError, match="杠杆不足"):
+    with pytest.raises(HomographySessionError) as exc_info:
         await service.confirm_step("selfcheck")
+    message = str(exc_info.value)
+    assert "杠杆不足" in message
+    assert "槽位" in message  # 点破槽内摆放不可吸附的原因与移位建议（实操验证缺口）
     assert service.session_view()["phase"] == "selfcheck"
+
+
+# ─── 角度跟随守卫（issue #1863 实操验证缺口：吸附失效不得假通过）───
+
+
+class _DeadGripRobot(CarriedBlockRobot):
+    """吸附失效替身：GRIP 回 OK 但不持有（与仿真对 IN_SLOT 槽内块的 _evaluate_suction
+    语义同构）——块纹丝不动，r=(0,0) 若无守卫会解出 e=(0,0) 假通过。"""
+
+    async def grip(self):
+        self.grips += 1  # 计数保留；不记录持有偏移 → release 不改变块状态
+        return True
+
+
+class _GripOnceThenDeadRobot(CarriedBlockRobot):
+    """首次吸附有效（预旋角度跟随通过），其后空吸——测量 pass 角度守卫应拦截。"""
+
+    def __init__(self, pose):
+        super().__init__(pose)
+        self._holds_left = 1
+
+    async def grip(self):
+        if self._holds_left > 0:
+            self._holds_left -= 1
+            return await super().grip()
+        self.grips += 1
+        return True
+
+
+@pytest.mark.asyncio
+async def test_selfcheck_pre_rotate_dead_grip_reports_suction_failure(tmp_path):
+    """预旋角度跟随守卫：块初始角取 |β−α|≈18.5°（杠杆 0.32 落在 [0.30,0.35)——
+    预旋触发但空吸后杠杆不变、仍过杠杆下限），空吸 → 块角不随 ±40° 转动 →
+    报「吸附未生效」（含槽位原因与移位建议），不进测量/校正分支。"""
+    beta_deg = math.degrees(SWEEP_OBS.rz)  # locate 保持观察位姿态，β = 归中观察位 rz
+    robot = _DeadGripRobot(SWEEP_ANCHOR_POSE, block_angle_deg=beta_deg - 18.5)
+    service, _robot, _store = _make_service(tmp_path, robot=robot, detection=FakeDetection(robot))
+    await _run_to_selfcheck(service)
+    with pytest.raises(HomographySessionError) as exc_info:
+        await service.confirm_step("selfcheck")
+    message = str(exc_info.value)
+    assert "吸附未生效" in message
+    assert "槽位" in message
+    assert service.session_view()["phase"] == "selfcheck"  # 守卫拦截，不进测量/通过分支
+    assert service.session_view()["selfcheck"] is None
+
+
+@pytest.mark.asyncio
+async def test_selfcheck_measurement_dead_grip_reports_suction_failure(tmp_path):
+    """测量角度跟随守卫：预旋正常跟随（转过 40°），测量空吸 → 块角停在 40° 未随
+    (β−α) 转动 → 报「吸附未生效」，不进反解/校正分支（假通过缺口封堵）。"""
+    robot = _GripOnceThenDeadRobot(SWEEP_ANCHOR_POSE)
+    service, _robot, store = _make_service(tmp_path, robot=robot, detection=FakeDetection(robot))
+    await _run_to_selfcheck(service)
+    with pytest.raises(HomographySessionError) as exc_info:
+        await service.confirm_step("selfcheck")
+    message = str(exc_info.value)
+    assert "吸附未生效" in message
+    assert "测量" in message  # 守卫定位在测量 pass（预旋已跟随通过）
+    assert service.session_view()["phase"] == "selfcheck"
+    assert service.session_view()["selfcheck"] is None
+    assert store.load() is None  # 未发布任何模型
 
 
 @pytest.mark.asyncio

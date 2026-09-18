@@ -77,6 +77,7 @@ from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.placement.math import nearest_square_alignment_rad
 from embodied_agent.vision.opencv.detection_service import DetectionService
+from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
 
 # 每档最少确认点数：工程鲁棒性阈值，唯一声明在 camera/model.MIN_POINTS_PER_TIER
@@ -112,6 +113,10 @@ SELF_CHECK_PRE_ROTATE_DEG = 40.0  # 预旋摆放角：块源角偏转 sign·40°
 SELF_CHECK_PRESS_M = 0.004  # 抓/放压深（相对锚定块顶接触高度，用会话锚数据不自依赖平面标定）
 SELF_CHECK_E_CORRECT_MM = 0.5  # 解出 |e| 超阈 → 自动回写候选模型并复检一次
 SELF_CHECK_PASS_RESIDUAL_MM = 0.5  # 校正后复检残差 |r| 通过阈（仍超 = 锚定/模型系统偏移，拒发布）
+# 角度跟随守卫容差（issue #1863 实操验证缺口）：块被吸着转动时，复测规范角应满足
+# wrap90(θ+转角) ±8°——吸附失效（真机漏气/仿真槽内块按任务规则不可吸附）时块纹丝
+# 不动，r=(0,0) 会解出 e=(0,0) 假通过，守卫据此显式拦截（2026-09-19 实操验证定标）。
+SELF_CHECK_ANGLE_FOLLOW_TOLERANCE_DEG = 8.0
 
 
 @dataclass
@@ -583,10 +588,14 @@ class SelfCheckStep(HomographyStep):
        {θ, θ±90°, θ+180°} 中离 β 最近者（复用 nearest_square_alignment）；
     3. 杠杆 < SELF_CHECK_PRE_ROTATE_LEVER → 预旋摆放：抓起（工具角 α）→ 原位
        放下（工具角 α+sign·40°，sign 取使 |β−新α| 更大）→ 重测 θ 更新 α/杠杆
-       （只做一次，仍不足 SELF_CHECK_MIN_LEVER 报错阻断）；
+       （只做一次，仍不足 SELF_CHECK_MIN_LEVER 报错阻断——文案点破吸附/槽位原因）；
+       预旋后角度跟随守卫：复测 θ 应满足 wrap90(θ_前 + sign·40°) ± 容差；
     4. 测量：抓起（工具角 α，z = 锚定块顶接触高度 − 压深，用会话锚数据不自依赖
        平面标定）→ 原位放回（工具角 β，同一 xy=M_s）→ 升起 → 观察位重测中心 M′；
        r = M′ − M_s（两次测量同模型同姿态，e 在差分中相消，r 即真实位移）；
+       测量后角度跟随守卫：M′ 角应满足 wrap90(θ + (β−α)) ± 容差——吸附失效
+       （真机漏气/仿真槽内块按任务规则不可吸附）时块纹丝不动、r=(0,0) 会解出
+       e=(0,0) 假通过，守卫显式拦截（不进校正/通过分支）；
     5. e = solve_world_offset(α, β, r)；|e| > SELF_CHECK_E_CORRECT_MM → 候选模型
        world_offset_mm += e 并自动重跑一次测量（r 应≈0）；修正后 |r| ≤
        SELF_CHECK_PASS_RESIDUAL_MM → passed；仍超 → 不通过（done=True 进 review
@@ -637,6 +646,7 @@ class SelfCheckStep(HomographyStep):
                 f"斜角自检预旋摆放：就近对正角 α={alpha_deg:.1f}° 杠杆 {lever:.3f} 不足，"
                 f"块源角偏转 {sign:+.0f}×{SELF_CHECK_PRE_ROTATE_DEG:.0f}° 后重测（issue #1863）",
             )
+            theta_before = theta_deg
             await self._pick_place(session, base, center_mm, alpha_deg, alpha_deg + sign * SELF_CHECK_PRE_ROTATE_DEG)
             center_mm, theta_deg = await self._observe(model, session, base)
             alpha_deg = math.degrees(nearest_square_alignment_rad(math.radians(theta_deg), base.rz))
@@ -645,11 +655,15 @@ class SelfCheckStep(HomographyStep):
             if lever < SELF_CHECK_MIN_LEVER:
                 raise HomographySessionError(
                     f"斜角自检杠杆不足：预旋后 |β−α| 对应杠杆 {lever:.3f} 仍 < {SELF_CHECK_MIN_LEVER}"
-                    f"（α={alpha_deg:.1f}°, β={beta_deg:.1f}°）——锚定偏移 e 在该姿态下不可观测，"
-                    "请检查标定块摆放/重开会话（issue #1863）"
+                    f"（α={alpha_deg:.1f}°, β={beta_deg:.1f}°）——疑似吸附未生效（标定块未随工具旋转："
+                    "若标定块摆在托盘槽内，仿真按任务规则不可吸附，真机则可能漏气/未吸牢）。"
+                    "请把标定块移到托盘板面非槽位（或台面）后重跑斜角自检；"
+                    "若块确已随工具转动仍不足，请检查标定块摆放/重开会话（issue #1863）"
                 )
-        # 测量 pass：抓起（α）→ 原位放回（β）→ 复检残差
-        residual = await self._measure_once(model, session, base, center_mm, alpha_deg, beta_deg)
+            # 角度跟随守卫：预旋应使块角转过 sign·40°（mod 90 折叠）
+            self._assert_angle_followed(theta_before + sign * SELF_CHECK_PRE_ROTATE_DEG, theta_deg, "预旋摆放")
+        # 测量 pass：抓起（α）→ 原位放回（β）→ 复检残差（含角度跟随守卫）
+        residual = await self._measure_once(model, session, base, center_mm, theta_deg, alpha_deg, beta_deg)
         e_hat = solve_world_offset(alpha_deg, beta_deg, residual)
         corrected = False
         if math.hypot(*e_hat) > SELF_CHECK_E_CORRECT_MM:
@@ -662,8 +676,8 @@ class SelfCheckStep(HomographyStep):
                 f"杠杆 {lever:.3f}），已回写候选模型 world_offset_mm 并复检一次（issue #1863）",
             )
             # 重跑测量（校正后模型重新解算目标与复检，r 应≈0）
-            center_mm, _theta = await self._observe(model, session, base)
-            residual = await self._measure_once(model, session, base, center_mm, alpha_deg, beta_deg)
+            center_mm, theta_deg = await self._observe(model, session, base)
+            residual = await self._measure_once(model, session, base, center_mm, theta_deg, alpha_deg, beta_deg)
         residual_norm = math.hypot(*residual)
         passed = residual_norm <= SELF_CHECK_PASS_RESIDUAL_MM
         session.candidate = replace(solved, model=model)
@@ -714,18 +728,40 @@ class SelfCheckStep(HomographyStep):
         theta = model.transform_angle(det["corners_px"], capture_pose=base, plane_touch_z=plane_touch_z)
         return center, theta
 
+    def _assert_angle_followed(self, expected_deg: float, measured_deg: float, phase_label: str) -> None:
+        """角度跟随守卫（issue #1863 实操验证缺口）：块被吸着转动时，复测规范角应满足
+        wrap90(期望角) ± 容差（正方形 90° 对称折叠，复用 placement_math 唯一实现）。
+
+        吸附失效（真机漏气/仿真槽内块按任务规则不可吸附——仿真 _evaluate_suction
+        只吸 ON_TABLE 方块，GRIP 对 IN_SLOT 块返回 OK 但不持有）时块纹丝不动，
+        残差 r=(0,0) 会解出 e=(0,0) 假通过（实际偏移被放行），此处显式拦截。
+        """
+        deviation = wrap_yaw_deviation_deg(measured_deg - expected_deg)
+        if abs(deviation) > SELF_CHECK_ANGLE_FOLLOW_TOLERANCE_DEG:
+            raise HomographySessionError(
+                f"斜角自检{phase_label}后标定块角度未跟随（期望 {expected_deg:.1f}°，实测 {measured_deg:.1f}°，"
+                f"偏差 {deviation:+.1f}° > {SELF_CHECK_ANGLE_FOLLOW_TOLERANCE_DEG:.0f}°）："
+                "吸附未生效——标定块未随工具旋转/移动。若标定块摆在托盘槽内，仿真按任务规则不可吸附；"
+                "真机则可能漏气/未吸牢。请把标定块移到托盘板面非槽位（或台面）后重跑斜角自检（issue #1863）"
+            )
+
     async def _measure_once(
         self,
         model: GlobalCameraModel,
         session: CameraCalibrationSession,
         base: RobotPose,
         target_mm: tuple[float, float],
+        theta_deg: float,
         alpha_deg: float,
         beta_deg: float,
     ) -> tuple[float, float]:
-        """测量 pass：抓起（α）→ 原位放回（β，同一 xy）→ 观察位复检，返回残差 r (mm)。"""
+        """测量 pass：抓起（α）→ 原位放回（β，同一 xy）→ 观察位复检，返回残差 r (mm)。
+
+        角度跟随守卫内建（两次测量 pass 共用）：M′ 角应满足 wrap90(θ+(β−α)) ± 容差
+        ——不符即吸附失效，显式报错不进校正/通过分支。"""
         await self._pick_place(session, base, target_mm, alpha_deg, beta_deg)
-        center, _theta = await self._observe(model, session, base)
+        center, theta_prime = await self._observe(model, session, base)
+        self._assert_angle_followed(theta_deg + (beta_deg - alpha_deg), theta_prime, "测量")
         return (center[0] - target_mm[0], center[1] - target_mm[1])
 
     async def _pick_place(
@@ -1205,6 +1241,7 @@ class HomographySweepService:
 
 
 __all__ = [
+    "SELF_CHECK_ANGLE_FOLLOW_TOLERANCE_DEG",
     "SELF_CHECK_E_CORRECT_MM",
     "SELF_CHECK_MIN_LEVER",
     "SELF_CHECK_PASS_RESIDUAL_MM",
