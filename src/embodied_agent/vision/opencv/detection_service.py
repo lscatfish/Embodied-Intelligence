@@ -18,7 +18,7 @@ from statistics import median
 import numpy as np
 
 from embodied_agent.logging_utils import get_logger
-from embodied_agent.vision.opencv.color_profile import ColorProfileStore
+from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample
 from embodied_agent.vision.opencv.detector import ColorDetector
 from robot_protocol.block_specs import block_edge_m
 from robot_protocol.colors import TRAY_COLORS_EN, to_en
@@ -50,6 +50,16 @@ _FRAGMENT_IMG_RATIO = 0.0005
 _UNIFORM_AREA_MIN_FACTOR = 0.75
 _UNIFORM_AREA_MAX_FACTOR = 1.25
 _UNIFORM_AREA_MIN_COUNT = 3
+
+
+def _probe_hsv_values(sample: ColorSample) -> list[tuple[int, int, int]]:
+    """采样点的跨色判定取值：有 median 用 median，缺 median 用各段范围的通道中点。"""
+    if sample.median_hsv is not None:
+        return [(int(sample.median_hsv[0]), int(sample.median_hsv[1]), int(sample.median_hsv[2]))]
+    return [
+        ((r["H"][0] + r["H"][1]) // 2, (r["S"][0] + r["S"][1]) // 2, (r["V"][0] + r["V"][1]) // 2)
+        for r in sample.ranges
+    ]
 
 
 def _normalized_area(color: str, area: float) -> float:
@@ -243,3 +253,26 @@ class DetectionService:
                 }
             )
         return candidates
+
+    def conflicting_colors(self, color: str, sample: ColorSample) -> list[str]:
+        """采样入库前跨色校验：返回样本落进的其他颜色默认域（无冲突返回空列表）。
+
+        判定取值 = median_hsv（采样原语总带）；缺 median 时用 ranges 各通道中点。
+        **本色域内不拦**：判定值落进本色的默认域即放过——默认表存在邻色重叠段
+        （如 BLUE(91,130) ∩ CYAN(70,110) 对高饱和蓝像素双命中），只按"是否落邻域"
+        拦会把真蓝样本全部拒掉、蓝色根本标不成。反过来，判定值不在本色域却在别的
+        颜色域内，说明框到的根本不是申报的颜色，这类样本入库后其他颜色在默认阈值
+        路径（无档案回退、标定页 UNION 搜索、档案空检出旁路告警）会把它当自己的
+        色块，正是跨色误判的源头（issue #1864：紫档案混入蓝像素 H≈120 后，蓝块被
+        当紫块）。域判定复用 ColorDetector 自身的范围表，不另写一份比较。
+        """
+        own = to_en(color).upper()
+        conflicts: list[str] = []
+        for hsv_value in _probe_hsv_values(sample):
+            contained = [name.upper() for name in self._detector.colors_containing(hsv_value)]
+            if own in contained:
+                continue
+            for other in contained:
+                if other != own and other not in conflicts:
+                    conflicts.append(other)
+        return conflicts

@@ -70,6 +70,16 @@ class ColorDetector:
         """该检测器支持的颜色名列表（标定页全色扫描用）。"""
         return list(self._thresholds.keys())
 
+    def colors_containing(self, hsv_value: tuple[int, int, int]) -> list[str]:
+        """单个 HSV 点落入的颜色域列表（谁都不落则空）。
+
+        判定复用掩码构建 `_build_mask`——范围表只有一处解释，跨 0/179 的红两段
+        由范围表自身表达，不另写逐通道比较。供颜色标定采样入库前的跨色拦截
+        使用（issue #1864）：样本中位落进别的颜色域，就是跨色误判的入库源头。
+        """
+        probe = np.array([[list(hsv_value)]], dtype=np.uint8)
+        return [color for color, ranges in self._thresholds.items() if bool(self._build_mask(probe, ranges).any())]
+
     def detect(self, image: np.ndarray, color: str, profile: dict | None = None) -> list[dict]:
         """检测指定颜色的目标。
 
