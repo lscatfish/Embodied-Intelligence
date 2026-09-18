@@ -799,8 +799,8 @@ class VisionService:
     ) -> SurfaceMeasurement:
         """表面测量（issue #1813）：检测 → 双帧复核 → 最近点 → 层判别 → 复检门。
 
-        复检门（SurfaceMeasurePolicy 构造注入，初始门 1mm/2°/1mm 越界容差）：
-        中心误差 ≤1mm；承载足迹在场时上层块角差 ≤2°（mod 90 语义）且四角
+        复检门（SurfaceMeasurePolicy 构造注入，中心门 10mm/角 2°/足迹 1mm）：
+        中心误差 ≤10mm；承载足迹在场时上层块角差 ≤2°（mod 90 语义）且四角
         全部落在承载足迹内——真实渲染/现场不达标必须报失败，不放宽到旧 20mm。
         层判别证据不足返回 layer_unresolved，不升级成实测高度。
         """
