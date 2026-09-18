@@ -7,6 +7,7 @@ const api = vi.hoisted(() => ({
   homographyStatus: vi.fn(),
   homographyShapes: vi.fn(),
   homographySession: vi.fn(),
+  homographyStepConfirm: vi.fn(),
   planeSession: vi.fn(),
   colorCalibCatalog: vi.fn(),
 }))
@@ -185,5 +186,69 @@ describe('HomographyView 颜色目录消费（issue #1824）', () => {
     await flushPromises()
 
     expect(wrapper.vm.colors).toEqual([])
+  })
+})
+
+
+describe('HomographyView 斜角自检（issue #1863）', () => {
+  beforeEach(() => {
+    for (const mock of Object.values(api)) mock.mockReset()
+    api.homographyStatus.mockResolvedValue({ model: { calibrated: false, plane_calibrated: false } })
+    api.homographyShapes.mockResolvedValue({ shapes: [] })
+    api.homographySession.mockResolvedValue({ active: false })
+    api.planeSession.mockResolvedValue({ active: false })
+    api.colorCalibCatalog.mockResolvedValue({ colors: [] })
+  })
+
+  const selfcheckPass = {
+    ok: true, done: true, step: 'selfcheck', phase: 'review',
+    state: 'passed', passed: true, corrected: true, pre_rotated: true,
+    alpha_deg: 220.0, beta_deg: 177.6, lever: 0.723,
+    residual_mm: [0.02, -0.03], solved_e_mm: [-3.06, 0.69], world_offset_mm: [-3.06, 0.69],
+  }
+
+  it('一键自检：confirm selfcheck → 结果回填（α/杠杆/残差/e/已校正/通过）', async () => {
+    api.homographyStepConfirm.mockResolvedValueOnce(selfcheckPass)
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.vm.homoActive = true
+    wrapper.vm.phase = 'selfcheck'
+
+    await wrapper.vm.onSelfCheck()
+
+    expect(api.homographyStepConfirm).toHaveBeenCalledWith('selfcheck')
+    expect(wrapper.vm.selfcheckResult).toMatchObject({ passed: true, corrected: true, lever: 0.723 })
+    expect(wrapper.vm.selfcheckResult.solved_e_mm).toEqual([-3.06, 0.69])
+    expect(wrapper.vm.phase).toBe('review')  // applyStepResult 已回填游标派生相位
+    expect(wrapper.vm.selfcheckRunning).toBe(false)
+    expect(wrapper.vm.messageIsError).toBe(false)
+  })
+
+  it('未通过：结果保留 + 中文指引提示（重新锚定/检查摆放）', async () => {
+    api.homographyStepConfirm.mockResolvedValueOnce({ ...selfcheckPass, passed: false, state: 'blocked' })
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.vm.homoActive = true
+    wrapper.vm.phase = 'selfcheck'
+
+    await wrapper.vm.onSelfCheck()
+
+    expect(wrapper.vm.selfcheckResult.passed).toBe(false)
+    expect(wrapper.vm.selfcheckResult.state).toBe('blocked')
+    expect(wrapper.vm.messageIsError).toBe(true)  // 未通过走错误提示通道
+    expect(wrapper.vm.message).toContain('selfcheckBlockedHint')  // 中文指引键（i18l 未接线时为键名）
+  })
+
+  it('会话恢复：session.selfcheck 存档回填 selfcheckResult', async () => {
+    api.homographySession.mockResolvedValueOnce({
+      active: true, phase: 'review', color: 'RED', records: [],
+      sequence: [], current: 'review', view: {},
+      selfcheck: { state: 'passed', passed: true, alpha_deg: 220.0, lever: 0.723, residual_mm: [0.0, 0.0], solved_e_mm: [-3.06, 0.69], corrected: true, world_offset_mm: [-3.06, 0.69], pre_rotated: true },
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.vm.selfcheckResult.passed).toBe(true)
+    expect(wrapper.vm.selfcheckResult.solved_e_mm).toEqual([-3.06, 0.69])
   })
 })

@@ -2,8 +2,9 @@
 """anchor 触摸点记录公共原语（issue #735）：homography 与 tool 两标定会话共用。
 
 anchor = 标定块顶面接触点的法兰位姿 F（xy = 块世界坐标、z = 块顶接触高度）。
-用户先用示教器把吸盘贴到标定块顶面中心，会话 start 旁路 GETPOSE 记录当前法兰位
-（不移动机器人）；issue #190 校验链：当前 z 须比观察位 z 至少低 ``anchor_min_drop_m``
+用户先用示教器把吸盘贴到标定块顶面任意位置（无需对心，issue #1863 起由斜角
+自检自动消除对心偏差），会话 start 旁路 GETPOSE 记录当前法兰位（不移动机器人）；
+issue #190 校验链：当前 z 须比观察位 z 至少低 ``anchor_min_drop_m``
 （默认 50mm），否则拒绝开始（臂还在观察位附近，等于没贴块）。
 
 原实现在 ``homography/sweep.py`` 的 ``_start`` 内联（issue #734）；杯尖双触拆分为
@@ -29,7 +30,8 @@ async def record_anchor(robot: Any, obs: Any, *, min_drop_m: float) -> dict[str,
     if obs.z - pose.z < min_drop_m:
         raise AnchorRejectedError(
             f"臂还在观察位附近（当前 z={pose.z * 1000:.0f}mm，观察位 z={obs.z * 1000:.0f}mm）。"
-            f"请先用示教器把吸盘贴到标定块顶面中心（z 至少比观察位低 {min_drop_m * 1000:.0f}mm），再点开始"
+            f"请先用示教器把吸盘贴到标定块顶面任意位置（无需对心，z 至少比观察位低"
+            f" {min_drop_m * 1000:.0f}mm；对心偏差由标定后的斜角自检自动消除，issue #1863），再点开始"
         )
     return {"x": pose.x, "y": pose.y, "z": pose.z}
 

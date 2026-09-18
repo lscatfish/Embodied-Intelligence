@@ -207,3 +207,59 @@ def test_homography_overlay_cleared_when_no_detection():
     clear_pos = body.index("ctx.clearRect(0, 0, canvas.width, canvas.height)")
     guard_pos = body.index("if (!this.currentDetection) return")
     assert clear_pos < guard_pos, "清空必须先于检测判空（#669：新图不留旧框）"
+
+
+def test_homography_selfcheck_frontend_contract():
+    """斜角自检（issue #1863）：步骤端点/字段名/文案前后端一致——
+
+    - 视图经通用步骤端点驱动 selfcheck（confirm 无载荷触发完整舞步）；
+    - 结果字段（alpha_deg/lever/residual_mm/solved_e_mm/corrected/passed/state/
+      world_offset_mm/pre_rotated）与后端 confirm 返回及 session.selfcheck 存档一致；
+    - 状态端点 world_offset_mm 与模型卡消费一致；
+    - anchor 门禁文案不再要求对心（自检自动消偏）。
+    """
+    import json
+
+    view = (_FRONTEND_ROOT / "views" / "HomographyView.vue").read_text(encoding="utf-8")
+    api_js = (_FRONTEND_ROOT / "api.js").read_text(encoding="utf-8")
+    adapter = (
+        Path(__file__).resolve().parents[3] / "src" / "embodied_agent" / "gui" / "api" / "homography.py"
+    ).read_text(encoding="utf-8")
+
+    # 视图：selfcheck 步经通用端点驱动（一键按钮 → onSelfCheck）
+    assert "api.homographyStepConfirm('selfcheck')" in view
+    assert "onSelfCheck()" in view
+    # 通用端点封装无需新增（stepId 拼接），锁存在性
+    assert "homographyStepConfirm:" in api_js
+
+    # 结果字段前后端一致：前端消费的键在后端 SelfCheckStep 产物（sweep.py）中逐一存在
+    sweep = (
+        Path(__file__).resolve().parents[3] / "src" / "embodied_agent" / "calibration" / "homography" / "sweep.py"
+    ).read_text(encoding="utf-8")
+    for field in (
+        "alpha_deg",
+        "lever",
+        "residual_mm",
+        "solved_e_mm",
+        "corrected",
+        "passed",
+        "state",
+        "world_offset_mm",
+        "pre_rotated",
+    ):
+        assert f'"{field}"' in sweep, field
+        assert field in view, field  # 前端消费同名字段
+
+    # 状态端点 world_offset_mm（issue #1863）与前端模型卡消费一致
+    assert '"world_offset_mm"' in adapter
+    assert "model.world_offset_mm" in view
+
+    # anchor 门禁文案：不再要求顶面中心（zh/en 词典与 anchor.py 同步免对心）
+    zh = json.loads((_FRONTEND_ROOT / "locales" / "zh.json").read_text(encoding="utf-8"))["homography"]
+    en = json.loads((_FRONTEND_ROOT / "locales" / "en.json").read_text(encoding="utf-8"))["homography"]
+    assert "无需对心" in zh["anchorPreconfirm"]
+    assert "顶面中心" not in zh["anchorPreconfirm"]
+    assert "no centering needed" in en["anchorPreconfirm"].lower()
+    for key in ("phase_selfcheck", "selfcheckRun", "selfcheckHint", "selfcheckBlockedHint", "worldOffset"):
+        assert key in zh, key
+        assert key in en, key  # 双语键齐备（前后端契约：文案键不缺漏）

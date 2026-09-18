@@ -154,6 +154,9 @@ def create_homography_router(
             "tier_consistency_px": stored.model.quality.tier_consistency_px if calibrated else None,
             "distortion": list(stored.model.distortion) if calibrated else None,
             "distortion_active": distortion_active,
+            # 世界偏移校正（issue #1863 斜角自检）：模型发布携带的锚定偏移消偏量（mm；
+            # (0,0) = 未校正——旧模型/自检通过无需校正）
+            "world_offset_mm": list(stored.model.world_offset_mm) if calibrated else None,
             "point_count": stored.model.quality.point_count if calibrated else None,
             "calibrated_at": stored.calibrated_at if calibrated else None,
             "fingerprint": stored.fingerprint if calibrated else None,
