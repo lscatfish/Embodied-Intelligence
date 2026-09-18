@@ -24,6 +24,7 @@ from calibration_session_testkit import (  # noqa: E402
     SWEEP_ANCHOR_POSE,
     SWEEP_BLOCK_XY,
     SWEEP_WAYPOINTS,
+    CarriedBlockRobot,
     FakeRobot,
     FakeWaypoints,
 )
@@ -413,11 +414,17 @@ class _ConsistentDetection:
         color_en = ZH_TO_EN.get(color, color)
         pose = self._robot.pose
         if color_en == self._block_color:
+            # 块位姿经共享可变世界态读取（CarriedBlockRobot 抓放后块随刚体运动，
+            # issue #1863 斜角自检）；普通 FakeRobot 无世界态 → 固定场景块
+            block_xy = tuple(getattr(self._robot, "block_xy", None) or _BLOCK_XY)
+            block_angle = getattr(self._robot, "block_angle_deg", 0.0)
             # table 阶段以源区观察位调检测：块已挪到源区台面（顶 = 台面 + 块高）
             if waypoint == SOURCE_AREA_OBS:
-                det = consistent_detection(_BLOCK_XY, plane_touch_z=_TABLE_TOUCH + _BLOCK_HEIGHT, pose=pose)
+                det = consistent_detection(
+                    block_xy, plane_touch_z=_TABLE_TOUCH + _BLOCK_HEIGHT, pose=pose, angle_deg=block_angle
+                )
             else:
-                det = consistent_detection(_BLOCK_XY, plane_touch_z=ANCHOR_TOUCH, pose=pose)
+                det = consistent_detection(block_xy, plane_touch_z=ANCHOR_TOUCH, pose=pose, angle_deg=block_angle)
         elif color_en in self._slot_squares:
             center, plane = self._slot_squares[color_en]
             det = consistent_detection(center, plane_touch_z=plane, pose=pose)
@@ -453,7 +460,10 @@ def session_app(tmp_path):
     image_path = str(img_dir / "00_frame.jpeg")
     cv2.imwrite(image_path, np.zeros((960, 1280), dtype=np.uint8))
 
-    robot = FakeRobot(pose=SWEEP_ANCHOR_POSE)
+    # 自检抓放舞步需要携带块物理世界与零 settle（issue #1863；真空时序是生产 I/O 语义）
+    cfg.grip_settle_s = 0.0
+    cfg.release_settle_s = 0.0
+    robot = CarriedBlockRobot(pose=SWEEP_ANCHOR_POSE)
     detection = _ConsistentDetection(robot)
 
     gui = MagicMock()
@@ -492,7 +502,8 @@ def session_app(tmp_path):
 
 def _start_anchor_sweep_all(client, total: int = 27, shape: str = "grid3x3", grid_step_mm: float = 150.0) -> None:
     """完整会话推进到 review：start（前置记录 anchor，issue #734；#735 序列无 tip）→
-    locate 归中定位逐子阶段（4 次检测调用）→ 按游标扫完全部点。"""
+    locate 归中定位逐子阶段（4 次检测调用）→ 按游标扫完全部点 → selfcheck 斜角
+    自检舞步（issue #1863，干净场景 e=0 直接过）。"""
     assert (
         client.post(
             "/api/calibration/homography/start",
@@ -514,6 +525,10 @@ def _start_anchor_sweep_all(client, total: int = 27, shape: str = "grid3x3", gri
         raise AssertionError("locate 未在预期轮数内完成")
     for _ in range(total):
         assert client.post("/api/calibration/homography/step/sweep/confirm").status_code == 200
+    # 斜角自检强制闸（issue #1863）：扫点完成自动跑一次自检舞步（干净场景 e=0 直接过）
+    selfcheck = client.post("/api/calibration/homography/step/selfcheck/confirm")
+    assert selfcheck.status_code == 200
+    assert selfcheck.json()["passed"] is True
 
 
 class TestFullSessionFlow:

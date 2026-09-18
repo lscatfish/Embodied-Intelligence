@@ -100,11 +100,17 @@ def synthesize_tip_touch_poses(w_true: tuple[float, float]) -> dict[str, RobotPo
 
 
 class FakeRobot:
-    """状态驱动的机械臂 fake：move_to/goto_waypoint 改当前位姿，get_pose 读回。"""
+    """状态驱动的机械臂 fake：move_to/goto_waypoint 改当前位姿，get_pose 读回。
+
+    grip/release 为 I/O 计数桩（块物理状态归 CarriedBlockRobot——需要斜角自检
+    抓放舞步携带块物理的场景用该子类）。
+    """
 
     def __init__(self, pose: RobotPose | None = None):
         self.pose = pose if pose is not None else flange_pose()
         self.moves: list[RobotPose] = []
+        self.grips = 0
+        self.releases = 0
 
     async def get_pose(self) -> RobotPose:
         return self.pose
@@ -119,6 +125,57 @@ class FakeRobot:
         return True
 
     async def go_home(self, speed_gear=None) -> bool:
+        return True
+
+    async def grip(self) -> bool:
+        self.grips += 1
+        return True
+
+    async def release(self) -> bool:
+        self.releases += 1
+        return True
+
+
+class CarriedBlockRobot(FakeRobot):
+    """携带块物理世界替身（issue #1863 斜角自检场景）：块被吸住后随法兰刚体运动。
+
+    - grip：记块中心相对当前法兰的偏移到工具系（Rz(−rz)·(块心−法兰)）与当时姿态；
+    - release：块心 = 当前法兰 + Rz(rz)·工具系偏移，块朝向随（释放 rz − 抓取 rz）
+      刚体旋转——这是「偏心块绕工具轴摆动」的物理事实输入（oracle），不是生产
+      反解数学的复刻（生产 solve_world_offset 是它的逆运算）；
+    - 检测侧（FakeDetection）经共享可变状态 block_xy/block_angle_deg 读到块新位。
+    """
+
+    def __init__(
+        self,
+        pose: RobotPose | None = None,
+        block_xy: tuple[float, float] = SWEEP_BLOCK_XY,
+        block_angle_deg: float = 0.0,
+    ):
+        super().__init__(pose)
+        self.block_xy: list[float] = [block_xy[0], block_xy[1]]
+        self.block_angle_deg = block_angle_deg
+        self._held_offset_tool: tuple[float, float] | None = None
+        self._held_rz = 0.0
+
+    async def grip(self) -> bool:
+        await super().grip()
+        dx = self.block_xy[0] - self.pose.x
+        dy = self.block_xy[1] - self.pose.y
+        c, s = math.cos(-self.pose.rz), math.sin(-self.pose.rz)
+        self._held_offset_tool = (c * dx - s * dy, s * dx + c * dy)
+        self._held_rz = self.pose.rz
+        return True
+
+    async def release(self) -> bool:
+        await super().release()
+        if self._held_offset_tool is None:
+            return True
+        ox, oy = self._held_offset_tool
+        c, s = math.cos(self.pose.rz), math.sin(self.pose.rz)
+        self.block_xy = [self.pose.x + c * ox - s * oy, self.pose.y + s * ox + c * oy]
+        self.block_angle_deg = self.block_angle_deg + math.degrees(self.pose.rz - self._held_rz)
+        self._held_offset_tool = None
         return True
 
 
@@ -227,24 +284,30 @@ class FakeDetection:
         if index in self.fail_calls:
             return ([], "calibrated")
         if color_en == self._block_color:
+            # 块位姿经共享可变世界态读取（CarriedBlockRobot 抓放后块随刚体运动，
+            # issue #1863）；普通 FakeRobot 无世界态 → 固定场景块（不模拟携带）
+            block_xy = tuple(getattr(self._robot, "block_xy", None) or SWEEP_BLOCK_XY)
+            block_angle = getattr(self._robot, "block_angle_deg", 0.0)
             # table 阶段以台面观察位调检测：块已挪到源区台面（顶 = 台面 + 块高）
             if waypoint == SOURCE_AREA_OBS:
                 det = consistent_detection(
-                    SWEEP_BLOCK_XY,
+                    block_xy,
                     plane_touch_z=TABLE_TOUCH + BLOCK_HEIGHT,
                     pose=pose,
                     distortion=self._distortion,
                     roll_deg=self._roll_deg,
                     cam_offset=self._cam_offset,
+                    angle_deg=block_angle,
                 )
             else:
                 det = consistent_detection(
-                    SWEEP_BLOCK_XY,
+                    block_xy,
                     plane_touch_z=ANCHOR_TOUCH,
                     pose=pose,
                     distortion=self._distortion,
                     roll_deg=self._roll_deg,
                     cam_offset=self._cam_offset,
+                    angle_deg=block_angle,
                 )
         elif color_en in self._slot_squares:
             center, plane = self._slot_squares[color_en]
@@ -268,6 +331,10 @@ def _config(**overrides) -> AppConfig:
         "camera_tier_raises_m": "0.0,0.05,0.10",
         "anchor_min_drop_m": 0.05,
         "image_dir": "./data/images",
+        # 自检抓放 settle 归零（issue #1863）：真空时序是生产 I/O 语义，测试 fake
+        # 即时生效，不真实等待（单测 <5s 纪律）
+        "grip_settle_s": 0.0,
+        "release_settle_s": 0.0,
     }
     values.update(overrides)
     return AppConfig(**values)
@@ -283,8 +350,10 @@ def _image_file(tmp_path, width: int = 1280, height: int = 960) -> str:
 def _make_service(
     tmp_path, *, robot=None, detection=None, config=None, image_size=(1280, 960), logger=None, motion=None
 ):
-    # 缺省臂位 = SWEEP_ANCHOR_POSE（sweep 场景语义：start 时吸盘已对准标定块顶）
-    robot = robot or FakeRobot(SWEEP_ANCHOR_POSE)
+    # 缺省臂位 = SWEEP_ANCHOR_POSE（sweep 场景语义：start 时吸盘已对准标定块顶）；
+    # 缺省替身携带块物理世界（issue #1863：selfcheck 抓放舞步需要块随刚体运动；
+    # 缺省锚定恰好对心 → e=0 场景，偏移场景由测试构造锚定位姿偏移 e 的 robot）
+    robot = robot or CarriedBlockRobot(SWEEP_ANCHOR_POSE)
     image_path = _image_file(tmp_path, *image_size)
     store = CameraModelStore(tmp_path / "camera_model.json")
     service = HomographySweepService(
@@ -309,18 +378,27 @@ async def _run_locate(service, max_rounds: int = 10) -> dict:
     raise AssertionError("locate 未在预期轮数内完成")
 
 
-async def _run_to_review(service, grid_step_mm: float | None = 150.0) -> None:
-    """经序列接口推进到 review：start（前置 anchor）→ locate → 逐点扫完（issue #735 序列无 tip）。"""
+async def _run_to_review(service, grid_step_mm: float | None = 150.0) -> dict:
+    """经序列接口推进到 review：start（前置 anchor）→ locate → 逐点扫完 →
+    selfcheck 斜角自检舞步（issue #1863，缺省干净场景 e=0 直接过）→ review。
+
+    返回 selfcheck confirm 的结果（含 solved_e_mm/corrected/passed 供断言复用）。
+    """
     start = await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=grid_step_mm)
     await _run_locate(service)
     for _ in range(start["total_points"]):
         result = await service.confirm_step("sweep")
-        if result["phase"] == "review":
+        if result["phase"] == "selfcheck":
             break
+    selfcheck = await service.confirm_step("selfcheck")
+    assert selfcheck["passed"] is True, f"干净场景自检须通过: {selfcheck}"
+    assert selfcheck["phase"] == "review"
+    return selfcheck
 
 
 __all__ = [
     "BLOCK_HEIGHT",
+    "CarriedBlockRobot",
     "FakeContext",
     "FakeDetection",
     "FakeMotionManager",
