@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -299,3 +300,65 @@ def test_optical_footprint_xy_matches_transform_alias(clean_model: GlobalCameraM
             clean_model.principal_u, clean_model.principal_v, capture_pose=pose, plane_touch_z=plane_touch
         )
         assert alias == pytest.approx(direct)
+
+
+# ─── 世界偏移通道（issue #1863：斜角自检解出的锚定偏移 e 的模型侧落点）───
+
+_WORLD_OFFSET = (-3.06, 0.69)  # 2026-09-18 现场实证偏移（issue #1863 证据包）
+
+
+def test_world_offset_shifts_pixel_to_world_uniformly(clean_model: GlobalCameraModel) -> None:
+    """world_offset_mm：像素→世界出口（transform / optical_footprint_xy）统一减偏移。
+
+    任意位姿 × 平面场景下，校正模型对同一像素的解算 = 未校正解算 − e（世界原点
+    平移语义，逐位成立）。"""
+    corrected = replace(clean_model, world_offset_mm=_WORLD_OFFSET)
+    rng = np.random.default_rng(1863)
+    for pose, plane_touch in _random_scenarios(rng, 6):
+        pixel = project(np.array([[*BLOCK_XY, plane_touch - CUP_OFFSET]]), np.array([pose.x, pose.y, pose.z]))[0]
+        base_xy = clean_model.transform(pixel[0], pixel[1], capture_pose=pose, plane_touch_z=plane_touch)
+        corrected_xy = corrected.transform(pixel[0], pixel[1], capture_pose=pose, plane_touch_z=plane_touch)
+        assert corrected_xy == pytest.approx((base_xy[0] - _WORLD_OFFSET[0], base_xy[1] - _WORLD_OFFSET[1]))
+        # 光心归中原语同式（归中观察位随偏移整体平移）
+        base_foot = clean_model.optical_footprint_xy(pose, plane_touch)
+        corrected_foot = corrected.optical_footprint_xy(pose, plane_touch)
+        assert corrected_foot == pytest.approx((base_foot[0] - _WORLD_OFFSET[0], base_foot[1] - _WORLD_OFFSET[1]))
+
+
+def test_world_offset_keeps_world_to_pixel_inverse(clean_model: GlobalCameraModel) -> None:
+    """world_to_pixel 加回偏移：与 transform 严格互逆（归中反变换路径不被偏移破坏）。
+
+    互逆口径在零畸变模型上断言（world_to_pixel 输出去畸变域、transform 入参原始
+    域，强畸变下两域本就不同——非本特性语义）；含畸变模型用加回恒等式
+    corrected.world_to_pixel(x,y) ≡ clean.world_to_pixel(x+ex, y+ey) 锁同一数学。"""
+    zero_dist = replace(clean_model, distortion=(0.0, 0.0, 0.0, 0.0))
+    corrected = replace(zero_dist, world_offset_mm=_WORLD_OFFSET)
+    rng = np.random.default_rng(1864)
+    for pose, plane_touch in _random_scenarios(rng, 6):
+        world_xy = (123.4, -56.7)
+        pixel = corrected.world_to_pixel(*world_xy, capture_pose=pose, plane_touch_z=plane_touch)
+        back = corrected.transform(*pixel, capture_pose=pose, plane_touch_z=plane_touch)
+        assert back == pytest.approx(world_xy, abs=1e-6)
+        # 含畸变模型：加回恒等式（同结构列，仅入参平移 e）
+        shifted = clean_model.world_to_pixel(
+            world_xy[0] + _WORLD_OFFSET[0],
+            world_xy[1] + _WORLD_OFFSET[1],
+            capture_pose=pose,
+            plane_touch_z=plane_touch,
+        )
+        assert corrected.world_to_pixel(*world_xy, capture_pose=pose, plane_touch_z=plane_touch) == pytest.approx(
+            shifted, abs=1e-9
+        )
+
+
+def test_world_offset_serialization_roundtrip(clean_model: GlobalCameraModel) -> None:
+    """序列化：零偏移不落键（旧文件字节级兼容），非零偏移往返逐位一致。"""
+    assert "world_offset_mm" not in clean_model.to_dict()  # 缺省 (0,0) = 未校正
+    corrected = replace(clean_model, world_offset_mm=_WORLD_OFFSET)
+    data = corrected.to_dict()
+    assert data["world_offset_mm"] == list(_WORLD_OFFSET)
+    restored = GlobalCameraModel.from_dict(data)
+    assert restored.world_offset_mm == _WORLD_OFFSET
+    # 旧 JSON 无键 → 读 (0,0)（缺省兼容读）
+    legacy = GlobalCameraModel.from_dict({k: v for k, v in data.items() if k != "world_offset_mm"})
+    assert legacy.world_offset_mm == (0.0, 0.0)
