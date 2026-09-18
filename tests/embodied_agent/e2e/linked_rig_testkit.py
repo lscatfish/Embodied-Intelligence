@@ -274,12 +274,16 @@ async def start_linked_rig(
     else:
         if nine_blocks:
             raise ValueError("layout_name 非 default 时块集由 fixture 决定，nine_blocks 参数无效（语义冲突）")
+        # fixture 根复制到 tmp 再消费（#1852 顺手修）：LayoutStore.apply 会把
+        # last 指针写进 store 根——直用受版本控制 fixture 目录会留下未跟踪
+        # last.txt 残留（#1850 起既有副作用）；load_data 纯读不受影响
+        writable_root = shutil.copytree(_BJ1_LAYOUT_FIXTURE_ROOT, tmp_path / "sim_layouts")
         if layout_name == "bj1":
             world = default_world(seed=SEED, nine_blocks=False)
-            LayoutStore(_BJ1_LAYOUT_FIXTURE_ROOT).apply(world, "bj1")
+            LayoutStore(writable_root).apply(world, "bj1")
         elif layout_name == "bj1-3":
             world = default_world(seed=SEED, nine_blocks=True)
-            LayoutStore(_BJ1_LAYOUT_FIXTURE_ROOT).apply(world, "bj1-3")
+            LayoutStore(writable_root).apply(world, "bj1-3")
             # apply 后块 height 回退 edge（青/粉/棕 0.028）；高度进入世界的唯一通道是
             # apply_block_heights——与 runner 启动装配同口径全部等高 30mm（runner 经
             # resolved_block_heights 默认档案值，此处显式声明同一结果）
