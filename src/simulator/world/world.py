@@ -953,8 +953,11 @@ class SimWorld:
         变顶面的 z 位置——吸嘴尖须落在顶面上且与方块刚体接触（① 由引擎接触解算
         保证：顶面更高时吸盘在更高位置接触，几何包含的 XY 条件不变，语义正确）。
 
-        候选方块仍限 ON_TABLE 状态；多块命中取距吸嘴尖最近者（沿用既有语义）。
-        命中 → 在吸盘弹簧滑块体 ↔ 方块刚体间建 weld 约束（随动由引擎承担）并置
+        候选方块为未被持有的方块（台面/槽内均可，issue #1863：真机槽位是印刷框，
+        无物理阻挡；「不得再碰已放置块」的任务规则由 Agent 业务层保证，仿真不做
+        硬拦——斜角自检需要在标准标定布局（标定块在槽内）直接抓取消偏）；多块命中
+        取距吸嘴尖最近者（沿用既有语义）。命中 → 在吸盘弹簧滑块体 ↔ 方块刚体间建
+        weld 约束（随动由引擎承担）并置
         `holding`/GRIPPED；无命中返回 None（正常业务结果，不报错）。泵关或已持有
         直接返回（零开销）。簿记在 `_suction_lock` 内读-改-写（后台 ticker 与
         asyncio 线程并发安全）；引擎操作由 PhysicsWorld 内部锁保护。
@@ -969,7 +972,7 @@ class SimWorld:
                 return None
             tip_pose = self.physics.get_pose(SUCTION_BODY)
             tip = (tip_pose.x, tip_pose.y, tip_pose.z)
-            # ① 引擎接触：收集与吸盘刚体接触中的 ON_TABLE 方块（按颜色去重，
+            # ① 引擎接触：收集与吸盘刚体接触中的非持有方块（台面/槽内均可，按颜色去重，
             #    同一接触对可能产生多个接触点报告）
             contact_blocks: list[Block] = []
             for contact in self.physics.contacts():
@@ -980,7 +983,7 @@ class SimWorld:
                 else:
                     continue
                 block = next(
-                    (b for b in self.blocks if self.block_body(b) == other and b.state is BlockState.ON_TABLE),
+                    (b for b in self.blocks if self.block_body(b) == other and b.state is not BlockState.GRIPPED),
                     None,
                 )
                 if block is not None and block not in contact_blocks:
