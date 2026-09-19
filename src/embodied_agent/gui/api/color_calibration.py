@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.vision.opencv.color_profile import sample_color_region
 from robot_protocol.block_specs import block_edge_m
-from robot_protocol.colors import BLOCK_COLORS_EN, BLOCK_COLORS_ZH, TRAY_COLORS_EN, ZH_TO_EN, to_en
+from robot_protocol.colors import BLOCK_COLORS_EN, BLOCK_COLORS_ZH, TRAY_COLORS_EN, ZH_TO_EN, to_en, to_zh
 
 
 class ColorCaptureRequest(BaseModel):
@@ -132,6 +132,22 @@ def create_color_calibration_router(gui: GuiServer, detection, image_dir: str | 
             sample = await asyncio.to_thread(sample_color_region, image, contour=contour, rect=req.rect)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # 跨色拦截（issue #1864）：样本落进其他颜色默认域即拒——入库后其他颜色在
+        # 默认阈值路径会把它当自己的色块（紫档案混入蓝/洗白像素 → 蓝块被当紫块）。
+        conflicts = detection.conflicting_colors(color_en, sample)
+        if conflicts:
+            names = "、".join(f"{to_zh(color)}({color})" for color in conflicts)
+            detail = (
+                f"采样疑似跨色：该区域中位 HSV={list(sample.median_hsv) if sample.median_hsv else '未知'} "
+                f"落在其他颜色的默认域（{names}）内，已拒绝入库——样本会让 {color_en} 档案与其他颜色互相串色；"
+                f"请重新框选纯{to_zh(color_en)}色块区域，或改选正确颜色"
+            )
+            gui.logger.log(
+                "calibration",
+                "color_sample_rejected",
+                f"颜色标定采样被拒: {req.waypoint}/{color_en}，与 {names} 默认域冲突",
+            )
+            raise HTTPException(status_code=400, detail=detail)
         warning = None
         if sample.median_hsv is not None and sample.median_hsv[1] < _MIN_SAMPLE_SATURATION:
             warning = (

@@ -46,6 +46,8 @@ DEFAULT_THRESHOLDS: dict[str, list[dict[str, tuple[int, int]]]] = {
 
 _MIN_AREA_PX = 100
 _MAX_AREA_RATIO = 0.5
+# S/V 通道上限（H 上限为 179，见 DEFAULT_THRESHOLDS）
+_V_MAX = 255
 # 多匹配器检出同一块的去重中心距（px）
 _MATCHER_DEDUPE_PX = 80
 # 颜色档案跨分辨率/光照失配时的候选兜底：Hue 保持档案约束，S/V 仅放宽到可见色块范围。
@@ -69,6 +71,16 @@ class ColorDetector:
     def colors(self) -> list[str]:
         """该检测器支持的颜色名列表（标定页全色扫描用）。"""
         return list(self._thresholds.keys())
+
+    def colors_containing(self, hsv_value: tuple[int, int, int]) -> list[str]:
+        """单个 HSV 点落入的颜色域列表（谁都不落则空）。
+
+        判定复用掩码构建 `_build_mask`——范围表只有一处解释，跨 0/179 的红两段
+        由范围表自身表达，不另写逐通道比较。供颜色标定采样入库前的跨色拦截
+        使用（issue #1864）：样本中位落进别的颜色域，就是跨色误判的入库源头。
+        """
+        probe = np.array([[list(hsv_value)]], dtype=np.uint8)
+        return [color for color, ranges in self._thresholds.items() if bool(self._build_mask(probe, ranges).any())]
 
     def detect(self, image: np.ndarray, color: str, profile: dict | None = None) -> list[dict]:
         """检测指定颜色的目标。
@@ -160,7 +172,7 @@ class ColorDetector:
         shape_valid = [det for det in strict if self.is_square_block(det)]
 
         # 先保留面积窗、仅放宽对光照敏感的 S/V，用于补回同一画面中曝光不同的完整色块。
-        relaxed_matchers = [{"ranges": self._relax_sv(m["ranges"]), "area": m["area"]} for m in matchers]
+        relaxed_matchers = [{"ranges": self._relax_sv(m["ranges"], color_upper), "area": m["area"]} for m in matchers]
         relaxed = self._detect_matchers(
             hsv,
             image_shape,
@@ -215,9 +227,17 @@ class ColorDetector:
                     merged.append(det)
         return merged
 
-    @staticmethod
-    def _relax_sv(ranges: list[dict]) -> list[dict]:
-        """保留 Hue 档案边界，只放宽对光照敏感的 S/V，并取消脆弱的亮度上限。"""
+    def _relax_sv(self, ranges: list[dict], color_upper: str) -> list[dict]:
+        """保留 Hue 档案边界与承载色间分界的 V 上限，只放宽对光照敏感的 S 与 V 下限。
+
+        V 上限对多数色只是亮度（默认表上限 255），放开好补回同块过曝半边；但紫/粉、
+        橙/棕在默认表里靠 V 互斥（PURPLE/BROWN 上限 165 对 PINK/ORANGE 下限 180），
+        这两色放宽档必须守住 V 上限，否则紫档案会把粉块（H≈154/S≈201/**V≈244**，
+        严格档已被 S 下限挡掉）当紫块检出（issue #1864 残留放大器）。守的是**该样本
+        自己**的 V 上限而非默认表 165：现场洗白紫样本 V 上限实测到 235/255，按表值
+        一刀切会漏掉真紫托盘。
+        """
+        keep_ceiling = self._v_ceiling_is_binding(color_upper)
         relaxed = []
         for item in ranges:
             relaxed.append(
@@ -229,11 +249,16 @@ class ColorDetector:
                     ),
                     "V": (
                         max(_PROFILE_FALLBACK_MIN_V, item["V"][0] - _PROFILE_FALLBACK_V_MARGIN),
-                        255,
+                        item["V"][1] if keep_ceiling else _V_MAX,
                     ),
                 }
             )
         return relaxed
+
+    def _v_ceiling_is_binding(self, color_upper: str) -> bool:
+        """该色默认表的 V 上限是否承载色间分界（上限 < 255 即承载，放宽档需守住档案上限）。"""
+        ceilings = [seg["V"][1] for seg in (self._thresholds.get(color_upper) or [])]
+        return bool(ceilings) and max(ceilings) < _V_MAX
 
     @staticmethod
     def drop_contained(detections: list[dict]) -> list[dict]:

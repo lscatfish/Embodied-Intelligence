@@ -11,7 +11,7 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
-from color_testkit import EN_BLUE, EN_GREEN, EN_RED, ZH_RED  # noqa: E402
+from color_testkit import EN_BLUE, EN_GREEN, EN_PURPLE, EN_RED, ZH_RED  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
@@ -257,6 +257,47 @@ class TestColorSampleFlow:
         assert samples[3]["flags"] == ["low_saturation"]
 
 
+class TestCrossColorSampleGuard:
+    """跨色入库拦截（issue #1864）：样本中位落进其他颜色默认域 → 400 且点名冲突色，不写档案。"""
+
+    _BLUE_RECT = [486, 356, 68, 68]  # fixture 图右下蓝块（BGR(220,100,0) → H≈106，落 BLUE 默认域）
+
+    def test_sample_in_own_domain_saved(self, color_app):
+        """蓝块框成蓝色：本色域内不拦，照常入库。"""
+        client, _ = color_app
+        resp = client.post(
+            "/api/calibration/color/sample",
+            json={
+                "waypoint": SOURCE_AREA_OBS,
+                "color": EN_BLUE,
+                "image_filename": "00_test.jpeg",
+                "rect": self._BLUE_RECT,
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["count"] == 1
+
+    def test_blue_pixels_declared_purple_rejected(self, color_app):
+        """蓝块框成紫色（1864 现场污染形态）：400，错误信息点名冲突色 BLUE，档案零写入。"""
+        client, _ = color_app
+        resp = client.post(
+            "/api/calibration/color/sample",
+            json={
+                "waypoint": SOURCE_AREA_OBS,
+                "color": "紫",
+                "image_filename": "00_test.jpeg",
+                "rect": self._BLUE_RECT,
+            },
+        )
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]
+        assert "BLUE" in detail and "紫" in detail
+
+        profile = client.get(f"/api/calibration/color/profile/{SOURCE_AREA_OBS}").json()
+        assert profile["colors"][EN_PURPLE]["count"] == 0
+        assert profile["color_profile"] == "default"  # 被拒样本未落盘 → 该位仍无档案
+
+
 class TestColorCatalog:
     """GET /api/calibration/color/catalog（#1812）：九色有序目录，前端唯一消费源。"""
 
@@ -343,14 +384,16 @@ class TestNineColorSampling:
         assert profile["colors"]["CYAN"]["count"] == 1
         assert profile["colors"]["PINK"]["count"] == 0
 
-        # 中文别名「粉色」入参归一化后仍可采样；删除后该色回到 0
+        # 中文别名「粉色」入参归一化后仍可采样；删除后该色回到 0。
+        # 采样区取灰底（S≈0 不落任何颜色默认域）——#1864 跨色拦截上线后，把棕块
+        # （H≈0 落红域）当粉色采会被 400 拒，别名归一化不再借跨色区域验证。
         resp = client.post(
             "/api/calibration/color/sample",
             json={
                 "waypoint": SOURCE_AREA_OBS,
                 "color": "粉色",
                 "image_filename": "00_test.jpeg",
-                "rect": [140, 60, 68, 68],
+                "rect": [40, 40, 80, 80],
             },
         )
         assert resp.status_code == 200

@@ -127,7 +127,8 @@ class AssemblyPositionPriorBuilder:
         ``tasks`` 缺省时扫描六色,供独立测试与诊断使用;正式任务传入解析后的
         装配步骤,只建立本局涉及槽位的建档。``stations`` 缺省取
         DEFAULT_TRAY_MAPPING_STATION(测试可注入其他示教站位)。没有可靠观测的
-        颜色不写入,不阻断后续正式检测。
+        颜色不写入,不阻断后续正式检测。同色多候选时取距既有先验最近者;
+        无先验又有多候选则该槽不写入(不猜,issue #1864),其余槽照常。
         """
         # 托盘六槽建档锁定 TRAY_COLORS_ZH（#1812：青/粉/棕无槽位，不得随九色词表污染槽集合）；
         # 仅 target_kind=tray 的目标进槽建图（工包 E：block 目标叠放在承载块顶，无槽位）
@@ -173,8 +174,22 @@ class AssemblyPositionPriorBuilder:
             objects = found.get(color) or []
             if not objects:
                 continue
+            target = WorkspaceObject.tray(color)
+            if len(objects) > 1:
+                # 唯一性守卫（issue #1864）：同色多候选取 objects[0]（面积最大）曾把空
+                # 蓝托盘的阴影误检（面积 > 真紫盘）记为紫先验，第 4 步 85mm 位置偏离中止。
+                # 有既有先验取最近者；无先验一律不记（诚实不猜），不影响其他槽。
+                priors = self._workspace.prior_positions(target)
+                if not priors:
+                    self._log(
+                        "agent",
+                        "mapping_ambiguous_slot",
+                        f"{color}槽检出 {len(objects)} 个候选且无既有先验,跳过该槽建档(不猜测)",
+                    )
+                    continue
+                objects = [min(objects, key=lambda obj: math.dist(self._vision.base_position(obj), priors[0]))]
             self._workspace.record_mapping(
-                WorkspaceObject.tray(color),
+                target,
                 self._vision.base_position(objects[0]),
                 frame_angle_deg=objects[0].angle,
             )
