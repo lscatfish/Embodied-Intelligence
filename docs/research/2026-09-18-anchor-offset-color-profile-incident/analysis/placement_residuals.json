@@ -1,0 +1,218 @@
+{
+  "schema": "placement-residuals/1",
+  "incident": {
+    "date": "2026-09-18",
+    "runs": [
+      "logs/20260918_225907.log",
+      "logs/20260918_231300.log"
+    ],
+    "task": "task2（6/7 完成，第 4 步蓝→紫中止）",
+    "issue": 1863
+  },
+  "model": {
+    "formula": "r(alpha) = (I - Rz(-alpha)) * e   （alpha=抓取就近对正角，e=视觉世界系常向量偏移）",
+    "lever": "||I - Rz(-alpha)|| = 2*|sin(alpha/2)|",
+    "e_measurement_mm": [
+      -3.06,
+      0.63
+    ],
+    "e_anchor_touch_mm": [
+      -3.06,
+      0.69
+    ],
+    "e_anchor_touch_derivation": "锚定记录世界 (-165.2,-173.9)mm 减布局真值 (-162.14,-174.59)mm",
+    "anchor_recorded_world_mm": [
+      -165.2,
+      -173.9
+    ],
+    "anchor_layout_truth_mm": [
+      -162.14,
+      -174.59
+    ],
+    "anchor_layout": "data/sim_layouts/bj1-3-nine-biaoding-orange/layout.yaml (blocks[color=orange])",
+    "anchor_log": "2026-09-18T15:40:17 camera_model_anchor（标定块世界=(-165.2,-173.9)mm，块顶接触高度=0.0958m）",
+    "camera_model": {
+      "calibrated_at": "2026-09-18T15:45:32.282114",
+      "revision_id": "ca480039-576b-4949-a4e4-cf661eb56936",
+      "content_sha256": "4310a02459d97026b0e44c44d82630aa5e31d87c562217d6041be991675a62ec",
+      "fingerprint": "ae837e1d7e4ca4d1a9f21b062f2e9fdb75ccf5e731c7a11b30b09153df090efc",
+      "w_mm_per_m": [
+        5.939392531185762,
+        3.952409165019236
+      ],
+      "h3_ref": [
+        -0.5205382353519011,
+        -0.853683717146535,
+        0.000827964743516134
+      ]
+    }
+  },
+  "steps": [
+    {
+      "step": 1,
+      "block_color": "红",
+      "alpha_deg": 44.29,
+      "lever": 0.7539,
+      "predicted_mm": 2.355,
+      "predicted_vector_mm": [
+        -1.31,
+        -1.958
+      ],
+      "measured_gt_mm": 2.4,
+      "delta_mm": 0.045,
+      "solvable": true,
+      "solved_e_mm": [
+        -3.118,
+        0.642
+      ]
+    },
+    {
+      "step": 2,
+      "block_color": "绿",
+      "alpha_deg": 12.51,
+      "lever": 0.2179,
+      "predicted_mm": 0.681,
+      "predicted_vector_mm": [
+        -0.209,
+        -0.648
+      ],
+      "measured_gt_mm": 0.7,
+      "delta_mm": 0.019,
+      "solvable": true,
+      "solved_e_mm": [
+        -3.146,
+        0.648
+      ]
+    },
+    {
+      "step": 3,
+      "block_color": "橙",
+      "alpha_deg": -1.84,
+      "lever": 0.0321,
+      "predicted_mm": 0.1,
+      "predicted_vector_mm": [
+        0.019,
+        0.099
+      ],
+      "measured_gt_mm": 0.07,
+      "delta_mm": 0.03,
+      "solvable": false,
+      "solved_e_mm": null,
+      "note": "杠杆 0.032，近平移不可解（α≈0），不参与反解"
+    },
+    {
+      "step": 5,
+      "block_color": "黄",
+      "alpha_deg": 41.24,
+      "lever": 0.7043,
+      "predicted_mm": 2.2,
+      "predicted_vector_mm": [
+        -1.174,
+        -1.861
+      ],
+      "measured_gt_mm": 2.16,
+      "delta_mm": 0.04,
+      "solvable": true,
+      "solved_e_mm": [
+        -3.004,
+        0.618
+      ]
+    },
+    {
+      "step": 6,
+      "block_color": "紫",
+      "alpha_deg": -13.95,
+      "lever": 0.2429,
+      "predicted_mm": 0.759,
+      "predicted_vector_mm": [
+        0.062,
+        0.756
+      ],
+      "measured_gt_mm": 0.8,
+      "delta_mm": 0.041,
+      "solvable": true,
+      "solved_e_mm": [
+        -3.226,
+        0.664
+      ]
+    },
+    {
+      "step": 7,
+      "block_color": "青",
+      "alpha_deg": 19.42,
+      "lever": 0.3373,
+      "predicted_mm": 1.054,
+      "predicted_vector_mm": [
+        -0.384,
+        -0.982
+      ],
+      "measured_gt_mm": 1.1,
+      "delta_mm": 0.046,
+      "solvable": true,
+      "solved_e_mm": [
+        -3.194,
+        0.658
+      ]
+    }
+  ],
+  "solved_e_summary": {
+    "solvable_steps": [
+      1,
+      2,
+      5,
+      6,
+      7
+    ],
+    "recorded_band_mm": {
+      "x": [
+        -3.12,
+        -3.02
+      ],
+      "y": [
+        0.52,
+        0.72
+      ]
+    },
+    "recorded_mean_mm": [
+      -3.06,
+      0.63
+    ],
+    "recomputed_band_mm": {
+      "x": [
+        -3.226,
+        -3.004
+      ],
+      "y": [
+        0.618,
+        0.664
+      ]
+    },
+    "note": "逐解原始值未落盘；recorded_band 为当时会话记录，recomputed_band 为按实测模长沿模型方向复算（见 README 说明）"
+  },
+  "probe_experiments": [
+    {
+      "name": "直连仿真臂 TCP 故意 3.06mm 偏心抓粉块，空中偏航 45°",
+      "observed_swing_mm": [
+        -1.35,
+        -2.05
+      ],
+      "model_prediction_mm": [
+        -1.342,
+        -1.979
+      ],
+      "reversible": true,
+      "net_rotation_deg": 0,
+      "return_residual_mm": 0.0
+    },
+    {
+      "name": "空手偏航（无块、吸嘴尖观测）",
+      "nozzle_tip_displacement_mm": 0.0,
+      "conclusion": "偏移随块走，不随工具姿态变化，排除工具系偏心"
+    },
+    {
+      "name": "进程内真值坐标直接抓取（绕过视觉测量）",
+      "swing_mm": 0.0,
+      "conclusion": "无视觉偏移时无摆动，锁定为视觉世界系常量偏移"
+    }
+  ]
+}

@@ -1,0 +1,388 @@
+{
+  "schema": "color-profile-poison/1",
+  "incident": {
+    "date": "2026-09-18",
+    "issue": 1864,
+    "runs": [
+      "logs/20260918_225907.log",
+      "logs/20260918_231300.log"
+    ]
+  },
+  "cleanup": {
+    "backup_dir": "config/（原 runtime_config/calibration/colors/backup_20260918_poisoned/）",
+    "poisoned_files": [
+      "config/source_area_obs.poisoned.json.bak",
+      "config/target_area_obs.poisoned.json.bak"
+    ],
+    "cleaned_files": [
+      "runtime_config/calibration/colors/source_area_obs.json",
+      "runtime_config/calibration/colors/target_area_obs.json"
+    ],
+    "removed_sample_count": 12,
+    "removed_by_group": {
+      "过期蓝档": 6,
+      "真机洗白紫遗留": 6
+    }
+  },
+  "removed_samples": [
+    {
+      "waypoint": "source_area_obs",
+      "color": "BLUE",
+      "ranges": [
+        {
+          "H": [
+            105,
+            112
+          ],
+          "S": [
+            119,
+            187
+          ],
+          "V": [
+            169,
+            254
+          ]
+        }
+      ],
+      "area": 62553.0,
+      "median_hsv": [
+        108,
+        157,
+        206
+      ],
+      "reason": "过期蓝档：2026-09-18 df9f0160 蓝改色 0x0055ff(H≈110)→0x0000ff(H≈120)，旧样本 H≤113 已够不到新蓝（删后 source BLUE 档为空）"
+    },
+    {
+      "waypoint": "source_area_obs",
+      "color": "BLUE",
+      "ranges": [
+        {
+          "H": [
+            107,
+            113
+          ],
+          "S": [
+            87,
+            255
+          ],
+          "V": [
+            134,
+            255
+          ]
+        }
+      ],
+      "area": 7252.0,
+      "median_hsv": [
+        110,
+        255,
+        254
+      ],
+      "reason": "过期蓝档：2026-09-18 df9f0160 蓝改色 0x0055ff(H≈110)→0x0000ff(H≈120)，旧样本 H≤113 已够不到新蓝（删后 source BLUE 档为空）"
+    },
+    {
+      "waypoint": "source_area_obs",
+      "color": "PURPLE",
+      "ranges": [
+        {
+          "H": [
+            119,
+            128
+          ],
+          "S": [
+            74,
+            173
+          ],
+          "V": [
+            13,
+            59
+          ]
+        }
+      ],
+      "area": 3900.0,
+      "median_hsv": null,
+      "reason": "真机洗白紫遗留：H≤130 低饱和段样本，跨域命中仿真蓝 H≈120（污染主因，致源区找紫命中蓝块）"
+    },
+    {
+      "waypoint": "source_area_obs",
+      "color": "PURPLE",
+      "ranges": [
+        {
+          "H": [
+            117,
+            130
+          ],
+          "S": [
+            11,
+            91
+          ],
+          "V": [
+            94,
+            196
+          ]
+        }
+      ],
+      "area": 85835.0,
+      "median_hsv": [
+        124,
+        47,
+        150
+      ],
+      "reason": "真机洗白紫遗留：H≤130 低饱和段样本，跨域命中仿真蓝 H≈120（污染主因，致源区找紫命中蓝块）"
+    },
+    {
+      "waypoint": "source_area_obs",
+      "color": "PURPLE",
+      "ranges": [
+        {
+          "H": [
+            117,
+            128
+          ],
+          "S": [
+            44,
+            129
+          ],
+          "V": [
+            59,
+            157
+          ]
+        }
+      ],
+      "area": 74455.5,
+      "median_hsv": [
+        123,
+        88,
+        100
+      ],
+      "reason": "真机洗白紫遗留：H≤130 低饱和段样本，跨域命中仿真蓝 H≈120（污染主因，致源区找紫命中蓝块）"
+    },
+    {
+      "waypoint": "source_area_obs",
+      "color": "PURPLE",
+      "ranges": [
+        {
+          "H": [
+            118,
+            128
+          ],
+          "S": [
+            73,
+            150
+          ],
+          "V": [
+            36,
+            102
+          ]
+        }
+      ],
+      "area": 79566.0,
+      "median_hsv": [
+        123,
+        120,
+        62
+      ],
+      "reason": "真机洗白紫遗留：H≤130 低饱和段样本，跨域命中仿真蓝 H≈120（污染主因，致源区找紫命中蓝块）"
+    },
+    {
+      "waypoint": "target_area_obs",
+      "color": "PURPLE",
+      "ranges": [
+        {
+          "H": [
+            120,
+            128
+          ],
+          "S": [
+            84,
+            152
+          ],
+          "V": [
+            38,
+            98
+          ]
+        }
+      ],
+      "area": 70232.5,
+      "median_hsv": [
+        124,
+        123,
+        64
+      ],
+      "reason": "真机洗白紫遗留：H≤128 低饱和段样本，跨域命中仿真蓝 H≈120（污染主因，致目标区紫先验/复检误判）"
+    },
+    {
+      "waypoint": "target_area_obs",
+      "color": "PURPLE",
+      "ranges": [
+        {
+          "H": [
+            120,
+            128
+          ],
+          "S": [
+            112,
+            173
+          ],
+          "V": [
+            19,
+            68
+          ]
+        }
+      ],
+      "area": 90440.0,
+      "median_hsv": [
+        125,
+        146,
+        43
+      ],
+      "reason": "真机洗白紫遗留：H≤128 低饱和段样本，跨域命中仿真蓝 H≈120（污染主因，致目标区紫先验/复检误判）"
+    },
+    {
+      "waypoint": "target_area_obs",
+      "color": "BLUE",
+      "ranges": [
+        {
+          "H": [
+            108,
+            116
+          ],
+          "S": [
+            82,
+            137
+          ],
+          "V": [
+            119,
+            171
+          ]
+        }
+      ],
+      "area": 72501.0,
+      "median_hsv": [
+        112,
+        111,
+        145
+      ],
+      "reason": "过期蓝档：蓝改色 0x0055ff(H≈110)→0x0000ff(H≈120)，旧样本 H≤116 不再覆盖新蓝"
+    },
+    {
+      "waypoint": "target_area_obs",
+      "color": "BLUE",
+      "ranges": [
+        {
+          "H": [
+            109,
+            116
+          ],
+          "S": [
+            61,
+            126
+          ],
+          "V": [
+            127,
+            190
+          ]
+        }
+      ],
+      "area": 79061.0,
+      "median_hsv": [
+        112,
+        94,
+        156
+      ],
+      "reason": "过期蓝档：蓝改色 0x0055ff(H≈110)→0x0000ff(H≈120)，旧样本 H≤116 不再覆盖新蓝"
+    },
+    {
+      "waypoint": "target_area_obs",
+      "color": "BLUE",
+      "ranges": [
+        {
+          "H": [
+            103,
+            110
+          ],
+          "S": [
+            118,
+            193
+          ],
+          "V": [
+            124,
+            223
+          ]
+        }
+      ],
+      "area": 86197.0,
+      "median_hsv": [
+        106,
+        163,
+        179
+      ],
+      "reason": "过期蓝档：蓝改色 0x0055ff(H≈110)→0x0000ff(H≈120)，旧样本 H≤116 不再覆盖新蓝"
+    },
+    {
+      "waypoint": "target_area_obs",
+      "color": "BLUE",
+      "ranges": [
+        {
+          "H": [
+            107,
+            114
+          ],
+          "S": [
+            104,
+            255
+          ],
+          "V": [
+            134,
+            255
+          ]
+        }
+      ],
+      "area": 6399.0,
+      "median_hsv": [
+        110,
+        255,
+        254
+      ],
+      "reason": "过期蓝档：蓝改色 0x0055ff(H≈110)→0x0000ff(H≈120)，旧样本 H≤116 不再覆盖新蓝"
+    }
+  ],
+  "kept_sample_counts_after_cleanup": {
+    "source_area_obs/GREEN": 4,
+    "source_area_obs/BLUE": 0,
+    "source_area_obs/PURPLE": 3,
+    "source_area_obs/YELLOW": 4,
+    "source_area_obs/ORANGE": 6,
+    "source_area_obs/RED": 1,
+    "source_area_obs/CYAN": 3,
+    "source_area_obs/BROWN": 1,
+    "source_area_obs/PINK": 1,
+    "target_area_obs/ORANGE": 9,
+    "target_area_obs/YELLOW": 9,
+    "target_area_obs/GREEN": 6,
+    "target_area_obs/RED": 10,
+    "target_area_obs/PURPLE": 6,
+    "target_area_obs/BLUE": 5,
+    "target_area_obs/CYAN": 1
+  },
+  "replay_after_cleanup": {
+    "frames_recomputed": 51,
+    "result": "全部归位（源区/目标区各自颜色候选回到真值块；第 4 步紫托盘 3 槽观测恢复一致）"
+  },
+  "residual_risk": [
+    {
+      "item": "source_area_obs/PURPLE 仍保留 H[148,155] 样本",
+      "effect": "粉块（H≈150）在档案放宽档（_relax_sv 把 V 上限抬到 255、S 下限下压）下被紫档案命中，存在再次误捕风险",
+      "mitigation": "#1864 代码防护：放宽档保留色间 V 分界（fix/1864-color-profile-guards d6fdffa9）"
+    },
+    {
+      "item": "档案存在即锁死、空检出不回退默认阈值",
+      "effect": "档案一旦污染，错误无兜底路径；本轮靠人工清理恢复",
+      "mitigation": "设计遗留（另议）：档案空检出是否回退默认阈值"
+    },
+    {
+      "item": "板位姿 3 槽观测 + min_inliers=3 零冗余",
+      "effect": "任一槽被污染即位置偏差→直接中止（第 4 步现象）",
+      "mitigation": "设计遗留（另议）：零冗余策略"
+    }
+  ]
+}
