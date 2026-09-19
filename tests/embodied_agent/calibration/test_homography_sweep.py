@@ -31,6 +31,7 @@ from calibration_session_testkit import (  # noqa: E402
     SWEEP_ANCHOR_POSE,
     SWEEP_BLOCK_XY,
     SWEEP_OBS,
+    CarriedBlockRobot,
     FakeDetection,
     FakeMotionManager,
     FakeRobot,
@@ -364,13 +365,17 @@ async def test_quality_gate_scales_with_image_width(tmp_path):
     两分支均无稳定窗口——6 点/档留出子集的畸变拟合把随机噪声非线性放大（留出
     RMS 30px+ 且随幅度跳变），边缘数据永远先倒在估计闸。现拆为两分支独立构造：
     - 放行分支（2560）：强畸变观测 + 6.5px 随机抖动（warmup 保护 locate 复检帧），
-      全量重投影 ~5px 落在（4,20]，留出验证同步通过（spread ~1.2%、held-out ~17px）；
+      全量重投影 ~5px 落在 (4,20]，留出验证同步通过（spread ~1.2%、held-out ~17px）；
     - 拦截分支（1280）：零畸变观测 + 档 1 恒偏 26px（_TierBiasedDetection 灾难级
       跨档不一致），全量 ~13px 触质量闸（换算闸值 10.0px），先于估计闸。
-    两分支各自确定（固定种子/恒偏），不再依赖边缘数据的运气。"""
+    两分支各自确定（固定种子/恒偏），不再依赖边缘数据的运气。
+
+    issue #1863：候选求解（含质量闸）前移到 selfcheck 步——拦截分支的闸错误在
+    selfcheck confirm（_run_to_review 内）即抛；放行分支经完整自检舞步后 review
+    finish 直接发布（候选缓存复用）。"""
 
     def build(width, height, focal, *, bias_mode: bool, solve_distortion: bool = True):
-        robot = FakeRobot(ANCHOR_POSE)
+        robot = CarriedBlockRobot(ANCHOR_POSE)
         if bias_mode:
             detection = _TierBiasedDetection(
                 _ScaledDetection(
@@ -415,11 +420,11 @@ async def test_quality_gate_scales_with_image_width(tmp_path):
     assert 4.0 < finish["reprojection_error_px"] <= 20.0  # 抖动未被主点吸收、未超换算闸
     assert finish["intrinsics_estimate"]["status"] == "estimated"
 
-    # 拦截：1280 闸 10.0px，档 1 恒偏 26px 的灾难数据被质量闸拦下（先于估计闸）
+    # 拦截：1280 闸 10.0px，档 1 恒偏 26px 的灾难数据被质量闸拦下（先于估计闸）；
+    # 候选求解前移 selfcheck（issue #1863）——闸错误在自检 confirm（_run_to_review 内）即抛
     service = build(1280, 960, FOCAL, bias_mode=True, solve_distortion=False)
-    await _run_to_review(service)
     with pytest.raises(HomographySessionError, match="超阈值（10.0px）"):
-        await service.confirm_step("review")
+        await _run_to_review(service)
 
 
 @pytest.mark.asyncio
@@ -428,7 +433,7 @@ async def test_quality_gate_relaxed_admits_normal_data(tmp_path):
     (1.0, 10.0]，旧 1.0px 闸必拦）在新阈值下 finish 通过；指标仍照常计算与返回。"""
 
     def build(width, height, focal):
-        robot = FakeRobot(ANCHOR_POSE)
+        robot = CarriedBlockRobot(ANCHOR_POSE)
         detection = _ScaledDetection(FakeDetection(robot), sx=width / WIDTH, sy=height / HEIGHT, jitter_px=1.5)
         service, _, _ = _make_service(
             tmp_path,
@@ -449,7 +454,10 @@ async def test_quality_gate_relaxed_admits_normal_data(tmp_path):
 
 @pytest.mark.asyncio
 async def test_finish_tier_point_insufficiency(tmp_path):
-    """某档确认点不足（<6）→ finish 显式报错，不产模型。"""
+    """某档确认点不足（<6）→ 显式报错，不产模型。
+
+    issue #1863：候选求解前移 selfcheck 步——先跑完自检（候选缓存建立），
+    掏空后 finish 重解时同样的「确认点不足」闸在 finish 重解路径复现。"""
     service, _robot, _store = _make_service(tmp_path)
     await _run_to_review(service)
     # 掏空第 2 档（点 9..17）中的 5 个 → 剩 4 个 < 6
@@ -585,7 +593,7 @@ def _static_oracle_guard():
 async def test_distortion_gate_shrinks_zero_for_undistorted_data(tmp_path):
     """闸触发分支：零畸变合成扫点数据 → 畸变拟合改善≈0 ≤ 噪声 → 收缩为零畸变
     发布 + warnings + distortion_gated=True（不把噪声拟合当畸变入库）。"""
-    robot = FakeRobot(ANCHOR_POSE)
+    robot = CarriedBlockRobot(ANCHOR_POSE)
     service, _, store = _make_service(
         tmp_path,
         robot=robot,
@@ -623,7 +631,7 @@ async def test_distortion_solve_disabled_config_publishes_zero(tmp_path):
     超闸而阻断（14.9px > 10px），是配置与数据矛盾的诚实结果，且阻断消息附
     「请开启 camera_distortion_solve」提示（另测不覆盖）。
     """
-    robot = FakeRobot(ANCHOR_POSE)
+    robot = CarriedBlockRobot(ANCHOR_POSE)
     service, _, _ = _make_service(
         tmp_path,
         robot=robot,
@@ -682,18 +690,21 @@ async def test_locate_centers_with_rough_jacobian(tmp_path):
 
 @pytest.mark.asyncio
 async def test_start_view_sweep_base_null_before_locate(tmp_path):
-    """会话视图兼容（issue #734/#735）：locate 前 sweep_base_pose 为 null；序列聚合
-    首步为 locate（anchor 已前置 start 记录，杯尖双触拆出后序列为纯相机域三步）。"""
+    """会话视图兼容（issue #734/#735/#1863）：locate 前 sweep_base_pose 为 null；
+    序列聚合首步为 locate（anchor 已前置 start 记录；#735 拆出 tip 后、#1863 插入
+    selfcheck 后序列为 locate → sweep → selfcheck → review 四步）。"""
     service, _robot, _store = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     view = service.session_view()
     assert view["sweep_base_pose"] is None
     assert view["grid_step_y_mm"] is None
-    # 序列聚合（issue #672 期 3）：locate 为当前步，三步全在（issue #735 无 tip）
+    assert view["selfcheck"] is None  # 自检未运行（issue #1863）
+    # 序列聚合（issue #672 期 3）：locate 为当前步，四步全在（#735 无 tip、#1863 插 selfcheck）
     assert view["current"] == "locate"
     assert [(s["id"], s["state"]) for s in view["sequence"]] == [
         ("locate", "active"),
         ("sweep", "pending"),
+        ("selfcheck", "pending"),
         ("review", "pending"),
     ]
     assert view["view"]["jog_allowed"] is False  # locate 归中期间禁止点动
@@ -1007,9 +1018,9 @@ async def test_sweep_index_rescan_keeps_cursor(tmp_path, scale_config):
 async def test_sweep_cross_tier_rescan_then_full_finish(tmp_path):
     """跨档重扫不破坏后续缺省扫点（issue #1041 失败链回归）。
 
-    sweep 期档 0 扫 2 点后跨档前跳重扫档 2，随后缺省扫点须把全部档扫完进 review
-    且 finish 通过——旧实现游标被带走到档 2，档 0/档 1 残留 pending，流程提前
-    done，finish 必报「第 X 档确认点不足」恒败，整场标定作废重来。
+    sweep 期档 0 扫 2 点后跨档前跳重扫档 2，随后缺省扫点须把全部档扫完进
+    selfcheck/review 且 finish 通过——旧实现游标被带走到档 2，档 0/档 1 残留
+    pending，流程提前 done，finish 必报「第 X 档确认点不足」恒败，整场标定作废重来。
     """
     service, _robot, _store = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
@@ -1021,10 +1032,11 @@ async def test_sweep_cross_tier_rescan_then_full_finish(tmp_path):
     assert service.session_view()["tier_index"] == 0  # 游标不被带走
     for _ in range(30):
         result = await service.confirm_step("sweep")
-        if result["phase"] == "review":
+        if result["phase"] == "selfcheck":
             break
     else:
-        raise AssertionError("sweep 未在预期轮数内推进到 review")
+        raise AssertionError("sweep 未在预期轮数内推进到 selfcheck")
+    await service.confirm_step("selfcheck")  # 干净场景自检通过（issue #1863）
     assert service.session_view()["phase"] == "review"
     finish = await service.confirm_step("review")
     assert finish["published"] is True

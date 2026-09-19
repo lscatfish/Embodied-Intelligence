@@ -15,6 +15,13 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+# tests/calibration 目录入 sys.path（calibration_session_testkit 共享符号，标定会话 testkit 随域归位 #720）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "calibration"))
+
+from calibration_session_testkit import CarriedBlockRobot  # noqa: E402
 from camera_model_testkit import consistent_detection  # noqa: E402
 from fastapi import FastAPI  # noqa: E402  # cv2 importorskip 之后的延迟导入
 from fastapi.testclient import TestClient  # noqa: E402
@@ -196,23 +203,19 @@ def shape_app(tmp_path):
     gui.get_context = MagicMock(return_value=ctx)
     gui._latest_image = latest_image
 
-    # 状态驱动 robot：move_to 更新当前位姿，get_pose 读回（world 合成随点位变化，防退化）
-    robot_state = {"pose": RobotPose(x=0.32, y=0.12, z=0.09)}  # anchor 预备位
+    # 状态驱动 robot：携带块物理世界替身（issue #1863 斜角自检抓放舞步需要块随
+    # 刚体运动）+ goto 固定回场景观察位（原 fixture 语义）；settle 归零（真空时序
+    # 是生产 I/O 语义，测试即时生效）
+    cfg.grip_settle_s = 0.0
+    cfg.release_settle_s = 0.0
 
-    async def fake_move_to(pose, speed_gear=None):
-        robot_state["pose"] = pose
+    class _ObsGotoCarriedRobot(CarriedBlockRobot):
+        async def goto_waypoint(self, name, speed_gear=None):
+            self.pose = obs_pose
+            return True
 
-    async def fake_get_pose():
-        return robot_state["pose"]
-
-    async def fake_goto(name, speed_gear=None):
-        robot_state["pose"] = obs_pose
-        return True
-
-    robot = MagicMock()
-    robot.get_pose = AsyncMock(side_effect=fake_get_pose)
-    robot.move_to = AsyncMock(side_effect=fake_move_to)
-    robot.goto_waypoint = AsyncMock(side_effect=fake_goto)
+    robot = _ObsGotoCarriedRobot(pose=RobotPose(x=0.32, y=0.12, z=0.09), block_xy=(0.32, 0.12))  # 锚定对准块心（e=0）
+    robot_state = {"robot": robot}
 
     router = create_router(
         gui,
@@ -244,8 +247,10 @@ class _ShapePoseDetection:
         self._robot_state = robot_state
 
     def detect(self, image, color, waypoint, *, policy=None):
-        pose = self._robot_state["pose"]
-        det = consistent_detection((0.32, 0.12), plane_touch_z=0.09, pose=pose)
+        robot = self._robot_state["robot"]
+        det = consistent_detection(
+            tuple(robot.block_xy), plane_touch_z=0.09, pose=robot.pose, angle_deg=robot.block_angle_deg
+        )
         return ([det], "calibrated")
 
 
@@ -332,7 +337,11 @@ class TestShapeApi:
 
         last = _start_sweep_all(client, 24)
 
-        assert last["phase"] == "review"
+        assert last["phase"] == "selfcheck"
+        # 斜角自检强制闸（issue #1863）：干净场景 e=0 直接过进 review
+        selfcheck = client.post("/api/calibration/homography/step/selfcheck/confirm")
+        assert selfcheck.status_code == 200
+        assert selfcheck.json()["passed"] is True
         assert last["total"] == 24
         view = client.get("/api/calibration/homography/session").json()
         assert view["shape"] == "ring8"
@@ -362,6 +371,9 @@ class TestShapeApi:
         for _ in range(24):
             last = client.post("/api/calibration/homography/step/sweep/confirm")
             assert last.status_code == 200
-        assert last.json()["phase"] == "review"
+        assert last.json()["phase"] == "selfcheck"
+        selfcheck = client.post("/api/calibration/homography/step/selfcheck/confirm")
+        assert selfcheck.status_code == 200
+        assert selfcheck.json()["passed"] is True
         # 扫完后缺省调用被拒（当前步骤为 review，400），须指定 index 重扫
         assert client.post("/api/calibration/homography/step/sweep/confirm").status_code == 400

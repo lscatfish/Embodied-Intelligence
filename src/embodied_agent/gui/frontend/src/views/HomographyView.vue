@@ -24,6 +24,12 @@
           <span class="mono">k1={{ model.distortion[0].toFixed(4) }}, k2={{ model.distortion[1].toFixed(4) }}, p1={{ model.distortion[2].toFixed(5) }}, p2={{ model.distortion[3].toFixed(5) }}</span>
           <span v-if="model.distortion_active === false" class="warn">{{ $t('homography.distortionDisabled') }}</span>
         </div>
+        <!-- 世界偏移校正（issue #1863 斜角自检）：非零才显示——锚定对心偏差的自动消偏量 -->
+        <div v-if="model.world_offset_mm && (model.world_offset_mm[0] || model.world_offset_mm[1])" class="row">
+          <span class="dim">{{ $t('homography.worldOffset') }}:</span>
+          <span class="mono">({{ model.world_offset_mm[0].toFixed(2) }}, {{ model.world_offset_mm[1].toFixed(2) }})mm</span>
+          <span class="ok-tag">✓ {{ $t('homography.worldOffsetApplied') }}</span>
+        </div>
         <!-- 有效焦距估计诊断（issue #1811）：旧模型无存档诊断时显示 not_estimated -->
         <div v-if="model.intrinsics_estimate" class="row">
           <span class="dim">{{ $t('homography.intrinsicsEstimate') }}:</span>
@@ -113,7 +119,7 @@
         <CalibrationStepCard
           :step="currentStep || { id: phase, label: phase, state: 'active' }"
           :confirm-text="confirmText"
-          :busy="busy || sweeping || locating"
+          :busy="busy || sweeping || locating || selfcheckRunning"
           @confirm="onStepPrimary"
         >
           <template #controls>
@@ -129,6 +135,14 @@
               <div v-if="sweeping" class="pending">
                 <span>{{ $t('homography.sweeping', { n: homoCollected, total: totalPoints }) }}</span>
                 <span v-if="homoColorProfile" class="dim">{{ $t(homoColorProfile === 'calibrated' ? 'homography.profileCalibrated' : 'homography.profileDefault') }}</span>
+              </div>
+            </template>
+
+            <!-- selfcheck 步骤：斜角自检（issue #1863）——一键触发完整抓放舞步 -->
+            <template v-else-if="phase === 'selfcheck'">
+              <div class="pending">
+                <span v-if="selfcheckRunning">{{ $t('homography.selfcheckRunning') }}</span>
+                <span v-else>{{ $t('homography.selfcheckHint') }}</span>
               </div>
             </template>
 
@@ -148,6 +162,26 @@
             </button>
           </template>
         </CalibrationStepCard>
+        <!-- 斜角自检结果（issue #1863）：自检完成后展示（review 阶段及未通过阻断时） -->
+        <div v-if="selfcheckResult" class="selfcheck-result" :class="{ blocked: !selfcheckResult.passed }">
+          <div class="row">
+            <span v-if="selfcheckResult.passed" class="ok-tag">✓ {{ $t('homography.selfcheckPassed') }}</span>
+            <span v-else class="warn">✗ {{ $t('homography.selfcheckFailed') }}</span>
+            <span v-if="selfcheckResult.corrected" class="ok-tag">✓ {{ $t('homography.selfcheckCorrected') }}</span>
+            <span v-if="selfcheckResult.pre_rotated" class="dim">{{ $t('homography.selfcheckPreRotated') }}</span>
+          </div>
+          <div class="row">
+            <span class="dim">{{ $t('homography.selfcheckAlpha') }}:</span>
+            <span class="mono">{{ selfcheckResult.alpha_deg.toFixed(1) }}°</span>
+            <span class="dim">{{ $t('homography.selfcheckLever') }}:</span>
+            <span class="mono">{{ selfcheckResult.lever.toFixed(2) }}</span>
+            <span class="dim">{{ $t('homography.selfcheckResidual') }}:</span>
+            <span class="mono">({{ selfcheckResult.residual_mm[0].toFixed(2) }}, {{ selfcheckResult.residual_mm[1].toFixed(2) }})mm</span>
+            <span class="dim">{{ $t('homography.selfcheckE') }}:</span>
+            <span class="mono">({{ selfcheckResult.solved_e_mm[0].toFixed(2) }}, {{ selfcheckResult.solved_e_mm[1].toFixed(2) }})mm</span>
+          </div>
+          <div v-if="!selfcheckResult.passed" class="row warn">{{ $t('homography.selfcheckBlockedHint') }}</div>
+        </div>
         <div class="row">
           <span class="dim">{{ $t('homography.color') }}: {{ homoColor }}</span>
           <span class="dim">{{ $t('homography.gridShape') }}: {{ gridShapeLabel }}</span>
@@ -428,6 +462,8 @@ export default {
       homoCollected: 0,
       homoColorProfile: '',  // 最近一次扫点的档案状态："calibrated" | "default"
       sweeping: false,       // 自动扫点循环进行中
+      selfcheckRunning: false, // 斜角自检舞步进行中（issue #1863）
+      selfcheckResult: null,  // 斜角自检结果（issue #1863）：{passed, state, alpha_deg, lever, residual_mm, solved_e_mm, corrected, world_offset_mm, pre_rotated}
       cancelRequested: false, // 协作式取消：在途单点完成后不再发下一次 sweep
       history: [],
       finishResult: null,
@@ -512,6 +548,7 @@ export default {
     confirmText() {
       if (this.phase === 'locate') return this.$t('homography.locateContinue')
       if (this.phase === 'sweep') return this.$t('homography.sweepContinue')
+      if (this.phase === 'selfcheck') return this.$t('homography.selfcheckRun')
       if (this.phase === 'review') return this.$t('homography.finish')
       return ''
     },
@@ -585,6 +622,7 @@ export default {
           this.totalPoints = s.total_points || this.pointsPerTier * this.tierCount
           this.tierIndex = s.tier_index || 0
           this.homoCollected = (s.tier_index || 0) * this.pointsPerTier + (s.point_index || 0)
+          this.selfcheckResult = s.selfcheck || null  // 自检结果存档恢复（issue #1863）
           this.history = s.records.map((r) => ({
             pixel_xy: r.pixel_xy,
             world_xy: r.world_xy,
@@ -635,7 +673,8 @@ export default {
 
     // ─── 相机模型标定操作 ───
     async onHomoStart() {
-      // 开始前用户已用示教器把吸盘贴到标定块顶面中心；点开始即记录该位置为 anchor
+      // 开始前用户已用示教器把吸盘贴到标定块顶面任意位置（无需对心，issue #1863——
+      // 对心偏差由斜角自检自动消除）；点开始即记录该位置为 anchor
       // （issue #734：不再有 start 后的 anchor 确认步，后端 z 校验不过会直接拒绝）
       // issue #1820：标定选项只保留每档 ≥8 点——自定义行列乘积 <8 前端即拦
       // （后端 resolve_shape 亦拒，双端一致）
@@ -693,6 +732,7 @@ export default {
       this.homoColorProfile = ''
       this.currentImageFilename = ''
       this.currentDetection = null
+      this.selfcheckResult = null
       this.history = emptyRecords(this.totalPoints)
       this.finishResult = null
     },
@@ -718,7 +758,38 @@ export default {
     onStepPrimary() {
       if (this.phase === 'locate') return this.runLocateLoop()
       if (this.phase === 'sweep') return this.onSweepContinue()
+      if (this.phase === 'selfcheck') return this.onSelfCheck()
       if (this.phase === 'review') return this.onHomoFinish()
+    },
+    // 斜角自检（issue #1863）：一键触发完整抓放舞步——观察拍 → 斜角抓放 → 复检；
+    // 通过自动进 review；未通过停在 review 展示结果，finish 会被后端拒绝发布
+    async onSelfCheck() {
+      this.selfcheckRunning = true
+      this.message = ''
+      try {
+        const res = await api.homographyStepConfirm('selfcheck')
+        this.applyStepResult(res)
+        this.selfcheckResult = {
+          passed: res.passed,
+          state: res.state,
+          alpha_deg: res.alpha_deg,
+          lever: res.lever,
+          residual_mm: res.residual_mm,
+          solved_e_mm: res.solved_e_mm,
+          corrected: res.corrected,
+          world_offset_mm: res.world_offset_mm,
+          pre_rotated: res.pre_rotated,
+        }
+        if (res.passed) {
+          this.notify(this.$t('homography.selfcheckPassedNotice'))
+        } else {
+          this.notify(this.$t('homography.selfcheckBlockedHint'), true)
+        }
+      } catch (e) {
+        this.notify(String(e.message || e), true)
+      } finally {
+        this.selfcheckRunning = false
+      }
     },
     // 相位推进后的自动接力（issue #734）：start 后首步 locate 自动归中定位；
     // locate 完成 → 扫点自动跑（每段出错中断后可从卡片按钮断点恢复）
@@ -862,6 +933,7 @@ export default {
         this.homoSequence = []
         this.homoCurrent = ''
         this.stepView = {}
+        this.selfcheckResult = null
         this.notify(this.$t('homography.cancelled'))
       } catch (e) {
         this.cancelRequested = false
@@ -1106,6 +1178,19 @@ select { padding: 4px 8px; font-size: 13px; }
 .phase-tag { padding: 2px 8px; background: #dbeafe; color: #1e40af; border-radius: 10px; font-size: 12px; }
 .slot-count { width: auto; min-width: 260px; }
 .slot-count th, .slot-count td { padding: 2px 12px 2px 4px; }
+/* 斜角自检结果框（issue #1863）：通过态浅绿、未通过阻断态浅红 */
+.selfcheck-result {
+  margin-top: 8px;
+  padding: 10px;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.selfcheck-result.blocked {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
 
 /* 图像区 */
 .image-container {
