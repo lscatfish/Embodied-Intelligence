@@ -200,6 +200,10 @@ class CameraCalibrationSession:
     locate_samples: list[dict] = field(default_factory=list)
     locate_jacobian: tuple[tuple[float, float], tuple[float, float]] | None = None
     locate_rounds: int = 0
+    # locate 接管续跑锚位姿（#1872）：首帧未检出后人工找块、confirm 带
+    # resume_at_current 续跑时 = 续跑时的当前位姿（粗定位偏移帧以它为基准，
+    # 不回示教观察位）；None = 未接管，基准仍是示教观察位
+    locate_anchor_pose: RobotPose | None = None
     # 步长来源标记（locate 收尾写入）：True = 自动反算（扫点前逐档实拍验证角点不出画）；
     # False = 人工手填（抬高档只按实测比例缩放，不重算铺满、不验证）
     steps_auto: bool = False
@@ -521,7 +525,9 @@ class LocateCenterStep(HomographyStep):
     实质编排在 ``locate.Locator``（与本类经 deps 注入，同 SweepPointScanner 族）；
     confirm 逐子阶段推进（obs → offset_x → offset_y → recheck；有模型 obs 直达
     recheck），复检通过（步长敲定 + 可达性硬闸过）返回 done=True 进扫点。
-    期间禁止点动（移位会破坏粗定位样本的位姿-像素对应）。
+    本步无会话内点动通道（移位会破坏粗定位样本的位姿-像素对应）；首帧未检出的
+    恢复通道是接管续跑（#1872）：调试页强制接管点动找到块后，confirm 带
+    ``{"resume_at_current": true}`` 从当前位姿重启粗定位（不回示教观察位）。
     """
 
     id = "locate"
@@ -529,7 +535,8 @@ class LocateCenterStep(HomographyStep):
     skippable = False
 
     async def confirm(self, session: CameraCalibrationSession, payload: dict | None = None) -> dict:
-        result = await self._deps.locator.advance(session)
+        resume = bool((payload or {}).get("resume_at_current"))
+        result = await self._deps.locator.advance(session, resume_at_current=resume)
         result["step"] = self.id
         return result
 
@@ -539,6 +546,7 @@ class LocateCenterStep(HomographyStep):
             "skippable": self.skippable,
             "locate_stage": session.locate_stage,
             "locate_rounds": session.locate_rounds,
+            "resume_available": True,  # 接管续跑始终可用（#1872）：在示教位等价于普通 obs
         }
 
 

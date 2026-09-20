@@ -123,10 +123,18 @@
           @confirm="onStepPrimary"
         >
           <template #controls>
-            <!-- locate 步骤：归中定位自动推进中（issue #734：粗定位→归中→复检迭代） -->
+            <!-- locate 步骤：归中定位自动推进中（issue #734：粗定位→归中→复检迭代）；
+                 接管续跑按钮（#1872）：首帧照不到时到调试页强制接管点动找到块，
+                 再从这里从当前位姿重启归中（不回示教观察位） -->
             <template v-if="phase === 'locate'">
               <div class="pending">
                 <span>{{ $t('homography.locating', { stage: locateStageLabel, rounds: locateRounds }) }}</span>
+                <div v-if="!locating && (stepView && stepView.resume_available)" class="row">
+                  <button :disabled="busy" @click="onLocateResume">{{ $t('homography.locateResume') }}</button>
+                </div>
+                <div v-if="!locating && (stepView && stepView.resume_available)" class="row dim hint">
+                  {{ $t('homography.locateResumeHint') }}
+                </div>
               </div>
             </template>
 
@@ -822,6 +830,24 @@ export default {
     },
     onSweepContinue() {
       if (!this.cancelRequested) return this.runSweepLoop()
+    },
+    async onLocateResume() {
+      // 接管续跑（#1872）：首帧照不到时到调试页强制接管点动找到块，再从这里
+      // confirm 带 resume_at_current——从当前位姿重启粗定位（不回示教观察位），
+      // 成功后接力自动归中循环
+      this.message = ''
+      try {
+        const res = await api.homographyStepConfirm('locate', { resume_at_current: true })
+        this.applyStepResult(res)
+        if (res.image_filename) {
+          this.currentImageFilename = res.image_filename
+          this.currentDetection = res.detection || null
+          this.imageTimestamp = Date.now()
+        }
+        await this.runLocateLoop()
+      } catch (e) {
+        this.notify(String(e.message || e), true)
+      }
     },
     runSweepLoop() {
       // 全自动多档扫点：逐点 confirm sweep 步骤（臂移动+拍照+检测在后端串行完成）；

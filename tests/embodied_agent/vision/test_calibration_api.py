@@ -662,6 +662,65 @@ class TestFullSessionFlow:
         assert gui.motion_hub.active == "debug"
 
 
+class TestLocateTakeoverResume:
+    """归中定位接管续跑（#1872）：示教观察位首帧照不到 → 人工找块 → resume_at_current
+    从当前位姿重启粗定位（不回示教观察位）。
+
+    检测注入只在示教观察位姿返回空（模拟块出画）；若实现错误地回示教位续跑，
+    后续帧会继续空检 400——"照不到"fake 本身就是回位回归的 oracle。
+    """
+
+    def test_resume_from_current_after_first_frame_miss(self, session_app):
+        client, gui, detection, _store = session_app
+        robot = gui._robot
+        obs = SWEEP_WAYPOINTS[TARGET_AREA_OBS]
+        orig_detect = detection.detect
+
+        def detect_or_miss(image, color, waypoint, *, policy=None):
+            pose = robot.pose
+            if waypoint == TARGET_AREA_OBS and abs(pose.x - obs.x) < 1e-9 and abs(pose.y - obs.y) < 1e-9:
+                return ([], "calibrated")
+            return orig_detect(image, color, waypoint, policy=policy)
+
+        detection.detect = detect_or_miss
+
+        assert (
+            client.post(
+                "/api/calibration/homography/start",
+                json={"waypoint": TARGET_AREA_OBS, "color": EN_RED, "grid_step_mm": 150.0},
+            ).status_code
+            == 200
+        )
+        # 首帧：回示教观察位 → 照不到 → 400 显式报错（既有失败语义不变）
+        resp = client.post("/api/calibration/homography/step/locate/confirm")
+        assert resp.status_code == 400
+        assert "归中定位未检测到" in resp.json()["detail"]
+
+        # 人工接管找块：点动到示教位附近（块入画）——resume 后从这里重启
+        user_pose = RobotPose(obs.x + 0.03, obs.y + 0.02, obs.z, *obs.quaternion)
+        robot.pose = user_pose
+        moves_before = len(robot.moves)
+
+        # 接管续跑：不回示教位，当前位姿直接作为粗定位首帧基准
+        resp = client.post("/api/calibration/homography/step/locate/confirm", json={"resume_at_current": True})
+        assert resp.status_code == 200
+        assert resp.json()["locate_stage"] == "offset_x"
+        assert len(robot.moves) == moves_before  # 续跑帧零移动：未回示教观察位
+
+        # 后续子阶段正常推进到归中完成；偏移帧以续跑锚为基准（粗定位固定 40mm X 偏移）
+        for _ in range(10):
+            resp = client.post("/api/calibration/homography/step/locate/confirm")
+            assert resp.status_code == 200
+            if resp.json().get("done"):
+                break
+        else:
+            raise AssertionError("接管续跑后 locate 未在预期轮数内完成")
+        offset_frame = RobotPose(user_pose.x + 0.04, user_pose.y, user_pose.z, *user_pose.quaternion)
+        assert any(m.x == pytest.approx(offset_frame.x) and m.y == pytest.approx(offset_frame.y) for m in robot.moves)
+        # 归中完成后扫点可从该基准继续（续跑产出的 sweep_base 有效）
+        assert client.post("/api/calibration/homography/step/sweep/confirm").status_code == 200
+
+
 # ─── 平面标定 REST（issue #649 模块 2：槽底 + 台面多拍聚合） ───
 
 

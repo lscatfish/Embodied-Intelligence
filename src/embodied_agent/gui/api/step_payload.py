@@ -30,6 +30,7 @@ class StepPayload(BaseModel):
     side: Literal["pos", "neg"] | None = None  # tool tip 双触侧（#735 起归 tool 会话）
     action: Literal["touch", "capture", "grid_sweep"] | None = None  # plane 多点步子动作
     index: StrictInt | None = None  # 扫点/复核点序号（homography sweep/review、plane grid_sweep）
+    resume_at_current: bool | None = None  # locate 接管续跑（#1872）：从当前位姿重启粗定位
 
 
 def validate_step_payload(payload: dict | None) -> StepPayload:
