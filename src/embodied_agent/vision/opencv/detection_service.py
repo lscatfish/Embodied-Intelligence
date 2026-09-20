@@ -18,7 +18,13 @@ from statistics import median
 import numpy as np
 
 from embodied_agent.logging_utils import get_logger
-from embodied_agent.vision.opencv.color_profile import ColorProfileStore, ColorSample
+from embodied_agent.vision.opencv.color_arbitration import (
+    arbitrate,
+    blurred_hsv,
+    group_coincident_claims,
+    median_hsv_in_polygon,
+)
+from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detector import ColorDetector
 from robot_protocol.block_specs import block_edge_m
 from robot_protocol.colors import TRAY_COLORS_EN, to_en
@@ -50,16 +56,6 @@ _FRAGMENT_IMG_RATIO = 0.0005
 _UNIFORM_AREA_MIN_FACTOR = 0.75
 _UNIFORM_AREA_MAX_FACTOR = 1.25
 _UNIFORM_AREA_MIN_COUNT = 3
-
-
-def _probe_hsv_values(sample: ColorSample) -> list[tuple[int, int, int]]:
-    """采样点的跨色判定取值：有 median 用 median，缺 median 用各段范围的通道中点。"""
-    if sample.median_hsv is not None:
-        return [(int(sample.median_hsv[0]), int(sample.median_hsv[1]), int(sample.median_hsv[2]))]
-    return [
-        ((r["H"][0] + r["H"][1]) // 2, (r["S"][0] + r["S"][1]) // 2, (r["V"][0] + r["V"][1]) // 2)
-        for r in sample.ranges
-    ]
 
 
 def _normalized_area(color: str, area: float) -> float:
@@ -129,10 +125,13 @@ class DetectionService:
         与逐色 detect() 逐位等价（ColorDetector.detect_all 保证，等价性由
         test_detect_all_equivalence.py 深比较锁定）：与颜色无关的预处理
         （洗白增强 + GaussianBlur + BGR2HSV）每种形态只算一次，同形态多色共享，
-        不再逐色重复解码/预处理。策略语义逐色保持——PROFILE_THEN_DEFAULT 下有
-        档案色走档案（空检出补 _warn_if_profile_suspect_stale 旁路告警，与 detect
-        一致）、无档案色回退默认阈值；DEFAULT_ONLY 全走默认阈值。UNION 是
-        find_candidates 专用的并集逻辑，不接入多色入口。
+        不再逐色重复解码/预处理。唯一有意不等价处：跨色同块认领仲裁（#1871，
+        `_arbitrate_coincident`）——同块被多色认领时按档案距离赢者通吃，取代
+        #1864 已废除的入库端默认域拦截。策略语义逐色保持——
+        PROFILE_THEN_DEFAULT 下有档案色走档案（空检出补
+        _warn_if_profile_suspect_stale 旁路告警，与 detect 一致）、无档案色回退
+        默认阈值；DEFAULT_ONLY 全走默认阈值。UNION 是 find_candidates 专用的
+        并集逻辑，不接入多色入口。
         """
         if policy is SearchPolicy.UNION:
             raise ValueError("detect_multi 不支持 UNION 策略（颜色标定 find_candidates 专用，请逐色 detect）")
@@ -144,6 +143,9 @@ class DetectionService:
                 profile = self._color_profiles.profile_for(waypoint, color_en)
             profiles[color_en] = profile
         detections = self._detector.detect_all(image, colors_en, profiles)
+        # 跨色同块仲裁（#1871）：入库改用户断言制后，串色防护在检出汇聚点以
+        # 档案距离赢者通吃——同块被多色认领时只保留最近色的认领
+        self._arbitrate_coincident(image, colors_en, detections, profiles)
         results: dict[str, tuple[list[dict], str]] = {}
         for color, color_en in zip(colors, colors_en, strict=True):
             profile = profiles[color_en]
@@ -152,6 +154,48 @@ class DetectionService:
                 self._warn_if_profile_suspect_stale(image, color_en, waypoint)
             results[color] = (color_dets, "calibrated" if profile is not None else "default")
         return results
+
+    def _arbitrate_coincident(
+        self,
+        image: np.ndarray,
+        colors_en: list[str],
+        detections: dict[str, list[dict]],
+        profiles: dict[str, dict | None],
+    ) -> None:
+        """跨色同块认领仲裁（#1871）：轮廓交叠判同块（`group_coincident_claims`），
+        被 ≥2 色认领的块按中位 HSV 到各认领色域（档案优先、默认阈值回退）的距离
+        裁输家——就地把输家的该条检出移出其色列表。
+
+        单色认领、相邻分立块（交叠趋近 0）零行为——与逐色 detect() 逐位等价的
+        既有语义只在"同块多色认领"处有意收紧（这正是 #1864 抓错块的面）。
+        """
+        if len(colors_en) < 2:
+            return
+        claims = [(color, det) for color in colors_en for det in detections[color]]
+        contested = [group for group in group_coincident_claims(claims) if len({color for color, _ in group}) > 1]
+        if not contested:
+            return
+        hsv_img = blurred_hsv(image)
+        for group in contested:
+            colors_in_group = sorted({color for color, _ in group})
+            domains = {color: self._arbitration_domains(color, profiles) for color in colors_in_group}
+            median = median_hsv_in_polygon(hsv_img, group[0][1]["corners_px"])
+            winner = arbitrate(
+                median,
+                colors_in_group,
+                domains,
+                profiled={c for c in colors_in_group if profiles.get(c) is not None},
+            )
+            for color, det in group:
+                if color != winner:
+                    detections[color].remove(det)
+
+    def _arbitration_domains(self, color_en: str, profiles: dict[str, dict | None]) -> list[dict]:
+        """认领色的 HSV 域：档案（拍平 matchers）优先，无档案回退默认阈值段。"""
+        profile = profiles.get(color_en)
+        if profile is not None:
+            return [r for matcher in profile["matchers"] for r in matcher["ranges"]]
+        return self._detector.default_ranges(color_en)
 
     def _warn_if_profile_suspect_stale(self, image: np.ndarray, color_en: str, waypoint: str) -> None:
         """档案疑似过期告警（issue #193）：档案路径检出为空时做默认阈值旁路试检，
@@ -253,26 +297,3 @@ class DetectionService:
                 }
             )
         return candidates
-
-    def conflicting_colors(self, color: str, sample: ColorSample) -> list[str]:
-        """采样入库前跨色校验：返回样本落进的其他颜色默认域（无冲突返回空列表）。
-
-        判定取值 = median_hsv（采样原语总带）；缺 median 时用 ranges 各通道中点。
-        **本色域内不拦**：判定值落进本色的默认域即放过——默认表存在邻色重叠段
-        （如 BLUE(91,130) ∩ CYAN(70,110) 对高饱和蓝像素双命中），只按"是否落邻域"
-        拦会把真蓝样本全部拒掉、蓝色根本标不成。反过来，判定值不在本色域却在别的
-        颜色域内，说明框到的根本不是申报的颜色，这类样本入库后其他颜色在默认阈值
-        路径（无档案回退、标定页 UNION 搜索、档案空检出旁路告警）会把它当自己的
-        色块，正是跨色误判的源头（issue #1864：紫档案混入蓝像素 H≈120 后，蓝块被
-        当紫块）。域判定复用 ColorDetector 自身的范围表，不另写一份比较。
-        """
-        own = to_en(color).upper()
-        conflicts: list[str] = []
-        for hsv_value in _probe_hsv_values(sample):
-            contained = [name.upper() for name in self._detector.colors_containing(hsv_value)]
-            if own in contained:
-                continue
-            for other in contained:
-                if other != own and other not in conflicts:
-                    conflicts.append(other)
-        return conflicts
