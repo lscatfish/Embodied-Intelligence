@@ -39,11 +39,11 @@ def _patch_env_path(tmp_path, monkeypatch):
 
 def test_read_bridge_env_parses_keys():
     env_file.BRIDGE_ENV.env_path.write_text(
-        "# comment\nAUBO_SPEECH_PC_HTTP_PORT=8765\nAUBO_SPEECH_SAMPLE_RATE=16000\n",
+        "# comment\nAUBO_SPEECH_PC_HTTP_PORT=9765\nAUBO_SPEECH_SAMPLE_RATE=16000\n",
         encoding="utf-8",
     )
     data = env_file.BRIDGE_ENV.read()
-    assert data["AUBO_SPEECH_PC_HTTP_PORT"] == "8765"
+    assert data["AUBO_SPEECH_PC_HTTP_PORT"] == "9765"
     assert data["AUBO_SPEECH_SAMPLE_RATE"] == "16000"
     assert "# comment" not in data
 
@@ -82,7 +82,7 @@ def test_validate_rejects_empty_value():
 def test_ensure_env_exists_creates_default():
     assert not env_file.BRIDGE_ENV.env_path.exists()
     data = env_file.BRIDGE_ENV.read()
-    assert data["AUBO_SPEECH_PC_HTTP_PORT"] == "8765"
+    assert data["AUBO_SPEECH_PC_HTTP_PORT"] == "9765"
     assert env_file.BRIDGE_ENV.env_path.exists()
 
 

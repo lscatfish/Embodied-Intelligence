@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""HTTP 语音服务端点值对象（issue #410）：8765 端口与 PC 地址的一处权威定义。
+"""HTTP 语音服务端点值对象（issue #410）：9765 端口与 PC 地址的一处权威定义。
 
 只统一「HTTP 语音服务端点」一个概念：`port` / `pc_url` / `box_url(ip)`。
 9000 WS 事件端口、8081 日志 ingest 端口、部署包 .env 模板占位值是不同概念，
@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 # 端口唯一来源：SpeechConfig.pc_http_port 的字段默认值引用此常量（服务绑定侧语义）
-SPEECH_HTTP_PORT: int = 8765
+SPEECH_HTTP_PORT: int = 9765
 # PC 端推理 = 本机服务（issue #410 drift 修复：原 AppConfig 默认 192.168.1.153 是历史残留）
 PC_SPEECH_HOST = "127.0.0.1"
 

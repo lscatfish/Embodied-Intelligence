@@ -61,7 +61,7 @@ _TEMPLATE = (
     "# This file is edited on the PC and deployed to the EAI_BOX.\n"
     "\n"
     "AUBO_SPEECH_PC_HOST=0.0.0.0\n"
-    "AUBO_SPEECH_PC_HTTP_PORT=8765\n"
+    "AUBO_SPEECH_PC_HTTP_PORT=9765\n"
     "AUBO_SPEECH_BRIDGE_TARGET_HOST=192.168.0.100\n"
     "AUBO_SPEECH_LOG_INGEST_PORT=8081\n"
     "AUBO_SPEECH_SAMPLE_RATE=16000\n"

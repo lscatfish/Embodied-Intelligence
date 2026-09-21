@@ -123,7 +123,7 @@ class AppConfig(BaseSettings):
     speech_assets_dir: str = "./assets/speech"
     # 语音推理位置：pc（PC 端推理，现状，推理在 PC）/ box（盒子端推理，语音服务部署在 AI 盒子，CPU 推理）
     speech_inference_location: str = "pc"
-    # 盒子端推理时盒子语音服务 IP（SpeechClient 指向 http://<box_ip>:8765）
+    # 盒子端推理时盒子语音服务 IP（SpeechClient 指向 http://<box_ip>:9765）
     speech_box_ip: str = ""
 
     # ─── 任务参数 ───

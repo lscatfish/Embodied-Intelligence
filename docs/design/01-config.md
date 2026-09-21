@@ -74,7 +74,7 @@ class AppConfig(BaseSettings):
     robot_port: int = 8888
     vision_host: str = "192.168.1.151"
     vision_port: int = 8000
-    speech_url: str = "http://127.0.0.1:8765"   # PC 端推理 = 本机语音服务（issue #410）
+    speech_url: str = "http://127.0.0.1:9765"   # PC 端推理 = 本机语音服务（issue #410）
     ai_base_url: str = "http://198.18.0.1:1234/v1"
     web_host: str = "0.0.0.0"
     web_port: int = 8080
@@ -129,7 +129,7 @@ class AppConfig(BaseSettings):
     speech_assets_dir: str = "./assets/speech"
     # 语音推理位置：pc（PC 端推理，现状）/ box（盒子端推理，语音服务部署在 AI 盒子，CPU 推理）
     speech_inference_location: str = "pc"
-    # 盒子端推理时盒子语音服务 IP（SpeechClient 指向 http://<box_ip>:8765）
+    # 盒子端推理时盒子语音服务 IP（SpeechClient 指向 http://<box_ip>:9765）
     speech_box_ip: str = ""
 
     # ─── 任务参数 ───
@@ -201,7 +201,7 @@ class SpeechConfig(BaseSettings):
     # 网络
     pc_host: str = "0.0.0.0"
     pc_port: int = 9000
-    pc_http_port: int = 8765
+    pc_http_port: int = 9765
     log_ingest_port: int = 8081
     bridge_target_host: str = "192.168.1.153"
 
@@ -443,7 +443,7 @@ ROBOT_HOST=192.168.1.152
 ROBOT_PORT=8888
 VISION_HOST=192.168.1.151
 VISION_PORT=8000
-SPEECH_URL=http://127.0.0.1:8765
+SPEECH_URL=http://127.0.0.1:9765
 AI_BASE_URL=http://198.18.0.1:1234/v1
 WEB_HOST=0.0.0.0
 WEB_PORT=8080
@@ -512,5 +512,5 @@ WAYPOINT_FILE=./runtime_config/waypoints.json
 AUBO_SPEECH_WAKEUP_ENGINE=azure
 AUBO_SPEECH_ASR_IDLE_UNLOAD_S=0.0
 AUBO_SPEECH_BRIDGE_TARGET_HOST=192.168.1.153
-AUBO_SPEECH_PC_HTTP_PORT=8765
+AUBO_SPEECH_PC_HTTP_PORT=9765
 ```
