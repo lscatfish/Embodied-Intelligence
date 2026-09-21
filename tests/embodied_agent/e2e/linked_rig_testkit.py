@@ -49,6 +49,7 @@ from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm.client import VmClient
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import HOME, SOURCE_AREA_OBS, TARGET_AREA_OBS
+from simulator.config.mount import ToolheadMount
 from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera, validate_distortion
@@ -162,8 +163,16 @@ def reanchor_layout_to_waypoints(data: LayoutData, world: SimWorld, waypoints: W
     camera = VirtualCamera()
 
     def _camera_xy(pose: RobotPose) -> tuple[float, float]:
+        """观察位的「相机落点」= 视轴与台面（z=0）交点（#1882 倾斜自洽）。
+
+        零倾角下视轴竖直、交点 = 光心 xy（现行口径不变）；挂装倾斜时布局锚到
+        歪相机实际看向的台面点——归中（块到主点）落点回到示教位姿附近，不会把
+        臂推出 AUBO 包络。相机基向量取 rotation 列（cam = Rᵀ·world 惯例）。
+        """
         view = camera.view_from_toolhead(replace(world.toolhead, flange=pose))
-        return (float(view.center[0]), float(view.center[1]))
+        eye = view.center
+        t = -eye[2] / view.rotation[2, 2]  # eye + t·ẑ_cam 落到 z=0（ẑ_cam 朝下为负）
+        return (eye[0] + t * view.rotation[0, 2], eye[1] + t * view.rotation[1, 2])
 
     bx, by, byaw = data.workbench
     bcos, bsin = math.cos(byaw), math.sin(byaw)
@@ -330,6 +339,7 @@ async def start_linked_rig(
     nine_blocks: bool = False,
     runtime_root: Path | None = None,
     distortion: tuple[float, ...] | None = None,
+    camera_tilt_deg: float | None = None,
 ) -> LinkedRig:
     """起仿真双服务端并装配真实客户端与服务对象。
 
@@ -354,6 +364,10 @@ async def start_linked_rig(
     生产 calibrate(solve_distortion=True) 估回系数；缺省 None = 无畸变（现行口径
     不变）。k3 须为 0（生产自标定只解 4 系数，k3≠0 留不可消除残差）。
 
+    camera_tilt_deg（#1882 挂装倾斜 e2e）：相机绕法兰局部 X 的倾角（度，光学轴
+    相对台面法线的偏角）——经 ToolheadMount.camera_rx 注入 world.toolhead，渲染
+    投影/真值模型合成/重锚（obs 相机落点）全链自动随之倾斜；缺省 None = 无倾斜。
+
     runtime_root 给定时消费真机 runtime 配置（#1850）：把 runtime_root/waypoints.json
     复制到 tmp 下再经 WaypointManager 构造（格式同构 = 全量示教 runtime 全部点位），
     随后照现行 waypoints.set(HOME, capture_home, note="原点") 覆盖 HOME——rig 语义
@@ -371,8 +385,9 @@ async def start_linked_rig(
     # 航点先装配（重锚要读 runtime obs；对 default 布局/无 runtime 路径零影响）
     waypoints = await _build_waypoints(tmp_path, runtime_root)
 
+    mount = replace(ToolheadMount(), camera_rx=math.radians(camera_tilt_deg)) if camera_tilt_deg is not None else None
     if layout_name == "default":
-        world = default_world(seed=SEED, nine_blocks=nine_blocks)
+        world = default_world(seed=SEED, nine_blocks=nine_blocks, mount=mount)
     else:
         if nine_blocks:
             raise ValueError("layout_name 非 default 时块集由 fixture 决定，nine_blocks 参数无效（语义冲突）")
@@ -382,10 +397,10 @@ async def start_linked_rig(
         # 含真机卡图 MB 级 → to_thread（Standards 评审 P2-3）
         writable_root = await asyncio.to_thread(shutil.copytree, BJ1_LAYOUT_FIXTURE_ROOT, tmp_path / "sim_layouts")
         if layout_name == "bj1":
-            world = default_world(seed=SEED, nine_blocks=False)
+            world = default_world(seed=SEED, nine_blocks=False, mount=mount)
             fixture_name = "bj1"
         elif layout_name == "bj1-3":
-            world = default_world(seed=SEED, nine_blocks=True)
+            world = default_world(seed=SEED, nine_blocks=True, mount=mount)
             fixture_name = "bj1-3"
         else:
             raise ValueError(f"未知布局名 {layout_name!r}（合法：default / bj1 / bj1-3）")
