@@ -23,9 +23,9 @@ from embodied_agent.speech.config import SpeechConfig
 
 def test_default_endpoints_values():
     endpoints = DEFAULT_SPEECH_ENDPOINTS
-    assert endpoints.port == 8765
-    assert endpoints.pc_url == "http://127.0.0.1:8765"
-    assert endpoints.box_url("10.0.0.5") == "http://10.0.0.5:8765"
+    assert endpoints.port == 9765
+    assert endpoints.pc_url == "http://127.0.0.1:9765"
+    assert endpoints.box_url("10.0.0.5") == "http://10.0.0.5:9765"
 
 
 def test_port_single_sourced_from_net_constant():

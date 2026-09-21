@@ -33,6 +33,7 @@ _ROUTE_CONTRACT = {
     ("GET", "/api/speech/status"),
     ("POST", "/api/speech/start"),
     ("POST", "/api/speech/stop"),
+    ("GET", "/api/speech/port-check"),
     ("GET", "/api/speech/env"),
     ("POST", "/api/speech/env"),
     ("GET", "/api/speech/inference-location"),
