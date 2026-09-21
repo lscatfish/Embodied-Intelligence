@@ -1,18 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""平面标定域：盘面/台面触摸采样会话与 jog 步长校验原语。"""
+"""平面标定域：测量输入制的平面存档发布（#1878）。"""
 
-from embodied_agent.calibration.jog import is_valid_jog_step_mm
 from embodied_agent.calibration.plane.errors import PlaneCalibrationError
-from embodied_agent.calibration.plane.session import (
-    PLANE_SEQUENCE,
-    PlaneCalibrationService,
-    PlaneCalibrationSession,
-)
+from embodied_agent.calibration.plane.service import MIN_TRAY_HEIGHT_MM, PlaneCalibrationService
 
 __all__ = [
-    "PLANE_SEQUENCE",
+    "MIN_TRAY_HEIGHT_MM",
     "PlaneCalibrationError",
     "PlaneCalibrationService",
-    "PlaneCalibrationSession",
-    "is_valid_jog_step_mm",
 ]

@@ -8,7 +8,7 @@ const api = vi.hoisted(() => ({
   homographyShapes: vi.fn(),
   homographySession: vi.fn(),
   homographyStepConfirm: vi.fn(),
-  planeSession: vi.fn(),
+  planePublish: vi.fn(),
   colorCalibCatalog: vi.fn(),
 }))
 
@@ -36,7 +36,6 @@ describe('HomographyView onHomoStart 自定义网格 ≥8 点校验（issue #182
     api.homographyStatus.mockResolvedValue({ model: { calibrated: false, plane_calibrated: false } })
     api.homographyShapes.mockResolvedValue({ shapes: [] })
     api.homographySession.mockResolvedValue({ active: false })
-    api.planeSession.mockResolvedValue({ active: false })
     api.colorCalibCatalog.mockResolvedValue({ colors: [] })
   })
 
@@ -75,7 +74,6 @@ describe('HomographyView onHomoStart 409 冲突重试（issue #1076）', () => {
     api.homographyStatus.mockResolvedValue({ model: { calibrated: false, plane_calibrated: false } })
     api.homographyShapes.mockResolvedValue({ shapes: [] })
     api.homographySession.mockResolvedValue({ active: false })
-    api.planeSession.mockResolvedValue({ active: false })
     api.colorCalibCatalog.mockResolvedValue({ colors: [] })
     api.homographyStart.mockResolvedValue({ phase: 'locate', anchor: { x: 0, y: 0, z: 0 } })
     vi.spyOn(window, 'confirm').mockReturnValue(true)
@@ -151,7 +149,6 @@ describe('HomographyView 颜色目录消费（issue #1824）', () => {
     api.homographyStatus.mockResolvedValue({ model: { calibrated: false, plane_calibrated: false } })
     api.homographyShapes.mockResolvedValue({ shapes: [] })
     api.homographySession.mockResolvedValue({ active: false })
-    api.planeSession.mockResolvedValue({ active: false })
     api.colorCalibCatalog.mockResolvedValue({ colors: CATALOG_9 })
     // store 是模块级单例且 loaded 后缓存：复位后由 mounted 的 loadColorCatalog 经公开
     // 加载路径填充（跨 describe 的既有用例可能已把 loaded 置真）
@@ -196,7 +193,6 @@ describe('HomographyView 斜角自检（issue #1863）', () => {
     api.homographyStatus.mockResolvedValue({ model: { calibrated: false, plane_calibrated: false } })
     api.homographyShapes.mockResolvedValue({ shapes: [] })
     api.homographySession.mockResolvedValue({ active: false })
-    api.planeSession.mockResolvedValue({ active: false })
     api.colorCalibCatalog.mockResolvedValue({ colors: [] })
   })
 

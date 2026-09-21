@@ -73,12 +73,8 @@ _ROUTE_CONTRACT = {
     ("POST", "/api/calibration/homography/step/{step_id}/skip"),
     ("POST", "/api/calibration/homography/exclude"),
     ("POST", "/api/calibration/homography/cancel"),
-    ("GET", "/api/calibration/plane/session"),
-    ("POST", "/api/calibration/plane/start"),
-    ("POST", "/api/calibration/plane/step/{step_id}/prepare"),
-    ("POST", "/api/calibration/plane/step/{step_id}/confirm"),
-    ("POST", "/api/calibration/plane/step/{step_id}/skip"),
-    ("POST", "/api/calibration/plane/cancel"),
+    # 平面标定（#1878 测量输入制）：唯一端点 = 一步发布
+    ("POST", "/api/calibration/plane/publish"),
     ("POST", "/api/calibration/color/capture"),
     ("POST", "/api/calibration/color/sample"),
     ("GET", "/api/calibration/color/profile/{waypoint}"),
@@ -163,6 +159,11 @@ def test_color_recognition_routes_removed(gui, config, tmp_path, make_app):
         ("POST", "/api/color-recognition/session/reset"),
         # plane /status 与 /session 返回同一会话视图且前端零消费，旁路去重删除（issue #704）
         ("GET", "/api/calibration/plane/status"),
+        # plane 触摸会话端点随测量输入制退役（#1878）
+        ("GET", "/api/calibration/plane/session"),
+        ("POST", "/api/calibration/plane/start"),
+        ("POST", "/api/calibration/plane/step/slot/confirm"),
+        ("POST", "/api/calibration/plane/cancel"),
     )
     for method, path in removed_routes:
         response = client.request(method, path, json={} if method == "POST" else None)

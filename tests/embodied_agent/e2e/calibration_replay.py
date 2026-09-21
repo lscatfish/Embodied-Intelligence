@@ -2,7 +2,8 @@
 """BJ1 完整 homography + plane 标定回放驱动（#1853，issue 定稿执行序）。
 
 把「模块 1 相机模型标定（locate → 三档扫点 → 求解发布）+ 模块 2 平面标定
-（盘面/块顶触摸 → 平面存档发布）」整链在生产服务对象上回放一遍：真实
+（#1878 测量输入制：块高/槽高输入 → 平面存档发布）」整链在生产服务对象上
+回放一遍：真实
 HomographySweepService/PlaneCalibrationService + rig 的真实机械臂/视觉/渲染，
 fake 仅操作员动作（贴块/移块由测试侧代劳——SimWorld 公开写入口）。发布产物
 （相机模型 + PlaneArchives）覆盖 rig 启动时的合成基线，供 #1851 下游解算消费。
@@ -28,8 +29,7 @@ from embodied_agent.calibration.homography.errors import HomographySessionError
 from embodied_agent.calibration.homography.grid_shapes import resolve_shape
 from embodied_agent.calibration.homography.reachability import max_grid_step_mm
 from embodied_agent.calibration.homography.sweep import HomographySweepService
-from embodied_agent.calibration.plane.errors import PlaneCalibrationError
-from embodied_agent.calibration.plane.session import DEFAULT_GRID_STEP_MM, PlaneCalibrationService
+from embodied_agent.calibration.plane.service import PlaneCalibrationService
 from embodied_agent.motion.configuration import MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
 from robot_protocol.pose import RobotPose
@@ -64,11 +64,11 @@ class CalibrationReplayResult:
     reprojection_error_px: float
     tier_consistency_px: float
     warnings: tuple[str, ...]
-    # plane 段（模块 2）
+    # plane 段（模块 2，#1878 测量输入制）
     plane_fingerprint: str  # PlaneArchives 发布指纹
-    slot_floor_touch_z: float  # 盘面触摸中位（期望 ≈0.066，记录自然误差）
-    block_height_m: float  # anchor − 盘面（期望 ≈0.030±自然误差）
-    table_touch_z: float  # 台面（期望 ≈0.060±自然误差）
+    slot_floor_touch_z: float  # anchor − 块高（期望 ≈0.066，记录自然误差）
+    block_height_m: float  # 输入块高（0.030）
+    table_touch_z: float  # 盘面 − 槽高（期望 ≈0.060±自然误差）
     # 诊断（不进断言，交付报告消费）
     anchor_pose_z: float  # goto bj1-tg-down-up 后实际法兰 z（接触自然误差可见）
 
@@ -101,7 +101,10 @@ def _build_services(
         logger=recorder,
         camera_model_store=rig.store,
     )
-    return HomographySweepService(**common), PlaneCalibrationService(**common)
+    return (
+        HomographySweepService(**common),
+        PlaneCalibrationService(camera_model_store=common["camera_model_store"], logger=common["logger"]),
+    )
 
 
 async def replay_bj1_calibration(rig: LinkedRig, *, tmp_path: Path, recorder: TraceRecorder) -> CalibrationReplayResult:
@@ -261,13 +264,13 @@ async def replay_bj1_calibration(rig: LinkedRig, *, tmp_path: Path, recorder: Tr
 
     # ── 操作员动作 2：模拟移块（SimWorld 公开写入口） ──
     # 紫块（板上）→ 源区台面空位（避开其余块 ≥ 半边和+2mm、避开卡/板）；
-    # 绿块 → 源区台上待测位（簇心 + 局部偏移 (+0.05, +0.063)，原档案位形）。
+    # 绿块 → 源区台上空位（簇心 + 局部偏移 (+0.05, +0.063)，原档案位形——保持下游几何不动）。
     purple = blocks[BlockColor.PURPLE]
     _record(
         recorder, "move_block_before", f"purple {rig.world.block_pose(purple)} / green {rig.world.block_pose(green)}"
     )
     # 目标位随活世界推导（真机挪桌重教后 bj1-* 陈旧示教点不再贴块/贴盘）：
-    # 偏移量保持原档案位形相对源区簇心的取值（紫→簇旁空位、绿→台上待测位）
+    # 偏移量保持原档案位形相对源区簇心的取值（紫→簇旁空位、绿→台上空位）
     wb = rig.world.workbench
     wcos, wsin = math.cos(wb.yaw), math.sin(wb.yaw)
     # 块簇心取基系（Block.x/y 是台面局部系，基系经 block_pose 公开换算）
@@ -282,42 +285,16 @@ async def replay_bj1_calibration(rig: LinkedRig, *, tmp_path: Path, recorder: Tr
         recorder, "move_block_after", f"purple {rig.world.block_pose(purple)} / green {rig.world.block_pose(green)}"
     )
 
-    # ── 模块 2：plane（盘面触摸 → 块顶触摸 → 平面存档发布） ──
-    try:
-        await plane.start(color="green", grid_step_mm=DEFAULT_GRID_STEP_MM, force=True, shape_name="grid3x3")
-
-        # 盘面：新托盘盘心正上方（z 沿用档案触摸高度语义：板厚 + 吸盘静止长度）
-        tg = rig.waypoints.get("bj1-tg")
-        tray_x, tray_y = rig.world.table_to_base(rig.world.tray.x, rig.world.tray.y)
-        await rig.robot_service.move_to(RobotPose(x=tray_x, y=tray_y, z=tg.z, qw=tg.qw, qx=tg.qx, qy=tg.qy, qz=tg.qz))
-        await plane.confirm_step("slot", {"action": "touch"})
-        slot_done = await plane.confirm_step("slot")
-        _record(
-            recorder,
-            "plane_slot_confirmed",
-            f"slot_floor_touch_z={slot_done['slot_floor_touch_z']:.4f} block_height_m={slot_done['block_height_m']:.4f}",
-        )
-
-        # 块顶：新绿块正上方（z 沿用档案触摸高度语义：台面 + 块高 + 静止长度）
-        obj_up = rig.waypoints.get("bj1-obj-up")
-        green_pose = rig.world.block_pose(green)
-        await rig.robot_service.move_to(
-            RobotPose(
-                x=green_pose.x, y=green_pose.y, z=obj_up.z, qw=obj_up.qw, qx=obj_up.qx, qy=obj_up.qy, qz=obj_up.qz
-            )
-        )
-        await plane.confirm_step("table", {"action": "touch"})
-        table_done = await plane.confirm_step("table")
-        assert table_done.get("published") is True, f"plane 未发布: {table_done}"
-        _record(
-            recorder,
-            "plane_table_confirmed",
-            f"table_touch_z={table_done['table_touch_z']:.4f} fingerprint={table_done['fingerprint'][:16]}…",
-        )
-    except PlaneCalibrationError:
-        await plane.cancel()
-        _record(recorder, "plane_cancelled", "会话错误已取消")
-        raise
+    # ── 模块 2：plane（#1878 测量输入制：块高/槽高输入一步发布，触摸会话退役） ──
+    # 场景几何：块高 30mm（托盘六色块），槽高 = 盘面相对台面 +6mm（板厚 0.006）
+    published = await plane.publish(block_height_mm=30.0, slot_height_mm=6.0)
+    assert published.get("published") is True, f"plane 未发布: {published}"
+    _record(
+        recorder,
+        "plane_published",
+        f"slot_floor_touch_z={published['slot_floor_touch_z']:.4f} "
+        f"table_touch_z={published['table_touch_z']:.4f} fingerprint={published['fingerprint'][:16]}…",
+    )
 
     # ── 终态：发布后模型 + 平面档案（#1851 下游消费入口） ──
     stored_after = await asyncio.to_thread(rig.store.load)
@@ -336,9 +313,9 @@ async def replay_bj1_calibration(rig: LinkedRig, *, tmp_path: Path, recorder: Tr
         reprojection_error_px=finished["reprojection_error_px"],
         tier_consistency_px=finished["tier_consistency_px"],
         warnings=tuple(finished["warnings"]),
-        plane_fingerprint=table_done["fingerprint"],
-        slot_floor_touch_z=slot_done["slot_floor_touch_z"],
-        block_height_m=slot_done["block_height_m"],
-        table_touch_z=table_done["table_touch_z"],
+        plane_fingerprint=published["fingerprint"],
+        slot_floor_touch_z=published["slot_floor_touch_z"],
+        block_height_m=published["block_height_m"],
+        table_touch_z=published["table_touch_z"],
         anchor_pose_z=anchor_pose.z,
     )

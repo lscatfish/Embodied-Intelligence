@@ -16,12 +16,12 @@
 - POST /motion/jog {module, axis, direction, translation_step_mm?, rotation_step_deg?}：
   统一 6DOF 点动入口闸——hub.require(module) 后按模块路由：
   debug → `MotionManager.manual()`（axis→增量映射复用 motion 层唯一实现
-  flows/manual.py::jog_step_deltas）；plane/verticality/tool →
+  flows/manual.py::jog_step_deltas）；verticality/tool →
   组合根注入的会话服务公开 `jog` 方法（期 3 的步骤级放行守卫——如 sweep/review
   扫点期间拒绝——保留在服务内，端点只做错误翻译，
   不重实现 jog 逻辑；各服务 jog 签名的步长参数不同，按模块分派传参）。
   compensation 无人工点动语义（会话内运动是全自动抓放编排），不在接入词表，
-  调用一律 400。旧会话旁路 jog 端点（/calibration/{homography,plane}/jog(+_steps)、
+  调用一律 400。旧会话旁路 jog 端点（/calibration/{homography,plane}/jog(+_steps)（plane 会话已随 #1878 退役）、
   /verticality/session/jog、/api/debug/arm/jog）
   已随前端全量切统一通道删除（4c 少兼容收官）；placement 模块随手动六自由度
   校正机制整套退役（issue #594）。
@@ -36,7 +36,6 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.calibration.homography.errors import HomographySessionError
-from embodied_agent.calibration.plane.session import PlaneCalibrationError, PlaneCalibrationService
 from embodied_agent.calibration.tool.session import ToolCalibrationError, ToolCalibrationService
 from embodied_agent.calibration.verticality.session import (
     ROTATION_STEPS_DEG as VERTICALITY_ROTATION_STEPS_DEG,
@@ -73,7 +72,6 @@ _ARM_COMM_ERRORS = (ConnectionError, RobotCommandError)
 # 会话服务业务错误（端点只翻译状态码，不改写 detail）
 _SESSION_ERRORS = (
     HomographySessionError,
-    PlaneCalibrationError,
     ToolCalibrationError,
     VerticalityCalibrationError,
 )
@@ -117,7 +115,7 @@ def require_motion_module(hub: MotionControlHub, module_id: str = "debug"):
 def _dispatch_session_jog(module: str, service, req: MotionJogRequest):
     """按各会话服务 jog 签名分派传参（步长参数面因会话语义而异）。
 
-    plane/tool 仅平移（translation_step_mm）；verticality 仅旋转（rotation_step_deg）。
+    tool 仅平移（translation_step_mm）；verticality 仅旋转（rotation_step_deg）。
     """
     if module == "verticality":
         return service.jog(axis=req.axis, direction=req.direction, rotation_step_deg=req.rotation_step_deg)
@@ -128,7 +126,6 @@ def create_motion_control_router(
     gui: GuiServer,
     motion: MotionManager | None = None,
     *,
-    plane_service: PlaneCalibrationService | None = None,
     verticality_service: VerticalityCalibrationService | None = None,
     tool_service: ToolCalibrationService | None = None,
 ) -> APIRouter:
@@ -143,7 +140,6 @@ def create_motion_control_router(
 
     router = APIRouter()
     session_services = {
-        "plane": plane_service,
         "verticality": verticality_service,
         "tool": tool_service,
     }
