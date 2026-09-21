@@ -17,7 +17,11 @@ from typing import TYPE_CHECKING
 
 import cv2
 
-from embodied_agent.calibration.homography.capture_utils import capture_for_session, detect_frame
+from embodied_agent.calibration.homography.capture_utils import (
+    capture_for_session,
+    detect_frame,
+    select_calibration_detection,
+)
 from embodied_agent.calibration.homography.errors import HomographySessionError, require_robot
 from embodied_agent.calibration.homography.locate import (
     FRAME_MARGIN_RATIO,
@@ -96,12 +100,13 @@ class SweepPointScanner:
         await self._motion.move_sweep(replace(base, x=base.x + dx, y=base.y + dy, z=tier_z))
         pose_i = await robot.get_pose()  # 实测位姿：恒等式按实际到达位置合成
 
-        detections, _image_size, image_filename, profile_status = await self._capture_frame(session)
+        detections, image_size, image_filename, profile_status = await self._capture_frame(session)
         color = session.color
         record = session.records[tier_index][local_index]
         record.image_filename = image_filename
         if detections:
-            det = detections[0]
+            # 同色候选消歧（#1884）：主点先验就近，印刷框等大杂波不按面积序盲选
+            det = select_calibration_detection(detections, image_size=image_size, stage="扫点")
             anchor = session.anchor
             record.confirm(
                 det,
@@ -293,7 +298,7 @@ class SweepPointScanner:
                 await self._motion.move_sweep(pose)
                 detections, image_size, _filename, _status = await self._capture_frame(session)
                 if detections:
-                    det = detections[0]
+                    det = select_calibration_detection(detections, image_size=image_size, stage="档首步长实测")
                     extent_u, extent_v = block_half_extents_px(det)
                     width, height = image_size
                     margin = FRAME_MARGIN_RATIO * width
@@ -329,7 +334,7 @@ class SweepPointScanner:
                 f"档 {tier_index + 1} 尺度实测{frame_label}未检测到{session.color}色块"
                 "——请确认色块在视野内后重扫该点（issue #773）"
             )
-        return detections[0], image_size
+        return select_calibration_detection(detections, image_size=image_size, stage="扫点"), image_size
 
 
 __all__ = ["SweepPointScanner"]

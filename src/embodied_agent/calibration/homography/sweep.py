@@ -53,7 +53,11 @@ except ImportError:
     cv2 = None  # type: ignore[assignment]
 
 from embodied_agent.calibration.anchor import AnchorRejectedError, record_anchor
-from embodied_agent.calibration.homography.capture_utils import capture_for_session, detect_frame
+from embodied_agent.calibration.homography.capture_utils import (
+    capture_for_session,
+    detect_frame,
+    select_calibration_detection,
+)
 from embodied_agent.calibration.homography.errors import HomographySessionError, require_robot
 from embodied_agent.calibration.homography.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
 from embodied_agent.calibration.homography.locate import Locator
@@ -730,7 +734,8 @@ class SelfCheckStep(HomographyStep):
         )
         if not detections:
             raise HomographySessionError(f"斜角自检观察位未检测到{session.color}色块——请确认标定块在视野内后重试")
-        det = detections[0]
+        # 同色候选消歧（#1884）：观察位对准刚测量的块位 → 主点先验就近
+        det = select_calibration_detection(detections, image_size=(image.shape[1], image.shape[0]), stage="斜角自检")
         plane_touch_z = session.anchor["z"]
         center = model.transform(det["center_u"], det["center_v"], capture_pose=base, plane_touch_z=plane_touch_z)
         theta = model.transform_angle(det["corners_px"], capture_pose=base, plane_touch_z=plane_touch_z)
