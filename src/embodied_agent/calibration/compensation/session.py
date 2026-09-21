@@ -292,7 +292,7 @@ async def observe_board_in_session(
 
 
 # ─── 单块放置流程协作者（issue #783）：_place_one 巨型方法拆六子阶段单点实现。
-# 照 homography SweepPointScanner / plane PlaneSampleCollector / placement
+# 照 homography SweepPointScanner / placement
 # run_automatic_flow 既存范式：协作者持依赖束注入 I/O 入口与回调，方法经显式
 # session 参数读写会话值对象；中间数据经私有视图对象显式传递，不再由服务方法
 # 直读写 7+ 个私有会话字段。

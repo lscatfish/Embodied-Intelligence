@@ -31,7 +31,7 @@
 |------|----------|
 | `agent/` | 编排流程（test_agent_flow）、接线锁（test_agent_wiring）、核心模块、机械臂 client/service、运动枢纽（心跳租约/僵持自动释放）、config 持久化 golden 与热更、视觉服务、航点/workspace、AUBO lua TCP server 脚本 |
 | `ai/` | AI 客户端：`test_ai_live` 需 LM Studio 在线；`test_ai_mock`/`test_ai_probe`/`test_ai_retry` 离线 |
-| `calibration/` | 标定域纯测试：compensation（数学/经验/会话/归中/报告/存档）、placement（校正数学/迁移/会话）、verticality、homography sweep 会话/取消/可达性、斜角自检（数学 L0 + 会话集成，test_homography_selfcheck*.py，issue #1863）、plane 会话、tool 会话（杯尖偏心双触，test_tool_session）、序列引擎与 store 标记、杯偏心；跨域集成（gui 标定路由/前端契约、agent 编排）归 `gui/`、`agent/` |
+| `calibration/` | 标定域纯测试：compensation（数学/经验/会话/归中/报告/存档）、placement（校正数学/迁移/会话）、verticality、homography sweep 会话/取消/可达性、斜角自检（数学 L0 + 会话集成，test_homography_selfcheck*.py，issue #1863）、plane 测量输入发布（test_plane_publish，#1878）、tool 会话（杯尖偏心双触，test_tool_session）、序列引擎与 store 标记、杯偏心；跨域集成（gui 标定路由/前端契约、agent 编排）归 `gui/`、`agent/` |
 | `camera/` | 全局相机模块：`test_camera_model` 合成几何 L0、`test_camera_model_store` 持久化含字节级 golden；场景常数与投影 oracle 复用 `vision/camera_model_testkit.py` |
 | `cli/` | CLI 服务入口冒烟（test_serve_browser） |
 | `data/` | 测试数据集：issue141 照片、kws_samples 唤醒词样本、pack4_task2 检测回归照片集（真机照片 + 颜色档案，仅服务视觉检测回归，勿手工改动） |
@@ -68,7 +68,7 @@
 - `embodied_agent/vision/color_testkit.py`：vision 测试颜色名单一事实源——中文色名锚点（`ZH_RED` 等，测试侧唯一定义处）+ 英文色名自生产 `robot_protocol.colors.ZH_TO_EN` 派生（`EN_RED` 等，生产改名自动跟随）+ 英文全集 `COLORS_EN`（#1812 扩为九色；托盘域测试请用 `TRAY_COLORS_EN` 锁定六色）；测试引用颜色名一律经此符号；数据集真值契约（检出数/像素/容差/照片名）留各测试文件。
 - `embodied_agent/vision/vm/smoke_testkit.py`：vm 冒烟服务端测试装配单一事实源（#1836）——importlib 加载 tools vm_smoke_server 为模块级 `smoke`（全进程单次）+ `start_smoke_server`/`SmokeServerHandle` 起停收口；vm/ 目录测试消费 vm_smoke_server 一律经此模块，不各自加载。
 - `embodied_agent/vision/camera_model_testkit.py`：camera/ 域测试的场景常数与投影 oracle（project/flange_pose）单一定义处。
-- `embodied_agent/calibration/` 三个会话 testkit：`calibration_session_testkit.py`（homography/sweep 与 plane/session 会话共用的 Fake 替身与缺省点位映射，sweep 场景观察位由测试侧显式注入）、`testkit_verticality.py`（垂直度会话替身，gui 侧 `test_verticality_routes.py` 经 sys.path.insert 复用）、`compensation_testkit.py`（补偿会话共享装配）；同目录 `conftest.py` 提供 VISION_BACKEND=opencv 的 AppConfig fixture。会话测试装配一律经对应 testkit。
+- `embodied_agent/calibration/` 三个会话 testkit：`calibration_session_testkit.py`（homography/sweep 族会话共用的 Fake 替身与缺省点位映射，sweep 场景观察位由测试侧显式注入；plane 随 #1878 测量输入制无会话，不再消费）、`testkit_verticality.py`（垂直度会话替身，gui 侧 `test_verticality_routes.py` 经 sys.path.insert 复用）、`compensation_testkit.py`（补偿会话共享装配）；同目录 `conftest.py` 提供 VISION_BACKEND=opencv 的 AppConfig fixture。会话测试装配一律经对应 testkit。
 - `embodied_agent/speech/speech_testkit.py`：语音客户端替身单一事实源——`FakeSpeechClient`（auto_finish 可控节奏、emit_wakeup/emit_asr 驱动事件链、calls/spoken/files 留痕），供 announcer 单测、agent 流程/step 装配、e2e 联动复用，可子类化覆盖时序；语音客户端 mock 一律复用此类，不各自复刻。
 - `embodied_agent/net/tcp_line_testkit.py`：假 TCP 行协议服务端单一事实源（issue #1297）——`FakeLineServer` 句柄（生命周期/端口/close 取消挂起 handler）+ 行回显（HOLD 挂起/首连即断）、延迟断开、读一行后挂起、持连接探活、拒连端口；net/agent/vision 测试树经 sys.path.insert 跨目录复用，假 TCP 服务端一律经此模块，不各自手写 `asyncio.start_server` 循环。
 - `simulator/sim_testkit_data.py`：simulator 测试数据单一事实源——航点透传标签 `SOURCE_AREA_OBS`/`TARGET_AREA_OBS` 只在此定义一次；名字为 final 侧生产航点常量的仿真镜像，受依赖方向约束（simulator 不依赖 embodied_agent）不做 import，改名需人工对齐；`sim_` 前缀避免与 agent 侧同名遮蔽。

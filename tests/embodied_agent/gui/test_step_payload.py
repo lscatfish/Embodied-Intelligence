@@ -29,10 +29,8 @@ def test_none_payload_yields_empty_model():
     [
         ({"side": "pos"}, {"side": "pos"}),  # tool 会话 tip 双触就位/确认（issue #735）
         ({"side": "neg"}, {"side": "neg"}),
-        ({"action": "touch"}, {"action": "touch"}),
-        ({"action": "capture"}, {"action": "capture"}),
-        ({"action": "grid_sweep", "index": 3}, {"action": "grid_sweep", "index": 3}),
-        ({"index": 0}, {"index": 0}),
+        ({"index": 0}, {"index": 0}),  # homography sweep/review 点序号
+        ({"resume_at_current": True}, {"resume_at_current": True}),  # locate 接管续跑（#1872）
         ({}, {}),
     ],
 )
@@ -47,7 +45,7 @@ def test_known_fields_pass_through(payload, expected):
         {"index": "3"},  # 类型错：字符串序号（票面点名场景——原先穿透服务 500）
         {"index": 3.5},  # 类型错：浮点序号
         {"side": "up"},  # 词表外：双触侧
-        {"action": "nudge"},  # 词表外：子动作
+        {"action": "nudge"},  # 词表外：已退役子动作（plane 触摸会话面 #1878 删除，字段整体 400）
         {"side": "pos", "typo": 1},  # 未知字段（拼写错误不静默忽略）
     ],
 )

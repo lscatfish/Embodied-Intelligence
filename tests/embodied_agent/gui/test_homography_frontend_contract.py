@@ -98,62 +98,38 @@ def test_homography_session_jog_frontend_contract():
 
 
 def test_plane_calibration_frontend_contract():
-    """平面标定卡（issue #649 模块 2；#672 期 3 序列引擎形态）：通用序列步骤端点驱动
-    slot/table 两步（触摸/拍照/网格扫为 confirm 子动作、缺省 confirm 为阶段确认），
-    三方式拍摄 + 确认发布按钮与 REST 端点一一对应。"""
+    """平面标定卡（模块 2，#1878 测量输入制）：块高/槽高双输入 + 一步发布端点
+    一一对应；触摸会话 UI（步骤条/触摸/网格扫/取消/点动面板）已随测量输入制退役。"""
     view = (_FRONTEND_ROOT / "views" / "HomographyView.vue").read_text(encoding="utf-8")
     api = (_FRONTEND_ROOT / "api.js").read_text(encoding="utf-8")
 
-    for endpoint, api_call in (
-        ("'/calibration/plane/session'", "planeSession:"),
-        ("'/calibration/plane/start'", "planeStart:"),
-        ("'/calibration/plane/cancel'", "planeCancel:"),
-    ):
-        assert endpoint in api
-        assert api_call in api
+    # api.js：唯一发布端点，载荷 = block_height_mm / slot_height_mm
+    assert "planePublish:" in api
+    assert "'/calibration/plane/publish'" in api
+    assert "block_height_mm: blockHeightMm" in api
+    assert "slot_height_mm: slotHeightMm" in api
 
-    # api.js：三个通用步骤端点封装（路径按 stepId 拼接）
-    assert "planeStepPrepare:" in api
-    assert "planeStepConfirm:" in api
-    assert "planeStepSkip:" in api
-    assert "`/calibration/plane/step/${stepId}/prepare`" in api
-    assert "`/calibration/plane/step/${stepId}/confirm`" in api
-    assert "`/calibration/plane/step/${stepId}/skip`" in api
+    # 视图：双数字输入 + 发布按钮；发布后刷新模型状态展示存档
+    assert 'v-model.number="planeBlockHeightMm"' in view
+    assert 'v-model.number="planeSlotHeightMm"' in view
+    assert "onPlanePublish" in view
+    assert "await this.loadStatus()" in view
 
-    # 视图：两步全经通用端点驱动——子动作载荷（touch/capture/grid_sweep）+ 缺省阶段确认，
-    # 序列视图驱动步骤条与卡片
-    assert "api.planeStepConfirm(this.planeCurrent, { action: 'touch' })" in view
-    assert "api.planeStepConfirm(this.planeCurrent, { action: 'capture' })" in view
-    assert "api.planeStepConfirm(this.planeCurrent, { action: 'grid_sweep' })" in view
-    assert "api.planeStepConfirm(this.planeCurrent)" in view
-    assert '<CalibrationStepBar :sequence="planeSequence"' in view
-    assert "onPlaneStepFinish" in view
-
-    # 平面半区（会话进行区）嵌 compact 面板 module="plane"（issue #667 期 4b）；
-    # 旧内嵌 jog 排与封装已删（后端旁路端点保留至 4c 删）
-    assert '<ArmMovePanel compact module="plane" />' in view
-    for removed in ("onPlaneJog", "planeJogAxis"):
-        assert removed not in view
-    assert "planeJog:" not in api
-    assert "planeJogSteps:" not in api
-    assert "'/calibration/plane/jog'" not in api
-
-    # 平面网格扫取消协作（issue #649 评审 J4）：取消置标志后不再发下一点，对齐 homography 模式
-    assert "this.planeCancelRequested = true" in view
-    assert "while (this.planeActive && !this.planeGridDone && !this.planeCancelRequested)" in view
-
-    # 旧端点封装已删（少兼容：本 PR 内前后端同切，#672 裁决 2）
+    # 触摸会话面已删（少兼容：本 PR 内前后端同切，#1878）
+    assert '<ArmMovePanel compact module="plane" />' not in view
+    assert '<CalibrationStepBar :sequence="planeSequence"' not in view
     for removed in (
-        "planeStatus",
-        "planeCapture",
-        "planeTouch",
-        "planeGridSweep",
-        "planeConfirmSlots",
-        "planeConfirmTable",
-        "homographyTable",
+        "planeSession",
+        "planeStart",
+        "planeStepPrepare",
+        "planeStepConfirm",
+        "planeStepSkip",
+        "planeCancel",
+        "planeJog",
+        "planeJogSteps",
     ):
         assert removed not in api
-    assert "'/calibration/homography/table'" not in api
+    assert "'/calibration/plane/jog'" not in api
 
 
 def test_homography_wide_sweep_frontend_contract():
@@ -190,9 +166,9 @@ def test_homography_top_debug_panel_removed():
     会话 start 会 409，且强制接管可抢走进行中会话的运动权）。"""
     view = (_FRONTEND_ROOT / "views" / "HomographyView.vue").read_text(encoding="utf-8")
     assert 'module="debug"' not in view
-    # 半区面板是页面仅有的 ArmMovePanel 实例（issue #735 起 homography 会话 jog 退役，
-    # 仅剩 plane 半区面板；杯尖双触点动由工具标定页 module="tool" 面板承担）
-    assert view.count("<ArmMovePanel") == 1
+    # 页面已无 ArmMovePanel 实例（#1878 plane 半区面板随测量输入制退役；
+    # 杯尖双触点动由工具标定页 module="tool" 面板承担）
+    assert view.count("<ArmMovePanel") == 0
 
 
 def test_homography_overlay_cleared_when_no_detection():

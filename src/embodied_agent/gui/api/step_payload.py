@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """标定会话通用步骤端点的载荷模型与校验（issue #704 子项 2）。
 
-四会话（homography/plane/verticality/tool）的 ``step/{step_id}/prepare|confirm``
-共用同一载荷面：步骤语义字段（``side`` 双触侧 / ``action`` 子动作 / ``index`` 点序号）
-全部可选（载荷按步骤语义取用，见各会话路由 docstring），类型与词表在类型层拦截。
+三会话（homography/verticality/tool）的 ``step/{step_id}/prepare|confirm``
+共用同一载荷面：步骤语义字段（``side`` 双触侧 / ``index`` 点序号）全部可选
+（载荷按步骤语义取用，见各会话路由 docstring），类型与词表在类型层拦截。
+plane 多点步的 ``action`` 子动作载荷已随触摸会话退役（#1878 测量输入制）。
 
 畸形载荷（未知字段 / 类型不符 / 词表外取值）统一 400——与会话业务错误（词表、
 守卫）同层为用户输入错误，不落到服务内部 TypeError 的 500。步骤级语义校验
@@ -19,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, StrictInt, ValidationError
 
 
 class StepPayload(BaseModel):
-    """通用步骤载荷（四会话唯一模型）：步骤语义字段全可选、未知字段拒绝。
+    """通用步骤载荷（三会话唯一模型）：步骤语义字段全可选、未知字段拒绝。
 
     ``index`` 用 StrictInt——不宽松转换（"3"/3.5 直接 400），类型错误在类型层
     显式拒绝而非静默修复（掩盖调用方 bug）。
@@ -28,8 +29,7 @@ class StepPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     side: Literal["pos", "neg"] | None = None  # tool tip 双触侧（#735 起归 tool 会话）
-    action: Literal["touch", "capture", "grid_sweep"] | None = None  # plane 多点步子动作
-    index: StrictInt | None = None  # 扫点/复核点序号（homography sweep/review、plane grid_sweep）
+    index: StrictInt | None = None  # 扫点/复核点序号（homography sweep/review）
     resume_at_current: bool | None = None  # locate 接管续跑（#1872）：从当前位姿重启粗定位
 
 

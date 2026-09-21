@@ -7,7 +7,7 @@
 
 - `agent/` — 编排流程与接线锁、装配任务（建档/视觉搜索/板跟随/步序/测量归中）、运动枢纽/配置/业务流、机械臂 client/service、配置事务与持久化、航点/workspace；step_testkit.py + testkit_data.py 为 agent 测试共享替身与数据单一事实源
 - `ai/` — AIClient：mock 解析/探活/SDK 重试离线测试 + LM Studio 在线冒烟
-- `calibration/` — 标定域测试：补偿（数学/经验/会话/归中/报告/存档）、垂直度、homography sweep/plane 会话、tool 会话（杯尖偏心双触）、序列引擎、杯偏心；三个会话 testkit
+- `calibration/` — 标定域测试：补偿（数学/经验/会话/归中/报告/存档）、垂直度、homography sweep 会话、plane 测量输入发布（#1878）、tool 会话（杯尖偏心双触）、序列引擎、杯偏心；三个会话 testkit
 - `camera/` — 全局相机模型合成几何 L0 与 CameraModelStore 持久化
 - `cli/` — serve 命令浏览器拉起冒烟
 - `data/` — 测试数据集：issue141 照片、kws_samples 唤醒样本、pack4_task2 检测回归照片
