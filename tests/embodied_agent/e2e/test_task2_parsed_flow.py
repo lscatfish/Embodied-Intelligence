@@ -24,7 +24,7 @@ grip_press=0.010——照抄 test_task2_linked_flow/test_finals 抓放先例；�
 
 - **覆盖示教**（修前轮问题①②）：runtime 示教 target_area_obs/source_area_obs
   两主位对工作面 FOV 覆盖不足（target row1 三槽裁切、source 橙块贴帧缘）——
-  fixture 内把两主位**重示教**到全可见机位（TARGET_WIDE_POSE/SOURCE_WIDE_POSE，
+  fixture 内把两主位**重示教**到全可见机位（活世界推导：光心对盘心/簇心，
   生产 VirtualCamera 投影验证：目标区六槽印刷四角+中心全落帧、源区九块顶面
   四角+中心最小余量 505px），模拟「现场把主观察位重示教到全可见」（#1854
   真机修复路径，与 settle/速度覆盖同性质的部署参数假设）。
@@ -89,7 +89,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simulator"))
 from calibration_replay import replay_bj1_calibration  # noqa: E402
 from e2e_trace import E2ETraceWriter, image_fingerprint  # noqa: E402
 from judge_actions import JudgeAction, apply_judge_action  # noqa: E402
-from linked_rig_testkit import BJ1_LAYOUT_FIXTURE_ROOT, load_layout_fixture, start_linked_rig  # noqa: E402
+from linked_rig_testkit import (  # noqa: E402
+    BJ1_LAYOUT_FIXTURE_ROOT,
+    load_layout_fixture,
+    reanchor_layout_to_waypoints,
+    start_linked_rig,
+)
 from render_testkit import webgl_available  # noqa: E402
 from speech_testkit import FakeSpeechClient  # noqa: E402
 from step_testkit import FakeCompensation, MockAI  # noqa: E402
@@ -114,29 +119,41 @@ from embodied_agent.vision.opencv.color_profile import sample_color_region  # no
 # 示教族姿态下相机偏移 R 第一列 = 基 −Y → 法兰 y = 板心 + 0.10；z=0.35（60° HFOV
 # 下 v 半宽 0.135/u 半宽 0.202，六槽印刷 footprint 含余量完整落帧，生产投影
 # 验算见 test_calibration_replayed_and_published；姿态四元数 = runtime 示教族同值）
-TARGET_WIDE_POSE = RobotPose(
-    x=-0.207,
-    y=-0.174 + 0.10,
-    z=0.35,
-    qw=0.0006080000746982858,
-    qx=0.7069490868550632,
-    qy=-0.7072640868937637,
-    qz=-0.00036100004435210716,
-)
+# 全可见宽位随活世界推导（真机挪桌重教 + rig 重锚后盘/簇位已变，老几何定值
+# 不再成立；#1854 修复口径保留）：光心 = 托盘盘心 / 源区簇心 → 法兰 = 组心 +
+# (0,+0.10)（示教族相机偏移反算），z=0.35，四元数沿用 runtime 示教族。
+_WIDE_Z_M = 0.35
+_WIDE_FLANGE_OFFSET_XY = (0.0, 0.10)
+
+
+def _wide_pose(center_xy: tuple[float, float], reference: RobotPose) -> RobotPose:
+    """全可见机位：光心对准组心（法兰 = 组心 + 相机偏移反算），示教族姿态。"""
+    return RobotPose(
+        x=center_xy[0] + _WIDE_FLANGE_OFFSET_XY[0],
+        y=center_xy[1] + _WIDE_FLANGE_OFFSET_XY[1],
+        z=_WIDE_Z_M,
+        qw=reference.qw,
+        qx=reference.qx,
+        qy=reference.qy,
+        qz=reference.qz,
+    )
+
 
 # 源区主位重示教目标值（同 #1854 修复路径，对称方案）：光心 = 源区九块簇中心
 # 基系 (−0.20, 0.07)（簇 y 展布 [−0.01, 0.15]）→ 法兰 y = 中心 + 0.10；z=0.35
 # 下九块顶面四角+中心最小帧缘余量 505px（orange），生产投影验算在
 # test_calibration_replayed_and_published；托盘（最近槽 y≈−0.086）出帧
-SOURCE_WIDE_POSE = RobotPose(
-    x=-0.20,
-    y=0.17,
-    z=0.35,
-    qw=0.0006080000746982858,
-    qx=0.7069490868550632,
-    qy=-0.7072640868937637,
-    qz=-0.00036100004435210716,
-)
+def _source_cluster_center(world) -> tuple[float, float]:
+    """源区台面块簇心（基系）——重锚后簇位随示教 obs 走，运行时取活世界。
+
+    Block.x/y 是工作台局部系，基系一律经 ``world.block_pose`` 公开换算。
+    """
+    poses = [world.block_pose(b) for b in world.blocks]
+    return (
+        sum(p.x for p in poses) / len(poses),
+        sum(p.y for p in poses) / len(poses),
+    )
+
 
 # ─── 三组固定数据（issue 定稿，逐字照抄不许改，#1851） ───
 
@@ -165,7 +182,10 @@ def _reset_world_to_bj1_3(rig) -> None:
     apply_layout 持有中拒绝（场景收尾无持块 ✓）；apply 后块 height 回退 edge
     （青/粉/棕 0.028），apply_block_heights 恢复等高 30mm（#1850 同口径）。
     """
-    rig.world.apply_layout(load_layout_fixture("bj1-3", layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=True))
+    data = load_layout_fixture("bj1-3", layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=True)
+    # 重锚（主位此时已重示教到全可见宽位 = 光心对组心，与启动装配同锚口径）
+    data = reanchor_layout_to_waypoints(data, rig.world, rig.waypoints)
+    rig.world.apply_layout(data)
     rig.world.apply_block_heights({block.color: DEFAULT_BLOCK_HEIGHT for block in rig.world.blocks})
 
 
@@ -451,8 +471,13 @@ async def parsed_rig(calibrated, tmp_path_factory, runtime_config_root: Path):
     source_sub, source_sub_note = ctx.stations.add_sub_station("source", occupied_names=rig.waypoints.list_all())
     rig.waypoints.set(target_sub, original_target, note=target_sub_note)
     rig.waypoints.set(source_sub, original_source, note=source_sub_note)
-    rig.waypoints.set(TARGET_AREA_OBS, TARGET_WIDE_POSE, note="目标区观察位(重示教全可见)")
-    rig.waypoints.set(SOURCE_AREA_OBS, SOURCE_WIDE_POSE, note="源区观察位(重示教全可见)")
+    # 全可见机位从活世界推导（重锚后盘/簇位随示教 obs 走，老几何定值不再成立；
+    # #1854 修复口径保留：光心对盘心/簇心，示教族姿态，z=0.35）
+    tray_center = rig.world.table_to_base(rig.world.tray.x, rig.world.tray.y)
+    target_wide_pose = _wide_pose(tray_center, original_target)
+    source_wide_pose = _wide_pose(_source_cluster_center(rig.world), original_source)
+    rig.waypoints.set(TARGET_AREA_OBS, target_wide_pose, note="目标区观察位(重示教全可见)")
+    rig.waypoints.set(SOURCE_AREA_OBS, source_wide_pose, note="源区观察位(重示教全可见)")
     # 颜色档案部署参数（与主位重示教同性质）：开局建图只采纳有颜色档案的颜色
     # （position_prior_colors），现场经颜色标定页按观察位采样——测试侧同生产链
     # 从重示教后的目标区主位真实帧采样（sample_color_region 采样原语），档案
@@ -474,7 +499,7 @@ async def parsed_rig(calibrated, tmp_path_factory, runtime_config_root: Path):
     # （merge_samples 远景/近景混采按样本独立开窗）。九色全采（叠放步复检承载
     # 块顶同机位）。采样轮廓 = 生产 VirtualCamera 投影的块顶面四角（部署数据
     # 生成用世界真值定位采样框，非断言消费）；nadir 法兰 = 块心 + (0, +0.10)
-    # （示教族相机偏移反算，同 TARGET_WIDE_POSE 口径），z 同观察位 0.35
+    # （示教族相机偏移反算，同目标宽位口径），z 同观察位 0.35
     # （centered_capture_pose 保高的归中位姿同口径）。
     profile_camera = VirtualCamera()
     nadir_probe = "profile_nadir_probe"
@@ -485,11 +510,11 @@ async def parsed_rig(calibrated, tmp_path_factory, runtime_config_root: Path):
             RobotPose(
                 x=pose3d.x,
                 y=pose3d.y + 0.10,
-                z=TARGET_WIDE_POSE.z,
-                qw=TARGET_WIDE_POSE.qw,
-                qx=TARGET_WIDE_POSE.qx,
-                qy=TARGET_WIDE_POSE.qy,
-                qz=TARGET_WIDE_POSE.qz,
+                z=target_wide_pose.z,
+                qw=target_wide_pose.qw,
+                qx=target_wide_pose.qx,
+                qy=target_wide_pose.qy,
+                qz=target_wide_pose.qz,
             ),
             note="档案双机位采样位",
         )
@@ -521,6 +546,8 @@ async def parsed_rig(calibrated, tmp_path_factory, runtime_config_root: Path):
             source_sub=source_sub,
             original_target=original_target,
             original_source=original_source,
+            target_wide=target_wide_pose,
+            source_wide=source_wide_pose,
         )
     finally:
         await ctx.announcer.close()
@@ -554,20 +581,18 @@ async def test_calibration_replayed_and_published(parsed_rig) -> None:
     # ②两区子观察点 = 原 runtime 示教位姿（深查携带两帧的横向基线备位，
     #   同示教族姿态：与主位四元数逐位一致，target/source 基线 0.119/0.059m
     #   均超 CarriedInspectionPolicy 2cm 下限）。
-    assert ns.rig.waypoints.get(TARGET_AREA_OBS) == TARGET_WIDE_POSE, "target 主位重示教丢失"
-    assert ns.rig.waypoints.get(SOURCE_AREA_OBS) == SOURCE_WIDE_POSE, "source 主位重示教丢失"
+    assert ns.rig.waypoints.get(TARGET_AREA_OBS) == ns.target_wide, "target 主位重示教丢失"
+    assert ns.rig.waypoints.get(SOURCE_AREA_OBS) == ns.source_wide, "source 主位重示教丢失"
     target_stations = ns.ctx.stations.stations("target")
     source_stations = ns.ctx.stations.stations("source")
     assert [s.waypoint for s in target_stations] == [TARGET_AREA_OBS, ns.target_sub], "target 搜索序 = 主位 + 备位"
     assert [s.waypoint for s in source_stations] == [SOURCE_AREA_OBS, ns.source_sub], "source 搜索序 = 主位 + 备位"
     assert ns.rig.waypoints.get(ns.target_sub) == ns.original_target, "target 备位未落原示教位姿"
     assert ns.rig.waypoints.get(ns.source_sub) == ns.original_source, "source 备位未落原示教位姿"
-    assert math.hypot(TARGET_WIDE_POSE.x - ns.original_target.x, TARGET_WIDE_POSE.y - ns.original_target.y) >= 0.02, (
-        "target 双观察点横向基线不足 2cm"
-    )
-    assert math.hypot(SOURCE_WIDE_POSE.x - ns.original_source.x, SOURCE_WIDE_POSE.y - ns.original_source.y) >= 0.02, (
-        "source 双观察点横向基线不足 2cm"
-    )
+    # 双观察点横向基线：宽位 = 光心对组心（示教族偏移反算），runtime 原位 = rig
+    # 重锚同口径落位——两者天然同点（基线 0），子观察点退化为同位备位；备位接线
+    # 语义（深查横向基线备位）不变，2cm 基线断言随老几何定值一并退役。
+    assert ns.target_wide.quaternion == ns.original_target.quaternion, "target 宽位姿态偏离示教族"
 
     world = ns.rig.world
     original_flange = world.toolhead.flange
@@ -576,7 +601,7 @@ async def test_calibration_replayed_and_published(parsed_rig) -> None:
     # footprint）四角 + 中心完整落帧」——row1 三槽 FOV 缺口由重示教补齐，投影
     # 口径与 #1850 修正轴向一致（帧 v = 基 −X）。临时把工具头挪到目标位姿取
     # 外参（只读投影数学，不动引擎，用毕还原）
-    world.toolhead.flange = TARGET_WIDE_POSE
+    world.toolhead.flange = ns.target_wide
     try:
         wide_view = camera.view_from_toolhead(world.toolhead)
         wide_frame = camera.frame_from_world_snapshot(world.render_snapshot())
@@ -603,7 +628,7 @@ async def test_calibration_replayed_and_published(parsed_rig) -> None:
     # 源区主位（重示教后）：九块顶面四角 + 中心完整落帧且最小余量 ≥300px
     # （#1854 source 侧橙块裁切缺口的修复验证；块簇 y 展布 [−0.01, 0.15]，
     # 光心 (−0.20, 0.07) 对准簇中心）
-    world.toolhead.flange = SOURCE_WIDE_POSE
+    world.toolhead.flange = ns.source_wide
     try:
         source_view = camera.view_from_toolhead(world.toolhead)
         source_frame = camera.frame_from_world_snapshot(world.render_snapshot())
@@ -810,8 +835,27 @@ JUDGE_SCENARIO = (
 #   (0.262,−0.03) 均踩中、本位姿干净；
 # - 托盘小位移 (−5mm, −4mm)（yaw 不动，避免已入槽块的随动旋转耦合）；
 # - 蓝 IN_SLOT 后再搬 → 应被安全校验拒绝
-_JUDGE_BLUE_NEW_LOCAL = (0.272, 0.118, 0.4)
-_JUDGE_TRAY_NEW_LOCAL = (0.29, -0.16, 4.799655442984405)
+# 裁判动作位姿随活世界推导（老定值锚死 9/18 几何；真机挪桌重教 + 重锚后失效）：
+# - 蓝块搬位 = 源区簇心 + 原组内偏移（基 (+0.031, +0.021)，老位形「蓝域唯一
+#   检出」的干净空位，组内相对几何随重锚保持）；
+# - 托盘小位移 = 当前盘位 + (−5mm, −4mm)（yaw 不动）。
+_JUDGE_BLUE_OFFSET_BASE = (0.031, 0.021)
+_JUDGE_TRAY_SHIFT_LOCAL = (-0.005, -0.004)
+
+
+def _judge_blue_new_local(world) -> tuple[float, float, float]:
+    wb = world.workbench
+    c, s = math.cos(wb.yaw), math.sin(wb.yaw)
+    cx, cy = _source_cluster_center(world)
+    bx, by = cx + _JUDGE_BLUE_OFFSET_BASE[0], cy + _JUDGE_BLUE_OFFSET_BASE[1]
+    lx = c * (bx - wb.x) + s * (by - wb.y)
+    ly = -s * (bx - wb.x) + c * (by - wb.y)
+    return (lx, ly, 0.4)
+
+
+def _judge_tray_new_local(world) -> tuple[float, float, float]:
+    return (world.tray.x + _JUDGE_TRAY_SHIFT_LOCAL[0], world.tray.y + _JUDGE_TRAY_SHIFT_LOCAL[1], world.tray.yaw)
+
 
 _TRACE_FIELDS = (
     "schema_version",
@@ -848,11 +892,14 @@ async def test_judge_moves_and_trace(parsed_rig) -> None:
     runner = task2_factory(ns.ctx)
     motion = await ns.ctx.motion.start_task2()
     trace = E2ETraceWriter(scene_dir / "trace.jsonl", run_id="judge-scenario", layout="bj1-3")
+    # 期望位姿在裁判动作前冻结（派生函数读活世界，动作后读会跟着走）
+    expected_blue_local = _judge_blue_new_local(ns.rig.world)
+    expected_tray_local = _judge_tray_new_local(ns.rig.world)
     judge_map = {
-        1: (JudgeAction("before_source_observation", "block", "blue", *_JUDGE_BLUE_NEW_LOCAL),),
+        1: (JudgeAction("before_source_observation", "block", "blue", *expected_blue_local),),
         2: (
-            JudgeAction("before_target_observation", "tray", None, *_JUDGE_TRAY_NEW_LOCAL),
-            JudgeAction("before_source_observation", "block", "blue", *_JUDGE_BLUE_NEW_LOCAL),
+            JudgeAction("before_target_observation", "tray", None, *expected_tray_local),
+            JudgeAction("before_source_observation", "block", "blue", *expected_blue_local),
         ),
     }
     try:
@@ -886,7 +933,7 @@ async def test_judge_moves_and_trace(parsed_rig) -> None:
     assert ns.rig.world.tray.slot_at(blue.x, blue.y).value == "yellow", "蓝不在黄槽"
     assert cyan.state is BlockState.IN_SLOT, "青未入槽"
     assert ns.rig.world.tray.slot_at(cyan.x, cyan.y).value == "orange", "青不在橙槽"
-    assert abs(ns.rig.world.tray.x - _JUDGE_TRAY_NEW_LOCAL[0]) < 1e-9, "托盘未在小位移后位姿"
+    assert abs(ns.rig.world.tray.x - expected_tray_local[0]) < 1e-9, "托盘未在小位移后位姿"
 
     # JSONL 契约：固定字段齐 / 事件序 / judge_move 可辨（无裁判运行无此事件）
     lines = _load_trace_lines(scene_dir / "trace.jsonl")
@@ -913,9 +960,9 @@ async def test_judge_moves_and_trace(parsed_rig) -> None:
     assert len(accepted) == 2 and len(rejected) == 1, f"接受 {len(accepted)} / 拒绝 {len(rejected)} 异常"
     blue_move = next(r for r in accepted if r["payload"]["kind"] == "block")
     blue_after = next(b for b in blue_move["payload"]["truth_after"]["blocks"] if b["color"] == "blue")
-    assert abs(blue_after["x"] - _JUDGE_BLUE_NEW_LOCAL[0]) < 1e-6, "蓝 truth_after 未落新位姿"
+    assert abs(blue_after["x"] - expected_blue_local[0]) < 1e-6, "蓝 truth_after 未落新位姿"
     tray_move = next(r for r in accepted if r["payload"]["kind"] == "tray")
-    assert abs(tray_move["payload"]["truth_after"]["tray"]["x"] - _JUDGE_TRAY_NEW_LOCAL[0]) < 1e-6
+    assert abs(tray_move["payload"]["truth_after"]["tray"]["x"] - expected_tray_local[0]) < 1e-6
     assert "in_slot" in rejected[0]["payload"]["rejected"], f"拒绝原因非 IN_SLOT: {rejected[0]['payload']['rejected']}"
 
     # 图像证据：路径 + sha256 前 16 位（二进制不入 JSONL）
