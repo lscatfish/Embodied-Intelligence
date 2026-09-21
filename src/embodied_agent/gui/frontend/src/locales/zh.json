@@ -499,6 +499,8 @@
   "autoStep": "自动步长（铺满视野）",
   "locating": "归中定位自动进行中…（{stage}，复检修正 {rounds} 轮）",
   "locateContinue": "重试归中定位（复检不收敛/可达性不过闸需取消重开会话）",
+  "locateResume": "从当前位置继续归中（已人工找块）",
+  "locateResumeHint": "首帧照不到色块时：到调试页强制接管并点动找到块 → 回这里点上方按钮，从当前位置重启归中（不回示教观察位）",
   "locateStage_obs": "回观察位并首帧采样",
   "locateStage_offset_x": "粗定位 X 偏移采样",
   "locateStage_offset_y": "粗定位 Y 偏移采样",

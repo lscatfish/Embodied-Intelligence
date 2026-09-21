@@ -499,6 +499,8 @@
   "autoStep": "Auto step (fill frame)",
   "locating": "Optical centering running… ({stage}, recheck corrections {rounds})",
   "locateContinue": "Retry centering (non-convergence / reachability gate failures require cancel + restart)",
+  "locateResume": "Resume centering from current pose (block found manually)",
+  "locateResumeHint": "If the first frame misses the block: force-takeover on the Debug page and jog until the block is in view, then click the button above to restart centering from the current pose (no return to the taught observation pose)",
   "locateStage_obs": "returning to observation pose, first frame",
   "locateStage_offset_x": "rough locate X-offset frame",
   "locateStage_offset_y": "rough locate Y-offset frame",

@@ -230,6 +230,7 @@ def create_homography_router(
 
         - tip：{"side": "pos"|"neg"}（记录一侧触摸，双触齐自动推进）；
         - locate：无载荷（confirm 逐子阶段推进：粗定位/归中/复检，issue #734）；
+          {"resume_at_current": true} 接管续跑——首帧照不到人工找块后从当前位姿重启粗定位（#1872）；
         - sweep：{"index": n} 可缺省——缺省按游标扫下一点、带 index 重扫该点；
         - review：{"index": n} 为单点重扫、缺省即 finish 求解发布。
 
