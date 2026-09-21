@@ -175,6 +175,8 @@ async def replay_bj1_calibration(rig: LinkedRig, *, tmp_path: Path, recorder: Tr
         # 「铺满视野」步长会超 AUBO-i5 工作半径（可达性闸拒绝）——按闸的手填
         # 步长建议（生产 max_grid_step_mm 同一数学）显式给方形步长开档，这是
         # 错误信息指引的操作路径，非绕过闸；真机小 FOV 下自动步长本就小得多。
+        # 倾斜场景（#1882）可达性由重锚承担：布局锚到视轴落点，归中落点回到
+        # 示教位附近，示教位即有效扫点基准。
         max_step_mm = max_grid_step_mm(
             rig.waypoints.get(TARGET_AREA_OBS),
             anchor_pose.z,
