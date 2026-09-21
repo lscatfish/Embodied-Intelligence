@@ -172,7 +172,7 @@ def test_find_pid_by_port_tolerates_gbk_bad_bytes(manager):
     0xbb）会让读线程按 utf-8 解码抛异常、异常被吞后 PID 恒 None，本测试即红。
     """
     gbk_header = "活动连接".encode("gbk") + b"\r\n\r\n"
-    tcp_line = b"  TCP    0.0.0.0:8765    0.0.0.0:0    LISTENING    4321\r\n"
+    tcp_line = b"  TCP    0.0.0.0:9765    0.0.0.0:0    LISTENING    4321\r\n"
     payloads = {
         # Windows netstat 分支：GBK 表头 + ASCII TCP 行
         "netstat": gbk_header + tcp_line,

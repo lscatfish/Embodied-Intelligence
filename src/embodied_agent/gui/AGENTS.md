@@ -48,14 +48,14 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 ### 语音推理位置与盒子端部署 REST 契约
 
 - `GET /api/speech/inference-location` → `{ok, location("pc"|"box"), box_ip, speech_url}`。
-- `POST /api/speech/inference-location` 请求 `{location, box_ip}`：切盒子端先探测 `http://<box_ip>:8765/health`，未就绪返回 `{ok:false, code:"BOX_NOT_READY", msg}` 且不改配置；成功返回 `{ok:true, location, box_ip, speech_url, msg}`（`box_ip` 为服务端实际持久化值）。持久化 `speech_inference_location`/盒子 IP/`speech_url`（PC = `http://127.0.0.1:8765`），本地语音服务生命周期跟随（box→stop，pc→start），地址经 `GuiServer.commit_config`（组合根 ConfigCommitter）热应用到 `SpeechClient`。主服务启动不自动拉起语音。
+- `POST /api/speech/inference-location` 请求 `{location, box_ip}`：切盒子端先探测 `http://<box_ip>:9765/health`，未就绪返回 `{ok:false, code:"BOX_NOT_READY", msg}` 且不改配置；成功返回 `{ok:true, location, box_ip, speech_url, msg}`（`box_ip` 为服务端实际持久化值）。持久化 `speech_inference_location`/盒子 IP/`speech_url`（PC = `http://127.0.0.1:9765`），本地语音服务生命周期跟随（box→stop，pc→start），地址经 `GuiServer.commit_config`（组合根 ConfigCommitter）热应用到 `SpeechClient`。主服务启动不自动拉起语音。
 - 前端契约：`App.vue` 是推理位置与盒子 IP draft/saved 的唯一拥有者（provide/inject 跨路由保留），`HomeView.vue` 只转成 props/events 交给 `SpeechServicePanel`、`EaiBoxPanel`、`EaiBoxEnvPanel`；三个下拉即时联动，只有 `SpeechServicePanel` 的「应用」调 `POST /api/speech/inference-location`；提交成功必须以服务端响应的 `location` 与实际持久化的 `box_ip` 更新 saved，健康检查/服务启动/提交失败必须一并恢复为已保存值；浏览器刷新时 `App.vue` 单次 `GET` 恢复，路由切换不得重新 GET 或用默认值覆盖草稿，三个子面板不得自行请求。
 - `GET /api/speech/status`：盒子端推理返回盒子 `/health` 代查结果（`location:"box"`），否则返回本地语音服务状态（`location:"pc"`）。
 - `POST /api/eai_box/deploy` 请求体含 `ip/user/password/package`（`Literal["bridge","speech"]`，缺省 `"bridge"`）与 `force_models`，非法 `package` 422；部署为后台任务，校验通过立即返回 `{"ok": true, "started": true}`，同一时刻仅一个部署任务，进行中再发 409。`speech` 走 `SpeechBoxDeployer`（含模型增量同步，首次全量约 1GB），`bridge` 走 `EaiBoxDeployer`。前端 `EaiBoxPanel.vue` 约 1.5s 轮询 `GET /api/eai_box/deploy-status` → `{"ok", "running", "steps", "result"}`，`steps` 实时追加，`running=false` 时 `result` 为最终结果。
 - `POST /api/eai_box/start|stop|status` 请求体含 `package`，按 `eai-bridge.service`/`eai-speech.service` 操作 systemd --user：`start` 先对端 `disable --now` 再目标 `enable --now`，`stop` 仅目标 `disable --now`，`status` 只读探测。三者响应均含 `services.bridge`/`services.speech`（各含 `active`/`enabled`）与 `active_package`（`bridge`/`speech`/`conflict`/`null`）；`start` 另返回 `inference_location` 与 `routing_matches`。
 - `EaiBoxPanel.vue` 同时展示两服务真实运行/启用状态，以 saved 推理位置（非草稿）判断当前单活服务是否匹配已应用路由。
 - `GET/POST /api/speech/env`：读写根 `.env` 的 `AUBO_SPEECH_WAKEUP_ENGINE`（选项 `azure`/`kws`），GET 带两引擎就绪度（口径同语音服务 `/health`，见 `ops/speech/env.py`）；POST 同时把该键写进 `deploy/linux/speech_dist/.env`（响应含 `box_env_synced=true`；盒子端推理需重新部署或重启盒子语音服务后生效）。`GET/POST /api/eai_box/speech_env`：直接读写 `deploy/linux/speech_dist/.env`（白名单见 `ops/speech/box_env.py`）。
-- 实现登记处：HTTP 语音服务端点唯一权威定义在 `net/speech_endpoints.py::SpeechEndpoints`（8765 端口单点）；`/health` 就绪探针唯一实现在 `speech/health_probe.py`；切换事务编排在 `ops/speech/location.py::InferenceLocationSwitcher`（探测→patch→commit→启停→结构化结果），`api/speech.py` 只做参数校验与错误码翻译。i18n 键在 `locales/*.json` 的 `speechServicePanel`/`eaiBoxPanel` 下。
+- 实现登记处：HTTP 语音服务端点唯一权威定义在 `net/speech_endpoints.py::SpeechEndpoints`（9765 端口单点）；`/health` 就绪探针唯一实现在 `speech/health_probe.py`；切换事务编排在 `ops/speech/location.py::InferenceLocationSwitcher`（探测→patch→commit→启停→结构化结果），`api/speech.py` 只做参数校验与错误码翻译。i18n 键在 `locales/*.json` 的 `speechServicePanel`/`eaiBoxPanel` 下。
 
 ### 运动配置 REST 契约
 

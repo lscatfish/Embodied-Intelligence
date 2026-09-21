@@ -46,7 +46,7 @@ class SpeechClient:
         http_client=None,
         reconnect_backoff_s: float | None = None,
     ):
-        # 兼容裸主机写法："localhost:8765" → 自动补 http://
+        # 兼容裸主机写法："localhost:9765" → 自动补 http://
         if "://" not in base_url:
             base_url = "http://" + base_url
         self._base_url = base_url.rstrip("/")

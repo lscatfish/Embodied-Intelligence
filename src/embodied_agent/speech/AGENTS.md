@@ -50,7 +50,7 @@
 - **KWS 配置与模型单一来源**：`AUBO_SPEECH_KWS_PRECISION`（`fp32` / `int8`，默认 `fp32`）控制 sherpa-onnx KWS 用 fp32 还是 `.int8.onnx` 量化模型。KWS 模型目录名、模型文件名、就绪检查口径以 `engines/kws_wakeup.py` 的 `KWS_MODEL_DIR_NAME`、`kws_model_files(precision)`、`kws_required_files(precision)`、`kws_model_ready(...)` 为唯一来源（pc_service 健康检查、gui 就绪检查、模型同步清单、kws/ 评估脚本全部引用）；`deploy/linux/speech_dist/engines/kws_wakeup.py` 是其铺平拷贝，随同步纪律更新。
 - **固定播报素材路径**：`SpeechPipeline` 收到 `__file__:` 请求时，先按原路径读取；原路径不存在时统一取文件名映射到本服务 `SpeechConfig.assets_dir`。PC 默认 `assets/speech/`，盒端默认 `~/MyProj/speech_models/speech/`（部署时经模型 manifest 增量同步），禁止把 PC 路径直接当盒端文件系统路径。
 - **同步后部署**：`python deploy/linux/remote_deploy.py <user>@<box-ip> deploy` 一键重推（或手动 `scp -r deploy/linux/bridge_dist`），详见 `deploy/linux/README.md`；盒子无外网，`setup.sh` 自动走 PC 18080 代理装依赖。
-- **端口约定**（`AUBO_SPEECH_` 前缀，部署包 .env 由 PC 编辑后随部署下发）：PC 语音服务单端口 8765（HTTP 与 WS 同端口）；日志 ingest 8081（PC 侧 GUI 监听，接收 EAI_BOX 日志推送）；`BRIDGE_TARGET_HOST` 为 PC IP，部署时自动 patch。8765 的唯一字面来源是 `net/speech_endpoints.py::SPEECH_HTTP_PORT`（`SpeechConfig.pc_http_port` 默认值引用它），客户端侧 URL 一律经 `net/speech_endpoints.py::SpeechEndpoints` 派生，不各自硬编码；`SpeechConfig.pc_port`（默认 9000）当前无消费方，勿据此改桥接地址。
+- **端口约定**（`AUBO_SPEECH_` 前缀，部署包 .env 由 PC 编辑后随部署下发）：PC 语音服务单端口 9765（HTTP 与 WS 同端口）；日志 ingest 8081（PC 侧 GUI 监听，接收 EAI_BOX 日志推送）；`BRIDGE_TARGET_HOST` 为 PC IP，部署时自动 patch。9765 的唯一字面来源是 `net/speech_endpoints.py::SPEECH_HTTP_PORT`（`SpeechConfig.pc_http_port` 默认值引用它），客户端侧 URL 一律经 `net/speech_endpoints.py::SpeechEndpoints` 派生，不各自硬编码；`SpeechConfig.pc_port`（默认 9000）当前无消费方，勿据此改桥接地址。
 
 ## 注意事项
 

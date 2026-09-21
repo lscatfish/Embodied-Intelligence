@@ -149,7 +149,7 @@ def test_deploy_speech_syncs_models_and_probes_health_from_pc(monkeypatch, tmp_p
 
     assert isinstance(sync_calls["backend"], rd.ScpSyncBackend)
     assert sync_calls["remote_dir"] == "~/MyProj/speech_models"
-    assert probe_calls["url"] == "http://192.168.1.50:8765"
+    assert probe_calls["url"] == "http://192.168.1.50:9765"
 
 
 def test_deploy_linger_not_effective_is_soft_failure(monkeypatch, tmp_path):

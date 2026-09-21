@@ -197,7 +197,7 @@ class LocalSpeechServiceManager:
                 out = subprocess.run(["netstat", "-ano"], capture_output=True, text=True, errors="replace").stdout
                 for line in out.splitlines():
                     parts = line.split()
-                    # TCP 行格式: TCP  0.0.0.0:8765  0.0.0.0:0  LISTENING  12345
+                    # TCP 行格式: TCP  0.0.0.0:9765  0.0.0.0:0  LISTENING  12345
                     if len(parts) >= 5 and parts[1].endswith(f":{self._port}") and "LISTENING" in line:
                         return int(parts[-1])
             else:

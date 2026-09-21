@@ -15,7 +15,7 @@
 | AUBO 协作机械臂 + 电动吸盘 | 执行抓取/放置 | TCP:8888（机器人做服务端，PC 做客户端） |
 | 工业单目相机 + 光源 | 拍照、定位方块和托盘 | GigE；可由 VisionMaster 或 MVS SDK 接入 |
 | VisionMaster 视觉算法软件 | 备选的采图与检测方案 | TCP:8000 |
-| EAI_BOX（AI 边缘盒子） | 只做麦克风采集 + 喇叭播放 | WebSocket（PC 语音服务 `:8765/v1/audio`） |
+| EAI_BOX（AI 边缘盒子） | 只做麦克风采集 + 喇叭播放 | WebSocket（PC 语音服务 `:9765/v1/audio`） |
 | 6 个彩色方块 + 6 色托盘 | 比赛道具（红橙黄绿蓝紫） | — |
 
 ## 通信拓扑
