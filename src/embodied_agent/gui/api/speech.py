@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from embodied_agent.config_committer import ConfigApplyError, ConfigPatchError, ConfigPersistError
 from embodied_agent.gui.ops.speech import box_env, env
 from embodied_agent.gui.ops.speech.location import InferenceLocationSwitcher, LocalSpeechStartError
+from embodied_agent.gui.ops.speech.port_check import SpeechPortChecker
 from embodied_agent.gui.server import GuiServer
 from embodied_agent.net.speech_endpoints import DEFAULT_SPEECH_ENDPOINTS
 from embodied_agent.speech.client.health_probe import WORDING_BOX_SERVICE, SpeechHealth, probe_speech_health
@@ -88,6 +89,13 @@ def create_speech_router(gui: GuiServer, *, box_health: Callable[[str], Awaitabl
     @router.post("/speech/stop")
     async def speech_stop():
         return await asyncio.to_thread(gui.speech_service.stop)
+
+    @router.get("/speech/port-check")
+    async def speech_port_check():
+        """本地语音 HTTP 端口占用诊断：是否被占、占用者 PID 与进程名。"""
+        checker = SpeechPortChecker(gui.speech_service)
+        # check 内部跑 netstat/tasklist 子进程，阻塞 I/O 必须移出事件循环
+        return await asyncio.to_thread(checker.check)
 
     @router.get("/speech/inference-location")
     async def inference_location_get():

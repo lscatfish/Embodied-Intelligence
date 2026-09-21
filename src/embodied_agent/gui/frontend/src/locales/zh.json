@@ -251,6 +251,7 @@
     "start": "启动",
     "stop": "停止",
     "refresh": "刷新",
+    "checkPort": "检查端口",
     "ready": "已就绪",
     "running": "运行中",
     "stopped": "未运行",

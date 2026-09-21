@@ -42,6 +42,11 @@ class LocalSpeechServiceManager:
         return self._url
 
     @property
+    def port(self) -> int:
+        """本地语音服务 HTTP 端口（供端口占用检查等诊断复用）。"""
+        return self._port
+
+    @property
     def proc(self) -> subprocess.Popen | None:
         """当前托管进程（对外只读语义；写入仅供测试经 setter 注入，生产走 start/stop 生命周期）。"""
         return self._proc

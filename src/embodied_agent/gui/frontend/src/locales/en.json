@@ -251,6 +251,7 @@
     "start": "Start",
     "stop": "Stop",
     "refresh": "Refresh",
+    "checkPort": "Check Port",
     "ready": "Ready",
     "running": "Running",
     "stopped": "Stopped",

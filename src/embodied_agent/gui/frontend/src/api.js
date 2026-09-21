@@ -80,6 +80,7 @@ export const api = {
   speechStatus: () => request('GET', '/speech/status'),
   speechStart: () => request('POST', '/speech/start'),
   speechStop: () => request('POST', '/speech/stop'),
+  speechPortCheck: () => request('GET', '/speech/port-check'),
   getSpeechEnv: () => request('GET', '/speech/env'),
   getInferenceLocation: () => request('GET', '/speech/inference-location'),
   updateInferenceLocation: (location, boxIp) => request('POST', '/speech/inference-location', { location, box_ip: boxIp }),

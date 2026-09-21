@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({
   speechStatus: vi.fn(),
   speechStart: vi.fn(),
   speechStop: vi.fn(),
+  speechPortCheck: vi.fn(),
   getSpeechEnv: vi.fn(),
   updateSpeechEnv: vi.fn(),
   updateInferenceLocation: vi.fn(),
@@ -131,5 +132,43 @@ describe('SpeechServicePanel', () => {
     await flushPromises()
 
     expect(wrapper.find('button.start-btn').attributes('disabled')).toBeDefined()
+  })
+
+  it('点击检查端口调用 port-check API 并展示后端诊断消息', async () => {
+    api.speechPortCheck.mockResolvedValue({
+      ok: true,
+      port: 9765,
+      in_use: true,
+      pid: 4321,
+      process_name: 'SpeechReleaseServer.exe',
+      msg: '端口 9765 已被 PID 4321（SpeechReleaseServer.exe）占用，语音服务无法绑定该端口，请先释放',
+    })
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    await wrapper.find('button.port-check-btn').trigger('click')
+    await flushPromises()
+
+    expect(api.speechPortCheck).toHaveBeenCalledTimes(1)
+    expect(wrapper.vm.message).toEqual({
+      ok: true,
+      text: expect.stringContaining('SpeechReleaseServer.exe'),
+    })
+    // 诊断操作不刷新服务状态，也不触发状态请求
+    expect(api.speechStatus).toHaveBeenCalledTimes(1)
+  })
+
+  it('端口检查失败时展示失败消息并复位 checking 状态', async () => {
+    api.speechPortCheck.mockRejectedValue(new Error('请求超时'))
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    await wrapper.find('button.port-check-btn').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.vm.message.ok).toBe(false)
+    expect(wrapper.vm.message.text).toContain('端口检查失败')
+    expect(wrapper.vm.checking).toBe(false)
+    expect(wrapper.find('button.port-check-btn').attributes('disabled')).toBeUndefined()
   })
 })
