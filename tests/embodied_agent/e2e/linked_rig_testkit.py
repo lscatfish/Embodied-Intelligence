@@ -51,7 +51,7 @@ from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import HOME, SOURCE_AREA_OBS, TARGET_AREA_OBS
 from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
-from simulator.render.camera import VirtualCamera
+from simulator.render.camera import VirtualCamera, validate_distortion
 from simulator.render.capture import CaptureService
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.store.layout_store import LayoutStore
@@ -329,6 +329,7 @@ async def start_linked_rig(
     layout_name: str = "default",
     nine_blocks: bool = False,
     runtime_root: Path | None = None,
+    distortion: tuple[float, ...] | None = None,
 ) -> LinkedRig:
     """起仿真双服务端并装配真实客户端与服务对象。
 
@@ -347,6 +348,11 @@ async def start_linked_rig(
       apply_block_heights）同口径的显式等高声明；
     - 其他名字 ValueError；非 default 布局传 nine_blocks=True 抛 ValueError
       （参数语义冲突：块集由 fixture 决定）。
+
+    distortion（#1880 中等畸变 e2e）：五系数 (k1,k2,p1,p2,k3)——渲染
+    RenderState.distortion 与真值模型合成投影相机同参（两路同一数学，对拍锁定），
+    生产 calibrate(solve_distortion=True) 估回系数；缺省 None = 无畸变（现行口径
+    不变）。k3 须为 0（生产自标定只解 4 系数，k3≠0 留不可消除残差）。
 
     runtime_root 给定时消费真机 runtime 配置（#1850）：把 runtime_root/waypoints.json
     复制到 tmp 下再经 WaypointManager 构造（格式同构 = 全量示教 runtime 全部点位），
@@ -399,7 +405,13 @@ async def start_linked_rig(
     # vision_server 吃 CaptureService 而非裸 renderer——本行随 #923 签名迁移补齐）
     panel_url, panel_task, panel_server = await start_panel_server(world)
     renderer = WebGLRenderer(page_url=lambda: panel_url + "/capture.html")
-    capture = CaptureService(world, make_render_state(), VirtualCamera(), renderer)
+    # #1880：畸变场景渲染与真值模型同参（render_state → WebGL GLSL；synthesize →
+    # VirtualCamera.project——一份模型两处实现，webgl 对拍测试锁定一致性）
+    validated_distortion = validate_distortion(distortion) if distortion is not None else None
+    render_state = (
+        make_render_state(distortion=validated_distortion) if validated_distortion is not None else make_render_state()
+    )
+    capture = CaptureService(world, render_state, VirtualCamera(), renderer)
     arm_server = create_robot_server(world, "127.0.0.1", 0, time_scale=TIME_SCALE, step_hz=STEP_HZ)
     vision_server = create_vision_server(capture, image_dir, "127.0.0.1", 0)
     await arm_server.start()
@@ -414,7 +426,13 @@ async def start_linked_rig(
     # 口径，等高 30mm 下与默认布局一致）；合成内部带 round-trip 自检并复位法兰到
     # 基准位姿
     capture_home = world.toolhead.flange
-    model = synthesize_ground_truth_model(world, capture_home, plane_z=ANCHOR_PLANE_Z, anchor_touch_z=ANCHOR_TOUCH_Z)
+    model = synthesize_ground_truth_model(
+        world,
+        capture_home,
+        plane_z=ANCHOR_PLANE_Z,
+        anchor_touch_z=ANCHOR_TOUCH_Z,
+        distortion=validated_distortion,
+    )
     store = CameraModelStore(tmp_path / "camera_model.json")
     store.publish(
         model,
