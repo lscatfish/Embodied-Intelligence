@@ -37,7 +37,7 @@ import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from embodied_agent.camera.store import CameraModelStore, PlaneArchives
+from embodied_agent.camera.store import CameraModelStore, ChangeKind, PlaneArchives
 from embodied_agent.config import AppConfig
 from embodied_agent.robot.client import RobotClient
 from embodied_agent.robot.service import RobotService
@@ -474,6 +474,19 @@ async def start_linked_rig(
     # runtime waypoints.json 的 home 键不是仿真拍照基准）
     waypoints.set(HOME, capture_home, note="原点")
 
+    vision = VisionService(vm_client, backend, frame_source=frame_source)
+
+    # 生产同构热更新订阅（cli 组合根同款，#1884）：模型发布/丢弃 → vision 重载。
+    # 漏接则标定回放发布后 backend 仍持旧基准（合成基线 capture_home 族与示教族
+    # 差 ~90°，姿态守卫拒绝一切任务侧解算——发布产物对 rig.vision 不可见）
+    def _reload_vision_on_model_change(change) -> None:
+        if change.kind is ChangeKind.REMOVE:
+            vision.remove_camera_model()
+        else:
+            vision.reload_camera_model()
+
+    store.add_subscriber(_reload_vision_on_model_change)
+
     return LinkedRig(
         world=world,
         renderer=renderer,
@@ -489,6 +502,6 @@ async def start_linked_rig(
         backend=backend,
         waypoints=waypoints,
         robot_service=RobotService(robot_client, waypoints, config),
-        vision=VisionService(vm_client, backend, frame_source=frame_source),
+        vision=vision,
         capture_home=capture_home,
     )

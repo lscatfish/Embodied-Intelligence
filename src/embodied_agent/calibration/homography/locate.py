@@ -40,7 +40,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from embodied_agent.calibration.homography.capture_utils import capture_for_session, detect_frame
+from embodied_agent.calibration.homography.capture_utils import (
+    capture_for_session,
+    detect_frame,
+    select_calibration_detection,
+)
 from embodied_agent.calibration.homography.reachability import (
     DEFAULT_GRID_STEP_MM,
     describe_gate_failure,
@@ -509,7 +513,11 @@ class Locator:
             )
             raise self._session_error(f"归中定位未检测到{session.color}色块：{hint}（issue #734）")
         height, width = image.shape[:2]
-        detection = {**detections[0], "color": session.color}  # 附颜色供前端识别框渲染
+        # 同色候选消歧（#1884）：雅可比帧间连续 → 上一帧块像素先验；首帧无先验
+        # 多检显式报错（对齐归中 _sole_target「期望唯一」语义，不赌面积序）
+        prior = session.locate_samples[-1]["pixel"] if session.locate_samples else None
+        det = select_calibration_detection(detections, pixel_prior=prior, stage="归中定位")
+        detection = {**det, "color": session.color}  # 附颜色供前端识别框渲染
         return detection, (int(width), int(height)), Path(image_path).name
 
 
