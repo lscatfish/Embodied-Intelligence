@@ -268,59 +268,6 @@ class TestStaleProfileWarning:
         assert not any(r[1] == "color_profile_suspect_stale" for r in sink.records)
 
 
-class TestCrossColorConflicts:
-    """采样跨色校验（issue #1864）：中位落进其他颜色默认域即点名冲突色；本色域不算冲突。"""
-
-    def _service(self, tmp_path) -> DetectionService:
-        return DetectionService(color_profiles=ColorProfileStore(base_dir=tmp_path / "colors"))
-
-    def test_blue_pixels_declared_purple_report_blue(self, tmp_path):
-        """1864 现场形态：蓝像素（H≈120）采成紫色档案 → 冲突色点名 BLUE，堵住污染入库口。"""
-        sample = ColorSample(
-            ranges=[{"H": (114, 133), "S": (120, 255), "V": (150, 240)}], area=900, median_hsv=(120, 200, 200)
-        )
-        assert self._service(tmp_path).conflicting_colors("PURPLE", sample) == ["BLUE"]
-
-    def test_own_domain_sample_has_no_conflict(self, tmp_path):
-        """本色域内的正常样本不拦（紫样本 H=150/V=120 只落紫域；粉域 V 下限 180 排除）。"""
-        sample = ColorSample(
-            ranges=[{"H": (140, 165), "S": (100, 200), "V": (100, 140)}], area=900, median_hsv=(150, 120, 120)
-        )
-        assert self._service(tmp_path).conflicting_colors("PURPLE", sample) == []
-
-    def test_own_domain_exempts_overlapping_neighbor(self, tmp_path):
-        """本色域豁免邻色重叠段：真蓝样本（H=106/S=255 同时落 BLUE 与 CYAN 域）不拦——
-        否则蓝色永远标不成；冲突只在"不在本色域却落别色域"时报（1864 的污染形态）。"""
-        sample = ColorSample(
-            ranges=[{"H": (100, 115), "S": (150, 255), "V": (150, 255)}], area=3600, median_hsv=(106, 255, 220)
-        )
-        assert self._service(tmp_path).conflicting_colors("BLUE", sample) == []
-
-    def test_washed_low_saturation_sample_not_flagged(self, tmp_path):
-        """洗白低饱和样本（S=20）低于其他色域 S 下限，不误报——只有真跨域才拦。"""
-        sample = ColorSample(
-            ranges=[{"H": (110, 130), "S": (0, 40), "V": (180, 240)}], area=900, median_hsv=(120, 20, 210)
-        )
-        assert self._service(tmp_path).conflicting_colors("PURPLE", sample) == []
-
-    def test_ranges_midpoint_used_without_median(self, tmp_path):
-        """无 median（手改档案）时取 ranges 各通道中点判定：中点 (5,150,150) 落红域。"""
-        sample = ColorSample(ranges=[{"H": (0, 10), "S": (100, 200), "V": (100, 200)}], area=900)
-        assert self._service(tmp_path).conflicting_colors("BLUE", sample) == ["RED"]
-
-    def test_red_wrap_sample_has_no_conflict(self, tmp_path):
-        """H 环绕色按范围表判定：红样本 H=5 落红域自身，不误报同族棕（H 下限 10）。"""
-        sample = ColorSample(
-            ranges=[
-                {"H": (0, 8), "S": (150, 255), "V": (150, 255)},
-                {"H": (172, 179), "S": (150, 255), "V": (150, 255)},
-            ],
-            area=900,
-            median_hsv=(5, 200, 200),
-        )
-        assert self._service(tmp_path).conflicting_colors("RED", sample) == []
-
-
 class TestProfileRelaxedVCeiling:
     """档案放宽档保留色间 V 分界（#1864 残留放大器）：紫档案不得吃粉块、棕档案不得吃橙块。
 

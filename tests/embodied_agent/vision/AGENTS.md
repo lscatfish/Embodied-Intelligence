@@ -18,12 +18,13 @@
 - `test_mvs_capture.py` — MVS 选机纯规则与 `MvsFrameSource` L1：线程卸载、原子 JPEG 发布、失败清理、探活/关闭/热更新目录；fake 仅替代厂商 SDK I/O。
 - `test_calibration_api.py` — GUI 多高度标定 API：homography 会话 REST 面、anchor 校验、会话 jog、完整会话流（扫点 → finish → table → 发布，testkit 假检测按投影 oracle 按当帧臂位姿生成像素）、plane 标定 API、tip touch。
 - `test_calibration_dataset.py` — calibration_20260731 真机标定集重放：labels.json 点对重放 calibrate 对齐当时落盘结果（8 点/9 点 N 点泛化真机数据）+ skipped 照片检测负样本回归；数据缺失整体跳过。
+- `test_color_arbitration.py` — 跨色同块仲裁（#1871）：L0 距离数学（色相环形/S/V 线性/并列裁决，期望值取 2026-09-19 真机实测粉/红/青 HSV）+ L1 detect_multi 接线（同块跨色认领裁输家、分立块零行为）；同文件锁用户断言制入库的 API 行为在 test_color_calib_api.py。
 - `test_color_calib_api.py` — 颜色标定 REST API 完整链路（TestClient 进程内）：拍照取候选 → 提交采样 → 查档案 → 删样本。
 - `test_color_profile.py` — `sample_color_region` 纯函数 + 采样合并 + `ColorProfileStore` 持久化。
 - `test_confirm_placed_double_frame.py` — confirm_placed 空检出双帧确认回归：首帧空检出重拍复核，两帧皆空才判成功；首帧即检出（失败路径）不多拍。
 - `test_detect_all_equivalence.py` — detect_all 等价性：同图同参下与逐色 detect 逐位等价（数量/中心/角度/面积/角点全字段深比较），覆盖档案路径与默认阈值/洗白增强路径。
 - `test_detect_colors.py` — detect_colors 一图多色：一次拍照一次 imread 的多色入口（多色入口只调一次、各色共用同图），各色结果与逐色 detect_with_evidence 等价（站位外循环建图的视觉层支撑）。
-- `test_detection_service.py` — `DetectionService` 策略行为矩阵：仅档案/无档案回退默认/仅默认/并集去重/过期档案警告/多色共享（detect_multi 逐色等价 + 档案状态 + 旁路告警语义保持）。
+- `test_detection_service.py` — `DetectionService` 策略行为矩阵：仅档案/无档案回退默认/仅默认/并集去重/过期档案警告/多色共享（detect_multi 逐色等价 + 档案状态 + 旁路告警语义保持；同块跨色仲裁见 test_color_arbitration.py）。
 - `test_full_image_regression.py` — pack4 真机照片全图回归：模拟颜色标定流程生成档案，对 source/target 首张基准坐标断言（容差 40px），画框结果图导出供人工过目。
 - `test_gamma_robustness.py` — 02 组 Gamma 洗白照片鲁棒性交叉回归：confirmed 点必须检出且像素误差 ≤15px、世界坐标 ≤2mm；历史 skipped 照片默认策略必须检出；pack4 交叉基线。
 - `test_grid_shapes.py` — N 点标定网格形状：GridShape 对象体系、start shape 参数、形状端点；多高度会话下按 per-tier 点数推进游标/越界/收尾。

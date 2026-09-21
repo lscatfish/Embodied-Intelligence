@@ -257,13 +257,14 @@ class TestColorSampleFlow:
         assert samples[3]["flags"] == ["low_saturation"]
 
 
-class TestCrossColorSampleGuard:
-    """跨色入库拦截（issue #1864）：样本中位落进其他颜色默认域 → 400 且点名冲突色，不写档案。"""
+class TestUserAssertionSampling:
+    """用户断言制入库（#1871）：废除 #1864 默认域跨色拦截——申什么色就存什么色，
+    串色防护由检出端跨色仲裁承担（test_color_arbitration.py 锁定）。"""
 
     _BLUE_RECT = [486, 356, 68, 68]  # fixture 图右下蓝块（BGR(220,100,0) → H≈106，落 BLUE 默认域）
 
-    def test_sample_in_own_domain_saved(self, color_app):
-        """蓝块框成蓝色：本色域内不拦，照常入库。"""
+    def test_sample_declared_color_saved(self, color_app):
+        """蓝块框成蓝色：照常入库。"""
         client, _ = color_app
         resp = client.post(
             "/api/calibration/color/sample",
@@ -277,8 +278,9 @@ class TestCrossColorSampleGuard:
         assert resp.status_code == 200
         assert resp.json()["count"] == 1
 
-    def test_blue_pixels_declared_purple_rejected(self, color_app):
-        """蓝块框成紫色（1864 现场污染形态）：400，错误信息点名冲突色 BLUE，档案零写入。"""
+    def test_blue_pixels_declared_purple_saved(self, color_app):
+        """蓝块框成紫色（1864 现场污染形态）：不再 400——现场颜色以用户断言为准，
+        默认域不代表现场（真机粉 V=168 曾被 PINK 域下限 180 拒之门外）。"""
         client, _ = color_app
         resp = client.post(
             "/api/calibration/color/sample",
@@ -289,13 +291,11 @@ class TestCrossColorSampleGuard:
                 "rect": self._BLUE_RECT,
             },
         )
-        assert resp.status_code == 400
-        detail = resp.json()["detail"]
-        assert "BLUE" in detail and "紫" in detail
+        assert resp.status_code == 200
+        assert resp.json()["color"] == "PURPLE"
 
         profile = client.get(f"/api/calibration/color/profile/{SOURCE_AREA_OBS}").json()
-        assert profile["colors"][EN_PURPLE]["count"] == 0
-        assert profile["color_profile"] == "default"  # 被拒样本未落盘 → 该位仍无档案
+        assert profile["colors"][EN_PURPLE]["count"] == 1
 
 
 class TestColorCatalog:
@@ -385,8 +385,8 @@ class TestNineColorSampling:
         assert profile["colors"]["PINK"]["count"] == 0
 
         # 中文别名「粉色」入参归一化后仍可采样；删除后该色回到 0。
-        # 采样区取灰底（S≈0 不落任何颜色默认域）——#1864 跨色拦截上线后，把棕块
-        # （H≈0 落红域）当粉色采会被 400 拒，别名归一化不再借跨色区域验证。
+        # 采样区取灰底：入库是用户断言制（#1871），任意区域都可存为任意色——
+        # 别名归一化不再借跨色区域验证。
         resp = client.post(
             "/api/calibration/color/sample",
             json={

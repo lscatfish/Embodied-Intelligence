@@ -86,7 +86,7 @@ Web GUI：FastAPI + Socket.IO 后端（本目录 Python）+ Vue 3 前端（`fron
 ### 颜色标定 REST 契约（#1812 九色分域）
 
 - `GET /api/calibration/color/catalog` → `{"colors": [{"en","zh","display_hex","block_edge_mm","tray_allowed"}]}`（九行有序，方块九色）：颜色/顶面规格派生自中立词表（`robot_protocol.colors`/`block_specs`），`display_hex` 仅前端展示用、非算法输入；`tray_allowed=false` 即青/粉/棕（无托盘槽位）。**前端唯一颜色消费源**：`ColorCalibView.vue`/`ImagePreview.vue`/`HomographyView.vue` 共同消费 `frontend/src/stores/colorCatalog.js`（读取缓存，不回退手写色表；`ColorCalibView`/`ImagePreview` 故障时显示错误/加载态，`HomographyView` 故障时为选色空态、无独立错误 UI）；`HomographyView.vue` 仅保留标定块选色六色子集口径（红橙黄绿蓝紫，#1812 规格豁免），en/zh/hex 均取自 store（#1824）。
-- `POST /api/calibration/color/capture|sample`、`DELETE /api/calibration/color/sample`、`GET /api/calibration/color/profile/{waypoint}`：接受九色（青/粉/棕同样可建档，中文别名「青色」式入参归一化）；profile 对九色分别返回 count/samples，未建档新色视为无样本（不加迁移 shim）。`POST /sample` 入库前跨色拦截（#1864，`DetectionService.conflicting_colors`）：样本中位（缺 median 取 ranges 各通道中点）不在本色默认域、却落其他颜色默认域 → 400 且 `detail` 点名冲突色（中英并列），不写档案、记 `calibration/color_sample_rejected` 日志；本色域内（含与邻色重叠段）照常入库。
+- `POST /api/calibration/color/capture|sample`、`DELETE /api/calibration/color/sample`、`GET /api/calibration/color/profile/{waypoint}`：接受九色（青/粉/棕同样可建档，中文别名「青色」式入参归一化）；profile 对九色分别返回 count/samples，未建档新色视为无样本（不加迁移 shim）。`POST /sample` 用户断言制入库（#1871）：申什么色存什么色，无任何默认域先验拒绝（#1864 的跨色拦截已废除——默认表不宣称现场标定，拿它否决现场样本会在最需要采样时禁止采样）；串色防护由检出端 `detect_multi` 跨色同块仲裁承担（`color_arbitration.py`）。低饱和度软警告保留（S<20 仅提示不拦截）。
 
 ## 构建 / 运行
 
