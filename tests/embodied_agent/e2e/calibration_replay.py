@@ -18,17 +18,21 @@ capture_utils.detect_frame → DetectionService 纯像素 + 档案，主代理 #
 from __future__ import annotations
 
 import asyncio
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 from embodied_agent.calibration.homography.errors import HomographySessionError
+from embodied_agent.calibration.homography.grid_shapes import resolve_shape
+from embodied_agent.calibration.homography.reachability import max_grid_step_mm
 from embodied_agent.calibration.homography.sweep import HomographySweepService
 from embodied_agent.calibration.plane.errors import PlaneCalibrationError
 from embodied_agent.calibration.plane.session import DEFAULT_GRID_STEP_MM, PlaneCalibrationService
 from embodied_agent.motion.configuration import MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
+from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import TARGET_AREA_OBS
 from simulator.world.entities import BlockColor
 
@@ -137,10 +141,26 @@ async def replay_bj1_calibration(rig: LinkedRig, *, tmp_path: Path, recorder: Tr
 
     # ── 模块 1：homography（locate → 三档扫点 → 求解发布） ──
     try:
-        # 操作员动作 1：吸盘贴标定块顶（bj1-tg-down-up = 板上绿块顶接触位）
-        await rig.robot_service.goto_waypoint("bj1-tg-down-up")
+        # 操作员动作 1：吸盘贴标定块顶（板上绿块顶接触位）。bj1-tg-down-up 是
+        # 9/18 示教的陈旧触摸位——真机挪桌重教 + rig 重锚后绿块已随托盘组移位，
+        # anchor 必须贴着当前真实块顶（anchor 的世界系就是模型锚系，贴空处会把
+        # 全部模型世界坐标平移出 400mm 级偏移，自检 e 机制超出设计域）；z 沿用
+        # 示教触摸高度语义（板 + 块顶 + 吸盘静止长度，重锚不动 z），姿态同示教族
+        anchor_ref = rig.waypoints.get("bj1-tg-down-up")
+        green_pose = rig.world.block_pose(green)
+        await rig.robot_service.move_to(
+            RobotPose(
+                x=green_pose.x,
+                y=green_pose.y,
+                z=anchor_ref.z,
+                qw=anchor_ref.qw,
+                qx=anchor_ref.qx,
+                qy=anchor_ref.qy,
+                qz=anchor_ref.qz,
+            )
+        )
         anchor_pose = await rig.robot_service.get_pose()
-        commanded_z = rig.waypoints.get("bj1-tg-down-up").z
+        commanded_z = anchor_ref.z
         _record(
             recorder,
             "anchor_touch_pose",
@@ -148,13 +168,28 @@ async def replay_bj1_calibration(rig: LinkedRig, *, tmp_path: Path, recorder: Tr
             f"（命令 bj1-tg-down-up z={commanded_z:.4f}，接触自然误差 {anchor_pose.z - commanded_z:+.4f}m）",
         )
 
+        # 扫点步长：真机挪桌重教后 target obs 距基座较远，仿真 60° FOV 的自动
+        # 「铺满视野」步长会超 AUBO-i5 工作半径（可达性闸拒绝）——按闸的手填
+        # 步长建议（生产 max_grid_step_mm 同一数学）显式给方形步长开档，这是
+        # 错误信息指引的操作路径，非绕过闸；真机小 FOV 下自动步长本就小得多。
+        max_step_mm = max_grid_step_mm(
+            rig.waypoints.get(TARGET_AREA_OBS),
+            anchor_pose.z,
+            grid_step_mm=100.0,
+            raises_m=(0.0, 0.05, 0.10),
+            shape=resolve_shape("grid3x3"),
+        )
+        assert max_step_mm is not None, "target obs 自身越出 AUBO 工作半径——示教点位异常"
+        grid_step_mm = math.floor(max_step_mm)
+        _record(recorder, "grid_step_resolved", f"可达性最大方形步长 {grid_step_mm}mm（自动铺满步长超半径，手填开档）")
+
         started = await sweep.start(
             waypoint=TARGET_AREA_OBS,
             color="green",
-            grid_step_mm=None,
+            grid_step_mm=grid_step_mm,
             force=True,
             shape_name="grid3x3",
-            grid_step_y_mm=None,
+            grid_step_y_mm=grid_step_mm,
         )
         assert started["raises_m"] == [0.0, 0.05, 0.10], f"三档配置异常: {started['raises_m']}"
         assert started["total_points"] == 27, f"扫点总数异常: {started['total_points']}"
@@ -199,6 +234,16 @@ async def replay_bj1_calibration(rig: LinkedRig, *, tmp_path: Path, recorder: Tr
             f"共 {len(sweep_results)} 点，confirmed {sum(1 for r in sweep_results if r['status'] == 'confirmed')}",
         )
 
+        # 斜角自检（#1863 强制闸，扫点完成后自动段）：干净场景 e≈0 直接过——
+        # 抓放舞步用会话锚数据与归中观察位（均随重锚几何），不依赖陈旧示教点位
+        selfchecked = await sweep.confirm_step("selfcheck")
+        assert selfchecked.get("passed") is True, f"selfcheck 未通过: {selfchecked}"
+        _record(
+            recorder,
+            "selfcheck",
+            f"passed={selfchecked['passed']} solved_e_mm={selfchecked.get('solved_e_mm')}",
+        )
+
         # review（无载荷 = finish 求解发布；质量门/焦距估计闸在内部把关）
         finished = await sweep.confirm_step("review")
         assert finished.get("published") is True, f"review 未发布: {finished}"
@@ -216,13 +261,23 @@ async def replay_bj1_calibration(rig: LinkedRig, *, tmp_path: Path, recorder: Tr
 
     # ── 操作员动作 2：模拟移块（SimWorld 公开写入口） ──
     # 紫块（板上）→ 源区台面空位（避开其余块 ≥ 半边和+2mm、避开卡/板）；
-    # 绿块 → bj1-obj-up 正下方（基 (−0.1492, 0.1416) → 局部 (0.353, 0.160)）。
+    # 绿块 → 源区台上待测位（簇心 + 局部偏移 (+0.05, +0.063)，原档案位形）。
     purple = blocks[BlockColor.PURPLE]
     _record(
         recorder, "move_block_before", f"purple {rig.world.block_pose(purple)} / green {rig.world.block_pose(green)}"
     )
-    rig.world.set_block_pose(purple, 0.15, 0.05, 0.2)
-    rig.world.set_block_pose(green, 0.353, 0.160, 0.1)
+    # 目标位随活世界推导（真机挪桌重教后 bj1-* 陈旧示教点不再贴块/贴盘）：
+    # 偏移量保持原档案位形相对源区簇心的取值（紫→簇旁空位、绿→台上待测位）
+    wb = rig.world.workbench
+    wcos, wsin = math.cos(wb.yaw), math.sin(wb.yaw)
+    # 块簇心取基系（Block.x/y 是台面局部系，基系经 block_pose 公开换算）
+    table_poses = [rig.world.block_pose(b) for b in rig.world.blocks if b is not green and b is not purple]
+    cluster_local = (
+        sum(wcos * (p.x - wb.x) + wsin * (p.y - wb.y) for p in table_poses) / len(table_poses),
+        sum(-wsin * (p.x - wb.x) + wcos * (p.y - wb.y) for p in table_poses) / len(table_poses),
+    )
+    rig.world.set_block_pose(purple, cluster_local[0] - 0.153, cluster_local[1] - 0.047, 0.2)
+    rig.world.set_block_pose(green, cluster_local[0] + 0.05, cluster_local[1] + 0.063, 0.1)
     _record(
         recorder, "move_block_after", f"purple {rig.world.block_pose(purple)} / green {rig.world.block_pose(green)}"
     )
@@ -231,8 +286,10 @@ async def replay_bj1_calibration(rig: LinkedRig, *, tmp_path: Path, recorder: Tr
     try:
         await plane.start(color="green", grid_step_mm=DEFAULT_GRID_STEP_MM, force=True, shape_name="grid3x3")
 
-        # 盘面：bj1-tg = 盘面触摸位（z=0.0663 = 板厚 0.006 + SUCTION_REST_LENGTH 0.06）
-        await rig.robot_service.goto_waypoint("bj1-tg")
+        # 盘面：新托盘盘心正上方（z 沿用档案触摸高度语义：板厚 + 吸盘静止长度）
+        tg = rig.waypoints.get("bj1-tg")
+        tray_x, tray_y = rig.world.table_to_base(rig.world.tray.x, rig.world.tray.y)
+        await rig.robot_service.move_to(RobotPose(x=tray_x, y=tray_y, z=tg.z, qw=tg.qw, qx=tg.qx, qy=tg.qy, qz=tg.qz))
         await plane.confirm_step("slot", {"action": "touch"})
         slot_done = await plane.confirm_step("slot")
         _record(
@@ -241,8 +298,14 @@ async def replay_bj1_calibration(rig: LinkedRig, *, tmp_path: Path, recorder: Tr
             f"slot_floor_touch_z={slot_done['slot_floor_touch_z']:.4f} block_height_m={slot_done['block_height_m']:.4f}",
         )
 
-        # 块顶：bj1-obj-up = 台面绿块顶触摸位（绿块已在正下方，z=0.0903 = 0.030+0.06）
-        await rig.robot_service.goto_waypoint("bj1-obj-up")
+        # 块顶：新绿块正上方（z 沿用档案触摸高度语义：台面 + 块高 + 静止长度）
+        obj_up = rig.waypoints.get("bj1-obj-up")
+        green_pose = rig.world.block_pose(green)
+        await rig.robot_service.move_to(
+            RobotPose(
+                x=green_pose.x, y=green_pose.y, z=obj_up.z, qw=obj_up.qw, qx=obj_up.qx, qy=obj_up.qy, qz=obj_up.qz
+            )
+        )
         await plane.confirm_step("table", {"action": "touch"})
         table_done = await plane.confirm_step("table")
         assert table_done.get("published") is True, f"plane 未发布: {table_done}"

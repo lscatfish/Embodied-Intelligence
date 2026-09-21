@@ -31,9 +31,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import shutil
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from embodied_agent.camera.store import CameraModelStore, PlaneArchives
@@ -47,7 +48,7 @@ from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm.client import VmClient
 from robot_protocol.pose import RobotPose
-from robot_protocol.waypoint_names import HOME
+from robot_protocol.waypoint_names import HOME, SOURCE_AREA_OBS, TARGET_AREA_OBS
 from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera
@@ -60,11 +61,12 @@ from simulator.world.entities import (
     PLATE_THICKNESS,
     SLOT_COLORS,
     BlockColor,
+    LayoutBlock,
     LayoutData,
 )
 from simulator.world.layout import DEFAULT_BLOCK_HEIGHT, default_world
 from simulator.world.spring import FLANGE_DOWN_QUATERNION, SUCTION_REST_LENGTH
-from simulator.world.world import TABLE_SURFACE_Z, SimWorld
+from simulator.world.world import TABLE_HALF_EXTENT, TABLE_SURFACE_Z, SimWorld
 
 # 联动共享 testkit 跨目录复用（同 calibration/vision testkit 互引先例）
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simulator"))
@@ -136,6 +138,92 @@ BJ1_LAYOUT_FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "sim_la
 
 # runtime waypoints.json 中 BJ1 链路消费的三点位（真机示教，缺一不可）
 _BJ1_RUNTIME_WAYPOINT_NAMES = ("bj1-obj-up", "bj1-tg", "bj1-tg-down-up")
+
+
+def reanchor_layout_to_waypoints(data: LayoutData, world: SimWorld, waypoints: WaypointManager) -> LayoutData:
+    """真机 obs 重锚：runtime 示教点位变动后把 fixture 布景平移到当前 obs 视野下。
+
+    fixture 冻结于示教当时的真机几何（块簇/托盘位是档案数据），真机挪桌重教
+    source/target obs 后两者脱同步——obs 首帧拍到空桌面（2026-09-19 实测，联动
+    e2e 全组 setup 失败）。重锚规则：**台面块簇**平移到 ``source_area_obs`` 相机
+    落点正下（簇心对落点）、**托盘组**（托盘 + 板上块 + 任务卡）平移到
+    ``target_area_obs`` 相机落点正下（盘心对落点）；组内相对位形保持 fixture
+    原样（簇内间距/槽位关系/卡位关系是真机档案，不重构）；工作台不动。z/yaw
+    全部不动（高度语义与档案朝向不受重锚影响）。
+
+    板上块判据 = 块基系 XY 落在托盘板矩形内（板半宽 + 10mm 容差）。越界防护
+    该抛就抛：重锚后台面块出工作台面界、或托盘板压到任一台面块，均 ValueError。
+    """
+    src_obs = waypoints.get(SOURCE_AREA_OBS)
+    tgt_obs = waypoints.get(TARGET_AREA_OBS)
+    if src_obs is None or tgt_obs is None:
+        raise ValueError(f"runtime 航点缺少重锚基准观察位（需 {SOURCE_AREA_OBS}/{TARGET_AREA_OBS}）")
+
+    camera = VirtualCamera()
+
+    def _camera_xy(pose: RobotPose) -> tuple[float, float]:
+        view = camera.view_from_toolhead(replace(world.toolhead, flange=pose))
+        return (float(view.center[0]), float(view.center[1]))
+
+    bx, by, byaw = data.workbench
+    bcos, bsin = math.cos(byaw), math.sin(byaw)
+    tx, ty, tyaw = data.tray
+    tray_base = (bx + bcos * tx - bsin * ty, by + bsin * tx + bcos * ty)
+    plate = world.tray.plate
+    plate_cos, plate_sin = math.cos(byaw + tyaw), math.sin(byaw + tyaw)
+
+    def _on_plate(x: float, y: float, *, margin: float) -> bool:
+        dx, dy = x - tray_base[0], y - tray_base[1]
+        lx = plate_cos * dx + plate_sin * dy
+        ly = -plate_sin * dx + plate_cos * dy
+        return abs(lx) <= plate.half_x + margin and abs(ly) <= plate.half_y + margin
+
+    _plate_margin_m = 0.01
+    table_blocks = [
+        block for block in data.blocks if not _on_plate(block.pose3d.x, block.pose3d.y, margin=_plate_margin_m)
+    ]
+    tray_blocks = [block for block in data.blocks if _on_plate(block.pose3d.x, block.pose3d.y, margin=_plate_margin_m)]
+    if not table_blocks:
+        raise ValueError("布局无台面块——重锚语义要求台面块簇与托盘组同时存在")
+    src_cam, tgt_cam = _camera_xy(src_obs), _camera_xy(tgt_obs)
+    cluster = (
+        sum(block.pose3d.x for block in table_blocks) / len(table_blocks),
+        sum(block.pose3d.y for block in table_blocks) / len(table_blocks),
+    )
+    delta_src = (src_cam[0] - cluster[0], src_cam[1] - cluster[1])
+    delta_tgt = (tgt_cam[0] - tray_base[0], tgt_cam[1] - tray_base[1])
+    # 基系平移量 → 工作台局部系（托盘/卡字段在局部系）
+    local_tgt = (bcos * delta_tgt[0] + bsin * delta_tgt[1], -bsin * delta_tgt[0] + bcos * delta_tgt[1])
+
+    def _moved(block: LayoutBlock, delta: tuple[float, float]) -> LayoutBlock:
+        return replace(block, pose3d=replace(block.pose3d, x=block.pose3d.x + delta[0], y=block.pose3d.y + delta[1]))
+
+    new_table = [_moved(b, delta_src) for b in table_blocks]
+    new_blocks = tuple(new_table + [_moved(b, delta_tgt) for b in tray_blocks])
+    new_tray = (tx + local_tgt[0], ty + local_tgt[1], tyaw)
+    new_cards = tuple(replace(card, x=card.x + local_tgt[0], y=card.y + local_tgt[1]) for card in data.cards)
+
+    # 越界防护：台面块须仍在工作台面界内（局部系 ±TABLE_HALF_EXTENT）、且不落进
+    # 重锚后的托盘板矩形（块在台上、盘盖上来是物理语义冲突）——该抛就抛
+    new_tray_base = (tray_base[0] + delta_tgt[0], tray_base[1] + delta_tgt[1])
+
+    def _on_new_plate(x: float, y: float) -> bool:
+        dx, dy = x - new_tray_base[0], y - new_tray_base[1]
+        lx = plate_cos * dx + plate_sin * dy
+        ly = -plate_sin * dx + plate_cos * dy
+        return abs(lx) <= plate.half_x and abs(ly) <= plate.half_y
+
+    for block in new_table:
+        lx = bcos * (block.pose3d.x - bx) + bsin * (block.pose3d.y - by)
+        ly = -bsin * (block.pose3d.x - bx) + bcos * (block.pose3d.y - by)
+        if abs(lx) > TABLE_HALF_EXTENT or abs(ly) > TABLE_HALF_EXTENT:
+            raise ValueError(
+                f"重锚越界：台面块 {block.color.value} 局部 ({lx:.3f},{ly:.3f}) 超出"
+                f"工作台面界 ±{TABLE_HALF_EXTENT}——示教 obs 离档案几何过远，请核对点位"
+            )
+        if _on_new_plate(block.pose3d.x, block.pose3d.y):
+            raise ValueError(f"重锚冲突：托盘板压到台面块 {block.color.value}（板与块须分组错开）")
+    return replace(data, blocks=new_blocks, tray=new_tray, cards=new_cards)
 
 
 def load_runtime_bj1_waypoints(path: Path) -> dict[str, RobotPose]:
@@ -263,7 +351,9 @@ async def start_linked_rig(
     runtime_root 给定时消费真机 runtime 配置（#1850）：把 runtime_root/waypoints.json
     复制到 tmp 下再经 WaypointManager 构造（格式同构 = 全量示教 runtime 全部点位），
     随后照现行 waypoints.set(HOME, capture_home, note="原点") 覆盖 HOME——rig 语义
-    HOME = capture_home 不变。缺文件抛 FileNotFoundError。
+    HOME = capture_home 不变。缺文件抛 FileNotFoundError。runtime 路径下 fixture
+    布局先经 ``reanchor_layout_to_waypoints`` 重锚（真机挪桌重教 obs 后 fixture
+    冻结几何与 obs 脱同步，不重锚则 obs 首帧拍空桌——2026-09-19 实测）。
 
     相机模型真值锚定面 = 托盘盘面上的块顶（ANCHOR_PLANE_Z，生产「块高 = anchor −
     槽底」口径，等高 30mm 下与默认布局一致）；相机模型合成段保持不变（rig 启动
@@ -272,6 +362,8 @@ async def start_linked_rig(
     image_dir = tmp_path / "images"
     image_dir.mkdir()
     colors_dir = tmp_path / "colors"
+    # 航点先装配（重锚要读 runtime obs；对 default 布局/无 runtime 路径零影响）
+    waypoints = await _build_waypoints(tmp_path, runtime_root)
 
     if layout_name == "default":
         world = default_world(seed=SEED, nine_blocks=nine_blocks)
@@ -285,16 +377,23 @@ async def start_linked_rig(
         writable_root = await asyncio.to_thread(shutil.copytree, BJ1_LAYOUT_FIXTURE_ROOT, tmp_path / "sim_layouts")
         if layout_name == "bj1":
             world = default_world(seed=SEED, nine_blocks=False)
-            LayoutStore(writable_root).apply(world, "bj1")
+            fixture_name = "bj1"
         elif layout_name == "bj1-3":
             world = default_world(seed=SEED, nine_blocks=True)
-            LayoutStore(writable_root).apply(world, "bj1-3")
+            fixture_name = "bj1-3"
+        else:
+            raise ValueError(f"未知布局名 {layout_name!r}（合法：default / bj1 / bj1-3）")
+        # runtime 路径：fixture 冻结几何重锚到当前示教 obs 视野（直用 apply 只对
+        # 非 runtime 路径——重锚数据不落盘，是 rig 装配期变换非新档案）
+        fixture_data = LayoutStore(writable_root).load_data(fixture_name)
+        if runtime_root is not None:
+            fixture_data = reanchor_layout_to_waypoints(fixture_data, world, waypoints)
+        world.apply_layout(fixture_data)
+        if layout_name == "bj1-3":
             # apply 后块 height 回退 edge（青/粉/棕 0.028）；高度进入世界的唯一通道是
             # apply_block_heights——与 runner 启动装配同口径全部等高 30mm（runner 经
             # resolved_block_heights 默认档案值，此处显式声明同一结果）
             world.apply_block_heights({block.color: DEFAULT_BLOCK_HEIGHT for block in world.blocks})
-        else:
-            raise ValueError(f"未知布局名 {layout_name!r}（合法：default / bj1 / bj1-3）")
     # WebGL 渲染统一（#752/#923）：出图页由面板静态托管（与生产同构），renderer.page_url
     # 指向它；相机/渲染状态经 CaptureService 进快照（#923 后 renderer 零渲染参数状态，
     # vision_server 吃 CaptureService 而非裸 renderer——本行随 #923 签名迁移补齐）
@@ -337,7 +436,6 @@ async def start_linked_rig(
         frame_source=frame_source,
         color_profiles=ColorProfileStore(base_dir=str(colors_dir)),
     )
-    waypoints = await _build_waypoints(tmp_path, runtime_root)
     # 未示教守卫（issue #1027）：HOME 模板已归零占位，e2e 复位/收尾 go_home 前须示教
     # （runtime_root 给定时 HOME 也被覆盖——rig 语义 HOME = capture_home 不变，
     # runtime waypoints.json 的 home 键不是仿真拍照基准）
