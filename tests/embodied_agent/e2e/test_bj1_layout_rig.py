@@ -294,17 +294,20 @@ def default_runtime_config_root() -> Path | None:
         root = Path(env)
         return root if root.is_dir() else None
     try:
+        cwd = Path(__file__).resolve().parent
         proc = subprocess.run(
             ["git", "rev-parse", "--git-common-dir"],
             capture_output=True,
             text=True,
             check=True,
             timeout=10,
-            cwd=Path(__file__).resolve().parent,
+            cwd=cwd,
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    common_dir = Path(proc.stdout.strip()).resolve()
+    # git 输出相对子进程 CWD（主仓库下为 ../../../.git，worktree 下为绝对路径）；
+    # 必须以该 CWD 为基准 resolve——按 pytest 进程 CWD 解析会把主仓库根误判为盘根
+    common_dir = (cwd / proc.stdout.strip()).resolve()
     root = common_dir.parent / "runtime_config"
     return root if root.is_dir() else None
 
