@@ -657,10 +657,14 @@ class FakeCompensationVision:
             bias_dx, bias_dy = self._tool_bias.to_world_xy(self.robot.last_commanded_pose.quaternion)
         if block_color in self._miss_colors:
             return PlacementMeasurement(measured=None, distance_m=None, image_path=image_path, failure="not_detected")
+        # 物理模型（#1892）：块随法兰刚性跟随——落块角 = 指令朝向 + 块-法兰夹角常量
+        # + 执行旋转；常量取 BLOCK_ANGLE − CAPTURE 朝向，与旧锁 rz 世界口径逐位等价
+        commanded = self.robot.last_commanded_pose if self.robot is not None else None
+        heading = world_heading_deg(commanded) if commanded is not None else world_heading_deg(CAPTURE)
         measured = SimpleNamespace(
             x=tray_x + bias_dx + applied_dx,
             y=tray_y + bias_dy + applied_dy,
-            angle=BLOCK_ANGLE + self.exec_rotation + applied_yaw,
+            angle=heading + (BLOCK_ANGLE - world_heading_deg(CAPTURE)) + self.exec_rotation,
         )
         return PlacementMeasurement(
             measured=measured,

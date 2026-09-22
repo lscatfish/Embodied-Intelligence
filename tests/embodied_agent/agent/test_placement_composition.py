@@ -42,7 +42,6 @@ def test_stack_applies_yaw_then_push_then_height() -> None:
     stack = PlacementCorrectionStack(
         place_height_offset_m=0.001,
         learned_yaw_deg=1.5,
-        board_yaw_deg=0.5,
     )
 
     pose = compose_place_pose(_target(), stack)
@@ -51,7 +50,7 @@ def test_stack_applies_yaw_then_push_then_height() -> None:
     delta_deg = math.degrees(
         2.0 * math.acos(abs(sum(a * b for a, b in zip(pose.quaternion, (1.0, 0.0, 0.0, 0.0), strict=True))))
     )
-    assert delta_deg == pytest.approx(2.0, abs=1e-9)
+    assert delta_deg == pytest.approx(1.5, abs=1e-9)
 
 
 def test_world_yaw_keeps_positive_sign_with_downward_flange() -> None:
@@ -98,17 +97,19 @@ def test_tool_push_xy_uses_heading_after_world_yaw() -> None:
     assert (pose.x, pose.y, pose.z) == pytest.approx((0.4, 0.202, 0.05), abs=1e-12)
 
 
-def test_tool_push_xy_follows_safe_minus_one_degree_not_unfolded_board_angle() -> None:
+def test_tool_push_xy_follows_slot_angle_heading() -> None:
+    """推压方向跟随放置朝向：#1892 后放置 rz = 槽实测角（原板 yaw 通道已退役）——
+    目标角 −1°（mod 90 折叠语义内的安全值）时推压沿 −1° 朝向。"""
     capture_quaternion = rpy_to_quaternion(math.pi, 0.0, 0.0)
     capture = RobotPose(
         qw=capture_quaternion[0], qx=capture_quaternion[1], qy=capture_quaternion[2], qz=capture_quaternion[3]
     )
     stack = PlacementCorrectionStack(
-        board_yaw_deg=-1.0,
         tool_push_correction=ToolPushCorrection(forward_m=0.002),
     )
 
-    pose = compose_place_pose(_target(capture_pose=capture), stack)
+    target = PickTarget(x=0.4, y=0.2, z=0.05, angle_deg=-1.0, capture_pose=capture)
+    pose = compose_place_pose(target, stack)
 
     expected_x = 0.4 + 0.002 * math.cos(math.radians(-1.0))
     expected_y = 0.2 + 0.002 * math.sin(math.radians(-1.0))
@@ -122,7 +123,6 @@ def test_without_compensation_keeps_verticality_and_height() -> None:
         verticality_correction=tilt,
         place_height_offset_m=0.001,
         learned_yaw_deg=1.5,
-        board_yaw_deg=0.5,
         tool_push_correction=ToolPushCorrection(forward_m=0.003),
     )
 
@@ -132,10 +132,59 @@ def test_without_compensation_keeps_verticality_and_height() -> None:
     assert reduced.verticality_correction is tilt
     assert reduced.place_height_offset_m == pytest.approx(0.001)
     assert reduced.learned_yaw_deg == 0.0
-    assert reduced.board_yaw_deg == 0.0
     assert reduced.tool_push_correction == ToolPushCorrection()
     assert pose.z == pytest.approx(0.051)
     assert quaternion_angle_deg(pose.quaternion, tilt.quaternion) == pytest.approx(0.0, abs=1e-9)
+
+
+# ─── 放置 rz = 槽实测角就近对正（issue #1892）───
+
+
+def _capture_pose(rz_deg: float) -> RobotPose:
+    """放置目标拍照位姿替身（法兰朝下 rx=π，rz 指定）。"""
+    quaternion = rpy_to_quaternion(math.pi, 0.0, math.radians(rz_deg))
+    return RobotPose(qw=quaternion[0], qx=quaternion[1], qy=quaternion[2], qz=quaternion[3])
+
+
+def test_place_rz_follows_slot_measured_angle() -> None:
+    """槽实测 +3°、拍照位姿 rz=−90°（观察位航点）→ 放置 rz=−87°（托盘摆角进入执行链）。
+
+    issue #1892 回归锁：旧实现锁拍照位姿 rz，槽角被丢弃，托盘摆 +3° 时块全部
+    扭 +3° 入槽（22:26 轮六块实测 +3.0~+4.1°）。
+    """
+    target = PickTarget(x=0.4, y=0.2, z=0.05, angle_deg=3.0, capture_pose=_capture_pose(-90.0))
+
+    pose = compose_place_pose(target, PlacementCorrectionStack())
+
+    assert math.degrees(pose.rz) == pytest.approx(-87.0, abs=1e-9)
+
+
+def test_place_rz_nearest_alignment_bounds_travel_to_45() -> None:
+    """就近对正：槽角 40° 相对航点 −90° 选 −50° 分支（行进 40° ≤45°），不转到 +40°。"""
+    target = PickTarget(x=0.4, y=0.2, z=0.05, angle_deg=40.0, capture_pose=_capture_pose(-90.0))
+
+    pose = compose_place_pose(target, PlacementCorrectionStack())
+
+    assert math.degrees(pose.rz) == pytest.approx(-50.0, abs=1e-9)
+
+
+def test_place_rz_zero_angle_keeps_waypoint_lock_behavior() -> None:
+    """目标角缺信息（0° 且航点 yaw ≡ 0° mod 90）→ 与旧锁 rz 行为逐位一致。"""
+    target = PickTarget(x=0.4, y=0.2, z=0.05, angle_deg=0.0, capture_pose=_capture_pose(-90.0))
+
+    pose = compose_place_pose(target, PlacementCorrectionStack())
+
+    assert math.degrees(pose.rz) == pytest.approx(-90.0, abs=1e-9)
+
+
+def test_place_rz_slot_angle_composes_with_learned_yaw() -> None:
+    """槽角通道与学习 yaw 正交叠加：槽 +3° + 学习残余 +2° → rz = −87°+2° = −85°。"""
+    target = PickTarget(x=0.4, y=0.2, z=0.05, angle_deg=3.0, capture_pose=_capture_pose(-90.0))
+    stack = PlacementCorrectionStack(learned_yaw_deg=2.0)
+
+    pose = compose_place_pose(target, stack)
+
+    assert math.degrees(pose.rz) == pytest.approx(-85.0, abs=1e-9)
 
 
 # ─── 叠放定向放置纯合成（工包 E，issue #1814）───
@@ -229,7 +278,6 @@ def test_oriented_pose_height_offset_and_no_extra_yaw_layers() -> None:
     stack = PlacementCorrectionStack(
         place_height_offset_m=0.001,
         learned_yaw_deg=5.0,
-        board_yaw_deg=-3.0,
         tool_push_correction=ToolPushCorrection(forward_m=0.002),
     )
 
@@ -237,5 +285,5 @@ def test_oriented_pose_height_offset_and_no_extra_yaw_layers() -> None:
 
     # 位置：高度偏移仅此一处，xy 不被推压/偏心（偏心为零向量）挪动
     assert (pose.x, pose.y, pose.z) == pytest.approx((0.4, 0.2, 0.121), abs=1e-12)
-    # 姿态：ΔRz = 20°，学习/板 yaw（合计 2°）不进入
+    # 姿态：ΔRz = 20°，学习 yaw（5°）不进入
     assert _tool_heading_deg(pose) == pytest.approx(120.0, abs=1e-6)

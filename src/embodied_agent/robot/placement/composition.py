@@ -3,9 +3,15 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 
-from embodied_agent.robot.placement.math import CarriedOrientation, PickTarget, grip_eccentricity_offset_xy
+from embodied_agent.robot.placement.math import (
+    CarriedOrientation,
+    PickTarget,
+    grip_eccentricity_offset_xy,
+    nearest_square_alignment_rad,
+)
 from robot_protocol.compensation_math import (
     RigidCorrection,
     ToolPushCorrection,
@@ -27,10 +33,10 @@ class PlacementCorrectionStack:
     verticality_correction: RigidCorrection = field(default_factory=RigidCorrection)
     # 放置高度偏移（ADR 0013）：ΔT_mean 唯一保留的独立 Z 通道，世界系直接加到最后
     place_height_offset_m: float = 0.0
-    # 共享学习 yaw（v6 单层）与板安全 yaw（wrap90 折叠后的板位姿事实），
-    # 均为世界系左乘；两者同为绕世界 Z 旋转，可交换可合并
+    # 共享学习 yaw（v6 单层），世界系左乘；板 yaw 通道已随 #1892 退役——
+    # 放置 rz 改用槽实测角（compose_raw_place_pose），板转角由槽角新鲜实测承载，
+    # 叠加板 yaw 会双重修正；板 yaw 事实仍留在补偿经验（缺测传播/守卫比对用）
     learned_yaw_deg: float = 0.0
-    board_yaw_deg: float = 0.0
     tool_push_correction: ToolPushCorrection = field(default_factory=ToolPushCorrection)
     # 杯尖水平偏心 w（双触测量，issue #658）：仅抓取回退消费（随抓取 rz 旋转的
     # 偏心按 [Rz(rz_ref)−Rz(rz_pick)]·w 回退法兰指令 XY）；随相机模型发布/指纹链更新
@@ -46,9 +52,16 @@ class PlacementCorrectionStack:
 
 
 def compose_raw_place_pose(target: PickTarget, verticality_correction: RigidCorrection) -> RobotPose:
-    """合成 N 点理论法兰位姿，并以局部右乘施加垂直度校正。"""
+    """合成 N 点理论法兰位姿，并以局部右乘施加垂直度校正。
+
+    放置 rz = 目标角对拍照位姿 rz 的就近对正（issue #1892）：槽实测角是每轮
+    建图的新鲜事实，托盘摆角经此进入执行链（旧设计锁拍照位姿 rz，槽角被丢弃，
+    托盘摆 +3° 时块全部扭着入槽）；就近对正保留行进旋转恒 ≤45° 性质。目标角
+    缺信息（0° 且航点 yaw ≡ 0° mod 90）时与旧锁 rz 行为逐位一致。
+    """
     capture = target.capture_pose
-    quaternion = rpy_to_quaternion(capture.rx, capture.ry, capture.rz)
+    rz_rad = nearest_square_alignment_rad(math.radians(target.angle_deg), capture.rz)
+    quaternion = rpy_to_quaternion(capture.rx, capture.ry, rz_rad)
     raw = RobotPose(
         x=target.x,
         y=target.y,
@@ -64,13 +77,14 @@ def compose_raw_place_pose(target: PickTarget, verticality_correction: RigidCorr
 def compose_place_pose(target: PickTarget, stack: PlacementCorrectionStack) -> RobotPose:
     """按局部校正、世界 yaw、工具推压 XY、高度偏移顺序合成最终放置位姿。
 
-    垂直度是法兰局部系刚体校正，使用右乘；学习 yaw 与板安全 yaw 同为世界系左乘，
-    合并一次施加。工具推压补偿最后读取已完成所有 yaw 修正的姿态，再从放置朝向系
-    转换为世界 XY，保证 wrap90 等价分支与真实推压方向一致（issue #328）。
+    垂直度是法兰局部系刚体校正，使用右乘；学习 yaw 世界系左乘（板 yaw 不再
+    参与放置合成，见 PlacementCorrectionStack 字段注）。工具推压补偿最后读取
+    已完成所有 yaw 修正的姿态，再从放置朝向系转换为世界 XY，保证 wrap90 等价
+    分支与真实推压方向一致（issue #328）。
     高度偏移是世界系标量，与姿态解耦，最后直接加（ADR 0013）。
     """
     pose = compose_raw_place_pose(target, stack.verticality_correction)
-    yaw_deg = stack.board_yaw_deg + stack.learned_yaw_deg
+    yaw_deg = stack.learned_yaw_deg
     if yaw_deg != 0.0:
         pose = apply_world_compensation(pose, dx_m=0.0, dy_m=0.0, yaw_deg=yaw_deg)
     if stack.tool_push_correction.magnitude_m() > 0.0:
