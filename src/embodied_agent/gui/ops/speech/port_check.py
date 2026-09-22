@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import socket
 import subprocess
+from collections.abc import Callable
 
 from embodied_agent.gui.ops.speech.service import LocalSpeechServiceManager
 
@@ -47,20 +48,34 @@ def process_name_by_pid(pid: int) -> str | None:
         return None
 
 
+def first_free_port(start: int, is_free: Callable[[int], bool], tries: int = 20) -> int | None:
+    """返回 start 之上第一个 is_free 为真的候选端口，连续 tries 个不可用则 None。
+
+    近邻空闲端口选择的唯一实现：本机版（suggest_free_port）用 bind 探测当
+    is_free，盒子版（api/eai.py 测试连接）用 ss 监听集合当 is_free。
+    """
+    for candidate in range(start + 1, start + 1 + tries):
+        if is_free(candidate):
+            return candidate
+    return None
+
+
 def suggest_free_port(start: int, tries: int = 20) -> int | None:
     """返回 start 之上第一个可 bind 的空闲端口，连续 tries 个不可用则 None。
 
     bind 探测（非 connect）才能判定「本进程可绑定」；建议到实际改配之间
     存在 TOCTOU 窗口，故只作提示，调用方不得据此自动改配置。
     """
-    for candidate in range(start + 1, start + 1 + tries):
+
+    def _bind_free(port: int) -> bool:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             try:
-                sock.bind(("", candidate))
+                sock.bind(("", port))
             except OSError:
-                continue
-            return candidate
-    return None
+                return False
+            return True
+
+    return first_free_port(start, _bind_free, tries)
 
 
 def _with_port_suggestion(msg: str, port: int) -> str:

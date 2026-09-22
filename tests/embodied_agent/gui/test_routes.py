@@ -12,7 +12,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from embodied_agent.agent.tasks.observation_stations import sub_station_name, sub_station_note
+from embodied_agent.gui.api.eai import parse_listening_ports
 from embodied_agent.gui.ops import env_file
+from embodied_agent.net.speech_endpoints import SPEECH_HTTP_PORT
 from robot_protocol.waypoint_names import HOME, SCENE_OBS, SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 # payloads.py 同目录导入（issue #595，同 tools 测试纪律）
@@ -902,3 +904,139 @@ class TestEaiBoxStatusRoute:
         assert data["ok"] is False
         assert data["service_conflict"] is True
         assert data["active_package"] == "conflict"
+
+
+class TestEaiBoxTestPortScan:
+    """POST /api/eai_box/test：连接成功后扫盒子监听端口附空闲建议（#1888，仅提示不改配置）。
+
+    测试连接（echo ok）是主结论；端口扫描是其后的附加动作——扫描失败/输出无效
+    不翻转连接结论（ok 仍 true，msg 注明），连接失败则不发起扫描。
+    """
+
+    @staticmethod
+    def _fake_ssh(echo, scan, calls: list[str]):
+        """按命令分派的 fake ssh：echo 测连接 / ss 扫监听；值为返回值或抛出的异常。"""
+
+        async def fake(ip, user, password, command, timeout=10.0):
+            calls.append(command)
+            if command == "echo ok":
+                value = echo
+            elif command.startswith("ss "):
+                value = scan
+            else:
+                raise AssertionError(f"未预期的 SSH 命令: {command}")
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        return fake
+
+    @staticmethod
+    def _client(gui, config, make_app, echo, scan, calls: list[str]):
+        from fastapi.testclient import TestClient
+
+        return TestClient(make_app(gui, config, ssh=TestEaiBoxTestPortScan._fake_ssh(echo, scan, calls)))
+
+    @staticmethod
+    def _ss(*ports: int) -> str:
+        """拼一段 ss -ltn 风格的 LISTEN 行（0.0.0.0:<port>）。"""
+        return "\n".join(f"LISTEN 0 4096 0.0.0.0:{port} 0.0.0.0:*" for port in ports)
+
+    def test_connection_failure_skips_scan(self, gui, config, make_app):
+        calls: list[str] = []
+        client = self._client(gui, config, make_app, (False, "auth failed"), AssertionError("不应扫描"), calls)
+        resp = client.post("/api/eai_box/test", json=eai_box_request())
+        data = resp.json()
+        assert data["ok"] is False
+        assert "连接失败" in data["msg"]
+        assert data["suggested_port"] is None
+        assert calls == ["echo ok"]
+
+    def test_connection_exception_reported(self, gui, config, make_app):
+        calls: list[str] = []
+        client = self._client(gui, config, make_app, RuntimeError("boom"), AssertionError("不应扫描"), calls)
+        resp = client.post("/api/eai_box/test", json=eai_box_request())
+        data = resp.json()
+        assert data["ok"] is False
+        assert "连接失败: boom" in data["msg"]
+        assert calls == ["echo ok"]
+
+    def test_idle_port_reported_when_9765_free(self, gui, config, make_app):
+        calls: list[str] = []
+        client = self._client(gui, config, make_app, (True, "ok"), (True, self._ss(22, 8081)), calls)
+        resp = client.post("/api/eai_box/test", json=eai_box_request())
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["suggested_port"] == SPEECH_HTTP_PORT
+        assert str(SPEECH_HTTP_PORT) in data["msg"]
+        assert "空闲" in data["msg"]
+        assert calls[0] == "echo ok"
+        assert calls[1].startswith("ss ")
+
+    def test_alternative_when_9765_listened(self, gui, config, make_app):
+        """9765 被监听 → 给近邻首个空闲端口，文案带「仅提示，不会自动修改配置」。"""
+        calls: list[str] = []
+        client = self._client(gui, config, make_app, (True, "ok"), (True, self._ss(22, SPEECH_HTTP_PORT)), calls)
+        resp = client.post("/api/eai_box/test", json=eai_box_request())
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["suggested_port"] == SPEECH_HTTP_PORT + 1
+        assert "可作备选" in data["msg"]
+        assert "仅提示，不会自动修改配置" in data["msg"]
+
+    def test_none_when_neighborhood_full(self, gui, config, make_app):
+        """9765 起 20 个近邻全被监听 → 无建议（suggested_port=null），如实说明。"""
+        calls: list[str] = []
+        busy = set(range(SPEECH_HTTP_PORT, SPEECH_HTTP_PORT + 21))
+        client = self._client(gui, config, make_app, (True, "ok"), (True, self._ss(22, *busy)), calls)
+        resp = client.post("/api/eai_box/test", json=eai_box_request())
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["suggested_port"] is None
+        assert "近邻端口无空闲" in data["msg"]
+
+    def test_scan_failure_keeps_connection_ok(self, gui, config, make_app):
+        calls: list[str] = []
+        client = self._client(gui, config, make_app, (True, "ok"), (False, "ss: not found"), calls)
+        resp = client.post("/api/eai_box/test", json=eai_box_request())
+        data = resp.json()
+        assert data["ok"] is True
+        assert "端口扫描失败" in data["msg"]
+        assert data["suggested_port"] is None
+
+    def test_scan_exception_keeps_connection_ok(self, gui, config, make_app):
+        calls: list[str] = []
+        client = self._client(gui, config, make_app, (True, "ok"), RuntimeError("网络中断"), calls)
+        resp = client.post("/api/eai_box/test", json=eai_box_request())
+        data = resp.json()
+        assert data["ok"] is True
+        assert "端口扫描失败: 网络中断" in data["msg"]
+        assert data["suggested_port"] is None
+
+    def test_empty_scan_output_reported(self, gui, config, make_app):
+        """扫描输出解析不出任何端口 → 显式报「无有效结果」，不静默当全空闲。"""
+        calls: list[str] = []
+        client = self._client(gui, config, make_app, (True, "ok"), (True, ""), calls)
+        resp = client.post("/api/eai_box/test", json=eai_box_request())
+        data = resp.json()
+        assert data["ok"] is True
+        assert "无有效结果" in data["msg"]
+        assert data["suggested_port"] is None
+
+
+class TestParseListeningPorts:
+    """parse_listening_ports：ss -H -ltn 输出 → 监听端口集合（#1888）。"""
+
+    def test_parses_ipv4_ipv6_and_skips_junk(self):
+        output = (
+            "LISTEN 0 4096 0.0.0.0:9765 0.0.0.0:*\n"
+            "LISTEN 0 4096 127.0.0.1:8081 0.0.0.0:*\n"
+            "LISTEN 0 4096 [::]:9000 [::]:*\n"
+            "LISTEN 0 4096 :::9001 :::*\n"
+            "only three fields here\n"
+            "LISTEN 0 4096 abc:def 0.0.0.0:*"
+        )
+        assert parse_listening_ports(output) == {9765, 8081, 9000, 9001}
+
+    def test_empty_output_gives_empty_set(self):
+        assert parse_listening_ports("") == set()
