@@ -660,6 +660,10 @@ class VisionService:
             nearest = objects[nearest_index]
             distance = hypot(nearest.x - expected_xy[0], nearest.y - expected_xy[1])
             failure = None if distance <= _CONFIRM_SLOT_TOLERANCE_M else "out_of_tolerance"
+            if failure is not None:
+                self._log_recheck_failure(
+                    "落槽测量", expected_xy, nearest, distance, _CONFIRM_SLOT_TOLERANCE_M, failure
+                )
             return PlacementMeasurement(
                 measured=nearest,
                 distance_m=distance,
@@ -896,6 +900,10 @@ class VisionService:
                         for corner in corners_xy
                     ):
                         failure = "out_of_footprint"
+            if failure is not None:
+                self._log_recheck_failure(
+                    "表面复检", expected_xy, nearest, distance, policy.center_tolerance_m, failure
+                )
             return SurfaceMeasurement(
                 surface=surface,
                 selected=wrapped,
@@ -915,6 +923,31 @@ class VisionService:
             distance_m=None,
             assessment=None,
             failure="not_detected",
+        )
+
+    def _log_recheck_failure(
+        self,
+        tag: str,
+        expected_xy: tuple[float, float],
+        measured,
+        distance_m: float,
+        tolerance_m: float,
+        failure: str,
+    ) -> None:
+        """复检判失败的四值结构化日志（issue #1889）：expected/measured/distance/容差。
+
+        2026-09-21 实锤：114mm 假超差纯日志不可读，需三方交叉才能复原——
+        测错了对象（红托盘槽）与真放置偏差从日志上无从区分。
+        """
+        if self._logger is None:
+            return
+        self._logger.log(
+            "vision",
+            "recheck_failed",
+            f"{tag}: failure={failure} "
+            f"expected ({expected_xy[0] * 1000:.1f},{expected_xy[1] * 1000:.1f})mm "
+            f"measured ({measured.x * 1000:.1f},{measured.y * 1000:.1f})mm "
+            f"distance {distance_m * 1000:.1f}mm 容差门 {tolerance_m * 1000:.0f}mm",
         )
 
     # ─── 原位/携带检查（issue #1813 工包 C：算法在 opencv/origin_inspection）───

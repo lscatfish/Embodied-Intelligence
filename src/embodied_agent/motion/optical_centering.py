@@ -73,6 +73,14 @@ def centered_capture_pose(
 # 双拍前提缺失的原因文案：模型未发布（VM 后端/未标定）——三入口共用
 _MODEL_MISSING = "未发布全局相机模型（VM 后端或未标定）"
 
+# 复检期望位先验门（issue #1889）：放置与复检仅隔数秒，期望位是新鲜真值
+# （PickTarget 刚按它执行）；粗拍候选离期望超本门只可能是同色托盘槽/贴边
+# 截断误检（实测假候选 114mm = 两托盘间距，与块无关），归中目标改按期望位，
+# 由精拍在期望位画面中心复检定论。只用于复检类测量——找块不启用（源区块
+# 可合法远离任何档案位），找槽不启用（板被重摆是 board_follow 的本职场景，
+# 槽先验过期是常态而非误检）。
+_RECHECK_EXPECTED_PLAUSIBILITY_M = 0.05
+
 
 class OpticalCenteringError(Exception):
     """归中失败：无模型 / 目标不唯一——错误该抛就抛，不兜底（调用方显式处理）。
@@ -186,7 +194,15 @@ class CenteredMeasurement:
     - 粗拍选择失败（零目标/选中为空）→ 返回该帧选择结果，由调用方原样
       走现有失败路径（视觉搜索恢复 / BLOCK_NOT_FOUND / recheck_missed 等）；
     - 精拍丢目标（移位后检测不到）→ OpticalCenteringError 显式上抛——归中
-      把目标弄丢 = 模型/机械异常，绝不静默回退粗拍结果。
+      把目标弄丢 = 模型/机械异常，绝不静默回退粗拍结果。复检类入口的
+      例外：先验门改道后精拍为空 = 期望位没有块（诚实 not_detected，
+      走既有失败路径），不再按归中异常上抛。
+
+    复检期望位先验门（issue #1889，仅落槽复检/表面复检两入口）：粗拍选中
+    候选离期望超 ``_RECHECK_EXPECTED_PLAUSIBILITY_M`` 时判候选不可信
+    （同色托盘槽/贴边截断误检，2026-09-21 实测假候选 114mm），归中目标改
+    按期望位——精拍在期望位画面中心复检定论，块在则测得真值，块不在则
+    诚实 not_detected。找块/找槽/表面找块不启用（见常量注释）。
 
     日志 ``task_optical_centering``：粗拍位置 → 归中移位量 → 精拍位置
     （学习样本证据链可追溯），log 缝为 ``(action, message)``，模块名归调用方
@@ -302,6 +318,13 @@ class CenteredMeasurement:
             state["latest"] = measurement
             if measurement.measured is None or measurement.pixel is None:
                 return []
+            if (
+                len(shots) == 1
+                and math.hypot(measurement.measured.x - expected_xy[0], measurement.measured.y - expected_xy[1])
+                > _RECHECK_EXPECTED_PLAUSIBILITY_M
+            ):
+                state["prior_redirect"] = True  # 粗拍候选不可信，归中目标改期望位（#1889）
+                return [self._expected_pixel(pose, expected_xy, slot_floor)]
             return [measurement.pixel]
 
         try:
@@ -309,9 +332,16 @@ class CenteredMeasurement:
                 detect, waypoint=waypoint, plane_touch_z_m=slot_floor, area="target", motion=motion
             )
         except OpticalCenteringError as exc:
-            if exc.stage == "粗拍":
-                return state["latest"]  # 粗拍双帧皆空：原样透传现有 recheck 失败路径
+            if exc.stage == "粗拍" or state.get("prior_redirect"):
+                # 粗拍双帧皆空原样透传；先验门改道后精拍为空 = 期望位没有块，
+                # 是诚实 not_detected（走既有失败/恢复路径），不是归中异常
+                return state["latest"]
             raise
+        if state.get("prior_redirect") and self._log_cb is not None:
+            self._log_cb(
+                "task_optical_centering",
+                "复检: 粗拍候选离期望超先验门，疑似同色托盘槽/贴边截断误检，已按期望位归中复检",
+            )
         self._log_centering("复检", _xy_of(shots[0].measured), outcome, _xy_of(shots[-1].measured))
         return state["latest"]
 
@@ -421,6 +451,7 @@ class CenteredMeasurement:
             )
         state: dict = {}
         shots: list = []
+        contact_z = geometry.contact_z(surface)
 
         async def detect(wp: str) -> list[dict]:
             pose = await self._robot.get_pose()
@@ -438,20 +469,34 @@ class CenteredMeasurement:
             state["latest"] = measurement
             if measurement.selected is None or measurement.pixel is None:
                 return []
+            if (
+                len(shots) == 1
+                and math.hypot(measurement.selected.x - expected_xy[0], measurement.selected.y - expected_xy[1])
+                > _RECHECK_EXPECTED_PLAUSIBILITY_M
+            ):
+                state["prior_redirect"] = True  # 粗拍候选不可信，归中目标改期望位（#1889）
+                return [self._expected_pixel(pose, expected_xy, contact_z)]
             return [measurement.pixel]
 
         try:
             outcome = await self._reobserve(
                 detect,
                 waypoint=waypoint,
-                plane_touch_z_m=geometry.contact_z(surface),
+                plane_touch_z_m=contact_z,
                 area=_surface_area(surface),
                 motion=motion,
             )
         except OpticalCenteringError as exc:
-            if exc.stage == "粗拍":
-                return state["latest"]  # 粗拍双帧皆空：原样透传现有失败路径
+            if exc.stage == "粗拍" or state.get("prior_redirect"):
+                # 粗拍双帧皆空原样透传；先验门改道后精拍为空 = 期望位没有块，
+                # 是诚实 not_detected（走既有失败/恢复路径），不是归中异常
+                return state["latest"]
             raise
+        if state.get("prior_redirect") and self._log_cb is not None:
+            self._log_cb(
+                "task_optical_centering",
+                "表面复检: 粗拍候选离期望超先验门，疑似同色托盘槽/贴边截断误检，已按期望位归中复检",
+            )
         self._log_centering("表面复检", _xy_of(shots[0].selected), outcome, _xy_of(shots[-1].selected))
         return state["latest"]
 
@@ -514,6 +559,21 @@ class CenteredMeasurement:
         return state["latest"]
 
     # ─── 内部 ───
+
+    def _expected_pixel(self, pose: RobotPose, expected_xy: tuple[float, float], plane_touch_z_m: float) -> dict:
+        """期望位世界坐标 → 当前位姿像素（复检先验门的归中目标，issue #1889）。
+
+        消费方 reobserve_centered 只读 center_u/center_v 反解世界坐标再归中，
+        等价于「归中目标 = 期望位」；面积/角点等检测字段与归中无关，不给。
+        """
+        model = self._vision.effective_model()
+        u, v = model.world_to_pixel(
+            expected_xy[0] * 1000.0,
+            expected_xy[1] * 1000.0,
+            capture_pose=pose,
+            plane_touch_z=plane_touch_z_m,
+        )
+        return {"center_u": float(u), "center_v": float(v)}
 
     def _switch_on(self) -> bool:
         """配置开关热读（缺省 config 视为开，与既有热读配置项同款口径）。"""
