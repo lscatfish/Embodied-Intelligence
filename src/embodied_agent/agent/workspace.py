@@ -447,7 +447,8 @@ class AssemblyWorkspace:
     async def align_at_game_start(self) -> BoardAlignResult:
         """开局建图后与板位姿锚点对齐(纯比对计算,不动内存先验——建图已是新板位姿)。"""
         observed = self.tray_constellation()
-        if len(observed) < 3:
+        if len(observed) < 2:
+            # 两点即唯一确定刚体变换(#1889 手性论证),单槽旋转角自由才跳过
             self._log("agent", "board_align_skip", f"建图槽位不足({len(observed)}),跳过锚点比对")
             return BoardAlignResult.NOOP
         anchor = self._compensation.board_anchor
