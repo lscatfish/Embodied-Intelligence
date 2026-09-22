@@ -2,13 +2,15 @@
 """本地语音服务 HTTP 端口占用检查。
 
 为 Web GUI「检查端口」按钮提供诊断：语音端口（9765）当前是否被占用、
-被哪个进程占用——EAI_BOX 侧第三方 SpeechReleaseServer 曾抢占语音端口
-（端口 8765 → 9765 迁移的动因），现场需要一眼看出端口落在谁手里。
+被哪个进程占用、被占用时建议改用哪个空闲端口——EAI_BOX 侧第三方
+SpeechReleaseServer 曾抢占语音端口（8765 → 9765 迁移的动因），端口被抢
+只能换端口，故诊断顺带给出可替代的空闲端口（仅提示，不自动改配置）。
 """
 
 from __future__ import annotations
 
 import os
+import socket
 import subprocess
 
 from embodied_agent.gui.ops.speech.service import LocalSpeechServiceManager
@@ -45,6 +47,30 @@ def process_name_by_pid(pid: int) -> str | None:
         return None
 
 
+def suggest_free_port(start: int, tries: int = 20) -> int | None:
+    """返回 start 之上第一个可 bind 的空闲端口，连续 tries 个不可用则 None。
+
+    bind 探测（非 connect）才能判定「本进程可绑定」；建议到实际改配之间
+    存在 TOCTOU 窗口，故只作提示，调用方不得据此自动改配置。
+    """
+    for candidate in range(start + 1, start + 1 + tries):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind(("", candidate))
+            except OSError:
+                continue
+            return candidate
+    return None
+
+
+def _with_port_suggestion(msg: str, port: int) -> str:
+    """占用态消息追加空闲端口建议；探测无果时原样返回。"""
+    suggested = suggest_free_port(port)
+    if suggested is None:
+        return msg
+    return f"{msg}；建议改用空闲端口 {suggested}（仅提示，不会自动修改配置）"
+
+
 class SpeechPortChecker:
     """组装本地语音 HTTP 端口占用报告。
 
@@ -68,7 +94,10 @@ class SpeechPortChecker:
                 "in_use": True,
                 "pid": pid,
                 "process_name": name,
-                "msg": f"端口 {port} 已被 {owner} 占用，语音服务无法绑定该端口，请先释放",
+                "msg": _with_port_suggestion(
+                    f"端口 {port} 已被 {owner} 占用，语音服务无法绑定该端口，请先释放",
+                    port,
+                ),
             }
         if self._service.is_running():
             return {
@@ -77,7 +106,10 @@ class SpeechPortChecker:
                 "in_use": True,
                 "pid": None,
                 "process_name": None,
-                "msg": f"端口 {port} 可连接但反查不到监听进程（权限不足或非 LISTENING 状态），疑似被占用",
+                "msg": _with_port_suggestion(
+                    f"端口 {port} 可连接但反查不到监听进程（权限不足或非 LISTENING 状态），疑似被占用",
+                    port,
+                ),
             }
         return {
             "ok": True,
