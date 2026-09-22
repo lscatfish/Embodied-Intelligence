@@ -68,6 +68,9 @@ class ScriptedSurfaceBackend(OpenCVDetectBackend):
     default_detections：DEFAULT_ONLY 受控回退（issue #1891）的脚本像素序列——
     detect_sync 被覆写为按序弹出，回退方法（detect_on_surface_default_prior）
     的解算与位置先验过滤仍走生产真实逻辑。
+
+    prior_detections：段 2 位置先验档（#1890）的脚本像素序列，覆写
+    _detect_prior_sync 按序弹出——世界尺寸门与位置门仍走生产真实逻辑。
     """
 
     detection = None  # 类属性遮蔽父类 property：实例可直接赋值（原位检查共用真实检测服务）
@@ -77,6 +80,7 @@ class ScriptedSurfaceBackend(OpenCVDetectBackend):
         frames: list[tuple[list, list]],
         stored: StoredCameraModel | None = None,
         default_detections: list[list[dict]] | None = None,
+        prior_detections: list[list[dict]] | None = None,
     ):
         self._frames = list(frames)
         self._stored = stored if stored is not None else _stored()
@@ -88,11 +92,15 @@ class ScriptedSurfaceBackend(OpenCVDetectBackend):
         self.calls = 0
         self.surfaces: list[str] = []
         self.default_detections = list(default_detections or [])
+        self.prior_detections = list(prior_detections or [])
 
     def detect_sync(self, path: str, color: str, waypoint: str | None = None, *, policy=None) -> list[dict]:
         if policy is SearchPolicy.DEFAULT_ONLY:
             return self.default_detections.pop(0) if self.default_detections else []
         return super().detect_sync(path, color, waypoint, policy=policy)
+
+    def _detect_prior_sync(self, path: str, color: str, waypoint: str) -> list[dict]:
+        return self.prior_detections.pop(0) if self.prior_detections else []
 
     def stored_model(self):
         return self._stored
@@ -508,6 +516,52 @@ class TestDefaultPriorFallback:
                     consistent_detection((0.462, 0.15), plane_touch_z=ANCHOR_TOUCH),
                 ]
             ],
+        )
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.SUPPORT_BLOCK,
+            expected_xy=(0.45, 0.15),
+        )
+        assert measurement.failure == "not_detected"
+        assert measurement.fallback is None
+
+    @pytest.mark.asyncio
+    async def test_prior_segment_rescues_side_face_merged_block(self):
+        """段 2（profile_prior，#1890 棕块案例）：默认域也救不了时，档案范围放宽
+        aspect 的位置先验档 + 世界尺寸门兜住「顶面+同宽侧面」粘连块。"""
+        backend = ScriptedSurfaceBackend(
+            [([], [])],
+            prior_detections=[[consistent_detection((0.453, 0.15), plane_touch_z=ANCHOR_TOUCH)]],
+        )
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.SUPPORT_BLOCK,
+            expected_xy=(0.45, 0.15),
+        )
+        assert measurement.failure is None
+        assert measurement.selected is not None
+        assert measurement.fallback == "profile_prior"
+        assert measurement.distance_m == pytest.approx(0.003, abs=0.001)
+
+    @pytest.mark.asyncio
+    async def test_prior_segment_world_size_gate_rejects(self):
+        """段 2 世界尺寸门：角点解算平均边长超块边长 ±25%（45mm > 37.5mm）即拒，
+        维持 not_detected——拦截多块粘连长条。"""
+        backend = ScriptedSurfaceBackend(
+            [([], []), ([], [])],
+            prior_detections=[[consistent_detection((0.453, 0.15), plane_touch_z=ANCHOR_TOUCH, size_mm=45.0)]],
         )
         service = _service(backend)
         geometry = service.geometry_snapshot()

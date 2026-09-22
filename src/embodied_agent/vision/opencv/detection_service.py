@@ -112,6 +112,25 @@ class DetectionService:
             detections = self._detector.detect(image, color_en)
         return detections, ("calibrated" if profile is not None else "default")
 
+    def detect_prior(
+        self,
+        image: np.ndarray,
+        color: str,
+        waypoint: str,
+        *,
+        aspect_floor: float = 0.80,
+    ) -> tuple[list[dict], str]:
+        """位置先验检测（#1890 棕块案例）：档案严格范围 + 面积窗，aspect 下限放宽。
+
+        只供受控回退链调用——调用方必须再做位置门与世界尺寸门。返回 (检出, 档案状态)。
+        """
+        color_en = to_en(color)
+        profile = self._color_profiles.profile_for(waypoint, color_en)
+        if profile is None:
+            return [], "default"
+        detections = self._detector.detect_prior(image, color_en, profile, aspect_floor=aspect_floor)
+        return detections, "calibrated"
+
     def detect_multi(
         self,
         image: np.ndarray,

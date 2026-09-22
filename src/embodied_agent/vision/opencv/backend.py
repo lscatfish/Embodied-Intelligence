@@ -410,40 +410,101 @@ class OpenCVDetectBackend:
         expected_xy: tuple[float, float],
         radius_m: float = _DEFAULT_PRIOR_RADIUS_M,
     ) -> OpenCVDetectionBatch | None:
-        """档案链空检出时的默认阈值受控回退（issue #1891）：同帧 DEFAULT_ONLY 复检。
+        """档案链空检出时的受控回退（issue #1891/#1890），两段都在同一帧上：
 
-        只采纳「expected±radius 内恰有一个候选」的结果——位置先验 + 唯一性双门
-        防默认域串色（区别于 issue #182 禁止的无条件全面回退）；无合格候选返回
-        None，调用方维持原 not_detected 语义。不重新拍照：复用失败批次的
-        image_path，同帧同位姿、按同一表面接触高度解算。
+        - 段 1（default_prior）：DEFAULT_ONLY 复检——救「H/S 漂出档案窗但仍在
+          默认域内」的块（22:08 青块，距期望 1.5mm 实证）。
+        - 段 2（profile_prior）：档案严格范围 + aspect 下限放宽 0.80——救
+          「顶面 + 同宽侧面被洗亮连成一体」的块（22:17 棕块，blob aspect 0.858；
+          双块长条 ≈0.5 仍拒）。世界尺寸门（角点解算平均边长 ∈ 块边长 ±25%）
+          拦截粘连超界的 blob。
+
+        两段共用「expected±radius 内恰有一个候选」的位置先验 + 唯一性门防串色
+        （区别于 issue #182 禁止的无条件全面回退）；无合格候选返回 None，调用方
+        维持原 not_detected 语义。不重新拍照：复用失败批次的 image_path，同帧
+        同位姿、按同一表面接触高度解算。
         """
         self._guard_geometry(geometry)
+        contact_z = geometry.contact_z(surface)
+
+        def solve(detections: list[dict]) -> OpenCVDetectionBatch:
+            return self._solve_batch(
+                geometry.model,
+                image_path,
+                color,
+                waypoint,
+                capture_pose,
+                surface.value,
+                [contact_z] * len(detections),
+                detections,
+            )
+
+        def accept(batch: OpenCVDetectionBatch, marker: str) -> OpenCVDetectionBatch | None:
+            near = [
+                index
+                for index, obj in enumerate(batch.objects)
+                if hypot(obj.x - expected_xy[0], obj.y - expected_xy[1]) <= radius_m
+            ]
+            if len(near) != 1:
+                return None
+            keep = near[0]
+            batch.objects = [batch.objects[keep]]
+            batch.detections = [batch.detections[keep]]
+            batch.color_profile = marker
+            return batch
+
+        # 段 1：默认阈值复检
         detections = await asyncio.to_thread(
             self.detect_sync, image_path, color, waypoint, policy=SearchPolicy.DEFAULT_ONLY
         )
-        contact_z = geometry.contact_z(surface)
-        batch = self._solve_batch(
-            geometry.model,
-            image_path,
-            color,
-            waypoint,
-            capture_pose,
-            surface.value,
-            [contact_z] * len(detections),
-            detections,
-        )
-        near = [
-            index
-            for index, obj in enumerate(batch.objects)
-            if hypot(obj.x - expected_xy[0], obj.y - expected_xy[1]) <= radius_m
-        ]
-        if len(near) != 1:
-            return None
-        keep = near[0]
-        batch.objects = [batch.objects[keep]]
-        batch.detections = [batch.detections[keep]]
-        batch.color_profile = "default_prior"
-        return batch
+        if detections:
+            accepted = accept(solve(detections), "default_prior")
+            if accepted is not None:
+                return accepted
+
+        # 段 2：档案范围 + 放宽 aspect 的位置先验检测（世界尺寸门）
+        prior_detections = await asyncio.to_thread(self._detect_prior_sync, image_path, color, waypoint)
+        if prior_detections:
+            prior_batch = solve(prior_detections)
+            try:
+                edge_mm = block_edge_m(to_en(color)) * 1000.0
+            except ValueError:
+                edge_mm = self._block_edge_mm
+            kept = []
+            for index, obj in enumerate(prior_batch.objects):
+                corners_px = [(float(px[0]), float(px[1])) for px in prior_batch.detections[index]["corners_px"]]
+                world = geometry.model.transform_points(corners_px, capture_pose=capture_pose, plane_touch_z=contact_z)
+                edges = [
+                    hypot(world[(i + 1) % 4][0] - world[i][0], world[(i + 1) % 4][1] - world[i][1]) for i in range(4)
+                ]
+                mean_edge = sum(edges) / 4.0
+                if edge_mm * 0.75 <= mean_edge <= edge_mm * 1.25:
+                    kept.append(index)
+            if kept:
+                accepted = accept(
+                    OpenCVDetectionBatch(
+                        objects=[prior_batch.objects[i] for i in kept],
+                        detections=[prior_batch.detections[i] for i in kept],
+                        image_path=prior_batch.image_path,
+                        plane=prior_batch.plane,
+                        color_profile=prior_batch.color_profile,
+                        calibration_pose=prior_batch.calibration_pose,
+                        capture_pose=prior_batch.capture_pose,
+                        displacement_xy_m=prior_batch.displacement_xy_m,
+                    ),
+                    "profile_prior",
+                )
+                if accepted is not None:
+                    return accepted
+        return None
+
+    def _detect_prior_sync(self, path: str, color: str, waypoint: str) -> list[dict]:
+        """段 2 像素检测（to_thread 执行）：imread + 位置先验检测。"""
+        image = cv2.imread(path)
+        if image is None:
+            raise FileNotFoundError(f"无法读取图像: {path}")
+        detections, _ = self._detection.detect_prior(image, color, waypoint)
+        return detections
 
     async def detect_colors_on_surface(
         self,

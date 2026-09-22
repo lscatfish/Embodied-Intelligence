@@ -804,9 +804,10 @@ class VisionService:
         全部落在承载足迹内——真实渲染/现场不达标必须报失败，不放宽到旧 20mm。
         层判别证据不足返回 layer_unresolved，不升级成实测高度。
 
-        空检出受控回退（issue #1891）：档案链空检出时以默认阈值同帧复检，
-        expected±20mm 内唯一候选才采纳（fallback="default_prior"）；无果维持
-        原重拍复核与 not_detected 语义。
+        空检出受控回退（issue #1891/#1890）：档案链空检出时同帧两段复检——默认阈值
+        （default_prior）与档案范围放宽 aspect 的位置先验档（profile_prior，带世界
+        尺寸门）；expected±20mm 内唯一候选才采纳；无果维持原重拍复核与 not_detected
+        语义。
         """
         if surface is ObservationSurface.SLOT:
             raise ValueError("measure_block_on_surface 不接受 SLOT 表面（槽面印刷层无块可测）")
@@ -841,7 +842,7 @@ class VisionService:
                 if fallback is not None:
                     batch = fallback
                     objects = fallback.objects
-                    fallback_used = "default_prior"
+                    fallback_used = fallback.color_profile
                     self._publish_batches({color: fallback})
                     if self._logger is not None:
                         self._logger.log(

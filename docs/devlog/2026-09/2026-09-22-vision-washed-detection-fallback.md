@@ -11,6 +11,19 @@ Hue 档案边界与 V 互斥上限沿用放宽档语义（低饱和像素 H 由�
 V 上限剥掉内部后残留的模糊边缘空环（外轮廓面积≈整块、方形约束全过）只有实心门
 拦得住（橙块经棕档案串色回归用例锁死）。
 
+### 2b. 位置先验段（操作者现场驳斥后补）：顶面+同宽侧面粘连（#1890 棕块）
+
+操作者对 22:17:30 采棕帧的目视判定（"它就是方形的，绿线对红线不对"）推翻了
+"邻块粘连长条"初判：逐行剖面实锤主体 y=667~1030 为 ~395×390 正方形，上方是
+**同宽（390px）、高 ~85px（恰一个块高的像素当量）的楔形**——棕块自己的侧面被
+洗亮后与顶面连成一个 390×455 掩码。颜色形态学无法分开同宽相连的顶/侧面
+（开运算、approxPolyDP 递增 epsilon 均实证无效：4 点近似 aspect 0.850 仍不过）。
+
+正解 = 位置先验分支：`ColorDetector.detect_prior`（档案严格范围+面积窗不变，
+aspect 下限 0.90→0.80，拒双块长条 ≈0.5）+ backend 段 2 世界尺寸门（角点解算
+平均边长 ∈ 块边长 ±25%）。22:17:30 帧端到端验证：marker=profile_prior，
+世界边长 35mm 过门（上限 37.5）。
+
 ### 2. 复检空检出默认阈值受控回退（backend.py + service.py）
 
 `measure_block_on_surface` 档案链空检出时：同帧 DEFAULT_ONLY 复检
@@ -30,8 +43,9 @@ not_detected 语义。`SurfaceMeasurement.fallback` 记录检出来源（"defaul
 
 - tests/embodied_agent/vision/test_opencv_detector_profile.py：泛白第四档 5 例
   （S 崩塌捞起 / H 漂出仍拒 / 纯灰不进 / V 互斥上限保持 / 健康块不变）
+  + 位置先验检测 4 例（侧面粘连收 / 双块长条拒 / 无档案抛错 / 健康块两路都收）
 - tests/embodied_agent/vision/test_surface_service.py：回退 4 例（命中 / 远候选拒 /
-  多候选拒 / 正常检出无标记）；既有橙经棕串色用例成为实心门回归锁
+  多候选拒 / 正常检出无标记）+ 段 2 两例（profile_prior 命中 / 世界尺寸门 45mm 拒）；既有橙经棕串色用例成为实心门回归锁
 - vision 413 passed / agent 552 passed / 其余目录全量通过
 
 ## 遗留

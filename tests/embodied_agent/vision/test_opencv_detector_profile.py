@@ -269,3 +269,58 @@ class TestWashedFallbackTier:
         img = hsv_block_image((150, 120, 150))
         results = ColorDetector().detect(img, EN_PURPLE, profile=self._purple_profile())
         assert len(results) == 1
+
+
+class TestDetectPrior:
+    """位置先验检测（#1890 棕块案例）：档案严格范围不变，aspect 下限放宽到 0.80——
+    救「顶面+同宽侧面被洗亮连成一体」的块；防线靠调用方的位置门+世界尺寸门。"""
+
+    def _square_with_wedge(self, wedge_px: int = 14, size_px: int = 60) -> np.ndarray:
+        """方块 + 顶面同宽楔形（模拟洗亮侧面粘连），同一 HSV。"""
+        img = np.zeros((480, 640, 3), dtype=np.uint8)
+        img[:] = (40, 40, 40)
+        bgr = tuple(int(v) for v in cv2.cvtColor(np.uint8([[(9, 86, 211)]]), cv2.COLOR_HSV2BGR)[0, 0])
+        x0, y0, x1, y1 = 290, 210, 350, 270
+        cv2.rectangle(img, (x0, y0), (x1, y1), bgr, -1)
+        cv2.fillPoly(
+            img,
+            [np.array([[x0, y0], [x1, y0], [x1 - wedge_px // 2, y0 - wedge_px], [x0 + wedge_px // 2, y0 - wedge_px]])],
+            bgr,
+        )
+        return img
+
+    def _brown_profile(self) -> dict:
+        return profile([{"H": (5, 13), "S": (54, 119), "V": (166, 255)}], area=(1500, 12000))
+
+    def test_side_face_merged_block_rescued(self):
+        """顶面+侧面粘连（aspect≈0.85）：detect 方形门拒，detect_prior 放宽档收。"""
+        img = self._square_with_wedge()
+        det = ColorDetector()
+        p = self._brown_profile()
+        assert det.detect(img, EN_PURPLE, profile=p) == []  # 0.90 门拒
+        results = det.detect_prior(img, EN_PURPLE, p)
+        assert len(results) == 1
+        assert abs(results[0]["center_u"] - 320) < 5
+        assert abs(results[0]["center_v"] - 240) < 12  # 楔形把中心略上移
+
+    def test_long_bar_still_rejected(self):
+        """双块粘连长条（aspect≈0.5）：放宽档仍拒——0.80 下限的意义。"""
+        bar = np.zeros((480, 640, 3), dtype=np.uint8)
+        bar[:] = (40, 40, 40)
+        bgr = tuple(int(v) for v in cv2.cvtColor(np.uint8([[(9, 86, 211)]]), cv2.COLOR_HSV2BGR)[0, 0])
+        cv2.rectangle(bar, (100, 210), (540, 270), bgr, -1)  # 440x60 长条
+        det = ColorDetector()
+        assert det.detect_prior(bar, EN_PURPLE, self._brown_profile()) == []
+
+    def test_requires_profile(self):
+        """位置先验检测必须带档案（无档案无严格范围可言）。"""
+        with pytest.raises(ValueError):
+            ColorDetector().detect_prior(hsv_block_image((9, 86, 211)), EN_PURPLE, None)
+
+    def test_healthy_square_preferred_by_normal_path(self):
+        """健康方块两条路都收（正常链路不受影响）。"""
+        img = hsv_block_image((9, 86, 211))
+        det = ColorDetector()
+        p = self._brown_profile()
+        assert len(det.detect(img, EN_PURPLE, profile=p)) == 1
+        assert len(det.detect_prior(img, EN_PURPLE, p)) == 1

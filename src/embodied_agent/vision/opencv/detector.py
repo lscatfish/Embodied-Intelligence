@@ -60,6 +60,9 @@ _PROFILE_FALLBACK_MAX_AREA_RATIO = 0.12
 # 色块顶面必须接近实心正方形；0.90 保留真实图片中透视最明显的完整色块（实测最低 0.907）。
 _BLOCK_MIN_RECTANGULARITY = 0.75
 _BLOCK_MIN_ASPECT_RATIO = 0.90
+# 位置先验检测的 aspect 下限（#1890 棕块案例）：顶面 + 同宽侧面（或贴邻块面）被洗亮
+# 连成一体时 blob 实测 aspect 0.858——0.80 收下单侧粘连、仍拒双块长条（≈0.5）。
+_PRIOR_ASPECT_FLOOR = 0.80
 # 泛白档 S 下限（issue #1890/#1891）：腕灯直射叠放顶面/反光会让整块 S 崩到 6~13、
 # V 偏暗（实测青块 S=148 < 放宽档下限 156、紫块 S=6），35 的放宽下限接不住。
 # Hue 边界与 V 互斥上限原样保留——低饱和像素的 H 由噪声主导，本档只救
@@ -97,6 +100,25 @@ class ColorDetector:
         color_upper = color.upper()
         hsv, image_shape, close_kernel = self._preprocess(image, allow_boost=profile is None)
         return self._detect_pipeline(hsv, image_shape, color_upper, profile, close_kernel)
+
+    def detect_prior(
+        self, image: np.ndarray, color: str, profile: dict | None, *, aspect_floor: float = _PRIOR_ASPECT_FLOOR
+    ) -> list[dict]:
+        """位置先验检测（#1890 棕块案例）：严格档范围 + 面积窗不变，仅放宽方形门的
+        aspect 下限——为「顶面+同宽侧面被洗亮连成一体」的块保留检出通道。
+
+        只供已知期望位的受控回退调用（backend 位置先验段）：调用方必须再做
+        expected±radius 位置门与世界尺寸门，本方法自身不设防线。aspect_floor
+        0.80 拒掉长条（两块粘连 aspect≈0.5），只收单侧粘连（实测 0.858）。
+        """
+        if profile is None:
+            raise ValueError("位置先验检测必须提供颜色档案（profile）")
+        hsv, image_shape, _ = self._preprocess(image, allow_boost=False)
+        matchers = profile.get("matchers")
+        if not isinstance(matchers, list):
+            raise ValueError(f"颜色档案 matchers 形态无效: {profile!r}")
+        results = self._detect_matchers(hsv, image_shape, matchers, require_block_shape=True, aspect_floor=aspect_floor)
+        return self.drop_contained(results)
 
     def detect_all(
         self,
@@ -212,9 +234,7 @@ class ColorDetector:
             }
             for m in relaxed_matchers
         ]
-        washed = self._detect_matchers(
-            hsv, image_shape, washed_matchers, require_block_shape=True, solid_only=True
-        )
+        washed = self._detect_matchers(hsv, image_shape, washed_matchers, require_block_shape=True, solid_only=True)
         return self.drop_contained(washed)
 
     def _detect_matchers(
@@ -225,8 +245,12 @@ class ColorDetector:
         *,
         require_block_shape: bool = False,
         solid_only: bool = False,
+        aspect_floor: float | None = None,
     ) -> list[dict]:
-        """逐匹配器检测并按中心去重；预处理结果在一次 detect 内复用。"""
+        """逐匹配器检测并按中心去重；预处理结果在一次 detect 内复用。
+
+        aspect_floor：方形门 aspect 下限覆盖（位置先验检测专用，None 用全局 0.90）。
+        """
         merged: list[dict] = []
         for m in matchers:
             for det in self._detect_with(
@@ -236,6 +260,7 @@ class ColorDetector:
                 area_window=m["area"],
                 require_block_shape=require_block_shape,
                 solid_only=solid_only,
+                aspect_floor=aspect_floor,
             ):
                 # 多匹配器命中同一块 → 去重（中心距 < _MATCHER_DEDUPE_PX）
                 if all(
@@ -312,6 +337,7 @@ class ColorDetector:
         require_block_shape: bool = False,
         close_kernel: int | None = None,
         solid_only: bool = False,
+        aspect_floor: float | None = None,
     ) -> list[dict]:
         """单组范围 + 单个面积窗口的检测管线；HSV 由 detect 预处理一次后传入。
 
@@ -319,6 +345,7 @@ class ColorDetector:
         solid_only: 实心性门（泛白档专用）——RETR_CCOMP 取带层级轮廓，含内部洞的
         空心轮廓直接拒绝。亮块被 V 互斥上限剥掉内部后残留的模糊边缘空环
         （外轮廓面积≈整块、方形约束全过）只有这道门拦得住。
+        aspect_floor: 方形门 aspect 下限覆盖（位置先验检测专用，None 用全局 0.90）。
         """
         mask = self._build_mask(hsv, ranges)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
@@ -362,7 +389,7 @@ class ColorDetector:
                 "area": float(area),
                 "corners_px": [(float(p[0]), float(p[1])) for p in corners],
             }
-            if require_block_shape and not self.is_square_block(detection):
+            if require_block_shape and not self._is_square(detection, aspect_floor):
                 continue
             results.append(detection)
 
@@ -372,6 +399,11 @@ class ColorDetector:
     @staticmethod
     def is_square_block(detection: dict) -> bool:
         """按最小外接矩形强制实心正方形，排除长方形、地面碎片、警示牌和半块掩码。"""
+        return ColorDetector._is_square(detection, _BLOCK_MIN_ASPECT_RATIO)
+
+    @staticmethod
+    def _is_square(detection: dict, aspect_floor: float | None) -> bool:
+        """方形门单点（aspect 下限可覆盖——位置先验检测专用，None 用全局 0.90）。"""
         corners = np.array(detection["corners_px"], dtype=np.float32)
         side_a = float(np.linalg.norm(corners[1] - corners[0]))
         side_b = float(np.linalg.norm(corners[2] - corners[1]))
@@ -379,7 +411,8 @@ class ColorDetector:
             return False
         rectangularity = detection["area"] / (side_a * side_b)
         aspect_ratio = min(side_a, side_b) / max(side_a, side_b)
-        return rectangularity >= _BLOCK_MIN_RECTANGULARITY and aspect_ratio >= _BLOCK_MIN_ASPECT_RATIO
+        floor = _BLOCK_MIN_ASPECT_RATIO if aspect_floor is None else aspect_floor
+        return rectangularity >= _BLOCK_MIN_RECTANGULARITY and aspect_ratio >= floor
 
     def _build_mask(self, hsv: np.ndarray, ranges: list[dict]) -> np.ndarray:
         mask = np.zeros(hsv.shape[:2], dtype=np.uint8)
