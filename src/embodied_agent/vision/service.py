@@ -796,12 +796,15 @@ class VisionService:
         surface: ObservationSurface,
         expected_xy: tuple[float, float],
         support: SupportFootprint | None = None,
+        reference_angle_deg: float | None = None,
     ) -> SurfaceMeasurement:
         """表面测量（issue #1813）：检测 → 双帧复核 → 最近点 → 层判别 → 复检门。
 
         复检门（SurfaceMeasurePolicy 构造注入，中心门 10mm/角 2°/足迹 1mm）：
         中心误差 ≤10mm；承载足迹在场时上层块角差 ≤2°（mod 90 语义）且四角
         全部落在承载足迹内——真实渲染/现场不达标必须报失败，不放宽到旧 20mm。
+        入槽复检经 reference_angle_deg 传当步槽建档角（issue #1892：槽/块两链
+        各自亚度级准，跨链比角有意义——+3° 级扭转若再发生第一步即拦下）。
         层判别证据不足返回 layer_unresolved，不升级成实测高度。
 
         空检出受控回退（issue #1891/#1890）：档案链空检出时同帧两段复检——默认阈值
@@ -875,6 +878,11 @@ class VisionService:
             elif distance > policy.center_tolerance_m:
                 failure = "out_of_tolerance"
             angle_delta: float | None = None
+            if failure is None and support is None and reference_angle_deg is not None:
+                # 入槽复检角度门（issue #1892）：块复检角 vs 当步槽建档角
+                angle_delta = stack_angle_delta_deg(wrapped.angle, reference_angle_deg)
+                if abs(angle_delta) > policy.angle_tolerance_deg:
+                    failure = "out_of_tolerance"
             if failure is None and support is not None:
                 angle_delta = stack_angle_delta_deg(wrapped.angle, support.angle_deg)
                 if abs(angle_delta) > policy.angle_tolerance_deg:

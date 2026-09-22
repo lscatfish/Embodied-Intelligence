@@ -177,6 +177,7 @@ class AssemblySequence:
         self._cancel.checkpoint()
 
         # 动作 7：S+H 复检（验证块落在槽内底层块顶表面，禁止「槽消失即成功」）
+        # 角度门参照 = 当步槽建档角（issue #1892：放置 yaw 已改用槽实测角，复检同口径闭环）
         await self.goto_area_obs("target", motion, reobserve=True)
         recheck = await self._measure_placed(
             motion,
@@ -190,6 +191,7 @@ class AssemblySequence:
                 target_kind=task.target_kind,
                 target_color=target_color,
             ),
+            reference_angle_deg=tray.angle,
         )
         state.recheck_measurement = recheck  # 深查落点证据帧（工包 F）
         state.phase = AssemblyPhase.RECHECKED
@@ -450,8 +452,13 @@ class AssemblySequence:
         geometry: TaskGeometry,
         stage: TaskImageStage,
         support: SupportFootprint | None = None,
+        reference_angle_deg: float | None = None,
     ) -> SurfaceMeasurement:
-        """放置后表面复检（S+H / S+2H，C 的 measure 单点；复检门内建于服务）。"""
+        """放置后表面复检（S+H / S+2H，C 的 measure 单点；复检门内建于服务）。
+
+        入槽复检传 reference_angle_deg=当步槽建档角（issue #1892 角度门）；
+        承载复测/叠放复检不传（叠放角度门走 support 通道）。
+        """
         with image_stage_scope(self._vision, stage):
             return await self._require_measurement().measure_on_surface(
                 color,
@@ -460,6 +467,7 @@ class AssemblySequence:
                 surface=surface,
                 expected_xy=expected_xy,
                 support=support,
+                reference_angle_deg=reference_angle_deg,
                 motion=motion,
             )
 

@@ -47,7 +47,6 @@ def _wire(service, *, robot, vision):
         snapshot = service.correction_snapshot(tray_key)
         return PlacementCorrectionStack(
             learned_yaw_deg=snapshot.learned_yaw_deg,
-            board_yaw_deg=snapshot.board_yaw_deg,
             tool_push_correction=snapshot.tool_push_correction,
         )
 

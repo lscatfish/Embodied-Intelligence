@@ -403,6 +403,54 @@ class TestMeasureBlockOnSurface:
         assert measurement.angle_delta_deg == pytest.approx(10.0, abs=1.0)
 
     @pytest.mark.asyncio
+    async def test_tray_recheck_angle_within_gate_passes(self):
+        """入槽复检角度门（issue #1892）：块复检角与槽建档角差 ≤2° → 通过并记录差值。"""
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        obj, det = _detection_at((0.45, 0.15), ObservationSurface.SUPPORT_BLOCK, geometry)
+        obj.angle = 3.5
+        backend._frames = [([obj], [det])]
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.SUPPORT_BLOCK,
+            expected_xy=(0.45, 0.15),
+            reference_angle_deg=3.0,
+        )
+        assert measurement.failure is None
+        assert measurement.angle_delta_deg == pytest.approx(0.5, abs=1e-9)
+
+    @pytest.mark.asyncio
+    async def test_tray_recheck_angle_over_gate_fails(self):
+        """入槽复检角度门（issue #1892 现场重现）：槽 +2.98° 块 +0.76° → 差 2.22° 超 2° 门拦下。
+
+        2026-09-21 22:26 轮六块物理扭转 +3.0~+4.1° 静默通过复检，即因入槽侧
+        此前无角度门；本测试锁该回归。
+        """
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        obj, det = _detection_at((0.45, 0.15), ObservationSurface.SUPPORT_BLOCK, geometry)
+        obj.angle = 0.76
+        backend._frames = [([obj], [det])]
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.SUPPORT_BLOCK,
+            expected_xy=(0.45, 0.15),
+            reference_angle_deg=2.98,
+        )
+        assert measurement.failure == "out_of_tolerance"
+        assert measurement.angle_delta_deg == pytest.approx(-2.22, abs=1e-9)
+
+    @pytest.mark.asyncio
     async def test_out_of_support_footprint_fails(self):
         """上层块四角越出承载足迹（>1mm 容差）：越界失败（中心仍对齐）。"""
         backend = ScriptedSurfaceBackend([])

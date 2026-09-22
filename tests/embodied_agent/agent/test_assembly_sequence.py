@@ -157,7 +157,7 @@ class SurfaceSequenceVision:
     # ─── 测量 ───
 
     async def measure_block_on_surface(
-        self, color, capture_pose, *, waypoint, geometry, surface, expected_xy, support=None
+        self, color, capture_pose, *, waypoint, geometry, surface, expected_xy, support=None, reference_angle_deg=None
     ):
         self.measure_calls.append((color, surface, expected_xy))
         failure = self._measure_failures.get(surface.value)
@@ -171,11 +171,17 @@ class SurfaceSequenceVision:
                 assessment=None,
                 failure=failure,
             )
+        # 世界自洽（#1892 角度门）：入槽复检（带槽角参照）的块与槽对齐；
+        # 承载复测（无参照）保持承载块常量角
+        if reference_angle_deg is not None:
+            angle = reference_angle_deg
+        else:
+            angle = SUPPORT_ANGLE if surface is ObservationSurface.SUPPORT_BLOCK else SOURCE_ANGLE
         obj = BlockObject(
             x=expected_xy[0],
             y=expected_xy[1],
             z=geometry.contact_z(surface),
-            angle=SUPPORT_ANGLE if surface is ObservationSurface.SUPPORT_BLOCK else SOURCE_ANGLE,
+            angle=angle,
             color=color,
             capture_pose=capture_pose,
         )
