@@ -60,6 +60,16 @@ def _service(backend) -> VisionService:
     return VisionService(None, backend)
 
 
+class _LogRecorder:
+    """AgentLogger 最小 fake：只记 (module, action, message) 三元组。"""
+
+    def __init__(self):
+        self.lines: list[tuple[str, str, str]] = []
+
+    def log(self, module: str, action: str, message: str, level: str = "info") -> None:
+        self.lines.append((module, action, message))
+
+
 class TestMeasurePlacement:
     @pytest.mark.asyncio
     async def test_within_tolerance_returns_measurement(self):
@@ -97,6 +107,24 @@ class TestMeasurePlacement:
         assert result.measured is obj
         assert result.distance_m == pytest.approx(0.05)
         assert result.image_path == "/fake/frame1.jpg"
+
+    @pytest.mark.asyncio
+    async def test_out_of_tolerance_logs_four_values(self):
+        """复检失败四值结构化日志（issue #1889）：expected/measured/distance/容差一行可读。"""
+        obj = VisionObject(x=0.45, y=0.20, z=0.06, angle=0.0)
+        backend = _ScriptedMeasureBackend([[obj]])
+        recorder = _LogRecorder()
+        await VisionService(None, backend, logger=recorder).measure_placement(
+            EN_RED, _POSE, waypoint=TARGET_AREA_OBS, expected_xy=_EXPECTED
+        )
+        # @logged 装饰器另有 调用/完成 行，按 action 取四值行
+        recheck_lines = [line for line in recorder.lines if line[1] == "recheck_failed"]
+        assert len(recheck_lines) == 1
+        _module, _action, message = recheck_lines[0]
+        assert "expected (400.0,200.0)mm" in message
+        assert "measured (450.0,200.0)mm" in message
+        assert "distance 50.0mm" in message
+        assert "容差门 20mm" in message
 
     @pytest.mark.asyncio
     async def test_double_frame_recovers_single_frame_miss(self):

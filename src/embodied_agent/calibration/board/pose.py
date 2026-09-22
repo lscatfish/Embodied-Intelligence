@@ -2,8 +2,11 @@
 """托盘整板位姿估计（issue #273，ADR 0011）。
 
 纯函数域：观测六槽 constellation + 锚点 constellation → 整板刚体变换 M（平移 + 旋转，无缩放）。
-六槽颜色互异，观测与锚点的对应关系天然无歧义；特征不足或几何矛盾时诚实声明
-不可重建（返回 None），不勉强估计（#268「数据不足诚实声明」原则）。
+六槽颜色互异，观测与锚点的对应关系天然无歧义；两点即唯一确定 M——两点连线
+方向钉死旋转角、平移随之唯一，镜像解属反射变换（物理板只能平移+旋转，标记
+点集手性使镜像不可达，issue #1889 论证）；短基线两点角度噪声不可控，拒绝。
+特征不足或几何矛盾时诚实声明不可重建（返回 None），不勉强估计（#268「数据
+不足诚实声明」原则）。
 
 施加器（issue #388，母 issue #368 收编）：BoardTransform 施加语义的唯一实现地——
 点集/点列表随 M 变换（apply_points/apply_point_list）、框角集按真实 Δθ 叠加后
@@ -25,6 +28,10 @@ from robot_protocol.placement_math import mean_frame_angle_deg, wrap_yaw_deviati
 _INLIER_THRESHOLD_M = 0.02
 # 框角交叉验证容差（度）：constellation 旋转（mod 90 后）与框角集体跳变超过它 = 刚体不可能
 _FRAME_CROSSCHECK_DEG = 8.0
+# 两点定板的最短基线（米）：旋转角由两点连线方向唯一钉死，角度噪声 ≈ √2·检测噪声/基线；
+# 噪声 ~3mm、基线低于一个槽距（2026-09-21 实测托盘槽间距 ~110mm）时角度误差超 2°，
+# 在 0.2m 板半径上放大到 >7mm——拒绝估计（诚实声明，宁缺毋滥）
+_MIN_PAIR_BASELINE_M = 0.10
 
 # 施加器键类型：键语义无关（中文内部键/英文槽键都是调用方的事），原样保留
 _KeyT = TypeVar("_KeyT")
@@ -113,14 +120,16 @@ def estimate_board_transform(
     *,
     observed: Mapping[str, SlotObservation],
     anchor: Mapping[str, SlotObservation],
-    min_inliers: int = 3,
+    min_inliers: int = 2,
 ) -> BoardTransform | None:
     """估计整板刚体变换；特征不足/几何矛盾返回 None（诚实声明不可重建）。
 
-    对应关系由槽位颜色天然给出。离群槽（如残留块误识别，偏差远超检测噪声）
-    剔除一轮后重拟合；最终 inlier 不足 min_inliers 视为不可重建。
-    框角交叉验证：constellation 旋转（mod 90）与框角集体跳变矛盾 = 刚体不可能，
-    判定检测伪影，返回 None。
+    对应关系由槽位颜色天然给出；两个槽即唯一确定刚体变换（连线方向钉死
+    旋转角，镜像解是反射、物理不可达——issue #1889 手性论证），但两点基线
+    短于 ``_MIN_PAIR_BASELINE_M`` 时角度噪声不可控，拒绝。离群槽（如残留块
+    误识别，偏差远超检测噪声）剔除一轮后重拟合；最终 inlier 不足
+    min_inliers 视为不可重建。框角交叉验证：constellation 旋转（mod 90）与
+    框角集体跳变矛盾 = 刚体不可能，判定检测伪影，返回 None。
     """
     keys = [key for key in observed if key in anchor]
     if len(keys) < min_inliers:
@@ -143,6 +152,13 @@ def estimate_board_transform(
     # 刚性板的有效估计必须解释过半观测：对半分裂（如 3 槽动 3 槽不动）时
     # 贪心会退化为只拟合一簇，多数原则把这种情况挡在跟随之外
     if len(pairs) * 2 <= total_matched and len(pairs) < total_matched:
+        return None
+    # 基线护栏（两点定板，无论原生两槽还是剔除后剩两内点）：短基线旋转
+    # 噪声不可控，宁可不估
+    if (
+        len(pairs) == 2
+        and math.dist((pairs[0][0].x_m, pairs[0][0].y_m), (pairs[1][0].x_m, pairs[1][0].y_m)) < _MIN_PAIR_BASELINE_M
+    ):
         return None
 
     rotation_deg = transform[2]

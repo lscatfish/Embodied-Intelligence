@@ -102,10 +102,45 @@ class TestEstimateBoardTransform:
         assert result.dy_m == pytest.approx(0.005, abs=0.002)
         assert result.rotation_deg == pytest.approx(6.0, abs=0.5)
 
-    def test_insufficient_slots_declared_not_reconstructable(self):
+    def test_single_slot_declared_not_reconstructable(self):
+        """单槽旋转角完全自由（连线不存在），手性救不了——诚实拒算。"""
         moved = _rigid_moved(_anchor(), dx_m=0.03, dy_m=0.0, rotation_deg=0.0)
-        partial = {key: moved[key] for key in _TRAY_KEYS[:2]}
+        partial = {key: moved[key] for key in _TRAY_KEYS[:1]}
         assert estimate_board_transform(observed=partial, anchor=_anchor()) is None
+
+    def test_two_slots_short_baseline_rejected(self):
+        """两槽基线 85mm（一个槽距内）< 0.10m 护栏：旋转噪声不可控，拒绝。"""
+        moved = _rigid_moved(_anchor(), dx_m=0.03, dy_m=0.0, rotation_deg=0.0)
+        adjacent = {key: moved[key] for key in ("T_RED", "T_ORANGE")}
+        assert estimate_board_transform(observed=adjacent, anchor=_anchor()) is None
+
+    def test_two_diagonal_slots_lock_transform(self):
+        """两点即唯一确定刚体变换（#1889 手性论证）：颜色对应钉死连线方向 →
+        旋转角唯一（镜像解会给 -10°，属反射、物理不可达，被唯一排除）。"""
+        anchor = _anchor()
+        center = (0.40 + _SLOT_STEP_M, -0.10 + _SLOT_STEP_M / 2)
+        moved = _rigid_moved(anchor, dx_m=0.02, dy_m=-0.01, rotation_deg=10.0, origin=center)
+        diagonal = {key: moved[key] for key in ("T_RED", "T_PURPLE")}  # 对角基线 ~190mm
+        result = estimate_board_transform(observed=diagonal, anchor=anchor)
+        assert result is not None
+        assert result.rotation_deg == pytest.approx(10.0, abs=1e-9)
+        assert result.inlier_count == 2
+        # 绕板心旋转 ≡ 绕原点旋转 + 平移：以 apply_point 逐槽还原为独立判据
+        # （全板其余四槽也随 M 还原——两点反推全板，且方向/手性正确）
+        for key, slot in anchor.items():
+            assert result.apply_point(slot.x_m, slot.y_m) == pytest.approx((moved[key].x_m, moved[key].y_m), abs=1e-9)
+
+    def test_two_slots_gross_mismatch_rejected(self):
+        """两点颜色认错（间距对不上刚体）→ 残差爆 → 诚实拒算，不给错解。"""
+        anchor = _anchor()
+        moved = _rigid_moved(anchor, dx_m=0.02, dy_m=0.0, rotation_deg=0.0)
+        wrong = {
+            "T_RED": moved["T_RED"],
+            "T_PURPLE": SlotObservation(
+                x_m=moved["T_PURPLE"].x_m + 0.089, y_m=moved["T_PURPLE"].y_m, frame_angle_deg=5.0
+            ),
+        }
+        assert estimate_board_transform(observed=wrong, anchor=anchor) is None
 
     def test_outlier_slot_excluded(self):
         """单槽 89mm 离群（残留块误识别场景）：剔除后由其余 5 槽给出估计。"""
