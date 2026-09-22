@@ -26,7 +26,7 @@ from embodied_agent.camera.model import GlobalCameraModel  # noqa: E402
 from embodied_agent.camera.store import PlaneArchives, StoredCameraModel  # noqa: E402
 from embodied_agent.vision.models import VisionObject  # noqa: E402
 from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch  # noqa: E402
-from embodied_agent.vision.opencv.detection_service import DetectionService  # noqa: E402
+from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy  # noqa: E402
 from embodied_agent.vision.service import VisionService  # noqa: E402
 from embodied_agent.vision.surface_geometry import (  # noqa: E402
     GeometryChangedError,
@@ -63,16 +63,36 @@ def _stored(archives: PlaneArchives | None = PlaneArchives(slot_floor_touch_z=SL
 
 
 class ScriptedSurfaceBackend(OpenCVDetectBackend):
-    """脚本表面检测 fake：逐帧返回预设 (objects, detections)；伪造指纹与模型快照。"""
+    """脚本表面检测 fake：逐帧返回预设 (objects, detections)；伪造指纹与模型快照。
+
+    default_detections：DEFAULT_ONLY 受控回退（issue #1891）的脚本像素序列——
+    detect_sync 被覆写为按序弹出，回退方法（detect_on_surface_default_prior）
+    的解算与位置先验过滤仍走生产真实逻辑。
+    """
 
     detection = None  # 类属性遮蔽父类 property：实例可直接赋值（原位检查共用真实检测服务）
 
-    def __init__(self, frames: list[tuple[list, list]], stored: StoredCameraModel | None = None):
+    def __init__(
+        self,
+        frames: list[tuple[list, list]],
+        stored: StoredCameraModel | None = None,
+        default_detections: list[list[dict]] | None = None,
+    ):
         self._frames = list(frames)
         self._stored = stored if stored is not None else _stored()
-        self.detection = DetectionService()
+        # _detection 供父类内部（_solve_batch 的 color_profiles 取用链）；
+        # detection 实例属性供原位检查（backend.detection）——两者同一实例
+        service = DetectionService()
+        self._detection = service
+        self.detection = service
         self.calls = 0
         self.surfaces: list[str] = []
+        self.default_detections = list(default_detections or [])
+
+    def detect_sync(self, path: str, color: str, waypoint: str | None = None, *, policy=None) -> list[dict]:
+        if policy is SearchPolicy.DEFAULT_ONLY:
+            return self.default_detections.pop(0) if self.default_detections else []
+        return super().detect_sync(path, color, waypoint, policy=policy)
 
     def stored_model(self):
         return self._stored
@@ -421,6 +441,107 @@ class TestMeasureBlockOnSurface:
         assert measurement.failure == "not_detected"
         assert measurement.selected is None
         assert backend.calls == 2
+
+
+class TestDefaultPriorFallback:
+    """空检出受控回退（issue #1891）：档案链空 → 默认阈值同帧复检，
+    expected±20mm 唯一候选才采纳；远候选/多候选维持 not_detected。"""
+
+    @pytest.mark.asyncio
+    async def test_fallback_rescues_empty_detection(self):
+        """档案链空检出 + 默认阈值恰有期望位近旁唯一候选 → 复检经回退通过。
+
+        场景锚定 22:08 现场（青块叠放 S 崩塌漏检→halted）：回退命中即免恢复链。"""
+        backend = ScriptedSurfaceBackend(
+            [([], [])],
+            default_detections=[[consistent_detection((0.453, 0.15), plane_touch_z=ANCHOR_TOUCH)]],
+        )
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.SUPPORT_BLOCK,
+            expected_xy=(0.45, 0.15),
+        )
+        assert measurement.failure is None
+        assert measurement.selected is not None
+        assert measurement.fallback == "default_prior"
+        assert measurement.distance_m == pytest.approx(0.003, abs=0.001)
+        assert backend.calls == 1  # 未触发重拍：同帧回退直接闭环
+
+    @pytest.mark.asyncio
+    async def test_far_candidate_rejected_as_not_detected(self):
+        """默认域候选离期望 60mm（如异位同色托盘，#1889 场景）：半径门外，
+        回退不采纳，维持双帧复核 + not_detected。"""
+        backend = ScriptedSurfaceBackend(
+            [([], []), ([], [])],
+            default_detections=[[consistent_detection((0.51, 0.15), plane_touch_z=ANCHOR_TOUCH)]],
+        )
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.SUPPORT_BLOCK,
+            expected_xy=(0.45, 0.15),
+        )
+        assert measurement.failure == "not_detected"
+        assert measurement.selected is None
+        assert measurement.fallback is None
+        assert backend.calls == 2
+
+    @pytest.mark.asyncio
+    async def test_ambiguous_near_candidates_rejected(self):
+        """期望±20mm 内两个默认域候选：唯一性门不满足 → 不猜，维持 not_detected。"""
+        backend = ScriptedSurfaceBackend(
+            [([], []), ([], [])],
+            default_detections=[
+                [
+                    consistent_detection((0.45, 0.15), plane_touch_z=ANCHOR_TOUCH),
+                    consistent_detection((0.462, 0.15), plane_touch_z=ANCHOR_TOUCH),
+                ]
+            ],
+        )
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.SUPPORT_BLOCK,
+            expected_xy=(0.45, 0.15),
+        )
+        assert measurement.failure == "not_detected"
+        assert measurement.fallback is None
+
+    @pytest.mark.asyncio
+    async def test_normal_detection_has_no_fallback_marker(self):
+        """档案链正常命中的测量不带回退标记（来源可追溯）。"""
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        obj, det = _detection_at((0.45, 0.15), ObservationSurface.SUPPORT_BLOCK, geometry)
+        backend._frames = [([obj], [det])]
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.SUPPORT_BLOCK,
+            expected_xy=(0.45, 0.15),
+        )
+        assert measurement.failure is None
+        assert measurement.fallback is None
 
 
 class TestBuildStackTarget:

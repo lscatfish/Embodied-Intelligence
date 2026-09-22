@@ -60,6 +60,12 @@ _PROFILE_FALLBACK_MAX_AREA_RATIO = 0.12
 # 色块顶面必须接近实心正方形；0.90 保留真实图片中透视最明显的完整色块（实测最低 0.907）。
 _BLOCK_MIN_RECTANGULARITY = 0.75
 _BLOCK_MIN_ASPECT_RATIO = 0.90
+# 泛白档 S 下限（issue #1890/#1891）：腕灯直射叠放顶面/反光会让整块 S 崩到 6~13、
+# V 偏暗（实测青块 S=148 < 放宽档下限 156、紫块 S=6），35 的放宽下限接不住。
+# Hue 边界与 V 互斥上限原样保留——低饱和像素的 H 由噪声主导，本档只救
+# 「Hue 仍在窗内、仅 S 崩塌」的块；Hue 已漂出窗（#1890 实测同块 H 跨全色轮）
+# 任何 H 窗都救不了，归位置先验类方案。
+_WASHED_FALLBACK_MIN_S = 5
 
 
 class ColorDetector:
@@ -192,7 +198,24 @@ class ColorDetector:
             scale_matchers,
             require_block_shape=True,
         )
-        return self.drop_contained(scale_fallback)
+        if scale_fallback:
+            return self.drop_contained(scale_fallback)
+
+        # 泛白第四档（issue #1890/#1891）：三级全空才启用——S 下限直降 5 再试一次，
+        # 只为捞回「Hue 仍在窗内、饱和度被光照洗掉」的块；防线 = Hue 档案边界 +
+        # V 互斥上限（沿用放宽档语义）+ 实心性门（亮块被 V 上限剥掉内部后残留的
+        # 模糊边缘空环在此拦截）+ 方形约束 + 面积窗。
+        washed_matchers = [
+            {
+                "ranges": [dict(r, S=(_WASHED_FALLBACK_MIN_S, r["S"][1])) for r in m["ranges"]],
+                "area": m["area"],
+            }
+            for m in relaxed_matchers
+        ]
+        washed = self._detect_matchers(
+            hsv, image_shape, washed_matchers, require_block_shape=True, solid_only=True
+        )
+        return self.drop_contained(washed)
 
     def _detect_matchers(
         self,
@@ -201,6 +224,7 @@ class ColorDetector:
         matchers: list[dict],
         *,
         require_block_shape: bool = False,
+        solid_only: bool = False,
     ) -> list[dict]:
         """逐匹配器检测并按中心去重；预处理结果在一次 detect 内复用。"""
         merged: list[dict] = []
@@ -211,6 +235,7 @@ class ColorDetector:
                 m["ranges"],
                 area_window=m["area"],
                 require_block_shape=require_block_shape,
+                solid_only=solid_only,
             ):
                 # 多匹配器命中同一块 → 去重（中心距 < _MATCHER_DEDUPE_PX）
                 if all(
@@ -286,17 +311,30 @@ class ColorDetector:
         *,
         require_block_shape: bool = False,
         close_kernel: int | None = None,
+        solid_only: bool = False,
     ) -> list[dict]:
         """单组范围 + 单个面积窗口的检测管线；HSV 由 detect 预处理一次后传入。
 
         close_kernel: 闭运算核大小覆盖（洗白增强场景掩码碎裂需更大核），None 用默认。
+        solid_only: 实心性门（泛白档专用）——RETR_CCOMP 取带层级轮廓，含内部洞的
+        空心轮廓直接拒绝。亮块被 V 互斥上限剥掉内部后残留的模糊边缘空环
+        （外轮廓面积≈整块、方形约束全过）只有这道门拦得住。
         """
         mask = self._build_mask(hsv, ranges)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         close_size = close_kernel if close_kernel is not None else (7 if require_block_shape else 5)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((close_size, close_size), np.uint8))
 
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if solid_only:
+            contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+            contours = [
+                cnt
+                for index, cnt in enumerate(contours)
+                if hierarchy[0][index][3] == -1  # 只取外层轮廓（洞自身的轮廓不带洞，须排除）
+                and hierarchy[0][index][2] == -1  # 无子洞 = 实心
+            ]
+        else:
+            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
         img_area = image_shape[0] * image_shape[1]
         results = []

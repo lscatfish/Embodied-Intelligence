@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from math import hypot
 
 import cv2
 
@@ -40,6 +41,11 @@ PLANE_SLOT_FLOOR = "slot_floor"
 # 朝向闸（度）：整套线性模型的前提是「拍照朝向 = 标定朝向」（ADR 0014
 # 观测 RZ 锁定），超限说明示教点被改/走错点位/臂故障——宁可停不猜
 _ORIENTATION_LIMIT_DEG = 1.0
+
+# 默认阈值受控回退的候选半径（issue #1891）：放置成功时块贴着期望位（现场实测
+# 偏差 0.5~1.5mm），20mm = 复检中心门 10mm 的 2 倍，容得下轻微放置散布，又远小于
+# 托盘间距（≥60mm），位置先验防默认域串色全靠这道门。
+_DEFAULT_PRIOR_RADIUS_M = 0.02
 
 
 class CalibrationNotReadyError(RuntimeError):
@@ -392,6 +398,53 @@ class OpenCVDetectBackend:
             detections,
         )
 
+    async def detect_on_surface_default_prior(
+        self,
+        color: str,
+        waypoint: str,
+        capture_pose: RobotPose,
+        *,
+        geometry: TaskGeometry,
+        surface: ObservationSurface,
+        image_path: str,
+        expected_xy: tuple[float, float],
+        radius_m: float = _DEFAULT_PRIOR_RADIUS_M,
+    ) -> OpenCVDetectionBatch | None:
+        """档案链空检出时的默认阈值受控回退（issue #1891）：同帧 DEFAULT_ONLY 复检。
+
+        只采纳「expected±radius 内恰有一个候选」的结果——位置先验 + 唯一性双门
+        防默认域串色（区别于 issue #182 禁止的无条件全面回退）；无合格候选返回
+        None，调用方维持原 not_detected 语义。不重新拍照：复用失败批次的
+        image_path，同帧同位姿、按同一表面接触高度解算。
+        """
+        self._guard_geometry(geometry)
+        detections = await asyncio.to_thread(
+            self.detect_sync, image_path, color, waypoint, policy=SearchPolicy.DEFAULT_ONLY
+        )
+        contact_z = geometry.contact_z(surface)
+        batch = self._solve_batch(
+            geometry.model,
+            image_path,
+            color,
+            waypoint,
+            capture_pose,
+            surface.value,
+            [contact_z] * len(detections),
+            detections,
+        )
+        near = [
+            index
+            for index, obj in enumerate(batch.objects)
+            if hypot(obj.x - expected_xy[0], obj.y - expected_xy[1]) <= radius_m
+        ]
+        if len(near) != 1:
+            return None
+        keep = near[0]
+        batch.objects = [batch.objects[keep]]
+        batch.detections = [batch.detections[keep]]
+        batch.color_profile = "default_prior"
+        return batch
+
     async def detect_colors_on_surface(
         self,
         colors: list[str],
@@ -482,13 +535,21 @@ class OpenCVDetectBackend:
         """颜色标定页用：全 6 色扫描汇总候选色块（委托 DetectionService，策略=档案∪默认并集）。"""
         return self._detection.find_candidates(image, waypoint)
 
-    def detect_sync(self, path: str, color: str, waypoint: str | None = None) -> list[dict]:
-        """同步检测（在 to_thread 中执行，不阻塞事件循环）。waypoint 有颜色档案时按档案过滤。"""
+    def detect_sync(
+        self, path: str, color: str, waypoint: str | None = None, *, policy: SearchPolicy | None = None
+    ) -> list[dict]:
+        """同步检测（在 to_thread 中执行，不阻塞事件循环）。waypoint 有颜色档案时按档案过滤。
+
+        policy：显式搜索策略覆盖（受控回退传 DEFAULT_ONLY，issue #1891）；缺省维持
+        PROFILE_THEN_DEFAULT 工作检测语义。
+        """
         image = cv2.imread(path)
         if image is None:
             raise FileNotFoundError(f"无法读取图像: {path}")
         # 工作检测策略=仅档案（无档案回退默认阈值）
-        detections, _ = self._detection.detect(image, color, waypoint, policy=SearchPolicy.PROFILE_THEN_DEFAULT)
+        detections, _ = self._detection.detect(
+            image, color, waypoint, policy=policy or SearchPolicy.PROFILE_THEN_DEFAULT
+        )
         return detections
 
     def detect_multi_sync(

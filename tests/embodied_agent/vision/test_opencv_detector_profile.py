@@ -231,3 +231,41 @@ class TestPerSampleMatchers:
         assert len(results) == 2
         centers = sorted(round(d["center_u"]) for d in results)
         assert centers == [320, 560]
+
+
+class TestWashedFallbackTier:
+    """泛白第四档（issue #1890/#1891）：三级（严格/S-V 放宽/去面积窗）全空时
+    S 下限直降 5 再试一次，只救「Hue 仍在窗内、饱和度被光照洗掉」的块；
+    Hue 档案边界与 V 互斥上限不放宽（低饱和像素 H 由噪声主导，放宽即串色）。"""
+
+    def _purple_profile(self) -> dict:
+        return profile([{"H": (145, 172), "S": (60, 180), "V": (60, 200)}], area=(1500, 9000))
+
+    def test_s_collapsed_hue_intact_detected(self):
+        """S=8（< 放宽档下限 35）但 H 在窗内：第四档捞起（22:08 青块同型，S 崩塌家族）。"""
+        img = hsv_block_image((150, 8, 150))
+        results = ColorDetector().detect(img, EN_PURPLE, profile=self._purple_profile())
+        assert len(results) == 1
+        assert abs(results[0]["center_u"] - 320) < 3
+
+    def test_hue_drifted_still_gated(self):
+        """泛白到 H 漂出档案窗（#1890 实测同一物理紫块 H 跨全色轮）：第四档仍拒。"""
+        img = hsv_block_image((120, 8, 150))
+        assert ColorDetector().detect(img, EN_PURPLE, profile=self._purple_profile()) == []
+
+    def test_pure_gray_square_not_detected(self):
+        """S=0 纯灰方块（H 落在窗内的灰底噪声）不进第四档：下限 5 挡白噪声。"""
+        img = hsv_block_image((150, 0, 150))
+        assert ColorDetector().detect(img, EN_PURPLE, profile=self._purple_profile()) == []
+
+    def test_v_ceiling_kept_for_binding_colors(self):
+        """紫/粉靠 V 互斥（默认表紫 V 上限 165 < 255 视为承载分界）：第四档沿用
+        放宽档的样本 V 上限 200，亮粉块（V=230）不得借泛白档串进紫。"""
+        img = hsv_block_image((155, 8, 230))
+        assert ColorDetector().detect(img, EN_PURPLE, profile=self._purple_profile()) == []
+
+    def test_healthy_detection_unchanged(self):
+        """健康块（严格档即中）不受第四档影响——回退只在全空链路末端生效。"""
+        img = hsv_block_image((150, 120, 150))
+        results = ColorDetector().detect(img, EN_PURPLE, profile=self._purple_profile())
+        assert len(results) == 1
