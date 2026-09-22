@@ -338,6 +338,10 @@ class SurfaceMeasurement:
     assessment: SurfaceAssessment | None  # selected 的表面层判别；空检出为 None
     failure: Literal["not_detected", "layer_unresolved", "out_of_tolerance", "out_of_footprint"] | None
     angle_delta_deg: float | None = None  # 上层块角相对承载块角差（承载信息在场时记录）
+    # 检出来源标记（issue #1891/#1890）：None = 档案链正常检出；"default_prior" /
+    # "profile_prior" = 档案链空检出后经受控回退捞起（默认阈值段 / 档案放宽 aspect
+    # 位置先验段）——消费方凭此可追溯证据强度
+    fallback: str | None = None
 
 
 @dataclass(frozen=True)

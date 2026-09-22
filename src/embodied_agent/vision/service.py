@@ -803,6 +803,11 @@ class VisionService:
         中心误差 ≤10mm；承载足迹在场时上层块角差 ≤2°（mod 90 语义）且四角
         全部落在承载足迹内——真实渲染/现场不达标必须报失败，不放宽到旧 20mm。
         层判别证据不足返回 layer_unresolved，不升级成实测高度。
+
+        空检出受控回退（issue #1891/#1890）：档案链空检出时同帧两段复检——默认阈值
+        （default_prior）与档案范围放宽 aspect 的位置先验档（profile_prior，带世界
+        尺寸门）；expected±20mm 内唯一候选才采纳；无果维持原重拍复核与 not_detected
+        语义。
         """
         if surface is ObservationSurface.SLOT:
             raise ValueError("measure_block_on_surface 不接受 SLOT 表面（槽面印刷层无块可测）")
@@ -810,6 +815,7 @@ class VisionService:
         self.validate_geometry(geometry)
         policy = self._surface_measure_policy
         last_image_path: str | None = None
+        fallback_used: str | None = None
         for _ in range(2):
             try:
                 batch = await backend.detect_on_surface(
@@ -822,7 +828,31 @@ class VisionService:
             last_image_path = batch.image_path
             objects = batch.objects
             if not objects:
-                continue  # 空检出：重拍一帧复核（单帧漏检不误判，issue #193）
+                # 受控回退（issue #1891）：档案链空检出 → 默认阈值同帧复检，
+                # expected±20mm 内唯一候选才采纳；无果仍走重拍复核
+                fallback = await backend.detect_on_surface_default_prior(
+                    color,
+                    waypoint,
+                    capture_pose,
+                    geometry=geometry,
+                    surface=surface,
+                    image_path=batch.image_path,
+                    expected_xy=expected_xy,
+                )
+                if fallback is not None:
+                    batch = fallback
+                    objects = fallback.objects
+                    fallback_used = fallback.color_profile
+                    self._publish_batches({color: fallback})
+                    if self._logger is not None:
+                        self._logger.log(
+                            "vision",
+                            "default_prior_fallback",
+                            f"{color} 档案链空检出，默认阈值位置先验回退命中 "
+                            f"({objects[0].x * 1000:.1f},{objects[0].y * 1000:.1f})mm",
+                        )
+                else:
+                    continue  # 空检出：重拍一帧复核（单帧漏检不误判，issue #193）
             nearest_index = min(
                 range(len(objects)), key=lambda i: hypot(objects[i].x - expected_xy[0], objects[i].y - expected_xy[1])
             )
@@ -867,6 +897,7 @@ class VisionService:
                 assessment=assessment,
                 failure=failure,
                 angle_delta_deg=angle_delta,
+                fallback=fallback_used,
             )
         return SurfaceMeasurement(
             surface=surface,

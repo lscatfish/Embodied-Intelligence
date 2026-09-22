@@ -231,3 +231,112 @@ class TestPerSampleMatchers:
         assert len(results) == 2
         centers = sorted(round(d["center_u"]) for d in results)
         assert centers == [320, 560]
+
+
+class TestWashedFallbackTier:
+    """泛白第四档（issue #1890/#1891）：三级（严格/S-V 放宽/去面积窗）全空时
+    S 下限直降 5 再试一次，只救「Hue 仍在窗内、饱和度被光照洗掉」的块；
+    Hue 档案边界与 V 互斥上限不放宽（低饱和像素 H 由噪声主导，放宽即串色）。"""
+
+    def _purple_profile(self) -> dict:
+        return profile([{"H": (145, 172), "S": (60, 180), "V": (60, 200)}], area=(1500, 9000))
+
+    def test_s_collapsed_hue_intact_detected(self):
+        """S=8（< 放宽档下限 35）但 H 在窗内：第四档捞起（22:08 青块同型，S 崩塌家族）。"""
+        img = hsv_block_image((150, 8, 150))
+        results = ColorDetector().detect(img, EN_PURPLE, profile=self._purple_profile())
+        assert len(results) == 1
+        assert abs(results[0]["center_u"] - 320) < 3
+
+    def test_hue_drifted_still_gated(self):
+        """泛白到 H 漂出档案窗（#1890 实测同一物理紫块 H 跨全色轮）：第四档仍拒。"""
+        img = hsv_block_image((120, 8, 150))
+        assert ColorDetector().detect(img, EN_PURPLE, profile=self._purple_profile()) == []
+
+    def test_pure_gray_square_not_detected(self):
+        """S=0 纯灰方块（H 落在窗内的灰底噪声）不进第四档：下限 5 挡白噪声。"""
+        img = hsv_block_image((150, 0, 150))
+        assert ColorDetector().detect(img, EN_PURPLE, profile=self._purple_profile()) == []
+
+    def test_v_ceiling_kept_for_binding_colors(self):
+        """紫/粉靠 V 互斥（默认表紫 V 上限 165 < 255 视为承载分界）：第四档沿用
+        放宽档的样本 V 上限 200，亮粉块（V=230）不得借泛白档串进紫。"""
+        img = hsv_block_image((155, 8, 230))
+        assert ColorDetector().detect(img, EN_PURPLE, profile=self._purple_profile()) == []
+
+    def test_healthy_detection_unchanged(self):
+        """健康块（严格档即中）不受第四档影响——回退只在全空链路末端生效。"""
+        img = hsv_block_image((150, 120, 150))
+        results = ColorDetector().detect(img, EN_PURPLE, profile=self._purple_profile())
+        assert len(results) == 1
+
+
+class TestDetectPrior:
+    """位置先验检测（#1890 棕块案例）：档案严格范围不变，aspect 下限放宽到 0.80——
+    救「顶面+同宽侧面被洗亮连成一体」的块；防线靠调用方的位置门+世界尺寸门。"""
+
+    def _square_with_wedge(self, wedge_px: int = 14, size_px: int = 60) -> np.ndarray:
+        """方块 + 顶面同宽楔形（模拟洗亮侧面粘连），同一 HSV。"""
+        img = np.zeros((480, 640, 3), dtype=np.uint8)
+        img[:] = (40, 40, 40)
+        bgr = tuple(int(v) for v in cv2.cvtColor(np.uint8([[(9, 86, 211)]]), cv2.COLOR_HSV2BGR)[0, 0])
+        x0, y0, x1, y1 = 290, 210, 350, 270
+        cv2.rectangle(img, (x0, y0), (x1, y1), bgr, -1)
+        cv2.fillPoly(
+            img,
+            [np.array([[x0, y0], [x1, y0], [x1 - wedge_px // 2, y0 - wedge_px], [x0 + wedge_px // 2, y0 - wedge_px]])],
+            bgr,
+        )
+        return img
+
+    def _brown_profile(self) -> dict:
+        return profile([{"H": (5, 13), "S": (54, 119), "V": (166, 255)}], area=(1500, 12000))
+
+    def test_side_face_merged_block_rescued(self):
+        """顶面+侧面粘连（aspect≈0.85）：detect 方形门拒，detect_prior 放宽档收。"""
+        img = self._square_with_wedge()
+        det = ColorDetector()
+        p = self._brown_profile()
+        assert det.detect(img, EN_PURPLE, profile=p) == []  # 0.90 门拒
+        results = det.detect_prior(img, EN_PURPLE, p)
+        assert len(results) == 1
+        assert abs(results[0]["center_u"] - 320) < 5
+        assert abs(results[0]["center_v"] - 240) < 12  # 楔形把中心略上移
+
+    def test_long_bar_still_rejected(self):
+        """双块粘连长条（aspect≈0.5）：放宽档仍拒——0.80 下限的意义。"""
+        bar = np.zeros((480, 640, 3), dtype=np.uint8)
+        bar[:] = (40, 40, 40)
+        bgr = tuple(int(v) for v in cv2.cvtColor(np.uint8([[(9, 86, 211)]]), cv2.COLOR_HSV2BGR)[0, 0])
+        cv2.rectangle(bar, (100, 210), (540, 270), bgr, -1)  # 440x60 长条
+        det = ColorDetector()
+        assert det.detect_prior(bar, EN_PURPLE, self._brown_profile()) == []
+
+    def test_requires_profile(self):
+        """位置先验检测必须带档案（无档案无严格范围可言）。"""
+        with pytest.raises(ValueError):
+            ColorDetector().detect_prior(hsv_block_image((9, 86, 211)), EN_PURPLE, None)
+
+    def test_healthy_square_preferred_by_normal_path(self):
+        """健康方块两条路都收（正常链路不受影响）。"""
+        img = hsv_block_image((9, 86, 211))
+        det = ColorDetector()
+        p = self._brown_profile()
+        assert len(det.detect(img, EN_PURPLE, profile=p)) == 1
+        assert len(det.detect_prior(img, EN_PURPLE, p)) == 1
+
+    def test_whisker_poisoned_rect_true_corner_rescue(self):
+        """细须毁形终版实证（#1890 棕块）：方块 + 3px 细须线把 minAreaRect 撑成
+        60×74（aspect 0.81）→ 0.90 门拒；detect_prior 剥须后取真角点收方形本体。"""
+        img = np.zeros((480, 640, 3), dtype=np.uint8)
+        img[:] = (40, 40, 40)
+        bgr = tuple(int(v) for v in cv2.cvtColor(np.uint8([[(9, 86, 211)]]), cv2.COLOR_HSV2BGR)[0, 0])
+        cv2.rectangle(img, (290, 210), (350, 270), bgr, -1)  # 60x60 方块
+        cv2.rectangle(img, (317, 196), (322, 212), bgr, -1)  # 顶部 5x16 细须
+        det = ColorDetector()
+        p = self._brown_profile()
+        assert det.detect(img, EN_PURPLE, profile=p) == []  # 0.90 门被须毒死
+        results = det.detect_prior(img, EN_PURPLE, p)
+        assert len(results) == 1
+        assert abs(results[0]["center_u"] - 320) < 4
+        assert abs(results[0]["center_v"] - 240) < 4  # 剥须后中心回到方块几何中心

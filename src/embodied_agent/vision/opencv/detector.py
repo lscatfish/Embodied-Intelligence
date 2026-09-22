@@ -60,6 +60,15 @@ _PROFILE_FALLBACK_MAX_AREA_RATIO = 0.12
 # 色块顶面必须接近实心正方形；0.90 保留真实图片中透视最明显的完整色块（实测最低 0.907）。
 _BLOCK_MIN_RECTANGULARITY = 0.75
 _BLOCK_MIN_ASPECT_RATIO = 0.90
+# 位置先验检测的 aspect 下限（#1890 棕块案例）：顶面 + 同宽侧面（或贴邻块面）被洗亮
+# 连成一体时 blob 实测 aspect 0.858——0.80 收下单侧粘连、仍拒双块长条（≈0.5）。
+_PRIOR_ASPECT_FLOOR = 0.80
+# 泛白档 S 下限（issue #1890/#1891）：腕灯直射叠放顶面/反光会让整块 S 崩到 6~13、
+# V 偏暗（实测青块 S=148 < 放宽档下限 156、紫块 S=6），35 的放宽下限接不住。
+# Hue 边界与 V 互斥上限原样保留——低饱和像素的 H 由噪声主导，本档只救
+# 「Hue 仍在窗内、仅 S 崩塌」的块；Hue 已漂出窗（#1890 实测同块 H 跨全色轮）
+# 任何 H 窗都救不了，归位置先验类方案。
+_WASHED_FALLBACK_MIN_S = 5
 
 
 class ColorDetector:
@@ -91,6 +100,113 @@ class ColorDetector:
         color_upper = color.upper()
         hsv, image_shape, close_kernel = self._preprocess(image, allow_boost=profile is None)
         return self._detect_pipeline(hsv, image_shape, color_upper, profile, close_kernel)
+
+    def detect_prior(
+        self, image: np.ndarray, color: str, profile: dict | None, *, aspect_floor: float = _PRIOR_ASPECT_FLOOR
+    ) -> list[dict]:
+        """位置先验检测（#1890 棕块案例）：严格档范围 + 面积窗不变，方形门失败时
+        「剥须取真角点」重试——斜视透视把方形块拍成梯形（实测上窄下宽 320→400px），
+        且细须（≤4px 亮线）会把 minAreaRect 撑坏（400×453）；剥须后真实四角即块的
+        物理角点（现场实证解算回 30.1~30.9mm 正方形）。
+
+        只供已知期望位的受控回退调用（backend 位置先验段）：调用方必须再做
+        expected±radius 位置门与**世界系方形门**（真角点解算四边 ∈ 块边长 ±15%
+        且世界 aspect ≥0.90）——那才是本方法的真正判据，aspect_floor 0.80 只是
+        把长条（两块粘连 ≈0.5）挡在解算外的入围粗筛。
+        """
+        if profile is None:
+            raise ValueError("位置先验检测必须提供颜色档案（profile）")
+        hsv, image_shape, _ = self._preprocess(image, allow_boost=False)
+        matchers = profile.get("matchers")
+        if not isinstance(matchers, list):
+            raise ValueError(f"颜色档案 matchers 形态无效: {profile!r}")
+        results: list[dict] = []
+        for m in matchers:
+            mask = self._build_mask(hsv, m["ranges"])
+            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            for cnt in contours:
+                area = cv2.contourArea(cnt)
+                if not (m["area"][0] <= area <= m["area"][1]):
+                    continue
+                detection = self._rect_detection(cnt, area)
+                if detection is None:
+                    continue
+                if self._is_square(detection, _BLOCK_MIN_ASPECT_RATIO):
+                    results.append(detection)
+                    continue
+                if not self._is_square(detection, aspect_floor):
+                    continue  # 长条拒（真角点也救不了）
+                true_corner = self._true_corner_detection(cnt, m["area"])
+                if true_corner is not None:
+                    results.append(true_corner)
+        # 多匹配器命中同一块 → 去重（与 _detect_matchers 同规则）
+        merged: list[dict] = []
+        for det in results:
+            if all(
+                (det["center_u"] - k["center_u"]) ** 2 + (det["center_v"] - k["center_v"]) ** 2 > _MATCHER_DEDUPE_PX**2
+                for k in merged
+            ):
+                merged.append(det)
+        return self.drop_contained(merged)
+
+    @staticmethod
+    def _rect_detection(cnt, area: float) -> dict | None:
+        """轮廓 → minAreaRect 检出 dict（与 _detect_with 同构）。"""
+        rect = cv2.minAreaRect(cnt)
+        (cx, cy), (w, h), angle = rect
+        if w <= 0 or h <= 0:
+            return None
+        return {
+            "center_u": float(cx),
+            "center_v": float(cy),
+            "angle_deg": float(angle),
+            "area": float(area),
+            "corners_px": [(float(p[0]), float(p[1])) for p in cv2.boxPoints(rect)],
+        }
+
+    _WHISKER_STRIP_KERNEL = 11
+    _QUAD_EPS_FRACTIONS = (0.01, 0.02, 0.03, 0.05)
+
+    def _true_corner_detection(self, cnt, area_window: tuple[float, float]) -> dict | None:
+        """剥须取真角点（#1890 棕块实证）：填充域开运算剥掉 ≤kernel/2 细须 →
+        递增 epsilon 的 approxPolyDP 取 4 主角点（透视梯形的物理角点）。
+        核心面积须仍在窗内；取不到 4 点返回 None。"""
+        x_min, y_min = int(cnt[:, :, 0].min()), int(cnt[:, :, 1].min())
+        x_max, y_max = int(cnt[:, :, 0].max()), int(cnt[:, :, 1].max())
+        region = np.zeros((y_max - y_min + 3, x_max - x_min + 3), np.uint8)
+        cv2.drawContours(region, [cnt - np.array([[[x_min, y_min]]], dtype=np.int32)], -1, 255, -1)
+        stripped = cv2.morphologyEx(
+            region, cv2.MORPH_OPEN, np.ones((self._WHISKER_STRIP_KERNEL, self._WHISKER_STRIP_KERNEL), np.uint8)
+        )
+        contours, _ = cv2.findContours(stripped, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not contours:
+            return None
+        core = max(contours, key=cv2.contourArea)
+        core_area = cv2.contourArea(core)
+        if not (area_window[0] <= core_area <= area_window[1]):
+            return None
+        peri = cv2.arcLength(core, True)
+        quad = None
+        for eps in self._QUAD_EPS_FRACTIONS:
+            approx = cv2.approxPolyDP(core, eps * peri, True).reshape(-1, 2).astype(float)
+            if len(approx) == 4:
+                quad = approx
+                break
+        if quad is None:
+            return None
+        quad = quad + np.array([x_min, y_min], dtype=float)
+        center = quad.mean(axis=0)
+        quad = np.array(sorted(quad, key=lambda p: np.arctan2(p[1] - center[1], p[0] - center[0])))
+        rect = cv2.minAreaRect(quad.astype(np.float32))
+        return {
+            "center_u": float(center[0]),
+            "center_v": float(center[1]),
+            "angle_deg": float(rect[2]),
+            "area": float(core_area),
+            "corners_px": [(float(p[0]), float(p[1])) for p in quad],
+        }
 
     def detect_all(
         self,
@@ -192,7 +308,22 @@ class ColorDetector:
             scale_matchers,
             require_block_shape=True,
         )
-        return self.drop_contained(scale_fallback)
+        if scale_fallback:
+            return self.drop_contained(scale_fallback)
+
+        # 泛白第四档（issue #1890/#1891）：三级全空才启用——S 下限直降 5 再试一次，
+        # 只为捞回「Hue 仍在窗内、饱和度被光照洗掉」的块；防线 = Hue 档案边界 +
+        # V 互斥上限（沿用放宽档语义）+ 实心性门（亮块被 V 上限剥掉内部后残留的
+        # 模糊边缘空环在此拦截）+ 方形约束 + 面积窗。
+        washed_matchers = [
+            {
+                "ranges": [dict(r, S=(_WASHED_FALLBACK_MIN_S, r["S"][1])) for r in m["ranges"]],
+                "area": m["area"],
+            }
+            for m in relaxed_matchers
+        ]
+        washed = self._detect_matchers(hsv, image_shape, washed_matchers, require_block_shape=True, solid_only=True)
+        return self.drop_contained(washed)
 
     def _detect_matchers(
         self,
@@ -201,6 +332,7 @@ class ColorDetector:
         matchers: list[dict],
         *,
         require_block_shape: bool = False,
+        solid_only: bool = False,
     ) -> list[dict]:
         """逐匹配器检测并按中心去重；预处理结果在一次 detect 内复用。"""
         merged: list[dict] = []
@@ -211,6 +343,7 @@ class ColorDetector:
                 m["ranges"],
                 area_window=m["area"],
                 require_block_shape=require_block_shape,
+                solid_only=solid_only,
             ):
                 # 多匹配器命中同一块 → 去重（中心距 < _MATCHER_DEDUPE_PX）
                 if all(
@@ -286,17 +419,30 @@ class ColorDetector:
         *,
         require_block_shape: bool = False,
         close_kernel: int | None = None,
+        solid_only: bool = False,
     ) -> list[dict]:
         """单组范围 + 单个面积窗口的检测管线；HSV 由 detect 预处理一次后传入。
 
         close_kernel: 闭运算核大小覆盖（洗白增强场景掩码碎裂需更大核），None 用默认。
+        solid_only: 实心性门（泛白档专用）——RETR_CCOMP 取带层级轮廓，含内部洞的
+        空心轮廓直接拒绝。亮块被 V 互斥上限剥掉内部后残留的模糊边缘空环
+        （外轮廓面积≈整块、方形约束全过）只有这道门拦得住。
         """
         mask = self._build_mask(hsv, ranges)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         close_size = close_kernel if close_kernel is not None else (7 if require_block_shape else 5)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((close_size, close_size), np.uint8))
 
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if solid_only:
+            contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+            contours = [
+                cnt
+                for index, cnt in enumerate(contours)
+                if hierarchy[0][index][3] == -1  # 只取外层轮廓（洞自身的轮廓不带洞，须排除）
+                and hierarchy[0][index][2] == -1  # 无子洞 = 实心
+            ]
+        else:
+            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
         img_area = image_shape[0] * image_shape[1]
         results = []
@@ -334,6 +480,11 @@ class ColorDetector:
     @staticmethod
     def is_square_block(detection: dict) -> bool:
         """按最小外接矩形强制实心正方形，排除长方形、地面碎片、警示牌和半块掩码。"""
+        return ColorDetector._is_square(detection, _BLOCK_MIN_ASPECT_RATIO)
+
+    @staticmethod
+    def _is_square(detection: dict, aspect_floor: float | None) -> bool:
+        """方形门单点（aspect 下限可覆盖——位置先验检测专用，None 用全局 0.90）。"""
         corners = np.array(detection["corners_px"], dtype=np.float32)
         side_a = float(np.linalg.norm(corners[1] - corners[0]))
         side_b = float(np.linalg.norm(corners[2] - corners[1]))
@@ -341,7 +492,8 @@ class ColorDetector:
             return False
         rectangularity = detection["area"] / (side_a * side_b)
         aspect_ratio = min(side_a, side_b) / max(side_a, side_b)
-        return rectangularity >= _BLOCK_MIN_RECTANGULARITY and aspect_ratio >= _BLOCK_MIN_ASPECT_RATIO
+        floor = _BLOCK_MIN_ASPECT_RATIO if aspect_floor is None else aspect_floor
+        return rectangularity >= _BLOCK_MIN_RECTANGULARITY and aspect_ratio >= floor
 
     def _build_mask(self, hsv: np.ndarray, ranges: list[dict]) -> np.ndarray:
         mask = np.zeros(hsv.shape[:2], dtype=np.uint8)
