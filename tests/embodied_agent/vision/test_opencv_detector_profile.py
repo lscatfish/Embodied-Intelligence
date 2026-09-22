@@ -324,3 +324,19 @@ class TestDetectPrior:
         p = self._brown_profile()
         assert len(det.detect(img, EN_PURPLE, profile=p)) == 1
         assert len(det.detect_prior(img, EN_PURPLE, p)) == 1
+
+    def test_whisker_poisoned_rect_true_corner_rescue(self):
+        """细须毁形终版实证（#1890 棕块）：方块 + 3px 细须线把 minAreaRect 撑成
+        60×74（aspect 0.81）→ 0.90 门拒；detect_prior 剥须后取真角点收方形本体。"""
+        img = np.zeros((480, 640, 3), dtype=np.uint8)
+        img[:] = (40, 40, 40)
+        bgr = tuple(int(v) for v in cv2.cvtColor(np.uint8([[(9, 86, 211)]]), cv2.COLOR_HSV2BGR)[0, 0])
+        cv2.rectangle(img, (290, 210), (350, 270), bgr, -1)  # 60x60 方块
+        cv2.rectangle(img, (317, 196), (322, 212), bgr, -1)  # 顶部 5x16 细须
+        det = ColorDetector()
+        p = self._brown_profile()
+        assert det.detect(img, EN_PURPLE, profile=p) == []  # 0.90 门被须毒死
+        results = det.detect_prior(img, EN_PURPLE, p)
+        assert len(results) == 1
+        assert abs(results[0]["center_u"] - 320) < 4
+        assert abs(results[0]["center_v"] - 240) < 4  # 剥须后中心回到方块几何中心

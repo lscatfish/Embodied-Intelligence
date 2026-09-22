@@ -46,6 +46,9 @@ _ORIENTATION_LIMIT_DEG = 1.0
 # 偏差 0.5~1.5mm），20mm = 复检中心门 10mm 的 2 倍，容得下轻微放置散布，又远小于
 # 托盘间距（≥60mm），位置先验防默认域串色全靠这道门。
 _DEFAULT_PRIOR_RADIUS_M = 0.02
+# 世界系方形门的 aspect 下限（#1890 棕块实证：剥须真角点解算 aspect 0.975）：
+# 段 2 的真正判据——透视梯形在世界系还原正方形，粘连/毁形超界即拒。
+_WORLD_SQUARE_ASPECT_MIN = 0.90
 
 
 class CalibrationNotReadyError(RuntimeError):
@@ -414,10 +417,10 @@ class OpenCVDetectBackend:
 
         - 段 1（default_prior）：DEFAULT_ONLY 复检——救「H/S 漂出档案窗但仍在
           默认域内」的块（22:08 青块，距期望 1.5mm 实证）。
-        - 段 2（profile_prior）：档案严格范围 + aspect 下限放宽 0.80——救
-          「顶面 + 同宽侧面被洗亮连成一体」的块（22:17 棕块，blob aspect 0.858；
-          双块长条 ≈0.5 仍拒）。世界尺寸门（角点解算平均边长 ∈ 块边长 ±25%）
-          拦截粘连超界的 blob。
+        - 段 2（profile_prior）：档案严格范围 + 剥须真角点 + **世界系方形门**——
+          救「透视梯形 + 细须毁形」的块（#1890 棕块实证：真角点解算回 30.1~30.9mm
+          正方形；判据是物理尺寸：四边 ∈ 块边长 ±15% 且世界 aspect ≥0.90，
+          长条/粘连超界即拒）。
 
         两段共用「expected±radius 内恰有一个候选」的位置先验 + 唯一性门防串色
         （区别于 issue #182 禁止的无条件全面回退）；无合格候选返回 None，调用方
@@ -462,7 +465,8 @@ class OpenCVDetectBackend:
             if accepted is not None:
                 return accepted
 
-        # 段 2：档案范围 + 放宽 aspect 的位置先验检测（世界尺寸门）
+        # 段 2：档案范围位置先验检测（世界系方形门）——#1890 棕块实证：透视梯形 +
+        # 细须毁形，剥须真角点解算回 30.1~30.9mm 正方形；判据是物理尺寸而非像素形状
         prior_detections = await asyncio.to_thread(self._detect_prior_sync, image_path, color, waypoint)
         if prior_detections:
             prior_batch = solve(prior_detections)
@@ -477,9 +481,11 @@ class OpenCVDetectBackend:
                 edges = [
                     hypot(world[(i + 1) % 4][0] - world[i][0], world[(i + 1) % 4][1] - world[i][1]) for i in range(4)
                 ]
-                mean_edge = sum(edges) / 4.0
-                if edge_mm * 0.75 <= mean_edge <= edge_mm * 1.25:
-                    kept.append(index)
+                if not (edge_mm * 0.85 <= min(edges) and max(edges) <= edge_mm * 1.15):
+                    continue
+                if min(edges) / max(edges) < _WORLD_SQUARE_ASPECT_MIN:
+                    continue
+                kept.append(index)
             if kept:
                 accepted = accept(
                     OpenCVDetectionBatch(
