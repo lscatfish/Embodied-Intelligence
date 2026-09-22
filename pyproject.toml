@@ -167,3 +167,20 @@ dev = [
 
 [tool.hatch.version]
 source = "vcs"
+# 版本 tag 限定 v 开头（#1888 顺带修复）：仓库存在 evidence/* 等非版本 tag 且比
+# 最近的 v* 版本 tag 更靠近 HEAD 时，默认 describe --match '*[0-9]*' 会选中它，
+# tag_regex 解析直接 ValueError，新环境 uv sync 全挂（本机 build isolation 实测）。
+# hatch-vcs 只走 get_version(**raw-options)、不读 tool.setuptools_scm 表，
+# 故此处只能显式传 describe 命令收窄 match；与 native/simulator_optix 的
+# tag.prefix = "v" 等效（均等价于 --match 'v*[0-9]*'）。
+[tool.hatch.version.raw-options.scm.git]
+describe_command = [
+  "git",
+  "describe",
+  "--dirty",
+  "--tags",
+  "--long",
+  "--abbrev=40",
+  "--match",
+  "v*[0-9]*",
+]
