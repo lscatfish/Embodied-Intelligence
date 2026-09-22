@@ -399,6 +399,7 @@ class CenteredMeasurement:
         surface: ObservationSurface,
         expected_xy: tuple[float, float],
         support: SupportFootprint | None = None,
+        reference_angle_deg: float | None = None,
         motion=None,
     ) -> SurfaceMeasurement:
         """表面复检（与 measure_block_on_surface 同形，issue #1813）。
@@ -416,6 +417,7 @@ class CenteredMeasurement:
                 surface=surface,
                 expected_xy=expected_xy,
                 support=support,
+                reference_angle_deg=reference_angle_deg,
             )
         state: dict = {}
         shots: list = []
@@ -430,6 +432,7 @@ class CenteredMeasurement:
                 surface=surface,
                 expected_xy=expected_xy,
                 support=support,
+                reference_angle_deg=reference_angle_deg,
             )
             shots.append(measurement)
             state["latest"] = measurement

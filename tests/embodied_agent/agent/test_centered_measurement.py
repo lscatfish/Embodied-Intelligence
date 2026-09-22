@@ -253,7 +253,7 @@ class CenteringVision:
         return self._solve(self._world_xy(self.calls - 1, BLOCK_WORLD), pose, plane, color=color, kind="block")
 
     async def measure_block_on_surface(
-        self, color, capture_pose, *, waypoint, geometry, surface, expected_xy, support=None
+        self, color, capture_pose, *, waypoint, geometry, surface, expected_xy, support=None, reference_angle_deg=None
     ):
         self.calls += 1
         plane = geometry.contact_z(surface)

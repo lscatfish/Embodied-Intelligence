@@ -132,7 +132,7 @@ class RecoveryVision:
         )
 
     async def measure_block_on_surface(
-        self, color, capture_pose, *, waypoint, geometry, surface, expected_xy, support=None
+        self, color, capture_pose, *, waypoint, geometry, surface, expected_xy, support=None, reference_angle_deg=None
     ):
         return SurfaceMeasurement(
             surface=surface,
