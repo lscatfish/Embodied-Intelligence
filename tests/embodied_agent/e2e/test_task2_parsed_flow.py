@@ -91,6 +91,7 @@ from e2e_trace import E2ETraceWriter, image_fingerprint  # noqa: E402
 from judge_actions import JudgeAction, apply_judge_action  # noqa: E402
 from linked_rig_testkit import (  # noqa: E402
     BJ1_LAYOUT_FIXTURE_ROOT,
+    flange_xy_for_optical_center,
     load_layout_fixture,
     reanchor_layout_to_waypoints,
     start_linked_rig,
@@ -116,21 +117,25 @@ from embodied_agent.vision.opencv.color_profile import sample_color_region  # no
 
 # 主观察位重示教目标值（#1851 本轮定稿 / #1854 修复路径）：正对板心高位机位——
 # 光心 = 板心基系 (−0.207, −0.174)（托盘局部 (0.2954, −0.1563) 经工作台反算），
-# 示教族姿态下相机偏移 R 第一列 = 基 −Y → 法兰 y = 板心 + 0.10；z=0.35（60° HFOV
-# 下 v 半宽 0.135/u 半宽 0.202，六槽印刷 footprint 含余量完整落帧，生产投影
-# 验算见 test_calibration_replayed_and_published；姿态四元数 = runtime 示教族同值）
+# 法兰 = 光心目标 − 示教族姿态旋转后的相机安装偏移（flange_xy_for_optical_center，
+# mount 随 simulator.yaml 走，#1903——旧硬编码 (0,+0.10) 只适配内部默认
+# camera_dx=0.10）；z=0.35（60° HFOV 下 v 半宽 0.135/u 半宽 0.202，六槽印刷
+# footprint 含余量完整落帧，生产投影验算见 test_calibration_replayed_and_published；
+# 姿态四元数 = runtime 示教族同值）
 # 全可见宽位随活世界推导（真机挪桌重教 + rig 重锚后盘/簇位已变，老几何定值
-# 不再成立；#1854 修复口径保留）：光心 = 托盘盘心 / 源区簇心 → 法兰 = 组心 +
-# (0,+0.10)（示教族相机偏移反算），z=0.35，四元数沿用 runtime 示教族。
+# 不再成立；#1854 修复口径保留）：光心 = 托盘盘心 / 源区簇心，法兰经
+# flange_xy_for_optical_center 反算，四元数沿用 runtime 示教族。
 _WIDE_Z_M = 0.45  # #1904 实机 FOV 47.9° 重调（0.35 下源区九块余量 246px < 300px 闸）
-_WIDE_FLANGE_OFFSET_XY = (0.0, 0.10)
 
 
-def _wide_pose(center_xy: tuple[float, float], reference: RobotPose) -> RobotPose:
-    """全可见机位：光心对准组心（法兰 = 组心 + 相机偏移反算），示教族姿态。"""
+def _wide_pose(center_xy: tuple[float, float], reference: RobotPose, toolhead) -> RobotPose:
+    """全可见机位：光心对准组心（法兰 = 组心 − 旋转后安装偏移，随 mount 走），示教族姿态。"""
+    flange_x, flange_y = flange_xy_for_optical_center(
+        center_xy, (reference.qw, reference.qx, reference.qy, reference.qz), toolhead
+    )
     return RobotPose(
-        x=center_xy[0] + _WIDE_FLANGE_OFFSET_XY[0],
-        y=center_xy[1] + _WIDE_FLANGE_OFFSET_XY[1],
+        x=flange_x,
+        y=flange_y,
         z=_WIDE_Z_M,
         qw=reference.qw,
         qx=reference.qx,
@@ -140,8 +145,8 @@ def _wide_pose(center_xy: tuple[float, float], reference: RobotPose) -> RobotPos
 
 
 # 源区主位重示教目标值（同 #1854 修复路径，对称方案）：光心 = 源区九块簇中心
-# 基系 (−0.20, 0.07)（簇 y 展布 [−0.01, 0.15]）→ 法兰 y = 中心 + 0.10；z=0.35
-# 下九块顶面四角+中心最小帧缘余量 505px（orange），生产投影验算在
+# 基系 (−0.20, 0.07)（簇 y 展布 [−0.01, 0.15]），法兰经 flange_xy_for_optical_center
+# 反算；z=0.35 下九块顶面四角+中心最小帧缘余量 505px（orange），生产投影验算在
 # test_calibration_replayed_and_published；托盘（最近槽 y≈−0.086）出帧
 def _source_cluster_center(world) -> tuple[float, float]:
     """源区台面块簇心（基系）——重锚后簇位随示教 obs 走，运行时取活世界。
@@ -472,10 +477,10 @@ async def parsed_rig(calibrated, tmp_path_factory, runtime_config_root: Path):
     rig.waypoints.set(target_sub, original_target, note=target_sub_note)
     rig.waypoints.set(source_sub, original_source, note=source_sub_note)
     # 全可见机位从活世界推导（重锚后盘/簇位随示教 obs 走，老几何定值不再成立；
-    # #1854 修复口径保留：光心对盘心/簇心，示教族姿态，z=0.35）
+    # #1854 修复口径保留：光心对盘心/簇心，示教族姿态，z=_WIDE_Z_M）
     tray_center = rig.world.table_to_base(rig.world.tray.x, rig.world.tray.y)
-    target_wide_pose = _wide_pose(tray_center, original_target)
-    source_wide_pose = _wide_pose(_source_cluster_center(rig.world), original_source)
+    target_wide_pose = _wide_pose(tray_center, original_target, rig.world.toolhead)
+    source_wide_pose = _wide_pose(_source_cluster_center(rig.world), original_source, rig.world.toolhead)
     rig.waypoints.set(TARGET_AREA_OBS, target_wide_pose, note="目标区观察位(重示教全可见)")
     rig.waypoints.set(SOURCE_AREA_OBS, source_wide_pose, note="源区观察位(重示教全可见)")
     # 颜色档案部署参数（与主位重示教同性质）：开局建图只采纳有颜色档案的颜色
@@ -498,18 +503,23 @@ async def parsed_rig(calibrated, tmp_path_factory, runtime_config_root: Path):
     # 目标」归中中止）。补「归中机位」第二样本：多样本是生产标定页既定用法
     # （merge_samples 远景/近景混采按样本独立开窗）。九色全采（叠放步复检承载
     # 块顶同机位）。采样轮廓 = 生产 VirtualCamera 投影的块顶面四角（部署数据
-    # 生成用世界真值定位采样框，非断言消费）；nadir 法兰 = 块心 + (0, +0.10)
-    # （示教族相机偏移反算，同目标宽位口径），z 同观察位 0.35
-    # （centered_capture_pose 保高的归中位姿同口径）。
+    # 生成用世界真值定位采样框，非断言消费）；nadir 法兰经
+    # flange_xy_for_optical_center 反算（光心对块心，示教族姿态，同目标宽位口径，
+    # #1903 起随 mount 走），z 同宽位（centered_capture_pose 保高的归中位姿同口径）。
     profile_camera = VirtualCamera()
     nadir_probe = "profile_nadir_probe"
     for block in rig.world.blocks:
         pose3d = rig.world.block_pose(block)
+        nadir_flange_x, nadir_flange_y = flange_xy_for_optical_center(
+            (pose3d.x, pose3d.y),
+            (target_wide_pose.qw, target_wide_pose.qx, target_wide_pose.qy, target_wide_pose.qz),
+            rig.world.toolhead,
+        )
         rig.waypoints.set(
             nadir_probe,
             RobotPose(
-                x=pose3d.x,
-                y=pose3d.y + 0.10,
+                x=nadir_flange_x,
+                y=nadir_flange_y,
                 z=target_wide_pose.z,
                 qw=target_wide_pose.qw,
                 qx=target_wide_pose.qx,
