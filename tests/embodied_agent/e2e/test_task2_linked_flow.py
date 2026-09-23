@@ -144,15 +144,12 @@ async def _build_stack(tmp_path, *, distortion=None):
 
     distortion（#1880）：透传 start_linked_rig——渲染与真值模型同参畸变。
     AppConfig 仿真覆盖沿 test_e2e_assembly 口径，经 rig.config 同一对象引用
-    生效（rig 的 RobotService/检测后端持同一实例）：仿真无真空物理 settle 置 0；
-    z_lower_m 仿真台面 z=0；grip_press_m 吃回渲染估高早停偏差；四挡 FAST
-    压缩运动墙钟（time_scale=100 之外再加一层）。
+    生效（rig 的 RobotService/检测后端持同一实例）：抓放物理参数对齐业务默认；
+    四挡 FAST 压缩运动墙钟（time_scale=100 之外再加一层）。
     """
     rig = await start_linked_rig(tmp_path, distortion=distortion)
-    rig.config.grip_settle_s = 0.0
-    rig.config.release_settle_s = 0.0
-    rig.config.z_lower_m = 0.0
-    rig.config.grip_press_m = 0.010
+    # 抓放物理参数对齐业务默认（grip_press 0.004 / settle 0.5/1.5 / z_lower 0.0）；
+    # 四挡 FAST 仅为墙钟优化
     rig.config.speed_gear_hover = "FAST"
     rig.config.speed_gear_descend = "FAST"
     rig.config.speed_gear_ascend = "FAST"

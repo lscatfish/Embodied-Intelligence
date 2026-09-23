@@ -26,6 +26,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import numpy as np
+
 from embodied_agent.camera.model import GlobalCameraModel, SweepTier
 from robot_protocol.pose import RobotPose
 from simulator.render.camera import CAMERA_HORIZONTAL_FOV_DEG, NO_DISTORTION, VirtualCamera, validate_distortion
@@ -61,6 +63,8 @@ def synthesize_ground_truth_model(
     grid_offset_m: tuple[float, ...] = (-0.1, 0.0, 0.1),
     fov_deg: float | None = None,
     distortion: tuple[float, ...] | None = None,
+    pixel_noise_sigma: float = 0.0,
+    noise_seed: int = 0,
 ) -> GlobalCameraModel:
     """从仿真世界 ground truth 合成全局相机模型（生产 calibrate 原样求解）。
 
@@ -85,6 +89,11 @@ def synthesize_ground_truth_model(
       对拍锁定）——渲染侧 RenderState.distortion 与本参数须一致，生产
       ``calibrate(solve_distortion=True)`` 估回系数，模型与畸变渲染自洽；
       缺省 None = 无畸变（现行口径不变）。k3 恒 0：生产自标定只解 (k1,k2,p1,p2)。
+    - ``pixel_noise_sigma``（标定噪声分级，2026-09-23）：给每个投影像素加
+      高斯噪声（种子 = noise_seed，逐档派生）模拟真机标定观测残差（实机
+      camera_model.json 重投影残差 ≈1.29px）——世界坐标真值不动，只污染像素
+      观测。sigma>0 时残差门槛放宽到 max(默认, 4σ) 且跳过零噪声 round-trip
+      自检（噪声模型的精度由调用方分级实测，不在此锁）。
 
     副作用：直接驱动 ``world.move_flange`` 逐档投影（绕过 TCP，调用方世界对象
     法兰位姿被移动）；结束前复位到 ``reference_pose``。合成全程与渲染/检测无关，
@@ -94,6 +103,7 @@ def synthesize_ground_truth_model(
         horizontal_fov_deg=fov_deg if fov_deg is not None else CAMERA_HORIZONTAL_FOV_DEG,
         distortion=validate_distortion(distortion) if distortion is not None else None,
     )
+    rng = np.random.default_rng(noise_seed)
     tiers = []
     for raise_m in raises_m:
         tier_pose = replace(reference_pose, z=reference_pose.z + raise_m)
@@ -108,6 +118,11 @@ def synthesize_ground_truth_model(
             for dx in grid_offset_m
             for dy in grid_offset_m
         )
+        if pixel_noise_sigma > 0.0:
+            pairs = tuple(
+                ((u + rng.normal(0.0, pixel_noise_sigma), v + rng.normal(0.0, pixel_noise_sigma)), world_mm)
+                for (u, v), world_mm in pairs
+            )
         tiers.append(SweepTier(flange_z=tier_pose.z, point_pairs=pairs))
     model = GlobalCameraModel.calibrate(
         tiers,
@@ -117,9 +132,11 @@ def synthesize_ground_truth_model(
         image_size=(camera.width, camera.height),
     )
     reprojection_tol = _REPROJECTION_TOL_PX if camera.distortion == NO_DISTORTION else _REPROJECTION_TOL_DISTORTED_PX
+    reprojection_tol = max(reprojection_tol, 4.0 * pixel_noise_sigma)
     assert model.quality.reprojection_error_px < reprojection_tol, "合成场景生产求解残差异常"
 
-    _assert_roundtrip(world, camera, model, reference_pose, plane_z, anchor_touch_z)
+    if pixel_noise_sigma == 0.0:
+        _assert_roundtrip(world, camera, model, reference_pose, plane_z, anchor_touch_z)
     world.move_flange(reference_pose)  # 复位：调用方世界法兰回到标定基准位姿
     return model
 

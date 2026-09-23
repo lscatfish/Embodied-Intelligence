@@ -231,11 +231,7 @@ async def chain_rig(tmp_path_factory, runtime_config_root: Path):
     fov = _real_fov_deg(runtime_config_root)
     rig = await start_linked_rig(base_dir, layout_name="bj1", runtime_root=runtime_config_root, fov_deg=fov)
 
-    # 抓放仿真既定覆盖（照 test_task2_parsed_flow/test_finals 口径）
-    rig.config.grip_settle_s = 0.0
-    rig.config.release_settle_s = 0.0
-    rig.config.z_lower_m = 0.0
-    rig.config.grip_press_m = 0.010
+    # 抓放物理参数对齐业务默认（grip_press 0.004 / settle 0.5/1.5 / z_lower 0.0）
     rig.config.speed_gear_hover = "FAST"
     rig.config.speed_gear_descend = "FAST"
     rig.config.speed_gear_ascend = "FAST"

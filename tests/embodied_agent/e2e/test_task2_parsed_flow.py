@@ -368,11 +368,7 @@ async def parsed_rig(calibrated, tmp_path_factory, runtime_config_root: Path):
     ns = calibrated
     base_dir = tmp_path_factory.mktemp("parsed")
     rig = await start_linked_rig(base_dir, layout_name="bj1-3", runtime_root=runtime_config_root)
-    # 抓放仿真既定覆盖（照抄 test_task2_linked_flow/test_finals；#1851 报告说明口径选择）
-    rig.config.grip_settle_s = 0.0
-    rig.config.release_settle_s = 0.0
-    rig.config.z_lower_m = 0.0
-    rig.config.grip_press_m = 0.010
+    # 抓放物理参数对齐业务默认（grip_press 0.004 / settle 0.5/1.5 / z_lower 0.0）
     rig.config.speed_gear_hover = "FAST"
     rig.config.speed_gear_descend = "FAST"
     rig.config.speed_gear_ascend = "FAST"

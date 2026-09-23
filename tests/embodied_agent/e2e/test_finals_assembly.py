@@ -124,10 +124,8 @@ async def _make_stack(tmp_path: Path, nine_blocks: bool) -> SimpleNamespace:
     仿真覆盖经 rig.config 同一对象引用生效）。
     """
     rig = await start_linked_rig(tmp_path, nine_blocks=nine_blocks)
-    rig.config.grip_settle_s = 0.0
-    rig.config.release_settle_s = 0.0
-    rig.config.z_lower_m = 0.0
-    rig.config.grip_press_m = 0.010
+    # 抓放物理参数对齐业务默认（grip_press 0.004 / settle 0.5/1.5 / z_lower 0.0）；
+    # 四挡 FAST 仅为墙钟优化（仿真运动无动力学保真差异）
     rig.config.speed_gear_hover = "FAST"
     rig.config.speed_gear_descend = "FAST"
     rig.config.speed_gear_ascend = "FAST"

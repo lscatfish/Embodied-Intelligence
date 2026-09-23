@@ -47,3 +47,49 @@ E2E 审查发现 `tests/embodied_agent/e2e/` 存在一批「业务范围以外�
 - #6 linked_rig_testkit 启动合成基线模型（task1/task2_linked/finals/assembly_smoke 消费）与 #7 FakeCompensation 未动：前者是 L2 行为测试的根基设计（删除需整组改真实标定，且其断言本就锁定默认世界+理想机位的行为语义）；后者换真实 PlacementCompensationService 会引入 motion_hub/verticality_store 等 GUI 侧依赖，且会消费真机 experience.json 已知坏数据（T_PURPLE=T_BLUE）。建议另票评估。
 - #1854 已关闭（根因 = 现场未绑定补站位的操作问题，现 target_sub_1 已补录）。
 - #1860 待用户裁决关闭（失败机理已被 #1895 覆盖；「跨机位多采样入标定页提示」未落地）。
+
+## 收尾三项（用户裁决后补充）
+
+### ① 补偿机制查证（原审计 #7 重新定性）
+
+`PlacementCompensationService` 是赛外训练资产：六块双模式（学习/验证）校正会话
+（#265），学共享工具推压 + 独立 yaw 修正，存档
+`runtime_config/calibration/placement_compensation/experience.json`，生产装配
+只读消费 `correction_snapshot()`。**现行竞赛业务不加载**：experience.json 已于
+2026-09-23 改名 `.bak-20260923` 停用（store 遇缺失文件静默加载空经验、零修正）。
+因此 e2e 的 FakeCompensation 与当前业务口径**一致**（零补偿 + 首跑 BOOTSTRAP
+分支），不是业务外注入，原审计 #7 改判为「不构成盲区」。
+
+### ② 标定噪声分级精度实测（新增 tests/simulator/test_camera_noise_tolerance.py）
+
+`camera_ground_truth_testkit.synthesize_ground_truth_model` 新增
+`pixel_noise_sigma`/`noise_seed`：只污染像素观测（高斯噪声），世界真值不动——
+正是真机标定的观测噪声模型。实机现行标定残差 1.29px 为锚点分级实测：
+
+| 像素噪声 σ | 求解残差 | 世界反解误差 max / mean |
+|---|---|---|
+| 0.00px | 0.00px | 0.00mm / 0.00mm |
+| 0.50px | 0.98px | 0.17mm / 0.08mm |
+| 1.00px | 1.89px | 0.29mm / 0.17mm |
+| **1.29px（实机）** | 2.39px | **0.36mm / 0.21mm** |
+| 2.00px | 3.56px | 0.50mm / 0.32mm |
+| 3.00px | 5.20px | 0.68mm / 0.46mm |
+
+结论：81 点三档高度拟合对观测噪声平均能力很强，σ=3px（2.3 倍实机残差）时
+世界误差仍仅 0.68mm，距业务 5mm 门槛 7 倍余量——**标定噪声对精度不构成
+现实风险**；测试锁「实机残差域（≤1.29px）误差 < 5mm」回归门。
+
+### ③ 抓放物理参数对齐业务默认
+
+四个 task2 e2e 文件（parsed_flow / sim_chain / linked_flow / finals_assembly）
+删除 `grip_press_m=0.010 / grip_settle_s=0 / release_settle_s=0 / z_lower_m=0`
+覆盖，回到生产默认（0.004 / 0.5s / 1.5s / 0.0——z_lower 本就同值）。四挡
+FAST 保留（墙钟优化，仿真运动无动力学保真差异）。回归结果见下。
+
+### 回归（收尾三项后）
+
+- 噪声分级：6/6 通过（1.5s）；
+- e2e 全目录 + test_e2e_assembly + 噪声测试：**48/48 通过**（528.7s）——
+  抓放物理参数回生产默认（0.004 浅压 + 0.5/1.5s settle）后抓放链全场景
+  照常闭环，原「grip_press 0.010 吃回渲染估高早停偏差」的顾虑在真实标定
+  模型下不成立；四个文件无任何业务外参数残留。
