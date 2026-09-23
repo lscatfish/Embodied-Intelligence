@@ -371,6 +371,7 @@ async def start_linked_rig(
     runtime_root: Path | None = None,
     distortion: tuple[float, ...] | None = None,
     camera_tilt_deg: float | None = None,
+    fov_deg: float | None = None,
 ) -> LinkedRig:
     """起仿真双服务端并装配真实客户端与服务对象。
 
@@ -402,6 +403,12 @@ async def start_linked_rig(
     工具头安装参数（#1903）：mount 基值 = 仓库根 simulator.yaml（
     load_toolhead_mount，与生产 embodied-sim CLI 同一消费路径），不再是
     ToolheadMount() 内部默认；camera_tilt_deg 仅在文件值上覆盖 camera_rx。
+
+    fov_deg（实机 FOV 对齐，#1892 后续实机数据链）：相机水平视场角（度）——
+    同时注入渲染 RenderState.camera_fov_deg 与真值模型合成（``synthesize_ground
+    _truth_model`` 同参），两路同一视野、模型焦距与渲染一致（实机 camera_model
+    .json fx≈3458 → 47.9°）；缺省 None = sim 默认（CAMERA_HORIZONTAL_FOV_DEG，
+    #1904 起实机口径 47.896°，现行口径不变）。
 
     runtime_root 给定时消费真机 runtime 配置（#1850）：把 runtime_root/waypoints.json
     复制到 tmp 下再经 WaypointManager 构造（格式同构 = 全量示教 runtime 全部点位），
@@ -461,10 +468,13 @@ async def start_linked_rig(
     panel_url, panel_task, panel_server = await start_panel_server(world)
     renderer = WebGLRenderer(page_url=lambda: panel_url + "/capture.html")
     # #1880：畸变场景渲染与真值模型同参（render_state → WebGL GLSL；synthesize →
-    # VirtualCamera.project——一份模型两处实现，webgl 对拍测试锁定一致性）
+    # VirtualCamera.project——一份模型两处实现，webgl 对拍测试锁定一致性）。
+    # fov_deg（实机 FOV 对齐）：渲染 RenderState.camera_fov_deg 与合成同参注入，
+    # 渲染视野与模型焦距一致（缺省 None = sim 默认 47.896°，#1904 后现行口径不变）
     validated_distortion = validate_distortion(distortion) if distortion is not None else None
-    render_state = (
-        make_render_state(distortion=validated_distortion) if validated_distortion is not None else make_render_state()
+    render_state = make_render_state(
+        **({"distortion": validated_distortion} if validated_distortion is not None else {}),
+        **({"camera_fov_deg": fov_deg} if fov_deg is not None else {}),
     )
     capture = CaptureService(world, render_state, VirtualCamera(), renderer)
     arm_server = create_robot_server(world, "127.0.0.1", 0, time_scale=TIME_SCALE, step_hz=STEP_HZ)
@@ -486,6 +496,7 @@ async def start_linked_rig(
         capture_home,
         plane_z=ANCHOR_PLANE_Z,
         anchor_touch_z=ANCHOR_TOUCH_Z,
+        fov_deg=fov_deg,
         distortion=validated_distortion,
     )
     store = CameraModelStore(tmp_path / "camera_model.json")
