@@ -40,6 +40,7 @@ from simulator.render.materials import MaterialCatalog
 from simulator.render.snapshot import RenderSnapshot, SurfaceTextureBinding
 from simulator.render.textures import (
     BLOCK_PRINT_MOTTLE,
+    SLOT_PRINT_MOTTLE,
     TextureMap,
     generate_surface_texture,
 )
@@ -352,8 +353,12 @@ class RenderState:
             )
         # 方块贴纸/槽色块打印斑驳（issue #1417）：固定场景资源（无材质档案版本
         # 声明——版本冻结点在 textures.BLOCK_PRINT_MOTTLE），无条件注入并随既有
-        # surface_textures 通道下发——WebGL 与 OptiX 消费同一份字节（ADR 0027）
+        # surface_textures 通道下发——WebGL 与 OptiX 消费同一份字节（ADR 0027）。
+        # 2026-09 渲染对齐真机起贴纸用 v2 三件套（albedo+roughness+normal 半光膜），
+        # 槽色块保持 v1 albedo（哑光打印件，v2 斑驳幅度对槽色块过强）——两版并存注入
         for resource in generate_surface_texture(*BLOCK_PRINT_MOTTLE):
+            surface_textures_by_id[resource.id] = resource
+        for resource in generate_surface_texture(*SLOT_PRINT_MOTTLE):
             surface_textures_by_id[resource.id] = resource
         cleared_world = replace(
             world_snapshot,

@@ -142,14 +142,15 @@ def test_paper_v2_contract_and_determinism() -> None:
 
 @pytest.mark.xdist_group("texture_generation")  # 生成类测试串行：#926 render_gpu 同模式，防并发内存带宽争抢拖慢单测
 def test_print_mottle_v1_contract_and_determinism() -> None:
-    """#1417 打印斑驳纹理族（槽色块/方块贴纸打印质感）：低幅乘性 albedo 调制图。
+    """#1417 打印斑驳纹理族 v1（ADR 0027 旧版本保留）：低幅乘性 albedo 调制图。
 
     灰度中值 1.0 附近（值域 [249, 255] = 255×(1±3%) 内——红线 ≤±3% 不破；
     正端截断于 255 → 分布呈暗尾偏斜 = 底色保持 + 斑驳暗斑的期望形态；乘性等比
     缩放是色域不变式——HSV 色相/饱和度在等比缩放下数学不变，六色检出契约兜底）。
-    golden 指纹锚 + 确定性缓存（同参数重复生成同字节）。
+    golden 指纹锚 + 确定性缓存（同参数重复生成同字节）。显式取 v1——
+    BLOCK_PRINT_MOTTLE 冻结点已切 v2（2026-09 渲染对齐真机），v1 字节不动。
     """
-    resources = generate_surface_texture(*BLOCK_PRINT_MOTTLE)
+    resources = generate_surface_texture("print_mottle", "v1")
     assert [resource.map_type for resource in resources] == ["albedo"]
     (albedo,) = resources
     assert (albedo.width, albedo.height, albedo.encoding, albedo.color_space, albedo.channels) == (
@@ -162,13 +163,52 @@ def test_print_mottle_v1_contract_and_determinism() -> None:
     assert albedo.tile_size_m == TEXTURE_TILE_SIZE_M
     assert albedo.fingerprint == "b11ea7afe2c6b80e595ae1568a378b2af1e124e75edae8ec3373bf59dd7c46bf"
     # 确定性：同参数重复生成同字节（进程级缓存命中同一资源对象）
-    assert generate_surface_texture(*BLOCK_PRINT_MOTTLE) is resources
+    assert generate_surface_texture("print_mottle", "v1") is resources
     albedo_pixels = np.frombuffer(albedo.bytes, dtype=np.uint8).reshape(albedo.height, albedo.width, 3)[:, :, 0]
     # 幅度红线（≤±3% 乘性）：255×(1−0.03)=247.35 取整后 247 为理论下限，本种子实测 249
     assert albedo_pixels.min() >= 247
     assert albedo_pixels.max() == 255
     assert albedo_pixels.min() < 252  # 确有斑驳暗斑（非平整平板）
     assert albedo_pixels.mean() < 254.5  # 全域存在调制（非全 255 饱和）
+
+
+@pytest.mark.xdist_group("texture_generation")
+def test_print_mottle_v2_contract_and_determinism() -> None:
+    """print_mottle v2（2026-09 渲染对齐真机）：albedo 细斑驳 + 半光膜微表面三件套。
+
+    真机锚（data/real 00_20260921223008020074.jpeg 等）：块顶贴纸 rel_std≈19% 含
+    受光梯度、纯纹理口径 ≈10~15%、最暗斑 ≈0.7×均值；覆膜半光 → roughness 均值
+    0.75（×贴纸标量 0.55 → 有效 ≈0.41 缎面）+ 微起伏细闪。albedo 仍是乘性等比
+    调制（HSV 色相/饱和度不变式，六色检出契约兜底）。golden 指纹锚 + 确定性缓存；
+    BLOCK_PRINT_MOTTLE 冻结点 = v2。
+    """
+    assert BLOCK_PRINT_MOTTLE == ("print_mottle", "v2")
+    resources = generate_surface_texture(*BLOCK_PRINT_MOTTLE)
+    assert [resource.map_type for resource in resources] == ["albedo", "roughness", "normal"]
+    albedo, roughness, normal = resources
+    assert (albedo.encoding, albedo.color_space, albedo.channels) == ("RGB8", "srgb", 3)
+    assert (roughness.encoding, roughness.color_space, roughness.channels) == ("R8", "linear", 1)
+    assert (normal.encoding, normal.color_space, normal.channels) == ("RGB8", "linear", 3)
+    assert albedo.fingerprint == "3576d92d2fb611dd45c29dff79f03e02fdb163b5d6b29fb551c158493d30e31e"
+    assert roughness.fingerprint == "54342690b91d572c55111d1ab592959e789595bfc104003e619dcb222b493764"
+    assert normal.fingerprint == "4d5b9d1c70a9dceb4bb8ac247876b382f0efbc80c795f2ef20b9c93ac413a55f"
+    # 确定性：同参数重复生成同字节（进程级缓存命中同一资源对象）
+    assert generate_surface_texture(*BLOCK_PRINT_MOTTLE) is resources
+    albedo_pixels = np.frombuffer(albedo.bytes, dtype=np.uint8).reshape(albedo.height, albedo.width, 3)[:, :, 0]
+    # 斑驳幅度：rel_std ≈7%（纹理口径；渲染成图块顶目标 10~15% 含镜面细闪与受光
+    # 梯度）+ 暗尾 ≈0.66×均值（真机 0.7 口径，余量锁偏差不锁死值）
+    rel_std = albedo_pixels.std() / albedo_pixels.mean()
+    assert 0.05 < rel_std < 0.10
+    assert 0.55 < albedo_pixels.min() / albedo_pixels.mean() < 0.75
+    roughness_pixels = np.frombuffer(roughness.bytes, dtype=np.uint8).reshape(roughness.height, roughness.width)
+    # 半光膜均值档 0.80（亮尾截断于 1.0 → 实测略低）+ 微起伏量程下限 0.3
+    # （rint 银行家舍入：0.3×255=76.5 → 76）
+    assert 0.75 < roughness_pixels.mean() / 255.0 < 0.83
+    assert roughness_pixels.min() >= 75
+    # normal：z 占优微起伏（x/y 通道中值 0.5 附近、z 通道接近 1.0）
+    normal_pixels = np.frombuffer(normal.bytes, dtype=np.uint8).reshape(normal.height, normal.width, 3)
+    assert 0.45 < normal_pixels[:, :, 0].mean() / 255.0 < 0.55
+    assert normal_pixels[:, :, 2].mean() / 255.0 > 0.9
 
 
 def test_unknown_version_is_explicit_error() -> None:
