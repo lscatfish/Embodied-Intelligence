@@ -69,14 +69,16 @@
   `test_bj1_layout_rig.py` A 层 5 passed（testkit 扩展零回归）。
 - ruff：全过。
 
-## 遗留问题
+## 遗留问题（均已开 issue，needs-triage）
 
 - **实机数据 bug**：experience.json board_anchor T_PURPLE == T_BLUE（真机放置补偿
-  数据，用户域，报告不修复）。
+  数据，用户域，报告不修复）→ **#1902**。
 - **simulator.yaml mount 未被 linked_rig 消费**：rig 用内部默认 mount
   （camera_dx=0.10）；simulator.yaml camera dx/dy 为占位值，与真机 .env
-  camera_to_suction（0/0）数值未对齐——建议后续对齐或标注。
+  camera_to_suction（0/0）数值未对齐 → **#1903**。
+- **sim 默认 FOV 60° 与实机 47.9° 不符**：现有 e2e rig 渲染视野比真机宽 ~12%，
+  实机 FOV 下场景几何无法在 60° sim 复现 → **#1904**。
 - **小角度旋转复检脆弱**：真机 FOV 下角落槽块顶帧缘裁切致复检诚实 halted（安全
-  机制行为）；是否开 issue 建议真机主观察位再示教/加高由主代理裁决。
+  机制行为）；建议真机主观察位再示教/加高 → **#1905**。
 - **证据标签破坏 fresh worktree 构建**：建议清理 'evidence/*' 标签或配置
-  setuptools_scm 忽略非版本标签。
+  setuptools_scm 忽略非版本标签 → **#1906**。
