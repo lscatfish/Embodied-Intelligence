@@ -19,10 +19,10 @@ from simulator.render.camera import CAMERA_HEIGHT, CAMERA_WIDTH, VirtualCamera
 from simulator.render.renderer import capture_filename
 from simulator.world.layout import default_world
 
-# 60° 默认档 fx 硬编码数值锚（独立 oracle：1536/tan(30°) = 1536·√3 = 2660.4300404257956，
-# 双精度位级手算值，与 FOV_FX_ANCHORS 同口径）——不复刻生产公式（fx_from_fov 单实现
-# 已锁），防「生产与测试同式改错仍绿」lockstep
-EXPECTED_FX = 2660.4300404257956
+# 默认档 fx 硬编码数值锚（独立 oracle：实机 camera_model.json 实测焦距，
+# intrinsics_estimate.estimated_focal_px = 3458.3603824982224，#1904）——不复刻生产
+# 公式（fx_from_fov 单实现已锁），防「生产与测试同式改错仍绿」lockstep
+EXPECTED_FX = 3458.3603824982224
 
 
 # ---------- 针孔投影解析验证（camera.py 投影数学单一来源） ----------
@@ -197,7 +197,7 @@ FOV_FX_ANCHORS = {40.0: 4220.1253162823, 80.0: 1830.5335182247068}
 def test_frame_from_world_snapshot_fov_override_scales_fx() -> None:
     """#1413：frame_from_world_snapshot(fov_deg=...) 按 fx_from_fov 重算本帧内参
     （40°/80° 端点硬编码数值锚核算），主点/分辨率保持相机实例构造期值；
-    缺省 fov_deg=None 不动构造期内参（60° 既有契约不破）。"""
+    缺省 fov_deg=None 不动构造期内参（既有契约不破）。"""
     camera = VirtualCamera()
     world = default_world(seed=42)
     for fov_deg, expected_fx in FOV_FX_ANCHORS.items():
@@ -214,7 +214,7 @@ def test_frame_from_world_snapshot_fov_override_scales_fx() -> None:
 def test_render_state_camera_fov_flows_into_snapshot() -> None:
     """#1413：RenderState.set_camera_fov 改运行态，快照 CameraFrame.fx/fy 随
     40°/80° 端点值重算（双端出图唯一上游，WebGL/OptiX 消费同一快照零改动）；
-    默认 60° 与相机构造期内参一致（既有契约不破）；越界拒绝且运行态不变。"""
+    默认与相机构造期内参一致（既有契约不破）；越界拒绝且运行态不变。"""
     from render_testkit import make_render_state
 
     world = default_world(seed=42)

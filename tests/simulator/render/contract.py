@@ -33,7 +33,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -50,13 +50,17 @@ from simulator.world.spring import FLANGE_DOWN_QUATERNION
 from simulator.world.world import SimWorld
 
 # 契约悬停位：光心正对来源区六方块条带中心（工作台局部 x=-0.15, y=0），法兰
-# z=0.40——视野罩住全部六块（边缘余量 >100px）且托盘（局部 x=+0.18）在画面外，
-# 每色恰 1 个检出才可判"橙黄不串色"；x 方向预偏 −CAMERA_DX_DEFAULT（相机安装
-# 偏移，法兰朝下 yaw=0 时光心 = 法兰 + (dx, 0, 0)）
+# z=0.46（#1904 实机 FOV 47.9° 收窄视野后重调：0.40 下四块越帧缘 −51px；0.46 全块
+# 余量 ≥99px 且距基座 0.882m 在工作半径 0.8865m 内——更高会触半径闸）——视野罩住
+# 全部六块且托盘（局部 x=+0.18）在画面外，每色恰 1 个检出才可判"橙黄不串色"；
+# x 方向预偏 −CAMERA_DX_DEFAULT（相机安装偏移，法兰朝下 yaw=0 时光心 = 法兰 +
+# (dx, 0, 0)）
 _CONTRACT_LOCAL_X = -0.15
 _CONTRACT_LOCAL_Y = 0.0
-_CONTRACT_FLANGE_Z = 0.40
-# 畸变节摆位：世界初始拍照位（layout.py 常量），方块贴画面左缘（大半径）
+_CONTRACT_FLANGE_Z = 0.46
+# 畸变节摆位：世界初始拍照位（layout.py 常量）预偏 −x 0.08m——#1904 实机 FOV
+# 47.9° 下原位方块整体出左缘（u=−323），预偏把条带拉回帧内左区（针孔余量 172px、
+# 大半径保留畸变区分度，warp 最大位移 140px）；半径闸内（0.828m < 0.8865m）
 _HOME_POSE = RobotPose(
     x=WORKBENCH_DEFAULT_X,
     y=WORKBENCH_DEFAULT_Y,
@@ -66,8 +70,9 @@ _HOME_POSE = RobotPose(
     qy=FLANGE_DOWN_QUATERNION[2],
     qz=FLANGE_DOWN_QUATERNION[3],
 )
-# 畸变检查主项：桶形 k1=-0.5，边缘位移逾 200px，远超采样容差
+# 畸变检查主项：桶形 k1=-0.5，边缘位移逾 140px，远超采样容差
 _CONTRACT_DISTORTION = (-0.5, 0.0, 0.0, 0.0, 0.0)
+_DISTORTION_POSE = replace(_HOME_POSE, x=_HOME_POSE.x - 0.08)
 # 检出中心与投影落点容差（px）：方块 30mm 在 0.4m 悬停下 ~200px 宽，60px 锁
 # 位置语义（两 adapter 同一投影数学同一落点）而容忍边缘亚像素差异
 _CENTER_TOLERANCE_PX = 60.0
@@ -263,11 +268,12 @@ def assert_renderer_contract(capture: CaptureService, expected: RendererContract
     )
 
     # 6. 畸变方向与 project_camera 同一模型（畸变预测像素命中、针孔落点已挪空）。
-    # 在世界初始拍照位执行：方块贴画面左缘（归一化半径 ~0.57），k1=-0.5 的 warp
-    # 位移 ~240px 远超方块可视半宽——条带居中位（§3 摆位）半径仅 ~0.3，位移
-    # ~37px 与方块半宽同量级无法区分畸变/直通；托盘槽入画不影响本节逐点采样。
+    # 在畸变节摆位执行（_DISTORTION_POSE，#1904 后原位块出左缘的预偏版）：方块贴
+    # 画面左缘（归一化半径 ~0.9），k1=-0.5 的 warp 位移 ~140px 超方块可视半宽
+    # （~93px）——条带居中位（§3 摆位）半径仅 ~0.3，位移 ~37px 与方块半宽同量级
+    # 无法区分畸变/直通；托盘槽入画不影响本节逐点采样。
     _reset_baseline(state, world)
-    world.move_flange(_HOME_POSE)
+    world.move_flange(_DISTORTION_POSE)
     state.set_distortion(_CONTRACT_DISTORTION)
     image = _assert_shape_and_content(capture, expected)
     pinhole = VirtualCamera()

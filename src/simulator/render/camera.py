@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """腕部虚拟相机：针孔内参 + 法兰安装外参（issue #404；六参数安装几何见 ADR 0018）。
 
-- 内参：分辨率 3072×2048（对齐真机 VM 出图，issue #640）、水平视场角 60°
-  （真机 HFOV 未实测、暂按 60° 假设，实测后两处同改），换算焦距
-  fx=fy≈2660.4px（正方形像素），主点取图像中心；全部为命名常量可配。
+- 内参：分辨率 3072×2048（对齐真机 VM 出图，issue #640）、水平视场角
+  47.896°（实机实测口径，#1904：camera_model.json estimated_focal_px=
+  3458.36px 反推），换算焦距 fx=fy≈3458.4px（正方形像素），主点取图像
+  中心；全部为命名常量可配。
   `frame_from_world_snapshot` 自 #1413 起支持帧级 `fov_deg` 覆盖（面板视场角
   旋钮，40~80° 校验在 config/mount.validate_camera_fov），覆盖时经
-  `fx_from_fov`（全仓库唯一 fx 换算实现，构造期同源）重算本帧内参；缺省 60°
-  与构造期内参一致。焦距与 agent 侧 AppConfig.camera_focal_px 默认值成对
+  `fx_from_fov`（全仓库唯一 fx 换算实现，构造期同源）重算本帧内参；缺省与构造期内参一致。焦距与 agent 侧 AppConfig.camera_focal_px 默认值成对
   （#1408 真机标定治本前）。
 - 外参：相机刚性绑定法兰肩部（不吃弹簧压缩）。光心 = 法兰位置 +
   R_flange·(dx, dy, dz)——位置偏移不含安装姿态角（安装点是法兰刚体上的点）；
@@ -51,8 +51,11 @@ from simulator.world.entities import ToolHead
 # 真机照片 56/56 张实测该分辨率）
 CAMERA_WIDTH = 3072
 CAMERA_HEIGHT = 2048
-# 水平视场角（度）：fx = fy = (W/2) / tan(fov/2) ≈ 2660.4px；真机 HFOV 未实测暂按 60°
-CAMERA_HORIZONTAL_FOV_DEG = 60.0
+# 水平视场角（度）：实机实测口径（#1904）——runtime_config/calibration/camera_model.json
+# intrinsics_estimate.estimated_focal_px = 3458.3603824982224px（2026-09 实机标定），
+# HFOV = 2·atan((W/2)/fx) = 47.895948124067424°；fx = fy = (W/2) / tan(fov/2) ≈ 3458.4px。
+# 实机重标定焦距变化时同步更新本值（换算公式同上）
+CAMERA_HORIZONTAL_FOV_DEG = 47.895948124067424
 # 近裁剪面（米）：面片角点进入该距离内时逐角裁剪多边形（Sutherland–Hodgman，
 # issue #499），只裁去过近部分防投影发散；整面过近才整面丢弃
 NEAR_PLANE_M = 0.01

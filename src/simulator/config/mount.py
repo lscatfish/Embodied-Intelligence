@@ -154,9 +154,9 @@ DEFAULT_TRAY_LINE_WIDTH_M = 0.0002
 TRAY_LINE_WIDTH_MIN_M = 0.0001
 TRAY_LINE_WIDTH_MAX_M = 0.0006
 
-# 相机水平视场角（#1413 面板可调，物理变焦语义；真机 HFOV 未实测暂按 60° 假设）：
-# 默认值单源 = render/camera.py 的 CAMERA_HORIZONTAL_FOV_DEG（同一 60° 假设口径，
-# 不允许出现第二份 60° 字面量），可调范围 40~80°（owner 裁决建议量程——低于 40°
+# 相机水平视场角（#1413 面板可调，物理变焦语义；默认 = 实机实测 47.896°，#1904）：
+# 默认值单源 = render/camera.py 的 CAMERA_HORIZONTAL_FOV_DEG（同一实机口径，
+# 不允许出现第二份字面量），可调范围 40~80°（owner 裁决建议量程——低于 40°
 # 视场过窄、高于 80° 枕型畸变显著，超出即拒绝）
 CAMERA_FOV_MIN_DEG = 40.0
 CAMERA_FOV_MAX_DEG = 80.0

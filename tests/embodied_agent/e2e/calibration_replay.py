@@ -171,12 +171,15 @@ async def replay_bj1_calibration(rig: LinkedRig, *, tmp_path: Path, recorder: Tr
             f"（命令 bj1-tg-down-up z={commanded_z:.4f}，接触自然误差 {anchor_pose.z - commanded_z:+.4f}m）",
         )
 
-        # 扫点步长：真机挪桌重教后 target obs 距基座较远，仿真 60° FOV 的自动
-        # 「铺满视野」步长会超 AUBO-i5 工作半径（可达性闸拒绝）——按闸的手填
-        # 步长建议（生产 max_grid_step_mm 同一数学）显式给方形步长开档，这是
-        # 错误信息指引的操作路径，非绕过闸；真机小 FOV 下自动步长本就小得多。
-        # 倾斜场景（#1882）可达性由重锚承担：布局锚到视轴落点，归中落点回到
-        # 示教位附近，示教位即有效扫点基准。
+        # 扫点步长：min(可达性上限, FOV 帧内上限)——两道硬约束的交集：
+        # 1) 可达性：真机挪桌重教后 target obs 距基座较远，自动「铺满视野」步长
+        #    （47.9° 实机 FOV 下 X77/Y126mm）最远点 0.8932m 超工作半径 0.8865m，
+        #    生产预检拒绝并指引手填（max_grid_step_mm 同一数学，上限 ≈68mm）；
+        # 2) 帧内：47.9° FOV + 15° 倾斜（#1882 场景）下 68mm 步长的远侧角点出帧
+        #    （每档仅 7 点 < 留出验证 8 点闸，焦距估计 unobservable）——55mm 方阵
+        #    （±55+15mm 块半 = ±70mm，帧 v 半宽 ~92mm@0.31m）全点帧内。
+        # 这是生产错误信息指引的手填路径，非绕过闸；倾斜场景（#1882）可达性由
+        # 重锚承担：布局锚到视轴落点，归中落点回到示教位附近。
         max_step_mm = max_grid_step_mm(
             rig.waypoints.get(TARGET_AREA_OBS),
             anchor_pose.z,
@@ -185,8 +188,12 @@ async def replay_bj1_calibration(rig: LinkedRig, *, tmp_path: Path, recorder: Tr
             shape=resolve_shape("grid3x3"),
         )
         assert max_step_mm is not None, "target obs 自身越出 AUBO 工作半径——示教点位异常"
-        grid_step_mm = math.floor(max_step_mm)
-        _record(recorder, "grid_step_resolved", f"可达性最大方形步长 {grid_step_mm}mm（自动铺满步长超半径，手填开档）")
+        grid_step_mm = min(math.floor(max_step_mm), 55.0)
+        _record(
+            recorder,
+            "grid_step_resolved",
+            f"方形步长 {grid_step_mm}mm（min(可达性 {max_step_mm:.0f}, 帧内 55)，#1904 实机 FOV 口径）",
+        )
 
         started = await sweep.start(
             waypoint=TARGET_AREA_OBS,

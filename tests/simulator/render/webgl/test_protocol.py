@@ -102,13 +102,13 @@ def test_capture_payload_from_snapshot_maps_fields() -> None:
 
 def test_capture_payload_fx_follows_fov_override() -> None:
     """#1413（SP-P2-1）：CameraFrame.fx/fy 随 fov 覆盖变化 → CapturePayload.fx/fy
-    一致直传（from_snapshot 纯映射契约，无 skipif）——默认 60° 与构造期内参一致、
+    一致直传（from_snapshot 纯映射契约，无 skipif）——缺省与构造期内参一致、
     45° 覆盖传导到 payload 且确实改变（防未来有人「等价优化」掉 fx 直传静默断链）。"""
     world = default_world()
     state = make_render_state()
     camera = VirtualCamera()
     payload_default = CapturePayload.from_snapshot(state.snapshot(world, camera), engine=None, pt_samples=None)
-    assert payload_default.fx == pytest.approx(camera.fx)  # 60° 缺省 = 构造期内参
+    assert payload_default.fx == pytest.approx(camera.fx)  # 缺省 = 构造期内参
     assert payload_default.fy == pytest.approx(camera.fx)
     state.set_camera_fov(45.0)
     snapshot45 = state.snapshot(world, camera)
@@ -116,7 +116,7 @@ def test_capture_payload_fx_follows_fov_override() -> None:
     # 映射契约：fx/fy 直传（payload 字段 = 快照相机内参，零变换）
     assert payload45.fx == snapshot45.camera.fx
     assert payload45.fy == snapshot45.camera.fy
-    # 视场变化真的传导到出图载荷（45° ≠ 60° 构造期内参）
+    # 视场变化真的传导到出图载荷（45° ≠ 缺省构造期内参）
     assert payload45.fx != pytest.approx(payload_default.fx)
 
 
