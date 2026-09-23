@@ -124,8 +124,12 @@ def down_pose(x: float, y: float) -> RobotPose:
 
 # 任务二观察位定值（法兰坐标 = 目标区基系坐标 − CAMERA_DX_DEFAULT=0.10，推导见
 # test_task2_linked_flow 模块 docstring；九块模式沿用——追加三色散摆全部落在源区
-# FOV 内）：源区正对蓝块、目标区正对托盘中心、任务卡位正对任务卡2
-SOURCE_OBS_POSE = down_pose(-0.602 - 0.10, -0.018)
+# FOV 内）：源区正对蓝块、目标区正对托盘中心、任务卡位正对任务卡2。
+# 源位 z=0.46（#1904 实机 FOV 47.9° 重调：OBSERVE_Z=0.40 下 red/yellow/green/purple
+# 四角越帧缘 −109px；0.46 九块全帧内且最远块（青）归中位距基座 0.884m 贴工作半径
+# 0.8865m 内——0.50 时归中位 0.906m 出半径 IK_FAIL；与真机「视场收窄就往高示教」
+# 同一动作，高度受最远块归中可达性钳制）
+SOURCE_OBS_POSE = replace(down_pose(-0.602 - 0.10, -0.018), z=0.46)
 TARGET_OBS_POSE = down_pose(-0.322 - 0.10, -0.018)
 TASK_CARD_OBS_POSE = down_pose(-0.452 - 0.10, -0.178)
 
