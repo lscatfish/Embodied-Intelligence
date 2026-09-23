@@ -28,7 +28,7 @@ from dataclasses import replace
 
 from embodied_agent.camera.model import GlobalCameraModel, SweepTier
 from robot_protocol.pose import RobotPose
-from simulator.render.camera import NO_DISTORTION, VirtualCamera, validate_distortion
+from simulator.render.camera import CAMERA_HORIZONTAL_FOV_DEG, NO_DISTORTION, VirtualCamera, validate_distortion
 from simulator.world.world import SimWorld
 
 # 合成质量门槛（px）：针孔零畸变场景下生产求解应精确恢复（沿用 e2e 装配既有门槛）
@@ -59,6 +59,7 @@ def synthesize_ground_truth_model(
     anchor_touch_z: float,
     raises_m: tuple[float, ...] = (0.0, 0.05, 0.10),
     grid_offset_m: tuple[float, ...] = (-0.1, 0.0, 0.1),
+    fov_deg: float | None = None,
     distortion: tuple[float, ...] | None = None,
 ) -> GlobalCameraModel:
     """从仿真世界 ground truth 合成全局相机模型（生产 calibrate 原样求解）。
@@ -76,6 +77,10 @@ def synthesize_ground_truth_model(
       ``plane_z + SUCTION_REST_LENGTH``（杯尖 = 法兰 − 弹簧静止长，默认
       mount_drop=0 无倾角口径，同 test_e2e_assembly）。
     - 网格以各档相机光心为中心（安装偏移 camera_dx 使光心 ≠ 法兰 XY）。
+    - ``fov_deg``（实机 FOV 对齐）：合成投影相机的水平视场角（度）——与渲染侧
+      RenderState.camera_fov_deg 同参时，合成模型的焦距与渲染视野一致（实机
+      camera_model.json fx≈3458 → 47.9°）；缺省 None = sim 默认 60°（现行口径
+      不变）。
     - ``distortion``（#1880）：合成投影相机带同参畸变（与渲染 GLSL 同一数学，
       对拍锁定）——渲染侧 RenderState.distortion 与本参数须一致，生产
       ``calibrate(solve_distortion=True)`` 估回系数，模型与畸变渲染自洽；
@@ -85,7 +90,10 @@ def synthesize_ground_truth_model(
     法兰位姿被移动）；结束前复位到 ``reference_pose``。合成全程与渲染/检测无关，
     不产生图像文件。
     """
-    camera = VirtualCamera(distortion=validate_distortion(distortion)) if distortion is not None else VirtualCamera()
+    camera = VirtualCamera(
+        horizontal_fov_deg=fov_deg if fov_deg is not None else CAMERA_HORIZONTAL_FOV_DEG,
+        distortion=validate_distortion(distortion) if distortion is not None else None,
+    )
     tiers = []
     for raise_m in raises_m:
         tier_pose = replace(reference_pose, z=reference_pose.z + raise_m)
