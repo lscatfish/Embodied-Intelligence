@@ -189,9 +189,9 @@ def test_print_mottle_v2_contract_and_determinism() -> None:
     assert (albedo.encoding, albedo.color_space, albedo.channels) == ("RGB8", "srgb", 3)
     assert (roughness.encoding, roughness.color_space, roughness.channels) == ("R8", "linear", 1)
     assert (normal.encoding, normal.color_space, normal.channels) == ("RGB8", "linear", 3)
-    assert albedo.fingerprint == "3576d92d2fb611dd45c29dff79f03e02fdb163b5d6b29fb551c158493d30e31e"
-    assert roughness.fingerprint == "54342690b91d572c55111d1ab592959e789595bfc104003e619dcb222b493764"
-    assert normal.fingerprint == "4d5b9d1c70a9dceb4bb8ac247876b382f0efbc80c795f2ef20b9c93ac413a55f"
+    assert albedo.fingerprint == "6508aa5c906b69029f95e469581a7e21310028357ba2838be77f88363da40997"
+    assert roughness.fingerprint == "25a8456290b4284dde6ec068e6e11d21bb18c40e8551d449010531d446e3384a"
+    assert normal.fingerprint == "0871e0ce64f86924fe2cc151cba38d58697ba159fe80c835eea650fe15eed8cc"
     # 确定性：同参数重复生成同字节（进程级缓存命中同一资源对象）
     assert generate_surface_texture(*BLOCK_PRINT_MOTTLE) is resources
     albedo_pixels = np.frombuffer(albedo.bytes, dtype=np.uint8).reshape(albedo.height, albedo.width, 3)[:, :, 0]

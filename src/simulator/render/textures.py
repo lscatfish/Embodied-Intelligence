@@ -385,6 +385,24 @@ def _normalized_fbm(x: np.ndarray, y: np.ndarray, seed: int, octaves: int, std: 
     return (field - field.mean()) / field.std() * std
 
 
+def _gaussian_blur(field: np.ndarray, sigma: float) -> np.ndarray:
+    """可分离高斯柔化（reflect 边界）——纹理锐度控制。
+
+    真机近拍的斑驳是相机离焦柔化的软斑（data/real 22:30 帧），针孔渲染配
+    硬边 fbm 会「锐度过高」——生成侧按真机观感柔化，而不是在渲染链加后处理
+    （红线 6：不引入风格化后处理）。柔化后 std 被压窄，调用方负责再归一化。
+    """
+    radius = max(1, round(sigma * 3))
+    t = np.arange(-radius, radius + 1, dtype=np.float64)
+    kernel = np.exp(-0.5 * (t / sigma) ** 2)
+    kernel /= kernel.sum()
+    padded = np.pad(field, radius, mode="reflect")
+    # 水平 → 垂直两次 1D 卷积（valid 段恰回原尺寸）
+    horizontal = np.apply_along_axis(lambda row: np.convolve(row, kernel, mode="valid"), 1, padded)
+    vertical = np.apply_along_axis(lambda col: np.convolve(col, kernel, mode="valid"), 0, horizontal)
+    return vertical
+
+
 def _print_mottle_v2(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
     """print_mottle v2（2026-09 渲染对齐真机）：斑驳增强 + 半光膜微表面三件套。
 
@@ -395,7 +413,10 @@ def _print_mottle_v2(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
     随相机高度/视角移动（微表面镜面的角度相关反射）。v1 的 ≤±3% 低幅斑驳在
     近拍机位等同平涂、且三管线贴纸均为纯漫反射（缎面高光天然缺席），无法复现。
 
-    三张图（乘性语义与表面族一致：标量 × 贴图，glTF/three/native 同口径）：
+    三张图（乘性语义与表面族一致：标量 × 贴图，glTF/three/native 同口径；合成
+    场均经高斯柔化 σ=1.0~1.2px 再归一化——真机近拍斑块是相机离焦软斑，硬边
+    fbm 在针孔渲染下锐度过高（2026-09-24 用户评审），柔化后按目标 std 补回
+    方差，锐度降而 rel_std 不变）：
 
     - albedo：亮底暗斑型双尺度斑驳——斑块 fbm 14 周期/tile（30mm 贴片 ≈2.1mm
       虫状暗斑，种子 211、3 octave，std 10%）+ 细砂 fbm 72 周期/tile（≈0.4mm，
@@ -423,18 +444,24 @@ def _print_mottle_v2(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
     yy, xx = np.mgrid[0:albedo_size, 0:albedo_size]
     mottle = _normalized_fbm(xx / (albedo_size / 14.0), yy / (albedo_size / 14.0), 211, 3, 0.10)
     fine = _normalized_fbm(xx / (albedo_size / 72.0), yy / (albedo_size / 72.0), 213, 2, 0.045)
-    value = np.clip(np.rint(255.0 * (0.985 + mottle + fine)), 0, 255).astype(np.uint8)
+    # 真机近拍斑块是离焦软斑——合成场高斯柔化（σ=1.0px）再归一化补回方差，
+    # 锐度降一档而 rel_std 不变（2026-09-24 用户评审：初版锐度过高）
+    field = _gaussian_blur(mottle + fine, 1.0)
+    field = (field - field.mean()) / field.std() * 0.105
+    value = np.clip(np.rint(255.0 * (0.985 + field)), 0, 255).astype(np.uint8)
 
     yy, xx = np.mgrid[0:roughness_size, 0:roughness_size]
     micro = _normalized_fbm(xx / (roughness_size / 64.0), yy / (roughness_size / 64.0), 215, 2, 0.15)
     low = _normalized_fbm(xx / (roughness_size / 6.0), yy / (roughness_size / 6.0), 217, 2, 0.05)
-    roughness = np.clip(np.rint(np.clip(0.80 + micro + low, 0.3, 1.0) * 255.0), 0, 255).astype(np.uint8)
+    field = _gaussian_blur(micro + low, 1.2)
+    field = (field - field.mean()) / field.std() * 0.14
+    roughness = np.clip(np.rint(np.clip(0.80 + field, 0.3, 1.0) * 255.0), 0, 255).astype(np.uint8)
 
     yy, xx = np.mgrid[0:normal_size, 0:normal_size]
-    height = _fbm(xx / (normal_size / 48.0), yy / (normal_size / 48.0), 219, 3)
+    height = _gaussian_blur(_fbm(xx / (normal_size / 48.0), yy / (normal_size / 48.0), 219, 3), 1.0)
     dx = np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)
     dy = np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)
-    strength = 0.12
+    strength = 0.09
     inv_len = 1.0 / np.sqrt((dx * strength) ** 2 + (dy * strength) ** 2 + 1.0)
     normal = (
         np.stack(
