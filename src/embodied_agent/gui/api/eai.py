@@ -29,7 +29,9 @@ from embodied_agent.gui.ops.speech.location import (
     peer_service_name_for_package,
     service_name_for_package,
 )
+from embodied_agent.gui.ops.speech.port_check import first_free_port
 from embodied_agent.gui.server import GuiServer
+from embodied_agent.net.speech_endpoints import SPEECH_HTTP_PORT
 
 Package = Literal["bridge", "speech"]
 
@@ -101,6 +103,27 @@ def _runtime_service_payload(output: str) -> dict:
         "active_package": active_package,
         "service_conflict": len(active) > 1,
     }
+
+
+# 盒子端口扫描命令（#1888）：-H 去表头，-l 仅 LISTEN，-t 仅 TCP（语音 HTTP 端口口径）
+_PORT_SCAN_COMMAND = "ss -H -ltn"
+
+
+def parse_listening_ports(ss_output: str) -> set[int]:
+    """解析 `ss -H -ltn` 输出为本地监听端口集合（`host:port` 取端口段）。
+
+    每行第 4 列是本地地址（IPv6 形如 `[::]:9765` / `:::9765`，取最后一个冒号
+    之后）；表头与畸形行（列数不足、端口非数字）直接跳过。
+    """
+    ports: set[int] = set()
+    for line in ss_output.splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        port_text = fields[3].rpartition(":")[2]
+        if port_text.isdigit():
+            ports.add(int(port_text))
+    return ports
 
 
 def _ssh_run(ip: str, user: str, password: str, command: str, timeout: float = 10.0) -> tuple[bool, str]:
@@ -177,11 +200,48 @@ def create_eai_router(gui: GuiServer, *, ssh: Callable[..., Awaitable[tuple[bool
 
     @router.post("/eai_box/test")
     async def eai_box_test(req: EaiBoxRequest):
+        """测连接；连接成功后扫盒子监听端口附空闲建议（#1888，仅提示不改配置）。
+
+        建议随 msg 展示（前端 EaiBoxPanel 直接透传），suggested_port 结构化携带；
+        扫描失败/输出无有效结果不改连接结论（ok 仍 true，msg 注明），显式报告
+        不静默当空闲（同 status 端点缺标记的显式异常口径，issue #1067）。
+        """
         try:
             ok, out = await ssh(req.ip, req.user, req.password, "echo ok", timeout=8)
-            return {"ok": ok and "ok" in out, "msg": "连接成功" if ok else f"连接失败: {out}"}
         except Exception as exc:
-            return {"ok": False, "msg": f"连接失败: {exc}"}
+            return {"ok": False, "msg": f"连接失败: {exc}", "suggested_port": None}
+        if not (ok and "ok" in out):
+            return {"ok": False, "msg": f"连接失败: {out}", "suggested_port": None}
+        try:
+            scan_ok, ss_out = await ssh(req.ip, req.user, req.password, _PORT_SCAN_COMMAND, timeout=8)
+        except Exception as exc:
+            return {"ok": True, "msg": f"连接成功；端口扫描失败: {exc}", "suggested_port": None}
+        if not scan_ok:
+            return {"ok": True, "msg": f"连接成功；端口扫描失败: {ss_out}", "suggested_port": None}
+        listening = parse_listening_ports(ss_out)
+        if not listening:
+            return {"ok": True, "msg": f"连接成功；端口扫描无有效结果: {ss_out}", "suggested_port": None}
+        if SPEECH_HTTP_PORT not in listening:
+            return {
+                "ok": True,
+                "msg": f"连接成功；盒子端口 {SPEECH_HTTP_PORT} 空闲，当前配置可直接使用",
+                "suggested_port": SPEECH_HTTP_PORT,
+            }
+        alternative = first_free_port(SPEECH_HTTP_PORT, lambda port: port not in listening)
+        if alternative is None:
+            return {
+                "ok": True,
+                "msg": f"连接成功；盒子端口 {SPEECH_HTTP_PORT} 已被监听，近邻端口无空闲",
+                "suggested_port": None,
+            }
+        return {
+            "ok": True,
+            "msg": (
+                f"连接成功；盒子端口 {SPEECH_HTTP_PORT} 已被监听，"
+                f"空闲端口 {alternative} 可作备选（仅提示，不会自动修改配置）"
+            ),
+            "suggested_port": alternative,
+        }
 
     @router.post("/eai_box/deploy")
     async def eai_box_deploy(req: EaiBoxRequest):
