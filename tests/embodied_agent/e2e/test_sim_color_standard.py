@@ -34,7 +34,7 @@ pytest.importorskip("cv2")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simulator"))
 
-from linked_rig_testkit import start_linked_rig  # noqa: E402
+from linked_rig_testkit import flange_xy_for_optical_center, start_linked_rig  # noqa: E402
 from render.contract import sample_hsv  # noqa: E402
 from render_testkit import webgl_available  # noqa: E402
 
@@ -47,12 +47,12 @@ from simulator.render.camera import (  # noqa: E402
 )
 from simulator.world.spring import FLANGE_DOWN_QUATERNION  # noqa: E402
 
-# 探位（法兰基系坐标）：光心对准九块簇中心 (−0.20, +0.10)（相机安装偏移
-# CAMERA_DX_DEFAULT=0.10 沿基 X 预补偿），z=0.45——v 向半宽 ≈0.154 罩住块簇
-# y 展布 [−0.01, +0.15]，同时把托盘（bj1-3 fixture 坐标为工作台局部系，托盘
-# 基系位姿 ≈ (−0.207, −0.174)，最近槽色块 y≈−0.086）推出帧外
-_PROBE_FLANGE_X = -0.30
-_PROBE_FLANGE_Y = 0.10
+# 探位：光心对准九块簇中心 (−0.20, +0.10)（安装偏移经 flange_xy_for_optical_center
+# 反算，mount 随 simulator.yaml 走，#1903——旧硬编码 (−0.30, 0.10) 只适配内部默认
+# dx=0.10），z=0.45——v 向半宽 ≈0.154 罩住块簇 y 展布 [−0.01, +0.15]，同时把托盘
+# （bj1-3 fixture 坐标为工作台局部系，托盘基系位姿 ≈ (−0.207, −0.174)，最近槽
+# 色块 y≈−0.086）推出帧外
+_PROBE_OPTICAL_CENTER_XY = (-0.20, 0.10)
 _PROBE_FLANGE_Z = 0.45
 _PROBE_WAYPOINT = "color_std_probe"
 
@@ -100,9 +100,12 @@ async def test_nine_color_render_standard(tmp_path: Path) -> None:
     rig = await start_linked_rig(tmp_path, layout_name="bj1-3")
     try:
         assert len(rig.world.blocks) == 9
+        probe_x, probe_y = flange_xy_for_optical_center(
+            _PROBE_OPTICAL_CENTER_XY, FLANGE_DOWN_QUATERNION, rig.world.toolhead
+        )
         pose = RobotPose(
-            x=_PROBE_FLANGE_X,
-            y=_PROBE_FLANGE_Y,
+            x=probe_x,
+            y=probe_y,
             z=_PROBE_FLANGE_Z,
             qw=FLANGE_DOWN_QUATERNION[0],
             qx=FLANGE_DOWN_QUATERNION[1],

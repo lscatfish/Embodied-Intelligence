@@ -81,8 +81,8 @@ pytestmark = pytest.mark.skipif(
 # 真机重示教（#1854 路径）后不会自动跟随、也不会失败——重示教落改时须人工同步
 # 本快照，否则九块 FOV 守门断言静默失去意义（Spec 评审 P2-4）
 # 示教姿态相对 FLANGE_DOWN 绕工具轴 ≈−90° 方位差 → 渲染帧 u 对应基 −Y、v 对应
-# 基 −X；相机安装偏移 dx=0.10 使光心 ≈ (−0.149, 0.042)。v 向（基 X）视场半宽
-# = z·tan30°×(2048/3072) ≈ 0.107——新三块可见性断言直接走 VirtualCamera 生产投影
+# 基 −X；光心随 simulator.yaml mount 偏移（#1903 起 rig 消费文件值）。v 向（基 X）视场半宽
+# = z·tan(47.896°/2)×(2048/3072) ≈ 0.083（#1904 实机 FOV）——新三块可见性断言直接走 VirtualCamera 生产投影
 # （单一事实源，不手打 FOV 矩形）；曾按「u=X/v=Y 方形 FOV」手算导致 cyan/pink
 # 构造位完全出帧（#1850 实测发现，详见交付报告）。
 _SOURCE_OBS_FLANGE = RobotPose(

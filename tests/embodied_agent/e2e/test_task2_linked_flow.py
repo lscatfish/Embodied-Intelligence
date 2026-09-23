@@ -11,7 +11,8 @@ EvidenceStore、真实 RobotService/VisionService/Announcer 串行器）；regis
 emit_asr 走真实语音事件链（orchestrator.run() 注册回调）。
 
 观察位实测定值（基坐标系，法兰朝下 (0,1,0,0)，z=0.4 视野半宽 ≈0.21m，
-相机安装偏移 CAMERA_DX_DEFAULT=0.10 → 法兰 X 预偏 −dx 使光心正对目标区）：
+法兰 = 光心目标 − 旋转后相机安装偏移（flange_xy_for_optical_center，
+mount 随 simulator.yaml 走，#1903））：
 - SOURCE_AREA_OBS：光心正对蓝块（default_world 布局基系 (-0.602,-0.018)）——
   找块粗拍零偏轴保「实心正方形」检测约束（test_assembly_smoke 正对先例）；
 - TARGET_AREA_OBS：光心正对托盘中心（基系 (-0.322,-0.018)）——板 ±0.1485m
@@ -106,8 +107,8 @@ from speech_testkit import FakeSpeechClient  # noqa: E402
 from step_testkit import FakeCompensation, MockAI, drive_orchestrator  # noqa: E402
 
 # 任务二观察位定值（SOURCE_OBS_POSE/TARGET_OBS_POSE/TASK_CARD_OBS_POSE）经
-# linked_rig_testkit 单点导入；法兰坐标 = 目标区基系坐标 − CAMERA_DX_DEFAULT，
-# 推导见本文件模块 docstring（观察位实测定值一节）
+# linked_rig_testkit 单点导入；法兰由光心目标经 flange_xy_for_optical_center
+# 反算（mount 随 simulator.yaml，#1903），推导见本文件模块 docstring（观察位实测定值一节）
 
 # 装配指令（1 条控时长）：蓝块 → 橙槽（异色走完整落槽复检链，颜色与
 # default_world 布局自洽）

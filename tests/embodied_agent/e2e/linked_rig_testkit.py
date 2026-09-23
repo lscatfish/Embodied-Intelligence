@@ -47,9 +47,9 @@ from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm.client import VmClient
-from robot_protocol.pose import RobotPose
+from robot_protocol.pose import RobotPose, rotate_vector
 from robot_protocol.waypoint_names import HOME, SOURCE_AREA_OBS, TARGET_AREA_OBS
-from simulator.config.mount import ToolheadMount
+from simulator.config.mount import ToolheadMount, load_toolhead_mount
 from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera, validate_distortion
@@ -64,6 +64,7 @@ from simulator.world.entities import (
     BlockColor,
     LayoutBlock,
     LayoutData,
+    ToolHead,
 )
 from simulator.world.layout import DEFAULT_BLOCK_HEIGHT, default_world
 from simulator.world.spring import FLANGE_DOWN_QUATERNION, SUCTION_REST_LENGTH
@@ -122,16 +123,42 @@ def down_pose(x: float, y: float) -> RobotPose:
     )
 
 
-# 任务二观察位定值（法兰坐标 = 目标区基系坐标 − CAMERA_DX_DEFAULT=0.10，推导见
-# test_task2_linked_flow 模块 docstring；九块模式沿用——追加三色散摆全部落在源区
-# FOV 内）：源区正对蓝块、目标区正对托盘中心、任务卡位正对任务卡2。
+def flange_xy_for_optical_center(
+    center_xy: tuple[float, float],
+    orientation: tuple[float, float, float, float],
+    mount: ToolheadMount | ToolHead,
+) -> tuple[float, float]:
+    """光心对准 center_xy 的法兰 xy：安装偏移经 orientation 旋转后反减。
+
+    生产外参公式（render/camera._view_from_parts：光心 = 法兰 + R_flange·安装偏移）
+    的 xy 逆运算；z 不反解（观察位 z 由调用方按视野/可达性显式给，camera_dz 不进
+    本式）。mount 必须与被测世界同源（本 testkit = simulator.yaml，#1903）——
+    偏移硬编码会随 yaml 改值静默漂移（本票修复前 0.10 字面量即此教训）。
+    """
+    moved = rotate_vector(orientation, (mount.camera_dx, mount.camera_dy, 0.0))
+    return center_xy[0] - moved[0], center_xy[1] - moved[1]
+
+
+# 任务二观察位定值：光心落点（基系）− mount 安装偏移反算法兰（mount 消费
+# simulator.yaml 同一 loader——#1903 起 rig 与生产 embodied-sim 同路径，偏移随
+# yaml 自动跟随；推导见 test_task2_linked_flow 模块 docstring；九块模式沿用——
+# 追加三色散摆全部落在源区 FOV 内）：源区正对蓝块、目标区正对托盘中心、任务卡位
+# 正对任务卡2。
 # 源位 z=0.46（#1904 实机 FOV 47.9° 重调：OBSERVE_Z=0.40 下 red/yellow/green/purple
 # 四角越帧缘 −109px；0.46 九块全帧内且最远块（青）归中位距基座 0.884m 贴工作半径
 # 0.8865m 内——0.50 时归中位 0.906m 出半径 IK_FAIL；与真机「视场收窄就往高示教」
 # 同一动作，高度受最远块归中可达性钳制）
-SOURCE_OBS_POSE = replace(down_pose(-0.602 - 0.10, -0.018), z=0.46)
-TARGET_OBS_POSE = down_pose(-0.322 - 0.10, -0.018)
-TASK_CARD_OBS_POSE = down_pose(-0.452 - 0.10, -0.178)
+_RIG_MOUNT = load_toolhead_mount()
+_SOURCE_OBS_CENTER_XY = (-0.602, -0.018)
+_TARGET_OBS_CENTER_XY = (-0.322, -0.018)
+_TASK_CARD_OBS_CENTER_XY = (-0.452, -0.178)
+SOURCE_OBS_POSE = replace(
+    down_pose(*flange_xy_for_optical_center(_SOURCE_OBS_CENTER_XY, FLANGE_DOWN_QUATERNION, _RIG_MOUNT)), z=0.46
+)
+TARGET_OBS_POSE = down_pose(*flange_xy_for_optical_center(_TARGET_OBS_CENTER_XY, FLANGE_DOWN_QUATERNION, _RIG_MOUNT))
+TASK_CARD_OBS_POSE = down_pose(
+    *flange_xy_for_optical_center(_TASK_CARD_OBS_CENTER_XY, FLANGE_DOWN_QUATERNION, _RIG_MOUNT)
+)
 
 # ─── BJ1/BJ1-3 真机布局 fixture（#1850） ───
 
@@ -372,6 +399,10 @@ async def start_linked_rig(
     相对台面法线的偏角）——经 ToolheadMount.camera_rx 注入 world.toolhead，渲染
     投影/真值模型合成/重锚（obs 相机落点）全链自动随之倾斜；缺省 None = 无倾斜。
 
+    工具头安装参数（#1903）：mount 基值 = 仓库根 simulator.yaml（
+    load_toolhead_mount，与生产 embodied-sim CLI 同一消费路径），不再是
+    ToolheadMount() 内部默认；camera_tilt_deg 仅在文件值上覆盖 camera_rx。
+
     runtime_root 给定时消费真机 runtime 配置（#1850）：把 runtime_root/waypoints.json
     复制到 tmp 下再经 WaypointManager 构造（格式同构 = 全量示教 runtime 全部点位），
     随后照现行 waypoints.set(HOME, capture_home, note="原点") 覆盖 HOME——rig 语义
@@ -389,7 +420,12 @@ async def start_linked_rig(
     # 航点先装配（重锚要读 runtime obs；对 default 布局/无 runtime 路径零影响）
     waypoints = await _build_waypoints(tmp_path, runtime_root)
 
-    mount = replace(ToolheadMount(), camera_rx=math.radians(camera_tilt_deg)) if camera_tilt_deg is not None else None
+    # 工具头安装参数消费仓库根 simulator.yaml（#1903）：与生产 embodied-sim CLI
+    # （simulator/cli.py）同一 loader 同一文件，rig 不再用 ToolheadMount() 内部
+    # 默认（camera_dx=0.10 占位值）；camera_tilt_deg 在文件值上覆盖 camera_rx。
+    mount = load_toolhead_mount()
+    if camera_tilt_deg is not None:
+        mount = replace(mount, camera_rx=math.radians(camera_tilt_deg))
     if layout_name == "default":
         world = default_world(seed=SEED, nine_blocks=nine_blocks, mount=mount)
     else:
