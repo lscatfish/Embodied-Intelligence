@@ -9,8 +9,9 @@ Sim 世界，用**真实业务管线**（AssemblyTaskRunner.execute_one + 视觉
 ## 一、位置核对结论（2026-09-23，设计前置确认）
 
 1. **相机 FOV**：实机 camera_model.json fx≈3458px → HFOV≈47.9°；sim 默认 60°
-   （fx≈2660）。本链以实机 FOV 渲染（RenderState + 合成同参），合成模型 fx≈3458
-   与实机文件 0.3px 内对齐——视野/可见性与真机一致，2/3 槽场景几何对真机成立。
+   （fx≈2660）。本链以实机 FOV 渲染（RenderState 同参），视野/可见性与真机
+   一致，2/3 槽场景几何对真机成立。相机模型为真实标定回放产物（#1853 链），
+   合成真值模型直发（零残差、掩盖标定噪声）已作为业务外注入清除。
 2. **sim mount**：simulator.yaml camera dx=0/dy=0.056（dy 为占位值）。重锚/相机
    落点依赖 sim mount，链路按 sim mount 自洽；与真机 .env camera_to_suction
    （0/0，语义不同）数值未对齐——遗留风险见 devlog。
@@ -82,15 +83,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simulator"))
 
-from camera_ground_truth_testkit import synthesize_ground_truth_model  # noqa: E402
+from calibration_replay import replay_bj1_calibration  # noqa: E402
 from e2e_trace import E2ETraceWriter  # noqa: E402
 from judge_actions import JudgeAction, apply_judge_action  # noqa: E402
 from linked_rig_testkit import (  # noqa: E402
-    ANCHOR_PLANE_Z,
-    ANCHOR_TOUCH_Z,
     BJ1_LAYOUT_FIXTURE_ROOT,
-    TABLE_TOUCH_Z,
-    TRAY_FLOOR_TOUCH_Z,
     load_layout_fixture,
     reanchor_layout_to_waypoints,
     start_linked_rig,
@@ -114,7 +111,6 @@ from embodied_agent.agent.tasks.assembly.report import summarize_steps  # noqa: 
 from embodied_agent.agent.tasks.base import HaltRequired  # noqa: E402
 from embodied_agent.agent.tasks.observation_stations import ObservationStationStore  # noqa: E402
 from embodied_agent.agent.workspace import AssemblyWorkspace  # noqa: E402
-from embodied_agent.camera.store import PlaneArchives  # noqa: E402
 from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.speech.client.announcer import Announcer  # noqa: E402
@@ -224,13 +220,12 @@ def runtime_config_root() -> Path:
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def chain_rig(tmp_path_factory, runtime_config_root: Path):
-    """实机数据 rig：bj1 fixture + runtime waypoints 重锚 + 实机 FOV + 合成模型
-    （基准 = runtime 示教族主观察位）+ 实机观察站位 + AgentContext + 颜色档案。
+    """实机数据 rig：bj1 fixture + runtime waypoints 重锚 + 实机 FOV + 真实标定
+    回放模型（基准 = runtime 示教族主观察位）+ 实机观察站位 + AgentContext + 颜色档案。
 
     模型基准用 runtime 示教族主位（而非 rig 默认 FLANGE_DOWN capture_home）：
     姿态守卫（限 1°）要求观测位姿与模型基准同族——runtime waypoints 全部示教族
-    四元数，基准取 target_area_obs 后三站观测全部放行（#1853 同口径；免去 30s
-    标定回放，合成模型在实机 FOV 下 fx≈3458 与实机文件对齐）。
+    四元数，标定回放发布的模型基准即示教族，三站观测全部放行（#1853 同口径）。
     """
     base_dir = tmp_path_factory.mktemp("sim_chain")
     fov = _real_fov_deg(runtime_config_root)
@@ -249,33 +244,19 @@ async def chain_rig(tmp_path_factory, runtime_config_root: Path):
     rig.config.vision_backend = "opencv"
     rig.config.image_dir = str(rig.image_dir)
 
-    # 模型重发布：基准 = runtime 示教族主观察位（姿态守卫解除；发布经 store 订阅
-    # 自动触发 vision.reload，start_linked_rig 已接 #1884 同款热更新）
-    ref = _waypoint_pose(SimpleNamespace(rig=rig), TARGET_AREA_OBS)
-    model = synthesize_ground_truth_model(
-        rig.world,
-        ref,
-        plane_z=ANCHOR_PLANE_Z,
-        anchor_touch_z=ANCHOR_TOUCH_Z,
-        fov_deg=fov,
-    )
-    rig.store.publish(
-        model,
-        plane_archives=PlaneArchives(
-            slot_floor_touch_z=TRAY_FLOOR_TOUCH_Z,
-            table_touch_z=TABLE_TOUCH_Z,
-        ),
-    )
+    # 相机模型 = 真实标定回放产物（#1853 链，~30s 扫点）：原合成真值模型直发
+    # （完美网格零残差）属业务外注入，生产标定的噪声/系统偏差被掩盖，已清除
+    recorder = TraceRecorder()
+    calibration = await replay_bj1_calibration(rig, tmp_path=tmp_path_factory.mktemp("sim_chain_calib"), recorder=recorder)
+    assert calibration.model_fingerprint and calibration.point_count == 27
     stored = await asyncio.to_thread(rig.store.load)
     assert stored is not None and stored.plane_archives is not None
-    assert stored.model.focal_px == pytest.approx(3458.0, abs=60.0), f"实机 FOV 合成焦距异常: {stored.model.focal_px}"
 
-    # 实机观察站位（复制到 tmp 防误写）：target 主位 + wide 子站位 target_sub_1
+    # 实机观察站位（复制到 tmp 防误写）：target 主位 + 真实子站位 target_sub_1
     stations_file = base_dir / "observation_stations.json"
     await asyncio.to_thread(shutil.copyfile, runtime_config_root / "observation_stations.json", stations_file)
     stations = ObservationStationStore(str(stations_file))
 
-    recorder = TraceRecorder()
     speech = FakeSpeechClient()
     ctx = AgentContext(
         config=rig.config,
@@ -306,7 +287,7 @@ async def chain_rig(tmp_path_factory, runtime_config_root: Path):
         fov_deg=fov,
         stations_file=stations_file,
     )
-    # 基线场景 + 颜色采样（照 parsed_rig 双机位口径；采样帧走真实挂载点位）
+    # 基线场景 + 颜色采样（真实主位口径；采样帧走真实挂载点位）
     _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=None)
     await _sample_colors(ns)
     yield ns
@@ -368,10 +349,11 @@ def _decoy_block_pose(ns) -> tuple[float, float, float]:
 
 
 async def _sample_colors(ns) -> None:
-    """三组档案：目标区主位（槽色块远景）+ 源区主位（块远景）+ 归中机位（块顶近景
-    补复检洗白，#1860 同口径）。owner 取真实标定属主（target_area_obs / source_area_obs）。"""
+    """两组档案：目标区主位（槽色块远景）+ 源区主位（块远景）。owner 取真实标定
+    属主（target_area_obs / source_area_obs）。只从真实主位帧采样（操作员框选
+    口径）；虚构 nadir 归中机位采样（业务外注入）已清除——复检归中洗白归生产
+    检测链（泛白第四档/受控回退，#1895）消化，缺口如实暴露。"""
     backend = ns.rig.backend
-    world = ns.rig.world
     # 1) 目标区主位：托盘居中 yaw=0，六槽色块全可见
     await ns.rig.robot_service.goto_waypoint(TARGET_AREA_OBS)
     frame = await ns.rig.vision.capture_task_card()
@@ -390,77 +372,6 @@ async def _sample_colors(ns) -> None:
         assert detections, f"源区主位未检出 {color_en} 块（颜色采样前提）"
         sample = sample_color_region(image, contour=np.array(detections[0]["corners_px"], dtype=np.int32))
         backend.color_profiles.add_sample(SOURCE_AREA_OBS, color_en, sample)
-    # 3) 归中机位（复检）：逐块正对块顶采样（生产 VirtualCamera 投影定采样框）
-    profile_camera = VirtualCamera(horizontal_fov_deg=ns.fov_deg)
-    nadir_probe = "profile_nadir_probe"
-    obs_ref = _waypoint_pose(ns, TARGET_AREA_OBS)
-    for block in world.blocks:
-        pose3d = world.block_pose(block)
-        ns.rig.waypoints.set(
-            nadir_probe,
-            RobotPose(
-                x=pose3d.x,
-                y=pose3d.y,
-                z=obs_ref.z,
-                qw=obs_ref.qw,
-                qx=obs_ref.qx,
-                qy=obs_ref.qy,
-                qz=obs_ref.qz,
-            ),
-            note="档案归中机位采样位",
-        )
-        await ns.rig.robot_service.goto_waypoint(nadir_probe)
-        frame = await ns.rig.vision.capture_task_card()
-        image = await asyncio.to_thread(cv2.imread, frame)
-        view = profile_camera.view_from_toolhead(world.toolhead)
-        top_z = pose3d.z + block.height / 2.0
-        half = block.edge / 2.0
-        yaw = pose3d.rz
-        corners = []
-        for dx, dy in ((-half, -half), (half, -half), (half, half), (-half, half)):
-            wx = pose3d.x + dx * math.cos(yaw) - dy * math.sin(yaw)
-            wy = pose3d.y + dx * math.sin(yaw) + dy * math.cos(yaw)
-            pixel = profile_camera.project(view, (wx, wy, top_z))
-            assert pixel is not None, f"{block.color.value} 归中采样角点出投影锥"
-            corners.append(pixel)
-        sample = sample_color_region(image, contour=np.array([corners], dtype=np.int32))
-        backend.color_profiles.add_sample(TARGET_AREA_OBS, block.color.value, sample)
-    # 4) 托盘槽位归中机位（复检/深查关键）：逐槽正对槽色块采样——覆盖「相机近距
-    #    正对托盘面槽位」的光照（托盘板反射/腕灯阴影与台面散块不同，source-nadir
-    #    样本覆盖不到；#1860 同族。缺失则角落槽位已放块的复检检测失败）
-    tray_base_pose = _waypoint_pose(ns, TARGET_AREA_OBS)
-    tray_floor_z = world.tray.plate.thickness + 0.0005  # 槽色块平面（同 TRAY_FLOOR_Z）
-    for color in SLOT_COLORS:
-        lx, ly = world.tray.slot_center(color)
-        bx, by = world.table_to_base(lx, ly)
-        ns.rig.waypoints.set(
-            nadir_probe,
-            RobotPose(
-                x=bx,
-                y=by,
-                z=tray_base_pose.z,
-                qw=tray_base_pose.qw,
-                qx=tray_base_pose.qx,
-                qy=tray_base_pose.qy,
-                qz=tray_base_pose.qz,
-            ),
-            note="档案托盘槽位归中机位采样位",
-        )
-        await ns.rig.robot_service.goto_waypoint(nadir_probe)
-        frame = await ns.rig.vision.capture_task_card()
-        image = await asyncio.to_thread(cv2.imread, frame)
-        view = profile_camera.view_from_toolhead(world.toolhead)
-        half = world.tray.slot_half
-        yaw = world.tray.yaw
-        corners = []
-        for dx, dy in ((-half, -half), (half, -half), (half, half), (-half, half)):
-            wx = bx + dx * math.cos(yaw) - dy * math.sin(yaw)
-            wy = by + dx * math.sin(yaw) + dy * math.cos(yaw)
-            pixel = profile_camera.project(view, (wx, wy, tray_floor_z))
-            assert pixel is not None, f"{color.value} 槽归中采样角点出投影锥"
-            corners.append(pixel)
-        sample = sample_color_region(image, contour=np.array([corners], dtype=np.int32))
-        backend.color_profiles.add_sample(TARGET_AREA_OBS, color.value, sample)
 
 
 # ─── 断言助手（三自由度 xy/rz 准确性） ───
