@@ -243,7 +243,9 @@ async def chain_rig(tmp_path_factory, runtime_config_root: Path):
     # 相机模型 = 真实标定回放产物（#1853 链，~30s 扫点）：原合成真值模型直发
     # （完美网格零残差）属业务外注入，生产标定的噪声/系统偏差被掩盖，已清除
     recorder = TraceRecorder()
-    calibration = await replay_bj1_calibration(rig, tmp_path=tmp_path_factory.mktemp("sim_chain_calib"), recorder=recorder)
+    calibration = await replay_bj1_calibration(
+        rig, tmp_path=tmp_path_factory.mktemp("sim_chain_calib"), recorder=recorder
+    )
     assert calibration.model_fingerprint and calibration.point_count == 27
     stored = await asyncio.to_thread(rig.store.load)
     assert stored is not None and stored.plane_archives is not None
