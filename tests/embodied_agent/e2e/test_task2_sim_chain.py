@@ -37,6 +37,7 @@ Sim 世界，用**真实业务管线**（AssemblyTaskRunner.execute_one + 视觉
 | S3 三槽可见 | judge 托盘→偏移(0,+0.110)，yaw=0 | 3 槽（row1） | 隐藏槽跨帧搜索恢复（reobserve_board 跨主/wide 拼板）+ 可见槽 POSITION_DEVIATION 跟随；六块全成 |
 | S4 两槽可见 | judge 托盘→偏移(−0.09,+0.110)，yaw=0 | 2 槽（相邻短基线） | 可恢复槽跨帧恢复或诚实中止；短基线/双站不可见槽诚实中止（UNRECONSTRUCTABLE/TRAY_NOT_FOUND/携带状态无法确认），绝不静默误放 |
 | S5 同色消歧 | 居中 yaw=0，judge 将紫块置目标区近托盘 | 6 槽 | find_tray 两候选 → hint 先验择真 + AMBIGUITY 跟随（#1884 回归）；蓝块落紫槽、诱饵留台面 |
+| S6 小角度角落槽复检（#1905） | judge 托盘 +5°，角落槽已放块顶贴主位帧缘 | 6 槽（块顶帧缘） | 挂载点机制实测：深查帧 B 自动走 wide 子站位能否识别帧缘块；恢复成功或诚实中止如实断言，证据帧候选检出归因 |
 
 ## 三、断言口径（三自由度 xy/rz 准确性）
 
@@ -873,7 +874,117 @@ async def test_scene5_same_color_disambiguation(chain_rig) -> None:
     assert purple.state is BlockState.ON_TABLE, "紫诱饵被误放"
 
 
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.timeout(220)
+async def test_scene6_small_angle_corner_slot_recheck(chain_rig) -> None:
+    """S6：#1905 触发条件复现——托盘步间 +5° 小角度旋转，角落槽已放块顶在实机
+    FOV 主位帧缘。实测挂载点机制：复检失败后的深查携带检查，帧 B 自动走 wide 子
+    站位（target_sub_1，_alternative_waypoints 子站位优先）——它能否识别帧缘块？
+
+    如实断言（不降级不探针）：完成或诚实中止都算合法结果；中止原因必须 ∈ 诚实
+    集合；安全不变量 = 任何 IN_SLOT 块必须落对槽。诊断（测试侧对证据帧跑生产
+    检测 + 生产 VirtualCamera 投影，不动业务管线）：块顶帧缘余量表 + 深查双帧
+    （主位帧 A / wide 帧 B）本色候选检出情况——定位「unknown」归因于哪一帧。"""
+    ns = chain_rig
+    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=None)
+    world = ns.rig.world
+
+    # judge 目标位：托盘 +5°（#1905 小角度档位；居中不偏移，隔离「旋转」单变量）
+    tray_base = _tray_local_at(ns, (0.0, 0.0), 5.0)
+    # 诊断①：旋转后各槽「若已放块」块顶在主位/wide 位的帧缘余量（负值=出帧）
+    for station, label in ((TARGET_AREA_OBS, "主位"), ("target_sub_1", "wide 位")):
+        margins = _block_top_frame_margins(ns, station, tray_base)
+        print(f"[S6] {label}块顶帧缘余量(px): " + ", ".join(f"{c}={m:.0f}" for c, m in margins.items()))
+
+    tx, ty, tyaw = tray_base
+    judge = {1: (JudgeAction("before_target_observation", "tray", None, tx, ty, tyaw),)}
+    log_start = len(ns.recorder.entries)  # 诊断④快照点（recorder 为 session 级共享）
+    outcomes, halted = await _run_card_partial(ns, "scene6_small_angle", SIX_PLUS_ZERO, judge=judge)
+
+    # 诊断④：本卡 agent 日志脉络（各步复检经过 + 中止步深查经过；测试侧读取
+    # 会话日志，不动业务管线）——解释「同样帧缘槽为何 seq1~3 过、seq4 中止」
+    for module, action, data in ns.recorder.entries[log_start:]:
+        if any(k in action for k in ("recheck", "recovery", "follow", "deep")):
+            print(f"[S6-log] {module}/{action}: {data[:180]}")
+
+    # 安全不变量：任何 IN_SLOT 块必须落对槽（无静默误放）
+    _assert_placed_accuracy(
+        world, {"红": "黄", "绿": "红", "橙": "蓝", "蓝": "紫", "黄": "橙", "紫": "绿"}, only=_completed(outcomes)
+    )
+    # 中止步：诚实原因集合（同 S4 口径）
+    honest = {"tray_not_found", "tray_pose_uncertain", "placement_failed"}
+    for outcome in outcomes:
+        if outcome.status != "completed":
+            assert outcome.reason in honest, (
+                f"seq={outcome.seq} {outcome.source_color}→{outcome.target_color} 中止原因 {outcome.reason} 非诚实集合 {honest}"
+            )
+    completed = _completed(outcomes)
+    print(
+        f"[S6] 完成 {completed}；未完成 {[(o.seq, o.target_color, o.status, o.reason) for o in outcomes if o.status != 'completed']}"
+    )
+
+    if halted is None:
+        print("[S6] 六块全成——挂载点机制（含 wide 子站位深查帧 B）在 +5° 档位识别通过")
+        return
+    seq, src, tgt, exc = halted
+    assert "携带状态无法确认" in str(exc), f"seq={seq} 中止原因非携带无法确认: {exc!r}"
+    print(f"[S6] 诚实中止于 seq={seq} {src}→{tgt}（携带状态无法确认）")
+
+    # 诊断②：中止槽块顶几何——主位/wide 位帧缘余量（解释哪一站看得到该块顶）
+    slot_color = next(c for c in SLOT_COLORS if to_zh(c.value) == tgt)
+    for station, label in ((TARGET_AREA_OBS, "主位"), ("target_sub_1", "wide 位")):
+        margins = _block_top_frame_margins(ns, station, tray_base)
+        print(f"[S6] 中止槽 {tgt} 块顶{label}帧缘余量 {margins[slot_color.value]:.0f}px")
+
+    # 诊断③：深查证据帧（帧 A=主位、帧 B=wide 子站位，CarriedInspection.image_paths
+    # 顺序）跑生产检测，看本色候选在哪一帧丢失——「双帧都要求有候选」门的归因
+    outcome = getattr(exc, "outcome", None)
+    images = tuple(getattr(outcome, "image_paths", ()) or ())
+    if len(images) >= 2:
+        color_en = to_en(src)
+        for label, path, wp in (
+            ("帧A(主位)", images[0], TARGET_AREA_OBS),
+            ("帧B(wide)", images[1], "target_sub_1"),
+        ):
+            img = cv2.imread(path)
+            cands = (
+                [c for c in ns.rig.backend.detection.find_candidates(img, wp) if c["guessed_color"] == color_en]
+                if img is not None
+                else []
+            )
+            print(f"[S6] 深查{label} {src}候选数={len(cands)}（{Path(path).name}）")
+
+
 # ─── 可见性几何锁（生产 VirtualCamera 投影断言，场景配置偏差即红） ───
+
+
+def _block_top_frame_margins(ns, station_waypoint: str, tray_local: tuple[float, float, float]) -> dict[str, float]:
+    """各槽「若已放块」块顶四角在指定观察位的帧缘余量（px，负值=出帧）。
+
+    块顶 z = 槽色块面（板厚+0.0005）+ 块高；四角随托盘 yaw 旋转（半边长 = 块边长/2）。
+    生产 VirtualCamera 投影——#1905 帧缘诊断：角落槽已放块顶是否贴/越帧缘。
+    """
+    world = ns.rig.world
+    pose = _waypoint_pose(ns, station_waypoint)
+    cam = VirtualCamera(horizontal_fov_deg=ns.fov_deg)
+    view = cam.view_from_toolhead(replace(world.toolhead, flange=pose))
+    top_z = world.tray.plate.thickness + 0.0005 + DEFAULT_BLOCK_HEIGHT
+    half = BLOCK_EDGE / 2.0
+    c, s = math.cos(tray_local[2]), math.sin(tray_local[2])
+    margins: dict[str, float] = {}
+    for color in SLOT_COLORS:
+        bx, by = _slot_base_at(world, tray_local, color)
+        margin = math.inf
+        for dx, dy in ((-half, -half), (half, -half), (half, half), (-half, half)):
+            wx = bx + c * dx - s * dy
+            wy = by + s * dx + c * dy
+            pixel = cam.project(view, (wx, wy, top_z))
+            if pixel is None:
+                margin = -math.inf
+                break
+            margin = min(margin, pixel[0], 3072 - pixel[0], pixel[1], 2048 - pixel[1])
+        margins[color.value] = margin
+    return margins
 
 
 def _slot_base_at(world, tray_local: tuple[float, float, float], color: BlockColor) -> tuple[float, float]:
