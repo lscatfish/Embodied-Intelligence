@@ -5,8 +5,9 @@
 // view.tray.slots（托盘六槽不变）、块网格按 view.blocks 逐个构建边长
 // blocks[].edge（六色 0.03、青/粉/棕 0.028，与 OptiX 实例缩放同源同值——跨语言
 // 尺寸一侧由 optix test_params 锁、本件锁 JS 侧几何参数，双端以 per-block edge/
-// height 为唯一真相）。#1417 追加板块材质挂接契约：贴纸/槽色块共享打印斑驳调制图
-// （surface_texture 缓存预置后建实体断言 map 引用同一纹理）、白坯本体保留 grain。
+// height 为唯一真相）。#1417 追加板块材质挂接契约：贴纸/槽色块打印斑驳调制图
+// （surface_texture 缓存预置后建实体断言 map 引用；2026-09 渲染对齐真机起分叉——
+// 贴纸 v2 三件套半光膜、槽色块 v1 低幅哑光）、白坯本体保留 grain。
 // 高度按 blocks[].height（#1422）：本体 BoxGeometry
 // (edge, edge, 1) 经 scale.z = height 免重建缩放、贴纸位置 z = height/2 + 0.1mm——
 // 与 OptiX 实例 _scale(edge, edge, height) + 贴纸半高同源同值。几何参数经 three
@@ -137,7 +138,7 @@ test("buildEntities：九色 COLOR_RGB 为组合键完整（渲染/检测双端�
   );
 });
 
-test("buildEntities：贴纸/槽色块共享打印斑驳调制图、白坯本体保留 grain（#1417）", { skip: haveVendor ? false : skipReason }, () => {
+test("buildEntities：贴纸 v2 斑驳/槽色块 v1 斑驳分叉、白坯本体保留 grain（#1417 + 2026-09 渲染对齐）", { skip: haveVendor ? false : skipReason }, () => {
   // 出图页时序：applySurfaceTextureUpdates（页面纹理缓存）先于实体构建——
   // 这里用最小 THREE 替身把 print_mottle 规范资源预置进缓存（只伪造
   // DataTexture I/O；像素展开数学由 surface_texture.test.mjs 锁，不重复断言）
@@ -173,11 +174,25 @@ test("buildEntities：贴纸/槽色块共享打印斑驳调制图、白坯本体
         fingerprint: "f-1417",
         bytes_b64: Buffer.from([10, 11, 12, 13, 14, 15]).toString("base64"),
       },
+      {
+        id: entitiesMod.SLOT_PRINT_MOTTLE_TEXTURE_ID,
+        width: 2,
+        height: 1,
+        channels: 3,
+        encoding: "RGB8",
+        color_space: "srgb",
+        fingerprint: "f-1417-slot",
+        bytes_b64: Buffer.from([16, 17, 18, 19, 20, 21]).toString("base64"),
+      },
     ],
-    [{ id: entitiesMod.PRINT_MOTTLE_TEXTURE_ID, fingerprint: "f-1417" }],
+    [
+      { id: entitiesMod.PRINT_MOTTLE_TEXTURE_ID, fingerprint: "f-1417" },
+      { id: entitiesMod.SLOT_PRINT_MOTTLE_TEXTURE_ID, fingerprint: "f-1417-slot" },
+    ],
     THREE_FAKE
   );
   const mottle = surfaceTexture(entitiesMod.PRINT_MOTTLE_TEXTURE_ID);
+  const slotMottle = surfaceTexture(entitiesMod.SLOT_PRINT_MOTTLE_TEXTURE_ID);
   assert.equal(mottle, created[0], "缓存经规范资源链路填充");
   const view = mockView({
     blocks: [
@@ -186,9 +201,10 @@ test("buildEntities：贴纸/槽色块共享打印斑驳调制图、白坯本体
     ],
   });
   const entities = entitiesMod.buildEntities(view, new THREE.Group());
-  // 槽色块与贴纸共用同一调制图（单一调制通道，map 恒一）
+  // 槽色块用 v1 低幅哑光调制图、贴纸用 v2 增强调制图（2026-09 渲染对齐真机分叉——
+  // 纸面打印 vs 覆膜半光；调制通道各自恒一）
   for (const color of view.tray.slots.map((s) => s.color)) {
-    assert.equal(entities.slotMeshes[color].material.map, mottle, `${color} 槽色块缺打印斑驳调制图`);
+    assert.equal(entities.slotMeshes[color].material.map, slotMottle, `${color} 槽色块缺 v1 打印斑驳调制图`);
   }
   for (const block of view.blocks) {
     const group = entities.blockMeshes[block.color];

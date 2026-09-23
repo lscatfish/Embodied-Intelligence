@@ -37,11 +37,13 @@ snapshot.lighting.pathtrace——与 WebGL PT 引擎同一套物理映射系数�
 单一源对齐（tests/simulator/render/optix/test_params.py 锁两表一致，防跨语言
 漂移）。OptiX native 着色 = glTF metallic-roughness PBR（#959：table/tray_board
 两 surface 的 metalness/roughness/clearcoat/clearcoat_roughness 经
-`_surface_material` 标量直传 native，其余固定色/打印色材质走 Lambertian 精确
-退化组）× 可选 UV 纹理采样（#955 任务卡 sRGB 纹理与 #956 表面程序纹理族
-steel/paper、#1417 方块贴纸/槽色块 print_mottle 调制纹理均经
-`texture_descs_from_snapshot` 增量同步，device 侧唯一 srgb_to_linear 转线性后
-与 diffuse 相乘）；
+`_surface_material` 标量直传 native；方块贴纸 block/{color} 自 2026-09 渲染
+对齐真机起为半光 PBR——标量 roughness × print_mottle v2 roughness/normal
+微表面贴图，与 WebGL 贴纸材质镜像；槽色块 slot/{color} 与其余固定色/打印色
+材质走 Lambertian 精确退化组）× 可选 UV 纹理采样（#955 任务卡 sRGB 纹理与
+#956 表面程序纹理族 steel/paper、#1417 方块贴纸/槽色块 print_mottle 调制纹理
+均经 `texture_descs_from_snapshot` 增量同步，device 侧唯一 srgb_to_linear
+转线性后与 diffuse 相乘）；
 RenderSnapshot.distortion 不进 native 光线生成（针孔模型），由
 optix/renderer.py 在 adapter 侧按 OpenCV 惯例逆变换后处理（#926）。
 """
@@ -64,7 +66,12 @@ from simulator_optix.desc import (
 )
 
 from robot_protocol.pose import quaternion_to_rotation_matrix
-from simulator.render.textures import BLOCK_PRINT_MOTTLE_TEXTURE_ID
+from simulator.render.textures import (
+    BLOCK_PRINT_MOTTLE_NORMAL_TEXTURE_ID,
+    BLOCK_PRINT_MOTTLE_ROUGHNESS_TEXTURE_ID,
+    BLOCK_PRINT_MOTTLE_TEXTURE_ID,
+    SLOT_PRINT_MOTTLE_TEXTURE_ID,
+)
 from simulator.world.spring import SUCTION_TIP_RADIUS
 
 if TYPE_CHECKING:
@@ -108,6 +115,15 @@ _TRAY_PRINT_INK_SRGB = 0x4F4F4F
 
 # 腕部光 emission 标定系数：P0（#914）wrist emission 0.018 量级 ÷ 默认强度 0.8
 _WRIST_EMISSION_SCALE = 0.0225
+
+# 贴纸标量 roughness（2026-09 渲染对齐真机）：覆膜半光打印件——与 print_mottle
+# v2 roughness 贴图相乘（标量 × 贴图，glTF 语义与 WebGL 同口径）→ 有效 ≈0.56
+# 缎面，微表面高光随视角/高度移动。强度上限由九色锁色红线定：0.55 档绿块顶
+# S=79 贴检测门 S≥80、0.62 档紫块顶 V=157 出判别中段 (80,155)——双向洗白都
+# 来自宽域白光光泽，标量 0.70 收敛宽域光泽、细闪靠贴图微起伏（std 0.15）保留。
+# 与 JS scene/entities.js STICKER_ROUGHNESS 跨语言镜像（test_params.py 锁一致）；
+# 槽色块是哑光打印件，保持 Lambertian 退化组
+_BLOCK_STICKER_ROUGHNESS = 0.70
 
 
 def _srgb_to_linear(channel: float) -> float:
@@ -338,12 +354,17 @@ def static_scene_desc_from_snapshot(snapshot: RenderSnapshot) -> StaticSceneDesc
     缩放实现（与 JS buildEntities 同构——尺寸单一源 = snapshot 实体读数，方块
     边长与高度按块取 block.edge / block.height，#1421/#1422）。
     材质目录 = 激活表面材质（table/tray_board 两 surface：档案 baseColor 走
-    sRGB→线性 + PBR 四参数，#959）+ 九色贴纸（打印色：#1417 起 diffuse ×
-    print_mottle 调制纹理，仍取 Lambertian 精确退化组 m=0/r=1/cc=0——与
-    card/<slot> 同型，#948 防线不变）+ 固定色（方块侧面/工具头三件/托盘打印
-    纹墨色，全部取 Lambertian 精确退化组——#948 防线：直照路径与 PBR 前逐值
-    一致）；任务卡按实际槽位拆为 card/<slot> 独立材质（白 diffuse × 纹理，#955
-    ——卡面内容全量走 CardTextureSnapshot 纹理，无图卡也是占位纹理）。
+    sRGB→线性 + PBR 四参数，#959）+ 九色贴纸（block/{color}：#1417 起 diffuse ×
+    print_mottle 调制纹理；2026-09 渲染对齐真机起脱离 Lambertian 退化组——
+    覆膜半光打印件，标量 roughness 0.55 × v2 roughness/normal 微表面贴图，
+    高光随视角/高度移动，与 WebGL entities.js 贴纸材质同参数镜像）+ 九色槽
+    色块（slot/{color}：哑光打印件，diffuse × print_mottle albedo，仍取
+    Lambertian 精确退化组 m=0/r=1/cc=0——与 card/<slot> 同型，#948 防线不变；
+    自渲染对齐起与贴纸拆为两组材质，WebGL 侧本来就是两个材质对象）+ 固定色
+    （方块侧面/工具头三件/托盘打印纹墨色，全部取 Lambertian 精确退化组——
+    #948 防线：直照路径与 PBR 前逐值一致）；任务卡按实际槽位拆为 card/<slot>
+    独立材质（白 diffuse × 纹理，#955——卡面内容全量走 CardTextureSnapshot
+    纹理，无图卡也是占位纹理）。
     """
     materials = [
         _surface_material(snapshot, "table"),
@@ -353,10 +374,25 @@ def static_scene_desc_from_snapshot(snapshot: RenderSnapshot) -> StaticSceneDesc
                 f"block/{color}",
                 _linear_rgb(value),
                 texture_id=BLOCK_PRINT_MOTTLE_TEXTURE_ID,
-                # 贴片 UV 0..1 一瓦盖满：repeat 恒 1.0（30mm 贴片 = 斑驳 4 周期
-                # ≈7.5mm 斑块），与 JS material.map 默认 repeat(1,1) 同值——显式
+                roughness_texture_id=BLOCK_PRINT_MOTTLE_ROUGHNESS_TEXTURE_ID,
+                normal_texture_id=BLOCK_PRINT_MOTTLE_NORMAL_TEXTURE_ID,
+                # 贴片 UV 0..1 一瓦盖满：repeat 恒 1.0（30mm 贴片 = 斑驳 20 周期
+                # ≈1.5mm 斑块），与 JS material.map 默认 repeat(1,1) 同值——显式
                 # 传参而非吃 MaterialDesc 默认，跨端「恒 1.0」意图单侧可见；
                 # 本族 tile_size_m 是名义登记值，禁止按表面族口径推 repeat（S-P2-1）
+                repeat_u=1.0,
+                repeat_v=1.0,
+                roughness=_BLOCK_STICKER_ROUGHNESS,
+            )
+            for color, value in _BLOCK_FACE_SRGB.items()
+        ),
+        *(
+            MaterialDesc(
+                f"slot/{color}",
+                _linear_rgb(value),
+                texture_id=SLOT_PRINT_MOTTLE_TEXTURE_ID,
+                # repeat 恒 1.0 语义同贴纸（S-P2-1）；哑光打印件保持 Lambertian 退化组
+                # （v1 低幅 albedo——v2 增强斑驳对纸面打印的槽色块过强）
                 repeat_u=1.0,
                 repeat_v=1.0,
             )
@@ -585,7 +621,7 @@ def frame_desc_from_snapshot(snapshot: RenderSnapshot) -> FrameDesc:
         patch = _compose(
             tray_transform, _compose(local, _scale(2.0 * geometry.slot_patch_half, 2.0 * geometry.slot_patch_half, 1.0))
         )
-        instances.append(InstanceDesc("quad", f"block/{color}", patch))
+        instances.append(InstanceDesc("quad", f"slot/{color}", patch))
         instances.extend(
             _tray_print_instances(
                 tray_transform,

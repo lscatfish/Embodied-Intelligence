@@ -373,6 +373,115 @@ def _print_mottle(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
     return (_resource(spec, "albedo", value[:, :, None].repeat(3, axis=2), "srgb", "RGB8"),)
 
 
+def _normalized_fbm(x: np.ndarray, y: np.ndarray, seed: int, octaves: int, std: float) -> np.ndarray:
+    """fbm → 零均值/目标 std 场。
+
+    fbm 天然值域远窄于 [-0.5, 0.5]（std≈0.1），「±幅值」是永不到达的名义峰值
+    （2026-09 渲染对齐真机实测：未归一化时名义 ±9% 实际 rel_std 仅 1.2%，近距
+    机位视觉上等同平涂）——必须归一化到目标方差再合成，验收用渲染成图的块顶
+    实测方差而非纹理字节方差（渲染链会衰减对比度）。
+    """
+    field = _fbm(x, y, seed, octaves)
+    return (field - field.mean()) / field.std() * std
+
+
+def _gaussian_blur(field: np.ndarray, sigma: float) -> np.ndarray:
+    """可分离高斯柔化（reflect 边界）——纹理锐度控制。
+
+    真机近拍的斑驳是相机离焦柔化的软斑（data/real 22:30 帧），针孔渲染配
+    硬边 fbm 会「锐度过高」——生成侧按真机观感柔化，而不是在渲染链加后处理
+    （红线 6：不引入风格化后处理）。柔化后 std 被压窄，调用方负责再归一化。
+    """
+    radius = max(1, round(sigma * 3))
+    t = np.arange(-radius, radius + 1, dtype=np.float64)
+    kernel = np.exp(-0.5 * (t / sigma) ** 2)
+    kernel /= kernel.sum()
+    padded = np.pad(field, radius, mode="reflect")
+    # 水平 → 垂直两次 1D 卷积（valid 段恰回原尺寸）
+    horizontal = np.apply_along_axis(lambda row: np.convolve(row, kernel, mode="valid"), 1, padded)
+    vertical = np.apply_along_axis(lambda col: np.convolve(col, kernel, mode="valid"), 0, horizontal)
+    return vertical
+
+
+def _print_mottle_v2(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
+    """print_mottle v2（2026-09 渲染对齐真机）：斑驳增强 + 半光膜微表面三件套。
+
+    真机参照（data/real 00_20260921223008020074.jpeg 叠放近拍、
+    00_20260921221618192471.jpeg / 00_20260921221921924561.jpeg 表面不平反光帧）：
+    块顶贴纸是**覆膜半光打印件**——近拍呈明暗对称细砂斑驳（块顶实测
+    rel_std≈19% 含受光梯度，纯纹理口径 ≈10~15%，最暗斑 ≈0.7×均值），且高光
+    随相机高度/视角移动（微表面镜面的角度相关反射）。v1 的 ≤±3% 低幅斑驳在
+    近拍机位等同平涂、且三管线贴纸均为纯漫反射（缎面高光天然缺席），无法复现。
+
+    三张图（乘性语义与表面族一致：标量 × 贴图，glTF/three/native 同口径；合成
+    场均经高斯柔化 σ=1.0~1.2px 再归一化——真机近拍斑块是相机离焦软斑，硬边
+    fbm 在针孔渲染下锐度过高（2026-09-24 用户评审），柔化后按目标 std 补回
+    方差，锐度降而 rel_std 不变）：
+
+    - albedo：亮底暗斑型双尺度斑驳——斑块 fbm 14 周期/tile（30mm 贴片 ≈2.1mm
+      虫状暗斑，种子 211、3 octave，std 10%）+ 细砂 fbm 72 周期/tile（≈0.4mm，
+      种子 213、2 octave，std 4.5%）；基准 0.985、正端截断 → 分布暗尾偏斜
+      （真机形态 = 亮底 + 暗斑 + 镜面亮点，亮部细闪由镜面通道承担不归 albedo），
+      暗尾 ≈0.7×均值贴真机；乘性等比缩放的 HSV 色相/饱和度不变式同 v1（六色
+      检出契约兜底）；
+    - roughness：半光膜基值 0.80（贴纸标量 roughness 0.62 相乘 → 有效 ≈0.50
+      缎面——初版 0.75×0.55≈0.41 把深色系块顶洗出色域：绿块顶实测 S=79 贴
+      检测门 S≥80 挂锁色测试，九色锁色是硬红线，光泽强度让位检出），微起伏
+      fbm 64 周期/tile（种子 215、2 octave，std 0.15——高光细闪的物理来源）
+      + 涂布不匀低频 fbm 6 周期/tile（种子 217、2 octave，std 0.05——光泽带
+      宽幅渐变），截断 [0.3, 1.0]；
+    - normal：微起伏法线（steel 族同法：fbm 高度场 48 周期/tile ≈0.6mm、
+      种子 219、3 octave，中心差分 + strength 0.12）——贴纸贴膜不平的凹凸感，
+      高光斑随视角/高度移动的另一个物理来源。
+
+    种子 211~219 与既有族（paper 7/38/8/84/140/141/142、steel 21/22、foam
+    9/10/12、mottle v1 161/163）不重叠；全段确定性，双端共享同一份字节
+    （ADR 0027）。tile_size_m 名义登记值语义同 v1（S-P2-1：无 surface binding，
+    贴片一瓦盖满 repeat 恒 1.0，禁止按表面族口径推 repeat）。
+    """
+    albedo_size, roughness_size, normal_size = (spec.maps[0][1], spec.maps[1][1], spec.maps[2][1])
+
+    yy, xx = np.mgrid[0:albedo_size, 0:albedo_size]
+    mottle = _normalized_fbm(xx / (albedo_size / 14.0), yy / (albedo_size / 14.0), 211, 3, 0.10)
+    fine = _normalized_fbm(xx / (albedo_size / 72.0), yy / (albedo_size / 72.0), 213, 2, 0.045)
+    # 真机近拍斑块是离焦软斑——合成场高斯柔化（σ=1.0px）再归一化补回方差，
+    # 锐度降一档而 rel_std 不变（2026-09-24 用户评审：初版锐度过高）
+    field = _gaussian_blur(mottle + fine, 1.0)
+    field = (field - field.mean()) / field.std() * 0.105
+    value = np.clip(np.rint(255.0 * (0.985 + field)), 0, 255).astype(np.uint8)
+
+    yy, xx = np.mgrid[0:roughness_size, 0:roughness_size]
+    micro = _normalized_fbm(xx / (roughness_size / 64.0), yy / (roughness_size / 64.0), 215, 2, 0.15)
+    low = _normalized_fbm(xx / (roughness_size / 6.0), yy / (roughness_size / 6.0), 217, 2, 0.05)
+    field = _gaussian_blur(micro + low, 1.2)
+    field = (field - field.mean()) / field.std() * 0.14
+    roughness = np.clip(np.rint(np.clip(0.80 + field, 0.3, 1.0) * 255.0), 0, 255).astype(np.uint8)
+
+    yy, xx = np.mgrid[0:normal_size, 0:normal_size]
+    height = _gaussian_blur(_fbm(xx / (normal_size / 48.0), yy / (normal_size / 48.0), 219, 3), 1.0)
+    dx = np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)
+    dy = np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)
+    strength = 0.09
+    inv_len = 1.0 / np.sqrt((dx * strength) ** 2 + (dy * strength) ** 2 + 1.0)
+    normal = (
+        np.stack(
+            (
+                np.rint(((-dx * strength * inv_len) * 0.5 + 0.5) * 255.0),
+                np.rint(((dy * strength * inv_len) * 0.5 + 0.5) * 255.0),
+                np.rint((inv_len * 0.5 + 0.5) * 255.0),
+            ),
+            axis=2,
+        )
+        .clip(0, 255)
+        .astype(np.uint8)
+    )
+    return (
+        _resource(spec, "albedo", value[:, :, None].repeat(3, axis=2), "srgb", "RGB8"),
+        _resource(spec, "roughness", roughness, "linear", "R8"),
+        _resource(spec, "normal", normal, "linear", "RGB8"),
+    )
+
+
 def _foam(spec: TextureFamilySpec) -> tuple[TextureMap, ...]:
     """泡沫板膜面（issue #1415：细颗粒 + 低频光泽斑驳）。
 
@@ -434,6 +543,18 @@ _SPECS: dict[tuple[str, str], TextureFamilySpec] = {
         TEXTURE_TILE_SIZE_M,
         (("albedo", 512, 512, "RGB8", "srgb", 3),),
     ),
+    ("print_mottle", "v2"): TextureFamilySpec(
+        # v2（2026-09 渲染对齐真机）：albedo 增强 + 半光膜 roughness/normal 微表面；
+        # tile_size_m 名义登记语义同 v1（S-P2-1）
+        "print_mottle",
+        "v2",
+        TEXTURE_TILE_SIZE_M,
+        (
+            ("albedo", 512, 512, "RGB8", "srgb", 3),
+            ("roughness", 512, 512, "R8", "linear", 1),
+            ("normal", 512, 512, "RGB8", "linear", 3),
+        ),
+    ),
 }
 _GENERATORS: dict[tuple[str, str], Generator] = {
     ("paper", "v1"): _paper,
@@ -441,15 +562,24 @@ _GENERATORS: dict[tuple[str, str], Generator] = {
     ("steel", "v1"): _steel,
     ("foam", "v1"): _foam,
     ("print_mottle", "v1"): _print_mottle,
+    ("print_mottle", "v2"): _print_mottle_v2,
 }
 
 # 方块贴纸/槽色块打印斑驳纹理（issue #1417）：固定场景资源（非 surface 档案
 # 纹理——无档案可声明版本，版本冻结点即本常量；ADR 0027 旧版本保留、未知版本
-# 拒绝的不变式对本族退化为「只注册 v1」）。经 RenderState.snapshot 无条件注入
+# 拒绝的不变式对本族表现为 v1 原样保留）。经 RenderState.snapshot 无条件注入
 # surface_textures 通道下发，双端（WebGL surface_texture 缓存 / OptiX
 # texture_descs）按同一 id 消费，与表面档案纹理共享同一份字节。
-BLOCK_PRINT_MOTTLE = ("print_mottle", "v1")
+# v2（2026-09 渲染对齐真机）：albedo 细斑驳 + roughness/normal 半光膜微表面
+# （贴纸镜面高光三管线同源）；槽色块只消费 albedo（哑光打印件语义不变）。
+BLOCK_PRINT_MOTTLE = ("print_mottle", "v2")
 BLOCK_PRINT_MOTTLE_TEXTURE_ID = f"surface/{BLOCK_PRINT_MOTTLE[0]}/{BLOCK_PRINT_MOTTLE[1]}/albedo"
+BLOCK_PRINT_MOTTLE_ROUGHNESS_TEXTURE_ID = f"surface/{BLOCK_PRINT_MOTTLE[0]}/{BLOCK_PRINT_MOTTLE[1]}/roughness"
+BLOCK_PRINT_MOTTLE_NORMAL_TEXTURE_ID = f"surface/{BLOCK_PRINT_MOTTLE[0]}/{BLOCK_PRINT_MOTTLE[1]}/normal"
+# 槽色块打印斑驳（2026-09 渲染对齐真机起与贴纸分叉）：真机槽色块是纸面哑光
+# 打印件，v2 增强斑驳对槽色块过强——保持 v1 低幅 albedo（无微表面贴图）
+SLOT_PRINT_MOTTLE = ("print_mottle", "v1")
+SLOT_PRINT_MOTTLE_TEXTURE_ID = f"surface/{SLOT_PRINT_MOTTLE[0]}/{SLOT_PRINT_MOTTLE[1]}/albedo"
 
 
 class TextureRegistry:

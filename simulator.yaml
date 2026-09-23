@@ -60,7 +60,7 @@ lighting:
       sun:
         color: '0xffffff'
         intensity: 1.55
-        position: [0.9, 0.9, 1.5]
+        position: [-0.55, 0.55, 1.8]
         target: [-0.2, 0.0, 0.0]
         cast_shadow: true
     dim:
@@ -68,7 +68,7 @@ lighting:
       sun:
         color: '0xffeedd'
         intensity: 0.45
-        position: [0.9, 0.9, 1.5]
+        position: [-0.55, 0.55, 1.8]
         target: [-0.2, 0.0, 0.0]
         cast_shadow: true
     ambient_only:
@@ -76,7 +76,7 @@ lighting:
       sun:
         color: '0xffffff'
         intensity: 0.0
-        position: [0.9, 0.9, 1.5]
+        position: [-0.55, 0.55, 1.8]
         target: [-0.2, 0.0, 0.0]
         cast_shadow: false
   # 腕部光参数（相机旁 LED，真机实训台唯一受机器控制的光源；物理光强 candela）。
@@ -87,8 +87,8 @@ lighting:
   wrist:
     color: '0xfff2e0' # 暖白 LED
     intensity: 0.8
-    angle: 0.6 # 半锥角 rad：0.55m 工作距离覆盖半径 ~0.38m（罩住台面工作区）
-    penumbra: 0.4 # 锥边软化
+    angle: 1.0 # 半锥角 rad（宽锥柔光：对齐真机观察位无可见光斑，0.3m 近距仍罩住工作区）
+    penumbra: 1.0 # 锥边全软化
     distance: 0.0 # 0 = 无距离截断（衰减全由 decay 幂律表达）
     decay: 1.0
     cast_shadow: true # 腕部光独立投影（关灯档下只亮腕部光时方块阴影仍真实）

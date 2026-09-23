@@ -405,7 +405,7 @@ DEFAULT_LIGHTING = LightingDefinition(
                 sun=SunLightSpec(
                     color="0xffffff",
                     intensity=1.55,
-                    position=(0.9, 0.9, 1.5),
+                    position=(-0.55, 0.55, 1.8),
                     target=(-0.2, 0.0, 0.0),
                     cast_shadow=True,
                 ),
@@ -415,7 +415,7 @@ DEFAULT_LIGHTING = LightingDefinition(
                 sun=SunLightSpec(
                     color="0xffeedd",
                     intensity=0.45,
-                    position=(0.9, 0.9, 1.5),
+                    position=(-0.55, 0.55, 1.8),
                     target=(-0.2, 0.0, 0.0),
                     cast_shadow=True,
                 ),
@@ -425,7 +425,7 @@ DEFAULT_LIGHTING = LightingDefinition(
                 sun=SunLightSpec(
                     color="0xffffff",
                     intensity=0.0,
-                    position=(0.9, 0.9, 1.5),
+                    position=(-0.55, 0.55, 1.8),
                     target=(-0.2, 0.0, 0.0),
                     cast_shadow=False,
                 ),
@@ -435,8 +435,8 @@ DEFAULT_LIGHTING = LightingDefinition(
     wrist=WristLightSpec(
         color="0xfff2e0",
         intensity=0.8,
-        angle=0.6,
-        penumbra=0.4,
+        angle=1.0,
+        penumbra=1.0,
         distance=0.0,
         # decay=1.0（#1348）：近场扩展源衰减，反平方（2.0）在 0.25m 近距观察位
         # 照度虚高 ~4 倍致色块洗白串色；simulator.yaml wrist 节注释同口径
