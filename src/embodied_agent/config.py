@@ -93,7 +93,9 @@ class AppConfig(BaseSettings):
     # 零畸变候选下本值只决定去畸变迭代域，几何与估计焦距逐点不变。换相机/镜头时
     # 无需测量填写；仅 .env 可改（不在 GUI 设置表单展示，issue #1811 裁决），提交后
     # 只影响下一次求解，已发布模型与指纹不变。
-    camera_focal_px: float = 2660.4  # 缺省与 simulator/render/camera.py 内参成对（issue #640，仅作归一化初值）
+    camera_focal_px: float = (
+        3458.3603824982224  # 缺省与 simulator/render/camera.py 内参成对（issue #640/#1904 实机实测，仅作归一化初值）
+    )
     # 标定求解是否解畸变（issue #670 期 1）：False = 跳过畸变优化（Nelder-Mead）、
     # 直接零畸变结构求解。finish 时活读 config（与 camera_focal_px 同款），加入
     # config_committer 热生效组（live）。
