@@ -466,7 +466,7 @@ class TestCameraMapping:
         state.set_camera_fov(40.0)
         snapshot = state.snapshot(world, VirtualCamera())
         source = snapshot.camera
-        # 40° 覆盖已生效（≠ 默认 60° 构造期内参），native 描述按重算后的 fx 取 tan 半角
+        # 40° 覆盖已生效（≠ 缺省构造期内参），native 描述按重算后的 fx 取 tan 半角
         tan_h = (source.width / 2.0) / source.fx
         tan_v = (source.height / 2.0) / source.fy
         frame = frame_desc_from_snapshot(snapshot)
