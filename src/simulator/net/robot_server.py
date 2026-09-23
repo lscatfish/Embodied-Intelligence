@@ -303,16 +303,22 @@ class SimRobotTcpServer(TcpLineServer):
         """把执行器结果映射回协议串（ADR 0019 决策 5：clamped 仍回 OK，永不回错误码）。
 
         completed/clamped → OK；stopped → ERROR,STOPPED；out_of_radius → ERROR,IK_FAIL。
-        超限（穿透/力超 CollisionLimits）只写 sim 内部日志（双方实体/量值/仿真时间），
-        不进任何协议响应（措辞与迁移前 net/robot_server 一致）。
+        钳制截停（issue #1869）：协议按到位语义回 OK，但截停事实必须报在 sim 内部——
+        所有 clamped 一律 WARNING（双方实体/穿透/法向力/截停位/仿真时间），不再仅限
+        超阈值（CollisionLimits）那档，避免「指令 OK ≠ 到位」的静默截停无人察觉。
         """
         if outcome.status in ("completed", "clamped"):
-            if outcome.status == "clamped" and outcome.collision is not None and outcome.collision.over_limit:
+            if outcome.status == "clamped" and outcome.collision is not None:
                 logger.warning(
-                    "运动碰撞超限钳制: 双方实体=%s 穿透=%.4fm 法向力=%.1fN 仿真时间=%.3fs",
+                    "运动碰撞钳制截停: 双方实体=%s 穿透=%.4fm 法向力=%.1fN 超限=%s "
+                    "截停位=(%.4f, %.4f, %.4f) 仿真时间=%.3fs（协议按到位语义回 OK，ADR 0019 决策 5）",
                     "+".join(outcome.collision.bodies),
                     outcome.collision.max_penetration,
                     outcome.collision.max_force,
+                    outcome.collision.over_limit,
+                    outcome.final_pose.x,
+                    outcome.final_pose.y,
+                    outcome.final_pose.z,
                     self._world.physics.sim_time,
                 )
             return "OK"
