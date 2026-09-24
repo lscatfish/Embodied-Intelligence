@@ -115,13 +115,21 @@ def synthetic_model(raises=(0.0, 0.05, 0.10)) -> GlobalCameraModel:
     )
 
 
+# 合成场景托盘厚度（盘面−台面，米）：层判别场景依赖盘面明显高于台面（SOURCE 与
+# SUPPORT 层高差），取与旧口径档相同的 0.24 保持相对几何
+TRAY_THICKNESS = 0.05
+
+
 def publish_synthetic_model(
     store: CameraModelStore,
     *,
-    slot_floor_touch_z: float = ANCHOR_TOUCH - 0.03,
-    table_touch_z: float = 0.09,
+    slot_floor_touch_z: float = ANCHOR_TOUCH - 0.03 + TRAY_THICKNESS,
+    table_touch_z: float = ANCHOR_TOUCH - 0.03,
 ) -> PlaneArchives:
-    """向 store 发布合成模型与平面存档，返回存档值。"""
+    """向 store 发布合成模型与平面存档，返回存档值。
+
+    锚定台面口径（2026-09-25）：块高 = anchor − 台面 = 30mm；盘面 = 台面 + 槽高。
+    """
     archives = PlaneArchives(
         slot_floor_touch_z=float(slot_floor_touch_z),
         table_touch_z=float(table_touch_z),
@@ -134,8 +142,8 @@ def build_backend(
     tmp_path,
     *,
     image_dir=None,
-    slot_floor_touch_z=ANCHOR_TOUCH - 0.03,
-    table_touch_z=0.09,
+    slot_floor_touch_z=ANCHOR_TOUCH - 0.03 + TRAY_THICKNESS,
+    table_touch_z=ANCHOR_TOUCH - 0.03,
     color_profiles=None,
     frame_source=None,
 ):

@@ -44,10 +44,11 @@ from embodied_agent.vision.surface_geometry import (  # noqa: E402
     support_footprint,
 )
 
-# 场景常数（与 camera_model_testkit.publish_synthetic_model 缺省存档同源）
-SLOT_TOUCH = ANCHOR_TOUCH - 0.03
-TABLE_TOUCH = 0.09
-BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_TOUCH
+# 场景常数（与 camera_model_testkit 缺省存档同源；锚定台面口径 2026-09-25：
+# 块高 = anchor − 台面 = 30mm，盘面 = 台面 + 托盘厚度 0.05）
+TABLE_TOUCH = ANCHOR_TOUCH - 0.03
+SLOT_TOUCH = TABLE_TOUCH + 0.05
+BLOCK_HEIGHT = ANCHOR_TOUCH - TABLE_TOUCH
 
 
 def _geometry(model: GlobalCameraModel | None = None, fingerprint: str = "fp-surface-l0") -> TaskGeometry:
@@ -121,12 +122,12 @@ class TestTaskGeometry:
             focal_px=FOCAL,
             image_size=(WIDTH, HEIGHT),
         )
-        # anchor_touch_z 不高于槽底（触摸链数据不自洽）
+        # anchor_touch_z 不高于台面（触摸链数据不自洽——块高判据随锚定台面口径走台面）
         with pytest.raises(ValueError, match="块高非正"):
             build_task_geometry(
                 StoredCameraModel(
                     model=model,
-                    plane_archives=PlaneArchives(slot_floor_touch_z=ANCHOR_TOUCH + 0.01, table_touch_z=TABLE_TOUCH),
+                    plane_archives=PlaneArchives(slot_floor_touch_z=SLOT_TOUCH, table_touch_z=ANCHOR_TOUCH + 0.01),
                     calibrated_at="",
                     revision_id="r",
                     content_sha256="c",

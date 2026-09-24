@@ -48,11 +48,12 @@ from robot_protocol.waypoint_names import (  # noqa: E402
 
 # 完整会话夹具（session_app）的几何真值随 calibration_session_testkit 单一定义
 # （#672 期 3 收敛）：标定块顶面在 BLOCK_XY，锚定 = 块顶接触高度；槽底 = 块顶
-# − 30mm；台面 = 0.09；替身（FakeRobot/FakeWaypoints）同样随 testkit 收敛
+# 锚定台面口径（2026-09-25）：台面 = anchor − 30mm、盘面 = 台面 + 240mm（槽高输入）；
+# 替身（FakeRobot/FakeWaypoints）同样随 testkit 收敛
 _BLOCK_XY = SWEEP_BLOCK_XY
-_SLOT_FLOOR_TOUCH = ANCHOR_TOUCH - 0.03
-_TABLE_TOUCH = 0.09
-_BLOCK_HEIGHT = ANCHOR_TOUCH - _SLOT_FLOOR_TOUCH  # = 0.03
+_TABLE_TOUCH = ANCHOR_TOUCH - 0.03
+_SLOT_FLOOR_TOUCH = _TABLE_TOUCH + 0.24
+_BLOCK_HEIGHT = ANCHOR_TOUCH - _TABLE_TOUCH  # = 0.03
 
 
 @pytest.fixture
@@ -800,7 +801,7 @@ class TestPlaneCalibrationAPI:
         assert "请先完成相机模型标定" in resp.json()["detail"]
 
     def test_publish_via_rest_writes_archives(self, plane_app):
-        """一步发布：盘面 = anchor − 块高、台面 = 盘面 − 槽高；不占运动 hub。"""
+        """一步发布：台面 = anchor − 块高、盘面 = 台面 + 槽高（锚定台面口径）；不占运动 hub。"""
         client, gui, store = plane_app
         resp = client.post("/api/calibration/plane/publish", json={"block_height_mm": 30.0, "slot_height_mm": 240.0})
         assert resp.status_code == 200

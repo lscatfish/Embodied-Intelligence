@@ -10,7 +10,8 @@ issue #734）/ sweep 多档扫点（confirm 逐点）/ review 复核发布（con
 shapes / exclude 保留独立（#672 裁决 4）。
 平面标定（模块 2，同文件同族，**#1878 测量输入制**）：前置=模块 1 已发布；
 ``POST /calibration/plane/publish`` 一步发布——块高/槽高人工测量输入，服务按
-anchor_touch_z 换算盘面/台面接触 z 写平面存档 + 热更新（盘面/块顶触摸会话随
+anchor_touch_z 换算台面/盘面接触 z 写平面存档 + 热更新（锚定台面口径
+2026-09-25：台面 = anchor − 块高、盘面 = 台面 + 槽高；盘面/块顶触摸会话随
 测量输入制退役）。homography 的 ``GET /status`` 返回全局模型状态（含平面存档
 展示），保留。
 会话服务经 ``create_calibration_session_services`` 组合根创建共享单例（issue #667

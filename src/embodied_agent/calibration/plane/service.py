@@ -2,14 +2,15 @@
 """平面标定服务（issue #649 模块 2；#1878 测量输入制）。
 
 块高 H（物理高度）与槽高 S（盘面相对台面，+高 −低）由人工测量输入；全链路唯一
-保留的接触是模块 1 九点标定的锚定接触（标定块摆在盘面上），anchor_touch_z 随相机
-模型落盘，本服务只做换算与发布：
+保留的接触是模块 1 九点标定的锚定接触（**标定块摆在工作台台面上**，2026-09-25
+现场裁决——托盘可能滑动，锚定不依赖托盘位置），anchor_touch_z 随相机模型落盘，
+本服务只做换算与发布：
 
-    盘面 slot_floor_touch_z = anchor_touch_z − H
-    台面 table_touch_z      = anchor_touch_z − H − S
+    台面 table_touch_z      = anchor_touch_z − H
+    盘面 slot_floor_touch_z = table_touch_z + S
 
 存档形状不变（仍是两个法兰系接触口径 z），下游 surface_geometry 自推导块高
-= anchor − 盘面 = H 严格成立，消费方零改动（#1878 用户裁决：测量输入取代
+= anchor − 台面 = 输入块高严格成立，消费方零改动（#1878 用户裁决：测量输入取代
 盘面/块顶两次触摸，标定提速且少两次吸盘压缩误差进链）。发布走
 store.update_plane_archives（热更新 + 指纹变化一次失效链，沿既有机制）。
 """
@@ -53,8 +54,8 @@ class PlaneCalibrationService:
             raise PlaneCalibrationError("请先完成相机模型标定（模块 1），再发布平面测量值")
         anchor_z = stored.model.anchor_touch_z
         h_m = block_height_mm / 1000.0
-        slot_floor = anchor_z - h_m
-        table_touch = slot_floor - slot_height_mm / 1000.0
+        table_touch = anchor_z - h_m
+        slot_floor = table_touch + slot_height_mm / 1000.0
         warnings: list[str] = []
         if slot_height_mm < MIN_TRAY_HEIGHT_MM:
             warnings.append(
@@ -68,8 +69,8 @@ class PlaneCalibrationService:
             raise PlaneCalibrationError(str(exc)) from exc
         self._log(
             "plane_calibration_publish",
-            f"平面存档已发布（测量输入制）: 盘面 {slot_floor:.4f}m，台面 {table_touch:.4f}m"
-            f"（anchor {anchor_z:.4f} − 块高 {block_height_mm:.1f}mm − 槽高 {slot_height_mm:+.1f}mm，"
+            f"平面存档已发布（测量输入制，锚定台面口径）: 台面 {table_touch:.4f}m，盘面 {slot_floor:.4f}m"
+            f"（anchor {anchor_z:.4f} − 块高 {block_height_mm:.1f}mm + 槽高 {slot_height_mm:+.1f}mm，"
             f"指纹 {updated.fingerprint[:8]}…）",
         )
         return {

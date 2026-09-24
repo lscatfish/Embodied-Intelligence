@@ -39,13 +39,16 @@ from embodied_agent.vision.surface_geometry import (  # noqa: E402
 )
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402
 
-SLOT_TOUCH = ANCHOR_TOUCH - 0.03
-BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_TOUCH
+# 锚定台面口径（2026-09-25）：块高 = anchor − 台面；盘面 = 台面 + 托盘厚度 0.05
+SUPPORT_TOP = ANCHOR_TOUCH - 0.03 + 0.05 + 0.03  # 承载块顶（盘面 + 块高）
+TABLE_TOUCH = ANCHOR_TOUCH - 0.03
+SLOT_TOUCH = TABLE_TOUCH + 0.05
+BLOCK_HEIGHT = ANCHOR_TOUCH - TABLE_TOUCH
 
 _FINGERPRINT = "fp-surface-service-l0"
 
 
-def _stored(archives: PlaneArchives | None = PlaneArchives(slot_floor_touch_z=SLOT_TOUCH, table_touch_z=0.09)):
+def _stored(archives: PlaneArchives | None = PlaneArchives(slot_floor_touch_z=SLOT_TOUCH, table_touch_z=TABLE_TOUCH)):
     return StoredCameraModel(
         model=GlobalCameraModel.calibrate(
             synthetic_tiers(),
@@ -155,7 +158,9 @@ class TestGeometrySnapshot:
         backend = ScriptedSurfaceBackend([])
         geometry = _service(backend).geometry_snapshot()
         assert geometry.fingerprint == _FINGERPRINT
-        assert geometry.contact_z(ObservationSurface.SUPPORT_BLOCK) == pytest.approx(ANCHOR_TOUCH)
+        # 锚定台面口径：SUPPORT = 盘面 + 块高 = 台面 + 槽高 + 块高（不再回到 anchor）
+        assert geometry.contact_z(ObservationSurface.SUPPORT_BLOCK) == pytest.approx(SUPPORT_TOP)
+        assert geometry.contact_z(ObservationSurface.SOURCE_BLOCK) == pytest.approx(ANCHOR_TOUCH)
 
     def test_snapshot_rejects_missing_archives(self):
         backend = ScriptedSurfaceBackend([], stored=_stored(archives=None))
@@ -568,7 +573,7 @@ class TestDefaultPriorFallback:
         场景锚定 22:08 现场（青块叠放 S 崩塌漏检→halted）：回退命中即免恢复链。"""
         backend = ScriptedSurfaceBackend(
             [([], [])],
-            default_detections=[[consistent_detection((0.453, 0.15), plane_touch_z=ANCHOR_TOUCH)]],
+            default_detections=[[consistent_detection((0.453, 0.15), plane_touch_z=SUPPORT_TOP)]],
         )
         service = _service(backend)
         geometry = service.geometry_snapshot()
@@ -594,7 +599,7 @@ class TestDefaultPriorFallback:
         （记 failed 不停机），不再以 not_detected 隐匿送进携带检查。"""
         backend = ScriptedSurfaceBackend(
             [([], [])],
-            default_detections=[[consistent_detection((0.51, 0.15), plane_touch_z=ANCHOR_TOUCH)]],
+            default_detections=[[consistent_detection((0.51, 0.15), plane_touch_z=SUPPORT_TOP)]],
         )
         service = _service(backend)
         geometry = service.geometry_snapshot()
@@ -619,8 +624,8 @@ class TestDefaultPriorFallback:
             [([], []), ([], [])],
             default_detections=[
                 [
-                    consistent_detection((0.45, 0.15), plane_touch_z=ANCHOR_TOUCH),
-                    consistent_detection((0.462, 0.15), plane_touch_z=ANCHOR_TOUCH),
+                    consistent_detection((0.45, 0.15), plane_touch_z=SUPPORT_TOP),
+                    consistent_detection((0.462, 0.15), plane_touch_z=SUPPORT_TOP),
                 ]
             ],
         )
@@ -644,7 +649,7 @@ class TestDefaultPriorFallback:
         aspect 的位置先验档 + 世界尺寸门兜住「顶面+同宽侧面」粘连块。"""
         backend = ScriptedSurfaceBackend(
             [([], [])],
-            prior_detections=[[consistent_detection((0.453, 0.15), plane_touch_z=ANCHOR_TOUCH)]],
+            prior_detections=[[consistent_detection((0.453, 0.15), plane_touch_z=SUPPORT_TOP)]],
         )
         service = _service(backend)
         geometry = service.geometry_snapshot()
@@ -668,7 +673,7 @@ class TestDefaultPriorFallback:
         维持 not_detected——拦截多块粘连长条。"""
         backend = ScriptedSurfaceBackend(
             [([], []), ([], [])],
-            prior_detections=[[consistent_detection((0.453, 0.15), plane_touch_z=ANCHOR_TOUCH, size_mm=45.0)]],
+            prior_detections=[[consistent_detection((0.453, 0.15), plane_touch_z=SUPPORT_TOP, size_mm=45.0)]],
         )
         service = _service(backend)
         geometry = service.geometry_snapshot()

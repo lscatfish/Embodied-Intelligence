@@ -43,9 +43,10 @@ from embodied_agent.vision.surface_geometry import (  # noqa: E402
     build_task_geometry,
 )
 
-SLOT_TOUCH = ANCHOR_TOUCH - 0.03
-TABLE_TOUCH = 0.09
-BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_TOUCH
+# 锚定台面口径（2026-09-25）：块高 = anchor − 台面；盘面 = 台面 + 托盘厚度 0.05
+SLOT_TOUCH = ANCHOR_TOUCH - 0.03 + 0.05
+TABLE_TOUCH = ANCHOR_TOUCH - 0.03
+BLOCK_HEIGHT = ANCHOR_TOUCH - TABLE_TOUCH
 SOURCE_TOP = TABLE_TOUCH + BLOCK_HEIGHT
 
 RED_BGR = (0, 0, 220)

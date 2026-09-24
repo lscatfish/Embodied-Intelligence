@@ -243,12 +243,12 @@ def test_legacy_file_without_eccentricity_key_loads(tmp_path) -> None:
 
 
 def test_backend_block_height_reader(tmp_path) -> None:
-    """块高运行期读取点（issue #660）：全触摸链差分 = anchor 块顶触摸 − 盘面触摸；
-    未标定/存档缺省返回 None。"""
+    """块高运行期读取点（issue #660）：全触摸链差分 = anchor 块顶触摸 − 台面触摸
+    （锚定台面口径 2026-09-25）；未标定/存档缺省返回 None。"""
     from camera_model_testkit import ANCHOR_TOUCH, build_backend
 
     _store, backend, archives = build_backend(tmp_path)
-    assert backend.block_height_m() == pytest.approx(ANCHOR_TOUCH - archives.slot_floor_touch_z, abs=1e-12)
+    assert backend.block_height_m() == pytest.approx(ANCHOR_TOUCH - archives.table_touch_z, abs=1e-12)
     # 存档缺省（模块 1 已发布、模块 2 未标定）→ None
     bare_store = CameraModelStore(tmp_path / "bare.json")
     bare_store.publish(_make_model(), plane_archives=None)

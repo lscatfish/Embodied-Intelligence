@@ -52,7 +52,7 @@ calibration/
 
 ### plane/ — 平面标定域
 
-- `plane/service.py` — `PlaneCalibrationService` 测量输入制（#1878 用户裁决，取代 #660/#661 全触摸链与 #672 序列引擎形态的 slot/table 两步触摸会话）：无会话、无运动、无检测，`publish(block_height_mm, slot_height_mm)` 一步发布——读模块 1 已发布模型的 `anchor_touch_z`（锚定时标定块摆在盘面上，约定不变），按 `盘面 = anchor − 块高`、`台面 = 盘面 − 槽高`（槽高 = 盘面相对台面，+高 −低）换算两个接触口径 z 写 `store.update_plane_archives`（热更新 + 指纹失效链沿既有机制）。存档形状不变，下游 `vision/surface_geometry` 自推导块高 = anchor − 盘面 = 输入块高严格成立，消费方零改动。校验仅两条：模型未发布明确报错；块高非正 400。槽高 < `MIN_TRAY_HEIGHT_MM`（3mm，沿旧触摸链 sanity「盘面须明显高于台面」语义）只警告不阻断。触摸会话面（PLANE_SEQUENCE/collector/jog/会话视图）同 commit 退役
+- `plane/service.py` — `PlaneCalibrationService` 测量输入制（#1878 用户裁决，取代 #660/#661 全触摸链与 #672 序列引擎形态的 slot/table 两步触摸会话）：无会话、无运动、无检测，`publish(block_height_mm, slot_height_mm)` 一步发布——读模块 1 已发布模型的 `anchor_touch_z`（**锚定时标定块摆在工作台台面上**，2026-09-25 现场裁决——托盘可能滑动，锚定不依赖托盘位置），按 `台面 = anchor − 块高`、`盘面 = 台面 + 槽高`（槽高 = 盘面相对台面，+高 −低）换算两个接触口径 z 写 `store.update_plane_archives`（热更新 + 指纹失效链沿既有机制）。存档形状不变，下游 `vision/surface_geometry` 自推导块高 = anchor − 台面 = 输入块高严格成立，消费方零改动。校验仅两条：模型未发布明确报错；块高非正 400。槽高 < `MIN_TRAY_HEIGHT_MM`（3mm，沿旧触摸链 sanity「盘面须明显高于台面」语义）只警告不阻断。触摸会话面（PLANE_SEQUENCE/collector/jog/会话视图）同 commit 退役
 - `plane/errors.py` — `PlaneCalibrationError` 平面标定业务错误：路由转换为 HTTPException（status_code + detail 保持 API 契约）
 
 ### verticality/ — 吸盘垂直度标定域

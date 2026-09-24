@@ -42,13 +42,13 @@ def _make_tray() -> TrayObject:
 def _opencv_service(tmp_path, *, with_archives: bool) -> tuple[VisionService, float, float]:
     """构造真实 store+OpenCV 后端的 VisionService，返回 (服务, 台面触摸, 块高)。
 
-    块高 = anchor 块顶触摸 − 槽底触摸（#660 差分口径，backend 读取点同式），
-    此处按存档常数手算作为独立 oracle。
+    块高 = anchor 块顶触摸 − 台面触摸（#660 差分口径，锚定台面 2026-09-25，
+    backend 读取点同式），此处按存档常数手算作为独立 oracle。
     """
     if with_archives:
         _store, backend, archives = build_backend(tmp_path)
         table_touch = archives.table_touch_z
-        block_height = ANCHOR_TOUCH - archives.slot_floor_touch_z
+        block_height = ANCHOR_TOUCH - archives.table_touch_z  # 锚定台面差分口径（2026-09-25）
     else:
         store = CameraModelStore(tmp_path / "bare.json")
         store.publish(synthetic_model(), plane_archives=None)  # 模块 1 已发布、模块 2 未标定

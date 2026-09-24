@@ -57,7 +57,8 @@ class TaskGeometry:
 
     model 口径与 backend 现行检测解算同源（均取自 stored 快照的等效视图，
     含运行时畸变开关语义）——同 geometry 内解算自洽；T/S 来自平面存档
-    （PlaneArchives），H = model.anchor_touch_z − S（触摸链差分）。
+    （PlaneArchives），H = model.anchor_touch_z − T（触摸链差分，锚定台面口径
+    2026-09-25：标定块摆在工作台台面上，托盘滑动不入锚定链）。
     """
 
     model: GlobalCameraModel
@@ -93,12 +94,12 @@ def build_task_geometry(stored: StoredCameraModel) -> TaskGeometry:
     archives = stored.plane_archives
     if archives is None or archives.slot_floor_touch_z is None or archives.table_touch_z is None:
         raise ValueError("平面存档缺失（源区台面或槽底触摸未标定），无法构造任务几何")
-    height_m = stored.model.anchor_touch_z - archives.slot_floor_touch_z
+    height_m = stored.model.anchor_touch_z - archives.table_touch_z
     values = (archives.table_touch_z, archives.slot_floor_touch_z, height_m)
     if not all(isfinite(value) for value in values):
         raise ValueError("平面存档/块高包含非有限数，无法构造任务几何")
     if height_m <= 0.0:
-        raise ValueError(f"块高非正（anchor_touch_z − 槽底 = {height_m:.4f}m），触摸链数据不自洽")
+        raise ValueError(f"块高非正（anchor_touch_z − 台面 = {height_m:.4f}m），触摸链数据不自洽")
     return TaskGeometry(
         model=stored.model,
         fingerprint=stored.fingerprint,

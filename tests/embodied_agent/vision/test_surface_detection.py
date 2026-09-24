@@ -40,8 +40,10 @@ from embodied_agent.vision.surface_geometry import (  # noqa: E402
 )
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS  # noqa: E402
 
-SLOT_TOUCH = ANCHOR_TOUCH - 0.03
-BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_TOUCH
+# 锚定台面口径（2026-09-25）：块高 = anchor − 台面；盘面 = 台面 + 托盘厚度 0.05
+TABLE_TOUCH = ANCHOR_TOUCH - 0.03
+SLOT_TOUCH = TABLE_TOUCH + 0.05
+BLOCK_HEIGHT = ANCHOR_TOUCH - TABLE_TOUCH
 YELLOW_BGR = (0, 200, 200)
 
 
@@ -95,7 +97,7 @@ class ScriptedFrameSource:
         pass
 
 
-def make_surface_fixture(tmp_path, images, *, on_capture=None, table_touch_z=0.09):
+def make_surface_fixture(tmp_path, images, *, on_capture=None, table_touch_z=TABLE_TOUCH):
     """组装 store + backend（合成模型与平面存档，采图 fake 构造注入）+ 冻结几何。"""
     from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 
@@ -117,7 +119,7 @@ class TestDetectOnSurface:
     @pytest.mark.asyncio
     async def test_source_block_surface_world_xy(self, tmp_path):
         world_xy = (0.42, -0.28)
-        det = consistent_detection(world_xy, plane_touch_z=0.09 + BLOCK_HEIGHT)
+        det = consistent_detection(world_xy, plane_touch_z=TABLE_TOUCH + BLOCK_HEIGHT)
         _store, backend, geometry, _src = make_surface_fixture(tmp_path, [draw_block_image(det["corners_px"])])
 
         batch = await backend.detect_on_surface(
@@ -152,8 +154,8 @@ class TestDetectOnSurface:
     @pytest.mark.asyncio
     async def test_multi_color_surface_single_capture(self, tmp_path):
         """多色表面检测一次拍照共享同帧：各色与单色路径等价。"""
-        red_det = consistent_detection((0.42, -0.28), plane_touch_z=0.09 + BLOCK_HEIGHT)
-        yellow_det = consistent_detection((0.44, -0.24), plane_touch_z=0.09 + BLOCK_HEIGHT)
+        red_det = consistent_detection((0.42, -0.28), plane_touch_z=TABLE_TOUCH + BLOCK_HEIGHT)
+        yellow_det = consistent_detection((0.44, -0.24), plane_touch_z=TABLE_TOUCH + BLOCK_HEIGHT)
         img = overlay_block(draw_block_image(red_det["corners_px"]), yellow_det["corners_px"], YELLOW_BGR)
         _store, backend, geometry, src = make_surface_fixture(tmp_path, [img])
 
@@ -178,10 +180,10 @@ class TestGeometryFingerprintGuard:
 
     @pytest.mark.asyncio
     async def test_stale_geometry_rejected_at_entry(self, tmp_path):
-        det = consistent_detection((0.42, -0.28), plane_touch_z=0.09 + BLOCK_HEIGHT)
+        det = consistent_detection((0.42, -0.28), plane_touch_z=TABLE_TOUCH + BLOCK_HEIGHT)
         store, backend, geometry, _src = make_surface_fixture(tmp_path, [draw_block_image(det["corners_px"])])
         # 冻结后换版（平面存档重写 → 新指纹 → 热更新）
-        store.update_plane_archives(PlaneArchives(slot_floor_touch_z=SLOT_TOUCH, table_touch_z=0.091))
+        store.update_plane_archives(PlaneArchives(slot_floor_touch_z=SLOT_TOUCH, table_touch_z=TABLE_TOUCH + 0.001))
         backend.reload()
         with pytest.raises(GeometryChangedError):
             await backend.detect_on_surface(
@@ -191,12 +193,12 @@ class TestGeometryFingerprintGuard:
     @pytest.mark.asyncio
     async def test_geometry_changed_during_capture_discards_frame(self, tmp_path):
         """曝光中途换版：即使图已拍到也不发布有效定位，弃帧显式报错。"""
-        det = consistent_detection((0.42, -0.28), plane_touch_z=0.09 + BLOCK_HEIGHT)
+        det = consistent_detection((0.42, -0.28), plane_touch_z=TABLE_TOUCH + BLOCK_HEIGHT)
 
         state = {}
 
         def swap_during_capture() -> None:
-            state["store"].update_plane_archives(PlaneArchives(slot_floor_touch_z=SLOT_TOUCH, table_touch_z=0.092))
+            state["store"].update_plane_archives(PlaneArchives(slot_floor_touch_z=SLOT_TOUCH, table_touch_z=TABLE_TOUCH + 0.002))
             state["backend"].reload()
 
         store, backend, geometry, src = make_surface_fixture(
@@ -260,17 +262,13 @@ class TestRealDetectorLayerAssessment:
     def _assess(self, tmp_path, real_surface, assess_surface, *, world=(0.42, -0.28)):
         import asyncio
 
-        from camera_model_testkit import ANCHOR_TOUCH
-
         from embodied_agent.vision.surface_geometry import SurfaceEvidencePolicy, assess_block_surface
 
-        slot = ANCHOR_TOUCH - 0.03
-        height = ANCHOR_TOUCH - slot
         contact = {
-            ObservationSurface.SOURCE_BLOCK: 0.09 + height,
-            ObservationSurface.SUPPORT_BLOCK: slot + height,
-            ObservationSurface.STACK_TOP: slot + 2 * height,
-            ObservationSurface.SLOT: slot,
+            ObservationSurface.SOURCE_BLOCK: TABLE_TOUCH + BLOCK_HEIGHT,
+            ObservationSurface.SUPPORT_BLOCK: SLOT_TOUCH + BLOCK_HEIGHT,
+            ObservationSurface.STACK_TOP: SLOT_TOUCH + 2 * BLOCK_HEIGHT,
+            ObservationSurface.SLOT: SLOT_TOUCH,
         }[real_surface]
         det = consistent_detection(world, plane_touch_z=contact)
         image = draw_block_image(det["corners_px"], background=(40, 40, 40))

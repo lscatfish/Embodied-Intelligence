@@ -23,9 +23,10 @@ from embodied_agent.calibration.plane.errors import PlaneCalibrationError  # noq
 from embodied_agent.calibration.plane.service import MIN_TRAY_HEIGHT_MM, PlaneCalibrationService  # noqa: E402
 from embodied_agent.camera.store import CameraModelStore  # noqa: E402
 
-# 场景几何：块高 30mm；盘面相对台面 +240mm（testkit 台面 0.09、锚定面 0.20 的口径）
+# 场景几何：块高 30mm；盘面相对台面 +240mm（锚定台面口径 2026-09-25：标定块摆在
+# 工作台台面上，台面 = anchor − 块高、盘面 = 台面 + 槽高）
 BLOCK_HEIGHT_MM = 30.0
-SLOT_HEIGHT_MM = (ANCHOR_TOUCH - BLOCK_HEIGHT_MM / 1000.0 - 0.09) * 1000.0
+SLOT_HEIGHT_MM = 240.0
 
 
 def _service(tmp_path) -> tuple[PlaneCalibrationService, CameraModelStore]:
@@ -42,19 +43,21 @@ async def test_publish_requires_published_model(tmp_path):
 
 @pytest.mark.asyncio
 async def test_publish_computes_archives_from_anchor(tmp_path):
-    """盘面 = anchor − 块高、台面 = 盘面 − 槽高；存档落盘且指纹可读。"""
+    """台面 = anchor − 块高、盘面 = 台面 + 槽高（锚定台面口径）；存档落盘且指纹可读。"""
     service, store = _service(tmp_path)
     store.publish(synthetic_model(), plane_archives=None)
     result = await service.publish(block_height_mm=BLOCK_HEIGHT_MM, slot_height_mm=SLOT_HEIGHT_MM)
     assert result["published"] is True
     assert result["warnings"] == []
-    assert result["slot_floor_touch_z"] == pytest.approx(ANCHOR_TOUCH - 0.03, abs=1e-12)
-    assert result["table_touch_z"] == pytest.approx(0.09, abs=1e-9)
+    assert result["table_touch_z"] == pytest.approx(ANCHOR_TOUCH - 0.03, abs=1e-12)
+    assert result["slot_floor_touch_z"] == pytest.approx(ANCHOR_TOUCH - 0.03 + SLOT_HEIGHT_MM / 1000.0, abs=1e-9)
     assert result["block_height_m"] == pytest.approx(0.03, abs=1e-12)
     stored = store.load()
     assert stored is not None and stored.plane_archives is not None
-    assert stored.plane_archives.slot_floor_touch_z == pytest.approx(ANCHOR_TOUCH - 0.03, abs=1e-12)
-    assert stored.plane_archives.table_touch_z == pytest.approx(0.09, abs=1e-9)
+    assert stored.plane_archives.table_touch_z == pytest.approx(ANCHOR_TOUCH - 0.03, abs=1e-12)
+    assert stored.plane_archives.slot_floor_touch_z == pytest.approx(
+        ANCHOR_TOUCH - 0.03 + SLOT_HEIGHT_MM / 1000.0, abs=1e-9
+    )
 
 
 @pytest.mark.asyncio
@@ -88,7 +91,9 @@ async def test_publish_overwrites_existing_archives(tmp_path):
     first = await service.publish(block_height_mm=BLOCK_HEIGHT_MM, slot_height_mm=SLOT_HEIGHT_MM)
     second = await service.publish(block_height_mm=BLOCK_HEIGHT_MM, slot_height_mm=SLOT_HEIGHT_MM + 1.0)
     assert second["published"] is True
-    assert second["table_touch_z"] == pytest.approx(first["table_touch_z"] - 0.001, abs=1e-12)
+    # 锚定台面口径：槽高变化只抬盘面（台面 = anchor − 块高不受槽高影响）
+    assert second["table_touch_z"] == pytest.approx(first["table_touch_z"], abs=1e-12)
+    assert second["slot_floor_touch_z"] == pytest.approx(first["slot_floor_touch_z"] + 0.001, abs=1e-12)
     stored = store.load()
     assert stored is not None
     assert stored.plane_archives is not None

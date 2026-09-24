@@ -1127,7 +1127,8 @@ class VisionService:
         return stored.model if stored is not None else None
 
     def block_height_m(self) -> float | None:
-        """块高（全触摸链差分：anchor 块顶触摸 − 盘面触摸，issue #660）；VM 后端返回 None。"""
+        """块高（全触摸链差分：anchor 块顶触摸 − 台面触摸，issue #660；锚定台面
+        口径 2026-09-25——标定块摆在工作台台面上）；VM 后端返回 None。"""
         backend = self._opencv_backend
         return backend.block_height_m() if backend is not None else None
 
