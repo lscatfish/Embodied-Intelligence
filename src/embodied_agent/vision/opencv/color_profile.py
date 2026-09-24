@@ -78,9 +78,11 @@ def sample_color_region(
     """从轮廓或手动矩形采样色块，返回 HSV 范围 + 面积。
 
     contour: cv2 轮廓（Nx1x2 或 Nx2 点集），内部栅格化为掩码取像素，面积取 contourArea。
-    rect: (x, y, w, h) 手动矩形，先剔除边缘 _RECT_TRIM_PX，再以中位数为中心做多数派
-        过滤（矩形内目标像素需占多数），面积取剔边后矩形面积。
-    二选一，都不传给 ValueError。HSV 转换前做与检测管线一致的高斯模糊。
+    rect: (x, y, w, h) 手动矩形，先剔除边缘 _RECT_TRIM_PX，面积取剔边后矩形面积。
+    两路径统一过中位数多数派过滤（ADR 0031）：轮廓内高光离群像素（低 S 高 V 镜面斑）
+    不得污染样本——原只矩形路径过滤，轮廓路径样本带毒是「标定后认不出」的根源之一
+    （2026-09-24 实机黄块采 12 次仍不稳）。二选一，都不传给 ValueError。
+    HSV 转换前做与检测管线一致的高斯模糊。
     """
     if cv2 is None:
         raise RuntimeError("opencv-python 未安装")
@@ -96,6 +98,7 @@ def sample_color_region(
         cv2.fillPoly(mask, [cnt], 255)
         area = float(cv2.contourArea(cnt))
         pixels = hsv[mask > 0]
+        pixels = _dominant_pixels(pixels)
     else:
         x, y, w, h = rect
         t = _RECT_TRIM_PX

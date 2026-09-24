@@ -112,6 +112,19 @@ class TestSampleColorRegion:
         with pytest.raises(ValueError):
             sample_color_region(make_block_image((0, 0, 220)))
 
+    def test_contour_specular_patch_not_poisoning_sample(self):
+        """轮廓采样过中位数多数派过滤（ADR 0031）：块心镜面高光斑（低 S 高 V）
+        不得把 S 下界拉崩——原轮廓路径不过滤，样本带毒后检测窗过宽认不出本色。"""
+        bgr = (0, 130, 255)  # 橙
+        nominal = bgr_to_hsv(bgr)
+        img = make_block_image(bgr, noise_seed=None)
+        cv2.rectangle(img, (320 - 14, 240 - 14), (320 + 14, 240 + 14), (255, 255, 255), -1)  # 中心高光斑
+        sample = sample_color_region(img, contour=block_contour())
+        r = sample.ranges[0]
+        assert r["S"][0] > nominal[1] - 60, f"S 下界 {r['S'][0]} 被高光拉崩（名义 S={nominal[1]}）"
+        assert r["S"][0] <= nominal[1] <= r["S"][1]
+        assert r["H"][0] <= nominal[0] <= r["H"][1]
+
 
 class TestMergeSamples:
     def _sample(self, h: int, area: float) -> ColorSample:
