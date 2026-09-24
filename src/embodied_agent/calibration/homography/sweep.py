@@ -84,6 +84,7 @@ from embodied_agent.robot.placement.math import nearest_square_alignment_rad
 from embodied_agent.vision.opencv.detection_service import DetectionService
 from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.pose import RobotPose, rpy_to_quaternion
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 # 每档最少确认点数：工程鲁棒性阈值，唯一声明在 camera/model.MIN_POINTS_PER_TIER
 # （与 calibrate 入口校验共用单点；issue #1042 起 start 会话闸同源引用）
@@ -107,6 +108,13 @@ DISTORTION_IDENTIFIABILITY_MARGIN = 1.0
 # 与期 1 可辨识性闸互补——闸保不犯错，警告引导铺满）。3072 图宽下 ≈1382px，
 # 依据期 2 现场目标：覆盖半径 ≥1200px。
 COVERAGE_WARN_RATIO = 0.45
+
+# 工作区外推警告距离（2026-09-25 红块事故复盘）：锚定台面口径下标定块可摆
+# 工作台任意处，扫点网格以块为中心（直上后 = anchor 直上位）；块距两示教观察
+# 位均超本值 → 源区/托盘大概率落在网格（半宽 ~9-15cm）外，运行期解算靠外推
+# 带位置性偏差（真机实测红/橙槽出格 30~140mm、逐检测 z 解算按位漂移）。只警告
+# 不阻断——数据本身可能仍合格，现场可裁决继续。
+WORKSPACE_EXTRAPOLATION_WARN_M = 0.15
 
 # ─── 斜角自检阈值参数（issue #1863；锚定对心误差 e 的标定后强制自检闸）───
 # 杠杆 2|sin((β−α)/2)| 口径：α=20° → 0.35、α=45° → 0.77；残差 r = 杠杆·|e|。
@@ -490,6 +498,26 @@ class HomographyStep(CalibrationStep):
             )
             warnings.append(coverage_warning)
             deps.log("camera_model_coverage_warn", coverage_warning)
+        # 工作区外推警告（2026-09-25 红块事故复盘）：网格中心（归中后 anchor XY）
+        # 距两示教观察位均超阈 → 源区/托盘可能出网格，运行期解算靠外推。示教位
+        # 缺失（未教观察位的首标定窗口期）不评。
+        stations = [
+            (wp.x, wp.y)
+            for name in (SOURCE_AREA_OBS, TARGET_AREA_OBS)
+            if (wp := deps.waypoints.get(name)) is not None
+        ]
+        if stations:
+            nearest_station_m = min(
+                math.hypot(session.sweep_base_pose.x - cx, session.sweep_base_pose.y - cy) for cx, cy in stations
+            )
+            if nearest_station_m > WORKSPACE_EXTRAPOLATION_WARN_M:
+                extrapolation_warning = (
+                    f"扫点网格中心距最近示教观察位 {nearest_station_m * 100:.0f}cm"
+                    f"（>{WORKSPACE_EXTRAPOLATION_WARN_M * 100:.0f}cm）——源区/托盘可能落在网格外，"
+                    "运行期解算靠外推带位置性偏差；建议标定块改摆紧邻托盘的台面重扫"
+                )
+                warnings.append(extrapolation_warning)
+                deps.log("camera_model_workspace_warn", extrapolation_warning)
         return CandidateSolve(
             model=model,
             intrinsics=intrinsics,

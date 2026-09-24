@@ -31,11 +31,13 @@ from calibration_session_testkit import (  # noqa: E402
     SWEEP_ANCHOR_POSE,
     SWEEP_BLOCK_XY,
     SWEEP_OBS,
+    SWEEP_WAYPOINTS,
     CarriedBlockRobot,
     FakeDetection,
     FakeLogger,
     FakeMotionManager,
     FakeRobot,
+    FakeWaypoints,
     _config,
     _make_service,
     _run_locate,
@@ -58,7 +60,7 @@ from color_testkit import EN_RED  # noqa: E402
 from embodied_agent.calibration.homography.locate import ROUGH_OFFSET_M, auto_grid_steps_mm  # noqa: E402
 from embodied_agent.calibration.homography.sweep import HomographySessionError  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
-from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 
 # 场景几何/会话装配随 testkit 单一定义（#672 期 3 / #1821 收敛）；保留短名供断言引用
 BLOCK_XY = SWEEP_BLOCK_XY
@@ -1200,3 +1202,32 @@ async def test_finish_no_coverage_warning_on_wide_grid(tmp_path):
     await _run_to_review(service)
     finish = await service.confirm_step("review")
     assert not any("扫点覆盖半径" in w for w in finish["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_finish_workspace_extrapolation_warning_on_far_anchor(tmp_path):
+    """工作区外推警告（2026-09-25 红块事故复盘）：扫点网格中心（= anchor 直上位）
+    距两示教观察位均超 15cm → 源区/托盘可能出网格，警告不阻断。
+
+    直上口径只消费示教位 Z/姿态（XY 取当前位），站位 XY 挪远不影响流程几何；
+    真机事故对应：标定块摆 (−0.447,0.065)、托盘在 (−0.52,0.26)——红/橙槽出
+    网格 30~140mm，逐检测 z 解算按位漂移。"""
+    far_stations = {
+        name: replace(pose, x=pose.x + 0.25)
+        for name, pose in SWEEP_WAYPOINTS.items()
+        if name in (SOURCE_AREA_OBS, TARGET_AREA_OBS)
+    }
+    service, _, _ = _make_service(tmp_path, waypoints=FakeWaypoints({**SWEEP_WAYPOINTS, **far_stations}))
+    await _run_to_review(service)
+    finish = await service.confirm_step("review")
+    assert finish["published"] is True
+    assert any("源区/托盘可能落在网格外" in w for w in finish["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_finish_no_workspace_warning_when_anchor_near_station(tmp_path):
+    """锚定紧邻示教观察位（缺省合成几何 14mm）：不触发工作区外推警告。"""
+    service, _, _ = _make_service(tmp_path)
+    await _run_to_review(service)
+    finish = await service.confirm_step("review")
+    assert not any("源区/托盘可能落在网格外" in w for w in finish["warnings"])
