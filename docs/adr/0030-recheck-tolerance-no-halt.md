@@ -77,3 +77,56 @@ ADR 0029 引入入槽复检角度门（块复检角 vs 槽实测角 wrap90 差 >
   全部改写为新行为契约；`test_task2_sim_chain.py` S0 同时是 ADR 0031 的验收靶点。
 - ADR 0029 复检角度门**测量**保留、**后果**按本 ADR 执行；0029 决定 3 的
   「判 out_of_tolerance」语义不变，变的是 out_of_tolerance 不再导致中止。
+
+## 修订（2026-09-24 夜：实测重标角度门 + 层判别退出失败判据）
+
+夜间实机（`data/logs/20260924_222046.log`）暴露两处与实测不符的门限，现场裁决如下。
+
+### 1. 角度门 2° → 15°（与位置门同级）
+
+同一 session `angle_out_of_tolerance` 停机 7 起，实测角差 2.71 / 3.94 / 3.97 / 3.99 /
+4.18 / 4.20 / 3.57°——**全部落在 2° 与实测噪声之间**。角度由同一批检测角点在短基线上
+解出，2° 门等于把停机阈值压在噪声量级上，是随机停机而非质量门。位置门 10mm 是已按
+现场散布放宽的同级门，角度门与之同级取 15°（现场给 15°/20° 均可，取 15°）。
+ADR 0029 的**测量**继续保留（`angle_delta_deg` 照算照打日志），只是不再拦下 3~5° 级
+扭转（ADR 0030 决定 1 本就规定歪块记完成）。
+
+### 2. 层判别退出失败判据（改诊断证据）
+
+同一 session `layer_unresolved` 复检失败 7 起，`recheck_failed` 里 distance 全部
+≤4.4mm（门 10mm）——**位置是对的，死在层判别上**。离线用生产后端在同一批帧上复算
+（`_polygon_edge_error_m` 原语直调，非估算）：
+
+| 量 | 实测 |
+| --- | --- |
+| 同一块静止黄块：粗拍机位四边边长 / 层判 RMS | 30.2/29.1/30.1/29.2 mm / 0.60mm（过旧 1mm 闸）|
+| 同一块静止黄块：精拍机位（离画面中心约 90mm）| 28.5/29.2/28.6/29.4 mm / **1.136mm（超旧 1mm 闸）** |
+| 槽面印刷按块顶评估（同一帧另一候选）| RMS 2.46~2.77mm |
+| 层间区分度（S 与 S+H，差 29.5mm 高度）| 同一像素四边形边长仅差 **9%（约 2.6mm）** |
+
+即：闸（1mm）比「放对的块」的帧间/机位散布（0.52~1.14mm）还紧；而层间可区分度只有
+2.6mm，物理上无法把门限放宽到能吸收散布又不吃掉区分度。**结论：层判别作为失败判据
+不可用**（现场裁决：判不出层不等于放错），退出 `SurfaceMeasurement.failure` 词汇表
+（五值 → 四值），只把未确认结论落 `layer_diagnostic` 诊断日志（含期望层 RMS、各替代
+层 RMS 与 reason）。「块是否落在期望位」由位置门（10mm）裁决——同色印刷别名必隔至少
+一个槽距，位置门如实拦下。
+
+同一实测把 `SurfaceEvidencePolicy` 重标为 1.8mm / 0.3mm（窗口 (1.14, 2.46) 取中，
+两头余量 >50%）。该门限**唯一保留的消费方**是板锚点过滤
+（`calibration/board/observation.py::_observe_placed_on_surface`）：放对的块实测
+0.52~1.14mm 过闸、叠放上层 ≥2.5mm 被剔，此处失败代价是「少一个锚点」而非「记错步」，
+故保留判定。
+
+### 3. 影响面（本次修订）
+
+- `vision/surface_geometry.py`：`SurfaceEvidencePolicy` 1mm/0.5mm → 1.8mm/0.3mm；
+  `SurfaceMeasurePolicy.angle_tolerance_deg` 2° → 15°；`SurfaceMeasurement.failure`
+  去掉 `layer_unresolved`。
+- `vision/service.py`：`measure_block_on_surface` 不再据 assessment 记失败，改落
+  `layer_diagnostic`；位置门不再受「层已确认」前置约束（旧 `elif` 使错层候选绕过
+  位置门）。
+- `agent/tasks/assembly/task.py`：深查触发集 `("not_detected", "layer_unresolved")`
+  → `"not_detected"`。
+- 恢复链效果：错层候选（如把同色印刷当成块）现在走 `position_out_of_tolerance`
+  → 落点证据在案 → `released_at_target`，播报不再落「吸盘可能未释放」兜底文案
+  （2026-09-24 夜现场抱怨点）。

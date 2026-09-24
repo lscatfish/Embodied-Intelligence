@@ -474,13 +474,14 @@ class AssemblyTaskRunner(BaseTask):
             )
         self._current_state = result.state
         # 释放后复检失败深查（工包 F + ADR 0030-2）：**仅无落点证据时**深查——
-        # not_detected/layer_unresolved 才需要携带证据区分「仍持有→归还」与
-        # 「已脱离→记失败」；位置超差/足迹越界/歪块的落点证据在案，不进携带检查
-        # （旧顺序 unknown 分支先于落点证据判断，是 2026-09-24 实机五次停机的
-        # 直接上游，#1921）；VM 兼容路径无几何/复检帧契约，维持既有 failed 通道
+        # not_detected 才需要携带证据区分「仍持有→归还」与「已脱离→记失败」；
+        # 位置超差/足迹越界/歪块的落点证据在案，不进携带检查（旧顺序 unknown
+        # 分支先于落点证据判断，是 2026-09-24 实机五次停机的直接上游，#1921）；
+        # 层判别自 2026-09-24 起只作诊断证据、不再产生失败，故不在深查触发集。
+        # VM 兼容路径无几何/复检帧契约，维持既有 failed 通道
         deep_check_note: str | None = None
         recheck = result.state.recheck_measurement if result.state is not None else None
-        needs_deep_check = recheck is not None and recheck.failure in ("not_detected", "layer_unresolved")
+        needs_deep_check = recheck is not None and recheck.failure == "not_detected"
         if (
             result.failure is AssemblyStepFailure.PLACEMENT_FAILED
             and self._recovery is not None

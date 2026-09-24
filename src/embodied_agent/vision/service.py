@@ -919,9 +919,20 @@ class VisionService:
                 policy=self._surface_evidence_policy,
             )
             failure = None
-            if assessment.status != "confirmed":
-                failure = "layer_unresolved"
-            elif distance > policy.center_tolerance_m:
+            if assessment.status != "confirmed" and self._logger is not None:
+                # 层判别只作诊断证据、不再当失败判据（2026-09-24 现场裁决）：层间
+                # 区分度 9%（S 与 S+H 差 29.5mm 高度）与实测散布同量级，判不出层
+                # 不等于放错——「块是否落在期望位」由位置门裁决。诊断量落日志可回溯
+                alternatives = " ".join(
+                    f"{name}={value * 1000:.2f}mm" for name, value in assessment.alternative_edge_errors_m.items()
+                )
+                self._logger.log(
+                    "vision",
+                    "layer_diagnostic",
+                    f"{color}@{surface.value} 层判别未确认（{assessment.reason}）："
+                    f"期望层 RMS {assessment.edge_error_m * 1000:.2f}mm 替代层 {alternatives or '无'}",
+                )
+            if distance > policy.center_tolerance_m:
                 failure = "position_out_of_tolerance"  # ADR 0030：位置门与角度门分立
             angle_delta: float | None = None
             if failure is None and support is None and reference_angle_deg is not None:

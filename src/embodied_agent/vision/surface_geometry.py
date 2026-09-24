@@ -110,10 +110,20 @@ def build_task_geometry(stored: StoredCameraModel) -> TaskGeometry:
 
 @dataclass(frozen=True)
 class SurfaceEvidencePolicy:
-    """表面层判别工程初值（issue #1813；构造注入，现场经验积累后校准）。"""
+    """表面层判别工程初值（issue #1813；构造注入，现场经验积累后校准）。
 
-    max_edge_error_m: float = 0.001  # 期望层四边边长 RMS 闸（米）
-    min_layer_margin_m: float = 0.0005  # 期望层相对替代层的最小分数优势（米）
+    2026-09-24 实机定标：门限按**实测**重标，不再按几何理想值取。同一块静止
+    方块在两个机位下四边边长实测 30.2/29.1/30.1/29.2 与 28.5/29.2/28.6/29.4，
+    层判别 RMS 0.52~1.14mm（Δ随块偏离画面中心增大）；而层间区分度只有 9%
+    （S 与 S+H 差 29.5mm 高度，同一像素四边形投影边长仅差约 2.6mm）——原
+    1mm 闸 + 0.5mm 优势把「放对的块」判成 layer_unresolved（当晚 7 次），
+    闸比实测散布还紧即掷硬币。现取值窗口 (1.14, 2.46)：槽面印刷按块顶评估
+    RMS 2.46~2.77mm，故 1.8mm 闸两头余量 >50%；优势门 0.44mm 实测最小
+    （精拍机位）故取 0.3mm。
+    """
+
+    max_edge_error_m: float = 0.0018  # 期望层四边边长 RMS 闸（米）
+    min_layer_margin_m: float = 0.0003  # 期望层相对替代层的最小分数优势（米）
 
 
 @dataclass(frozen=True)
@@ -122,11 +132,18 @@ class SurfaceMeasurePolicy:
 
     center_tolerance_m = 10mm 是现场实测复检门的工程值（2026-09-18 现场
     5/7 步黄块落点偏差 2.16mm 触发 halted，放宽 1mm → 10mm 吸收放置散布）；
-    仍不放宽到旧落槽 20mm 容差。
+    仍不放宽到旧落槽 20mm 容差。粗拍与精拍同门（同一 policy 实例，不设精拍
+    加严档）。
+
+    angle_tolerance_deg = 15°（2026-09-24 实机裁决）：原 2° 与位置门 10mm
+    不同级，当晚 angle_out_of_tolerance 停机多起实测差 2.7~4.2°——同模块
+    角度噪声与位置噪声同源（检测角点噪声在短基线上放大），把角门卡在噪声
+    量级上等于随机停机。现与位置门同级放宽（现场给 15°/20° 均可），歪块
+    只记完成不再当失败。
     """
 
     center_tolerance_m: float = 0.01  # 中心误差门（米）
-    angle_tolerance_deg: float = 2.0  # 上层块角相对承载块角差门（度，mod 90 语义）
+    angle_tolerance_deg: float = 15.0  # 上层块角相对承载块角差门（度，mod 90 语义）
     footprint_margin_m: float = 0.001  # 足迹包含判定的出界容差（米）
 
 
@@ -339,14 +356,15 @@ class SurfaceMeasurement:
     failure: (
         Literal[
             "not_detected",
-            "layer_unresolved",
             "position_out_of_tolerance",
             "angle_out_of_tolerance",
             "out_of_footprint",
         ]
         | None
     )  # ADR 0030：位置门与角度门分立——歪块（角度超门、位置在门内）记完成，
-    # 位置超差/足迹越界记 failed 不停机，not_detected/layer_unresolved 才进携带检查
+    # 位置超差/足迹越界记 failed 不停机，not_detected 才进携带检查。
+    # 层判别（assessment）2026-09-24 起只作诊断证据、不参与失败判定：层间区分度
+    # 9% 与实测散布同量级，判不出层不该把放对的块记失败（现场裁决）
     angle_delta_deg: float | None = None  # 上层块角相对承载块角差（承载信息在场时记录）
     # 检出来源标记（issue #1891/#1890）：None = 档案链正常检出；"default_prior" /
     # "profile_prior" = 档案链空检出后经受控回退捞起（默认阈值段 / 档案放宽 aspect

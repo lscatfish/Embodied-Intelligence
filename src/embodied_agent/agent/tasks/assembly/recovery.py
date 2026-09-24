@@ -74,9 +74,10 @@ if TYPE_CHECKING:
     from embodied_agent.vision.surface_geometry import OriginReference, SurfaceMeasurement, TaskGeometry
     from robot_protocol.pose import RobotPose
 
-# 复检帧里「检出且层确认、仅位置/足迹不合格」的失败类别 = 落点有证据
-# （not_detected/layer_unresolved = 无落点证据，块去向不明；ADR 0030 位置/角度门
-# 分立后，angle_out_of_tolerance 歪块在序列层记完成、不再到达本协调服务）。
+# 复检帧里「检出但位置/足迹不合格」的失败类别 = 落点有证据
+# （not_detected = 无落点证据，块去向不明；ADR 0030 位置/角度门分立后,
+# angle_out_of_tolerance 歪块在序列层记完成、不再到达本协调服务；层判别
+# 自 2026-09-24 起只作诊断证据、不再产生失败类别）。
 # task 层同用此集判定「落点证据在案、跳过深查直记 released_at_target」
 LANDING_EVIDENCE_FAILURES = frozenset({"position_out_of_tolerance", "out_of_footprint"})
 

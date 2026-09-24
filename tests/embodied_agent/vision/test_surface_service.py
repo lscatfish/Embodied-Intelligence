@@ -307,8 +307,12 @@ class TestMeasureBlockOnSurface:
         assert measurement.angle_delta_deg == pytest.approx(0.0, abs=1.0)
 
     @pytest.mark.asyncio
-    async def test_wrong_layer_candidate_is_layer_unresolved(self):
-        """候选实际在槽面层（错层）：层判别证据不足，不升级成实测高度。"""
+    async def test_wrong_layer_candidate_only_diagnosed_not_failed(self):
+        """候选实际在槽面层（错层）：层判别只作诊断证据，不再记失败（2026-09-24 裁决）。
+
+        位置在门内即判成功——「块是否落在期望位」由位置门裁决；层判别结论仍
+        完整保留在 assessment（可回溯），但不参与 failure。
+        """
         backend = ScriptedSurfaceBackend([])
         service = _service(backend)
         geometry = service.geometry_snapshot()
@@ -324,9 +328,35 @@ class TestMeasureBlockOnSurface:
             surface=ObservationSurface.SUPPORT_BLOCK,
             expected_xy=(0.45, 0.15),
         )
-        assert measurement.failure == "layer_unresolved"
+        assert measurement.failure is None  # 层判别不再是失败判据
         assert measurement.selected is not None  # 观测保留（结构化理由在 assessment）
         assert measurement.assessment.status == "layer_unresolved"
+        assert measurement.assessment.reason == "期望层边长超门"
+
+    @pytest.mark.asyncio
+    async def test_wrong_layer_candidate_far_from_expected_fails_on_position(self):
+        """错层候选 + 远离期望位：由位置门记 position_out_of_tolerance。
+
+        这是层判别退出失败判据后的兜底事实来源——同色槽位印刷被当成块时落在
+        别处（实机步骤块色与托盘色恒不同色，印刷别名必隔至少一个槽距）。
+        """
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        slot_det = consistent_detection((0.53, 0.15), plane_touch_z=SLOT_TOUCH)
+        obj = VisionObject(x=0.53, y=0.15, z=geometry.contact_z(ObservationSurface.SUPPORT_BLOCK), angle=0.0)
+        backend._frames = [([obj], [slot_det])]
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.SUPPORT_BLOCK,
+            expected_xy=(0.45, 0.15),
+        )
+        assert measurement.failure == "position_out_of_tolerance"
+        assert measurement.distance_m == pytest.approx(0.08, abs=0.002)
 
     @pytest.mark.asyncio
     async def test_center_error_within_10mm_gate_passes(self):
@@ -370,12 +400,12 @@ class TestMeasureBlockOnSurface:
 
     @pytest.mark.asyncio
     async def test_support_angle_delta_over_gate_fails(self):
-        """上层块角与承载角差 10° > 2°：复检失败。"""
+        """上层块角与承载角差 20° > 15° 门（2026-09-24 自 2° 放宽）：复检失败。"""
         backend = ScriptedSurfaceBackend([])
         service = _service(backend)
         geometry = service.geometry_snapshot()
         obj, det = _detection_at((0.45, 0.15), ObservationSurface.STACK_TOP, geometry)
-        obj.angle = 10.0
+        obj.angle = 20.0
         support_det = consistent_detection(
             (0.45, 0.15), plane_touch_z=geometry.contact_z(ObservationSurface.SUPPORT_BLOCK)
         )
@@ -400,7 +430,7 @@ class TestMeasureBlockOnSurface:
             support=support,
         )
         assert measurement.failure == "angle_out_of_tolerance"
-        assert measurement.angle_delta_deg == pytest.approx(10.0, abs=1.0)
+        assert measurement.angle_delta_deg == pytest.approx(20.0, abs=1.0)
 
     @pytest.mark.asyncio
     async def test_tray_recheck_angle_within_gate_passes(self):
@@ -426,10 +456,38 @@ class TestMeasureBlockOnSurface:
 
     @pytest.mark.asyncio
     async def test_tray_recheck_angle_over_gate_fails(self):
-        """入槽复检角度门（issue #1892 现场重现）：槽 +2.98° 块 +0.76° → 差 2.22° 超 2° 门拦下。
+        """入槽复检角度门（issue #1892 现场重现）：槽 +20° 块 +0.76° → 差 19.24° 超门拦下。
 
         2026-09-21 22:26 轮六块物理扭转 +3.0~+4.1° 静默通过复检，即因入槽侧
-        此前无角度门；本测试锁该回归。
+        此前无角度门；2026-09-24 现场裁决把角门从 2° 放宽到 15°（与位置门同级，
+        2° 卡在实测噪声 2.7~4.2° 上等于随机停机，ADR 0030 下歪块本就记完成）。
+        本测试锁「角门仍然存在且字面量分立」，不再锁 3° 级扭转被拦。
+        """
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        obj, det = _detection_at((0.45, 0.15), ObservationSurface.SUPPORT_BLOCK, geometry)
+        obj.angle = 0.76
+        backend._frames = [([obj], [det])]
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.SUPPORT_BLOCK,
+            expected_xy=(0.45, 0.15),
+            reference_angle_deg=20.0,
+        )
+        assert measurement.failure == "angle_out_of_tolerance"  # ADR 0030：角度门分立字面值
+        assert measurement.angle_delta_deg == pytest.approx(-19.24, abs=1e-9)
+
+    @pytest.mark.asyncio
+    async def test_tray_recheck_small_twist_passes_under_15_deg_gate(self):
+        """3° 级物理扭转在 15° 门下放行（ADR 0030：歪块角度超门才拦，位置门另判）。
+
+        2026-09-24 现场实测角度差 2.7~4.2° 全被 2° 门当失败停机的反例；
+        放宽后同量级扭转不再制造失败。
         """
         backend = ScriptedSurfaceBackend([])
         service = _service(backend)
@@ -447,7 +505,7 @@ class TestMeasureBlockOnSurface:
             expected_xy=(0.45, 0.15),
             reference_angle_deg=2.98,
         )
-        assert measurement.failure == "angle_out_of_tolerance"  # ADR 0030：角度门分立字面值
+        assert measurement.failure is None
         assert measurement.angle_delta_deg == pytest.approx(-2.22, abs=1e-9)
 
     @pytest.mark.asyncio
@@ -812,11 +870,11 @@ class TestSurfaceEvidencePolicyInjection:
     """评审修复 SP2/S1（issue #1813）：层判别证据门经 VisionService 构造注入。"""
 
     @pytest.mark.asyncio
-    async def test_injected_evidence_policy_changes_layer_verdict(self):
-        """同一干净观测：默认门 confirmed；注入 1e-6 严格门 → layer_unresolved。
+    async def test_injected_evidence_policy_changes_assessment_not_verdict(self):
+        """同一干净观测：默认门 confirmed；注入 1e-6 严格门 → 诊断层改判，但不产生失败。
 
-        检测角点系统偏差（1~3.5mm）的现场校准通道即此——主测量链路（复检/
-        原位基准/恢复）真实消费注入的 policy，不是只有 observe_board 可调。
+        检测角点系统偏差（1~3.5mm）的现场校准通道仍由此注入——改动的是层判别
+        结论（诊断证据），不是失败判定（2026-09-24 起层判别不参与 failure）。
         """
         from embodied_agent.vision.surface_geometry import SurfaceEvidencePolicy
 
@@ -840,5 +898,5 @@ class TestSurfaceEvidencePolicyInjection:
         assert default_result.assessment.status == "confirmed"
 
         strict_result = await measure(SurfaceEvidencePolicy(max_edge_error_m=1e-6))
-        assert strict_result.failure == "layer_unresolved"
+        assert strict_result.failure is None  # 层判别不再是失败判据
         assert strict_result.assessment.status == "layer_unresolved"
