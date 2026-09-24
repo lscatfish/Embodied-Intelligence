@@ -618,7 +618,16 @@
     "guessedColor": "Guess",
     "area": "Area",
     "catalogError": "Color catalog failed to load; color legend unavailable",
-    "catalogLoading": "Loading color catalog…"
+    "catalogLoading": "Loading color catalog…",
+    "basisTitle": "Imaging basis (unified white balance)",
+    "basisAuto": "Auto mode: camera auto-continuous + converge before each capture",
+    "basisLocked": "Locked: exposure {exposure}µs / gain {gain}dB / WB R{r} G{g} B{b}",
+    "basisCalibrate": "Calibrate & lock at this pose",
+    "basisClear": "Delete basis (back to auto)",
+    "basisHint": "Move the camera where it can see the white board, then calibrate: the camera's auto mode converges first, then exposure/gain/white balance are read back, saved and locked. Every pose and every day reuses this basis, which is what keeps color profiles valid. Re-run after moving venue or changing lights.",
+    "basisOk": "Imaging basis calibrated and locked",
+    "basisCleared": "Imaging basis deleted, camera back to auto mode",
+    "basisUnavailable": "Current capture backend does not support imaging basis calibration"
   },
   "compensation": {
     "title": "Placement Auto-Compensation",

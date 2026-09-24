@@ -618,7 +618,16 @@
     "guessedColor": "猜测",
     "area": "面积",
     "catalogError": "颜色目录加载失败，无法显示颜色图例",
-    "catalogLoading": "颜色目录加载中…"
+    "catalogLoading": "颜色目录加载中…",
+    "basisTitle": "成像基准（白平衡统一）",
+    "basisAuto": "自动档：相机连续自动 + 每拍前先收敛",
+    "basisLocked": "已锁定：曝光 {exposure}µs / 增益 {gain}dB / 白平衡 R{r} G{g} B{b}",
+    "basisCalibrate": "在当前机位标定并锁定",
+    "basisClear": "删除基准（回自动档）",
+    "basisHint": "把相机移到能拍到台面白纸的位置再点标定：相机自动档先收敛，然后把曝光/增益/白平衡读回落盘并锁死；此后所有机位、跨天都用这一套基准，颜色档案才长期有效。换场地或换灯后再点一次。",
+    "basisOk": "成像基准已标定并锁定",
+    "basisCleared": "成像基准已删除，相机回自动档",
+    "basisUnavailable": "当前采图后端不支持成像基准标定"
   },
   "compensation": {
     "title": "放置自动补偿校正",

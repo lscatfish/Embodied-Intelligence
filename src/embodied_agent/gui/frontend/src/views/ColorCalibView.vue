@@ -40,6 +40,21 @@
       <div v-else-if="catalogLoading" class="row dim">{{ $t('colorCalib.catalogLoading') }}</div>
     </div>
 
+    <!-- 成像基准（#1926 需求 A）：现场一次性标定并锁定，全机位共用，免于逐帧跟白平衡较劲 -->
+    <div v-if="basisAvailable" class="panel basis-panel">
+      <div class="row">
+        <span class="dim">{{ $t('colorCalib.basisTitle') }}:</span>
+        <span class="badge" :class="basisMode === 'locked' ? 'ok' : 'warn'">
+          {{ basisMode === 'locked' ? $t('colorCalib.basisLocked', basisLabel) : $t('colorCalib.basisAuto') }}
+        </span>
+      </div>
+      <div class="row">
+        <button class="primary" :disabled="busy" @click="onCalibrateBasis">{{ $t('colorCalib.basisCalibrate') }}</button>
+        <button :disabled="busy || basisMode !== 'locked'" @click="onClearBasis">{{ $t('colorCalib.basisClear') }}</button>
+        <span class="dim hint">{{ $t('colorCalib.basisHint') }}</span>
+      </div>
+    </div>
+
     <!-- 图像区 -->
     <div class="panel image-panel">
       <h3>{{ $t('colorCalib.imageTitle') }}</h3>
@@ -112,6 +127,9 @@ export default {
       quad: null, // [[x,y]×4]（像素坐标系），非 null 即当前手动选区
       activeHandle: null, // 正在拖动的角索引 0-3
       grabOffset: null, // 整体平移时的抓取点
+      basisAvailable: false, // 当前采图后端是否支持成像基准标定（仅 MVS 直连）
+      basisMode: 'auto', // auto（相机自动档 + 每拍先收敛）| locked（已标定锁定）
+      basis: null, // GET 响应里的 basis
     }
   },
   computed: {
@@ -131,6 +149,17 @@ export default {
       if (!this.profile) return false
       return Object.values(this.profile.colors || {}).some((c) => c.count > 0)
     },
+    basisLabel() {
+      const b = this.basis || {}
+      const wb = b.white_balance || {}
+      return {
+        exposure: Math.round(b.exposure_us || 0),
+        gain: Number(b.gain_db || 0).toFixed(2),
+        r: wb.Red,
+        g: wb.Green,
+        b: wb.Blue,
+      }
+    },
     selectionLabel() {
       if (this.selection) {
         const cand = this.candidates[this.selection.index]
@@ -140,7 +169,7 @@ export default {
     },
   },
   async mounted() {
-    await Promise.all([this.loadZones(), this.loadProfile(), this.loadCatalog()])
+    await Promise.all([this.loadZones(), this.loadProfile(), this.loadCatalog(), this.loadBasis()])
   },
   methods: {
     async loadCatalog() {
@@ -186,6 +215,33 @@ export default {
       this.candidates = []
       this.clearSelection()
       this.loadProfile()
+    },
+    async loadBasis() {
+      try {
+        const res = await api.imagingBasisGet()
+        this.basisAvailable = res.available !== false
+        this.basisMode = res.mode
+        this.basis = res.basis
+      } catch {
+        // 不支持（VM 采图）或 Agent 未启动：这条面板整体隐藏，不打扰颜色标定主流程
+        this.basisAvailable = false
+      }
+    },
+    async onCalibrateBasis() {
+      await this.run(async () => {
+        const res = await api.imagingBasisCalibrate()
+        this.basisMode = res.mode
+        this.basis = res.basis
+        this.notify(this.$t('colorCalib.basisOk'))
+      })
+    },
+    async onClearBasis() {
+      await this.run(async () => {
+        const res = await api.imagingBasisClear()
+        this.basisMode = res.mode
+        this.basis = null
+        this.notify(this.$t('colorCalib.basisCleared'))
+      })
     },
     async onCapture() {
       await this.run(async () => {
