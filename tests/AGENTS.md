@@ -97,6 +97,23 @@ uv run pytest -m "not webgl_gpu and not optix_gpu"
 
 # testmon 增量（详见根 AGENTS.md「开发命令」）
 uv run pytest --testmon
+
+# e2e 定向：只跑改动面（单场景 20s~70s，替代 17min 全目录）
+uv run pytest tests/embodied_agent/e2e/test_task2_sim_chain.py -k scene3 -q
+uv run pytest "tests/embodied_agent/e2e/test_task2_partial_view.py::test_p1_source_area_partial_view" -q
 ```
+
+**e2e 提速纪律（2026-09-24 用户反馈全量一轮 ~17min 太慢）**：
+
+- **只跑受影响**：改动涉及哪条链就跑对应文件/场景（node id 或 `-k`）；**已跑过的场景不重复跑**
+  （全量只在「改渲染/纹理/net/视觉链路」或发布前跑）；
+- **依赖主仓 `runtime_config/` 的 e2e**（`test_bj1_layout_rig` B 层、`test_task2_sim_chain`、
+  `test_task2_partial_view`、`test_task2_parsed_flow`）在**实机重示教/重标定后**几何锁会变——
+  那种情况下只跑依赖组，并按新位重标定场景常量（做法见
+  `docs/devlog/2026-09/2026-09-24-recheck-trust-reform.md`）；
+- **GPU 组天然串行**（`render_gpu` 组，独显独占不可并行），长尾都在这里；纯逻辑层用
+  `-m "not webgl_gpu and not optix_gpu"` 秒级通过；
+- **结果缓存**：图池回归已有按源码/档案指纹的结果缓存（`pool_cache.py`）；新增重渲染回归
+  可复用同型缓存思路（缓存 key 含被测源码字节，改码自动失效）。
 
 更多 uv 环境与依赖命令见根目录 [AGENTS.md](../AGENTS.md)「开发命令」一节。
