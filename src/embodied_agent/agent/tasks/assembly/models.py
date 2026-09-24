@@ -66,7 +66,8 @@ class RecoveryDisposition(StrEnum):
     RETURNED = "returned"  # 已归还原位（归还后 SOURCE_BLOCK 表面复检通过）
     NOT_PICKED = "not_picked"  # 原位原块仍在：未拾取（或已落回），无持块
     RELEASED_AT_TARGET = "released_at_target"  # 已证明脱离工具且落点有证据（可能偏位）
-    HALTED = "halted"  # 停止：保留吸盘状态，等待人工确认/显式复位
+    FAILED = "failed"  # 恢复穷尽/证据不足：本步记失败继续整卡（ADR 0030，业务路径不再停机）
+    HALTED = "halted"  # 停止：保留吸盘状态——仅硬故障/在途位置未知等物理安全域保留
 
 
 @dataclass(frozen=True)

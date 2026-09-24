@@ -514,7 +514,7 @@ class TestFailureHandling:
     @pytest.mark.asyncio
     async def test_recheck_out_of_tolerance_records_failed_sample(self, tmp_path, config):
         """落点超容差（interface 注入）：样本显式失败，经验不污染。"""
-        vision = FakeCompensationVision(force_failure="out_of_tolerance")
+        vision = FakeCompensationVision(force_failure="position_out_of_tolerance")
         harness = _make_service(tmp_path, config, vision=vision)
         view = await harness.service.start(**_start_kwargs(rounds=1))
         assert view["stage"] == CompensationStage.COMPLETE.value

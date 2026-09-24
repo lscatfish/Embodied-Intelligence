@@ -365,7 +365,7 @@ class TestMeasureBlockOnSurface:
             surface=ObservationSurface.STACK_TOP,
             expected_xy=(0.45, 0.15),
         )
-        assert measurement.failure == "out_of_tolerance"
+        assert measurement.failure == "position_out_of_tolerance"
         assert measurement.distance_m == pytest.approx(0.013, abs=0.001)
 
     @pytest.mark.asyncio
@@ -399,7 +399,7 @@ class TestMeasureBlockOnSurface:
             expected_xy=(0.45, 0.15),
             support=support,
         )
-        assert measurement.failure == "out_of_tolerance"
+        assert measurement.failure == "angle_out_of_tolerance"
         assert measurement.angle_delta_deg == pytest.approx(10.0, abs=1.0)
 
     @pytest.mark.asyncio
@@ -447,7 +447,7 @@ class TestMeasureBlockOnSurface:
             expected_xy=(0.45, 0.15),
             reference_angle_deg=2.98,
         )
-        assert measurement.failure == "out_of_tolerance"
+        assert measurement.failure == "angle_out_of_tolerance"  # ADR 0030：角度门分立字面值
         assert measurement.angle_delta_deg == pytest.approx(-2.22, abs=1e-9)
 
     @pytest.mark.asyncio

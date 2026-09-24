@@ -284,7 +284,7 @@ class TestTraySequence:
     @pytest.mark.asyncio
     async def test_recheck_failure_keeps_attempted_occupation(self):
         """S+H 复检失败：占用保留、不写位置、承载资格不提交（不得重放空位）。"""
-        scene = _make_env(SurfaceSequenceVision(measure_failures={"support_block": "out_of_tolerance"}))
+        scene = _make_env(SurfaceSequenceVision(measure_failures={"support_block": "position_out_of_tolerance"}))
 
         result = await scene.executor.execute(_TRAY_TASK, motion=scene.motion)
 
