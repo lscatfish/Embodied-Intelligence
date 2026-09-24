@@ -99,6 +99,16 @@ def synthesize_tip_touch_poses(w_true: tuple[float, float]) -> dict[str, RobotPo
     return poses
 
 
+class FakeLogger:
+    """日志 fake：收集 (action, message) 供归中/覆盖警告/强制发布断言。"""
+
+    def __init__(self):
+        self.entries: list[tuple[str, str]] = []
+
+    def log(self, scope: str, action: str, message: str) -> None:
+        self.entries.append((action, message))
+
+
 class FakeRobot:
     """状态驱动的机械臂 fake：move_to/goto_waypoint 改当前位姿，get_pose 读回。
 

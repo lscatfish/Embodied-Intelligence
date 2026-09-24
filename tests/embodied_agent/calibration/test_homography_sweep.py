@@ -33,6 +33,7 @@ from calibration_session_testkit import (  # noqa: E402
     SWEEP_OBS,
     CarriedBlockRobot,
     FakeDetection,
+    FakeLogger,
     FakeMotionManager,
     FakeRobot,
     _config,
@@ -171,16 +172,6 @@ class _TierBiasedDetection:
                 biased["corners_px"] = [(u + self._bias_px, v) for u, v in det["corners_px"]]
             out.append(biased)
         return (out, status)
-
-
-class FakeLogger:
-    """日志 fake：收集 (action, message) 供归中/覆盖警告断言。"""
-
-    def __init__(self):
-        self.entries: list[tuple[str, str]] = []
-
-    def log(self, scope: str, action: str, message: str) -> None:
-        self.entries.append((action, message))
 
 
 @pytest.mark.asyncio

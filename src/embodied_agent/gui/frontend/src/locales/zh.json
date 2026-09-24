@@ -482,6 +482,7 @@
     "cancel": "取消标定",
     "cancelling": "正在取消…",
     "cancelConfirm": "确定取消本次多高度标定？当前正在执行的单点动作完成后会停止，已采集但未发布的数据将丢弃。",
+    "forcePublishConfirm": "斜角自检未通过：强制发布的模型可能带系统偏移（抓放坐标整体偏差）。确认现场状态可接受、仍要强制发布吗？",
     "cancelled": "本次标定已取消",
     "conflictConfirm": "已有进行中的标定会话（{n}/{total} 点）。放弃并重新开始？",
     "imageTitle": "相机图像",

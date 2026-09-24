@@ -26,6 +26,7 @@ from calibration_session_testkit import (  # noqa: E402
     SWEEP_OBS,
     CarriedBlockRobot,
     FakeDetection,
+    FakeLogger,
     FakeRobot,
     _make_service,
     _run_locate,
@@ -147,6 +148,47 @@ async def test_selfcheck_blocked_residual_blocks_publish(tmp_path):
         await service.confirm_step("review")
     assert store.load() is None  # 不带病入库
     assert service.session_view()["active"] is True  # 会话保留（复核/取消入口不丢）
+
+
+@pytest.mark.asyncio
+async def test_selfcheck_blocked_force_publishes_with_warning(tmp_path):
+    """强制发布通道（2026-09-25 现场裁决）：自检未通过时 finish 默认仍拒发（报错
+    文案指引 force）；带 ``{"force": true}` 则发布——warnings 与 camera_model_finish_forced
+    日志留痕，模型照常落库（操作者最终裁决权，不带病入库不再是硬闸）。"""
+    slip_mm = 1.5
+
+    class _SlippingBlockRobot(CarriedBlockRobot):
+        """每次 release 附加交替方向滑移（同 blocked 场景，确定性物理异常）。"""
+
+        def __init__(self, pose):
+            super().__init__(pose)
+            self._slip_sign = 1.0
+
+        async def release(self) -> bool:
+            await super().release()
+            self.block_xy[0] += self._slip_sign * slip_mm / 1000.0
+            self._slip_sign = -self._slip_sign
+            return True
+
+    robot = _SlippingBlockRobot(
+        RobotPose(SWEEP_ANCHOR_POSE.x, SWEEP_ANCHOR_POSE.y, SWEEP_ANCHOR_POSE.z, *SWEEP_ANCHOR_POSE.quaternion)
+    )
+    logger = FakeLogger()
+    service, _robot, store = _make_service(tmp_path, robot=robot, detection=FakeDetection(robot), logger=logger)
+    await _run_to_selfcheck(service)
+    selfcheck = await service.confirm_step("selfcheck")
+    assert selfcheck["passed"] is False
+    # 默认拒发且文案指引 force 通道
+    with pytest.raises(HomographySessionError, match="force=true 强制发布"):
+        await service.confirm_step("review")
+    # force 发布：成功落库 + 警告/日志留痕
+    finish = await service.confirm_step("review", {"force": True})
+    assert finish["published"] is True
+    assert any("强制发布" in w for w in finish["warnings"])
+    forced_logs = [message for action, message in logger.entries if action == "camera_model_finish_forced"]
+    assert forced_logs and "操作者强制发布" in forced_logs[0]
+    assert store.load() is not None  # 模型已落库
+    assert service.session_view()["active"] is False  # 发布后会话清（终态）
 
 
 @pytest.mark.asyncio

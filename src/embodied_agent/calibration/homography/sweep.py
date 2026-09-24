@@ -821,7 +821,8 @@ class ReviewFinishStep(HomographyStep):
     """复核与发布（必需）：confirm 载荷带 index 为单点重扫、缺省即 finish 发布。
 
     质量门在 ``_solve_candidate``（候选求解可复用入口，issue #1863 提炼）；本步
-    finish 消费：自检存档未通过 → 拒绝发布（锚定/模型存在系统偏移）；候选缓存
+    finish 消费：自检存档未通过 → 拒绝发布（锚定/模型存在系统偏移；操作者知情后
+    可带 ``{"force": true}`` 强制发布——warnings 与日志留痕，2026-09-25 现场裁决）；候选缓存
     在（自检后数据未变）→ 复用不重解；重扫/剔除后缓存失效 → 重解并转移自检测得
     的世界偏移（e 对锚定触摸不变，与扫点数据质量正交）。发布后会话即清（终态，
     由服务 teardown），槽底/台面由独立平面标定模块（plane/session）另行标定。
@@ -840,7 +841,7 @@ class ReviewFinishStep(HomographyStep):
             result["done"] = False  # 重扫不推进（复核仍待 finish 确认）
             session.candidate = None  # 数据变化：候选缓存失效（自检存档保留，finish 转移偏移）
             return result
-        return await self._finish(session)
+        return await self._finish(session, force=bool((payload or {}).get("force")))
 
     def view(self, session: CameraCalibrationSession) -> dict:
         records = [r for tier in session.records for r in tier]
@@ -855,16 +856,21 @@ class ReviewFinishStep(HomographyStep):
             "selfcheck": dict(session.selfcheck) if session.selfcheck is not None else None,
         }
 
-    async def _finish(self, session: CameraCalibrationSession) -> dict:
+    async def _finish(self, session: CameraCalibrationSession, *, force: bool = False) -> dict:
         deps = self._deps
         selfcheck = session.selfcheck
+        forced = False
+        residual_norm = 0.0
         if selfcheck is not None and not selfcheck["passed"]:
             residual_norm = math.hypot(*selfcheck["residual_mm"])
-            raise HomographySessionError(
-                f"斜角自检未通过（校正后残差 {residual_norm:.2f}mm 超阈 {SELF_CHECK_PASS_RESIDUAL_MM}mm）："
-                "锚定/模型存在系统偏移，不带病入库——请重新锚定（触摸标定块顶面任意位置，"
-                "无需对心）或检查标定块摆放后重开会话（issue #1863）"
-            )
+            if not force:
+                raise HomographySessionError(
+                    f"斜角自检未通过（校正后残差 {residual_norm:.2f}mm 超阈 {SELF_CHECK_PASS_RESIDUAL_MM}mm）："
+                    "锚定/模型存在系统偏移——请重新锚定（触摸标定块顶面任意位置，"
+                    "无需对心）或检查标定块摆放后重开会话；确认现场状态可接受时，"
+                    "可带 force=true 强制发布（操作者裁决，2026-09-25 现场裁决）"
+                )
+            forced = True
         if session.candidate is not None:
             solved = session.candidate  # 自检后数据未变：复用候选不重解
         else:
@@ -878,6 +884,16 @@ class ReviewFinishStep(HomographyStep):
         model = solved.model
         intrinsics = solved.intrinsics
         warnings = list(solved.warnings)
+        if forced:
+            warnings.append(
+                f"⚠️ 斜角自检未通过（校正后残差 {residual_norm:.2f}mm 超阈 {SELF_CHECK_PASS_RESIDUAL_MM}mm）"
+                "——操作者强制发布（force），模型世界系可能存在系统偏移，抓放精度不保证"
+            )
+            deps.log(
+                "camera_model_finish_forced",
+                f"自检未通过被操作者强制发布: 残差 {residual_norm:.2f}mm（阈 {SELF_CHECK_PASS_RESIDUAL_MM}mm），"
+                f"世界偏移 ({model.world_offset_mm[0]:+.2f},{model.world_offset_mm[1]:+.2f})mm",
+            )
         confirmed_count = solved.confirmed_count
         stored = await asyncio.to_thread(deps.store.publish, model, plane_archives=None, intrinsics_estimate=intrinsics)
         deps.log(

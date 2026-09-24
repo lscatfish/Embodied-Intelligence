@@ -482,6 +482,7 @@
     "cancel": "Cancel",
     "cancelling": "Cancelling…",
     "cancelConfirm": "Cancel this multi-height calibration? Data collected but not published will be discarded.",
+    "forcePublishConfirm": "Diagonal self-check failed: the force-published model may carry a systematic offset. Confirm the setup is acceptable and force publish?",
     "cancelled": "Calibration cancelled",
     "conflictConfirm": "A calibration session is in progress ({n}/{total} points). Discard and restart?",
     "imageTitle": "Camera Image",

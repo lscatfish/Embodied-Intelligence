@@ -801,9 +801,20 @@ export default {
       this.imageTimestamp = Date.now()
     },
     async onHomoFinish() {
-      // review 步骤 confirm 缺省载荷 = finish（求解 + 质量闸 + 直接发布，issue #672 期 3）
+      // review 步骤 confirm 缺省载荷 = finish（求解 + 质量闸 + 直接发布，issue #672 期 3）；
+      // 自检未通过拒发 → 操作者确认后带 force 强制发布（2026-09-25 现场裁决，警告留痕）
       await this.run(async () => {
-        const res = await api.homographyStepConfirm('review')
+        let res
+        try {
+          res = await api.homographyStepConfirm('review')
+        } catch (e) {
+          const msg = String(e.message || e)
+          if (msg.includes('斜角自检未通过') && window.confirm(this.$t('homography.forcePublishConfirm'))) {
+            res = await api.homographyStepConfirm('review', { force: true })
+          } else {
+            throw e
+          }
+        }
         if (!res.published) throw new Error(res.detail || '求解发布失败')
         this.finishResult = res
         this.homoActive = false
