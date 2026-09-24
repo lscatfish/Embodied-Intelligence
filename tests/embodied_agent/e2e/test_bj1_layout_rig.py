@@ -427,4 +427,3 @@ async def test_bj1_3_rig_nine_blocks(tmp_path: Path, runtime_config_root: Path) 
             assert len(detections) >= 1, f"{color} 未检出（人工验收帧: {visible_copy}）"
     finally:
         await rig.aclose()
-
