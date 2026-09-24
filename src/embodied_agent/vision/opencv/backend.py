@@ -45,7 +45,6 @@ _ORIENTATION_LIMIT_DEG = 1.0
 # 默认阈值受控回退的候选半径（issue #1891）：放置成功时块贴着期望位（现场实测
 # 偏差 0.5~1.5mm），20mm = 复检中心门 10mm 的 2 倍，容得下轻微放置散布，又远小于
 # 托盘间距（≥60mm），位置先验防默认域串色全靠这道门。
-_DEFAULT_PRIOR_RADIUS_M = 0.02
 # 世界系方形门的 aspect 下限（#1890 棕块实证：剥须真角点解算 aspect 0.975）：
 # 段 2 的真正判据——透视梯形在世界系还原正方形，粘连/毁形超界即拒。
 _WORLD_SQUARE_ASPECT_MIN = 0.90
@@ -410,8 +409,6 @@ class OpenCVDetectBackend:
         geometry: TaskGeometry,
         surface: ObservationSurface,
         image_path: str,
-        expected_xy: tuple[float, float],
-        radius_m: float = _DEFAULT_PRIOR_RADIUS_M,
     ) -> OpenCVDetectionBatch | None:
         """档案链空检出时的受控回退（issue #1891/#1890），两段都在同一帧上：
 
@@ -422,10 +419,12 @@ class OpenCVDetectBackend:
           正方形；判据是物理尺寸：四边 ∈ 块边长 ±15% 且世界 aspect ≥0.90，
           长条/粘连超界即拒）。
 
-        两段共用「expected±radius 内恰有一个候选」的位置先验 + 唯一性门防串色
-        （区别于 issue #182 禁止的无条件全面回退）；无合格候选返回 None，调用方
-        维持原 not_detected 语义。不重新拍照：复用失败批次的 image_path，同帧
-        同位姿、按同一表面接触高度解算。
+        采纳门 = **唯一性**（全帧恰一个候选，防同色串色，区别于 issue #182 禁止的
+        无条件全面回退）；ADR 0030-4 所见优先——先验位置不作否决，原
+        「expected±20mm」采纳门废止：远处候选采纳后由下游位置门如实判
+        position_out_of_tolerance（记 failed 不停机），不再被先验隐匿。
+        无合格候选返回 None，调用方维持原 not_detected 语义。不重新拍照：
+        复用失败批次的 image_path，同帧同位姿、按同一表面接触高度解算。
         """
         self._guard_geometry(geometry)
         contact_z = geometry.contact_z(surface)
@@ -443,16 +442,8 @@ class OpenCVDetectBackend:
             )
 
         def accept(batch: OpenCVDetectionBatch, marker: str) -> OpenCVDetectionBatch | None:
-            near = [
-                index
-                for index, obj in enumerate(batch.objects)
-                if hypot(obj.x - expected_xy[0], obj.y - expected_xy[1]) <= radius_m
-            ]
-            if len(near) != 1:
-                return None
-            keep = near[0]
-            batch.objects = [batch.objects[keep]]
-            batch.detections = [batch.detections[keep]]
+            if len(batch.objects) != 1:
+                return None  # 唯一性门（ADR 0030-4：先验位置不再否决，唯一性防串色保留）
             batch.color_profile = marker
             return batch
 

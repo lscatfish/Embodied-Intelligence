@@ -234,47 +234,47 @@ class TestReturnCarried:
         assert all(call[0] != "return_to_source" for call in motion.calls)
 
     @pytest.mark.asyncio
-    async def test_origin_blocked_halted_no_release_no_home(self):
-        """原位被占用 → halted：无归还运动、无 RELEASE/HOME（吸盘状态保留）。"""
+    async def test_origin_blocked_failed_no_release_no_home(self):
+        """原位被占用 → failed 记失败继续（ADR 0030-3）：无归还运动、无 RELEASE/HOME。"""
         vision = RecoveryVision(origin_states=["blocked"])
         motion = RecoveryMotion()
 
         outcome = await _make_recovery(vision).recover(_make_state(), motion=motion)
 
-        assert outcome.kind is RecoveryDisposition.HALTED
+        assert outcome.kind is RecoveryDisposition.FAILED
         assert motion.return_targets == []
 
     @pytest.mark.asyncio
     async def test_origin_unknown_exhausts_sub_stations_then_halts(self):
-        """原位 unknown → 遍历子观察点重查；全部耗尽即 halted（不要求人工移动）。"""
+        """原位 unknown → 遍历子观察点重查；全部耗尽即 failed 记失败继续（ADR 0030-3）。"""
         vision = RecoveryVision(origin_states=["unknown"] * (1 + len(SOURCE_SUBS)))
         motion = RecoveryMotion()
 
         outcome = await _make_recovery(vision).recover(_make_state(), motion=motion)
 
-        assert outcome.kind is RecoveryDisposition.HALTED
+        assert outcome.kind is RecoveryDisposition.FAILED
         gotos = [call for call in motion.calls if call[0] == "goto"]
         assert len(gotos) == 1 + len(SOURCE_SUBS)  # 主位 + 全部子点各查一次
 
     @pytest.mark.asyncio
-    async def test_carried_unknown_halted_no_blind_release(self):
-        """原位 empty 但携带证据 unknown → halted：视觉不知道不猜，不盲目释放。"""
+    async def test_carried_unknown_failed_no_blind_release(self):
+        """原位 empty 但携带证据 unknown → failed：视觉不知道不猜，不盲目释放不停机。"""
         vision = RecoveryVision(origin_states=["empty"], carried_state="unknown")
         motion = RecoveryMotion()
 
         outcome = await _make_recovery(vision).recover(_make_state(), motion=motion)
 
-        assert outcome.kind is RecoveryDisposition.HALTED
+        assert outcome.kind is RecoveryDisposition.FAILED
         assert motion.return_targets == []
 
     @pytest.mark.asyncio
-    async def test_carried_not_carried_halted_block_whereabouts_unknown(self):
-        """原位 empty + 携带 not_carried → 块不在工具也不在原位，去向不明 halted。"""
+    async def test_carried_not_carried_failed_block_whereabouts_unknown(self):
+        """原位 empty + 携带 not_carried → 块不在工具也不在原位，去向不明记 failed。"""
         vision = RecoveryVision(origin_states=["empty"], carried_state="not_carried")
 
         outcome = await _make_recovery(vision).recover(_make_state(), motion=RecoveryMotion())
 
-        assert outcome.kind is RecoveryDisposition.HALTED
+        assert outcome.kind is RecoveryDisposition.FAILED
 
     @pytest.mark.asyncio
     async def test_return_motion_failure_halted(self):
@@ -288,16 +288,16 @@ class TestReturnCarried:
         assert outcome.reason is not None and "运动未完成" in outcome.reason
 
     @pytest.mark.asyncio
-    async def test_return_recheck_failure_halted_no_second_touch(self):
-        """归还指令成功但复检失败 → halted（不触碰修正已放块）。"""
+    async def test_return_recheck_failure_failed_no_second_touch(self):
+        """归还指令成功但复检位置超差 → failed（不触碰修正已放块，不停机）。"""
         vision = RecoveryVision(
-            origin_states=["empty"], carried_state="carried", return_recheck_failure="out_of_tolerance"
+            origin_states=["empty"], carried_state="carried", return_recheck_failure="position_out_of_tolerance"
         )
         motion = RecoveryMotion(return_ok=True)
 
         outcome = await _make_recovery(vision).recover(_make_state(), motion=motion)
 
-        assert outcome.kind is RecoveryDisposition.HALTED
+        assert outcome.kind is RecoveryDisposition.FAILED
         assert motion.return_targets != []  # 归还运动确实发生（指令层成功）
         assert "不触碰修正" in outcome.reason
 
@@ -326,12 +326,12 @@ class TestReturnCarried:
         assert motion.calls == []
 
     @pytest.mark.asyncio
-    async def test_missing_origin_halted(self):
-        """无原位基准（VM 兼容路径持块异常形态）→ 不能自动归还，halted。"""
+    async def test_missing_origin_failed(self):
+        """无原位基准（VM 兼容路径持块异常形态）→ 不能自动归还，记 failed。"""
         state = _make_state()
         state.origin = None
         outcome = await _make_recovery(RecoveryVision()).recover(state, motion=RecoveryMotion())
-        assert outcome.kind is RecoveryDisposition.HALTED
+        assert outcome.kind is RecoveryDisposition.FAILED
 
     @pytest.mark.asyncio
     async def test_stop_interrupts_recovery_no_release(self):
@@ -378,7 +378,7 @@ class TestVerifyReleased:
         vision = RecoveryVision(origin_states=["empty"], carried_state="carried")
         motion = RecoveryMotion()
 
-        outcome = await _make_recovery(vision).recover(self._released_state("out_of_tolerance"), motion=motion)
+        outcome = await _make_recovery(vision).recover(self._released_state("position_out_of_tolerance"), motion=motion)
 
         assert outcome.kind is RecoveryDisposition.RETURNED
         assert motion.return_targets != []
@@ -389,31 +389,32 @@ class TestVerifyReleased:
         vision = RecoveryVision(carried_state="not_carried")
         motion = RecoveryMotion()
 
-        outcome = await _make_recovery(vision).recover(self._released_state("out_of_tolerance"), motion=motion)
+        outcome = await _make_recovery(vision).recover(self._released_state("position_out_of_tolerance"), motion=motion)
 
         assert outcome.kind is RecoveryDisposition.RELEASED_AT_TARGET
         assert motion.return_targets == []
 
     @pytest.mark.asyncio
-    async def test_detached_without_landing_evidence_halted(self):
-        """已脱离但复检未检出（落点无证据）→ 去向不明 halted。"""
+    async def test_detached_without_landing_evidence_failed(self):
+        """已脱离但复检未检出（落点无证据）→ 去向不明记 failed（不停机，ADR 0030-3）。"""
         vision = RecoveryVision(carried_state="not_carried")
 
         outcome = await _make_recovery(vision).recover(self._released_state("not_detected"), motion=RecoveryMotion())
 
-        assert outcome.kind is RecoveryDisposition.HALTED
+        assert outcome.kind is RecoveryDisposition.FAILED
         assert "落点无证据" in outcome.reason
 
     @pytest.mark.asyncio
-    async def test_carried_unknown_halted(self):
-        """深查携带状态无法确认 → halted（不以空托盘或原位 empty 单独证明 carry）。"""
+    async def test_carried_unknown_failed(self):
+        """深查携带状态无法确认 → failed（不以空托盘或原位 empty 单独证明 carry；
+        ADR 0030-3：无法确认不再是停机理由，占用保留记失败继续整卡）。"""
         vision = RecoveryVision(carried_state="unknown")
 
         outcome = await _make_recovery(vision).recover(
-            self._released_state("out_of_tolerance"), motion=RecoveryMotion()
+            self._released_state("position_out_of_tolerance"), motion=RecoveryMotion()
         )
 
-        assert outcome.kind is RecoveryDisposition.HALTED
+        assert outcome.kind is RecoveryDisposition.FAILED
 
 
 class TestCarriedBaseline:
@@ -431,8 +432,8 @@ class TestCarriedBaseline:
         assert frames[0] != frames[1]  # 不同观察点（第一帧为复用帧 waypoint=""）
 
     @pytest.mark.asyncio
-    async def test_no_second_station_halted_no_blind_release(self):
-        """无子观察点可用（stations 未接线）→ 携带双帧不可得 → halted 不释放。"""
+    async def test_no_second_station_failed_no_blind_release(self):
+        """无子观察点可用（stations 未接线）→ 携带双帧不可得 → failed 不释放不停机。"""
         vision = RecoveryVision(origin_states=["empty"], carried_state="carried")
         recovery = AssemblyRecovery(
             robot=RecoveryRobot(),
@@ -444,7 +445,7 @@ class TestCarriedBaseline:
 
         outcome = await recovery.recover(_make_state(), motion=RecoveryMotion())
 
-        assert outcome.kind is RecoveryDisposition.HALTED
+        assert outcome.kind is RecoveryDisposition.FAILED
         assert "携带证据不可得" in outcome.reason
 
 
@@ -494,14 +495,14 @@ class TestBlockedSubStationRetry:
     """原位 blocked 也试子观察点（评审修复 SP5，规格第 5 条）。"""
 
     @pytest.mark.asyncio
-    async def test_origin_blocked_retries_sub_stations_then_halts(self):
-        """主位 blocked → 遍历子点复核；全部 blocked/unknown 才 halted（无归还运动）。"""
+    async def test_origin_blocked_retries_sub_stations_then_failed(self):
+        """主位 blocked → 遍历子点复核；全部 blocked/unknown 才 failed（无归还运动）。"""
         vision = RecoveryVision(origin_states=["blocked"] * (1 + len(SOURCE_SUBS)))
         motion = RecoveryMotion()
 
         outcome = await _make_recovery(vision).recover(_make_state(), motion=motion)
 
-        assert outcome.kind is RecoveryDisposition.HALTED
+        assert outcome.kind is RecoveryDisposition.FAILED
         assert vision.origin_calls == 1 + len(SOURCE_SUBS)  # 主位 + 全部子点各查一次
         assert motion.return_targets == []
 
@@ -641,8 +642,9 @@ class TestExecuteOneIntegration:
         assert runner.automatic_recovery_allowed is False
 
     @pytest.mark.asyncio
-    async def test_placement_failed_deep_check_unknown_raises_halt(self, tmp_path, monkeypatch):
-        """PLACEMENT_FAILED 深查：已脱离但落点无证据 → halted → HaltRequired 上抛。"""
+    async def test_placement_failed_deep_check_unknown_fails_step(self, tmp_path, monkeypatch):
+        """PLACEMENT_FAILED 深查：已脱离但落点无证据 → failed 记失败继续整卡
+        （ADR 0030-3：不再 HaltRequired 停机）。"""
         vision = _RunnerVision(carried_state="not_carried")
         runner, _gui = _make_runner(tmp_path, vision)
 
@@ -658,7 +660,11 @@ class TestExecuteOneIntegration:
                 assessment=None,
                 failure="not_detected",
             )
-            result = AssemblyStepResult(task=task, failure=AssemblyStepFailure.PLACEMENT_FAILED)
+            result = AssemblyStepResult(
+                task=task,
+                failure=AssemblyStepFailure.PLACEMENT_FAILED,
+                confirmation=PlacementConfirmation.FAILED,
+            )
             result.state = state  # 深查分派条件：state 在场且 geometry 非 None（等高形态）
             return result
 
@@ -666,10 +672,11 @@ class TestExecuteOneIntegration:
 
         monkeypatch.setattr(step_module.AssemblyStepExecutor, "execute", fake_execute)
 
-        with pytest.raises(HaltRequired):
-            await runner.execute_one(_TASK, 1, motion=RecoveryMotion())
+        step = await runner.execute_one(_TASK, 1, motion=RecoveryMotion())
 
-        assert runner.requires_reset is True
+        assert step.status == "failed"
+        assert step.recovery == RecoveryDisposition.FAILED.value
+        assert runner.requires_reset is False
 
     @pytest.mark.asyncio
     async def test_cancel_midstep_keeps_inflight_phase_for_requires_reset(self, tmp_path, monkeypatch):
@@ -694,7 +701,8 @@ class TestExecuteOneIntegration:
 
     @pytest.mark.asyncio
     async def test_placement_failed_released_at_target_announces_released_reason(self, tmp_path, monkeypatch):
-        """深查已证脱离且落点有证据（总评审 F3）：failed 留痕 + 播报 reason 分化。"""
+        """落点证据在案（位置超差）：免深查直记 released_at_target（ADR 0030-2），
+        failed 留痕 + 播报 reason 分化（总评审 F3 语义不变）。"""
         vision = _RunnerVision(carried_state="not_carried")
         runner, gui = _make_runner(tmp_path, vision)
 
@@ -708,7 +716,7 @@ class TestExecuteOneIntegration:
                 image_path="recheck.jpg",
                 distance_m=None,
                 assessment=None,
-                failure="out_of_tolerance",
+                failure="position_out_of_tolerance",
             )
             result = AssemblyStepResult(
                 task=task,

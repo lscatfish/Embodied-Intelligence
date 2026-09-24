@@ -835,8 +835,8 @@ class VisionService:
             last_image_path = batch.image_path
             objects = batch.objects
             if not objects:
-                # 受控回退（issue #1891）：档案链空检出 → 默认阈值同帧复检，
-                # expected±20mm 内唯一候选才采纳；无果仍走重拍复核
+                # 受控回退（issue #1891 + ADR 0030-4）：档案链空检出 → 默认阈值同帧
+                # 复检，全帧唯一候选即采纳（先验位置不再否决）；无果仍走重拍复核
                 fallback = await backend.detect_on_surface_default_prior(
                     color,
                     waypoint,
@@ -844,7 +844,6 @@ class VisionService:
                     geometry=geometry,
                     surface=surface,
                     image_path=batch.image_path,
-                    expected_xy=expected_xy,
                 )
                 if fallback is not None:
                     batch = fallback
@@ -880,17 +879,17 @@ class VisionService:
             if assessment.status != "confirmed":
                 failure = "layer_unresolved"
             elif distance > policy.center_tolerance_m:
-                failure = "out_of_tolerance"
+                failure = "position_out_of_tolerance"  # ADR 0030：位置门与角度门分立
             angle_delta: float | None = None
             if failure is None and support is None and reference_angle_deg is not None:
                 # 入槽复检角度门（issue #1892）：块复检角 vs 当步槽建档角
                 angle_delta = stack_angle_delta_deg(wrapped.angle, reference_angle_deg)
                 if abs(angle_delta) > policy.angle_tolerance_deg:
-                    failure = "out_of_tolerance"
+                    failure = "angle_out_of_tolerance"
             if failure is None and support is not None:
                 angle_delta = stack_angle_delta_deg(wrapped.angle, support.angle_deg)
                 if abs(angle_delta) > policy.angle_tolerance_deg:
-                    failure = "out_of_tolerance"
+                    failure = "angle_out_of_tolerance"
                 else:
                     corners_xy = project_footprint(
                         corners_px, capture_pose=capture_pose, geometry=geometry, surface=surface
@@ -902,7 +901,15 @@ class VisionService:
                         failure = "out_of_footprint"
             if failure is not None:
                 self._log_recheck_failure(
-                    "表面复检", expected_xy, nearest, distance, policy.center_tolerance_m, failure
+                    "表面复检",
+                    expected_xy,
+                    nearest,
+                    distance,
+                    policy.center_tolerance_m,
+                    failure,
+                    angle_delta_deg=angle_delta,
+                    reference_angle_deg=reference_angle_deg,
+                    angle_tolerance_deg=policy.angle_tolerance_deg,
                 )
             return SurfaceMeasurement(
                 surface=surface,
@@ -933,21 +940,34 @@ class VisionService:
         distance_m: float,
         tolerance_m: float,
         failure: str,
+        *,
+        angle_delta_deg: float | None = None,
+        reference_angle_deg: float | None = None,
+        angle_tolerance_deg: float | None = None,
     ) -> None:
-        """复检判失败的四值结构化日志（issue #1889）：expected/measured/distance/容差。
+        """复检判失败的结构化日志（issue #1889 + #1921 补角度门字段）。
 
         2026-09-21 实锤：114mm 假超差纯日志不可读，需三方交叉才能复原——
         测错了对象（红托盘槽）与真放置偏差从日志上无从区分。
+        2026-09-24 实锤：五次停机全挂角度门，但日志只打距离四值，
+        「distance 2.1mm 容差门 10mm」字样误导排查——角度门触发时必须同时
+        打 angle_delta/参考角/角度门值（ADR 0030 影响面）。
         """
         if self._logger is None:
             return
+        angle_note = ""
+        if angle_delta_deg is not None and reference_angle_deg is not None:
+            angle_note = (
+                f" angle_delta {angle_delta_deg:+.2f}° 参考角 {reference_angle_deg:+.2f}° "
+                f"角度门 {angle_tolerance_deg:.0f}°"
+            )
         self._logger.log(
             "vision",
             "recheck_failed",
             f"{tag}: failure={failure} "
             f"expected ({expected_xy[0] * 1000:.1f},{expected_xy[1] * 1000:.1f})mm "
             f"measured ({measured.x * 1000:.1f},{measured.y * 1000:.1f})mm "
-            f"distance {distance_m * 1000:.1f}mm 容差门 {tolerance_m * 1000:.0f}mm",
+            f"distance {distance_m * 1000:.1f}mm 容差门 {tolerance_m * 1000:.0f}mm" + angle_note,
         )
 
     # ─── 原位/携带检查（issue #1813 工包 C：算法在 opencv/origin_inspection）───

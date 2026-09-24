@@ -467,14 +467,15 @@ async def test_calibration_replayed_and_published(parsed_rig) -> None:
     # 夹角 ~90°，合成基线 reference = capture_home 的 FLANGE_DOWN）
     angle = quaternion_angle_deg(stored.model.reference_pose.quaternion, FLANGE_DOWN_QUATERNION)
     assert angle > 45.0, f"reference_pose 与 FLANGE_DOWN 夹角 {angle:.1f}°（疑似合成基线未丢弃）"
-    # 站位配置 = runtime 真实档案原样消费（业务外注入已清除）：target 区挂真实
-    # target_sub_1 备位（深查第二观察点），source 区无子站位（单站位现状如实暴露）
-    target_stations = ns.ctx.stations.stations("target")
-    source_stations = ns.ctx.stations.stations("source")
-    assert [s.waypoint for s in target_stations] == [TARGET_AREA_OBS, "target_sub_1"], (
-        "target 搜索序 ≠ runtime 真实配置（主位 + target_sub_1）"
-    )
-    assert [s.waypoint for s in source_stations] == [SOURCE_AREA_OBS], "source 搜索序 ≠ runtime 真实配置（仅主位）"
+    # 站位配置 = runtime 真实档案原样消费（业务外注入已清除）：断言与 runtime 配置
+    # 文件**逐位一致**（不硬编码子站位清单——2026-09-24 实机重示教新增 source_sub_1/
+    # source_sub_2，硬编码即脆；主位在首位、子站位按配置顺序）
+    configured_store = ObservationStationStore(ns.base_dir / "observation_stations.json")
+    for area, zh_key in (("target", TARGET_AREA_OBS), ("source", SOURCE_AREA_OBS)):
+        configured = [st.waypoint for st in configured_store.stations(area)]
+        consumed = [st.waypoint for st in ns.ctx.stations.stations(area)]
+        assert consumed == configured, f"{area} 搜索序 {consumed} ≠ runtime 配置 {configured}"
+        assert consumed[0] == zh_key, f"{area} 主位不在首位: {consumed}"
     assert ns.rig.waypoints.get("target_sub_1") is not None, "runtime 备位航点 target_sub_1 缺失"
     # 颜色档案只覆盖主位可见色（操作员框选口径）：采样结果如实落 trace
     print(f"[trace] 主位颜色档案采样色集：{ns.sampled_colors}")

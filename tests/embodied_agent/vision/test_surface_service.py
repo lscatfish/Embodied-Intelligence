@@ -365,7 +365,7 @@ class TestMeasureBlockOnSurface:
             surface=ObservationSurface.STACK_TOP,
             expected_xy=(0.45, 0.15),
         )
-        assert measurement.failure == "out_of_tolerance"
+        assert measurement.failure == "position_out_of_tolerance"
         assert measurement.distance_m == pytest.approx(0.013, abs=0.001)
 
     @pytest.mark.asyncio
@@ -399,7 +399,7 @@ class TestMeasureBlockOnSurface:
             expected_xy=(0.45, 0.15),
             support=support,
         )
-        assert measurement.failure == "out_of_tolerance"
+        assert measurement.failure == "angle_out_of_tolerance"
         assert measurement.angle_delta_deg == pytest.approx(10.0, abs=1.0)
 
     @pytest.mark.asyncio
@@ -447,7 +447,7 @@ class TestMeasureBlockOnSurface:
             expected_xy=(0.45, 0.15),
             reference_angle_deg=2.98,
         )
-        assert measurement.failure == "out_of_tolerance"
+        assert measurement.failure == "angle_out_of_tolerance"  # ADR 0030：角度门分立字面值
         assert measurement.angle_delta_deg == pytest.approx(-2.22, abs=1e-9)
 
     @pytest.mark.asyncio
@@ -530,11 +530,12 @@ class TestDefaultPriorFallback:
         assert backend.calls == 1  # 未触发重拍：同帧回退直接闭环
 
     @pytest.mark.asyncio
-    async def test_far_candidate_rejected_as_not_detected(self):
-        """默认域候选离期望 60mm（如异位同色托盘，#1889 场景）：半径门外，
-        回退不采纳，维持双帧复核 + not_detected。"""
+    async def test_far_candidate_adopted_then_position_gate_fails(self):
+        """默认域候选离期望 60mm（如异位同色托盘，#1889 场景）：ADR 0030-4 所见
+        优先——先验位置不再否决，唯一候选采纳后由位置门如实判 position_out_of_tolerance
+        （记 failed 不停机），不再以 not_detected 隐匿送进携带检查。"""
         backend = ScriptedSurfaceBackend(
-            [([], []), ([], [])],
+            [([], [])],
             default_detections=[[consistent_detection((0.51, 0.15), plane_touch_z=ANCHOR_TOUCH)]],
         )
         service = _service(backend)
@@ -548,10 +549,10 @@ class TestDefaultPriorFallback:
             surface=ObservationSurface.SUPPORT_BLOCK,
             expected_xy=(0.45, 0.15),
         )
-        assert measurement.failure == "not_detected"
-        assert measurement.selected is None
-        assert measurement.fallback is None
-        assert backend.calls == 2
+        assert measurement.failure == "position_out_of_tolerance"
+        assert measurement.selected is not None
+        assert measurement.fallback == "default_prior"
+        assert backend.calls == 1
 
     @pytest.mark.asyncio
     async def test_ambiguous_near_candidates_rejected(self):

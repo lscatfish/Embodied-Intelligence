@@ -271,6 +271,37 @@ class TestWashedFallbackTier:
         assert len(results) == 1
 
 
+class TestSpecularHoleFill:
+    """定向孔洞填充（ADR 0031，issue #1918 中心反光空洞）：泛白补强档改并联并集
+    （原三级全空才启用——严格档命中干净槽色块即提前返回，洗白块永远轮不到），
+    掩码内部孔洞按像素资格投票整体填回（V 守互斥上限 + H 在窗或 S 低），边界不动。"""
+
+    def _tight_green_profile(self) -> dict:
+        # 干净绿样本档案（S 下限 200）：洗白块（S≈150）严格/放宽（160）两级全落空
+        return profile([{"H": (41, 85), "S": (200, 255), "V": (60, 255)}], area=(1500, 9000))
+
+    def test_washed_block_with_white_hole_recovered(self):
+        """#1918 场景复刻：洗白绿块（S=150）中心白洞（S=0）+ 同帧干净绿槽色块——
+        干净色块走严格档、洗白块走泛白填洞档，并联并集两个都要回来。"""
+        img = hsv_block_image(
+            (60, 150, 160),  # 洗白绿块
+            extra_blocks=[((60, 236, 147), (480, 360), 60)],  # 干净绿槽色块
+        )
+        cv2.rectangle(img, (320 - 12, 240 - 12), (320 + 12, 240 + 12), (255, 255, 255), -1)  # 中心反光白洞
+        results = ColorDetector().detect(img, EN_GREEN, profile=self._tight_green_profile())
+        centers = {(round(d["center_u"]), round(d["center_v"])) for d in results}
+        assert (320, 240) in centers and (480, 360) in centers, f"检出 {centers}"
+
+    def test_v_ceiling_hole_not_filled(self):
+        """填洞守 V 互斥上限（#1890 防线不因填洞失效）：亮粉块（内 V=230 > 紫样本
+        上限 200）外圈压暗成环（V=190），内洞 V 越上限不得填回，空环仍被实心门拒。"""
+        img = hsv_block_image((155, 8, 190), size_px=60)  # 暗紫环（V 在窗内）
+        inner_bgr = tuple(int(v) for v in cv2.cvtColor(np.uint8([[(155, 8, 230)]]), cv2.COLOR_HSV2BGR)[0, 0])
+        cv2.rectangle(img, (320 - 20, 240 - 20), (320 + 20, 240 + 20), inner_bgr, -1)  # 亮粉内芯（V 越上限）
+        purple = profile([{"H": (145, 172), "S": (60, 180), "V": (60, 200)}], area=(1500, 9000))
+        assert ColorDetector().detect(img, EN_PURPLE, profile=purple) == []
+
+
 class TestDetectPrior:
     """位置先验检测（#1890 棕块案例）：档案严格范围不变，aspect 下限放宽到 0.80——
     救「顶面+同宽侧面被洗亮连成一体」的块；防线靠调用方的位置门+世界尺寸门。"""

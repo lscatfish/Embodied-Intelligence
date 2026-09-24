@@ -6,6 +6,7 @@
   - fixture 在 sim_chain 同族 rig（bj1 fixture + runtime 重锚 + 实机 FOV 47.9° + #1853 标定回放模型）上，经**生产示教链**补两个挂载点位：`ObservationStationStore.add_sub_station`（GUI 端点同调用，自动命名）+ `WaypointManager.create/set`（区主位 + 基系 xy 平移、同姿态族）——`source_sub_1`（+0.12x）、`target_sub_2`（−0.09y），零 src 改动（ADR 0014）。
   - P1 块区拍不全：绿/蓝散摆出 source 主位帧（+0.15x，rz 35°/−40°）；几何锁 = 主位恰见 4 块、sub_1 覆盖绿/蓝；严格断言整卡全成。
   - P2 板区拍不全：建图后 judge 托盘 (0,−0.110)（背向既有 sub_1）；几何锁 = 主位 {红,橙,黄} / sub_1 零槽 / sub_2 全 6 槽（新挂载点承重）；严格断言整卡全成。
+    **2026-09-24 晚更新**：实机 13:48 重示教 runtime 后本常量失效，已重标定为 (0,−0.170) 且 sub_1 语义改「同位备位（主位子集）」——见 [`2026-09-24-recheck-trust-reform.md`](2026-09-24-recheck-trust-reform.md)。
   - P3 步间大扰动：seq2 前托盘 +45°+平移、seq3 前紫块搬帧外 +rz45°、seq5 前托盘转回 20°；诚实行为断言（judge 按实际触发裁决 + 完成步三自由度 + 诚实中止集合 + 无静默误放）。
   - 可见性全部经生产 VirtualCamera 投影锁死（块顶/槽色块四角 ≥5px 余量），偏差即红。
 

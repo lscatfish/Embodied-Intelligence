@@ -195,21 +195,31 @@ class AssemblySequence:
         )
         state.recheck_measurement = recheck  # 深查落点证据帧（工包 F）
         state.phase = AssemblyPhase.RECHECKED
-        if recheck.failure is not None:
-            # 复检失败：attempted 占用保留、不写位置（写入即毒化排除集，issue #273）
-            return self._failure(
-                state,
-                AssemblyStepFailure.PLACEMENT_FAILED,
-                confirmation=PlacementConfirmation.FAILED,
-                recheck_image_paths=_evidence_frames(recheck),
+        if recheck.failure is None or recheck.failure == "angle_out_of_tolerance":
+            # 歪块记完成（ADR 0030-1）：位置在门内、仅角度超门——以实测位姿（含歪角）
+            # 写入记完成，偏差留痕不播报不恢复；后续叠放承载按实测歪角处理
+            if recheck.failure == "angle_out_of_tolerance":
+                self._log(
+                    "agent",
+                    "skewed_block_accepted",
+                    f"{block_color} 歪块记完成：实测角偏差 {recheck.angle_delta_deg:+.2f}°（位置在容差内）",
+                )
+            # 动作 8：提交槽关系（位置可信 + S+H 表面证据升级承载资格）
+            measured_xy = _measurement_xy(recheck)
+            self._workspace.record_placement(block_color, target_color, measured_xy, confirmed=True)
+            self._workspace.confirm_support(block_color, measured_xy)
+            return self._success(
+                state, confirmation=PlacementConfirmation.CONFIRMED, recheck_image_paths=_evidence_frames(recheck)
             )
-
-        # 动作 8：提交槽关系（位置可信 + S+H 表面证据升级承载资格）
-        measured_xy = _measurement_xy(recheck)
-        self._workspace.record_placement(block_color, target_color, measured_xy, confirmed=True)
-        self._workspace.confirm_support(block_color, measured_xy)
-        return self._success(
-            state, confirmation=PlacementConfirmation.CONFIRMED, recheck_image_paths=_evidence_frames(recheck)
+        # 位置超差/足迹越界（所见即块但没放好）与无落点证据（not_detected/layer_unresolved）
+        # 同走 PLACEMENT_FAILED——前者落点证据在案不进携带检查，后者由 task 层深查
+        # （ADR 0030-2）；均记 failed 继续整卡，不停机
+        # attempted 占用保留、不写位置（写入即毒化排除集，issue #273）
+        return self._failure(
+            state,
+            AssemblyStepFailure.PLACEMENT_FAILED,
+            confirmation=PlacementConfirmation.FAILED,
+            recheck_image_paths=_evidence_frames(recheck),
         )
 
     # ─── stack 序列：资源预检 → 抓取前承载定位/归中确认 → 源定位/归中 → ───
@@ -261,10 +271,12 @@ class AssemblySequence:
             geometry=geometry,
             stage=TaskImageStage("support_recheck", color=support_color),
         )
-        if remeasure.failure is not None:
-            # 持块中承载不可再确认（被移动/遮挡）：上层仍被持有，继续后续步骤会在
+        if remeasure.failure is not None and remeasure.failure != "angle_out_of_tolerance":
+            # 持块中承载不可再确认（被移动/遮挡/位置超差）：上层仍被持有，继续后续步骤会在
             # 吸盘占用状态下抓取——结构化异常中止整卡，phase 停在 carried 交工包 F
-            # （Task2Motion.return_to_source 为其归还积木）
+            # （Task2Motion.return_to_source 为其归还积木）。
+            # 歪承载（角度超门、位置在门内）不算失守（ADR 0030-1）——承载歪角随
+            # support_footprint 的实测角进入叠放对齐，天然兼容
             raise AssemblySequenceError(
                 f"持块后承载 {support_color} 不可再确认（{remeasure.failure}），第{task.seq}步中止，方块仍在吸盘上",
                 state=state,
@@ -303,20 +315,27 @@ class AssemblySequence:
         )
         state.recheck_measurement = recheck  # 深查落点证据帧（工包 F）
         state.phase = AssemblyPhase.RECHECKED
-        if recheck.failure is not None:
-            # 已释放但视觉失败：不得再次触碰调整；attempted 占用与失败记录保留
-            return self._failure(
+        if recheck.failure is None or recheck.failure == "angle_out_of_tolerance":
+            # 歪块记完成（ADR 0030-1）：角度超门不中止——以实测位姿提交叠放关系
+            if recheck.failure == "angle_out_of_tolerance":
+                self._log(
+                    "agent",
+                    "skewed_block_accepted",
+                    f"{block_color} 歪块记完成：实测角偏差 {recheck.angle_delta_deg:+.2f}°（位置在容差内）",
+                )
+            # 动作 9：提交叠放关系
+            self._workspace.record_stack(block_color, support_color, _measurement_xy(recheck), confirmed=True)
+            return self._success(
                 state,
-                AssemblyStepFailure.PLACEMENT_FAILED,
-                confirmation=PlacementConfirmation.FAILED,
+                confirmation=PlacementConfirmation.CONFIRMED,
                 recheck_image_paths=_evidence_frames(remeasure, recheck),
             )
-
-        # 动作 9：提交叠放关系
-        self._workspace.record_stack(block_color, support_color, _measurement_xy(recheck), confirmed=True)
-        return self._success(
+        # 已释放但视觉失败：不得再次触碰调整；attempted 占用与失败记录保留，
+        # 记 failed 继续整卡不停机（ADR 0030-2）；无落点证据由 task 层深查携带
+        return self._failure(
             state,
-            confirmation=PlacementConfirmation.CONFIRMED,
+            AssemblyStepFailure.PLACEMENT_FAILED,
+            confirmation=PlacementConfirmation.FAILED,
             recheck_image_paths=_evidence_frames(remeasure, recheck),
         )
 

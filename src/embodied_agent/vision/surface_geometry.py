@@ -336,7 +336,17 @@ class SurfaceMeasurement:
     image_path: str | None  # 证据帧（含失败帧）
     distance_m: float | None  # selected 中心距期望点（米）
     assessment: SurfaceAssessment | None  # selected 的表面层判别；空检出为 None
-    failure: Literal["not_detected", "layer_unresolved", "out_of_tolerance", "out_of_footprint"] | None
+    failure: (
+        Literal[
+            "not_detected",
+            "layer_unresolved",
+            "position_out_of_tolerance",
+            "angle_out_of_tolerance",
+            "out_of_footprint",
+        ]
+        | None
+    )  # ADR 0030：位置门与角度门分立——歪块（角度超门、位置在门内）记完成，
+    # 位置超差/足迹越界记 failed 不停机，not_detected/layer_unresolved 才进携带检查
     angle_delta_deg: float | None = None  # 上层块角相对承载块角差（承载信息在场时记录）
     # 检出来源标记（issue #1891/#1890）：None = 档案链正常检出；"default_prior" /
     # "profile_prior" = 档案链空检出后经受控回退捞起（默认阈值段 / 档案放宽 aspect
@@ -360,7 +370,12 @@ def support_footprint(measurement: SurfaceMeasurement, *, geometry: TaskGeometry
     """
     if measurement.surface is not ObservationSurface.SUPPORT_BLOCK:
         raise ValueError("承载足迹只接受底层块测量（SUPPORT_BLOCK 表面）")
-    if measurement.failure is not None or measurement.selected is None or measurement.pixel is None:
+    if (
+        measurement.failure not in (None, "angle_out_of_tolerance")
+        or measurement.selected is None
+        or measurement.pixel is None
+    ):
+        # 歪承载（ADR 0030-1：角度超门、位置在门内）合法——足迹角即实测歪角
         raise ValueError("底层测量未成功，无法构造承载足迹")
     corners_xy_m = project_footprint(
         list(measurement.pixel["corners_px"]),

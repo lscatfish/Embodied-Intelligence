@@ -177,6 +177,17 @@ class MvsSdkDriver:
                 camera.MV_CC_SetEnumValue("TriggerSource", sdk.MV_TRIGGER_SOURCE_SOFTWARE),
                 "set_trigger_source",
             )
+            # 成像基准锁（ADR 0031 可选层）：Once = 现场自动调一次、收敛即锁——
+            # 全 Auto 下每帧曝光/增益/白平衡随画面内容漂移（2026-09-24 实测跨帧
+            # 白纸 B/G/R 摆 ±10~20 DN），是「标定采样后认不出」的成像层根源；
+            # Once 兼顾现场光线未知（锁定值现场自测）与任务期间帧间一致。
+            # 设参失败不阻断启动（老固件可能无对应节点）——归一化空间（white_point）
+            # 已在检测侧兜底
+            for key, value in (("ExposureAuto", 2), ("GainAuto", 2), ("BalanceWhiteAuto", 2)):
+                try:
+                    camera.MV_CC_SetEnumValue(key, value)
+                except Exception:  # noqa: BLE001 - 锁参是增强不是前提，单节点失败跳过
+                    pass
             _check(camera.MV_CC_StartGrabbing(), "start_grabbing")
             self._grabbing = True
         except Exception:

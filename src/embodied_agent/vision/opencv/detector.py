@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 from embodied_agent.vision.opencv.lighting import BOOSTED_CLOSE_KERNEL, boost_saturation_if_washed
+from embodied_agent.vision.opencv.white_point import normalize_white_point
 
 # 默认 HSV 阈值（H: 0-179, S/V: 0-255）。红色跨越 H=0/179 边界，用两组。
 # 橙/黄边界定在 24/25：gamma 洗白相机的黄色物块实测 H=25（issue #141），
@@ -242,12 +243,15 @@ class ColorDetector:
 
     @staticmethod
     def _preprocess(image: np.ndarray, *, allow_boost: bool) -> tuple[np.ndarray, tuple[int, ...], int | None]:
-        """与颜色无关的预处理：可选洗白增强 + 高斯模糊 + HSV 转换。
+        """与颜色无关的预处理：参照白点归一 + 可选洗白增强 + 高斯模糊 + HSV 转换。
 
+        白点归一（ADR 0031）先行：恒等条件下（无大面积浅色区）才轮到洗白增强
+        判定，两机制不打架；档案路径同走归一——采样与检测同在归一化空间。
         allow_boost: 默认阈值路径（profile=None）允许低饱和自适应增强；
-            档案路径传 False，始终用原图。返回 (hsv, 图像形状, 闭运算核覆盖)。
+            档案路径传 False，不做 S 增强。返回 (hsv, 图像形状, 闭运算核覆盖)。
         """
         close_kernel: int | None = None
+        image = normalize_white_point(image)
         if allow_boost:
             image, boosted = boost_saturation_if_washed(image)
             if boosted:
@@ -296,25 +300,12 @@ class ColorDetector:
                 for known in shape_valid
             ):
                 shape_valid.append(det)
-        if shape_valid:
-            return self.drop_contained(shape_valid)
-
-        # 档案来自另一分辨率时，旧像素面积窗可能只留下半块甚至完全漏检。
-        # 仅在前两级均无合格方形候选时取消面积窗；Hue 仍不放宽，避免相邻颜色串色。
-        scale_matchers = [{"ranges": m["ranges"], "area": None} for m in relaxed_matchers]
-        scale_fallback = self._detect_matchers(
-            hsv,
-            image_shape,
-            scale_matchers,
-            require_block_shape=True,
-        )
-        if scale_fallback:
-            return self.drop_contained(scale_fallback)
-
-        # 泛白第四档（issue #1890/#1891）：三级全空才启用——S 下限直降 5 再试一次，
-        # 只为捞回「Hue 仍在窗内、饱和度被光照洗掉」的块；防线 = Hue 档案边界 +
-        # V 互斥上限（沿用放宽档语义）+ 实心性门（亮块被 V 上限剥掉内部后残留的
-        # 模糊边缘空环在此拦截）+ 方形约束 + 面积窗。
+        # 泛白补强档（issue #1890/#1891/#1918）：与放宽档**并联取并集**（原三级全空才
+        # 启用——严格/放宽档可能只命中干净槽色块就提前返回，洗白块永远轮不到本档，
+        # #1918 绿块精拍漏检正死于这个顺序）。只为捞回「Hue 仍在窗内、饱和度被光照
+        # 洗掉」的块；防线 = Hue 档案边界 + V 互斥上限（沿用放宽档语义）+ 定向孔洞
+        # 填充（中心反光空洞只向内填、V 越互斥上限的洞不填，ADR 0031）+ 实心性门
+        # （填不上的 V 互斥空环仍在此拦截）+ 方形约束 + 面积窗。
         washed_matchers = [
             {
                 "ranges": [dict(r, S=(_WASHED_FALLBACK_MIN_S, r["S"][1])) for r in m["ranges"]],
@@ -322,8 +313,34 @@ class ColorDetector:
             }
             for m in relaxed_matchers
         ]
-        washed = self._detect_matchers(hsv, image_shape, washed_matchers, require_block_shape=True, solid_only=True)
-        return self.drop_contained(washed)
+        washed = self._detect_matchers(
+            hsv,
+            image_shape,
+            washed_matchers,
+            require_block_shape=True,
+            solid_only=True,
+            eligibility_ranges=[m["ranges"] for m in relaxed_matchers],
+        )
+        for det in washed:
+            if all(
+                (det["center_u"] - known["center_u"]) ** 2 + (det["center_v"] - known["center_v"]) ** 2
+                >= _MATCHER_DEDUPE_PX**2
+                for known in shape_valid
+            ):
+                shape_valid.append(det)
+        if shape_valid:
+            return self.drop_contained(shape_valid)
+
+        # 档案来自另一分辨率时，旧像素面积窗可能只留下半块甚至完全漏检。
+        # 仅在以上各级均无合格方形候选时取消面积窗；Hue 仍不放宽，避免相邻颜色串色。
+        scale_matchers = [{"ranges": m["ranges"], "area": None} for m in relaxed_matchers]
+        scale_fallback = self._detect_matchers(
+            hsv,
+            image_shape,
+            scale_matchers,
+            require_block_shape=True,
+        )
+        return self.drop_contained(scale_fallback)
 
     def _detect_matchers(
         self,
@@ -333,10 +350,15 @@ class ColorDetector:
         *,
         require_block_shape: bool = False,
         solid_only: bool = False,
+        eligibility_ranges: list[list[dict]] | None = None,
     ) -> list[dict]:
-        """逐匹配器检测并按中心去重；预处理结果在一次 detect 内复用。"""
+        """逐匹配器检测并按中心去重；预处理结果在一次 detect 内复用。
+
+        eligibility_ranges: 与 matchers 一一对应的定向孔洞填充资格域（泛白补强档
+        专用，ADR 0031）；None 不填洞。
+        """
         merged: list[dict] = []
-        for m in matchers:
+        for index, m in enumerate(matchers):
             for det in self._detect_with(
                 hsv,
                 image_shape,
@@ -344,6 +366,7 @@ class ColorDetector:
                 area_window=m["area"],
                 require_block_shape=require_block_shape,
                 solid_only=solid_only,
+                eligibility_ranges=eligibility_ranges[index] if eligibility_ranges is not None else None,
             ):
                 # 多匹配器命中同一块 → 去重（中心距 < _MATCHER_DEDUPE_PX）
                 if all(
@@ -420,6 +443,7 @@ class ColorDetector:
         require_block_shape: bool = False,
         close_kernel: int | None = None,
         solid_only: bool = False,
+        eligibility_ranges: list[dict] | None = None,
     ) -> list[dict]:
         """单组范围 + 单个面积窗口的检测管线；HSV 由 detect 预处理一次后传入。
 
@@ -427,11 +451,14 @@ class ColorDetector:
         solid_only: 实心性门（泛白档专用）——RETR_CCOMP 取带层级轮廓，含内部洞的
         空心轮廓直接拒绝。亮块被 V 互斥上限剥掉内部后残留的模糊边缘空环
         （外轮廓面积≈整块、方形约束全过）只有这道门拦得住。
+        eligibility_ranges: 定向孔洞填充资格域（ADR 0031 泛白补强档），None 不填洞。
         """
         mask = self._build_mask(hsv, ranges)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         close_size = close_kernel if close_kernel is not None else (7 if require_block_shape else 5)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((close_size, close_size), np.uint8))
+        if eligibility_ranges is not None:
+            mask = self._fill_specular_holes(mask, hsv, eligibility_ranges)
 
         if solid_only:
             contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
@@ -476,6 +503,41 @@ class ColorDetector:
 
         results.sort(key=lambda r: r["area"], reverse=True)
         return results
+
+    @staticmethod
+    def _fill_specular_holes(mask: np.ndarray, hsv: np.ndarray, ranges: list[dict]) -> np.ndarray:
+        """定向孔洞填充（ADR 0031，issue #1918 中心反光空洞）。
+
+        同轴/环形光照下块在光心正下方时顶面中心被镜面反射洗成低 S 白洞，掩码成
+        空心环——只填「被色域完整包围的内部孔洞」（边界 flood-fill 到不了的区域），
+        掩码边界一像素不动（区别于闭运算：不外扩、不圆角化、不与相邻色块粘连）。
+
+        孔洞区域按像素资格投票决定是否整体填回：像素须 V 落在该色窗内（**守 V 互斥
+        上限**——亮粉 V≈230 越紫上限 165 的洞不填，#1890 防线不因填洞失效），且
+        H 在窗内或 S 低于该段 S 下限（洗白/高光像素；饱和异色侵入物两样都不沾，
+        不会被并入）。区域资格票 ≥60% 才整体填回。
+        """
+        height, width = mask.shape
+        padded = cv2.copyMakeBorder(mask, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+        flood = padded.copy()
+        cv2.floodFill(flood, None, (0, 0), 255)
+        holes = cv2.bitwise_not(flood)[1:-1, 1:-1]
+        if not holes.any():
+            return mask
+        h_ch, s_ch, v_ch = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+        eligible = np.zeros((height, width), dtype=bool)
+        for seg in ranges:
+            h_ok = (h_ch >= seg["H"][0]) & (h_ch <= seg["H"][1])
+            v_ok = (v_ch >= seg["V"][0]) & (v_ch <= seg["V"][1])
+            s_washed = s_ch <= seg["S"][0]
+            eligible |= v_ok & (h_ok | s_washed)
+        filled = mask.copy()
+        count, labels = cv2.connectedComponents(holes)
+        for index in range(1, count):
+            region = labels == index
+            if eligible[region].mean() >= 0.6:
+                filled[region] = 255
+        return filled
 
     @staticmethod
     def is_square_block(detection: dict) -> bool:

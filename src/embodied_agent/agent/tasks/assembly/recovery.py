@@ -75,8 +75,10 @@ if TYPE_CHECKING:
     from robot_protocol.pose import RobotPose
 
 # 复检帧里「检出且层确认、仅位置/足迹不合格」的失败类别 = 落点有证据
-# （not_detected/layer_unresolved = 无落点证据，块去向不明）
-_LANDING_EVIDENCE_FAILURES = frozenset({"out_of_tolerance", "out_of_footprint"})
+# （not_detected/layer_unresolved = 无落点证据，块去向不明；ADR 0030 位置/角度门
+# 分立后，angle_out_of_tolerance 歪块在序列层记完成、不再到达本协调服务）。
+# task 层同用此集判定「落点证据在案、跳过深查直记 released_at_target」
+LANDING_EVIDENCE_FAILURES = frozenset({"position_out_of_tolerance", "out_of_footprint"})
 
 # 硬故障异常类型（工包 F 流程第 1 条）：运动/通信/几何失效——不尝试移动放回
 HARD_FAULT_EXCEPTIONS = (RobotCommandError, ConnectionError, GeometryChangedError)
@@ -165,22 +167,26 @@ class AssemblyRecovery:
             return self._halted("机械臂未连接，无法确认物块去向")
         carried = await self._inspect_carried("target", state, motion=motion)
         if carried is None:
-            return self._halted("无可用双观察点，携带证据不可得，不猜去向")
+            return self._failed("无可用双观察点，携带证据不可得，本步记失败不猜去向")
         if carried.inspection.state == "carried":
             # 证明仍持有（release 回执 ≠ 物理释放，issue #207）：走原位检查归还
             self._log("agent", "recovery_still_carried", "释放指令后块仍在工具上，转原位归还流程")
             return await self._return_carried(state, motion=motion)
         if carried.inspection.state == "unknown":
-            return self._halted("携带状态无法确认", images=carried.inspection.image_paths)
+            # ADR 0030-3：携带状态无法确认不再是停机理由——attempted 占用保留
+            # （不写位置即无静默误放），本步记失败继续整卡
+            return self._failed(
+                "携带状态无法确认，本步记失败（占用保留，不二次触碰）", images=carried.inspection.image_paths
+            )
         # not_carried（已脱离，双帧基线证据）：按复检帧判落点证据
-        if recheck is not None and recheck.failure in _LANDING_EVIDENCE_FAILURES and recheck.selected is not None:
+        if recheck is not None and recheck.failure in LANDING_EVIDENCE_FAILURES and recheck.selected is not None:
             return RecoveryOutcome(
                 kind=RecoveryDisposition.RELEASED_AT_TARGET,
                 reason=f"已脱离工具且落点有证据（复检 {recheck.failure}，位置不合格不二次触碰）",
                 image_paths=_images(*carried.inspection.image_paths, recheck.image_path),
             )
-        return self._halted(
-            "已脱离工具但落点无证据，去向不明",
+        return self._failed(
+            "已脱离工具但落点无证据，去向不明，本步记失败",
             images=_images(*carried.inspection.image_paths, recheck.image_path if recheck is not None else None),
         )
 
@@ -200,7 +206,7 @@ class AssemblyRecovery:
         ):
             return self._halted("抓取/放置在途或未取得持块姿态，去向不明，停止")
         if origin is None or geometry is None:
-            return self._halted("缺少原位基准或任务几何，不能自动归还")
+            return self._failed("缺少原位基准或任务几何，不能自动归还，本步记失败")
         if not self._robot.is_connected:
             return self._halted("机械臂未连接，停止恢复")
 
@@ -224,8 +230,8 @@ class AssemblyRecovery:
                 image_paths=_images(inspection.image_path),
             )
         if inspection.state != "empty":
-            return self._halted(
-                f"原位状态 {inspection.state}，保留吸盘不猜安全释放点",
+            return self._failed(
+                f"原位状态 {inspection.state}，不猜安全释放点，本步记失败（块留吸盘，后续步抓取自然失败不连锁误放）",
                 images=_images(inspection.image_path),
             )
 
@@ -238,10 +244,12 @@ class AssemblyRecovery:
             used=used_waypoints,
         )
         if carried is None:
-            return self._halted("无第二观察点，携带证据不可得，不在原位盲目释放", images=_images(inspection.image_path))
+            return self._failed(
+                "无第二观察点，携带证据不可得，不在原位盲目释放，本步记失败", images=_images(inspection.image_path)
+            )
         if carried.inspection.state != "carried":
-            return self._halted(
-                f"原位已空但携带证据为 {carried.inspection.state}，块去向不明，不释放",
+            return self._failed(
+                f"原位已空但携带证据为 {carried.inspection.state}，块去向不明，不释放，本步记失败",
                 images=_images(inspection.image_path, *carried.inspection.image_paths),
             )
 
@@ -253,14 +261,14 @@ class AssemblyRecovery:
         # 抬升后回源主观察位按 SOURCE_BLOCK 表面复检
         self._cancel.checkpoint()
         recheck = await self._measure_returned(state, origin, geometry, motion=motion)
-        if recheck.failure is None:
+        if recheck.failure is None or recheck.failure == "angle_out_of_tolerance":
             return RecoveryOutcome(
                 kind=RecoveryDisposition.RETURNED,
                 reason="已归还原位（SOURCE_BLOCK 表面复检通过）",
                 image_paths=_images(*carried.inspection.image_paths, recheck.image_path),
             )
-        return self._halted(
-            f"归还未通过复检（{recheck.failure}），不触碰修正已放块",
+        return self._failed(
+            f"归还未通过复检（{recheck.failure}），不触碰修正已放块，本步记失败",
             images=_images(*carried.inspection.image_paths, recheck.image_path),
         )
 
@@ -390,8 +398,12 @@ class AssemblyRecovery:
         return state.geometry
 
     def _halted(self, reason: str, *, images: tuple[str, ...] = ()) -> RecoveryOutcome:
-        """构造 halted 处置：保留吸盘状态，等待人工确认/显式复位。"""
+        """构造 halted 处置：保留吸盘状态，等待人工确认/显式复位（仅物理安全域）。"""
         return RecoveryOutcome(kind=RecoveryDisposition.HALTED, reason=reason, image_paths=images)
+
+    def _failed(self, reason: str, *, images: tuple[str, ...] = ()) -> RecoveryOutcome:
+        """构造 failed 处置（ADR 0030-3）：本步记失败继续整卡，业务路径不再停机。"""
+        return RecoveryOutcome(kind=RecoveryDisposition.FAILED, reason=reason, image_paths=images)
 
 
 class _CarriedFrames:

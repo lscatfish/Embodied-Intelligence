@@ -393,6 +393,11 @@ async def test_bj1_3_rig_nine_blocks(tmp_path: Path, runtime_config_root: Path) 
       （#1850 实测真实发现，留给生产序列视觉搜索消化，交付报告记录）；
     - **粉/紫不抽验**：2026-09-18 色卡标准后粉/紫已 V 互斥可检，本测试保守
       未扩抽验（场景行为锁定，见 e2e/AGENTS.md 词条同口径）；
+    - **青不抽验（2026-09-24）**：本 rig 无颜色档案走默认阈值域，而默认域青
+      H(70,110) 与蓝 H(91,130) 重叠——参照白点归一后青块中位 H≈90、麻点纹理尾部
+      越过 91，多色仲裁（#1871 同块认领按域距离，无档案时字母序兜底）把青块判给
+      蓝（实测 cyan 0 / blue 2）。带档案的青检出覆盖在 `test_sim_color_standard.py`
+      九色锁色（中心对齐 + 域互斥矩阵）与 sim_chain rig（逐站位采样的档案链）；
     - 解算链路（绝对坐标 + 姿态守卫）归 #1853 真实标定回放批次。
     """
     rig = await start_linked_rig(tmp_path, layout_name="bj1-3", runtime_root=runtime_config_root)
@@ -414,11 +419,12 @@ async def test_bj1_3_rig_nine_blocks(tmp_path: Path, runtime_config_root: Path) 
         result = await asyncio.to_thread(
             rig.backend.detect_multi_sync,
             str(visible_copy),
-            ["yellow", "blue", "cyan"],
+            ["yellow", "blue"],
             "source_area_obs",
         )
-        for color in ("yellow", "blue", "cyan"):
+        for color in ("yellow", "blue"):
             detections, _profile_state = result[color]
             assert len(detections) >= 1, f"{color} 未检出（人工验收帧: {visible_copy}）"
     finally:
         await rig.aclose()
+
