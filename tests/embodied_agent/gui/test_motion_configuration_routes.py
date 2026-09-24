@@ -59,8 +59,8 @@ def test_configuration_returns_complete_catalog_and_assignments(motion_client):
     body = response.json()
     assert body["revision"] == 1
     assert body["profiles"] == ["VERY_SLOW", "SLOW", "MEDIUM", "FAST", "VERY_FAST"]
-    assert len(body["actions"]) == 36
-    assert len(body["assignments"]) == 36
+    assert len(body["actions"]) == 37
+    assert len(body["assignments"]) == 37
     first = body["actions"][0]
     assert first == {
         "id": "task1.task_card_observation",

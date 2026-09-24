@@ -9,7 +9,7 @@
 - `flows/base.py` — `MotionFlowBase` flow 基类：结构化执行日志 `_log`、抓放复合档案 `_pick_place_speeds`、点位缺失回退 `_goto_waypoint`（missing_fallback 回原点）的统一骨架
 - `flows/task1.py` / `flows/task2.py` — `Task1Motion`/`Task2Motion` 任务一/任务二运动语义（任务启动时经工厂创建一次，冻结本轮配置快照）；`Task2Motion.place_on_block`/`return_to_source`（叠放定向放置/持块归还原位，工包 E #1814：档位复用放置三键，归还为恢复积木归工包 F 消费）；`Task2Motion.move_to_centered_observation(pose, *, area)` 是归中双拍的中段微移（issue #673）：档位沿用所在区观察位动作（源区=前往物块观察位、目标区=复测观察位），不新增动作目录项（assignments.json 键集全等校验，加项破坏存量现场配置）
 - `flows/placement.py` — `PlacementMotion`：放置校正/补偿会话的运动语义
-- `flows/homography.py` — `HomographyMotion`：标定扫点运动语义；`return_to_base` 回扫点基准位姿 = 归中观察位而非示教观察位（由 calibration/homography/locate.py 归中定位步写入，issue #734），动作档案沿用回观察位
+- `flows/homography.py` — `HomographyMotion`：标定扫点运动语义；`return_to_base` 回扫点基准位姿 = 归中观察位而非示教观察位（由 calibration/homography/locate.py 归中定位步写入，issue #734），动作档案沿用回观察位；`move_sweep`（movej 关节插值）只用于扫点网格自由空间移动，斜角自检抓放接触段一律 `move_selfcheck_line`（movel 直线，动作 `homography.self_check_move`——movej 关节曲线在接触段 xy 弓弯刮蹭/拖拽标定块污染 e 测量，issue #125 教训）
 - `flows/manual.py` — `ManualMotion` 手动/点动运动语义；模块级纯函数 `jog_step_deltas`（axis/direction/步长 → 平移增量米或旋转增量弧度，非法输入抛 ValueError）是单步点动映射的唯一实现，消费端点 `POST /api/motion/jog`
 - `flows/recovery.py` — `RecoveryMotion`：停止、复位与异常恢复的运动语义
 - `optical_centering.py` — 光心归中能力件（issue #670/#673）：
