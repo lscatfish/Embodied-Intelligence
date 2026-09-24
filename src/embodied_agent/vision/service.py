@@ -835,8 +835,8 @@ class VisionService:
             last_image_path = batch.image_path
             objects = batch.objects
             if not objects:
-                # 受控回退（issue #1891）：档案链空检出 → 默认阈值同帧复检，
-                # expected±20mm 内唯一候选才采纳；无果仍走重拍复核
+                # 受控回退（issue #1891 + ADR 0030-4）：档案链空检出 → 默认阈值同帧
+                # 复检，全帧唯一候选即采纳（先验位置不再否决）；无果仍走重拍复核
                 fallback = await backend.detect_on_surface_default_prior(
                     color,
                     waypoint,
@@ -844,7 +844,6 @@ class VisionService:
                     geometry=geometry,
                     surface=surface,
                     image_path=batch.image_path,
-                    expected_xy=expected_xy,
                 )
                 if fallback is not None:
                     batch = fallback
