@@ -252,6 +252,9 @@ class MvsSdkDriver:
     def read_imaging_basis(self) -> ImagingBasis:
         """读回当前成像基准（曝光时间/增益/白平衡三通道增益）。
 
+        调用前必须已 `lock_auto_basis()` 冻结自动档——白平衡自动运行时 BalanceRatio
+        子树不可访问（实机实测 0x80000106）。
+
         节点名用 GenICam SFNC 标准名（`ExposureTime`/`Gain`/`BalanceRatio` 与
         `BalanceRatioSelector`）、分量用符号名选择（Red/Green/Blue）——SDK 头文件只有
         枚举无节点表，符号名比序号稳。读不到即抛：标定动作是用户主动触发的，必须
@@ -282,11 +285,17 @@ class MvsSdkDriver:
             white_balance=white_balance,
         )
 
-    def apply_imaging_basis(self, basis: ImagingBasis) -> None:
-        """套用成像基准并锁死：先关三个自动档，再写回曝光/增益/白平衡。
+    def lock_auto_basis(self) -> None:
+        """关掉三档自动、冻结当前收敛值。
 
-        顺序不能反（自动档开着时手动值会被覆盖）；写白平衡同样按分量符号名选择。
-        任一节点写失败即抛——套不上还继续跑等于用错基准拍照。
+        必须在**读回**曝光/增益/白平衡之前调用：白平衡自动运行时，相机会把
+        `BalanceRatioSelector`/`BalanceRatio` 子树置为不可访问，连选择器都写不进去
+        ——实机标定实测报 `MVS select_Red 失败（0x80000106）`，即
+        `MV_E_GC_ACCESS`（节点访问条件有误），不是节点不存在。关掉自动档后子树
+        恢复可访问，且当前值就是刚收敛的值，读到的正是要锁的基准。
+
+        关不掉即抛（该抛就抛）：自动档还在跑时读回的值会在下一帧被覆盖，
+        存下来就是假基准。
         """
         sdk = self._sdk
         camera = self._camera
@@ -299,6 +308,16 @@ class MvsSdkDriver:
         )
         for key, value in auto_off:
             _check(camera.MV_CC_SetEnumValue(key, value), f"lock_{key}")
+
+    def apply_imaging_basis(self, basis: ImagingBasis) -> None:
+        """套用成像基准并锁死：先关三个自动档（见 `lock_auto_basis`），再写回曝光/
+        增益/白平衡。
+
+        顺序不能反（自动档开着时手动值会被覆盖，白平衡子树甚至会拒绝访问）；
+        白平衡按分量符号名选择。任一节点写失败即抛——套不上还继续跑等于用错基准拍照。
+        """
+        self.lock_auto_basis()
+        camera = self._camera
         _check(camera.MV_CC_SetFloatValue("ExposureTime", float(basis.exposure_us)), "set_ExposureTime")
         _check(camera.MV_CC_SetFloatValue("Gain", float(basis.gain_db)), "set_Gain")
         for channel in WB_CHANNELS:
@@ -450,9 +469,13 @@ class MvsFrameSource:
 
     def _capture_basis_sync(self) -> ImagingBasis:
         self._ensure_connected()
-        # 先让自动档在本机位场景收敛，再读回——否则读到的可能是黑帧那张的中间态
-        # 曝光（实机实测中间态曝光对应全图灰度 3.8~18），把它锁下来就锁错了
+        # 顺序：收敛 → 冻结 → 读回 → 落盘 → 写回
+        # 收敛：先让自动档在本机位场景跑到位，否则读到的是黑帧那张的中间态曝光
+        #   （实机实测中间态对应全图灰度 3.8~18），锁下来就锁错了
+        # 冻结：必须先把三档自动关掉——白平衡自动运行时 BalanceRatio 子树不可访问，
+        #   连选择器都写不进去（实机实测 0x80000106 MV_E_GC_ACCESS）
         self._driver.converge()
+        self._driver.lock_auto_basis()
         basis = self._driver.read_imaging_basis()
         self._basis_store.save(basis)
         # 标定完立即锁定：后续取图直接用这份固定值（不必再等收敛）
