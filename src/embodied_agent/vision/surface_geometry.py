@@ -272,11 +272,13 @@ def assess_block_surface(
     )
 
 
-def stack_target(support: BlockObject, geometry: TaskGeometry) -> PickTarget:
-    """叠放目标组装（issue #1813）：z = 承载块顶接触高度 + 块高。
+def stack_target(support: BlockObject, geometry: TaskGeometry, *, press_m: float | None = None) -> PickTarget:
+    """叠放目标组装（issue #1813）：z = 承载块顶接触高度 + 块高 − 放置下压量。
 
     放下时新块底贴承载顶（S+H），杯尖在新块顶（S+2H）——与 build_place_target
-    的「槽底 + 块高」同一接触高度口径。support.z 的 1e-9 校验只验证同一确定性
+    的「槽底 + 块高」同一接触高度口径；下压量同享 config ``place_press_m``
+    （None = 不减但组装照常，与 assemble_place_target 的 None 语义一致，由
+    吸盘弹性收缩吸收锚定/持块口径差）。support.z 的 1e-9 校验只验证同一确定性
     快照的字段契约（承载观测必须由同一 geometry 的 SUPPORT_BLOCK 表面解算产出），
     不是物理测量误差门。
     """
@@ -287,7 +289,8 @@ def stack_target(support: BlockObject, geometry: TaskGeometry) -> PickTarget:
             "请用同一 geometry 以 SUPPORT_BLOCK 表面重新观测"
         )
     target = support.to_pick_target()
-    return replace(target, z=expected_z + geometry.block_height_m)
+    press = 0.0 if press_m is None else press_m
+    return replace(target, z=expected_z + geometry.block_height_m - press)
 
 
 def point_in_convex_polygon(

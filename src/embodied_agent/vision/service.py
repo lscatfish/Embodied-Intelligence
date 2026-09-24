@@ -1156,12 +1156,15 @@ class VisionService:
         """
         return assemble_place_target(tray, block_height_m=self.block_height_m(), press_m=press_m)
 
-    def build_stack_target(self, support: BlockObject, *, geometry: TaskGeometry) -> PickTarget:
-        """叠放目标组装（issue #1813）：z = 承载块顶接触高度 + 块高（放下时新块底贴
-        承载顶、杯尖在新块顶）。数学单点在 surface_geometry.stack_target（纯层）；
-        承载观测必须由同一 geometry 的 SUPPORT_BLOCK 表面解算产出（1e-9 字段契约）。
+    def build_stack_target(
+        self, support: BlockObject, *, geometry: TaskGeometry, press_m: float | None = None
+    ) -> PickTarget:
+        """叠放目标组装（issue #1813）：z = 承载块顶接触高度 + 块高 − press_m（放下时
+        新块底贴承载顶、杯尖在新块顶；下压量同享 place_press_m，None = 不减组装照常）。
+        数学单点在 surface_geometry.stack_target（纯层）；承载观测必须由同一 geometry
+        的 SUPPORT_BLOCK 表面解算产出（1e-9 字段契约）。
         """
-        return stack_target(support, geometry)
+        return stack_target(support, geometry, press_m=press_m)
 
     def block_top_touch_z(self) -> float | None:
         """块顶接触高度 = 台面触摸 + 块高（issue #673 归中双拍平面口径）；任一缺失返回 None。"""

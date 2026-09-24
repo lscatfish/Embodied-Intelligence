@@ -286,7 +286,11 @@ class AssemblySequence:
         current_xy = _measurement_xy(remeasure)
         self._workspace.confirm_support(support_color, current_xy)
         footprint = support_footprint(remeasure, geometry=geometry)
-        target = self._vision.build_stack_target(remeasure.selected, geometry=geometry)
+        target = self._vision.build_stack_target(
+            remeasure.selected,
+            geometry=geometry,
+            press_m=self._config.place_press_m if self._config is not None else None,
+        )
         self._cancel.checkpoint()
 
         # 动作 7：定向 place（上层对齐承载当前观测角；attempted 预记占用承载顶）

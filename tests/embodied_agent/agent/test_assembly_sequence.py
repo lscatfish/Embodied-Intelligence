@@ -206,8 +206,8 @@ class SurfaceSequenceVision:
     def build_place_target(self, tray, *, press_m=None):
         return assemble_place_target(tray, block_height_m=BLOCK_HEIGHT, press_m=press_m)
 
-    def build_stack_target(self, support, *, geometry):
-        return stack_target(support, geometry)
+    def build_stack_target(self, support, *, geometry, press_m=None):
+        return stack_target(support, geometry, press_m=press_m)
 
 
 class _StackMotion(Task2Motion):

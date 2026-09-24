@@ -155,6 +155,22 @@ class TestStackTarget:
         assert target.z == pytest.approx(geometry.contact_z(ObservationSurface.STACK_TOP))
         assert target.angle_deg == pytest.approx(12.0)
 
+    def test_stack_target_press_subtracts_shared_with_place(self):
+        """放置下压量（place_press_m）同享叠放：z = 承载顶 + 块高 − press；None = 不减组装照常。"""
+        geometry = _geometry()
+        support = BlockObject(
+            x=0.45,
+            y=0.15,
+            z=geometry.contact_z(ObservationSurface.SUPPORT_BLOCK),
+            angle=12.0,
+            color="红",
+            capture_pose=flange_pose(),
+        )
+        pressed = stack_target(support, geometry, press_m=0.004)
+        assert pressed.z == pytest.approx(geometry.contact_z(ObservationSurface.STACK_TOP) - 0.004)
+        unpressed = stack_target(support, geometry, press_m=None)
+        assert unpressed.z == pytest.approx(geometry.contact_z(ObservationSurface.STACK_TOP))
+
     def test_stack_target_rejects_mismatched_support_z(self):
         geometry = _geometry()
         support = BlockObject(x=0.45, y=0.15, z=0.1234, angle=0.0, color="红", capture_pose=flange_pose())
