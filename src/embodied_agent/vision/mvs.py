@@ -79,12 +79,22 @@ def choose_mvs_device(devices: list[MvsDevice], *, serial: str = "", ip: str = "
     return matches[0]
 
 
+def _relative_change(previous: tuple[float, float], current: tuple[float, float]) -> float:
+    """两组自动档输出的最大相对变化（分母取较大者，避免趋零放大）。"""
+    changes = [
+        abs(cur - prev) / max(abs(cur), abs(prev), 1e-6) for prev, cur in zip(previous, current, strict=True)
+    ]
+    return max(changes)
+
 _IMPORT_LOCK = threading.Lock()
 
-# 取图前收敛帧数（见 MvsSdkDriver.converge）：曝光/增益/白平衡的自动档按「收到帧」
-# 逐帧收敛，实机实测前 4 张全图灰度 3.8/11.7/0.0/18.0、第 5 张起稳定 ~124，
-# 留一格余量取 6。每张生产图多付 6 帧取图时间，换「每次取图都在收敛点上」。
-_CONVERGE_FRAMES = 6
+# 收敛判据（见 MvsSdkDriver.converge）：自动档每收到一帧就把曝光/增益推进一步，
+# 步长随距离缩小。丢帧直到「自动档输出连续若干帧几乎不变」才算收敛——**不能按固定
+# 帧数**：实机实证 22:06 收敛在 17183µs（画面亮、灰度 122），而 22:17 从锁定态切回
+# 自动档后固定丢 6 帧就冻结，冻在中途值 3632µs（画面暗 4 倍，灰度 31）。
+_CONVERGE_TOLERANCE = 0.02  # 相邻两帧曝光/增益相对变化 < 2% 视为不动
+_CONVERGE_STABLE_FRAMES = 2  # 连续 N 次不动才算收敛（防单帧偶然）
+_CONVERGE_MAX_FRAMES = 40  # 上限：约 40 帧仍不收敛即抛（场景不稳或相机行为异常）
 # 收敛帧取图超时：只用于丢弃帧，短超时即可——拿不到即抛，不拖拍照
 _CONVERGE_TIMEOUT_MS = 1000
 
@@ -221,33 +231,68 @@ class MvsSdkDriver:
             raise MvsError("MVS 相机未初始化")
         self._set_auto_basis_continuous(sdk, camera)
 
+    def _discard_frame(self, sdk: ModuleType, camera) -> None:
+        """软件触发取一帧并立即释放（收敛用，不保存）。"""
+        _check(camera.MV_CC_SetCommandValue("TriggerSoftware"), "software_trigger")
+        frame = sdk.MV_FRAME_OUT()
+        memset(byref(frame), 0, sizeof(frame))
+        code = int(camera.MV_CC_GetImageBuffer(frame, _CONVERGE_TIMEOUT_MS))
+        if code != 0 or not frame.pBufAddr:
+            raise MvsCaptureError("get_frame", code)
+        _check(camera.MV_CC_FreeImageBuffer(frame), "free_frame")
+
+    def _auto_exposure_signature(self, sdk: ModuleType, camera) -> tuple[float, float]:
+        """自动档当前输出（曝光时间 µs、增益 dB）——收敛判据的观测量。
+
+        只读浮点节点，不碰 `BalanceRatio` 子树（白平衡自动运行时那棵子树不可访问，
+        见 `lock_auto_basis`；曝光/增益节点本身始终可读）。
+        """
+        return self._read_float(sdk, camera, "ExposureTime"), self._read_float(sdk, camera, "Gain")
+
+    @staticmethod
+    def _read_float(sdk: ModuleType, camera, key: str) -> float:
+        value = sdk.MVCC_FLOATVALUE()
+        memset(byref(value), 0, sizeof(value))
+        _check(camera.MV_CC_GetFloatValue(key, value), f"read_{key}")
+        return float(value.fCurValue)
+
     def converge(self) -> None:
-        """取图前让成像基站在**当前场景**收敛：自动曝光/增益/白平衡按「收到帧」逐帧
-        推进，而本驱动是软件触发按需单帧、平时不产帧，故开机后头几次取图拿到的是
-        收敛中的帧。2026-09-24 实机实证（开机后连续取图的全图灰度均值）：
-        3.8 / 11.7 / 0.0 / 18.0 → 第 5 张起稳定 ~124，即现场看到的「开始几张全黑、
-        越点越亮」。
+        """取图前让成像基准在**当前场景**收敛：丢帧直到自动档输出不再变化。
 
-        仅在**自动档模式**（无成像基准档案）下调用；套用了固定基准就不再收敛
-        （见 `apply_imaging_basis`）。
+        自动曝光/增益/白平衡按「收到帧」逐帧推进，而本驱动是软件触发按需单帧、平时
+        不产帧，故不收敛时取到的可能是黑帧或中途态。实机实证：
+        - 开机/切回自动档后前 4 张全图灰度 3.8 / 11.7 / 0.0 / 18.0 → 之后稳定 ~124
+          （现场「开始几张全黑、越点越亮」）；
+        - **固定帧数等收敛是错的**：22:17 从锁定态切回自动档后按固定 6 帧冻结，冻在
+          中途值 3632µs（正确值 17183µs），画面暗 4 倍——故改为闭环判据（连续
+          `_CONVERGE_STABLE_FRAMES` 帧曝光/增益相对变化 < `_CONVERGE_TOLERANCE`）。
 
-        必须在当前机位做，不能在开机时锁一次：相机开机时不一定对着台面（可能停在
-        原点看别处），而源区/板区/补充机位的光照本就不同。
+        仅在**自动档模式**（无成像基准档案）下由取图与标定流程调用；套用了固定基准
+        就不再收敛（见 `apply_imaging_basis`）。必须在当前机位做，不在开机时锁一次：
+        开机时相机不一定对着台面，各机位光照也不同。
 
-        拿不到帧即抛（链路有问题不留到生产取图才暴露）。
+        拿不到帧即抛；上限帧数内仍不收敛也抛（不静默取一张没收敛的图）。
         """
         sdk = self._sdk
         camera = self._camera
         if sdk is None or camera is None:
             raise MvsError("MVS 相机未初始化")
-        frame = sdk.MV_FRAME_OUT()
-        for _ in range(_CONVERGE_FRAMES):
-            _check(camera.MV_CC_SetCommandValue("TriggerSoftware"), "software_trigger")
-            memset(byref(frame), 0, sizeof(frame))
-            code = int(camera.MV_CC_GetImageBuffer(frame, _CONVERGE_TIMEOUT_MS))
-            if code != 0 or not frame.pBufAddr:
-                raise MvsCaptureError("converge_get_frame", code)
-            _check(camera.MV_CC_FreeImageBuffer(frame), "converge_free_frame")
+        previous: tuple[float, float] | None = None
+        stable = 0
+        for _ in range(_CONVERGE_MAX_FRAMES):
+            self._discard_frame(sdk, camera)
+            current = self._auto_exposure_signature(sdk, camera)
+            if previous is not None and _relative_change(previous, current) < _CONVERGE_TOLERANCE:
+                stable += 1
+                if stable >= _CONVERGE_STABLE_FRAMES:
+                    return
+            else:
+                stable = 0
+            previous = current
+        raise MvsError(
+            f"自动档在 {_CONVERGE_MAX_FRAMES} 帧内未收敛（曝光/增益持续变化，"
+            f"末值 {previous}）——检查现场光照是否稳定"
+        )
 
     def read_imaging_basis(self) -> ImagingBasis:
         """读回当前成像基准（曝光时间/增益/白平衡三通道增益）。
@@ -265,12 +310,6 @@ class MvsSdkDriver:
         if sdk is None or camera is None:
             raise MvsError("MVS 相机未初始化")
 
-        def read_float(key: str) -> float:
-            value = sdk.MVCC_FLOATVALUE()
-            memset(byref(value), 0, sizeof(value))
-            _check(camera.MV_CC_GetFloatValue(key, value), f"read_{key}")
-            return float(value.fCurValue)
-
         white_balance: dict[str, int] = {}
         for channel in WB_CHANNELS:
             _check(camera.MV_CC_SetEnumValueByString("BalanceRatioSelector", channel), f"select_{channel}")
@@ -280,8 +319,8 @@ class MvsSdkDriver:
             white_balance[channel] = int(value.nCurValue)
 
         return ImagingBasis.capture(
-            exposure_us=read_float("ExposureTime"),
-            gain_db=read_float("Gain"),
+            exposure_us=self._read_float(sdk, camera, "ExposureTime"),
+            gain_db=self._read_float(sdk, camera, "Gain"),
             white_balance=white_balance,
         )
 

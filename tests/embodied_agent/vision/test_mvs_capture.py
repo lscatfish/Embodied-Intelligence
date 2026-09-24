@@ -314,6 +314,8 @@ class _FakeSdk:
         self.float_writes: dict[str, float] = {}
         self.int_writes: dict[tuple[str, str | None], int] = {}
         self.read_floats = {"ExposureTime": 8000.0, "Gain": 3.5}
+        # 收敛脚本：每取一帧弹出一个 (ExposureTime, Gain)；空则沿用 read_floats
+        self.exposure_script: list[tuple[float, float]] = []
         self.read_ints = {
             ("BalanceRatio", "Red"): 1500,
             ("BalanceRatio", "Green"): 1024,
@@ -368,8 +370,12 @@ class _FakeSdk:
                 return 0
 
             def MV_CC_GetImageBuffer(self, frame, timeout) -> int:  # noqa: N802
-                frame.pBufAddr = 1  # 非空句柄：预热只关心「拿到帧」
+                frame.pBufAddr = 1  # 非空句柄：收敛只关心「拿到帧」
                 sdk.warmup_frames += 1
+                if sdk.exposure_script:
+                    exposure, gain = sdk.exposure_script.pop(0)
+                    sdk.read_floats["ExposureTime"] = exposure
+                    sdk.read_floats["Gain"] = gain
                 return 0
 
             def MV_CC_FreeImageBuffer(self, frame) -> int:  # noqa: N802
@@ -505,19 +511,34 @@ def test_restore_auto_basis_returns_to_continuous(monkeypatch) -> None:
     assert sdk.enum_settings["BalanceWhiteAuto"] == sdk.MV_BALANCEWHITE_AUTO_CONTINUOUS
 
 
-def test_converge_discards_frames_on_current_scene(monkeypatch) -> None:
-    """成像基准收敛（#1925）：自动档按「收到帧」逐帧推进，软件触发下平时不产帧——
-    取图前必须先丢若干帧让它在**当前场景**收敛（实机实测前 4 张灰度
-    3.8/11.7/0.0/18.0，第 5 张起稳定 ~124）。收敛帧全部丢弃、不进生产图。"""
-    sdk = _FakeSdk()
-    sdk.make_device()
-    monkeypatch.setattr("embodied_agent.vision.mvs.load_mvs_sdk", lambda python_path="": sdk)
-    driver = MvsSdkDriver()
-    driver.open()
+def test_converge_discards_until_exposure_stops_moving(monkeypatch) -> None:
+    """收敛判据是闭环的（#1925）：丢帧直到自动档输出不再变化。
+
+    固定帧数等收敛是错的——实机 22:17 从锁定态切回自动档后按固定 6 帧冻结，冻在
+    中途值 3632µs（正确 17183µs），画面暗 4 倍。脚本：321→642→1284→17183（爬升）
+    →17183→17183（连续两次不动即返回），共丢 6 帧。"""
+    sdk, driver = _open_driver(monkeypatch)
+    script = [(321.0, 0.0), (642.0, 0.0), (1284.0, 0.0), (17183.0, 0.0), (17183.0, 0.0)]
+    sdk.exposure_script = list(script)
+    sdk.read_floats["ExposureTime"] = 160.0  # 起始（相当于相机自动档默认起步值）
 
     driver.converge()
 
-    assert sdk.warmup_frames == mvs._CONVERGE_FRAMES  # 只丢帧，不保存
+    # 4 帧爬升 + 2 帧确认不动 = 6；收敛帧全部丢弃、不进生产图
+    assert sdk.warmup_frames == len(script) + 1
+    assert sdk.read_floats["ExposureTime"] == 17183.0  # 停在收敛值，不是中途值
+
+
+def test_converge_raises_when_never_settles(monkeypatch) -> None:
+    """上限帧数内不收敛即抛：不静默取一张没收敛的图（现场光照不稳要看得见）。"""
+    sdk, driver = _open_driver(monkeypatch)
+    # 每帧都在动：曝光按 1.5 倍持续增长，永远达不到 2% 以内
+    sdk.exposure_script = [(1000.0 * (1.5**i), 0.0) for i in range(mvs._CONVERGE_MAX_FRAMES + 1)]
+
+    with pytest.raises(MvsError, match="未收敛"):
+        driver.converge()
+
+    assert sdk.warmup_frames == mvs._CONVERGE_MAX_FRAMES
 
 
 def test_open_does_not_lock_imaging_basis(monkeypatch) -> None:
