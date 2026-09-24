@@ -25,7 +25,7 @@ from embodied_agent.vision.opencv.color_arbitration import (
     median_hsv_in_polygon,
 )
 from embodied_agent.vision.opencv.color_profile import ColorProfileStore
-from embodied_agent.vision.opencv.detector import ColorDetector
+from embodied_agent.vision.opencv.detector import ColorDetector, run_colors_concurrently
 from robot_protocol.block_specs import block_edge_m
 from robot_protocol.colors import TRAY_COLORS_EN, to_en
 
@@ -270,9 +270,9 @@ class DetectionService:
         profiles = {
             color: (self._color_profiles.profile_for(waypoint, color) if waypoint else None) for color in scan_order
         }
-        detections: dict[str, list[dict]] = {
-            color: self._detect_union(image, color, profiles[color]) for color in scan_order
-        }
+        detections: dict[str, list[dict]] = run_colors_concurrently(
+            list(scan_order), lambda color: self._detect_union(image, color, profiles[color])
+        )
 
         # 跨色同块认领仲裁：同块被多色认领时按域距离赢者通吃（就地把输家移出）
         self._arbitrate_coincident(image, scan_order, detections, profiles)

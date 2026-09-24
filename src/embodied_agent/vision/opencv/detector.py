@@ -3,10 +3,35 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from typing import Callable, TypeVar
+
 import cv2
 import numpy as np
 
 from embodied_agent.vision.opencv.lighting import BOOSTED_CLOSE_KERNEL, boost_saturation_if_washed
+
+# 逐色检测并发路数上限（2026-09-24 实机实测：4 路 0.73s / 6 路 0.67s / 8 路 0.72s，机器 32
+# 逻辑核、cv2 内部线程 32——超过 6 路收益反转）。逐色管线不写任何共享状态（detector 里唯一
+# 的 self.X 赋值在 __init__），同一份预处理结果在池内只读共享。
+_DETECT_MAX_WORKERS = 6
+
+_ColorResultT = TypeVar("_ColorResultT")
+
+
+def run_colors_concurrently(colors: list[str], run: Callable[[str], _ColorResultT]) -> dict[str, _ColorResultT]:
+    """逐色检测的并发扇出（全仓唯一实现）：色与色之间无数据依赖，共享只读预处理结果。
+
+    cv2 各算子释放 GIL，故「同一张图逐色跑」在线程池里是真并行（2026-09-24 实测多色
+    扫描 6 色 1.30s → 0.67s，且结果与串行逐位一致）；单色不建池（无收益）。返回顺序
+    与输入一致，键为传入原名。
+    """
+    workers = min(len(colors), _DETECT_MAX_WORKERS)
+    if workers <= 1:
+        return {color: run(color) for color in colors}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return dict(zip(colors, pool.map(run, colors)))
+
 
 # 默认 HSV 阈值（H: 0-179, S/V: 0-255）。红色跨越 H=0/179 边界，用两组。
 # 橙/黄边界定在 24/25：gamma 洗白相机的黄色物块实测 H=25（issue #141），
@@ -227,18 +252,19 @@ class ColorDetector:
             时该色走默认阈值路径，与 detect(img, color, profile=None) 一致。
         """
         profiles_norm = {k.upper(): v for k, v in (profiles or {}).items()}
-        # 每种预处理形态惰性各算一次（allow_boost=True/False 至多两份）
-        prepared: dict[bool, tuple[np.ndarray, tuple[int, ...], int | None]] = {}
-        results: dict[str, list[dict]] = {}
-        for color in colors:
-            color_upper = color.upper()
-            profile = profiles_norm.get(color_upper)
-            allow_boost = profile is None
-            if allow_boost not in prepared:
-                prepared[allow_boost] = self._preprocess(image, allow_boost=allow_boost)
-            hsv, image_shape, close_kernel = prepared[allow_boost]
-            results[color] = self._detect_pipeline(hsv, image_shape, color_upper, profile, close_kernel)
-        return results
+        # 每种预处理形态先算齐（至多两份：档案路径 / 默认阈值路径），再逐色并发扇出——
+        # 池内只读共享同一份 hsv，不做惰性写入（并发下惰性填充会重复计算/竞争）
+        prepared: dict[bool, tuple[np.ndarray, tuple[int, ...], int | None]] = {
+            allow_boost: self._preprocess(image, allow_boost=allow_boost)
+            for allow_boost in {profiles_norm.get(color.upper()) is None for color in colors}
+        }
+
+        def run(color: str) -> list[dict]:
+            profile = profiles_norm.get(color.upper())
+            hsv, image_shape, close_kernel = prepared[profile is None]
+            return self._detect_pipeline(hsv, image_shape, color.upper(), profile, close_kernel)
+
+        return run_colors_concurrently(colors, run)
 
     @staticmethod
     def _preprocess(image: np.ndarray, *, allow_boost: bool) -> tuple[np.ndarray, tuple[int, ...], int | None]:
@@ -512,6 +538,13 @@ class ColorDetector:
         上限**——亮粉 V≈230 越紫上限 165 的洞不填，#1890 防线不因填洞失效），且
         H 在窗内或 S 低于该段 S 下限（洗白/高光像素；饱和异色侵入物两样都不沾，
         不会被并入）。区域资格票 ≥60% 才整体填回。
+
+        统计按连通域一次算完（2026-09-24 性能修复）：原实现逐域做「全图 labels==i
+        布尔比较 + 布尔索引 + mean」三步，代价随**孔洞个数**线性增长且每步都是全图
+        6.3M 像素操作——蓝色掩码实测 3341 个孔洞 ⇒ 单色管线 9.95s（同一帧其他色
+        69~370ms），全板多色扫描据此被拖到 11s。改为 connectedComponentsWithStats
+        取每域面积 + 一次 np.bincount 统计每域合格票，再一次性 where 回写，同一语义
+        下 O(像素) 与孔洞数无关。
         """
         height, width = mask.shape
         padded = cv2.copyMakeBorder(mask, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
@@ -528,11 +561,15 @@ class ColorDetector:
             s_washed = s_ch <= seg["S"][0]
             eligible |= v_ok & (h_ok | s_washed)
         filled = mask.copy()
-        count, labels = cv2.connectedComponents(holes)
-        for index in range(1, count):
-            region = labels == index
-            if eligible[region].mean() >= 0.6:
-                filled[region] = 255
+        count, labels, stats, _centroids = cv2.connectedComponentsWithStats(holes, connectivity=8)
+        if count <= 1:
+            return filled
+        areas = stats[:, cv2.CC_STAT_AREA]
+        votes = np.bincount(labels.ravel(), weights=eligible.ravel(), minlength=count)
+        keep = votes / np.maximum(areas, 1) >= 0.6
+        keep[0] = False  # 标签 0 = 孔洞之外的背景，不参与填充
+        if keep.any():
+            filled[keep[labels]] = 255
         return filled
 
     @staticmethod
