@@ -1065,6 +1065,33 @@ async def test_selfcheck_dance_uses_line_moves_only(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_selfcheck_skippable_finish_publishes_with_warning(tmp_path):
+    """斜角自检跳过通道（操作者裁决，与 finish force 发布同族）：skip 推进进
+    review、序列状态记 skipped、selfcheck 存档为 None；finish 正常发布且
+    warnings 复述跳过（e 未反解，模型保留锚定对心常量偏移）。"""
+    service, _robot, _store = _make_service(tmp_path)
+    start = await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await _run_locate(service)
+    for _ in range(start["total_points"]):
+        if (await service.confirm_step("sweep"))["phase"] == "selfcheck":
+            break
+    result = await service.skip_step("selfcheck")
+    assert result["skipped"] is True
+    view = service.session_view()
+    assert view["phase"] == "review"
+    assert [(s["id"], s["state"]) for s in view["sequence"]] == [
+        ("locate", "done"),
+        ("sweep", "done"),
+        ("selfcheck", "skipped"),
+        ("review", "active"),
+    ]
+    finish = await service.confirm_step("review")
+    assert finish["published"] is True
+    assert finish["selfcheck"] is None
+    assert any("斜角自检被跳过" in w for w in finish["warnings"])
+
+
+@pytest.mark.asyncio
 async def test_sweep_cross_tier_rescan_then_full_finish(tmp_path):
     """跨档重扫不破坏后续缺省扫点（issue #1041 失败链回归）。
 
