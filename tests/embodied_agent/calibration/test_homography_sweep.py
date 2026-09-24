@@ -685,12 +685,17 @@ async def test_locate_centers_with_rough_jacobian(tmp_path):
 async def test_locate_lifts_from_anchor_in_place(tmp_path):
     """贴块直上（现场裁决 2026-09-25）：obs 首 confirm 从 anchor 位直上观测高度——
     XY 保持锚定处（不回示教观察位）、Z/姿态取示教观察位；偏移帧以首帧实测位姿为
-    基准（三点样本同基准连续，扫点点位恒等式不被破坏）。"""
-    service, robot, _store = _make_service(tmp_path)
+    基准（三点样本同基准连续，扫点点位恒等式不被破坏）。
+    2026-09-24 追加原语锁：直上必须走 lift_off_line（movel 直线）——movej 关节
+    曲线屈臂起步，吸盘脱开块顶前横拖块顶把块推离锚定点（#125 同源）。"""
+    robot = CarriedBlockRobot(ANCHOR_POSE)
+    motion = FakeMotionManager(robot)
+    service, robot, _store = _make_service(tmp_path, robot=robot, motion=motion)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
 
     await service.confirm_step("locate")  # obs：直上 + 首帧
 
+    assert motion.calls[-1] == "lift_off_line"
     lift = robot.moves[-1]
     assert lift.z == pytest.approx(SWEEP_OBS.z)
     assert lift.quaternion == SWEEP_OBS.quaternion

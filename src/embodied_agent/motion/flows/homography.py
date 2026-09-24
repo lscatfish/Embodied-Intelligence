@@ -30,5 +30,13 @@ class HomographyMotion(MotionFlowBase):
         self._log("move_selfcheck_line", action_id)
         return await self._robot.move_line_to(pose, self._profile(action_id))
 
+    async def lift_off_line(self, pose) -> bool:
+        """标定开始贴块直上（movel）：anchor 后吸盘仍压在标定块顶，抬升起步段
+        必须 XY 不动的直线——movej 关节曲线屈臂，吸盘在脱开前横拖块顶把块
+        推离锚定点（issue #125 同源教训，2026-09-24 现场发现）。"""
+        action_id = MotionActionId.HOMOGRAPHY_ANCHOR_LIFT
+        self._log("lift_off_line", action_id)
+        return await self._robot.move_line_to(pose, self._profile(action_id))
+
 
 __all__ = ["HomographyMotion"]

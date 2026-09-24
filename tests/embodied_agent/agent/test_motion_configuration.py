@@ -27,12 +27,12 @@ def test_motion_catalog_covers_all_business_flows() -> None:
     assert counts == {
         "task1": 2,
         "task2": 13,
-        "homography": 3,
+        "homography": 4,
         "placement": 9,
         "manual": 5,
         "recovery": 5,
     }
-    assert len({action.id for action in ACTION_CATALOG}) == 37
+    assert len({action.id for action in ACTION_CATALOG}) == 38
 
 
 def test_save_requires_confirmation_for_new_override(tmp_path: Path) -> None:

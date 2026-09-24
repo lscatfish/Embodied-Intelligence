@@ -263,11 +263,13 @@ class Locator:
         """anchor 贴块位直上观测高度（现场裁决 2026-09-25）：XY 保持锚定处
         （臂就贴在块正上方，块大概率已在视野内）、Z 取示教观察位高度、姿态取
         观察位姿态（RZ 锁定，ADR 0014——法兰转 RZ 模型解算失效，贴块时示教器
-        动过姿态也要换回）——不回示教观察位，就地开始定位/扫点。"""
+        动过姿态也要换回）——不回示教观察位，就地开始定位/扫点。
+        执行原语 = 直线插值（lift_off_line/movel）：吸盘脱开块顶前 XY 不得
+        漂移，movej 关节曲线屈臂起步会把块横拖离锚定点（#125 同源）。"""
         obs = self._waypoints.get(session.waypoint)
         current = await self._robot.get_pose()
         lifted = replace(current, z=obs.z, qw=obs.qw, qx=obs.qx, qy=obs.qy, qz=obs.qz)
-        await self._motion.return_to_base(lifted)
+        await self._motion.lift_off_line(lifted)
 
     async def _advance_obs(self, session, *, resume: bool = False) -> dict:
         """贴块直上观测高度（接管续跑跳过——就用当前位姿）；有模型直接一步归中
