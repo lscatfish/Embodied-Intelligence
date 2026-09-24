@@ -502,9 +502,7 @@ class HomographyStep(CalibrationStep):
         # 距两示教观察位均超阈 → 源区/托盘可能出网格，运行期解算靠外推。示教位
         # 缺失（未教观察位的首标定窗口期）不评。
         stations = [
-            (wp.x, wp.y)
-            for name in (SOURCE_AREA_OBS, TARGET_AREA_OBS)
-            if (wp := deps.waypoints.get(name)) is not None
+            (wp.x, wp.y) for name in (SOURCE_AREA_OBS, TARGET_AREA_OBS) if (wp := deps.waypoints.get(name)) is not None
         ]
         if stations:
             nearest_station_m = min(
@@ -817,9 +815,11 @@ class SelfCheckStep(HomographyStep):
         """斜角抓放舞步（抓/放执行姿态不受限；z = 锚定块顶接触高度 − 压深）。
 
         悬停 → 直降压深 → 吸取（真空建立 settle）→ 抬升 → 悬停（放置姿态）→
-        直降 → 释放（残压泄放 settle）→ 抬升。姿态 = 观察位 rx/ry + 指定 rz
-        （就近对正族内，行进旋转恒 ≤45°；垂直度 ΔR 不参与——ΔR 只管姿态平行度，
-        自检测的是 XY 偏移，与 tool 双触同款简化）。
+        直降 → 释放（残压泄放 settle）→ 抬升。全程直线插值（move_selfcheck_line，
+        movel）——movej 关节曲线在接触段 xy 弓弯，降压末段刮蹭块顶、释放后抬升
+        拖拽刚放下的块，直接污染残差 r 与解出的 e（issue #125 撞机教训同源）。
+        姿态 = 观察位 rx/ry + 指定 rz（就近对正族内，行进旋转恒 ≤45°；垂直度 ΔR
+        不参与——ΔR 只管姿态平行度，自检测的是 XY 偏移，与 tool 双触同款简化）。
         """
         deps = self._deps
         robot = deps.robot
@@ -831,18 +831,18 @@ class SelfCheckStep(HomographyStep):
             qw, qx, qy, qz = rpy_to_quaternion(base.rx, base.ry, math.radians(rz_deg))
             return RobotPose(x=x_m, y=y_m, z=z, qw=qw, qx=qx, qy=qy, qz=qz)
 
-        await deps.motion.move_sweep(_pose(grip_rz_deg, hover_z))
-        await deps.motion.move_sweep(_pose(grip_rz_deg, work_z))
+        await deps.motion.move_selfcheck_line(_pose(grip_rz_deg, hover_z))
+        await deps.motion.move_selfcheck_line(_pose(grip_rz_deg, work_z))
         await robot.grip()
         if deps.config.grip_settle_s > 0:
             await asyncio.sleep(deps.config.grip_settle_s)
-        await deps.motion.move_sweep(_pose(grip_rz_deg, hover_z))
-        await deps.motion.move_sweep(_pose(place_rz_deg, hover_z))
-        await deps.motion.move_sweep(_pose(place_rz_deg, work_z))
+        await deps.motion.move_selfcheck_line(_pose(grip_rz_deg, hover_z))
+        await deps.motion.move_selfcheck_line(_pose(place_rz_deg, hover_z))
+        await deps.motion.move_selfcheck_line(_pose(place_rz_deg, work_z))
         await robot.release()
         if deps.config.release_settle_s > 0:
             await asyncio.sleep(deps.config.release_settle_s)
-        await deps.motion.move_sweep(_pose(place_rz_deg, hover_z))
+        await deps.motion.move_selfcheck_line(_pose(place_rz_deg, hover_z))
 
 
 class ReviewFinishStep(HomographyStep):

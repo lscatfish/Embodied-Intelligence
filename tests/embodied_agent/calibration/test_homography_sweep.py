@@ -1035,6 +1035,31 @@ async def test_sweep_index_rescan_keeps_cursor(tmp_path, scale_config):
 
 
 @pytest.mark.asyncio
+async def test_selfcheck_dance_uses_line_moves_only(tmp_path):
+    """斜角自检抓放全程直线原语（2026-09-24 现场回归锁）：舞步六段必须走
+    move_selfcheck_line（movel）——movej 关节曲线在降压末段刮蹭块顶、释放后
+    抬升拖拽刚放下的块，直接污染残差 r 与解出的 e（issue #125 撞机教训同源；
+    旧实现误用扫点网格的 move_sweep 原语）。"""
+    robot = CarriedBlockRobot(SWEEP_ANCHOR_POSE)
+    motion = FakeMotionManager(robot)
+    service, _, _ = _make_service(tmp_path, robot=robot, motion=motion)
+    start = await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await _run_locate(service)
+    for _ in range(start["total_points"]):
+        if (await service.confirm_step("sweep"))["phase"] == "selfcheck":
+            break
+    dance_begin = len(motion.calls)
+    await service.confirm_step("selfcheck")
+    dance = motion.calls[dance_begin:]
+    # 抓放段只允许直线原语（每轮舞步 6 段；预旋/校正复测会叠加整数轮），
+    # 观察往返 return_to_base 是自由空间移动不受限
+    assert set(dance) == {"return_to_base", "move_selfcheck_line"}
+    assert dance.count("move_selfcheck_line") % 6 == 0
+    assert dance.count("move_selfcheck_line") >= 6
+    assert "move_sweep" not in dance
+
+
+@pytest.mark.asyncio
 async def test_sweep_cross_tier_rescan_then_full_finish(tmp_path):
     """跨档重扫不破坏后续缺省扫点（issue #1041 失败链回归）。
 
