@@ -1287,7 +1287,6 @@ def _load_assembly_json(evidence_dir: Path) -> dict:
 
 
 @pytest.mark.timeout(220)  # 两步全流程（建档+抓放+叠放复检）预计 30~120s
-@pytest.mark.xfail(reason="单基准建图下放置槽格错位一格（#1935）：蓝→黄落到蓝槽、黄槽空置", strict=True)
 @pytest.mark.asyncio(loop_scope="session")
 async def test_finals_single_stack(finals_rig, wait_until) -> None:
     """总决赛单叠放 1+1（orchestrator 全链）：蓝入黄槽 + 青叠蓝全成功——整卡
