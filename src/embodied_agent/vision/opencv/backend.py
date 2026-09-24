@@ -35,8 +35,11 @@ from robot_protocol.block_specs import block_edge_m
 from robot_protocol.colors import to_en
 from robot_protocol.pose import RobotPose, quaternion_angle_deg
 
-# 平面语义（#590）：None = 逐检测估高（方块类）；slot_floor = 槽底存档平面
+# 平面语义（#590）：None = 逐检测估高（方块类）；slot_floor = 槽底存档平面；
+# slot_block_top = 落槽块顶已知平面（槽底存档 + 块高，2026-09-25 红块事故——
+# 估高失真经偏轴视差漏进 xy，物理已知平面不再吃掩码面积亏蚀）
 PLANE_SLOT_FLOOR = "slot_floor"
+PLANE_SLOT_BLOCK_TOP = "slot_block_top"
 
 # 朝向闸（度）：整套线性模型的前提是「拍照朝向 = 标定朝向」（ADR 0014
 # 观测 RZ 锁定），超限说明示教点被改/走错点位/臂故障——宁可停不猜
@@ -190,7 +193,9 @@ class OpenCVDetectBackend:
         """检测指定颜色目标，返回绝对坐标 VisionObject 列表（x/y/z 米，angle 度，世界系）。
 
         plane: 解算平面语义（#590）——None = 逐检测估高（方块顶面/已放块顶面，
-        z 为该检测当帧估出的接触高度）；PLANE_SLOT_FLOOR = 槽底存档平面（找槽）。
+        z 为该检测当帧估出的接触高度）；PLANE_SLOT_FLOOR = 槽底存档平面（找槽）；
+        PLANE_SLOT_BLOCK_TOP = 落槽块顶已知平面（槽底存档 + 块高，落槽复检专用——
+        掩码面积亏蚀不再经视差漏进 xy，2026-09-25 红块事故）。
         capture_pose: 拍照位姿（模型按其相对标定基准修正，XY/高度平移精确吸收）。
         拍照统一经注入的 FrameSource；独立回放未注入时取目录最新图。
         """
@@ -288,15 +293,20 @@ class OpenCVDetectBackend:
         detections 已由检测阶段产出（单色 detect_sync 或一次 imread 的多色
         detect_multi_sync），本链只做与颜色相关的解算，不重复解码/预处理。
         """
-        # 存档缺省（模块 1 已发布、模块 2 未标定的窗口期）：槽检测明确业务错误，
-        # 不静默用错平面——空检帧同样拒绝（不能只按「有检出才拦」）
-        if plane == PLANE_SLOT_FLOOR and archives is None:
+        # 存档缺省（模块 1 已发布、模块 2 未标定的窗口期）：已知平面类解算明确业务
+        # 错误，不静默用错平面——空检帧同样拒绝（不能只按「有检出才拦」）
+        if plane in (PLANE_SLOT_FLOOR, PLANE_SLOT_BLOCK_TOP) and archives is None:
             raise PlaneNotCalibratedError()
 
-        # 逐检测平面接触高度：槽底存档恒定；估高路径走共享原语 estimate_touch_zs
-        # （面积口径 #639），估高越界（None）的检测跳过、不中止整帧。
+        # 逐检测平面接触高度：槽底/落槽块顶存档平面恒定；估高路径走共享原语
+        # estimate_touch_zs（面积口径 #639），估高越界（None）的检测跳过、不中止整帧。
         if plane == PLANE_SLOT_FLOOR:
             plane_touch_zs: list[float | None] = [archives.slot_floor_touch_z] * len(detections)
+        elif plane == PLANE_SLOT_BLOCK_TOP:
+            height = self.block_height_m()
+            if height is None:
+                raise PlaneNotCalibratedError()  # 台面缺档 → 块高不可解：显式报错不猜平面
+            plane_touch_zs = [archives.slot_floor_touch_z + height] * len(detections)
         else:
             # 面积估高按色取顶面边长（总评审修复：block_edge_m 九色单点的第四消费方）——
             # 青/粉/棕 28mm 源块若沿用 30mm 口径估高会系统性偏高约 7%，抓取 z 随之偏移。
@@ -561,6 +571,18 @@ class OpenCVDetectBackend:
         archives = self.plane_archives()
         return archives.slot_floor_touch_z if archives is not None else None
 
+    def slot_block_top_touch_z(self) -> float | None:
+        """落槽块顶接触高度（槽底存档 + 块高；复检已知平面与归中平面共用）。
+
+        任一存档缺省返回 None——调用方以 None 降级回逐检测估高（模块 2 未标定
+        窗口期能力边界，与 CenteredMeasurement 双拍前提同口径）。
+        """
+        archives = self.plane_archives()
+        height = self.block_height_m()
+        if archives is None or archives.slot_floor_touch_z is None or height is None:
+            return None
+        return archives.slot_floor_touch_z + height
+
     def table_plane_touch_z(self) -> float | None:
         """源区台面接触高度（块高 = 块顶检测 Z − 台面）；未标定返回 None。"""
         archives = self.plane_archives()
@@ -650,6 +672,7 @@ def validate_observation_pose(model: GlobalCameraModel, capture_pose: RobotPose)
 __all__ = [
     "CalibrationNotReadyError",
     "ObservationPoseMismatchError",
+    "PLANE_SLOT_BLOCK_TOP",
     "PLANE_SLOT_FLOOR",
     "PlaneNotCalibratedError",
     "OpenCVDetectionBatch",

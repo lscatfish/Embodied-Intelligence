@@ -21,6 +21,7 @@ from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.capture import FrameSource
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import (
+    PLANE_SLOT_BLOCK_TOP,
     PLANE_SLOT_FLOOR,
     CalibrationNotReadyError,
     OpenCVDetectBackend,
@@ -679,20 +680,26 @@ class VisionService:
     async def measure_placement(
         self, block_color: str, capture_pose: RobotPose, *, waypoint: str, expected_xy: tuple[float, float]
     ) -> PlacementMeasurement:
-        """落槽测量（逐检测估高；统一双帧复核，issue #193/#310）。
+        """落槽测量（落槽块顶已知平面；统一双帧复核，issue #193/#310）。
 
         生产放置确认与补偿学习共用的唯一落槽语义：同色块一局仅一块，
         最近点 + 槽位容差即结论。OpenCV 专属能力（调用方前置校验后端）。
         展示发布走既有 stage 机制：生产 stage 内发证据帧；补偿会话无 stage
         天然不推首页展示（#294 契约不变）。
+
+        解算平面 = 落槽块顶已知平面（槽底存档 + 块高，2026-09-25 红块事故修复）：
+        块在槽内高度物理已知，掩码面积亏蚀（反光/斑驳）只脏 z 通道，不再经偏轴
+        视差漏进 xy——修复前实测亏蚀 30% 下 xy 偏 ~9mm、z 低 ~52mm。存档缺省
+        （模块 2 未标定窗口期）降级回逐检测估高原路径。
         """
         backend = self._opencv_backend
         if backend is None:
             raise RuntimeError("落槽测量需要 OpenCV 后端（VM 后端无逐检测估高能力）")
+        plane = PLANE_SLOT_BLOCK_TOP if backend.slot_block_top_touch_z() is not None else None
         last_image_path: str | None = None
         for _ in range(2):
             try:
-                batches = await backend.detect_colors([block_color], waypoint, capture_pose)
+                batches = await backend.detect_colors([block_color], waypoint, capture_pose, plane=plane)
             except Exception:
                 self._publish_detection_failure()
                 raise
@@ -1115,6 +1122,15 @@ class VisionService:
         """槽底接触高度（找槽解算平面/归中双拍平面口径，issue #673）；VM 后端/未存档返回 None。"""
         backend = self._opencv_backend
         return backend.slot_floor_touch_z() if backend is not None else None
+
+    def slot_block_top_touch_z(self) -> float | None:
+        """落槽块顶接触高度（槽底存档 + 块高；复检解算/归中已知平面，2026-09-25 红块事故）。
+
+        VM 后端/任一存档缺省返回 None——调用方降级回槽底/估高平面（模块 2 未
+        标定窗口期能力边界）。
+        """
+        backend = self._opencv_backend
+        return backend.slot_block_top_touch_z() if backend is not None else None
 
     def effective_model(self) -> GlobalCameraModel | None:
         """当前生效全局相机模型（backend 等效视图，含运行时畸变开关语义，#670 期 1）。

@@ -20,6 +20,7 @@ from camera_model_testkit import (  # noqa: E402
     ANCHOR_TOUCH,
     HEIGHT,
     WIDTH,
+    ScriptedFrameSource,
     build_backend,
     consistent_detection,
     flange_pose,
@@ -61,40 +62,6 @@ def overlay_block(img: np.ndarray, corners_px, block_bgr) -> np.ndarray:
     box = np.array([(round(px[0]), round(px[1])) for px in corners_px], dtype=np.int32)
     cv2.fillPoly(img, [box], block_bgr)
     return img
-
-
-class ScriptedFrameSource:
-    """脚本采图 fake：按脚本逐帧写图返回路径；on_capture 钩子供中途换版注入。"""
-
-    backend_name = "scripted"
-
-    def __init__(self, images: list[np.ndarray], tmp_path: Path, on_capture=None):
-        self._images = list(images)
-        self._dir = tmp_path
-        self._on_capture = on_capture
-        self.captures = 0
-
-    @property
-    def is_connected(self) -> bool:
-        return True
-
-    async def capture(self) -> str:
-        index = min(self.captures, len(self._images) - 1)
-        self.captures += 1
-        if self._on_capture is not None:
-            self._on_capture()
-        path = self._dir / f"00_scripted_{index:03d}.jpeg"
-        cv2.imwrite(str(path), self._images[index])
-        return str(path)
-
-    async def probe(self) -> bool:
-        return True
-
-    def set_image_dir(self, image_dir: str) -> None:
-        pass
-
-    async def close(self) -> None:
-        pass
 
 
 def make_surface_fixture(tmp_path, images, *, on_capture=None, table_touch_z=TABLE_TOUCH):
@@ -198,7 +165,9 @@ class TestGeometryFingerprintGuard:
         state = {}
 
         def swap_during_capture() -> None:
-            state["store"].update_plane_archives(PlaneArchives(slot_floor_touch_z=SLOT_TOUCH, table_touch_z=TABLE_TOUCH + 0.002))
+            state["store"].update_plane_archives(
+                PlaneArchives(slot_floor_touch_z=SLOT_TOUCH, table_touch_z=TABLE_TOUCH + 0.002)
+            )
             state["backend"].reload()
 
         store, backend, geometry, src = make_surface_fixture(

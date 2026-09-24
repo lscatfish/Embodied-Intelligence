@@ -4,7 +4,7 @@
 
 ## 文件词典
 
-- `camera_model_testkit.py` — camera 域测试的场景常数与投影 oracle 单一定义处：合成观测经 cv2.projectPoints 独立 oracle 生成（不复制生产投影），另提供相机模型发布与后端组装工厂；vision/vm 及 gui/simulator 等跨目录经 sys.path 复用。
+- `camera_model_testkit.py` — camera 域测试的场景常数与投影 oracle 单一定义处：合成观测经 cv2.projectPoints 独立 oracle 生成（不复制生产投影），另提供相机模型发布与后端组装工厂；`ScriptedFrameSource` 共享采图 fake（脚本逐帧写图，只伪造 I/O——原属 test_surface_detection，随复检视差测试第二消费方收敛至此）；vision/vm 及 gui/simulator 等跨目录经 sys.path 复用。
 - `color_testkit.py` — vision 测试颜色名单一事实源：中文色名锚点（`ZH_RED` 等，测试侧唯一定义处）+ 英文色名自生产 `robot_protocol.colors.ZH_TO_EN` 派生（`EN_RED` 等）+ 英文六色全集 `COLORS_EN`；数据集真值契约（检出数/像素/容差/照片名）留各测试文件。
 - `pool_cache.py` — Pool 回归检测结果文件缓存（测试设施，不进 src）：内容寻址 key（照片字节 + 档案 + 检测源码 + 库版本）落盘 `.pytest_cache/pool_detection/`，xdist 下每张照片全进程只算一次，输入任一变化自动全量失效。
 - `test_calibration_detection_disambig.py` — 标定链同色候选消歧原语 L0（issue #1884）：单检直通、主点先验就近（大杂波远处必输给主点真块）、帧间先验覆盖主点、无先验多检显式报错。
@@ -32,7 +32,8 @@
 - `test_homography_calibration.py` — 九点标定流程 + 持久化精度。
 - `test_image_selector.py` — `latest_capture_image` 选择器 L0 单测（issue #1029 收敛后唯一锁定点）：不存在/空目录与非拍照文件忽略 → None、按拍照文件名取全局最新（.jpeg/.jpg 并存亦取最新）、接受 str 路径。
 - `test_issue141_washed_colors.py` — gamma 洗白双绿识别回归：低饱和绿托盘样本可采可入库全图双命中零误检、默认路径自适应 S 增强兜底、增强开关只作用于洗白图。
-- `test_measure_placement.py` — `measure_placement` 落槽测量（生产放置确认与补偿学习共用唯一落槽语义）：统一双帧复核、最近点消歧、槽位容差判定、exclude_near 排除收编。
+- `test_measure_placement.py` — `measure_placement` 落槽测量（生产放置确认与补偿学习共用唯一落槽语义）：统一双帧复核、最近点消歧、槽位容差判定、exclude_near 排除收编、解算平面语义（存档齐备 = `PLANE_SLOT_BLOCK_TOP` 已知平面，缺省窗口期降级估高）。
+- `test_recheck_known_plane.py` — 红块表观面积亏蚀视差 L2（2026-09-25 真机事故修复契约）：合成帧（30mm 红顶四周受光变暗 + 中心 25.1mm 亮核 = 掩码 70%，真机梯度拓扑）→ 生产检测/解算/measure_placement 全链路，对世界真值断言 xy ≤1mm——修复前同帧实测 xy 偏 9.31mm、z 解算低 52mm（留档 test-runs/红块视差复现-修复前.md）。
 - `test_multipoint.py` — 标定 pose 持久化（全局相机模型）。
 - `test_opencv_colors.py` — 全 6 色检测：单色检出、一图多目标、噪声鲁棒。
 - `test_opencv_detector_profile.py` — 检测器 profile 模式：HSV 范围并集 + 面积窗口驱动检测，缺省行为不变。

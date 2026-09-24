@@ -210,7 +210,9 @@ class CenteredMeasurement:
 
     粗拍平面口径（归中只求"目标落画面中部"，毫米级近似即可，精拍结果的
     平面仍由检测管线自己的语义决定）：找块 = 台面存档 + 块高（块顶）；
-    找槽/落槽复检 = 槽底存档（落槽块顶≈槽底+块高，透视视差毫米级）。
+    找槽 = 槽底存档；落槽复检 = 落槽块顶已知平面（槽底存档 + 块高，
+    2026-09-25 红块事故——旧槽底口径差一个块高，块顶在精拍帧系统性偏轴，
+    估高失真经偏轴视差漏进 xy）。
 
     装配说明（规范 §3.2/§4「依赖经构造注入」的轻量装配例外）：本服务在
     ``_reobserve`` 内**每次测量现造** ``OpticalCentering``——其 move 依赖必须
@@ -301,8 +303,15 @@ class CenteredMeasurement:
         expected_xy: tuple[float, float],
         motion=None,
     ):
-        """落槽复检（归中目标 = 期望槽位附近的实测最近块）；失败语义同上。"""
+        """落槽复检（归中目标 = 期望槽位附近的实测最近块）；失败语义同上。
+
+        归中平面 = 落槽块顶已知平面（槽底存档 + 块高，2026-09-25 红块事故——旧
+        槽底口径差一个块高，块顶在精拍帧系统性偏轴 3.5~17mm，估高失真经此漏进
+        xy）；存档缺省降级回槽底口径。
+        """
         slot_floor = self._vision.slot_floor_touch_z()
+        block_top = self._vision.slot_block_top_touch_z()
+        centering_plane = block_top if block_top is not None else slot_floor
         if not self._double_shot_ready(slot_floor is not None):
             if self._switch_on():
                 self._log_unavailable("复检", "槽底存档缺失")
@@ -323,13 +332,13 @@ class CenteredMeasurement:
                 and math.hypot(measurement.measured.x - expected_xy[0], measurement.measured.y - expected_xy[1])
                 > _RECHECK_EXPECTED_PLAUSIBILITY_M
             ):
-                state["prior_redirect"] = True  # 粗拍候选不可信，归中目标改期望位（#1889）
-                return [self._expected_pixel(pose, expected_xy, slot_floor)]
+                state["prior_redirect"] = True  # 粗拍候选离期望超先验门，归中目标改期望位（#1889）
+                return [self._expected_pixel(pose, expected_xy, centering_plane)]
             return [measurement.pixel]
 
         try:
             outcome = await self._reobserve(
-                detect, waypoint=waypoint, plane_touch_z_m=slot_floor, area="target", motion=motion
+                detect, waypoint=waypoint, plane_touch_z_m=centering_plane, area="target", motion=motion
             )
         except OpticalCenteringError as exc:
             if exc.stage == "粗拍" or state.get("prior_redirect"):

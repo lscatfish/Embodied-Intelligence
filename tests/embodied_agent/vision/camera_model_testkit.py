@@ -176,6 +176,45 @@ def mask_area_px(corners_px) -> float:
     return float(cv2.contourArea(np.asarray(corners_px, dtype=np.float32).reshape(-1, 1, 2)))
 
 
+class ScriptedFrameSource:
+    """脚本采图 fake（共享替身）：按脚本逐帧写图返回路径；on_capture 钩子供中途换版注入。
+
+    只伪造采图 I/O（FrameSource 契约），帧内容由调用方用投影 oracle 合成——
+    检测/解算链路全生产（L1 纪律）。原属 test_surface_detection.py（#1813），
+    随复检视差测试（2026-09-25 红块事故）第二消费方收敛至此。
+    """
+
+    backend_name = "scripted"
+
+    def __init__(self, images: list, tmp_path: Path, on_capture=None):
+        self._images = list(images)
+        self._dir = tmp_path
+        self._on_capture = on_capture
+        self.captures = 0
+
+    @property
+    def is_connected(self) -> bool:
+        return True
+
+    async def capture(self) -> str:
+        index = min(self.captures, len(self._images) - 1)
+        self.captures += 1
+        if self._on_capture is not None:
+            self._on_capture()
+        path = self._dir / f"00_scripted_{index:03d}.jpeg"
+        cv2.imwrite(str(path), self._images[index])
+        return str(path)
+
+    async def probe(self) -> bool:
+        return True
+
+    def set_image_dir(self, image_dir: str) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
+
 def consistent_detection(
     world_xy,
     *,

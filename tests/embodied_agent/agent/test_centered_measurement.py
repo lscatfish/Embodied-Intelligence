@@ -158,6 +158,10 @@ class CenteringVision:
     def slot_floor_touch_z(self):
         return SLOT_FLOOR
 
+    def slot_block_top_touch_z(self):
+        """落槽块顶已知平面（2026-09-25 红块事故）：与本 fake 存档常数同源。"""
+        return SLOT_FLOOR + BLOCK_HEIGHT
+
     def surface_tasks_available(self) -> bool:
         """等高接线齐备（模型 + 平面存档，工包 E）：executor 走显式序列。"""
         return True
@@ -221,13 +225,15 @@ class CenteringVision:
         world = self._measure_world
         if self.calls == 1 and self._measure_decoy is not None:
             world = (world[0] + self._measure_decoy[0], world[1] + self._measure_decoy[1])
-        det = consistent_detection(world, plane_touch_z=SLOT_FLOOR, pose=capture_pose)
+        # 落槽块顶平面（2026-09-25 红块事故后生产口径）：像素与解算同平面，零误差自洽
+        plane = SLOT_FLOOR + BLOCK_HEIGHT
+        det = consistent_detection(world, plane_touch_z=plane, pose=capture_pose)
         x_mm, y_mm = self._model.transform(
-            det["center_u"], det["center_v"], capture_pose=capture_pose, plane_touch_z=SLOT_FLOOR
+            det["center_u"], det["center_v"], capture_pose=capture_pose, plane_touch_z=plane
         )
         if self._fine_miss and self.calls >= 2:
             return PlacementMeasurement(measured=None, distance_m=None, image_path=None, failure="not_detected")
-        measured = BlockObject(x=x_mm / 1000.0, y=y_mm / 1000.0, z=SLOT_FLOOR, angle=1.0, capture_pose=capture_pose)
+        measured = BlockObject(x=x_mm / 1000.0, y=y_mm / 1000.0, z=plane, angle=1.0, capture_pose=capture_pose)
         distance = ((measured.x - expected_xy[0]) ** 2 + (measured.y - expected_xy[1]) ** 2) ** 0.5
         return PlacementMeasurement(
             measured=measured,
@@ -537,8 +543,9 @@ class TestRecheckExpectedPriorGate:
 
         assert env.vision.calls == 2  # 粗拍 + 精拍
         assert len(env.motion.centering_moves) == 1
-        # 归中位姿与「对期望位归中」的生产原语逐位一致（不是对假候选归中）
-        expected_pose = centered_capture_pose(MODEL, BASE_POSE, BLOCK_WORLD, SLOT_FLOOR)
+        # 归中位姿与「对期望位归中」的生产原语逐位一致（不是对假候选归中）；
+        # 平面 = 落槽块顶（2026-09-25 红块事故后口径）
+        expected_pose = centered_capture_pose(MODEL, BASE_POSE, BLOCK_WORLD, SLOT_FLOOR + BLOCK_HEIGHT)
         moved_x, moved_y, _area = env.motion.centering_moves[0]
         # abs=1e-3（1mm）：模型投影往返 ~0.1mm 误差内即证明对期望位归中（非 114mm 外假候选）
         assert (moved_x, moved_y) == pytest.approx((expected_pose.x, expected_pose.y), abs=1e-3)
@@ -563,8 +570,11 @@ class TestRecheckExpectedPriorGate:
         await env.service.measure_placement("红", waypoint="obs", expected_xy=BLOCK_WORLD, motion=env.motion)
 
         assert len(env.motion.centering_moves) == 1
-        # 归中目标 = 粗拍候选本身（BLOCK_WORLD + 12mm），未被先验门改道
-        expected_pose = centered_capture_pose(MODEL, BASE_POSE, (BLOCK_WORLD[0] + 0.012, BLOCK_WORLD[1]), SLOT_FLOOR)
+        # 归中目标 = 粗拍候选本身（BLOCK_WORLD + 12mm），未被先验门改道；
+        # 平面 = 落槽块顶（2026-09-25 红块事故后口径）
+        expected_pose = centered_capture_pose(
+            MODEL, BASE_POSE, (BLOCK_WORLD[0] + 0.012, BLOCK_WORLD[1]), SLOT_FLOOR + BLOCK_HEIGHT
+        )
         moved_x, moved_y, _area = env.motion.centering_moves[0]
         # abs=1e-3（1mm）：模型投影往返 ~0.1mm 误差内即证明对期望位归中（非 114mm 外假候选）
         assert (moved_x, moved_y) == pytest.approx((expected_pose.x, expected_pose.y), abs=1e-3)
