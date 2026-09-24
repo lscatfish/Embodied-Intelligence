@@ -358,7 +358,15 @@ def _image_file(tmp_path, width: int = 1280, height: int = 960) -> str:
 
 
 def _make_service(
-    tmp_path, *, robot=None, detection=None, config=None, image_size=(1280, 960), logger=None, motion=None
+    tmp_path,
+    *,
+    robot=None,
+    detection=None,
+    config=None,
+    image_size=(1280, 960),
+    logger=None,
+    motion=None,
+    waypoints=None,
 ):
     # 缺省臂位 = SWEEP_ANCHOR_POSE（sweep 场景语义：start 时吸盘已对准标定块顶）；
     # 缺省替身携带块物理世界（issue #1863：selfcheck 抓放舞步需要块随刚体运动；
@@ -368,7 +376,7 @@ def _make_service(
     store = CameraModelStore(tmp_path / "camera_model.json")
     service = HomographySweepService(
         robot=robot,
-        waypoints=FakeWaypoints(SWEEP_WAYPOINTS),
+        waypoints=waypoints or FakeWaypoints(SWEEP_WAYPOINTS),
         get_context=lambda: FakeContext(FakeVision(image_path)),
         detection=detection or FakeDetection(robot),
         config=config or _config(image_dir=str(tmp_path)),
