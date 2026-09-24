@@ -113,10 +113,18 @@ def sample_color_region(
 
     if pixels.size == 0:
         raise ValueError("采样区域内没有像素")
+    # H 环形百分位（#1914 麻点贴纸后红样本跨 0/179 双峰）：线性百分位会把双峰
+    # 两侧拉满全色轮 [0,179]——红档案匹配一切（2026-09-24 P1 黄块当红块抓放实证）。
+    # 先取圆均值中心，把像素折进 [-90,90) 环形域再算百分位；紧贴单簇的非跨零色
+    # 与线性口径等价，跨零红得到窄双段
+    angles = np.deg2rad(pixels[:, 0].astype(np.float64) * 2.0)  # H 双倍角（0-179 折环）
+    center_h = float(np.rad2deg(np.arctan2(np.sin(angles).mean(), np.cos(angles).mean())) / 2.0) % 180.0
+    dh = ((pixels[:, 0].astype(np.float64) - center_h + 90.0) % 180.0) - 90.0
     lo = np.percentile(pixels, _QUANTILE_LO, axis=0)
     hi = np.percentile(pixels, _QUANTILE_HI, axis=0)
 
-    h_lo, h_hi = int(lo[0]) - _MARGIN_H, int(hi[0]) + _MARGIN_H
+    h_lo = int(center_h + np.percentile(dh, _QUANTILE_LO)) - _MARGIN_H
+    h_hi = int(center_h + np.percentile(dh, _QUANTILE_HI)) + _MARGIN_H
     s_range = (max(0, int(lo[1]) - _MARGIN_S), min(_SV_MAX, int(hi[1]) + _MARGIN_S))
     v_range = (max(0, int(lo[2]) - _MARGIN_V), min(_SV_MAX, int(hi[2]) + _MARGIN_V))
 
@@ -129,7 +137,9 @@ def sample_color_region(
         ranges.append({"H": (0, h_hi - 180), "S": s_range, "V": v_range})
     else:
         ranges.append({"H": (h_lo, h_hi), "S": s_range, "V": v_range})
-    median_hsv = tuple(int(v) for v in np.median(pixels, axis=0))
+    median_s = int(np.median(pixels[:, 1]))
+    median_v = int(np.median(pixels[:, 2]))
+    median_hsv = (int(center_h), median_s, median_v)  # H 取环形中心（跨零红不取线性中位 ~90）
     return ColorSample(ranges=ranges, area=area, median_hsv=median_hsv)
 
 

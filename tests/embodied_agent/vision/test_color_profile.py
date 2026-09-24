@@ -94,6 +94,23 @@ class TestSampleColorRegion:
         assert lows[0] == 0  # 一段贴 0
         assert highs[-1] == 179  # 一段贴 179
 
+    def test_mottled_red_wrap_never_full_circle(self):
+        """麻点红（#1914 贴纸 v2：H 在 0 与 179 两侧双峰）采样不得拉满全色轮——
+        线性百分位会产出 H[0,179] 红档案匹配一切（2026-09-24 P1 黄块当红块抓放实证），
+        环形百分位必须给出跨零窄双段。"""
+        img = np.zeros((480, 640, 3), dtype=np.uint8)
+        img[:] = (40, 40, 40)
+        # 双峰红块：左半 H≈2、右半 H≈177（各自 BGR 换算后拼贴，模拟麻点跨零分布）
+        bgr_lo = tuple(int(v) for v in cv2.cvtColor(np.uint8([[[2, 230, 220]]]), cv2.COLOR_HSV2BGR)[0, 0])
+        bgr_hi = tuple(int(v) for v in cv2.cvtColor(np.uint8([[[177, 230, 220]]]), cv2.COLOR_HSV2BGR)[0, 0])
+        cv2.rectangle(img, (280, 200), (319, 279), bgr_lo, -1)
+        cv2.rectangle(img, (320, 200), (360, 279), bgr_hi, -1)
+        sample = sample_color_region(img, contour=block_contour())
+        for r in sample.ranges:
+            assert r["H"][1] - r["H"][0] <= 30, f"跨零红被拉满全色轮: {sample.ranges}"
+        hues = sorted((r["H"][0], r["H"][1]) for r in sample.ranges)
+        assert hues[0][0] == 0 and hues[-1][1] == 179, f"跨零双段形态破坏: {hues}"
+
     def test_rect_input_trims_edges(self):
         """手动矩形略大于色块（含一圈灰背景）：剔边后采样仍以块色为主。"""
         bgr = (220, 100, 0)  # 蓝
