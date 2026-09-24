@@ -28,6 +28,7 @@ tests/ 单树三块中的 simulator 块（原 tests_simulator/ 并入，issue #5
 - `test_vision_server.py` — 仿真视觉 TCP 服务端协议层回归（issue #406）：真实 VmClient 直连 PING/CAPTURE 出图落盘（真机 00_*.jpeg 命名）/滚动保留/非法命令与故障注入；依赖真实渲染内容的用例已迁 render/webgl/test_vision_webgl.py。
 - `test_world_coords.py` — simulator/world/coords.py 纯坐标变换 L0（issue #869）：正/逆变换回代、直立四元数、xy_within_square 边界；闭式解 + robot_protocol 公共实现作 oracle，不复刻生产公式（同一数学不重复经 SimWorld 方法层锁）。
 - `test_world_model.py` — SimWorld 世界模型：坐标换算、弹簧引擎化语义（压缩边界/倾斜移心/安装下垂）、抓放全流程（容纳域/倾斜吸嘴/泵自动吸附/释放落点）、随机布局、快照、工作半径、rematerialize/reset、任务卡字节不进序列化视图。
+- `test_suction_carry_eccentricity.py` — 携带旋转致偏心物理回归（#1937）：倾斜吸盘锥摆经焊接锁定拖偏携带块——tilt=0 零偏心对照 + 偏心随倾角单调 + 效应标定锚（2.4°@Δ41°≈1.2mm，对齐实机黄块事件）；改弹簧/焊接/吸附建模时红 = 行为破坏。
 - `test_world_ops.py` — 世界高阶操作（#503/#549）：隐形围栏物理、翻转方块扶正（XY 不变、持有中拒绝）、对象 yaw 步进（托盘整板旋转/移动时骑板钢体随动，含翻倒保持）、拖拽钳制纯函数。
 - `test_yaw_animator.py` — YawAnimator 直测（#553/spec #561，不经 HTTP）：分步推进终态与原子 rotate_yaw 等价、恒角速度节奏、打断续转、动画中世界可读且逐采样满足骑板随动不变量、stop_and_wait 让位、前置校验零触碰世界；面板端点行为由 test_panel_ux 兜底。
 
