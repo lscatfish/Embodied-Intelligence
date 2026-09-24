@@ -32,6 +32,9 @@ uv run pytest tests/ -v
 # 本地只跑受影响测试（首次全量并记录基线到 .testmondata；此后改码自动选测；CI 全量兜底）
 uv run pytest --testmon
 
+# 跑测试必须留档完整输出（防重复跑）：tee 到当月 devlog 测试留档目录（.md 后缀，.log 被 gitignore），报告/后续会话引用该档
+uv run pytest tests/embodied_agent/<模块>/ -q 2>&1 | tee docs/devlog/<YYYY-MM>/test-runs/<主题>.md
+
 # 启用随仓库 git hooks（新环境 clone 后执行一次；LFS 段维护以 .githooks/ 为准，勿再依赖 git lfs install）
 git config core.hooksPath .githooks
 # Windows 检出符号链接前置（Linux/macOS 默认无需）：先开 Windows 开发者模式再执行下面两步；
@@ -62,6 +65,7 @@ git checkout -- CLAUDE.md .claude/skills
 - **网络服务对标交换机**：与硬件通信优先有线网卡 IP；自动获取本机 IP 时选择顺序：有线（以太网/eth*）→ 无线（WLAN/wlan*），过滤虚拟/VPN/回环；用户可手动覆盖
 - **更改提交**：禁止一次提交大量变更；所有功能统一基于 final 开新分支，PR 合入 final；向`final`开启pr时，立即关联 issue 全部链接，为关联 issue 加 `completed`；issue 关闭不强制，合入 `main` 必须关闭
 - **测试纪律**：分层模型（L0~L3，同一生产数学只锁一层）、断言只走公开接口（禁 `._` 私有）、测试与数据同生共死（数据集退役即删测试不留 skip）、共享替身收敛 testkit（fake 只伪造 I/O）；细则见 [tests/AGENTS.md](tests/AGENTS.md)「核心纪律」与 [常开指导 #689](https://github.com/lscatfish/Embodied-Intelligence/issues/689)。单测试目标 <5s（硬上限 220s，pyproject `timeout = 220`）；asyncio 服务端模拟避免无界 `reader.read()` + `wait_closed()`；脆弱测试可修但不得降低断言敏感度
+- **测试输出必须留档（强制）**：凡跑测试，完整输出（命令 + pytest 全部输出 + 结论）写入 `docs/devlog/<当月>/test-runs/<主题>.md`（`.md` 后缀——`.log` 被 gitignore；目录不存在则建，留档与代码改动同 commit）；报告只给「留档路径 + 一行摘要」。同一会话内未改代码不重跑同一测试集，直接引用既有留档；后续会话/子代理验证读档优先于重跑
 
 ## 安全规则（严格执行）
 
