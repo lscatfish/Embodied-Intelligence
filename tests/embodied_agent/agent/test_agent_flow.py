@@ -2,9 +2,9 @@
 """Agent 流程测试：orchestrator + 任务对象 + 服务对象（全 mock，无硬件）。
 
 任务一 happy path 与「唤醒→ASR→意图→执行→完成」事件链已由 L2 联动测试覆盖
-（#697 期 2，tests/embodied_agent/e2e/test_task1_linked_flow.py）；任务二
+（#697 期 2，历史 e2e 已并入 tests/embodied_agent/e2e/test_task2_sim_chain.py）；任务二
 happy path（2 块全流程）已由 L2 联动测试同口径覆盖（#697 期 3，
-tests/embodied_agent/e2e/test_task2_linked_flow.py，引擎真值断言强于命令计数）。
+（e2e 面已并入 tests/embodied_agent/e2e/test_task2_sim_chain.py，引擎真值断言强于命令计数）。
 本文件保留取消/异常/停止/复位等 L2 不便触发的快速失败路径与 mock 栈专属边界
 （托盘占用/块缺失/托盘缺失/六块消歧累计）。MockAI 与 drive_orchestrator
 随期 2 收敛至 step_testkit 共享。

@@ -3,8 +3,7 @@
 
 同一功能全仓库单一实现（根 AGENTS.md「同一功能禁止重复实现」），e2e 目录内消费：
 
-- ``test_assembly_smoke.py``（四接缝冒烟，期 1 起的 rig 由本 testkit 收编）；
-- ``test_task1_linked_flow.py``（任务一主链路 L2，期 2）。
+- ``test_task2_sim_chain.py``（唯一 e2e 测试，2026-09-25 合并体）。
 
 装配内容：SimWorld(default_world 按真机拍照位反推，法兰初始位姿即标定基准) +
 机械臂/视觉双 TCP 服务端（共享同一世界，端口 0 系统分配）+ 相机模型真值
