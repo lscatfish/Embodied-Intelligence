@@ -389,7 +389,11 @@ async def chain_rig(tmp_path_factory, runtime_config_root: Path):
     fov = _real_fov_deg(runtime_config_root)
     rig = await start_linked_rig(base_dir, layout_name="bj1", runtime_root=runtime_config_root, fov_deg=fov)
 
-    # 抓放物理参数对齐业务默认（grip_press 0.004 / settle 0.5/1.5 / z_lower 0.0）
+    # 抓放物理参数对齐真机 .env（GRIP_PRESS_M=0.009：下压余量是设计上的估高误差
+    # 吸收带——实机相机离轴 ~108mm 下块顶尺寸法估高偏 +2mm 级，4mm 业务默认压
+    # 不到接触、吸空 → 六块卡全线 placement_failed（#1935 根因，2026-09-25 实测：
+    # 9mm 下第一步 0.19mm 入槽；4mm 下停在块顶上方 1.8mm 吸空））
+    rig.config.grip_press_m = 0.009
     rig.config.speed_gear_hover = "FAST"
     rig.config.speed_gear_descend = "FAST"
     rig.config.speed_gear_ascend = "FAST"
@@ -1214,6 +1218,7 @@ async def finals_rig(chain_rig, tmp_path_factory, runtime_config_root: Path):
     rig = await start_linked_rig(
         base_dir, layout_name="bj1-3", runtime_root=runtime_config_root, fov_deg=chain_rig.fov_deg
     )
+    rig.config.grip_press_m = 0.009  # 同 chain_rig：真机下压口径（#1935 根因）
     rig.config.speed_gear_hover = "FAST"
     rig.config.speed_gear_descend = "FAST"
     rig.config.speed_gear_ascend = "FAST"
