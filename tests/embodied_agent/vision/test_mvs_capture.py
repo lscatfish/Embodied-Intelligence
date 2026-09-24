@@ -35,6 +35,7 @@ class _FakeDriver:
         self.converge_calls = 0
         self.call_order: list[str] = []
         self.applied_basis: list = []
+        self.auto_locked = False
         self.auto_restored = False
 
     def open(self) -> None:
@@ -51,6 +52,10 @@ class _FakeDriver:
     def converge(self) -> None:
         self.converge_calls += 1
         self.call_order.append("converge")
+
+    def lock_auto_basis(self) -> None:
+        self.call_order.append("lock_auto")
+        self.auto_locked = True
 
     def read_imaging_basis(self):
         self.call_order.append("read_basis")
@@ -120,7 +125,8 @@ async def test_capture_calibrates_basis_after_converge(tmp_path: Path) -> None:
 
     basis = await source.capture_imaging_basis()
 
-    assert driver.call_order == ["converge", "read_basis"]
+    # 冻结必须在读回之前：白平衡自动运行时 BalanceRatio 子树不可访问（实机 0x80000106）
+    assert driver.call_order == ["converge", "lock_auto", "read_basis"]
     assert basis.exposure_us == 8000.0
     assert store.load() == basis  # 落盘可复用
     assert driver.applied_basis == [basis]  # 标定完立即锁定
@@ -458,6 +464,17 @@ def test_read_imaging_basis_reads_each_wb_channel(monkeypatch) -> None:
         "select:Green",
         "select:Blue",
     ]
+
+
+def test_lock_auto_basis_turns_three_autos_off(monkeypatch) -> None:
+    """冻结：三档自动关掉，让刚收敛的值停在原地（读回前置条件）。"""
+    sdk, driver = _open_driver(monkeypatch)
+
+    driver.lock_auto_basis()
+
+    assert sdk.enum_settings["ExposureAuto"] == sdk.MV_EXPOSURE_AUTO_MODE_OFF
+    assert sdk.enum_settings["GainAuto"] == sdk.MV_GAIN_MODE_OFF
+    assert sdk.enum_settings["BalanceWhiteAuto"] == sdk.MV_BALANCEWHITE_AUTO_OFF
 
 
 def test_apply_imaging_basis_locks_auto_before_writing(monkeypatch) -> None:
