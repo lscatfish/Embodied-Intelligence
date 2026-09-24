@@ -168,6 +168,7 @@
       "capture_positions": "建图采样点数",
       "hover_clearance": "悬停余量（米）",
       "grip_press_m": "吸取下压量（米）",
+      "place_press_m": "放置下压量（米）",
       "release_settle_s": "释放稳定等待（秒，勿置 0，防带块上移）",
       "grip_settle_s": "吸取稳定等待（秒，勿置 0，防掉块）",
       "z_lower_m": "Z 轴软下限（米）",

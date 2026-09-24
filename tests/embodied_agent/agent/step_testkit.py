@@ -443,8 +443,8 @@ class VmHeightSeam:
     def build_pick_target(self, block, *, press_m):
         return assemble_pick_target(block, press_m=press_m, table_touch_z=None, block_height_m=None)
 
-    def build_place_target(self, tray):
-        return assemble_place_target(tray, block_height_m=None)
+    def build_place_target(self, tray, *, press_m=None):
+        return assemble_place_target(tray, block_height_m=None, press_m=press_m)
 
 
 class FakeCompensationVision:
@@ -626,8 +626,8 @@ class FakeCompensationVision:
             block, press_m=press_m, table_touch_z=self._table_touch_z, block_height_m=self._block_height_m
         )
 
-    def build_place_target(self, tray):
-        return assemble_place_target(tray, block_height_m=self._block_height_m)
+    def build_place_target(self, tray, *, press_m=None):
+        return assemble_place_target(tray, block_height_m=self._block_height_m, press_m=press_m)
 
     def block_top_touch_z(self):
         return assemble_block_top_touch_z(self._table_touch_z, self._block_height_m)

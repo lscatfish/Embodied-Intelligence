@@ -638,7 +638,7 @@ class PlaceBlockFlow:
         # 抓放高度组装与生产装配步同一单点（issue #636→#637 收口）：全触摸链 z 语义
         # 由 VisionService.build_pick_target / build_place_target 组装，本会话零取数
         pick_target = self._deps.vision.build_pick_target(block, press_m=self._deps.config.grip_press_m)
-        place_target = self._deps.vision.build_place_target(tray)
+        place_target = self._deps.vision.build_place_target(tray, press_m=self._deps.config.place_press_m)
         commanded_pose = self._deps.robot.compute_place_target_for_tray(place_target, tray_key)
         motion = self._deps.get_motion()
         session.held = True

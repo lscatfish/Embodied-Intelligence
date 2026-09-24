@@ -203,8 +203,8 @@ class SurfaceSequenceVision:
     def build_pick_target(self, block, *, press_m):
         return assemble_pick_target(block, press_m=press_m, table_touch_z=TABLE_TOUCH, block_height_m=BLOCK_HEIGHT)
 
-    def build_place_target(self, tray):
-        return assemble_place_target(tray, block_height_m=BLOCK_HEIGHT)
+    def build_place_target(self, tray, *, press_m=None):
+        return assemble_place_target(tray, block_height_m=BLOCK_HEIGHT, press_m=press_m)
 
     def build_stack_target(self, support, *, geometry):
         return stack_target(support, geometry)

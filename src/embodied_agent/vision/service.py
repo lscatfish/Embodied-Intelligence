@@ -91,12 +91,19 @@ def assemble_pick_target(
     return replace(target, z=table_touch_z + block_height_m - press_m)
 
 
-def assemble_place_target(tray: TrayObject, *, block_height_m: float | None) -> PickTarget:
-    """放置目标高度组装（全触摸链）：z = 槽底(tray.z) + 块高；块高缺失 → 原 z 不动。"""
+def assemble_place_target(tray: TrayObject, *, block_height_m: float | None, press_m: float | None) -> PickTarget:
+    """放置目标高度组装（全触摸链）：z = 槽底(tray.z) + 块高 − 下压量。
+
+    块高缺失（VM/未标定）→ 基础目标原 z 不动；press_m=None（config 未传）
+    = 不下压但块高组装照常（既有行为，与 pick 侧 None 的「原 z 不动」不同：
+    place 的 VM 边界已由块高缺失承载，None 只缺省压深）。下压量由吸盘弹性
+    收缩吸收（与吸取侧同款物理语义）。
+    """
     target = tray.to_place_target()
     if block_height_m is None:
         return target
-    return replace(target, z=tray.z + block_height_m)
+    press = 0.0 if press_m is None else press_m
+    return replace(target, z=tray.z + block_height_m - press)
 
 
 def assemble_block_top_touch_z(table_touch_z: float | None, block_height_m: float | None) -> float | None:
@@ -1141,9 +1148,13 @@ class VisionService:
             block_height_m=self.block_height_m(),
         )
 
-    def build_place_target(self, tray: TrayObject) -> PickTarget:
-        """放置目标组装：z = 槽底(tray.z) + 块高；块高缺失（VM/未标定）→ 原 z 不动。"""
-        return assemble_place_target(tray, block_height_m=self.block_height_m())
+    def build_place_target(self, tray: TrayObject, *, press_m: float | None = None) -> PickTarget:
+        """放置目标组装：z = 槽底(tray.z) + 块高 − press_m；块高缺失（VM/未标定）
+        → 原 z 不动，press_m 缺省 None = 不下压但组装照常。press_m 由调用方
+        显式传入（place_press_m 是 config 热更新量，本服务不持有 config；与
+        build_pick_target 同款取数口径，issue #637）。
+        """
+        return assemble_place_target(tray, block_height_m=self.block_height_m(), press_m=press_m)
 
     def build_stack_target(self, support: BlockObject, *, geometry: TaskGeometry) -> PickTarget:
         """叠放目标组装（issue #1813）：z = 承载块顶接触高度 + 块高（放下时新块底贴

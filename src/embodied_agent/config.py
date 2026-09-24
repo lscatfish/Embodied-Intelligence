@@ -68,6 +68,11 @@ class AppConfig(BaseSettings):
     # 后偏早停根因已消除，#639；余量保留兜底现场不确定因素，GUI 设置页可调，
     # 行程约 1cm）。仅 OpenCV 链生效。
     grip_press_m: float = 0.004
+    # 放置下压量：放置目标 z = 槽底 + 块高 − 本值。放置目标复用 anchor「压紧口径」，
+    # 而实际持块时吸盘只带吸取压缩量（吸住后部分回弹），比 anchor 人工压紧量小，
+    # 停在锚定高度时块底未贴槽底、释放后留隙下坠——本值把该差额压回（由吸盘
+    # 弹性收缩吸收）。默认 0 = 不改变既有放置高度；GUI 设置页可调。仅 OpenCV 链生效。
+    place_press_m: float = 0.0
     # 吸盘时序（issue #162）：Lua 端 DO 切换后仅 0.5s 盲等且无真空传感器反馈，
     # 残压/真空建立不足时立即 ascend 会把物块带上移、中途掉落。这里在 Python 侧追加 settle。
     release_settle_s: float = 1.5  # release 完成后到 ascend 的等待（秒，叠加 Lua 0.5s 共 2.0s）
@@ -193,6 +198,7 @@ class AppConfig(BaseSettings):
             "运动参数": {
                 "hover_clearance": self.hover_clearance,
                 "grip_press_m": self.grip_press_m,
+                "place_press_m": self.place_press_m,
                 "release_settle_s": self.release_settle_s,
                 "grip_settle_s": self.grip_settle_s,
                 "z_lower_m": self.z_lower_m,

@@ -168,7 +168,9 @@ class AssemblySequence:
         self._cancel.checkpoint()
 
         # 动作 6：原入槽 place（attempted 预记——释放尝试即占用目标）
-        place_target = self._vision.build_place_target(tray)
+        place_target = self._vision.build_place_target(
+            tray, press_m=self._config.place_press_m if self._config is not None else None
+        )
         tray_base = self._vision.base_position(tray)
         self._workspace.record_placement(block_color, target_color, tray_base, confirmed=False)
         state.phase = AssemblyPhase.PLACE_IN_PROGRESS

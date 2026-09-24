@@ -112,6 +112,24 @@ class TestBuildPlaceTarget:
         assert target.angle_deg == pytest.approx(-3.0)
         assert target.capture_pose is _CAPTURE
 
+    def test_with_archives_press_subtracts(self, tmp_path):
+        """有存档 + 放置下压：place.z = 槽底 + 块高 − 下压量（吸盘收缩吸收锚定/持块口径差）。"""
+        vision, _table_touch, block_height = _opencv_service(tmp_path, with_archives=True)
+        assert block_height is not None
+
+        target = vision.build_place_target(_make_tray(), press_m=_PRESS_M)
+
+        assert target.z == pytest.approx(_TRAY_Z + block_height - _PRESS_M, abs=1e-12)
+
+    def test_press_none_keeps_z(self, tmp_path):
+        """press_m=None（config 未传）：不缺省压深，块高组装照常（既有默认行为不变）。"""
+        vision, _t, block_height = _opencv_service(tmp_path, with_archives=True)
+        assert block_height is not None
+
+        target = vision.build_place_target(_make_tray(), press_m=None)
+
+        assert target.z == pytest.approx(_TRAY_Z + block_height, abs=1e-12)
+
     def test_without_archives_keeps_z(self, tmp_path):
         """存档缺省：原 z 不动。"""
         vision, _t, block_height = _opencv_service(tmp_path, with_archives=False)
