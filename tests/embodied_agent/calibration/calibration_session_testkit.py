@@ -215,9 +215,9 @@ class FakePlacementMotion:
 
 class FakeMotionManager:
     """运动边界 fake（两会话超集）：start_homography 返回 self（move_sweep /
-    move_selfcheck_line / return_to_base 均委托 FakeRobot.move_to——fake 无插值
-    语义，movej/movel 之分在 flow 层锁），start_placement 返回 FakePlacementMotion；
-    calls 留痕方法名供舞步原语选择回归断言。"""
+    move_selfcheck_line / lift_off_line / return_to_base 均委托 FakeRobot.move_to
+    ——fake 无插值语义，movej/movel 之分在 flow 层锁），start_placement 返回
+    FakePlacementMotion；calls 留痕方法名供舞步原语选择回归断言。"""
 
     def __init__(self, robot: FakeRobot):
         self._robot = robot
@@ -239,6 +239,10 @@ class FakeMotionManager:
 
     async def move_selfcheck_line(self, pose) -> bool:
         self.calls.append("move_selfcheck_line")
+        return await self._robot.move_to(pose)
+
+    async def lift_off_line(self, pose) -> bool:
+        self.calls.append("lift_off_line")
         return await self._robot.move_to(pose)
 
 

@@ -146,11 +146,15 @@
               </div>
             </template>
 
-            <!-- selfcheck 步骤：斜角自检（issue #1863）——一键触发完整抓放舞步 -->
+            <!-- selfcheck 步骤：斜角自检（issue #1863）——一键触发完整抓放舞步；
+                 跳过 = 操作者裁决（快速迭代通道）：e 不反解，finish 带警告发布 -->
             <template v-else-if="phase === 'selfcheck'">
               <div class="pending">
                 <span v-if="selfcheckRunning">{{ $t('homography.selfcheckRunning') }}</span>
                 <span v-else>{{ $t('homography.selfcheckHint') }}</span>
+              </div>
+              <div v-if="!selfcheckRunning" class="row">
+                <button :disabled="busy" @click="onSelfcheckSkip">{{ $t('homography.selfcheckSkip') }}</button>
               </div>
             </template>
 
@@ -668,6 +672,22 @@ export default {
         this.notify(String(e.message || e), true)
       } finally {
         this.selfcheckRunning = false
+      }
+    },
+    // 跳过斜角自检（操作者裁决，与 finish force 发布同族的快速迭代通道）：
+    // 不跑抓放舞步、e 不反解——模型保留锚定对心常量偏移，finish 会带警告发布
+    async onSelfcheckSkip() {
+      if (!window.confirm(this.$t('homography.selfcheckSkipConfirm'))) return
+      this.message = ''
+      this.busy = true
+      try {
+        const res = await api.homographyStepSkip('selfcheck')
+        this.applyStepResult(res)
+        this.notify(this.$t('homography.selfcheckSkippedNotice'))
+      } catch (e) {
+        this.notify(String(e.message || e), true)
+      } finally {
+        this.busy = false
       }
     },
     // 相位推进后的自动接力（issue #734）：start 后首步 locate 自动归中定位；

@@ -611,7 +611,11 @@ class SweepStep(HomographyStep):
 
 
 class SelfCheckStep(HomographyStep):
-    """斜角自检（必需，issue #1863）：标定后强制自检闸——一次斜角抓放反解锚定偏移 e。
+    """斜角自检（可选增强件，issue #1863）：标定后自检闸——一次斜角抓放反解锚定偏移 e。
+
+    跳过 = 操作者裁决（现场快速迭代通道，与 finish force 发布同族）：e 不反解、
+    ``world_offset_mm`` 不回写，模型世界系保留锚定触摸对心误差（常量偏移，对源/
+    目标同模型的相对抓放一阶相消）；跳过经 skip 留痕日志，finish 以警告复述。
 
     误差链：锚定触摸对心误差 3~5mm 作为常向量 e 烘进模型世界系——视觉测量全带
     +e、抓取吸盘落在块真心 −e 处，放置时偏心块绕工具轴摆动，落点残差
@@ -643,12 +647,21 @@ class SelfCheckStep(HomographyStep):
 
     id = "selfcheck"
     label = "斜角自检"
-    skippable = False
+    skippable = True
 
     async def confirm(self, session: CameraCalibrationSession, payload: dict | None = None) -> dict:
         result = await self._run(session)
         result["step"] = self.id
         return result
+
+    async def skip(self, session: CameraCalibrationSession) -> dict:
+        """跳过斜角自检：不跑抓放舞步、e 不反解（操作者裁决，前端弹确认）。"""
+        self._deps.log(
+            "camera_model_selfcheck_skipped",
+            "斜角自检被跳过（操作者裁决）：锚定对心偏差 e 未反解，模型世界系保留该常量偏移"
+            "（对相对抓放一阶相消）；finish 将以警告复述",
+        )
+        return {"ok": True, "skipped": True, "step": self.id}
 
     def view(self, session: CameraCalibrationSession) -> dict:
         return {
@@ -922,6 +935,11 @@ class ReviewFinishStep(HomographyStep):
                 f"自检未通过被操作者强制发布: 残差 {residual_norm:.2f}mm（阈 {SELF_CHECK_PASS_RESIDUAL_MM}mm），"
                 f"世界偏移 ({model.world_offset_mm[0]:+.2f},{model.world_offset_mm[1]:+.2f})mm",
             )
+        if selfcheck is None:
+            warnings.append(
+                "⚠️ 斜角自检被跳过——锚定对心偏差 e 未反解，模型世界系保留锚定触摸"
+                "对心误差（常量偏移，对相对抓放一阶相消）；跳过为操作者裁决"
+            )
         confirmed_count = solved.confirmed_count
         stored = await asyncio.to_thread(deps.store.publish, model, plane_archives=None, intrinsics_estimate=intrinsics)
         deps.log(
@@ -957,7 +975,7 @@ class ReviewFinishStep(HomographyStep):
 # 其余步骤零改动。issue #734：anchor 前置为 start 旁路动作（不占序列步），新增
 # locate 归中定位步；issue #735：杯尖双触（tip）按领域归属拆出到 calibration/tool/
 # 独立工具标定会话；issue #1863：sweep 与 review 之间新增 selfcheck 斜角自检
-# （必需闸——自检 done 才进 review，未通过则 finish 拒绝发布）。
+# （可选增强件——缺省必跑，跳过 = 操作者裁决留痕警告，未通过则 finish 拒发布）。
 HOMOGRAPHY_SEQUENCE: tuple[type[HomographyStep], ...] = (
     LocateCenterStep,
     SweepStep,
