@@ -81,10 +81,9 @@ def choose_mvs_device(devices: list[MvsDevice], *, serial: str = "", ip: str = "
 
 def _relative_change(previous: tuple[float, float], current: tuple[float, float]) -> float:
     """两组自动档输出的最大相对变化（分母取较大者，避免趋零放大）。"""
-    changes = [
-        abs(cur - prev) / max(abs(cur), abs(prev), 1e-6) for prev, cur in zip(previous, current, strict=True)
-    ]
+    changes = [abs(cur - prev) / max(abs(cur), abs(prev), 1e-6) for prev, cur in zip(previous, current, strict=True)]
     return max(changes)
+
 
 _IMPORT_LOCK = threading.Lock()
 
@@ -290,8 +289,7 @@ class MvsSdkDriver:
                 stable = 0
             previous = current
         raise MvsError(
-            f"自动档在 {_CONVERGE_MAX_FRAMES} 帧内未收敛（曝光/增益持续变化，"
-            f"末值 {previous}）——检查现场光照是否稳定"
+            f"自动档在 {_CONVERGE_MAX_FRAMES} 帧内未收敛（曝光/增益持续变化，末值 {previous}）——检查现场光照是否稳定"
         )
 
     def read_imaging_basis(self) -> ImagingBasis:
