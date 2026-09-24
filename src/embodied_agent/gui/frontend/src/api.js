@@ -204,4 +204,8 @@ export const api = {
   colorCalibSample: (data) => request('POST', '/calibration/color/sample', data),
   colorCalibProfile: (waypoint) => request('GET', `/calibration/color/profile/${encodeURIComponent(waypoint)}`),
   colorCalibDeleteSample: (waypoint, color, index) => request('DELETE', '/calibration/color/sample', { waypoint, color, index }),
+  // 成像基准（#1926 需求 A）：现场一次性标定 + 固定锁定，全机位共用
+  imagingBasisGet: () => request('GET', '/calibration/imaging-basis'),
+  imagingBasisCalibrate: () => request('POST', '/calibration/imaging-basis/calibrate'),
+  imagingBasisClear: () => request('DELETE', '/calibration/imaging-basis'),
 }

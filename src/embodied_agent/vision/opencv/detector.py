@@ -7,7 +7,6 @@ import cv2
 import numpy as np
 
 from embodied_agent.vision.opencv.lighting import BOOSTED_CLOSE_KERNEL, boost_saturation_if_washed
-from embodied_agent.vision.opencv.white_point import normalize_white_point
 
 # 默认 HSV 阈值（H: 0-179, S/V: 0-255）。红色跨越 H=0/179 边界，用两组。
 # 橙/黄边界定在 24/25：gamma 洗白相机的黄色物块实测 H=25（issue #141），
@@ -243,15 +242,12 @@ class ColorDetector:
 
     @staticmethod
     def _preprocess(image: np.ndarray, *, allow_boost: bool) -> tuple[np.ndarray, tuple[int, ...], int | None]:
-        """与颜色无关的预处理：参照白点归一 + 可选洗白增强 + 高斯模糊 + HSV 转换。
+        """与颜色无关的预处理：可选洗白增强 + 高斯模糊 + HSV 转换。
 
-        白点归一（ADR 0031）先行：恒等条件下（无大面积浅色区）才轮到洗白增强
-        判定，两机制不打架；档案路径同走归一——采样与检测同在归一化空间。
         allow_boost: 默认阈值路径（profile=None）允许低饱和自适应增强；
             档案路径传 False，不做 S 增强。返回 (hsv, 图像形状, 闭运算核覆盖)。
         """
         close_kernel: int | None = None
-        image = normalize_white_point(image)
         if allow_boost:
             image, boosted = boost_saturation_if_washed(image)
             if boosted:

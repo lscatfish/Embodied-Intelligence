@@ -52,21 +52,22 @@ _DEDUPE_DIST_PX = 80
 # 碎片过滤下限 = 画面面积 × 比例（1_2 警示牌 1028px² / 6.3MP ≈ 0.016%）。
 # 故意不用"最大候选面积×比例"：坏样本罩住桌面时巨型误检会把下限撑过真块（红托盘被误杀事件）
 _FRAGMENT_IMG_RATIO = 0.0005
-# 同一观察平面的综合色块面积应接近中位数；真实完整色块均落在 ±25%，更偏离的视为局部或异常框。
+# 面积带：按块顶面边长分组，组内自定中位，中位 ±25% 之外的视为局部或异常框。
+# 必须分组（#1926 实测）：30mm 六色与 28mm 三色（青/粉/棕）的像素面积口径本就
+# 不同——28mm 块顶面平整、掩码填充率 0.82~0.98，30mm 色含印刷色格与洗白档、
+# 填充率只有 0.54~0.66；混在一个总体里取中位会被 30mm 组定义，把三个 28mm 色
+# 系统性顶到 1.25~1.30× 带外（现场「青/粉采不出来」的直接原因）。分组后同组
+# 边长相同，直接按像素面积取中位即可。
+# 带宽不能收紧：块高无法测量，第二层块距相机更近（30mm 抬升约 +13~16% 面积），
+# 带宽是「同组不同层」的唯一容差来源。
 _UNIFORM_AREA_MIN_FACTOR = 0.75
 _UNIFORM_AREA_MAX_FACTOR = 1.25
-_UNIFORM_AREA_MIN_COUNT = 3
+_UNIFORM_AREA_MIN_COUNT = 3  # 组内成员数下限；不足即不过滤（中位不稳定）
 
 
-def _normalized_area(color: str, area: float) -> float:
-    """面积归一化（#1812）：像素面积 / 该色顶面边长²。
-
-    六色 30mm 与青/粉/棕 28mm 块顶面像素面积天然差约 0.871 倍，直接按原始
-    面积做「同面积」中位过滤会把小块错排；归一化后同一观察平面的 30/28mm
-    块面积口径一致。第二层块距相机更近、面积更大（约 +13%），仍在 ±25%
-    带内不会被排除；块顶面规格唯一实现在 block_specs.block_edge_m。
-    """
-    return area / block_edge_m(color) ** 2
+def _area_class_mm(color: str) -> int:
+    """块顶面边长分组键（mm）：30mm 六色一组、28mm 青/粉/棕一组。"""
+    return round(block_edge_m(color) * 1000)
 
 
 class DetectionService:
@@ -249,62 +250,62 @@ class DetectionService:
 
         候选来源取并集：该观察位有颜色档案时档案检测（框准、色对）+ 默认阈值检测
         （召回兜底——重做标定的场景正是旧档案已失效，单靠旧范围会把要重采的块漏掉）；
-        同一色块两路都检出时按中心距去重，档案命中优先（猜测色以档案为准）。
-        最后按画面面积比例下限过滤碎片；候选不少于 3 个时，再按**归一化面积**
-        （面积/该色顶面边长²，#1812）中位 ±25% 过滤局部或异常框——30mm 与
-        28mm 块在同一观察平面面积口径一致，第二层块（距相机更近）仍在带内。
+        同一色块两路都检出时按中心距去重，档案命中优先。
+
+        跨色同块认领走检出汇聚点的最近域仲裁（#1871 `_arbitrate_coincident`，与
+        工检 `detect_multi` 同一实现）：猜测色由「块中位 HSV 到各认领色域的归一化
+        距离」决定，不再由扫描序先到先得。实测（#1926）棕块被 ORANGE/RED/BROWN
+        三份档案同时命中，先到先得下标签随该帧哪份档案刚好出轮廓在橙/红/棕之间
+        跳变；最近域判定下棕块稳定归棕、橙块稳定归橙。
+
+        面积带按块顶面边长分组过滤（#1926）：见 `_UNIFORM_AREA_*` 常量注释——
+        30mm 与 28mm 像素面积口径不同，混在一个总体里取中位会把 28mm 三色系统性
+        顶出带外。
         """
-        raw: list[tuple[str, dict, bool]] = []  # (颜色, 检出, 是否档案命中)
         # #1812：六色（托盘色）优先于青/粉/棕——默认粗检下新色与相邻六色同族
-        # （青↔绿、粉↔紫、棕↔红），同像素可能被两色命中；六色先入去重集，
-        # 既有色猜测不被新色抢占（六色相对顺序与九色分域前逐位一致）。
-        # 有档案时档案命中仍全局优先（下方 sort 排前），标定后猜测色以档案为准。
+        # （青↔绿、粉↔紫、棕↔红），同像素可能被两色命中；六色先入同色去重集，
+        # 使同色去重的「档案命中优先」在同一色内稳定，跨色归属交由下方仲裁。
         tray_en = set(TRAY_COLORS_EN)
         scan_order = sorted(self._detector.colors(), key=lambda c: (c not in tray_en, c))
-        for color in scan_order:
-            profile = self._color_profiles.profile_for(waypoint, color) if waypoint else None
-            if profile is not None:
-                for det in self._detector.detect(image, color, profile=profile):
-                    raw.append((color, det, True))
-            for det in self._detector.detect(image, color):
-                raw.append((color, det, False))
+        profiles = {
+            color: (self._color_profiles.profile_for(waypoint, color) if waypoint else None) for color in scan_order
+        }
+        detections: dict[str, list[dict]] = {
+            color: self._detect_union(image, color, profiles[color]) for color in scan_order
+        }
 
-        # 去重：档案命中排前，中心距 < _DEDUPE_DIST_PX 视为同一块
-        kept: list[tuple[str, dict, bool]] = []
-        for color, det, is_profile in sorted(raw, key=lambda t: not t[2]):
-            if all(
-                (det["center_u"] - k[1]["center_u"]) ** 2 + (det["center_v"] - k[1]["center_v"]) ** 2
-                > _DEDUPE_DIST_PX**2
-                for k in kept
-            ):
-                kept.append((color, det, is_profile))
+        # 跨色同块认领仲裁：同块被多色认领时按域距离赢者通吃（就地把输家移出）
+        self._arbitrate_coincident(image, scan_order, detections, profiles)
 
         # 同色嵌套碎片合并（整盘 + 盘中一条的场景），跨色保留（红块压黄托盘是两个目标）
-        by_color: dict[str, list[dict]] = {}
-        for color, det, _ in kept:
-            by_color.setdefault(color, []).append(det)
         contained_free = []
-        for color, dets in by_color.items():
+        for color, dets in detections.items():
             kept_ids = {id(d) for d in ColorDetector.drop_contained(dets)}
             contained_free.extend((color, d) for d in dets if id(d) in kept_ids)
 
         if not contained_free:
             return []
-        img_area = image.shape[0] * image.shape[1]
-        floor = img_area * _FRAGMENT_IMG_RATIO
+        floor = image.shape[0] * image.shape[1] * _FRAGMENT_IMG_RATIO
         area_candidates = [(color, det) for color, det in contained_free if det["area"] >= floor]
-        if len(area_candidates) >= _UNIFORM_AREA_MIN_COUNT:
-            reference_norm = median(_normalized_area(color, det["area"]) for color, det in area_candidates)
-            area_candidates = [
+
+        # 面积带按块顶面边长分组过滤（见 _UNIFORM_AREA_* 注释）：组内成员不足即整组放行
+        by_class: dict[int, list[tuple[str, dict]]] = {}
+        for color, det in area_candidates:
+            by_class.setdefault(_area_class_mm(color), []).append((color, det))
+        filtered: list[tuple[str, dict]] = []
+        for group in by_class.values():
+            if len(group) < _UNIFORM_AREA_MIN_COUNT:
+                filtered.extend(group)
+                continue
+            reference = median(det["area"] for _, det in group)
+            filtered.extend(
                 (color, det)
-                for color, det in area_candidates
-                if reference_norm * _UNIFORM_AREA_MIN_FACTOR
-                <= _normalized_area(color, det["area"])
-                <= reference_norm * _UNIFORM_AREA_MAX_FACTOR
-            ]
+                for color, det in group
+                if reference * _UNIFORM_AREA_MIN_FACTOR <= det["area"] <= reference * _UNIFORM_AREA_MAX_FACTOR
+            )
 
         candidates = []
-        for color, det in area_candidates:
+        for color, det in filtered:
             candidates.append(
                 {
                     "index": len(candidates),

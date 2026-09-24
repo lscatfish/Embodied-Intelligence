@@ -296,6 +296,49 @@ class VisionService:
         """当前实际接线是否支持本地颜色标定。"""
         return self._opencv_backend is not None
 
+    def imaging_basis_available(self) -> bool:
+        """当前采图后端是否支持成像基准标定。
+
+        只有 MVS 直连采图能读相机节点；VM 采图的曝光/白平衡由 VisionMaster 内部
+        管理，PC 侧无节点可写（与颜色标定能力同款声明式判定）。
+        """
+        return bool(getattr(self._frame_source, "imaging_basis_available", False))
+
+    def _require_imaging_basis(self) -> None:
+        if not self.imaging_basis_available():
+            raise RuntimeError("当前采图后端不支持成像基准标定（需 MVS SDK 直连采图）")
+
+    def imaging_basis(self) -> dict | None:
+        """当前生效的成像基准（None = 自动档模式：相机连续自动 + 每拍先收敛）。"""
+        self._require_imaging_basis()
+        basis = self._frame_source.imaging_basis
+        return basis.to_dict() if basis is not None else None
+
+    async def calibrate_imaging_basis(self) -> dict:
+        """现场一次性标定并锁定成像基准（issue #1926 需求 A）。
+
+        用户主动触发；此刻相机应对着台面白纸/板面。标定后自动档关闭、全机位套用
+        这份固定值，颜色档案跨帧跨机位才长期有效。
+        """
+        self._require_imaging_basis()
+        basis = await self._frame_source.capture_imaging_basis()
+        if self._logger is not None:
+            self._logger.log(
+                "imaging_basis",
+                f"成像基准已标定并锁定：曝光 {basis.exposure_us:.0f}µs / 增益 {basis.gain_db:.2f}dB / "
+                f"白平衡 R{basis.white_balance['Red']} G{basis.white_balance['Green']} B{basis.white_balance['Blue']}",
+                level="info",
+            )
+        return basis.to_dict()
+
+    async def clear_imaging_basis(self) -> bool:
+        """删除成像基准档案并解锁定（回自动档模式）。返回是否原本存在档案。"""
+        self._require_imaging_basis()
+        removed = await self._frame_source.clear_imaging_basis()
+        if self._logger is not None and removed:
+            self._logger.log("imaging_basis", "成像基准已删除，相机回自动档模式", level="info")
+        return removed
+
     def position_prior_colors(self, required_colors: dict[str, set[str]]) -> dict[str, set[str]]:
         """返回各观察位可用于建立位置先验的颜色。
 

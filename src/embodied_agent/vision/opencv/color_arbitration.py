@@ -25,8 +25,6 @@ import math
 import cv2
 import numpy as np
 
-from embodied_agent.vision.opencv.white_point import normalize_white_point
-
 # 同块判定：两认领多边形交叠率（交集面积 / 较小者面积）≥ 该值视为同一物理色块
 ARBITRATE_OVERLAP_RATIO = 0.7
 # 色相环形周长（OpenCV H: 0-179）
@@ -100,8 +98,8 @@ def group_coincident_claims(claims: list[tuple[str, dict]]) -> list[list[tuple[s
 
 
 def blurred_hsv(image_bgr: np.ndarray) -> np.ndarray:
-    """仲裁取值与采样/检测同源：参照白点归一（ADR 0031）+ 高斯模糊后转 HSV。"""
-    return cv2.cvtColor(cv2.GaussianBlur(normalize_white_point(image_bgr), (5, 5), 0), cv2.COLOR_BGR2HSV)
+    """仲裁取值与采样/检测同源（同一张原图 + 同一模糊核）后转 HSV。"""
+    return cv2.cvtColor(cv2.GaussianBlur(image_bgr, (5, 5), 0), cv2.COLOR_BGR2HSV)
 
 
 def median_hsv_in_polygon(hsv: np.ndarray, corners_px) -> tuple[int, int, int]:
