@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 
 from embodied_agent.runtime_config import RuntimeConfigError, RuntimeConfigItem
+from embodied_agent.vision.opencv.white_point import normalize_white_point
 
 try:
     import cv2
@@ -89,7 +90,7 @@ def sample_color_region(
     if contour is None and rect is None:
         raise ValueError("必须提供 contour 或 rect 之一")
 
-    blurred = cv2.GaussianBlur(image, (5, 5), 0)
+    blurred = cv2.GaussianBlur(normalize_white_point(image), (5, 5), 0)
     hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
 
     if contour is not None:
