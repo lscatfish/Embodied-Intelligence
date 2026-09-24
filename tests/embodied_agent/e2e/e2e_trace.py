@@ -27,7 +27,7 @@ payload          事件负载（见各消费方）
 geometry_published / step_started / source_observed / target_observed / pick /
 place / release / recheck / judge_move / step_finished / error / run_finished
 ——直驱 harness 只在 ``execute_one`` 步边界发射（收敛口径，见
-test_task2_parsed_flow.run_parsed_tasks）；词表全集供后续细粒度接入。
+test_task2_sim_chain.run_parsed_tasks）；词表全集供后续细粒度接入。
 二进制图片绝不入 JSONL：只记路径 + fingerprint（``image_fingerprint`` sha256
 前 16 位）。
 """

@@ -58,9 +58,12 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import shutil
+import subprocess
 import sys
 import traceback
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -84,7 +87,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "speech"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simulator"))
 
 from calibration_replay import replay_bj1_calibration  # noqa: E402
-from e2e_trace import E2ETraceWriter  # noqa: E402
+from e2e_trace import E2ETraceWriter, image_fingerprint  # noqa: E402
 from judge_actions import JudgeAction, apply_judge_action  # noqa: E402
 from linked_rig_testkit import (  # noqa: E402
     BJ1_LAYOUT_FIXTURE_ROOT,
@@ -94,23 +97,20 @@ from linked_rig_testkit import (  # noqa: E402
 )
 from render_testkit import webgl_available  # noqa: E402
 from speech_testkit import FakeSpeechClient  # noqa: E402
-from step_testkit import FakeCompensation, MockAI  # noqa: E402
-from test_bj1_layout_rig import default_runtime_config_root  # noqa: E402
-from test_task2_parsed_flow import (  # noqa: E402
-    SIX_PLUS_ZERO,
-    _fail_with_diagnostics,
-    _prior_builder,
-    run_parsed_tasks,
-)
+from step_testkit import FakeCompensation, MockAI, drive_orchestrator  # noqa: E402
 from trace_recorder import TraceRecorder  # noqa: E402
 
 from embodied_agent.agent.context import AgentContext  # noqa: E402
 from embodied_agent.agent.evidence import EvidenceStore  # noqa: E402
+from embodied_agent.agent.orchestrator import AgentOrchestrator  # noqa: E402
 from embodied_agent.agent.registry import task2_factory  # noqa: E402
+from embodied_agent.agent.state import AgentState  # noqa: E402
+from embodied_agent.agent.tasks.assembly.prior import AssemblyPositionPriorBuilder  # noqa: E402
 from embodied_agent.agent.tasks.assembly.report import summarize_steps  # noqa: E402
 from embodied_agent.agent.tasks.base import HaltRequired  # noqa: E402
 from embodied_agent.agent.tasks.observation_stations import ObservationStationStore  # noqa: E402
 from embodied_agent.agent.workspace import AssemblyWorkspace  # noqa: E402
+from embodied_agent.ai.models import AssemblyTask  # noqa: E402
 from embodied_agent.motion.configuration import MotionConfigurationRepository  # noqa: E402
 from embodied_agent.motion.executor import MotionManager  # noqa: E402
 from embodied_agent.speech.client.announcer import Announcer  # noqa: E402
@@ -160,6 +160,17 @@ _S4_TRAY_OFFSET = (-0.150, 0.0)  # 2026-09-24 新示教位重标定（主位 2 �
 # （v 半宽 0.098 / u 半宽 0.147，实机 FOV 47.9° 投影验证）
 _S5_DECOY_TRAY_LOCAL = (0.05, 0.13)
 
+# 六步入槽卡（issue 定稿，逐字照抄不许改，#1851；2026-09-25 e2e 合并自
+# test_task2_parsed_flow 内联）
+SIX_PLUS_ZERO = (
+    AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+    AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红"),
+    AssemblyTask(seq=3, block_color="橙", target_kind="tray", target_color="蓝"),
+    AssemblyTask(seq=4, block_color="蓝", target_kind="tray", target_color="紫"),
+    AssemblyTask(seq=5, block_color="黄", target_kind="tray", target_color="橙"),
+    AssemblyTask(seq=6, block_color="紫", target_kind="tray", target_color="绿"),
+)
+
 # S5 五步卡（去 seq=6 紫→绿——紫块作同色诱饵不在源区）
 S5_FIVE_STEPS = SIX_PLUS_ZERO[:5]
 
@@ -174,6 +185,153 @@ def _real_fov_deg(runtime_config_root: Path) -> float:
     fov = 2.0 * math.degrees(math.atan((3072 / 2.0) / fx))
     assert 40.0 <= fov <= 80.0, f"实机 FOV {fov:.2f}° 超出 sim 可调范围 [40,80]°"
     return fov
+
+
+# ─── 共享驱动件（2026-09-25 e2e 合并：自 test_task2_parsed_flow/test_bj1_layout_rig
+# 内联——本文件是 e2e 唯一测试，驱动不再跨测试文件共享） ───
+
+
+def default_runtime_config_root() -> Path | None:
+    """主仓库 runtime_config 根（gitignored 本地资产）定位；找不到返回 None。
+
+    优先环境变量 EMBODIED_RUNTIME_CONFIG（指向 runtime_config 目录本身）；
+    缺省经 `git rev-parse --git-common-dir` 定位主仓库根再拼 runtime_config
+    （worktree 内运行时 common-dir 即主仓库 .git）。目录不存在 → None（整组
+    skip 的守卫条件，口径同 webgl_available 门控）。
+    """
+    env = os.environ.get("EMBODIED_RUNTIME_CONFIG")
+    if env:
+        root = Path(env)
+        return root if root.is_dir() else None
+    try:
+        cwd = Path(__file__).resolve().parent
+        proc = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+            cwd=cwd,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # git 输出相对子进程 CWD，必须以该 CWD 为基准 resolve（worktree 下为绝对路径）
+    common_dir = (cwd / proc.stdout.strip()).resolve()
+    root = common_dir.parent / "runtime_config"
+    return root if root.is_dir() else None
+
+
+async def run_parsed_tasks(
+    runner,
+    tasks,
+    *,
+    motion,
+    workspace,
+    prior_builder,
+    world,
+    trace: E2ETraceWriter | None = None,
+    judge: Mapping[int, Sequence[JudgeAction]] | None = None,
+) -> tuple:
+    """测试侧驱动（不进生产）：清局 → 开局建图 → 逐条 execute_one，收集 StepOutcome。
+
+    建图步对齐 start() 生产前置（task.py 在拍照解析后调 ``_position_prior.build``；
+    直驱跳过 start() 则须显式补——否则 tray_constellation 空，搜索恢复的
+    resolve_recovery 恒 NO_PRIOR 中止）。建图走缺省 DEFAULT_TRAY_MAPPING_STATION
+    （target_area_obs 主位，真机示教原值——主位不可见的槽建不了图，如实暴露）。
+
+    trace（#1852）：给定时发射 JSONL 事件——收敛口径：只在 ``execute_one`` 步
+    边界发射（内部不侵入），事件集 run_started/step_started/judge_move/
+    step_finished/error/run_finished。judge：裁判动作按步序号映射
+    ``{seq: [action, ...]}``——该步 execute_one 前按序执行。
+    """
+    workspace.reset_game()
+    if trace is not None:
+        await trace.emit("run_started", source="harness", payload={"steps": len(tasks)})
+    await prior_builder.build(list(tasks), motion=motion)
+    outcomes = []
+    total = len(tasks)
+    for task in tasks:
+        if trace is not None:
+            await trace.emit(
+                "step_started",
+                source=task.block_color,
+                seq=task.seq,
+                payload={"target_kind": task.target_kind, "target_color": task.target_color},
+            )
+        for action in (judge or {}).get(task.seq, ()):
+            assert trace is not None, "judge 动作须传 trace（裁判留痕是 #1852 契约）"
+            await apply_judge_action(action, world=world, trace=trace)
+        try:
+            outcomes.append(await runner.execute_one(task, total, motion=motion))
+        except BaseException as exc:
+            if trace is not None:
+                await trace.emit("error", source="harness", seq=task.seq, payload={"error": repr(exc)})
+            # 诊断留痕（HaltRequired 等中止整卡的异常路径：dump 已完成步后原样重抛）
+            finished = "\n".join(
+                f"seq={o.seq} {o.source_color}→{o.target_kind}:{o.target_color} {o.status} {o.reason}" for o in outcomes
+            )
+            print(f"[halt-diag] 中止于 seq={task.seq}\n=== 已完成步 ===\n{finished}")
+            raise
+        if trace is not None:
+            outcome = outcomes[-1]
+            images = [
+                {"path": path, "fingerprint": await asyncio.to_thread(image_fingerprint, path)}
+                for path in outcome.image_evidence
+            ]
+            await trace.emit(
+                "step_finished",
+                source=outcome.source_color,
+                seq=outcome.seq,
+                payload={
+                    "status": outcome.status,
+                    "reason": outcome.reason,
+                    "target_kind": outcome.target_kind,
+                    "target_color": outcome.target_color,
+                    "recovery": outcome.recovery,
+                    "images": images,
+                },
+            )
+    if trace is not None:
+        report = summarize_steps(total, tuple(outcomes))
+        await trace.emit(
+            "run_finished",
+            source="harness",
+            payload={
+                "status": report.status.value,
+                "completed": report.completed,
+                "uncompleted": report.uncompleted,
+            },
+        )
+    return tuple(outcomes)
+
+
+def _prior_builder(ns):
+    """开局建图器（公开深模块窄构造——runner 私有实例不可触，测试侧同参重建）。"""
+    return AssemblyPositionPriorBuilder(
+        robot=ns.ctx.robot,
+        vision=ns.ctx.vision,
+        workspace=ns.ctx.workspace,
+        log=lambda action, message, level="info": ns.ctx.log("agent", action, message, level),
+        cancel=ns.ctx.cancel,
+    )
+
+
+def _fail_with_diagnostics(ns, outcomes: tuple, world, headline: str) -> None:
+    """失败诊断：dump recorder 全量 + outcomes + 世界真值。"""
+    logs = [f"{module}.{action}: {data}" for module, action, data in ns.recorder.entries]
+    steps = [
+        f"seq={o.seq} {o.source_color}→{o.target_kind}:{o.target_color} status={o.status} reason={o.reason}"
+        for o in outcomes
+    ]
+    truth = [f"{b.color.value:8s} x={b.x:.4f} y={b.y:.4f} z={b.z:.4f} state={b.state.value}" for b in world.blocks]
+    pytest.fail(
+        f"{headline}\n=== 步骤结果 ===\n"
+        + "\n".join(steps)
+        + "\n=== 世界真值 ===\n"
+        + "\n".join(truth)
+        + "\n=== 全量日志 ===\n"
+        + "\n".join(logs)
+    )
 
 
 def _camera_xy(world, pose: RobotPose) -> tuple[float, float]:
@@ -962,3 +1120,253 @@ def _assert_partial_visibility(
     assert len(wide_visible) == expected_wide, (
         f"wide 位可见槽数 {len(wide_visible)}（{wide_visible}）≠ 期望 {expected_wide}——场景几何契约破坏"
     )
+
+
+# ═══ 总决赛场景（2026-09-25 e2e 合并：自 test_finals_assembly 折叠——九块 rig +
+# orchestrator 全链 + 报告/播报契约 + 叠放真值；rig 升级为实机数据口径） ═══
+
+# 单叠放 1+1 指令（issue #1819）：蓝入黄槽 + 青叠蓝。叠放步 target_color 是承载
+# 方块色（蓝，已入槽底层块）；依赖解析要求承载步先行（seq=1 是 seq=2 的承载）。
+ASSEMBLY_1_1 = (
+    AssemblyTask(seq=1, block_color="蓝", target_kind="tray", target_color="黄"),
+    AssemblyTask(seq=2, block_color="青", target_kind="block", target_color="蓝"),
+)
+
+# 九块散摆（3×3、间距 0.06m，源区 obs 相机落点为中心；追加青/粉/棕三色——
+# 实机 FOV 47.9° 下块顶四角完整落帧，口径同六块 _BLOCK_SCATTER_OFFSETS）
+_BLOCK_SCATTER_OFFSETS_NINE: dict[BlockColor, tuple[float, float]] = {
+    **_BLOCK_SCATTER_OFFSETS,
+    BlockColor.CYAN: (-0.12, 0.0),
+    BlockColor.PINK: (0.12, 0.0),
+    BlockColor.BROWN: (0.0, 0.0),
+}
+
+# 完成条件轮询上限（秒）：两步全流程含渲染预计 30~120s（硬顶 220s）
+_COMPLETION_TIMEOUT_S = 200.0
+
+
+def _reset_scene_nine(ns) -> None:
+    """世界重摆：bj1-3 九块布局重锚 + 九块紧凑散摆（源区落点为中心）+ 托盘居中 +
+    任务卡搬离目标区主位帧。
+
+    卡片必须出帧：任务卡印刷含六色方格图案，重锚默认把卡随托盘组搬到 target obs
+    视野内——颜色档案/建图会把卡片印刷色误认槽色（2026-09-25 首跑实测：建图只出
+    1 基准、板拟合失败、放置目标被坏先验偏移到邻槽）。搬运走 apply_layout 同款
+    公开字段直写（SimWorld 无卡片 setter）。"""
+    world = ns.rig.world
+    data = load_layout_fixture("bj1-3", layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=True)
+    data = reanchor_layout_to_waypoints(data, world, ns.rig.waypoints)
+    world.apply_layout(data)
+    world.apply_block_heights({block.color: DEFAULT_BLOCK_HEIGHT for block in world.blocks})
+    # 任务卡搬到台面角落（局部系 (0.42,±)，主位帧外——帧半宽 0.147/0.098，距相机
+    # 落点 ≈0.4m；台面半界 0.6 内）
+    for card, (cx, cy) in zip(world.task_cards, ((0.42, 0.42), (0.42, 0.30)), strict=False):
+        card.x, card.y = cx, cy
+    src_pose = _waypoint_pose(ns, SOURCE_AREA_OBS)
+    src_cam = _camera_xy(world, src_pose)
+    for color, off in _BLOCK_SCATTER_OFFSETS_NINE.items():
+        lx, ly = _base_to_local(world, src_cam[0] + off[0], src_cam[1] + off[1])
+        block = next(b for b in world.blocks if b.color is color)
+        world.set_block_pose(block, lx, ly, 0.0)
+    world.step(10)
+    tgt_pose = _waypoint_pose(ns, TARGET_AREA_OBS)
+    tgt_cam = _camera_xy(world, tgt_pose)
+    tx, ty = _base_to_local(world, tgt_cam[0], tgt_cam[1])
+    world.set_tray_pose(tx, ty, 0.0)
+    world.step(10)
+
+
+async def _sample_colors_nine(ns) -> None:
+    """颜色档案：源区主位九色（青/粉/棕含）+ 目标区主位六槽色（口径同 _sample_colors）。"""
+    backend = ns.rig.backend
+    await ns.rig.robot_service.goto_waypoint(SOURCE_AREA_OBS)
+    frame = await ns.rig.vision.capture_task_card()
+    image = await asyncio.to_thread(cv2.imread, frame)
+    source_colors = [*(to_en(c) for c in TRAY_COLORS_ZH), "CYAN", "PINK", "BROWN"]
+    dets = await asyncio.to_thread(backend.detect_multi_sync, frame, source_colors, None)
+    for color_en, (detections, _profile) in dets.items():
+        if not detections:
+            continue  # 主位不可见即无档案——操作员现场同样采不到，如实空缺
+        sample = sample_color_region(image, contour=np.array(detections[0]["corners_px"], dtype=np.int32))
+        backend.color_profiles.add_sample(SOURCE_AREA_OBS, color_en, sample)
+    await ns.rig.robot_service.goto_waypoint(TARGET_AREA_OBS)
+    frame = await ns.rig.vision.capture_task_card()
+    image = await asyncio.to_thread(cv2.imread, frame)
+    tray_dets = await asyncio.to_thread(backend.detect_multi_sync, frame, [to_en(c) for c in TRAY_COLORS_ZH], None)
+    for color_en, (detections, _profile) in tray_dets.items():
+        if not detections:
+            continue
+        sample = sample_color_region(image, contour=np.array(detections[0]["corners_px"], dtype=np.int32))
+        backend.color_profiles.add_sample(TARGET_AREA_OBS, color_en, sample)
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def finals_rig(chain_rig, tmp_path_factory, runtime_config_root: Path):
+    """总决赛九块 rig：bj1-3 布局 + runtime 航点重锚 + 实机 FOV + chain_rig 标定
+    产物移植（渲染 FOV 与模型基准同参自洽）+ AgentContext/orchestrator（fake 仅
+    AI/语音）。
+
+    双 rig 口径（#1850）：apply_layout 有块集一致性校验，六块标定世界无法原地切
+    九块布局——标定产物经 CameraModelStore 持久化文件跨 rig 移植（copy + 显式
+    backend.reload，公开接口）。
+    """
+    base_dir = tmp_path_factory.mktemp("finals")
+    rig = await start_linked_rig(
+        base_dir, layout_name="bj1-3", runtime_root=runtime_config_root, fov_deg=chain_rig.fov_deg
+    )
+    rig.config.speed_gear_hover = "FAST"
+    rig.config.speed_gear_descend = "FAST"
+    rig.config.speed_gear_ascend = "FAST"
+    rig.config.speed_gear_travel = "FAST"
+    rig.config.speech_assets_dir = str(base_dir)
+    rig.config.vision_backend = "opencv"
+    rig.config.image_dir = str(rig.image_dir)
+    # 标定产物移植（chain_rig 发布文件覆盖合成基线 + 显式重载）
+    shutil.copyfile(chain_rig.rig.store.path, rig.store.path)
+    rig.backend.reload()
+    transplanted = await asyncio.to_thread(rig.store.load)
+    assert transplanted is not None and transplanted.plane_archives is not None, "标定产物移植失败"
+
+    stations_file = base_dir / "observation_stations.json"
+    await asyncio.to_thread(shutil.copyfile, runtime_config_root / "observation_stations.json", stations_file)
+
+    speech = FakeSpeechClient()
+    recorder = TraceRecorder()
+    ctx = AgentContext(
+        config=rig.config,
+        speech=speech,
+        announcer=Announcer(speech),
+        vision=rig.vision,
+        robot=rig.robot_service,
+        motion=MotionManager(
+            MotionConfigurationRepository.create(base_dir / "motion_assignments.json"),
+            rig.robot_service,
+        ),
+        ai=MockAI(intent="task2", assembly_tasks=[]),  # 场景测试内按卡覆写
+        workspace=AssemblyWorkspace(
+            FakeCompensation(),
+            log=lambda domain, event, message: recorder.log(domain, event, message),
+        ),
+        evidence=EvidenceStore(str(base_dir / "evidence")),
+        stations=ObservationStationStore(str(stations_file)),
+        gui=None,
+        logger=recorder,
+    )
+    ns = SimpleNamespace(
+        rig=rig,
+        ctx=ctx,
+        orch=AgentOrchestrator(ctx),
+        recorder=recorder,
+        speech=speech,
+        base_dir=base_dir,
+        evidence_dir=base_dir / "evidence",
+        image_dir=rig.image_dir,
+    )
+    _reset_scene_nine(ns)
+    await _sample_colors_nine(ns)
+    yield ns
+    await ctx.announcer.close()
+    await rig.aclose()
+
+
+def _load_report(evidence_dir: Path) -> dict:
+    reports = sorted(evidence_dir.glob("report_task2_*.json"))
+    assert len(reports) == 1, f"期望恰一份任务二报告，得到 {len(reports)}"
+    return json.loads(reports[0].read_text(encoding="utf-8"))
+
+
+def _load_assembly_json(evidence_dir: Path) -> dict:
+    files = sorted(evidence_dir.glob("assembly_*.json"))
+    assert files, "缺少解析后的装配指令 JSON"
+    return json.loads(files[-1].read_text(encoding="utf-8"))
+
+
+@pytest.mark.timeout(220)  # 两步全流程（建档+抓放+叠放复检）预计 30~120s
+@pytest.mark.xfail(reason="单基准建图下放置槽格错位一格（#1935）：蓝→黄落到蓝槽、黄槽空置", strict=True)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_finals_single_stack(finals_rig, wait_until) -> None:
+    """总决赛单叠放 1+1（orchestrator 全链）：蓝入黄槽 + 青叠蓝全成功——整卡
+    report completed=2、引擎青块精确承载蓝块顶（蓝在黄槽）、播报含叠放步预告、
+    报告叠放步 target_kind/dependency_seq 契约（#1844）。
+
+    装配在实机数据 rig（runtime 航点 + 实机 FOV + 真实标定回放模型）上跑
+    orchestrator 全链（唤醒 → 意图 → start() 建档 → 抓放 → 报告），叠放复检走
+    生产默认门（#1819 修复后各门余量充足）。持块中止按设计停 ERROR 待人工
+    （HaltRequired 口径）——成功回 IDLE，两者都是整卡终态，都放行到结果断言。
+    """
+    stack = finals_rig
+    images_before = set(stack.image_dir.glob("00_*"))
+    stack.ctx.ai = MockAI(intent="task2", assembly_tasks=list(ASSEMBLY_1_1))
+
+    async with drive_orchestrator(stack.orch):
+        await stack.speech.emit_wakeup()
+        assert stack.orch.state is AgentState.WAITING
+        await stack.speech.emit_asr("开始装配")
+        await wait_until(
+            lambda: (
+                any(stack.evidence_dir.glob("report_task2_*"))
+                and stack.orch.state in (AgentState.IDLE, AgentState.ERROR)
+            ),
+            timeout=_COMPLETION_TIMEOUT_S,
+        )
+
+    # CAPTURE 真到达仿真（任务流多次拍照落盘新渲染图）
+    assert set(stack.image_dir.glob("00_*")) - images_before
+
+    # 诊断：任务未全成功时 dump 报告/全量日志/播报
+    if not any(f.endswith("task_done.wav") for f in stack.speech.files):
+        _report = _load_report(stack.evidence_dir)
+        _logs = [f"{m}.{a}: {d}" for m, a, d in stack.recorder.entries]
+        pytest.fail(
+            "任务未全成功：\n"
+            + json.dumps(_report, ensure_ascii=False, indent=2)
+            + "\n=== 全量日志 ===\n"
+            + "\n".join(_logs)
+            + "\n=== 播报 ===\n"
+            + "\n".join(stack.speech.spoken)
+        )
+
+    # 播报：总起句含动态步数 2；步首预告两句按任务序（叠放步文案「叠放到」）
+    opening = [s for s in stack.speech.spoken if "装配指令" in s]
+    assert opening == ["识别完成，我将执行以下装配指令，共 2 步。"]
+    previews = [s for s in stack.speech.spoken if s.startswith("第") and "放到" in s]
+    assert previews == [
+        "第1步，把蓝方块放到黄托盘上。",
+        "第2步，把青方块叠放到蓝方块上。",
+    ]
+
+    # 引擎真值：蓝 IN_SLOT 黄槽；青精确承载蓝顶（底高差 = 块高，XY 亚毫米）
+    world = stack.rig.world
+    blue = next(b for b in world.blocks if b.color is BlockColor.BLUE)
+    cyan = next(b for b in world.blocks if b.color is BlockColor.CYAN)
+    assert blue.state is BlockState.IN_SLOT, "蓝未入槽"
+    assert world.tray.slot_at(blue.x, blue.y) is BlockColor.YELLOW, "蓝槽位不匹配"
+    assert world.tray.slot_at(cyan.x, cyan.y) is BlockColor.YELLOW, "青未落在黄槽 footprint 内"
+    assert abs((cyan.z - blue.z) - DEFAULT_BLOCK_HEIGHT) < 0.002, (
+        f"青底高未贴蓝顶：底高差 {(cyan.z - blue.z) * 1000:.2f}mm（期望 {DEFAULT_BLOCK_HEIGHT * 1000:.0f}mm）"
+    )
+    assert math.hypot(cyan.x - blue.x, cyan.y - blue.y) < 0.001, "青蓝 XY 偏差超 1mm"
+
+    # 工作区公开接口：蓝入黄槽已确认、青叠放占用蓝承载顶（不计入槽）
+    assert stack.ctx.workspace.placement_of("蓝") == "黄"
+    assert stack.ctx.workspace.is_tray_occupied("黄")
+    assert stack.ctx.workspace.placement_of("青") is None
+    assert stack.ctx.workspace.is_support_occupied("蓝")
+
+    # 整卡报告：completed=2 / uncompleted=0；叠放步 target_kind=block 契约
+    report = _load_report(stack.evidence_dir)
+    assert report["success"] is True
+    assert report["status"] == "completed"
+    assert report["card_total"] == 2
+    assert report["completed"] == 2
+    assert report["uncompleted"] == 0
+    assert [s["status"] for s in report["steps"]] == ["completed"] * 2
+    stack_step = report["steps"][1]
+    assert stack_step["target_kind"] == "block"
+    assert stack_step["target_color"] == "蓝"
+    # dependency_seq 契约（#1844）：block 目标步（含成功）携带承载步骤序号
+    assert stack_step["dependency_seq"] == 1
+    # 解析 JSON：四字段契约 + 叠放步 target_kind=block
+    parsed = _load_assembly_json(stack.evidence_dir)
+    assert parsed["card_total"] == 2
+    assert [t["target_kind"] for t in parsed["tasks"]] == ["tray", "block"]
