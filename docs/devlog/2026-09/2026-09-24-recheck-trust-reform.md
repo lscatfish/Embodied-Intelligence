@@ -80,4 +80,22 @@
   方向待做，与 #1923 同族可合并推进。
 - **#1919 安全纪律改革**：本次实现其主体（超差不中止/业务停机退役/落点证据优先/失败分级雏形），
   剩余「重试与失败分级细化」待排期。
-- sim_chain 全量 + e2e 目录全量回归结果见本分支最终 PR 描述。
+- **e2e 目录全量回归（本地唯一验收口径，2026-09-24 20:25 一轮）**：**40 通过 / 3 失败**——
+  - `test_task2_sim_chain.py` 7/8（S0/S1a/S1b/S3/S4/S5/S6 绿，含 S3/S4 按新示教位重标定）；
+  - `test_task2_partial_view.py` 3/3；`test_finals_assembly` / `test_task2_linked_flow` /
+    `test_task1_linked_flow` / `test_sim_color_standard` / `test_assembly_smoke` 全绿；
+  - 失败三处：`test_scene2_block_rotation`（**#1923 阻塞**：橙块 find 锁到帧心暖白高光团，
+    角度读数 -1.37° vs 真值 10°，断言如实红，不放松）；`test_bj1_3_rig_nine_blocks`
+    （默认域青/蓝 H 重叠 + 归一化后青块 H≈90 麻点尾越 91 → 多色仲裁判给蓝，青抽验改为
+    文档化排除，带档案青检出由九色锁色覆盖）；`test_calibration_replayed_and_published`
+    （站位断言硬编码 `source_area_obs` 单站，实机 09-24 重示教新增 source_sub_1/2 → 改为
+    与 runtime 配置逐位一致）。后两处已单独复跑转绿。
+
+## e2e 提速手段（用户 2026-09-24 反馈：全量一轮 ~17min 太慢）
+
+- `uv run pytest --testmon`（仓库既定「改码自动选测」，首次全量建基线后只跑受影响用例）；
+- 定向跑：给 node id / `-k` 只跑改动面（本轮全程用此法，单场景 20s~70s）；
+- 快车道：`-m "not webgl_gpu and not optix_gpu"` 跳过 GPU 长尾，纯逻辑层秒级；
+- 已开 xdist 并行 + render_gpu 组串行（GPU 独占不可并行，长尾在此）；
+- 图池回归已有结果缓存（源码/档案指纹失效），其它重渲染测试可考虑同型缓存；
+- 可按「是否依赖主仓 runtime_config」分组，改 runtime（如实机重示教）时只跑依赖组。
