@@ -50,10 +50,12 @@ class TestNormalizeWhitePoint:
         assert np.array_equal(out, img)
 
     def test_block_color_stable_across_casts(self):
-        """同一场景两种成像条件（暖偏+亮 / 冷偏+暗）归一后块 HSV 差距收敛——
-        自动曝光/白平衡漂移在归一化空间抵消（2026-09-24 实机漂移 ±10~20 DN 实测）。"""
-        warm = _scene((200, 215, 235), block_bgr=(30, 170, 30))
-        cold = _scene((235, 205, 190), block_bgr=(50, 195, 50))
+        """同一基础场景施加两组成像增益（暖+亮 / 冷+暗，模拟自动曝光+白平衡
+        联动的全帧通道缩放）——归一后块 HSV 差距收敛（2026-09-24 实机漂移
+        ±10~20 DN 实测）。"""
+        base = _scene((210, 218, 226)).astype(np.float32)
+        warm = np.clip(base * (1.10, 1.02, 0.92), 0, 255).astype(np.uint8)
+        cold = np.clip(base * (0.88, 0.95, 1.12), 0, 255).astype(np.uint8)
         before = max(abs(a - b) for a, b in zip(_block_hsv(warm), _block_hsv(cold), strict=True))
         after = max(
             abs(a - b)
