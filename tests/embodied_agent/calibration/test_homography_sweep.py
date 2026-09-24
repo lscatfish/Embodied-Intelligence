@@ -54,7 +54,7 @@ from camera_model_testkit import (  # noqa: E402
 )
 from color_testkit import EN_RED  # noqa: E402
 
-from embodied_agent.calibration.homography.locate import auto_grid_steps_mm  # noqa: E402
+from embodied_agent.calibration.homography.locate import ROUGH_OFFSET_M, auto_grid_steps_mm  # noqa: E402
 from embodied_agent.calibration.homography.sweep import HomographySessionError  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
@@ -689,6 +689,31 @@ async def test_locate_centers_with_rough_jacobian(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_locate_lifts_from_anchor_in_place(tmp_path):
+    """贴块直上（现场裁决 2026-09-25）：obs 首 confirm 从 anchor 位直上观测高度——
+    XY 保持锚定处（不回示教观察位）、Z/姿态取示教观察位；偏移帧以首帧实测位姿为
+    基准（三点样本同基准连续，扫点点位恒等式不被破坏）。"""
+    service, robot, _store = _make_service(tmp_path)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+
+    await service.confirm_step("locate")  # obs：直上 + 首帧
+
+    lift = robot.moves[-1]
+    assert lift.z == pytest.approx(SWEEP_OBS.z)
+    assert lift.quaternion == SWEEP_OBS.quaternion
+    assert lift.x == pytest.approx(ANCHOR_POSE.x)  # XY 不动，不回示教观察位
+    assert lift.y == pytest.approx(ANCHOR_POSE.y)
+    assert (lift.x, lift.y) != (SWEEP_OBS.x, SWEEP_OBS.y)
+
+    await service.confirm_step("locate")  # offset_x：首帧基准 + X 偏移
+
+    offset_move = robot.moves[-1]
+    assert offset_move.x == pytest.approx(ANCHOR_POSE.x + ROUGH_OFFSET_M)
+    assert offset_move.y == pytest.approx(ANCHOR_POSE.y)
+    assert offset_move.z == pytest.approx(SWEEP_OBS.z)
+
+
+@pytest.mark.asyncio
 async def test_start_view_sweep_base_null_before_locate(tmp_path):
     """会话视图兼容（issue #734/#735/#1863）：locate 前 sweep_base_pose 为 null；
     序列聚合首步为 locate（anchor 已前置 start 记录；#735 拆出 tip 后、#1863 插入
@@ -737,9 +762,11 @@ async def test_locate_auto_step_fills_frame(tmp_path):
     斜装合成场景下世界轴与图像轴混合，轴中点不再各自贴满 0.435（旋转安装的固有
     几何，非欠铺）——覆盖由四角点承载，断言角点口径。零畸变观测（distortion=零向量）：
     反算口径是光心附近的局部比例，强畸变真值在远端半径处的非线性位移不是本测试的
-    语义（畸变约束正是铺满的目的）。
+    语义（畸变约束正是铺满的目的）。anchor 对准示教位正下方（直上位=旧示教首帧）：
+    本测试锁步长反算行为，起点对称化使 J 采样回到光心附近，铺满断言不受贴块
+    偏离带来的透视局部化差异干扰（偏离场景由 test_locate_lifts 锁定）。
     """
-    robot = FakeRobot(ANCHOR_POSE)
+    robot = FakeRobot(replace(ANCHOR_POSE, x=SWEEP_OBS.x, y=SWEEP_OBS.y))
     service, _, _store = _make_service(tmp_path, robot=robot, detection=FakeDetection(robot, distortion=np.zeros(4)))
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=None)
     await _run_locate(service)

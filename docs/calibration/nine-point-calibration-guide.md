@@ -246,7 +246,7 @@ Web N 点标定页（`/homography`）提供层列表管理。重投影误差 >3 
 
 1. **人工对齐（anchor 预备）**：用户用示教器把吸盘对准物块顶面中心，系统不参与；物块之后**全程不动**。
 2. **start**：`POST /api/calibration/homography/start` `{waypoint, purpose?, layer_name, color="RED", grid_step_mm=40, shape="grid3x3", force=false}`——不再有 height 参数；不移动机器人，会话进入 `anchor` 阶段。网格形状可选 `grid3x3`、`ring8`、`grid4x4`，或自定义 `grid{列}x{行}`（每档点数 ≥8，issue #1820——低点数网格已移除，扫完也过不了 finish 有效焦距估计闸）。
-3. **anchor**：`POST /api/calibration/homography/anchor`——GETPOSE 记录物块世界坐标 F（法兰位姿），`F.z` 即块顶接触高度；臂自动回观察位，进入 `tip` 相位。anchor 写入法兰 XY（相机模型世界系保持法兰读数约定，#648/ADR 0022 的锁 rz 已随 ADR 0023 推翻）。
+3. **anchor**：`POST /api/calibration/homography/anchor`——GETPOSE 记录物块世界坐标 F（法兰位姿），`F.z` 即块顶接触高度；anchor 写入法兰 XY（相机模型世界系保持法兰读数约定，#648/ADR 0022 的锁 rz 已随 ADR 0023 推翻）。现行形态：anchor 已前置到 start 旁路（不移动机器人），locate 首 confirm 从贴块位**直上**观测高度（XY 保持锚定处、Z/姿态取示教观察位，不回示教观察位，2026-09-25 裁决）。
 4. **tip（可选，issue #658 / ADR 0023）**：杯尖偏心双触——`tip_prepare {side}` 臂移到 anchor 点上方、观察位 rz ±45° 的 ΔR 校正姿态，示教器只降 z 轻触块顶中心后 `tip_confirm {side}` 记录；两侧齐即解算 w（守卫拒收报错并清空重触）。`tip_skip` 完成或跳过进入 `sweep`；跳过 = 偏心置零（吸盘基本同心时正确，明显偏心时抓取会带随 rz 旋转的偏移）。
 5. **sweep**：`POST /api/calibration/homography/sweep` `{index?}`——臂依当前形状逐点移动（以观察位为中心、同 Z 同姿态纯平移）→ 拍照 → `DetectionService` 检测 → 合成点对。N 点采集允许颜色档案空检后用 `UNION` 做一次受控颜色阈值兜底并标记 `color_profile=fallback`；这只属于颜色候选检出，不代表 Homography 层可以回退。失败点自动 `skipped`，可按 index 重扫；全部点处理后进入 `review`。
 6. **复核（review）**：`POST /api/calibration/homography/exclude` `{index}` 人工剔除误识别点（置 `skipped`），失败点可一键重扫。

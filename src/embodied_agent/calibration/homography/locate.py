@@ -5,10 +5,11 @@
 ``sweep.LocateCenterStep``，实质编排在本模块 ``Locator``——与 SweepPointScanner
 同族的协作者形态）。三条职责：
 
-1. **粗定位**（首标无相机模型）：观察位 + 沿 X/Y 各偏一个粗定位步长各拍一帧，
-   三点（位姿， 色块像素）解出像素对法兰平移的雅可比 J（px/m）——取代
-   #670 期 2 的 ``camera_to_suction_*`` 机械偏移盲猜（安装误差未知、无验证）。
-   重标已有发布模型时跳过粗定位，直接用模型解算。
+1. **粗定位**（首标无相机模型）：anchor 贴块位直上观测高度（XY 不动，现场
+   裁决 2026-09-25——不回示教观察位）拍首帧，沿 X/Y 各偏一个粗定位步长
+   （相对首帧）各拍一帧，三点（位姿， 色块像素）解出像素对法兰平移的雅可比
+   J（px/m）——取代 #670 期 2 的 ``camera_to_suction_*`` 机械偏移盲猜（安装
+   误差未知、无验证）。重标已有发布模型时跳过粗定位，直接用模型解算。
 2. **归中 + 复检**：由 J（或模型）解算让色块落到光心的观察位姿（只改 x/y），
    就位后拍照复检——色块中心距光心（首标无模型用图像中心近似主点）超容差
    （图宽 × 2%）则按当前帧复用既有映射再修正（拍→算→移，不重采样），最多
@@ -258,11 +259,21 @@ class Locator:
 
     # ─── 子阶段 ───
 
+    async def _lift_to_obs_height(self, session) -> None:
+        """anchor 贴块位直上观测高度（现场裁决 2026-09-25）：XY 保持锚定处
+        （臂就贴在块正上方，块大概率已在视野内）、Z 取示教观察位高度、姿态取
+        观察位姿态（RZ 锁定，ADR 0014——法兰转 RZ 模型解算失效，贴块时示教器
+        动过姿态也要换回）——不回示教观察位，就地开始定位/扫点。"""
+        obs = self._waypoints.get(session.waypoint)
+        current = await self._robot.get_pose()
+        lifted = replace(current, z=obs.z, qw=obs.qw, qx=obs.qx, qy=obs.qy, qz=obs.qz)
+        await self._motion.return_to_base(lifted)
+
     async def _advance_obs(self, session, *, resume: bool = False) -> dict:
-        """抬臂回观察位（接管续跑跳过——就用当前位姿）；有模型直接一步归中进复检，
-        无模型记录粗定位首帧。"""
+        """贴块直上观测高度（接管续跑跳过——就用当前位姿）；有模型直接一步归中
+        进复检，无模型记录粗定位首帧。"""
         if not resume:
-            await self._motion.return_to_base(self._waypoints.get(session.waypoint))
+            await self._lift_to_obs_height(session)
         model = await self._load_model()
         if model is not None:
             det, _size, filename = await self._capture_detect(session)
@@ -296,12 +307,13 @@ class Locator:
         }
 
     async def _advance_offset(self, session) -> dict:
-        """粗定位偏移帧：obs + 一个轴向偏移拍一帧；第二帧后解 J 并归中进复检。
+        """粗定位偏移帧：首帧 + 一个轴向偏移拍一帧；第二帧后解 J 并归中进复检。
 
         基准位姿 = 接管续跑锚（`session.locate_anchor_pose`，#1872 人工找块后的
-        当前位姿）或缺省示教观察位——偏移帧必须相对首帧基准，否则续跑后跳回示教位。
+        当前位姿）或首帧实测位姿（贴块直上位，现场裁决 2026-09-25：obs 不再回
+        示教观察位，偏移帧必须跟首帧基准，否则三点样本位姿-像素对应跳变）。
         """
-        base = session.locate_anchor_pose or self._waypoints.get(session.waypoint)
+        base = session.locate_anchor_pose or session.locate_samples[0]["pose"]
         offset = (ROUGH_OFFSET_M, 0.0) if session.locate_stage == STAGE_OFFSET_X else (0.0, ROUGH_OFFSET_M)
         await self._motion.move_sweep(replace(base, x=base.x + offset[0], y=base.y + offset[1]))
         det, size, filename = await self._capture_detect(session)

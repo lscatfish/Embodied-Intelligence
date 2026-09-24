@@ -662,11 +662,12 @@ class TestFullSessionFlow:
 
 
 class TestLocateTakeoverResume:
-    """归中定位接管续跑（#1872）：示教观察位首帧照不到 → 人工找块 → resume_at_current
-    从当前位姿重启粗定位（不回示教观察位）。
+    """归中定位接管续跑（#1872）：首帧照不到（贴块直上位）→ 人工找块 →
+    resume_at_current 从当前位姿重启粗定位（不回示教观察位）。
 
-    检测注入只在示教观察位姿返回空（模拟块出画）；若实现错误地回示教位续跑，
-    后续帧会继续空检 400——"照不到"fake 本身就是回位回归的 oracle。
+    检测注入只在 anchor 直上位姿返回空（模拟块出画，2026-09-25 起 obs 首帧
+    从贴块直上位拍、不再回示教观察位）；若实现错误地回直上位续跑，后续帧会
+    继续空检 400——"照不到"fake 本身就是回位回归的 oracle。
     """
 
     def test_resume_from_current_after_first_frame_miss(self, session_app):
@@ -674,10 +675,11 @@ class TestLocateTakeoverResume:
         robot = gui._robot
         obs = SWEEP_WAYPOINTS[TARGET_AREA_OBS]
         orig_detect = detection.detect
+        anchor_xy = [0.0, 0.0]  # start 后回填：anchor 贴块 xy = 直上位 xy（start 不动臂）
 
         def detect_or_miss(image, color, waypoint, *, policy=None):
             pose = robot.pose
-            if waypoint == TARGET_AREA_OBS and abs(pose.x - obs.x) < 1e-9 and abs(pose.y - obs.y) < 1e-9:
+            if waypoint == TARGET_AREA_OBS and abs(pose.x - anchor_xy[0]) < 1e-9 and abs(pose.y - anchor_xy[1]) < 1e-9:
                 return ([], "calibrated")
             return orig_detect(image, color, waypoint, policy=policy)
 
@@ -690,7 +692,8 @@ class TestLocateTakeoverResume:
             ).status_code
             == 200
         )
-        # 首帧：回示教观察位 → 照不到 → 400 显式报错（既有失败语义不变）
+        anchor_xy[0], anchor_xy[1] = robot.pose.x, robot.pose.y
+        # 首帧：贴块直上位 → 照不到 → 400 显式报错（既有失败语义不变）
         resp = client.post("/api/calibration/homography/step/locate/confirm")
         assert resp.status_code == 400
         assert "归中定位未检测到" in resp.json()["detail"]
