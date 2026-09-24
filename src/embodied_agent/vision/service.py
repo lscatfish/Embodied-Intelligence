@@ -325,9 +325,9 @@ class VisionService:
         if self._logger is not None:
             self._logger.log(
                 "imaging_basis",
+                "calibrate",
                 f"成像基准已标定并锁定：曝光 {basis.exposure_us:.0f}µs / 增益 {basis.gain_db:.2f}dB / "
                 f"白平衡 R{basis.white_balance['Red']} G{basis.white_balance['Green']} B{basis.white_balance['Blue']}",
-                level="info",
             )
         return basis.to_dict()
 
@@ -336,7 +336,7 @@ class VisionService:
         self._require_imaging_basis()
         removed = await self._frame_source.clear_imaging_basis()
         if self._logger is not None and removed:
-            self._logger.log("imaging_basis", "成像基准已删除，相机回自动档模式", level="info")
+            self._logger.log("imaging_basis", "clear", "成像基准已删除，相机回自动档模式")
         return removed
 
     def position_prior_colors(self, required_colors: dict[str, set[str]]) -> dict[str, set[str]]:
