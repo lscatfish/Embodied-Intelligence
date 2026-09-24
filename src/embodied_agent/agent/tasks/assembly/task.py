@@ -432,9 +432,8 @@ class AssemblyTaskRunner(BaseTask):
             # halted 抛 HaltRequired 进 ERROR 停留
             state = exc.state
             self._current_state = state
-            if self._recovery is None or state.phase is AssemblyPhase.BEFORE_PICK:
-                # 未接线恢复（测试边界）或无持块异常（未抓取，自动复位安全）：
-                # 维持既有上抛语义（中止整卡，本层不吞真实异常态）
+            if self._recovery is None:
+                # 未接线恢复（测试边界）：维持既有上抛语义（不吞真实异常态）
                 raise
             if is_hard_fault(exc):
                 # 硬故障（运动/通信/几何，评审修复 SP1）：原始异常为 RobotCommandError/
@@ -443,6 +442,19 @@ class AssemblyTaskRunner(BaseTask):
                 outcome = RecoveryOutcome(kind=RecoveryDisposition.HALTED, reason=f"序列硬故障，不尝试移动放回: {exc}")
                 state.recovery = outcome
                 raise HaltRequired(outcome, step=task.seq, phase=state.phase.value, block_color=block_color) from exc
+            if state.phase is AssemblyPhase.BEFORE_PICK:
+                # 未抓取阶段的业务异常（归中失败/找槽异常等）：无持块、自动复位安全——
+                # 本步 failed 留痕继续整卡（ADR 0030-3 整卡无业务停机），不派恢复运动
+                return StepOutcome(
+                    status="failed",
+                    seq=task.seq,
+                    source_kind="block",
+                    source_color=block_color,
+                    target_kind=task.target_kind,
+                    target_color=target_color,
+                    reason="sequence_error_before_pick",
+                    geometry_fingerprint=self._geometry_fingerprint(),
+                )
             outcome = await self._run_recovery(task, total, state, motion=motion)
             if outcome.kind is RecoveryDisposition.HALTED:
                 raise HaltRequired(outcome, step=task.seq, phase=state.phase.value, block_color=block_color) from exc
