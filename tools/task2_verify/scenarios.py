@@ -363,10 +363,11 @@ def _mock_ai_with(tasks):
 
 
 async def _cal_scenario(
-    ns, res, *, name: str, e_m: tuple[float, float], selfcheck: bool, center_by_model: bool = False
+    ns, res, *, name: str, e_m: tuple[float, float], selfcheck: bool, discard_model: bool = True
 ) -> None:
-    """全新标定（贴偏注入 × 自检开关）→ 六块 ±45° 任务 → 逐步落点误差 +
-    e×旋转预测对照。只跑业务管线，不做任何修正。"""
+    """全新标定（贴偏注入 × 自检开关 × 首/重标口径）→ 六块 ±45° 任务 → 逐步落点误差 +
+    e×旋转预测对照。只跑业务管线，不做任何修正（重标口径下 #1942 锚定对心本身
+    是生产代码，如实消费）。"""
     reset_calib_scene(ns)  # 标定场景：bj1 原位形（绿块回板上）
     calibration = await run_calibration(
         ns.rig,
@@ -374,11 +375,17 @@ async def _cal_scenario(
         recorder=ns.recorder,
         anchor_e_m=e_m,
         selfcheck=selfcheck,
-        anchor_center_by_model=center_by_model,
+        discard_model=discard_model,
     )
     e_actual = calibration["e_actual_mm"]
+    anchor_note = (
+        f"，对心后锚点 ({calibration['anchor_after_locate_mm'][0]:+.2f},"
+        f"{calibration['anchor_after_locate_mm'][1]:+.2f})mm（#1942 生产路径）"
+        if not discard_model
+        else ""
+    )
     res.summary.append(
-        f"标定：贴偏实测 ({e_actual[0]:+.2f},{e_actual[1]:+.2f})mm，"
+        f"标定：贴偏实测 ({e_actual[0]:+.2f},{e_actual[1]:+.2f})mm{anchor_note}，"
         f"自检 {'solved_e=' + str(calibration['solved_e_mm']) + 'mm' if selfcheck else '跳过'}，"
         f"world_offset={calibration['world_offset_mm']}，reproj={calibration['reprojection_error_px']:.1f}px"
     )
@@ -425,9 +432,9 @@ async def cal_perfect_center_skip(ns, res) -> None:
 
 
 async def cal_model_center_skip(ns, res) -> None:
-    """CAL-老模型对心+跳自检：生产可行治本路径——上一轮自检修正过的模型把
-    green 像素换世界坐标、法兰直落块心，再跳自检（零安装假设）。"""
-    await _cal_scenario(ns, res, name="cal_model_center_skip", e_m=(0.0, 0.0), selfcheck=False, center_by_model=True)
+    """CAL-重标对心+跳自检：重标口径（模型保留）粗贴 1.28mm——locate #1942 生产
+    路径把锚重贴到模型解算块心，再跳自检（对准了还要不要自检的隔离实验）。"""
+    await _cal_scenario(ns, res, name="cal_model_center_skip", e_m=E_R2_M, selfcheck=False, discard_model=False)
 
 
 async def _push_learn_run(ns, res, *, e_m: tuple[float, float], selfcheck: bool, name: str) -> None:
@@ -544,21 +551,22 @@ async def cal_push_learn_selfcheck(ns, res) -> None:
 
 
 async def _bootstrap_run(ns, res, *, gen1_selfcheck: bool, name: str) -> None:
-    """从零两代自举共用体（无标定数据冷启动路径）：第一代手贴 3mm（§3.4 眼控
-    上界档）建模——自检开（world_offset 修正发布）或关（原始模型）；第二代用
-    第一代已发布模型对心贴块（#1942 路径），实测第二代锚点残偏 = 第一代误差向
-    模型对心路径的传递系数（≤0.3mm → 两代自举收敛；≈3mm → 1:1 传递不成立）。"""
+    """从零两代自举共用体（无标定数据冷启动路径，全生产代码）：第一代手贴
+    1.28mm（R2 实测操作员档；3mm 眼控上界档在全物理下自检复测残差 0.5~0.6 贴
+    着 0.5 通过门——门的临界行为归 cal_eyeball_3mm/devlog，不混入本链）建模
+    ——自检开（world_offset 修正发布）或关（原始模型）；第二代重标口径粗贴
+    3mm，locate #1942 生产路径用第一代模型对心重贴——实测第二代锚点残偏。"""
     reset_calib_scene(ns)
     gen1 = await run_calibration(
         ns.rig,
         tmp_path=ns.base_dir / f"{name}_gen1",
         recorder=ns.recorder,
-        anchor_e_m=E_EYEBALL_3MM_M,
+        anchor_e_m=E_R2_M,
         selfcheck=gen1_selfcheck,
     )
     e1 = gen1["e_actual_mm"]
     res.summary.append(
-        f"第一代（手贴 3mm 档 + 自检{'开' if gen1_selfcheck else '跳'}）：贴偏实测 "
+        f"第一代（手贴 1.28mm 档 + 自检{'开' if gen1_selfcheck else '跳'}）：贴偏实测 "
         f"({e1[0]:+.2f},{e1[1]:+.2f})mm，solved_e={gen1['solved_e_mm']}，"
         f"world_offset={gen1['world_offset_mm']}"
     )
@@ -567,14 +575,15 @@ async def _bootstrap_run(ns, res, *, gen1_selfcheck: bool, name: str) -> None:
         ns.rig,
         tmp_path=ns.base_dir / f"{name}_gen2",
         recorder=ns.recorder,
+        anchor_e_m=E_EYEBALL_3MM_M,
         selfcheck=True,
-        anchor_center_by_model=True,
+        discard_model=False,
     )
-    e2 = gen2["e_actual_mm"]
+    e2 = gen2["anchor_after_locate_mm"]
     res.summary.append(
-        f"第二代（第一代模型对心）：锚点残偏 ({e2[0]:+.2f},{e2[1]:+.2f})mm"
-        f"（|e|={math.hypot(*e2):.2f}），自检复核 solved_e={gen2['solved_e_mm']}，"
-        f"reproj={gen2['reprojection_error_px']:.1f}px"
+        f"第二代（重标对心 #1942 生产路径）：粗贴 ({gen2['e_actual_mm'][0]:+.2f},{gen2['e_actual_mm'][1]:+.2f})mm → "
+        f"对心后锚点残偏 ({e2[0]:+.2f},{e2[1]:+.2f})mm（|e|={math.hypot(*e2):.2f}），"
+        f"自检复核 solved_e={gen2['solved_e_mm']}，reproj={gen2['reprojection_error_px']:.1f}px"
     )
     res.summary.append(
         f"传递系数 |e2|/|e1| = {math.hypot(*e2) / math.hypot(*e1):.2f}"
@@ -585,7 +594,8 @@ async def _bootstrap_run(ns, res, *, gen1_selfcheck: bool, name: str) -> None:
         "gen1_e_actual_mm": e1,
         "gen1_solved_e_mm": gen1["solved_e_mm"],
         "gen1_world_offset_mm": gen1["world_offset_mm"],
-        "gen2_e_actual_mm": e2,
+        "gen2_e_actual_mm": gen2["e_actual_mm"],
+        "gen2_anchor_after_locate_mm": e2,
         "gen2_solved_e_mm": gen2["solved_e_mm"],
         "gen2_world_offset_mm": gen2["world_offset_mm"],
     }
@@ -627,7 +637,9 @@ SCENARIOS: dict[str, dict] = {
         desc="标定分析：完全对准（真值中心）+ 跳自检——对准了还要不要自检", rig="chain", fn=cal_perfect_center_skip
     ),
     "cal_model_center_skip": dict(
-        desc="标定分析：老模型对心（零安装假设）+ 跳自检——治本路径", rig="chain", fn=cal_model_center_skip
+        desc="标定分析：重标对心（#1942 生产路径）+ 跳自检——粗贴由 locate 重贴块心",
+        rig="chain",
+        fn=cal_model_center_skip,
     ),
     "cal_push_learn": dict(
         desc="标定分析：推压学习吸收底噪（对准 e≈0）——真实补偿链逐步学习（#1939 ①B）",

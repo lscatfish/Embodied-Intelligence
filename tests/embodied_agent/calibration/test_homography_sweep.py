@@ -665,6 +665,34 @@ async def test_locate_centers_with_published_model(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_locate_recenters_anchor_with_published_model(tmp_path):
+    """锚定对心（issue #1942）：有模型 locate 先按模型块心重贴并更新会话锚——
+    粗贴偏移 XY 被替换为模型解算块心（z 沿锚接触高度）；原语序 = 自由平移 →
+    接触段直线贴块 → 直线脱开（#125 接触段直线语义）；日志 camera_model_anchor_centered。"""
+    logger = FakeLogger()
+    rough_anchor = replace(SWEEP_ANCHOR_POSE, x=SWEEP_ANCHOR_POSE.x + 0.002, y=SWEEP_ANCHOR_POSE.y - 0.001)
+    robot = CarriedBlockRobot(rough_anchor)
+    motion = FakeMotionManager(robot)
+    service, robot, store = _make_service(tmp_path, logger=logger, robot=robot, motion=motion)
+    store.publish(synthetic_model())
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    result = await _run_locate(service)
+    assert result["done"] is True
+    touch_index = motion.calls.index("move_selfcheck_line")
+    assert motion.calls[touch_index - 1] == "return_to_base"
+    assert motion.calls[touch_index + 1] == "lift_off_line"
+    touch_move = robot.moves[touch_index]
+    assert touch_move.x == pytest.approx(BLOCK_XY[0], abs=1e-3)
+    assert touch_move.y == pytest.approx(BLOCK_XY[1], abs=1e-3)
+    assert touch_move.z == pytest.approx(SWEEP_ANCHOR_POSE.z)
+    anchor = service.session_view()["anchor"]
+    assert anchor["x"] == pytest.approx(BLOCK_XY[0], abs=1e-3)
+    assert anchor["y"] == pytest.approx(BLOCK_XY[1], abs=1e-3)
+    recentered_logs = [message for action, message in logger.entries if action == "camera_model_anchor_centered"]
+    assert recentered_logs and "锚定对心" in recentered_logs[0]
+
+
+@pytest.mark.asyncio
 async def test_locate_centers_with_rough_jacobian(tmp_path):
     """无模型粗定位（首标，issue #734）：3 点解像素雅可比归中——sweep_base 处
     标定块像素落在图像中心容差内（投影 oracle 直接验证「到位」，非机械偏移盲猜）。"""
