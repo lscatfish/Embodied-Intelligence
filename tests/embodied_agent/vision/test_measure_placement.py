@@ -14,7 +14,11 @@ cv2 = pytest.importorskip("cv2")
 from color_testkit import EN_RED, EN_YELLOW  # noqa: E402
 
 from embodied_agent.vision.models import VisionObject  # noqa: E402
-from embodied_agent.vision.opencv.backend import OpenCVDetectBackend, OpenCVDetectionBatch  # noqa: E402
+from embodied_agent.vision.opencv.backend import (  # noqa: E402
+    PLANE_SLOT_BLOCK_TOP,
+    OpenCVDetectBackend,
+    OpenCVDetectionBatch,
+)
 from embodied_agent.vision.service import VisionService  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
@@ -24,12 +28,19 @@ _EXPECTED = (0.40, 0.20)
 
 
 class _ScriptedMeasureBackend(OpenCVDetectBackend):
-    """按脚本逐帧返回块检出（每帧 = 一次 detect_colors 调用）。"""
+    """按脚本逐帧返回块检出（每帧 = 一次 detect_colors 调用）。
 
-    def __init__(self, frames: list[list[VisionObject]]):
+    slot_block_top 存档值可注入（None = 未标定窗口期，落槽测量走估高平面）。
+    """
+
+    def __init__(self, frames: list[list[VisionObject]], *, slot_block_top_touch_z: float | None = None):
         self._frames = list(frames)
         self.calls = 0
         self.planes: list[str | None] = []
+        self._slot_block_top_touch_z = slot_block_top_touch_z
+
+    def slot_block_top_touch_z(self) -> float | None:
+        return self._slot_block_top_touch_z
 
     async def detect_colors(self, colors, waypoint, capture_pose, *, plane=None):
         self.calls += 1
@@ -60,6 +71,16 @@ def _service(backend) -> VisionService:
     return VisionService(None, backend)
 
 
+class _LogRecorder:
+    """AgentLogger 最小 fake：只记 (module, action, message) 三元组。"""
+
+    def __init__(self):
+        self.lines: list[tuple[str, str, str]] = []
+
+    def log(self, module: str, action: str, message: str, level: str = "info") -> None:
+        self.lines.append((module, action, message))
+
+
 class TestMeasurePlacement:
     @pytest.mark.asyncio
     async def test_within_tolerance_returns_measurement(self):
@@ -73,7 +94,20 @@ class TestMeasurePlacement:
         assert result.distance_m == pytest.approx(((0.005) ** 2 + (0.002) ** 2) ** 0.5)
         assert result.image_path == "/fake/frame1.jpg"
         assert backend.calls == 1  # 首帧即检出，不多拍
-        assert backend.planes == [None]  # 方块落槽测量逐检测估高（#590，无存档平面）
+        # 平面档案缺省（模块 2 未标定窗口期）：落槽测量降级回逐检测估高（#590）
+        assert backend.planes == [None]
+
+    @pytest.mark.asyncio
+    async def test_archives_present_solves_on_slot_block_top_plane(self):
+        """落槽块顶已知平面（2026-09-25 红块事故修复）：存档齐备时解算平面不再是
+        逐检测估高——掩码面积亏蚀只脏 z，xy 不吃偏轴视差。"""
+        obj = VisionObject(x=0.405, y=0.198, z=0.41, angle=12.5)
+        backend = _ScriptedMeasureBackend([[obj]], slot_block_top_touch_z=0.41)
+        result = await _service(backend).measure_placement(
+            EN_RED, _POSE, waypoint=TARGET_AREA_OBS, expected_xy=_EXPECTED
+        )
+        assert result.failure is None
+        assert backend.planes == [PLANE_SLOT_BLOCK_TOP]
 
     @pytest.mark.asyncio
     async def test_nearest_of_multiple_candidates(self):
@@ -97,6 +131,24 @@ class TestMeasurePlacement:
         assert result.measured is obj
         assert result.distance_m == pytest.approx(0.05)
         assert result.image_path == "/fake/frame1.jpg"
+
+    @pytest.mark.asyncio
+    async def test_out_of_tolerance_logs_four_values(self):
+        """复检失败四值结构化日志（issue #1889）：expected/measured/distance/容差一行可读。"""
+        obj = VisionObject(x=0.45, y=0.20, z=0.06, angle=0.0)
+        backend = _ScriptedMeasureBackend([[obj]])
+        recorder = _LogRecorder()
+        await VisionService(None, backend, logger=recorder).measure_placement(
+            EN_RED, _POSE, waypoint=TARGET_AREA_OBS, expected_xy=_EXPECTED
+        )
+        # @logged 装饰器另有 调用/完成 行，按 action 取四值行
+        recheck_lines = [line for line in recorder.lines if line[1] == "recheck_failed"]
+        assert len(recheck_lines) == 1
+        _module, _action, message = recheck_lines[0]
+        assert "expected (400.0,200.0)mm" in message
+        assert "measured (450.0,200.0)mm" in message
+        assert "distance 50.0mm" in message
+        assert "容差门 20mm" in message
 
     @pytest.mark.asyncio
     async def test_double_frame_recovers_single_frame_miss(self):

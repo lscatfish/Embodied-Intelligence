@@ -168,13 +168,19 @@ class TestConfirmPlacedBlockVerification:
     """
 
     class _FakeOpenCVBackend(OpenCVDetectBackend):
-        """只伪造检测 I/O：detect_colors 返回注入的块对象（不重写业务算法）。"""
+        """只伪造检测 I/O：detect_colors 返回注入的块对象（不重写业务算法）。
+
+        平面存档缺省（落槽测量降级回逐检测估高平面，模块 2 未标定窗口期口径）。
+        """
 
         def __init__(self, blocks: dict[str, list[VisionObject]]):
             self._blocks = blocks
             self.calls = 0
 
-        async def detect_colors(self, colors, waypoint, capture_pose, *, layer=None, purpose=None):
+        def slot_block_top_touch_z(self):
+            return None
+
+        async def detect_colors(self, colors, waypoint, capture_pose, *, layer=None, purpose=None, plane=None):
             self.calls += 1
             return {
                 # detections 与 objects 一一对齐（issue #673 生产接缝：落槽测量携带最近点像素）

@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from embodied_agent.gui.server import GuiServer
+from embodied_agent.vision.imaging_basis import WB_CHANNELS
 from embodied_agent.vision.opencv.color_profile import sample_color_region
 from robot_protocol.block_specs import block_edge_m
 from robot_protocol.colors import BLOCK_COLORS_EN, BLOCK_COLORS_ZH, TRAY_COLORS_EN, ZH_TO_EN, to_en
@@ -132,6 +133,9 @@ def create_color_calibration_router(gui: GuiServer, detection, image_dir: str | 
             sample = await asyncio.to_thread(sample_color_region, image, contour=contour, rect=req.rect)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # 用户断言制入库（#1871）：废除 #1864 的默认域跨色拦截——默认表不宣称
+        # 现场标定，拿它否决现场样本会在最需要采样时禁止采样（真机粉 V=168 被
+        # PINK 域下限 180 拒之门外）。串色防护由检出端仲裁承担（color_arbitration）。
         warning = None
         if sample.median_hsv is not None and sample.median_hsv[1] < _MIN_SAMPLE_SATURATION:
             warning = (
@@ -183,5 +187,46 @@ def create_color_calibration_router(gui: GuiServer, detection, image_dir: str | 
             raise HTTPException(status_code=404, detail=f"样本不存在: {req.waypoint}/{req.color}[{req.index}]")
         store.reload(req.waypoint)
         return {"ok": True}
+
+    # ---- 成像基准（issue #1926 需求 A）：现场一次性标定 + 固定锁定 ----
+
+    def _imaging_basis_source():
+        """取当前视觉服务；能力不足（VM 采图/未启动）按 400/503 明确拒绝。"""
+        ctx = gui.get_context()
+        if ctx is None:
+            raise HTTPException(status_code=503, detail="Agent 未启动")
+        vision = ctx.vision
+        if not vision.imaging_basis_available():
+            raise HTTPException(status_code=400, detail="当前采图后端不支持成像基准标定（需 MVS SDK 直连采图）")
+        return vision
+
+    @router.get("/calibration/imaging-basis")
+    async def imaging_basis_get():
+        """当前成像基准状态：mode = locked（已标定锁定）/ auto（自动档 + 每拍先收敛）。"""
+        vision = _imaging_basis_source()
+        basis = vision.imaging_basis()
+        return {
+            "available": True,
+            "mode": "locked" if basis is not None else "auto",
+            "basis": basis,
+            "channels": list(WB_CHANNELS),
+        }
+
+    @router.post("/calibration/imaging-basis/calibrate")
+    async def imaging_basis_calibrate():
+        """在当前机位标定并锁定成像基准；相机此刻应对着台面白纸/板面。"""
+        vision = _imaging_basis_source()
+        try:
+            basis = await vision.calibrate_imaging_basis()
+        except Exception as exc:  # noqa: BLE001 - 相机/节点失败原样透出，标定页要看清原因
+            raise HTTPException(status_code=502, detail=f"成像基准标定失败: {exc}") from exc
+        return {"ok": True, "mode": "locked", "basis": basis}
+
+    @router.delete("/calibration/imaging-basis")
+    async def imaging_basis_delete():
+        """删除基准档案并解锁定，回自动档模式。"""
+        vision = _imaging_basis_source()
+        removed = await vision.clear_imaging_basis()
+        return {"ok": True, "mode": "auto", "removed": removed}
 
     return router

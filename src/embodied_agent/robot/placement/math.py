@@ -33,9 +33,7 @@ class PickTarget:
     y: float
     z: float
     angle_deg: float  # 世界系逆时针正（度）
-    capture_pose: (
-        RobotPose  # 拍照位姿：提供 Rx/Ry 姿态基准；放置 Rz 锁取其 rz，抓取 Rz 取其 rz 作就近对正参照系（issue #658）
-    )
+    capture_pose: RobotPose  # 拍照位姿：提供 Rx/Ry 姿态基准；放置 Rz = 目标角对其 rz 就近对正（ADR 0029/#1892），抓取 Rz 取其 rz 作就近对正参照系（issue #658）
 
     def __log_summary__(self) -> str:
         """日志摘要：坐标+角度完整（issue #268 角度不得被 repr 截断吃掉）。"""

@@ -11,7 +11,7 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
-from color_testkit import EN_BLUE, EN_GREEN, EN_RED, ZH_RED  # noqa: E402
+from color_testkit import EN_BLUE, EN_GREEN, EN_PURPLE, EN_RED, ZH_RED  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
@@ -53,6 +53,18 @@ def color_app(tmp_path):
         vision=SimpleNamespace(
             capture_task_card=AsyncMock(return_value=str(img_dir / "00_test.jpeg")),
             color_calibration_available=MagicMock(return_value=True),
+            # 成像基准（#1926 需求 A）：默认自动档、可标定，测试内改写
+            imaging_basis_available=MagicMock(return_value=True),
+            imaging_basis=MagicMock(return_value=None),
+            calibrate_imaging_basis=AsyncMock(
+                return_value={
+                    "exposure_us": 8000.0,
+                    "gain_db": 3.5,
+                    "white_balance": {"Red": 1500, "Green": 1024, "Blue": 1800},
+                    "captured_at": "2026-09-24T22:30:00",
+                }
+            ),
+            clear_imaging_basis=AsyncMock(return_value=True),
         )
     )
     gui.get_context = MagicMock(return_value=ctx)
@@ -133,8 +145,11 @@ class TestColorSampleFlow:
         assert data["ok"] is True
         assert data["count"] == 1
         assert data["sample"]["area"] == pytest.approx(3600, rel=0.15)
-        # 评审加固：样本中位 HSV 属红色系（H≈0），排除把棕块像素静默存成 RED 档案
-        assert data["sample"]["median_hsv"][0] < 12
+        # 评审加固：样本中位 HSV 属红色系（H≈0），排除把棕块像素静默存成 RED 档案。
+        # 跨零红（H 0 与 179 是同一色、在 OpenCV 色环上相邻）环形中位可落在任一端，
+        # 故按环形距离断言——JPEG 往返会让落在两端的像素占比翻转
+        h = data["sample"]["median_hsv"][0]
+        assert min(h, 180 - h) < 12
 
         # 3. 查档案：RED 1 个样本，其余 0
         resp = client.get(f"/api/calibration/color/profile/{SOURCE_AREA_OBS}")
@@ -257,6 +272,47 @@ class TestColorSampleFlow:
         assert samples[3]["flags"] == ["low_saturation"]
 
 
+class TestUserAssertionSampling:
+    """用户断言制入库（#1871）：废除 #1864 默认域跨色拦截——申什么色就存什么色，
+    串色防护由检出端跨色仲裁承担（test_color_arbitration.py 锁定）。"""
+
+    _BLUE_RECT = [486, 356, 68, 68]  # fixture 图右下蓝块（BGR(220,100,0) → H≈106，落 BLUE 默认域）
+
+    def test_sample_declared_color_saved(self, color_app):
+        """蓝块框成蓝色：照常入库。"""
+        client, _ = color_app
+        resp = client.post(
+            "/api/calibration/color/sample",
+            json={
+                "waypoint": SOURCE_AREA_OBS,
+                "color": EN_BLUE,
+                "image_filename": "00_test.jpeg",
+                "rect": self._BLUE_RECT,
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["count"] == 1
+
+    def test_blue_pixels_declared_purple_saved(self, color_app):
+        """蓝块框成紫色（1864 现场污染形态）：不再 400——现场颜色以用户断言为准，
+        默认域不代表现场（真机粉 V=168 曾被 PINK 域下限 180 拒之门外）。"""
+        client, _ = color_app
+        resp = client.post(
+            "/api/calibration/color/sample",
+            json={
+                "waypoint": SOURCE_AREA_OBS,
+                "color": "紫",
+                "image_filename": "00_test.jpeg",
+                "rect": self._BLUE_RECT,
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["color"] == "PURPLE"
+
+        profile = client.get(f"/api/calibration/color/profile/{SOURCE_AREA_OBS}").json()
+        assert profile["colors"][EN_PURPLE]["count"] == 1
+
+
 class TestColorCatalog:
     """GET /api/calibration/color/catalog（#1812）：九色有序目录，前端唯一消费源。"""
 
@@ -343,14 +399,16 @@ class TestNineColorSampling:
         assert profile["colors"]["CYAN"]["count"] == 1
         assert profile["colors"]["PINK"]["count"] == 0
 
-        # 中文别名「粉色」入参归一化后仍可采样；删除后该色回到 0
+        # 中文别名「粉色」入参归一化后仍可采样；删除后该色回到 0。
+        # 采样区取灰底：入库是用户断言制（#1871），任意区域都可存为任意色——
+        # 别名归一化不再借跨色区域验证。
         resp = client.post(
             "/api/calibration/color/sample",
             json={
                 "waypoint": SOURCE_AREA_OBS,
                 "color": "粉色",
                 "image_filename": "00_test.jpeg",
-                "rect": [140, 60, 68, 68],
+                "rect": [40, 40, 80, 80],
             },
         )
         assert resp.status_code == 200
@@ -367,3 +425,58 @@ class TestNineColorSampling:
         assert profile["colors"]["PINK"]["count"] == 0
         assert profile["colors"]["CYAN"]["count"] == 1  # 删粉色不动青色
         assert profile["colors"]["RED"]["count"] == 1  # 不动既有色样本
+
+
+class TestImagingBasis:
+    """成像基准 REST（#1926 需求 A）：状态查询 / 标定并锁定 / 删除回自动档。"""
+
+    def test_get_reports_auto_mode_when_no_basis(self, color_app):
+        client, _ = color_app
+        resp = client.get("/api/calibration/imaging-basis")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["mode"] == "auto"
+        assert data["basis"] is None
+        assert data["channels"] == ["Red", "Green", "Blue"]
+
+    def test_get_reports_locked_with_basis(self, color_app):
+        client, app_ctx = color_app
+        client.app.state.ctx.vision.imaging_basis.return_value = {
+            "exposure_us": 8000.0,
+            "gain_db": 3.5,
+            "white_balance": {"Red": 1500, "Green": 1024, "Blue": 1800},
+            "captured_at": "2026-09-24T22:30:00",
+        }
+        data = client.get("/api/calibration/imaging-basis").json()
+        assert data["mode"] == "locked"
+        assert data["basis"]["white_balance"]["Green"] == 1024
+
+    def test_calibrate_returns_locked_basis(self, color_app):
+        client, _ = color_app
+        resp = client.post("/api/calibration/imaging-basis/calibrate")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["mode"] == "locked"
+        assert data["basis"]["exposure_us"] == 8000.0
+
+    def test_calibrate_failure_surfaces_reason(self, color_app):
+        """节点读不到必须把原因透出（标定页要看清是哪个节点失败），不能静默存残缺基准。"""
+        client, _ = color_app
+        client.app.state.ctx.vision.calibrate_imaging_basis.side_effect = RuntimeError("read_BalanceRatio_Red 失败")
+        resp = client.post("/api/calibration/imaging-basis/calibrate")
+        assert resp.status_code == 502
+        assert "BalanceRatio" in resp.json()["detail"]
+
+    def test_delete_returns_auto_mode(self, color_app):
+        client, _ = color_app
+        resp = client.delete("/api/calibration/imaging-basis")
+        assert resp.status_code == 200
+        assert resp.json() == {"ok": True, "mode": "auto", "removed": True}
+
+    def test_unsupported_capture_backend_rejected(self, color_app):
+        """VM 采图后端无相机节点：明确 400，不假装支持。"""
+        client, _ = color_app
+        client.app.state.ctx.vision.imaging_basis_available.return_value = False
+        assert client.get("/api/calibration/imaging-basis").status_code == 400
+        assert client.post("/api/calibration/imaging-basis/calibrate").status_code == 400

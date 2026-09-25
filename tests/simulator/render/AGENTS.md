@@ -10,7 +10,7 @@ WebGL 与 OptiX 两渲染后端的业务断言收敛为本目录 contract.py 单
 - `test_selection.py` — select_capture_renderer 选择矩阵（#925/#961/ADR 0025）：表驱动覆盖全部配置/能力组合、严格模式、only-unavailable 降级、prepare 故障不降级、清理与冻结结果 RendererSelection 身份断言（auto 降级后的真后端 + OptiX 档名）；probes/factories 全部注入替身，不触碰真实探测，全环境可跑。
 - `test_detection_regression.py` — 渲染真实性栈检出链回归（issue #1420，文件级 docstring 含分层定位/基线变更流程）：真实 headless Edge（raster 快路径）出图 → JPEG 解码 → `DetectionService.detect` 六色各恰 1 个且各归其块（无串色）；`TrayLineDetector` 六槽线候选齐全、线证据三词表内；`fuse_tray_slots` 六槽齐全/direct_line/槽心与真值 ±5mm。skipif/webgl_gpu 串行同 webgl 四件，不发浏览器/GPU 环境（CI、他机）跳过，本地全量是唯一验收口径。
 - `test_state.py` — RenderState 两阶段快照（render/state.py L1，#960）：snapshot 第一阶段锁内冻结世界读数、第二阶段锁外解码出规范化 card_textures 并清空 image_bytes——最终快照只暴露规范纹理（原始字节不构成第二条渲染路径）、返回后换卡不改变旧快照；解码数学由 test_card_texture.py（L0）锁，此处只断行为。
-- `test_textures.py` — Python 程序纹理规范资源（#956/#1416/#1417；生成类五例打 `xdist_group("texture_generation")` 串行——全尺寸 numpy 生成内存带宽密集，并发实例互拖 2 倍（#1416 评审 P2-3），与 render_gpu 同模式）：paper v1/v2（#1416 升版：v1 golden 原值保留 + v2 瑕疵层 golden/白度下限/量程扩张）、steel v1、foam v1、print_mottle v1（#1417 贴纸/槽色块打印斑驳：golden 指纹 + ≤±3% 幅度红线 + 确定性缓存）契约与生成缓存复用、未知版本显式报错、registry 可插拔与生成器输出校验。
+- `test_textures.py` — Python 程序纹理规范资源（#956/#1416/#1417；生成类五例打 `xdist_group("texture_generation")` 串行——全尺寸 numpy 生成内存带宽密集，并发实例互拖 2 倍（#1416 评审 P2-3），与 render_gpu 同模式）：paper v1/v2（#1416 升版：v1 golden 原值保留 + v2 瑕疵层 golden/白度下限/量程扩张）、steel v1、foam v1、print_mottle v1（#1417 贴纸/槽色块打印斑驳：golden 指纹 + ≤±3% 幅度红线 + 确定性缓存）与 v2（2026-09 渲染对齐真机：albedo 亮底暗斑 + roughness/normal 半光膜微表面三件套——golden 指纹 + 暗尾/rel_std/均值档锚）契约与生成缓存复用、未知版本显式报错、registry 可插拔与生成器输出校验。
 
 ## 子目录
 

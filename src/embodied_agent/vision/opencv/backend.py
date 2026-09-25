@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from math import hypot
 
 import cv2
 
@@ -34,12 +35,22 @@ from robot_protocol.block_specs import block_edge_m
 from robot_protocol.colors import to_en
 from robot_protocol.pose import RobotPose, quaternion_angle_deg
 
-# 平面语义（#590）：None = 逐检测估高（方块类）；slot_floor = 槽底存档平面
+# 平面语义（#590）：None = 逐检测估高（方块类）；slot_floor = 槽底存档平面；
+# slot_block_top = 落槽块顶已知平面（槽底存档 + 块高，2026-09-25 红块事故——
+# 估高失真经偏轴视差漏进 xy，物理已知平面不再吃掩码面积亏蚀）
 PLANE_SLOT_FLOOR = "slot_floor"
+PLANE_SLOT_BLOCK_TOP = "slot_block_top"
 
 # 朝向闸（度）：整套线性模型的前提是「拍照朝向 = 标定朝向」（ADR 0014
 # 观测 RZ 锁定），超限说明示教点被改/走错点位/臂故障——宁可停不猜
 _ORIENTATION_LIMIT_DEG = 1.0
+
+# 默认阈值受控回退的候选半径（issue #1891）：放置成功时块贴着期望位（现场实测
+# 偏差 0.5~1.5mm），20mm = 复检中心门 10mm 的 2 倍，容得下轻微放置散布，又远小于
+# 托盘间距（≥60mm），位置先验防默认域串色全靠这道门。
+# 世界系方形门的 aspect 下限（#1890 棕块实证：剥须真角点解算 aspect 0.975）：
+# 段 2 的真正判据——透视梯形在世界系还原正方形，粘连/毁形超界即拒。
+_WORLD_SQUARE_ASPECT_MIN = 0.90
 
 
 class CalibrationNotReadyError(RuntimeError):
@@ -182,7 +193,9 @@ class OpenCVDetectBackend:
         """检测指定颜色目标，返回绝对坐标 VisionObject 列表（x/y/z 米，angle 度，世界系）。
 
         plane: 解算平面语义（#590）——None = 逐检测估高（方块顶面/已放块顶面，
-        z 为该检测当帧估出的接触高度）；PLANE_SLOT_FLOOR = 槽底存档平面（找槽）。
+        z 为该检测当帧估出的接触高度）；PLANE_SLOT_FLOOR = 槽底存档平面（找槽）；
+        PLANE_SLOT_BLOCK_TOP = 落槽块顶已知平面（槽底存档 + 块高，落槽复检专用——
+        掩码面积亏蚀不再经视差漏进 xy，2026-09-25 红块事故）。
         capture_pose: 拍照位姿（模型按其相对标定基准修正，XY/高度平移精确吸收）。
         拍照统一经注入的 FrameSource；独立回放未注入时取目录最新图。
         """
@@ -280,15 +293,20 @@ class OpenCVDetectBackend:
         detections 已由检测阶段产出（单色 detect_sync 或一次 imread 的多色
         detect_multi_sync），本链只做与颜色相关的解算，不重复解码/预处理。
         """
-        # 存档缺省（模块 1 已发布、模块 2 未标定的窗口期）：槽检测明确业务错误，
-        # 不静默用错平面——空检帧同样拒绝（不能只按「有检出才拦」）
-        if plane == PLANE_SLOT_FLOOR and archives is None:
+        # 存档缺省（模块 1 已发布、模块 2 未标定的窗口期）：已知平面类解算明确业务
+        # 错误，不静默用错平面——空检帧同样拒绝（不能只按「有检出才拦」）
+        if plane in (PLANE_SLOT_FLOOR, PLANE_SLOT_BLOCK_TOP) and archives is None:
             raise PlaneNotCalibratedError()
 
-        # 逐检测平面接触高度：槽底存档恒定；估高路径走共享原语 estimate_touch_zs
-        # （面积口径 #639），估高越界（None）的检测跳过、不中止整帧。
+        # 逐检测平面接触高度：槽底/落槽块顶存档平面恒定；估高路径走共享原语
+        # estimate_touch_zs（面积口径 #639），估高越界（None）的检测跳过、不中止整帧。
         if plane == PLANE_SLOT_FLOOR:
             plane_touch_zs: list[float | None] = [archives.slot_floor_touch_z] * len(detections)
+        elif plane == PLANE_SLOT_BLOCK_TOP:
+            height = self.block_height_m()
+            if height is None:
+                raise PlaneNotCalibratedError()  # 台面缺档 → 块高不可解：显式报错不猜平面
+            plane_touch_zs = [archives.slot_floor_touch_z + height] * len(detections)
         else:
             # 面积估高按色取顶面边长（总评审修复：block_edge_m 九色单点的第四消费方）——
             # 青/粉/棕 28mm 源块若沿用 30mm 口径估高会系统性偏高约 7%，抓取 z 随之偏移。
@@ -392,6 +410,109 @@ class OpenCVDetectBackend:
             detections,
         )
 
+    async def detect_on_surface_default_prior(
+        self,
+        color: str,
+        waypoint: str,
+        capture_pose: RobotPose,
+        *,
+        geometry: TaskGeometry,
+        surface: ObservationSurface,
+        image_path: str,
+    ) -> OpenCVDetectionBatch | None:
+        """档案链空检出时的受控回退（issue #1891/#1890），两段都在同一帧上：
+
+        - 段 1（default_prior）：DEFAULT_ONLY 复检——救「H/S 漂出档案窗但仍在
+          默认域内」的块（22:08 青块，距期望 1.5mm 实证）。
+        - 段 2（profile_prior）：档案严格范围 + 剥须真角点 + **世界系方形门**——
+          救「透视梯形 + 细须毁形」的块（#1890 棕块实证：真角点解算回 30.1~30.9mm
+          正方形；判据是物理尺寸：四边 ∈ 块边长 ±15% 且世界 aspect ≥0.90，
+          长条/粘连超界即拒）。
+
+        采纳门 = **唯一性**（全帧恰一个候选，防同色串色，区别于 issue #182 禁止的
+        无条件全面回退）；ADR 0030-4 所见优先——先验位置不作否决，原
+        「expected±20mm」采纳门废止：远处候选采纳后由下游位置门如实判
+        position_out_of_tolerance（记 failed 不停机），不再被先验隐匿。
+        无合格候选返回 None，调用方维持原 not_detected 语义。不重新拍照：
+        复用失败批次的 image_path，同帧同位姿、按同一表面接触高度解算。
+        """
+        self._guard_geometry(geometry)
+        contact_z = geometry.contact_z(surface)
+
+        def solve(detections: list[dict]) -> OpenCVDetectionBatch:
+            return self._solve_batch(
+                geometry.model,
+                image_path,
+                color,
+                waypoint,
+                capture_pose,
+                surface.value,
+                [contact_z] * len(detections),
+                detections,
+            )
+
+        def accept(batch: OpenCVDetectionBatch, marker: str) -> OpenCVDetectionBatch | None:
+            if len(batch.objects) != 1:
+                return None  # 唯一性门（ADR 0030-4：先验位置不再否决，唯一性防串色保留）
+            batch.color_profile = marker
+            return batch
+
+        # 段 1：默认阈值复检
+        detections = await asyncio.to_thread(
+            self.detect_sync, image_path, color, waypoint, policy=SearchPolicy.DEFAULT_ONLY
+        )
+        if detections:
+            accepted = accept(solve(detections), "default_prior")
+            if accepted is not None:
+                return accepted
+
+        # 段 2：档案范围位置先验检测（世界系方形门）——#1890 棕块实证：透视梯形 +
+        # 细须毁形，剥须真角点解算回 30.1~30.9mm 正方形；判据是物理尺寸而非像素形状
+        prior_detections = await asyncio.to_thread(self._detect_prior_sync, image_path, color, waypoint)
+        if prior_detections:
+            prior_batch = solve(prior_detections)
+            try:
+                edge_mm = block_edge_m(to_en(color)) * 1000.0
+            except ValueError:
+                edge_mm = self._block_edge_mm
+            kept = []
+            for index, obj in enumerate(prior_batch.objects):
+                corners_px = [(float(px[0]), float(px[1])) for px in prior_batch.detections[index]["corners_px"]]
+                world = geometry.model.transform_points(corners_px, capture_pose=capture_pose, plane_touch_z=contact_z)
+                edges = [
+                    hypot(world[(i + 1) % 4][0] - world[i][0], world[(i + 1) % 4][1] - world[i][1]) for i in range(4)
+                ]
+                if not (edge_mm * 0.85 <= min(edges) and max(edges) <= edge_mm * 1.15):
+                    continue
+                if min(edges) / max(edges) < _WORLD_SQUARE_ASPECT_MIN:
+                    continue
+                kept.append(index)
+            if kept:
+                accepted = accept(
+                    OpenCVDetectionBatch(
+                        objects=[prior_batch.objects[i] for i in kept],
+                        detections=[prior_batch.detections[i] for i in kept],
+                        image_path=prior_batch.image_path,
+                        plane=prior_batch.plane,
+                        color_profile=prior_batch.color_profile,
+                        calibration_pose=prior_batch.calibration_pose,
+                        capture_pose=prior_batch.capture_pose,
+                        displacement_xy_m=prior_batch.displacement_xy_m,
+                    ),
+                    "profile_prior",
+                )
+                if accepted is not None:
+                    return accepted
+        return None
+
+    def _detect_prior_sync(self, path: str, color: str, waypoint: str) -> list[dict]:
+        """段 2 像素检测（to_thread 执行）：imread + 位置先验检测。"""
+        image = cv2.imread(path)
+        if image is None:
+            raise FileNotFoundError(f"无法读取图像: {path}")
+        detections, _ = self._detection.detect_prior(image, color, waypoint)
+        return detections
+
     async def detect_colors_on_surface(
         self,
         colors: list[str],
@@ -450,22 +571,35 @@ class OpenCVDetectBackend:
         archives = self.plane_archives()
         return archives.slot_floor_touch_z if archives is not None else None
 
+    def slot_block_top_touch_z(self) -> float | None:
+        """落槽块顶接触高度（槽底存档 + 块高；复检已知平面与归中平面共用）。
+
+        任一存档缺省返回 None——调用方以 None 降级回逐检测估高（模块 2 未标定
+        窗口期能力边界，与 CenteredMeasurement 双拍前提同口径）。
+        """
+        archives = self.plane_archives()
+        height = self.block_height_m()
+        if archives is None or archives.slot_floor_touch_z is None or height is None:
+            return None
+        return archives.slot_floor_touch_z + height
+
     def table_plane_touch_z(self) -> float | None:
         """源区台面接触高度（块高 = 块顶检测 Z − 台面）；未标定返回 None。"""
         archives = self.plane_archives()
         return archives.table_touch_z if archives is not None else None
 
     def block_height_m(self) -> float | None:
-        """块高 = anchor 块顶触摸 − 盘面（槽位）触摸（全触摸链差分，issue #660）。
+        """块高 = anchor 块顶触摸 − 台面触摸（全触摸链差分，issue #660；锚定台面
+        口径 2026-09-25——标定块摆在工作台台面上，托盘滑动不入锚定链）。
 
         运行期抓放指令 z 的唯一块高读取点（装配步/补偿会话共用）；未标定返回 None。
         """
         if self._stored is None:
             return None
         archives = self._stored.plane_archives
-        if archives is None or archives.slot_floor_touch_z is None:
+        if archives is None or archives.table_touch_z is None:
             return None
-        return self._stored.model.anchor_touch_z - archives.slot_floor_touch_z
+        return self._stored.model.anchor_touch_z - archives.table_touch_z
 
     def fingerprint(self) -> str | None:
         """当前模型指纹（放置校正样本/补偿经验绑定用）；未标定返回 None。"""
@@ -482,13 +616,21 @@ class OpenCVDetectBackend:
         """颜色标定页用：全 6 色扫描汇总候选色块（委托 DetectionService，策略=档案∪默认并集）。"""
         return self._detection.find_candidates(image, waypoint)
 
-    def detect_sync(self, path: str, color: str, waypoint: str | None = None) -> list[dict]:
-        """同步检测（在 to_thread 中执行，不阻塞事件循环）。waypoint 有颜色档案时按档案过滤。"""
+    def detect_sync(
+        self, path: str, color: str, waypoint: str | None = None, *, policy: SearchPolicy | None = None
+    ) -> list[dict]:
+        """同步检测（在 to_thread 中执行，不阻塞事件循环）。waypoint 有颜色档案时按档案过滤。
+
+        policy：显式搜索策略覆盖（受控回退传 DEFAULT_ONLY，issue #1891）；缺省维持
+        PROFILE_THEN_DEFAULT 工作检测语义。
+        """
         image = cv2.imread(path)
         if image is None:
             raise FileNotFoundError(f"无法读取图像: {path}")
         # 工作检测策略=仅档案（无档案回退默认阈值）
-        detections, _ = self._detection.detect(image, color, waypoint, policy=SearchPolicy.PROFILE_THEN_DEFAULT)
+        detections, _ = self._detection.detect(
+            image, color, waypoint, policy=policy or SearchPolicy.PROFILE_THEN_DEFAULT
+        )
         return detections
 
     def detect_multi_sync(
@@ -530,6 +672,7 @@ def validate_observation_pose(model: GlobalCameraModel, capture_pose: RobotPose)
 __all__ = [
     "CalibrationNotReadyError",
     "ObservationPoseMismatchError",
+    "PLANE_SLOT_BLOCK_TOP",
     "PLANE_SLOT_FLOOR",
     "PlaneNotCalibratedError",
     "OpenCVDetectionBatch",

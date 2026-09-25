@@ -65,7 +65,10 @@ async def test_flow_semantics_select_profiles_for_each_business_group(tmp_path: 
 
     await (await manager.start_task1()).move_to_scene_observation()
     await (await manager.start_task2()).place_block("tray")
-    await (await manager.start_homography()).move_sweep("grid-pose")
+    homography = await manager.start_homography()
+    await homography.move_sweep("grid-pose")
+    await homography.move_selfcheck_line("selfcheck-pose")
+    await homography.lift_off_line("lift-pose")
     placement = await manager.start_placement()
     await placement.jog_translation(0.001, 0.0, 0.0)
     await (await manager.manual()).move_linear("manual-pose")
@@ -75,9 +78,12 @@ async def test_flow_semantics_select_profiles_for_each_business_group(tmp_path: 
     place_speeds = robot.calls[1][2]
     assert (place_speeds.hover, place_speeds.descend, place_speeds.ascend) == ("MEDIUM", "SLOW", "SLOW")
     assert robot.calls[2] == ("move_to", "grid-pose", "SLOW")
-    assert robot.calls[3] == ("move_rel", 0.001, 0.0, 0.0, "VERY_SLOW")
-    assert robot.calls[4] == ("move_line_to", "manual-pose", "SLOW")
-    assert robot.calls[5] == ("reset", "SLOW")
+    # 斜角自检接触段与贴块直上均走 movel 直线（issue #125 教训；扫点网格仍 movej）
+    assert robot.calls[3] == ("move_line_to", "selfcheck-pose", "SLOW")
+    assert robot.calls[4] == ("move_line_to", "lift-pose", "SLOW")
+    assert robot.calls[5] == ("move_rel", 0.001, 0.0, 0.0, "VERY_SLOW")
+    assert robot.calls[6] == ("move_line_to", "manual-pose", "SLOW")
+    assert robot.calls[7] == ("reset", "SLOW")
 
 
 @pytest.mark.asyncio

@@ -234,7 +234,9 @@ class AssemblyStepExecutor:
         grasp_pose = await self._robot.get_pose()
         state.carried_orientation = CarriedOrientation(source_angle_deg=block.angle, grasp_pose=grasp_pose)
         state.phase = AssemblyPhase.CARRIED
-        place_target = self._vision.build_place_target(tray)
+        place_target = self._vision.build_place_target(
+            tray, press_m=self._config.place_press_m if self._config is not None else None
+        )
         # attempted 预记（工包 E）：释放尝试即占用目标，复检结果再定最终记录
         self._workspace.record_placement(block_color, target_color, self._vision.base_position(tray), confirmed=False)
         state.phase = AssemblyPhase.PLACE_IN_PROGRESS

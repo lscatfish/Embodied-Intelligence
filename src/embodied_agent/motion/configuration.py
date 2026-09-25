@@ -40,6 +40,8 @@ class MotionActionId(str, Enum):
 
     HOMOGRAPHY_RETURN_TO_OBSERVATION = "homography.return_to_observation"
     HOMOGRAPHY_SWEEP_MOVE = "homography.sweep_move"
+    HOMOGRAPHY_SELF_CHECK_MOVE = "homography.self_check_move"
+    HOMOGRAPHY_ANCHOR_LIFT = "homography.anchor_lift"
 
     PLACEMENT_SOURCE_OBSERVATION = "placement.source_observation"
     PLACEMENT_PICK_APPROACH = "placement.pick_approach"
@@ -110,6 +112,12 @@ ACTION_CATALOG: tuple[MotionActionDefinition, ...] = (
         "contact",
     ),
     _action(MotionActionId.HOMOGRAPHY_SWEEP_MOVE, "homography", "网格扫点移动", "SLOW", "MEDIUM", "contact"),
+    _action(
+        MotionActionId.HOMOGRAPHY_SELF_CHECK_MOVE, "homography", "斜角自检抓放（直线）", "SLOW", "MEDIUM", "contact"
+    ),
+    _action(
+        MotionActionId.HOMOGRAPHY_ANCHOR_LIFT, "homography", "标定开始贴块直上（直线）", "SLOW", "MEDIUM", "contact"
+    ),
     _action(MotionActionId.PLACEMENT_SOURCE_OBSERVATION, "placement", "前往物块观察位", "SLOW", "MEDIUM", "contact"),
     _action(MotionActionId.PLACEMENT_PICK_APPROACH, "placement", "抓取接近", "SLOW", "MEDIUM", "contact"),
     _action(MotionActionId.PLACEMENT_PICK_DESCEND, "placement", "抓取下降", "SLOW", "MEDIUM", "contact"),

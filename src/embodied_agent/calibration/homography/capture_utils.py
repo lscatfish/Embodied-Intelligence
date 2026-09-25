@@ -10,8 +10,10 @@ CAPTURE 与帧检测的编排两处会话共用，抽到本模块单点实现，
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Callable
 
+from embodied_agent.calibration.homography.errors import HomographySessionError
 from embodied_agent.vision.opencv.detection_service import DetectionService, SearchPolicy
 
 
@@ -58,4 +60,52 @@ async def detect_frame(detection: DetectionService, image, color: str, waypoint:
     return await asyncio.to_thread(detection.detect, image, color, waypoint, policy=policy)
 
 
-__all__ = ["CaptureError", "capture_for_session", "capture_task_card", "detect_frame"]
+def principal_point(image_size: tuple[int, int]) -> tuple[float, float]:
+    """图像主点（光轴像素位置）——扫点/自检观察位把标定块构造性摆在主点附近。"""
+    return (image_size[0] / 2.0, image_size[1] / 2.0)
+
+
+def select_calibration_detection(
+    detections: list[dict],
+    *,
+    image_size: tuple[int, int] | None = None,
+    pixel_prior: tuple[float, float] | None = None,
+    stage: str = "标定",
+) -> dict:
+    """标定链同色候选消歧（issue #1884）：像素先验就近，取代盲取 detections[0]。
+
+    盲取按面积降序取首者——大杂波（如托盘槽位印刷框在倾斜/贴边视野下面积反超
+    真块，#1882 e2e 实测解算偏 300mm）会赢。先验语义：
+
+    - 扫点/自检：传 ``image_size`` → 先验 = 主点（观察位把块构造性摆在主点附近，
+      这是扫点几何的构造保证）；
+    - locate 雅可比迭代：传 ``pixel_prior`` = 上一帧块像素位置（帧间连续）；
+      首帧无先验且多检 → 显式报错（对齐归中 ``_sole_target``「期望唯一」语义，
+      宁可停线排除视野内同色干扰，不赌面积序）。
+
+    单候选直通；零检出不在本函数职责（各调用方有业务文案）。
+    """
+    if len(detections) == 1:
+        return detections[0]
+    prior = pixel_prior
+    if prior is None and image_size is not None:
+        prior = principal_point(image_size)
+    if prior is None:
+        raise HomographySessionError(
+            f"{stage}检测到 {len(detections)} 个同色候选且无像素先验（首帧）："
+            "视野内存在同色干扰（如托盘印刷框），请排除后重试——不按面积序盲选"
+        )
+    return min(
+        detections,
+        key=lambda det: math.hypot(det["center_u"] - prior[0], det["center_v"] - prior[1]),
+    )
+
+
+__all__ = [
+    "CaptureError",
+    "capture_for_session",
+    "capture_task_card",
+    "detect_frame",
+    "principal_point",
+    "select_calibration_detection",
+]

@@ -292,7 +292,7 @@ async def observe_board_in_session(
 
 
 # ─── 单块放置流程协作者（issue #783）：_place_one 巨型方法拆六子阶段单点实现。
-# 照 homography SweepPointScanner / plane PlaneSampleCollector / placement
+# 照 homography SweepPointScanner / placement
 # run_automatic_flow 既存范式：协作者持依赖束注入 I/O 入口与回调，方法经显式
 # session 参数读写会话值对象；中间数据经私有视图对象显式传递，不再由服务方法
 # 直读写 7+ 个私有会话字段。
@@ -638,7 +638,7 @@ class PlaceBlockFlow:
         # 抓放高度组装与生产装配步同一单点（issue #636→#637 收口）：全触摸链 z 语义
         # 由 VisionService.build_pick_target / build_place_target 组装，本会话零取数
         pick_target = self._deps.vision.build_pick_target(block, press_m=self._deps.config.grip_press_m)
-        place_target = self._deps.vision.build_place_target(tray)
+        place_target = self._deps.vision.build_place_target(tray, press_m=self._deps.config.place_press_m)
         commanded_pose = self._deps.robot.compute_place_target_for_tray(place_target, tray_key)
         motion = self._deps.get_motion()
         session.held = True

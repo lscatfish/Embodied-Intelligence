@@ -21,6 +21,7 @@ from types import ModuleType
 from uuid import uuid4
 
 from embodied_agent.logging_utils import get_logger
+from embodied_agent.vision.imaging_basis import WB_CHANNELS, ImagingBasis, ImagingBasisStore
 
 
 class MvsError(RuntimeError):
@@ -78,7 +79,23 @@ def choose_mvs_device(devices: list[MvsDevice], *, serial: str = "", ip: str = "
     return matches[0]
 
 
+def _relative_change(previous: tuple[float, float], current: tuple[float, float]) -> float:
+    """两组自动档输出的最大相对变化（分母取较大者，避免趋零放大）。"""
+    changes = [abs(cur - prev) / max(abs(cur), abs(prev), 1e-6) for prev, cur in zip(previous, current, strict=True)]
+    return max(changes)
+
+
 _IMPORT_LOCK = threading.Lock()
+
+# 收敛判据（见 MvsSdkDriver.converge）：自动档每收到一帧就把曝光/增益推进一步，
+# 步长随距离缩小。丢帧直到「自动档输出连续若干帧几乎不变」才算收敛——**不能按固定
+# 帧数**：实机实证 22:06 收敛在 17183µs（画面亮、灰度 122），而 22:17 从锁定态切回
+# 自动档后固定丢 6 帧就冻结，冻在中途值 3632µs（画面暗 4 倍，灰度 31）。
+_CONVERGE_TOLERANCE = 0.02  # 相邻两帧曝光/增益相对变化 < 2% 视为不动
+_CONVERGE_STABLE_FRAMES = 2  # 连续 N 次不动才算收敛（防单帧偶然）
+_CONVERGE_MAX_FRAMES = 40  # 上限：约 40 帧仍不收敛即抛（场景不稳或相机行为异常）
+# 收敛帧取图超时：只用于丢弃帧，短超时即可——拿不到即抛，不拖拍照
+_CONVERGE_TIMEOUT_MS = 1000
 
 _LOGGER = get_logger("vision")
 
@@ -177,11 +194,172 @@ class MvsSdkDriver:
                 camera.MV_CC_SetEnumValue("TriggerSource", sdk.MV_TRIGGER_SOURCE_SOFTWARE),
                 "set_trigger_source",
             )
+            self._set_auto_basis_continuous(sdk, camera)
             _check(camera.MV_CC_StartGrabbing(), "start_grabbing")
             self._grabbing = True
         except Exception:
             self._cleanup(raise_on_error=False)
             raise
+
+    def _set_auto_basis_continuous(self, sdk: ModuleType, camera) -> None:
+        """成像基准回到**自动档**：三个自动档都取连续自动，配 `converge` 每次取图前
+        在本机位场景收敛——源区/板区/补充机位光照本就不同，不把某一处的值锁死。
+
+        必须取 SDK 常量而非字面量（issue #1925）：三节点枚举序号不一致——
+        ExposureAuto/GainAuto 为 OFF=0/ONCE=1/CONTINUOUS=2，BalanceWhiteAuto 为
+        OFF=0/CONTINUOUS=1/ONCE=2，写死 2 会让白平衡落在「单次」而不是连续。
+        设参失败不阻断启动（老固件可能无对应节点），单节点失败跳过——自动档是相机的
+        既有默认行为，不是我们额外建立的前提。
+        """
+        auto_settings = (
+            ("ExposureAuto", sdk.MV_EXPOSURE_AUTO_MODE_CONTINUOUS),
+            ("GainAuto", sdk.MV_GAIN_MODE_CONTINUOUS),
+            ("BalanceWhiteAuto", sdk.MV_BALANCEWHITE_AUTO_CONTINUOUS),
+        )
+        for key, value in auto_settings:
+            try:
+                camera.MV_CC_SetEnumValue(key, value)
+            except Exception:  # noqa: BLE001 - 单节点失败跳过
+                pass
+
+    def restore_auto_basis(self) -> None:
+        """解锁定回自动档（删除基准档案时调用）。"""
+        sdk = self._sdk
+        camera = self._camera
+        if sdk is None or camera is None:
+            raise MvsError("MVS 相机未初始化")
+        self._set_auto_basis_continuous(sdk, camera)
+
+    def _discard_frame(self, sdk: ModuleType, camera) -> None:
+        """软件触发取一帧并立即释放（收敛用，不保存）。"""
+        _check(camera.MV_CC_SetCommandValue("TriggerSoftware"), "software_trigger")
+        frame = sdk.MV_FRAME_OUT()
+        memset(byref(frame), 0, sizeof(frame))
+        code = int(camera.MV_CC_GetImageBuffer(frame, _CONVERGE_TIMEOUT_MS))
+        if code != 0 or not frame.pBufAddr:
+            raise MvsCaptureError("get_frame", code)
+        _check(camera.MV_CC_FreeImageBuffer(frame), "free_frame")
+
+    def _auto_exposure_signature(self, sdk: ModuleType, camera) -> tuple[float, float]:
+        """自动档当前输出（曝光时间 µs、增益 dB）——收敛判据的观测量。
+
+        只读浮点节点，不碰 `BalanceRatio` 子树（白平衡自动运行时那棵子树不可访问，
+        见 `lock_auto_basis`；曝光/增益节点本身始终可读）。
+        """
+        return self._read_float(sdk, camera, "ExposureTime"), self._read_float(sdk, camera, "Gain")
+
+    @staticmethod
+    def _read_float(sdk: ModuleType, camera, key: str) -> float:
+        value = sdk.MVCC_FLOATVALUE()
+        memset(byref(value), 0, sizeof(value))
+        _check(camera.MV_CC_GetFloatValue(key, value), f"read_{key}")
+        return float(value.fCurValue)
+
+    def converge(self) -> None:
+        """取图前让成像基准在**当前场景**收敛：丢帧直到自动档输出不再变化。
+
+        自动曝光/增益/白平衡按「收到帧」逐帧推进，而本驱动是软件触发按需单帧、平时
+        不产帧，故不收敛时取到的可能是黑帧或中途态。实机实证：
+        - 开机/切回自动档后前 4 张全图灰度 3.8 / 11.7 / 0.0 / 18.0 → 之后稳定 ~124
+          （现场「开始几张全黑、越点越亮」）；
+        - **固定帧数等收敛是错的**：22:17 从锁定态切回自动档后按固定 6 帧冻结，冻在
+          中途值 3632µs（正确值 17183µs），画面暗 4 倍——故改为闭环判据（连续
+          `_CONVERGE_STABLE_FRAMES` 帧曝光/增益相对变化 < `_CONVERGE_TOLERANCE`）。
+
+        仅在**自动档模式**（无成像基准档案）下由取图与标定流程调用；套用了固定基准
+        就不再收敛（见 `apply_imaging_basis`）。必须在当前机位做，不在开机时锁一次：
+        开机时相机不一定对着台面，各机位光照也不同。
+
+        拿不到帧即抛；上限帧数内仍不收敛也抛（不静默取一张没收敛的图）。
+        """
+        sdk = self._sdk
+        camera = self._camera
+        if sdk is None or camera is None:
+            raise MvsError("MVS 相机未初始化")
+        previous: tuple[float, float] | None = None
+        stable = 0
+        for _ in range(_CONVERGE_MAX_FRAMES):
+            self._discard_frame(sdk, camera)
+            current = self._auto_exposure_signature(sdk, camera)
+            if previous is not None and _relative_change(previous, current) < _CONVERGE_TOLERANCE:
+                stable += 1
+                if stable >= _CONVERGE_STABLE_FRAMES:
+                    return
+            else:
+                stable = 0
+            previous = current
+        raise MvsError(
+            f"自动档在 {_CONVERGE_MAX_FRAMES} 帧内未收敛（曝光/增益持续变化，末值 {previous}）——检查现场光照是否稳定"
+        )
+
+    def read_imaging_basis(self) -> ImagingBasis:
+        """读回当前成像基准（曝光时间/增益/白平衡三通道增益）。
+
+        调用前必须已 `lock_auto_basis()` 冻结自动档——白平衡自动运行时 BalanceRatio
+        子树不可访问（实机实测 0x80000106）。
+
+        节点名用 GenICam SFNC 标准名（`ExposureTime`/`Gain`/`BalanceRatio` 与
+        `BalanceRatioSelector`）、分量用符号名选择（Red/Green/Blue）——SDK 头文件只有
+        枚举无节点表，符号名比序号稳。读不到即抛：标定动作是用户主动触发的，必须
+        明确失败而不是存一份残缺基准。
+        """
+        sdk = self._sdk
+        camera = self._camera
+        if sdk is None or camera is None:
+            raise MvsError("MVS 相机未初始化")
+
+        white_balance: dict[str, int] = {}
+        for channel in WB_CHANNELS:
+            _check(camera.MV_CC_SetEnumValueByString("BalanceRatioSelector", channel), f"select_{channel}")
+            value = sdk.MVCC_INTVALUE()
+            memset(byref(value), 0, sizeof(value))
+            _check(camera.MV_CC_GetIntValue("BalanceRatio", value), f"read_BalanceRatio_{channel}")
+            white_balance[channel] = int(value.nCurValue)
+
+        return ImagingBasis.capture(
+            exposure_us=self._read_float(sdk, camera, "ExposureTime"),
+            gain_db=self._read_float(sdk, camera, "Gain"),
+            white_balance=white_balance,
+        )
+
+    def lock_auto_basis(self) -> None:
+        """关掉三档自动、冻结当前收敛值。
+
+        必须在**读回**曝光/增益/白平衡之前调用：白平衡自动运行时，相机会把
+        `BalanceRatioSelector`/`BalanceRatio` 子树置为不可访问，连选择器都写不进去
+        ——实机标定实测报 `MVS select_Red 失败（0x80000106）`，即
+        `MV_E_GC_ACCESS`（节点访问条件有误），不是节点不存在。关掉自动档后子树
+        恢复可访问，且当前值就是刚收敛的值，读到的正是要锁的基准。
+
+        关不掉即抛（该抛就抛）：自动档还在跑时读回的值会在下一帧被覆盖，
+        存下来就是假基准。
+        """
+        sdk = self._sdk
+        camera = self._camera
+        if sdk is None or camera is None:
+            raise MvsError("MVS 相机未初始化")
+        auto_off = (
+            ("ExposureAuto", sdk.MV_EXPOSURE_AUTO_MODE_OFF),
+            ("GainAuto", sdk.MV_GAIN_MODE_OFF),
+            ("BalanceWhiteAuto", sdk.MV_BALANCEWHITE_AUTO_OFF),
+        )
+        for key, value in auto_off:
+            _check(camera.MV_CC_SetEnumValue(key, value), f"lock_{key}")
+
+    def apply_imaging_basis(self, basis: ImagingBasis) -> None:
+        """套用成像基准并锁死：先关三个自动档（见 `lock_auto_basis`），再写回曝光/
+        增益/白平衡。
+
+        顺序不能反（自动档开着时手动值会被覆盖，白平衡子树甚至会拒绝访问）；
+        白平衡按分量符号名选择。任一节点写失败即抛——套不上还继续跑等于用错基准拍照。
+        """
+        self.lock_auto_basis()
+        camera = self._camera
+        _check(camera.MV_CC_SetFloatValue("ExposureTime", float(basis.exposure_us)), "set_ExposureTime")
+        _check(camera.MV_CC_SetFloatValue("Gain", float(basis.gain_db)), "set_Gain")
+        for channel in WB_CHANNELS:
+            _check(camera.MV_CC_SetEnumValueByString("BalanceRatioSelector", channel), f"select_{channel}")
+            _check(camera.MV_CC_SetIntValue("BalanceRatio", int(basis.white_balance[channel])), f"set_{channel}")
 
     def _enumerate_devices(self, sdk: ModuleType) -> list[MvsDevice]:
         device_list = sdk.MV_CC_DEVICE_INFO_LIST()
@@ -294,18 +472,60 @@ class MvsFrameSource:
         ip: str = "",
         timeout_ms: int = 3000,
         driver=None,
+        basis_store: ImagingBasisStore | None = None,
     ) -> None:
         if int(timeout_ms) <= 0:
             raise ValueError("MVS 拍照超时必须大于 0ms")
         self._image_dir = Path(image_dir)
         self._timeout_ms = int(timeout_ms)
         self._driver = driver or MvsSdkDriver(python_path=python_path, serial=serial, ip=ip)
+        self._basis_store = basis_store or ImagingBasisStore()
         self._lock = asyncio.Lock()
         self._connected = False
+
+    # 成像基准能力（VisionService 据此判可用；VM 采图后端无对应节点）
+    imaging_basis_available = True
 
     @property
     def is_connected(self) -> bool:
         return self._connected
+
+    @property
+    def imaging_basis(self) -> ImagingBasis | None:
+        """当前生效的成像基准；None = 自动档模式。"""
+        return self._basis_store.load()
+
+    async def capture_imaging_basis(self) -> ImagingBasis:
+        """现场标定成像基准：在当前机位让相机自动档收敛后读回并落盘。
+
+        用户主动触发的一次性动作（标定页按钮）：此刻相机应对着台面白纸/板面。
+        收敛复用 `converge`（丢弃帧），保证读回的是收敛后的稳定值而不是中间态。
+        """
+        async with self._lock:
+            return await asyncio.to_thread(self._capture_basis_sync)
+
+    def _capture_basis_sync(self) -> ImagingBasis:
+        self._ensure_connected()
+        # 顺序：收敛 → 冻结 → 读回 → 落盘 → 写回
+        # 收敛：先让自动档在本机位场景跑到位，否则读到的是黑帧那张的中间态曝光
+        #   （实机实测中间态对应全图灰度 3.8~18），锁下来就锁错了
+        # 冻结：必须先把三档自动关掉——白平衡自动运行时 BalanceRatio 子树不可访问，
+        #   连选择器都写不进去（实机实测 0x80000106 MV_E_GC_ACCESS）
+        self._driver.converge()
+        self._driver.lock_auto_basis()
+        basis = self._driver.read_imaging_basis()
+        self._basis_store.save(basis)
+        # 标定完立即锁定：后续取图直接用这份固定值（不必再等收敛）
+        self._driver.apply_imaging_basis(basis)
+        return basis
+
+    async def clear_imaging_basis(self) -> bool:
+        """删除基准档案并解锁定回自动档（自动档 + 每拍收敛）。"""
+        async with self._lock:
+            removed = self._basis_store.clear()
+            if self._driver.is_connected():
+                await asyncio.to_thread(self._driver.restore_auto_basis)
+            return removed
 
     async def capture(self) -> str:
         async with self._lock:
@@ -319,6 +539,11 @@ class MvsFrameSource:
         destination = image_dir / filename
         temporary = image_dir / f".{filename}.{uuid4().hex}.tmp"
         try:
+            # 自动档模式（无基准档案）取图前先在本场景收敛（丢弃帧），再取真帧：
+            # 软件触发下平时不产帧，不收敛则本次取图可能是黑帧/中间态
+            # （见 MvsSdkDriver.converge）；已锁定基准时不收敛（固定值即准则）
+            if self._basis_store.load() is None:
+                self._driver.converge()
             self._driver.capture_jpeg(temporary, self._timeout_ms)
             if not temporary.is_file() or temporary.stat().st_size == 0:
                 raise MvsError("MVS SDK 返回成功但未生成有效图片")
@@ -342,8 +567,14 @@ class MvsFrameSource:
         return self._connected
 
     def _ensure_connected(self) -> None:
+        # 未连接才重开：重开会丢掉相机侧设参，故开机后必须重新套用基准档案
+        was_connected = bool(self._driver.is_connected())
         self._connected = False
         self._driver.open()
+        if not was_connected:
+            basis = self._basis_store.load()
+            if basis is not None:
+                self._driver.apply_imaging_basis(basis)
         self._connected = bool(self._driver.is_connected())
 
     def set_image_dir(self, image_dir: str | Path) -> None:

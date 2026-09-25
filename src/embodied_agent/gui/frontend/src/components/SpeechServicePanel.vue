@@ -38,6 +38,7 @@
       <button class="start-btn" @click="start" :disabled="loading || status.running || savedInferenceLocation === 'box'">{{ $t('speechServicePanel.start') }}</button>
       <button class="stop-btn" @click="stop" :disabled="loading || !status.running">{{ $t('speechServicePanel.stop') }}</button>
       <button @click="loadStatus" :disabled="loading">{{ $t('speechServicePanel.refresh') }}</button>
+      <button class="port-check-btn" @click="checkPort" :disabled="checking">{{ $t('speechServicePanel.checkPort') }}</button>
     </div>
     <p v-if="message" class="msg" :class="message.ok ? 'ok' : 'fail'">{{ message.text }}</p>
   </div>
@@ -66,6 +67,7 @@ export default {
       savedEngine: 'azure',
       readiness: { azure: true, kws: true },
       applying: false,
+      checking: false,
     }
   },
   async mounted() {
@@ -162,6 +164,18 @@ export default {
         this.show(false, '停止失败: ' + e)
       } finally {
         this.loading = false
+      }
+    },
+    async checkPort() {
+      // 诊断操作独占 checking 态，不禁用启停/刷新，检查完不刷新服务状态
+      this.checking = true
+      try {
+        const res = await api.speechPortCheck()
+        this.show(res.ok, res.msg)
+      } catch (e) {
+        this.show(false, '端口检查失败: ' + e)
+      } finally {
+        this.checking = false
       }
     },
     async loadSpeechEnv() {

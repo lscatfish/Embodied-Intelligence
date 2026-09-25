@@ -82,6 +82,10 @@ systemd 单元模板唯一来源为部署器内置 `UNIT_TEMPLATE`（`src/embodi
 - Azure 唤醒引擎依赖 `azure-cognitiveservices-speech`（aarch64 需系统库），装不上时请切换 KWS
   （纯 ONNX + sherpa-onnx，跨平台）；引擎 import 失败延迟到使用时抛错，服务仍可启动。
 - 播放依赖 ALSA `aplay`，无声卡/权限问题时先手动 `aplay some.wav` 验证。
+- **麦克风增益**：ALC256 模拟输入若被调成 Mic Boost +30dB / Capture +30dB（合计 +60dB），
+  麦克风会满幅削顶（静音 RMS≈0.7），Silero VAD 永远等不到 800ms 静音 → 分段膨胀到
+  数十秒 → ASR 解码出垃圾。遇到"唤醒后指令识别不了 / 识别成环境音"先跑
+  `bash fix_mic_gain.sh` 归一增益，持久化 `sudo alsactl store`（2026-09-18 现场故障）。
 - 日志经 WS 推 PC 日志采集端口，source=speech；推送断线自动重连、队列满丢弃，不阻塞主循环；
   本地 stderr/journald 仍保留兜底。
 - `venv/`、`data/`、`logs/`、`*.pid` 均为本地生成，不要提交 Git；`.env` 由 PC 编辑并随部署同步。

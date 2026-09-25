@@ -441,14 +441,17 @@ def test_lighting_definition_payload_shape() -> None:
 
 
 def test_repo_lighting_config_tuned_values_anchor() -> None:
-    """仓库根 simulator.yaml `lighting` 节现行值锚（#1418 光照氛围对齐实拍定稿）。
+    """仓库根 simulator.yaml `lighting` 节现行值锚（#1418 光照氛围对齐实拍定稿；
+    2026-09 渲染对齐真机修订主光方向）。
 
     生产运行态（runner/面板）经 `load_lighting_config()` 缺省路径读仓库根
     simulator.yaml，本锚锁该节现行值——防后续调参/回退漂移；内置
     DEFAULT_LIGHTING（mount.py 回退表）自 #1418 起与本节逐键同值（同一套
     对齐后的光照），变更须两处同改并同步本锚与 test_params.py 锚。重点锁
-    #1418 的三处语义：阳光 azimuth 翻转（实拍阴影在方块左下 → position.y =
-    +0.9，三档同步）、环境光提亮、主光尺寸软化阴影。
+    #1418 的两处语义：环境光提亮、主光尺寸软化阴影；主光方位 2026-09 渲染
+    对齐真机修订：#1418 的 [0.9, 0.9, 1.5] 影子落左上与真机参照相反，修订为
+    [-0.55, 0.55, 1.8]（影子落右下、光源调陡影子变短，三档同步——WebGL PT
+    出图验证，光栅/OptiX 同向性在渲染对齐任务三管线复核中确认）。
     """
     config = load_lighting_config()  # 缺省路径 = 仓库根 simulator.yaml
     default = config.definition.presets["default"]
@@ -456,13 +459,13 @@ def test_repo_lighting_config_tuned_values_anchor() -> None:
     assert default.ambient.intensity == pytest.approx(0.95)
     assert default.sun.color == "0xffffff"
     assert default.sun.intensity == pytest.approx(1.55)
-    assert list(default.sun.position) == pytest.approx([0.9, 0.9, 1.5])
+    assert list(default.sun.position) == pytest.approx([-0.55, 0.55, 1.8])
     assert config.definition.pathtrace.key_light_size == pytest.approx(0.65)
     assert config.definition.pathtrace.env_intensity_scale == pytest.approx(0.80)
     assert config.definition.pathtrace.key_intensity_scale == pytest.approx(6.5)
-    # 三档 position 同步翻转（同一现场顶灯、同一灯位；dim/ambient_only 只改强度语义）
+    # 三档 position 同步（同一现场顶灯、同一灯位；dim/ambient_only 只改强度语义）
     for pid in ("default", "dim", "ambient_only"):
-        assert list(config.definition.presets[pid].sun.position) == pytest.approx([0.9, 0.9, 1.5])
+        assert list(config.definition.presets[pid].sun.position) == pytest.approx([-0.55, 0.55, 1.8])
 
 
 def test_lighting_definition_single_source_value_consistency() -> None:

@@ -74,7 +74,7 @@ class TestInferenceLocationSwitch:
         assert data["box_ip"] == "10.0.0.5"
         assert gui.config.speech_inference_location == "box"
         assert gui.config.speech_box_ip == "10.0.0.5"
-        assert gui.config.speech_url == "http://10.0.0.5:8765"
+        assert gui.config.speech_url == "http://10.0.0.5:9765"
         gui.speech_service.stop.assert_called_once()
 
     def test_switch_to_box_stop_failure_still_ok(self, gui, config, make_app):
@@ -89,13 +89,13 @@ class TestInferenceLocationSwitch:
         assert resp.status_code == 200
         assert data["ok"] is True
         assert "停止失败" in data["msg"]
-        assert gui.config.speech_url == "http://10.0.0.5:8765"
+        assert gui.config.speech_url == "http://10.0.0.5:9765"
 
     def test_switch_to_pc_starts_local(self, client, gui):
         gui.speech_service.start = MagicMock(return_value={"ok": True})
         gui.config.speech_inference_location = "box"
         gui.config.speech_box_ip = "10.0.0.5"
-        gui.config.speech_url = "http://10.0.0.5:8765"
+        gui.config.speech_url = "http://10.0.0.5:9765"
 
         resp = client.post("/api/speech/inference-location", json=inference_location("pc"))
 
@@ -104,7 +104,7 @@ class TestInferenceLocationSwitch:
         assert data["ok"] is True
         assert data["box_ip"] == "10.0.0.5"
         assert gui.config.speech_inference_location == "pc"
-        assert gui.config.speech_url == "http://127.0.0.1:8765"
+        assert gui.config.speech_url == "http://127.0.0.1:9765"
         gui.speech_service.start.assert_called_once()
 
     def test_switch_to_pc_start_failure_keeps_config(self, client, gui):
@@ -112,13 +112,13 @@ class TestInferenceLocationSwitch:
         gui.speech_service.start = MagicMock(return_value={"ok": False, "msg": "30s 内未绑定端口"})
         gui.config.speech_inference_location = "box"
         gui.config.speech_box_ip = "10.0.0.5"
-        gui.config.speech_url = "http://10.0.0.5:8765"
+        gui.config.speech_url = "http://10.0.0.5:9765"
 
         resp = client.post("/api/speech/inference-location", json=inference_location("pc"))
 
         assert resp.status_code == 500
         assert gui.config.speech_inference_location == "box"
-        assert gui.config.speech_url == "http://10.0.0.5:8765"
+        assert gui.config.speech_url == "http://10.0.0.5:9765"
 
     def test_switch_to_pc_commit_failure_stops_local(self, client, gui):
         """commit 失败回滚（issue #1071）：已启动的本地服务被停止，配置不动、无双活残留。"""
@@ -127,13 +127,13 @@ class TestInferenceLocationSwitch:
         gui.commit_config = AsyncMock(side_effect=ConfigApplyError("热应用到 speech 失败"))
         gui.config.speech_inference_location = "box"
         gui.config.speech_box_ip = "10.0.0.5"
-        gui.config.speech_url = "http://10.0.0.5:8765"
+        gui.config.speech_url = "http://10.0.0.5:9765"
 
         resp = client.post("/api/speech/inference-location", json=inference_location("pc"))
 
         assert resp.status_code == 502
         assert gui.config.speech_inference_location == "box"
-        assert gui.config.speech_url == "http://10.0.0.5:8765"
+        assert gui.config.speech_url == "http://10.0.0.5:9765"
         gui.speech_service.stop.assert_called_once()
 
     def test_switch_to_box_requires_ip(self, client):
@@ -157,7 +157,7 @@ class TestSpeechStatusBoxMode:
         resp = client.get("/api/speech/status")
         data = resp.json()
         assert data["location"] == "box"
-        assert data["url"] == "http://10.0.0.5:8765"
+        assert data["url"] == "http://10.0.0.5:9765"
         assert data["ready"] is True
 
     def test_status_pc_mode_has_location(self, client, gui):

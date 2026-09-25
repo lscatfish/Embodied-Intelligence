@@ -3,8 +3,10 @@
 // buildScene 逻辑迁入，issue #752）。面板页与出图页共用同一实体构建；方块九色
 // RGB 常量在此为 JS 场景侧**单一颜色源**——原 renderer.py 六色 BGR 常量随 PinholeRenderer
 // 删除后迁移至此（对齐 vision/opencv/detector.py DEFAULT_THRESHOLDS 各色域中段，
-// 面板与出图从此共用，消灭「两份常量注释转 hex 对齐」）；青/粉/棕为总决赛追加
-// 三色（#1421），暂无 detector 色域支持，取常见 sRGB 近似值待实测校准（#1330）。
+// 面板与出图从此共用，消灭「两份常量注释转 hex 对齐」）。九色色值统一为用户
+// 2026-09-18 实测色卡标准（QQ 取色器逐色实测，替换 #1330 工程近似值/#1421 常见
+// sRGB 近似值）；渲染帧实测 HSV 落检测色域中段由 e2e 九色锁色测试验证
+// （六色检出锁在 tests/simulator/render/contract.py 渲染契约）。
 //
 // 坐标系：全部实体挂在基系根组（createScene 里 rotation.x = -π/2 把基系 (x,y,z)
 // 映射为 three 世界 (x, z, -y)），组内坐标直接用基系数值，不另做换算。
@@ -16,19 +18,19 @@ import * as THREE from "three";
 import { blockGrainMaps } from "./textures/index.js";
 import { surfaceTexture } from "./surface_texture.js";
 
-// 方块九色/槽色块 RGB 纯色（原 PinholeRenderer BLOCK_FACE_BGR 各值 BGR→hex；
-// 六色 HSV 落在检测管线各色域中段，必检出——webgl 语义测试锁定；青/粉/棕为
-// 常见 sRGB 近似值，#1330 待实测校准）
+// 方块九色/槽色块 RGB 纯色（用户 2026-09-18 实测色卡标准；行尾 HSV 为该 RGB
+// 的 OpenCV 口径标称值（H 0-179），渲染帧实测 HSV 落在检测管线各色域中段、
+// 必检出——webgl 语义测试与 e2e 九色锁色测试双锁）
 export const COLOR_RGB = {
-  red: 0xff2a00, // BGR (0,42,255) → H=5
-  orange: 0xff9000, // BGR (0,144,255) → H=17
-  yellow: 0xffff00, // BGR (0,255,255) → H=30
-  green: 0x00ff00, // BGR (0,255,0) → H=60
-  blue: 0x0055ff, // BGR (255,85,0) → H=110
-  purple: 0xff00ff, // BGR (255,0,255) → H=150
-  cyan: 0x00ffff, // 青（#1421，待实测 #1330）
-  pink: 0xff69b4, // 粉 hot pink（#1421，待实测 #1330）
-  brown: 0xa52a2a, // 棕 CSS brown（#1421，待实测 #1330）
+  red: 0xff0000, // (255,0,0) → H0/S255/V255
+  orange: 0xffa500, // (255,165,0) → H19/S255/V255
+  yellow: 0xffff00, // (255,255,0) → H30/S255/V255
+  green: 0x008000, // (0,128,0) → H60/S255/V128
+  blue: 0x0000ff, // (0,0,255) → H120/S255/V255
+  purple: 0x800080, // (128,0,128) → H150/S255/V128
+  cyan: 0x00fefe, // (0,254,254) → H90/S255/V254
+  pink: 0xff39ec, // (255,57,236) → H153/S198/V255
+  brown: 0x7a3d00, // (122,61,0) → H15/S255/V122
 };
 // 台面：中性低饱和灰（TABLE_BGR (128,128,128) → hex，S=0 不入检测色域）
 export const TABLE_COLOR = 0x808080;
@@ -36,7 +38,20 @@ export const TABLE_COLOR = 0x808080;
 // render/textures.py BLOCK_PRINT_MOTTLE_TEXTURE_ID 逐一对应（test_params.py 跨
 // 语言锁一致）——纹理字节经快照 surface_textures 通道下发（ADR 0027），贴纸/
 // 槽色块共用同一调制图（material.map 单一调制通道，替换原 grain 在贴纸上的角色）
-export const PRINT_MOTTLE_TEXTURE_ID = "surface/print_mottle/v1/albedo";
+// v2（2026-09 渲染对齐真机）：贴纸另挂 roughness/normal 微表面图（覆膜半光
+// 打印件——高光随视角/高度移动；槽色块是哑光打印件，只消费 albedo 不动）
+export const PRINT_MOTTLE_TEXTURE_ID = "surface/print_mottle/v2/albedo";
+export const PRINT_MOTTLE_ROUGHNESS_TEXTURE_ID = "surface/print_mottle/v2/roughness";
+export const PRINT_MOTTLE_NORMAL_TEXTURE_ID = "surface/print_mottle/v2/normal";
+// 槽色块打印斑驳（与 Python textures.SLOT_PRINT_MOTTLE_TEXTURE_ID 镜像，同锁）：
+// 纸面哑光打印件保持 v1 低幅——v2 增强斑驳对槽色块过强（2026-09 渲染对齐真机）
+export const SLOT_PRINT_MOTTLE_TEXTURE_ID = "surface/print_mottle/v1/albedo";
+// 贴纸标量 roughness（与贴图相乘 = 有效粗糙度 ≈0.70×0.80≈0.56 缎面；面板观察窗
+// 无纹理链时退回纯标量观感）：与 Python render/optix/params.py
+// _BLOCK_STICKER_ROUGHNESS 跨语言镜像（test_params.py 锁一致）。强度上限由九色
+// 锁色红线定（0.55 档绿 S=79 贴门、0.62 档紫 V=157 出中段）——宽域光泽收敛、
+// 细闪靠贴图微起伏保留
+export const STICKER_ROUGHNESS = 0.70;
 // 托盘板：暖灰（TRAY_BOARD_BGR (100,110,120) → hex，S≈42 低于全部色域 S 下限）
 export const TRAY_BOARD_COLOR = 0x786e64;
 // 方块侧面色（issue #742 / #752 PR-3）：按真机改白/浅灰哑光（旧中灰 0x646464 与
@@ -112,6 +127,9 @@ export function buildEntities(view, baseGroup) {
   // 构建就绪）；面板观察窗无 Python 纹理链 → null 平涂（与 table/托盘板同
   // 口径，#990）；白坯本体保留 grain（塑料颗粒，不在本票范围）
   const printMottle = surfaceTexture(PRINT_MOTTLE_TEXTURE_ID);
+  const printMottleRoughness = surfaceTexture(PRINT_MOTTLE_ROUGHNESS_TEXTURE_ID);
+  const printMottleNormal = surfaceTexture(PRINT_MOTTLE_NORMAL_TEXTURE_ID);
+  const slotPrintMottle = surfaceTexture(SLOT_PRINT_MOTTLE_TEXTURE_ID);
 
   const slotMeshes = {};
   for (const slot of view.tray.slots) {
@@ -121,7 +139,7 @@ export function buildEntities(view, baseGroup) {
       new THREE.PlaneGeometry(slot_patch_half * 2, slot_patch_half * 2),
       // 受光材质（PR-2 前为 MeshBasicMaterial 恒亮）：光影模式下槽色块随光照变化
       // 才真实；高粗糙度保持色感接近原恒亮观感（六色可检由 webgl 语义测试锁定）
-      new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.9, metalness: 0.0, map: printMottle })
+      new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.9, metalness: 0.0, map: slotPrintMottle })
     );
     patch.receiveShadow = true;
     patch.position.z = plate_thickness / 2 + 0.0005; // 略高于板面
@@ -163,13 +181,20 @@ export function buildEntities(view, baseGroup) {
     body.receiveShadow = true;
     group.add(body);
     // 贴纸面片：与本体贴面同尺寸、抬 0.1mm 防 z-fighting（真机方块即白坯 + 顶面
-    // 彩色贴面形态）；哑光贴纸略带光泽（roughness 0.55 同旧彩色面口径）。
-    // 贴纸 = 打印件：map 挂打印斑驳调制图（#1417，替换旧 grain——同一调制通道
-    // 不叠加第二条），面板观察窗无纹理链时 map=null 平涂、COLOR_RGB 基准不动。
+    // 彩色贴面形态）；覆膜半光打印件——roughnessMap/normalMap 微表面（print_mottle
+    // v2，2026-09 渲染对齐真机：高光随视角/高度移动），标量 roughness 与贴图相乘
+    // （面板观察窗无纹理链时 map=null 平涂哑光，COLOR_RGB 基准与标量观感不变）。
     // 不投影（贴面薄板投影只会给本体阴影添痤疮），接收阴影保持落影正确
     const sticker = new THREE.Mesh(
       new THREE.PlaneGeometry(edge, edge),
-      new THREE.MeshStandardMaterial({ color: rgb, roughness: 0.55, metalness: 0.0, map: printMottle })
+      new THREE.MeshStandardMaterial({
+        color: rgb,
+        roughness: STICKER_ROUGHNESS,
+        metalness: 0.0,
+        map: printMottle,
+        roughnessMap: printMottleRoughness,
+        normalMap: printMottleNormal,
+      })
     );
     sticker.position.z = block.height / 2 + 0.0001; // PlaneGeometry 原生面朝 +Z；顶面 = 半高
     sticker.receiveShadow = true;

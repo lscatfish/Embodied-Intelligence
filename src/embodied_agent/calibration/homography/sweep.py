@@ -7,8 +7,9 @@ prepare / confirm / skip / view，无 run）；anchor 锚定前置到 start 旁�
 （issue #734，ADR 0024——点开始即 GETPOSE 记录标定块世界坐标 F，不移动机器人；
 记录与 z 校验走 ``calibration/anchor.py`` 公共原语，issue #735）：
 
-1. locate（必需，issue #734）：归中定位——抬臂回观察位，无模型走 3 点粗定位
-   （观察位 + X/Y 各偏一步解像素雅可比）取代机械偏移盲猜，有模型直接一步归中；
+1. locate（必需，issue #734）：归中定位——anchor 贴块位直上观测高度（XY 不动，
+   现场裁决 2026-09-25，不回示教观察位），无模型走 3 点粗定位（首帧 + X/Y 各偏
+   一步解像素雅可比）取代机械偏移盲猜，有模型直接一步归中；
    就位后拍照复检（色块中心距光心超图宽 2% 按当前帧再修正，最多 2 轮，不收敛
    显式报错）；步长未手填时按像素-per-mm + 照片分辨率自动反算铺满视野；收尾记
    sweep_base_pose + 可达性硬闸（#632 自 anchor 步迁入本步——步长敲定后才可判）；
@@ -19,11 +20,13 @@ prepare / confirm / skip / view，无 run）；anchor 锚定前置到 start 旁�
    world = F + (P_base − P_i)；finish 标定求解的 reference_pose 与档位法兰 Z
    同样以 sweep_base_pose 为基准（issue #784——若以示教观察点 obs 求解，
    归中后 base ≠ obs 会使模型世界系整体平移 (base − obs)，抓放带恒定系统偏差）；
-3. review（必需）：复核——confirm 载荷带 ``{"index"}`` 为单点重扫、缺省即 finish
-   求解模型（含畸变自标定，结构化 DLT + Nelder-Mead）→ 质量闸 → 有效焦距自动估计
-   闸（issue #1811：估计通过才发布，模型换算到估计焦距并随档诊断；估计不稳定/
-   不可辨识保留现有模型不发布）→ 直接发布相机模型（平面存档缺省，模块 2
-   plane/session 另行标定）。
+3. selfcheck（必需，issue #1863）：斜角自检强制闸——候选模型求解（提炼自原
+   review finish 的可复用入口）+ 一次斜角抓放舞步反解锚定世界系常量偏移 e
+   （数学在 homography/selfcheck.py），超阈自动回写候选模型 world_offset_mm
+   并复检；未通过（残差仍超阈）则 review 的 finish 拒绝发布（不带病入库）；
+4. review（必需）：复核——confirm 载荷带 ``{"index"}`` 为单点重扫、缺省即 finish
+   发布（自检后数据未变直接复用候选；重扫/剔除后重解并转移自检测得的世界偏移）
+   → 直接发布相机模型（平面存档缺省，模块 2 plane/session 另行标定）。
 
 步骤间传递中间结果的唯一通道是会话状态对象（``CameraCalibrationSession``）上的
 显式字段（规范 §2.2 硬条款）；序列游标由 ``SequenceRunner`` 随会话持有（引擎不
@@ -51,6 +54,11 @@ except ImportError:
     cv2 = None  # type: ignore[assignment]
 
 from embodied_agent.calibration.anchor import AnchorRejectedError, record_anchor
+from embodied_agent.calibration.homography.capture_utils import (
+    capture_for_session,
+    detect_frame,
+    select_calibration_detection,
+)
 from embodied_agent.calibration.homography.errors import HomographySessionError, require_robot
 from embodied_agent.calibration.homography.grid_shapes import DEFAULT_SHAPE, GridShape, resolve_shape
 from embodied_agent.calibration.homography.locate import Locator
@@ -59,10 +67,12 @@ from embodied_agent.calibration.homography.reachability import (
     tier_step_m,
 )
 from embodied_agent.calibration.homography.scanner import SweepPointScanner
+from embodied_agent.calibration.homography.selfcheck import solve_world_offset, swing_lever
 from embodied_agent.calibration.sequence import CalibrationStep, SequenceError, SequenceRunner
 from embodied_agent.camera.model import (
     MIN_POINTS_PER_TIER,
     GlobalCameraModel,
+    IntrinsicsDiagnostics,
     IntrinsicsQualityPolicy,
     SweepTier,
     estimate_calibrated_intrinsics,
@@ -70,8 +80,11 @@ from embodied_agent.camera.model import (
 )
 from embodied_agent.camera.store import CameraModelStore
 from embodied_agent.config import AppConfig
+from embodied_agent.robot.placement.math import nearest_square_alignment_rad
 from embodied_agent.vision.opencv.detection_service import DetectionService
-from robot_protocol.pose import RobotPose
+from robot_protocol.placement_math import wrap_yaw_deviation_deg
+from robot_protocol.pose import RobotPose, rpy_to_quaternion
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
 
 # 每档最少确认点数：工程鲁棒性阈值，唯一声明在 camera/model.MIN_POINTS_PER_TIER
 # （与 calibrate 入口校验共用单点；issue #1042 起 start 会话闸同源引用）
@@ -95,6 +108,28 @@ DISTORTION_IDENTIFIABILITY_MARGIN = 1.0
 # 与期 1 可辨识性闸互补——闸保不犯错，警告引导铺满）。3072 图宽下 ≈1382px，
 # 依据期 2 现场目标：覆盖半径 ≥1200px。
 COVERAGE_WARN_RATIO = 0.45
+
+# 工作区外推警告距离（2026-09-25 红块事故复盘）：锚定台面口径下标定块可摆
+# 工作台任意处，扫点网格以块为中心（直上后 = anchor 直上位）；块距两示教观察
+# 位均超本值 → 源区/托盘大概率落在网格（半宽 ~9-15cm）外，运行期解算靠外推
+# 带位置性偏差（真机实测红/橙槽出格 30~140mm、逐检测 z 解算按位漂移）。只警告
+# 不阻断——数据本身可能仍合格，现场可裁决继续。
+WORKSPACE_EXTRAPOLATION_WARN_M = 0.15
+
+# ─── 斜角自检阈值参数（issue #1863；锚定对心误差 e 的标定后强制自检闸）───
+# 杠杆 2|sin((β−α)/2)| 口径：α=20° → 0.35、α=45° → 0.77；残差 r = 杠杆·|e|。
+# 复检测量噪声 ~0.1mm，e 解算噪声 ≈ 0.1/杠杆——0.35 杠杆下 ~0.3mm，对 5mm 级
+# 待测偏移余量一个数量级。
+SELF_CHECK_PRE_ROTATE_LEVER = 0.35  # 就近对正角杠杆不足 → 预旋摆放触发阈（≈20°）
+SELF_CHECK_MIN_LEVER = 0.30  # 预旋后仍不足（≈17°）→ 报错阻断（e 不可观测量级）
+SELF_CHECK_PRE_ROTATE_DEG = 40.0  # 预旋摆放角：块源角偏转 sign·40° 后重测（±45° 行进内）
+SELF_CHECK_PRESS_M = 0.004  # 抓/放压深（相对锚定块顶接触高度，用会话锚数据不自依赖平面标定）
+SELF_CHECK_E_CORRECT_MM = 0.5  # 解出 |e| 超阈 → 自动回写候选模型并复检一次
+SELF_CHECK_PASS_RESIDUAL_MM = 0.5  # 校正后复检残差 |r| 通过阈（仍超 = 锚定/模型系统偏移，拒发布）
+# 角度跟随守卫容差（issue #1863 实操验证缺口）：块被吸着转动时，复测规范角应满足
+# wrap90(θ+转角) ±8°——吸附失效（真机漏气/仿真槽内块按任务规则不可吸附）时块纹丝
+# 不动，r=(0,0) 会解出 e=(0,0) 假通过，守卫据此显式拦截（2026-09-19 实操验证定标）。
+SELF_CHECK_ANGLE_FOLLOW_TOLERANCE_DEG = 8.0
 
 
 @dataclass
@@ -157,7 +192,7 @@ class CameraCalibrationSession:
     """一次多高度标定会话的全量状态（序列步骤间显式传递的唯一通道，规范 §2.2）。
 
     步骤推进状态由 SequenceRunner 游标派生（view 的 ``phase`` 由服务注入，
-    取值 = 当前步骤 id：locate / sweep / review，序列完成为 done）。
+    取值 = 当前步骤 id：locate / sweep / selfcheck / review，序列完成为 done）。
     anchor 由 start 旁路前置记录（issue #734）：点开始即 GETPOSE 落 F。
     """
 
@@ -178,6 +213,10 @@ class CameraCalibrationSession:
     locate_samples: list[dict] = field(default_factory=list)
     locate_jacobian: tuple[tuple[float, float], tuple[float, float]] | None = None
     locate_rounds: int = 0
+    # locate 接管续跑锚位姿（#1872）：首帧未检出后人工找块、confirm 带
+    # resume_at_current 续跑时 = 续跑时的当前位姿（粗定位偏移帧以它为基准，
+    # 不回示教观察位）；None = 未接管，基准仍是示教观察位
+    locate_anchor_pose: RobotPose | None = None
     # 步长来源标记（locate 收尾写入）：True = 自动反算（扫点前逐档实拍验证角点不出画）；
     # False = 人工手填（抬高档只按实测比例缩放，不重算铺满、不验证）
     steps_auto: bool = False
@@ -192,6 +231,12 @@ class CameraCalibrationSession:
     # 抬高档实测像素尺度比例（当档实测 X 列幅值 ÷ 基准高度实测尺度）：档首探针写入，
     # view 暴露（每档独立实测的直接证据，issue #773）
     measured_tier_ratios: dict[int, float] = field(default_factory=dict)
+    # 斜角自检（issue #1863）：候选模型求解产物（selfcheck 步求解缓存，review
+    # finish 复用不重解；review 重扫/人工剔除时置 None 失效，finish 重解并转移偏移）
+    candidate: "CandidateSolve | None" = None
+    # 斜角自检结果存档（序列化 status 带出：state/alpha_deg/lever/residual_mm/
+    # solved_e_mm/corrected/passed/world_offset_mm/pre_rotated）
+    selfcheck: dict | None = None
 
     def __post_init__(self) -> None:
         if not self.records:
@@ -266,6 +311,8 @@ class CameraCalibrationSession:
             "total_points": self.total_points,
             "records": [r.to_dict() for tier_records in self.records for r in tier_records],
             "model_solved": self.model is not None,
+            # 斜角自检结果存档（issue #1863；未运行为 None）
+            "selfcheck": self.selfcheck,
             "locate_stage": self.locate_stage,
             "locate_rounds": self.locate_rounds,
             "steps_auto": self.steps_auto,
@@ -285,113 +332,50 @@ class HomographyStepDeps:
     步骤零会话状态——全部会话状态在 ``CameraCalibrationSession``（ctx）上。
     """
 
-    robot: Any  # RobotService（位姿 I/O）
+    robot: Any  # RobotService（位姿 I/O + 吸盘 grip/release）
     waypoints: Any  # 点位查询
     config: AppConfig  # 阈值/档位/焦距等
     store: CameraModelStore  # 全局相机模型存储（组合根唯一实例）
     motion: Any  # HomographyMotion（本会话扫点/就位移动）
     scanner: "SweepPointScanner"  # 单点扫描协作者（sweep 游标推进与 review 重扫共用）
     locator: Any  # locate.Locator（issue #734 归中定位协作者：粗定位/归中复检/步长反算）
+    detection: DetectionService | None  # 色块检测（斜角自检观察拍共享扫点检测链路，issue #1863）
+    get_context: Callable | None  # 取 vision 拍照能力（斜角自检观察拍共用，issue #1863）
     log: Callable[[str, str], None]  # (action, message) 日志回调
 
 
+@dataclass(frozen=True)
+class CandidateSolve:
+    """候选模型求解产物（issue #1863 自 ReviewFinishStep._finish 提炼的可复用求解入口）。
+
+    selfcheck 步求解并缓存于会话（``session.candidate``），review finish 复用
+    发布（不重解）；求解内容 = 汇档 → 结构化 DLT → 畸变可辨识性闸 → 质量闸 →
+    有效焦距估计闸 → 焦距归一化 → 覆盖度警告。自检对候选模型的世界偏移校正
+    （world_offset_mm）就落在这里的 model 上。
+    """
+
+    model: GlobalCameraModel
+    intrinsics: IntrinsicsDiagnostics
+    warnings: list[str]
+    distortion_gated: bool
+    confirmed_count: int
+
+
 class HomographyStep(CalibrationStep):
-    """homography 序列步骤基类：统一持依赖束（构造签名一致，序列可按类实例化）。"""
+    """homography 序列步骤基类：统一持依赖束（构造签名一致，序列可按类实例化）。
+
+    候选模型求解入口 ``_solve_candidate`` 在基类（selfcheck 与 review 两步共用，
+    issue #1863）。
+    """
 
     def __init__(self, deps: HomographyStepDeps):
         self._deps = deps
 
+    async def _solve_candidate(self, session: CameraCalibrationSession) -> CandidateSolve:
+        """候选模型求解（issue #1863 提炼自 ReviewFinishStep._finish，产出不落盘）。
 
-class LocateCenterStep(HomographyStep):
-    """归中定位（必需，issue #734，ADR 0024）：粗定位 + 光心归中复检 + 步长自动反算。
-
-    实质编排在 ``locate.Locator``（与本类经 deps 注入，同 SweepPointScanner 族）；
-    confirm 逐子阶段推进（obs → offset_x → offset_y → recheck；有模型 obs 直达
-    recheck），复检通过（步长敲定 + 可达性硬闸过）返回 done=True 进扫点。
-    期间禁止点动（移位会破坏粗定位样本的位姿-像素对应）。
-    """
-
-    id = "locate"
-    label = "归中定位"
-    skippable = False
-
-    async def confirm(self, session: CameraCalibrationSession, payload: dict | None = None) -> dict:
-        result = await self._deps.locator.advance(session)
-        result["step"] = self.id
-        return result
-
-    def view(self, session: CameraCalibrationSession) -> dict:
-        return {
-            "jog_allowed": False,
-            "skippable": self.skippable,
-            "locate_stage": session.locate_stage,
-            "locate_rounds": session.locate_rounds,
-        }
-
-
-class SweepStep(HomographyStep):
-    """多档扫点（必需，多点步）：confirm 逐点推进，view 暴露计数。
-
-    载荷 ``{"index": n}`` 指定重扫单点（不动游标）；缺省按游标顺序扫，全部档
-    扫完（done=True）推进到 review。
-    """
-
-    id = "sweep"
-    label = "多档扫点"
-    skippable = False
-
-    async def confirm(self, session: CameraCalibrationSession, payload: dict | None = None) -> dict:
-        index = (payload or {}).get("index")
-        result = await self._deps.scanner.scan(session, index)
-        result["step"] = self.id
-        return result
-
-    def view(self, session: CameraCalibrationSession) -> dict:
-        return {
-            "jog_allowed": False,
-            "skippable": self.skippable,
-            "collected": session.tier_index * session.shape.total_points + session.point_index,
-            "total": session.total_points,
-            "tier_index": session.tier_index,
-            "tier_count": len(session.raises_m),
-            "points_per_tier": session.shape.total_points,
-        }
-
-
-class ReviewFinishStep(HomographyStep):
-    """复核与发布（必需）：confirm 载荷带 index 为单点重扫、缺省即 finish 求解发布。
-
-    质量门：重投影/跨档一致性超阈值 → 阻断不入库（US7 自检）；confirmed 占比低 →
-    warning（可救场复核）。发布后会话即清（终态，由服务 teardown），槽底/台面由
-    独立平面标定模块（plane/session）另行标定。人工剔除走旁路 exclude 端点。
-    """
-
-    id = "review"
-    label = "复核发布"
-    skippable = False
-
-    async def confirm(self, session: CameraCalibrationSession, payload: dict | None = None) -> dict:
-        index = (payload or {}).get("index")
-        if index is not None:
-            result = await self._deps.scanner.scan(session, int(index))
-            result["step"] = self.id
-            result["done"] = False  # 重扫不推进（复核仍待 finish 确认）
-            return result
-        return await self._finish(session)
-
-    def view(self, session: CameraCalibrationSession) -> dict:
-        records = [r for tier in session.records for r in tier]
-        failed = sum(1 for r in records if r.status == "skipped" and not r.excluded)
-        return {
-            "jog_allowed": False,
-            "skippable": self.skippable,
-            "total": session.total_points,
-            "confirmed_count": sum(1 for r in records if r.status == "confirmed"),
-            "failed_count": failed,
-            "has_failures": failed > 0,
-        }
-
-    async def _finish(self, session: CameraCalibrationSession) -> dict:
+        全部质量闸（重投影/跨档一致性/畸变可辨识性/有效焦距估计）在此执行——
+        selfcheck 步与 review finish 消费同一闸口径，自检不降标准。"""
         deps = self._deps
         tiers = self._collect_tiers(session)
         warnings: list[str] = []
@@ -479,7 +463,7 @@ class ReviewFinishStep(HomographyStep):
         # 有效焦距自动估计（issue #1811）：消费已过质量闸的最终候选模型，3 组确定性
         # 分层留出验证估计质量。只有 estimated 才发布——估计不稳定/不可辨识时保留
         # 现有已发布模型（无旧模型则保持未标定），不把归一化初值伪装成测量值；
-        # 会话保留在 review，可复核/重扫后重试。子集拟合的畸变状态取最终候选实际
+        # 会话保留在当前步骤，可复核/重扫后重试。子集拟合的畸变状态取最终候选实际
         # 状态（已被可辨识性闸收缩为零畸变的模型不得在子集重新解畸变）。
         try:
             intrinsics = await asyncio.to_thread(
@@ -514,30 +498,31 @@ class ReviewFinishStep(HomographyStep):
             )
             warnings.append(coverage_warning)
             deps.log("camera_model_coverage_warn", coverage_warning)
-        stored = await asyncio.to_thread(deps.store.publish, model, plane_archives=None, intrinsics_estimate=intrinsics)
-        deps.log(
-            "camera_model_finish",
-            f"模型求解完成并发布: {confirmed_count} 点，重投影 {model.quality.reprojection_error_px:.3f}px，"
-            f"有效焦距估计 {model.focal_px:.1f}px（留出离散度 {intrinsics.subset_focal_spread:.2%}，"
-            f"留出误差 {intrinsics.heldout_rms_px:.3f}px），"
-            f"畸变 {np.round(model.distortion, 5).tolist()}（平面存档缺省，待平面标定模块写入）",
+        # 工作区外推警告（2026-09-25 红块事故复盘）：网格中心（归中后 anchor XY）
+        # 距两示教观察位均超阈 → 源区/托盘可能出网格，运行期解算靠外推。示教位
+        # 缺失（未教观察位的首标定窗口期）不评。
+        stations = [
+            (wp.x, wp.y) for name in (SOURCE_AREA_OBS, TARGET_AREA_OBS) if (wp := deps.waypoints.get(name)) is not None
+        ]
+        if stations:
+            nearest_station_m = min(
+                math.hypot(session.sweep_base_pose.x - cx, session.sweep_base_pose.y - cy) for cx, cy in stations
+            )
+            if nearest_station_m > WORKSPACE_EXTRAPOLATION_WARN_M:
+                extrapolation_warning = (
+                    f"扫点网格中心距最近示教观察位 {nearest_station_m * 100:.0f}cm"
+                    f"（>{WORKSPACE_EXTRAPOLATION_WARN_M * 100:.0f}cm）——源区/托盘可能落在网格外，"
+                    "运行期解算靠外推带位置性偏差；建议标定块改摆紧邻托盘的台面重扫"
+                )
+                warnings.append(extrapolation_warning)
+                deps.log("camera_model_workspace_warn", extrapolation_warning)
+        return CandidateSolve(
+            model=model,
+            intrinsics=intrinsics,
+            warnings=warnings,
+            distortion_gated=distortion_gated,
+            confirmed_count=confirmed_count,
         )
-        for warning in warnings:
-            deps.log("camera_model_finish_warn", warning)
-        return {
-            "ok": True,
-            "done": True,
-            "step": self.id,
-            "published": True,
-            "fingerprint": stored.fingerprint,
-            "reprojection_error_px": round(model.quality.reprojection_error_px, 3),
-            "tier_consistency_px": round(model.quality.tier_consistency_px, 3),
-            "distortion": [round(value, 6) for value in model.distortion],
-            "point_count": confirmed_count,
-            "warnings": warnings,
-            "distortion_gated": distortion_gated,
-            "intrinsics_estimate": intrinsics.to_dict(),
-        }
 
     def _collect_tiers(self, session: CameraCalibrationSession) -> list[SweepTier]:
         tiers: list[SweepTier] = []
@@ -565,13 +550,436 @@ class ReviewFinishStep(HomographyStep):
         raise HomographySessionError("无法读取扫点证据图确定相机分辨率")
 
 
+class LocateCenterStep(HomographyStep):
+    """归中定位（必需，issue #734，ADR 0024）：粗定位 + 光心归中复检 + 步长自动反算。
+
+    实质编排在 ``locate.Locator``（与本类经 deps 注入，同 SweepPointScanner 族）；
+    confirm 逐子阶段推进（obs → offset_x → offset_y → recheck；有模型 obs 直达
+    recheck），复检通过（步长敲定 + 可达性硬闸过）返回 done=True 进扫点。
+    本步无会话内点动通道（移位会破坏粗定位样本的位姿-像素对应）；首帧未检出的
+    恢复通道是接管续跑（#1872）：调试页强制接管点动找到块后，confirm 带
+    ``{"resume_at_current": true}`` 从当前位姿重启粗定位（不回示教观察位）。
+    """
+
+    id = "locate"
+    label = "归中定位"
+    skippable = False
+
+    async def confirm(self, session: CameraCalibrationSession, payload: dict | None = None) -> dict:
+        resume = bool((payload or {}).get("resume_at_current"))
+        result = await self._deps.locator.advance(session, resume_at_current=resume)
+        result["step"] = self.id
+        return result
+
+    def view(self, session: CameraCalibrationSession) -> dict:
+        return {
+            "jog_allowed": False,
+            "skippable": self.skippable,
+            "locate_stage": session.locate_stage,
+            "locate_rounds": session.locate_rounds,
+            "resume_available": True,  # 接管续跑始终可用（#1872）：在示教位等价于普通 obs
+        }
+
+
+class SweepStep(HomographyStep):
+    """多档扫点（必需，多点步）：confirm 逐点推进，view 暴露计数。
+
+    载荷 ``{"index": n}`` 指定重扫单点（不动游标）；缺省按游标顺序扫，全部档
+    扫完（done=True）推进到 review。
+    """
+
+    id = "sweep"
+    label = "多档扫点"
+    skippable = False
+
+    async def confirm(self, session: CameraCalibrationSession, payload: dict | None = None) -> dict:
+        index = (payload or {}).get("index")
+        result = await self._deps.scanner.scan(session, index)
+        result["step"] = self.id
+        return result
+
+    def view(self, session: CameraCalibrationSession) -> dict:
+        return {
+            "jog_allowed": False,
+            "skippable": self.skippable,
+            "collected": session.tier_index * session.shape.total_points + session.point_index,
+            "total": session.total_points,
+            "tier_index": session.tier_index,
+            "tier_count": len(session.raises_m),
+            "points_per_tier": session.shape.total_points,
+        }
+
+
+class SelfCheckStep(HomographyStep):
+    """斜角自检（可选增强件，issue #1863）：标定后自检闸——一次斜角抓放反解锚定偏移 e。
+
+    跳过 = 操作者裁决（现场快速迭代通道，与 finish force 发布同族）：e 不反解、
+    ``world_offset_mm`` 不回写，模型世界系保留锚定触摸对心误差（常量偏移，对源/
+    目标同模型的相对抓放一阶相消）；跳过经 skip 留痕日志，finish 以警告复述。
+
+    误差链：锚定触摸对心误差 3~5mm 作为常向量 e 烘进模型世界系——视觉测量全带
+    +e、抓取吸盘落在块真心 −e 处，放置时偏心块绕工具轴摆动，落点残差
+    r = (I−Rz(β−α))·e（α≈0 相消不可见、|α| 大暴露，2026-09-18 实测 α=44.3° →
+    2.4mm、α=−1.8° → 0.07mm）。自检舞步测 r 后 2×2 精确反解 e（数学在
+    ``homography/selfcheck.py``），回写候选模型 ``world_offset_mm`` 从源头消除。
+
+    舞步（全部经 deps 注入的 robot/motion/拍照链；观察拍照锁观察位姿态 RZ=β，
+    抓放执行姿态不受限）：
+
+    1. 求解候选模型（``_solve_candidate``，会话内缓存供 review 复用）；
+    2. 观察位拍标定块 → 候选模型解算中心 M_s 与规范角 θ；α = θ 就近对正族
+       {θ, θ±90°, θ+180°} 中离 β 最近者（复用 nearest_square_alignment）；
+    3. 杠杆 < SELF_CHECK_PRE_ROTATE_LEVER → 预旋摆放：抓起（工具角 α）→ 原位
+       放下（工具角 α+sign·40°，sign 取使 |β−新α| 更大）→ 重测 θ 更新 α/杠杆
+       （只做一次，仍不足 SELF_CHECK_MIN_LEVER 报错阻断——文案点破吸附/槽位原因）；
+       预旋后角度跟随守卫：复测 θ 应满足 wrap90(θ_前 + sign·40°) ± 容差；
+    4. 测量：抓起（工具角 α，z = 锚定块顶接触高度 − 压深，用会话锚数据不自依赖
+       平面标定）→ 原位放回（工具角 β，同一 xy=M_s）→ 升起 → 观察位重测中心 M′；
+       r = M′ − M_s（两次测量同模型同姿态，e 在差分中相消，r 即真实位移）；
+       测量后角度跟随守卫：M′ 角应满足 wrap90(θ + (β−α)) ± 容差——吸附失效
+       （真机漏气/仿真槽内块按任务规则不可吸附）时块纹丝不动、r=(0,0) 会解出
+       e=(0,0) 假通过，守卫显式拦截（不进校正/通过分支）；
+    5. e = solve_world_offset(α, β, r)；|e| > SELF_CHECK_E_CORRECT_MM → 候选模型
+       world_offset_mm += e 并自动重跑一次测量（r 应≈0）；修正后 |r| ≤
+       SELF_CHECK_PASS_RESIDUAL_MM → passed；仍超 → 不通过（done=True 进 review
+       展示结果，但 review finish 拒绝发布——锚定/模型存在系统偏移）。
+    """
+
+    id = "selfcheck"
+    label = "斜角自检"
+    skippable = True
+
+    async def confirm(self, session: CameraCalibrationSession, payload: dict | None = None) -> dict:
+        result = await self._run(session)
+        result["step"] = self.id
+        return result
+
+    async def skip(self, session: CameraCalibrationSession) -> dict:
+        """跳过斜角自检：不跑抓放舞步、e 不反解（操作者裁决，前端弹确认）。"""
+        self._deps.log(
+            "camera_model_selfcheck_skipped",
+            "斜角自检被跳过（操作者裁决）：锚定对心偏差 e 未反解，模型世界系保留该常量偏移"
+            "（对相对抓放一阶相消）；finish 将以警告复述",
+        )
+        return {"ok": True, "skipped": True, "step": self.id}
+
+    def view(self, session: CameraCalibrationSession) -> dict:
+        return {
+            "jog_allowed": False,
+            "skippable": self.skippable,
+            "selfcheck": dict(session.selfcheck) if session.selfcheck is not None else None,
+        }
+
+    # ─── 舞步编排 ───
+
+    async def _run(self, session: CameraCalibrationSession) -> dict:
+        deps = self._deps
+        require_robot(deps.robot)  # 抓放需要吸盘 I/O
+        if session.sweep_base_pose is None:
+            raise HomographySessionError("扫点基准位姿缺失（序列不变量破坏：selfcheck 须在 locate/sweep 之后）")
+        solved = await self._solve_candidate(session)
+        model = solved.model
+        base = replace(session.sweep_base_pose)
+        beta_deg = math.degrees(base.rz)
+        # 观察位拍标定块 → 中心 M_s 与规范角 θ
+        center_mm, theta_deg = await self._observe(model, session, base)
+        alpha_deg = math.degrees(nearest_square_alignment_rad(math.radians(theta_deg), base.rz))
+        lever = swing_lever(alpha_deg, beta_deg)
+        pre_rotated = False
+        if lever < SELF_CHECK_PRE_ROTATE_LEVER:
+            sign = (
+                1.0
+                if swing_lever(alpha_deg + SELF_CHECK_PRE_ROTATE_DEG, beta_deg)
+                > swing_lever(alpha_deg - SELF_CHECK_PRE_ROTATE_DEG, beta_deg)
+                else -1.0
+            )
+            deps.log(
+                "camera_model_selfcheck_prerotate",
+                f"斜角自检预旋摆放：就近对正角 α={alpha_deg:.1f}° 杠杆 {lever:.3f} 不足，"
+                f"块源角偏转 {sign:+.0f}×{SELF_CHECK_PRE_ROTATE_DEG:.0f}° 后重测（issue #1863）",
+            )
+            theta_before = theta_deg
+            await self._pick_place(session, base, center_mm, alpha_deg, alpha_deg + sign * SELF_CHECK_PRE_ROTATE_DEG)
+            center_mm, theta_deg = await self._observe(model, session, base)
+            alpha_deg = math.degrees(nearest_square_alignment_rad(math.radians(theta_deg), base.rz))
+            lever = swing_lever(alpha_deg, beta_deg)
+            pre_rotated = True
+            if lever < SELF_CHECK_MIN_LEVER:
+                raise HomographySessionError(
+                    f"斜角自检杠杆不足：预旋后 |β−α| 对应杠杆 {lever:.3f} 仍 < {SELF_CHECK_MIN_LEVER}"
+                    f"（α={alpha_deg:.1f}°, β={beta_deg:.1f}°）——疑似吸附未生效（标定块未随工具旋转："
+                    "若标定块摆在托盘槽内，仿真按任务规则不可吸附，真机则可能漏气/未吸牢）。"
+                    "请把标定块移到托盘板面非槽位（或台面）后重跑斜角自检；"
+                    "若块确已随工具转动仍不足，请检查标定块摆放/重开会话（issue #1863）"
+                )
+            # 角度跟随守卫：预旋应使块角转过 sign·40°（mod 90 折叠）
+            self._assert_angle_followed(theta_before + sign * SELF_CHECK_PRE_ROTATE_DEG, theta_deg, "预旋摆放")
+        # 测量 pass：抓起（α）→ 原位放回（β）→ 复检残差（含角度跟随守卫）
+        residual = await self._measure_once(model, session, base, center_mm, theta_deg, alpha_deg, beta_deg)
+        e_hat = solve_world_offset(alpha_deg, beta_deg, residual)
+        corrected = False
+        if math.hypot(*e_hat) > SELF_CHECK_E_CORRECT_MM:
+            corrected = True
+            offset = (model.world_offset_mm[0] + e_hat[0], model.world_offset_mm[1] + e_hat[1])
+            model = replace(model, world_offset_mm=offset)
+            deps.log(
+                "camera_model_selfcheck_corrected",
+                f"斜角自检解出锚定偏移 e=({e_hat[0]:+.2f},{e_hat[1]:+.2f})mm（α={alpha_deg:.1f}°，"
+                f"杠杆 {lever:.3f}），已回写候选模型 world_offset_mm 并复检一次（issue #1863）",
+            )
+            # 重跑测量（校正后模型重新解算目标与复检，r 应≈0）
+            center_mm, theta_deg = await self._observe(model, session, base)
+            residual = await self._measure_once(model, session, base, center_mm, theta_deg, alpha_deg, beta_deg)
+        residual_norm = math.hypot(*residual)
+        passed = residual_norm <= SELF_CHECK_PASS_RESIDUAL_MM
+        session.candidate = replace(solved, model=model)
+        session.selfcheck = {
+            "state": "passed" if passed else "blocked",
+            "passed": passed,
+            "alpha_deg": round(alpha_deg, 2),
+            "beta_deg": round(beta_deg, 2),
+            "lever": round(lever, 3),
+            "residual_mm": [round(residual[0], 3), round(residual[1], 3)],
+            "solved_e_mm": [round(e_hat[0], 3), round(e_hat[1], 3)],
+            "corrected": corrected,
+            "world_offset_mm": [round(model.world_offset_mm[0], 3), round(model.world_offset_mm[1], 3)],
+            "pre_rotated": pre_rotated,
+        }
+        deps.log(
+            "camera_model_selfcheck_" + ("passed" if passed else "blocked"),
+            f"斜角自检{'通过' if passed else '未通过'}：α={alpha_deg:.1f}°，杠杆 {lever:.3f}，"
+            f"残差 r=({residual[0]:+.2f},{residual[1]:+.2f})mm（|r|={residual_norm:.2f}mm），"
+            f"解出 e=({e_hat[0]:+.2f},{e_hat[1]:+.2f})mm"
+            + ("，已自动校正" if corrected else "")
+            + ("；锚定/模型存在系统偏移，发布将被拒绝" if not passed else ""),
+        )
+        return {"ok": True, "done": True, **session.selfcheck}
+
+    async def _observe(
+        self, model: GlobalCameraModel, session: CameraCalibrationSession, base: RobotPose
+    ) -> tuple[tuple[float, float], float]:
+        """回观察位拍标定块 → 候选模型解算 (中心世界 mm, 规范角 θ°)。
+
+        观察拍照锁观察位姿态（RZ 锁定，ADR 0014——法兰转 RZ 模型解算失效）；
+        目标面 = 锚定块顶接触高度（会话锚数据）。
+        """
+        deps = self._deps
+        await deps.motion.return_to_base(base)
+        image_path = await capture_for_session(deps.get_context, HomographySessionError)
+        image = await asyncio.to_thread(cv2.imread, image_path)
+        if image is None:
+            raise HomographySessionError(f"无法读取图像: {image_path}")
+        detections, _profile_status = await detect_frame(
+            deps.detection, image, session.color, session.waypoint, vision_backend=deps.config.vision_backend
+        )
+        if not detections:
+            raise HomographySessionError(f"斜角自检观察位未检测到{session.color}色块——请确认标定块在视野内后重试")
+        # 同色候选消歧（#1884）：观察位对准刚测量的块位 → 主点先验就近
+        det = select_calibration_detection(detections, image_size=(image.shape[1], image.shape[0]), stage="斜角自检")
+        plane_touch_z = session.anchor["z"]
+        center = model.transform(det["center_u"], det["center_v"], capture_pose=base, plane_touch_z=plane_touch_z)
+        theta = model.transform_angle(det["corners_px"], capture_pose=base, plane_touch_z=plane_touch_z)
+        return center, theta
+
+    def _assert_angle_followed(self, expected_deg: float, measured_deg: float, phase_label: str) -> None:
+        """角度跟随守卫（issue #1863 实操验证缺口）：块被吸着转动时，复测规范角应满足
+        wrap90(期望角) ± 容差（正方形 90° 对称折叠，复用 placement_math 唯一实现）。
+
+        吸附失效（真机漏气/仿真槽内块按任务规则不可吸附——仿真 _evaluate_suction
+        只吸 ON_TABLE 方块，GRIP 对 IN_SLOT 块返回 OK 但不持有）时块纹丝不动，
+        残差 r=(0,0) 会解出 e=(0,0) 假通过（实际偏移被放行），此处显式拦截。
+        """
+        deviation = wrap_yaw_deviation_deg(measured_deg - expected_deg)
+        if abs(deviation) > SELF_CHECK_ANGLE_FOLLOW_TOLERANCE_DEG:
+            raise HomographySessionError(
+                f"斜角自检{phase_label}后标定块角度未跟随（期望 {expected_deg:.1f}°，实测 {measured_deg:.1f}°，"
+                f"偏差 {deviation:+.1f}° > {SELF_CHECK_ANGLE_FOLLOW_TOLERANCE_DEG:.0f}°）："
+                "吸附未生效——标定块未随工具旋转/移动。若标定块摆在托盘槽内，仿真按任务规则不可吸附；"
+                "真机则可能漏气/未吸牢。请把标定块移到托盘板面非槽位（或台面）后重跑斜角自检（issue #1863）"
+            )
+
+    async def _measure_once(
+        self,
+        model: GlobalCameraModel,
+        session: CameraCalibrationSession,
+        base: RobotPose,
+        target_mm: tuple[float, float],
+        theta_deg: float,
+        alpha_deg: float,
+        beta_deg: float,
+    ) -> tuple[float, float]:
+        """测量 pass：抓起（α）→ 原位放回（β，同一 xy）→ 观察位复检，返回残差 r (mm)。
+
+        角度跟随守卫内建（两次测量 pass 共用）：M′ 角应满足 wrap90(θ+(β−α)) ± 容差
+        ——不符即吸附失效，显式报错不进校正/通过分支。"""
+        await self._pick_place(session, base, target_mm, alpha_deg, beta_deg)
+        center, theta_prime = await self._observe(model, session, base)
+        self._assert_angle_followed(theta_deg + (beta_deg - alpha_deg), theta_prime, "测量")
+        return (center[0] - target_mm[0], center[1] - target_mm[1])
+
+    async def _pick_place(
+        self,
+        session: CameraCalibrationSession,
+        base: RobotPose,
+        xy_mm: tuple[float, float],
+        grip_rz_deg: float,
+        place_rz_deg: float,
+    ) -> None:
+        """斜角抓放舞步（抓/放执行姿态不受限；z = 锚定块顶接触高度 − 压深）。
+
+        悬停 → 直降压深 → 吸取（真空建立 settle）→ 抬升 → 悬停（放置姿态）→
+        直降 → 释放（残压泄放 settle）→ 抬升。全程直线插值（move_selfcheck_line，
+        movel）——movej 关节曲线在接触段 xy 弓弯，降压末段刮蹭块顶、释放后抬升
+        拖拽刚放下的块，直接污染残差 r 与解出的 e（issue #125 撞机教训同源）。
+        姿态 = 观察位 rx/ry + 指定 rz（就近对正族内，行进旋转恒 ≤45°；垂直度 ΔR
+        不参与——ΔR 只管姿态平行度，自检测的是 XY 偏移，与 tool 双触同款简化）。
+        """
+        deps = self._deps
+        robot = deps.robot
+        work_z = session.anchor["z"] - SELF_CHECK_PRESS_M
+        hover_z = work_z + float(deps.config.hover_clearance)
+        x_m, y_m = xy_mm[0] / 1000.0, xy_mm[1] / 1000.0
+
+        def _pose(rz_deg: float, z: float) -> RobotPose:
+            qw, qx, qy, qz = rpy_to_quaternion(base.rx, base.ry, math.radians(rz_deg))
+            return RobotPose(x=x_m, y=y_m, z=z, qw=qw, qx=qx, qy=qy, qz=qz)
+
+        await deps.motion.move_selfcheck_line(_pose(grip_rz_deg, hover_z))
+        await deps.motion.move_selfcheck_line(_pose(grip_rz_deg, work_z))
+        await robot.grip()
+        if deps.config.grip_settle_s > 0:
+            await asyncio.sleep(deps.config.grip_settle_s)
+        await deps.motion.move_selfcheck_line(_pose(grip_rz_deg, hover_z))
+        await deps.motion.move_selfcheck_line(_pose(place_rz_deg, hover_z))
+        await deps.motion.move_selfcheck_line(_pose(place_rz_deg, work_z))
+        await robot.release()
+        if deps.config.release_settle_s > 0:
+            await asyncio.sleep(deps.config.release_settle_s)
+        await deps.motion.move_selfcheck_line(_pose(place_rz_deg, hover_z))
+
+
+class ReviewFinishStep(HomographyStep):
+    """复核与发布（必需）：confirm 载荷带 index 为单点重扫、缺省即 finish 发布。
+
+    质量门在 ``_solve_candidate``（候选求解可复用入口，issue #1863 提炼）；本步
+    finish 消费：自检存档未通过 → 拒绝发布（锚定/模型存在系统偏移；操作者知情后
+    可带 ``{"force": true}`` 强制发布——warnings 与日志留痕，2026-09-25 现场裁决）；候选缓存
+    在（自检后数据未变）→ 复用不重解；重扫/剔除后缓存失效 → 重解并转移自检测得
+    的世界偏移（e 对锚定触摸不变，与扫点数据质量正交）。发布后会话即清（终态，
+    由服务 teardown），槽底/台面由独立平面标定模块（plane/session）另行标定。
+    人工剔除走旁路 exclude 端点。
+    """
+
+    id = "review"
+    label = "复核发布"
+    skippable = False
+
+    async def confirm(self, session: CameraCalibrationSession, payload: dict | None = None) -> dict:
+        index = (payload or {}).get("index")
+        if index is not None:
+            result = await self._deps.scanner.scan(session, int(index))
+            result["step"] = self.id
+            result["done"] = False  # 重扫不推进（复核仍待 finish 确认）
+            session.candidate = None  # 数据变化：候选缓存失效（自检存档保留，finish 转移偏移）
+            return result
+        return await self._finish(session, force=bool((payload or {}).get("force")))
+
+    def view(self, session: CameraCalibrationSession) -> dict:
+        records = [r for tier in session.records for r in tier]
+        failed = sum(1 for r in records if r.status == "skipped" and not r.excluded)
+        return {
+            "jog_allowed": False,
+            "skippable": self.skippable,
+            "total": session.total_points,
+            "confirmed_count": sum(1 for r in records if r.status == "confirmed"),
+            "failed_count": failed,
+            "has_failures": failed > 0,
+            "selfcheck": dict(session.selfcheck) if session.selfcheck is not None else None,
+        }
+
+    async def _finish(self, session: CameraCalibrationSession, *, force: bool = False) -> dict:
+        deps = self._deps
+        selfcheck = session.selfcheck
+        forced = False
+        residual_norm = 0.0
+        if selfcheck is not None and not selfcheck["passed"]:
+            residual_norm = math.hypot(*selfcheck["residual_mm"])
+            if not force:
+                raise HomographySessionError(
+                    f"斜角自检未通过（校正后残差 {residual_norm:.2f}mm 超阈 {SELF_CHECK_PASS_RESIDUAL_MM}mm）："
+                    "锚定/模型存在系统偏移——请重新锚定（触摸标定块顶面任意位置，"
+                    "无需对心）或检查标定块摆放后重开会话；确认现场状态可接受时，"
+                    "可带 force=true 强制发布（操作者裁决，2026-09-25 现场裁决）"
+                )
+            forced = True
+        if session.candidate is not None:
+            solved = session.candidate  # 自检后数据未变：复用候选不重解
+        else:
+            solved = await self._solve_candidate(session)
+            if selfcheck is not None:
+                # 自检后数据被重扫/剔除：重解结构，转移自检测得的世界偏移
+                # （e 修正的是锚定世界原点，与扫点点对质量正交——issue #1863）
+                solved = replace(
+                    solved, model=replace(solved.model, world_offset_mm=tuple(selfcheck["world_offset_mm"]))
+                )
+        model = solved.model
+        intrinsics = solved.intrinsics
+        warnings = list(solved.warnings)
+        if forced:
+            warnings.append(
+                f"⚠️ 斜角自检未通过（校正后残差 {residual_norm:.2f}mm 超阈 {SELF_CHECK_PASS_RESIDUAL_MM}mm）"
+                "——操作者强制发布（force），模型世界系可能存在系统偏移，抓放精度不保证"
+            )
+            deps.log(
+                "camera_model_finish_forced",
+                f"自检未通过被操作者强制发布: 残差 {residual_norm:.2f}mm（阈 {SELF_CHECK_PASS_RESIDUAL_MM}mm），"
+                f"世界偏移 ({model.world_offset_mm[0]:+.2f},{model.world_offset_mm[1]:+.2f})mm",
+            )
+        if selfcheck is None:
+            warnings.append(
+                "⚠️ 斜角自检被跳过——锚定对心偏差 e 未反解，模型世界系保留锚定触摸"
+                "对心误差（常量偏移，对相对抓放一阶相消）；跳过为操作者裁决"
+            )
+        confirmed_count = solved.confirmed_count
+        stored = await asyncio.to_thread(deps.store.publish, model, plane_archives=None, intrinsics_estimate=intrinsics)
+        deps.log(
+            "camera_model_finish",
+            f"模型求解完成并发布: {confirmed_count} 点，重投影 {model.quality.reprojection_error_px:.3f}px，"
+            f"有效焦距估计 {model.focal_px:.1f}px（留出离散度 {intrinsics.subset_focal_spread:.2%}，"
+            f"留出误差 {intrinsics.heldout_rms_px:.3f}px），"
+            f"畸变 {np.round(model.distortion, 5).tolist()}，"
+            f"世界偏移 ({model.world_offset_mm[0]:+.2f},{model.world_offset_mm[1]:+.2f})mm"
+            "（平面存档缺省，待平面标定模块写入）",
+        )
+        for warning in warnings:
+            deps.log("camera_model_finish_warn", warning)
+        return {
+            "ok": True,
+            "done": True,
+            "step": self.id,
+            "published": True,
+            "fingerprint": stored.fingerprint,
+            "reprojection_error_px": round(model.quality.reprojection_error_px, 3),
+            "tier_consistency_px": round(model.quality.tier_consistency_px, 3),
+            "distortion": [round(value, 6) for value in model.distortion],
+            "world_offset_mm": [round(value, 3) for value in model.world_offset_mm],
+            "point_count": confirmed_count,
+            "warnings": warnings,
+            "distortion_gated": solved.distortion_gated,
+            "intrinsics_estimate": intrinsics.to_dict(),
+            "selfcheck": dict(selfcheck) if selfcheck is not None else None,
+        }
+
+
 # 序列即数据（issue #672 期 3）：homography 流程的唯一声明——删/换一步只改本元组，
 # 其余步骤零改动。issue #734：anchor 前置为 start 旁路动作（不占序列步），新增
 # locate 归中定位步；issue #735：杯尖双触（tip）按领域归属拆出到 calibration/tool/
-# 独立工具标定会话，相机标定序列回归纯相机域三步。
+# 独立工具标定会话；issue #1863：sweep 与 review 之间新增 selfcheck 斜角自检
+# （可选增强件——缺省必跑，跳过 = 操作者裁决留痕警告，未通过则 finish 拒发布）。
 HOMOGRAPHY_SEQUENCE: tuple[type[HomographyStep], ...] = (
     LocateCenterStep,
     SweepStep,
+    SelfCheckStep,
     ReviewFinishStep,
 )
 
@@ -669,6 +1077,8 @@ class HomographySweepService:
                 log=self._log,
                 session_error=HomographySessionError,
             ),
+            detection=self._detection,
+            get_context=self._get_context,
             log=self._log,
         )
         return tuple(step_cls(deps) for step_cls in HOMOGRAPHY_SEQUENCE)
@@ -741,12 +1151,13 @@ class HomographySweepService:
     ) -> dict:
         """开始标定会话并前置记录 anchor（issue #734，ADR 0024），不移动机器人。
 
-        用户已用示教器把吸盘贴到标定块顶面中心：点开始即 GETPOSE 记录当前法兰位
-        为 anchor F（xy = 块世界坐标、z = 块顶接触高度，全场扫点点对的世界基准）。
-        issue #190 校验链前置到本步：当前 z 比观察位 z 至少低 anchor_min_drop_m
-        （默认 50mm），否则拒绝开始。归中/可达性硬闸由 locate 步承接（步长敲定后
-        才可判）。grid_step_mm=None = 步长自动（locate 反算铺满视野后写回）。
-        已有进行中会话时抛 409（前端弹确认后以 force=true 重试）。
+        用户已用示教器把吸盘贴到标定块顶面任意位置（无需对心，issue #1863——
+        对心偏差由标定后的斜角自检步自动反解消除）：点开始即 GETPOSE 记录当前
+        法兰位为 anchor F（xy = 块世界坐标、z = 块顶接触高度，全场扫点点对的
+        世界基准）。issue #190 校验链前置到本步：当前 z 比观察位 z 至少低
+        anchor_min_drop_m（默认 50mm），否则拒绝开始。归中/可达性硬闸由 locate
+        步承接（步长敲定后才可判）。grid_step_mm=None = 步长自动（locate 反算
+        铺满视野后写回）。已有进行中会话时抛 409（前端弹确认后以 force=true 重试）。
         grid_step_y_mm（issue #670 期 2 可变长宽比）：Y 向基础步长，None = 与 X 同。
         """
         if self._session is not None and not force:
@@ -874,10 +1285,14 @@ class HomographySweepService:
     # ─── 旁路操作（#672 裁决 4：不进序列）───
 
     def exclude(self, index: int) -> dict:
-        """复核环节剔除误识别点（旁路，review 步骤可用）：置 skipped + excluded 标记。"""
+        """复核环节剔除误识别点（旁路，selfcheck/review 步骤可用）：置 skipped + excluded 标记。
+
+        issue #1863 起候选求解前移 selfcheck 步——扫点完成后（selfcheck 或 review
+        阶段）采集点复核表已完整，剔除须在候选求解前可用；剔除使候选缓存失效
+        （自检存档保留，finish 重解并转移世界偏移）。"""
         session = self._require_session()
-        if self._current_step_id() != "review":
-            raise HomographySessionError("剔除仅复核（review）阶段可用")
+        if self._current_step_id() not in ("selfcheck", "review"):
+            raise HomographySessionError("剔除仅自检（selfcheck）/复核（review）阶段可用")
         points_per_tier = session.shape.total_points
         if not 0 <= index < session.total_points:
             raise HomographySessionError(f"点序号越界: {index}")
@@ -886,6 +1301,7 @@ class HomographySweepService:
         if record.status != "confirmed":
             raise HomographySessionError(f"点 {index + 1} 非 confirmed，无需剔除")
         record.mark_excluded()
+        session.candidate = None  # 数据变化：候选缓存失效（自检存档保留，finish 重解并转移偏移）
         self._log("camera_model_exclude", f"点 {index + 1}/{session.total_points} 已人工剔除")
         return {"ok": True, "index": index}
 
@@ -901,7 +1317,15 @@ class HomographySweepService:
 
 
 __all__ = [
+    "SELF_CHECK_ANGLE_FOLLOW_TOLERANCE_DEG",
+    "SELF_CHECK_E_CORRECT_MM",
+    "SELF_CHECK_MIN_LEVER",
+    "SELF_CHECK_PASS_RESIDUAL_MM",
+    "SELF_CHECK_PRE_ROTATE_DEG",
+    "SELF_CHECK_PRE_ROTATE_LEVER",
+    "SELF_CHECK_PRESS_M",
     "CameraCalibrationSession",
+    "CandidateSolve",
     "HOMOGRAPHY_SEQUENCE",
     "HomographySessionError",
     "HomographyStep",
@@ -909,6 +1333,7 @@ __all__ = [
     "HomographySweepService",
     "LocateCenterStep",
     "ReviewFinishStep",
+    "SelfCheckStep",
     "SweepRecord",
     "SweepStep",
 ]

@@ -137,18 +137,20 @@ class TestLearnSession:
         # 放置带 tray_key（B 层路由依据）
         assert {tray_key for _target, tray_key in harness.motion.places} == {"T_RED", "T_YELLOW"}
         # 轮内即学即用：块 1 把世界系 −X 2mm 反旋到朝向系；块 2 即复用同一个
-        # 工具向量。yaw 单层共享（v6，ADR 0013）：块 1 全量学到 −1.4°，块 2 顶着
-        # 已生效的 −1.4° 残差归零，共享估计保持 −1.4°。
+        # 工具向量。yaw 单层共享（v6，ADR 0013）：块 1 全量学到 −1.9°，块 2 顶着
+        # 已生效的 −1.9° 残差归零，共享估计保持 −1.9°。
+        # （#1892：放置朝向随槽实测角，yaw_err = BLOCK_ANGLE + EXEC_ROTATION = 1.9°，
+        #  托盘框角常量被指令朝向承载而消去）
         experience = view["experience"]
         assert experience["fingerprints_match"] is True
         assert math.hypot(
             experience["tool_push_mm"]["forward_mm"], experience["tool_push_mm"]["left_mm"]
         ) == pytest.approx(2.0, abs=0.1)
-        assert experience["learned_yaw_deg"] == pytest.approx(-1.4, abs=1e-6)
+        assert experience["learned_yaw_deg"] == pytest.approx(-1.9, abs=1e-6)
         assert experience["yaw_sample_count"] == 2
         # 生产快照的 XY 唯一来自共享工具朝向系；yaw 为单层共享值。
         snapshot = harness.service.correction_snapshot("T_RED")
-        assert snapshot.learned_yaw_deg == pytest.approx(-1.4, abs=1e-6)
+        assert snapshot.learned_yaw_deg == pytest.approx(-1.9, abs=1e-6)
         assert snapshot.board_yaw_deg == pytest.approx(0.0)
         assert snapshot.tool_push_correction.magnitude_m() == pytest.approx(0.002, abs=0.0001)
 
@@ -158,8 +160,10 @@ class TestLearnSession:
         await harness.service.start(**_start_kwargs(rounds=1))
         sample = next(s for s in harness.service.session.samples if s.status == "ok")
         assert sample.tray_angle_deg == pytest.approx(TRAY_ANGLE)
-        assert sample.deviation.yaw_err_deg == pytest.approx(BLOCK_ANGLE + EXEC_ROTATION_DEG - TRAY_ANGLE)
-        assert sample.deviation.transport_rotation_deg == pytest.approx(EXEC_ROTATION_DEG)
+        # #1892：放置朝向随槽实测角，yaw_err = BLOCK_ANGLE + EXEC_ROTATION（托盘框角消去）
+        assert sample.deviation.yaw_err_deg == pytest.approx(BLOCK_ANGLE + EXEC_ROTATION_DEG)
+        # #1892：放置 yaw 随槽角后，搬运旋转含槽角带来的法兰转动（诊断量口径合法变化）
+        assert sample.deviation.transport_rotation_deg == pytest.approx(EXEC_ROTATION_DEG + TRAY_ANGLE)
 
     @pytest.mark.asyncio
     async def test_pick_place_height_semantics_with_table_archive(self, tmp_path, config):
@@ -232,7 +236,7 @@ class TestLearnSession:
             motion=motion,
             block_bias=(0.0, 0.0),
             tool_bias=physical_tool_bias,
-            exec_rotation=-0.5,
+            exec_rotation=-1.0,  # 零 yaw 残差（#1892 口径：BLOCK_ANGLE + exec ≡ 0），本测试聚焦推压朝向
         )
         robot = FakeCompensationRobot()
         service = _wire(
@@ -263,7 +267,8 @@ class TestLearnSession:
             assert view["stage"] == CompensationStage.COMPLETE.value
             assert {sample.tray_color for sample in service.session.samples} == {"RED", "YELLOW"}
             learned_samples = [s for s in service.session.samples if s.tool_push_increment is not None]
-            expected_heading = world_heading_deg(CAPTURE) + wrap_yaw_deviation_deg(board_rotation_deg)
+            # #1892：放置朝向 = 槽实测角（含板转角与框角常量），不再经板 yaw 通道
+            expected_heading = world_heading_deg(CAPTURE) + wrap_yaw_deviation_deg(TRAY_ANGLE + board_rotation_deg)
             assert {round(sample.tool_push_increment.heading_deg, 9) for sample in learned_samples} == {
                 round(expected_heading, 9)
             }
@@ -290,7 +295,9 @@ class TestLearnSession:
         motion = FakeCompensationMotion()
         store = PlacementCompensationStore(calibration_root=tmp_path / "calib")
         robot = FakeCompensationRobot()
-        vision = FakeCompensationVision(image_path=image, motion=motion, exec_rotation=12.0)  # 块框 yaw 12.5°
+        vision = FakeCompensationVision(
+            image_path=image, motion=motion, exec_rotation=12.0
+        )  # 块框 yaw 13.0°（#1892 口径：BLOCK_ANGLE+exec）
         service = _wire(
             PlacementCompensationService(
                 robot=robot,
@@ -307,8 +314,8 @@ class TestLearnSession:
         view = await service.start(**_start_kwargs(rounds=1))
         samples = [s for s in service.session.samples if s.status == "ok"]
         assert [s.yaw_status for s in samples] == ["learned"] * len(samples)
-        # 首样本全量建基准（−12.5°），第二笔残差随补偿归零、学习值收敛
-        assert view["experience"]["learned_yaw_deg"] == pytest.approx(-12.5, abs=0.2)
+        # 首样本全量建基准（−13.0°），第二笔残差随补偿归零、学习值收敛
+        assert view["experience"]["learned_yaw_deg"] == pytest.approx(-13.0, abs=0.2)
 
     @pytest.mark.asyncio
     async def test_yaw_gate_applies_after_baseline_established(self, tmp_path, config):
@@ -507,7 +514,7 @@ class TestFailureHandling:
     @pytest.mark.asyncio
     async def test_recheck_out_of_tolerance_records_failed_sample(self, tmp_path, config):
         """落点超容差（interface 注入）：样本显式失败，经验不污染。"""
-        vision = FakeCompensationVision(force_failure="out_of_tolerance")
+        vision = FakeCompensationVision(force_failure="position_out_of_tolerance")
         harness = _make_service(tmp_path, config, vision=vision)
         view = await harness.service.start(**_start_kwargs(rounds=1))
         assert view["stage"] == CompensationStage.COMPLETE.value
@@ -770,7 +777,7 @@ class TestProviderFingerprints:
         assert snapshot.tool_push_correction.magnitude_m() == pytest.approx(0.002, abs=0.0001)
         await harness.service.set_layers(yaw_active=True, xy_active=False)
         snapshot = harness.service.correction_snapshot("T_RED")
-        assert snapshot.learned_yaw_deg == pytest.approx(-1.4)
+        assert snapshot.learned_yaw_deg == pytest.approx(-1.9)
         assert snapshot.tool_push_correction == ToolPushCorrection()
 
 
@@ -1139,7 +1146,7 @@ class TestSessionGuards:
         assert sample.status == "failed"
         assert sample.fail_code == "frame_angle_jump"
         state = harness.service.refresh_state()
-        assert state.estimator.yaw_deg == pytest.approx(-1.4, abs=1e-6)
+        assert state.estimator.yaw_deg == pytest.approx(-1.9, abs=1e-6)
         assert state.tool_push_estimator.correction.magnitude_m() == pytest.approx(0.002, abs=0.001)
 
     @pytest.mark.asyncio
@@ -1206,7 +1213,7 @@ class TestCompletionFlow:
         # 共享工具向量不按托盘重复学习；第二个会话继续在同一估计上积分。
         tool_push = view["experience"]["tool_push_mm"]
         assert math.hypot(tool_push["forward_mm"], tool_push["left_mm"]) == pytest.approx(2.0, abs=0.1)
-        assert view["experience"]["learned_yaw_deg"] == pytest.approx(-1.4, abs=0.3)
+        assert view["experience"]["learned_yaw_deg"] == pytest.approx(-1.9, abs=0.3)
 
     @pytest.mark.asyncio
     async def test_verify_verdict_history_accumulates(self, harness):
@@ -1237,7 +1244,7 @@ class TestChannelToggles:
         assert snapshot.tool_push_correction.magnitude_m() == pytest.approx(0.002, abs=0.0001)
         await harness.service.set_layers(yaw_active=True, xy_active=False)
         snapshot = harness.service.correction_snapshot("T_RED")
-        assert snapshot.learned_yaw_deg == pytest.approx(-1.4)
+        assert snapshot.learned_yaw_deg == pytest.approx(-1.9)
         assert snapshot.tool_push_correction == ToolPushCorrection()
 
     @pytest.mark.asyncio
@@ -1357,7 +1364,7 @@ class TestLearnClosedLoopConvergence:
         motion = FakeCompensationMotion()
         image = tmp_path / "capture.jpg"
         image.write_bytes(b"fake-image")
-        # 物理偏置：XY (1.2, -0.8)mm；yaw = 1.0 + (-2.5) - 0.5 = -2.0°
+        # 物理偏置：XY (1.2, -0.8)mm；yaw = 1.0 + (-2.5) = -1.5°（#1892 口径：托盘角消去）
         vision = FakeCompensationVision(
             image_path=image, motion=motion, block_bias=(0.0012, -0.0008), exec_rotation=-2.5
         )
@@ -1383,7 +1390,7 @@ class TestLearnClosedLoopConvergence:
 
         # 轮 1 首块（零经验）：残差 = 物理偏置本身
         first = next(s for s in service.session.samples if s.status == "ok")
-        assert first.deviation.yaw_err_deg == pytest.approx(-2.0, abs=1e-6)
+        assert first.deviation.yaw_err_deg == pytest.approx(-1.5, abs=1e-6)
         assert first.deviation.magnitude_mm == pytest.approx(math.hypot(1.2, -0.8), abs=1e-6)
 
         # 逐轮最大残差有界（方向反转 bug 此处逐轮翻倍：2→4→8）
@@ -1397,4 +1404,4 @@ class TestLearnClosedLoopConvergence:
             assert abs(sample.deviation.yaw_err_deg) < 0.5
             assert sample.deviation.magnitude_mm < 0.5
         # 经验收敛到物理偏置的负值（应施加的修正量）
-        assert view["experience"]["learned_yaw_deg"] == pytest.approx(2.0, abs=0.3)
+        assert view["experience"]["learned_yaw_deg"] == pytest.approx(1.5, abs=0.3)

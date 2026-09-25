@@ -605,11 +605,11 @@ def serve() -> None:
 
     def _placement_correction_stack(tray_key: str | None) -> PlacementCorrectionStack:
         snapshot = placement_compensation.correction_snapshot(tray_key)
+        # board_yaw_deg 不进栈（#1892：放置 rz 改用槽实测角，板 yaw 叠加会双重修正）
         return PlacementCorrectionStack(
             verticality_correction=verticality.current_correction() or RigidCorrection(),
             place_height_offset_m=place_height_offset_m,
             learned_yaw_deg=snapshot.learned_yaw_deg,
-            board_yaw_deg=snapshot.board_yaw_deg,
             tool_push_correction=snapshot.tool_push_correction,
             grip_eccentricity_xy=_cup_eccentricity_holder["value"] or (0.0, 0.0),
         )

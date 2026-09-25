@@ -19,8 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision"))
 
 from calibration_session_testkit import (  # noqa: E402
     SWEEP_ANCHOR_POSE,
+    CarriedBlockRobot,
     FakeDetection,
-    FakeRobot,
     _config,
     _make_service,
     _run_locate,
@@ -34,14 +34,14 @@ from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
 
 
 async def _run_to_review_with_shape(service, *, shape_name: str, grid_step_mm: float = 150.0) -> int:
-    """按指定形状推进到 review（start → locate → 逐点扫完），返回总点数。"""
+    """按指定形状推进到 selfcheck（start → locate → 逐点扫完，issue #1863 候选求解前移），返回总点数。"""
     start = await service.start(
         waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=grid_step_mm, shape_name=shape_name
     )
     await _run_locate(service)
     for _ in range(start["total_points"]):
         result = await service.confirm_step("sweep")
-        if result["phase"] == "review":
+        if result["phase"] == "selfcheck":
             break
     return start["total_points"]
 
@@ -93,11 +93,14 @@ async def test_finish_prior_change_keeps_published_model_untouched(tmp_path):
 
 @pytest.mark.asyncio
 async def test_finish_unobservable_keeps_existing_model_and_session(tmp_path):
-    """估计不可辨识（每档 6 点 confirmed，不足以留出验证）：finish 显式拒绝发布、
-    保留现有已发布模型（指纹不变）与会话（review 相位保留重扫入口）；不把先验
-    伪装成估计值发布。issue #1820 起不再提供 <8 点形状，用 ring8 会话每档剔除 2 点
-    构造（exclude 旁路，同 test_finish_tier_point_insufficiency 手法）——扫点失败/
-    人工剔除仍可让某档 confirmed 掉到 6~7 点，finish 闸必须继续兜住。"""
+    """估计不可辨识（每档 6 点 confirmed，不足以留出验证）：候选求解显式拒绝发布、
+    保留现有已发布模型（指纹不变）与会话（selfcheck 相位保留剔除/重开入口）；不把
+    先验伪装成估计值发布。issue #1820 起不再提供 <8 点形状，用 ring8 会话每档剔除
+    2 点构造（exclude 旁路，同 test_finish_tier_point_insufficiency 手法）——扫点
+    失败/人工剔除仍可让某档 confirmed 掉到 6~7 点，求解闸必须继续兜住。
+
+    issue #1863：候选求解（含估计闸）前移 selfcheck 步——剔除入口随之开放到
+    selfcheck 阶段（扫点完成后复核表已完整），闸错误在自检 confirm 即抛。"""
     service, _robot, store = _make_service(tmp_path)
     old = store.publish(synthetic_model())
     total = await _run_to_review_with_shape(service, shape_name="ring8")
@@ -106,22 +109,22 @@ async def test_finish_unobservable_keeps_existing_model_and_session(tmp_path):
     for idx in (0, 1, 8, 9, 16, 17):
         service.exclude(idx)
     with pytest.raises(HomographySessionError, match="有效焦距估计未通过") as exc_info:
-        await service.confirm_step("review")
+        await service.confirm_step("selfcheck")
     assert "不足以分层留出" in str(exc_info.value)
-    # 旧模型原样保留（指纹逐位不变）；会话仍在 review（复核/重扫入口不丢）
+    # 旧模型原样保留（指纹逐位不变）；会话仍在 selfcheck（复核剔除/重开入口不丢）
     kept = store.load()
     assert kept is not None
     assert kept.fingerprint == old.fingerprint
     assert kept.model.focal_px == old.model.focal_px
     assert kept.model.focal_px == pytest.approx(FOCAL)  # synthetic_model 用真值焦距
-    assert service.session_view()["phase"] == "review"
+    assert service.session_view()["phase"] == "selfcheck"
 
 
 @pytest.mark.asyncio
 async def test_finish_zero_distortion_gate_still_estimates_focal(tmp_path):
     """畸变可辨识性闸收缩为零畸变后，估计在零畸变候选上继续工作（子集拟合不再
     解畸变）：gated=True 与 estimated 并存，估计值恢复真值。"""
-    robot = FakeRobot(SWEEP_ANCHOR_POSE)
+    robot = CarriedBlockRobot(SWEEP_ANCHOR_POSE)
     service, _r, store = _make_service(tmp_path, robot=robot, detection=FakeDetection(robot, distortion=np.zeros(4)))
     await _run_to_review(service)
     finish = await service.confirm_step("review")

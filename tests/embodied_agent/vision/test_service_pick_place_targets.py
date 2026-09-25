@@ -42,13 +42,13 @@ def _make_tray() -> TrayObject:
 def _opencv_service(tmp_path, *, with_archives: bool) -> tuple[VisionService, float, float]:
     """构造真实 store+OpenCV 后端的 VisionService，返回 (服务, 台面触摸, 块高)。
 
-    块高 = anchor 块顶触摸 − 槽底触摸（#660 差分口径，backend 读取点同式），
-    此处按存档常数手算作为独立 oracle。
+    块高 = anchor 块顶触摸 − 台面触摸（#660 差分口径，锚定台面 2026-09-25，
+    backend 读取点同式），此处按存档常数手算作为独立 oracle。
     """
     if with_archives:
         _store, backend, archives = build_backend(tmp_path)
         table_touch = archives.table_touch_z
-        block_height = ANCHOR_TOUCH - archives.slot_floor_touch_z
+        block_height = ANCHOR_TOUCH - archives.table_touch_z  # 锚定台面差分口径（2026-09-25）
     else:
         store = CameraModelStore(tmp_path / "bare.json")
         store.publish(synthetic_model(), plane_archives=None)  # 模块 1 已发布、模块 2 未标定
@@ -111,6 +111,24 @@ class TestBuildPlaceTarget:
         assert target.y == pytest.approx(0.21)
         assert target.angle_deg == pytest.approx(-3.0)
         assert target.capture_pose is _CAPTURE
+
+    def test_with_archives_press_subtracts(self, tmp_path):
+        """有存档 + 放置下压：place.z = 槽底 + 块高 − 下压量（吸盘收缩吸收锚定/持块口径差）。"""
+        vision, _table_touch, block_height = _opencv_service(tmp_path, with_archives=True)
+        assert block_height is not None
+
+        target = vision.build_place_target(_make_tray(), press_m=_PRESS_M)
+
+        assert target.z == pytest.approx(_TRAY_Z + block_height - _PRESS_M, abs=1e-12)
+
+    def test_press_none_keeps_z(self, tmp_path):
+        """press_m=None（config 未传）：不缺省压深，块高组装照常（既有默认行为不变）。"""
+        vision, _t, block_height = _opencv_service(tmp_path, with_archives=True)
+        assert block_height is not None
+
+        target = vision.build_place_target(_make_tray(), press_m=None)
+
+        assert target.z == pytest.approx(_TRAY_Z + block_height, abs=1e-12)
 
     def test_without_archives_keeps_z(self, tmp_path):
         """存档缺省：原 z 不动。"""

@@ -53,9 +53,13 @@ class CenteringCompensationMotion(FakeCompensationMotion):
         return True
 
 
-def _pixel_at(obj, pose) -> dict:
-    """对象世界位置经 cv2 投影 oracle 落像素（与生产解算链路同一数学，不复刻公式）。"""
-    return consistent_detection((obj.x, obj.y), plane_touch_z=_CENTERING_SLOT_FLOOR, pose=pose)
+def _pixel_at(obj, pose, *, block_top: bool = False) -> dict:
+    """对象世界位置经 cv2 投影 oracle 落像素（与生产解算链路同一数学，不复刻公式）。
+
+    block_top=True 落在落槽块顶平面（复检口径，2026-09-25 红块事故后生产语义）。
+    """
+    plane = _CENTERING_SLOT_FLOOR + 0.03 if block_top else _CENTERING_SLOT_FLOOR
+    return consistent_detection((obj.x, obj.y), plane_touch_z=plane, pose=pose)
 
 
 class CenteringCompensationVision(FakeCompensationVision):
@@ -71,6 +75,10 @@ class CenteringCompensationVision(FakeCompensationVision):
 
     def slot_floor_touch_z(self):
         return _CENTERING_SLOT_FLOOR
+
+    def slot_block_top_touch_z(self):
+        """落槽块顶已知平面（2026-09-25 红块事故）：槽底 + 块高 30mm（testkit 口径）。"""
+        return _CENTERING_SLOT_FLOOR + 0.03
 
     async def find_tray_detailed(self, color, capture_pose, *, waypoint, hint_xy=None, exclude_near=None):
         result = await super().find_tray_detailed(color, capture_pose, waypoint=waypoint, exclude_near=exclude_near)
@@ -113,7 +121,7 @@ class CenteringCompensationVision(FakeCompensationVision):
             distance_m=measurement.distance_m,
             image_path=measurement.image_path,
             failure=measurement.failure,
-            pixel=_pixel_at(measured, capture_pose),
+            pixel=_pixel_at(measured, capture_pose, block_top=True),
         )
 
 

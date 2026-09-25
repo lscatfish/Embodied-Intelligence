@@ -78,9 +78,11 @@ def sample_color_region(
     """从轮廓或手动矩形采样色块，返回 HSV 范围 + 面积。
 
     contour: cv2 轮廓（Nx1x2 或 Nx2 点集），内部栅格化为掩码取像素，面积取 contourArea。
-    rect: (x, y, w, h) 手动矩形，先剔除边缘 _RECT_TRIM_PX，再以中位数为中心做多数派
-        过滤（矩形内目标像素需占多数），面积取剔边后矩形面积。
-    二选一，都不传给 ValueError。HSV 转换前做与检测管线一致的高斯模糊。
+    rect: (x, y, w, h) 手动矩形，先剔除边缘 _RECT_TRIM_PX，面积取剔边后矩形面积。
+    两路径统一过中位数多数派过滤（ADR 0031）：轮廓内高光离群像素（低 S 高 V 镜面斑）
+    不得污染样本——原只矩形路径过滤，轮廓路径样本带毒是「标定后认不出」的根源之一
+    （2026-09-24 实机黄块采 12 次仍不稳）。二选一，都不传给 ValueError。
+    HSV 转换前做与检测管线一致的高斯模糊。
     """
     if cv2 is None:
         raise RuntimeError("opencv-python 未安装")
@@ -96,6 +98,7 @@ def sample_color_region(
         cv2.fillPoly(mask, [cnt], 255)
         area = float(cv2.contourArea(cnt))
         pixels = hsv[mask > 0]
+        pixels = _dominant_pixels(pixels)
     else:
         x, y, w, h = rect
         t = _RECT_TRIM_PX
@@ -109,10 +112,18 @@ def sample_color_region(
 
     if pixels.size == 0:
         raise ValueError("采样区域内没有像素")
+    # H 环形百分位（#1914 麻点贴纸后红样本跨 0/179 双峰）：线性百分位会把双峰
+    # 两侧拉满全色轮 [0,179]——红档案匹配一切（2026-09-24 P1 黄块当红块抓放实证）。
+    # 先取圆均值中心，把像素折进 [-90,90) 环形域再算百分位；紧贴单簇的非跨零色
+    # 与线性口径等价，跨零红得到窄双段
+    angles = np.deg2rad(pixels[:, 0].astype(np.float64) * 2.0)  # H 双倍角（0-179 折环）
+    center_h = float(np.rad2deg(np.arctan2(np.sin(angles).mean(), np.cos(angles).mean())) / 2.0) % 180.0
+    dh = ((pixels[:, 0].astype(np.float64) - center_h + 90.0) % 180.0) - 90.0
     lo = np.percentile(pixels, _QUANTILE_LO, axis=0)
     hi = np.percentile(pixels, _QUANTILE_HI, axis=0)
 
-    h_lo, h_hi = int(lo[0]) - _MARGIN_H, int(hi[0]) + _MARGIN_H
+    h_lo = int(center_h + np.percentile(dh, _QUANTILE_LO)) - _MARGIN_H
+    h_hi = int(center_h + np.percentile(dh, _QUANTILE_HI)) + _MARGIN_H
     s_range = (max(0, int(lo[1]) - _MARGIN_S), min(_SV_MAX, int(hi[1]) + _MARGIN_S))
     v_range = (max(0, int(lo[2]) - _MARGIN_V), min(_SV_MAX, int(hi[2]) + _MARGIN_V))
 
@@ -125,7 +136,9 @@ def sample_color_region(
         ranges.append({"H": (0, h_hi - 180), "S": s_range, "V": v_range})
     else:
         ranges.append({"H": (h_lo, h_hi), "S": s_range, "V": v_range})
-    median_hsv = tuple(int(v) for v in np.median(pixels, axis=0))
+    median_s = int(np.median(pixels[:, 1]))
+    median_v = int(np.median(pixels[:, 2]))
+    median_hsv = (int(center_h), median_s, median_v)  # H 取环形中心（跨零红不取线性中位 ~90）
     return ColorSample(ranges=ranges, area=area, median_hsv=median_hsv)
 
 

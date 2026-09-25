@@ -46,8 +46,8 @@ from embodied_agent.camera.model import (  # noqa: E402
 )
 
 ZERO_DIST = np.zeros(4)
-# 3072×2048 方形像素 60°HFOV（真机分辨率，焦距 = config 缺省初值同源）
-FOCAL_3072 = 3072 / 2.0 / math.tan(math.radians(30.0))
+# 3072×2048 方形像素 47.896°HFOV（真机分辨率，焦距 = 实机实测缺省同源，#1904）
+FOCAL_3072 = 3072 / 2.0 / math.tan(math.radians(47.895948124067424 / 2.0))
 POLICY = IntrinsicsQualityPolicy(heldout_gate_px=10.0)
 
 

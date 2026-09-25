@@ -18,7 +18,7 @@ from embodied_agent.agent.tasks.assembly.models import (
     RecoveryOutcome,
 )
 from embodied_agent.agent.tasks.assembly.prior import AssemblyPositionPriorBuilder
-from embodied_agent.agent.tasks.assembly.recovery import AssemblyRecovery, is_hard_fault
+from embodied_agent.agent.tasks.assembly.recovery import LANDING_EVIDENCE_FAILURES, AssemblyRecovery, is_hard_fault
 from embodied_agent.agent.tasks.assembly.report import (
     ABORTED_INTERRUPTED_REASON,
     ABORTED_UNEXECUTED_REASON,
@@ -432,9 +432,8 @@ class AssemblyTaskRunner(BaseTask):
             # halted 抛 HaltRequired 进 ERROR 停留
             state = exc.state
             self._current_state = state
-            if self._recovery is None or state.phase is AssemblyPhase.BEFORE_PICK:
-                # 未接线恢复（测试边界）或无持块异常（未抓取，自动复位安全）：
-                # 维持既有上抛语义（中止整卡，本层不吞真实异常态）
+            if self._recovery is None:
+                # 未接线恢复（测试边界）：维持既有上抛语义（不吞真实异常态）
                 raise
             if is_hard_fault(exc):
                 # 硬故障（运动/通信/几何，评审修复 SP1）：原始异常为 RobotCommandError/
@@ -443,6 +442,19 @@ class AssemblyTaskRunner(BaseTask):
                 outcome = RecoveryOutcome(kind=RecoveryDisposition.HALTED, reason=f"序列硬故障，不尝试移动放回: {exc}")
                 state.recovery = outcome
                 raise HaltRequired(outcome, step=task.seq, phase=state.phase.value, block_color=block_color) from exc
+            if state.phase is AssemblyPhase.BEFORE_PICK:
+                # 未抓取阶段的业务异常（归中失败/找槽异常等）：无持块、自动复位安全——
+                # 本步 failed 留痕继续整卡（ADR 0030-3 整卡无业务停机），不派恢复运动
+                return StepOutcome(
+                    status="failed",
+                    seq=task.seq,
+                    source_kind="block",
+                    source_color=block_color,
+                    target_kind=task.target_kind,
+                    target_color=target_color,
+                    reason="sequence_error_before_pick",
+                    geometry_fingerprint=self._geometry_fingerprint(),
+                )
             outcome = await self._run_recovery(task, total, state, motion=motion)
             if outcome.kind is RecoveryDisposition.HALTED:
                 raise HaltRequired(outcome, step=task.seq, phase=state.phase.value, block_color=block_color) from exc
@@ -461,21 +473,35 @@ class AssemblyTaskRunner(BaseTask):
                 image_evidence=list(outcome.image_paths),
             )
         self._current_state = result.state
-        # 释放后复检失败深查（工包 F）：等高路径接线齐备才深查——携带证据区分
-        # 「仍持有→归还」「已脱离且落点有证据→released_at_target（failed 继续，
-        # 占用保留不二次触碰）」「无法确认→halted」；VM 兼容路径无几何/复检帧
-        # 契约，维持既有 failed 通道（旧行为边界）
+        # 释放后复检失败深查（工包 F + ADR 0030-2）：**仅无落点证据时**深查——
+        # not_detected 才需要携带证据区分「仍持有→归还」与「已脱离→记失败」；
+        # 位置超差/足迹越界/歪块的落点证据在案，不进携带检查（旧顺序 unknown
+        # 分支先于落点证据判断，是 2026-09-24 实机五次停机的直接上游，#1921）；
+        # 层判别自 2026-09-24 起只作诊断证据、不再产生失败，故不在深查触发集。
+        # VM 兼容路径无几何/复检帧契约，维持既有 failed 通道
         deep_check_note: str | None = None
+        recheck = result.state.recheck_measurement if result.state is not None else None
+        needs_deep_check = recheck is not None and recheck.failure == "not_detected"
         if (
             result.failure is AssemblyStepFailure.PLACEMENT_FAILED
             and self._recovery is not None
             and result.state is not None
             and result.state.geometry is not None
+            and needs_deep_check
         ):
             outcome = await self._run_recovery(task, total, result.state, motion=motion)
             if outcome.kind is RecoveryDisposition.HALTED:
                 raise HaltRequired(outcome, step=task.seq, phase=result.state.phase.value, block_color=block_color)
             deep_check_note = outcome.kind.value
+        elif (
+            result.failure is AssemblyStepFailure.PLACEMENT_FAILED
+            and recheck is not None
+            and recheck.failure in LANDING_EVIDENCE_FAILURES
+            and recheck.selected is not None
+        ):
+            # 落点证据在案（位置超差/足迹越界）：块已在支撑面上脱离工具——与深查
+            # released_at_target 同事实，免深查直记（ADR 0030-2；播报/报告语义不变）
+            deep_check_note = RecoveryDisposition.RELEASED_AT_TARGET.value
         if result.failure is not None:
             if result.failure in _BLOCKED_FAILURES:
                 # 资源/前置不满足（工包 E）：blocked 静默留痕（同依赖阻断通道，不播报）

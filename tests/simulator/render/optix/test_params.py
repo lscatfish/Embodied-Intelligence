@@ -32,6 +32,7 @@ from simulator.render.camera import VirtualCamera  # noqa: E402
 # 同一表作期望集，理由相同（改 JS 颜色必须双端同步，正是本锁的意义所在）
 from simulator.render.optix.params import (  # noqa: E402
     _BLOCK_FACE_SRGB,
+    _BLOCK_STICKER_ROUGHNESS,
     _RING_COUNT,
     _RING_FIRST_OFFSET_M,
     _RING_SPACING_M,
@@ -39,7 +40,12 @@ from simulator.render.optix.params import (  # noqa: E402
     static_scene_desc_from_snapshot,
     texture_descs_from_snapshot,
 )
-from simulator.render.textures import BLOCK_PRINT_MOTTLE_TEXTURE_ID  # noqa: E402
+from simulator.render.textures import (  # noqa: E402
+    BLOCK_PRINT_MOTTLE_NORMAL_TEXTURE_ID,
+    BLOCK_PRINT_MOTTLE_ROUGHNESS_TEXTURE_ID,
+    BLOCK_PRINT_MOTTLE_TEXTURE_ID,
+    SLOT_PRINT_MOTTLE_TEXTURE_ID,
+)
 from simulator.world.layout import default_world  # noqa: E402
 
 # entities.js 路径（六色单一源；跨语言一致性锁定用）
@@ -82,6 +88,15 @@ class TestStaticScene:
             "block/cyan",
             "block/pink",
             "block/brown",
+            "slot/red",
+            "slot/orange",
+            "slot/yellow",
+            "slot/green",
+            "slot/blue",
+            "slot/purple",
+            "slot/cyan",
+            "slot/pink",
+            "slot/brown",
             "block_side",
             "tray_print_ink",
             "card/1",
@@ -127,6 +142,7 @@ class TestStaticScene:
             "table/painted_steel",
             "tray_board/tray_default",
             *{f"block/{color}" for color in _BLOCK_FACE_SRGB},
+            *{f"slot/{color}" for color in _BLOCK_FACE_SRGB},
         }
 
     def test_card_instances_reference_own_slot_material(self, snapshot):
@@ -173,6 +189,9 @@ class TestStaticScene:
             "surface/steel/v1/normal",
             "surface/paper/v2/albedo",
             "surface/paper/v2/roughness",
+            "surface/print_mottle/v2/albedo",
+            "surface/print_mottle/v2/roughness",
+            "surface/print_mottle/v2/normal",
             "surface/print_mottle/v1/albedo",
         ]
         assert all(card.image_bytes is None for card in snapshot.world.task_cards)  # 原始字节不进 adapter
@@ -223,16 +242,17 @@ class TestStaticScene:
         assert tray.repeat_v == pytest.approx(0.21 / 0.9)
 
     def test_printed_and_fixed_materials_use_lambertian_degenerate_params(self, snapshot):
-        """全部非 surface 材质走 Lambertian 精确退化组（m=0/r=1/cc=0，#948 防线）。
+        """非 surface 材质的 Lambertian 精确退化组防线（m=0/r=1/cc=0，#948）。
 
-        材质分类（issue #1417）：「打印色」= block/*（九色贴纸/槽色块，diffuse ×
-        print_mottle 调制纹理）+ card/*（任务卡，白 diffuse × 卡纹理）——纹理只
-        退 diffuse 调制、不改变退化组；「固定色」= block_side/tray_print_ink/
-        flange/suction（纯 diffuse）。"""
+        材质分类（2026-09 渲染对齐真机起）：「半光打印色」= block/*（九色贴纸，
+        覆膜半光件——标量 roughness 0.55 × print_mottle v2 微表面贴图，脱离退化组
+        是本任务目的：贴纸高光随视角/高度移动）；「哑光打印色」= slot/*（九色槽
+        色块）+ card/*（任务卡）——纹理只退 diffuse 调制、退化组不变；「固定色」
+        = block_side/tray_print_ink/flange/suction（纯 diffuse）。"""
         scene = static_scene_desc_from_snapshot(snapshot)
-        surfaces = {"table/painted_steel", "tray_board/tray_default"}
-        others = [material for material in scene.materials if material.id not in surfaces]
-        assert others, "非 surface 材质清单为空（场景结构变化，本测试需同步）"
+        excluded = {"table/painted_steel", "tray_board/tray_default"} | {f"block/{color}" for color in _BLOCK_FACE_SRGB}
+        others = [material for material in scene.materials if material.id not in excluded]
+        assert others, "退化组材质清单为空（场景结构变化，本测试需同步）"
         for material in others:
             assert (material.metalness, material.roughness, material.clearcoat, material.clearcoat_roughness) == (
                 0.0,
@@ -241,27 +261,53 @@ class TestStaticScene:
                 0.0,
             ), f"{material.id} 未取 Lambertian 退化组"
         printed = {material.id for material in others if material.texture_id is not None}
-        assert printed == {f"block/{color}" for color in _BLOCK_FACE_SRGB} | {"card/1", "card/2"}
+        assert printed == {f"slot/{color}" for color in _BLOCK_FACE_SRGB} | {"card/1", "card/2"}
         fixed = {material.id for material in others if material.texture_id is None}
         assert fixed == {"block_side", "tray_print_ink", "flange", "suction"}
 
-    def test_block_materials_bind_print_mottle_texture(self, snapshot):
-        """槽色块/贴纸共享打印斑驳纹理（issue #1417）：block/* 材质 texture_id =
-        print_mottle albedo（RGB8/sRGB 待 device 侧 srgb_to_linear 后与 diffuse
-        相乘），repeat 恒 1.0（一瓦盖满 30mm 贴片，斑驳物理尺度由纹理参数决定）。"""
+    def test_block_sticker_materials_use_semigloss_pbr(self, snapshot):
+        """九色贴纸（block/*）覆膜半光 PBR（2026-09 渲染对齐真机）：标量 roughness
+        0.55（× v2 贴图基值 0.75 → 有效 ≈0.41 缎面）+ roughness/normal 微表面贴图
+        + repeat 恒 1.0（一瓦盖满 30mm 贴片）；metalness/clearcoat 保持 0（打印件
+        非金属、本票不加清漆层）。"""
         scene = static_scene_desc_from_snapshot(snapshot)
         for color in _BLOCK_FACE_SRGB:
             material = next(m for m in scene.materials if m.id == f"block/{color}")
             assert material.texture_id == BLOCK_PRINT_MOTTLE_TEXTURE_ID
+            assert material.roughness_texture_id == BLOCK_PRINT_MOTTLE_ROUGHNESS_TEXTURE_ID
+            assert material.normal_texture_id == BLOCK_PRINT_MOTTLE_NORMAL_TEXTURE_ID
+            assert (material.repeat_u, material.repeat_v) == (1.0, 1.0)
+            assert (material.metalness, material.roughness) == (0.0, _BLOCK_STICKER_ROUGHNESS)
+            assert (material.clearcoat, material.clearcoat_roughness) == (0.0, 0.0)
+
+    def test_slot_materials_bind_print_mottle_albedo_only(self, snapshot):
+        """槽色块（slot/*）哑光打印件：只挂 print_mottle albedo（diffuse 调制），
+        不挂 roughness/normal 微表面图（真机槽色块是纸面打印哑光，无缎面高光），
+        repeat 恒 1.0。"""
+        scene = static_scene_desc_from_snapshot(snapshot)
+        for color in _BLOCK_FACE_SRGB:
+            material = next(m for m in scene.materials if m.id == f"slot/{color}")
+            assert material.texture_id == SLOT_PRINT_MOTTLE_TEXTURE_ID
+            assert material.roughness_texture_id is None
+            assert material.normal_texture_id is None
             assert (material.repeat_u, material.repeat_v) == (1.0, 1.0)
 
     def test_block_print_mottle_texture_id_matches_entities_js(self):
-        """打印斑驳纹理 id（#1417）：JS entities.js PRINT_MOTTLE_TEXTURE_ID 与
-        Python textures.BLOCK_PRINT_MOTTLE_TEXTURE_ID 单一源一致（防跨语言漂移）。"""
+        """打印斑驳纹理 id（#1417）与贴纸 PBR 标量（2026-09 渲染对齐真机）：JS
+        entities.js 常量与 Python 单一源一致（防跨语言漂移）。"""
         text = _ENTITIES_JS.read_text(encoding="utf-8")
-        match = re.search(r'PRINT_MOTTLE_TEXTURE_ID = "([^"]+)"', text)
-        assert match is not None, "entities.js 缺少打印斑驳纹理 id 常量"
-        assert match.group(1) == BLOCK_PRINT_MOTTLE_TEXTURE_ID
+        for js_name, python_value in (
+            ("PRINT_MOTTLE_TEXTURE_ID", BLOCK_PRINT_MOTTLE_TEXTURE_ID),
+            ("PRINT_MOTTLE_ROUGHNESS_TEXTURE_ID", BLOCK_PRINT_MOTTLE_ROUGHNESS_TEXTURE_ID),
+            ("PRINT_MOTTLE_NORMAL_TEXTURE_ID", BLOCK_PRINT_MOTTLE_NORMAL_TEXTURE_ID),
+            ("SLOT_PRINT_MOTTLE_TEXTURE_ID", SLOT_PRINT_MOTTLE_TEXTURE_ID),
+        ):
+            match = re.search(rf'{js_name} = "([^"]+)"', text)
+            assert match is not None, f"entities.js 缺少 {js_name} 常量"
+            assert match.group(1) == python_value
+        match = re.search(r"STICKER_ROUGHNESS = ([0-9.]+)", text)
+        assert match is not None, "entities.js 缺少 STICKER_ROUGHNESS 常量"
+        assert float(match.group(1)) == _BLOCK_STICKER_ROUGHNESS
 
     def test_material_switch_changes_params_and_rejects_patch(self):
         """切 white_paper：参数与 id 变化，且纹理绑定 steel→paper 变化 →
@@ -389,14 +435,15 @@ class TestFrameInstances:
         rotation = quaternion_to_rotation_matrix(qw, qx, qy, qz)
         local = rotation @ [0.0, 0.0, block.height / 2.0 + 0.0001]
         frame = frame_desc_from_snapshot(snapshot)
-        # 同材质 + quad 的实例有二：方块贴纸与托盘槽色块——按贴近方块中心区分
+        # block/{color} + quad 的实例唯一 = 方块贴纸（槽色块自 2026-09 渲染对齐起
+        # 拆 slot/{color} 哑光材质，不再与贴纸共享材质 id）
         candidates = [
             instance
             for instance in frame.instances
             if instance.material == f"block/{block.color}" and instance.mesh == "quad"
         ]
-        assert len(candidates) == 2
-        sticker = min(candidates, key=lambda instance: abs(instance.transform[3] - x) + abs(instance.transform[7] - y))
+        assert len(candidates) == 1
+        sticker = candidates[0]
         assert sticker.transform[3] == pytest.approx(x + local[0], abs=1e-9)
         assert sticker.transform[7] == pytest.approx(y + local[1], abs=1e-9)
         assert sticker.transform[11] == pytest.approx(z + local[2], abs=1e-9)
@@ -466,7 +513,7 @@ class TestCameraMapping:
         state.set_camera_fov(40.0)
         snapshot = state.snapshot(world, VirtualCamera())
         source = snapshot.camera
-        # 40° 覆盖已生效（≠ 默认 60° 构造期内参），native 描述按重算后的 fx 取 tan 半角
+        # 40° 覆盖已生效（≠ 缺省构造期内参），native 描述按重算后的 fx 取 tan 半角
         tan_h = (source.width / 2.0) / source.fx
         tan_v = (source.height / 2.0) / source.fy
         frame = frame_desc_from_snapshot(snapshot)

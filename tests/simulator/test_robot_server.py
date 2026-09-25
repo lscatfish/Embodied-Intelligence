@@ -377,6 +377,27 @@ async def test_collision_over_limit_logged(caplog):
             await client.close()
 
 
+@pytest.mark.asyncio
+async def test_clamp_within_limits_also_logged(rig, caplog):
+    """未超限的钳制截停同样 WARNING 落 sim 日志（issue #1869），协议侧仍回 OK。
+
+    默认碰撞阈值下侧向撞方块 → clamped 且 over_limit=False：截停事实必须报在
+    sim 内部（含截停位），不再仅限超阈值那档；协议语义不变（move 回 OK）。
+    """
+    world, _, client = rig
+    red = next(b for b in world.blocks if b.color is BlockColor.RED)
+    bx, by = world.table_to_base(red.x, red.y)
+    assert await client.movel(_down_pose(bx - 0.06, by, 0.08))
+    with caplog.at_level(logging.WARNING, logger="simulator.net.robot_server"):
+        assert await client.movej(_down_pose(bx + 0.06, by, 0.08), SpeedGear.MEDIUM)
+    messages = [rec.message for rec in caplog.records]
+    assert any("钳制截停" in m and "toolhead_suction" in m and "block_red" in m for m in messages), messages
+    assert any("截停位" in m and "超限=False" in m for m in messages), messages
+    # 协议侧：法兰被截停且 move 已回 OK（无错误码）
+    pose = await client.get_pose()
+    assert abs(pose.x - (bx + 0.06)) > 0.02
+
+
 # ---------- STOP ----------
 
 

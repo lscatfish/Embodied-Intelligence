@@ -92,7 +92,7 @@ async def test_box_not_ready_returns_code_and_touches_nothing(tmp_path):
     assert result.code == "BOX_NOT_READY"
     assert "不可达" in result.msg
     assert "请先在前端部署盒子端推理包" in result.msg
-    assert calls == ["probe:http://10.0.0.5:8765"]
+    assert calls == ["probe:http://10.0.0.5:9765"]
     assert config.speech_inference_location == "pc"  # 配置未变
 
 
@@ -108,15 +108,15 @@ async def test_box_commits_then_stops_local(tmp_path):
     assert result.ok is True
     assert result.location == "box"
     assert result.box_ip == "10.0.0.5"
-    assert result.speech_url == "http://10.0.0.5:8765"
+    assert result.speech_url == "http://10.0.0.5:9765"
     assert result.msg == "已切换为盒子端推理"
     # 顺序锁：探测 → commit → stop
-    assert calls == ["probe:http://10.0.0.5:8765", "commit", "stop"]
+    assert calls == ["probe:http://10.0.0.5:9765", "commit", "stop"]
     assert patches == [
         {
             "speech_inference_location": "box",
             "speech_box_ip": "10.0.0.5",
-            "speech_url": "http://10.0.0.5:8765",
+            "speech_url": "http://10.0.0.5:9765",
         }
     ]
     assert config.speech_inference_location == "box"
@@ -139,7 +139,7 @@ async def test_box_stop_failure_still_ok(tmp_path):
     assert result.ok is True
     assert "停止失败" in result.msg
     assert "端口仍被占用" in result.msg
-    assert calls == ["probe:http://10.0.0.5:8765", "commit", "stop"]
+    assert calls == ["probe:http://10.0.0.5:9765", "commit", "stop"]
 
 
 @pytest.mark.asyncio
@@ -152,7 +152,7 @@ async def test_pc_starts_then_commits(tmp_path):
         config_overrides={
             "speech_inference_location": "box",
             "speech_box_ip": "10.0.0.5",
-            "speech_url": "http://10.0.0.5:8765",
+            "speech_url": "http://10.0.0.5:9765",
         },
     )
 
@@ -161,7 +161,7 @@ async def test_pc_starts_then_commits(tmp_path):
     assert result.ok is True
     assert result.location == "pc"
     assert result.box_ip == "10.0.0.5"  # 已保存的盒子 IP 保留
-    assert result.speech_url == "http://127.0.0.1:8765"
+    assert result.speech_url == "http://127.0.0.1:9765"
     assert result.msg == "已切换为PC 端推理"
     # 顺序锁：start → commit；PC 分支不探测盒子
     assert calls == ["start", "commit"]
@@ -169,7 +169,7 @@ async def test_pc_starts_then_commits(tmp_path):
         {
             "speech_inference_location": "pc",
             "speech_box_ip": "10.0.0.5",
-            "speech_url": "http://127.0.0.1:8765",
+            "speech_url": "http://127.0.0.1:9765",
         }
     ]
     assert config.speech_inference_location == "pc"
@@ -184,7 +184,7 @@ async def test_pc_start_failure_raises_and_commits_nothing(tmp_path):
         tmp_path,
         calls,
         probe_result=SpeechHealth(reachable=False, ready=False, msg="不应被探测"),
-        config_overrides={"speech_inference_location": "box", "speech_url": "http://10.0.0.5:8765"},
+        config_overrides={"speech_inference_location": "box", "speech_url": "http://10.0.0.5:9765"},
         local_service=local,
     )
 
@@ -194,7 +194,7 @@ async def test_pc_start_failure_raises_and_commits_nothing(tmp_path):
     assert calls == ["start"]
     assert patches == []
     assert config.speech_inference_location == "box"
-    assert config.speech_url == "http://10.0.0.5:8765"
+    assert config.speech_url == "http://10.0.0.5:9765"
 
 
 @pytest.mark.asyncio
@@ -210,7 +210,7 @@ async def test_pc_commit_error_rolls_back_started_service(tmp_path):
         tmp_path,
         speech_inference_location="box",
         speech_box_ip="10.0.0.5",
-        speech_url="http://10.0.0.5:8765",
+        speech_url="http://10.0.0.5:9765",
     )
 
     async def _probe(url: str) -> SpeechHealth:
@@ -227,7 +227,7 @@ async def test_pc_commit_error_rolls_back_started_service(tmp_path):
     # 顺序锁：start → commit（失败）→ stop（回滚）；配置不动，无双活残留
     assert calls == ["start", "commit", "stop"]
     assert config.speech_inference_location == "box"
-    assert config.speech_url == "http://10.0.0.5:8765"
+    assert config.speech_url == "http://10.0.0.5:9765"
 
 
 @pytest.mark.asyncio
@@ -239,7 +239,7 @@ async def test_pc_commit_error_rollback_stop_failure_still_raises(tmp_path):
         calls.append("commit")
         raise ConfigApplyError("热应用到 speech 失败")
 
-    config = _config(tmp_path, speech_inference_location="box", speech_url="http://10.0.0.5:8765")
+    config = _config(tmp_path, speech_inference_location="box", speech_url="http://10.0.0.5:9765")
     local = _FakeLocalService(calls, stop_result={"ok": False, "msg": "端口仍被占用"})
 
     async def _probe(url: str) -> SpeechHealth:

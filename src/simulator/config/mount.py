@@ -154,9 +154,9 @@ DEFAULT_TRAY_LINE_WIDTH_M = 0.0002
 TRAY_LINE_WIDTH_MIN_M = 0.0001
 TRAY_LINE_WIDTH_MAX_M = 0.0006
 
-# 相机水平视场角（#1413 面板可调，物理变焦语义；真机 HFOV 未实测暂按 60° 假设）：
-# 默认值单源 = render/camera.py 的 CAMERA_HORIZONTAL_FOV_DEG（同一 60° 假设口径，
-# 不允许出现第二份 60° 字面量），可调范围 40~80°（owner 裁决建议量程——低于 40°
+# 相机水平视场角（#1413 面板可调，物理变焦语义；默认 = 实机实测 47.896°，#1904）：
+# 默认值单源 = render/camera.py 的 CAMERA_HORIZONTAL_FOV_DEG（同一实机口径，
+# 不允许出现第二份字面量），可调范围 40~80°（owner 裁决建议量程——低于 40°
 # 视场过窄、高于 80° 枕型畸变显著，超出即拒绝）
 CAMERA_FOV_MIN_DEG = 40.0
 CAMERA_FOV_MAX_DEG = 80.0
@@ -405,7 +405,7 @@ DEFAULT_LIGHTING = LightingDefinition(
                 sun=SunLightSpec(
                     color="0xffffff",
                     intensity=1.55,
-                    position=(0.9, 0.9, 1.5),
+                    position=(-0.55, 0.55, 1.8),
                     target=(-0.2, 0.0, 0.0),
                     cast_shadow=True,
                 ),
@@ -415,7 +415,7 @@ DEFAULT_LIGHTING = LightingDefinition(
                 sun=SunLightSpec(
                     color="0xffeedd",
                     intensity=0.45,
-                    position=(0.9, 0.9, 1.5),
+                    position=(-0.55, 0.55, 1.8),
                     target=(-0.2, 0.0, 0.0),
                     cast_shadow=True,
                 ),
@@ -425,7 +425,7 @@ DEFAULT_LIGHTING = LightingDefinition(
                 sun=SunLightSpec(
                     color="0xffffff",
                     intensity=0.0,
-                    position=(0.9, 0.9, 1.5),
+                    position=(-0.55, 0.55, 1.8),
                     target=(-0.2, 0.0, 0.0),
                     cast_shadow=False,
                 ),
@@ -435,8 +435,8 @@ DEFAULT_LIGHTING = LightingDefinition(
     wrist=WristLightSpec(
         color="0xfff2e0",
         intensity=0.8,
-        angle=0.6,
-        penumbra=0.4,
+        angle=1.0,
+        penumbra=1.0,
         distance=0.0,
         # decay=1.0（#1348）：近场扩展源衰减，反平方（2.0）在 0.25m 近距观察位
         # 照度虚高 ~4 倍致色块洗白串色；simulator.yaml wrist 节注释同口径

@@ -42,6 +42,11 @@ class LocalSpeechServiceManager:
         return self._url
 
     @property
+    def port(self) -> int:
+        """本地语音服务 HTTP 端口（供端口占用检查等诊断复用）。"""
+        return self._port
+
+    @property
     def proc(self) -> subprocess.Popen | None:
         """当前托管进程（对外只读语义；写入仅供测试经 setter 注入，生产走 start/stop 生命周期）。"""
         return self._proc
@@ -197,7 +202,7 @@ class LocalSpeechServiceManager:
                 out = subprocess.run(["netstat", "-ano"], capture_output=True, text=True, errors="replace").stdout
                 for line in out.splitlines():
                     parts = line.split()
-                    # TCP 行格式: TCP  0.0.0.0:8765  0.0.0.0:0  LISTENING  12345
+                    # TCP 行格式: TCP  0.0.0.0:9765  0.0.0.0:0  LISTENING  12345
                     if len(parts) >= 5 and parts[1].endswith(f":{self._port}") and "LISTENING" in line:
                         return int(parts[-1])
             else:

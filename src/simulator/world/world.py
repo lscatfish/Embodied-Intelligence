@@ -41,7 +41,7 @@ import math
 import random
 import threading
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from robot_protocol.limits import AUBO_I5_WORK_RADIUS_M
@@ -127,6 +127,12 @@ FENCE_WALL_BODIES: dict[str, tuple[float, float]] = {
 # release 删 weld 后给方块自由落体/沉降的引擎步数（500 步 = 1s 仿真）：
 # 从 hover 高度（~0.2m）松手落地 + 静止足够（自由落体 0.17s ≈ 85 步，余量给弹跳/滑动）
 RELEASE_SETTLE_STEPS = 500
+# 泵关脱附余量（米）：release 解焊后引擎侧法兰抬离量 = 当前压缩量 + 本余量——
+# 建模真实「泵关→密封即刻失效→残压泄放→臂上升带走杯唇」的耦合断开（#1939
+# 用户实测澄清：完全接触后释放从不沿杆推块）。不触 toolhead.flange 簿记
+# （GETPOSE 读簿记），业务下一 move 命令自然接管引擎 mocap。无此脱附则压着
+# 释放时沉降步里块被压缩弹簧沿斜轴多推 ~0.7mm（实机从未观测的假动作）。
+RELEASE_SEAL_BREAK_M = 0.001
 # rematerialize 重建后写回位姿再沉降的引擎步数（500 步 = 1s 仿真，与 release/randomize
 # 沉降同量级）：重建前若世界处于静止态，写回即稳定，沉降是消解微小初始不一致的余量；
 # reset 复用重物化路径时传 0（恢复精确默认布局——对外 snapshot 字段口径与
@@ -939,6 +945,65 @@ class SimWorld:
             over_limit=over_limit,
         )
 
+    def _align_block_to_cup_face(self, block: Block) -> None:
+        """抓取瞬间块顶面贴合歪杯面（#1939 实机底噪保真，2026-09-25 用户指令）。
+
+        实机机理：吸盘密封唇随杯面贴合 → 块被吸着时与杯面共面（随杯轴倾角 τ
+        倾斜）；松手单边先触、绕接触棱压平 → 放置沉降位移 ≈ 块半高·sinτ
+        （物理回归 tests/simulator/test_tilted_settle_offset.py；实机 2.4° ↔
+        公共底噪 0.65mm 已闭环）。原实现焊接锁平姿态（块不歪）→ 全流程底噪
+        0.2mm 偏乐观。本方法在建焊前把块绕心旋到「顶面法向 = −杯轴（世界系）」，
+        再沿 z 落座到原底面高度（最低角贴原底面——台面/板面/槽底通用，XY 与
+        吸附包含判定不变）；tilt=0（杯轴竖直）时恒等。
+        """
+        spring = self.toolhead.spring
+        flange = self.toolhead.flange
+        rotation = quaternion_to_rotation_matrix(flange.qw, flange.qx, flange.qy, flange.qz)
+        axis = spring.axis_local()
+        cup_axis = (
+            rotation[0][0] * axis[0] + rotation[0][1] * axis[1] + rotation[0][2] * axis[2],
+            rotation[1][0] * axis[0] + rotation[1][1] * axis[1] + rotation[1][2] * axis[2],
+            rotation[2][0] * axis[0] + rotation[2][1] * axis[1] + rotation[2][2] * axis[2],
+        )
+        target = (-cup_axis[0], -cup_axis[1], -cup_axis[2])  # 目标顶面法向（朝上）
+        horizontal = math.hypot(target[0], target[1])
+        if horizontal < 1e-9:
+            return  # 杯轴竖直：无倾斜，恒等（tilt=0 行为不变）
+        norm = math.sqrt(target[0] ** 2 + target[1] ** 2 + target[2] ** 2)
+        nx, ny, nz = target[0] / norm, target[1] / norm, target[2] / norm
+        cos_theta = max(-1.0, min(1.0, nz))
+        # 世界 up=(0,0,1) → n 的最短弧旋转：轴 = cross(up, n)（水平），半角参数化
+        ux, uy = ny / horizontal, -nx / horizontal
+        half = math.sqrt(max(0.0, (1.0 + cos_theta) / 2.0))
+        sin_half = math.sqrt(max(0.0, (1.0 - cos_theta) / 2.0))
+        q_tilt = (half, ux * sin_half, uy * sin_half, 0.0)
+        pose = self.physics.get_pose(self.block_body(block))
+        q_new = quaternion_multiply(q_tilt, (pose.qw, pose.qx, pose.qy, pose.qz))
+        rotated = quaternion_to_rotation_matrix(*q_new)
+        half_edge, half_height = block.edge / 2.0, block.height / 2.0
+        min_corner_z = min(
+            rotated[2][0] * cx + rotated[2][1] * cy + rotated[2][2] * -half_height
+            for cx, cy in (
+                (-half_edge, -half_edge),
+                (half_edge, -half_edge),
+                (half_edge, half_edge),
+                (-half_edge, half_edge),
+            )
+        )
+        bottom_old = pose.z - half_height  # 平放底面高（倾斜前）
+        self.physics.set_pose(
+            self.block_body(block),
+            RobotPose(
+                x=pose.x,
+                y=pose.y,
+                z=bottom_old - min_corner_z,
+                qw=q_new[0],
+                qx=q_new[1],
+                qy=q_new[2],
+                qz=q_new[3],
+            ),
+        )
+
     def _evaluate_suction(self) -> Block | None:
         """泵开期间的持续吸附判定（issue #508）：判定+吸附的唯一实现（开泵瞬间与
         持续判定共用，同一功能禁止重复实现）。两条件同时满足才吸附：
@@ -953,8 +1018,11 @@ class SimWorld:
         变顶面的 z 位置——吸嘴尖须落在顶面上且与方块刚体接触（① 由引擎接触解算
         保证：顶面更高时吸盘在更高位置接触，几何包含的 XY 条件不变，语义正确）。
 
-        候选方块仍限 ON_TABLE 状态；多块命中取距吸嘴尖最近者（沿用既有语义）。
-        命中 → 在吸盘弹簧滑块体 ↔ 方块刚体间建 weld 约束（随动由引擎承担）并置
+        候选方块为未被持有的方块（台面/槽内均可，issue #1863：真机槽位是印刷框，
+        无物理阻挡；「不得再碰已放置块」的任务规则由 Agent 业务层保证，仿真不做
+        硬拦——斜角自检需要在标准标定布局（标定块在槽内）直接抓取消偏）；多块命中
+        取距吸嘴尖最近者（沿用既有语义）。命中 → 在吸盘弹簧滑块体 ↔ 方块刚体间建
+        weld 约束（随动由引擎承担）并置
         `holding`/GRIPPED；无命中返回 None（正常业务结果，不报错）。泵关或已持有
         直接返回（零开销）。簿记在 `_suction_lock` 内读-改-写（后台 ticker 与
         asyncio 线程并发安全）；引擎操作由 PhysicsWorld 内部锁保护。
@@ -969,7 +1037,7 @@ class SimWorld:
                 return None
             tip_pose = self.physics.get_pose(SUCTION_BODY)
             tip = (tip_pose.x, tip_pose.y, tip_pose.z)
-            # ① 引擎接触：收集与吸盘刚体接触中的 ON_TABLE 方块（按颜色去重，
+            # ① 引擎接触：收集与吸盘刚体接触中的非持有方块（台面/槽内均可，按颜色去重，
             #    同一接触对可能产生多个接触点报告）
             contact_blocks: list[Block] = []
             for contact in self.physics.contacts():
@@ -980,7 +1048,7 @@ class SimWorld:
                 else:
                     continue
                 block = next(
-                    (b for b in self.blocks if self.block_body(b) == other and b.state is BlockState.ON_TABLE),
+                    (b for b in self.blocks if self.block_body(b) == other and b.state is not BlockState.GRIPPED),
                     None,
                 )
                 if block is not None and block not in contact_blocks:
@@ -1000,7 +1068,8 @@ class SimWorld:
                     best, best_distance = block, distance
             if best is None:
                 return None
-            # 命中 → 建 weld 约束（吸盘弹簧滑块体 ↔ 方块刚体），随动由引擎承担
+            # 命中 → 块顶面先贴合歪杯面（#1939 底噪保真）再建 weld 约束
+            self._align_block_to_cup_face(best)
             self.physics.weld(SUCTION_BODY, self.block_body(best))
             self.toolhead.holding = best
             best.state = BlockState.GRIPPED
@@ -1038,6 +1107,18 @@ class SimWorld:
                 self.physics.unweld(SUCTION_BODY, self.block_body(block))
                 self.toolhead.holding = None
                 block.state = BlockState.ON_TABLE
+                # 泵关脱附（#1939，2026-09-25 用户实测澄清：完全接触后释放从不
+                # 出现沿杆推块）：真实时序 = 泵关→密封失效（耦合即刻断）→残压泄放
+                # →臂上升带走杯唇。滑块瞬移回弹压不回去（弹簧把 qpos 弹回 rest），
+                # 唯一忠实解耦 = 引擎侧把法兰 mocap 抬离「当前压缩量 + 余量」，
+                # 杯唇离开块面后沉降步里块只受重力——不触 toolhead.flange 簿记
+                # （GETPOSE 读簿记；业务下一 move 命令接管引擎 mocap，真实臂升）。
+                compression = self.physics.get_spring_compression(SUCTION_BODY)
+                if compression > 0.0:
+                    self.physics.set_mocap(
+                        FLANGE_BODY,
+                        replace(self.toolhead.flange, z=self.toolhead.flange.z + compression + RELEASE_SEAL_BREAK_M),
+                    )
             # 自由落体沉降：落定后方块 x/y/yaw/z 由引擎位姿投影（step 内部 refresh；
             # 泵已关、持有已清，step 内的 _evaluate_suction 直接返回零开销）
             self.step(RELEASE_SETTLE_STEPS)

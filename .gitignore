@@ -326,3 +326,4 @@ tools/optix_probe/results/
 tools/optix_probe/results_production/
 # OptiX PBR 本地测量结果（图片与 JSON/Markdown 仅作一次性证据，不入库）
 tools/optix_probe/results_*/
+.zcodeignore

@@ -68,6 +68,11 @@ class AppConfig(BaseSettings):
     # 后偏早停根因已消除，#639；余量保留兜底现场不确定因素，GUI 设置页可调，
     # 行程约 1cm）。仅 OpenCV 链生效。
     grip_press_m: float = 0.004
+    # 放置下压量：放置目标 z = 槽底 + 块高 − 本值。放置目标复用 anchor「压紧口径」，
+    # 而实际持块时吸盘只带吸取压缩量（吸住后部分回弹），比 anchor 人工压紧量小，
+    # 停在锚定高度时块底未贴槽底、释放后留隙下坠——本值把该差额压回（由吸盘
+    # 弹性收缩吸收）。默认 0 = 不改变既有放置高度；GUI 设置页可调。仅 OpenCV 链生效。
+    place_press_m: float = 0.0
     # 吸盘时序（issue #162）：Lua 端 DO 切换后仅 0.5s 盲等且无真空传感器反馈，
     # 残压/真空建立不足时立即 ascend 会把物块带上移、中途掉落。这里在 Python 侧追加 settle。
     release_settle_s: float = 1.5  # release 完成后到 ascend 的等待（秒，叠加 Lua 0.5s 共 2.0s）
@@ -93,7 +98,9 @@ class AppConfig(BaseSettings):
     # 零畸变候选下本值只决定去畸变迭代域，几何与估计焦距逐点不变。换相机/镜头时
     # 无需测量填写；仅 .env 可改（不在 GUI 设置表单展示，issue #1811 裁决），提交后
     # 只影响下一次求解，已发布模型与指纹不变。
-    camera_focal_px: float = 2660.4  # 缺省与 simulator/render/camera.py 内参成对（issue #640，仅作归一化初值）
+    camera_focal_px: float = (
+        3458.3603824982224  # 缺省与 simulator/render/camera.py 内参成对（issue #640/#1904 实机实测，仅作归一化初值）
+    )
     # 标定求解是否解畸变（issue #670 期 1）：False = 跳过畸变优化（Nelder-Mead）、
     # 直接零畸变结构求解。finish 时活读 config（与 camera_focal_px 同款），加入
     # config_committer 热生效组（live）。
@@ -123,7 +130,7 @@ class AppConfig(BaseSettings):
     speech_assets_dir: str = "./assets/speech"
     # 语音推理位置：pc（PC 端推理，现状，推理在 PC）/ box（盒子端推理，语音服务部署在 AI 盒子，CPU 推理）
     speech_inference_location: str = "pc"
-    # 盒子端推理时盒子语音服务 IP（SpeechClient 指向 http://<box_ip>:8765）
+    # 盒子端推理时盒子语音服务 IP（SpeechClient 指向 http://<box_ip>:9765）
     speech_box_ip: str = ""
 
     # ─── 任务参数 ───
@@ -191,6 +198,7 @@ class AppConfig(BaseSettings):
             "运动参数": {
                 "hover_clearance": self.hover_clearance,
                 "grip_press_m": self.grip_press_m,
+                "place_press_m": self.place_press_m,
                 "release_settle_s": self.release_settle_s,
                 "grip_settle_s": self.grip_settle_s,
                 "z_lower_m": self.z_lower_m,

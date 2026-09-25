@@ -57,7 +57,8 @@ class TaskGeometry:
 
     model 口径与 backend 现行检测解算同源（均取自 stored 快照的等效视图，
     含运行时畸变开关语义）——同 geometry 内解算自洽；T/S 来自平面存档
-    （PlaneArchives），H = model.anchor_touch_z − S（触摸链差分）。
+    （PlaneArchives），H = model.anchor_touch_z − T（触摸链差分，锚定台面口径
+    2026-09-25：标定块摆在工作台台面上，托盘滑动不入锚定链）。
     """
 
     model: GlobalCameraModel
@@ -93,12 +94,12 @@ def build_task_geometry(stored: StoredCameraModel) -> TaskGeometry:
     archives = stored.plane_archives
     if archives is None or archives.slot_floor_touch_z is None or archives.table_touch_z is None:
         raise ValueError("平面存档缺失（源区台面或槽底触摸未标定），无法构造任务几何")
-    height_m = stored.model.anchor_touch_z - archives.slot_floor_touch_z
+    height_m = stored.model.anchor_touch_z - archives.table_touch_z
     values = (archives.table_touch_z, archives.slot_floor_touch_z, height_m)
     if not all(isfinite(value) for value in values):
         raise ValueError("平面存档/块高包含非有限数，无法构造任务几何")
     if height_m <= 0.0:
-        raise ValueError(f"块高非正（anchor_touch_z − 槽底 = {height_m:.4f}m），触摸链数据不自洽")
+        raise ValueError(f"块高非正（anchor_touch_z − 台面 = {height_m:.4f}m），触摸链数据不自洽")
     return TaskGeometry(
         model=stored.model,
         fingerprint=stored.fingerprint,
@@ -110,22 +111,40 @@ def build_task_geometry(stored: StoredCameraModel) -> TaskGeometry:
 
 @dataclass(frozen=True)
 class SurfaceEvidencePolicy:
-    """表面层判别工程初值（issue #1813；构造注入，现场经验积累后校准）。"""
+    """表面层判别工程初值（issue #1813；构造注入，现场经验积累后校准）。
 
-    max_edge_error_m: float = 0.001  # 期望层四边边长 RMS 闸（米）
-    min_layer_margin_m: float = 0.0005  # 期望层相对替代层的最小分数优势（米）
+    2026-09-24 实机定标：门限按**实测**重标，不再按几何理想值取。同一块静止
+    方块在两个机位下四边边长实测 30.2/29.1/30.1/29.2 与 28.5/29.2/28.6/29.4，
+    层判别 RMS 0.52~1.14mm（Δ随块偏离画面中心增大）；而层间区分度只有 9%
+    （S 与 S+H 差 29.5mm 高度，同一像素四边形投影边长仅差约 2.6mm）——原
+    1mm 闸 + 0.5mm 优势把「放对的块」判成 layer_unresolved（当晚 7 次），
+    闸比实测散布还紧即掷硬币。现取值窗口 (1.14, 2.46)：槽面印刷按块顶评估
+    RMS 2.46~2.77mm，故 1.8mm 闸两头余量 >50%；优势门 0.44mm 实测最小
+    （精拍机位）故取 0.3mm。
+    """
+
+    max_edge_error_m: float = 0.0018  # 期望层四边边长 RMS 闸（米）
+    min_layer_margin_m: float = 0.0003  # 期望层相对替代层的最小分数优势（米）
 
 
 @dataclass(frozen=True)
 class SurfaceMeasurePolicy:
     """表面测量复检门工程初值（issue #1813；构造注入）。
 
-    center_tolerance_m = 1mm 是 28/30mm 顶面几何余量下的初始门——真实渲染/
-    现场不达标必须报失败，不放宽到旧落槽 20mm 容差。
+    center_tolerance_m = 10mm 是现场实测复检门的工程值（2026-09-18 现场
+    5/7 步黄块落点偏差 2.16mm 触发 halted，放宽 1mm → 10mm 吸收放置散布）；
+    仍不放宽到旧落槽 20mm 容差。粗拍与精拍同门（同一 policy 实例，不设精拍
+    加严档）。
+
+    angle_tolerance_deg = 15°（2026-09-24 实机裁决）：原 2° 与位置门 10mm
+    不同级，当晚 angle_out_of_tolerance 停机多起实测差 2.7~4.2°——同模块
+    角度噪声与位置噪声同源（检测角点噪声在短基线上放大），把角门卡在噪声
+    量级上等于随机停机。现与位置门同级放宽（现场给 15°/20° 均可），歪块
+    只记完成不再当失败。
     """
 
-    center_tolerance_m: float = 0.001  # 中心误差门（米）
-    angle_tolerance_deg: float = 2.0  # 上层块角相对承载块角差门（度，mod 90 语义）
+    center_tolerance_m: float = 0.01  # 中心误差门（米）
+    angle_tolerance_deg: float = 15.0  # 上层块角相对承载块角差门（度，mod 90 语义）
     footprint_margin_m: float = 0.001  # 足迹包含判定的出界容差（米）
 
 
@@ -254,11 +273,13 @@ def assess_block_surface(
     )
 
 
-def stack_target(support: BlockObject, geometry: TaskGeometry) -> PickTarget:
-    """叠放目标组装（issue #1813）：z = 承载块顶接触高度 + 块高。
+def stack_target(support: BlockObject, geometry: TaskGeometry, *, press_m: float | None = None) -> PickTarget:
+    """叠放目标组装（issue #1813）：z = 承载块顶接触高度 + 块高 − 放置下压量。
 
     放下时新块底贴承载顶（S+H），杯尖在新块顶（S+2H）——与 build_place_target
-    的「槽底 + 块高」同一接触高度口径。support.z 的 1e-9 校验只验证同一确定性
+    的「槽底 + 块高」同一接触高度口径；下压量同享 config ``place_press_m``
+    （None = 不减但组装照常，与 assemble_place_target 的 None 语义一致，由
+    吸盘弹性收缩吸收锚定/持块口径差）。support.z 的 1e-9 校验只验证同一确定性
     快照的字段契约（承载观测必须由同一 geometry 的 SUPPORT_BLOCK 表面解算产出），
     不是物理测量误差门。
     """
@@ -269,7 +290,8 @@ def stack_target(support: BlockObject, geometry: TaskGeometry) -> PickTarget:
             "请用同一 geometry 以 SUPPORT_BLOCK 表面重新观测"
         )
     target = support.to_pick_target()
-    return replace(target, z=expected_z + geometry.block_height_m)
+    press = 0.0 if press_m is None else press_m
+    return replace(target, z=expected_z + geometry.block_height_m - press)
 
 
 def point_in_convex_polygon(
@@ -335,8 +357,23 @@ class SurfaceMeasurement:
     image_path: str | None  # 证据帧（含失败帧）
     distance_m: float | None  # selected 中心距期望点（米）
     assessment: SurfaceAssessment | None  # selected 的表面层判别；空检出为 None
-    failure: Literal["not_detected", "layer_unresolved", "out_of_tolerance", "out_of_footprint"] | None
+    failure: (
+        Literal[
+            "not_detected",
+            "position_out_of_tolerance",
+            "angle_out_of_tolerance",
+            "out_of_footprint",
+        ]
+        | None
+    )  # ADR 0030：位置门与角度门分立——歪块（角度超门、位置在门内）记完成，
+    # 位置超差/足迹越界记 failed 不停机，not_detected 才进携带检查。
+    # 层判别（assessment）2026-09-24 起只作诊断证据、不参与失败判定：层间区分度
+    # 9% 与实测散布同量级，判不出层不该把放对的块记失败（现场裁决）
     angle_delta_deg: float | None = None  # 上层块角相对承载块角差（承载信息在场时记录）
+    # 检出来源标记（issue #1891/#1890）：None = 档案链正常检出；"default_prior" /
+    # "profile_prior" = 档案链空检出后经受控回退捞起（默认阈值段 / 档案放宽 aspect
+    # 位置先验段）——消费方凭此可追溯证据强度
+    fallback: str | None = None
 
 
 @dataclass(frozen=True)
@@ -355,7 +392,12 @@ def support_footprint(measurement: SurfaceMeasurement, *, geometry: TaskGeometry
     """
     if measurement.surface is not ObservationSurface.SUPPORT_BLOCK:
         raise ValueError("承载足迹只接受底层块测量（SUPPORT_BLOCK 表面）")
-    if measurement.failure is not None or measurement.selected is None or measurement.pixel is None:
+    if (
+        measurement.failure not in (None, "angle_out_of_tolerance")
+        or measurement.selected is None
+        or measurement.pixel is None
+    ):
+        # 歪承载（ADR 0030-1：角度超门、位置在门内）合法——足迹角即实测歪角
         raise ValueError("底层测量未成功，无法构造承载足迹")
     corners_xy_m = project_footprint(
         list(measurement.pixel["corners_px"]),

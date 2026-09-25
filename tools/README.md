@@ -25,5 +25,6 @@ tools/<工具名>/
 | `vm_tcp_test/` | VisionMaster TCP 协议全面测试（六色/边界/连续/恢复） | lscatfish |
 | `optix_probe/` | #914/#924 OptiX 生产 wheel 正式测量 harness（六色 + 200ms 门槛；native 实现在 `native/simulator_optix/`） | lscatfish |
 | `benchmarks/` | 一次性基准脚本（如 tts_cpu_vs_gpu.py），非独立包、无 README | lscatfish |
+| `task2_verify/` | 任务二验证套件（CLI，非 pytest）：实机数据 rig 跑真实业务管线全流程（S 系列 + 总决赛 + 标定 e×旋转归因），场景失败=业务问题暴露 | lscatfish |
 
 各工具的用法见其自身 README.md。

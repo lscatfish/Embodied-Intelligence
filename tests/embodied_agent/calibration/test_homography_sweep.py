@@ -31,9 +31,13 @@ from calibration_session_testkit import (  # noqa: E402
     SWEEP_ANCHOR_POSE,
     SWEEP_BLOCK_XY,
     SWEEP_OBS,
+    SWEEP_WAYPOINTS,
+    CarriedBlockRobot,
     FakeDetection,
+    FakeLogger,
     FakeMotionManager,
     FakeRobot,
+    FakeWaypoints,
     _config,
     _make_service,
     _run_locate,
@@ -53,10 +57,10 @@ from camera_model_testkit import (  # noqa: E402
 )
 from color_testkit import EN_RED  # noqa: E402
 
-from embodied_agent.calibration.homography.locate import auto_grid_steps_mm  # noqa: E402
+from embodied_agent.calibration.homography.locate import ROUGH_OFFSET_M, auto_grid_steps_mm  # noqa: E402
 from embodied_agent.calibration.homography.sweep import HomographySessionError  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
-from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
+from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS  # noqa: E402
 
 # 场景几何/会话装配随 testkit 单一定义（#672 期 3 / #1821 收敛）；保留短名供断言引用
 BLOCK_XY = SWEEP_BLOCK_XY
@@ -170,16 +174,6 @@ class _TierBiasedDetection:
                 biased["corners_px"] = [(u + self._bias_px, v) for u, v in det["corners_px"]]
             out.append(biased)
         return (out, status)
-
-
-class FakeLogger:
-    """日志 fake：收集 (action, message) 供归中/覆盖警告断言。"""
-
-    def __init__(self):
-        self.entries: list[tuple[str, str]] = []
-
-    def log(self, scope: str, action: str, message: str) -> None:
-        self.entries.append((action, message))
 
 
 @pytest.mark.asyncio
@@ -364,13 +358,17 @@ async def test_quality_gate_scales_with_image_width(tmp_path):
     两分支均无稳定窗口——6 点/档留出子集的畸变拟合把随机噪声非线性放大（留出
     RMS 30px+ 且随幅度跳变），边缘数据永远先倒在估计闸。现拆为两分支独立构造：
     - 放行分支（2560）：强畸变观测 + 6.5px 随机抖动（warmup 保护 locate 复检帧），
-      全量重投影 ~5px 落在（4,20]，留出验证同步通过（spread ~1.2%、held-out ~17px）；
+      全量重投影 ~5px 落在 (4,20]，留出验证同步通过（spread ~1.2%、held-out ~17px）；
     - 拦截分支（1280）：零畸变观测 + 档 1 恒偏 26px（_TierBiasedDetection 灾难级
       跨档不一致），全量 ~13px 触质量闸（换算闸值 10.0px），先于估计闸。
-    两分支各自确定（固定种子/恒偏），不再依赖边缘数据的运气。"""
+    两分支各自确定（固定种子/恒偏），不再依赖边缘数据的运气。
+
+    issue #1863：候选求解（含质量闸）前移到 selfcheck 步——拦截分支的闸错误在
+    selfcheck confirm（_run_to_review 内）即抛；放行分支经完整自检舞步后 review
+    finish 直接发布（候选缓存复用）。"""
 
     def build(width, height, focal, *, bias_mode: bool, solve_distortion: bool = True):
-        robot = FakeRobot(ANCHOR_POSE)
+        robot = CarriedBlockRobot(ANCHOR_POSE)
         if bias_mode:
             detection = _TierBiasedDetection(
                 _ScaledDetection(
@@ -415,11 +413,11 @@ async def test_quality_gate_scales_with_image_width(tmp_path):
     assert 4.0 < finish["reprojection_error_px"] <= 20.0  # 抖动未被主点吸收、未超换算闸
     assert finish["intrinsics_estimate"]["status"] == "estimated"
 
-    # 拦截：1280 闸 10.0px，档 1 恒偏 26px 的灾难数据被质量闸拦下（先于估计闸）
+    # 拦截：1280 闸 10.0px，档 1 恒偏 26px 的灾难数据被质量闸拦下（先于估计闸）；
+    # 候选求解前移 selfcheck（issue #1863）——闸错误在自检 confirm（_run_to_review 内）即抛
     service = build(1280, 960, FOCAL, bias_mode=True, solve_distortion=False)
-    await _run_to_review(service)
     with pytest.raises(HomographySessionError, match="超阈值（10.0px）"):
-        await service.confirm_step("review")
+        await _run_to_review(service)
 
 
 @pytest.mark.asyncio
@@ -428,7 +426,7 @@ async def test_quality_gate_relaxed_admits_normal_data(tmp_path):
     (1.0, 10.0]，旧 1.0px 闸必拦）在新阈值下 finish 通过；指标仍照常计算与返回。"""
 
     def build(width, height, focal):
-        robot = FakeRobot(ANCHOR_POSE)
+        robot = CarriedBlockRobot(ANCHOR_POSE)
         detection = _ScaledDetection(FakeDetection(robot), sx=width / WIDTH, sy=height / HEIGHT, jitter_px=1.5)
         service, _, _ = _make_service(
             tmp_path,
@@ -449,7 +447,10 @@ async def test_quality_gate_relaxed_admits_normal_data(tmp_path):
 
 @pytest.mark.asyncio
 async def test_finish_tier_point_insufficiency(tmp_path):
-    """某档确认点不足（<6）→ finish 显式报错，不产模型。"""
+    """某档确认点不足（<6）→ 显式报错，不产模型。
+
+    issue #1863：候选求解前移 selfcheck 步——先跑完自检（候选缓存建立），
+    掏空后 finish 重解时同样的「确认点不足」闸在 finish 重解路径复现。"""
     service, _robot, _store = _make_service(tmp_path)
     await _run_to_review(service)
     # 掏空第 2 档（点 9..17）中的 5 个 → 剩 4 个 < 6
@@ -585,7 +586,7 @@ def _static_oracle_guard():
 async def test_distortion_gate_shrinks_zero_for_undistorted_data(tmp_path):
     """闸触发分支：零畸变合成扫点数据 → 畸变拟合改善≈0 ≤ 噪声 → 收缩为零畸变
     发布 + warnings + distortion_gated=True（不把噪声拟合当畸变入库）。"""
-    robot = FakeRobot(ANCHOR_POSE)
+    robot = CarriedBlockRobot(ANCHOR_POSE)
     service, _, store = _make_service(
         tmp_path,
         robot=robot,
@@ -623,7 +624,7 @@ async def test_distortion_solve_disabled_config_publishes_zero(tmp_path):
     超闸而阻断（14.9px > 10px），是配置与数据矛盾的诚实结果，且阻断消息附
     「请开启 camera_distortion_solve」提示（另测不覆盖）。
     """
-    robot = FakeRobot(ANCHOR_POSE)
+    robot = CarriedBlockRobot(ANCHOR_POSE)
     service, _, _ = _make_service(
         tmp_path,
         robot=robot,
@@ -681,19 +682,52 @@ async def test_locate_centers_with_rough_jacobian(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_locate_lifts_from_anchor_in_place(tmp_path):
+    """贴块直上（现场裁决 2026-09-25）：obs 首 confirm 从 anchor 位直上观测高度——
+    XY 保持锚定处（不回示教观察位）、Z/姿态取示教观察位；偏移帧以首帧实测位姿为
+    基准（三点样本同基准连续，扫点点位恒等式不被破坏）。
+    2026-09-24 追加原语锁：直上必须走 lift_off_line（movel 直线）——movej 关节
+    曲线屈臂起步，吸盘脱开块顶前横拖块顶把块推离锚定点（#125 同源）。"""
+    robot = CarriedBlockRobot(ANCHOR_POSE)
+    motion = FakeMotionManager(robot)
+    service, robot, _store = _make_service(tmp_path, robot=robot, motion=motion)
+    await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+
+    await service.confirm_step("locate")  # obs：直上 + 首帧
+
+    assert motion.calls[-1] == "lift_off_line"
+    lift = robot.moves[-1]
+    assert lift.z == pytest.approx(SWEEP_OBS.z)
+    assert lift.quaternion == SWEEP_OBS.quaternion
+    assert lift.x == pytest.approx(ANCHOR_POSE.x)  # XY 不动，不回示教观察位
+    assert lift.y == pytest.approx(ANCHOR_POSE.y)
+    assert (lift.x, lift.y) != (SWEEP_OBS.x, SWEEP_OBS.y)
+
+    await service.confirm_step("locate")  # offset_x：首帧基准 + X 偏移
+
+    offset_move = robot.moves[-1]
+    assert offset_move.x == pytest.approx(ANCHOR_POSE.x + ROUGH_OFFSET_M)
+    assert offset_move.y == pytest.approx(ANCHOR_POSE.y)
+    assert offset_move.z == pytest.approx(SWEEP_OBS.z)
+
+
+@pytest.mark.asyncio
 async def test_start_view_sweep_base_null_before_locate(tmp_path):
-    """会话视图兼容（issue #734/#735）：locate 前 sweep_base_pose 为 null；序列聚合
-    首步为 locate（anchor 已前置 start 记录，杯尖双触拆出后序列为纯相机域三步）。"""
+    """会话视图兼容（issue #734/#735/#1863）：locate 前 sweep_base_pose 为 null；
+    序列聚合首步为 locate（anchor 已前置 start 记录；#735 拆出 tip 后、#1863 插入
+    selfcheck 后序列为 locate → sweep → selfcheck → review 四步）。"""
     service, _robot, _store = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
     view = service.session_view()
     assert view["sweep_base_pose"] is None
     assert view["grid_step_y_mm"] is None
-    # 序列聚合（issue #672 期 3）：locate 为当前步，三步全在（issue #735 无 tip）
+    assert view["selfcheck"] is None  # 自检未运行（issue #1863）
+    # 序列聚合（issue #672 期 3）：locate 为当前步，四步全在（#735 无 tip、#1863 插 selfcheck）
     assert view["current"] == "locate"
     assert [(s["id"], s["state"]) for s in view["sequence"]] == [
         ("locate", "active"),
         ("sweep", "pending"),
+        ("selfcheck", "pending"),
         ("review", "pending"),
     ]
     assert view["view"]["jog_allowed"] is False  # locate 归中期间禁止点动
@@ -726,9 +760,11 @@ async def test_locate_auto_step_fills_frame(tmp_path):
     斜装合成场景下世界轴与图像轴混合，轴中点不再各自贴满 0.435（旋转安装的固有
     几何，非欠铺）——覆盖由四角点承载，断言角点口径。零畸变观测（distortion=零向量）：
     反算口径是光心附近的局部比例，强畸变真值在远端半径处的非线性位移不是本测试的
-    语义（畸变约束正是铺满的目的）。
+    语义（畸变约束正是铺满的目的）。anchor 对准示教位正下方（直上位=旧示教首帧）：
+    本测试锁步长反算行为，起点对称化使 J 采样回到光心附近，铺满断言不受贴块
+    偏离带来的透视局部化差异干扰（偏离场景由 test_locate_lifts 锁定）。
     """
-    robot = FakeRobot(ANCHOR_POSE)
+    robot = FakeRobot(replace(ANCHOR_POSE, x=SWEEP_OBS.x, y=SWEEP_OBS.y))
     service, _, _store = _make_service(tmp_path, robot=robot, detection=FakeDetection(robot, distortion=np.zeros(4)))
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=None)
     await _run_locate(service)
@@ -1004,12 +1040,64 @@ async def test_sweep_index_rescan_keeps_cursor(tmp_path, scale_config):
 
 
 @pytest.mark.asyncio
+async def test_selfcheck_dance_uses_line_moves_only(tmp_path):
+    """斜角自检抓放全程直线原语（2026-09-24 现场回归锁）：舞步六段必须走
+    move_selfcheck_line（movel）——movej 关节曲线在降压末段刮蹭块顶、释放后
+    抬升拖拽刚放下的块，直接污染残差 r 与解出的 e（issue #125 撞机教训同源；
+    旧实现误用扫点网格的 move_sweep 原语）。"""
+    robot = CarriedBlockRobot(SWEEP_ANCHOR_POSE)
+    motion = FakeMotionManager(robot)
+    service, _, _ = _make_service(tmp_path, robot=robot, motion=motion)
+    start = await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await _run_locate(service)
+    for _ in range(start["total_points"]):
+        if (await service.confirm_step("sweep"))["phase"] == "selfcheck":
+            break
+    dance_begin = len(motion.calls)
+    await service.confirm_step("selfcheck")
+    dance = motion.calls[dance_begin:]
+    # 抓放段只允许直线原语（每轮舞步 6 段；预旋/校正复测会叠加整数轮），
+    # 观察往返 return_to_base 是自由空间移动不受限
+    assert set(dance) == {"return_to_base", "move_selfcheck_line"}
+    assert dance.count("move_selfcheck_line") % 6 == 0
+    assert dance.count("move_selfcheck_line") >= 6
+    assert "move_sweep" not in dance
+
+
+@pytest.mark.asyncio
+async def test_selfcheck_skippable_finish_publishes_with_warning(tmp_path):
+    """斜角自检跳过通道（操作者裁决，与 finish force 发布同族）：skip 推进进
+    review、序列状态记 skipped、selfcheck 存档为 None；finish 正常发布且
+    warnings 复述跳过（e 未反解，模型保留锚定对心常量偏移）。"""
+    service, _robot, _store = _make_service(tmp_path)
+    start = await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
+    await _run_locate(service)
+    for _ in range(start["total_points"]):
+        if (await service.confirm_step("sweep"))["phase"] == "selfcheck":
+            break
+    result = await service.skip_step("selfcheck")
+    assert result["skipped"] is True
+    view = service.session_view()
+    assert view["phase"] == "review"
+    assert [(s["id"], s["state"]) for s in view["sequence"]] == [
+        ("locate", "done"),
+        ("sweep", "done"),
+        ("selfcheck", "skipped"),
+        ("review", "active"),
+    ]
+    finish = await service.confirm_step("review")
+    assert finish["published"] is True
+    assert finish["selfcheck"] is None
+    assert any("斜角自检被跳过" in w for w in finish["warnings"])
+
+
+@pytest.mark.asyncio
 async def test_sweep_cross_tier_rescan_then_full_finish(tmp_path):
     """跨档重扫不破坏后续缺省扫点（issue #1041 失败链回归）。
 
-    sweep 期档 0 扫 2 点后跨档前跳重扫档 2，随后缺省扫点须把全部档扫完进 review
-    且 finish 通过——旧实现游标被带走到档 2，档 0/档 1 残留 pending，流程提前
-    done，finish 必报「第 X 档确认点不足」恒败，整场标定作废重来。
+    sweep 期档 0 扫 2 点后跨档前跳重扫档 2，随后缺省扫点须把全部档扫完进
+    selfcheck/review 且 finish 通过——旧实现游标被带走到档 2，档 0/档 1 残留
+    pending，流程提前 done，finish 必报「第 X 档确认点不足」恒败，整场标定作废重来。
     """
     service, _robot, _store = _make_service(tmp_path)
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0)
@@ -1021,10 +1109,11 @@ async def test_sweep_cross_tier_rescan_then_full_finish(tmp_path):
     assert service.session_view()["tier_index"] == 0  # 游标不被带走
     for _ in range(30):
         result = await service.confirm_step("sweep")
-        if result["phase"] == "review":
+        if result["phase"] == "selfcheck":
             break
     else:
-        raise AssertionError("sweep 未在预期轮数内推进到 review")
+        raise AssertionError("sweep 未在预期轮数内推进到 selfcheck")
+    await service.confirm_step("selfcheck")  # 干净场景自检通过（issue #1863）
     assert service.session_view()["phase"] == "review"
     finish = await service.confirm_step("review")
     assert finish["published"] is True
@@ -1170,3 +1259,32 @@ async def test_finish_no_coverage_warning_on_wide_grid(tmp_path):
     await _run_to_review(service)
     finish = await service.confirm_step("review")
     assert not any("扫点覆盖半径" in w for w in finish["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_finish_workspace_extrapolation_warning_on_far_anchor(tmp_path):
+    """工作区外推警告（2026-09-25 红块事故复盘）：扫点网格中心（= anchor 直上位）
+    距两示教观察位均超 15cm → 源区/托盘可能出网格，警告不阻断。
+
+    直上口径只消费示教位 Z/姿态（XY 取当前位），站位 XY 挪远不影响流程几何；
+    真机事故对应：标定块摆 (−0.447,0.065)、托盘在 (−0.52,0.26)——红/橙槽出
+    网格 30~140mm，逐检测 z 解算按位漂移。"""
+    far_stations = {
+        name: replace(pose, x=pose.x + 0.25)
+        for name, pose in SWEEP_WAYPOINTS.items()
+        if name in (SOURCE_AREA_OBS, TARGET_AREA_OBS)
+    }
+    service, _, _ = _make_service(tmp_path, waypoints=FakeWaypoints({**SWEEP_WAYPOINTS, **far_stations}))
+    await _run_to_review(service)
+    finish = await service.confirm_step("review")
+    assert finish["published"] is True
+    assert any("源区/托盘可能落在网格外" in w for w in finish["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_finish_no_workspace_warning_when_anchor_near_station(tmp_path):
+    """锚定紧邻示教观察位（缺省合成几何 14mm）：不触发工作区外推警告。"""
+    service, _, _ = _make_service(tmp_path)
+    await _run_to_review(service)
+    finish = await service.confirm_step("review")
+    assert not any("源区/托盘可能落在网格外" in w for w in finish["warnings"])

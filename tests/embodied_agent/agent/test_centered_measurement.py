@@ -47,6 +47,7 @@ from embodied_agent.motion.flows.task2 import Task2Motion  # noqa: E402
 from embodied_agent.motion.optical_centering import (  # noqa: E402
     CenteredMeasurement,
     OpticalCenteringError,
+    centered_capture_pose,
 )
 from embodied_agent.vision.models import BlockObject, TrayObject  # noqa: E402
 from embodied_agent.vision.service import (  # noqa: E402
@@ -108,7 +109,9 @@ class CenteringVision:
       精拍在光心附近应更准——fake 以零误差精拍表达「精拍更准」）；
     - find_mode：粗拍/精拍均选不中目标（selected=None 场景）；
     - measure_missing：复检粗拍双帧皆空（failure=not_detected 场景）；
-    - fine_miss：第二次调用起检测丢失目标（精拍丢目标场景）。
+    - fine_miss：第二次调用起检测丢失目标（精拍丢目标场景）；
+    - measure_decoy_m：复检粗拍（第一次调用）测到偏移该量的假候选
+      （issue #1889 同色托盘槽场景——真块在期望位，粗拍唯一候选是托盘槽）。。
 
     容差判定归生产 measure_placement / measure_block_on_surface（FakeCompensationVision
     同口径，tests/vision/test_measure_placement.py 覆盖）：fake 不复制阈值规则——检出即
@@ -124,6 +127,7 @@ class CenteringVision:
         fine_miss=False,
         measure_missing=False,
         surface_first_miss=False,
+        measure_decoy_m=None,
     ):
         self._model = model
         self._coarse_error = coarse_error_m
@@ -131,6 +135,7 @@ class CenteringVision:
         self._fine_miss = fine_miss
         self._measure_missing = measure_missing
         self._surface_first_miss = surface_first_miss  # 表面入口：首拍空（原位重拍场景）
+        self._measure_decoy = measure_decoy_m  # 复检粗拍假候选偏移（#1889）
         self._measure_world = BLOCK_WORLD  # 复检测量的世界落点（executor 场景改指槽位）
         # 任务几何快照（issue #1813 表面入口）：与 fake 存档常数同源
         self._geometry = build_task_geometry(
@@ -153,6 +158,10 @@ class CenteringVision:
     def slot_floor_touch_z(self):
         return SLOT_FLOOR
 
+    def slot_block_top_touch_z(self):
+        """落槽块顶已知平面（2026-09-25 红块事故）：与本 fake 存档常数同源。"""
+        return SLOT_FLOOR + BLOCK_HEIGHT
+
     def surface_tasks_available(self) -> bool:
         """等高接线齐备（模型 + 平面存档，工包 E）：executor 走显式序列。"""
         return True
@@ -171,8 +180,8 @@ class CenteringVision:
         """抓放高度组装复用生产纯函数（issue #637 单点），数据取本 fake 存档常量。"""
         return assemble_pick_target(block, press_m=press_m, table_touch_z=TABLE_TOUCH, block_height_m=BLOCK_HEIGHT)
 
-    def build_place_target(self, tray):
-        return assemble_place_target(tray, block_height_m=BLOCK_HEIGHT)
+    def build_place_target(self, tray, *, press_m=None):
+        return assemble_place_target(tray, block_height_m=BLOCK_HEIGHT, press_m=press_m)
 
     def _world_xy(self, shot_index: int, base_world: tuple[float, float]) -> tuple[float, float]:
         if shot_index == 0:
@@ -213,13 +222,18 @@ class CenteringVision:
         self.calls += 1
         if self._measure_missing:
             return PlacementMeasurement(measured=None, distance_m=None, image_path=None, failure="not_detected")
-        det = consistent_detection(self._measure_world, plane_touch_z=SLOT_FLOOR, pose=capture_pose)
+        world = self._measure_world
+        if self.calls == 1 and self._measure_decoy is not None:
+            world = (world[0] + self._measure_decoy[0], world[1] + self._measure_decoy[1])
+        # 落槽块顶平面（2026-09-25 红块事故后生产口径）：像素与解算同平面，零误差自洽
+        plane = SLOT_FLOOR + BLOCK_HEIGHT
+        det = consistent_detection(world, plane_touch_z=plane, pose=capture_pose)
         x_mm, y_mm = self._model.transform(
-            det["center_u"], det["center_v"], capture_pose=capture_pose, plane_touch_z=SLOT_FLOOR
+            det["center_u"], det["center_v"], capture_pose=capture_pose, plane_touch_z=plane
         )
         if self._fine_miss and self.calls >= 2:
             return PlacementMeasurement(measured=None, distance_m=None, image_path=None, failure="not_detected")
-        measured = BlockObject(x=x_mm / 1000.0, y=y_mm / 1000.0, z=SLOT_FLOOR, angle=1.0, capture_pose=capture_pose)
+        measured = BlockObject(x=x_mm / 1000.0, y=y_mm / 1000.0, z=plane, angle=1.0, capture_pose=capture_pose)
         distance = ((measured.x - expected_xy[0]) ** 2 + (measured.y - expected_xy[1]) ** 2) ** 0.5
         return PlacementMeasurement(
             measured=measured,
@@ -253,7 +267,7 @@ class CenteringVision:
         return self._solve(self._world_xy(self.calls - 1, BLOCK_WORLD), pose, plane, color=color, kind="block")
 
     async def measure_block_on_surface(
-        self, color, capture_pose, *, waypoint, geometry, surface, expected_xy, support=None
+        self, color, capture_pose, *, waypoint, geometry, surface, expected_xy, support=None, reference_angle_deg=None
     ):
         self.calls += 1
         plane = geometry.contact_z(surface)
@@ -268,8 +282,11 @@ class CenteringVision:
                 failure="not_detected",
             )
         # 检测点 = _measure_world（默认源块位；executor 场景改指槽位——__init__ 注释本意，
-        # 工包 E 显式序列的 S+H 复检经本入口测槽内块）
-        det = consistent_detection(self._measure_world, plane_touch_z=plane, pose=capture_pose)
+        # 工包 E 显式序列的 S+H 复检经本入口测槽内块）；粗拍可叠加假候选偏移（#1889）
+        world = self._measure_world
+        if self.calls == 1 and self._measure_decoy is not None:
+            world = (world[0] + self._measure_decoy[0], world[1] + self._measure_decoy[1])
+        det = consistent_detection(world, plane_touch_z=plane, pose=capture_pose)
         x_mm, y_mm = self._model.transform(
             det["center_u"], det["center_v"], capture_pose=capture_pose, plane_touch_z=plane
         )
@@ -305,6 +322,7 @@ def centering_env(
     find_mode="block",
     measure_missing=False,
     surface_first_miss=False,
+    measure_decoy_m=None,
 ):
     robot = CenteringRobot(BASE_POSE)
     vision = CenteringVision(
@@ -313,6 +331,7 @@ def centering_env(
         find_mode=find_mode,
         measure_missing=measure_missing,
         surface_first_miss=surface_first_miss,
+        measure_decoy_m=measure_decoy_m,
     )
     recorder = LogRecorder()
     motion = CenteringMotion(robot)
@@ -504,6 +523,81 @@ class TestFindTrayAndMeasure:
         )
         assert ok is True
         assert vision.confirm_delegated == 1
+
+
+class TestRecheckExpectedPriorGate:
+    """复检期望位先验门（issue #1889）：粗拍同色托盘槽假候选 → 归中改按期望位。
+
+    事故链（2026-09-21）：块贴画面底边截断死在方形门 → 唯一候选 = 红托盘槽
+    （离期望 114mm）→ 归中/测量全程对着托盘槽 → 假超差。先验门触发时归中
+    目标改期望位，精拍在期望位画面中心定论。
+    """
+
+    @pytest.mark.asyncio
+    async def test_measure_placement_decoy_redirects_to_expected(self):
+        """粗拍假候选 114mm → 归中目标 = 期望位（非假候选），精拍测得真块。"""
+        env = centering_env(measure_decoy_m=(0.114, 0.0))
+        measurement = await env.service.measure_placement(
+            "红", waypoint="obs", expected_xy=BLOCK_WORLD, motion=env.motion
+        )
+
+        assert env.vision.calls == 2  # 粗拍 + 精拍
+        assert len(env.motion.centering_moves) == 1
+        # 归中位姿与「对期望位归中」的生产原语逐位一致（不是对假候选归中）；
+        # 平面 = 落槽块顶（2026-09-25 红块事故后口径）
+        expected_pose = centered_capture_pose(MODEL, BASE_POSE, BLOCK_WORLD, SLOT_FLOOR + BLOCK_HEIGHT)
+        moved_x, moved_y, _area = env.motion.centering_moves[0]
+        # abs=1e-3（1mm）：模型投影往返 ~0.1mm 误差内即证明对期望位归中（非 114mm 外假候选）
+        assert (moved_x, moved_y) == pytest.approx((expected_pose.x, expected_pose.y), abs=1e-3)
+        assert measurement.failure is None  # 精拍在期望位测得真块，假超差不再发生
+        assert measurement.measured.x == pytest.approx(BLOCK_WORLD[0], abs=1e-3)
+        assert any("先验门" in message for message in _log_texts(env.recorder))
+
+    @pytest.mark.asyncio
+    async def test_measure_placement_decoy_absent_block_honest_not_detected(self):
+        """先验门改道后精拍为空：期望位没有块 = 诚实 not_detected，不上抛归中异常。"""
+        env = centering_env(measure_decoy_m=(0.114, 0.0), fine_miss=True)
+        measurement = await env.service.measure_placement(
+            "红", waypoint="obs", expected_xy=BLOCK_WORLD, motion=env.motion
+        )
+        assert measurement.failure == "not_detected"
+        assert measurement.measured is None
+
+    @pytest.mark.asyncio
+    async def test_measure_placement_near_candidate_not_redirected(self):
+        """粗拍候选离期望 12mm（真放置小偏差量级）：先验门不触发，正常按候选归中。"""
+        env = centering_env(measure_decoy_m=(0.012, 0.0))
+        await env.service.measure_placement("红", waypoint="obs", expected_xy=BLOCK_WORLD, motion=env.motion)
+
+        assert len(env.motion.centering_moves) == 1
+        # 归中目标 = 粗拍候选本身（BLOCK_WORLD + 12mm），未被先验门改道；
+        # 平面 = 落槽块顶（2026-09-25 红块事故后口径）
+        expected_pose = centered_capture_pose(
+            MODEL, BASE_POSE, (BLOCK_WORLD[0] + 0.012, BLOCK_WORLD[1]), SLOT_FLOOR + BLOCK_HEIGHT
+        )
+        moved_x, moved_y, _area = env.motion.centering_moves[0]
+        # abs=1e-3（1mm）：模型投影往返 ~0.1mm 误差内即证明对期望位归中（非 114mm 外假候选）
+        assert (moved_x, moved_y) == pytest.approx((expected_pose.x, expected_pose.y), abs=1e-3)
+        assert not any("先验门" in message for message in _log_texts(env.recorder))
+
+    @pytest.mark.asyncio
+    async def test_measure_on_surface_decoy_redirects_to_expected(self):
+        """表面复检同款先验门：假候选改道期望位，精拍测得真块。"""
+        env = centering_env(measure_decoy_m=(0.114, 0.0))
+        geometry = env.vision.geometry_snapshot()
+        surface = ObservationSurface.SOURCE_BLOCK
+
+        measurement = await env.service.measure_on_surface(
+            "红", waypoint="obs", geometry=geometry, surface=surface, expected_xy=BLOCK_WORLD, motion=env.motion
+        )
+
+        assert len(env.motion.centering_moves) == 1
+        expected_pose = centered_capture_pose(MODEL, BASE_POSE, BLOCK_WORLD, geometry.contact_z(surface))
+        moved_x, moved_y, _area = env.motion.centering_moves[0]
+        # abs=1e-3（1mm）：模型投影往返 ~0.1mm 误差内即证明对期望位归中（非 114mm 外假候选）
+        assert (moved_x, moved_y) == pytest.approx((expected_pose.x, expected_pose.y), abs=1e-3)
+        assert measurement.failure is None
+        assert any("先验门" in message for message in _log_texts(env.recorder))
 
 
 # ─── 装配缺守卫 ───

@@ -71,11 +71,11 @@ def create_router(
         detection=detection,
         motion=motion,
     )
-    # homography/plane/tool 僵持自动释放判据（issue #667 期 4c）：三会话的 hub 激活在
+    # homography/tool 僵持自动释放判据（issue #667 期 4c）：会话的 hub 激活在
     # 路由层（start/cancel/发布释放），判活挂服务会话视图 active 投影——会话活跃
     # 期间 probe 恒 True，启动窗口（activate → 服务 start 建会话）由 hub 宽限覆盖
+    # （plane 无会话无运动，#1878 测量输入制，不注册判活）
     gui.motion_hub.register_liveness("homography", lambda: bool(sweep_service.session_view().get("active")))
-    gui.motion_hub.register_liveness("plane", lambda: bool(plane_service.session_view().get("active")))
     if tool_calibration is not None:
         gui.motion_hub.register_liveness("tool", tool_calibration.is_active)
     # 统一运动控制（issue #667 期 4 终态）：模块激活互斥与统一点动，与运动配置路由同前缀共存
@@ -83,7 +83,6 @@ def create_router(
         create_motion_control_router(
             gui,
             motion=motion,
-            plane_service=plane_service,
             verticality_service=verticality,
             tool_service=tool_calibration,
         )

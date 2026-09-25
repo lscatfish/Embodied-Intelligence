@@ -80,6 +80,7 @@ export const api = {
   speechStatus: () => request('GET', '/speech/status'),
   speechStart: () => request('POST', '/speech/start'),
   speechStop: () => request('POST', '/speech/stop'),
+  speechPortCheck: () => request('GET', '/speech/port-check'),
   getSpeechEnv: () => request('GET', '/speech/env'),
   getInferenceLocation: () => request('GET', '/speech/inference-location'),
   updateInferenceLocation: (location, boxIp) => request('POST', '/speech/inference-location', { location, box_ip: boxIp }),
@@ -190,25 +191,12 @@ export const api = {
   homographyCancel: () => request('POST', '/calibration/homography/cancel'),
   homographyExclude: (index) => request('POST', '/calibration/homography/exclude', { index }),
   homographyDeleteModel: () => request('DELETE', '/calibration/homography/model'),
-  // 平面标定（模块 2，issue #649；#672 期 3 序列引擎形态：slot 盘面步 → table 台面步）
-  planeSession: () => request('GET', '/calibration/plane/session'),
-  planeStart: ({ color = 'RED', gridStepMm = 40, shape = 'grid3x3', force = false }) =>
-    request('POST', '/calibration/plane/start', {
-      color,
-      grid_step_mm: gridStepMm,
-      shape,
-      force,
+  // 平面标定（模块 2，issue #649；#1878 测量输入制：块高/槽高一步发布，触摸会话退役）
+  planePublish: ({ blockHeightMm, slotHeightMm }) =>
+    request('POST', '/calibration/plane/publish', {
+      block_height_mm: blockHeightMm,
+      slot_height_mm: slotHeightMm,
     }),
-  // 通用序列步骤端点（issue #672 期 3）：载荷按子动作语义（touch/capture/grid_sweep，
-  // grid_sweep 可带 index；缺省载荷 = 阶段完成确认）
-  planeStepPrepare: (stepId, payload = {}) =>
-    request('POST', `/calibration/plane/step/${stepId}/prepare`, payload),
-  planeStepConfirm: (stepId, payload = {}) =>
-    request('POST', `/calibration/plane/step/${stepId}/confirm`, payload),
-  planeStepSkip: (stepId) => request('POST', `/calibration/plane/step/${stepId}/skip`),
-  // 旧会话内 jog 封装（planeJog/planeJogSteps）已随内嵌 jog 排退役删除
-  // （issue #667 期 4b：jog 走统一端点 motionJog；后端旁路端点保留至 4c 删除）
-  planeCancel: () => request('POST', '/calibration/plane/cancel'),
   // 颜色标定（按观察位 HSV 档案）
   // 九色目录（#1812）：前端唯一颜色消费源，ColorCalibView/ImagePreview 共用
   colorCalibCatalog: () => request('GET', '/calibration/color/catalog'),
@@ -216,4 +204,8 @@ export const api = {
   colorCalibSample: (data) => request('POST', '/calibration/color/sample', data),
   colorCalibProfile: (waypoint) => request('GET', `/calibration/color/profile/${encodeURIComponent(waypoint)}`),
   colorCalibDeleteSample: (waypoint, color, index) => request('DELETE', '/calibration/color/sample', { waypoint, color, index }),
+  // 成像基准（#1926 需求 A）：现场一次性标定 + 固定锁定，全机位共用
+  imagingBasisGet: () => request('GET', '/calibration/imaging-basis'),
+  imagingBasisCalibrate: () => request('POST', '/calibration/imaging-basis/calibrate'),
+  imagingBasisClear: () => request('DELETE', '/calibration/imaging-basis'),
 }

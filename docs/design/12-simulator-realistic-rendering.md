@@ -149,3 +149,14 @@ baseColor + metallic + roughness（涂漆面加 clearcoat）。理由：three.js
 - 方块拆组后：拖拽语义挂组（`userData.drag` 在组上，app.js 射线递归 + 命中向上归一）；setHighlight 改 traverse + 通用 emissive（顺手修复 PR-2 材质迁移 Lambert→Standard 后选中高亮静默失效、且拆组后 Group 无 material 会抛错的两处隐患）。
 - 新增锁定：`tests/simulator/render/webgl/test_pathtrace_renderer.py`（PT 语义五连：形状/dtype、世界状态不变、六色色域命中（3×3 中位滤波抗低采样噪点）、双光源两层亮度语义 PT 镜像）；`tests/simulator/panel_js/textures.test.mjs`（prng 确定性/值域、trayRingLayout 版式与 applyView 同变换）；runner 引擎接线断言（test_sim_cli：CAPTURE 吃 render 节、面板预览恒 raster）；`load_render_config` 白名单/校验单测（test_mount_config）。
 - 面板 3D 观察窗同样受益（打印纹/颗粒/纸钢纹理经共用 scene/ 模块进面板页），但面板不做路径追踪（交互帧率优先）。
+
+### 8.7 贴纸半光膜微表面（2026-09 渲染对齐真机，print_mottle v2）
+
+真机方块顶面贴纸是**覆膜半光打印件**：近拍呈明暗对称细砂斑驳 + 高光随相机高度/视角移动（参照 `data/real/00_20260921223008020074.jpeg` 叠放帧与 22:16/22:19 表面不平反光帧）。v1 纯 albedo 低幅斑驳 + 三管线贴纸纯漫反射无法复现（OptiX 侧缎面高光天然缺席）。v2 方案与调参结论：
+
+- **三件套贴图**（print_mottle v2，Python 单源双端共享字节）：albedo 亮底暗斑（基准 0.985 + fbm 斑块 std 10% @≈2.1mm + 细砂 std 4.5% @≈0.4mm，正端截断成暗尾偏斜——真机形态 = 亮底 + 暗斑，亮部细闪归镜面通道不归 albedo）+ roughness 半光膜（基值 0.80 + 微起伏 std 0.15 高光细闪 + 低频 std 0.05 涂布不匀）+ normal 微起伏法线（steel 族同法，strength 0.09）。**合成场一律高斯柔化 σ=1.0~1.2px 再归一化补方差**——真机近拍斑块是相机离焦软斑，硬边 fbm 在针孔渲染下锐度过高（2026-09-24 用户评审），柔化在纹理生成侧做、不碰渲染链（红线 6 不引入后处理）。
+- **标量 × 贴图**（glTF 语义三管线同口径）：贴纸标量 roughness 0.70（JS `STICKER_ROUGHNESS` ↔ OptiX `_BLOCK_STICKER_ROUGHNESS` 镜像 + test_params 锁）× 贴图基值 0.80 → 有效 ≈0.56 缎面。**强度上限由九色锁色红线定**：0.55 档绿块顶 S=79 贴检测门 S≥80、0.62 档紫块顶 V=157 出判别中段——宽域白光光泽双向洗白深色系，细闪靠贴图微起伏保留、宽域光泽让位检出。
+- **槽色块与贴纸分叉**：真机槽色块是纸面哑光打印件，v2 幅度过强——槽色块保持 v1 低幅 albedo（`SLOT_PRINT_MOTTLE`），OptiX 侧拆 slot/{color} 独立材质（此前与贴纸共享 block/{color}，与 WebGL 侧两个材质对象的事实对齐）。
+- **量化验收口径**：块顶 rel_std 必须去受光梯度后比（高斯高通，σ=25px）——真机 raw 20.2% 含梯度、纹理口径 9.7%，仿真定稿 raw 8.5%/纹理 7.8%（同一近拍机位）；缩略图目测会误判细纹理与侧面亮度，调参一律以渲染成图连通域统计为准。
+- **高度依赖是物理涌现**：微表面模型下近距（z=0.18）高光细闪集中在光心对齐区、远距（z=0.50）回归饱和细砂，无需逐高度调参。
+- 三管线同机位复核：raster/PT/OptiX 贴纸斑驳与高光观感一致（OptiX 略饱和属着色模型差异可接受范围）。

@@ -24,6 +24,7 @@ from calibration_session_testkit import (  # noqa: E402
     SWEEP_ANCHOR_POSE,
     SWEEP_BLOCK_XY,
     SWEEP_WAYPOINTS,
+    CarriedBlockRobot,
     FakeRobot,
     FakeWaypoints,
 )
@@ -31,13 +32,12 @@ from camera_model_testkit import (  # noqa: E402
     ANCHOR_TOUCH,
     FOCAL,
     consistent_detection,
-    flange_pose,
 )
 from color_testkit import EN_RED  # noqa: E402
 from fastapi import FastAPI  # noqa: E402  # cv2 importorskip 之后的延迟导入
 from fastapi.testclient import TestClient  # noqa: E402
 
-from robot_protocol.colors import TRAY_COLORS_EN, ZH_TO_EN  # noqa: E402
+from robot_protocol.colors import ZH_TO_EN  # noqa: E402
 from robot_protocol.pose import RobotPose  # noqa: E402
 from robot_protocol.waypoint_names import (  # noqa: E402
     SCENE_OBS,
@@ -48,11 +48,12 @@ from robot_protocol.waypoint_names import (  # noqa: E402
 
 # 完整会话夹具（session_app）的几何真值随 calibration_session_testkit 单一定义
 # （#672 期 3 收敛）：标定块顶面在 BLOCK_XY，锚定 = 块顶接触高度；槽底 = 块顶
-# − 30mm；台面 = 0.09；替身（FakeRobot/FakeWaypoints）同样随 testkit 收敛
+# 锚定台面口径（2026-09-25）：台面 = anchor − 30mm、盘面 = 台面 + 240mm（槽高输入）；
+# 替身（FakeRobot/FakeWaypoints）同样随 testkit 收敛
 _BLOCK_XY = SWEEP_BLOCK_XY
-_SLOT_FLOOR_TOUCH = ANCHOR_TOUCH - 0.03
-_TABLE_TOUCH = 0.09
-_BLOCK_HEIGHT = ANCHOR_TOUCH - _SLOT_FLOOR_TOUCH  # = 0.03
+_TABLE_TOUCH = ANCHOR_TOUCH - 0.03
+_SLOT_FLOOR_TOUCH = _TABLE_TOUCH + 0.24
+_BLOCK_HEIGHT = ANCHOR_TOUCH - _TABLE_TOUCH  # = 0.03
 
 
 @pytest.fixture
@@ -149,6 +150,7 @@ def calibration_app(tmp_path):
     robot = MagicMock()
     robot.get_pose = AsyncMock(side_effect=fake_get_pose)
     robot.move_to = AsyncMock(side_effect=fake_move_to)
+    robot.move_line_to = AsyncMock(side_effect=fake_move_to)
     robot.goto_waypoint = AsyncMock(side_effect=fake_goto)
 
     async def fake_move_rel(dx, dy, dz, speed_gear=None):
@@ -413,11 +415,17 @@ class _ConsistentDetection:
         color_en = ZH_TO_EN.get(color, color)
         pose = self._robot.pose
         if color_en == self._block_color:
+            # 块位姿经共享可变世界态读取（CarriedBlockRobot 抓放后块随刚体运动，
+            # issue #1863 斜角自检）；普通 FakeRobot 无世界态 → 固定场景块
+            block_xy = tuple(getattr(self._robot, "block_xy", None) or _BLOCK_XY)
+            block_angle = getattr(self._robot, "block_angle_deg", 0.0)
             # table 阶段以源区观察位调检测：块已挪到源区台面（顶 = 台面 + 块高）
             if waypoint == SOURCE_AREA_OBS:
-                det = consistent_detection(_BLOCK_XY, plane_touch_z=_TABLE_TOUCH + _BLOCK_HEIGHT, pose=pose)
+                det = consistent_detection(
+                    block_xy, plane_touch_z=_TABLE_TOUCH + _BLOCK_HEIGHT, pose=pose, angle_deg=block_angle
+                )
             else:
-                det = consistent_detection(_BLOCK_XY, plane_touch_z=ANCHOR_TOUCH, pose=pose)
+                det = consistent_detection(block_xy, plane_touch_z=ANCHOR_TOUCH, pose=pose, angle_deg=block_angle)
         elif color_en in self._slot_squares:
             center, plane = self._slot_squares[color_en]
             det = consistent_detection(center, plane_touch_z=plane, pose=pose)
@@ -453,7 +461,10 @@ def session_app(tmp_path):
     image_path = str(img_dir / "00_frame.jpeg")
     cv2.imwrite(image_path, np.zeros((960, 1280), dtype=np.uint8))
 
-    robot = FakeRobot(pose=SWEEP_ANCHOR_POSE)
+    # 自检抓放舞步需要携带块物理世界与零 settle（issue #1863；真空时序是生产 I/O 语义）
+    cfg.grip_settle_s = 0.0
+    cfg.release_settle_s = 0.0
+    robot = CarriedBlockRobot(pose=SWEEP_ANCHOR_POSE)
     detection = _ConsistentDetection(robot)
 
     gui = MagicMock()
@@ -492,7 +503,8 @@ def session_app(tmp_path):
 
 def _start_anchor_sweep_all(client, total: int = 27, shape: str = "grid3x3", grid_step_mm: float = 150.0) -> None:
     """完整会话推进到 review：start（前置记录 anchor，issue #734；#735 序列无 tip）→
-    locate 归中定位逐子阶段（4 次检测调用）→ 按游标扫完全部点。"""
+    locate 归中定位逐子阶段（4 次检测调用）→ 按游标扫完全部点 → selfcheck 斜角
+    自检舞步（issue #1863，干净场景 e=0 直接过）。"""
     assert (
         client.post(
             "/api/calibration/homography/start",
@@ -514,6 +526,10 @@ def _start_anchor_sweep_all(client, total: int = 27, shape: str = "grid3x3", gri
         raise AssertionError("locate 未在预期轮数内完成")
     for _ in range(total):
         assert client.post("/api/calibration/homography/step/sweep/confirm").status_code == 200
+    # 斜角自检强制闸（issue #1863）：扫点完成自动跑一次自检舞步（干净场景 e=0 直接过）
+    selfcheck = client.post("/api/calibration/homography/step/selfcheck/confirm")
+    assert selfcheck.status_code == 200
+    assert selfcheck.json()["passed"] is True
 
 
 class TestFullSessionFlow:
@@ -647,40 +663,84 @@ class TestFullSessionFlow:
         assert gui.motion_hub.active == "debug"
 
 
-# ─── 平面标定 REST（issue #649 模块 2：槽底 + 台面多拍聚合） ───
+class TestLocateTakeoverResume:
+    """归中定位接管续跑（#1872）：首帧照不到（贴块直上位）→ 人工找块 →
+    resume_at_current 从当前位姿重启粗定位（不回示教观察位）。
+
+    检测注入只在 anchor 直上位姿返回空（模拟块出画，2026-09-25 起 obs 首帧
+    从贴块直上位拍、不再回示教观察位）；若实现错误地回直上位续跑，后续帧会
+    继续空检 400——"照不到"fake 本身就是回位回归的 oracle。
+    """
+
+    def test_resume_from_current_after_first_frame_miss(self, session_app):
+        client, gui, detection, _store = session_app
+        robot = gui._robot
+        obs = SWEEP_WAYPOINTS[TARGET_AREA_OBS]
+        orig_detect = detection.detect
+        anchor_xy = [0.0, 0.0]  # start 后回填：anchor 贴块 xy = 直上位 xy（start 不动臂）
+
+        def detect_or_miss(image, color, waypoint, *, policy=None):
+            pose = robot.pose
+            if waypoint == TARGET_AREA_OBS and abs(pose.x - anchor_xy[0]) < 1e-9 and abs(pose.y - anchor_xy[1]) < 1e-9:
+                return ([], "calibrated")
+            return orig_detect(image, color, waypoint, policy=policy)
+
+        detection.detect = detect_or_miss
+
+        assert (
+            client.post(
+                "/api/calibration/homography/start",
+                json={"waypoint": TARGET_AREA_OBS, "color": EN_RED, "grid_step_mm": 150.0},
+            ).status_code
+            == 200
+        )
+        anchor_xy[0], anchor_xy[1] = robot.pose.x, robot.pose.y
+        # 首帧：贴块直上位 → 照不到 → 400 显式报错（既有失败语义不变）
+        resp = client.post("/api/calibration/homography/step/locate/confirm")
+        assert resp.status_code == 400
+        assert "归中定位未检测到" in resp.json()["detail"]
+
+        # 人工接管找块：点动到示教位附近（块入画）——resume 后从这里重启
+        user_pose = RobotPose(obs.x + 0.03, obs.y + 0.02, obs.z, *obs.quaternion)
+        robot.pose = user_pose
+        moves_before = len(robot.moves)
+
+        # 接管续跑：不回示教位，当前位姿直接作为粗定位首帧基准
+        resp = client.post("/api/calibration/homography/step/locate/confirm", json={"resume_at_current": True})
+        assert resp.status_code == 200
+        assert resp.json()["locate_stage"] == "offset_x"
+        assert len(robot.moves) == moves_before  # 续跑帧零移动：未回示教观察位
+
+        # 后续子阶段正常推进到归中完成；偏移帧以续跑锚为基准（粗定位固定 40mm X 偏移）
+        for _ in range(10):
+            resp = client.post("/api/calibration/homography/step/locate/confirm")
+            assert resp.status_code == 200
+            if resp.json().get("done"):
+                break
+        else:
+            raise AssertionError("接管续跑后 locate 未在预期轮数内完成")
+        offset_frame = RobotPose(user_pose.x + 0.04, user_pose.y, user_pose.z, *user_pose.quaternion)
+        assert any(m.x == pytest.approx(offset_frame.x) and m.y == pytest.approx(offset_frame.y) for m in robot.moves)
+        # 归中完成后扫点可从该基准继续（续跑产出的 sweep_base 有效）
+        assert client.post("/api/calibration/homography/step/sweep/confirm").status_code == 200
 
 
-class _PlaneConsistentDetection:
-    """平面标定 REST 用自洽假检测：阶段 A（TARGET）六槽印刷 / 阶段 B（SOURCE）块顶。"""
+# ─── 平面标定 REST（issue #649 模块 2；#1878 测量输入制：一步发布） ───
 
-    def __init__(self, robot):
-        self._robot = robot
-        self.calls = 0
-        self.block_on_table = True
-        self.slot_centers = {en: (0.42 + 0.085 * i, -0.24) for i, en in enumerate(ZH_TO_EN.values())}
+
+class _PublishOnlyDetection:
+    """plane 发布链路不消费检测（#1878 无会话无拍照）；占位满足组合根签名。"""
 
     def detect(self, image, color, waypoint, *, policy=None):
-        self.calls += 1
-        color_en = ZH_TO_EN.get(color, color)
-        pose = self._robot.pose
-        if waypoint == SOURCE_AREA_OBS:
-            block_top = _TABLE_TOUCH + _BLOCK_HEIGHT if self.block_on_table else ANCHOR_TOUCH
-            return ([consistent_detection(_BLOCK_XY, plane_touch_z=block_top, pose=pose)], "calibrated")
-        return (
-            [consistent_detection(self.slot_centers[color_en], plane_touch_z=_SLOT_FLOOR_TOUCH, pose=pose)],
-            "calibrated",
-        )
+        return ([], "default")
 
 
 @pytest.fixture
 def plane_app(tmp_path):
-    """平面标定 REST 夹具：已发布相机模型（平面存档缺省）+ 平面语义自洽假检测。
-
-    返回 (client, gui, detection, store, robot)。
-    """
+    """平面标定 REST 夹具：已发布相机模型（平面存档缺省），返回 (client, gui, store)。"""
     from unittest.mock import AsyncMock, MagicMock
 
-    from camera_model_testkit import synthetic_model  # noqa: F401
+    from camera_model_testkit import synthetic_model
 
     from embodied_agent.camera.store import CameraModelStore
     from embodied_agent.config import AppConfig
@@ -693,12 +753,8 @@ def plane_app(tmp_path):
     cfg.vision_backend = "opencv"
     img_dir = tmp_path / "images"
     img_dir.mkdir()
-    image_path = str(img_dir / "00_frame.jpeg")
-    cv2.imwrite(image_path, np.zeros((960, 1280), dtype=np.uint8))
 
     robot = FakeRobot(pose=SWEEP_ANCHOR_POSE)
-    detection = _PlaneConsistentDetection(robot)
-
     gui = MagicMock()
     gui.waypoints = FakeWaypoints(mapping=SWEEP_WAYPOINTS)
     gui.motion_hub = MotionControlHub()
@@ -706,7 +762,7 @@ def plane_app(tmp_path):
     ctx = MagicMock()
 
     async def fake_capture():
-        return image_path
+        return str(img_dir / "00_frame.jpeg")
 
     ctx.vision.capture_task_card = AsyncMock(side_effect=fake_capture)
     gui.get_context = MagicMock(return_value=ctx)
@@ -726,132 +782,67 @@ def plane_app(tmp_path):
             robot,
         ),
         image_dir=str(img_dir),
-        detection=detection,
+        detection=_PublishOnlyDetection(),
     )
 
     app = FastAPI()
     app.include_router(router)
-    return TestClient(app), gui, detection, camera_model_store, robot
+    return TestClient(app), gui, camera_model_store
 
 
 class TestPlaneCalibrationAPI:
-    """平面标定 REST 端点（模块 2）。"""
+    """平面标定 REST 端点（模块 2，#1878 测量输入制）。"""
 
-    def test_status_and_start_require_published_model(self, plane_app):
-        """session 初始 active=False；模型未发布时 start 明确 400「请先完成相机模型标定」。"""
-        client, gui, detection, store, robot = plane_app
-        # 先删掉模型，验证前置校验
+    def test_publish_requires_published_model(self, plane_app):
+        """模型未发布时 publish 明确 400「请先完成相机模型标定」。"""
+        client, gui, store = plane_app
         assert store.discard() is True
-        resp = client.post("/api/calibration/plane/start", json={"color": EN_RED})
+        resp = client.post("/api/calibration/plane/publish", json={"block_height_mm": 30.0, "slot_height_mm": 240.0})
         assert resp.status_code == 400
         assert "请先完成相机模型标定" in resp.json()["detail"]
-        assert client.get("/api/calibration/plane/session").json() == {"active": False}
 
-    def test_full_plane_session_via_rest(self, plane_app):
-        """REST 全链路（全触摸链，issue #660/#661；#672 期 3 序列引擎形态）：start →
-        slot 步 capture（六槽交叉校验）→ 盘面触摸 → 缺省 confirm（盘面确认）→ table 步
-        块顶触摸 → 缺省 confirm（台面确认，写平面存档）。"""
-        client, gui, detection, store, robot = plane_app
-
-        resp = client.post("/api/calibration/plane/start", json={"color": EN_RED})
-        assert resp.status_code == 200
-        assert resp.json()["phase"] == "slot"
-        assert gui.motion_hub.active == "plane"
-
-        # slot 步：一帧六槽全检（交叉校验）
-        resp = client.post("/api/calibration/plane/step/slot/confirm", json={"action": "capture"})
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["phase"] == "slot"
-        assert data["done"] is False
-        # 槽色严格六色（#1812：TRAY_COLORS_EN，青/粉/棕无槽位不入槽检测）
-        assert all(data["slot_counts"].get(c, 0) == 1 for c in TRAY_COLORS_EN)
-
-        # slot 步：盘面触摸（存档来源）
-        robot.pose = RobotPose(0.45, -0.2, _SLOT_FLOOR_TOUCH, *flange_pose().quaternion)
-        resp = client.post("/api/calibration/plane/step/slot/confirm", json={"action": "touch"})
-        assert resp.status_code == 200
-        assert resp.json()["slot_touch_count"] == 1
-
-        # slot 步：缺省 confirm = 盘面确认（进入 table 步）
-        resp = client.post("/api/calibration/plane/step/slot/confirm")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["phase"] == "table"
-        assert data["slot_floor_touch_z"] == pytest.approx(_SLOT_FLOOR_TOUCH, abs=1e-9)
-
-        # table 步：操作员把臂移到源区、点动轻触块顶后记录触摸
-        robot.pose = RobotPose(_BLOCK_XY[0], _BLOCK_XY[1], _TABLE_TOUCH + _BLOCK_HEIGHT, *flange_pose().quaternion)
-        resp = client.post("/api/calibration/plane/step/table/confirm", json={"action": "touch"})
-        assert resp.status_code == 200
-        assert resp.json()["table_touch_count"] == 1
-
-        # table 步：缺省 confirm = 台面确认并发布
-        resp = client.post("/api/calibration/plane/step/table/confirm")
+    def test_publish_via_rest_writes_archives(self, plane_app):
+        """一步发布：台面 = anchor − 块高、盘面 = 台面 + 槽高（锚定台面口径）；不占运动 hub。"""
+        client, gui, store = plane_app
+        resp = client.post("/api/calibration/plane/publish", json={"block_height_mm": 30.0, "slot_height_mm": 240.0})
         assert resp.status_code == 200
         data = resp.json()
         assert data["published"] is True
+        assert data["warnings"] == []
+        assert data["slot_floor_touch_z"] == pytest.approx(_SLOT_FLOOR_TOUCH, abs=1e-9)
         assert data["table_touch_z"] == pytest.approx(_TABLE_TOUCH, abs=1e-9)
-        assert gui.motion_hub.active is None  # 发布后释放 hub 激活
+        assert data["block_height_m"] == pytest.approx(0.03, abs=1e-12)
+        assert gui.motion_hub.active is None  # 测量输入制无运动，不占 hub
 
         stored = store.load()
-        assert stored is not None
-        assert stored.plane_archives is not None
+        assert stored is not None and stored.plane_archives is not None
         assert stored.plane_archives.table_touch_z == pytest.approx(_TABLE_TOUCH, abs=1e-9)
 
-        # status 展示平面已标定
         status = client.get("/api/calibration/homography/status").json()["model"]
         assert status["plane_calibrated"] is True
         assert status["plane_archives"]["slot_floor_touch_z"] == pytest.approx(_SLOT_FLOOR_TOUCH, abs=1e-3)
 
-    def test_plane_cancel_releases_hub(self, plane_app):
-        client, gui, detection, store, robot = plane_app
-        assert client.post("/api/calibration/plane/start", json={"color": EN_RED}).status_code == 200
-        assert gui.motion_hub.active == "plane"
-        resp = client.post("/api/calibration/plane/cancel")
-        assert resp.status_code == 200
-        assert resp.json() == {"ok": True, "active": False}
-        assert client.get("/api/calibration/plane/session").json() == {"active": False}
-        assert gui.motion_hub.active is None
-        assert store.load().plane_archives is None  # 取消不写存档
+    def test_publish_invalid_block_height_is_400(self, plane_app):
+        client, gui, store = plane_app
+        resp = client.post("/api/calibration/plane/publish", json={"block_height_mm": 0, "slot_height_mm": 240.0})
+        assert resp.status_code == 400
+        assert store.load().plane_archives is None
 
-    def test_plane_jog_validation(self, plane_app):
-        """轴限制守卫在服务内（仅 x/y/z，旋转不提供）：统一通道透传 400（issue #667 期 4c）。"""
-        client, gui, detection, store, robot = plane_app
-        assert client.post("/api/calibration/plane/start", json={"color": EN_RED}).status_code == 200
+    def test_publish_small_slot_height_warns_not_blocks(self, plane_app):
+        client, gui, store = plane_app
+        resp = client.post("/api/calibration/plane/publish", json={"block_height_mm": 30.0, "slot_height_mm": 1.0})
+        assert resp.status_code == 200
+        assert len(resp.json()["warnings"]) == 1
+        assert store.load().plane_archives is not None
+
+    def test_plane_jog_module_removed_from_motion_hub(self, plane_app):
+        """plane 已退出统一运动词表（#1878 无运动语义）：jog/activate 一律 400。"""
+        client, gui, store = plane_app
         assert (
             client.post(
                 "/api/motion/jog",
-                json={"module": "plane", "axis": "roll", "direction": 1, "translation_step_mm": 1.0},
+                json={"module": "plane", "axis": "x", "direction": 1, "translation_step_mm": 1.0},
             ).status_code
             == 400
         )
-
-    def test_step_payload_type_errors_are_400_not_500(self, plane_app):
-        """步骤载荷类型校验（issue #704 子项 2）：grid_sweep 的 index 非 int 等畸形
-        载荷在类型层拦截为 400（原先原始 dict 穿透到服务内比较 TypeError → 500）；
-        词表外 action 同层 400。"""
-        client, gui, detection, store, robot = plane_app
-        assert client.post("/api/calibration/plane/start", json={"color": EN_RED}).status_code == 200
-        resp = client.post("/api/calibration/plane/step/slot/confirm", json={"action": "grid_sweep", "index": "3"})
-        assert resp.status_code == 400
-        assert "步骤载荷不合法" in resp.json()["detail"]
-        resp = client.post("/api/calibration/plane/step/slot/confirm", json={"action": "nudge"})
-        assert resp.status_code == 400
-        # 未知字段同样 400（拼写错误不静默忽略）
-        assert client.post("/api/calibration/plane/step/slot/confirm", json={"typo": 1}).status_code == 400
-
-    def test_plane_start_io_error_releases_hub_activation(self, plane_app):
-        """issue #1063（同型）：plane start 后半段非会话异常（store.load IO 错）后
-        hub 激活必须释放，否则 30s 宽限内其他模块一律 409。"""
-        client, gui, detection, store, robot = plane_app
-
-        def failing_load():
-            raise OSError("配置文件读取失败")
-
-        store.load = failing_load
-
-        with pytest.raises(OSError):
-            client.post("/api/calibration/plane/start", json={"color": EN_RED})
-        assert gui.motion_hub.active is None  # 修复后：激活被释放
-        assert client.post("/api/motion/activate", json={"module": "debug"}).status_code == 200
+        assert client.post("/api/motion/activate", json={"module": "plane"}).status_code == 400

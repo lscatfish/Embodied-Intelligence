@@ -4,7 +4,7 @@ tests/ 单树三块中的 simulator 块（原 tests_simulator/ 并入，issue #5
 
 ## 文件词典
 
-- `camera_ground_truth_testkit.py` — 相机模型合成真值 testkit（#697 期 1，单一实现）：仿真世界 ground truth 经 `VirtualCamera.project` 产出像素↔基坐标 mm 点对喂生产 `GlobalCameraModel.calibrate`（含畸变自标定，合成方向与生产 transform 相反）；内置 round-trip 自检显式穿越字段语义全分支（单位/参考位姿/锚定面高度错配必炸红）；test_e2e_assembly、render/webgl/test_vision_webgl 与 embodied_agent/e2e/linked_rig_testkit 三处共用。
+- `camera_ground_truth_testkit.py` — 相机模型合成真值 testkit（#697 期 1，单一实现）：仿真世界 ground truth 经 `VirtualCamera.project` 产出像素↔基坐标 mm 点对喂生产 `GlobalCameraModel.calibrate`（含畸变自标定，合成方向与生产 transform 相反）；内置 round-trip 自检显式穿越字段语义全分支（单位/参考位姿/锚定面高度错配必炸红）；test_e2e_assembly、render/webgl/test_vision_webgl 与 tools/task2_verify/linked_rig_testkit 三处共用。
 - `render_testkit.py` — 渲染测试共享替身：`make_capture_service()`（生产 CaptureService + 快照数学，renderer 缺省 FakeJpegRenderer）、`make_render_state()`（默认 RenderState：内置光照 + 生产材质目录 + 零畸变）、`FakeJpegRenderer`（只伪造浏览器 I/O，记录 prepare/render 收到的 RenderSnapshot）、`webgl_available()`（WebGL 测试 skipif 守卫）、`start_panel_server[_thread]()`（面板服务托管出图页，WebGLRenderer.page_url 指向它）、任务卡纹理方向 fixture（asymmetric_card_png / card_quadrant_pixels / assert_card_quadrant_orientation，#960 GPU 语义）。面板/视觉 TCP/runner 等协议与状态链路测试经它注入完整出图链。
 - `sim_testkit_data.py` — simulator 测试数据单一事实来源（#576 手法，issue #607）：仿真视觉服务航点透传标签 `SOURCE_AREA_OBS` / `TARGET_AREA_OBS`（building 侧生产航点常量的仿真镜像，受依赖方向约束不做 import，改名人工对齐）；测试引用航点名一律经此模块符号，不手打字面量；`sim_` 前缀避免与 agent 侧 testkit_data.py 在扁平 sys.path 全量收集时同名遮蔽。
 - `sim_world_testkit.py` — simulator 世界操作测试共享助手（issue #1143，单一实现）：抓取几何常量与流程助手（`GRIP_Z` / `HOVER_Z` / `_down_pose` / `_descend_to` / `_grip_block` / `_tip_block_side`），曾在 world_model / world_ops / panel_ux / yaw_animator / robot_server / layout_store / motion_executor / e2e_assembly / render/webgl/test_vision_webgl 九处逐字复制；测试引用一律经此模块符号，改抓取/放倒口径只动本文件。
@@ -28,6 +28,7 @@ tests/ 单树三块中的 simulator 块（原 tests_simulator/ 并入，issue #5
 - `test_vision_server.py` — 仿真视觉 TCP 服务端协议层回归（issue #406）：真实 VmClient 直连 PING/CAPTURE 出图落盘（真机 00_*.jpeg 命名）/滚动保留/非法命令与故障注入；依赖真实渲染内容的用例已迁 render/webgl/test_vision_webgl.py。
 - `test_world_coords.py` — simulator/world/coords.py 纯坐标变换 L0（issue #869）：正/逆变换回代、直立四元数、xy_within_square 边界；闭式解 + robot_protocol 公共实现作 oracle，不复刻生产公式（同一数学不重复经 SimWorld 方法层锁）。
 - `test_world_model.py` — SimWorld 世界模型：坐标换算、弹簧引擎化语义（压缩边界/倾斜移心/安装下垂）、抓放全流程（容纳域/倾斜吸嘴/泵自动吸附/释放落点）、随机布局、快照、工作半径、rematerialize/reset、任务卡字节不进序列化视图。
+- `test_suction_carry_eccentricity.py` — 携带旋转致偏心物理回归（#1937）：倾斜吸盘锥摆经焊接锁定拖偏携带块——tilt=0 零偏心对照 + 偏心随倾角单调 + 效应标定锚（2.4°@Δ41°≈1.2mm，对齐实机黄块事件）；改弹簧/焊接/吸附建模时红 = 行为破坏。
 - `test_world_ops.py` — 世界高阶操作（#503/#549）：隐形围栏物理、翻转方块扶正（XY 不变、持有中拒绝）、对象 yaw 步进（托盘整板旋转/移动时骑板钢体随动，含翻倒保持）、拖拽钳制纯函数。
 - `test_yaw_animator.py` — YawAnimator 直测（#553/spec #561，不经 HTTP）：分步推进终态与原子 rotate_yaw 等价、恒角速度节奏、打断续转、动画中世界可读且逐采样满足骑板随动不变量、stop_and_wait 让位、前置校验零触碰世界；面板端点行为由 test_panel_ux 兜底。
 

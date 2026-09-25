@@ -496,14 +496,14 @@ def test_load_active_missing_target_profile_raises(tmp_path) -> None:
 
 def test_default_profile_matches_current_defaults() -> None:
     """默认档案 = 现行默认汇聚：畸变全零、线宽 0.2mm（config/mount.py
-    DEFAULT_TRAY_LINE_WIDTH_M 单源）、相机视场角 60°（config/mount.py
+    DEFAULT_TRAY_LINE_WIDTH_M 单源）、相机视场角实机实测 47.896°（#1904，config/mount.py
     DEFAULT_CAMERA_FOV_DEG 单源）、材质默认两节（config/mount.py
     DEFAULT_MATERIALS 单源）、blocks 空。"""
     profile = default_profile()
     assert profile.camera["distortion"] == {"k1": 0.0, "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0}
     assert profile.camera["focal"] == {}
     assert profile.camera["exposure"] == pytest.approx(DEFAULT_EXPOSURE)
-    assert profile.camera["horizontal_fov_deg"] == pytest.approx(60.0)
+    assert profile.camera["horizontal_fov_deg"] == pytest.approx(47.895948124067424)  # 实机实测值锚（#1904）
     assert profile.camera["horizontal_fov_deg"] == pytest.approx(DEFAULT_CAMERA_FOV_DEG)
     assert profile.tray_print["ring_line_width"] == pytest.approx(0.0002)
     assert profile.tray_print["ring_line_width"] == pytest.approx(DEFAULT_TRAY_LINE_WIDTH_M)
@@ -515,9 +515,9 @@ def test_default_profile_matches_current_defaults() -> None:
 # ---------- 相机视场角（#1413：camera 节新键，缺键兼容旧档案） ----------
 
 
-def test_load_data_missing_fov_key_defaults_to_60(tmp_path) -> None:
+def test_load_data_missing_fov_key_uses_default(tmp_path) -> None:
     """#1413 缺键兼容（设计选择）：camera 节无 horizontal_fov_deg 键的旧档案
-    （#1413 之前生成）按默认 60° 加载——拒绝会让全部既有档案报废、启动失败，
+    （#1413 之前生成）按默认值加载——拒绝会让全部既有档案报废、启动失败，
     违背「默认行为不变」红线；新写回的档案必含该键（save 侧 DTO 必填）。"""
     store = ProfileStore(tmp_path)
     store.save("A", default_profile())
@@ -526,7 +526,7 @@ def test_load_data_missing_fov_key_defaults_to_60(tmp_path) -> None:
     del data["camera"]["horizontal_fov_deg"]
     path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     profile = store.load_data("A")
-    assert profile.camera["horizontal_fov_deg"] == pytest.approx(60.0)
+    assert profile.camera["horizontal_fov_deg"] == pytest.approx(DEFAULT_CAMERA_FOV_DEG)
     # 旧档案经 merge（读-改-写）后键落盘（指针指向 A 才合并到 A）
     store.write_active("A")
     store.merge_into_active(horizontal_fov_deg=55.0)

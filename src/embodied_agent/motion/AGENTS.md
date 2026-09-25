@@ -9,14 +9,14 @@
 - `flows/base.py` — `MotionFlowBase` flow 基类：结构化执行日志 `_log`、抓放复合档案 `_pick_place_speeds`、点位缺失回退 `_goto_waypoint`（missing_fallback 回原点）的统一骨架
 - `flows/task1.py` / `flows/task2.py` — `Task1Motion`/`Task2Motion` 任务一/任务二运动语义（任务启动时经工厂创建一次，冻结本轮配置快照）；`Task2Motion.place_on_block`/`return_to_source`（叠放定向放置/持块归还原位，工包 E #1814：档位复用放置三键，归还为恢复积木归工包 F 消费）；`Task2Motion.move_to_centered_observation(pose, *, area)` 是归中双拍的中段微移（issue #673）：档位沿用所在区观察位动作（源区=前往物块观察位、目标区=复测观察位），不新增动作目录项（assignments.json 键集全等校验，加项破坏存量现场配置）
 - `flows/placement.py` — `PlacementMotion`：放置校正/补偿会话的运动语义
-- `flows/homography.py` — `HomographyMotion`：标定扫点运动语义；`return_to_base` 回扫点基准位姿 = 归中观察位而非示教观察位（由 calibration/homography/locate.py 归中定位步写入，issue #734），动作档案沿用回观察位
+- `flows/homography.py` — `HomographyMotion`：标定扫点运动语义；`return_to_base` 回扫点基准位姿 = 归中观察位而非示教观察位（由 calibration/homography/locate.py 归中定位步写入，issue #734），动作档案沿用回观察位；`move_sweep`（movej 关节插值）只用于扫点网格自由空间移动，斜角自检抓放接触段一律 `move_selfcheck_line`（动作 `homography.self_check_move`）、anchor 贴块直上用 `lift_off_line`（动作 `homography.anchor_lift`）——两者均 movel 直线：movej 关节曲线在接触段 xy 弓弯刮蹭/拖拽标定块（自检污染 e 测量、直上把块推离锚定点，issue #125 教训）
 - `flows/manual.py` — `ManualMotion` 手动/点动运动语义；模块级纯函数 `jog_step_deltas`（axis/direction/步长 → 平移增量米或旋转增量弧度，非法输入抛 ValueError）是单步点动映射的唯一实现，消费端点 `POST /api/motion/jog`
 - `flows/recovery.py` — `RecoveryMotion`：停止、复位与异常恢复的运动语义
 - `optical_centering.py` — 光心归中能力件（issue #670/#673）：
   - 纯函数 `centered_capture_pose`：有模型用 `GlobalCameraModel.optical_footprint_xy` 光轴落点，无模型走机械安装偏移 fallback，只改 xy 一步到位
   - 服务对象 `OpticalCentering.reobserve_centered`：粗拍定位 → 移位对光心 → 精拍复测；move/model_provider 构造注入、detect 调用方注入；零/多目标与无模型显式抛 `OpticalCenteringError`（`.stage` 区分粗拍/精拍失败阶段），不兜底
-  - 任务测量双拍适配层 `CenteredMeasurement`：测量入口 find_block/find_tray/measure_placement/confirm_placed（形态镜像 VisionService 高阶测量，多一个 motion 参数）统一接入归中双拍；开关 `task_optical_centering_enabled`（config.py，热读，默认开）：关/VM 后端/模型未发布/平面未存档 = 自动单拍并留 `task_optical_centering` 日志（能力边界声明，非失败兜底）；粗拍选择失败原样透传现有失败路径，精拍丢目标显式报错；日志证据链「粗拍位置 → 归中移位量 → 精拍位置」；消费方 = 任务二装配步（agent/registry 工厂接线）与放置补偿会话单块放置编排（cli 接线），均经构造注入、None = 未接线旧行为边界
-  - 等高任务几何表面入口（issue #1813 工包 C）：`find_on_surface`/`measure_on_surface` 复用同一双拍形态，归中平面 = `geometry.contact_z(surface)`（检测与归中共面）、区域映射 SOURCE_BLOCK→source 其余→target；粗拍空帧原位最多重拍一次、每帧实际 `get_pose`；geometry 指纹中途变化由 backend 指纹闸上浮（不兜底）
+  - 任务测量双拍适配层 `CenteredMeasurement`：测量入口 find_block/find_tray/measure_placement/confirm_placed（形态镜像 VisionService 高阶测量，多一个 motion 参数）统一接入归中双拍；开关 `task_optical_centering_enabled`（config.py，热读，默认开）：关/VM 后端/模型未发布/平面未存档 = 自动单拍并留 `task_optical_centering` 日志（能力边界声明，非失败兜底）；粗拍选择失败原样透传现有失败路径，精拍丢目标显式报错（复检先验门改道后的精拍为空例外：诚实 not_detected 不上抛）；复检期望位先验门（#1889）：粗拍候选离期望超 50mm 判托盘槽/截断误检，归中目标改按期望位，仅 measure_placement/measure_on_surface 启用（找块/找槽不启用）；**归中平面口径（2026-09-25 红块事故）**：找块 = 台面存档 + 块高、找槽 = 槽底存档、落槽复检 = `slot_block_top_touch_z()`（槽底存档 + 块高已知平面，旧槽底口径差一个块高会让块顶在精拍帧系统性偏轴 3.5~17mm，估高失真经此漏进 xy；存档缺省降级回槽底）；日志证据链「粗拍位置 → 归中移位量 → 精拍位置」；消费方 = 任务二装配步（agent/registry 工厂接线）与放置补偿会话单块放置编排（cli 接线），均经构造注入、None = 未接线旧行为边界
+  - 等高任务几何表面入口（issue #1813 工包 C）：`find_on_surface`/`measure_on_surface`（后者透传 `reference_angle_deg` 入槽角度门，#1892）复用同一双拍形态，归中平面 = `geometry.contact_z(surface)`（检测与归中共面）、区域映射 SOURCE_BLOCK→source 其余→target；粗拍空帧原位最多重拍一次、每帧实际 `get_pose`；geometry 指纹中途变化由 backend 指纹闸上浮（不兜底）
 
 ## 关键约定
 

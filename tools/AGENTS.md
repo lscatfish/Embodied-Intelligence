@@ -14,6 +14,7 @@
 | `speech_assets/` | 批量生成预合成 TTS 语音文件 |
 | `optix_probe/` | OptiX 生产 wheel 正式测量 harness（`benchmark.py`：六色 + mean≤200ms/P95≤220ms 红线，直驱生产 RenderSnapshot fixture；import `simulator_optix`，native 实现在 `native/simulator_optix/`；输出 `results_pr_d/`，样图不入库） |
 | `benchmarks/` | 一次性基准脚本（如 `tts_cpu_vs_gpu.py`），非独立包、无 README |
+| `task2_verify/` | 任务二验证套件（CLI，非 pytest）：实机数据 rig 上跑真实业务管线全流程（任务链 S 系列 + 总决赛 + 标定链 e×旋转误差归因），场景失败=业务问题暴露，见其 README |
 
 ## 铁律（根 AGENTS.md 的重申与具体化）
 

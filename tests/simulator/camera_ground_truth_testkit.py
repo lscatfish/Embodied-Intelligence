@@ -5,7 +5,7 @@
 
 - ``tests/simulator/test_e2e_assembly.py``（sim 侧装配闭环，原 ``_ground_truth_model``
   就地收敛至此）；
-- ``tests/embodied_agent/e2e/test_assembly_smoke.py``（Agent↔Simulator 联动 e2e，
+- ``tools/task2_verify``（Agent↔Simulator 联动验证，
   经 sys.path.insert 跨目录复用，同 calibration/vision testkit 互引先例）。
 
 合成方向与生产消费相反：生产 ``GlobalCameraModel.transform`` 做像素 → 基坐标；
@@ -26,13 +26,18 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import numpy as np
+
 from embodied_agent.camera.model import GlobalCameraModel, SweepTier
 from robot_protocol.pose import RobotPose
-from simulator.render.camera import VirtualCamera
+from simulator.render.camera import CAMERA_HORIZONTAL_FOV_DEG, NO_DISTORTION, VirtualCamera, validate_distortion
 from simulator.world.world import SimWorld
 
 # 合成质量门槛（px）：针孔零畸变场景下生产求解应精确恢复（沿用 e2e 装配既有门槛）
 _REPROJECTION_TOL_PX = 0.05
+# 畸变场景门槛（px，#1880 中等畸变 e2e）：畸变自标定是 Nelder-Mead 数值优化，
+# 对干净合成对的残差高于结构化 DLT 的数值精度级——门槛放宽到优化残差量级
+_REPROJECTION_TOL_DISTORTED_PX = 1.0
 # round-trip 自检容差（米）：结构化 DLT 数值精度 ~1e-9 级，0.5mm 容差只为容纳
 # 浮点噪声与畸变自标定的数值残差；字段语义错配的漂移量级是 cm 以上，必炸红
 _ROUNDTRIP_TOL_M = 5e-4
@@ -56,6 +61,10 @@ def synthesize_ground_truth_model(
     anchor_touch_z: float,
     raises_m: tuple[float, ...] = (0.0, 0.05, 0.10),
     grid_offset_m: tuple[float, ...] = (-0.1, 0.0, 0.1),
+    fov_deg: float | None = None,
+    distortion: tuple[float, ...] | None = None,
+    pixel_noise_sigma: float = 0.0,
+    noise_seed: int = 0,
 ) -> GlobalCameraModel:
     """从仿真世界 ground truth 合成全局相机模型（生产 calibrate 原样求解）。
 
@@ -72,12 +81,29 @@ def synthesize_ground_truth_model(
       ``plane_z + SUCTION_REST_LENGTH``（杯尖 = 法兰 − 弹簧静止长，默认
       mount_drop=0 无倾角口径，同 test_e2e_assembly）。
     - 网格以各档相机光心为中心（安装偏移 camera_dx 使光心 ≠ 法兰 XY）。
+    - ``fov_deg``（实机 FOV 对齐）：合成投影相机的水平视场角（度）——与渲染侧
+      RenderState.camera_fov_deg 同参时，合成模型的焦距与渲染视野一致（实机
+      camera_model.json fx≈3458 → 47.9°）；缺省 None = sim 默认 60°（现行口径
+      不变）。
+    - ``distortion``（#1880）：合成投影相机带同参畸变（与渲染 GLSL 同一数学，
+      对拍锁定）——渲染侧 RenderState.distortion 与本参数须一致，生产
+      ``calibrate(solve_distortion=True)`` 估回系数，模型与畸变渲染自洽；
+      缺省 None = 无畸变（现行口径不变）。k3 恒 0：生产自标定只解 (k1,k2,p1,p2)。
+    - ``pixel_noise_sigma``（标定噪声分级，2026-09-23）：给每个投影像素加
+      高斯噪声（种子 = noise_seed，逐档派生）模拟真机标定观测残差（实机
+      camera_model.json 重投影残差 ≈1.29px）——世界坐标真值不动，只污染像素
+      观测。sigma>0 时残差门槛放宽到 max(默认, 4σ) 且跳过零噪声 round-trip
+      自检（噪声模型的精度由调用方分级实测，不在此锁）。
 
     副作用：直接驱动 ``world.move_flange`` 逐档投影（绕过 TCP，调用方世界对象
     法兰位姿被移动）；结束前复位到 ``reference_pose``。合成全程与渲染/检测无关，
     不产生图像文件。
     """
-    camera = VirtualCamera()
+    camera = VirtualCamera(
+        horizontal_fov_deg=fov_deg if fov_deg is not None else CAMERA_HORIZONTAL_FOV_DEG,
+        distortion=validate_distortion(distortion) if distortion is not None else None,
+    )
+    rng = np.random.default_rng(noise_seed)
     tiers = []
     for raise_m in raises_m:
         tier_pose = replace(reference_pose, z=reference_pose.z + raise_m)
@@ -92,6 +118,11 @@ def synthesize_ground_truth_model(
             for dx in grid_offset_m
             for dy in grid_offset_m
         )
+        if pixel_noise_sigma > 0.0:
+            pairs = tuple(
+                ((u + rng.normal(0.0, pixel_noise_sigma), v + rng.normal(0.0, pixel_noise_sigma)), world_mm)
+                for (u, v), world_mm in pairs
+            )
         tiers.append(SweepTier(flange_z=tier_pose.z, point_pairs=pairs))
     model = GlobalCameraModel.calibrate(
         tiers,
@@ -100,9 +131,12 @@ def synthesize_ground_truth_model(
         focal_px=camera.fx,
         image_size=(camera.width, camera.height),
     )
-    assert model.quality.reprojection_error_px < _REPROJECTION_TOL_PX, "合成针孔场景应精确恢复"
+    reprojection_tol = _REPROJECTION_TOL_PX if camera.distortion == NO_DISTORTION else _REPROJECTION_TOL_DISTORTED_PX
+    reprojection_tol = max(reprojection_tol, 4.0 * pixel_noise_sigma)
+    assert model.quality.reprojection_error_px < reprojection_tol, "合成场景生产求解残差异常"
 
-    _assert_roundtrip(world, camera, model, reference_pose, plane_z, anchor_touch_z)
+    if pixel_noise_sigma == 0.0:
+        _assert_roundtrip(world, camera, model, reference_pose, plane_z, anchor_touch_z)
     world.move_flange(reference_pose)  # 复位：调用方世界法兰回到标定基准位姿
     return model
 

@@ -190,7 +190,7 @@ async def assembly_rig(tmp_path):
     vision_server = create_vision_server(capture, image_dir, "127.0.0.1", 0)
     await robot_server.start()
     await vision_server.start()
-    # 预热（ADR 0025 决策 3；纪律与预算口径详见 tests/embodied_agent/e2e/AGENTS.md，
+    # 预热（ADR 0025 决策 3；纪律与预算口径详见 tools/task2_verify/README.md，
     # #1014 同模式）：WebGL 冷启 ~7s > VmClient 5s 事务超时；render_jpeg 阻塞等待
     # 浏览器，放线程池防阻塞事件循环（#752 同模式）
     await asyncio.to_thread(capture.prepare)

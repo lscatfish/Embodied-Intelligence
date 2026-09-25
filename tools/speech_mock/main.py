@@ -5,7 +5,7 @@ Agent 作为客户端连接本服务。
 提供 /health、/v1/asr、/v1/tts、/v1/events 端点。
 
 用法：
-    python tools/mock/speech_server.py [--port 8765]
+    python tools/mock/speech_server.py [--port 9765]
 
 依赖：fastapi, uvicorn, websockets（已在 speech-pc extra 中）
 """
@@ -15,6 +15,8 @@ import asyncio
 import json
 import uuid
 from contextlib import asynccontextmanager
+
+from embodied_agent.net.speech_endpoints import SPEECH_HTTP_PORT
 
 try:
     import uvicorn
@@ -160,7 +162,7 @@ async def broadcast_event(event: dict) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="模拟 EAI_BOX 语音服务")
     parser.add_argument("--host", default="0.0.0.0")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, default=SPEECH_HTTP_PORT)
     args = parser.parse_args()
     print(f"[Speech Mock] 监听 {args.host}:{args.port}")
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")

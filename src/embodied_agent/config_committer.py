@@ -43,6 +43,7 @@ _READ_LIVE = (
     "capture_positions",
     "hover_clearance",
     "grip_press_m",
+    "place_press_m",
     "release_settle_s",
     "grip_settle_s",
     "z_lower_m",

@@ -5,10 +5,11 @@
 ``sweep.LocateCenterStep``，实质编排在本模块 ``Locator``——与 SweepPointScanner
 同族的协作者形态）。三条职责：
 
-1. **粗定位**（首标无相机模型）：观察位 + 沿 X/Y 各偏一个粗定位步长各拍一帧，
-   三点（位姿， 色块像素）解出像素对法兰平移的雅可比 J（px/m）——取代
-   #670 期 2 的 ``camera_to_suction_*`` 机械偏移盲猜（安装误差未知、无验证）。
-   重标已有发布模型时跳过粗定位，直接用模型解算。
+1. **粗定位**（首标无相机模型）：anchor 贴块位直上观测高度（XY 不动，现场
+   裁决 2026-09-25——不回示教观察位）拍首帧，沿 X/Y 各偏一个粗定位步长
+   （相对首帧）各拍一帧，三点（位姿， 色块像素）解出像素对法兰平移的雅可比
+   J（px/m）——取代 #670 期 2 的 ``camera_to_suction_*`` 机械偏移盲猜（安装
+   误差未知、无验证）。重标已有发布模型时跳过粗定位，直接用模型解算。
 2. **归中 + 复检**：由 J（或模型）解算让色块落到光心的观察位姿（只改 x/y），
    就位后拍照复检——色块中心距光心（首标无模型用图像中心近似主点）超容差
    （图宽 × 2%）则按当前帧复用既有映射再修正（拍→算→移，不重采样），最多
@@ -24,7 +25,9 @@
 
 失败语义（禁止过多兜底）：粗定位/复检任一帧检测不到色块 → 显式报错（提示确认
 块在视野/到颜色页采样）；复检超轮不收敛 → 显式报错；可达性硬闸（#632）在
-步长敲定后于本步执行，越界即报错引导缩小行列/挪块。
+步长敲定后于本步执行，越界即报错引导缩小行列/挪块。首帧未检出的恢复通道是
+接管续跑（#1872）：人工挪相机找到块后 confirm 带 ``resume_at_current`` 从
+当前位姿重启粗定位，不回示教观察位。
 """
 
 from __future__ import annotations
@@ -38,7 +41,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from embodied_agent.calibration.homography.capture_utils import capture_for_session, detect_frame
+from embodied_agent.calibration.homography.capture_utils import (
+    capture_for_session,
+    detect_frame,
+    select_calibration_detection,
+)
 from embodied_agent.calibration.homography.reachability import (
     DEFAULT_GRID_STEP_MM,
     describe_gate_failure,
@@ -224,23 +231,51 @@ class Locator:
         self._log = log
         self._session_error = session_error
 
-    async def advance(self, session) -> dict:
-        """推进一个子阶段；归中复检通过（含步长敲定 + 可达性硬闸）时 done=True。"""
+    async def advance(self, session, *, resume_at_current: bool = False) -> dict:
+        """推进一个子阶段；归中复检通过（含步长敲定 + 可达性硬闸）时 done=True。
+
+        resume_at_current（接管续跑，#1872）：示教观察位首帧照不到（视野小/块偏出）
+        时人工找块后，从**当前位姿**重启粗定位——不回示教观察位；此前已采的粗定位
+        样本位姿-像素对应被点动破坏，一并作废（阶段回 obs、清样本/雅可比/轮数）。
+        """
         if self._robot is None:
             raise self._session_error("机器人服务未注入", status_code=503)
+        if resume_at_current:
+            session.locate_stage = STAGE_OBS
+            session.locate_samples = []
+            session.locate_jacobian = None
+            session.locate_rounds = 0
+            session.locate_anchor_pose = await self._robot.get_pose()
+            self._log(
+                "camera_model_locate_resume",
+                "归中定位接管续跑：以当前位姿重启粗定位（人工找块后，不回示教观察位）",
+            )
         stage = session.locate_stage
         if stage == STAGE_OBS:
-            return await self._advance_obs(session)
+            return await self._advance_obs(session, resume=resume_at_current)
         if stage in (STAGE_OFFSET_X, STAGE_OFFSET_Y):
             return await self._advance_offset(session)
         return await self._advance_recheck(session)
 
     # ─── 子阶段 ───
 
-    async def _advance_obs(self, session) -> dict:
-        """抬臂回观察位；有模型直接一步归中进复检，无模型记录粗定位首帧。"""
+    async def _lift_to_obs_height(self, session) -> None:
+        """anchor 贴块位直上观测高度（现场裁决 2026-09-25）：XY 保持锚定处
+        （臂就贴在块正上方，块大概率已在视野内）、Z 取示教观察位高度、姿态取
+        观察位姿态（RZ 锁定，ADR 0014——法兰转 RZ 模型解算失效，贴块时示教器
+        动过姿态也要换回）——不回示教观察位，就地开始定位/扫点。
+        执行原语 = 直线插值（lift_off_line/movel）：吸盘脱开块顶前 XY 不得
+        漂移，movej 关节曲线屈臂起步会把块横拖离锚定点（#125 同源）。"""
         obs = self._waypoints.get(session.waypoint)
-        await self._motion.return_to_base(obs)
+        current = await self._robot.get_pose()
+        lifted = replace(current, z=obs.z, qw=obs.qw, qx=obs.qx, qy=obs.qy, qz=obs.qz)
+        await self._motion.lift_off_line(lifted)
+
+    async def _advance_obs(self, session, *, resume: bool = False) -> dict:
+        """贴块直上观测高度（接管续跑跳过——就用当前位姿）；有模型直接一步归中
+        进复检，无模型记录粗定位首帧。"""
+        if not resume:
+            await self._lift_to_obs_height(session)
         model = await self._load_model()
         if model is not None:
             det, _size, filename = await self._capture_detect(session)
@@ -274,10 +309,15 @@ class Locator:
         }
 
     async def _advance_offset(self, session) -> dict:
-        """粗定位偏移帧：obs + 一个轴向偏移拍一帧；第二帧后解 J 并归中进复检。"""
-        obs = self._waypoints.get(session.waypoint)
+        """粗定位偏移帧：首帧 + 一个轴向偏移拍一帧；第二帧后解 J 并归中进复检。
+
+        基准位姿 = 接管续跑锚（`session.locate_anchor_pose`，#1872 人工找块后的
+        当前位姿）或首帧实测位姿（贴块直上位，现场裁决 2026-09-25：obs 不再回
+        示教观察位，偏移帧必须跟首帧基准，否则三点样本位姿-像素对应跳变）。
+        """
+        base = session.locate_anchor_pose or session.locate_samples[0]["pose"]
         offset = (ROUGH_OFFSET_M, 0.0) if session.locate_stage == STAGE_OFFSET_X else (0.0, ROUGH_OFFSET_M)
-        await self._motion.move_sweep(replace(obs, x=obs.x + offset[0], y=obs.y + offset[1]))
+        await self._motion.move_sweep(replace(base, x=base.x + offset[0], y=base.y + offset[1]))
         det, size, filename = await self._capture_detect(session)
         pose = await self._robot.get_pose()
         session.locate_samples.append({"pixel": (det["center_u"], det["center_v"]), "pose": pose})
@@ -487,7 +527,11 @@ class Locator:
             )
             raise self._session_error(f"归中定位未检测到{session.color}色块：{hint}（issue #734）")
         height, width = image.shape[:2]
-        detection = {**detections[0], "color": session.color}  # 附颜色供前端识别框渲染
+        # 同色候选消歧（#1884）：雅可比帧间连续 → 上一帧块像素先验；首帧无先验
+        # 多检显式报错（对齐归中 _sole_target「期望唯一」语义，不赌面积序）
+        prior = session.locate_samples[-1]["pixel"] if session.locate_samples else None
+        det = select_calibration_detection(detections, pixel_prior=prior, stage="归中定位")
+        detection = {**det, "color": session.color}  # 附颜色供前端识别框渲染
         return detection, (int(width), int(height)), Path(image_path).name
 
 

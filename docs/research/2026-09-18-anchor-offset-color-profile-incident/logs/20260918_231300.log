@@ -1,0 +1,1260 @@
+{"time": "2026-09-18T23:13:01.081", "module": "vision", "action": "opencv_init", "data": "OpenCV 后端已加载全局相机模型", "level": "info"}
+{"time": "2026-09-18T23:13:01.211", "module": "robot", "action": "connect", "data": "已连接 AUBO 127.0.0.1:8888", "level": "info"}
+{"time": "2026-09-18T23:13:01.211", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:13:01.211", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:01.211", "module": "vision", "action": "connect", "data": "视觉采图后端已连接：vm", "level": "info"}
+{"time": "2026-09-18T23:13:01.301", "module": "speech", "action": "connect", "data": "语音服务已连接 http://192.168.0.196:8765", "level": "info"}
+{"time": "2026-09-18T23:13:01.302", "module": "agent", "action": "start", "data": "Agent 主控启动", "level": "info"}
+{"time": "2026-09-18T23:13:01.304", "module": "log", "action": "ingest_start", "data": "日志采集启动（ingest 端口 8081）", "level": "info"}
+{"time": "2026-09-18T23:13:01.312", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:13:01.315", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:07.320", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:13:07.321", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:13.329", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:13:13.330", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:19.341", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:13:19.342", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:25.350", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:13:25.351", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:27.607", "module": "agent", "action": "wakeup", "data": "唤醒词检测到，等待语音指令", "level": "info"}
+{"time": "2026-09-18T23:13:28.581", "module": "health", "action": "transition", "data": "{\"consecutive_failures\": 0, \"evidence_source\": \"heartbeat\", \"from\": \"unavailable\", \"latency_ms\": 0.0, \"reason\": \"心跳恢复\", \"service_id\": \"eai_box\", \"to\": \"healthy\"}", "level": "info"}
+{"time": "2026-09-18T23:13:31.362", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:13:31.363", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:34.311", "module": "agent", "action": "asr_received", "data": "识别文本: 开始执行智能装配任务。", "level": "info"}
+{"time": "2026-09-18T23:13:34.311", "module": "ai", "action": "recognize_intent", "data": "调用 '开始执行智能装配任务。'", "level": "info"}
+{"time": "2026-09-18T23:13:34.583", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:13:34.585", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:34.705", "module": "ai", "action": "recognize_intent", "data": "完成 → IntentResult(intent='task2', confidence=0.9, raw_text='开始... (395ms)", "level": "info"}
+{"time": "2026-09-18T23:13:34.705", "module": "agent", "action": "intent", "data": "意图判断: task2", "level": "info"}
+{"time": "2026-09-18T23:13:34.706", "module": "speech", "action": "speak_file", "data": "调用 'assets\\\\speech\\\\start_task2.wav'", "level": "info"}
+{"time": "2026-09-18T23:13:37.302", "module": "speech", "action": "speak_file", "data": "完成 → None (2596ms)", "level": "info"}
+{"time": "2026-09-18T23:13:37.302", "module": "agent", "action": "task2_start", "data": "开始执行task2", "level": "info"}
+{"time": "2026-09-18T23:13:37.304", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.task_card_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_task_card_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:13:37.304", "module": "robot", "action": "goto_waypoint", "data": "调用 'task_card_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:13:37.304", "module": "robot", "action": "move_to", "data": "调用 (0.0308,0.0816,0.1503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:13:37.304", "module": "robot", "action": "movej", "data": "调用 (0.0308,0.0816,0.1503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:13:37.592", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:13:37.593", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:39.569", "module": "robot", "action": "movej", "data": "完成 → True (2265ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:39.569", "module": "robot", "action": "move_to", "data": "完成 → True (2265ms)", "level": "info"}
+{"time": "2026-09-18T23:13:39.569", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (2265ms)", "level": "info"}
+{"time": "2026-09-18T23:13:39.569", "module": "vision", "action": "capture_task_card", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:13:39.569", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:39.570", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:13:39.683", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (113ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:39.683", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (114ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:39.684", "module": "vision", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (115ms)", "level": "info"}
+{"time": "2026-09-18T23:13:39.686", "module": "ai", "action": "parse_assembly", "data": "调用 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918...", "level": "info"}
+{"time": "2026-09-18T23:13:40.609", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:13:40.610", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:43.617", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:13:43.618", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:45.606", "module": "ai", "action": "parse_assembly", "data": "完成 → AssemblyResult(tasks=[AssemblyTask(seq=1, block_color='红'... (5920ms)", "level": "info"}
+{"time": "2026-09-18T23:13:45.609", "module": "agent", "action": "recap", "data": "识别完成，我将执行以下装配指令，共 7 步。", "level": "info"}
+{"time": "2026-09-18T23:13:45.610", "module": "agent", "action": "mapping_start", "data": "开始槽位建档(站位 target_area_obs)", "level": "info"}
+{"time": "2026-09-18T23:13:45.610", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_prior_sampling\": {\"over_recommended\": true, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"sample_target_prior\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:13:45.610", "module": "robot", "action": "goto_waypoint", "data": "调用 'target_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:13:45.610", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:13:45.610", "module": "robot", "action": "movej", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:13:45.610", "module": "speech", "action": "speak", "data": "调用 '识别完成，我将执行以下装配指令，共 7 步。'", "level": "info"}
+{"time": "2026-09-18T23:13:46.536", "module": "robot", "action": "movej", "data": "完成 → True (926ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:46.536", "module": "robot", "action": "move_to", "data": "完成 → True (926ms)", "level": "info"}
+{"time": "2026-09-18T23:13:46.536", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (926ms)", "level": "info"}
+{"time": "2026-09-18T23:13:46.536", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:13:46.536", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:46.537", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:46.537", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:13:46.537", "module": "vision", "action": "detect_trays_multi", "data": "调用 ['红', '橙', '黄', '绿', '蓝', '紫'], (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs'", "level": "info"}
+{"time": "2026-09-18T23:13:46.537", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:46.538", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:13:46.652", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (114ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:46.653", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (115ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:46.658", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:13:46.660", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:49.166", "module": "vision", "action": "detect_trays_multi", "data": "完成 → {'红': [TrayObject(x=-0.1652911868602973, y=-0.08736477223... (2629ms)", "level": "info"}
+{"time": "2026-09-18T23:13:49.166", "module": "agent", "action": "mapping_done", "data": "建档完成,6 个基准位置", "level": "info"}
+{"time": "2026-09-18T23:13:49.171", "module": "placement_compensation", "action": "compensation_board_anchor", "data": "板位姿锚点已建档（开局建图自举(板未动默认假设)，6 槽）", "level": "info"}
+{"time": "2026-09-18T23:13:49.171", "module": "agent", "action": "pick_place", "data": "第1步: 红→黄", "level": "info"}
+{"time": "2026-09-18T23:13:49.171", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:13:49.171", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:49.173", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:49.173", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (2ms)", "level": "info"}
+{"time": "2026-09-18T23:13:49.173", "module": "robot", "action": "obs_skip", "data": "已在观察位 target_area_obs，跳过 goto", "level": "info"}
+{"time": "2026-09-18T23:13:49.173", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:13:49.173", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:49.174", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:49.174", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:13:49.174", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:13:49.174", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:49.174", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:49.174", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:13:49.174", "module": "vision", "action": "find_tray_detailed", "data": "调用 '黄', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', hint_xy=(-0.16535274661116...", "level": "info"}
+{"time": "2026-09-18T23:13:49.175", "module": "vision", "action": "detect_trays_with_evidence", "data": "调用 '黄', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs'", "level": "info"}
+{"time": "2026-09-18T23:13:49.175", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:49.175", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:13:49.294", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (118ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:49.294", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (119ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:49.338", "module": "speech", "action": "speak", "data": "完成 → None (3728ms)", "level": "info"}
+{"time": "2026-09-18T23:13:49.338", "module": "speech", "action": "speak", "data": "调用 '第1步，把红方块放到黄托盘上。'", "level": "info"}
+{"time": "2026-09-18T23:13:49.667", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:13:49.668", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:49.759", "module": "vision", "action": "detect_trays_with_evidence", "data": "完成 → OpenCVDetectionBatch(objects=[TrayObject(x=-0.16530699192... (584ms)", "level": "info"}
+{"time": "2026-09-18T23:13:49.759", "module": "vision", "action": "find_tray_detailed", "data": "完成 → VisionSelectionResult(selected=TrayObject(x=-0.1653069919... (584ms)", "level": "info"}
+{"time": "2026-09-18T23:13:49.759", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:13:49.759", "module": "robot", "action": "move_to", "data": "调用 (-0.1059,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:13:49.759", "module": "robot", "action": "movej", "data": "调用 (-0.1059,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:13:49.981", "module": "robot", "action": "movej", "data": "完成 → True (222ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:49.981", "module": "robot", "action": "move_to", "data": "完成 → True (222ms)", "level": "info"}
+{"time": "2026-09-18T23:13:49.981", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:13:49.981", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:49.981", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1059,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:49.981", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1059,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:13:49.981", "module": "vision", "action": "find_tray_detailed", "data": "调用 '黄', (-0.1059,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', hint_xy=(-0.16535274661116...", "level": "info"}
+{"time": "2026-09-18T23:13:49.981", "module": "vision", "action": "detect_trays_with_evidence", "data": "调用 '黄', (-0.1059,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs'", "level": "info"}
+{"time": "2026-09-18T23:13:49.982", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:49.982", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:13:50.107", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (125ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:50.108", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (126ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:50.586", "module": "vision", "action": "detect_trays_with_evidence", "data": "完成 → OpenCVDetectionBatch(objects=[TrayObject(x=-0.16530702534... (605ms)", "level": "info"}
+{"time": "2026-09-18T23:13:50.586", "module": "vision", "action": "find_tray_detailed", "data": "完成 → VisionSelectionResult(selected=TrayObject(x=-0.1653070253... (605ms)", "level": "info"}
+{"time": "2026-09-18T23:13:50.587", "module": "agent", "action": "task_optical_centering", "data": "找槽: 粗拍 (-165.3,-257.2)mm → 归中移位 (+43.3,-79.3)mm → 精拍 (-165.3,-257.3)mm", "level": "info"}
+{"time": "2026-09-18T23:13:50.587", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:13:50.587", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:50.587", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1059,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:50.587", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1059,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:13:50.587", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.source_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_source_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:13:50.587", "module": "robot", "action": "goto_waypoint", "data": "调用 'source_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:13:50.587", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:13:50.587", "module": "robot", "action": "movej", "data": "调用 (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:13:51.823", "module": "robot", "action": "movej", "data": "完成 → True (1235ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:51.823", "module": "robot", "action": "move_to", "data": "完成 → True (1235ms)", "level": "info"}
+{"time": "2026-09-18T23:13:51.823", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (1235ms)", "level": "info"}
+{"time": "2026-09-18T23:13:51.823", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:13:51.823", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:51.823", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:51.823", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:13:51.823", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:13:51.823", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:51.823", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:51.824", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:13:51.824", "module": "vision", "action": "find_block_on_surface", "data": "调用 '红', (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='source_area_obs', geometry=TaskGeometry(model...", "level": "info"}
+{"time": "2026-09-18T23:13:51.824", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:51.824", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:13:51.945", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (121ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:51.946", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (122ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:52.047", "module": "vision", "action": "find_block_on_surface", "data": "完成 → VisionSelectionResult(selected=BlockObject(x=-0.229385224... (224ms)", "level": "info"}
+{"time": "2026-09-18T23:13:52.047", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.source_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:13:52.048", "module": "robot", "action": "move_to", "data": "调用 (-0.1700,0.1626,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:13:52.048", "module": "robot", "action": "movej", "data": "调用 (-0.1700,0.1626,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:13:52.108", "module": "robot", "action": "movej", "data": "完成 → True (60ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:52.108", "module": "robot", "action": "move_to", "data": "完成 → True (60ms)", "level": "info"}
+{"time": "2026-09-18T23:13:52.108", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:13:52.108", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:52.108", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1700,0.1626,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:52.108", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1700,0.1626,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:13:52.108", "module": "vision", "action": "find_block_on_surface", "data": "调用 '红', (-0.1700,0.1626,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='source_area_obs', geometry=TaskGeometry(model...", "level": "info"}
+{"time": "2026-09-18T23:13:52.108", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:52.109", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:13:52.229", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (120ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:52.230", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (122ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:52.330", "module": "vision", "action": "find_block_on_surface", "data": "完成 → VisionSelectionResult(selected=BlockObject(x=-0.229441174... (222ms)", "level": "info"}
+{"time": "2026-09-18T23:13:52.330", "module": "agent", "action": "task_optical_centering", "data": "表面找块: 粗拍 (-229.4,163.1)mm → 归中移位 (-20.8,+21.0)mm → 精拍 (-229.4,163.2)mm", "level": "info"}
+{"time": "2026-09-18T23:13:52.330", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.pick_approach\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.pick_ascend\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.pick_descend\": {\"over_recommended\": true, \"profile\": \"FAST\"}}, \"flow\": \"task2\", \"operation\": \"pick_block\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:13:52.330", "module": "robot", "action": "pick_at", "data": "调用 PickTarget(-0.2294,0.1632,0.0813 @+44.29°), PickPlaceSpeeds(hover='FAST', descend='FAST', ascend='FAST')", "level": "info"}
+{"time": "2026-09-18T23:13:52.330", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:13:52.330", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:52.331", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1700,0.1626,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:52.331", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1700,0.1626,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:13:52.331", "module": "robot", "action": "movel", "data": "调用 (-0.2294,0.1632,0.1313 q=0.0007,0.9215,-0.3884,-0.0001), 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:13:52.535", "module": "speech", "action": "speak", "data": "完成 → None (3198ms)", "level": "info"}
+{"time": "2026-09-18T23:13:52.686", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:13:52.689", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:54.508", "module": "robot", "action": "movel", "data": "完成 → True (2177ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:54.509", "module": "robot", "action": "descend", "data": "调用 0.04999999999999999, 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:13:54.741", "module": "robot", "action": "descend", "data": "完成 → True (232ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:54.741", "module": "robot", "action": "grip", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:54.746", "module": "robot", "action": "grip", "data": "完成 → True (5ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:54.846", "module": "robot", "action": "ascend", "data": "调用 0.04999999999999999, 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:13:55.069", "module": "robot", "action": "ascend", "data": "完成 → True (223ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:55.069", "module": "robot", "action": "pick_at", "data": "完成 → True (2739ms)", "level": "info"}
+{"time": "2026-09-18T23:13:55.069", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:13:55.069", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:55.070", "module": "robot", "action": "get_pose", "data": "完成 → (-0.2294,0.1632,0.1313 q=0.0007,0.9215,-0.3884,-0.0001) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:55.070", "module": "robot", "action": "get_pose", "data": "完成 → (-0.2294,0.1632,0.1313 q=0.0007,0.9215,-0.3884,-0.0001) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:13:55.070", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.place_approach\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.place_ascend\": {\"over_recommended\": false, \"profile\": \"MEDIUM\"}, \"task2.place_descend\": {\"over_recommended\": false, \"profile\": \"MEDIUM\"}}, \"flow\": \"task2\", \"operation\": \"place_block\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:13:55.070", "module": "robot", "action": "place_at", "data": "调用 PickTarget(-0.1653,-0.2573,0.0958 @-0.02°), PickPlaceSpeeds(hover='FAST', descend='MEDIUM', ascend='M..., tray_key='T...", "level": "info"}
+{"time": "2026-09-18T23:13:55.071", "module": "robot", "action": "movel", "data": "调用 (-0.1653,-0.2573,0.1458 q=0.0006,0.7069,-0.7073,-0.0004), 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:13:55.701", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:13:55.702", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:57.578", "module": "robot", "action": "movel", "data": "完成 → True (2507ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:57.578", "module": "robot", "action": "descend", "data": "调用 0.04999999999999999, 'MEDIUM'", "level": "debug"}
+{"time": "2026-09-18T23:13:58.137", "module": "robot", "action": "descend", "data": "完成 → True (559ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:58.137", "module": "robot", "action": "release", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:58.473", "module": "robot", "action": "release", "data": "完成 → True (336ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:58.574", "module": "robot", "action": "ascend", "data": "调用 0.04999999999999999, 'MEDIUM'", "level": "debug"}
+{"time": "2026-09-18T23:13:58.717", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:13:58.718", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:59.144", "module": "robot", "action": "ascend", "data": "完成 → True (569ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:59.144", "module": "robot", "action": "place_at", "data": "完成 → True (4073ms)", "level": "info"}
+{"time": "2026-09-18T23:13:59.144", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:13:59.144", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:59.145", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1653,-0.2573,0.1458 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:59.145", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1653,-0.2573,0.1458 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:13:59.145", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"reobserve_target\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:13:59.147", "module": "robot", "action": "goto_waypoint", "data": "调用 'target_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:13:59.147", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:13:59.147", "module": "robot", "action": "movej", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:13:59.527", "module": "robot", "action": "movej", "data": "完成 → True (380ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:59.528", "module": "robot", "action": "move_to", "data": "完成 → True (380ms)", "level": "info"}
+{"time": "2026-09-18T23:13:59.528", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (380ms)", "level": "info"}
+{"time": "2026-09-18T23:13:59.528", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:13:59.528", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:59.528", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:59.528", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:13:59.528", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:13:59.528", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:59.528", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:59.528", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:13:59.528", "module": "vision", "action": "measure_block_on_surface", "data": "调用 '红', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', geometry=TaskGeometry(mode...", "level": "info"}
+{"time": "2026-09-18T23:13:59.528", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:13:59.529", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:13:59.665", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (136ms)", "level": "debug"}
+{"time": "2026-09-18T23:13:59.665", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (137ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:00.186", "module": "vision", "action": "measure_block_on_surface", "data": "完成 → SurfaceMeasurement(surface=<ObservationSurface.SUPPORT_BL... (658ms)", "level": "info"}
+{"time": "2026-09-18T23:14:00.186", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:00.186", "module": "robot", "action": "move_to", "data": "调用 (-0.1072,-0.2598,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:00.186", "module": "robot", "action": "movej", "data": "调用 (-0.1072,-0.2598,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:00.414", "module": "robot", "action": "movej", "data": "完成 → True (228ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:00.414", "module": "robot", "action": "move_to", "data": "完成 → True (228ms)", "level": "info"}
+{"time": "2026-09-18T23:14:00.414", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:00.414", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:00.415", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1072,-0.2598,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:00.415", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1072,-0.2598,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:00.415", "module": "vision", "action": "measure_block_on_surface", "data": "调用 '红', (-0.1072,-0.2598,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', geometry=TaskGeometry(mode...", "level": "info"}
+{"time": "2026-09-18T23:14:00.415", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:00.416", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:00.549", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (133ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:00.550", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (135ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:01.018", "module": "vision", "action": "measure_block_on_surface", "data": "完成 → SurfaceMeasurement(surface=<ObservationSurface.SUPPORT_BL... (603ms)", "level": "info"}
+{"time": "2026-09-18T23:14:01.018", "module": "agent", "action": "task_optical_centering", "data": "表面复检: 粗拍 (-166.6,-259.2)mm → 归中移位 (+42.0,-81.3)mm → 精拍 (-166.6,-259.3)mm", "level": "info"}
+{"time": "2026-09-18T23:14:01.018", "module": "agent", "action": "placed", "data": "红→黄 完成（复测通过）", "level": "info"}
+{"time": "2026-09-18T23:14:01.018", "module": "agent", "action": "pick_place", "data": "第2步: 绿→红", "level": "info"}
+{"time": "2026-09-18T23:14:01.019", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:01.019", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:01.019", "module": "speech", "action": "speak", "data": "调用 '第2步，把绿方块放到红托盘上。'", "level": "info"}
+{"time": "2026-09-18T23:14:01.020", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1072,-0.2598,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:01.020", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1072,-0.2598,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (2ms)", "level": "info"}
+{"time": "2026-09-18T23:14:01.020", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_target_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:01.020", "module": "robot", "action": "goto_waypoint", "data": "调用 'target_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:01.020", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:01.020", "module": "robot", "action": "movej", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:01.245", "module": "robot", "action": "movej", "data": "完成 → True (225ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:01.246", "module": "robot", "action": "move_to", "data": "完成 → True (225ms)", "level": "info"}
+{"time": "2026-09-18T23:14:01.246", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (225ms)", "level": "info"}
+{"time": "2026-09-18T23:14:01.246", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:01.246", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:01.246", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:01.246", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:01.246", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:01.246", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:01.246", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:01.246", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:01.247", "module": "vision", "action": "find_tray_detailed", "data": "调用 '红', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', hint_xy=(-0.16529118686029...", "level": "info"}
+{"time": "2026-09-18T23:14:01.247", "module": "vision", "action": "detect_trays_with_evidence", "data": "调用 '红', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs'", "level": "info"}
+{"time": "2026-09-18T23:14:01.247", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:01.247", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:01.384", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (137ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:01.385", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (138ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:01.726", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:01.727", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:01.893", "module": "vision", "action": "detect_trays_with_evidence", "data": "完成 → OpenCVDetectionBatch(objects=[TrayObject(x=-0.16087375032... (646ms)", "level": "info"}
+{"time": "2026-09-18T23:14:01.893", "module": "vision", "action": "find_tray_detailed", "data": "完成 → VisionSelectionResult(selected=TrayObject(x=-0.1652911702... (647ms)", "level": "info"}
+{"time": "2026-09-18T23:14:01.893", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:01.894", "module": "robot", "action": "move_to", "data": "调用 (-0.1059,-0.0878,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:01.894", "module": "robot", "action": "movej", "data": "调用 (-0.1059,-0.0878,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:02.144", "module": "robot", "action": "movej", "data": "完成 → True (250ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:02.144", "module": "robot", "action": "move_to", "data": "完成 → True (250ms)", "level": "info"}
+{"time": "2026-09-18T23:14:02.144", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:02.144", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:02.145", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1059,-0.0878,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:02.145", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1059,-0.0878,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (2ms)", "level": "info"}
+{"time": "2026-09-18T23:14:02.145", "module": "vision", "action": "find_tray_detailed", "data": "调用 '红', (-0.1059,-0.0878,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', hint_xy=(-0.16529118686029...", "level": "info"}
+{"time": "2026-09-18T23:14:02.146", "module": "vision", "action": "detect_trays_with_evidence", "data": "调用 '红', (-0.1059,-0.0878,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs'", "level": "info"}
+{"time": "2026-09-18T23:14:02.146", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:02.146", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:02.269", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (123ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:02.269", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (124ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:02.739", "module": "vision", "action": "detect_trays_with_evidence", "data": "完成 → OpenCVDetectionBatch(objects=[TrayObject(x=-0.16529117026... (593ms)", "level": "info"}
+{"time": "2026-09-18T23:14:02.739", "module": "vision", "action": "find_tray_detailed", "data": "完成 → VisionSelectionResult(selected=TrayObject(x=-0.1652911702... (593ms)", "level": "info"}
+{"time": "2026-09-18T23:14:02.739", "module": "agent", "action": "task_optical_centering", "data": "找槽: 粗拍 (-165.3,-87.3)mm → 归中移位 (+43.3,+90.6)mm → 精拍 (-165.3,-87.3)mm", "level": "info"}
+{"time": "2026-09-18T23:14:02.739", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:02.739", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:02.739", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1059,-0.0878,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:02.740", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1059,-0.0878,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:02.740", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.source_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_source_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:02.740", "module": "robot", "action": "goto_waypoint", "data": "调用 'source_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:02.740", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:02.740", "module": "robot", "action": "movej", "data": "调用 (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:03.364", "module": "robot", "action": "movej", "data": "完成 → True (625ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:03.364", "module": "robot", "action": "move_to", "data": "完成 → True (625ms)", "level": "info"}
+{"time": "2026-09-18T23:14:03.364", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (625ms)", "level": "info"}
+{"time": "2026-09-18T23:14:03.364", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:03.365", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:03.365", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:03.365", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:03.365", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:03.365", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:03.365", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:03.365", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:03.365", "module": "vision", "action": "find_block_on_surface", "data": "调用 '绿', (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='source_area_obs', geometry=TaskGeometry(model...", "level": "info"}
+{"time": "2026-09-18T23:14:03.365", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:03.366", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:03.502", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (136ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:03.502", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (137ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:03.722", "module": "vision", "action": "find_block_on_surface", "data": "完成 → VisionSelectionResult(selected=BlockObject(x=-0.246922021... (357ms)", "level": "info"}
+{"time": "2026-09-18T23:14:03.723", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.source_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:03.723", "module": "robot", "action": "move_to", "data": "调用 (-0.1875,0.1960,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:03.723", "module": "robot", "action": "movej", "data": "调用 (-0.1875,0.1960,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:03.877", "module": "robot", "action": "movej", "data": "完成 → True (154ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:03.877", "module": "robot", "action": "move_to", "data": "完成 → True (155ms)", "level": "info"}
+{"time": "2026-09-18T23:14:03.877", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:03.877", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:03.878", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1875,0.1960,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:03.878", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1875,0.1960,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:03.878", "module": "vision", "action": "find_block_on_surface", "data": "调用 '绿', (-0.1875,0.1960,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='source_area_obs', geometry=TaskGeometry(model...", "level": "info"}
+{"time": "2026-09-18T23:14:03.878", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:03.878", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:04.017", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (138ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:04.017", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (139ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:04.204", "module": "speech", "action": "speak", "data": "完成 → None (3186ms)", "level": "info"}
+{"time": "2026-09-18T23:14:04.221", "module": "vision", "action": "find_block_on_surface", "data": "完成 → VisionSelectionResult(selected=BlockObject(x=-0.246960628... (343ms)", "level": "info"}
+{"time": "2026-09-18T23:14:04.222", "module": "agent", "action": "task_optical_centering", "data": "表面找块: 粗拍 (-246.9,196.5)mm → 归中移位 (-38.3,+54.4)mm → 精拍 (-247.0,196.5)mm", "level": "info"}
+{"time": "2026-09-18T23:14:04.222", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.pick_approach\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.pick_ascend\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.pick_descend\": {\"over_recommended\": true, \"profile\": \"FAST\"}}, \"flow\": \"task2\", \"operation\": \"pick_block\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:04.222", "module": "robot", "action": "pick_at", "data": "调用 PickTarget(-0.2470,0.1965,0.0813 @+12.51°), PickPlaceSpeeds(hover='FAST', descend='FAST', ascend='FAST')", "level": "info"}
+{"time": "2026-09-18T23:14:04.222", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:04.222", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:04.223", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1875,0.1960,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:04.223", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1875,0.1960,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:14:04.223", "module": "robot", "action": "movel", "data": "调用 (-0.2470,0.1965,0.1313 q=0.0006,0.7799,-0.6258,-0.0003), 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:04.747", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:04.748", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:05.056", "module": "robot", "action": "movel", "data": "完成 → True (833ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:05.056", "module": "robot", "action": "descend", "data": "调用 0.04999999999999999, 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:05.277", "module": "robot", "action": "descend", "data": "完成 → True (221ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:05.277", "module": "robot", "action": "grip", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:05.279", "module": "robot", "action": "grip", "data": "完成 → True (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:05.380", "module": "robot", "action": "ascend", "data": "调用 0.04999999999999999, 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:05.606", "module": "robot", "action": "ascend", "data": "完成 → True (226ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:05.606", "module": "robot", "action": "pick_at", "data": "完成 → True (1384ms)", "level": "info"}
+{"time": "2026-09-18T23:14:05.606", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:05.606", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:05.607", "module": "robot", "action": "get_pose", "data": "完成 → (-0.2470,0.1965,0.1313 q=0.0006,0.7799,-0.6258,-0.0003) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:05.607", "module": "robot", "action": "get_pose", "data": "完成 → (-0.2470,0.1965,0.1313 q=0.0006,0.7799,-0.6258,-0.0003) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:14:05.607", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.place_approach\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.place_ascend\": {\"over_recommended\": false, \"profile\": \"MEDIUM\"}, \"task2.place_descend\": {\"over_recommended\": false, \"profile\": \"MEDIUM\"}}, \"flow\": \"task2\", \"operation\": \"place_block\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:05.607", "module": "robot", "action": "place_at", "data": "调用 PickTarget(-0.1653,-0.0873,0.0958 @-0.02°), PickPlaceSpeeds(hover='FAST', descend='MEDIUM', ascend='M..., tray_key='T...", "level": "info"}
+{"time": "2026-09-18T23:14:05.607", "module": "robot", "action": "movel", "data": "调用 (-0.1653,-0.0873,0.1458 q=0.0006,0.7069,-0.7073,-0.0004), 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:07.210", "module": "robot", "action": "movel", "data": "完成 → True (1603ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:07.211", "module": "robot", "action": "descend", "data": "调用 0.04999999999999999, 'MEDIUM'", "level": "debug"}
+{"time": "2026-09-18T23:14:07.706", "module": "robot", "action": "descend", "data": "完成 → True (495ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:07.706", "module": "robot", "action": "release", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:07.780", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:07.781", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:08.030", "module": "robot", "action": "release", "data": "完成 → True (324ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:08.134", "module": "robot", "action": "ascend", "data": "调用 0.04999999999999999, 'MEDIUM'", "level": "debug"}
+{"time": "2026-09-18T23:14:08.631", "module": "robot", "action": "ascend", "data": "完成 → True (496ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:08.631", "module": "robot", "action": "place_at", "data": "完成 → True (3024ms)", "level": "info"}
+{"time": "2026-09-18T23:14:08.631", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:08.631", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:08.631", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1653,-0.0873,0.1458 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:08.631", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1653,-0.0873,0.1458 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:08.631", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"reobserve_target\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:08.631", "module": "robot", "action": "goto_waypoint", "data": "调用 'target_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:08.632", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:08.632", "module": "robot", "action": "movej", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:08.990", "module": "robot", "action": "movej", "data": "完成 → True (358ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:08.990", "module": "robot", "action": "move_to", "data": "完成 → True (358ms)", "level": "info"}
+{"time": "2026-09-18T23:14:08.990", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (358ms)", "level": "info"}
+{"time": "2026-09-18T23:14:08.990", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:08.990", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:08.990", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:08.990", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:08.990", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:08.990", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:08.990", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:08.990", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:08.990", "module": "vision", "action": "measure_block_on_surface", "data": "调用 '绿', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', geometry=TaskGeometry(mode...", "level": "info"}
+{"time": "2026-09-18T23:14:08.990", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:08.991", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:09.116", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (125ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:09.117", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (126ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:09.433", "module": "vision", "action": "measure_block_on_surface", "data": "完成 → SurfaceMeasurement(surface=<ObservationSurface.SUPPORT_BL... (443ms)", "level": "info"}
+{"time": "2026-09-18T23:14:09.433", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:09.433", "module": "robot", "action": "move_to", "data": "调用 (-0.1062,-0.0885,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:09.433", "module": "robot", "action": "movej", "data": "调用 (-0.1062,-0.0885,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:09.669", "module": "robot", "action": "movej", "data": "完成 → True (235ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:09.669", "module": "robot", "action": "move_to", "data": "完成 → True (236ms)", "level": "info"}
+{"time": "2026-09-18T23:14:09.669", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:09.669", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:09.669", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1062,-0.0885,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:09.669", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1062,-0.0885,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:09.669", "module": "vision", "action": "measure_block_on_surface", "data": "调用 '绿', (-0.1062,-0.0885,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', geometry=TaskGeometry(mode...", "level": "info"}
+{"time": "2026-09-18T23:14:09.669", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:09.670", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:09.814", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (144ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:09.815", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (145ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:10.109", "module": "vision", "action": "measure_block_on_surface", "data": "完成 → SurfaceMeasurement(surface=<ObservationSurface.SUPPORT_BL... (440ms)", "level": "info"}
+{"time": "2026-09-18T23:14:10.109", "module": "agent", "action": "task_optical_centering", "data": "表面复检: 粗拍 (-165.6,-88.0)mm → 归中移位 (+43.0,+89.9)mm → 精拍 (-165.5,-87.9)mm", "level": "info"}
+{"time": "2026-09-18T23:14:10.110", "module": "agent", "action": "placed", "data": "绿→红 完成（复测通过）", "level": "info"}
+{"time": "2026-09-18T23:14:10.110", "module": "agent", "action": "pick_place", "data": "第3步: 橙→蓝", "level": "info"}
+{"time": "2026-09-18T23:14:10.110", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:10.110", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:10.110", "module": "speech", "action": "speak", "data": "调用 '第3步，把橙方块放到蓝托盘上。'", "level": "info"}
+{"time": "2026-09-18T23:14:10.111", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1062,-0.0885,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:10.112", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1062,-0.0885,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (2ms)", "level": "info"}
+{"time": "2026-09-18T23:14:10.112", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_target_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:10.112", "module": "robot", "action": "goto_waypoint", "data": "调用 'target_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:10.112", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:10.112", "module": "robot", "action": "movej", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:10.364", "module": "robot", "action": "movej", "data": "完成 → True (253ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:10.364", "module": "robot", "action": "move_to", "data": "完成 → True (253ms)", "level": "info"}
+{"time": "2026-09-18T23:14:10.364", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (253ms)", "level": "info"}
+{"time": "2026-09-18T23:14:10.365", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:10.365", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:10.365", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:10.365", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:10.365", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:10.365", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:10.365", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:10.365", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:10.365", "module": "vision", "action": "find_tray_detailed", "data": "调用 '蓝', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', hint_xy=(-0.25025872960867...", "level": "info"}
+{"time": "2026-09-18T23:14:10.365", "module": "vision", "action": "detect_trays_with_evidence", "data": "调用 '蓝', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs'", "level": "info"}
+{"time": "2026-09-18T23:14:10.365", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:10.366", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:10.514", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (148ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:10.514", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (149ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:10.797", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:10.798", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:11.164", "module": "vision", "action": "detect_trays_with_evidence", "data": "完成 → OpenCVDetectionBatch(objects=[TrayObject(x=-0.25021290806... (799ms)", "level": "info"}
+{"time": "2026-09-18T23:14:11.164", "module": "vision", "action": "find_tray_detailed", "data": "完成 → VisionSelectionResult(selected=TrayObject(x=-0.2502129080... (799ms)", "level": "info"}
+{"time": "2026-09-18T23:14:11.164", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:11.165", "module": "robot", "action": "move_to", "data": "调用 (-0.1908,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:11.165", "module": "robot", "action": "movej", "data": "调用 (-0.1908,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:11.263", "module": "robot", "action": "movej", "data": "完成 → True (99ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:11.263", "module": "robot", "action": "move_to", "data": "完成 → True (99ms)", "level": "info"}
+{"time": "2026-09-18T23:14:11.263", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:11.264", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:11.264", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1908,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:11.264", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1908,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:11.264", "module": "vision", "action": "find_tray_detailed", "data": "调用 '蓝', (-0.1908,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', hint_xy=(-0.25025872960867...", "level": "info"}
+{"time": "2026-09-18T23:14:11.264", "module": "vision", "action": "detect_trays_with_evidence", "data": "调用 '蓝', (-0.1908,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs'", "level": "info"}
+{"time": "2026-09-18T23:14:11.264", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:11.265", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:11.408", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (144ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:11.409", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (145ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:12.016", "module": "vision", "action": "detect_trays_with_evidence", "data": "完成 → OpenCVDetectionBatch(objects=[TrayObject(x=-0.25025869676... (752ms)", "level": "info"}
+{"time": "2026-09-18T23:14:12.017", "module": "vision", "action": "find_tray_detailed", "data": "完成 → VisionSelectionResult(selected=TrayObject(x=-0.2502586967... (753ms)", "level": "info"}
+{"time": "2026-09-18T23:14:12.017", "module": "agent", "action": "task_optical_centering", "data": "找槽: 粗拍 (-250.2,-172.3)mm → 归中移位 (-41.6,+5.6)mm → 精拍 (-250.3,-172.3)mm", "level": "info"}
+{"time": "2026-09-18T23:14:12.017", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:12.017", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:12.017", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1908,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:12.017", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1908,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:12.017", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.source_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_source_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:12.017", "module": "robot", "action": "goto_waypoint", "data": "调用 'source_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:12.017", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:12.017", "module": "robot", "action": "movej", "data": "调用 (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:12.903", "module": "robot", "action": "movej", "data": "完成 → True (886ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:12.903", "module": "robot", "action": "move_to", "data": "完成 → True (886ms)", "level": "info"}
+{"time": "2026-09-18T23:14:12.903", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (886ms)", "level": "info"}
+{"time": "2026-09-18T23:14:12.904", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:12.904", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:12.904", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:12.904", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:12.904", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:12.904", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:12.904", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:12.904", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:12.904", "module": "vision", "action": "find_block_on_surface", "data": "调用 '橙', (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='source_area_obs', geometry=TaskGeometry(model...", "level": "info"}
+{"time": "2026-09-18T23:14:12.904", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:12.905", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:13.033", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (128ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:13.033", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (129ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:13.338", "module": "vision", "action": "find_block_on_surface", "data": "完成 → VisionSelectionResult(selected=BlockObject(x=-0.182982611... (434ms)", "level": "info"}
+{"time": "2026-09-18T23:14:13.339", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.source_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:13.339", "module": "robot", "action": "move_to", "data": "调用 (-0.1236,0.1542,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:13.339", "module": "robot", "action": "movej", "data": "调用 (-0.1236,0.1542,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:13.384", "module": "robot", "action": "movej", "data": "完成 → True (45ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:13.384", "module": "robot", "action": "move_to", "data": "完成 → True (45ms)", "level": "info"}
+{"time": "2026-09-18T23:14:13.384", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:13.384", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:13.384", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1236,0.1542,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:13.384", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1236,0.1542,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:14:13.385", "module": "vision", "action": "find_block_on_surface", "data": "调用 '橙', (-0.1236,0.1542,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='source_area_obs', geometry=TaskGeometry(model...", "level": "info"}
+{"time": "2026-09-18T23:14:13.385", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:13.385", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:13.511", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (126ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:13.511", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (127ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:13.771", "module": "speech", "action": "speak", "data": "完成 → None (3661ms)", "level": "info"}
+{"time": "2026-09-18T23:14:13.800", "module": "vision", "action": "find_block_on_surface", "data": "完成 → VisionSelectionResult(selected=BlockObject(x=-0.182943642... (416ms)", "level": "info"}
+{"time": "2026-09-18T23:14:13.800", "module": "agent", "action": "task_optical_centering", "data": "表面找块: 粗拍 (-183.0,154.7)mm → 归中移位 (+25.7,+12.6)mm → 精拍 (-182.9,154.7)mm", "level": "info"}
+{"time": "2026-09-18T23:14:13.801", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.pick_approach\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.pick_ascend\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.pick_descend\": {\"over_recommended\": true, \"profile\": \"FAST\"}}, \"flow\": \"task2\", \"operation\": \"pick_block\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:13.801", "module": "robot", "action": "pick_at", "data": "调用 PickTarget(-0.1829,0.1547,0.0813 @-1.84°), PickPlaceSpeeds(hover='FAST', descend='FAST', ascend='FAST')", "level": "info"}
+{"time": "2026-09-18T23:14:13.801", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:13.801", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:13.801", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1236,0.1542,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:13.801", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1236,0.1542,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:14:13.801", "module": "robot", "action": "movel", "data": "调用 (-0.1829,0.1547,0.1313 q=0.0006,0.6956,-0.7184,-0.0004), 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:13.805", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:13.806", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:14.658", "module": "robot", "action": "movel", "data": "完成 → True (856ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:14.658", "module": "robot", "action": "descend", "data": "调用 0.04999999999999999, 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:14.883", "module": "robot", "action": "descend", "data": "完成 → True (224ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:14.883", "module": "robot", "action": "grip", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:14.885", "module": "robot", "action": "grip", "data": "完成 → True (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:14.997", "module": "robot", "action": "ascend", "data": "调用 0.04999999999999999, 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:15.228", "module": "robot", "action": "ascend", "data": "完成 → True (231ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:15.228", "module": "robot", "action": "pick_at", "data": "完成 → True (1427ms)", "level": "info"}
+{"time": "2026-09-18T23:14:15.228", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:15.228", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:15.228", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1829,0.1547,0.1313 q=0.0006,0.6956,-0.7184,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:15.228", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1829,0.1547,0.1313 q=0.0006,0.6956,-0.7184,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:15.228", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.place_approach\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.place_ascend\": {\"over_recommended\": false, \"profile\": \"MEDIUM\"}, \"task2.place_descend\": {\"over_recommended\": false, \"profile\": \"MEDIUM\"}}, \"flow\": \"task2\", \"operation\": \"place_block\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:15.228", "module": "robot", "action": "place_at", "data": "调用 PickTarget(-0.2503,-0.1723,0.0958 @-0.02°), PickPlaceSpeeds(hover='FAST', descend='MEDIUM', ascend='M..., tray_key='T...", "level": "info"}
+{"time": "2026-09-18T23:14:15.228", "module": "robot", "action": "movel", "data": "调用 (-0.2503,-0.1723,0.1458 q=0.0006,0.7069,-0.7073,-0.0004), 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:16.814", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:16.817", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (3ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:17.042", "module": "robot", "action": "movel", "data": "完成 → True (1814ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:17.042", "module": "robot", "action": "descend", "data": "调用 0.04999999999999999, 'MEDIUM'", "level": "debug"}
+{"time": "2026-09-18T23:14:17.540", "module": "robot", "action": "descend", "data": "完成 → True (497ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:17.540", "module": "robot", "action": "release", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:17.872", "module": "robot", "action": "release", "data": "完成 → True (333ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:17.976", "module": "robot", "action": "ascend", "data": "调用 0.04999999999999999, 'MEDIUM'", "level": "debug"}
+{"time": "2026-09-18T23:14:18.481", "module": "robot", "action": "ascend", "data": "完成 → True (505ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:18.481", "module": "robot", "action": "place_at", "data": "完成 → True (3253ms)", "level": "info"}
+{"time": "2026-09-18T23:14:18.481", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:18.482", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:18.482", "module": "robot", "action": "get_pose", "data": "完成 → (-0.2503,-0.1723,0.1458 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:18.482", "module": "robot", "action": "get_pose", "data": "完成 → (-0.2503,-0.1723,0.1458 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:18.482", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"reobserve_target\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:18.482", "module": "robot", "action": "goto_waypoint", "data": "调用 'target_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:18.482", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:18.482", "module": "robot", "action": "movej", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:18.856", "module": "robot", "action": "movej", "data": "完成 → True (374ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:18.856", "module": "robot", "action": "move_to", "data": "完成 → True (374ms)", "level": "info"}
+{"time": "2026-09-18T23:14:18.856", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (374ms)", "level": "info"}
+{"time": "2026-09-18T23:14:18.856", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:18.856", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:18.857", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:18.857", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:18.857", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:18.857", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:18.857", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:18.857", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:18.857", "module": "vision", "action": "measure_block_on_surface", "data": "调用 '橙', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', geometry=TaskGeometry(mode...", "level": "info"}
+{"time": "2026-09-18T23:14:18.857", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:18.858", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:18.978", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (120ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:18.978", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (121ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:19.377", "module": "vision", "action": "measure_block_on_surface", "data": "完成 → SurfaceMeasurement(surface=<ObservationSurface.SUPPORT_BL... (520ms)", "level": "info"}
+{"time": "2026-09-18T23:14:19.378", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:19.378", "module": "robot", "action": "move_to", "data": "调用 (-0.1909,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:19.378", "module": "robot", "action": "movej", "data": "调用 (-0.1909,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:19.467", "module": "robot", "action": "movej", "data": "完成 → True (89ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:19.467", "module": "robot", "action": "move_to", "data": "完成 → True (89ms)", "level": "info"}
+{"time": "2026-09-18T23:14:19.467", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:19.467", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:19.467", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1909,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:19.467", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1909,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:19.468", "module": "vision", "action": "measure_block_on_surface", "data": "调用 '橙', (-0.1909,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', geometry=TaskGeometry(mode...", "level": "info"}
+{"time": "2026-09-18T23:14:19.468", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:19.468", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:19.591", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (123ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:19.591", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (124ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:19.818", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:19.819", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:19.970", "module": "vision", "action": "measure_block_on_surface", "data": "完成 → SurfaceMeasurement(surface=<ObservationSurface.SUPPORT_BL... (502ms)", "level": "info"}
+{"time": "2026-09-18T23:14:19.970", "module": "agent", "action": "task_optical_centering", "data": "表面复检: 粗拍 (-250.2,-172.2)mm → 归中移位 (-41.7,+5.6)mm → 精拍 (-250.2,-172.2)mm", "level": "info"}
+{"time": "2026-09-18T23:14:19.970", "module": "agent", "action": "placed", "data": "橙→蓝 完成（复测通过）", "level": "info"}
+{"time": "2026-09-18T23:14:19.970", "module": "agent", "action": "pick_place", "data": "第4步: 蓝→紫", "level": "info"}
+{"time": "2026-09-18T23:14:19.970", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:19.970", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:19.970", "module": "speech", "action": "speak", "data": "调用 '第4步，把蓝方块放到紫托盘上。'", "level": "info"}
+{"time": "2026-09-18T23:14:19.972", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1909,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:19.972", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1909,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (2ms)", "level": "info"}
+{"time": "2026-09-18T23:14:19.972", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_target_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:19.972", "module": "robot", "action": "goto_waypoint", "data": "调用 'target_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:19.972", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:19.972", "module": "robot", "action": "movej", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:20.060", "module": "robot", "action": "movej", "data": "完成 → True (88ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:20.060", "module": "robot", "action": "move_to", "data": "完成 → True (88ms)", "level": "info"}
+{"time": "2026-09-18T23:14:20.060", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (88ms)", "level": "info"}
+{"time": "2026-09-18T23:14:20.060", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:20.060", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:20.060", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:20.060", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:20.060", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:20.060", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:20.061", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:20.061", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:20.061", "module": "vision", "action": "find_tray_detailed", "data": "调用 '紫', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', hint_xy=(-0.25025872960867...", "level": "info"}
+{"time": "2026-09-18T23:14:20.061", "module": "vision", "action": "detect_trays_with_evidence", "data": "调用 '紫', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs'", "level": "info"}
+{"time": "2026-09-18T23:14:20.061", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:20.061", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:20.192", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (130ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:20.192", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (131ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:20.562", "module": "vision", "action": "detect_trays_with_evidence", "data": "完成 → OpenCVDetectionBatch(objects=[TrayObject(x=-0.25024413933... (502ms)", "level": "info"}
+{"time": "2026-09-18T23:14:20.563", "module": "vision", "action": "find_tray_detailed", "data": "完成 → VisionSelectionResult(selected=TrayObject(x=-0.2502441393... (502ms)", "level": "info"}
+{"time": "2026-09-18T23:14:20.563", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:20.563", "module": "robot", "action": "move_to", "data": "调用 (-0.1908,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:20.563", "module": "robot", "action": "movej", "data": "调用 (-0.1908,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:20.781", "module": "robot", "action": "movej", "data": "完成 → True (218ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:20.782", "module": "robot", "action": "move_to", "data": "完成 → True (219ms)", "level": "info"}
+{"time": "2026-09-18T23:14:20.782", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:20.782", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:20.782", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1908,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:20.782", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1908,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:20.782", "module": "vision", "action": "find_tray_detailed", "data": "调用 '紫', (-0.1908,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', hint_xy=(-0.25025872960867...", "level": "info"}
+{"time": "2026-09-18T23:14:20.782", "module": "vision", "action": "detect_trays_with_evidence", "data": "调用 '紫', (-0.1908,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs'", "level": "info"}
+{"time": "2026-09-18T23:14:20.782", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:20.783", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:20.904", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (121ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:20.905", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (122ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:21.261", "module": "vision", "action": "detect_trays_with_evidence", "data": "完成 → OpenCVDetectionBatch(objects=[TrayObject(x=-0.25028992803... (479ms)", "level": "info"}
+{"time": "2026-09-18T23:14:21.262", "module": "vision", "action": "find_tray_detailed", "data": "完成 → VisionSelectionResult(selected=TrayObject(x=-0.2502899280... (479ms)", "level": "info"}
+{"time": "2026-09-18T23:14:21.262", "module": "agent", "action": "task_optical_centering", "data": "找槽: 粗拍 (-250.2,-257.3)mm → 归中移位 (-41.6,-79.4)mm → 精拍 (-250.3,-257.3)mm", "level": "info"}
+{"time": "2026-09-18T23:14:21.262", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:21.262", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:21.262", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1908,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:21.262", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1908,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:14:21.262", "module": "vision", "action": "detect_trays_multi", "data": "调用 ['红', '橙', '黄', '绿', '蓝', '紫'], (-0.1908,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs'", "level": "info"}
+{"time": "2026-09-18T23:14:21.262", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:21.263", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:21.383", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (121ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:21.384", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (121ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:22.839", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:22.841", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:23.361", "module": "speech", "action": "speak", "data": "完成 → None (3390ms)", "level": "info"}
+{"time": "2026-09-18T23:14:24.603", "module": "vision", "action": "detect_trays_multi", "data": "完成 → {'红': [], '橙': [TrayObject(x=-0.2503003934619613, y=-0.16... (3341ms)", "level": "info"}
+{"time": "2026-09-18T23:14:24.603", "module": "vision", "action": "detect_blocks_on_surface", "data": "调用 ['红', '绿', '橙'], (-0.1908,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', geometry=TaskG...", "level": "info"}
+{"time": "2026-09-18T23:14:24.604", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:24.604", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:24.727", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (123ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:24.728", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (124ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:25.860", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:25.861", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:26.257", "module": "vision", "action": "detect_blocks_on_surface", "data": "完成 → {'红': OpenCVDetectionBatch(objects=[], detections=[], ima... (1653ms)", "level": "info"}
+{"time": "2026-09-18T23:14:26.257", "module": "agent", "action": "board_follow_abort", "data": "板位姿不可重建(触发 position_deviation,检出 3 槽)——特征不足或几何矛盾,中止该步", "level": "info"}
+{"time": "2026-09-18T23:14:26.257", "module": "agent", "action": "pick_place", "data": "第5步: 黄→橙", "level": "info"}
+{"time": "2026-09-18T23:14:26.257", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:26.257", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:26.258", "module": "speech", "action": "speak", "data": "调用 '紫托盘位姿不可重建，已跳过，请检查目标区'", "level": "info"}
+{"time": "2026-09-18T23:14:26.259", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1908,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:26.259", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1908,-0.2578,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (2ms)", "level": "info"}
+{"time": "2026-09-18T23:14:26.259", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_target_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:26.259", "module": "robot", "action": "goto_waypoint", "data": "调用 'target_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:26.259", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:26.259", "module": "robot", "action": "movej", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:26.470", "module": "robot", "action": "movej", "data": "完成 → True (210ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:26.470", "module": "robot", "action": "move_to", "data": "完成 → True (210ms)", "level": "info"}
+{"time": "2026-09-18T23:14:26.470", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (210ms)", "level": "info"}
+{"time": "2026-09-18T23:14:26.470", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:26.470", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:26.470", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:26.470", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:26.470", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:26.470", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:26.470", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:26.470", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:26.470", "module": "vision", "action": "find_tray_detailed", "data": "调用 '橙', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', hint_xy=(-0.16532198317333...", "level": "info"}
+{"time": "2026-09-18T23:14:26.470", "module": "vision", "action": "detect_trays_with_evidence", "data": "调用 '橙', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs'", "level": "info"}
+{"time": "2026-09-18T23:14:26.471", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:26.471", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:26.598", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (127ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:26.599", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (128ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:27.036", "module": "vision", "action": "detect_trays_with_evidence", "data": "完成 → OpenCVDetectionBatch(objects=[TrayObject(x=-0.25603223094... (565ms)", "level": "info"}
+{"time": "2026-09-18T23:14:27.036", "module": "vision", "action": "find_tray_detailed", "data": "完成 → VisionSelectionResult(selected=TrayObject(x=-0.1653219665... (565ms)", "level": "info"}
+{"time": "2026-09-18T23:14:27.036", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:27.036", "module": "robot", "action": "move_to", "data": "调用 (-0.1059,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:27.036", "module": "robot", "action": "movej", "data": "调用 (-0.1059,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:27.125", "module": "robot", "action": "movej", "data": "完成 → True (89ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:27.126", "module": "robot", "action": "move_to", "data": "完成 → True (89ms)", "level": "info"}
+{"time": "2026-09-18T23:14:27.126", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:27.126", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:27.126", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1059,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:27.126", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1059,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:27.126", "module": "vision", "action": "find_tray_detailed", "data": "调用 '橙', (-0.1059,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', hint_xy=(-0.16532198317333...", "level": "info"}
+{"time": "2026-09-18T23:14:27.126", "module": "vision", "action": "detect_trays_with_evidence", "data": "调用 '橙', (-0.1059,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs'", "level": "info"}
+{"time": "2026-09-18T23:14:27.126", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:27.127", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:27.252", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (126ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:27.253", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (127ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:27.662", "module": "vision", "action": "detect_trays_with_evidence", "data": "完成 → OpenCVDetectionBatch(objects=[TrayObject(x=-0.16523038928... (536ms)", "level": "info"}
+{"time": "2026-09-18T23:14:27.662", "module": "vision", "action": "find_tray_detailed", "data": "完成 → VisionSelectionResult(selected=TrayObject(x=-0.1652303892... (536ms)", "level": "info"}
+{"time": "2026-09-18T23:14:27.662", "module": "agent", "action": "task_optical_centering", "data": "找槽: 粗拍 (-165.3,-172.3)mm → 归中移位 (+43.3,+5.6)mm → 精拍 (-165.2,-172.3)mm", "level": "info"}
+{"time": "2026-09-18T23:14:27.663", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:27.663", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:27.663", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1059,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:27.663", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1059,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:14:27.663", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.source_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_source_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:27.663", "module": "robot", "action": "goto_waypoint", "data": "调用 'source_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:27.663", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:27.663", "module": "robot", "action": "movej", "data": "调用 (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:28.534", "module": "robot", "action": "movej", "data": "完成 → True (870ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:28.534", "module": "robot", "action": "move_to", "data": "完成 → True (870ms)", "level": "info"}
+{"time": "2026-09-18T23:14:28.534", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (870ms)", "level": "info"}
+{"time": "2026-09-18T23:14:28.534", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:28.534", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:28.534", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:28.534", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:28.534", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:28.534", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:28.535", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:28.535", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:28.535", "module": "vision", "action": "find_block_on_surface", "data": "调用 '黄', (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='source_area_obs', geometry=TaskGeometry(model...", "level": "info"}
+{"time": "2026-09-18T23:14:28.535", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:28.535", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:28.661", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (126ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:28.662", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (127ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:28.868", "module": "vision", "action": "find_block_on_surface", "data": "完成 → VisionSelectionResult(selected=BlockObject(x=-0.198193699... (333ms)", "level": "info"}
+{"time": "2026-09-18T23:14:28.868", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.source_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:28.868", "module": "robot", "action": "move_to", "data": "调用 (-0.1388,0.1150,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:28.868", "module": "robot", "action": "movej", "data": "调用 (-0.1388,0.1150,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:28.906", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:28.913", "module": "robot", "action": "movej", "data": "完成 → True (45ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:28.913", "module": "robot", "action": "move_to", "data": "完成 → True (46ms)", "level": "info"}
+{"time": "2026-09-18T23:14:28.913", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:28.913", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:28.914", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (8ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:28.914", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1388,0.1150,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:28.914", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1388,0.1150,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:28.914", "module": "vision", "action": "find_block_on_surface", "data": "调用 '黄', (-0.1388,0.1150,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='source_area_obs', geometry=TaskGeometry(model...", "level": "info"}
+{"time": "2026-09-18T23:14:28.914", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:28.914", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:29.038", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (123ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:29.039", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (125ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:29.251", "module": "vision", "action": "find_block_on_surface", "data": "完成 → VisionSelectionResult(selected=BlockObject(x=-0.198192515... (337ms)", "level": "info"}
+{"time": "2026-09-18T23:14:29.251", "module": "agent", "action": "task_optical_centering", "data": "表面找块: 粗拍 (-198.2,115.5)mm → 归中移位 (+10.4,-26.6)mm → 精拍 (-198.2,115.4)mm", "level": "info"}
+{"time": "2026-09-18T23:14:29.252", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.pick_approach\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.pick_ascend\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.pick_descend\": {\"over_recommended\": true, \"profile\": \"FAST\"}}, \"flow\": \"task2\", \"operation\": \"pick_block\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:29.252", "module": "robot", "action": "pick_at", "data": "调用 PickTarget(-0.1982,0.1154,0.0813 @+41.24°), PickPlaceSpeeds(hover='FAST', descend='FAST', ascend='FAST')", "level": "info"}
+{"time": "2026-09-18T23:14:29.252", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:29.252", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:29.253", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1388,0.1150,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:29.253", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1388,0.1150,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:14:29.253", "module": "robot", "action": "movel", "data": "调用 (-0.1982,0.1154,0.1313 q=0.0007,0.9108,-0.4128,-0.0001), 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:30.551", "module": "speech", "action": "speak", "data": "完成 → None (4293ms)", "level": "info"}
+{"time": "2026-09-18T23:14:30.551", "module": "speech", "action": "speak", "data": "调用 '第5步，把黄方块放到橙托盘上。'", "level": "info"}
+{"time": "2026-09-18T23:14:31.209", "module": "robot", "action": "movel", "data": "完成 → True (1956ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:31.209", "module": "robot", "action": "descend", "data": "调用 0.04999999999999999, 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:31.433", "module": "robot", "action": "descend", "data": "完成 → True (224ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:31.433", "module": "robot", "action": "grip", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:31.436", "module": "robot", "action": "grip", "data": "完成 → True (3ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:31.539", "module": "robot", "action": "ascend", "data": "调用 0.04999999999999999, 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:31.762", "module": "robot", "action": "ascend", "data": "完成 → True (222ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:31.762", "module": "robot", "action": "pick_at", "data": "完成 → True (2510ms)", "level": "info"}
+{"time": "2026-09-18T23:14:31.762", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:31.762", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:31.762", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1982,0.1154,0.1313 q=0.0007,0.9108,-0.4128,-0.0001) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:31.762", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1982,0.1154,0.1313 q=0.0007,0.9108,-0.4128,-0.0001) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:31.762", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.place_approach\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.place_ascend\": {\"over_recommended\": false, \"profile\": \"MEDIUM\"}, \"task2.place_descend\": {\"over_recommended\": false, \"profile\": \"MEDIUM\"}}, \"flow\": \"task2\", \"operation\": \"place_block\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:31.762", "module": "robot", "action": "place_at", "data": "调用 PickTarget(-0.1652,-0.1723,0.0958 @-0.02°), PickPlaceSpeeds(hover='FAST', descend='MEDIUM', ascend='M..., tray_key='T...", "level": "info"}
+{"time": "2026-09-18T23:14:31.763", "module": "robot", "action": "movel", "data": "调用 (-0.1652,-0.1723,0.1458 q=0.0006,0.7069,-0.7073,-0.0004), 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:31.914", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:31.915", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:33.711", "module": "robot", "action": "movel", "data": "完成 → True (1949ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:33.712", "module": "robot", "action": "descend", "data": "调用 0.04999999999999999, 'MEDIUM'", "level": "debug"}
+{"time": "2026-09-18T23:14:34.219", "module": "robot", "action": "descend", "data": "完成 → True (508ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:34.219", "module": "robot", "action": "release", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:34.249", "module": "speech", "action": "speak", "data": "完成 → None (3699ms)", "level": "info"}
+{"time": "2026-09-18T23:14:34.544", "module": "robot", "action": "release", "data": "完成 → True (325ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:34.656", "module": "robot", "action": "ascend", "data": "调用 0.04999999999999999, 'MEDIUM'", "level": "debug"}
+{"time": "2026-09-18T23:14:34.923", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:34.923", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:35.161", "module": "robot", "action": "ascend", "data": "完成 → True (505ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:35.162", "module": "robot", "action": "place_at", "data": "完成 → True (3399ms)", "level": "info"}
+{"time": "2026-09-18T23:14:35.162", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:35.162", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:35.162", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1652,-0.1723,0.1458 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:35.162", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1652,-0.1723,0.1458 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:14:35.162", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"reobserve_target\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:35.162", "module": "robot", "action": "goto_waypoint", "data": "调用 'target_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:35.162", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:35.162", "module": "robot", "action": "movej", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:35.420", "module": "robot", "action": "movej", "data": "完成 → True (257ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:35.420", "module": "robot", "action": "move_to", "data": "完成 → True (258ms)", "level": "info"}
+{"time": "2026-09-18T23:14:35.420", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (258ms)", "level": "info"}
+{"time": "2026-09-18T23:14:35.420", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:35.420", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:35.420", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:35.420", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:35.420", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:35.420", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:35.421", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:35.421", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:35.421", "module": "vision", "action": "measure_block_on_surface", "data": "调用 '黄', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', geometry=TaskGeometry(mode...", "level": "info"}
+{"time": "2026-09-18T23:14:35.421", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:35.421", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:35.551", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (130ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:35.552", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (131ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:35.971", "module": "vision", "action": "measure_block_on_surface", "data": "完成 → SurfaceMeasurement(surface=<ObservationSurface.SUPPORT_BL... (550ms)", "level": "info"}
+{"time": "2026-09-18T23:14:35.971", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:35.971", "module": "robot", "action": "move_to", "data": "调用 (-0.1070,-0.1747,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:35.971", "module": "robot", "action": "movej", "data": "调用 (-0.1070,-0.1747,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:36.059", "module": "robot", "action": "movej", "data": "完成 → True (88ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:36.059", "module": "robot", "action": "move_to", "data": "完成 → True (88ms)", "level": "info"}
+{"time": "2026-09-18T23:14:36.059", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:36.060", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:36.060", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1070,-0.1747,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:36.060", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1070,-0.1747,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:36.060", "module": "vision", "action": "measure_block_on_surface", "data": "调用 '黄', (-0.1070,-0.1747,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', geometry=TaskGeometry(mode...", "level": "info"}
+{"time": "2026-09-18T23:14:36.060", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:36.061", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:36.207", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (146ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:36.207", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (147ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:36.645", "module": "vision", "action": "measure_block_on_surface", "data": "完成 → SurfaceMeasurement(surface=<ObservationSurface.SUPPORT_BL... (585ms)", "level": "info"}
+{"time": "2026-09-18T23:14:36.645", "module": "agent", "action": "task_optical_centering", "data": "表面复检: 粗拍 (-166.4,-174.2)mm → 归中移位 (+42.2,+3.7)mm → 精拍 (-166.4,-174.1)mm", "level": "info"}
+{"time": "2026-09-18T23:14:36.645", "module": "agent", "action": "placed", "data": "黄→橙 完成（复测通过）", "level": "info"}
+{"time": "2026-09-18T23:14:36.645", "module": "agent", "action": "pick_place", "data": "第6步: 紫→绿", "level": "info"}
+{"time": "2026-09-18T23:14:36.645", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:36.645", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:36.645", "module": "speech", "action": "speak", "data": "调用 '第6步，把紫方块放到绿托盘上。'", "level": "info"}
+{"time": "2026-09-18T23:14:36.647", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1070,-0.1747,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:36.647", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1070,-0.1747,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (2ms)", "level": "info"}
+{"time": "2026-09-18T23:14:36.647", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_target_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:36.647", "module": "robot", "action": "goto_waypoint", "data": "调用 'target_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:36.647", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:36.647", "module": "robot", "action": "movej", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:36.735", "module": "robot", "action": "movej", "data": "完成 → True (87ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:36.735", "module": "robot", "action": "move_to", "data": "完成 → True (88ms)", "level": "info"}
+{"time": "2026-09-18T23:14:36.735", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (88ms)", "level": "info"}
+{"time": "2026-09-18T23:14:36.735", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:36.735", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:36.735", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:36.735", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:36.735", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:36.735", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:36.736", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:36.736", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:36.736", "module": "vision", "action": "find_tray_detailed", "data": "调用 '绿', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', hint_xy=(-0.25027333658000...", "level": "info"}
+{"time": "2026-09-18T23:14:36.736", "module": "vision", "action": "detect_trays_with_evidence", "data": "调用 '绿', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs'", "level": "info"}
+{"time": "2026-09-18T23:14:36.736", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:36.736", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:36.866", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (130ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:36.867", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (131ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:37.156", "module": "vision", "action": "detect_trays_with_evidence", "data": "完成 → OpenCVDetectionBatch(objects=[TrayObject(x=-0.15970516372... (420ms)", "level": "info"}
+{"time": "2026-09-18T23:14:37.157", "module": "vision", "action": "find_tray_detailed", "data": "完成 → VisionSelectionResult(selected=TrayObject(x=-0.2503191579... (421ms)", "level": "info"}
+{"time": "2026-09-18T23:14:37.157", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:37.157", "module": "robot", "action": "move_to", "data": "调用 (-0.1909,-0.0879,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:37.157", "module": "robot", "action": "movej", "data": "调用 (-0.1909,-0.0879,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:37.395", "module": "robot", "action": "movej", "data": "完成 → True (238ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:37.395", "module": "robot", "action": "move_to", "data": "完成 → True (239ms)", "level": "info"}
+{"time": "2026-09-18T23:14:37.396", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:37.396", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:37.396", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1909,-0.0879,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:37.396", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1909,-0.0879,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:14:37.396", "module": "vision", "action": "find_tray_detailed", "data": "调用 '绿', (-0.1909,-0.0879,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', hint_xy=(-0.25027333658000...", "level": "info"}
+{"time": "2026-09-18T23:14:37.396", "module": "vision", "action": "detect_trays_with_evidence", "data": "调用 '绿', (-0.1909,-0.0879,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs'", "level": "info"}
+{"time": "2026-09-18T23:14:37.396", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:37.397", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:37.523", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (126ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:37.524", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (127ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:37.827", "module": "vision", "action": "detect_trays_with_evidence", "data": "完成 → OpenCVDetectionBatch(objects=[TrayObject(x=-0.25027333585... (431ms)", "level": "info"}
+{"time": "2026-09-18T23:14:37.827", "module": "vision", "action": "find_tray_detailed", "data": "完成 → VisionSelectionResult(selected=TrayObject(x=-0.2502733358... (431ms)", "level": "info"}
+{"time": "2026-09-18T23:14:37.827", "module": "agent", "action": "task_optical_centering", "data": "找槽: 粗拍 (-250.3,-87.4)mm → 归中移位 (-41.7,+90.6)mm → 精拍 (-250.3,-87.3)mm", "level": "info"}
+{"time": "2026-09-18T23:14:37.827", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:37.827", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:37.828", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1909,-0.0879,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:37.828", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1909,-0.0879,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:14:37.828", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.source_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_source_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:37.828", "module": "robot", "action": "goto_waypoint", "data": "调用 'source_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:37.828", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:37.828", "module": "robot", "action": "movej", "data": "调用 (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:37.931", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:37.932", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:38.448", "module": "robot", "action": "movej", "data": "完成 → True (620ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:38.448", "module": "robot", "action": "move_to", "data": "完成 → True (620ms)", "level": "info"}
+{"time": "2026-09-18T23:14:38.449", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (620ms)", "level": "info"}
+{"time": "2026-09-18T23:14:38.449", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:38.449", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:38.449", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:38.449", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:38.449", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:38.449", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:38.449", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:38.449", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:38.449", "module": "vision", "action": "find_block_on_surface", "data": "调用 '紫', (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='source_area_obs', geometry=TaskGeometry(model...", "level": "info"}
+{"time": "2026-09-18T23:14:38.449", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:38.450", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:38.573", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (123ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:38.574", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (124ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:38.941", "module": "vision", "action": "find_block_on_surface", "data": "完成 → VisionSelectionResult(selected=None, candidates=[Selectio... (491ms)", "level": "info"}
+{"time": "2026-09-18T23:14:38.941", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:38.941", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:38.941", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:38.941", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:38.941", "module": "vision", "action": "find_block_on_surface", "data": "调用 '紫', (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='source_area_obs', geometry=TaskGeometry(model...", "level": "info"}
+{"time": "2026-09-18T23:14:38.941", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:38.942", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:39.063", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (122ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:39.064", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (123ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:39.393", "module": "vision", "action": "find_block_on_surface", "data": "完成 → VisionSelectionResult(selected=None, candidates=[Selectio... (451ms)", "level": "info"}
+{"time": "2026-09-18T23:14:39.393", "module": "agent", "action": "search_start", "data": "源区视觉搜索:紫方块", "level": "info"}
+{"time": "2026-09-18T23:14:39.393", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.source_prior_sampling\": {\"over_recommended\": true, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"sample_source_prior\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:39.393", "module": "robot", "action": "goto_waypoint", "data": "调用 'source_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:39.393", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:39.393", "module": "robot", "action": "movej", "data": "调用 (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:39.396", "module": "robot", "action": "movej", "data": "完成 → True (3ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:39.396", "module": "robot", "action": "move_to", "data": "完成 → True (3ms)", "level": "info"}
+{"time": "2026-09-18T23:14:39.396", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (3ms)", "level": "info"}
+{"time": "2026-09-18T23:14:39.396", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:39.396", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:39.397", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:39.397", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:14:39.397", "module": "vision", "action": "find_block_detailed", "data": "调用 '紫', (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='source_area_obs', exclude_near=[(-0.166649866...", "level": "info"}
+{"time": "2026-09-18T23:14:39.397", "module": "vision", "action": "detect_blocks_with_evidence", "data": "调用 '紫', (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='source_area_obs'", "level": "info"}
+{"time": "2026-09-18T23:14:39.397", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:39.398", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:39.521", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (123ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:39.521", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (124ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:39.735", "module": "speech", "action": "speak", "data": "完成 → None (3090ms)", "level": "info"}
+{"time": "2026-09-18T23:14:39.880", "module": "vision", "action": "detect_blocks_with_evidence", "data": "完成 → OpenCVDetectionBatch(objects=[BlockObject(x=-0.1825189042... (482ms)", "level": "info"}
+{"time": "2026-09-18T23:14:39.880", "module": "vision", "action": "find_block_detailed", "data": "完成 → VisionSelectionResult(selected=BlockObject(x=-0.182518904... (483ms)", "level": "info"}
+{"time": "2026-09-18T23:14:39.880", "module": "agent", "action": "search_found", "data": "站位 source_area_obs 找到紫方块,记为源区首选观察位", "level": "info"}
+{"time": "2026-09-18T23:14:39.880", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:39.880", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:39.881", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:39.881", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:14:39.881", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:39.881", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:39.881", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:39.881", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:39.881", "module": "vision", "action": "find_block_on_surface", "data": "调用 '紫', (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='source_area_obs', geometry=TaskGeometry(model...", "level": "info"}
+{"time": "2026-09-18T23:14:39.881", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:39.882", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:40.025", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (143ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:40.026", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (145ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:40.374", "module": "vision", "action": "find_block_on_surface", "data": "完成 → VisionSelectionResult(selected=BlockObject(x=-0.182377462... (493ms)", "level": "info"}
+{"time": "2026-09-18T23:14:40.374", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.source_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:40.374", "module": "robot", "action": "move_to", "data": "调用 (-0.1229,0.1903,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:40.374", "module": "robot", "action": "movej", "data": "调用 (-0.1229,0.1903,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:40.487", "module": "robot", "action": "movej", "data": "完成 → True (112ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:40.487", "module": "robot", "action": "move_to", "data": "完成 → True (112ms)", "level": "info"}
+{"time": "2026-09-18T23:14:40.487", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:40.487", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:40.487", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1229,0.1903,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:40.487", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1229,0.1903,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:40.487", "module": "vision", "action": "find_block_on_surface", "data": "调用 '紫', (-0.1229,0.1903,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='source_area_obs', geometry=TaskGeometry(model...", "level": "info"}
+{"time": "2026-09-18T23:14:40.487", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:40.488", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:40.632", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (145ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:40.633", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (146ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:40.948", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:40.949", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:40.963", "module": "vision", "action": "find_block_on_surface", "data": "完成 → VisionSelectionResult(selected=BlockObject(x=-0.182297199... (476ms)", "level": "info"}
+{"time": "2026-09-18T23:14:40.963", "module": "agent", "action": "task_optical_centering", "data": "表面找块: 粗拍 (-182.4,190.8)mm → 归中移位 (+26.3,+48.7)mm → 精拍 (-182.3,190.8)mm", "level": "info"}
+{"time": "2026-09-18T23:14:40.963", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.pick_approach\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.pick_ascend\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.pick_descend\": {\"over_recommended\": true, \"profile\": \"FAST\"}}, \"flow\": \"task2\", \"operation\": \"pick_block\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:40.963", "module": "robot", "action": "pick_at", "data": "调用 PickTarget(-0.1823,0.1908,0.0813 @-13.95°), PickPlaceSpeeds(hover='FAST', descend='FAST', ascend='FAST')", "level": "info"}
+{"time": "2026-09-18T23:14:40.964", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:40.964", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:40.964", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1229,0.1903,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:40.964", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1229,0.1903,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:14:40.964", "module": "robot", "action": "movel", "data": "调用 (-0.1823,0.1908,0.1313 q=0.0006,0.6160,-0.7877,-0.0004), 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:41.824", "module": "robot", "action": "movel", "data": "完成 → True (859ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:41.824", "module": "robot", "action": "descend", "data": "调用 0.04999999999999999, 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:42.049", "module": "robot", "action": "descend", "data": "完成 → True (226ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:42.050", "module": "robot", "action": "grip", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:42.052", "module": "robot", "action": "grip", "data": "完成 → True (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:42.156", "module": "robot", "action": "ascend", "data": "调用 0.04999999999999999, 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:42.378", "module": "robot", "action": "ascend", "data": "完成 → True (222ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:42.378", "module": "robot", "action": "pick_at", "data": "完成 → True (1415ms)", "level": "info"}
+{"time": "2026-09-18T23:14:42.378", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:42.378", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:42.379", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1823,0.1908,0.1313 q=0.0006,0.6160,-0.7877,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:42.379", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1823,0.1908,0.1313 q=0.0006,0.6160,-0.7877,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:42.379", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.place_approach\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.place_ascend\": {\"over_recommended\": false, \"profile\": \"MEDIUM\"}, \"task2.place_descend\": {\"over_recommended\": false, \"profile\": \"MEDIUM\"}}, \"flow\": \"task2\", \"operation\": \"place_block\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:42.379", "module": "robot", "action": "place_at", "data": "调用 PickTarget(-0.2503,-0.0873,0.0958 @-0.02°), PickPlaceSpeeds(hover='FAST', descend='MEDIUM', ascend='M..., tray_key='T...", "level": "info"}
+{"time": "2026-09-18T23:14:42.379", "module": "robot", "action": "movel", "data": "调用 (-0.2503,-0.0873,0.1458 q=0.0006,0.7069,-0.7073,-0.0004), 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:43.905", "module": "robot", "action": "movel", "data": "完成 → True (1526ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:43.905", "module": "robot", "action": "descend", "data": "调用 0.04999999999999999, 'MEDIUM'", "level": "debug"}
+{"time": "2026-09-18T23:14:43.956", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:43.960", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (4ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:44.395", "module": "robot", "action": "descend", "data": "完成 → True (490ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:44.395", "module": "robot", "action": "release", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:44.720", "module": "robot", "action": "release", "data": "完成 → True (325ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:44.823", "module": "robot", "action": "ascend", "data": "调用 0.04999999999999999, 'MEDIUM'", "level": "debug"}
+{"time": "2026-09-18T23:14:45.321", "module": "robot", "action": "ascend", "data": "完成 → True (498ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:45.321", "module": "robot", "action": "place_at", "data": "完成 → True (2942ms)", "level": "info"}
+{"time": "2026-09-18T23:14:45.321", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:45.321", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:45.322", "module": "robot", "action": "get_pose", "data": "完成 → (-0.2503,-0.0873,0.1458 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:45.322", "module": "robot", "action": "get_pose", "data": "完成 → (-0.2503,-0.0873,0.1458 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:14:45.322", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"reobserve_target\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:45.322", "module": "robot", "action": "goto_waypoint", "data": "调用 'target_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:45.322", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:45.322", "module": "robot", "action": "movej", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:45.783", "module": "robot", "action": "movej", "data": "完成 → True (461ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:45.783", "module": "robot", "action": "move_to", "data": "完成 → True (461ms)", "level": "info"}
+{"time": "2026-09-18T23:14:45.783", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (461ms)", "level": "info"}
+{"time": "2026-09-18T23:14:45.783", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:45.783", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:45.784", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:45.784", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:45.784", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:45.784", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:45.784", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:45.784", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:45.784", "module": "vision", "action": "measure_block_on_surface", "data": "调用 '紫', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', geometry=TaskGeometry(mode...", "level": "info"}
+{"time": "2026-09-18T23:14:45.784", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:45.784", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:45.911", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (127ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:45.912", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (128ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:46.240", "module": "vision", "action": "measure_block_on_surface", "data": "完成 → SurfaceMeasurement(surface=<ObservationSurface.SUPPORT_BL... (456ms)", "level": "info"}
+{"time": "2026-09-18T23:14:46.240", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:46.240", "module": "robot", "action": "move_to", "data": "调用 (-0.1908,-0.0870,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:46.240", "module": "robot", "action": "movej", "data": "调用 (-0.1908,-0.0870,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:46.495", "module": "robot", "action": "movej", "data": "完成 → True (255ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:46.495", "module": "robot", "action": "move_to", "data": "完成 → True (255ms)", "level": "info"}
+{"time": "2026-09-18T23:14:46.495", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:46.495", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:46.495", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1908,-0.0870,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:46.496", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1908,-0.0870,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:46.496", "module": "vision", "action": "measure_block_on_surface", "data": "调用 '紫', (-0.1908,-0.0870,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', geometry=TaskGeometry(mode...", "level": "info"}
+{"time": "2026-09-18T23:14:46.496", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:46.496", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:46.642", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (145ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:46.642", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (146ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:46.965", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:46.968", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (3ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:46.976", "module": "vision", "action": "measure_block_on_surface", "data": "完成 → SurfaceMeasurement(surface=<ObservationSurface.SUPPORT_BL... (480ms)", "level": "info"}
+{"time": "2026-09-18T23:14:46.976", "module": "agent", "action": "task_optical_centering", "data": "表面复检: 粗拍 (-250.2,-86.5)mm → 归中移位 (-41.6,+91.4)mm → 精拍 (-250.2,-86.5)mm", "level": "info"}
+{"time": "2026-09-18T23:14:46.976", "module": "agent", "action": "placed", "data": "紫→绿 完成（复测通过）", "level": "info"}
+{"time": "2026-09-18T23:14:46.976", "module": "agent", "action": "pick_place", "data": "第7步: 青→橙", "level": "info"}
+{"time": "2026-09-18T23:14:46.976", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:46.976", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:46.976", "module": "speech", "action": "speak", "data": "调用 '第7步，把青方块叠放到橙方块上。'", "level": "info"}
+{"time": "2026-09-18T23:14:46.977", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1908,-0.0870,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:46.977", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1908,-0.0870,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:14:46.977", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_target_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:46.977", "module": "robot", "action": "goto_waypoint", "data": "调用 'target_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:46.977", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:46.977", "module": "robot", "action": "movej", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:47.233", "module": "robot", "action": "movej", "data": "完成 → True (256ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:47.233", "module": "robot", "action": "move_to", "data": "完成 → True (256ms)", "level": "info"}
+{"time": "2026-09-18T23:14:47.233", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (256ms)", "level": "info"}
+{"time": "2026-09-18T23:14:47.233", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:47.233", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:47.234", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:47.234", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:47.234", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:47.234", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:47.234", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:47.234", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:14:47.235", "module": "vision", "action": "find_block_on_surface", "data": "调用 '橙', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', geometry=TaskGeometry(mode...", "level": "info"}
+{"time": "2026-09-18T23:14:47.235", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:47.235", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:47.371", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (135ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:47.371", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (136ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:47.741", "module": "vision", "action": "find_block_on_surface", "data": "完成 → VisionSelectionResult(selected=BlockObject(x=-0.250233965... (506ms)", "level": "info"}
+{"time": "2026-09-18T23:14:47.741", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:47.741", "module": "robot", "action": "move_to", "data": "调用 (-0.1909,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:47.741", "module": "robot", "action": "movej", "data": "调用 (-0.1909,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:47.827", "module": "robot", "action": "movej", "data": "完成 → True (86ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:47.827", "module": "robot", "action": "move_to", "data": "完成 → True (87ms)", "level": "info"}
+{"time": "2026-09-18T23:14:47.827", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:47.827", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:47.828", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1909,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:47.828", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1909,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:47.828", "module": "vision", "action": "find_block_on_surface", "data": "调用 '橙', (-0.1909,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', geometry=TaskGeometry(mode...", "level": "info"}
+{"time": "2026-09-18T23:14:47.828", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:47.828", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:47.951", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (123ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:47.952", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (124ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:48.311", "module": "vision", "action": "find_block_on_surface", "data": "完成 → VisionSelectionResult(selected=BlockObject(x=-0.250193712... (483ms)", "level": "info"}
+{"time": "2026-09-18T23:14:48.311", "module": "agent", "action": "task_optical_centering", "data": "表面找块: 粗拍 (-250.2,-172.2)mm → 归中移位 (-41.7,+5.6)mm → 精拍 (-250.2,-172.2)mm", "level": "info"}
+{"time": "2026-09-18T23:14:48.311", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:48.311", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:48.312", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1909,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:48.312", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1909,-0.1728,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:48.312", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.source_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_source_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:48.312", "module": "robot", "action": "goto_waypoint", "data": "调用 'source_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:48.312", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:48.312", "module": "robot", "action": "movej", "data": "调用 (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:49.196", "module": "robot", "action": "movej", "data": "完成 → True (884ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:49.196", "module": "robot", "action": "move_to", "data": "完成 → True (885ms)", "level": "info"}
+{"time": "2026-09-18T23:14:49.196", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (885ms)", "level": "info"}
+{"time": "2026-09-18T23:14:49.196", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:49.196", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:49.197", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:49.197", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:49.197", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:49.197", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:49.197", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:49.197", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:49.197", "module": "vision", "action": "find_block_on_surface", "data": "调用 '青', (-0.1492,0.1416,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='source_area_obs', geometry=TaskGeometry(model...", "level": "info"}
+{"time": "2026-09-18T23:14:49.197", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:49.198", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:49.318", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (121ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:49.319", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (122ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:49.461", "module": "vision", "action": "find_block_on_surface", "data": "完成 → VisionSelectionResult(selected=BlockObject(x=-0.171708225... (264ms)", "level": "info"}
+{"time": "2026-09-18T23:14:49.461", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.source_observation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:49.461", "module": "robot", "action": "move_to", "data": "调用 (-0.1123,0.2246,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:49.461", "module": "robot", "action": "movej", "data": "调用 (-0.1123,0.2246,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:49.687", "module": "robot", "action": "movej", "data": "完成 → True (226ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:49.687", "module": "robot", "action": "move_to", "data": "完成 → True (226ms)", "level": "info"}
+{"time": "2026-09-18T23:14:49.687", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:49.687", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:49.688", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1123,0.2246,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:49.688", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1123,0.2246,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:49.688", "module": "vision", "action": "find_block_on_surface", "data": "调用 '青', (-0.1123,0.2246,0.2803 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='source_area_obs', geometry=TaskGeometry(model...", "level": "info"}
+{"time": "2026-09-18T23:14:49.688", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:49.688", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:49.827", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (138ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:49.827", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (139ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:49.970", "module": "vision", "action": "find_block_on_surface", "data": "完成 → VisionSelectionResult(selected=BlockObject(x=-0.171624880... (282ms)", "level": "info"}
+{"time": "2026-09-18T23:14:49.970", "module": "agent", "action": "task_optical_centering", "data": "表面找块: 粗拍 (-171.7,225.1)mm → 归中移位 (+36.9,+83.1)mm → 精拍 (-171.6,225.2)mm", "level": "info"}
+{"time": "2026-09-18T23:14:49.970", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.pick_approach\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.pick_ascend\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.pick_descend\": {\"over_recommended\": true, \"profile\": \"FAST\"}}, \"flow\": \"task2\", \"operation\": \"pick_block\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:49.970", "module": "robot", "action": "pick_at", "data": "调用 PickTarget(-0.1716,0.2252,0.0813 @+19.42°), PickPlaceSpeeds(hover='FAST', descend='FAST', ascend='FAST')", "level": "info"}
+{"time": "2026-09-18T23:14:49.970", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:49.970", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:49.971", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1123,0.2246,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:49.971", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1123,0.2246,0.2803 q=0.0006,0.7069,-0.7073,-0.0004) (1ms)", "level": "info"}
+{"time": "2026-09-18T23:14:49.971", "module": "robot", "action": "movel", "data": "调用 (-0.1716,0.2252,0.1313 q=0.0007,0.8163,-0.5777,-0.0003), 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:50.006", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:50.007", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:50.841", "module": "speech", "action": "speak", "data": "完成 → None (3865ms)", "level": "info"}
+{"time": "2026-09-18T23:14:50.844", "module": "robot", "action": "movel", "data": "完成 → True (872ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:50.844", "module": "robot", "action": "descend", "data": "调用 0.04999999999999999, 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:51.067", "module": "robot", "action": "descend", "data": "完成 → True (223ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:51.067", "module": "robot", "action": "grip", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:51.069", "module": "robot", "action": "grip", "data": "完成 → True (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:51.170", "module": "robot", "action": "ascend", "data": "调用 0.04999999999999999, 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:51.399", "module": "robot", "action": "ascend", "data": "完成 → True (229ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:51.399", "module": "robot", "action": "pick_at", "data": "完成 → True (1429ms)", "level": "info"}
+{"time": "2026-09-18T23:14:51.399", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:51.399", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:51.399", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1716,0.2252,0.1313 q=0.0007,0.8163,-0.5777,-0.0003) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:51.400", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1716,0.2252,0.1313 q=0.0007,0.8163,-0.5777,-0.0003) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:51.400", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:51.400", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:51.400", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1716,0.2252,0.1313 q=0.0007,0.8163,-0.5777,-0.0003) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:51.400", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1716,0.2252,0.1313 q=0.0007,0.8163,-0.5777,-0.0003) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:51.400", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"reobserve_target\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:51.400", "module": "robot", "action": "goto_waypoint", "data": "调用 'target_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:51.400", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:51.400", "module": "robot", "action": "movej", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:52.563", "module": "robot", "action": "movej", "data": "完成 → True (1163ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:52.563", "module": "robot", "action": "move_to", "data": "完成 → True (1163ms)", "level": "info"}
+{"time": "2026-09-18T23:14:52.563", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (1163ms)", "level": "info"}
+{"time": "2026-09-18T23:14:52.563", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:52.563", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:52.563", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:52.563", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:52.563", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:52.563", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:52.563", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:52.563", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:52.564", "module": "vision", "action": "measure_block_on_surface", "data": "调用 '橙', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', geometry=TaskGeometry(mode...", "level": "info"}
+{"time": "2026-09-18T23:14:52.564", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:52.564", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:52.690", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (126ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:52.691", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (127ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:53.015", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:53.016", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:53.053", "module": "vision", "action": "measure_block_on_surface", "data": "完成 → SurfaceMeasurement(surface=<ObservationSurface.SUPPORT_BL... (489ms)", "level": "info"}
+{"time": "2026-09-18T23:14:53.053", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:53.053", "module": "robot", "action": "move_to", "data": "调用 (-0.1909,-0.1727,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:53.053", "module": "robot", "action": "movej", "data": "调用 (-0.1909,-0.1727,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:53.140", "module": "robot", "action": "movej", "data": "完成 → True (87ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:53.140", "module": "robot", "action": "move_to", "data": "完成 → True (87ms)", "level": "info"}
+{"time": "2026-09-18T23:14:53.140", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:53.140", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:53.142", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1909,-0.1727,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:53.142", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1909,-0.1727,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (2ms)", "level": "info"}
+{"time": "2026-09-18T23:14:53.142", "module": "vision", "action": "measure_block_on_surface", "data": "调用 '橙', (-0.1909,-0.1727,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', geometry=TaskGeometry(mode...", "level": "info"}
+{"time": "2026-09-18T23:14:53.142", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:53.142", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:53.268", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (126ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:53.269", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (127ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:53.635", "module": "vision", "action": "measure_block_on_surface", "data": "完成 → SurfaceMeasurement(surface=<ObservationSurface.SUPPORT_BL... (493ms)", "level": "info"}
+{"time": "2026-09-18T23:14:53.635", "module": "agent", "action": "task_optical_centering", "data": "表面复检: 粗拍 (-250.2,-172.2)mm → 归中移位 (-41.7,+5.7)mm → 精拍 (-250.2,-172.2)mm", "level": "info"}
+{"time": "2026-09-18T23:14:53.635", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.place_approach\": {\"over_recommended\": false, \"profile\": \"FAST\"}, \"task2.place_ascend\": {\"over_recommended\": false, \"profile\": \"MEDIUM\"}, \"task2.place_descend\": {\"over_recommended\": false, \"profile\": \"MEDIUM\"}}, \"flow\": \"task2\", \"operation\": \"place_on_block\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:53.635", "module": "robot", "action": "place_oriented_at", "data": "调用 PickTarget(-0.2502,-0.1722,0.1253 @-0.02°), CarriedOrientation(source_angle_deg=19.423055472033695, g..., PickPlaceSp...", "level": "info"}
+{"time": "2026-09-18T23:14:53.635", "module": "robot", "action": "movel", "data": "调用 (-0.2502,-0.1722,0.1753 q=0.0006,0.7070,-0.7072,-0.0004), 'FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:54.126", "module": "robot", "action": "movel", "data": "完成 → True (491ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:54.126", "module": "robot", "action": "descend", "data": "调用 0.04999999999999999, 'MEDIUM'", "level": "debug"}
+{"time": "2026-09-18T23:14:54.622", "module": "robot", "action": "descend", "data": "完成 → True (496ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:54.622", "module": "robot", "action": "release", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:54.949", "module": "robot", "action": "release", "data": "完成 → True (326ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:55.052", "module": "robot", "action": "ascend", "data": "调用 0.04999999999999999, 'MEDIUM'", "level": "debug"}
+{"time": "2026-09-18T23:14:55.559", "module": "robot", "action": "ascend", "data": "完成 → True (506ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:55.559", "module": "robot", "action": "place_oriented_at", "data": "完成 → True (1924ms)", "level": "info"}
+{"time": "2026-09-18T23:14:55.559", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:55.559", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:55.559", "module": "robot", "action": "get_pose", "data": "完成 → (-0.2502,-0.1722,0.1753 q=0.0006,0.7070,-0.7072,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:55.559", "module": "robot", "action": "get_pose", "data": "完成 → (-0.2502,-0.1722,0.1753 q=0.0006,0.7070,-0.7072,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:55.559", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"reobserve_target\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:55.559", "module": "robot", "action": "goto_waypoint", "data": "调用 'target_area_obs', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:55.559", "module": "robot", "action": "move_to", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:55.559", "module": "robot", "action": "movej", "data": "调用 (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:55.885", "module": "robot", "action": "movej", "data": "完成 → True (325ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:55.885", "module": "robot", "action": "move_to", "data": "完成 → True (325ms)", "level": "info"}
+{"time": "2026-09-18T23:14:55.885", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (325ms)", "level": "info"}
+{"time": "2026-09-18T23:14:55.885", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:55.885", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:55.885", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:55.885", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:55.885", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:55.885", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:55.885", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:55.885", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:55.885", "module": "vision", "action": "measure_block_on_surface", "data": "调用 '青', (-0.1492,-0.1784,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', geometry=TaskGeometry(mode...", "level": "info"}
+{"time": "2026-09-18T23:14:55.886", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:55.886", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:56.016", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (130ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:56.017", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (131ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:56.023", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:56.024", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:56.097", "module": "vision", "action": "measure_block_on_surface", "data": "完成 → SurfaceMeasurement(surface=<ObservationSurface.STACK_TOP:... (212ms)", "level": "info"}
+{"time": "2026-09-18T23:14:56.097", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.target_reobservation\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"move_to_centered_observation\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:56.097", "module": "robot", "action": "move_to", "data": "调用 (-0.1914,-0.1737,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:56.097", "module": "robot", "action": "movej", "data": "调用 (-0.1914,-0.1737,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:56.187", "module": "robot", "action": "movej", "data": "完成 → True (89ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:56.187", "module": "robot", "action": "move_to", "data": "完成 → True (90ms)", "level": "info"}
+{"time": "2026-09-18T23:14:56.187", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "info"}
+{"time": "2026-09-18T23:14:56.187", "module": "robot", "action": "get_pose", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:56.187", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1914,-0.1737,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:56.187", "module": "robot", "action": "get_pose", "data": "完成 → (-0.1914,-0.1737,0.2503 q=0.0006,0.7069,-0.7073,-0.0004) (0ms)", "level": "info"}
+{"time": "2026-09-18T23:14:56.188", "module": "vision", "action": "measure_block_on_surface", "data": "调用 '青', (-0.1914,-0.1737,0.2503 q=0.0006,0.7069,-0.7073,-0.0004), waypoint='target_area_obs', geometry=TaskGeometry(mode...", "level": "info"}
+{"time": "2026-09-18T23:14:56.188", "module": "vm", "action": "capture_task_card", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:56.188", "module": "vm", "action": "send_command", "data": "调用 'CAPTURE'", "level": "debug"}
+{"time": "2026-09-18T23:14:56.308", "module": "vm", "action": "send_command", "data": "完成 → 'SUCCESS;0;CAPTURE;\\r\\n' (120ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:56.309", "module": "vm", "action": "capture_task_card", "data": "完成 → 'D:\\\\code\\\\Embodied-Intelligence\\\\data\\\\real\\\\00_20260918... (121ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:56.382", "module": "vision", "action": "measure_block_on_surface", "data": "完成 → SurfaceMeasurement(surface=<ObservationSurface.STACK_TOP:... (194ms)", "level": "info"}
+{"time": "2026-09-18T23:14:56.382", "module": "agent", "action": "task_optical_centering", "data": "表面复检: 粗拍 (-250.7,-173.1)mm → 归中移位 (-42.2,+4.7)mm → 精拍 (-250.6,-173.1)mm", "level": "info"}
+{"time": "2026-09-18T23:14:56.382", "module": "agent", "action": "placed", "data": "青→橙 完成（复测通过）", "level": "info"}
+{"time": "2026-09-18T23:14:56.385", "module": "motion", "action": "execute", "data": "{\"actions\": {\"task2.return_home\": {\"over_recommended\": false, \"profile\": \"VERY_FAST\"}}, \"flow\": \"task2\", \"operation\": \"return_home\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:56.385", "module": "robot", "action": "go_home", "data": "调用 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:56.385", "module": "robot", "action": "goto_waypoint", "data": "调用 'home', 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:56.385", "module": "robot", "action": "move_to", "data": "调用 (-0.6433,-0.2082,0.4403 q=0.0005,0.7068,-0.7074,-0.0004), 'VERY_FAST'", "level": "info"}
+{"time": "2026-09-18T23:14:56.385", "module": "robot", "action": "movej", "data": "调用 (-0.6433,-0.2082,0.4403 q=0.0005,0.7068,-0.7074,-0.0004), 'VERY_FAST'", "level": "debug"}
+{"time": "2026-09-18T23:14:56.385", "module": "speech", "action": "speak", "data": "调用 '本次装配部分完成，成功6步，未完成1步'", "level": "info"}
+{"time": "2026-09-18T23:14:57.772", "module": "robot", "action": "movej", "data": "完成 → True (1387ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:57.772", "module": "robot", "action": "move_to", "data": "完成 → True (1387ms)", "level": "info"}
+{"time": "2026-09-18T23:14:57.772", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (1387ms)", "level": "info"}
+{"time": "2026-09-18T23:14:57.772", "module": "robot", "action": "go_home", "data": "完成 → True (1387ms)", "level": "info"}
+{"time": "2026-09-18T23:14:57.772", "module": "motion", "action": "execute", "data": "{\"actions\": {\"recovery.agent_home\": {\"over_recommended\": false, \"profile\": \"MEDIUM\"}}, \"flow\": \"recovery\", \"operation\": \"reset_after_agent_event\", \"revision\": 10}", "level": "info"}
+{"time": "2026-09-18T23:14:57.772", "module": "robot", "action": "reset", "data": "调用 'MEDIUM'", "level": "info"}
+{"time": "2026-09-18T23:14:57.772", "module": "robot", "action": "release", "data": "调用 ", "level": "debug"}
+{"time": "2026-09-18T23:14:58.074", "module": "robot", "action": "release", "data": "完成 → True (302ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:58.074", "module": "robot", "action": "go_home", "data": "调用 'MEDIUM'", "level": "info"}
+{"time": "2026-09-18T23:14:58.074", "module": "robot", "action": "goto_waypoint", "data": "调用 'home', 'MEDIUM'", "level": "info"}
+{"time": "2026-09-18T23:14:58.074", "module": "robot", "action": "move_to", "data": "调用 (-0.6433,-0.2082,0.4403 q=0.0005,0.7068,-0.7074,-0.0004), 'MEDIUM'", "level": "info"}
+{"time": "2026-09-18T23:14:58.074", "module": "robot", "action": "movej", "data": "调用 (-0.6433,-0.2082,0.4403 q=0.0005,0.7068,-0.7074,-0.0004), 'MEDIUM'", "level": "debug"}
+{"time": "2026-09-18T23:14:58.076", "module": "robot", "action": "movej", "data": "完成 → True (2ms)", "level": "debug"}
+{"time": "2026-09-18T23:14:58.076", "module": "robot", "action": "move_to", "data": "完成 → True (2ms)", "level": "info"}
+{"time": "2026-09-18T23:14:58.076", "module": "robot", "action": "goto_waypoint", "data": "完成 → True (2ms)", "level": "info"}
+{"time": "2026-09-18T23:14:58.076", "module": "robot", "action": "go_home", "data": "完成 → True (2ms)", "level": "info"}
+{"time": "2026-09-18T23:14:58.076", "module": "robot", "action": "reset", "data": "完成 → None (304ms)", "level": "info"}
+{"time": "2026-09-18T23:14:59.036", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:14:59.037", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}
+{"time": "2026-09-18T23:15:00.381", "module": "speech", "action": "speak", "data": "完成 → None (3996ms)", "level": "info"}
+{"time": "2026-09-18T23:15:02.045", "module": "vm", "action": "send_command", "data": "调用 'PING', timeout=2.0", "level": "debug"}
+{"time": "2026-09-18T23:15:02.046", "module": "vm", "action": "send_command", "data": "完成 → 'ERROR;0;PING;\\r\\n' (1ms)", "level": "debug"}

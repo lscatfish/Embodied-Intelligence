@@ -243,12 +243,12 @@ def test_legacy_file_without_eccentricity_key_loads(tmp_path) -> None:
 
 
 def test_backend_block_height_reader(tmp_path) -> None:
-    """块高运行期读取点（issue #660）：全触摸链差分 = anchor 块顶触摸 − 盘面触摸；
-    未标定/存档缺省返回 None。"""
+    """块高运行期读取点（issue #660）：全触摸链差分 = anchor 块顶触摸 − 台面触摸
+    （锚定台面口径 2026-09-25）；未标定/存档缺省返回 None。"""
     from camera_model_testkit import ANCHOR_TOUCH, build_backend
 
     _store, backend, archives = build_backend(tmp_path)
-    assert backend.block_height_m() == pytest.approx(ANCHOR_TOUCH - archives.slot_floor_touch_z, abs=1e-12)
+    assert backend.block_height_m() == pytest.approx(ANCHOR_TOUCH - archives.table_touch_z, abs=1e-12)
     # 存档缺省（模块 1 已发布、模块 2 未标定）→ None
     bare_store = CameraModelStore(tmp_path / "bare.json")
     bare_store.publish(_make_model(), plane_archives=None)
@@ -501,3 +501,42 @@ def test_update_plane_archives_preserves_intrinsics_estimate(tmp_path) -> None:
     assert loaded is not None
     assert loaded.intrinsics_estimate is not None
     assert loaded.intrinsics_estimate.status == "estimated"
+
+
+# ─── 世界偏移通道（issue #1863）：进内容指纹 + 旧 JSON 缺省兼容读 ───
+
+
+def test_world_offset_changes_fingerprint(tmp_path) -> None:
+    """非零 world_offset_mm 参与内容指纹：改偏移 = 新指纹（依赖模型的补偿经验
+    按失效链自动作废——§3 安全网语义）；零偏移发布与旧公式逐字节兼容。"""
+    from dataclasses import replace
+
+    base_store = CameraModelStore(tmp_path / "base.json")
+    base = base_store.publish(_make_model(), plane_archives=None)  # 缺省 (0,0)
+    assert "world_offset_mm" not in base.model.to_dict()  # 零偏移不落键（旧公式兼容）
+    assert base_store.load() is not None
+
+    offset_store = CameraModelStore(tmp_path / "offset.json")
+    offset_model = replace(_make_model(), world_offset_mm=(-3.06, 0.69))
+    offset = offset_store.publish(offset_model, plane_archives=None)
+    assert offset.fingerprint != base.fingerprint  # 偏移进指纹 → 失效链触发
+    loaded = offset_store.load()
+    assert loaded is not None
+    assert loaded.fingerprint == offset.fingerprint
+    assert loaded.model.world_offset_mm == (-3.06, 0.69)
+    # 同偏移重发布指纹仍随 revision 变化（非偏移字段主导的既有语义不受影响）
+    again = offset_store.publish(offset_model, plane_archives=None)
+    assert again.fingerprint != offset.fingerprint
+
+
+def test_legacy_file_without_world_offset_key_reads_zero(tmp_path) -> None:
+    """旧 JSON（model 无 world_offset_mm 键）读兼容：读 (0,0) 且指纹校验通过——
+    to_dict 零偏移不落键使旧文件字节级往返（现场存量模型升级后不受影响）。"""
+    payload = _no_ecc_payload()
+    assert "world_offset_mm" not in payload["model"]  # _make_model 缺省 (0,0) → 本就不落键
+    path = tmp_path / "camera_model.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    loaded = CameraModelStore(path).load()
+    assert loaded is not None
+    assert loaded.model.world_offset_mm == (0.0, 0.0)
+    assert loaded.model.to_dict() == _make_model().to_dict()

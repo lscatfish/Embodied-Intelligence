@@ -24,7 +24,7 @@ import pytest
 from fastapi.testclient import TestClient
 from render_testkit import make_capture_service, make_render_state
 
-from simulator.config.mount import DEFAULT_TRAY_LINE_WIDTH_M
+from simulator.config.mount import DEFAULT_CAMERA_FOV_DEG, DEFAULT_TRAY_LINE_WIDTH_M
 from simulator.store.profile_store import ProfileStore, default_profile
 from simulator.web.app import create_panel_app
 from simulator.world.entities import BlockColor
@@ -125,7 +125,7 @@ def test_save_preserves_other_sections_when_existing(rig) -> None:
     profile = store.load_data("A")
     assert profile.camera["focal"] == {}  # 保留（空映射仍是当前唯一合法值）
     assert profile.camera["exposure"] == pytest.approx(1.0)  # 覆盖为当前运行态（默认 1.0）
-    assert profile.camera["horizontal_fov_deg"] == pytest.approx(60.0)  # 覆盖为当前运行态
+    assert profile.camera["horizontal_fov_deg"] == pytest.approx(DEFAULT_CAMERA_FOV_DEG)  # 覆盖为当前运行态
     # blocks 覆盖为世界当前六块高度（预置的红 0.03 被世界红块默认 26mm 覆盖）
     assert set(profile.blocks) == {b.color.value for b in _world.blocks}
     assert dict(profile.blocks["red"]) == {"height": _world.blocks[0].height}
@@ -165,7 +165,7 @@ def test_load_applies_render_state(rig) -> None:
     view = state.view()
     assert view.distortion == pytest.approx((0.0, 0.0, 0.0, 0.0, 0.0))  # 回到档案值
     assert view.tray_line_width == pytest.approx(DEFAULT_TRAY_LINE_WIDTH_M)
-    assert view.camera_fov_deg == pytest.approx(60.0)  # 回到档案值（默认 60°）
+    assert view.camera_fov_deg == pytest.approx(DEFAULT_CAMERA_FOV_DEG)  # 回到档案值（默认 = 实机口径，#1904）
     assert view.exposure == pytest.approx(1.0)  # 回到档案值（默认 1.0）
     assert view.materials == {"table": "painted_steel", "tray_board": "tray_default"}
     assert store.read_active() == "A"  # 载入后指针刷新（对齐布局 load 刷 last）
@@ -187,7 +187,7 @@ def test_profile_lifecycle_roundtrip(rig) -> None:
     view = state.view()
     assert view.distortion == pytest.approx((0.0, 0.0, 0.0, 0.0, 0.0))
     assert view.tray_line_width == pytest.approx(DEFAULT_TRAY_LINE_WIDTH_M)
-    assert view.camera_fov_deg == pytest.approx(60.0)
+    assert view.camera_fov_deg == pytest.approx(DEFAULT_CAMERA_FOV_DEG)
     assert view.exposure == pytest.approx(1.0)
     assert view.materials == {"table": "painted_steel", "tray_board": "tray_default"}
     # 切到调参后档案：调参值还原

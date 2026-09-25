@@ -71,7 +71,6 @@ class TestActivate:
         assert set(MOTION_MODULE_IDS) == {
             "debug",
             "homography",
-            "plane",
             "verticality",
             "tool",
             "compensation",
@@ -168,18 +167,18 @@ class TestSessionLivenessAutoRelease:
     def test_dead_session_holder_released_after_grace(self):
         clock = FakeClock()
         hub = _hub(clock=clock)
-        hub.activate("plane")
-        hub.register_liveness("plane", lambda: False)  # 无活跃会话（僵持）
+        hub.activate("verticality")
+        hub.register_liveness("verticality", lambda: False)  # 无活跃会话（僵持）
         assert hub.reconcile() is None  # 宽限期内（启动窗口）不释放
         clock.advance(31.0)  # 过宽限
-        assert hub.reconcile() == "plane"
+        assert hub.reconcile() == "verticality"
         assert hub.active is None
 
     def test_dead_holder_unblocks_other_module_activate(self):
         clock = FakeClock()
         hub = _hub(clock=clock)
-        hub.activate("plane")
-        hub.register_liveness("plane", lambda: False)
+        hub.activate("verticality")
+        hub.register_liveness("verticality", lambda: False)
         clock.advance(31.0)
         hub.activate("verticality")  # 冲突路径先校正 → 僵持者被释放
         assert hub.active == "verticality"
@@ -188,8 +187,8 @@ class TestSessionLivenessAutoRelease:
         clock = FakeClock()
         hub = _hub(clock=clock)
         active = {"alive": True}
-        hub.activate("plane")
-        hub.register_liveness("plane", lambda: active["alive"])
+        hub.activate("verticality")
+        hub.register_liveness("verticality", lambda: active["alive"])
         clock.advance(3600.0)  # 活跃会话持有一小时
         assert hub.reconcile() is None  # probe True：绝不释放
         with pytest.raises(MotionBusyError):  # 他方 activate 仍被拒

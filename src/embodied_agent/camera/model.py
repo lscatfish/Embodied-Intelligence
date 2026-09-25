@@ -143,6 +143,11 @@ class GlobalCameraModel:
     reference_pose: RobotPose  # 标定基准拍照位姿（标准高度档的观察位示教位姿）
     anchor_touch_z: float  # 锚定面接触高度（米，触摸帧平面高度基准）
     quality: CameraModelQuality
+    # 世界系偏移校正（issue #1863）：像素→世界出口统一减去它（world_to_pixel 相应
+    # 加回，保持互逆）。来源 = 锚定触摸对心误差 e（斜角自检 2×2 精确反解）——修正
+    # 相机模型世界原点，从源头消除「视觉测量全带 +e / 抓取偏心 −e」的误差链。
+    # 缺省 (0,0) = 未校正；参与 to_dict → 内容指纹（改偏移即触发经验失效链）。
+    world_offset_mm: tuple[float, float] = (0.0, 0.0)
 
     # ─── 内核几何 ───
 
@@ -225,15 +230,27 @@ class GlobalCameraModel:
         plane_touch_z: float,
     ) -> list[tuple[float, float]]:
         """已去畸变像素 → 世界 mm（单点/批量/估高共用，避免重复去畸变）。"""
-        return self._intersect_with_matrix(self.columns_for(capture_pose, plane_touch_z), rectified)
+        return self._intersect_with_matrix(
+            self.columns_for(capture_pose, plane_touch_z), rectified, world_offset_xy=self.world_offset_mm
+        )
 
     @staticmethod
-    def _intersect_with_matrix(matrix: np.ndarray, rectified: np.ndarray) -> list[tuple[float, float]]:
-        """已组装单应矩阵 + 已去畸变像素 → 世界 mm（一切像素→世界求交的唯一实现）。"""
+    def _intersect_with_matrix(
+        matrix: np.ndarray,
+        rectified: np.ndarray,
+        *,
+        world_offset_xy: tuple[float, float] = (0.0, 0.0),
+    ) -> list[tuple[float, float]]:
+        """已组装单应矩阵 + 已去畸变像素 → 世界 mm（一切像素→世界求交的唯一实现）。
+
+        world_offset_xy（issue #1863）：世界系偏移校正——出口统一减去它（与
+        world_to_pixel 的加回互逆）；缺省 (0,0) 保持未校正语义。
+        """
         inv = np.linalg.inv(matrix)
         points = np.column_stack([rectified, np.ones(len(rectified))])
         world = (inv @ points.T).T
-        return [(float(p[0] / p[2]), float(p[1] / p[2])) for p in world]
+        offset_x, offset_y = world_offset_xy
+        return [(float(p[0] / p[2]) - offset_x, float(p[1] / p[2]) - offset_y) for p in world]
 
     def world_to_pixel(
         self,
@@ -243,9 +260,12 @@ class GlobalCameraModel:
         capture_pose: RobotPose,
         plane_touch_z: float,
     ) -> tuple[float, float]:
-        """世界 mm → 去畸变像素（重投影；标定残差与测试 oracle 共用）。"""
+        """世界 mm → 去畸变像素（重投影；标定残差与测试 oracle 共用）。
+
+        与 transform 互逆：入参先加回 world_offset_mm（issue #1863）。
+        """
         matrix = self.columns_for(capture_pose, plane_touch_z)
-        homog = matrix @ np.array([x_mm, y_mm, 1.0])
+        homog = matrix @ np.array([x_mm + self.world_offset_mm[0], y_mm + self.world_offset_mm[1], 1.0])
         return (float(homog[0] / homog[2]), float(homog[1] / homog[2]))
 
     def transform_angle(
@@ -311,7 +331,7 @@ class GlobalCameraModel:
             """假定平面高度下，该掩码面积对应的世界面积（mm²）。"""
             h3 = h3_base + (dz - (plane - self.anchor_touch_z)) * w
             matrix = np.column_stack([h1, h2, h3])
-            cx, cy = self._intersect_with_matrix(matrix, center_rect)[0]
+            cx, cy = self._intersect_with_matrix(matrix, center_rect, world_offset_xy=self.world_offset_mm)[0]
             # 质心世界点处世界→像素单应的 Jacobian（u = r0·p/r2·p 型透视除法）：
             # ∂(u,v)/∂(X,Y) 的行列式即局部面积缩放，世界面积 = 像素面积 / |detJ|
             r0, r1, r2 = matrix
@@ -336,7 +356,7 @@ class GlobalCameraModel:
     # ─── 序列化 ───
 
     def to_dict(self) -> dict:
-        return {
+        result = {
             "focal_px": self.focal_px,
             "principal_u": self.principal_u,
             "principal_v": self.principal_v,
@@ -354,6 +374,13 @@ class GlobalCameraModel:
                 "tier_count": self.quality.tier_count,
             },
         }
+        # 世界偏移（issue #1863）：非零才落键——「键出现语义即格式」（issue #399 同款，
+        # intrinsics_estimate 先例）：零偏移（未校正）不落键 → 与旧文件字节级兼容
+        # （load 重算内容 sha 用 to_dict，旧 golden/现场存量模型不受影响）；
+        # 键一旦出现即进内容指纹——改偏移 = 新指纹 = 依赖模型的旧经验自动失效。
+        if self.world_offset_mm != (0.0, 0.0):
+            result["world_offset_mm"] = [float(self.world_offset_mm[0]), float(self.world_offset_mm[1])]
+        return result
 
     @classmethod
     def from_dict(cls, data: dict) -> GlobalCameraModel:
@@ -375,6 +402,8 @@ class GlobalCameraModel:
             reference_pose=RobotPose.from_dict(data["reference_pose"]),
             anchor_touch_z=float(data["anchor_touch_z"]),
             quality=quality,
+            # issue #1863：旧 JSON 无该键读 (0,0)（未校正缺省，缺省兼容读）
+            world_offset_mm=tuple(float(v) for v in data.get("world_offset_mm", (0.0, 0.0))),
         )
 
     # ─── 标定求解 ───

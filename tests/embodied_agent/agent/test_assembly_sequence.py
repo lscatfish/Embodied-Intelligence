@@ -157,7 +157,7 @@ class SurfaceSequenceVision:
     # ─── 测量 ───
 
     async def measure_block_on_surface(
-        self, color, capture_pose, *, waypoint, geometry, surface, expected_xy, support=None
+        self, color, capture_pose, *, waypoint, geometry, surface, expected_xy, support=None, reference_angle_deg=None
     ):
         self.measure_calls.append((color, surface, expected_xy))
         failure = self._measure_failures.get(surface.value)
@@ -171,11 +171,17 @@ class SurfaceSequenceVision:
                 assessment=None,
                 failure=failure,
             )
+        # 世界自洽（#1892 角度门）：入槽复检（带槽角参照）的块与槽对齐；
+        # 承载复测（无参照）保持承载块常量角
+        if reference_angle_deg is not None:
+            angle = reference_angle_deg
+        else:
+            angle = SUPPORT_ANGLE if surface is ObservationSurface.SUPPORT_BLOCK else SOURCE_ANGLE
         obj = BlockObject(
             x=expected_xy[0],
             y=expected_xy[1],
             z=geometry.contact_z(surface),
-            angle=SUPPORT_ANGLE if surface is ObservationSurface.SUPPORT_BLOCK else SOURCE_ANGLE,
+            angle=angle,
             color=color,
             capture_pose=capture_pose,
         )
@@ -197,11 +203,11 @@ class SurfaceSequenceVision:
     def build_pick_target(self, block, *, press_m):
         return assemble_pick_target(block, press_m=press_m, table_touch_z=TABLE_TOUCH, block_height_m=BLOCK_HEIGHT)
 
-    def build_place_target(self, tray):
-        return assemble_place_target(tray, block_height_m=BLOCK_HEIGHT)
+    def build_place_target(self, tray, *, press_m=None):
+        return assemble_place_target(tray, block_height_m=BLOCK_HEIGHT, press_m=press_m)
 
-    def build_stack_target(self, support, *, geometry):
-        return stack_target(support, geometry)
+    def build_stack_target(self, support, *, geometry, press_m=None):
+        return stack_target(support, geometry, press_m=press_m)
 
 
 class _StackMotion(Task2Motion):
@@ -278,7 +284,7 @@ class TestTraySequence:
     @pytest.mark.asyncio
     async def test_recheck_failure_keeps_attempted_occupation(self):
         """S+H 复检失败：占用保留、不写位置、承载资格不提交（不得重放空位）。"""
-        scene = _make_env(SurfaceSequenceVision(measure_failures={"support_block": "out_of_tolerance"}))
+        scene = _make_env(SurfaceSequenceVision(measure_failures={"support_block": "position_out_of_tolerance"}))
 
         result = await scene.executor.execute(_TRAY_TASK, motion=scene.motion)
 
@@ -311,10 +317,13 @@ class TestTraySequence:
         assert scene.env.workspace.support_for_color("红") is not None  # S+H 证据 → 同色亦可承载
 
     @pytest.mark.asyncio
-    async def test_same_color_tray_recheck_unresolved_fails_honestly(self):
-        """等高同色入槽不可判定路：层判别区分不足（layer_unresolved）→ 复检诚实
-        失败，不 confirm_support、不冒充成功（占用保护保留）。"""
-        scene = _make_env(SurfaceSequenceVision(measure_failures={"support_block": "layer_unresolved"}))
+    async def test_same_color_tray_recheck_failed_stays_honest(self):
+        """等高同色入槽复检失败：不 confirm_support、不冒充成功（占用保护保留）。
+
+        注入类别取位置门——2026-09-24 起层判别退出失败判据，layer_unresolved 不再
+        是生产可产生的类别；同色块/托盘在层判别退役后由位置门裁决。
+        """
+        scene = _make_env(SurfaceSequenceVision(measure_failures={"support_block": "position_out_of_tolerance"}))
 
         result = await scene.executor.execute(
             AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="红"),
@@ -324,7 +333,7 @@ class TestTraySequence:
         assert result.failure is AssemblyStepFailure.PLACEMENT_FAILED
         ws = scene.env.workspace
         assert ws.is_tray_occupied("红")  # attempted 占用保留
-        assert ws.support_for_color("红") is None  # 层证据未过，承载资格不提交
+        assert ws.support_for_color("红") is None  # 复检未过，承载资格不提交
         assert "/fake/measure-support_block-failed.jpg" in result.recheck_image_paths
 
     @pytest.mark.asyncio

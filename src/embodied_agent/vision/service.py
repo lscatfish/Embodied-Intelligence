@@ -21,6 +21,7 @@ from embodied_agent.vision.backend import DetectBackend
 from embodied_agent.vision.capture import FrameSource
 from embodied_agent.vision.models import BlockObject, TrayObject, VisionObject
 from embodied_agent.vision.opencv.backend import (
+    PLANE_SLOT_BLOCK_TOP,
     PLANE_SLOT_FLOOR,
     CalibrationNotReadyError,
     OpenCVDetectBackend,
@@ -91,12 +92,19 @@ def assemble_pick_target(
     return replace(target, z=table_touch_z + block_height_m - press_m)
 
 
-def assemble_place_target(tray: TrayObject, *, block_height_m: float | None) -> PickTarget:
-    """放置目标高度组装（全触摸链）：z = 槽底(tray.z) + 块高；块高缺失 → 原 z 不动。"""
+def assemble_place_target(tray: TrayObject, *, block_height_m: float | None, press_m: float | None) -> PickTarget:
+    """放置目标高度组装（全触摸链）：z = 槽底(tray.z) + 块高 − 下压量。
+
+    块高缺失（VM/未标定）→ 基础目标原 z 不动；press_m=None（config 未传）
+    = 不下压但块高组装照常（既有行为，与 pick 侧 None 的「原 z 不动」不同：
+    place 的 VM 边界已由块高缺失承载，None 只缺省压深）。下压量由吸盘弹性
+    收缩吸收（与吸取侧同款物理语义）。
+    """
     target = tray.to_place_target()
     if block_height_m is None:
         return target
-    return replace(target, z=tray.z + block_height_m)
+    press = 0.0 if press_m is None else press_m
+    return replace(target, z=tray.z + block_height_m - press)
 
 
 def assemble_block_top_touch_z(table_touch_z: float | None, block_height_m: float | None) -> float | None:
@@ -295,6 +303,49 @@ class VisionService:
     def color_calibration_available(self) -> bool:
         """当前实际接线是否支持本地颜色标定。"""
         return self._opencv_backend is not None
+
+    def imaging_basis_available(self) -> bool:
+        """当前采图后端是否支持成像基准标定。
+
+        只有 MVS 直连采图能读相机节点；VM 采图的曝光/白平衡由 VisionMaster 内部
+        管理，PC 侧无节点可写（与颜色标定能力同款声明式判定）。
+        """
+        return bool(getattr(self._frame_source, "imaging_basis_available", False))
+
+    def _require_imaging_basis(self) -> None:
+        if not self.imaging_basis_available():
+            raise RuntimeError("当前采图后端不支持成像基准标定（需 MVS SDK 直连采图）")
+
+    def imaging_basis(self) -> dict | None:
+        """当前生效的成像基准（None = 自动档模式：相机连续自动 + 每拍先收敛）。"""
+        self._require_imaging_basis()
+        basis = self._frame_source.imaging_basis
+        return basis.to_dict() if basis is not None else None
+
+    async def calibrate_imaging_basis(self) -> dict:
+        """现场一次性标定并锁定成像基准（issue #1926 需求 A）。
+
+        用户主动触发；此刻相机应对着台面白纸/板面。标定后自动档关闭、全机位套用
+        这份固定值，颜色档案跨帧跨机位才长期有效。
+        """
+        self._require_imaging_basis()
+        basis = await self._frame_source.capture_imaging_basis()
+        if self._logger is not None:
+            self._logger.log(
+                "imaging_basis",
+                "calibrate",
+                f"成像基准已标定并锁定：曝光 {basis.exposure_us:.0f}µs / 增益 {basis.gain_db:.2f}dB / "
+                f"白平衡 R{basis.white_balance['Red']} G{basis.white_balance['Green']} B{basis.white_balance['Blue']}",
+            )
+        return basis.to_dict()
+
+    async def clear_imaging_basis(self) -> bool:
+        """删除成像基准档案并解锁定（回自动档模式）。返回是否原本存在档案。"""
+        self._require_imaging_basis()
+        removed = await self._frame_source.clear_imaging_basis()
+        if self._logger is not None and removed:
+            self._logger.log("imaging_basis", "clear", "成像基准已删除，相机回自动档模式")
+        return removed
 
     def position_prior_colors(self, required_colors: dict[str, set[str]]) -> dict[str, set[str]]:
         """返回各观察位可用于建立位置先验的颜色。
@@ -629,20 +680,26 @@ class VisionService:
     async def measure_placement(
         self, block_color: str, capture_pose: RobotPose, *, waypoint: str, expected_xy: tuple[float, float]
     ) -> PlacementMeasurement:
-        """落槽测量（逐检测估高；统一双帧复核，issue #193/#310）。
+        """落槽测量（落槽块顶已知平面；统一双帧复核，issue #193/#310）。
 
         生产放置确认与补偿学习共用的唯一落槽语义：同色块一局仅一块，
         最近点 + 槽位容差即结论。OpenCV 专属能力（调用方前置校验后端）。
         展示发布走既有 stage 机制：生产 stage 内发证据帧；补偿会话无 stage
         天然不推首页展示（#294 契约不变）。
+
+        解算平面 = 落槽块顶已知平面（槽底存档 + 块高，2026-09-25 红块事故修复）：
+        块在槽内高度物理已知，掩码面积亏蚀（反光/斑驳）只脏 z 通道，不再经偏轴
+        视差漏进 xy——修复前实测亏蚀 30% 下 xy 偏 ~9mm、z 低 ~52mm。存档缺省
+        （模块 2 未标定窗口期）降级回逐检测估高原路径。
         """
         backend = self._opencv_backend
         if backend is None:
             raise RuntimeError("落槽测量需要 OpenCV 后端（VM 后端无逐检测估高能力）")
+        plane = PLANE_SLOT_BLOCK_TOP if backend.slot_block_top_touch_z() is not None else None
         last_image_path: str | None = None
         for _ in range(2):
             try:
-                batches = await backend.detect_colors([block_color], waypoint, capture_pose)
+                batches = await backend.detect_colors([block_color], waypoint, capture_pose, plane=plane)
             except Exception:
                 self._publish_detection_failure()
                 raise
@@ -660,6 +717,10 @@ class VisionService:
             nearest = objects[nearest_index]
             distance = hypot(nearest.x - expected_xy[0], nearest.y - expected_xy[1])
             failure = None if distance <= _CONFIRM_SLOT_TOLERANCE_M else "out_of_tolerance"
+            if failure is not None:
+                self._log_recheck_failure(
+                    "落槽测量", expected_xy, nearest, distance, _CONFIRM_SLOT_TOLERANCE_M, failure
+                )
             return PlacementMeasurement(
                 measured=nearest,
                 distance_m=distance,
@@ -796,13 +857,21 @@ class VisionService:
         surface: ObservationSurface,
         expected_xy: tuple[float, float],
         support: SupportFootprint | None = None,
+        reference_angle_deg: float | None = None,
     ) -> SurfaceMeasurement:
         """表面测量（issue #1813）：检测 → 双帧复核 → 最近点 → 层判别 → 复检门。
 
-        复检门（SurfaceMeasurePolicy 构造注入，初始门 1mm/2°/1mm 越界容差）：
-        中心误差 ≤1mm；承载足迹在场时上层块角差 ≤2°（mod 90 语义）且四角
+        复检门（SurfaceMeasurePolicy 构造注入，中心门 10mm/角 2°/足迹 1mm）：
+        中心误差 ≤10mm；承载足迹在场时上层块角差 ≤2°（mod 90 语义）且四角
         全部落在承载足迹内——真实渲染/现场不达标必须报失败，不放宽到旧 20mm。
+        入槽复检经 reference_angle_deg 传当步槽建档角（issue #1892：槽/块两链
+        各自亚度级准，跨链比角有意义——+3° 级扭转若再发生第一步即拦下）。
         层判别证据不足返回 layer_unresolved，不升级成实测高度。
+
+        空检出受控回退（issue #1891/#1890）：档案链空检出时同帧两段复检——默认阈值
+        （default_prior）与档案范围放宽 aspect 的位置先验档（profile_prior，带世界
+        尺寸门）；expected±20mm 内唯一候选才采纳；无果维持原重拍复核与 not_detected
+        语义。
         """
         if surface is ObservationSurface.SLOT:
             raise ValueError("measure_block_on_surface 不接受 SLOT 表面（槽面印刷层无块可测）")
@@ -810,6 +879,7 @@ class VisionService:
         self.validate_geometry(geometry)
         policy = self._surface_measure_policy
         last_image_path: str | None = None
+        fallback_used: str | None = None
         for _ in range(2):
             try:
                 batch = await backend.detect_on_surface(
@@ -822,7 +892,30 @@ class VisionService:
             last_image_path = batch.image_path
             objects = batch.objects
             if not objects:
-                continue  # 空检出：重拍一帧复核（单帧漏检不误判，issue #193）
+                # 受控回退（issue #1891 + ADR 0030-4）：档案链空检出 → 默认阈值同帧
+                # 复检，全帧唯一候选即采纳（先验位置不再否决）；无果仍走重拍复核
+                fallback = await backend.detect_on_surface_default_prior(
+                    color,
+                    waypoint,
+                    capture_pose,
+                    geometry=geometry,
+                    surface=surface,
+                    image_path=batch.image_path,
+                )
+                if fallback is not None:
+                    batch = fallback
+                    objects = fallback.objects
+                    fallback_used = fallback.color_profile
+                    self._publish_batches({color: fallback})
+                    if self._logger is not None:
+                        self._logger.log(
+                            "vision",
+                            "default_prior_fallback",
+                            f"{color} 档案链空检出，默认阈值位置先验回退命中 "
+                            f"({objects[0].x * 1000:.1f},{objects[0].y * 1000:.1f})mm",
+                        )
+                else:
+                    continue  # 空检出：重拍一帧复核（单帧漏检不误判，issue #193）
             nearest_index = min(
                 range(len(objects)), key=lambda i: hypot(objects[i].x - expected_xy[0], objects[i].y - expected_xy[1])
             )
@@ -840,15 +933,31 @@ class VisionService:
                 policy=self._surface_evidence_policy,
             )
             failure = None
-            if assessment.status != "confirmed":
-                failure = "layer_unresolved"
-            elif distance > policy.center_tolerance_m:
-                failure = "out_of_tolerance"
+            if assessment.status != "confirmed" and self._logger is not None:
+                # 层判别只作诊断证据、不再当失败判据（2026-09-24 现场裁决）：层间
+                # 区分度 9%（S 与 S+H 差 29.5mm 高度）与实测散布同量级，判不出层
+                # 不等于放错——「块是否落在期望位」由位置门裁决。诊断量落日志可回溯
+                alternatives = " ".join(
+                    f"{name}={value * 1000:.2f}mm" for name, value in assessment.alternative_edge_errors_m.items()
+                )
+                self._logger.log(
+                    "vision",
+                    "layer_diagnostic",
+                    f"{color}@{surface.value} 层判别未确认（{assessment.reason}）："
+                    f"期望层 RMS {assessment.edge_error_m * 1000:.2f}mm 替代层 {alternatives or '无'}",
+                )
+            if distance > policy.center_tolerance_m:
+                failure = "position_out_of_tolerance"  # ADR 0030：位置门与角度门分立
             angle_delta: float | None = None
+            if failure is None and support is None and reference_angle_deg is not None:
+                # 入槽复检角度门（issue #1892）：块复检角 vs 当步槽建档角
+                angle_delta = stack_angle_delta_deg(wrapped.angle, reference_angle_deg)
+                if abs(angle_delta) > policy.angle_tolerance_deg:
+                    failure = "angle_out_of_tolerance"
             if failure is None and support is not None:
                 angle_delta = stack_angle_delta_deg(wrapped.angle, support.angle_deg)
                 if abs(angle_delta) > policy.angle_tolerance_deg:
-                    failure = "out_of_tolerance"
+                    failure = "angle_out_of_tolerance"
                 else:
                     corners_xy = project_footprint(
                         corners_px, capture_pose=capture_pose, geometry=geometry, surface=surface
@@ -858,6 +967,18 @@ class VisionService:
                         for corner in corners_xy
                     ):
                         failure = "out_of_footprint"
+            if failure is not None:
+                self._log_recheck_failure(
+                    "表面复检",
+                    expected_xy,
+                    nearest,
+                    distance,
+                    policy.center_tolerance_m,
+                    failure,
+                    angle_delta_deg=angle_delta,
+                    reference_angle_deg=reference_angle_deg,
+                    angle_tolerance_deg=policy.angle_tolerance_deg,
+                )
             return SurfaceMeasurement(
                 surface=surface,
                 selected=wrapped,
@@ -867,6 +988,7 @@ class VisionService:
                 assessment=assessment,
                 failure=failure,
                 angle_delta_deg=angle_delta,
+                fallback=fallback_used,
             )
         return SurfaceMeasurement(
             surface=surface,
@@ -876,6 +998,44 @@ class VisionService:
             distance_m=None,
             assessment=None,
             failure="not_detected",
+        )
+
+    def _log_recheck_failure(
+        self,
+        tag: str,
+        expected_xy: tuple[float, float],
+        measured,
+        distance_m: float,
+        tolerance_m: float,
+        failure: str,
+        *,
+        angle_delta_deg: float | None = None,
+        reference_angle_deg: float | None = None,
+        angle_tolerance_deg: float | None = None,
+    ) -> None:
+        """复检判失败的结构化日志（issue #1889 + #1921 补角度门字段）。
+
+        2026-09-21 实锤：114mm 假超差纯日志不可读，需三方交叉才能复原——
+        测错了对象（红托盘槽）与真放置偏差从日志上无从区分。
+        2026-09-24 实锤：五次停机全挂角度门，但日志只打距离四值，
+        「distance 2.1mm 容差门 10mm」字样误导排查——角度门触发时必须同时
+        打 angle_delta/参考角/角度门值（ADR 0030 影响面）。
+        """
+        if self._logger is None:
+            return
+        angle_note = ""
+        if angle_delta_deg is not None and reference_angle_deg is not None:
+            angle_note = (
+                f" angle_delta {angle_delta_deg:+.2f}° 参考角 {reference_angle_deg:+.2f}° "
+                f"角度门 {angle_tolerance_deg:.0f}°"
+            )
+        self._logger.log(
+            "vision",
+            "recheck_failed",
+            f"{tag}: failure={failure} "
+            f"expected ({expected_xy[0] * 1000:.1f},{expected_xy[1] * 1000:.1f})mm "
+            f"measured ({measured.x * 1000:.1f},{measured.y * 1000:.1f})mm "
+            f"distance {distance_m * 1000:.1f}mm 容差门 {tolerance_m * 1000:.0f}mm" + angle_note,
         )
 
     # ─── 原位/携带检查（issue #1813 工包 C：算法在 opencv/origin_inspection）───
@@ -963,6 +1123,15 @@ class VisionService:
         backend = self._opencv_backend
         return backend.slot_floor_touch_z() if backend is not None else None
 
+    def slot_block_top_touch_z(self) -> float | None:
+        """落槽块顶接触高度（槽底存档 + 块高；复检解算/归中已知平面，2026-09-25 红块事故）。
+
+        VM 后端/任一存档缺省返回 None——调用方降级回槽底/估高平面（模块 2 未
+        标定窗口期能力边界）。
+        """
+        backend = self._opencv_backend
+        return backend.slot_block_top_touch_z() if backend is not None else None
+
     def effective_model(self) -> GlobalCameraModel | None:
         """当前生效全局相机模型（backend 等效视图，含运行时畸变开关语义，#670 期 1）。
 
@@ -974,7 +1143,8 @@ class VisionService:
         return stored.model if stored is not None else None
 
     def block_height_m(self) -> float | None:
-        """块高（全触摸链差分：anchor 块顶触摸 − 盘面触摸，issue #660）；VM 后端返回 None。"""
+        """块高（全触摸链差分：anchor 块顶触摸 − 台面触摸，issue #660；锚定台面
+        口径 2026-09-25——标定块摆在工作台台面上）；VM 后端返回 None。"""
         backend = self._opencv_backend
         return backend.block_height_m() if backend is not None else None
 
@@ -995,16 +1165,23 @@ class VisionService:
             block_height_m=self.block_height_m(),
         )
 
-    def build_place_target(self, tray: TrayObject) -> PickTarget:
-        """放置目标组装：z = 槽底(tray.z) + 块高；块高缺失（VM/未标定）→ 原 z 不动。"""
-        return assemble_place_target(tray, block_height_m=self.block_height_m())
-
-    def build_stack_target(self, support: BlockObject, *, geometry: TaskGeometry) -> PickTarget:
-        """叠放目标组装（issue #1813）：z = 承载块顶接触高度 + 块高（放下时新块底贴
-        承载顶、杯尖在新块顶）。数学单点在 surface_geometry.stack_target（纯层）；
-        承载观测必须由同一 geometry 的 SUPPORT_BLOCK 表面解算产出（1e-9 字段契约）。
+    def build_place_target(self, tray: TrayObject, *, press_m: float | None = None) -> PickTarget:
+        """放置目标组装：z = 槽底(tray.z) + 块高 − press_m；块高缺失（VM/未标定）
+        → 原 z 不动，press_m 缺省 None = 不下压但组装照常。press_m 由调用方
+        显式传入（place_press_m 是 config 热更新量，本服务不持有 config；与
+        build_pick_target 同款取数口径，issue #637）。
         """
-        return stack_target(support, geometry)
+        return assemble_place_target(tray, block_height_m=self.block_height_m(), press_m=press_m)
+
+    def build_stack_target(
+        self, support: BlockObject, *, geometry: TaskGeometry, press_m: float | None = None
+    ) -> PickTarget:
+        """叠放目标组装（issue #1813）：z = 承载块顶接触高度 + 块高 − press_m（放下时
+        新块底贴承载顶、杯尖在新块顶；下压量同享 place_press_m，None = 不减组装照常）。
+        数学单点在 surface_geometry.stack_target（纯层）；承载观测必须由同一 geometry
+        的 SUPPORT_BLOCK 表面解算产出（1e-9 字段契约）。
+        """
+        return stack_target(support, geometry, press_m=press_m)
 
     def block_top_touch_z(self) -> float | None:
         """块顶接触高度 = 台面触摸 + 块高（issue #673 归中双拍平面口径）；任一缺失返回 None。"""

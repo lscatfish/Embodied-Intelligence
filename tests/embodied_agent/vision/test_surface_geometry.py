@@ -44,10 +44,11 @@ from embodied_agent.vision.surface_geometry import (  # noqa: E402
     support_footprint,
 )
 
-# 场景常数（与 camera_model_testkit.publish_synthetic_model 缺省存档同源）
-SLOT_TOUCH = ANCHOR_TOUCH - 0.03
-TABLE_TOUCH = 0.09
-BLOCK_HEIGHT = ANCHOR_TOUCH - SLOT_TOUCH
+# 场景常数（与 camera_model_testkit 缺省存档同源；锚定台面口径 2026-09-25：
+# 块高 = anchor − 台面 = 30mm，盘面 = 台面 + 托盘厚度 0.05）
+TABLE_TOUCH = ANCHOR_TOUCH - 0.03
+SLOT_TOUCH = TABLE_TOUCH + 0.05
+BLOCK_HEIGHT = ANCHOR_TOUCH - TABLE_TOUCH
 
 
 def _geometry(model: GlobalCameraModel | None = None, fingerprint: str = "fp-surface-l0") -> TaskGeometry:
@@ -121,12 +122,12 @@ class TestTaskGeometry:
             focal_px=FOCAL,
             image_size=(WIDTH, HEIGHT),
         )
-        # anchor_touch_z 不高于槽底（触摸链数据不自洽）
+        # anchor_touch_z 不高于台面（触摸链数据不自洽——块高判据随锚定台面口径走台面）
         with pytest.raises(ValueError, match="块高非正"):
             build_task_geometry(
                 StoredCameraModel(
                     model=model,
-                    plane_archives=PlaneArchives(slot_floor_touch_z=ANCHOR_TOUCH + 0.01, table_touch_z=TABLE_TOUCH),
+                    plane_archives=PlaneArchives(slot_floor_touch_z=SLOT_TOUCH, table_touch_z=ANCHOR_TOUCH + 0.01),
                     calibrated_at="",
                     revision_id="r",
                     content_sha256="c",
@@ -154,6 +155,22 @@ class TestStackTarget:
         assert target.y == pytest.approx(0.15)
         assert target.z == pytest.approx(geometry.contact_z(ObservationSurface.STACK_TOP))
         assert target.angle_deg == pytest.approx(12.0)
+
+    def test_stack_target_press_subtracts_shared_with_place(self):
+        """放置下压量（place_press_m）同享叠放：z = 承载顶 + 块高 − press；None = 不减组装照常。"""
+        geometry = _geometry()
+        support = BlockObject(
+            x=0.45,
+            y=0.15,
+            z=geometry.contact_z(ObservationSurface.SUPPORT_BLOCK),
+            angle=12.0,
+            color="红",
+            capture_pose=flange_pose(),
+        )
+        pressed = stack_target(support, geometry, press_m=0.004)
+        assert pressed.z == pytest.approx(geometry.contact_z(ObservationSurface.STACK_TOP) - 0.004)
+        unpressed = stack_target(support, geometry, press_m=None)
+        assert unpressed.z == pytest.approx(geometry.contact_z(ObservationSurface.STACK_TOP))
 
     def test_stack_target_rejects_mismatched_support_z(self):
         geometry = _geometry()
