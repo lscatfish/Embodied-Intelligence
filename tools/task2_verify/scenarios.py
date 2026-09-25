@@ -537,6 +537,66 @@ async def cal_push_learn_offset(ns, res) -> None:
     await _push_learn_run(ns, res, e_m=E_R2_M, selfcheck=False, name="cal_push_learn_offset")
 
 
+async def _bootstrap_run(ns, res, *, gen1_selfcheck: bool, name: str) -> None:
+    """从零两代自举共用体（无标定数据冷启动路径）：第一代手贴 3mm（§3.4 眼控
+    上界档）建模——自检开（world_offset 修正发布）或关（原始模型）；第二代用
+    第一代已发布模型对心贴块（#1942 路径），实测第二代锚点残偏 = 第一代误差向
+    模型对心路径的传递系数（≤0.3mm → 两代自举收敛；≈3mm → 1:1 传递不成立）。"""
+    reset_calib_scene(ns)
+    gen1 = await run_calibration(
+        ns.rig,
+        tmp_path=ns.base_dir / f"{name}_gen1",
+        recorder=ns.recorder,
+        anchor_e_m=E_EYEBALL_3MM_M,
+        selfcheck=gen1_selfcheck,
+    )
+    e1 = gen1["e_actual_mm"]
+    res.summary.append(
+        f"第一代（手贴 3mm 档 + 自检{'开' if gen1_selfcheck else '跳'}）：贴偏实测 "
+        f"({e1[0]:+.2f},{e1[1]:+.2f})mm，solved_e={gen1['solved_e_mm']}，"
+        f"world_offset={gen1['world_offset_mm']}"
+    )
+    reset_calib_scene(ns)
+    gen2 = await run_calibration(
+        ns.rig,
+        tmp_path=ns.base_dir / f"{name}_gen2",
+        recorder=ns.recorder,
+        selfcheck=True,
+        anchor_center_by_model=True,
+    )
+    e2 = gen2["e_actual_mm"]
+    res.summary.append(
+        f"第二代（第一代模型对心）：锚点残偏 ({e2[0]:+.2f},{e2[1]:+.2f})mm"
+        f"（|e|={math.hypot(*e2):.2f}），自检复核 solved_e={gen2['solved_e_mm']}，"
+        f"reproj={gen2['reprojection_error_px']:.1f}px"
+    )
+    res.summary.append(
+        f"传递系数 |e2|/|e1| = {math.hypot(*e2) / math.hypot(*e1):.2f}"
+        f"（{'两代自举收敛' if math.hypot(*e2) <= 0.3 else '第一代误差显著传给第二代对心'}）"
+    )
+    res.detail["bootstrap"] = {
+        "gen1_selfcheck": gen1_selfcheck,
+        "gen1_e_actual_mm": e1,
+        "gen1_solved_e_mm": gen1["solved_e_mm"],
+        "gen1_world_offset_mm": gen1["world_offset_mm"],
+        "gen2_e_actual_mm": e2,
+        "gen2_solved_e_mm": gen2["solved_e_mm"],
+        "gen2_world_offset_mm": gen2["world_offset_mm"],
+    }
+
+
+async def cal_bootstrap(ns, res) -> None:
+    """CAL-从零两代自举（首代自检修 e）：第一代手贴 3mm + 自检开 → 第二代模型
+    对心——「无标定数据冷启动」的自举收敛验证（自检 = 从零到有模型的 e 桥）。"""
+    await _bootstrap_run(ns, res, gen1_selfcheck=True, name="cal_bootstrap")
+
+
+async def cal_bootstrap_raw(ns, res) -> None:
+    """CAL-从零两代自举（首代跳自检）：第一代原始模型（e 未修正）对心第二代——
+    #1942 前提「store 里有修正过的模型」的边界实验（1:1 传递风险定量）。"""
+    await _bootstrap_run(ns, res, gen1_selfcheck=False, name="cal_bootstrap_raw")
+
+
 # ═══ 注册表（name → 描述 / rig 种类 / 场景函数） ═══
 
 SCENARIOS: dict[str, dict] = {
@@ -572,6 +632,16 @@ SCENARIOS: dict[str, dict] = {
         desc="标定分析：推压学习吸收（贴偏+跳自检）——常向量吃掉、e×旋转残留对照",
         rig="chain",
         fn=cal_push_learn_offset,
+    ),
+    "cal_bootstrap": dict(
+        desc="标定分析：从零两代自举（首代自检修 e）——第二代模型对心锚点残偏",
+        rig="chain",
+        fn=cal_bootstrap,
+    ),
+    "cal_bootstrap_raw": dict(
+        desc="标定分析：从零两代自举（首代跳自检）——原始模型 1:1 传递风险边界",
+        rig="chain",
+        fn=cal_bootstrap_raw,
     ),
     "f1_finals_single_stack": dict(
         desc="总决赛九块单叠放 1+1：orchestrator 全链", rig="finals", fn=f1_finals_single_stack
