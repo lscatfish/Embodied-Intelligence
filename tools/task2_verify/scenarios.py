@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
 from dataclasses import replace
 from pathlib import Path
 
@@ -42,6 +43,7 @@ from harness import (
     _load_report,
     _reset_scene,
     _tray_local_at,
+    _visible_slot_colors,
     reset_calib_scene,
     run_card,
     run_card_partial,
@@ -71,6 +73,12 @@ _ROT45_DEG = {
     BlockColor.BLUE: 45.0,
     BlockColor.PURPLE: -45.0,
 }
+
+# 复合矩阵任务几何：S3 局部可见偏移 + 5° 小角度（拍照不全 × 步间托盘扰动叠加）
+_MATRIX_TRAY_OFFSET = (-0.060, 0.105)
+_MATRIX_TRAY_YAW_DEG = 5.0
+# 用户口径：人眼可察觉误差阈值（评委目测判分红线，2026-09-25 裁决）
+_VISIBLE_ERR_MM = 0.8
 
 
 def _attach_rows(res, world, outcomes, *, tag: str) -> None:
@@ -691,6 +699,181 @@ async def cal_self_reference(ns, res) -> None:
     res.detail["self_reference"] = rows
 
 
+async def _matrix_arm(
+    ns,
+    res,
+    *,
+    arm: str,
+    label: str,
+    e_m: tuple[float, float],
+    selfcheck: bool,
+    discard_model: bool,
+    gen1_model: Path | None,
+    judge,
+) -> dict:
+    """复合矩阵单臂：恢复指定上一代模型（重标口径臂）→ 全新标定 → 复合任务
+    （拍照不全 + 步间托盘 judge 移动 + 六块 ±45°）→ 逐步误差 + 0.8mm 可见误差
+    计数。臂失败不拦矩阵：记入结果，场景末统一裁决。"""
+    result = {"arm": arm, "label": label, "selfcheck": selfcheck, "recenter": not discard_model, "ok": True}
+    try:
+        if gen1_model is not None:
+            shutil.copyfile(gen1_model, ns.rig.store.path)
+            ns.rig.backend.reload()
+        reset_calib_scene(ns)
+        calibration = await run_calibration(
+            ns.rig,
+            tmp_path=ns.base_dir / f"cal_matrix_{arm}",
+            recorder=ns.recorder,
+            anchor_e_m=e_m,
+            selfcheck=selfcheck,
+            discard_model=discard_model,
+        )
+        _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=_ROT45_DEG)
+        outcomes, _report = await run_card(ns, f"cal_matrix_{arm}", SIX_PLUS_ZERO, judge=judge)
+        _assert_card_honest(ns, outcomes, ns.rig.world, f"matrix_{arm}")
+        for step in outcomes:
+            assert step.image_evidence, f"matrix_{arm} seq={step.seq} 无图像证据（拍照证据链断裂）"
+        rows = placement_rows(ns.rig.world, outcomes)
+        stat = summarize_rows(rows)
+        visible = [r for r in rows if r.get("err_mm", 0) > _VISIBLE_ERR_MM]
+        failed_rows = [r for r in rows if r["status"] != "completed"]
+        recovered = sum(1 for o in outcomes if getattr(o, "recovery", None))
+        anchor_note = (
+            f" → 对心后锚点 ({calibration['anchor_after_locate_mm'][0]:+.2f},"
+            f"{calibration['anchor_after_locate_mm'][1]:+.2f})mm"
+            if not discard_model
+            else ""
+        )
+        res.summary.append(
+            f"{label}：贴偏 ({calibration['e_actual_mm'][0]:+.2f},{calibration['e_actual_mm'][1]:+.2f})mm{anchor_note}，"
+            f"自检 {'solved_e=' + str(calibration['solved_e_mm']) if selfcheck else '跳过'}，"
+            f"reproj={calibration['reprojection_error_px']:.1f}px；"
+            f"完成 {stat['completed']}/6（恢复路径 {recovered} 步），误差 "
+            f"均值 {stat['err_mean_mm']}mm / 最大 {stat['err_max_mm']}mm，"
+            f"超 {_VISIBLE_ERR_MM}mm 可见误差 {len(visible)}/6 步"
+            + (f"（seq {[r['seq'] for r in visible]}）" if visible else "")
+            + (f"；未完成步 {[(r['seq'], r['reason']) for r in failed_rows]}" if failed_rows else "")
+        )
+        e_phys = calibration["anchor_after_locate_mm"] if not discard_model else calibration["e_actual_mm"]
+        result.update(
+            calibration={
+                key: calibration[key]
+                for key in (
+                    "e_actual_mm",
+                    "anchor_after_locate_mm",
+                    "solved_e_mm",
+                    "world_offset_mm",
+                    "reprojection_error_px",
+                )
+            },
+            steps=rows,
+            err_mean_mm=stat["err_mean_mm"],
+            err_max_mm=stat["err_max_mm"],
+            visible_err_steps=len(visible),
+            recovery_steps=recovered,
+            pred_e_rot_mm=round(e_rotation_pred_mm(e_phys, 45.0), 2),
+        )
+    except BaseException as exc:  # 臂失败 = 该方案业务问题暴露，记录后继续其余臂
+        result.update(ok=False, error=f"{exc!r}")
+        res.summary.append(f"{label}：臂失败（业务问题暴露）{exc!r}")
+    return result
+
+
+async def cal_final_matrix(ns, res) -> None:
+    """CAL-最终复合对照矩阵：拍照不全（S3 局部可见几何 + 步间托盘 judge 移动
+    5° 小角度）× 六块 ±45° 旋转的最复合任务场景下，四种标定方案端到端对照——
+    直接一次标定 ± 45° 自检 × 模型对准（重标 #1942）± 45° 自检，逐步落点误差 +
+    0.8mm 人眼可见误差计数，验证最终结果。重标臂的上一代统一为臂 A 发布的
+    「首标+自检」修正模型（store 快照恢复，四臂口径一致互不污染）。"""
+    tray_local = _tray_local_at(ns, _MATRIX_TRAY_OFFSET, _MATRIX_TRAY_YAW_DEG)
+    main_vis = _visible_slot_colors(ns, TARGET_AREA_OBS, tray_local)
+    wide_vis = _visible_slot_colors(ns, "target_sub_1", tray_local)
+    assert len(main_vis) < 6, f"主位 {len(main_vis)}/6 全可见——拍照不全条件未成立"
+    assert set(main_vis) < set(wide_vis) and len(wide_vis) == 6, f"wide 位未补全：main={main_vis} wide={wide_vis}"
+    res.summary.append(
+        f"拍照不全契约：主位 {len(main_vis)}/6 槽（{main_vis}）→ wide 位 6/6 补全；"
+        f"步间 judge 托盘移动 offset={_MATRIX_TRAY_OFFSET}+{_MATRIX_TRAY_YAW_DEG}°，六块 ±45° 旋转"
+    )
+    tx, ty, tyaw = tray_local
+    judge = {1: (JudgeAction("before_target_observation", "tray", None, tx, ty, tyaw),)}
+
+    arms = [
+        await _matrix_arm(
+            ns,
+            res,
+            arm="A",
+            label="A 直接一次标定+45°自检",
+            e_m=E_R2_M,
+            selfcheck=True,
+            discard_model=True,
+            gen1_model=None,
+            judge=judge,
+        )
+    ]
+    gen1_model = ns.base_dir / "cal_matrix_gen1_model.json"
+    if arms[0]["ok"]:
+        shutil.copyfile(ns.rig.store.path, gen1_model)  # 臂 A 修正模型 = 重标臂的上一代
+    arms.append(
+        await _matrix_arm(
+            ns,
+            res,
+            arm="B",
+            label="B 直接一次标定（跳自检）",
+            e_m=E_R2_M,
+            selfcheck=False,
+            discard_model=True,
+            gen1_model=None,
+            judge=judge,
+        )
+    )
+    if not arms[0]["ok"]:
+        arms.append(
+            {"arm": "C", "label": "C 模型对准（跳自检）", "ok": False, "error": "上一代修正模型缺失（臂 A 失败）"}
+        )
+        arms.append(
+            {"arm": "D", "label": "D 模型对准+45°自检", "ok": False, "error": "上一代修正模型缺失（臂 A 失败）"}
+        )
+        res.summary.append("C/D 臂跳过：臂 A 失败无修正模型可作上一代")
+    else:
+        arms.append(
+            await _matrix_arm(
+                ns,
+                res,
+                arm="C",
+                label="C 模型对准（跳自检）",
+                e_m=E_R2_M,
+                selfcheck=False,
+                discard_model=False,
+                gen1_model=gen1_model,
+                judge=judge,
+            )
+        )
+        arms.append(
+            await _matrix_arm(
+                ns,
+                res,
+                arm="D",
+                label="D 模型对准+45°自检",
+                e_m=E_R2_M,
+                selfcheck=True,
+                discard_model=False,
+                gen1_model=gen1_model,
+                judge=judge,
+            )
+        )
+    res.detail["matrix"] = arms
+    res.summary.append(
+        "四臂对照（均值/最大/超0.8mm步数，mm）："
+        + "；".join(
+            f"{a['label']} " + (f"{a['err_mean_mm']}/{a['err_max_mm']}/{a['visible_err_steps']}" if a["ok"] else "失败")
+            for a in arms
+        )
+    )
+    failed = [a["label"] for a in arms if not a["ok"]]
+    if failed:
+        raise AssertionError(f"复合矩阵臂失败（业务问题暴露）：{failed}")
+
+
 # ═══ 注册表（name → 描述 / rig 种类 / 场景函数） ═══
 
 SCENARIOS: dict[str, dict] = {
@@ -753,6 +936,11 @@ SCENARIOS: dict[str, dict] = {
         desc="标定分析：9 点对准自指验证——同会话模型块心解算是否被手贴锚钉死",
         rig="chain",
         fn=cal_self_reference,
+    ),
+    "cal_final_matrix": dict(
+        desc="标定分析：最终复合对照矩阵——拍照不全+步间托盘移动+±45° 下 首标±自检 × 对心#1942±自检 四臂",
+        rig="chain",
+        fn=cal_final_matrix,
     ),
     "f1_finals_single_stack": dict(
         desc="总决赛九块单叠放 1+1：orchestrator 全链", rig="finals", fn=f1_finals_single_stack
