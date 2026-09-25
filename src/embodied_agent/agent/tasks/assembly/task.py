@@ -209,7 +209,7 @@ class AssemblyTaskRunner(BaseTask):
         # 3. 可选：3 点采样建图（CAPTURE_POSITIONS=3），与总起句播报并行
         board_alignment = BoardAlignResult.NOOP
         if ctx.config.capture_positions == 3:
-            await self._position_prior.build(result.tasks, motion=motion)
+            await self._position_prior.build(motion=motion)  # 恒全六槽建档（#1944），与卡内容无关
             self._cancel.checkpoint()
             # 板位姿锚点对齐（issue #273/#311）：板在开局前被重摆时，补偿经验先对齐再生产；
             # 纯比对计算（无运动无拍照），可与总起句播报并行；裁决归任务二工作区 aggregate。

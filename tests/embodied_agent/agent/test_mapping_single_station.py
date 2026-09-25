@@ -102,16 +102,11 @@ class TestSingleStationMappingOpenCV:
 
     @pytest.mark.asyncio
     async def test_missing_profile_skips_only_that_color(self, tmp_path):
-        """部分颜色有经验：已有档案照常建档，缺档案颜色单独跳过。"""
+        """部分颜色有经验：已有档案照常建档，缺档案颜色单独跳过（恒全六槽尝试，#1944）。"""
         ctx, robot, _ = _make_opencv_ctx(tmp_path, profile_colors={"RED", "GREEN"})
-        from embodied_agent.ai.models import AssemblyTask
 
         await make_prior_builder(ctx.robot, ctx.vision, ctx.workspace, ctx.log, cancel=ctx.cancel).build(
-            [
-                AssemblyTask(seq=1, block_color="橙", target_kind="tray", target_color="红"),
-                AssemblyTask(seq=2, block_color="蓝", target_kind="tray", target_color="绿"),
-            ],
-            motion=await ctx.motion.start_task2(),
+            motion=await ctx.motion.start_task2()
         )
 
         assert ctx.workspace.mapped_count() == 2

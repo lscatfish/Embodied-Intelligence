@@ -18,10 +18,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.agent.workspace import WorkspaceObject
-from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.robot.waypoint import pose_is_taught
 from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
-from robot_protocol.colors import TRAY_COLORS_ZH, to_zh
+from robot_protocol.colors import TRAY_COLORS_ZH
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import TARGET_AREA_OBS
 
@@ -117,24 +116,21 @@ class AssemblyPositionPriorBuilder:
 
     async def build(
         self,
-        tasks: list[AssemblyTask] | None = None,
         *,
         motion,
         stations: tuple[MappingStation, ...] | None = None,
     ) -> None:
         """目标区主观察位一帧六槽同帧全检,各槽位置 + 当帧框角写入任务二工作区。
 
-        ``tasks`` 缺省时扫描六色,供独立测试与诊断使用;正式任务传入解析后的
-        装配步骤,只建立本局涉及槽位的建档。``stations`` 缺省取
+        恒建全六槽（#1944）：板跟随重建整板刚体位姿至少需要 2 个锚点，「只建
+        本局涉及槽」曾让单槽小卡（总决赛 1+1 叠放）在裁判挪盘后单锚不可重建、
+        整卡 0/2；建档本就是一帧六色同拍，恒全建零额外成本。``stations`` 缺省取
         DEFAULT_TRAY_MAPPING_STATION(测试可注入其他示教站位)。没有可靠观测的
         颜色不写入,不阻断后续正式检测。同色多候选时取距既有先验最近者;
         无先验又有多候选则该槽不写入(不猜,issue #1864),其余槽照常。
         """
-        # 托盘六槽建档锁定 TRAY_COLORS_ZH（#1812：青/粉/棕无槽位，不得随九色词表污染槽集合）；
-        # 仅 target_kind=tray 的目标进槽建图（工包 E：block 目标叠放在承载块顶，无槽位）
-        tray_colors = (
-            {to_zh(task.target_color) for task in tasks if task.target_kind == "tray"} if tasks else set(TRAY_COLORS_ZH)
-        )
+        # 托盘六槽建档锁定 TRAY_COLORS_ZH（#1812：青/粉/棕无槽位，不得随九色词表污染槽集合）
+        tray_colors = set(TRAY_COLORS_ZH)
         if stations is None:
             station: MappingStation | None = DEFAULT_TRAY_MAPPING_STATION
         else:

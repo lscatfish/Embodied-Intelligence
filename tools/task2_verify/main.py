@@ -60,11 +60,16 @@ async def _run_selected(selected: list[str], out_dir: Path) -> list[ScenarioResu
     try:
         for name in selected:
             spec = SCENARIOS[name]
-            if spec["rig"] == "finals" and finals_ns is None:
-                print("[rig] 构建总决赛九块 rig（bj1-3 + 标定产物移植）…")
+            # finals 一场景一会话：补偿板锚等会话态跨场景会毒化后续开局对齐
+            # （R5 留下的旧锚曾让 F1 对齐到 -118mm/-13° 假世界、黄槽遍历不到全灭）
+            if spec["rig"] == "finals":
+                if finals_ns is not None:
+                    await finals_ns.ctx.announcer.close()
+                    await finals_ns.rig.aclose()
+                print(f"[rig] 构建总决赛九块 rig（bj1-3 + 标定产物移植，场景 {name} 专用）…")
                 t0 = time.time()
                 finals_ns = await build_finals_rig(
-                    chain_ns, runtime_root, rig_root / "finals", model_store_src=model_snapshot
+                    chain_ns, runtime_root, rig_root / f"finals_{name}", model_store_src=model_snapshot
                 )
                 print(f"[rig] finals rig 就绪（{time.time() - t0:.0f}s）")
             ns = finals_ns if spec["rig"] == "finals" else chain_ns

@@ -504,7 +504,7 @@ async def _push_learn_run(
         runner = task2_factory(ns.ctx)
         motion = await ns.ctx.motion.start_task2()
         ns.ctx.workspace.reset_game()
-        await _prior_builder(ns).build(list(SIX_PLUS_ZERO), motion=motion)
+        await _prior_builder(ns).build(motion=motion)
         rows = []
         for task in SIX_PLUS_ZERO:
             pose = await ns.rig.robot_service.get_pose()  # 观察位姿（放置族 heading）

@@ -187,7 +187,7 @@ async def run_parsed_tasks(
     workspace.reset_game()
     if trace is not None:
         await trace.emit("run_started", source="harness", payload={"steps": len(tasks)})
-    await prior_builder.build(list(tasks), motion=motion)
+    await prior_builder.build(motion=motion)
     outcomes = []
     total = len(tasks)
     for task in tasks:
@@ -565,6 +565,7 @@ async def run_card(ns, scene_name: str, tasks, *, judge=None) -> tuple:
     """清局 → 开局建图 → 逐条 execute_one（生产编排）；产出 (outcomes, report)。
     trace/evidence 落 ns.base_dir/<scene_name>/。"""
     scene_dir = ns.base_dir / scene_name
+    original_evidence = ns.ctx.evidence
     ns.ctx.evidence = EvidenceStore(str(scene_dir / "evidence"))
     runner = task2_factory(ns.ctx)
     motion = await ns.ctx.motion.start_task2()
@@ -597,6 +598,7 @@ async def run_card(ns, scene_name: str, tasks, *, judge=None) -> tuple:
         _fail_with_diagnostics(ns, (), ns.rig.world, f"驱动异常中止：{exc!r}\n{traceback.format_exc()}")
     finally:
         await trace.close()
+        ns.ctx.evidence = original_evidence  # 场景隔离：共享 ns 下不带走证据目录（F1 同 rig 复跑实测）
     report = summarize_steps(len(tasks), outcomes)
     summary = {
         "status": report.status.value,
@@ -623,12 +625,13 @@ def _completed(outcomes) -> dict[str, str]:
 async def run_card_partial(ns, scene_name: str, tasks, *, judge=None) -> tuple[tuple, object | None]:
     """逐步执行直到中止（诚实 halted 场景）：捕获 HaltRequired 返回部分结果不断卡。"""
     scene_dir = ns.base_dir / scene_name
+    original_evidence = ns.ctx.evidence
     ns.ctx.evidence = EvidenceStore(str(scene_dir / "evidence"))
     runner = task2_factory(ns.ctx)
     motion = await ns.ctx.motion.start_task2()
     trace = E2ETraceWriter(scene_dir / "trace.jsonl", run_id=scene_name, layout="bj1")
     ns.ctx.workspace.reset_game()
-    await _prior_builder(ns).build(list(tasks), motion=motion)
+    await _prior_builder(ns).build(motion=motion)
     outcomes = []
     halted = None
     try:
@@ -642,6 +645,7 @@ async def run_card_partial(ns, scene_name: str, tasks, *, judge=None) -> tuple[t
                 break
     finally:
         await trace.close()
+        ns.ctx.evidence = original_evidence  # 场景隔离：同 run_card
     return tuple(outcomes), halted
 
 
