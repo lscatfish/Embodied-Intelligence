@@ -430,6 +430,88 @@ async def cal_model_center_skip(ns, res) -> None:
     await _cal_scenario(ns, res, name="cal_model_center_skip", e_m=(0.0, 0.0), selfcheck=False, center_by_model=True)
 
 
+async def cal_push_learn(ns, res) -> None:
+    """CAL-推压学习吸收（#1939 ①B 路径实测）：真实补偿经验链（PlacementCompensationStore
+    + CompensationExperience + EMA 门控估计器）+ 校正栈 provider 接进 rig，六步逐步
+    「放置→复检残差→喂 −残差（生产 _learn 同款数学）→下一步生效」——看底噪能否被吸收。
+
+    生产语义要点（复刻自补偿会话）：学习只在会话里发生（任务侧只消费不学习）；
+    修正经 robot 校正栈按 tray_key + 指纹绑定生效——重标定即清零（#659）。
+    残差口径：块终态 − 槽心真值（基系；对准锚定下 ≈ 生产「复检实测 − 放置命令」）。
+    """
+    from harness import _prior_builder
+
+    from embodied_agent.agent.evidence import EvidenceStore
+    from embodied_agent.agent.registry import task2_factory
+    from embodied_agent.calibration.compensation.experience import CompensationExperience
+    from embodied_agent.calibration.compensation.session import resolve_calibration_fingerprints
+    from embodied_agent.calibration.compensation.store import PlacementCompensationStore
+    from embodied_agent.robot.placement.composition import PlacementCorrectionStack
+    from robot_protocol.compensation_math import PlaceHeadingFrame, ToolPushCorrection
+
+    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=_ROT45_DEG)
+    store = PlacementCompensationStore(ns.base_dir / "push_learn_comp")
+    experience = CompensationExperience(store)
+    fingerprints = resolve_calibration_fingerprints(ns.rig.store)
+
+    def _stack(tray_key=None):
+        state = experience.current
+        if not tray_key or not state.is_bound_to(fingerprints):
+            return PlacementCorrectionStack()
+        return PlacementCorrectionStack(tool_push_correction=state.tool_push_estimator.correction)
+
+    ns.rig.robot_service.set_placement_correction_stack_provider(_stack)
+    try:
+        ns.ctx.evidence = EvidenceStore(str(ns.base_dir / "cal_push_learn/evidence"))
+        runner = task2_factory(ns.ctx)
+        motion = await ns.ctx.motion.start_task2()
+        ns.ctx.workspace.reset_game()
+        await _prior_builder(ns).build(list(SIX_PLUS_ZERO), motion=motion)
+        rows = []
+        for task in SIX_PLUS_ZERO:
+            pose = await ns.rig.robot_service.get_pose()  # 观察位姿（放置族 heading）
+            outcome = await runner.execute_one(task, len(SIX_PLUS_ZERO), motion=motion)
+            row = {"seq": task.seq, "src": task.block_color, "tgt": task.target_color, "status": outcome.status}
+            if outcome.status == "completed":
+                block = next(b for b in ns.rig.world.blocks if to_zh(b.color.value) == task.block_color)
+                slot_color = next(c for c in SLOT_COLORS if to_zh(c.value) == task.target_color)
+                sx, sy = ns.rig.world.table_to_base(*ns.rig.world.tray.slot_center(slot_color))
+                p = ns.rig.world.block_pose(block)
+                dx, dy = p.x - sx, p.y - sy
+                row["err_mm"] = round(math.hypot(dx, dy) * 1000, 3)
+                # 生产 _learn 同款：喂 −残差（放置朝向系）
+                forward_m, left_m = PlaceHeadingFrame.from_quaternion(pose.quaternion).world_to_heading((-dx, -dy))
+                accepted, _state = await experience.record_observation(
+                    yaw_sample_deg=None,
+                    fingerprints=fingerprints,
+                    tool_push_increment=ToolPushCorrection(forward_m=forward_m, left_m=left_m),
+                )
+                row["learned"] = accepted
+                correction = experience.current.tool_push_estimator.correction
+                row["push_correction_mm"] = round(math.hypot(correction.forward_m, correction.left_m) * 1000, 3)
+            else:
+                row["reason"] = outcome.reason
+            rows.append(row)
+            print(f"    步{task.seq} {task.block_color}→{task.target_color}: {row}")
+    finally:
+        # 解除注入（空栈），防污染后续场景
+        ns.rig.robot_service.set_placement_correction_stack_provider(lambda tray_key=None: PlacementCorrectionStack())
+    res.detail["steps"] = rows
+    completed = [r["err_mm"] for r in rows if "err_mm" in r]
+    if completed:
+        res.summary.append(
+            f"六步逐步误差 {[r.get('err_mm') for r in rows]}；末步推压修正量 {rows[-1].get('push_correction_mm')}mm"
+        )
+        head = sum(completed[:2]) / 2
+        tail = sum(completed[-2:]) / 2
+        res.summary.append(
+            f"前两步均值 {head:.2f}mm → 末两步均值 {tail:.2f}mm，修正量收敛 "
+            f"{rows[-1].get('push_correction_mm')}mm ≈ 底噪 0.65"
+            f"（{'吸收' if tail < head * 0.75 else '未明显吸收'}）"
+        )
+    res.detail["fingerprints"] = {k: v[:16] for k, v in fingerprints.items()}
+
+
 # ═══ 注册表（name → 描述 / rig 种类 / 场景函数） ═══
 
 SCENARIOS: dict[str, dict] = {
@@ -455,6 +537,9 @@ SCENARIOS: dict[str, dict] = {
     ),
     "cal_model_center_skip": dict(
         desc="标定分析：老模型对心（零安装假设）+ 跳自检——治本路径", rig="chain", fn=cal_model_center_skip
+    ),
+    "cal_push_learn": dict(
+        desc="标定分析：推压学习吸收底噪——真实补偿链逐步学习（#1939 ①B）", rig="chain", fn=cal_push_learn
     ),
     "f1_finals_single_stack": dict(
         desc="总决赛九块单叠放 1+1：orchestrator 全链", rig="finals", fn=f1_finals_single_stack
