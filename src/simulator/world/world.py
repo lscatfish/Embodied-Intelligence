@@ -41,7 +41,7 @@ import math
 import random
 import threading
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from robot_protocol.limits import AUBO_I5_WORK_RADIUS_M
@@ -127,6 +127,12 @@ FENCE_WALL_BODIES: dict[str, tuple[float, float]] = {
 # release 删 weld 后给方块自由落体/沉降的引擎步数（500 步 = 1s 仿真）：
 # 从 hover 高度（~0.2m）松手落地 + 静止足够（自由落体 0.17s ≈ 85 步，余量给弹跳/滑动）
 RELEASE_SETTLE_STEPS = 500
+# 泵关脱附余量（米）：release 解焊后引擎侧法兰抬离量 = 当前压缩量 + 本余量——
+# 建模真实「泵关→密封即刻失效→残压泄放→臂上升带走杯唇」的耦合断开（#1939
+# 用户实测澄清：完全接触后释放从不沿杆推块）。不触 toolhead.flange 簿记
+# （GETPOSE 读簿记），业务下一 move 命令自然接管引擎 mocap。无此脱附则压着
+# 释放时沉降步里块被压缩弹簧沿斜轴多推 ~0.7mm（实机从未观测的假动作）。
+RELEASE_SEAL_BREAK_M = 0.001
 # rematerialize 重建后写回位姿再沉降的引擎步数（500 步 = 1s 仿真，与 release/randomize
 # 沉降同量级）：重建前若世界处于静止态，写回即稳定，沉降是消解微小初始不一致的余量；
 # reset 复用重物化路径时传 0（恢复精确默认布局——对外 snapshot 字段口径与
@@ -1096,6 +1102,18 @@ class SimWorld:
                 self.physics.unweld(SUCTION_BODY, self.block_body(block))
                 self.toolhead.holding = None
                 block.state = BlockState.ON_TABLE
+                # 泵关脱附（#1939，2026-09-25 用户实测澄清：完全接触后释放从不
+                # 出现沿杆推块）：真实时序 = 泵关→密封失效（耦合即刻断）→残压泄放
+                # →臂上升带走杯唇。滑块瞬移回弹压不回去（弹簧把 qpos 弹回 rest），
+                # 唯一忠实解耦 = 引擎侧把法兰 mocap 抬离「当前压缩量 + 余量」，
+                # 杯唇离开块面后沉降步里块只受重力——不触 toolhead.flange 簿记
+                # （GETPOSE 读簿记；业务下一 move 命令接管引擎 mocap，真实臂升）。
+                compression = self.physics.get_spring_compression(SUCTION_BODY)
+                if compression > 0.0:
+                    self.physics.set_mocap(
+                        FLANGE_BODY,
+                        replace(self.toolhead.flange, z=self.toolhead.flange.z + compression + RELEASE_SEAL_BREAK_M),
+                    )
             # 自由落体沉降：落定后方块 x/y/yaw/z 由引擎位姿投影（step 内部 refresh；
             # 泵已关、持有已清，step 内的 _evaluate_suction 直接返回零开销）
             self.step(RELEASE_SETTLE_STEPS)

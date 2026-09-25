@@ -126,13 +126,21 @@ def test_tilted_grip_carry_settles_half_height_shift() -> None:
     assert world.grip() is block
     target_x, target_y = -0.10, 0.10  # 干净放置目标（工作台系）
     tx, ty = world.table_to_base(target_x, target_y)
-    # 贴放高度 = 生产放置 z 语义（零压缩接触：块顶 0.03 + 静止长 0.06）——在抓取
-    # 下压高度（GRIP_Z 压 20mm）释放会让弹簧回弹沿斜轴把块推偏，非业务行为
-    _descend_to(world, tx, ty, GRIP_Z + 0.02)
-    assert world.release() is not None
-    world.step(3000)
-    shift = math.hypot(block.x - target_x, block.y - target_y) * 1000
-    expected = (_BLOCK_HEIGHT_M / 2) * math.sin(math.radians(2.4)) * 1000
-    assert _TOL_MM * 6 <= shift <= expected + 0.35, (
-        f"携带放置沉降位移 {shift:.2f}mm 偏离机理预测 {expected:.2f}mm（底噪保真被破坏）"
-    )
+    # 业务包络内的两种放置高度：贴放（任务放置 z 语义：块顶 0.03 + 静止长 0.06）
+    # 与自检舞步压深 4mm（SELF_CHECK_PRESS_M）。「沿杆推」假动作 = 压深×sinτ
+    # （20mm 深压 → 0.83mm，实机被密封唇剪切顺从吸收、从未观测；业务最深
+    # 4mm → ≈0.12mm）——释放须落在 (h/2)sinτ 邻域，超出即「泵关脱附失效」
+    # （解焊后法兰抬离压缩量+余量，杯唇离面，块只受重力沉降）
+    for place_z in (GRIP_Z + 0.02, GRIP_Z + 0.016):
+        _descend_to(world, tx, ty, place_z)
+        assert world.release() is not None
+        world.step(3000)
+        shift = math.hypot(block.x - target_x, block.y - target_y) * 1000
+        expected = (_BLOCK_HEIGHT_M / 2) * math.sin(math.radians(2.4)) * 1000
+        assert _TOL_MM * 6 <= shift <= expected + 0.35, (
+            f"放置法兰 z={place_z:.3f} 沉降位移 {shift:.2f}mm 偏离机理预测 {expected:.2f}mm"
+            "（沿杆推假动作回归——泵关脱附失效）"
+        )
+        # 重新吸附回位做第二档高度（回到抓取位再吸）
+        _descend_to(world, tx, ty, GRIP_Z)
+        assert world.grip() is block
