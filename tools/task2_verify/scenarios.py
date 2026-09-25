@@ -437,7 +437,9 @@ async def cal_model_center_skip(ns, res) -> None:
     await _cal_scenario(ns, res, name="cal_model_center_skip", e_m=E_R2_M, selfcheck=False, discard_model=False)
 
 
-async def _push_learn_run(ns, res, *, e_m: tuple[float, float], selfcheck: bool, name: str) -> None:
+async def _push_learn_run(
+    ns, res, *, e_m: tuple[float, float], selfcheck: bool, name: str, discard_model: bool = True
+) -> None:
     """推压学习吸收共用体（#1939 ①B）：可选注入贴偏重标 → 真实补偿链（PlacementCompensationStore
     + CompensationExperience + EMA 门控估计器）+ 校正栈 provider 接进 rig，六步逐步
     「放置→复检残差→喂 −残差（生产 _learn 同款数学）→下一步生效」——看底噪能否被吸收。
@@ -456,7 +458,7 @@ async def _push_learn_run(ns, res, *, e_m: tuple[float, float], selfcheck: bool,
     from embodied_agent.robot.placement.composition import PlacementCorrectionStack
     from robot_protocol.compensation_math import PlaceHeadingFrame, ToolPushCorrection
 
-    if e_m != (0.0, 0.0) or not selfcheck:
+    if e_m != (0.0, 0.0) or not selfcheck or not discard_model:
         reset_calib_scene(ns)  # 标定场景：bj1 原位形（绿块回板上）
         calibration = await run_calibration(
             ns.rig,
@@ -464,9 +466,11 @@ async def _push_learn_run(ns, res, *, e_m: tuple[float, float], selfcheck: bool,
             recorder=ns.recorder,
             anchor_e_m=e_m,
             selfcheck=selfcheck,
+            discard_model=discard_model,
         )
         res.detail["calibration"] = {
             "e_actual_mm": calibration["e_actual_mm"],
+            "anchor_after_locate_mm": calibration["anchor_after_locate_mm"],
             "solved_e_mm": calibration["solved_e_mm"],
             "world_offset_mm": calibration["world_offset_mm"],
         }
@@ -536,6 +540,13 @@ async def _push_learn_run(ns, res, *, e_m: tuple[float, float], selfcheck: bool,
 async def cal_push_learn(ns, res) -> None:
     """CAL-推压学习吸收（对准 e≈0）：底噪物理在场，六步逐步学习。"""
     await _push_learn_run(ns, res, e_m=(0.0, 0.0), selfcheck=True, name="cal_push_learn")
+
+
+async def cal_push_learn_recenter(ns, res) -> None:
+    """CAL-全升级管线（对心 + 自检 + 学习）：重标口径粗贴由 #1942 生产对心重贴、
+    自检修残余、六步逐步学习吃底噪——当前管线的完整上限实测（执行误差+吸盘
+    倾角全开）。"""
+    await _push_learn_run(ns, res, e_m=E_R2_M, selfcheck=True, name="cal_push_learn_recenter", discard_model=False)
 
 
 async def cal_push_learn_offset(ns, res) -> None:
@@ -722,6 +733,11 @@ SCENARIOS: dict[str, dict] = {
         desc="标定分析：推压学习吸收（贴偏+自检开）——实机推荐工作流全链",
         rig="chain",
         fn=cal_push_learn_selfcheck,
+    ),
+    "cal_push_learn_recenter": dict(
+        desc="标定分析：全升级管线（对心+自检+学习）——当前管线完整上限",
+        rig="chain",
+        fn=cal_push_learn_recenter,
     ),
     "cal_bootstrap": dict(
         desc="标定分析：从零两代自举（首代自检修 e）——第二代模型对心锚点残偏",
