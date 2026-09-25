@@ -983,7 +983,12 @@ class SimWorld:
         half_edge, half_height = block.edge / 2.0, block.height / 2.0
         min_corner_z = min(
             rotated[2][0] * cx + rotated[2][1] * cy + rotated[2][2] * -half_height
-            for cx, cy in ((-half_edge, -half_edge), (half_edge, -half_edge), (half_edge, half_edge), (-half_edge, half_edge))
+            for cx, cy in (
+                (-half_edge, -half_edge),
+                (half_edge, -half_edge),
+                (half_edge, half_edge),
+                (-half_edge, half_edge),
+            )
         )
         bottom_old = pose.z - half_height  # 平放底面高（倾斜前）
         self.physics.set_pose(
