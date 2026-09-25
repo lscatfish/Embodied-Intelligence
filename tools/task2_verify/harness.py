@@ -708,6 +708,22 @@ def _visible_slot_colors(ns, station_waypoint: str, tray_local: tuple[float, flo
     return visible
 
 
+def _block_corners_visible(ns, station_waypoint: str, base_xy: tuple[float, float], yaw_deg: float) -> bool:
+    """台面方块顶四角投影是否完整落帧（≥5px 余量）——源区「合理可见性」契约用。"""
+    world = ns.rig.world
+    pose = _waypoint_pose(ns, station_waypoint)
+    cam = VirtualCamera(horizontal_fov_deg=ns.fov_deg)
+    view = cam.view_from_toolhead(replace(world.toolhead, flange=pose))
+    half = BLOCK_EDGE / 2.0
+    c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+    for dx, dy in ((-half, -half), (half, -half), (half, half), (-half, half)):
+        wx, wy = base_xy[0] + c * dx - s * dy, base_xy[1] + s * dx + c * dy
+        pixel = cam.project(view, (wx, wy, DEFAULT_BLOCK_HEIGHT))
+        if pixel is None or not (5.0 <= pixel[0] <= 3072 - 5.0 and 5.0 <= pixel[1] <= 2048 - 5.0):
+            return False
+    return True
+
+
 def _assert_partial_visibility(
     ns, tray_local: tuple[float, float, float], *, expected_main: int, expected_wide: int
 ) -> None:

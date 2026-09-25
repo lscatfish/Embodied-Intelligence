@@ -36,7 +36,10 @@ from harness import (
     _assert_placed_accuracy,
     _assert_slot_detection_async,
     _assert_slot_grid_truth,
+    _base_to_local,
+    _block_corners_visible,
     _block_top_frame_margins,
+    _camera_xy,
     _completed,
     _decoy_block_pose,
     _load_assembly_json,
@@ -44,6 +47,7 @@ from harness import (
     _reset_scene,
     _tray_local_at,
     _visible_slot_colors,
+    _waypoint_pose,
     reset_calib_scene,
     run_card,
     run_card_partial,
@@ -874,6 +878,174 @@ async def cal_final_matrix(ns, res) -> None:
         raise AssertionError(f"复合矩阵臂失败（业务问题暴露）：{failed}")
 
 
+# ═══ 鲁棒性 R 系列（用户裁决 2026-09-26：合理强度上压——一切目标/块至少一个
+# 站位四角可见，物理可解；契约断言先行，超出「wide 位 6/6 / 某源站位可见」即红） ═══
+
+_SOURCE_STATIONS = ("source_area_obs", "source_sub_1", "source_sub_2")
+_TARGET_STATIONS = (TARGET_AREA_OBS, "target_sub_1")
+
+# R1/R4 托盘连续扰动位（基系偏移, yaw°, 主位槽数上限）：seq1 局部可见+5°、
+# seq3 换向 −8°、seq5 回正——三档全锁 wide 位 6/6 可恢复
+_R1_TRAY_MOVES = {
+    1: ((-0.060, 0.105), 5.0, 5),
+    3: ((-0.080, -0.040), -8.0, 5),
+    5: ((0.0, 0.0), 0.0, None),
+}
+
+# R4 硬角度混合（0/±44 之间各档都占）
+_R4_RZ_DEG = {
+    BlockColor.RED: 44.0,
+    BlockColor.ORANGE: -38.0,
+    BlockColor.YELLOW: 25.0,
+    BlockColor.GREEN: -15.0,
+    BlockColor.BLUE: 8.0,
+    BlockColor.PURPLE: -44.0,
+}
+
+
+def _assert_tray_recoverable(ns, tag: str, tray_local: tuple[float, float, float], *, max_main: int | None):
+    """托盘位置合理性契约。max_main 给定：wide 位 6/6（物理可解）且主位 ≤ max_main（拍不全成立）；
+    None = 回正位契约：主位 6/6 全见（建图位，步内无需恢复）。"""
+    main_vis = _visible_slot_colors(ns, TARGET_AREA_OBS, tray_local)
+    if max_main is None:
+        assert len(main_vis) == 6, f"{tag}：回正位主位 {len(main_vis)}/6——回正契约未成立"
+        return main_vis
+    wide_vis = _visible_slot_colors(ns, "target_sub_1", tray_local)
+    assert len(wide_vis) == 6, f"{tag}：wide 位仅 {len(wide_vis)}/6（{wide_vis}）——超出合理范围（物理不可解）"
+    assert len(main_vis) <= max_main, f"{tag}：主位 {len(main_vis)} 槽可见 > {max_main}——拍不全条件未成立"
+    return main_vis
+
+
+def _push_source_block(ns, color: BlockColor, offset_base: tuple[float, float], yaw_deg: float) -> None:
+    """把源区块摆到主位落点 + 基系偏移处（散摆扩展：主位外/子站位内由场景契约锁）。"""
+    world = ns.rig.world
+    src_cam = _camera_xy(world, _waypoint_pose(ns, SOURCE_AREA_OBS))
+    lx, ly = _base_to_local(world, src_cam[0] + offset_base[0], src_cam[1] + offset_base[1])
+    block = next(b for b in world.blocks if b.color is color)
+    world.set_block_pose(block, lx, ly, math.radians(yaw_deg))
+    world.step(10)
+
+
+def _assert_blocks_recoverable(ns, tag: str) -> dict[str, list[str]]:
+    """源区合理可见性契约：每块至少一个源站位四角全见；返回 {块色: 可见站位}。"""
+    world = ns.rig.world
+    report: dict[str, list[str]] = {}
+    for color in SLOT_COLORS:
+        pose3d = world.block_pose(next(b for b in world.blocks if b.color is color))
+        stations = [
+            station
+            for station in _SOURCE_STATIONS
+            if _block_corners_visible(ns, station, (pose3d.x, pose3d.y), math.degrees(pose3d.rz))
+        ]
+        assert stations, f"{tag}：{color.value} 块所有源站位都拍不到——超出合理范围（物理不可解）"
+        report[color.value] = stations
+    return report
+
+
+def _nudge_block_action(ns, color_en: str, offset_base: tuple[float, float], yaw_deg: float):
+    """裁判搬块动作（换位换角）+ 该位置「某源站位可见」契约预检。"""
+    world = ns.rig.world
+    src_cam = _camera_xy(world, _waypoint_pose(ns, SOURCE_AREA_OBS))
+    base_xy = (src_cam[0] + offset_base[0], src_cam[1] + offset_base[1])
+    assert any(_block_corners_visible(ns, station, base_xy, yaw_deg) for station in _SOURCE_STATIONS), (
+        f"搬运目标位 {offset_base} 所有源站位都拍不到——超出合理范围（物理不可解）"
+    )
+    lx, ly = _base_to_local(world, *base_xy)
+    return JudgeAction("before_target_observation", "block", color_en, lx, ly, math.radians(yaw_deg))
+
+
+def _tray_judge_moves(ns, res, moves: dict, *, tag: str) -> dict:
+    """托盘多步间扰动动作构造（每档位置先锁合理性契约并留摘要行）。"""
+    judge = {}
+    for seq, (offset, yaw_deg, max_main) in moves.items():
+        tray_local = _tray_local_at(ns, offset, yaw_deg)
+        main_vis = _assert_tray_recoverable(ns, f"{tag} 挪动(seq{seq})", tray_local, max_main=max_main)
+        res.summary.append(f"{tag} seq{seq} 挪动位：主位 {len(main_vis)}/6 槽（offset={offset}, yaw={yaw_deg:+.0f}°）")
+        judge[seq] = (JudgeAction("before_target_observation", "tray", None, *tray_local),)
+    return judge
+
+
+async def r1_triple_tray_judge(ns, res) -> None:
+    """R1 连续三步间托盘扰动：seq1 前局部可见偏移+5°、seq3 前换向偏移−8°、seq5 前
+    回正（含已入槽块钢体随动）——反复触发板跟随/局部可见恢复；六块 ±45°。"""
+    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=_ROT45_DEG)
+    judge = _tray_judge_moves(ns, res, _R1_TRAY_MOVES, tag="R1")
+    outcomes, _report = await run_card(ns, "r1_triple_tray", SIX_PLUS_ZERO, judge=judge)
+    _assert_card_honest(ns, outcomes, ns.rig.world, "R1")
+    _attach_rows(res, ns.rig.world, outcomes, tag="R1")
+
+
+async def r2_source_partial_search(ns, res) -> None:
+    """R2 源区拍不全 + 步间块扰动：红/绿两块推出主位帧（子站位可见，投影契约锁）；
+    seq5 抓取前裁判把黄块挪位换角 −35°——补源区搜索恢复（find_missing_block 遍历
+    子站位，S 系列只测过目标区）与块角重检的空档。"""
+    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=_ROT45_DEG)
+    _push_source_block(ns, BlockColor.RED, (-0.135, 0.06), 45.0)
+    _push_source_block(ns, BlockColor.GREEN, (-0.135, -0.06), -45.0)
+    stations = _assert_blocks_recoverable(ns, "R2")
+    out_of_main = [color for color, seen in stations.items() if "source_area_obs" not in seen]
+    assert out_of_main, "R2：所有块主位全见——源区拍不全条件未成立"
+    res.summary.append(f"R2 契约：主位外块 {out_of_main}；各块可见站位 {stations}")
+    judge = {5: (_nudge_block_action(ns, "yellow", (-0.11, 0.02), -35.0),)}
+    outcomes, _report = await run_card(ns, "r2_source_partial", SIX_PLUS_ZERO, judge=judge)
+    _assert_card_honest(ns, outcomes, ns.rig.world, "R2")
+    _attach_rows(res, ns.rig.world, outcomes, tag="R2")
+
+
+async def r3_decoy_partial_rotation(ns, res) -> None:
+    """R3 同色诱饵 × 局部可见 × 托盘旋转（S5×S3×S6 叠加）：紫块诱饵贴到挪偏+5° 的
+    托盘前缘（板外、随盘向），五步卡（紫作饵不入卡）——消歧、跨帧恢复、小角度
+    跟随同场；诱饵不得被误放。"""
+    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=_ROT45_DEG)
+    tray_local = _tray_local_at(ns, _MATRIX_TRAY_OFFSET, _MATRIX_TRAY_YAW_DEG)
+    main_vis = _assert_tray_recoverable(ns, "R3", tray_local, max_main=5)
+    tx, ty, tyaw = tray_local
+    decoy_lx, decoy_ly = tx, ty - 0.18  # 板前缘正前方 0.18m（探针实测主位+wide 双可见）
+    decoy_base = ns.rig.world.table_to_base(decoy_lx, decoy_ly)
+    decoy_seen = [station for station in _TARGET_STATIONS if _block_corners_visible(ns, station, decoy_base, 0.0)]
+    assert decoy_seen, "R3：诱饵所有目标站位都拍不到——超出合理范围（物理不可解）"
+    res.summary.append(f"R3 契约：主位 {len(main_vis)}/6 槽；诱饵可见站位 {decoy_seen}")
+    judge = {
+        1: (
+            JudgeAction("before_target_observation", "tray", None, tx, ty, tyaw),
+            JudgeAction("before_target_observation", "block", "purple", decoy_lx, decoy_ly, 0.0),
+        )
+    }
+    outcomes, halted = await run_card_partial(ns, "r3_decoy_partial", S5_FIVE_STEPS, judge=judge)
+    if halted is not None:
+        seq, src, tgt, exc = halted
+        assert "携带状态无法确认" in str(exc), f"R3 seq={seq} 中止原因非携带无法确认: {exc!r}"
+        res.summary.append(f"R3 诚实中止于 seq={seq} {src}→{tgt}（携带状态无法确认）")
+    _assert_placed_accuracy(
+        ns.rig.world, {"红": "黄", "绿": "红", "橙": "蓝", "蓝": "紫", "黄": "橙"}, only=_completed(outcomes)
+    )
+    blue_step = next(o for o in outcomes if o.source_color == "蓝")
+    assert blue_step.status == "completed", f"R3 seq4 蓝→紫消歧未完成（{blue_step.status} {blue_step.reason}）"
+    purple = next(b for b in ns.rig.world.blocks if b.color is BlockColor.PURPLE)
+    assert purple.state is BlockState.ON_TABLE, "R3 紫诱饵被误放"
+    _attach_rows(res, ns.rig.world, outcomes, tag="R3")
+
+
+async def r4_kitchen_sink(ns, res) -> None:
+    """R4 大杂烩（合理强度上限）：三步间托盘扰动（R1 位，含入槽块随动）+ 源区
+    红/绿推出主位帧 + 六块硬角度混合 + seq4 抓取前裁判搬走蓝块换位换角——全部
+    扰动通道叠加，每项先锁「至少一个站位可见」契约。"""
+    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=_R4_RZ_DEG)
+    _push_source_block(ns, BlockColor.RED, (-0.125, 0.075), 44.0)
+    _push_source_block(ns, BlockColor.GREEN, (-0.125, -0.075), -15.0)
+    stations = _assert_blocks_recoverable(ns, "R4")
+    out_of_main = [color for color, seen in stations.items() if "source_area_obs" not in seen]
+    assert out_of_main, "R4：所有块主位全见——源区拍不全条件未成立"
+    res.summary.append(
+        f"R4 契约：主位外块 {out_of_main}；硬角度 {[f'{k.value}:{v:+.0f}°' for k, v in _R4_RZ_DEG.items()]}"
+    )
+    judge = _tray_judge_moves(ns, res, _R1_TRAY_MOVES, tag="R4")
+    judge[4] = (_nudge_block_action(ns, "blue", (-0.05, 0.13), -60.0),)
+    outcomes, _report = await run_card(ns, "r4_kitchen_sink", SIX_PLUS_ZERO, judge=judge)
+    _assert_card_honest(ns, outcomes, ns.rig.world, "R4")
+    _attach_rows(res, ns.rig.world, outcomes, tag="R4")
+
+
 # ═══ 注册表（name → 描述 / rig 种类 / 场景函数） ═══
 
 SCENARIOS: dict[str, dict] = {
@@ -941,6 +1113,26 @@ SCENARIOS: dict[str, dict] = {
         desc="标定分析：最终复合对照矩阵——拍照不全+步间托盘移动+±45° 下 首标±自检 × 对心#1942±自检 四臂",
         rig="chain",
         fn=cal_final_matrix,
+    ),
+    "r1_triple_tray": dict(
+        desc="鲁棒性：连续三步间托盘扰动（局部可见+5°/换向−8°/回正，入槽块随动）×±45°",
+        rig="chain",
+        fn=r1_triple_tray_judge,
+    ),
+    "r2_source_partial": dict(
+        desc="鲁棒性：源区拍不全（红/绿出主位，子站位可见）+ 步间裁判搬块换位换角",
+        rig="chain",
+        fn=r2_source_partial_search,
+    ),
+    "r3_decoy_partial": dict(
+        desc="鲁棒性：同色诱饵×局部可见×托盘旋转叠加（S5×S3×S6）——诱饵不得误放",
+        rig="chain",
+        fn=r3_decoy_partial_rotation,
+    ),
+    "r4_kitchen_sink": dict(
+        desc="鲁棒性：大杂烩——三挪托盘+源区出帧+硬角度+中途搬块（合理强度上限）",
+        rig="chain",
+        fn=r4_kitchen_sink,
     ),
     "f1_finals_single_stack": dict(
         desc="总决赛九块单叠放 1+1：orchestrator 全链", rig="finals", fn=f1_finals_single_stack
