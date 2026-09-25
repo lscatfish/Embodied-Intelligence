@@ -518,7 +518,7 @@ async def test_sweep_tier_pose_uses_scaled_step(tmp_path):
     # 第 2 档步距放大 = 手填值 ÷ 档首实测比例（ratio < 1 → 放大，issue #773）
     ratio = service.session_view()["measured_tier_ratios"][1]
     assert ratio < 1.0  # 场景不变量：抬高档像素尺度变小
-    await service.confirm_step("sweep", {"index": 14})  # 第 2 档 (+step, 0) 网格点（9 + 5）
+    await service.confirm_step("sweep", {"index": 12})  # 第 2 档 (+step, 0) 网格点（9 + 3，蛇形中行逆向）
     offset_move = robot.moves[-1]
     assert offset_move.x == pytest.approx(sweep_base.x + 0.15 / ratio, abs=1e-6)
 
@@ -768,7 +768,7 @@ async def test_dual_step_sweep_uses_independent_y_step(tmp_path):
     await service.start(waypoint=TARGET_AREA_OBS, color=EN_RED, grid_step_mm=150.0, grid_step_y_mm=80.0)
     await _run_locate(service)
     sweep_base = RobotPose.from_dict(service.session_view()["sweep_base_pose"])
-    await service.confirm_step("sweep", {"index": 5})  # 第 1 档 (col +1, row 0)：x 走 X 步长、y 不动
+    await service.confirm_step("sweep", {"index": 3})  # 第 1 档 (col +1, row 0)（蛇形中行逆向）：x 走 X 步长、y 不动
     move = robot.moves[-1]
     assert move.x == pytest.approx(sweep_base.x + 0.15)
     assert move.y == pytest.approx(sweep_base.y)
@@ -1086,9 +1086,12 @@ async def test_selfcheck_dance_uses_line_moves_only(tmp_path):
     dance = motion.calls[dance_begin:]
     # 抓放段只允许直线原语（每轮舞步 6 段；预旋/校正复测会叠加整数轮），
     # 观察往返 return_to_base 是自由空间移动不受限
-    assert set(dance) == {"return_to_base", "move_selfcheck_line"}
-    assert dance.count("move_selfcheck_line") % 6 == 0
-    assert dance.count("move_selfcheck_line") >= 6
+    assert set(dance) == {"return_to_base", "move_selfcheck_line", "move_selfcheck_rotate"}
+    # 每轮舞步 5 平移直线段 + 1 旋转直线段（2026-09-25 旋转段独立原语后）；
+    # 预旋/校正复测叠加整数轮
+    assert dance.count("move_selfcheck_line") % 5 == 0
+    assert dance.count("move_selfcheck_rotate") == dance.count("move_selfcheck_line") // 5
+    assert dance.count("move_selfcheck_line") >= 5
     assert "move_sweep" not in dance
 
 

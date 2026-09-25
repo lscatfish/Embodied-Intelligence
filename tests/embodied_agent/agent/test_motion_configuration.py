@@ -21,18 +21,22 @@ def test_motion_catalog_covers_all_business_flows() -> None:
     counts: dict[str, int] = {}
     for action in ACTION_CATALOG:
         counts[action.flow] = counts.get(action.flow, 0) + 1
-        assert action.default_profile in {"VERY_SLOW", "SLOW", "MEDIUM"}
+        # 2026-09-25 现场裁决：斜角自检平移段默认 FAST（舞步墙钟大头，用户确认提速
+        # 无碍；旋转段仍 MEDIUM）——唯一超出「默认 ≤MEDIUM」保守约定的动作
+        assert action.default_profile in {"VERY_SLOW", "SLOW", "MEDIUM"} or (
+            action.id == "homography.self_check_move" and action.default_profile == "FAST"
+        )
         assert action.recommended_max in {"SLOW", "MEDIUM", "FAST", "VERY_FAST"}
 
     assert counts == {
         "task1": 2,
         "task2": 13,
-        "homography": 4,
+        "homography": 5,
         "placement": 9,
         "manual": 5,
         "recovery": 5,
     }
-    assert len({action.id for action in ACTION_CATALOG}) == 38
+    assert len({action.id for action in ACTION_CATALOG}) == 39
 
 
 def test_save_requires_confirmation_for_new_override(tmp_path: Path) -> None:

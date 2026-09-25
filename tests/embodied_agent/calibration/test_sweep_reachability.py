@@ -74,7 +74,7 @@ class TestFindUnreachable:
         violations = find_unreachable(
             INCIDENT_OBS, INCIDENT_ANCHOR_Z, grid_step_mm=INCIDENT_STEP_MM, raises_m=RAISES, shape=SHAPE
         )
-        assert [(v.tier_index, v.point_index) for v in violations] == [(2, 0), (2, 3)]
+        assert [(v.tier_index, v.point_index) for v in violations] == [(2, 0), (2, 5)]  # 蛇形序：(−1,0) 档内序号 5
         worst = violations[0]
         assert (worst.x, worst.y, worst.z) == pytest.approx((-0.6408, -0.3298, 0.540336), abs=2e-4)
         assert worst.distance_m == pytest.approx(0.9007, abs=2e-4)

@@ -23,11 +23,19 @@ class HomographyMotion(MotionFlowBase):
         return await self._robot.move_to(pose, self._profile(action_id))
 
     async def move_selfcheck_line(self, pose) -> bool:
-        """斜角自检抓放接触段直线移动（movel）——movej 关节曲线在块顶/台面
-        接触段 xy 弓弯刮蹭、拖拽标定块污染 e 测量（issue #125 撞机教训，
-        2026-09-24 现场发现自检舞步误用扫点 movej 原语）。"""
+        """斜角自检抓放平移段直线移动（movel，2026-09-25 现场裁决 SLOW→FAST 提速；
+        movej 关节曲线在块顶/台面接触段 xy 弓弯刮蹭、拖拽标定块污染 e 测量的
+        约束不变——直线原语本身保序，issue #125 撞机教训）。"""
         action_id = MotionActionId.HOMOGRAPHY_SELF_CHECK_MOVE
         self._log("move_selfcheck_line", action_id)
+        return await self._robot.move_line_to(pose, self._profile(action_id))
+
+    async def move_selfcheck_rotate(self, pose) -> bool:
+        """斜角自检悬停旋转段直线移动（movel，MEDIUM 档，2026-09-25 现场裁决——
+        旋转段是舞步墙钟大头（SLOW 关节速 90° 要 15s），与接触/平移段分档：
+        平移 FAST / 旋转 MEDIUM）。"""
+        action_id = MotionActionId.HOMOGRAPHY_SELF_CHECK_ROTATE
+        self._log("move_selfcheck_rotate", action_id)
         return await self._robot.move_line_to(pose, self._profile(action_id))
 
     async def lift_off_line(self, pose) -> bool:

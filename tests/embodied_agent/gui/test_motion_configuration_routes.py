@@ -59,8 +59,8 @@ def test_configuration_returns_complete_catalog_and_assignments(motion_client):
     body = response.json()
     assert body["revision"] == 1
     assert body["profiles"] == ["VERY_SLOW", "SLOW", "MEDIUM", "FAST", "VERY_FAST"]
-    assert len(body["actions"]) == 38
-    assert len(body["assignments"]) == 38
+    assert len(body["actions"]) == 39  # 2026-09-25 +homography.self_check_rotate（舞步旋转段 MEDIUM）
+    assert len(body["assignments"]) == 39
     first = body["actions"][0]
     assert first == {
         "id": "task1.task_card_observation",

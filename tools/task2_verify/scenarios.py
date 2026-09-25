@@ -613,6 +613,73 @@ async def cal_bootstrap_raw(ns, res) -> None:
     await _bootstrap_run(ns, res, gen1_selfcheck=False, name="cal_bootstrap_raw")
 
 
+async def cal_self_reference(ns, res) -> None:
+    """CAL-9点对准自指验证（用户提案实验：首标内先解 9 点模型对准块心）：
+    同一会话内用刚发布的模型反解标定块心并「对准」——若解算 ≈ 手贴锚位置而非
+    真值（锚自指），则任何点数（含 9 点子集）的同会话模型都无法给自己对准，
+    对准只能吃上一代修正过的模型（#1942）或自检物理测量。三档粗贴 × 吸盘倾斜/
+    畸变/执行误差全开。"""
+    import asyncio
+
+    from embodied_agent.calibration.homography.capture_utils import detect_frame, select_calibration_detection
+    from embodied_agent.camera.store import effective_camera_model
+    from robot_protocol.waypoint_names import TARGET_AREA_OBS
+
+    rows = []
+    for tag, e_m in (("真值贴", (0.0, 0.0)), ("眼控3mm", E_EYEBALL_3MM_M), ("操作员1.28", E_R2_M)):
+        reset_calib_scene(ns)
+        calibration = await run_calibration(
+            ns.rig,
+            tmp_path=ns.base_dir / f"cal_self_ref_{tag}",
+            recorder=ns.recorder,
+            anchor_e_m=e_m,
+            selfcheck=False,
+        )
+        # 场景复原（run_calibration 末尾移块到台面；模型世界系随机器人基系，块回
+        # 原位即可复测）→ 观察位拍一帧，用刚发布的模型反解块心
+        reset_calib_scene(ns)
+        model = effective_camera_model(await asyncio.to_thread(ns.rig.store.load), distortion_apply=True).model
+        obs = ns.rig.waypoints.get(TARGET_AREA_OBS)
+        await ns.rig.robot_service.move_to(obs)
+        pose = await ns.rig.robot_service.get_pose()
+        frame = await ns.rig.vision.capture_task_card()
+        image = await asyncio.to_thread(cv2.imread, frame)
+        detections, _status = await detect_frame(
+            ns.rig.backend.detection, image, "green", TARGET_AREA_OBS, vision_backend=ns.rig.config.vision_backend
+        )
+        assert detections, f"{tag}：复测帧未检出 green"
+        det = select_calibration_detection(
+            detections, image_size=(int(image.shape[1]), int(image.shape[0])), stage="自指复测"
+        )
+        world_x_mm, world_y_mm = model.transform(
+            det["center_u"], det["center_v"], capture_pose=pose, plane_touch_z=calibration["anchor_pose_z"]
+        )
+        green = next(b for b in ns.rig.world.blocks if b.color is BlockColor.GREEN)
+        gp = ns.rig.world.block_pose(green)
+        est_err = ((world_x_mm / 1000 - gp.x) * 1000, (world_y_mm / 1000 - gp.y) * 1000)
+        anchor_off = calibration["anchor_after_locate_mm"]
+        residual = (est_err[0] - anchor_off[0], est_err[1] - anchor_off[1])
+        rows.append(
+            {
+                "tag": tag,
+                "anchor_off_mm": [round(v, 3) for v in anchor_off],
+                "model_est_err_mm": [round(v, 3) for v in est_err],
+                "est_minus_anchor_mm": [round(v, 3) for v in residual],
+            }
+        )
+        res.summary.append(
+            f"{tag}：手贴锚偏 ({anchor_off[0]:+.2f},{anchor_off[1]:+.2f})，模型块心解算误差 "
+            f"({est_err[0]:+.2f},{est_err[1]:+.2f})，解算−锚偏 = ({residual[0]:+.2f},{residual[1]:+.2f})mm"
+        )
+    pinned = all(math.hypot(*row["est_minus_anchor_mm"]) <= 0.3 for row in rows)
+    res.summary.append(
+        "锚自指成立：同会话模型块心解算 ≈ 手贴锚位置（差 ≤0.3mm）——9 点/27 点同样自指，首标内先解模型自对准是空转"
+        if pinned
+        else "锚自指不成立：同会话模型可独立解算块心，9 点对准值得深入"
+    )
+    res.detail["self_reference"] = rows
+
+
 # ═══ 注册表（name → 描述 / rig 种类 / 场景函数） ═══
 
 SCENARIOS: dict[str, dict] = {
@@ -665,6 +732,11 @@ SCENARIOS: dict[str, dict] = {
         desc="标定分析：从零两代自举（首代跳自检）——原始模型 1:1 传递风险边界",
         rig="chain",
         fn=cal_bootstrap_raw,
+    ),
+    "cal_self_reference": dict(
+        desc="标定分析：9 点对准自指验证——同会话模型块心解算是否被手贴锚钉死",
+        rig="chain",
+        fn=cal_self_reference,
     ),
     "f1_finals_single_stack": dict(
         desc="总决赛九块单叠放 1+1：orchestrator 全链", rig="finals", fn=f1_finals_single_stack

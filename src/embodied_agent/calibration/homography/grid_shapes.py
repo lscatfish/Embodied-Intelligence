@@ -77,7 +77,8 @@ class GridShape(ABC):
 
 
 class Grid3x3(GridShape):
-    """3×3 九宫格（默认形状）。行优先，中心为观察位。"""
+    """3×3 九宫格（默认形状）。行优先蛇形（奇偶行换向，2026-09-25 现场裁决——
+    省去每行结束的全行宽回跳空行程），中心为观察位。"""
 
     name = "grid3x3"
     label = "九点"
@@ -87,11 +88,16 @@ class Grid3x3(GridShape):
         return 9
 
     def offsets(self, step_x_m: float, step_y_m: float) -> list[tuple[float, float]]:
-        return [(col * step_x_m, row * step_y_m) for row in (-1, 0, 1) for col in (-1, 0, 1)]
+        points = []
+        for row_index, row in enumerate((-1, 0, 1)):
+            cols = (-1, 0, 1) if row_index % 2 == 0 else (1, 0, -1)
+            points.extend((col * step_x_m, row * step_y_m) for col in cols)
+        return points
 
 
 class Ring8(GridShape):
-    """3×3 去中心（8 点）。中心就是观察位本身，某些现场中心位标不了时用。"""
+    """3×3 去中心（8 点）。中心就是观察位本身，某些现场中心位标不了时用。
+    行优先蛇形（同 Grid3x3 换向规则）。"""
 
     name = "ring8"
     label = "八点去心"
@@ -101,11 +107,16 @@ class Ring8(GridShape):
         return 8
 
     def offsets(self, step_x_m: float, step_y_m: float) -> list[tuple[float, float]]:
-        return [(c * step_x_m, r * step_y_m) for r in (-1, 0, 1) for c in (-1, 0, 1) if (r, c) != (0, 0)]
+        points = []
+        for row_index, row in enumerate((-1, 0, 1)):
+            cols = (-1, 0, 1) if row_index % 2 == 0 else (1, 0, -1)
+            points.extend((c * step_x_m, row * step_y_m) for c in cols if (row, c) != (0, 0))
+        return points
 
 
 class Grid4x4(GridShape):
-    """4×4（16 点）。相邻点间距 = step（与 3×3 同语义），视野大/要更高拟合密度时用。"""
+    """4×4（16 点）。相邻点间距 = step（与 3×3 同语义），视野大/要更高拟合密度时用。
+    行优先蛇形（同 Grid3x3 换向规则）。"""
 
     name = "grid4x4"
     label = "十六点"
@@ -115,7 +126,11 @@ class Grid4x4(GridShape):
         return 16
 
     def offsets(self, step_x_m: float, step_y_m: float) -> list[tuple[float, float]]:
-        return [(c * step_x_m, r * step_y_m) for r in (-1.5, -0.5, 0.5, 1.5) for c in (-1.5, -0.5, 0.5, 1.5)]
+        points = []
+        for row_index, row in enumerate((-1.5, -0.5, 0.5, 1.5)):
+            cols = (-1.5, -0.5, 0.5, 1.5) if row_index % 2 == 0 else (1.5, 0.5, -0.5, -1.5)
+            points.extend((c * step_x_m, row * step_y_m) for c in cols)
+        return points
 
 
 class ParametricGrid(GridShape):
@@ -145,7 +160,11 @@ class ParametricGrid(GridShape):
     def offsets(self, step_x_m: float, step_y_m: float) -> list[tuple[float, float]]:
         cols = [c - (self._cols - 1) / 2.0 for c in range(self._cols)]
         rows = [r - (self._rows - 1) / 2.0 for r in range(self._rows)]
-        return [(c * step_x_m, r * step_y_m) for r in rows for c in cols]
+        points = []
+        for row_index, r in enumerate(rows):
+            row_cols = cols if row_index % 2 == 0 else list(reversed(cols))
+            points.extend((c * step_x_m, r * step_y_m) for c in row_cols)
+        return points
 
 
 GRID_SHAPES: dict[str, GridShape] = {shape.name: shape for shape in (Grid3x3(), Ring8(), Grid4x4())}
