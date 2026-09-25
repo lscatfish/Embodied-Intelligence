@@ -19,8 +19,16 @@ from __future__ import annotations
 import math
 
 import pytest
+from sim_world_testkit import GRIP_Z, _descend_to
 
-from robot_protocol.pose import RobotPose, quaternion_multiply, rpy_to_quaternion
+from robot_protocol.pose import (
+    RobotPose,
+    quaternion_multiply,
+    quaternion_to_rotation_matrix,
+    rpy_to_quaternion,
+)
+from simulator.config.mount import ToolheadMount
+from simulator.world.entities import BlockColor
 from simulator.world.layout import default_world
 from simulator.world.world import SimWorld
 
@@ -79,3 +87,52 @@ def test_flat_settle_no_shift(settle_world) -> None:
     block = settle_world.blocks[0]
     dx, dy = _tilted_settle_shift(settle_world, block, 0.0, 0.0)
     assert math.hypot(dx, dy) <= _TOL_MM, f"平放沉降位移 {math.hypot(dx, dy):.2f}mm ≠ 0"
+
+
+# ─── 抓取建模级：块顶面贴合歪杯面（SimWorld._align_block_to_cup_face） ───
+
+
+def _block_tilt_deg(world: SimWorld, block) -> float:
+    """引擎原始四元数下块顶面法向（局部 +Z）与世界竖直的夹角（度）。"""
+    pose = world.physics.get_pose(world.block_body(block))
+    rotation = quaternion_to_rotation_matrix(pose.qw, pose.qx, pose.qy, pose.qz)
+    return math.degrees(math.acos(max(-1.0, min(1.0, rotation[2][2]))))
+
+
+def test_grip_with_tilted_cup_aligns_block_to_cup_face() -> None:
+    """2.4° 歪杯吸附 → 块被吸着也歪 ≈2.4°；直杯（tilt=0）吸附 → 块保持平。"""
+    world = default_world(mount=ToolheadMount(suction_tilt_sx=math.radians(2.4)))
+    block = next(b for b in world.blocks if b.color is BlockColor.BLUE)
+    bx, by = world.table_to_base(block.x, block.y)
+    _descend_to(world, bx, by, GRIP_Z)
+    assert world.grip() is block
+    assert _block_tilt_deg(world, block) == pytest.approx(2.4, abs=0.3), "块未随杯面倾斜（底噪保真被破坏）"
+
+    world_straight = default_world(mount=ToolheadMount(suction_tilt_sx=0.0))
+    block2 = next(b for b in world_straight.blocks if b.color is BlockColor.BLUE)
+    bx2, by2 = world_straight.table_to_base(block2.x, block2.y)
+    _descend_to(world_straight, bx2, by2, GRIP_Z)
+    assert world_straight.grip() is block2
+    assert _block_tilt_deg(world_straight, block2) <= 0.1, "直杯吸附不应引入倾斜"
+
+
+def test_tilted_grip_carry_settles_half_height_shift() -> None:
+    """全链条（#1939）：歪杯吸附 → 携带（不旋腕，隔离锥摆）→ 干净位释放 →
+    沉降位移 ≈ 块半高×sin(2.4°) ≈ 0.63mm——实机公共底噪的仿真再现。"""
+    world = default_world(mount=ToolheadMount(suction_tilt_sx=math.radians(2.4)))
+    block = next(b for b in world.blocks if b.color is BlockColor.BLUE)
+    bx, by = world.table_to_base(block.x, block.y)
+    _descend_to(world, bx, by, GRIP_Z)
+    assert world.grip() is block
+    target_x, target_y = -0.10, 0.10  # 干净放置目标（工作台系）
+    tx, ty = world.table_to_base(target_x, target_y)
+    # 贴放高度 = 生产放置 z 语义（零压缩接触：块顶 0.03 + 静止长 0.06）——在抓取
+    # 下压高度（GRIP_Z 压 20mm）释放会让弹簧回弹沿斜轴把块推偏，非业务行为
+    _descend_to(world, tx, ty, GRIP_Z + 0.02)
+    assert world.release() is not None
+    world.step(3000)
+    shift = math.hypot(block.x - target_x, block.y - target_y) * 1000
+    expected = (_BLOCK_HEIGHT_M / 2) * math.sin(math.radians(2.4)) * 1000
+    assert _TOL_MM * 6 <= shift <= expected + 0.35, (
+        f"携带放置沉降位移 {shift:.2f}mm 偏离机理预测 {expected:.2f}mm（底噪保真被破坏）"
+    )

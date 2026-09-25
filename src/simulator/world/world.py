@@ -939,6 +939,60 @@ class SimWorld:
             over_limit=over_limit,
         )
 
+    def _align_block_to_cup_face(self, block: Block) -> None:
+        """抓取瞬间块顶面贴合歪杯面（#1939 实机底噪保真，2026-09-25 用户指令）。
+
+        实机机理：吸盘密封唇随杯面贴合 → 块被吸着时与杯面共面（随杯轴倾角 τ
+        倾斜）；松手单边先触、绕接触棱压平 → 放置沉降位移 ≈ 块半高·sinτ
+        （物理回归 tests/simulator/test_tilted_settle_offset.py；实机 2.4° ↔
+        公共底噪 0.65mm 已闭环）。原实现焊接锁平姿态（块不歪）→ 全流程底噪
+        0.2mm 偏乐观。本方法在建焊前把块绕心旋到「顶面法向 = −杯轴（世界系）」，
+        再沿 z 落座到原底面高度（最低角贴原底面——台面/板面/槽底通用，XY 与
+        吸附包含判定不变）；tilt=0（杯轴竖直）时恒等。
+        """
+        spring = self.toolhead.spring
+        flange = self.toolhead.flange
+        rotation = quaternion_to_rotation_matrix(flange.qw, flange.qx, flange.qy, flange.qz)
+        axis = spring.axis_local()
+        cup_axis = (
+            rotation[0][0] * axis[0] + rotation[0][1] * axis[1] + rotation[0][2] * axis[2],
+            rotation[1][0] * axis[0] + rotation[1][1] * axis[1] + rotation[1][2] * axis[2],
+            rotation[2][0] * axis[0] + rotation[2][1] * axis[1] + rotation[2][2] * axis[2],
+        )
+        target = (-cup_axis[0], -cup_axis[1], -cup_axis[2])  # 目标顶面法向（朝上）
+        horizontal = math.hypot(target[0], target[1])
+        if horizontal < 1e-9:
+            return  # 杯轴竖直：无倾斜，恒等（tilt=0 行为不变）
+        norm = math.sqrt(target[0] ** 2 + target[1] ** 2 + target[2] ** 2)
+        nx, ny, nz = target[0] / norm, target[1] / norm, target[2] / norm
+        cos_theta = max(-1.0, min(1.0, nz))
+        # 世界 up=(0,0,1) → n 的最短弧旋转：轴 = cross(up, n)（水平），半角参数化
+        ux, uy = ny / horizontal, -nx / horizontal
+        half = math.sqrt(max(0.0, (1.0 + cos_theta) / 2.0))
+        sin_half = math.sqrt(max(0.0, (1.0 - cos_theta) / 2.0))
+        q_tilt = (half, ux * sin_half, uy * sin_half, 0.0)
+        pose = self.physics.get_pose(self.block_body(block))
+        q_new = quaternion_multiply(q_tilt, (pose.qw, pose.qx, pose.qy, pose.qz))
+        rotated = quaternion_to_rotation_matrix(*q_new)
+        half_edge, half_height = block.edge / 2.0, block.height / 2.0
+        min_corner_z = min(
+            rotated[2][0] * cx + rotated[2][1] * cy + rotated[2][2] * -half_height
+            for cx, cy in ((-half_edge, -half_edge), (half_edge, -half_edge), (half_edge, half_edge), (-half_edge, half_edge))
+        )
+        bottom_old = pose.z - half_height  # 平放底面高（倾斜前）
+        self.physics.set_pose(
+            self.block_body(block),
+            RobotPose(
+                x=pose.x,
+                y=pose.y,
+                z=bottom_old - min_corner_z,
+                qw=q_new[0],
+                qx=q_new[1],
+                qy=q_new[2],
+                qz=q_new[3],
+            ),
+        )
+
     def _evaluate_suction(self) -> Block | None:
         """泵开期间的持续吸附判定（issue #508）：判定+吸附的唯一实现（开泵瞬间与
         持续判定共用，同一功能禁止重复实现）。两条件同时满足才吸附：
@@ -1003,7 +1057,8 @@ class SimWorld:
                     best, best_distance = block, distance
             if best is None:
                 return None
-            # 命中 → 建 weld 约束（吸盘弹簧滑块体 ↔ 方块刚体），随动由引擎承担
+            # 命中 → 块顶面先贴合歪杯面（#1939 底噪保真）再建 weld 约束
+            self._align_block_to_cup_face(best)
             self.physics.weld(SUCTION_BODY, self.block_body(best))
             self.toolhead.holding = best
             best.state = BlockState.GRIPPED
