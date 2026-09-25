@@ -362,7 +362,9 @@ def _mock_ai_with(tasks):
 # ═══ 标定链场景（e×旋转误差归因；共享 chain rig，逐场景全新标定） ═══
 
 
-async def _cal_scenario(ns, res, *, name: str, e_m: tuple[float, float], selfcheck: bool) -> None:
+async def _cal_scenario(
+    ns, res, *, name: str, e_m: tuple[float, float], selfcheck: bool, center_by_model: bool = False
+) -> None:
     """全新标定（贴偏注入 × 自检开关）→ 六块 ±45° 任务 → 逐步落点误差 +
     e×旋转预测对照。只跑业务管线，不做任何修正。"""
     reset_calib_scene(ns)  # 标定场景：bj1 原位形（绿块回板上）
@@ -372,6 +374,7 @@ async def _cal_scenario(ns, res, *, name: str, e_m: tuple[float, float], selfche
         recorder=ns.recorder,
         anchor_e_m=e_m,
         selfcheck=selfcheck,
+        anchor_center_by_model=center_by_model,
     )
     e_actual = calibration["e_actual_mm"]
     res.summary.append(
@@ -392,10 +395,12 @@ async def _cal_scenario(ns, res, *, name: str, e_m: tuple[float, float], selfche
     }
     pred = e_rotation_pred_mm(e_actual, 45.0)
     stat = summarize_rows(res.detail["steps"])
-    res.summary.append(
-        f"e×旋转预测（δ=45°）{pred:.2f}mm vs 实测均值 {stat['err_mean_mm']}mm"
-        + ("" if selfcheck else "——跳过自检的快速会话如实继承贴块误差（业务问题暴露）")
-    )
+    exposure_note = ""
+    if not selfcheck and pred > 0.3:
+        exposure_note = "——跳过自检的快速会话如实继承贴块误差（业务问题暴露）"
+    elif not selfcheck:
+        exposure_note = "——e≈0：对准了，跳自检无代价（治本路径实测）"
+    res.summary.append(f"e×旋转预测（δ=45°）{pred:.2f}mm vs 实测均值 {stat['err_mean_mm']}mm{exposure_note}")
 
 
 async def cal_selfcheck(ns, res) -> None:
@@ -411,6 +416,18 @@ async def cal_skip_selfcheck(ns, res) -> None:
 async def cal_eyeball_3mm(ns, res) -> None:
     """CAL-眼控3mm：文档口径眼控极限 3mm 贴偏 + 自检跳过——上界暴露。"""
     await _cal_scenario(ns, res, name="cal_eyeball_3mm", e_m=E_EYEBALL_3MM_M, selfcheck=False)
+
+
+async def cal_perfect_center_skip(ns, res) -> None:
+    """CAL-完全对准+跳自检：真值块心贴块（理想对准上界）+ 自检跳过——
+    「对准了还要不要自检」的隔离实验（e≈0 → e×旋转项应不存在）。"""
+    await _cal_scenario(ns, res, name="cal_perfect_center_skip", e_m=(0.0, 0.0), selfcheck=False)
+
+
+async def cal_model_center_skip(ns, res) -> None:
+    """CAL-老模型对心+跳自检：生产可行治本路径——上一轮自检修正过的模型把
+    green 像素换世界坐标、法兰直落块心，再跳自检（零安装假设）。"""
+    await _cal_scenario(ns, res, name="cal_model_center_skip", e_m=(0.0, 0.0), selfcheck=False, center_by_model=True)
 
 
 # ═══ 注册表（name → 描述 / rig 种类 / 场景函数） ═══
@@ -433,6 +450,12 @@ SCENARIOS: dict[str, dict] = {
     "cal_selfcheck": dict(desc="标定分析：R2 贴偏 + 自检修 e（对照基线）", rig="chain", fn=cal_selfcheck),
     "cal_skip_selfcheck": dict(desc="标定分析：R2 贴偏 + 跳自检——e×旋转暴露", rig="chain", fn=cal_skip_selfcheck),
     "cal_eyeball_3mm": dict(desc="标定分析：眼控 3mm 贴偏 + 跳自检——上界", rig="chain", fn=cal_eyeball_3mm),
+    "cal_perfect_center_skip": dict(
+        desc="标定分析：完全对准（真值中心）+ 跳自检——对准了还要不要自检", rig="chain", fn=cal_perfect_center_skip
+    ),
+    "cal_model_center_skip": dict(
+        desc="标定分析：老模型对心（零安装假设）+ 跳自检——治本路径", rig="chain", fn=cal_model_center_skip
+    ),
     "f1_finals_single_stack": dict(
         desc="总决赛九块单叠放 1+1：orchestrator 全链", rig="finals", fn=f1_finals_single_stack
     ),

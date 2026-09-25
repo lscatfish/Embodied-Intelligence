@@ -13,6 +13,9 @@ fake 仅操作员动作（贴块/移块由验证侧代劳——SimWorld 公开�
   （§3.4 的 e 源头；R2 轮实测操作员习惯偏差 (−0.64,+1.11)mm）。默认 (0,0)。
 - ``selfcheck``：#1863 斜角自检强制闸走 confirm（默认）或 skip（模拟实机
   快速会话跳过——e 未修正即发布，用于暴露 e×旋转误差）。
+- ``anchor_center_by_model``：老模型对心（重标生产路径，零安装假设）——贴块
+  前用已发布模型把 green 块像素换世界坐标，法兰直落块心（治本方案的实验臂；
+  前提 = store 里有上一轮自检修正过的模型，chain rig 构建时已发布）。
 
 返回 dict 含标定产物（指纹/点数/重投影）+ 误差分析锚点（e_actual 实测贴偏、
 solved_e 自检解、world_offset 发布值）。
@@ -25,11 +28,15 @@ import math
 from pathlib import Path
 from types import SimpleNamespace
 
+import cv2
+
+from embodied_agent.calibration.homography.capture_utils import detect_frame, select_calibration_detection
 from embodied_agent.calibration.homography.errors import HomographySessionError
 from embodied_agent.calibration.homography.grid_shapes import resolve_shape
 from embodied_agent.calibration.homography.reachability import max_grid_step_mm
 from embodied_agent.calibration.homography.sweep import HomographySweepService
 from embodied_agent.calibration.plane.service import PlaneCalibrationService
+from embodied_agent.camera.store import effective_camera_model
 from embodied_agent.motion.configuration import MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
 from robot_protocol.pose import RobotPose
@@ -59,6 +66,7 @@ async def run_calibration(
     recorder,
     anchor_e_m: tuple[float, float] = (0.0, 0.0),
     selfcheck: bool = True,
+    anchor_center_by_model: bool = False,
 ) -> dict:
     """按生产执行序回放 BJ1 完整标定链；失败路径 cancel 会话后原样重抛。"""
     tmp_path.mkdir(parents=True, exist_ok=True)
@@ -76,6 +84,13 @@ async def run_calibration(
     stored_before = await asyncio.to_thread(rig.store.load)
     assert stored_before is not None, "rig 启动合成基线模型缺失"
     _record(recorder, "baseline_model", f"rig 启动合成基线 fingerprint={stored_before.fingerprint[:16]}…")
+
+    # 老模型对心（重标生产路径，零安装假设）：贴块前先留取已发布模型引用——
+    # discard 后 store 为空，但模型对象可直接把块像素换世界坐标
+    center_model = None
+    if anchor_center_by_model:
+        center_model = effective_camera_model(stored_before, distortion_apply=True).model
+        _record(recorder, "anchor_center_model", f"老模型对心启用（fingerprint={stored_before.fingerprint[:16]}…）")
 
     # 对齐「生产首次标定（无历史模型）」语义：discard 后 locate 走无模型
     # 3 点粗定位 + 像素雅可比解归中
@@ -101,21 +116,53 @@ async def run_calibration(
 
     solved_e_mm = None
     try:
-        # 操作员动作 1：吸盘贴标定块顶（板上绿块顶接触位 + 可注入贴偏）。
-        # z 沿用示教触摸高度语义，姿态同示教族
+        # 操作员动作 1：吸盘贴标定块顶（板上绿块顶接触位）。z 沿用示教触摸高度
+        # 语义，姿态同示教族。锚定 XY 三种来源：
+        #   a) anchor_center_by_model：老模型对心（重标生产路径，零安装假设）——
+        #      观察位拍一帧检 green，模型 transform 换世界坐标，法兰直落块心；
+        #   b) anchor_e_m：注入贴偏（模拟眼控极限，分析场景用）；
+        #   c) 默认：真值块心（对齐原回放口径）。
         anchor_ref = rig.waypoints.get("bj1-tg-down-up")
         green_pose = rig.world.block_pose(green)
-        await rig.robot_service.move_to(
-            RobotPose(
-                x=green_pose.x + anchor_e_m[0],
-                y=green_pose.y + anchor_e_m[1],
-                z=anchor_ref.z,
-                qw=anchor_ref.qw,
-                qx=anchor_ref.qx,
-                qy=anchor_ref.qy,
-                qz=anchor_ref.qz,
+        if center_model is not None:
+            obs = rig.waypoints.get(TARGET_AREA_OBS)
+            await rig.robot_service.move_to(obs)
+            obs_pose = await rig.robot_service.get_pose()
+            frame = await rig.vision.capture_task_card()
+            image = await asyncio.to_thread(cv2.imread, frame)
+            detections, _status = await detect_frame(
+                rig.backend.detection, image, "green", TARGET_AREA_OBS, vision_backend=rig.config.vision_backend
             )
-        )
+            assert detections, "老模型对心帧未检出 green 色块"
+            det = select_calibration_detection(
+                detections, image_size=(int(image.shape[1]), int(image.shape[0])), stage="老模型对心"
+            )
+            world_x_mm, world_y_mm = center_model.transform(
+                det["center_u"], det["center_v"], capture_pose=obs_pose, plane_touch_z=anchor_ref.z
+            )
+            await rig.robot_service.move_to(
+                RobotPose(
+                    x=world_x_mm / 1000.0,
+                    y=world_y_mm / 1000.0,
+                    z=anchor_ref.z,
+                    qw=anchor_ref.qw,
+                    qx=anchor_ref.qx,
+                    qy=anchor_ref.qy,
+                    qz=anchor_ref.qz,
+                )
+            )
+        else:
+            await rig.robot_service.move_to(
+                RobotPose(
+                    x=green_pose.x + anchor_e_m[0],
+                    y=green_pose.y + anchor_e_m[1],
+                    z=anchor_ref.z,
+                    qw=anchor_ref.qw,
+                    qx=anchor_ref.qx,
+                    qy=anchor_ref.qy,
+                    qz=anchor_ref.qz,
+                )
+            )
         anchor_pose = await rig.robot_service.get_pose()
         e_actual = ((anchor_pose.x - green_pose.x) * 1000.0, (anchor_pose.y - green_pose.y) * 1000.0)
         _record(
