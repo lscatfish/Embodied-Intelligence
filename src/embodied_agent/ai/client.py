@@ -6,10 +6,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import re
+import tempfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
+import cv2
 from openai import AsyncOpenAI
 
 from embodied_agent.ai.models import (
@@ -22,6 +26,7 @@ from embodied_agent.ai.models import (
 from embodied_agent.ai.prompts import (
     ASSEMBLY_IMAGE_SYSTEM,
     ASSEMBLY_TEXT_SYSTEM,
+    CARD_ORIENTATION_SYSTEM,
     INTENT_SYSTEM,
     SCENE_SYSTEM,
 )
@@ -379,8 +384,9 @@ class AIClient:
 
     @logged("ai")
     async def analyze_scene(self, image_path: str) -> SceneResult:
-        """任务卡1：图片 → 场景描述（TTS 播报用）。"""
-        content = await self._chat_with_image(SCENE_SYSTEM, image_path, "请描述这张图片中的场景。")
+        """任务卡1：图片 → 场景描述（TTS 播报用）。识别前先做任务卡倒置检测与转正。"""
+        async with self._upright_card_image(image_path) as upright_path:
+            content = await self._chat_with_image(SCENE_SYSTEM, upright_path, "请描述这张图片中的场景。")
         if not content:
             return SceneResult(success=False)
         desc = content.strip().strip('"').strip("'")
@@ -390,9 +396,68 @@ class AIClient:
 
     @logged("ai")
     async def parse_assembly(self, image_path: str) -> AssemblyResult:
-        """任务卡2：图片 → 结构化装配指令。"""
-        content = await self._chat_with_image(ASSEMBLY_IMAGE_SYSTEM, image_path, "请解析图片中的装配指令。")
+        """任务卡2：图片 → 结构化装配指令。识别前先做任务卡倒置检测与转正。"""
+        async with self._upright_card_image(image_path) as upright_path:
+            content = await self._chat_with_image(ASSEMBLY_IMAGE_SYSTEM, upright_path, "请解析图片中的装配指令。")
         return self.parse_assembly_json(content)
+
+    @logged("ai")
+    async def detect_card_orientation(self, image_path: str) -> bool:
+        """任务卡倒置检测：卡片相对阅读方向是否旋转了 180°（True = 倒置）。
+
+        方向与内容分开两次调用（一次同时输出方向+识别对小模型不可靠）；倒置
+        由识别入口 ``_upright_card_image`` 自动转正，本方法独立公开供诊断与
+        测试。输出解析取最后一个 0/1（与 ``parse_intent`` 同风格），无有效
+        数字按正立（保守不旋转）。
+        """
+        content = await self._chat_with_image(CARD_ORIENTATION_SYSTEM, image_path, "请判断这张任务卡是否倒置。")
+        return self.parse_orientation(content)
+
+    @staticmethod
+    def parse_orientation(content: str) -> bool:
+        """解析方向判断输出：取最后一个 0/1，无有效数字按正立（False）。"""
+        for char in reversed(content.strip()):
+            if char == "1":
+                return True
+            if char == "0":
+                return False
+        return False
+
+    @asynccontextmanager
+    async def _upright_card_image(self, image_path: str):
+        """识别入口的倒置检测与转正前置：yield 识别用图片路径，退出清理临时文件。
+
+        倒置 → 旋转 180° 写临时 jpeg；正立 → 原路径（行为与无本功能时逐位一致）。
+        方向判断调用失败按正立继续（单层降级：增强功能不阻断原有识别链），
+        失败明细已由 ``detect_card_orientation`` 的 @logged 异常日志记录。
+        """
+        try:
+            inverted = await self.detect_card_orientation(image_path)
+        except Exception as exc:  # noqa: BLE001 - 判断失败按正立继续，不阻断识别
+            if self._logger is not None:
+                self._logger.log("ai", "card_orientation_fallback", f"方向判断失败按正立继续: {exc}", "warning")
+            inverted = False
+        if not inverted:
+            yield image_path
+            return
+        if self._logger is not None:
+            self._logger.log("ai", "card_orientation_upright", "任务卡倒置，旋转 180° 后再识别")
+        temporary = await asyncio.to_thread(self._rotate_180_file, image_path)
+        try:
+            yield temporary
+        finally:
+            await asyncio.to_thread(os.unlink, temporary)
+
+    @staticmethod
+    def _rotate_180_file(image_path: str) -> str:
+        """图片旋转 180° 写临时 jpeg（cv2 同步重编码），返回临时路径（调用方负责删除）。"""
+        image = cv2.imread(image_path)
+        if image is None:
+            raise RuntimeError(f"图片读取失败，无法转正: {image_path}")
+        fd, temporary = tempfile.mkstemp(suffix=".jpeg")
+        os.close(fd)
+        cv2.imwrite(temporary, cv2.rotate(image, cv2.ROTATE_180))
+        return temporary
 
     @logged("ai")
     async def parse_assembly_text(self, text: str) -> AssemblyResult:

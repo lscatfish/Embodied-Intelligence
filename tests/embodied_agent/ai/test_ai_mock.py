@@ -7,14 +7,19 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import os
 from dataclasses import dataclass
 from unittest.mock import AsyncMock, MagicMock
 
+import cv2
+import numpy as np
 import pytest
 
 from embodied_agent.ai.client import AIClient, AIIncompleteError
 from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult, SceneResult
+from embodied_agent.ai.prompts import CARD_ORIENTATION_SYSTEM
 
 # ─── 辅助：构造 OpenAI 响应 mock ───
 
@@ -39,11 +44,27 @@ def _make_response(content: str | None) -> _MockResponse:
     return _MockResponse(choices=[_MockChoice(message=_MockMessage(content=content))])
 
 
-def _make_client() -> tuple[AIClient, AsyncMock]:
-    """创建 AIClient 并注入 mock 推理客户端，返回 (ai_client, mock_create)。"""
+def _make_client(*, orientation: str = "0", orientation_error: Exception | None = None) -> tuple[AIClient, AsyncMock]:
+    """创建 AIClient 并注入 mock 推理客户端，返回 (ai_client, mock_create)。
+
+    任务卡识别入口先发方向判断调用：system 为 CARD_ORIENTATION_SYSTEM 的调用
+    固定回 ``orientation``（默认 "0" 正立；``orientation_error`` 非空则抛该异常），
+    其余调用返回测试设置的 ``mock_create.return_value``——现有单响应用例无需
+    逐个适配两段调用序列。
+    """
     mock_create = AsyncMock()
     inference_client = MagicMock()
     inference_client.chat.completions.create = mock_create
+
+    async def _route(*args, **kwargs):
+        messages = kwargs.get("messages") or (args[0] if args else None)
+        if messages and messages[0]["content"] == CARD_ORIENTATION_SYSTEM:
+            if orientation_error is not None:
+                raise orientation_error
+            return _make_response(orientation)
+        return mock_create.return_value
+
+    mock_create.side_effect = _route
     client = AIClient(base_url="http://localhost:1234/v1", model="test-model", inference_client=inference_client)
     return client, mock_create
 
@@ -498,7 +519,7 @@ class TestAnalyzeScene:
 
     @pytest.mark.asyncio
     async def test_scene_calls_model_with_correct_params(self, tmp_path):
-        """验证底层调用传入了正确的 model 和 max_tokens。"""
+        """验证底层调用传入了正确的 model 和 max_tokens（先方向判断后识别，共 2 次）。"""
         img = tmp_path / "scene.jpeg"
         img.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
 
@@ -506,8 +527,166 @@ class TestAnalyzeScene:
         mock_create.return_value = _make_response("测试场景")
 
         await client.analyze_scene(str(img))
-        mock_create.assert_called_once()
-        call_kwargs = mock_create.call_args.kwargs
+        assert mock_create.call_count == 2
+        call_kwargs = mock_create.call_args.kwargs  # 最后一次 = 场景识别调用
         assert call_kwargs["model"] == "test-model"
         assert call_kwargs["max_tokens"] == 5000
         assert call_kwargs["temperature"] == 0.0
+
+
+# ─── 任务卡倒置检测与转正 ───
+
+
+def _write_asymmetric_image(path) -> None:
+    """写一张非对称小图（左半白右半黑，右下角红色块），供旋转 180° 语义断言。"""
+    image = np.zeros((16, 32, 3), dtype=np.uint8)
+    image[:, :16] = 255
+    image[12:, 28:] = (0, 0, 255)
+    cv2.imwrite(str(path), image)
+
+
+def _image_url_b64(mock_create: AsyncMock, call_index: int) -> str:
+    """取第 N 次多模态调用的 image_url base64 载荷。"""
+    messages = mock_create.call_args_list[call_index].kwargs["messages"]
+    for part in messages[1]["content"]:
+        if part.get("type") == "image_url":
+            return part["image_url"]["url"].split(",", 1)[1]
+    raise AssertionError("调用中无图片载荷")
+
+
+def _decode_image(b64: str) -> np.ndarray:
+    """base64 → cv2 图像数组。"""
+    return cv2.imdecode(np.frombuffer(base64.b64decode(b64), np.uint8), cv2.IMREAD_COLOR)
+
+
+class TestCardOrientation:
+    """任务卡倒置检测与转正：方向判断与识别分开两次调用，倒置旋转 180° 再识别。"""
+
+    def test_parse_orientation_takes_last_digit(self):
+        """输出解析取最后一个 0/1（与意图解析同风格）。"""
+        assert AIClient.parse_orientation("1") is True
+        assert AIClient.parse_orientation("0") is False
+        assert AIClient.parse_orientation("倒置 1") is True
+        assert AIClient.parse_orientation("先排除0，最终是1") is True
+
+    def test_parse_orientation_no_digit_defaults_upright(self):
+        """无有效数字按正立（保守不旋转）。"""
+        assert AIClient.parse_orientation("无法判断") is False
+        assert AIClient.parse_orientation("") is False
+
+    @pytest.mark.asyncio
+    async def test_detect_uses_dedicated_prompt(self, tmp_path):
+        """判断调用走独立方向 prompt，输出 "1" → 倒置。"""
+        img = tmp_path / "card.jpeg"
+        _write_asymmetric_image(img)
+
+        client, mock_create = _make_client(orientation="1")
+
+        assert await client.detect_card_orientation(str(img)) is True
+        system = mock_create.call_args.kwargs["messages"][0]["content"]
+        assert system == CARD_ORIENTATION_SYSTEM
+
+    @pytest.mark.asyncio
+    async def test_analyze_scene_upright_passes_original_bytes(self, tmp_path):
+        """正立：识别调用收到原图文件 bytes（不旋转不重编码）。"""
+        img = tmp_path / "card.jpeg"
+        _write_asymmetric_image(img)
+
+        client, mock_create = _make_client()  # 方向判断固定回 "0"
+        mock_create.return_value = _make_response("桌面上有一个红色方块。")
+
+        await client.analyze_scene(str(img))
+        assert _image_url_b64(mock_create, 1) == base64.b64encode(img.read_bytes()).decode("ascii")
+
+    @pytest.mark.asyncio
+    async def test_analyze_scene_rotates_when_inverted(self, tmp_path):
+        """倒置：识别调用收到旋转 180° 的图（左白右黑 → 左黑右白）。"""
+        img = tmp_path / "card.jpeg"
+        _write_asymmetric_image(img)
+
+        client, mock_create = _make_client(orientation="1")
+        mock_create.return_value = _make_response("桌面上有一个红色方块。")
+
+        result = await client.analyze_scene(str(img))
+        assert result.success is True
+        received = _decode_image(_image_url_b64(mock_create, 1))
+        assert received[:, :16].mean() < 30  # 原左半白 → 黑
+        assert received[:, 16:].mean() > 200  # 原右半黑 → 白
+
+    @pytest.mark.asyncio
+    async def test_parse_assembly_rotates_when_inverted(self, tmp_path):
+        """倒置：任务2 识别调用同样收到转正图，JSON 解析不受影响。"""
+        img = tmp_path / "card.jpeg"
+        _write_asymmetric_image(img)
+
+        client, mock_create = _make_client(orientation="1")
+        mock_create.return_value = _make_response(
+            json.dumps({"tasks": [{"seq": 1, "block_color": "红", "target_kind": "tray", "target_color": "黄"}]})
+        )
+
+        result = await client.parse_assembly(str(img))
+        assert result.success is True
+        assert result.executable_total == 1
+        received = _decode_image(_image_url_b64(mock_create, 1))
+        assert received[:, :16].mean() < 30
+        assert received[:, 16:].mean() > 200
+
+    @pytest.mark.asyncio
+    async def test_orientation_failure_falls_back_upright(self, tmp_path):
+        """方向判断调用失败 → 按正立继续识别（原图 bytes，不向调用方抛）。"""
+        img = tmp_path / "card.jpeg"
+        _write_asymmetric_image(img)
+
+        client, mock_create = _make_client(orientation_error=RuntimeError("服务超时"))
+        mock_create.return_value = _make_response("桌面上有一个红色方块。")
+
+        result = await client.analyze_scene(str(img))
+        assert result.success is True
+        assert _image_url_b64(mock_create, 1) == base64.b64encode(img.read_bytes()).decode("ascii")
+
+    @pytest.mark.asyncio
+    async def test_inverted_temporary_file_removed(self, tmp_path, monkeypatch):
+        """倒置路径：临时转正文件识别结束后删除。"""
+        img = tmp_path / "card.jpeg"
+        _write_asymmetric_image(img)
+
+        created: list[str] = []
+        rotate = AIClient._rotate_180_file
+
+        def _rotate_spy(image_path: str) -> str:
+            path = rotate(image_path)
+            created.append(path)
+            return path
+
+        monkeypatch.setattr(AIClient, "_rotate_180_file", staticmethod(_rotate_spy))
+        client, mock_create = _make_client(orientation="1")
+        mock_create.return_value = _make_response("桌面上有一个红色方块。")
+
+        await client.analyze_scene(str(img))
+        assert len(created) == 1
+        assert not os.path.exists(created[0])
+
+    def test_rotate_180_file_swaps_halves(self, tmp_path):
+        """旋转内核：左白右黑 → 左黑右白（180° 语义）。"""
+        img = tmp_path / "card.jpeg"
+        _write_asymmetric_image(img)
+
+        rotated_path = AIClient._rotate_180_file(str(img))
+        try:
+            rotated = cv2.imread(rotated_path)
+        finally:
+            os.unlink(rotated_path)
+        assert rotated[:, :16].mean() < 30
+        assert rotated[:, 16:].mean() > 200
+
+    @pytest.mark.asyncio
+    async def test_rotate_failure_raises(self, tmp_path):
+        """判断为倒置但图片不可读 → RuntimeError 直接抛（不做二次兜底）。"""
+        img = tmp_path / "broken.jpeg"
+        img.write_bytes(b"not-an-image")
+
+        client, mock_create = _make_client(orientation="1")
+        mock_create.return_value = _make_response("任意")
+
+        with pytest.raises(RuntimeError, match="图片读取失败"):
+            await client.analyze_scene(str(img))
