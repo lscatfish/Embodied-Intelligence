@@ -239,15 +239,26 @@ class SimRobotTcpServer(TcpLineServer):
         time_scale: float = 1.0,
         *,
         step_hz: float = DEFAULT_STEP_HZ,
+        execution_error_sigma_m: float = 0.0,
+        execution_error_seed: int = 0,
         motion_executor: MotionExecutor | None = None,
     ) -> None:
         super().__init__(host, port)
         self._world = world
-        # 运动执行器容纳全部运动语义（五档时长/slerp/碰撞钳制/STOP/串行锁），
-        # 本类只是薄 adapter。默认自建（create_robot_server 兼容路径，time_scale/
-        # step_hz 由执行器构造校验）；runner 为 #457 面板复用同一实例而显式注入。
+        # 运动执行器容纳全部运动语义（五档时长/slerp/碰撞钳制/STOP/串行锁/端点
+        # 执行误差），本类只是薄 adapter。默认自建（create_robot_server 兼容路径，
+        # time_scale/step_hz 等由执行器构造校验）；runner 为 #457 面板复用同一
+        # 实例而显式注入（注入时本组 kwargs 被忽略，与 time_scale 同族——由注入方自理）。
         self._motion_executor = (
-            motion_executor if motion_executor is not None else MotionExecutor(world, time_scale, step_hz=step_hz)
+            motion_executor
+            if motion_executor is not None
+            else MotionExecutor(
+                world,
+                time_scale,
+                step_hz=step_hz,
+                execution_error_sigma_m=execution_error_sigma_m,
+                execution_error_seed=execution_error_seed,
+            )
         )
 
     @property
@@ -351,6 +362,8 @@ def create_robot_server(
     time_scale: float = 1.0,
     *,
     step_hz: float = DEFAULT_STEP_HZ,
+    execution_error_sigma_m: float = 0.0,
+    execution_error_seed: int = 0,
 ) -> SimRobotTcpServer:
     """构造仿真机械臂 TCP 服务端。世界由调用方构造注入（本服务不建默认世界）。
 
@@ -358,5 +371,15 @@ def create_robot_server(
     供测试/调试加速；step_hz 为插值步进频率（仿真时间轴）。内部自建运动执行器
     （issue #481）；需要与其他消费者（如 #457 面板）共用同一执行器实例时，
     直接构造 `SimRobotTcpServer(..., motion_executor=executor)`。
+    execution_error_sigma_m/execution_error_seed：端点执行误差（默认 0 = 精确到位，
+    语义与实测依据见 MotionExecutor 模块 docstring「实机对齐」节）。
     """
-    return SimRobotTcpServer(world, host, port, time_scale, step_hz=step_hz)
+    return SimRobotTcpServer(
+        world,
+        host,
+        port,
+        time_scale,
+        step_hz=step_hz,
+        execution_error_sigma_m=execution_error_sigma_m,
+        execution_error_seed=execution_error_seed,
+    )

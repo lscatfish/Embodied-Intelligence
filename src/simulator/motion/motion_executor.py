@@ -25,6 +25,11 @@ GETPOSE 等非运动语义不进本模块。后续 issue #457（Web 面板机械
   幂等，且不影响后续运动（下一次 move_to 开始时清除 STOP 事件）。
 - 工作半径预检：越界在启动运动前失败（`status="out_of_radius"`，真机 IK_FAIL
   不动机械臂）；直线插值路径在半径球内是凸的，端点合法即全程合法。
+- **端点执行误差（实机对齐，2026-09-25）**：`execution_error_sigma_m > 0` 时每次
+  运动末端落点附加零均值高斯散布（平移三轴独立，专用种子可复现）。实测依据：
+  9/24–9/25 实机日志 652 对命令/GETPOSE 端点差 |ΔXY|≤0.141mm、零均值无漂移
+  （日志 0.1mm 量化位下界），σ=0.03mm/轴复现实测分布；σ=0（默认）恒等——CI/
+  物理锁测试的精确到位口径不变，验证 rig 显式开启。
 
 并发模型：运动命令由锁串行化（后到者排队），STOP 经共享事件打断在途运动，
 不需要任务取消。场景级重建/重摆（rematerialize、载入布局、随机、重置）经
@@ -38,8 +43,9 @@ import asyncio
 import contextlib
 import logging
 import math
+import random
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from robot_protocol.pose import RobotPose
@@ -129,14 +135,28 @@ class MotionExecutor:
     未来面板共用同一 SimWorld 实例）。
     """
 
-    def __init__(self, world: SimWorld, time_scale: float = 1.0, *, step_hz: float = DEFAULT_STEP_HZ) -> None:
+    def __init__(
+        self,
+        world: SimWorld,
+        time_scale: float = 1.0,
+        *,
+        step_hz: float = DEFAULT_STEP_HZ,
+        execution_error_sigma_m: float = 0.0,
+        execution_error_seed: int = 0,
+    ) -> None:
         if time_scale <= 0:
             raise ValueError(f"time_scale 必须为正: {time_scale}")
         if step_hz <= 0:
             raise ValueError(f"step_hz 必须为正: {step_hz}")
+        if execution_error_sigma_m < 0:
+            raise ValueError(f"execution_error_sigma_m 不能为负: {execution_error_sigma_m}")
         self._world = world
         self._time_scale = time_scale
         self._step_hz = step_hz
+        # 端点执行误差（模块 docstring「实机对齐」节）：专用 RNG 序列，种子固定
+        # 则误差序列随执行序确定（同配置可比/可复现）
+        self._execution_error_sigma_m = execution_error_sigma_m
+        self._execution_rng = random.Random(execution_error_seed)
         # 运动串行化锁与 STOP 事件：运动命令排队执行，STOP 打断在途那一个
         self._motion_lock = asyncio.Lock()
         self._stop_event = asyncio.Event()
@@ -193,19 +213,22 @@ class MotionExecutor:
         async with self._motion_lock:
             self._stop_event.clear()
             start = self._world.toolhead.flange
+            # 实际落点 = 命令 + 端点执行误差（σ=0 时恒等）；路径沿命令直线、
+            # 落点带散布——GETPOSE/世界簿记读实际落点，与实机控制器口径一致
+            settled = self._settled_target(target)
             try:
                 joint_velocity, _, end_velocity, _ = _PROFILE_BY_GEAR[gear]
             except KeyError as exc:
                 raise ValueError(f"未知运动挡位: {gear}") from exc
-            distance = math.dist((start.x, start.y, start.z), (target.x, target.y, target.z))
-            angle = _quaternion_angle(normalize_quaternion(start.quaternion), target.quaternion)
+            distance = math.dist((start.x, start.y, start.z), (settled.x, settled.y, settled.z))
+            angle = _quaternion_angle(normalize_quaternion(start.quaternion), settled.quaternion)
             # 时长模型：线距离/末端速度 与 姿态变化/关节速度 取大者；time_scale 只压缩墙钟
             sim_duration = max(distance / end_velocity, angle / joint_velocity)
             wall_duration = sim_duration / self._time_scale
             steps = max(1, math.ceil(sim_duration * self._step_hz))
             step_wall = wall_duration / steps
             q0 = normalize_quaternion(start.quaternion)
-            q1 = target.quaternion
+            q1 = settled.quaternion
             # 碰撞前最后无穿透位姿（截停回退目标）：每步通过钳制判定后更新
             prev_pose = start
             try:
@@ -223,9 +246,9 @@ class MotionExecutor:
                     t = i / steps
                     qw, qx, qy, qz = _slerp(q0, q1, t)
                     pose = RobotPose(
-                        x=start.x + (target.x - start.x) * t,
-                        y=start.y + (target.y - start.y) * t,
-                        z=start.z + (target.z - start.z) * t,
+                        x=start.x + (settled.x - start.x) * t,
+                        y=start.y + (settled.y - start.y) * t,
+                        z=start.z + (settled.z - start.z) * t,
                         qw=qw,
                         qx=qx,
                         qy=qy,
@@ -240,7 +263,21 @@ class MotionExecutor:
                     prev_pose = pose
             except _MotionStoppedError:
                 return MotionOutcome(status="stopped", final_pose=self._world.toolhead.flange)
-            return MotionOutcome(status="completed", final_pose=target)
+            return MotionOutcome(status="completed", final_pose=settled)
+
+    def _settled_target(self, target: RobotPose) -> RobotPose:
+        """命令目标的实际落点：σ=0 恒等；>0 时平移三轴独立零均值高斯散布
+        （模块 docstring「实机对齐」节的实测依据与量级）。"""
+        sigma = self._execution_error_sigma_m
+        if sigma <= 0.0:
+            return target
+        rng = self._execution_rng
+        return replace(
+            target,
+            x=target.x + rng.gauss(0.0, sigma),
+            y=target.y + rng.gauss(0.0, sigma),
+            z=target.z + rng.gauss(0.0, sigma),
+        )
 
     def stop(self) -> None:
         """STOP 语义：打断在途运动；运动外调用幂等（下一次 move_to 开始时清除）。"""
