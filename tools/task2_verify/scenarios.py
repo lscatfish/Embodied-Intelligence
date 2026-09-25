@@ -45,6 +45,7 @@ from harness import (
     _load_assembly_json,
     _load_report,
     _reset_scene,
+    _reset_scene_nine,
     _tray_local_at,
     _visible_slot_colors,
     _waypoint_pose,
@@ -1046,6 +1047,42 @@ async def r4_kitchen_sink(ns, res) -> None:
     _attach_rows(res, ns.rig.world, outcomes, tag="R4")
 
 
+async def r5_finals_stress(ns, res) -> None:
+    """R5 总决赛叠放 × 最严扰动（用户裁决 2026-09-26）：1+1 叠放卡上叠三重步间
+    扰动——seq1 前托盘挪局部可见位+5°、seq2 前再换向挪−8°（已入槽蓝块钢体随动，
+    叠放步须重找挪后的承载块）+ 青块被搬位换角（源区搜索重找）。严格断言：
+    2/2 全成、蓝块始终在黄槽、青叠蓝对心 ≤1mm 且底高差 = 块高；任何诚实跳步/
+    中止即场景 FAIL。合理性契约：两个挪动位 wide=6 且黄槽（承载位）主位可见
+    （承载定位是主位现拍）、青块搬运目标位某源站位可见。"""
+    _reset_scene_nine(ns)
+    judge = {}
+    for seq, (offset, yaw_deg) in ((1, ((-0.060, 0.105), 5.0)), (2, ((-0.080, -0.040), -8.0))):
+        tray_local = _tray_local_at(ns, offset, yaw_deg)
+        main_vis = _assert_tray_recoverable(ns, f"R5 挪动(seq{seq})", tray_local, max_main=5)
+        assert "yellow" in main_vis, f"R5 seq{seq}：黄槽（承载位）主位不可见——承载定位必败，超出本场景意图"
+        res.summary.append(
+            f"R5 seq{seq} 挪动位：主位 {len(main_vis)}/6 槽，黄槽主位可见（offset={offset}, yaw={yaw_deg:+.0f}°）"
+        )
+        judge[seq] = [JudgeAction("before_target_observation", "tray", None, *tray_local)]
+    judge[2].append(_nudge_block_action(ns, "cyan", (-0.11, 0.02), 40.0))
+
+    outcomes, _report = await run_card(ns, "r5_finals_stress", ASSEMBLY_1_1, judge=judge)
+    failed = [(o.seq, o.status, o.reason) for o in outcomes if o.status != "completed"]
+    assert not failed, f"R5 未全成（最严扰动下诚实暴露）: {failed}"
+    world = ns.rig.world
+    blue = next(b for b in world.blocks if b.color is BlockColor.BLUE)
+    cyan = next(b for b in world.blocks if b.color is BlockColor.CYAN)
+    assert blue.state is BlockState.IN_SLOT and world.tray.slot_at(blue.x, blue.y) is BlockColor.YELLOW, "蓝未在黄槽"
+    assert cyan.state is BlockState.IN_SLOT and world.tray.slot_at(cyan.x, cyan.y) is BlockColor.YELLOW, (
+        "青未叠在黄槽蓝顶"
+    )
+    dxy = math.hypot(cyan.x - blue.x, cyan.y - blue.y) * 1000.0
+    dz = (cyan.z - blue.z) * 1000.0
+    assert dxy < 1.0, f"青蓝对心 {dxy:.2f}mm ≥ 1mm"
+    assert abs(dz - DEFAULT_BLOCK_HEIGHT * 1000.0) < 2.0, f"青底高差 {dz:.2f}mm ≠ 块高"
+    res.summary.append(f"R5 2/2 全成：青蓝对心 {dxy:.2f}mm、底高差 {dz:.1f}mm（最严扰动下叠放完整）")
+
+
 # ═══ 注册表（name → 描述 / rig 种类 / 场景函数） ═══
 
 SCENARIOS: dict[str, dict] = {
@@ -1133,6 +1170,11 @@ SCENARIOS: dict[str, dict] = {
         desc="鲁棒性：大杂烩——三挪托盘+源区出帧+硬角度+中途搬块（合理强度上限）",
         rig="chain",
         fn=r4_kitchen_sink,
+    ),
+    "r5_finals_stress": dict(
+        desc="鲁棒性：总决赛叠放×最严扰动——双挪托盘（承载随动）+青块搬位换角，严格 2/2+对心≤1mm",
+        rig="finals",
+        fn=r5_finals_stress,
     ),
     "f1_finals_single_stack": dict(
         desc="总决赛九块单叠放 1+1：orchestrator 全链", rig="finals", fn=f1_finals_single_stack

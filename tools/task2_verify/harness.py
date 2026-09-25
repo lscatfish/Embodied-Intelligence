@@ -864,6 +864,7 @@ async def build_finals_rig(chain_ns, runtime_root: Path, base_dir: Path, *, mode
         base_dir=base_dir,
         evidence_dir=base_dir / "evidence",
         image_dir=rig.image_dir,
+        fov_deg=chain_ns.fov_deg,  # 可见性契约助手用（与 chain 同参渲染）
     )
     _reset_scene_nine(ns)
     await _sample_colors_nine(ns)
