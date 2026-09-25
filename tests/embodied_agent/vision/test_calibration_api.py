@@ -150,6 +150,7 @@ def calibration_app(tmp_path):
     robot = MagicMock()
     robot.get_pose = AsyncMock(side_effect=fake_get_pose)
     robot.move_to = AsyncMock(side_effect=fake_move_to)
+    robot.move_line_to = AsyncMock(side_effect=fake_move_to)
     robot.goto_waypoint = AsyncMock(side_effect=fake_goto)
 
     async def fake_move_rel(dx, dy, dz, speed_gear=None):

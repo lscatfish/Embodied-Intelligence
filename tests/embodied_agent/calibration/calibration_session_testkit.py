@@ -130,6 +130,10 @@ class FakeRobot:
         self.moves.append(pose)
         return True
 
+    async def move_line_to(self, pose: RobotPose, speed_gear=None) -> bool:
+        """直线移动（movel，贴块直上/自检接触段）：替身同 move_to 口径——到位即成。"""
+        return await self.move_to(pose, speed_gear)
+
     async def goto_waypoint(self, name: str, speed_gear=None) -> bool:
         self.pose = _WAYPOINTS.get(name) or flange_pose()
         return True

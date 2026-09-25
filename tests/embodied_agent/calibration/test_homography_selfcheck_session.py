@@ -294,10 +294,17 @@ async def test_review_rescan_transfers_world_offset_to_resolved_model(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_selfcheck_required_step_rejects_skip(tmp_path):
-    """自检为必需闸（skippable=False）：skip 拒绝——未自检不得进 review 发布。"""
-    service, _robot, _store = _make_service(tmp_path)
+async def test_selfcheck_skippable_leaves_trace(tmp_path):
+    """自检可跳过（967ae2c6 操作者裁决快速迭代通道）：skip 成功 + 留痕日志 +
+    阶段推进到 review（未消偏模型仍可发布——e×旋转误差由业务侧暴露，#1939）。"""
+    robot = CarriedBlockRobot(
+        RobotPose(SWEEP_ANCHOR_POSE.x, SWEEP_ANCHOR_POSE.y, SWEEP_ANCHOR_POSE.z, *SWEEP_ANCHOR_POSE.quaternion)
+    )
+    logger = FakeLogger()
+    service, _robot, _store = _make_service(tmp_path, robot=robot, detection=FakeDetection(robot), logger=logger)
     await _run_to_selfcheck(service)
-    with pytest.raises(HomographySessionError, match="不可跳过"):
-        await service.skip_step("selfcheck")
-    assert service.session_view()["phase"] == "selfcheck"
+    result = await service.skip_step("selfcheck")
+    assert result.get("skipped") is True
+    assert service.session_view()["phase"] == "review"
+    skipped_logs = [message for action, message in logger.entries if action == "camera_model_selfcheck_skipped"]
+    assert skipped_logs

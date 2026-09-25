@@ -307,6 +307,7 @@ class TestCalibrationRealDetection:
         robot = MagicMock()
         robot.get_pose = AsyncMock(side_effect=fake_get_pose)
         robot.move_to = AsyncMock(side_effect=fake_move_to)
+        robot.move_line_to = AsyncMock(side_effect=fake_move_to)
         robot.goto_waypoint = AsyncMock(side_effect=fake_goto)
 
         router = create_router(
