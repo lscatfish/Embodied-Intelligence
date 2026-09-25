@@ -14,6 +14,7 @@
 | waypoint | 观察位字符串（会话=TARGET_WAYPOINT；任务=站位标定属主）——本模块不认识 MappingStation |
 | slot_prior | 槽键（"T_<EN>"）→ 先验 (x, y)；返回 None = 先验缺失，取首个候选 |
 | placed | 已放块清单 (块检测色, 托盘色)；空则不发起块检测 |
+| exclude_near | 已放块位置排除集（基系米）——槽候选先过排除再按先验就近选（#1943： 实体方块会触发同色槽检测，已放块必须被位置排除，与正路 find_tray 同一纪律） |
 | evidence_scope | 可选证据 stage scope（任务侧 image_stage_scope；None 则不包） |
 
 观测口径（ADR 0013，docs/任务二全流程与误差修正体系.md §8）：块随板平动粘连但可能
@@ -31,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 from embodied_agent.calibration.board.pose import SlotObservation
 from embodied_agent.vision.models import TrayObject
+from embodied_agent.vision.service import select_candidates
 from embodied_agent.vision.surface_geometry import (
     ObservationSurface,
     SurfaceEvidencePolicy,
@@ -63,6 +65,7 @@ async def observe_board(
     waypoint: str,
     slot_prior: Callable[[str], tuple[float, float] | None],
     placed: Sequence[tuple[str, str]] = (),
+    exclude_near: Sequence[tuple[float, float]] = (),
     evidence_scope: AbstractContextManager[Any] | None = None,
     geometry: TaskGeometry | None = None,
     surface_policy: SurfaceEvidencePolicy | None = None,
@@ -72,6 +75,12 @@ async def observe_board(
     robot 需提供 ``get_pose()``；vision 需提供 ``detect_trays_multi`` /
     ``detect_blocks_multi``（颜色口径与 colors/placed 入参一致，透传不解释）。
     已放块以**仅中心**进观测（frame_angle=None）；槽观测优先（带框角）。
+
+    槽候选选择走 ``vision.service.select_candidates``（全系统唯一实现，issue
+    #1114）：先过 ``exclude_near`` 已放块位置排除（#1943：恢复搜索的全板观测
+    与正路 find_tray 同一纪律——已放实体块会触发同色槽检测，位置命中排除集
+    即剔除，整色无候选 = 本帧缺测，缺测槽由块中心顶替），再按 slot_prior
+    就近选择。
 
     geometry（issue #1813 工包 C）：任务几何在场且 placed 非空时，块观测改走
     SUPPORT_BLOCK 表面解算（锚点高度语义 = 底层块顶 S+H，替代旧逐检测估高），
@@ -97,7 +106,9 @@ async def observe_board(
         if not objects:
             continue
         key = constellation_key("tray", color)
-        chosen = _nearest_to_prior(objects, slot_prior(key))
+        chosen = select_candidates(objects, hint_xy=slot_prior(key), exclude_near=list(exclude_near) or None).selected
+        if chosen is None:
+            continue  # 全候选被已放块排除（同色冒充）——本帧缺测，交块中心顶替
         pool[key] = SlotObservation(x_m=chosen.x, y_m=chosen.y, frame_angle_deg=chosen.angle)
         trays[color] = chosen
     for block_color, tray_color in placed:
