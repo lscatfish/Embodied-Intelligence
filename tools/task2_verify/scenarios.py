@@ -537,6 +537,12 @@ async def cal_push_learn_offset(ns, res) -> None:
     await _push_learn_run(ns, res, e_m=E_R2_M, selfcheck=False, name="cal_push_learn_offset")
 
 
+async def cal_push_learn_selfcheck(ns, res) -> None:
+    """CAL-推压学习吸收（贴偏 1.28 + 自检开）：实机推荐工作流全链——自检修偏心
+    大头、学习吃固定底噪，看组合后能到哪级。"""
+    await _push_learn_run(ns, res, e_m=E_R2_M, selfcheck=True, name="cal_push_learn_selfcheck")
+
+
 async def _bootstrap_run(ns, res, *, gen1_selfcheck: bool, name: str) -> None:
     """从零两代自举共用体（无标定数据冷启动路径）：第一代手贴 3mm（§3.4 眼控
     上界档）建模——自检开（world_offset 修正发布）或关（原始模型）；第二代用
@@ -632,6 +638,11 @@ SCENARIOS: dict[str, dict] = {
         desc="标定分析：推压学习吸收（贴偏+跳自检）——常向量吃掉、e×旋转残留对照",
         rig="chain",
         fn=cal_push_learn_offset,
+    ),
+    "cal_push_learn_selfcheck": dict(
+        desc="标定分析：推压学习吸收（贴偏+自检开）——实机推荐工作流全链",
+        rig="chain",
+        fn=cal_push_learn_selfcheck,
     ),
     "cal_bootstrap": dict(
         desc="标定分析：从零两代自举（首代自检修 e）——第二代模型对心锚点残偏",
