@@ -430,8 +430,8 @@ async def cal_model_center_skip(ns, res) -> None:
     await _cal_scenario(ns, res, name="cal_model_center_skip", e_m=(0.0, 0.0), selfcheck=False, center_by_model=True)
 
 
-async def cal_push_learn(ns, res) -> None:
-    """CAL-推压学习吸收（#1939 ①B 路径实测）：真实补偿经验链（PlacementCompensationStore
+async def _push_learn_run(ns, res, *, e_m: tuple[float, float], selfcheck: bool, name: str) -> None:
+    """推压学习吸收共用体（#1939 ①B）：可选注入贴偏重标 → 真实补偿链（PlacementCompensationStore
     + CompensationExperience + EMA 门控估计器）+ 校正栈 provider 接进 rig，六步逐步
     「放置→复检残差→喂 −残差（生产 _learn 同款数学）→下一步生效」——看底噪能否被吸收。
 
@@ -449,8 +449,22 @@ async def cal_push_learn(ns, res) -> None:
     from embodied_agent.robot.placement.composition import PlacementCorrectionStack
     from robot_protocol.compensation_math import PlaceHeadingFrame, ToolPushCorrection
 
+    if e_m != (0.0, 0.0) or not selfcheck:
+        reset_calib_scene(ns)  # 标定场景：bj1 原位形（绿块回板上）
+        calibration = await run_calibration(
+            ns.rig,
+            tmp_path=ns.base_dir / f"cal_{name}",
+            recorder=ns.recorder,
+            anchor_e_m=e_m,
+            selfcheck=selfcheck,
+        )
+        res.detail["calibration"] = {
+            "e_actual_mm": calibration["e_actual_mm"],
+            "solved_e_mm": calibration["solved_e_mm"],
+            "world_offset_mm": calibration["world_offset_mm"],
+        }
     _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=_ROT45_DEG)
-    store = PlacementCompensationStore(ns.base_dir / "push_learn_comp")
+    store = PlacementCompensationStore(ns.base_dir / f"{name}_comp")
     experience = CompensationExperience(store)
     fingerprints = resolve_calibration_fingerprints(ns.rig.store)
 
@@ -462,7 +476,7 @@ async def cal_push_learn(ns, res) -> None:
 
     ns.rig.robot_service.set_placement_correction_stack_provider(_stack)
     try:
-        ns.ctx.evidence = EvidenceStore(str(ns.base_dir / "cal_push_learn/evidence"))
+        ns.ctx.evidence = EvidenceStore(str(ns.base_dir / f"{name}/evidence"))
         runner = task2_factory(ns.ctx)
         motion = await ns.ctx.motion.start_task2()
         ns.ctx.workspace.reset_game()
@@ -512,6 +526,17 @@ async def cal_push_learn(ns, res) -> None:
     res.detail["fingerprints"] = {k: v[:16] for k, v in fingerprints.items()}
 
 
+async def cal_push_learn(ns, res) -> None:
+    """CAL-推压学习吸收（对准 e≈0）：底噪物理在场，六步逐步学习。"""
+    await _push_learn_run(ns, res, e_m=(0.0, 0.0), selfcheck=True, name="cal_push_learn")
+
+
+async def cal_push_learn_offset(ns, res) -> None:
+    """CAL-推压学习吸收（贴偏 1.28 + 跳自检）：学习只能吃常向量，随转角旋转的
+    e 分量应残留——对照「对准后才达 0.2 级」的论断。"""
+    await _push_learn_run(ns, res, e_m=E_R2_M, selfcheck=False, name="cal_push_learn_offset")
+
+
 # ═══ 注册表（name → 描述 / rig 种类 / 场景函数） ═══
 
 SCENARIOS: dict[str, dict] = {
@@ -539,7 +564,14 @@ SCENARIOS: dict[str, dict] = {
         desc="标定分析：老模型对心（零安装假设）+ 跳自检——治本路径", rig="chain", fn=cal_model_center_skip
     ),
     "cal_push_learn": dict(
-        desc="标定分析：推压学习吸收底噪——真实补偿链逐步学习（#1939 ①B）", rig="chain", fn=cal_push_learn
+        desc="标定分析：推压学习吸收底噪（对准 e≈0）——真实补偿链逐步学习（#1939 ①B）",
+        rig="chain",
+        fn=cal_push_learn,
+    ),
+    "cal_push_learn_offset": dict(
+        desc="标定分析：推压学习吸收（贴偏+跳自检）——常向量吃掉、e×旋转残留对照",
+        rig="chain",
+        fn=cal_push_learn_offset,
     ),
     "f1_finals_single_stack": dict(
         desc="总决赛九块单叠放 1+1：orchestrator 全链", rig="finals", fn=f1_finals_single_stack
