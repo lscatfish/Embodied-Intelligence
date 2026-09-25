@@ -6,7 +6,7 @@
 // 面板与出图从此共用，消灭「两份常量注释转 hex 对齐」）。九色色值统一为用户
 // 2026-09-18 实测色卡标准（QQ 取色器逐色实测，替换 #1330 工程近似值/#1421 常见
 // sRGB 近似值）；渲染帧实测 HSV 落检测色域中段由 e2e 九色锁色测试验证
-// （tests/embodied_agent/e2e/test_sim_color_standard.py）。
+// （六色检出锁在 tests/simulator/render/contract.py 渲染契约）。
 //
 // 坐标系：全部实体挂在基系根组（createScene 里 rotation.x = -π/2 把基系 (x,y,z)
 // 映射为 three 世界 (x, z, -y)），组内坐标直接用基系数值，不另做换算。

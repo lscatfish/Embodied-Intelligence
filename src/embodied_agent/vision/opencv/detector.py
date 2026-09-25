@@ -40,7 +40,7 @@ def run_colors_concurrently(colors: list[str], run: Callable[[str], _ColorResult
 # 用户 2026-09-18 实测色卡标准）为锚：仿真帧逐色实测 HSV（九块 bj1-3 源区帧
 # + 托盘六槽帧）+ 真机 pack4 照片（洗白增强后橙 V≈196~201、绿 H≈55~57、
 # 紫 V≈116~136）双向定稿，每色落各自域中段、互相不串色——锁色测试见
-# tests/embodied_agent/e2e/test_sim_color_standard.py。要点：
+# 渲染契约 tests/simulator/render/contract.py 锁六色检出。要点：
 # - GREEN/PURPLE 的 V 下限 60：色卡标准绿/紫 RGB（(0,128,0)/(128,0,128)）标称
 #   V=128，渲染压亮后实测 V≈132~151；
 # - 新三色靠 V 与相邻六色区分（色相同族不可分），V 域互斥不相交：BROWN

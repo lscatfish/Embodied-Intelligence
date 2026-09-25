@@ -5,7 +5,7 @@
 
 - ``tests/simulator/test_e2e_assembly.py``（sim 侧装配闭环，原 ``_ground_truth_model``
   就地收敛至此）；
-- ``tests/embodied_agent/e2e/test_assembly_smoke.py``（Agent↔Simulator 联动 e2e，
+- ``tools/task2_verify``（Agent↔Simulator 联动验证，
   经 sys.path.insert 跨目录复用，同 calibration/vision testkit 互引先例）。
 
 合成方向与生产消费相反：生产 ``GlobalCameraModel.transform`` 做像素 → 基坐标；

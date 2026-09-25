@@ -70,7 +70,7 @@ from simulator.world.spring import FLANGE_DOWN_QUATERNION, SUCTION_REST_LENGTH
 from simulator.world.world import TABLE_HALF_EXTENT, TABLE_SURFACE_Z, SimWorld
 
 # 联动共享 testkit 跨目录复用（同 calibration/vision testkit 互引先例）
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "simulator"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests" / "simulator"))
 from camera_ground_truth_testkit import synthesize_ground_truth_model  # noqa: E402
 from render_testkit import make_render_state, start_panel_server, stop_panel_server  # noqa: E402
 
