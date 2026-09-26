@@ -796,3 +796,27 @@ class TestQuadrantCardMode:
 
         await client.recognize_intent("停止")
         assert "extra_body" not in mock_create.call_args.kwargs
+
+
+class TestCloudImageDownscale:
+    """云端发图 1080P 压缩（带宽：四图 base64 实测 7.4MB→~1.8MB/请求）。"""
+
+    def test_quadrant_parts_downscaled_to_1080p(self, tmp_path):
+        import base64
+
+        import cv2
+
+        from embodied_agent.ai.client import AIClient
+
+        big = cv2.imwrite(str(tmp_path / "card.jpeg"), np.zeros((2048, 3072, 3), dtype=np.uint8))
+        assert big
+        parts = AIClient._quadrant_parts(str(tmp_path / "card.jpeg"))
+        assert len(parts) == 4
+        total = 0
+        for part in parts:
+            raw = base64.b64decode(part["image_url"]["url"].split(",", 1)[1])
+            image = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
+            assert max(image.shape[:2]) <= 1620 + 1, f"长边 {max(image.shape[:2])} 超盒"  # 旋转版本竖版 1080×1620 合法
+            assert min(image.shape[:2]) <= 1080 + 1, f"短边 {min(image.shape[:2])} 超盒"
+            total += len(raw)
+        assert total < 2_200_000, f"四图总量 {total / 1024:.0f}KB 未达压缩目标"

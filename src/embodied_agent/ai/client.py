@@ -244,6 +244,15 @@ def _build_assembly_result(*, payload: object, raw: str) -> AssemblyResult:
     )
 
 
+def _downscale_to_1080p(image):
+    """超出 1920×1080 盒的帧等比缩小（INTER_AREA）；不超原样返回（同一对象，调用方可判同一性）。"""
+    height, width = image.shape[:2]
+    scale = min(1920 / width, 1080 / height)
+    if scale >= 1.0:
+        return image
+    return cv2.resize(image, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)
+
+
 class AIIncompleteError(RuntimeError):
     """模型思考未完成，content 为空。"""
 
@@ -546,10 +555,16 @@ class AIClient:
 
     @staticmethod
     def _quadrant_parts(image_path: str) -> list[dict]:
-        """同一张图生成 0/90/180/270 旋转版本的 image_url 消息块（cv2 同步编码）。"""
+        """同一张图生成 0/90/180/270 旋转版本的 image_url 消息块（cv2 同步编码）。
+
+        先统一压到 1080P 再旋转：VM 原帧 3072×2048 直发四图 base64 实测 7.4MB/
+        请求，压后 ~1.8MB（先缩再转保证四个版本内容分辨率一致，竖版不会被
+        盒约束二次压到 720 宽伤 OCR）。
+        """
         image = cv2.imread(image_path)
         if image is None:
             raise RuntimeError(f"图片读取失败，无法生成旋转版本: {image_path}")
+        image = _downscale_to_1080p(image)
         parts = []
         for rotated in (
             image,
@@ -575,9 +590,16 @@ class AIClient:
 
     @staticmethod
     def _encode_image(path: str) -> str:
-        """读取图片并 base64 编码。"""
-        data = Path(path).read_bytes()
-        return base64.b64encode(data).decode("ascii")
+        """读取图片并 base64 编码；超 1080P 盒的帧压后再编（云端带宽口径同四图）。"""
+        image = cv2.imread(path)
+        downscaled = None if image is None else _downscale_to_1080p(image)
+        if downscaled is None or downscaled is image:
+            # 非 cv2 可解码内容（测试替身字节流）或已在 1080P 盒内：原字节直传
+            return base64.b64encode(Path(path).read_bytes()).decode("ascii")
+        encoded, buffer = cv2.imencode(".jpeg", downscaled)
+        if not encoded:
+            raise RuntimeError(f"图片编码失败: {path}")
+        return base64.b64encode(buffer.tobytes()).decode("ascii")
 
     @staticmethod
     def parse_intent(content: str) -> str:
