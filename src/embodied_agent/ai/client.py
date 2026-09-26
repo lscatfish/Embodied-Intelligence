@@ -364,7 +364,13 @@ class AIClient:
             try:
                 if self._probe_client is None:
                     self._probe_client = new_client()
-                resp = self._probe_client.get(f"{self._base_url}/models", timeout=2.0)
+                # 带鉴权头：云端服务（deepseek）全端点要求 Bearer，无头 /models 401
+                # →状态条假离线；LM Studio 忽略该头，两栖安全
+                resp = self._probe_client.get(
+                    f"{self._base_url}/models",
+                    timeout=2.0,
+                    headers={"Authorization": f"Bearer {self._api_key}"},
+                )
                 return resp.status_code == 200
             except Exception:  # noqa: BLE001 - 探活只关心连通与否，异常即离线
                 return False
