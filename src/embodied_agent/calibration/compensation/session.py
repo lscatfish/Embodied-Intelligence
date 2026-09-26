@@ -231,9 +231,16 @@ class CompensationSession:
         """登记成功复检后的已放块中心，作为托盘刚体运动的被动标记。
 
         方块放置残差是该标记相对槽中心的固定偏置，不能丢回理论槽中心；
-        框角保持 ``None``，因为已放块只提供中心约束，不提供可靠的板角度观测。
+        位置只取块中心，但框角沿用该槽既有建档值——已放块本身不给角度观测，
+        板静止时槽框角也不随放块改变；整组锚点丢角度会让下一局开局对齐在
+        无任何双侧框角对时落入锁平移先验，真扭转（实测 63.56°）直接诚实
+        拒绝、经验作废（2026-09-27 实机六局数值分析 §6.1：该扭转全相似解
+        RMS 0.47mm 本可跟随）。板动时由局中跟随 apply_board_transform 整体
+        重放锚点，不经过本方法。
         """
-        self.anchor_slots[tray_key] = SlotObservation(x_m=point[0], y_m=point[1], frame_angle_deg=None)
+        previous = self.anchor_slots.get(tray_key)
+        frame_angle = previous.frame_angle_deg if previous is not None else None
+        self.anchor_slots[tray_key] = SlotObservation(x_m=point[0], y_m=point[1], frame_angle_deg=frame_angle)
         self.tray_references[tray_key] = point
         self.session_placed_map[block_color] = tray_key
         if self.session_placed:

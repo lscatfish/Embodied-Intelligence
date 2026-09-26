@@ -38,7 +38,11 @@ from step_testkit import (  # noqa: E402
     world_heading_deg,
 )
 
-from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation  # noqa: E402
+from embodied_agent.calibration.board.pose import (  # noqa: E402
+    BoardTransform,
+    SlotObservation,
+    estimate_board_transform,
+)
 from embodied_agent.calibration.compensation.core import SharedYawEstimator  # noqa: E402
 from embodied_agent.calibration.compensation.models import CompensationSample  # noqa: E402
 from embodied_agent.calibration.compensation.report import build_session_view  # noqa: E402
@@ -925,6 +929,62 @@ class TestSessionBoardFollow:
 
         assert session.anchor_slots["T_GREEN"] == SlotObservation(x_m=0.501, y_m=0.198, frame_angle_deg=None)
         assert session.session_placed == [(0.501, 0.198)]
+
+    def test_placed_marker_preserves_anchored_frame_angle(self):
+        """已放块标记顶替锚点槽位时保留该槽既有框角。
+
+        回归（2026-09-26 实机事故，数值分析 §6.1）：学习轮 6 块放完 = 6 槽锚点
+        全无框角落盘，下一局开局对齐无任何双侧框角对 → 锁平移先验 → 63.56°
+        真扭转残差 36~113mm 级联拒绝 → 经验作废。位置取块中心不变，只救框角。
+        """
+        session = CompensationSession(
+            anchor_slots={"T_GREEN": SlotObservation(x_m=0.50, y_m=0.20, frame_angle_deg=TRAY_ANGLE)}
+        )
+        session.record_placed_marker("RED", "T_GREEN", (0.501, 0.198))
+
+        assert session.anchor_slots["T_GREEN"] == SlotObservation(x_m=0.501, y_m=0.198, frame_angle_deg=TRAY_ANGLE)
+
+    def test_marker_replaced_anchor_follows_large_twist(self):
+        """整轮放置标记顶替后的六槽锚点仍能跟随大角度扭转（端到端数学锁）。
+
+        复现 2026-09-26 实机：学习锚点经 6 次 record_placed_marker 顶替、
+        用户扭转板 +63.56°（实测全相似解 RMS 0.47mm）后开局对齐应成功跟随，
+        而不是锁平移诚实拒绝、经验作废。
+        """
+        twist_deg = 63.56
+        center = (0.52, 0.18)
+        grid = [
+            ("T_RED", (-0.0385, -0.085), ("RED", "T_RED")),
+            ("T_ORANGE", (-0.0385, 0.0), ("ORANGE", "T_ORANGE")),
+            ("T_YELLOW", (-0.0385, 0.085), ("YELLOW", "T_YELLOW")),
+            ("T_GREEN", (0.0385, 0.0), ("GREEN", "T_GREEN")),
+            ("T_BLUE", (0.0385, -0.085), ("BLUE", "T_BLUE")),
+            ("T_PURPLE", (0.0385, 0.085), ("PURPLE", "T_PURPLE")),
+        ]
+        theta = math.radians(twist_deg)
+        anchor: dict[str, SlotObservation] = {
+            key: SlotObservation(x_m=center[0] + off[0], y_m=center[1] + off[1], frame_angle_deg=TRAY_ANGLE)
+            for key, off, _ in grid
+        }
+        session = CompensationSession(anchor_slots=anchor)
+        for key, off, (block_color, tray_key) in grid:
+            # 标记中心带 ~0.8mm 放置偏置（实机 21/21 对 +x 系统偏差量级）
+            session.record_placed_marker(block_color, tray_key, (center[0] + off[0] + 0.0008, center[1] + off[1]))
+        observed: dict[str, SlotObservation] = {}
+        for key, off, _ in grid:
+            rx = off[0] * math.cos(theta) - off[1] * math.sin(theta)
+            ry = off[0] * math.sin(theta) + off[1] * math.cos(theta)
+            observed[key] = SlotObservation(
+                x_m=center[0] + rx,
+                y_m=center[1] + ry,
+                frame_angle_deg=(((TRAY_ANGLE + twist_deg) + 45.0) % 90.0) - 45.0,  # mod 90 折叠规范角
+            )
+
+        transform = estimate_board_transform(observed=observed, anchor=session.anchor_slots)
+
+        assert transform is not None, "标记顶替后的锚点必须仍能跟随真扭转（锁平移误拒）"
+        assert transform.rotation_deg == pytest.approx(twist_deg, abs=0.2)
+        assert transform.rms_residual_m < 0.002
 
     @pytest.mark.asyncio
     async def test_board_rotation_before_block_is_learnable(self, tmp_path, config):
