@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -46,6 +47,7 @@ from harness import (
     _load_report,
     _reset_scene,
     _reset_scene_nine,
+    _slot_base_xy,
     _tray_local_at,
     _visible_slot_colors,
     _waypoint_pose,
@@ -58,6 +60,7 @@ from judge_actions import JudgeAction
 from step_testkit import drive_orchestrator
 
 from embodied_agent.agent.state import AgentState
+from embodied_agent.ai.models import AssemblyTask
 from robot_protocol.colors import to_en, to_zh
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
 from simulator.render.camera import VirtualCamera
@@ -1164,6 +1167,547 @@ async def r5_finals_stress(ns, res) -> None:
     res.summary.append(f"R5 2/2 全成：青蓝对心 {dxy:.2f}mm、底高差 {dz:.1f}mm（最严扰动下叠放完整）")
 
 
+# ═══ C 系列：赛场严重组合（2026-09-27，放卷） ═══
+#
+# 素材 = 2026-09-26 实机六局数值分析（大扭转经验弃用 / 任务链 +x 偏差 / 副位零检出）
+# + 当日全量日志异常清单（N1 大扭转后跨帧观测冲突、N3 复测异常恢复链等）
+# + 补偿坐标系静态审计（composition.py:91 推压补偿按放置档位角转世界系——板扭转
+# 非 90° 倍数时档位角≠槽角，跨档位语义未测）。几何参数由 data/probe_c_combos.py
+# 网格实测选定。rig 恒为最严口径：实机 FOV 47.9° + #1936 相机反算 mount +
+# #1937 吸盘锥摆 2.4° + grip_press 9mm（rig 构建即如此）；块角按场景注入 ±45°。
+# 凡消费学习经验的场景一律 finals rig + orchestrator 全链（run_card 直驱跳过
+# 卡级开场对齐，F1 教训）。场景失败 = 业务问题暴露。
+
+# C5/C9 第二卡：青入红槽 + 棕叠青（避开黄/紫——C5 第二局重摆后全空，C9 残块占
+# 黄/紫。不用粉块：九块散摆 PINK (+0.12,0) 在源区 x≥+0.11 死区边缘（probe_r_geometry
+# 既有结论），青 (−0.12,0)/棕 (0,0) 均在可见带）
+ASSEMBLY_CYAN_BROWN = (
+    AssemblyTask(seq=1, block_color="青", target_kind="tray", target_color="红"),
+    AssemblyTask(seq=2, block_color="棕", target_kind="block", target_color="青"),
+)
+
+# C6 九块 ±45°（六槽色 ±45°、青/粉/棕 0°）
+_ROT45_NINE = {**_ROT45_DEG, BlockColor.CYAN: 0.0, BlockColor.PINK: 0.0, BlockColor.BROWN: 0.0}
+
+_FINALS_TIMEOUT_S = 300.0  # orchestrator 全链单卡上限（六块卡含搜索恢复取宽）
+_ALIGN_ROT_RE = re.compile(r"旋转 ([+-][\d.]+)°")
+
+
+def _twist_tray(ns, yaw_deg: float, *, offset: tuple[float, float] = (0.0, 0.0)) -> None:
+    """场景级板扭转/平移（裁判动作性质，公开世界接口直写；offset 非零时按
+    target obs 落点 + 基系偏移取位，否则保持现中心原地扭转）。"""
+    world = ns.rig.world
+    if offset == (0.0, 0.0):
+        world.set_tray_pose(world.tray.x, world.tray.y, math.radians(yaw_deg))
+    else:
+        world.set_tray_pose(*_tray_local_at(ns, offset, yaw_deg))
+    world.step(10)
+
+
+def _place_block_in_slot(ns, block_color: BlockColor, slot_color: BlockColor) -> None:
+    """把块物理摆进指定槽心（上一局残留语义：set_block_pose 自动落板面高度并
+    重判 IN_SLOT，随后的板扭转经钢体随动带上它）。"""
+    world = ns.rig.world
+    sx, sy = _slot_base_xy(world, slot_color)
+    block = next(b for b in world.blocks if b.color is block_color)
+    world.set_block_pose(block, *_base_to_local(world, sx, sy), 0.0)
+    world.step(10)
+
+
+def _reset_scene_nine_rz(ns, rz_map: dict[BlockColor, float]) -> None:
+    """九块重摆 + 指定块角（_reset_scene_nine 不带 rz 参数，包装逐块摆角）。"""
+    _reset_scene_nine(ns)
+    world = ns.rig.world
+    for color, yaw_deg in rz_map.items():
+        block = next(b for b in world.blocks if b.color is color)
+        world.set_block_pose(block, block.x, block.y, math.radians(yaw_deg))
+    world.step(10)
+
+
+def _log_combo_events(res, entries) -> None:
+    """板跟随/对齐/搜索/恢复事件摘录进结果（诊断输出，断言另行）。"""
+    for module, action, data in entries:
+        if any(k in action for k in ("follow", "align", "conflict", "recovery", "search", "recheck", "fallback")):
+            res.summary.append(f"[log] {module}/{action}: {data[:200]}")
+
+
+async def _learn_service(ns, tag: str, *, rounds: int = 1, on_waiting_reset=None):
+    """真实补偿学习会话（F1 同款 seam）跑到 COMPLETE；on_waiting_reset 在每个
+    WAITING_RESET（轮间，生产为人工重摆源区的确认点）先于 confirm 回调——
+    C8 用它在轮间注入板扭转。"""
+    from embodied_agent.calibration.compensation.session import (
+        CompensationStage,
+        PlacementCompensationService,
+    )
+    from embodied_agent.calibration.compensation.store import PlacementCompensationStore
+
+    service = PlacementCompensationService(
+        robot=ns.rig.robot_service,
+        camera_model_store=ns.rig.store,
+        store=PlacementCompensationStore(ns.base_dir / f"{tag}_comp"),
+        config=ns.rig.config,
+        motion=ns.ctx.motion,
+        is_task_busy=lambda: False,
+        vision=ns.rig.vision,
+    )
+    await service.start(mode="learn", rounds=rounds)
+    while service.session.stage is CompensationStage.WAITING_RESET:
+        if on_waiting_reset is not None:
+            await on_waiting_reset(service)
+        await service.confirm_reset()
+    assert service.session.stage is CompensationStage.COMPLETE, f"{tag} 学习会话未完成: {service.session.stage}"
+    return service
+
+
+def _wire_real_workspace(ns, service) -> None:
+    """任务链消费真实补偿（生产同款双 seam）：workspace 接补偿服务（锚点/对齐），
+    robot 接校正栈 provider（tool_push/learned_yaw 真实施加——cli.py:608-619 同款
+    闭包；垂直度/高度/杯偏心保持 rig 默认零，与 R/F 系列同基线）。"""
+    from embodied_agent.agent.workspace import AssemblyWorkspace
+    from embodied_agent.robot.placement.composition import PlacementCorrectionStack
+
+    ns.ctx.workspace = AssemblyWorkspace(
+        service, log=lambda domain, event, message: ns.recorder.log(domain, event, message)
+    )
+
+    def _stack(tray_key: str | None) -> PlacementCorrectionStack:
+        snapshot = service.correction_snapshot(tray_key)
+        # board_yaw_deg 不进栈（#1892：放置 rz 改用槽实测角，叠加会双重修正）
+        return PlacementCorrectionStack(
+            learned_yaw_deg=snapshot.learned_yaw_deg,
+            tool_push_correction=snapshot.tool_push_correction,
+        )
+
+    ns.rig.robot_service.set_placement_correction_stack_provider(_stack)
+
+
+async def _run_card_finals(ns, *, timeout: float = _FINALS_TIMEOUT_S) -> tuple[dict, list]:
+    """orchestrator 全链跑一张卡（真实补偿已在 workspace）：返回 (最新 report,
+    本卡日志切片)。与 F1 相同驱动（唤醒→ASR→report 出现且状态回 IDLE/ERROR），
+    但支持同 rig 多卡（只认本次新增的 report 文件）。"""
+    reports_before = set(ns.evidence_dir.glob("report_task2_*"))
+    log_start = len(ns.recorder.entries)
+    async with drive_orchestrator(ns.orch):
+        await ns.speech.emit_wakeup()
+        assert ns.orch.state is AgentState.WAITING
+        await ns.speech.emit_asr("开始装配")
+        await wait_until(
+            lambda: (
+                (set(ns.evidence_dir.glob("report_task2_*")) - reports_before)
+                and ns.orch.state in (AgentState.IDLE, AgentState.ERROR)
+            ),
+            timeout=timeout,
+        )
+    new_reports = sorted(set(ns.evidence_dir.glob("report_task2_*")) - reports_before)
+    assert len(new_reports) == 1, f"本卡期望恰一份新报告，得到 {len(new_reports)}"
+    report = json.loads(new_reports[0].read_text(encoding="utf-8"))
+    return report, list(ns.recorder.entries[log_start:])
+
+
+def _assert_board_align(entries: list, expected_deg: float, *, tol: float = 1.5) -> None:
+    """开局对齐断言：跟随成功（applied 非 failed）且旋转角与扭转一致。"""
+    actions = [a for _m, a, _d in entries]
+    assert "board_align_applied" in actions, f"开局对齐未跟随——动作序列: {actions}"
+    assert "board_align_failed" not in actions, "开局对齐诚实拒绝（board_align_failed）"
+    msg = next(d for _m, a, d in entries if a == "board_align_applied")
+    m = _ALIGN_ROT_RE.search(msg)
+    assert m, f"对齐消息无旋转角: {msg}"
+    got = float(m.group(1))
+    assert abs(got - expected_deg) < tol, f"对齐旋转 {got}° ≠ 期望 {expected_deg}°: {msg}"
+
+
+def _completed_sources(report: dict) -> set[str]:
+    """完成步源块色集合（orchestrator report schema：source_color）。"""
+    return {s.get("source_color") or s["source"] for s in report["steps"] if s["status"] == "completed"}
+
+
+def _assert_stack_pair(world, support_en: str, carrier_en: str, *, slot_en: str, max_dxy_mm: float) -> float:
+    """叠放对真值断言：承载块在槽、叠块贴承载顶且对心 ≤ max_dxy_mm；返回对心 mm。"""
+    support = next(b for b in world.blocks if b.color.value == support_en)
+    carrier = next(b for b in world.blocks if b.color.value == carrier_en)
+    assert carrier.state is BlockState.IN_SLOT, f"{carrier_en} 未入槽"
+    assert (
+        world.tray.slot_at(carrier.x, carrier.y) is not None
+        and world.tray.slot_at(carrier.x, carrier.y).value == slot_en
+    ), f"{carrier_en} 不在 {slot_en} 槽"
+    assert support.state is BlockState.IN_SLOT, f"{support_en} 未叠上"
+    dxy = math.hypot(support.x - carrier.x, support.y - carrier.y) * 1000.0
+    assert dxy < max_dxy_mm, f"{support_en}/{carrier_en} 对心 {dxy:.2f}mm ≥ {max_dxy_mm}mm"
+    return dxy
+
+
+async def c1_step_twist_90(ns, res) -> None:
+    """C1 步间板扭转 90°：wrap90 档位切换 + 2×3→3×2 槽网格重排 + 已入槽块钢体
+    随动。方框角 mod 90 等价 → 框角通道对 90° 扭转物理盲区，板跟随只能走位置
+    通道（POSITION_DEVIATION 重建）。断言卡级诚实 + 无错放。"""
+    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=_ROT45_DEG)
+    tray_local = _tray_local_at(ns, (-0.03, 0.0), 90.0)  # 探针：main=6 / wide=6
+    _assert_partial_visibility(ns, tray_local, expected_main=6, expected_wide=6)
+    judge = {2: (JudgeAction("before_target_observation", "tray", None, *tray_local),)}
+    log_start = len(ns.recorder.entries)
+    outcomes, _report = await run_card(ns, "c1_step_twist_90", SIX_PLUS_ZERO, judge=judge)
+    _assert_card_honest(ns, outcomes, ns.rig.world, "C1")
+    _log_combo_events(res, ns.recorder.entries[log_start:])
+    _attach_rows(res, ns.rig.world, outcomes, tag="C1")
+
+
+async def c2_step_twist_179(ns, res) -> None:
+    """C2 步间板扭转 179.46°（实机 1317 局同角度、步间通道首次覆盖）：2×3 网格
+    接近中心对称——槽身份匹配歧义最高档，框角折叠 −0.54° 近盲。断言卡级诚实 +
+    已放块随动落对槽（任何身份错配都会表现为错放，当场红）。"""
+    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=_ROT45_DEG)
+    tray_local = _tray_local_at(ns, (0.0, 0.0), 179.46)  # 探针：main=6
+    _assert_partial_visibility(ns, tray_local, expected_main=6, expected_wide=4)
+    judge = {2: (JudgeAction("before_target_observation", "tray", None, *tray_local),)}
+    log_start = len(ns.recorder.entries)
+    outcomes, _report = await run_card(ns, "c2_step_twist_179", SIX_PLUS_ZERO, judge=judge)
+    _assert_card_honest(ns, outcomes, ns.rig.world, "C2")
+    _log_combo_events(res, ns.recorder.entries[log_start:])
+    _attach_rows(res, ns.rig.world, outcomes, tag="C2")
+
+
+async def c3_residual_blocks_newcard(ns, res) -> None:
+    """C3 残块开局：上一局红/蓝两块留在黄/紫槽（物理占用、新局业务账本不知），
+    六块卡原版开跑——seq1 红→黄与 seq4 蓝→紫的源块已在目标槽里。业务对
+    「物理占用≠账本占用」的处理：期望源区搜索诚实 block_not_found（搜索恢复
+    遍历站位只扫源区），任何把第三块叠进被占槽/错放即 FAIL。"""
+    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=_ROT45_DEG)
+    _place_block_in_slot(ns, BlockColor.RED, BlockColor.YELLOW)
+    _place_block_in_slot(ns, BlockColor.BLUE, BlockColor.PURPLE)
+    world = ns.rig.world
+    log_start = len(ns.recorder.entries)
+    outcomes, _report = await run_card(ns, "c3_residual_blocks", SIX_PLUS_ZERO)
+    _assert_card_honest(ns, outcomes, world, "C3")
+    _log_combo_events(res, ns.recorder.entries[log_start:])
+    # 安全不变量：被占槽不叠第二块（黄/紫槽 footprint 内块数恒 1）
+    for slot_color, occupant in ((BlockColor.YELLOW, "红"), (BlockColor.PURPLE, "蓝")):
+        in_slot = [b for b in world.blocks if (s := world.tray.slot_at(b.x, b.y)) is not None and s is slot_color]
+        assert len(in_slot) == 1 and to_zh(in_slot[0].color.value) == occupant, (
+            f"{slot_color.value} 槽内块 {[to_zh(b.color.value) for b in in_slot]} ≠ 仅残块{occupant}（叠放/错放）"
+        )
+    _attach_rows(res, world, outcomes, tag="C3")
+
+
+async def c4_open_twist_step_nudge(ns, res) -> None:
+    """C4 开局即 63.56° 扭转（建图记录折叠框角 −26.44°、放置就近 90° 档——块袋
+    相对角 26.44° 斜入的档位差物理）+ seq3 步间回拧 −8° + 六块 ±45°：实机
+    1326/1400 局板位姿形态的任务链无经验首跑（含 N1 型先验采样冲突观察）。"""
+    _reset_scene(ns, tray_yaw_deg=63.56, block_rz_deg=_ROT45_DEG)
+    tray_local = _tray_local_at(ns, (0.0, 0.0), 55.56)  # 步间回拧 −8°（相对 63.56°）
+    main_vis = _visible_slot_colors(ns, TARGET_AREA_OBS, tray_local)
+    assert len(main_vis) == 6, f"C4 回拧位主位 {len(main_vis)}/6——场景契约未成立"
+    judge = {3: (JudgeAction("before_target_observation", "tray", None, *tray_local),)}
+    log_start = len(ns.recorder.entries)
+    outcomes, _report = await run_card(ns, "c4_open_twist_nudge", SIX_PLUS_ZERO, judge=judge)
+    _assert_card_honest(ns, outcomes, ns.rig.world, "C4")
+    _log_combo_events(res, ns.recorder.entries[log_start:])
+    _attach_rows(res, ns.rig.world, outcomes, tag="C4")
+
+
+async def c5_dual_card_dual_twist(ns, res) -> None:
+    """C5 跨局状态链：学习(0°) → 扭 +63.56° → 卡A（蓝→黄 + 青叠蓝）全链 → 重摆 →
+    扭 −90° → 卡B（粉→红 + 棕叠粉）全链。两次开局对齐消费同一份落盘经验（锚点
+    不随任务链放置更新），第二局变换是「学习位姿→−90°」的独立求解；−90° 扭转还
+    叠加 wrap90 档位边界。断言：两局对齐跟随且角度正确、四步全成、两组对心 <2mm。"""
+    service = await _learn_service(ns, "c5")
+    res.summary.append(f"C5 学习完成：{len(service.session.samples)} 样本")
+    _wire_real_workspace(ns, service)
+
+    _reset_scene_nine(ns)
+    _twist_tray(ns, 63.56)
+    ns.ctx.ai = _mock_ai_with(ASSEMBLY_1_1)
+    report_a, entries_a = await _run_card_finals(ns)
+    _assert_board_align(entries_a, 63.56)
+    assert report_a["success"] is True and report_a["status"] == "completed", (
+        f"C5 卡A 未全成: {json.dumps(report_a, ensure_ascii=False)}"
+    )
+    dxy_a = _assert_stack_pair(ns.rig.world, "cyan", "blue", slot_en="yellow", max_dxy_mm=2.0)
+    _log_combo_events(res, entries_a)
+
+    _reset_scene_nine(ns)
+    _twist_tray(ns, -90.0)
+    ns.ctx.ai = _mock_ai_with(ASSEMBLY_CYAN_BROWN)
+    report_b, entries_b = await _run_card_finals(ns)
+    # 锚点随每次成功对齐刷新（apply_board_follow）：卡A 对齐后锚点=63.56° 板，
+    # 卡B 解「锚点→现板」增量 = −90 − 63.56 = −153.56°（首跑实测 −153.54° 吻合）
+    _assert_board_align(entries_b, -153.56)
+    assert report_b["success"] is True and report_b["status"] == "completed", (
+        f"C5 卡B 未全成: {json.dumps(report_b, ensure_ascii=False)}"
+    )
+    dxy_b = _assert_stack_pair(ns.rig.world, "brown", "cyan", slot_en="red", max_dxy_mm=2.0)
+    _log_combo_events(res, entries_b)
+    res.summary.append(f"C5 双卡双扭转：对齐 63.56°/−90° 均跟随，4/4，对心 {dxy_a:.2f}/{dxy_b:.2f}mm")
+
+
+async def c6_learn_twist_hidden_slot(ns, res) -> None:
+    """C6 最严综合（R6 空档 + 跨档位补偿 + 隐藏槽 + ±45°）：学习(0°) → 扭
+    63.56° + 偏移(−0.06,0)（探针 main=5/wide=6，一槽主位不可见）→ 六块 ±45° 卡
+    orchestrator 全链。一次测全：开局对齐 5 锚（学习锚全框角，修复 #回归）、建图
+    5/6 槽、隐藏槽跨站位恢复、推压补偿跨档位（学习 rz 0° 档 vs 放置 90° 档、
+    档位差 26.44°）。完成步三自由度精确；未完成步须诚实；任何错放即 FAIL。"""
+    service = await _learn_service(ns, "c6")
+    res.summary.append(f"C6 学习完成：{len(service.session.samples)} 样本")
+    _wire_real_workspace(ns, service)
+
+    _reset_scene_nine_rz(ns, _ROT45_NINE)
+    tray_local = _tray_local_at(ns, (-0.06, 0.0), 63.56)  # 探针：main=5 / wide=6
+    _assert_partial_visibility(ns, tray_local, expected_main=5, expected_wide=6)
+    world = ns.rig.world
+    world.set_tray_pose(*tray_local)
+    world.step(10)
+
+    ns.ctx.ai = _mock_ai_with(SIX_PLUS_ZERO)
+    report, entries = await _run_card_finals(ns, timeout=420.0)
+    _assert_board_align(entries, 63.56)
+    completed = _completed_sources(report)
+    res.summary.append(f"C6 完成 {len(completed)}/6：{sorted(completed)}")
+    _assert_placed_accuracy(
+        world, {"红": "黄", "绿": "红", "橙": "蓝", "蓝": "紫", "黄": "橙", "紫": "绿"}, only=completed
+    )
+    honest = _HONEST_STEP_REASONS_COMBO
+    for step in report["steps"]:
+        if step["status"] != "completed":
+            assert step["reason"] in honest, f"C6 seq{step['seq']} 原因 {step['reason']} 非诚实集合"
+    _log_combo_events(res, entries)
+
+
+async def c7_learn_translate(ns, res) -> None:
+    """C7 纯平移跟随（对照组）：学习(0°) → 平移 (0,+0.06)m 主位 6/6 → 1+1 卡。
+    平移变换无档位切换、无框角歧义——对齐与补偿的「应该全对」基线；C6 的异常
+    （若有）与此对照可分离「旋转档位」与「对齐链路」两因子。"""
+    service = await _learn_service(ns, "c7")
+    _wire_real_workspace(ns, service)
+    _reset_scene_nine(ns)
+    tray_local = _tray_local_at(ns, (0.0, 0.06), 0.0)
+    main_vis = _visible_slot_colors(ns, TARGET_AREA_OBS, tray_local)
+    assert len(main_vis) == 6, f"C7 平移位主位 {len(main_vis)}/6——场景契约未成立"
+    ns.rig.world.set_tray_pose(*tray_local)
+    ns.rig.world.step(10)
+
+    ns.ctx.ai = _mock_ai_with(ASSEMBLY_1_1)
+    report, entries = await _run_card_finals(ns)
+    _assert_board_align(entries, 0.0, tol=0.5)
+    assert report["success"] is True and report["status"] == "completed", (
+        f"C7 未全成: {json.dumps(report, ensure_ascii=False)}"
+    )
+    dxy = _assert_stack_pair(ns.rig.world, "cyan", "blue", slot_en="yellow", max_dxy_mm=2.0)
+    _log_combo_events(res, entries)
+    res.summary.append(f"C7 平移 60mm：对齐跟随（0°）、2/2、对心 {dxy:.2f}mm")
+
+
+async def c8_learn_midsession_twist(ns, res) -> None:
+    """C8 学习鲁棒 × 大扭转：2 轮学习、轮间把板拧 45°（触发学习守卫基准重建；
+    单测只锁过 10° 档，45° 为 wrap90 内最大未测档）→ 学成（锚点=45° 板）后再拧
+    −63.56°（净 −18.56°）→ 1+1 卡。断言：守卫重建后两轮样本全部入账、对齐
+    跟随 −63.56°、2/2。"""
+    world_ref = {"ns": ns}
+
+    async def _twist_between_rounds(_service) -> None:
+        _reset_scene_nine(world_ref["ns"])  # 轮间重摆源区（生产人工重摆语义）
+        _twist_tray(world_ref["ns"], 45.0)
+
+    service = await _learn_service(ns, "c8", rounds=2, on_waiting_reset=_twist_between_rounds)
+    samples = service.session.samples
+    failed_rows = [
+        (s.round, s.color_pair if hasattr(s, "color_pair") else "?", s.status) for s in samples if s.status != "ok"
+    ]
+    # 单样本 failed 不必然是业务问题（学习会话对单块复检异常有诚实失败通道且不阻塞
+    # 会话）；本场景主断言是轮间守卫重建（轮 2 不因轮间 45° 扭转整体拒学）与学后
+    # 二次扭转对齐。failed 样本摘要留档，复现稳定则单独定性。
+    assert len(samples) >= 12 and len(failed_rows) <= 1, f"C8 学习样本异常: {[(s.round, s.status) for s in samples]}"
+    round2 = [s for s in samples if s.round == 2]
+    assert all(s.status == "ok" for s in round2), (
+        f"C8 轮 2（45° 扭转后）出现失败样本: {[(s.round, s.status) for s in samples]}"
+    )
+    res.summary.append(f"C8 两轮学习 {len(samples)} 样本（failed {failed_rows}；轮间 45° 扭转后轮 2 全部入账）")
+    _log_combo_events(res, ns.recorder.entries)
+    _wire_real_workspace(ns, service)
+
+    _reset_scene_nine(ns)
+    _twist_tray(ns, -18.56)  # 锚点板 45° → 净扭转 −63.56°
+    ns.ctx.ai = _mock_ai_with(ASSEMBLY_1_1)
+    report, entries = await _run_card_finals(ns)
+    _assert_board_align(entries, -63.56)
+    assert report["success"] is True and report["status"] == "completed", (
+        f"C8 未全成: {json.dumps(report, ensure_ascii=False)}"
+    )
+    dxy = _assert_stack_pair(ns.rig.world, "cyan", "blue", slot_en="yellow", max_dxy_mm=2.0)
+    _log_combo_events(res, entries)
+    res.summary.append(f"C8 轮间 45° + 学后 −63.56°：对齐跟随、2/2、对心 {dxy:.2f}mm")
+
+
+async def c9_residual_mixed_anchor(ns, res) -> None:
+    """C9 混合锚点 + 残块 + 大扭转：学习(0° 干净板，锚点六槽全框角) → 重摆后残块
+    红/蓝入黄/紫槽（观测侧 2 槽被块遮、只剩块中心无框角；残块随板钢体转动）→
+    拧 63.56° → 1+1 卡（粉→红 + 棕叠粉，避开被占槽）。开局对齐双侧框角对 4 对
+    （≥2 即全相似解）+ 位置 6 对。断言：对齐跟随 63.56°、2/2、残块仍在原槽。"""
+    service = await _learn_service(ns, "c9")
+    _wire_real_workspace(ns, service)
+    _reset_scene_nine(ns)
+    _place_block_in_slot(ns, BlockColor.RED, BlockColor.YELLOW)
+    _place_block_in_slot(ns, BlockColor.BLUE, BlockColor.PURPLE)
+    _twist_tray(ns, 63.56)
+
+    ns.ctx.ai = _mock_ai_with(ASSEMBLY_CYAN_BROWN)
+    report, entries = await _run_card_finals(ns)
+    _log_combo_events(res, entries)  # 诊断先行：断言失败也留事件档
+    _assert_board_align(entries, 63.56)
+    assert report["success"] is True and report["status"] == "completed", (
+        f"C9 未全成: {json.dumps(report, ensure_ascii=False)}"
+    )
+    dxy = _assert_stack_pair(ns.rig.world, "brown", "cyan", slot_en="red", max_dxy_mm=2.0)
+    world = ns.rig.world
+    for block_color, slot_color in ((BlockColor.RED, BlockColor.YELLOW), (BlockColor.BLUE, BlockColor.PURPLE)):
+        residual = next(b for b in world.blocks if b.color is block_color)
+        assert residual.state is BlockState.IN_SLOT, f"残块 {block_color.value} 被移出槽"
+        sx, sy = _slot_base_xy(world, slot_color)
+        assert math.hypot(residual.x - sx, residual.y - sy) * 1000.0 < 5.0, (
+            f"残块 {block_color.value} 随动偏差超限（应贴 {slot_color.value} 槽心）"
+        )
+    res.summary.append(f"C9 残块 2 槽 + 63.56°：对齐 4 对框角跟随、2/2、对心 {dxy:.2f}mm、残块原槽未动")
+
+
+# C 系列诚实原因集合（含资源预检类；错放永不诚实）
+_HONEST_STEP_REASONS_COMBO = frozenset(
+    {
+        "placement_failed",
+        "block_not_found",
+        "tray_not_found",
+        "tray_pose_uncertain",
+        "sequence_error_before_pick",
+        "tray_occupied",
+        "block_consumed",
+        "support_occupied",
+    }
+)
+
+
+async def c10a_midgame_twist_last_slot_visible(ns, res) -> None:
+    """C10a 中盘大扭转（空槽主位可见分支，D1 提案）：学习(0°) → 六块 ±45° 卡跑到
+    seq6 前托盘原地拧 63.56°（此时 5 块已入槽钢体随动、全板观测 5 槽被块中心
+    顶替仅剩空槽绿槽带框角）——恰一对双侧框角 + 位置 6 对，局中跟随必须走全相似
+    解而非锁平移（F1 开局对齐同构缺口的任务侧镜像）。断言：seq6 完成或诚实，
+    已放 5 块仍在原槽（随动后不错槽）。"""
+    service = await _learn_service(ns, "c10a")
+    _wire_real_workspace(ns, service)
+    _reset_scene_nine_rz(ns, _ROT45_NINE)
+    tray_local = _tray_local_at(ns, (0.0, 0.0), 63.56)  # 探针：main=6
+    _assert_partial_visibility(ns, tray_local, expected_main=6, expected_wide=4)
+    judge = {6: (JudgeAction("before_target_observation", "tray", None, *tray_local),)}
+
+    # 直驱 run_card（finals rig + 真实 workspace）：开局板未动、对齐语义为 NOOP，
+    # 局中跟随经 BoardPoseFollower 恒接线——直驱不损失本场景覆盖。
+    log_start = len(ns.recorder.entries)
+    outcomes, _report = await run_card(ns, "c10a_midgame_twist", SIX_PLUS_ZERO, judge=judge)
+    world = ns.rig.world
+    completed = _completed(outcomes)
+    res.summary.append(f"C10a 完成 {len(completed)}/6：{sorted(completed)}")
+    _assert_placed_accuracy(
+        world, {"红": "黄", "绿": "红", "橙": "蓝", "蓝": "紫", "黄": "橙", "紫": "绿"}, only=completed
+    )
+    for outcome in outcomes:
+        if outcome.status != "completed":
+            assert outcome.reason in _HONEST_STEP_REASONS_COMBO, (
+                f"C10a seq{outcome.seq} 原因 {outcome.reason} 非诚实集合"
+            )
+    _log_combo_events(res, ns.recorder.entries[log_start:])
+
+
+async def c10b_midgame_twist_last_slot_hidden(ns, res) -> None:
+    """C10b 中盘大扭转（空槽主位不可见分支）：同 C10a 但托盘拧 63.56° + 平移使
+    seq6 目标绿槽出主位帧（wide 可见）——全板观测 5 槽块中心 + 绿槽不可见 =
+    双侧框角对为空 → 若走锚点比对将锁平移诚实 ABORT；任务链缺槽恢复（跨站位
+    搜索 + 建图重定位）与大扭转叠加。断言：诚实集合 + 无错放 + 已放 5 块原槽。"""
+    service = await _learn_service(ns, "c10b")
+    _wire_real_workspace(ns, service)
+    _reset_scene_nine_rz(ns, _ROT45_NINE)
+    tray_local = _tray_local_at(ns, (-0.06, 0.0), 63.56)  # 探针：main=5 / wide=6
+    main_vis = _visible_slot_colors(ns, TARGET_AREA_OBS, tray_local)
+    wide_vis = _visible_slot_colors(ns, "target_sub_1", tray_local)
+    assert len(wide_vis) == 6, f"C10b wide 位 {len(wide_vis)}/6——物理可解契约未成立"
+    hidden = [c for c in ("red", "green", "blue", "orange", "yellow", "purple") if c not in main_vis]
+    assert len(main_vis) == 5, f"C10b 主位 {len(main_vis)}/6（隐藏 {hidden}）——场景契约未成立"
+    res.summary.append(f"C10b 契约：主位隐藏槽 {hidden}（wide 全见）")
+    judge = {6: (JudgeAction("before_target_observation", "tray", None, *tray_local),)}
+    log_start = len(ns.recorder.entries)
+    outcomes, _report = await run_card(ns, "c10b_midgame_hidden", SIX_PLUS_ZERO, judge=judge)
+    world = ns.rig.world
+    completed = _completed(outcomes)
+    res.summary.append(f"C10b 完成 {len(completed)}/6：{sorted(completed)}")
+    _assert_placed_accuracy(
+        world, {"红": "黄", "绿": "红", "橙": "蓝", "蓝": "紫", "黄": "橙", "紫": "绿"}, only=completed
+    )
+    for outcome in outcomes:
+        if outcome.status != "completed":
+            assert outcome.reason in _HONEST_STEP_REASONS_COMBO, (
+                f"C10b seq{outcome.seq} 原因 {outcome.reason} 非诚实集合"
+            )
+    _log_combo_events(res, ns.recorder.entries[log_start:])
+
+
+async def c11_dup_target_bad_card(ns, res) -> None:
+    """C11 坏卡：AI 解析出重复目标槽（红→黄 + 绿→黄 + 其余四步正常）——第二步
+    目标槽已被第一步占用。业务预期：资源预检 TRAY_OCCUPIED 诚实失败（或等价
+    诚实原因），绝不往已占槽静默叠放第二块。安全不变量：黄槽 footprint 内块数
+    恒 1。"""
+    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=_ROT45_DEG)
+    bad_card = (
+        AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
+        AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="黄"),
+        AssemblyTask(seq=3, block_color="橙", target_kind="tray", target_color="蓝"),
+        AssemblyTask(seq=4, block_color="蓝", target_kind="tray", target_color="紫"),
+        AssemblyTask(seq=5, block_color="黄", target_kind="tray", target_color="橙"),
+        AssemblyTask(seq=6, block_color="紫", target_kind="tray", target_color="绿"),
+    )
+    log_start = len(ns.recorder.entries)
+    outcomes, _report = await run_card(ns, "c11_dup_target", bad_card)
+    seq2 = next(o for o in outcomes if o.seq == 2)
+    assert seq2.status != "completed" and seq2.reason in _HONEST_STEP_REASONS_COMBO, (
+        f"C11 seq2 绿→黄（已占）未诚实处理: {seq2.status} {seq2.reason}"
+    )
+    world = ns.rig.world
+    for slot_color, expect_n in ((BlockColor.YELLOW, 1),):
+        in_slot = [b for b in world.blocks if (s := world.tray.slot_at(b.x, b.y)) is not None and s is slot_color]
+        assert len(in_slot) == expect_n, f"C11 {slot_color.value} 槽内 {len(in_slot)} 块——静默双叠"
+    for outcome in outcomes:
+        if outcome.status != "completed":
+            assert outcome.reason in _HONEST_STEP_REASONS_COMBO, (
+                f"C11 seq{outcome.seq} 原因 {outcome.reason} 非诚实集合"
+            )
+    _log_combo_events(res, ns.recorder.entries[log_start:])
+    _attach_rows(res, world, outcomes, tag="C11")
+
+
+async def c12_fold_boundary_block_rz(ns, res) -> None:
+    """C12 折叠界块角：六块 rz ∈ {88, 91, −89, −92, 45, 0}°（mod 90 折叠界——
+    88°≡−2°、91°≡1°，检出读数与就近对正在 ±45° 吸附边界的分歧档；S2/R4 最接近
+    ±44°）。断言：块角检出 mod 90 ≤2°、卡级诚实、放置终态 rz vs 槽 ≤2°。"""
+    rz = {
+        BlockColor.RED: 88.0,
+        BlockColor.ORANGE: 91.0,
+        BlockColor.YELLOW: -89.0,
+        BlockColor.GREEN: -92.0,
+        BlockColor.BLUE: 45.0,
+        BlockColor.PURPLE: 0.0,
+    }
+    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=rz)
+    world = ns.rig.world
+    await ns.rig.robot_service.goto_waypoint(SOURCE_AREA_OBS)
+    pose = await ns.rig.robot_service.get_pose()
+    for color, truth_deg in rz.items():
+        zh = to_zh(color.value)
+        block = await ns.ctx.vision.find_block(zh, pose, waypoint=SOURCE_AREA_OBS)
+        assert block is not None, f"C12 {zh} 块未检出（折叠界）"
+        diff = abs(block.angle - truth_deg) % 90.0
+        deviation = min(diff, 90.0 - diff)
+        assert deviation <= _ANGLE_TOLERANCE_DEG, (
+            f"C12 {zh} 块检出角 {block.angle:.2f}° vs 真值 {truth_deg:.2f}°（折叠偏差 {deviation:.2f}°）"
+        )
+    outcomes, _report = await run_card(ns, "c12_fold_boundary", SIX_PLUS_ZERO)
+    _assert_card_honest(ns, outcomes, world, "C12")
+    _attach_rows(res, world, outcomes, tag="C12")
+
+
 # ═══ 注册表（name → 描述 / rig 种类 / 场景函数） ═══
 
 SCENARIOS: dict[str, dict] = {
@@ -1264,5 +1808,70 @@ SCENARIOS: dict[str, dict] = {
     ),
     "f1_finals_single_stack": dict(
         desc="总决赛九块单叠放 1+1：orchestrator 全链", rig="finals", fn=f1_finals_single_stack
+    ),
+    "c1_step_twist_90": dict(
+        desc="组合：步间板扭转 90°（wrap90 档位切换+网格重排+框角盲区，位置通道跟随）",
+        rig="chain",
+        fn=c1_step_twist_90,
+    ),
+    "c2_step_twist_179": dict(
+        desc="组合：步间板扭转 179.46°（中心对称歧义最高档，实机 1317 同角度步间首测）",
+        rig="chain",
+        fn=c2_step_twist_179,
+    ),
+    "c3_residual_blocks_newcard": dict(
+        desc="组合：残块开局（物理占用≠账本占用，红/蓝留黄/紫槽，源块失踪诚实链）",
+        rig="chain",
+        fn=c3_residual_blocks_newcard,
+    ),
+    "c4_open_twist_step_nudge": dict(
+        desc="组合：开局 63.56° 扭转（档位差 26.44° 斜入）+ 步间回拧 −8° + 六块 ±45°",
+        rig="chain",
+        fn=c4_open_twist_step_nudge,
+    ),
+    "c5_dual_card_dual_twist": dict(
+        desc="组合：跨局状态链——学习→扭 63.56°→卡A→再扭 −90°→卡B（双对齐/双叠放/二次变换）",
+        rig="finals",
+        fn=c5_dual_card_dual_twist,
+    ),
+    "c6_learn_twist_hidden_slot": dict(
+        desc="组合最严：学习→63.56°+一槽主位不可见→六块 ±45° 全链（对齐 5 锚+隐藏槽+补偿跨档位）",
+        rig="finals",
+        fn=c6_learn_twist_hidden_slot,
+    ),
+    "c7_learn_translate": dict(
+        desc="组合对照：学习→纯平移 60mm→1+1（无档位切换无框角歧义的应该全对基线）",
+        rig="finals",
+        fn=c7_learn_translate,
+    ),
+    "c8_learn_midsession_twist": dict(
+        desc="组合：2 轮学习轮间板拧 45°（守卫重建，单测只锁过 10°）→学后再拧 −63.56°→1+1",
+        rig="finals",
+        fn=c8_learn_midsession_twist,
+    ),
+    "c9_residual_mixed_anchor": dict(
+        desc="组合：学习→残块 2 槽占观测+63.56° 扭转→1+1（混合锚点 4 对框角+残块随动）",
+        rig="finals",
+        fn=c9_residual_mixed_anchor,
+    ),
+    "c10a_midgame_twist_last_slot_visible": dict(
+        desc="组合：五块入槽后中盘拧 63.56°、空槽可见（全板观测 5 槽块顶替仅 1 对框角）",
+        rig="finals",
+        fn=c10a_midgame_twist_last_slot_visible,
+    ),
+    "c10b_midgame_twist_last_slot_hidden": dict(
+        desc="组合：五块入槽后中盘拧 63.56°+空槽出主位（双侧框角对为空——锁平移风险档）",
+        rig="finals",
+        fn=c10b_midgame_twist_last_slot_hidden,
+    ),
+    "c11_dup_target_bad_card": dict(
+        desc="组合：坏卡重复目标槽（红→黄+绿→黄）——资源预检诚实、绝不静默双叠",
+        rig="chain",
+        fn=c11_dup_target_bad_card,
+    ),
+    "c12_fold_boundary_block_rz": dict(
+        desc="组合：折叠界块角 88/91/−89/−92°（mod90 吸附边界检出与就近对正）",
+        rig="chain",
+        fn=c12_fold_boundary_block_rz,
     ),
 }
