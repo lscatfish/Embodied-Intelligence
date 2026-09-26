@@ -187,6 +187,56 @@ class TestMappingUniquenessGuard:
         assert len(ambiguous) == 1
         assert "红" in ambiguous[0] and "2" in ambiguous[0]
 
+    @pytest.mark.asyncio
+    async def test_multi_candidate_inferred_from_nominal_grid(self, tmp_path, monkeypatch):
+        """多候选无先验 + 已建 ≥2 槽在名义网格上（issue #1948）：刚体推断该槽位置
+        就近选择——跨局残块同色冒充不再让歧义槽建不上图（下游无 hint 曾静默双叠）。"""
+        ctx, _, _ = make_ctx(tmp_path)
+        # 名义网格整体平移 (+0.40,+0.10)：橙 (0,+0.0425)→(0.400,0.1425)、
+        # 绿 (−0.085,−0.0425)→(0.315,0.0575)；红预测位 (−0.085,+0.0425)+偏移
+        # = (0.315,0.1425)（真袋），残块在黄槽位 (0.485,0.1425)
+        monkeypatch.setattr(
+            ctx.vision,
+            "detect_trays_multi",
+            self._fake_detect(
+                {
+                    "橙": [(0.400, 0.1425)],
+                    "绿": [(0.315, 0.0575)],
+                    "红": [(0.485, 0.1425), (0.315, 0.1425)],  # 首位=残块（面积大者在前）
+                }
+            ),
+        )
+        recorder = LogRecorder()
+
+        await self._build(ctx, recorder)
+
+        assert ctx.workspace.prior_positions(WorkspaceObject.tray("红")) == ((0.315, 0.1425),)
+        inferred = [msg for _module, action, msg in recorder.logs if action == "mapping_inferred_hint"]
+        assert len(inferred) == 1 and "红" in inferred[0]
+        assert not any(action == "mapping_ambiguous_slot" for _module, action, _msg in recorder.logs)
+
+    @pytest.mark.asyncio
+    async def test_multi_candidate_inference_rejected_on_grid_mismatch(self, tmp_path, monkeypatch):
+        """已建槽偏离名义网格（RMS 超门）：推断不放行，维持诚实跳过（不猜）。"""
+        ctx, _, _ = make_ctx(tmp_path)
+        monkeypatch.setattr(
+            ctx.vision,
+            "detect_trays_multi",
+            self._fake_detect(
+                {
+                    "橙": [(0.400, 0.1425)],
+                    "绿": [(0.365, 0.0575)],  # 绿偏离网格 50mm → 拟合 RMS 超门
+                    "红": [(0.485, 0.1425), (0.315, 0.1425)],
+                }
+            ),
+        )
+        recorder = LogRecorder()
+
+        await self._build(ctx, recorder)
+
+        assert ctx.workspace.prior_positions(WorkspaceObject.tray("红")) == ()
+        assert any(action == "mapping_ambiguous_slot" for _module, action, _msg in recorder.logs)
+
 
 class TestEligibleStations:
     """站位过滤纪律（issue #341 提公共）：未示教跳过、重复去重、互异保留。"""
