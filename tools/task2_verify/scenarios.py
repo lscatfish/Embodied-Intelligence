@@ -300,6 +300,87 @@ async def s6_small_angle_corner_slot_recheck(ns, res) -> None:
             res.summary.append(f"深查{label} {src}候选数={len(cands)}（{Path(path).name}）")
 
 
+async def f1_learn_anchor_twist_follow(ns, res) -> None:
+    """F1 学习后经验扛大扭转（真链回归，2026-09-26 实机事故数值分析 §6.1）：
+
+    真实补偿学习会话（start learn × 1 轮，六块真放置真落盘）→ 重摆九块场景 +
+    托盘原地扭转 +63.56° → 真实任务二开局建图与锚点对齐消费**落盘经验**——
+    断言对齐跟随（board_align_applied，非 failed）且整卡 2/2。
+    事故回归：record_placed_marker 曾把锚点框角逐槽顶替为 None，整组锚点无
+    框角 → 开局对齐锁平移 → 63.56° 真扭转诚实拒绝、经验作废（实机 1326 局）。
+    """
+    from embodied_agent.agent.workspace import AssemblyWorkspace
+    from embodied_agent.calibration.compensation.session import (
+        CompensationStage,
+        PlacementCompensationService,
+    )
+    from embodied_agent.calibration.compensation.store import PlacementCompensationStore
+
+    twist_deg = 63.56
+    _reset_scene_nine(ns)
+
+    # ── 真实学习会话：真放置 ×6、真 record_placed_marker、真经验落盘 ──
+    service = PlacementCompensationService(
+        robot=ns.rig.robot_service,
+        camera_model_store=ns.rig.store,
+        store=PlacementCompensationStore(ns.base_dir / "f1_learn_twist_comp"),
+        config=ns.rig.config,
+        motion=ns.ctx.motion,
+        is_task_busy=lambda: False,
+        vision=ns.rig.vision,
+    )
+    await service.start(mode="learn", rounds=1)
+    if service.session.stage is CompensationStage.WAITING_RESET:
+        await service.confirm_reset()
+    assert service.session.stage is CompensationStage.COMPLETE, f"学习会话未完成: {service.session.stage}"
+    res.summary.append(f"学习会话完成：{len(service.session.samples)} 样本")
+
+    # ── 场景重摆（人工摆回同义）+ 托盘原地大扭转，全程公开世界接口 ──
+    _reset_scene_nine(ns)
+    world = ns.rig.world
+    world.set_tray_pose(world.tray.x, world.tray.y, math.radians(twist_deg))
+    world.step(10)
+
+    # ── 真实任务二消费落盘经验：工作区接真实补偿服务（生产同款 seam）；
+    # 走 orchestrator 全真链（唤醒→识别→开场建图→锚点对齐→执行）——对齐在
+    # 卡级 start 前奏里，run_card 直驱会跳过它 ──
+    ns.ctx.workspace = AssemblyWorkspace(
+        service, log=lambda domain, event, message: ns.recorder.log(domain, event, message)
+    )
+    ns.ctx.ai = _mock_ai_with(ASSEMBLY_1_1)
+    async with drive_orchestrator(ns.orch):
+        await ns.speech.emit_wakeup()
+        assert ns.orch.state is AgentState.WAITING
+        await ns.speech.emit_asr("开始装配")
+        await wait_until(
+            lambda: (
+                any(ns.evidence_dir.glob("report_task2_*")) and ns.orch.state in (AgentState.IDLE, AgentState.ERROR)
+            ),
+            timeout=200.0,
+        )
+
+    report = _load_report(ns.evidence_dir)
+    assert report["success"] is True and report["status"] == "completed", (
+        f"扭转后整卡未全成: {json.dumps(report, ensure_ascii=False)}"
+    )
+    entries = [(m, a, d) for m, a, d in ns.recorder.entries]
+    actions = [a for _m, a, _d in entries]
+    assert "board_align_applied" in actions, f"开局对齐未跟随大扭转——动作序列: {actions}"
+    assert "board_align_failed" not in actions, "开局对齐诚实拒绝（board_align_failed）"
+    import re as _re
+
+    align_msg = next(d for _m, a, d in entries if a == "board_align_applied")
+    m = _re.search(r"旋转 ([+-][\d.]+)°", align_msg)
+    assert m and abs(float(m.group(1)) - twist_deg) < 1.5, f"对齐旋转角与扭转不符: {align_msg}"
+    world2 = ns.rig.world
+    blue = next(b for b in world2.blocks if b.color is BlockColor.BLUE)
+    cyan = next(b for b in world2.blocks if b.color is BlockColor.CYAN)
+    assert blue.state is BlockState.IN_SLOT and cyan.state is BlockState.IN_SLOT, "叠放未完成"
+    dxy = math.hypot(cyan.x - blue.x, cyan.y - blue.y) * 1000.0
+    assert dxy < 2.0, f"扭转板叠放对心 {dxy:.2f}mm ≥ 2mm"
+    res.summary.append(f"学习经验跟随 {twist_deg}° 扭转：对齐成功、2/2、青蓝对心 {dxy:.2f}mm")
+
+
 async def f1_finals_single_stack(ns, res) -> None:
     """F1 总决赛单叠放 1+1（orchestrator 全链）：蓝入黄槽 + 青叠蓝——整卡 report
     completed=2、青精确承载蓝顶、播报含叠放步预告、报告叠放步契约（#1844）。"""
@@ -1175,6 +1256,11 @@ SCENARIOS: dict[str, dict] = {
         desc="鲁棒性：总决赛叠放×最严扰动——双挪托盘（承载随动）+青块搬位换角，严格 2/2+对心≤1mm",
         rig="finals",
         fn=r5_finals_stress,
+    ),
+    "f1_learn_anchor_twist_follow": dict(
+        desc="F1 学习后经验扛大扭转：真学习落盘 + 63.56° 扭转 + 开局对齐跟随（record_placed_marker 框角回归）",
+        rig="finals",
+        fn=f1_learn_anchor_twist_follow,
     ),
     "f1_finals_single_stack": dict(
         desc="总决赛九块单叠放 1+1：orchestrator 全链", rig="finals", fn=f1_finals_single_stack
