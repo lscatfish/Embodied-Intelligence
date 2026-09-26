@@ -25,9 +25,11 @@ from embodied_agent.ai.models import (
 )
 from embodied_agent.ai.prompts import (
     ASSEMBLY_IMAGE_SYSTEM,
+    ASSEMBLY_QUADRANT_SYSTEM,
     ASSEMBLY_TEXT_SYSTEM,
     CARD_ORIENTATION_SYSTEM,
     INTENT_SYSTEM,
+    SCENE_QUADRANT_SYSTEM,
     SCENE_SYSTEM,
 )
 from embodied_agent.logging_utils import logged
@@ -260,6 +262,8 @@ class AIClient:
         logger=None,
         *,
         inference_client: AsyncOpenAI | None = None,
+        card_mode: Literal["upright", "quadrant"] = "upright",
+        thinking_disabled: bool = True,
     ):
         # 兼容裸主机写法："localhost:1234/v1" / "127.0.0.1:1234" → 自动补 http://
         if "://" not in base_url:
@@ -285,6 +289,12 @@ class AIClient:
         self._max_tokens = max_tokens
         self._temperature = temperature
         self._logger = logger  # AgentLogger | None
+        # 任务卡识别模式（部署级，GUI 不编辑，AppConfig.ai_card_mode 注入）：
+        # upright = 判断+180°转正+单图识别（本地小模型 8/8）；quadrant = 四旋转
+        # 同图一次直读（云端强模型 deepseek-flash 实测 20/20，本地 2B 不适用）
+        self._card_mode = card_mode
+        # 思考关闭：deepseek-flash 默认开思考须显式 disabled；LM Studio 忽略该参数
+        self._thinking_disabled = thinking_disabled
         # 底层 client 重建代数（apply_config 连接参数变化时递增，供测试观测"是否重建"）
         self._client_generation = 0
         # 探活专用同步 httpx.Client（lazy 复用）：Client 线程安全且 URL/超时逐请求
@@ -384,9 +394,12 @@ class AIClient:
 
     @logged("ai")
     async def analyze_scene(self, image_path: str) -> SceneResult:
-        """任务卡1：图片 → 场景描述（TTS 播报用）。识别前先做任务卡倒置检测与转正。"""
-        async with self._upright_card_image(image_path) as upright_path:
-            content = await self._chat_with_image(SCENE_SYSTEM, upright_path, "请描述这张图片中的场景。")
+        """任务卡1：图片 → 场景描述（TTS 播报用）。按 card_mode 分流方向处理。"""
+        if self._card_mode == "quadrant":
+            content = await self._chat_with_images(SCENE_QUADRANT_SYSTEM, image_path, "请描述这张图片中的场景。")
+        else:
+            async with self._upright_card_image(image_path) as upright_path:
+                content = await self._chat_with_image(SCENE_SYSTEM, upright_path, "请描述这张图片中的场景。")
         if not content:
             return SceneResult(success=False)
         desc = content.strip().strip('"').strip("'")
@@ -396,9 +409,12 @@ class AIClient:
 
     @logged("ai")
     async def parse_assembly(self, image_path: str) -> AssemblyResult:
-        """任务卡2：图片 → 结构化装配指令。识别前先做任务卡倒置检测与转正。"""
-        async with self._upright_card_image(image_path) as upright_path:
-            content = await self._chat_with_image(ASSEMBLY_IMAGE_SYSTEM, upright_path, "请解析图片中的装配指令。")
+        """任务卡2：图片 → 结构化装配指令。按 card_mode 分流方向处理。"""
+        if self._card_mode == "quadrant":
+            content = await self._chat_with_images(ASSEMBLY_QUADRANT_SYSTEM, image_path, "请解析图片中的装配指令。")
+        else:
+            async with self._upright_card_image(image_path) as upright_path:
+                content = await self._chat_with_image(ASSEMBLY_IMAGE_SYSTEM, upright_path, "请解析图片中的装配指令。")
         return self.parse_assembly_json(content)
 
     @logged("ai")
@@ -472,13 +488,19 @@ class AIClient:
 
     # ─── 底层调用 ───
 
+    def _chat_create_kwargs(self) -> dict:
+        """chat 请求公共参数。思考关闭开关（deepseek-flash 默认开思考须显式
+        disabled；LM Studio 实测忽略该参数，两栖安全）。"""
+        kwargs: dict = {"model": self._model, "max_tokens": self._max_tokens, "temperature": self._temperature}
+        if self._thinking_disabled:
+            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+        return kwargs
+
     async def _chat(self, messages: list[dict]) -> str:
         """发送纯文本请求，返回 content 字段。"""
         resp = await self._client.chat.completions.create(
-            model=self._model,
             messages=messages,
-            max_tokens=self._max_tokens,
-            temperature=self._temperature,
+            **self._chat_create_kwargs(),
         )
         return self._extract_content(resp)
 
@@ -486,7 +508,6 @@ class AIClient:
         """发送多模态请求（图片+文本），返回 content 字段。"""
         b64 = self._encode_image(image_path)
         resp = await self._client.chat.completions.create(
-            model=self._model,
             messages=[
                 {"role": "system", "content": system},
                 {
@@ -497,10 +518,45 @@ class AIClient:
                     ],
                 },
             ],
-            max_tokens=self._max_tokens,
-            temperature=self._temperature,
+            **self._chat_create_kwargs(),
         )
         return self._extract_content(resp)
+
+    async def _chat_with_images(self, system: str, image_path: str, user_text: str) -> str:
+        """四图直读请求（quadrant 模式）：同一张卡 0/90/180/270 正交旋转版本一次发出。
+
+        四份正交旋转必含一份正立版本，模型天然读可读的那张（实测 deepseek-flash
+        20/20），彻底绕开方向判断；旋转版本内存编码，无临时文件。
+        """
+        parts = await asyncio.to_thread(self._quadrant_parts, image_path)
+        resp = await self._client.chat.completions.create(
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": [{"type": "text", "text": user_text}, *parts]},
+            ],
+            **self._chat_create_kwargs(),
+        )
+        return self._extract_content(resp)
+
+    @staticmethod
+    def _quadrant_parts(image_path: str) -> list[dict]:
+        """同一张图生成 0/90/180/270 旋转版本的 image_url 消息块（cv2 同步编码）。"""
+        image = cv2.imread(image_path)
+        if image is None:
+            raise RuntimeError(f"图片读取失败，无法生成旋转版本: {image_path}")
+        parts = []
+        for rotated in (
+            image,
+            cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE),
+            cv2.rotate(image, cv2.ROTATE_180),
+            cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE),
+        ):
+            encoded, buffer = cv2.imencode(".jpeg", rotated)
+            if not encoded:
+                raise RuntimeError(f"图片编码失败（旋转版本）: {image_path}")
+            b64 = base64.b64encode(buffer.tobytes()).decode("ascii")
+            parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+        return parts
 
     @staticmethod
     def _extract_content(response) -> str:

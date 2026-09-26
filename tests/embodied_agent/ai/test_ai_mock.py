@@ -19,7 +19,11 @@ import pytest
 
 from embodied_agent.ai.client import AIClient, AIIncompleteError
 from embodied_agent.ai.models import AssemblyResult, AssemblyTask, IntentResult, SceneResult
-from embodied_agent.ai.prompts import CARD_ORIENTATION_SYSTEM
+from embodied_agent.ai.prompts import (
+    ASSEMBLY_QUADRANT_SYSTEM,
+    CARD_ORIENTATION_SYSTEM,
+    SCENE_QUADRANT_SYSTEM,
+)
 
 # ─── 辅助：构造 OpenAI 响应 mock ───
 
@@ -44,13 +48,18 @@ def _make_response(content: str | None) -> _MockResponse:
     return _MockResponse(choices=[_MockChoice(message=_MockMessage(content=content))])
 
 
-def _make_client(*, orientation: str = "0", orientation_error: Exception | None = None) -> tuple[AIClient, AsyncMock]:
+def _make_client(
+    *,
+    orientation: str = "0",
+    orientation_error: Exception | None = None,
+    **client_kwargs,
+) -> tuple[AIClient, AsyncMock]:
     """创建 AIClient 并注入 mock 推理客户端，返回 (ai_client, mock_create)。
 
     任务卡识别入口先发方向判断调用：system 为 CARD_ORIENTATION_SYSTEM 的调用
     固定回 ``orientation``（默认 "0" 正立；``orientation_error`` 非空则抛该异常），
     其余调用返回测试设置的 ``mock_create.return_value``——现有单响应用例无需
-    逐个适配两段调用序列。
+    逐个适配两段调用序列。``client_kwargs`` 透传 AIClient 构造（card_mode 等）。
     """
     mock_create = AsyncMock()
     inference_client = MagicMock()
@@ -65,7 +74,9 @@ def _make_client(*, orientation: str = "0", orientation_error: Exception | None 
         return mock_create.return_value
 
     mock_create.side_effect = _route
-    client = AIClient(base_url="http://localhost:1234/v1", model="test-model", inference_client=inference_client)
+    client = AIClient(
+        base_url="http://localhost:1234/v1", model="test-model", inference_client=inference_client, **client_kwargs
+    )
     return client, mock_create
 
 
@@ -690,3 +701,98 @@ class TestCardOrientation:
 
         with pytest.raises(RuntimeError, match="图片读取失败"):
             await client.analyze_scene(str(img))
+
+
+# ─── 四图直读模式（ai_card_mode=quadrant） ───
+
+
+def _image_parts(mock_create: AsyncMock) -> list[str]:
+    """取多图调用全部 image_url base64 载荷（按发送顺序）。"""
+    messages = mock_create.call_args.kwargs["messages"]
+    parts = messages[1]["content"]
+    return [part["image_url"]["url"].split(",", 1)[1] for part in parts if part.get("type") == "image_url"]
+
+
+class TestQuadrantCardMode:
+    """quadrant 模式：同一张卡四个正交旋转版本一次直读，无方向判断调用。"""
+
+    @pytest.mark.asyncio
+    async def test_parse_assembly_single_call_with_four_rotations(self, tmp_path):
+        """任务2：仅 1 次调用（无方向判断），4 图 part + 四图装配 prompt，解析正常。"""
+        img = tmp_path / "card.jpeg"
+        _write_asymmetric_image(img)
+
+        client, mock_create = _make_client(card_mode="quadrant")
+        mock_create.return_value = _make_response(
+            json.dumps({"tasks": [{"seq": 1, "block_color": "红", "target_kind": "tray", "target_color": "黄"}]})
+        )
+
+        result = await client.parse_assembly(str(img))
+        assert result.success is True
+        assert result.executable_total == 1
+        mock_create.assert_called_once()
+        messages = mock_create.call_args.kwargs["messages"]
+        assert messages[0]["content"] == ASSEMBLY_QUADRANT_SYSTEM
+        assert len(_image_parts(mock_create)) == 4
+
+    @pytest.mark.asyncio
+    async def test_analyze_scene_uses_scene_quadrant_prompt(self, tmp_path):
+        """任务1：四图场景 prompt，单次调用。"""
+        img = tmp_path / "card.jpeg"
+        _write_asymmetric_image(img)
+
+        client, mock_create = _make_client(card_mode="quadrant")
+        mock_create.return_value = _make_response("桌面上有一个红色方块。")
+
+        result = await client.analyze_scene(str(img))
+        assert result.success is True
+        mock_create.assert_called_once()
+        messages = mock_create.call_args.kwargs["messages"]
+        assert messages[0]["content"] == SCENE_QUADRANT_SYSTEM
+        assert len(_image_parts(mock_create)) == 4
+
+    def test_quadrant_parts_rotation_semantics(self, tmp_path):
+        """旋转版本语义：第 1 份=原图（左白右黑），第 3 份=180°（左黑右白），
+        第 2/4 份=90° 族（宽高互换）。"""
+        img = tmp_path / "card.jpeg"
+        _write_asymmetric_image(img)
+
+        parts = AIClient._quadrant_parts(str(img))
+        assert len(parts) == 4
+        decoded = [_decode_image(b64.split(",", 1)[1]) for b64 in [p["image_url"]["url"] for p in parts]]
+        assert decoded[0][:, :16].mean() > 200  # 原图左白
+        assert decoded[0][:, 16:].mean() < 30
+        assert decoded[2][:, :16].mean() < 30  # 180° 左黑
+        assert decoded[2][:, 16:].mean() > 200
+        assert decoded[1].shape[:2] == (32, 16)  # 90° 族宽高互换
+        assert decoded[3].shape[:2] == (32, 16)
+
+    @pytest.mark.asyncio
+    async def test_quadrant_unreadable_image_raises(self, tmp_path):
+        """图片不可读 → RuntimeError 直接抛。"""
+        img = tmp_path / "broken.jpeg"
+        img.write_bytes(b"not-an-image")
+
+        client, mock_create = _make_client(card_mode="quadrant")
+        mock_create.return_value = _make_response("任意")
+
+        with pytest.raises(RuntimeError, match="图片读取失败"):
+            await client.parse_assembly(str(img))
+
+    @pytest.mark.asyncio
+    async def test_thinking_disabled_sent_by_default(self, tmp_path):
+        """thinking_disabled 默认开：请求带 extra_body 关思考参数。"""
+        client, mock_create = _make_client()
+        mock_create.return_value = _make_response("0")
+
+        await client.recognize_intent("停止")
+        assert mock_create.call_args.kwargs["extra_body"] == {"thinking": {"type": "disabled"}}
+
+    @pytest.mark.asyncio
+    async def test_thinking_disabled_false_omits_extra_body(self, tmp_path):
+        """显式关闭开关：请求不带 extra_body（LM Studio 等本地服务零假设）。"""
+        client, mock_create = _make_client(thinking_disabled=False)
+        mock_create.return_value = _make_response("0")
+
+        await client.recognize_intent("停止")
+        assert "extra_body" not in mock_create.call_args.kwargs
