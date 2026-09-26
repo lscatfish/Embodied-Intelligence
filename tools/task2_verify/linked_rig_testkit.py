@@ -81,6 +81,10 @@ TIME_SCALE = 100.0
 # 插值步进频率（仿真时间轴，Hz）：默认 20 在 Windows 上每步 asyncio.wait_for 吃
 # ~5ms 定时器开销、墙钟被步数放大；降为 2 不影响最终到位位姿（同 test_e2e_assembly 先例）
 STEP_HZ = 2.0
+# 端点执行误差（实机对齐，2026-09-25）：9/24–9/25 实机日志 652 对命令/GETPOSE
+# |ΔXY|≤0.141mm 零均值散布（0.1mm 日志量化位下界）→ σ=0.03mm/轴高斯复现；
+# 种子固定（执行序确定即误差序列确定）。依据与实现见 MotionExecutor「实机对齐」节
+EXEC_ERROR_SIGMA_M = 0.00003
 
 # 方块顶面平面（基坐标系 z，米）：台面 0 + 方块边长（散摆块标准 0.03，取红块
 # 边长；#1421 起 BLOCK_EDGE 全局常量退役为逐块 Block.edge/BLOCK_EDGE_BY_COLOR）
@@ -476,7 +480,14 @@ async def start_linked_rig(
         **({"camera_fov_deg": fov_deg} if fov_deg is not None else {}),
     )
     capture = CaptureService(world, render_state, VirtualCamera(), renderer)
-    arm_server = create_robot_server(world, "127.0.0.1", 0, time_scale=TIME_SCALE, step_hz=STEP_HZ)
+    arm_server = create_robot_server(
+        world,
+        "127.0.0.1",
+        0,
+        time_scale=TIME_SCALE,
+        step_hz=STEP_HZ,
+        execution_error_sigma_m=EXEC_ERROR_SIGMA_M,
+    )
     vision_server = create_vision_server(capture, image_dir, "127.0.0.1", 0)
     await arm_server.start()
     await vision_server.start()

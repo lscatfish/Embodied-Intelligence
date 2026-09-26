@@ -209,7 +209,7 @@ class AssemblyTaskRunner(BaseTask):
         # 3. 可选：3 点采样建图（CAPTURE_POSITIONS=3），与总起句播报并行
         board_alignment = BoardAlignResult.NOOP
         if ctx.config.capture_positions == 3:
-            await self._position_prior.build(result.tasks, motion=motion)
+            await self._position_prior.build(motion=motion)  # 恒全六槽建档（#1944），与卡内容无关
             self._cancel.checkpoint()
             # 板位姿锚点对齐（issue #273/#311）：板在开局前被重摆时，补偿经验先对齐再生产；
             # 纯比对计算（无运动无拍照），可与总起句播报并行；裁决归任务二工作区 aggregate。
@@ -292,13 +292,28 @@ class AssemblyTaskRunner(BaseTask):
             dep_seq = dep_map.get(seq)
             if dep_seq is not None:
                 holder_outcome = outcomes_by_seq.get(dep_seq) if dep_seq else None
-                if holder_outcome is None or holder_outcome.status != "completed":
-                    if dep_seq == 0:
-                        reason = "承载方块在任务卡中无放置步骤"
-                    elif holder_outcome is None:
-                        reason = f"承载步骤（第{dep_seq}步）未执行"
-                    else:
-                        reason = f"承载方块未放置（第{dep_seq}步未完成）"
+                # 依赖阻断改物理裁决（#1947，2026-09-26 实机）：承载步未完成但入槽
+                # 记录在场（放置动作后即记录、复测失败不回滚）时放行执行，由承载
+                # 定位现拍裁决——记录 hint 按绝对坐标择近，源区同色块天然被距离
+                # 排除；找不到走既有 SUPPORT_NOT_FOUND 失败路径。实测背景：红块
+                # 放置完美被副位复测误报失败，旧短路逻辑又误跳过叠放步连丢 2 步。
+                if dep_seq == 0:
+                    blocked_reason = "承载方块在任务卡中无放置步骤"
+                elif holder_outcome is None:
+                    blocked_reason = f"承载步骤（第{dep_seq}步）未执行"
+                elif holder_outcome.status != "completed" and (
+                    self.ctx.workspace.placement_record_for_support(to_zh(task.target_color)) is None
+                ):
+                    blocked_reason = f"承载方块未放置（第{dep_seq}步未完成）"
+                else:
+                    blocked_reason = None
+                    if holder_outcome is not None and holder_outcome.status != "completed":
+                        self.ctx.log(
+                            "agent",
+                            "dependency_physical_adjudication",
+                            f"承载步骤（第{dep_seq}步）未完成但入槽记录在场，放行承载定位物理裁决",
+                        )
+                if blocked_reason is not None:
                     outcome = StepOutcome(
                         status="blocked",
                         seq=seq,
@@ -306,7 +321,7 @@ class AssemblyTaskRunner(BaseTask):
                         source_color=to_zh(task.block_color),
                         target_kind=task.target_kind,
                         target_color=to_zh(task.target_color),
-                        reason=reason,
+                        reason=blocked_reason,
                         dependency_seq=dep_seq if dep_seq else None,
                     )
                     steps.append(outcome)

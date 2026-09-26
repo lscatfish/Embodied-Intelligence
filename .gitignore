@@ -291,7 +291,6 @@ src/embodied_agent/gui/frontend/.vite/
 src/embodied_agent/gui/frontend/node_modules/
 # GUI 前端构建产物不入库：dist/ 由上方 dist/ 通配忽略，本地/CI 自跑 npm run build（cli.py::serve 在 dist 缺失时静默跳过挂载）
 .codegraph/
-!.env
 !tools/vm_smoke_server/
 kws/train_data
 .claude/tmp/

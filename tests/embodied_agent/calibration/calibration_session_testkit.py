@@ -245,6 +245,10 @@ class FakeMotionManager:
         self.calls.append("move_selfcheck_line")
         return await self._robot.move_to(pose)
 
+    async def move_selfcheck_rotate(self, pose) -> bool:
+        self.calls.append("move_selfcheck_rotate")
+        return await self._robot.move_to(pose)
+
     async def lift_off_line(self, pose) -> bool:
         self.calls.append("lift_off_line")
         return await self._robot.move_to(pose)

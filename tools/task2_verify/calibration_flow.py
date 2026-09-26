@@ -13,12 +13,13 @@ fake 仅操作员动作（贴块/移块由验证侧代劳——SimWorld 公开�
   （§3.4 的 e 源头；R2 轮实测操作员习惯偏差 (−0.64,+1.11)mm）。默认 (0,0)。
 - ``selfcheck``：#1863 斜角自检强制闸走 confirm（默认）或 skip（模拟实机
   快速会话跳过——e 未修正即发布，用于暴露 e×旋转误差）。
-- ``anchor_center_by_model``：老模型对心（重标生产路径，零安装假设）——贴块
-  前用已发布模型把 green 块像素换世界坐标，法兰直落块心（治本方案的实验臂；
-  前提 = store 里有上一轮自检修正过的模型，chain rig 构建时已发布）。
+- ``discard_model``：False = 重标路径——store 保留上一轮发布模型，locate 有
+  模型分支走 #1942 锚定对心（粗贴由生产代码重贴到模型块心）；True（默认）=
+  首标口径（discard 后 locate 走无模型 3 点粗定位）。
 
 返回 dict 含标定产物（指纹/点数/重投影）+ 误差分析锚点（e_actual 实测贴偏、
-solved_e 自检解、world_offset 发布值）。
+anchor_after_locate_mm 对心后会话锚偏差（#1942 生产路径读数）、solved_e 自检解、
+world_offset 发布值）。
 """
 
 from __future__ import annotations
@@ -28,15 +29,11 @@ import math
 from pathlib import Path
 from types import SimpleNamespace
 
-import cv2
-
-from embodied_agent.calibration.homography.capture_utils import detect_frame, select_calibration_detection
 from embodied_agent.calibration.homography.errors import HomographySessionError
 from embodied_agent.calibration.homography.grid_shapes import resolve_shape
 from embodied_agent.calibration.homography.reachability import max_grid_step_mm
 from embodied_agent.calibration.homography.sweep import HomographySweepService
 from embodied_agent.calibration.plane.service import PlaneCalibrationService
-from embodied_agent.camera.store import effective_camera_model
 from embodied_agent.motion.configuration import MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
 from robot_protocol.pose import RobotPose
@@ -66,7 +63,7 @@ async def run_calibration(
     recorder,
     anchor_e_m: tuple[float, float] = (0.0, 0.0),
     selfcheck: bool = True,
-    anchor_center_by_model: bool = False,
+    discard_model: bool = True,
 ) -> dict:
     """按生产执行序回放 BJ1 完整标定链；失败路径 cancel 会话后原样重抛。"""
     tmp_path.mkdir(parents=True, exist_ok=True)
@@ -85,17 +82,14 @@ async def run_calibration(
     assert stored_before is not None, "rig 启动合成基线模型缺失"
     _record(recorder, "baseline_model", f"rig 启动合成基线 fingerprint={stored_before.fingerprint[:16]}…")
 
-    # 老模型对心（重标生产路径，零安装假设）：贴块前先留取已发布模型引用——
-    # discard 后 store 为空，但模型对象可直接把块像素换世界坐标
-    center_model = None
-    if anchor_center_by_model:
-        center_model = effective_camera_model(stored_before, distortion_apply=True).model
-        _record(recorder, "anchor_center_model", f"老模型对心启用（fingerprint={stored_before.fingerprint[:16]}…）")
-
-    # 对齐「生产首次标定（无历史模型）」语义：discard 后 locate 走无模型
-    # 3 点粗定位 + 像素雅可比解归中
-    discarded = await asyncio.to_thread(rig.store.discard)
-    _record(recorder, "baseline_discarded", f"discard={discarded}（对齐生产首次标定：locate 走无模型粗定位）")
+    # discard_model=True 对齐「生产首次标定（无历史模型）」语义（discard 后
+    # locate 走无模型 3 点粗定位）；False = 重标路径（模型保留，locate 有模型
+    # 分支走 #1942 锚定对心——粗贴由生产代码重贴到模型解算块心）
+    if discard_model:
+        discarded = await asyncio.to_thread(rig.store.discard)
+        _record(recorder, "baseline_discarded", f"discard={discarded}（首标口径：locate 走无模型粗定位）")
+    else:
+        _record(recorder, "baseline_kept", "模型保留（重标口径：locate 走 #1942 锚定对心）")
 
     calibration_context = SimpleNamespace(vision=rig.vision)
     motion_manager = MotionManager(
@@ -116,53 +110,25 @@ async def run_calibration(
 
     solved_e_mm = None
     try:
-        # 操作员动作 1：吸盘贴标定块顶（板上绿块顶接触位）。z 沿用示教触摸高度
-        # 语义，姿态同示教族。锚定 XY 三种来源：
-        #   a) anchor_center_by_model：老模型对心（重标生产路径，零安装假设）——
-        #      观察位拍一帧检 green，模型 transform 换世界坐标，法兰直落块心；
-        #   b) anchor_e_m：注入贴偏（模拟眼控极限，分析场景用）；
-        #   c) 默认：真值块心（对齐原回放口径）。
+        # 操作员动作 1：吸盘粗贴标定块顶（板上绿块顶接触位）。z 沿用示教触摸高度
+        # 语义，姿态同示教族。锚定 XY 两种来源：
+        #   a) anchor_e_m：注入贴偏（模拟眼控极限，分析场景用）；
+        #   b) 默认：真值块心（对齐原回放口径）。
+        # 重标口径（discard_model=False）下粗贴即可——locate 有模型分支会按
+        # #1942 锚定对心重贴到模型解算块心并更新会话锚。
         anchor_ref = rig.waypoints.get("bj1-tg-down-up")
         green_pose = rig.world.block_pose(green)
-        if center_model is not None:
-            obs = rig.waypoints.get(TARGET_AREA_OBS)
-            await rig.robot_service.move_to(obs)
-            obs_pose = await rig.robot_service.get_pose()
-            frame = await rig.vision.capture_task_card()
-            image = await asyncio.to_thread(cv2.imread, frame)
-            detections, _status = await detect_frame(
-                rig.backend.detection, image, "green", TARGET_AREA_OBS, vision_backend=rig.config.vision_backend
+        await rig.robot_service.move_to(
+            RobotPose(
+                x=green_pose.x + anchor_e_m[0],
+                y=green_pose.y + anchor_e_m[1],
+                z=anchor_ref.z,
+                qw=anchor_ref.qw,
+                qx=anchor_ref.qx,
+                qy=anchor_ref.qy,
+                qz=anchor_ref.qz,
             )
-            assert detections, "老模型对心帧未检出 green 色块"
-            det = select_calibration_detection(
-                detections, image_size=(int(image.shape[1]), int(image.shape[0])), stage="老模型对心"
-            )
-            world_x_mm, world_y_mm = center_model.transform(
-                det["center_u"], det["center_v"], capture_pose=obs_pose, plane_touch_z=anchor_ref.z
-            )
-            await rig.robot_service.move_to(
-                RobotPose(
-                    x=world_x_mm / 1000.0,
-                    y=world_y_mm / 1000.0,
-                    z=anchor_ref.z,
-                    qw=anchor_ref.qw,
-                    qx=anchor_ref.qx,
-                    qy=anchor_ref.qy,
-                    qz=anchor_ref.qz,
-                )
-            )
-        else:
-            await rig.robot_service.move_to(
-                RobotPose(
-                    x=green_pose.x + anchor_e_m[0],
-                    y=green_pose.y + anchor_e_m[1],
-                    z=anchor_ref.z,
-                    qw=anchor_ref.qw,
-                    qx=anchor_ref.qx,
-                    qy=anchor_ref.qy,
-                    qz=anchor_ref.qz,
-                )
-            )
+        )
         anchor_pose = await rig.robot_service.get_pose()
         e_actual = ((anchor_pose.x - green_pose.x) * 1000.0, (anchor_pose.y - green_pose.y) * 1000.0)
         _record(
@@ -203,6 +169,18 @@ async def run_calibration(
                 break
         else:
             raise AssertionError(f"locate 推进超限（{_LOCATE_MAX_ROUNDS} 轮未收敛）")
+        # #1942 锚定对心读数：locate 后会话锚 vs 真值块心（重标口径下 = 对心落点）
+        anchor_after = sweep.session_view()["anchor"]
+        anchor_after_locate_mm = (
+            (anchor_after["x"] - green_pose.x) * 1000.0,
+            (anchor_after["y"] - green_pose.y) * 1000.0,
+        )
+        _record(
+            recorder,
+            "anchor_after_locate",
+            f"对心后会话锚偏差 ({anchor_after_locate_mm[0]:+.2f},{anchor_after_locate_mm[1]:+.2f})mm"
+            f"（手贴实测 ({e_actual[0]:+.2f},{e_actual[1]:+.2f})mm）",
+        )
 
         for _ in range(_SWEEP_MAX_ROUNDS):
             scanned = await sweep.confirm_step("sweep")
@@ -266,6 +244,7 @@ async def run_calibration(
         "anchor_pose_z": anchor_pose.z,
         "grid_step_mm": grid_step_mm,
         "e_actual_mm": e_actual,
+        "anchor_after_locate_mm": anchor_after_locate_mm,
         "solved_e_mm": solved_e_mm,
         "world_offset_mm": [round(value, 3) for value in stored_after.model.world_offset_mm],
     }

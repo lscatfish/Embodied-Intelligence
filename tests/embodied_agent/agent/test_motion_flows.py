@@ -78,8 +78,9 @@ async def test_flow_semantics_select_profiles_for_each_business_group(tmp_path: 
     place_speeds = robot.calls[1][2]
     assert (place_speeds.hover, place_speeds.descend, place_speeds.ascend) == ("MEDIUM", "SLOW", "SLOW")
     assert robot.calls[2] == ("move_to", "grid-pose", "SLOW")
-    # 斜角自检接触段与贴块直上均走 movel 直线（issue #125 教训；扫点网格仍 movej）
-    assert robot.calls[3] == ("move_line_to", "selfcheck-pose", "SLOW")
+    # 斜角自检接触段与贴块直上均走 movel 直线（issue #125 教训；扫点网格仍 movej；
+    # 2026-09-25 现场裁决自检平移段提速 SLOW→FAST）
+    assert robot.calls[3] == ("move_line_to", "selfcheck-pose", "FAST")
     assert robot.calls[4] == ("move_line_to", "lift-pose", "SLOW")
     assert robot.calls[5] == ("move_rel", 0.001, 0.0, 0.0, "VERY_SLOW")
     assert robot.calls[6] == ("move_line_to", "manual-pose", "SLOW")

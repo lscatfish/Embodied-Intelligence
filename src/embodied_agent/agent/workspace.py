@@ -251,6 +251,15 @@ class AssemblyWorkspace:
             return record
         return None
 
+    def placement_record_for_support(self, color: str) -> PlacementRecord | None:
+        """承载记录查询（#1947 物理裁决路径）：不要求 verified——承载步复测
+        误报失败时记录在场但未验证，由承载定位现拍（hint 择近）裁决物理在位；
+        仅要求入槽记录存在（target_kind=tray），无记录才是真未放置。"""
+        record = self._records.get(color)
+        if record is not None and record.target_kind == "tray":
+            return record
+        return None
+
     def is_support_occupied(self, color: str) -> bool:
         """承载块顶是否已被叠放占用（attempted 即占用，复检失败不得当空位重放）。"""
         return any(record.target_kind == "block" and record.target_color == color for record in self._records.values())
@@ -260,10 +269,17 @@ class AssemblyWorkspace:
         return color in self._records
 
     def support_hint(self, color: str) -> tuple[float, float] | None:
-        """承载块的当前已知位置（入槽记录位置，随板跟随更新）；未知返回 None。"""
+        """承载块的当前已知位置（入槽记录位置，随板跟随更新）；未知返回 None。
+
+        attempted-only 记录（复测失败保护，xy_m=None）回退该块槽位的建档先验
+        （#1947）：承载定位物理裁决仍需绝对坐标消歧（源区同色块按距离排除），
+        槽建档先验即承载块所在槽的位置。"""
         record = self._records.get(color)
         if record is not None and record.target_kind == "tray":
-            return record.xy_m
+            if record.xy_m is not None:
+                return record.xy_m
+            priors = self.prior_positions(WorkspaceObject.tray(record.target_color))
+            return priors[0] if priors else None
         return None
 
     def is_tray_occupied(self, tray_color: str) -> bool:

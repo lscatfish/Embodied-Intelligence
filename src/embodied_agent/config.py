@@ -52,6 +52,12 @@ class AppConfig(BaseSettings):
     ai_max_tokens: int = 8000
     ai_temperature: float = 0.0
     ai_timeout_s: float = 120.0
+    # 任务卡识别模式（部署级，GUI 不编辑）：upright = 本地小模型正/倒二分判断 +
+    # 180° 转正后单图识别；quadrant = 四旋转同图一次直读（适配云端强模型，实测
+    # deepseek-flash 20/20 全对，本地 2B 四图 OCR 丢行不适用）。思考关闭开关：
+    # deepseek-flash 默认开思考须显式 disabled，LM Studio 实测忽略该参数
+    ai_card_mode: Literal["upright", "quadrant"] = "upright"
+    ai_thinking_disabled: bool = True
 
     # ─── 坐标解算 ───
     camera_to_suction_dx: float = 0.0

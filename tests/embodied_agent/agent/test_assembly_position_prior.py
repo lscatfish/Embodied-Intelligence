@@ -66,20 +66,19 @@ class TestSingleStationMapping:
             assert ctx.workspace.prior_frame_angle(WorkspaceObject.tray(color)) is not None
 
     @pytest.mark.asyncio
-    async def test_only_task_tray_colors_scanned(self, tmp_path):
-        """按需建档：只扫任务涉及的槽色；块色不再参与（块侧不建档）。"""
+    async def test_full_constellation_built_for_board_follow(self, tmp_path):
+        """#1944 不变量：开局建图恒建全六槽——板跟随重建整板刚体位姿至少需要 2 锚，
+        「只建本局涉及槽」曾让 1+1 小卡在裁判挪盘后单锚不可重建、整卡 0/2。"""
         ctx, _, robot = make_ctx(tmp_path)
-        from embodied_agent.ai.models import AssemblyTask
 
         await make_prior_builder(ctx.robot, ctx.vision, ctx.workspace, ctx.log, cancel=ctx.cancel).build(
-            [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="绿")],
-            motion=await ctx.motion.start_task2(),
+            motion=await ctx.motion.start_task2()
         )
 
         assert _mapping_gotos(robot) == 1
-        assert ctx.workspace.mapped_count() == 1
-        assert ctx.workspace.prior_positions(WorkspaceObject.tray("绿"))
-        assert not ctx.workspace.prior_positions(WorkspaceObject.block("红"))
+        constellation = ctx.workspace.tray_constellation()
+        assert len(constellation) == 6
+        assert all(slot.frame_angle_deg is not None for slot in constellation.values())
 
     @pytest.mark.asyncio
     async def test_custom_station_injected_for_tests(self, tmp_path):

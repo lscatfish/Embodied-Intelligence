@@ -187,7 +187,7 @@ async def run_parsed_tasks(
     workspace.reset_game()
     if trace is not None:
         await trace.emit("run_started", source="harness", payload={"steps": len(tasks)})
-    await prior_builder.build(list(tasks), motion=motion)
+    await prior_builder.build(motion=motion)
     outcomes = []
     total = len(tasks)
     for task in tasks:
@@ -565,6 +565,7 @@ async def run_card(ns, scene_name: str, tasks, *, judge=None) -> tuple:
     """清局 → 开局建图 → 逐条 execute_one（生产编排）；产出 (outcomes, report)。
     trace/evidence 落 ns.base_dir/<scene_name>/。"""
     scene_dir = ns.base_dir / scene_name
+    original_evidence = ns.ctx.evidence
     ns.ctx.evidence = EvidenceStore(str(scene_dir / "evidence"))
     runner = task2_factory(ns.ctx)
     motion = await ns.ctx.motion.start_task2()
@@ -597,6 +598,7 @@ async def run_card(ns, scene_name: str, tasks, *, judge=None) -> tuple:
         _fail_with_diagnostics(ns, (), ns.rig.world, f"驱动异常中止：{exc!r}\n{traceback.format_exc()}")
     finally:
         await trace.close()
+        ns.ctx.evidence = original_evidence  # 场景隔离：共享 ns 下不带走证据目录（F1 同 rig 复跑实测）
     report = summarize_steps(len(tasks), outcomes)
     summary = {
         "status": report.status.value,
@@ -623,12 +625,13 @@ def _completed(outcomes) -> dict[str, str]:
 async def run_card_partial(ns, scene_name: str, tasks, *, judge=None) -> tuple[tuple, object | None]:
     """逐步执行直到中止（诚实 halted 场景）：捕获 HaltRequired 返回部分结果不断卡。"""
     scene_dir = ns.base_dir / scene_name
+    original_evidence = ns.ctx.evidence
     ns.ctx.evidence = EvidenceStore(str(scene_dir / "evidence"))
     runner = task2_factory(ns.ctx)
     motion = await ns.ctx.motion.start_task2()
     trace = E2ETraceWriter(scene_dir / "trace.jsonl", run_id=scene_name, layout="bj1")
     ns.ctx.workspace.reset_game()
-    await _prior_builder(ns).build(list(tasks), motion=motion)
+    await _prior_builder(ns).build(motion=motion)
     outcomes = []
     halted = None
     try:
@@ -642,6 +645,7 @@ async def run_card_partial(ns, scene_name: str, tasks, *, judge=None) -> tuple[t
                 break
     finally:
         await trace.close()
+        ns.ctx.evidence = original_evidence  # 场景隔离：同 run_card
     return tuple(outcomes), halted
 
 
@@ -706,6 +710,22 @@ def _visible_slot_colors(ns, station_waypoint: str, tray_local: tuple[float, flo
         if ok:
             visible.append(color.value)
     return visible
+
+
+def _block_corners_visible(ns, station_waypoint: str, base_xy: tuple[float, float], yaw_deg: float) -> bool:
+    """台面方块顶四角投影是否完整落帧（≥5px 余量）——源区「合理可见性」契约用。"""
+    world = ns.rig.world
+    pose = _waypoint_pose(ns, station_waypoint)
+    cam = VirtualCamera(horizontal_fov_deg=ns.fov_deg)
+    view = cam.view_from_toolhead(replace(world.toolhead, flange=pose))
+    half = BLOCK_EDGE / 2.0
+    c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+    for dx, dy in ((-half, -half), (half, -half), (half, half), (-half, half)):
+        wx, wy = base_xy[0] + c * dx - s * dy, base_xy[1] + s * dx + c * dy
+        pixel = cam.project(view, (wx, wy, DEFAULT_BLOCK_HEIGHT))
+        if pixel is None or not (5.0 <= pixel[0] <= 3072 - 5.0 and 5.0 <= pixel[1] <= 2048 - 5.0):
+            return False
+    return True
 
 
 def _assert_partial_visibility(
@@ -848,6 +868,7 @@ async def build_finals_rig(chain_ns, runtime_root: Path, base_dir: Path, *, mode
         base_dir=base_dir,
         evidence_dir=base_dir / "evidence",
         image_dir=rig.image_dir,
+        fov_deg=chain_ns.fov_deg,  # 可见性契约助手用（与 chain 同参渲染）
     )
     _reset_scene_nine(ns)
     await _sample_colors_nine(ns)

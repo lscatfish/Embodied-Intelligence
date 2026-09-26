@@ -850,7 +850,7 @@ class SelfCheckStep(HomographyStep):
         if deps.config.grip_settle_s > 0:
             await asyncio.sleep(deps.config.grip_settle_s)
         await deps.motion.move_selfcheck_line(_pose(grip_rz_deg, hover_z))
-        await deps.motion.move_selfcheck_line(_pose(place_rz_deg, hover_z))
+        await deps.motion.move_selfcheck_rotate(_pose(place_rz_deg, hover_z))
         await deps.motion.move_selfcheck_line(_pose(place_rz_deg, work_z))
         await robot.release()
         if deps.config.release_settle_s > 0:

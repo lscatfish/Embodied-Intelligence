@@ -5,7 +5,7 @@
 ## 顶层文件地图（无独立子目录文档的文件）
 
 - `cli.py` — Click 命令入口 `embodied-agent`（子命令：`serve`、`speech pc`/`speech eai-bridge`、`debug vm`）；组合根：装配全部服务、`runtime_config_items()`、进程默认日志 sink 与 debug 路由注入；`serve` 收到退出信号后先关闭健康监控与外设资源，再等 Uvicorn 活动请求退出（`_serve_with_exit_cleanup`）
-- `config.py` — 统一配置层 `AppConfig`（BaseSettings，.env 加载：IP/端口/阈值/运动参数集中管理）；`save()` 落盘必须走 `env_edit.update_env`
+- `config.py` — 统一配置层 `AppConfig`（BaseSettings，.env 加载：IP/端口/阈值/运动参数集中管理）；`save()` 落盘必须走 `env_edit.update_env`；`ai_card_mode`（upright/quadrant）与 `ai_thinking_disabled` 为部署级字段（构造期注入 AIClient，GUI 不编辑，config_committer 归 _RESTART）
 - `config_committer.py` — `ConfigCommitter`：.env 更新唯一拥有者（REST/debug 只提交 patch）；`commit(patch)` = 验证→diff→按分类 appliers 热应用→全成才提交（先换内存再落盘），需重启字段显式列入 `ConfigCommitResult.restart_required`（issue #309）
 - `runtime_config.py` — 现场配置目录 `runtime_config/` 初始化与完整性校验：缺失补默认并警告、损坏抛 `RuntimeConfigError`。**现场配置项 = 可插拔条目（插拔规范 §4 注册表，#813）**：`RuntimeConfigItem` 契约（key/kind/create_default/validate，`create_default=None`=只校验不补建），六个领域配置项描述符由各 owner 模块导出、组合根 `cli.runtime_config_items()` 装配，`prepare_runtime_config(*, root, items)` 零领域 import；依赖方向守护见 tests/embodied_agent/agent/test_runtime_config.py
 - `atomic_io.py` — 共享原子写：`write_json`/`write_text_atomic`/`write_json_verified`（临时文件+fsync+原子替换+可选写后校验）；会话恢复 marker 三件套（`write_session_marker`/`read_session_marker`/`clear_session_marker`，带 schema_version，版本不匹配按 `discard_stale` 二语义：删文件或抛错）；跨模块原子写与 marker 一律复用它，不得各抄一份
@@ -16,7 +16,7 @@
 - `net/connection_lifecycle.py` — `ConnectionLifecycle` 连接生命周期值对象（纯状态无 I/O，issue #776）：冷却/单飞/在途建连任务/连接代次/终止关闭/连续通信失败计数/显式状态机的唯一存放处；迁移经命名方法（`begin_connect`/`connect_failed`/`invalidate_connection` 等），快速失败判定 `blocked_reason` 与探活捷径 `probe_shortcut` 为纯谓词
 - `net/http.py` — HTTP 客户端工厂：`shared_ssl_context()`（lru_cache 共享一份 certifi 验证 SSLContext）+ `new_async_client()`/`new_client()`；所有 httpx/openai SDK client 构造点一律走工厂（issue #355）
 - `net/speech_endpoints.py` — `SpeechEndpoints` 值对象（issue #410/#815）：HTTP 语音服务端点唯一权威定义（`port`/`pc_url`/`box_url(ip)`/`url_for_location`）；端口数字唯一字面来源 `SPEECH_HTTP_PORT`（9765），PC 主机单源 `PC_SPEECH_HOST`；9000 WS 事件端口、8081 日志 ingest 端口是不同概念，不在此
-- `ai/client.py` — `AIClient`（AsyncOpenAI，意图/场景/装配解析）；`parse_assembly_json` 为装配解析唯一公开入口（issue #1809 扁平四字段契约，解析拆模块级纯函数）
+- `ai/client.py` — `AIClient`（AsyncOpenAI，意图/场景/装配解析）；任务卡识别按 `card_mode` 分流方向处理：`upright`=倒置检测+180°转正+单图（本地小模型），`quadrant`=四旋转同图一次直读（云端强模型，`_quadrant_parts` 内存编码 4 份）；`thinking_disabled` 统一注入 chat 请求（deepseek-flash 默认开思考，LM Studio 忽略该参数）；`parse_assembly_json` 为装配解析唯一公开入口（issue #1809 扁平四字段契约，解析拆模块级纯函数）
 - `ai/models.py` — `IntentResult`/`SceneResult`/`AssemblyTask`（frozen 四字段+raw_seq）/`UnresolvedAssemblyStep`/`AssemblyResult`（card_total + 派生 executable/unresolved_total）数据类
 - `ai/prompts.py` — Prompt 模板集中管理
 - `debug/` — 模块级调试 REST API（`/api/debug/*`，机械臂手动调试，独立于业务路由）；`router.py::create_debug_router` 由组合根（`cli.py`）窄参数注入 motion_hub/waypoints/commit_config/context_provider，不 import gui、不穿透私有成员（issue #679）
@@ -35,6 +35,6 @@
 | `motion/` | 运动动作目录、配置快照与流程语义（flows） | [`motion/AGENTS.md`](motion/AGENTS.md) |
 | `speech/` | 语音双模式全链路（PC 端/盒子端推理；ADR 0008） | [`speech/AGENTS.md`](speech/AGENTS.md) |
 | `gui/` | Web GUI：FastAPI + Socket.IO + Vue 3 前端 | [`gui/AGENTS.md`](gui/AGENTS.md) |
-| `ai/` | 大模型客户端与解析（AsyncOpenAI：意图/场景/装配）+ 数据类 + Prompt 模板 | —（见上方「顶层文件地图」） |
+| `ai/` | 大模型客户端与解析（AsyncOpenAI：意图/场景/装配/任务卡方向）+ 数据类 + Prompt 模板 | —（见上方「顶层文件地图」） |
 | `debug/` | 模块级调试 REST API（`/api/debug/*`） | —（见上方「顶层文件地图」） |
 | `net/` | 网络骨架：`TcpLineClient`/`ConnectionLifecycle`/HTTP 客户端工厂/`SpeechEndpoints` | —（见上方「顶层文件地图」） |

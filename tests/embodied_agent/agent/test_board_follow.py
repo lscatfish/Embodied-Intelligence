@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from embodied_agent.agent.tasks.assembly.prior import MappingStation
 from embodied_agent.agent.tasks.assembly.step import AssemblyStepFailure
 from embodied_agent.agent.tasks.assembly.task import AssemblyTaskRunner
 from embodied_agent.agent.workspace import AssemblyWorkspace, WorkspaceObject
@@ -546,3 +547,75 @@ class TestObserveBoardSurfaceAnchors:
         )
         assert vision.legacy_calls == 1
         assert vision.surface_calls == []
+
+
+class TestObserveBoardPlacedExclusion:
+    """#1943：槽候选先过已放块位置排除——已放实体块冒充同色槽不进池。
+
+    相机实机化（#1936）后主位视角下实体方块会触发同色槽检测：恢复搜索的
+    全板观测若不排除，已放块既会在首站冒充目标槽（搜索提前收工、裁决误识别
+    中止），也会污染拼板池（板位姿被多数原则否决）。排除集 = 放置记录坐标，
+    与正路 find_tray 同一份数据同一套算法（select_candidates）。
+    """
+
+    @pytest.mark.asyncio
+    async def test_placed_block_masquerade_excluded_from_pool(self):
+        """红「槽」候选 = 已放红块位置（黄槽处，红槽先验 85mm 外）→ 命中排除集剔除。"""
+        yellow = _TRAY_PRIORS["T_YELLOW"]
+        masquerade = [_tray("红", yellow[0], yellow[1])]
+        vision = BoardFakeVision(tray=None, board={"红": masquerade})
+        observation = await observe_board(
+            robot=_PoseRobot(),
+            vision=vision,
+            colors=["红"],
+            waypoint="obs",
+            slot_prior=lambda _key: _TRAY_PRIORS["T_RED"],
+            exclude_near=[yellow],
+        )
+        assert "T_RED" not in observation.pool
+        assert "红" not in observation.trays
+
+    @pytest.mark.asyncio
+    async def test_true_slot_survives_exclusion(self):
+        """排除点在别处（黄槽处的红块）：真红槽候选不受影响，带框角进池。"""
+        red = _TRAY_PRIORS["T_RED"]
+        vision = BoardFakeVision(tray=None, board={"红": [_tray("红", red[0], red[1])]})
+        observation = await observe_board(
+            robot=_PoseRobot(),
+            vision=vision,
+            colors=["红"],
+            waypoint="obs",
+            slot_prior=lambda _key: red,
+            exclude_near=[_TRAY_PRIORS["T_YELLOW"]],
+        )
+        assert observation.pool["T_RED"].frame_angle_deg is not None
+
+    @pytest.mark.asyncio
+    async def test_follow_observation_applies_placed_exclusion(self):
+        """board_follow 差异面注入（#1943）：观测排掉工作区已放块位置上的冒充槽，
+        缺测槽仍由已放块中心顶替（ADR 0013 不变）。"""
+        yellow = _TRAY_PRIORS["T_YELLOW"]
+        robot = RecordingRobot()
+        vision = BoardFakeVision(
+            tray=None,
+            board={"红": [_tray("红", yellow[0], yellow[1])]},  # 已放红块冒充红槽
+            blocks={
+                "红": [BlockObject(x=yellow[0], y=yellow[1], z=0.13, angle=5.0, color="红", capture_pose=TARGET_POSE)]
+            },
+        )
+        workspace = AssemblyWorkspace(FakeCompensation(), log=lambda *_args: None)
+        for key, xy in _TRAY_PRIORS.items():
+            workspace.record_mapping(
+                WorkspaceObject.tray(to_zh(key.removeprefix("T_"))), xy, frame_angle_deg=FRAME_ANGLE_DEG
+            )
+        workspace.record_placement("红", "黄", yellow, confirmed=True)
+        follower = make_follower(robot, vision, workspace)
+
+        observation = await follower.observe_board_at(
+            MappingStation(waypoint="target_area_obs", calibration_owner="target_area_obs", detects="tray")
+        )
+
+        assert "T_RED" not in observation.pool  # 冒充槽被位置排除
+        anchored = observation.pool["T_YELLOW"]  # 红块占的黄槽由块中心顶替
+        assert (anchored.x_m, anchored.y_m) == pytest.approx(yellow, abs=0.001)
+        assert anchored.frame_angle_deg is None

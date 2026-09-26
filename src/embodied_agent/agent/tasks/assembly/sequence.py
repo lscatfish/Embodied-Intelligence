@@ -239,7 +239,11 @@ class AssemblySequence:
             return self._failure(state, AssemblyStepFailure.BLOCK_CONSUMED)
         support_record = self._workspace.support_for_color(support_color)
         if support_record is None:
-            return self._failure(state, AssemblyStepFailure.SUPPORT_UNCONFIRMED)
+            # #1947 物理裁决：承载步复测误报失败 → 入槽记录在场但未验证，放行
+            # 承载定位现拍（hint 择近）裁决物理在位；无任何记录才是真未放置
+            support_record = self._workspace.placement_record_for_support(support_color)
+            if support_record is None:
+                return self._failure(state, AssemblyStepFailure.SUPPORT_UNCONFIRMED)
         state.support_record = support_record
         if self._workspace.is_support_occupied(support_color):
             return self._failure(state, AssemblyStepFailure.SUPPORT_OCCUPIED)
@@ -436,18 +440,22 @@ class AssemblySequence:
         self, state: AssemblyStepState, support_color: str, motion: Task2Motion, geometry: TaskGeometry
     ) -> SurfaceMeasurement | AssemblyStepResult:
         """抓取前承载定位/归中确认：SUPPORT_BLOCK 表面现拍（hint = 入槽记录位置——
-        红块在黄槽承载即用黄槽内红块当前观测，不用红槽）。"""
-        with image_stage_scope(self._vision, TaskImageStage("support_locate", color=support_color)):
-            # 不传 exclude_near：就近排除集是「已放置块位置」，承载定位要找的恰是
-            # 已放置块本身——传入即自相排除（hint 指定入槽记录位置已足够消歧）
-            found = await self._require_measurement().find_on_surface(
-                support_color,
-                waypoint=self.obs_station("target")[1],
-                geometry=geometry,
-                surface=ObservationSurface.SUPPORT_BLOCK,
-                hint_xy=self._workspace.support_hint(support_color),
-                motion=motion,
-            )
+        红块在黄槽承载即用黄槽内红块当前观测，不用红槽）。副位零检出回落主位。"""
+
+        async def _find():
+            with image_stage_scope(self._vision, TaskImageStage("support_locate", color=support_color)):
+                # 不传 exclude_near：就近排除集是「已放置块位置」，承载定位要找的恰是
+                # 已放置块本身——传入即自相排除（hint 指定入槽记录位置已足够消歧）
+                return await self._require_measurement().find_on_surface(
+                    support_color,
+                    waypoint=self.obs_station("target")[1],
+                    geometry=geometry,
+                    surface=ObservationSurface.SUPPORT_BLOCK,
+                    hint_xy=self._workspace.support_hint(support_color),
+                    motion=motion,
+                )
+
+        found = await self._with_primary_fallback("target", motion, _find, f"承载定位({support_color})")
         if found.selected is None:
             return self._failure(state, AssemblyStepFailure.SUPPORT_NOT_FOUND)
         return _selection_to_surface_measurement(found, ObservationSurface.SUPPORT_BLOCK)
@@ -482,19 +490,23 @@ class AssemblySequence:
         """放置后表面复检（S+H / S+2H，C 的 measure 单点；复检门内建于服务）。
 
         入槽复检传 reference_angle_deg=当步槽建档角（issue #1892 角度门）；
-        承载复测/叠放复检不传（叠放角度门走 support 通道）。
+        承载复测/叠放复检不传（叠放角度门走 support 通道）。副位零检出回落主位。
         """
-        with image_stage_scope(self._vision, stage):
-            return await self._require_measurement().measure_on_surface(
-                color,
-                waypoint=self.obs_station("target")[1],
-                geometry=geometry,
-                surface=surface,
-                expected_xy=expected_xy,
-                support=support,
-                reference_angle_deg=reference_angle_deg,
-                motion=motion,
-            )
+
+        async def _measure():
+            with image_stage_scope(self._vision, stage):
+                return await self._require_measurement().measure_on_surface(
+                    color,
+                    waypoint=self.obs_station("target")[1],
+                    geometry=geometry,
+                    surface=surface,
+                    expected_xy=expected_xy,
+                    support=support,
+                    reference_angle_deg=reference_angle_deg,
+                    motion=motion,
+                )
+
+        return await self._with_primary_fallback("target", motion, _measure, f"复检({color})")
 
     async def recover_tray(self, target_color: str, motion: Task2Motion):
         """槽侧搜索恢复（issue #341）：搜索 + resolve_recovery 裁决；未接线/未找到返 None。"""
@@ -556,6 +568,26 @@ class AssemblySequence:
         waypoint, _owner = self.obs_station(area)
         move = obs_move_for(waypoint, area, motion, reobserve=reobserve)
         await goto_observation(self._robot, self._log, waypoint, move)
+
+    async def _with_primary_fallback(
+        self, area: Literal["source", "target"], motion: Task2Motion, measure, describe: str
+    ):
+        """首选观察位测量零选中时回主观察位重跑一次（副位成像错配自愈，#1947）。
+
+        大扭转后首选观察位多为恢复搜索记下的副位，其成像光照与主位颜色档案
+        错配可成片零检出（2026-09-26 实机：红块放置完美，副位复测帧红块零
+        检出被误报失败，主位帧同档案检出正常）。仅对零选中回落——有选中结果
+        （含语义性 not_detected）一律原样返回，不做二次兜底；已在主观察位
+        无从回落亦原样返回。
+        """
+        result = await measure()
+        selected = getattr(result, "selected", None)
+        if selected is not None or self.obs_station(area)[0] == _DEFAULT_STATIONS[area][0]:
+            return result
+        self._log("agent", "obs_primary_fallback", f"{describe}在首选观察位零检出，回主观察位重测")
+        waypoint = _DEFAULT_STATIONS[area][0]
+        await self._goto_obs(waypoint, obs_move_for(waypoint, area, motion, reobserve=True))
+        return await measure()
 
     def prior_hint_for_tray(self, color: str) -> tuple[float, float] | None:
         """槽色（中文）的建图先验作消歧 hint（旧 VM 路径委托同一实现）。"""

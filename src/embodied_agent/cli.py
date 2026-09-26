@@ -430,6 +430,8 @@ def serve() -> None:
         timeout_s=config.ai_timeout_s,
         api_key=config.ai_api_key,
         logger=gui.logger,
+        card_mode=config.ai_card_mode,
+        thinking_disabled=config.ai_thinking_disabled,
     )
     speech_client = SpeechClient(base_url=config.speech_url, assets_dir=config.speech_assets_dir, logger=gui.logger)
     # 播报唯一入口（issue #340）：业务播报全部经 Announcer 串行发出；client 只保留输入侧

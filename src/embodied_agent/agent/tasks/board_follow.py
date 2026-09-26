@@ -99,8 +99,9 @@ class BoardPoseFollower:
 
         编排本体在 calibration/board/observation.py(issue #388 单点化);任务侧差异面
         在此注入:固定全六色检测、waypoint 取站位标定属主、先验查询走工作区建图先验、
-        已确认放置块仅中心进观测(ADR 0013)、证据 stage 包装(board_observation)。
-        检测类别由站位写死(块/槽两套判据分离)。
+        已确认放置块仅中心进观测(ADR 0013)、已放块位置排除集(#1943:恢复搜索观测与
+        正路 find_tray 同一纪律——已放实体块触发同色槽检测时按位置剔除)、证据 stage
+        包装(board_observation)。检测类别由站位写死(块/槽两套判据分离)。
 
         geometry(issue #1813 工包 C):任务几何在场时已放块按 SUPPORT_BLOCK 表面
         解算(S+H 锚点高度,层判别过滤叠放上层);缺省 None 走旧逐检测估高——
@@ -114,6 +115,7 @@ class BoardPoseFollower:
             waypoint=station.calibration_owner,
             slot_prior=lambda slot_key: _mapped_prior(self._workspace, slot_key),
             placed=list(self._workspace.placed_blocks()),
+            exclude_near=list(self._workspace.placed_exclusions()),
             evidence_scope=image_stage_scope(self._vision, TaskImageStage("board_observation")),
             geometry=geometry,
         )

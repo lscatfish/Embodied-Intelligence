@@ -10,11 +10,15 @@
    （相对首帧）各拍一帧，三点（位姿， 色块像素）解出像素对法兰平移的雅可比
    J（px/m）——取代 #670 期 2 的 ``camera_to_suction_*`` 机械偏移盲猜（安装
    误差未知、无验证）。重标已有发布模型时跳过粗定位，直接用模型解算。
-2. **归中 + 复检**：由 J（或模型）解算让色块落到光心的观察位姿（只改 x/y），
+2. **锚定对心**（重标有发布模型，issue #1942）：模型解算标定块心世界坐标，
+   法兰平移到块心正上方 → 接触段直线贴块 → 会话锚更新为重贴实测位 → 直线
+   脱开——手贴偏差不再烘进新模型世界系（e 消于源头，推压学习生效前提）。
+   首标无模型路径不受影响（e 仍由斜角自检修，#1863）。
+3. **归中 + 复检**：由 J（或模型）解算让色块落到光心的观察位姿（只改 x/y），
    就位后拍照复检——色块中心距光心（首标无模型用图像中心近似主点）超容差
    （图宽 × 2%）则按当前帧复用既有映射再修正（拍→算→移，不重采样），最多
    2 轮；仍不收敛显式报错中止，不静默放行。归中位记入 ``session.sweep_base_pose``。
-3. **步长自动反算**（用户未手填步长时）：由完整 2×2 方向映射（粗定位雅可比 /
+4. **步长自动反算**（用户未手填步长时）：由完整 2×2 方向映射（粗定位雅可比 /
    模型局部雅可比求逆，issue #771——两路径共用同一份全方向解算）+ 照片实际
    分辨率反算 X/Y 世界步长。覆盖半径逐轴取「铺满不出画」动态上界：
    min(理想覆盖 ``COVER_RADIUS_RATIO`` × 图宽/高, 半图宽/高 − 块像素半宽 −
@@ -272,8 +276,8 @@ class Locator:
         await self._motion.lift_off_line(lifted)
 
     async def _advance_obs(self, session, *, resume: bool = False) -> dict:
-        """贴块直上观测高度（接管续跑跳过——就用当前位姿）；有模型直接一步归中
-        进复检，无模型记录粗定位首帧。"""
+        """贴块直上观测高度（接管续跑跳过——就用当前位姿）；有模型先锚定对心
+        （#1942 重贴并更新会话锚）再归中进复检，无模型记录粗定位首帧。"""
         if not resume:
             await self._lift_to_obs_height(session)
         model = await self._load_model()
@@ -283,8 +287,9 @@ class Locator:
             world_x_mm, world_y_mm = model.transform(
                 det["center_u"], det["center_v"], capture_pose=pose, plane_touch_z=session.anchor["z"]
             )
+            await self._recenter_anchor(session, pose, world_x_mm, world_y_mm)
             centered = centered_capture_pose(
-                model, pose, (world_x_mm / 1000.0, world_y_mm / 1000.0), session.anchor["z"]
+                model, await self._robot.get_pose(), (world_x_mm / 1000.0, world_y_mm / 1000.0), session.anchor["z"]
             )
             await self._motion.return_to_base(centered)
             session.locate_stage = STAGE_RECHECK
@@ -307,6 +312,28 @@ class Locator:
             "image_filename": filename,
             "detection": det,
         }
+
+    async def _recenter_anchor(self, session, pose, world_x_mm: float, world_y_mm: float) -> None:
+        """锚定对心（issue #1942，重标路径）：按上一代发布模型解算的块心重贴锚——
+        法兰平移到块心正上方（return_to_base 自由行程）→ 接触段直线贴块
+        （move_selfcheck_line，#125 接触段直线语义）→ 会话锚更新为重贴实测
+        GETPOSE（与 start 旁路 record_anchor 同口径）→ 直线脱开（lift_off_line）。
+        手贴偏差不再烘进新模型世界系（e 消于源头，推压学习生效前提）；首标无
+        模型路径不走此段（e 仍由斜角自检修，#1863）。"""
+        hover = replace(pose, x=world_x_mm / 1000.0, y=world_y_mm / 1000.0)
+        touch = replace(hover, z=session.anchor["z"])
+        await self._motion.return_to_base(hover)
+        await self._motion.move_selfcheck_line(touch)
+        measured = await self._robot.get_pose()
+        old_x, old_y = session.anchor["x"], session.anchor["y"]
+        session.anchor["x"], session.anchor["y"], session.anchor["z"] = measured.x, measured.y, measured.z
+        await self._motion.lift_off_line(hover)
+        self._log(
+            "camera_model_anchor_centered",
+            f"锚定对心（#1942）：手贴锚 ({old_x * 1000:.1f},{old_y * 1000:.1f})mm → 模型块心重贴 "
+            f"({measured.x * 1000:.1f},{measured.y * 1000:.1f})mm"
+            f"（修正 {math.hypot(measured.x - old_x, measured.y - old_y) * 1000:.2f}mm，直线贴块/直上）",
+        )
 
     async def _advance_offset(self, session) -> dict:
         """粗定位偏移帧：首帧 + 一个轴向偏移拍一帧；第二帧后解 J 并归中进复检。

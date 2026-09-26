@@ -237,3 +237,45 @@ async def test_exclusive_window_waits_for_in_flight_motion():
     assert outcome.status == "stopped"
     await asyncio.wait_for(window_task, timeout=5.0)
     assert records == [True, True]
+
+
+# ---------- 端点执行误差（实机对齐，2026-09-25） ----------
+
+
+def test_constructor_validates_execution_error_sigma():
+    world = default_world(seed=42)
+    with pytest.raises(ValueError, match="execution_error_sigma_m"):
+        MotionExecutor(world, time_scale=1.0, execution_error_sigma_m=-1e-4)
+
+
+@pytest.mark.asyncio
+async def test_execution_error_scatter_bounded_and_zero_mean():
+    """σ=0.03mm/轴（实机 652 对命令/GETPOSE |ΔXY|≤0.141mm 的复现）：落点散布
+    非零存在、有界（≤5σ 同实测上界量级）、均值远小于上界（零均值散布而非固定
+    偏置）；世界簿记（GETPOSE 口径）= 实际落点。"""
+    world = default_world(seed=42)
+    executor = MotionExecutor(world, time_scale=100.0, execution_error_sigma_m=0.00003)
+    target = _down_pose(-0.6, 0.1, 0.3)
+    deltas = []
+    for _ in range(30):
+        outcome = await executor.move_to(target, "VERY_FAST")
+        assert outcome.status == "completed"
+        deltas.append(math.hypot(outcome.final_pose.x - target.x, outcome.final_pose.y - target.y))
+    assert 0.0 < max(deltas) <= 0.00015
+    assert sum(deltas) / len(deltas) < 0.00006  # <2σ：零均值
+    flange = world.toolhead.flange
+    assert math.hypot(flange.x - target.x, flange.y - target.y) == pytest.approx(deltas[-1], abs=1e-12)
+
+
+@pytest.mark.asyncio
+async def test_execution_error_seed_reproducible():
+    """同种子同执行序 → 同落点序列（可比/可复现契约）；异种子序列不同。"""
+    target = _down_pose(-0.6, 0.1, 0.3)
+    finals = []
+    for seed in (0, 0, 1):
+        world = default_world(seed=42)
+        executor = MotionExecutor(world, time_scale=100.0, execution_error_sigma_m=0.00003, execution_error_seed=seed)
+        outcome = await executor.move_to(target, "VERY_FAST")
+        finals.append((outcome.final_pose.x, outcome.final_pose.y, outcome.final_pose.z))
+    assert finals[0] == finals[1]
+    assert finals[0] != finals[2]

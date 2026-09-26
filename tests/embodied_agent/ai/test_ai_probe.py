@@ -36,7 +36,12 @@ class TestAIProbe:
         http = _mock_http(status_code=200)
         with patch("httpx.Client", return_value=http):
             assert await client.probe() is True
-        http.get.assert_called_once_with("http://localhost:1234/v1/models", timeout=2.0)
+        # 带鉴权头：云端服务（deepseek）无头 /models 401 → 状态条假离线
+        http.get.assert_called_once_with(
+            "http://localhost:1234/v1/models",
+            timeout=2.0,
+            headers={"Authorization": "Bearer not-needed"},
+        )
 
     @pytest.mark.asyncio
     async def test_probe_unreachable(self):
@@ -73,7 +78,11 @@ class TestAIProbe:
         http2 = _mock_http(status_code=200)
         with patch("httpx.Client", return_value=http2):
             assert await client.probe() is True
-        http2.get.assert_called_once_with("http://localhost:1234/v1/models", timeout=2.0)
+        http2.get.assert_called_once_with(
+            "http://localhost:1234/v1/models",
+            timeout=2.0,
+            headers={"Authorization": "Bearer not-needed"},
+        )
 
     @pytest.mark.asyncio
     async def test_probe_does_not_block_event_loop(self):

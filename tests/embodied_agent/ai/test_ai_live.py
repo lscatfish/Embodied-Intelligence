@@ -36,14 +36,18 @@ _IMAGE_SKIP = pytest.mark.skipif(not _SAMPLE_IMAGE.exists(), reason="样例图�
 @pytest.fixture
 def ai() -> AIClient:
     # 隔离后构造：autouse _isolate_dotenv_env 先于本 fixture 清掉 OS 环境变量，
-    # live 冒烟有意消费 .env 的真实 LM Studio 地址；勿改 _env_file=None（会落到
+    # live 冒烟有意消费 .env 的真实推理服务地址；勿改 _env_file=None（会落到
     # 内置默认 198.18.0.1:1234，破坏 live 语义）——与 _lm_studio_up 探测同源
+    # card_mode/thinking_disabled 与生产组合根（cli.py）同构注入
     config = AppConfig()
     return AIClient(
         base_url=config.ai_base_url,
         model=config.ai_model,
         max_tokens=config.ai_max_tokens,
         timeout_s=config.ai_timeout_s,
+        api_key=config.ai_api_key,
+        card_mode=config.ai_card_mode,
+        thinking_disabled=config.ai_thinking_disabled,
     )
 
 
