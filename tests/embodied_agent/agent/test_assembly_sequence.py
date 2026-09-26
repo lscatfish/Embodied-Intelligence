@@ -26,10 +26,11 @@ from types import SimpleNamespace
 import pytest
 
 from embodied_agent.agent.tasks.assembly.models import AssemblyPhase
+from embodied_agent.agent.tasks.assembly.report import StepOutcome
 from embodied_agent.agent.tasks.assembly.sequence import AssemblySequenceError
 from embodied_agent.agent.tasks.assembly.step import AssemblyStepExecutor, AssemblyStepFailure
 from embodied_agent.agent.tasks.assembly.task import AssemblyTaskRunner
-from embodied_agent.ai.models import AssemblyTask
+from embodied_agent.ai.models import AssemblyResult, AssemblyTask
 from embodied_agent.motion.configuration import ACTION_CATALOG, MotionConfigurationSnapshot
 from embodied_agent.motion.flows.task2 import Task2Motion
 from embodied_agent.motion.optical_centering import CenteredMeasurement
@@ -242,7 +243,9 @@ def _make_env(vision: SurfaceSequenceVision):
         measurement=measurement,
     )
     motion = _StackMotion(robot)
-    return SimpleNamespace(robot=robot, vision=vision, env=env, executor=executor, motion=motion)
+    return SimpleNamespace(
+        robot=robot, vision=vision, env=env, executor=executor, motion=motion, measurement=measurement
+    )
 
 
 def _confirm_red_in_yellow(ws) -> None:
@@ -404,9 +407,11 @@ class TestStackSequence:
 
     @pytest.mark.asyncio
     async def test_support_unconfirmed_rejected_without_motion(self):
-        """承载未验证（无 S+H 证据）：blocked 类失败，不发起运动。"""
-        scene = _make_env(SurfaceSequenceVision())
-        scene.env.workspace.record_placement("红", "黄", TRAY_XY, confirmed=True)  # 未 confirm_support
+        """承载无任何入槽记录（#1947 后语义：无可验证对象）：blocked，不发起运动。
+
+        记录在场但未验证（复测误报失败）的承载已改由承载定位现拍物理裁决
+        （TestPrimaryStationFallback::test_dependency_releases_when_record_present）。"""
+        scene = _make_env(SurfaceSequenceVision())  # 无 record_placement：无记录
 
         result = await scene.executor.execute(_STACK_TASK, motion=scene.motion)
 
@@ -498,3 +503,134 @@ class TestTaskLayerN2:
             "/fake/measure-support_block.jpg",
             "/fake/measure-stack_top.jpg",
         ]
+
+
+class _FlakySupportVision(SurfaceSequenceVision):
+    """承载定位前 k 次 SUPPORT 表面零检出（副位成像错配模拟），其后恢复正常。"""
+
+    def __init__(self, fail_times: int):
+        super().__init__()
+        self._fail_times = fail_times
+
+    async def find_block_on_surface(self, color, pose, *, waypoint, geometry, surface, hint_xy=None, exclude_near=None):
+        if surface is ObservationSurface.SUPPORT_BLOCK and self._fail_times > 0:
+            self._fail_times -= 1
+            self.surface_calls.append((color, surface, hint_xy))
+            return VisionSelectionResult(selected=None, candidates=[], selection_reason="not_found")
+        return await super().find_block_on_surface(
+            color,
+            pose,
+            waypoint=waypoint,
+            geometry=geometry,
+            surface=surface,
+            hint_xy=hint_xy,
+            exclude_near=exclude_near,
+        )
+
+
+class _FlakyMeasureVision(SurfaceSequenceVision):
+    """表面测量前 k 次零检出（副位复测误报模拟），其后恢复正常。
+
+    ``fail_surfaces`` 限定失败生效的表面（缺省全部）；不命中的表面正常测量。
+    """
+
+    def __init__(self, fail_times: int, *, fail_surfaces: set[str] | None = None):
+        super().__init__()
+        self._fail_times = fail_times
+        self._fail_surfaces = fail_surfaces
+
+    async def measure_block_on_surface(
+        self, color, capture_pose, *, waypoint, geometry, surface, expected_xy, support=None, reference_angle_deg=None
+    ):
+        if self._fail_times > 0 and (self._fail_surfaces is None or surface.value in self._fail_surfaces):
+            self._fail_times -= 1
+            self.measure_calls.append((color, surface, expected_xy))
+            return SurfaceMeasurement(
+                surface=surface,
+                selected=None,
+                pixel=None,
+                image_path=f"/fake/measure-{surface.value}-flaky.jpg",
+                distance_m=None,
+                assessment=None,
+                failure="not_detected",
+            )
+        return await super().measure_block_on_surface(
+            color,
+            capture_pose,
+            waypoint=waypoint,
+            geometry=geometry,
+            surface=surface,
+            expected_xy=expected_xy,
+            support=support,
+            reference_angle_deg=reference_angle_deg,
+        )
+
+
+class TestPrimaryStationFallback:
+    """副位零检出回落主位重测（#1947，2026-09-26 实机误报自愈）。
+
+    大扭转后目标区首选观察位多为恢复搜索记下的副位，副位成像与主位颜色
+    档案错配可成片零检出——零选中时回主观察位重跑一次。
+    """
+
+    @pytest.mark.asyncio
+    async def test_support_locate_falls_back_to_primary_station(self):
+        """承载定位副位零检出 → 回主位重找成功，叠放步照常完成。"""
+        vision = _FlakySupportVision(fail_times=1)
+        scene = _make_env(vision)
+        scene.env.workspace.set_preferred_station("target", ("target_sub_1", "target_area_obs"))
+        _confirm_red_in_yellow(scene.env.workspace)
+        runner = AssemblyTaskRunner(scene.env, make_cancel(), measurement=scene.measurement)
+
+        outcome = await runner.execute_one(_STACK_TASK, total=1, motion=scene.motion)
+
+        assert outcome.status == "completed"
+        support_calls = [c for c in vision.surface_calls if c[1] is ObservationSurface.SUPPORT_BLOCK]
+        assert len(support_calls) == 2  # 副位零检出一次 + 主位重测一次
+        assert "goto:target_area_obs" in scene.robot.calls  # 回落确发生在主观察位
+
+    @pytest.mark.asyncio
+    async def test_measure_placed_falls_back_to_primary_station(self):
+        """入槽复检副位零检出 → 回主位重测通过，入槽步照常完成。"""
+        vision = _FlakyMeasureVision(fail_times=1)
+        scene = _make_env(vision)
+        scene.env.workspace.set_preferred_station("target", ("target_sub_1", "target_area_obs"))
+        runner = AssemblyTaskRunner(scene.env, make_cancel(), measurement=scene.measurement)
+
+        outcome = await runner.execute_one(_TRAY_TASK, total=1, motion=scene.motion)
+
+        assert outcome.status == "completed"
+        assert len(vision.measure_calls) == 2  # 副位零检出一次 + 主位重测一次
+        assert "goto:target_area_obs" in scene.robot.calls
+
+    @pytest.mark.asyncio
+    async def test_primary_station_failure_stands_no_second_fallback(self):
+        """主观察位本身零检出：无从回落，结果原样返回（不做二次兜底）。"""
+        vision = _FlakySupportVision(fail_times=99)
+        scene = _make_env(vision)  # 首选位缺省 = 主观察位
+        _confirm_red_in_yellow(scene.env.workspace)
+        runner = AssemblyTaskRunner(scene.env, make_cancel(), measurement=scene.measurement)
+
+        outcome = await runner.execute_one(_STACK_TASK, total=1, motion=scene.motion)
+
+        assert outcome.status == "blocked"  # SUPPORT_NOT_FOUND 归 blocked 通道（资源不满足）
+        assert outcome.reason == "support_not_found"
+        # 已在主观察位：无从回落，goto 不因回落增加（无 target_area_obs 二次 goto 链）
+
+    @pytest.mark.asyncio
+    async def test_dependency_releases_when_record_present(self):
+        """依赖放行物理裁决（#1947）：承载步复测误报失败但入槽记录在场（放置
+        后即记、复测失败不回滚）→ 叠放步不再短路，承载定位现拍裁决照常执行。"""
+        # 入槽复检（support_block 表面）前 2 次零检出（副位首测 + 主位回落重测，
+        # 复刻 2026-09-26 实机最坏情形）：步1 failed 且 attempted 记录在场；
+        # 其后测量（持块再确认/叠放复检）正常：步2 若被放行即可完成
+        vision = _FlakyMeasureVision(fail_times=2, fail_surfaces={"support_block"})
+        scene = _make_env(vision)
+        scene.env.workspace.set_preferred_station("target", ("target_sub_1", "target_area_obs"))
+        runner = AssemblyTaskRunner(scene.env, make_cancel(), measurement=scene.measurement)
+        result = AssemblyResult(tasks=[_TRAY_TASK, _STACK_TASK], card_total=2, success=True)
+        steps: list[StepOutcome] = []
+        await runner._run_steps(result, 2, steps, motion=scene.motion)
+
+        # 旧短路逻辑此处为 ["failed", "blocked"]；放行后承载定位现拍成功 → 完成
+        assert [step.status for step in steps] == ["failed", "completed"]
