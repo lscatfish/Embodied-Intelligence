@@ -1559,10 +1559,12 @@ async def c9_residual_mixed_anchor(ns, res) -> None:
     world = ns.rig.world
     for block_color, slot_color in ((BlockColor.RED, BlockColor.YELLOW), (BlockColor.BLUE, BlockColor.PURPLE)):
         residual = next(b for b in world.blocks if b.color is block_color)
-        assert residual.state is BlockState.IN_SLOT, f"残块 {block_color.value} 被移出槽"
-        sx, sy = _slot_base_xy(world, slot_color)
-        assert math.hypot(residual.x - sx, residual.y - sy) * 1000.0 < 5.0, (
-            f"残块 {block_color.value} 随动偏差超限（应贴 {slot_color.value} 槽心）"
+        sx, sy = world.tray.slot_center(slot_color)  # 局部系（与 block.x/y 同系）
+        dev = math.hypot(residual.x - sx, residual.y - sy) * 1000.0
+        assert residual.state is BlockState.IN_SLOT and dev < 5.0, (
+            f"残块 {block_color.value} 偏离 {slot_color.value} 槽心 {dev:.1f}mm "
+            f"(槽心 ({sx * 1000:.0f},{sy * 1000:.0f}) 实际 ({residual.x * 1000:.0f},{residual.y * 1000:.0f}) "
+            f"state={residual.state.value})"
         )
     res.summary.append(f"C9 残块 2 槽 + 63.56°：对齐 4 对框角跟随、2/2、对心 {dxy:.2f}mm、残块原槽未动")
 
