@@ -221,8 +221,12 @@ class TestStaticScene:
         scene = static_scene_desc_from_snapshot(snapshot)
         red = next(material for material in scene.materials if material.id == "block/red")
         r, g, b = red.diffuse
-        assert r == pytest.approx(1.0, abs=0.01)  # 0xff → 1.0
-        assert g < 0.05 and b == pytest.approx(0.0, abs=0.01)  # 0x2a → ~0.014 线性
+        # 2026-09-27 实机档案对齐后红色 = 0x7A190B（暗砖红，不再是纯红）：
+        # sRGB (122,25,11)/255 → 线性 ≈ (0.194, 0.010, 0.003)
+        assert r == pytest.approx(0.194, abs=0.01)
+        assert g == pytest.approx(0.010, abs=0.005)
+        assert b == pytest.approx(0.003, abs=0.005)
+        assert r == max(r, g, b)  # 红通道仍为主序
 
     def test_surface_materials_carry_profile_pbr_params(self, snapshot):
         """table/tray_board 材质直传档案 PBR 四参数（#959：painted_steel 档案值逐项锁定）。"""
