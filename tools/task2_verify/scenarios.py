@@ -536,8 +536,12 @@ async def split_mirror_7blocks(ns, res) -> None:
 # 六槽排满 + 第 7 步青叠在同色块头上、orchestrator 语音全链零探针。
 
 
-def _make_split_hazard(*, offset, yaw, wide_pair, steps, support_color):
-    """4+2 分裂同色危险家族工厂：steps = [(源块中文, 目标槽中文) × 6]。"""
+def _make_split_hazard(*, offset, yaw, wide_pair, steps, support_color, extra_profiles=None):
+    """4+2 分裂同色危险家族工厂：steps = [(源块中文, 目标槽中文) × 6]。
+
+    extra_profiles（可选）：{waypoint: [(色英文, H窗, S窗, V窗, area, median_hsv)]}
+    ——决赛 rig 档案覆盖缺口注入（如近距紫外观），模拟真机「归中位档案采齐」
+    操作后的状态；finals rig 一场景一 rig，注入无需恢复。"""
 
     async def _run(ns, res) -> None:
         stack = ns
@@ -555,6 +559,19 @@ def _make_split_hazard(*, offset, yaw, wide_pair, steps, support_color):
         world.set_tray_pose(tray_local[0], tray_local[1], tray_local[2])
         world.step(10)
         res.summary.append(f"契约：主位 {sorted(main_vis)}（4/6） wide-only {sorted(wide_pair)}")
+
+        if extra_profiles:
+            from embodied_agent.vision.opencv.color_profile import ColorSample
+
+            store = stack.rig.backend.color_profiles
+            for waypoint, entries in extra_profiles.items():
+                for color_en, h_win, s_win, v_win, area, med in entries:
+                    store.add_sample(
+                        waypoint,
+                        color_en,
+                        ColorSample(ranges=[{"H": h_win, "S": s_win, "V": v_win}], area=area, median_hsv=med),
+                    )
+            res.summary.append(f"[注入] 补充档案: {sorted(extra_profiles)}（模拟归中位档案采齐）")
 
         expected = {src: dst for src, dst in steps}
         card = [
@@ -578,6 +595,16 @@ def _make_split_hazard(*, offset, yaw, wide_pair, steps, support_color):
                 timeout=480.0,
             )
         assert set(stack.image_dir.glob("00_*")) - images_before, "CAPTURE 未到达仿真（无新渲染图）"
+        # 任务后世界诊断（世界侧只读查询，非业务探针）：青块状态/位姿/吸盘持有——
+        # 叠放失败归因用（挂吸盘 vs 落错位 vs 未检出）
+        cyan_diag = next(b for b in world.blocks if b.color is BlockColor.CYAN)
+        diag_pose = world.block_pose(cyan_diag)
+        holding = getattr(world.toolhead, "holding", None)
+        res.summary.append(
+            f"[diag] 任务后世界：青 state={cyan_diag.state.value} "
+            f"pos=({diag_pose.x * 1000:.1f},{diag_pose.y * 1000:.1f},{diag_pose.z * 1000:.1f})mm "
+            f"吸盘持有={holding.color.value if holding is not None else '无'}"
+        )
         for module, action, data in stack.recorder.entries:
             if any(k in action for k in ("search", "preferred")):
                 res.summary.append(f"[log] {module}/{action}: {data[:130]}")
@@ -663,6 +690,23 @@ split_cross_yellow_purple_b = _make_split_hazard(
     wide_pair=("yellow", "purple"),
     steps=[("黄", "紫"), ("红", "黄"), ("橙", "蓝"), ("绿", "红"), ("蓝", "绿"), ("紫", "橙")],
     support_color="黄",
+)
+# 近距紫外观档案注入版（用户提案：自构造档案验证 purple_b 失败 = 档案覆盖问题）：
+# 实测近距渲染紫 H152~154 / S155~209 / V134~181（帧像素），窗口取实测+余量；
+# 注入两目标站位 = 模拟真机「主位+归中位档案采齐」后的状态
+_PURPLE_CLOSE_PROFILE = [
+    ("PURPLE", (148, 158), (150, 215), (130, 190), 74000.0, (153, 180, 150)),
+]
+split_hazard_purple_profiled_b = _make_split_hazard(
+    offset=(-0.060, 0.0),
+    yaw=180.0,
+    wide_pair=("yellow", "purple"),
+    steps=[("紫", "橙"), ("黄", "紫"), ("红", "绿"), ("绿", "红"), ("蓝", "黄"), ("橙", "蓝")],
+    support_color="紫",
+    extra_profiles={
+        TARGET_AREA_OBS: _PURPLE_CLOSE_PROFILE,
+        "target_sub_1": _PURPLE_CLOSE_PROFILE,
+    },
 )
 
 
@@ -1667,5 +1711,10 @@ SCENARIOS: dict[str, dict] = {
         desc="4+2 家族 B 板交叉：黄块入挂载位紫槽→找黄槽（双挂载位同框同色排除）",
         rig="finals",
         fn=split_cross_yellow_purple_b,
+    ),
+    "split_hazard_purple_profiled_b": dict(
+        desc="purple_b + 近距紫档案注入（模拟归中位档案采齐）——验证失败根因=档案覆盖",
+        rig="finals",
+        fn=split_hazard_purple_profiled_b,
     ),
 }
