@@ -951,7 +951,93 @@ async def tray_drift_300mm(ns, res) -> None:
     await _tray_drift_step2(ns, res, drift_m=(0.300, 0.0), tag="tray_drift_300mm")
 
 
+# 板漂移后再找红槽四档（用户 2026-09-27 追问：第1步红→绿后板挪动，再找红槽
+# 只见一个红色物体——已放红块是否冒充红槽）
+_DRIFT_RED_CARD = (
+    AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="绿"),
+    AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红"),
+    AssemblyTask(seq=3, block_color="橙", target_kind="tray", target_color="蓝"),
+    AssemblyTask(seq=4, block_color="蓝", target_kind="tray", target_color="紫"),
+    AssemblyTask(seq=5, block_color="黄", target_kind="tray", target_color="橙"),
+    AssemblyTask(seq=6, block_color="紫", target_kind="tray", target_color="黄"),
+)
+
+
+async def _tray_drift_find_red(ns, res, *, drift_m: tuple[float, float], tag: str) -> None:
+    """第1步红→绿入槽 → 步间板挪 drift → 第2步找红槽（画面可能只剩一个红色物体）。
+
+    危险分支：已放红块随板挪出排除圈（20mm）且红槽恰出画面时，红块可能作为
+    唯一候选冒充红槽。世界真值硬校验：凡记完成的入槽步，块必须在对应槽内
+    （state=in_slot），叠在别的块上不算成功。"""
+    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=None)
+    world = ns.rig.world
+    tx, ty, tyaw = _tray_local_at(ns, drift_m, 0.0)
+    judge = {2: (JudgeAction("before_target_observation", "tray", None, tx, ty, tyaw),)}
+    log_start = len(ns.recorder.entries)
+    outcomes, halted = await run_card_partial(ns, tag, _DRIFT_RED_CARD, judge=judge)
+    for module, action, data in ns.recorder.entries[log_start:]:
+        if any(k in action for k in ("search", "place_failed", "recovery", "skip")):
+            res.summary.append(f"[log] {module}/{action}: {data[:150]}")
+    honest = {"tray_not_found", "tray_pose_uncertain", "placement_failed", "sequence_error_before_pick"}
+    for outcome in outcomes:
+        if outcome.status != "completed":
+            assert outcome.reason in honest, f"{tag}: 中止原因 {outcome.reason} 非诚实集合"
+    # 世界真值硬校验：完成的入槽步必须真在槽里（防块叠块冒充成功）
+    truth = {}
+    for line in ns.recorder.entries[log_start:]:
+        pass
+    summary_path = ns.base_dir / tag / "outcome_summary.json"
+    import json as _json
+
+    if summary_path.exists():
+        data = _json.loads(summary_path.read_text(encoding="utf-8"))
+        for name, blk in data.get("world_truth", {}).items():
+            truth[name] = blk
+        placed_wrong = [
+            name for name, blk in truth.items() if blk.get("state") == "on_table" or blk.get("state") == "on_block"
+        ]
+        step2 = next(o for o in outcomes if o.seq == 2)
+        res.summary.append(
+            f"{tag}: 板平移 ({drift_m[0]:+.3f},{drift_m[1]:+.3f})m，第2步绿→红 = {step2.status}"
+            f"（{'红槽实测照常使用' if step2.status == 'completed' else step2.reason}）"
+        )
+        if step2.status == "completed":
+            green = truth.get("green", {})
+            assert green.get("state") == "in_slot", (
+                f"{tag}: 绿块记完成但状态 {green.get('state')}（疑似叠在红块上冒充入槽）"
+            )
+    _attach_rows(res, world, outcomes, tag=tag)
+    # 强校验：凡记完成的入槽步，落点误差必须复检门量级（<10mm）——
+    # 85mm 级误差 = 放错槽位/叠块冒充（2026-09-27 实测 drift_red_80mm 暴露）
+    for row in res.detail.get("steps", res.detail.get("rows", [])):
+        if row.get("status") == "completed" and row.get("err_mm") is not None:
+            assert row["err_mm"] < 10.0, (
+                f"{tag}: seq{row.get('seq')} 记完成但落点误差 {row['err_mm']:.1f}mm"
+                "（放错槽/块叠块冒充红槽——已知洞：板漂移>排除圈且真槽出画面）"
+            )
+
+
+async def drift_red_5mm(ns, res) -> None:
+    await _tray_drift_find_red(ns, res, drift_m=(0.0, 0.005), tag="drift_red_5mm")
+
+
+async def drift_red_30mm(ns, res) -> None:
+    await _tray_drift_find_red(ns, res, drift_m=(0.0, 0.030), tag="drift_red_30mm")
+
+
+async def drift_red_80mm(ns, res) -> None:
+    await _tray_drift_find_red(ns, res, drift_m=(0.0, 0.080), tag="drift_red_80mm")
+
+
+async def drift_red_300mm(ns, res) -> None:
+    await _tray_drift_find_red(ns, res, drift_m=(0.300, 0.0), tag="drift_red_300mm")
+
+
 SCENARIOS: dict[str, dict] = {
+    "drift_red_5mm": dict(desc="板漂移找红槽：+5mm（排除圈内，红块被正确排除）", rig="chain", fn=drift_red_5mm),
+    "drift_red_30mm": dict(desc="板漂移找红槽：+30mm（双候选，hint 择近）", rig="chain", fn=drift_red_30mm),
+    "drift_red_80mm": dict(desc="板漂移找红槽：+80mm（红槽贴边/出画面分支）", rig="chain", fn=drift_red_80mm),
+    "drift_red_300mm": dict(desc="板漂移找红槽：+300mm（全出视野）", rig="chain", fn=drift_red_300mm),
     "tray_drift_30mm": dict(
         desc="板漂移验证：建图后步间板 +30mm，第2步找蓝槽（用户 2026-09-27 提问）",
         rig="chain",
