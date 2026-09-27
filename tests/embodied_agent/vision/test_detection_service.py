@@ -163,7 +163,7 @@ class TestFindCandidatesMixedEdge:
         _fill_square(img, 140, 140, 60, _hsv_bgr(0, 200, 220))  # RED 30mm，掩码碎
         _fill_square(img, 260, 140, 60, _hsv_bgr(110, 180, 255))  # BLUE 30mm，掩码碎
         _fill_square(img, 380, 140, 60, _hsv_bgr(60, 180, 200))  # GREEN 30mm，掩码碎
-        _fill_square(img, 140, 380, 68, _hsv_bgr(172, 120, 200))  # PINK 28mm，掩码实
+        _fill_square(img, 140, 380, 68, _hsv_bgr(160, 120, 200))  # PINK 28mm，掩码实
         candidates = self._service(tmp_path).find_candidates(img)
         centers = {(round(c["center_u"]), round(c["center_v"])) for c in candidates}
         pink = next((c for c in candidates if (round(c["center_u"]), round(c["center_v"])) == (140, 380)), None)
