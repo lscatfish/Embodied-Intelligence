@@ -129,21 +129,22 @@ class SurfaceEvidencePolicy:
 
 @dataclass(frozen=True)
 class SurfaceMeasurePolicy:
-    """表面测量复检门工程初值（issue #1813；构造注入）。
+    """表面测量复检门工程值（issue #1813；构造注入）。
 
-    center_tolerance_m = 10mm 是现场实测复检门的工程值（2026-09-18 现场
-    5/7 步黄块落点偏差 2.16mm 触发 halted，放宽 1mm → 10mm 吸收放置散布）；
-    仍不放宽到旧落槽 20mm 容差。粗拍与精拍同门（同一 policy 实例，不设精拍
-    加严档）。
+    center_tolerance_m 演变：1mm → 10mm（2026-09-18 现场 5/7 步黄块落点偏差
+    2.16mm 触发 halted，放宽吸收放置散布）→ 20mm（2026-09-27 赛前夜用户裁决：
+    槽距 85mm 下 20mm 仍不可能把邻槽判对（差 4 倍），10~20mm 带内的落点物理上
+    仍基本压在本槽区域内，而实测落点散布 <2mm——10mm 与 20mm 对真实好放置
+    都永不触发，差别只在异常检测灵敏度，赛前取「绝不误杀好步」一端）。
+    防冒充不靠本门：50mm 先验门（#1889）与已放块 20mm 排除圈各司其职。
 
-    angle_tolerance_deg = 15°（2026-09-24 实机裁决）：原 2° 与位置门 10mm
-    不同级，当晚 angle_out_of_tolerance 停机多起实测差 2.7~4.2°——同模块
-    角度噪声与位置噪声同源（检测角点噪声在短基线上放大），把角门卡在噪声
-    量级上等于随机停机。现与位置门同级放宽（现场给 15°/20° 均可），歪块
-    只记完成不再当失败。
+    angle_tolerance_deg = 15°（2026-09-24 实机裁决）：原 2° 与位置门不同级，
+    当晚 angle_out_of_tolerance 停机多起实测差 2.7~4.2°——同模块角度噪声与
+    位置噪声同源（检测角点噪声在短基线上放大），把角门卡在噪声量级上等于
+    随机停机。现与位置门同级放宽，歪块只记完成不再当失败。
     """
 
-    center_tolerance_m: float = 0.01  # 中心误差门（米）
+    center_tolerance_m: float = 0.02  # 中心误差门（米）
     angle_tolerance_deg: float = 15.0  # 上层块角相对承载块角差门（度，mod 90 语义）
     footprint_margin_m: float = 0.001  # 足迹包含判定的出界容差（米）
 

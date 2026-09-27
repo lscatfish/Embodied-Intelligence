@@ -364,8 +364,8 @@ class TestMeasureBlockOnSurface:
         assert measurement.distance_m == pytest.approx(0.08, abs=0.002)
 
     @pytest.mark.asyncio
-    async def test_center_error_within_10mm_gate_passes(self):
-        """中心误差 3mm < 门 10mm（2026-09-18 放宽 1mm→10mm）：复检通过。"""
+    async def test_center_error_within_gate_passes(self):
+        """中心误差 3mm < 门 20mm：复检通过。"""
         backend = ScriptedSurfaceBackend([])
         service = _service(backend)
         geometry = service.geometry_snapshot()
@@ -384,8 +384,9 @@ class TestMeasureBlockOnSurface:
         assert measurement.distance_m == pytest.approx(0.003, abs=0.001)
 
     @pytest.mark.asyncio
-    async def test_center_error_over_gate_fails(self):
-        """中心误差 13mm > 门 10mm：必须报失败，不放宽到旧 20mm。"""
+    async def test_center_error_13mm_band_now_passes(self):
+        """中心误差 13mm（10~20mm 带）：2026-09-27 赛前夜裁决自 10mm 放宽到
+        20mm 后属门内——实测落点散布 <2mm，本带只在异常时出现，取不误杀好步。"""
         backend = ScriptedSurfaceBackend([])
         service = _service(backend)
         geometry = service.geometry_snapshot()
@@ -400,8 +401,28 @@ class TestMeasureBlockOnSurface:
             surface=ObservationSurface.STACK_TOP,
             expected_xy=(0.45, 0.15),
         )
-        assert measurement.failure == "position_out_of_tolerance"
+        assert measurement.failure is None
         assert measurement.distance_m == pytest.approx(0.013, abs=0.001)
+
+    @pytest.mark.asyncio
+    async def test_center_error_over_gate_fails(self):
+        """中心误差 25mm > 门 20mm：必须报失败（槽距 85mm 级错位仍被拦）。"""
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        obj, det = _detection_at((0.475, 0.15), ObservationSurface.STACK_TOP, geometry)
+        backend._frames = [([obj], [det])]
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.STACK_TOP,
+            expected_xy=(0.45, 0.15),
+        )
+        assert measurement.failure == "position_out_of_tolerance"
+        assert measurement.distance_m == pytest.approx(0.025, abs=0.001)
 
     @pytest.mark.asyncio
     async def test_support_angle_delta_over_gate_fails(self):
