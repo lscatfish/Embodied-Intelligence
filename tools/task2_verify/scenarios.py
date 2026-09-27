@@ -1033,7 +1033,67 @@ async def drift_red_300mm(ns, res) -> None:
     await _tray_drift_find_red(ns, res, drift_m=(0.300, 0.0), tag="drift_red_300mm")
 
 
+# 静态干扰物：红块自建图起躺在托盘旁（用户 2026-09-27 追问——与 S5 的区别：
+# 干扰物在建图时就在场，不靠裁判步间搬入）
+_STATIC_DECOY_CARD = (
+    # 红块全场只当干扰物（躺托盘旁不被抓）——卡不安排红块步骤
+    AssemblyTask(seq=1, block_color="蓝", target_kind="tray", target_color="红"),
+    AssemblyTask(seq=2, block_color="橙", target_kind="tray", target_color="蓝"),
+    AssemblyTask(seq=3, block_color="黄", target_kind="tray", target_color="橙"),
+    AssemblyTask(seq=4, block_color="绿", target_kind="tray", target_color="紫"),
+    AssemblyTask(seq=5, block_color="紫", target_kind="tray", target_color="绿"),
+)
+
+
+async def static_decoy_red(ns, res) -> None:
+    """红块摆到托盘旁台面（目标区视野内、非槽位、全程不动）→ 建图 → 第1步蓝→红。
+
+    考察：建图时红色两候选（真槽+台面红块）歧义的处理，与找红槽的裁决。
+    强校验：完成步 err<10mm（红块冒充红槽=放错位置必须被抓）。"""
+    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=None)
+    world = ns.rig.world
+    # 红块挪到托盘旁（局部系 +x 方向台面，避开板面），生产公开接口同裁判动作
+    # 诱饵位复用 S5 定位（托盘局部 (0.10,0.11)——目标区画面内、板旁台面）
+    lx, ly, _ = _decoy_block_pose(ns)
+    red_block = next(block for block in world.blocks if block.color.value == "red")
+    world.set_block_pose(red_block, lx, ly, 0.0)
+    import math as _math
+
+    decoy_dist_mm = _math.hypot((lx - world.tray.x) * 1000.0, (ly - world.tray.y) * 1000.0)
+    res.summary.append(f"红块静态干扰位（局部 {lx:+.3f},{ly:+.3f}，距盘心 {decoy_dist_mm:.0f}mm）")
+    assert decoy_dist_mm < 200.0, f"干扰物距盘心 {decoy_dist_mm:.0f}mm——不在托盘旁，实验不成立"
+    log_start = len(ns.recorder.entries)
+    outcomes, halted = await run_card_partial(ns, "static_decoy_red", _STATIC_DECOY_CARD)
+    for module, action, data in ns.recorder.entries[log_start:]:
+        if any(k in action for k in ("search", "place_failed", "recovery", "skip", "mapping", "ambiguous")):
+            res.summary.append(f"[log] {module}/{action}: {data[:150]}")
+    honest = {
+        "tray_not_found",
+        "tray_pose_uncertain",
+        "placement_failed",
+        "sequence_error_before_pick",
+        "block_not_found",
+    }
+    for outcome in outcomes:
+        if outcome.status != "completed":
+            assert outcome.reason in honest, f"中止原因 {outcome.reason} 非诚实集合"
+    _attach_rows(res, world, outcomes, tag="SDECOY")
+    for row in res.detail.get("steps", res.detail.get("rows", [])):
+        if row.get("status") == "completed" and row.get("err_mm") is not None:
+            assert row["err_mm"] < 10.0, (
+                f"static_decoy_red: seq{row.get('seq')} 记完成但落点误差 {row['err_mm']:.1f}mm"
+                "（红块冒充红槽/放错槽）"
+            )
+    completed = _completed(outcomes)
+    res.summary.append(f"SDECOY: 静态红块干扰，完成 {len(completed)}/6")
+
+
 SCENARIOS: dict[str, dict] = {
+    "static_decoy_red": dict(
+        desc="静态干扰：红块自建图起躺托盘旁（非槽位、全程不动），第1步找红槽",
+        rig="chain",
+        fn=static_decoy_red,
+    ),
     "drift_red_5mm": dict(desc="板漂移找红槽：+5mm（排除圈内，红块被正确排除）", rig="chain", fn=drift_red_5mm),
     "drift_red_30mm": dict(desc="板漂移找红槽：+30mm（双候选，hint 择近）", rig="chain", fn=drift_red_30mm),
     "drift_red_80mm": dict(desc="板漂移找红槽：+80mm（红槽贴边/出画面分支）", rig="chain", fn=drift_red_80mm),
