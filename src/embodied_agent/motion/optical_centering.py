@@ -193,16 +193,22 @@ class CenteredMeasurement:
 
     - 粗拍选择失败（零目标/选中为空）→ 返回该帧选择结果，由调用方原样
       走现有失败路径（视觉搜索恢复 / BLOCK_NOT_FOUND / recheck_missed 等）；
-    - 精拍丢目标（移位后检测不到）→ OpticalCenteringError 显式上抛——归中
-      把目标弄丢 = 模型/机械异常，绝不静默回退粗拍结果。复检类入口的
-      例外：先验门改道后精拍为空 = 期望位没有块（诚实 not_detected，
-      走既有失败路径），不再按归中异常上抛。
-
-    复检期望位先验门（issue #1889，仅落槽复检/表面复检两入口）：粗拍选中
-    候选离期望超 ``_RECHECK_EXPECTED_PLAUSIBILITY_M`` 时判候选不可信
-    （同色托盘槽/贴边截断误检，2026-09-21 实测假候选 114mm），归中目标改
-    按期望位——精拍在期望位画面中心复检定论，块在则测得真值，块不在则
-    诚实 not_detected。找块/找槽/表面找块不启用（见常量注释）。
+    - 精拍丢目标（移位后检测不到）→ 返回精拍空帧结果（find 类）或降级
+      粗拍结果（复检类，粗拍候选已过期望先验门），并留痕日志。旧设计
+      「精拍丢 = 归中把目标弄丢 = 模型/机械异常，显式上抛」在 2026-09-27
+      被实机证伪：粗拍命中后归中移位失检的实测成因是颜色档案窗口随
+      照明/机位漂移（同色同档案一机位在窗、另一机位出窗），raise 会绕过
+      调用方的搜索恢复链把整步炸掉（业务第 4 步单发死亡实锤）——精拍空
+      是诚实的「此刻此处检不到」，交由既有失败/恢复路径换点位重试。
+      不回退粗拍结果当业务输出的旧红线保留：find 类返回的是精拍空帧
+      （selected=None），不是粗拍旧值。
+    - 复检期望位先验门（issue #1889）：粗拍选中候选离期望超
+      ``_RECHECK_EXPECTED_PLAUSIBILITY_M`` 时判候选不可信（同色托盘槽/
+      贴边截断误检，2026-09-21 实测假候选 114mm），归中目标改按期望位——
+      精拍在期望位画面中心复检定论，块在则测得真值，块不在则诚实
+      not_detected。**精拍候选同样过门**（2026-09-27 紫块事故：精拍选中
+      82mm 外同色槽冒充落块 → 复检误判 82mm 超差）——精拍选中候选离期望
+      超门判误检弃用，降级粗拍结果。找块/找槽/表面找块不启用（见常量注释）。
 
     日志 ``task_optical_centering``：粗拍位置 → 归中移位量 → 精拍位置
     （学习样本证据链可追溯），log 缝为 ``(action, message)``，模块名归调用方
@@ -328,11 +334,15 @@ class CenteredMeasurement:
             if measurement.measured is None or measurement.pixel is None:
                 return []
             if (
-                len(shots) == 1
-                and math.hypot(measurement.measured.x - expected_xy[0], measurement.measured.y - expected_xy[1])
+                math.hypot(measurement.measured.x - expected_xy[0], measurement.measured.y - expected_xy[1])
                 > _RECHECK_EXPECTED_PLAUSIBILITY_M
             ):
-                state["prior_redirect"] = True  # 粗拍候选离期望超先验门，归中目标改期望位（#1889）
+                if len(shots) == 1:
+                    state["prior_redirect"] = True  # 粗拍候选离期望超先验门，归中目标改期望位（#1889）
+                else:
+                    # 精拍选中候选仍超门 = 误检冒充落块（2026-09-27 紫块 82mm 事故），弃用
+                    state["fine_far_reject"] = True
+                    return []
                 return [self._expected_pixel(pose, expected_xy, centering_plane)]
             return [measurement.pixel]
 
@@ -341,11 +351,17 @@ class CenteredMeasurement:
                 detect, waypoint=waypoint, plane_touch_z_m=centering_plane, area="target", motion=motion
             )
         except OpticalCenteringError as exc:
-            if exc.stage == "粗拍" or state.get("prior_redirect"):
-                # 粗拍双帧皆空原样透传；先验门改道后精拍为空 = 期望位没有块，
-                # 是诚实 not_detected（走既有失败/恢复路径），不是归中异常
-                return state["latest"]
-            raise
+            if exc.stage != "精拍" or state.get("prior_redirect"):
+                if exc.stage == "粗拍" or state.get("prior_redirect"):
+                    # 粗拍双帧皆空原样透传；先验门改道后精拍为空 = 期望位没有块，
+                    # 是诚实 not_detected（走既有失败/恢复路径），不是归中异常
+                    return state["latest"]
+                raise  # 装配错误（stage 空 = motion 未接线）等前置失败：显式上抛
+            if state.get("fine_far_reject"):
+                self._log_cb_call("复检: 精拍候选离期望超先验门，判同色误检弃用，降级粗拍结果")
+            else:
+                self._log_fine_miss("复检")
+            return shots[0]  # 精拍丢/误检且粗拍候选在期望门内：降级粗拍（单拍精度），不炸步
         if state.get("prior_redirect") and self._log_cb is not None:
             self._log_cb(
                 "task_optical_centering",
@@ -479,11 +495,15 @@ class CenteredMeasurement:
             if measurement.selected is None or measurement.pixel is None:
                 return []
             if (
-                len(shots) == 1
-                and math.hypot(measurement.selected.x - expected_xy[0], measurement.selected.y - expected_xy[1])
+                math.hypot(measurement.selected.x - expected_xy[0], measurement.selected.y - expected_xy[1])
                 > _RECHECK_EXPECTED_PLAUSIBILITY_M
             ):
-                state["prior_redirect"] = True  # 粗拍候选不可信，归中目标改期望位（#1889）
+                if len(shots) == 1:
+                    state["prior_redirect"] = True  # 粗拍候选不可信，归中目标改期望位（#1889）
+                else:
+                    # 精拍选中候选仍超门 = 误检冒充落块（2026-09-27 紫块 82mm 事故），弃用
+                    state["fine_far_reject"] = True
+                    return []
                 return [self._expected_pixel(pose, expected_xy, contact_z)]
             return [measurement.pixel]
 
@@ -496,11 +516,17 @@ class CenteredMeasurement:
                 motion=motion,
             )
         except OpticalCenteringError as exc:
-            if exc.stage == "粗拍" or state.get("prior_redirect"):
-                # 粗拍双帧皆空原样透传；先验门改道后精拍为空 = 期望位没有块，
-                # 是诚实 not_detected（走既有失败/恢复路径），不是归中异常
-                return state["latest"]
-            raise
+            if exc.stage != "精拍" or state.get("prior_redirect"):
+                if exc.stage == "粗拍" or state.get("prior_redirect"):
+                    # 粗拍双帧皆空原样透传；先验门改道后精拍为空 = 期望位没有块，
+                    # 是诚实 not_detected（走既有失败/恢复路径），不是归中异常
+                    return state["latest"]
+                raise  # 装配错误（stage 空 = motion 未接线）等前置失败：显式上抛
+            if state.get("fine_far_reject"):
+                self._log_cb_call("表面复检: 精拍候选离期望超先验门，判同色误检弃用，降级粗拍结果")
+            else:
+                self._log_fine_miss("表面复检")
+            return shots[0]  # 精拍丢/误检且粗拍候选在期望门内：降级粗拍（单拍精度），不炸步
         if state.get("prior_redirect") and self._log_cb is not None:
             self._log_cb(
                 "task_optical_centering",
@@ -561,7 +587,10 @@ class CenteredMeasurement:
         except OpticalCenteringError as exc:
             if exc.stage == "粗拍":
                 return state["latest"]  # 粗拍两帧皆空：该帧结果原样透传现有失败路径
-            raise
+            if exc.stage != "精拍":
+                raise  # 装配错误（stage 空 = motion 未接线）等前置失败：显式上抛
+            self._log_fine_miss("表面找块")
+            return state["latest"]  # 精拍空帧结果（selected=None）：交由调用方站搜索恢复
         self._log_centering(
             "表面找块", _xy_of(_selected_candidate(shots[0])), outcome, _xy_of(_selected_candidate(shots[-1]))
         )
@@ -626,7 +655,10 @@ class CenteredMeasurement:
         except OpticalCenteringError as exc:
             if exc.stage == "粗拍":
                 return state["latest"]  # 粗拍选择失败：该帧结果原样透传现有失败路径
-            raise
+            if exc.stage != "精拍":
+                raise  # 装配错误（stage 空 = motion 未接线）等前置失败：显式上抛
+            self._log_fine_miss(label)
+            return state["latest"]  # 精拍空帧结果（selected=None）：交由调用方搜索恢复链换点位重试
         self._log_centering(
             label, _xy_of(_selected_candidate(shots[0])), outcome, _xy_of(_selected_candidate(shots[-1]))
         )
@@ -677,6 +709,14 @@ class CenteredMeasurement:
             return
         detail = plane_reason if self._model_ready() else _MODEL_MISSING
         self._log_cb("task_optical_centering", f"{label}: 双拍前提缺失（{detail}），本次单拍")
+
+    def _log_fine_miss(self, label: str) -> None:
+        """精拍丢目标留痕（2026-09-27 语义改版）：不再上抛炸步，交恢复链处理。"""
+        self._log_cb_call(f"{label}: 精拍丢目标（粗拍命中后归中移位失检），交由既有失败/恢复路径换点位重试")
+
+    def _log_cb_call(self, message: str) -> None:
+        if self._log_cb is not None:
+            self._log_cb("task_optical_centering", message)
 
 
 def _selected_candidate(result):

@@ -339,6 +339,7 @@ class PlaceBlockDeps:
     try_session_board_follow: Callable[[str], Awaitable[bool]]  # 守卫触发板跟随裁决
     persist_marker: Callable[[], Awaitable[None]]  # 会话恢复标记写盘（服务闭包）
     log: Callable[[str, str], None]  # (action, message) 日志回调
+    tray_search_stations: Callable[[], list[str]] | None = None  # 目标区站位名清单（主位失检换位重试；None = 未接线）
 
 
 @dataclass(frozen=True)
@@ -502,6 +503,35 @@ class PlaceBlockFlow:
 
     # ─── 六子阶段 ───
 
+    async def _search_tray_at_stations(self, tray_color: str, *, exclude_near: list[tuple[float, float]]):
+        """主位失检后逐站位换位重试（2026-09-27）：单拍 find_tray_detailed，命中即返回。
+
+        站位清单经注入（组合根接 ObservationStationStore，含子站位）；主位
+        （TARGET_WAYPOINT）调用前已试过故跳过；站位移动走 motion flow 的
+        sample_target_prior（任意目标区站位动作，不直调 robot）；未示教点位
+        抛 ValueError 即跳过（与建图站位过滤同语义）；全部失检返回 None 由
+        既有 tray_not_found 路径接手。
+        """
+        provider = self._deps.tray_search_stations
+        if provider is None:
+            return None
+        motion = self._deps.get_motion()
+        for name in provider():
+            if name == TARGET_WAYPOINT:
+                continue
+            try:
+                await motion.sample_target_prior(name)
+            except ValueError:
+                continue
+            pose = await self._deps.robot.get_pose()
+            selection = await self._deps.vision.find_tray_detailed(
+                tray_color, pose, waypoint=TARGET_WAYPOINT, exclude_near=exclude_near
+            )
+            if any(candidate for candidate in selection.candidates if not candidate.excluded):
+                self._log("tray_station_found", f"{tray_color} 托盘在站位 {name} 检出（主位失检换位重试）")
+                return selection
+        return None
+
     async def _find_tray_and_guard(self, session, *, tray_color: str, tray_key: str) -> _TrayGuard:
         """子阶段 1：目标区现测托盘（生产同款：底板层 XY + 同色就近排除）+ 守卫（issue #272）。
 
@@ -526,6 +556,13 @@ class PlaceBlockFlow:
                     tray_color, target_pose, waypoint=TARGET_WAYPOINT, exclude_near=session.session_placed
                 )
             available = [candidate for candidate in tray_selection.candidates if not candidate.excluded]
+            if not available and not follow_attempted:
+                # 主位失检换站位重试（2026-09-27 学习跳两块事故）：子站位与主位
+                # 同等重要——主位拍不到不等于托盘不存在；板跟随重试前先遍历其余站位
+                searched = await self._search_tray_at_stations(tray_color, exclude_near=session.session_placed)
+                if searched is not None:
+                    tray_selection = searched
+                    available = [candidate for candidate in tray_selection.candidates if not candidate.excluded]
             tray = None
             fail_reason = None
             fail_code = None
@@ -890,6 +927,7 @@ class PlacementCompensationService:
         tool_calibration_store=None,
         logger=None,
         measurement: CenteredMeasurement | None = None,
+        tray_search_stations: Callable[[], list[str]] | None = None,
     ) -> None:
         self._robot = robot
         self._camera_model_store = camera_model_store
@@ -905,6 +943,9 @@ class PlacementCompensationService:
         # 归中双拍测量入口（issue #673，期 5）：None = 未接线旧行为边界（三处
         # 测量现状单拍）；接线后由其内部按开关与归中前提决定双拍/单拍
         self._measurement = measurement
+        # 目标区站位清单提供者（2026-09-27 学习跳两块事故）：主位失检时逐站位
+        # 换位重试——子站位与主位同等重要；None = 未接线（行为与旧版一致）
+        self._tray_search_stations = tray_search_stations
         # 视觉只跨 VisionService 高阶 seam（issue #310）：落槽测量、消歧与排除语义
         # 全归它拥有；本服务不再认识 concrete backend，也不自建 VisionService
         self._vision = vision
@@ -949,6 +990,7 @@ class PlacementCompensationService:
                 measurement=self._measurement,
                 experience=self._experience,
                 get_motion=lambda: self._motion,
+                tray_search_stations=self._tray_search_stations,
                 correction_snapshot=self.correction_snapshot,
                 try_session_board_follow=self._try_session_board_follow,
                 persist_marker=self._persist_marker,

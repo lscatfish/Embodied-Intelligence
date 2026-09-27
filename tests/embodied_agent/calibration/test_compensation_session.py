@@ -64,6 +64,7 @@ from robot_protocol.pose import (  # noqa: E402
     quaternion_multiply,
     rpy_to_quaternion,
 )
+from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
 
 
 @pytest.fixture
@@ -1087,6 +1088,60 @@ class TestSessionBoardFollow:
 
 
 # ─── issue #272：会话严格守卫 / 完成态 / 通道启停 / 闭环收敛 ───
+
+
+class TestTrayStationSearch:
+    """主位失检换站位重试（2026-09-27 学习跳两块事故）：子站位与主位同等重要。"""
+
+    @pytest.mark.asyncio
+    async def test_main_station_miss_recovers_at_sub_station(self, tmp_path, config):
+        """主位检不到托盘（档案窗口失检场景）→ 换子站位检出 → 正常学习，不再跳块。
+
+        2026-09-27 实机：红/橙槽主位拍照档案检出为空（可见候选全是已放块被
+        正确排除），学习会话直接判 tray_not_found 跳块——子站位从未被尝试。
+        """
+        vision = FakeCompensationVision()
+        original_find = vision.find_tray_detailed
+        motion_holder: dict = {}
+
+        async def find_miss_until_station_goto(color, capture_pose, **kwargs):
+            if not motion_holder["motion"].station_moves:
+                return SimpleNamespace(selected=None, candidates=[], selection_reason="not_found")
+            return await original_find(color, capture_pose, **kwargs)
+
+        vision.find_tray_detailed = find_miss_until_station_goto
+        harness = _make_service(
+            tmp_path,
+            config,
+            vision=vision,
+            tray_search_stations=lambda: [TARGET_AREA_OBS, "target_sub_1"],
+        )
+        motion_holder["motion"] = harness.motion
+
+        view = await harness.service.start(**_start_kwargs())
+
+        assert "target_sub_1" in harness.motion.station_moves  # 换位重试确实发生
+        failed = [s for s in harness.service.session.samples if s.status == "failed"]
+        assert failed == []  # 不再因主位失检跳块
+        assert view["stage"] == CompensationStage.WAITING_RESET.value
+
+    @pytest.mark.asyncio
+    async def test_all_stations_miss_still_fails_honestly(self, tmp_path, config):
+        """全部站位失检：诚实 tray_not_found（换位重试不是兜底，物理没有就报没有）。"""
+        vision = FakeCompensationVision()
+        vision.not_found = True
+        harness = _make_service(
+            tmp_path,
+            config,
+            vision=vision,
+            tray_search_stations=lambda: [TARGET_AREA_OBS, "target_sub_1"],
+        )
+
+        await harness.service.start(**_start_kwargs())
+
+        assert "target_sub_1" in harness.motion.station_moves
+        failed = [s for s in harness.service.session.samples if s.status == "failed"]
+        assert failed and all(s.fail_code == "tray_not_found" for s in failed)
 
 
 class TestBoardFollowAuditLog:

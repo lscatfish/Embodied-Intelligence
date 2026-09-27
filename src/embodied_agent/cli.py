@@ -544,6 +544,9 @@ def serve() -> None:
             config=config,
             log=lambda action, message: gui.logger.log("placement_compensation", action, message),
         ),
+        # 主位失检换站位重试（2026-09-27 学习跳两块事故）：目标区站位清单
+        # （主位 + 子站位）与视觉搜索同一份 ObservationStationStore，热读
+        tray_search_stations=lambda: [station.waypoint for station in gui.stations.stations("target")],
     )
 
     # 写入即通知（issue #401/#590）：全局相机模型变更的订阅注册全部在组合根，
