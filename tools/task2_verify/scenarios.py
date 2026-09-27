@@ -1088,7 +1088,78 @@ async def static_decoy_red(ns, res) -> None:
     res.summary.append(f"SDECOY: 静态红块干扰，完成 {len(completed)}/6")
 
 
+# 分裂视野 + 同色干扰（用户 2026-09-27 追问：红槽与红块分布在两个观察位，
+# 找红槽时先到哪个位、会发生什么）
+_SPLIT_CARD = (
+    AssemblyTask(seq=1, block_color="蓝", target_kind="tray", target_color="红"),
+    AssemblyTask(seq=2, block_color="橙", target_kind="tray", target_color="蓝"),
+    AssemblyTask(seq=3, block_color="黄", target_kind="tray", target_color="橙"),
+)
+
+
+async def split_visibility_red(ns, res) -> None:
+    """主位只见 4 槽（红槽在 wide-only 区）+ 红块摆在主位-only 区 → 第1步找红槽。
+
+    考察：先主位（唯一红色候选=干扰块，hint=建图红槽位在另一视野）时，
+    择近/门是否拒绝远候选；主位拒绝后是否按站位序去 wide 找到真槽。
+    强校验：完成步 err<10mm。"""
+    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=None)
+    world = ns.rig.world
+    # S3 同款偏移：主位 4/6、wide 6/6（红槽列入 wide-only）
+    tray_base = _tray_local_at(ns, (-0.060, 0.105), 0.0)
+    world.set_tray_pose(tray_base[0], tray_base[1], tray_base[2])
+    main_vis = _visible_slot_colors(ns, TARGET_AREA_OBS, tray_base)
+    wide_vis = _visible_slot_colors(ns, "target_sub_1", tray_base)
+    res.summary.append(f"分裂视野契约：主位 {sorted(main_vis)}（{len(main_vis)}/6） wide {sorted(wide_vis)}（{len(wide_vis)}/6）")
+    assert "red" not in main_vis and "red" in wide_vis, "红槽未落在 wide-only 区——布置不成立"
+    # 红块摆主位-only 区：主位相机 +x 侧（主位与 wide 相距 70mm，+x 远端为 main 独占）
+    tgt_pose = _waypoint_pose(ns, TARGET_AREA_OBS)
+    cam = _camera_xy(world, tgt_pose)
+    decoy_candidates = [(cam[0] + dx, cam[1] + dy) for dx, dy in ((0.09, 0.0), (0.11, 0.02), (0.08, -0.03), (0.12, 0.0))]
+    decoy_xy = None
+    for bx, by in decoy_candidates:
+        if _block_corners_visible(ns, TARGET_AREA_OBS, (bx, by), 0.0) and not _block_corners_visible(
+            ns, "target_sub_1", (bx, by), 0.0
+        ):
+            decoy_xy = (bx, by)
+            break
+    assert decoy_xy is not None, "未找到 main-only 干扰位——候选全部可见性不符"
+    lx, ly = _base_to_local(world, decoy_xy[0], decoy_xy[1])
+    red_block = next(b for b in world.blocks if b.color.value == "red")
+    world.set_block_pose(red_block, lx, ly, 0.0)
+    res.summary.append(f"红块干扰位：主位可见/wide 不可见（局部 {lx:+.3f},{ly:+.3f}）")
+    log_start = len(ns.recorder.entries)
+    outcomes, halted = await run_card_partial(ns, "split_visibility_red", _SPLIT_CARD)
+    for module, action, data in ns.recorder.entries[log_start:]:
+        if any(k in action for k in ("search", "place_failed", "recovery", "preferred", "primary")):
+            res.summary.append(f"[log] {module}/{action}: {data[:150]}")
+    honest = {
+        "tray_not_found",
+        "tray_pose_uncertain",
+        "placement_failed",
+        "sequence_error_before_pick",
+        "block_not_found",
+    }
+    for outcome in outcomes:
+        if outcome.status != "completed":
+            assert outcome.reason in honest, f"中止原因 {outcome.reason} 非诚实集合"
+    _attach_rows(res, world, outcomes, tag="SPLIT")
+    for row in res.detail.get("steps", res.detail.get("rows", [])):
+        if row.get("status") == "completed" and row.get("err_mm") is not None:
+            assert row["err_mm"] < 10.0, (
+                f"split_visibility_red: seq{row.get('seq')} 记完成但落点误差 {row['err_mm']:.1f}mm"
+                "（主位干扰红块冒充红槽/放错槽）"
+            )
+    completed = _completed(outcomes)
+    res.summary.append(f"SPLIT: 分裂视野+主位同色干扰，完成 {len(completed)}/3")
+
+
 SCENARIOS: dict[str, dict] = {
+    "split_visibility_red": dict(
+        desc="分裂视野：红槽仅 wide 可见+红块仅主位可见，第1步找红槽（站位顺序/远候选裁决）",
+        rig="chain",
+        fn=split_visibility_red,
+    ),
     "static_decoy_red": dict(
         desc="静态干扰：红块自建图起躺托盘旁（非槽位、全程不动），第1步找红槽",
         rig="chain",
