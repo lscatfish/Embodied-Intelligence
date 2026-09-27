@@ -855,7 +855,11 @@ async def arch_block_broken(ns, res) -> None:
     restore = _poison_profile(ns, SOURCE_AREA_OBS, "BLUE")
     try:
         world = ns.rig.world
+        log_start = len(ns.recorder.entries)
         outcomes, report = await run_card(ns, "arch_block_broken", SIX_PLUS_ZERO)
+        for module, action, data in ns.recorder.entries[log_start:]:
+            if any(k in action for k in ("fallback", "search", "recovery", "place_failed", "optical_centering")):
+                res.summary.append(f"[log] {module}/{action}: {data[:170]}")
         _assert_card_honest(ns, outcomes, world, "ARCH-BLOCK")
         completed = _completed(outcomes)
         honest = {"tray_not_found", "tray_pose_uncertain", "placement_failed", "sequence_error_before_pick", "block_not_found"}
@@ -910,7 +914,7 @@ SCENARIOS: dict[str, dict] = {
         fn=rot_initial_plus90,
     ),
     "arch_block_broken": dict(
-        desc="鲁棒性：源区蓝块档案贴边失配——默认阈值回退救回 6/6（2026-09-27 事故族）",
+        desc="鲁棒性：源区蓝块档案贴边失配——回退参与+诚实失败（2026-09-27 事故族；粗拍毒窗可命中邻色，抓放失败按诚实集合接纳）",
         rig="chain",
         fn=arch_block_broken,
     ),
