@@ -56,6 +56,7 @@ from judge_actions import JudgeAction
 from step_testkit import drive_orchestrator
 
 from embodied_agent.agent.state import AgentState
+from embodied_agent.ai.models import AssemblyTask
 from robot_protocol.colors import to_en, to_zh
 from robot_protocol.waypoint_names import SOURCE_AREA_OBS, TARGET_AREA_OBS
 from simulator.render.camera import VirtualCamera
@@ -897,7 +898,75 @@ async def arch_tray_broken(ns, res) -> None:
         restore()
 
 
+# 板平移三档卡（2026-09-27 用户问题验证：建图后步间板平移，第 2 步找蓝槽会怎样）
+_DRIFT_CARD = (
+    AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="绿"),
+    AssemblyTask(seq=2, block_color="橙", target_kind="tray", target_color="蓝"),
+    AssemblyTask(seq=3, block_color="蓝", target_kind="tray", target_color="红"),
+    AssemblyTask(seq=4, block_color="绿", target_kind="tray", target_color="黄"),
+    AssemblyTask(seq=5, block_color="黄", target_kind="tray", target_color="橙"),
+    AssemblyTask(seq=6, block_color="紫", target_kind="tray", target_color="紫"),
+)
+
+
+async def _tray_drift_step2(ns, res, *, drift_m: tuple[float, float], tag: str) -> None:
+    """建图 → 第1步红→绿成功 → 步间板平移 drift → 第2步起按实测槽位继续。
+
+    验证命题（用户 2026-09-27 提问）：蓝色槽实测位置偏离建图经验
+    几十毫米/几厘米/几十厘米时，放块到蓝槽会发生什么。合法结局 = 全部完成
+    （每次找槽现拍现测，hint 择近 + 出画面换站位）或诚实 tray_not_found
+    跳过；不变量 = 不崩、不误放。"""
+    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=None)
+    world = ns.rig.world
+    tx, ty, tyaw = _tray_local_at(ns, drift_m, 0.0)
+    judge = {2: (JudgeAction("before_target_observation", "tray", None, tx, ty, tyaw),)}
+    log_start = len(ns.recorder.entries)
+    outcomes, halted = await run_card_partial(ns, tag, _DRIFT_CARD, judge=judge)
+    for module, action, data in ns.recorder.entries[log_start:]:
+        if any(k in action for k in ("search", "place_failed", "recovery", "skip", "optical_centering", "mapping")):
+            res.summary.append(f"[log] {module}/{action}: {data[:150]}")
+    completed = _completed(outcomes)
+    honest = {"tray_not_found", "tray_pose_uncertain", "placement_failed", "sequence_error_before_pick"}
+    for outcome in outcomes:
+        if outcome.status != "completed":
+            assert outcome.reason in honest, f"{tag}: 中止原因 {outcome.reason} 非诚实集合"
+    step2 = next(o for o in outcomes if o.seq == 2)
+    res.summary.append(
+        f"{tag}: 板平移 ({drift_m[0]:+.3f},{drift_m[1]:+.3f})m，第2步橙→蓝 = {step2.status}"
+        f"（{'实测槽位照常使用' if step2.status == 'completed' else step2.reason}），"
+        f"总完成 {len(completed)}/6"
+    )
+    _attach_rows(res, world, outcomes, tag=tag)
+
+
+async def tray_drift_30mm(ns, res) -> None:
+    await _tray_drift_step2(ns, res, drift_m=(0.030, 0.0), tag="tray_drift_30mm")
+
+
+async def tray_drift_80mm(ns, res) -> None:
+    await _tray_drift_step2(ns, res, drift_m=(0.080, 0.0), tag="tray_drift_80mm")
+
+
+async def tray_drift_300mm(ns, res) -> None:
+    await _tray_drift_step2(ns, res, drift_m=(0.300, 0.0), tag="tray_drift_300mm")
+
+
 SCENARIOS: dict[str, dict] = {
+    "tray_drift_30mm": dict(
+        desc="板漂移验证：建图后步间板 +30mm，第2步找蓝槽（用户 2026-09-27 提问）",
+        rig="chain",
+        fn=tray_drift_30mm,
+    ),
+    "tray_drift_80mm": dict(
+        desc="板漂移验证：步间板 +80mm",
+        rig="chain",
+        fn=tray_drift_80mm,
+    ),
+    "tray_drift_300mm": dict(
+        desc="板漂移验证：步间板 +300mm（槽出主位画面，靠站位搜索）",
+        rig="chain",
+        fn=tray_drift_300mm,
+    ),
     "rot_initial_minus30": dict(
         desc="鲁棒性：裁判初始摆盘 −30°（建图前，开局锚点对齐承载）",
         rig="chain",
