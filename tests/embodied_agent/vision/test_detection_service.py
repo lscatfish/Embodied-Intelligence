@@ -15,10 +15,10 @@ from embodied_agent.vision.opencv.detection_service import DetectionService, Sea
 
 
 def _make_image(extra_fragment: bool = True) -> np.ndarray:
-    """灰底 + 蓝色块 60px（HSV≈107,180,128）+ 可选同色碎片 12px。"""
+    """灰底 + 蓝色块 60px（HSV=112,180,128——2026-09-27 默认表重标后取实机蓝窗内）+ 可选同色碎片 12px。"""
     img = np.zeros((480, 640, 3), dtype=np.uint8)
     img[:] = (40, 40, 40)
-    bgr = tuple(int(v) for v in cv2.cvtColor(np.uint8([[(107, 180, 128)]]), cv2.COLOR_HSV2BGR)[0, 0])
+    bgr = tuple(int(v) for v in cv2.cvtColor(np.uint8([[(112, 180, 128)]]), cv2.COLOR_HSV2BGR)[0, 0])
     cv2.rectangle(img, (290, 210), (350, 270), bgr, -1)
     if extra_fragment:
         cv2.rectangle(img, (94, 94), (106, 106), bgr, -1)
