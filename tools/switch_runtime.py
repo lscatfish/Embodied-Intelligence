@@ -39,10 +39,12 @@ def switch(target: str) -> None:
     src = SIM_COPY if target == "sim" else REAL_BACKUP
     for rel in FILES:
         s, d = src / rel, Path("runtime_config") / rel
-        if not s.is_file():
-            raise SystemExit(f"源缺失: {s}")
-        shutil.copyfile(s, d)
-        print(f"{d} ← {s}")
+        if s.is_file():
+            shutil.copyfile(s, d)
+            print(f"{d} ← {s}")
+        elif d.exists():
+            d.unlink()  # 源侧无此文件（如实机从未采过子站位档案）→ 删除目标侧回默认阈值
+            print(f"{d} 删除（源侧无，回默认阈值）")
     import json
 
     w = json.loads((Path("runtime_config") / "waypoints.json").read_text(encoding="utf-8"))
