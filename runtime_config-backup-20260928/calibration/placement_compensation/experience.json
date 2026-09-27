@@ -1,0 +1,35 @@
+{
+  "board_anchor": null,
+  "board_yaw_offset_deg": 0.0,
+  "estimator": {
+    "algorithm": "ema_plain",
+    "state": {
+      "alpha": 0.5,
+      "sample_count": 0,
+      "yaw_deg": 0.0
+    }
+  },
+  "layer_fingerprints": {
+    "camera_model": "7820e976ea33a7c37c15aab2f239fcac3242f5e8a061f4489988ad0f32508ee4",
+    "verticality": "53341e359c2cf53344da813e1d2f2e3b520a42afabdab035f1c7f319e772fb91"
+  },
+  "schema_version": 8,
+  "tool_push_estimator": {
+    "algorithm": "ema_gated",
+    "state": {
+      "alpha": 0.5,
+      "correction": {
+        "forward_m": 0.0,
+        "left_m": 0.0
+      },
+      "noise_ema_m": null,
+      "outlier_streak": 0,
+      "outlier_sum_forward_m": 0.0,
+      "outlier_sum_left_m": 0.0,
+      "reject_radius_m": 0.02,
+      "sample_count": 0
+    }
+  },
+  "xy_active": true,
+  "yaw_active": true
+}
