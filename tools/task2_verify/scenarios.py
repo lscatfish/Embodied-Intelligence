@@ -388,6 +388,145 @@ def _mock_ai_with(tasks):
     return MockAI(intent="task2", assembly_tasks=list(tasks))
 
 
+# 镜像分裂 + 七块满额（用户 2026-09-27 赛前夜点单）：红槽进主位可见组、两个其它槽
+# wide-only、红块摆源区子位-only（镜像 split_visibility_red 的 main-only 干扰位），
+# 第 1 步红块放进 wide-only 槽之一，六槽排满 + 青叠红块（第 7 块——粉渲染撞紫窗、
+# 棕渲染 V=138 超窗顶 125，仿真只有青可用）。纯业务路线：orchestrator 语音全链。
+async def split_mirror_7blocks(ns, res) -> None:
+    """镜像分裂七块（finals rig）。
+
+    seq1 红→wide-only 槽（双搜索：找块源区子位 + 找槽 wide 子位）；seq2 绿→红槽
+    （首选位=wide，画面里红块已躺槽=同色已入槽候选，20mm 排除挡冒充——
+    split_after_red_placed 的 wide 侧镜像）；seq3 橙→第二个 wide-only 槽；
+    seq4~6 主位可见槽排满；seq7 青叠红块（承载在 wide 区）。
+    """
+    stack = ns
+    world = stack.rig.world
+    all_colors = [c.value for c in SLOT_COLORS]
+    # 1) 板位姿：主位恰见 4 槽且含红槽，wide 位覆盖全部 6 槽。纯平移做不到
+    # （平移出主位的列恒为 −x 侧 {红,绿}列，红槽必出主位）——板转 180° 后
+    # {黄,紫}列进 wide-only 区、红槽留在主位组（探针实测 yaw180+(−0.060,0) 契约成立）
+    tray_local = None
+    wide_only: list[str] = []
+    for dx, dy, yaw in (
+        (-0.060, 0.0, 180.0),
+        (-0.060, 0.0, -180.0),
+        (-0.060, 0.080, 180.0),
+        (-0.060, -0.080, 180.0),
+        (-0.060, 0.105, 180.0),
+    ):
+        cand = _tray_local_at(stack, (dx, dy), yaw)
+        main_vis = _visible_slot_colors(stack, TARGET_AREA_OBS, cand)
+        wide_vis = _visible_slot_colors(stack, "target_sub_1", cand)
+        if len(main_vis) == 4 and "red" in main_vis and set(wide_vis) >= set(all_colors) - set(main_vis):
+            tray_local = cand
+            wide_only = sorted(set(all_colors) - set(main_vis))
+            break
+    assert tray_local is not None, "未找到满足「主位 4 槽含红、wide 补全」的板偏移"
+    world.set_tray_pose(tray_local[0], tray_local[1], tray_local[2])
+    world.step(10)
+    main_vis = _visible_slot_colors(stack, TARGET_AREA_OBS, tray_local)
+    res.summary.append(f"镜像分裂契约：主位 {sorted(main_vis)}（{len(main_vis)}/6，红在主位） wide-only {wide_only}")
+
+    # 2) 红块摆源区子位-only：source_sub_1 可见、主源位不可见，且不与其它块挤位
+    src_pose = _waypoint_pose(stack, SOURCE_AREA_OBS)
+    src_cam = _camera_xy(world, src_pose)
+    red_xy = None
+    for cand_xy in [
+        (src_cam[0] + dx, src_cam[1] + dy)
+        for dx, dy in ((-0.17, 0.0), (0.17, 0.0), (-0.15, 0.06), (0.15, -0.06), (-0.19, 0.03), (0.19, -0.03))
+    ]:
+        sub_ok = _block_corners_visible(stack, "source_sub_1", cand_xy, 0.0)
+        main_ok = _block_corners_visible(stack, SOURCE_AREA_OBS, cand_xy, 0.0)
+        if sub_ok and not main_ok:
+            others = [world.block_pose(b) for b in world.blocks if b.color is not BlockColor.RED]
+            if all(math.hypot(cand_xy[0] - p.x, cand_xy[1] - p.y) > 0.05 for p in others):
+                red_xy = cand_xy
+                break
+    assert red_xy is not None, "未找到「子位可见/主位不可见」的红块摆位"
+    red = next(b for b in world.blocks if b.color is BlockColor.RED)
+    lx, ly = _base_to_local(world, red_xy[0], red_xy[1])
+    world.set_block_pose(red, lx, ly, 0.0)
+    world.step(10)
+    res.summary.append(f"红块摆位：source_sub_1 可见 / 主源位不可见（局部 {lx:+.3f},{ly:+.3f}）")
+
+    # 3) 卡：seq1 红→W1、seq2 绿→红槽、seq3 橙→W2、seq4~6 主位槽排列（避同色）、seq7 青叠红块
+    w1, w2 = to_zh(wide_only[0]), to_zh(wide_only[1])
+    main_slots = [to_zh(c) for c in all_colors if c not in wide_only]
+    tail_sources = ["橙", "蓝", "黄", "紫"]
+    tail_dests_pool = [w2] + [c for c in main_slots if c != "红"]
+    card_tail = None
+    from itertools import permutations
+
+    for perm in permutations(tail_dests_pool):
+        if all(s != d for s, d in zip(tail_sources, perm)):
+            card_tail = list(zip(tail_sources, perm))
+            break
+    assert card_tail is not None, "尾部卡排列失败（避同色）"
+    card = [
+        AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color=w1),
+        AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红"),
+        *[
+            AssemblyTask(seq=i + 3, block_color=s, target_kind="tray", target_color=d)
+            for i, (s, d) in enumerate(card_tail)
+        ],
+        AssemblyTask(seq=7, block_color="青", target_kind="block", target_color="红"),
+    ]
+    expected = {**{"红": w1, "绿": "红"}, **{s: d for s, d in card_tail}}
+    res.summary.append("卡：红→" + w1 + " / 绿→红 / " + " / ".join(f"{s}→{d}" for s, d in card_tail) + " / 青叠红")
+
+    # 4) orchestrator 语音全链（纯业务路线，无探针）
+    images_before = set(stack.image_dir.glob("00_*"))
+    stack.ctx.ai = _mock_ai_with(card)
+    async with drive_orchestrator(stack.orch):
+        await stack.speech.emit_wakeup()
+        assert stack.orch.state is AgentState.WAITING
+        await stack.speech.emit_asr("开始装配")
+        await wait_until(
+            lambda: (
+                any(stack.evidence_dir.glob("report_task2_*"))
+                and stack.orch.state in (AgentState.IDLE, AgentState.ERROR)
+            ),
+            timeout=480.0,
+        )
+
+    assert set(stack.image_dir.glob("00_*")) - images_before, "CAPTURE 未到达仿真（无新渲染图）"
+    log_start = 0  # recorder 全程在案，站序证据直接过滤
+    for module, action, data in stack.recorder.entries[log_start:]:
+        if any(k in action for k in ("search", "preferred", "obs_skip", "recovery")):
+            res.summary.append(f"[log] {module}/{action}: {data[:140]}")
+
+    report = _load_report(stack.evidence_dir)
+    if not any(f.endswith("task_done.wav") for f in stack.speech.files):
+        logs = [f"{m}.{a}: {d}" for m, a, d in stack.recorder.entries]
+        raise AssertionError(
+            "任务未全成功：\n"
+            + json.dumps(report, ensure_ascii=False, indent=2)
+            + "\n=== 全量日志 ===\n"
+            + "\n".join(logs)
+            + "\n=== 播报 ===\n"
+            + "\n".join(stack.speech.spoken)
+        )
+
+    # 5) 世界真值：六块各进指定槽（≤5mm）+ 青贴红块顶
+    _assert_placed_accuracy(world, expected)
+    red_pose = world.block_pose(red)
+    cyan = next(b for b in world.blocks if b.color is BlockColor.CYAN)
+    cyan_pose = world.block_pose(cyan)
+    assert world.tray.slot_at(cyan.x, cyan.y) is not None, "青未落在任何槽 footprint 内"
+    assert abs((cyan_pose.z - red_pose.z) - DEFAULT_BLOCK_HEIGHT) < 0.002, (
+        f"青底高未贴红顶：底高差 {(cyan_pose.z - red_pose.z) * 1000:.2f}mm"
+    )
+    stack_err = math.hypot(cyan_pose.x - red_pose.x, cyan_pose.y - red_pose.y)
+    assert stack_err < 0.003, f"青红 XY 偏差 {stack_err * 1000:.2f}mm 超 3mm"
+    # 站序机制证据：第 1 步双搜索必须真实发生（找块源区子位 + 找槽 wide 子位）
+    logs_text = "\n".join(f"{m}.{a}: {d}" for m, a, d in stack.recorder.entries)
+    assert "源区视觉搜索:红" in logs_text, "第 1 步未触发源区找块搜索（红块子位-only 布置失效？）"
+    assert f"目标区视觉搜索:{w1}槽" in logs_text, f"第 1 步未触发找{w1}槽的站位搜索"
+    assert report["success"] is True and report["completed"] == 7, "整卡 7 步未全完成"
+    res.summary.append(f"SPLITM7: 镜像分裂七块全成——六槽排满 + 青叠红（XY {stack_err * 1000:.2f}mm）")
+
+
 # ═══ 标定链场景（e×旋转误差归因；共享 chain rig，逐场景全新标定） ═══
 
 
@@ -1349,5 +1488,10 @@ SCENARIOS: dict[str, dict] = {
     ),
     "f1_finals_single_stack": dict(
         desc="总决赛九块单叠放 1+1：orchestrator 全链", rig="finals", fn=f1_finals_single_stack
+    ),
+    "split_mirror_7blocks": dict(
+        desc="镜像分裂七块：红槽进主位组、两槽 wide-only、红块源区子位-only；红→wide 槽起步六槽排满 + 青叠红块（orchestrator 全链，无探针）",
+        rig="finals",
+        fn=split_mirror_7blocks,
     ),
 }
