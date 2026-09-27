@@ -51,7 +51,10 @@ class AppConfig(BaseSettings):
     ai_api_key: str = "not-needed"
     ai_max_tokens: int = 8000
     ai_temperature: float = 0.0
-    ai_timeout_s: float = 120.0
+    # 单次请求超时（秒）：deepseek-flash 四图实测正常 2~3s、网络抖动最差 16.7s
+    # （2026-09-26 六局/09-27 复测），25s = 最差值 1.5 倍余量；项目无自动重试，
+    # 超时即失败，过宽（旧 120s）挂起时白等两分钟
+    ai_timeout_s: float = 25.0
     # 任务卡识别模式（部署级，GUI 不编辑）：upright = 本地小模型正/倒二分判断 +
     # 180° 转正后单图识别；quadrant = 四旋转同图一次直读（适配云端强模型，实测
     # deepseek-flash 20/20 全对，本地 2B 四图 OCR 丢行不适用）。思考关闭开关：

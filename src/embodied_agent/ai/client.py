@@ -266,7 +266,7 @@ class AIClient:
         model: str,
         max_tokens: int = 5000,
         temperature: float = 0.0,
-        timeout_s: float = 120.0,
+        timeout_s: float = 25.0,
         api_key: str = "not-needed",
         logger=None,
         *,
