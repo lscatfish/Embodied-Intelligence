@@ -208,7 +208,9 @@ class CenteredMeasurement:
       精拍在期望位画面中心复检定论，块在则测得真值，块不在则诚实
       not_detected。**精拍候选同样过门**（2026-09-27 紫块事故：精拍选中
       82mm 外同色槽冒充落块 → 复检误判 82mm 超差）——精拍选中候选离期望
-      超门判误检弃用，降级粗拍结果。找块/找槽/表面找块不启用（见常量注释）。
+      超门判误检弃用：粗拍可信时降级粗拍结果；粗拍也是远候选（已改道）时
+      两帧都没看到期望位的块，按未检出处理（2026-09-28 蓝块 84.6mm 事故
+      补完——旧序把远候选当测量谎报超差）。找块/找槽/表面找块不启用。
 
     日志 ``task_optical_centering``：粗拍位置 → 归中移位量 → 精拍位置
     （学习样本证据链可追溯），log 缝为 ``(action, message)``，模块名归调用方
@@ -351,6 +353,13 @@ class CenteredMeasurement:
                 detect, waypoint=waypoint, plane_touch_z_m=centering_plane, area="target", motion=motion
             )
         except OpticalCenteringError as exc:
+            if state.get("fine_far_reject") and state.get("prior_redirect"):
+                # 粗拍远候选改道期望位后，精拍（期望位居中画面）仍只有远处同色物：
+                # 两帧都没看到期望位的块——误检不冒充落块，诚实 not_detected。
+                # 2026-09-28 蓝块 84.6mm 事故补完：旧序 prior_redirect 先短路返回被
+                # 污染的精拍远候选（谎报 position_out_of_tolerance），本分支成死代码
+                self._log_cb_call("复检: 精拍候选离期望超先验门，判同色误检弃用，按未检出处理")
+                return replace(state["latest"], measured=None, distance_m=None, pixel=None, failure="not_detected")
             if exc.stage != "精拍" or state.get("prior_redirect"):
                 if exc.stage == "粗拍" or state.get("prior_redirect"):
                     # 粗拍双帧皆空原样透传；先验门改道后精拍为空 = 期望位没有块，
@@ -516,6 +525,20 @@ class CenteredMeasurement:
                 motion=motion,
             )
         except OpticalCenteringError as exc:
+            if state.get("fine_far_reject") and state.get("prior_redirect"):
+                # 粗拍远候选改道期望位后，精拍（期望位居中画面）仍只有远处同色物：
+                # 两帧都没看到期望位的块——误检不冒充落块，诚实 not_detected。
+                # 2026-09-28 蓝块 84.6mm 事故补完：旧序 prior_redirect 先短路返回被
+                # 污染的精拍远候选（谎报 position_out_of_tolerance），本分支成死代码
+                self._log_cb_call("表面复检: 精拍候选离期望超先验门，判同色误检弃用，按未检出处理")
+                return replace(
+                    state["latest"],
+                    selected=None,
+                    pixel=None,
+                    distance_m=None,
+                    assessment=None,
+                    failure="not_detected",
+                )
             if exc.stage != "精拍" or state.get("prior_redirect"):
                 if exc.stage == "粗拍" or state.get("prior_redirect"):
                     # 粗拍双帧皆空原样透传；先验门改道后精拍为空 = 期望位没有块，

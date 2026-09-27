@@ -142,11 +142,18 @@ class SurfaceMeasurePolicy:
     当晚 angle_out_of_tolerance 停机多起实测差 2.7~4.2°——同模块角度噪声与
     位置噪声同源（检测角点噪声在短基线上放大），把角门卡在噪声量级上等于
     随机停机。现与位置门同级放宽，歪块只记完成不再当失败。
+
+    footprint_margin_m 演变：1mm → 8mm（2026-09-28 仿真青→紫 3.5mm 误杀）：
+    28mm 块叠 30mm 承载完美对中每边仅 1mm 富余，1mm 门 = 中心偏差预算 2mm，
+    而承载复测与叠放复检是两次独立测量，2026-09-28 实测相对噪声 3.5mm——
+    数学上必然误杀好步。8mm 门 = 偏差预算 9mm：吸收两帧相对噪声 + 实机
+    放置散布，仍拦截真半悬空（偏差 ≥10mm，承载覆盖不足 2/3）与落错位
+    （≥75mm 邻槽/邻块），与中心门/角度门同取「绝不误杀好步」一端。
     """
 
     center_tolerance_m: float = 0.02  # 中心误差门（米）
     angle_tolerance_deg: float = 15.0  # 上层块角相对承载块角差门（度，mod 90 语义）
-    footprint_margin_m: float = 0.001  # 足迹包含判定的出界容差（米）
+    footprint_margin_m: float = 0.008  # 足迹包含判定的出界容差（米）
 
 
 @dataclass(frozen=True)

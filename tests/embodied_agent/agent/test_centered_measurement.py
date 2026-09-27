@@ -658,6 +658,41 @@ class TestRecheckExpectedPriorGate:
         assert measurement.selected.x == pytest.approx(BLOCK_WORLD[0], abs=1e-3)
         assert any("判同色误检弃用" in message for message in _log_texts(env.recorder))
 
+    @pytest.mark.asyncio
+    async def test_measure_placement_coarse_far_fine_far_not_detected(self):
+        """粗拍假候选改道期望位后精拍仍只有远处同色物（2026-09-28 蓝块 84.6mm
+        事故形态）：两帧都没看到期望位的块——按未检出处理，不把远候选当测量
+        谎报 position_out_of_tolerance（旧序 prior_redirect 先短路，弃用成分支）。
+        """
+        env = centering_env(measure_decoy_m=(0.0846, 0.0), fine_decoy_m=(0.0811, 0.0))
+
+        measurement = await env.service.measure_placement(
+            "红", waypoint="obs", expected_xy=BLOCK_WORLD, motion=env.motion
+        )
+
+        assert measurement.failure == "not_detected"
+        assert measurement.measured is None
+        assert measurement.pixel is None
+        assert measurement.image_path == "/fake/recheck.jpg"  # 精拍证据帧保留
+        assert any("按未检出处理" in message for message in _log_texts(env.recorder))
+
+    @pytest.mark.asyncio
+    async def test_measure_on_surface_coarse_far_fine_far_not_detected(self):
+        """表面复检同款：改道后精拍仍远 → 诚实 not_detected。"""
+        env = centering_env(measure_decoy_m=(0.0846, 0.0), fine_decoy_m=(0.0811, 0.0))
+        geometry = env.vision.geometry_snapshot()
+        surface = ObservationSurface.SUPPORT_BLOCK
+
+        measurement = await env.service.measure_on_surface(
+            "红", waypoint="obs", geometry=geometry, surface=surface, expected_xy=BLOCK_WORLD, motion=env.motion
+        )
+
+        assert measurement.failure == "not_detected"
+        assert measurement.selected is None
+        assert measurement.pixel is None
+        assert measurement.image_path == "/fake/surface.jpg"
+        assert any("按未检出处理" in message for message in _log_texts(env.recorder))
+
 
 # ─── 装配缺守卫 ───
 

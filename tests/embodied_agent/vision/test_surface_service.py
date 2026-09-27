@@ -536,7 +536,7 @@ class TestMeasureBlockOnSurface:
 
     @pytest.mark.asyncio
     async def test_out_of_support_footprint_fails(self):
-        """上层块四角越出承载足迹（>1mm 容差）：越界失败（中心仍对齐）。"""
+        """上层块四角越出承载足迹（>8mm 容差）：越界失败（中心仍对齐）。"""
         backend = ScriptedSurfaceBackend([])
         service = _service(backend)
         geometry = service.geometry_snapshot()
@@ -563,6 +563,37 @@ class TestMeasureBlockOnSurface:
             support=support,
         )
         assert measurement.failure == "out_of_footprint"
+
+    @pytest.mark.asyncio
+    async def test_stack_offset_5mm_within_margin_passes(self):
+        """28mm 块叠 30mm 承载、中心偏差 5mm：测量噪声量级（2026-09-28 仿真实测
+        相对噪声 3.5mm）不判失败——旧 1mm 门预算仅 2mm 必然误杀好步。"""
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        # 中心偏 5mm 的 28mm 上层块：角最远伸出 5+14-15 = 4mm，在 8mm 容差内
+        obj, det = _detection_at((0.455, 0.15), ObservationSurface.STACK_TOP, geometry, size_mm=28.0)
+        support = SupportFootprint(
+            corners_xy_m=(
+                (0.435, 0.135),
+                (0.465, 0.135),
+                (0.465, 0.165),
+                (0.435, 0.165),
+            ),
+            angle_deg=0.0,
+        )
+        backend._frames = [([obj], [det])]
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.STACK_TOP,
+            expected_xy=(0.45, 0.15),
+            support=support,
+        )
+        assert measurement.failure is None
 
     @pytest.mark.asyncio
     async def test_both_frames_empty_is_not_detected(self):
