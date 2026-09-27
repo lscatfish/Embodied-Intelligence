@@ -317,6 +317,11 @@ class AIClient:
         return self._base_url
 
     @property
+    def api_key(self) -> str:
+        """当前鉴权 key（只读；对冲层热更新保备端点身份用）。"""
+        return self._api_key
+
+    @property
     def max_tokens(self) -> int:
         """当前请求最大 token 数（只读）。"""
         return self._max_tokens

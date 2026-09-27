@@ -61,6 +61,14 @@ class AppConfig(BaseSettings):
     # deepseek-flash 默认开思考须显式 disabled，LM Studio 实测忽略该参数
     ai_card_mode: Literal["upright", "quadrant"] = "upright"
     ai_thinking_disabled: bool = True
+    # ─── 双端点延迟对冲（部署级，GUI 不编辑，重启生效；2026-09-27 千问实测背书）───
+    # 主端点无应答过 hedge 时限（或快败）→ 补发备端点，先成功者胜，落选取消。
+    # 备端点须为强模型（quadrant 四图）；qwen3.8-flash 四图 10/10、场景 4/4 实测
+    ai_hedge_enabled: bool = False
+    ai_secondary_base_url: str = ""  # 如 https://dashscope.aliyuncs.com/compatible-mode/v1
+    ai_secondary_model: str = ""  # 如 qwen3.8-flash
+    ai_secondary_api_key: str = ""  # 备端点单独 key（.env 配置，不入库）
+    ai_hedge_delay_s: float = 7.0  # 主端点无应答多久后补发（秒）
 
     # ─── 坐标解算 ───
     camera_to_suction_dx: float = 0.0

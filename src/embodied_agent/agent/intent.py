@@ -3,8 +3,8 @@
 
 from __future__ import annotations
 
+from embodied_agent.agent.protocols import AIProtocol
 from embodied_agent.agent.registry import TASK_SPECS
-from embodied_agent.ai.client import AIClient
 
 # stop/reset 是非任务意图，保留在本模块；任务关键词已迁入任务注册表（issue #398）
 _STOP_KEYWORDS = ("停止", "停下", "取消", "不做", "暂停", "终止", "别动", "算了")
@@ -29,7 +29,7 @@ def fuzzy_match(text: str) -> str:
     return "unknown"
 
 
-async def judge_intent(text: str, ai_client: AIClient) -> str:
+async def judge_intent(text: str, ai_client: AIProtocol) -> str:
     """意图判断：大模型 → 模糊匹配兜底 → unknown。"""
     try:
         result = await ai_client.recognize_intent(text)
