@@ -17,7 +17,6 @@ import json
 import math
 import sys
 import urllib.request
-
 from pathlib import Path
 
 PANEL = "http://127.0.0.1:8090"
@@ -98,17 +97,31 @@ def main() -> None:
     print("九块 → 今日散摆（蓝/青/粉/棕为近似位，可面板拖拽）")
 
     # 4) 任务卡：当日实拍照片上传（只换图，不动位置）
+    # 原图 4096×3072 级手机照片会撑爆出图页的 WebGL 纹理（20260927 夜实测：
+    # 布局存档 5MB 卡图致每次启动预热首帧 TargetClosed）——先降采样长边 1600
     for slot, path in CARDS.items():
         if not path.exists():
             print(f"[skip] 卡{slot} 照片不存在: {path}")
             continue
-        _post_bytes(f"/api/cards/{slot}/image", path.read_bytes())
-        print(f"卡{slot} ← {path.name}")
+        import cv2
+
+        img = cv2.imread(str(path))
+        h, w = img.shape[:2]
+        scale = 1600 / max(h, w)
+        ok, buf = cv2.imencode(
+            ".jpg",
+            cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA),
+            [cv2.IMWRITE_JPEG_QUALITY, 88],
+        )
+        _post_bytes(f"/api/cards/{slot}/image", buf.tobytes())
+        print(f"卡{slot} ← {path.name}（{w}x{h} 降采样后上传）")
 
     # 5) 回读校验
     view = _get("/api/panel/view")
-    print(f"\n回读：块数 {len(view['blocks'])}，托盘 ({view['tray']['x']:+.3f},{view['tray']['y']:+.3f},"
-          f"{math.degrees(view['tray']['yaw']):+.1f}°)，工作台 {view['workbench']['x']:+.3f},{view['workbench']['y']:+.3f}")
+    print(
+        f"\n回读：块数 {len(view['blocks'])}，托盘 ({view['tray']['x']:+.3f},{view['tray']['y']:+.3f},"
+        f"{math.degrees(view['tray']['yaw']):+.1f}°)，工作台 {view['workbench']['x']:+.3f},{view['workbench']['y']:+.3f}"
+    )
 
 
 if __name__ == "__main__":
