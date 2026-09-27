@@ -70,6 +70,7 @@ from e2e_trace import E2ETraceWriter, image_fingerprint  # noqa: E402
 from judge_actions import JudgeAction, apply_judge_action  # noqa: E402
 from linked_rig_testkit import (  # noqa: E402
     BJ1_LAYOUT_FIXTURE_ROOT,
+    TRAY_FLOOR_Z,
     load_layout_fixture,
     reanchor_layout_to_waypoints,
     start_linked_rig,
@@ -703,7 +704,7 @@ def _visible_slot_colors(ns, station_waypoint: str, tray_local: tuple[float, flo
         for dx, dy in ((-half, -half), (half, -half), (half, half), (-half, half)):
             wx = bx + c * dx - s * dy
             wy = by + s * dx + c * dy
-            pixel = cam.project(view, (wx, wy, 0.0065))
+            pixel = cam.project(view, (wx, wy, TRAY_FLOOR_Z))
             if pixel is None or not (margin <= pixel[0] <= 3072 - margin and margin <= pixel[1] <= 2048 - margin):
                 ok = False
                 break

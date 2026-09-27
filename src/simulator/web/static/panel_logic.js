@@ -244,8 +244,8 @@ export function clampDragPreview(workbench, basePoint, half, extent) {
 // 矩形内——托盘基系朝向 = tray.yaw + workbench.yaw（与后端 table_yaw_to_base 同语义，
 // 视图已给局部 yaw 与工作台 yaw，直接相加不重算旋转数学），换算到托盘局部系后
 // |tx| ≤ plate_half_x、|ty| ≤ plate_half_y；③ 方块中心 z 贴板面：
-// |pose3d.z − (plate_thickness + block.height/2)| ≤ 5e-3（镜像后端 world.py
-// TRAY_RIDE_Z_TOL=5e-3，服务端权威；直立方块静置时中心高 = 板厚 + 半高——#1422
+// |pose3d.z − (plate_thickness + block.height/2)| ≤ 1e-3（镜像后端 world.py
+// TRAY_RIDE_Z_TOL=1e-3，服务端权威；直立方块静置时中心高 = 板厚 + 半高——#1422
 // 高度 per-block，半高按块取 blocks[].height；翻倒方块为预览近似，服务端权威）。
 // 几何尺寸一律读视图（单一事实源），不写死常量。
 export function trayRiderOffsets(view) {
@@ -264,7 +264,7 @@ export function trayRiderOffsets(view) {
     if (block.state === "gripped") continue; // ① 不被吸着
     // ③ 中心 z 贴板面（不在板面上/被抬起都排除）：板厚 + 半高（#1422 按块取）
     const restZ = geometry.plate_thickness + block.height / 2;
-    if (Math.abs(block.pose3d.z - restZ) > 5e-3) continue;
+    if (Math.abs(block.pose3d.z - restZ) > 1e-3) continue;
     const dx = block.pose3d.x - tray.pose3d.x;
     const dy = block.pose3d.y - tray.pose3d.y;
     // 基系差 → 托盘局部系（绕托盘 yaw 逆旋转，与 base_to_table 同型）：② 板内判定

@@ -29,6 +29,8 @@ import math
 from pathlib import Path
 from types import SimpleNamespace
 
+from linked_rig_testkit import ANCHOR_TOUCH_Z
+
 from embodied_agent.calibration.homography.errors import HomographySessionError
 from embodied_agent.calibration.homography.grid_shapes import resolve_shape
 from embodied_agent.calibration.homography.reachability import max_grid_step_mm
@@ -38,14 +40,15 @@ from embodied_agent.motion.configuration import MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import TARGET_AREA_OBS
-from simulator.world.entities import BlockColor
+from simulator.world.entities import PLATE_THICKNESS, BlockColor
+from simulator.world.layout import DEFAULT_BLOCK_HEIGHT
 
 # locate 归中推进防御上限；sweep 扫点推进上限（done 语义回归时给清晰错误）
 _LOCATE_MAX_ROUNDS = 20
 _SWEEP_MAX_ROUNDS = 27 * 2
 
-# 前置守卫：绿块（标定块）须在托盘板上（板上底高 ≈0.006 板厚）
-_PLATE_BOTTOM_RANGE = (0.004, 0.008)
+# 前置守卫：绿块（标定块）须在托盘板上（板上底高 ≈ Plate.thickness 板厚，±2mm 容差）
+_PLATE_BOTTOM_RANGE = (PLATE_THICKNESS - 0.002, PLATE_THICKNESS + 0.002)
 
 
 def _record(recorder, action: str, data: str) -> None:
@@ -73,6 +76,11 @@ async def run_calibration(
     assert _PLATE_BOTTOM_RANGE[0] <= green.z <= _PLATE_BOTTOM_RANGE[1], (
         f"bj1 标定前置失败：绿块底高 {green.z:.4f} 不在板上范围 {_PLATE_BOTTOM_RANGE}"
     )
+    # 标定回放段关腕灯（rig 侧世界态，场景段保持开灯）：仿真腕灯在归中偏移帧
+    # 位姿下对绿块顶面打出高光带（V~232/S~14），碎裂绿窗轮廓致四边形检测零命中
+    # ——2026-09-28 探针实证（关灯后同位姿完整检出 67k px）。真机同流程带灯通过
+    # （09-27 上午实机 27 点全绿），系仿真眩光渲染比真机烈的已知分叉，赛后开票
+    rig.world.toolhead.light_on = False
     for name in ("bj1-tg-down-up", "bj1-tg", "bj1-obj-up", TARGET_AREA_OBS):
         pose = rig.waypoints.get(name)
         assert pose is not None, f"runtime 点位缺失: {name}"
@@ -118,11 +126,14 @@ async def run_calibration(
         # #1942 锚定对心重贴到模型解算块心并更新会话锚。
         anchor_ref = rig.waypoints.get("bj1-tg-down-up")
         green_pose = rig.world.block_pose(green)
+        # 接近 z 用仿真真值锚触高（ANCHOR_TOUCH_Z = 锚块顶 + 弹簧静止长），不吃示教
+        # 冻结 z——示教 z 混真实机几何（2026-09-27 实测块高 16mm 后示教 0.0958 高出
+        # 仿真触面 17mm，近距下锚块被推出画幅底、轮廓裁切致归中移位偏航）
         await rig.robot_service.move_to(
             RobotPose(
                 x=green_pose.x + anchor_e_m[0],
                 y=green_pose.y + anchor_e_m[1],
-                z=anchor_ref.z,
+                z=ANCHOR_TOUCH_Z,
                 qw=anchor_ref.qw,
                 qx=anchor_ref.qx,
                 qy=anchor_ref.qy,
@@ -211,6 +222,7 @@ async def run_calibration(
     except HomographySessionError:
         await sweep.cancel()
         _record(recorder, "homography_cancelled", "会话错误已取消（不进入 plane）")
+        rig.world.toolhead.light_on = True
         raise
 
     # 操作员动作 2：模拟移块（SimWorld 公开写入口；紫→簇旁空位、绿→台上空位）
@@ -225,11 +237,14 @@ async def run_calibration(
     rig.world.set_block_pose(purple, cluster_local[0] - 0.153, cluster_local[1] - 0.047, 0.2)
     rig.world.set_block_pose(green, cluster_local[0] + 0.05, cluster_local[1] + 0.063, 0.1)
 
-    published = await plane.publish(block_height_mm=30.0, slot_height_mm=6.0)
+    published = await plane.publish(
+        block_height_mm=DEFAULT_BLOCK_HEIGHT * 1000.0, slot_height_mm=PLATE_THICKNESS * 1000.0
+    )
     assert published.get("published") is True, f"plane 未发布: {published}"
 
     stored_after = await asyncio.to_thread(rig.store.load)
     assert stored_after is not None and stored_after.plane_archives is not None, "发布后模型/平面档案缺失"
+    rig.world.toolhead.light_on = True  # 场景段恢复开灯（回放段关灯见函数头注释）
     return {
         "model_fingerprint": finished["fingerprint"],
         "old_fingerprint": stored_before.fingerprint,

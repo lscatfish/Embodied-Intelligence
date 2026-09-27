@@ -56,11 +56,9 @@ from simulator.render.capture import CaptureService
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.store.layout_store import LayoutStore
 from simulator.world.entities import (
-    BLOCK_EDGE_BY_COLOR,
     EXTRA_BLOCK_COLORS,
     PLATE_THICKNESS,
     SLOT_COLORS,
-    BlockColor,
     LayoutBlock,
     LayoutData,
     ToolHead,
@@ -86,9 +84,9 @@ STEP_HZ = 2.0
 # 种子固定（执行序确定即误差序列确定）。依据与实现见 MotionExecutor「实机对齐」节
 EXEC_ERROR_SIGMA_M = 0.00003
 
-# 方块顶面平面（基坐标系 z，米）：台面 0 + 方块边长（散摆块标准 0.03，取红块
-# 边长；#1421 起 BLOCK_EDGE 全局常量退役为逐块 Block.edge/BLOCK_EDGE_BY_COLOR）
-BLOCK_TOP_Z = TABLE_SURFACE_Z + BLOCK_EDGE_BY_COLOR[BlockColor.RED]
+# 方块顶面平面（基坐标系 z，米）：台面 0 + 默认块高（等高，2026-09-27 实测
+# 16mm；顶面边长 30/28mm 不表示高度，#1330）
+BLOCK_TOP_Z = TABLE_SURFACE_Z + DEFAULT_BLOCK_HEIGHT
 # 托盘槽色块平面（基坐标系 z，米）：槽色块画在托盘板上方 0.0005 处
 TRAY_FLOOR_Z = PLATE_THICKNESS + 0.0005
 
@@ -102,9 +100,9 @@ TABLE_TOUCH_Z = TABLE_SURFACE_Z + SUCTION_REST_LENGTH
 # 上触摸，build_task_geometry 按「anchor_touch − 槽底 touch」推块高——旧口径锚定
 # 台面散块顶（0.03）会推出块高 0.09−0.0665=0.0235（≠0.03），S+2H 叠放复检平面
 # 误差随层数翻倍（12.5mm）→ 叠放中心偏移超门（issue #1816 工包G 实测定位，测试
-# 侧锚定修正，生产算法零改动）。等高 30mm 下板上块顶 = 槽底平面 + 默认块高。
+# 侧锚定修正，生产算法零改动）。等高（实测 16mm）下板上块顶 = 槽底平面 + 默认块高。
 # BLOCK_TOP_Z/BLOCK_TOP_TOUCH_Z 仍作世界真值口径（台面散块顶面）供断言消费。
-ANCHOR_PLANE_Z = TRAY_FLOOR_Z + DEFAULT_BLOCK_HEIGHT  # 0.0065 + 0.03 = 0.0365
+ANCHOR_PLANE_Z = TRAY_FLOOR_Z + DEFAULT_BLOCK_HEIGHT  # 0.0031 + 0.016 = 0.0191
 ANCHOR_TOUCH_Z = ANCHOR_PLANE_Z + SUCTION_REST_LENGTH
 
 # ─── 任务二观察位（rig 场景数据，test_task2_linked_flow / test_finals_assembly 共用） ───
@@ -389,7 +387,7 @@ async def start_linked_rig(
       绿/紫在托盘板上）；
     - ``"bj1-3"``：九块世界 + fixture（六块真机存档 + 本票构造的青/粉/棕台面
       散块），apply 后块 height 回退 edge（青/粉/棕 28mm），再 apply_block_heights
-      全部等高 30mm——与 runner 启动装配（default_world → apply_layout →
+      全部等高（DEFAULT_BLOCK_HEIGHT）——与 runner 启动装配（default_world → apply_layout →
       apply_block_heights）同口径的显式等高声明；
     - 其他名字 ValueError；非 default 布局传 nine_blocks=True 抛 ValueError
       （参数语义冲突：块集由 fixture 决定）。
@@ -462,7 +460,7 @@ async def start_linked_rig(
         world.apply_layout(fixture_data)
         if layout_name == "bj1-3":
             # apply 后块 height 回退 edge（青/粉/棕 0.028）；高度进入世界的唯一通道是
-            # apply_block_heights——与 runner 启动装配同口径全部等高 30mm（runner 经
+            # apply_block_heights——与 runner 启动装配同口径全部等高（runner 经
             # resolved_block_heights 默认档案值，此处显式声明同一结果）
             world.apply_block_heights({block.color: DEFAULT_BLOCK_HEIGHT for block in world.blocks})
     # WebGL 渲染统一（#752/#923）：出图页由面板静态托管（与生产同构），renderer.page_url

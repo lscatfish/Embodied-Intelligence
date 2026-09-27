@@ -29,7 +29,7 @@ from render_testkit import make_capture_service, make_render_state
 from simulator.store.profile_store import DEFAULT_PROFILE_NAME, ProfileStore, default_profile
 from simulator.web.app import create_panel_app
 from simulator.world.entities import BlockColor
-from simulator.world.layout import DEFAULT_BLOCK_HEIGHT_BY_COLOR, default_world
+from simulator.world.layout import DEFAULT_BLOCK_HEIGHT, DEFAULT_BLOCK_HEIGHT_BY_COLOR, default_world
 from simulator.world.world import TABLE_SURFACE_Z
 
 
@@ -57,12 +57,12 @@ def _heights(world) -> dict:
 
 def test_get_block_heights_returns_defaults(rig) -> None:
     """GET /api/blocks/height 返回世界当前逐块高度（米；默认 = 等高布局高度，
-    六块统一 30mm，#1816）。"""
+    六块统一默认块高 16mm，2026-09-27 实测）。"""
     world, client = rig
     data = client.get("/api/blocks/height").json()
     assert data["heights"] == _heights(world)
     heights_mm = [round(h * 1000.0) for h in data["heights"].values()]
-    assert heights_mm == [30] * 6  # 默认等高（#1816 取代 #1422 差异化高度）
+    assert heights_mm == [round(DEFAULT_BLOCK_HEIGHT * 1000.0)] * 6  # 默认等高（实测 16mm）
 
 
 # ---------- POST 实时调参（世界写 + 引擎重建） ----------
@@ -213,7 +213,9 @@ def test_save_block_heights_preserves_other_profile_sections(rig, tmp_path) -> N
     assert client.post("/api/blocks/height/save").status_code == 200
     profile = store.load_data(DEFAULT_PROFILE_NAME)
     assert dict(profile.blocks["cyan"]) == {"height": 0.024}  # 世界无青块 → 保留未覆盖
-    assert profile.blocks["red"]["height"] == pytest.approx(0.03)  # 世界红块 30mm 落档（等高）
+    assert profile.blocks["red"]["height"] == pytest.approx(
+        DEFAULT_BLOCK_HEIGHT_BY_COLOR[BlockColor.RED]
+    )  # 世界红块默认高（2026-09-27 实测 16mm）落档（等高）
     assert profile.camera["distortion"]["k1"] == pytest.approx(0.12)
     assert profile.camera["horizontal_fov_deg"] == pytest.approx(55.0)
     assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
