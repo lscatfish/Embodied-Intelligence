@@ -410,6 +410,36 @@ class OpenCVDetectBackend:
             detections,
         )
 
+    async def detect_placement_default_prior(
+        self,
+        block_color: str,
+        waypoint: str,
+        capture_pose: RobotPose,
+        *,
+        plane_touch_z: float | None,
+        image_path: str,
+    ) -> OpenCVDetectionBatch | None:
+        """落槽测量空检出的受控回退（2026-09-27 复检默认范围再认）。
+
+        与 detect_on_surface_default_prior 同构（surface 版两段，本版单段）：
+        DEFAULT_ONLY 同帧复检，**全帧唯一候选才采纳**（防同色串色——2026-09-27
+        紫块事故族的防护门）；远处候选不否决，由下游位置门如实判。无候选/
+        多候选返回 None，调用方维持 not_detected 语义。不重新拍照：复用失败
+        批次的 image_path，同帧同位姿、按落槽块顶已知平面解算。
+        """
+        model, archives = self._resolve_model()
+        validate_observation_pose(model, capture_pose)
+        detections = await asyncio.to_thread(
+            self.detect_sync, image_path, block_color, waypoint, policy=SearchPolicy.DEFAULT_ONLY
+        )
+        if len(detections) != 1 or plane_touch_z is None:
+            return None
+        batch = self._solve_detections(
+            model, archives, image_path, block_color, waypoint, capture_pose, "PLANE_SLOT_BLOCK_TOP", detections
+        )
+        batch.color_profile = "default_prior"
+        return batch
+
     async def detect_on_surface_default_prior(
         self,
         color: str,

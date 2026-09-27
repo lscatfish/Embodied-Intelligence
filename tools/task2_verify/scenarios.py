@@ -126,19 +126,6 @@ async def s1a_tray_rotation_before_mapping(ns, res) -> None:
     _attach_rows(res, world, outcomes, tag="S1a")
 
 
-async def s1b_tray_rotation_judge_between_steps(ns, res) -> None:
-    """S1b：托盘步间旋转（judge 在 seq=1 前将托盘 +45°）——FRAME_ANGLE_JUMP 触发
-    → 全板观测跟随。旋转必须在建图后（建图先记录 0° 框角 → 旋转触发跳变）。"""
-    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=None)
-    world = ns.rig.world
-    tx, ty, tyaw = _tray_local_at(ns, (0.0, 0.0), 45.0)
-    judge = {1: (JudgeAction("before_target_observation", "tray", None, tx, ty, tyaw),)}
-    outcomes, report = await run_card(ns, "s1b_rot_judge", SIX_PLUS_ZERO, judge=judge)
-    assert math.isclose(math.degrees(world.tray.yaw), 45.0, abs_tol=1e-6), "托盘未旋转到位（judge 未生效）"
-    _assert_card_honest(ns, outcomes, world, "S1b")
-    _attach_rows(res, world, outcomes, tag="S1b")
-
-
 async def s2_block_rotation(ns, res) -> None:
     """S2：六块各异 rz（0/10/25/44/−15/30°）——find_block 角度检出 vs 世界真值 +
     放置落定对正槽角（#1923 检测缺陷下角度断言可能如实失败——暴露即记录）。"""
@@ -1170,9 +1157,6 @@ SCENARIOS: dict[str, dict] = {
     "s0_baseline": dict(desc="基线：真实挂载点位六块全成 + 检测/放置三自由度", rig="chain", fn=s0_baseline),
     "s1a_rot_before_mapping": dict(
         desc="托盘建图前 45°：槽角检出 + 放置对正", rig="chain", fn=s1a_tray_rotation_before_mapping
-    ),
-    "s1b_rot_judge": dict(
-        desc="托盘步间 judge +45°：FRAME_ANGLE_JUMP 跟随", rig="chain", fn=s1b_tray_rotation_judge_between_steps
     ),
     "s2_block_rotation": dict(desc="六块各异 rz：角度检出 + 落槽对齐", rig="chain", fn=s2_block_rotation),
     "s3_three_slots": dict(desc="三槽可见：跨帧拼板恢复 + 位姿跟随", rig="chain", fn=s3_three_slots_visible),

@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""板位姿跟随协调层(issue #273/#311/#341,ADR 0011/0014)。
+"""板位姿观测编排层(原 issue #273/#311/#341,ADR 0011/0014)。
 
-裁决与提交已收编进任务二工作区 aggregate(agent/workspace.py):三信号触发判定、
-全板观测估计 M、选中槽身份交叉验证、「补偿持久化成功后才发布先验」的提交顺序,
-全部归 aggregate 统一拥有;观测 I/O 编排已单点化到 calibration/board/observation.py
-(issue #388),本对象只剩观测调用的差异面注入(全六色/标定属主 waypoint/建图先验/
-已确认放置块/证据 stage)与两个裁决入口:`resolve(...)`(三信号触发,无触发零观测
-开销)、`resolve_recovery(...)`(视觉搜索后裁决,搜索本身就是触发,issue #341)。
-裁决结果类型唯一(issue #390):两个入口直接透传 aggregate 的 BoardAdjudication,
-AssemblyStepExecutor 经此消费「继续/中止 + 目标托盘」裁决,不再驱动两阶段 interface。
+2026-09-27 裁决：**局中板跟随退役**——赛项事实是评审开始后托盘不可再移动，
+「局中把识别失败误诊为板动」的整条防御链（#1949 观测污染、锚点框角顶替、
+板跟随白跑误诊）连续产 bug，收益趋零，整族拆除。保留的是观测编排本体
+``observe_board_at``（全板六色一帧观测——视觉搜索恢复链与开局建档仍在用），
+裁决入口 ``resolve``/``resolve_recovery`` 已删：识别不到就换站位重拍、再没有
+就诚实报「未检出」，不再重建板位姿。开局锚点对齐（裁判摆板后的那一次）
+在 agent/workspace.align_at_game_start，不经本对象。
 """
 
 from __future__ import annotations
@@ -19,26 +18,24 @@ from embodied_agent.agent.tasks.assembly.prior import (
     DEFAULT_TRAY_MAPPING_STATION,
     MappingStation,
 )
-from embodied_agent.agent.workspace import BoardAdjudication, BoardFollowTrigger, WorkspaceObject
+from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.calibration.board.observation import BoardObservation, observe_board
-from embodied_agent.vision.models import TrayObject
 from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
 from robot_protocol.colors import TRAY_COLORS_ZH
 from robot_protocol.workspace_keys import tray_color_zh_from_key
 
 if TYPE_CHECKING:
     from embodied_agent.agent.workspace import AssemblyWorkspace
-    from embodied_agent.calibration.board.pose import SlotObservation
     from embodied_agent.robot.service import RobotService
-    from embodied_agent.vision.service import VisionSelectionResult, VisionService
+    from embodied_agent.vision.service import VisionService
     from embodied_agent.vision.surface_geometry import TaskGeometry
 
-# 主观察位站位(resolve 的默认观测站位;与建图主站位同一定义,单一事实来源)
+# 主观察位站位(全板观测的默认站位;与建图主站位同一定义,单一事实来源)
 _DEFAULT_TARGET_STATION = DEFAULT_TRAY_MAPPING_STATION
 
 
 class BoardPoseFollower:
-    """全板观测 I/O 编排(observe_board_at)+ 裁决入口(resolve / resolve_recovery)。
+    """全板观测 I/O 编排(observe_board_at)——板跟随裁决已退役,只剩观测编排。
 
     依赖经构造期显式注入（issue #429）：robot/vision/workspace 三个窄依赖。
     """
@@ -47,50 +44,6 @@ class BoardPoseFollower:
         self._robot = robot
         self._vision = vision
         self._workspace = workspace
-
-    async def resolve(
-        self,
-        target_color: str,
-        tray: TrayObject,
-        selection: VisionSelectionResult,
-        *,
-        geometry: TaskGeometry | None = None,
-    ) -> BoardAdjudication | None:
-        """单口裁决:无触发信号返回 None(零观测开销);触发则全板观测后交 aggregate 裁决。
-
-        geometry（工包 E 接线，issue #1814）：任务几何在场时全板观测的已放块锚点
-        按 SUPPORT_BLOCK 表面解算（C 的锚点高度语义），叠放上层/错误层不混入；
-        缺省 None 走旧逐检测估高（等高路径不可用的兼容边界）。
-        """
-        available = [candidate for candidate in selection.candidates if not candidate.excluded]
-        trigger = self._workspace.follow_trigger(
-            target_color, self._vision.base_position(tray), tray.angle, available_count=len(available)
-        )
-        if trigger is None:
-            return None
-        observed = await self.observe_board_at(_DEFAULT_TARGET_STATION, geometry=geometry)
-        pool = [candidate.obj for candidate in available] or [tray]
-        return await self._workspace.follow_board(
-            target_color=target_color,
-            candidates=pool,
-            observed=observed.pool,
-            trigger=trigger,
-        )
-
-    async def resolve_recovery(
-        self, target_color: str, tray: TrayObject, observed: dict[str, SlotObservation]
-    ) -> BoardAdjudication:
-        """视觉搜索后的裁决(issue #341,ADR 0014):搜索本身就是触发,跳过三信号判定,
-        搜索拼出的 constellation 直接交单口裁决;选中槽身份交叉验证照常(候选必须落在
-        板几何上,防搜索帧混入的假槽)。FOLLOW 即返回搜索找到的托盘对象本身。"""
-        return await self._workspace.follow_board(
-            target_color=target_color,
-            candidates=[tray],
-            observed=observed,
-            trigger=BoardFollowTrigger.SEARCH_RECOVERY,
-        )
-
-    # ─── 观测 I/O ───
 
     async def observe_board_at(
         self, station: MappingStation, *, geometry: TaskGeometry | None = None

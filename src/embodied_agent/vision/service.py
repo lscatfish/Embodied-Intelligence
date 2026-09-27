@@ -708,7 +708,30 @@ class VisionService:
             last_image_path = batch.image_path
             objects = batch.objects
             if not objects:
-                continue  # 空检出：重拍一帧复核（单帧漏检不误判）
+                # 复检默认范围再认（2026-09-27 紫块事故族）：档案链空检出 → 默认阈值
+                # 同帧复检，全帧唯一候选才采纳（防同色串色）；远处候选由下游位置门
+                # 如实判（归中层的期望先验门会降级粗拍结果）。无果维持重拍复核。
+                fallback = await backend.detect_placement_default_prior(
+                    block_color,
+                    waypoint,
+                    capture_pose,
+                    plane_touch_z=backend.slot_block_top_touch_z(),
+                    image_path=batch.image_path,
+                )
+                if fallback is not None:
+                    batches[block_color] = fallback
+                    batch = fallback
+                    objects = fallback.objects
+                    if self._logger is not None:
+                        self._logger.log(
+                            "vision",
+                            "default_prior_fallback",
+                            f"{block_color} 落槽复检档案链空检出，默认阈值回退命中 "
+                            f"({objects[0].x * 1000:.1f},{objects[0].y * 1000:.1f})mm",
+                        )
+                    self._publish_batches({block_color: fallback})
+                else:
+                    continue  # 空检出：重拍一帧复核（单帧漏检不误判）
             # objects 与 detections 索引一一对齐（backend 解算时同步过滤，#673）；
             # 最近点及其像素同帧同检测，供归中双拍复用粗拍像素解算
             nearest_index = min(

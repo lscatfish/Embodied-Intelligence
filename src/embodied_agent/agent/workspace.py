@@ -20,7 +20,7 @@ VisionService 只观测、不持有本状态;calibration/board/pose.py 保持内
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Literal
@@ -31,20 +31,12 @@ from embodied_agent.calibration.board.pose import (
     estimate_board_transform,
 )
 from embodied_agent.vision.models import TrayObject
-from robot_protocol.placement_math import wrap_yaw_deviation_deg
 from robot_protocol.workspace_keys import constellation_key as _constellation_key
 
 if TYPE_CHECKING:
     from embodied_agent.calibration.compensation.session import PlacementCompensationService
 
-# 位置偏离触发阈值(米):沿用 #272 warning 阈值——槽位间距约 85mm,25mm 远在
-# 半间距之下、检测噪声之上
-_POSITION_TRIGGER_M = 0.025
-# 框角跳变触发阈值(度):检测噪声 ~0.5° 之上、90° 折叠边界之内
-_FRAME_ANGLE_TRIGGER_DEG = 3.0
-# 裁决候选与预测槽位的匹配容差(米):检测噪声数 mm 之上、半槽间距之下
-_FOLLOW_SELECT_TOLERANCE_M = 0.02
-# 跟随显著性门槛:低于它的 M 视为检测噪声,不写补偿/审计(先验已足够准)
+# 开局对齐显著性门槛:低于它的 M 视为检测噪声,不写补偿/审计(先验已足够准)
 _FOLLOW_SIGNIFICANT_M = 0.025
 _FOLLOW_SIGNIFICANT_DEG = 3.0
 
@@ -349,124 +341,12 @@ class AssemblyWorkspace:
             if key.startswith("T_")
         }
 
-    # ─── 场景 4:板跟随裁决 ───
-
-    def follow_trigger(
-        self, target_color: str, tray_xy: tuple[float, float], tray_angle: float, *, available_count: int
-    ) -> BoardFollowTrigger | None:
-        """三信号判定:同色多候选歧义 / 位置偏离先验 / 框角跳变。无信号返回 None。"""
-        target = WorkspaceObject.tray(target_color)
-        if available_count > 1:
-            return BoardFollowTrigger.AMBIGUITY
-        priors = self.prior_positions(target)
-        if priors:
-            hint = priors[0]
-            if math.hypot(tray_xy[0] - hint[0], tray_xy[1] - hint[1]) > _POSITION_TRIGGER_M:
-                return BoardFollowTrigger.POSITION_DEVIATION
-        prior_angle = self.prior_frame_angle(target)
-        if prior_angle is not None:
-            jump = abs(wrap_yaw_deviation_deg(tray_angle - prior_angle))
-            if jump > _FRAME_ANGLE_TRIGGER_DEG:
-                return BoardFollowTrigger.FRAME_ANGLE_JUMP
-        return None
-
-    async def follow_board(
-        self,
-        *,
-        target_color: str,
-        candidates: Sequence[TrayObject],
-        observed: dict[str, SlotObservation],
-        trigger: BoardFollowTrigger,
-    ) -> BoardAdjudication:
-        """触发后裁决:全板观测估计 M → 选中槽身份交叉验证 → 跟随或中止。
-
-        跟随的提交顺序:补偿持久化成功后才发布内存先验(commit_board_follow);
-        持久化失败 → ABORT(persist_failed),先验与经验一致停在旧世界。
-        """
-        expected = self.tray_constellation()
-        transform = estimate_board_transform(observed=observed, anchor=expected)
-        if transform is None:
-            self._log(
-                "agent",
-                "board_follow_abort",
-                f"板位姿不可重建(触发 {trigger},检出 {len(observed)} 槽)——特征不足或几何矛盾,中止该步",
-            )
-            return BoardAdjudication(action=BoardFollowAction.ABORT, reason=BoardAbortReason.UNRECONSTRUCTABLE)
-
-        anchor_slot = expected.get(WorkspaceObject.tray(target_color).constellation_key)
-        if anchor_slot is None:
-            # 所见优先（ADR 0030-4/5）：无建图先验不再否决所见——全板变换已重建、
-            # 唯一所见候选即采信为该槽（2026-09-24 实机紫槽经搜索找到却因无先验
-            # 被中止的反例终结）；多候选无从裁决才诚实跳过（不停机）
-            if len(candidates) == 1:
-                self._log(
-                    "agent",
-                    "board_follow_trust_observed",
-                    f"{target_color} 无建图先验,全板变换在案,唯一所见候选采信为该槽",
-                )
-                return BoardAdjudication(action=BoardFollowAction.FOLLOW, tray=candidates[0], transform=transform)
-            self._log("agent", "board_follow_abort", f"{target_color} 无建图先验且多候选,无法裁决候选身份,跳过该步")
-            return BoardAdjudication(
-                action=BoardFollowAction.ABORT, reason=BoardAbortReason.NO_PRIOR, transform=transform
-            )
-
-        predicted = transform.apply_point(anchor_slot.x_m, anchor_slot.y_m)
-        distances = [(math.hypot(obj.x - predicted[0], obj.y - predicted[1]), obj) for obj in candidates]
-        matches = [(distance, obj) for distance, obj in distances if distance <= _FOLLOW_SELECT_TOLERANCE_M]
-        if not matches:
-            self._log(
-                "agent",
-                "board_follow_abort",
-                f"{target_color} 选中候选不在板几何上(触发 {trigger})——疑似残留块误识别,中止该步",
-            )
-            return BoardAdjudication(
-                action=BoardFollowAction.ABORT, reason=BoardAbortReason.MISIDENTIFICATION, transform=transform
-            )
-        selected = min(matches, key=lambda entry: entry[0])[1]
-
-        if self._is_significant(transform):
-            if not await self.commit_board_follow(transform, observed):
-                self._log(
-                    "agent",
-                    "board_follow_abort",
-                    f"板位姿跟随持久化失败(触发 {trigger})——先验与补偿经验一致停在旧世界,中止该步",
-                )
-                return BoardAdjudication(
-                    action=BoardFollowAction.ABORT, reason=BoardAbortReason.PERSIST_FAILED, transform=transform
-                )
-            self._log(
-                "agent",
-                "board_follow_applied",
-                f"板位姿跟随(触发 {trigger}):平移 ({transform.dx_m * 1000.0:+.1f}, "
-                f"{transform.dy_m * 1000.0:+.1f})mm 旋转 {transform.rotation_deg:+.2f}°,"
-                f"inlier {transform.inlier_count},RMS {transform.rms_residual_m * 1000.0:.2f}mm;"
-                "建议跑一轮验证模式确认跟随后精度",
-            )
-        else:
-            self._log(
-                "agent",
-                "board_follow_resolve",
-                f"触发 {trigger} 经全板观测裁决:M 低于显著性门槛(平移 "
-                f"{math.hypot(transform.dx_m, transform.dy_m) * 1000.0:.1f}mm,"
-                f"旋转 {transform.rotation_deg:+.2f}°),仅裁决候选、不写补偿",
-            )
-        return BoardAdjudication(action=BoardFollowAction.FOLLOW, tray=selected, transform=transform)
-
-    # ─── 场景 5:提交顺序 ───
-
-    async def commit_board_follow(self, transform: BoardTransform, observed_anchor: dict[str, SlotObservation]) -> bool:
-        """板跟随提交:补偿持久化成功后才发布内存先验。写盘失败返回 False,内存不动。"""
-        try:
-            await self._compensation.apply_board_follow(transform, observed_anchor)
-        except Exception:  # noqa: BLE001 - 持久化失败必须收敛为「不发布」,不外抛半同步
-            self._log(
-                "agent",
-                "board_follow_persist_failed",
-                "补偿经验持久化失败——建图先验不发布,两侧一致停在旧板位姿",
-            )
-            return False
-        self._apply_board_transform(transform)
-        return True
+    # ─── 场景 4:板跟随裁决(2026-09-27 退役) ───
+    # 赛项事实:评审开始后托盘不可再移动。局中把识别失败误诊为板动的整条防御链
+    # (#1949 观测污染/锚点框角顶替/板跟随白跑)收益趋零、连续产 bug,follow_trigger/
+    # follow_board/commit_board_follow/_apply_board_transform 整族删除。识别不到
+    # 的正确响应是换站位重拍、再没有就诚实报未检出;板位姿真值只在开局锚点对齐
+    # (align_at_game_start,裁判摆板后的那一次)确立。
 
     # ─── 场景 2:开局对齐 ───
 
@@ -503,38 +383,6 @@ class AssemblyWorkspace:
         return BoardAlignResult.ALIGNED
 
     # ─── 内部 ───
-
-    def _apply_board_transform(self, transform: BoardTransform) -> None:
-        """T_ 先验位置随 M 变换、框角按真实 Δθ 叠加后 mod 90 折叠(ADR 0011)。
-
-        已放置块的同色排除圆心同步随 M 变换（issue #331，ADR 0013）：块坐在槽里随板
-        平动粘连，排除集不随 M 会指向旧位置、消歧防线错位。错层滑动（块未随板）由
-        全板观测的离群剔除检出，不走本路径。
-        只能经 commit_board_follow 在补偿持久化成功后调用(提交顺序,issue #311)。
-        施加数学归 BoardTransform 施加器单点（issue #388）。
-        """
-        tray_keys = [key for key in self._mapped if key.startswith("T_")]
-        self._mapped.update(transform.apply_points({key: self._mapped[key] for key in tray_keys}))
-        # 框角仅 T_ 槽位有建档：已建档槽随真实 Δθ 折叠更新,未建档槽不补写
-        self._mapped_frame_angles.update(
-            transform.apply_frame_angles(
-                {key: self._mapped_frame_angles[key] for key in tray_keys if key in self._mapped_frame_angles}
-            )
-        )
-        # 已放块位置随 M 变换（issue #331，ADR 0013；工包 E 起含承载现拍位置——
-        # 记录与 support_hint 同表同源，板跟随后承载解析 hint 自动跟随）
-        positioned = {color: record.xy_m for color, record in self._records.items() if record.xy_m is not None}
-        for color, xy in zip(positioned, transform.apply_point_list(list(positioned.values())), strict=True):
-            record = self._records[color]
-            self._records[color] = PlacementRecord(
-                block_color=record.block_color,
-                target_kind=record.target_kind,
-                target_color=record.target_color,
-                base_tray_color=record.base_tray_color,
-                xy_m=xy,
-                verified=record.verified,
-                attempted=record.attempted,
-            )
 
     @staticmethod
     def _is_significant(transform: BoardTransform) -> bool:

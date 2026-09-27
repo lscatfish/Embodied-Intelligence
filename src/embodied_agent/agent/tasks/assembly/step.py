@@ -32,7 +32,7 @@ from embodied_agent.agent.tasks.assembly.sequence import (
     OBS_SKIP_TOLERANCE_M,
     AssemblySequence,
 )
-from embodied_agent.agent.workspace import BoardFollowAction, WorkspaceObject
+from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.robot.placement.math import CarriedOrientation
 from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
@@ -160,44 +160,17 @@ class AssemblyStepExecutor:
         tray_selection = await self._locate_tray(target_color, motion)
         self._cancel.checkpoint()
         tray = tray_selection.selected
-        tray_recovered = False
         if tray is None:
-            # 板/槽出视野恢复（issue #341，ADR 0014）：先搜索再谈失败；搜索后裁决
-            # 由 resolve_recovery 完成（搜索本身就是触发），不再走三信号 resolve
-            recovery = await self._sequence.recover_tray(target_color, motion)
+            # 板/槽出视野恢复（issue #341，ADR 0014）：换站位搜索；板跟随裁决已退役
+            # （2026-09-27）——搜索找到的托盘直接采信，不再重建板位姿
+            tray = await self._sequence.recover_tray(target_color, motion)
             self._cancel.checkpoint()
-            if recovery is not None:
-                if recovery.action is BoardFollowAction.ABORT:
-                    return AssemblyStepResult(
-                        task=task,
-                        tray_selection=tray_selection,
-                        failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
-                        abort_reason=recovery.reason,
-                        # 恢复流程（reobserve 搜索）已发生，痕迹保留（评审修复 S-04）
-                        recovered=True,
-                    )
-                tray = recovery.tray
-                tray_recovered = True
         if tray is None:
             return AssemblyStepResult(
                 task=task,
                 tray_selection=tray_selection,
                 failure=AssemblyStepFailure.TRAY_NOT_FOUND,
             )
-        # 板位姿跟随（issue #273/#311，ADR 0011）：单口裁决——提交定位结果，
-        # 消费「继续/中止 + 目标托盘」，不再驱动两阶段 interface
-        follower = self._follower
-        if follower is not None and not tray_recovered:
-            outcome = await follower.resolve(target_color, tray, tray_selection)
-            if outcome is not None:
-                if outcome.action is BoardFollowAction.ABORT:
-                    return AssemblyStepResult(
-                        task=task,
-                        tray_selection=tray_selection,
-                        failure=AssemblyStepFailure.TRAY_POSE_UNCERTAIN,
-                        abort_reason=outcome.reason,
-                    )
-                tray = outcome.tray
 
         await self._sequence.goto_area_obs("source", motion)
         block_selection = await self._locate_block(block_color, motion)
@@ -218,7 +191,7 @@ class AssemblyStepExecutor:
                 tray_selection=tray_selection,
                 failure=AssemblyStepFailure.BLOCK_NOT_FOUND,
                 # 槽侧已恢复的痕迹不因块缺失丢失（评审修复 S-04）
-                recovered=tray_recovered or block_recovered,
+                recovered=block_recovered,
             )
 
         # 抓放高度组装单点收口（issue #637，原内联公式已下沉 VisionService 公共
@@ -297,7 +270,7 @@ class AssemblyStepExecutor:
             tray_selection=tray_selection,
             confirmation=confirmation,
             failure=AssemblyStepFailure.PLACEMENT_FAILED if confirmation is PlacementConfirmation.FAILED else None,
-            recovered=tray_recovered or block_recovered,
+            recovered=block_recovered,
         )
 
     async def _locate_block(self, color: str, motion: Task2Motion) -> VisionSelectionResult:
