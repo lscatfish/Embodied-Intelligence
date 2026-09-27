@@ -816,7 +816,6 @@ async def r2_source_partial_search(ns, res) -> None:
 # ═══ 注册表（name → 描述 / rig 种类 / 场景函数） ═══
 
 
-
 async def rot_initial_minus30(ns, res) -> None:
     """ROT-30：裁判初始摆放托盘 −30°（建图前）——开局建档+锚点对齐承载任意
     初始摆角（2026-09-27 赛前裁决：板只在建图前动）。"""
@@ -863,7 +862,13 @@ async def arch_block_broken(ns, res) -> None:
                 res.summary.append(f"[log] {module}/{action}: {data[:170]}")
         _assert_card_honest(ns, outcomes, world, "ARCH-BLOCK")
         completed = _completed(outcomes)
-        honest = {"tray_not_found", "tray_pose_uncertain", "placement_failed", "sequence_error_before_pick", "block_not_found"}
+        honest = {
+            "tray_not_found",
+            "tray_pose_uncertain",
+            "placement_failed",
+            "sequence_error_before_pick",
+            "block_not_found",
+        }
         for outcome in outcomes:
             if outcome.status != "completed":
                 assert outcome.reason in honest, f"中止原因 {outcome.reason} 非诚实集合"
@@ -884,7 +889,13 @@ async def arch_tray_broken(ns, res) -> None:
         world = ns.rig.world
         outcomes, halted = await run_card_partial(ns, "arch_tray_broken", SIX_PLUS_ZERO)
         completed = _completed(outcomes)
-        honest = {"tray_not_found", "tray_pose_uncertain", "placement_failed", "sequence_error_before_pick", "block_not_found"}
+        honest = {
+            "tray_not_found",
+            "tray_pose_uncertain",
+            "placement_failed",
+            "sequence_error_before_pick",
+            "block_not_found",
+        }
         for outcome in outcomes:
             if outcome.status != "completed":
                 assert outcome.reason in honest, (
@@ -984,8 +995,6 @@ async def _tray_drift_find_red(ns, res, *, drift_m: tuple[float, float], tag: st
             assert outcome.reason in honest, f"{tag}: 中止原因 {outcome.reason} 非诚实集合"
     # 世界真值硬校验：完成的入槽步必须真在槽里（防块叠块冒充成功）
     truth = {}
-    for line in ns.recorder.entries[log_start:]:
-        pass
     summary_path = ns.base_dir / tag / "outcome_summary.json"
     import json as _json
 
@@ -993,9 +1002,6 @@ async def _tray_drift_find_red(ns, res, *, drift_m: tuple[float, float], tag: st
         data = _json.loads(summary_path.read_text(encoding="utf-8"))
         for name, blk in data.get("world_truth", {}).items():
             truth[name] = blk
-        placed_wrong = [
-            name for name, blk in truth.items() if blk.get("state") == "on_table" or blk.get("state") == "on_block"
-        ]
         step2 = next(o for o in outcomes if o.seq == 2)
         res.summary.append(
             f"{tag}: 板平移 ({drift_m[0]:+.3f},{drift_m[1]:+.3f})m，第2步绿→红 = {step2.status}"
@@ -1081,8 +1087,7 @@ async def static_decoy_red(ns, res) -> None:
     for row in res.detail.get("steps", res.detail.get("rows", [])):
         if row.get("status") == "completed" and row.get("err_mm") is not None:
             assert row["err_mm"] < 10.0, (
-                f"static_decoy_red: seq{row.get('seq')} 记完成但落点误差 {row['err_mm']:.1f}mm"
-                "（红块冒充红槽/放错槽）"
+                f"static_decoy_red: seq{row.get('seq')} 记完成但落点误差 {row['err_mm']:.1f}mm（红块冒充红槽/放错槽）"
             )
     completed = _completed(outcomes)
     res.summary.append(f"SDECOY: 静态红块干扰，完成 {len(completed)}/6")
@@ -1114,12 +1119,16 @@ async def split_visibility_red(ns, res) -> None:
     world.set_tray_pose(tray_base[0], tray_base[1], tray_base[2])
     main_vis = _visible_slot_colors(ns, TARGET_AREA_OBS, tray_base)
     wide_vis = _visible_slot_colors(ns, "target_sub_1", tray_base)
-    res.summary.append(f"分裂视野契约：主位 {sorted(main_vis)}（{len(main_vis)}/6） wide {sorted(wide_vis)}（{len(wide_vis)}/6）")
+    res.summary.append(
+        f"分裂视野契约：主位 {sorted(main_vis)}（{len(main_vis)}/6） wide {sorted(wide_vis)}（{len(wide_vis)}/6）"
+    )
     assert "red" not in main_vis and "red" in wide_vis, "红槽未落在 wide-only 区——布置不成立"
     # 红块摆主位-only 区：主位相机 +x 侧（主位与 wide 相距 70mm，+x 远端为 main 独占）
     tgt_pose = _waypoint_pose(ns, TARGET_AREA_OBS)
     cam = _camera_xy(world, tgt_pose)
-    decoy_candidates = [(cam[0] + dx, cam[1] + dy) for dx, dy in ((0.09, 0.0), (0.11, 0.02), (0.08, -0.03), (0.12, 0.0))]
+    decoy_candidates = [
+        (cam[0] + dx, cam[1] + dy) for dx, dy in ((0.09, 0.0), (0.11, 0.02), (0.08, -0.03), (0.12, 0.0))
+    ]
     decoy_xy = None
     for bx, by in decoy_candidates:
         if _block_corners_visible(ns, TARGET_AREA_OBS, (bx, by), 0.0) and not _block_corners_visible(
@@ -1158,7 +1167,70 @@ async def split_visibility_red(ns, res) -> None:
     res.summary.append(f"SPLIT: 分裂视野+主位同色干扰，完成 {len(completed)}/5（满额：干扰物占红）")
 
 
+# 分裂视野 + 已放同色块（用户 2026-09-27 追问②）：第 1 步红块先入主位可见的蓝槽，
+# 之后第 2 步要求把绿块放进 wide-only 的真红槽。与 split_visibility_red 的本质差别：
+# 主位画面里唯一的红色是**在板上的红块**——平面判据不再拦截（与槽印刷同貌），
+# 防线只剩「已放块位置排除」一条；板不动 → 排除坐标不失效，理论安全（80mm 洞的
+# 板不动版）。第 3 步复验另一个 wide-only 绿槽（此时首选位已是 wide）、第 4 步主位控制步
+_SPLIT_PLACED_CARD = (
+    AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="蓝"),
+    AssemblyTask(seq=2, block_color="绿", target_kind="tray", target_color="红"),
+    AssemblyTask(seq=3, block_color="紫", target_kind="tray", target_color="绿"),
+    AssemblyTask(seq=4, block_color="黄", target_kind="tray", target_color="橙"),
+)
+
+
+async def split_after_red_placed(ns, res) -> None:
+    """主位只见 4 槽（红/绿槽 wide-only）+ 第 1 步红块入主位可见蓝槽 → 第 2 步搜红槽。
+
+    考察：主位唯一红色候选 = 已入槽红块（板上，平面判据失效），是否被已放块位置
+    排除挡住；排除后主位零候选 → 站位搜索去 wide 找到真红槽；绿块落真红槽。
+    强校验：完成步 err<10mm（85mm 级误差 = 绿块放上红块头/放错槽）。"""
+    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=None)
+    world = ns.rig.world
+    # 与 split_visibility_red 同款偏移：主位 4/6、wide 6/6（红/绿槽 wide-only）
+    tray_base = _tray_local_at(ns, (-0.060, 0.105), 0.0)
+    world.set_tray_pose(tray_base[0], tray_base[1], tray_base[2])
+    main_vis = _visible_slot_colors(ns, TARGET_AREA_OBS, tray_base)
+    wide_vis = _visible_slot_colors(ns, "target_sub_1", tray_base)
+    res.summary.append(
+        f"分裂视野契约：主位 {sorted(main_vis)}（{len(main_vis)}/6） wide {sorted(wide_vis)}（{len(wide_vis)}/6）"
+    )
+    assert "red" not in main_vis and "red" in wide_vis, "红槽未落在 wide-only 区——布置不成立"
+    assert "blue" in main_vis, "蓝槽不在主位可见区——第 1 步红块入蓝槽的布置不成立"
+    log_start = len(ns.recorder.entries)
+    outcomes, halted = await run_card_partial(ns, "split_after_red_placed", _SPLIT_PLACED_CARD)
+    for module, action, data in ns.recorder.entries[log_start:]:
+        if any(k in action for k in ("search", "exclude", "place_failed", "recovery", "preferred", "primary")):
+            res.summary.append(f"[log] {module}/{action}: {data[:150]}")
+    honest = {
+        "tray_not_found",
+        "tray_pose_uncertain",
+        "placement_failed",
+        "sequence_error_before_pick",
+        "block_not_found",
+    }
+    for outcome in outcomes:
+        if outcome.status != "completed":
+            assert outcome.reason in honest, f"中止原因 {outcome.reason} 非诚实集合"
+    _assert_placed_accuracy(world, {"红": "蓝", "绿": "红", "紫": "绿", "黄": "橙"}, only=_completed(outcomes))
+    _attach_rows(res, world, outcomes, tag="SPLIT2")
+    for row in res.detail.get("steps", res.detail.get("rows", [])):
+        if row.get("status") == "completed" and row.get("err_mm") is not None:
+            assert row["err_mm"] < 10.0, (
+                f"split_after_red_placed: seq{row.get('seq')} 记完成但落点误差 {row['err_mm']:.1f}mm"
+                "（已入槽红块冒充红槽：绿块放上红块头/放错槽）"
+            )
+    completed = _completed(outcomes)
+    res.summary.append(f"SPLIT2: 红块先入主位槽+后进 wide-only 红槽，完成 {len(completed)}/4")
+
+
 SCENARIOS: dict[str, dict] = {
+    "split_after_red_placed": dict(
+        desc="分裂视野+已放同色块：第1步红块入主位蓝槽后，第2步绿块进 wide-only 真红槽（板上红块平面判据失效，只剩已放块位置排除）",
+        rig="chain",
+        fn=split_after_red_placed,
+    ),
     "split_visibility_red": dict(
         desc="分裂视野：红槽仅 wide 可见+红块仅主位可见，第1步找红槽（站位顺序/远候选裁决）",
         rig="chain",
