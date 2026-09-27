@@ -21,8 +21,11 @@ from simulator.world.spring import SuctionSpring
 
 # 方块边长（米）：六色 30mm、青/粉/棕 28mm（总决赛九色，#1421）。
 # 边长单一数据源 = BLOCK_EDGE_BY_COLOR（Block.edge 按色取，无全局单常量）
-# 托盘槽间距（米）
-TRAY_SLOT_PITCH = 0.085
+# 托盘槽间距（米，2026-09-27 实测口径）：列向（3 槽长轴）85mm、行向（2 槽）75mm
+# ——上午 10:07 局六槽精拍 + 手测双源互证（列距 84.0~85.7 / 行距 75.0~75.4），
+# 旧单值 85 正方形为工程近似退役
+TRAY_SLOT_PITCH_X = 0.085
+TRAY_SLOT_PITCH_Y = 0.075
 # 托盘槽（色块）半宽（米）：槽 = 板上 30mm 色块，与方块同尺寸（issue #441）
 TRAY_SLOT_HALF = 0.015
 # 托盘板尺寸（米）：近似 A4 纸（210×297mm），长边沿 x、短边沿 y；厚 2.6mm
@@ -108,13 +111,15 @@ class BlockState(Enum):
     IN_SLOT = "in_slot"  # 已落槽
 
 
-# 托盘六槽的颜色固定分配：2 行 × 3 列，行优先（index = row * 3 + col）
+# 托盘六槽的颜色固定分配：2 行 × 3 列，行优先（index = row * 3 + col）。
+# 2026-09-27 实测排布 [红黄蓝 / 橙绿紫]（上午 10:07 局六槽精拍坐标按色聚类），
+# 旧 [红橙黄 / 绿蓝紫] 为工程近似退役
 SLOT_COLORS: tuple[BlockColor, ...] = (
     BlockColor.RED,
-    BlockColor.ORANGE,
     BlockColor.YELLOW,
-    BlockColor.GREEN,
     BlockColor.BLUE,
+    BlockColor.ORANGE,
+    BlockColor.GREEN,
     BlockColor.PURPLE,
 )
 
@@ -177,15 +182,20 @@ class Tray:
     x: float
     y: float
     yaw: float
-    pitch: float = TRAY_SLOT_PITCH
+    pitch_x: float = TRAY_SLOT_PITCH_X
+    pitch_y: float = TRAY_SLOT_PITCH_Y
     slot_half: float = TRAY_SLOT_HALF
     plate: Plate = field(default_factory=Plate)
 
     def _slot_center_tray_local(self, color: BlockColor) -> tuple[float, float]:
-        """槽心在托盘局部系的坐标。"""
+        """槽心在托盘局部系的坐标（列向 pitch_x 85 / 行向 pitch_y 75，实测口径）。
+
+        行号沿 +y 增长：row0（SLOT_COLORS 前三 = 红黄蓝）在 −y 近排、row1（橙绿紫）
+        在 +y 远排——2026-09-27 实测摆盘（机器人系 y 小 = 近排红黄蓝）。
+        """
         index = SLOT_COLORS.index(color)
         col, row = index % 3, index // 3
-        return ((col - 1) * self.pitch, (0.5 - row) * self.pitch)
+        return ((col - 1) * self.pitch_x, (row - 0.5) * self.pitch_y)
 
     def slot_center(self, color: BlockColor) -> tuple[float, float]:
         """槽心在工作台局部系的坐标（托盘局部系 → 工作台局部系纯 yaw 刚体变换，委托 coords）。"""

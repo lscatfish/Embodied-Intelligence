@@ -456,8 +456,8 @@ async def _sample_colors(ns) -> None:
 
 
 def _assert_slot_grid_truth(world) -> None:
-    """世界真值自检：槽心 2×3 网格（pitch 0.085，托盘局部系恒成立，任意 yaw）。"""
-    pitch = world.tray.pitch
+    """世界真值自检：槽心 2×3 网格（列 85 / 行 75，托盘局部系恒成立，任意 yaw）。"""
+    pitch_x, pitch_y = world.tray.pitch_x, world.tray.pitch_y
     c, s = math.cos(world.tray.yaw), math.sin(world.tray.yaw)
     for color in SLOT_COLORS:
         lx, ly = world.tray.slot_center(color)
@@ -465,7 +465,7 @@ def _assert_slot_grid_truth(world) -> None:
         back_x, back_y = world.base_to_table(bx, by)
         assert math.isclose(back_x, lx, abs_tol=1e-9) and math.isclose(back_y, ly, abs_tol=1e-9), "槽心 round-trip 失败"
         i = SLOT_COLORS.index(color)
-        gx, gy = ((i % 3 - 1) * pitch, (0.5 - i // 3) * pitch)
+        gx, gy = ((i % 3 - 1) * pitch_x, (i // 3 - 0.5) * pitch_y)
         dx, dy = lx - world.tray.x, ly - world.tray.y
         tlx, tly = c * dx + s * dy, -s * dx + c * dy
         assert math.isclose(tlx, gx, abs_tol=1e-9) and math.isclose(tly, gy, abs_tol=1e-9), (
@@ -681,8 +681,8 @@ def _block_top_frame_margins(ns, station_waypoint: str, tray_local: tuple[float,
 def _slot_base_at(world, tray_local: tuple[float, float, float], color: BlockColor) -> tuple[float, float]:
     """任意托盘位姿（工作台局部系 x/y/yaw）下槽心基系坐标。"""
     i = SLOT_COLORS.index(color)
-    pitch = world.tray.pitch
-    lx, ly = ((i % 3 - 1) * pitch, (0.5 - i // 3) * pitch)
+    pitch_x, pitch_y = world.tray.pitch_x, world.tray.pitch_y
+    lx, ly = ((i % 3 - 1) * pitch_x, (0.5 - i // 3) * pitch_y)
     c, s = math.cos(tray_local[2]), math.sin(tray_local[2])
     rx, ry = c * lx - s * ly, s * lx + c * ly
     return world.table_to_base(tray_local[0] + rx, tray_local[1] + ry)

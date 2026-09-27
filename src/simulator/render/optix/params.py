@@ -118,13 +118,13 @@ _TRAY_PRINT_INK_SRGB = 0x4F4F4F
 _WRIST_EMISSION_SCALE = 0.0225
 
 # 贴纸标量 roughness（2026-09 渲染对齐真机）：覆膜半光打印件——与 print_mottle
-# v2 roughness 贴图相乘（标量 × 贴图，glTF 语义与 WebGL 同口径）→ 有效 ≈0.56
+# v2 roughness 贴图相乘（标量 × 贴图，glTF 语义与 WebGL 同口径）→ 有效 ≈0.70
 # 缎面，微表面高光随视角/高度移动。强度上限由九色锁色红线定：0.55 档绿块顶
 # S=79 贴检测门 S≥80、0.62 档紫块顶 V=157 出判别中段 (80,155)——双向洗白都
 # 来自宽域白光光泽，标量 0.70 收敛宽域光泽、细闪靠贴图微起伏（std 0.15）保留。
 # 与 JS scene/entities.js STICKER_ROUGHNESS 跨语言镜像（test_params.py 锁一致）；
 # 槽色块是哑光打印件，保持 Lambertian 退化组
-_BLOCK_STICKER_ROUGHNESS = 0.70
+_BLOCK_STICKER_ROUGHNESS = 0.88
 
 
 def _srgb_to_linear(channel: float) -> float:

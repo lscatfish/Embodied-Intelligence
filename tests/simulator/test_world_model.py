@@ -891,7 +891,7 @@ def test_snapshot_external_schema_unchanged() -> None:
     assert set(th["suction"]) == {"mount", "axis", "rest_length", "tip_radius", "tip_base"}
     for block in snap["blocks"]:
         assert set(block) == {"color", "x", "y", "yaw", "state"}
-    assert set(snap["tray"]) == {"x", "y", "yaw", "slot_pitch", "slots"}
+    assert set(snap["tray"]) == {"x", "y", "yaw", "slot_pitch", "slot_pitch_y", "slots"}
     for slot in snap["tray"]["slots"]:
         assert set(slot) == {"color", "x", "y"}
     for card in snap["task_cards"]:
@@ -956,9 +956,10 @@ def test_panel_view_tray_taskcard_geometry() -> None:
     view = world.panel_view()
     # tray：局部系位姿 + 槽位 + 基系 3D 位姿（板心 = 台面上 thickness/2）
     tray = view["tray"]
-    assert set(tray) == {"x", "y", "yaw", "slot_pitch", "slots", "pose3d"}
+    assert set(tray) == {"x", "y", "yaw", "slot_pitch", "slot_pitch_y", "slots", "pose3d"}
     assert (tray["x"], tray["y"], tray["yaw"]) == (world.tray.x, world.tray.y, world.tray.yaw)
-    assert tray["slot_pitch"] == world.tray.pitch
+    assert tray["slot_pitch"] == world.tray.pitch_x
+    assert tray["slot_pitch_y"] == world.tray.pitch_y
     assert len(tray["slots"]) == 6
     bx, by = world.table_to_base(world.tray.x, world.tray.y)
     qw, qx, qy, qz = rpy_to_quaternion(0.0, 0.0, world.table_yaw_to_base(world.tray.yaw))

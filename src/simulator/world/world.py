@@ -1526,7 +1526,8 @@ class SimWorld:
                     "x": self.tray.x,
                     "y": self.tray.y,
                     "yaw": self.tray.yaw,
-                    "slot_pitch": self.tray.pitch,
+                    "slot_pitch": self.tray.pitch_x,
+                    "slot_pitch_y": self.tray.pitch_y,
                     "slots": [
                         {"color": color.value, "x": xy[0], "y": xy[1]} for color, xy in self.tray.slot_centers().items()
                     ],
@@ -1603,7 +1604,8 @@ class SimWorld:
                 x=self.tray.x,
                 y=self.tray.y,
                 yaw=self.tray.yaw,
-                pitch=self.tray.pitch,
+                pitch_x=self.tray.pitch_x,
+                pitch_y=self.tray.pitch_y,
                 slots=tuple((color.value, xy[0], xy[1]) for color, xy in self.tray.slot_centers().items()),
                 pose3d=(tray_bx, tray_by, plate.thickness / 2.0, tray_qw, tray_qx, tray_qy, tray_qz),
             ),

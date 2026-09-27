@@ -83,7 +83,8 @@ class TraySnapshot:
     x: float
     y: float
     yaw: float
-    pitch: float
+    pitch_x: float
+    pitch_y: float
     slots: tuple[tuple[str, float, float], ...]  # (槽色 id, 局部系 x, y)
     pose3d: tuple[float, float, float, float, float, float, float]
 
@@ -209,7 +210,8 @@ class WorldRenderSnapshot:
                 "x": self.tray.x,
                 "y": self.tray.y,
                 "yaw": self.tray.yaw,
-                "slot_pitch": self.tray.pitch,
+                "slot_pitch": self.tray.pitch_x,
+                "slot_pitch_y": self.tray.pitch_y,
                 "slots": [{"color": color, "x": xy[0], "y": xy[1]} for color, *xy in self.tray.slots],
                 "pose3d": {
                     "x": self.tray.pose3d[0],
