@@ -1090,10 +1090,14 @@ async def static_decoy_red(ns, res) -> None:
 
 # 分裂视野 + 同色干扰（用户 2026-09-27 追问：红槽与红块分布在两个观察位，
 # 找红槽时先到哪个位、会发生什么）
+# 满额卡（用户要求全步测完）：5 入槽——同色干扰物占掉红块，6 入槽数学上排不满；
+# 叠放步的青块不在 chain rig（属 finals rig，f1_finals_single_stack 已覆盖全链）
 _SPLIT_CARD = (
     AssemblyTask(seq=1, block_color="蓝", target_kind="tray", target_color="红"),
     AssemblyTask(seq=2, block_color="橙", target_kind="tray", target_color="蓝"),
     AssemblyTask(seq=3, block_color="黄", target_kind="tray", target_color="橙"),
+    AssemblyTask(seq=4, block_color="绿", target_kind="tray", target_color="紫"),
+    AssemblyTask(seq=5, block_color="紫", target_kind="tray", target_color="绿"),
 )
 
 
@@ -1151,7 +1155,7 @@ async def split_visibility_red(ns, res) -> None:
                 "（主位干扰红块冒充红槽/放错槽）"
             )
     completed = _completed(outcomes)
-    res.summary.append(f"SPLIT: 分裂视野+主位同色干扰，完成 {len(completed)}/3")
+    res.summary.append(f"SPLIT: 分裂视野+主位同色干扰，完成 {len(completed)}/5（满额：干扰物占红）")
 
 
 SCENARIOS: dict[str, dict] = {
