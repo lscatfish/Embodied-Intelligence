@@ -23,7 +23,16 @@ from pathlib import Path
 
 REAL_BACKUP = Path("runtime_config-backup-20260928")
 SIM_COPY = Path("data/sim_runtime_0927")
-FILES = ("waypoints.json", "calibration/camera_model.json")
+# 颜色档案四站位（主+子）：仿真口径 = 仿真内经生产采样链重采（2026-09-28），
+# 实机口径 = 9/27 上午实机采样（备份原样）
+FILES = (
+    "waypoints.json",
+    "calibration/camera_model.json",
+    "calibration/colors/target_area_obs.json",
+    "calibration/colors/target_sub_1.json",
+    "calibration/colors/source_area_obs.json",
+    "calibration/colors/source_sub_1.json",
+)
 
 
 def switch(target: str) -> None:
@@ -38,7 +47,10 @@ def switch(target: str) -> None:
 
     w = json.loads((Path("runtime_config") / "waypoints.json").read_text(encoding="utf-8"))
     z = w["target_area_obs"]["z"]
-    print(f"自检 target_area_obs z={z:.4f} → " + ("仿真口径 ✓（台面 z=0）" if abs(z - 0.3211) < 0.001 else "实机口径 ✓（桌面 +66.5mm）"))
+    print(
+        f"自检 target_area_obs z={z:.4f} → "
+        + ("仿真口径 ✓（台面 z=0）" if abs(z - 0.3211) < 0.001 else "实机口径 ✓（桌面 +66.5mm）")
+    )
 
 
 if __name__ == "__main__":
