@@ -527,6 +527,145 @@ async def split_mirror_7blocks(ns, res) -> None:
     res.summary.append(f"SPLITM7: 镜像分裂七块全成——六槽排满 + 青叠红（XY {stack_err * 1000:.2f}mm）")
 
 
+# ═══ 4+2 分裂同色危险家族（用户 2026-09-27 赛前夜点单：多组同色机关全过验证） ═══
+# 板摆法实测只有两种可行（探针扫 35 组：2+4 结构挂载位盖不全，会有槽两站都看不到）：
+#   A 板（yaw0, −0.060/+0.105）：主位 {橙,黄,蓝,紫}，红+绿槽挂载位-only
+#   B 板（yaw180, −0.060/0）：主位 {红,橙,蓝,绿}，黄+紫槽挂载位-only
+# 家族 = 板 × 同色机关（块先入主位槽后找同色挂载位槽 / 块入挂载位槽后找同色主位槽 /
+# 双挂载位同框同色）× 颜色。全部：板开局摆好全程不动、块源区正常散摆（开局就抓）、
+# 六槽排满 + 第 7 步青叠在同色块头上、orchestrator 语音全链零探针。
+
+
+def _make_split_hazard(*, offset, yaw, wide_pair, steps, support_color):
+    """4+2 分裂同色危险家族工厂：steps = [(源块中文, 目标槽中文) × 6]。"""
+
+    async def _run(ns, res) -> None:
+        stack = ns
+        world = stack.rig.world
+        all_colors = [c.value for c in SLOT_COLORS]
+        tray_local = _tray_local_at(stack, offset, yaw)
+        main_vis = _visible_slot_colors(stack, TARGET_AREA_OBS, tray_local)
+        wide_vis = _visible_slot_colors(stack, "target_sub_1", tray_local)
+        assert len(main_vis) == 4 and set(wide_vis) >= set(all_colors) - set(main_vis), (
+            f"板契约破坏：main={sorted(main_vis)} wide={sorted(wide_vis)}"
+        )
+        assert sorted(set(all_colors) - set(main_vis)) == sorted(wide_pair), (
+            f"wide-only 对 {sorted(set(all_colors) - set(main_vis))} ≠ 预期 {sorted(wide_pair)}"
+        )
+        world.set_tray_pose(tray_local[0], tray_local[1], tray_local[2])
+        world.step(10)
+        res.summary.append(f"契约：主位 {sorted(main_vis)}（4/6） wide-only {sorted(wide_pair)}")
+
+        expected = {src: dst for src, dst in steps}
+        card = [
+            AssemblyTask(seq=i + 1, block_color=src, target_kind="tray", target_color=dst)
+            for i, (src, dst) in enumerate(steps)
+        ]
+        card.append(AssemblyTask(seq=7, block_color="青", target_kind="block", target_color=support_color))
+        res.summary.append("卡：" + " / ".join(f"{s}→{d}" for s, d in steps) + f" / 青叠{support_color}")
+
+        images_before = set(stack.image_dir.glob("00_*"))
+        stack.ctx.ai = _mock_ai_with(card)
+        async with drive_orchestrator(stack.orch):
+            await stack.speech.emit_wakeup()
+            assert stack.orch.state is AgentState.WAITING
+            await stack.speech.emit_asr("开始装配")
+            await wait_until(
+                lambda: (
+                    any(stack.evidence_dir.glob("report_task2_*"))
+                    and stack.orch.state in (AgentState.IDLE, AgentState.ERROR)
+                ),
+                timeout=480.0,
+            )
+        assert set(stack.image_dir.glob("00_*")) - images_before, "CAPTURE 未到达仿真（无新渲染图）"
+        for module, action, data in stack.recorder.entries:
+            if any(k in action for k in ("search", "preferred")):
+                res.summary.append(f"[log] {module}/{action}: {data[:130]}")
+
+        report = _load_report(stack.evidence_dir)
+        if not any(f.endswith("task_done.wav") for f in stack.speech.files):
+            logs = [f"{m}.{a}: {d}" for m, a, d in stack.recorder.entries]
+            raise AssertionError(
+                "任务未全成功：\n"
+                + json.dumps(report, ensure_ascii=False, indent=2)
+                + "\n=== 全量日志 ===\n"
+                + "\n".join(logs)
+                + "\n=== 播报 ===\n"
+                + "\n".join(stack.speech.spoken)
+            )
+
+        _assert_placed_accuracy(world, expected)
+        support = next(b for b in world.blocks if b.color.value == to_en(support_color).lower())
+        support_pose = world.block_pose(support)
+        cyan = next(b for b in world.blocks if b.color is BlockColor.CYAN)
+        cyan_pose = world.block_pose(cyan)
+        assert abs((cyan_pose.z - support_pose.z) - DEFAULT_BLOCK_HEIGHT) < 0.002, (
+            f"青底高未贴{support_color}顶：差 {(cyan_pose.z - support_pose.z) * 1000:.2f}mm"
+        )
+        stack_err = math.hypot(cyan_pose.x - support_pose.x, cyan_pose.y - support_pose.y)
+        assert stack_err < 0.003, f"青与{support_color} XY 偏差 {stack_err * 1000:.2f}mm 超 3mm"
+        assert report["success"] is True and report["completed"] == 7, "整卡 7 步未全完成"
+        res.summary.append(
+            f"家族成员全成：六槽排满 + 青叠{support_color}（XY {stack_err * 1000:.2f}mm，"
+            f"{support_color}块在{expected[support_color]}槽）"
+        )
+
+    return _run
+
+
+# A 板（红+绿挂载位-only）三组：red_A = 版本一的 7 步满额版（红块先入主位蓝槽）
+split_hazard_red_a = _make_split_hazard(
+    offset=(-0.060, 0.105),
+    yaw=0.0,
+    wide_pair=("red", "green"),
+    steps=[("红", "蓝"), ("绿", "红"), ("橙", "黄"), ("黄", "橙"), ("蓝", "紫"), ("紫", "绿")],
+    support_color="红",
+)
+split_hazard_green_a = _make_split_hazard(
+    offset=(-0.060, 0.105),
+    yaw=0.0,
+    wide_pair=("red", "green"),
+    steps=[("绿", "黄"), ("橙", "绿"), ("红", "蓝"), ("蓝", "紫"), ("紫", "橙"), ("黄", "红")],
+    support_color="绿",
+)
+split_cross_red_green_a = _make_split_hazard(
+    offset=(-0.060, 0.105),
+    yaw=0.0,
+    wide_pair=("red", "green"),
+    steps=[("红", "绿"), ("蓝", "红"), ("橙", "黄"), ("黄", "橙"), ("紫", "蓝"), ("绿", "紫")],
+    support_color="红",
+)
+# B 板（黄+紫挂载位-only）四组
+split_hazard_yellow_b = _make_split_hazard(
+    offset=(-0.060, 0.0),
+    yaw=180.0,
+    wide_pair=("yellow", "purple"),
+    steps=[("黄", "蓝"), ("橙", "黄"), ("红", "绿"), ("绿", "红"), ("蓝", "紫"), ("紫", "橙")],
+    support_color="黄",
+)
+split_hazard_purple_b = _make_split_hazard(
+    offset=(-0.060, 0.0),
+    yaw=180.0,
+    wide_pair=("yellow", "purple"),
+    steps=[("紫", "橙"), ("黄", "紫"), ("红", "绿"), ("绿", "红"), ("蓝", "黄"), ("橙", "蓝")],
+    support_color="紫",
+)
+split_hazard_blue_b = _make_split_hazard(
+    offset=(-0.060, 0.0),
+    yaw=180.0,
+    wide_pair=("yellow", "purple"),
+    steps=[("蓝", "紫"), ("橙", "蓝"), ("红", "绿"), ("绿", "红"), ("黄", "橙"), ("紫", "黄")],
+    support_color="蓝",
+)
+split_cross_yellow_purple_b = _make_split_hazard(
+    offset=(-0.060, 0.0),
+    yaw=180.0,
+    wide_pair=("yellow", "purple"),
+    steps=[("黄", "紫"), ("红", "黄"), ("橙", "蓝"), ("绿", "红"), ("蓝", "绿"), ("紫", "橙")],
+    support_color="黄",
+)
+
+
 # ═══ 标定链场景（e×旋转误差归因；共享 chain rig，逐场景全新标定） ═══
 
 
@@ -1493,5 +1632,40 @@ SCENARIOS: dict[str, dict] = {
         desc="镜像分裂七块：红槽进主位组、两槽 wide-only、红块源区子位-only；红→wide 槽起步六槽排满 + 青叠红块（orchestrator 全链，无探针）",
         rig="finals",
         fn=split_mirror_7blocks,
+    ),
+    "split_hazard_red_a": dict(
+        desc="4+2 家族 A 板（红绿挂载位-only）：红块先入主位蓝槽→找红槽（主位先看+排除+搜索）；版本一 7 步满额版",
+        rig="finals",
+        fn=split_hazard_red_a,
+    ),
+    "split_hazard_green_a": dict(
+        desc="4+2 家族 A 板：绿块先入主位黄槽→找绿槽（挂载位-only）",
+        rig="finals",
+        fn=split_hazard_green_a,
+    ),
+    "split_cross_red_green_a": dict(
+        desc="4+2 家族 A 板交叉：红块入挂载位绿槽→找红槽（双挂载位同框同色排除）",
+        rig="finals",
+        fn=split_cross_red_green_a,
+    ),
+    "split_hazard_yellow_b": dict(
+        desc="4+2 家族 B 板（黄紫挂载位-only）：黄块先入主位蓝槽→找黄槽",
+        rig="finals",
+        fn=split_hazard_yellow_b,
+    ),
+    "split_hazard_purple_b": dict(
+        desc="4+2 家族 B 板：紫块先入主位橙槽→找紫槽",
+        rig="finals",
+        fn=split_hazard_purple_b,
+    ),
+    "split_hazard_blue_b": dict(
+        desc="4+2 家族 B 板：蓝块入挂载位紫槽→找蓝槽（主位组槽，首选位挂载位先看）",
+        rig="finals",
+        fn=split_hazard_blue_b,
+    ),
+    "split_cross_yellow_purple_b": dict(
+        desc="4+2 家族 B 板交叉：黄块入挂载位紫槽→找黄槽（双挂载位同框同色排除）",
+        rig="finals",
+        fn=split_cross_yellow_purple_b,
     ),
 }
