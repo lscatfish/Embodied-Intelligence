@@ -326,7 +326,7 @@ class TestAssemblyTask:
         assert "GRIP" not in robot.commands
         await ctx.announcer.wait_idle()
         assert any("缺失" in s for s in ctx.speech.spoken)
-        assert any("装配失败" in s and "成功0步" in s for s in ctx.speech.spoken)
+        assert any("装配未完成" in s and "成功0步" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
     async def test_tray_missing_skipped_before_block_visit(self, tmp_path):
@@ -524,7 +524,7 @@ class TestTaskRunReport:
         assert report["completed"] == 0
         assert any(a.kind is TaskActivityKind.TASK_FAILED for a in gui.activities)
         await ctx.announcer.wait_idle()
-        assert any("装配失败" in s and "成功0步" in s for s in ctx.speech.spoken)
+        assert any("装配未完成" in s and "成功0步" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
     async def test_block_target_unsupported_fails_without_motion(self, tmp_path):

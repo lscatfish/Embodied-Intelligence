@@ -162,7 +162,8 @@ async def test_different_color_visible_tray_is_failed_and_protected():
     # 失败步只发 step_failed，不发 step_completed（旧 push_progress 语义收编，issue #393）
     assert [a.kind for a in gui.activities] == [TaskActivityKind.STEP_STARTED, TaskActivityKind.STEP_FAILED]
     await ctx.announcer.wait_idle()
-    assert any("放置异常" in text for text in ctx.speech.spoken)
+    # 决赛裁决（2026-09-28）：失败步播报中性收尾（执行完毕），细节走日志
+    assert any("执行完毕" in text for text in ctx.speech.spoken)
     assert any("复测异常" in message for _, _, message in ctx.log_recorder.logs)
     assert not any("完成" in message for _, _, message in ctx.log_recorder.logs)
 
