@@ -897,7 +897,16 @@ def _nudge_block_action(ns, color_en: str, offset_base: tuple[float, float], yaw
 async def r2_source_partial_search(ns, res) -> None:
     """R2 源区拍不全 + 步间块扰动：红/绿两块推出主位帧（子站位可见，投影契约锁）；
     seq5 抓取前裁判把黄块挪位换角 −35°——补源区搜索恢复（find_missing_block 遍历
-    子站位，S 系列只测过目标区）与块角重检的空档。"""
+    子站位，S 系列只测过目标区）与块角重检的空档。
+
+    ⚠️ 已知业务暴露哨兵（2026-09-30 用户裁决保留为测试特质，勿当回归修测试）：
+    红步当前整步虚报 completed（红块全程未动、黄槽空、复测竟通过）——根因
+    [#1955](https://github.com/lscatfish/Embodied-Intelligence/issues/1955) 双环缺口：
+    ①空抓不拦截（pick_at 在 grip() 后无持有确认恒 return True——真机无真空
+    传感器、Lua 端盲等的设计缺口）②复检误判（把画面中红物当成已放红块）。
+    本场景保持红 = 该漏洞的回归哨兵；#1955 修复后应自然转绿，届时本注明一并
+    删除。绿块同路径（主位外子站位找块）真实入槽 ✓——触发差异仅在红步复检
+    误判条件。"""
     _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=_ROT45_DEG)
     _push_source_block(ns, BlockColor.RED, (-0.135, 0.06), 45.0)
     _push_source_block(ns, BlockColor.GREEN, (-0.135, -0.06), -45.0)
@@ -905,6 +914,7 @@ async def r2_source_partial_search(ns, res) -> None:
     out_of_main = [color for color, seen in stations.items() if "source_area_obs" not in seen]
     assert out_of_main, "R2：所有块主位全见——源区拍不全条件未成立"
     res.summary.append(f"R2 契约：主位外块 {out_of_main}；各块可见站位 {stations}")
+    res.summary.append("R2 已知暴露哨兵：红步虚报 completed = #1955 空抓不拦截+复检误判（修复后转绿）")
     judge = {5: (_nudge_block_action(ns, "yellow", (-0.11, 0.02), -35.0),)}
     outcomes, _report = await run_card(ns, "r2_source_partial", SIX_PLUS_ZERO, judge=judge)
     _assert_card_honest(ns, outcomes, ns.rig.world, "R2")
@@ -1188,7 +1198,8 @@ SCENARIOS: dict[str, dict] = {
         desc="托盘建图前 45°：槽角检出 + 放置对正", rig="chain", fn=s1a_tray_rotation_before_mapping
     ),
     "r2_source_partial": dict(
-        desc="鲁棒性：源区拍不全（红/绿出主位，子站位可见）+ 步间裁判搬块换位换角",
+        desc="鲁棒性：源区拍不全（红/绿出主位，子站位可见）+ 步间裁判搬块换位换角"
+        "【已知暴露哨兵：红步虚报 completed = #1955 空抓不拦截，修复后转绿】",
         rig="chain",
         fn=r2_source_partial_search,
     ),
