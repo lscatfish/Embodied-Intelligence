@@ -17,7 +17,6 @@
 - `test_frame_source.py` — `FrameSource` Protocol、VM 适配器生命周期委托、采图注册表与非法 VM 检测/MVS 采图组合。
 - `test_mvs_capture.py` — MVS 选机纯规则与 `MvsFrameSource` L1：线程卸载、原子 JPEG 发布、失败清理、探活/关闭/热更新目录；fake 仅替代厂商 SDK I/O。
 - `test_calibration_api.py` — GUI 多高度标定 API：homography 会话 REST 面、anchor 校验、会话 jog、完整会话流（扫点 → finish → table → 发布，testkit 假检测按投影 oracle 按当帧臂位姿生成像素）、plane 标定 API、tip touch。
-- `test_calibration_dataset.py` — calibration_20260731 真机标定集重放：labels.json 点对重放 calibrate 对齐当时落盘结果（8 点/9 点 N 点泛化真机数据）+ skipped 照片检测负样本回归；数据缺失整体跳过。
 - `test_color_arbitration.py` — 跨色同块仲裁（#1871）：L0 距离数学（色相环形/S/V 线性/并列裁决，期望值取 2026-09-19 真机实测粉/红/青 HSV）+ L1 detect_multi 接线（同块跨色认领裁输家、分立块零行为）；同文件锁用户断言制入库的 API 行为在 test_color_calib_api.py。
 - `test_color_calib_api.py` — 颜色标定 REST API 完整链路（TestClient 进程内）：拍照取候选 → 提交采样 → 查档案 → 删样本。
 - `test_color_profile.py` — `sample_color_region` 纯函数 + 采样合并 + `ColorProfileStore` 持久化。
@@ -25,7 +24,6 @@
 - `test_detect_colors.py` — detect_colors 一图多色：一次拍照一次 imread 的多色入口（多色入口只调一次、各色共用同图），各色结果与逐色 detect_with_evidence 等价（站位外循环建图的视觉层支撑）。
 - `test_detection_service.py` — `DetectionService` 策略行为矩阵：仅档案/无档案回退默认/仅默认/并集去重/过期档案警告/多色共享（detect_multi 逐色等价 + 档案状态 + 旁路告警语义保持；同块跨色仲裁见 test_color_arbitration.py）。
 - `test_grid_shapes.py` — N 点标定网格形状：GridShape 对象体系、start shape 参数、形状端点；多高度会话下按 per-tier 点数推进游标/越界/收尾。
-- `test_homography_calibration.py` — 九点标定流程 + 持久化精度。
 - `test_image_selector.py` — `latest_capture_image` 选择器 L0 单测（issue #1029 收敛后唯一锁定点）：不存在/空目录与非拍照文件忽略 → None、按拍照文件名取全局最新（.jpeg/.jpg 并存亦取最新）、接受 str 路径。
 - `test_issue141_washed_colors.py` — gamma 洗白双绿识别回归：低饱和绿托盘样本可采可入库全图双命中零误检、默认路径自适应 S 增强兜底、增强开关只作用于洗白图。
 - `test_measure_placement.py` — `measure_placement` 落槽测量（生产放置确认与补偿学习共用唯一落槽语义）：统一双帧复核、最近点消歧、槽位容差判定、exclude_near 排除收编、解算平面语义（存档齐备 = `PLANE_SLOT_BLOCK_TOP` 已知平面，缺省窗口期降级估高）。
@@ -33,7 +31,7 @@
 - `test_opencv_colors.py` — 全 6 色检测：单色检出、一图多目标、噪声鲁棒。
 - `test_opencv_detector_profile.py` — 检测器 profile 模式：HSV 范围并集 + 面积窗口驱动检测，缺省行为不变。
 - `test_opencv_smoke.py` — OpenCV 后端端到端冒烟：合成模型发布进 store，真实检测链路把红色方块解回已知世界坐标。
-- `test_opencv_tracer.py` — tracer bullet：红块检测 → 单应 → 世界坐标端到端（ColorDetector/HomographyModel/DetectBackend 三层）。
+- `test_opencv_tracer.py` — tracer bullet：红块检测 + backend 检测端到端（ColorDetector 单元 + OpenCVDetectBackend detect/detect_with_evidence 合成链路；旧 HomographyModel 层已随孤儿模块退役，规范角数学下沉 robot_protocol）。
 - `test_review_fixes.py` — 检测 async to_thread、全局相机模型位移吸收（只留朝向闸 ≤1°，z 为逐检测估高）、标定真实检测接入。
 - `test_selection_evidence.py` — 视觉定位详细结果：最终选择与业务消歧同源（find_tray_detailed 暴露同色排除与所选候选一致）、颜色标定可用性跟随后端类型。
 - `test_service_opencv.py` — VisionService OpenCV 集成：适配器输出绝对坐标米、槽/方块平面语义分流（槽底存档平面 vs 逐检测估高）、模型未就绪显式 CalibrationNotReadyError。

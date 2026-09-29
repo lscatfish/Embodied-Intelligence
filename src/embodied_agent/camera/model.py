@@ -277,7 +277,7 @@ class GlobalCameraModel:
     ) -> float:
         """4 角点像素 → 世界系规范角（度，[-45°, 45°)；mod-90 折叠 + 4θ 圆平均）。
 
-        规范角数学是 HomographyModel 与本模型共用的任务域原语，单一实现见
+        规范角数学是各相机模型共用的任务域原语，单一实现见
         robot_protocol.placement_math.canonical_angle_from_corners（issue #386
         口径，#717 下沉底座）。
         """
