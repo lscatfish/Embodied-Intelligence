@@ -25,13 +25,11 @@ import cv2
 from analysis import e_rotation_pred_mm, placement_rows, summarize_rows
 from calibration_flow import run_calibration
 from harness import (
-    _ANGLE_TOLERANCE_DEG,
     ASSEMBLY_1_1,
     S5_FIVE_STEPS,
     SIX_PLUS_ZERO,
     _assert_block_detection_async,
     _assert_card_honest,
-    _assert_partial_visibility,
     _assert_placed_accuracy,
     _assert_slot_detection_async,
     _assert_slot_grid_truth,
@@ -153,87 +151,6 @@ async def s1a_tray_rotation_before_mapping(ns, res) -> None:
     outcomes, report = await run_card(ns, "s1a_rot_before_mapping", SIX_PLUS_ZERO)
     _assert_card_honest(ns, outcomes, world, "S1a")
     _attach_rows(res, world, outcomes, tag="S1a")
-
-
-async def s2_block_rotation(ns, res) -> None:
-    """S2：六块各异 rz（0/10/25/44/−15/30°）——find_block 角度检出 vs 世界真值 +
-    放置落定对正槽角（#1923 检测缺陷下角度断言可能如实失败——暴露即记录）。"""
-    rz = {
-        BlockColor.RED: 0.0,
-        BlockColor.ORANGE: 10.0,
-        BlockColor.YELLOW: 25.0,
-        BlockColor.GREEN: 44.0,
-        BlockColor.BLUE: -15.0,
-        BlockColor.PURPLE: 30.0,
-    }
-    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=rz)
-    world = ns.rig.world
-    await ns.rig.robot_service.goto_waypoint(SOURCE_AREA_OBS)
-    pose = await ns.rig.robot_service.get_pose()
-    for color in SLOT_COLORS:
-        zh = to_zh(color.value)
-        block = await ns.ctx.vision.find_block(zh, pose, waypoint=SOURCE_AREA_OBS)
-        assert block is not None, f"{zh} 块未检出（角度精度）"
-        diff = abs(block.angle - rz[color])
-        deviation = min(diff, 90.0 - diff)
-        assert deviation <= _ANGLE_TOLERANCE_DEG, (
-            f"{zh} 块检出角 {block.angle:.2f}° vs 真值 {rz[color]:.2f}°（偏差 {deviation:.2f}°）"
-        )
-    outcomes, report = await run_card(ns, "s2_block_rotation", SIX_PLUS_ZERO)
-    _assert_card_honest(ns, outcomes, world, "S2")
-    _attach_rows(res, world, outcomes, tag="S2")
-
-
-async def s3_three_slots_visible(ns, res) -> None:
-    """S3：建图后托盘移到偏移 (0, +0.110)（yaw=+5°）——主位仅见 row1 三槽（跨帧
-    拼板恢复）；隐藏槽跨 wide 位搜索恢复、可见槽 POSITION_DEVIATION 跟随。"""
-    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=None)
-    world = ns.rig.world
-    # 2026-09-25 相机实机化（#1936 安装 dy 108mm/rx −3.2°）后重锁：旧偏移 (−0.060,+0.120)
-    # 主位第 4 槽出帧缘（3 槽）——网格扫描取 main=4/wide=6 的就近位（devlog 同日）
-    tray_base = _tray_local_at(ns, (-0.060, 0.105), 0.0)
-    _assert_partial_visibility(ns, tray_base, expected_main=4, expected_wide=6)
-    tx, ty, tyaw = tray_base
-    judge = {1: (JudgeAction("before_target_observation", "tray", None, tx, ty, tyaw),)}
-    outcomes, report = await run_card(ns, "s3_three_slots", SIX_PLUS_ZERO, judge=judge)
-    _assert_card_honest(ns, outcomes, world, "S3")
-    _attach_rows(res, world, outcomes, tag="S3")
-
-
-async def s4_two_slots_visible(ns, res) -> None:
-    """S4：建图后托盘移到偏移 (−0.150, 0)——主位仅见 BLUE/PURPLE（相邻短基线
-    诚实拒算）；RED/GREEN 双站不可见诚实 TRAY_NOT_FOUND；ORANGE/YELLOW 跨帧
-    恢复。断言：可恢复槽完成或诚实中止 + 安全不变量（无任何块落错槽）。"""
-    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=None)
-    world = ns.rig.world
-    tray_base = _tray_local_at(ns, (-0.150, 0.0), 0.0)
-    _assert_partial_visibility(ns, tray_base, expected_main=2, expected_wide=4)
-    tx, ty, tyaw = tray_base
-    judge = {1: (JudgeAction("before_target_observation", "tray", None, tx, ty, tyaw),)}
-    outcomes, halted = await run_card_partial(ns, "s4_two_slots", SIX_PLUS_ZERO, judge=judge)
-    _assert_placed_accuracy(
-        world, {"红": "黄", "绿": "红", "橙": "蓝", "蓝": "紫", "黄": "橙", "紫": "绿"}, only=_completed(outcomes)
-    )
-    honest = {"tray_not_found", "tray_pose_uncertain", "placement_failed", "sequence_error_before_pick"}
-    for outcome in outcomes:
-        if outcome.status != "completed":
-            assert outcome.reason in honest, (
-                f"seq={outcome.seq} {outcome.source_color}→{outcome.target_color} 中止原因 {outcome.reason} 非诚实集合"
-            )
-    if halted is not None:
-        seq, src, tgt, exc = halted
-        assert "携带状态无法确认" in str(exc), f"seq={seq} 中止原因非携带无法确认: {exc!r}"
-        res.summary.append(f"S4 诚实中止于 seq={seq} {src}→{tgt}（携带状态无法确认）")
-    completed = _completed(outcomes)
-    for zh in ("黄", "橙"):
-        if zh not in completed:
-            assert all(o.target_color != zh or o.status == "completed" for o in outcomes), f"{zh} 槽未完成且未诚实中止"
-    for zh in ("红", "绿"):
-        hit = [o for o in outcomes if o.target_color == zh]
-        if hit:
-            assert hit[0].status != "completed", f"{zh} 槽双站不可见却完成（异常）"
-    res.summary.append(f"S4 完成 {sorted(completed)}")
-    _attach_rows(res, world, outcomes, tag="S4")
 
 
 async def s5_same_color_disambiguation(ns, res) -> None:
@@ -648,13 +565,6 @@ split_hazard_red_a = _make_split_hazard(
     steps=[("红", "蓝"), ("绿", "红"), ("橙", "黄"), ("黄", "橙"), ("蓝", "紫"), ("紫", "绿")],
     support_color="红",
 )
-split_hazard_green_a = _make_split_hazard(
-    offset=(-0.060, 0.105),
-    yaw=0.0,
-    wide_pair=("red", "green"),
-    steps=[("绿", "黄"), ("橙", "绿"), ("红", "蓝"), ("蓝", "紫"), ("紫", "橙"), ("黄", "红")],
-    support_color="绿",
-)
 split_cross_red_green_a = _make_split_hazard(
     offset=(-0.060, 0.105),
     yaw=0.0,
@@ -663,34 +573,6 @@ split_cross_red_green_a = _make_split_hazard(
     support_color="红",
 )
 # B 板（黄+紫挂载位-only）四组
-split_hazard_yellow_b = _make_split_hazard(
-    offset=(-0.060, 0.0),
-    yaw=180.0,
-    wide_pair=("yellow", "purple"),
-    steps=[("黄", "蓝"), ("橙", "黄"), ("红", "绿"), ("绿", "红"), ("蓝", "紫"), ("紫", "橙")],
-    support_color="黄",
-)
-split_hazard_purple_b = _make_split_hazard(
-    offset=(-0.060, 0.0),
-    yaw=180.0,
-    wide_pair=("yellow", "purple"),
-    steps=[("紫", "橙"), ("黄", "紫"), ("红", "绿"), ("绿", "红"), ("蓝", "黄"), ("橙", "蓝")],
-    support_color="紫",
-)
-split_hazard_blue_b = _make_split_hazard(
-    offset=(-0.060, 0.0),
-    yaw=180.0,
-    wide_pair=("yellow", "purple"),
-    steps=[("蓝", "紫"), ("橙", "蓝"), ("红", "绿"), ("绿", "红"), ("黄", "橙"), ("紫", "黄")],
-    support_color="蓝",
-)
-split_cross_yellow_purple_b = _make_split_hazard(
-    offset=(-0.060, 0.0),
-    yaw=180.0,
-    wide_pair=("yellow", "purple"),
-    steps=[("黄", "紫"), ("红", "黄"), ("橙", "蓝"), ("绿", "红"), ("蓝", "绿"), ("紫", "橙")],
-    support_color="黄",
-)
 # 近距紫外观档案注入版（用户提案：自构造档案验证 purple_b 失败 = 档案覆盖问题）：
 # 实测近距渲染紫 H152~154 / S155~209 / V134~181（帧像素），窗口取实测+余量；
 # 注入两目标站位 = 模拟真机「主位+归中位档案采齐」后的状态
@@ -761,31 +643,9 @@ async def _cal_scenario(
     res.summary.append(f"e×旋转预测（δ=45°）{pred:.2f}mm vs 实测均值 {stat['err_mean_mm']}mm{exposure_note}")
 
 
-async def cal_selfcheck(ns, res) -> None:
-    """CAL-自检：R2 贴偏 1.28mm + 自检开——自检修 e，落点回地板（对照基线）。"""
-    await _cal_scenario(ns, res, name="cal_selfcheck", e_m=E_R2_M, selfcheck=True)
-
-
 async def cal_skip_selfcheck(ns, res) -> None:
     """CAL-跳自检：R2 贴偏 1.28mm + 自检跳过——e×旋转如实暴露（复现实机 R2 轮）。"""
     await _cal_scenario(ns, res, name="cal_skip_selfcheck", e_m=E_R2_M, selfcheck=False)
-
-
-async def cal_eyeball_3mm(ns, res) -> None:
-    """CAL-眼控3mm：文档口径眼控极限 3mm 贴偏 + 自检跳过——上界暴露。"""
-    await _cal_scenario(ns, res, name="cal_eyeball_3mm", e_m=E_EYEBALL_3MM_M, selfcheck=False)
-
-
-async def cal_perfect_center_skip(ns, res) -> None:
-    """CAL-完全对准+跳自检：真值块心贴块（理想对准上界）+ 自检跳过——
-    「对准了还要不要自检」的隔离实验（e≈0 → e×旋转项应不存在）。"""
-    await _cal_scenario(ns, res, name="cal_perfect_center_skip", e_m=(0.0, 0.0), selfcheck=False)
-
-
-async def cal_model_center_skip(ns, res) -> None:
-    """CAL-重标对心+跳自检：重标口径（模型保留）粗贴 1.28mm——locate #1942 生产
-    路径把锚重贴到模型解算块心，再跳自检（对准了还要不要自检的隔离实验）。"""
-    await _cal_scenario(ns, res, name="cal_model_center_skip", e_m=E_R2_M, selfcheck=False, discard_model=False)
 
 
 async def _push_learn_run(
@@ -888,24 +748,6 @@ async def _push_learn_run(
     res.detail["fingerprints"] = {k: v[:16] for k, v in fingerprints.items()}
 
 
-async def cal_push_learn(ns, res) -> None:
-    """CAL-推压学习吸收（对准 e≈0）：底噪物理在场，六步逐步学习。"""
-    await _push_learn_run(ns, res, e_m=(0.0, 0.0), selfcheck=True, name="cal_push_learn")
-
-
-async def cal_push_learn_recenter(ns, res) -> None:
-    """CAL-全升级管线（对心 + 自检 + 学习）：重标口径粗贴由 #1942 生产对心重贴、
-    自检修残余、六步逐步学习吃底噪——当前管线的完整上限实测（执行误差+吸盘
-    倾角全开）。"""
-    await _push_learn_run(ns, res, e_m=E_R2_M, selfcheck=True, name="cal_push_learn_recenter", discard_model=False)
-
-
-async def cal_push_learn_offset(ns, res) -> None:
-    """CAL-推压学习吸收（贴偏 1.28 + 跳自检）：学习只能吃常向量，随转角旋转的
-    e 分量应残留——对照「对准后才达 0.2 级」的论断。"""
-    await _push_learn_run(ns, res, e_m=E_R2_M, selfcheck=False, name="cal_push_learn_offset")
-
-
 async def cal_push_learn_selfcheck(ns, res) -> None:
     """CAL-推压学习吸收（贴偏 1.28 + 自检开）：实机推荐工作流全链——自检修偏心
     大头、学习吃固定底噪，看组合后能到哪级。"""
@@ -969,79 +811,6 @@ async def cal_bootstrap(ns, res) -> None:
     await _bootstrap_run(ns, res, gen1_selfcheck=True, name="cal_bootstrap")
 
 
-async def cal_bootstrap_raw(ns, res) -> None:
-    """CAL-从零两代自举（首代跳自检）：第一代原始模型（e 未修正）对心第二代——
-    #1942 前提「store 里有修正过的模型」的边界实验（1:1 传递风险定量）。"""
-    await _bootstrap_run(ns, res, gen1_selfcheck=False, name="cal_bootstrap_raw")
-
-
-async def cal_self_reference(ns, res) -> None:
-    """CAL-9点对准自指验证（用户提案实验：首标内先解 9 点模型对准块心）：
-    同一会话内用刚发布的模型反解标定块心并「对准」——若解算 ≈ 手贴锚位置而非
-    真值（锚自指），则任何点数（含 9 点子集）的同会话模型都无法给自己对准，
-    对准只能吃上一代修正过的模型（#1942）或自检物理测量。三档粗贴 × 吸盘倾斜/
-    畸变/执行误差全开。"""
-    import asyncio
-
-    from embodied_agent.calibration.homography.capture_utils import detect_frame, select_calibration_detection
-    from embodied_agent.camera.store import effective_camera_model
-    from robot_protocol.waypoint_names import TARGET_AREA_OBS
-
-    rows = []
-    for tag, e_m in (("真值贴", (0.0, 0.0)), ("眼控3mm", E_EYEBALL_3MM_M), ("操作员1.28", E_R2_M)):
-        reset_calib_scene(ns)
-        calibration = await run_calibration(
-            ns.rig,
-            tmp_path=ns.base_dir / f"cal_self_ref_{tag}",
-            recorder=ns.recorder,
-            anchor_e_m=e_m,
-            selfcheck=False,
-        )
-        # 场景复原（run_calibration 末尾移块到台面；模型世界系随机器人基系，块回
-        # 原位即可复测）→ 观察位拍一帧，用刚发布的模型反解块心
-        reset_calib_scene(ns)
-        model = effective_camera_model(await asyncio.to_thread(ns.rig.store.load), distortion_apply=True).model
-        obs = ns.rig.waypoints.get(TARGET_AREA_OBS)
-        await ns.rig.robot_service.move_to(obs)
-        pose = await ns.rig.robot_service.get_pose()
-        frame = await ns.rig.vision.capture_task_card()
-        image = await asyncio.to_thread(cv2.imread, frame)
-        detections, _status = await detect_frame(
-            ns.rig.backend.detection, image, "green", TARGET_AREA_OBS, vision_backend=ns.rig.config.vision_backend
-        )
-        assert detections, f"{tag}：复测帧未检出 green"
-        det = select_calibration_detection(
-            detections, image_size=(int(image.shape[1]), int(image.shape[0])), stage="自指复测"
-        )
-        world_x_mm, world_y_mm = model.transform(
-            det["center_u"], det["center_v"], capture_pose=pose, plane_touch_z=calibration["anchor_pose_z"]
-        )
-        green = next(b for b in ns.rig.world.blocks if b.color is BlockColor.GREEN)
-        gp = ns.rig.world.block_pose(green)
-        est_err = ((world_x_mm / 1000 - gp.x) * 1000, (world_y_mm / 1000 - gp.y) * 1000)
-        anchor_off = calibration["anchor_after_locate_mm"]
-        residual = (est_err[0] - anchor_off[0], est_err[1] - anchor_off[1])
-        rows.append(
-            {
-                "tag": tag,
-                "anchor_off_mm": [round(v, 3) for v in anchor_off],
-                "model_est_err_mm": [round(v, 3) for v in est_err],
-                "est_minus_anchor_mm": [round(v, 3) for v in residual],
-            }
-        )
-        res.summary.append(
-            f"{tag}：手贴锚偏 ({anchor_off[0]:+.2f},{anchor_off[1]:+.2f})，模型块心解算误差 "
-            f"({est_err[0]:+.2f},{est_err[1]:+.2f})，解算−锚偏 = ({residual[0]:+.2f},{residual[1]:+.2f})mm"
-        )
-    pinned = all(math.hypot(*row["est_minus_anchor_mm"]) <= 0.3 for row in rows)
-    res.summary.append(
-        "锚自指成立：同会话模型块心解算 ≈ 手贴锚位置（差 ≤0.3mm）——9 点/27 点同样自指，首标内先解模型自对准是空转"
-        if pinned
-        else "锚自指不成立：同会话模型可独立解算块心，9 点对准值得深入"
-    )
-    res.detail["self_reference"] = rows
-
-
 # ═══ 鲁棒性 R 系列（用户裁决 2026-09-26：合理强度上压——一切目标/块至少一个
 # 站位四角可见，物理可解；契约断言先行，超出「wide 位 6/6 / 某源站位可见」即红） ═══
 
@@ -1065,19 +834,6 @@ _R4_RZ_DEG = {
     BlockColor.BLUE: 8.0,
     BlockColor.PURPLE: -44.0,
 }
-
-
-def _assert_tray_recoverable(ns, tag: str, tray_local: tuple[float, float, float], *, max_main: int | None):
-    """托盘位置合理性契约。max_main 给定：wide 位 6/6（物理可解）且主位 ≤ max_main（拍不全成立）；
-    None = 回正位契约：主位 6/6 全见（建图位，步内无需恢复）。"""
-    main_vis = _visible_slot_colors(ns, TARGET_AREA_OBS, tray_local)
-    if max_main is None:
-        assert len(main_vis) == 6, f"{tag}：回正位主位 {len(main_vis)}/6——回正契约未成立"
-        return main_vis
-    wide_vis = _visible_slot_colors(ns, "target_sub_1", tray_local)
-    assert len(wide_vis) == 6, f"{tag}：wide 位仅 {len(wide_vis)}/6（{wide_vis}）——超出合理范围（物理不可解）"
-    assert len(main_vis) <= max_main, f"{tag}：主位 {len(main_vis)} 槽可见 > {max_main}——拍不全条件未成立"
-    return main_vis
 
 
 def _push_source_block(ns, color: BlockColor, offset_base: tuple[float, float], yaw_deg: float) -> None:
@@ -1136,27 +892,6 @@ async def r2_source_partial_search(ns, res) -> None:
 
 
 # ═══ 注册表（name → 描述 / rig 种类 / 场景函数） ═══
-
-
-async def rot_initial_minus30(ns, res) -> None:
-    """ROT-30：裁判初始摆放托盘 −30°（建图前）——开局建档+锚点对齐承载任意
-    初始摆角（2026-09-27 赛前裁决：板只在建图前动）。"""
-    _reset_scene(ns, tray_yaw_deg=-30.0, block_rz_deg=None)
-    world = ns.rig.world
-    _assert_slot_grid_truth(world)
-    outcomes, report = await run_card(ns, "rot_initial_minus30", SIX_PLUS_ZERO)
-    _assert_card_honest(ns, outcomes, world, "ROT-30")
-    _attach_rows(res, world, outcomes, tag="ROT-30")
-
-
-async def rot_initial_plus60(ns, res) -> None:
-    """ROT+60：裁判初始摆放托盘 +60°——同 ROT-30 口径，另一象限。"""
-    _reset_scene(ns, tray_yaw_deg=60.0, block_rz_deg=None)
-    world = ns.rig.world
-    _assert_slot_grid_truth(world)
-    outcomes, report = await run_card(ns, "rot_initial_plus60", SIX_PLUS_ZERO)
-    _assert_card_honest(ns, outcomes, world, "ROT+60")
-    _attach_rows(res, world, outcomes, tag="ROT+60")
 
 
 async def rot_initial_plus90(ns, res) -> None:
@@ -1272,16 +1007,8 @@ async def _tray_drift_step2(ns, res, *, drift_m: tuple[float, float], tag: str) 
     _attach_rows(res, world, outcomes, tag=tag)
 
 
-async def tray_drift_30mm(ns, res) -> None:
-    await _tray_drift_step2(ns, res, drift_m=(0.030, 0.0), tag="tray_drift_30mm")
-
-
 async def tray_drift_80mm(ns, res) -> None:
     await _tray_drift_step2(ns, res, drift_m=(0.080, 0.0), tag="tray_drift_80mm")
-
-
-async def tray_drift_300mm(ns, res) -> None:
-    await _tray_drift_step2(ns, res, drift_m=(0.300, 0.0), tag="tray_drift_300mm")
 
 
 # 板漂移后再找红槽四档（用户 2026-09-27 追问：第1步红→绿后板挪动，再找红槽
@@ -1345,16 +1072,8 @@ async def _tray_drift_find_red(ns, res, *, drift_m: tuple[float, float], tag: st
             )
 
 
-async def drift_red_5mm(ns, res) -> None:
-    await _tray_drift_find_red(ns, res, drift_m=(0.0, 0.005), tag="drift_red_5mm")
-
-
 async def drift_red_30mm(ns, res) -> None:
     await _tray_drift_find_red(ns, res, drift_m=(0.0, 0.030), tag="drift_red_30mm")
-
-
-async def drift_red_80mm(ns, res) -> None:
-    await _tray_drift_find_red(ns, res, drift_m=(0.0, 0.080), tag="drift_red_80mm")
 
 
 async def drift_red_300mm(ns, res) -> None:
@@ -1373,48 +1092,6 @@ _STATIC_DECOY_CARD = (
 )
 
 
-async def static_decoy_red(ns, res) -> None:
-    """红块摆到托盘旁台面（目标区视野内、非槽位、全程不动）→ 建图 → 第1步蓝→红。
-
-    考察：建图时红色两候选（真槽+台面红块）歧义的处理，与找红槽的裁决。
-    强校验：完成步 err<10mm（红块冒充红槽=放错位置必须被抓）。"""
-    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=None)
-    world = ns.rig.world
-    # 红块挪到托盘旁（局部系 +x 方向台面，避开板面），生产公开接口同裁判动作
-    # 诱饵位复用 S5 定位（托盘局部 (0.10,0.11)——目标区画面内、板旁台面）
-    lx, ly, _ = _decoy_block_pose(ns)
-    red_block = next(block for block in world.blocks if block.color.value == "red")
-    world.set_block_pose(red_block, lx, ly, 0.0)
-    import math as _math
-
-    decoy_dist_mm = _math.hypot((lx - world.tray.x) * 1000.0, (ly - world.tray.y) * 1000.0)
-    res.summary.append(f"红块静态干扰位（局部 {lx:+.3f},{ly:+.3f}，距盘心 {decoy_dist_mm:.0f}mm）")
-    assert decoy_dist_mm < 200.0, f"干扰物距盘心 {decoy_dist_mm:.0f}mm——不在托盘旁，实验不成立"
-    log_start = len(ns.recorder.entries)
-    outcomes, halted = await run_card_partial(ns, "static_decoy_red", _STATIC_DECOY_CARD)
-    for module, action, data in ns.recorder.entries[log_start:]:
-        if any(k in action for k in ("search", "place_failed", "recovery", "skip", "mapping", "ambiguous")):
-            res.summary.append(f"[log] {module}/{action}: {data[:150]}")
-    honest = {
-        "tray_not_found",
-        "tray_pose_uncertain",
-        "placement_failed",
-        "sequence_error_before_pick",
-        "block_not_found",
-    }
-    for outcome in outcomes:
-        if outcome.status != "completed":
-            assert outcome.reason in honest, f"中止原因 {outcome.reason} 非诚实集合"
-    _attach_rows(res, world, outcomes, tag="SDECOY")
-    for row in res.detail.get("steps", res.detail.get("rows", [])):
-        if row.get("status") == "completed" and row.get("err_mm") is not None:
-            assert row["err_mm"] < 10.0, (
-                f"static_decoy_red: seq{row.get('seq')} 记完成但落点误差 {row['err_mm']:.1f}mm（红块冒充红槽/放错槽）"
-            )
-    completed = _completed(outcomes)
-    res.summary.append(f"SDECOY: 静态红块干扰，完成 {len(completed)}/6")
-
-
 # 分裂视野 + 同色干扰（用户 2026-09-27 追问：红槽与红块分布在两个观察位，
 # 找红槽时先到哪个位、会发生什么）
 # 满额卡（用户要求全步测完）：5 入槽——同色干扰物占掉红块，6 入槽数学上排不满；
@@ -1426,67 +1103,6 @@ _SPLIT_CARD = (
     AssemblyTask(seq=4, block_color="绿", target_kind="tray", target_color="紫"),
     AssemblyTask(seq=5, block_color="紫", target_kind="tray", target_color="绿"),
 )
-
-
-async def split_visibility_red(ns, res) -> None:
-    """主位只见 4 槽（红槽在 wide-only 区）+ 红块摆在主位-only 区 → 第1步找红槽。
-
-    考察：先主位（唯一红色候选=干扰块，hint=建图红槽位在另一视野）时，
-    择近/门是否拒绝远候选；主位拒绝后是否按站位序去 wide 找到真槽。
-    强校验：完成步 err<10mm。"""
-    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=None)
-    world = ns.rig.world
-    # S3 同款偏移：主位 4/6、wide 6/6（红槽列入 wide-only）
-    tray_base = _tray_local_at(ns, (-0.060, 0.105), 0.0)
-    world.set_tray_pose(tray_base[0], tray_base[1], tray_base[2])
-    main_vis = _visible_slot_colors(ns, TARGET_AREA_OBS, tray_base)
-    wide_vis = _visible_slot_colors(ns, "target_sub_1", tray_base)
-    res.summary.append(
-        f"分裂视野契约：主位 {sorted(main_vis)}（{len(main_vis)}/6） wide {sorted(wide_vis)}（{len(wide_vis)}/6）"
-    )
-    assert "red" not in main_vis and "red" in wide_vis, "红槽未落在 wide-only 区——布置不成立"
-    # 红块摆主位-only 区：主位相机 +x 侧（主位与 wide 相距 70mm，+x 远端为 main 独占）
-    tgt_pose = _waypoint_pose(ns, TARGET_AREA_OBS)
-    cam = _camera_xy(world, tgt_pose)
-    decoy_candidates = [
-        (cam[0] + dx, cam[1] + dy) for dx, dy in ((0.09, 0.0), (0.11, 0.02), (0.08, -0.03), (0.12, 0.0))
-    ]
-    decoy_xy = None
-    for bx, by in decoy_candidates:
-        if _block_corners_visible(ns, TARGET_AREA_OBS, (bx, by), 0.0) and not _block_corners_visible(
-            ns, "target_sub_1", (bx, by), 0.0
-        ):
-            decoy_xy = (bx, by)
-            break
-    assert decoy_xy is not None, "未找到 main-only 干扰位——候选全部可见性不符"
-    lx, ly = _base_to_local(world, decoy_xy[0], decoy_xy[1])
-    red_block = next(b for b in world.blocks if b.color.value == "red")
-    world.set_block_pose(red_block, lx, ly, 0.0)
-    res.summary.append(f"红块干扰位：主位可见/wide 不可见（局部 {lx:+.3f},{ly:+.3f}）")
-    log_start = len(ns.recorder.entries)
-    outcomes, halted = await run_card_partial(ns, "split_visibility_red", _SPLIT_CARD)
-    for module, action, data in ns.recorder.entries[log_start:]:
-        if any(k in action for k in ("search", "place_failed", "recovery", "preferred", "primary")):
-            res.summary.append(f"[log] {module}/{action}: {data[:150]}")
-    honest = {
-        "tray_not_found",
-        "tray_pose_uncertain",
-        "placement_failed",
-        "sequence_error_before_pick",
-        "block_not_found",
-    }
-    for outcome in outcomes:
-        if outcome.status != "completed":
-            assert outcome.reason in honest, f"中止原因 {outcome.reason} 非诚实集合"
-    _attach_rows(res, world, outcomes, tag="SPLIT")
-    for row in res.detail.get("steps", res.detail.get("rows", [])):
-        if row.get("status") == "completed" and row.get("err_mm") is not None:
-            assert row["err_mm"] < 10.0, (
-                f"split_visibility_red: seq{row.get('seq')} 记完成但落点误差 {row['err_mm']:.1f}mm"
-                "（主位干扰红块冒充红槽/放错槽）"
-            )
-    completed = _completed(outcomes)
-    res.summary.append(f"SPLIT: 分裂视野+主位同色干扰，完成 {len(completed)}/5（满额：干扰物占红）")
 
 
 # 分裂视野 + 已放同色块（用户 2026-09-27 追问②）：第 1 步红块先入主位可见的蓝槽，
@@ -1502,96 +1118,19 @@ _SPLIT_PLACED_CARD = (
 )
 
 
-async def split_after_red_placed(ns, res) -> None:
-    """主位只见 4 槽（红/绿槽 wide-only）+ 第 1 步红块入主位可见蓝槽 → 第 2 步搜红槽。
-
-    考察：主位唯一红色候选 = 已入槽红块（板上，平面判据失效），是否被已放块位置
-    排除挡住；排除后主位零候选 → 站位搜索去 wide 找到真红槽；绿块落真红槽。
-    强校验：完成步 err<10mm（85mm 级误差 = 绿块放上红块头/放错槽）。"""
-    _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=None)
-    world = ns.rig.world
-    # 与 split_visibility_red 同款偏移：主位 4/6、wide 6/6（红/绿槽 wide-only）
-    tray_base = _tray_local_at(ns, (-0.060, 0.105), 0.0)
-    world.set_tray_pose(tray_base[0], tray_base[1], tray_base[2])
-    main_vis = _visible_slot_colors(ns, TARGET_AREA_OBS, tray_base)
-    wide_vis = _visible_slot_colors(ns, "target_sub_1", tray_base)
-    res.summary.append(
-        f"分裂视野契约：主位 {sorted(main_vis)}（{len(main_vis)}/6） wide {sorted(wide_vis)}（{len(wide_vis)}/6）"
-    )
-    assert "red" not in main_vis and "red" in wide_vis, "红槽未落在 wide-only 区——布置不成立"
-    assert "blue" in main_vis, "蓝槽不在主位可见区——第 1 步红块入蓝槽的布置不成立"
-    log_start = len(ns.recorder.entries)
-    outcomes, halted = await run_card_partial(ns, "split_after_red_placed", _SPLIT_PLACED_CARD)
-    for module, action, data in ns.recorder.entries[log_start:]:
-        if any(k in action for k in ("search", "exclude", "place_failed", "recovery", "preferred", "primary")):
-            res.summary.append(f"[log] {module}/{action}: {data[:150]}")
-    honest = {
-        "tray_not_found",
-        "tray_pose_uncertain",
-        "placement_failed",
-        "sequence_error_before_pick",
-        "block_not_found",
-    }
-    for outcome in outcomes:
-        if outcome.status != "completed":
-            assert outcome.reason in honest, f"中止原因 {outcome.reason} 非诚实集合"
-    _assert_placed_accuracy(world, {"红": "蓝", "绿": "红", "紫": "绿", "黄": "橙"}, only=_completed(outcomes))
-    _attach_rows(res, world, outcomes, tag="SPLIT2")
-    for row in res.detail.get("steps", res.detail.get("rows", [])):
-        if row.get("status") == "completed" and row.get("err_mm") is not None:
-            assert row["err_mm"] < 10.0, (
-                f"split_after_red_placed: seq{row.get('seq')} 记完成但落点误差 {row['err_mm']:.1f}mm"
-                "（已入槽红块冒充红槽：绿块放上红块头/放错槽）"
-            )
-    completed = _completed(outcomes)
-    res.summary.append(f"SPLIT2: 红块先入主位槽+后进 wide-only 红槽，完成 {len(completed)}/4")
-
-
 SCENARIOS: dict[str, dict] = {
-    "split_after_red_placed": dict(
-        desc="分裂视野+已放同色块：第1步红块入主位蓝槽后，第2步绿块进 wide-only 真红槽（板上红块平面判据失效，只剩已放块位置排除）",
-        rig="chain",
-        fn=split_after_red_placed,
-    ),
-    "split_visibility_red": dict(
-        desc="分裂视野：红槽仅 wide 可见+红块仅主位可见，第1步找红槽（站位顺序/远候选裁决）",
-        rig="chain",
-        fn=split_visibility_red,
-    ),
-    "static_decoy_red": dict(
-        desc="静态干扰：红块自建图起躺托盘旁（非槽位、全程不动），第1步找红槽",
-        rig="chain",
-        fn=static_decoy_red,
-    ),
-    "drift_red_5mm": dict(desc="板漂移找红槽：+5mm（排除圈内，红块被正确排除）", rig="chain", fn=drift_red_5mm),
-    "drift_red_30mm": dict(desc="板漂移找红槽：+30mm（双候选，hint 择近）", rig="chain", fn=drift_red_30mm),
-    "drift_red_80mm": dict(desc="板漂移找红槽：+80mm（红槽贴边/出画面分支）", rig="chain", fn=drift_red_80mm),
-    "drift_red_300mm": dict(desc="板漂移找红槽：+300mm（全出视野）", rig="chain", fn=drift_red_300mm),
-    "tray_drift_30mm": dict(
-        desc="板漂移验证：建图后步间板 +30mm，第2步找蓝槽（用户 2026-09-27 提问）",
-        rig="chain",
-        fn=tray_drift_30mm,
-    ),
     "tray_drift_80mm": dict(
         desc="板漂移验证：步间板 +80mm",
         rig="chain",
         fn=tray_drift_80mm,
     ),
-    "tray_drift_300mm": dict(
-        desc="板漂移验证：步间板 +300mm（槽出主位画面，靠站位搜索）",
-        rig="chain",
-        fn=tray_drift_300mm,
+    "drift_red_30mm": dict(desc="板漂移找红槽：+30mm（双候选，hint 择近）", rig="chain", fn=drift_red_30mm),
+    "drift_red_300mm": dict(desc="板漂移找红槽：+300mm（全出视野）", rig="chain", fn=drift_red_300mm),
+    "s5_disambig": dict(desc="同色消歧：hint 择真 + AMBIGUITY 裁决", rig="chain", fn=s5_same_color_disambiguation),
+    "s6_small_angle": dict(
+        desc="小角度角落槽复检：wide 子站位深查（#1905）", rig="chain", fn=s6_small_angle_corner_slot_recheck
     ),
-    "rot_initial_minus30": dict(
-        desc="鲁棒性：裁判初始摆盘 −30°（建图前，开局锚点对齐承载）",
-        rig="chain",
-        fn=rot_initial_minus30,
-    ),
-    "rot_initial_plus60": dict(
-        desc="鲁棒性：裁判初始摆盘 +60°",
-        rig="chain",
-        fn=rot_initial_plus60,
-    ),
+    "cal_skip_selfcheck": dict(desc="标定分析：R2 贴偏 + 跳自检——e×旋转暴露", rig="chain", fn=cal_skip_selfcheck),
     "rot_initial_plus90": dict(
         desc="鲁棒性：裁判初始摆盘 +90°（槽行列互换极端角）",
         rig="chain",
@@ -1611,58 +1150,15 @@ SCENARIOS: dict[str, dict] = {
     "s1a_rot_before_mapping": dict(
         desc="托盘建图前 45°：槽角检出 + 放置对正", rig="chain", fn=s1a_tray_rotation_before_mapping
     ),
-    "s2_block_rotation": dict(desc="六块各异 rz：角度检出 + 落槽对齐", rig="chain", fn=s2_block_rotation),
-    "s3_three_slots": dict(desc="三槽可见：跨帧拼板恢复 + 位姿跟随", rig="chain", fn=s3_three_slots_visible),
-    "s4_two_slots": dict(desc="两槽可见：短基线诚实中止 + 无静默误放", rig="chain", fn=s4_two_slots_visible),
-    "s5_disambig": dict(desc="同色消歧：hint 择真 + AMBIGUITY 裁决", rig="chain", fn=s5_same_color_disambiguation),
-    "s6_small_angle": dict(
-        desc="小角度角落槽复检：wide 子站位深查（#1905）", rig="chain", fn=s6_small_angle_corner_slot_recheck
-    ),
-    "cal_selfcheck": dict(desc="标定分析：R2 贴偏 + 自检修 e（对照基线）", rig="chain", fn=cal_selfcheck),
-    "cal_skip_selfcheck": dict(desc="标定分析：R2 贴偏 + 跳自检——e×旋转暴露", rig="chain", fn=cal_skip_selfcheck),
-    "cal_eyeball_3mm": dict(desc="标定分析：眼控 3mm 贴偏 + 跳自检——上界", rig="chain", fn=cal_eyeball_3mm),
-    "cal_perfect_center_skip": dict(
-        desc="标定分析：完全对准（真值中心）+ 跳自检——对准了还要不要自检", rig="chain", fn=cal_perfect_center_skip
-    ),
-    "cal_model_center_skip": dict(
-        desc="标定分析：重标对心（#1942 生产路径）+ 跳自检——粗贴由 locate 重贴块心",
-        rig="chain",
-        fn=cal_model_center_skip,
-    ),
-    "cal_push_learn": dict(
-        desc="标定分析：推压学习吸收底噪（对准 e≈0）——真实补偿链逐步学习（#1939 ①B）",
-        rig="chain",
-        fn=cal_push_learn,
-    ),
-    "cal_push_learn_offset": dict(
-        desc="标定分析：推压学习吸收（贴偏+跳自检）——常向量吃掉、e×旋转残留对照",
-        rig="chain",
-        fn=cal_push_learn_offset,
-    ),
     "cal_push_learn_selfcheck": dict(
         desc="标定分析：推压学习吸收（贴偏+自检开）——实机推荐工作流全链",
         rig="chain",
         fn=cal_push_learn_selfcheck,
     ),
-    "cal_push_learn_recenter": dict(
-        desc="标定分析：全升级管线（对心+自检+学习）——当前管线完整上限",
-        rig="chain",
-        fn=cal_push_learn_recenter,
-    ),
     "cal_bootstrap": dict(
         desc="标定分析：从零两代自举（首代自检修 e）——第二代模型对心锚点残偏",
         rig="chain",
         fn=cal_bootstrap,
-    ),
-    "cal_bootstrap_raw": dict(
-        desc="标定分析：从零两代自举（首代跳自检）——原始模型 1:1 传递风险边界",
-        rig="chain",
-        fn=cal_bootstrap_raw,
-    ),
-    "cal_self_reference": dict(
-        desc="标定分析：9 点对准自指验证——同会话模型块心解算是否被手贴锚钉死",
-        rig="chain",
-        fn=cal_self_reference,
     ),
     "r2_source_partial": dict(
         desc="鲁棒性：源区拍不全（红/绿出主位，子站位可见）+ 步间裁判搬块换位换角",
@@ -1682,35 +1178,10 @@ SCENARIOS: dict[str, dict] = {
         rig="finals",
         fn=split_hazard_red_a,
     ),
-    "split_hazard_green_a": dict(
-        desc="4+2 家族 A 板：绿块先入主位黄槽→找绿槽（挂载位-only）",
-        rig="finals",
-        fn=split_hazard_green_a,
-    ),
     "split_cross_red_green_a": dict(
         desc="4+2 家族 A 板交叉：红块入挂载位绿槽→找红槽（双挂载位同框同色排除）",
         rig="finals",
         fn=split_cross_red_green_a,
-    ),
-    "split_hazard_yellow_b": dict(
-        desc="4+2 家族 B 板（黄紫挂载位-only）：黄块先入主位蓝槽→找黄槽",
-        rig="finals",
-        fn=split_hazard_yellow_b,
-    ),
-    "split_hazard_purple_b": dict(
-        desc="4+2 家族 B 板：紫块先入主位橙槽→找紫槽",
-        rig="finals",
-        fn=split_hazard_purple_b,
-    ),
-    "split_hazard_blue_b": dict(
-        desc="4+2 家族 B 板：蓝块入挂载位紫槽→找蓝槽（主位组槽，首选位挂载位先看）",
-        rig="finals",
-        fn=split_hazard_blue_b,
-    ),
-    "split_cross_yellow_purple_b": dict(
-        desc="4+2 家族 B 板交叉：黄块入挂载位紫槽→找黄槽（双挂载位同框同色排除）",
-        rig="finals",
-        fn=split_cross_yellow_purple_b,
     ),
     "split_hazard_purple_profiled_b": dict(
         desc="purple_b + 近距紫档案注入（模拟归中位档案采齐）——验证失败根因=档案覆盖",

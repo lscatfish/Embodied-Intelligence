@@ -133,7 +133,8 @@ S5_FIVE_STEPS = SIX_PLUS_ZERO[:5]
 def _real_fov_deg(runtime_config_root: Path) -> float:
     """实机相机 HFOV：从 camera_model.json 焦距反推（实机 fx≈3458 → 47.9°）。"""
     model = json.loads((runtime_config_root / "calibration/camera_model.json").read_text(encoding="utf-8"))
-    fx = model["intrinsics_estimate"]["estimated_focal_px"]
+    # 旧 schema（备份档）键 intrinsics_estimate；CameraModelStore.publish 新 schema 键 model.focal_px
+    fx = model.get("intrinsics_estimate", {}).get("estimated_focal_px") or model["model"]["focal_px"]
     fov = 2.0 * math.degrees(math.atan((3072 / 2.0) / fx))
     assert 40.0 <= fov <= 80.0, f"实机 FOV {fov:.2f}° 超出 sim 可调范围 [40,80]°"
     return fov
