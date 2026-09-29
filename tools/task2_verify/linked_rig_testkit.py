@@ -506,7 +506,7 @@ async def start_linked_rig(
         **({"camera_fov_deg": fov_deg} if fov_deg is not None else {}),
     )
     panel_url, panel_task, panel_server = await start_panel_server(world, render_state=render_state)
-    renderer = WebGLRenderer(page_url=lambda: panel_url + "/capture.html")
+    renderer = WebGLRenderer(page_url=lambda: panel_url + "/capture.html?toolhead=off")
     # #1880：畸变场景渲染与真值模型同参（render_state → WebGL GLSL；synthesize →
     # VirtualCamera.project——一份模型两处实现，webgl 对拍测试锁定一致性）。
     # fov_deg（实机 FOV 对齐）：渲染 RenderState.camera_fov_deg 与合成同参注入，

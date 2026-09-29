@@ -170,6 +170,17 @@ async def run_calibration(
         )
         anchor_pose = await rig.robot_service.get_pose()
 
+        # 临时诊断：每次拍照打印法兰位姿（定位失败帧的准确光心）
+        _orig_capture = rig.vision.capture_task_card
+
+        async def _dbg_capture():
+            frame = await _orig_capture()
+            pose = await rig.robot_service.get_pose()
+            print(f"[capdbg] z={pose.z:.4f} xy=({pose.x:.3f},{pose.y:.3f}) → {frame[-16:]}")
+            return frame
+
+        rig.vision.capture_task_card = _dbg_capture
+
         # 扫点步长：min(可达性上限, 帧内上限)——生产错误信息指引的手填路径
         max_step_mm = max_grid_step_mm(
             rig.waypoints.get(TARGET_AREA_OBS),
