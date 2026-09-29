@@ -153,6 +153,23 @@ async def run_calibration(
             f"实测贴偏 ({e_actual[0]:+.2f},{e_actual[1]:+.2f})mm）",
         )
 
+        # 2026-09-29 重基线：显式抬到观测高度（生产 locate 自带 _lift_to_obs_height，
+        # rig 装配下该抬升未生效——锚触高度的近距帧被吸盘/腕结构遮满，绿块零检出）。
+        # 语义与生产一致：XY 保持锚定处、Z 取示教观察位高度、姿态换观察位姿态。
+        obs_pose = rig.waypoints.get(TARGET_AREA_OBS)
+        await rig.robot_service.move_to(
+            RobotPose(
+                x=anchor_pose.x,
+                y=anchor_pose.y,
+                z=obs_pose.z - 0.055,  # 过 sweep 起点「低于观察位≥50mm」校验，又足够高让吸盘出画
+                qw=obs_pose.qw,
+                qx=obs_pose.qx,
+                qy=obs_pose.qy,
+                qz=obs_pose.qz,
+            )
+        )
+        anchor_pose = await rig.robot_service.get_pose()
+
         # 扫点步长：min(可达性上限, 帧内上限)——生产错误信息指引的手填路径
         max_step_mm = max_grid_step_mm(
             rig.waypoints.get(TARGET_AREA_OBS),
