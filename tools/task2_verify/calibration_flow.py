@@ -29,7 +29,7 @@ import math
 from pathlib import Path
 from types import SimpleNamespace
 
-from linked_rig_testkit import ANCHOR_TOUCH_Z
+from linked_rig_testkit import SUCTION_REST_LENGTH
 
 from embodied_agent.calibration.homography.errors import HomographySessionError
 from embodied_agent.calibration.homography.grid_shapes import resolve_shape
@@ -47,8 +47,11 @@ from simulator.world.layout import DEFAULT_BLOCK_HEIGHT
 _LOCATE_MAX_ROUNDS = 20
 _SWEEP_MAX_ROUNDS = 27 * 2
 
-# 前置守卫：绿块（标定块）须在托盘板上（板上底高 ≈ Plate.thickness 板厚，±2mm 容差）
-_PLATE_BOTTOM_RANGE = (PLATE_THICKNESS - 0.002, PLATE_THICKNESS + 0.002)
+# rig 锚触默认贴偏（基系米）：锚触正上首帧块像贴底缘（TCP 挂装物理必然，锚触
+# 正上时与块摆位无关）——贴偏让块像内移保首帧检出（检出容忍线实测 v≈1956 检出
+# / v≈2002 不检出，4.2mm ≈ 内移 46px）。场景注入 anchor_e_m 时应在调用侧扣除
+# 本偏移（scenarios._e_inject），保证 e_actual 回到场景设计档
+RIG_ANCHOR_BIAS = (-0.004, -0.0014)
 
 
 def _record(recorder, action: str, data: str) -> None:
@@ -74,9 +77,15 @@ async def run_calibration(
     # 2026-09-29 重基线：标定锚块改青（28mm 无对应槽漆——绿在板上时绿槽漆
     # 同框触发首帧同色唯一性拒绝；青无槽漆零干扰，标定数学与色无关）
     green = blocks[BlockColor.CYAN]
+    # 块位姿取物理真值（block_pose = 引擎 body 原点 = 几何中心，含 settle）；
+    # Block.z 登记值与 settle 后物理底不保证同步，断言/锚高都用物理读数。
+    # 2026-09-30：锚块摆台面中部（托盘/源区连线中点——27 扫点模型对两区近似
+    # 内插，消除板心时代源区远外推 10.15mm 偏差），前置断言改台面口径
+    green_pose = rig.world.block_pose(green)
+    cyan_bottom = green_pose.z - green.height / 2.0
 
-    assert _PLATE_BOTTOM_RANGE[0] <= green.z <= _PLATE_BOTTOM_RANGE[1], (
-        f"bj1 标定前置失败：青块底高 {green.z:.4f} 不在板上范围 {_PLATE_BOTTOM_RANGE}"
+    assert abs(cyan_bottom) <= 0.002, (
+        f"bj1 标定前置失败：青块底高 {cyan_bottom:.4f} 不在台面范围 ±0.002（台面中部摆位口径）"
     )
     # 标定回放段关腕灯（rig 侧世界态，场景段保持开灯）：仿真腕灯在归中偏移帧
     # 位姿下对绿块顶面打出高光带（V~232/S~14），碎裂绿窗轮廓致四边形检测零命中
@@ -130,19 +139,30 @@ async def run_calibration(
         # 重标口径（discard_model=False）下粗贴即可——locate 有模型分支会按
         # #1942 锚定对心重贴到模型解算块心并更新会话锚。
         anchor_ref = rig.waypoints.get("bj1-tg-down-up")
-        green_pose = rig.world.block_pose(green)
         # 2026-09-29 重基线：锚 = 杯对块心（生产语义——斜角自检的吸附拾取依赖
         # 杯压在块上；曾试"相机轴对块心"合成锚，locate 首帧居中但拾取落空）。
         # 首帧块心贴图像短轴边缘是 TCP 挂装横向偏移的物理必然（真机余量 ~4px），
         # rig 侧靠锚块换青（无同色槽漆）保首帧唯一性，边缘 13px 裁切赌角点门。
-        # rig 锚偏置：贴块边缘向挂装横向偏移反方向让 12mm（生产允许"任意位置
-        # 无需对心"）——块像位内移 ~100px，避开 TCP 挂装 v 轴边缘的裁切
-        _bias = (-0.0085, -0.0029)  # 9mm：吸附窗 = 块半 14 − 吸嘴半径 4.5 = 9.5mm（11/14mm 实测出窗不咬合）
+        # 2026-09-30：锚偏置 4.2mm（首帧检出所需最小值）——实测检出容忍线在
+        # 块像 v≈1956（4.2mm 偏置，检出）与 v≈2002（零偏置，不检出）之间；更大
+        # 偏置（9mm）曾致自检 tip 距块心 12.9mm > 吸附窗 9.5mm，但那是无模型
+        # 首标路径的会话锚=手贴锚传递（扫点网格随锚平移 → 模型世界系偏 → 解算
+        # 偏）；重标口径（discard_model=False）下 locate 先走 #1942 锚定对心把锚
+        # 重贴到解算块心正上，偏置不再进扫点/自检——自检 tip 距块心只剩解算
+        # 偏差（<9.5mm 吸附窗）
+        _bias = RIG_ANCHOR_BIAS
+        # 锚触 z = 青块顶 + 杯静止长。块顶 = block_pose().z（几何中心）+ 半高
+        # （block_pose 返回引擎 body 原点=中心，2026-09-30 探针实证：误用
+        # 「中心+全高」多算 8mm → 自检 work_z 杯尖悬空块顶 7.9mm、弹簧零压缩、
+        # 引擎零接触 → GRIP 永不吸附；压深到块顶 0.3mm 即吸附成功）。
+        # anchor["z"] 在模型侧仅作差分基准（t = dz − (plane_touch_z − anchor_touch_z)），
+        # 绝对值变化不影响求解列，唯一消费绝对值的是 selfcheck work_z 下探。
+        anchor_touch_z = green_pose.z + green.height / 2.0 + SUCTION_REST_LENGTH
         await rig.robot_service.move_to(
             RobotPose(
                 x=green_pose.x + anchor_e_m[0] + _bias[0],
                 y=green_pose.y + anchor_e_m[1] + _bias[1],
-                z=ANCHOR_TOUCH_Z,
+                z=anchor_touch_z,
                 qw=anchor_ref.qw,
                 qx=anchor_ref.qx,
                 qy=anchor_ref.qy,
@@ -159,17 +179,6 @@ async def run_calibration(
             f"实测贴偏 ({e_actual[0]:+.2f},{e_actual[1]:+.2f})mm）",
         )
 
-        # 临时诊断：每次拍照打印法兰位姿（定位失败帧的准确光心）
-        _orig_capture = rig.vision.capture_task_card
-
-        async def _dbg_capture():
-            frame = await _orig_capture()
-            pose = await rig.robot_service.get_pose()
-            print(f"[capdbg] z={pose.z:.4f} xy=({pose.x:.3f},{pose.y:.3f}) → {frame[-16:]}")
-            return frame
-
-        rig.vision.capture_task_card = _dbg_capture
-
         # 扫点步长：min(可达性上限, 帧内上限)——生产错误信息指引的手填路径
         max_step_mm = max_grid_step_mm(
             rig.waypoints.get(TARGET_AREA_OBS),
@@ -183,27 +192,6 @@ async def run_calibration(
         # 推出画面（TCP 挂装横向偏移的物理必然）；细网格标定精度无损
         grid_step_mm = min(math.floor(max_step_mm), 25.0)
         _record(recorder, "grid_step_resolved", f"方形步长 {grid_step_mm}mm（min(可达性 {max_step_mm:.0f}, 帧内 55)）")
-
-        # 自检吸附诊断：包 grip/release 打印持有态与吸嘴接触
-        _orig_grip = rig.robot_service.grip
-
-        async def _dbg_grip():
-            result = await _orig_grip()
-            th = rig.world.toolhead
-            fl = rig.world.physics.get_pose(rig.world.toolhead and __import__("simulator.world.world", fromlist=["FLANGE_BODY"]).FLANGE_BODY) if False else None
-            import simulator.world.world as _w
-
-            tip = rig.world.physics.get_pose(_w.SUCTION_BODY)
-            contacts = [(c.geom_a, c.geom_b) for c in rig.world.physics.contacts()]
-            blocks_xy = {b.color.value: (round(p.x, 4), round(p.y, 4)) for b, p in ((b, rig.world.block_pose(b)) for b in rig.world.blocks)}
-            print(
-                f"[gripdbg] ret={result} holding={th.holding.color.value if th.holding else None} "
-                f"tip=({tip.x:.4f},{tip.y:.4f},{tip.z:.4f}) contacts={len(contacts)}"
-            )
-            print(f"[gripdbg] blocks={blocks_xy}")
-            return result
-
-        rig.robot_service.grip = _dbg_grip
 
         started = await sweep.start(
             waypoint=TARGET_AREA_OBS,

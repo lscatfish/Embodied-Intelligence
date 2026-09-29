@@ -346,9 +346,18 @@ async def _build_waypoints(tmp_path: Path, runtime_root: Path | None) -> Waypoin
                 entry["z"] = round(ref["z"] + dz, 6)
                 entry["note"] = f"rig 合成（runtime 缺 {name}，姿态克隆自 target_area_obs）"
                 data[name] = entry
-            await asyncio.to_thread(
-                runtime_copy.write_text, json.dumps(data, ensure_ascii=False, indent=2), "utf-8"
-            )
+            await asyncio.to_thread(runtime_copy.write_text, json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+    # 2026-09-30 重基线：9-27 晨重教 runtime 不含 source_sub_2（R 系列三站位源区
+    # 遍历消费）——从 source_sub_1 沿 +y 平移 100mm 合成（rig 专属，不回写源；
+    # R2 契约红/绿块 sub_1 已全可见，sub_2 为遍历冗余站位，位置只需合法）
+    if "source_sub_2" not in data:
+        sub1 = data.get("source_sub_1")
+        if sub1 is not None:
+            entry = dict(sub1)
+            entry["y"] = round(sub1["y"] + 0.10, 6)
+            entry["note"] = "rig 合成（runtime 缺 source_sub_2，source_sub_1 +y 平移）"
+            data["source_sub_2"] = entry
+            await asyncio.to_thread(runtime_copy.write_text, json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
     return WaypointManager(file_path=str(runtime_copy))
 
 
@@ -540,11 +549,17 @@ async def start_linked_rig(
     # 相机模型真值 fixture：default_world 法兰初始位姿（真机拍照位反推）为标定
     # 基准，锚定面 = 托盘盘面上的块顶（ANCHOR_PLANE_Z，生产「块高=anchor−槽底」
     # 口径，等高 30mm 下与默认布局一致）；合成内部带 round-trip 自检并复位法兰到
-    # 基准位姿
+    # 基准位姿。
+    # 2026-09-30 重基线：runtime 路径参考位姿改示教 obs（TARGET_AREA_OBS）——
+    # 重标口径（discard_model=False）下 locate 有模型分支在锚触直上位姿（obs
+    # 姿态族）解算块心，合成基线参考位姿必须同族（ADR 0014 固定朝向）；旧
+    # capture_home（FLANGE_DOWN 族）与示教族姿态差 ~90°，跨族解算块心跑飞
+    # ~100mm（#1942 对心跟到飞点 → 归中位姿块出画，实测）
     capture_home = world.toolhead.flange
+    model_reference = waypoints.get(TARGET_AREA_OBS) if runtime_root is not None else capture_home
     model = synthesize_ground_truth_model(
         world,
-        capture_home,
+        model_reference,
         plane_z=ANCHOR_PLANE_Z,
         anchor_touch_z=ANCHOR_TOUCH_Z,
         fov_deg=fov_deg,

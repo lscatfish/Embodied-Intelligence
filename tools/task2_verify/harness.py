@@ -72,7 +72,6 @@ from linked_rig_testkit import (  # noqa: E402
     BJ1_LAYOUT_FIXTURE_ROOT,
     TRAY_FLOOR_Z,
     load_layout_fixture,
-    reanchor_layout_to_waypoints,
     start_linked_rig,
 )
 from speech_testkit import FakeSpeechClient  # noqa: E402
@@ -106,7 +105,11 @@ _ANGLE_TOLERANCE_DEG = 2.0
 _BLOCK_SCATTER_OFFSETS: dict[BlockColor, tuple[float, float]] = {
     BlockColor.RED: (-0.06, 0.06),
     BlockColor.ORANGE: (0.0, 0.06),
-    BlockColor.YELLOW: (0.06, 0.06),
+    # 2026-09-30：黄从 (0.06,0.06) 角落挪 (0.06,0.0)——源区站位下吸盘（TCP 挂装
+    # 横向偏移 104mm）垂入画面右下角落，恰遮黄块下缘 → 黄掩码被切、质心偏
+    # (+6.9,+7.4)mm 超断言（[blkdbg] 全色打印定位，其余五色 ≤1.1mm）；挪右中
+    # 位避让（真机同站位吸盘入画带相同，裁判散摆不会把块摆进该带）
+    BlockColor.YELLOW: (0.06, 0.0),
     BlockColor.GREEN: (-0.06, -0.06),
     BlockColor.BLUE: (0.0, -0.06),
     BlockColor.PURPLE: (0.06, -0.06),
@@ -337,7 +340,17 @@ async def build_chain_rig(runtime_root: Path, base_dir: Path) -> SimpleNamespace
     ns = SimpleNamespace(rig=rig, recorder=recorder, base_dir=base_dir, fov_deg=fov)
     await _seed_profiles_from_truth(ns)
     await _sample_colors(ns)
-    calibration = await run_calibration(rig, tmp_path=base_dir / "calib", recorder=recorder)
+    # 合成基线副本（store=None 兜底源）：任何后续场景标定发布被拒（store=None）
+    # 会让全部消费模型的业务场景连锁塌方——main.py 场景后检查回拷（2026-09-30
+    # 全量实测：cal 自检 blocked → 发布拒绝 → r2/f1 全灭）
+    await asyncio.to_thread(shutil.copyfile, rig.store.path, base_dir / "synthetic_baseline.json")
+    # 2026-09-30 重基线：重标口径（discard_model=False）——locate 有模型分支走
+    # #1942 锚定对心（旧模型解算块心重贴 → 归中观察位），跳过无模型 3 点粗定位
+    # 偏移帧：锚触正上首帧块像贴底缘（v≈2002，TCP 挂装物理必然，与块摆位无关
+    # ——probe_anchor_pixel 实测）可检出，但粗定位 +5mm 偏移帧把块心推出画幅
+    # （无模型路径实测必挂）；对心路径块像归中到主点后无边缘风险，锚 xy 回块
+    # 心正上（e 消于源头），自检抓取 tip 距块心只剩解算偏差（<9.5mm 吸附窗）
+    calibration = await run_calibration(rig, tmp_path=base_dir / "calib", recorder=recorder, discard_model=False)
     assert calibration["model_fingerprint"] and calibration["point_count"] == 27
     stored = await asyncio.to_thread(rig.store.load)
     assert stored is not None and stored.plane_archives is not None
@@ -371,6 +384,13 @@ async def build_chain_rig(runtime_root: Path, base_dir: Path) -> SimpleNamespace
     ns.speech = speech
     ns.stations_file = stations_file
     _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=None)
+    # 散摆布局定型后补一轮引导+采样：散摆前静态布局部分色在源区主位出画
+    # （黄 v≈2274）→ 主位档无该色窗；散摆后入主位视野但档已定型，find_block
+    # 主位检出走默认窗 → 掩码质心偏 +6.8mm 超断言（2026-09-30 实测黄块，
+    # 模型反算同像素偏差仅 0.7mm——非解算问题）。补采样后主位档建立，
+    # 追加样本不破坏既有目标区档（槽检测已消费验证）
+    await _seed_profiles_from_truth(ns)
+    await _sample_colors(ns)
     return ns
 
 
@@ -378,11 +398,15 @@ async def build_chain_rig(runtime_root: Path, base_dir: Path) -> SimpleNamespace
 
 
 def reset_calib_scene(ns) -> None:
-    """标定场景重置：bj1 原位形（绿块回托盘板上），不散摆、托盘取 fixture 位
-    （CAL 场景每臂全新标定的前置——任务场景散摆会把绿块挪下板）。"""
+    """标定场景重置：bj2 原位形（青块回托盘板心），不散摆、托盘取 fixture 位
+    （任务场景散摆会把锚块挪下板）。
+
+    2026-09-30 重基线：fixture bj1→bj2 且不重锚——bj1 是 legacy 档案（与 9-27
+    晨重标定点位脱节，重锚 delta ~1m 越界，chain rig 已弃用）；bj2 与
+    data/sim_runtime_0927 配套（testkit 装配同款跳过重锚——重锚会平移破坏
+    对齐，linked_rig_testkit 装配段同口径）。"""
     world = ns.rig.world
-    data = load_layout_fixture("bj1", layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=False)
-    data = reanchor_layout_to_waypoints(data, world, ns.rig.waypoints)
+    data = load_layout_fixture("bj2", layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=True)
     world.apply_layout(data)
     world.apply_block_heights({block.color: DEFAULT_BLOCK_HEIGHT for block in world.blocks})
     world.step(10)
@@ -465,9 +489,7 @@ async def _seed_profiles_from_truth(ns) -> None:
             mask = _np.zeros(hsv.shape[:2], dtype=_np.uint8)
             for lo, hi in hue_bands[color_en]:
                 mask = _cv2.bitwise_or(mask, _cv2.inRange(hsv, (lo, 50, 25), (hi, 255, 255)))
-            cnts, _ = await asyncio.to_thread(
-                _cv2.findContours, mask, _cv2.RETR_EXTERNAL, _cv2.CHAIN_APPROX_SIMPLE
-            )
+            cnts, _ = await asyncio.to_thread(_cv2.findContours, mask, _cv2.RETR_EXTERNAL, _cv2.CHAIN_APPROX_SIMPLE)
             cnts = [c for c in cnts if _cv2.contourArea(c) > 3000]
             if not cnts:
                 continue
@@ -511,9 +533,26 @@ async def _seed_profiles_from_truth(ns) -> None:
     world = ns.rig.world
     vcam = VirtualCamera(width=3072, height=2048, horizontal_fov_deg=ns.fov_deg)
     view = vcam.view_from_toolhead(world.toolhead)
-    bands = {"红": ((0, 8), (172, 180)), "橙": ((11, 22),), "黄": ((22, 33),), "绿": ((50, 80),), "蓝": ((100, 130),), "紫": ((128, 155),)}
+    bands = {
+        "红": ((0, 8), (172, 180)),
+        "橙": ((11, 22),),
+        "黄": ((22, 33),),
+        "绿": ((50, 80),),
+        "蓝": ((100, 130),),
+        "紫": ((128, 155),),
+    }
     for color in _SC:
-        zh = {v: k for k, v in {"红": "red", "橙": "orange", "黄": "yellow", "绿": "green", "蓝": "blue", "紫": "purple"}.items()}[color.value]
+        zh = {
+            v: k
+            for k, v in {
+                "红": "red",
+                "橙": "orange",
+                "黄": "yellow",
+                "绿": "green",
+                "蓝": "blue",
+                "紫": "purple",
+            }.items()
+        }[color.value]
         lx, ly = world.tray.slot_center(color)
         bx, by = world.table_to_base(lx, ly)
         proj = vcam.project(view, (bx, by, 0.0026))
@@ -541,14 +580,10 @@ async def _sample_colors(ns) -> None:
             await ns.rig.robot_service.goto_waypoint(wp)
             frame = await ns.rig.vision.capture_task_card()
             image = await asyncio.to_thread(cv2.imread, frame)
-            dets = await asyncio.to_thread(
-                backend.detect_multi_sync, frame, [to_en(c) for c in colors_zh], wp
-            )
+            dets = await asyncio.to_thread(backend.detect_multi_sync, frame, [to_en(c) for c in colors_zh], wp)
             for color_en, (detections, _profile) in dets.items():
                 if detections:
-                    sample = sample_color_region(
-                        image, contour=np.array(detections[0]["corners_px"], dtype=np.int32)
-                    )
+                    sample = sample_color_region(image, contour=np.array(detections[0]["corners_px"], dtype=np.int32))
                     backend.color_profiles.add_sample(wp, color_en, sample)
                     hit_all.add(color_en)
         missing = [to_en(c) for c in colors_zh if to_en(c) not in hit_all]
@@ -628,7 +663,9 @@ def _assert_placed_accuracy(world, expected_slot: dict[str, str], *, only: set[s
         if only is not None and zh_color not in only:
             continue
         block = next(b for b in world.blocks if to_zh(b.color.value) == zh_color)
-        assert block.state is BlockState.IN_SLOT, f"{zh_color} 未入槽（{block.state.value}）"
+        assert block.state is BlockState.IN_SLOT, (
+            f"{zh_color} 未入槽（{block.state.value}，块位 ({block.x * 1000:.1f},{block.y * 1000:.1f})mm）"
+        )
         slot = world.tray.slot_at(block.x, block.y)
         assert slot is not None and to_zh(slot.value) == zh_slot, f"{zh_color} 槽位 {slot} ≠ {zh_slot}"
         slot_color = next(c for c in SLOT_COLORS if to_zh(c.value) == zh_slot)
@@ -881,11 +918,13 @@ _BLOCK_SCATTER_OFFSETS_NINE: dict[BlockColor, tuple[float, float]] = {
 
 
 def _reset_scene_nine(ns) -> None:
-    """世界重摆：bj1-3 九块布局重锚 + 九块紧凑散摆 + 托盘居中 + 任务卡搬离主位帧
-    （卡片印刷含六色方格，在帧内会被误认槽色——2026-09-25 首跑实测）。"""
+    """世界重摆：bj2 布局基准 + 九块紧凑散摆 + 托盘居中 + 任务卡搬离主位帧
+    （卡片印刷含六色方格，在帧内会被误认槽色——2026-09-25 首跑实测）。
+
+    2026-09-30 重基线：fixture bj1-3→bj2 且不重锚（bj1 系 legacy 档案与
+    data/sim_runtime_0927 点位脱节，重锚越界——reset_calib_scene 同口径）。"""
     world = ns.rig.world
-    data = load_layout_fixture("bj1-3", layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=True)
-    data = reanchor_layout_to_waypoints(data, world, ns.rig.waypoints)
+    data = load_layout_fixture("bj2", layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=True)
     world.apply_layout(data)
     world.apply_block_heights({block.color: DEFAULT_BLOCK_HEIGHT for block in world.blocks})
     for card, (cx, cy) in zip(world.task_cards, ((0.42, 0.42), (0.42, 0.30)), strict=False):

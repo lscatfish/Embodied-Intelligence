@@ -62,7 +62,13 @@ from simulator.world.entities import SLOT_COLORS, BlockColor, BlockState
 from simulator.world.layout import DEFAULT_BLOCK_HEIGHT
 
 # R2 轮（2026-09-25 实测）拟合的操作员习惯贴偏：‖e‖=1.28mm
+# 注意：anchor_e_m 注入的是「含 rig 锚触贴偏（RIG_ANCHOR_BIAS ≈4.2mm）的总贴偏」
+# ——首标口径场景需要总偏 ≥4mm 保锚触正上首帧检出（块像贴底缘的物理必然）；
+# 曾试扣 bias 保 e_actual=设计档（2026-09-30），首帧锚偏降到 1.3mm → 块像
+# v≈1973 贴检出容忍线晃（cal_skip/bootstrap 双快败）——已撤销，全量口径
 E_R2_M = (-0.64 / 1000.0, 1.11 / 1000.0)
+
+
 # 文档口径眼控极限（§3.4：触摸点偏离块真心 3~5mm）的 3mm 档
 E_EYEBALL_3MM_M = (2.1 / 1000.0, 2.1 / 1000.0)
 
@@ -557,22 +563,27 @@ def _make_split_hazard(*, offset, yaw, wide_pair, steps, support_color, extra_pr
     return _run
 
 
-# A 板（红+绿挂载位-only）三组：red_A = 版本一的 7 步满额版（红块先入主位蓝槽）
+# 4+2 分裂同色危险家族板位（2026-09-30 重扫：09-28 挂装重解 dy/dz 大变后旧
+# offset 契约破坏——probe_split_board 网格重扫，A/B 板均选离旧位最近且 wide 位
+# 全 6 覆盖的新点）：
+#   A 板（yaw0, −0.060/+0.045）：主位 {黄,蓝,绿,紫}，红+橙槽挂载位-only（左列）
+#   B 板（yaw180, −0.060/−0.015）：主位 {红,橙,绿,黄}，蓝+紫槽挂载位-only
+# A 板（红+橙挂载位-only）：red_A = 版本一的 7 步满额版（红块先入主位蓝槽）
 split_hazard_red_a = _make_split_hazard(
-    offset=(-0.060, 0.105),
+    offset=(-0.060, 0.045),
     yaw=0.0,
-    wide_pair=("red", "green"),
+    wide_pair=("red", "orange"),
     steps=[("红", "蓝"), ("绿", "红"), ("橙", "黄"), ("黄", "橙"), ("蓝", "紫"), ("紫", "绿")],
     support_color="红",
 )
 split_cross_red_green_a = _make_split_hazard(
-    offset=(-0.060, 0.105),
+    offset=(-0.060, 0.045),
     yaw=0.0,
-    wide_pair=("red", "green"),
-    steps=[("红", "绿"), ("蓝", "红"), ("橙", "黄"), ("黄", "橙"), ("紫", "蓝"), ("绿", "紫")],
+    wide_pair=("red", "orange"),
+    steps=[("红", "橙"), ("蓝", "红"), ("橙", "黄"), ("黄", "绿"), ("紫", "蓝"), ("绿", "紫")],
     support_color="红",
 )
-# B 板（黄+紫挂载位-only）四组
+# B 板（蓝+紫挂载位-only）
 # 近距紫外观档案注入版（用户提案：自构造档案验证 purple_b 失败 = 档案覆盖问题）：
 # 实测近距渲染紫 H152~154 / S155~209 / V134~181（帧像素），窗口取实测+余量；
 # 注入两目标站位 = 模拟真机「主位+归中位档案采齐」后的状态
@@ -580,9 +591,9 @@ _PURPLE_CLOSE_PROFILE = [
     ("PURPLE", (148, 158), (150, 215), (130, 190), 74000.0, (153, 180, 150)),
 ]
 split_hazard_purple_profiled_b = _make_split_hazard(
-    offset=(-0.060, 0.0),
+    offset=(-0.060, -0.015),
     yaw=180.0,
-    wide_pair=("yellow", "purple"),
+    wide_pair=("blue", "purple"),
     steps=[("紫", "橙"), ("黄", "紫"), ("红", "绿"), ("绿", "红"), ("蓝", "黄"), ("橙", "蓝")],
     support_color="紫",
     extra_profiles={
@@ -750,16 +761,24 @@ async def _push_learn_run(
 
 async def cal_push_learn_selfcheck(ns, res) -> None:
     """CAL-推压学习吸收（贴偏 1.28 + 自检开）：实机推荐工作流全链——自检修偏心
-    大头、学习吃固定底噪，看组合后能到哪级。"""
-    await _push_learn_run(ns, res, e_m=E_R2_M, selfcheck=True, name="cal_push_learn_selfcheck")
+    大头、学习吃固定底噪，看组合后能到哪级。
+
+    2026-09-30 重基线：改重标口径（discard_model=False，实机 9-27 推荐流程本就
+    重标+对心）——旧首标口径 e 经扫点网格平移进模型世界系，自检校正后复检残差
+    0.587mm 贴着 0.5 通过门（临界脆弱）；重标对心消 e 后残差回到噪声地板。"""
+    await _push_learn_run(ns, res, e_m=E_R2_M, selfcheck=True, name="cal_push_learn_selfcheck", discard_model=False)
 
 
 async def _bootstrap_run(ns, res, *, gen1_selfcheck: bool, name: str) -> None:
-    """从零两代自举共用体（无标定数据冷启动路径，全生产代码）：第一代手贴
-    1.28mm（R2 实测操作员档；3mm 眼控上界档在全物理下自检复测残差 0.5~0.6 贴
-    着 0.5 通过门——门的临界行为归 cal_eyeball_3mm/devlog，不混入本链）建模
-    ——自检开（world_offset 修正发布）或关（原始模型）；第二代重标口径粗贴
-    3mm，locate #1942 生产路径用第一代模型对心重贴——实测第二代锚点残偏。"""
+    """两代重标收敛共用体（全生产代码）：第一代手贴（含 rig 贴偏总偏 ~4.6mm）
+    + 自检开——重标口径 #1942 对心消贴偏大头、自检修残余；第二代再重标对心
+    ——实测第二代锚点残偏（两代收敛验证）。
+
+    2026-09-30 重基线：第一代从首标（discard）改重标——首标口径下 e（含 rig
+    贴偏 4.6mm）烙进模型世界系，自检校正后复检残差 0.55mm 卡 0.5 发布门（发布
+    拒绝 → store=None 连锁塌方，全量实测）；重标对心消 e 后残差回噪声地板。
+    首标路径的 e×旋转暴露由 cal_skip_selfcheck 单独覆盖。对心源须干净模型——
+    场景序 bootstrap 在 cal_skip（发布带 e 模型）之前。"""
     reset_calib_scene(ns)
     gen1 = await run_calibration(
         ns.rig,
@@ -767,6 +786,7 @@ async def _bootstrap_run(ns, res, *, gen1_selfcheck: bool, name: str) -> None:
         recorder=ns.recorder,
         anchor_e_m=E_R2_M,
         selfcheck=gen1_selfcheck,
+        discard_model=False,
     )
     e1 = gen1["e_actual_mm"]
     res.summary.append(
@@ -1119,6 +1139,25 @@ _SPLIT_PLACED_CARD = (
 
 
 SCENARIOS: dict[str, dict] = {
+    # 2026-09-30 重基线：场景序 = dict 序（chain 场景共享 rig/store/档案，状态
+    # 跨场景累积）——基线必须无污染首发，标定链随后（cal 内部依赖：push 发布
+    # 模型 → bootstrap gen1 discard 消费），业务鲁棒场景再后，finals 独立 rig 收尾
+    "s0_baseline": dict(desc="基线：真实挂载点位六块全成 + 检测/放置三自由度", rig="chain", fn=s0_baseline),
+    # cal_push 须先于 cal_skip：重标对心消费 store 现行模型，skip 版模型带 e
+    # 会让对心把 e 烙进会话锚（2026-09-30 全量实测自检复检 0.57 卡发布门）
+    "cal_bootstrap": dict(
+        desc="标定分析：两代重标收敛（首代对心+自检修 e）——第二代对心锚点残偏",
+        rig="chain",
+        fn=cal_bootstrap,
+    ),
+    "cal_push_learn_selfcheck": dict(
+        desc="标定分析：推压学习吸收（贴偏+自检开）——实机推荐工作流全链",
+        rig="chain",
+        fn=cal_push_learn_selfcheck,
+    ),
+    # cal_skip 末位：首标口径发布带 e 模型（业务场景相对抓放一阶相消、实测免疫），
+    # 但会毒化后续重标场景的 #1942 对心——必须排在全部重标场景之后
+    "cal_skip_selfcheck": dict(desc="标定分析：R2 贴偏 + 跳自检——e×旋转暴露", rig="chain", fn=cal_skip_selfcheck),
     "tray_drift_80mm": dict(
         desc="板漂移验证：步间板 +80mm",
         rig="chain",
@@ -1130,7 +1169,6 @@ SCENARIOS: dict[str, dict] = {
     "s6_small_angle": dict(
         desc="小角度角落槽复检：wide 子站位深查（#1905）", rig="chain", fn=s6_small_angle_corner_slot_recheck
     ),
-    "cal_skip_selfcheck": dict(desc="标定分析：R2 贴偏 + 跳自检——e×旋转暴露", rig="chain", fn=cal_skip_selfcheck),
     "rot_initial_plus90": dict(
         desc="鲁棒性：裁判初始摆盘 +90°（槽行列互换极端角）",
         rig="chain",
@@ -1146,19 +1184,8 @@ SCENARIOS: dict[str, dict] = {
         rig="chain",
         fn=arch_tray_broken,
     ),
-    "s0_baseline": dict(desc="基线：真实挂载点位六块全成 + 检测/放置三自由度", rig="chain", fn=s0_baseline),
     "s1a_rot_before_mapping": dict(
         desc="托盘建图前 45°：槽角检出 + 放置对正", rig="chain", fn=s1a_tray_rotation_before_mapping
-    ),
-    "cal_push_learn_selfcheck": dict(
-        desc="标定分析：推压学习吸收（贴偏+自检开）——实机推荐工作流全链",
-        rig="chain",
-        fn=cal_push_learn_selfcheck,
-    ),
-    "cal_bootstrap": dict(
-        desc="标定分析：从零两代自举（首代自检修 e）——第二代模型对心锚点残偏",
-        rig="chain",
-        fn=cal_bootstrap,
     ),
     "r2_source_partial": dict(
         desc="鲁棒性：源区拍不全（红/绿出主位，子站位可见）+ 步间裁判搬块换位换角",
@@ -1179,7 +1206,7 @@ SCENARIOS: dict[str, dict] = {
         fn=split_hazard_red_a,
     ),
     "split_cross_red_green_a": dict(
-        desc="4+2 家族 A 板交叉：红块入挂载位绿槽→找红槽（双挂载位同框同色排除）",
+        desc="4+2 家族 A 板交叉：红块入挂载位橙槽→找红槽（双挂载位同框同色排除）",
         rig="finals",
         fn=split_cross_red_green_a,
     ),
