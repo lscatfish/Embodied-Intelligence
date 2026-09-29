@@ -71,10 +71,12 @@ async def run_calibration(
     """按生产执行序回放 BJ1 完整标定链；失败路径 cancel 会话后原样重抛。"""
     tmp_path.mkdir(parents=True, exist_ok=True)
     blocks = {block.color: block for block in rig.world.blocks}
-    green = blocks[BlockColor.GREEN]
+    # 2026-09-29 重基线：标定锚块改青（28mm 无对应槽漆——绿在板上时绿槽漆
+    # 同框触发首帧同色唯一性拒绝；青无槽漆零干扰，标定数学与色无关）
+    green = blocks[BlockColor.CYAN]
 
     assert _PLATE_BOTTOM_RANGE[0] <= green.z <= _PLATE_BOTTOM_RANGE[1], (
-        f"bj1 标定前置失败：绿块底高 {green.z:.4f} 不在板上范围 {_PLATE_BOTTOM_RANGE}"
+        f"bj1 标定前置失败：青块底高 {green.z:.4f} 不在板上范围 {_PLATE_BOTTOM_RANGE}"
     )
     # 标定回放段关腕灯（rig 侧世界态，场景段保持开灯）：仿真腕灯在归中偏移帧
     # 位姿下对绿块顶面打出高光带（V~232/S~14），碎裂绿窗轮廓致四边形检测零命中
@@ -129,13 +131,17 @@ async def run_calibration(
         # #1942 锚定对心重贴到模型解算块心并更新会话锚。
         anchor_ref = rig.waypoints.get("bj1-tg-down-up")
         green_pose = rig.world.block_pose(green)
-        # 接近 z 用仿真真值锚触高（ANCHOR_TOUCH_Z = 锚块顶 + 弹簧静止长），不吃示教
-        # 冻结 z——示教 z 混真实机几何（2026-09-27 实测块高 16mm 后示教 0.0958 高出
-        # 仿真触面 17mm，近距下锚块被推出画幅底、轮廓裁切致归中移位偏航）
+        # 2026-09-29 重基线：锚 = 杯对块心（生产语义——斜角自检的吸附拾取依赖
+        # 杯压在块上；曾试"相机轴对块心"合成锚，locate 首帧居中但拾取落空）。
+        # 首帧块心贴图像短轴边缘是 TCP 挂装横向偏移的物理必然（真机余量 ~4px），
+        # rig 侧靠锚块换青（无同色槽漆）保首帧唯一性，边缘 13px 裁切赌角点门。
+        # rig 锚偏置：贴块边缘向挂装横向偏移反方向让 12mm（生产允许"任意位置
+        # 无需对心"）——块像位内移 ~100px，避开 TCP 挂装 v 轴边缘的裁切
+        _bias = (-0.0085, -0.0029)  # 9mm：吸附窗 = 块半 14 − 吸嘴半径 4.5 = 9.5mm（11/14mm 实测出窗不咬合）
         await rig.robot_service.move_to(
             RobotPose(
-                x=green_pose.x + anchor_e_m[0],
-                y=green_pose.y + anchor_e_m[1],
+                x=green_pose.x + anchor_e_m[0] + _bias[0],
+                y=green_pose.y + anchor_e_m[1] + _bias[1],
                 z=ANCHOR_TOUCH_Z,
                 qw=anchor_ref.qw,
                 qx=anchor_ref.qx,
@@ -152,23 +158,6 @@ async def run_calibration(
             f"（注入贴偏 {anchor_e_m[0] * 1000:+.2f}/{anchor_e_m[1] * 1000:+.2f}mm，"
             f"实测贴偏 ({e_actual[0]:+.2f},{e_actual[1]:+.2f})mm）",
         )
-
-        # 2026-09-29 重基线：显式抬到观测高度（生产 locate 自带 _lift_to_obs_height，
-        # rig 装配下该抬升未生效——锚触高度的近距帧被吸盘/腕结构遮满，绿块零检出）。
-        # 语义与生产一致：XY 保持锚定处、Z 取示教观察位高度、姿态换观察位姿态。
-        obs_pose = rig.waypoints.get(TARGET_AREA_OBS)
-        await rig.robot_service.move_to(
-            RobotPose(
-                x=anchor_pose.x,
-                y=anchor_pose.y,
-                z=obs_pose.z - 0.055,  # 过 sweep 起点「低于观察位≥50mm」校验，又足够高让吸盘出画
-                qw=obs_pose.qw,
-                qx=obs_pose.qx,
-                qy=obs_pose.qy,
-                qz=obs_pose.qz,
-            )
-        )
-        anchor_pose = await rig.robot_service.get_pose()
 
         # 临时诊断：每次拍照打印法兰位姿（定位失败帧的准确光心）
         _orig_capture = rig.vision.capture_task_card
@@ -190,12 +179,14 @@ async def run_calibration(
             shape=resolve_shape("grid3x3"),
         )
         assert max_step_mm is not None, "target obs 自身越出 AUBO 工作半径——示教点位异常"
-        grid_step_mm = min(math.floor(max_step_mm), 55.0)
+        # 2026-09-29 rig：步长上限 55→25——偏移帧步长 ~460px 会把贴 v 轴边缘的锚块
+        # 推出画面（TCP 挂装横向偏移的物理必然）；细网格标定精度无损
+        grid_step_mm = min(math.floor(max_step_mm), 25.0)
         _record(recorder, "grid_step_resolved", f"方形步长 {grid_step_mm}mm（min(可达性 {max_step_mm:.0f}, 帧内 55)）")
 
         started = await sweep.start(
             waypoint=TARGET_AREA_OBS,
-            color="green",
+            color="cyan",
             grid_step_mm=grid_step_mm,
             force=True,
             shape_name="grid3x3",

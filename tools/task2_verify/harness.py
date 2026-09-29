@@ -495,6 +495,40 @@ async def _seed_profiles_from_truth(ns) -> None:
     for wp in (TARGET_AREA_OBS, "target_sub_1", SOURCE_AREA_OBS, "source_sub_1"):
         await _seed_station(wp)
 
+    # 一次性对账（2026-09-29 活体对拍结论：活体≡模型 3px，rig≡模型+(280,-600)）：
+    # 目标站位帧上 VirtualCamera 投影六槽 vs 渲染实测——平移若在投影数学侧
+    # （世界→视图）则两者一致；若在页面侧则投影正确而实测偏移
+    import cv2 as _c2
+    import numpy as _np2
+
+    from simulator.render.camera import VirtualCamera
+    from simulator.world.entities import SLOT_COLORS as _SC
+
+    await ns.rig.robot_service.goto_waypoint(TARGET_AREA_OBS)
+    frame = await ns.rig.vision.capture_task_card()
+    img = await asyncio.to_thread(_c2.imread, frame)
+    hsv = await asyncio.to_thread(_c2.cvtColor, img, _c2.COLOR_BGR2HSV)
+    world = ns.rig.world
+    vcam = VirtualCamera(width=3072, height=2048, horizontal_fov_deg=ns.fov_deg)
+    view = vcam.view_from_toolhead(world.toolhead)
+    bands = {"红": ((0, 8), (172, 180)), "橙": ((11, 22),), "黄": ((22, 33),), "绿": ((50, 80),), "蓝": ((100, 130),), "紫": ((128, 155),)}
+    for color in _SC:
+        zh = {v: k for k, v in {"红": "red", "橙": "orange", "黄": "yellow", "绿": "green", "蓝": "blue", "紫": "purple"}.items()}[color.value]
+        lx, ly = world.tray.slot_center(color)
+        bx, by = world.table_to_base(lx, ly)
+        proj = vcam.project(view, (bx, by, 0.0026))
+        mask = _np2.zeros(hsv.shape[:2], dtype=_np2.uint8)
+        for lo, hi in bands[zh]:
+            mask |= _c2.inRange(hsv, (lo, 100, 40), (hi, 255, 255))
+        cnts, _ = _c2.findContours(mask, _c2.RETR_EXTERNAL, _c2.CHAIN_APPROX_SIMPLE)
+        big = [c for c in cnts if _c2.contourArea(c) > 5000]
+        meas = "无"
+        if big:
+            mm = _c2.moments(max(big, key=_c2.contourArea))
+            meas = (int(mm["m10"] / mm["m00"]), int(mm["m01"] / mm["m00"]))
+        pu = f"({proj[0]:.0f},{proj[1]:.0f})" if proj else "None"
+        print(f"[xcheck] {zh}: VirtualCamera投影 {pu} vs 渲染实测 {meas}")
+
 
 async def _sample_colors(ns) -> None:
     """双站位采色（主位 + 子站位）：bj2 原生对齐布局下主位看不全托盘——生产

@@ -339,6 +339,8 @@ async def _build_waypoints(tmp_path: Path, runtime_root: Path | None) -> Waypoin
     if "bj1-tg-down-up" not in data:
         ref = data.get("target_area_obs")
         if ref is not None:
+            # 2026-09-29 实证：锚姿态克隆 obs 即可（locate 抬升的 RZ 锁定会用 obs
+            # 姿态覆盖锚姿态，任何腕向翻转对拍摄零效——90°/180° 显性试验块位逐字节不变）
             for name, dz in (("bj1-tg-down-up", -0.10), ("bj1-tg", -0.05), ("bj1-obj-up", 0.0)):
                 entry = dict(ref)
                 entry["z"] = round(ref["z"] + dz, 6)
@@ -495,6 +497,13 @@ async def start_linked_rig(
     # data/sim_profiles 激活档案），与 embodied-sim CLI 完全同源——testkit 内置
     # 默认（paper/steel 材质 + 内置光）渲染出的色块 HSV 系统性偏离实机档案窗
     # （bj2 实测红 S234/V139 vs 活体 S182/V70），采色引导/默认阈值全灭。
+    # 2026-09-29 rig：粗定位偏移步长 40→10mm——TCP 口径挂装（dz≈-0.09 简并支路）
+    # 下锚块恒贴图像短轴边缘，40mm 偏移帧必然出画；10mm 基线照样可解雅可比
+    # （局部导数）。真机无此问题（其实际安装在简并流形另一点，+x 偏移向心）。
+    import embodied_agent.calibration.homography.locate as _locate_mod
+
+    _locate_mod.ROUGH_OFFSET_M = 0.005
+
     _lighting = load_lighting_config()
     _profile = ProfileStore(PROFILE_DIR_DEFAULT).load_active()
     render_state = make_render_state(
