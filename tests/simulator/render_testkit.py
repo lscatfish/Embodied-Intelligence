@@ -172,18 +172,28 @@ def _msedge_path() -> str | None:
     return next((p for p in candidates if Path(p).is_file()), None)
 
 
-async def start_panel_server(world: SimWorld) -> tuple[str, asyncio.Task, object]:
+async def start_panel_server(
+    world: SimWorld, render_state: RenderState | None = None
+) -> tuple[str, asyncio.Task, object]:
     """起面板服务（随机端口），返回 (panel_url, serve_task, uvicorn.Server)。
 
     面板静态托管 capture.html + scene/ 模块 + 任务卡 API（/api/cards/{slot}/image）——
     与生产同构：headless 出图页由面板托管、同源取任务卡贴图。WebGL 测试用它做
     page_url。内部预览出图服务用 FakeJpegRenderer（出图页不调 /api/frame.jpeg）。
+    render_state 注入共享渲染态（None = 缺省自建默认态；2026-09-29 rig 重基线起
+    消费方传生产态——面板页的光照/材质经 /api/scene/state 读它，不传则渲染与
+    生产 embodied-sim 两个世界）。
     """
     import uvicorn
 
     from simulator.web.app import create_panel_app
 
-    app = create_panel_app(world, make_capture_service(world, width=768, height=512))
+    preview = (
+        make_capture_service(world, state=render_state, width=768, height=512)
+        if render_state is not None
+        else make_capture_service(world, width=768, height=512)
+    )
+    app = create_panel_app(world, preview, render_state=render_state)
     config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning")
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve())

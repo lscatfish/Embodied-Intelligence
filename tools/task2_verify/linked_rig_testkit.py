@@ -48,13 +48,14 @@ from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm.client import VmClient
 from robot_protocol.pose import RobotPose, rotate_vector
 from robot_protocol.waypoint_names import HOME, SOURCE_AREA_OBS, TARGET_AREA_OBS
-from simulator.config.mount import ToolheadMount, load_toolhead_mount
+from simulator.config.mount import ToolheadMount, load_lighting_config, load_toolhead_mount
 from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera, validate_distortion
 from simulator.render.capture import CaptureService
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.store.layout_store import LayoutStore
+from simulator.store.profile_store import PROFILE_DIR_DEFAULT, ProfileStore
 from simulator.world.entities import (
     EXTRA_BLOCK_COLORS,
     PLATE_THICKNESS,
@@ -331,6 +332,21 @@ async def _build_waypoints(tmp_path: Path, runtime_root: Path | None) -> Waypoin
     # 文件复制阻塞盘 I/O → to_thread（Standards 评审 P2-3；_build_waypoints 由
     # async start_linked_rig 同步调用，本函数因此改 async）
     await asyncio.to_thread(shutil.copyfile, source, runtime_copy)
+    # 2026-09-29 重基线：9-27 晨重标定后的点位集不再含 bj1-* legacy 示教点——
+    # 标定回放只消费 bj1-tg-down-up 的姿态（位置由绿块真值决定），tg/obj-up 仅
+    # 记录。缺失时从 target_area_obs 克隆姿态合成（rig 专属，不回写 runtime 源）。
+    data = json.loads(await asyncio.to_thread(runtime_copy.read_text, "utf-8"))
+    if "bj1-tg-down-up" not in data:
+        ref = data.get("target_area_obs")
+        if ref is not None:
+            for name, dz in (("bj1-tg-down-up", -0.10), ("bj1-tg", -0.05), ("bj1-obj-up", 0.0)):
+                entry = dict(ref)
+                entry["z"] = round(ref["z"] + dz, 6)
+                entry["note"] = f"rig 合成（runtime 缺 {name}，姿态克隆自 target_area_obs）"
+                data[name] = entry
+            await asyncio.to_thread(
+                runtime_copy.write_text, json.dumps(data, ensure_ascii=False, indent=2), "utf-8"
+            )
     return WaypointManager(file_path=str(runtime_copy))
 
 
@@ -450,15 +466,20 @@ async def start_linked_rig(
         elif layout_name == "bj1-3":
             world = default_world(seed=SEED, nine_blocks=True, mount=mount)
             fixture_name = "bj1-3"
+        elif layout_name == "bj2":
+            # 2026-09-29 重基线：9-27 晨实机标定 + 当夜仿真对齐终局布局（九块），
+            # 与 runtime 副本 data/sim_runtime_0927 配套；bj1 系 obs 几何已脱节
+            world = default_world(seed=SEED, nine_blocks=True, mount=mount)
+            fixture_name = "bj2"
         else:
-            raise ValueError(f"未知布局名 {layout_name!r}（合法：default / bj1 / bj1-3）")
+            raise ValueError(f"未知布局名 {layout_name!r}（合法：default / bj1 / bj1-3 / bj2）")
         # runtime 路径：fixture 冻结几何重锚到当前示教 obs 视野（直用 apply 只对
         # 非 runtime 路径——重锚数据不落盘，是 rig 装配期变换非新档案）
         fixture_data = LayoutStore(writable_root).load_data(fixture_name)
         if runtime_root is not None:
             fixture_data = reanchor_layout_to_waypoints(fixture_data, world, waypoints)
         world.apply_layout(fixture_data)
-        if layout_name == "bj1-3":
+        if layout_name in ("bj1-3", "bj2"):
             # apply 后块 height 回退 edge（青/粉/棕 0.028）；高度进入世界的唯一通道是
             # apply_block_heights——与 runner 启动装配同口径全部等高（runner 经
             # resolved_block_heights 默认档案值，此处显式声明同一结果）
@@ -466,17 +487,27 @@ async def start_linked_rig(
     # WebGL 渲染统一（#752/#923）：出图页由面板静态托管（与生产同构），renderer.page_url
     # 指向它；相机/渲染状态经 CaptureService 进快照（#923 后 renderer 零渲染参数状态，
     # vision_server 吃 CaptureService 而非裸 renderer——本行随 #923 签名迁移补齐）
-    panel_url, panel_task, panel_server = await start_panel_server(world)
+    validated_distortion = validate_distortion(distortion) if distortion is not None else None
+    # 2026-09-29 重基线：光与激活材质从生产源加载（simulator.yaml lighting +
+    # data/sim_profiles 激活档案），与 embodied-sim CLI 完全同源——testkit 内置
+    # 默认（paper/steel 材质 + 内置光）渲染出的色块 HSV 系统性偏离实机档案窗
+    # （bj2 实测红 S234/V139 vs 活体 S182/V70），采色引导/默认阈值全灭。
+    _lighting = load_lighting_config()
+    _profile = ProfileStore(PROFILE_DIR_DEFAULT).load_active()
+    render_state = make_render_state(
+        lighting=_lighting.definition,
+        active_lighting=_lighting.active,
+        active_materials=dict(_profile.materials),
+        tray_line_width=_profile.tray_print["ring_line_width"],
+        **({"distortion": validated_distortion} if validated_distortion is not None else {}),
+        **({"camera_fov_deg": fov_deg} if fov_deg is not None else {}),
+    )
+    panel_url, panel_task, panel_server = await start_panel_server(world, render_state=render_state)
     renderer = WebGLRenderer(page_url=lambda: panel_url + "/capture.html")
     # #1880：畸变场景渲染与真值模型同参（render_state → WebGL GLSL；synthesize →
     # VirtualCamera.project——一份模型两处实现，webgl 对拍测试锁定一致性）。
     # fov_deg（实机 FOV 对齐）：渲染 RenderState.camera_fov_deg 与合成同参注入，
     # 渲染视野与模型焦距一致（缺省 None = sim 默认 47.896°，#1904 后现行口径不变）
-    validated_distortion = validate_distortion(distortion) if distortion is not None else None
-    render_state = make_render_state(
-        **({"distortion": validated_distortion} if validated_distortion is not None else {}),
-        **({"camera_fov_deg": fov_deg} if fov_deg is not None else {}),
-    )
     capture = CaptureService(world, render_state, VirtualCamera(), renderer)
     arm_server = create_robot_server(
         world,

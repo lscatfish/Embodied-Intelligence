@@ -317,7 +317,7 @@ async def build_chain_rig(runtime_root: Path, base_dir: Path) -> SimpleNamespace
     """
     base_dir.mkdir(parents=True, exist_ok=True)
     fov = _real_fov_deg(runtime_root)
-    rig = await start_linked_rig(base_dir, layout_name="bj1", runtime_root=runtime_root, fov_deg=fov)
+    rig = await start_linked_rig(base_dir, layout_name="bj2", runtime_root=runtime_root, fov_deg=fov)
 
     # 抓放物理参数对齐真机 .env（GRIP_PRESS_M=0.009：下压余量是设计上的估高误差
     # 吸收带，#1935 根因，2026-09-25 实测）
@@ -332,6 +332,11 @@ async def build_chain_rig(runtime_root: Path, base_dir: Path) -> SimpleNamespace
 
     # 相机模型 = 真实标定回放产物（#1853 链）
     recorder = TraceRecorder()
+    # 生产顺序（2026-09-29 用户裁决）：先颜色标定（采样档案）再单据标定——
+    # locate 用刚采的档案而非默认阈值（bj2 重基线后默认窗对新渲染脱靶）
+    ns = SimpleNamespace(rig=rig, recorder=recorder, base_dir=base_dir, fov_deg=fov)
+    await _seed_profiles_from_truth(ns)
+    await _sample_colors(ns)
     calibration = await run_calibration(rig, tmp_path=base_dir / "calib", recorder=recorder)
     assert calibration["model_fingerprint"] and calibration["point_count"] == 27
     stored = await asyncio.to_thread(rig.store.load)
@@ -362,17 +367,10 @@ async def build_chain_rig(runtime_root: Path, base_dir: Path) -> SimpleNamespace
         gui=None,
         logger=recorder,
     )
-    ns = SimpleNamespace(
-        rig=rig,
-        ctx=ctx,
-        recorder=recorder,
-        speech=speech,
-        base_dir=base_dir,
-        fov_deg=fov,
-        stations_file=stations_file,
-    )
+    ns.ctx = ctx
+    ns.speech = speech
+    ns.stations_file = stations_file
     _reset_scene(ns, tray_yaw_deg=0.0, block_rz_deg=None)
-    await _sample_colors(ns)
     return ns
 
 
@@ -430,6 +428,60 @@ def _decoy_block_pose(ns) -> tuple[float, float, float]:
     bx, by = tgt_cam[0] + _S5_DECOY_TRAY_LOCAL[0], tgt_cam[1] + _S5_DECOY_TRAY_LOCAL[1]
     lx, ly = _base_to_local(world, bx, by)
     return (lx, ly, 0.0)
+
+
+async def _seed_profiles_from_truth(ns) -> None:
+    """色相族引导采色（2026-09-29 重基线 v2）：按宽松 H 带全帧掩码取每色最大
+    连通块、sample_color_region 直接落档案——不依赖默认阈值窗、不依赖相机模型
+    投影（合成基线与 WebGL 渲染存在未解合参错位，投影法实测定位于橙槽偏
+    780px）。引导只认色相家族（光强/饱和度无关），每站位每色恰一个实体，
+    最大块即该实体；精确窗由 sample_color_region 从真实像素得出。
+    世界侧 fixture 构造（同 _poison_profile 性质），不碰业务管线。"""
+    import cv2 as _cv2
+    import numpy as _np
+
+    from robot_protocol.colors import TRAY_COLORS_ZH, to_en
+
+    hue_bands = {
+        "RED": ((0, 10), (170, 180)),
+        "ORANGE": ((10, 22),),
+        "YELLOW": ((22, 33),),
+        "GREEN": ((50, 80),),
+        "BLUE": ((100, 130),),
+        "PURPLE": ((128, 160),),
+        "CYAN": ((80, 100),),
+        "PINK": ((155, 175),),
+        "BROWN": ((0, 15),),
+    }
+
+    rig = ns.rig
+    backend = rig.backend
+
+    async def _seed_station(waypoint: str) -> None:
+        await rig.robot_service.goto_waypoint(waypoint)
+        frame = await rig.vision.capture_task_card()
+        image = await asyncio.to_thread(_cv2.imread, frame)
+        hsv = await asyncio.to_thread(_cv2.cvtColor, image, _cv2.COLOR_BGR2HSV)
+        for zh in TRAY_COLORS_ZH + ("青", "粉", "棕"):
+            color_en = to_en(zh)
+            mask = _np.zeros(hsv.shape[:2], dtype=_np.uint8)
+            for lo, hi in hue_bands[color_en]:
+                band = await asyncio.to_thread(
+                    _cv2.inRange, hsv, (lo, 50, 25), (hi, 255, 255)
+                )
+                mask = _cv2.bitwise_or(mask, band)
+            cnts, _ = await asyncio.to_thread(
+                _cv2.findContours, mask, _cv2.RETR_EXTERNAL, _cv2.CHAIN_APPROX_SIMPLE
+            )
+            cnts = [c for c in cnts if _cv2.contourArea(c) > 3000]
+            if not cnts:
+                continue
+            cnt = max(cnts, key=_cv2.contourArea)
+            sample = sample_color_region(image, contour=cnt)
+            backend.color_profiles.add_sample(waypoint, color_en, sample)
+
+    await _seed_station(TARGET_AREA_OBS)
+    await _seed_station(SOURCE_AREA_OBS)
 
 
 async def _sample_colors(ns) -> None:
@@ -821,7 +873,7 @@ async def build_finals_rig(chain_ns, runtime_root: Path, base_dir: Path, *, mode
     可能被标定分析场景重标覆盖，须传 chain 构建后的快照副本，防 e 偏差模型污染）。
     """
     base_dir.mkdir(parents=True, exist_ok=True)
-    rig = await start_linked_rig(base_dir, layout_name="bj1-3", runtime_root=runtime_root, fov_deg=chain_ns.fov_deg)
+    rig = await start_linked_rig(base_dir, layout_name="bj2", runtime_root=runtime_root, fov_deg=chain_ns.fov_deg)
     rig.config.grip_press_m = 0.009  # 同 chain：真机下压口径（#1935 根因）
     rig.config.speed_gear_hover = "FAST"
     rig.config.speed_gear_descend = "FAST"

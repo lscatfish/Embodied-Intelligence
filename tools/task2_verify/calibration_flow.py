@@ -80,7 +80,10 @@ async def run_calibration(
     # 位姿下对绿块顶面打出高光带（V~232/S~14），碎裂绿窗轮廓致四边形检测零命中
     # ——2026-09-28 探针实证（关灯后同位姿完整检出 67k px）。真机同流程带灯通过
     # （09-27 上午实机 27 点全绿），系仿真眩光渲染比真机烈的已知分叉，赛后开票
-    rig.world.toolhead.light_on = False
+    # 2026-09-29 重基线改回开灯：哑光贴纸（STICKER_ROUGHNESS 0.88）落地后眩光带
+    # 已修；关灯下近距帧 V≈37 落默认窗外（bj2 实测归中零检出）。若再遇高光带
+    # 再回关灯并开票。
+    rig.world.toolhead.light_on = True
     for name in ("bj1-tg-down-up", "bj1-tg", "bj1-obj-up", TARGET_AREA_OBS):
         pose = rig.waypoints.get(name)
         assert pose is not None, f"runtime 点位缺失: {name}"
