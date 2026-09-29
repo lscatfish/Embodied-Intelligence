@@ -30,7 +30,6 @@
 - `test_issue141_washed_colors.py` — gamma 洗白双绿识别回归：低饱和绿托盘样本可采可入库全图双命中零误检、默认路径自适应 S 增强兜底、增强开关只作用于洗白图。
 - `test_measure_placement.py` — `measure_placement` 落槽测量（生产放置确认与补偿学习共用唯一落槽语义）：统一双帧复核、最近点消歧、槽位容差判定、exclude_near 排除收编、解算平面语义（存档齐备 = `PLANE_SLOT_BLOCK_TOP` 已知平面，缺省窗口期降级估高）。
 - `test_recheck_known_plane.py` — 红块表观面积亏蚀视差 L2（2026-09-25 真机事故修复契约）：合成帧（30mm 红顶四周受光变暗 + 中心 25.1mm 亮核 = 掩码 70%，真机梯度拓扑）→ 生产检测/解算/measure_placement 全链路，对世界真值断言 xy ≤1mm——修复前同帧实测 xy 偏 9.31mm、z 解算低 52mm（留档 test-runs/红块视差复现-修复前.md）。
-- `test_multipoint.py` — 标定 pose 持久化（全局相机模型）。
 - `test_opencv_colors.py` — 全 6 色检测：单色检出、一图多目标、噪声鲁棒。
 - `test_opencv_detector_profile.py` — 检测器 profile 模式：HSV 范围并集 + 面积窗口驱动检测，缺省行为不变。
 - `test_opencv_smoke.py` — OpenCV 后端端到端冒烟：合成模型发布进 store，真实检测链路把红色方块解回已知世界坐标。

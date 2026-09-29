@@ -210,6 +210,20 @@ class TestParseAssembly:
         ]
         assert result.raw == content  # raw 保留未经剥离的原输出
 
+    def test_assembly_same_color_allowed(self):
+        """同色块压同色托盘合法（归一化后中文色）：不自作主张拒收。"""
+        result = AIClient.parse_assembly_json(json.dumps({"tasks": [self._task(1, "红", "tray", "红")]}))
+
+        assert result.success is True
+        assert result.tasks == [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="红")]
+
+    def test_assembly_english_same_color_allowed(self):
+        """英文色输入同样归一化到中文色后放行。"""
+        result = AIClient.parse_assembly_json(json.dumps({"tasks": [self._task(1, "RED", "tray", "red")]}))
+
+        assert result.success is True
+        assert result.tasks == [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="红")]
+
     def test_assembly_accepts_chinese_color_suffixes_and_kind_words(self):
         """模型输出"橙色/绿色"等自然表达、target_kind 中文等价词时归一化保留。"""
         content = json.dumps(

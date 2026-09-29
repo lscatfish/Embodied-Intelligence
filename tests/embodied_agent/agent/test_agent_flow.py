@@ -224,23 +224,6 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
     return ctx, vm, robot_client
 
 
-# ─── 颜色映射 ───
-
-
-class TestColors:
-    def test_to_en(self):
-        assert to_en("红") == "RED"
-        assert to_en("红色") == "RED"
-        assert to_en("red") == "RED"
-        assert to_en("PURPLE") == "PURPLE"
-
-    def test_to_zh(self):
-        assert to_zh("RED") == "红"
-        assert to_zh("purple") == "紫"
-        assert to_zh("黄") == "黄"
-        assert to_zh("绿色") == "绿"
-
-
 # ─── 任务一 ───
 
 

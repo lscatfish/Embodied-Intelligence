@@ -22,7 +22,7 @@
 - `test_centered_measurement.py` — 测量归中双拍服务对象（issue #673 期 5）：找块/找槽/落槽复检/放置确认各入口双拍全流程、开关两侧行为锁、粗拍失败透传与精拍丢目标显式报错
 - `test_config_committer.py` — 配置事务管家（issue #309）：验证 → diff → 热应用 → 全成才提交的事务顺序，需重启字段显式分类不伪装生效
 - `test_config_hot_update.py` — 配置热更新：Web 保存后 AI/VM/Robot/Speech 客户端 apply_config 内存同步、外部操作守卫
-- `test_core_modules.py` — 核心模块集成（全 mock）：Config 加载、四元数/欧拉往返、目标位姿合成、AI 解析、意图模糊匹配、AgentState、地址解析
+- `test_core_modules.py` — 核心模块集成（全 mock）：Config 加载、目标位姿合成、意图模糊匹配、AgentState、地址解析（姿态数学/协议契约在 tests/robot_protocol/ 单点锁，AI 解析在 ai/ 域）
 - `test_debug_vm_cli.py` — `embodied-agent debug vm` CLI helper（issue #21）：任务卡场景映射表 `_CAPTURE_SCENE_MAP` 与 move 动作中文化转换 `_convert_moves`
 - `test_mapping_single_station.py` — 单站位槽侧建档 OpenCV 后端测试（issue #341）：一图多色只调一次、tray_floor 作用域、缺本地颜色档案单独跳过不阻断
 - `test_motion_architecture.py` — 运动调用架构锁：AST 扫描 src 生产代码，运动只许经跨运动边界动作原语
