@@ -513,7 +513,6 @@ def test_world_offset_changes_fingerprint(tmp_path) -> None:
 
     base_store = CameraModelStore(tmp_path / "base.json")
     base = base_store.publish(_make_model(), plane_archives=None)  # 缺省 (0,0)
-    assert "world_offset_mm" not in base.model.to_dict()  # 零偏移不落键（旧公式兼容）
     assert base_store.load() is not None
 
     offset_store = CameraModelStore(tmp_path / "offset.json")

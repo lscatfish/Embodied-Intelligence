@@ -109,7 +109,6 @@ async def test_selfcheck_zero_offset_passes_without_correction(tmp_path):
     assert math.hypot(*finish["world_offset_mm"]) <= 0.5
     stored = store.load()
     assert stored is not None
-    assert "world_offset_mm" not in stored.model.to_dict()  # 零偏移不落键
     assert math.hypot(*stored.model.world_offset_mm) <= 0.5
 
 

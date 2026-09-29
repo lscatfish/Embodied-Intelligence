@@ -16,7 +16,7 @@ from embodied_agent.motion.flows.task2 import Task2Motion
 from embodied_agent.vision.capture import VmFrameSource
 from embodied_agent.vision.models import VisionObject
 from embodied_agent.vision.service import VisionService
-from robot_protocol.colors import ZH_TO_EN, to_zh
+from robot_protocol.colors import to_zh
 from robot_protocol.pose import RobotPose
 
 # tests/agent 目录入 sys.path（孤立运行自足：先 insert 后 import 本地 testkit）
@@ -107,12 +107,14 @@ def _motion(ctx) -> Task2Motion:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("block_color,target_color", [(color, color) for color in ZH_TO_EN] + [("RED", "RED")])
+# 颜色维度无分支差异（词表归一单点在 robot_protocol/test_colors）——中文 1 色 +
+# 英文 1 色各代表一路归一入口；可见性才是真分支（复测时同色候选在不在场）
+@pytest.mark.parametrize("block_color,target_color", [("红", "红"), ("RED", "RED")])
 @pytest.mark.parametrize("target_visible_after_placement", [True, False])
 async def test_same_color_placement_is_completed_without_claiming_visual_confirmation(
     block_color, target_color, target_visible_after_placement
 ):
-    """六色及英文输入均不依赖同色候选显隐，步骤完成但不伪称复测通过。"""
+    """同色目标（中/英文输入）不依赖同色候选显隐，步骤完成但不伪称复测通过。"""
     ctx = _env(_PlacementBackend(target_visible_after_placement=target_visible_after_placement))
     runner = AssemblyTaskRunner(ctx, make_cancel())
 

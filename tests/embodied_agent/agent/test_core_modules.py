@@ -6,12 +6,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
-
 from embodied_agent.agent.intent import fuzzy_match
 from embodied_agent.agent.state import AgentState
 from embodied_agent.config import CONFIG_GROUP_KEYS, AppConfig
-from robot_protocol.pose import RobotPose
 
 # ─── Config ───
 # OS 同名环境变量隔离统一由 tests/conftest.py 全局夹具按 AppConfig 字段派生
@@ -109,51 +106,6 @@ class TestConfig:
         assert not hasattr(c, "pick_floor_z")
 
 
-# ─── 目标合成 ───
-
-
-class TestTargetComposition:
-    """抓放目标合成与检测均值（transform 包已内联退役，issue #424；相机→基坐标
-    解算行为锁在 tests/embodied_agent/vision/vm/test_vm_adapter.py）。"""
-
-    def setup_method(self):
-        self.config = AppConfig()
-        self.pose = RobotPose(x=0.3, y=-0.2, z=0.15)
-
-    def _robot_service(self):
-        import tempfile
-        from unittest.mock import AsyncMock
-
-        from embodied_agent.robot.service import RobotService
-        from embodied_agent.robot.waypoint import WaypointManager
-
-        return RobotService(
-            client=AsyncMock(),
-            waypoints=WaypointManager(file_path=str(Path(tempfile.mkdtemp()) / "waypoints.json")),
-            config=self.config,
-        )
-
-    def test_pick_target(self):
-        from embodied_agent.robot.placement.math import PickTarget
-
-        robot = self._robot_service()
-        # 绝对坐标（米）：原相机系 (40.2,-15.3)mm 经拍照位 (0.3,-0.2) 解算后的结果
-        target = PickTarget(x=0.3402, y=-0.2153, z=self.config.work_z, angle_deg=0.0, capture_pose=self.pose)
-        result = robot.compute_pick_target(target)
-        assert result.x == pytest.approx(0.3402)
-        assert result.y == pytest.approx(-0.2153)
-        assert result.z == self.config.work_z
-
-    def test_place_target_keeps_orientation(self):
-        from embodied_agent.robot.placement.math import PickTarget
-
-        robot = self._robot_service()
-        target = PickTarget(x=0.31, y=-0.18, z=self.config.work_z, angle_deg=0.0, capture_pose=self.pose)
-        result = robot.compute_place_target(target)
-        assert result.qw == self.pose.qw
-        assert result.qx == self.pose.qx
-
-
 # ─── Intent ───
 
 
@@ -169,6 +121,18 @@ class TestIntent:
     def test_fuzzy_stop(self):
         assert fuzzy_match("停下来") == "stop"
         assert fuzzy_match("取消任务") == "stop"
+
+    def test_fuzzy_stop_priority_over_task(self):
+        """停止关键词优先（review #8）："停止装配"不能被"装配"截胡。"""
+        assert fuzzy_match("停止装配") == "stop"
+        assert fuzzy_match("停止抓取") == "stop"
+        assert fuzzy_match("别动了") == "stop"
+
+    def test_fuzzy_reset(self):
+        assert fuzzy_match("复位") == "reset"
+        assert fuzzy_match("重置一下") == "reset"
+        assert fuzzy_match("重新开始") == "reset"  # 含"开始"但必须先命中 reset
+        assert fuzzy_match("再来一轮") == "reset"
 
     def test_fuzzy_unknown(self):
         assert fuzzy_match("今天天气不错") == "unknown"

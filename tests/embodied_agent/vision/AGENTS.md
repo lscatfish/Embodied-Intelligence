@@ -12,7 +12,7 @@
 - `test_surface_service.py` — VisionService 表面接口 L1（issue #1813）：几何快照/校验/能力查询、find_block_on_surface 消歧矩阵（多候选无 hint → ambiguous）、measure_block_on_surface 复检门（10mm 中心——#1859 自 1mm 放宽/2° 角差/足迹越界/错层/双帧空）、build_stack_target、VM 后端拒绝；inspect 编排（采图 → 指纹闸 → to_thread）。
 - `test_origin_inspection.py` — 原位/携带检查 L2（issue #1813）：合成场景图生成器（块/卡片世界位置经投影 oracle 落像素，expected 来自独立场景真值）——空原位/原块在（含相机平移）/异色占用/灰遮挡/任务卡/光照中变归一化与大变 unknown/ROI 越界/图像缺失；携带检查 carried/not_carried/基线不足/候选出视野。真实渲染图归 G 包验收。
 - `vm/` — VmClient/检测适配器/断线重连/协议策略测试，见 [`vm/AGENTS.md`](vm/AGENTS.md)。
-- `test_backend_color_profile.py` — `OpenCVDetectBackend` 颜色档案接线：按观察位编译 profile 与热更新、find_candidates。
+- `test_backend_color_profile.py` — `OpenCVDetectBackend` 颜色档案接线：按观察位编译 profile 与热更新、reload/remove 档案缓存（find_candidates 候选行为在 test_detection_service.py 单点锁）。
 - `test_backend_protocol.py` — DetectBackend Protocol 骨架：VISION_BACKEND 配置项存在且默认 vm、后端协议运行时可校验。
 - `test_frame_source.py` — `FrameSource` Protocol、VM 适配器生命周期委托、采图注册表与非法 VM 检测/MVS 采图组合。
 - `test_mvs_capture.py` — MVS 选机纯规则与 `MvsFrameSource` L1：线程卸载、原子 JPEG 发布、失败清理、探活/关闭/热更新目录；fake 仅替代厂商 SDK I/O。

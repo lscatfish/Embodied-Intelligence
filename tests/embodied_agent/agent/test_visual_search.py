@@ -259,7 +259,7 @@ class TestBoardSearch:
 
 
 class TestExecutorRecovery:
-    """执行器集成：失败先搜索，恢复成功继续；裁决中止走 TRAY_POSE_UNCERTAIN。"""
+    """执行器集成：失败先搜索，恢复成功继续。"""
 
     @pytest.mark.asyncio
     async def test_block_recovered_via_search_then_pick_place(self):
@@ -279,7 +279,7 @@ class TestExecutorRecovery:
 
     @pytest.mark.asyncio
     async def test_tray_recovered_via_search_and_follow(self):
-        """主观察位槽缺失 → 搜索拼板 → resolve_recovery FOLLOW → 照常抓放。"""
+        """主观察位槽缺失 → 搜索拼板池合并命中 → 照常抓放。"""
         ctx, vision, robot = _make_ctx()
         _seed_tray_priors(ctx)
         block = BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color="红", capture_pose=SOURCE_POSE)
