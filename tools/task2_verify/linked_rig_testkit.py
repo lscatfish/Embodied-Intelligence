@@ -476,7 +476,10 @@ async def start_linked_rig(
         # runtime 路径：fixture 冻结几何重锚到当前示教 obs 视野（直用 apply 只对
         # 非 runtime 路径——重锚数据不落盘，是 rig 装配期变换非新档案）
         fixture_data = LayoutStore(writable_root).load_data(fixture_name)
-        if runtime_root is not None:
+        # bj2 = 9-27 夜活体对齐终局布局，已与 runtime 点位/渲染配套验证（当晚全任务
+        # 跑通），重锚（其相机轴落点数学与渲染存在合参差）反而平移破坏对齐——只
+        # bj1 系 legacy 布局需要重锚
+        if runtime_root is not None and layout_name != "bj2":
             fixture_data = reanchor_layout_to_waypoints(fixture_data, world, waypoints)
         world.apply_layout(fixture_data)
         if layout_name in ("bj1-3", "bj2"):

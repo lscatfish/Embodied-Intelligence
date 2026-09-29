@@ -431,31 +431,29 @@ def _decoy_block_pose(ns) -> tuple[float, float, float]:
 
 
 async def _seed_profiles_from_truth(ns) -> None:
-    """色相族引导采色（2026-09-29 重基线 v2）：按宽松 H 带全帧掩码取每色最大
-    连通块、sample_color_region 直接落档案——不依赖默认阈值窗、不依赖相机模型
-    投影（合成基线与 WebGL 渲染存在未解合参错位，投影法实测定位于橙槽偏
-    780px）。引导只认色相家族（光强/饱和度无关），每站位每色恰一个实体，
-    最大块即该实体；精确窗由 sample_color_region 从真实像素得出。
-    世界侧 fixture 构造（同 _poison_profile 性质），不碰业务管线。"""
+    """色相族引导采色（2026-09-29 重基线）：按宽松 H 带全帧掩码取每色最大
+    连通块、sample_color_region 加余量后落档案——不依赖默认阈值窗、不依赖相机
+    模型投影（合成基线与渲染存在未解合参错位）。引导只认色相家族（光强/饱和度
+    无关），每站位每色至多一个实体，最大块即该实体；精确窗由 _sample_colors 从
+    真实检出轮廓再采。世界侧 fixture 构造（同 _poison_profile 性质）。"""
     import cv2 as _cv2
     import numpy as _np
 
+    from embodied_agent.vision.opencv.color_profile import ColorSample, sample_color_region
     from robot_protocol.colors import TRAY_COLORS_ZH, to_en
 
     hue_bands = {
         "RED": ((0, 10), (170, 180)),
-        "ORANGE": ((10, 22),),
-        "YELLOW": ((22, 33),),
-        "GREEN": ((50, 80),),
-        "BLUE": ((100, 130),),
-        "PURPLE": ((128, 160),),
-        "CYAN": ((80, 100),),
-        "PINK": ((155, 175),),
-        "BROWN": ((0, 15),),
+        "ORANGE": ((8, 22),),
+        "YELLOW": ((20, 35),),
+        "GREEN": ((46, 84),),
+        "BLUE": ((98, 132),),
+        "PURPLE": ((124, 155),),  # 上沿压在粉域 154 前——宽带曾采到粉块毒化紫窗
+        "CYAN": ((76, 108),),
+        "PINK": ((152, 178),),
+        "BROWN": ((0, 16),),
     }
-
     rig = ns.rig
-    backend = rig.backend
 
     async def _seed_station(waypoint: str) -> None:
         await rig.robot_service.goto_waypoint(waypoint)
@@ -466,10 +464,7 @@ async def _seed_profiles_from_truth(ns) -> None:
             color_en = to_en(zh)
             mask = _np.zeros(hsv.shape[:2], dtype=_np.uint8)
             for lo, hi in hue_bands[color_en]:
-                band = await asyncio.to_thread(
-                    _cv2.inRange, hsv, (lo, 50, 25), (hi, 255, 255)
-                )
-                mask = _cv2.bitwise_or(mask, band)
+                mask = _cv2.bitwise_or(mask, _cv2.inRange(hsv, (lo, 50, 25), (hi, 255, 255)))
             cnts, _ = await asyncio.to_thread(
                 _cv2.findContours, mask, _cv2.RETR_EXTERNAL, _cv2.CHAIN_APPROX_SIMPLE
             )
@@ -478,34 +473,70 @@ async def _seed_profiles_from_truth(ns) -> None:
                 continue
             cnt = max(cnts, key=_cv2.contourArea)
             sample = sample_color_region(image, contour=cnt)
-            backend.color_profiles.add_sample(waypoint, color_en, sample)
+            # 紫/粉缝（实测源区紫块 H≈153、粉域 154+）非对称钳制：引导窗禁止
+            # 跨缝——跨缝会让两色认领同一块、多色仲裁把真色判走
+            h_lo, h_hi = max(0, sample.ranges[0]["H"][0] - 6), min(180, sample.ranges[0]["H"][1] + 6)
+            if color_en == "PURPLE":
+                h_hi = min(h_hi, 155)
+            elif color_en == "PINK":
+                h_lo = max(h_lo, 155)
+            padded = [
+                {
+                    "H": (h_lo, h_hi),
+                    "S": (max(0, rng["S"][0] - 25), min(255, rng["S"][1] + 25)),
+                    "V": (max(0, rng["V"][0] - 25), min(255, rng["V"][1] + 25)),
+                }
+                for rng in sample.ranges
+            ]
+            rig.backend.color_profiles.add_sample(
+                waypoint, color_en, ColorSample(ranges=padded, area=sample.area, median_hsv=sample.median_hsv)
+            )
 
-    await _seed_station(TARGET_AREA_OBS)
-    await _seed_station(SOURCE_AREA_OBS)
+    for wp in (TARGET_AREA_OBS, "target_sub_1", SOURCE_AREA_OBS, "source_sub_1"):
+        await _seed_station(wp)
 
 
 async def _sample_colors(ns) -> None:
-    """两组档案：目标区主位（槽色块远景）+ 源区主位（块远景），操作员框选口径。"""
+    """双站位采色（主位 + 子站位）：bj2 原生对齐布局下主位看不全托盘——生产
+    现实如此（活体当晚靠 target_sub_1 补视野），每色在任一站位检出即采样。"""
     backend = ns.rig.backend
-    await ns.rig.robot_service.goto_waypoint(TARGET_AREA_OBS)
-    frame = await ns.rig.vision.capture_task_card()
-    image = await asyncio.to_thread(cv2.imread, frame)
-    tray_dets = await asyncio.to_thread(backend.detect_multi_sync, frame, [to_en(c) for c in TRAY_COLORS_ZH], None)
-    for color_en, (detections, _profile) in tray_dets.items():
-        assert detections, f"目标区主位未检出 {color_en} 槽色块（颜色采样前提）"
-        sample = sample_color_region(image, contour=np.array(detections[0]["corners_px"], dtype=np.int32))
-        backend.color_profiles.add_sample(TARGET_AREA_OBS, color_en, sample)
-    await ns.rig.robot_service.goto_waypoint(SOURCE_AREA_OBS)
-    frame = await ns.rig.vision.capture_task_card()
-    image = await asyncio.to_thread(cv2.imread, frame)
-    block_dets = await asyncio.to_thread(backend.detect_multi_sync, frame, [to_en(c) for c in TRAY_COLORS_ZH], None)
-    for color_en, (detections, _profile) in block_dets.items():
-        assert detections, f"源区主位未检出 {color_en} 块（颜色采样前提）"
-        sample = sample_color_region(image, contour=np.array(detections[0]["corners_px"], dtype=np.int32))
-        backend.color_profiles.add_sample(SOURCE_AREA_OBS, color_en, sample)
 
+    async def _sample_area(main_wp: str, sub_wp: str, colors_zh, tag: str) -> None:
+        hit_all = set()
+        for wp in (main_wp, sub_wp):
+            await ns.rig.robot_service.goto_waypoint(wp)
+            frame = await ns.rig.vision.capture_task_card()
+            image = await asyncio.to_thread(cv2.imread, frame)
+            dets = await asyncio.to_thread(
+                backend.detect_multi_sync, frame, [to_en(c) for c in colors_zh], wp
+            )
+            for color_en, (detections, _profile) in dets.items():
+                if detections:
+                    sample = sample_color_region(
+                        image, contour=np.array(detections[0]["corners_px"], dtype=np.int32)
+                    )
+                    backend.color_profiles.add_sample(wp, color_en, sample)
+                    hit_all.add(color_en)
+        missing = [to_en(c) for c in colors_zh if to_en(c) not in hit_all]
+        assert not missing, f"{tag} 主位+子站位均未检出 {missing}（颜色采样前提）"
 
-# ─── 断言助手（三自由度 xy/rz 准确性） ───
+    await _sample_area(TARGET_AREA_OBS, "target_sub_1", TRAY_COLORS_ZH, "目标区")
+    # 源区颜色按真值过滤：板上块（bj2 的绿=标定锚块）不在源区，不得进名单
+    world = ns.rig.world
+    plate = world.tray.plate
+    import math as _math
+
+    c, sn = _math.cos(world.tray.yaw), _math.sin(world.tray.yaw)
+    src_zh = []
+    for block in world.blocks:
+        pose = world.block_pose(block)
+        tx, ty = world.table_to_base(world.tray.x, world.tray.y)  # 托盘位是工作台局部系
+        dx, dy = pose.x - tx, pose.y - ty
+        lx, ly = c * dx + sn * dy, -sn * dx + c * dy
+        if abs(lx) <= plate.half_x + 0.01 and abs(ly) <= plate.half_y + 0.01:
+            continue  # 板上块（标定锚）
+        src_zh.append(to_zh(block.color.value))
+    await _sample_area(SOURCE_AREA_OBS, "source_sub_1", tuple(src_zh), "源区")
 
 
 def _assert_slot_grid_truth(world) -> None:
