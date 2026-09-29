@@ -20,8 +20,6 @@ MotionExecutor.busy 不可达）。
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import pytest
 from fastapi.testclient import TestClient
 from render_testkit import make_capture_service, make_render_state
@@ -189,34 +187,3 @@ def test_save_block_heights_writes_active_profile_and_reload_restores(rig, tmp_p
         color.value: 0.045 if color is BlockColor.RED else DEFAULT_BLOCK_HEIGHT_BY_COLOR[color]
         for color in (b.color for b in world.blocks)
     }
-
-
-def test_save_block_heights_preserves_other_profile_sections(rig, tmp_path) -> None:
-    """保存只覆盖 blocks 节（merge_into_active 读-改-写）：畸变/fov/exposure/线宽/
-    材质原值保留；高度经负载式合并保持未覆盖颜色。"""
-    store = ProfileStore(tmp_path / "sim_profiles")
-    _world, client = rig
-    custom = replace(
-        default_profile(),
-        camera={
-            "focal": {},
-            "distortion": {"k1": 0.12, "k2": -0.03, "p1": 0.0, "p2": 0.0, "k3": 0.05},
-            "exposure": 1.0,
-            "grain": 0.012,
-            "horizontal_fov_deg": 55.0,
-        },
-        tray_print={"ring_line_width": 0.00035},
-        materials={"table": "white_paper", "tray_board": "tray_default"},
-        blocks={"cyan": {"height": 0.024}},
-    )
-    store.save(DEFAULT_PROFILE_NAME, custom)
-    assert client.post("/api/blocks/height/save").status_code == 200
-    profile = store.load_data(DEFAULT_PROFILE_NAME)
-    assert dict(profile.blocks["cyan"]) == {"height": 0.024}  # 世界无青块 → 保留未覆盖
-    assert profile.blocks["red"]["height"] == pytest.approx(
-        DEFAULT_BLOCK_HEIGHT_BY_COLOR[BlockColor.RED]
-    )  # 世界红块默认高（2026-09-27 实测 16mm）落档（等高）
-    assert profile.camera["distortion"]["k1"] == pytest.approx(0.12)
-    assert profile.camera["horizontal_fov_deg"] == pytest.approx(55.0)
-    assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
-    assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}

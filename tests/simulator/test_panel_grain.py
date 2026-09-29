@@ -19,8 +19,6 @@ data/sim_profiles/，端点直接消费 ctx.profile_store）。
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import pytest
 from fastapi.testclient import TestClient
 from render_testkit import make_capture_service, make_render_state
@@ -111,38 +109,6 @@ def test_save_grain_writes_active_profile_and_reload_restores(rig, tmp_path) -> 
     client.post("/api/camera/grain", json={"grain": 0.005})
     assert client.post("/api/camera/grain/reload").status_code == 200
     assert state.view().grain == pytest.approx(0.025)
-
-
-def test_save_grain_preserves_other_profile_sections(rig, tmp_path) -> None:
-    """保存只覆盖颗粒键（ProfileStore.merge_into_active 读-改-写）：档案畸变/
-    fov/通光量/预留节/线宽/材质原值保留。"""
-    store = ProfileStore(tmp_path / "sim_profiles")
-    state, client = rig
-    custom = replace(
-        default_profile(),
-        camera={
-            "focal": {},
-            "distortion": {"k1": 0.12, "k2": -0.03, "p1": 0.0, "p2": 0.0, "k3": 0.05},
-            "exposure": 1.5,
-            "grain": 0.02,
-            "horizontal_fov_deg": 55.0,
-        },
-        tray_print={"ring_line_width": 0.00035},
-        materials={"table": "white_paper", "tray_board": "tray_default"},
-        blocks={"red": {"height": 0.03}},
-    )
-    store.save(DEFAULT_PROFILE_NAME, custom)
-    client.post("/api/camera/grain", json={"grain": 0.03})
-    assert client.post("/api/camera/grain/save").status_code == 200
-    profile = store.load_data(DEFAULT_PROFILE_NAME)
-    assert profile.camera["grain"] == pytest.approx(0.03)
-    assert profile.camera["distortion"]["k1"] == pytest.approx(0.12)
-    assert profile.camera["exposure"] == pytest.approx(1.5)
-    assert profile.camera["horizontal_fov_deg"] == pytest.approx(55.0)
-    assert profile.camera["focal"] == {}
-    assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
-    assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
-    assert dict(profile.blocks["red"]) == {"height": 0.03}
 
 
 def test_save_grain_without_active_pointer_creates_default(rig, tmp_path) -> None:

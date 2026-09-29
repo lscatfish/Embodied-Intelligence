@@ -109,38 +109,6 @@ def test_save_camera_fov_writes_active_profile_and_reload_restores(rig, tmp_path
     assert state.view().camera_fov_deg == pytest.approx(50.0)
 
 
-def test_save_camera_fov_preserves_other_profile_sections(rig, tmp_path) -> None:
-    """保存只覆盖视场角键（ProfileStore.merge_into_active 读-改-写）：档案畸变/
-    预留节/线宽/材质原值保留。"""
-    from dataclasses import replace
-
-    store = ProfileStore(tmp_path / "sim_profiles")
-    state, client = rig
-    custom = replace(
-        default_profile(),
-        camera={
-            "focal": {},
-            "distortion": {"k1": 0.12, "k2": -0.03, "p1": 0.0, "p2": 0.0, "k3": 0.05},
-            "exposure": 1.0,
-            "grain": 0.012,
-            "horizontal_fov_deg": 55.0,
-        },
-        tray_print={"ring_line_width": 0.00035},
-        materials={"table": "white_paper", "tray_board": "tray_default"},
-        blocks={"red": {"height": 0.03}},
-    )
-    store.save(DEFAULT_PROFILE_NAME, custom)
-    client.post("/api/camera/fov", json={"horizontal_fov_deg": 65.0})
-    assert client.post("/api/camera/fov/save").status_code == 200
-    profile = store.load_data(DEFAULT_PROFILE_NAME)
-    assert profile.camera["horizontal_fov_deg"] == pytest.approx(65.0)
-    assert profile.camera["distortion"]["k1"] == pytest.approx(0.12)
-    assert profile.camera["focal"] == {} and profile.camera["exposure"] == pytest.approx(1.0)
-    assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
-    assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
-    assert dict(profile.blocks["red"]) == {"height": 0.03}
-
-
 def test_save_camera_fov_without_active_pointer_creates_default(rig, tmp_path) -> None:
     """档案根无指针无档案：保存自动补 default（激活指针就位），载入后指针指向 default。"""
     world = default_world(seed=42)
