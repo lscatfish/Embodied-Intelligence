@@ -184,6 +184,27 @@ async def run_calibration(
         grid_step_mm = min(math.floor(max_step_mm), 25.0)
         _record(recorder, "grid_step_resolved", f"方形步长 {grid_step_mm}mm（min(可达性 {max_step_mm:.0f}, 帧内 55)）")
 
+        # 自检吸附诊断：包 grip/release 打印持有态与吸嘴接触
+        _orig_grip = rig.robot_service.grip
+
+        async def _dbg_grip():
+            result = await _orig_grip()
+            th = rig.world.toolhead
+            fl = rig.world.physics.get_pose(rig.world.toolhead and __import__("simulator.world.world", fromlist=["FLANGE_BODY"]).FLANGE_BODY) if False else None
+            import simulator.world.world as _w
+
+            tip = rig.world.physics.get_pose(_w.SUCTION_BODY)
+            contacts = [(c.geom_a, c.geom_b) for c in rig.world.physics.contacts()]
+            blocks_xy = {b.color.value: (round(p.x, 4), round(p.y, 4)) for b, p in ((b, rig.world.block_pose(b)) for b in rig.world.blocks)}
+            print(
+                f"[gripdbg] ret={result} holding={th.holding.color.value if th.holding else None} "
+                f"tip=({tip.x:.4f},{tip.y:.4f},{tip.z:.4f}) contacts={len(contacts)}"
+            )
+            print(f"[gripdbg] blocks={blocks_xy}")
+            return result
+
+        rig.robot_service.grip = _dbg_grip
+
         started = await sweep.start(
             waypoint=TARGET_AREA_OBS,
             color="cyan",
