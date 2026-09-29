@@ -48,26 +48,6 @@ class TestAnnouncementText:
             ("tray_occupied", {"target_color": "黄"}, "黄位置已占用，跳过"),
             ("block_not_found", {"block_color": "红"}, "红方块缺失，跳过"),
             ("tray_not_found", {"target_color": "黄"}, "黄托盘识别失败，跳过"),
-            (
-                "tray_pose_uncertain",
-                {"target_color": "黄", "abort_reason": "misidentification"},
-                "黄托盘候选疑似误识别，已跳过，请检查目标区",
-            ),
-            (
-                "tray_pose_uncertain",
-                {"target_color": "黄", "abort_reason": "unreconstructable"},
-                "黄托盘位姿不可重建，已跳过，请检查目标区",
-            ),
-            (
-                "tray_pose_uncertain",
-                {"target_color": "黄", "abort_reason": "no_prior"},
-                "黄托盘缺少建图先验，已跳过，请检查目标区",
-            ),
-            (
-                "tray_pose_uncertain",
-                {"target_color": "黄", "abort_reason": "persist_failed"},
-                "黄托盘位姿同步失败，已跳过，请检查目标区",
-            ),
         ],
     )
     def test_step_skipped(self, reason, fields, expected):
@@ -101,15 +81,10 @@ class TestAnnouncementText:
         )
         assert activity.announcement_text() == "第2步执行完毕。"
 
-    def test_unknown_abort_reason_raises_without_fallback(self):
-        """映射无兜底（issue #390）：未配文案的 abort 原因词当场 KeyError，宁停不猜。"""
-        activity = TaskActivity(
-            kind=TaskActivityKind.STEP_SKIPPED,
-            reason="tray_pose_uncertain",
-            target_color="黄",
-            abort_reason="unknown_reason",
-        )
-        with pytest.raises(KeyError):
+    def test_unknown_reason_raises_without_fallback(self):
+        """映射无兜底（issue #390）：未配文案的跳过原因词当场 ValueError，宁停不猜。"""
+        activity = TaskActivity(kind=TaskActivityKind.STEP_SKIPPED, reason="unknown_reason", target_color="黄")
+        with pytest.raises(ValueError):
             activity.announcement_text()
 
     @pytest.mark.parametrize(
@@ -139,8 +114,7 @@ class TestPayload:
             block_color="蓝",
             target_kind="tray",
             target_color="绿",
-            reason="tray_pose_uncertain",
-            abort_reason="no_prior",
+            reason="tray_occupied",
         )
         assert activity.payload() == {
             "kind": "step_skipped",
@@ -149,8 +123,7 @@ class TestPayload:
             "block_color": "蓝",
             "target_kind": "tray",
             "target_color": "绿",
-            "reason": "tray_pose_uncertain",
-            "abort_reason": "no_prior",
+            "reason": "tray_occupied",
         }
 
     def test_payload_block_target(self):
@@ -170,7 +143,6 @@ class TestPayload:
             "target_kind": "block",
             "target_color": "红",
             "reason": None,
-            "abort_reason": None,
         }
 
 

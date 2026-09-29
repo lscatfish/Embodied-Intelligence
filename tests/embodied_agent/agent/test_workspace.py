@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""任务二工作区 aggregate(issue #311):板跟随提交顺序的 failure injection。
+"""任务二工作区 aggregate(issue #311)：本局唯一放置表（工包 E，issue #1814）。
 
-验收口径(先红后绿):
-- 补偿持久化失败 → 内存建图先验不发布(两边一致停在旧世界,无半同步);
-- 持久化成功 → 先验更新发生在写盘之后(顺序可断言,不允许先改内存再写盘);
-- 裁决中止路径(误识别现形)→ 不提交、先验不动、补偿不跟随。
+覆盖：PlacementRecord 两级确认语义（confirmed 配对/attempted 只占用/复检失败不毒化）、
+放置表派生（已放块排除承载 + 上层、attempted 叠放保留排除源、源块 consumed）、
+承载资格（confirmed 不冒充 verified、confirm_support 升级与槽位前提、占用拒绝二叠）。
 """
 
 from __future__ import annotations

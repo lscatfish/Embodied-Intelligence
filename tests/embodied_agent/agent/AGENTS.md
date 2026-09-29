@@ -1,6 +1,6 @@
 # tests/embodied_agent/agent/ — Agent 编排与核心服务对象测试 + 共享 testkit
 
-覆盖编排流程与接线锁、装配任务（建档/视觉搜索/板跟随/步序/测量归中）、运动枢纽/配置/业务流、
+覆盖编排流程与接线锁、装配任务（建档/视觉搜索/步序/测量归中）、运动枢纽/配置/业务流、
 机械臂客户端与服务、配置事务与持久化、航点/workspace。L0（纯数学：整板位姿/放置合成/光心归中原语）
 与 L1（服务对象 + 只伪造 I/O 的 fake）混合；mock 栈 happy path 已上移 e2e/ L2 联动，
 本目录保留取消/异常/停止等快速失败路径与单元语义。
@@ -17,7 +17,7 @@
 - `test_assembly_recovery.py` — 恢复协调 L1（工包 F，#1815）：原位 empty+carry→归还→复检 returned、original_present→not_picked 无释放无归位、blocked/unknown 子点耗尽 halted 保留吸盘、归还运动失败/复检失败 halted、硬故障不动、pick 在途 halted、stop 打断原样上抛；深查三态（仍持有转归还/落点有证据 released_at_target/无证据 halted）；替身真实区分指令回执与视觉 carry 证据（return True ≠ 归还成功）；硬故障 cause 路由不派恢复运动、blocked 子点复核、is_hard_fault 纯函数；runner 级闭环（execute_one→恢复→独立步继续，评审修复 SP1/SP4/SP5）
 - `test_assembly_step_order.py` — 拍摄路径换序（issue #188）：单步「先托盘后物块」、已在观察位跳过 goto、失败播报顺序 TRAY_NOT_FOUND 先于 BLOCK_NOT_FOUND
 - `test_assembly_sequence.py` — 显式动作序列 L2（工包 E，#1814）：N+0 入槽/N+1 叠放成功与关系提交、红块黄槽承载解析（SUPPORT_BLOCK 现拍 + 入槽记录 hint）、N+2 第三步承载占用 blocked、持块中承载失守 phase=carried 结构化异常、复检失败 attempted 占用保留、重复源/承载未验证/占用拒绝；fake 只注入世界观测与失败旋钮，选择/组装/足迹投影复用生产纯函数
-- `test_board_follow.py` — 板位姿跟随（issue #273/ADR 0011）：位置偏离/框角跳变/同色歧义三触发器、跟随与中止语义、失败不毒化 WorldState
+- `test_board_follow.py` — 板位姿观测编排（issue #273/ADR 0011；局中跟随 2026-09-27 退役）：开局锚点对齐、复检失败不毒化、等高几何板锚点（SUPPORT_BLOCK 表面解算 + 层判别）、槽候选已放块排除（#1943）
 - `test_board_pose.py` — 托盘整板位姿估计：观测 constellation + 锚点 → 刚体变换 M；特征不足/几何矛盾诚实返回 None（L0）
 - `test_centered_measurement.py` — 测量归中双拍服务对象（issue #673 期 5）：找块/找槽/落槽复检/放置确认各入口双拍全流程、开关两侧行为锁、粗拍失败透传与精拍丢目标显式报错
 - `test_config_committer.py` — 配置事务管家（issue #309）：验证 → diff → 热应用 → 全成才提交的事务顺序，需重启字段显式分类不伪装生效
@@ -43,7 +43,7 @@
 - `test_vision_service.py` — VisionService 消歧隔离（经 VmDetectAdapter）：多候选取最近建图位、全部排除返回 None、无提示取首个、confirm_placed 依赖 find_tray、reset_game 清空
 - `test_visual_search.py` — 反应式视觉搜索（issue #341）：块侧遍历/重拍/首命即停/预算耗尽、槽侧观测池合并与早停、执行器恢复集成、未接线旧行为不变
 - `test_waypoint.py` — 航点状态与置顶持久化：遗留航点默认未置顶、示教后置顶存活重启、内置航点保护
-- `test_workspace.py` — 任务二工作区 aggregate（issue #311）：板跟随提交顺序 failure injection——持久化失败不发布先验、先写盘后改内存、裁决中止不提交
+- `test_workspace.py` — 任务二工作区 aggregate（issue #311）：本局唯一放置表（工包 E）——PlacementRecord 两级确认、放置表派生排除、承载资格与占用拒绝
 - `testkit_data.py` — agent 测试数据单一事实源：点位名/位姿（`SOURCE_POSE`/`TARGET_POSE`/`AWAY_POSE`）与 fake 子点位（`SOURCE_SUBS`/`TARGET_SUBS`）只在此定义一次；生产名字从 `AREA_MAIN_STATIONS` 与 `robot_protocol.waypoint_names` 派生不重写
 
 ---

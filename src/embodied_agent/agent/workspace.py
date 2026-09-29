@@ -1,17 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """任务二工作区 aggregate(issue #311)。
 
-台面模型(见 CONTEXT.md)的唯一 owner,统一拥有五类运行场景:
+台面模型(见 CONTEXT.md)的唯一 owner,统一拥有三类运行场景:
 
 1. **开局建图**:record_mapping 写入建图先验(位置 + 可选框角建档);
 2. **开局对齐**:align_at_game_start——建图后与补偿经验的板位姿锚点比对;
 3. **局中单步支撑**:占用查询、就近排除集、先验查询、记录放置结果(成功/只占位)、
    承载资格与叠放关系（工包 E，issue #1814：本局唯一放置表 PlacementRecord，
-   取代 _placed/_placed_confirmed/_placed_positions 三份重复状态）、新局重置;
-4. **板跟随裁决**:三信号触发判定(follow_trigger)+ 全板观测裁决(follow_board),
-   调用方只消费「继续/中止 + 目标槽位」,不驱动两阶段 interface;
-5. **提交顺序**:commit_board_follow——补偿持久化成功后才发布内存先验;
-   写盘失败两边一致停在旧世界,返回 False 由调用方走中止路径(无半同步)。
+   取代 _placed/_placed_confirmed/_placed_positions 三份重复状态）、新局重置。
 
 行为语义与原 WorldState/BoardPoseFollower 逐条对应(B 路线:重构不改行为)。
 VisionService 只观测、不持有本状态;calibration/board/pose.py 保持内部纯数学 seam。
@@ -22,7 +18,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import Enum, StrEnum
+from enum import Enum
 from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.calibration.board.pose import (
@@ -30,7 +26,6 @@ from embodied_agent.calibration.board.pose import (
     SlotObservation,
     estimate_board_transform,
 )
-from embodied_agent.vision.models import TrayObject
 from robot_protocol.workspace_keys import constellation_key as _constellation_key
 
 if TYPE_CHECKING:
@@ -66,13 +61,6 @@ class WorkspaceObject:
         return _constellation_key(self.kind, self.color)
 
 
-class BoardFollowAction(str, Enum):
-    """局中跟随裁决动作。"""
-
-    FOLLOW = "follow"
-    ABORT = "abort"
-
-
 class BoardAlignResult(str, Enum):
     """开局锚点比对结果。"""
 
@@ -80,34 +68,6 @@ class BoardAlignResult(str, Enum):
     BOOTSTRAP = "bootstrap"
     NOOP = "noop"
     FAILED = "failed"
-
-
-class BoardFollowTrigger(StrEnum):
-    """局中跟随触发信号词(三信号 + 搜索恢复)。字面量即日志文本,逐位不动。"""
-
-    AMBIGUITY = "ambiguity"
-    POSITION_DEVIATION = "position_deviation"
-    FRAME_ANGLE_JUMP = "frame_angle_jump"
-    SEARCH_RECOVERY = "search_recovery"
-
-
-class BoardAbortReason(StrEnum):
-    """跟随裁决中止原因词(播报映射 _ABORT_REASON_TEXT 的键)。字面量即日志/断言文本,逐位不动。"""
-
-    MISIDENTIFICATION = "misidentification"
-    UNRECONSTRUCTABLE = "unreconstructable"
-    NO_PRIOR = "no_prior"
-    PERSIST_FAILED = "persist_failed"
-
-
-@dataclass(frozen=True)
-class BoardAdjudication:
-    """一次局中跟随裁决的结果。tray 为裁决后目标托盘对象(FOLLOW 时必有)。"""
-
-    action: BoardFollowAction
-    tray: TrayObject | None = None
-    transform: BoardTransform | None = None
-    reason: BoardAbortReason | None = None
 
 
 @dataclass(frozen=True)
@@ -394,11 +354,7 @@ class AssemblyWorkspace:
 
 __all__ = [
     "AssemblyWorkspace",
-    "BoardAbortReason",
-    "BoardAdjudication",
     "BoardAlignResult",
-    "BoardFollowAction",
-    "BoardFollowTrigger",
     "PlacementRecord",
     "WorkspaceObject",
 ]

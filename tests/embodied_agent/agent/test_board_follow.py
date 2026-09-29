@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""板位姿跟随（issue #273，ADR 0011）：三信号触发 → 全板观测 → 跟随/中止 + 失败不毒化。
+"""板位姿观测编排（issue #273/ADR 0011；局中跟随 2026-09-27 退役，只余观测与开局对齐）。
 
-覆盖：位置偏离/框角跳变/同色歧义三触发器；constellation 一致跟随（先验+补偿同步）；
-误识别现形与特征不足两种中止（不放置、不毒化 WorldState）；confirm FAILED 不再毒化。
+覆盖：开局锚点对齐（平移对齐/无锚点自举/一致 NOOP/矛盾 FAILED）；复检失败不毒化
+工作区；等高任务几何板锚点（SUPPORT_BLOCK 表面解算 + 层判别）；槽候选已放块排除
+（#1943 冒充槽不进池）。
 """
 
 from __future__ import annotations

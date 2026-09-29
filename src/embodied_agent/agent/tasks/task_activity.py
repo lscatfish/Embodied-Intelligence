@@ -37,22 +37,12 @@ class TaskActivityKind(StrEnum):
     RECOVERY_HALTED = "recovery_halted"
 
 
-# 板位姿跟随中止原因词 → 播报文案（issue #273/#311；键为 BoardAbortReason 枚举值，issue #390）
-_ABORT_REASON_TEXT = {
-    "misidentification": "托盘候选疑似误识别",
-    "unreconstructable": "托盘位姿不可重建",
-    "no_prior": "托盘缺少建图先验",
-    "persist_failed": "托盘位姿同步失败",
-}
-
-
 @dataclass(frozen=True)
 class TaskActivity:
     """一次对外可见的任务活动事件。
 
     颜色为中文（播报/展示直接可用）；`reason` 为 AssemblyStepFailure 枚举值
-    （与 GUI 现有 last_result code 同名同义），`abort_reason` 为 BoardAbortReason
-    枚举值（tray_pose_uncertain 细分原因）。目标经 ``target_kind``（tray/block）
+    （与 GUI 现有 last_result code 同名同义）。目标经 ``target_kind``（tray/block）
     与 ``target_color`` 表达（issue #1809 迁移自 tray_color）。
     """
 
@@ -63,7 +53,6 @@ class TaskActivity:
     target_kind: str | None = None
     target_color: str | None = None
     reason: str | None = None
-    abort_reason: str | None = None
 
     def announcement_text(self) -> str | None:
         """渲染本事件对应的播报文案（逐字锁定）；无播报的事件返回 None。
@@ -102,7 +91,6 @@ class TaskActivity:
             "target_kind": self.target_kind,
             "target_color": self.target_color,
             "reason": self.reason,
-            "abort_reason": self.abort_reason,
         }
 
     def _skipped_text(self) -> str:
@@ -112,10 +100,6 @@ class TaskActivity:
             return f"{self.block_color}方块缺失，跳过"
         if self.reason == "tray_not_found":
             return f"{self.target_color}托盘识别失败，跳过"
-        if self.reason == "tray_pose_uncertain":
-            # 板位姿跟随裁决中止（issue #273）：不放置不毒化；语音带明确原因，提示人工检查
-            # 映射无兜底（issue #390）：未配文案的原因词当场 KeyError，宁停不猜
-            return f"{self.target_color}{_ABORT_REASON_TEXT[self.abort_reason]}，已跳过，请检查目标区"
         raise ValueError(f"未知跳过原因: {self.reason}")
 
 

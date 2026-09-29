@@ -8,8 +8,8 @@
 现场加站位不动代码）。
 
 所有权边界：块侧找到即用当次坐标，不写任何模型（块侧无模型）；槽侧每帧观测入池
-拼 constellation，裁决交 BoardPoseFollower 既有单口（resolve_recovery），本对象
-不碰锚点/先验/补偿状态。搜索只在失败时触发，正常路径零开销。
+拼 constellation，裁决只做池内同色跨帧最新胜（板跟随裁决已退役，不再重建板位姿），
+本对象不碰锚点/先验/补偿状态。搜索只在失败时触发，正常路径零开销。
 """
 
 from __future__ import annotations
@@ -104,7 +104,7 @@ class VisualSearcher:
 
         follower 由调用方显式传入（issue #429）;None = 板跟随未接线（旧行为边界）,
         无观测编排可用,不搜索直接返 None。返回目标槽原生观测 + 合并观测池
-        （交 BoardPoseFollower.resolve_recovery 裁决）;遍历完仍缺目标槽返 None。
+        （池内同色跨帧最新胜）;遍历完仍缺目标槽返 None。
         命中后把发现站位记为目标区首选观察位。
         """
         if follower is None:

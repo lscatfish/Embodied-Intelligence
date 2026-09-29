@@ -554,7 +554,6 @@ class AssemblyTaskRunner(BaseTask):
                     target_kind=task.target_kind,
                     target_color=target_color,
                     reason=announce_reason,
-                    abort_reason=result.abort_reason.value if result.abort_reason is not None else None,
                 )
             )
             return StepOutcome(
