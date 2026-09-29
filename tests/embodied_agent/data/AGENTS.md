@@ -10,7 +10,6 @@
   - `wav/` — 唤醒词「小具同学」正样本录音，驱动触发用例
   - `wav_negative/` — 干扰语音负样本，锁不误触发
   - `wav_quiet/` — 安静环境负样本，与 `wav_negative/` 合并构成干净负样本池
-- `pack4_task2/` — 任务二检测回归基准照片集（真机照片 + source/target 颜色档案，LFS 入库）；消费方 `vision/` 四个回归测试与 `ai/test_ai_live.py` 任务卡样例；文件级明细见 [pack4_task2/AGENTS.md](pack4_task2/AGENTS.md)
 
 ---
 

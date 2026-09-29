@@ -146,8 +146,7 @@ class DetectionService:
     ) -> dict[str, tuple[list[dict], str]]:
         """一次预处理检测多种颜色（issue #1028：detect_all 生产接线），返回 {颜色: (检出列表, 档案状态)}。
 
-        与逐色 detect() 逐位等价（ColorDetector.detect_all 保证，等价性由
-        test_detect_all_equivalence.py 深比较锁定）：与颜色无关的预处理
+        与逐色 detect() 逐位等价（ColorDetector.detect_all 保证）：与颜色无关的预处理
         （洗白增强 + GaussianBlur + BGR2HSV）每种形态只算一次，同形态多色共享，
         不再逐色重复解码/预处理。唯一有意不等价处：跨色同块认领仲裁（#1871，
         `_arbitrate_coincident`）——同块被多色认领时按档案距离赢者通吃，取代

@@ -5,7 +5,7 @@
 ## 文件词典
 
 - `__init__.py` — 包标记
-- `test_ai_live.py` — 真实大模型冒烟（LM Studio 离线自动跳过）：意图识别 / 场景识别（图）/ 装配解析（图）真实调用链路；任务卡照片取 `data/pack4_task2/photos`，图片缺失仅跳过图片用例不连坐纯文本意图用例
+- `test_ai_live.py` — 真实大模型冒烟（LM Studio 离线自动跳过）：意图识别真实调用链路（纯文本；图片用例随 pack4_task2 数据集退役同批删除）
 - `test_ai_mock.py` — mock AsyncOpenAI 的解析结构测试：意图解析、装配指令解析、场景识别的返回值结构与校验，无需真实模型
 - `test_ai_probe.py` — `AIClient.probe` 探活两态：连通 / 不可达；probe 经 asyncio.to_thread 走同步 httpx.Client，mock 同步 with 接口
 - `test_ai_retry.py` — SDK 重试策略回归（issue #206）：构造与 apply_config 重建路径均显式 `max_retries=0`；本地 ThreadingHTTPServer 验证失败一次即抛、不做 SDK 级重试

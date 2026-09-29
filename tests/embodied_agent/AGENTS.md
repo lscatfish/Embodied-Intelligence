@@ -1,7 +1,7 @@
 # tests/embodied_agent/ — Agent 测试树根目录地图
 
 按 Agent 功能模块分目录镜像 `src/embodied_agent/`（目录名不与 Python 标准库重名）。
-各子目录均已自有文件级 AGENTS.md 词典；data/pack4_task2/ 另有数据集档案。
+各子目录均已自有文件级 AGENTS.md 词典。
 
 ## 子目录
 
@@ -10,10 +10,9 @@
 - `calibration/` — 标定域测试：补偿（数学/经验/会话/归中/报告/存档）、垂直度、homography sweep 会话、plane 测量输入发布（#1878）、tool 会话（杯尖偏心双触）、序列引擎、杯偏心；三个会话 testkit
 - `camera/` — 全局相机模型合成几何 L0 与 CameraModelStore 持久化
 - `cli/` — serve 命令浏览器拉起冒烟
-- `data/` — 测试数据集：issue141 照片、kws_samples 唤醒样本、pack4_task2 检测回归照片
+- `data/` — 测试数据集：issue141 照片、kws_samples 唤醒样本
 - `debug/` — 机械臂调试路由 HTTP 接缝
 - `deploy/` — EAI_BOX 环境检测、bridge_dist/speech_dist 部署包完整性与部署器
-- `e2e/` — 端到端 L2 联动：冒烟主链路 + 任务一/任务二 orchestrator 全栈真实服务对象联动（真实 TCP 客户端 ↔ 仿真双服务端）；全栈装配共享 linked_rig_testkit.py
 - `gui/` — Web 路由与前后端契约：日志查看器/心跳/可见性、预检、服务状态、垂直度/航点区域接口、运动配置路由；conftest.py 供 app/TestClient fixture，payloads.py 为请求体单一事实源
 - `infra/` — 基础设施：分级日志、lm_studio 锁、env 编辑、运行时关停、wait_until
 - `net/` — TCP 行协议客户端、HTTP 客户端工厂（共享 SSLContext）、语音服务端点值对象
