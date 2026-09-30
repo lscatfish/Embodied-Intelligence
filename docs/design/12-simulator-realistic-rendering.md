@@ -94,7 +94,7 @@ baseColor + metallic + roughness（涂漆面加 clearcoat）。理由：three.js
 
 - 投影/协议数学：纯 Python 单测（test_protocol）+ JS 矩阵组装 node 单测（scene_math），L0 锁定；
 - WebGL 语义测试（tests/simulator/render/webgl/）：真实 headless Edge 出图，锁形状/dtype、世界状态不变、六色色域命中、按位姿出图、检测全链路、**双光源两层独立亮度语义**（环境档对比 + 腕部光开关对比，#795）、**畸变 warp 与 project_camera 对拍**（非零畸变出图逐方块像素采样，畸变预测像素命中色域、针孔预测像素不命中，#795）；skipif(webgl_available()) 门控，登记在 tests/AGENTS.md；
-- 联动 e2e（tests/embodied_agent/e2e/ 三件）：linked_rig_testkit 起 WebGLRenderer + 面板托管出图页，同一 skipif 守卫；
+- 联动验证：历史 e2e 三件（linked_rig_testkit 起渲染）已于 2026-10-01 随 rig 退役；现行黑盒验证（tools/task2_verify，生产双进程）由 sim 自行出图，预热纪律同本决策；
 - 协议层（落盘/命名/上限/故障注入）与面板 API（环境档/腕部光/畸变调参端点）：FakeJpegRenderer 及记录型替身（render_testkit，只伪造 I/O），CI 无浏览器也跑；
 - 前端纯逻辑：panel_logic.js 的 node 单测（环境档选项映射、畸变参数表/载荷契约等，tests/simulator/panel_js/）；
 - 逐字节确定性断言已退役（GPU 跨机不一致），语义断言替代。
