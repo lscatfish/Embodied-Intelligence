@@ -81,3 +81,17 @@
 每 run 前后根 runtime_config 快照/恢复自动执行；散跑污染档已从比赛记录 zip
 恢复实机原档（camera_model 2026-09-28T11:43 + 主站位颜色）。
 
+
+## 追记（同日深夜）：17/17 全绿
+
+用户裁决「构造 runtime 颜色档案让方块可识别」落地为三招（全部 tools/ 侧）：
+
+1. **目标侧方块样本富集**：六色块临时搬到托盘旁 2×3 紧凑网格，经生产 sample
+   链把方块外观样本并入 target_area_obs 档案（多样本=多匹配器或语义）——
+   槽/块各开各窗，复检出双候选后位置先验择近真块 → f1 转绿
+2. **口径切换补 observation_stations.json**：实机决赛档 target 子位为空，split
+   族命题恰是 wide 子位补全 → 补切+断言 → mirror/hazard_red 转绿
+3. **子站位 run 内重采 + 富集大写口径**：紫槽旧窗更新 → cross/purple 转绿
+
+终态记分：**17/17 全绿**（14 全完成 + 2 诚实跳过 + 1 cal e≈0 分支）；
+回归批 12 场零回退（blackbox-regression-final.md）。PR #1975。
