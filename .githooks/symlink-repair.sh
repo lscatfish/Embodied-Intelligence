@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # 符号链接自动修复：索引中为 120000、但工作区未物化为真链接的文件，用 blob 里的目标路径重建。
 # 背景：Windows 上 core.symlinks=false（Git for Windows 默认）时，git 检出会把符号链接静默物化成
 # "内容为目标路径"的普通文本文件。此函数在检出/合并后兜底重建真链接。
