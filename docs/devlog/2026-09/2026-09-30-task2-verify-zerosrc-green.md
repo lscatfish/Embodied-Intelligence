@@ -46,7 +46,38 @@
 
 ## 遗留
 
-- 剩余 16 场景批量迁移（摆场/步间/毒化/finals/cal）进行中。
-- cal_bootstrap / cal_push_learn_selfcheck 两 rig 场景未入 scene_layouts.json
-  （标定流程编排型，需单独 dump 口径）。
-- rig 影子装配退役待全部场景迁移绿后执行。
+### 终局记分（17 场景，rig 断言口径；档：test-runs/blackbox-all-scenes-batch-zerosrc.md + blackbox-rerun-sampling.md）
+
+| 族 | 场景 | 结果 |
+| --- | --- | --- |
+| 基线 | s0_baseline | ✅ 6/6 |
+| 摆场 | rot_initial_plus90 / s1a_rot_before_mapping / s6_small_angle / s5_disambig | ✅ 4/4 全完成 |
+| 步间 | drift_red_30mm / r2_source_partial | ✅ 全完成 |
+| 步间 | tray_drift_80mm / drift_red_300mm | ✅ 诚实跳过（tray_not_found ∈ rig 诚实集合） |
+| 毒化 | arch_block_broken（真毒化） | ✅ 4/6 + placement_failed/block_not_found 诚实 |
+| 毒化 | arch_tray_broken（真毒化） | ✅ 6/6（默认阈值受控回退恢复，rig 合法结局） |
+| cal | cal_skip_selfcheck（e≈0 分支） | ✅ 6/6（跳自检无代价口径） |
+| finals | f1 + split×4 | ❌ 仿真保真缺口（见下） |
+
+**12/17 绿**。判卷层（_SCENE_RULES）按 rig 断言同源逐场景定义诚实集合。
+
+### finals 族 5 场红灯根因（仿真保真缺口，开 issue）
+
+方块 v2 斑驳贴纸 vs 槽色块 v1 哑光（#1417 设计分叉）+ 目标侧采色结构性只能采槽
+→ 复检用槽档案找同色块：真块漏检、空槽框成幽灵候选 → f1 复检误判 81mm（块
+物理在位、引擎真值正确）。业务行为诚实无 bug；rig 通过系档案口径差异。
+草稿：issue-fidelity-draft.md（GitHub API 超时未发，待补）。
+
+### rig 退役：条件未满足，推迟
+
+- cal_bootstrap / cal_push_learn_selfcheck 未入黑盒：前者依赖首标无模型路径
+  （locate 粗定位在贴锚上方把锚块挡在视野边缘，+25mm 偏移帧推出视野——与
+  rig 世界/站位几何差异），后者依赖补偿会话编排（GUI 会话驱动器待建）
+- cal_skip 的 e≠0 分支同因留 rig
+- finals 5 场未绿前 rig 仍是该族唯一绿灯基准
+
+### 现场资产核对
+
+每 run 前后根 runtime_config 快照/恢复自动执行；散跑污染档已从比赛记录 zip
+恢复实机原档（camera_model 2026-09-28T11:43 + 主站位颜色）。
+
