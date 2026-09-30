@@ -12,9 +12,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from embodied_agent.agent.evidence import EvidenceStore
-from embodied_agent.agent.protocols import AnnouncerProtocol, GuiProtocol, LoggerProtocol, SpeechProtocol
+from embodied_agent.agent.protocols import AIProtocol, AnnouncerProtocol, GuiProtocol, LoggerProtocol, SpeechProtocol
 from embodied_agent.agent.workspace import AssemblyWorkspace
-from embodied_agent.ai.client import AIClient
 from embodied_agent.config import AppConfig
 from embodied_agent.motion.executor import MotionManager
 from embodied_agent.robot.service import RobotService
@@ -70,7 +69,7 @@ class AgentContext:
     vision: VisionService
     robot: RobotService
     motion: MotionManager
-    ai: AIClient
+    ai: AIProtocol
     workspace: AssemblyWorkspace
     evidence: EvidenceStore
     # 任务二观测站位配置（issue #550）：registry 任务工厂经本字段装配 VisualSearcher 的站位

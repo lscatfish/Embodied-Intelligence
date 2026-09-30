@@ -258,12 +258,11 @@ async def test_oversized_line_error_receipt_then_disconnect(rig):
 async def test_descend_onto_block_top_is_exempt_and_grip_ok(rig):
     """下探被方块顶面顶住是正常路径：弹簧行程内不触发钳制，GRIP 成功（不被误伤）。
 
-    垂直下降吸嘴尖压方块顶面，压缩量 ≈0.02（< 行程限位 0.08）由弹簧物理吸收，
+    垂直下降吸嘴尖压方块顶面，压缩量 ≈0.006（块高 16mm 口径；< 行程限位 0.08）由弹簧物理吸收，
     check_motion_collision 豁免——法兰精确到位（move 回 OK 未被提前截停）、
     吸嘴尖停在方块顶面，随后 GRIP 密封成功。
 
-    用 BLUE 块（默认高度 = 边长 30mm、微差 0——差异化默认高度下唯一 30mm 块）：
-    压缩量 0.02 以 30mm 顶面为口径校准。
+    压缩量 = 块高 0.016 − (GRIP_Z 0.07 − 静止长 0.06) = 0.006（默认块高口径校准）。
     """
     world, _, client = rig
     blue = next(b for b in world.blocks if b.color is BlockColor.BLUE)
@@ -273,10 +272,10 @@ async def test_descend_onto_block_top_is_exempt_and_grip_ok(rig):
     # 未提前截停：法兰精确到位（钳制若误伤会回退到 hover 高度）
     pose = await client.get_pose()
     assert pose.z == pytest.approx(GRIP_Z, abs=1e-9)
-    # 吸嘴尖被方块顶面顶住：引擎弹簧压缩量 ≈0.02（行程内由弹簧吸收；压缩量不再是
+    # 吸嘴尖被方块顶面顶住：引擎弹簧压缩量 ≈0.006（行程内由弹簧吸收；压缩量不再是
     # 吸附门槛，判据改接触口径——issue #508）
     compression = world.physics.get_spring_compression(SUCTION_BODY)
-    assert compression == pytest.approx(0.02, abs=3e-3)
+    assert compression == pytest.approx(0.006, abs=3e-3)
     assert compression < SUCTION_MAX_COMPRESSION
     assert await client.grip()
     assert world.toolhead.holding is blue
@@ -286,17 +285,17 @@ async def test_descend_onto_block_top_is_exempt_and_grip_ok(rig):
 async def test_lateral_push_clamps_and_moves_block(rig):
     """吸盘侧向平移撞方块：运动钳制截停（move 回 OK 按到位语义），法兰停在途中，方块被推动。
 
-    吸盘圆柱（法兰下方 z≈0.02-0.08）与方块（z≈0-0.03）高度重叠，水平 movej 穿过
+    吸盘圆柱（法兰下方 z≈0.005-0.065）与方块（z≈0-0.016）高度重叠，水平 movej 穿过
     方块位置 → 侧向撞击（接触法向不沿吸盘轴）→ 碰撞钳制回退到碰撞前最后无穿透
     位姿；应答语义与现状一致（OK、无错误码）。
     """
     world, _, client = rig
     red = next(b for b in world.blocks if b.color is BlockColor.RED)
     bx, by = world.table_to_base(red.x, red.y)
-    assert await client.movel(_down_pose(bx - 0.06, by, 0.08))
+    assert await client.movel(_down_pose(bx - 0.06, by, 0.065))
     x0 = world.block_pose(red).x
     target_x = bx + 0.06
-    assert await client.movej(_down_pose(target_x, by, 0.08), SpeedGear.MEDIUM)
+    assert await client.movej(_down_pose(target_x, by, 0.065), SpeedGear.MEDIUM)
     pose = await client.get_pose()
     # 钳制截停：法兰未到位（停在途中，未穿到目标另一侧）
     assert abs(pose.x - target_x) > 0.02
@@ -311,7 +310,7 @@ async def test_carry_into_plate_clamps_then_release_rests_on_plate(rig):
 
     低高度水平撞板（块底略高于台面、低于板面）被板左缘物理阻挡 → 钳制截停；
     随后抬升、垂直下降到板面上方（块底触板为正常放置路径，弹簧吸收豁免）→
-    RELEASE 落板面（底 ≈ Plate.thickness=0.006）。
+    RELEASE 落板面（底 ≈ Plate.thickness=0.0026）。
     """
     world, _, client = rig
     red = next(b for b in world.blocks if b.color is BlockColor.RED)
@@ -327,9 +326,10 @@ async def test_carry_into_plate_clamps_then_release_rests_on_plate(rig):
     assert await client.ascend(HOVER_Z - GRIP_Z)
     # 高空绕开源区方块到板外台面上方，再降到低高度（块底略高于台面、低于板面）
     assert await client.movel(_down_pose(hover_x, by, 0.3))
-    assert await client.movel(_down_pose(hover_x, by, 0.091))
+    # 法兰 0.077：块底 ≈0.001（略高于台面、低于板面 0.0026）——16mm 块高口径
+    assert await client.movel(_down_pose(hover_x, by, 0.077))
     # 水平撞板 → 钳制截停（move 回 OK、无错误码）
-    assert await client.movej(_down_pose(target_x, by, 0.091), SpeedGear.MEDIUM)
+    assert await client.movej(_down_pose(target_x, by, 0.077), SpeedGear.MEDIUM)
     pose = await client.get_pose()
     world.refresh_block(red)
     # 法兰被截停（未到位）且方块被板左缘挡住（未深入板区）
@@ -364,9 +364,9 @@ async def test_collision_over_limit_logged(caplog):
         try:
             red = next(b for b in world.blocks if b.color is BlockColor.RED)
             bx, by = world.table_to_base(red.x, red.y)
-            assert await client.movel(_down_pose(bx - 0.06, by, 0.08))
+            assert await client.movel(_down_pose(bx - 0.06, by, 0.065))
             with caplog.at_level(logging.WARNING, logger="simulator.net.robot_server"):
-                assert await client.movej(_down_pose(bx + 0.06, by, 0.08), SpeedGear.MEDIUM)
+                assert await client.movej(_down_pose(bx + 0.06, by, 0.065), SpeedGear.MEDIUM)
             messages = [rec.message for rec in caplog.records]
             assert any("toolhead_suction" in m and "block_red" in m for m in messages), messages
             assert any("穿透" in m and "法向力" in m and "仿真时间" in m for m in messages), messages
@@ -387,9 +387,9 @@ async def test_clamp_within_limits_also_logged(rig, caplog):
     world, _, client = rig
     red = next(b for b in world.blocks if b.color is BlockColor.RED)
     bx, by = world.table_to_base(red.x, red.y)
-    assert await client.movel(_down_pose(bx - 0.06, by, 0.08))
+    assert await client.movel(_down_pose(bx - 0.06, by, 0.065))
     with caplog.at_level(logging.WARNING, logger="simulator.net.robot_server"):
-        assert await client.movej(_down_pose(bx + 0.06, by, 0.08), SpeedGear.MEDIUM)
+        assert await client.movej(_down_pose(bx + 0.06, by, 0.065), SpeedGear.MEDIUM)
     messages = [rec.message for rec in caplog.records]
     assert any("钳制截停" in m and "toolhead_suction" in m and "block_red" in m for m in messages), messages
     assert any("截停位" in m and "超限=False" in m for m in messages), messages

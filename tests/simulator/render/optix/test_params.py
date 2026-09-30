@@ -46,7 +46,7 @@ from simulator.render.textures import (  # noqa: E402
     BLOCK_PRINT_MOTTLE_TEXTURE_ID,
     SLOT_PRINT_MOTTLE_TEXTURE_ID,
 )
-from simulator.world.layout import default_world  # noqa: E402
+from simulator.world.layout import DEFAULT_BLOCK_HEIGHT, default_world  # noqa: E402
 
 # entities.js 路径（六色单一源；跨语言一致性锁定用）
 _ENTITIES_JS = Path(__file__).resolve().parents[4] / "src" / "simulator" / "web" / "static" / "scene" / "entities.js"
@@ -221,8 +221,12 @@ class TestStaticScene:
         scene = static_scene_desc_from_snapshot(snapshot)
         red = next(material for material in scene.materials if material.id == "block/red")
         r, g, b = red.diffuse
-        assert r == pytest.approx(1.0, abs=0.01)  # 0xff → 1.0
-        assert g < 0.05 and b == pytest.approx(0.0, abs=0.01)  # 0x2a → ~0.014 线性
+        # 2026-09-27 实机档案对齐后红色 = 0x7A190B（暗砖红，不再是纯红）：
+        # sRGB (122,25,11)/255 → 线性 ≈ (0.194, 0.010, 0.003)
+        assert r == pytest.approx(0.194, abs=0.01)
+        assert g == pytest.approx(0.010, abs=0.005)
+        assert b == pytest.approx(0.003, abs=0.005)
+        assert r == max(r, g, b)  # 红通道仍为主序
 
     def test_surface_materials_carry_profile_pbr_params(self, snapshot):
         """table/tray_board 材质直传档案 PBR 四参数（#959：painted_steel 档案值逐项锁定）。"""
@@ -451,7 +455,7 @@ class TestFrameInstances:
     def test_nine_blocks_instance_edge_and_height_are_per_block(self):
         """块实例缩放 per-block（#1421/#1422）：六色 0.03、青/粉/棕 28mm 块本体与贴纸
         面片尺寸取 block.edge；本体 z 轴缩放与贴纸抬高取 block.height（默认等高
-        30mm，#1816）——与 WebGL buildEntities 同数据源（blocks[].edge/height）。"""
+        16mm，2026-09-27 实测）——与 WebGL buildEntities 同数据源（blocks[].edge/height）。"""
         world = default_world(nine_blocks=True, seed=42)
         snapshot = make_render_state().snapshot(world, VirtualCamera())
         frame = frame_desc_from_snapshot(snapshot)
@@ -477,7 +481,7 @@ class TestFrameInstances:
                 block.edge
             )
         # 三色边长锚：青/粉/棕贴纸第一列范数恒 0.028（本体已在循环内逐块断言）；
-        # 默认九块等高 30mm（#1816 取代 #1422 差异化高度）
+        # 默认九块等高（2026-09-27 实测 16mm；取代 #1422 差异化高度）
         for color in ("cyan", "pink", "brown"):
             assert any(
                 i.material == f"block/{color}"
@@ -486,7 +490,7 @@ class TestFrameInstances:
                 for i in frame.instances
             )
         heights = {block.color: block.height for block in blocks}
-        assert set(heights.values()) == {0.03}
+        assert set(heights.values()) == {DEFAULT_BLOCK_HEIGHT}
         assert len(heights) == 9
 
 

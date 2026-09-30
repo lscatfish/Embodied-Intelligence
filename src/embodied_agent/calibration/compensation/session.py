@@ -32,7 +32,7 @@ from typing import Any, Awaitable, Callable
 
 from embodied_agent.atomic_io import write_text_atomic
 from embodied_agent.calibration.board.observation import observe_board
-from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation, estimate_board_transform
+from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation
 from embodied_agent.calibration.compensation.core import (
     frame_yaw_error_deg,
     grip_angle_regression,
@@ -96,7 +96,6 @@ TRAY_POSITION_TOLERANCE_M = 0.015
 # 该样本 yaw 拒学（XY 照学），框角基准保持旧值不被污染
 FRAME_ANGLE_GUARD_DEG = 1.5
 # 板跟随用于亚毫米补偿时的最大拟合 RMS；点数满足但几何质量不足仍须停
-BOARD_FOLLOW_MAX_RMS_RESIDUAL_M = 0.005
 # 落槽前 yaw 一致性守卫（issue #656）：重测框角与板 yaw 通道（跟随累计转角 wrap90）
 # 折叠差超限 = 放置 yaw 与槽位实际朝向不符（首次跟随前的板动/yaw 通道关闭），
 # 显式失败不硬放——90° 折叠 + 正方形双解（180° 歧义）下不猜修正量；
@@ -231,9 +230,16 @@ class CompensationSession:
         """登记成功复检后的已放块中心，作为托盘刚体运动的被动标记。
 
         方块放置残差是该标记相对槽中心的固定偏置，不能丢回理论槽中心；
-        框角保持 ``None``，因为已放块只提供中心约束，不提供可靠的板角度观测。
+        位置只取块中心，但框角沿用该槽既有建档值——已放块本身不给角度观测，
+        板静止时槽框角也不随放块改变；整组锚点丢角度会让下一局开局对齐在
+        无任何双侧框角对时落入锁平移先验，真扭转（实测 63.56°）直接诚实
+        拒绝、经验作废（2026-09-27 实机六局数值分析 §6.1：该扭转全相似解
+        RMS 0.47mm 本可跟随）。板动时由局中跟随 apply_board_transform 整体
+        重放锚点，不经过本方法。
         """
-        self.anchor_slots[tray_key] = SlotObservation(x_m=point[0], y_m=point[1], frame_angle_deg=None)
+        previous = self.anchor_slots.get(tray_key)
+        frame_angle = previous.frame_angle_deg if previous is not None else None
+        self.anchor_slots[tray_key] = SlotObservation(x_m=point[0], y_m=point[1], frame_angle_deg=frame_angle)
         self.tray_references[tray_key] = point
         self.session_placed_map[block_color] = tray_key
         if self.session_placed:
@@ -329,9 +335,9 @@ class PlaceBlockDeps:
     experience: CompensationExperience  # 学习入账管家（issue #308 唯一入口）
     get_motion: Callable[[], Any]  # 会话运动快照（start 建立的任务 motion）
     correction_snapshot: Callable[[str | None], PlacementCompensationSnapshot]  # 板 yaw 通道守卫
-    try_session_board_follow: Callable[[str], Awaitable[bool]]  # 守卫触发板跟随裁决
     persist_marker: Callable[[], Awaitable[None]]  # 会话恢复标记写盘（服务闭包）
     log: Callable[[str, str], None]  # (action, message) 日志回调
+    tray_search_stations: Callable[[], list[str]] | None = None  # 目标区站位名清单（主位失检换位重试；None = 未接线）
 
 
 @dataclass(frozen=True)
@@ -495,127 +501,113 @@ class PlaceBlockFlow:
 
     # ─── 六子阶段 ───
 
+    async def _search_tray_at_stations(self, tray_color: str, *, exclude_near: list[tuple[float, float]]):
+        """主位失检后逐站位换位重试（2026-09-27）：单拍 find_tray_detailed，命中即返回。
+
+        站位清单经注入（组合根接 ObservationStationStore，含子站位）；主位
+        （TARGET_WAYPOINT）调用前已试过故跳过；站位移动走 motion flow 的
+        sample_target_prior（任意目标区站位动作，不直调 robot）；未示教点位
+        抛 ValueError 即跳过（与建图站位过滤同语义）；全部失检返回 None 由
+        既有 tray_not_found 路径接手。
+        """
+        provider = self._deps.tray_search_stations
+        if provider is None:
+            return None
+        motion = self._deps.get_motion()
+        for name in provider():
+            if name == TARGET_WAYPOINT:
+                continue
+            try:
+                await motion.sample_target_prior(name)
+            except ValueError:
+                continue
+            pose = await self._deps.robot.get_pose()
+            selection = await self._deps.vision.find_tray_detailed(
+                tray_color, pose, waypoint=TARGET_WAYPOINT, exclude_near=exclude_near
+            )
+            if any(candidate for candidate in selection.candidates if not candidate.excluded):
+                self._log("tray_station_found", f"{tray_color} 托盘在站位 {name} 检出（主位失检换位重试）")
+                return selection
+        return None
+
     async def _find_tray_and_guard(self, session, *, tray_color: str, tray_key: str) -> _TrayGuard:
         """子阶段 1：目标区现测托盘（生产同款：底板层 XY + 同色就近排除）+ 守卫（issue #272）。
 
-        守卫触发先尝试一次会话内自动板跟随（ADR 0013：几何可信即跟随后续学，
-        矛盾/不可重建才判失败），跟随成功后重测并按更新后基准重新裁决。
+        板跟随重试已退役（2026-09-27）：局中板物理上不可移动，守卫触发即诚实
+        失败该样本——识别不到先换站位重拍，再没有/守卫不过都不再重建板位姿。
+        follow_attempted/followed 字段保留（恒 False）：落盘样本模型兼容。
         """
         motion = self._deps.get_motion()
         await motion.move_to_target_observation()
         target_pose = await self._deps.robot.get_pose()
-        follow_attempted = False
-        followed = False  # 本块周期内发生过板跟随（issue #547 闸①：该块残差含几何污染，整体拒学）
-        while True:
-            # 会话内同色排除（issue #291/#310）：本会话放入槽位的同色块不是异物——
-            # 错排映射下它必然躺在已放槽位里；排除点传给 VisionService 走同一条 20mm 就近排除。
-            # 归中双拍（issue #673）：接线时粗拍定位 → 归中 → 精拍取槽位
-            if self._deps.measurement is not None:
-                tray_selection = await self._deps.measurement.find_tray(
-                    tray_color, waypoint=TARGET_WAYPOINT, exclude_near=session.session_placed, motion=motion
-                )
+        # 会话内同色排除（issue #291/#310）：本会话放入槽位的同色块不是异物——
+        # 错排映射下它必然躺在已放槽位里；排除点传给 VisionService 走同一条 20mm 就近排除。
+        # 归中双拍（issue #673）：接线时粗拍定位 → 归中 → 精拍取槽位
+        if self._deps.measurement is not None:
+            tray_selection = await self._deps.measurement.find_tray(
+                tray_color, waypoint=TARGET_WAYPOINT, exclude_near=session.session_placed, motion=motion
+            )
+        else:
+            tray_selection = await self._deps.vision.find_tray_detailed(
+                tray_color, target_pose, waypoint=TARGET_WAYPOINT, exclude_near=session.session_placed
+            )
+        available = [candidate for candidate in tray_selection.candidates if not candidate.excluded]
+        if not available:
+            # 主位失检换站位重试（2026-09-27 学习跳两块事故）：子站位与主位
+            # 同等重要——主位拍不到不等于托盘不存在，遍历其余站位单拍重试
+            searched = await self._search_tray_at_stations(tray_color, exclude_near=session.session_placed)
+            if searched is not None:
+                tray_selection = searched
+                available = [candidate for candidate in tray_selection.candidates if not candidate.excluded]
+        tray = None
+        fail_reason = None
+        fail_code = None
+        if not available:
+            fail_reason, fail_code = f"目标区未检出 {tray_color} 托盘", "tray_not_found"
+        elif len(available) > 1:
+            fail_reason = (
+                f"目标区 {tray_color} 色检出 {len(available)} 个候选（疑似残留块未清或异物混入），请人工清场后继续"
+            )
+            fail_code = "tray_ambiguous"
+        else:
+            tray = available[0].obj
+        if tray is not None:
+            # 托盘位置容差守卫：会话内首测建档，后续候选偏差超限 = 检测异常
+            # （板不可移动，不再有板跟随重建路径），诚实失败请人工确认
+            reference = session.tray_references.get(tray_key)
+            if reference is None:
+                session.tray_references[tray_key] = (tray.x, tray.y)
             else:
-                tray_selection = await self._deps.vision.find_tray_detailed(
-                    tray_color, target_pose, waypoint=TARGET_WAYPOINT, exclude_near=session.session_placed
-                )
-            available = [candidate for candidate in tray_selection.candidates if not candidate.excluded]
-            tray = None
-            fail_reason = None
-            fail_code = None
-            if not available:
-                fail_reason, fail_code = f"目标区未检出 {tray_color} 托盘", "tray_not_found"
-            elif len(available) > 1:
-                # 同色多候选：板跟随后可按更新后的会话基准做几何裁决（候选必须落在
-                # 基准容差内）；未跟随过或裁决不出 = 疑似残留块/异物，绝不猜
-                reference = session.tray_references.get(tray_key)
-                if follow_attempted and reference is not None:
-                    candidate = min(
-                        available,
-                        key=lambda c: math.hypot(c.obj.x - reference[0], c.obj.y - reference[1]),
-                    )
-                    distance_mm = math.hypot(candidate.obj.x - reference[0], candidate.obj.y - reference[1]) * 1000.0
-                    if distance_mm <= TRAY_POSITION_TOLERANCE_M * 1000.0:
-                        tray = candidate.obj
-                if tray is None:
+                drift_mm = math.hypot(tray.x - reference[0], tray.y - reference[1]) * 1000.0
+                if drift_mm > TRAY_POSITION_TOLERANCE_M * 1000.0:
                     fail_reason = (
-                        f"目标区 {tray_color} 色检出 {len(available)} 个候选（疑似残留块未清或异物混入），"
-                        "请人工清场后继续"
+                        f"{tray_color} 托盘选中位置偏离本会话首测 {drift_mm:.1f}mm"
+                        f"（限 {TRAY_POSITION_TOLERANCE_M * 1000.0:.0f}mm，板不可移动，疑似检测异常），"
+                        "请人工确认现场后继续"
                     )
-                    fail_code = "tray_ambiguous"
-            else:
-                tray = available[0].obj
-            if tray is not None:
-                # 托盘位置容差守卫：会话内首测建档，后续候选偏差超限先触发板跟随
-                reference = session.tray_references.get(tray_key)
-                if reference is None:
-                    session.tray_references[tray_key] = (tray.x, tray.y)
-                else:
-                    drift_mm = math.hypot(tray.x - reference[0], tray.y - reference[1]) * 1000.0
-                    if drift_mm > TRAY_POSITION_TOLERANCE_M * 1000.0:
-                        fail_reason = (
-                            f"{tray_color} 托盘选中位置偏离本会话首测 {drift_mm:.1f}mm"
-                            f"（限 {TRAY_POSITION_TOLERANCE_M * 1000.0:.0f}mm，板位姿跟随裁决失败或被移动），"
-                            "请人工确认现场后继续"
-                        )
-                        fail_code = "tray_position_anomaly"
-                        tray = None
-            if fail_code is None and tray is not None and tray.angle is not None:
-                # 框角守卫必须在抓放前裁决：轮间托盘真实移动应先重建板基准，
-                # 不能等本块放完后才把一个本可学习的样本判成几何污染。
-                previous_frame_angle = session.tray_frame_angles.get(tray_key)
-                if previous_frame_angle is not None:
-                    frame_jump_deg = abs(wrap_yaw_deviation_deg(tray.angle - previous_frame_angle))
-                    if frame_jump_deg > FRAME_ANGLE_GUARD_DEG:
-                        fail_reason = (
-                            f"{tray_color} 槽框角 {tray.angle:+.2f}° 相对会话基准 "
-                            f"{previous_frame_angle:+.2f}° 跳变 {frame_jump_deg:.2f}°，"
-                            "先尝试全板刚体重建"
-                        )
-                        fail_code = "frame_angle_jump"
-                        tray = None
-            if fail_code is None:
-                break
-            if follow_attempted or not await self._deps.try_session_board_follow(trigger=fail_code):
-                return _TrayGuard(
-                    tray=None,
-                    follow_attempted=follow_attempted,
-                    followed=followed,
-                    fail_reason=fail_reason,
-                    fail_code=fail_code,
-                )
-            follow_attempted = True
-            # 这是抓放前的基准重建，不污染本块残差；只有放置周期内触发的
-            # 跟随才由 ``followed`` 传入学习闸，拒绝当前样本。循环下一次
-            # 会把新鲜槽角写入守卫基准，避免本块放置后重复命中旧角度。
-        # 板位姿锚点建档（issue #273）：守卫通过后的槽位观测累积进 constellation。
-        # 位置守卫触发路径（fail_code 已判，旧观测被丢弃过）：tray 是循环内的新鲜重测，
-        # 必须采信——不可被经验侧 anchor（含旧板位传播值）覆盖（issue #656）
-        if fail_code is not None or not followed:
-            session.anchor_slots[tray_key] = SlotObservation(x_m=tray.x, y_m=tray.y, frame_angle_deg=tray.angle)
+                    fail_code = "tray_position_anomaly"
+                    tray = None
+        if fail_code is None and tray is not None and tray.angle is not None:
+            # 框角守卫：跳变 = 检测伪影或残留污染（板不可移动），诚实失败
+            previous_frame_angle = session.tray_frame_angles.get(tray_key)
+            if previous_frame_angle is not None:
+                frame_jump_deg = abs(wrap_yaw_deviation_deg(tray.angle - previous_frame_angle))
+                if frame_jump_deg > FRAME_ANGLE_GUARD_DEG:
+                    fail_reason = (
+                        f"{tray_color} 槽框角 {tray.angle:+.2f}° 相对会话基准 "
+                        f"{previous_frame_angle:+.2f}° 跳变 {frame_jump_deg:.2f}°（板不可移动，疑似检测伪影）"
+                    )
+                    fail_code = "frame_angle_jump"
+                    tray = None
+        if fail_code is not None:
+            return _TrayGuard(
+                tray=None, follow_attempted=False, followed=False, fail_reason=fail_reason, fail_code=fail_code
+            )
+        # 板位姿锚点建档（issue #273）：守卫通过后的槽位观测累积进 constellation
+        session.anchor_slots[tray_key] = SlotObservation(x_m=tray.x, y_m=tray.y, frame_angle_deg=tray.angle)
         if tray.angle is not None:
             session.tray_frame_angles[tray_key] = tray.angle
-        # 落槽前 yaw 一致性守卫（issue #656）：板 yaw 通道（跟随累计转角 wrap90）已覆盖
-        # 重测框角时直接落槽；覆盖不了 = 放置 yaw 与槽位实际朝向不符——显式失败不硬放
-        # （90° 折叠 + 正方形双解下不猜修正量）。仅在板跟随已尝试后裁决——跟随尝试前
-        # board_yaw 可能尚未接管新鲜转角，误拦可由跟随解决的问题
-        if follow_attempted and tray.angle is not None:
-            board_yaw_deg = self._deps.correction_snapshot(tray_key).board_yaw_deg
-            yaw_gap_deg = abs(wrap_yaw_deviation_deg(tray.angle - board_yaw_deg))
-            if yaw_gap_deg > PLACE_YAW_GUARD_DEG:
-                return _TrayGuard(
-                    tray=None,
-                    follow_attempted=follow_attempted,
-                    followed=followed,
-                    fail_reason=(
-                        f"{tray_color} 槽框角 {tray.angle:+.2f}° 与板 yaw 通道 {board_yaw_deg:+.2f}° "
-                        f"折叠差 {yaw_gap_deg:.2f}°（限 {PLACE_YAW_GUARD_DEG:.0f}°）——放置 yaw 与槽位"
-                        "实际朝向不符（板动未获几何裁决或 yaw 通道关闭），请人工确认板位姿后继续"
-                    ),
-                    fail_code="place_yaw_mismatch",
-                )
-        return _TrayGuard(
-            tray=tray, follow_attempted=follow_attempted, followed=followed, fail_reason=None, fail_code=None
-        )
+        return _TrayGuard(tray=tray, follow_attempted=False, followed=False, fail_reason=None, fail_code=None)
 
     async def _locate_block(self, *, block_color: str):
         """子阶段 2：源区定位块（生产同款消歧管线；抓取角 = 规范角）。
@@ -726,8 +718,6 @@ class PlaceBlockFlow:
             None if previous_frame_angle is None else abs(wrap_yaw_deviation_deg(tray.angle - previous_frame_angle))
         )
         frame_angle_suspect = frame_jump_deg is not None and frame_jump_deg > FRAME_ANGLE_GUARD_DEG
-        if frame_angle_suspect:
-            followed = await self._deps.try_session_board_follow(trigger="frame_angle_jump") or followed
         if previous_frame_angle is None or not frame_angle_suspect:
             session.tray_frame_angles[tray_key] = tray.angle
         # 几何疑似（issue #547 闸①）：框角跳变或本块发生过板跟随——残差含锚点
@@ -883,6 +873,7 @@ class PlacementCompensationService:
         tool_calibration_store=None,
         logger=None,
         measurement: CenteredMeasurement | None = None,
+        tray_search_stations: Callable[[], list[str]] | None = None,
     ) -> None:
         self._robot = robot
         self._camera_model_store = camera_model_store
@@ -898,6 +889,9 @@ class PlacementCompensationService:
         # 归中双拍测量入口（issue #673，期 5）：None = 未接线旧行为边界（三处
         # 测量现状单拍）；接线后由其内部按开关与归中前提决定双拍/单拍
         self._measurement = measurement
+        # 目标区站位清单提供者（2026-09-27 学习跳两块事故）：主位失检时逐站位
+        # 换位重试——子站位与主位同等重要；None = 未接线（行为与旧版一致）
+        self._tray_search_stations = tray_search_stations
         # 视觉只跨 VisionService 高阶 seam（issue #310）：落槽测量、消歧与排除语义
         # 全归它拥有；本服务不再认识 concrete backend，也不自建 VisionService
         self._vision = vision
@@ -942,8 +936,8 @@ class PlacementCompensationService:
                 measurement=self._measurement,
                 experience=self._experience,
                 get_motion=lambda: self._motion,
+                tray_search_stations=self._tray_search_stations,
                 correction_snapshot=self.correction_snapshot,
-                try_session_board_follow=self._try_session_board_follow,
                 persist_marker=self._persist_marker,
                 log=self._log,
             )
@@ -1043,57 +1037,6 @@ class PlacementCompensationService:
         return new_state
 
     # ─── 会话内自动板跟随（ADR 0013）：几何可信即跟随后续学，矛盾才停 ───
-
-    async def _try_session_board_follow(self, *, trigger: str) -> bool:
-        """守卫触发后的板跟随裁决：全板观测估计 M → 持久化 → 内存基线随 M 更新。
-
-        返回 False = 锚点不足或几何不可重建（调用方判样本失败，不猜）。
-        提交顺序（issue #311 同口径）：补偿持久化成功后才更新会话内存基线。
-        """
-        if len(self._session.anchor_slots) < 3:
-            self._log(
-                "compensation_board_follow",
-                f"触发 {trigger}，但会话锚点仅 {len(self._session.anchor_slots)} 槽（<3），无法几何裁决",
-            )
-            return False
-        observed = await self._observe_board_in_session()
-        transform = estimate_board_transform(observed=observed, anchor=self._session.anchor_slots)
-        if transform is None:
-            self._log(
-                "compensation_board_follow",
-                f"触发 {trigger}，板位姿不可重建（检出 {len(observed)} 点）——特征不足或几何矛盾，该块停止",
-            )
-            return False
-        if transform.rms_residual_m > BOARD_FOLLOW_MAX_RMS_RESIDUAL_M:
-            self._log(
-                "compensation_board_follow",
-                f"触发 {trigger}，板位姿拟合质量不足（inlier {transform.inlier_count}，"
-                f"RMS {transform.rms_residual_m * 1000.0:.2f}mm，"
-                f"限 {BOARD_FOLLOW_MAX_RMS_RESIDUAL_M * 1000.0:.1f}mm）——该块停止",
-            )
-            return False
-        # 先把会话锚点同步进经验（传播基准），再跟随——锚点更新语义（观测优先、遮挡
-        # 由 M 传播）归 ExperienceState.with_board_follow 单点拥有；未绑定态随建档
-        # 按会话指纹作废重绑（issue #659），跟随在干净账上从 0 累计
-        await self._experience.record_anchor(
-            self._session.anchor_slots, fingerprints=self._session.session_fingerprints
-        )
-        new_state = await self._experience.apply_board_follow(transform, observed)
-        # 会话内存基线随 M 更新：四件套同变换约束由状态对象方法内聚（issue #423），
-        # 施加数学归 BoardTransform 施加器单点（issue #388）；守卫基准观测优先
-        # （issue #547 闸②）——跟随成功即几何自证，新鲜观测接管基准
-        self._session.apply_board_transform(transform, new_state.board_anchor, observed=observed)
-        self._log(
-            "compensation_board_follow",
-            f"会话内板跟随（触发 {trigger}）：平移 ({transform.dx_m * 1000.0:+.1f}, "
-            f"{transform.dy_m * 1000.0:+.1f})mm 旋转 {transform.rotation_deg:+.2f}°，"
-            f"inlier {transform.inlier_count}，RMS {transform.rms_residual_m * 1000.0:.2f}mm——续学",
-        )
-        return True
-
-    async def _observe_board_in_session(self) -> dict[str, SlotObservation]:
-        """会话内全板观测（ADR 0013，薄包装）：委托模块级 observe_board_in_session。"""
-        return await observe_board_in_session(session=self._session, robot=self._robot, vision=self._vision)
 
     async def _bootstrap_board_baseline(self, session: CompensationSession) -> None:
         """开局全板观测建档（ADR 0013，BoardBaselineStep 回调）：会话开始即一次全板

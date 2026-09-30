@@ -17,7 +17,7 @@ pick_at → place_at → 落槽测量复测），不做任何检测/位姿合成
 
 全局相机模型由仿真世界 ground truth 生成（camera_ground_truth_testkit 单一实现，
 #697 期 1 与联动 e2e 共享，非复刻生产数学）：
-- 标定位（基座近处、与拍照位同取向同高度）上，方块顶面平面（z=0.03）3×3 网格点
+- 标定位（基座近处、与拍照位同取向同高度）上，方块顶面平面（z=块高 16mm）3×3 网格点
   在三档法兰高度（标准 +5cm/+10cm）下经 VirtualCamera 投影得像素，与基坐标 mm
   真值配对喂 GlobalCameraModel.calibrate（含畸变自标定的生产求解原样调用）。
 - 平面存档（#590）：槽底接触高度（槽色块平面 + 弹簧静止长）与台面接触高度。
@@ -69,18 +69,14 @@ from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.world.entities import (
-    BLOCK_EDGE_BY_COLOR,
     PLATE_THICKNESS,
     SLOT_COLORS,
     BlockColor,
     BlockState,
 )
-from simulator.world.layout import default_world
+from simulator.world.layout import DEFAULT_BLOCK_HEIGHT, default_world
 from simulator.world.spring import SUCTION_REST_LENGTH
 from simulator.world.world import TABLE_SURFACE_Z
-
-# 六块同边长 30mm（默认六块；边长单一数据源 BLOCK_EDGE_BY_COLOR，按色取，#1421）
-BLOCK_EDGE = BLOCK_EDGE_BY_COLOR[BlockColor.RED]
 
 # 本文件是「从合成图真检出方块并抓放入槽」的端到端装配闭环，依赖真实 WebGL 渲染
 # （headless Edge 出图）——无浏览器/GPU 环境（CI、他机）整体跳过（tests/AGENTS.md 登记）
@@ -106,14 +102,17 @@ _TIME_SCALE = 100.0
 # 吃 ~5ms 定时器开销（steps = 仿真时长 × step_hz 与墙钟无关），运动墙钟被 steps 放大。
 # 降到 2（每秒 2 个插值步）不影响最终到位位姿与抓放语义，仅变粗中间轨迹，测试只关心到位。
 _STEP_HZ = 2.0
-# 拍照悬停高度（基坐标系 z，米）：工作半径内。
+# 拍照悬停高度（基坐标系 z，米）：工作半径内。2026-09-28 由 0.28 提到 0.35（实机
+# 精拍高度档）——新挂装（dz −94mm 支架分支）下 0.28 的暗背景占比触发 #141 低饱和
+# 自适应增强，S 全图顶满 255 把绿窗吞掉（85k→481 万像素）；0.35 构图与实机一致不触发。
 # 0.28m 使视野半宽 ≈0.16m——足够覆盖托盘板（±0.13m），又把源区与目标区隔开：
 # 相机逐块正对拍照时，最近方块到其同色槽心 0.195m > 视野半宽，槽色块不进画面
 # （否则同色槽被误当方块）；同时逐块/逐槽相机正对拍照避偏离光轴侧面色带。
-_CAPTURE_Z = 0.28
+_CAPTURE_Z = 0.35
 
-# 方块顶面平面（基坐标系 z，米）：台面 0 + 方块边长 0.03（源区与槽内物块共用）
-_BLOCK_TOP_Z = TABLE_SURFACE_Z + BLOCK_EDGE
+# 方块顶面平面（基坐标系 z，米）：台面 0 + 块高（DEFAULT_BLOCK_HEIGHT，2026-09-27
+# 实测 16mm 等高；源区与槽内物块共用——顶面边长 30/28mm 不表示高度，#1330）
+_BLOCK_TOP_Z = TABLE_SURFACE_Z + DEFAULT_BLOCK_HEIGHT
 # 托盘槽色块平面（基坐标系 z，米）：槽色块画在托盘板上方 0.0005 处
 _TRAY_FLOOR_Z = PLATE_THICKNESS + 0.0005
 
@@ -153,7 +152,7 @@ def _ground_truth_model(world) -> GlobalCameraModel:
 
     合成实现已收敛至 camera_ground_truth_testkit 单一实现（#697 期 1，同一功能
     禁止重复实现），与 Agent↔Simulator 联动 e2e 共享；本测试保持原有标定几何
-    （标定位基座近处 z=0.28、锚定面 = 方块顶面 z=0.03）。testkit 内含 round-trip
+    （标定位基座近处 z=0.28、锚定面 = 方块顶面 z=块高 16mm）。testkit 内含 round-trip
     自检（新世界点投影 → 生产模型反解，防字段语义错配的静默漂移）。
     """
     reference_pose = _down_pose(_CALIB_XY[0], _CALIB_XY[1], _CAPTURE_Z)

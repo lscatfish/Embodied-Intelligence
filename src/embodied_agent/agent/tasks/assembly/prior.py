@@ -18,11 +18,20 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from embodied_agent.agent.workspace import WorkspaceObject
+from embodied_agent.calibration.board.pose import (
+    SlotObservation,
+    estimate_board_transform,
+    nominal_tray_constellation,
+)
 from embodied_agent.robot.waypoint import pose_is_taught
 from embodied_agent.vision.vm.task_image import TaskImageStage, image_stage_scope
 from robot_protocol.colors import TRAY_COLORS_ZH
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import TARGET_AREA_OBS
+from robot_protocol.workspace_keys import constellation_key
+
+# 名义网格推断的拟合 RMS 上限（米）：板斜放/网格失配不放行（#1948）
+_NOMINAL_INFERENCE_MAX_RMS_M = 0.010
 
 if TYPE_CHECKING:
     from embodied_agent.agent.context import CancellationGuard
@@ -166,6 +175,7 @@ class AssemblyPositionPriorBuilder:
         self._cancel.checkpoint()
         with image_stage_scope(self._vision, TaskImageStage("tray_mapping")):
             found = await self._vision.detect_trays_multi(colors, pose, waypoint=owner)
+        ambiguous: list[tuple[str, list]] = []
         for color in colors:
             objects = found.get(color) or []
             if not objects:
@@ -174,14 +184,10 @@ class AssemblyPositionPriorBuilder:
             if len(objects) > 1:
                 # 唯一性守卫（issue #1864）：同色多候选取 objects[0]（面积最大）曾把空
                 # 蓝托盘的阴影误检（面积 > 真紫盘）记为紫先验，第 4 步 85mm 位置偏离中止。
-                # 有既有先验取最近者；无先验一律不记（诚实不猜），不影响其他槽。
+                # 有既有先验取最近者；无先验先挂起（下方名义网格推断，#1948）。
                 priors = self._workspace.prior_positions(target)
                 if not priors:
-                    self._log(
-                        "agent",
-                        "mapping_ambiguous_slot",
-                        f"{color}槽检出 {len(objects)} 个候选且无既有先验,跳过该槽建档(不猜测)",
-                    )
+                    ambiguous.append((color, objects))
                     continue
                 objects = [min(objects, key=lambda obj: math.dist(self._vision.base_position(obj), priors[0]))]
             self._workspace.record_mapping(
@@ -189,7 +195,51 @@ class AssemblyPositionPriorBuilder:
                 self._vision.base_position(objects[0]),
                 frame_angle_deg=objects[0].angle,
             )
+        for color, objects in ambiguous:
+            selected = self._select_by_nominal_grid(color, objects)
+            if selected is None:
+                self._log(
+                    "agent",
+                    "mapping_ambiguous_slot",
+                    f"{color}槽检出 {len(objects)} 个候选且无既有先验、名义网格推断不可用,跳过该槽建档(不猜测)",
+                )
+                continue
+            self._workspace.record_mapping(
+                WorkspaceObject.tray(color),
+                self._vision.base_position(selected),
+                frame_angle_deg=selected.angle,
+            )
         self._log("agent", "mapping_done", f"建档完成,{self._workspace.mapped_count()} 个基准位置")
+
+    def _select_by_nominal_grid(self, color: str, objects: list):
+        """歧义槽的名义网格推断（#1948）：用本轮已建槽观测对内置名义网格拟合刚体，
+        推断该槽位置做就近 hint。推断条件（不满足返回 None 维持诚实跳过）：已建槽
+        ≥2（estimate 两点短基线护栏生效）、拟合 RMS ≤10mm（板斜放/网格失配不放行）。
+        背景：跨局残块同色冒充槽候选曾让歧义槽全建不上图，下游无 hint 的多候选
+        选择撞残块、静默双叠（C 系列组合放卷实锤）。"""
+        nominal = nominal_tray_constellation()
+        slot_key = constellation_key("tray", color)
+        observed = {
+            constellation_key("tray", tray_color_zh): SlotObservation(
+                x_m=xy[0],
+                y_m=xy[1],
+                frame_angle_deg=self._workspace.prior_frame_angle(WorkspaceObject.tray(tray_color_zh)),
+            )
+            for tray_color_zh in TRAY_COLORS_ZH
+            if (positions := self._workspace.prior_positions(WorkspaceObject.tray(tray_color_zh)))
+            and (xy := positions[0])
+        }
+        transform = estimate_board_transform(observed=observed, anchor=nominal) if len(observed) >= 2 else None
+        if transform is None or transform.rms_residual_m > _NOMINAL_INFERENCE_MAX_RMS_M:
+            return None
+        predicted = transform.apply_point(nominal[slot_key].x_m, nominal[slot_key].y_m)
+        self._log(
+            "agent",
+            "mapping_inferred_hint",
+            f"{color}槽同色多候选,由已建 {len(observed)} 槽名义网格刚体推断(RMS "
+            f"{transform.rms_residual_m * 1000:.1f}mm)就近选择",
+        )
+        return min(objects, key=lambda obj: math.dist(self._vision.base_position(obj), predicted))
 
     @staticmethod
     async def _goto_obs(waypoint: str, *, motion) -> None:

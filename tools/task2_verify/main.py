@@ -51,9 +51,10 @@ async def _run_selected(selected: list[str], out_dir: Path) -> list[ScenarioResu
     t0 = time.time()
     chain_ns = await build_chain_rig(runtime_root, rig_root / "chain")
     print(f"[rig] chain rig 就绪（{time.time() - t0:.0f}s）")
-    # chain 发布模型快照：CAL 场景会重标覆盖 chain store，finals 移植须用快照
+    # chain 发布模型快照：CAL 场景会重标覆盖 chain store，finals 移植须用快照。
+    # 2026-09-30：快照源改为 finals rig 构建时逐次拷贝当前 store——固定时点快照
+    # 拿到的可能是被 CAL 场景重标覆盖前/后的任意版本，逐次拷贝恒为最新标定产物
     model_snapshot = rig_root / "chain_model_snapshot.json"
-    shutil.copyfile(chain_ns.rig.store.path, model_snapshot)
 
     finals_ns = None
     results: list[ScenarioResult] = []
@@ -68,6 +69,7 @@ async def _run_selected(selected: list[str], out_dir: Path) -> list[ScenarioResu
                     await finals_ns.rig.aclose()
                 print(f"[rig] 构建总决赛九块 rig（bj1-3 + 标定产物移植，场景 {name} 专用）…")
                 t0 = time.time()
+                shutil.copyfile(chain_ns.rig.store.path, model_snapshot)
                 finals_ns = await build_finals_rig(
                     chain_ns, runtime_root, rig_root / f"finals_{name}", model_store_src=model_snapshot
                 )
@@ -85,6 +87,13 @@ async def _run_selected(selected: list[str], out_dir: Path) -> list[ScenarioResu
                 print(f"[FAIL] {name}: {exc!r}")
             result.wall_s = round(time.time() - t0, 1)
             results.append(result)
+            # store=None 兜底：标定场景发布被拒（自检 blocked）会清掉 store 文件，
+            # 后续消费模型的业务场景与 finals 移植将连锁塌方——回拷合成基线副本
+            # 并显式重载（构建期 harness 已存 synthetic_baseline.json）
+            if not chain_ns.rig.store.path.is_file():
+                shutil.copyfile(rig_root / "chain" / "synthetic_baseline.json", chain_ns.rig.store.path)
+                chain_ns.rig.backend.reload()
+                print(f"[rig] store 发布被拒已清空——回拷合成基线兜底（场景 {name} 后）")
     finally:
         await chain_ns.ctx.announcer.close()
         if finals_ns is not None:

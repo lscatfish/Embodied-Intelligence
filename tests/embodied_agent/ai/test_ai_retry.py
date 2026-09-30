@@ -47,7 +47,8 @@ class TestMaxRetriesWiring:
     def test_apply_config_same_conn_params_no_rebuild(self):
         """非标量未变时不重建（既有行为，防误改）。"""
         with patch("embodied_agent.ai.client.AsyncOpenAI") as mock_cls:
-            client = AIClient(base_url="http://localhost:1234/v1", model="test-model")
+            # timeout_s 显式对齐 apply_config，不耦合构造默认值
+            client = AIClient(base_url="http://localhost:1234/v1", model="test-model", timeout_s=120.0)
             client.apply_config(
                 base_url="http://localhost:1234/v1",
                 model="test-model",

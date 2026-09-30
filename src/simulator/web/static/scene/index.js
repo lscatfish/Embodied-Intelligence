@@ -226,6 +226,14 @@ export function applyView(scene, view) {
   const cam = view.toolhead.camera;
   cameraBox.position.set(cam.dx, cam.dy, cam.dz);
   cameraBox.quaternion.copy(cameraBoxQuaternion(cam.rx, cam.ry, cam.rz));
+  // ?toolhead=off（出图页专用）：隐藏工具头网格——TCP 口径挂装下工具网格侵入
+  // 近距视锥遮死画面（2026-09-29 rig 归中段实测）；真机相机看不到自己的工具头，
+  // 出图语义本就不该包含它。腕灯挂相机盒上，隐藏仅作用于网格渲染不影响光照。
+  // typeof 守卫：location 是浏览器全局，node 单测（panel_js 经 fakeScene 直调
+  // applyView）无此对象——跳过 URL 开关不影响几何/光照断言面。
+  if (typeof location !== "undefined" && new URLSearchParams(location.search).get("toolhead") === "off") {
+    toolheadGroup.visible = false;
+  }
 }
 
 /**

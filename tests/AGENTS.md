@@ -34,7 +34,7 @@
 | `calibration/` | 标定域纯测试：compensation（数学/经验/会话/归中/报告/存档）、placement（校正数学/迁移/会话）、verticality、homography sweep 会话/取消/可达性、斜角自检（数学 L0 + 会话集成，test_homography_selfcheck*.py，issue #1863）、plane 测量输入发布（test_plane_publish，#1878）、tool 会话（杯尖偏心双触，test_tool_session）、序列引擎与 store 标记、杯偏心；跨域集成（gui 标定路由/前端契约、agent 编排）归 `gui/`、`agent/` |
 | `camera/` | 全局相机模块：`test_camera_model` 合成几何 L0、`test_camera_model_store` 持久化含字节级 golden；场景常数与投影 oracle 复用 `vision/camera_model_testkit.py` |
 | `cli/` | CLI 服务入口冒烟（test_serve_browser） |
-| `data/` | 测试数据集：issue141 照片、kws_samples 唤醒词样本、pack4_task2 检测回归照片集（真机照片 + 颜色档案，仅服务视觉检测回归，勿手工改动） |
+| `data/` | 测试数据集：issue141 照片、kws_samples 唤醒词样本 |
 | `debug/` | 机械臂调试路由 |
 | `deploy/` | EAI_BOX 环境检测、部署包完整性与部署器（bridge_dist 日志/.env 读写） |
 | `e2e/` | （已迁出，2026-09-25 用户裁决脱离 pytest 测试环境）任务二全流程验证在 [`tools/task2_verify/`](../tools/task2_verify/README.md)——CLI 驱动、如实暴露业务问题，不在本测试树 |
@@ -109,8 +109,6 @@ uv run python tools/task2_verify/main.py --only s3_three_slots
   那种情况下只跑依赖组，并按新位重标定场景常量（做法见
   `docs/devlog/2026-09/2026-09-24-recheck-trust-reform.md`）；
 - **GPU 组天然串行**（`render_gpu` 组，独显独占不可并行），长尾都在这里；纯逻辑层用
-  `-m "not webgl_gpu and not optix_gpu"` 秒级通过；
-- **结果缓存**：图池回归已有按源码/档案指纹的结果缓存（`pool_cache.py`）；新增重渲染回归
-  可复用同型缓存思路（缓存 key 含被测源码字节，改码自动失效）。
+  `-m "not webgl_gpu and not optix_gpu"` 秒级通过。
 
 更多 uv 环境与依赖命令见根目录 [AGENTS.md](../AGENTS.md)「开发命令」一节。

@@ -60,7 +60,8 @@ _BLOCKED_FAILURES = frozenset(
     }
 )
 
-# 严重失败（已动机械臂或不可恢复的执行态）：failed 通道，播报检查提示。
+# 严重失败（已动机械臂或不可恢复的执行态）：failed 通道，播报中性收尾
+# （2026-09-28 决赛裁决：不暴露失败措辞，细节走 GUI/日志）。
 # 持块中承载失守不走 result：上层仍被持有，经 AssemblySequenceError（phase=carried）
 # 中止整卡交工包 F 恢复（序列 run_stack 内裁决）
 _FAILED_FAILURES = frozenset(
@@ -243,7 +244,8 @@ class AssemblyTaskRunner(BaseTask):
             ctx.announcer.announce(f"本次装配部分完成，成功{report.completed}步，未完成{report.uncompleted}步")
             self._emit_activity(TaskActivity(kind=TaskActivityKind.TASK_PARTIAL, total=card_total))
         else:
-            ctx.announcer.announce(f"本次装配失败，成功0步，未完成{report.uncompleted}步")
+            # 决赛裁决（2026-09-28 用户）：结算播报不用「失败」字眼
+            ctx.announcer.announce("本次装配未完成，成功0步")
             self._emit_activity(TaskActivity(kind=TaskActivityKind.TASK_FAILED, total=card_total))
         await motion.return_home()
         return report.status is TaskRunStatus.COMPLETED
@@ -538,8 +540,8 @@ class AssemblyTaskRunner(BaseTask):
                     "place_failed",
                     f"{block_color}→{target_color} 异常（{_CONFIRMATION_LOG_TEXT[result.confirmation]}）",
                 )
-            # 深查已证脱离（总评审 F3）：播报不再指向「吸盘可能未释放」——块已脱离
-            # 工具且落点有证据，只是位置不合格，把排查引向吸盘故障是误导
+            # announce_reason 仅区分 GUI 状态码口径（总评审 F3：深查已证脱离 vs
+            # 常规复检失败）——2026-09-28 决赛裁决后两者播报同走中性收尾
             announce_reason = (
                 "placement_failed_released" if deep_check_note == "released_at_target" else result.failure.value
             )
@@ -552,7 +554,6 @@ class AssemblyTaskRunner(BaseTask):
                     target_kind=task.target_kind,
                     target_color=target_color,
                     reason=announce_reason,
-                    abort_reason=result.abort_reason.value if result.abort_reason is not None else None,
                 )
             )
             return StepOutcome(

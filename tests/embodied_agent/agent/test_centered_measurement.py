@@ -112,6 +112,8 @@ class CenteringVision:
     - fine_miss：第二次调用起检测丢失目标（精拍丢目标场景）；
     - measure_decoy_m：复检粗拍（第一次调用）测到偏移该量的假候选
       （issue #1889 同色托盘槽场景——真块在期望位，粗拍唯一候选是托盘槽）。。
+    - fine_decoy_m：复检精拍（第二次调用）测到偏移该量的假候选
+      （2026-09-27 紫块事故场景——粗拍测得真块，精拍选中远处同色槽）。
 
     容差判定归生产 measure_placement / measure_block_on_surface（FakeCompensationVision
     同口径，tests/vision/test_measure_placement.py 覆盖）：fake 不复制阈值规则——检出即
@@ -128,6 +130,7 @@ class CenteringVision:
         measure_missing=False,
         surface_first_miss=False,
         measure_decoy_m=None,
+        fine_decoy_m=None,
     ):
         self._model = model
         self._coarse_error = coarse_error_m
@@ -136,6 +139,7 @@ class CenteringVision:
         self._measure_missing = measure_missing
         self._surface_first_miss = surface_first_miss  # 表面入口：首拍空（原位重拍场景）
         self._measure_decoy = measure_decoy_m  # 复检粗拍假候选偏移（#1889）
+        self._fine_decoy = fine_decoy_m  # 复检精拍假候选偏移（2026-09-27 紫块事故）
         self._measure_world = BLOCK_WORLD  # 复检测量的世界落点（executor 场景改指槽位）
         # 任务几何快照（issue #1813 表面入口）：与 fake 存档常数同源
         self._geometry = build_task_geometry(
@@ -225,6 +229,8 @@ class CenteringVision:
         world = self._measure_world
         if self.calls == 1 and self._measure_decoy is not None:
             world = (world[0] + self._measure_decoy[0], world[1] + self._measure_decoy[1])
+        if self.calls >= 2 and self._fine_decoy is not None:
+            world = (world[0] + self._fine_decoy[0], world[1] + self._fine_decoy[1])
         # 落槽块顶平面（2026-09-25 红块事故后生产口径）：像素与解算同平面，零误差自洽
         plane = SLOT_FLOOR + BLOCK_HEIGHT
         det = consistent_detection(world, plane_touch_z=plane, pose=capture_pose)
@@ -286,6 +292,8 @@ class CenteringVision:
         world = self._measure_world
         if self.calls == 1 and self._measure_decoy is not None:
             world = (world[0] + self._measure_decoy[0], world[1] + self._measure_decoy[1])
+        if self.calls >= 2 and self._fine_decoy is not None:
+            world = (world[0] + self._fine_decoy[0], world[1] + self._fine_decoy[1])
         det = consistent_detection(world, plane_touch_z=plane, pose=capture_pose)
         x_mm, y_mm = self._model.transform(
             det["center_u"], det["center_v"], capture_pose=capture_pose, plane_touch_z=plane
@@ -323,6 +331,7 @@ def centering_env(
     measure_missing=False,
     surface_first_miss=False,
     measure_decoy_m=None,
+    fine_decoy_m=None,
 ):
     robot = CenteringRobot(BASE_POSE)
     vision = CenteringVision(
@@ -332,6 +341,7 @@ def centering_env(
         measure_missing=measure_missing,
         surface_first_miss=surface_first_miss,
         measure_decoy_m=measure_decoy_m,
+        fine_decoy_m=fine_decoy_m,
     )
     recorder = LogRecorder()
     motion = CenteringMotion(robot)
@@ -422,15 +432,21 @@ class TestFailureSemantics:
         assert env.motion.centering_moves == []
 
     @pytest.mark.asyncio
-    async def test_fine_target_loss_raises_explicitly(self):
-        """精拍丢目标：显式报错（模型/机械异常），绝不静默回退粗拍结果。"""
-        env = centering_env(fine_miss=True)
-        with pytest.raises(OpticalCenteringError, match="精拍未检测到目标") as exc_info:
-            await env.service.find_block("红", waypoint="obs", motion=env.motion)
+    async def test_fine_target_loss_returns_empty_for_recovery(self):
+        """精拍丢目标：返回精拍空帧结果（selected=None）交既有搜索恢复链，不再上抛炸步。
 
-        assert exc_info.value.stage == "精拍"
+        2026-09-27 实机证伪「精拍丢=机械异常」：成因是档案窗口随照明/机位漂移
+        （业务第 4 步单发死亡）——精拍空是诚实「此刻此处检不到」，换点位重试归
+        调用方恢复链（找槽 recover_tray / 找块站搜索）。
+        """
+        env = centering_env(fine_miss=True)
+        result = await env.service.find_block("红", waypoint="obs", motion=env.motion)
+
+        assert result.selected is None
+        assert result.selection_reason == "not_found"
         assert env.vision.calls == 2
-        assert len(env.motion.centering_moves) == 1  # 臂已移位（异常现场可追溯）
+        assert len(env.motion.centering_moves) == 1  # 臂已移位（现场可追溯）
+        assert any("精拍丢目标" in text for text in _log_texts(env.recorder))
 
     @pytest.mark.asyncio
     async def test_coarse_measure_not_detected_passes_through(self):
@@ -445,11 +461,20 @@ class TestFailureSemantics:
         assert env.motion.centering_moves == []
 
     @pytest.mark.asyncio
-    async def test_fine_measure_loss_raises(self):
-        """复检精拍丢目标：显式报错不静默回退。"""
+    async def test_fine_measure_loss_falls_back_to_coarse(self):
+        """复检精拍丢目标：降级粗拍结果（单拍精度）并留痕，不再上抛炸步。
+
+        粗拍候选已过期望先验门（≤50mm）——块刚被粗拍看到、臂只移位数厘米，
+        物理上不可能消失，精拍空 = 档案窗口失检。
+        """
         env = centering_env(fine_miss=True)
-        with pytest.raises(OpticalCenteringError, match="精拍未检测到目标"):
-            await env.service.measure_placement("红", waypoint="obs", expected_xy=BLOCK_WORLD, motion=env.motion)
+        measurement = await env.service.measure_placement(
+            "红", waypoint="obs", expected_xy=BLOCK_WORLD, motion=env.motion
+        )
+
+        assert measurement.failure is None
+        assert env.vision.calls == 2
+        assert any("精拍丢目标" in text for text in _log_texts(env.recorder))
 
 
 # ─── 找槽与复检 ───
@@ -598,6 +623,75 @@ class TestRecheckExpectedPriorGate:
         assert (moved_x, moved_y) == pytest.approx((expected_pose.x, expected_pose.y), abs=1e-3)
         assert measurement.failure is None
         assert any("先验门" in message for message in _log_texts(env.recorder))
+
+    @pytest.mark.asyncio
+    async def test_measure_placement_fine_far_candidate_rejected(self):
+        """精拍选中 82mm 外同色候选（2026-09-27 紫块事故）：判误检弃用，降级粗拍结果。
+
+        粗拍测得真块（在期望位）→ 归中移位 → 精拍选中远处假候选 → 先验门挡下，
+        返回粗拍测量（failure=None、位置在期望位），不再把 82mm 假超差当放置失败。
+        """
+        env = centering_env(fine_decoy_m=(0.082, 0.0))
+        measurement = await env.service.measure_placement(
+            "红", waypoint="obs", expected_xy=BLOCK_WORLD, motion=env.motion
+        )
+
+        assert measurement.failure is None
+        assert measurement.measured is not None
+        assert measurement.measured.x == pytest.approx(BLOCK_WORLD[0], abs=1e-3)
+        assert measurement.measured.y == pytest.approx(BLOCK_WORLD[1], abs=1e-3)
+        assert any("判同色误检弃用" in message for message in _log_texts(env.recorder))
+
+    @pytest.mark.asyncio
+    async def test_measure_on_surface_fine_far_candidate_rejected(self):
+        """表面复检同款：精拍选中远处同色候选判误检，降级粗拍结果。"""
+        env = centering_env(fine_decoy_m=(0.082, 0.0))
+        geometry = env.vision.geometry_snapshot()
+        surface = ObservationSurface.SUPPORT_BLOCK
+
+        measurement = await env.service.measure_on_surface(
+            "红", waypoint="obs", geometry=geometry, surface=surface, expected_xy=BLOCK_WORLD, motion=env.motion
+        )
+
+        assert measurement.failure is None
+        assert measurement.selected is not None
+        assert measurement.selected.x == pytest.approx(BLOCK_WORLD[0], abs=1e-3)
+        assert any("判同色误检弃用" in message for message in _log_texts(env.recorder))
+
+    @pytest.mark.asyncio
+    async def test_measure_placement_coarse_far_fine_far_not_detected(self):
+        """粗拍假候选改道期望位后精拍仍只有远处同色物（2026-09-28 蓝块 84.6mm
+        事故形态）：两帧都没看到期望位的块——按未检出处理，不把远候选当测量
+        谎报 position_out_of_tolerance（旧序 prior_redirect 先短路，弃用成分支）。
+        """
+        env = centering_env(measure_decoy_m=(0.0846, 0.0), fine_decoy_m=(0.0811, 0.0))
+
+        measurement = await env.service.measure_placement(
+            "红", waypoint="obs", expected_xy=BLOCK_WORLD, motion=env.motion
+        )
+
+        assert measurement.failure == "not_detected"
+        assert measurement.measured is None
+        assert measurement.pixel is None
+        assert measurement.image_path == "/fake/recheck.jpg"  # 精拍证据帧保留
+        assert any("按未检出处理" in message for message in _log_texts(env.recorder))
+
+    @pytest.mark.asyncio
+    async def test_measure_on_surface_coarse_far_fine_far_not_detected(self):
+        """表面复检同款：改道后精拍仍远 → 诚实 not_detected。"""
+        env = centering_env(measure_decoy_m=(0.0846, 0.0), fine_decoy_m=(0.0811, 0.0))
+        geometry = env.vision.geometry_snapshot()
+        surface = ObservationSurface.SUPPORT_BLOCK
+
+        measurement = await env.service.measure_on_surface(
+            "红", waypoint="obs", geometry=geometry, surface=surface, expected_xy=BLOCK_WORLD, motion=env.motion
+        )
+
+        assert measurement.failure == "not_detected"
+        assert measurement.selected is None
+        assert measurement.pixel is None
+        assert measurement.image_path == "/fake/surface.jpg"
+        assert any("按未检出处理" in message for message in _log_texts(env.recorder))
 
 
 # ─── 装配缺守卫 ───
@@ -836,20 +930,21 @@ class TestSurfaceCentering:
         assert env.motion.centering_moves == []
 
     @pytest.mark.asyncio
-    async def test_find_on_surface_fine_loss_raises_explicitly(self):
-        """精拍丢目标：显式报错（绝不静默回退粗拍结果）。"""
+    async def test_find_on_surface_fine_loss_returns_empty_for_recovery(self):
+        """表面找块精拍丢目标：返回精拍空帧结果交站搜索恢复链，不再上抛炸步（2026-09-27 语义）。"""
         env = centering_env(fine_miss=True)
         geometry = env.vision.geometry_snapshot()
 
-        with pytest.raises(OpticalCenteringError, match="精拍未检测到目标") as exc_info:
-            await env.service.find_on_surface(
-                "红",
-                waypoint="obs",
-                geometry=geometry,
-                surface=ObservationSurface.SOURCE_BLOCK,
-                motion=env.motion,
-            )
-        assert exc_info.value.stage == "精拍"
+        result = await env.service.find_on_surface(
+            "红",
+            waypoint="obs",
+            geometry=geometry,
+            surface=ObservationSurface.SOURCE_BLOCK,
+            motion=env.motion,
+        )
+        assert result.selected is None
+        assert result.selection_reason == "not_found"
+        assert any("精拍丢目标" in text for text in _log_texts(env.recorder))
 
     @pytest.mark.asyncio
     async def test_measure_on_surface_double_shot(self):

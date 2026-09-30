@@ -33,7 +33,7 @@ from embodied_agent.agent.tasks.assembly.models import (
     PlacementConfirmation,
 )
 from embodied_agent.agent.tasks.assembly.prior import DEFAULT_TRAY_MAPPING_STATION
-from embodied_agent.agent.workspace import BoardAbortReason, BoardFollowAction, WorkspaceObject
+from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.robot.placement.math import CarriedOrientation
 from embodied_agent.vision.surface_geometry import (
     ObservationSurface,
@@ -354,7 +354,10 @@ class AssemblySequence:
     async def _locate_slot(
         self, state: AssemblyStepState, target_color: str, motion: Task2Motion, geometry: TaskGeometry
     ) -> TrayObject | AssemblyStepResult:
-        """槽定位/原板跟随：消歧选择 → 缺失搜索恢复 → 板跟随单口裁决。"""
+        """槽定位:消歧选择 → 缺失换站位搜索恢复。
+
+        板跟随裁决已退役(2026-09-27):局中板物理上不可移动,识别不到的正确响应
+        是换站位重拍、再没有诚实报 TRAY_NOT_FOUND,不再重建板位姿。"""
         with image_stage_scope(self._vision, TaskImageStage("tray_locate", color=target_color)):
             tray_selection = await self._require_measurement().find_tray(
                 target_color,
@@ -365,24 +368,11 @@ class AssemblySequence:
             )
         state.target_selection = tray_selection
         tray = tray_selection.selected
-        tray_recovered = False
         if tray is None:
-            recovery = await self.recover_tray(target_color, motion)
+            tray = await self.recover_tray(target_color, motion)
             self._cancel.checkpoint()
-            if recovery is not None:
-                if recovery.action is BoardFollowAction.ABORT:
-                    return self._failure(state, AssemblyStepFailure.TRAY_POSE_UNCERTAIN, abort_reason=recovery.reason)
-                tray = recovery.tray
-                tray_recovered = True
         if tray is None:
             return self._failure(state, AssemblyStepFailure.TRAY_NOT_FOUND)
-        follower = self._follower
-        if follower is not None and not tray_recovered:
-            outcome = await follower.resolve(target_color, tray, tray_selection, geometry=geometry)
-            if outcome is not None:
-                if outcome.action is BoardFollowAction.ABORT:
-                    return self._failure(state, AssemblyStepFailure.TRAY_POSE_UNCERTAIN, abort_reason=outcome.reason)
-                tray = outcome.tray
         return tray
 
     async def _locate_source(
@@ -509,15 +499,16 @@ class AssemblySequence:
         return await self._with_primary_fallback("target", motion, _measure, f"复检({color})")
 
     async def recover_tray(self, target_color: str, motion: Task2Motion):
-        """槽侧搜索恢复（issue #341）：搜索 + resolve_recovery 裁决；未接线/未找到返 None。"""
+        """槽侧搜索恢复（issue #341）：换站位全板搜索；未接线/未找到返 None。
+
+        板跟随裁决已退役(2026-09-27)：搜索找到的托盘直接采信——局中板物理上
+        不可移动，识别不到的正确响应是换站位重拍，不再重建板位姿。"""
         searcher = self._searcher
         follower = self._follower
         if searcher is None or follower is None:
             return None
         found = await searcher.reobserve_board(target_color, motion=motion, follower=follower)
-        if found is None:
-            return None
-        return await follower.resolve_recovery(target_color, found.tray, found.observed)
+        return found.tray if found is not None else None
 
     # ─── 结果构造 ───
 
@@ -527,7 +518,6 @@ class AssemblySequence:
         failure: AssemblyStepFailure,
         *,
         confirmation: PlacementConfirmation | None = None,
-        abort_reason: BoardAbortReason | None = None,
         recheck_image_paths: tuple[str, ...] = (),
     ) -> AssemblyStepResult:
         return AssemblyStepResult(
@@ -536,7 +526,6 @@ class AssemblySequence:
             tray_selection=state.target_selection,
             confirmation=confirmation,
             failure=failure,
-            abort_reason=abort_reason,
             recheck_image_paths=recheck_image_paths,
         )
 

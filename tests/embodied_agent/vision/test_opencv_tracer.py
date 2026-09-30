@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import math
-
 import numpy as np
 import pytest
 
@@ -74,100 +72,9 @@ class TestColorDetector:
         assert results == []
 
 
-class TestHomographyModel:
-    """homography.py 单元测试：像素 → 世界坐标。"""
-
-    def _make_simple_model(self):
-        """创建简单缩放 homography（1px = 0.1mm）。"""
-        from embodied_agent.vision.opencv.homography import HomographyModel
-
-        # 简单缩放矩阵：x_mm = u * 0.1, y_mm = v * 0.1
-        matrix = np.array([[0.1, 0, 0], [0, 0.1, 0], [0, 0, 1]], dtype=np.float64)
-        return HomographyModel.from_matrix(matrix)
-
-    def test_transform_center(self):
-        model = self._make_simple_model()
-        x, y = model.transform(320, 240)
-        assert abs(x - 32.0) < 0.01
-        assert abs(y - 24.0) < 0.01
-
-    def test_transform_angle_axis_aligned(self):
-        model = self._make_simple_model()
-        # 正方形角点（无旋转）：规范角必须输出 0（不再容许 90° 等价读数）
-        corners = [(300, 220), (360, 220), (360, 280), (300, 280)]
-        angle = model.transform_angle(corners)
-        assert abs(angle) < 1e-6
-
-    # ─── 规范角（issue #261）：mod 90 折叠 + w/h 跳变不变性 ───
-
-    @staticmethod
-    def _square_corners(center, side, angle_deg, start_corner=0):
-        """旋转正方形的 4 角点（角点绕圈排序）。
-
-        start_corner 平移角点起点，模拟 minAreaRect w/h 交换后"第一条边"跳 90°。
-        """
-        cx, cy = center
-        r = side / 2
-        pts = [
-            (
-                cx + r * math.cos(math.radians(angle_deg + 45 + 90 * k)),
-                cy + r * math.sin(math.radians(angle_deg + 45 + 90 * k)),
-            )
-            for k in range(4)
-        ]
-        return pts[start_corner:] + pts[:start_corner]
-
-    def test_transform_angle_wh_flip_invariant(self):
-        """w/h 交换（角点起点平移一格 = 第一条边跳 90°）输出必须不变——掷硬币被消灭。"""
-        model = self._make_simple_model()
-        for angle in (0.0, 15.0, 30.0, 44.0, -20.0, -44.0):
-            base = model.transform_angle(self._square_corners((320, 240), 60, angle, start_corner=0))
-            for start in (1, 2, 3):
-                flipped = model.transform_angle(self._square_corners((320, 240), 60, angle, start_corner=start))
-                assert abs(flipped - base) < 1e-6, f"angle={angle} start={start}: {flipped} != {base}"
-
-    def test_transform_angle_canonical_value(self):
-        """规范角 = 真实转角折到 [-45, 45)：30°→30、100°→10、-50°→40。"""
-        model = self._make_simple_model()
-        cases = [(30.0, 30.0), (100.0, 10.0), (-50.0, 40.0), (170.0, -10.0)]
-        for actual, expected in cases:
-            angle = model.transform_angle(self._square_corners((320, 240), 60, actual))
-            assert abs(angle - expected) < 1e-6, f"actual={actual}: {angle} != {expected}"
-
-    def test_transform_angle_output_range(self):
-        """任意转角、任意角点起点：输出恒在 [-45, 45)。"""
-        model = self._make_simple_model()
-        for actual in range(0, 360, 7):
-            for start in range(4):
-                angle = model.transform_angle(self._square_corners((320, 240), 60, float(actual), start_corner=start))
-                assert -45.0 <= angle < 45.0, f"actual={actual} start={start}: {angle} 越界"
-
-    def test_transform_angle_noise_robust(self):
-        """角点 ±0.5px 噪声下：输出贴近真值且 w/h 翻转差远小于 90° 跳变。"""
-        model = self._make_simple_model()
-        rng = np.random.default_rng(42)
-        for actual in (10.0, 38.0):
-            diffs = []
-            for _ in range(20):
-                jitter = rng.uniform(-0.5, 0.5, size=(4, 2))
-                corners0 = [tuple(p) for p in np.array(self._square_corners((320, 240), 60, actual)) + jitter]
-                corners1 = corners0[1:] + corners0[:1]  # 同一组含噪角点平移起点
-                a0 = model.transform_angle(corners0)
-                a1 = model.transform_angle(corners1)
-                assert abs(a0 - actual) < 1.0
-                diffs.append(abs(a1 - a0))
-            assert max(diffs) < 1.0, f"actual={actual}: 翻转差 {max(diffs)}°"
-
-    # 注：#386 迁移期的「与旧内联实现逐位等价」守卫用例已删除——迁移完成、生产不再
-    # 存在旧公式（wrap_yaw_deviation_deg 吸附 + mean_frame_angle_deg 为唯一实现），
-    # 同一数学由上方闭式期望组（canonical_value/output_range/wh_flip/noise_robust）锁定。
-
-    def test_not_calibrated_raises(self):
-        from embodied_agent.vision.opencv.homography import HomographyModel
-
-        model = HomographyModel()
-        with pytest.raises(RuntimeError, match="未标定"):
-            model.transform(100, 100)
+# 注：HomographyModel（旧单应纯数学模型，九点标定遗物）已随孤儿退役整体删除——
+# 生产消费方为零；其规范角数学锁（issue #261 的 mod-90 折叠 + w/h 跳变不变性族）
+# 已下沉 tests/robot_protocol/test_placement_math.py 直锁底座原语。
 
 
 class TestOpenCVDetectBackend:

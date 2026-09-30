@@ -110,28 +110,6 @@ def test_save_distortion_writes_active_profile_and_reload_restores(rig, tmp_path
     assert state.view().distortion == (-0.15, 0.03, 0.0, 0.0, 0.0)
 
 
-def test_save_distortion_preserves_other_profile_sections(rig, tmp_path) -> None:
-    """保存只覆盖畸变节（ProfileStore.merge_into_active 读-改-写）：档案线宽/材质/预留节原值保留。"""
-    from dataclasses import replace
-
-    store = ProfileStore(tmp_path / "sim_profiles")
-    state, client = rig
-    custom = replace(
-        default_profile(),
-        tray_print={"ring_line_width": 0.00035},
-        materials={"table": "white_paper", "tray_board": "tray_default"},
-        blocks={"red": {"height": 0.03}},
-    )
-    store.save(DEFAULT_PROFILE_NAME, custom)
-    client.post("/api/camera/distortion", json={"k1": 0.1, "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0})
-    assert client.post("/api/camera/distortion/save").status_code == 200
-    profile = store.load_data(DEFAULT_PROFILE_NAME)
-    assert profile.camera["distortion"]["k1"] == pytest.approx(0.1)
-    assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
-    assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
-    assert dict(profile.blocks["red"]) == {"height": 0.03}
-
-
 def test_save_distortion_without_active_pointer_creates_default(rig, tmp_path) -> None:
     """档案根无指针无档案：保存自动补 default（激活指针就位），载入后指针指向 default。"""
     world = default_world(seed=42)

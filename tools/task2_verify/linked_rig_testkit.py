@@ -48,19 +48,18 @@ from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm.client import VmClient
 from robot_protocol.pose import RobotPose, rotate_vector
 from robot_protocol.waypoint_names import HOME, SOURCE_AREA_OBS, TARGET_AREA_OBS
-from simulator.config.mount import ToolheadMount, load_toolhead_mount
+from simulator.config.mount import ToolheadMount, load_lighting_config, load_toolhead_mount
 from simulator.net.robot_server import create_robot_server
 from simulator.net.vision_server import create_vision_server
 from simulator.render.camera import VirtualCamera, validate_distortion
 from simulator.render.capture import CaptureService
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.store.layout_store import LayoutStore
+from simulator.store.profile_store import PROFILE_DIR_DEFAULT, ProfileStore
 from simulator.world.entities import (
-    BLOCK_EDGE_BY_COLOR,
     EXTRA_BLOCK_COLORS,
     PLATE_THICKNESS,
     SLOT_COLORS,
-    BlockColor,
     LayoutBlock,
     LayoutData,
     ToolHead,
@@ -86,9 +85,9 @@ STEP_HZ = 2.0
 # 种子固定（执行序确定即误差序列确定）。依据与实现见 MotionExecutor「实机对齐」节
 EXEC_ERROR_SIGMA_M = 0.00003
 
-# 方块顶面平面（基坐标系 z，米）：台面 0 + 方块边长（散摆块标准 0.03，取红块
-# 边长；#1421 起 BLOCK_EDGE 全局常量退役为逐块 Block.edge/BLOCK_EDGE_BY_COLOR）
-BLOCK_TOP_Z = TABLE_SURFACE_Z + BLOCK_EDGE_BY_COLOR[BlockColor.RED]
+# 方块顶面平面（基坐标系 z，米）：台面 0 + 默认块高（等高，2026-09-27 实测
+# 16mm；顶面边长 30/28mm 不表示高度，#1330）
+BLOCK_TOP_Z = TABLE_SURFACE_Z + DEFAULT_BLOCK_HEIGHT
 # 托盘槽色块平面（基坐标系 z，米）：槽色块画在托盘板上方 0.0005 处
 TRAY_FLOOR_Z = PLATE_THICKNESS + 0.0005
 
@@ -102,9 +101,9 @@ TABLE_TOUCH_Z = TABLE_SURFACE_Z + SUCTION_REST_LENGTH
 # 上触摸，build_task_geometry 按「anchor_touch − 槽底 touch」推块高——旧口径锚定
 # 台面散块顶（0.03）会推出块高 0.09−0.0665=0.0235（≠0.03），S+2H 叠放复检平面
 # 误差随层数翻倍（12.5mm）→ 叠放中心偏移超门（issue #1816 工包G 实测定位，测试
-# 侧锚定修正，生产算法零改动）。等高 30mm 下板上块顶 = 槽底平面 + 默认块高。
+# 侧锚定修正，生产算法零改动）。等高（实测 16mm）下板上块顶 = 槽底平面 + 默认块高。
 # BLOCK_TOP_Z/BLOCK_TOP_TOUCH_Z 仍作世界真值口径（台面散块顶面）供断言消费。
-ANCHOR_PLANE_Z = TRAY_FLOOR_Z + DEFAULT_BLOCK_HEIGHT  # 0.0065 + 0.03 = 0.0365
+ANCHOR_PLANE_Z = TRAY_FLOOR_Z + DEFAULT_BLOCK_HEIGHT  # 0.0031 + 0.016 = 0.0191
 ANCHOR_TOUCH_Z = ANCHOR_PLANE_Z + SUCTION_REST_LENGTH
 
 # ─── 任务二观察位（rig 场景数据，test_task2_linked_flow / test_finals_assembly 共用） ───
@@ -333,6 +332,32 @@ async def _build_waypoints(tmp_path: Path, runtime_root: Path | None) -> Waypoin
     # 文件复制阻塞盘 I/O → to_thread（Standards 评审 P2-3；_build_waypoints 由
     # async start_linked_rig 同步调用，本函数因此改 async）
     await asyncio.to_thread(shutil.copyfile, source, runtime_copy)
+    # 2026-09-29 重基线：9-27 晨重标定后的点位集不再含 bj1-* legacy 示教点——
+    # 标定回放只消费 bj1-tg-down-up 的姿态（位置由绿块真值决定），tg/obj-up 仅
+    # 记录。缺失时从 target_area_obs 克隆姿态合成（rig 专属，不回写 runtime 源）。
+    data = json.loads(await asyncio.to_thread(runtime_copy.read_text, "utf-8"))
+    if "bj1-tg-down-up" not in data:
+        ref = data.get("target_area_obs")
+        if ref is not None:
+            # 2026-09-29 实证：锚姿态克隆 obs 即可（locate 抬升的 RZ 锁定会用 obs
+            # 姿态覆盖锚姿态，任何腕向翻转对拍摄零效——90°/180° 显性试验块位逐字节不变）
+            for name, dz in (("bj1-tg-down-up", -0.10), ("bj1-tg", -0.05), ("bj1-obj-up", 0.0)):
+                entry = dict(ref)
+                entry["z"] = round(ref["z"] + dz, 6)
+                entry["note"] = f"rig 合成（runtime 缺 {name}，姿态克隆自 target_area_obs）"
+                data[name] = entry
+            await asyncio.to_thread(runtime_copy.write_text, json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+    # 2026-09-30 重基线：9-27 晨重教 runtime 不含 source_sub_2（R 系列三站位源区
+    # 遍历消费）——从 source_sub_1 沿 +y 平移 100mm 合成（rig 专属，不回写源；
+    # R2 契约红/绿块 sub_1 已全可见，sub_2 为遍历冗余站位，位置只需合法）
+    if "source_sub_2" not in data:
+        sub1 = data.get("source_sub_1")
+        if sub1 is not None:
+            entry = dict(sub1)
+            entry["y"] = round(sub1["y"] + 0.10, 6)
+            entry["note"] = "rig 合成（runtime 缺 source_sub_2，source_sub_1 +y 平移）"
+            data["source_sub_2"] = entry
+            await asyncio.to_thread(runtime_copy.write_text, json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
     return WaypointManager(file_path=str(runtime_copy))
 
 
@@ -389,7 +414,7 @@ async def start_linked_rig(
       绿/紫在托盘板上）；
     - ``"bj1-3"``：九块世界 + fixture（六块真机存档 + 本票构造的青/粉/棕台面
       散块），apply 后块 height 回退 edge（青/粉/棕 28mm），再 apply_block_heights
-      全部等高 30mm——与 runner 启动装配（default_world → apply_layout →
+      全部等高（DEFAULT_BLOCK_HEIGHT）——与 runner 启动装配（default_world → apply_layout →
       apply_block_heights）同口径的显式等高声明；
     - 其他名字 ValueError；非 default 布局传 nine_blocks=True 抛 ValueError
       （参数语义冲突：块集由 fixture 决定）。
@@ -452,33 +477,58 @@ async def start_linked_rig(
         elif layout_name == "bj1-3":
             world = default_world(seed=SEED, nine_blocks=True, mount=mount)
             fixture_name = "bj1-3"
+        elif layout_name == "bj2":
+            # 2026-09-29 重基线：9-27 晨实机标定 + 当夜仿真对齐终局布局（九块），
+            # 与 runtime 副本 data/sim_runtime_0927 配套；bj1 系 obs 几何已脱节
+            world = default_world(seed=SEED, nine_blocks=True, mount=mount)
+            fixture_name = "bj2"
         else:
-            raise ValueError(f"未知布局名 {layout_name!r}（合法：default / bj1 / bj1-3）")
+            raise ValueError(f"未知布局名 {layout_name!r}（合法：default / bj1 / bj1-3 / bj2）")
         # runtime 路径：fixture 冻结几何重锚到当前示教 obs 视野（直用 apply 只对
         # 非 runtime 路径——重锚数据不落盘，是 rig 装配期变换非新档案）
         fixture_data = LayoutStore(writable_root).load_data(fixture_name)
-        if runtime_root is not None:
+        # bj2 = 9-27 夜活体对齐终局布局，已与 runtime 点位/渲染配套验证（当晚全任务
+        # 跑通），重锚（其相机轴落点数学与渲染存在合参差）反而平移破坏对齐——只
+        # bj1 系 legacy 布局需要重锚
+        if runtime_root is not None and layout_name != "bj2":
             fixture_data = reanchor_layout_to_waypoints(fixture_data, world, waypoints)
         world.apply_layout(fixture_data)
-        if layout_name == "bj1-3":
+        if layout_name in ("bj1-3", "bj2"):
             # apply 后块 height 回退 edge（青/粉/棕 0.028）；高度进入世界的唯一通道是
-            # apply_block_heights——与 runner 启动装配同口径全部等高 30mm（runner 经
+            # apply_block_heights——与 runner 启动装配同口径全部等高（runner 经
             # resolved_block_heights 默认档案值，此处显式声明同一结果）
             world.apply_block_heights({block.color: DEFAULT_BLOCK_HEIGHT for block in world.blocks})
     # WebGL 渲染统一（#752/#923）：出图页由面板静态托管（与生产同构），renderer.page_url
     # 指向它；相机/渲染状态经 CaptureService 进快照（#923 后 renderer 零渲染参数状态，
     # vision_server 吃 CaptureService 而非裸 renderer——本行随 #923 签名迁移补齐）
-    panel_url, panel_task, panel_server = await start_panel_server(world)
-    renderer = WebGLRenderer(page_url=lambda: panel_url + "/capture.html")
+    validated_distortion = validate_distortion(distortion) if distortion is not None else None
+    # 2026-09-29 重基线：光与激活材质从生产源加载（simulator.yaml lighting +
+    # data/sim_profiles 激活档案），与 embodied-sim CLI 完全同源——testkit 内置
+    # 默认（paper/steel 材质 + 内置光）渲染出的色块 HSV 系统性偏离实机档案窗
+    # （bj2 实测红 S234/V139 vs 活体 S182/V70），采色引导/默认阈值全灭。
+    # 2026-09-29 rig：粗定位偏移步长 40→10mm——TCP 口径挂装（dz≈-0.09 简并支路）
+    # 下锚块恒贴图像短轴边缘，40mm 偏移帧必然出画；10mm 基线照样可解雅可比
+    # （局部导数）。真机无此问题（其实际安装在简并流形另一点，+x 偏移向心）。
+    import embodied_agent.calibration.homography.locate as _locate_mod
+
+    _locate_mod.ROUGH_OFFSET_M = 0.005
+
+    _lighting = load_lighting_config()
+    _profile = ProfileStore(PROFILE_DIR_DEFAULT).load_active()
+    render_state = make_render_state(
+        lighting=_lighting.definition,
+        active_lighting=_lighting.active,
+        active_materials=dict(_profile.materials),
+        tray_line_width=_profile.tray_print["ring_line_width"],
+        **({"distortion": validated_distortion} if validated_distortion is not None else {}),
+        **({"camera_fov_deg": fov_deg} if fov_deg is not None else {}),
+    )
+    panel_url, panel_task, panel_server = await start_panel_server(world, render_state=render_state)
+    renderer = WebGLRenderer(page_url=lambda: panel_url + "/capture.html?toolhead=off")
     # #1880：畸变场景渲染与真值模型同参（render_state → WebGL GLSL；synthesize →
     # VirtualCamera.project——一份模型两处实现，webgl 对拍测试锁定一致性）。
     # fov_deg（实机 FOV 对齐）：渲染 RenderState.camera_fov_deg 与合成同参注入，
     # 渲染视野与模型焦距一致（缺省 None = sim 默认 47.896°，#1904 后现行口径不变）
-    validated_distortion = validate_distortion(distortion) if distortion is not None else None
-    render_state = make_render_state(
-        **({"distortion": validated_distortion} if validated_distortion is not None else {}),
-        **({"camera_fov_deg": fov_deg} if fov_deg is not None else {}),
-    )
     capture = CaptureService(world, render_state, VirtualCamera(), renderer)
     arm_server = create_robot_server(
         world,
@@ -499,11 +549,17 @@ async def start_linked_rig(
     # 相机模型真值 fixture：default_world 法兰初始位姿（真机拍照位反推）为标定
     # 基准，锚定面 = 托盘盘面上的块顶（ANCHOR_PLANE_Z，生产「块高=anchor−槽底」
     # 口径，等高 30mm 下与默认布局一致）；合成内部带 round-trip 自检并复位法兰到
-    # 基准位姿
+    # 基准位姿。
+    # 2026-09-30 重基线：runtime 路径参考位姿改示教 obs（TARGET_AREA_OBS）——
+    # 重标口径（discard_model=False）下 locate 有模型分支在锚触直上位姿（obs
+    # 姿态族）解算块心，合成基线参考位姿必须同族（ADR 0014 固定朝向）；旧
+    # capture_home（FLANGE_DOWN 族）与示教族姿态差 ~90°，跨族解算块心跑飞
+    # ~100mm（#1942 对心跟到飞点 → 归中位姿块出画，实测）
     capture_home = world.toolhead.flange
+    model_reference = waypoints.get(TARGET_AREA_OBS) if runtime_root is not None else capture_home
     model = synthesize_ground_truth_model(
         world,
-        capture_home,
+        model_reference,
         plane_z=ANCHOR_PLANE_Z,
         anchor_touch_z=ANCHOR_TOUCH_Z,
         fov_deg=fov_deg,

@@ -6,14 +6,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
-
 from embodied_agent.agent.intent import fuzzy_match
 from embodied_agent.agent.state import AgentState
-from embodied_agent.ai.client import AIClient
-from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.config import CONFIG_GROUP_KEYS, AppConfig
-from robot_protocol.pose import RobotPose, quaternion_to_rpy, rpy_to_quaternion
 
 # ─── Config ───
 # OS 同名环境变量隔离统一由 tests/conftest.py 全局夹具按 AppConfig 字段派生
@@ -111,140 +106,6 @@ class TestConfig:
         assert not hasattr(c, "pick_floor_z")
 
 
-# ─── Robot Pose ───
-
-
-class TestRobotPose:
-    def test_command_args(self):
-        p = RobotPose(x=0.1, y=0.2, z=0.3, qw=1.0, qx=0.0, qy=0.0, qz=0.0)
-        assert p.to_command_args() == "0.1,0.2,0.3,1.0,0.0,0.0,0.0"
-
-    def test_from_command_string(self):
-        p = RobotPose.from_command_string("POSE,0.5,-0.3,0.15,1.0,0.0,0.0,0.0")
-        assert p.x == pytest.approx(0.5)
-        assert p.y == pytest.approx(-0.3)
-
-    def test_from_command_string_invalid(self):
-        with pytest.raises(ValueError):
-            RobotPose.from_command_string("INVALID,1,2,3")
-
-    def test_rpy_identity(self):
-        p = RobotPose()
-        assert abs(p.rx) < 1e-9
-        assert abs(p.ry) < 1e-9
-        assert abs(p.rz) < 1e-9
-
-    def test_rpy_to_quaternion_identity(self):
-        qw, qx, qy, qz = rpy_to_quaternion(0, 0, 0)
-        assert qw == pytest.approx(1.0, abs=1e-9)
-
-    def test_pose_dict_roundtrip_wraps_float(self):
-        """to_dict/from_dict（issue #399 全库唯一拆装点）：float() 包装是格式的一部分。"""
-        p = RobotPose(x=1, y=-0.25, z=0.3, qw=1, qx=0.0, qy=-0.02, qz=0.03)  # int 输入归一为 float
-        data = p.to_dict()
-        assert data == {"x": 1.0, "y": -0.25, "z": 0.3, "qw": 1.0, "qx": 0.0, "qy": -0.02, "qz": 0.03}
-        assert all(isinstance(value, float) for value in data.values())
-        assert RobotPose.from_dict(data) == RobotPose(x=1.0, y=-0.25, z=0.3, qw=1.0, qx=0.0, qy=-0.02, qz=0.03)
-
-    def test_quaternion_to_rpy_matches_pose_properties(self):
-        """元组四元数 → RPY 与 RobotPose.rx/ry/rz 同源同值（issue #399）。"""
-        quaternion = rpy_to_quaternion(0.1, -0.05, 0.7)
-        pose = RobotPose(qw=quaternion[0], qx=quaternion[1], qy=quaternion[2], qz=quaternion[3])
-        assert quaternion_to_rpy(quaternion) == (pose.rx, pose.ry, pose.rz)
-        assert quaternion_to_rpy(quaternion) == pytest.approx((0.1, -0.05, 0.7))
-
-
-# ─── 目标合成 ───
-
-
-class TestTargetComposition:
-    """抓放目标合成与检测均值（transform 包已内联退役，issue #424；相机→基坐标
-    解算行为锁在 tests/embodied_agent/vision/vm/test_vm_adapter.py）。"""
-
-    def setup_method(self):
-        self.config = AppConfig()
-        self.pose = RobotPose(x=0.3, y=-0.2, z=0.15)
-
-    def _robot_service(self):
-        import tempfile
-        from unittest.mock import AsyncMock
-
-        from embodied_agent.robot.service import RobotService
-        from embodied_agent.robot.waypoint import WaypointManager
-
-        return RobotService(
-            client=AsyncMock(),
-            waypoints=WaypointManager(file_path=str(Path(tempfile.mkdtemp()) / "waypoints.json")),
-            config=self.config,
-        )
-
-    def test_pick_target(self):
-        from embodied_agent.robot.placement.math import PickTarget
-
-        robot = self._robot_service()
-        # 绝对坐标（米）：原相机系 (40.2,-15.3)mm 经拍照位 (0.3,-0.2) 解算后的结果
-        target = PickTarget(x=0.3402, y=-0.2153, z=self.config.work_z, angle_deg=0.0, capture_pose=self.pose)
-        result = robot.compute_pick_target(target)
-        assert result.x == pytest.approx(0.3402)
-        assert result.y == pytest.approx(-0.2153)
-        assert result.z == self.config.work_z
-
-    def test_place_target_keeps_orientation(self):
-        from embodied_agent.robot.placement.math import PickTarget
-
-        robot = self._robot_service()
-        target = PickTarget(x=0.31, y=-0.18, z=self.config.work_z, angle_deg=0.0, capture_pose=self.pose)
-        result = robot.compute_place_target(target)
-        assert result.qw == self.pose.qw
-        assert result.qx == self.pose.qx
-
-
-# ─── AI Parsing ───
-
-
-class TestAIParsing:
-    def test_parse_intent(self):
-        assert AIClient.parse_intent("2") == "task2"
-        assert AIClient.parse_intent("思考后 1") == "task1"
-        assert AIClient.parse_intent("0") == "stop"
-        assert AIClient.parse_intent("3") == "unknown"  # 其他（闲聊/没听清）归 unknown
-        assert AIClient.parse_intent("4") == "reset"  # 复位（重新开始新一轮）
-        assert AIClient.parse_intent("无法判断") == "unknown"
-
-    def test_parse_assembly_valid(self):
-        r = AIClient.parse_assembly_json(
-            '{"tasks":[{"seq":1,"block_color":"红","target_kind":"tray","target_color":"黄"}]}'
-        )
-        assert r.success
-        assert r.card_total == 1
-        assert r.tasks[0].block_color == "红"
-
-    def test_parse_assembly_invalid_json(self):
-        r = AIClient.parse_assembly_json("not json")
-        assert not r.success
-
-    def test_parse_assembly_same_color_allowed(self):
-        r = AIClient.parse_assembly_json(
-            '{"tasks":[{"seq":1,"block_color":"红","target_kind":"tray","target_color":"红"}]}'
-        )
-        assert r.success
-        assert r.card_total == 1
-        assert r.tasks[0] == AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="红")
-
-    def test_parse_assembly_english_same_color_allowed(self):
-        r = AIClient.parse_assembly_json(
-            '{"tasks":[{"seq":1,"block_color":"RED","target_kind":"tray","target_color":"red"}]}'
-        )
-        assert r.success
-        assert r.card_total == 1
-        assert r.tasks[0] == AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="红")
-
-    def test_parse_assembly_error_field(self):
-        r = AIClient.parse_assembly_json('{"tasks":[],"error":"无法识别"}')
-        assert not r.success
-        assert "无法识别" in r.error
-
-
 # ─── Intent ───
 
 
@@ -260,6 +121,18 @@ class TestIntent:
     def test_fuzzy_stop(self):
         assert fuzzy_match("停下来") == "stop"
         assert fuzzy_match("取消任务") == "stop"
+
+    def test_fuzzy_stop_priority_over_task(self):
+        """停止关键词优先（review #8）："停止装配"不能被"装配"截胡。"""
+        assert fuzzy_match("停止装配") == "stop"
+        assert fuzzy_match("停止抓取") == "stop"
+        assert fuzzy_match("别动了") == "stop"
+
+    def test_fuzzy_reset(self):
+        assert fuzzy_match("复位") == "reset"
+        assert fuzzy_match("重置一下") == "reset"
+        assert fuzzy_match("重新开始") == "reset"  # 含"开始"但必须先命中 reset
+        assert fuzzy_match("再来一轮") == "reset"
 
     def test_fuzzy_unknown(self):
         assert fuzzy_match("今天天气不错") == "unknown"

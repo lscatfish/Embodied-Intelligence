@@ -12,7 +12,7 @@
 | **C. 模型与素材（运行时）** | 语音/唤醒模型文件，全部 gitignore 不入库，部署时自备或运行时下载 | 不随仓分发、不随包分发，仅内部部署使用，无再分发义务；来源与许可仅为记录 |
 | **D. 外部硬件 SDK** | 操作员在运行主机独立安装的厂商 SDK；仓库仅动态加载其 Python 封装与动态库 | 不随仓、不随包分发；使用与后续再分发均受厂商随 SDK 提供的许可约束 |
 
-## 1. 依赖库（B 类，uv.lock 全量 115 包 + 前端）
+## 1. 依赖库（B 类，uv.lock 全量 113 包 + 前端）
 
 ### 1.1 直接依赖
 
@@ -126,6 +126,13 @@ MVS SDK Development 4.8.1.2；厂商安装目录中的
 自行安装与相机兼容的 MVS SDK，并遵守安装包随附许可；若未来将 SDK 文件并入项目发行物，
 必须在分发前重新审查厂商条款及其中第三方组件的声明义务。
 
+### 3.7 官方赛事文件誊录（版权引用，非开源组件）
+
+`docs/` 下的赛题任务书誊录（赛题任务书 .md 与全国总决赛任务书说明 .md/.docx）及
+`docs/assets/taskbook/` 配图，为**公开赛事文件的内容转录，版权归赛事主办方所有**；
+收入本仓库仅作项目需求背景引用（各文件头部已附版权注明），不作为本项目开源许可
+（Apache-2.0）的一部分再授权。
+
 ## 4. 合规说明
 
 **A 类（仓库内）**：自产代码/素材随 Apache-2.0 发布，无额外动作；随仓分发的第三方 vendor（three.js 生态，§3.3；NVIDIA Image Scaling，§3.4）**各自保留 MIT 许可**，由 vendor 目录内 LICENSE/版权头满足署名义务。
@@ -156,3 +163,17 @@ MVS SDK Development 4.8.1.2；厂商安装目录中的
 5. **全量依赖审计**：已闭环——对照 `uv.lock`（115 包）与前端 node_modules 全量扫描：非宽松项（GPL/专有/LGPL/MPL，§1.1/§1.2/§4）逐一核实无遗漏；`playwright`（webgl 直接依赖，Apache-2.0）与 `onnxruntime`（piper-tts 传递，MIT）已补入 §1.1；vendor three.js 生态（§3.3）版本/许可与目录实测一致；deploy/linux 仅用标准库与已列依赖；前端传递依赖全宽松。
 
 > 此前"需人工复核"项均已核实并填入第 1~3 节表格，无遗留悬项。若未来改变分发形式（打包发布/分发模型文件），须回到第 4 节逐项复核。
+
+**2026-09-30 开源前复审**：
+6. **依赖零漂移**：文档 §1.1 版本与 `uv.lock`（113 条目）脚本比对零差异；METADATA 无
+   License 字段的 6 项（PyOpenGL/annotated-types/colorama/etils/loguru/simple-websocket）
+   经 classifiers 实证全为 BSD/MIT/Apache 宽松许可，属 §1.2 概括涵盖。
+7. **前端与 vendor 复核**：node_modules 123 包扫描无 copyleft（license 字段缺省的
+   xmlhttprequest-ssl 本地 LICENSE 文件为 MIT 风格）；vendor three r185 /
+   three-gpu-pathtracer 0.0.24 / three-mesh-bvh 0.9.14 与文档 §3.3 一致，主件文件头
+   SPDX MIT 实证在场。
+8. **官方赛事文件**：任务书誊录与配图加版权来源注明并立 §3.7（版权引用、非开源组件，
+   不随 Apache-2.0 再授权）。
+9. **开源泄漏扫描**：全仓 tracked 文本五维扫描（IP/凭据/个人信息/本机路径/专有内容）——
+   无真实凭据、无个人信息、无公网 IP（全部为 RFC1918 私网段的功能默认值或历史日志）；
+   deploy 两个 `.env` 的现场 IP 已占位化（部署脚本整行 patch 不受影响）。
