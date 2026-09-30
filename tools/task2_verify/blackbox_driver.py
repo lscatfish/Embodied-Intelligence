@@ -5,11 +5,17 @@
 
 - ``embodied-sim`` 生产仿真器 CLI（三件套：机械臂 TCP / 视觉 TCP / Web 面板）
 - ``embodied-agent serve`` 生产组合根（真 GUI / orchestrator / 全业务链）
-- 注入走生产入口 ``POST /api/task/direct``（清单直给，AI/语音零参与——
-  辅助服务不起、不接：语音客户端对不可达服务快速放行，AI 不被调用）
+- 任务驱动走生产入口 ``POST /api/text_command`` → 意图判断 → task2 → 任务卡
+  拍照 → 卡解析 → 执行；AI 由驱动内的本地替身服务应答（``AI_BASE_URL`` 指
+  127.0.0.1，意图/卡解析按场景表返回既定结果——AI 的「智能」被钉死，拍照/
+  解析/执行链全走生产真代码）。src/ 零改动（2026-09-30 用户裁决，生产树
+  锚定 7f00d38）
+- 生产只读根目录 ``runtime_config``：run 前整包快照 + 切仿真口径
+  （``data/sim_runtime_0927`` 同 ``tools/switch_runtime.py sim`` 口径），
+  run 后整包恢复——实机现场资产不被验证污染
 - 断言读生产 evidence 报告（``data/evidence/report_task2_*.json``）
-- 场景配置按场景分体系：``fixtures/rigs/<场景>/``（runtime + sim_profiles +
-  可选 env.overlay.json 覆盖层），想单独调某场景口径改它自己的目录
+- 场景配置按场景分体系：``fixtures/rigs/<场景>/``（sim_profiles + 可选
+  env.overlay.json 覆盖层），想单独调某场景口径改它自己的目录
 
 用法::
 
@@ -32,12 +38,18 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURES_RIGS = Path(__file__).resolve().parent / "fixtures" / "rigs"
 
-# 三件套 + Agent GUI 端口（避开常跑服务的默认端口 8888/8000/8090/8080）
+# 三件套 + Agent GUI + AI 替身端口（避开常跑服务的默认端口 8888/8000/8090/8080）
 SIM_HOST = "127.0.0.1"
 SIM_ROBOT_PORT = 18888
 SIM_VISION_PORT = 18000
 SIM_PANEL_PORT = 18090
 AGENT_WEB_PORT = 18080
+AI_STUB_PORT = 18100
+
+# 仿真口径 runtime 根来源（tools/switch_runtime.py 同款：实机数据 z 平移生成，
+# 模型 XY 在黑盒世界实测偏差 (−1.3,+2.4)mm——locate 模型路径重锚落点即准）
+SIM_RUNTIME_SRC = REPO_ROOT / "data" / "sim_runtime_0927"
+ROOT_RUNTIME = REPO_ROOT / "runtime_config"
 
 # 仿真口径基础 env：业务运动/相机参数取 2026-09-28 决赛实机口径
 # （来源 .env.bak-real-20260928，剔除 AI/语音/日志 ingest 键——黑盒不消费）
@@ -68,6 +80,11 @@ BASE_ENV: dict[str, str] = {
     "TASK_OPTICAL_CENTERING_ENABLED": "True",
     "CAMERA_DISTORTION_SOLVE": "True",
     "CAMERA_DISTORTION_APPLY": "True",
+    # AI 指向本地替身（驱动内起，按场景表应答意图/卡解析）——OpenAI 协议
+    "AI_BASE_URL": f"http://{SIM_HOST}:{AI_STUB_PORT}/v1",
+    "AI_API_KEY": "not-needed",
+    "AI_MODEL": "scene-stub",
+    "AI_TIMEOUT_S": "5.0",
 }
 
 TASK_TIMEOUT_S = 300.0
@@ -78,6 +95,63 @@ SCENES: dict[str, dict] = {
     (k.removeprefix("cal_") if k.startswith("cal_cal_") else k): v
     for k, v in json.loads((Path(__file__).resolve().parent / "scene_layouts.json").read_text(encoding="utf-8")).items()
 }
+
+# ─── 逐场景规则（rig 断言同源）：判卷诚实集合 / 档案毒化 / 标定分支 ───
+# 合法结局 = 全部完成，或未完成步 reason 全落该场景诚实集合（不崩、不误放）。
+_HONEST_BASE = frozenset({"tray_not_found", "tray_pose_uncertain", "placement_failed", "sequence_error_before_pick"})
+_SCENE_RULES: dict[str, dict] = {
+    # drift 族（rig _tray_drift_step2/_tray_drift_find_red）：板/块步间漂移后合法跳过
+    "tray_drift_80mm": {"honest": _HONEST_BASE},
+    "drift_red_30mm": {"honest": _HONEST_BASE},
+    "drift_red_300mm": {"honest": _HONEST_BASE},
+    "r2_source_partial": {"honest": _HONEST_BASE},
+    # 毒化族（rig arch_*）：档案贴边失配——run 前文件级毒化（root 已快照，run 后
+    # 整包恢复兜底），另许找块空检后的诚实 block_not_found
+    "arch_block_broken": {"honest": _HONEST_BASE | {"block_not_found"}, "poison": ("source_area_obs", "BLUE")},
+    "arch_tray_broken": {"honest": _HONEST_BASE | {"block_not_found"}, "poison": ("target_area_obs", "GREEN")},
+    # CAL-跳自检（rig cal_skip e≈0 分支：对准时跳自检无代价；e≠0 分支依赖首标
+    # 无模型路径，黑盒暂不覆盖——留 rig，缺口见 devlog）
+    "cal_skip_selfcheck": {"skip_selfcheck": True},
+}
+
+
+def _verdict(scene: str, report: dict) -> int:
+    """按场景规则判卷：全部完成 → 0；否则未完成步 reason 须全落诚实集合。"""
+    if report.get("success"):
+        return 0
+    honest = _SCENE_RULES.get(scene, {}).get("honest")
+    bad = [
+        f"seq{s['seq']}({s.get('source_color')}→{s.get('target_color')}): {s.get('reason')}"
+        for s in report.get("steps", [])
+        if s["status"] != "completed" and s.get("reason") not in (honest or frozenset())
+    ]
+    if bad:
+        print(f"[verdict] FAIL——非诚实原因: {'; '.join(bad)}", flush=True)
+        return 1
+    print(
+        f"[verdict] PASS（诚实跳过口径——未完成步 reason 全部 ∈ {sorted(honest or ())}）",
+        flush=True,
+    )
+    return 0
+
+
+def _poison_profile_file(waypoint: str, color_en: str) -> None:
+    """档案贴边故障注入（rig _poison_profile 同款，文件级）：把该色档案窗口整体
+    替换为与当前渲染不可能相交的范围（H 20-25 橙窗毒蓝/绿）。agent 启动前落盘，
+    启动时随档案仓加载——采样阶段跳过该色防覆写。"""
+    path = ROOT_RUNTIME / "calibration" / "colors" / f"{waypoint}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["colors"][color_en] = {
+        "samples": [
+            {
+                "ranges": [{"H": [20, 25], "S": [200, 255], "V": [200, 255]}],
+                "area": 60000.0,
+                "median_hsv": [22, 220, 220],
+            }
+        ]
+    }
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"[poison] {waypoint}/{color_en} 档案已毒化（贴边失配故障注入）", flush=True)
 
 
 def _apply_layout(spec: dict, tag: str) -> None:
@@ -169,25 +243,51 @@ def _wait_health(url: str, proc: subprocess.Popen, timeout: float = 60.0) -> Non
     raise TimeoutError(f"就绪超时：{url}")
 
 
+def _switch_root_runtime(run_dir: Path) -> Path:
+    """根 runtime_config 整包快照 + 切仿真口径（switch_runtime.py sim 同款文件面）。
+
+    生产只读根目录（相对 cwd），无口径切换接口——快照到 run_dir，切完 run 后
+    整包恢复；颜色档案不采（sim 口径基线即黑盒渲染下的既绿口径，采样反而写
+    污染现场资产）。返回快照目录。
+    """
+    backup = run_dir / "root_runtime_backup"
+    if backup.exists():
+        shutil.rmtree(backup)
+    shutil.copytree(ROOT_RUNTIME, backup)
+    files = (
+        "waypoints.json",
+        "calibration/camera_model.json",
+        "calibration/colors/target_area_obs.json",
+        "calibration/colors/target_sub_1.json",
+        "calibration/colors/source_area_obs.json",
+        "calibration/colors/source_sub_1.json",
+    )
+    for rel in files:
+        src = SIM_RUNTIME_SRC / rel
+        if src.is_file():
+            shutil.copyfile(src, ROOT_RUNTIME / rel)
+    w = json.loads((ROOT_RUNTIME / "waypoints.json").read_text(encoding="utf-8"))
+    z = w["target_area_obs"]["z"]
+    assert abs(z - 0.3211) < 0.001, f"切仿真口径自检失败: target_area_obs z={z:.4f}"
+    print(f"[runtime] 根目录已切仿真口径（z={z:.4f}，快照 {backup.name}）", flush=True)
+    return backup
+
+
+def _restore_root_runtime(backup: Path) -> None:
+    """根 runtime_config 整包恢复自快照（run 结束/异常都必经）。"""
+    if not backup.is_dir():
+        return
+    if ROOT_RUNTIME.exists():
+        shutil.rmtree(ROOT_RUNTIME)
+    shutil.copytree(backup, ROOT_RUNTIME)
+    shutil.rmtree(backup, ignore_errors=True)
+    print("[runtime] 根目录已恢复实机口径", flush=True)
+
+
 def _scene_env(scene: str, run_dir: Path) -> dict[str, str]:
-    # fixtures 是入库种子（恒净）；运行时标定/采色会写 runtime——拷工作副本到
-    # run_dir，EMBODIED_RUNTIME_CONFIG 指副本（此前直指 fixtures，每轮标定发布
-    # 与颜色采样覆写入库资产，样本累积漂移 → 复检系统偏 82mm，s0 三连稳定 0/6
-    # 实证；mtime 法证锁定）
-    runtime_root = run_dir / "runtime"
-    if not runtime_root.is_dir():
-        shutil.copytree(FIXTURES_RIGS / scene / "runtime", runtime_root)
-        # 颜色档案基线用根目录现场版（黑盒渲染与实机风格同源；fixtures 的 rig
-        # 采样窗在黑盒渲染下检出偏 8mm→复检放大 82mm——全绿轮口径即根目录）
-        live_colors = REPO_ROOT / "runtime_config" / "calibration" / "colors"
-        for f in live_colors.glob("*.json"):
-            shutil.copyfile(f, runtime_root / "calibration" / "colors" / f.name)
     env = dict(BASE_ENV)
     env.update(
         {
-            "EMBODIED_RUNTIME_CONFIG": str(runtime_root),
-            "WAYPOINT_FILE": str(runtime_root / "waypoints.json"),
-            "OBSERVATION_STATIONS_FILE": str(runtime_root / "observation_stations.json"),
             "IMAGE_DIR": str(run_dir / "images"),
             "LOG_DIR": str(run_dir / "logs"),
         }
@@ -276,15 +376,15 @@ def _wait_services(timeout: float = 60.0) -> None:
     raise TimeoutError(f"{timeout:.0f}s 内机械臂/视觉未就绪")
 
 
-_SLOTS = ("红", "橙", "黄", "绿", "蓝", "紫", "青")  # 青锚随采：块高对齐 30mm 后
-# 面积带变化使旧档案检出失配（locate 找不到 cyan，块高轮实证）
+_SLOTS = ("红", "橙", "黄", "绿", "蓝", "紫", "青")
 _ZH_TO_EN = {"红": "RED", "橙": "ORANGE", "黄": "YELLOW", "绿": "GREEN", "蓝": "BLUE", "紫": "PURPLE", "青": "CYAN"}
 
 
-def _sample_colors() -> None:
-    """颜色档案自举（生产 GUI 采色链，rig _sample_colors 同款）：目标区六槽色 +
-    源区六块色各采一样本——fixtures 静态窗在黑盒渲染下绿槽出窗（二十八跑 5/6，
-    唯 tray_not_found=绿槽）。经面板移观察位 → agent capture → 候选角点入档。
+def _sample_colors(skip: frozenset[tuple[str, str]] = frozenset()) -> None:
+    """颜色档案 run 内重采（生产 GUI 采色链）：目标区六槽色 + 源区六块色各采
+    一样本——sim_runtime 静态窗对当前渲染已陈旧（f1 实证：黄槽上真蓝块漂出
+    V 窗漏检、蓝槽色块反成幽灵候选 → 复检误判 81mm → placement_failed）。
+    写盘落 root（快照/恢复兜底，不污染实机）；毒化色跳过防覆写。
     """
     panel = f"http://{SIM_HOST}:{SIM_PANEL_PORT}"
     base = f"http://{SIM_HOST}:{AGENT_WEB_PORT}"
@@ -305,6 +405,8 @@ def _sample_colors() -> None:
         cands = {c["guessed_color"]: c for c in cap["candidates"]}
         hit = 0
         for zh in _SLOTS:
+            if (waypoint, _ZH_TO_EN[zh]) in skip:
+                continue
             c = cands.get(_ZH_TO_EN[zh])
             if c is None:
                 continue
@@ -319,7 +421,89 @@ def _sample_colors() -> None:
                 timeout=30.0,
             )
             hit += 1
-        print(f"[color] {waypoint} 采样 {hit}/6 色", flush=True)
+        print(f"[color] {waypoint} 采样 {hit} 色", flush=True)
+
+
+def _start_ai_stub(card: list[dict]):
+    """本地 AI 替身（OpenAI chat 协议）：按场景表应答——意图恒 task2、卡方向
+    恒正立、卡解析返回场景既定步骤 JSON（生产 parse_assembly_json 契约：
+    {"tasks":[{"seq","block_color","target_kind","target_color"},...]}）。
+
+    生产链全真（意图通道→任务卡拍照→解析→执行），只有大模型的「输出」被
+    场景钉死——确定性、离线、零 token。返回 (server, thread)，run 结束停。
+    """
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    # 场景卡本就是扁平四字段契约（dump 自 rig run_card 的喂卡内容）——原样透传
+    tasks = [
+        {
+            "seq": s["seq"],
+            "block_color": s["block_color"],
+            "target_kind": s["target_kind"],
+            "target_color": s["target_color"],
+        }
+        for s in card
+    ]
+    card_json = json.dumps({"tasks": tasks}, ensure_ascii=False)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - 探活 GET /models（AIClient.probe 协议）
+            payload = json.dumps({"object": "list", "data": [{"id": "scene-stub"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_POST(self):  # noqa: N802 - http.server 约定
+            length = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            system = str((body.get("messages") or [{}])[0].get("content", ""))
+            if "语音指令分类器" in system:
+                content = "2"  # 0停/1任务一/2任务二/3其他/4复位（parse_intent 契约）
+            elif "倒置" in system:
+                content = "0"  # 正立（parse_orientation 契约）
+            elif "装配指令解析器" in system:
+                content = card_json
+            else:  # 任务一场景描述等——黑盒不跑任务一，给一句占位
+                content = "黑盒替身：场景描述占位"
+            payload = json.dumps(
+                {
+                    "id": "scene-stub",
+                    "choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                },
+                ensure_ascii=False,
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args):  # 替身静默（命中细节由 agent 业务日志留痕）
+            pass
+
+    server = ThreadingHTTPServer((SIM_HOST, AI_STUB_PORT), Handler)
+    import threading
+
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    print(f"[ai-stub] 本地替身就绪 :{AI_STUB_PORT}（卡 {len(tasks)} 步钉死）", flush=True)
+    return server
+
+
+def _tcp_arm_cmds(cmds: list[tuple[str, float]]) -> None:
+    """机械臂 TCP 直发（MOVEJ,x,y,z,qw,qx,qy,qz,GEAR / GRIP，CRLF）。"""
+    import socket as _socket
+
+    s = _socket.create_connection((SIM_HOST, SIM_ROBOT_PORT), timeout=10)
+    try:
+        for line, wait in cmds:
+            s.sendall((line + "\r\n").encode())
+            time.sleep(wait)
+            s.recv(4096)
+    finally:
+        s.close()
 
 
 def _touch_anchor() -> None:
@@ -332,25 +516,26 @@ def _touch_anchor() -> None:
     panel = f"http://{SIM_HOST}:{SIM_PANEL_PORT}"
     view = _http_json(f"{panel}/api/panel/view", timeout=5.0)
     green = next(b for b in view["blocks"] if b["color"].upper() == "CYAN")["pose3d"]
-    touch_z = (
-        green["z"] + 0.015 + 0.06 - 0.002
-    )  # 块心+半高 15mm（块高已对齐 rig 30mm）+吸盘静止长 60mm-预压 2mm
-    # 偏心贴（rig RIG_ANCHOR_BIAS 同款 + 生产语义"顶面任意位置无需对心"）：
-    # 正心贴时杯口全盖块顶 → locate 检不出锚块（块高 30mm 轮实证）
-    _http_json(
-        f"{panel}/api/arm/goto",
-        payload={"x": green["x"] - 0.004, "y": green["y"] - 0.0014, "z": touch_z, "rx": 0, "ry": 0, "rz": 180},
-        timeout=60.0,
+    touch_z = green["z"] + 0.008 + 0.06 - 0.006  # 块心+半高 8mm（块高 16mm）+吸盘静止长 60mm-预压 2mm
+    # TCP 运动路径贴锚（偏心 rig RIG_ANCHOR_BIAS 同款）：面板 arm/goto 路径
+    # 不产生吸附接触（uvicorn 线程下引擎杯位不落，进程内等效路径正常——进程
+    # 级差异），TCP 插值路径 1s 吸附成功实证；标定会话自身走 agent TCP 同路
+    ax, ay = green["x"] - 0.004, green["y"] - 0.0014
+    _tcp_arm_cmds(
+        [
+            (f"MOVEJ,{ax:.5f},{ay:.5f},{touch_z + 0.03:.5f},0,1,0,0,FAST", 3.0),
+            (f"MOVEJ,{ax:.5f},{ay:.5f},{touch_z:.5f},0,1,0,0,FAST", 3.0),
+        ]
     )
     print(f"[anchor] 吸盘已贴青块（板心锚位）顶面 ({green['x']:.3f},{green['y']:.3f},{touch_z:.3f})", flush=True)
 
 
-def _calibrate() -> None:
+def _calibrate(*, skip_selfcheck: bool = False) -> None:
     """标定自举（生产 GUI 链编排，rig run_calibration 同口径）：当场发布相机
     模型与平面基准——固化模型对黑盒世界渲染残差导致归中/复检两种位姿解算漂移
     67mm（十三跑实证），当场标定即自洽。步序：start（青锚 grid3x3 步长 25）→
     locate（#1942 锚定对心）→ sweep（27 点）→ selfcheck → review 发布 →
-    plane 发布（块高 30mm / 槽高 2.6mm = PLATE_THICKNESS）。
+    plane 发布（块高 16mm / 槽高 2.6mm）。
     """
     base = f"http://{SIM_HOST}:{AGENT_WEB_PORT}"
     r = _http_json(
@@ -374,15 +559,18 @@ def _calibrate() -> None:
         else:
             raise RuntimeError(f"标定步骤 {step} {limit} 轮未完成")
         print(f"[calib] {step} ✓", flush=True)
-    # selfcheck（e 反解修正——"常量偏一阶相消"的修正环节）：贴锚半高修正后
-    # （0.008 而非 0.015）吸附应成立；仍失败则降级 skip（e 未修即发布，
-    # cal_skip 同款合法口径）并明确警告——pick 将偏 e，抓取类场景会抓空
-    try:
-        r = _http_json(f"{base}/api/calibration/homography/step/selfcheck/confirm", payload={}, timeout=120.0)
-        print(f"[calib] selfcheck ✓ passed={r.get('passed')}（e 已反解修正）", flush=True)
-    except RuntimeError as exc:
+    # selfcheck（e 反解修正——"常量偏一阶相消"的修正环节）；cal_skip 场景走
+    # 显式跳过分支（rig cal_skip e≈0 口径：对准时跳自检无代价）
+    if skip_selfcheck:
         _http_json(f"{base}/api/calibration/homography/step/selfcheck/skip", payload={}, timeout=30.0)
-        print(f"[calib] selfcheck 降级 skip（e 未修，抓取将偏差）: {str(exc)[:160]}", flush=True)
+        print("[calib] selfcheck 显式跳过（cal_skip 场景口径，e 未修）", flush=True)
+    else:
+        try:
+            r = _http_json(f"{base}/api/calibration/homography/step/selfcheck/confirm", payload={}, timeout=120.0)
+            print(f"[calib] selfcheck ✓ passed={r.get('passed')}（e 已反解修正）", flush=True)
+        except RuntimeError as exc:
+            _http_json(f"{base}/api/calibration/homography/step/selfcheck/skip", payload={}, timeout=30.0)
+            print(f"[calib] selfcheck 降级 skip（e 未修，抓取将偏差）: {str(exc)[:160]}", flush=True)
     for _ in range(4):
         r = _http_json(f"{base}/api/calibration/homography/step/review/confirm", payload={}, timeout=120.0)
         if r.get("published"):
@@ -392,7 +580,7 @@ def _calibrate() -> None:
     print("[calib] review ✓（模型已发布）", flush=True)
     _http_json(
         f"{base}/api/calibration/plane/publish",
-        payload={"block_height_mm": 30.0, "slot_height_mm": 2.6},
+        payload={"block_height_mm": 16.0, "slot_height_mm": 2.6},
         timeout=60.0,
     )
     print("[calib] plane 发布 ✓（模型与平面基准当场自洽）", flush=True)
@@ -403,15 +591,18 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
     (run_dir / "images").mkdir(parents=True)
     (run_dir / "logs").mkdir()  # LOG_DIR 先建：AgentLogger 才能落业务日志
     before = frozenset((REPO_ROOT / "data" / "evidence").glob("report_task2_*.json"))
+    spec = SCENES[scene]
 
     sim = _spawn_sim(run_dir, seed)
     agent: subprocess.Popen | None = None
+    backup: Path | None = None
+    ai_stub = None
     try:
         # 面板无 /api/health（那是 Agent GUI 的端点）；以引擎真值视图接口为就绪探针
         _wait_health(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/panel/view", sim)
         print(f"[sim] 面板就绪 :{SIM_PANEL_PORT}", flush=True)
 
-        # 布场分两段（rig 同构）：基准世界（s0 散摆态）供采色/贴锚/标定——场景
+        # 布场分两段（rig 同构）：基准世界（s0 散摆态）供贴锚/标定——场景
         # 摆场（45° 板/诱饵位等）在标定之后（rig 场景函数在 build 后摆场；先摆
         # 场景再标定会让锚/档案全歪——s1a locate 找不到 cyan、s5 全灭实证）
         layouts_dst = REPO_ROOT / "data" / "sim_layouts"
@@ -420,14 +611,10 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
             if src.is_dir():
                 shutil.copytree(src, layouts_dst / src.name, dirs_exist_ok=True)
         _http_json(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/layouts/load", payload={"name": "bj2"})
-        spec = SCENES[scene]
-        _apply_layout(SCENES["s0_baseline"], "基准世界（采色/标定态）")
-        # 块高对齐 rig（DEFAULT_BLOCK_HEIGHT=30mm；CLI 默认 16mm——高差 14mm
-        # 让锚触/吸附/放置 z 全链偏，selfcheck 吸附失败与 39mm 抓空的主根因）
-        panel = f"http://{SIM_HOST}:{SIM_PANEL_PORT}"
-        for b in SCENES[scene]["blocks"]:
-            _http_json(f"{panel}/api/blocks/height", payload={"color": b["color"].lower(), "height": 0.03}, timeout=10.0)
-        print("[layout] 块高已对齐 rig（30mm）", flush=True)
+        _apply_layout(SCENES["s0_baseline"], "基准世界（贴锚/标定态）")
+        # 块高：两边默认一致（DEFAULT_BLOCK_HEIGHT=0.016——真实块 30mm 边长
+        # ×16mm 高；曾误设 30mm 已回退，用户裁决统一 16）
+        print("[layout] 块高 16mm（默认一致，无需设置）", flush=True)
 
         # 相机 FOV 对齐（rig 同款口径 #1892）：渲染视场角对齐 **_template 原始
         # 实机模型**焦距反算值——场景固化模型由 rig 在该 FOV 下标定发布，反算源
@@ -442,6 +629,14 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         _http_json(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/camera/fov", payload={"horizontal_fov_deg": fov})
         print(f"[fov] 渲染视场角已对齐 {fov:.2f}°", flush=True)
 
+        # 根 runtime_config 切仿真口径（agent 只读根目录，7f00d38 生产现状）；
+        # 毒化场景随后文件级注入（agent 启动加载）；AI 替身先于 agent 起
+        backup = _switch_root_runtime(run_dir)
+        rules = _SCENE_RULES.get(scene, {})
+        if "poison" in rules:
+            _poison_profile_file(*rules["poison"])
+        ai_stub = _start_ai_stub(spec["card"])
+
         agent = _spawn_agent(scene, run_dir)
         _wait_health(f"http://{SIM_HOST}:{AGENT_WEB_PORT}/api/health", agent)
         print(f"[agent] GUI 就绪 :{AGENT_WEB_PORT}", flush=True)
@@ -449,9 +644,9 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         # 服务就绪门：agent 启动初期机械臂/视觉连接可能处于离线冷却（首连失败
         # 后 1s 冷却重试），标定 start 的前置 GETPOSE 会撞上——等健康探测转绿
         _wait_services()
-        _sample_colors()
+        _sample_colors(skip=frozenset({rules["poison"]}) if "poison" in rules else frozenset())
         _touch_anchor()
-        _calibrate()
+        _calibrate(skip_selfcheck=bool(rules.get("skip_selfcheck")))
         if scene != "s0_baseline":
             _apply_layout(spec, f"场景摆场 {scene}（卡{len(spec['card'])}步/裁判{len(spec['judges'])}）")
         # 注入前世界快照（排障留档）：块/托盘真值终态
@@ -462,8 +657,11 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         )
         if spec["judges"]:
             _spawn_judges(spec["judges"], run_dir)
-        resp = _http_json(f"http://{SIM_HOST}:{AGENT_WEB_PORT}/api/task/direct", payload={"steps": spec["card"]})
-        print(f"[inject] /api/task/direct → {resp}", flush=True)
+        resp = _http_json(
+            f"http://{SIM_HOST}:{AGENT_WEB_PORT}/api/text_command",
+            payload={"text": "任务二，开始装配"},
+        )
+        print(f"[inject] /api/text_command → {resp}", flush=True)
 
         deadline = time.monotonic() + TASK_TIMEOUT_S
         report_path: Path | None = None
@@ -505,23 +703,27 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         report = json.loads(report_path.read_text(encoding="utf-8"))
         print(f"[report] {report_path.name}", flush=True)
         print(json.dumps(report, ensure_ascii=False, indent=2)[:2000], flush=True)
-        return 0
+        return _verdict(scene, report)
     finally:
         if not keep:
             for proc in (agent, sim):
                 if proc is not None and proc.poll() is None:
                     _kill_tree(proc)
+        if ai_stub is not None:
+            ai_stub.shutdown()
+        if backup is not None:
+            _restore_root_runtime(backup)
         print(f"[cleanup] 运行目录：{run_dir}（sim.log/agent.log/logs/images 留档）", flush=True)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scene", default="s0_baseline", help="场景名（fixtures/rigs/<场景>/）")
+    parser.add_argument("--scene", default="s0_baseline", help="场景名（scene_layouts.json 注册表）")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--keep", action="store_true", help="结束不杀进程（调试观察用）")
     args = parser.parse_args()
     if args.scene not in SCENES:
-        print(f"场景 fixtures 缺失：{FIXTURES_RIGS / args.scene}", file=sys.stderr)
+        print(f"场景未注册：{args.scene}（可用：{', '.join(sorted(SCENES))}）", file=sys.stderr)
         return 2
     try:
         return run_scene(args.scene, seed=args.seed, keep=args.keep)

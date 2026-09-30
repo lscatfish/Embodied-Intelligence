@@ -16,11 +16,10 @@ from collections.abc import Awaitable, Callable
 
 from embodied_agent.agent.context import AgentContext, TaskCancelledError
 from embodied_agent.agent.intent import fuzzy_match, judge_intent
-from embodied_agent.agent.registry import TASK_SPECS, TASK_SPECS_BY_NAME, task2_factory
+from embodied_agent.agent.registry import TASK_SPECS, TASK_SPECS_BY_NAME
 from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import BaseTask
 from embodied_agent.agent.tasks.base import HaltRequired
-from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.robot.motion_hub import MotionBusyError
 
 # 执行中状态集由任务注册表派生（issue #398）：加任务不再动这里
@@ -229,38 +228,6 @@ class AgentOrchestrator:
                 return
         # 走与 ASR 相同的意图判断流程（此时状态已是 WAITING）
         await self._on_asr(text)
-
-    async def handle_direct_task(self, steps: list[AssemblyTask]) -> None:
-        """注入式命令入口（用户裁决 2026-09-30）：任务清单直给、零 AI/语音。
-
-        与文字通道同款闸（占用机械臂/执行中/ERROR 停留一律拒绝，ALL_DONE 开
-        新一轮），但意图精确为 task2、清单来自调用方（GUI ``POST /api/task/direct``，
-        赛前调试与黑盒验证共用）——runner 跳过任务卡拍照与 AI 解析直接执行。
-        """
-        if self._external_operation_busy():
-            self._log("agent", "direct_ignored", "放置校正会话占用机械臂，忽略直注任务")
-            return
-        async with self._event_lock:
-            if self.state in _EXECUTING_STATES:
-                self._log("agent", "direct_ignored", "任务执行中，忽略直注任务")
-                return
-            if self.state is AgentState.ERROR:
-                self._log("agent", "direct_ignored", "任务异常停止中，须先执行复位才可继续", level="error")
-                return
-            if self.state == AgentState.ALL_DONE:
-                # 一轮完成后直注 = 开新一轮（复位语义与唤醒同款，issue #340 轮转）
-                self._reset_round()
-                self.state = AgentState.IDLE
-            if self.state == AgentState.IDLE:
-                self.state = AgentState.WAITING
-                self._push_state()
-            if self.state != AgentState.WAITING:
-                self._log("agent", "direct_ignored", f"当前状态 {self.state.value}，忽略直注任务")
-                return
-            spec = TASK_SPECS_BY_NAME["task2"]
-            await self._speak_asset(spec.start_asset)
-            if self.state == AgentState.WAITING:
-                self._start_task(task2_factory(self.ctx, preset_steps=steps), spec.executing_state)
 
     async def handle_stop(self) -> None:
         """外部停止入口（GUI 中止按钮）。"""

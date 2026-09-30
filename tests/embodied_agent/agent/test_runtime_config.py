@@ -60,30 +60,6 @@ def test_missing_placement_correction_dir_restored(tmp_path: Path) -> None:
     assert restored.placement_correction.is_dir()
 
 
-def test_env_root_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """root 缺省取 EMBODIED_RUNTIME_CONFIG（仿真联调/验证驱动官方入口）。
-
-    make_sim_runtime 文档自始宣称该入口，生产此前未实现（黑盒验证九跑实证：
-    env 传了但 agent 仍读根目录 runtime_config）。显式传 root 优先于 env。
-    """
-    env_root = tmp_path / "sim_runtime"
-    env_root.mkdir()
-    (env_root / "waypoints.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("EMBODIED_RUNTIME_CONFIG", str(env_root))
-
-    paths = prepare_runtime_config(items=runtime_config_items())
-    assert paths.root == env_root
-    assert paths.waypoints.parent == env_root
-
-    explicit = tmp_path / "explicit_root"
-    explicit.mkdir()
-    assert prepare_runtime_config(root=explicit, items=runtime_config_items()).root == explicit
-
-    monkeypatch.delenv("EMBODIED_RUNTIME_CONFIG")
-    cwd_root = prepare_runtime_config(items=runtime_config_items(), root=tmp_path)
-    assert cwd_root.root == tmp_path  # 无 env 时按显式 root（缺省路径语义由调用方保证）
-
-
 def test_root_is_file_fails(tmp_path: Path) -> None:
     (tmp_path / "runtime_config").write_text("not a dir", encoding="utf-8")
 
