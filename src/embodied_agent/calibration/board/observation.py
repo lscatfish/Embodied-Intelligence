@@ -101,22 +101,12 @@ async def observe_board(
             blocks = {}
     pool: dict[str, SlotObservation] = {}
     trays: dict[str, TrayObject] = {}
-    # placed 块当帧位置回填排除集（#1949）：局中板动后调用方排除集（账本坐标）
-    # 停在旧世界，placed 块冒充同色槽候选污染全板观测——块检测的当帧位置就是
-    # 排除证据。顶替选择沿用槽先验就近（板未动/小动场景精确；大扭转下为近似）。
-    substitution_points = [
-        (chosen.x, chosen.y)
-        for block_color, tray_color in placed
-        if (objects := blocks.get(block_color) or [])
-        and (chosen := _nearest_to_prior(objects, slot_prior(constellation_key("tray", tray_color)))) is not None
-    ]
-    exclusion_points = list(exclude_near) + substitution_points
     for color in colors:
         objects = found.get(color) or []
         if not objects:
             continue
         key = constellation_key("tray", color)
-        chosen = select_candidates(objects, hint_xy=slot_prior(key), exclude_near=exclusion_points or None).selected
+        chosen = select_candidates(objects, hint_xy=slot_prior(key), exclude_near=list(exclude_near) or None).selected
         if chosen is None:
             continue  # 全候选被已放块排除（同色冒充）——本帧缺测，交块中心顶替
         pool[key] = SlotObservation(x_m=chosen.x, y_m=chosen.y, frame_angle_deg=chosen.angle)

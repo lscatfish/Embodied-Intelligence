@@ -7,8 +7,7 @@ import ImagePreview from '../../src/components/ImagePreview.vue'
 import { makeTaskRecord, makeTaskSession } from '../fixtures/task_image.js'
 
 describe('ImagePreview', () => {
-  // 时限 10s：CI 慢机 jsdom 环境装载慢曾超 vitest 默认 5s（本地全套 tests 2.6s；断言面不变）
-  it('人工选择历史图片后暂停跟随，并可回到最新图片', { timeout: 10000 }, async () => {
+  it('人工选择历史图片后暂停跟随，并可回到最新图片', async () => {
     const first = makeTaskRecord()
     const second = makeTaskRecord({
       record_id: 'record-2',

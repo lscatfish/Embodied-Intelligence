@@ -176,8 +176,7 @@ test("shouldFinalizeDrag：提交 await 期间插入新拖拽（epoch 已变）�
 
 // 构造面板视图 mock：托盘局部位姿（工作台局部系）+ 工作台/托盘 yaw 已知，托盘 pose3d
 // 由局部位姿经 yaw 平面刚体变换换算到基系（与 SimWorld.table_to_base 同型）。几何尺寸
-// 与实体常量一致（Plate 297×210×2.6mm → 半宽 0.1485/半高 0.105/厚 0.0026，
-// 方块顶面边 30mm × 高 16mm，2026-09-27 实测口径）。
+// 与实体常量一致（Plate 297×210×6mm → 半宽 0.1485/半高 0.105/厚 0.006，方块 30mm）。
 function mockTrayView(trayLocal, { wbYaw = 0, trayYaw = 0, wb = { x: 0, y: 0 } } = {}) {
   const c = Math.cos(wbYaw);
   const s = Math.sin(wbYaw);
@@ -191,7 +190,7 @@ function mockTrayView(trayLocal, { wbYaw = 0, trayYaw = 0, wb = { x: 0, y: 0 } }
       pose3d: {
         x: wb.x + c * trayLocal.x - s * trayLocal.y,
         y: wb.y + s * trayLocal.x + c * trayLocal.y,
-        z: 0.0013,
+        z: 0.003,
         qw: Math.cos(yawBase / 2),
         qx: 0,
         qy: 0,
@@ -202,7 +201,7 @@ function mockTrayView(trayLocal, { wbYaw = 0, trayYaw = 0, wb = { x: 0, y: 0 } }
     geometry: {
       plate_half_x: 0.1485,
       plate_half_y: 0.105,
-      plate_thickness: 0.0026,
+      plate_thickness: 0.006,
     },
   };
 }
@@ -210,9 +209,9 @@ function mockTrayView(trayLocal, { wbYaw = 0, trayYaw = 0, wb = { x: 0, y: 0 } }
 test("骑板判定：板上直立方块算骑板，偏移 = 中心相对托盘中心的基系偏移", () => {
   const view = mockTrayView({ x: 0.2, y: 0.1 });
   view.blocks = [
-    // 板上直立方块：中心 z = 板厚 0.0026 + 半高 0.008 = 0.0106（③ 满足），
+    // 板上直立方块：中心 z = 板厚 0.006 + 半边长 0.015 = 0.021（③ 满足），
     // 托盘局部 (0.05, 0.03)（② 满足），state on_table（① 满足）
-    { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.0106 }, edge: 0.03, height: 0.016 },
+    { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.021 }, edge: 0.03, height: 0.03 },
   ];
   const riders = trayRiderOffsets(view);
   assert.deepEqual(Object.keys(riders), ["red"]);
@@ -223,9 +222,9 @@ test("骑板判定：板上直立方块算骑板，偏移 = 中心相对托盘�
 test("骑板判定：板面躺倒方块（中心 z 与直立同高）同样算骑板", () => {
   const view = mockTrayView({ x: 0.2, y: 0.1 });
   view.blocks = [
-    // 中心 z 与直立同高的方块（mock 只检 z 贴板面；翻倒块为预览近似，服务端
-    // 权威）；托盘局部 (-0.06, 0.04)（② 满足）
-    { color: "blue", state: "on_table", pose3d: { x: 0.14, y: 0.14, z: 0.0106 }, edge: 0.03, height: 0.016 },
+    // 躺倒立方体中心高与直立相同（各向同边长），中心 z 仍 = 0.021 即贴板面；
+    // 托盘局部 (-0.06, 0.04)（② 满足）
+    { color: "blue", state: "on_table", pose3d: { x: 0.14, y: 0.14, z: 0.021 }, edge: 0.03, height: 0.03 },
   ];
   const riders = trayRiderOffsets(view);
   assert.deepEqual(Object.keys(riders), ["blue"]);
@@ -236,20 +235,21 @@ test("骑板判定：板面躺倒方块（中心 z 与直立同高）同样算�
 test("骑板判定：台面上方块（中心 z 贴台面非贴板面）不算骑板", () => {
   const view = mockTrayView({ x: 0.2, y: 0.1 });
   view.blocks = [
-    // XY 在板矩形内，但中心 z = 0.008 = 半高（贴台面，比板面 restZ 低板厚 0.0026），
-    // ③ 不满足（板厚 2.6mm ≫ 1e-3 容差——「别误收台面方块」的边界约束）
-    { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.008 }, edge: 0.03, height: 0.016 },
+    // XY 在板矩形内，但中心 z = 0.015 = 半边长（贴台面，比板面低板厚 0.006），③ 不满足
+    // （0.006 离 5e-3 容差上缘仅 1mm，此处即"别误收台面方块"的边界约束）
+    { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.015 }, edge: 0.03, height: 0.03 },
   ];
   assert.deepEqual(trayRiderOffsets(view), {});
 });
 
-test("骑板判定：z 容差 1e-3 内仍算骑板（镜像后端 TRAY_RIDE_Z_TOL=1e-3）", () => {
+test("骑板判定：z 容差 5e-3 内仍算骑板（镜像后端 TRAY_RIDE_Z_TOL=5e-3）", () => {
   const view = mockTrayView({ x: 0.2, y: 0.1 });
   view.blocks = [
-    // restZ = 0.0026 + 0.008 = 0.0106；yellow 中心 z 离板 0.6mm ≤ 1e-3 判骑板；
-    // orange 中心 z 离板 1.5mm > 1e-3，不判骑板
-    { color: "yellow", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.0106 + 0.0006 }, edge: 0.03, height: 0.016 },
-    { color: "orange", state: "on_table", pose3d: { x: 0.2, y: 0.13, z: 0.0106 + 0.0015 }, edge: 0.03, height: 0.016 },
+    // restZ = 0.006 + 0.015 = 0.021；yellow 中心 z = 0.025（离板 4mm ∈ (3e-3, 5e-3]：
+    // 前后端统一 5e-3 后判骑板，旧 3e-3 会漏判导致松手跳变）；
+    // orange 中心 z = 0.027（离板 6mm > 5e-3，不判骑板）
+    { color: "yellow", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.021 + 0.004 }, edge: 0.03, height: 0.03 },
+    { color: "orange", state: "on_table", pose3d: { x: 0.2, y: 0.13, z: 0.021 + 0.006 }, edge: 0.03, height: 0.03 },
   ];
   const riders = trayRiderOffsets(view);
   assert.deepEqual(Object.keys(riders).sort(), ["yellow"]);
@@ -259,7 +259,7 @@ test("骑板判定：gripped 方块不算骑板（即使位置与高度都满足
   const view = mockTrayView({ x: 0.2, y: 0.1 });
   view.blocks = [
     // 位置/高度满足 ②③，但 state = gripped（① 不满足：被吸着不应跟拖）
-    { color: "red", state: "gripped", pose3d: { x: 0.25, y: 0.13, z: 0.0106 }, edge: 0.03, height: 0.016 },
+    { color: "red", state: "gripped", pose3d: { x: 0.25, y: 0.13, z: 0.021 }, edge: 0.03, height: 0.03 },
   ];
   assert.deepEqual(trayRiderOffsets(view), {});
 });
@@ -268,7 +268,7 @@ test("骑板判定：中心在板矩形外的方块不算骑板（|tx| 超半宽
   const view = mockTrayView({ x: 0.2, y: 0.1 });
   view.blocks = [
     // 托盘局部 (0.16, 0)：0.16 > plate_half_x 0.1485，② 不满足
-    { color: "green", state: "on_table", pose3d: { x: 0.36, y: 0.1, z: 0.0106 }, edge: 0.03, height: 0.016 },
+    { color: "green", state: "on_table", pose3d: { x: 0.36, y: 0.1, z: 0.021 }, edge: 0.03, height: 0.03 },
   ];
   assert.deepEqual(trayRiderOffsets(view), {});
 });
@@ -288,11 +288,11 @@ test("骑板判定：托盘带 yaw 时偏移 = 托盘局部差经 yaw 旋转换�
       color: "purple",
       state: "on_table",
       edge: 0.03,
-      height: 0.016,
+      height: 0.03,
       pose3d: {
         x: view.tray.pose3d.x + c * lx - s * ly,
         y: view.tray.pose3d.y + s * lx + c * ly,
-        z: 0.0106,
+        z: 0.021,
       },
     },
   ];
@@ -326,8 +326,8 @@ test("高度 UI 约束与服务端量程同口径（10~60mm，步进 1mm）", ()
 test("骑板判定：自定义高度块 restZ = 板厚 + 半高（#1422），直立时按 height 判", () => {
   const view = mockTrayView({ x: 0.2, y: 0.1 });
   view.blocks = [
-    // 自定义高度 0.04 的板上直立方块：中心 z = 板厚 0.0026 + 半高 0.02 = 0.0226（③ 满足）
-    { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.0226 }, edge: 0.03, height: 0.04 },
+    // 自定义高度 0.04 的板上直立方块：中心 z = 板厚 0.006 + 半高 0.02 = 0.026（③ 满足）
+    { color: "red", state: "on_table", pose3d: { x: 0.25, y: 0.13, z: 0.026 }, edge: 0.03, height: 0.04 },
   ];
   const riders = trayRiderOffsets(view);
   assert.deepEqual(Object.keys(riders), ["red"]);

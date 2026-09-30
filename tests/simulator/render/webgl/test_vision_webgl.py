@@ -46,7 +46,7 @@ from simulator.render.camera import VirtualCamera
 from simulator.render.capture import CaptureService
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.world.entities import CAMERA_DX_DEFAULT, BlockColor
-from simulator.world.layout import DEFAULT_BLOCK_HEIGHT, default_world
+from simulator.world.layout import default_world
 from simulator.world.spring import SUCTION_REST_LENGTH
 from simulator.world.world import TABLE_SURFACE_Z
 
@@ -66,7 +66,7 @@ pytestmark = [
 # 视野半宽 ≈0.20m 只罩住来源区局部（同色槽心距 0.295m 不进画面）。
 _CAPTURE_Z = 0.35
 # 方块顶面接触高度（#590）：杯尖贴上顶面时的法兰 Z = 台面 0 + 方块边长 0.03 + 弹簧静止长 0.06
-_ANCHOR_Z = TABLE_SURFACE_Z + DEFAULT_BLOCK_HEIGHT + SUCTION_REST_LENGTH
+_ANCHOR_Z = TABLE_SURFACE_Z + 0.03 + SUCTION_REST_LENGTH
 # 台面接触高度（本场景无托盘存档需求，占位值取台面）
 _TABLE_TOUCH_Z = TABLE_SURFACE_Z + SUCTION_REST_LENGTH
 
@@ -202,7 +202,7 @@ async def test_vision_service_detect_blocks_full_chain(rig, tmp_path):
 
     # 标定档位生成在基座近处：全局相机模型只取向与高度关系（XY 平移不变），
     # 而红块远侧上方 +10cm 会超工作半径（#406 实测 0.883 已逼近 0.8865 上限）。
-    plane_z = TABLE_SURFACE_Z + red.height
+    plane_z = TABLE_SURFACE_Z + red.edge
     reference_pose = _down_pose(0.30, 0.0, _CAPTURE_Z)
     model = synthesize_ground_truth_model(
         world,

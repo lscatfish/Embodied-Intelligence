@@ -50,6 +50,21 @@ class TestOpenCVSmokeEndToEnd:
         return backend
 
     @pytest.mark.asyncio
+    async def test_smoke_detect_after_calibration(self, calibrated_backend, tmp_path):
+        """标定后检测：合成图像 → 绝对坐标输出（米）。"""
+        world_xy = (0.42, -0.28)
+        det = consistent_detection(world_xy, plane_touch_z=ANCHOR_TOUCH, pose=flange_pose())
+        cv2.imwrite(str(tmp_path / "00_smoke.jpeg"), make_calibration_image(det["corners_px"]))
+
+        pose = flange_pose()
+        results = await calibrated_backend.detect(EN_RED, SOURCE_AREA_OBS, pose)
+        assert len(results) == 1
+        obj = results[0]
+        # 合成干净数据：解算回已知世界坐标（允许检测中心/角点亚像素噪声）
+        assert abs(obj.x - world_xy[0]) < 0.01
+        assert abs(obj.y - world_xy[1]) < 0.01
+
+    @pytest.mark.asyncio
     async def test_smoke_vision_service_integration(self, calibrated_backend, tmp_path):
         """VisionService + OpenCV 后端完整链路。"""
         from embodied_agent.vision.service import VisionService

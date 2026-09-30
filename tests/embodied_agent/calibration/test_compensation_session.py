@@ -38,10 +38,7 @@ from step_testkit import (  # noqa: E402
     world_heading_deg,
 )
 
-from embodied_agent.calibration.board.pose import (  # noqa: E402
-    BoardTransform,
-    SlotObservation,
-)
+from embodied_agent.calibration.board.pose import BoardTransform, SlotObservation  # noqa: E402
 from embodied_agent.calibration.compensation.core import SharedYawEstimator  # noqa: E402
 from embodied_agent.calibration.compensation.models import CompensationSample  # noqa: E402
 from embodied_agent.calibration.compensation.report import build_session_view  # noqa: E402
@@ -50,6 +47,7 @@ from embodied_agent.calibration.compensation.session import (  # noqa: E402
     CompensationSessionError,
     CompensationStage,
     PlacementCompensationService,
+    observe_board_in_session,
 )
 from embodied_agent.calibration.compensation.store import ExperienceState, PlacementCompensationStore  # noqa: E402
 from embodied_agent.config import AppConfig  # noqa: E402
@@ -62,7 +60,6 @@ from robot_protocol.pose import (  # noqa: E402
     quaternion_multiply,
     rpy_to_quaternion,
 )
-from robot_protocol.waypoint_names import TARGET_AREA_OBS  # noqa: E402
 
 
 @pytest.fixture
@@ -822,58 +819,214 @@ class TestBoardFollowProvider:
         assert snapshot.board_yaw_deg == pytest.approx(-10.0)
 
 
-class TestTrayStationSearch:
-    """主位失检换站位重试（2026-09-27 学习跳两块事故）：子站位与主位同等重要。"""
+class TestSessionBoardFollow:
+    """会话内自动板跟随（ADR 0013）：守卫触发 → 全板观测几何裁决 → 可信续学，矛盾才停。"""
+
+    @staticmethod
+    def _three_color_kwargs(**overrides):
+        return _start_kwargs(
+            rounds=2, block_colors=["RED", "YELLOW", "BLUE"], tray_colors=["RED", "YELLOW", "BLUE"], **overrides
+        )
 
     @pytest.mark.asyncio
-    async def test_main_station_miss_recovers_at_sub_station(self, tmp_path, config):
-        """主位检不到托盘（档案窗口失检场景）→ 换子站位检出 → 正常学习，不再跳块。
+    async def test_position_anomaly_triggers_follow_and_continues(self, tmp_path, config):
+        """轮间整板平移 50mm：位置守卫触发 → 全板观测一致 → 跟随成功续跑；
+        轮间板移动先完成刚体跟随，所有后续块均可学习。"""
+        vision = FakeCompensationVision()
+        harness = _make_service(tmp_path, config, vision=vision)
+        await harness.service.start(**self._three_color_kwargs())  # 轮 1：三槽锚点建档
+        vision.board_offset = (0.05, 0.03)
+        view = await harness.service.confirm_reset()  # 轮 2：守卫触发 → 自动跟随续学
 
-        2026-09-27 实机：红/橙槽主位拍照档案检出为空（可见候选全是已放块被
-        正确排除），学习会话直接判 tray_not_found 跳块——子站位从未被尝试。
+        assert view["stage"] == CompensationStage.COMPLETE.value
+        assert [s for s in harness.service.session.samples if s.status == "failed"] == []
+        round2 = [s for s in harness.service.session.samples if s.round == 2]
+        assert all(s.accepted is True for s in round2)
+        # 补偿经验的板位姿事实已更新：锚点平移到新位置，累计转角不变
+        state = harness.service.refresh_state()
+        assert state.board_anchor is not None
+        assert state.board_anchor["T_RED"].x_m == pytest.approx(TRAY_XY["RED"][0] + 0.05, abs=0.005)
+        assert state.board_anchor["T_RED"].y_m == pytest.approx(TRAY_XY["RED"][1] + 0.03, abs=0.005)
+        assert state.board_yaw_offset_deg == pytest.approx(0.0, abs=0.01)
+
+    @pytest.mark.asyncio
+    async def test_bootstrap_enables_follow_from_first_block(self, tmp_path, config):
+        """开局全板建档（ADR 0013）：第一轮第一块前板被移动，锚点已足够，立即跟随续学。"""
+        vision = FakeCompensationVision()
+        harness = _make_service(tmp_path, config, vision=vision)
+        service = harness.service
+        original_find = vision.find_tray_detailed
+
+        async def move_board_after_bootstrap(*args, **kwargs):
+            vision.board_offset = (0.05, 0.03)  # 建档完成后、首轮第一块检测时板被移动
+            vision.find_tray_detailed = original_find
+            return await original_find(*args, **kwargs)
+
+        vision.find_tray_detailed = move_board_after_bootstrap
+        view = await service.start(**self._three_color_kwargs())
+
+        # 开局建档：三槽锚点与守卫基准在 start 内就位
+        assert view["stage"] == CompensationStage.WAITING_RESET.value
+        assert [s for s in service.session.samples if s.status == "failed"] == []
+        state = service.refresh_state()
+        assert state.board_anchor is not None
+        assert state.board_anchor["T_RED"].x_m == pytest.approx(TRAY_XY["RED"][0] + 0.05, abs=0.005)
+
+    @pytest.mark.asyncio
+    async def test_unreconstructable_board_fails_sample(self, tmp_path, config):
+        """全板观测零特征（目标区全盲）→ 跟随裁决失败 → 样本显式失败（宁可停不猜）。"""
+        vision = FakeCompensationVision()
+        harness = _make_service(tmp_path, config, vision=vision)
+        await harness.service.start(**self._three_color_kwargs())
+        vision.board_offset = (0.05, 0.03)
+        vision.not_found = True
+        await harness.service.confirm_reset()
+
+        failed = [s for s in harness.service.session.samples if s.round == 2 and s.status == "failed"]
+        assert len(failed) == 3
+        assert all(s.fail_code == "tray_not_found" for s in failed)
+
+    @pytest.mark.asyncio
+    async def test_ambiguity_adjudicated_by_board_geometry_after_follow(self, tmp_path, config):
+        """同色多候选（真槽 + 远处游离块）：锚点足够时跟随裁决出落在基准容差内的真槽。"""
+        vision = FakeCompensationVision()
+        harness = _make_service(tmp_path, config, vision=vision)
+        await harness.service.start(**self._three_color_kwargs())  # 轮 1 干净建档
+        vision.extra_candidates = {"RED": [(0.90, 0.90, TRAY_ANGLE)]}  # 轮 2 红槽出现游离候选
+        view = await harness.service.confirm_reset()
+
+        assert view["stage"] == CompensationStage.COMPLETE.value
+        assert [s for s in harness.service.session.samples if s.round == 2 and s.status == "failed"] == []
+
+    @pytest.mark.asyncio
+    async def test_session_observation_uses_placed_block_centers(self, tmp_path, config):
+        """会话全板观测：本轮已放块以仅中心（frame_angle=None）顶替其缺测槽位。"""
+        vision = FakeCompensationVision(block_positions={"RED": (0.60, 0.10)})
+        harness = _make_service(tmp_path, config, vision=vision)
+        # 白盒解锁（issue #781）：直接构造 CompensationSession 值对象 + 调模块级公开
+        # 函数，不再直写服务私有会话 / 直调私有方法
+        session = CompensationSession(
+            block_colors=("RED",),
+            tray_colors=("GREEN",),
+            session_placed_map={"RED": "T_GREEN"},  # 红块坐绿槽（GREEN 不在 fake 槽位表 → 槽缺测）
+            anchor_slots={"T_GREEN": SlotObservation(x_m=0.60, y_m=0.10, frame_angle_deg=TRAY_ANGLE)},
+        )
+
+        observed = await observe_board_in_session(session=session, robot=harness.robot, vision=harness.vision)
+
+        assert observed["T_GREEN"].frame_angle_deg is None  # 仅中心：块角度不进观测
+        assert (observed["T_GREEN"].x_m, observed["T_GREEN"].y_m) == pytest.approx((0.60, 0.10))
+
+    def test_placed_marker_keeps_actual_recheck_center(self):
+        """已放块标记保存复检实际中心，不回退到理论槽中心，也不伪造框角。"""
+        session = CompensationSession()
+        session.record_placement("RED", "T_GREEN", (0.50, 0.20))
+        session.record_placed_marker("RED", "T_GREEN", (0.501, 0.198))
+
+        assert session.anchor_slots["T_GREEN"] == SlotObservation(x_m=0.501, y_m=0.198, frame_angle_deg=None)
+        assert session.session_placed == [(0.501, 0.198)]
+
+    @pytest.mark.asyncio
+    async def test_board_rotation_before_block_is_learnable(self, tmp_path, config):
+        """闸①②：轮间整板旋转 10° 后，先重建基准，当前轮样本正常学习。
+
+        回归：2026-08-19 现场会话中板动后的污染残差曾照常入账，alpha 积分累积到 6.3mm。
         """
         vision = FakeCompensationVision()
-        original_find = vision.find_tray_detailed
-        motion_holder: dict = {}
+        harness = _make_service(tmp_path, config, vision=vision)
+        await harness.service.start(**self._three_color_kwargs())  # 轮 1：干净学习
+        vision.board_rotation_deg = 10.0  # 轮间整板旋转（槽位移 >15mm，位置守卫触发）
+        view = await harness.service.confirm_reset()
 
-        async def find_miss_until_station_goto(color, capture_pose, **kwargs):
-            if not motion_holder["motion"].station_moves:
-                return SimpleNamespace(selected=None, candidates=[], selection_reason="not_found")
-            return await original_find(color, capture_pose, **kwargs)
-
-        vision.find_tray_detailed = find_miss_until_station_goto
-        harness = _make_service(
-            tmp_path,
-            config,
-            vision=vision,
-            tray_search_stations=lambda: [TARGET_AREA_OBS, "target_sub_1"],
-        )
-        motion_holder["motion"] = harness.motion
-
-        view = await harness.service.start(**_start_kwargs())
-
-        assert "target_sub_1" in harness.motion.station_moves  # 换位重试确实发生
-        failed = [s for s in harness.service.session.samples if s.status == "failed"]
-        assert failed == []  # 不再因主位失检跳块
-        assert view["stage"] == CompensationStage.WAITING_RESET.value
+        assert view["stage"] == CompensationStage.COMPLETE.value
+        round2 = [s for s in harness.service.session.samples if s.round == 2]
+        assert all(s.status == "ok" for s in round2)
+        # 轮间板移动已在抓放前完成重建，当前轮全部样本可学习。
+        assert all(s.accepted is True for s in round2)
+        # 无污染：工具推压仍在轮 1 收敛水平（2mm 物理偏置），不被几何残差拽走
+        state = harness.service.refresh_state()
+        assert state.tool_push_estimator.correction.magnitude_m() == pytest.approx(0.002, abs=0.001)
 
     @pytest.mark.asyncio
-    async def test_all_stations_miss_still_fails_honestly(self, tmp_path, config):
-        """全部站位失检：诚实 tray_not_found（换位重试不是兜底，物理没有就报没有）。"""
+    async def test_frame_jump_follow_rebaselines_before_block(self, tmp_path, config):
+        """框角变化在抓放前被发现时，先重建基准再继续本块。"""
         vision = FakeCompensationVision()
-        vision.not_found = True
-        harness = _make_service(
-            tmp_path,
-            config,
-            vision=vision,
-            tray_search_stations=lambda: [TARGET_AREA_OBS, "target_sub_1"],
-        )
+        harness = _make_service(tmp_path, config, vision=vision)
+        await harness.service.start(**self._three_color_kwargs())
+        vision.board_rotation_deg = 3.0  # 槽位移 ~9mm < 15mm 位置容差，但框角跳 3° > 1.5° 守卫
+        view = await harness.service.confirm_reset()
 
-        await harness.service.start(**_start_kwargs())
+        assert view["stage"] == CompensationStage.COMPLETE.value
+        round2 = [s for s in harness.service.session.samples if s.round == 2]
+        assert all(s.status == "ok" for s in round2)
+        assert all(s.accepted is True for s in round2)
 
-        assert "target_sub_1" in harness.motion.station_moves
-        failed = [s for s in harness.service.session.samples if s.status == "failed"]
-        assert failed and all(s.fail_code == "tray_not_found" for s in failed)
+    @pytest.mark.asyncio
+    async def test_large_board_rotation_current_block_uses_fresh_observation(self, tmp_path, config):
+        """issue #656 回归：轮间整板旋转 70°（现场实锤场景）——跟随成功后当前块
+        必须用新鲜重测的槽位（XY + 框角），不被经验 anchor 的旧板位传播值覆盖；
+        落槽前 yaw 守卫：重测框角 −19.5° 被板 yaw 通道（70° wrap90 = −20°）覆盖 → 落槽；
+        该块闸①整体拒学，后续块恢复。
+
+        旧行为：anchor 被旧观测覆盖 + 放置 yaw 零修正 → 当前块按错位基准硬放
+        （现场落点偏 ~18°，复检块角与框角差 40°，yaw 学习全跳）。
+        """
+        vision = FakeCompensationVision()
+        harness = _make_service(tmp_path, config, vision=vision)
+        await harness.service.start(**self._three_color_kwargs())  # 轮 1：干净建档
+        vision.board_rotation_deg = 70.0  # 轮间大角度转板（位置守卫必然触发）
+        view = await harness.service.confirm_reset()
+
+        assert view["stage"] == CompensationStage.COMPLETE.value
+        round2 = [s for s in harness.service.session.samples if s.round == 2]
+        # 跟随成功后续学：无 place_yaw_mismatch 失败（板 yaw 通道接管框角）
+        assert all(s.status == "ok" for s in round2), [s.fail_code for s in round2]
+        # 当前块（轮 2 首块）落点 = 旋转后的真实目标槽位（旧行为曾按旧板位硬放）
+        round2_places = harness.motion.places[3:]  # 轮1 三块之后
+        first_target_tray = round2[0].tray_color
+        expected_xy = vision.board_point(*TRAY_XY[first_target_tray])
+        assert (round2_places[0][0].x, round2_places[0][0].y) == pytest.approx(expected_xy, abs=1e-9)
+        assert round2[0].tray_angle_deg == pytest.approx(TRAY_ANGLE + 70.0, abs=1e-6)
+        # 轮间板移动已在抓放前完成重建，当前轮全部样本可学习。
+        assert all(s.accepted is True for s in round2)
+
+    @pytest.mark.asyncio
+    async def test_place_yaw_guard_fails_when_board_yaw_uncovered(self, tmp_path, config):
+        """落槽前 yaw 守卫（issue #656）：跟随已尝试但板 yaw 通道仍覆盖不了重测框角时
+        显式失败不硬放——90° 折叠 + 正方形双解下不猜修正量（只拒不猜）。"""
+        vision = FakeCompensationVision()
+        harness = _make_service(tmp_path, config, vision=vision)
+        await harness.service.start(**self._three_color_kwargs())
+        # 轮 2：板不动但槽位整体偏移 50mm（位置守卫触发跟随尝试）；观测帧帧多报框角 +20°
+        # （find/multi 同口径——跟随的框角交叉验证亦见 +20° → 判几何矛盾，跟随失败，
+        # 板 yaw 通道仍 0°，覆盖不了 +20° 重测框角）→ 显式失败（旧行为：按错位 yaw 硬放）
+        vision.board_offset = (0.05, 0.03)
+        vision.angle_overrides = {color: [TRAY_ANGLE + 20.0] for color in ("RED", "YELLOW", "BLUE")}
+        await harness.service.confirm_reset()
+
+        round2 = [s for s in harness.service.session.samples if s.round == 2]
+        assert round2[0].status == "failed"
+        assert round2[0].fail_code == "frame_angle_jump"
+        # 失败的块没有发生放置（硬放被拦下）：只保留轮1的三次放置
+        assert len(harness.motion.places) == 3
+
+    @pytest.mark.asyncio
+    async def test_genuine_large_bias_regime_shift_learns_fast(self, tmp_path, config):
+        """闸③ 不挡真误差（issue #547）：6mm 真实物理偏置——前两条超软门拒收，
+        第三条同向即范式迁移全量追上，第四条回到正常积分；最终修正 ≈6mm。"""
+        vision = FakeCompensationVision(block_bias=(0.006, 0.0))
+        harness = _make_service(tmp_path, config, vision=vision)
+        await harness.service.start(**_start_kwargs())  # 轮 1：两条均超 3mm 软门 → 拒收
+        view = await harness.service.confirm_reset()  # 轮 2：第三条触发迁移，第四条正常
+
+        assert view["stage"] == CompensationStage.COMPLETE.value
+        samples = [s for s in harness.service.session.samples if s.status == "ok"]
+        assert [s.accepted for s in samples] == [False, False, True, True]
+        state = harness.service.refresh_state()
+        assert state.tool_push_estimator.correction.magnitude_m() == pytest.approx(0.006, abs=0.001)
+
+
+# ─── issue #272：会话严格守卫 / 完成态 / 通道启停 / 闭环收敛 ───
 
 
 class TestBoardFollowAuditLog:

@@ -22,18 +22,15 @@ import { surfaceTexture } from "./surface_texture.js";
 // 的 OpenCV 口径标称值（H 0-179），渲染帧实测 HSV 落在检测管线各色域中段、
 // 必检出——webgl 语义测试与 e2e 九色锁色测试双锁）
 export const COLOR_RGB = {
-  // 2026-09-27 实机档案对齐（用户赛前夜裁决）：反照率 = 当日九色实机中位 HSV
-  // （source∪target 并集）经光照补偿（渲染实测增益 S≈0.75、V≈1.05）——渲染后
-  // 观感应贴近当日实拍（旧表为 2026-09-18 色卡标准，亮饱和端与实机差异大）
-  red: 0x7a190b, // (122,25,11) → 反照率H4/S233/V122（实机中位4/175/128）
-  orange: 0xa7530a, // (167,83,10) → 反照率H14/S240/V167（实机14/180/175）
-  yellow: 0xb9a021, // (185,160,33) → 反照率H25/S209/V185（实机25/157/194）
-  green: 0x1d3623, // (29,54,35) → 反照率H67/S120/V54（实机67/90/57）
-  blue: 0x162a60, // (22,42,96) → 反照率H112/S197/V96（实机112/148/101）
-  purple: 0x351d3a, // (53,29,58) → 反照率H145/S127/V58（实机145/95/61）
-  cyan: 0x618aa5, // (97,138,165) → 反照率H102/S105/V165（实机102/79/173）
-  pink: 0x724461, // (114,68,97) → 反照率H161/S104/V114（实机161/78/120）
-  brown: 0x4e3027, // (78,48,39) → 反照率H7/S128/V78（实机7/96/82）
+  red: 0xff0000, // (255,0,0) → H0/S255/V255
+  orange: 0xffa500, // (255,165,0) → H19/S255/V255
+  yellow: 0xffff00, // (255,255,0) → H30/S255/V255
+  green: 0x008000, // (0,128,0) → H60/S255/V128
+  blue: 0x0000ff, // (0,0,255) → H120/S255/V255
+  purple: 0x800080, // (128,0,128) → H150/S255/V128
+  cyan: 0x00fefe, // (0,254,254) → H90/S255/V254
+  pink: 0xff39ec, // (255,57,236) → H153/S198/V255
+  brown: 0x7a3d00, // (122,61,0) → H15/S255/V122
 };
 // 台面：中性低饱和灰（TABLE_BGR (128,128,128) → hex，S=0 不入检测色域）
 export const TABLE_COLOR = 0x808080;
@@ -49,14 +46,12 @@ export const PRINT_MOTTLE_NORMAL_TEXTURE_ID = "surface/print_mottle/v2/normal";
 // 槽色块打印斑驳（与 Python textures.SLOT_PRINT_MOTTLE_TEXTURE_ID 镜像，同锁）：
 // 纸面哑光打印件保持 v1 低幅——v2 增强斑驳对槽色块过强（2026-09 渲染对齐真机）
 export const SLOT_PRINT_MOTTLE_TEXTURE_ID = "surface/print_mottle/v1/albedo";
-// 贴纸标量 roughness（与贴图相乘 = 有效粗糙度 ≈0.88×0.80≈0.70 哑光打印件；面板
-// 观察窗无纹理链时退回纯标量观感）：与 Python render/optix/params.py
-// _BLOCK_STICKER_ROUGHNESS 跨语言镜像（test_params.py 锁一致）。2026-09-28 由
-// 0.70（缎面）上调：16mm 实测块高下 0.28m 归中精拍位姿的腕灯镜面高光糊满块顶
-// （V230/S20，绿检零命中，e2e/rig 同族翻车 #1954）——哑光化塌掉镜面峰，站位距
-// 离漫反射色不受影响（六色渲染契约复跑验证）；更早的调参红线（0.55 档绿 S=79
-// 贴门、0.62 档紫 V=157 出中段）是光泽方向的边界，与本次反向
-export const STICKER_ROUGHNESS = 0.88;
+// 贴纸标量 roughness（与贴图相乘 = 有效粗糙度 ≈0.70×0.80≈0.56 缎面；面板观察窗
+// 无纹理链时退回纯标量观感）：与 Python render/optix/params.py
+// _BLOCK_STICKER_ROUGHNESS 跨语言镜像（test_params.py 锁一致）。强度上限由九色
+// 锁色红线定（0.55 档绿 S=79 贴门、0.62 档紫 V=157 出中段）——宽域光泽收敛、
+// 细闪靠贴图微起伏保留
+export const STICKER_ROUGHNESS = 0.70;
 // 托盘板：暖灰（TRAY_BOARD_BGR (100,110,120) → hex，S≈42 低于全部色域 S 下限）
 export const TRAY_BOARD_COLOR = 0x786e64;
 // 方块侧面色（issue #742 / #752 PR-3）：按真机改白/浅灰哑光（旧中灰 0x646464 与

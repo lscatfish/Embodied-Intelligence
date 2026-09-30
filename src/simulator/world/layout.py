@@ -56,14 +56,13 @@ _DEFAULT_EXTRA_BLOCKS: tuple[tuple[BlockColor, float, float, float], ...] = (
     (BlockColor.BROWN, -0.05, 0.00, 0.05),
 )
 
-# 默认块高度（米）：缺 profile 物块参数覆盖时，九块默认统一 16mm 高度——
-# 2026-09-27 实机卡尺实测（块高 16mm，平面标定 #1878 测量输入同口径）；前六色
-# 顶面边长 30mm、青/粉/棕 28mm 只表示顶面尺寸、不表示高度（#1330 口径：顶面
-# 规格不能推导成高度）；等高 = 「共用同一触摸标定高度」。旧值 30mm（#1816 等高
-# 假设）与更早 #1422 按色微差（24~32mm 互异）已退役。逐块调参能力保留：profile
-# blocks 节（{color: {height}}）经 resolved_block_heights 覆盖任意颜色高度
-# （10~60mm 量程，validate_block_height 单源校验）。
-DEFAULT_BLOCK_HEIGHT = 0.016
+# 默认块高度（米，#1816 默认等高）：缺 profile 物块参数覆盖时，九块默认统一 30mm
+# 高度——前六色顶面边长 30mm、青/粉/棕 28mm 只表示顶面尺寸、不表示高度（#1330
+# 口径：顶面规格不能推导成高度）；等高 = 「共用同一触摸标定高度」。旧 #1422 按色
+# 确定性微差（九块 24~32mm 互异）已退役。逐块调参能力保留：profile blocks 节
+# （{color: {height}}）经 resolved_block_heights 覆盖任意颜色高度（10~60mm 量程，
+# validate_block_height 单源校验）。
+DEFAULT_BLOCK_HEIGHT = 0.030
 # 默认高度唯一数据源（米）：默认布局各块的高度统一等高（构造期落进 Block.height；
 # profile 物块参数节缺节/缺色时世界块取本值）
 DEFAULT_BLOCK_HEIGHT_BY_COLOR: dict[BlockColor, float] = {color: DEFAULT_BLOCK_HEIGHT for color in BlockColor}

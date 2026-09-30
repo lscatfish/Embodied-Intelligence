@@ -513,6 +513,7 @@ def test_world_offset_changes_fingerprint(tmp_path) -> None:
 
     base_store = CameraModelStore(tmp_path / "base.json")
     base = base_store.publish(_make_model(), plane_archives=None)  # 缺省 (0,0)
+    assert "world_offset_mm" not in base.model.to_dict()  # 零偏移不落键（旧公式兼容）
     assert base_store.load() is not None
 
     offset_store = CameraModelStore(tmp_path / "offset.json")
@@ -539,25 +540,3 @@ def test_legacy_file_without_world_offset_key_reads_zero(tmp_path) -> None:
     assert loaded is not None
     assert loaded.model.world_offset_mm == (0.0, 0.0)
     assert loaded.model.to_dict() == _make_model().to_dict()
-
-
-def test_reproj_over_threshold_still_calibrated_but_loadable(tmp_path) -> None:
-    """有全局相机模型即已标定（比赛现场能用先顶着）；高重投影误差仅警示不阻断发布加载。"""
-    model = GlobalCameraModel(
-        focal_px=1108.5,
-        principal_u=640.0,
-        principal_v=480.0,
-        distortion=(0.0, 0.0, 0.0, 0.0),
-        h1=(1.0, 0.0, 0.0),
-        h2=(0.0, 1.0, 0.0),
-        h3_ref=(0.0, 0.0, 1.0),
-        w=(0.0, 0.0, 0.0),
-        reference_pose=RobotPose(0.3, -0.25, 0.6, 1.0, 0.0, 0.0, 0.0),
-        anchor_touch_z=0.36,
-        quality=CameraModelQuality(5.0, 0.2, 27, 3),  # 重投影误差 5px：仍标定，仅警示
-    )
-    store = CameraModelStore(tmp_path / "camera_model.json")
-    store.publish(model, plane_archives=PlaneArchives(slot_floor_touch_z=0.33, table_touch_z=0.12))
-    loaded = store.load()
-    assert loaded is not None  # 高误差模型仍可加载（已标定，质量指标在 status 展示）
-    assert loaded.model.quality.reprojection_error_px == pytest.approx(5.0)

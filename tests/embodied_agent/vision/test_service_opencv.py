@@ -71,6 +71,50 @@ class TestVisionServiceOpenCVIntegration:
         assert result.x == pytest.approx(0.2)
         assert backend.calls == [(EN_YELLOW, TARGET_AREA_OBS)]
 
+    @pytest.mark.asyncio
+    async def test_confirm_placed_opencv_disappeared(self):
+        from robot_protocol.pose import RobotPose
+
+        # 后端返回空 = 色块消失 = 放置成功
+        backend = FakeOpenCVBackend({})
+        svc = self._make_service(backend)
+
+        pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
+        result = await svc.confirm_placed(EN_YELLOW, pose, waypoint=TARGET_AREA_OBS)
+        assert result is True
+
+    @pytest.mark.asyncio
+    async def test_confirm_placed_opencv_still_visible(self):
+        from embodied_agent.vision.models import VisionObject
+        from robot_protocol.pose import RobotPose
+
+        obj = VisionObject(x=0.2, y=0.3, z=0.0, angle=0.0)
+        backend = FakeOpenCVBackend({f"{EN_YELLOW}:{TARGET_AREA_OBS}": [obj]})
+        svc = self._make_service(backend)
+
+        pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
+        result = await svc.confirm_placed(EN_YELLOW, pose, waypoint=TARGET_AREA_OBS)
+        assert result is False
+
+    @pytest.mark.asyncio
+    async def test_disambiguation_excludes_placed(self):
+        from embodied_agent.vision.models import VisionObject
+        from robot_protocol.pose import RobotPose
+
+        # 两个同色候选（绝对坐标米），一个在已放置位置附近
+        obj_near = VisionObject(x=0.1, y=0.1, z=0.0, angle=0.0)  # 靠近已放置
+        obj_far = VisionObject(x=0.4, y=0.4, z=0.0, angle=0.0)  # 远离
+        backend = FakeOpenCVBackend({f"{EN_RED}:{SOURCE_AREA_OBS}": [obj_near, obj_far]})
+        svc = self._make_service(backend)
+
+        # 已放置位置 (0.1, 0.1) 由调用方经 exclude_near 传入（issue #311：视觉不持有任务状态）
+        pose = RobotPose(x=0.3, y=0.1, z=0.15, qw=1, qx=0, qy=0, qz=0)
+        result = await svc.find_block_detailed(EN_RED, pose, waypoint=SOURCE_AREA_OBS, exclude_near=[(0.1, 0.1)])
+
+        # 应排除 obj_near，返回 obj_far
+        assert result.selected is not None
+        assert result.selected.x == pytest.approx(0.4)
+
 
 class FakePlaneBackend(OpenCVDetectBackend):
     """OpenCV 测试 adapter：记录 plane 参数 + 返回预设对象（#590 平面语义）。"""

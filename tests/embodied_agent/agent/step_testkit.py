@@ -384,15 +384,9 @@ class FakeCompensationMotion:
         self.moves: list[str] = []
         self.places: list[tuple] = []
         self.picks: list = []
-        # 站位移动记录（2026-09-27 主位失检换位重试）：sample_target_prior 落账
-        self.station_moves: list[str] = []
 
     async def move_to_target_observation(self):
         self.moves.append("target_obs")
-        return True
-
-    async def sample_target_prior(self, waypoint):
-        self.station_moves.append(waypoint)
         return True
 
     async def move_to_source_observation(self):

@@ -142,9 +142,9 @@ async def test_collision_clamps_back_to_previous_pose():
     bx, by = world.table_to_base(red.x, red.y)
     executor = MotionExecutor(world, time_scale=100.0)
     # 先到红块左侧低高度（吸盘与方块侧壁同高），再水平穿过方块位置 → 侧向撞击
-    o1 = await executor.move_to(_down_pose(bx - 0.06, by, 0.065), "MEDIUM")
+    o1 = await executor.move_to(_down_pose(bx - 0.06, by, 0.08), "MEDIUM")
     assert o1.status == "completed"
-    o2 = await executor.move_to(_down_pose(bx + 0.06, by, 0.065), "MEDIUM")
+    o2 = await executor.move_to(_down_pose(bx + 0.06, by, 0.08), "MEDIUM")
     assert o2.status == "clamped"
     assert o2.collision is not None
     assert "toolhead_suction" in o2.collision.bodies and f"block_{red.color.value}" in o2.collision.bodies
@@ -164,9 +164,9 @@ async def test_collision_over_limit_reported_in_outcome():
     red = next(b for b in world.blocks if b.color is BlockColor.RED)
     bx, by = world.table_to_base(red.x, red.y)
     executor = MotionExecutor(world, time_scale=100.0)
-    o1 = await executor.move_to(_down_pose(bx - 0.06, by, 0.065), "MEDIUM")
+    o1 = await executor.move_to(_down_pose(bx - 0.06, by, 0.08), "MEDIUM")
     assert o1.status == "completed"
-    o2 = await executor.move_to(_down_pose(bx + 0.06, by, 0.065), "MEDIUM")
+    o2 = await executor.move_to(_down_pose(bx + 0.06, by, 0.08), "MEDIUM")
     assert o2.status == "clamped"
     assert o2.collision is not None and o2.collision.over_limit is True
 

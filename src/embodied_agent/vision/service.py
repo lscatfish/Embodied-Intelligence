@@ -708,30 +708,7 @@ class VisionService:
             last_image_path = batch.image_path
             objects = batch.objects
             if not objects:
-                # 复检默认范围再认（2026-09-27 紫块事故族）：档案链空检出 → 默认阈值
-                # 同帧复检，全帧唯一候选才采纳（防同色串色）；远处候选由下游位置门
-                # 如实判（归中层的期望先验门会降级粗拍结果）。无果维持重拍复核。
-                fallback = await backend.detect_placement_default_prior(
-                    block_color,
-                    waypoint,
-                    capture_pose,
-                    plane_touch_z=backend.slot_block_top_touch_z(),
-                    image_path=batch.image_path,
-                )
-                if fallback is not None:
-                    batches[block_color] = fallback
-                    batch = fallback
-                    objects = fallback.objects
-                    if self._logger is not None:
-                        self._logger.log(
-                            "vision",
-                            "default_prior_fallback",
-                            f"{block_color} 落槽复检档案链空检出，默认阈值回退命中 "
-                            f"({objects[0].x * 1000:.1f},{objects[0].y * 1000:.1f})mm",
-                        )
-                    self._publish_batches({block_color: fallback})
-                else:
-                    continue  # 空检出：重拍一帧复核（单帧漏检不误判）
+                continue  # 空检出：重拍一帧复核（单帧漏检不误判）
             # objects 与 detections 索引一一对齐（backend 解算时同步过滤，#673）；
             # 最近点及其像素同帧同检测，供归中双拍复用粗拍像素解算
             nearest_index = min(
@@ -884,10 +861,9 @@ class VisionService:
     ) -> SurfaceMeasurement:
         """表面测量（issue #1813）：检测 → 双帧复核 → 最近点 → 层判别 → 复检门。
 
-        复检门（SurfaceMeasurePolicy 构造注入，中心门 20mm/角 15°/足迹 1mm）：
-        中心误差 ≤20mm（2026-09-27 赛前夜自 10mm 放宽，演变史见 policy 注释）；
-        上层块角差 ≤15°（mod 90 语义，超门记完成——歪块）；承载足迹在场时四角
-        全部落在承载足迹内（±1mm）。
+        复检门（SurfaceMeasurePolicy 构造注入，中心门 10mm/角 2°/足迹 1mm）：
+        中心误差 ≤10mm；承载足迹在场时上层块角差 ≤2°（mod 90 语义）且四角
+        全部落在承载足迹内——真实渲染/现场不达标必须报失败，不放宽到旧 20mm。
         入槽复检经 reference_angle_deg 传当步槽建档角（issue #1892：槽/块两链
         各自亚度级准，跨链比角有意义——+3° 级扭转若再发生第一步即拦下）。
         层判别证据不足返回 layer_unresolved，不升级成实测高度。

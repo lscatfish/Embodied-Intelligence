@@ -34,8 +34,7 @@ def _make_config(tmp_path, **overrides) -> AppConfig:
 
 class TestAIClientApplyConfig:
     def test_scalars_updated_without_rebuild(self):
-        # timeout_s 显式对齐 apply_config，不耦合构造默认值
-        ai = AIClient(base_url="http://a:1/v1", model="m1", max_tokens=100, temperature=0.0, timeout_s=120.0)
+        ai = AIClient(base_url="http://a:1/v1", model="m1", max_tokens=100, temperature=0.0)
         gen = ai.client_generation
         ai.apply_config(
             base_url="http://a:1/v1",

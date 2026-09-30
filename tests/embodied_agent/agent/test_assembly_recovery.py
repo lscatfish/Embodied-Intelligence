@@ -736,5 +736,4 @@ class TestExecuteOneIntegration:
         assert step.recovery == "released_at_target"
         failed_events = [a for a in gui.activities if a.kind is TaskActivityKind.STEP_FAILED]
         assert failed_events and failed_events[-1].reason == "placement_failed_released"
-        # 决赛裁决（2026-09-28）：失败步播报中性收尾，不暴露失败措辞
-        assert failed_events[-1].announcement_text() == "第1步执行完毕。"
+        assert failed_events[-1].announcement_text() == "红方块放置位置不合格，已脱离吸盘，请检查"

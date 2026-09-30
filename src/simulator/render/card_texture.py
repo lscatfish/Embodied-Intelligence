@@ -38,8 +38,6 @@ from simulator.world.errors import SimulatorError
 
 # 缓存上限（槽数固定 2，上限 8 覆盖「上传新图 + 布局来回切换」的工作集）
 _CACHE_LIMIT = 8
-# 渲染消费的卡图长边上限（像素）：超过即降采样——WebGL 纹理安全上限
-_CARD_IMAGE_MAX_SIDE = 1600
 # 占位卡画布（px）：A5 竖版比例（148×210，短边沿 x、长边沿 y，#1423；212×300
 # ≈ 1.43px/mm——较旧 240×180/120×90mm 的 2.0px/mm 约降 28%，issue #1423 示例值），
 # 观感对齐旧 JS 占位卡（白底黑框 + TASK n）
@@ -145,14 +143,6 @@ class CardTextureService:
         else:
             channels = decoded.shape[2] if decoded.ndim == 3 else 1
             raise SimulatorError(f"任务卡 {slot_index} 图片不支持：未知通道数 {channels}")
-        # 降采样（2026-09-28 赛前夜实测根因）：手机原图（3072~4096 长边）解码后
-        # RGB8 达 19~38MB/张，WebGL 纹理上传即卡死出图页（面板换图复现）——渲染
-        # 消费统一压到长边 _CARD_IMAGE_MAX_SIDE（INTER_AREA 重采样）；原始编码字节
-        # 仍是 world/GET/布局存档真值，不受本规范化影响
-        _h, _w = rgb.shape[:2]
-        _scale = _CARD_IMAGE_MAX_SIDE / max(_h, _w)
-        if _scale < 1.0:
-            rgb = cv2.resize(rgb, (int(round(_w * _scale)), int(round(_h * _scale))), interpolation=cv2.INTER_AREA)
         height, width = rgb.shape[:2]
         if width <= 0 or height <= 0:
             raise SimulatorError(f"任务卡 {slot_index} 图片尺寸非法: {width}x{height}")

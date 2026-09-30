@@ -32,7 +32,7 @@ from simulator.render.selection import RendererSelection
 from simulator.runner import SimEndpoints, run_sim
 from simulator.store.layout_store import LayoutStore
 from simulator.web.app import PANEL_DEFAULT_PORT
-from simulator.world.layout import DEFAULT_BLOCK_HEIGHT, FLANGE_HOME_Z, default_world
+from simulator.world.layout import FLANGE_HOME_Z, default_world
 
 # ---------- runner 集成 ----------
 
@@ -639,7 +639,7 @@ def test_run_sim_render_state_receives_profile_values(monkeypatch, tmp_path, wai
 
 def test_run_sim_applies_profile_block_heights(monkeypatch, tmp_path, wait_until):
     """runner 接线（issue #1422）：启动装配把激活档案 blocks 节（经 resolved_block_heights
-    ——缺色 = 默认等高 16mm）应用到世界块；面板 GET /api/blocks/height 回显生效值。"""
+    ——缺色 = 默认等高 30mm）应用到世界块；面板 GET /api/blocks/height 回显生效值。"""
     from dataclasses import replace
 
     import httpx
@@ -676,7 +676,7 @@ def test_run_sim_applies_profile_block_heights(monkeypatch, tmp_path, wait_until
             async with httpx.AsyncClient(trust_env=False) as http:
                 data = (await http.get(f"{endpoints.panel_url}/api/blocks/height")).json()
                 assert data["heights"]["red"] == pytest.approx(0.045)  # 档案覆盖生效
-                assert data["heights"]["blue"] == pytest.approx(DEFAULT_BLOCK_HEIGHT)  # 未覆盖 = 默认布局高度
+                assert data["heights"]["blue"] == pytest.approx(0.03)  # 未覆盖 = 默认布局高度
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

@@ -28,7 +28,7 @@ from simulator.config.mount import DEFAULT_CAMERA_FOV_DEG, DEFAULT_TRAY_LINE_WID
 from simulator.store.profile_store import ProfileStore, default_profile
 from simulator.web.app import create_panel_app
 from simulator.world.entities import BlockColor
-from simulator.world.layout import DEFAULT_BLOCK_HEIGHT, default_world
+from simulator.world.layout import default_world
 from simulator.world.world import TABLE_SURFACE_Z
 
 
@@ -225,7 +225,7 @@ def test_profile_load_carries_both_surface_materials(rig) -> None:
 
 def test_profile_load_applies_block_heights_to_world(rig) -> None:
     """载入档案尾部应用 blocks 节（#1422 裁决）：档案逐块高度经 resolved_block_heights
-    解析（缺节/缺色 = 默认等高 16mm）→ 世界块 height 与引擎几何生效
+    解析（缺节/缺色 = 默认等高 30mm）→ 世界块 height 与引擎几何生效
     （红块 45mm：底面贴台面、质心 ≈ height/2）；未覆盖颜色保持默认等高值。"""
     world, _state, store, client = rig
     store.save("调高档", replace(default_profile(), blocks={"red": {"height": 0.045}}))
@@ -238,8 +238,8 @@ def test_profile_load_applies_block_heights_to_world(rig) -> None:
     world.step(50)
     assert red.z == pytest.approx(TABLE_SURFACE_Z, abs=1e-3)  # 底面贴台面（引擎重建沉降）
     assert world.block_pose(red).z == pytest.approx(red.z + red.height / 2.0, abs=1e-3)
-    # 未覆盖颜色保持默认等高值（实测 16mm）
-    assert next(b for b in world.blocks if b.color is BlockColor.BLUE).height == pytest.approx(DEFAULT_BLOCK_HEIGHT)
+    # 未覆盖颜色保持默认等高值（#1816：统一 30mm）
+    assert next(b for b in world.blocks if b.color is BlockColor.BLUE).height == pytest.approx(0.03)
 
 
 def test_profile_load_held_block_ok_false(rig) -> None:

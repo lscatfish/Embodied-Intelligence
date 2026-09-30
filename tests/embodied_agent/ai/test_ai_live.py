@@ -1,19 +1,36 @@
 # SPDX-License-Identifier: Apache-2.0
 """真实大模型冒烟测试（LM Studio 在线才运行，否则自动跳过）。
 
-验证 AIClient 意图识别的真实调用链路（纯文本；图片用例曾依赖 pack4_task2
-照片集，随该数据集退役同批删除——测试与数据同生共死）。
+验证 AIClient 三个方法的真实调用链路：意图识别 / 场景识别（图片）/ 装配解析（图片）。
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from embodied_agent.ai.client import AIClient
+from embodied_agent.ai.models import AssemblyResult
 from embodied_agent.config import AppConfig
+
+# 任务卡照片取自 pack4_task2 检测回归照片集（e2e 回放用途已退役、照片资产保留，#573）；
+# 图片缺失时图片用例经 _IMAGE_SKIP 自动跳过，不连坐纯文本意图用例
+_SAMPLE_IMAGE = (
+    Path(__file__).resolve().parents[3]
+    / "tests"
+    / "embodied_agent"
+    / "data"
+    / "pack4_task2"
+    / "photos"
+    / "00_20260801113901127.jpg"
+)
+
 
 # LM Studio 探测在执行期（共享 fixture，ADR 0016），import 期不做真实 HTTP
 pytestmark = [pytest.mark.usefixtures("lm_studio_online")]
+# 图片缺失只跳过图片用例，不连坐纯文本意图用例（曾因此掩盖 intent_task1 失败）
+_IMAGE_SKIP = pytest.mark.skipif(not _SAMPLE_IMAGE.exists(), reason="样例图片缺失")
 
 
 @pytest.fixture
@@ -47,3 +64,24 @@ class TestAIClientLive:
         """ASR 触发文本（回放管线真实注入口径）→ 任务一。"""
         result = await ai.recognize_intent("开始任务一")
         assert result.intent == "task1"
+
+    @_IMAGE_SKIP
+    @pytest.mark.asyncio
+    async def test_analyze_scene_multimodal(self, ai):
+        """场景识别：多模态调用必须被接受，描述非空且不截断（issue #213）。"""
+        result = await ai.analyze_scene(str(_SAMPLE_IMAGE))
+        assert result.success
+        assert 0 < len(result.description)
+        assert result.raw  # 原始响应已记录（证据保存用）
+
+    @_IMAGE_SKIP
+    @pytest.mark.asyncio
+    async def test_parse_assembly_error_path(self, ai):
+        """真实任务卡图片：模型应给出合法指令集，或走"无法识别"的结构化错误路径，不抛异常。"""
+        result = await ai.parse_assembly(str(_SAMPLE_IMAGE))
+        assert isinstance(result, AssemblyResult)
+        # 要么正确报"无法识别"，要么给出合法指令集
+        if not result.success:
+            assert result.error
+        else:
+            assert result.card_total == result.executable_total + result.unresolved_total

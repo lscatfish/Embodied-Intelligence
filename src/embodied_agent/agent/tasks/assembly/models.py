@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 from embodied_agent.vision.surface_geometry import OriginReference
 
 if TYPE_CHECKING:
-    from embodied_agent.agent.workspace import PlacementRecord
+    from embodied_agent.agent.workspace import BoardAbortReason, PlacementRecord
     from embodied_agent.ai.models import AssemblyTask
     from embodied_agent.robot.placement.math import CarriedOrientation
     from embodied_agent.vision.service import VisionSelectionResult
@@ -86,6 +86,8 @@ class AssemblyStepFailure(Enum):
     BLOCK_NOT_FOUND = "block_not_found"
     TRAY_NOT_FOUND = "tray_not_found"
     PLACEMENT_FAILED = "placement_failed"
+    # 板位姿跟随裁决中止（issue #273）：误识别现形 / 位姿不可重建，不放置不毒化
+    TRAY_POSE_UNCERTAIN = "tray_pose_uncertain"
     # 源块本局已使用（工包 E）：九块各色一块，步骤结果与放置记录共同判定
     BLOCK_CONSUMED = "block_consumed"
     # 承载块无已验证槽关系（工包 E）：同色入槽旧口径不冒充，须 S+H 证据 confirm_support
@@ -107,6 +109,8 @@ class AssemblyStepResult:
     tray_selection: VisionSelectionResult | None = None
     confirmation: PlacementConfirmation | None = None
     failure: AssemblyStepFailure | None = None
+    # 板位姿跟随中止原因（issue #273/#311）：BoardAbortReason 枚举成员（issue #390 枚举化）
+    abort_reason: BoardAbortReason | None = None
     # 本步是否经历视觉搜索恢复（issue #1809 报告逐步状态用；tray 侧 reobserve / block 侧 find_missing_block）
     recovered: bool = False
     # 复检/承载再测证据帧路径（工包 E 评审修复 SP-3，有序去重前的原始序）：

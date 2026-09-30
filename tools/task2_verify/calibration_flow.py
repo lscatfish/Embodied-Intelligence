@@ -29,8 +29,6 @@ import math
 from pathlib import Path
 from types import SimpleNamespace
 
-from linked_rig_testkit import SUCTION_REST_LENGTH
-
 from embodied_agent.calibration.homography.errors import HomographySessionError
 from embodied_agent.calibration.homography.grid_shapes import resolve_shape
 from embodied_agent.calibration.homography.reachability import max_grid_step_mm
@@ -40,18 +38,14 @@ from embodied_agent.motion.configuration import MotionConfigurationRepository
 from embodied_agent.motion.executor import MotionManager
 from robot_protocol.pose import RobotPose
 from robot_protocol.waypoint_names import TARGET_AREA_OBS
-from simulator.world.entities import PLATE_THICKNESS, BlockColor
-from simulator.world.layout import DEFAULT_BLOCK_HEIGHT
+from simulator.world.entities import BlockColor
 
 # locate 归中推进防御上限；sweep 扫点推进上限（done 语义回归时给清晰错误）
 _LOCATE_MAX_ROUNDS = 20
 _SWEEP_MAX_ROUNDS = 27 * 2
 
-# rig 锚触默认贴偏（基系米）：锚触正上首帧块像贴底缘（TCP 挂装物理必然，锚触
-# 正上时与块摆位无关）——贴偏让块像内移保首帧检出（检出容忍线实测 v≈1956 检出
-# / v≈2002 不检出，4.2mm ≈ 内移 46px）。场景注入 anchor_e_m 时应在调用侧扣除
-# 本偏移（scenarios._e_inject），保证 e_actual 回到场景设计档
-RIG_ANCHOR_BIAS = (-0.004, -0.0014)
+# 前置守卫：绿块（标定块）须在托盘板上（板上底高 ≈0.006 板厚）
+_PLATE_BOTTOM_RANGE = (0.004, 0.008)
 
 
 def _record(recorder, action: str, data: str) -> None:
@@ -74,27 +68,11 @@ async def run_calibration(
     """按生产执行序回放 BJ1 完整标定链；失败路径 cancel 会话后原样重抛。"""
     tmp_path.mkdir(parents=True, exist_ok=True)
     blocks = {block.color: block for block in rig.world.blocks}
-    # 2026-09-29 重基线：标定锚块改青（28mm 无对应槽漆——绿在板上时绿槽漆
-    # 同框触发首帧同色唯一性拒绝；青无槽漆零干扰，标定数学与色无关）
-    green = blocks[BlockColor.CYAN]
-    # 块位姿取物理真值（block_pose = 引擎 body 原点 = 几何中心，含 settle）；
-    # Block.z 登记值与 settle 后物理底不保证同步，断言/锚高都用物理读数。
-    # 2026-09-30：锚块摆台面中部（托盘/源区连线中点——27 扫点模型对两区近似
-    # 内插，消除板心时代源区远外推 10.15mm 偏差），前置断言改台面口径
-    green_pose = rig.world.block_pose(green)
-    cyan_bottom = green_pose.z - green.height / 2.0
+    green = blocks[BlockColor.GREEN]
 
-    assert abs(cyan_bottom) <= 0.002, (
-        f"bj1 标定前置失败：青块底高 {cyan_bottom:.4f} 不在台面范围 ±0.002（台面中部摆位口径）"
+    assert _PLATE_BOTTOM_RANGE[0] <= green.z <= _PLATE_BOTTOM_RANGE[1], (
+        f"bj1 标定前置失败：绿块底高 {green.z:.4f} 不在板上范围 {_PLATE_BOTTOM_RANGE}"
     )
-    # 标定回放段关腕灯（rig 侧世界态，场景段保持开灯）：仿真腕灯在归中偏移帧
-    # 位姿下对绿块顶面打出高光带（V~232/S~14），碎裂绿窗轮廓致四边形检测零命中
-    # ——2026-09-28 探针实证（关灯后同位姿完整检出 67k px）。真机同流程带灯通过
-    # （09-27 上午实机 27 点全绿），系仿真眩光渲染比真机烈的已知分叉，赛后开票
-    # 2026-09-29 重基线终局：仍关灯（近距腕灯高光带把绿块洗白 S~14，哑光贴纸
-    # 后依然复现）；关灯后暗帧 V≈37 靠引导档案窗（V 覆盖 14~114，色相族种子
-    # ±25 余量保证）命中——不再依赖默认阈值。
-    rig.world.toolhead.light_on = False
     for name in ("bj1-tg-down-up", "bj1-tg", "bj1-obj-up", TARGET_AREA_OBS):
         pose = rig.waypoints.get(name)
         assert pose is not None, f"runtime 点位缺失: {name}"
@@ -139,30 +117,12 @@ async def run_calibration(
         # 重标口径（discard_model=False）下粗贴即可——locate 有模型分支会按
         # #1942 锚定对心重贴到模型解算块心并更新会话锚。
         anchor_ref = rig.waypoints.get("bj1-tg-down-up")
-        # 2026-09-29 重基线：锚 = 杯对块心（生产语义——斜角自检的吸附拾取依赖
-        # 杯压在块上；曾试"相机轴对块心"合成锚，locate 首帧居中但拾取落空）。
-        # 首帧块心贴图像短轴边缘是 TCP 挂装横向偏移的物理必然（真机余量 ~4px），
-        # rig 侧靠锚块换青（无同色槽漆）保首帧唯一性，边缘 13px 裁切赌角点门。
-        # 2026-09-30：锚偏置 4.2mm（首帧检出所需最小值）——实测检出容忍线在
-        # 块像 v≈1956（4.2mm 偏置，检出）与 v≈2002（零偏置，不检出）之间；更大
-        # 偏置（9mm）曾致自检 tip 距块心 12.9mm > 吸附窗 9.5mm，但那是无模型
-        # 首标路径的会话锚=手贴锚传递（扫点网格随锚平移 → 模型世界系偏 → 解算
-        # 偏）；重标口径（discard_model=False）下 locate 先走 #1942 锚定对心把锚
-        # 重贴到解算块心正上，偏置不再进扫点/自检——自检 tip 距块心只剩解算
-        # 偏差（<9.5mm 吸附窗）
-        _bias = RIG_ANCHOR_BIAS
-        # 锚触 z = 青块顶 + 杯静止长。块顶 = block_pose().z（几何中心）+ 半高
-        # （block_pose 返回引擎 body 原点=中心，2026-09-30 探针实证：误用
-        # 「中心+全高」多算 8mm → 自检 work_z 杯尖悬空块顶 7.9mm、弹簧零压缩、
-        # 引擎零接触 → GRIP 永不吸附；压深到块顶 0.3mm 即吸附成功）。
-        # anchor["z"] 在模型侧仅作差分基准（t = dz − (plane_touch_z − anchor_touch_z)），
-        # 绝对值变化不影响求解列，唯一消费绝对值的是 selfcheck work_z 下探。
-        anchor_touch_z = green_pose.z + green.height / 2.0 + SUCTION_REST_LENGTH
+        green_pose = rig.world.block_pose(green)
         await rig.robot_service.move_to(
             RobotPose(
-                x=green_pose.x + anchor_e_m[0] + _bias[0],
-                y=green_pose.y + anchor_e_m[1] + _bias[1],
-                z=anchor_touch_z,
+                x=green_pose.x + anchor_e_m[0],
+                y=green_pose.y + anchor_e_m[1],
+                z=anchor_ref.z,
                 qw=anchor_ref.qw,
                 qx=anchor_ref.qx,
                 qy=anchor_ref.qy,
@@ -188,14 +148,12 @@ async def run_calibration(
             shape=resolve_shape("grid3x3"),
         )
         assert max_step_mm is not None, "target obs 自身越出 AUBO 工作半径——示教点位异常"
-        # 2026-09-29 rig：步长上限 55→25——偏移帧步长 ~460px 会把贴 v 轴边缘的锚块
-        # 推出画面（TCP 挂装横向偏移的物理必然）；细网格标定精度无损
-        grid_step_mm = min(math.floor(max_step_mm), 25.0)
+        grid_step_mm = min(math.floor(max_step_mm), 55.0)
         _record(recorder, "grid_step_resolved", f"方形步长 {grid_step_mm}mm（min(可达性 {max_step_mm:.0f}, 帧内 55)）")
 
         started = await sweep.start(
             waypoint=TARGET_AREA_OBS,
-            color="cyan",
+            color="green",
             grid_step_mm=grid_step_mm,
             force=True,
             shape_name="grid3x3",
@@ -253,7 +211,6 @@ async def run_calibration(
     except HomographySessionError:
         await sweep.cancel()
         _record(recorder, "homography_cancelled", "会话错误已取消（不进入 plane）")
-        rig.world.toolhead.light_on = True
         raise
 
     # 操作员动作 2：模拟移块（SimWorld 公开写入口；紫→簇旁空位、绿→台上空位）
@@ -268,14 +225,11 @@ async def run_calibration(
     rig.world.set_block_pose(purple, cluster_local[0] - 0.153, cluster_local[1] - 0.047, 0.2)
     rig.world.set_block_pose(green, cluster_local[0] + 0.05, cluster_local[1] + 0.063, 0.1)
 
-    published = await plane.publish(
-        block_height_mm=DEFAULT_BLOCK_HEIGHT * 1000.0, slot_height_mm=PLATE_THICKNESS * 1000.0
-    )
+    published = await plane.publish(block_height_mm=30.0, slot_height_mm=6.0)
     assert published.get("published") is True, f"plane 未发布: {published}"
 
     stored_after = await asyncio.to_thread(rig.store.load)
     assert stored_after is not None and stored_after.plane_archives is not None, "发布后模型/平面档案缺失"
-    rig.world.toolhead.light_on = True  # 场景段恢复开灯（回放段关灯见函数头注释）
     return {
         "model_fingerprint": finished["fingerprint"],
         "old_fingerprint": stored_before.fingerprint,

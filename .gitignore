@@ -326,5 +326,3 @@ tools/optix_probe/results_production/
 # OptiX PBR 本地测量结果（图片与 JSON/Markdown 仅作一次性证据，不入库）
 tools/optix_probe/results_*/
 .zcodeignore
-# 测试留档：本地临时定位档（AGENTS.md「测试输出必须留档」）
-docs/devlog/*/test-runs/

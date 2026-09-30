@@ -56,7 +56,7 @@ def canonical_angle_from_corners(world_pts: list[tuple[float, float]]) -> float:
 
     正方形 90° 旋转对称：两对平行边各自向量平均得两个方向估计（对边相消即
     角点噪声对消），mod 90 折叠后用 4θ 圆平均合成，消灭 minAreaRect 的 w/h
-    交换歧义（issue #261）。GlobalCameraModel 与板位姿框角的角解算
+    交换歧义（issue #261）。HomographyModel 与 GlobalCameraModel 的角解算
     共用本实现（单一实现纪律，issue #590）。
     """
     edge1 = (

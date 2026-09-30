@@ -23,7 +23,10 @@ from render_testkit import (
     GRAIN_DELTA_VAR_RATIO_MAX,
     GRAIN_DELTA_VAR_RATIO_MIN,
     GRAIN_PATTERN_CORR_MIN,
+    assert_card_quadrant_orientation,
+    asymmetric_card_png,
     grain_anchor_metrics,
+    hover_over_card,
     start_panel_server,
     webgl_available,
 )
@@ -98,9 +101,24 @@ async def test_pt_renderer_contract(pt_renderer) -> None:
     )
 
 
-# 注：任务卡纹理方向断言（#960）已由上方 test_pt_renderer_contract 经共享契约第
-# 7 节（render/contract.py）在同一 pathtrace 引擎锁定，独立用例为同引擎重复已删；
-# raster 引擎的方向断言仍在 test_webgl_renderer（两引擎各跑一次是 #926 设计）。
+@pytest.mark.asyncio
+async def test_pt_card_texture_orientation(pt_renderer) -> None:
+    """任务卡纹理方向（#960 GPU 语义，pathtrace 引擎）：与 raster 测试共用同一
+    四象限不对称 fixture 与摆位 helper（render_testkit 收敛，评审 M6）——PT 场景
+    合并后材质贴图同样不镜像、不倒置（采样断言单一实现者
+    render_testkit.assert_card_quadrant_orientation）。法兰挪到卡上方、结束前恢复
+    契约摆位（顺序无关）。"""
+    import asyncio
+
+    world, _state, capture = pt_renderer
+    original_pose = world.toolhead.flange
+    try:
+        hover_over_card(world, slot_index=1)
+        world.set_card_image(1, asymmetric_card_png())
+        image = await asyncio.to_thread(capture.render)
+        assert_card_quadrant_orientation(image, world, slot_index=1, label="webgl/pathtrace/card")
+    finally:
+        world.move_flange(original_pose)
 
 
 # 曝光增益语义锚（#1414，与 OptiX 侧同阈值口径）：接线语义断言——exposure 提升

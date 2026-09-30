@@ -29,12 +29,10 @@ from robot_protocol.pose import (
 )
 from simulator.config.mount import ToolheadMount
 from simulator.world.entities import BlockColor
-from simulator.world.layout import DEFAULT_BLOCK_HEIGHT, default_world
-from simulator.world.spring import SUCTION_REST_LENGTH
+from simulator.world.layout import default_world
 from simulator.world.world import SimWorld
 
-# 立方块高（显式覆盖 0.03 保持立方体宽=高几何——默认块高已改实测 16mm 非立方，
-# 本测试锁倾斜沉降机理需立方几何）；台面空位（避默认块簇/托盘/台缘）
+# 立方块高（#1816 默认等高 30mm）；台面空位（避默认块簇/托盘/台缘）
 _BLOCK_HEIGHT_M = 0.03
 _TABLE_LOCAL_XY = (0.1, -0.4)
 _TOL_MM = 0.05
@@ -120,36 +118,29 @@ def test_grip_with_tilted_cup_aligns_block_to_cup_face() -> None:
 
 def test_tilted_grip_carry_settles_half_height_shift() -> None:
     """全链条（#1939）：歪杯吸附 → 携带（不旋腕，隔离锥摆）→ 干净位释放 →
-    沉降位移 ≈ 块半高×sin(2.4°)（默认块高 16mm 口径 ≈ 0.33mm——机理锁；
-    30mm 立方时代曾对应实机公共底噪 0.65mm，16mm 实测块高下底噪归因待重测）。"""
+    沉降位移 ≈ 块半高×sin(2.4°) ≈ 0.63mm——实机公共底噪的仿真再现。"""
     world = default_world(mount=ToolheadMount(suction_tilt_sx=math.radians(2.4)))
     block = next(b for b in world.blocks if b.color is BlockColor.BLUE)
     bx, by = world.table_to_base(block.x, block.y)
     _descend_to(world, bx, by, GRIP_Z)
     assert world.grip() is block
-    # 业务包络内的两种放置高度：贴放（任务放置 z 语义：块顶 0.016 + 静止长 0.06）
+    target_x, target_y = -0.10, 0.10  # 干净放置目标（工作台系）
+    tx, ty = world.table_to_base(target_x, target_y)
+    # 业务包络内的两种放置高度：贴放（任务放置 z 语义：块顶 0.03 + 静止长 0.06）
     # 与自检舞步压深 4mm（SELF_CHECK_PRESS_M）。「沿杆推」假动作 = 压深×sinτ
     # （20mm 深压 → 0.83mm，实机被密封唇剪切顺从吸收、从未观测；业务最深
     # 4mm → ≈0.12mm）——释放须落在 (h/2)sinτ 邻域，超出即「泵关脱附失效」
-    # （解焊后法兰抬离压缩量+余量，杯唇离面，块只受重力沉降）。
-    # 每轮换新目标位独立测量（相对本轮目标）：沉降定向同侧且重吸不回中（焊接保持
-    # 相对偏移），固定目标下第二轮起为累计值 ≈ 2×单轮，会跨轮叠加稀释断言
-    rounds = (
-        ((-0.10, 0.10), DEFAULT_BLOCK_HEIGHT + SUCTION_REST_LENGTH),
-        ((-0.05, 0.10), DEFAULT_BLOCK_HEIGHT + SUCTION_REST_LENGTH - 0.004),
-    )
-    for (target_x, target_y), place_z in rounds:
-        tx, ty = world.table_to_base(target_x, target_y)
+    # （解焊后法兰抬离压缩量+余量，杯唇离面，块只受重力沉降）
+    for place_z in (GRIP_Z + 0.02, GRIP_Z + 0.016):
         _descend_to(world, tx, ty, place_z)
         assert world.release() is not None
         world.step(3000)
         shift = math.hypot(block.x - target_x, block.y - target_y) * 1000
-        expected = (DEFAULT_BLOCK_HEIGHT / 2) * math.sin(math.radians(2.4)) * 1000
-        # 下限区分「真沉降」与引擎噪声（~0.03mm）；压深轮 0.27mm 贴近 0.2 下限属正常
-        assert _TOL_MM * 4 <= shift <= expected + 0.35, (
+        expected = (_BLOCK_HEIGHT_M / 2) * math.sin(math.radians(2.4)) * 1000
+        assert _TOL_MM * 6 <= shift <= expected + 0.35, (
             f"放置法兰 z={place_z:.3f} 沉降位移 {shift:.2f}mm 偏离机理预测 {expected:.2f}mm"
             "（沿杆推假动作回归——泵关脱附失效）"
         )
-        # 在本轮目标位上重新吸附做第二档高度
+        # 重新吸附回位做第二档高度（回到抓取位再吸）
         _descend_to(world, tx, ty, GRIP_Z)
         assert world.grip() is block

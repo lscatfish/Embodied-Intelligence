@@ -7,7 +7,6 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from embodied_agent.agent.state import AgentState
-from embodied_agent.ai.models import AssemblyResult, IntentResult, SceneResult
 
 if TYPE_CHECKING:
     # 仅类型标注引用（TaskActivity 定义在 tasks/task_activity.py，叶模块）；
@@ -66,24 +65,6 @@ class GuiProtocol(Protocol):
     def push_log(self, entry: dict) -> None: ...
 
     def begin_task_image_session(self, task_kind: str) -> None: ...
-
-
-@runtime_checkable
-class AIProtocol(Protocol):
-    """Agent 端大模型客户端接口（AIClient 与双端点对冲 HedgedAIClient 均满足）。"""
-
-    @property
-    def model_name(self) -> str: ...
-
-    async def recognize_intent(self, text: str) -> IntentResult: ...
-    async def analyze_scene(self, image_path: str) -> SceneResult: ...
-    async def parse_assembly(self, image_path: str) -> AssemblyResult: ...
-    async def probe(self) -> bool: ...
-    async def close(self) -> None: ...
-
-    def apply_config(
-        self, *, base_url: str, model: str, max_tokens: int, temperature: float, timeout_s: float, api_key: str
-    ) -> None: ...
 
 
 @runtime_checkable

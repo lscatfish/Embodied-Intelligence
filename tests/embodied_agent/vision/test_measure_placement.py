@@ -33,19 +33,11 @@ class _ScriptedMeasureBackend(OpenCVDetectBackend):
     slot_block_top 存档值可注入（None = 未标定窗口期，落槽测量走估高平面）。
     """
 
-    def __init__(
-        self,
-        frames: list[list[VisionObject]],
-        *,
-        slot_block_top_touch_z: float | None = None,
-        default_hit: VisionObject | None = None,
-    ):
+    def __init__(self, frames: list[list[VisionObject]], *, slot_block_top_touch_z: float | None = None):
         self._frames = list(frames)
         self.calls = 0
         self.planes: list[str | None] = []
         self._slot_block_top_touch_z = slot_block_top_touch_z
-        self._default_hit = default_hit  # 默认阈值回退命中候选（None = 回退无果）
-        self.default_prior_calls = 0
 
     def slot_block_top_touch_z(self) -> float | None:
         return self._slot_block_top_touch_z
@@ -72,17 +64,6 @@ class _ScriptedMeasureBackend(OpenCVDetectBackend):
             detections=[{"center_u": 0.0, "center_v": 0.0} for _ in objects],
             image_path="/fake/evidence.jpg",
             plane=plane,
-        )
-
-    async def detect_placement_default_prior(self, block_color, waypoint, capture_pose, *, plane_touch_z, image_path):
-        self.default_prior_calls += 1
-        if self._default_hit is None:
-            return None
-        return OpenCVDetectionBatch(
-            objects=[self._default_hit],
-            detections=[{"center_u": 0.0, "center_v": 0.0}],
-            image_path=image_path,
-            plane=PLANE_SLOT_BLOCK_TOP,
         )
 
 
@@ -179,24 +160,6 @@ class TestMeasurePlacement:
         assert result.failure is None
         assert result.measured is obj
         assert backend.calls == 2
-
-    @pytest.mark.asyncio
-    async def test_empty_profile_recovers_via_default_prior(self):
-        """空检出 → 默认阈值回退命中（唯一候选）→ 复检通过（2026-09-27 紫块事故族）。
-
-        档案贴边空检出不再直接 not_detected：同帧默认范围再认一次，唯一候选
-        采纳、留 default_prior_fallback 痕。"""
-        obj = VisionObject(x=0.402, y=0.199, z=0.06, angle=1.0)
-        backend = _ScriptedMeasureBackend([[]], slot_block_top_touch_z=0.06, default_hit=obj)
-        recorder = _LogRecorder()
-        result = await VisionService(None, backend, logger=recorder).measure_placement(
-            EN_RED, _POSE, waypoint=TARGET_AREA_OBS, expected_xy=_EXPECTED
-        )
-        assert result.failure is None
-        assert result.measured is obj
-        assert backend.default_prior_calls == 1
-        assert backend.calls == 1  # 同帧复检，不重拍
-        assert any(action == "default_prior_fallback" for _m, action, _msg in recorder.lines)
 
     @pytest.mark.asyncio
     async def test_both_frames_empty_is_not_detected(self):

@@ -35,7 +35,7 @@ def color_app(tmp_path):
     img = np.zeros((480, 640, 3), dtype=np.uint8)
     img[:] = (40, 40, 40)
     cv2.rectangle(img, (290, 210), (350, 270), (0, 0, 220), -1)  # 红
-    cv2.rectangle(img, (490, 360), (550, 420), (200, 90, 37), -1)  # 蓝（HSV≈112，2026-09-27 实机蓝窗内）
+    cv2.rectangle(img, (490, 360), (550, 420), (220, 100, 0), -1)  # 蓝
     cv2.rectangle(img, (60, 400), (120, 460), (255, 255, 0), -1)  # 青 BGR(255,255,0)→H90
     # 棕 48×48px（BGR(42,42,165)→H0/S190/V165）：色相与 RED 同族会同时命中 RED/BROWN
     # 阈值、被标为 RED 猜测——尺寸改小模拟 28mm 尺寸差，让面积断言可区分真红块与棕块
@@ -276,7 +276,7 @@ class TestUserAssertionSampling:
     """用户断言制入库（#1871）：废除 #1864 默认域跨色拦截——申什么色就存什么色，
     串色防护由检出端跨色仲裁承担（test_color_arbitration.py 锁定）。"""
 
-    _BLUE_RECT = [486, 356, 68, 68]  # fixture 图右下蓝块（BGR(200,90,37) → H≈112，落 BLUE 默认域）
+    _BLUE_RECT = [486, 356, 68, 68]  # fixture 图右下蓝块（BGR(220,100,0) → H≈106，落 BLUE 默认域）
 
     def test_sample_declared_color_saved(self, color_app):
         """蓝块框成蓝色：照常入库。"""

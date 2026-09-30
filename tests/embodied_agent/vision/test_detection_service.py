@@ -15,10 +15,10 @@ from embodied_agent.vision.opencv.detection_service import DetectionService, Sea
 
 
 def _make_image(extra_fragment: bool = True) -> np.ndarray:
-    """灰底 + 蓝色块 60px（HSV=112,180,128——2026-09-27 默认表重标后取实机蓝窗内）+ 可选同色碎片 12px。"""
+    """灰底 + 蓝色块 60px（HSV≈107,180,128）+ 可选同色碎片 12px。"""
     img = np.zeros((480, 640, 3), dtype=np.uint8)
     img[:] = (40, 40, 40)
-    bgr = tuple(int(v) for v in cv2.cvtColor(np.uint8([[(112, 180, 128)]]), cv2.COLOR_HSV2BGR)[0, 0])
+    bgr = tuple(int(v) for v in cv2.cvtColor(np.uint8([[(107, 180, 128)]]), cv2.COLOR_HSV2BGR)[0, 0])
     cv2.rectangle(img, (290, 210), (350, 270), bgr, -1)
     if extra_fragment:
         cv2.rectangle(img, (94, 94), (106, 106), bgr, -1)
@@ -163,7 +163,7 @@ class TestFindCandidatesMixedEdge:
         _fill_square(img, 140, 140, 60, _hsv_bgr(0, 200, 220))  # RED 30mm，掩码碎
         _fill_square(img, 260, 140, 60, _hsv_bgr(110, 180, 255))  # BLUE 30mm，掩码碎
         _fill_square(img, 380, 140, 60, _hsv_bgr(60, 180, 200))  # GREEN 30mm，掩码碎
-        _fill_square(img, 140, 380, 68, _hsv_bgr(160, 120, 200))  # PINK 28mm，掩码实
+        _fill_square(img, 140, 380, 68, _hsv_bgr(172, 120, 200))  # PINK 28mm，掩码实
         candidates = self._service(tmp_path).find_candidates(img)
         centers = {(round(c["center_u"]), round(c["center_v"])) for c in candidates}
         pink = next((c for c in candidates if (round(c["center_u"]), round(c["center_v"])) == (140, 380)), None)
@@ -270,12 +270,10 @@ class TestDetectMulti:
 class TestDetectMultiStaleProfile:
     """多色入口保留 #193 旁路告警：档案空检出但默认阈值能检出时告警，只告警不回退。"""
 
-    def test_stale_profile_warns_and_falls_back_to_default(self, tmp_path, sink):
-        """过期档案：告警请重标 + 默认阈值兜底检出（2026-09-28 用户裁决对齐标定页
-        语义，取代旧「锁死空检」裁决；下游先验/唯一性门继续把关）。"""
-        service = _stale_service(tmp_path)  # 蓝块画面 + 蓝 Hue 漂移档案（档案必空检）
+    def test_stale_profile_warns_and_does_not_fallback(self, tmp_path, sink):
+        service = _stale_service(tmp_path)  # 蓝块画面 + 蓝 Hue 漂移档案（必空检）
         via_multi = service.detect_multi(_make_image(extra_fragment=False), [EN_BLUE], "wp1")
-        assert via_multi[EN_BLUE][0] != []  # 默认表兜底检出蓝块
+        assert via_multi[EN_BLUE][0] == []  # 档案锁死，不回退默认阈值参与业务
         assert via_multi[EN_BLUE][1] == "calibrated"
         warnings = [r for r in sink.records if r[1] == "color_profile_suspect_stale"]
         assert len(warnings) == 1
@@ -317,11 +315,11 @@ def _stale_service(tmp_path) -> DetectionService:
 class TestStaleProfileWarning:
     """档案疑似过期告警（issue #193）：档案空检出但默认阈值能检出时告警，只告警不回退。"""
 
-    def test_stale_profile_warns_and_falls_back_to_default(self, tmp_path, sink):
-        """过期档案：告警 + 默认兜底检出（2026-09-28 裁决，见 detect_multi 版注释）。"""
+    def test_stale_profile_warns_and_does_not_fallback(self, tmp_path, sink):
+        """过期档案：检出仍为空（锁死语义不变），同时记 warning 告警请重新标定。"""
         service = _stale_service(tmp_path)
         dets, status = service.detect(_make_image(extra_fragment=False), EN_BLUE, "wp1")
-        assert dets != []  # 默认表兜底检出
+        assert dets == []  # 不回退默认阈值参与业务
         assert status == "calibrated"
         warnings = [r for r in sink.records if r[1] == "color_profile_suspect_stale"]
         assert len(warnings) == 1

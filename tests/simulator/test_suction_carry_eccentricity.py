@@ -4,8 +4,7 @@
 实机机理（用户 2026-09-25 现场澄清）：贴块吸附时居中，携带中腕部大旋转
 （斜放块 → 槽角，Δyaw 40°+）过程中产生偏心——倾斜吸盘体随腕部旋转做锥摆，
 焊接锁定抓取瞬间的相对位姿，块被锥摆弦长拖偏后释放。simulator.yaml
-`suction.tilt_sx`（效应标定 4.0°——2026-09-27 块高 16mm 口径重标，按实机黄块事件
-+1.2mm@Δ41° 复现）驱动本
+`suction.tilt_sx`（效应标定 2.4°，按实机黄块事件 +1.2mm@Δ41° 复现）驱动本
 行为；本测试锁物理链路（纯引擎，无渲染）：
 
 - tilt=0 对照：携带旋转不产生偏心（焊接刚接、轴无倾）；
@@ -57,16 +56,16 @@ def test_no_tilt_no_carry_eccentricity() -> None:
 
 
 def test_tilt_carry_eccentricity_scales_with_tilt() -> None:
-    """tilt≠0：携带旋转偏心随倾角单调增大，效应标定值（4.0°→Δ41°≈1.2mm）落带内。
+    """tilt≠0：携带旋转偏心随倾角单调增大，效应标定值（2.4°→Δ41°≈1.2mm）落带内。
 
     带 ±0.4mm 容差：物理引擎接触/沉降随机源（世界级微扰）与压缩量差使弦长
     逐次有抖动；带宽锁的是量级与单调性，非逐位。
     """
-    walk_small = math.hypot(*_carry_release_walk_mm(math.radians(3.0))[:2])
-    walk_calib = math.hypot(*_carry_release_walk_mm(math.radians(4.0))[:2])
-    walk_large = math.hypot(*_carry_release_walk_mm(math.radians(5.0))[:2])
+    walk_small = math.hypot(*_carry_release_walk_mm(math.radians(1.63))[:2])
+    walk_calib = math.hypot(*_carry_release_walk_mm(math.radians(2.4))[:2])
+    walk_large = math.hypot(*_carry_release_walk_mm(math.radians(3.0))[:2])
     assert walk_small < walk_calib < walk_large, (
-        f"偏心不随倾角单调：3.0°→{walk_small:.2f}mm 4.0°→{walk_calib:.2f}mm 5.0°→{walk_large:.2f}mm"
+        f"偏心不随倾角单调：1.63°→{walk_small:.2f}mm 2.4°→{walk_calib:.2f}mm 3.0°→{walk_large:.2f}mm"
     )
-    # simulator.yaml 效应标定锚：4.0°（16mm 块高重标）@ Δ41° ≈ 实机黄块事件 +1.2mm（#1937）
-    assert 0.8 <= walk_calib <= 1.6, f"效应标定量级漂移：4.0°→{walk_calib:.2f}mm（期望 ≈1.2mm）"
+    # simulator.yaml 效应标定锚：2.4° @ Δ41° ≈ 实机黄块事件 +1.2mm（#1937）
+    assert 0.8 <= walk_calib <= 1.6, f"效应标定量级漂移：2.4°→{walk_calib:.2f}mm（期望 ≈1.2mm）"

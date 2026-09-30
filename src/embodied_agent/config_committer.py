@@ -78,12 +78,6 @@ _RESTART = (
     "vision_capture_cmd",
     "ai_card_mode",  # 构造期注入 AIClient（部署级，GUI 不编辑）；改模式需重启
     "ai_thinking_disabled",
-    # 双端点延迟对冲（部署级，构造期注入 HedgedAIClient，重启生效）
-    "ai_hedge_enabled",
-    "ai_secondary_base_url",
-    "ai_secondary_model",
-    "ai_secondary_api_key",
-    "ai_hedge_delay_s",
     "vm_protocol",
     "mvs_python_path",
     "mvs_camera_serial",

@@ -106,3 +106,38 @@ def test_save_line_width_writes_active_profile_and_reload_restores(rig, tmp_path
     client.post("/api/tray-print/line-width", json={"ring_line_width": 0.0005})
     assert client.post("/api/tray-print/line-width/reload").status_code == 200
     assert state.view().tray_line_width == pytest.approx(0.0003)
+
+
+def test_save_line_width_preserves_other_profile_sections(rig, tmp_path) -> None:
+    """保存只覆盖线宽节（ProfileStore.merge_into_active 读-改-写）：档案畸变/材质/预留节原值保留。"""
+    from dataclasses import replace
+
+    store = ProfileStore(tmp_path / "sim_profiles")
+    state, client = rig
+    custom = replace(
+        default_profile(),
+        camera={
+            "focal": {},
+            "distortion": {"k1": 0.12, "k2": -0.03, "p1": 0.0, "p2": 0.0, "k3": 0.05},
+            "exposure": 1.0,
+            "grain": 0.012,
+            "horizontal_fov_deg": 65.0,
+        },
+        materials={"table": "white_paper", "tray_board": "tray_default"},
+        blocks={"red": {"height": 0.03}},
+    )
+    store.save(DEFAULT_PROFILE_NAME, custom)
+    client.post("/api/tray-print/line-width", json={"ring_line_width": 0.0004})
+    assert client.post("/api/tray-print/line-width/save").status_code == 200
+    profile = store.load_data(DEFAULT_PROFILE_NAME)
+    assert profile.camera["distortion"] == {
+        "k1": pytest.approx(0.12),
+        "k2": pytest.approx(-0.03),
+        "p1": 0.0,
+        "p2": 0.0,
+        "k3": pytest.approx(0.05),
+    }
+    assert profile.camera["horizontal_fov_deg"] == pytest.approx(65.0)  # 未被线宽合并覆盖
+    assert profile.tray_print["ring_line_width"] == pytest.approx(0.0004)
+    assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
+    assert dict(profile.blocks["red"]) == {"height": 0.03}

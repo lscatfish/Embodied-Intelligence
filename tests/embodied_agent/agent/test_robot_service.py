@@ -883,6 +883,11 @@ class TestSuctionSettle:
         t_ascend = next(t for n, t in events if n == "ascend")
         assert t_grip is not None and t_ascend - t_grip >= 0.05
 
+    def test_settle_defaults_cover_physical_delay(self, config):
+        """默认 settle：release 1.5s（残压泄放，叠加 Lua 端 0.5s 盲等共 2.0s）、grip 0.5s。"""
+        assert config.release_settle_s == 1.5
+        assert config.grip_settle_s == 0.5
+
 
 class TestResetChecked:
     """严格复位（工包 F，issue #1815）：回执校验链，任一环节失败不清闩。"""

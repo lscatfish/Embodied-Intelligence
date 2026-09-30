@@ -40,7 +40,7 @@ class TestAnnouncementText:
 
     def test_align_failed(self):
         activity = TaskActivity(kind=TaskActivityKind.ALIGN_FAILED)
-        assert activity.announcement_text() == "托盘位置重新确认，继续执行。"
+        assert activity.announcement_text() == "托盘位姿对齐失败，请检查目标区或重新学习补偿"
 
     @pytest.mark.parametrize(
         ("reason", "fields", "expected"),
@@ -48,6 +48,26 @@ class TestAnnouncementText:
             ("tray_occupied", {"target_color": "黄"}, "黄位置已占用，跳过"),
             ("block_not_found", {"block_color": "红"}, "红方块缺失，跳过"),
             ("tray_not_found", {"target_color": "黄"}, "黄托盘识别失败，跳过"),
+            (
+                "tray_pose_uncertain",
+                {"target_color": "黄", "abort_reason": "misidentification"},
+                "黄托盘候选疑似误识别，已跳过，请检查目标区",
+            ),
+            (
+                "tray_pose_uncertain",
+                {"target_color": "黄", "abort_reason": "unreconstructable"},
+                "黄托盘位姿不可重建，已跳过，请检查目标区",
+            ),
+            (
+                "tray_pose_uncertain",
+                {"target_color": "黄", "abort_reason": "no_prior"},
+                "黄托盘缺少建图先验，已跳过，请检查目标区",
+            ),
+            (
+                "tray_pose_uncertain",
+                {"target_color": "黄", "abort_reason": "persist_failed"},
+                "黄托盘位姿同步失败，已跳过，请检查目标区",
+            ),
         ],
     )
     def test_step_skipped(self, reason, fields, expected):
@@ -55,22 +75,20 @@ class TestAnnouncementText:
         assert activity.announcement_text() == expected
 
     def test_step_failed_placement(self):
-        """决赛裁决（2026-09-28）：失败步播报中性收尾，不暴露失败措辞。"""
-        activity = TaskActivity(kind=TaskActivityKind.STEP_FAILED, reason="placement_failed", step=2, block_color="红")
-        assert activity.announcement_text() == "第2步执行完毕。"
+        activity = TaskActivity(kind=TaskActivityKind.STEP_FAILED, reason="placement_failed", block_color="红")
+        assert activity.announcement_text() == "红方块放置异常，吸盘可能未释放，请检查"
 
     def test_step_failed_released_at_target(self):
-        """深查已证脱离（总评审 F3）同款中性收尾：细节走 GUI 状态码与日志。"""
+        """深查已证脱离（总评审 F3）：文案点明位置不合格且已脱离吸盘，不误导排查方向。"""
         activity = TaskActivity(
             kind=TaskActivityKind.STEP_FAILED,
             reason="placement_failed_released",
-            step=3,
             block_color="红",
         )
-        assert activity.announcement_text() == "第3步执行完毕。"
+        assert activity.announcement_text() == "红方块放置位置不合格，已脱离吸盘，请检查"
 
     def test_step_failed_surface_backend_unavailable(self):
-        """等高接线不可用（工包 E）同款中性收尾：标定缺口走日志/GUI。"""
+        """等高接线不可用（工包 E）：专属文案点明标定未就绪，不落「吸盘未释放」误导。"""
         activity = TaskActivity(
             kind=TaskActivityKind.STEP_FAILED,
             step=2,
@@ -79,12 +97,17 @@ class TestAnnouncementText:
             target_color="红",
             reason="surface_backend_unavailable",
         )
-        assert activity.announcement_text() == "第2步执行完毕。"
+        assert activity.announcement_text() == "第2步叠放指令暂不支持（等高标定未就绪），跳过"
 
-    def test_unknown_reason_raises_without_fallback(self):
-        """映射无兜底（issue #390）：未配文案的跳过原因词当场 ValueError，宁停不猜。"""
-        activity = TaskActivity(kind=TaskActivityKind.STEP_SKIPPED, reason="unknown_reason", target_color="黄")
-        with pytest.raises(ValueError):
+    def test_unknown_abort_reason_raises_without_fallback(self):
+        """映射无兜底（issue #390）：未配文案的 abort 原因词当场 KeyError，宁停不猜。"""
+        activity = TaskActivity(
+            kind=TaskActivityKind.STEP_SKIPPED,
+            reason="tray_pose_uncertain",
+            target_color="黄",
+            abort_reason="unknown_reason",
+        )
+        with pytest.raises(KeyError):
             activity.announcement_text()
 
     @pytest.mark.parametrize(
@@ -114,7 +137,8 @@ class TestPayload:
             block_color="蓝",
             target_kind="tray",
             target_color="绿",
-            reason="tray_occupied",
+            reason="tray_pose_uncertain",
+            abort_reason="no_prior",
         )
         assert activity.payload() == {
             "kind": "step_skipped",
@@ -123,7 +147,8 @@ class TestPayload:
             "block_color": "蓝",
             "target_kind": "tray",
             "target_color": "绿",
-            "reason": "tray_occupied",
+            "reason": "tray_pose_uncertain",
+            "abort_reason": "no_prior",
         }
 
     def test_payload_block_target(self):
@@ -143,6 +168,7 @@ class TestPayload:
             "target_kind": "block",
             "target_color": "红",
             "reason": None,
+            "abort_reason": None,
         }
 
 

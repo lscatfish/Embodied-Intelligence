@@ -143,10 +143,11 @@ REMATERIALIZE_SETTLE_STEPS = 500
 YAW_STEP_STOPS = frozenset({5.0, -5.0, 45.0, -45.0})
 # 骑板方块判定容差（米，issue #549）：「方块底面贴板面」判定的 z 容差——方块静置板面时
 # z 精确等于 Plate.thickness（引擎位姿投影），容差只吸收引擎微小浮点/沉降噪声（实测
-# ~1e-5 级）。注意该容差必须小于板厚：台面方块底面 z=0 与板面差仅 plate.thickness
-# = 2.6mm（2026-09-27 实测），容差越过板厚即把台面方块误收成骑板；取 1e-3 =
-# 噪声的 100 倍吸收、距台面判别边界留 1.6mm 裕度（旧值 5e-3 配 6mm 板厚退役）。
-TRAY_RIDE_Z_TOL = 1e-3
+# ~1e-5 级）。注意该容差紧贴板面/台面判别边界：台面方块底面 z=0 与板面差仅
+# plate.thickness = 6mm，5e-3 距台面只留 1mm 裕度（不是 6mm>>5mm）；取 5e-3 是
+# 「噪声充分吸收（≫1e-5）且不越 1mm 边界」的折中——改 plate.thickness 或调大容差
+# 时须防误收台面方块。
+TRAY_RIDE_Z_TOL = 5e-3
 # 翻倒判定容差（弧度，issue #1091）：`set_block_pose` 依引擎 roll/pitch 判断方块是否翻倒
 # ——直立块 roll/pitch ≈ 0（引擎噪声 ~1e-6），躺倒块（落面接触）roll 或 pitch = ±π/2；
 # 1e-3 清晰分隔两态且余量充足（距直立 >0.05° 即视为翻倒）。翻倒方块拖拽保持姿态
@@ -486,7 +487,7 @@ class SimWorld:
 
         按整块 footprint 与板矩形是否相交判定（issue #1092）：方块中心在板外但
         footprint 压住板边时，底面写板面高度而非台面 0——此前点判定把压边方块写
-        z=0，与板体（占 z∈[0, thickness]）穿透整个板厚，物理沉降把方块横向弹开。
+        z=0，与板体（占 z∈[0, thickness]）穿透 6mm，物理沉降把方块横向弹开 ~25mm。
         相交判定 = 方块四角（自身 yaw 旋转）任一在板矩形内，或板四角任一在方块
         footprint 内（板角顶入方块底面的反向构型）；小方块 vs 大板下该组条件完备
         （十字交叉构型要求板边穿过整个方块，几何上不可达）。
@@ -1526,8 +1527,7 @@ class SimWorld:
                     "x": self.tray.x,
                     "y": self.tray.y,
                     "yaw": self.tray.yaw,
-                    "slot_pitch": self.tray.pitch_x,
-                    "slot_pitch_y": self.tray.pitch_y,
+                    "slot_pitch": self.tray.pitch,
                     "slots": [
                         {"color": color.value, "x": xy[0], "y": xy[1]} for color, xy in self.tray.slot_centers().items()
                     ],
@@ -1604,8 +1604,7 @@ class SimWorld:
                 x=self.tray.x,
                 y=self.tray.y,
                 yaw=self.tray.yaw,
-                pitch_x=self.tray.pitch_x,
-                pitch_y=self.tray.pitch_y,
+                pitch=self.tray.pitch,
                 slots=tuple((color.value, xy[0], xy[1]) for color, xy in self.tray.slot_centers().items()),
                 pose3d=(tray_bx, tray_by, plate.thickness / 2.0, tray_qw, tray_qx, tray_qy, tray_qz),
             ),
