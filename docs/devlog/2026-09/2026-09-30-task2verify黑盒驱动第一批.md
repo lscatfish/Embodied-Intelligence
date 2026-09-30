@@ -86,3 +86,9 @@
 **CLI 进程全部不吸**：面板 grip 与 TCP GRIP、压 2~8mm、16/30mm、30s 长等待（排除 ticker 速度）——同代码同参数同序列。
 
 **下一层**（下轮直取）：①TCP MOVEJ 参数格式（回显 ? 分隔——robot client 协议构造待 grep，修后 TCP 路径重测）；②uvicorn 线程池里 mujoco mjData 跨线程读 contacts 的可靠性（CLI=多线程服务、进程内=单线程——高度怀疑线程上下文使 contacts() 读到空）；③复现脚本双份已在本节（进程内版/CLI 版）。
+
+## 吸附之谜第五轮：TCP 通路打通（2026-09-30 深夜 2）
+
+**TCP 全格式命令吸附成功**（CLI 进程、1s）：`MOVEJ,x,y,z,qw,qx,qy,qz,GEAR`（逗号分隔+末尾速度档，robot client _send_motion 口径）+ `GRIP` → cyan 吸附。面板 arm/goto+面板 grip 同场景不吸（进程级差异：uvicorn 线程下引擎杯位不落；进程内同序列全正常——深层机理留查）。
+
+驱动贴锚已改 TCP 路径（_tcp_arm_cmds）。**剩余最后一厘米**：selfcheck 会话内部的吸附仍杠杆不足（0.044）——贴锚 z 深浅（-2/-6mm）不影响 → selfcheck 流程自身的工具 z 链与贴锚 z 无关（对心后的会话位姿），下轮读 sweep.py selfcheck 段的 GRIP 前位姿即解。

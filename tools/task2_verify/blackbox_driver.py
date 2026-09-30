@@ -322,6 +322,20 @@ def _sample_colors() -> None:
         print(f"[color] {waypoint} 采样 {hit}/6 色", flush=True)
 
 
+def _tcp_arm_cmds(cmds: list[tuple[str, float]]) -> None:
+    """机械臂 TCP 直发（MOVEJ,x,y,z,qw,qx,qy,qz,GEAR / GRIP，CRLF）。"""
+    import socket as _socket
+
+    s = _socket.create_connection((SIM_HOST, SIM_ROBOT_PORT), timeout=10)
+    try:
+        for line, wait in cmds:
+            s.sendall((line + "\r\n").encode())
+            time.sleep(wait)
+            s.recv(4096)
+    finally:
+        s.close()
+
+
 def _touch_anchor() -> None:
     """贴锚（生产标定 start 的人工前置，issue #1863）+ 锚块摆位。
 
@@ -333,15 +347,16 @@ def _touch_anchor() -> None:
     view = _http_json(f"{panel}/api/panel/view", timeout=5.0)
     green = next(b for b in view["blocks"] if b["color"].upper() == "CYAN")["pose3d"]
     touch_z = (
-        green["z"] + 0.008 + 0.06 - 0.002
+        green["z"] + 0.008 + 0.06 - 0.006
     )  # 块心+半高 8mm（块高 16mm）+吸盘静止长 60mm-预压 2mm
-    # 偏心贴（rig RIG_ANCHOR_BIAS 同款 + 生产语义"顶面任意位置无需对心"）：
-    # 正心贴时杯口全盖块顶 → locate 检不出锚块（块高 30mm 轮实证）
-    _http_json(
-        f"{panel}/api/arm/goto",
-        payload={"x": green["x"] - 0.004, "y": green["y"] - 0.0014, "z": touch_z, "rx": 0, "ry": 0, "rz": 180},
-        timeout=60.0,
-    )
+    # TCP 运动路径贴锚（偏心 rig RIG_ANCHOR_BIAS 同款）：面板 arm/goto 路径
+    # 不产生吸附接触（uvicorn 线程下引擎杯位不落，进程内等效路径正常——进程
+    # 级差异），TCP 插值路径 1s 吸附成功实证；标定会话自身走 agent TCP 同路
+    ax, ay = green["x"] - 0.004, green["y"] - 0.0014
+    _tcp_arm_cmds([
+        (f"MOVEJ,{ax:.5f},{ay:.5f},{touch_z + 0.03:.5f},0,1,0,0,FAST", 3.0),
+        (f"MOVEJ,{ax:.5f},{ay:.5f},{touch_z:.5f},0,1,0,0,FAST", 3.0),
+    ])
     print(f"[anchor] 吸盘已贴青块（板心锚位）顶面 ({green['x']:.3f},{green['y']:.3f},{touch_z:.3f})", flush=True)
 
 
