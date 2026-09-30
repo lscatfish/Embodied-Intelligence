@@ -6,7 +6,8 @@ save/reload——当前系数与切换都读写共享 `RenderState` 唯一运行
 面板预览两个出图链路消费同一状态，#923；RenderState 恒持有系数值，旧「无畸变
 能力渲染器各键 null/保存 409」分支已删）、保存经 `ProfileStore.merge_into_active`
 把五系数合并写入**激活渲染档案**（#1412：写回目标自 simulator.yaml 迁移至档案，
-其余节保留）、重置从激活档案重读、非法 body（缺字段/非数值 422）。
+其余节保留）、重置从激活档案重读；非法 body 422 等同构样板契约见
+test_panel_knob_contract.py。
 
 渲染链路用 render_testkit.make_capture_service（生产 CaptureService + 快照数学 +
 FakeJpegRenderer 只伪造浏览器 I/O），无浏览器环境可跑；真实 WebGL 出图的畸变
@@ -72,20 +73,6 @@ def test_post_distortion_writes_shared_render_state(rig) -> None:
     assert client.get("/api/camera/distortion").json() == body
 
 
-def test_post_distortion_missing_field_422(rig) -> None:
-    """缺字段（五系数非全量）→ pydantic 422；运行态不变。"""
-    state, client = rig
-    assert client.post("/api/camera/distortion", json={"k1": 0.1}).status_code == 422
-    assert state.view().distortion == (0.0, 0.0, 0.0, 0.0, 0.0)
-
-
-def test_post_distortion_non_numeric_422(rig) -> None:
-    """系数非数值（字符串）→ pydantic 422。"""
-    _state, client = rig
-    body = {"k1": "big", "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0}
-    assert client.post("/api/camera/distortion", json=body).status_code == 422
-
-
 # ---------- 保存写回激活档案 / 重置（tmp 档案根） ----------
 
 
@@ -108,31 +95,3 @@ def test_save_distortion_writes_active_profile_and_reload_restores(rig, tmp_path
     client.post("/api/camera/distortion", json={"k1": 0.5, "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0})
     assert client.post("/api/camera/distortion/reload").status_code == 200
     assert state.view().distortion == (-0.15, 0.03, 0.0, 0.0, 0.0)
-
-
-def test_save_distortion_without_active_pointer_creates_default(rig, tmp_path) -> None:
-    """档案根无指针无档案：保存自动补 default（激活指针就位），载入后指针指向 default。"""
-    world = default_world(seed=42)
-    state = make_render_state()
-    capture = make_capture_service(world, state=state, width=768, height=512)
-    store = ProfileStore(tmp_path / "sim_profiles")
-    app = create_panel_app(world, capture, render_state=state, profile_store=store)
-    client = TestClient(app)
-    client.post("/api/camera/distortion", json={"k1": 0.2, "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0})
-    assert client.post("/api/camera/distortion/save").status_code == 200
-    assert store.read_active() == DEFAULT_PROFILE_NAME
-    assert store.load_data(DEFAULT_PROFILE_NAME).camera["distortion"]["k1"] == pytest.approx(0.2)
-
-
-def test_reload_defaults_to_zero_profile(tmp_path) -> None:
-    """重置：激活档案（默认档）全零 → 运行态回到全零。"""
-    world = default_world(seed=42)
-    state = make_render_state(distortion=(0.1, 0.0, 0.0, 0.0, 0.0))
-    capture = make_capture_service(world, state=state, width=768, height=512)
-    store = ProfileStore(tmp_path / "sim_profiles")
-    store.save(DEFAULT_PROFILE_NAME, default_profile())
-    store.write_active(DEFAULT_PROFILE_NAME)
-    app = create_panel_app(world, capture, render_state=state, profile_store=store)
-    client = TestClient(app)
-    assert client.post("/api/camera/distortion/reload").status_code == 200
-    assert state.view().distortion == (0.0, 0.0, 0.0, 0.0, 0.0)

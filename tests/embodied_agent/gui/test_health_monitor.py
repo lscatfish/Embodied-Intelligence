@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -278,6 +279,48 @@ async def test_observer_failure_does_not_break_health_refresh(tmp_path):
     assert len(snapshot.items) == 5
     assert monitor.snapshot() is snapshot
     assert logger.log.call_args.args[:2] == ("health", "publish_error")
+
+
+@pytest.mark.asyncio
+async def test_probe_exception_degrades_only_that_service(tmp_path):
+    """单路探活抛异常只降级该项（active_probe 型报"无响应"），其余照常在线、快照不被整轮丢弃。
+
+    原 test_service_status.py TestProbeIsolation 的单元层归宿（PR #1974 评审 P1）：
+    锁 health.py `_timed` 的 except 结果转 BaseException 分支，与观察者失败
+    （on_change 推送异常）是两条不同生产分支。
+    """
+    config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
+    probes = _Probes()
+    monitor = _monitor(probes, config=config)
+    await monitor.refresh()  # 基线全在线
+    probes.vision_probe = AsyncMock(side_effect=ConnectionError("半开连接"))
+
+    first = await monitor.refresh()  # 首次失败：防抖保持"复核中"
+    assert first.items[1].ok is True
+    assert "复核中" in first.items[1].message
+
+    second = await monitor.refresh()  # 第二次失败：越过防抖阈值标离线
+    vision = second.items[1]
+    assert vision.ok is False
+    assert "无响应" in vision.message
+    assert "半开连接" in vision.message
+    # 异常项不连坐：其余服务照常在线，快照照常发布
+    assert second.items[0].ok is True  # robot
+    assert second.items[4].ok is True  # ai
+    assert second is monitor.snapshot()
+
+
+@pytest.mark.asyncio
+async def test_stale_eai_box_heartbeat_is_offline(tmp_path):
+    """超龄心跳（>10s 无推送）判失联并报超龄文案（PR #1974 评审 P2）。"""
+    config = AppConfig(_env_file=None, log_dir=str(tmp_path / "logs"))
+    monitor = _monitor(_Probes(), config=config)
+    monitor.record_heartbeat("eai_box", seen_at=time.monotonic() - 30)  # 30s 前的心跳
+
+    item = (await monitor.refresh(decisive=True)).items[3]
+
+    assert item.ok is False
+    assert item.message == "超过 10s 未收到盒子推送"
 
 
 @pytest.mark.asyncio

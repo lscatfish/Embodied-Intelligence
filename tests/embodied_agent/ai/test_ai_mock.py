@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import base64
 import json
-import os
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import cv2
@@ -98,51 +99,26 @@ class TestRecognizeIntent:
         assert messages[1]["content"] == "用户输入: 停下来"
 
     @pytest.mark.asyncio
-    async def test_intent_0_maps_to_stop(self):
-        """AI 回复含 '0' → stop。"""
+    @pytest.mark.parametrize(
+        ("reply", "text", "intent", "confidence"),
+        [
+            ("用户意图是停止 0", "停下来", "stop", 0.9),
+            ("1", "帮我看看桌面", "task1", 0.9),
+            ("分类结果: 2", "开始装配", "task2", 0.9),
+            ("无法判断 3", "今天天气怎么样", "unknown", 0.0),
+            ("4", "复位", "reset", 0.9),
+        ],
+        ids=["0_stop", "1_task1", "2_task2", "3_unknown", "4_reset"],
+    )
+    async def test_intent_digit_maps_to_intent(self, reply, text, intent, confidence):
+        """AI 回复含数字 → 结构化意图映射（3=unknown 置信度归零，其余 0.9）。"""
         client, mock_create = _make_client()
-        mock_create.return_value = _make_response("用户意图是停止 0")
-        result = await client.recognize_intent("停下来")
+        mock_create.return_value = _make_response(reply)
+        result = await client.recognize_intent(text)
         assert isinstance(result, IntentResult)
-        assert result.intent == "stop"
-        assert result.confidence == 0.9
-        assert result.raw_text == "停下来"
-
-    @pytest.mark.asyncio
-    async def test_intent_1_maps_to_task1(self):
-        """AI 回复含 '1' → task1（场景识别）。"""
-        client, mock_create = _make_client()
-        mock_create.return_value = _make_response("1")
-        result = await client.recognize_intent("帮我看看桌面")
-        assert result.intent == "task1"
-        assert result.confidence == 0.9
-
-    @pytest.mark.asyncio
-    async def test_intent_2_maps_to_task2(self):
-        """AI 回复含 '2' → task2（装配任务）。"""
-        client, mock_create = _make_client()
-        mock_create.return_value = _make_response("分类结果: 2")
-        result = await client.recognize_intent("开始装配")
-        assert result.intent == "task2"
-        assert result.confidence == 0.9
-
-    @pytest.mark.asyncio
-    async def test_intent_3_maps_to_unknown(self):
-        """AI 回复含 '3' → unknown，置信度为 0。"""
-        client, mock_create = _make_client()
-        mock_create.return_value = _make_response("无法判断 3")
-        result = await client.recognize_intent("今天天气怎么样")
-        assert result.intent == "unknown"
-        assert result.confidence == 0.0
-
-    @pytest.mark.asyncio
-    async def test_intent_4_maps_to_reset(self):
-        """AI 回复含 '4' → reset（复位）。"""
-        client, mock_create = _make_client()
-        mock_create.return_value = _make_response("4")
-        result = await client.recognize_intent("复位")
-        assert result.intent == "reset"
-        assert result.confidence == 0.9
+        assert result.intent == intent
+        assert result.confidence == confidence
+        assert result.raw_text == text
 
     @pytest.mark.asyncio
     async def test_intent_takes_last_digit(self):
@@ -474,61 +450,35 @@ class TestAnalyzeScene:
     """analyze_scene：AI 多模态输出 → SceneResult。"""
 
     @pytest.mark.asyncio
-    async def test_valid_scene_response(self, tmp_path):
-        """正常场景描述 → SceneResult(success=True)。"""
+    @pytest.mark.parametrize(
+        ("content", "expected"),
+        [
+            (
+                "桌面上有红色方块、绿色方块和黄色托盘，背景整洁。",
+                "桌面上有红色方块、绿色方块和黄色托盘，背景整洁。",
+            ),
+            (
+                "桌面上有一个红色的苹果，一个绿色的杯子，一本蓝色封面的书，一支黑色的钢笔，以及一个黄色的橡皮擦，整体摆放整齐。",
+                "桌面上有一个红色的苹果，一个绿色的杯子，一本蓝色封面的书，一支黑色的钢笔，以及一个黄色的橡皮擦，整体摆放整齐。",
+            ),
+            ("桌面有红方块", "桌面有红方块"),
+            ('"桌面上有一个红色苹果"', "桌面上有一个红色苹果"),
+        ],
+        ids=["normal", "long_kept_full_issue213", "short_not_truncated", "strips_quotes"],
+    )
+    async def test_scene_description_passthrough(self, tmp_path, content, expected):
+        """场景描述透传：超 40 字长描述不截断（issue #213）、短描述不动、外层引号去除。"""
         img = tmp_path / "scene.jpeg"
         img.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
 
         client, mock_create = _make_client()
-        mock_create.return_value = _make_response("桌面上有红色方块、绿色方块和黄色托盘，背景整洁。")
+        mock_create.return_value = _make_response(content)
 
         result = await client.analyze_scene(str(img))
         assert isinstance(result, SceneResult)
         assert result.success is True
-        assert result.description == "桌面上有红色方块、绿色方块和黄色托盘，背景整洁。"
-        assert result.raw == "桌面上有红色方块、绿色方块和黄色托盘，背景整洁。"
-
-    @pytest.mark.asyncio
-    async def test_scene_long_description_kept_full(self, tmp_path):
-        """超 40 字的长描述不截断，完整保留（issue #213）。"""
-        img = tmp_path / "scene.jpeg"
-        img.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
-
-        long_text = "桌面上有一个红色的苹果，一个绿色的杯子，一本蓝色封面的书，一支黑色的钢笔，以及一个黄色的橡皮擦，整体摆放整齐。"
-        client, mock_create = _make_client()
-        mock_create.return_value = _make_response(long_text)
-
-        result = await client.analyze_scene(str(img))
-        assert result.success is True
-        assert len(result.description) > 40
-        assert result.description == long_text
-        assert result.raw == long_text
-
-    @pytest.mark.asyncio
-    async def test_scene_short_description_not_truncated(self, tmp_path):
-        """短描述不被截断。"""
-        img = tmp_path / "scene.jpeg"
-        img.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
-
-        client, mock_create = _make_client()
-        mock_create.return_value = _make_response("桌面有红方块")
-
-        result = await client.analyze_scene(str(img))
-        assert result.success is True
-        assert result.description == "桌面有红方块"
-
-    @pytest.mark.asyncio
-    async def test_scene_strips_quotes(self, tmp_path):
-        """AI 回复带引号 → 自动去除。"""
-        img = tmp_path / "scene.jpeg"
-        img.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
-
-        client, mock_create = _make_client()
-        mock_create.return_value = _make_response('"桌面上有一个红色苹果"')
-
-        result = await client.analyze_scene(str(img))
-        assert result.success is True
-        assert result.description == "桌面上有一个红色苹果"
+        assert result.description == expected
+        assert result.raw == content  # raw 保留未经剥离的原输出
 
     @pytest.mark.asyncio
     async def test_scene_empty_content_raises(self, tmp_path):
@@ -670,39 +620,18 @@ class TestCardOrientation:
         assert _image_url_b64(mock_create, 1) == base64.b64encode(img.read_bytes()).decode("ascii")
 
     @pytest.mark.asyncio
-    async def test_inverted_temporary_file_removed(self, tmp_path, monkeypatch):
-        """倒置路径：临时转正文件识别结束后删除。"""
+    async def test_inverted_temporary_file_removed(self, tmp_path):
+        """倒置路径：临时转正文件识别结束后删除（系统临时目录无新增 .jpeg 残留）。"""
         img = tmp_path / "card.jpeg"
         _write_asymmetric_image(img)
 
-        created: list[str] = []
-        rotate = AIClient._rotate_180_file
-
-        def _rotate_spy(image_path: str) -> str:
-            path = rotate(image_path)
-            created.append(path)
-            return path
-
-        monkeypatch.setattr(AIClient, "_rotate_180_file", staticmethod(_rotate_spy))
+        temp_dir = Path(tempfile.gettempdir())
+        before = set(temp_dir.glob("*.jpeg"))
         client, mock_create = _make_client(orientation="1")
         mock_create.return_value = _make_response("桌面上有一个红色方块。")
 
         await client.analyze_scene(str(img))
-        assert len(created) == 1
-        assert not os.path.exists(created[0])
-
-    def test_rotate_180_file_swaps_halves(self, tmp_path):
-        """旋转内核：左白右黑 → 左黑右白（180° 语义）。"""
-        img = tmp_path / "card.jpeg"
-        _write_asymmetric_image(img)
-
-        rotated_path = AIClient._rotate_180_file(str(img))
-        try:
-            rotated = cv2.imread(rotated_path)
-        finally:
-            os.unlink(rotated_path)
-        assert rotated[:, :16].mean() < 30
-        assert rotated[:, 16:].mean() > 200
+        assert set(temp_dir.glob("*.jpeg")) == before
 
     @pytest.mark.asyncio
     async def test_rotate_failure_raises(self, tmp_path):
@@ -765,15 +694,22 @@ class TestQuadrantCardMode:
         assert messages[0]["content"] == SCENE_QUADRANT_SYSTEM
         assert len(_image_parts(mock_create)) == 4
 
-    def test_quadrant_parts_rotation_semantics(self, tmp_path):
-        """旋转版本语义：第 1 份=原图（左白右黑），第 3 份=180°（左黑右白），
-        第 2/4 份=90° 族（宽高互换）。"""
+    @pytest.mark.asyncio
+    async def test_quadrant_payload_rotation_semantics(self, tmp_path):
+        """四图载荷旋转语义：第 1 份=原图（左白右黑），第 3 份=180°（左黑右白），
+        第 2/4 份=90° 族（宽高互换）——经公开 parse_assembly 的调用载荷断言。"""
         img = tmp_path / "card.jpeg"
         _write_asymmetric_image(img)
 
-        parts = AIClient._quadrant_parts(str(img))
-        assert len(parts) == 4
-        decoded = [_decode_image(b64.split(",", 1)[1]) for b64 in [p["image_url"]["url"] for p in parts]]
+        client, mock_create = _make_client(card_mode="quadrant")
+        mock_create.return_value = _make_response(
+            json.dumps({"tasks": [{"seq": 1, "block_color": "红", "target_kind": "tray", "target_color": "黄"}]})
+        )
+
+        result = await client.parse_assembly(str(img))
+        assert result.success is True
+        decoded = [_decode_image(b64) for b64 in _image_parts(mock_create)]
+        assert len(decoded) == 4
         assert decoded[0][:, :16].mean() > 200  # 原图左白
         assert decoded[0][:, 16:].mean() < 30
         assert decoded[2][:, :16].mean() < 30  # 180° 左黑
@@ -815,22 +751,25 @@ class TestQuadrantCardMode:
 class TestCloudImageDownscale:
     """云端发图 1080P 压缩（带宽：四图 base64 实测 7.4MB→~1.8MB/请求）。"""
 
-    def test_quadrant_parts_downscaled_to_1080p(self, tmp_path):
-        import base64
-
-        import cv2
-
-        from embodied_agent.ai.client import AIClient
-
+    @pytest.mark.asyncio
+    async def test_quadrant_payload_downscaled_to_1080p(self, tmp_path):
+        """四图载荷压缩预算：长边 ≤1620（旋转竖版 1080×1620 合法）、短边 ≤1080、总量 <2.2MB——
+        经公开 parse_assembly 的调用载荷断言。"""
         big = cv2.imwrite(str(tmp_path / "card.jpeg"), np.zeros((2048, 3072, 3), dtype=np.uint8))
         assert big
-        parts = AIClient._quadrant_parts(str(tmp_path / "card.jpeg"))
-        assert len(parts) == 4
+
+        client, mock_create = _make_client(card_mode="quadrant")
+        mock_create.return_value = _make_response(
+            json.dumps({"tasks": [{"seq": 1, "block_color": "红", "target_kind": "tray", "target_color": "黄"}]})
+        )
+
+        result = await client.parse_assembly(str(tmp_path / "card.jpeg"))
+        assert result.success is True
         total = 0
-        for part in parts:
-            raw = base64.b64decode(part["image_url"]["url"].split(",", 1)[1])
+        for b64 in _image_parts(mock_create):
+            raw = base64.b64decode(b64)
             image = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
-            assert max(image.shape[:2]) <= 1620 + 1, f"长边 {max(image.shape[:2])} 超盒"  # 旋转版本竖版 1080×1620 合法
+            assert max(image.shape[:2]) <= 1620 + 1, f"长边 {max(image.shape[:2])} 超盒"
             assert min(image.shape[:2]) <= 1080 + 1, f"短边 {min(image.shape[:2])} 超盒"
             total += len(raw)
         assert total < 2_200_000, f"四图总量 {total / 1024:.0f}KB 未达压缩目标"

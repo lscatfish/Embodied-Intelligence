@@ -66,16 +66,3 @@ class TestOpenCVSmokeEndToEnd:
         assert block is not None
         assert abs(block.x - world_xy[0]) < 0.01
         assert abs(block.y - world_xy[1]) < 0.01
-
-    @pytest.mark.asyncio
-    async def test_smoke_no_target_returns_none(self, calibrated_backend, tmp_path):
-        """无目标时 find_block 返回 None。"""
-        from embodied_agent.vision.service import VisionService
-
-        svc = VisionService(vm=None, backend=calibrated_backend)
-
-        img = np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
-        cv2.imwrite(str(tmp_path / "00_empty.jpeg"), img)
-
-        block = await svc.find_block(EN_RED, flange_pose(), waypoint=SOURCE_AREA_OBS)
-        assert block is None

@@ -424,6 +424,69 @@ def _sample_colors(skip: frozenset[tuple[str, str]] = frozenset()) -> None:
         print(f"[color] {waypoint} 采样 {hit} 色", flush=True)
 
 
+_TRAY_COLOR_BLOCKS = ("red", "orange", "yellow", "green", "blue", "purple")
+
+
+def _enrich_target_block_profiles(skip_en: str | None = None) -> None:
+    """目标侧方块外观样本补齐（用户裁决 2026-09-30：构造档案覆盖方块）。
+
+    目标区采色结构性只能采槽（无散块），复检/找块用槽档案找不到方块——方块
+    v2 斑驳贴纸 vs 槽色块 v1 哑光材质分叉（#1970），真块落窗外漏检、空槽框成
+    幽灵候选（f1 复检误判 81mm 实证）。档案多样本=多匹配器（或语义，
+    color_profile.merge_samples）：把六色块临时搬到托盘旁目标视野内，经生产
+    sample 链把方块样本并入 target_area_obs 档案——槽/块各开各窗互不干扰，
+    复检出双候选后位置先验（#1884）择近真块。搬完重摆基准世界。
+    """
+    panel = f"http://{SIM_HOST}:{SIM_PANEL_PORT}"
+    base = f"http://{SIM_HOST}:{AGENT_WEB_PORT}"
+    view = _http_json(f"{panel}/api/panel/view", timeout=5.0)
+    tray = view["tray"]
+    # 六块一行摆在托盘 +y 侧（60mm 间距避开槽区 ±45mm），保证目标观察位视野内
+    for i, color in enumerate(_TRAY_COLOR_BLOCKS):
+        if color == skip_en:
+            continue
+        _http_json(
+            f"{panel}/api/blocks/{color}/move",
+            payload={"x": tray["x"] - 0.125 + 0.05 * i, "y": tray["y"] + 0.085, "yaw": 0.0},
+            timeout=10.0,
+        )
+    waypoints = json.loads((FIXTURES_RIGS / "_template" / "runtime" / "waypoints.json").read_text(encoding="utf-8"))
+    pose = waypoints["target_area_obs"]
+    qw, qx, qy, qz = pose["qw"], pose["qx"], pose["qy"], pose["qz"]
+    rx = math.degrees(math.atan2(2 * (qw * qx + qy * qz), 1 - 2 * (qx * qx + qy * qy)))
+    ry = math.degrees(math.asin(max(-1.0, min(1.0, 2 * (qw * qy - qz * qx)))))
+    rz = math.degrees(math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz)))
+    _http_json(
+        f"{panel}/api/arm/goto",
+        payload={"x": pose["x"], "y": pose["y"], "z": pose["z"], "rx": rx, "ry": ry, "rz": rz},
+        timeout=60.0,
+    )
+    cap = _http_json(f"{base}/api/calibration/color/capture", payload={"waypoint": "target_area_obs"}, timeout=60.0)
+    en_to_zh = {v: k for k, v in _ZH_TO_EN.items()}
+    tray_en = {c.upper() for c in _TRAY_COLOR_BLOCKS}  # guessed_color 大写口径
+    hit = []
+    for c in cap["candidates"]:
+        en = c.get("guessed_color")
+        zh = en_to_zh.get(en)
+        # 毒化色跳过（追加样本会稀释毒化前提）；槽色候选若与方块同报，重复采槽
+        # 样本无害（同窗二次），关键是要把方块样本并进档案
+        if zh is None or en == skip_en or en not in tray_en:
+            continue
+        _http_json(
+            f"{base}/api/calibration/color/sample",
+            payload={
+                "waypoint": "target_area_obs",
+                "color": zh,
+                "image_filename": cap["image_filename"],
+                "corners_px": c["corners_px"],
+            },
+            timeout=30.0,
+        )
+        hit.append(en)
+    _apply_layout(SCENES["s0_baseline"], "基准世界复位（方块样本富集后）")
+    print(f"[color] target_area_obs 方块样本富集 {len(hit)} 色（{','.join(hit) or '无'}）", flush=True)
+
+
 def _start_ai_stub(card: list[dict]):
     """本地 AI 替身（OpenAI chat 协议）：按场景表应答——意图恒 task2、卡方向
     恒正立、卡解析返回场景既定步骤 JSON（生产 parse_assembly_json 契约：
@@ -645,6 +708,8 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         # 后 1s 冷却重试），标定 start 的前置 GETPOSE 会撞上——等健康探测转绿
         _wait_services()
         _sample_colors(skip=frozenset({rules["poison"]}) if "poison" in rules else frozenset())
+        # 目标侧方块样本富集（#1970 口径补丁，用户裁决构造档案）：毒化色跳过
+        _enrich_target_block_profiles(skip_en=rules.get("poison", (None, None))[1])
         _touch_anchor()
         _calibrate(skip_selfcheck=bool(rules.get("skip_selfcheck")))
         if scene != "s0_baseline":
