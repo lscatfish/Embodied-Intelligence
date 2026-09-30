@@ -14,8 +14,10 @@
   （``data/sim_runtime_0927`` 同 ``tools/switch_runtime.py sim`` 口径），
   run 后整包恢复——实机现场资产不被验证污染
 - 断言读生产 evidence 报告（``data/evidence/report_task2_*.json``）
-- 场景配置按场景分体系：``fixtures/rigs/<场景>/``（sim_profiles + 可选
-  env.overlay.json 覆盖层），想单独调某场景口径改它自己的目录
+- 场景注册表 ``scene_layouts.json``（17 场景：摆场/任务卡/步间裁判，rig 场景
+  函数固化的注入前世界终态）；fixtures 黑盒只消费 ``_template``（采色/富集
+  观察位姿 + FOV 反算源）与 ``sim_layouts``（面板布局存档源），per-scene
+  目录为 rig 退役后的入库存档（不再读取）
 
 用法::
 
@@ -289,7 +291,7 @@ def _restore_root_runtime(backup: Path) -> None:
     print("[runtime] 根目录已恢复实机口径", flush=True)
 
 
-def _scene_env(scene: str, run_dir: Path) -> dict[str, str]:
+def _scene_env(run_dir: Path) -> dict[str, str]:
     env = dict(BASE_ENV)
     env.update(
         {
@@ -297,9 +299,6 @@ def _scene_env(scene: str, run_dir: Path) -> dict[str, str]:
             "LOG_DIR": str(run_dir / "logs"),
         }
     )
-    overlay = FIXTURES_RIGS / scene / "env.overlay.json"
-    if overlay.is_file():
-        env.update(json.loads(overlay.read_text(encoding="utf-8")))
     return env
 
 
@@ -336,7 +335,7 @@ def _spawn_sim(run_dir: Path, seed: int) -> subprocess.Popen:
 
 
 def _spawn_agent(scene: str, run_dir: Path) -> subprocess.Popen:
-    env = {**os.environ, **_scene_env(scene, run_dir)}
+    env = {**os.environ, **_scene_env(run_dir)}
     log = open(run_dir / "agent.log", "w", encoding="utf-8")  # noqa: SIM115
     return subprocess.Popen(
         ["uv", "run", "embodied-agent", "serve"],
