@@ -3,9 +3,10 @@
 
 渲染观感/光照/色表变化致契约六色门或畸变节检出失败时，跑本脚本重采档案
 （`uv run python tests/simulator/render/collect_contract_profile.py [all|raster|pathtrace|optix]`，
-需浏览器与 GPU）：三渲染引擎各渲一帧契约摆位，对六色块顶面中心区域走生产
-`sample_color_region` 采样，经 `ColorProfileStore` 追加入库 `contract_colors/`
-（waypoint=contract，每引擎一样本/色，编译为多 matcher 并列）——勿手改档案数值。
+需浏览器与 GPU）：三渲染引擎各渲一帧契约摆位，对六色块顶面（世界真值四角投影为
+轮廓）走生产 `sample_color_region` contour 采样（area 即块真实像素面积），经
+`ColorProfileStore` 追加入库 `contract_colors/`（waypoint=contract，每引擎一样本/色，
+编译为多 matcher 并列）——勿手改档案数值。
 """
 
 from __future__ import annotations
@@ -23,7 +24,6 @@ from render_testkit import start_panel_server, start_panel_server_thread  # noqa
 
 WAYPOINT = "contract"
 STORE_DIR = _RENDER_DIR / "contract_colors"
-RECT_HALF = 100  # 块顶面中心 20mm 内圈采样（避开边缘光照渐变）
 
 
 def _store():
@@ -33,13 +33,29 @@ def _store():
 
 
 def _collect_frame(image, world, engine: str) -> None:
-    from embodied_agent.vision.opencv.color_profile import sample_color_region
+    import numpy as np
 
-    for color, _point, (u, v) in _block_marker_points(world):
-        rect = (int(u) - RECT_HALF, int(v) - RECT_HALF, RECT_HALF * 2, RECT_HALF * 2)
-        sample = sample_color_region(image, rect=rect)
-        _store().add_sample(WAYPOINT, color.upper(), sample)
-        print(f"[{engine}] {color:7s} ranges={sample.ranges} area={sample.area:.0f} median={sample.median_hsv}")
+    from embodied_agent.vision.opencv.color_profile import sample_color_region
+    from simulator.render.camera import VirtualCamera
+
+    # contour 采样：块顶面四角（世界真值 edge/height）经 VirtualCamera 投影为像素
+    # 轮廓——area 即块真实像素面积（rect 采样的 area 是矩形面积，面积窗过宽会
+    # 放进 pathtrace 蒙特卡洛噪点形成第二检出，#1957 追记）
+    camera = VirtualCamera()
+    view = camera.view_from_toolhead(world.toolhead)
+    for block in world.blocks:
+        pose = world.block_pose(block)
+        z_top = pose.z + block.height / 2.0
+        half = block.edge / 2.0
+        corners = []
+        for dx, dy in ((-half, -half), (half, -half), (half, half), (-half, half)):
+            uv = camera.project(view, (pose.x + dx, pose.y + dy, z_top))
+            assert uv is not None, f"{block.color} 顶面角投影在近裁剪面后"
+            corners.append(uv)
+        contour = np.array([(round(u), round(v)) for u, v in corners], dtype=np.int32)
+        sample = sample_color_region(image, contour=contour)
+        _store().add_sample(WAYPOINT, block.color.value.upper(), sample)
+        print(f"[{engine}] {block.color.value.upper():7s} ranges={sample.ranges} area={sample.area:.0f} median={sample.median_hsv}")
 
 
 def _raster() -> None:
