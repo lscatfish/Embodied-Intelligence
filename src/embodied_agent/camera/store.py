@@ -34,17 +34,6 @@ from robot_protocol.pose import normalize_quaternion
 CAMERA_MODEL_FILE = Path("runtime_config/calibration/camera_model.json")
 CAMERA_MODEL_SCHEMA_VERSION = 1
 
-# v1 旧文件「无 cup_eccentricity_xy 键」哨兵（issue #658）：sha 校验据此走旧公式。
-# issue #735 起杯尖偏心拆到独立工具标定 store（calibration/tool/），publish 停写该键
-# ——新发布回到「无键」旧公式；读兼容保留：含键旧文件仍按含键公式校验（w 值忽略
-# 不迁移，偏心一次性重测）。
-# 少兼容删除时限（#818 同机制）：现场相机模型文件全部经新版重发布（不再含
-# cup_eccentricity_xy 键）后删除，预计 2026 年秋季赛前复标后；届时本哨兵与 store.py
-# 中全部双公式分支（load/_content_sha256）连同
-# tests/embodied_agent/camera/test_camera_model_store.py 的两条字节级 golden 用例
-# （含键/无键各一）一起删，只留无键公式。
-_KEY_ABSENT = object()
-
 _log = logging.getLogger(__name__)
 
 
@@ -176,14 +165,11 @@ class CameraModelStore:
                 )
             )
             # 杯尖偏心键仅存于旧文件（issue #735 起停写，拆到独立工具标定 store）：
-            # 读兼容仅此一处——按有无该键选择 sha 公式，值忽略不迁移（偏心一次性重测）
-            # 少兼容删除时限：现场文件全部重发布（无键）后随 _KEY_ABSENT 哨兵同批删除。
-            ecc_raw = data.get("cup_eccentricity_xy", _KEY_ABSENT)
+            # 现场文件已全部重发布（无键），无键公式为唯一 sha 口径。
             intrinsics_raw = data.get("intrinsics_estimate")
             content_sha256 = self._content_sha256(
                 model,
                 plane_archives,
-                ecc_raw,
                 intrinsics_estimate=None if intrinsics_raw is None else IntrinsicsDiagnostics.from_dict(intrinsics_raw),
             )
             fingerprint = self._fingerprint(revision_id, content_sha256)
@@ -315,11 +301,8 @@ class CameraModelStore:
     def _content_sha256(
         model: GlobalCameraModel,
         plane_archives: PlaneArchives | None,
-        cup_eccentricity_xy: tuple[float, float] | None | object = _KEY_ABSENT,
         intrinsics_estimate: IntrinsicsDiagnostics | None = None,
     ) -> str:
-        # cup_eccentricity_xy=_KEY_ABSENT（无键文件）按无键公式——issue #735 起新发布
-        # 均为无键；含键仅余旧文件读兼容（值不参与模型语义，见文件头哨兵注释删除时限）。
         # intrinsics_estimate（issue #1811）仅在非 None 时参与内容哈希：无诊断的
         # 发布/旧文件与旧公式逐字节一致（golden 可校验），带诊断的发布哈希覆盖诊断。
         content = {
@@ -328,10 +311,6 @@ class CameraModelStore:
         }
         if intrinsics_estimate is not None:
             content["intrinsics_estimate"] = intrinsics_estimate.to_dict()
-        if cup_eccentricity_xy is not _KEY_ABSENT:
-            content["cup_eccentricity_xy"] = (
-                None if cup_eccentricity_xy is None else [float(cup_eccentricity_xy[0]), float(cup_eccentricity_xy[1])]  # type: ignore[index]
-            )
         encoded = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
