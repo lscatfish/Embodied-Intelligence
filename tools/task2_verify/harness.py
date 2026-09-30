@@ -312,7 +312,7 @@ def _tray_base_yaw_deg(world) -> float:
 
 
 async def build_chain_rig(runtime_root: Path, base_dir: Path) -> SimpleNamespace:
-    """实机数据 rig：bj1 fixture + runtime waypoints 重锚 + 实机 FOV + 真实标定
+    """实机数据 rig：bj2 fixture + runtime waypoints 重锚 + 实机 FOV + 真实标定
     回放模型（基准 = runtime 示教族主观察位）+ 实机观察站位 + AgentContext + 颜色档案。
 
     模型基准用 runtime 示教族主位（而非 rig 默认 FLANGE_DOWN capture_home）：
