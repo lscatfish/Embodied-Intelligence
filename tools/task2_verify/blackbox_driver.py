@@ -96,6 +96,63 @@ SCENES: dict[str, dict] = {
     for k, v in json.loads((Path(__file__).resolve().parent / "scene_layouts.json").read_text(encoding="utf-8")).items()
 }
 
+# ─── 逐场景规则（rig 断言同源）：判卷诚实集合 / 档案毒化 / 标定分支 ───
+# 合法结局 = 全部完成，或未完成步 reason 全落该场景诚实集合（不崩、不误放）。
+_HONEST_BASE = frozenset({"tray_not_found", "tray_pose_uncertain", "placement_failed", "sequence_error_before_pick"})
+_SCENE_RULES: dict[str, dict] = {
+    # drift 族（rig _tray_drift_step2/_tray_drift_find_red）：板/块步间漂移后合法跳过
+    "tray_drift_80mm": {"honest": _HONEST_BASE},
+    "drift_red_30mm": {"honest": _HONEST_BASE},
+    "drift_red_300mm": {"honest": _HONEST_BASE},
+    "r2_source_partial": {"honest": _HONEST_BASE},
+    # 毒化族（rig arch_*）：档案贴边失配——run 前文件级毒化（root 已快照，run 后
+    # 整包恢复兜底），另许找块空检后的诚实 block_not_found
+    "arch_block_broken": {"honest": _HONEST_BASE | {"block_not_found"}, "poison": ("source_area_obs", "BLUE")},
+    "arch_tray_broken": {"honest": _HONEST_BASE | {"block_not_found"}, "poison": ("target_area_obs", "GREEN")},
+    # CAL-跳自检（rig cal_skip e≈0 分支：对准时跳自检无代价；e≠0 分支依赖首标
+    # 无模型路径，黑盒暂不覆盖——留 rig，缺口见 devlog）
+    "cal_skip_selfcheck": {"skip_selfcheck": True},
+}
+
+
+def _verdict(scene: str, report: dict) -> int:
+    """按场景规则判卷：全部完成 → 0；否则未完成步 reason 须全落诚实集合。"""
+    if report.get("success"):
+        return 0
+    honest = _SCENE_RULES.get(scene, {}).get("honest")
+    bad = [
+        f"seq{s['seq']}({s.get('source_color')}→{s.get('target_color')}): {s.get('reason')}"
+        for s in report.get("steps", [])
+        if s["status"] != "completed" and s.get("reason") not in (honest or frozenset())
+    ]
+    if bad:
+        print(f"[verdict] FAIL——非诚实原因: {'; '.join(bad)}", flush=True)
+        return 1
+    print(
+        f"[verdict] PASS（诚实跳过口径——未完成步 reason 全部 ∈ {sorted(honest or ())}）",
+        flush=True,
+    )
+    return 0
+
+
+def _poison_profile_file(waypoint: str, color_en: str) -> None:
+    """档案贴边故障注入（rig _poison_profile 同款，文件级）：把该色档案窗口整体
+    替换为与当前渲染不可能相交的范围（H 20-25 橙窗毒蓝/绿）。agent 启动前落盘，
+    启动时随档案仓加载——采样阶段跳过该色防覆写。"""
+    path = ROOT_RUNTIME / "calibration" / "colors" / f"{waypoint}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["colors"][color_en] = {
+        "samples": [
+            {
+                "ranges": [{"H": [20, 25], "S": [200, 255], "V": [200, 255]}],
+                "area": 60000.0,
+                "median_hsv": [22, 220, 220],
+            }
+        ]
+    }
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"[poison] {waypoint}/{color_en} 档案已毒化（贴边失配故障注入）", flush=True)
+
 
 def _apply_layout(spec: dict, tag: str) -> None:
     """按场景表摆场（面板裁判 API，工作台局部系）。"""
@@ -319,6 +376,54 @@ def _wait_services(timeout: float = 60.0) -> None:
     raise TimeoutError(f"{timeout:.0f}s 内机械臂/视觉未就绪")
 
 
+_SLOTS = ("红", "橙", "黄", "绿", "蓝", "紫", "青")
+_ZH_TO_EN = {"红": "RED", "橙": "ORANGE", "黄": "YELLOW", "绿": "GREEN", "蓝": "BLUE", "紫": "PURPLE", "青": "CYAN"}
+
+
+def _sample_colors(skip: frozenset[tuple[str, str]] = frozenset()) -> None:
+    """颜色档案 run 内重采（生产 GUI 采色链）：目标区六槽色 + 源区六块色各采
+    一样本——sim_runtime 静态窗对当前渲染已陈旧（f1 实证：黄槽上真蓝块漂出
+    V 窗漏检、蓝槽色块反成幽灵候选 → 复检误判 81mm → placement_failed）。
+    写盘落 root（快照/恢复兜底，不污染实机）；毒化色跳过防覆写。
+    """
+    panel = f"http://{SIM_HOST}:{SIM_PANEL_PORT}"
+    base = f"http://{SIM_HOST}:{AGENT_WEB_PORT}"
+    waypoints = json.loads((FIXTURES_RIGS / "_template" / "runtime" / "waypoints.json").read_text(encoding="utf-8"))
+    for waypoint in ("target_area_obs", "source_area_obs"):
+        pose = waypoints[waypoint]
+        # 观察位完整姿态（四元数→ZYX RPY 度）——简化 (0,0,180) 视角倾斜不符拍不到块
+        qw, qx, qy, qz = pose["qw"], pose["qx"], pose["qy"], pose["qz"]
+        rx = math.degrees(math.atan2(2 * (qw * qx + qy * qz), 1 - 2 * (qx * qx + qy * qy)))
+        ry = math.degrees(math.asin(max(-1.0, min(1.0, 2 * (qw * qy - qz * qx)))))
+        rz = math.degrees(math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz)))
+        _http_json(
+            f"{panel}/api/arm/goto",
+            payload={"x": pose["x"], "y": pose["y"], "z": pose["z"], "rx": rx, "ry": ry, "rz": rz},
+            timeout=60.0,
+        )
+        cap = _http_json(f"{base}/api/calibration/color/capture", payload={"waypoint": waypoint}, timeout=60.0)
+        cands = {c["guessed_color"]: c for c in cap["candidates"]}
+        hit = 0
+        for zh in _SLOTS:
+            if (waypoint, _ZH_TO_EN[zh]) in skip:
+                continue
+            c = cands.get(_ZH_TO_EN[zh])
+            if c is None:
+                continue
+            _http_json(
+                f"{base}/api/calibration/color/sample",
+                payload={
+                    "waypoint": waypoint,
+                    "color": zh,
+                    "image_filename": cap["image_filename"],
+                    "corners_px": c["corners_px"],
+                },
+                timeout=30.0,
+            )
+            hit += 1
+        print(f"[color] {waypoint} 采样 {hit} 色", flush=True)
+
+
 def _start_ai_stub(card: list[dict]):
     """本地 AI 替身（OpenAI chat 协议）：按场景表应答——意图恒 task2、卡方向
     恒正立、卡解析返回场景既定步骤 JSON（生产 parse_assembly_json 契约：
@@ -425,12 +530,12 @@ def _touch_anchor() -> None:
     print(f"[anchor] 吸盘已贴青块（板心锚位）顶面 ({green['x']:.3f},{green['y']:.3f},{touch_z:.3f})", flush=True)
 
 
-def _calibrate() -> None:
+def _calibrate(*, skip_selfcheck: bool = False) -> None:
     """标定自举（生产 GUI 链编排，rig run_calibration 同口径）：当场发布相机
     模型与平面基准——固化模型对黑盒世界渲染残差导致归中/复检两种位姿解算漂移
     67mm（十三跑实证），当场标定即自洽。步序：start（青锚 grid3x3 步长 25）→
     locate（#1942 锚定对心）→ sweep（27 点）→ selfcheck → review 发布 →
-    plane 发布（块高 30mm / 槽高 2.6mm = PLATE_THICKNESS）。
+    plane 发布（块高 16mm / 槽高 2.6mm）。
     """
     base = f"http://{SIM_HOST}:{AGENT_WEB_PORT}"
     r = _http_json(
@@ -454,15 +559,18 @@ def _calibrate() -> None:
         else:
             raise RuntimeError(f"标定步骤 {step} {limit} 轮未完成")
         print(f"[calib] {step} ✓", flush=True)
-    # selfcheck（e 反解修正——"常量偏一阶相消"的修正环节）：贴锚半高修正后
-    # （0.008 而非 0.015）吸附应成立；仍失败则降级 skip（e 未修即发布，
-    # cal_skip 同款合法口径）并明确警告——pick 将偏 e，抓取类场景会抓空
-    try:
-        r = _http_json(f"{base}/api/calibration/homography/step/selfcheck/confirm", payload={}, timeout=120.0)
-        print(f"[calib] selfcheck ✓ passed={r.get('passed')}（e 已反解修正）", flush=True)
-    except RuntimeError as exc:
+    # selfcheck（e 反解修正——"常量偏一阶相消"的修正环节）；cal_skip 场景走
+    # 显式跳过分支（rig cal_skip e≈0 口径：对准时跳自检无代价）
+    if skip_selfcheck:
         _http_json(f"{base}/api/calibration/homography/step/selfcheck/skip", payload={}, timeout=30.0)
-        print(f"[calib] selfcheck 降级 skip（e 未修，抓取将偏差）: {str(exc)[:160]}", flush=True)
+        print("[calib] selfcheck 显式跳过（cal_skip 场景口径，e 未修）", flush=True)
+    else:
+        try:
+            r = _http_json(f"{base}/api/calibration/homography/step/selfcheck/confirm", payload={}, timeout=120.0)
+            print(f"[calib] selfcheck ✓ passed={r.get('passed')}（e 已反解修正）", flush=True)
+        except RuntimeError as exc:
+            _http_json(f"{base}/api/calibration/homography/step/selfcheck/skip", payload={}, timeout=30.0)
+            print(f"[calib] selfcheck 降级 skip（e 未修，抓取将偏差）: {str(exc)[:160]}", flush=True)
     for _ in range(4):
         r = _http_json(f"{base}/api/calibration/homography/step/review/confirm", payload={}, timeout=120.0)
         if r.get("published"):
@@ -522,8 +630,11 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         print(f"[fov] 渲染视场角已对齐 {fov:.2f}°", flush=True)
 
         # 根 runtime_config 切仿真口径（agent 只读根目录，7f00d38 生产现状）；
-        # AI 替身先于 agent 起（启动探活即命中）
+        # 毒化场景随后文件级注入（agent 启动加载）；AI 替身先于 agent 起
         backup = _switch_root_runtime(run_dir)
+        rules = _SCENE_RULES.get(scene, {})
+        if "poison" in rules:
+            _poison_profile_file(*rules["poison"])
         ai_stub = _start_ai_stub(spec["card"])
 
         agent = _spawn_agent(scene, run_dir)
@@ -533,8 +644,9 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         # 服务就绪门：agent 启动初期机械臂/视觉连接可能处于离线冷却（首连失败
         # 后 1s 冷却重试），标定 start 的前置 GETPOSE 会撞上——等健康探测转绿
         _wait_services()
+        _sample_colors(skip=frozenset({rules["poison"]}) if "poison" in rules else frozenset())
         _touch_anchor()
-        _calibrate()
+        _calibrate(skip_selfcheck=bool(rules.get("skip_selfcheck")))
         if scene != "s0_baseline":
             _apply_layout(spec, f"场景摆场 {scene}（卡{len(spec['card'])}步/裁判{len(spec['judges'])}）")
         # 注入前世界快照（排障留档）：块/托盘真值终态
@@ -591,7 +703,7 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         report = json.loads(report_path.read_text(encoding="utf-8"))
         print(f"[report] {report_path.name}", flush=True)
         print(json.dumps(report, ensure_ascii=False, indent=2)[:2000], flush=True)
-        return 0 if report.get("success") else 1
+        return _verdict(scene, report)
     finally:
         if not keep:
             for proc in (agent, sim):
