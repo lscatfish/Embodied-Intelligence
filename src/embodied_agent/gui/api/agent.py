@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.config import AppConfig
 from embodied_agent.config_committer import ConfigApplyError, ConfigPatchError, ConfigPersistError
 from embodied_agent.gui.api.motion_control import require_motion_module
@@ -50,6 +52,21 @@ class WaypointClearRequest(BaseModel):
 
 class TextCommandRequest(BaseModel):
     text: str
+
+
+class DirectTaskStepRequest(BaseModel):
+    """注入式命令单步（任务卡2 扁平四字段，与 AssemblyTask 同构）。"""
+
+    seq: int
+    block_color: str
+    target_kind: Literal["tray", "block"]
+    target_color: str
+
+
+class DirectTaskRequest(BaseModel):
+    """注入式命令（用户裁决 2026-09-30）：清单直给、零 AI/语音。"""
+
+    steps: list[DirectTaskStepRequest]
 
 
 def _spawn_background(coro, logger: AgentLogger) -> None:
@@ -177,6 +194,25 @@ def create_agent_router(gui: GuiServer, config: AppConfig) -> APIRouter:
             raise HTTPException(status_code=503, detail="Agent 未启动")
         _spawn_background(gui.handle_text_command(req.text), logger=gui.logger)
         return {"ok": True}
+
+    @router.post("/task/direct", dependencies=_debug_gate)
+    async def direct_task(req: DirectTaskRequest):
+        """注入式命令：任务清单直给开跑（赛前调试与黑盒验证共用，AI/语音不参与）。"""
+        if not gui.agent_running:
+            raise HTTPException(status_code=503, detail="Agent 未启动")
+        if not req.steps:
+            raise HTTPException(status_code=422, detail="steps 不能为空")
+        steps = [
+            AssemblyTask(
+                seq=s.seq,
+                block_color=s.block_color,
+                target_kind=s.target_kind,
+                target_color=s.target_color,
+            )
+            for s in req.steps
+        ]
+        _spawn_background(gui.handle_direct_task(steps), logger=gui.logger)
+        return {"ok": True, "task": "task2", "steps": len(steps)}
 
     @router.post("/task/abort")
     async def abort_task():

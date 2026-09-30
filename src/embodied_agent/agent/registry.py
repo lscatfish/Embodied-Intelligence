@@ -23,6 +23,7 @@ from embodied_agent.agent.tasks import AssemblyTaskRunner, BaseTask, SceneRecogn
 from embodied_agent.agent.tasks.assembly.recovery import AssemblyRecovery
 from embodied_agent.agent.tasks.board_follow import BoardPoseFollower
 from embodied_agent.agent.tasks.visual_search import VisualSearcher
+from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.motion.optical_centering import CenteredMeasurement
 
 
@@ -34,10 +35,10 @@ class TaskSpec:
     executing_state: AgentState  # 任务执行中的状态机状态
     fuzzy_keywords: tuple[str, ...]  # fuzzy 兜底关键词（顺序即匹配顺序）
     start_asset: str  # 启动前播报的预合成语音文件名
-    factory: Callable[[AgentContext], BaseTask]
+    factory: Callable[..., BaseTask]  # 生产工厂（task2 接受 preset_steps 注入式命令关键字）
 
 
-def task2_factory(ctx: AgentContext) -> BaseTask:
+def task2_factory(ctx: AgentContext, *, preset_steps: list[AssemblyTask] | None = None) -> BaseTask:
     """task2 生产装配工厂（issue #429 显式接线）。
 
     板位姿跟随 + 反应式视觉搜索经构造期接线；归中双拍（issue #673）三处测量经
@@ -45,6 +46,9 @@ def task2_factory(ctx: AgentContext) -> BaseTask:
     热读）；恢复协调（工包 F #1815）持块异常原位归还/深查恒接线，归还复检
     复用同一 ``CenteredMeasurement`` 实例（总评审 F2：与步级 S+H/S+2H 复检
     同口径）。
+
+    ``preset_steps``（注入式命令，2026-09-30 用户裁决）：清单直给时 runner
+    跳过任务卡拍照与 AI 解析；生产链路（语音/文字）不传，恒走拍照解析。
     """
     measurement = CenteredMeasurement(
         robot=ctx.robot,
@@ -55,6 +59,7 @@ def task2_factory(ctx: AgentContext) -> BaseTask:
     return AssemblyTaskRunner(
         ctx,
         ctx.cancel,
+        preset_steps=preset_steps,
         board_follow=BoardPoseFollower(robot=ctx.robot, vision=ctx.vision, workspace=ctx.workspace),
         visual_search=VisualSearcher(
             robot=ctx.robot,
