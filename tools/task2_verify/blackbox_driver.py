@@ -70,34 +70,79 @@ BASE_ENV: dict[str, str] = {
     "CAMERA_DISTORTION_APPLY": "True",
 }
 
-# s0 基线卡 = 六步入槽（与进程内 harness.SIX_PLUS_ZERO 同卡，纯 HTTP 层独立声明）
-S0_STEPS = [
-    {"seq": 1, "block_color": "红", "target_kind": "tray", "target_color": "黄"},
-    {"seq": 2, "block_color": "绿", "target_kind": "tray", "target_color": "红"},
-    {"seq": 3, "block_color": "橙", "target_kind": "tray", "target_color": "蓝"},
-    {"seq": 4, "block_color": "蓝", "target_kind": "tray", "target_color": "紫"},
-    {"seq": 5, "block_color": "黄", "target_kind": "tray", "target_color": "橙"},
-    {"seq": 6, "block_color": "紫", "target_kind": "tray", "target_color": "绿"},
-]
-
 TASK_TIMEOUT_S = 300.0
 
-# s0 散摆真值（工作台局部系，m/rad）：rig _reset_scene(tray_yaw=0) dump 固化——
-# 六色源区 2×3（相机落点 ±偏移）+ 青（板心标定锚位，非槽可吸）/粉/棕 + 托盘居中
-SCATTER: dict = {
-    "blocks": [
-        {"color": "RED", "x": -0.05115648, "y": -0.13194640, "yaw": 0.0},
-        {"color": "ORANGE", "x": 0.00884352, "y": -0.13194640, "yaw": 0.0},
-        {"color": "YELLOW", "x": 0.06884352, "y": -0.19194640, "yaw": 0.0},
-        {"color": "GREEN", "x": -0.05115648, "y": -0.25194640, "yaw": 0.0},
-        {"color": "BLUE", "x": 0.00884352, "y": -0.25194640, "yaw": 0.0},
-        {"color": "PURPLE", "x": 0.06884352, "y": -0.25194640, "yaw": 0.0},
-        {"color": "CYAN", "x": -0.02, "y": 0.0, "yaw": 0.16456739},
-        {"color": "PINK", "x": -0.09, "y": -0.168, "yaw": 0.0},
-        {"color": "BROWN", "x": -0.055, "y": -0.19, "yaw": 0.0},
-    ],
-    "tray": {"x": 0.00882860, "y": 0.15838032, "yaw": 0.0},
+# 场景表（dump_scene_layouts.py 固化）：每场景注入前世界终态（块/托盘局部系）、
+# 任务卡、步间裁判动作——黑盒按表布场/注入/挂钩子，摆场逻辑零复制
+SCENES: dict[str, dict] = {
+    (k.removeprefix("cal_") if k.startswith("cal_cal_") else k): v
+    for k, v in json.loads((Path(__file__).resolve().parent / "scene_layouts.json").read_text(encoding="utf-8")).items()
 }
+
+
+def _apply_layout(spec: dict, tag: str) -> None:
+    """按场景表摆场（面板裁判 API，工作台局部系）。"""
+    panel = f"http://{SIM_HOST}:{SIM_PANEL_PORT}"
+    for b in spec["blocks"]:
+        _http_json(
+            f"{panel}/api/blocks/{b['color'].lower()}/move",
+            payload={"x": b["x"], "y": b["y"], "yaw": b["yaw"]},
+            timeout=10.0,
+        )
+    _http_json(
+        f"{panel}/api/tray/move",
+        payload={"x": spec["tray"]["x"], "y": spec["tray"]["y"], "yaw": spec["tray"]["yaw"]},
+        timeout=10.0,
+    )
+    print(f"[layout] {tag}（{len(spec['blocks'])} 块）", flush=True)
+
+
+def _spawn_judges(judges: list[dict], run_dir: Path) -> None:
+    """步间裁判钩子（rig judge 同款动作）：后台线程尾随 agent 业务日志，见
+    ``第N步`` 开始即按表经面板 move 块/托盘（局部系）——语义为"该步执行中搬动"，
+    rig 为 execute_one 前精确注入，边界近似（drift 类考验的是步间变化被发现）。
+    """
+    import re as _re
+    import threading
+
+    pending = list(judges)
+
+    def _worker() -> None:
+        panel = f"http://{SIM_HOST}:{SIM_PANEL_PORT}"
+        log_file = None
+        while log_file is None:
+            logs = sorted((run_dir / "logs").glob("*.log"))
+            if logs:
+                log_file = logs[0]
+            else:
+                time.sleep(1.0)
+                continue
+        with log_file.open(encoding="utf-8", errors="replace") as f:
+            while pending:
+                line = f.readline()
+                if not line:
+                    time.sleep(0.5)
+                    continue
+                m = _re.search(r'"action": "pick_place", "data": "第(\d+)步', line)
+                if not m:
+                    continue
+                seq = int(m.group(1))
+                for j in [j for j in pending if j["seq"] == seq]:
+                    time.sleep(1.5)  # 让该步的首次观察先行，裁判动作落在执行中
+                    if j["kind"] == "tray":
+                        _http_json(
+                            f"{panel}/api/tray/move", payload={"x": j["x"], "y": j["y"], "yaw": j["yaw"]}, timeout=10.0
+                        )
+                    else:
+                        _http_json(
+                            f"{panel}/api/blocks/{j['color'].lower()}/move",
+                            payload={"x": j["x"], "y": j["y"], "yaw": j["yaw"]},
+                            timeout=10.0,
+                        )
+                    pending.remove(j)
+                    print(f"[judge] seq{seq} {j['kind']} 已搬动", flush=True)
+
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 def _http_json(url: str, *, payload: dict | None = None, timeout: float = 5.0) -> object:
@@ -125,7 +170,18 @@ def _wait_health(url: str, proc: subprocess.Popen, timeout: float = 60.0) -> Non
 
 
 def _scene_env(scene: str, run_dir: Path) -> dict[str, str]:
-    runtime_root = FIXTURES_RIGS / scene / "runtime"
+    # fixtures 是入库种子（恒净）；运行时标定/采色会写 runtime——拷工作副本到
+    # run_dir，EMBODIED_RUNTIME_CONFIG 指副本（此前直指 fixtures，每轮标定发布
+    # 与颜色采样覆写入库资产，样本累积漂移 → 复检系统偏 82mm，s0 三连稳定 0/6
+    # 实证；mtime 法证锁定）
+    runtime_root = run_dir / "runtime"
+    if not runtime_root.is_dir():
+        shutil.copytree(FIXTURES_RIGS / scene / "runtime", runtime_root)
+        # 颜色档案基线用根目录现场版（黑盒渲染与实机风格同源；fixtures 的 rig
+        # 采样窗在黑盒渲染下检出偏 8mm→复检放大 82mm——全绿轮口径即根目录）
+        live_colors = REPO_ROOT / "runtime_config" / "calibration" / "colors"
+        for f in live_colors.glob("*.json"):
+            shutil.copyfile(f, runtime_root / "calibration" / "colors" / f.name)
     env = dict(BASE_ENV)
     env.update(
         {
@@ -275,7 +331,9 @@ def _touch_anchor() -> None:
     panel = f"http://{SIM_HOST}:{SIM_PANEL_PORT}"
     view = _http_json(f"{panel}/api/panel/view", timeout=5.0)
     green = next(b for b in view["blocks"] if b["color"].upper() == "CYAN")["pose3d"]
-    touch_z = green["z"] + 0.015 + 0.06 - 0.002  # 块心+半高+静止长，预压 2mm（零压缩 GRIP 不吸附，rig flow 实证压深即吸）
+    touch_z = (
+        green["z"] + 0.015 + 0.06 - 0.002
+    )  # 块心+半高+静止长，预压 2mm（零压缩 GRIP 不吸附，rig flow 实证压深即吸）
     _http_json(
         f"{panel}/api/arm/goto",
         payload={"x": green["x"], "y": green["y"], "z": touch_z, "rx": 0, "ry": 0, "rz": 180},
@@ -346,21 +404,17 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         _wait_health(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/panel/view", sim)
         print(f"[sim] 面板就绪 :{SIM_PANEL_PORT}", flush=True)
 
-        # 布场（s0 基线语义，rig _reset_scene 同款真值）：bj2 世界（与 fixtures
-        # 点位配套）加载后经面板裁判 API 散摆——六色源区 2×3 + 青（板心锚位，
-        # 非槽可吸）/粉/棕场外 + 托盘居中。默认世界点位不配套（扫点超工作半径，
-        # 二十六跑实证）；bj2 终局布局直接用则绿槽被占 + 锚不可吸（二十五跑 5/6）
+        # 布场分两段（rig 同构）：基准世界（s0 散摆态）供采色/贴锚/标定——场景
+        # 摆场（45° 板/诱饵位等）在标定之后（rig 场景函数在 build 后摆场；先摆
+        # 场景再标定会让锚/档案全歪——s1a locate 找不到 cyan、s5 全灭实证）
         layouts_dst = REPO_ROOT / "data" / "sim_layouts"
         layouts_dst.mkdir(exist_ok=True)
         for src in (FIXTURES_RIGS.parent / "sim_layouts").iterdir():
             if src.is_dir():
                 shutil.copytree(src, layouts_dst / src.name, dirs_exist_ok=True)
         _http_json(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/layouts/load", payload={"name": "bj2"})
-        panel = f"http://{SIM_HOST}:{SIM_PANEL_PORT}"
-        for b in SCATTER["blocks"]:
-            _http_json(f"{panel}/api/blocks/{b['color'].lower()}/move", payload={"x": b["x"], "y": b["y"], "yaw": b["yaw"]}, timeout=10.0)
-        _http_json(f"{panel}/api/tray/move", payload={"x": SCATTER["tray"]["x"], "y": SCATTER["tray"]["y"], "yaw": SCATTER["tray"]["yaw"]}, timeout=10.0)
-        print("[layout] bj2 世界 + 六块源区散摆 + 托盘居中", flush=True)
+        spec = SCENES[scene]
+        _apply_layout(SCENES["s0_baseline"], "基准世界（采色/标定态）")
 
         # 相机 FOV 对齐（rig 同款口径 #1892）：渲染视场角对齐 **_template 原始
         # 实机模型**焦距反算值——场景固化模型由 rig 在该 FOV 下标定发布，反算源
@@ -385,12 +439,23 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         _sample_colors()
         _touch_anchor()
         _calibrate()
-        resp = _http_json(f"http://{SIM_HOST}:{AGENT_WEB_PORT}/api/task/direct", payload={"steps": S0_STEPS})
+        if scene != "s0_baseline":
+            _apply_layout(spec, f"场景摆场 {scene}（卡{len(spec['card'])}步/裁判{len(spec['judges'])}）")
+        # 注入前世界快照（排障留档）：块/托盘真值终态
+        snap = _http_json(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/panel/view", timeout=5.0)
+        (run_dir / "world_before_inject.json").write_text(
+            json.dumps({"blocks": snap["blocks"], "tray": snap.get("tray")}, ensure_ascii=False, indent=1),
+            encoding="utf-8",
+        )
+        if spec["judges"]:
+            _spawn_judges(spec["judges"], run_dir)
+        resp = _http_json(f"http://{SIM_HOST}:{AGENT_WEB_PORT}/api/task/direct", payload={"steps": spec["card"]})
         print(f"[inject] /api/task/direct → {resp}", flush=True)
 
         deadline = time.monotonic() + TASK_TIMEOUT_S
         report_path: Path | None = None
         last_count = -1
+        trace_path = run_dir / "block_trace.jsonl"
         while time.monotonic() < deadline:
             if agent.poll() is not None:
                 raise RuntimeError(f"agent 进程提前退出（code={agent.returncode}），日志见 {run_dir / 'agent.log'}")
@@ -401,6 +466,23 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
             if n_cap != last_count:
                 print(f"[progress] sim 出图 {n_cap} 张（{time.strftime('%H:%M:%S')}）", flush=True)
                 last_count = n_cap
+            # 真值探针（引擎事实，零业务侵入）：每轮记录全部块位轨迹——
+            # 放置物理位置 vs 复检视觉测量三方对质定谎言源
+            try:
+                snap = _http_json(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/panel/view", timeout=3.0)
+                with trace_path.open("a", encoding="utf-8") as tf:
+                    line = json.dumps(
+                        {
+                            "t": time.strftime("%H:%M:%S"),
+                            "n_cap": n_cap,
+                            "blocks": {
+                                b["color"]: [round(b["x"], 4), round(b["y"], 4), b["state"]] for b in snap["blocks"]
+                            },
+                        }
+                    )
+                    tf.write(line + "\n")
+            except (OSError, KeyError):
+                pass
             time.sleep(2.0)
         if report_path is None:
             raise TimeoutError(
@@ -425,7 +507,7 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--keep", action="store_true", help="结束不杀进程（调试观察用）")
     args = parser.parse_args()
-    if not (FIXTURES_RIGS / args.scene / "runtime").is_dir():
+    if args.scene not in SCENES:
         print(f"场景 fixtures 缺失：{FIXTURES_RIGS / args.scene}", file=sys.stderr)
         return 2
     try:
