@@ -29,6 +29,6 @@ tools/<工具名>/
 | `field_game_report.py` | 赛场急救单文件：一局速览（步骤结果/复检失败明细/颜色链事件/语音/错误） | lscatfish |
 | `field_color_audit.py` | 赛场急救单文件：颜色档案冲突审计 + HSV 落窗查询 + 现场照片色块诊断 | lscatfish |
 | `field_recheck_trace.py` | 赛场急救单文件：按颜色/步号过滤日志的复检链轨迹 | lscatfish |
-| `task2_verify/` | 任务二验证套件（CLI，非 pytest）：实机数据 rig 跑真实业务管线全流程（S 系列 + 总决赛 + 标定 e×旋转归因），场景失败=业务问题暴露 | lscatfish |
+| `task2_verify/` | 任务二黑盒验证套件：spawn 生产双进程走生产 text_command/AI 替身跑 17 场景，src/ 零改动、判卷同 rig 断言口径 | lscatfish |
 
 各工具的用法见其自身 README.md。
