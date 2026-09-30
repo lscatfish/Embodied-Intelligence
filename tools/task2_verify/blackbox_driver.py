@@ -202,11 +202,12 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         _http_json(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/layouts/load", payload={"name": "bj2"})
         print("[layout] bj2 布局已加载", flush=True)
 
-        # 相机 FOV 对齐（rig 同款口径 #1892）：仿真渲染视场角对齐场景 fixtures
-        # 的实机相机模型焦距反算值——不设置则图像几何与模型解算系统性错位
-        # （七跑实证：表面复检偏差 38~64mm 全灭 20mm 容差门）
+        # 相机 FOV 对齐（rig 同款口径 #1892）：渲染视场角对齐 **_template 原始
+        # 实机模型**焦距反算值——场景固化模型由 rig 在该 FOV 下标定发布，反算源
+        # 必须与标定时一致（按固化模型反算 48.26° vs 标定 48.30°，0.04° 渲染差
+        # 即解算系统错位）
         model = json.loads(
-            (FIXTURES_RIGS / scene / "runtime" / "calibration" / "camera_model.json").read_text(encoding="utf-8")
+            (FIXTURES_RIGS / "_template" / "runtime" / "calibration" / "camera_model.json").read_text(encoding="utf-8")
         )
         fx = model.get("intrinsics_estimate", {}).get("estimated_focal_px") or model["model"]["focal_px"]
         fov = 2.0 * math.degrees(math.atan((3072 / 2.0) / fx))
