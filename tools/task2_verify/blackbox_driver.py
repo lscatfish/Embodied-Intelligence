@@ -393,10 +393,9 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         _wait_health(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/panel/view", sim)
         print(f"[sim] 面板就绪 :{SIM_PANEL_PORT}", flush=True)
 
-        # 布场（s0 基线语义，rig _reset_scene 同款真值）：bj2 世界（与 fixtures
-        # 点位配套）加载后经面板裁判 API 散摆——六色源区 2×3 + 青（板心锚位，
-        # 非槽可吸）/粉/棕场外 + 托盘居中。默认世界点位不配套（扫点超工作半径，
-        # 二十六跑实证）；bj2 终局布局直接用则绿槽被占 + 锚不可吸（二十五跑 5/6）
+        # 布场分两段（rig 同构）：基准世界（s0 散摆态）供采色/贴锚/标定——场景
+        # 摆场（45° 板/诱饵位等）在标定之后（rig 场景函数在 build 后摆场；先摆
+        # 场景再标定会让锚/档案全歪——s1a locate 找不到 cyan、s5 全灭实证）
         layouts_dst = REPO_ROOT / "data" / "sim_layouts"
         layouts_dst.mkdir(exist_ok=True)
         for src in (FIXTURES_RIGS.parent / "sim_layouts").iterdir():
@@ -404,22 +403,7 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
                 shutil.copytree(src, layouts_dst / src.name, dirs_exist_ok=True)
         _http_json(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/layouts/load", payload={"name": "bj2"})
         spec = SCENES[scene]
-        panel = f"http://{SIM_HOST}:{SIM_PANEL_PORT}"
-        for b in spec["blocks"]:
-            _http_json(
-                f"{panel}/api/blocks/{b['color'].lower()}/move",
-                payload={"x": b["x"], "y": b["y"], "yaw": b["yaw"]},
-                timeout=10.0,
-            )
-        _http_json(
-            f"{panel}/api/tray/move",
-            payload={"x": spec["tray"]["x"], "y": spec["tray"]["y"], "yaw": spec["tray"]["yaw"]},
-            timeout=10.0,
-        )
-        print(
-            f"[layout] bj2 世界 + {scene} 摆场（{len(spec['blocks'])} 块/卡{len(spec['card'])}步/裁判{len(spec['judges'])}）",
-            flush=True,
-        )
+        _apply_layout(SCENES["s0_baseline"], "基准世界（采色/标定态）")
 
         # 相机 FOV 对齐（rig 同款口径 #1892）：渲染视场角对齐 **_template 原始
         # 实机模型**焦距反算值——场景固化模型由 rig 在该 FOV 下标定发布，反算源
