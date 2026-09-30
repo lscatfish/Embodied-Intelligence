@@ -394,7 +394,9 @@ def _sample_colors(skip: frozenset[tuple[str, str]] = frozenset()) -> None:
     panel = f"http://{SIM_HOST}:{SIM_PANEL_PORT}"
     base = f"http://{SIM_HOST}:{AGENT_WEB_PORT}"
     waypoints = json.loads((FIXTURES_RIGS / "_template" / "runtime" / "waypoints.json").read_text(encoding="utf-8"))
-    for waypoint in ("target_area_obs", "source_area_obs"):
+    # target_sub_1 同采：split 族 wide 站位搜槽用它，sim_runtime 静态窗对当前
+    # 渲染陈旧（split_hazard_purple 紫槽 tray_not_found 实证）
+    for waypoint in ("target_area_obs", "source_area_obs", "target_sub_1"):
         pose = waypoints[waypoint]
         # 观察位完整姿态（四元数→ZYX RPY 度）——简化 (0,0,180) 视角倾斜不符拍不到块
         qw, qx, qy, qz = pose["qw"], pose["qx"], pose["qy"], pose["qz"]
@@ -446,15 +448,13 @@ def _enrich_target_block_profiles(skip_en: str | None = None) -> None:
     base = f"http://{SIM_HOST}:{AGENT_WEB_PORT}"
     view = _http_json(f"{panel}/api/panel/view", timeout=5.0)
     tray = view["tray"]
-    # 六块一行摆在托盘 +y 侧（60mm 间距避开槽区 ±45mm），保证目标观察位视野内
-    for i, color in enumerate(_TRAY_COLOR_BLOCKS):
+    # 六块 2×3 紧凑摆托盘 −y 侧（60mm 网格、居中，避开槽区且远离视野边缘——
+    # 单行 60mm 跨距时 +x 端块（紫）贴视野缘漏检，split_cross 复检盲实证）
+    spots = [(tray["x"] + dx, tray["y"] - 0.075 - 0.06 * row) for row in range(2) for dx in (-0.06, 0.0, 0.06)]
+    for color, (x, y) in zip(_TRAY_COLOR_BLOCKS, spots, strict=True):
         if color == skip_en:
             continue
-        _http_json(
-            f"{panel}/api/blocks/{color}/move",
-            payload={"x": tray["x"] - 0.125 + 0.05 * i, "y": tray["y"] + 0.085, "yaw": 0.0},
-            timeout=10.0,
-        )
+        _http_json(f"{panel}/api/blocks/{color}/move", payload={"x": x, "y": y, "yaw": 0.0}, timeout=10.0)
     waypoints = json.loads((FIXTURES_RIGS / "_template" / "runtime" / "waypoints.json").read_text(encoding="utf-8"))
     pose = waypoints["target_area_obs"]
     qw, qx, qy, qz = pose["qw"], pose["qx"], pose["qy"], pose["qz"]
@@ -466,30 +466,46 @@ def _enrich_target_block_profiles(skip_en: str | None = None) -> None:
         payload={"x": pose["x"], "y": pose["y"], "z": pose["z"], "rx": rx, "ry": ry, "rz": rz},
         timeout=60.0,
     )
-    cap = _http_json(f"{base}/api/calibration/color/capture", payload={"waypoint": "target_area_obs"}, timeout=60.0)
     en_to_zh = {v: k for k, v in _ZH_TO_EN.items()}
     tray_en = {c.upper() for c in _TRAY_COLOR_BLOCKS}  # guessed_color 大写口径
-    hit = []
-    for c in cap["candidates"]:
-        en = c.get("guessed_color")
-        zh = en_to_zh.get(en)
-        # 毒化色跳过（追加样本会稀释毒化前提）；槽色候选若与方块同报，重复采槽
-        # 样本无害（同窗二次），关键是要把方块样本并进档案
-        if zh is None or en == skip_en or en not in tray_en:
-            continue
+    hit: list[str] = []
+
+    def _sample_candidates() -> None:
+        cap = _http_json(f"{base}/api/calibration/color/capture", payload={"waypoint": "target_area_obs"}, timeout=60.0)
+        for c in cap["candidates"]:
+            en = c.get("guessed_color")
+            zh = en_to_zh.get(en)
+            # 毒化色跳过（追加样本会稀释毒化前提）；槽色候选若与方块同报，重复
+            # 采槽样本无害（同窗二次），关键是要把方块样本并进档案
+            if zh is None or en == skip_en or en not in tray_en:
+                continue
+            _http_json(
+                f"{base}/api/calibration/color/sample",
+                payload={
+                    "waypoint": "target_area_obs",
+                    "color": zh,
+                    "image_filename": cap["image_filename"],
+                    "corners_px": c["corners_px"],
+                },
+                timeout=30.0,
+            )
+            hit.append(en)
+
+    _sample_candidates()
+    # 缺色补采：单独把缺色块挪到托盘正下方视野中心再拍一轮（防个别色贴缘漏检）
+    missing = tray_en - set(hit) - {skip_en} if skip_en else tray_en - set(hit)
+    if missing:
+        miss_color = next(c for c in _TRAY_COLOR_BLOCKS if c.upper() in missing)
         _http_json(
-            f"{base}/api/calibration/color/sample",
-            payload={
-                "waypoint": "target_area_obs",
-                "color": zh,
-                "image_filename": cap["image_filename"],
-                "corners_px": c["corners_px"],
-            },
-            timeout=30.0,
+            f"{panel}/api/blocks/{miss_color}/move",
+            payload={"x": tray["x"], "y": tray["y"] - 0.055, "yaw": 0.0},
+            timeout=10.0,
         )
-        hit.append(en)
+        _sample_candidates()
     _apply_layout(SCENES["s0_baseline"], "基准世界复位（方块样本富集后）")
-    print(f"[color] target_area_obs 方块样本富集 {len(hit)} 色（{','.join(hit) or '无'}）", flush=True)
+    missing_final = tray_en - set(hit) - {skip_en} if skip_en else tray_en - set(hit)
+    note = f"（仍缺 {','.join(sorted(missing_final))}）" if missing_final else ""
+    print(f"[color] target_area_obs 方块样本富集 {len(set(hit))} 色{note}", flush=True)
 
 
 def _start_ai_stub(card: list[dict]):
