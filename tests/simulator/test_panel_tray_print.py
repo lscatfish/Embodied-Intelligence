@@ -5,7 +5,8 @@ FastAPI TestClient 直测 create_panel_app：GET/POST /api/tray-print/line-width
 save/reload——读写共享 `RenderState` 唯一运行态（CAPTURE 与面板预览两个出图链路
 消费同一状态，与畸变同模式，#923），保存经 `ProfileStore.merge_into_active`
 把当前线宽合并写入**激活渲染档案**（#1412：写回目标自 simulator.yaml 迁移至档案，
-其余节保留）、重置从激活档案重读、越界（0.1~0.6mm 外）/非法 body（缺字段/非数值）422。
+其余节保留）、重置从激活档案重读、越界（0.1~0.6mm 外）422；非法 body 422 等同构
+样板契约见 test_panel_knob_contract.py。
 
 渲染链路用 render_testkit.make_capture_service（生产 CaptureService + 快照数学 +
 FakeJpegRenderer 只伪造浏览器 I/O），无浏览器环境可跑；双端渲染语义由
@@ -69,19 +70,6 @@ def test_post_line_width_out_of_range_422(rig) -> None:
     state, client = rig
     assert client.post("/api/tray-print/line-width", json={"ring_line_width": 0.00005}).status_code == 422
     assert client.post("/api/tray-print/line-width", json={"ring_line_width": 0.001}).status_code == 422
-    assert state.view().tray_line_width == pytest.approx(0.0002)
-
-
-def test_post_line_width_non_numeric_422(rig) -> None:
-    """线宽非数值（字符串）→ pydantic 422。"""
-    _state, client = rig
-    assert client.post("/api/tray-print/line-width", json={"ring_line_width": "thin"}).status_code == 422
-
-
-def test_post_line_width_missing_field_422(rig) -> None:
-    """缺字段 → pydantic 422；运行态不变。"""
-    state, client = rig
-    assert client.post("/api/tray-print/line-width", json={}).status_code == 422
     assert state.view().tray_line_width == pytest.approx(0.0002)
 
 
