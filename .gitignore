@@ -328,3 +328,6 @@ tools/optix_probe/results_*/
 .zcodeignore
 # 测试留档：本地临时定位档（AGENTS.md「测试输出必须留档」）
 docs/devlog/*/test-runs/
+
+# 比赛记录备份（531MB 本地资产，永不入库）
+比赛记录-*.zip
