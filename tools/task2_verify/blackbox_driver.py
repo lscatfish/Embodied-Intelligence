@@ -276,8 +276,9 @@ def _wait_services(timeout: float = 60.0) -> None:
     raise TimeoutError(f"{timeout:.0f}s 内机械臂/视觉未就绪")
 
 
-_SLOTS = ("红", "橙", "黄", "绿", "蓝", "紫")
-_ZH_TO_EN = {"红": "RED", "橙": "ORANGE", "黄": "YELLOW", "绿": "GREEN", "蓝": "BLUE", "紫": "PURPLE"}
+_SLOTS = ("红", "橙", "黄", "绿", "蓝", "紫", "青")  # 青锚随采：块高对齐 30mm 后
+# 面积带变化使旧档案检出失配（locate 找不到 cyan，块高轮实证）
+_ZH_TO_EN = {"红": "RED", "橙": "ORANGE", "黄": "YELLOW", "绿": "GREEN", "蓝": "BLUE", "紫": "PURPLE", "青": "CYAN"}
 
 
 def _sample_colors() -> None:
@@ -333,13 +334,15 @@ def _touch_anchor() -> None:
     green = next(b for b in view["blocks"] if b["color"].upper() == "CYAN")["pose3d"]
     touch_z = (
         green["z"] + 0.015 + 0.06 - 0.002
-    )  # 块心+半高+静止长，预压 2mm（零压缩 GRIP 不吸附，rig flow 实证压深即吸）
+    )  # 块心+半高 15mm（块高已对齐 rig 30mm）+吸盘静止长 60mm-预压 2mm
+    # 偏心贴（rig RIG_ANCHOR_BIAS 同款 + 生产语义"顶面任意位置无需对心"）：
+    # 正心贴时杯口全盖块顶 → locate 检不出锚块（块高 30mm 轮实证）
     _http_json(
         f"{panel}/api/arm/goto",
-        payload={"x": green["x"], "y": green["y"], "z": touch_z, "rx": 0, "ry": 0, "rz": 180},
+        payload={"x": green["x"] - 0.004, "y": green["y"] - 0.0014, "z": touch_z, "rx": 0, "ry": 0, "rz": 180},
         timeout=60.0,
     )
-    print(f"[anchor] 吸盘已贴绿块（板心锚位）顶面 ({green['x']:.3f},{green['y']:.3f},{touch_z:.3f})", flush=True)
+    print(f"[anchor] 吸盘已贴青块（板心锚位）顶面 ({green['x']:.3f},{green['y']:.3f},{touch_z:.3f})", flush=True)
 
 
 def _calibrate() -> None:
@@ -371,11 +374,15 @@ def _calibrate() -> None:
         else:
             raise RuntimeError(f"标定步骤 {step} {limit} 轮未完成")
         print(f"[calib] {step} ✓", flush=True)
-    # selfcheck 走 skip（cal_skip 同款合法口径：e 未修正即发布）——黑盒面板贴锚
-    # 下斜角自检吸附杠杆 0.209<0.3（预旋块打滑只跟 12°，十八~二十三跑实证，
-    # rig 进程内同链全绿）——吸附物理差异单开 issue 回修，不阻塞 s0 端到端
-    _http_json(f"{base}/api/calibration/homography/step/selfcheck/skip", payload={}, timeout=30.0)
-    print("[calib] selfcheck skipped（吸附物理差异另修，见注释）", flush=True)
+    # selfcheck（e 反解修正——"常量偏一阶相消"的修正环节）：贴锚半高修正后
+    # （0.008 而非 0.015）吸附应成立；仍失败则降级 skip（e 未修即发布，
+    # cal_skip 同款合法口径）并明确警告——pick 将偏 e，抓取类场景会抓空
+    try:
+        r = _http_json(f"{base}/api/calibration/homography/step/selfcheck/confirm", payload={}, timeout=120.0)
+        print(f"[calib] selfcheck ✓ passed={r.get('passed')}（e 已反解修正）", flush=True)
+    except RuntimeError as exc:
+        _http_json(f"{base}/api/calibration/homography/step/selfcheck/skip", payload={}, timeout=30.0)
+        print(f"[calib] selfcheck 降级 skip（e 未修，抓取将偏差）: {str(exc)[:160]}", flush=True)
     for _ in range(4):
         r = _http_json(f"{base}/api/calibration/homography/step/review/confirm", payload={}, timeout=120.0)
         if r.get("published"):
@@ -415,6 +422,12 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         _http_json(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/layouts/load", payload={"name": "bj2"})
         spec = SCENES[scene]
         _apply_layout(SCENES["s0_baseline"], "基准世界（采色/标定态）")
+        # 块高对齐 rig（DEFAULT_BLOCK_HEIGHT=30mm；CLI 默认 16mm——高差 14mm
+        # 让锚触/吸附/放置 z 全链偏，selfcheck 吸附失败与 39mm 抓空的主根因）
+        panel = f"http://{SIM_HOST}:{SIM_PANEL_PORT}"
+        for b in SCENES[scene]["blocks"]:
+            _http_json(f"{panel}/api/blocks/height", payload={"color": b["color"].lower(), "height": 0.03}, timeout=10.0)
+        print("[layout] 块高已对齐 rig（30mm）", flush=True)
 
         # 相机 FOV 对齐（rig 同款口径 #1892）：渲染视场角对齐 **_template 原始
         # 实机模型**焦距反算值——场景固化模型由 rig 在该 FOV 下标定发布，反算源
