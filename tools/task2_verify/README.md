@@ -7,7 +7,7 @@
 ## 这是什么
 
 任务二的**全部验证**入口：真实业务管线（标定服务 + AssemblyTaskRunner 全链）
-跑在实机数据 rig 上（真机 runtime_config 示教/站位/相机模型 + bj1 受版本控制
+跑在实机数据 rig 上（随库 fixtures/runtime 点位/站位/相机模型 + bj2 受版本控制
 > 2026-09-29 浓缩（45→19，决赛后裁决：同问题只留覆盖面最大者）：删漂移小量级×4、
 > 初始旋转中量级×2、S2/S3/S4、cal 九个（浓缩为 skip/推荐全链/自举三锚点）、
 > 分裂 chain 侧×3、4+2 同族换色×5；f1 保留（补偿学习扛大扭转独家）。
@@ -45,8 +45,9 @@ uv run python tools/task2_verify/main.py --out-dir data/task2_verify/manual1
 ```
 
 依赖（同原 e2e 门控）：playwright + 系统 Edge + 独显 GPU（真 WebGL 出图）；
-主仓库 `runtime_config/`（gitignored 本地真机资产，`EMBODIED_RUNTIME_CONFIG`
-可显式指定）。GPU 出图互斥沿用机器级 filelock 口径（见 tests/AGENTS.md）。
+runtime 口径随库 `fixtures/runtime/`（点位/相机模型/颜色档案，仿真平移版），
+材质档案随库 `fixtures/sim_profiles/`——clone 即跑；`EMBODIED_RUNTIME_CONFIG`
+可指向本地实机 runtime_config 做实机口径调试。GPU 出图互斥沿用机器级 filelock 口径（见 tests/AGENTS.md）。
 
 产出：控制台逐场景诊断 + 汇总表；`<out>/report.json`；每场景 trace.jsonl/
 证据图/outcome_summary 在 `<out>/rig/<rig 名>/<场景名>/`。
@@ -76,7 +77,8 @@ uv run python tools/task2_verify/main.py --out-dir data/task2_verify/manual1
   约束）；CAPTURE 稳态毫秒级，VmClient 5s 超时只在预热后成立。新 rig/新渲染
   路径必须走同一预热纪律。
 - **不进 CI**（用户裁决 2026-08-31）：本套件依赖 playwright + 系统 Edge +
-  独显 + 主仓库 runtime_config/ 本地资产，CI 不可跑；本地按需跑是唯一验收口径。
+  独显 GPU（点位/档案已随库 fixtures 自包含，但 CI 无 GPU 出图环境），
+  本地按需跑是唯一验收口径。
 
 ## 铁律
 

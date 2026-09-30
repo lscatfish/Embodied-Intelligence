@@ -40,7 +40,6 @@ import asyncio
 import json
 import math
 import shutil
-import subprocess
 import sys
 import time
 import traceback
@@ -144,18 +143,15 @@ def _real_fov_deg(runtime_config_root: Path) -> float:
 
 
 def default_runtime_config_root() -> Path | None:
-    """主仓库 runtime_config 根（gitignored 本地资产）定位；找不到返回 None。"""
+    """runtime 根定位：``EMBODIED_RUNTIME_CONFIG`` 覆盖 → 随库 ``fixtures/runtime``（默认）。
+
+    fixtures 即 verify 自带口径（waypoints/站位/相机模型/颜色档案，仿真 z 平移版），
+    clone 即跑；实机调试经 env 指向本地 runtime_config。"""
     env = __import__("os").environ.get("EMBODIED_RUNTIME_CONFIG")
     if env:
         root = Path(env)
         return root if root.is_dir() else None
-    try:
-        git_dir = subprocess.run(
-            ["git", "rev-parse", "--git-common-dir"], capture_output=True, text=True, check=True
-        ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        return None
-    root = Path(git_dir).resolve().parent / "runtime_config"
+    root = Path(__file__).resolve().parent / "fixtures" / "runtime"
     return root if root.is_dir() else None
 
 
@@ -403,7 +399,7 @@ def reset_calib_scene(ns) -> None:
 
     2026-09-30 重基线：fixture bj1→bj2 且不重锚——bj1 是 legacy 档案（与 9-27
     晨重标定点位脱节，重锚 delta ~1m 越界，chain rig 已弃用）；bj2 与
-    data/sim_runtime_0927 配套（testkit 装配同款跳过重锚——重锚会平移破坏
+    fixtures/runtime（仿真口径）配套（testkit 装配同款跳过重锚——重锚会平移破坏
     对齐，linked_rig_testkit 装配段同口径）。"""
     world = ns.rig.world
     data = load_layout_fixture("bj2", layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=True)
@@ -922,7 +918,7 @@ def _reset_scene_nine(ns) -> None:
     （卡片印刷含六色方格，在帧内会被误认槽色——2026-09-25 首跑实测）。
 
     2026-09-30 重基线：fixture bj1-3→bj2 且不重锚（bj1 系 legacy 档案与
-    data/sim_runtime_0927 点位脱节，重锚越界——reset_calib_scene 同口径）。"""
+    fixtures/runtime 点位脱节，重锚越界——reset_calib_scene 同口径）。"""
     world = ns.rig.world
     data = load_layout_fixture("bj2", layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=True)
     world.apply_layout(data)

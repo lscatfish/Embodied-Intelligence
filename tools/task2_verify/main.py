@@ -8,8 +8,9 @@
     uv run python tools/task2_verify/main.py --only s0_baseline,cal_skip_selfcheck
     uv run python tools/task2_verify/main.py --out-dir data/task2_verify/manual1
 
-依赖：playwright + 系统 Edge + 独显 GPU（真 WebGL 出图）+ 主仓库 runtime_config/
-（gitignored 真机示教本地资产；EMBODIED_RUNTIME_CONFIG 可显式指定）。
+依赖：playwright + 系统 Edge + 独显 GPU（真 WebGL 出图）+ 随库 fixtures/runtime
+（点位/站位/相机模型/颜色档案，仿真口径；EMBODIED_RUNTIME_CONFIG 可指向本地
+实机 runtime_config）。
 产出：控制台逐场景诊断 + 汇总表 + <out>/report.json；trace/证据按场景落
 <out>/rig/<场景名>/。
 
@@ -40,7 +41,7 @@ from scenarios import SCENARIOS  # noqa: E402
 async def _run_selected(selected: list[str], out_dir: Path) -> list[ScenarioResult]:
     runtime_root = default_runtime_config_root()
     if runtime_root is None:
-        raise SystemExit("主仓库 runtime_config/ 本地资产缺失（可经 EMBODIED_RUNTIME_CONFIG 指定）")
+        raise SystemExit("runtime 根缺失（fixtures/runtime 不完整，或 EMBODIED_RUNTIME_CONFIG 指向无效目录）")
     if not webgl_available():
         raise SystemExit("联动验证需 playwright + 系统 Edge（GPU 出图环境）——本机不可用，见 tests/AGENTS.md 登记")
 
