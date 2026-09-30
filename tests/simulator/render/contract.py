@@ -4,7 +4,8 @@
 只经 `SceneRenderer`/`CaptureService` 公开接口驱动 adapter（render/render_jpeg），
 不读私有字段、不复制生产数学：
 
-- 色检测走生产 `ColorDetector.detect_all`（HSV 阈值只 import 不复制）；
+- 色检测走生产 `ColorDetector.detect_all`（HSV 阈值与颜色档案数学只 import 不复制；
+  六色门消费契约摆位生产采样入库的颜色档案，见 `_CONTRACT_PROFILE_DIR`）；
 - 投影 oracle 走公开 `VirtualCamera.project`/`project_camera`（相机数学单一源）；
 - 渲染参数切换走生产 `RenderState.set_*` 与 `world.toolhead.light_on`（DO_00 真值）。
 
@@ -34,11 +35,13 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 import cv2
 import numpy as np
 from render_testkit import make_render_state
 
+from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 from embodied_agent.vision.opencv.detector import DEFAULT_THRESHOLDS, ColorDetector
 from robot_protocol.pose import RobotPose
 from simulator.render.camera import CAMERA_HEIGHT, CAMERA_WIDTH, VirtualCamera
@@ -141,9 +144,16 @@ def sample_hsv(image: np.ndarray, u: float, v: float) -> tuple[int, int, int]:
     return (int(hsv[0]), int(hsv[1]), int(hsv[2]))
 
 
-def _hsv_in_color_range(hsv: tuple[int, int, int], color: str) -> bool:
-    """像素 HSV 是否命中生产检测阈值的色相域（阈值 import 自生产，不复制数值）。"""
+def _hsv_in_color_range(hsv: tuple[int, int, int], color: str, profiles: dict[str, dict]) -> bool:
+    """像素 HSV 是否命中契约颜色档案的色相域（档案 ranges import 自生产编译产物）。
+
+    档案缺失色回退生产默认阈值（与检测管线 PROFILE_THEN_DEFAULT 缺省语义一致）。
+    """
     h, s, _ = hsv
+    profile = profiles.get(color.upper())
+    if profile is not None:
+        ranges = [r for matcher in profile["matchers"] for r in matcher["ranges"]]
+        return any(r["H"][0] <= h <= r["H"][1] and s >= r["S"][0] - 5 for r in ranges)
     return any(r["H"][0] <= h <= r["H"][1] and s >= r["S"][0] - 5 for r in DEFAULT_THRESHOLDS[color.upper()])
 
 
@@ -178,11 +188,32 @@ def _block_marker_points(world: SimWorld) -> list[tuple[str, tuple[float, float,
     return markers
 
 
+# 契约颜色档案（#1956）：三渲染引擎（raster/pathtrace/optix）对契约摆位帧的
+# 生产采样入库（sample_color_region 生产采样链，每引擎一样本/色，编译为多
+# matcher 并列）——六色门走档案路径检测，与实机生产方式（标定页采色档案、
+# PROFILE_THEN_DEFAULT）同构；默认表是实机色带的兜底，渲染输出与实机带
+# 存在引擎性偏差（raster 紫反照率 145 → 输出 153 撞死区）时以档案为准。
+# 渲染观感/光照变化致检出失败时重采更新本档案，勿手改数值。
+_CONTRACT_PROFILE_DIR = Path(__file__).parent / "contract_colors"
+_CONTRACT_PROFILE_WAYPOINT = "contract"
+
+
+def _contract_profiles(world: SimWorld) -> dict[str, dict]:
+    """契约在帧内的方块色 → 编译档案（缺失色回退默认阈值路径）。"""
+    store = ColorProfileStore(base_dir=_CONTRACT_PROFILE_DIR)
+    profiles: dict[str, dict] = {}
+    for color in {block.color.value.upper() for block in world.blocks}:
+        compiled = store.profile_for(_CONTRACT_PROFILE_WAYPOINT, color)
+        if compiled is not None:
+            profiles[color] = compiled
+    return profiles
+
+
 def _assert_color_gate(image: np.ndarray, world: SimWorld, context: str) -> None:
-    """生产 ColorDetector.detect_all：六色各恰 1 个（互相排除跨色检出）且检出
-    中心与投影落点对齐（固定标志点位置语义）。"""
+    """生产 ColorDetector.detect_all（契约颜色档案路径）：六色各恰 1 个（互相
+    排除跨色检出）且检出中心与投影落点对齐（固定标志点位置语义）。"""
     detector = ColorDetector()
-    detections = detector.detect_all(image, detector.colors())
+    detections = detector.detect_all(image, detector.colors(), profiles=_contract_profiles(world))
     for color, _, (u, v) in _block_marker_points(world):
         found = detections.get(color, [])
         assert len(found) == 1, (
@@ -279,11 +310,12 @@ def assert_renderer_contract(capture: CaptureService, expected: RendererContract
     pinhole = VirtualCamera()
     distorted = VirtualCamera(distortion=_CONTRACT_DISTORTION)
     view = pinhole.view_from_toolhead(world.toolhead)
+    distortion_profiles = _contract_profiles(world)
     max_shift, max_pin, max_color = 0.0, (0.0, 0.0), ""
     for color, point, _ in _block_marker_points(world):
         uv_dis = distorted.project(view, point)
         assert uv_dis is not None, f"[{label}] {color} 畸变投影在近裁剪面后"
-        assert _hsv_in_color_range(sample_hsv(image, uv_dis[0], uv_dis[1]), color), (
+        assert _hsv_in_color_range(sample_hsv(image, uv_dis[0], uv_dis[1]), color, distortion_profiles), (
             f"[{label}] {color} 畸变预测像素 {uv_dis} 未命中色域（warp 与 project_camera 不一致）"
         )
         uv_pin = pinhole.project(view, point)
@@ -291,7 +323,7 @@ def assert_renderer_contract(capture: CaptureService, expected: RendererContract
         if shift > max_shift:
             max_shift, max_pin, max_color = shift, uv_pin, color
     assert max_shift > 50.0, f"[{label}] warp 最大位移 {max_shift:.1f}px 不足，无法区分畸变/直通路径"
-    assert not _hsv_in_color_range(sample_hsv(image, max_pin[0], max_pin[1]), max_color), (
+    assert not _hsv_in_color_range(sample_hsv(image, max_pin[0], max_pin[1]), max_color, distortion_profiles), (
         f"[{label}] 针孔预测像素 {max_pin} 仍命中 {max_color} 色域——内容未被 warp，疑为直通路径"
     )
 
