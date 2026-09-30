@@ -180,20 +180,24 @@ def _latest_new_report(before: frozenset[Path]) -> Path | None:
 
 
 def _wait_services(timeout: float = 60.0) -> None:
-    """轮询 /api/service_status 至机械臂与视觉转 healthy（离线冷却退出）。"""
+    """轮询 /api/service_status 至机械臂与视觉转 ok（离线冷却退出）。
+
+    items 为 legacy 形态 ``{name, ok, msg}``，name 用展示名（机器人/视觉，
+    health.py SERVICE_LABELS 唯一注册表）。
+    """
     url = f"http://{SIM_HOST}:{AGENT_WEB_PORT}/api/service_status"
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
             items = _http_json(url, timeout=3.0)["items"]
-            states = {i["service_id"]: i["state"] for i in items}
-            if states.get("robot") == "healthy" and states.get("vision") == "healthy":
-                print("[services] 机械臂/视觉均 healthy", flush=True)
+            ok = {i["name"]: i["ok"] for i in items}
+            if ok.get("机器人") and ok.get("视觉"):
+                print("[services] 机械臂/视觉均就绪", flush=True)
                 return
-        except (OSError, KeyError):
+        except (OSError, KeyError, TypeError):
             pass
         time.sleep(2.0)
-    raise TimeoutError(f"{timeout:.0f}s 内机械臂/视觉未转 healthy")
+    raise TimeoutError(f"{timeout:.0f}s 内机械臂/视觉未就绪")
 
 
 def _calibrate() -> None:
