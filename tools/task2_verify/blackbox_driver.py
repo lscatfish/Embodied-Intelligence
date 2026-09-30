@@ -179,6 +179,43 @@ def _latest_new_report(before: frozenset[Path]) -> Path | None:
     return max(reports, key=lambda p: p.stat().st_mtime) if reports else None
 
 
+def _calibrate() -> None:
+    """标定自举（生产 GUI 链编排，rig run_calibration 同口径）：当场发布相机
+    模型与平面基准——固化模型对黑盒世界渲染残差导致归中/复检两种位姿解算漂移
+    67mm（十三跑实证），当场标定即自洽。步序：start（青锚 grid3x3 步长 25）→
+    locate（#1942 锚定对心）→ sweep（27 点）→ selfcheck → review 发布 →
+    plane 发布（块高 30mm / 槽高 2.6mm = PLATE_THICKNESS）。
+    """
+    base = f"http://{SIM_HOST}:{AGENT_WEB_PORT}"
+    r = _http_json(
+        f"{base}/api/calibration/homography/start",
+        payload={
+            "waypoint": "target_area_obs",
+            "color": "cyan",
+            "grid_step_mm": 25,
+            "grid_step_y_mm": 25,
+            "force": True,
+            "shape": "grid3x3",
+        },
+        timeout=60.0,
+    )
+    print(f"[calib] start: anchor={r.get('anchor')} points={r.get('total_points')}", flush=True)
+    for step, limit in (("locate", 8), ("sweep", 60), ("selfcheck", 4), ("review", 4)):
+        for _ in range(limit):
+            r = _http_json(f"{base}/api/calibration/homography/step/{step}/confirm", payload={}, timeout=120.0)
+            if r.get("done") or r.get("published") or r.get("passed"):
+                break
+        else:
+            raise RuntimeError(f"标定步骤 {step} {limit} 轮未完成")
+        print(f"[calib] {step} ✓", flush=True)
+    _http_json(
+        f"{base}/api/calibration/plane/publish",
+        payload={"block_height_mm": 30.0, "slot_height_mm": 2.6},
+        timeout=60.0,
+    )
+    print("[calib] plane 发布 ✓（模型与平面基准当场自洽）", flush=True)
+
+
 def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
     run_dir = REPO_ROOT / "data" / "task2_verify" / f"blackbox_{scene}_{time.strftime('%Y%m%d_%H%M%S')}"
     (run_dir / "images").mkdir(parents=True)
@@ -219,6 +256,7 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         _wait_health(f"http://{SIM_HOST}:{AGENT_WEB_PORT}/api/health", agent)
         print(f"[agent] GUI 就绪 :{AGENT_WEB_PORT}", flush=True)
 
+        _calibrate()
         resp = _http_json(f"http://{SIM_HOST}:{AGENT_WEB_PORT}/api/task/direct", payload={"steps": S0_STEPS})
         print(f"[inject] /api/task/direct → {resp}", flush=True)
 
