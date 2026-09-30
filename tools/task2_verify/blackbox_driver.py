@@ -80,6 +80,23 @@ SCENES: dict[str, dict] = {
 }
 
 
+def _apply_layout(spec: dict, tag: str) -> None:
+    """按场景表摆场（面板裁判 API，工作台局部系）。"""
+    panel = f"http://{SIM_HOST}:{SIM_PANEL_PORT}"
+    for b in spec["blocks"]:
+        _http_json(
+            f"{panel}/api/blocks/{b['color'].lower()}/move",
+            payload={"x": b["x"], "y": b["y"], "yaw": b["yaw"]},
+            timeout=10.0,
+        )
+    _http_json(
+        f"{panel}/api/tray/move",
+        payload={"x": spec["tray"]["x"], "y": spec["tray"]["y"], "yaw": spec["tray"]["yaw"]},
+        timeout=10.0,
+    )
+    print(f"[layout] {tag}（{len(spec['blocks'])} 块）", flush=True)
+
+
 def _spawn_judges(judges: list[dict], run_dir: Path) -> None:
     """步间裁判钩子（rig judge 同款动作）：后台线程尾随 agent 业务日志，见
     ``第N步`` 开始即按表经面板 move 块/托盘（局部系）——语义为"该步执行中搬动"，
@@ -427,6 +444,8 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         _sample_colors()
         _touch_anchor()
         _calibrate()
+        if scene != "s0_baseline":
+            _apply_layout(spec, f"场景摆场 {scene}（卡{len(spec['card'])}步/裁判{len(spec['judges'])}）")
         if spec["judges"]:
             _spawn_judges(spec["judges"], run_dir)
         resp = _http_json(f"http://{SIM_HOST}:{AGENT_WEB_PORT}/api/task/direct", payload={"steps": spec["card"]})
