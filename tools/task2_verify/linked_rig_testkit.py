@@ -55,7 +55,7 @@ from simulator.render.camera import VirtualCamera, validate_distortion
 from simulator.render.capture import CaptureService
 from simulator.render.webgl.renderer import WebGLRenderer
 from simulator.store.layout_store import LayoutStore
-from simulator.store.profile_store import PROFILE_DIR_DEFAULT, ProfileStore
+from simulator.store.profile_store import ProfileStore
 from simulator.world.entities import (
     EXTRA_BLOCK_COLORS,
     PLATE_THICKNESS,
@@ -397,6 +397,7 @@ async def start_linked_rig(
     layout_name: str = "default",
     nine_blocks: bool = False,
     runtime_root: Path | None = None,
+    sim_profiles_root: Path,
     distortion: tuple[float, ...] | None = None,
     camera_tilt_deg: float | None = None,
     fov_deg: float | None = None,
@@ -479,7 +480,7 @@ async def start_linked_rig(
             fixture_name = "bj1-3"
         elif layout_name == "bj2":
             # 2026-09-29 重基线：9-27 晨实机标定 + 当夜仿真对齐终局布局（九块），
-            # 与 runtime 副本 data/sim_runtime_0927 配套；bj1 系 obs 几何已脱节
+            # 与 fixtures/runtime（仿真口径）配套；bj1 系 obs 几何已脱节
             world = default_world(seed=SEED, nine_blocks=True, mount=mount)
             fixture_name = "bj2"
         else:
@@ -503,7 +504,8 @@ async def start_linked_rig(
     # vision_server 吃 CaptureService 而非裸 renderer——本行随 #923 签名迁移补齐）
     validated_distortion = validate_distortion(distortion) if distortion is not None else None
     # 2026-09-29 重基线：光与激活材质从生产源加载（simulator.yaml lighting +
-    # data/sim_profiles 激活档案），与 embodied-sim CLI 完全同源——testkit 内置
+    # sim_profiles_root 激活档案，调用方按 rig 传入 fixtures/rigs/<rig>/sim_profiles），
+    # 与 embodied-sim CLI 完全同源——testkit 内置
     # 默认（paper/steel 材质 + 内置光）渲染出的色块 HSV 系统性偏离实机档案窗
     # （bj2 实测红 S234/V139 vs 活体 S182/V70），采色引导/默认阈值全灭。
     # 2026-09-29 rig：粗定位偏移步长 40→10mm——TCP 口径挂装（dz≈-0.09 简并支路）
@@ -514,7 +516,7 @@ async def start_linked_rig(
     _locate_mod.ROUGH_OFFSET_M = 0.005
 
     _lighting = load_lighting_config()
-    _profile = ProfileStore(PROFILE_DIR_DEFAULT).load_active()
+    _profile = ProfileStore(sim_profiles_root).load_active()
     render_state = make_render_state(
         lighting=_lighting.definition,
         active_lighting=_lighting.active,

@@ -201,6 +201,10 @@ class GuiServer:
     async def handle_text_command(self, text: str) -> None:
         await self._orchestrator.handle_text_command(text)
 
+    async def handle_direct_task(self, steps: list) -> None:
+        """注入式命令透传（清单直给，零 AI/语音；详见 orchestrator.handle_direct_task）。"""
+        await self._orchestrator.handle_direct_task(steps)
+
     async def handle_stop(self) -> None:
         await self._orchestrator.handle_stop()
 

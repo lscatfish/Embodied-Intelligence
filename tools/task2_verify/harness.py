@@ -40,7 +40,6 @@ import asyncio
 import json
 import math
 import shutil
-import subprocess
 import sys
 import time
 import traceback
@@ -143,19 +142,31 @@ def _real_fov_deg(runtime_config_root: Path) -> float:
     return fov
 
 
-def default_runtime_config_root() -> Path | None:
-    """主仓库 runtime_config 根（gitignored 本地资产）定位；找不到返回 None。"""
+# 场景 fixture 体系（用户裁决 2026-09-30）：每个场景独立一套 runtime（点位/相机
+# 模型/颜色档案）与 sim_profiles（激活材质档案），随库受版本控制、互不影响——
+# 想单独调某场景口径改它自己 fixtures/rigs/<场景>/ 即可；``_template`` 为共享
+# 基准副本（进程内 rig 过渡期消费，黑盒化完成后随 rig 一起退役）
+_RIGS_FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "rigs"
+TEMPLATE_RIG = "_template"
+
+
+def scene_runtime_root(scene: str) -> Path:
+    return _RIGS_FIXTURE_ROOT / scene / "runtime"
+
+
+def scene_sim_profiles_root(scene: str) -> Path:
+    return _RIGS_FIXTURE_ROOT / scene / "sim_profiles"
+
+
+def default_runtime_config_root(scene: str) -> Path | None:
+    """runtime 根定位（按场景分体系）：``EMBODIED_RUNTIME_CONFIG`` 覆盖 →
+    随库 ``fixtures/rigs/<场景>/runtime``（默认）。clone 即跑；实机调试经 env
+    指向本地 runtime_config（各场景一并覆盖）。"""
     env = __import__("os").environ.get("EMBODIED_RUNTIME_CONFIG")
     if env:
         root = Path(env)
         return root if root.is_dir() else None
-    try:
-        git_dir = subprocess.run(
-            ["git", "rev-parse", "--git-common-dir"], capture_output=True, text=True, check=True
-        ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        return None
-    root = Path(git_dir).resolve().parent / "runtime_config"
+    root = scene_runtime_root(scene)
     return root if root.is_dir() else None
 
 
@@ -320,7 +331,13 @@ async def build_chain_rig(runtime_root: Path, base_dir: Path) -> SimpleNamespace
     """
     base_dir.mkdir(parents=True, exist_ok=True)
     fov = _real_fov_deg(runtime_root)
-    rig = await start_linked_rig(base_dir, layout_name="bj2", runtime_root=runtime_root, fov_deg=fov)
+    rig = await start_linked_rig(
+        base_dir,
+        layout_name="bj2",
+        runtime_root=runtime_root,
+        sim_profiles_root=scene_sim_profiles_root(TEMPLATE_RIG),
+        fov_deg=fov,
+    )
 
     # 抓放物理参数对齐真机 .env（GRIP_PRESS_M=0.009：下压余量是设计上的估高误差
     # 吸收带，#1935 根因，2026-09-25 实测）
@@ -403,7 +420,7 @@ def reset_calib_scene(ns) -> None:
 
     2026-09-30 重基线：fixture bj1→bj2 且不重锚——bj1 是 legacy 档案（与 9-27
     晨重标定点位脱节，重锚 delta ~1m 越界，chain rig 已弃用）；bj2 与
-    data/sim_runtime_0927 配套（testkit 装配同款跳过重锚——重锚会平移破坏
+    fixtures/runtime（仿真口径）配套（testkit 装配同款跳过重锚——重锚会平移破坏
     对齐，linked_rig_testkit 装配段同口径）。"""
     world = ns.rig.world
     data = load_layout_fixture("bj2", layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=True)
@@ -922,7 +939,7 @@ def _reset_scene_nine(ns) -> None:
     （卡片印刷含六色方格，在帧内会被误认槽色——2026-09-25 首跑实测）。
 
     2026-09-30 重基线：fixture bj1-3→bj2 且不重锚（bj1 系 legacy 档案与
-    data/sim_runtime_0927 点位脱节，重锚越界——reset_calib_scene 同口径）。"""
+    fixtures/runtime 点位脱节，重锚越界——reset_calib_scene 同口径）。"""
     world = ns.rig.world
     data = load_layout_fixture("bj2", layout_root=BJ1_LAYOUT_FIXTURE_ROOT, nine_blocks=True)
     world.apply_layout(data)
@@ -977,7 +994,13 @@ async def build_finals_rig(chain_ns, runtime_root: Path, base_dir: Path, *, mode
     可能被标定分析场景重标覆盖，须传 chain 构建后的快照副本，防 e 偏差模型污染）。
     """
     base_dir.mkdir(parents=True, exist_ok=True)
-    rig = await start_linked_rig(base_dir, layout_name="bj2", runtime_root=runtime_root, fov_deg=chain_ns.fov_deg)
+    rig = await start_linked_rig(
+        base_dir,
+        layout_name="bj2",
+        runtime_root=runtime_root,
+        sim_profiles_root=scene_sim_profiles_root(TEMPLATE_RIG),
+        fov_deg=chain_ns.fov_deg,
+    )
     rig.config.grip_press_m = 0.009  # 同 chain：真机下压口径（#1935 根因）
     rig.config.speed_gear_hover = "FAST"
     rig.config.speed_gear_descend = "FAST"

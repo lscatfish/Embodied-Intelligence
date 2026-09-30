@@ -1,0 +1,18 @@
+version: 1
+camera:
+  focal: {}
+  distortion:
+    k1: -0.07921
+    k2: 0.27347
+    p1: -0.002044
+    p2: -0.002155
+    k3: 0.0
+  exposure: 1.0
+  grain: 0.012
+  horizontal_fov_deg: 47.896
+tray_print:
+  ring_line_width: 0.0002
+materials:
+  table: painted_steel
+  tray_board: tray_default
+blocks: {}

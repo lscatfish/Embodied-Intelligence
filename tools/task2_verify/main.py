@@ -8,8 +8,9 @@
     uv run python tools/task2_verify/main.py --only s0_baseline,cal_skip_selfcheck
     uv run python tools/task2_verify/main.py --out-dir data/task2_verify/manual1
 
-依赖：playwright + 系统 Edge + 独显 GPU（真 WebGL 出图）+ 主仓库 runtime_config/
-（gitignored 真机示教本地资产；EMBODIED_RUNTIME_CONFIG 可显式指定）。
+依赖：playwright + 系统 Edge + 独显 GPU（真 WebGL 出图）+ 随库 fixtures/rigs/
+（按 rig 分体系：chain 与 finals 各自独立 runtime 点位/相机模型/颜色档案 +
+sim_profiles 材质档案；EMBODIED_RUNTIME_CONFIG 可指向本地实机 runtime_config）。
 产出：控制台逐场景诊断 + 汇总表 + <out>/report.json；trace/证据按场景落
 <out>/rig/<场景名>/。
 
@@ -32,24 +33,27 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests" / "embodied
 
 import linked_rig_testkit  # noqa: E402,F401 — 先于 webgl_available 导入（tests/simulator 路径自举）
 from analysis import ScenarioResult, write_report  # noqa: E402
-from harness import build_chain_rig, build_finals_rig, default_runtime_config_root  # noqa: E402
+from harness import TEMPLATE_RIG, build_chain_rig, build_finals_rig, default_runtime_config_root  # noqa: E402
 from render_testkit import webgl_available  # noqa: E402
 from scenarios import SCENARIOS  # noqa: E402
 
 
 async def _run_selected(selected: list[str], out_dir: Path) -> list[ScenarioResult]:
-    runtime_root = default_runtime_config_root()
-    if runtime_root is None:
-        raise SystemExit("主仓库 runtime_config/ 本地资产缺失（可经 EMBODIED_RUNTIME_CONFIG 指定）")
+    chain_runtime_root = default_runtime_config_root(TEMPLATE_RIG)
+    finals_runtime_root = default_runtime_config_root(TEMPLATE_RIG)
+    if chain_runtime_root is None or finals_runtime_root is None:
+        raise SystemExit(
+            "rig runtime fixtures 缺失（fixtures/rigs/<chain|finals>/runtime 不完整，或 EMBODIED_RUNTIME_CONFIG 指向无效目录）"
+        )
     if not webgl_available():
         raise SystemExit("联动验证需 playwright + 系统 Edge（GPU 出图环境）——本机不可用，见 tests/AGENTS.md 登记")
 
     rig_root = out_dir / "rig"
     rig_root.mkdir(parents=True, exist_ok=True)
 
-    print("[rig] 构建实机数据 chain rig（bj1 + runtime 重锚 + 实机 FOV + 真实标定回放）…")
+    print("[rig] 构建实机数据 chain rig（bj2 + chain rig fixtures + 实机 FOV + 真实标定回放）…")
     t0 = time.time()
-    chain_ns = await build_chain_rig(runtime_root, rig_root / "chain")
+    chain_ns = await build_chain_rig(chain_runtime_root, rig_root / "chain")
     print(f"[rig] chain rig 就绪（{time.time() - t0:.0f}s）")
     # chain 发布模型快照：CAL 场景会重标覆盖 chain store，finals 移植须用快照。
     # 2026-09-30：快照源改为 finals rig 构建时逐次拷贝当前 store——固定时点快照
@@ -67,11 +71,11 @@ async def _run_selected(selected: list[str], out_dir: Path) -> list[ScenarioResu
                 if finals_ns is not None:
                     await finals_ns.ctx.announcer.close()
                     await finals_ns.rig.aclose()
-                print(f"[rig] 构建总决赛九块 rig（bj1-3 + 标定产物移植，场景 {name} 专用）…")
+                print(f"[rig] 构建总决赛九块 rig（bj2 + finals rig fixtures + 标定产物移植，场景 {name} 专用）…")
                 t0 = time.time()
                 shutil.copyfile(chain_ns.rig.store.path, model_snapshot)
                 finals_ns = await build_finals_rig(
-                    chain_ns, runtime_root, rig_root / f"finals_{name}", model_store_src=model_snapshot
+                    chain_ns, finals_runtime_root, rig_root / f"finals_{name}", model_store_src=model_snapshot
                 )
                 print(f"[rig] finals rig 就绪（{time.time() - t0:.0f}s）")
             ns = finals_ns if spec["rig"] == "finals" else chain_ns
