@@ -43,3 +43,9 @@
 - 复检 measured (351.5, 284.0) ≈ 放置目标 ✓（块确实放准了）
 - 但复检 **expected (293.5, 214.0)** 来自另一条链（建图先验 sample_target_prior 的"4 个基准位置"）——与视觉精拍差 67mm → 20mm 容差门全灭
 - rig 同链全绿（进程内 s0 落点 0.071mm）→ 两条解算链在 rig 世界自洽、黑盒世界错位；下一步读 workspace 建图先验与复检期望的解算差（平面基准/观察位姿/单应族），对账 CLI 世界与 rig 世界的残差项
+
+## s0 全绿（三十一跑，2026-09-30 15:33）
+
+`"success": true, "completed": 6/6`——黑盒 s0_baseline 端到端全成。最后一关补齐链：散摆真值固化（rig _reset_scene dump）→ 采色自举（生产 GUI capture/sample 链，guessed_color 字段 + 观察位完整姿态四元数→RPY）→ 标定自举（locate/sweep/review/plane 全绿，selfcheck skip 口径）→ 直注六步 → 全绿。
+
+自举链终态（驱动内置，全走生产/面板公开接口，零影子）：布场散摆 → FOV 对齐 → 采色 12 样本 → 贴锚 → 27 点标定发布 → 平面发布 → 注入 → 报告断言。
