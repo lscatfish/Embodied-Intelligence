@@ -14,7 +14,7 @@ from embodied_agent.health import SERVICE_LABELS
 from robot_protocol.waypoint_names import SCENE_OBS, TASK_CARD_OBS
 
 if TYPE_CHECKING:
-    from embodied_agent.ai.client import AIClient
+    from embodied_agent.agent.protocols import AIProtocol
     from embodied_agent.config import AppConfig
     from embodied_agent.config_committer import ConfigApplier
     from embodied_agent.robot.service import RobotService
@@ -141,7 +141,7 @@ async def _open_browser_when_ready(host: str, port: int, max_wait_s: float = 10.
 
 def _build_config_appliers(
     *,
-    ai: AIClient,
+    ai: AIProtocol,
     speech_client: SpeechClient,
     vision_service: VisionService,
     robot_service: RobotService,
@@ -376,6 +376,7 @@ def serve() -> None:
     from embodied_agent.agent.evidence import EvidenceStore
     from embodied_agent.agent.orchestrator import AgentOrchestrator
     from embodied_agent.ai.client import AIClient
+    from embodied_agent.ai.hedge import HedgedAIClient
     from embodied_agent.config import AppConfig
     from embodied_agent.gui.api.eai import ssh as _eai_ssh
     from embodied_agent.gui.api.speech import box_health as _speech_box_health
@@ -422,7 +423,7 @@ def serve() -> None:
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
     robot_client = RobotClient(host=config.robot_host, port=config.robot_port, logger=gui.logger)
-    ai = AIClient(
+    ai_core = AIClient(
         base_url=config.ai_base_url,
         model=config.ai_model,
         max_tokens=config.ai_max_tokens,
@@ -433,6 +434,28 @@ def serve() -> None:
         card_mode=config.ai_card_mode,
         thinking_disabled=config.ai_thinking_disabled,
     )
+    # 双端点延迟对冲（部署级，重启生效）：主端点 hedge 时限无应答/快败时补发备端点，
+    # 先成功者胜、落选取消（2026-09-27 千问实测背书）。备端点空 key 诚实抛错不静默降级
+    if config.ai_hedge_enabled and config.ai_secondary_base_url and config.ai_secondary_model:
+        secondary = AIClient(
+            base_url=config.ai_secondary_base_url,
+            model=config.ai_secondary_model,
+            max_tokens=config.ai_max_tokens,
+            temperature=config.ai_temperature,
+            timeout_s=config.ai_timeout_s,
+            api_key=config.ai_secondary_api_key,
+            logger=gui.logger,
+            card_mode=config.ai_card_mode,
+            thinking_disabled=config.ai_thinking_disabled,
+        )
+        ai = HedgedAIClient(ai_core, secondary, hedge_delay_s=config.ai_hedge_delay_s, logger=gui.logger)
+        gui.logger.log(
+            "ai",
+            "hedge_init",
+            f"双端点对冲启用：主={ai_core.model_name} 备={config.ai_secondary_model} hedge={config.ai_hedge_delay_s}s",
+        )
+    else:
+        ai = ai_core
     speech_client = SpeechClient(base_url=config.speech_url, assets_dir=config.speech_assets_dir, logger=gui.logger)
     # 播报唯一入口（issue #340）：业务播报全部经 Announcer 串行发出；client 只保留输入侧
     announcer = Announcer(speech_client)
@@ -544,6 +567,9 @@ def serve() -> None:
             config=config,
             log=lambda action, message: gui.logger.log("placement_compensation", action, message),
         ),
+        # 主位失检换站位重试（2026-09-27 学习跳两块事故）：目标区站位清单
+        # （主位 + 子站位）与视觉搜索同一份 ObservationStationStore，热读
+        tray_search_stations=lambda: [station.waypoint for station in gui.stations.stations("target")],
     )
 
     # 写入即通知（issue #401/#590）：全局相机模型变更的订阅注册全部在组合根，

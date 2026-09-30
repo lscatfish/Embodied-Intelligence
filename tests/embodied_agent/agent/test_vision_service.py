@@ -180,6 +180,11 @@ class TestConfirmPlacedBlockVerification:
         def slot_block_top_touch_z(self):
             return None
 
+        async def detect_placement_default_prior(
+            self, block_color, waypoint, capture_pose, *, plane_touch_z, image_path
+        ):
+            return None  # 默认阈值回退不接线（本 fake 平面存档缺省口径）
+
         async def detect_colors(self, colors, waypoint, capture_pose, *, layer=None, purpose=None, plane=None):
             self.calls += 1
             return {

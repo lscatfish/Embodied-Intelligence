@@ -35,8 +35,8 @@ _logger = get_logger("vision")
 class SearchPolicy(Enum):
     """色块搜索策略。
 
-    - PROFILE_THEN_DEFAULT：有档案用档案，无档案回退默认阈值（精度优先；
-      工作检测、九点标定用）
+    - PROFILE_THEN_DEFAULT：实例优先、默认兜底——有档案先用档案，档案零命中时
+      再用默认阈值重试（2026-09-28 用户裁决对齐标定页语义；工作检测、九点标定用）
     - UNION：档案∪默认阈值并集，档案命中优先去重（召回优先；颜色标定
       找候选用——重做标定时旧档案可能已失效，单靠旧范围会漏掉要重采的块）
     - DEFAULT_ONLY：仅默认阈值
@@ -109,6 +109,10 @@ class DetectionService:
             detections = self._detector.detect(image, color_en, profile=profile)
             if not detections:
                 self._warn_if_profile_suspect_stale(image, color_en, waypoint)
+                # 实例优先、默认兜底（2026-09-28 用户裁决：生产与标定页同语义——
+                # 档案覆盖缺口/失效时不再整段空检，默认表兜底后交由下游先验/
+                # 唯一性/世界方形门把关；#1891 复检救援同思路）
+                detections = self._detector.detect(image, color_en)
         else:
             detections = self._detector.detect(image, color_en)
         return detections, ("calibrated" if profile is not None else "default")
@@ -142,15 +146,14 @@ class DetectionService:
     ) -> dict[str, tuple[list[dict], str]]:
         """一次预处理检测多种颜色（issue #1028：detect_all 生产接线），返回 {颜色: (检出列表, 档案状态)}。
 
-        与逐色 detect() 逐位等价（ColorDetector.detect_all 保证，等价性由
-        test_detect_all_equivalence.py 深比较锁定）：与颜色无关的预处理
+        与逐色 detect() 逐位等价（ColorDetector.detect_all 保证）：与颜色无关的预处理
         （洗白增强 + GaussianBlur + BGR2HSV）每种形态只算一次，同形态多色共享，
         不再逐色重复解码/预处理。唯一有意不等价处：跨色同块认领仲裁（#1871，
         `_arbitrate_coincident`）——同块被多色认领时按档案距离赢者通吃，取代
         #1864 已废除的入库端默认域拦截。策略语义逐色保持——
         PROFILE_THEN_DEFAULT 下有档案色走档案（空检出补
-        _warn_if_profile_suspect_stale 旁路告警，与 detect 一致）、无档案色回退
-        默认阈值；DEFAULT_ONLY 全走默认阈值。UNION 是 find_candidates 专用的
+        _warn_if_profile_suspect_stale 旁路告警后默认表兜底，与 detect 一致）、
+        无档案色走默认阈值；DEFAULT_ONLY 全走默认阈值。UNION 是 find_candidates 专用的
         并集逻辑，不接入多色入口。
         """
         if policy is SearchPolicy.UNION:
@@ -172,6 +175,8 @@ class DetectionService:
             color_dets = detections[color_en]
             if profile is not None and not color_dets:
                 self._warn_if_profile_suspect_stale(image, color_en, waypoint)
+                # 实例优先、默认兜底（与 detect 同语义，2026-09-28 裁决）
+                color_dets = self._detector.detect(image, color_en)
             results[color] = (color_dets, "calibrated" if profile is not None else "default")
         return results
 

@@ -65,6 +65,7 @@ def _make_service(
     logger=None,
     measurement=None,
     motion_hub=None,
+    tray_search_stations=None,
 ):
     image = tmp_path / "capture.jpg"
     image.write_bytes(b"fake-image")
@@ -92,6 +93,8 @@ def _make_service(
             # 运动枢纽（issue #667）：None = 未接线旧行为；收尾链测试（评审 P3）
             # 经 motion_hub= 注入，hub 装配收敛在此
             motion_hub=motion_hub,
+            # 主位失检换站位重试（2026-09-27）：None = 未接线旧行为
+            tray_search_stations=tray_search_stations,
         ),
         robot=robot,
         vision=vision,

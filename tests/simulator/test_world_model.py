@@ -28,7 +28,7 @@ from simulator.world.entities import (
     LayoutData,
 )
 from simulator.world.errors import SimulatorError, WorkRadiusExceededError
-from simulator.world.layout import DEFAULT_BLOCK_HEIGHT_BY_COLOR, default_world
+from simulator.world.layout import DEFAULT_BLOCK_HEIGHT, DEFAULT_BLOCK_HEIGHT_BY_COLOR, default_world
 from simulator.world.spring import SUCTION_MAX_COMPRESSION, SUCTION_REST_LENGTH
 from simulator.world.world import (
     PLATE_BODY,
@@ -104,21 +104,23 @@ def test_spring_max_compression_boundary() -> None:
     定义良好行为——不再抛旧解析 SpringOverCompressionError；继续下压压缩量被限位
     钳住（轻微软性过冲），吸嘴尖停在方块顶面、方块不穿透台面。
 
-    用 BLUE 块（默认等高 30mm，#1816——#1422 曾差异化高度时蓝块是唯一 30mm 块）：
-    断言数值以 30mm 顶面为口径校准（等高后任意块顶面同高，压缩量口径一致）。"""
+    用 BLUE 块（默认等高，DEFAULT_BLOCK_HEIGHT 单源——#1816/#1422 等高语义不变，
+    2026-09-27 起默认高 = 实测 16mm）：断言数值以默认块高顶面为口径校准
+    （等高后任意块顶面同高，压缩量口径一致）。"""
     world = default_world(seed=1)
     block = next(b for b in world.blocks if b.color is BlockColor.BLUE)
     bx, by = _block_base_xy(world, block)
-    # 压缩量 0.08 对应法兰 z = 块顶 0.03 + rest_length 0.06 − 0.08 = 0.01
-    _descend_to(world, bx, by, 0.03 + SUCTION_REST_LENGTH - SUCTION_MAX_COMPRESSION)
+    # 压缩量 0.08 对应法兰 z = 块顶 DEFAULT_BLOCK_HEIGHT + rest_length 0.06 − 0.08
+    top_z = DEFAULT_BLOCK_HEIGHT
+    _descend_to(world, bx, by, top_z + SUCTION_REST_LENGTH - SUCTION_MAX_COMPRESSION)
     compression = _engine_compression(world)
     assert compression == pytest.approx(SUCTION_MAX_COMPRESSION, abs=2e-3)
     tip = _engine_tip(world)
-    assert tip[2] == pytest.approx(0.03, abs=2e-3)  # 停在方块顶面
+    assert tip[2] == pytest.approx(top_z, abs=2e-3)  # 停在方块顶面
     world.refresh_block(block)
     assert block.z == pytest.approx(TABLE_SURFACE_Z, abs=2e-3)  # 方块未穿透台面
     # 继续下压 5mm：压缩量被行程限位钳住（不再显著增大，轻微软性过冲）
-    world.move_flange(_down_pose(bx, by, 0.03 + SUCTION_REST_LENGTH - SUCTION_MAX_COMPRESSION - 0.005))
+    world.move_flange(_down_pose(bx, by, top_z + SUCTION_REST_LENGTH - SUCTION_MAX_COMPRESSION - 0.005))
     compression2 = _engine_compression(world)
     assert compression2 >= compression
     assert compression2 <= SUCTION_MAX_COMPRESSION + 0.01
@@ -273,8 +275,9 @@ def test_grip_light_contact_attaches() -> None:
     """轻接触吸附（issue #508 新语义判别用例）：接触即吸，不再要求压缩量 ≥ 0.01（密封门槛退役）。
 
     悬高 0.5m 开泵：投影圆不在任何方块内 → grip 返回 None 但 pump_on 为 True（泵开着
-    未吸到不报错）；垂直下探到法兰 z=0.085（压缩量 ≈0.005 < 旧阈值 0.01，但吸嘴尖已
-    与方块顶面接触），step 后持续判定自动吸附——判定只由「引擎接触 + 投影圆包含」决定。
+    未吸到不报错）；垂直下探到压缩量 ≈0.005 < 旧阈值 0.01 的法兰高度（块高 16mm +
+    静止长 0.06 − 0.005 = 0.071，吸嘴尖与方块顶面接触），step 后持续判定自动吸附
+    ——判定只由「引擎接触 + 投影圆包含」决定。
     """
     world = default_world(seed=1)
     block = world.blocks[0]
@@ -285,7 +288,7 @@ def test_grip_light_contact_attaches() -> None:
     assert world.toolhead.pump_on is True
     assert world.toolhead.holding is None
     # 下探到压缩量 ≈0.005（< 0.01，旧密封门槛不再需要）但吸嘴尖与方块顶面接触中
-    world.move_flange(_down_pose(bx, by, 0.085))
+    world.move_flange(_down_pose(bx, by, DEFAULT_BLOCK_HEIGHT + SUCTION_REST_LENGTH - 0.005))
     world.step(50)
     assert world.toolhead.holding is block
     assert block.state is BlockState.GRIPPED
@@ -441,7 +444,7 @@ def test_randomize_turns_pump_off() -> None:
 def test_carry_contacts_plate_then_release_rests_on_plate() -> None:
     """搬运到板上空 → 下降使块底触板面（板面提供支撑，被挡不陷入）→ 释放后停在板面。
 
-    块底 z≈Plate.thickness=0.006（引擎接触支撑，不穿透板内）；落点为板上非槽位，
+    块底 z≈Plate.thickness=0.0026（引擎接触支撑，不穿透板内）；落点为板上非槽位，
     state=ON_TABLE、slot_color=None。直接验证「放置时块底触板即停、RELEASE 后落板面」。
     """
     world = default_world(seed=1)
@@ -465,8 +468,9 @@ def test_release_free_fall_lands_without_penetration() -> None:
     block = world.blocks[0]
     _grip_block(world, block)
     bx, by = world.table_to_base(block.x, block.y)
-    # 抬升到块底离台面 ~2cm（弹簧平衡压缩使 offset≈0.09：法兰 z=0.02+0.09=0.11）
-    world.move_flange(_down_pose(bx, by, 0.11))
+    # 抬升到块底离台面 ~2cm（弹簧平衡压缩使 offset≈0.08：法兰 z=0.02+0.08=0.096，
+    # 块高 16mm 口径）
+    world.move_flange(_down_pose(bx, by, 0.096))
     assert 0.015 <= block.z <= 0.025, f"块底应悬在 ~2cm，实测 {block.z:.4f}"
     result = world.release()
     assert result.slot_color is None
@@ -699,18 +703,18 @@ def test_block_height_defaults_to_edge_and_explicit_honored() -> None:
 
 
 def test_default_world_heights_equal() -> None:
-    """默认布局等高（#1816：缺 profile 高度统一 30mm——六块/九块全部等高 30mm，
+    """默认布局等高（缺 profile 高度统一默认块高——六块/九块全部等高 16mm（实测），
     顶面边长仍六色 30mm、三色 28mm，等高不表示边长；全部落在 10~60mm 校验量程
     内；同种子构造逐位可复现）。逐块调参能力（apply_block_heights/profile blocks
     节覆盖）单独在下方 test_apply_block_heights_* 验证。"""
     six = default_world(seed=42)
     six_heights = [block.height for block in six.blocks]
     assert six_heights == [DEFAULT_BLOCK_HEIGHT_BY_COLOR[b.color] for b in six.blocks]
-    assert all(round(h * 1000.0) == 30 for h in six_heights)
+    assert all(h == DEFAULT_BLOCK_HEIGHT for h in six_heights)
     nine = default_world(nine_blocks=True, seed=42)
     nine_heights = [block.height for block in nine.blocks]
     assert len(nine_heights) == 9
-    assert all(round(h * 1000.0) == 30 for h in nine_heights)
+    assert all(h == DEFAULT_BLOCK_HEIGHT for h in nine_heights)
     for height in nine_heights:
         assert BLOCK_HEIGHT_MIN <= height <= BLOCK_HEIGHT_MAX
     # 可复现：同种子默认布局逐位一致
@@ -818,7 +822,7 @@ def test_apply_layout_block_set_mismatch_rejected_before_writing() -> None:
 
 
 def test_block_z_rests_on_table_and_plate() -> None:
-    """方块底高（z）由引擎动力学得出（ADR 0019）：台面 z≈0、板面（槽内）z≈Plate.thickness=0.006。
+    """方块底高（z）由引擎动力学得出（ADR 0019）：台面 z≈0、板面（槽内）z≈Plate.thickness=0.0026。
 
     快照协议不含 z 字段（一字不改），z 从实体 Block.z（引擎位姿投影）读取。
     """
@@ -843,14 +847,17 @@ def test_tilted_block_falls_over_and_snapshot_reflects() -> None:
     world = default_world(seed=1)
     block = world.blocks[0]
     pose = world.block_pose(block)
-    theta = 0.9
-    half = block.edge / 2.0
+    # 倾角须越稳定界 atan((edge/2)/(height/2)) ≈ 61.9°（30×30×16 盒）：
+    # 旧 0.9rad(52°) 对立方成立、对 16mm 高块仍在稳定区内不会倒
+    theta = 1.2
+    half_h = block.height / 2.0
+    half_w = block.edge / 2.0
     q = rpy_to_quaternion(theta, 0.0, 0.0)
-    # 最低角点贴台面（cz = half·(cosθ+sinθ)），方块处失稳姿态，必倒
+    # 最低角点贴台面（cz = (h/2)cosθ + (w/2)sinθ），方块处失稳姿态，必倒
     tilted = RobotPose(
         x=pose.x,
         y=pose.y,
-        z=half * (math.cos(theta) + math.sin(theta)),
+        z=half_h * math.cos(theta) + half_w * math.sin(theta),
         qw=q[0],
         qx=q[1],
         qy=q[2],
@@ -884,7 +891,7 @@ def test_snapshot_external_schema_unchanged() -> None:
     assert set(th["suction"]) == {"mount", "axis", "rest_length", "tip_radius", "tip_base"}
     for block in snap["blocks"]:
         assert set(block) == {"color", "x", "y", "yaw", "state"}
-    assert set(snap["tray"]) == {"x", "y", "yaw", "slot_pitch", "slots"}
+    assert set(snap["tray"]) == {"x", "y", "yaw", "slot_pitch", "slot_pitch_y", "slots"}
     for slot in snap["tray"]["slots"]:
         assert set(slot) == {"color", "x", "y"}
     for card in snap["task_cards"]:
@@ -949,9 +956,10 @@ def test_panel_view_tray_taskcard_geometry() -> None:
     view = world.panel_view()
     # tray：局部系位姿 + 槽位 + 基系 3D 位姿（板心 = 台面上 thickness/2）
     tray = view["tray"]
-    assert set(tray) == {"x", "y", "yaw", "slot_pitch", "slots", "pose3d"}
+    assert set(tray) == {"x", "y", "yaw", "slot_pitch", "slot_pitch_y", "slots", "pose3d"}
     assert (tray["x"], tray["y"], tray["yaw"]) == (world.tray.x, world.tray.y, world.tray.yaw)
-    assert tray["slot_pitch"] == world.tray.pitch
+    assert tray["slot_pitch"] == world.tray.pitch_x
+    assert tray["slot_pitch_y"] == world.tray.pitch_y
     assert len(tray["slots"]) == 6
     bx, by = world.table_to_base(world.tray.x, world.tray.y)
     qw, qx, qy, qz = rpy_to_quaternion(0.0, 0.0, world.table_yaw_to_base(world.tray.yaw))
@@ -1056,13 +1064,15 @@ def test_rematerialize_preserves_tipped_block_pose() -> None:
     world = default_world(seed=1)
     block = world.blocks[0]
     pose = world.block_pose(block)
-    theta = 0.9
-    half = block.edge / 2.0
+    # 倾角须越稳定界 atan((edge/2)/(height/2)) ≈ 61.9°（30×30×16 盒）
+    theta = 1.2
+    half_h = block.height / 2.0
+    half_w = block.edge / 2.0
     q = rpy_to_quaternion(theta, 0.0, 0.0)
     tilted = RobotPose(
         x=pose.x,
         y=pose.y,
-        z=half * (math.cos(theta) + math.sin(theta)),
+        z=half_h * math.cos(theta) + half_w * math.sin(theta),
         qw=q[0],
         qx=q[1],
         qy=q[2],

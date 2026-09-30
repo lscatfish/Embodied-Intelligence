@@ -30,7 +30,7 @@ COLOR_CALIB_DIR = Path("runtime_config/calibration/colors")
 _QUANTILE_LO = 5.0
 _QUANTILE_HI = 95.0
 # 安全边距：覆盖"换个位置后的小幅光照波动"（H: 0-179，S/V: 0-255）。
-# 数值经 testing-data FULL 图回归调定：过宽会导致暗托盘样本罩住地面杂物（误检）、
+# 数值经真机 FULL 图回归调定（2026-07 标定集，已随九点标定退役删除）：过宽会导致暗托盘样本罩住地面杂物（误检）、
 # 红/橙相邻色相互相串色；过窄则换个光照批次就漏检。
 _MARGIN_H = 3
 _MARGIN_S = 20

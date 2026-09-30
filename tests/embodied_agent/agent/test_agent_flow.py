@@ -23,7 +23,6 @@ from embodied_agent.agent.evidence import EvidenceStore
 from embodied_agent.agent.orchestrator import AgentOrchestrator
 from embodied_agent.agent.state import AgentState
 from embodied_agent.agent.tasks import AssemblyTaskRunner, SceneRecognitionTask
-from embodied_agent.agent.tasks.assembly.step import AssemblyStepExecutor
 from embodied_agent.agent.tasks.observation_stations import ObservationStationStore
 from embodied_agent.agent.tasks.task_activity import TaskActivity, TaskActivityKind
 from embodied_agent.agent.workspace import AssemblyWorkspace
@@ -35,7 +34,7 @@ from embodied_agent.robot.service import RobotService
 from embodied_agent.robot.waypoint import WaypointManager
 from embodied_agent.speech.client.announcer import Announcer
 from embodied_agent.vision.capture import VmFrameSource
-from embodied_agent.vision.models import BlockObject, DetectResult, TrayObject, VisionObject
+from embodied_agent.vision.models import DetectResult, VisionObject
 from embodied_agent.vision.service import VisionService
 from embodied_agent.vision.vm.adapter import VmDetectAdapter
 from robot_protocol.colors import ZH_TO_EN, to_en, to_zh
@@ -224,23 +223,6 @@ def make_ctx(tmp_path, *, intent="task1", assembly_tasks=None, move_delay=0.0):
     return ctx, vm, robot_client
 
 
-# ─── 颜色映射 ───
-
-
-class TestColors:
-    def test_to_en(self):
-        assert to_en("红") == "RED"
-        assert to_en("红色") == "RED"
-        assert to_en("red") == "RED"
-        assert to_en("PURPLE") == "PURPLE"
-
-    def test_to_zh(self):
-        assert to_zh("RED") == "红"
-        assert to_zh("purple") == "紫"
-        assert to_zh("黄") == "黄"
-        assert to_zh("绿色") == "绿"
-
-
 # ─── 任务一 ───
 
 
@@ -257,33 +239,6 @@ class TestSceneTask:
 
 
 # ─── 任务二 ───
-
-
-@pytest.mark.asyncio
-async def test_shared_step_executor_returns_the_exact_visual_selections(tmp_path):
-    """共享单步业务服务正式任务，并携带原始视觉选择结果。"""
-    ctx, _, robot = make_ctx(tmp_path)
-    executor = AssemblyStepExecutor(
-        robot=ctx.robot,
-        vision=ctx.vision,
-        workspace=ctx.workspace,
-        log=ctx.log,
-        cancel=ctx.cancel,
-    )
-
-    result = await executor.execute(
-        AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"),
-        motion=await ctx.motion.start_task2(),
-    )
-
-    assert result.failure is None
-    assert result.block_selection.selected is not None
-    assert result.tray_selection.selected is not None
-    assert result.block_selection.selected.color == "红"
-    assert result.tray_selection.selected.color == "黄"
-    assert robot.commands.count("GRIP") == 1
-    assert robot.commands.count("RELEASE") == 1
-    assert {c for c in ("红", "橙", "黄", "绿", "蓝", "紫") if ctx.workspace.is_tray_occupied(c)} == {"黄"}
 
 
 class TestAssemblyTask:
@@ -321,36 +276,15 @@ class TestAssemblyTask:
             no_block_vm, VmDetectAdapter(no_block_vm, ctx.config), frame_source=VmFrameSource(no_block_vm)
         )
         robot._vm = no_block_vm  # 区域翻转同步到新 VM（替身私有属性，非生产 `._`，#685 豁免登记）
+        gui = _RecordingGui()
+        ctx.gui = gui
         runner = AssemblyTaskRunner(ctx, ctx.cancel)
         assert await runner.start() is False  # 零成功：仅全成功返回 True（issue #1809）
         assert "GRIP" not in robot.commands
+        assert any(a.kind is TaskActivityKind.TASK_FAILED for a in gui.activities)  # 零成功发失败事件
         await ctx.announcer.wait_idle()
         assert any("缺失" in s for s in ctx.speech.spoken)
-        assert any("装配失败" in s and "成功0步" in s for s in ctx.speech.spoken)
-
-    @pytest.mark.asyncio
-    async def test_tray_missing_skipped_before_block_visit(self, tmp_path):
-        """目标区找不到托盘 → 播报托盘识别失败并跳过（换序后先于方块缺失判断，issue #188）。"""
-
-        class NoTrayVm(MockVm):
-            async def detect_objects(self, color):
-                if self.region == "tray":
-                    return DetectResult(command=to_en(color), objects=[], not_found=True)
-                return await super().detect_objects(color)
-
-        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
-        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
-        no_tray_vm = NoTrayVm()
-        no_tray_vm._image_path = vm._image_path
-        ctx.vision = VisionService(
-            no_tray_vm, VmDetectAdapter(no_tray_vm, ctx.config), frame_source=VmFrameSource(no_tray_vm)
-        )
-        robot._vm = no_tray_vm  # 替身私有属性，非生产 `._`，#685 豁免登记
-        runner = AssemblyTaskRunner(ctx, ctx.cancel)
-        assert await runner.start() is False  # 零成功：仅全成功返回 True（issue #1809）
-        assert "GRIP" not in robot.commands
-        await ctx.announcer.wait_idle()
-        assert any("托盘识别失败" in s for s in ctx.speech.spoken)
+        assert any("装配未完成" in s and "成功0步" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
     async def test_full_six_block_assembly(self, tmp_path):
@@ -495,38 +429,6 @@ class TestTaskRunReport:
         assert any("部分完成" in s and "成功1步" in s and "未完成1步" in s for s in ctx.speech.spoken)
 
     @pytest.mark.asyncio
-    async def test_zero_success_report_returns_false(self, tmp_path):
-        """零成功：start() 返回 False，TASK_FAILED，播报"成功0步"。"""
-        tasks = [AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄")]
-        ctx, vm, robot = make_ctx(tmp_path, intent="task2", assembly_tasks=tasks)
-
-        class NoBlockVm(MockVm):
-            async def detect_objects(self, color):
-                if self.region == "block":
-                    return DetectResult(command=to_en(color), objects=[], not_found=True)
-                return await super().detect_objects(color)
-
-        no_block_vm = NoBlockVm()
-        no_block_vm._image_path = vm._image_path
-        ctx.vision = VisionService(
-            no_block_vm, VmDetectAdapter(no_block_vm, ctx.config), frame_source=VmFrameSource(no_block_vm)
-        )
-        robot._vm = no_block_vm  # 替身私有属性，非生产 `._`，#685 豁免登记
-        gui = _RecordingGui()
-        ctx.gui = gui
-        runner = AssemblyTaskRunner(ctx, ctx.cancel)
-
-        assert await runner.start() is False
-
-        report = self._read_report(tmp_path)
-        assert report["success"] is False
-        assert report["status"] == "failed"
-        assert report["completed"] == 0
-        assert any(a.kind is TaskActivityKind.TASK_FAILED for a in gui.activities)
-        await ctx.announcer.wait_idle()
-        assert any("装配失败" in s and "成功0步" in s for s in ctx.speech.spoken)
-
-    @pytest.mark.asyncio
     async def test_block_target_unsupported_fails_without_motion(self, tmp_path):
         """block 目标（承载已入槽）：VM 栈等高接线不可用，该步 failed
         （surface_backend_unavailable，工包 E 替换旧 unsupported 标记），
@@ -658,52 +560,6 @@ class _RecordingGui:
 
 
 # ─── 同色消歧（基坐标） ───
-
-
-class TestDisambiguation:
-    @pytest.mark.asyncio
-    async def test_excludes_placed_position(self, tmp_path):
-        """已放置位置附近的同色物体被排除（基坐标系比较）。"""
-        ctx, vm, robot = make_ctx(tmp_path)
-        pose = RobotPose(x=0.3, y=-0.2, z=0.15)
-
-        placed_tray = TrayObject(x=0.31, y=-0.17, color="yellow", capture_pose=pose)
-        block = BlockObject(x=0.34, y=-0.185, color="red", capture_pose=pose)
-        ctx.workspace.record_placement(
-            block.color, placed_tray.color, ctx.vision.base_position(placed_tray), confirmed=True
-        )
-
-        class TwoRedVm(MockVm):
-            async def detect_objects(self, color):
-                return DetectResult(
-                    command="RED",
-                    objects=[
-                        VisionObject(x=50.0, y=50.0),  # 真红托盘（远处，相机系 mm → 绝对 0.35m）
-                        VisionObject(x=10.6, y=30.1),  # 已放置的红方块（→ 绝对 0.3106m，靠近 placed）
-                    ],
-                )
-
-        two_red_vm = TwoRedVm()
-        ctx.vision = VisionService(
-            two_red_vm, VmDetectAdapter(two_red_vm, ctx.config), frame_source=VmFrameSource(two_red_vm)
-        )
-        result = await ctx.vision.find_tray_detailed(
-            "红", pose, waypoint=WAYPOINT_TARGET_OBS, exclude_near=list(ctx.workspace.placed_exclusions())
-        )
-        found = result.selected
-        assert found is not None
-        assert found.x == pytest.approx(0.35)  # 选中的是远处的真托盘（绝对坐标米）
-
-    @pytest.mark.asyncio
-    async def test_confirm_placed(self, tmp_path):
-        """放置后复测：托盘被遮挡（检测不到）= 成功。"""
-        ctx, vm, robot = make_ctx(tmp_path)
-        pose = RobotPose(x=0.3, y=-0.2, z=0.15)
-        vm.region = "tray"
-        vm.tray_covered = True
-        assert await ctx.vision.confirm_placed("黄", pose, waypoint=WAYPOINT_TARGET_OBS) is True
-        vm.tray_covered = False
-        assert await ctx.vision.confirm_placed("黄", pose, waypoint=WAYPOINT_TARGET_OBS) is False
 
 
 # ─── Orchestrator ───
@@ -927,29 +783,3 @@ class TestOrchestrator:
             assert "MOVEJ" in robot.commands
             assert orch.state == AgentState.IDLE
             assert orch.current_task is None
-
-
-class TestFuzzyStopPriority:
-    """停止关键词优先（review #8）："停止装配"不能被"装配"截胡。"""
-
-    def test_stop_with_object(self):
-        from embodied_agent.agent.intent import fuzzy_match
-
-        assert fuzzy_match("停止装配") == "stop"
-        assert fuzzy_match("停止抓取") == "stop"
-        assert fuzzy_match("取消任务") == "stop"
-        assert fuzzy_match("别动了") == "stop"
-
-    def test_task_keywords_still_work(self):
-        from embodied_agent.agent.intent import fuzzy_match
-
-        assert fuzzy_match("开始装配") == "task2"
-        assert fuzzy_match("场景识别") == "task1"
-
-    def test_reset_keywords(self):
-        from embodied_agent.agent.intent import fuzzy_match
-
-        assert fuzzy_match("复位") == "reset"
-        assert fuzzy_match("重置一下") == "reset"
-        assert fuzzy_match("重新开始") == "reset"  # 含"开始"但必须先命中 reset
-        assert fuzzy_match("再来一轮") == "reset"

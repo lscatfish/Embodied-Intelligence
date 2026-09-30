@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 from embodied_agent import logging_utils
-from embodied_agent.vision import mvs  # noqa: E402
 from embodied_agent.vision.imaging_basis import ImagingBasis, ImagingBasisStore  # noqa: E402
 from embodied_agent.vision.mvs import (
     MvsCaptureError,
@@ -533,12 +532,14 @@ def test_converge_raises_when_never_settles(monkeypatch) -> None:
     """上限帧数内不收敛即抛：不静默取一张没收敛的图（现场光照不稳要看得见）。"""
     sdk, driver = _open_driver(monkeypatch)
     # 每帧都在动：曝光按 1.5 倍持续增长，永远达不到 2% 以内
-    sdk.exposure_script = [(1000.0 * (1.5**i), 0.0) for i in range(mvs._CONVERGE_MAX_FRAMES + 1)]
+    # CONVERGE_MAX_FRAMES=40 为生产私有上限，测试侧用带注释字面量（不锁私有名）
+    converge_max_frames = 40
+    sdk.exposure_script = [(1000.0 * (1.5**i), 0.0) for i in range(converge_max_frames + 1)]
 
     with pytest.raises(MvsError, match="未收敛"):
         driver.converge()
 
-    assert sdk.warmup_frames == mvs._CONVERGE_MAX_FRAMES
+    assert sdk.warmup_frames == converge_max_frames
 
 
 def test_open_does_not_lock_imaging_basis(monkeypatch) -> None:

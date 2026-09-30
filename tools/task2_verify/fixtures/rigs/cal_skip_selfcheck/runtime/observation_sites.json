@@ -1,0 +1,33 @@
+{
+  "schema_version": 2,
+  "sites": [
+    {
+      "site_id": "source_main",
+      "waypoint": "source_area_obs",
+      "priority": 10,
+      "enabled": true,
+      "candidate_roles": [
+        "block_area"
+      ]
+    },
+    {
+      "site_id": "target_main",
+      "waypoint": "target_area_obs",
+      "priority": 10,
+      "enabled": true,
+      "candidate_roles": [
+        "tray_area"
+      ]
+    },
+    {
+      "site_id": "task_card",
+      "waypoint": "task_card_obs",
+      "priority": 10,
+      "enabled": true,
+      "candidate_roles": [
+        "task_card_1",
+        "task_card_2"
+      ]
+    }
+  ]
+}

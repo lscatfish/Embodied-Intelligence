@@ -290,19 +290,18 @@ class TestHomographyCalibrationAPI:
         )
         gui._test_store.reload(SOURCE_AREA_OBS)
 
-        # 机制前置断言：失配档案下仅档案策略确实空检（兜底前的现场状态）；
-        # UNION 能检出红块
+        # 机制前置断言（2026-09-28 裁决后）：失配档案空检后默认表兜底——
+        # PROFILE_THEN_DEFAULT 与 UNION 均能检出红块（旧「必须保持失败」裁决退役）
         detection = DetectionService(color_profiles=gui._test_store)
         image = cv2.imread(gui._latest_image["path"])
-        assert detection.detect(image, EN_RED, SOURCE_AREA_OBS, policy=SearchPolicy.PROFILE_THEN_DEFAULT)[0] == []
+        assert detection.detect(image, EN_RED, SOURCE_AREA_OBS, policy=SearchPolicy.PROFILE_THEN_DEFAULT)[0] != []
         assert detection.detect(image, EN_RED, SOURCE_AREA_OBS, policy=SearchPolicy.UNION)[0] != []
 
         resp = client.post("/api/calibration/homography/step/sweep/confirm")
         assert resp.status_code == 200
         data = resp.json()
-        assert data["status"] == "skipped"
+        assert data["status"] != "skipped"
         assert data["color_profile"] == "calibrated"
-        assert data["pixel_xy"] is None
 
     def test_sweep_profile_status_calibrated(self, calibration_app):
         """档案匹配时扫点确认成功，响应带 color_profile="calibrated"。"""

@@ -1,4 +1,4 @@
-# SPDX-License-License: Apache-2.0
+# SPDX-License-Identifier: Apache-2.0
 """落槽复检已知平面（L2）：红块表观面积亏蚀 → 估高失真 → 视差污染复现 + 修复契约。
 
 2026-09-25 真机补偿轮事故（issue 见 devlog）：红块顶反光斑驳 → 生产掩码 ~30%

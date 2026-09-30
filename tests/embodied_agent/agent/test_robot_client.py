@@ -27,7 +27,7 @@ import pytest_asyncio
 
 from embodied_agent.robot.client import RobotClient, RobotCommandError
 from robot_protocol.pose import RobotPose
-from robot_protocol.speed import SpeedGear, normalize_speed_gear
+from robot_protocol.speed import SpeedGear
 from simulator.net.robot_server import create_robot_server
 from simulator.world.layout import default_world
 
@@ -65,14 +65,6 @@ async def sim_server():
 
 
 class TestSpeedGear:
-    def test_normalizes_enum_and_case(self):
-        assert normalize_speed_gear(SpeedGear.VERY_SLOW) == "VERY_SLOW"
-        assert normalize_speed_gear("fast") == "FAST"
-
-    def test_rejects_unknown_value(self):
-        with pytest.raises(ValueError, match="速度挡位"):
-            normalize_speed_gear("turbo")
-
     @pytest.mark.asyncio
     async def test_motion_commands_append_speed_gear(self):
         client = RobotClient()

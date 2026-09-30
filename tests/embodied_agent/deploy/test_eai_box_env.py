@@ -48,23 +48,9 @@ def test_read_bridge_env_parses_keys():
     assert "# comment" not in data
 
 
-def test_update_bridge_env_replaces_value_and_keeps_comment():
-    env_file.BRIDGE_ENV.env_path.write_text(
-        "# keep me\nAUBO_SPEECH_PC_HTTP_PORT=8765\nAUBO_SPEECH_LOG_INGEST_PORT=8081\n",
-        encoding="utf-8",
-    )
-    env_file.BRIDGE_ENV.update({"AUBO_SPEECH_PC_HTTP_PORT": "9999"})
-    text = env_file.BRIDGE_ENV.env_path.read_text(encoding="utf-8")
-    assert "AUBO_SPEECH_PC_HTTP_PORT=9999" in text
-    assert "AUBO_SPEECH_LOG_INGEST_PORT=8081" in text
-    assert "# keep me" in text
-
-
-def test_update_bridge_env_appends_missing_key():
-    env_file.BRIDGE_ENV.env_path.write_text("AUBO_SPEECH_PC_HTTP_PORT=8765\n", encoding="utf-8")
-    env_file.BRIDGE_ENV.update({"AUBO_SPEECH_LOG_INGEST_PORT": "9090"})
-    text = env_file.BRIDGE_ENV.env_path.read_text(encoding="utf-8")
-    assert "AUBO_SPEECH_LOG_INGEST_PORT=9090" in text
+# 注：update 的"替换保留注释 / 追加缺键"语义是 env_edit.update_env 的薄委托
+# （单点锁在 tests/embodied_agent/infra/test_env_edit.py，issue #373），此处只锁
+# 部署包特有的 read/validate/ensure/host_info 面。
 
 
 def test_validate_rejects_non_int():

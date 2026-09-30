@@ -92,20 +92,19 @@ async def test_audio_io_clear_playback() -> None:
     assert aio.play_queue_size == 0
 
 
-def test_capture_audio_io_stores_config() -> None:
-    cap = CaptureAudioIO(sample_rate=16000, blocksize=1600, channels=1, dtype="int16")
-    assert cap.sample_rate == 16000
-    assert cap.blocksize == 1600
-    assert cap.channels == 1
-    assert cap.dtype == "int16"
-
-
 @pytest.mark.asyncio
-async def test_capture_iter_keeps_all_blocks_after_idle_window(fake_sd, wait_until) -> None:
-    """回归 #1055：队列空窗若干轮超时轮询后恢复供块，不得有块被遗留的 get 吞掉。
+@pytest.mark.parametrize(
+    ("idle_windows", "feed_batches"),
+    [
+        pytest.param([0.6], [["A", "B", "C"]], id="single_window_then_batch"),
+        pytest.param([0.25, 0.25, 0.25, 0.25], [["X"], ["X"], ["X"], ["X"]], id="repeated_idle_polls"),
+    ],
+)
+async def test_capture_iter_recovers_after_idle_windows(fake_sd, wait_until, idle_windows, feed_batches) -> None:
+    """回归 #1055：队列空窗超时轮询后恢复供块，不得有块被遗留的 get 吞掉（单窗批投与连续多窗同机制）。
 
     时序语义本体测试（时序例外）：空窗 sleep 即刺激本身——制造空队列、触发超时轮询路径；
-    被测对象是 capture_iter 的轮询取块语义。
+    被测对象是 capture_iter 的轮询取块/恢复语义。
     """
     cap = CaptureAudioIO()
     cap.start()
@@ -120,44 +119,15 @@ async def test_capture_iter_keeps_all_blocks_after_idle_window(fake_sd, wait_unt
         async for chunk in cap.capture_iter():
             received.append(chr(int(chunk[0])))
 
+    expected = [label for batch in feed_batches for label in batch]
     task = asyncio.create_task(consume())
     try:
-        await asyncio.sleep(0.6)  # 队列空窗 ≥ 2 个轮询周期（周期 0.2s）
-        feed("A")
-        feed("B")
-        feed("C")
-        await wait_until(lambda: len(received) >= 3, timeout=2.0)
-        assert received == ["A", "B", "C"]
-    finally:
-        await _stop_and_reap(cap, task, feed)
-
-
-@pytest.mark.asyncio
-async def test_capture_iter_recovers_after_repeated_idle_polls(fake_sd, wait_until) -> None:
-    """回归 #1055：连续多轮空窗超时轮询后采集仍能恢复收块（线程不泄漏、无积压吞块）。
-
-    时序语义本体测试（时序例外）：每轮 sleep 制造一个空窗轮询周期，被测对象是轮询恢复语义。
-    """
-    cap = CaptureAudioIO()
-    cap.start()
-    stream = fake_sd[0]
-
-    def feed(label: str) -> None:
-        _feed(stream, label)
-
-    received: list[str] = []
-
-    async def consume() -> None:
-        async for chunk in cap.capture_iter():
-            received.append(chr(int(chunk[0])))
-
-    task = asyncio.create_task(consume())
-    try:
-        for _ in range(4):
-            await asyncio.sleep(0.25)  # 每轮空窗 > 1 个轮询周期
-            feed("X")
-        await wait_until(lambda: len(received) >= 4, timeout=2.0)
-        assert received == ["X", "X", "X", "X"]
+        for idle, batch in zip(idle_windows, feed_batches, strict=True):
+            await asyncio.sleep(idle)  # 空窗 ≥ 1 个轮询周期（周期 0.2s）
+            for label in batch:
+                feed(label)
+        await wait_until(lambda: len(received) >= len(expected), timeout=2.0)
+        assert received == expected
     finally:
         await _stop_and_reap(cap, task, feed)
 

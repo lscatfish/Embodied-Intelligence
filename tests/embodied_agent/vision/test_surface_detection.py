@@ -240,7 +240,13 @@ class TestRealDetectorLayerAssessment:
             ObservationSurface.SLOT: SLOT_TOUCH,
         }[real_surface]
         det = consistent_detection(world, plane_touch_z=contact)
-        image = draw_block_image(det["corners_px"], background=(40, 40, 40))
+        # 2026-09-27 默认表重标后抗锯齿边缘少 1px（S 下限 100→132），轮廓微缩让
+        # 本用例的"替代层更优"方向重新成立：绘制时向质心收缩 1.5% 补偿
+        corners_px = det["corners_px"]
+        cx = sum(pt[0] for pt in corners_px) / len(corners_px)
+        cy = sum(pt[1] for pt in corners_px) / len(corners_px)
+        shrunk = [(cx + (pt[0] - cx) * 0.985, cy + (pt[1] - cy) * 0.985) for pt in corners_px]
+        image = draw_block_image(shrunk, background=(40, 40, 40))
         _store, backend, geometry, _src = make_surface_fixture(tmp_path, [image])
 
         async def run():

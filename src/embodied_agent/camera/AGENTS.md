@@ -15,7 +15,3 @@
 - **标定会话编排不在本模块**：扫点会话（locate/sweep/review 三步序列，杯尖双触已拆出）归 `calibration/homography/sweep.py`，平面标定归 `calibration/plane/session.py`，杯尖偏心双触归 `calibration/tool/session.py`（issue #735）；本模块只提供 `calibrate` 求解入口与 store 读写
 - **逐检测估高批处理不在本模块**：`estimate_touch_zs`（逐检测循环 + 越界跳过语义）归 `vision/opencv/touch_estimate.py`（解算消费方同包）
 - **测试**：数学与 store 专属测试在 `tests/embodied_agent/camera/`（`test_camera_model.py` L0 合成几何 / `test_camera_model_store.py` 含字节级 golden / `test_camera_intrinsics.py` 焦距估计 L0——先验倍率恢复、重参数化等价、留出验证与诚实拒绝，issue #1811）；共享替身 `tests/embodied_agent/vision/camera_model_testkit.py`（合成投影 oracle + 后端组装，vision/gui/simulator/agent 各测试目录共用）
-
-## 兼容声明（规范 §2.3 少兼容）
-
-- **`_KEY_ABSENT` 读兼容分支删除时限**：`store.py` 中 `_KEY_ABSENT` 哨兵 + `load()`/`_content_sha256` 双 sha 公式是「含 `cup_eccentricity_xy` 键的旧文件」读兼容——含键旧文件仍可读、值被忽略、无迁移（偏心一次性重测）；issue #735 起 `publish` 停写该键，新发布回到无键公式。删除条件 = 现场相机模型文件全部经新版重发布（无 `cup_eccentricity_xy` 键），预计 2026 年秋季赛前复标后到期；到期时连同 `tests/embodied_agent/camera/test_camera_model_store.py` 的含键 golden 用例一起删、只留无键公式（测试与兼容代码同生共死）

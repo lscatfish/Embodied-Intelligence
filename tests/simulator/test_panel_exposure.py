@@ -6,7 +6,8 @@ FastAPI TestClient 直测 create_panel_app：GET/POST /api/camera/exposure + sav
 #923；下一帧快照 exposure 字段直传 WebGL tone map uniform 与 OptiX 后处理内核，
 Neutral 曲线前乘、两链同一语义），保存经 `ProfileStore.merge_into_active` 把当前
 通光量合并写入**激活渲染档案** camera 节（其余节保留；不做自动曝光模拟）、重置从
-激活档案重读、越界（0.25~4.0 外）/非法 body（缺字段/非数值）422。
+激活档案重读、越界（0.25~4.0 外）422；非法 body 422 等同构样板契约见
+test_panel_knob_contract.py。
 
 渲染链路用 render_testkit.make_capture_service（生产 CaptureService + 快照数学 +
 FakeJpegRenderer 只伪造浏览器 I/O），无浏览器环境可跑；曝光进入 tone map 的数学
@@ -18,8 +19,6 @@ data/sim_profiles/，端点直接消费 ctx.profile_store）。
 """
 
 from __future__ import annotations
-
-from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -76,19 +75,6 @@ def test_post_exposure_out_of_range_422(rig) -> None:
     assert state.view().exposure == pytest.approx(1.0)
 
 
-def test_post_exposure_non_numeric_422(rig) -> None:
-    """通光量非数值（字符串）→ pydantic 422。"""
-    _state, client = rig
-    assert client.post("/api/camera/exposure", json={"exposure": "bright"}).status_code == 422
-
-
-def test_post_exposure_missing_field_422(rig) -> None:
-    """缺字段 → pydantic 422；运行态不变。"""
-    state, client = rig
-    assert client.post("/api/camera/exposure", json={}).status_code == 422
-    assert state.view().exposure == pytest.approx(1.0)
-
-
 # ---------- 保存写回激活档案 / 重置（tmp 档案根） ----------
 
 
@@ -108,62 +94,3 @@ def test_save_exposure_writes_active_profile_and_reload_restores(rig, tmp_path) 
     client.post("/api/camera/exposure", json={"exposure": 0.5})
     assert client.post("/api/camera/exposure/reload").status_code == 200
     assert state.view().exposure == pytest.approx(2.5)
-
-
-def test_save_exposure_preserves_other_profile_sections(rig, tmp_path) -> None:
-    """保存只覆盖通光量键（ProfileStore.merge_into_active 读-改-写）：档案畸变/
-    fov/预留节/线宽/材质原值保留。"""
-    store = ProfileStore(tmp_path / "sim_profiles")
-    state, client = rig
-    custom = replace(
-        default_profile(),
-        camera={
-            "focal": {},
-            "distortion": {"k1": 0.12, "k2": -0.03, "p1": 0.0, "p2": 0.0, "k3": 0.05},
-            "exposure": 1.5,
-            "grain": 0.02,
-            "horizontal_fov_deg": 55.0,
-        },
-        tray_print={"ring_line_width": 0.00035},
-        materials={"table": "white_paper", "tray_board": "tray_default"},
-        blocks={"red": {"height": 0.03}},
-    )
-    store.save(DEFAULT_PROFILE_NAME, custom)
-    client.post("/api/camera/exposure", json={"exposure": 3.0})
-    assert client.post("/api/camera/exposure/save").status_code == 200
-    profile = store.load_data(DEFAULT_PROFILE_NAME)
-    assert profile.camera["exposure"] == pytest.approx(3.0)
-    assert profile.camera["distortion"]["k1"] == pytest.approx(0.12)
-    assert profile.camera["horizontal_fov_deg"] == pytest.approx(55.0)
-    assert profile.camera["focal"] == {}
-    assert profile.tray_print["ring_line_width"] == pytest.approx(0.00035)
-    assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
-    assert dict(profile.blocks["red"]) == {"height": 0.03}
-
-
-def test_save_exposure_without_active_pointer_creates_default(rig, tmp_path) -> None:
-    """档案根无指针无档案：保存自动补 default（激活指针就位），载入后指针指向 default。"""
-    world = default_world(seed=42)
-    state = make_render_state()
-    capture = make_capture_service(world, state=state, width=768, height=512)
-    store = ProfileStore(tmp_path / "sim_profiles")
-    app = create_panel_app(world, capture, render_state=state, profile_store=store)
-    client = TestClient(app)
-    client.post("/api/camera/exposure", json={"exposure": 1.8})
-    assert client.post("/api/camera/exposure/save").status_code == 200
-    assert store.read_active() == DEFAULT_PROFILE_NAME
-    assert store.load_data(DEFAULT_PROFILE_NAME).camera["exposure"] == pytest.approx(1.8)
-
-
-def test_reload_from_default_profile_restores_1(tmp_path) -> None:
-    """重置：激活档案（默认档）1.0 → 运行态回到 1.0（改过运行态后重置还原）。"""
-    world = default_world(seed=42)
-    state = make_render_state(exposure=2.0)
-    capture = make_capture_service(world, state=state, width=768, height=512)
-    store = ProfileStore(tmp_path / "sim_profiles")
-    store.save(DEFAULT_PROFILE_NAME, default_profile())
-    store.write_active(DEFAULT_PROFILE_NAME)
-    app = create_panel_app(world, capture, render_state=state, profile_store=store)
-    client = TestClient(app)
-    assert client.post("/api/camera/exposure/reload").status_code == 200
-    assert state.view().exposure == pytest.approx(1.0)

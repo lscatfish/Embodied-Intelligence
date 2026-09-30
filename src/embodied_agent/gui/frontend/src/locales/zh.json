@@ -127,7 +127,6 @@
         "tray_occupied": "上一条已跳过：{target_color}托盘已占用",
         "block_not_found": "上一条已跳过：未找到{block_color}方块",
         "tray_not_found": "上一条已跳过：未找到{target_color}托盘",
-        "tray_pose_uncertain": "上一条已跳过：{target_color}托盘位姿不确定",
         "placement_failed": "上一条已跳过：{block_color}方块放置复检异常"
       },
       "currentBlockInstruction": "当前指令：将{block_color}方块叠放到{target_color}方块上"

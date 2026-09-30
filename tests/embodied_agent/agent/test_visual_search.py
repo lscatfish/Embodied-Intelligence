@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from embodied_agent.agent.tasks.assembly.step import AssemblyStepFailure
-from embodied_agent.agent.workspace import BoardAbortReason, WorkspaceObject
+from embodied_agent.agent.workspace import WorkspaceObject
 from embodied_agent.ai.models import AssemblyTask
 from embodied_agent.vision.models import BlockObject, TrayObject
 from embodied_agent.vision.service import VisionSelectionResult
@@ -259,7 +259,7 @@ class TestBoardSearch:
 
 
 class TestExecutorRecovery:
-    """执行器集成：失败先搜索，恢复成功继续；裁决中止走 TRAY_POSE_UNCERTAIN。"""
+    """执行器集成：失败先搜索，恢复成功继续。"""
 
     @pytest.mark.asyncio
     async def test_block_recovered_via_search_then_pick_place(self):
@@ -279,7 +279,7 @@ class TestExecutorRecovery:
 
     @pytest.mark.asyncio
     async def test_tray_recovered_via_search_and_follow(self):
-        """主观察位槽缺失 → 搜索拼板 → resolve_recovery FOLLOW → 照常抓放。"""
+        """主观察位槽缺失 → 搜索拼板池合并命中 → 照常抓放。"""
         ctx, vision, robot = _make_ctx()
         _seed_tray_priors(ctx)
         block = BlockObject(x=0.34, y=-0.21, z=0.10, angle=0.0, color="红", capture_pose=SOURCE_POSE)
@@ -296,27 +296,6 @@ class TestExecutorRecovery:
         assert result.failure is None
         assert "pick" in robot.calls and "place" in robot.calls
         assert ctx.workspace.preferred_station("target") == (TARGET_SUBS[0], TARGET_OBS)
-
-    @pytest.mark.asyncio
-    async def test_tray_recovery_aborts_when_candidate_off_geometry(self):
-        """搜索找到的槽不在板几何上（>20mm 偏离预测）→ 误识别中止，不放置不毒化。"""
-        ctx, vision, robot = _make_ctx()
-        _seed_tray_priors(ctx)
-        off_geometry = {color: [_tray(color, xy)] for color, xy in TRAY_PRIORS.items() if color != "黄"}
-        off_geometry["黄"] = [_tray("黄", (TRAY_PRIORS["黄"][0] + 0.050, TRAY_PRIORS["黄"][1]))]
-        vision.board_by_pose_x = {
-            round(TARGET_POSE.x, 3): {},
-            round(TARGET_SUB_POSES[0].x, 3): off_geometry,
-        }
-
-        result = await make_executor(
-            ctx.robot, ctx.vision, ctx.workspace, ctx.log, follower=ctx.follower, searcher=ctx.searcher
-        ).execute(AssemblyTask(seq=1, block_color="红", target_kind="tray", target_color="黄"), motion=make_motion(ctx))
-
-        assert result.failure is not None
-        assert result.failure is AssemblyStepFailure.TRAY_POSE_UNCERTAIN
-        assert result.abort_reason is BoardAbortReason.MISIDENTIFICATION
-        assert "place" not in robot.calls
 
     @pytest.mark.asyncio
     async def test_search_unwired_keeps_old_failure(self):

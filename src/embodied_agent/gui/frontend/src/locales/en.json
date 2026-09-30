@@ -126,7 +126,6 @@
         "tray_occupied": "Previous instruction skipped: the {target_color} tray is occupied",
         "block_not_found": "Previous instruction skipped: the {block_color} block was not found",
         "tray_not_found": "Previous instruction skipped: the {target_color} tray was not found",
-        "tray_pose_uncertain": "Previous instruction skipped: the {target_color} tray pose is uncertain",
         "placement_failed": "Previous instruction skipped: placement check failed for the {block_color} block"
       },
       "currentBlockInstruction": "Current instruction: stack the {block_color} block on the {target_color} block"

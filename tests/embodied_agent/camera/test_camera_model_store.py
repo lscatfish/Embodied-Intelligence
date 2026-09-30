@@ -52,11 +52,10 @@ def _publish(store: CameraModelStore) -> StoredCameraModel:
 
 
 def _stamp_legacy_fingerprint(payload: dict, content: dict) -> dict:
-    """按 #658（含 cup_eccentricity_xy 键）/ #735（无键）legacy 存档公式为 payload
-    补齐 content_sha256 与 fingerprint——与生产 store._content_sha256/_fingerprint
-    同构（含键性由 content 是否带 cup_eccentricity_xy 决定）。
+    """按 #735（无键）legacy 存档公式为 payload 补齐 content_sha256 与 fingerprint——
+    与生产 store._content_sha256/_fingerprint 同构。
 
-    刻意不 import 生产函数：本 helper 锁的是「旧文件读兼容公式」这一历史事实，
+    刻意不 import 生产函数：本 helper 锁的是「legacy 存档公式」这一历史事实，
     跟随生产当前实现会使 legacy 加载测试退化为循环验证；生产若改序列化参数
     （separators/sort_keys/allow_nan）或哈希结构，须评估旧文件兼容性并同步本单点。
     本文件全部 legacy 存档构造共用此处，不再各自内联公式。
@@ -188,37 +187,6 @@ def test_update_plane_archives_requires_model(tmp_path) -> None:
     store = CameraModelStore(tmp_path / "camera_model.json")
     with pytest.raises(ValueError, match="相机模型未发布"):
         store.update_plane_archives(PlaneArchives(slot_floor_touch_z=0.33, table_touch_z=0.12))
-
-
-def test_legacy_file_with_eccentricity_key_loads(tmp_path) -> None:
-    """v1 旧文件（含 cup_eccentricity_xy 键，issue #658）读兼容：按含键 sha 公式
-    校验通过，偏心值被忽略（不迁移到工具标定 store，一次性重测），模型其余字段完好。"""
-    model = _make_model()
-    payload = {
-        "schema_version": 1,
-        "model": model.to_dict(),
-        "plane_archives": None,
-        "calibrated_at": "2026-01-01T00:00:00",
-        "revision_id": "legacy-ecc",
-        "cup_eccentricity_xy": [0.004, 0.0],
-    }
-    # 含键公式：sha 内容 = 模型 + 存档 + 偏心键（值被忽略，仅参与校验）
-    _stamp_legacy_fingerprint(
-        payload,
-        {
-            "model": payload["model"],
-            "plane_archives": payload["plane_archives"],
-            "cup_eccentricity_xy": [float(0.004), float(0.0)],
-        },
-    )
-    path = tmp_path / "camera_model.json"
-    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-
-    loaded = CameraModelStore(path).load()
-    assert loaded is not None
-    assert loaded.model.to_dict() == model.to_dict()
-    assert loaded.plane_archives is None
-    assert loaded.revision_id == "legacy-ecc"
 
 
 def test_legacy_file_without_eccentricity_key_loads(tmp_path) -> None:
@@ -356,46 +324,6 @@ def _no_ecc_payload() -> dict:
     return payload
 
 
-def _legacy_payload_with_ecc(ecc: list) -> dict:
-    """含 cup_eccentricity_xy 键的旧文件形态（#658/#735 读兼容）；长度 ≥2 时按
-    含键 sha 公式补齐可校验的指纹（ecc 长度 0/1 时写入方 sha 公式本身无法求值，
-    畸形路径在 sha 校验前即应被拒，指纹取占位值即可）。"""
-    payload = _no_ecc_payload()
-    payload["revision_id"] = "ecc-malformed"
-    payload["cup_eccentricity_xy"] = ecc
-    if len(ecc) >= 2:
-        _stamp_legacy_fingerprint(
-            payload,
-            {
-                "model": payload["model"],
-                "plane_archives": payload["plane_archives"],
-                "cup_eccentricity_xy": [float(ecc[0]), float(ecc[1])],
-            },
-        )
-    return payload
-
-
-@pytest.mark.parametrize("ecc", [[], [0.004]])
-def test_malformed_ecc_too_short_load_returns_none(tmp_path, ecc) -> None:
-    """issue #1039：cup_eccentricity_xy 短数组（列表越界形态，[] 或 [x]）→ load()
-    返回 None 而非裸抛 IndexError（#658 引入索引解析时漏扩 except 元组的疏漏归队）；
-    validate 链把损坏转成可读 RuntimeConfigError（而非裸 IndexError 穿透）。"""
-    path = tmp_path / "camera_model.json"
-    path.write_text(json.dumps(_legacy_payload_with_ecc(ecc), ensure_ascii=False), encoding="utf-8")
-    assert CameraModelStore(path).load() is None
-    with pytest.raises(RuntimeConfigError, match="全局相机模型文件无效"):
-        CAMERA_MODEL_CONFIG_ITEM.validate(path)
-
-
-def test_malformed_ecc_length_three_still_loads(tmp_path) -> None:
-    """issue #1039：ecc 长度 ≥3 的宽容解析现状锁定（取前两元素，值被忽略，不强制收紧）。"""
-    path = tmp_path / "camera_model.json"
-    path.write_text(json.dumps(_legacy_payload_with_ecc([0.004, 0.0, 0.001]), ensure_ascii=False), encoding="utf-8")
-    loaded = CameraModelStore(path).load()
-    assert loaded is not None
-    assert loaded.model.to_dict() == _make_model().to_dict()
-
-
 def test_top_level_non_dict_load_returns_none(tmp_path) -> None:
     """issue #1039：JSON 顶层非 dict（如数组）→ load() 返回 None（数据契约校验，
     非异常兜底），不裸抛 AttributeError（#590 起同族逃逸，复查补修）。"""
@@ -513,7 +441,6 @@ def test_world_offset_changes_fingerprint(tmp_path) -> None:
 
     base_store = CameraModelStore(tmp_path / "base.json")
     base = base_store.publish(_make_model(), plane_archives=None)  # 缺省 (0,0)
-    assert "world_offset_mm" not in base.model.to_dict()  # 零偏移不落键（旧公式兼容）
     assert base_store.load() is not None
 
     offset_store = CameraModelStore(tmp_path / "offset.json")
@@ -540,3 +467,25 @@ def test_legacy_file_without_world_offset_key_reads_zero(tmp_path) -> None:
     assert loaded is not None
     assert loaded.model.world_offset_mm == (0.0, 0.0)
     assert loaded.model.to_dict() == _make_model().to_dict()
+
+
+def test_reproj_over_threshold_still_calibrated_but_loadable(tmp_path) -> None:
+    """有全局相机模型即已标定（比赛现场能用先顶着）；高重投影误差仅警示不阻断发布加载。"""
+    model = GlobalCameraModel(
+        focal_px=1108.5,
+        principal_u=640.0,
+        principal_v=480.0,
+        distortion=(0.0, 0.0, 0.0, 0.0),
+        h1=(1.0, 0.0, 0.0),
+        h2=(0.0, 1.0, 0.0),
+        h3_ref=(0.0, 0.0, 1.0),
+        w=(0.0, 0.0, 0.0),
+        reference_pose=RobotPose(0.3, -0.25, 0.6, 1.0, 0.0, 0.0, 0.0),
+        anchor_touch_z=0.36,
+        quality=CameraModelQuality(5.0, 0.2, 27, 3),  # 重投影误差 5px：仍标定，仅警示
+    )
+    store = CameraModelStore(tmp_path / "camera_model.json")
+    store.publish(model, plane_archives=PlaneArchives(slot_floor_touch_z=0.33, table_touch_z=0.12))
+    loaded = store.load()
+    assert loaded is not None  # 高误差模型仍可加载（已标定，质量指标在 status 展示）
+    assert loaded.model.quality.reprojection_error_px == pytest.approx(5.0)

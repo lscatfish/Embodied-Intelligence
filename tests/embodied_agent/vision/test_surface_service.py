@@ -364,8 +364,8 @@ class TestMeasureBlockOnSurface:
         assert measurement.distance_m == pytest.approx(0.08, abs=0.002)
 
     @pytest.mark.asyncio
-    async def test_center_error_within_10mm_gate_passes(self):
-        """中心误差 3mm < 门 10mm（2026-09-18 放宽 1mm→10mm）：复检通过。"""
+    async def test_center_error_within_gate_passes(self):
+        """中心误差 3mm < 门 20mm：复检通过。"""
         backend = ScriptedSurfaceBackend([])
         service = _service(backend)
         geometry = service.geometry_snapshot()
@@ -384,8 +384,9 @@ class TestMeasureBlockOnSurface:
         assert measurement.distance_m == pytest.approx(0.003, abs=0.001)
 
     @pytest.mark.asyncio
-    async def test_center_error_over_gate_fails(self):
-        """中心误差 13mm > 门 10mm：必须报失败，不放宽到旧 20mm。"""
+    async def test_center_error_13mm_band_now_passes(self):
+        """中心误差 13mm（10~20mm 带）：2026-09-27 赛前夜裁决自 10mm 放宽到
+        20mm 后属门内——实测落点散布 <2mm，本带只在异常时出现，取不误杀好步。"""
         backend = ScriptedSurfaceBackend([])
         service = _service(backend)
         geometry = service.geometry_snapshot()
@@ -400,8 +401,28 @@ class TestMeasureBlockOnSurface:
             surface=ObservationSurface.STACK_TOP,
             expected_xy=(0.45, 0.15),
         )
-        assert measurement.failure == "position_out_of_tolerance"
+        assert measurement.failure is None
         assert measurement.distance_m == pytest.approx(0.013, abs=0.001)
+
+    @pytest.mark.asyncio
+    async def test_center_error_over_gate_fails(self):
+        """中心误差 25mm > 门 20mm：必须报失败（槽距 85mm 级错位仍被拦）。"""
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        obj, det = _detection_at((0.475, 0.15), ObservationSurface.STACK_TOP, geometry)
+        backend._frames = [([obj], [det])]
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.STACK_TOP,
+            expected_xy=(0.45, 0.15),
+        )
+        assert measurement.failure == "position_out_of_tolerance"
+        assert measurement.distance_m == pytest.approx(0.025, abs=0.001)
 
     @pytest.mark.asyncio
     async def test_support_angle_delta_over_gate_fails(self):
@@ -515,7 +536,7 @@ class TestMeasureBlockOnSurface:
 
     @pytest.mark.asyncio
     async def test_out_of_support_footprint_fails(self):
-        """上层块四角越出承载足迹（>1mm 容差）：越界失败（中心仍对齐）。"""
+        """上层块四角越出承载足迹（>8mm 容差）：越界失败（中心仍对齐）。"""
         backend = ScriptedSurfaceBackend([])
         service = _service(backend)
         geometry = service.geometry_snapshot()
@@ -542,6 +563,37 @@ class TestMeasureBlockOnSurface:
             support=support,
         )
         assert measurement.failure == "out_of_footprint"
+
+    @pytest.mark.asyncio
+    async def test_stack_offset_5mm_within_margin_passes(self):
+        """28mm 块叠 30mm 承载、中心偏差 5mm：测量噪声量级（2026-09-28 仿真实测
+        相对噪声 3.5mm）不判失败——旧 1mm 门预算仅 2mm 必然误杀好步。"""
+        backend = ScriptedSurfaceBackend([])
+        service = _service(backend)
+        geometry = service.geometry_snapshot()
+        # 中心偏 5mm 的 28mm 上层块：角最远伸出 5+14-15 = 4mm，在 8mm 容差内
+        obj, det = _detection_at((0.455, 0.15), ObservationSurface.STACK_TOP, geometry, size_mm=28.0)
+        support = SupportFootprint(
+            corners_xy_m=(
+                (0.435, 0.135),
+                (0.465, 0.135),
+                (0.465, 0.165),
+                (0.435, 0.165),
+            ),
+            angle_deg=0.0,
+        )
+        backend._frames = [([obj], [det])]
+
+        measurement = await service.measure_block_on_surface(
+            EN_RED,
+            flange_pose(),
+            waypoint=SOURCE_AREA_OBS,
+            geometry=geometry,
+            surface=ObservationSurface.STACK_TOP,
+            expected_xy=(0.45, 0.15),
+            support=support,
+        )
+        assert measurement.failure is None
 
     @pytest.mark.asyncio
     async def test_both_frames_empty_is_not_detected(self):

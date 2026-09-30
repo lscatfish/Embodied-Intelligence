@@ -113,7 +113,7 @@ class TestSampleColorRegion:
 
     def test_rect_input_trims_edges(self):
         """手动矩形略大于色块（含一圈灰背景）：剔边后采样仍以块色为主。"""
-        bgr = (220, 100, 0)  # 蓝
+        bgr = (200, 90, 37)  # 蓝（HSV≈112——2026-09-27 默认表重标后取实机蓝窗内）
         nominal = bgr_to_hsv(bgr)
         img = make_block_image(bgr, noise_seed=None)
         # 矩形比块大 20px，四周混入 10px 灰背景

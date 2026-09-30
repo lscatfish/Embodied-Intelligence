@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "areas": {
+    "source": {
+      "main": "source_area_obs",
+      "sub_stations": [
+        "source_sub_1"
+      ]
+    },
+    "target": {
+      "main": "target_area_obs",
+      "sub_stations": [
+        "target_sub_1"
+      ]
+    }
+  }
+}

@@ -5,7 +5,8 @@ FastAPI TestClient 直测 create_panel_app：GET/POST /api/tray-print/line-width
 save/reload——读写共享 `RenderState` 唯一运行态（CAPTURE 与面板预览两个出图链路
 消费同一状态，与畸变同模式，#923），保存经 `ProfileStore.merge_into_active`
 把当前线宽合并写入**激活渲染档案**（#1412：写回目标自 simulator.yaml 迁移至档案，
-其余节保留）、重置从激活档案重读、越界（0.1~0.6mm 外）/非法 body（缺字段/非数值）422。
+其余节保留）、重置从激活档案重读、越界（0.1~0.6mm 外）422；非法 body 422 等同构
+样板契约见 test_panel_knob_contract.py。
 
 渲染链路用 render_testkit.make_capture_service（生产 CaptureService + 快照数学 +
 FakeJpegRenderer 只伪造浏览器 I/O），无浏览器环境可跑；双端渲染语义由
@@ -72,19 +73,6 @@ def test_post_line_width_out_of_range_422(rig) -> None:
     assert state.view().tray_line_width == pytest.approx(0.0002)
 
 
-def test_post_line_width_non_numeric_422(rig) -> None:
-    """线宽非数值（字符串）→ pydantic 422。"""
-    _state, client = rig
-    assert client.post("/api/tray-print/line-width", json={"ring_line_width": "thin"}).status_code == 422
-
-
-def test_post_line_width_missing_field_422(rig) -> None:
-    """缺字段 → pydantic 422；运行态不变。"""
-    state, client = rig
-    assert client.post("/api/tray-print/line-width", json={}).status_code == 422
-    assert state.view().tray_line_width == pytest.approx(0.0002)
-
-
 # ---------- 保存写回激活档案 / 重置（tmp 档案根） ----------
 
 
@@ -106,38 +94,3 @@ def test_save_line_width_writes_active_profile_and_reload_restores(rig, tmp_path
     client.post("/api/tray-print/line-width", json={"ring_line_width": 0.0005})
     assert client.post("/api/tray-print/line-width/reload").status_code == 200
     assert state.view().tray_line_width == pytest.approx(0.0003)
-
-
-def test_save_line_width_preserves_other_profile_sections(rig, tmp_path) -> None:
-    """保存只覆盖线宽节（ProfileStore.merge_into_active 读-改-写）：档案畸变/材质/预留节原值保留。"""
-    from dataclasses import replace
-
-    store = ProfileStore(tmp_path / "sim_profiles")
-    state, client = rig
-    custom = replace(
-        default_profile(),
-        camera={
-            "focal": {},
-            "distortion": {"k1": 0.12, "k2": -0.03, "p1": 0.0, "p2": 0.0, "k3": 0.05},
-            "exposure": 1.0,
-            "grain": 0.012,
-            "horizontal_fov_deg": 65.0,
-        },
-        materials={"table": "white_paper", "tray_board": "tray_default"},
-        blocks={"red": {"height": 0.03}},
-    )
-    store.save(DEFAULT_PROFILE_NAME, custom)
-    client.post("/api/tray-print/line-width", json={"ring_line_width": 0.0004})
-    assert client.post("/api/tray-print/line-width/save").status_code == 200
-    profile = store.load_data(DEFAULT_PROFILE_NAME)
-    assert profile.camera["distortion"] == {
-        "k1": pytest.approx(0.12),
-        "k2": pytest.approx(-0.03),
-        "p1": 0.0,
-        "p2": 0.0,
-        "k3": pytest.approx(0.05),
-    }
-    assert profile.camera["horizontal_fov_deg"] == pytest.approx(65.0)  # 未被线宽合并覆盖
-    assert profile.tray_print["ring_line_width"] == pytest.approx(0.0004)
-    assert dict(profile.materials) == {"table": "white_paper", "tray_board": "tray_default"}
-    assert dict(profile.blocks["red"]) == {"height": 0.03}

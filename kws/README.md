@@ -16,9 +16,5 @@ git clone https://www.modelscope.cn/pkufool/sherpa-onnx-kws-zipformer-wenetspeec
 ## 测试样本（已入库）
 
 - `tests/embodied_agent/data/kws_samples/` 为精剪后的评测样本：2 个正样本（"小具同学"）+ 1 个静音 + 2 个负样本，共 5 个。
-- 原始 `kws/train_data/`（含误标注的 `录音 (34)/(60).wav` 等）被 gitignore，不入库。
 
-## 配套工具
-
-- `spike_eval.py` / `threshold_sweep.py`：阈值扫描与误触发评估脚本。
-- `demo_realtime.py`：实时唤醒演示。
+> 2026-09-30 退役：原始录音库 `kws/train_data/`（467M，外部对话语料 + 自有录音）与配套评估脚本（`spike_eval.py`/`threshold_sweep.py`/`demo_realtime.py`）已删除——KWS 零训练（预训练模型 + 关键词表），阈值评估为一次性工作，结论锁定在测试回归。
