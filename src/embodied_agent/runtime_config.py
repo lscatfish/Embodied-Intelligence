@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -76,7 +77,7 @@ class RuntimeConfigPaths:
 
 def prepare_runtime_config(
     *,
-    root: Path | str = "runtime_config",
+    root: Path | str | None = None,
     items: tuple[RuntimeConfigItem, ...],
 ) -> RuntimeConfigPaths:
     """返回唯一现场配置包；缺失项自动补默认并警告，损坏项校验失败抛错（#629）。
@@ -84,7 +85,13 @@ def prepare_runtime_config(
     ``items`` 由组合根（``cli.runtime_config_items()``）装配的领域配置项描述符表，
     本函数并入自持的 manifest 项后统一补建与校验——只认契约不认领域（规范 §4，
     #813）。临时目录整包生成 + 失败清理语义不变。
+
+    ``root`` 缺省（None）时取 ``EMBODIED_RUNTIME_CONFIG`` 环境变量（仿真联调/
+    验证驱动切换口径的官方入口，make_sim_runtime 文档自始宣称），无变量则
+    根目录 ``runtime_config``——显式传 root 的既有调用（测试夹具）行为不变。
     """
+    if root is None:
+        root = os.environ.get("EMBODIED_RUNTIME_CONFIG", "runtime_config")
     all_items = (_MANIFEST_ITEM, *items)
     paths = RuntimeConfigPaths.from_root(root)
     if paths.root.is_dir():

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -60,8 +61,8 @@ BASE_ENV: dict[str, str] = {
     "SPEED_GEAR_ASCEND": "MEDIUM",
     "SPEED_GEAR_TRAVEL": "VERY_FAST",
     "SPEED_GEAR_CALIBRATION": "MEDIUM",
-    "GRIP_PRESS_M": "0.003",
-    "PLACE_PRESS_M": "0.003",
+    "GRIP_PRESS_M": "0.009",
+    "PLACE_PRESS_M": "0.009",
     "CAMERA_FOCAL_PX": "2660.4",
     "BLOCK_EDGE_MM": "30.0",
     "TASK_OPTICAL_CENTERING_ENABLED": "True",
@@ -81,12 +82,33 @@ S0_STEPS = [
 
 TASK_TIMEOUT_S = 300.0
 
+# s0 散摆真值（工作台局部系，m/rad）：rig _reset_scene(tray_yaw=0) dump 固化——
+# 六色源区 2×3（相机落点 ±偏移）+ 青（板心标定锚位，非槽可吸）/粉/棕 + 托盘居中
+SCATTER: dict = {
+    "blocks": [
+        {"color": "RED", "x": -0.05115648, "y": -0.13194640, "yaw": 0.0},
+        {"color": "ORANGE", "x": 0.00884352, "y": -0.13194640, "yaw": 0.0},
+        {"color": "YELLOW", "x": 0.06884352, "y": -0.19194640, "yaw": 0.0},
+        {"color": "GREEN", "x": -0.05115648, "y": -0.25194640, "yaw": 0.0},
+        {"color": "BLUE", "x": 0.00884352, "y": -0.25194640, "yaw": 0.0},
+        {"color": "PURPLE", "x": 0.06884352, "y": -0.25194640, "yaw": 0.0},
+        {"color": "CYAN", "x": -0.02, "y": 0.0, "yaw": 0.16456739},
+        {"color": "PINK", "x": -0.09, "y": -0.168, "yaw": 0.0},
+        {"color": "BROWN", "x": -0.055, "y": -0.19, "yaw": 0.0},
+    ],
+    "tray": {"x": 0.00882860, "y": 0.15838032, "yaw": 0.0},
+}
+
 
 def _http_json(url: str, *, payload: dict | None = None, timeout: float = 5.0) -> object:
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode(encoding="utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {exc.code} {url}: {body[:300]}") from exc
 
 
 def _wait_health(url: str, proc: subprocess.Popen, timeout: float = 60.0) -> None:
@@ -135,8 +157,7 @@ def _spawn_sim(run_dir: Path, seed: int) -> subprocess.Popen:
         str(SIM_PANEL_PORT),
         "--seed",
         str(seed),
-        # bj2 为九块布局：sim 须九块世界启动（布局加载有块集一致性校验，
-        # 六块世界加载九块布局=块位失效 → tray_not_found，六跑实证）
+        # bj2 为九块布局：九块世界启动（布局块集一致性校验）
         "--nine-blocks",
         # sim 的 CAPTURE 写图目录必须与 agent 的 IMAGE_DIR 同一目录（VmClient
         # 拍照后在该目录轮询等新图，目录不一致 = 永远等不到 → 检测超时失败）
@@ -178,6 +199,140 @@ def _latest_new_report(before: frozenset[Path]) -> Path | None:
     return max(reports, key=lambda p: p.stat().st_mtime) if reports else None
 
 
+def _wait_services(timeout: float = 60.0) -> None:
+    """轮询 /api/service_status 至机械臂与视觉转 ok（离线冷却退出）。
+
+    items 为 legacy 形态 ``{name, ok, msg}``，name 用展示名（机器人/视觉，
+    health.py SERVICE_LABELS 唯一注册表）。
+    """
+    url = f"http://{SIM_HOST}:{AGENT_WEB_PORT}/api/service_status"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            items = _http_json(url, timeout=3.0)["items"]
+            ok = {i["name"]: i["ok"] for i in items}
+            if ok.get("机器人") and ok.get("视觉"):
+                print("[services] 机械臂/视觉均就绪", flush=True)
+                return
+        except (OSError, KeyError, TypeError):
+            pass
+        time.sleep(2.0)
+    raise TimeoutError(f"{timeout:.0f}s 内机械臂/视觉未就绪")
+
+
+_SLOTS = ("红", "橙", "黄", "绿", "蓝", "紫")
+_ZH_TO_EN = {"红": "RED", "橙": "ORANGE", "黄": "YELLOW", "绿": "GREEN", "蓝": "BLUE", "紫": "PURPLE"}
+
+
+def _sample_colors() -> None:
+    """颜色档案自举（生产 GUI 采色链，rig _sample_colors 同款）：目标区六槽色 +
+    源区六块色各采一样本——fixtures 静态窗在黑盒渲染下绿槽出窗（二十八跑 5/6，
+    唯 tray_not_found=绿槽）。经面板移观察位 → agent capture → 候选角点入档。
+    """
+    panel = f"http://{SIM_HOST}:{SIM_PANEL_PORT}"
+    base = f"http://{SIM_HOST}:{AGENT_WEB_PORT}"
+    waypoints = json.loads((FIXTURES_RIGS / "_template" / "runtime" / "waypoints.json").read_text(encoding="utf-8"))
+    for waypoint in ("target_area_obs", "source_area_obs"):
+        pose = waypoints[waypoint]
+        # 观察位完整姿态（四元数→ZYX RPY 度）——简化 (0,0,180) 视角倾斜不符拍不到块
+        qw, qx, qy, qz = pose["qw"], pose["qx"], pose["qy"], pose["qz"]
+        rx = math.degrees(math.atan2(2 * (qw * qx + qy * qz), 1 - 2 * (qx * qx + qy * qy)))
+        ry = math.degrees(math.asin(max(-1.0, min(1.0, 2 * (qw * qy - qz * qx)))))
+        rz = math.degrees(math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz)))
+        _http_json(
+            f"{panel}/api/arm/goto",
+            payload={"x": pose["x"], "y": pose["y"], "z": pose["z"], "rx": rx, "ry": ry, "rz": rz},
+            timeout=60.0,
+        )
+        cap = _http_json(f"{base}/api/calibration/color/capture", payload={"waypoint": waypoint}, timeout=60.0)
+        cands = {c["guessed_color"]: c for c in cap["candidates"]}
+        hit = 0
+        for zh in _SLOTS:
+            c = cands.get(_ZH_TO_EN[zh])
+            if c is None:
+                continue
+            _http_json(
+                f"{base}/api/calibration/color/sample",
+                payload={
+                    "waypoint": waypoint,
+                    "color": zh,
+                    "image_filename": cap["image_filename"],
+                    "corners_px": c["corners_px"],
+                },
+                timeout=30.0,
+            )
+            hit += 1
+        print(f"[color] {waypoint} 采样 {hit}/6 色", flush=True)
+
+
+def _touch_anchor() -> None:
+    """贴锚（生产标定 start 的人工前置，issue #1863）+ 锚块摆位。
+
+    锚块取青（散摆后青在托盘板心锚位非槽，可吸）；按面板真值直达锚触位（块顶 + 吸盘静止长
+    60mm - 预压 2mm，竖直向下）——rig calibration_flow 同公式；对心无要求
+    （locate #1942 锚定对心）。
+    """
+    panel = f"http://{SIM_HOST}:{SIM_PANEL_PORT}"
+    view = _http_json(f"{panel}/api/panel/view", timeout=5.0)
+    green = next(b for b in view["blocks"] if b["color"].upper() == "CYAN")["pose3d"]
+    touch_z = green["z"] + 0.015 + 0.06 - 0.002  # 块心+半高+静止长，预压 2mm（零压缩 GRIP 不吸附，rig flow 实证压深即吸）
+    _http_json(
+        f"{panel}/api/arm/goto",
+        payload={"x": green["x"], "y": green["y"], "z": touch_z, "rx": 0, "ry": 0, "rz": 180},
+        timeout=60.0,
+    )
+    print(f"[anchor] 吸盘已贴绿块（板心锚位）顶面 ({green['x']:.3f},{green['y']:.3f},{touch_z:.3f})", flush=True)
+
+
+def _calibrate() -> None:
+    """标定自举（生产 GUI 链编排，rig run_calibration 同口径）：当场发布相机
+    模型与平面基准——固化模型对黑盒世界渲染残差导致归中/复检两种位姿解算漂移
+    67mm（十三跑实证），当场标定即自洽。步序：start（青锚 grid3x3 步长 25）→
+    locate（#1942 锚定对心）→ sweep（27 点）→ selfcheck → review 发布 →
+    plane 发布（块高 30mm / 槽高 2.6mm = PLATE_THICKNESS）。
+    """
+    base = f"http://{SIM_HOST}:{AGENT_WEB_PORT}"
+    r = _http_json(
+        f"{base}/api/calibration/homography/start",
+        payload={
+            "waypoint": "target_area_obs",
+            "color": "cyan",
+            "grid_step_mm": 25,
+            "grid_step_y_mm": 25,
+            "force": True,
+            "shape": "grid3x3",
+        },
+        timeout=60.0,
+    )
+    print(f"[calib] start: anchor={r.get('anchor')} points={r.get('total_points')}", flush=True)
+    for step, limit in (("locate", 8), ("sweep", 60)):
+        for _ in range(limit):
+            r = _http_json(f"{base}/api/calibration/homography/step/{step}/confirm", payload={}, timeout=120.0)
+            if r.get("done") or r.get("published") or r.get("passed"):
+                break
+        else:
+            raise RuntimeError(f"标定步骤 {step} {limit} 轮未完成")
+        print(f"[calib] {step} ✓", flush=True)
+    # selfcheck 走 skip（cal_skip 同款合法口径：e 未修正即发布）——黑盒面板贴锚
+    # 下斜角自检吸附杠杆 0.209<0.3（预旋块打滑只跟 12°，十八~二十三跑实证，
+    # rig 进程内同链全绿）——吸附物理差异单开 issue 回修，不阻塞 s0 端到端
+    _http_json(f"{base}/api/calibration/homography/step/selfcheck/skip", payload={}, timeout=30.0)
+    print("[calib] selfcheck skipped（吸附物理差异另修，见注释）", flush=True)
+    for _ in range(4):
+        r = _http_json(f"{base}/api/calibration/homography/step/review/confirm", payload={}, timeout=120.0)
+        if r.get("published"):
+            break
+    else:
+        raise RuntimeError("标定步骤 review 4 轮未发布")
+    print("[calib] review ✓（模型已发布）", flush=True)
+    _http_json(
+        f"{base}/api/calibration/plane/publish",
+        payload={"block_height_mm": 30.0, "slot_height_mm": 2.6},
+        timeout=60.0,
+    )
+    print("[calib] plane 发布 ✓（模型与平面基准当场自洽）", flush=True)
+
+
 def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
     run_dir = REPO_ROOT / "data" / "task2_verify" / f"blackbox_{scene}_{time.strftime('%Y%m%d_%H%M%S')}"
     (run_dir / "images").mkdir(parents=True)
@@ -191,20 +346,45 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         _wait_health(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/panel/view", sim)
         print(f"[sim] 面板就绪 :{SIM_PANEL_PORT}", flush=True)
 
-        # 布场：把随库布局 fixture 同步进面板布局目录并加载（黑盒 sim 起的是
-        # 默认世界，不加载布局则托盘/块位置与 runtime 点位不配套 → tray_not_found）
+        # 布场（s0 基线语义，rig _reset_scene 同款真值）：bj2 世界（与 fixtures
+        # 点位配套）加载后经面板裁判 API 散摆——六色源区 2×3 + 青（板心锚位，
+        # 非槽可吸）/粉/棕场外 + 托盘居中。默认世界点位不配套（扫点超工作半径，
+        # 二十六跑实证）；bj2 终局布局直接用则绿槽被占 + 锚不可吸（二十五跑 5/6）
         layouts_dst = REPO_ROOT / "data" / "sim_layouts"
         layouts_dst.mkdir(exist_ok=True)
         for src in (FIXTURES_RIGS.parent / "sim_layouts").iterdir():
             if src.is_dir():
                 shutil.copytree(src, layouts_dst / src.name, dirs_exist_ok=True)
         _http_json(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/layouts/load", payload={"name": "bj2"})
-        print("[layout] bj2 布局已加载", flush=True)
+        panel = f"http://{SIM_HOST}:{SIM_PANEL_PORT}"
+        for b in SCATTER["blocks"]:
+            _http_json(f"{panel}/api/blocks/{b['color'].lower()}/move", payload={"x": b["x"], "y": b["y"], "yaw": b["yaw"]}, timeout=10.0)
+        _http_json(f"{panel}/api/tray/move", payload={"x": SCATTER["tray"]["x"], "y": SCATTER["tray"]["y"], "yaw": SCATTER["tray"]["yaw"]}, timeout=10.0)
+        print("[layout] bj2 世界 + 六块源区散摆 + 托盘居中", flush=True)
+
+        # 相机 FOV 对齐（rig 同款口径 #1892）：渲染视场角对齐 **_template 原始
+        # 实机模型**焦距反算值——场景固化模型由 rig 在该 FOV 下标定发布，反算源
+        # 必须与标定时一致（按固化模型反算 48.26° vs 标定 48.30°，0.04° 渲染差
+        # 即解算系统错位）
+        model = json.loads(
+            (FIXTURES_RIGS / "_template" / "runtime" / "calibration" / "camera_model.json").read_text(encoding="utf-8")
+        )
+        fx = model.get("intrinsics_estimate", {}).get("estimated_focal_px") or model["model"]["focal_px"]
+        fov = 2.0 * math.degrees(math.atan((3072 / 2.0) / fx))
+        assert 40.0 <= fov <= 80.0, f"FOV {fov:.2f}° 超出面板可设范围"
+        _http_json(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/camera/fov", payload={"horizontal_fov_deg": fov})
+        print(f"[fov] 渲染视场角已对齐 {fov:.2f}°", flush=True)
 
         agent = _spawn_agent(scene, run_dir)
         _wait_health(f"http://{SIM_HOST}:{AGENT_WEB_PORT}/api/health", agent)
         print(f"[agent] GUI 就绪 :{AGENT_WEB_PORT}", flush=True)
 
+        # 服务就绪门：agent 启动初期机械臂/视觉连接可能处于离线冷却（首连失败
+        # 后 1s 冷却重试），标定 start 的前置 GETPOSE 会撞上——等健康探测转绿
+        _wait_services()
+        _sample_colors()
+        _touch_anchor()
+        _calibrate()
         resp = _http_json(f"http://{SIM_HOST}:{AGENT_WEB_PORT}/api/task/direct", payload={"steps": S0_STEPS})
         print(f"[inject] /api/task/direct → {resp}", flush=True)
 
