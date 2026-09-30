@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -186,6 +187,16 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         # 面板无 /api/health（那是 Agent GUI 的端点）；以引擎真值视图接口为就绪探针
         _wait_health(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/panel/view", sim)
         print(f"[sim] 面板就绪 :{SIM_PANEL_PORT}", flush=True)
+
+        # 布场：把随库布局 fixture 同步进面板布局目录并加载（黑盒 sim 起的是
+        # 默认世界，不加载布局则托盘/块位置与 runtime 点位不配套 → tray_not_found）
+        layouts_dst = REPO_ROOT / "data" / "sim_layouts"
+        layouts_dst.mkdir(exist_ok=True)
+        for src in (FIXTURES_RIGS.parent / "sim_layouts").iterdir():
+            if src.is_dir():
+                shutil.copytree(src, layouts_dst / src.name, dirs_exist_ok=True)
+        _http_json(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/layouts/load", payload={"name": "bj2"})
+        print("[layout] bj2 布局已加载", flush=True)
 
         agent = _spawn_agent(scene, run_dir)
         _wait_health(f"http://{SIM_HOST}:{AGENT_WEB_PORT}/api/health", agent)
