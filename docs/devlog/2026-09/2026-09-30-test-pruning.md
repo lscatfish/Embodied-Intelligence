@@ -57,7 +57,7 @@
 
 - #1973：前端 CAMERA_FOV_UI.defaultDeg=60 与服务端 47.896° 不一致，待 owner 裁决
 - camera `cup_eccentricity_xy` 含键 golden（到期删）：等现场确认旧格式全重发布后，
-  与 store.py `_KEY_ABSENT` 兼容分支同批删（B 区报告决策 2）
+  与 store.py `_KEY_ABSENT` 兼容分支同批删（B 区报告决策 2）——已落 issue #1976
 - `test_mount_config.py` 的 migrate_legacy_knobs 四测、`test_layout_store.py` 的
-  `_migrate_v1` 用例：src AGENTS.md 登记「profile 系统合入后第二个版本」到期再删
+  `_migrate_v1` 用例：src AGENTS.md 登记「profile 系统合入后第二个版本」到期再删——已落 issue #1977
 - `test_debug_vm_cli.py` 私有函数直测：保留，建议随 CLI 重构改走 CliRunner 断言
