@@ -55,7 +55,9 @@ def _collect_frame(image, world, engine: str) -> None:
         contour = np.array([(round(u), round(v)) for u, v in corners], dtype=np.int32)
         sample = sample_color_region(image, contour=contour)
         _store().add_sample(WAYPOINT, block.color.value.upper(), sample)
-        print(f"[{engine}] {block.color.value.upper():7s} ranges={sample.ranges} area={sample.area:.0f} median={sample.median_hsv}")
+        print(
+            f"[{engine}] {block.color.value.upper():7s} ranges={sample.ranges} area={sample.area:.0f} median={sample.median_hsv}"
+        )
 
 
 def _raster() -> None:
