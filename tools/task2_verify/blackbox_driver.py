@@ -135,6 +135,9 @@ def _spawn_sim(run_dir: Path, seed: int) -> subprocess.Popen:
         str(SIM_PANEL_PORT),
         "--seed",
         str(seed),
+        # bj2 为九块布局：sim 须九块世界启动（布局加载有块集一致性校验，
+        # 六块世界加载九块布局=块位失效 → tray_not_found，六跑实证）
+        "--nine-blocks",
         # sim 的 CAPTURE 写图目录必须与 agent 的 IMAGE_DIR 同一目录（VmClient
         # 拍照后在该目录轮询等新图，目录不一致 = 永远等不到 → 检测超时失败）
         "--image-dir",
