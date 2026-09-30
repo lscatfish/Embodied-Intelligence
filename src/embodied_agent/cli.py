@@ -476,7 +476,6 @@ def serve() -> None:
     # 检测后端（vision_backend 切换；两适配器都输出绝对坐标米）
     if config.vision_backend == "opencv":
         from embodied_agent.vision.opencv.backend import OpenCVDetectBackend
-        from embodied_agent.vision.opencv.color_profile import ColorProfileStore
 
         # 加载全局相机模型快照（缺失 = 未标定，检测时显式报错）；
         # 标定完成后的热更新走 VisionService.reload_camera_model，免重启。
@@ -489,10 +488,6 @@ def serve() -> None:
             detection=detection,
             block_edge_mm=config.block_edge_mm,
             distortion_apply=config.camera_distortion_apply,
-            # 颜色档案跟随 runtime 根（EMBODIED_RUNTIME_CONFIG 口径切换的一部分；
-            # 缺省硬编码 COLOR_CALIB_DIR 恒指根目录 runtime_config，切口径时
-            # 读到别处档案、采样写污染现场资产——黑盒验证实证 82mm 窗漂移）
-            color_profiles=ColorProfileStore(base_dir=runtime_paths.colors),
         )
         if backend.has_model:
             gui.logger.log("vision", "opencv_init", "OpenCV 后端已加载全局相机模型")

@@ -4,9 +4,8 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
-from dataclasses import asdict, replace
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from embodied_agent.agent.context import CancellationGuard, TaskCancelledError
@@ -111,16 +110,12 @@ class AssemblyTaskRunner(BaseTask):
         visual_search: VisualSearcher | None = None,
         measurement: CenteredMeasurement | None = None,
         recovery: AssemblyRecovery | None = None,
-        preset_steps: list[AssemblyTask] | None = None,
     ):
         super().__init__(ctx)
         self._cancel = cancel
         self._board_follow = board_follow
         self._visual_search = visual_search
         self._recovery = recovery
-        # 注入式命令（2026-09-30 用户裁决）：清单直给时跳过任务卡拍照与 AI 解析；
-        # None = 生产链路（语音/文字），恒走拍照解析
-        self._preset_steps = preset_steps
         # 最近执行步的显式状态（工包 F）：automatic_recovery_allowed /
         # requires_reset 的唯一派生源（不散落多个 booleans）
         self._current_state: AssemblyStepState | None = None
@@ -181,41 +176,28 @@ class AssemblyTaskRunner(BaseTask):
         # 平面存档）时逐步共享同一快照；不可用时保持 None（VM 兼容路径/叠放不可执行）
         self._geometry = self._freeze_geometry()
 
-        if self._preset_steps is not None:
-            # 1'. 注入式命令：清单直给（GUI /api/task/direct），跳过任务卡拍照与
-            # AI 解析；证据链照走（raw = 注入清单 JSON，model 名标 direct-inject）
-            result = AssemblyResult(
-                tasks=list(self._preset_steps),
-                card_total=len(self._preset_steps),
-                success=True,
-                raw=json.dumps([asdict(t) for t in self._preset_steps], ensure_ascii=False),
-            )
-            self._cancel.checkpoint()
-            await ctx.evidence.save_ai_raw("assembly", "direct-inject", result.raw)
-            await ctx.evidence.save_assembly(result, "direct-inject")
-        else:
-            # 1. 拍任务卡2 + 大模型解析装配指令
-            await motion.move_to_task_card_observation()
-            with image_stage_scope(ctx.vision, TaskImageStage("task_card")):
-                image_path = await ctx.vision.capture_task_card()
-            self._cancel.checkpoint()
+        # 1. 拍任务卡2 + 大模型解析装配指令
+        await motion.move_to_task_card_observation()
+        with image_stage_scope(ctx.vision, TaskImageStage("task_card")):
+            image_path = await ctx.vision.capture_task_card()
+        self._cancel.checkpoint()
 
-            if not image_path:
-                ctx.log("agent", "task2_capture_fail", "任务卡拍照失败")
-                await ctx.announcer.announce_file_and_wait(ctx.asset("card_failed.wav"))
-                return False
-            await ctx.evidence.save_card_image("taskcard2", image_path)
+        if not image_path:
+            ctx.log("agent", "task2_capture_fail", "任务卡拍照失败")
+            await ctx.announcer.announce_file_and_wait(ctx.asset("card_failed.wav"))
+            return False
+        await ctx.evidence.save_card_image("taskcard2", image_path)
 
-            result = await ctx.ai.parse_assembly(image_path)
-            await ctx.evidence.save_ai_raw("assembly", ctx.ai.model_name, result.raw)
-            self._cancel.checkpoint()
-            # 装配指令 JSON 证据：成功/失败/整卡拒绝一律落盘（unresolved + issues 留痕）
-            await ctx.evidence.save_assembly(result, ctx.ai.model_name)
+        result = await ctx.ai.parse_assembly(image_path)
+        await ctx.evidence.save_ai_raw("assembly", ctx.ai.model_name, result.raw)
+        self._cancel.checkpoint()
+        # 装配指令 JSON 证据：成功/失败/整卡拒绝一律落盘（unresolved + issues 留痕）
+        await ctx.evidence.save_assembly(result, ctx.ai.model_name)
 
-            if not result.success:
-                ctx.log("agent", "task2_ai_fail", f"指令解析失败: {result.error}")
-                await ctx.announcer.announce_file_and_wait(ctx.asset("card_failed.wav"))
-                return False
+        if not result.success:
+            ctx.log("agent", "task2_ai_fail", f"指令解析失败: {result.error}")
+            await ctx.announcer.announce_file_and_wait(ctx.asset("card_failed.wav"))
+            return False
 
         # 2. 开场总起句（issue #340）：任务书"复述指令内容"由总起句 + 各步步首分句
         # 合计满足。announce 入队即返，播报与建图/装配运动并行——复述收口已退役，
