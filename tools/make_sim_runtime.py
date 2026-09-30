@@ -23,7 +23,21 @@ DST = Path("data/sim_runtime_0927")
 # 实机桌面在机器人系的高度（米）：锚点块顶触高 − 静止长 − 块高（9/27 上午实测链）
 TABLE_LIFT = 0.142486 - 0.06 - 0.016
 
-POSE_KEYS = ("bd", "home", "safe_position", "scene_obs", "source_area_obs", "source_sub_1", "spare_1", "spare_2", "spare_3", "spare_4", "target_area_obs", "target_sub_1", "task_card_obs")
+POSE_KEYS = (
+    "bd",
+    "home",
+    "safe_position",
+    "scene_obs",
+    "source_area_obs",
+    "source_sub_1",
+    "spare_1",
+    "spare_2",
+    "spare_3",
+    "spare_4",
+    "target_area_obs",
+    "target_sub_1",
+    "task_card_obs",
+)
 
 
 def shift_waypoints(data: dict) -> dict:
@@ -37,9 +51,7 @@ def shift_camera_model(src_file: Path, dst_file: Path) -> None:
     """经 CameraModelStore.publish 重发布（内容指纹/身份指纹单一来源，勿手搓 sha）。"""
     from dataclasses import replace
 
-    from embodied_agent.camera.model import GlobalCameraModel
     from embodied_agent.camera.store import CameraModelStore
-    from robot_protocol.pose import RobotPose
 
     stored = CameraModelStore(str(src_file)).load()
     assert stored is not None, f"源模型缺失: {src_file}"
@@ -64,10 +76,13 @@ def main() -> None:
         shutil.rmtree(DST)
     shutil.copytree(SRC, DST)
     wp = DST / "waypoints.json"
-    wp.write_text(json.dumps(shift_waypoints(json.loads(wp.read_text(encoding="utf-8"))), ensure_ascii=False, indent=2), encoding="utf-8")
+    wp.write_text(
+        json.dumps(shift_waypoints(json.loads(wp.read_text(encoding="utf-8"))), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
     cm = DST / "calibration" / "camera_model.json"
     shift_camera_model(SRC / "calibration" / "camera_model.json", cm)
-    print(f"生成 {DST}（TABLE_LIFT={TABLE_LIFT*1000:.3f}mm）：waypoints/camera_model z 已平移，其余原样")
+    print(f"生成 {DST}（TABLE_LIFT={TABLE_LIFT * 1000:.3f}mm）：waypoints/camera_model z 已平移，其余原样")
 
 
 if __name__ == "__main__":

@@ -450,7 +450,8 @@ def serve() -> None:
         )
         ai = HedgedAIClient(ai_core, secondary, hedge_delay_s=config.ai_hedge_delay_s, logger=gui.logger)
         gui.logger.log(
-            "ai", "hedge_init",
+            "ai",
+            "hedge_init",
             f"双端点对冲启用：主={ai_core.model_name} 备={config.ai_secondary_model} hedge={config.ai_hedge_delay_s}s",
         )
     else:

@@ -7,6 +7,7 @@
 `sample_color_region` 采样，经 `ColorProfileStore` 追加入库 `contract_colors/`
 （waypoint=contract，每引擎一样本/色，编译为多 matcher 并列）——勿手改档案数值。
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -48,9 +49,7 @@ def _raster() -> None:
 
     world, state = make_contract_rig()
     panel_url, panel_server, panel_thread = start_panel_server_thread(world)
-    capture = CaptureService(
-        world, state, VirtualCamera(), WebGLRenderer(page_url=lambda: panel_url + "/capture.html")
-    )
+    capture = CaptureService(world, state, VirtualCamera(), WebGLRenderer(page_url=lambda: panel_url + "/capture.html"))
 
     async def _run():
         await asyncio.to_thread(capture.render_jpeg)
