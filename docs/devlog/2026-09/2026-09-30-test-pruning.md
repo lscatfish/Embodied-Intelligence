@@ -43,6 +43,16 @@
 - 旋钮六文件（共享契约 + 五端点）：**39 passed**（留档 test-runs/测试修剪-旋钮样板收敛.md）
 - 全量验证：见 test-runs/测试修剪-全量验证.md（结果回填于本节/PR 描述）
 
+## 评审修订（PR #1974 双轴评审）
+
+- **P1 补守卫**：service_status 瘦身删除 TestProbeIsolation 时，报告称探活异常隔离已被
+  test_health_monitor 等价覆盖——评审发现该依据有误（保留用例锁的是观察者推送失败分支）。
+  已在 `test_health_monitor.py` 补 `test_probe_exception_degrades_only_that_service`
+  （单路探活抛异常 → 该项报"无响应"离线、其余照常、快照不整轮丢弃，锁 `_timed` except 分支）。
+- **P2 补守卫**：同文件补 `test_stale_eai_box_heartbeat_is_offline`（超龄心跳 >10s 判失联 +
+  「超过 10s 未收到盒子推送」文案）。
+- 验证：gui 两文件 18 passed（留档 test-runs/测试修剪-评审P1P2补守卫.md）。
+
 ## 遗留
 
 - #1973：前端 CAMERA_FOV_UI.defaultDeg=60 与服务端 47.896° 不一致，待 owner 裁决
