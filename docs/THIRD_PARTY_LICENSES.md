@@ -177,3 +177,20 @@ MVS SDK Development 4.8.1.2；厂商安装目录中的
 9. **开源泄漏扫描**：全仓 tracked 文本五维扫描（IP/凭据/个人信息/本机路径/专有内容）——
    无真实凭据、无个人信息、无公网 IP（全部为 RFC1918 私网段的功能默认值或历史日志）；
    deploy 两个 `.env` 的现场 IP 已占位化（部署脚本整行 patch 不受影响）。
+
+**2026-10-01 例行复审（skill: sync-third-party-licenses）**：
+10. **依赖零漂移**：`uv.lock` 113 第三方条目 + 2 自产 editable（embodied-agent /
+    embodied-simulator-optix），§1.1 28 项版本脚本比对零差异；dist-info 实测 113 包
+    METADATA，无 License 字段 8 项与 §1.2/§5.6 记录一致；§1.2 copyleft 项
+    （bidict/certifi/pathspec/tqdm/pyinstaller-hooks-contrib 等）与 lock 版本吻合。
+11. **前端与 vendor 复核**：package-lock 顶层版本与 §2 完全一致；node_modules 123 顶层
+    包全宽松；vendor three r185（README 固定 0.185.0）/ three-gpu-pathtracer 0.0.24 /
+    three-mesh-bvh 0.9.14 与 §3.3 一致，主件 SPDX MIT 头与两子库 LICENSE 文件实证在场
+    （examples 文件与官方 npm 分发逐字一致，无头属上游形态）。
+12. **native 与散落复核**：NIS v1.0.3（licence.txt 在场）、OptiX 9.1.0 / CUDA 12.9 声明
+    与 §3.5 一致，wheel 声明文件（LICENSE/NOTICE/THIRD_PARTY_LICENSES.txt）齐全；
+    deploy/linux 仅用标准库与已列依赖，kws 无第三方代码。
+13. **SPDX 声明复查**：全仓非 vendor 源码缺头清零；修复 3 处缺口——`test_recheck_known_plane.py`
+    标识符拼写错（`SPDX-License-License:` → `SPDX-License-Identifier:`）、
+    `tools/task2_verify/__init__.py` 空文件补头、`.githooks/symlink-repair.sh` 补头；
+    无新增第三方组件，无需改动 §1~§4。
