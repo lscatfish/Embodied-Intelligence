@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-"""服务状态条聚合测试：五项服务探活聚合、EAI_BOX 被动心跳、短缓存。
+"""服务状态条聚合测试：五项服务聚合装配、盒子推送接线、路由接缝、变化推送门控。
 
 接缝：GuiServer.get_service_status() 直接调用（同 test_precheck.py 模式）
 + GET /api/service_status 路由层（同 test_routes.py 模式）。
+
+防抖/心跳超龄/单探活隔离的数值语义归 SystemHealthMonitor 单一拥有，
+由 test_health_monitor.py 单元层锁定，本文件不再于聚合层重断（只锁接线）。
 """
 
 from __future__ import annotations
 
-import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -88,36 +90,8 @@ class TestServiceStatusAggregation:
         assert "不可达" in items["大模型"]["msg"]
 
 
-class TestEaiBoxPassiveHeartbeat:
-    """EAI_BOX 被动探活：>10s 无推送判失联。"""
-
-    @pytest.mark.asyncio
-    async def test_never_seen_is_offline(self, tmp_path):
-        gui = _make_gui(tmp_path)
-        items = {i["name"]: i for i in await gui.get_service_status()}
-        assert items["EAI_BOX"]["ok"] is False
-        assert "尚未收到" in items["EAI_BOX"]["msg"]
-
-    @pytest.mark.asyncio
-    async def test_stale_heartbeat_is_offline(self, tmp_path):
-        gui = _make_gui(tmp_path)
-        gui.record_eai_box_heartbeat(seen_at=time.monotonic() - 30)  # 30s 前的心跳
-        items = {i["name"]: i for i in await gui.get_service_status()}
-        assert items["EAI_BOX"]["ok"] is False
-        assert "未收到盒子推送" in items["EAI_BOX"]["msg"]
-
-
 class TestStatusCache:
-    """状态缓存与看门狗：get_service_status 只读缓存（后台循环探活），不重复探活。"""
-
-    @pytest.mark.asyncio
-    async def test_repeated_calls_read_cache_without_reprobe(self, tmp_path):
-        robot_probe = AsyncMock(return_value=True)
-        gui = _make_gui(tmp_path)
-        gui.set_health_probes(robot_probe=robot_probe)
-        await gui.get_service_status()
-        await gui.get_service_status()
-        robot_probe.assert_awaited_once()  # 仅首次同步探活
+    """状态缓存与看门狗：盒子推送立即翻绿的接线（不重探其他服务）。"""
 
     @pytest.mark.asyncio
     async def test_box_activity_flips_display_immediately(self, tmp_path):
@@ -134,78 +108,6 @@ class TestStatusCache:
         assert items["EAI_BOX"]["ok"] is True
         assert items["EAI_BOX"]["msg"] == "心跳恢复"
         robot_probe.assert_awaited_once()  # 未重探
-
-
-class TestDebounce:
-    """防抖：连续失败 ≥2 次才标离线；一次成功立即恢复在线。"""
-
-    @pytest.mark.asyncio
-    async def test_single_failure_keeps_online_display(self, tmp_path):
-        gui = _make_gui(tmp_path)
-        await gui.get_service_status()  # 全部在线
-
-        gui.set_health_probes(robot_probe=AsyncMock(return_value=False))
-        await gui.probe_services_once()  # 第一次失败
-        items = {i["name"]: i for i in gui.service_status_items()}
-        assert items["机器人"]["ok"] is True  # 单次抖动不翻转
-        assert "复核中" in items["机器人"]["msg"]
-
-        await gui.probe_services_once()  # 第二次失败 → 标离线
-        items = {i["name"]: i for i in gui.service_status_items()}
-        assert items["机器人"]["ok"] is False
-
-    @pytest.mark.asyncio
-    async def test_single_success_recovers_immediately(self, tmp_path):
-        gui = _make_gui(tmp_path, robot_ok=False)
-        await gui.get_service_status()
-        await gui.probe_services_once()  # 凑满两次失败，确认离线
-        items = {i["name"]: i for i in gui.service_status_items()}
-        assert items["机器人"]["ok"] is False
-
-        gui.set_health_probes(robot_probe=AsyncMock(return_value=True))
-        await gui.probe_services_once()
-        items = {i["name"]: i for i in gui.service_status_items()}
-        assert items["机器人"]["ok"] is True  # 一次成功立即翻绿
-
-
-class TestProbeIsolation:
-    """每路探活隔离：一路抛异常只降级该项，其余照常更新快照（候选③根因修复）。"""
-
-    @pytest.mark.asyncio
-    async def test_one_probe_raising_does_not_freeze_others(self, tmp_path):
-        gui = _make_gui(tmp_path)  # 初始全在线
-        await gui.get_service_status()
-
-        # 视觉探活抛异常（如半开连接超时）；机器人/大模型仍正常
-        gui.set_health_probes(
-            vision_probe=AsyncMock(side_effect=ConnectionError("半开")),
-            robot_probe=AsyncMock(return_value=True),
-        )
-        await gui.probe_services_once()  # 第一次失败：防抖保持"复核中"
-        await gui.probe_services_once()  # 第二次失败：越过阈值标离线
-
-        items = {i["name"]: i for i in gui.service_status_items()}
-        # 异常项标离线，其余照常在线——快照未被整轮丢弃
-        assert items["视觉"]["ok"] is False
-        assert "半开" in items["视觉"]["msg"]
-        assert items["机器人"]["ok"] is True
-        assert items["大模型"]["ok"] is True
-
-    @pytest.mark.asyncio
-    async def test_cache_updates_every_round_despite_exception(self, tmp_path):
-        """持续异常下快照每轮都刷新（不再定格在启动时刻）。"""
-        gui = _make_gui(tmp_path)
-        gui.set_health_probes(ai_probe=AsyncMock(side_effect=RuntimeError("boom")))
-        await gui.probe_services_once()
-        first = gui.service_status_items()
-        assert first  # 即便 ai 异常，快照也写入
-
-        gui.set_health_probes(robot_probe=AsyncMock(return_value=False))
-        await gui.probe_services_once()
-        items = {i["name"]: i for i in gui.service_status_items()}
-        assert items["大模型"]["ok"] is False  # ai 仍异常态
-        # 机器人本轮新失败（首次，防抖保持在线显示"复核中"）
-        assert "复核中" in items["机器人"]["msg"]
 
 
 class TestServiceStatusRoute:
