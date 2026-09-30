@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -200,6 +201,18 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
                 shutil.copytree(src, layouts_dst / src.name, dirs_exist_ok=True)
         _http_json(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/layouts/load", payload={"name": "bj2"})
         print("[layout] bj2 布局已加载", flush=True)
+
+        # 相机 FOV 对齐（rig 同款口径 #1892）：仿真渲染视场角对齐场景 fixtures
+        # 的实机相机模型焦距反算值——不设置则图像几何与模型解算系统性错位
+        # （七跑实证：表面复检偏差 38~64mm 全灭 20mm 容差门）
+        model = json.loads(
+            (FIXTURES_RIGS / scene / "runtime" / "calibration" / "camera_model.json").read_text(encoding="utf-8")
+        )
+        fx = model.get("intrinsics_estimate", {}).get("estimated_focal_px") or model["model"]["focal_px"]
+        fov = 2.0 * math.degrees(math.atan((3072 / 2.0) / fx))
+        assert 40.0 <= fov <= 80.0, f"FOV {fov:.2f}° 超出面板可设范围"
+        _http_json(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/camera/fov", payload={"horizontal_fov_deg": fov})
+        print(f"[fov] 渲染视场角已对齐 {fov:.2f}°", flush=True)
 
         agent = _spawn_agent(scene, run_dir)
         _wait_health(f"http://{SIM_HOST}:{AGENT_WEB_PORT}/api/health", agent)
