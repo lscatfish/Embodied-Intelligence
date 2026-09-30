@@ -1,0 +1,243 @@
+# SPDX-License-Identifier: Apache-2.0
+"""任务二黑盒验证驱动（用户裁决 2026-09-30）：spawn 生产双进程跑 task2。
+
+形态：
+
+- ``embodied-sim`` 生产仿真器 CLI（三件套：机械臂 TCP / 视觉 TCP / Web 面板）
+- ``embodied-agent serve`` 生产组合根（真 GUI / orchestrator / 全业务链）
+- 注入走生产入口 ``POST /api/task/direct``（清单直给，AI/语音零参与——
+  辅助服务不起、不接：语音客户端对不可达服务快速放行，AI 不被调用）
+- 断言读生产 evidence 报告（``data/evidence/report_task2_*.json``）
+- 场景配置按场景分体系：``fixtures/rigs/<场景>/``（runtime + sim_profiles +
+  可选 env.overlay.json 覆盖层），想单独调某场景口径改它自己的目录
+
+用法::
+
+    uv run python tools/task2_verify/blackbox_driver.py --scene s0_baseline [--keep]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+FIXTURES_RIGS = Path(__file__).resolve().parent / "fixtures" / "rigs"
+
+# 三件套 + Agent GUI 端口（避开常跑服务的默认端口 8888/8000/8090/8080）
+SIM_HOST = "127.0.0.1"
+SIM_ROBOT_PORT = 18888
+SIM_VISION_PORT = 18000
+SIM_PANEL_PORT = 18090
+AGENT_WEB_PORT = 18080
+
+# 仿真口径基础 env：业务运动/相机参数取 2026-09-28 决赛实机口径
+# （来源 .env.bak-real-20260928，剔除 AI/语音/日志 ingest 键——黑盒不消费）
+BASE_ENV: dict[str, str] = {
+    "ROBOT_HOST": SIM_HOST,
+    "ROBOT_PORT": str(SIM_ROBOT_PORT),
+    "ROBOT_MODE": "client",
+    "VISION_HOST": SIM_HOST,
+    "VISION_PORT": str(SIM_VISION_PORT),
+    "VISION_BACKEND": "opencv",
+    "VISION_CAPTURE_BACKEND": "vm",
+    "VM_PROTOCOL": "v2",
+    "VISION_CAPTURE_CMD": "CAPTURE",
+    "VISION_TIMEOUT": "5.0",
+    "WEB_HOST": "127.0.0.1",
+    "WEB_PORT": str(AGENT_WEB_PORT),
+    "WEB_OPEN": "False",
+    "CAPTURE_POSITIONS": "3",
+    "SPEED_GEAR_HOVER": "FAST",
+    "SPEED_GEAR_DESCEND": "FAST",
+    "SPEED_GEAR_ASCEND": "MEDIUM",
+    "SPEED_GEAR_TRAVEL": "VERY_FAST",
+    "SPEED_GEAR_CALIBRATION": "MEDIUM",
+    "GRIP_PRESS_M": "0.003",
+    "PLACE_PRESS_M": "0.003",
+    "CAMERA_FOCAL_PX": "2660.4",
+    "BLOCK_EDGE_MM": "30.0",
+    "TASK_OPTICAL_CENTERING_ENABLED": "True",
+    "CAMERA_DISTORTION_SOLVE": "True",
+    "CAMERA_DISTORTION_APPLY": "True",
+}
+
+# s0 基线卡 = 六步入槽（与进程内 harness.SIX_PLUS_ZERO 同卡，纯 HTTP 层独立声明）
+S0_STEPS = [
+    {"seq": 1, "block_color": "红", "target_kind": "tray", "target_color": "黄"},
+    {"seq": 2, "block_color": "绿", "target_kind": "tray", "target_color": "红"},
+    {"seq": 3, "block_color": "橙", "target_kind": "tray", "target_color": "蓝"},
+    {"seq": 4, "block_color": "蓝", "target_kind": "tray", "target_color": "紫"},
+    {"seq": 5, "block_color": "黄", "target_kind": "tray", "target_color": "橙"},
+    {"seq": 6, "block_color": "紫", "target_kind": "tray", "target_color": "绿"},
+]
+
+TASK_TIMEOUT_S = 300.0
+
+
+def _http_json(url: str, *, payload: dict | None = None, timeout: float = 5.0) -> object:
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode())
+
+
+def _wait_health(url: str, proc: subprocess.Popen, timeout: float = 60.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"进程提前退出（code={proc.returncode}）：{url}")
+        try:
+            _http_json(url, timeout=2.0)
+            return
+        except OSError:
+            time.sleep(0.5)
+    raise TimeoutError(f"就绪超时：{url}")
+
+
+def _scene_env(scene: str, run_dir: Path) -> dict[str, str]:
+    runtime_root = FIXTURES_RIGS / scene / "runtime"
+    env = dict(BASE_ENV)
+    env.update(
+        {
+            "EMBODIED_RUNTIME_CONFIG": str(runtime_root),
+            "WAYPOINT_FILE": str(runtime_root / "waypoints.json"),
+            "OBSERVATION_STATIONS_FILE": str(runtime_root / "observation_stations.json"),
+            "IMAGE_DIR": str(run_dir / "images"),
+            "LOG_DIR": str(run_dir / "logs"),
+        }
+    )
+    overlay = FIXTURES_RIGS / scene / "env.overlay.json"
+    if overlay.is_file():
+        env.update(json.loads(overlay.read_text(encoding="utf-8")))
+    return env
+
+
+def _spawn_sim(run_dir: Path, seed: int) -> subprocess.Popen:
+    cmd = [
+        "uv",
+        "run",
+        "embodied-sim",
+        "--host",
+        SIM_HOST,
+        "--robot-port",
+        str(SIM_ROBOT_PORT),
+        "--vision-port",
+        str(SIM_VISION_PORT),
+        "--panel-port",
+        str(SIM_PANEL_PORT),
+        "--seed",
+        str(seed),
+        "--image-dir",
+        str(run_dir / "sim_captures"),
+    ]
+    log = open(run_dir / "sim.log", "w", encoding="utf-8")  # noqa: SIM115
+    return subprocess.Popen(
+        cmd,
+        cwd=REPO_ROOT,
+        env={**os.environ, "PANEL_PORT": str(SIM_PANEL_PORT)},
+        stdout=log,
+        stderr=subprocess.STDOUT,
+    )
+
+
+def _spawn_agent(scene: str, run_dir: Path) -> subprocess.Popen:
+    env = {**os.environ, **_scene_env(scene, run_dir)}
+    log = open(run_dir / "agent.log", "w", encoding="utf-8")  # noqa: SIM115
+    return subprocess.Popen(
+        ["uv", "run", "embodied-agent", "serve"],
+        cwd=REPO_ROOT,
+        env=env,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+    )
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Windows 下 uv 包装进程的子进程不会随 terminate 死，须整树击杀。"""
+    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+
+
+def _latest_new_report(before: frozenset[Path]) -> Path | None:
+    evidence = REPO_ROOT / "data" / "evidence"
+    if not evidence.is_dir():
+        return None
+    reports = {p for p in evidence.glob("report_task2_*.json")} - before
+    return max(reports, key=lambda p: p.stat().st_mtime) if reports else None
+
+
+def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
+    run_dir = REPO_ROOT / "data" / "task2_verify" / f"blackbox_{scene}_{time.strftime('%Y%m%d_%H%M%S')}"
+    (run_dir / "images").mkdir(parents=True)
+    (run_dir / "logs").mkdir()  # LOG_DIR 先建：AgentLogger 才能落业务日志
+    before = frozenset((REPO_ROOT / "data" / "evidence").glob("report_task2_*.json"))
+
+    sim = _spawn_sim(run_dir, seed)
+    agent: subprocess.Popen | None = None
+    try:
+        # 面板无 /api/health（那是 Agent GUI 的端点）；以引擎真值视图接口为就绪探针
+        _wait_health(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/panel/view", sim)
+        print(f"[sim] 面板就绪 :{SIM_PANEL_PORT}", flush=True)
+
+        agent = _spawn_agent(scene, run_dir)
+        _wait_health(f"http://{SIM_HOST}:{AGENT_WEB_PORT}/api/health", agent)
+        print(f"[agent] GUI 就绪 :{AGENT_WEB_PORT}", flush=True)
+
+        resp = _http_json(f"http://{SIM_HOST}:{AGENT_WEB_PORT}/api/task/direct", payload={"steps": S0_STEPS})
+        print(f"[inject] /api/task/direct → {resp}", flush=True)
+
+        deadline = time.monotonic() + TASK_TIMEOUT_S
+        report_path: Path | None = None
+        last_count = -1
+        while time.monotonic() < deadline:
+            if agent.poll() is not None:
+                raise RuntimeError(f"agent 进程提前退出（code={agent.returncode}），日志见 {run_dir / 'agent.log'}")
+            report_path = _latest_new_report(before)
+            if report_path is not None:
+                break
+            n_cap = len(list((run_dir / "sim_captures").glob("*.jpeg")))
+            if n_cap != last_count:
+                print(f"[progress] sim 出图 {n_cap} 张（{time.strftime('%H:%M:%S')}）", flush=True)
+                last_count = n_cap
+            time.sleep(2.0)
+        if report_path is None:
+            raise TimeoutError(
+                f"{TASK_TIMEOUT_S:.0f}s 内未见新 report_task2 报告，日志见 {run_dir / 'agent.log'} 与 {run_dir / 'logs'}"
+            )
+
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        print(f"[report] {report_path.name}", flush=True)
+        print(json.dumps(report, ensure_ascii=False, indent=2)[:2000], flush=True)
+        return 0
+    finally:
+        if not keep:
+            for proc in (agent, sim):
+                if proc is not None and proc.poll() is None:
+                    _kill_tree(proc)
+        print(f"[cleanup] 运行目录：{run_dir}（sim.log/agent.log/logs/images 留档）", flush=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scene", default="s0_baseline", help="场景名（fixtures/rigs/<场景>/）")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--keep", action="store_true", help="结束不杀进程（调试观察用）")
+    args = parser.parse_args()
+    if not (FIXTURES_RIGS / args.scene / "runtime").is_dir():
+        print(f"场景 fixtures 缺失：{FIXTURES_RIGS / args.scene}", file=sys.stderr)
+        return 2
+    try:
+        return run_scene(args.scene, seed=args.seed, keep=args.keep)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[fail] {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

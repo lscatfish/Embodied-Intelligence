@@ -45,12 +45,26 @@ uv run python tools/task2_verify/main.py --out-dir data/task2_verify/manual1
 ```
 
 依赖（同原 e2e 门控）：playwright + 系统 Edge + 独显 GPU（真 WebGL 出图）；
-runtime 口径随库 `fixtures/runtime/`（点位/相机模型/颜色档案，仿真平移版），
-材质档案随库 `fixtures/sim_profiles/`——clone 即跑；`EMBODIED_RUNTIME_CONFIG`
-可指向本地实机 runtime_config 做实机口径调试。GPU 出图互斥沿用机器级 filelock 口径（见 tests/AGENTS.md）。
+runtime/材质档案随库 **按场景分体系**：`fixtures/rigs/<场景名>/` 每场景独立一套
+runtime（点位/相机模型/颜色档案）+ sim_profiles（激活材质档案）+ 可选
+`env.overlay.json`（黑盒 env 覆盖层），互不影响、单独调某场景改它自己的目录；
+`_template/` 为共享基准（进程内 rig 过渡期消费）。`EMBODIED_RUNTIME_CONFIG`
+可指向本地实机 runtime_config 做实机口径调试（各场景一并覆盖）。GPU 出图互斥沿用机器级 filelock 口径（见 tests/AGENTS.md）。
 
 产出：控制台逐场景诊断 + 汇总表；`<out>/report.json`；每场景 trace.jsonl/
 证据图/outcome_summary 在 `<out>/rig/<rig 名>/<场景名>/`。
+
+## 黑盒驱动（2026-09-30 用户裁决方向，迁移中）
+
+`blackbox_driver.py`：spawn 生产双进程（`embodied-sim` 三件套 + `embodied-agent
+serve` 生产组合根），经生产注入式命令端点 `POST /api/task/direct`（清单直给、
+零 AI/语音）驱动 task2，断言 `data/evidence/report_task2_*.json`——零影子装配，
+业务动验证自动跟随。跑法::
+
+    uv run python tools/task2_verify/blackbox_driver.py --scene s0_baseline
+
+迁移状态：s0_baseline 首批打通；其余场景自进程内 rig（main.py）逐个迁移，
+全部迁完后 rig 影子装配退役。
 
 ## 文件词典
 
