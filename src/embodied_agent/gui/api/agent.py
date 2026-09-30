@@ -195,9 +195,15 @@ def create_agent_router(gui: GuiServer, config: AppConfig) -> APIRouter:
         _spawn_background(gui.handle_text_command(req.text), logger=gui.logger)
         return {"ok": True}
 
-    @router.post("/task/direct", dependencies=_debug_gate)
+    @router.post("/task/direct")
     async def direct_task(req: DirectTaskRequest):
-        """注入式命令：任务清单直给开跑（赛前调试与黑盒验证共用，AI/语音不参与）。"""
+        """注入式命令：任务清单直给开跑（赛前调试与黑盒验证共用，AI/语音不参与）。
+
+        不挂 require_motion_module 闸：agent 模块的运动枢纽激活发生在
+        orchestrator._start_task 内部（注入前必未激活，挂闸即死锁）；占用
+        仲裁由 _start_task 的 hub.activate 与外部会话守卫全权处理，与
+        text_command 同语义。
+        """
         if not gui.agent_running:
             raise HTTPException(status_code=503, detail="Agent 未启动")
         if not req.steps:
