@@ -170,7 +170,18 @@ def _wait_health(url: str, proc: subprocess.Popen, timeout: float = 60.0) -> Non
 
 
 def _scene_env(scene: str, run_dir: Path) -> dict[str, str]:
-    runtime_root = FIXTURES_RIGS / scene / "runtime"
+    # fixtures 是入库种子（恒净）；运行时标定/采色会写 runtime——拷工作副本到
+    # run_dir，EMBODIED_RUNTIME_CONFIG 指副本（此前直指 fixtures，每轮标定发布
+    # 与颜色采样覆写入库资产，样本累积漂移 → 复检系统偏 82mm，s0 三连稳定 0/6
+    # 实证；mtime 法证锁定）
+    runtime_root = run_dir / "runtime"
+    if not runtime_root.is_dir():
+        shutil.copytree(FIXTURES_RIGS / scene / "runtime", runtime_root)
+        # 颜色档案基线用根目录现场版（黑盒渲染与实机风格同源；fixtures 的 rig
+        # 采样窗在黑盒渲染下检出偏 8mm→复检放大 82mm——全绿轮口径即根目录）
+        live_colors = REPO_ROOT / "runtime_config" / "calibration" / "colors"
+        for f in live_colors.glob("*.json"):
+            shutil.copyfile(f, runtime_root / "calibration" / "colors" / f.name)
     env = dict(BASE_ENV)
     env.update(
         {
@@ -430,6 +441,12 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         _calibrate()
         if scene != "s0_baseline":
             _apply_layout(spec, f"场景摆场 {scene}（卡{len(spec['card'])}步/裁判{len(spec['judges'])}）")
+        # 注入前世界快照（排障留档）：块/托盘真值终态
+        snap = _http_json(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/panel/view", timeout=5.0)
+        (run_dir / "world_before_inject.json").write_text(
+            json.dumps({"blocks": snap["blocks"], "tray": snap.get("tray")}, ensure_ascii=False, indent=1),
+            encoding="utf-8",
+        )
         if spec["judges"]:
             _spawn_judges(spec["judges"], run_dir)
         resp = _http_json(f"http://{SIM_HOST}:{AGENT_WEB_PORT}/api/task/direct", payload={"steps": spec["card"]})
@@ -438,6 +455,7 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         deadline = time.monotonic() + TASK_TIMEOUT_S
         report_path: Path | None = None
         last_count = -1
+        trace_path = run_dir / "block_trace.jsonl"
         while time.monotonic() < deadline:
             if agent.poll() is not None:
                 raise RuntimeError(f"agent 进程提前退出（code={agent.returncode}），日志见 {run_dir / 'agent.log'}")
@@ -448,6 +466,23 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
             if n_cap != last_count:
                 print(f"[progress] sim 出图 {n_cap} 张（{time.strftime('%H:%M:%S')}）", flush=True)
                 last_count = n_cap
+            # 真值探针（引擎事实，零业务侵入）：每轮记录全部块位轨迹——
+            # 放置物理位置 vs 复检视觉测量三方对质定谎言源
+            try:
+                snap = _http_json(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/panel/view", timeout=3.0)
+                with trace_path.open("a", encoding="utf-8") as tf:
+                    line = json.dumps(
+                        {
+                            "t": time.strftime("%H:%M:%S"),
+                            "n_cap": n_cap,
+                            "blocks": {
+                                b["color"]: [round(b["x"], 4), round(b["y"], 4), b["state"]] for b in snap["blocks"]
+                            },
+                        }
+                    )
+                    tf.write(line + "\n")
+            except (OSError, KeyError):
+                pass
             time.sleep(2.0)
         if report_path is None:
             raise TimeoutError(
