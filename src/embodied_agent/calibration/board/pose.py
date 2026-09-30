@@ -36,6 +36,30 @@ _MIN_PAIR_BASELINE_M = 0.10
 # 施加器键类型：键语义无关（中文内部键/英文槽键都是调用方的事），原样保留
 _KeyT = TypeVar("_KeyT")
 
+# 托盘槽 2×3 网格间距（米，任务书物理规格）：名义网格推断的几何基（#1948）
+TRAY_SLOT_PITCH_M = 0.085
+
+# 名义网格槽布局（托盘局部系，网格原点=板心、yaw=0）：色序即槽序
+# 上排红橙黄 / 下排绿蓝紫（与任务书托盘印刷一致）
+_NOMINAL_SLOT_LAYOUT: dict[str, tuple[float, float]] = {
+    "T_RED": (-TRAY_SLOT_PITCH_M, 0.5 * TRAY_SLOT_PITCH_M),
+    "T_ORANGE": (0.0, 0.5 * TRAY_SLOT_PITCH_M),
+    "T_YELLOW": (TRAY_SLOT_PITCH_M, 0.5 * TRAY_SLOT_PITCH_M),
+    "T_GREEN": (-TRAY_SLOT_PITCH_M, -0.5 * TRAY_SLOT_PITCH_M),
+    "T_BLUE": (0.0, -0.5 * TRAY_SLOT_PITCH_M),
+    "T_PURPLE": (TRAY_SLOT_PITCH_M, -0.5 * TRAY_SLOT_PITCH_M),
+}
+
+
+def nominal_tray_constellation() -> dict[str, SlotObservation]:
+    """内置名义托盘网格（#1948）：六槽 2×3、色序布局如上，框角恒 0（无观测依据）。
+
+    用途：开局建图遇同色多候选且无既有先验时（如跨局残块同色冒充槽候选），
+    用已建槽观测对本网格拟合刚体变换，推断歧义槽位置做就近 hint——几何推断
+    替代「跳过不建」（下游无 hint 的选择曾撞残块静默双叠）。
+    """
+    return {key: SlotObservation(x_m=x, y_m=y, frame_angle_deg=0.0) for key, (x, y) in _NOMINAL_SLOT_LAYOUT.items()}
+
 
 @dataclass(frozen=True)
 class SlotObservation:

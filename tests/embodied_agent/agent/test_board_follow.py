@@ -419,6 +419,34 @@ class TestObserveBoardPlacedExclusion:
         assert observation.pool["T_RED"].frame_angle_deg is not None
 
     @pytest.mark.asyncio
+    async def test_placed_substitution_position_excludes_masquerade(self):
+        """#1949：placed 块当帧位置回填排除——调用方排除集缺失/停旧坐标（局中板动）
+        时，红槽双候选（真红袋 + placed 红块冒充）中的冒充者被块检测当帧位置自行
+        排除，真红袋带框角进池，黄槽顶替照常。"""
+        yellow = _TRAY_PRIORS["T_YELLOW"]
+        red = _TRAY_PRIORS["T_RED"]
+        vision = BoardFakeVision(
+            tray=None,
+            board={"红": [_tray("红", yellow[0], yellow[1]), _tray("红", red[0], red[1])]},
+            blocks={
+                "红": [BlockObject(x=yellow[0], y=yellow[1], z=0.13, angle=5.0, color="红", capture_pose=TARGET_POSE)]
+            },
+        )
+        observation = await observe_board(
+            robot=_PoseRobot(),
+            vision=vision,
+            colors=["红"],
+            waypoint="obs",
+            slot_prior=lambda _key: red,
+            placed=[("红", "黄")],
+            # 故意不传 exclude_near：调用方排除集失效（板动后旧坐标）形态
+        )
+        assert observation.pool["T_RED"].x_m == pytest.approx(red[0])
+        assert observation.pool["T_RED"].frame_angle_deg is not None
+        assert observation.pool["T_YELLOW"].x_m == pytest.approx(yellow[0])  # 顶替照常
+        assert observation.pool["T_YELLOW"].frame_angle_deg is None
+
+    @pytest.mark.asyncio
     async def test_follow_observation_applies_placed_exclusion(self):
         """board_follow 差异面注入（#1943）：观测排掉工作区已放块位置上的冒充槽，
         缺测槽仍由已放块中心顶替（ADR 0013 不变）。"""
