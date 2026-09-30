@@ -49,3 +49,11 @@
 `"success": true, "completed": 6/6`——黑盒 s0_baseline 端到端全成。最后一关补齐链：散摆真值固化（rig _reset_scene dump）→ 采色自举（生产 GUI capture/sample 链，guessed_color 字段 + 观察位完整姿态四元数→RPY）→ 标定自举（locate/sweep/review/plane 全绿，selfcheck skip 口径）→ 直注六步 → 全绿。
 
 自举链终态（驱动内置，全走生产/面板公开接口，零影子）：布场散摆 → FOV 对齐 → 采色 12 样本 → 贴锚 → 27 点标定发布 → 平面发布 → 注入 → 报告断言。
+
+## 18 场景迁移进展（blackbox-all-scenes 分支）
+
+已完成：场景摆场 dump 器（进程内截获 run_card/emit_wakeup，17 场景注入前世界终态+卡+步间裁判全固化入库 scene_layouts.json）+ 驱动注册表化（按表布场/注入 + 裁判钩子线程）+ 自举/摆场两段式（rig 同构：基准世界采色标定→场景摆场）。
+
+曾全绿：rot_initial_plus90（6/6）、s6_small_angle（6/6，裁判钩子验证通过）。
+
+**当前卡点（已隔离，待续）**：s0 回归 0/6——放置执行偏 81.7mm（复检实测=红槽位 367 vs 目标黄槽 449），而全绿轮（16ad7185，153058）同链复测通过 0 次 recheck_failed。两轮标定参数几乎一致（fx 3428.9 vs 3429.8px、同零畸变），找槽/归中/采色/贴锚行为一致，唯放置落点偏 82mm。怀疑点：注册表化后基准摆场全精度值 vs 旧截断值之外的世界差异（两轮粗拍黄槽差 8.3mm——世界确有细微不同），下一步对比两轮 bj2 load 后的面板真值（panel_view）定位世界差异源；或直接 git bisect 注册表化 commit。
