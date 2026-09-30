@@ -37,8 +37,8 @@ from embodied_agent.speech.engines.kws_wakeup import (
 REPO_ROOT = Path(__file__).resolve().parents[3]
 KWS_MODEL_DIR = REPO_ROOT / "kws" / KWS_MODEL_DIR_NAME
 KEYWORDS_FILE = REPO_ROOT / "kws" / "keywords_xiaoju.txt"
-# 精剪样本已入库（原 kws/train_data 目录被 gitignore）；两个误标注负样本
-# （录音 (34)/(60).wav）在入库时已排除，无需运行时过滤（issue #234）
+# 精剪样本已入库（原始录音库 kws/train_data 已于 2026-09-30 退役删除）；两个误标注
+# 负样本（录音 (34)/(60).wav）在入库时已排除，无需运行时过滤（issue #234）
 TRAIN_DATA = REPO_ROOT / "tests" / "embodied_agent" / "data" / "kws_samples"
 
 # KWS 模型可用性（#686 环境在线性登记）：kws/<模型目录>/ 首个模型文件存在与否。

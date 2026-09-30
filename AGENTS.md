@@ -107,7 +107,7 @@ git checkout -- CLAUDE.md .claude/skills
 | `docs/` | 文档库：`design/`（领域文档）、`devlog/`（按月归档）、`adr/`、`agents/`、`calibration/`（标定指南）、`research/`（调研与实测记录）、`archive/`（冻结归档）；导航见 [docs/AGENTS.md](docs/AGENTS.md)；`THIRD_PARTY_LICENSES.md` 第三方许可清单（改 LICENSE 或增删依赖须同步） |
 | [`docs/2026年中国大学生机械工程创新创意大赛具身智能精密装配赛赛题任务书.md`](docs/2026年中国大学生机械工程创新创意大赛具身智能精密装配赛赛题任务书.md) | 官方赛题任务书文本版（赛事业务目标/规则权威来源；配图在 `docs/assets/taskbook/`；原始 PDF 在本机 `赛事文件/`，不入库） |
 | [`docs/2026年中国大学生机械工程创新创意大赛具身智能精密装配赛全国总决赛任务书说明.md`](docs/2026年中国大学生机械工程创新创意大赛具身智能精密装配赛全国总决赛任务书说明.md)（同名 .docx） | 全国总决赛任务书誊录与适配说明（自 building 移入）；「三/四」节为已确认适配终点与决策路线（#1806/#1810/#1816） |
-| `kws/` | sherpa-onnx KWS 唤醒脚本；模型不入库（ModelScope 获取，`kws/sherpa-onnx-*/` gitignore），测试样本入库 |
+| `kws/` | sherpa-onnx KWS 唤醒词关键词表；模型不入库（ModelScope 获取，`kws/sherpa-onnx-*/` gitignore），评测样本入库 `tests/embodied_agent/data/kws_samples/` |
 
 ## 补充说明
 
