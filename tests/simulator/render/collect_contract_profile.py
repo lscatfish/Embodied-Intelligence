@@ -19,7 +19,7 @@ _RENDER_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_RENDER_DIR))
 sys.path.insert(0, str(_RENDER_DIR.parent))
 
-from contract import _block_marker_points, make_contract_rig  # noqa: E402
+from contract import make_contract_rig  # noqa: E402
 from render_testkit import start_panel_server, start_panel_server_thread  # noqa: E402
 
 WAYPOINT = "contract"
