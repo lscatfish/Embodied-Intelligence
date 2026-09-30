@@ -333,8 +333,8 @@ def _touch_anchor() -> None:
     view = _http_json(f"{panel}/api/panel/view", timeout=5.0)
     green = next(b for b in view["blocks"] if b["color"].upper() == "CYAN")["pose3d"]
     touch_z = (
-        green["z"] + 0.015 + 0.06 - 0.002
-    )  # 块心+半高 15mm（块高已对齐 rig 30mm）+吸盘静止长 60mm-预压 2mm
+        green["z"] + 0.008 + 0.06 - 0.002
+    )  # 块心+半高 8mm（块高 16mm）+吸盘静止长 60mm-预压 2mm
     # 偏心贴（rig RIG_ANCHOR_BIAS 同款 + 生产语义"顶面任意位置无需对心"）：
     # 正心贴时杯口全盖块顶 → locate 检不出锚块（块高 30mm 轮实证）
     _http_json(
@@ -392,7 +392,7 @@ def _calibrate() -> None:
     print("[calib] review ✓（模型已发布）", flush=True)
     _http_json(
         f"{base}/api/calibration/plane/publish",
-        payload={"block_height_mm": 30.0, "slot_height_mm": 2.6},
+        payload={"block_height_mm": 16.0, "slot_height_mm": 2.6},
         timeout=60.0,
     )
     print("[calib] plane 发布 ✓（模型与平面基准当场自洽）", flush=True)
@@ -422,12 +422,9 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
         _http_json(f"http://{SIM_HOST}:{SIM_PANEL_PORT}/api/layouts/load", payload={"name": "bj2"})
         spec = SCENES[scene]
         _apply_layout(SCENES["s0_baseline"], "基准世界（采色/标定态）")
-        # 块高对齐 rig（DEFAULT_BLOCK_HEIGHT=30mm；CLI 默认 16mm——高差 14mm
-        # 让锚触/吸附/放置 z 全链偏，selfcheck 吸附失败与 39mm 抓空的主根因）
-        panel = f"http://{SIM_HOST}:{SIM_PANEL_PORT}"
-        for b in SCENES[scene]["blocks"]:
-            _http_json(f"{panel}/api/blocks/height", payload={"color": b["color"].lower(), "height": 0.03}, timeout=10.0)
-        print("[layout] 块高已对齐 rig（30mm）", flush=True)
+        # 块高：两边默认一致（DEFAULT_BLOCK_HEIGHT=0.016——真实块 30mm 边长
+        # ×16mm 高；曾误设 30mm 已回退，用户裁决统一 16）
+        print("[layout] 块高 16mm（默认一致，无需设置）", flush=True)
 
         # 相机 FOV 对齐（rig 同款口径 #1892）：渲染视场角对齐 **_template 原始
         # 实机模型**焦距反算值——场景固化模型由 rig 在该 FOV 下标定发布，反算源

@@ -77,3 +77,12 @@
 4. selfcheck 改真跑 + 失败降级 skip（不再写死跳过）
 
 进展：locate 恢复 ✓（偏心贴修复生效）。**selfcheck 吸附失败收敛为最小复现**：面板探针（arm/goto 压 2~8mm + panel/grip + 引擎等待 2s）16/30mm 块高均不吸附（holding=None）——与块高无关、与贴锚无关，是仿真吸附物理在该场景不成立（引擎 contacts 接触对未产生，两条件之①失败）；而黑盒任务链 TCP GRIP 曾抓取成功（全绿轮）——面板 grip 与 TCP GRIP 路径差异/接触结算时机是下一层。留 issue：仿真吸附物理（SUCTION_BODY 接触判定）最小复现已固化在本节。
+
+## 吸附之谜第四轮：进程级对立锁定（2026-09-30 深夜）
+
+**用户裁决块高统一 16mm**（真实块 30mm 边长×16mm 高；DEFAULT_BLOCK_HEIGHT=0.016 两侧本同，30mm 为本驱动误引入已回退，PR 待提）。
+
+**进程内探针全部吸附成功**：default_world 直驱 / load bj2 布局 / 散摆 move / mount=simulator.yaml（吸盘倾角 4°）/ MotionExecutor 带钳制路径——grip → cyan（suction↔block 接触 4~5 条、穿透 0.03mm）。
+**CLI 进程全部不吸**：面板 grip 与 TCP GRIP、压 2~8mm、16/30mm、30s 长等待（排除 ticker 速度）——同代码同参数同序列。
+
+**下一层**（下轮直取）：①TCP MOVEJ 参数格式（回显 ? 分隔——robot client 协议构造待 grep，修后 TCP 路径重测）；②uvicorn 线程池里 mujoco mjData 跨线程读 contacts 的可靠性（CLI=多线程服务、进程内=单线程——高度怀疑线程上下文使 contacts() 读到空）；③复现脚本双份已在本节（进程内版/CLI 版）。
