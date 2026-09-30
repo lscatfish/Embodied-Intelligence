@@ -463,13 +463,14 @@ def _enrich_target_block_profiles(skip_en: str | None = None) -> None:
     )
     cap = _http_json(f"{base}/api/calibration/color/capture", payload={"waypoint": "target_area_obs"}, timeout=60.0)
     en_to_zh = {v: k for k, v in _ZH_TO_EN.items()}
+    tray_en = {c.upper() for c in _TRAY_COLOR_BLOCKS}  # guessed_color 大写口径
     hit = []
     for c in cap["candidates"]:
         en = c.get("guessed_color")
         zh = en_to_zh.get(en)
         # 毒化色跳过（追加样本会稀释毒化前提）；槽色候选若与方块同报，重复采槽
         # 样本无害（同窗二次），关键是要把方块样本并进档案
-        if zh is None or en == skip_en or en not in _TRAY_COLOR_BLOCKS:
+        if zh is None or en == skip_en or en not in tray_en:
             continue
         _http_json(
             f"{base}/api/calibration/color/sample",
