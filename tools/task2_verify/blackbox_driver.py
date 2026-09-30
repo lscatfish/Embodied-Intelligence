@@ -244,11 +244,11 @@ def _wait_health(url: str, proc: subprocess.Popen, timeout: float = 60.0) -> Non
 
 
 def _switch_root_runtime(run_dir: Path) -> Path:
-    """根 runtime_config 整包快照 + 切仿真口径（switch_runtime.py sim 同款文件面）。
+    """根 runtime_config 整包快照 + 切仿真口径（switch_runtime.py sim 同款文件面
+    + observation_stations.json：实机决赛未用 target 子位，仿真 split 族考它）。
 
     生产只读根目录（相对 cwd），无口径切换接口——快照到 run_dir，切完 run 后
-    整包恢复；颜色档案不采（sim 口径基线即黑盒渲染下的既绿口径，采样反而写
-    污染现场资产）。返回快照目录。
+    整包恢复（run 内采样/富集/标定发布的写盘全部随之回收）。返回快照目录。
     """
     backup = run_dir / "root_runtime_backup"
     if backup.exists():
@@ -256,6 +256,7 @@ def _switch_root_runtime(run_dir: Path) -> Path:
     shutil.copytree(ROOT_RUNTIME, backup)
     files = (
         "waypoints.json",
+        "observation_stations.json",
         "calibration/camera_model.json",
         "calibration/colors/target_area_obs.json",
         "calibration/colors/target_sub_1.json",
@@ -269,6 +270,10 @@ def _switch_root_runtime(run_dir: Path) -> Path:
     w = json.loads((ROOT_RUNTIME / "waypoints.json").read_text(encoding="utf-8"))
     z = w["target_area_obs"]["z"]
     assert abs(z - 0.3211) < 0.001, f"切仿真口径自检失败: target_area_obs z={z:.4f}"
+    # 站位表必须随切：实机档 target 子位为空（决赛未用 wide 站位），split 族
+    # 考的恰是主位只见 4 槽、wide 子位补全——漏切 = tray_not_found 批量红灯
+    stations = json.loads((ROOT_RUNTIME / "observation_stations.json").read_text(encoding="utf-8"))
+    assert stations["areas"]["target"]["sub_stations"], "仿真口径站位表缺 target 子站位"
     print(f"[runtime] 根目录已切仿真口径（z={z:.4f}，快照 {backup.name}）", flush=True)
     return backup
 
