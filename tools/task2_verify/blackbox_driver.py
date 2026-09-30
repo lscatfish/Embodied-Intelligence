@@ -134,8 +134,10 @@ def _spawn_sim(run_dir: Path, seed: int) -> subprocess.Popen:
         str(SIM_PANEL_PORT),
         "--seed",
         str(seed),
+        # sim 的 CAPTURE 写图目录必须与 agent 的 IMAGE_DIR 同一目录（VmClient
+        # 拍照后在该目录轮询等新图，目录不一致 = 永远等不到 → 检测超时失败）
         "--image-dir",
-        str(run_dir / "sim_captures"),
+        str(run_dir / "images"),
     ]
     log = open(run_dir / "sim.log", "w", encoding="utf-8")  # noqa: SIM115
     return subprocess.Popen(
@@ -201,7 +203,7 @@ def run_scene(scene: str, *, seed: int = 42, keep: bool = False) -> int:
             report_path = _latest_new_report(before)
             if report_path is not None:
                 break
-            n_cap = len(list((run_dir / "sim_captures").glob("*.jpeg")))
+            n_cap = len(list((run_dir / "images").glob("*.jpeg")))
             if n_cap != last_count:
                 print(f"[progress] sim 出图 {n_cap} 张（{time.strftime('%H:%M:%S')}）", flush=True)
                 last_count = n_cap
