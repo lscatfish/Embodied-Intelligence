@@ -64,6 +64,7 @@ git checkout -- CLAUDE.md .claude/skills
 - **禁止在事件循环中调用阻塞 I/O**：socket/HTTP/子进程必须 `await`；同步 CPU 密集（如 TTS 合成）放 `run_in_executor`
 - **网络服务对标交换机**：与硬件通信优先有线网卡 IP；自动获取本机 IP 时选择顺序：有线（以太网/eth*）→ 无线（WLAN/wlan*），过滤虚拟/VPN/回环；用户可手动覆盖
 - **更改提交**：禁止一次提交大量变更；所有功能统一基于 final 开新分支，PR 合入 final；向`final`开启pr时，立即关联 issue 全部链接，为关联 issue 加 `completed`；issue 关闭不强制，合入 `main` 必须关闭
+- **合并 main 必须用户在场（强制，2026-09-30 用户裁决）**：**任何 PR（含 final→main、含用户事前口头授权过的）在用户不在场/无人值守会话中一律禁止代理自主合并**；「先斩后奏」式合并视为违规。业务代码 PR 合入任何目标分支前必须经用户过目；无人值守会话只能做到「本地验证 + 开 PR + 停在等检查」，合并动作留给用户
 - **测试纪律**：分层模型（L0~L3，同一生产数学只锁一层）、断言只走公开接口（禁 `._` 私有）、测试与数据同生共死（数据集退役即删测试不留 skip）、共享替身收敛 testkit（fake 只伪造 I/O）；细则见 [tests/AGENTS.md](tests/AGENTS.md)「核心纪律」与 [常开指导 #689](https://github.com/lscatfish/Embodied-Intelligence/issues/689)。单测试目标 <5s（硬上限 220s，pyproject `timeout = 220`）；asyncio 服务端模拟避免无界 `reader.read()` + `wait_closed()`；脆弱测试可修但不得降低断言敏感度
 - **测试输出必须留档（强制，本地临时档不入库）**：凡跑测试，**一次跑、全量输出原样落档**（命令 + pytest/node 全部输出 + 结论）写入 `docs/devlog/<当月>/test-runs/<主题>.md`——该目录已 gitignore，属本地临时定位档，**不入库、不随代码 commit**；报告只给「留档路径 + 一行摘要」。**定位失败时从留档文件里检索断言/栈（grep 读档），禁止为看报错重跑测试**——同一会话内未改代码重跑同一测试集即为违规；后续会话/子代理验证读档优先于重跑
 
