@@ -37,17 +37,18 @@
 
 ## 统一现场配置包
 
-`src/embodied_agent/runtime_config.py` 的 `prepare_runtime_config()` 在组合根启动阶段准备唯一现场配置包，默认根目录为 `runtime_config/`：
+`src/embodied_agent/runtime_config.py` 的 `prepare_runtime_config()` 在组合根启动阶段准备唯一现场配置包，默认根目录为 `runtime_config/`。配置项 = 可插拔描述符 `RuntimeConfigItem`（#813），组合根 `cli.runtime_config_items()` 是唯一注册点（六项 + 清单）：
 
 ```text
 runtime_config/
 ├── manifest.json
 ├── waypoints.json
+├── observation_stations.json     # 任务二观察站位清单（issue #550）
 ├── motion/
 │   └── assignments.json
 └── calibration/
+    ├── camera_model.json         # 全局相机模型（多档扫点标定存档）
     ├── colors/
-    ├── homography/
     └── placement_correction/
 ```
 

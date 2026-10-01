@@ -390,6 +390,8 @@ class BaseTask(ABC):
 
 ## 任务一：场景识别
 
+> **实现演进说明（2026-10-01，同步 final 定型）**：本节代码块为早期形态——任务一不再自动开关灯光（灯光仅由前端手动控制，程序不自动开关，issue #794）；其余「拍照 → 场景识别 → 播报 → 回原点」流程与现行一致。现行实现以 `src/embodied_agent/agent/tasks/scene_task.py` 与 `src/embodied_agent/agent/AGENTS.md` 为准。
+
 ```python
 # src/embodied_agent/agent/tasks/scene_task.py
 class SceneRecognitionTask(BaseTask):
@@ -441,6 +443,16 @@ class SceneRecognitionTask(BaseTask):
 ```
 
 ## 任务二：智能装配
+
+> **实现演进说明（2026-10-01，同步 final 定型）**：本节代码块为总决赛精简适配前（building 时代）形态，正文保留作演进记录、不逐行重写；现行实现以 `src/embodied_agent/agent/AGENTS.md` 与 `agent/tasks/assembly/` 代码为准。主要差异：
+>
+> - **装配契约**：`AssemblyTask` 为扁平四字段（`seq`/`block_color`/`target_kind`/`target_color` + `raw_seq`，issue #1809）；`target_kind = tray`（入槽）/ `block`（叠放到已入槽承载方块），旧 3 键输出缺 `target_kind` 整体不可执行。
+> - **执行模型**：逐条装配由 `AssemblyStepState` 驱动 `AssemblySequence`，分 `tray` 入槽与 `stack` 叠放（最多两层）两类显式动作序列（工包 E #1814），取代 `AssemblyStepExecutor.execute(step)` 单步形态。
+> - **位置先验建档**：「3 点采样建图」术语已退役——建档为目标区主观察位单帧全六槽全检（#1944，与任务卡内容无关），默认站位常量 `DEFAULT_MAPPING_STATIONS` 已由 `DEFAULT_TRAY_MAPPING_STATION` 取代。
+> - **观察站位**：站位清单配置化为 `observation_stations.json`（2 个固定主观察位，各挂 0~N 个子观察点）。
+> - **异常恢复**：持块异常由 `AssemblyRecovery` 原位归还（放回抓取前位置与方向；归还不代表原装配指令完成）。
+> - **灯光**：任务二不再自动开关灯光（同任务一，issue #794）。
+> - **分句播报**：播报文案由 `TaskActivity.announcement_text()` 逐字锁定；叠放步分句为「放到 X 方块上」形态，不再统一是「放到 Y 托盘上」。
 
 ```python
 # src/embodied_agent/agent/tasks/assembly/task.py

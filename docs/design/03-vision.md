@@ -258,6 +258,8 @@ class VisionService:
 
 ### 落槽测量与详细定位参数扩展
 
+> **实现演进说明（2026-10-01，同步 final 定型）**：本节 `measure_placement` 按「逐检测估高的解算平面」描述为早期口径。现行实现：正式任务走等高 `TaskGeometry` 表面路径（`detect_on_surface`，issue #1813 工包 C），落槽复检解算平面为槽底存档 + 块高已知平面 `PLANE_SLOT_BLOCK_TOP`（2026-09-25 红块事故修复）；逐检测估高仅作校准交叉校验保留。复检门为 20 mm 中心距 + 15° 角差（ADR 0030）。其余双帧复核、最近点原则、结构化结果等语义不变。
+
 #### `measure_placement`
 
 `measure_placement(block_color, capture_pose, *, waypoint, expected_xy)` 是 OpenCV 后端的落槽测量接口，issue #310 把它从补偿会话的手搓复检循环里收编到 `VisionService`，供生产放置确认与补偿学习共用同一语义。
