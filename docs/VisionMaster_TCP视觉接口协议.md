@@ -2,7 +2,7 @@
 
 版本：V2.0
 日期：2026-07-24
-状态：以视觉侧提供的冒烟服务端（`VisionMaster_tools_with_smoke_server/tools/vm_smoke_server.py`）为准
+状态：以仓库内冒烟服务端（`tools/vm_smoke_server/`，入口 `main.py`）为准
 
 > 本文档是 VisionMaster TCP 视觉协议的**唯一权威说明**。其余文档（设计文档、启动指南等）
 > 涉及视觉协议处一律指向本文，不再各自描述。协议如有变更，只改这里。
@@ -173,8 +173,8 @@ Windows总控                         VisionMaster
 
 ## 9. 冒烟服务端
 
-无真实硬件时用冒烟服务端联调，详见
-`VisionMaster_tools_with_smoke_server/tools/VM_SMOKE_SERVER_README.md`：
+无真实硬件时用冒烟服务端联调，详见仓库内
+`tools/vm_smoke_server/README.md`：
 
 ```powershell
 # 物块区

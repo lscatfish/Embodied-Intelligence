@@ -1,5 +1,7 @@
 # 盒子端推理（Box-side Inference）设计共识
 
+> 状态：2026-08-04 方案纪要，结论已落地（`deploy/linux/speech_dist/` 盒子端推理包、ADR 0008 推理位置双模式、GUI 推理位置切换均已实现；文中 8765 端口后已迁移为 9765，见 `net/speech_endpoints.py::SPEECH_HTTP_PORT`）；现状以 [`05-speech.md`](05-speech.md) 与代码为准。
+
 > 状态：共识已闭环（2026-08-04，grill-with-docs 会话）｜ 分支：`feat/box-speech-inference`
 > 关联：PR #166（借鉴其部署 UI/ops/测试/文档写法，不引入其协议层，新 PR 取代之）、issue #14（验收标准）
 > 配套：ADR 0008（推理位置双模式）、ADR 0009（拒绝 PR #166 协议层）、devlog 2026-08-04-box-inference-plan；OWW→KWS 替换见 issue #234 与 docs/devlog/2026-08/2026-08-04-kws-wakeup-engine.md。

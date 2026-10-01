@@ -1,5 +1,7 @@
 # sim 深化评审：大模块下子模块设计的可执行规划（2026-08-24）
 
+> 状态：2026-08-24 评审纪要，结论已落地（S1 `web/routes/` 路由子包、W1 `world/` 子模块拆分、W2 `robot_server.py` 命令分发表、W3 前端控制器拆层均已在代码兑现；评审基线为已冻结的 `sim` 分支）；现状以 `src/simulator/AGENTS.md` 与代码为准。
+
 > 本文件即本仓库 GitHub 母 issue 的正文（评审输出以 MD 文档落档，不产出 HTML 网页）。
 > 母 issue 只做索引与结论一行，方案与施工细节全部落在下方拆分的原生 sub-issue（GitHub 原生 issue，#737 已完成的 wayfinder 系列同款做法）。
 
