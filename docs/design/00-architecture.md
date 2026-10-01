@@ -16,7 +16,7 @@
 | 工业单目相机 + 光源 | 拍照、定位方块和托盘 | GigE；可由 VisionMaster 或 MVS SDK 接入 |
 | VisionMaster 视觉算法软件 | 备选的采图与检测方案 | TCP:8000 |
 | EAI_BOX（AI 边缘盒子） | 只做麦克风采集 + 喇叭播放 | WebSocket（PC 语音服务 `:9765/v1/audio`） |
-| 6 个彩色方块 + 6 色托盘 | 比赛道具（红橙黄绿蓝紫） | — |
+| 9 个彩色方块 + 2×3 六槽托盘 | 比赛道具（方块六色顶面 30mm + 青/粉/棕顶面 28mm，等高；托盘槽位红橙黄绿蓝紫，青/粉/棕无槽位） | — |
 
 ## 通信拓扑
 
@@ -60,6 +60,8 @@ PC 是唯一决策中心，所有外设通过 TCP/WebSocket 接入：
 
 | 模块 | 定位 | 详细设计 |
 |------|------|----------|
+| robot_protocol | 中立协议底座：线路协议原语 + 共享数学/词汇表（九色分域、块规格、放置数学），纯值无 I/O | [`src/AGENTS.md`](../../src/AGENTS.md) |
+| simulator | 仿真世界模型 + WebGL/OptiX 渲染 + 仿真机械臂/视觉 TCP 服务（`embodied-sim` CLI） | [`12-simulator-realistic-rendering.md`](12-simulator-realistic-rendering.md) |
 | config | 统一配置层（`AppConfig`/`SpeechConfig`，写入口统一经 `ConfigCommitter`） | [`01-config.md`](01-config.md) |
 | vision | VM/OpenCV 检测 + VM/MVS SDK 采图（基坐标绝对坐标输出） | [`03-vision.md`](03-vision.md) |
 | robot | 机械臂 async TCP 客户端与抓放服务 | [`04-robot.md`](04-robot.md) |
@@ -80,10 +82,13 @@ PC 是唯一决策中心，所有外设通过 TCP/WebSocket 接入：
   ▼
 等待语音/文字指令 → 意图判断（judge_intent）
   ├─ 任务一（SceneRecognitionTask，场景识别）：
-  │    拍照位开灯拍照 → 大模型识别场景 → 语音播报 → 回原点
+  │    拍照位拍照（灯光仅前端手动控制，程序不自动开关，issue #794）
+  │    → 大模型识别场景 → 语音播报 → 回原点
   └─ 任务二（AssemblyTaskRunner，智能装配）：
-       拍任务卡2 + 大模型解析装配指令 →（可选 3 点采样建图 + 板对齐）
-       → 逐条装配（视觉定位 → 抓取 → 放置）→ 播报完成 → 回原点
+       拍任务卡2 + 大模型解析装配指令（四字段契约：target_kind = tray 入槽 / block 叠放）
+       →（可选位置先验建档 + 板对齐）
+       → 逐条装配（tray 入槽 / stack 叠放至多两层；主/子观察位；
+          持块异常原位归还）→ 播报完成 → 回原点
 
 复位 / 停止 / 异常任意时刻可打断 → 回 IDLE
 ```
