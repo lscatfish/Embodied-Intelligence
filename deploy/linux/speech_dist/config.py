@@ -37,7 +37,7 @@ class SpeechConfig(BaseSettings):
 
     # Network（PC IP 用于日志推送；部署时由 PC 侧自动 patch）
     pc_host: str = Field(default="0.0.0.0", description="Box service bind host")
-    pc_http_port: int = Field(default=8765, description="HTTP/WS port")
+    pc_http_port: int = Field(default=9765, description="HTTP/WS port")
     log_ingest_port: int = Field(default=8081, description="PC log ingest port for box log push")
     bridge_target_host: str = Field(
         default="192.168.1.153",

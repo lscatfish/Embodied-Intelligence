@@ -2,7 +2,7 @@
 
 架构：**EAI_BOX 只做音频采集/播放（bridge），所有推理（唤醒词/VAD/ASR/TTS）都在 PC 上运行**。
 
-- PC 服务：FastAPI 应用，HTTP 与 WebSocket 共用 **8765 一个端口**（`/health`、`/v1/asr`、`/v1/tts`、`/v1/events`、`/v1/audio`）。
+- PC 服务：FastAPI 应用，HTTP 与 WebSocket 共用 **9765 一个端口**（`/health`、`/v1/asr`、`/v1/tts`、`/v1/events`、`/v1/audio`）。
 - EAI_BOX bridge：轻量 Python 包（`bridge_dist/`），只依赖 `sounddevice` + `websockets`，不含任何推理库。
 
 运行时行为（无需 Agent 即可观察）：
@@ -103,7 +103,7 @@ uv run embodied-agent speech pc
 另开终端验证：
 
 ```powershell
-curl http://localhost:8765/health
+curl http://localhost:9765/health
 # 期望: {"ready":true,"checks":{"pipeline":true,"vad":true,"keyword":true,"asr_encoder":true,"tts":true},...}
 ```
 
@@ -154,7 +154,7 @@ sudo apt-get install python3.10-venv libportaudio2 alsa-utils
 cd ~/MyProj/bridge_dist
 # .env 已由 PC 端 GUI 编辑并随部署传送到此；如需手动调试，直接编辑：
 #   AUBO_SPEECH_BRIDGE_TARGET_HOST=<PC 的 IP>   （PC IP 会变，按当前实际填）
-#   AUBO_SPEECH_PC_HTTP_PORT=8765
+#   AUBO_SPEECH_PC_HTTP_PORT=9765
 ```
 
 ### 第 7 步：手动验证一次
@@ -199,7 +199,7 @@ sudo loginctl enable-linger $USER
 ```bash
 # EAI_BOX 上
 systemctl --user status eai-bridge.service   # Active: active (running)
-journalctl --user -u eai-bridge.service -f   # 应看到 connecting to ws://<PC-IP>:8765/v1/audio
+journalctl --user -u eai-bridge.service -f   # 应看到 connecting to ws://<PC-IP>:9765/v1/audio
 ```
 
 PC 服务日志应持续无断连。之后可以断开 SSH，对着 EAI_BOX 麦克风说唤醒词测试。
@@ -233,7 +233,7 @@ deploy/linux/stop.sh          # 停止
 | 重启 bridge | `systemctl --user restart eai-bridge.service` |
 | 禁止开机自启 | `systemctl --user disable eai-bridge.service` |
 | 看 bridge 日志 | `journalctl --user -u eai-bridge.service -n 50 --no-pager` |
-| PC 健康检查 | `curl http://<PC-IP>:8765/health` |
+| PC 健康检查 | `curl http://<PC-IP>:9765/health` |
 | 跑语音测试 | `uv run pytest tests/embodied_agent/speech -v` |
 
 ## 完全卸载
@@ -274,7 +274,7 @@ sudo loginctl disable-linger $USER
    CUDA provider 的依赖没找到。代码会自动探测 `CUDA_PATH`、`CUDNN_PATH` 及 `C:\Program Files\NVIDIA\...` 标准布局；若安装在非标准位置，设置 `CUDNN_PATH` 环境变量指向 cuDNN 根目录。
 
 3. **bridge 一直 crash-restart，PC 日志没有任何连接**
-   检查 `.env` 里 `AUBO_SPEECH_BRIDGE_TARGET_HOST` 是不是当前 PC IP；PC 防火墙是否放行 8765；两边是否在同一个局域网。
+   检查 `.env` 里 `AUBO_SPEECH_BRIDGE_TARGET_HOST` 是不是当前 PC IP；PC 防火墙是否放行 9765；两边是否在同一个局域网。
 
 4. **bridge 连上但立刻断开，PC 日志 `TypeError: 'async for' requires ...`**
    旧代码问题（Starlette WebSocket 不支持 async-for），已修复，确保 PC 端代码是最新。
@@ -295,7 +295,7 @@ sudo loginctl disable-linger $USER
 
 ## 盒子端推理（speech_dist）部署
 
-架构：**盒子端推理模式下，唤醒/VAD/ASR/TTS 全部在 AI 盒子（aarch64 CPU）上运行**，PC 仅作为客户端连接盒子语音服务（8765，同一套 /v1/tts、/v1/events、/health 接口）。与上文"PC 端推理 + 盒子桥接"并列，由前端推理位置切换选择。
+架构：**盒子端推理模式下，唤醒/VAD/ASR/TTS 全部在 AI 盒子（aarch64 CPU）上运行**，PC 仅作为客户端连接盒子语音服务（9765，同一套 /v1/tts、/v1/events、/health 接口）。与上文"PC 端推理 + 盒子桥接"并列，由前端推理位置切换选择。
 
 ### 一键部署（CLI，推荐）
 
@@ -328,7 +328,7 @@ uv run python deploy/linux/remote_deploy.py <user>@<eai-box-ip> deploy --package
 ### 服务与运维
 
 - systemd 用户服务：`eai-speech.service`（部署器自动 enable-linger）；
-- 端口：`0.0.0.0:8765`（HTTP/WS 同端口）；
+- 端口：`0.0.0.0:9765`（HTTP/WS 同端口）；
 - 日志：盒子端服务经 WS 推 PC 日志采集端口（默认 8081），source=speech；
 - 状态：`uv run python deploy/linux/remote_deploy.py <user>@<eai-box-ip> status --package speech`；
 - 环境变量、同步纪律与注意事项见 `deploy/linux/speech_dist/README.md`。

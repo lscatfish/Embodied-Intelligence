@@ -26,7 +26,7 @@ class SpeechConfig(BaseSettings):
     # Network
     pc_host: str = Field(default="0.0.0.0", description="PC service bind host")
     pc_port: int = Field(default=9000, description="PC WebSocket port")
-    pc_http_port: int = Field(default=8765, description="PC HTTP port")
+    pc_http_port: int = Field(default=9765, description="PC HTTP port")
     log_ingest_port: int = Field(default=8081, description="PC log ingest port for bridge push (EAI_BOX logs)")
     bridge_target_host: str = Field(
         default="192.168.1.153",

@@ -2,7 +2,7 @@
 
 自包含部署包：**唤醒/VAD/ASR/TTS 全部在 AI 盒子（aarch64 CPU）上运行**，音频采集/播放走本地设备，
 对外暴露与 PC 语音服务相同的接口（`/health`、`/v1/asr`、`/v1/tts`、`/v1/tts/cancel`、`/v1/events`），
-PC 端 `SpeechClient` 只需把地址指向盒子 IP:8765。
+PC 端 `SpeechClient` 只需把地址指向盒子 IP:9765。
 
 与 `bridge_dist`（PC 端推理的音频桥）并列、独立 `.env`、独立部署流程。推理位置（PC 端推理/盒子端推理）
 由前端切换，部署入口按当前推理位置选择目标包。
@@ -49,7 +49,7 @@ PC 端 `SpeechClient` 只需把地址指向盒子 IP:8765。
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `AUBO_SPEECH_PC_HTTP_PORT` | `8765` | 服务端口（HTTP/WS 同端口） |
+| `AUBO_SPEECH_PC_HTTP_PORT` | `9765` | 服务端口（HTTP/WS 同端口） |
 | `AUBO_SPEECH_BRIDGE_TARGET_HOST` | `192.168.0.100` | PC IP（日志推送目标，部署时自动 patch） |
 | `AUBO_SPEECH_LOG_INGEST_PORT` | `8081` | PC 日志采集端口 |
 | `AUBO_SPEECH_WAKEUP_ENGINE` | `azure` | 唤醒引擎（azure / kws，与前端同步） |
