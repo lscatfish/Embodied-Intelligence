@@ -9,7 +9,7 @@ AUBO 机械臂运行 Lua 脚本（AUBOScript），与 PC Agent 通过 TCP 通信
 - Lua = 命令执行器（收一条 → 动一下 → 回 OK / ERROR / POSE）
 - Agent = 决策者（决定运动顺序、插入视觉检查、错误处理）
 - 吸盘由 Agent 通过 `GRIP` / `RELEASE` 命令控制
-- 光源由 Agent 通过 `LIGHT_ON` / `LIGHT_OFF` 命令控制
+- 光源协议命令为 `LIGHT_ON` / `LIGHT_OFF`，但仅前端手动触发（调试路由），Agent 不自动开关（issue #794）
 
 
 ## 连接模式
@@ -212,9 +212,8 @@ class RobotClient:
     async def ascend(self, distance: float,
                      speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
 
-    # ─── 快捷运动 / I/O / 查询 / 控制 ───
+    # ─── I/O / 查询 ───
 
-    async def go_home(self, speed_gear: SpeedGear | str = SpeedGear.MEDIUM) -> bool: ...
     async def grip(self) -> bool: ...
     async def release(self) -> bool: ...
     async def light_on(self) -> bool: ...
@@ -281,18 +280,31 @@ class RobotService:
         """在目标位姿吸取：movel 直线到 hover → 垂直下降 → 吸取 → 垂直抬升。
         speeds 三段挡位（hover 接近 / descend 下降 / ascend 抬升），缺省从 AppConfig 三挡读取。"""
 
-    async def place_at(self, target: PickTarget, speeds: PickPlaceSpeeds | None = None) -> bool:
+    async def place_at(self, target: PickTarget, speeds: PickPlaceSpeeds | None = None,
+                       *, tray_key: str | None = None) -> bool:
         """在目标位姿放置：movel 直线到 hover → 垂直下降 → 释放 → 垂直抬升。
-        speeds 三段挡位（hover 接近 / descend 下降 / ascend 抬升），缺省从 AppConfig 三挡读取。"""
+        speeds 三段挡位（hover 接近 / descend 下降 / ascend 抬升），缺省从 AppConfig 三挡读取。
+        tray_key 传入时叠加槽位经验补偿层（issue #265）；缺省退化为无经验补偿放置。"""
+
+    async def place_oriented_at(self, target: PickTarget, carried: CarriedOrientation,
+                                speeds: PickPlaceSpeeds | None = None) -> bool:
+        """叠放定向放置（工包 E，issue #1814）：按持块姿态对齐承载块当前观测角；
+        与 place_at 共用三段动作单点，位姿合成走 compose_oriented_place_pose（无 tray_key）。"""
 
     def compute_pick_target(self, target: PickTarget) -> RobotPose:
         """来源区理论抓取位姿；不使用放置校正。"""
 
     def compute_raw_place_target(self, target: PickTarget) -> RobotPose:
-        """目标区未经放置校正的 N 点理论法兰位姿。"""
+        """目标区未经放置校正的 N 点理论法兰位姿（含垂直度校正，属"原始姿态"一层）。"""
 
     def compute_place_target(self, target: PickTarget) -> RobotPose:
-        """正式放置位姿：T_final = T_raw * ΔT_mean。"""
+        """无经验补偿的放置位姿：垂直度 + 放置高度偏移（ADR 0013，人工六自由度 ΔT_mean 已退役）。"""
+
+    def compute_place_target_for_tray(self, target: PickTarget, tray_key: str | None = None) -> RobotPose:
+        """完整校正栈合成：垂直度 ∘ 世界 yaw（共享学习）∘ 工具推压 XY ∘ 高度偏移。"""
+
+    def compute_oriented_place_target(self, target: PickTarget, carried: CarriedOrientation) -> RobotPose:
+        """叠放定向放置位姿合成（工包 E，issue #1814）：数学单点在 compose_oriented_place_pose。"""
 
     def set_placement_correction_stack_provider(self, provider) -> None:
         """注入放置校正内存快照读取器。"""
@@ -303,6 +315,11 @@ class RobotService:
     async def light(self, on: bool) -> bool: ...
     async def reset(self) -> None:
         """复位：释放 → 回原点。未连接时跳过（不抛异常）。灯光仅前端手动控制（issue #794）。"""
+
+    async def reset_checked(self, speeds: SpeedGear | str | None = None) -> ResetReceipt:
+        """严格复位（工包 F，issue #1815）：连接在场 + HOME 已示教 + RELEASE 回执 +
+        回 HOME 返回 + 最终 GETPOSE 容差确认全过才 ResetReceipt.commands_completed=True；
+        回执只是命令完成证明不冒充真空释放测量，是 ERROR 停留闩的唯一解除依据。"""
 ```
 
 ### RobotService 兼容默认值与 motion 接线
@@ -364,24 +381,26 @@ Agent 在调用前后可插入视觉检查。
 
 ### 正式放置校正栈
 
-- `compute_raw_place_target()` 使用托盘绝对 XYZ 与目标区 `capture_pose` 的完整 RPY 合成 `T_raw`。
-- `compute_place_target()` 经 `PlacementCorrectionStack` 集中施加校正：`T_final = Rz(共享 yaw) ⊗ (T_raw ⊗ ΔR)` + 工具推压 XY + 放置高度偏移 Z（合成顺序与每层所有权见 `docs/任务二全流程与误差修正体系.md` §6）。
+- `compute_raw_place_target()`（数学单点 `compose_raw_place_pose`）使用托盘绝对 XYZ 与目标区 `capture_pose` 的 rx/ry 合成 `T_raw`；放置 rz = 目标角（槽实测角）对拍照位姿 rz 的就近对正（issue #1892 / ADR 0029，推翻旧放置侧锁 rz——板 yaw 通道随之从合成退役），随后局部右乘垂直度 ΔR。
+- `compute_place_target()` 只含几何层（垂直度 + 放置高度偏移，ADR 0013：人工六自由度 ΔT_mean 已整套退役）；生产 `place_at()` 走 `compute_place_target_for_tray()`，经 `PlacementCorrectionStack`（`compose_place_pose`）集中施加：`T_final = Rz(共享学习 yaw) ⊗ (T_raw ⊗ ΔR)` + 工具推压 XY（所有 yaw 完成后按最终工具朝向转世界系，issue #328）+ 放置高度偏移 Z（合成顺序与每层所有权见 `docs/任务二全流程与误差修正体系.md` §6）。
+- 叠放（任务二 M 步）走 `compute_oriented_place_target()` / `place_oriented_at()`（工包 E，issue #1814）：wrap90 角差绕世界 Z 一次施加、pick 后实测抓取姿态整块沿用（不二次施加垂直度）、杯尖偏心回退一次、仅保留几何高度偏移；不消费槽位学习 yaw 与工具推压。
 - 各层校正参数由组合根注入 provider，正式放置热路径不读样本文件。
-- `pick_at()` 的抓取目标不使用放置校正，避免目标区校正污染来源区抓取。
+- `pick_at()` 的抓取目标不使用放置校正（仅垂直度与杯尖偏心回退），避免目标区校正污染来源区抓取。
 
-### 全局机械臂操作租约
+### 全局机械臂运动互斥（MotionControlHub）
 
-`RobotClient` 的锁只保证 TCP 一问一答不串包；`RobotOperationGate` 进一步保证不同业务流程不会交错下发一整段机械臂动作。
+`RobotClient` 的锁只保证 TCP 一问一答不串包；`MotionControlHub`（`motion_hub.py`，issue #667）是机械臂运动下发权的唯一裁决者：同一时刻仅一个模块 ID 激活，激活 = 独占全部运动下发权，未激活模块的运动端点一律拒绝（原 `RobotOperationGate` 单例已于期 4c 随调用点迁移完毕删除）。
 
-- `GuiServer` 持有全局单例 gate；owner 包括 `agent`、`homography`、`verticality` 等标定/任务会话，调试路由为每个请求使用独立 `debug:*` owner。
-- 同一 owner 重复 `acquire()` 幂等，允许长会话跨多个 REST 请求持有；其他 owner 获取时抛 `RobotOperationBusyError`，API 转为 409。
-- Agent 任务从启动到任务完成持有租约；Homography 从 `start` 到 `finish` 持有；标定会话（垂直度等）从会话开始到确认/安全结束持有，恢复确认态仍保持占用。
-- 调试请求只在单次请求期间持有。标定会话活动时，普通语音/文字任务被拒绝；停止指令转交会话执行安全取消。
+- `GuiServer` 持有全局单例 hub；模块词表 `MOTION_MODULE_IDS` = `debug` / `homography` / `verticality` / `tool` / `compensation` / `agent`。
+- 他人占用时 `activate()` 抛 `MotionBusyError(active_id)`，API 转为 409（报文含当前激活者，前端据此渲染"被谁占用"）；`force=True` 为 debug 页强制接管语义。同一模块重复激活幂等，允许长会话跨多个 REST 请求持有。
+- 僵持/断线自动释放（惰性 `reconcile()`，无后台任务）：会话模块判活走 `register_liveness` 注册的活跃回调（服务 `is_active`），debug 模块走页面心跳租约（前端轮询 `GET /motion/active` 续租）；`stale_grace_seconds` 宽限覆盖会话启动窗口。
+- 闩锁（工包 F，issue #1815）：Agent ERROR 停留（持块/在途异常）期间 `agent` 模块被 `latch`——force 接管不可绕过、不判死自动释放、`deactivate` 无效；仅显式复位（`reset_checked` 回执成功）后 `unlatch` 解除。
+- Agent 任务从启动到任务完成持有（orchestrator `activate("agent")`）；Homography 从 `start` 到 `finish` 持有；标定会话（垂直度、工具等）从会话开始到确认/安全结束持有。标定会话活动时，普通语音/文字任务被拒绝；停止指令转交会话执行安全取消。
 
 
 ## Lua 脚本设计（AUBO 端）
 
-现役脚本：`src/embodied_agent/robot/lua/robot_tcp_server.aubo`
+现役脚本：`src/embodied_agent/robot/lua/robot_tcp_server.aubo`（单路吸盘 `T_DI/O_01`）。同目录另有两个变体：`robot_tcp_server_no_suction.aubo`（吸盘/光源 IO 全部模拟，只回 OK 不碰硬件）与 `robot_tcp_server_hold.aubo`（双路吸盘：主路 `T_DI/O_01` + 真空保持阀 `T_DI/O_00`，GRIP/RELEASE 同时驱动两路）。
 
 ### 工作模式
 
@@ -438,7 +457,7 @@ LIGHT_IO_NAME = "U_DO_00"
 | 通信超时 | 30s 无响应 | 关闭连接并进入冷却，命令不自动重试 |
 | 连接断开 | recv 返回空 | 关闭连接并进入冷却；冷却结束后才允许下一条命令锁内惰性重连 |
 | `GETPOSE` 失败 | 收到 `ERROR,*` | 抛 `RobotCommandError`，与命令方法一致 |
-| 操作租约冲突 | `RobotOperationBusyError` | 拒绝新流程/API 返回 409，当前持有者继续完成或安全取消 |
+| 运动互斥冲突 | `MotionBusyError` | 拒绝新流程/API 返回 409，当前持有者继续完成或安全取消；闩锁期间须显式复位解锁 |
 | 任务停止后恢复 | Agent 判断 | 先停止当前任务，再调用 `reset()`：释放 → 回原点（灯光不动，仅前端手动控制，issue #794） |
 
 
@@ -448,16 +467,22 @@ LIGHT_IO_NAME = "U_DO_00"
 src/embodied_agent/robot/
 ├── __init__.py
 ├── client.py               # RobotClient（asyncio TCP 客户端 + 原子命令收发）
-├── service.py              # RobotService（高阶方法：点位、抓放、复位）
-├── operation_gate.py       # RobotOperationGate（跨业务流程的全局机械臂独占租约）
+├── service.py              # RobotService（高阶方法：点位、抓放、复位、严格复位）
+├── motion_hub.py           # MotionControlHub（跨业务流程的运动下发权唯一裁决者，issue #667）
 ├── waypoint.py             # WaypointManager（命名点位示教与持久化）
+├── placement/              # 放置位姿合成域子包（校正栈与纯合成，零转发层）
+│   ├── composition.py      # PlacementCorrectionStack + compose_*_place_pose 纯合成
+│   └── math.py             # PickTarget / CarriedOrientation / 就近对正 / 杯尖偏心回退
 └── lua/
-    └── robot_tcp_server.aubo  # 现役 Lua 脚本（机器人做 TCP 服务端）
+    ├── robot_tcp_server.aubo          # 现役 Lua 脚本（机器人做 TCP 服务端，单路吸盘）
+    ├── robot_tcp_server_no_suction.aubo  # 吸盘/光源 IO 全模拟变体（不碰硬件）
+    └── robot_tcp_server_hold.aubo     # 双路吸盘变体（主路 + 真空保持阀）
 
 src/embodied_agent/motion/
 ├── configuration.py       # 动作目录、不可变快照与原子持久化
 ├── executor.py            # MotionManager：按生命周期创建 flow
-└── flows/                 # task1/task2/homography/placement/manual/recovery
+├── flows/                 # task1/task2/homography/placement/manual/recovery
+└── optical_centering.py   # 光心归中能力件（issue #670/#673）
 
 src/simulator/net/
 └── robot_server.py         # 仿真机械臂 TCP 服务端（离线联调，取代已退役的 tools/aubo_smoke_server）
@@ -473,7 +498,7 @@ src/simulator/net/
 | `HomographySweepService` | `HomographyMotion` + `robot_service.get_pose()` | 按会话快照扫点；位姿读取直接走 RobotService |
 | 调试路由 | `ManualMotion` / `RecoveryMotion` | 每次请求读取最新配置后执行人工移动或回原点 |
 | `motion/flows/*` | RobotService 运动方法 | 严格运动边界内唯一生产调用方 |
-| GUI / Agent / 标定服务 | `RobotOperationGate` | 跨流程互斥机械臂操作 |
+| GUI / Agent / 标定服务 | `MotionControlHub` | 跨流程互斥机械臂运动下发（activate/require/闩锁） |
 | GUI / Config | `robot_client.apply_config(...)` | 热更新连接参数（断开即惰性重连） |
 | GUI | `robot_client.probe()` | 连接状态检查 |
 | `Config` | 提供 `robot_host` / `robot_port` / `timeout` | 初始化 |

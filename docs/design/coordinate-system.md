@@ -56,7 +56,7 @@ AUBO-i5 基坐标系遵循**右手定则**，原点位于基座中心底面：
 
 - **RX ≈ ±180°**：法兰绕 X 翻转，吸盘朝下。对应四元数 `(0, 1, 0, 0)`（或等价的 `(0,-1,0,0)`）。
 - **RZ ≈ -90°**：拍照位的具体朝向（随安装而定，需现场标定）。
-- 单位四元数 `(1,0,0,0)` = 法兰朝上，**不是**工作状态。冒烟服务预设已统一改为法兰朝下 `(0,1,0,0)`。
+- 单位四元数 `(1,0,0,0)` = 法兰朝上，**不是**工作状态。仿真世界默认法兰姿态即法兰朝下 `(0,1,0,0)`（`FLANGE_DOWN_QUATERNION`）。
 
 > **为什么 Rz 匹配不受翻转影响**：法兰朝下时（RX=±180°），工具 X 轴在世界系的方向为
 > `[cos(Rz), sin(Rz), 0]`——只取决于 Rz，与翻转无关。因此"把方块世界角作为 Rz"的匹配逻辑
@@ -115,7 +115,7 @@ OpenCV 后端通过**全局相机模型**（`embodied_agent/camera/model.py`，i
 - 世界系 X/Y 方向与机器人基坐标系 X/Y 一致（标定过程确定对应关系）。
 - 结构列模型 `H = [h1, h2, h3]`：前两列不随相机平移与目标面高度变化；第三列对「法兰抬升 − 平面抬高」的相对距离与相机世界系 XY 平移严格线性（`h3 = h3_ref + t·w − Δx·h1 − Δy·h2`，针孔模型下精确成立）。多档高度扫点共享 `(h1, h2, h3_ref, w)` 十二个结构参数，跨档结构约束正是畸变自标定的信号源；主点取画面中心，求解焦距只作去畸变归一化初值（`camera_focal_px`，仅 .env 可改）——有效像素焦距由结构列自动估计（issue #1811：投影块 `A=[1000·h1, 1000·h2, −w]=s·K·R` → `K·Kᵀ` 分解，3 组分层留出验证，估计通过才发布并把模型等价重参数化到估计焦距），不使用镜头标称值冒充测量。
 - **平面高度统一用「接触高度」表达**（杯尖触到该平面时的法兰 Z，语义沿用旧 `anchor_z`；换吸盘或工具长度变了要重标）。高度来源二选一：方块类检测**逐检测单目估高**（30mm 边长先验，`estimate_plane_touch_z` 对平均边长二分求根），槽检测用**存档平面**（槽底/台面接触高度，多槽联合估计）。VM 后端仍由配置 `work_z` 决定（不变）。
-- **位姿闸只保留旋转 1°**：XY 平移与高度平移都由模型按「拍照位姿 − 标定基准位姿」精确吸收，无需每个站位重新标定；只有整体旋转超过 1°（`_validate_observation_pose` 三维旋转守卫）才判位姿不一致、拒绝解算。旧 ΔZ>5mm 高度闸已删除。
+- **位姿闸只保留旋转 1°**：XY 平移与高度平移都由模型按「拍照位姿 − 标定基准位姿」精确吸收，无需每个站位重新标定；只有整体旋转超过 1°（`validate_observation_pose` 三维旋转守卫，ADR 0014 观测 RZ 锁定）才判位姿不一致、拒绝解算。旧 ΔZ>5mm 高度闸已删除。
 - 模型未标定、平面语义无效时直接报错，不跨用途、不跨层回退——高度不再有按用途分层的单一工作高度，旧「按用途分层 Homography」体系随之退役。
 
 ### 角度变换（camera/model.py 的 transform_angle）
@@ -154,7 +154,7 @@ angle_deg = mean_frame_angle_deg([a1, a2], min_resultant=None)
   → VisionObject(x_m, y_m, z, angle_ccw_deg, capture_pose)
 ```
 
-OpenCV 后端经全局相机模型直接输出机器人基坐标系世界位置。固定相机倾斜与透视已由结构列模型吸收；解算平面高度二选一——方块类检测**逐检测单目估高**（30mm 边长先验），槽检测用**存档槽底平面**（`PLANE_SLOT_FLOOR`）。位姿闸只保留**旋转 1°**（`_validate_observation_pose` 三维旋转守卫）；XY/高度平移由模型按「拍照位姿 − 标定基准位姿」精确吸收，旧 ΔZ>5mm 高度闸已删除。
+OpenCV 后端经全局相机模型直接输出机器人基坐标系世界位置。固定相机倾斜与透视已由结构列模型吸收；解算平面高度二选一——方块类检测**逐检测单目估高**（30mm 边长先验），槽检测用**存档槽底平面**（`PLANE_SLOT_FLOOR`）。位姿闸只保留**旋转 1°**（`validate_observation_pose` 三维旋转守卫）；XY/高度平移由模型按「拍照位姿 − 标定基准位姿」精确吸收，旧 ΔZ>5mm 高度闸已删除。
 
 ### VM 后端（相机→基坐标解算）
 
@@ -181,16 +181,16 @@ T_pick = (block.x, block.y, block.z, capture_pose.Rx, capture_pose.Ry, Rz)
 ### 放置位姿
 
 ```
-T0      = 视觉目标（槽世界 XYZ）+ 拍照姿态（完整 rx/ry/rz）
+T0      = 视觉目标（槽世界 XYZ）+ 拍照姿态 rx/ry + 放置 rz（槽实测角对拍照 rz 就近对正）
 T1      = T0 ⊗ ΔR                          # 垂直度：块底平行度（法兰局部右乘）
-T2      = Rz(板安全 yaw + 学习 yaw) ⊗ T1   # 世界系左乘（单层共享 yaw）
+T2      = Rz(共享学习 yaw) ⊗ T1            # 世界系左乘（v6 单层共享 yaw）
 heading = T2 四元数工具 X 轴水平投影        # 实际放置朝向
 T3      = T2 + R2(heading)·(forward,left)  # 工具推压 XY
 T_final = T3 + 放置高度偏移                # 世界系 Z 标量（最后施加）
 ```
 
-- `T0` 的 XY 由存档槽底平面（`PLANE_SLOT_FLOOR`）解算，Z 为槽底接触高度（`plane_archives.slot_floor_touch_z`），姿态取拍照姿态（完整 rx/ry/rz）。
-- 合成顺序与每层所有权同 `docs/任务二全流程与误差修正体系.md` §6，生产实现收敛于 `robot/placement/composition.py::compose_place_pose`：垂直度 ΔR 为法兰局部刚体校正（右乘，`compose_raw_place_pose` 内联施加）；板安全 yaw 与学习 yaw 同绕世界 Z 左乘、合并一次施加；工具推压 XY 在 yaw 确定后按最终工具朝向生成（`to_world_xy`，保证 wrap90 等价分支与真实推压方向一致，issue #328）；放置高度偏移为世界系 Z 标量、与姿态解耦，最后直接加（ADR 0013）。
+- `T0` 的 XY 由存档槽底平面（`PLANE_SLOT_FLOOR`）解算，Z 为槽底接触高度（`plane_archives.slot_floor_touch_z`）；姿态 rx/ry 取拍照姿态，放置 rz = 目标角（槽实测角）对拍照位姿 rz 的**就近对正**（`nearest_square_alignment_rad`，issue #1892 / ADR 0029——推翻旧「锁拍照 rz」：槽实测角是每轮建图的新鲜事实，托盘摆角经此进入执行链；板 yaw 叠加通道随之退役，避免双重修正）。
+- 合成顺序与每层所有权同 `docs/任务二全流程与误差修正体系.md` §6，生产实现收敛于 `robot/placement/composition.py::compose_place_pose`：垂直度 ΔR 为法兰局部刚体校正（右乘，`compose_raw_place_pose` 内联施加）；共享学习 yaw 绕世界 Z 左乘一次施加（板 yaw 不参与合成，其事实留补偿经验供缺测传播/守卫比对）；工具推压 XY 在 yaw 确定后按最终工具朝向生成（`to_world_xy`，保证 wrap90 等价分支与真实推压方向一致，issue #328）；放置高度偏移为世界系 Z 标量、与姿态解耦，最后直接加（ADR 0013）。
 - **历史注（ΔT_mean，已整套退役）**：ΔT_mean 是最早的端到端法兰局部六自由度校正（三轴平移算术平均 + Markley 四元数等权平均），能吸一切误差也因此什么误差都吸、没有独占物理量；ADR 0013 先令其退出生产热路（存量样本一次性折算进 ΔR/共享 yaw/工具推压/高度偏移四 owner），issue #594 将手动校正会话、样本持久化与 GUI 校正页面整套删除，仅剩「放置高度偏移」标量经 `PlaceHeightOffsetStore` 作只读存量通道。详见 `docs/任务二全流程与误差修正体系.md` §6.1。
 
 ---
@@ -235,16 +235,15 @@ T_final = T3 + 放置高度偏移                # 世界系 Z 标量（最后�
 | 文件 | 职责 |
 |------|------|
 | `src/robot_protocol/pose.py` | RobotPose + 四元数/RPY 数学原语（ADR 0017） |
+| `src/robot_protocol/placement_math.py` | mod 90 折叠 `wrap_yaw_deviation_deg` / 4θ 圆平均 `mean_frame_angle_deg` / `canonical_angle_from_corners`（issue #386 后全库唯一实现地） |
 | `src/embodied_agent/robot/placement/math.py` | PickTarget + 方块/框角任务域数学（issue #452，自 pose.py 改名） |
 | `src/embodied_agent/vision/vm/adapter.py` | VmDetectAdapter（VM 相机系 mm → 基坐标米内联解算，issue #424） |
 | `src/embodied_agent/vision/models.py` | VisionObject（基坐标米；angle 为世界系逆时针正） |
-| `src/embodied_agent/vision/opencv/homography.py` | HomographyModel（像素→世界 + transform_angle；旧实现，OpenCV 热路径已由全局相机模型取代，仅测试引用） |
 | `src/embodied_agent/camera/model.py` | GlobalCameraModel（世界→去畸变像素结构列 h1/h2/h3_ref/w + 畸变系数 + 逐检测单目估高，#590） |
 | `src/embodied_agent/camera/store.py` | 全局相机模型持久化（模型 + 槽底/台面平面存档 + revision 指纹，写入即通知，#590） |
 | `src/embodied_agent/vision/opencv/detector.py` | ColorDetector（minAreaRect + corners） |
-| `src/embodied_agent/calibration/placement/correction.py` | 法兰局部六自由度刚体校正、样本与平均数学 |
-| `src/embodied_agent/calibration/placement/session.py` | 放置校正会话、模型版本指纹绑定与内存快照 |
-| `src/embodied_agent/robot/placement/composition.py` | 放置校正栈与合成链（ΔR → yaw → 工具推压 → 高度偏移，ADR 0013） |
+| `src/embodied_agent/calibration/placement/correction.py` | 放置域残留公共件：`relative_correction` 相对位姿求解、标定指纹解析、`PlaceHeightOffsetStore` 放置高度偏移只读存量（手动六自由度校正机制已整套退役，issue #594） |
+| `src/embodied_agent/robot/placement/composition.py` | 放置校正栈与合成链（ΔR → 共享学习 yaw → 工具推压 → 高度偏移，ADR 0013；放置 rz 就近对正 #1892） |
 | `src/embodied_agent/robot/service.py` | 抓取/原始放置位姿合成及正式放置校正出口 |
 | `src/embodied_agent/robot/lua/robot_tcp_server.aubo` | 真机 Lua（quaternion2rpy / rpy2quaternion） |
 | `docs/design/10-tool-push-heading-compensation.md` | 工具推压、实际放置朝向与三类 yaw 的边界 |

@@ -75,18 +75,25 @@ Agent = **调度核心（宿主）** + **能力插件**。类比 VSCode：编辑
    不成立）还是增强件（可选）。可选动作的产品缺失时，下游必须能以**缺省语义**
    继续。判据：有缺省回退路径的才是可选，否则是必需。
 
-活样例：homography 标定序列（tip → locate → sweep → review，ADR 0024）——
-`locate`（粗定位 + 归中 + 复检）是必需序列步，无缺省回退：删除则流程不成立
-（扫点步长自动反算依赖（粗/旧）模型，无定位即无基准）；首标无模型走 3 点粗定位
-雅可比，取代机械偏移盲猜（ADR 0024 翻案 #670 期 2）；归中后拍照复检 ≤2 轮、
-不收敛显式报错。同序列的 tip 双触才是可选增强件，删除后其余步骤照常执行。
+活样例：homography 标定序列（`HOMOGRAPHY_SEQUENCE` = locate → sweep → selfcheck →
+review，ADR 0024）——`locate`（粗定位 + 归中 + 复检）是必需序列步，无缺省回退：
+删除则流程不成立（扫点步长自动反算依赖（粗/旧）模型，无定位即无基准）；首标无模型
+走 3 点粗定位雅可比，取代机械偏移盲猜（ADR 0024 翻案 #670 期 2）；归中后拍照复检
+≤2 轮（`MAX_RECHECK_ROUNDS = 2`）、不收敛显式报错。`selfcheck` 斜角自检（#1863）
+是可选增强件：缺省必跑，跳过 = 操作者裁决留痕警告，未通过则 finish 拒发布。
+tip 杯尖双触（原序列可选步）已按领域归属拆出为 `calibration/tool/` 独立工具标定
+会话（`TOOL_SEQUENCE` 单步可选可跳过，issue #735）。
 
 落地形态：homography 会话已迁序列引擎（`calibration/sequence.py` +
-`HOMOGRAPHY_SEQUENCE`，#672 期 3 PR-A；「删除 CupTipDualTouchStep 其余步骤零
-改动」有测试锁定）；plane 会话同款迁移完成（`PLANE_SEQUENCE`，#672 期 3 PR-B）；
-verticality / placement 亦同款完成（`VERTICALITY_SEQUENCE` 单步 jogging、
-`PLACEMENT_SEQUENCE` automatic → manual 两步，#672 期 3 PR-C——两既有 marker 断线
-恢复机制语义逐位保持，恢复态作为服务级阶段包裹在序列之外）。
+`HOMOGRAPHY_SEQUENCE`，#672 期 3 PR-A；「删除步骤零改动」抽检语义由
+`test_calibration_sequence.py` 在引擎层锁定）；verticality 同款完成
+（`VERTICALITY_SEQUENCE` 单步 `JogMeasureStep`，#672 期 3 PR-C——既有 marker
+断线恢复机制语义逐位保持，恢复态作为服务级阶段包裹在序列之外）；工具标定会话为
+`TOOL_SEQUENCE`（单步 `CupTipDualTouchStep`，可选可跳过，issue #735）；补偿会话为
+`COMPENSATION_SEQUENCE`（issue #781：开局全板建档 `BoardBaselineStep` 可选 +
+逐轮 `RoundStep` 必需）。plane 会话已改测量输入制（#1878：无会话、无运动，
+不再使用序列引擎）；placement 会话随手动六自由度校正机制整套退役（issue #594），
+其原有序列一并删除。
 
 ### 2.3 数据存档兼容（存储兼容）
 
@@ -108,7 +115,8 @@ verticality / placement 亦同款完成（`VERTICALITY_SEQUENCE` 单步 jogging�
 - 形态：纯函数 / 纯值对象 / 常量表。**零 I/O、零可变状态、零生命周期**。
 - 判属：无 I/O 且被（或将被）≥2 个消费方复用的计算 → 原子。
 - 纪律：一处实现处处复用；依赖方向只许向下（python 标准库 → `robot_protocol` →
-  本包内更底层的原子）；例子：`centered_capture_pose`、`sweep_reachability`、
+  本包内更底层的原子）；例子：`centered_capture_pose`、`tier_step_m`
+  （`calibration/homography/reachability.py` 扫点步长公式单点）、
   `robot_protocol/pose.py` 全体。
 - 常规设计即可，无额外仪式。
 

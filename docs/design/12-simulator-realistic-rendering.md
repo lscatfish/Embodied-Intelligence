@@ -13,7 +13,7 @@
 
 ### 2.1 为什么是 WebGL 而不是原生 C++
 
-#739 实测（RTX 5060 Laptop）：three.js 渲染 3072×2048 PBR+阴影全管线 5.8ms（瓶颈在像素回读与 PNG 编码，不在光栅化），比旧 numpy 软渲染（~430ms）快约两个数量级；headless Edge 默认经 ANGLE/D3D11 走独显。three.js 已 vendored 在仓库（**r185**，2026-08-24 自 r170 升级——路径追踪库 three-gpu-pathtracer 0.0.24 要求 three ≥0.180；同批 vendor three-mesh-bvh 0.9.14 与 examples 的 Pass.js，获取方式见 `web/README.md`）、零新增构建链，符合「能抄就抄」原则。原生 C++（Filament+pybind11）的完整选型评估存档在 `docs/research/2026-08-22-原生GPU渲染选型.md`——**若 WebGL 路线将来被证伪（如部署机无独显/无 Edge），那是第一手的备选方案**。
+#739 实测（RTX 5060 Laptop）：three.js 渲染 3072×2048 PBR+阴影全管线 5.8ms（瓶颈在像素回读与 PNG 编码，不在光栅化），比旧 numpy 软渲染（~430ms）快约两个数量级；headless Edge 默认经 ANGLE/D3D11 走独显。three.js 已 vendored 在仓库（**r185**，2026-08-24 自 r170 升级——路径追踪库 three-gpu-pathtracer 0.0.24 要求 three ≥0.180；同批 vendor three-mesh-bvh 0.9.14 与 examples 的 Pass.js，获取方式见 `web/README.md`）、零新增构建链，符合「能抄就抄」原则。原生 C++（Filament+pybind11）的完整选型评估存档在 `docs/research/2026-08-22-原生GPU渲染选型.md`。后续演进：原生路线以 **OptiX/CUDA sidecar wheel** 形式落地为 CAPTURE 第二后端（`native/`，#924/#925，ADR 0025）——`backend: auto` 分级链首选 OptiX、WebGL pathtrace/raster 依次兜底（§8.1），两后端共享同一份快照与程序纹理字节。
 
 ### 2.2 形态
 
@@ -38,17 +38,17 @@
 
 ### 3.2 环境光层三档预设
 
-预设表 `scene/lights.js` 的 `LIGHTING_PRESETS` 是唯一数据源（面板页、出图页、面板 UI 全部从它读，Python 只传预设 id）。**新增现场变体 = 往表里加一档**，不改任何其他代码。
+环境光/腕部光/阴影/路径追踪光参数的**唯一真相源 = `simulator.yaml` `lighting:` 节**（#923 / ADR 0025：原 `scene/lights.js` 的 `LIGHTING_PRESETS`/`WRIST_LIGHT` 常量表已退役，参数全部搬进 yaml；`config/mount.py DEFAULT_LIGHTING` 内置回退表与 yaml 逐键同值，#1418——改值两处同改并同步测试锚）。`lights.js` 只消费 Python 推入的完整定义（面板页经视图载荷、出图页经 `CapturePayload.lighting`），不自持参数。**新增现场变体 = 往 yaml `lighting.presets` 表加一档**（并同步内置回退表），不改任何其他代码。
 
 | 档位 | 语义 | 参数依据 |
 | --- | --- | --- |
-| `default` 标准顶光 | 对标真机顶灯 | 反伽马参照图分析：阴影落方块图像左上方 → 由「图像 u=基系+X、v=基系−Y」推得**光源在基系 (+X,−Y) 侧**（sun position (0.9,−0.9,1.5)，target 偏托盘工作区 (−0.2,0,0)）；ambient 0.6 + sun 1.0 对齐参照图明亮均匀的观感 |
+| `default` 标准顶光 | 对标真机顶灯 | 现行参数（yaml）：ambient 0.95 + sun 1.55、position (−0.55, 0.55, 1.8)、target 偏托盘工作区 (−0.2, 0, 0)——反伽马参照图分析定初值（阴影落方块图像左上方），后经真机对照重调 |
 | `dim` 压暗档 | 现场遮光/弱光 | 主光 0.45 偏暖 + ambient 0.28，阴影保留 |
 | `ambient_only` 残余环境光 | 现场无顶光（夜间/全遮光） | 仅残余环境光 0.15 偏冷，无主光无阴影；颜色勉强可辨。**原 `lights_off` 档参数语义改造而来**（#795：DO_00 关的是腕部光不是环境光——「关灯后漆黑一片」= `ambient_only` 环境档 × 腕部光关 的组合表达） |
 
 ### 3.3 腕部光层
 
-聚光灯（SpotLight）参数唯一数据源 = `scene/lights.js` 的 `WRIST_LIGHT`：挂**工具头相机盒**（`attachWristLight`，实体首帧构建时挂载），随法兰动、沿相机光轴（相机盒局部 +Z）朝下打；半锥角 0.6 rad 罩住台面工作区、decay=2 物理反平方衰减、独立投影（`castShadow`）。**开/关唯一源 = DO_00 协议命令**（`LIGHT_ON`/`LIGHT_OFF`），面板/API 不提供写入口（状态栏「灯光」行只读反映 `toolhead.light_on`）。出图页初始默认**关**：未收到显式 `wrist_light` 载荷的出图请求保持关闭（确定性默认值——生产 runner 恒显式下发光态，不携光态的调用方得到「无腕部光」的旧观感基线）。强度/角度/色温由主会话对照真机反伽马基准照片调（#743 口径，#745 照片补拍到位后复核）。
+聚光灯（SpotLight）参数唯一定义源 = `simulator.yaml` `lighting.wrist`（#923 后 `lights.js` 不再自持参数，`attachWristLight` 消费 Python 推入的定义）：挂**工具头相机盒**，随法兰动、沿相机光轴（相机盒局部 +Z）朝下打；现行参数 = 暖白 0xfff2e0、intensity 0.8、半锥角 1.0 rad 宽锥柔光（对齐真机观察位无可见光斑，0.3m 近距仍罩住工作区）、penumbra 1.0、decay=1.0（#1348：实测工作距离 0.25~0.6m 内真机出图曝光稳定——腕部 LED 带扩散罩属近场扩展源，衰减慢于点源反平方；decay=2 曾在 0.25m 近距照度虚高 ~4 倍致色块洗白。decay 只影响 WebGL 两引擎，OptiX 无对应语义）、独立投影（`castShadow`，1024 阴影图）。**开/关唯一源 = DO_00 协议命令**（`LIGHT_ON`/`LIGHT_OFF`），面板/API 不提供开关写入口（状态栏「灯光」行只读反映 `toolhead.light_on`）。出图页初始默认**关**：未收到显式 `wrist_light` 载荷的出图请求保持关闭（确定性默认值——生产 runner 恒显式下发光态，不携光态的调用方得到「无腕部光」的旧观感基线）。强度/角度/色温由主会话对照真机反伽马基准照片调（#743 口径，#745 照片补拍到位后复核）。
 
 ### 3.4 阴影
 
@@ -58,7 +58,7 @@
 
 **环境光层**：`simulator.yaml` 的 `lighting:` 节给启动初值 → runner 注入两个 WebGLRenderer；`POST /api/render/lighting {preset}` 运行时切换（只动环境层）；面板页经 `/api/panel/view` 载荷 `lighting` 字段轮询跟随。面板/API 切换不写回 yaml（只作启动初值）。
 
-**腕部光层（DO_00 协议联动，#763「协议为源」在双层下的形态）**：`LIGHT_ON`/`LIGHT_OFF` 在写 `world.toolhead.light_on` 之后，经 `SimRobotTcpServer` 可选构造参数 `on_light_change(light_on)` 回调对 CAPTURE 与面板预览两个渲染器同步 `set_wrist_light`（渲染器不进 net 层，同 #481 motion_executor 注入先例，回调由 runner 闭包接线，缺省不注入不联动）。**启动初值 = 协议灯态**：腕部光无 yaml 入口，`world.toolhead.light_on` 初值（默认 true，灯开是现场常态，保住「好识别默认场景」红线）直接作腕部光初态——旧「启动一次性对齐」（灯态与 yaml 整档预设矛盾态强制改写）随整档模型退役，环境档与灯态正交后不存在矛盾态。**反向不打通**：面板/API 切环境档不回写 `light_on`（环境档无协议对应物）；面板 reset 把灯态回默认开但不接渲染联动，下一次 LIGHT_ON/OFF 命令即自愈对齐。面板 3D 观察窗经视图载荷 `wrist_light` 字段轮询同步。
+**腕部光层（DO_00 协议联动，#763「协议为源」在双层下的形态）**：`LIGHT_ON`/`LIGHT_OFF` 唯一写 `world.toolhead.light_on`；**#923 起联动机制 = 渲染快照每帧从世界读灯态真值**（渲染器零状态，旧 `on_light_change` 联动回调已删除）——CAPTURE 与面板预览两渲染器每次出图即带最新灯态，无需任何回调接线。**启动初值 = 协议灯态**：腕部光开关无 yaml 入口（参数定义在 `lighting.wrist`，开关仍 DO_00 协议独占），`world.toolhead.light_on` 初值（默认 true，灯开是现场常态，保住「好识别默认场景」红线）直接作腕部光初态——旧「启动一次性对齐」（灯态与 yaml 整档预设矛盾态强制改写）随整档模型退役，环境档与灯态正交后不存在矛盾态。**反向不打通**：面板/API 切环境档不回写 `light_on`（环境档无协议对应物）；面板 reset 把灯态回默认开（`reset_to_default` 还原），下一帧快照即生效。面板 3D 观察窗经视图载荷 `wrist_light` 字段轮询同步。
 
 ### 3.6 环境光源挂基系根组
 
@@ -74,7 +74,7 @@ baseColor + metallic + roughness（涂漆面加 clearcoat）。理由：three.js
 
 - 独立 JSON 档案目录入库（`simulator_materials/*.json`），`simulator.yaml` 只写**激活材质名**（保持该文件"现场手工调参"单一职责）；`config/mount.py` 白名单登记新节。
 - 切换入口 = 面板 UI + 对外 API 双通道（API 面向 Agent 测试脚本回归）。
-- 桌面三档：**喷漆钢板**（真机现状：metallic 适中 + 低 roughness 或 clearcoat 表现漆面光泽带——参照图顶部边缘可见）/ **白纸**（metallic 0、roughness 高；注意纸面中央眩光斑，roughness 略降或后处理）/ **反光面**（低 roughness）。托盘一档：**A4 纸**（真机托盘面为 A4 打印纸：白、金属度 0、高 roughness 哑光，与白纸桌面档同族参数）。
+- 桌面四档：**喷漆钢板**（真机现状：metallic 适中 + 低 roughness 或 clearcoat 表现漆面光泽带——参照图顶部边缘可见）/ **白纸**（metallic 0、roughness 高；注意纸面中央眩光斑，roughness 略降或后处理）/ **反光面**（低 roughness）/ **泡沫板**（#1415：albedo 细颗粒 + 低频粗糙度光泽斑驳）。托盘一档：**A4 纸**（真机托盘面为 A4 打印纸：白、金属度 0、高 roughness 哑光，与白纸桌面档同族参数）。
 - **方块侧面按真机改白/浅灰哑光**（现状中灰 0x646464 与真机不符）——物理上方块会翻倒（mujoco 已支持），翻倒后侧面朝上可见，不是"看不见的面"；白色侧面天然保持「翻倒方块视觉检测不到」语义（#503：彩色只在局部 +Z 贴纸面）。
 - 不开放切换的表面（托盘槽色块、任务卡底板等）：写死默认哑光参数，不占切换入口。
 
@@ -88,12 +88,15 @@ baseColor + metallic + roughness（涂漆面加 clearcoat）。理由：three.js
 
 用户裁决（#743）：渲染**线性直出**、不做任何相机后处理仿真（曝光/白平衡/噪声建模全部砍掉）。实现口径：three.js 默认输出（sRGB）即"正常渲染、看到什么是什么"，不额外加显示变换；真机照片侧经反伽马还原后作为调参基准。验收对比时若肉眼比选，两侧做相同显示变换。此口径如与后续真机对照发现系统性偏差（整体偏亮/偏暗），**只允许在材质/光照参数侧修正，不引入后处理链**。
 
-**2026-08-24 演进（用户「分不清楚真假」目标，明示可不计代码代价）**：#743 的「不引入后处理链」裁决收窄为「**不做曝光/白平衡/风格化调色**」；相机恒有物理特征（镜头暗角、传感器固定模式噪声颗粒）不再视为"后处理链"，由两引擎共用的镜头收尾 pass（`scene/post/finish.js`）在线性域应用（暗角 = 辐照度乘性衰减的物理效应、颗粒 = 逐像素坐标哈希的确定性固定模式噪声，强度克制：角部衰减 12%、颗粒 ±0.3% 线性——六色检测色域不受影响量级，webgl 语义测试锁定）。畸变 warp 仍在最后（镜头光学在传感器之前：场景 → 收尾 → 畸变 → 画布）。**同显示变换对比口径澄清**：仿真出图 = 线性→sRGB，真机原始出图 = 线性→gamma 提亮 ≈ sRGB——肉眼比选应对照**原始照片**（tests/embodied_agent/data/pack4_task2/photos/），反伽马还原版（data/benchmark_photos/degamma/）只做线性域参数分析用。
+**2026-08-24 演进（用户「分不清楚真假」目标，明示可不计代码代价）**：#743 的「不引入后处理链」裁决收窄为「**不做曝光/白平衡/风格化调色**」；相机恒有物理特征（镜头暗角、传感器固定模式噪声颗粒）不再视为"后处理链"，由镜头收尾 pass（`scene/post/finish.js`，OptiX 侧为 native 后处理内核同语义）在线性域应用（暗角 = 辐照度乘性衰减的物理效应，角部衰减 12%；颗粒 = 逐像素坐标哈希的确定性固定模式噪声——六色检测色域不受影响量级，webgl 语义测试锁定）。畸变 warp 仍在最后（镜头光学在传感器之前：场景 → 收尾 → 畸变 → 画布）。**同显示变换对比口径澄清**：仿真出图 = 线性→sRGB，真机原始出图 = 线性→gamma 提亮 ≈ sRGB——肉眼比选应对照**原始照片**（tests/embodied_agent/data/pack4_task2/photos/），反伽马还原版（data/benchmark_photos/degamma/）只做线性域参数分析用。
+
+**2026-09 再演进**：收尾链两个参数转正为可调渲染档案项——**通光量 exposure**（#1414：0.25~4.0，Neutral tone mapping 曲线前乘，光栅与 PT 共用同一 `tone_map` pass、OptiX 后处理内核同映射——真机光圈/曝光的手动物理旋钮，默认 1.0）与**出图颗粒 grain**（#1419：默认 0.012 真机实测对齐、范围 0~0.05、0=关闭，逐帧经快照下发 WebGL finish pass 与 OptiX 后处理内核，tone map 后线性域加噪）。两者均落激活渲染档案（`data/sim_profiles/`）camera 节，面板实时调参 + 显式保存，不进 simulator.yaml。
 
 ## 6. 测试策略
 
 - 投影/协议数学：纯 Python 单测（test_protocol）+ JS 矩阵组装 node 单测（scene_math），L0 锁定；
 - WebGL 语义测试（tests/simulator/render/webgl/）：真实 headless Edge 出图，锁形状/dtype、世界状态不变、六色色域命中、按位姿出图、检测全链路、**双光源两层独立亮度语义**（环境档对比 + 腕部光开关对比，#795）、**畸变 warp 与 project_camera 对拍**（非零畸变出图逐方块像素采样，畸变预测像素命中色域、针孔预测像素不命中，#795）；skipif(webgl_available()) 门控，登记在 tests/AGENTS.md；
+- OptiX 语义/性能测试（tests/simulator/render/optix/）：与 WebGL 共用 `render/contract.py` 单点业务契约（色域命中/双光源两层/按位姿出图），另锁四档性能矩阵（红线 mean ≤200ms / P95 ≤220ms）与纹理闸；`pytest.mark.optix_gpu` 与 WebGL GPU 同组串行（`xdist_group("render_gpu")`），importorskip/find_spec 守卫整体跳过；
 - 联动验证：历史 e2e 三件（linked_rig_testkit 起渲染）已于 2026-10-01 随 rig 退役；现行黑盒验证（tools/task2_verify，生产双进程）由 sim 自行出图，预热纪律同本决策；
 - 协议层（落盘/命名/上限/故障注入）与面板 API（环境档/腕部光/畸变调参端点）：FakeJpegRenderer 及记录型替身（render_testkit，只伪造 I/O），CI 无浏览器也跑；
 - 前端纯逻辑：panel_logic.js 的 node 单测（环境档选项映射、畸变参数表/载荷契约等，tests/simulator/panel_js/）；
@@ -111,17 +114,19 @@ baseColor + metallic + roughness（涂漆面加 clearcoat）。理由：three.js
 
 ### 8.1 引擎分工与切换
 
-- **CAPTURE 渲染器默认路径追踪**（`simulator.yaml` `render:` 节 `engine: pathtrace`，`pt_samples: 16`；`config/mount.py load_render_config`，白名单 `RENDER_ENGINES=("raster","pathtrace")` 服务端单一来源）；`engine: raster` 保留为无 GPU 环境/调试快路径。运行期无切换通道（引擎是渲染器构造参数，改 yaml 重启生效）。
+- **CAPTURE 渲染后端三级**（#923/#925，ADR 0025；`simulator.yaml` `render:` 节 `backend` ∈ `auto`/`webgl`/`optix`，`config/mount.py load_render_config` 服务端单一来源）：`optix` = 显式 OptiX（native sidecar wheel，需 optix extra + sm_120 GPU，不可用即报错不降级）；`webgl` = 严格 WebGL（`render.webgl.engine` 指定引擎，不可用启动即报错）；`auto` = **OptiX → WebGL pathtrace → raster 分级降级**（探测到可用档为止，#961 起缺省即 auto）。启动期选择唯一入口 = `render/selection.py select_capture_renderer`；运行期无切换通道（引擎是渲染器构造参数，改 yaml 重启生效；OptiX 渲染档除外——面板经 `CaptureService.replace_renderer` 帧边界热切）。
+- **WebGL 后端内部** `render.webgl.engine` ∈ `pathtrace`/`raster`：`pathtrace` 路径追踪（`pt_samples: 16`）= 面积光连续软阴影 + IBL 环境 + 蒙特卡洛累积 + 降噪；`raster` 光栅直出 ~50ms/帧，保留为无 GPU 环境/调试快路径（auto 降级链末档含 SwiftShader 软件渲染）。
+- **OptiX 后端渲染档** `render.optix.profile` 四选一（`performance`/`balanced`/`quality`/`full_resolution`，数值唯一事实源在 `simulator_optix.profiles`）：前三档经 NIS 放大到 3072×2048 出图，`full_resolution` 原分辨率直出（auto 首选默认档）。
 - **面板预览渲染器恒为光栅**（runner 接线）：frame.jpeg 是交互轮询路径，不吃路径追踪的单帧采样累积与着色器编译耗时；面板 3D 观察窗同理（OrbitControls 交互）。
-- 引擎选择随 `CapturePayload.engine` 直传出图页（协议扩展字段，`engine`/`pt_samples`），出图页 `renderCapture` 按字段分支（scene/index.js）；路径追踪引擎懒建（动态 import——光栅单引擎页面不加载路径追踪依赖链）。
+- WebGL 引擎选择随 `CapturePayload.engine` 直传出图页（协议扩展字段，`engine`/`pt_samples`），出图页 `renderCapture` 按字段分支（scene/index.js）；路径追踪引擎懒建（动态 import——光栅单引擎页面不加载路径追踪依赖链）。
 
 ### 8.2 技术形态：three-gpu-pathtracer（WebGL2 计算着色器路径追踪）
 
 不选 WebGPU/RT core（浏览器无 RT core 暴露；headless Edge 的 WebGPU 支持不稳），选 three-gpu-pathtracer 0.0.24（MIT，three-mesh-bvh 加速 BVH，WebGL2 fragment shader 蒙特卡洛路径追踪）——与现有 three 场景零阻抗（MeshStandard/PhysicalMaterial 原生消费），vendor 进仓库不入构建链。
 
-管线（`scene/pathtrace/`）：`index.js` 引擎编排（`WebGLPathTracer` 单发出图：renderToCanvas 关闭、renderDelay/fadeDuration 归零、stableNoise 锁定噪点种子——同世界状态重复出图确定）；`lights.js` PT 光配装（环境光层 → GradientEquirectTexture IBL 天光渐变，主光 → ShapedAreaLight 矩形面积光——**连续半影软阴影的物理来源**，0.5m 见方 @ 1.5m 高对 30mm 方块产生 ~1cm 半影，对照参照图）；`post.js` glslSmartDeNoise 智能降噪（边缘保持双边滤波）。
+管线（`scene/pathtrace/`）：`index.js` 引擎编排（`WebGLPathTracer` 单发出图：renderToCanvas 关闭、renderDelay/fadeDuration 归零、stableNoise 锁定噪点种子——同世界状态重复出图确定）；`lights.js` PT 光配装（环境光层 → GradientEquirectTexture IBL 天光渐变，主光 → ShapedAreaLight 矩形面积光——**连续半影软阴影的物理来源**，0.65m 见方 @ 1.8m 高对 30mm 方块产生 ~1cm 半影，对照参照图）；`post.js` glslSmartDeNoise 智能降噪（边缘保持双边滤波）。
 
-**照明一致性纪律**：预设表唯一数据源仍是 `scene/lights.js` LIGHTING_PRESETS（PT 不复制第二份参数表）——pathtrace/lights.js 只做物理映射（ambient → 环境贴图强度 ×0.65、sun → 面积光强度 ×6.5，量纲换算系数由主会话对照真机原始出图目测定稿）；腕部光 SpotLight 两引擎共用（PT 原生 MIS 采样，开关语义不变）；`sun.castShadow=false` 的档位（ambient_only）面积光强度归零——PT 里阴影不是开关而是光的自然结果。PT 灯纹理顺序必须显式固定为面积主光 `renderOrder=0`、腕灯 `renderOrder=1`；vendor `getLights()` 先按该字段、再按 UUID 排序，禁止退回随机 UUID 独占排序。
+**照明一致性纪律**：光参数唯一定义源 = `simulator.yaml` `lighting:` 节（#923 / ADR 0025，详见 §3.2）——pathtrace/lights.js 只做物理映射，换算系数定义在 `lighting.pathtrace`（ambient → 环境贴图强度 ×`env_intensity_scale` 0.80、sun → 面积光强度 ×`key_intensity_scale` 6.5、面积光尺寸 `key_light_size` 0.65，量纲换算系数由主会话对照真机原始出图目测定稿）；腕部光 SpotLight 两引擎共用（PT 原生 MIS 采样，开关语义不变）；`sun.cast_shadow=false` 的档位（ambient_only）面积光强度归零——PT 里阴影不是开关而是光的自然结果。PT 灯纹理顺序必须显式固定为面积主光 `renderOrder=0`、腕灯 `renderOrder=1`；vendor `getLights()` 先按该字段、再按 UUID 排序，禁止退回随机 UUID 独占排序。
 
 ### 8.3 实测性能与预算（RTX 5060 Laptop，3072×2048）
 
