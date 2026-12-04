@@ -98,3 +98,7 @@ Copyright 2026 The Embodied-Intelligence Contributors
 ## 附注：为什么仓库体积如此的大
 
 仓库中存在部分大型二进制垃圾文件。但出于保留仓库 issue 和 pr 内容保留的需求，我们在 #163 左右时候取消了复写仓库中垃圾文件的决定，因为这些垃圾文件从 pr #1 被引入，对仓库影响过大。
+
+## 代码的组织和bugs
+
+代码由vibe coding而成，缺少人的审核，必然会有很多不合理的机制和bugs。
